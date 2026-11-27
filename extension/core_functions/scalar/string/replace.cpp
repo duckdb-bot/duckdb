@@ -25,17 +25,21 @@ static idx_t NextNeedle(const char *input_haystack, idx_t size_haystack, const c
 	return size_haystack;
 }
 
-[[noreturn]] static void ThrowResultTooLarge(idx_t result_size, const char *input_haystack, idx_t size_haystack,
-                                             const char *input_needle, idx_t size_needle, idx_t size_thread) {
-	// the rest of the haystack is only measured, so that the error names the size of the complete result
-	while (size_haystack > 0) {
-		result_size += size_thread;
-		input_haystack += size_needle;
-		size_haystack -= size_needle;
+[[noreturn]] static void ThrowResultTooLarge(const char *input_haystack, idx_t size_haystack, const char *input_needle,
+                                             idx_t size_needle, idx_t size_thread) {
+	// the result is only measured, so that the error names its complete size
+	idx_t result_size = 0;
+	for (;;) {
 		auto string_position = NextNeedle(input_haystack, size_haystack, input_needle, size_needle);
 		result_size += string_position;
 		input_haystack += string_position;
 		size_haystack -= string_position;
+		if (size_haystack == 0) {
+			break;
+		}
+		result_size += size_thread;
+		input_haystack += size_needle;
+		size_haystack -= size_needle;
 	}
 	throw OutOfRangeException(
 	    "Cannot create a string of size: '%d' in REPLACE, the maximum supported string size is: '%d'", result_size,
@@ -60,12 +64,12 @@ static string_t ReplaceScalarFunction(const string_t &haystack, const string_t &
 	for (;;) {
 		//  Append the non-matching characters
 		auto string_position = NextNeedle(input_haystack, size_haystack, input_needle, size_needle);
+		if (string_position > string_t::MAX_STRING_SIZE - result.size()) {
+			ThrowResultTooLarge(haystack.GetData(), haystack.GetSize(), input_needle, size_needle, size_thread);
+		}
 		result.insert(result.end(), input_haystack, input_haystack + string_position);
 		input_haystack += string_position;
 		size_haystack -= string_position;
-		if (result.size() > string_t::MAX_STRING_SIZE) {
-			ThrowResultTooLarge(result.size(), input_haystack, size_haystack, input_needle, size_needle, size_thread);
-		}
 
 		//  Stop when we have read the entire haystack
 		if (size_haystack == 0) {
@@ -73,6 +77,9 @@ static string_t ReplaceScalarFunction(const string_t &haystack, const string_t &
 		}
 
 		//  Replace the matching characters
+		if (size_thread > string_t::MAX_STRING_SIZE - result.size()) {
+			ThrowResultTooLarge(haystack.GetData(), haystack.GetSize(), input_needle, size_needle, size_thread);
+		}
 		result.insert(result.end(), input_thread, input_thread + size_thread);
 		input_haystack += size_needle;
 		size_haystack -= size_needle;

@@ -152,7 +152,9 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 
 	// CTE name should never be qualified (i.e. schema_name should be empty)
 	// unless we want to refer to the recurring table of "using key".
-	BindingAlias binding_alias(ref.GetQualifiedName().Schema(), ref.Table());
+	// the alias holds the whole qualification, so a name with a catalog or a nested schema never matches a CTE
+	auto &qualified_name = ref.GetQualifiedName();
+	BindingAlias binding_alias(qualified_name.Catalog(), qualified_name.SchemaPath(), ref.Table());
 	auto ctebinding = GetCTEBinding(binding_alias);
 	if (ctebinding && ctebinding->CanBeReferenced()) {
 		if (ref.at_clause) {

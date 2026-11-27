@@ -1,0 +1,65 @@
+# name: test/sql/cte/recurring_table_qualified_reference.test
+# description: Only the two-part name recurring.<cte> reads the recurring table of a USING KEY CTE
+# group: [cte]
+
+statement ok
+ATTACH ':memory:' AS other_db;
+
+statement ok
+CREATE SCHEMA other_db.recurring;
+
+statement ok
+CREATE TABLE other_db.recurring.c AS SELECT 90 AS a;
+
+statement ok
+CREATE SCHEMA outer_schema;
+
+statement ok
+CREATE SCHEMA outer_schema.recurring;
+
+statement ok
+CREATE TABLE outer_schema.recurring.c AS SELECT 70 AS a;
+
+statement ok
+CREATE SCHEMA other_db.outer_schema;
+
+statement ok
+CREATE SCHEMA other_db.outer_schema.recurring;
+
+statement ok
+CREATE TABLE other_db.outer_schema.recurring.c AS SELECT 50 AS a;
+
+# the two-part name reads the recurring table, which holds 1 and then 1 and 2
+query I
+WITH RECURSIVE c(a, seen) USING KEY (a) AS (SELECT 1, 0 UNION SELECT c.a + 1, (SELECT max(a) FROM recurring.c) FROM c WHERE c.a < 3) SELECT string_agg(seen::VARCHAR, ',' ORDER BY a) FROM c;
+----
+0,1,2
+
+# a name with a catalog reads the table of that catalog
+query I
+WITH RECURSIVE c(a, seen) USING KEY (a) AS (SELECT 1, 0 UNION SELECT c.a + 1, (SELECT max(a) FROM other_db.recurring.c) FROM c WHERE c.a < 3) SELECT string_agg(seen::VARCHAR, ',' ORDER BY a) FROM c;
+----
+0,90,90
+
+# a name with a nested schema reads the table of that schema
+query I
+WITH RECURSIVE c(a, seen) USING KEY (a) AS (SELECT 1, 0 UNION SELECT c.a + 1, (SELECT max(a) FROM outer_schema.recurring.c) FROM c WHERE c.a < 3) SELECT string_agg(seen::VARCHAR, ',' ORDER BY a) FROM c;
+----
+0,70,70
+
+query I
+WITH RECURSIVE c(a, seen) USING KEY (a) AS (SELECT 1, 0 UNION SELECT c.a + 1, (SELECT max(a) FROM other_db.outer_schema.recurring.c) FROM c WHERE c.a < 3) SELECT string_agg(seen::VARCHAR, ',' ORDER BY a) FROM c;
+----
+0,50,50
+
+# a catalog that does not exist is reported
+statement error
+WITH RECURSIVE c(a, seen) USING KEY (a) AS (SELECT 1, 0 UNION SELECT c.a + 1, (SELECT max(a) FROM no_such_catalog.recurring.c) FROM c WHERE c.a < 3) SELECT string_agg(seen::VARCHAR, ',' ORDER BY a) FROM c;
+----
+<REGEX>:.*Catalog Error.*no_such_catalog.recurring.c.*does not exist.*
+
+# a CTE of another name does not hide the table either way
+query I
+WITH RECURSIVE d(a, seen) USING KEY (a) AS (SELECT 1, 0 UNION SELECT d.a + 1, (SELECT max(a) FROM other_db.recurring.c) FROM d WHERE d.a < 3) SELECT string_agg(seen::VARCHAR, ',' ORDER BY a) FROM d;
+----
+0,90,90

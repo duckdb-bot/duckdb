@@ -2,7 +2,7 @@
 # description: Test REPLACE and path_join with a result larger than the maximum string size
 # group: [string]
 
-require ram 16gb
+require ram 32gb
 
 # 255 * 16843009 bytes are exactly what a string can hold, the unmatched last byte is one too many
 statement error

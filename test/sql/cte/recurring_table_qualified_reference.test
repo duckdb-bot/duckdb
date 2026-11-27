@@ -2,6 +2,13 @@
 # description: Only the two-part name recurring.<cte> reads the recurring table of a USING KEY CTE
 # group: [cte]
 
+# an in-memory default database allows nested schemas under every storage version
+statement ok
+ATTACH ':memory:' AS mem;
+
+statement ok
+USE mem;
+
 statement ok
 ATTACH ':memory:' AS other_db;
 

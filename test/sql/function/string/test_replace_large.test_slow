@@ -4,9 +4,9 @@
 
 require ram 16gb
 
-# 64 * 67108864 bytes are one byte more than a string can hold
+# 255 * 16843009 bytes are exactly what a string can hold, the unmatched last byte is one too many
 statement error
-SELECT length(replace(repeat('x', 64), 'x', repeat('y', 67108864)));
+SELECT length(replace(repeat('x', 255) || 'z', 'x', repeat('y', 16843009)));
 ----
 <REGEX>:.*Out of Range Error.*size: '4294967296' in REPLACE, the maximum supported string size.*
 

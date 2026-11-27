@@ -25,6 +25,23 @@ static idx_t NextNeedle(const char *input_haystack, idx_t size_haystack, const c
 	return size_haystack;
 }
 
+[[noreturn]] static void ThrowResultTooLarge(idx_t result_size, const char *input_haystack, idx_t size_haystack,
+                                             const char *input_needle, idx_t size_needle, idx_t size_thread) {
+	// the rest of the haystack is only measured, so that the error names the size of the complete result
+	while (size_haystack > 0) {
+		result_size += size_thread;
+		input_haystack += size_needle;
+		size_haystack -= size_needle;
+		auto string_position = NextNeedle(input_haystack, size_haystack, input_needle, size_needle);
+		result_size += string_position;
+		input_haystack += string_position;
+		size_haystack -= string_position;
+	}
+	throw OutOfRangeException(
+	    "Cannot create a string of size: '%d' in REPLACE, the maximum supported string size is: '%d'", result_size,
+	    string_t::MAX_STRING_SIZE);
+}
+
 static string_t ReplaceScalarFunction(const string_t &haystack, const string_t &needle, const string_t &thread,
                                       vector<char> &result) {
 	// Get information about the needle, the haystack and the "thread"
@@ -46,6 +63,9 @@ static string_t ReplaceScalarFunction(const string_t &haystack, const string_t &
 		result.insert(result.end(), input_haystack, input_haystack + string_position);
 		input_haystack += string_position;
 		size_haystack -= string_position;
+		if (result.size() > string_t::MAX_STRING_SIZE) {
+			ThrowResultTooLarge(result.size(), input_haystack, size_haystack, input_needle, size_needle, size_thread);
+		}
 
 		//  Stop when we have read the entire haystack
 		if (size_haystack == 0) {
@@ -81,6 +101,8 @@ ScalarFunction ReplaceFun::GetFunction() {
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("source", LogicalType::VARCHAR)
 	    .AddParameter("target", LogicalType::VARCHAR);
+	// throws when the result exceeds the maximum string size
+	fun.SetFallible();
 	return fun;
 }
 

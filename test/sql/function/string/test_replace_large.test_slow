@@ -1,0 +1,14 @@
+# name: test/sql/function/string/test_replace_large.test_slow
+# description: Test REPLACE and path_join with a result larger than the maximum string size
+# group: [string]
+
+# 67108864 * 64 bytes are one byte more than a string can hold
+statement error
+SELECT length(replace(repeat('x', 67108864), 'x', repeat('y', 64)));
+----
+<REGEX>:.*Out of Range Error.*in REPLACE, the maximum supported string size.*
+
+statement error
+SELECT length(path_join(a, a, a, a, a)) FROM (SELECT repeat('a', 900000000) AS a);
+----
+<REGEX>:.*Out of Range Error.*in PATH_JOIN, the maximum supported string size.*

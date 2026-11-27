@@ -60,6 +60,11 @@ void PathJoinFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 			result_data.WriteNull();
 			continue;
 		}
+		if (joined.size() > string_t::MAX_STRING_SIZE) {
+			throw OutOfRangeException(
+			    "Cannot create a string of size: '%d' in PATH_JOIN, the maximum supported string size is: '%d'",
+			    joined.size(), string_t::MAX_STRING_SIZE);
+		}
 		result_data.WriteValue(string_t(joined));
 	}
 }
@@ -71,7 +76,7 @@ ScalarFunction PathJoinFun::GetFunction() {
 	path_join.GetSignature().AddParameter("path", LogicalType::VARCHAR);
 	path_join.GetSignature().AddArgs("args", LogicalType::VARCHAR);
 	path_join.SetNullHandling(FunctionNullHandling::DEFAULT_NULL_HANDLING);
-	// throws if the paths that are joined are incompatible
+	// throws if the paths that are joined are incompatible or their result exceeds the maximum string size
 	path_join.SetFallible();
 	return path_join;
 }

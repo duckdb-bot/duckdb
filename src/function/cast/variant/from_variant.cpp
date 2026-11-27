@@ -949,7 +949,10 @@ static bool CastVariantToJSON(FromVariantConversionData &conversion_data, Vector
                               idx_t offset, idx_t count, optional_idx row) {
 	auto &error = conversion_data.error;
 
-	ConvertedJSONHolder holder(Allocator::DefaultAllocator());
+	// inside a query the JSON document and its text count against the memory limit
+	auto &allocator =
+	    conversion_data.client ? BufferAllocator::Get(*conversion_data.client) : Allocator::DefaultAllocator();
+	ConvertedJSONHolder holder(allocator);
 
 	auto &variant = conversion_data.variant;
 	auto result_data = FlatVector::Writer<string_t>(result, count, offset);

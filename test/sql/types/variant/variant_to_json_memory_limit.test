@@ -1,0 +1,22 @@
+# name: test/sql/types/variant/variant_to_json_memory_limit.test
+# description: The cast from VARIANT to JSON counts its JSON document against the memory limit
+# group: [variant]
+
+require json
+
+statement ok
+SET memory_limit = '2MB';
+
+# the JSON document of 100000 elements does not fit the limit
+statement error
+SELECT length((({'a': range(100000)}::VARIANT)::JSON)::VARCHAR);
+----
+<REGEX>:.*Out of Memory Error.*
+
+statement ok
+SET memory_limit = '1GB';
+
+query I
+SELECT length((({'a': range(100000)}::VARIANT)::JSON)::VARCHAR);
+----
+588897

@@ -6,6 +6,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/string_map_set.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
@@ -287,6 +288,10 @@ static unique_ptr<ParsedExpression> TypedNumberParameter(const CastExpression &c
 	}
 	auto type = UnboundType::TryDefaultBind(cast.TargetType());
 	if (type.id() != LogicalTypeId::DOUBLE && type.id() != LogicalTypeId::DECIMAL) {
+		return nullptr;
+	}
+	// a wide DECIMAL stays a cast, as a literal it would be written back as a value that v1.x and v2.0 cannot read
+	if (type.id() == LogicalTypeId::DECIMAL && Decimal::IsWide(DecimalType::GetWidth(type))) {
 		return nullptr;
 	}
 	auto value = Value(source.text).DefaultTryCastAs(type);

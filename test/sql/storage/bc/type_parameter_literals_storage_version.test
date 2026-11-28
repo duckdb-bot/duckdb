@@ -56,3 +56,27 @@ statement ok
 DETACH old
 
 endloop
+
+# a DECIMAL parameter of more than 38 digits stays as it was read, since no release reads a file that holds this value
+statement ok
+ATTACH '{TEST_DIR}/type_parameter_literals_wide.db' AS old (STORAGE_VERSION 'v1.0.0')
+
+statement ok
+CREATE MACRO old.keep_one(x) AS 1
+
+statement ok
+CREATE VIEW old.wide AS SELECT old.keep_one(1::unknown_type(123456789012345678901234567890123456789.0)) AS x
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/type_parameter_literals_wide.db' AS old
+
+query I
+SELECT contains(sql, 'unknown_type(123456789012345678901234567890123456789.0)') FROM duckdb_views() WHERE database_name = 'old'
+----
+false
+
+statement ok
+DETACH old

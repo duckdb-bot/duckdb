@@ -1,5 +1,5 @@
 # name: test/sql/transactions/insert_then_cascade_drop.test
-# description: A transaction that inserts into a table and then drops it through a cascade commits
+# description: A drop discards the rows its transaction appended to the dropped table, and only those
 # group: [transactions]
 
 statement ok
@@ -123,3 +123,223 @@ query I
 SELECT a FROM s.r
 ----
 8
+
+# after the rollback the table takes rows again
+statement ok
+INSERT INTO s.r VALUES (10)
+
+query I
+SELECT a FROM s.r ORDER BY a
+----
+8
+10
+
+# the transaction that dropped the names uses them again, twice
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO s.r VALUES (11)
+
+statement ok
+DROP SCHEMA s CASCADE
+
+statement ok
+CREATE SCHEMA s
+
+statement ok
+CREATE TABLE s.r(a BIGINT)
+
+statement ok
+INSERT INTO s.r VALUES (12)
+
+statement ok
+DROP SCHEMA s CASCADE
+
+statement ok
+CREATE SCHEMA s
+
+statement ok
+CREATE TABLE s.r(a BIGINT)
+
+statement ok
+INSERT INTO s.r VALUES (13), (14)
+
+statement ok
+COMMIT
+
+query I
+SELECT a FROM s.r ORDER BY a
+----
+13
+14
+
+# other tables keep the rows of the transaction, also a table of the same name in another schema
+statement ok
+CREATE SCHEMA s3
+
+statement ok
+CREATE TABLE s3.r(a BIGINT)
+
+statement ok
+CREATE TABLE other(a BIGINT)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO s.r VALUES (15)
+
+statement ok
+INSERT INTO s3.r VALUES (1)
+
+statement ok
+DROP SCHEMA s CASCADE
+
+statement ok
+INSERT INTO s3.r VALUES (2)
+
+statement ok
+INSERT INTO other VALUES (3)
+
+statement ok
+CREATE TABLE later(a BIGINT)
+
+statement ok
+INSERT INTO later VALUES (4)
+
+statement ok
+COMMIT
+
+query I
+SELECT a FROM s3.r ORDER BY a
+----
+1
+2
+
+query II
+SELECT (SELECT a FROM other), (SELECT a FROM later)
+----
+3	4
+
+# a table that is dropped by name or replaced takes only its own rows along
+statement ok
+CREATE TABLE t(a BIGINT)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO t VALUES (1)
+
+statement ok
+INSERT INTO other VALUES (5)
+
+statement ok
+DROP TABLE t
+
+statement ok
+CREATE TABLE t(a BIGINT)
+
+statement ok
+INSERT INTO t VALUES (2)
+
+statement ok
+DROP TABLE t
+
+statement ok
+CREATE TABLE t(a BIGINT)
+
+statement ok
+INSERT INTO t VALUES (3)
+
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT 4::BIGINT AS a
+
+statement ok
+INSERT INTO t VALUES (5)
+
+statement ok
+INSERT INTO other VALUES (6)
+
+statement ok
+COMMIT
+
+query I
+SELECT a FROM t ORDER BY a
+----
+4
+5
+
+query I
+SELECT a FROM other ORDER BY a
+----
+3
+5
+6
+
+# a renamed table keeps its rows when a new table takes its old name and is dropped
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO t VALUES (6)
+
+statement ok
+ALTER TABLE t RENAME TO u
+
+statement ok
+CREATE TABLE t(a BIGINT)
+
+statement ok
+INSERT INTO t VALUES (100)
+
+statement ok
+DROP TABLE t
+
+statement ok
+INSERT INTO u VALUES (7)
+
+statement ok
+COMMIT
+
+query I
+SELECT a FROM u ORDER BY a
+----
+4
+5
+6
+7
+
+# a drop that is refused discards nothing
+statement ok
+CREATE TABLE p(a BIGINT PRIMARY KEY)
+
+statement ok
+CREATE TABLE f(a BIGINT REFERENCES p(a))
+
+statement ok
+SET default_transaction_invalidation_policy='SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO p VALUES (1)
+
+statement error
+DROP TABLE p
+----
+main key table
+
+statement ok
+INSERT INTO p VALUES (2)
+
+statement ok
+COMMIT
+
+query I
+SELECT a FROM p ORDER BY a
+----
+1
+2

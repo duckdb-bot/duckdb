@@ -4,8 +4,7 @@
 
 require json
 
-# FIXME: the WAL replay cannot bind a field ALTER on a JSON field (duckdblabs/bot-issue-tracker#709)
-# so the test restarts the database itself, after a checkpoint
+# FIXME: a replayed field ALTER binds JSON before it is loaded (duckdblabs/bot-issue-tracker#709), so checkpoint first
 require skip_reload
 
 load {TEST_DIR}/alter_struct_field_json_type_dependencies.db
@@ -26,8 +25,7 @@ CREATE TYPE app.JSON AS INTEGER;
 statement ok
 ALTER TABLE app.renamed RENAME COLUMN s.y TO z;
 
-# FIXME: the rewritten default names the field type without a schema (duckdblabs/bot-issue-tracker#992)
-# as long as it finds the user type, the drop is refused
+# FIXME: the drop is refused while the rewritten default finds the user type (duckdblabs/bot-issue-tracker#992)
 statement maybe
 DROP TYPE app.JSON;
 ----

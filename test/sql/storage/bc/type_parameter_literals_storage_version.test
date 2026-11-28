@@ -36,7 +36,7 @@ CREATE MACRO old.keep_one(x) AS 1
 statement ok
 CREATE VIEW old.w AS SELECT old.keep_one(1::unknown_type(1e0, 1.5e0, -0e0, 1e-3, 1., 0., 01.50, 00.00, -.5, 1.5, 3, 'a')) AS x
 
-# a DOUBLE of 17 digits, one beyond the integers a DOUBLE holds, one of 16 digits without an exponent, a DECIMAL of 38 digits
+# 17 significant digits, an integer that no DOUBLE holds, 16 digits without an exponent, DECIMALs of 38 digits
 statement ok
 CREATE VIEW old.digits AS SELECT old.keep_one(1::unknown_type(0.30000000000000004e0, 9007199254740993e0, -1e15, 00000000000000000000000000000000000001., -99999999999999999999999999999999999999., -00.5)) AS x
 
@@ -135,6 +135,12 @@ SELECT w.x, w2.x, old.m(), tm.x FROM old.w, old.w2, old.tm() AS tm
 statement ok
 INSERT INTO old.t (i) VALUES (2)
 
+# the key of the row that was written before the reattach, and the new key
+statement error
+INSERT INTO old.t (i) VALUES (1)
+----
+Duplicate key
+
 statement error
 INSERT INTO old.t (i) VALUES (2)
 ----
@@ -172,7 +178,14 @@ statement ok
 CREATE MACRO old.keep_one(x) AS 1
 
 statement ok
-CREATE VIEW old.wide AS SELECT old.keep_one(1::unknown_type(123456789012345678901234567890123456789.0)) AS x
+CREATE VIEW old.wide40 AS SELECT old.keep_one(1::unknown_type(123456789012345678901234567890123456789.0)) AS x
+
+# this view is read back from the checkpoint and the next one from the write ahead log
+statement ok
+CHECKPOINT old
+
+statement ok
+CREATE VIEW old.wide39 AS SELECT old.keep_one(1::unknown_type(000000000000000000000000000000000000001.)) AS x
 
 statement ok
 DETACH old
@@ -180,10 +193,12 @@ DETACH old
 statement ok
 ATTACH '{TEST_DIR}/type_parameter_literals_wide.db' AS old
 
-query I
-SELECT contains(sql, 'unknown_type(123456789012345678901234567890123456789.0)') FROM duckdb_views() WHERE database_name = 'old'
+# neither parameter comes back as a decimal literal
+query II
+SELECT view_name, regexp_matches(sql, 'unknown_type\([0-9.]+\)') FROM duckdb_views() WHERE database_name = 'old' ORDER BY view_name
 ----
-false
+wide39	false
+wide40	false
 
 statement ok
 DETACH old

@@ -201,3 +201,83 @@ query II
 SELECT * FROM n;
 ----
 1	{'x': {'a': 1, 'c': deep}, 'b': 2}
+
+# a macro of a user with the name of the function that a field ALTER calls, only in the schema of the table
+statement ok
+CREATE SCHEMA shadow;
+
+statement ok
+CREATE TABLE shadow.renamed (i INT, s STRUCT(x INT, y INT) DEFAULT {'x': 1, 'y': 2});
+
+statement ok
+CREATE TABLE shadow.added (i INT, s STRUCT(x INT) DEFAULT {'x': 1});
+
+statement ok
+INSERT INTO shadow.renamed (i) VALUES (1);
+
+statement ok
+INSERT INTO shadow.added (i) VALUES (1);
+
+statement ok
+CREATE MACRO shadow.remap_struct(a, b, c, d) AS NULL;
+
+statement ok
+ALTER TABLE shadow.renamed RENAME COLUMN s.y TO z;
+
+statement ok
+ALTER TABLE shadow.added ADD COLUMN s.y INT DEFAULT 5;
+
+# whichever function the rewritten defaults call, the file opens again after the checkpoint
+statement ok
+CHECKPOINT;
+
+restart
+
+query II
+SELECT * FROM shadow.renamed;
+----
+1	{'x': 1, 'z': 2}
+
+query II
+SELECT * FROM shadow.added;
+----
+1	{'x': 1, 'y': 5}
+
+# a default that calls remap_struct by its bare name, then a macro of that name in the schema of the table
+statement ok
+CREATE SCHEMA stored;
+
+statement ok
+CREATE TABLE stored.renamed (i INT, s STRUCT(x INT, z INT) DEFAULT remap_struct(
+    CAST(struct_pack(x := 1, y := 2) AS STRUCT(x INTEGER, y INTEGER)), CAST(NULL AS STRUCT(x INTEGER, z INTEGER)),
+    "system".main.struct_pack(x := 'x', z := 'y'), NULL));
+
+statement ok
+INSERT INTO stored.renamed (i) VALUES (1);
+
+statement ok
+CREATE MACRO stored.remap_struct(a, b, c, d) AS NULL;
+
+# the ALTER binds the default again, and the call now finds the macro
+statement ok
+ALTER TABLE stored.renamed RENAME COLUMN s.z TO w;
+
+statement error
+DROP MACRO stored.remap_struct;
+----
+table "renamed" depends on macro function "remap_struct"
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query II
+SELECT * FROM stored.renamed;
+----
+1	{'x': 1, 'w': 2}
+
+statement error
+DROP MACRO stored.remap_struct;
+----
+table "renamed" depends on macro function "remap_struct"

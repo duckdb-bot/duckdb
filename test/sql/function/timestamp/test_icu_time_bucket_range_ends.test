@@ -53,6 +53,12 @@ SELECT epoch_us(time_bucket(INTERVAL '10 microseconds', make_timestamptz(-922337
 ----
 -9223372036854775806	-9223372036854775808
 
+# a TIMESTAMPTZ_NS is cut to microseconds first
+query I
+SELECT epoch_us(time_bucket(INTERVAL '1 microsecond', TIMESTAMPTZ_NS '1970-01-01 00:00:00.000001999+00', make_timestamptz(-9223372036854775807 - 1)));
+----
+1
+
 # the last years of the range with an origin before the epoch
 query I
 SELECT time_bucket(INTERVAL '1 hour', TIMESTAMPTZ '294247-01-01 10:30:00+00', TIMESTAMPTZ '1900-01-01 00:00:00+00');
@@ -84,5 +90,11 @@ Overflow in TIME_BUCKET
 
 statement error
 SELECT time_bucket(INTERVAL '1 hour', make_timestamptz(-9223372036854775806));
+----
+Overflow in TIME_BUCKET
+
+# nor is one at the value that stands for -infinity
+statement error
+SELECT time_bucket(INTERVAL '2 microseconds', make_timestamptz(-9223372036854775806), make_timestamptz(1));
 ----
 Overflow in TIME_BUCKET

@@ -4,12 +4,13 @@
 
 require json
 
-# the test restarts the database itself, after a checkpoint
+# FIXME: the WAL replay cannot bind a field ALTER on a JSON field (duckdblabs/bot-issue-tracker#709)
+# so the test restarts the database itself, after a checkpoint
 require skip_reload
 
 load {TEST_DIR}/alter_struct_field_json_type_dependencies.db
 
-# a user type named JSON in the schema of the table, dropped again after the ALTER
+# a user type named JSON in the schema of the table, and an attempt to drop it after the ALTER
 statement ok
 CREATE SCHEMA app;
 

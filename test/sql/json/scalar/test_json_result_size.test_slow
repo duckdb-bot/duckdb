@@ -4,11 +4,25 @@
 
 require json
 
-# each statement needs about 17 GiB of memory
-require ram 32gb
+# each statement needs about 9 GiB of memory
+require ram 16gb
 
 statement ok
 SET threads = 1;
+
+# a control character is written as six characters
+statement error
+SELECT length(to_json([repeat(chr(1), 715827883)]));
+----
+Cannot create a string of size: '4294967302'
+
+statement error
+SELECT length(json_array(repeat(chr(1), 715827883)));
+----
+Cannot create a string of size: '4294967302'
+
+# each statement below needs about 17 GiB of memory
+require ram 32gb
 
 # the extracted array is longer than a string can be
 statement error

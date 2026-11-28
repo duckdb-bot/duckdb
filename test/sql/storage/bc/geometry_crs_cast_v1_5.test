@@ -1,0 +1,111 @@
+# name: test/sql/storage/bc/geometry_crs_cast_v1_5.test
+# description: A cast to a GEOMETRY with a coordinate system that v1.5 stored can be written back in the format of the file
+# group: [bc]
+
+# data/storage/geometry_crs_cast_v1_5.db.gz was written by DuckDB v1.5.6 at storage version v1.5.0, with:
+#   ATTACH 'geometry_crs_cast_v1_5.db' AS old (STORAGE_VERSION 'v1.5.0');
+#   CREATE TABLE old.t (id INTEGER, g GEOMETRY);
+#   INSERT INTO old.t VALUES (1, 'POINT(1 2)');
+#   CREATE VIEW old.v AS SELECT id, CAST(g AS GEOMETRY('OGC:CRS84')) AS g84 FROM old.t;
+#   CREATE MACRO old.to_crs84(x) AS CAST(x AS GEOMETRY('OGC:CRS84'));
+#   CHECKPOINT old;
+# The casts of the view v and of the macro to_crs84 run, but v1.5 stored their target unbound, and a type with a
+# coordinate system cannot be bound without a connection
+require vector_size 2048
+
+unzip data/storage/geometry_crs_cast_v1_5.db.gz {TEST_DIR}/geometry_crs_cast_v1_5.db
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_crs_cast_v1_5.db' AS old
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'old'
+----
+CREATE VIEW v AS SELECT id, CAST(g AS GEOMETRY('OGC:CRS84')) AS g84 FROM "old".t;
+
+query ITT
+SELECT id, g84::VARCHAR, typeof(g84) FROM old.v
+----
+1	POINT (1 2)	GEOMETRY('OGC:CRS84')
+
+# a checkpoint writes the view and the macro back in the v1.5 format
+statement ok
+INSERT INTO old.t VALUES (2, 'POINT(3 4)')
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_crs_cast_v1_5.db' AS old
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'old'
+----
+CREATE VIEW v AS SELECT id, CAST(g AS GEOMETRY('OGC:CRS84')) AS g84 FROM "old".t;
+
+query ITT
+SELECT id, g84::VARCHAR, typeof(g84) FROM old.v ORDER BY id
+----
+1	POINT (1 2)	GEOMETRY('OGC:CRS84')
+2	POINT (3 4)	GEOMETRY('OGC:CRS84')
+
+query TT
+SELECT old.main.to_crs84('POINT(5 6)')::VARCHAR, typeof(old.main.to_crs84('POINT(5 6)'))
+----
+POINT (5 6)	GEOMETRY('OGC:CRS84')
+
+statement ok
+DETACH old
+
+# a statement that would store such a cast in a column default is still refused when it commits
+foreach version v1.0.0 v1.5.0
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_crs_cast_new_{version}.db' AS db (STORAGE_VERSION '{version}')
+
+statement ok
+CREATE TABLE db.t (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO db.t VALUES (1, 'x')
+
+foreach type GEOMETRY GEOGRAPHY
+
+statement error
+ALTER TABLE db.t ADD COLUMN j VARCHAR DEFAULT CAST(CAST('POINT(1 2)' AS {type}('OGC:CRS84')) AS VARCHAR)
+----
+without a connection
+
+statement error
+ALTER TABLE db.t ALTER COLUMN s SET DEFAULT CAST(CAST('POINT(1 2)' AS {type}('OGC:CRS84')) AS VARCHAR)
+----
+without a connection
+
+endloop
+
+# the table is as it was, and the database can be attached again
+statement ok
+INSERT INTO db.t VALUES (2, 'y')
+
+statement ok
+CHECKPOINT db
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_crs_cast_new_{version}.db' AS db
+
+query IT
+SELECT * FROM db.t ORDER BY i
+----
+1	x
+2	y
+
+statement ok
+DETACH db
+
+endloop

@@ -109,6 +109,9 @@ SELECT count(*) FROM old.log
 ----
 2
 
+statement ok
+DETACH old
+
 # the casts are still refused where they are bound
 statement error
 SELECT 1::DECIMAL(18.0, 3.0)
@@ -119,3 +122,88 @@ statement error
 SELECT 1::DECIMAL(0, 3)
 ----
 width must be at least 1
+
+# and a statement that would store such a cast in a column default is still refused when it commits
+foreach version v1.0.0 v1.5.0
+
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_new_{version}.db' AS db (STORAGE_VERSION '{version}')
+
+statement ok
+CREATE MACRO db.keep_one(x) AS 1
+
+statement ok
+CREATE TABLE db.t (i INTEGER, n INTEGER)
+
+statement ok
+INSERT INTO db.t VALUES (1, 10)
+
+statement error
+ALTER TABLE db.t ADD COLUMN j INTEGER DEFAULT db.keep_one(1::DECIMAL(18.0, 3.0))
+----
+does not accept type parameters
+
+statement error
+ALTER TABLE db.t ALTER COLUMN n SET DEFAULT db.keep_one(1::DECIMAL(18.0, 3.0))
+----
+does not accept type parameters
+
+# the table is as it was, and the database can be attached again
+statement ok
+INSERT INTO db.t VALUES (2, 20)
+
+statement ok
+CHECKPOINT db
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_new_{version}.db' AS db
+
+query II
+SELECT * FROM db.t ORDER BY i
+----
+1	10
+2	20
+
+statement ok
+DETACH db
+
+endloop
+
+# a type parameter that reads back as a cast is written back as well, where the format of the file holds an expression
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_cast_parameter.db' AS db (STORAGE_VERSION 'v1.5.0')
+
+statement ok
+CREATE MACRO db.keep_one(x) AS 1
+
+statement ok
+CREATE VIEW db.w AS SELECT db.keep_one(1::unknown_type(4e0, 2e0)) AS x
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_cast_parameter.db' AS db
+
+statement ok
+CREATE TABLE db.unrelated (i INTEGER)
+
+statement ok
+CHECKPOINT db
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_cast_parameter.db' AS db
+
+query I
+SELECT x FROM db.w
+----
+1
+
+statement ok
+DETACH db

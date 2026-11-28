@@ -118,8 +118,17 @@ CREATE SCHEMA shadow;
 statement ok
 CREATE TABLE shadow.renamed (i INT, s STRUCT(x INT, y INT) DEFAULT {'x': 1, 'y': 2});
 
+# this default calls remap_struct by its bare name before the macro exists
+statement ok
+CREATE TABLE shadow.stored (i INT, s STRUCT(x INT, z INT) DEFAULT remap_struct(
+    CAST(struct_pack(x := 1, y := 2) AS STRUCT(x INTEGER, y INTEGER)), CAST(NULL AS STRUCT(x INTEGER, z INTEGER)),
+    "system".main.struct_pack(x := 'x', z := 'y'), NULL));
+
 statement ok
 INSERT INTO shadow.renamed (i) VALUES (1);
+
+statement ok
+INSERT INTO shadow.stored (i) VALUES (1);
 
 statement ok
 CHECKPOINT;
@@ -136,10 +145,13 @@ CREATE MACRO shadow.remap_struct(a, b, c, d) AS NULL;
 statement ok
 ALTER TABLE shadow.renamed RENAME COLUMN s.y TO z;
 
-# the macro and the ALTER are replayed from the WAL
+statement ok
+ALTER TABLE shadow.stored RENAME COLUMN s.z TO w;
+
+# the macro and both ALTERs are replayed from the WAL
 restart
 
-# whichever function the rewritten default calls, the file opens again after the checkpoint of the replayed catalog
+# whichever function the rewritten defaults call, the file opens again after the checkpoint of the replayed catalog
 statement ok
 CHECKPOINT;
 
@@ -149,3 +161,8 @@ query II
 SELECT * FROM shadow.renamed;
 ----
 1	{'x': 1, 'z': 2}
+
+query II
+SELECT * FROM shadow.stored;
+----
+1	{'x': 1, 'w': 2}

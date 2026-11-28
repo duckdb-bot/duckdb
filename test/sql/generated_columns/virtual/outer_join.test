@@ -147,6 +147,40 @@ SELECT s.g FROM (VALUES (1)) v(x) LEFT JOIN s ON TRUE
 ----
 42
 
+# the expression is checked with the functions that the view sees
+statement ok
+CREATE SCHEMA sp;
+
+statement ok
+CREATE MACRO f(x) AS x + 1;
+
+statement ok
+SET schema = 'sp';
+
+statement ok
+CREATE MACRO f(x) AS coalesce(x, 42);
+
+statement ok
+CREATE TABLE tf (a INTEGER, g INTEGER AS (f(a)));
+
+statement ok
+CREATE VIEW vf AS SELECT tf.g FROM (VALUES (1)) p(x) LEFT JOIN tf ON FALSE;
+
+statement ok
+SET schema = 'main';
+
+query I
+SELECT * FROM sp.vf
+----
+NULL
+
+# nested schemas require storage version v2.0.0, so they live in an attached in-memory database
+statement ok
+ATTACH ':memory:' AS nested_db;
+
+statement ok
+USE nested_db;
+
 # tables of the same name in nested schemas
 statement ok
 CREATE SCHEMA n1;
@@ -176,30 +210,3 @@ query IIII
 SELECT n1.s.t.g, n1.s.t.k, n2.s.t.g, n2.s.t.k FROM n1.s.t LEFT JOIN n2.s.t ON n1.s.t.a = n2.s.t.a
 ----
 2	42	NULL	NULL
-
-# the expression is checked with the functions that the view sees
-statement ok
-CREATE SCHEMA sp;
-
-statement ok
-CREATE MACRO f(x) AS x + 1;
-
-statement ok
-SET schema = 'sp';
-
-statement ok
-CREATE MACRO f(x) AS coalesce(x, 42);
-
-statement ok
-CREATE TABLE tf (a INTEGER, g INTEGER AS (f(a)));
-
-statement ok
-CREATE VIEW vf AS SELECT tf.g FROM (VALUES (1)) p(x) LEFT JOIN tf ON FALSE;
-
-statement ok
-SET schema = 'main';
-
-query I
-SELECT * FROM sp.vf
-----
-NULL

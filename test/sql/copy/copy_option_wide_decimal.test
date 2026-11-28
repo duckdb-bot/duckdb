@@ -1,5 +1,5 @@
 # name: test/sql/copy/copy_option_wide_decimal.test
-# description: A decimal literal wider than 38 digits as a COPY option is a DOUBLE, which every reading engine holds when the COPY is stored in a view
+# description: A decimal literal wider than 38 digits as a COPY option is a DOUBLE, which every reading engine holds when the COPY is stored in a view or a trigger
 # group: [copy]
 
 load {TEST_DIR}/copy_option_wide_decimal.db
@@ -34,6 +34,19 @@ CREATE VIEW narrow AS SELECT keep_one((WITH c AS (COPY (SELECT 1 AS x) TO '{TEST
 statement ok
 CREATE VIEW text_option AS SELECT keep_one((WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, some_option '123456789012345678901234567890123456789.0')) SELECT 1)) AS x;
 
+# a statement trigger stores the COPY of its body without a macro
+statement ok
+CREATE TABLE trigger_table (s INTEGER);
+
+statement ok
+CREATE TABLE trigger_log (note VARCHAR);
+
+statement ok
+CREATE TRIGGER wide_trigger AFTER INSERT ON trigger_table FOR EACH STATEMENT WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, ROW_GROUP_SIZE 100000.000000000000000000000000000000000)) INSERT INTO trigger_log SELECT 'fired';
+
+statement ok
+CREATE TRIGGER exact_trigger AFTER DELETE ON trigger_table FOR EACH STATEMENT WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, ROW_GROUP_SIZE 100000.00000000000000000000000000000000)) INSERT INTO trigger_log SELECT 'fired';
+
 query II
 SELECT view_name, regexp_extract(sql, '"some_option" (.*) \)\) SELECT', 1) FROM duckdb_views() WHERE NOT internal ORDER BY view_name
 ----
@@ -43,6 +56,12 @@ text_option	'123456789012345678901234567890123456789.0'
 wide	1.2345678901234568e+38
 wide_negative	-1.2345678901234568e+38
 wide_separators	1.2345678901234568e+37
+
+query II
+SELECT trigger_name, regexp_extract(sql, '"row_group_size" (.*) \)\) INSERT', 1) FROM duckdb_triggers() ORDER BY trigger_name
+----
+exact_trigger	100000.00000000000000000000000000000000
+wide_trigger	100000.0
 
 # the options are read back from the WAL
 restart
@@ -56,6 +75,12 @@ text_option	'123456789012345678901234567890123456789.0'
 wide	1.2345678901234568e+38
 wide_negative	-1.2345678901234568e+38
 wide_separators	1.2345678901234568e+37
+
+query II
+SELECT trigger_name, regexp_extract(sql, '"row_group_size" (.*) \)\) INSERT', 1) FROM duckdb_triggers() ORDER BY trigger_name
+----
+exact_trigger	100000.00000000000000000000000000000000
+wide_trigger	100000.0
 
 # and from the checkpointed catalog
 statement ok
@@ -72,6 +97,12 @@ text_option	'123456789012345678901234567890123456789.0'
 wide	1.2345678901234568e+38
 wide_negative	-1.2345678901234568e+38
 wide_separators	1.2345678901234568e+37
+
+query II
+SELECT trigger_name, regexp_extract(sql, '"row_group_size" (.*) \)\) INSERT', 1) FROM duckdb_triggers() ORDER BY trigger_name
+----
+exact_trigger	100000.00000000000000000000000000000000
+wide_trigger	100000.0
 
 query I
 SELECT x FROM wide

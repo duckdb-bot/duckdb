@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/table_function.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension/linked_extension_registry.hpp"
@@ -11,8 +12,9 @@ using namespace duckdb;
 
 namespace {
 
-//! The overload that binding inner_function adds
+//! The overloads that binding inner_function adds
 unique_ptr<ScalarFunction> pending_overload;
+unique_ptr<TableFunction> pending_table_overload;
 
 void AddOneFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	UnaryExecutor::Execute<int32_t, int32_t>(args.data[0], result, args.size(),
@@ -27,17 +29,60 @@ void DuckFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	result.Reference(Value("duck"), count_t(args.size()));
 }
 
+//! A table function that returns its argument as a single row
+struct ArgumentRowBindData : public TableFunctionData {
+	Value argument;
+};
+
+struct ArgumentRowState : public GlobalTableFunctionState {
+	bool done = false;
+};
+
+unique_ptr<FunctionData> ArgumentRowBind(ClientContext &context, TableFunctionBindInput &input,
+                                         vector<LogicalType> &return_types, vector<Identifier> &names) {
+	auto result = make_uniq<ArgumentRowBindData>();
+	result->argument = input.inputs[0];
+	return_types.push_back(result->argument.type());
+	names.emplace_back("argument");
+	return std::move(result);
+}
+
+unique_ptr<GlobalTableFunctionState> ArgumentRowInit(ClientContext &context, TableFunctionInitInput &input) {
+	return make_uniq<ArgumentRowState>();
+}
+
+void ArgumentRowScan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
+	auto &state = input.global_state->Cast<ArgumentRowState>();
+	if (state.done) {
+		return;
+	}
+	output.data[0].Reference(input.bind_data->Cast<ArgumentRowBindData>().argument, count_t(1));
+	output.SetChildCardinality(1);
+	state.done = true;
+}
+
 void RegisterFunction(DatabaseInstance &db, ScalarFunction function) {
 	ExtensionLoader loader(db, "overload_test");
 	loader.RegisterFunction(std::move(function));
 }
 
-// Adds the pending overload while a call that it overloads is bound, as autoloading an extension does
+void RegisterFunction(DatabaseInstance &db, TableFunction function) {
+	ExtensionLoader loader(db, "overload_test");
+	loader.RegisterFunction(std::move(function));
+}
+
+// Adds the pending overloads while a call that they overload is bound, as autoloading an extension does
 unique_ptr<FunctionData> RegisterOverloadBind(BindScalarFunctionInput &input) {
+	auto &db = DatabaseInstance::GetDatabase(input.GetClientContext());
 	if (pending_overload) {
 		auto overload = std::move(*pending_overload);
 		pending_overload.reset();
-		RegisterFunction(DatabaseInstance::GetDatabase(input.GetClientContext()), std::move(overload));
+		RegisterFunction(db, std::move(overload));
+	}
+	if (pending_table_overload) {
+		auto overload = std::move(*pending_table_overload);
+		pending_table_overload.reset();
+		RegisterFunction(db, std::move(overload));
 	}
 	return nullptr;
 }
@@ -46,10 +91,17 @@ unique_ptr<ScalarFunction> EchoOverload(const string &name, vector<LogicalType> 
 	return make_uniq<ScalarFunction>(Identifier(name), std::move(arguments), LogicalType::VARCHAR, EchoFunction);
 }
 
-//! Registers outer_function(INTEGER), and inner_function() whose bind adds the pending overload
+unique_ptr<TableFunction> ArgumentRowOverload(const string &name, const LogicalType &argument) {
+	return make_uniq<TableFunction>(Identifier(name), vector<LogicalType> {argument}, ArgumentRowScan, ArgumentRowBind,
+	                                ArgumentRowInit);
+}
+
+//! Registers outer_function(INTEGER), outer_table_function(INTEGER), and inner_function() whose bind adds the pending
+//! overloads
 void RegisterTestFunctions(DuckDB &db) {
 	RegisterFunction(*db.instance,
 	                 ScalarFunction("outer_function", {LogicalType::INTEGER}, LogicalType::INTEGER, AddOneFunction));
+	RegisterFunction(*db.instance, std::move(*ArgumentRowOverload("outer_table_function", LogicalType::INTEGER)));
 	ScalarFunction inner("inner_function", {}, LogicalType::VARCHAR, DuckFunction);
 	inner.SetBindCallback(RegisterOverloadBind);
 	RegisterFunction(*db.instance, std::move(inner));
@@ -79,6 +131,22 @@ TEST_CASE("Test adding an overload of a function while one of its arguments is b
 	result = con.Query("SELECT outer_function('duck'), outer_function(1)");
 	REQUIRE(CHECK_COLUMN(result, 0, {"duck"}));
 	REQUIRE(CHECK_COLUMN(result, 1, {2}));
+}
+
+TEST_CASE("Test adding an overload of a table function while one of its parameters is bound", "[api]") {
+	DuckDB db(nullptr);
+	RegisterTestFunctions(db);
+	Connection con(db);
+
+	// the call is bound with the overload that binding its parameter adds
+	pending_table_overload = ArgumentRowOverload("outer_table_function", LogicalType::VARCHAR);
+	auto result = con.Query("SELECT * FROM outer_table_function(inner_function())");
+	REQUIRE(CHECK_COLUMN(result, 0, {"duck"}));
+	REQUIRE(!pending_table_overload);
+	result = con.Query("SELECT * FROM outer_table_function('duck')");
+	REQUIRE(CHECK_COLUMN(result, 0, {"duck"}));
+	result = con.Query("SELECT * FROM outer_table_function(1)");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 }
 
 TEST_CASE("Test adding an overload of a lambda function while its lambda is bound", "[api]") {

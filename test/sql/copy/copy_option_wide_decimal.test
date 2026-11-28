@@ -1,5 +1,5 @@
 # name: test/sql/copy/copy_option_wide_decimal.test
-# description: A decimal literal wider than 38 digits as a COPY option is a DOUBLE, which every reading engine holds when the COPY is stored in a view or a trigger
+# description: A decimal literal wider than 38 digits in a generic option list is a DOUBLE, which every reading engine holds when the COPY is stored in a view or a trigger
 # group: [copy]
 
 load {TEST_DIR}/copy_option_wide_decimal.db
@@ -108,3 +108,73 @@ query I
 SELECT x FROM wide
 ----
 1
+
+# the other statements with such an option list read the same DOUBLE
+
+# COPY FROM rounds the DOUBLE to its integer option, which is 3.5 for this number
+statement ok
+COPY (SELECT range AS a FROM range(6)) TO '{TEST_DIR}/copy_option_wide_decimal_rows.csv' (FORMAT csv, HEADER false);
+
+statement ok
+CREATE TABLE skipped (a INTEGER);
+
+statement ok
+COPY skipped FROM '{TEST_DIR}/copy_option_wide_decimal_rows.csv' (FORMAT csv, HEADER false, SKIP 3.49999999999999999999999999999999999999);
+
+query II
+SELECT count(*), min(a) FROM skipped
+----
+2	4
+
+# EXPORT DATABASE hands its options to COPY
+statement error
+EXPORT DATABASE '{TEST_DIR}/copy_option_wide_decimal_export' (FORMAT csv, DELIMITER 12345678901234567890123456789012345678.9);
+----
+the argument "1.2345678901234568e+37" of type DOUBLE could not be cast as this type
+
+# ATTACH and CONNECT name the value of an option they refuse
+statement error
+ATTACH '{TEST_DIR}/copy_option_wide_decimal_attach.db' AS attached (STORAGE_VERSION 12345678901234567890123456789012345678.9);
+----
+The version string '1.2345678901234568e+37' is not a known DuckDB version
+
+statement error
+CONNECT '{TEST_DIR}/copy_option_wide_decimal_attach.db' (STORAGE_VERSION 12345678901234567890123456789012345678.9);
+----
+The version string '1.2345678901234568e+37' is not a known DuckDB version
+
+# a temporary secret and a resource type do not survive a restart of the database
+require skip_reload
+
+# a secret keeps the text of the value
+statement ok
+CREATE SECRET wide_secret (TYPE http, HTTP_PROXY 12345678901234567890123456789012345678.9);
+
+query I
+SELECT regexp_extract(secret_string, 'http_proxy=([^;]*)', 1) FROM duckdb_secrets() WHERE name = 'wide_secret'
+----
+1.2345678901234568e+37
+
+# the create function of an external resource gets the text of the value
+statement ok
+CREATE MACRO resource_create(p) AS TABLE SELECT p AS handle;
+
+statement ok
+CREATE MACRO resource_status(h) AS TABLE SELECT 'ready' AS state, MAP {'uri': '{TEST_DIR}/copy_option_wide_decimal_resource.db', 'attached_db_type': 'duckdb'} AS result;
+
+statement ok
+CREATE MACRO resource_destroy(h) AS TABLE SELECT 'gone' AS status;
+
+statement ok
+CALL register_external_resource_type('copy_option@local', kind := 'catalog', create_function := 'resource_create', status_function := 'resource_status', destroy_function := 'resource_destroy');
+
+statement ok
+CREATE EXTERNAL RESOURCE 'copy_option@local' AS wide_resource (some_param 12345678901234567890123456789012345678.9);
+
+query I
+SELECT handle FROM duckdb_external_resources() WHERE name = 'wide_resource'
+----
+{some_param=1.2345678901234568e+37}
+
+statement ok
+DESTROY EXTERNAL RESOURCE wide_resource;

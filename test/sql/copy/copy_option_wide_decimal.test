@@ -146,14 +146,18 @@ The version string '1.2345678901234568e+37' is not a known DuckDB version
 # a temporary secret and a resource type do not survive a restart of the database
 require skip_reload
 
-# a secret keeps the text of the value
+# a secret keeps the text of the value, and a zero the sign it is written with
 statement ok
 CREATE SECRET wide_secret (TYPE http, HTTP_PROXY 12345678901234567890123456789012345678.9);
 
-query I
-SELECT regexp_extract(secret_string, 'http_proxy=([^;]*)', 1) FROM duckdb_secrets() WHERE name = 'wide_secret'
+statement ok
+CREATE SECRET negative_zero_secret (TYPE http, HTTP_PROXY -0.0000000000000000000000000000000000000000);
+
+query II
+SELECT name, regexp_extract(secret_string, 'http_proxy=([^;]*)', 1) FROM duckdb_secrets() ORDER BY name
 ----
-1.2345678901234568e+37
+negative_zero_secret	-0.0
+wide_secret	1.2345678901234568e+37
 
 # the create function of an external resource gets the text of the value
 statement ok

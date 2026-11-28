@@ -5,7 +5,7 @@
 require json
 
 statement ok
-SET memory_limit = '2MB';
+SET memory_limit = '1500KB';
 
 # the JSON document of 30000 elements does not fit the limit
 statement error

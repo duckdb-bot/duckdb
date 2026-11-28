@@ -1,0 +1,88 @@
+# name: test/sql/function/timestamp/test_icu_time_bucket_range_ends.test
+# description: time_bucket on TIMESTAMPTZ with a width in microseconds when the distance from the origin does not fit in an int64 (duckdblabs/bot-issue-tracker#605)
+# group: [timestamp]
+
+require icu
+
+statement ok
+SET Calendar = 'gregorian';
+
+statement ok
+SET TimeZone = 'UTC';
+
+# the first timestamps of the range, which the default origin lies too far above
+query II
+SELECT epoch_us(time_bucket(INTERVAL '1 microsecond', make_timestamptz(-9223372036854775806))), epoch_us(time_bucket(INTERVAL '2 microseconds', make_timestamptz(-9223372036854775807 - 1)));
+----
+-9223372036854775806	-9223372036854775808
+
+query I
+SELECT time_bucket(INTERVAL '1 hour', TIMESTAMPTZ '290300-06-15 (BC) 12:34:56+00');
+----
+290300-06-15 (BC) 12:00:00+00
+
+# the same with an offset and with a time zone
+query II
+SELECT time_bucket(INTERVAL '1 hour', TIMESTAMPTZ '290300-06-15 (BC) 12:34:56+00', INTERVAL '10 minutes'), time_bucket(INTERVAL '1 hour', TIMESTAMPTZ '290300-06-15 (BC) 12:34:56+00', 'Asia/Kolkata');
+----
+290300-06-15 (BC) 12:10:00+00	290300-06-15 (BC) 12:30:00+00
+
+query I
+SELECT epoch_us(time_bucket(INTERVAL '1 microsecond', make_timestamptz(-9223372036854775806), 'Asia/Tokyo'));
+----
+-9223372036854775806
+
+# a bucket that the timestamp starts, whose distance from the origin does not fit
+query I
+SELECT time_bucket(INTERVAL '10 microseconds', make_timestamptz(9223372036854775806), make_timestamptz(-4));
+----
+294247-01-10 04:00:54.775806+00
+
+query I
+SELECT time_bucket(INTERVAL '7 microseconds', make_timestamptz(9223372036854775806), make_timestamptz(-5));
+----
+294247-01-10 04:00:54.775802+00
+
+query I
+SELECT epoch_us(time_bucket(INTERVAL '9223372036854775807 microseconds', make_timestamptz(9223372036854775806), make_timestamptz(-4)));
+----
+9223372036854775803
+
+query II
+SELECT epoch_us(time_bucket(INTERVAL '10 microseconds', make_timestamptz(-9223372036854775806), make_timestamptz(4))), epoch_us(time_bucket(INTERVAL '10 microseconds', make_timestamptz(-9223372036854775807 - 1), make_timestamptz(2)));
+----
+-9223372036854775806	-9223372036854775808
+
+# the last years of the range with an origin before the epoch
+query I
+SELECT time_bucket(INTERVAL '1 hour', TIMESTAMPTZ '294247-01-01 10:30:00+00', TIMESTAMPTZ '1900-01-01 00:00:00+00');
+----
+294247-01-01 10:00:00+00
+
+# widths, offsets, origins and time zones that are not constant
+statement ok
+CREATE TABLE range_ends(w INTERVAL, ts TIMESTAMPTZ, shift INTERVAL, origin TIMESTAMPTZ, tz VARCHAR);
+
+statement ok
+INSERT INTO range_ends VALUES
+	(INTERVAL '1 microsecond', make_timestamptz(-9223372036854775806), INTERVAL '-2 microseconds', make_timestamptz(9223372036854775806), 'Asia/Tokyo'),
+	(INTERVAL '1 hour', TIMESTAMPTZ '290300-06-15 (BC) 12:34:56+00', INTERVAL '10 minutes', TIMESTAMPTZ '2000-01-01 00:10:00+00', 'UTC'),
+	(INTERVAL '10 microseconds', make_timestamptz(9223372036854775806), INTERVAL '6 microseconds', make_timestamptz(-4), 'America/New_York');
+
+query IIII
+SELECT time_bucket(w, ts), time_bucket(w, ts, shift), time_bucket(w, ts, origin), time_bucket(w, ts, tz) FROM range_ends ORDER BY ts;
+----
+290309-12-21 (BC) 19:59:05.224194+00	290309-12-21 (BC) 19:59:05.224194+00	290309-12-21 (BC) 19:59:05.224194+00	290309-12-21 (BC) 19:59:05.224194+00
+290300-06-15 (BC) 12:00:00+00	290300-06-15 (BC) 12:10:00+00	290300-06-15 (BC) 12:10:00+00	290300-06-15 (BC) 12:00:00+00
+294247-01-10 04:00:54.7758+00	294247-01-10 04:00:54.775806+00	294247-01-10 04:00:54.775806+00	294247-01-10 04:00:54.7758+00
+
+# a bucket that starts below the range is no timestamp
+statement error
+SELECT time_bucket(INTERVAL '10 microseconds', make_timestamptz(-9223372036854775806), make_timestamptz(5));
+----
+Overflow in TIME_BUCKET
+
+statement error
+SELECT time_bucket(INTERVAL '1 hour', make_timestamptz(-9223372036854775806));
+----
+Overflow in TIME_BUCKET

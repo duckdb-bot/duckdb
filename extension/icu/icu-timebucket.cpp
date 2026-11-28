@@ -58,19 +58,28 @@ struct ICUTimeBucket : public ICUDateFunc {
 		}
 	}
 
+	static inline int64_t PositiveRemainder(int64_t value, int64_t width) {
+		auto remainder = value % width;
+		return remainder < 0 ? remainder + width : remainder;
+	}
+
 	static inline timestamp_tz_t WidthConvertibleToMicrosCommon(int64_t bucket_width_micros, const timestamp_tz_t ts,
-	                                                            const timestamp_tz_t origin, TZCalendar &calendar) {
+	                                                            const timestamp_tz_t origin) {
 		if (!bucket_width_micros) {
 			throw OutOfRangeException("Can't bucket using zero microseconds");
 		}
-		int64_t ts_micros = SubtractOperatorOverflowCheck::Operation<int64_t, int64_t, int64_t>(ts.value, origin.value);
-		int64_t result_micros = (ts_micros / bucket_width_micros) * bucket_width_micros;
-		if (ts_micros < 0 && ts_micros % bucket_width_micros != 0) {
-			result_micros =
-			    SubtractOperatorOverflowCheck::Operation<int64_t, int64_t, int64_t>(result_micros, bucket_width_micros);
+		// the distance past the start of the bucket, from remainders as the distance from the origin may overflow
+		auto remainder =
+		    PositiveRemainder(ts.value, bucket_width_micros) - PositiveRemainder(origin.value, bucket_width_micros);
+		if (remainder < 0) {
+			remainder += bucket_width_micros;
+		}
+		timestamp_tz_t bucket;
+		if (!TrySubtractOperator::Operation(ts.value, remainder, bucket.value) || !bucket.IsFinite()) {
+			throw OutOfRangeException("Overflow in TIME_BUCKET: the result is not a finite TIMESTAMP");
 		}
 
-		return Add(calendar, origin, interval_t {0, 0, result_micros});
+		return bucket;
 	}
 
 	//! Add resolves a local time that occurs twice (e.g. when the clocks are turned back) to its latter occurrence.
@@ -186,7 +195,7 @@ struct ICUTimeBucket : public ICUDateFunc {
 				return ts;
 			}
 			const timestamp_tz_t origin(DEFAULT_ORIGIN_MICROS_1);
-			return WidthConvertibleToMicrosCommon(bucket_width.micros, ts, origin, calendar);
+			return WidthConvertibleToMicrosCommon(bucket_width.micros, ts, origin);
 		}
 	};
 
@@ -234,8 +243,7 @@ struct ICUTimeBucket : public ICUDateFunc {
 				return ts;
 			}
 			const timestamp_tz_t origin(DEFAULT_ORIGIN_MICROS_1);
-			return Add(calendar,
-			           WidthConvertibleToMicrosCommon(bucket_width.micros, Sub(calendar, ts, offset), origin, calendar),
+			return Add(calendar, WidthConvertibleToMicrosCommon(bucket_width.micros, Sub(calendar, ts, offset), origin),
 			           offset);
 		}
 	};
@@ -289,7 +297,7 @@ struct ICUTimeBucket : public ICUDateFunc {
 			if (!ts.IsFinite()) {
 				return ts;
 			}
-			return WidthConvertibleToMicrosCommon(bucket_width.micros, ts, origin, calendar);
+			return WidthConvertibleToMicrosCommon(bucket_width.micros, ts, origin);
 		}
 	};
 
@@ -339,7 +347,7 @@ struct ICUTimeBucket : public ICUDateFunc {
 			if (!ts.IsFinite()) {
 				return ts;
 			}
-			return WidthConvertibleToMicrosCommon(bucket_width.micros, ts, origin, calendar);
+			return WidthConvertibleToMicrosCommon(bucket_width.micros, ts, origin);
 		}
 	};
 

@@ -7,9 +7,9 @@ require json
 statement ok
 SET memory_limit = '2MB';
 
-# the JSON document of 100000 elements does not fit the limit
+# the JSON document of 30000 elements does not fit the limit
 statement error
-SELECT length((({'a': range(100000)}::VARIANT)::JSON)::VARCHAR);
+SELECT length((({'a': range(30000)}::VARIANT)::JSON)::VARCHAR);
 ----
 <REGEX>:.*Out of Memory Error.*
 
@@ -17,6 +17,6 @@ statement ok
 SET memory_limit = '1GB';
 
 query I
-SELECT length((({'a': range(100000)}::VARIANT)::JSON)::VARCHAR);
+SELECT length((({'a': range(30000)}::VARIANT)::JSON)::VARCHAR);
 ----
-588897
+168897

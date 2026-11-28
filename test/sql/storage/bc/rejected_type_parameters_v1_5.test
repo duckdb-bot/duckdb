@@ -2,9 +2,17 @@
 # description: A cast that v1.5 stored with type parameters its type does not accept can be written back in the format of the file
 # group: [bc]
 
-# data/storage/rejected_type_parameters_v1_5.db.gz was written by DuckDB v1.5.6 with storage version v1.5.1. Its views
-# w and w_text and its macro m cast to DECIMAL(18.0, 3.0) and DECIMAL('18', '3') inside an argument that the macro
-# keep_one drops, so the casts are stored and never bound
+# data/storage/rejected_type_parameters_v1_5.db.gz was written by DuckDB v1.5.6 at storage version v1.5.0, with:
+#   ATTACH 'rejected_type_parameters_v1_5.db' AS old (STORAGE_VERSION 'v1.5.0');
+#   CREATE MACRO old.keep_one(x) AS 1;
+#   CREATE TABLE old.log (note VARCHAR);
+#   CREATE VIEW old.w AS SELECT old.keep_one(1::DECIMAL(18.0, 3.0)) AS x;
+#   CREATE VIEW old.w_text AS SELECT old.keep_one(1::DECIMAL('18', '3')) AS x;
+#   CREATE MACRO old.m() AS old.keep_one(1::DECIMAL(18.0, 3.0));
+#   INSERT INTO old.log VALUES ('written by v1.5.6');
+#   CHECKPOINT old;
+# The macro keep_one drops its argument, so the casts of the views w and w_text and of the macro m are stored and never
+# bound
 require vector_size 2048
 
 unzip data/storage/rejected_type_parameters_v1_5.db.gz {TEST_DIR}/rejected_type_parameters_v1_5.db
@@ -50,8 +58,16 @@ SELECT count(*) FROM old.log
 statement ok
 DETACH old
 
-# data/storage/rejected_type_parameters_v1_0.db.gz was written by DuckDB v1.5.6 with storage version v1.0.0, which
-# stores such a target as a USER type. Its views cast to DECIMAL(0, 3), DECIMAL('foo') and ENUM('a', 'a')
+# data/storage/rejected_type_parameters_v1_0.db.gz was written by DuckDB v1.5.6 at storage version v1.0.0, which stores
+# such a target as a USER type, with:
+#   ATTACH 'rejected_type_parameters_v1_0.db' AS old (STORAGE_VERSION 'v1.0.0');
+#   CREATE MACRO old.keep_one(x) AS 1;
+#   CREATE TABLE old.log (note VARCHAR);
+#   CREATE VIEW old.w_width AS SELECT old.keep_one(1::DECIMAL(0, 3)) AS x;
+#   CREATE VIEW old.w_text AS SELECT old.keep_one(1::DECIMAL('foo')) AS x;
+#   CREATE VIEW old.w_enum AS SELECT old.keep_one(1::ENUM('a', 'a')) AS x;
+#   INSERT INTO old.log VALUES ('written by v1.5.6');
+#   CHECKPOINT old;
 unzip data/storage/rejected_type_parameters_v1_0.db.gz {TEST_DIR}/rejected_type_parameters_v1_0.db
 
 statement ok

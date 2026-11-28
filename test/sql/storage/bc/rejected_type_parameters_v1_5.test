@@ -188,6 +188,11 @@ DETACH db
 statement ok
 ATTACH '{TEST_DIR}/rejected_type_parameters_cast_parameter.db' AS db
 
+query I
+SELECT regexp_matches(sql, 'unknown_type\(.*4\.0.*2\.0.*\)') FROM duckdb_views() WHERE database_name = 'db'
+----
+true
+
 statement ok
 CREATE TABLE db.unrelated (i INTEGER)
 
@@ -199,6 +204,12 @@ DETACH db
 
 statement ok
 ATTACH '{TEST_DIR}/rejected_type_parameters_cast_parameter.db' AS db
+
+# both parameters are still there, whichever way they are spelled
+query I
+SELECT regexp_matches(sql, 'unknown_type\(.*4\.0.*2\.0.*\)') FROM duckdb_views() WHERE database_name = 'db'
+----
+true
 
 query I
 SELECT x FROM db.w

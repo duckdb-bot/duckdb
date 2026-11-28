@@ -13,7 +13,7 @@
 #   CHECKPOINT old;
 # The macro keep_one drops its argument, so the casts of the views w and w_text and of the macro m are stored and never
 # bound
-require vector_size 2048
+require exact_vector_size 2048
 
 unzip data/storage/rejected_type_parameters_v1_5.db.gz {TEST_DIR}/rejected_type_parameters_v1_5.db
 

@@ -11,7 +11,7 @@
 #   CHECKPOINT old;
 # The casts of the view v and of the macro to_crs84 run, but v1.5 stored their target unbound, and a type with a
 # coordinate system cannot be bound without a connection
-require vector_size 2048
+require exact_vector_size 2048
 
 unzip data/storage/geometry_crs_cast_v1_5.db.gz {TEST_DIR}/geometry_crs_cast_v1_5.db
 

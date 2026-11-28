@@ -1,5 +1,5 @@
 # name: test/sql/copy/copy_option_wide_decimal.test
-# description: A decimal literal wider than 38 digits in a generic option list is a DOUBLE, which every reading engine holds when the COPY is stored in a view or a trigger
+# description: A decimal literal wider than 38 digits in an option list is a DOUBLE, also in a stored COPY
 # group: [copy]
 
 load {TEST_DIR}/copy_option_wide_decimal.db
@@ -34,6 +34,10 @@ CREATE VIEW narrow AS SELECT keep_one((WITH c AS (COPY (SELECT 1 AS x) TO '{TEST
 statement ok
 CREATE VIEW text_option AS SELECT keep_one((WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, some_option '123456789012345678901234567890123456789.0')) SELECT 1)) AS x;
 
+# a macro body stores the COPY as well, and a zero keeps the sign it is written with
+statement ok
+CREATE MACRO negative_zero_option() AS keep_one((WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, some_option -0.0000000000000000000000000000000000000000)) SELECT 1));
+
 # a statement trigger stores the COPY of its body without a macro
 statement ok
 CREATE TABLE trigger_table (s INTEGER);
@@ -63,6 +67,12 @@ SELECT trigger_name, regexp_extract(sql, '"row_group_size" (.*) \)\) INSERT', 1)
 exact_trigger	100000.00000000000000000000000000000000
 wide_trigger	100000.0
 
+# a DOUBLE negative zero is written as a cast
+query I
+SELECT regexp_extract(macro_definition, '"some_option" (?:CAST\()?''(-?0\.0)''', 1) FROM duckdb_functions() WHERE function_name = 'negative_zero_option'
+----
+-0.0
+
 # the options are read back from the WAL
 restart
 
@@ -81,6 +91,11 @@ SELECT trigger_name, regexp_extract(sql, '"row_group_size" (.*) \)\) INSERT', 1)
 ----
 exact_trigger	100000.00000000000000000000000000000000
 wide_trigger	100000.0
+
+query I
+SELECT regexp_extract(macro_definition, '"some_option" (?:CAST\()?''(-?0\.0)''', 1) FROM duckdb_functions() WHERE function_name = 'negative_zero_option'
+----
+-0.0
 
 # and from the checkpointed catalog
 statement ok
@@ -103,6 +118,11 @@ SELECT trigger_name, regexp_extract(sql, '"row_group_size" (.*) \)\) INSERT', 1)
 ----
 exact_trigger	100000.00000000000000000000000000000000
 wide_trigger	100000.0
+
+query I
+SELECT regexp_extract(macro_definition, '"some_option" (?:CAST\()?''(-?0\.0)''', 1) FROM duckdb_functions() WHERE function_name = 'negative_zero_option'
+----
+-0.0
 
 query I
 SELECT x FROM wide

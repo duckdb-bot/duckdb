@@ -331,7 +331,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		// Use the existing entry to create the altered entry
 		value = entry->AlterEntry(transaction, alter_info);
 		if (!value) {
-			// alter failed, but did not result in an error
+			// the alter produced no new entry, since it changed nothing or altered the entry in place
 			return true;
 		}
 	}

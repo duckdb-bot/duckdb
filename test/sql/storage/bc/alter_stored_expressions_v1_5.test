@@ -57,12 +57,18 @@ INSERT INTO old.defaults (i, n) VALUES (2, 20)
 statement ok
 INSERT INTO old.generated VALUES (2, 20)
 
+query IT
+SELECT i, g FROM old.generated ORDER BY i
+----
+1	1POINT (0 0)
+2	2POINT (0 0)
+
 statement error
 INSERT INTO old.checked VALUES (2000, 20)
 ----
 CHECK constraint failed
 
-# a statement that adds no expression is not held up by the stored ones
+# a statement that adds nothing the check refuses is not held up by the stored expressions
 statement ok
 ALTER TABLE old.defaults ADD COLUMN k INTEGER
 
@@ -108,8 +114,26 @@ ALTER TABLE old.checked ADD COLUMN k INTEGER DEFAULT 5
 statement ok
 ALTER TABLE old.checked DROP COLUMN n
 
+# a rename rewrites the column in the stored CHECK and in the stored generated expression
 statement ok
-ALTER TABLE old.generated RENAME COLUMN n TO m
+ALTER TABLE old.checked RENAME COLUMN i TO j
+
+statement error
+INSERT INTO old.checked (j) VALUES (2000)
+----
+CHECK constraint failed
+
+statement ok
+INSERT INTO old.checked (j) VALUES (3)
+
+statement ok
+ALTER TABLE old.generated RENAME COLUMN i TO j
+
+query IT
+SELECT j, g FROM old.generated ORDER BY j
+----
+1	1POINT (0 0)
+2	2POINT (0 0)
 
 # an expression that the statement adds is checked like one of CREATE TABLE, and the error names that expression
 statement error
@@ -120,7 +144,7 @@ DECIMAL columns wider than 38 digits are not supported in storage versions prior
 statement error
 ALTER TABLE old.defaults ALTER COLUMN m SET DEFAULT old.keep_one(1::DECIMAL(18.0, 3.0))
 ----
-does not accept type parameters
+Binder Error: Type "DECIMAL" does not accept type parameters
 
 statement error
 ALTER TABLE old.defaults ADD COLUMN s.w VARCHAR DEFAULT CAST(1 AS DECIMAL(50,4))::VARCHAR
@@ -130,12 +154,12 @@ DECIMAL columns wider than 38 digits are not supported in storage versions prior
 statement error
 ALTER TABLE old.generated ADD COLUMN bad VARCHAR DEFAULT CAST(CAST('POINT(1 1)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)
 ----
-without a connection
+Binder Error: Cannot create GEOMETRY type with coordinate system without a connection
 
 statement error
 CREATE TABLE old.fresh (i INTEGER, d INTEGER DEFAULT old.keep_one(1::DECIMAL(18.0, 3.0)))
 ----
-does not accept type parameters
+Binder Error: Type "DECIMAL" does not accept type parameters
 
 # the refused statements left the table as it was, so it stays writable
 query TTT
@@ -152,7 +176,7 @@ INSERT INTO old.defaults (i, m) VALUES (3, 30)
 statement ok
 UPDATE old.defaults SET m = 11 WHERE i = 1
 
-# each stored default can be dropped or replaced while the other one is still there
+# a stored default can be dropped while the other one is still there, then the other one is replaced
 statement ok
 ALTER TABLE old.defaults ALTER COLUMN d DROP DEFAULT
 
@@ -196,10 +220,10 @@ g	VARCHAR	'none'	NULL
 query I
 SELECT sql FROM duckdb_tables() WHERE database_name = 'old' AND table_name IN ('checked', 'generated') ORDER BY table_name
 ----
-CREATE TABLE checked(i INTEGER, k INTEGER DEFAULT(5), CHECK((i < (1000 + "old".keep_one(CAST(1 AS DECIMAL(50, 4)))))));
-CREATE TABLE "generated"(i INTEGER, m INTEGER);
+CREATE TABLE checked(j INTEGER, k INTEGER DEFAULT(5), CHECK((j < (1000 + "old".keep_one(CAST(1 AS DECIMAL(50, 4)))))));
+CREATE TABLE "generated"(j INTEGER, n INTEGER);
 
-# the struct default that the field statements rewrote is replayed without binding it
+# the struct default that the field statements rewrote still applies after the replay
 statement ok
 INSERT INTO old.defaults (i, m) VALUES (5, 50)
 
@@ -219,12 +243,68 @@ INSERT INTO old.defaults (i, m) VALUES (5, 51)
 Duplicate key
 
 query II
-SELECT i, k FROM old.checked
+SELECT j, k FROM old.checked ORDER BY j
 ----
 1	5
+3	5
 
 query II
-SELECT i, m FROM old.generated ORDER BY i
+SELECT j, n FROM old.generated ORDER BY j
 ----
 1	10
 2	20
+
+statement ok
+DETACH old
+
+# data/storage/alter_stored_expressions_wal_v1_5.db.gz and .db.wal.gz were written by DuckDB v1.5.6 at storage version v1.5.0 with
+#   ATTACH 'alter_stored_expressions_wal_v1_5.db' AS old (STORAGE_VERSION 'v1.5.0');
+#   CREATE MACRO old.keep_one(x) AS 1;
+#   CREATE TABLE old.t (i INTEGER, v VARCHAR, s STRUCT(x INTEGER));
+#   INSERT INTO old.t VALUES (1, 'a', {'x': 1});
+#   CHECKPOINT old;
+#   PRAGMA disable_checkpoint_on_shutdown;
+#   SET wal_autocheckpoint = '1TB';
+#   ALTER TABLE old.t ALTER COLUMN v SET DEFAULT CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR);
+#   ALTER TABLE old.t ADD COLUMN w INTEGER DEFAULT old.keep_one(1::DECIMAL(50, 4));
+#   ALTER TABLE old.t ADD COLUMN s.y VARCHAR DEFAULT CAST(CAST('POINT(1 1)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR);
+#   INSERT INTO old.t (i) VALUES (2);
+# the three ALTER statements are in the write ahead log, which replays them as v1.5 committed them
+unzip data/storage/alter_stored_expressions_wal_v1_5.db.gz {TEST_DIR}/alter_stored_expressions_wal_v1_5.db
+
+unzip data/storage/alter_stored_expressions_wal_v1_5.db.wal.gz {TEST_DIR}/alter_stored_expressions_wal_v1_5.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/alter_stored_expressions_wal_v1_5.db' AS old
+
+query TT
+SELECT column_name, column_default FROM duckdb_columns() WHERE database_name = 'old' AND table_name = 't' AND column_default IS NOT NULL ORDER BY column_name
+----
+v	CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)
+w	"old".keep_one(CAST(1 AS DECIMAL(50, 4)))
+
+statement ok
+INSERT INTO old.t (i) VALUES (3)
+
+query ITTI
+SELECT i, v, s, w FROM old.t ORDER BY i
+----
+1	a	{'x': 1, 'y': 'POINT (1 1)'}	1
+2	POINT (0 0)	NULL	1
+3	POINT (0 0)	NULL	1
+
+# the same statements are refused when they are run now
+statement error
+ALTER TABLE old.t ALTER COLUMN v SET DEFAULT CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)
+----
+Binder Error: Cannot create GEOMETRY type with coordinate system without a connection
+
+statement error
+ALTER TABLE old.t ADD COLUMN w2 INTEGER DEFAULT old.keep_one(1::DECIMAL(50, 4))
+----
+DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE old.t ADD COLUMN s.z VARCHAR DEFAULT CAST(CAST('POINT(1 1)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)
+----
+Binder Error: Cannot create GEOMETRY type with coordinate system without a connection

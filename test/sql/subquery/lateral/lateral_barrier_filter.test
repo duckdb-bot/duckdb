@@ -51,6 +51,31 @@ SELECT count(*) FROM strings WHERE EXISTS (SELECT 1 FROM unnest(strings.xs)) AND
 ----
 1
 
+# a lateral join with an ordinality column or a LIMIT is planned as a delim join
+query I
+SELECT count(*) FROM strings, unnest(strings.xs) WITH ORDINALITY u(x, o)
+WHERE __internal_barrier(strings.s::INTEGER = 42);
+----
+1
+
+query I
+SELECT count(*) FROM strings, unnest(strings.xs) WITH ORDINALITY u(x, o)
+WHERE list_filter([strings.s], lambda v: __internal_barrier(v::INTEGER = 42)) <> [];
+----
+1
+
+query I
+SELECT count(*) FROM strings, (SELECT x FROM unnest(strings.xs) t(x) LIMIT 1) u
+WHERE __internal_barrier(strings.s::INTEGER = 42);
+----
+1
+
+query I
+SELECT count(*) FROM strings, (SELECT x FROM unnest(strings.xs) t(x) LIMIT 1) u
+WHERE list_filter([strings.s], lambda v: __internal_barrier(v::INTEGER = 42)) <> [];
+----
+1
+
 # a volatile barrier filter runs once for every row of the lateral join
 statement ok
 CREATE SEQUENCE seq;
@@ -84,6 +109,12 @@ WHERE list_filter([strings.s], lambda v: __internal_barrier(v::INTEGER = 42)) <>
 
 query I
 SELECT count(*) FROM strings, (SELECT x FROM unnest(strings.xs) t(x) WHERE x > 0) u
+WHERE list_filter([strings.s], lambda v: __internal_barrier(v::INTEGER = 42)) <> [];
+----
+1
+
+query I
+SELECT count(*) FROM strings, unnest(strings.xs) WITH ORDINALITY u(x, o)
 WHERE list_filter([strings.s], lambda v: __internal_barrier(v::INTEGER = 42)) <> [];
 ----
 1

@@ -267,9 +267,10 @@ DETACH old
 #   SET wal_autocheckpoint = '1TB';
 #   ALTER TABLE old.t ALTER COLUMN v SET DEFAULT CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR);
 #   ALTER TABLE old.t ALTER COLUMN n SET DEFAULT old.keep_one(1::DECIMAL(50, 4));
+#   ALTER TABLE old.t ADD COLUMN IF NOT EXISTS q GEOMETRY('OGC:CRS84') DEFAULT CAST('POINT(2 2)' AS GEOMETRY('OGC:CRS84'));
 #   ALTER TABLE old.t ADD COLUMN s.y VARCHAR DEFAULT CAST(CAST('POINT(1 1)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR);
 #   INSERT INTO old.t (i) VALUES (2);
-# the three ALTER statements are in the write ahead log, which replays them as v1.5 committed them
+# the four ALTER statements are in the write ahead log with their defaults, and are replayed as v1.5 committed them
 unzip data/storage/alter_stored_expressions_wal_v1_5.db.gz {TEST_DIR}/alter_stored_expressions_wal_v1_5.db
 
 unzip data/storage/alter_stored_expressions_wal_v1_5.db.wal.gz {TEST_DIR}/alter_stored_expressions_wal_v1_5.db.wal
@@ -281,17 +282,18 @@ query TT
 SELECT column_name, column_default FROM duckdb_columns() WHERE database_name = 'old' AND table_name = 't' AND column_default IS NOT NULL ORDER BY column_name
 ----
 n	"old".keep_one(CAST(1 AS DECIMAL(50, 4)))
+q	CAST('POINT(2 2)' AS GEOMETRY('OGC:CRS84'))
 v	CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)
 
 statement ok
 INSERT INTO old.t (i) VALUES (3)
 
-query ITIT
-SELECT i, v, n, s FROM old.t ORDER BY i
+query ITITT
+SELECT i, v, n, s, q FROM old.t ORDER BY i
 ----
-1	a	NULL	{'x': 1, 'y': 'POINT (1 1)'}
-2	POINT (0 0)	1	NULL
-3	POINT (0 0)	1	NULL
+1	a	NULL	{'x': 1, 'y': 'POINT (1 1)'}	POINT (2 2)
+2	POINT (0 0)	1	NULL	POINT (2 2)
+3	POINT (0 0)	1	NULL	POINT (2 2)
 
 # the same statements are refused when they are run now
 statement error
@@ -303,6 +305,11 @@ statement error
 ALTER TABLE old.t ALTER COLUMN n SET DEFAULT old.keep_one(1::DECIMAL(50, 4))
 ----
 DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE old.t ADD COLUMN IF NOT EXISTS q2 GEOMETRY('OGC:CRS84') DEFAULT CAST('POINT(2 2)' AS GEOMETRY('OGC:CRS84'))
+----
+Binder Error: Cannot create GEOMETRY type with coordinate system without a connection
 
 statement error
 ALTER TABLE old.t ADD COLUMN s.z VARCHAR DEFAULT CAST(CAST('POINT(1 1)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)

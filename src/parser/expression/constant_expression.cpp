@@ -25,7 +25,12 @@ Value ConstantExpression::GetValueForSerialization() const {
 	}
 	// the Value form is written for storage versions before v2.0.0, whose engines type a wider literal as DOUBLE
 	const auto unscaled = value.GetValueUnsafe<bignum_t>();
-	return Value::DOUBLE(DecimalHelper<bignum_t>::ToDouble(unscaled, DecimalType::GetScale(type)));
+	const auto nearest = DecimalHelper<bignum_t>::ToDouble(unscaled, DecimalType::GetScale(type));
+	if (nearest == 0 && StringUtil::StartsWith(literal.text, "-")) {
+		// a decimal zero has no sign, the DOUBLE of those engines keeps the one that is written
+		return Value::DOUBLE(-0.0);
+	}
+	return Value::DOUBLE(nearest);
 }
 
 unique_ptr<ParsedExpression> ConstantExpression::DeserializeConstant(const Value &value, Literal literal) {

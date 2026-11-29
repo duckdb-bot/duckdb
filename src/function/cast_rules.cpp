@@ -524,9 +524,6 @@ int64_t CastRules::ImplicitCast(const LogicalType &from, const LogicalType &to) 
 					auto &to_member_type = UnionType::GetMemberType(to, to_member_idx);
 
 					auto child_cost = ImplicitCast(from_member_type, to_member_type);
-					if (child_cost == -1) {
-						return -1;
-					}
 					cost = MaxValue(cost, child_cost);
 					found = true;
 					break;

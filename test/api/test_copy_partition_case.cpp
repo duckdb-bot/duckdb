@@ -72,42 +72,40 @@ public:
 	string PathSeparator(const string &) override {
 		return "/";
 	}
-	unique_ptr<FileHandle> OpenFile(const string &path, FileOpenFlags flags, optional_ptr<FileOpener> opener) override {
+	unique_ptr<FileHandle> OpenFile(Context &context, const string &path, FileOpenFlags flags) override {
 		lock_guard<mutex> guard(lock);
-		return local->OpenFile(Resolve(path), flags, opener);
+		return local->OpenFile(context, Resolve(context, path), flags);
 	}
-	bool FileExists(const string &path, optional_ptr<FileOpener> opener) override {
+	bool FileExists(Context &context, const string &path) override {
 		lock_guard<mutex> guard(lock);
-		return local->FileExists(Resolve(path), opener);
+		return local->FileExists(context, Resolve(context, path));
 	}
-	bool IsPipe(const string &, optional_ptr<FileOpener>) override {
+	bool IsPipe(Context &, const string &) override {
 		return false;
 	}
-	bool DirectoryExists(const string &path, optional_ptr<FileOpener> opener) override {
+	bool DirectoryExists(Context &context, const string &path) override {
 		lock_guard<mutex> guard(lock);
-		return local->DirectoryExists(Resolve(path), opener);
+		return local->DirectoryExists(context, Resolve(context, path));
 	}
-	bool CreateDirectoryExtended(const string &path, const CreateDirectoryOptions &options,
-	                             optional_ptr<FileOpener> opener) override {
+	bool CreateDirectoryExtended(Context &context, const string &path, const CreateDirectoryOptions &options) override {
 		lock_guard<mutex> guard(lock);
-		return local->CreateDirectoryExtended(Resolve(path), options, opener);
+		return local->CreateDirectoryExtended(context, Resolve(context, path), options);
 	}
-	bool RemoveDirectoryExtended(const string &path, const RemoveDirectoryOptions &options,
-	                             optional_ptr<FileOpener> opener) override {
+	bool RemoveDirectoryExtended(Context &context, const string &path, const RemoveDirectoryOptions &options) override {
 		lock_guard<mutex> guard(lock);
-		return local->RemoveDirectoryExtended(Resolve(path), options, opener);
+		return local->RemoveDirectoryExtended(context, Resolve(context, path), options);
 	}
-	bool ListFiles(const string &path, const std::function<void(const string &, bool)> &callback,
-	               FileOpener *opener) override {
+	bool ListFiles(Context &context, const string &path,
+	               const std::function<void(const string &, bool)> &callback) override {
 		lock_guard<mutex> guard(lock);
-		return local->ListFiles(Resolve(path), callback, opener);
+		return local->ListFiles(context, Resolve(context, path), callback);
 	}
-	optional<FileMetadata> GetStatsIfExists(const OpenFileInfo &file, optional_ptr<FileOpener> opener) override {
+	optional<FileMetadata> GetStatsIfExists(Context &context, const OpenFileInfo &file) override {
 		lock_guard<mutex> guard(lock);
 		if (mode == CaseMode::STATS_THROW) {
 			throw IOException("Cannot get the stats of \"%s\"", file.path);
 		}
-		auto metadata = local->GetStatsIfExists(OpenFileInfo(Resolve(file.path)), opener);
+		auto metadata = local->GetStatsIfExists(context, OpenFileInfo(Resolve(context, file.path)));
 		auto uppercase = file.path.find('A') != string::npos;
 		if (metadata && (mode == CaseMode::NO_IDENTITY || (mode == CaseMode::NO_UPPERCASE_IDENTITY && uppercase))) {
 			metadata->device_id = optional_idx();
@@ -115,45 +113,39 @@ public:
 		}
 		return metadata;
 	}
-	void MoveFile(const string &source, const string &target, optional_ptr<FileOpener> opener) override {
+	void MoveFile(Context &context, const string &source, const string &target) override {
 		lock_guard<mutex> guard(lock);
-		local->MoveFile(Resolve(source), Resolve(target), opener);
+		local->MoveFile(context, Resolve(context, source), Resolve(context, target));
 	}
-	void RemoveFile(const string &path, optional_ptr<FileOpener> opener) override {
+	void RemoveFile(Context &context, const string &path) override {
 		lock_guard<mutex> guard(lock);
-		local->RemoveFile(Resolve(path), opener);
+		local->RemoveFile(context, Resolve(context, path));
 	}
-	bool TryRemoveFile(const string &path, optional_ptr<FileOpener> opener) override {
+	bool TryRemoveFile(Context &context, const string &path) override {
 		lock_guard<mutex> guard(lock);
-		return local->TryRemoveFile(Resolve(path), opener);
+		return local->TryRemoveFile(context, Resolve(context, path));
 	}
 
 	static constexpr const char *PREFIX = "casetest://";
 
 private:
 	//! The local path of a name, matched to an existing entry regardless of case if the file system ignores case
-	string Resolve(const string &path) {
+	string Resolve(Context &context, const string &path) {
 		auto result = root;
 		for (auto &component : StringUtil::Split(path.substr(string(PREFIX).size()), "/")) {
 			auto name = mode == CaseMode::LOWERCASE ? Lowercase(component) : component;
 			if (mode == CaseMode::PRESERVE || mode == CaseMode::LOWERCASE) {
-				local->ListFiles(
-				    result,
-				    [&](const string &entry, bool) {
-					    if (Uppercase(entry) == Uppercase(component)) {
-						    name = entry;
-					    }
-				    },
-				    nullptr);
+				local->ListFiles(context, result, [&](const string &entry, bool) {
+					if (Uppercase(entry) == Uppercase(component)) {
+						name = entry;
+					}
+				});
 			} else if (mode == CaseMode::FOLD) {
-				local->ListFiles(
-				    result,
-				    [&](const string &entry, bool) {
-					    if (Fold(entry) == Fold(component)) {
-						    name = entry;
-					    }
-				    },
-				    nullptr);
+				local->ListFiles(context, result, [&](const string &entry, bool) {
+					if (Fold(entry) == Fold(component)) {
+						name = entry;
+					}
+				});
 			}
 			result = local->JoinPath(result, name);
 		}

@@ -11,19 +11,37 @@ namespace {
 class OpenAheadFileSystem;
 
 //! Counts its file as open from its creation to its destruction
+class CountedOpenFile {
+public:
+	CountedOpenFile(OpenAheadFileSystem &fs, string path_p);
+	~CountedOpenFile();
+	CountedOpenFile(const CountedOpenFile &) = delete;
+	CountedOpenFile &operator=(const CountedOpenFile &) = delete;
+
+private:
+	OpenAheadFileSystem &counting_fs;
+	const string path;
+};
+
+//! Keeps its file counted as open until its inner handle is closed
 class CountedFileHandle : public FileHandle {
 public:
-	CountedFileHandle(OpenAheadFileSystem &fs, unique_ptr<FileHandle> inner_p);
-	~CountedFileHandle() override;
+	CountedFileHandle(BaseFileSystem &fs, unique_ptr<CountedOpenFile> open_file_p, unique_ptr<FileHandle> inner_p)
+	    : FileHandle(fs, inner_p->path, inner_p->flags), inner(std::move(inner_p)), open_file(std::move(open_file_p)) {
+	}
+	~CountedFileHandle() override {
+		CountedFileHandle::Close();
+	}
 
 	void Close() override {
 		inner->Close();
+		open_file.reset();
 	}
 
 	unique_ptr<FileHandle> inner;
 
 private:
-	OpenAheadFileSystem &counting_fs;
+	unique_ptr<CountedOpenFile> open_file;
 };
 
 //! Serves read-ahead-count://<path> from a local directory, and records the most files it had open at once
@@ -73,7 +91,14 @@ public:
 	}
 
 	unique_ptr<FileHandle> OpenFile(Context &context, const string &path, FileOpenFlags flags) override {
-		return make_uniq<CountedFileHandle>(*this, local_fs.OpenFile(context, MapPath(path), flags));
+		auto local_path = MapPath(path);
+		// counted before the open starts, so the count is never below the number of open files
+		auto open_file = make_uniq<CountedOpenFile>(*this, local_path);
+		auto inner = local_fs.OpenFile(context, local_path, flags);
+		if (!inner) {
+			return nullptr;
+		}
+		return make_uniq<CountedFileHandle>(*this, std::move(open_file), std::move(inner));
 	}
 
 	void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override {
@@ -107,12 +132,12 @@ public:
 		return local_fs.OnDiskFile(Inner(handle));
 	}
 
-	void Opened(const string &path) {
+	void AddOpenFile(const string &path) {
 		lock_guard<mutex> guard(lock);
 		open_handles[path]++;
 		max_open_files = MaxValue<idx_t>(max_open_files, open_handles.size());
 	}
-	void Closed(const string &path) {
+	void RemoveOpenFile(const string &path) {
 		lock_guard<mutex> guard(lock);
 		if (--open_handles[path] == 0) {
 			open_handles.erase(path);
@@ -135,13 +160,12 @@ private:
 	idx_t max_open_files = 0;
 };
 
-CountedFileHandle::CountedFileHandle(OpenAheadFileSystem &fs, unique_ptr<FileHandle> inner_p)
-    : FileHandle(fs, inner_p->path, inner_p->flags), inner(std::move(inner_p)), counting_fs(fs) {
-	counting_fs.Opened(path);
+CountedOpenFile::CountedOpenFile(OpenAheadFileSystem &fs, string path_p) : counting_fs(fs), path(std::move(path_p)) {
+	counting_fs.AddOpenFile(path);
 }
 
-CountedFileHandle::~CountedFileHandle() {
-	counting_fs.Closed(path);
+CountedOpenFile::~CountedOpenFile() {
+	counting_fs.RemoveOpenFile(path);
 }
 
 } // namespace

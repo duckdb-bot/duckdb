@@ -375,7 +375,7 @@ struct ICUTimeBucket : public ICUDateFunc {
 		static inline timestamp_tz_t Operation(interval_t bucket_width, timestamp_tz_t ts, string_t tz,
 		                                       TZCalendar &calendar_p, CalendarCacheState &cache) {
 			cache.SetTimeZone(calendar_p.GetCalendar(), tz);
-			// the default origin is a date of the current era, which the zone's cached calendar never leaves
+			// the default origin is read on the cached calendar of the zone, whose era field the rows never change
 			const auto origin_calendar = cache.GetCalendar(tz);
 
 			timestamp_tz_t origin;

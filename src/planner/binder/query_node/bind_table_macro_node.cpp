@@ -205,6 +205,9 @@ private:
 			if (join.condition) {
 				QualifyExpression(*join.condition);
 			}
+			if (join.ranking_expression) {
+				QualifyExpression(*join.ranking_expression);
+			}
 			break;
 		}
 		case TableReferenceType::PIVOT: {

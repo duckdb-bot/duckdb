@@ -166,8 +166,8 @@ __attribute__((destructor)) static void report(void) {
 
 STARTUP_SQL = "SELECT 42"
 # with file system logging at TRACE level every file handle logs its close, also when it is destroyed while the failed
-# query is cleaned up. The copy runs on the main thread, since a worker thread that first touches a thread local
-# while the heap is exhausted is ended by glibc when it cannot register the destructor
+# query is cleaned up. One thread keeps the copy on the main thread in every run. A worker thread can run it as well
+# since duckdb/duckdb#28656, before which glibc ended the process when it could not register a thread local destructor
 TRACE_COPY_SQL = (
     "SET threads = 1;\nSET enable_logging = true;\nSET logging_level = 'TRACE';\n"
     "COPY (SELECT range AS i, 'row ' || range AS s FROM range(200000)) TO '{path}';\nSELECT 42;"

@@ -2,6 +2,13 @@
 # description: The body of a macro looks names up in the schema of the macro first, as a view does
 # group: [function]
 
+# the session works in an in-memory database of the test, so the default database of a test config does not matter
+statement ok
+ATTACH ':memory:' AS mem;
+
+statement ok
+USE mem;
+
 statement ok
 ATTACH '{TEST_DIR}/macro_own_schema.db' AS db;
 
@@ -70,7 +77,7 @@ WITH RECURSIVE r(k, v) USING KEY (k, max(s1(v)) AS v) AS (VALUES (1, 10) UNION A
 SELECT * FROM r ORDER BY k;
 
 statement ok
-USE memory;
+USE mem;
 
 statement ok
 CREATE MACRO db.pivot_cte() AS TABLE PIVOT (WITH t AS (SELECT 'a' AS k, 7 AS v) SELECT * FROM t) ON k IN ('a') USING sum(v);
@@ -150,7 +157,7 @@ db	ENUM('db')
 
 # names of the calling database do not shadow the ones of the macro
 statement ok
-CREATE MACRO foo() AS TABLE SELECT 'memory.foo' AS text;
+CREATE MACRO foo() AS TABLE SELECT 'mem.foo' AS text;
 
 statement ok
 CREATE TABLE t AS SELECT -1 AS v;
@@ -159,7 +166,7 @@ statement ok
 CREATE MACRO s1(x) AS x + 100;
 
 statement ok
-CREATE TYPE mood AS ENUM ('memory');
+CREATE TYPE mood AS ENUM ('mem');
 
 query T
 SELECT * FROM db.bar()
@@ -332,13 +339,13 @@ SELECT db.uses_builtin(-3)
 3
 
 statement ok
-CREATE MACRO only_memory(x) AS x * 10;
+CREATE MACRO only_mem(x) AS x * 10;
 
 statement ok
-CREATE MACRO db.calls_only_memory(x) AS only_memory(x);
+CREATE MACRO db.calls_only_mem(x) AS only_mem(x);
 
 query I
-SELECT db.calls_only_memory(2)
+SELECT db.calls_only_mem(2)
 ----
 20
 
@@ -451,13 +458,13 @@ statement ok
 ATTACH ':memory:' AS caller;
 
 statement ok
-CREATE VIEW caller.macro_view AS SELECT * FROM memory.from_default_table();
+CREATE VIEW caller.macro_view AS SELECT * FROM mem.from_default_table();
 
 statement ok
 CREATE TABLE caller.dt AS SELECT -1 AS v;
 
 query I
-SELECT * FROM memory.from_default_table();
+SELECT * FROM mem.from_default_table();
 ----
 42
 
@@ -465,3 +472,43 @@ query I
 SELECT * FROM caller.macro_view;
 ----
 42
+
+# the ranking expression of a NEAREST join is part of the body
+# its macros are in an in-memory database, since a database file below storage version v2.0.0 cannot hold a NEAREST join
+statement ok
+ATTACH ':memory:' AS near_db;
+
+statement ok
+CREATE MACRO near_db.dist(x, y) AS abs(x - y);
+
+statement ok
+CREATE MACRO near_db.near() AS TABLE
+SELECT c.v FROM (VALUES (9)) p(x) JOIN (VALUES (1), (10)) c(v) NEAREST 1 BY DISTANCE dist(c.v, p.x);
+
+statement ok
+CREATE MACRO near_db.near_scalar() AS
+(SELECT c.v FROM (VALUES (9)) p(x) JOIN (VALUES (1), (10)) c(v) NEAREST 1 BY DISTANCE dist(c.v, p.x));
+
+query I
+SELECT * FROM near_db.near()
+----
+10
+
+query I
+SELECT near_db.near_scalar()
+----
+10
+
+# a dist of the calling database that ranks the other way round does not shadow the one of the macro
+statement ok
+CREATE MACRO dist(x, y) AS -abs(x - y);
+
+query I
+SELECT * FROM near_db.near()
+----
+10
+
+query I
+SELECT near_db.near_scalar()
+----
+10

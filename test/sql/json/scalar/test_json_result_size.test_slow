@@ -4,39 +4,45 @@
 
 require json
 
-# each statement needs about 9 GiB of memory
+# each of the next two statements needs about 11 GiB of memory
 require ram 16gb
 
 statement ok
 SET threads = 1;
 
 # a control character is written as six characters
+statement ok
+CREATE TABLE control_characters AS SELECT repeat(chr(1), 715827883) AS s;
+
 statement error
-SELECT length(to_json([repeat(chr(1), 715827883)]));
+SELECT length(to_json([s])) FROM control_characters;
 ----
 Cannot create a string of size: '4294967302'
 
 statement error
-SELECT length(json_array(repeat(chr(1), 715827883)));
+SELECT length(json_array(s)) FROM control_characters;
 ----
 Cannot create a string of size: '4294967302'
 
-# each statement below needs about 17 GiB of memory
+# each statement below needs about 18 GiB of memory
 require ram 32gb
+
+statement ok
+CREATE TABLE numbers AS SELECT ('[[' || repeat('1e20,', 180000000) || '1e20]]')::JSON AS j;
 
 # the extracted array is longer than a string can be
 statement error
-SELECT length(json_extract(('[[' || repeat('1e20,', 180000000) || '1e20]]')::JSON, 0));
+SELECT length(json_extract(j, 0)) FROM numbers;
 ----
 Cannot create a string of size: '4320000025'
 
 # a string cast to JSON[] reports the error as a cast error, so CAST raises it and TRY_CAST gives NULL
 statement error
-SELECT CAST('[[' || repeat('1e20,', 180000000) || '1e20]]' AS JSON[]);
+SELECT CAST(j::VARCHAR AS JSON[]) FROM numbers;
 ----
 Cannot create a string of size
 
 query I
-SELECT TRY_CAST('[[' || repeat('1e20,', 180000000) || '1e20]]' AS JSON[]) IS NULL;
+SELECT TRY_CAST(j::VARCHAR AS JSON[]) IS NULL FROM numbers;
 ----
 true

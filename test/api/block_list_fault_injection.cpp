@@ -356,9 +356,11 @@ static bool CheckReuse(size_t allocation, bool two_headers) {
 		const auto free_metadata_blocks = FreeMetadataBlocks(block_manager);
 		// handed over as if the reader had ended
 		failed = FailsAt(allocation, [&] { block_manager.ReuseFreedBlocks(MAX_TRANSACTION_ID); });
+		// a failure inside the metadata manager costs it free blocks, a state that these checks leave alone
+		const bool metadata_manager_failed = FreeMetadataBlocks(block_manager) < free_metadata_blocks;
 		// what the failure left behind is handed over by the next call
 		block_manager.ReuseFreedBlocks(MAX_TRANSACTION_ID);
-		if (two_headers && !failed) {
+		if (two_headers && !metadata_manager_failed) {
 			// the metadata manager has taken back the metadata blocks of the second header
 			Check(FreeMetadataBlocks(block_manager) > free_metadata_blocks,
 			      "metadata blocks that waited for a transaction can be written again");

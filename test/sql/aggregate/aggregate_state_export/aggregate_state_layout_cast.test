@@ -49,8 +49,9 @@ FROM (SELECT max(DATE '2000-01-01' + i::INTEGER) EXPORT_STATE AS s FROM range(10
 2000-01-10
 
 # grouped states stored in a table, read through a filter
+# a temporary table, since a database with a storage version before v2.0.0 cannot store a state column
 statement ok
-CREATE TABLE states AS SELECT i % 3 AS g, max(DATE '2000-01-01' + i::INTEGER) EXPORT_STATE AS s FROM range(30) r(i) GROUP BY g;
+CREATE TEMP TABLE states AS SELECT i % 3 AS g, max(DATE '2000-01-01' + i::INTEGER) EXPORT_STATE AS s FROM range(30) r(i) GROUP BY g;
 
 query II
 SELECT g, s::DATE FROM states WHERE g > 0 ORDER BY g;
@@ -76,7 +77,7 @@ SELECT s::INTEGER[] FROM (SELECT list(i) EXPORT_STATE AS s FROM range(0) r(i));
 NULL
 
 statement ok
-CREATE TABLE list_states AS SELECT g, list(i) FILTER (WHERE i % 2 = 0) EXPORT_STATE AS s FROM (SELECT i % 3 AS g, i FROM range(9) r(i)) GROUP BY g;
+CREATE TEMP TABLE list_states AS SELECT g, list(i) FILTER (WHERE i % 2 = 0) EXPORT_STATE AS s FROM (SELECT i % 3 AS g, i FROM range(9) r(i)) GROUP BY g;
 
 query II
 SELECT g, list_sort(s::BIGINT[]) FROM list_states ORDER BY g;

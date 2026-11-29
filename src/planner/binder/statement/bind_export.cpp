@@ -168,6 +168,21 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	if (!copy_function.function.copy_to_bind && !copy_function.function.plan) {
 		throw NotImplementedException("COPY TO is not supported for FORMAT \"%s\"", stmt.info->format);
 	}
+	// the files of a partitioned export hold the partition columns, otherwise the load script cannot read them back
+	auto &export_options = stmt.info->options;
+	if (export_options.find("partition_by") != export_options.end()) {
+		auto write_partition_columns = export_options.find("write_partition_columns");
+		if (write_partition_columns == export_options.end()) {
+			export_options["write_partition_columns"].push_back(Value::BOOLEAN(true));
+		} else if (write_partition_columns->second.size() == 1 && !write_partition_columns->second[0].IsNull()) {
+			// a value that is no boolean is left to the copies, which refuse it
+			auto given = write_partition_columns->second[0].DefaultTryCastAs(LogicalType::BOOLEAN);
+			if (given && !BooleanValue::Get(*given)) {
+				throw BinderException("EXPORT DATABASE with PARTITION_BY writes the partition columns into its files, "
+				                      "WRITE_PARTITION_COLUMNS cannot be false");
+			}
+		}
+	}
 
 	// gather a list of all the tables
 	string catalog = stmt.database;

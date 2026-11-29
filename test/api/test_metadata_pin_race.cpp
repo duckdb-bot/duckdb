@@ -321,3 +321,30 @@ TEST_CASE("Stress stale metadata block handle pin against checkpoint rewrite", "
 	}
 	DeleteDatabase(path);
 }
+
+// What a header frees is handed back at the end of a transaction, where an error is only logged, so the free list
+// of a block is rebuilt in the memory it has and no allocation can fail there.
+TEST_CASE("The free list of a metadata block is rebuilt in place", "[storage]") {
+	const idx_t all_blocks = NumericLimits<idx_t>::Maximum();
+	// the room for every block is there once the list is set, also for a block in which nothing is free
+	MetadataBlock block;
+	block.FreeBlocksFromInteger(0);
+	REQUIRE(block.free_blocks.empty());
+	REQUIRE(block.free_blocks.capacity() >= MetadataManager::METADATA_BLOCK_COUNT);
+
+	block.FreeBlocksFromInteger(1);
+	REQUIRE(block.FreeBlocksToInteger() == 1);
+	auto data = block.free_blocks.data();
+
+	block.FreeBlocksFromInteger(all_blocks);
+	REQUIRE(block.free_blocks.data() == data);
+	REQUIRE(block.free_blocks.size() == MetadataManager::METADATA_BLOCK_COUNT);
+	REQUIRE(block.FreeBlocksToInteger() == all_blocks);
+	// the lowest block is handed out first
+	REQUIRE(block.free_blocks.back() == 0);
+
+	block.FreeBlocksFromInteger(0);
+	REQUIRE(block.free_blocks.empty());
+	block.FreeBlocksFromInteger(1);
+	REQUIRE(block.free_blocks.data() == data);
+}

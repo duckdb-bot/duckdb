@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_helpers.hpp"
 
 #include <cerrno>
 #include <cstdint>
@@ -23,9 +24,12 @@ static void RunBlockListFaultInjection(bool exhaustive) {
 	executable += "test/block_list_fault_injection";
 	INFO(executable);
 
+	// the executable makes its database files here and removes them
+	auto database = duckdb::TestCreatePath("block_list_fault_injection.db");
+	duckdb::DeleteDatabase(database);
 	auto parent = std::to_string(getpid());
 	std::string mode = "exhaustive";
-	char *arguments[] = {&executable[0], &parent[0], exhaustive ? &mode[0] : nullptr, nullptr};
+	char *arguments[] = {&executable[0], &database[0], &parent[0], exhaustive ? &mode[0] : nullptr, nullptr};
 	pid_t pid = 0;
 	auto spawn_result = posix_spawn(&pid, executable.c_str(), nullptr, nullptr, arguments, environ);
 	CAPTURE(spawn_result);
@@ -40,13 +44,13 @@ static void RunBlockListFaultInjection(bool exhaustive) {
 	CAPTURE(status);
 	REQUIRE(WIFEXITED(status));
 	REQUIRE(WEXITSTATUS(status) == 0);
+	duckdb::DeleteDatabase(database);
 }
 
-TEST_CASE("Blocks stay in the lists of the block manager when an allocation fails", "[block_manager]") {
+TEST_CASE("Blocks stay in the lists of the block manager when an allocation fails", "[storage]") {
 	RunBlockListFaultInjection(false);
 }
 
-TEST_CASE("Freed blocks can be used again whichever allocation fails while they are handed over",
-          "[block_manager][.]") {
+TEST_CASE("Freed blocks can be used again whichever allocation fails while they are handed over", "[storage][.]") {
 	RunBlockListFaultInjection(true);
 }

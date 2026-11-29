@@ -104,6 +104,16 @@ statement ok
 CREATE MACRO db.window_s1(x) AS sum(s1(x));
 
 statement ok
+CREATE MACRO db.window_names(x := 123) AS sum(x) || ' ' || (SELECT q FROM (SELECT s1(x)) q)::VARCHAR;
+
+statement ok
+CREATE MACRO db.window_pivot_names(x := 5) AS sum(x) || ' ' ||
+(SELECT p FROM (PIVOT (SELECT 'a' AS k, x AS v) ON k IN ('a') USING sum(s1(v + x)), max(v)) p)::VARCHAR;
+
+statement ok
+CREATE MACRO db.window_order_names(x := 7) AS list(x ORDER BY (SELECT "s1(1)" FROM (SELECT s1(1)) q));
+
+statement ok
 CREATE MACRO db.pivot_names() AS TABLE PIVOT (SELECT 'a' AS k, 5 AS v) ON k IN ('a') USING sum(s1(v)), max(v);
 
 statement ok
@@ -278,6 +288,51 @@ SELECT db.main.window_s1(s1(i)) OVER (ORDER BY i) FROM range(3) r(i)
 101
 203
 306
+
+# a column of the body of a window macro is named as in a scalar call, with the argument and without the qualification
+# the constant argument is a default, written in the call it is a parameter under prepared statement verification
+query T
+SELECT db.window_names()
+----
+123 {'s1(123)': 124}
+
+query T
+SELECT db.main.window_names() OVER ()
+----
+123 {'s1(123)': 124}
+
+query T
+SELECT db.window_names(i) FROM range(2) r(i) GROUP BY i ORDER BY i
+----
+0 {'s1(r.i)': 1}
+1 {'s1(r.i)': 2}
+
+query T
+SELECT db.main.window_names(i) OVER (ORDER BY i) FROM range(2) r(i) ORDER BY i
+----
+0 {'s1(r.i)': 1}
+1 {'s1(r.i)': 2}
+
+query T
+SELECT db.window_pivot_names()
+----
+5 {'a_sum(s1((v + 5)))': 11, 'a_max(v)': 5}
+
+query T
+SELECT db.main.window_pivot_names() OVER ()
+----
+5 {'a_sum(s1((v + 5)))': 11, 'a_max(v)': 5}
+
+# so is a column in the ORDER BY of the aggregate, which the window function takes over
+query T
+SELECT db.window_order_names()
+----
+[7]
+
+query T
+SELECT db.main.window_order_names() OVER ()
+----
+[7]
 
 query I
 SELECT "a_sum(s1(v))" FROM db.pivot_names()

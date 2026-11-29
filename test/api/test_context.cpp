@@ -4,6 +4,7 @@
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -70,4 +71,136 @@ TEST_CASE("Test Context keeps the connection operator_memory_limit", "[api]") {
 	state->SetMinimumReservation(1);
 	state->SetRemainingSizeAndUpdateReservation(context, 64ULL * 1024 * 1024);
 	REQUIRE(state->GetReservation() == 8ULL * 1024 * 1024);
+}
+
+namespace {
+
+enum class FailingHook { NONE, QUERY_BEGIN, TRANSACTION_BEGIN, TRANSACTION_ROLLBACK };
+
+//! Counts the calls of its hooks and fails one of them once
+struct FailingState : public ClientContextState {
+	using ClientContextState::TransactionRollback;
+
+	void Call(FailingHook hook) {
+		calls[static_cast<idx_t>(hook)]++;
+		if (failing != hook) {
+			return;
+		}
+		failing = FailingHook::NONE;
+		if (type == ExceptionType::INVALID) {
+			// no error of DuckDB, and no JSON either
+			throw std::runtime_error(message);
+		}
+		throw Exception(type, message);
+	}
+	void QueryBegin(ClientContext &) override {
+		Call(FailingHook::QUERY_BEGIN);
+	}
+	void TransactionBegin(MetaTransaction &, ClientContext &) override {
+		Call(FailingHook::TRANSACTION_BEGIN);
+	}
+	void TransactionRollback(MetaTransaction &, ClientContext &, optional_ptr<ErrorData>) override {
+		Call(FailingHook::TRANSACTION_ROLLBACK);
+	}
+	void FailWith(FailingHook hook, ExceptionType type_p, string message_p) {
+		failing = hook;
+		type = type_p;
+		message = std::move(message_p);
+	}
+	idx_t Calls(FailingHook hook) const {
+		return calls[static_cast<idx_t>(hook)];
+	}
+
+	FailingHook failing = FailingHook::NONE;
+	ExceptionType type = ExceptionType::IO;
+	string message;
+	idx_t calls[4] = {0, 0, 0, 0};
+};
+
+//! States on one connection, in the order in which their hooks run
+vector<shared_ptr<FailingState>> RegisterFailingStates(Connection &con, idx_t count) {
+	auto &registry = con.context->GetContext().GetRegisteredState();
+	for (idx_t i = 0; i < count; i++) {
+		registry.Insert("failing_state_" + to_string(i), make_shared_ptr<FailingState>());
+	}
+	vector<shared_ptr<FailingState>> states;
+	for (auto &state : registry.States()) {
+		if (dynamic_cast<FailingState *>(state.get())) {
+			states.push_back(shared_ptr_cast<ClientContextState, FailingState>(state));
+		}
+	}
+	return states;
+}
+
+//! The error of a statement, also when it is thrown
+string StatementError(Connection &con, const string &sql) {
+	try {
+		auto result = con.Query(sql);
+		return result->HasError() ? result->GetError() : string();
+	} catch (std::exception &ex) {
+		return ErrorData(ex).Message();
+	}
+}
+
+} // namespace
+
+TEST_CASE("A fatal error of a state invalidates the database whichever error is reported", "[api]") {
+	for (auto severe : {ExceptionType::FATAL, ExceptionType::INTERNAL}) {
+		// two states fail the same hook, the severe failure being the first or the second of the two
+		for (auto hook :
+		     {FailingHook::QUERY_BEGIN, FailingHook::TRANSACTION_BEGIN, FailingHook::TRANSACTION_ROLLBACK}) {
+			for (idx_t severe_state = 0; severe_state < 2; severe_state++) {
+				DuckDB db(nullptr);
+				Connection con(db);
+				auto states = RegisterFailingStates(con, 2);
+				REQUIRE(states.size() == 2);
+				if (hook == FailingHook::TRANSACTION_ROLLBACK) {
+					REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+				}
+				states[severe_state]->FailWith(hook, severe, "severe failure of a state");
+				states[1 - severe_state]->FailWith(hook, ExceptionType::IO, "ordinary failure of a state");
+				auto error = StatementError(con, hook == FailingHook::TRANSACTION_ROLLBACK ? "ROLLBACK" : "SELECT 42");
+				// the first failure is the one reported
+				REQUIRE(StringUtil::Contains(error, states[0]->message));
+				REQUIRE(!StringUtil::Contains(error, states[1]->message));
+				REQUIRE(StringUtil::Contains(StatementError(con, "SELECT 43"), "database has been invalidated"));
+			}
+		}
+		// one state rejects the transaction, and the other one fails the rollback of the rejected transaction
+		for (idx_t severe_state = 0; severe_state < 2; severe_state++) {
+			DuckDB db(nullptr);
+			Connection con(db);
+			auto states = RegisterFailingStates(con, 2);
+			REQUIRE(states.size() == 2);
+			states[severe_state]->FailWith(FailingHook::TRANSACTION_ROLLBACK, severe, "severe failure of a state");
+			states[1 - severe_state]->FailWith(FailingHook::TRANSACTION_BEGIN, ExceptionType::IO,
+			                                   "ordinary failure of a state");
+			auto error = StatementError(con, "SELECT 42");
+			REQUIRE(StringUtil::Contains(error, "ordinary failure of a state"));
+			REQUIRE(!StringUtil::Contains(error, "severe failure of a state"));
+			REQUIRE(StringUtil::Contains(StatementError(con, "SELECT 43"), "database has been invalidated"));
+		}
+	}
+}
+
+TEST_CASE("A state error that cannot be read keeps the reported error and the other states", "[api]") {
+	for (auto hook : {FailingHook::QUERY_BEGIN, FailingHook::TRANSACTION_BEGIN, FailingHook::TRANSACTION_ROLLBACK}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		auto states = RegisterFailingStates(con, 3);
+		REQUIRE(states.size() == 3);
+		if (hook == FailingHook::TRANSACTION_ROLLBACK) {
+			REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+		}
+		states[0]->FailWith(hook, ExceptionType::IO, "ordinary failure of a state");
+		// a message that starts like the JSON of an error of DuckDB, and is none
+		states[1]->FailWith(hook, ExceptionType::INVALID, "{failure of a library");
+		auto calls = states[2]->Calls(hook);
+		auto error = StatementError(con, hook == FailingHook::TRANSACTION_ROLLBACK ? "ROLLBACK" : "SELECT 42");
+		REQUIRE(StringUtil::Contains(error, "ordinary failure of a state"));
+		// the state after the two failing ones saw the hook, and nothing stays open
+		REQUIRE(states[2]->Calls(hook) == calls + 1);
+		REQUIRE(!con.context->transaction.HasActiveTransaction());
+		REQUIRE_NO_FAIL(con.Query("SELECT 43"));
+	}
 }

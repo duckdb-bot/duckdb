@@ -49,50 +49,50 @@ public:
 		LocalFileSystem::FileSync(handle);
 	}
 
-	void MoveFile(const string &source, const string &target, optional_ptr<FileOpener> opener) override {
+	void MoveFile(Context &context, const string &source, const string &target) override {
 		if (IsSecretFile(target)) {
-			if (LocalFileSystem::FileExists(target, opener)) {
+			if (LocalFileSystem::FileExists(context, target)) {
 				moves_over_existing_file++;
 			}
 			if (fail_secret_move) {
 				throw IOException("Could not rename file \"%s\" to \"%s\": Permission denied", source, target);
 			}
 		}
-		LocalFileSystem::MoveFile(source, target, opener);
+		LocalFileSystem::MoveFile(context, source, target);
 		if (IsSecretFile(target) && on_secret_moved) {
 			on_secret_moved();
 		}
 	}
 
-	bool TryRemoveFile(const string &filename, optional_ptr<FileOpener> opener) override {
-		if (fail_secret_remove && IsSecretFile(filename) && LocalFileSystem::FileExists(filename, opener)) {
+	bool TryRemoveFile(Context &context, const string &filename) override {
+		if (fail_secret_remove && IsSecretFile(filename) && LocalFileSystem::FileExists(context, filename)) {
 			throw IOException("Could not remove file \"%s\": Permission denied", filename);
 		}
-		return LocalFileSystem::TryRemoveFile(filename, opener);
+		return LocalFileSystem::TryRemoveFile(context, filename);
 	}
 
-	bool FileExists(const string &filename, optional_ptr<FileOpener> opener) override {
+	bool FileExists(Context &context, const string &filename) override {
 		if (fail_stored_secret_lookup && IsStoredSecretFile(filename)) {
 			return false;
 		}
-		return LocalFileSystem::FileExists(filename, opener);
+		return LocalFileSystem::FileExists(context, filename);
 	}
 
-	optional<FileMetadata> GetStatsIfExists(const OpenFileInfo &file, optional_ptr<FileOpener> opener) override {
+	optional<FileMetadata> GetStatsIfExists(Context &context, const OpenFileInfo &file) override {
 		if (fail_stored_secret_lookup && IsStoredSecretFile(file.path)) {
 			throw IOException("Failed to get stats for path \"%s\": Permission denied", file.path);
 		}
-		return LocalFileSystem::GetStatsIfExists(file, opener);
+		return LocalFileSystem::GetStatsIfExists(context, file);
 	}
 
-	void RemoveFile(const string &filename, optional_ptr<FileOpener> opener) override {
+	void RemoveFile(Context &context, const string &filename) override {
 		if (IsStoredSecretFile(filename)) {
 			if (fail_stored_secret_remove) {
 				throw IOException("Could not remove file \"%s\": Permission denied", filename);
 			}
 			stored_secret_files_removed++;
 		}
-		LocalFileSystem::RemoveFile(filename, opener);
+		LocalFileSystem::RemoveFile(context, filename);
 	}
 
 private:
@@ -121,11 +121,11 @@ unique_ptr<DBConfig> ObservedConfig(unique_ptr<SecretFileSystem> fs) {
 vector<string> SecretFiles(const string &secret_dir) {
 	LocalFileSystem local;
 	vector<string> result;
-	if (!local.DirectoryExists(secret_dir, nullptr)) {
+	if (!local.DirectoryExists(TestServicesContext(), secret_dir)) {
 		return result;
 	}
-	local.ListFiles(
-	    secret_dir, [&](const string &name, bool is_dir) { result.push_back(name); }, nullptr);
+	local.ListFiles(TestServicesContext(), secret_dir,
+	                [&](const string &name, bool is_dir) { result.push_back(name); });
 	std::sort(result.begin(), result.end());
 	return result;
 }
@@ -197,7 +197,7 @@ TEST_CASE("A persistent secret whose file cannot be synced is not created", "[ap
 	REQUIRE(StringUtil::StartsWith(files[1], "s1.duckdb_secret.tmp-"));
 	CheckFreshDatabaseReadsToken(secret_dir, "s1", "abc");
 	LocalFileSystem local;
-	local.RemoveFile(local.JoinPath(secret_dir, files[1]), nullptr);
+	local.RemoveFile(TestServicesContext(), local.JoinPath(secret_dir, files[1]));
 
 	// a replacement that succeeds swaps the file
 	REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE PERSISTENT SECRET s1 (TYPE HTTP, BEARER_TOKEN 'xyz')"));
@@ -261,8 +261,8 @@ TEST_CASE("A replaced secret keeps the file it was loaded from", "[api][secrets]
 
 	// a release before names were escaped in file names wrote the file under the plain name
 	LocalFileSystem local;
-	local.MoveFile(local.JoinPath(secret_dir, "legacy%25name.duckdb_secret"),
-	               local.JoinPath(secret_dir, "legacy%name.duckdb_secret"), nullptr);
+	local.MoveFile(TestServicesContext(), local.JoinPath(secret_dir, "legacy%25name.duckdb_secret"),
+	               local.JoinPath(secret_dir, "legacy%name.duckdb_secret"));
 
 	auto observing_fs = make_uniq<SecretFileSystem>();
 	auto &fs = *observing_fs;
@@ -484,18 +484,18 @@ TEST_CASE("A persistent secret whose file is already gone can be dropped", "[api
 	// nor a directory with content in the place of the file
 	LocalFileSystem local;
 	auto secret_file = local.JoinPath(secret_dir, "s1.duckdb_secret");
-	local.RemoveFile(secret_file, nullptr);
-	local.CreateDirectory(secret_file, nullptr);
+	local.RemoveFile(TestServicesContext(), secret_file);
+	local.CreateDirectory(TestServicesContext(), secret_file);
 	{
-		auto handle = local.OpenFile(local.JoinPath(secret_file, "content"),
-		                             FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE, nullptr);
+		auto handle = local.OpenFile(TestServicesContext(), local.JoinPath(secret_file, "content"),
+		                             FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
 	}
 	result = con.Query("DROP PERSISTENT SECRET s1");
 	REQUIRE(result->HasError());
 	REQUIRE(StringUtil::Contains(result->GetError(), "Failed to remove secret file"));
 	result = con.Query("SELECT count(*) FROM duckdb_secrets()");
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
-	local.RemoveDirectory(secret_file, nullptr);
+	local.RemoveDirectory(TestServicesContext(), secret_file);
 	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET s1"));
 	REQUIRE(SecretFiles(secret_dir).empty());
 }
@@ -510,8 +510,8 @@ TEST_CASE("A drop that failed is retried on the file the secret was loaded from"
 	}
 	// a release before names were escaped in file names wrote the file under the plain name
 	LocalFileSystem local;
-	local.MoveFile(local.JoinPath(secret_dir, "legacy%25name.duckdb_secret"),
-	               local.JoinPath(secret_dir, "legacy%name.duckdb_secret"), nullptr);
+	local.MoveFile(TestServicesContext(), local.JoinPath(secret_dir, "legacy%25name.duckdb_secret"),
+	               local.JoinPath(secret_dir, "legacy%name.duckdb_secret"));
 
 	auto observing_fs = make_uniq<SecretFileSystem>();
 	auto &fs = *observing_fs;

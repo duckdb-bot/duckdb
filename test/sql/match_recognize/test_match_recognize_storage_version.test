@@ -345,3 +345,16 @@ SELECT * FROM replay_db.v ORDER BY x;
 10	10
 20	30
 30	60
+
+# a file that stayed at v2.0.0 still refuses the clause after it is attached again
+statement ok
+DETACH old_db
+
+statement ok
+ATTACH '{TEST_DIR}/match_recognize_v2_0.db' AS old_db;
+
+statement error
+CREATE VIEW old_db.v AS
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher

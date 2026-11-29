@@ -653,23 +653,20 @@ static void BindCreateTableConstraints(CreateTableInfo &create_info, CatalogEntr
 	}
 }
 
-static void VerifyStoredExpressionDecimals(optional_ptr<StorageManager> storage_manager, const CreateTableInfo &info) {
-	if (!storage_manager) {
-		return;
-	}
+static void VerifyStoredExpressionDecimals(const StorageManager &storage_manager, const CreateTableInfo &info) {
 	// the default, generated and check expressions are written to the catalog, as are the generated column types
 	for (auto &col_def : info.columns.Logical()) {
 		if (col_def.Generated()) {
-			storage_manager->CheckDecimalWidthIsSupported(col_def.Type());
-			storage_manager->CheckExpressionDecimalsAreSupported(col_def.GeneratedExpression());
+			storage_manager.CheckDecimalWidthIsSupported(col_def.Type());
+			storage_manager.CheckExpressionDecimalsAreSupported(col_def.GeneratedExpression());
 		}
 		if (col_def.HasDefaultValue()) {
-			storage_manager->CheckExpressionDecimalsAreSupported(col_def.DefaultValue());
+			storage_manager.CheckExpressionDecimalsAreSupported(col_def.DefaultValue());
 		}
 	}
 	for (auto &constraint : info.constraints) {
 		if (constraint->type == ConstraintType::CHECK) {
-			storage_manager->CheckExpressionDecimalsAreSupported(*constraint->Cast<CheckConstraint>().expression);
+			storage_manager.CheckExpressionDecimalsAreSupported(*constraint->Cast<CheckConstraint>().expression);
 		}
 	}
 }
@@ -775,8 +772,6 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 			VerifyConstraintCheckModeStorageVersion(*constraint, catalog, base.temporary);
 		}
 		if (bind_mode != AlterBindMode::SKIP_BINDING) {
-			// checked before an ALTER TABLE replaces the storage of its table, so a refusal leaves the table untouched
-			VerifyStoredExpressionDecimals(storage_manager, base);
 			// bind the default values
 			auto &catalog_name = schema.ParentCatalog().GetName();
 			BindDefaultValues(base.columns, bound_defaults, catalog_name.GetIdentifierName(), schema.GetSchemaPath());
@@ -821,7 +816,13 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		GetStatementProperties().RegisterDBModify(schema.ParentCatalog(), context,
 		                                          DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	}
-	return BindCreateTableInfo(std::move(info), schema);
+	auto result = BindCreateTableInfo(std::move(info), schema);
+	auto &catalog = schema.ParentCatalog();
+	if (catalog.IsDuckCatalog() && !catalog.InMemory()) {
+		// a new table writes every expression it holds, ALTER TABLE checks the ones it adds
+		VerifyStoredExpressionDecimals(StorageManager::Get(catalog), result->Base());
+	}
+	return result;
 }
 
 } // namespace duckdb

@@ -60,6 +60,16 @@ static void CheckTypeIsSupported(const LogicalType &logical_type, AttachedDataba
 	db.GetStorageManager().CheckTypeIsSupported(logical_type);
 }
 
+//! Checks an expression that ALTER TABLE adds to the catalog, the expressions the table already holds are kept as is
+static void CheckAddedExpressionIsSupported(const ParsedExpression &expression, const AlterTableInfo &info,
+                                            AttachedDatabase &db) {
+	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
+		// replayed from the write ahead log as it was committed
+		return;
+	}
+	db.GetStorageManager().CheckExpressionDecimalsAreSupported(expression);
+}
+
 static void SetAlterDependencies(ClientContext &context, BoundCreateTableInfo &info, AlterInfo &alter_info) {
 	// The foreign key dependency on the referenced parent table is registered when the table is created
 	// (DuckSchemaEntry::CreateTable), but it is not part of the stored create info - re-add it here,
@@ -542,6 +552,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddColumn(ClientContext &context, AddCo
 
 	// Check if type is supported in this database version
 	CheckTypeIsSupported(info.new_column.GetType(), catalog.GetAttached());
+	if (info.new_column.HasDefaultValue()) {
+		CheckAddedExpressionIsSupported(info.new_column.DefaultValue(), info, catalog.GetAttached());
+	}
 
 	info.new_column.SetOid(columns.LogicalColumnCount());
 	info.new_column.SetStorageOid(columns.PhysicalColumnCount());
@@ -694,6 +707,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddField(ClientContext &context, AddFie
 			res.error.Throw();
 		}
 		return nullptr;
+	}
+	if (info.new_field.HasDefaultValue()) {
+		CheckAddedExpressionIsSupported(info.new_field.DefaultValue(), info, catalog.GetAttached());
 	}
 
 	// construct the struct remapping expression
@@ -1077,6 +1093,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::SetDefault(ClientContext &context, SetD
 	auto &col = table_info.columns.GetColumnMutable(default_idx);
 	if (col.Generated()) {
 		throw BinderException("Cannot SET DEFAULT for generated column %s", col.Name());
+	}
+	if (info.expression) {
+		CheckAddedExpressionIsSupported(*info.expression, info, catalog.GetAttached());
 	}
 	col.SetDefaultValue(info.expression ? info.expression->Copy() : nullptr);
 

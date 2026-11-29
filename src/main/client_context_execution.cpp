@@ -52,7 +52,13 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 		active_query->retention = ResultLifetime::RETAINED;
 	}
 	if (transaction.IsAutoCommit() && !transaction.HasActiveTransaction()) {
-		transaction.BeginTransaction();
+		try {
+			transaction.BeginTransaction();
+		} catch (...) {
+			// no state saw the query begin, so none is to see it end
+			active_query.reset();
+			throw;
+		}
 	}
 	BeginStatementInternal(lock, query);
 
@@ -71,15 +77,28 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 	} else {
 		query_deadline.SetInvalid();
 	}
-	// Notify any registered state of query begin
-	auto states = context->GetRegisteredState().States();
-	active_query->begun_states.reserve(states.size());
-	for (auto &state : states) {
-		state->QueryBegin(*this);
-		active_query->begun_states.push_back(state);
+	// Notify any registered state of query begin - all of them, also when one of them fails, so that all see it end
+	ErrorData begin_error;
+	for (auto &state : context->GetRegisteredState().States()) {
+		try {
+			state->QueryBegin(*this);
+		} catch (std::exception &ex) {
+			if (!begin_error.HasError()) {
+				begin_error = ErrorData(ex);
+			}
+		}
 	}
-	active_query->began_on_all_states = true;
-	active_query->begun_states.clear();
+	if (begin_error.HasError()) {
+		// a state rejected the query: end it right away, which rolls back the transaction it started
+		// the invalidation policy applies before an automatic rollback makes the connection leave the transaction
+		ApplyInvalidationPolicy(begin_error);
+		try {
+			EndQueryInternal(lock, false, ErrorInvalidatesQueryTransaction(begin_error.Type()), &begin_error);
+		} catch (std::exception &) {
+			// the error of the begin is the one reported
+		}
+		begin_error.Throw();
+	}
 	RefreshLoggerInternal();
 }
 
@@ -128,9 +147,6 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 		ProcessError(statement_error, active_query->query);
 		previous_error = &statement_error;
 	}
-	// a query that failed to begin ends only on the states it began on
-	const bool began_on_all_states = active_query->began_on_all_states;
-	auto begun_states = std::move(active_query->begun_states);
 	invalidate_transaction = invalidate_transaction && !active_query->outside_local_transaction;
 	active_query.reset();
 	query_deadline.SetInvalid();
@@ -209,8 +225,7 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 	}
 
 	// Notify any registered state of query end
-	auto end_states = began_on_all_states ? context->GetRegisteredState().States() : std::move(begun_states);
-	for (auto const &s : end_states) {
+	for (auto const &s : context->GetRegisteredState().States()) {
 		try {
 			if (error.HasError()) {
 				s->QueryEnd(*this, &error);

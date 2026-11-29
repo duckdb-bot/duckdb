@@ -948,6 +948,8 @@ static void ThrowScopedFatalError(AttachedDatabase &database) {
 class CountingQueryState : public ClientContextState {
 public:
 	void QueryBegin(ClientContext &context) override {
+		// a begin this state rejects counts too, since the query still ends on it
+		begins++;
 		if (fail_begin) {
 			fail_begin = false;
 			if (fatal) {
@@ -958,7 +960,6 @@ public:
 			}
 			throw IOException("query begin failed");
 		}
-		begins++;
 	}
 	void QueryEnd(ClientContext &context, optional_ptr<ErrorData> error) override {
 		ends++;
@@ -1020,7 +1021,7 @@ TEST_CASE("A query whose begin failed ends its transaction", "[api][query_result
 	require_paired();
 	require_statements(1);
 
-	// whichever state fails, the query ends on the states it began on, and not on the others
+	// whichever state fails, the query begins and ends on every state
 	for (idx_t failing = 0; failing < states.size(); failing++) {
 		states[failing]->fail_begin = true;
 		auto failed = con.Query("INSERT INTO t VALUES (1)");
@@ -1075,14 +1076,16 @@ TEST_CASE("A query whose begin failed ends its transaction", "[api][query_result
 	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
 	REQUIRE_NO_FAIL(con.Query("RESET default_transaction_invalidation_policy"));
 
-	// unless the transaction rolls back automatically
-	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
-	con.context->transaction.SetAutoRollback(true);
-	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (4)"));
-	states[2]->fail_begin = true;
-	REQUIRE_FAIL(con.Query("INSERT INTO t VALUES (5)"));
-	require_paired();
-	REQUIRE(!con.context->transaction.HasActiveTransaction());
+	// unless the transaction rolls back automatically when the query ends, whether it was run or only submitted
+	for (idx_t submit = 0; submit < 2; submit++) {
+		REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+		con.context->transaction.SetAutoRollback(true);
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (4)"));
+		states[2]->fail_begin = true;
+		REQUIRE_FAIL(submit == 1 ? con.Submit("INSERT INTO t VALUES (5)") : con.Query("INSERT INTO t VALUES (5)"));
+		require_paired();
+		REQUIRE(!con.context->transaction.HasActiveTransaction());
+	}
 
 	auto count = con.Query("SELECT COUNT(*) FROM t");
 	REQUIRE(CHECK_COLUMN(count, 0, {0}));
@@ -1109,29 +1112,21 @@ TEST_CASE("A query whose begin failed aborts the transaction other connections a
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1)"));
 	// rejects the next query of a connection that rolls back automatically, so the connection leaves the transaction
 	auto reject_query = [&](Connection &rejected) {
-		auto began = make_shared_ptr<CountingQueryState>();
+		auto other = make_shared_ptr<CountingQueryState>();
 		auto rejecting = make_shared_ptr<CountingQueryState>();
 		auto &registered_state = rejected.context->GetContext().GetRegisteredState();
-		registered_state.Insert("a", began);
+		registered_state.Insert("a", other);
 		registered_state.Insert("b", rejecting);
-		// the state whose QueryBegin runs last rejects the query, after the other one began
-		for (auto &state : registered_state.States()) {
-			if (state.get() == rejecting.get()) {
-				std::swap(began, rejecting);
-				break;
-			}
-			if (state.get() == began.get()) {
-				break;
-			}
-		}
 		rejecting->fail_begin = true;
 		rejected.context->transaction.SetAutoRollback(true);
 		auto failed = rejected.Query("INSERT INTO t VALUES (2)");
 		REQUIRE(failed->HasError());
 		REQUIRE(StringUtil::Contains(failed->GetError(), "query begin failed"));
-		REQUIRE(began->begins == 1);
-		REQUIRE(began->ends == 1);
-		REQUIRE(rejecting->ends == 0);
+		// the query began and ended on both states
+		REQUIRE(other->begins == 1);
+		REQUIRE(other->ends == 1);
+		REQUIRE(rejecting->begins == 1);
+		REQUIRE(rejecting->ends == 1);
 		REQUIRE(!rejected.context->transaction.HasActiveTransaction());
 	};
 	// a connection that stays in the transaction finds it aborted, and its COMMIT rolls it back
@@ -1175,16 +1170,6 @@ TEST_CASE("Every state ends a query when the end of one fails", "[api][query_res
 		states.push_back(make_shared_ptr<CountingQueryState>());
 		con.context->GetContext().GetRegisteredState().Insert("counting_query_state_" + to_string(i), states.back());
 	}
-	// the counting state whose QueryBegin runs last, after all others completed
-	shared_ptr<CountingQueryState> last;
-	for (auto &state : con.context->GetContext().GetRegisteredState().States()) {
-		for (auto &counting : states) {
-			if (state.get() == counting.get()) {
-				last = counting;
-			}
-		}
-	}
-	REQUIRE(last);
 	auto require_paired = [&]() {
 		for (auto &state : states) {
 			REQUIRE(state->begins == state->ends);
@@ -1192,7 +1177,7 @@ TEST_CASE("Every state ends a query when the end of one fails", "[api][query_res
 		}
 	};
 
-	// a query that began on every state
+	// the end of a query fails on two of the states
 	states[0]->fail_end = true;
 	states[2]->fail_end = true;
 	string end_error;
@@ -1228,8 +1213,8 @@ TEST_CASE("Every state ends a query when the end of one fails", "[api][query_res
 		state->fail_end = true;
 		state->fatal = true;
 	}
-	last->fail_begin = true;
-	last->fatal = false;
+	states[1]->fail_begin = true;
+	states[1]->fatal = false;
 	auto failed = con.Query("SELECT 42");
 	REQUIRE(failed->HasError());
 	REQUIRE(StringUtil::Contains(failed->GetError(), "query begin failed"));

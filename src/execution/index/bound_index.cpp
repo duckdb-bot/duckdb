@@ -93,23 +93,23 @@ void BoundIndex::Delete(DataChunk &entries, Vector &row_identifiers) {
 	Delete(state, entries, row_identifiers);
 }
 
-idx_t BoundIndex::TryDelete(DataChunk &entries, Vector &row_identifiers, const QueryContext &context,
+idx_t BoundIndex::TryDelete(DataChunk &entries, Vector &row_identifiers, Context &context,
                             optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) {
 	IndexLock state(*this);
 	return TryDelete(state, entries, row_identifiers, context, deleted_sel, non_deleted_sel);
 }
 
-idx_t BoundIndex::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_identifiers, const QueryContext &context,
+idx_t BoundIndex::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_identifiers, Context &context,
                             optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) {
 	return TryDelete(state, entries, row_identifiers, deleted_sel, non_deleted_sel);
 }
 
-void BoundIndex::Delete(DataChunk &entries, Vector &row_identifiers, const QueryContext &context) {
+void BoundIndex::Delete(DataChunk &entries, Vector &row_identifiers, Context &context) {
 	IndexLock state(*this);
 	Delete(state, entries, row_identifiers, context);
 }
 
-void BoundIndex::Delete(IndexLock &state, DataChunk &entries, Vector &row_identifiers, const QueryContext &context) {
+void BoundIndex::Delete(IndexLock &state, DataChunk &entries, Vector &row_identifiers, Context &context) {
 	// the virtual without the context, which extension indexes override
 	Delete(state, entries, row_identifiers);
 }
@@ -172,8 +172,8 @@ idx_t BoundIndex::GetInMemorySize() const {
 	return GetInMemorySize(state);
 }
 
-void BoundIndex::ExecuteExpressions(DataChunk &input, DataChunk &result, const QueryContext &context) const {
-	auto client_context = Context::TryGetClientContext(context.GetContext());
+void BoundIndex::ExecuteExpressions(DataChunk &input, DataChunk &result, optional_ptr<Context> context) const {
+	auto client_context = Context::TryGetClientContext(context);
 	if (!has_expression_keys || !client_context) {
 		executor.Execute(input, result);
 		return;
@@ -252,7 +252,7 @@ struct BufferedReplayState {
 };
 } // namespace
 
-void BoundIndex::ApplyBufferedReplays(const QueryContext &context, const vector<LogicalType> &table_types,
+void BoundIndex::ApplyBufferedReplays(Context &context, const vector<LogicalType> &table_types,
                                       BufferedIndexReplays &buffered_replays,
                                       const vector<StorageIndex> &mapped_column_ids) {
 	if (!buffered_replays.HasBufferedReplays()) {
@@ -309,7 +309,7 @@ void BoundIndex::ApplyBufferedReplays(const QueryContext &context, const vector<
 
 			if (replay_range.type == BufferedIndexReplay::INSERT_ENTRY) {
 				IndexAppendInfo append_info(IndexAppendMode::INSERT_DUPLICATES, nullptr);
-				append_info.context = context;
+				append_info.context = &context;
 				const auto error = Append(table_chunk, row_ids, append_info);
 				if (error.HasError()) {
 					if (error.Type() != ExceptionType::CONSTRAINT) {

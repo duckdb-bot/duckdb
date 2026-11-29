@@ -10,7 +10,7 @@
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/mutex.hpp"
-#include "duckdb/common/query_context.hpp"
+#include "duckdb/main/context.hpp"
 
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/common/enums/index_constraint_type.hpp"
@@ -48,8 +48,8 @@ public:
 public:
 	IndexAppendMode append_mode;
 	vector<reference<const BoundIndex>> delete_indexes;
-	//! The client context of the operation, when it has one, for key expressions that need it
-	QueryContext context;
+	//! The context of the operation, when it has one, for key expressions that need its client
+	optional_ptr<Context> context;
 };
 
 //! Identifies the logical purpose of a delta owned by an index entry.
@@ -146,11 +146,11 @@ public:
 	                optional_ptr<SelectionVector> non_deleted_sel = nullptr) DUCKDB_EXCLUDES(lock);
 	//! Delete a chunk of entries from the index with the client context of the operation, when it has one. The index
 	//! lock must be held. Indexes that do not override this ignore the context.
-	virtual idx_t TryDelete(IndexLock &state, DataChunk &entries, Vector &row_identifiers, const QueryContext &context,
+	virtual idx_t TryDelete(IndexLock &state, DataChunk &entries, Vector &row_identifiers, Context &context,
 	                        optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel)
 	    DUCKDB_REQUIRES(state);
 	//! Obtains a lock and calls TryDelete with the context while holding that lock
-	idx_t TryDelete(DataChunk &entries, Vector &row_identifiers, const QueryContext &context,
+	idx_t TryDelete(DataChunk &entries, Vector &row_identifiers, Context &context,
 	                optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel)
 	    DUCKDB_EXCLUDES(lock);
 	//! Delete a chunk of entries from the index. The index lock must be held.
@@ -161,10 +161,10 @@ public:
 	//! Delete a chunk of entries from the index with the client context of the operation, when it has one. The index
 	//! lock must be held. Throws an error if not all rows are deleted. Indexes that do not override this ignore the
 	//! context and delete through the virtual without it.
-	virtual void Delete(IndexLock &state, DataChunk &entries, Vector &row_identifiers, const QueryContext &context)
+	virtual void Delete(IndexLock &state, DataChunk &entries, Vector &row_identifiers, Context &context)
 	    DUCKDB_REQUIRES(state);
 	//! Obtains a lock and calls Delete with the context while holding that lock
-	void Delete(DataChunk &entries, Vector &row_identifiers, const QueryContext &context) DUCKDB_EXCLUDES(lock);
+	void Delete(DataChunk &entries, Vector &row_identifiers, Context &context) DUCKDB_EXCLUDES(lock);
 
 	//! Insert a chunk.
 	virtual ErrorData Insert(IndexLock &l, DataChunk &chunk, Vector &row_ids) DUCKDB_REQUIRES(l) = 0;
@@ -218,7 +218,7 @@ public:
 	virtual IndexStorageInfo SerializeToWAL(StorageVersion storage_version);
 
 	//! Execute the index expressions on an input chunk, with the client context of the operation when it has one
-	void ExecuteExpressions(DataChunk &input, DataChunk &result, const QueryContext &context = QueryContext()) const;
+	void ExecuteExpressions(DataChunk &input, DataChunk &result, optional_ptr<Context> context = nullptr) const;
 	static string AppendRowError(DataChunk &input, idx_t index);
 
 	//! Throw a constraint violation exception
@@ -228,7 +228,7 @@ public:
 	//! Replay index insert and delete operations buffered during WAL replay, with the context of the bind.
 	//! table_types has the physical types of the table in the order they appear, not logical (no generated columns).
 	//! mapped_column_ids maps each buffered data column to its physical table column.
-	void ApplyBufferedReplays(const QueryContext &context, const vector<LogicalType> &table_types,
+	void ApplyBufferedReplays(Context &context, const vector<LogicalType> &table_types,
 	                          BufferedIndexReplays &buffered_replays, const vector<StorageIndex> &mapped_column_ids);
 
 protected:

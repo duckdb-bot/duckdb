@@ -10,6 +10,7 @@
 #include "duckdb/common/types/conflict_manager.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 
 namespace duckdb {
@@ -46,7 +47,7 @@ void IndexEntry::Append(DataChunk &chunk, Vector &row_ids) {
 	}
 }
 
-ErrorData IndexEntry::Append(const QueryContext &context, DataChunk &chunk, Vector &row_ids,
+ErrorData IndexEntry::Append(Context &context, DataChunk &chunk, Vector &row_ids,
                              const shared_ptr<IndexEntry> &delete_entry, IndexAppendMode append_mode,
                              optional_idx active_checkpoint) {
 	auto entry_lock = lock.GetExclusiveLock();
@@ -97,7 +98,7 @@ ErrorData IndexEntry::Append(const QueryContext &context, DataChunk &chunk, Vect
 	try {
 		if (lookup_main_index) {
 			IndexAppendInfo lookup_append_info;
-			lookup_append_info.context = context;
+			lookup_append_info.context = &context;
 			if (delete_index) {
 				lookup_append_info.delete_indexes.push_back(*delete_index);
 			}
@@ -112,7 +113,7 @@ ErrorData IndexEntry::Append(const QueryContext &context, DataChunk &chunk, Vect
 	}
 
 	IndexAppendInfo index_append_info(append_mode, nullptr);
-	index_append_info.context = context;
+	index_append_info.context = &context;
 	if (delete_index) {
 		index_append_info.delete_indexes.push_back(*delete_index);
 	}
@@ -172,7 +173,7 @@ void IndexEntry::InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
 	}
 }
 
-void IndexEntry::AppendToDeleteIndexes(const QueryContext &context, DataChunk &chunk, Vector &row_ids) {
+void IndexEntry::AppendToDeleteIndexes(Context &context, DataChunk &chunk, Vector &row_ids) {
 	auto entry_lock = lock.GetExclusiveLock();
 	D_ASSERT(owned_index->IsBound());
 	if (!owned_index->IsUnique()) {
@@ -180,7 +181,7 @@ void IndexEntry::AppendToDeleteIndexes(const QueryContext &context, DataChunk &c
 	}
 	auto &bound_index = owned_index->Cast<BoundIndex>();
 	IndexAppendInfo index_append_info(IndexAppendMode::IGNORE_DUPLICATES, nullptr);
-	index_append_info.context = context;
+	index_append_info.context = &context;
 	auto result = bound_index.Append(chunk, row_ids, index_append_info);
 	if (result.HasError()) {
 		if (result.Type() != ExceptionType::CONSTRAINT) {
@@ -190,9 +191,9 @@ void IndexEntry::AppendToDeleteIndexes(const QueryContext &context, DataChunk &c
 	}
 }
 
-static void AppendIndexEntries(BoundIndex &index, DataChunk &chunk, Vector &row_ids, const QueryContext &context) {
+static void AppendIndexEntries(BoundIndex &index, DataChunk &chunk, Vector &row_ids, Context &context) {
 	IndexAppendInfo append_info;
-	append_info.context = context;
+	append_info.context = &context;
 	const auto error = index.Append(chunk, row_ids, append_info);
 	if (error.HasError()) {
 		if (error.Type() != ExceptionType::CONSTRAINT) {
@@ -203,8 +204,7 @@ static void AppendIndexEntries(BoundIndex &index, DataChunk &chunk, Vector &row_
 }
 
 //! Deletes the rows that are in the delta, and appends the others to the target
-static void DeleteOrAppend(BoundIndex &delta, BoundIndex &target, DataChunk &chunk, Vector &row_ids,
-                           const QueryContext &context) {
+static void DeleteOrAppend(BoundIndex &delta, BoundIndex &target, DataChunk &chunk, Vector &row_ids, Context &context) {
 	SelectionVector remaining_sel(STANDARD_VECTOR_SIZE);
 	const auto delete_count = delta.TryDelete(chunk, row_ids, context, nullptr, remaining_sel);
 	if (delete_count == chunk.size()) {
@@ -224,7 +224,7 @@ static void DeleteOrAppend(BoundIndex &delta, BoundIndex &target, DataChunk &chu
 }
 
 static void ApplyIndexRemoval(BoundIndex &index, IndexDeltas &deltas, DataChunk &chunk, Vector &row_ids,
-                              const IndexRemovalType removal_type, const QueryContext &context) {
+                              const IndexRemovalType removal_type, Context &context) {
 	const auto supports_delta_indexes = index.SupportsDeltaIndexes();
 	// Not all indexes require delta indexes - if an index does not require this we skip creating and appending to
 	// "deleted_rows_in_use".
@@ -268,7 +268,7 @@ static void ApplyIndexRemoval(BoundIndex &index, IndexDeltas &deltas, DataChunk 
 }
 
 static void ApplyIndexRemovalToDeltas(BoundIndex &index, IndexDeltas &deltas, DataChunk &chunk, Vector &row_ids,
-                                      const IndexRemovalType removal_type, const QueryContext &context) {
+                                      const IndexRemovalType removal_type, Context &context) {
 	D_ASSERT(removal_type != IndexRemovalType::DELETED_ROWS_IN_USE);
 
 	switch (removal_type) {
@@ -320,7 +320,7 @@ static void ApplyIndexRemovalToDeltas(BoundIndex &index, IndexDeltas &deltas, Da
 	}
 }
 
-void IndexEntry::RemoveFromIndex(const QueryContext &context, DataChunk &chunk, Vector &row_ids,
+void IndexEntry::RemoveFromIndex(Context &context, DataChunk &chunk, Vector &row_ids,
                                  const IndexRemovalType removal_type, const optional_idx active_checkpoint) {
 	auto entry_lock = lock.GetExclusiveLock();
 	if (!owned_index->IsBound()) {
@@ -339,10 +339,11 @@ void IndexEntry::RemoveFromIndex(const QueryContext &context, DataChunk &chunk, 
 		}
 		try {
 			// as in Append, the keys of a building index run without the context of the commit
+			auto &database_context = bound_index.db.GetContext();
 			if (removal_type == IndexRemovalType::DELETED_ROWS_IN_USE) {
-				ApplyIndexRemoval(bound_index, deltas, chunk, row_ids, removal_type, QueryContext());
+				ApplyIndexRemoval(bound_index, deltas, chunk, row_ids, removal_type, database_context);
 			} else {
-				ApplyIndexRemovalToDeltas(bound_index, deltas, chunk, row_ids, removal_type, QueryContext());
+				ApplyIndexRemovalToDeltas(bound_index, deltas, chunk, row_ids, removal_type, database_context);
 			}
 		} catch (std::exception &ex) {
 			RecordBuildError(ex);
@@ -440,14 +441,14 @@ void IndexEntry::CommitBind(unique_ptr<BoundIndex> bound_index) {
 	bind_state = IndexBindState::BOUND;
 }
 
-void IndexEntry::VerifyAppend(const QueryContext &context, const shared_ptr<IndexEntry> &delete_entry, DataChunk &chunk,
+void IndexEntry::VerifyAppend(Context &context, const shared_ptr<IndexEntry> &delete_entry, DataChunk &chunk,
                               optional_ptr<ConflictManager> manager) {
 	auto entry_lock = lock.GetExclusiveLock();
 	D_ASSERT(owned_index->IsBound());
 	auto &bound_index = owned_index->Cast<BoundIndex>();
 
 	IndexAppendInfo index_append_info;
-	index_append_info.context = context;
+	index_append_info.context = &context;
 	unique_ptr<StorageLockKey> delete_lock;
 	if (delete_entry) {
 		delete_lock = delete_entry->lock.GetSharedLock();

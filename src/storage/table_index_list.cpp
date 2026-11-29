@@ -179,9 +179,8 @@ void TableIndexList::Append(DataChunk &chunk, Vector &row_ids) {
 	}
 }
 
-ErrorData TableIndexList::Append(const QueryContext &context, optional_ptr<TableIndexList> delete_indexes,
-                                 DataChunk &chunk, row_t row_start, IndexAppendMode append_mode,
-                                 optional_idx active_checkpoint) {
+ErrorData TableIndexList::Append(Context &context, optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk,
+                                 row_t row_start, IndexAppendMode append_mode, optional_idx active_checkpoint) {
 	Vector row_ids(LogicalType::ROW_TYPE);
 	VectorOperations::GenerateSequence(row_ids, chunk.size(), row_start, 1);
 
@@ -222,14 +221,14 @@ void TableIndexList::RevertAppend(DataChunk &chunk, row_t row_start) {
 	RevertAppend(chunk, row_ids);
 }
 
-void TableIndexList::AppendToDeleteIndexes(const QueryContext &context, DataChunk &chunk, Vector &row_ids) {
+void TableIndexList::AppendToDeleteIndexes(Context &context, DataChunk &chunk, Vector &row_ids) {
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
 		entry->AppendToDeleteIndexes(context, chunk, row_ids);
 	}
 }
 
-void TableIndexList::RemoveFromIndexes(const QueryContext &context, DataChunk &chunk, Vector &row_ids,
+void TableIndexList::RemoveFromIndexes(Context &context, DataChunk &chunk, Vector &row_ids,
                                        const IndexRemovalType removal_type, const optional_idx active_checkpoint,
                                        const VisibilityBound bound) {
 	annotated_lock_guard lock(index_entries_lock);
@@ -274,7 +273,7 @@ bool TableIndexList::HasUniqueIndexes() const {
 	return false;
 }
 
-void TableIndexList::VerifyUniqueIndexes(const QueryContext &context, optional_ptr<const TableIndexList> delete_indexes,
+void TableIndexList::VerifyUniqueIndexes(Context &context, optional_ptr<const TableIndexList> delete_indexes,
                                          DataChunk &chunk, optional_ptr<ConflictManager> manager) const {
 	annotated_lock_guard lock(index_entries_lock);
 	if (!manager) {

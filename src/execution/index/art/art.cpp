@@ -728,16 +728,17 @@ void ART::DisownStorage(IndexLock &index_lock) {
 
 idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, optional_ptr<SelectionVector> deleted_sel,
                      optional_ptr<SelectionVector> non_deleted_sel) {
-	return TryDelete(state, entries, row_ids, QueryContext(), deleted_sel, non_deleted_sel);
+	// the context of the database has no client, so the keys run with the shared executor
+	return TryDelete(state, entries, row_ids, db.GetContext(), deleted_sel, non_deleted_sel);
 }
 
-void ART::Delete(IndexLock &state, DataChunk &entries, Vector &row_ids, const QueryContext &context) {
+void ART::Delete(IndexLock &state, DataChunk &entries, Vector &row_ids, Context &context) {
 	state.AssertHeld(*this);
 	auto deleted_rows = TryDelete(state, entries, row_ids, context, nullptr, nullptr);
 	VerifyDeleteCount(deleted_rows, entries);
 }
 
-idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, const QueryContext &context,
+idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, Context &context,
                      optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) {
 	state.AssertHeld(*this);
 	// FIXME: We could pass a row_count in here, as we sometimes don't have to delete all row IDs in the chunk,
@@ -746,7 +747,7 @@ idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, cons
 
 	DataChunk expr_chunk;
 	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
-	ExecuteExpressions(entries, expr_chunk, context);
+	ExecuteExpressions(entries, expr_chunk, &context);
 
 	ArenaAllocator allocator(BufferAllocator::Get(db));
 	unsafe_vector<ARTKey> keys(row_count);

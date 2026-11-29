@@ -144,8 +144,9 @@ EXECUTE q11(42::INTEGER);
 INTEGER	42
 
 # the sort expressions of COPY TO are held by the copy operator itself
+# they are printed as strings, so the unreferenced CTE keeps the parameter when the statement is printed and parsed again
 statement ok
-PREPARE q13 AS COPY (SELECT 1 AS c) TO '{TEST_DIR}/prepare_repeated_parameter.csv' (FORMAT CSV, ORDER_BY (c + has_error($1)::INTEGER, $1::INTEGER));
+PREPARE q13 AS COPY (WITH unreferenced AS (SELECT $1 AS p) SELECT 1 AS c) TO '{TEST_DIR}/prepare_repeated_parameter.csv' (FORMAT CSV, ORDER_BY (c + has_error($1)::INTEGER, $1::INTEGER));
 
 query I
 EXECUTE q13(42::INTEGER);

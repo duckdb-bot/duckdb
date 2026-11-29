@@ -8,6 +8,10 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/operator/logical_copy_to_file.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/parser/parsed_data/exported_table_data.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
@@ -150,6 +154,19 @@ unique_ptr<LogicalOperator> Binder::UnionOperators(vector<unique_ptr<LogicalOper
 	                                      LogicalOperatorType::LOGICAL_UNION, true, false);
 }
 
+//! Whether the copy of a table leaves no file behind when the table has no rows, as an ordered or partitioned output
+//! does, and returns the rows it wrote and nothing else
+static bool WritesNoFileWithoutRows(LogicalOperator &plan) {
+	if (plan.type != LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
+		return false;
+	}
+	auto &copy = plan.Cast<LogicalCopyToFile>();
+	if (copy.return_type != CopyFunctionReturnType::CHANGED_ROWS) {
+		return false;
+	}
+	return copy.partition_output || !copy.write_empty_file;
+}
+
 BoundStatement Binder::Bind(ExportStatement &stmt) {
 	// COPY TO a file
 	BoundStatement result;
@@ -212,6 +229,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 
 	unordered_set<string> table_name_index;
 	vector<unique_ptr<LogicalOperator>> export_nodes;
+	idx_t copy_column_count = 1;
 	for (auto &t : tables) {
 		auto &table = t.get().Cast<TableCatalogEntry>();
 		auto info = make_uniq<CopyInfo>();
@@ -270,10 +288,24 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 		auto bound_statement = copy_binder->Bind(copy_stmt, CopyToType::EXPORT_DATABASE);
 
 		auto plan = std::move(bound_statement.plan);
+		// the union of the copies has the columns that each of them returns
+		copy_column_count = bound_statement.types.size();
+		if (WritesNoFileWithoutRows(*plan)) {
+			// the rows it wrote come with the position of the table, which is what the sink of the export looks for,
+			// so that the load script leaves a table without a file out
+			vector<unique_ptr<Expression>> select_list;
+			select_list.push_back(make_uniq<BoundConstantExpression>(Value::UBIGINT(exported_tables->data.size() - 1)));
+			select_list.push_back(
+			    make_uniq<BoundColumnRefExpression>(bound_statement.types[0], plan->GetColumnBindings()[0]));
+			auto projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(select_list));
+			projection->children.push_back(std::move(plan));
+			plan = std::move(projection);
+			copy_column_count = 2;
+		}
 
 		export_nodes.push_back(std::move(plan));
 	}
-	auto child_operator = UnionOperators(std::move(export_nodes));
+	auto child_operator = UnionOperators(std::move(export_nodes), copy_column_count);
 
 	// try to create the directory, if it doesn't exist yet
 	// a bit hacky to do it here, but we need to create the directory BEFORE the copy statements run

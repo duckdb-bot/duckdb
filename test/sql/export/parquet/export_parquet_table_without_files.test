@@ -1,0 +1,74 @@
+# name: test/sql/export/parquet/export_parquet_table_without_files.test
+# description: A Parquet export that writes no file for a table without rows can be imported
+# group: [parquet]
+
+require parquet
+
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+CREATE TABLE source.numbers AS SELECT range AS i FROM range(3);
+
+statement ok
+CREATE TABLE source.no_numbers (i INTEGER);
+
+# an ordered output is a directory, which stays empty for a table without rows
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_parquet_ordered_without_rows' (FORMAT parquet, ORDER_BY (i DESC));
+
+query II
+SELECT contains(content, 'COPY numbers FROM'), contains(content, 'no_numbers')
+FROM read_text('{TEST_DIR}/export_parquet_ordered_without_rows/load.sql');
+----
+true	false
+
+statement ok
+ATTACH ':memory:' AS ordered_target;
+
+statement ok
+USE ordered_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_parquet_ordered_without_rows';
+
+query II
+SELECT (SELECT count(*) FROM ordered_target.numbers), (SELECT count(*) FROM ordered_target.no_numbers);
+----
+3	0
+
+# without WRITE_EMPTY_FILE a table without rows has no file either
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_parquet_without_empty_file' (FORMAT parquet, WRITE_EMPTY_FILE false);
+
+statement ok
+ATTACH ':memory:' AS skipped_target;
+
+statement ok
+USE skipped_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_parquet_without_empty_file';
+
+query II
+SELECT (SELECT count(*) FROM skipped_target.numbers), (SELECT count(*) FROM skipped_target.no_numbers);
+----
+3	0
+
+# the statistics that a copy returns do not reach the load script
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_parquet_return_stats' (FORMAT parquet, RETURN_STATS);
+
+statement ok
+ATTACH ':memory:' AS stats_target;
+
+statement ok
+USE stats_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_parquet_return_stats';
+
+query II
+SELECT (SELECT sum(i) FROM stats_target.numbers), (SELECT count(*) FROM stats_target.no_numbers);
+----
+3	0

@@ -1369,9 +1369,15 @@ unique_ptr<CatalogEntry> DuckTableEntry::DropForeignKeyConstraint(ClientContext 
 		create_info->constraints.push_back(std::move(constraint));
 	}
 
-	auto binder = Binder::CreateBinder(context);
-	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
-	// removing a reverse foreign key changes no dependency, and a WAL replay does not bind the default values
+	unique_ptr<BoundCreateTableInfo> bound_create_info;
+	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
+		// a WAL replay binds no expression of the table
+		bound_create_info = Binder::BindCreateTableCheckpoint(std::move(create_info), schema);
+	} else {
+		auto binder = Binder::CreateBinder(context);
+		bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
+	}
+	// removing a reverse foreign key changes no dependency
 	bound_create_info->Base().dependencies = dependencies;
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 }

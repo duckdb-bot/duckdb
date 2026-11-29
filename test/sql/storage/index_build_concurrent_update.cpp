@@ -37,6 +37,19 @@ bool IsExpectedError(const string &error) {
 	       StringUtil::Contains(error, "PRIMARY KEY or UNIQUE constraint violation");
 }
 
+//! The update fails to commit on the altered table, and reverting its row makes the alter fail to commit as well
+bool IsRevertedAlter(const string &index_error, const string &update_error) {
+	return StringUtil::Contains(index_error, "reverted by a concurrent transaction") &&
+	       StringUtil::Contains(update_error, "another transaction has altered this table");
+}
+
+//! Checks that the table holds the ids it was filled with
+void VerifyUnchanged(Connection &con) {
+	auto result = con.Query("SELECT count(*), sum(id) FROM t");
+	REQUIRE(CHECK_COLUMN(*result, 0, {1000000}));
+	REQUIRE(CHECK_COLUMN(*result, 1, {Value::BIGINT(500000500000)}));
+}
+
 //! Checks that an index lookup of the key finds the rows a full scan finds
 void VerifyIndexLookup(Connection &con, int32_t key) {
 	auto count_sql = "SELECT count(*) FROM t WHERE id = " + to_string(key);
@@ -78,12 +91,17 @@ TEST_CASE("An update made while an index is built is not missing from it", "[sto
 			RunConcurrently(db, scenario.index_sql, scenario.update_sql, delay_ms, index_error, update_error);
 			INFO(scenario.index_sql << " | " << scenario.update_sql << " | delay " << delay_ms
 			                        << " | index error: " << index_error << " | update error: " << update_error);
-			REQUIRE(IsExpectedError(index_error));
+			auto reverted_alter = IsRevertedAlter(index_error, update_error);
+			REQUIRE((reverted_alter || IsExpectedError(index_error)));
 			REQUIRE(IsExpectedError(update_error));
 			if (scenario.conflicts) {
 				REQUIRE((!index_error.empty() || !update_error.empty()));
 			}
-			if (index_error.empty()) {
+			if (reverted_alter) {
+				// neither statement committed
+				VerifyUnchanged(con);
+			}
+			if (index_error.empty() || reverted_alter) {
 				for (auto key : scenario.keys) {
 					VerifyIndexLookup(con, key);
 				}

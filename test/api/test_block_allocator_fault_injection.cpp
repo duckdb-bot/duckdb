@@ -10,7 +10,8 @@
 
 extern char **environ;
 
-TEST_CASE("BlockAllocator preserves ownership under allocation failures", "[block_allocator]") {
+//! Runs a fault injection executable that the build puts next to the tests and expects it to succeed
+static void RunFaultInjection(const std::string &name) {
 	char path[PATH_MAX];
 	auto length = readlink("/proc/self/exe", path, sizeof(path));
 	REQUIRE(length > 0);
@@ -19,7 +20,7 @@ TEST_CASE("BlockAllocator preserves ownership under allocation failures", "[bloc
 	auto separator = executable.find_last_of('/');
 	REQUIRE(separator != std::string::npos);
 	executable.resize(separator + 1);
-	executable += "test/block_allocator_fault_injection";
+	executable += "test/" + name;
 	INFO(executable);
 
 	auto parent = std::to_string(getpid());
@@ -38,4 +39,12 @@ TEST_CASE("BlockAllocator preserves ownership under allocation failures", "[bloc
 	CAPTURE(status);
 	REQUIRE(WIFEXITED(status));
 	REQUIRE(WEXITSTATUS(status) == 0);
+}
+
+TEST_CASE("BlockAllocator preserves ownership under allocation failures", "[block_allocator]") {
+	RunFaultInjection("block_allocator_fault_injection");
+}
+
+TEST_CASE("Freeing a block survives an allocation failure when its last handle goes", "[block_manager]") {
+	RunFaultInjection("free_block_fault_injection");
 }

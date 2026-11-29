@@ -1358,7 +1358,15 @@ bool SingleFileBlockManager::AddFreeBlock(unique_lock<mutex> &lock, block_id_t b
 		return true;
 	}
 	// the block exists - add to blocks in use
-	free_blocks_in_use.insert(block_id);
+	try {
+		free_blocks_in_use.insert(block_id);
+	} catch (...) {
+		// the handle can be the last one by now, so it is dropped without the lock here as well
+		lock.unlock();
+		block.reset();
+		lock.lock();
+		throw;
+	}
 
 	// release the lock while destroying the block since the block destructor can call UnregisterBlock
 	lock.unlock();

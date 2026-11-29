@@ -40,8 +40,9 @@ void CastExpression::Serialize(Serializer &serializer) const {
 		// unbound type: below v1.5.0 an unbound type degrades to the legacy USER type, whose modifiers are bare
 		// values, so a named modifier such as a VARCHAR collation would be lost.
 		D_ASSERT(cast_type);
+		const auto keep_unbound = serializer.GetOptions().serialize_unbound_cast_targets;
 		auto target = UnboundType::TryDefaultBind(*cast_type);
-		if (StorageManager::ContainsWideDecimal(target)) {
+		if (keep_unbound && StorageManager::ContainsWideDecimal(target)) {
 			// the releases that read these storage versions do not have this type, so the target stays unbound
 			target = LogicalType::UNBOUND(cast_type->Copy());
 		}

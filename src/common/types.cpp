@@ -1572,8 +1572,9 @@ void LogicalType::Serialize(Serializer &serializer) const {
 	if (id() == LogicalTypeId::UNBOUND && !serializer.ShouldSerialize(StorageVersion::V1_5_0)) {
 		try {
 			auto bound_type = UnboundType::TryDefaultBind(*this);
-			// a DECIMAL wider than these storage versions hold is written as a USER type, as their releases wrote it
-			const bool stays_unbound = StorageManager::ContainsWideDecimal(bound_type) &&
+			// a checkpoint writes a DECIMAL too wide for these storage versions as a USER type, as their releases did
+			const bool stays_unbound = serializer.GetOptions().serialize_unbound_cast_targets &&
+			                           StorageManager::ContainsWideDecimal(bound_type) &&
 			                           HasLegacyUserForm(*UnboundType::GetTypeExpression(*this));
 			if (bound_type.id() != LogicalTypeId::INVALID && bound_type.id() != LogicalTypeId::UNBOUND &&
 			    !stays_unbound) {

@@ -72,3 +72,124 @@ query II
 SELECT (SELECT sum(i) FROM stats_target.numbers), (SELECT count(*) FROM stats_target.no_numbers);
 ----
 3	0
+
+# tables are exported by name, not by creation, so the ones without rows stand between and after the others
+statement ok
+ATTACH ':memory:' AS mixed_source;
+
+statement ok
+CREATE TABLE mixed_source.c_numbers AS SELECT range + 10 AS i, range % 3 AS p FROM range(5);
+
+statement ok
+CREATE TABLE mixed_source.b_no_numbers (i BIGINT, p BIGINT);
+
+# a table with a single row is the smallest one that keeps its load statement
+statement ok
+CREATE TABLE mixed_source.a_numbers AS SELECT 7 AS i, 1 AS p;
+
+statement ok
+CREATE TABLE mixed_source.d_no_numbers (i BIGINT, p BIGINT);
+
+statement ok
+EXPORT DATABASE mixed_source TO '{TEST_DIR}/export_parquet_mixed_plain' (FORMAT parquet);
+
+query I
+SELECT regexp_extract_all(content, 'COPY ([a-z_]+) FROM', 1)
+FROM read_text('{TEST_DIR}/export_parquet_mixed_plain/load.sql');
+----
+[a_numbers, b_no_numbers, c_numbers, d_no_numbers]
+
+statement ok
+EXPORT DATABASE mixed_source TO '{TEST_DIR}/export_parquet_mixed_ordered' (FORMAT parquet, ORDER_BY (i DESC));
+
+statement ok
+EXPORT DATABASE mixed_source TO '{TEST_DIR}/export_parquet_mixed_without_empty_file'
+(FORMAT parquet, WRITE_EMPTY_FILE false);
+
+statement ok
+EXPORT DATABASE mixed_source TO '{TEST_DIR}/export_parquet_mixed_partitioned'
+(FORMAT parquet, PARTITION_BY (p), WRITE_PARTITION_COLUMNS);
+
+# with a size limit each table is a directory, which WRITE_EMPTY_FILE false leaves empty for a table without rows
+statement ok
+EXPORT DATABASE mixed_source TO '{TEST_DIR}/export_parquet_mixed_size_limit'
+(FORMAT parquet, FILE_SIZE_BYTES '1MB', WRITE_EMPTY_FILE false);
+
+# each of these load scripts reads exactly the tables that have rows, and the import brings back every row
+foreach export ordered without_empty_file partitioned size_limit
+
+query I
+SELECT regexp_extract_all(content, 'COPY ([a-z_]+) FROM', 1)
+FROM read_text('{TEST_DIR}/export_parquet_mixed_{export}/load.sql');
+----
+[a_numbers, c_numbers]
+
+statement ok
+ATTACH ':memory:' AS mixed_{export}_target;
+
+statement ok
+USE mixed_{export}_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_parquet_mixed_{export}';
+
+query III
+SELECT count(*), sum(i), sum(p) FROM mixed_{export}_target.a_numbers;
+----
+1	7	1
+
+query III
+SELECT count(*), sum(i), sum(p) FROM mixed_{export}_target.c_numbers;
+----
+5	60	4
+
+query II
+SELECT (SELECT count(*) FROM mixed_{export}_target.b_no_numbers),
+(SELECT count(*) FROM mixed_{export}_target.d_no_numbers);
+----
+0	0
+
+endloop
+
+# FIXME: with a return option the load script still reads the table that has no file, and the import fails
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_parquet_ordered_return_stats'
+(FORMAT parquet, ORDER_BY (i DESC), RETURN_STATS);
+
+query I
+SELECT regexp_extract_all(content, 'COPY ([a-z_]+) FROM', 1)
+FROM read_text('{TEST_DIR}/export_parquet_ordered_return_stats/load.sql');
+----
+[no_numbers, numbers]
+
+statement ok
+ATTACH ':memory:' AS ordered_stats_target;
+
+statement ok
+USE ordered_stats_target;
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/export_parquet_ordered_return_stats';
+----
+<REGEX>:.*No files found that match the pattern.*no_numbers.*
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_parquet_without_empty_file_return_stats'
+(FORMAT parquet, WRITE_EMPTY_FILE false, RETURN_STATS);
+
+query I
+SELECT regexp_extract_all(content, 'COPY ([a-z_]+) FROM', 1)
+FROM read_text('{TEST_DIR}/export_parquet_without_empty_file_return_stats/load.sql');
+----
+[no_numbers, numbers]
+
+statement ok
+ATTACH ':memory:' AS skipped_stats_target;
+
+statement ok
+USE skipped_stats_target;
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/export_parquet_without_empty_file_return_stats';
+----
+<REGEX>:.*No files found that match the pattern.*no_numbers.*

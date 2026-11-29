@@ -1,0 +1,84 @@
+# name: test/sql/serialization/wide_decimal_cast_target_storage_versions.test
+# description: A cast to a DECIMAL wider than 38 digits keeps an unbound target in the storage versions before v2.0.0
+# group: [serialization]
+
+require json
+
+# the releases that read these storage versions have no wide DECIMAL, and store such a target unbound
+foreach version v1.0.0 v1.4.0 v1.5.0
+
+statement ok
+SET storage_compatibility_version = '{version}';
+
+query I
+SELECT json_serialize_sql('SELECT CAST(x AS DECIMAL(50, 4))') LIKE '%"cast_type":{"id":"UNBOUND",%';
+----
+true
+
+query I
+SELECT json_serialize_sql('SELECT TRY_CAST(x AS DECIMAL(39, 0))') LIKE '%"cast_type":{"id":"UNBOUND",%';
+----
+true
+
+query I
+SELECT json_serialize_sql('SELECT CAST(x AS DECIMAL(50, 4)), TRY_CAST(y AS DECIMAL(39, 0))') LIKE '%DECIMAL_TYPE_INFO%';
+----
+false
+
+# a DECIMAL that these storage versions hold is written as a bound type, as before
+query I
+SELECT json_serialize_sql('SELECT CAST(x AS DECIMAL(38, 4))') LIKE '%"cast_type":{"id":"DECIMAL",%';
+----
+true
+
+query I
+SELECT json_serialize_sql('SELECT CAST(x AS DECIMAL(18, 3)[])') LIKE '%"cast_type":{"id":"LIST",%';
+----
+true
+
+# the statement reads back as it was
+query I
+SELECT json_deserialize_sql(json_serialize_sql('SELECT CAST(x AS DECIMAL(50, 4)), TRY_CAST(y AS DECIMAL(39, 0)), CAST(z AS DECIMAL(50, 4)[]), CAST(z AS DECIMAL(38, 4))'));
+----
+SELECT CAST(x AS DECIMAL(50, 4)), TRY_CAST(y AS DECIMAL(39, 0)), CAST(z AS DECIMAL(50, 4)[]), CAST(z AS DECIMAL(38, 4))
+
+endloop
+
+# a nested type with a wide DECIMAL is unbound where that form exists, from v1.5.0 on
+statement ok
+SET storage_compatibility_version = 'v1.5.0';
+
+query I
+SELECT json_serialize_sql('SELECT CAST(x AS DECIMAL(50, 4)[])') LIKE '%"cast_type":{"id":"UNBOUND",%';
+----
+true
+
+query I
+SELECT json_serialize_sql('SELECT CAST(x AS STRUCT(d DECIMAL(50, 4)))') LIKE '%"cast_type":{"id":"UNBOUND",%';
+----
+true
+
+# before v1.5.0 an unbound type holds constants only, so the nested type is written as before
+foreach version v1.0.0 v1.4.0
+
+statement ok
+SET storage_compatibility_version = '{version}';
+
+query I
+SELECT json_serialize_sql('SELECT CAST(x AS DECIMAL(50, 4)[])') LIKE '%"cast_type":{"id":"LIST",%';
+----
+true
+
+endloop
+
+# from v2.0.0 on the target is stored as a type expression
+statement ok
+SET storage_compatibility_version = 'v2.0.0';
+
+query I
+SELECT json_serialize_sql('SELECT CAST(x AS DECIMAL(50, 4))') LIKE '%"cast_type"%';
+----
+false
+
+statement ok
+RESET storage_compatibility_version;

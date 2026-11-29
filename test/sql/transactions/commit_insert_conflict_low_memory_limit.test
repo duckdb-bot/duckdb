@@ -45,6 +45,12 @@ SELECT count(*), sum(id), min(c0) FROM q
 ----
 1	39999	seed
 
+# the key that stopped the commit is still in the index
+statement error
+INSERT INTO q VALUES (39999, 'e', 'f', 'g', 'h')
+----
+Duplicate key "id: 39999" violates primary key constraint
+
 # no index entry of the failed commit is left behind
 statement ok con1
 INSERT INTO q SELECT i, 'a', 'b', 'c', 'd' FROM range(39999) r(i)

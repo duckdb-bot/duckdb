@@ -269,6 +269,13 @@ static idx_t NewThreadCount(const unordered_set<string> &threads_before) {
 	return count;
 }
 
+// runs a statement in a database of its own, whose threads are gone when this returns
+static void QueryInOwnDatabase(const string &query) {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(query));
+}
+
 TEST_CASE("Test async threads are launched on their first use", "[api]") {
 	const auto threads_before = ProcessThreadIds();
 	DBConfig config;
@@ -307,6 +314,115 @@ TEST_CASE("Test a parallel scan of a persistent table does not launch the async 
 
 	REQUIRE(scheduler.NumberOfAsyncThreads() == 16);
 	REQUIRE(NewThreadCount(threads_before) >= 16);
+}
+
+TEST_CASE("Test a CSV scan with read-ahead disabled does not launch the async threads", "[api]") {
+	const auto path = TestCreatePath("async_threads_no_read_ahead.csv");
+	QueryInOwnDatabase("COPY (SELECT range AS i FROM range(3)) TO '" + path + "'");
+	const auto threads_before = ProcessThreadIds();
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(16));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET read_ahead_depth = 0"));
+	// the bind has read the whole file, so the scan has no read left to hand to the async threads
+	auto result = con.Query("SELECT sum(i) FROM '" + path + "'");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::HUGEINT(3)}));
+	auto &scheduler = TaskScheduler::GetScheduler(*con.context);
+	REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 0);
+	REQUIRE(NewThreadCount(threads_before) < 16);
+
+	// with read-ahead the second file is opened by a task of the async threads
+	REQUIRE_NO_FAIL(con.Query("RESET read_ahead_depth"));
+	result = con.Query("SELECT sum(i) FROM read_csv(['" + path + "', '" + path + "'])");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::HUGEINT(6)}));
+	REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 16);
+	REQUIRE(NewThreadCount(threads_before) >= 16);
+}
+
+TEST_CASE("Test binding a Parquet file does not launch the async threads", "[api]") {
+	const auto path = TestCreatePath("async_threads_bind.parquet");
+	QueryInOwnDatabase("COPY (SELECT range AS i FROM range(1000)) TO '" + path + "'");
+	const auto threads_before = ProcessThreadIds();
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(16));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	// the bind reads the footer through the caching file system, on the only thread of the database
+	auto result = con.Query("DESCRIBE SELECT * FROM '" + path + "'");
+	REQUIRE(CHECK_COLUMN(result, 0, {"i"}));
+	auto &scheduler = TaskScheduler::GetScheduler(*con.context);
+	REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 0);
+	REQUIRE(NewThreadCount(threads_before) < 16);
+
+	// the scan reads ahead on the async threads
+	result = con.Query("SELECT sum(i) FROM '" + path + "'");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::HUGEINT(499500)}));
+	REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 16);
+	REQUIRE(NewThreadCount(threads_before) >= 16);
+}
+
+TEST_CASE("Test a large uncached read does not launch the async threads", "[api]") {
+	// long column names give a footer of the size from which an uncached read rounds its buffer
+	constexpr idx_t COLUMN_COUNT = 600;
+	constexpr idx_t ROUNDED_READ_SIZE = 256 * 1024;
+	const auto path = TestCreatePath("async_threads_large_footer.parquet");
+	string columns;
+	for (idx_t i = 0; i < COLUMN_COUNT; i++) {
+		columns += (i == 0 ? "" : ", ") + to_string(i) + " AS " + string(250, 'c') + to_string(i);
+	}
+	QueryInOwnDatabase("COPY (SELECT " + columns + ") TO '" + path + "'");
+	const auto describe_query = "SELECT count(*) FROM (DESCRIBE SELECT * FROM '" + path + "')";
+	// with one thread the read also asks whether its pieces can run side by side
+	for (idx_t thread_count : {2, 1}) {
+		const auto threads_before = ProcessThreadIds();
+		DBConfig config;
+		Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(NumericCast<int64_t>(thread_count)));
+		Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(16));
+		DuckDB db(nullptr, &config);
+		Connection con(db);
+		auto result = con.Query(describe_query);
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(NumericCast<int64_t>(COLUMN_COUNT))}));
+		result = con.Query("SELECT footer_size >= " + to_string(ROUNDED_READ_SIZE) + " FROM parquet_file_metadata('" +
+		                   path + "')");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BOOLEAN(true)}));
+		auto &scheduler = TaskScheduler::GetScheduler(*con.context);
+		REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 0);
+		REQUIRE(NewThreadCount(threads_before) < 16);
+
+		// with the cache off, the read of a file that the cache would hold is split into tasks for the async threads
+		REQUIRE_NO_FAIL(con.Query("SET cache_local_files = true"));
+		REQUIRE_NO_FAIL(con.Query("SET enable_external_file_cache = false"));
+		result = con.Query(describe_query);
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(NumericCast<int64_t>(COLUMN_COUNT))}));
+		REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 16);
+		REQUIRE(NewThreadCount(threads_before) >= 16);
+	}
+}
+
+TEST_CASE("Test a COPY that writes no file does not launch the async threads", "[api]") {
+	const auto path = TestCreatePath("async_threads_no_file.csv");
+	TestDeleteFile(path);
+	const auto threads_before = ProcessThreadIds();
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(16));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i WHERE false) TO '" + path + "' (WRITE_EMPTY_FILE false)"));
+	REQUIRE(!FileSystem::GetFileSystem(*con.context).FileExists(path));
+	auto &scheduler = TaskScheduler::GetScheduler(*con.context);
+	REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 0);
+	REQUIRE(NewThreadCount(threads_before) < 16);
+
+	// the file is opened by a task of the async threads
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO '" + path + "'"));
+	REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 16);
+	REQUIRE(NewThreadCount(threads_before) >= 16);
+	auto result = con.Query("SELECT i FROM '" + path + "'");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 }
 
 TEST_CASE("Test idle memory reclamation does not launch the async threads", "[api]") {

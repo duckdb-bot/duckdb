@@ -161,7 +161,19 @@ static string PragmaImportDatabase(ClientContext &context, const FunctionParamet
 				auto &statement = statement_p->Cast<CopyStatement>();
 				auto &info = *statement.info;
 				auto file_name = fs.ExtractName(info.file_path);
-				info.file_path = fs.JoinPath(parameters.values[0].ToString(), file_name);
+				auto import_directory = parameters.values[0].ToString();
+				auto directory = StringUtil::GetFilePath(info.file_path);
+				if (StringUtil::StartsWith(file_name, "*.") && fs.ExtractName(directory) == "**") {
+					// a pattern for the files below the directory of a table
+					auto table_directory = fs.ExtractName(StringUtil::GetFilePath(directory));
+					if (FileSystem::HasGlob(import_directory)) {
+						// an import directory that reads as a pattern itself gets the directory of the table only
+						file_name = table_directory;
+					} else {
+						file_name = fs.JoinPath(fs.JoinPath(table_directory, "**"), file_name);
+					}
+				}
+				info.file_path = fs.JoinPath(import_directory, file_name);
 				query += statement.ToString() + ";";
 			}
 		}

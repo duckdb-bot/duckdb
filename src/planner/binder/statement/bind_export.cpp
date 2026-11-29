@@ -1,6 +1,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/statement/export_statement.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_export.hpp"
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -268,6 +269,20 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 
 		auto copy_binder = Binder::CreateBinder(context, this);
 		auto bound_statement = copy_binder->Bind(copy_stmt, CopyToType::EXPORT_DATABASE);
+		if (bound_statement.plan->type == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
+			auto &copy = bound_statement.plan->Cast<LogicalCopyToFile>();
+			const bool several_files =
+			    copy.rotate || copy.per_thread_output || copy.partition_output || !copy.order_columns.empty();
+			// the import finds the files of a directory by the extension of the format
+			auto &extension = copy_function.function.extension;
+			const bool found_by_extension =
+			    copy.file_extension == extension || StringUtil::EndsWith(copy.file_extension, "." + extension);
+			if (several_files && !found_by_extension && !FileSystem::HasGlob(copy.file_extension)) {
+				// files that end in something else are named by a pattern
+				auto &table_path = exported_tables->data.back().table_data.file_path;
+				table_path = fs.JoinPath(fs.JoinPath(table_path, "**"), "*." + copy.file_extension);
+			}
+		}
 
 		auto plan = std::move(bound_statement.plan);
 

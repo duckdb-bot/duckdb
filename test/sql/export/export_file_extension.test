@@ -1,0 +1,132 @@
+# name: test/sql/export/export_file_extension.test
+# description: An export that writes several files per table with another extension than the format's can be imported
+# group: [export]
+
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+CREATE TABLE source.numbers AS SELECT range AS i FROM range(10);
+
+# a directory of files that end in txt
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_extension_txt' (FORMAT csv, PER_THREAD_OUTPUT, FILE_EXTENSION 'txt');
+
+statement ok
+ATTACH ':memory:' AS txt_target;
+
+statement ok
+USE txt_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_extension_txt';
+
+query II
+SELECT count(*), sum(i) FROM txt_target.numbers;
+----
+10	45
+
+# a directory of compressed files, which end in csv.gz
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_extension_gzip' (FORMAT csv, PER_THREAD_OUTPUT, COMPRESSION gzip);
+
+statement ok
+ATTACH ':memory:' AS gzip_target;
+
+statement ok
+USE gzip_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_extension_gzip';
+
+query II
+SELECT count(*), sum(i) FROM gzip_target.numbers;
+----
+10	45
+
+# files that FILE_SIZE_BYTES starts one after the other
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_extension_rotated' (FORMAT csv, FILE_SIZE_BYTES '1kb', FILE_EXTENSION 'txt');
+
+statement ok
+ATTACH ':memory:' AS rotated_target;
+
+statement ok
+USE rotated_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_extension_rotated';
+
+query II
+SELECT count(*), sum(i) FROM rotated_target.numbers;
+----
+10	45
+
+# the load script names the files by their extension only when it is another one than the format's
+query I
+SELECT regexp_extract(content, 'numbers\.csv[^'']*') FROM read_text('{TEST_DIR}/export_extension_rotated/load.sql');
+----
+numbers.csv/**/*.txt
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_extension_default' (FORMAT csv, PER_THREAD_OUTPUT);
+
+query I
+SELECT regexp_extract(content, 'numbers\.csv[^'']*') FROM read_text('{TEST_DIR}/export_extension_default/load.sql');
+----
+numbers.csv
+
+# one file per table keeps its name whatever FILE_EXTENSION says
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_extension_one_file' (FORMAT csv, FILE_EXTENSION 'txt', COMPRESSION gzip);
+
+query I
+SELECT regexp_extract(content, 'numbers\.csv[^'']*') FROM read_text('{TEST_DIR}/export_extension_one_file/load.sql');
+----
+numbers.csv
+
+statement ok
+ATTACH ':memory:' AS one_file_target;
+
+statement ok
+USE one_file_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_extension_one_file';
+
+query II
+SELECT count(*), sum(i) FROM one_file_target.numbers;
+----
+10	45
+
+# an extension that ends in the format's is found as before, and its load script is unchanged
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_extension_suffix' (FORMAT csv, PER_THREAD_OUTPUT, FILE_EXTENSION 'custom.csv');
+
+query I
+SELECT regexp_extract(content, 'numbers\.csv[^'']*') FROM read_text('{TEST_DIR}/export_extension_suffix/load.sql');
+----
+numbers.csv
+
+statement ok
+ATTACH ':memory:' AS suffix_target;
+
+statement ok
+USE suffix_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_extension_suffix';
+
+query II
+SELECT count(*), sum(i) FROM suffix_target.numbers;
+----
+10	45
+
+# an extension with pattern characters keeps the plain path in the load script
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_extension_brackets' (FORMAT csv, PER_THREAD_OUTPUT, FILE_EXTENSION 't[xy]t');
+
+query I
+SELECT regexp_extract(content, 'numbers\.csv[^'']*') FROM read_text('{TEST_DIR}/export_extension_brackets/load.sql');
+----
+numbers.csv

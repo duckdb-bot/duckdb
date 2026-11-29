@@ -20,9 +20,8 @@ ATTACH IF NOT EXISTS '{TEST_DIR}/rename_file.db' AS orig_name;
 already attached by database "other_name"
 
 query I
-SELECT database_name FROM duckdb_databases() WHERE NOT internal ORDER BY ALL;
+SELECT database_name FROM duckdb_databases() WHERE parse_filename(path) = 'rename_file.db' ORDER BY ALL;
 ----
-memory
 other_name
 
 statement ok
@@ -85,9 +84,8 @@ statement ok
 ATTACH IF NOT EXISTS '{TEST_DIR}/rename_file.db' AS r1 (READ_ONLY);
 
 query I
-SELECT database_name FROM duckdb_databases() WHERE NOT internal ORDER BY ALL;
+SELECT database_name FROM duckdb_databases() WHERE parse_filename(path) = 'rename_file.db' ORDER BY ALL;
 ----
-memory
 r1
 r2
 r3
@@ -140,11 +138,10 @@ statement ok
 ATTACH IF NOT EXISTS '{TEST_DIR}/rename_file.db' AS rolled_back (READ_ONLY);
 
 query I
-SELECT database_name FROM duckdb_databases() WHERE NOT internal ORDER BY ALL;
+SELECT database_name FROM duckdb_databases() WHERE parse_filename(path) = 'rename_file.db' ORDER BY ALL;
 ----
 anchor
 failed
-memory
 rolled_back
 
 statement ok

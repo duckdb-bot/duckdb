@@ -1,0 +1,61 @@
+# name: test/sql/export/export_without_tables_options.test
+# description: An export of a database without tables checks its options like an export with tables
+# group: [export]
+
+statement ok
+ATTACH ':memory:' AS no_tables;
+
+statement error
+EXPORT DATABASE no_tables TO '{TEST_DIR}/export_without_tables_unknown' (FORMAT csv, NO_SUCH_OPTION 1);
+----
+Unrecognized option "no_such_option" for csv
+
+# an option that is only for reading
+statement error
+EXPORT DATABASE no_tables TO '{TEST_DIR}/export_without_tables_reading' (FORMAT csv, AUTO_DETECT true);
+----
+is not supported for writing
+
+# a value of the wrong type
+statement error
+EXPORT DATABASE no_tables TO '{TEST_DIR}/export_without_tables_value' (FORMAT csv, HEADER 'maybe');
+----
+could not be cast
+
+# nothing was written for the refused statements
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/export_without_tables_*/*');
+----
+0
+
+# options that the format has are accepted, and the export can be imported
+statement ok
+EXPORT DATABASE no_tables TO '{TEST_DIR}/export_without_tables' (FORMAT csv, HEADER true, DELIMITER '|');
+
+statement ok
+ATTACH ':memory:' AS target;
+
+statement ok
+USE target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_without_tables';
+
+# the same statements with a table fail the same way
+statement ok
+CREATE TABLE no_tables.t AS SELECT 42 AS i;
+
+statement error
+EXPORT DATABASE no_tables TO '{TEST_DIR}/export_with_table_unknown' (FORMAT csv, NO_SUCH_OPTION 1);
+----
+Unrecognized option "no_such_option" for csv
+
+statement error
+EXPORT DATABASE no_tables TO '{TEST_DIR}/export_with_table_reading' (FORMAT csv, AUTO_DETECT true);
+----
+is not supported for writing
+
+statement error
+EXPORT DATABASE no_tables TO '{TEST_DIR}/export_with_table_value' (FORMAT csv, HEADER 'maybe');
+----
+could not be cast

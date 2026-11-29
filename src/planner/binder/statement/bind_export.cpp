@@ -185,6 +185,11 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 		});
 	}
 
+	if (tables.empty()) {
+		// without a table no COPY is bound that would check the options
+		CheckCopyOptions(*stmt.info, copy_function.function);
+	}
+
 	// reorder tables because of foreign key constraint
 	ReorderTableEntries(tables);
 

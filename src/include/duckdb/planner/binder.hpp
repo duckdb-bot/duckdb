@@ -676,6 +676,8 @@ private:
 	BoundStatement BindCopyFrom(CopyStatement &stmt, const CopyFunction &function);
 	void BindCopyFormat(CopyInfo &info);
 	void BindCopyOptions(CopyInfo &info, const CopyFunction &function);
+	//! Checks the names, modes and values of the options of a copy function that lists its options
+	void CheckCopyOptions(CopyInfo &info, const CopyFunction &function);
 	identifier_map_t<CopyOption> GetFullCopyOptionsList(const CopyFunction &function, CopyOptionMode mode);
 
 	void PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, BoundQueryNode &result);

@@ -374,20 +374,24 @@ struct ICUTimeBucket : public ICUDateFunc {
 	struct TimeZoneTernaryOperator {
 		static inline timestamp_tz_t Operation(interval_t bucket_width, timestamp_tz_t ts, string_t tz,
 		                                       TZCalendar &calendar_p, CalendarCacheState &cache) {
-			auto calendar = calendar_p.GetCalendar();
-			cache.SetTimeZone(calendar, tz);
+			cache.SetTimeZone(calendar_p.GetCalendar(), tz);
+			// the default origin is a date of the current era, which the zone's cached calendar never leaves
+			const auto origin_calendar = cache.GetCalendar(tz);
 
 			timestamp_tz_t origin;
 			BucketWidthType bucket_width_type = ClassifyBucketWidthErrorThrow(bucket_width);
 			switch (bucket_width_type) {
 			case BucketWidthType::CONVERTIBLE_TO_MICROS:
-				origin = ICUDateFunc::FromNaive(calendar, Timestamp::FromEpochMicroSeconds(DEFAULT_ORIGIN_MICROS_1));
+				origin =
+				    ICUDateFunc::FromNaive(origin_calendar, Timestamp::FromEpochMicroSeconds(DEFAULT_ORIGIN_MICROS_1));
 				return TimeZoneWidthConvertibleToMicrosBinaryOperator::Operation(bucket_width, ts, origin, calendar_p);
 			case BucketWidthType::CONVERTIBLE_TO_DAYS:
-				origin = ICUDateFunc::FromNaive(calendar, Timestamp::FromEpochMicroSeconds(DEFAULT_ORIGIN_MICROS_1));
+				origin =
+				    ICUDateFunc::FromNaive(origin_calendar, Timestamp::FromEpochMicroSeconds(DEFAULT_ORIGIN_MICROS_1));
 				return TimeZoneWidthConvertibleToDaysBinaryOperator::Operation(bucket_width, ts, origin, calendar_p);
 			case BucketWidthType::CONVERTIBLE_TO_MONTHS:
-				origin = ICUDateFunc::FromNaive(calendar, Timestamp::FromEpochMicroSeconds(DEFAULT_ORIGIN_MICROS_2));
+				origin =
+				    ICUDateFunc::FromNaive(origin_calendar, Timestamp::FromEpochMicroSeconds(DEFAULT_ORIGIN_MICROS_2));
 				return TimeZoneWidthConvertibleToMonthsBinaryOperator::Operation(bucket_width, ts, origin, calendar_p);
 			default:
 				throw NotImplementedException("Bucket type not implemented for ICU TIME_BUCKET");

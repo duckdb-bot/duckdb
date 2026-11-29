@@ -1,5 +1,5 @@
 # name: test/sql/function/timestamp/test_icu_time_bucket_range_ends.test
-# description: time_bucket on TIMESTAMPTZ with a width in microseconds when the distance from the origin does not fit in an int64 (duckdblabs/bot-issue-tracker#605)
+# description: time_bucket on TIMESTAMPTZ with a width in microseconds when the distance from the origin does not fit in an int64 (duckdblabs/bot-issue-tracker#605), and its default origin in a time zone after a row of the BC era
 # group: [timestamp]
 
 require icu
@@ -98,3 +98,46 @@ statement error
 SELECT time_bucket(INTERVAL '2 microseconds', make_timestamptz(-9223372036854775806), make_timestamptz(1));
 ----
 Overflow in TIME_BUCKET
+
+# the default origin in a time zone is the same for every row, also after a row of the BC era
+statement ok
+CREATE TABLE after_bc(id INTEGER, w INTERVAL, ts TIMESTAMPTZ, tz VARCHAR);
+
+statement ok
+INSERT INTO after_bc VALUES
+	(1, INTERVAL '1 hour', TIMESTAMPTZ '0044-03-15 (BC) 12:34:56+00', 'Asia/Kolkata'),
+	(2, INTERVAL '1 hour', TIMESTAMPTZ '2020-06-15 12:34:56+00', 'Asia/Kolkata'),
+	(3, INTERVAL '1 day', TIMESTAMPTZ '0044-03-15 (BC) 12:34:56+00', 'Asia/Kolkata'),
+	(4, INTERVAL '1 hour', TIMESTAMPTZ '2021-06-15 12:34:56+00', 'Asia/Kolkata'),
+	(5, INTERVAL '15 minutes', TIMESTAMPTZ '2022-06-15 12:34:56+00', 'Asia/Kolkata');
+
+# the time zone from a column
+query II
+SELECT time_bucket(INTERVAL '1 hour', ts, tz), time_bucket(INTERVAL '7 days', ts, tz) FROM after_bc WHERE id <= 2 ORDER BY id;
+----
+0044-03-15 (BC) 12:30:00+00	0044-03-10 (BC) 18:06:32+00
+2020-06-15 12:30:00+00	2020-06-14 18:30:00+00
+
+# the width from a column
+query I
+SELECT time_bucket(w, ts, 'Asia/Kolkata') FROM after_bc WHERE id <= 2 ORDER BY id;
+----
+0044-03-15 (BC) 12:30:00+00
+2020-06-15 12:30:00+00
+
+# a width in days and finer widths in one chunk
+query I
+SELECT time_bucket(w, ts, tz) FROM after_bc WHERE id >= 3 ORDER BY id;
+----
+0044-03-14 (BC) 18:06:32+00
+2021-06-15 12:30:00+00
+2022-06-15 12:30:00+00
+
+# a calendar with other eras gives every row the origin of a constant time zone too
+statement ok
+SET Calendar = 'roc';
+
+query I
+SELECT count(*) FROM after_bc WHERE time_bucket(INTERVAL '7 days', ts, tz) IS DISTINCT FROM time_bucket(INTERVAL '7 days', ts, 'Asia/Kolkata');
+----
+0

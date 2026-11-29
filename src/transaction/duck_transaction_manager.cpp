@@ -433,6 +433,13 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			// a step before the commit threw, so the transaction is neither committed nor rolled back
 			transaction.commit_id = 0;
 			rollback_error = transaction.Rollback();
+		} else if (transaction.wal_sync_offset != 0) {
+			// a published commit becomes durable before it leaves the active transactions
+			try {
+				db.GetStorageManager().GetWAL()->SyncUpTo(transaction.wal_sync_offset);
+			} catch (std::exception &ex) {
+				db.Invalidate("syncing the WAL after a commit failed", ErrorData(ex).RawMessage());
+			}
 		}
 		// the transaction has ended, so it leaves the active transactions
 		QueueCleanup(RemoveTransaction(transaction, CreateCleanupInfo()));

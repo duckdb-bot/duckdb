@@ -110,7 +110,7 @@ private:
 	struct CommitScope {
 		unique_lock<mutex> transaction_guard;
 		unique_lock<mutex> commit_guard;
-		//! The transaction is committed or rolled back
+		//! The transaction is committed or its rollback has run
 		bool finished = false;
 		//! The transaction has left the active transactions
 		bool removed = false;

@@ -13,6 +13,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
+#include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/joinside.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
@@ -219,11 +220,15 @@ struct BindSignatureState {
 //! Whether the plan holds a parameter occurrence that kept the unknown type it was bound with
 static bool HasUntypedParameter(const LogicalOperator &plan) {
 	bool untyped = false;
-	auto check = [&](const Expression &expression) {
-		ExpressionIterator::VisitExpression<BoundParameterExpression>(
-		    expression, [&](const BoundParameterExpression &parameter) {
-			    untyped |= parameter.GetReturnType().id() == LogicalTypeId::UNKNOWN;
-		    });
+	std::function<void(const Expression &)> check = [&](const Expression &expression) {
+		if (expression.GetExpressionClass() == ExpressionClass::BOUND_PARAMETER) {
+			untyped |= expression.GetReturnType().id() == LogicalTypeId::UNKNOWN;
+		} else if (expression.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY) {
+			// a subquery that is planned after the bind still holds its plan
+			auto &subquery_plan = expression.Cast<BoundSubqueryExpression>().Subquery().plan;
+			untyped |= subquery_plan && HasUntypedParameter(*subquery_plan);
+		}
+		ExpressionIterator::EnumerateChildren(expression, check);
 	};
 	LogicalOperatorVisitor::EnumerateExpressions(
 	    plan, [&](const unique_ptr<Expression> *expression) { check(**expression); });

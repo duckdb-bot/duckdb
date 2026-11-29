@@ -3,9 +3,9 @@
 # group: [lateral]
 
 statement ok
-CREATE TABLE strings AS SELECT * FROM (VALUES (1, 'bad', []::INTEGER[]), (2, '42', [1])) t(id, s, xs);
+CREATE TABLE strings AS SELECT * FROM (VALUES (1, 'bad', []::INTEGER[]), (2, '42', [1]), (3, '41', [1])) t(id, s, xs);
 
-# the row with 'bad' has an empty list, so the lateral join removes it before the barrier filter
+# the row with 'bad' has an empty list, so the lateral join removes it before the barrier filter removes '41'
 query I
 SELECT count(*) FROM strings, unnest(strings.xs) u(x) WHERE __internal_barrier(strings.s::INTEGER = 42);
 ----

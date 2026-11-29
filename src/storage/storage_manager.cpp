@@ -36,6 +36,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "mbedtls_wrapper.hpp"
@@ -812,6 +813,16 @@ void SingleFileStorageManager::LoadDatabase(Context &context) {
 	}
 
 	load_complete = true;
+
+	if (!read_only && block_manager->Cast<SingleFileBlockManager>().StorageVersionRaised()) {
+		// the file header still has the earlier version and the WAL does not record one
+		// write the requested version before a commit of that version can reach the WAL
+		// a concurrent checkpoint leaves the vacuum to the checkpoints that follow
+		CheckpointOptions checkpoint_options;
+		checkpoint_options.action = CheckpointAction::ALWAYS_CHECKPOINT;
+		checkpoint_options.type = CheckpointType::CONCURRENT_CHECKPOINT;
+		CreateCheckpoint(context, checkpoint_options, nullptr);
+	}
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1065,6 +1076,9 @@ bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientConte
 	auto &transaction = checkpoint_context->transaction;
 	transaction.BeginTransaction();
 	transaction.SetReadOnly();
+	// a database that is still being attached cannot be found by its name yet
+	auto attached_db = db.shared_from_this();
+	MetaTransaction::Get(*checkpoint_context).UseDatabase(attached_db);
 
 	// Indexes with buffered replays must be bound, otherwise the checkpoint would lose these operations.
 	ErrorData failure;

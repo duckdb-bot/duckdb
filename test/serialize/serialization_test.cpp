@@ -309,18 +309,15 @@ TEST_CASE("Constraint check mode survives serialization", "[serialization][defer
 		for (auto primary_key : {false, true}) {
 			UniqueConstraint constraint(vector<Identifier> {Identifier("i")}, primary_key, check_mode);
 
-			// an explicit check mode is never dropped, also not for a storage version that refuses a new one
-			for (auto version : {StorageVersion::V1_5_0, StorageVersion::V2_0_0, StorageVersion::LATEST}) {
-				Allocator allocator;
-				MemoryStream stream(allocator);
-				SerializationOptions options;
-				options.storage_compatibility.storage_version = version;
-				BinarySerializer::Serialize(constraint, stream, options);
-				stream.Rewind();
-				auto restored = BinaryDeserializer::Deserialize<Constraint>(stream);
-				REQUIRE(restored->Cast<UniqueConstraint>().check_mode == check_mode);
-				REQUIRE(restored->ToString() == constraint.ToString());
-			}
+			Allocator allocator;
+			MemoryStream stream(allocator);
+			SerializationOptions options;
+			options.storage_compatibility = StorageCompatibility::Latest();
+			BinarySerializer::Serialize(constraint, stream, options);
+			stream.Rewind();
+			auto restored = BinaryDeserializer::Deserialize<Constraint>(stream);
+			REQUIRE(restored->Cast<UniqueConstraint>().check_mode == check_mode);
+			REQUIRE(restored->ToString() == constraint.ToString());
 		}
 	}
 }

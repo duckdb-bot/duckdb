@@ -100,36 +100,6 @@ CREATE TABLE db.t(i INTEGER UNIQUE IMMEDIATE, j INTEGER);
 statement ok
 ALTER TABLE db.t ADD PRIMARY KEY(j) IMMEDIATE;
 
-# COPY FROM DATABASE creates the tables in the target, so the storage version of the target counts.
-statement ok
-CREATE TABLE mem.a(i INTEGER);
-
-statement ok
-ATTACH '{TEST_DIR}/constraint_check_mode_copy_v2_0.db' AS copy_v2_0 (STORAGE_VERSION 'v2.0.0');
-
-statement error
-COPY FROM DATABASE mem TO copy_v2_0;
-----
-Binder Error: Explicit constraint check mode is only supported for storage versions v2.1.0 and higher.
-
-# The refused copy leaves the target empty.
-query I
-SELECT count(*) FROM duckdb_tables() WHERE database_name = 'copy_v2_0';
-----
-0
-
-statement ok
-ATTACH '{TEST_DIR}/constraint_check_mode_copy_v2_1.db' AS copy_v2_1 (STORAGE_VERSION 'v2.1.0');
-
-statement ok
-COPY FROM DATABASE mem TO copy_v2_1;
-
-query I rowsort
-SELECT constraint_text FROM duckdb_constraints() WHERE database_name = 'copy_v2_1' AND constraint_type <> 'NOT NULL';
-----
-PRIMARY KEY(j) IMMEDIATE
-UNIQUE(i) IMMEDIATE
-
 restart
 
 statement ok

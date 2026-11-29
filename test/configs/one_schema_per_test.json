@@ -5,7 +5,8 @@
   "on_load": "skip",
   "skip_compiled": "true",
   "skip_error_messages": [
-    "Catalog Error", "Unable to connect"
+    "Catalog Error", "Unable to connect",
+    "not supported in storage versions prior to", "only supported for storage versions"
   ],
   "skip_tests": [
     {
@@ -38,7 +39,37 @@
         "test/fuzzer/sqlsmith/current_schemas_null.test",
         "test/sql/attach/attach_issue_7660.test",
         "test/sql/attach/attach_issue7711.test",
-        "test/sql/attach/attach_table_constraints.test"
+        "test/sql/attach/attach_table_constraints.test",
+        "test/optimizer/filter_pullup_hidden_constraints.test",
+        "test/optimizer/filter_pullup_hidden_expressions.test",
+        "test/optimizer/filter_pullup_key_constraints.test",
+        "test/optimizer/filter_pullup_projected_predicates.test",
+        "test/optimizer/join_to_semi_join_right_semi.test",
+        "test/optimizer/joins/greedy_input_join_order.test",
+        "test/optimizer/partial_aggregate_pushdown.test",
+        "test/optimizer/pushdown/cte_domain_join_filter.test",
+        "test/optimizer/pushdown/filter_projection_map.test",
+        "test/optimizer/pushdown/join_filter_pushdown_right_anti.test",
+        "test/sql/collate/collated_type_rendering.test",
+        "test/sql/constraints/foreignkey/fk_self_reference_tostring.test",
+        "test/sql/constraints/test_named_column_constraints.test",
+        "test/sql/cte/materialized/cte_runtime_filter_modes.test",
+        "test/sql/cte/materialized/cte_runtime_filter_sibling_dependencies.test",
+        "test/sql/error/test_has_error_expression.test",
+        "test/sql/index/art/create_index_struct_column_named_like_table.test",
+        "test/sql/index/create_index_options.test",
+        "test/sql/join/runtime_filter_nested_build_scheduling.test",
+        "test/sql/join/runtime_filter_scheduling.test",
+        "test/sql/json/scalar/test_json_arrow_chain_precedence.test",
+        "test/sql/optimizer/scalar_aggregate_merge_plan.test",
+        "test/sql/parser/backtick_identifiers.test",
+        "test/sql/sql_export/dml_statements.test",
+        "test/sql/sql_export/write_statements.test",
+        "test/sql/types/test_quotes.test",
+        "test/sql/export/export_exhausted_sequence.test",
+        "test/sql/export/export_legacy_options.test",
+        "test/sql/json/test_json_struct_projection_pushdown.test_slow",
+        "test/sql/storage/external_file_cache/external_file_cache_low_mem.test_slow"
       ]
     },
     {
@@ -73,7 +104,14 @@
         "test/sql/table_function/duckdb_columns.test",
         "test/sql/table_function/duckdb_constraints_issue11284.test",
         "test/sql/table_function/test_information_schema_columns.test",
-        "test/sql/table_function/duckdb_constraints_issue12863.test"
+        "test/sql/table_function/duckdb_constraints_issue12863.test",
+        "test/sql/attach/show_schemas.test",
+        "test/sql/storage/read_duckdb/read_duckdb_basic.test",
+        "test/sql/storage/read_duckdb/concurrent_duckdb_read.test_slow",
+        "test/sql/index/art/memory/test_art_non_linear.test_slow",
+        "test/sql/index/art/memory/test_art_varchar.test_slow",
+        "test/sql/index/art/vacuum/test_art_vacuum_integers.test_slow",
+        "test/sql/index/art/vacuum/test_art_vacuum_strings.test_slow"
       ]
     },
     {
@@ -133,6 +171,32 @@
       "paths": [
         "test/optimizer/filter_pushdown/existing_scan_filters.test",
         "test/sql/unnest/unnest_constant_reference_types.test"
+      ]
+    },
+    {
+      "reason": "Expects column statistics that this config's v1.4.0 storage version does not keep",
+      "paths": [
+        "test/sql/types/geo/geometry_stats.test",
+        "test/sql/types/geo/geometry_vertex_extract.test"
+      ]
+    },
+    {
+      "reason": "Requires noforcestorage, which does not see the database file that this config attaches",
+      "paths": [
+        "test/optimizer/recursive_cte_build_cost.test",
+        "test/optimizer/recursive_cte_cost_alternatives.test_slow",
+        "test/sql/catalog/system_functions/system_catalog_unpruned_functions.test",
+        "test/sql/optimizer/false_or_null_segment_pruning.test",
+        "test/sql/optimizer/nested_null_segment_pruning.test",
+        "test/sql/storage/evict_unpinned_without_temp_directory.test",
+        "test/sql/types/geo/geometry_stats_prune_null.test"
+      ]
+    },
+    {
+      "reason": "Measures memory usage, which is different for tables in this config's database file",
+      "paths": [
+        "test/sql/delete/in_memory_bulk_delete.test_slow",
+        "test/sql/pragma/profiling/test_custom_profiling_memory_and_temp_dir.test_slow"
       ]
     }
   ]

@@ -1,0 +1,68 @@
+# name: test/sql/logging/logging_transaction_checkpoint_types.test
+# description: The Transaction and Checkpoint log types can be enabled by name, and their entries can be parsed
+# group: [logging]
+
+require noforcestorage
+
+statement ok
+CALL enable_logging('Transaction');
+
+statement ok
+CALL enable_logging('Checkpoint');
+
+statement ok
+CALL enable_logging(['Transaction', 'Checkpoint']);
+
+statement ok
+ATTACH '{TEST_DIR}/logging_transaction_checkpoint_types.db' AS logged;
+
+statement ok
+CREATE TABLE logged.t AS SELECT range AS i FROM range(1000);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO logged.t VALUES (1000);
+
+statement ok
+ROLLBACK;
+
+statement ok
+CHECKPOINT logged;
+
+statement ok
+CALL disable_logging();
+
+# both types are written at the level of their type
+query II
+SELECT DISTINCT type, log_level FROM duckdb_logs ORDER BY ALL;
+----
+Checkpoint	DEBUG
+Transaction	DEBUG
+
+# the fields of the entries of the attached database
+query II
+SELECT DISTINCT parsed.database, parsed.type
+FROM (SELECT parse_duckdb_log_message('Transaction', message) AS parsed FROM duckdb_logs WHERE type = 'Transaction')
+WHERE parsed.database = 'logged' AND parsed.type IN ('Commit', 'Rollback')
+ORDER BY ALL;
+----
+logged	Commit
+logged	Rollback
+
+query IIIII
+SELECT DISTINCT parsed.database, parsed.schema, parsed."table", parsed.type, parsed.info['segment_idx']
+FROM (SELECT parse_duckdb_log_message('Checkpoint', message) AS parsed FROM duckdb_logs WHERE type = 'Checkpoint');
+----
+logged	main	t	checkpoint	0
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('Transaction') WHERE database = 'logged';
+----
+true
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('Checkpoint') WHERE database = 'logged';
+----
+true

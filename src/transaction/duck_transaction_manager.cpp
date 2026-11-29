@@ -429,6 +429,11 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			scope.transaction_guard = unique_lock<mutex>(transaction_lock);
 		}
 		ErrorData rollback_error;
+		// a rollback that threw partway has reverted some entries already and must not run again
+		bool rollback_threw = scope.rollback_started && !scope.finished;
+		if (rollback_threw) {
+			scope.finished = true;
+		}
 		if (!scope.finished) {
 			// a step before the commit threw, so the transaction is neither committed nor rolled back
 			transaction.commit_id = 0;
@@ -454,6 +459,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		}
 		CleanupTransactions();
 		DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
+		if (rollback_threw) {
+			throw FatalException("Failed to rollback transaction. Cannot continue operation.");
+		}
 		if (rollback_error.HasError()) {
 			throw FatalException("Failed to rollback transaction. Cannot continue operation.\nError: %s",
 			                     rollback_error.Message());
@@ -574,6 +582,7 @@ ErrorData DuckTransactionManager::CommitTransactionInternal(ClientContext &conte
 		checkpoint_decision = CheckpointDecision(error.Message());
 		transaction.commit_id = 0;
 
+		scope.rollback_started = true;
 		auto rollback_error = transaction.Rollback();
 		scope.finished = true;
 		if (rollback_error.HasError()) {

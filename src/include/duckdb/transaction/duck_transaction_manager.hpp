@@ -112,6 +112,8 @@ private:
 		unique_lock<mutex> commit_guard;
 		//! The transaction is committed or its rollback has run
 		bool finished = false;
+		//! The rollback of a failed commit has started and must not start again
+		bool rollback_started = false;
 		//! The transaction has left the active transactions
 		bool removed = false;
 	};

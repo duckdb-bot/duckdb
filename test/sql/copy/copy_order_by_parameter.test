@@ -118,3 +118,65 @@ statement error
 PREPARE in_string AS COPY (SELECT * FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY 'c * $1::INTEGER');
 ----
 <REGEX>:.*Binder Error.*parameter "\$1" only appears inside a string of the ORDER_BY option.*
+
+# also when a user variable has the name of the parameter, and the error names the function that reads one
+statement ok
+SET VARIABLE v = -1;
+
+statement error
+PREPARE variable_in_string AS COPY (SELECT c + $1::INTEGER AS c FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY 'c * $v::INTEGER');
+----
+<REGEX>:.*Binder Error.*parameter "\$v" only appears inside a string of the ORDER_BY option.*or use getvariable\(\) to read a variable.*
+
+# getvariable in the string reads the variable at every execution
+statement ok
+PREPARE variable_read AS COPY (SELECT c + $1::INTEGER AS c FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY 'c * getvariable(''v'')::INTEGER');
+
+statement ok
+EXECUTE variable_read(10);
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+12
+11
+10
+
+statement ok
+SET VARIABLE v = 1;
+
+statement ok
+EXECUTE variable_read(10);
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+10
+11
+12
+
+# terms in parentheses take the variable when every parameter of the statement has a name
+statement ok
+PREPARE named AS COPY (SELECT c + $a::INTEGER AS c FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY (c * $v::INTEGER));
+
+statement ok
+SET VARIABLE v = -1;
+
+statement ok
+EXECUTE named(a := 10);
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+12
+11
+10
+
+# a statement whose binding stops at its path parameter gets the error when it is executed
+statement ok
+PREPARE path_parameter AS COPY (SELECT * FROM range(3) t(c)) TO $1 (FORMAT csv, OVERWRITE, ORDER_BY 'c * $2::INTEGER');
+
+statement error
+EXECUTE path_parameter('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+<REGEX>:.*Binder Error.*parameter "\$2" only appears inside a string of the ORDER_BY option.*

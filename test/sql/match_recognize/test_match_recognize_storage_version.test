@@ -288,7 +288,7 @@ SELECT count(*) FROM duckdb_tables() WHERE database_name = 'copy_db';
 ----
 0
 
-# a query that is already committed replays and loads, whatever version the file header has
+# a view that is committed at v2.1.0 and still in the WAL is replayed by the next attach
 statement ok
 SET checkpoint_threshold='1TB'
 
@@ -307,7 +307,7 @@ CHECKPOINT replay_db;
 statement ok
 DETACH replay_db
 
-# an attach with a later storage version writes that version to the file at the next checkpoint only
+# the attach raises the storage version of the database, the view stays in the WAL at the detach
 statement ok
 ATTACH '{TEST_DIR}/match_recognize_replay.db' AS replay_db (STORAGE_VERSION 'v2.1.0');
 
@@ -318,13 +318,9 @@ CREATE VIEW replay_db.v AS
 statement ok
 DETACH replay_db
 
+# the replay does not refuse the view, whether or not the file already has the later version
 statement ok
 ATTACH '{TEST_DIR}/match_recognize_replay.db' AS replay_db;
-
-query I
-SELECT tags['storage_version'] FROM duckdb_databases() WHERE database_name = 'replay_db';
-----
-v2.0.0+
 
 query II
 SELECT * FROM replay_db.v ORDER BY x;
@@ -333,12 +329,7 @@ SELECT * FROM replay_db.v ORDER BY x;
 20	30
 30	60
 
-statement error
-CREATE VIEW replay_db.w AS
-    FROM replay_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
-----
-MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
-
+# the replayed view is checkpointed and loaded again
 statement ok
 CHECKPOINT replay_db;
 

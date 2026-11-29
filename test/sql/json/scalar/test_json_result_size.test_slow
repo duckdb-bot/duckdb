@@ -4,7 +4,7 @@
 
 require json
 
-# each of the next two statements needs about 11 GiB of memory
+# writing the escaped control characters needs about 11 GiB of memory
 require ram 16gb
 
 statement ok
@@ -24,7 +24,7 @@ SELECT length(json_array(s)) FROM control_characters;
 ----
 Cannot create a string of size: '4294967302'
 
-# each statement below needs about 18 GiB of memory
+# writing the array of numbers needs about 18 GiB of memory
 require ram 32gb
 
 statement ok

@@ -1,0 +1,47 @@
+# name: test/sql/copy/write_empty_file_existing_file.test
+# description: A COPY without rows and with WRITE_EMPTY_FILE false leaves an existing file as it is
+# group: [copy]
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/write_empty_file_existing.csv' (FORMAT csv);
+
+# without the order of the rows the plain copy writes the file, with it the batch copy does when several threads run
+foreach preserve_order true false
+
+statement ok
+SET preserve_insertion_order={preserve_order}
+
+statement ok
+COPY (SELECT 42 AS i WHERE false) TO '{TEST_DIR}/write_empty_file_existing.csv' (FORMAT csv, WRITE_EMPTY_FILE false);
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/write_empty_file_existing.csv');
+----
+42
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/tmp_write_empty_file_existing.csv');
+----
+0
+
+endloop
+
+statement ok
+SET preserve_insertion_order=true
+
+statement ok
+COPY (SELECT 42 AS i WHERE false) TO '{TEST_DIR}/write_empty_file_existing.csv' (FORMAT csv, WRITE_EMPTY_FILE false, PRESERVE_ORDER false);
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/write_empty_file_existing.csv');
+----
+42
+
+# a copy with rows replaces the file
+statement ok
+COPY (SELECT 43 AS i) TO '{TEST_DIR}/write_empty_file_existing.csv' (FORMAT csv, WRITE_EMPTY_FILE false, PRESERVE_ORDER false);
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/write_empty_file_existing.csv');
+----
+43

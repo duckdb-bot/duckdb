@@ -323,9 +323,9 @@ class CopyFileLifecycleExecutor {
 public:
 	explicit CopyFileLifecycleExecutor(ClientContext &context_p)
 	    : context(context_p), executor(context_p, TaskSchedulerType::ASYNC) {
-		auto &scheduler = TaskScheduler::GetScheduler(context);
-		async_threads = scheduler.NumberOfAsyncThreads();
-		auto regular_threads = scheduler.NumberOfThreads();
+		// the configured async threads size the limit, whether or not they have been launched
+		const auto async_threads = NumericCast<idx_t>(Settings::Get<AsyncThreadsSetting>(context));
+		const auto regular_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 		max_pending_tasks = MaxValue<idx_t>(MIN_PENDING_TASKS, (async_threads + regular_threads) * 4);
 	}
 
@@ -351,11 +351,12 @@ private:
 	bool WorkOnTask(bool throw_error = true);
 	void WaitForTaskSlot(CopyFileLifecycleWaitMode mode);
 	void ThrowError();
+	//! Whether async threads run the scheduled tasks, the first of which launches them
+	bool HasAsyncThreads() const;
 
 private:
 	ClientContext &context;
 	TaskExecutor executor;
-	idx_t async_threads;
 	idx_t max_pending_tasks;
 	atomic<idx_t> pending_tasks {0};
 	mutex error_lock;
@@ -455,7 +456,7 @@ void CopyFileLifecycleExecutor::Schedule(shared_ptr<CopyFileLifecycleJob> job, C
 	// past this point the task settles pending_tasks itself, on the execute path and on the cancel path
 	++pending_tasks;
 	executor.ScheduleTask(std::move(lifecycle_task));
-	if (async_threads == 0) {
+	if (!HasAsyncThreads()) {
 		WaitForJob(*job_ref, mode);
 	}
 }
@@ -1858,12 +1859,16 @@ void CopyFileLifecycleExecutor::WaitForTaskSlot(CopyFileLifecycleWaitMode mode) 
 		if (mode == CopyFileLifecycleWaitMode::INTERRUPTIBLE) {
 			context.FastInterruptCheck();
 		}
-		if (async_threads == 0 || mode == CopyFileLifecycleWaitMode::DRAIN) {
+		if (!HasAsyncThreads() || mode == CopyFileLifecycleWaitMode::DRAIN) {
 			WorkOnTaskOrYield();
 		} else {
 			TaskScheduler::YieldThread();
 		}
 	}
+}
+
+bool CopyFileLifecycleExecutor::HasAsyncThreads() const {
+	return TaskScheduler::GetScheduler(context).NumberOfLaunchedAsyncThreads() > 0;
 }
 
 void CopyFileLifecycleExecutor::ThrowError() {

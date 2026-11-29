@@ -245,7 +245,8 @@ void ScanReadAhead::CancelAndDrain() {
 unique_ptr<ScanReadAhead> ScanReadAhead::Create(ClientContext &context, ScanReadAheadPolicy policy, bool prefetch,
                                                 idx_t shard_count, idx_t scan_concurrency) {
 	const auto configured_depth = Settings::Get<ReadAheadDepthSetting>(context);
-	prefetch = prefetch && TaskScheduler::GetScheduler(context).NumberOfAsyncThreads() > 0 && configured_depth != 0;
+	// the depth comes first, asking for the async threads launches them
+	prefetch = prefetch && configured_depth != 0 && TaskScheduler::GetScheduler(context).NumberOfAsyncThreads() > 0;
 	if (!prefetch) {
 		if (policy == ScanReadAheadPolicy::AFFINITY) {
 			return make_uniq<ScanReadAhead>(context, policy, AFFINITY_WINDOW, nullptr, false, shard_count,

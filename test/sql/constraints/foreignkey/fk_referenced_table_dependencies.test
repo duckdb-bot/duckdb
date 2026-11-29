@@ -21,19 +21,16 @@ statement ok
 CREATE TABLE c_create (pid BIGINT REFERENCES p_create (id));
 
 statement ok
-CREATE SEQUENCE seq_default;
+CREATE SEQUENCE seq_checkpoint;
 
 statement ok
-CREATE TABLE p_default (id BIGINT PRIMARY KEY);
+CREATE TABLE p_checkpoint (id BIGINT DEFAULT nextval('seq_checkpoint') PRIMARY KEY);
 
 statement ok
-CREATE TABLE c_default (pid BIGINT REFERENCES p_default (id));
+CREATE TABLE c_checkpoint (pid BIGINT REFERENCES p_checkpoint (id));
 
 statement ok
-ALTER TABLE p_default ALTER COLUMN id SET DEFAULT nextval('seq_default');
-
-statement ok
-ALTER TABLE c_default RENAME TO c_default2;
+ALTER TABLE c_checkpoint RENAME TO c_checkpoint2;
 
 statement ok
 CHECKPOINT;
@@ -70,7 +67,7 @@ restart
 statement ok
 PRAGMA disable_checkpoint_on_shutdown;
 
-foreach name create default rename drop
+foreach name create checkpoint rename drop
 
 statement error
 DROP SEQUENCE seq_{name};
@@ -84,7 +81,7 @@ CHECKPOINT;
 
 endloop
 
-foreach name create default rename drop
+foreach name create checkpoint rename drop
 
 statement ok
 INSERT INTO p_{name} DEFAULT VALUES;

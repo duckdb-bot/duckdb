@@ -196,7 +196,8 @@ vector<BoundOrderByNode> ParseOrderByColumns(Binder &binder, const vector<Value>
 				    if (!binder.StatementHasParameter(parameter.Identifier())) {
 					    throw BinderException("Prepared statement parameter \"$%s\" only appears inside a string of "
 					                          "the %s option: write the terms in parentheses instead of a string, "
-					                          "so that the statement declares it",
+					                          "so that the statement declares it, "
+					                          "or use getvariable() to read a variable",
 					                          parameter.Identifier().GetIdentifierName(),
 					                          StringUtil::Upper(option_name.GetIdentifierName()));
 				    }

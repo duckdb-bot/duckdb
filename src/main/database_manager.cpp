@@ -62,7 +62,7 @@ optional_ptr<AttachedDatabase> DatabaseManager::GetDatabase(ClientContext &conte
 	lock_guard<mutex> guard(databases_lock);
 	shared_ptr<AttachedDatabase> db;
 	if (name == TEMP_CATALOG) {
-		db = context.client_data->temporary_objects;
+		db = meta_transaction.GetTemporaryObjectsPtr();
 	} else {
 		db = GetDatabaseInternal(guard, name);
 	}
@@ -189,7 +189,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 		timer.EndTimer();
 	}
 	auto &config = DBConfig::GetConfig(context);
-	if (options.stored_database_path && config.file_system->FindFileSystem(info.path, nullptr).IsLocalFileSystem()) {
+	if (options.stored_database_path && config.file_system->FindFileSystem(info.path).IsLocalFileSystem()) {
 		// the other database instances of the process must not open the file either
 		while (!config.file_registry->TryRegister(*this, info.path, info.name, options.access_mode)) {
 			context.FastInterruptCheck();
@@ -590,7 +590,11 @@ vector<shared_ptr<AttachedDatabase>> DatabaseManager::GetDatabases(ClientContext
 		result.push_back(system);
 	}
 	if (!max_db_count.IsValid() || max_db_count.GetIndex() >= 2) {
-		result.push_back(context.client_data->temporary_objects);
+		if (context.transaction.HasActiveTransaction()) {
+			result.push_back(context.transaction.ActiveTransaction().GetTemporaryObjectsPtr());
+		} else {
+			result.push_back(context.client_data->temporary_objects);
+		}
 	}
 
 	return result;

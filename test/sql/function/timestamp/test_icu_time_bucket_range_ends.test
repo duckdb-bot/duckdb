@@ -1,5 +1,5 @@
 # name: test/sql/function/timestamp/test_icu_time_bucket_range_ends.test
-# description: time_bucket on TIMESTAMPTZ with a width in microseconds when the distance from the origin does not fit in an int64 (duckdblabs/bot-issue-tracker#605), and its default origin in a time zone after a row of the BC era
+# description: time_bucket on TIMESTAMPTZ with a width in microseconds when the distance from the origin does not fit in an int64 (duckdblabs/bot-issue-tracker#605), and its default origin after a BC row
 # group: [timestamp]
 
 require icu
@@ -131,6 +131,14 @@ SELECT time_bucket(w, ts, tz) FROM after_bc WHERE id >= 3 ORDER BY id;
 ----
 0044-03-14 (BC) 18:06:32+00
 2021-06-15 12:30:00+00
+2022-06-15 12:30:00+00
+
+# a width in months has another default origin, here between a width in days and a finer one
+query I
+SELECT time_bucket(CASE WHEN id = 4 THEN INTERVAL '7 months' ELSE w END, ts, tz) FROM after_bc WHERE id >= 3 ORDER BY id;
+----
+0044-03-14 (BC) 18:06:32+00
+2020-12-31 18:30:00+00
 2022-06-15 12:30:00+00
 
 # a calendar with other eras gives every row the origin of a constant time zone too

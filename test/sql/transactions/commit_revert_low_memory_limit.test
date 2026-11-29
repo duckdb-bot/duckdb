@@ -1,0 +1,56 @@
+# name: test/sql/transactions/commit_revert_low_memory_limit.test
+# description: The revert of a failed commit that needs more buffer memory than the memory limit leaves goes over the limit instead of invalidating the database
+# group: [transactions]
+
+require block_size 262144
+
+# a statement that is verified first needs memory for that
+require no_alternative_verify
+
+statement ok
+SET threads = 1
+
+# an in-memory database merges the inserted rows at the commit without scanning them
+statement ok
+ATTACH ':memory:' AS mem
+
+statement ok
+CREATE TABLE mem.p (id BIGINT PRIMARY KEY, c0 VARCHAR, c1 VARCHAR, c2 VARCHAR, c3 VARCHAR)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO mem.p SELECT i, repeat(md5(i::VARCHAR), 32), repeat(md5(i::VARCHAR), 32), repeat(md5(i::VARCHAR), 32), repeat(md5(i::VARCHAR), 32) FROM range(40000) r(i)
+
+statement ok
+SET memory_limit = '4MB'
+
+# the commit fails after its undo buffer is committed, and the revert scans the appended rows
+statement ok
+SET debug_force_commit_failure = true
+
+statement error
+COMMIT
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false
+
+statement ok
+SET memory_limit = '1GB'
+
+query I
+SELECT count(*) FROM mem.p
+----
+0
+
+# no index entry of the failed commit is left behind
+statement ok
+INSERT INTO mem.p SELECT i, 'a', 'b', 'c', 'd' FROM range(40000) r(i)
+
+query II
+SELECT count(*), sum(id) FROM mem.p
+----
+40000	799980000

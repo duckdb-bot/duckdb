@@ -317,6 +317,8 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 	}
 
 	try {
+		// a failed revert invalidates the database, so it goes over the memory limit when it has to
+		MemoryLimitExemption exemption;
 		undo_buffer.RevertCommit(iterator_state, GetTransactionId());
 		if (!db.IsSystem() && !db.IsTemporary() &&
 		    Settings::Get<DebugForceCommitRevertFailureSetting>(db.GetDatabase())) {

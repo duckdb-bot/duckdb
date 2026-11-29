@@ -1,0 +1,65 @@
+# name: test/sql/transactions/commit_insert_conflict_low_memory_limit.test
+# description: A commit whose append to an index fails late under a low memory limit undoes the keys it added and reports the conflict, instead of invalidating the database
+# group: [transactions]
+
+require block_size 262144
+
+# a statement that is verified first needs memory for that
+require no_alternative_verify
+
+load {TEST_DIR}/commit_insert_conflict_low_memory_limit.db
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+CREATE TABLE q (id BIGINT PRIMARY KEY, c0 VARCHAR, c1 VARCHAR, c2 VARCHAR, c3 VARCHAR)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO q SELECT i, repeat(md5(i::VARCHAR), 32), repeat(md5(i::VARCHAR), 32), repeat(md5(i::VARCHAR), 32), repeat(md5(i::VARCHAR), 32) FROM range(40000) r(i)
+
+# another connection takes the last of the keys first, so the append to the index fails after the chunks before it
+statement ok con2
+INSERT INTO q VALUES (39999, 'seed', 'seed', 'seed', 'seed')
+
+# the undo of those chunks scans the inserted rows again
+statement ok
+SET memory_limit = '4MB'
+
+statement error con1
+COMMIT
+----
+PRIMARY KEY or UNIQUE constraint violation
+
+statement ok
+SET memory_limit = '1GB'
+
+query III
+SELECT count(*), sum(id), min(c0) FROM q
+----
+1	39999	seed
+
+# no index entry of the failed commit is left behind
+statement ok con1
+INSERT INTO q SELECT i, 'a', 'b', 'c', 'd' FROM range(39999) r(i)
+
+query II
+SELECT count(*), sum(id) FROM q
+----
+40000	799980000
+
+statement ok
+CHECKPOINT
+
+restart
+
+query II
+SELECT count(*), sum(id) FROM q
+----
+40000	799980000

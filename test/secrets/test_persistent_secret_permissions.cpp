@@ -12,6 +12,7 @@
 #ifndef _WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 using namespace duckdb;
@@ -101,4 +102,45 @@ TEST_CASE("Test that DuckDB rejects secrets with incorrect permissions on linux/
 	REQUIRE_NO_FAIL(con2.Query("set secret_directory='" + secret_dir + "'"));
 	REQUIRE_NO_FAIL(con2.Query("FROM duckdb_secrets()"));
 }
+TEST_CASE("A persistent secret in a directory that cannot be searched is reported and is read once it can be",
+          "[secret]") {
+	if (geteuid() == 0) {
+		// directory permissions do not hold the superuser back
+		return;
+	}
+	auto secret_dir = TestCreatePath("pending_secret_directory_permission");
+	// a run that was cut short can have left the directory closed
+	chmod(secret_dir.c_str(), S_IRWXU);
+	{
+		DuckDB writer(nullptr);
+		Connection writer_con(writer);
+		REQUIRE_NO_FAIL(writer_con.Query("SET secret_directory='" + secret_dir + "'"));
+		REQUIRE_NO_FAIL(
+		    writer_con.Query("CREATE OR REPLACE PERSISTENT SECRET hidden (TYPE http, SCOPE 'http://hidden')"));
+	}
+	auto secret_file = secret_dir + "/hidden.duckdb_secret";
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET secret_directory='" + secret_dir + "'"));
+	// this starts the secret manager, which lists the file without reading it
+	REQUIRE_NO_FAIL(con.Query("CREATE SECRET in_memory (TYPE http, SCOPE 'http://in_memory')"));
+
+	REQUIRE(chmod(secret_dir.c_str(), 0) == 0);
+	if (access(secret_file.c_str(), F_OK) == 0) {
+		// this file system does not enforce the permissions of the directory
+		REQUIRE(chmod(secret_dir.c_str(), S_IRWXU) == 0);
+		return;
+	}
+	auto denied = con.Query("SELECT name FROM duckdb_secrets() ORDER BY name");
+	REQUIRE(chmod(secret_dir.c_str(), S_IRWXU) == 0);
+	REQUIRE(denied->HasError());
+	REQUIRE(StringUtil::Contains(denied->GetError(), "hidden.duckdb_secret"));
+
+	// the file is still there, so the secret is read now
+	auto result = con.Query("SELECT name FROM duckdb_secrets() ORDER BY name");
+	REQUIRE(CHECK_COLUMN(result, 0, {"hidden", "in_memory"}));
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET hidden"));
+}
+
 #endif

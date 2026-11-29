@@ -12,7 +12,7 @@ CREATE TABLE b AS SELECT * FROM (VALUES (1, 1), (2, 5), (NULL, NULL), (NULL, 3),
 query II
 EXPLAIN SELECT a.x, b.y FROM a JOIN b ON a.x IS NOT DISTINCT FROM b.x WHERE a.x = b.y
 ----
-physical_plan	<REGEX>:.*Hash Join.*Filter.*Expression: x = y.*Table: memory.main.b.*
+physical_plan	<REGEX>:.*Hash Join.*Filter.*Expression: x = y.*Table: \S+\.main\.b.*
 
 query II
 SELECT a.x, b.y FROM a JOIN b ON a.x IS NOT DISTINCT FROM b.x WHERE a.x = b.y ORDER BY ALL
@@ -41,7 +41,7 @@ CREATE TABLE c AS SELECT * FROM (VALUES (1, 1), (2, 7), (NULL, 2)) t(x, y);
 query II
 EXPLAIN SELECT c.x, b.x FROM c JOIN b ON b.x IS NOT DISTINCT FROM c.x WHERE b.x = c.y
 ----
-physical_plan	<REGEX>:.*Hash Join.*Filter.*Expression: x = y.*Table: memory.main.c.*
+physical_plan	<REGEX>:.*Hash Join.*Filter.*Expression: x = y.*Table: \S+\.main\.c.*
 
 query II
 SELECT c.x, b.x FROM c JOIN b ON b.x IS NOT DISTINCT FROM c.x WHERE b.x = c.y ORDER BY ALL

@@ -26,7 +26,8 @@ private:
 //! Keeps its file counted as open until its inner handle is closed
 class CountedFileHandle : public FileHandle {
 public:
-	CountedFileHandle(BaseFileSystem &fs, unique_ptr<CountedOpenFile> open_file_p, unique_ptr<FileHandle> inner_p)
+	//! Takes its owners by reference so that a constructor that throws leaves them, and their order, to the caller
+	CountedFileHandle(BaseFileSystem &fs, unique_ptr<CountedOpenFile> &&open_file_p, unique_ptr<FileHandle> &&inner_p)
 	    : FileHandle(fs, inner_p->path, inner_p->flags), inner(std::move(inner_p)), open_file(std::move(open_file_p)) {
 	}
 	~CountedFileHandle() override {
@@ -44,7 +45,7 @@ private:
 	unique_ptr<CountedOpenFile> open_file;
 };
 
-//! Serves read-ahead-count://<path> from a local directory, and records the most files it had open at once
+//! Serves read-ahead-count://<path> from a local directory, and records the most files counted as open at once
 class OpenAheadFileSystem : public BaseFileSystem {
 public:
 	OpenAheadFileSystem() : local_prefix(TestCreatePath("read_ahead_count_")) {

@@ -2,10 +2,12 @@
 #include "duckdb.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/context.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/parallel/task_executor.hpp"
@@ -87,6 +89,10 @@ struct FailingState : public ClientContextState {
 			return;
 		}
 		failing = FailingHook::NONE;
+		if (scoped_database) {
+			// the attached database takes the fatal error as its own
+			scoped_database->ScopeFatalError(ErrorData(type, message)).Throw();
+		}
 		if (type == ExceptionType::INVALID) {
 			// no error of DuckDB, and no JSON either
 			throw std::runtime_error(message);
@@ -114,6 +120,7 @@ struct FailingState : public ClientContextState {
 	FailingHook failing = FailingHook::NONE;
 	ExceptionType type = ExceptionType::IO;
 	string message;
+	optional_ptr<AttachedDatabase> scoped_database;
 	idx_t calls[4] = {0, 0, 0, 0};
 };
 
@@ -202,5 +209,106 @@ TEST_CASE("A state error that cannot be read keeps the reported error and the ot
 		REQUIRE(states[2]->Calls(hook) == calls + 1);
 		REQUIRE(!con.context->transaction.HasActiveTransaction());
 		REQUIRE_NO_FAIL(con.Query("SELECT 43"));
+	}
+}
+
+TEST_CASE("A fatal or internal error of a single state invalidates the database for every connection", "[api]") {
+	for (auto severe : {ExceptionType::FATAL, ExceptionType::INTERNAL}) {
+		for (auto hook :
+		     {FailingHook::QUERY_BEGIN, FailingHook::TRANSACTION_BEGIN, FailingHook::TRANSACTION_ROLLBACK}) {
+			DuckDB db(nullptr);
+			Connection con(db);
+			Connection other(db);
+			auto states = RegisterFailingStates(con, 1);
+			REQUIRE(states.size() == 1);
+			if (hook == FailingHook::TRANSACTION_ROLLBACK) {
+				REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+			}
+			states[0]->FailWith(hook, severe, "severe failure of a state");
+			const auto error =
+			    StatementError(con, hook == FailingHook::TRANSACTION_ROLLBACK ? "ROLLBACK" : "SELECT 42");
+			REQUIRE(StringUtil::Contains(error, states[0]->message));
+			// no second failure is needed, and a connection without the state is refused as well
+			REQUIRE(StringUtil::Contains(StatementError(con, "SELECT 43"), "database has been invalidated"));
+			REQUIRE(StringUtil::Contains(StatementError(other, "SELECT 44"), "database has been invalidated"));
+		}
+	}
+}
+
+TEST_CASE("A fatal error of a state outside a statement invalidates the database", "[api]") {
+	DuckDB db(nullptr);
+	auto con = make_uniq<Connection>(db);
+	Connection other(db);
+	auto states = RegisterFailingStates(*con, 1);
+	REQUIRE(states.size() == 1);
+	auto &state = *states[0];
+
+	SECTION("Connection::BeginTransaction") {
+		state.FailWith(FailingHook::TRANSACTION_BEGIN, ExceptionType::FATAL, "severe failure of a state");
+		REQUIRE_THROWS(con->BeginTransaction());
+	}
+	SECTION("Connection::Rollback") {
+		REQUIRE_NOTHROW(con->BeginTransaction());
+		state.FailWith(FailingHook::TRANSACTION_ROLLBACK, ExceptionType::FATAL, "severe failure of a state");
+		REQUIRE_THROWS(con->Rollback());
+	}
+	SECTION("the begin of RunFunctionInTransaction") {
+		state.FailWith(FailingHook::TRANSACTION_BEGIN, ExceptionType::FATAL, "severe failure of a state");
+		REQUIRE_THROWS(con->context->RunFunctionInTransaction([]() {}));
+	}
+	SECTION("the rollback of RunFunctionInTransaction after its function failed") {
+		state.FailWith(FailingHook::TRANSACTION_ROLLBACK, ExceptionType::FATAL, "severe failure of a state");
+		REQUIRE_THROWS(con->context->RunFunctionInTransaction([]() { throw IOException("failure of the function"); }));
+	}
+	SECTION("a connection destroyed inside a transaction") {
+		REQUIRE_NO_FAIL(con->Query("BEGIN TRANSACTION"));
+		state.FailWith(FailingHook::TRANSACTION_ROLLBACK, ExceptionType::FATAL, "severe failure of a state");
+		con.reset();
+	}
+	// the hook has thrown, and a connection that ran nothing finds the database invalidated
+	REQUIRE(state.failing == FailingHook::NONE);
+	REQUIRE(StringUtil::Contains(StatementError(other, "SELECT 44"), "database has been invalidated"));
+}
+
+TEST_CASE("A fatal error of a state invalidates the database when a failed statement is rolled back", "[api]") {
+	for (auto severe : {ExceptionType::FATAL, ExceptionType::INTERNAL}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		Connection other(db);
+		auto states = RegisterFailingStates(con, 2);
+		REQUIRE(states.size() == 2);
+		// both states fail the rollback of the statement's transaction, the ordinary failure first
+		states[0]->FailWith(FailingHook::TRANSACTION_ROLLBACK, ExceptionType::IO, "ordinary failure of a state");
+		states[1]->FailWith(FailingHook::TRANSACTION_ROLLBACK, severe, "severe failure of a state");
+		const auto error = StatementError(con, "SELECT * FROM missing_table");
+		// the statement reports its own error
+		REQUIRE(StringUtil::Contains(error, "missing_table"));
+		REQUIRE(states[1]->failing == FailingHook::NONE);
+		REQUIRE(StringUtil::Contains(StatementError(con, "SELECT 43"), "database has been invalidated"));
+		REQUIRE(StringUtil::Contains(StatementError(other, "SELECT 44"), "database has been invalidated"));
+	}
+}
+
+TEST_CASE("A fatal error of an attached database thrown by a state leaves the instance valid", "[api]") {
+	for (auto hook : {FailingHook::QUERY_BEGIN, FailingHook::TRANSACTION_BEGIN, FailingHook::TRANSACTION_ROLLBACK}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS attached"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE attached.t AS SELECT 42 AS i"));
+		auto attached = DatabaseManager::Get(*con.context).GetDatabase("attached");
+		REQUIRE(attached);
+		auto states = RegisterFailingStates(con, 1);
+		REQUIRE(states.size() == 1);
+		if (hook == FailingHook::TRANSACTION_ROLLBACK) {
+			REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+		}
+		states[0]->FailWith(hook, ExceptionType::FATAL, "severe failure of a state");
+		states[0]->scoped_database = attached.get();
+		const auto error = StatementError(con, hook == FailingHook::TRANSACTION_ROLLBACK ? "ROLLBACK" : "SELECT 42");
+		REQUIRE(StringUtil::Contains(error, states[0]->message));
+		// only the attached database is invalidated
+		REQUIRE_NO_FAIL(con.Query("SELECT 43"));
+		const auto attached_error = StatementError(con, "SELECT i FROM attached.t");
+		REQUIRE(StringUtil::Contains(attached_error, "has been invalidated because of a fatal error"));
 	}
 }

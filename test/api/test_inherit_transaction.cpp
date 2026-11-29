@@ -423,6 +423,7 @@ struct RegisterStatesOnOpen : public ExtensionCallback {
 	bool armed = false;
 	idx_t rejecting = 0;
 	bool rollback_fails = false;
+	//! The context of that connection, which a test takes over so that the database does not stay alive through it
 	shared_ptr<ClientContext> opened;
 	vector<shared_ptr<RejectingState>> states;
 };
@@ -493,10 +494,11 @@ TEST_CASE("A state that rejects an inherited transaction leaves the new connecti
 		                    Catch::Contains("the state rejects the transaction"));
 
 		// the context of the new connection is kept, so that nothing but the rejection has cleaned up after it
-		REQUIRE(callback->opened);
-		REQUIRE(!callback->opened->transaction.HasActiveTransaction());
-		REQUIRE(callback->opened->transaction.IsAutoCommit());
-		REQUIRE(!callback->opened->transaction.IsInherited());
+		auto opened = std::move(callback->opened);
+		REQUIRE(opened);
+		REQUIRE(!opened->transaction.HasActiveTransaction());
+		REQUIRE(opened->transaction.IsAutoCommit());
+		REQUIRE(!opened->transaction.IsInherited());
 		// each state saw the transaction begin and end, also the one that comes after the rejecting one
 		REQUIRE(callback->states.size() == 2);
 		for (auto &state : callback->states) {
@@ -505,7 +507,7 @@ TEST_CASE("A state that rejects an inherited transaction leaves the new connecti
 			REQUIRE(state->commits == 0);
 			REQUIRE(StringUtil::Contains(state->rollback_reason, "the state rejects the transaction"));
 		}
-		callback->opened.reset();
+		opened.reset();
 
 		// a connection that inherits has no vote, the transaction of the owner goes on and commits
 		RequireValue(owner, "SELECT COUNT(*) FROM tbl", 1);
@@ -514,23 +516,24 @@ TEST_CASE("A state that rejects an inherited transaction leaves the new connecti
 	}
 }
 
-TEST_CASE("A fatal error of a state invalidates the database when another state rejects a joined transaction",
+TEST_CASE("A fatal or internal error of a state invalidates the database when another rejects a joined transaction",
           "[api][transaction]") {
-	// Whichever error is the one reported, a fatal one invalidates the database. Either state is the fatal one in
-	// turn, in four situations
+	// a fatal or internal error of either state invalidates the database, whichever error is the one reported
 	enum class Situation {
-		//! both states reject the joined transaction, one of them fatally
+		//! both states reject the joined transaction, one of them with that error
 		BOTH_REJECT,
-		//! the rejecting state fails its rollback fatally
+		//! the rejecting state fails its rollback with that error
 		ROLLBACK_FAILS,
-		//! both states fail their rollback, one of them fatally
+		//! both states fail their rollback, one of them with that error
 		BOTH_ROLLBACKS_FAIL,
 		//! the owner leaves the transaction before the rejection, so that the rejected connection ends it
 		OWNER_LEAVES
 	};
 	for (auto situation :
 	     {Situation::BOTH_REJECT, Situation::ROLLBACK_FAILS, Situation::BOTH_ROLLBACKS_FAIL, Situation::OWNER_LEAVES}) {
-		for (idx_t fatal = 0; fatal < 2; fatal++) {
+		for (idx_t round = 0; round < 4; round++) {
+			const idx_t invalidating = round % 2;
+			const auto invalidating_type = round < 2 ? ExceptionType::FATAL : ExceptionType::INTERNAL;
 			DuckDB db(nullptr);
 			Connection owner(db);
 			Connection joiner(db);
@@ -540,26 +543,26 @@ TEST_CASE("A fatal error of a state invalidates the database when another state 
 			auto share_id = owner.Query("SELECT share_transaction()")->Collection().GetValue(0, 0).ToString();
 
 			// the statement begins a transaction of its own, the joined one is the second that the states see
-			states[fatal]->rejected_begin = 2;
+			states[invalidating]->rejected_begin = 2;
 			bool owner_left = false;
 			switch (situation) {
 			case Situation::BOTH_REJECT:
-				states[fatal]->rejection_type = ExceptionType::FATAL;
-				states[1 - fatal]->rejected_begin = 2;
+				states[invalidating]->rejection_type = invalidating_type;
+				states[1 - invalidating]->rejected_begin = 2;
 				break;
 			case Situation::BOTH_ROLLBACKS_FAIL:
-				states[1 - fatal]->failing_rollback = 2;
+				states[1 - invalidating]->failing_rollback = 2;
 				DUCKDB_EXPLICIT_FALLTHROUGH;
 			case Situation::ROLLBACK_FAILS:
-				states[fatal]->failing_rollback = 2;
-				states[fatal]->rollback_failure_type = ExceptionType::FATAL;
+				states[invalidating]->failing_rollback = 2;
+				states[invalidating]->rollback_failure_type = invalidating_type;
 				break;
 			case Situation::OWNER_LEAVES:
-				states[fatal]->before_rejection = [&]() {
+				states[invalidating]->before_rejection = [&]() {
 					owner_left = !owner.Query("ROLLBACK")->HasError();
 				};
-				states[fatal]->failing_rollback = 2;
-				states[fatal]->rollback_failure_type = ExceptionType::FATAL;
+				states[invalidating]->failing_rollback = 2;
+				states[invalidating]->rollback_failure_type = invalidating_type;
 				break;
 			}
 			auto result = joiner.Query("JOIN TRANSACTION '" + share_id + "'");
@@ -575,5 +578,61 @@ TEST_CASE("A fatal error of a state invalidates the database when another state 
 			REQUIRE(result->HasError());
 			REQUIRE(StringUtil::Contains(result->GetError(), "database has been invalidated"));
 		}
+	}
+}
+
+TEST_CASE("A state that rejects the transaction of a filter query leaves its connection outside the transaction",
+          "[api][transaction]") {
+	// either state rejects in turn, first when the scan is a transaction of its own and then in a transaction block
+	for (idx_t round = 0; round < 4; round++) {
+		const bool in_transaction = round >= 2;
+		DBConfig config;
+		auto callback = make_shared_ptr<RegisterStatesOnOpen>();
+		callback->rejecting = round % 2;
+		ExtensionCallback::Register(config, callback);
+		DuckDB db(nullptr, &config);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl(i INTEGER)"));
+		auto path = TestCreatePath("rejected_filter_query.parquet");
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i FROM range(10)) TO '" + path + "' (FORMAT parquet)"));
+		auto scan = "SELECT COUNT(*) FROM read_parquet([{'filename': '" + path +
+		            "', 'filter_query': 'SELECT 2::BIGINT, 5::BIGINT, NULL::BIT'}])";
+		RequireValue(con, scan, 3);
+		if (in_transaction) {
+			REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+			REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl VALUES (1)"));
+		}
+
+		// the filter query runs on an internal connection, which inherits the transaction of the scan
+		callback->armed = true;
+		auto result = con.Query(scan);
+		auto opened = std::move(callback->opened);
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "Failed to read the filter query of file"));
+		REQUIRE(StringUtil::Contains(result->GetError(), "the state rejects the transaction"));
+
+		// that connection is not in the transaction, and each state saw it begin and roll back, none saw a commit
+		REQUIRE(opened);
+		REQUIRE(!opened->transaction.HasActiveTransaction());
+		REQUIRE(callback->states.size() == 2);
+		for (auto &state : callback->states) {
+			REQUIRE(state->begins == 1);
+			REQUIRE(state->rollbacks == 1);
+			REQUIRE(state->commits == 0);
+			REQUIRE(StringUtil::Contains(state->rollback_reason, "the state rejects the transaction"));
+		}
+		opened.reset();
+
+		// the scan failed as any statement does, which aborts the transaction block that it ran in
+		REQUIRE(con.HasActiveTransaction() == in_transaction);
+		if (in_transaction) {
+			result = con.Query("SELECT COUNT(*) FROM tbl");
+			REQUIRE(result->HasError());
+			REQUIRE(StringUtil::Contains(result->GetError(), "Current transaction is aborted"));
+			REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+			RequireValue(con, "SELECT COUNT(*) FROM tbl", 0);
+		}
+		// the next filter query of the connection runs
+		RequireValue(con, scan, 3);
 	}
 }

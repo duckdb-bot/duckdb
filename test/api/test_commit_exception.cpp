@@ -3,6 +3,7 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/logging/log_manager.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 
@@ -190,4 +191,64 @@ TEST_CASE("A failed sync of a commit that throws invalidates a database that can
 	result = con.Query("SELECT v FROM t");
 	REQUIRE(result->HasError());
 	REQUIRE(StringUtil::Contains(result->GetError(), "syncing the WAL after a commit failed"));
+}
+
+//! Throws on the log entry that a commit writes after one of its steps failed and before it rolls back
+class ThrowingLogSink : public LogSink {
+public:
+	atomic<bool> throw_before_rollback {false};
+
+public:
+	const string GetSinkName() override {
+		return "ThrowingLogSink";
+	}
+	void WriteLogEntry(timestamp_t timestamp, LogLevel level, const string &log_type, const string &log_message,
+	                   const RegisteredLoggingContext &context) override {
+		if (throw_before_rollback && StringUtil::Contains(log_message, "Rollback (after failed commit)")) {
+			throw IOException("The log sink failed");
+		}
+	}
+	void WriteLogEntries(DataChunk &chunk, const RegisteredLoggingContext &context) override {
+	}
+	void FlushAll() override {
+	}
+	void Flush(LoggingTargetTable table) override {
+	}
+	bool IsEnabled(LoggingTargetTable table) override {
+		return table == LoggingTargetTable::ALL_LOGS;
+	}
+};
+
+TEST_CASE("A commit that throws between a failed step and its rollback rolls the transaction back",
+          "[api][transaction]") {
+	ThrowingCommitFixture fixture("commit_exception_log.db");
+	auto log_sink = make_shared_ptr<ThrowingLogSink>();
+	shared_ptr<LogSink> registered_sink = log_sink;
+	REQUIRE(fixture.db->instance->GetLogManager().RegisterLogSink("throwing_log_sink", registered_sink));
+	Connection con(*fixture.db);
+	REQUIRE_NO_FAIL(con.Query(fixture.AttachStatement()));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE file.t AS SELECT 1 AS v"));
+	// the transaction manager logs at the debug level
+	REQUIRE_NO_FAIL(con.Query("SET logging_sink = 'throwing_log_sink'"));
+	REQUIRE_NO_FAIL(con.Query("SET logging_level = 'debug'"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_logging = true"));
+
+	// the commit fails, and the log entry before its rollback throws
+	REQUIRE_NO_FAIL(con.Query("SET debug_force_commit_failure = true"));
+	log_sink->throw_before_rollback = true;
+	auto result = con.Query("UPDATE file.t SET v = v + 1");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "The log sink failed"));
+	log_sink->throw_before_rollback = false;
+	REQUIRE_NO_FAIL(con.Query("SET debug_force_commit_failure = false"));
+
+	// the update is rolled back and its transaction has ended, so the row can change and a checkpoint runs
+	result = con.Query("SELECT v FROM file.t");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE_NO_FAIL(con.Query("UPDATE file.t SET v = v + 10"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT file"));
+	REQUIRE_NO_FAIL(con.Query("DETACH file"));
+	REQUIRE_NO_FAIL(con.Query(fixture.AttachStatement()));
+	result = con.Query("SELECT v FROM file.t");
+	REQUIRE(CHECK_COLUMN(result, 0, {11}));
 }

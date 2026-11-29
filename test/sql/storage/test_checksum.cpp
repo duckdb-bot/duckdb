@@ -55,12 +55,12 @@ ChecksumTestFile ReadChecksumTestFile(FileSystem &fs, const string &path) {
 	contents.handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
 	contents.size = contents.handle->GetFileSize();
 	contents.data = make_unsafe_uniq_array<data_t>(contents.size);
-	contents.handle->Read(QueryContext(), contents.data.get(), contents.size, 0);
+	contents.handle->Read(contents.data.get(), contents.size, 0);
 	return contents;
 }
 
 void WriteChecksumTestFile(ChecksumTestFile &contents) {
-	contents.handle->Write(QueryContext(), contents.data.get(), contents.size, 0);
+	contents.handle->Write(TestServicesContext(), contents.data.get(), contents.size, 0);
 	contents.handle->Sync();
 	contents.handle.reset();
 }
@@ -166,7 +166,7 @@ TEST_CASE("Test functioning of checksum", "[storage]") {
 	// now write random values into the file
 	auto handle = fs.OpenFile(storage_database, FileFlags::FILE_FLAGS_WRITE);
 	int8_t value = 0x22;
-	handle->Write(QueryContext(), &value, sizeof(int8_t), 100);
+	handle->Write(TestServicesContext(), &value, sizeof(int8_t), 100);
 	handle->Sync();
 	handle.reset();
 	// reloading the database no longer works

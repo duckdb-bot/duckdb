@@ -180,3 +180,30 @@ statement error
 EXECUTE path_parameter('{TEST_DIR}/copy_order_by_parameter.csv');
 ----
 <REGEX>:.*Binder Error.*parameter "\$2" only appears inside a string of the ORDER_BY option.*
+
+# getvariable is read at every execution in terms in parentheses as well, also when the statement has no parameter
+statement ok
+PREPARE variable_terms AS COPY (SELECT * FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY (c * getvariable('v')::INTEGER));
+
+statement ok
+EXECUTE variable_terms;
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+2
+1
+0
+
+statement ok
+SET VARIABLE v = 1;
+
+statement ok
+EXECUTE variable_terms;
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+0
+1
+2

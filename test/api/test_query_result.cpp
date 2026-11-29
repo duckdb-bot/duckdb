@@ -1377,7 +1377,7 @@ public:
 	bool CanHandleFile(const string &path) override {
 		return StringUtil::StartsWith(path, PREFIX);
 	}
-	unique_ptr<FileHandle> OpenFile(const string &path, FileOpenFlags flags, optional_ptr<FileOpener> opener) override {
+	unique_ptr<FileHandle> OpenFile(Context &context, const string &path, FileOpenFlags flags) override {
 		throw InternalException("profile output failed");
 	}
 };

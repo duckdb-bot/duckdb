@@ -15,7 +15,12 @@ static Value GetIndexOptionValue(const Literal &literal) {
 	}
 	// those engines read a decimal of at most 38 digits, a wider literal is stored as the DOUBLE nearest to it
 	const auto unscaled = value.GetValueUnsafe<bignum_t>();
-	return Value::DOUBLE(DecimalHelper<bignum_t>::ToDouble(unscaled, DecimalType::GetScale(type)));
+	const auto nearest = DecimalHelper<bignum_t>::ToDouble(unscaled, DecimalType::GetScale(type));
+	if (nearest == 0 && StringUtil::StartsWith(literal.text, "-")) {
+		// a decimal zero has no sign, the DOUBLE of those engines keeps the one that is written
+		return Value::DOUBLE(-0.0);
+	}
+	return Value::DOUBLE(nearest);
 }
 
 unique_ptr<CreateStatement> PEGTransformerFactory::TransformCreateIndexStmt(

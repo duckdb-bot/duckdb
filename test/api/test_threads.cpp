@@ -250,7 +250,7 @@ TEST_CASE("Test async threads", "[api]") {
 
 #ifdef __linux__
 static unordered_set<string> ProcessThreadIds() {
-	// the services database starts its threads at the first call, before the threads are listed
+	// the services database and its worker threads exist before the threads are listed
 	auto &context = TestServicesContext();
 	LocalFileSystem fs;
 	unordered_set<string> ids;

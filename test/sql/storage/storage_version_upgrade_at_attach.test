@@ -211,3 +211,198 @@ query I
 SELECT count(*) FROM only_db.log;
 ----
 0
+
+statement ok
+DETACH only_db
+
+# tables that need the later version are only in the WAL, an attach without STORAGE_VERSION replays them
+foreach gate,earlier,later struct_add,v1.5.0,v2.0.0 struct_create,v1.5.0,v2.0.0 aggregate_state,v1.5.0,v2.0.0 variant,v1.4.0,v1.5.0 check_mode,v1.5.0,v2.0.0
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_{gate}.db' AS {gate}_db (STORAGE_VERSION '{earlier}');
+
+statement ok
+CREATE TABLE {gate}_db.t AS SELECT 1 AS i;
+
+statement ok
+DETACH {gate}_db
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_{gate}.db' AS {gate}_db (STORAGE_VERSION '{later}');
+
+endloop
+
+statement ok
+ALTER TABLE struct_add_db.t ADD COLUMN s STRUCT;
+
+statement ok
+CREATE TABLE struct_create_db.s(s STRUCT);
+
+statement ok
+CREATE TABLE aggregate_state_db.st AS SELECT avg(i) EXPORT_STATE AS st FROM aggregate_state_db.t;
+
+statement ok
+ALTER TABLE variant_db.t ADD COLUMN v VARIANT;
+
+statement ok
+CREATE TABLE check_mode_db.k(i INTEGER UNIQUE IMMEDIATE);
+
+statement ok
+ALTER TABLE check_mode_db.k ADD COLUMN j INTEGER;
+
+foreach gate,later struct_add,v2.0.0 struct_create,v2.0.0 aggregate_state,v2.0.0 variant,v1.5.0 check_mode,v2.0.0
+
+statement ok
+DETACH {gate}_db
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_{gate}.db' AS {gate}_db;
+
+query II
+SELECT tags['storage_version'] = '{later}+', (SELECT count(*) FROM {gate}_db.t) FROM duckdb_databases() WHERE database_name = '{gate}_db';
+----
+true	1
+
+endloop
+
+query III
+SELECT database_name, table_name, column_name FROM duckdb_columns() WHERE database_name IN ('struct_add_db', 'struct_create_db', 'aggregate_state_db', 'variant_db', 'check_mode_db') AND column_name <> 'i' ORDER BY ALL;
+----
+aggregate_state_db	st	st
+check_mode_db	k	j
+struct_add_db	t	s
+struct_create_db	s	s
+variant_db	t	v
+
+foreach gate struct_add struct_create aggregate_state variant check_mode
+
+statement ok
+DETACH {gate}_db
+
+endloop
+
+# a replacing attach of another file raises the version too, the index operations of its WAL bind against that file
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_replacing.db' AS replacing_db (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE replacing_db.log(i INTEGER PRIMARY KEY, j INTEGER);
+
+statement ok
+CREATE INDEX log_j ON replacing_db.log((j + 1));
+
+statement ok
+CHECKPOINT replacing_db;
+
+statement ok
+INSERT INTO replacing_db.log VALUES (1, 10);
+
+statement ok
+DETACH replacing_db
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_replaced.db' AS replace_db (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+ATTACH OR REPLACE '{TEST_DIR}/upgrade_at_attach_replacing.db' AS replace_db (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+DETACH replace_db
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_replacing.db' AS replace_db;
+
+query I
+SELECT tags['storage_version'] FROM duckdb_databases() WHERE database_name = 'replace_db';
+----
+v2.1.0+
+
+statement error
+INSERT INTO replace_db.log VALUES (1, 0);
+----
+violates primary key constraint
+
+query I
+SELECT i FROM replace_db.log WHERE j + 1 = 11;
+----
+1
+
+statement ok
+DETACH replace_db
+
+# an attach whose checkpoint fails is refused, before or after the header is written, and loses no commit
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_sibling.db' AS sibling_db;
+
+statement ok
+CREATE TABLE sibling_db.log(i INTEGER);
+
+foreach abort_mode,version before_header,v2.0.0 before_truncate,v2.1.0
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_{abort_mode}.db' AS abort_db (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE abort_db.log(i INTEGER PRIMARY KEY);
+
+statement ok
+CHECKPOINT abort_db;
+
+statement ok
+INSERT INTO abort_db.log VALUES (1);
+
+statement ok
+DETACH abort_db
+
+statement ok
+SET debug_checkpoint_abort = '{abort_mode}';
+
+statement error
+ATTACH '{TEST_DIR}/upgrade_at_attach_{abort_mode}.db' AS abort_db (STORAGE_VERSION 'v2.1.0');
+----
+<REGEX>:IO Error: Checkpoint failed for database "abort_db".*Checkpoint aborted before.*
+
+statement ok
+RESET debug_checkpoint_abort
+
+# the database is not attached, the instance and the other database are unaffected
+statement ok
+INSERT INTO sibling_db.log VALUES (1);
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_{abort_mode}.db' AS abort_db;
+
+query II
+SELECT tags['storage_version'] = '{version}+', (SELECT count(*) FROM abort_db.log) FROM duckdb_databases() WHERE database_name = 'abort_db';
+----
+true	1
+
+statement error
+INSERT INTO abort_db.log VALUES (1);
+----
+violates primary key constraint
+
+statement ok
+DETACH abort_db
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_{abort_mode}.db' AS abort_db (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+DETACH abort_db
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_{abort_mode}.db' AS abort_db;
+
+query II
+SELECT tags['storage_version'], (SELECT count(*) FROM abort_db.log) FROM duckdb_databases() WHERE database_name = 'abort_db';
+----
+v2.1.0+	1
+
+statement ok
+DETACH abort_db
+
+endloop
+
+statement ok
+DETACH sibling_db

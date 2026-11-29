@@ -1371,7 +1371,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::DropForeignKeyConstraint(ClientContext 
 
 	unique_ptr<BoundCreateTableInfo> bound_create_info;
 	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
-		// a WAL replay binds no expression of the table
+		// a WAL replay and a table rename bind no expression of the table
 		bound_create_info = Binder::BindCreateTableCheckpoint(std::move(create_info), schema);
 	} else {
 		auto binder = Binder::CreateBinder(context);

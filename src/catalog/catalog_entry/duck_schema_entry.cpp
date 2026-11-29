@@ -370,8 +370,8 @@ void DuckSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) {
 			throw CatalogException::MissingEntry(type, name, string());
 		}
 		for (auto &fk_info : fk_arrays) {
-			// a WAL replay skips binding in the alters of the referenced tables as well
-			fk_info->bind_mode = info.bind_mode;
+			// a rename changes no expression of the referenced tables, so their alters bind nothing
+			fk_info->bind_mode = AlterBindMode::SKIP_BINDING;
 			Alter(transaction, *fk_info);
 		}
 	}

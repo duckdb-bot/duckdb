@@ -139,6 +139,26 @@ TEST_CASE("A commit that throws while its sync is pending is synced before its t
 	result = con.Query("SELECT v FROM file.t");
 	REQUIRE(CHECK_COLUMN(result, 0, {112}));
 
+	// a table that such a commit creates is in the catalog of a new snapshot and not of the open one
+	REQUIRE_NO_FAIL(observer.Query("BEGIN"));
+	result = observer.Query("SELECT v FROM file.t");
+	REQUIRE(CHECK_COLUMN(result, 0, {112}));
+	fixture.ThrowAfterCommit(true);
+	RequireHookError(con.Query("CREATE TABLE file.u AS SELECT 3 AS w"));
+	fixture.ThrowAfterCommit(false);
+	result = con.Query("SELECT w FROM file.u");
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	result = observer.Query("SELECT w FROM file.u");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "does not exist"));
+	REQUIRE_NO_FAIL(observer.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(observer.Query("INSERT INTO file.u VALUES (4)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT file"));
+	REQUIRE_NO_FAIL(con.Query("DETACH file"));
+	REQUIRE_NO_FAIL(con.Query(fixture.AttachStatement()));
+	result = con.Query("SELECT w FROM file.u ORDER BY w");
+	REQUIRE(CHECK_COLUMN(result, 0, {3, 4}));
+
 	// a sync that fails there invalidates the database, as it does after a commit that does not throw
 	REQUIRE_NO_FAIL(observer.Query("BEGIN"));
 	result = observer.Query("SELECT v FROM file.t");

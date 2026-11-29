@@ -62,7 +62,7 @@ static void CheckTypeIsSupported(const LogicalType &logical_type, AttachedDataba
 
 //! Checks an expression that ALTER TABLE adds to the catalog, the expressions the table already holds are kept as is
 static void CheckAddedExpressionIsSupported(const ParsedExpression &expression, const AlterTableInfo &info,
-                                            AttachedDatabase &db) {
+                                            const AttachedDatabase &db) {
 	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
 		// replayed from the write ahead log as it was committed
 		return;
@@ -1213,6 +1213,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 			    copy.HasDefaultValue()) {
 				// the stored default is not cast yet, the mapping is for the old type of the column
 				auto old_default = make_uniq<CastExpression>(col.Type(), copy.DefaultValue().Copy());
+				// only the cast is new, so it is checked around no expression
+				CheckAddedExpressionIsSupported(CastExpression(col.Type(), ConstantExpression::Null()), info,
+				                                catalog.GetAttached());
 				copy.SetDefaultValue(RemapStructDefault(std::move(old_default), info.target_type, info));
 			}
 		}

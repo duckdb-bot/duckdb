@@ -40,11 +40,11 @@ void DamageBytes(const string &wal_path, idx_t offset, idx_t count) {
 	auto &fs = TestLocalFileSystem();
 	auto handle = fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
 	duckdb::vector<data_t> bytes(count);
-	handle->Read(QueryContext(), bytes.data(), bytes.size(), offset);
+	handle->Read(TestServicesContext(), bytes.data(), bytes.size(), offset);
 	for (auto &byte : bytes) {
 		byte = static_cast<data_t>(~byte);
 	}
-	handle->Write(QueryContext(), bytes.data(), bytes.size(), offset);
+	handle->Write(TestServicesContext(), bytes.data(), bytes.size(), offset);
 	handle->Sync();
 }
 
@@ -53,7 +53,7 @@ void ZeroUntilEnd(const string &wal_path, idx_t offset) {
 	auto &fs = TestLocalFileSystem();
 	auto handle = fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
 	duckdb::vector<data_t> zeros(handle->GetFileSize() - offset, 0);
-	handle->Write(QueryContext(), zeros.data(), zeros.size(), offset);
+	handle->Write(TestServicesContext(), zeros.data(), zeros.size(), offset);
 	handle->Sync();
 }
 
@@ -76,11 +76,11 @@ public:
 	atomic<idx_t> lookup_count {0};
 
 public:
-	bool FileExists(const string &filename, optional_ptr<FileOpener> opener) override {
+	bool FileExists(Context &context, const string &filename) override {
 		if (StringUtil::EndsWith(filename, ".wal.checkpoint")) {
 			lookup_count++;
 		}
-		return LocalFileSystem::FileExists(filename, opener);
+		return LocalFileSystem::FileExists(context, filename);
 	}
 };
 
@@ -223,7 +223,7 @@ TEST_CASE("A WAL entry with a wrong checksum before an empty entry is not a torn
 	{
 		auto handle = fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
 		uint64_t zero = 0;
-		handle->Write(QueryContext(), &zero, sizeof(zero), ends[3] - flush_entry_size);
+		handle->Write(TestServicesContext(), &zero, sizeof(zero), ends[3] - flush_entry_size);
 		handle->Sync();
 	}
 	REQUIRE_THROWS_WITH(DuckDB(database_path, config.get()), Catch::Contains("does not match stored checksum"));

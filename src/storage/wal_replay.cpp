@@ -21,7 +21,6 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/database_file_opener.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
@@ -369,7 +368,7 @@ private:
 //===--------------------------------------------------------------------===//
 struct WriteAheadLogReplayer {
 public:
-	WriteAheadLogReplayer(QueryContext context, StorageManager &storage_manager, const string &wal_path);
+	WriteAheadLogReplayer(Context &context, StorageManager &storage_manager, const string &wal_path);
 
 	unique_ptr<WriteAheadLog> Replay();
 
@@ -382,20 +381,20 @@ private:
 	                          const string &recovery_path, unique_ptr<FileHandle> checkpoint_handle);
 
 private:
-	QueryContext context;
+	Context &context;
 	StorageManager &storage_manager;
 	AttachedDatabase &database;
 	const string &main_wal_path;
 	FileSystem &fs;
 };
 
-unique_ptr<WriteAheadLog> WriteAheadLog::Replay(QueryContext context, StorageManager &storage_manager,
+unique_ptr<WriteAheadLog> WriteAheadLog::Replay(Context &context, StorageManager &storage_manager,
                                                 const string &main_wal_path) {
 	WriteAheadLogReplayer wal_replay(context, storage_manager, main_wal_path);
 	return wal_replay.Replay();
 }
 
-WriteAheadLogReplayer::WriteAheadLogReplayer(QueryContext context, StorageManager &storage_manager,
+WriteAheadLogReplayer::WriteAheadLogReplayer(Context &context, StorageManager &storage_manager,
                                              const string &main_wal_path)
     : context(context), storage_manager(storage_manager), database(storage_manager.GetAttached()),
       main_wal_path(main_wal_path), fs(FileSystem::Get(storage_manager.GetAttached())) {
@@ -427,7 +426,7 @@ void WriteAheadLogReplayer::CopyOverWAL(BufferedFileReader &reader, FileHandle &
 		if (read_count == 0) {
 			break;
 		}
-		reader.ReadData(context, buffer, read_count);
+		reader.ReadData(buffer, read_count);
 
 		target.Write(buffer, read_count);
 	}
@@ -519,7 +518,7 @@ static idx_t CountFlushEntriesAfter(ReplayState &state, const string &wal_path, 
 	idx_t count = 0;
 	for (idx_t chunk_start = position + 1; chunk_start + flush_entry.size() <= file_size; chunk_start += CHUNK_SIZE) {
 		auto read_size = MinValue<idx_t>(CHUNK_SIZE + flush_entry.size() - 1, file_size - chunk_start);
-		handle->Read(QueryContext(state.context), buffer.data(), read_size, chunk_start);
+		handle->Read(state.context, buffer.data(), read_size, chunk_start);
 		for (idx_t i = 0; i + flush_entry.size() <= read_size && i < CHUNK_SIZE; i++) {
 			if (memcmp(buffer.data() + i, flush_entry.data(), flush_entry.size()) == 0) {
 				count++;
@@ -540,7 +539,7 @@ static bool IsZeroUntilEnd(ReplayState &state, const string &wal_path, idx_t pos
 	vector<data_t> buffer(CHUNK_SIZE);
 	for (idx_t chunk_start = position; chunk_start < file_size; chunk_start += CHUNK_SIZE) {
 		auto read_size = MinValue<idx_t>(CHUNK_SIZE, file_size - chunk_start);
-		handle->Read(QueryContext(state.context), buffer.data(), read_size, chunk_start);
+		handle->Read(state.context, buffer.data(), read_size, chunk_start);
 		for (idx_t i = 0; i < read_size; i++) {
 			if (buffer[i] != 0) {
 				return false;
@@ -590,8 +589,8 @@ static bool LogMayContinue(ReplayState &state) {
 	}
 	auto checkpoint_wal_path = state.db.GetStorageManager().GetCheckpointWALPath();
 	// the check that the file system of the database makes before it looks at a path
-	DatabaseFileOpener opener(state.db.GetDatabase());
-	if (!DBConfig::Get(state.db).CanAccessFile(checkpoint_wal_path, FileType::FILE_TYPE_REGULAR, &opener)) {
+	auto &database_context = state.db.GetContext();
+	if (!DBConfig::Get(state.db).CanAccessFile(database_context, checkpoint_wal_path, FileType::FILE_TYPE_REGULAR)) {
 		return true;
 	}
 	return FileSystem::Get(state.db).FileExists(checkpoint_wal_path);
@@ -639,7 +638,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 				}
 			}
 		}
-		auto profiler = Context::TryGetQueryProfiler(context.GetContext());
+		auto profiler = context.TryGetQueryProfiler();
 		if (profiler) {
 			profiler->AddToMetricCounter(MetricStorageWALReplayEntryCount::Name, replay_entry_count);
 		}

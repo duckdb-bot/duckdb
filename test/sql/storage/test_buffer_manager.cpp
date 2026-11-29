@@ -1,8 +1,14 @@
 #include <duckdb/main/settings.hpp>
 
 #include "catch.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/external_resources_manager.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -420,4 +426,76 @@ TEST_CASE("A memory limit exemption evicts before it goes over the memory limit"
 	auto fourth = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
 	REQUIRE(fourth.IsValid());
 	REQUIRE(buffer_manager.GetUsedMemory() > limit);
+}
+
+TEST_CASE("A suspension takes the memory limit exemption of its thread away for its scope", "[storage]") {
+	REQUIRE(!MemoryLimitExemption::IsActive());
+	{
+		MemoryLimitExemption exemption;
+		MemoryLimitExemption second_exemption;
+		{
+			MemoryLimitExemptionSuspension suspension;
+			REQUIRE(!MemoryLimitExemption::IsActive());
+			{
+				// work inside the suspension can take an exemption of its own
+				MemoryLimitExemption inner_exemption;
+				REQUIRE(MemoryLimitExemption::IsActive());
+			}
+			REQUIRE(!MemoryLimitExemption::IsActive());
+		}
+		REQUIRE(MemoryLimitExemption::IsActive());
+	}
+	REQUIRE(!MemoryLimitExemption::IsActive());
+	{
+		// nothing to take away
+		MemoryLimitExemptionSuspension suspension;
+		REQUIRE(!MemoryLimitExemption::IsActive());
+	}
+	REQUIRE(!MemoryLimitExemption::IsActive());
+}
+
+//! What the function inside a teardown callback saw
+struct ExemptionObserver : public ScalarFunctionInfo {
+	//! Whether its thread held an exemption, -1 before the function ran
+	atomic<int32_t> exempt {-1};
+};
+
+static void ObserveExemption(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &function = state.expr.Cast<BoundFunctionExpression>().Function();
+	auto &observer = function.GetExtraFunctionInfo().Cast<ExemptionObserver>();
+	auto exempt = MemoryLimitExemption::IsActive();
+	observer.exempt = exempt ? 1 : 0;
+	result.Reference(Value::BOOLEAN(exempt), count_t(args.size()));
+}
+
+TEST_CASE("A teardown callback runs without the memory limit exemption of the thread that drains it", "[storage]") {
+	auto config = GetTestConfig();
+	// with one thread the query of the callback runs on the thread that drains it
+	config->SetOptionByName("threads", Value::BIGINT(1));
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+
+	// the callback is a table macro, whose query calls a function that looks at the exemption of its thread
+	auto observer = make_shared_ptr<ExemptionObserver>();
+	ScalarFunction function("observe_exemption", {}, LogicalType::BOOLEAN, ObserveExemption);
+	function.SetVolatile();
+	function.SetExtraFunctionInfo(observer);
+	con.BeginTransaction();
+	CreateScalarFunctionInfo info(function);
+	Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, info);
+	con.Commit();
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO teardown(payload) AS TABLE SELECT observe_exemption() AS exempt"));
+
+	auto &manager = DatabaseManager::Get(*db.instance);
+	{
+		MemoryLimitExemption exemption;
+		MemoryLimitExemption second_exemption;
+		manager.AddPendingTeardown(
+		    make_uniq<ResourceDeleter>(*db.instance, "teardown", Value::BIGINT(1), "test", "resource"));
+		manager.DrainPendingTeardowns();
+		// the callback ran and saw no exemption, and this thread has its two back
+		REQUIRE(observer->exempt == 0);
+		REQUIRE(MemoryLimitExemption::IsActive());
+	}
+	REQUIRE(!MemoryLimitExemption::IsActive());
 }

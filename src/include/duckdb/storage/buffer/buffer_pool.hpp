@@ -49,6 +49,20 @@ public:
 	DUCKDB_API static bool IsActive();
 };
 
+//! While one of these lives, its thread holds no exemption. For unrelated work that an exempt thread happens to run,
+//! such as a callback.
+class MemoryLimitExemptionSuspension {
+public:
+	DUCKDB_API MemoryLimitExemptionSuspension();
+	DUCKDB_API ~MemoryLimitExemptionSuspension();
+	MemoryLimitExemptionSuspension(const MemoryLimitExemptionSuspension &) = delete;
+	MemoryLimitExemptionSuspension &operator=(const MemoryLimitExemptionSuspension &) = delete;
+
+private:
+	//! The exemptions that the thread gets back
+	idx_t suspended;
+};
+
 //! The BufferPool is in charge of handling memory management for one or more databases. It defines memory limits
 //! and implements priority eviction among all users of the pool.
 class BufferPool {

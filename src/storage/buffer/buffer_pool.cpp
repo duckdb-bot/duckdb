@@ -313,6 +313,14 @@ bool MemoryLimitExemption::IsActive() {
 	return memory_limit_exemptions > 0;
 }
 
+MemoryLimitExemptionSuspension::MemoryLimitExemptionSuspension() : suspended(memory_limit_exemptions) {
+	memory_limit_exemptions = 0;
+}
+
+MemoryLimitExemptionSuspension::~MemoryLimitExemptionSuspension() {
+	memory_limit_exemptions = suspended;
+}
+
 BufferPool::BufferPool(BlockAllocator &block_allocator, idx_t maximum_memory, bool track_eviction_timestamps,
                        idx_t allocator_bulk_deallocation_flush_threshold)
     : eviction_queue_sizes({BLOCK_AND_EXTERNAL_FILE_QUEUE_SIZE, MANAGED_BUFFER_QUEUE_SIZE, TINY_BUFFER_QUEUE_SIZE}),

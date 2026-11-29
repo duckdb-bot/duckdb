@@ -180,10 +180,13 @@ void Binder::VerifyConstraintCheckModeStorageVersion(const Constraint &constrain
 	if (unique.check_mode == ConstraintCheckMode::DEFAULT) {
 		return;
 	}
-	if (StorageManager::Get(catalog).GetStorageVersion() < StorageVersion::V2_0_0) {
+	// releases that write storage version v2.0.0 do not read the check mode
+	// a committed record replays regardless of the version in the file header
+	auto &storage_manager = StorageManager::Get(catalog);
+	if (storage_manager.IsLoaded() && storage_manager.GetStorageVersion() < StorageVersion::V2_1_0) {
 		throw BinderException(
-		    "Explicit constraint check mode is only supported for storage versions v2.0.0 and higher.\n"
-		    "Use an in-memory database, or ATTACH with (STORAGE_VERSION 'v2.0.0')");
+		    "Explicit constraint check mode is only supported for storage versions v2.1.0 and higher.\n"
+		    "Use an in-memory database, or ATTACH with (STORAGE_VERSION 'v2.1.0')");
 	}
 }
 

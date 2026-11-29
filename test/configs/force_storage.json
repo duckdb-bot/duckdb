@@ -4,6 +4,22 @@
   "skip_compiled": "true",
   "skip_tests": [
     {
+      "reason": "Explicit constraint check mode requires storage version v2.1.0 or higher.",
+      "paths": [
+        "test/optimizer/remove_redundant_order_keys_deferred.test",
+        "test/sql/constraints/deferred/test_alter_constraint_check_mode.test",
+        "test/sql/constraints/deferred/test_deferred_alter.test",
+        "test/sql/constraints/deferred/test_deferred_compatibility.test",
+        "test/sql/constraints/deferred/test_deferred_delete_reinsert.test",
+        "test/sql/constraints/deferred/test_deferred_large.test_slow",
+        "test/sql/constraints/deferred/test_deferred_metadata.test",
+        "test/sql/constraints/deferred/test_deferred_statements.test",
+        "test/sql/constraints/deferred/test_deferred_syntax.test",
+        "test/sql/constraints/deferred/test_deferred_trigger.test",
+        "test/sql/constraints/deferred/test_deferred_unique_pk.test"
+      ]
+    },
+    {
       "reason": "Contains explicit use of the memory catalog.",
       "paths": [
         "test/sql/catalog/nested_schema/create_nested_schema.test",

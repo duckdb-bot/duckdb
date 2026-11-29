@@ -26,6 +26,7 @@ set(TEST_API_OBJECTS
     test_aggregate_state_bind_data.cpp
     test_config.cpp
     test_context.cpp
+    test_foreign_exception_message.cpp
     test_shared_transaction.cpp
     test_inherit_transaction.cpp
     test_shared_transaction_chaos.cpp

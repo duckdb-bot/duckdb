@@ -208,7 +208,8 @@
       {
         "id": 200,
         "name": "input",
-        "type": "TableRef*"
+        "type": "TableRef*",
+        "serialize_property": "SerializedInput(serializer)"
       },
       {
         "id": 201,

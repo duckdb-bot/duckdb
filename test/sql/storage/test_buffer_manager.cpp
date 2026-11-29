@@ -392,3 +392,32 @@ TEST_CASE("A memory limit exemption lets its own thread go over the memory limit
 	REQUIRE_THROWS_MATCHES(buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false), std::exception,
 	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("could not allocate block")));
 }
+
+TEST_CASE("A memory limit exemption evicts before it goes over the memory limit", "[storage]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+	// large enough to reach the memory accounting of the pool at once, whatever the block size is
+	const idx_t alloc_size = 1024 * 1024;
+
+	// a pinned buffer and an unpinned one that eviction can destroy fit within the limit, a third one does not
+	auto pinned = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	auto unpinned = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, true);
+	auto evictable = unpinned.GetBlockHandle();
+	unpinned.Destroy();
+	auto limit = buffer_manager.GetUsedMemory() + alloc_size / 2;
+	buffer_manager.SetMemoryLimit(limit);
+	REQUIRE(evictable->GetMemory().GetState() == BlockState::BLOCK_LOADED);
+
+	MemoryLimitExemption exemption;
+	// the exempt request evicts the unpinned buffer and stays within the limit
+	auto third = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	REQUIRE(third.IsValid());
+	REQUIRE(evictable->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
+	REQUIRE(buffer_manager.GetUsedMemory() <= limit);
+	// nothing is left to evict, so the next request goes over the limit
+	auto fourth = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	REQUIRE(fourth.IsValid());
+	REQUIRE(buffer_manager.GetUsedMemory() > limit);
+}

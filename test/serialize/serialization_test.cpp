@@ -7,7 +7,10 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 
@@ -338,6 +341,130 @@ TEST_CASE("Test window expression type survives serialization", "[serialization]
 			auto copy = BinaryDeserializer::Deserialize<ParsedExpression>(stream);
 			REQUIRE(copy->GetExpressionType() == expr->GetExpressionType());
 		}
+	}
+}
+
+static bool IsLegacyCall(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::WINDOW) {
+		return expr.Cast<WindowExpression>().IsLegacyFunctionCall();
+	}
+	return expr.Cast<FunctionExpression>().IsLegacyFunctionCall();
+}
+
+static idx_t CallArgumentCount(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::WINDOW) {
+		return expr.Cast<WindowExpression>().GetArguments().size();
+	}
+	return expr.Cast<FunctionExpression>().GetArguments().size();
+}
+
+static unique_ptr<ParsedExpression> WriteAndReadCall(const ParsedExpression &expr, StorageVersion version) {
+	Allocator allocator;
+	MemoryStream stream(allocator);
+	SerializationOptions options;
+	options.storage_compatibility.storage_version = version;
+	BinarySerializer::Serialize(expr, stream, options);
+	stream.Rewind();
+	return BinaryDeserializer::Deserialize<ParsedExpression>(stream);
+}
+
+//! Reads a call with the properties that release v2.0.0 knows and returns the number of its legacy children
+//! A property that this release does not know fails at the end of the object
+static idx_t ReadCallAsReleaseV200(ReadStream &stream) {
+	BinaryDeserializer deserializer(stream);
+	deserializer.Begin();
+	auto expression_class = deserializer.ReadProperty<ExpressionClass>(100, "class");
+	deserializer.ReadProperty<ExpressionType>(101, "type");
+	deserializer.ReadPropertyWithDefault<Identifier>(102, "alias");
+	deserializer.ReadPropertyWithExplicitDefault<optional_idx>(103, "query_location", optional_idx());
+	deserializer.ReadPropertyWithExplicitDefault<uint32_t>(104, "query_location_length", 0);
+	deserializer.ReadPropertyWithDefault<Identifier>(200, "function_name");
+	deserializer.ReadPropertyWithDefault<Identifier>(201, "schema");
+	vector<unique_ptr<ParsedExpression>> children;
+	if (expression_class == ExpressionClass::WINDOW) {
+		deserializer.ReadPropertyWithDefault<Identifier>(202, "catalog");
+		deserializer.ReadPropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(203, "children", children);
+		deserializer.ReadPropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(204, "partitions");
+		deserializer.ReadPropertyWithDefault<vector<OrderByNode>>(205, "orders");
+		deserializer.ReadProperty<WindowBoundary>(206, "start");
+		deserializer.ReadProperty<WindowBoundary>(207, "end");
+		deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(208, "start_expr");
+		deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(209, "end_expr");
+		// this release drops what it finds here, the offset and default of lead and lag must be children
+		deserializer.ReadDeletedProperty<unique_ptr<ParsedExpression>>(210, "offset_expr");
+		deserializer.ReadDeletedProperty<unique_ptr<ParsedExpression>>(211, "default_expr");
+		deserializer.ReadPropertyWithDefault<bool>(212, "ignore_nulls");
+		deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(213, "filter_expr");
+		deserializer.ReadPropertyWithExplicitDefault<WindowExcludeMode>(214, "exclude_clause",
+		                                                                WindowExcludeMode::NO_OTHER);
+		deserializer.ReadPropertyWithDefault<bool>(215, "distinct");
+		deserializer.ReadPropertyWithDefault<vector<OrderByNode>>(216, "arg_orders");
+		deserializer.ReadPropertyWithDefault<bool>(217, "has_ignore_nulls");
+		if (children.empty()) {
+			deserializer.ReadPropertyWithDefault<vector<FunctionArgument>>(218, "arguments");
+		}
+		deserializer.ReadPropertyWithExplicitDefault<QualifiedName>(219, "qualified_name", QualifiedName());
+	} else {
+		deserializer.ReadPropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(202, "children", children);
+		deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(203, "filter");
+		deserializer.ReadPropertyWithDefault<unique_ptr<ResultModifier>>(204, "order_bys");
+		deserializer.ReadPropertyWithDefault<bool>(205, "distinct");
+		deserializer.ReadPropertyWithDefault<bool>(206, "is_operator");
+		deserializer.ReadPropertyWithDefault<bool>(207, "export_state");
+		deserializer.ReadPropertyWithDefault<Identifier>(208, "catalog");
+		if (children.empty()) {
+			deserializer.ReadPropertyWithDefault<vector<FunctionArgument>>(209, "arguments");
+		}
+		deserializer.ReadPropertyWithExplicitDefault<QualifiedName>(210, "qualified_name", QualifiedName());
+	}
+	deserializer.End();
+	return children.size();
+}
+
+TEST_CASE("Test legacy function calls written for storage version v2.0.0", "[serialization]") {
+	auto parser = Parser::GetBuiltinParser();
+	auto expressions = parser.ParseExpressionList(
+	    "abs(x), x + 1, sum(x ORDER BY y) FILTER (x > 0), struct_pack(a := x), sum(x) OVER (ORDER BY x), "
+	    "lag(x, 2, 0) OVER (PARTITION BY y ORDER BY x)");
+	for (auto &expr : expressions) {
+		INFO(expr->ToString());
+		const auto argument_count = CallArgumentCount(*expr);
+
+		// a call read from v1.x storage is a legacy call
+		auto legacy = WriteAndReadCall(*expr, StorageVersion::V1_5_0);
+		REQUIRE(IsLegacyCall(*legacy));
+		REQUIRE(legacy->ToString() == expr->ToString());
+
+		// written for storage version v2.0.0 it keeps the children, which release v2.0.0 reads as a legacy call
+		Allocator allocator;
+		MemoryStream stream(allocator);
+		SerializationOptions options;
+		options.storage_compatibility.storage_version = StorageVersion::V2_0_0;
+		BinarySerializer::Serialize(*legacy, stream, options);
+		stream.Rewind();
+		idx_t legacy_children = 0;
+		REQUIRE_NOTHROW(legacy_children = ReadCallAsReleaseV200(stream));
+		REQUIRE(legacy_children == argument_count);
+		stream.Rewind();
+		auto upgraded = BinaryDeserializer::Deserialize<ParsedExpression>(stream);
+		REQUIRE(IsLegacyCall(*upgraded));
+		REQUIRE(upgraded->ToString() == expr->ToString());
+
+		// from storage version v2.1.0 on the marker is written next to the arguments
+		auto latest = WriteAndReadCall(*legacy, StorageVersion::V2_1_0);
+		REQUIRE(IsLegacyCall(*latest));
+		REQUIRE(latest->ToString() == expr->ToString());
+
+		// a call that is not a legacy call is written with its arguments
+		stream.Rewind();
+		BinarySerializer::Serialize(*expr, stream, options);
+		stream.Rewind();
+		REQUIRE_NOTHROW(legacy_children = ReadCallAsReleaseV200(stream));
+		REQUIRE(legacy_children == 0);
+		stream.Rewind();
+		auto current = BinaryDeserializer::Deserialize<ParsedExpression>(stream);
+		REQUIRE(!IsLegacyCall(*current));
+		REQUIRE(current->ToString() == expr->ToString());
 	}
 }
 

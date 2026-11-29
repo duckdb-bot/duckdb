@@ -9,6 +9,7 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/storage/data_pointer.hpp"
+#include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 
 namespace duckdb {
@@ -301,6 +302,61 @@ TEST_CASE("Test DataPointer byte size storage version compatibility", "[serializ
 	stream.Rewind();
 	auto legacy = DeserializeDataPointer(stream, type);
 	REQUIRE(!legacy.byte_size);
+}
+
+//! Reads a foreign key constraint with the properties that release v2.0.0 knows
+//! A property that this release does not know fails at the end of the object
+static void ReadForeignKeyAsReleaseV200(ReadStream &stream) {
+	BinaryDeserializer deserializer(stream);
+	deserializer.Begin();
+	deserializer.ReadProperty<ConstraintType>(100, "type");
+	deserializer.ReadPropertyWithDefault<vector<Identifier>>(200, "pk_columns");
+	deserializer.ReadPropertyWithDefault<vector<Identifier>>(201, "fk_columns");
+	deserializer.ReadProperty<ForeignKeyType>(202, "fk_type");
+	deserializer.ReadPropertyWithDefault<Identifier>(203, "schema");
+	deserializer.ReadPropertyWithDefault<Identifier>(204, "table");
+	deserializer.ReadPropertyWithDefault<vector<PhysicalIndex>>(205, "pk_keys");
+	deserializer.ReadPropertyWithDefault<vector<PhysicalIndex>>(206, "fk_keys");
+	deserializer.End();
+}
+
+TEST_CASE("Test foreign key constraints written for storage version v2.0.0", "[serialization]") {
+	// a table of an ordinary schema and a table of a nested schema
+	for (auto &schema_path : {vector<Identifier> {"main"}, vector<Identifier> {"a", "b", "s"}}) {
+		ForeignKeyInfo info;
+		info.type = ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE;
+		info.schema = schema_path.back();
+		info.table = Identifier("pk");
+		info.pk_keys.emplace_back(0);
+		info.fk_keys.emplace_back(0);
+		ForeignKeyConstraint constraint({Identifier("id")}, {Identifier("id")}, info);
+		constraint.referenced_table = QualifiedName(schema_path, Identifier("pk"));
+		INFO(constraint.ToString());
+
+		// release v2.0.0 does not know the path of the referenced table
+		Allocator allocator;
+		MemoryStream stream(allocator);
+		SerializationOptions options;
+		options.storage_compatibility.storage_version = StorageVersion::V2_0_0;
+		BinarySerializer::Serialize(constraint, stream, options);
+		stream.Rewind();
+		REQUIRE_NOTHROW(ReadForeignKeyAsReleaseV200(stream));
+		stream.Rewind();
+		auto restored = BinaryDeserializer::Deserialize<Constraint>(stream);
+		auto &restored_fk = restored->Cast<ForeignKeyConstraint>();
+		REQUIRE(restored_fk.referenced_table.Path().empty());
+		REQUIRE(restored_fk.info.schema == info.schema);
+		REQUIRE(restored_fk.info.table == info.table);
+
+		// from storage version v2.1.0 on the path is stored
+		stream.Rewind();
+		options.storage_compatibility.storage_version = StorageVersion::V2_1_0;
+		BinarySerializer::Serialize(constraint, stream, options);
+		stream.Rewind();
+		auto latest = BinaryDeserializer::Deserialize<Constraint>(stream);
+		REQUIRE(latest->Cast<ForeignKeyConstraint>().referenced_table.Path() == constraint.referenced_table.Path());
+		REQUIRE(latest->ToString() == constraint.ToString());
+	}
 }
 
 TEST_CASE("Constraint check mode survives serialization", "[serialization][deferred]") {

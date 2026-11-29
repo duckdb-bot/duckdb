@@ -199,8 +199,9 @@ SELECT CASE (SELECT 2) WHEN 1 THEN (SELECT 'a') WHEN 2 THEN 'b' END
 b
 
 # binders that bind columns or lambdas differently keep the copies of the operand
+# the altered table is temporary, so that no WAL replay binds the USING expression before core_functions is loaded
 statement ok
-CREATE TABLE altered(i INTEGER)
+CREATE TEMP TABLE altered(i INTEGER)
 
 statement ok
 INSERT INTO altered VALUES (42)
@@ -212,6 +213,10 @@ query I
 SELECT * FROM altered
 ----
 42
+
+# the configs that restart between statements do not restart while a temporary table exists
+statement ok
+DROP TABLE altered
 
 statement ok
 CREATE TABLE defaults(i INTEGER DEFAULT (CASE (random() * 0)::INTEGER WHEN 0 THEN 42 WHEN 1 THEN 8 ELSE 9 END))

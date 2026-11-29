@@ -139,11 +139,16 @@ public:
 				expr->SetAlias(expr->GetName());
 			}
 		}
-		for (auto &change : changes) {
-			change.name.get() = std::move(change.qualified);
-		}
+		SwapNames();
 		unnamed_expressions.clear();
 		changes.clear();
+	}
+
+	//! Set the qualified names, or the names as written again once the qualified ones are set
+	void SwapNames() {
+		for (auto &change : changes) {
+			std::swap(change.name.get(), change.other);
+		}
 	}
 
 private:
@@ -157,11 +162,12 @@ private:
 	};
 
 	struct NameChange {
-		NameChange(QualifiedName &name, QualifiedName qualified) : name(name), qualified(std::move(qualified)) {
+		NameChange(QualifiedName &name, QualifiedName qualified) : name(name), other(std::move(qualified)) {
 		}
 
 		reference<QualifiedName> name;
-		QualifiedName qualified;
+		//! The name that is not set, which is the qualified one first
+		QualifiedName other;
 	};
 
 	//! Qualify an expression whose name can name a column, a star in which names its columns itself unless the name is
@@ -353,6 +359,16 @@ void Binder::QualifyMacroBody(StandardEntry &macro, ParsedExpression &body,
 	MacroBodyQualifier qualifier(*this, entry_retriever, GetMacroSearchPath(macro));
 	qualifier.QualifyExpression(body);
 	replace_parameters();
+	qualifier.Apply();
+}
+
+void Binder::QualifyWindowMacroBody(StandardEntry &macro, ParsedExpression &body, const std::function<void()> &unfold) {
+	MacroBodyQualifier qualifier(*this, entry_retriever, GetMacroSearchPath(macro));
+	qualifier.QualifyExpression(body);
+	// the aggregate of the body is found and replaced under its qualified name
+	qualifier.SwapNames();
+	unfold();
+	qualifier.SwapNames();
 	qualifier.Apply();
 }
 

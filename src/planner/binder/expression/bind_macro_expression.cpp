@@ -125,11 +125,7 @@ void ExpressionBinder::FindAggregateExprs(unique_ptr<ParsedExpression> &expr,
 }
 
 void ExpressionBinder::UnfoldWindowMacroExpression(unique_ptr<ParsedExpression> &expr,
-                                                   ScalarMacroCatalogEntry &macro_func,
-                                                   ScalarMacroFunction &macro_def) {
-	auto macro_copy = macro_def.expression->Copy();
-	// the aggregate is replaced below, so its name is qualified first
-	binder.QualifyMacroBody(macro_func, *macro_copy, []() {});
+                                                   unique_ptr<ParsedExpression> &macro_copy) {
 	vector<reference<unique_ptr<ParsedExpression>>> aggregate_exprs;
 	FindAggregateExprs(macro_copy, aggregate_exprs);
 
@@ -163,13 +159,12 @@ void ExpressionBinder::UnfoldWindowMacroExpression(unique_ptr<ParsedExpression> 
 	}
 	// Transfer argument ORDER BYs
 	if (agg_fn_expr.OrderBy()) {
-		auto clone = agg_fn_expr.OrderBy()->Copy();
-		window_expr.ArgOrdersMutable() = std::move(clone->Cast<OrderModifier>().orders);
+		window_expr.ArgOrdersMutable() = std::move(agg_fn_expr.OrderByMutable()->orders);
 	}
 
-	// Replace the aggregate expression with the new window expression
-	agg_expr_ref = std::move(expr);
-	expr = std::move(macro_copy);
+	// Replace the aggregate with the new window expression, it stays alive in macro_copy for the names set afterwards
+	std::swap(agg_expr_ref, expr);
+	std::swap(expr, macro_copy);
 }
 
 MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &function,
@@ -204,8 +199,11 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 	// replace current expression with stored macro expression
 	// special case: If this is a window function, then we need to return a window expression
 	if (expr->GetExpressionClass() == ExpressionClass::WINDOW) {
-		UnfoldWindowMacroExpression(expr, macro_func, macro_def);
-		replace_parameters();
+		auto macro_copy = macro_def.expression->Copy();
+		binder.QualifyWindowMacroBody(macro_func, *macro_copy, [&]() {
+			UnfoldWindowMacroExpression(expr, macro_copy);
+			replace_parameters();
+		});
 	} else {
 		expr = macro_def.expression->Copy();
 		binder.QualifyMacroBody(macro_func, *expr, replace_parameters);

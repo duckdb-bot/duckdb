@@ -595,6 +595,8 @@ private:
 	void QualifyMacroBody(StandardEntry &macro, ParsedExpression &body,
 	                      const std::function<void()> &replace_parameters);
 	void QualifyMacroBody(StandardEntry &macro, QueryNode &body, const std::function<void()> &replace_parameters);
+	//! The same for the body of a window macro, which the callback unfolds while the qualified names are set
+	void QualifyWindowMacroBody(StandardEntry &macro, ParsedExpression &body, const std::function<void()> &unfold);
 	//! The search path of a macro body, which starts with the macro's own schema as for a view
 	vector<CatalogSearchEntry> GetMacroSearchPath(StandardEntry &macro);
 	vector<CatalogSearchEntry> GetMacroSearchPath(Catalog &catalog, const vector<Identifier> &schema_path);

@@ -167,7 +167,7 @@ __attribute__((destructor)) static void report(void) {
 STARTUP_SQL = "SELECT 42"
 # with file system logging at TRACE level every file handle logs its close, also when it is destroyed while the failed
 # query is cleaned up. One thread keeps the pipeline of the copy on the main thread in every run, while with more
-# threads a worker thread may run it. The writes of the file are tasks of the async pool either way
+# threads a worker thread may run it. If the async pool has threads, the writes of the file are its tasks either way
 TRACE_COPY_SQL = (
     "SET threads = 1;\nSET enable_logging = true;\nSET logging_level = 'TRACE';\n"
     "COPY (SELECT range AS i, 'row ' || range AS s FROM range(200000)) TO '{path}';\nSELECT 42;"

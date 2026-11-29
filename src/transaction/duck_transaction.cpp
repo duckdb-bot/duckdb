@@ -204,29 +204,21 @@ bool DuckTransaction::ShouldWriteToWAL(AttachedDatabase &db) {
 	return true;
 }
 
-//! The error a step of the commit reports when it cannot build one after an allocation failure. It is built before the
-//! step runs, while memory is available, since the step cannot throw and must never look successful
-static ErrorData PrepareAllocationFailure() noexcept {
-	try {
-		return ErrorData(ExceptionType::OUT_OF_MEMORY, "Allocation failure");
-	} catch (...) {
+ErrorData DuckTransaction::PrepareAllocationFailure() {
+	if (!ChangesMade()) {
 		return ErrorData();
 	}
+	return ErrorData(ExceptionType::OUT_OF_MEMORY, "Allocation failure");
 }
 
 //! Builds the error data of an exception a step of the commit caught. Building it allocates, which fails as well when
-//! the step ran out of memory, and then the prepared error is reported instead
-static ErrorData CommitStepError(const std::exception &ex, ErrorData &prepared) noexcept {
+//! the step ran out of memory, and then the error that was built before the first step is reported instead
+static ErrorData CommitStepError(const std::exception &ex, ErrorData &allocation_failure) noexcept {
 	try {
 		return ErrorData(ex);
 	} catch (...) { // NOLINT
 	}
-	if (!prepared.HasError()) {
-		// not even the prepared error could be built, and without any error the commit would continue as if the
-		// step had succeeded, so the process ends here as it did before
-		std::terminate();
-	}
-	return std::move(prepared);
+	return std::move(allocation_failure);
 }
 
 //! Invalidates the database after the revert of a failed commit failed too. The message allocates, which can fail when
@@ -258,12 +250,13 @@ static void InvalidateAfterFailedRevert(AttachedDatabase &db, const ErrorData &c
 	}
 }
 
-ErrorData DuckTransaction::PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db) noexcept {
+ErrorData DuckTransaction::PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db,
+                                                    ErrorData &allocation_failure) noexcept {
 	ErrorData error;
 	if (!ShouldWriteToWAL(db)) {
 		return error;
 	}
-	auto allocation_failure = PrepareAllocationFailure();
+	D_ASSERT(allocation_failure.HasError());
 	try {
 		storage->FlushBulkAppendBlocksAndSync(context.GetContext(), db);
 	} catch (std::exception &ex) {
@@ -284,9 +277,10 @@ static void RevertCommitState(unique_ptr<StorageCommitState> &commit_state) noex
 }
 
 ErrorData DuckTransaction::AppendLocalStorage(ClientContext &context, AttachedDatabase &db,
-                                              unique_ptr<StorageCommitState> &commit_state) noexcept {
+                                              unique_ptr<StorageCommitState> &commit_state,
+                                              ErrorData &allocation_failure) noexcept {
 	ErrorData error_data;
-	auto allocation_failure = PrepareAllocationFailure();
+	D_ASSERT(allocation_failure.HasError());
 	try {
 		if (ShouldWriteToWAL(db)) {
 			auto &storage_manager = db.GetStorageManager();
@@ -307,9 +301,10 @@ ErrorData DuckTransaction::AppendLocalStorage(ClientContext &context, AttachedDa
 }
 
 ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &db,
-                                      unique_ptr<StorageCommitState> &commit_state) noexcept {
+                                      unique_ptr<StorageCommitState> &commit_state,
+                                      ErrorData &allocation_failure) noexcept {
 	ErrorData error_data;
-	auto allocation_failure = PrepareAllocationFailure();
+	D_ASSERT(allocation_failure.HasError());
 	try {
 		// the append may have consumed the last local change: do not ask ShouldWriteToWAL again here
 		D_ASSERT(commit_state);
@@ -333,13 +328,14 @@ ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &
 }
 
 ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, CommitInfo &commit_info,
-                                  unique_ptr<StorageCommitState> commit_state) noexcept {
+                                  unique_ptr<StorageCommitState> commit_state, ErrorData &allocation_failure) noexcept {
 	this->commit_id = commit_info.commit_id;
 	if (!ChangesMade()) {
 		// no need to flush anything if we made no changes
 		return ErrorData();
 	}
 	D_ASSERT(db.IsSystem() || db.IsTemporary() || !IsReadOnly());
+	D_ASSERT(allocation_failure.HasError());
 
 	UndoBuffer::IteratorState iterator_state;
 	optional_ptr<BlockManager> block_manager;
@@ -350,7 +346,6 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 	commit_info.drop_state = &drop_state;
 
 	ErrorData error_data;
-	auto allocation_failure = PrepareAllocationFailure();
 	try {
 		storage->Commit(context.GetContext(), commit_state.get());
 		undo_buffer.Commit(iterator_state, commit_info);

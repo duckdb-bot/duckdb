@@ -1,0 +1,138 @@
+# name: test/sql/export/export_json_options.test
+# description: A JSON export keeps the options that are only for writing out of its load script
+# group: [export]
+
+require json
+
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+CREATE TABLE source.numbers AS SELECT range AS i FROM range(3);
+
+# options that every COPY TO takes and no COPY FROM reads
+foreach write_option OVERWRITE PER_THREAD_OUTPUT USE_TMP_FILE
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_json_{write_option}' (FORMAT json, {write_option});
+
+query I
+SELECT contains(content, '(FORMAT ''json'');') FROM read_text('{TEST_DIR}/export_json_{write_option}/load.sql');
+----
+true
+
+statement ok
+ATTACH ':memory:' AS target_{write_option};
+
+statement ok
+USE target_{write_option};
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_json_{write_option}';
+
+query II
+SELECT count(*), sum(i) FROM target_{write_option}.numbers;
+----
+3	3
+
+endloop
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_json_file_size' (FORMAT json, FILE_SIZE_BYTES '1MB');
+
+statement ok
+ATTACH ':memory:' AS file_size_target;
+
+statement ok
+USE file_size_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_json_file_size';
+
+query II
+SELECT count(*), sum(i) FROM file_size_target.numbers;
+----
+3	3
+
+# an option after which the files may not hold exactly the rows of the table stays in the load script,
+# where it fails the import
+statement ok
+ATTACH ':memory:' AS kept_source;
+
+statement ok
+CREATE TABLE kept_source.parts AS SELECT range AS i, CASE WHEN range < 2 THEN range END AS p FROM range(3);
+
+statement ok
+ATTACH ':memory:' AS kept_target;
+
+statement ok
+USE kept_target;
+
+# the files of a partitioned export may lack the partition column, which the import would read as NULL
+statement ok
+EXPORT DATABASE kept_source TO '{TEST_DIR}/export_json_partitioned' (FORMAT json, PARTITION_BY (p));
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/export_json_partitioned';
+----
+Unsupported option for COPY FROM: "partition_by"
+
+# an export that keeps the files of an earlier one, here those without the partition column
+statement ok
+EXPORT DATABASE kept_source TO '{TEST_DIR}/export_json_partitioned' (FORMAT json, PER_THREAD_OUTPUT, APPEND);
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/export_json_partitioned';
+----
+Unsupported option for COPY FROM: "append"
+
+statement ok
+EXPORT DATABASE kept_source TO '{TEST_DIR}/export_json_partitioned' (FORMAT json, PER_THREAD_OUTPUT, OVERWRITE_OR_IGNORE);
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/export_json_partitioned';
+----
+Unsupported option for COPY FROM: "overwrite_or_ignore"
+
+# an export that writes no file for a table without rows leaves the file of an earlier export in place
+statement ok
+EXPORT DATABASE kept_source TO '{TEST_DIR}/export_json_stale' (FORMAT json);
+
+statement ok
+DELETE FROM kept_source.parts;
+
+statement ok
+EXPORT DATABASE kept_source TO '{TEST_DIR}/export_json_stale' (FORMAT json, WRITE_EMPTY_FILE false, USE_TMP_FILE false);
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/export_json_stale';
+----
+Unsupported option for COPY FROM: "write_empty_file"
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'kept_target';
+----
+0
+
+# an option of the JSON format that the import needs stays in the load script
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_json_compressed' (FORMAT json, COMPRESSION gzip);
+
+query I
+SELECT contains(content, 'compression') FROM read_text('{TEST_DIR}/export_json_compressed/load.sql');
+----
+true
+
+statement ok
+ATTACH ':memory:' AS compressed_target;
+
+statement ok
+USE compressed_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_json_compressed';
+
+query II
+SELECT count(*), sum(i) FROM compressed_target.numbers;
+----
+3	3

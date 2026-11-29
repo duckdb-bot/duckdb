@@ -303,17 +303,28 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	// for any options that are write-only, use them for writing but don't put them in the COPY statements we generate
 	// for reading
 	auto &function = copy_function.function;
-	if (function.copy_options) {
-		auto copy_options = GetFullCopyOptionsList(function, CopyOptionMode::READ_ONLY);
-		vector<Identifier> erased_options;
-		for (auto &entry : options) {
-			if (copy_options.find(entry.first) == copy_options.end()) {
-				erased_options.push_back(entry.first);
+	auto read_options = GetFullCopyOptionsList(function, CopyOptionMode::READ_ONLY);
+	auto write_options = GetFullCopyOptionsList(function, CopyOptionMode::WRITE_ONLY);
+	vector<Identifier> erased_options;
+	for (auto &entry : options) {
+		if (read_options.find(entry.first) != read_options.end()) {
+			continue;
+		}
+		if (!function.copy_options) {
+			// a function that does not list its options keeps them, apart from those that every COPY TO takes
+			if (write_options.find(entry.first) == write_options.end()) {
+				continue;
+			}
+			// an option after which the files may not hold exactly the rows of the table stays and fails the import
+			if (entry.first == "partition_by" || entry.first == "append" || entry.first == "overwrite_or_ignore" ||
+			    entry.first == "write_empty_file") {
+				continue;
 			}
 		}
-		for (auto &erased : erased_options) {
-			options.erase(erased);
-		}
+		erased_options.push_back(entry.first);
+	}
+	for (auto &erased : erased_options) {
+		options.erase(erased);
 	}
 
 	// create the export node

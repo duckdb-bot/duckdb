@@ -45,6 +45,6 @@ TEST_CASE("BlockAllocator preserves ownership under allocation failures", "[bloc
 	RunFaultInjection("block_allocator_fault_injection");
 }
 
-TEST_CASE("Freeing a block survives an allocation failure when its last handle goes", "[block_manager]") {
+TEST_CASE("Freeing a block survives an allocation failure when its last handle goes", "[storage]") {
 	RunFaultInjection("free_block_fault_injection");
 }

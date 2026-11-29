@@ -119,8 +119,7 @@
         "name": "check_mode",
         "type": "ConstraintCheckMode",
         "default": "ConstraintCheckMode::DEFAULT",
-        "version": "v2.1.0",
-        "serialize_condition": "check_mode != ConstraintCheckMode::DEFAULT"
+        "version": "v2.0.0"
       }
     ]
   }

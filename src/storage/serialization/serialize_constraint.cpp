@@ -89,7 +89,7 @@ void UniqueConstraint::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(200, "is_primary_key", is_primary_key);
 	serializer.WriteProperty<LogicalIndex>(201, "index", index);
 	serializer.WritePropertyWithDefault<vector<Identifier>>(202, "columns", columns);
-	if (serializer.ShouldSerialize(StorageVersion::V2_1_0) || (check_mode != ConstraintCheckMode::DEFAULT)) {
+	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
 		serializer.WritePropertyWithDefault<ConstraintCheckMode>(203, "check_mode", check_mode, ConstraintCheckMode::DEFAULT);
 	}
 }

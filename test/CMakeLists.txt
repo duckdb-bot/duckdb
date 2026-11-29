@@ -96,6 +96,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
    AND CMAKE_SIZEOF_VOID_P EQUAL 8
    AND ENABLE_UNITTEST_CPP_TESTS
    AND TARGET duckdb)
+  # Fail allocations of the block manager through a replaced operator new, which
+  # the library uses as well.
+  add_executable(block_list_fault_injection api/block_list_fault_injection.cpp)
+  target_link_libraries(block_list_fault_injection duckdb pthread)
+  set_target_properties(block_list_fault_injection
+                        PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE)
+  target_sources(duckdb_tests_loadable_extension
+                 PRIVATE api/test_block_list_fault_injection.cpp)
+  add_dependencies(duckdb_tests_loadable_extension block_list_fault_injection)
   # Exercise real allocator failures without installing hooks in the library.
   add_executable(
     block_allocator_fault_injection api/block_allocator_fault_injection.cpp

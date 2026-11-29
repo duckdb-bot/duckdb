@@ -41,6 +41,16 @@ CREATE VIEW modifier_separators AS SELECT keep_one(1::unknown_type(12_345_678_90
 statement ok
 CREATE VIEW constant_separators AS SELECT 12_345_678_901_234_567_890_123_456_789_012_345_678.5 AS c;
 
+# a zero keeps the sign it is written with
+statement ok
+CREATE VIEW pivot_negative_zero AS SELECT * FROM (VALUES (1)) AS t(k) PIVOT (count(*) FOR k IN (-0.0000000000000000000000000000000000000000));
+
+statement ok
+CREATE VIEW pivot_positive_zero AS SELECT * FROM (VALUES (1)) AS t(k) PIVOT (count(*) FOR k IN (0.0000000000000000000000000000000000000000));
+
+statement ok
+CREATE VIEW constant_negative_zero AS SELECT -0.0000000000000000000000000000000000000000 AS c;
+
 # entries and a modifier in macro bodies, an entry in a column default
 statement ok
 CREATE MACRO pivot_scalar_macro() AS (SELECT * FROM (VALUES (1)) AS t(k) PIVOT (count(*) FOR k IN (123456789012345678901234567890123456789.0)));
@@ -69,11 +79,14 @@ restart
 query IIII
 SELECT view_name, regexp_extract(sql, '-?[0-9.]+e\+[0-9]+'), contains(sql, '123456789012345678901234567890123456789'), contains(sql, '1234567890123456789012345678901234567.8') FROM duckdb_views() WHERE NOT internal ORDER BY view_name
 ----
+constant_negative_zero	(empty)	false	false
 constant_separators	1.2345678901234568e+37	false	false
 modifier_separators	1.2345678901234568e+37	false	false
 modifier_wide	1.2345678901234568e+38	false	true
 pivot_exact	(empty)	false	true
 pivot_fraction_separators	(empty)	false	false
+pivot_negative_zero	(empty)	false	false
+pivot_positive_zero	(empty)	false	false
 pivot_row	-1.2345678901234568e+38	false	false
 pivot_separators	1.2345678901234568e+37	false	false
 pivot_wide	1.2345678901234568e+38	false	false
@@ -102,6 +115,21 @@ query I
 SELECT column_name FROM (DESCRIBE pivot_fraction_separators)
 ----
 0.12345678901234568
+
+query I
+SELECT column_name FROM (DESCRIBE pivot_negative_zero)
+----
+-0.0
+
+query I
+SELECT column_name FROM (DESCRIBE pivot_positive_zero)
+----
+0.0
+
+query I
+SELECT c::VARCHAR FROM constant_negative_zero
+----
+-0.0
 
 query II
 SELECT function_name, regexp_extract(macro_definition, '-?[0-9.]+e\+[0-9]+') FROM duckdb_functions() WHERE function_name IN ('modifier_macro', 'pivot_scalar_macro', 'pivot_table_macro') ORDER BY function_name
@@ -142,6 +170,7 @@ query III
 SELECT view_name, regexp_extract(sql, '-?[0-9.]+e\+[0-9]+'), contains(sql, '123456789012345678901234567890123456789') OR contains(sql, '987654321098765432109876543210987654321') FROM duckdb_views() WHERE NOT internal ORDER BY view_name
 ----
 constant_fraction_separators	(empty)	false
+constant_negative_zero	(empty)	false
 constant_separators	1.2345678901234568e+37	false
 modifier_checkpointed	9.876543210987655e+38	false
 modifier_separators	1.2345678901234568e+37	false
@@ -149,6 +178,8 @@ modifier_wide	1.2345678901234568e+38	false
 pivot_checkpointed	9.876543210987655e+38	false
 pivot_exact	(empty)	false
 pivot_fraction_separators	(empty)	false
+pivot_negative_zero	(empty)	false
+pivot_positive_zero	(empty)	false
 pivot_row	-1.2345678901234568e+38	false
 pivot_separators	1.2345678901234568e+37	false
 pivot_wide	1.2345678901234568e+38	false
@@ -157,6 +188,21 @@ query I
 SELECT column_name FROM (DESCRIBE pivot_checkpointed)
 ----
 9.876543210987655e+38
+
+query I
+SELECT column_name FROM (DESCRIBE pivot_negative_zero)
+----
+-0.0
+
+query I
+SELECT column_name FROM (DESCRIBE pivot_positive_zero)
+----
+0.0
+
+query I
+SELECT c::VARCHAR FROM constant_negative_zero
+----
+-0.0
 
 query II
 SELECT function_name, regexp_extract(macro_definition, '-?[0-9.]+e\+[0-9]+') FROM duckdb_functions() WHERE function_name IN ('modifier_macro', 'pivot_scalar_macro', 'pivot_table_macro') ORDER BY function_name

@@ -39,11 +39,24 @@ CREATE INDEX narrow ON t(s) WITH (some_option = 1.5);
 statement ok
 CREATE INDEX text_option ON t(s) WITH (some_option = '123456789012345678901234567890123456789.0');
 
+# a zero keeps the sign it is written with
+statement ok
+CREATE INDEX positive_zero ON t(s) WITH (some_option = 0.0000000000000000000000000000000000000000);
+
+# a DOUBLE negative zero is written as a cast, which a reparsed statement cannot take as an option
+statement ok
+SET debug_verify_statement='none'
+
+statement ok
+CREATE INDEX negative_zero ON t(s) WITH (some_option = -0.0000000000000000000000000000000000000000);
+
 query II
 SELECT index_name, regexp_extract(sql, 'some_option = (.*) \)', 1) FROM duckdb_indexes() ORDER BY index_name
 ----
 exact	1234567890123456789012345678901234567.8
 narrow	1.5
+negative_zero	'-0.0'::DOUBLE
+positive_zero	0.0
 text_option	'123456789012345678901234567890123456789.0'
 wide	1.2345678901234568e+38
 wide_fraction_separators	0.12345678901234568
@@ -58,6 +71,8 @@ SELECT index_name, regexp_extract(sql, 'some_option = (.*) \)', 1) FROM duckdb_i
 ----
 exact	1234567890123456789012345678901234567.8
 narrow	1.5
+negative_zero	'-0.0'::DOUBLE
+positive_zero	0.0
 text_option	'123456789012345678901234567890123456789.0'
 wide	1.2345678901234568e+38
 wide_fraction_separators	0.12345678901234568
@@ -75,6 +90,8 @@ SELECT index_name, regexp_extract(sql, 'some_option = (.*) \)', 1) FROM duckdb_i
 ----
 exact	1234567890123456789012345678901234567.8
 narrow	1.5
+negative_zero	'-0.0'::DOUBLE
+positive_zero	0.0
 text_option	'123456789012345678901234567890123456789.0'
 wide	1.2345678901234568e+38
 wide_fraction_separators	0.12345678901234568

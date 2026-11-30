@@ -162,7 +162,8 @@ static string PragmaImportDatabase(ClientContext &context, const FunctionParamet
 				auto &info = *statement.info;
 				auto file_name = fs.ExtractName(info.file_path);
 				auto import_directory = parameters.values[0].ToString();
-				auto directory = StringUtil::GetFilePath(info.file_path);
+				// an empty path has no directory
+				auto directory = info.file_path.empty() ? string() : StringUtil::GetFilePath(info.file_path);
 				if (StringUtil::StartsWith(file_name, "*.") && fs.ExtractName(directory) == "**") {
 					// a pattern for the files below the directory of a table
 					auto table_directory = fs.ExtractName(StringUtil::GetFilePath(directory));

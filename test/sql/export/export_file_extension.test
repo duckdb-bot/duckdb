@@ -62,6 +62,122 @@ SELECT count(*), sum(i) FROM rotated_target.numbers;
 ----
 10	45
 
+# the files of a partitioned copy, which lie one directory further down
+statement ok
+ATTACH ':memory:' AS partitioned_source;
+
+statement ok
+CREATE TABLE partitioned_source.numbers AS SELECT range AS i, range % 3 AS part, range % 2 AS parity FROM range(10);
+
+statement ok
+EXPORT DATABASE partitioned_source TO '{TEST_DIR}/export_extension_partitioned' (FORMAT csv, PARTITION_BY (part), WRITE_PARTITION_COLUMNS, FILE_EXTENSION 'txt');
+
+statement ok
+ATTACH ':memory:' AS partitioned_target;
+
+statement ok
+USE partitioned_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_extension_partitioned';
+
+query III
+SELECT part, count(*), sum(i) FROM partitioned_target.numbers GROUP BY part ORDER BY part;
+----
+0	4	18
+1	3	12
+2	3	15
+
+# two partition columns put the compressed files two directories further down
+statement ok
+EXPORT DATABASE partitioned_source TO '{TEST_DIR}/export_extension_partitioned_gzip' (FORMAT csv, PARTITION_BY (part, parity), WRITE_PARTITION_COLUMNS, COMPRESSION gzip);
+
+statement ok
+ATTACH ':memory:' AS partitioned_gzip_target;
+
+statement ok
+USE partitioned_gzip_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_extension_partitioned_gzip';
+
+query IIII
+SELECT part, parity, count(*), sum(i) FROM partitioned_gzip_target.numbers GROUP BY part, parity ORDER BY part, parity;
+----
+0	0	2	6
+0	1	2	12
+1	0	1	4
+1	1	2	8
+2	0	2	10
+2	1	1	5
+
+# the files of an ordered copy
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_extension_ordered' (FORMAT csv, ORDER_BY (i DESC), FILE_EXTENSION 'txt');
+
+statement ok
+ATTACH ':memory:' AS ordered_target;
+
+statement ok
+USE ordered_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_extension_ordered';
+
+query II
+SELECT count(*), sum(i) FROM ordered_target.numbers;
+----
+10	45
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_extension_ordered_gzip' (FORMAT csv, ORDER_BY (i DESC), COMPRESSION gzip);
+
+statement ok
+ATTACH ':memory:' AS ordered_gzip_target;
+
+statement ok
+USE ordered_gzip_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_extension_ordered_gzip';
+
+query II
+SELECT count(*), sum(i) FROM ordered_gzip_target.numbers;
+----
+10	45
+
+# a table whose name starts with the name of another gets its own files only
+statement ok
+ATTACH ':memory:' AS prefix_source;
+
+statement ok
+CREATE TABLE prefix_source.numbers AS SELECT range AS i FROM range(10);
+
+statement ok
+CREATE TABLE prefix_source.numbers_more AS SELECT range AS i FROM range(100, 120);
+
+statement ok
+EXPORT DATABASE prefix_source TO '{TEST_DIR}/export_extension_prefix' (FORMAT csv, PER_THREAD_OUTPUT, FILE_EXTENSION 'txt');
+
+statement ok
+ATTACH ':memory:' AS prefix_target;
+
+statement ok
+USE prefix_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_extension_prefix';
+
+query II
+SELECT count(*), sum(i) FROM prefix_target.numbers;
+----
+10	45
+
+query II
+SELECT count(*), sum(i) FROM prefix_target.numbers_more;
+----
+20	2190
+
 # the load script names the files by their extension only when it is another one than the format's
 query I
 SELECT regexp_extract(content, 'numbers\.csv[^'']*') FROM read_text('{TEST_DIR}/export_extension_rotated/load.sql');
@@ -130,3 +246,43 @@ query I
 SELECT regexp_extract(content, 'numbers\.csv[^'']*') FROM read_text('{TEST_DIR}/export_extension_brackets/load.sql');
 ----
 numbers.csv
+
+require parquet
+
+# parquet files that end in something else
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_extension_parquet' (FORMAT parquet, PER_THREAD_OUTPUT, FILE_EXTENSION 'pq');
+
+statement ok
+ATTACH ':memory:' AS parquet_target;
+
+statement ok
+USE parquet_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_extension_parquet';
+
+query II
+SELECT count(*), sum(i) FROM parquet_target.numbers;
+----
+10	45
+
+require no_extension_autoloading "FIXME: Autoloading on zstd compression (parquet) not yet there"
+
+# files compressed with zstd, which end in csv.zst
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_extension_zstd' (FORMAT csv, FILE_SIZE_BYTES '1kb', COMPRESSION zstd);
+
+statement ok
+ATTACH ':memory:' AS zstd_target;
+
+statement ok
+USE zstd_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_extension_zstd';
+
+query II
+SELECT count(*), sum(i) FROM zstd_target.numbers;
+----
+10	45

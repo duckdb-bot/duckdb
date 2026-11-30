@@ -392,9 +392,17 @@ TEST_CASE("Test a large uncached read does not launch the async threads", "[api]
 		REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 0);
 		REQUIRE(NewThreadCount(threads_before) < 16);
 
-		// with the cache off, the read of a file that the cache would hold is split into tasks for the async threads
+		// with the cache off and exact request sizing, the read of a file that the cache would hold stays whole
 		REQUIRE_NO_FAIL(con.Query("SET cache_local_files = true"));
 		REQUIRE_NO_FAIL(con.Query("SET enable_external_file_cache = false"));
+		REQUIRE_NO_FAIL(con.Query("SET external_file_cache_request_sizing = 'EXACT'"));
+		result = con.Query(describe_query);
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(NumericCast<int64_t>(COLUMN_COUNT))}));
+		REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 0);
+		REQUIRE(NewThreadCount(threads_before) < 16);
+
+		// without exact request sizing the read is split into tasks for the async threads
+		REQUIRE_NO_FAIL(con.Query("RESET external_file_cache_request_sizing"));
 		result = con.Query(describe_query);
 		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(NumericCast<int64_t>(COLUMN_COUNT))}));
 		REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 16);

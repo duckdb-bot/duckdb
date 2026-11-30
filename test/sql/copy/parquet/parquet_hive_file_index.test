@@ -85,11 +85,12 @@ SELECT file_index, part, x FROM read_parquet('{TEST_DIR}/file_index_hive/*/*.par
 2	2	30
 
 # rejects of scans that pruned files keep their own file ids
+# the first scan lists only part=0 and part=1 so that it stores the same reject with and without pruning
 statement ok
 COPY (SELECT * FROM (VALUES (0, '1'), (1, 'x'), (2, 'y')) t(part, v)) TO '{TEST_DIR}/file_index_rejects' (FORMAT CSV, PARTITION_BY (part));
 
 query II
-SELECT part, v FROM read_csv('{TEST_DIR}/file_index_rejects/*/*.csv', hive_partitioning = true, types = {'v': 'INTEGER'}, store_rejects = true) WHERE part = 1
+SELECT part, v FROM read_csv(['{TEST_DIR}/file_index_rejects/part=0/*.csv', '{TEST_DIR}/file_index_rejects/part=1/*.csv'], hive_partitioning = true, types = {'v': 'INTEGER'}, store_rejects = true) WHERE part = 1
 UNION ALL
 SELECT part, v FROM read_csv('{TEST_DIR}/file_index_rejects/part=2/*.csv', hive_partitioning = true, types = {'v': 'INTEGER'}, store_rejects = true)
 ----

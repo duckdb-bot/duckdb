@@ -276,9 +276,13 @@ public:
 	unique_ptr<BaseStatistics> GetStatistics(idx_t column_idx) const;
 	unique_ptr<BaseStatistics> GetStatistics(const StorageIndex &column_idx) const;
 
-	void GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
+	void GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
 	                          const ColumnSegmentInfoScanOptions &options = ColumnSegmentInfoScanOptions {});
 	static PartitionStatistics GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction);
+	//! Whether the statistics of the given column describe exactly the rows visible to the transaction.
+	//! Deleted, updated, or invisible rows leave the statistics as a superset of the visible values, so a
+	//! statistics bound is then not necessarily attained by any row visible to the transaction.
+	bool ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction);
 
 	idx_t GetAllocationSize() const {
 		return allocation_size;
@@ -343,6 +347,8 @@ private:
 
 private:
 	mutable mutex row_group_lock;
+	//! Held while an update writes its columns, so concurrent updates of a row never mix their columns
+	mutex update_lock;
 	vector<MetaBlockPointer> column_pointers;
 	//! Whether or not each column is loaded (mutable because `const` can lazy load)
 	mutable unique_ptr<atomic<bool>[]> is_loaded;

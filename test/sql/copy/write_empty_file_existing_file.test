@@ -37,6 +37,57 @@ SELECT * FROM read_csv('{TEST_DIR}/write_empty_file_existing.csv');
 ----
 42
 
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/tmp_write_empty_file_existing.csv');
+----
+0
+
+# with one thread the plain copy writes the file also when the order of the rows is kept
+statement ok
+SET threads=1
+
+statement ok
+COPY (SELECT 42 AS i WHERE false) TO '{TEST_DIR}/write_empty_file_existing.csv' (FORMAT csv, WRITE_EMPTY_FILE false);
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/write_empty_file_existing.csv');
+----
+42
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/tmp_write_empty_file_existing.csv');
+----
+0
+
+# with USE_TMP_FILE a copy without rows creates neither the file nor a temporary file
+statement ok
+COPY (SELECT 42 AS i WHERE false) TO '{TEST_DIR}/write_empty_file_missing.csv' (FORMAT csv, WRITE_EMPTY_FILE false, USE_TMP_FILE true);
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/*write_empty_file_missing.csv');
+----
+0
+
+# a file with the name of the temporary file stays and is not moved over the existing file
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/write_empty_file_kept.csv' (FORMAT csv);
+
+statement ok
+COPY (SELECT 99 AS i) TO '{TEST_DIR}/tmp_write_empty_file_kept.csv' (FORMAT csv);
+
+statement ok
+COPY (SELECT 42 AS i WHERE false) TO '{TEST_DIR}/write_empty_file_kept.csv' (FORMAT csv, WRITE_EMPTY_FILE false);
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/write_empty_file_kept.csv');
+----
+42
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/tmp_write_empty_file_kept.csv');
+----
+99
+
 # a copy with rows replaces the file
 statement ok
 COPY (SELECT 43 AS i) TO '{TEST_DIR}/write_empty_file_existing.csv' (FORMAT csv, WRITE_EMPTY_FILE false, PRESERVE_ORDER false);
@@ -45,3 +96,28 @@ query I
 SELECT * FROM read_csv('{TEST_DIR}/write_empty_file_existing.csv');
 ----
 43
+
+require parquet
+
+require json
+
+# still with one thread, a copy without rows leaves a file of the other formats as it is
+foreach format parquet json
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/write_empty_file_existing.{format}' (FORMAT {format});
+
+statement ok
+COPY (SELECT 42 AS i WHERE false) TO '{TEST_DIR}/write_empty_file_existing.{format}' (FORMAT {format}, WRITE_EMPTY_FILE false);
+
+query I
+SELECT * FROM read_{format}('{TEST_DIR}/write_empty_file_existing.{format}');
+----
+42
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/tmp_write_empty_file_existing.{format}');
+----
+0
+
+endloop

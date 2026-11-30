@@ -22,11 +22,33 @@ EXPORT DATABASE no_tables TO '{TEST_DIR}/export_without_tables_value' (FORMAT cs
 ----
 could not be cast
 
+# an option without its argument
+statement error
+EXPORT DATABASE no_tables TO '{TEST_DIR}/export_without_tables_argument' (FORMAT csv, DELIMITER);
+----
+requires an argument
+
+# a list where one value is expected
+statement error
+EXPORT DATABASE no_tables TO '{TEST_DIR}/export_without_tables_list' (FORMAT csv, HEADER (true, false));
+----
+did not expect a list as argument
+
+# NULL as the value
+statement error
+EXPORT DATABASE no_tables TO '{TEST_DIR}/export_without_tables_null' (FORMAT csv, HEADER NULL);
+----
+NULL is not supported as a valid option
+
 # nothing was written for the refused statements
 query I
 SELECT count(*) FROM glob('{TEST_DIR}/export_without_tables_*/*');
 ----
 0
+
+# no directory was made either, so a file can be written in its place
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/export_without_tables_unknown' (FORMAT csv);
 
 # options that the format has are accepted, and the export can be imported
 statement ok
@@ -40,6 +62,18 @@ USE target;
 
 statement ok
 IMPORT DATABASE '{TEST_DIR}/export_without_tables';
+
+# a view and a sequence do not count as tables
+statement ok
+CREATE VIEW no_tables.v AS SELECT 42 AS i;
+
+statement ok
+CREATE SEQUENCE no_tables.seq;
+
+statement error
+EXPORT DATABASE no_tables TO '{TEST_DIR}/export_without_tables_view' (FORMAT csv, NO_SUCH_OPTION 1);
+----
+Unrecognized option "no_such_option" for csv
 
 # the same statements with a table fail the same way
 statement ok
@@ -57,5 +91,26 @@ is not supported for writing
 
 statement error
 EXPORT DATABASE no_tables TO '{TEST_DIR}/export_with_table_value' (FORMAT csv, HEADER 'maybe');
+----
+could not be cast
+
+require parquet
+
+# parquet is checked against its own options
+statement ok
+ATTACH ':memory:' AS no_tables_parquet;
+
+statement error
+EXPORT DATABASE no_tables_parquet TO '{TEST_DIR}/export_parquet_unknown' (FORMAT parquet, HEADER true);
+----
+Unrecognized option "header" for parquet
+
+statement error
+EXPORT DATABASE no_tables_parquet TO '{TEST_DIR}/export_parquet_reading' (FORMAT parquet, BINARY_AS_STRING true);
+----
+is not supported for writing
+
+statement error
+EXPORT DATABASE no_tables_parquet TO '{TEST_DIR}/export_parquet_value' (FORMAT parquet, COMPRESSION_LEVEL 'x');
 ----
 could not be cast

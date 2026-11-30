@@ -54,8 +54,7 @@ SELECT count(*), sum(i) FROM file_size_target.numbers;
 ----
 3	3
 
-# an option after which the files may not hold exactly the rows of the table stays in the load script,
-# where it fails the import
+# PARTITION_BY, APPEND, OVERWRITE_OR_IGNORE and WRITE_EMPTY_FILE stay in the load script, where they fail the import
 statement ok
 ATTACH ':memory:' AS kept_source;
 

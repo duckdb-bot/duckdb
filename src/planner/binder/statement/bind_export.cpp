@@ -311,11 +311,11 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 			continue;
 		}
 		if (!function.copy_options) {
-			// a function that does not list its options keeps them, apart from those that every COPY TO takes
+			// a function that does not list its options keeps them, apart from the generic write options
 			if (write_options.find(entry.first) == write_options.end()) {
 				continue;
 			}
-			// an option after which the files may not hold exactly the rows of the table stays and fails the import
+			// these four stay to fail JSON imports, as their files may lack a column or come from an earlier export
 			if (entry.first == "partition_by" || entry.first == "append" || entry.first == "overwrite_or_ignore" ||
 			    entry.first == "write_empty_file") {
 				continue;

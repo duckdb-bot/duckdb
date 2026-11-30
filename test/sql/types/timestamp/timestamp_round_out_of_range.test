@@ -63,7 +63,41 @@ SELECT id, TRY_CAST(x AS TIMESTAMP_S) FROM milliseconds ORDER BY id
 3	NULL
 4	infinity
 
-query I
-SELECT 42
+# a column holding only infinity
+statement ok
+CREATE TABLE only_infinity(x TIMESTAMP_MS);
+
+statement ok
+INSERT INTO only_infinity VALUES ('infinity'), ('infinity');
+
+query II
+SELECT CAST(x AS TIMESTAMP_S), TRY_CAST(x AS TIMESTAMP_S) FROM only_infinity
 ----
-42
+infinity	infinity
+infinity	infinity
+
+# a column holding only -infinity
+statement ok
+CREATE TABLE only_negative_infinity(x TIMESTAMP_MS);
+
+statement ok
+INSERT INTO only_negative_infinity VALUES ('-infinity'), ('-infinity');
+
+query II
+SELECT CAST(x AS TIMESTAMP_S), TRY_CAST(x AS TIMESTAMP_S) FROM only_negative_infinity
+----
+-infinity	-infinity
+-infinity	-infinity
+
+# a column holding both infinities
+statement ok
+CREATE TABLE infinities(id INTEGER, x TIMESTAMP_MS);
+
+statement ok
+INSERT INTO infinities VALUES (1, 'infinity'), (2, '-infinity');
+
+query III
+SELECT id, CAST(x AS TIMESTAMP_S), TRY_CAST(x AS TIMESTAMP_S) FROM infinities ORDER BY id
+----
+1	infinity	infinity
+2	-infinity	-infinity

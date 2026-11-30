@@ -90,6 +90,11 @@ statement ok
 COPY (SELECT * FROM (VALUES (0, '1'), (1, 'x'), (2, 'y')) t(part, v)) TO '{TEST_DIR}/file_index_rejects' (FORMAT CSV, PARTITION_BY (part));
 
 query II
+EXPLAIN SELECT part, v FROM read_csv(['{TEST_DIR}/file_index_rejects/part=0/*.csv', '{TEST_DIR}/file_index_rejects/part=1/*.csv'], hive_partitioning = true, types = {'v': 'INTEGER'}, store_rejects = true) WHERE part = 1
+----
+physical_plan	<REGEX>:.*File Filters:.*part = 1.*Scanning Files:.*1/2.*
+
+query II
 SELECT part, v FROM read_csv(['{TEST_DIR}/file_index_rejects/part=0/*.csv', '{TEST_DIR}/file_index_rejects/part=1/*.csv'], hive_partitioning = true, types = {'v': 'INTEGER'}, store_rejects = true) WHERE part = 1
 UNION ALL
 SELECT part, v FROM read_csv('{TEST_DIR}/file_index_rejects/part=2/*.csv', hive_partitioning = true, types = {'v': 'INTEGER'}, store_rejects = true)

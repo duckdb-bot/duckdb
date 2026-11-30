@@ -10,6 +10,15 @@ CALL enable_logging('Transaction');
 statement ok
 CALL enable_logging('Checkpoint');
 
+# a name in another case enables the type under its registered name
+statement ok
+CALL enable_logging('transaction');
+
+query I
+SELECT current_setting('enabled_log_types');
+----
+Transaction
+
 statement ok
 CALL enable_logging(['Transaction', 'Checkpoint']);
 
@@ -57,12 +66,20 @@ FROM (SELECT parse_duckdb_log_message('Checkpoint', message) AS parsed FROM duck
 ----
 logged	main	t	checkpoint	0
 
-query I
-SELECT count(*) > 0 FROM duckdb_logs_parsed('Transaction') WHERE database = 'logged';
+# the parsed view puts the fields after the log columns, so the type and transaction_id of an entry get a suffix
+# a rollback logs the id of its transaction, and those start above 2^62
+query IIII
+SELECT DISTINCT type, database, type_1, transaction_id_1 >= 4611686018427387904
+FROM duckdb_logs_parsed('Transaction')
+WHERE database = 'logged' AND type_1 IN ('Commit', 'Rollback')
+ORDER BY ALL;
 ----
-true
+Transaction	logged	Commit	false
+Transaction	logged	Rollback	true
 
-query I
-SELECT count(*) > 0 FROM duckdb_logs_parsed('Checkpoint') WHERE database = 'logged';
+query IIIIII
+SELECT DISTINCT type, database, "schema", "table", type_1, info
+FROM duckdb_logs_parsed('Checkpoint')
+WHERE database = 'logged';
 ----
-true
+Checkpoint	logged	main	t	checkpoint	{segment_idx=0, start=0, count=1000}

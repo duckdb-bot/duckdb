@@ -1,4 +1,5 @@
 #include "duckdb/main/database_file_path_manager.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -93,8 +94,8 @@ void DatabaseFilePathManager::DetachDatabase(DatabaseManager &manager, const str
 }
 
 shared_ptr<DatabaseFileRegistry> DatabaseFileRegistry::Get() {
-	static auto registry = make_shared_ptr<DatabaseFileRegistry>();
-	return registry;
+	static const NoDestructor<shared_ptr<DatabaseFileRegistry>> registry(make_shared_ptr<DatabaseFileRegistry>());
+	return *registry;
 }
 
 bool DatabaseFileRegistry::TryRegister(DatabaseManager &manager, const string &path, const Identifier &name,

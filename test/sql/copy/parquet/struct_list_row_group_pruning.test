@@ -214,6 +214,7 @@ ORDER BY payload;
 [100, 102]	{k=100}	100	150
 
 # field ids of a schema that gives the fields of the struct and leaves the element of the list out
+# the NULLs of the schema are typed, so that its value passes through a VARIANT under vector verification
 statement ok
 COPY (
     SELECT i::INTEGER AS id, {'a': v, 'l': [v, v + 2]} AS s
@@ -232,10 +233,10 @@ COPY (
 query I
 SELECT count(*)
 FROM read_parquet('{TEST_DIR}/struct_list_field_ids.parquet', schema = MAP {
-    1: {name: 'id', type: 'INTEGER', default_value: NULL, children: NULL},
-    2: {name: 's', type: 'STRUCT(a INTEGER, l INTEGER[])', default_value: NULL, children: MAP {
-        3: {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL},
-        4: {name: 'l', type: 'INTEGER[]', default_value: NULL, children: NULL}
+    1: {name: 'id', type: 'INTEGER', default_value: NULL::VARCHAR, children: NULL},
+    2: {name: 's', type: 'STRUCT(a INTEGER, l INTEGER[])', default_value: NULL::VARCHAR, children: MAP {
+        3: {name: 'a', type: 'INTEGER', default_value: NULL::VARCHAR, children: NULL::MAP(INTEGER, INTEGER)},
+        4: {name: 'l', type: 'INTEGER[]', default_value: NULL::VARCHAR, children: NULL::MAP(INTEGER, INTEGER)}
     }}
 })
 WHERE s.l[1] = 101;
@@ -246,10 +247,10 @@ query II
 EXPLAIN ANALYZE
 SELECT id, s
 FROM read_parquet('{TEST_DIR}/struct_list_field_ids.parquet', schema = MAP {
-    1: {name: 'id', type: 'INTEGER', default_value: NULL, children: NULL},
-    2: {name: 's', type: 'STRUCT(a INTEGER, l INTEGER[])', default_value: NULL, children: MAP {
-        3: {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL},
-        4: {name: 'l', type: 'INTEGER[]', default_value: NULL, children: NULL}
+    1: {name: 'id', type: 'INTEGER', default_value: NULL::VARCHAR, children: NULL},
+    2: {name: 's', type: 'STRUCT(a INTEGER, l INTEGER[])', default_value: NULL::VARCHAR, children: MAP {
+        3: {name: 'a', type: 'INTEGER', default_value: NULL::VARCHAR, children: NULL::MAP(INTEGER, INTEGER)},
+        4: {name: 'l', type: 'INTEGER[]', default_value: NULL::VARCHAR, children: NULL::MAP(INTEGER, INTEGER)}
     }}
 })
 WHERE s.l[1] = 101;
@@ -259,10 +260,10 @@ analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
 query II
 SELECT id, s
 FROM read_parquet('{TEST_DIR}/struct_list_field_ids.parquet', schema = MAP {
-    1: {name: 'id', type: 'INTEGER', default_value: NULL, children: NULL},
-    2: {name: 's', type: 'STRUCT(a INTEGER, l INTEGER[])', default_value: NULL, children: MAP {
-        3: {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL},
-        4: {name: 'l', type: 'INTEGER[]', default_value: NULL, children: NULL}
+    1: {name: 'id', type: 'INTEGER', default_value: NULL::VARCHAR, children: NULL},
+    2: {name: 's', type: 'STRUCT(a INTEGER, l INTEGER[])', default_value: NULL::VARCHAR, children: MAP {
+        3: {name: 'a', type: 'INTEGER', default_value: NULL::VARCHAR, children: NULL::MAP(INTEGER, INTEGER)},
+        4: {name: 'l', type: 'INTEGER[]', default_value: NULL::VARCHAR, children: NULL::MAP(INTEGER, INTEGER)}
     }}
 })
 WHERE s.l[2] = 102 AND id < 200

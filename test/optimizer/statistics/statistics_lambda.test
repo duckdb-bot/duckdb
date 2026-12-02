@@ -65,3 +65,10 @@ query I
 SELECT list_transform([1, 2], lambda i: stats(a).total_string_length) FROM t;
 ----
 [NULL, NULL]
+
+# a filter above a union is copied into both branches, and the lambda body of each copy has the statistics of its branch
+query I
+SELECT s FROM (SELECT a AS s FROM t UNION ALL SELECT u FROM t) WHERE list_transform([1], lambda i: stats(s).has_unicode::BOOLEAN) = [s = 'áé'] ORDER BY s;
+----
+abc
+áé

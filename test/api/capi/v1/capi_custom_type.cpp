@@ -424,4 +424,34 @@ TEST_CASE("Test the error of a registered cast between plain types", "[capi]") {
 	REQUIRE(result->Fetch<int64_t>(0, 0) == 1);
 	REQUIRE(result->IsNull(0, 1));
 	REQUIRE(result->Fetch<int64_t>(0, 2) == 3);
+
+	// TRY gives NULL for the refused value too, and has_error marks its row
+	result = tester.Query("SELECT TRY(CAST(value AS BIGINT)), TRY(CAST(value AS VARCHAR)) FROM input ORDER BY rowid");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 3);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 1);
+	REQUIRE(result->Fetch<string>(1, 0) == "1");
+	REQUIRE(result->IsNull(0, 1));
+	REQUIRE(result->IsNull(1, 1));
+	REQUIRE(result->Fetch<int64_t>(0, 2) == 3);
+	REQUIRE(result->Fetch<string>(1, 2) == "3");
+	result = tester.Query(
+	    "SELECT has_error(CAST(value AS BIGINT)), has_error(CAST(value AS VARCHAR)) FROM input ORDER BY rowid");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 3);
+	REQUIRE(!result->Fetch<bool>(0, 0));
+	REQUIRE(!result->Fetch<bool>(1, 0));
+	REQUIRE(result->Fetch<bool>(0, 1));
+	REQUIRE(result->Fetch<bool>(1, 1));
+	REQUIRE(!result->Fetch<bool>(0, 2));
+	REQUIRE(!result->Fetch<bool>(1, 2));
+
+	// the casts can throw, so a filter with one of them stays above the join of a subquery
+	result = tester.Query("EXPLAIN (FORMAT JSON) SELECT * FROM (SELECT a.value FROM input a JOIN input b ON a.value = "
+	                      "b.value) t WHERE CAST(value AS VARCHAR) LIKE '%3%'");
+	REQUIRE_NO_FAIL(*result);
+	const auto plan = result->Fetch<string>(1, 0);
+	const auto join_position = plan.find("_JOIN\"");
+	REQUIRE(join_position != string::npos);
+	REQUIRE(plan.find("\"FILTER\"") < join_position);
 }

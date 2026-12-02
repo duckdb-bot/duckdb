@@ -43,7 +43,11 @@ BindResult HavingBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, i
 			ErrorData error;
 			auto field = QualifyColumnName(col_ref, error);
 			if (field && IsLambdaParameterField(*field)) {
-				return BindExpression(field, depth);
+				auto result = BindExpression(field, depth);
+				if (!result.HasError()) {
+					return result;
+				}
+				// The parameter has no such field, so the name is looked up as before.
 			}
 		}
 	} else {

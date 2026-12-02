@@ -106,6 +106,17 @@ query I
 EXECUTE field_in_having(3);
 ----
 
+# a parameter without such a field leaves the name to a table of an enclosing query, as in the other clauses
+query I
+SELECT (SELECT 1 HAVING list_transform([1], lambda x: x.a) = [42]) FROM (SELECT 42 AS a) x;
+----
+1
+
+query I
+SELECT (SELECT 1 GROUP BY ALL HAVING list_transform([1], lambda x: x.a) = [42]) FROM (SELECT 42 AS a) x;
+----
+1
+
 # a column of a table with the name of the parameter comes first, as in the other clauses
 statement error
 SELECT count(*) FROM (SELECT 1 AS a) x HAVING list_transform([{'a': 2}], lambda x: x.a) = [2];

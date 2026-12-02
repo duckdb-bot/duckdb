@@ -72,20 +72,14 @@ SELECT nextval('filter_seq');
 ----
 51
 
-# filters that can throw stay above when another filter does
+# filters that can throw stay above the numbering beside a volatile filter, and run for the rows it keeps
 statement ok
-CREATE TABLE bad AS SELECT 'bad' AS s, [1] AS l;
-
-statement ok
-SET delim_join_as_cte = false;
+CREATE TABLE bad AS SELECT * FROM (VALUES ('1', [1]), ('bad', [1]), ('-5', [1])) t(s, l);
 
 query I
-SELECT count(*) FROM bad, UNNEST(l) u(v) WHERE s::INT > 0 AND random() < 0;
+SELECT count(*) FROM bad, UNNEST(l) WITH ORDINALITY u(v, o) WHERE (s <> 'bad' OR random() < 0) AND s::INT > 0;
 ----
-0
-
-statement ok
-RESET delim_join_as_cte;
+1
 
 # a filter on a projected cast runs after the volatile filter of the input, with or without the lateral join
 query I
@@ -196,7 +190,7 @@ statement ok
 CREATE TABLE secrets AS SELECT i, CASE WHEN i < 50 THEN i::VARCHAR ELSE 'x' END AS s, [i] AS l FROM range(100) t(i);
 
 statement ok
-CREATE SECURE VIEW secure_lateral AS SELECT i, s, x FROM secrets, UNNEST(l) u(x) WHERE i < 50;
+CREATE TEMP SECURE VIEW secure_lateral AS SELECT i, s, x FROM secrets, UNNEST(l) u(x) WHERE i < 50;
 
 query I
 SELECT count(*) FROM secure_lateral WHERE s::INT >= 0;

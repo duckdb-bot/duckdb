@@ -13,6 +13,7 @@
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/common/types/decimal.hpp"
 
@@ -723,7 +724,10 @@ Value BindFunctionInput::GetConstant(idx_t arg_idx, bool accept_null) const {
 		throw BinderException(expr, "%s in function %s must be a constant expression", argument_name,
 		                      function.GetName());
 	}
-	auto value = ExpressionExecutor::EvaluateScalar(context, expr);
+	// a constant holds its value, evaluating it would build a vector of it first
+	auto value = expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT
+	                 ? expr.Cast<BoundConstantExpression>().GetValue()
+	                 : ExpressionExecutor::EvaluateScalar(context, expr);
 	if (!accept_null && value.IsNull()) {
 		throw BinderException(expr, "%s in function %s must not be NULL", argument_name, function.GetName());
 	}
@@ -748,6 +752,9 @@ optional<Value> BindFunctionInput::TryGetConstant(idx_t arg_idx) const {
 	}
 	if (!expr.IsFoldable()) {
 		return {};
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		return expr.Cast<BoundConstantExpression>().GetValue();
 	}
 	Value result;
 	if (!ExpressionExecutor::TryEvaluateScalar(context, expr, result)) {

@@ -176,7 +176,7 @@ bool FilterPushdown::OnlyRanksWithoutArguments(const LogicalWindow &window) {
 unique_ptr<LogicalOperator> FilterPushdown::PushdownWindow(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_WINDOW);
 	auto &window = op->Cast<LogicalWindow>();
-	FilterPushdown pushdown(optimizer, projection_mode);
+	auto pushdown = CreateChildPushdown();
 
 	if (window.numbering_is_arbitrary) {
 		// the numbers only tell rows apart, so filters on the input run first as they would without the window

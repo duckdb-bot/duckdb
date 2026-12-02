@@ -231,7 +231,7 @@ void ListLambdaBindData::Serialize(Serializer &serializer, const optional_ptr<co
                                    const BoundScalarFunction &) {
 	auto &bind_data = bind_data_p->Cast<ListLambdaBindData>();
 	serializer.WriteProperty(100, "return_type", bind_data.return_type);
-	serializer.WritePropertyWithDefault(101, "lambda_expr", bind_data.lambda_expr, unique_ptr<Expression>());
+	serializer.WritePropertyWithDefault<optional_ptr<const Expression>>(101, "lambda_expr", bind_data.lambda_expr);
 	serializer.WriteProperty(102, "has_index", bind_data.has_index);
 	serializer.WritePropertyWithDefault<bool>(103, "has_initial", bind_data.has_initial, false);
 }
@@ -447,7 +447,10 @@ static unique_ptr<BaseStatistics> PropagateLambdaStats(FunctionStatisticsInput &
 			stats->ResetAdditiveStatistics();
 		}
 	}
-	input.propagator->PropagateLambdaStatistics(bind_data.lambda_expr, ref_stats);
+	// copies of the bind data share the body, so a private copy is rewritten and replaces it in this bind data
+	auto lambda_body = bind_data.lambda_expr->Copy();
+	input.propagator->PropagateLambdaStatistics(lambda_body, ref_stats);
+	bind_data.lambda_expr = std::move(lambda_body);
 	return nullptr;
 }
 

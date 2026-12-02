@@ -7,6 +7,7 @@
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 
 using namespace duckdb;
@@ -81,6 +82,65 @@ TEST_CASE("Field-id mapping requires a match or an explicit default", "[multifil
 		REQUIRE_THROWS_WITH(
 		    mapper.CreateMapping(MultiFileColumnMappingMode::BY_FIELD_ID),
 		    Catch::Contains("(field id 42) is missing from the file schema and has no default expression"));
+	}
+	con.Rollback();
+	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
+}
+
+TEST_CASE("A file column that equals its result column is mapped without remap_struct", "[multifile]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	con.BeginTransaction();
+	auto reader = make_shared_ptr<MappingTestReader>();
+	MultiFileReaderData reader_data(reader);
+	MultiFileReader multi_file_reader;
+	SimpleMultiFileList files({OpenFileInfo("mapping-test")});
+	vector<MultiFileColumnDefinition> columns;
+	vector<ColumnIndex> indexes {ColumnIndex(0)};
+	virtual_column_map_t virtual_columns;
+	MultiFileColumnMapper mapper(*con.context, multi_file_reader, reader_data, columns, indexes, nullptr, files,
+	                             virtual_columns);
+
+	auto element_type = LogicalType::STRUCT({{"x", LogicalType::BIGINT}, {"y", LogicalType::VARCHAR}});
+	auto list_type = LogicalType::LIST(element_type);
+	auto map_type = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::BIGINT);
+	auto inner_type = LogicalType::STRUCT({{"l", list_type}, {"m", map_type}});
+	auto struct_type = LogicalType::STRUCT({{"a", LogicalType::BIGINT}, {"inner", inner_type}});
+
+	SECTION("A struct that holds a list and a map is referenced directly") {
+		// a result column describes the fields of its structs only, a file column every nested child
+		columns.push_back(MultiFileColumnDefinition::CreateFromNameAndType(Identifier("s"), struct_type));
+		reader->columns.push_back(MultiFileColumnDefinition::CreateNested(Identifier("s"), struct_type));
+		REQUIRE(mapper.CreateMapping(MultiFileColumnMappingMode::BY_NAME) == ReaderInitializeType::INITIALIZED);
+		REQUIRE(reader_data.expressions.size() == 1);
+		REQUIRE(reader_data.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_REF);
+		REQUIRE(reader_data.expressions[0]->GetReturnType() == struct_type);
+	}
+	SECTION("Fields in another order are remapped") {
+		auto swapped_type = LogicalType::STRUCT({{"inner", inner_type}, {"a", LogicalType::BIGINT}});
+		columns.push_back(MultiFileColumnDefinition::CreateFromNameAndType(Identifier("s"), struct_type));
+		reader->columns.push_back(MultiFileColumnDefinition::CreateNested(Identifier("s"), swapped_type));
+		REQUIRE(mapper.CreateMapping(MultiFileColumnMappingMode::BY_NAME) == ReaderInitializeType::INITIALIZED);
+		REQUIRE(reader_data.expressions.size() == 1);
+		REQUIRE(reader_data.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION);
+		REQUIRE(reader_data.expressions[0]->Cast<BoundFunctionExpression>().Function().GetName() == "remap_struct");
+		REQUIRE(reader_data.expressions[0]->GetReturnType() == struct_type);
+	}
+	SECTION("Fields of one type whose field ids are swapped are remapped") {
+		auto pair_type = LogicalType::STRUCT({{"a", LogicalType::BIGINT}, {"b", LogicalType::BIGINT}});
+		auto global_column = Field("s", pair_type, 1);
+		global_column.children.push_back(Field("a", LogicalType::BIGINT, 2));
+		global_column.children.push_back(Field("b", LogicalType::BIGINT, 3));
+		auto local_column = Field("s", pair_type, 1);
+		local_column.children.push_back(Field("a", LogicalType::BIGINT, 3));
+		local_column.children.push_back(Field("b", LogicalType::BIGINT, 2));
+		columns.push_back(global_column);
+		reader->columns.push_back(local_column);
+		REQUIRE(mapper.CreateMapping(MultiFileColumnMappingMode::BY_FIELD_ID) == ReaderInitializeType::INITIALIZED);
+		REQUIRE(reader_data.expressions.size() == 1);
+		REQUIRE(reader_data.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION);
+		REQUIRE(reader_data.expressions[0]->Cast<BoundFunctionExpression>().Function().GetName() == "remap_struct");
 	}
 	con.Rollback();
 	REQUIRE_NO_FAIL(con.Query("SELECT 42"));

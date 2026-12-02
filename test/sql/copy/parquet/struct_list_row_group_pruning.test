@@ -1,0 +1,173 @@
+# name: test/sql/copy/parquet/struct_list_row_group_pruning.test
+# description: A filter on a list or a map inside a struct prunes row groups
+# group: [parquet]
+
+require parquet
+
+# 10 row groups, every value is even and between 0 and 198
+statement ok
+COPY (
+    SELECT
+        {'value': v, 'items': [v, v + 2]} AS struct_with_list,
+        {'value': v, 'entries': MAP {'k': v}} AS struct_with_map,
+        {'inner': {'items': [v, v + 2], 'value': v}} AS nested_struct,
+        i::BIGINT AS payload
+    FROM (
+        SELECT i, ((i % 100) * 2)::INTEGER AS v
+        FROM range(20480) t(i)
+    ) data
+) TO '{TEST_DIR}/struct_list_pruning.parquet' (
+    FORMAT PARQUET,
+    ROW_GROUP_SIZE 2048,
+    DICTIONARY_SIZE_LIMIT 1000,
+    WRITE_BLOOM_FILTER TRUE
+);
+
+# an odd value is inside the range of every row group, so only the Bloom filter of the list elements excludes it
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_list.items[1] = 101;
+----
+0
+
+query II
+EXPLAIN ANALYZE
+SELECT struct_with_list, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_list.items[1] = 101;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
+
+query II
+EXPLAIN ANALYZE
+SELECT struct_with_list, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_list.items[1] IN (101, 103);
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
+
+# a value that is present keeps every row group
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_list.items[1] = 100;
+----
+205
+
+query II
+EXPLAIN ANALYZE
+SELECT struct_with_list, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_list.items[1] = 100;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 10 / 10.*
+
+query II
+SELECT struct_with_list, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_list.items[2] = 102 AND payload < 200
+ORDER BY payload;
+----
+{'value': 100, 'items': [100, 102]}	50
+{'value': 100, 'items': [100, 102]}	150
+
+# the values of a map inside a struct
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_map.entries['k'] = 101;
+----
+0
+
+query II
+EXPLAIN ANALYZE
+SELECT struct_with_map, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_map.entries['k'] = 101;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
+
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_map.entries['k'] = 100;
+----
+205
+
+# a list inside a struct inside a struct
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE nested_struct.inner.items[1] = 101;
+----
+0
+
+query II
+EXPLAIN ANALYZE
+SELECT nested_struct, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE nested_struct.inner.items[1] = 101;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
+
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE nested_struct.inner.items[2] = 102;
+----
+205
+
+# rows without a list, with an empty list or with a NULL element are kept by the filters that match NULL
+statement ok
+COPY (
+    SELECT {
+        'value': i,
+        'items': CASE WHEN i % 5 = 0 THEN NULL WHEN i % 5 = 1 THEN [] WHEN i % 5 = 2 THEN [NULL] ELSE [i, i + 1] END,
+        'entries': CASE WHEN i % 3 = 0 THEN NULL ELSE MAP {'k': i} END
+    } AS s
+    FROM range(10000) t(i)
+) TO '{TEST_DIR}/struct_list_nulls.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 2048);
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[1] IS NULL;
+----
+6000
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[3] IS NULL;
+----
+10000
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[2] IS NOT NULL;
+----
+4000
+
+query II
+SELECT s.value, s.items FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[1] > 9990 ORDER BY ALL;
+----
+9993	[9993, 9994]
+9994	[9994, 9995]
+9998	[9998, 9999]
+9999	[9999, 10000]
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[1] > 20000;
+----
+0
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.entries['k'] IS NULL;
+----
+3334
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.entries['other'] IS NULL;
+----
+10000
+
+query II
+SELECT s.value, s.entries FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.entries['k'] >= 9998 ORDER BY ALL;
+----
+9998	{k=9998}

@@ -7,7 +7,7 @@ require parquet
 # parquet keys are not persisted across restarts
 require noforcestorage
 
-# writing encrypted parquet requires a crypto provider; use the built-in mbedtls one
+# use the built-in mbedtls provider to write encrypted parquet
 statement ok
 SET force_mbedtls_unsafe = true
 

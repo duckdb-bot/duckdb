@@ -33,9 +33,9 @@ namespace duckdb {
 namespace {
 
 //! Qualifies the names in the body of a macro that the macro's search path, which starts with its own schema as for a
-//! view, resolves to another entry than the caller's search path. The new names are set once the arguments are
-//! substituted, so the names of the arguments still resolve where the macro is called and a column keeps the name it
-//! has without them.
+//! view, resolves to another entry than the caller's search path. The names are collected before the arguments are
+//! substituted, so the names of the arguments still resolve where the macro is called, and a column is named without
+//! the qualification once they are.
 class MacroBodyQualifier {
 public:
 	MacroBodyQualifier(Binder &binder, const CatalogEntryRetriever &binder_retriever,
@@ -129,8 +129,12 @@ public:
 		cte_names.pop_back();
 	}
 
-	//! Set the qualified names, after the arguments are substituted
-	void Apply() {
+	//! Replace the parameters, name the columns and set the qualified names
+	void Apply(const std::function<void()> &replace_parameters) {
+		// what the replacement looks up in the body is found under its qualified name
+		SwapNames();
+		replace_parameters();
+		SwapNames();
 		// a column without alias keeps the name it has without the qualification, outer expressions first, and a star
 		// that an argument can also bring in names its columns itself
 		for (auto it = unnamed_expressions.rbegin(); it != unnamed_expressions.rend(); ++it) {
@@ -144,6 +148,7 @@ public:
 		changes.clear();
 	}
 
+private:
 	//! Set the qualified names, or the names as written again once the qualified ones are set
 	void SwapNames() {
 		for (auto &change : changes) {
@@ -151,7 +156,6 @@ public:
 		}
 	}
 
-private:
 	struct UnnamedExpression {
 		UnnamedExpression(unique_ptr<ParsedExpression> &expr, bool name_as_written)
 		    : expr(expr), name_as_written(name_as_written) {
@@ -358,26 +362,13 @@ void Binder::QualifyMacroBody(StandardEntry &macro, ParsedExpression &body,
                               const std::function<void()> &replace_parameters) {
 	MacroBodyQualifier qualifier(*this, entry_retriever, GetMacroSearchPath(macro));
 	qualifier.QualifyExpression(body);
-	replace_parameters();
-	qualifier.Apply();
-}
-
-void Binder::QualifyWindowMacroBody(StandardEntry &macro, ParsedExpression &body,
-                                    const std::function<void()> &replace_parameters) {
-	MacroBodyQualifier qualifier(*this, entry_retriever, GetMacroSearchPath(macro));
-	qualifier.QualifyExpression(body);
-	// the aggregate of the body is found under its qualified name
-	qualifier.SwapNames();
-	replace_parameters();
-	qualifier.SwapNames();
-	qualifier.Apply();
+	qualifier.Apply(replace_parameters);
 }
 
 void Binder::QualifyMacroBody(StandardEntry &macro, QueryNode &body, const std::function<void()> &replace_parameters) {
 	MacroBodyQualifier qualifier(*this, entry_retriever, GetMacroSearchPath(macro));
 	qualifier.QualifyNode(body);
-	replace_parameters();
-	qualifier.Apply();
+	qualifier.Apply(replace_parameters);
 }
 
 vector<CatalogSearchEntry> Binder::GetMacroSearchPath(StandardEntry &macro) {

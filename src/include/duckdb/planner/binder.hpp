@@ -590,14 +590,11 @@ private:
 	                             virtual_column_map_t virtual_columns = virtual_column_map_t());
 
 	unique_ptr<QueryNode> BindTableMacro(FunctionExpression &function, TableMacroCatalogEntry &macro_func, idx_t depth);
-	//! Qualify the names in a macro body that its search path resolves to another entry than the caller's, once the
-	//! parameters are replaced
+	//! Qualify the names in a macro body that its search path resolves to another entry than the caller's. The callback
+	//! replaces the parameters, what it looks up in the body it finds under the qualified names
 	void QualifyMacroBody(StandardEntry &macro, ParsedExpression &body,
 	                      const std::function<void()> &replace_parameters);
 	void QualifyMacroBody(StandardEntry &macro, QueryNode &body, const std::function<void()> &replace_parameters);
-	//! The same for the body of a window macro, whose aggregate the callback finds while the qualified names are set
-	void QualifyWindowMacroBody(StandardEntry &macro, ParsedExpression &body,
-	                            const std::function<void()> &replace_parameters);
 	//! The search path of a macro body, which starts with the macro's own schema as for a view
 	vector<CatalogSearchEntry> GetMacroSearchPath(StandardEntry &macro);
 	vector<CatalogSearchEntry> GetMacroSearchPath(Catalog &catalog, const vector<Identifier> &schema_path);

@@ -186,27 +186,23 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 	macro_binding = new_macro_binding.get();
 
 	auto macro_body = macro_def.expression->Copy();
+	// Select the aggregate from the original body. Qualification can move its owning slot.
 	vector<reference<FunctionExpression>> aggregate_exprs;
-	auto replace_parameters = [&]() {
+	binder.QualifyMacroBody(macro_func, *macro_body, [&]() {
+		if (expr->GetExpressionClass() == ExpressionClass::WINDOW) {
+			FindAggregateExprs(*macro_body, aggregate_exprs);
+			if (aggregate_exprs.size() != 1) {
+				throw BinderException("Window function macro bodies must contain exactly one aggregate function");
+			}
+		}
+
 		// Substitute before attaching the window so its clauses retain the caller's scope.
 		auto dummy_binder = Binder::CreateBinder(context);
 		dummy_binder->macro_binding = new_macro_binding.get();
 		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
 		vector<identifier_set_t> lambda_params;
 		ReplaceMacroParameters(macro_body, lambda_params);
-	};
-	if (expr->GetExpressionClass() == ExpressionClass::WINDOW) {
-		binder.QualifyWindowMacroBody(macro_func, *macro_body, [&]() {
-			// Select the aggregate from the original body. Qualification can move its owning slot.
-			FindAggregateExprs(*macro_body, aggregate_exprs);
-			if (aggregate_exprs.size() != 1) {
-				throw BinderException("Window function macro bodies must contain exactly one aggregate function");
-			}
-			replace_parameters();
-		});
-	} else {
-		binder.QualifyMacroBody(macro_func, *macro_body, replace_parameters);
-	}
+	});
 	if (!aggregate_exprs.empty() && !ApplyWindowToMacroAggregate(macro_body, aggregate_exprs[0], expr)) {
 		throw InternalException("Window macro aggregate missing after parameter substitution");
 	}

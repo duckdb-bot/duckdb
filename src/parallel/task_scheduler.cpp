@@ -415,6 +415,10 @@ idx_t TaskScheduler::NumberOfLaunchedAsyncThreads() {
 	return GetPool(TaskSchedulerType::ASYNC).NumberOfThreads();
 }
 
+idx_t TaskScheduler::NumberOfConfiguredAsyncThreads() {
+	return GetPool(TaskSchedulerType::ASYNC).NumberOfRequestedThreads();
+}
+
 idx_t TaskScheduler::GetNumberOfTasks() const {
 	idx_t num_tasks = 0;
 	for (auto &queue : queues) {

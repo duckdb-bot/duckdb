@@ -456,6 +456,27 @@ TEST_CASE("Test a buffer above the block size does not launch the async threads"
 	REQUIRE(NewThreadCount(threads_before) >= 16);
 }
 
+TEST_CASE("Test reading the configured number of async threads does not launch them", "[api]") {
+	const auto threads_before = ProcessThreadIds();
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(16));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	auto &scheduler = TaskScheduler::GetScheduler(*con.context);
+	REQUIRE(scheduler.NumberOfConfiguredAsyncThreads() == 16);
+	// it follows the setting while the threads are not launched
+	REQUIRE_NO_FAIL(con.Query("SET async_threads = 8"));
+	REQUIRE(scheduler.NumberOfConfiguredAsyncThreads() == 8);
+	REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 0);
+	REQUIRE(NewThreadCount(threads_before) < 8);
+
+	// the launch does not change it
+	REQUIRE(scheduler.NumberOfAsyncThreads() == 8);
+	REQUIRE(NewThreadCount(threads_before) >= 8);
+	REQUIRE(scheduler.NumberOfConfiguredAsyncThreads() == 8);
+}
+
 TEST_CASE("Test idle memory reclamation does not launch the async threads", "[api]") {
 	const auto threads_before = ProcessThreadIds();
 	DBConfig config;

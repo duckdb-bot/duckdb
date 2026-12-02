@@ -905,8 +905,11 @@ private:
 			return true;
 		}
 		if (buffer_pool) {
+			// the configured async threads count as workers, whether or not they have been launched
 			const auto workers =
-			    scheduler ? MaxValue<idx_t>(1, scheduler->NumberOfThreads() + scheduler->NumberOfAsyncThreads()) : 1;
+			    scheduler
+			        ? MaxValue<idx_t>(1, scheduler->NumberOfThreads() + scheduler->NumberOfConfiguredAsyncThreads())
+			        : 1;
 			// Like uncached read buffers, optional backing must leave room for two more buffers per worker.
 			// Check before multiplying so an oversized class cannot overflow the headroom calculation.
 			if (capacity > buffer_pool->GetMaxMemory() / workers / 2 ||

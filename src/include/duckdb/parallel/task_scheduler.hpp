@@ -46,6 +46,8 @@ public:
 	DUCKDB_API idx_t NumberOfAsyncThreads();
 	//! Returns the number of async threads without launching them, zero until their launch has finished
 	idx_t NumberOfLaunchedAsyncThreads();
+	//! Returns the configured number of async threads without launching them
+	idx_t NumberOfConfiguredAsyncThreads();
 
 	idx_t GetNumberOfTasks() const;
 	idx_t GetProducerCount() const;

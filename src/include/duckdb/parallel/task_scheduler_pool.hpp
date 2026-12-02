@@ -29,6 +29,8 @@ public:
 public:
 	void SetThreads(idx_t n);
 	idx_t NumberOfThreads();
+	//! The thread count set by SetThreads, whether or not the pool runs that many threads yet
+	idx_t NumberOfRequestedThreads() const;
 	void RelaunchThreads(TaskScheduler &scheduler, bool destroy);
 	void Signal(idx_t n);
 #ifndef DUCKDB_NO_THREADS

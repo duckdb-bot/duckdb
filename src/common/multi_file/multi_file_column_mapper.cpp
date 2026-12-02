@@ -1,5 +1,4 @@
 #include "duckdb/common/multi_file/multi_file_column_mapper.hpp"
-#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -23,6 +22,7 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/common/type_visitor.hpp"
 
 namespace duckdb {
 

@@ -1,5 +1,6 @@
 #include "duckdb/planner/column_qualifier.hpp"
 
+#include "duckdb/catalog/catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -239,15 +240,21 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 	case ExpressionType::FUNCTION: {
 		// Special-handling for lambdas, which are inside function expressions.
 		auto &function = expr->Cast<FunctionExpression>();
-		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName()) && !QualifyFunction(function, lambda_params)) {
-			// a name the parser rewrites binds as its syntax node, as x.ifnull(y) does once it is ifnull(x, y)
-			if (auto rewritten = ParserFunctionRewrite::RewriteMethodCall(function)) {
-				expr = std::move(rewritten);
-				QualifyColumnNames(expr, lambda_params, within_function_expression);
-				return;
+		optional_ptr<CatalogEntry> function_entry;
+		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+			function_entry = QualifyFunction(function, lambda_params);
+			if (!function_entry) {
+				// a name the parser rewrites binds as its syntax node, as x.ifnull(y) does once it is ifnull(x, y)
+				if (auto rewritten = ParserFunctionRewrite::RewriteMethodCall(function)) {
+					expr = std::move(rewritten);
+					QualifyColumnNames(expr, lambda_params, within_function_expression);
+					return;
+				}
 			}
 		}
-		if (function.IsLambdaFunction()) {
+		// Aggregate arguments use JSON arrows, never lambda parameters.
+		if (function.IsLambdaFunction() &&
+		    (!function_entry || function_entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY)) {
 			return QualifyColumnNamesInLambda(function, lambda_params);
 		}
 

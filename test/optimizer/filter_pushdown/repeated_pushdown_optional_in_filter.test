@@ -48,6 +48,22 @@ logical_opt	<!REGEX>:.*optional:.*optional:.*
 query II
 EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i) SELECT x FROM t, m WHERE x = 0 OR x = 2;
 ----
+logical_opt	<REGEX>:.*optional: \(x IN \(0.0, 2.0\)\).*
+
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i) SELECT x FROM t, m WHERE x = 0 OR x = 2;
+----
+logical_opt	<!REGEX>:.*optional:.*optional:.*
+
+# an OR of inequalities is pushed as an optional filter that is not an IN list
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i) SELECT x FROM t, m WHERE x < 0.5 OR x > 1.5;
+----
+logical_opt	<REGEX>:.*optional: \(\(x < 0.5\) OR \(x > 1.5\)\).*
+
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i) SELECT x FROM t, m WHERE x < 0.5 OR x > 1.5;
+----
 logical_opt	<!REGEX>:.*optional:.*optional:.*
 
 # lists that are equal but hold 0.0 and -0.0 stay apart, each of them once
@@ -92,6 +108,11 @@ SELECT count(*) FROM c WHERE k <> 0;
 query II
 EXPLAIN SELECT x FROM t WHERE x IN (0, 2) AND EXISTS (SELECT 1 FROM ti WHERE ti.x = t.x + 1);
 ----
+logical_opt	<REGEX>:.*optional: \(x IN \(0.0, 2.0\)\).*
+
+query II
+EXPLAIN SELECT x FROM t WHERE x IN (0, 2) AND EXISTS (SELECT 1 FROM ti WHERE ti.x = t.x + 1);
+----
 logical_opt	<!REGEX>:.*optional:.*optional:.*
 
 query I
@@ -103,9 +124,19 @@ SELECT x FROM t WHERE x IN (0, 2) AND EXISTS (SELECT 1 FROM ti WHERE ti.x = t.x 
 query II
 EXPLAIN SELECT x, y FROM t, LATERAL (SELECT t.x + 1 AS y) l WHERE x IN (0, 2);
 ----
+logical_opt	<REGEX>:.*optional: \(x IN \(0.0, 2.0\)\).*
+
+query II
+EXPLAIN SELECT x, y FROM t, LATERAL (SELECT t.x + 1 AS y) l WHERE x IN (0, 2);
+----
 logical_opt	<!REGEX>:.*optional:.*optional:.*
 
 # filters of aggregates make the pushdown run again, also together with a CTE
+query II
+EXPLAIN SELECT count(DISTINCT a) FILTER (WHERE a > 0), sum(DISTINCT b) FILTER (WHERE b > 1) FROM big WHERE x IN (0, 2, 7);
+----
+logical_opt	<REGEX>:.*optional: \(x IN \(0.0, 2.0, 7.0\)\).*
+
 query II
 EXPLAIN SELECT count(DISTINCT a) FILTER (WHERE a > 0), sum(DISTINCT b) FILTER (WHERE b > 1) FROM big WHERE x IN (0, 2, 7);
 ----
@@ -128,3 +159,36 @@ WITH m AS MATERIALIZED (SELECT 42 AS i)
 SELECT c, s FROM (SELECT count(DISTINCT a) FILTER (WHERE a > 0) AS c, sum(DISTINCT b) FILTER (WHERE b > 1) AS s FROM big WHERE x IN (0, 2, 7)) q, m;
 ----
 2	2
+
+# a Parquet scan whose only filter is optional fetches the filter column together with the other columns
+require parquet
+
+statement ok
+COPY (SELECT ((range % 100) * 2)::DOUBLE AS x, md5(range::VARCHAR) AS s1, md5((range + 1)::VARCHAR) AS s2, md5((range + 2)::VARCHAR) AS s3, md5((range + 3)::VARCHAR) AS s4 FROM range(6000)) TO '{TEST_DIR}/repeated_pushdown_optional_in_filter.parquet' (FORMAT parquet, ROW_GROUP_SIZE 1000);
+
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i)
+SELECT count(*), min(s1), max(s2), min(s3), max(s4), sum(x) FROM read_parquet('{TEST_DIR}/repeated_pushdown_optional_in_filter.parquet'), m WHERE x IN (4, 3, 7);
+----
+logical_opt	<REGEX>:.*optional: \(x IN \(4.0, 3.0, 7.0\)\).*
+
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i)
+SELECT count(*), min(s1), max(s2), min(s3), max(s4), sum(x) FROM read_parquet('{TEST_DIR}/repeated_pushdown_optional_in_filter.parquet'), m WHERE x IN (4, 3, 7);
+----
+logical_opt	<!REGEX>:.*optional:.*optional:.*
+
+# the log of the Parquet reader does not survive a restart of the database
+require skip_reload
+
+statement ok
+CALL enable_logging('ParquetPrefetch');
+
+statement ok
+WITH m AS MATERIALIZED (SELECT 42 AS i)
+SELECT count(*), min(s1), max(s2), min(s3), max(s4), sum(x) FROM read_parquet('{TEST_DIR}/repeated_pushdown_optional_in_filter.parquet'), m WHERE x IN (4, 3, 7);
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('ParquetPrefetch') WHERE strategy LIKE 'prefetch_filters%';
+----
+0

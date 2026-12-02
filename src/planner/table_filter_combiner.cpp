@@ -246,14 +246,21 @@ static bool HoldSameConstants(const Expression &left, const Expression &right) {
 		return false;
 	}
 	if (left.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
-		// Equal conjunctions can hold their children in another order.
-		reference_set_t<const Expression> matched;
+		// Equal conjunctions can hold their children in another order. Equal children share one map entry.
+		expression_map_t<vector<reference<const Expression>>> unmatched_children;
+		for (auto &right_child : right_children) {
+			unmatched_children[right_child].push_back(right_child);
+		}
 		for (auto &left_child : left_children) {
+			auto entry = unmatched_children.find(left_child);
+			if (entry == unmatched_children.end()) {
+				return false;
+			}
+			auto &equal_children = entry->second;
 			bool found = false;
-			for (auto &right_child : right_children) {
-				if (matched.find(right_child) == matched.end() && left_child.get().Equals(right_child.get()) &&
-				    HoldSameConstants(left_child.get(), right_child.get())) {
-					matched.insert(right_child);
+			for (idx_t child_idx = 0; child_idx < equal_children.size(); child_idx++) {
+				if (HoldSameConstants(left_child.get(), equal_children[child_idx].get())) {
+					equal_children.erase_at(child_idx);
 					found = true;
 					break;
 				}

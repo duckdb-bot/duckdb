@@ -66,6 +66,19 @@ EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i) SELECT x FROM t, m WHERE x < 0.5
 ----
 logical_opt	<!REGEX>:.*optional:.*optional:.*
 
+# an OR that is written twice with its members in another order is one filter as well
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i)
+SELECT x FROM t, m WHERE (x < 0.5 OR x > 1.5 OR x = 0.75 OR x = 1.25) AND (x = 1.25 OR x > 1.5 OR x < 0.5 OR x = 0.75);
+----
+logical_opt	<REGEX>:.*optional: \(\(x < 0.5\) OR \(x > 1.5\) OR \(x = 0.75\) OR \(x = 1.25\)\).*
+
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i)
+SELECT x FROM t, m WHERE (x < 0.5 OR x > 1.5 OR x = 0.75 OR x = 1.25) AND (x = 1.25 OR x > 1.5 OR x < 0.5 OR x = 0.75);
+----
+logical_opt	<!REGEX>:.*optional:.*optional:.*
+
 # lists that are equal but hold 0.0 and -0.0 stay apart, each of them once
 query II
 EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i)

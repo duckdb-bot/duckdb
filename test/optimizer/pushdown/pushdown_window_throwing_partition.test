@@ -41,6 +41,18 @@ ORDER BY s;
 2020-07-01
 2021-01-01
 
+# the LIMIT is inside a view
+statement ok
+CREATE VIEW d_limited AS SELECT s FROM d LIMIT 10;
+
+query I
+SELECT s FROM d_limited WHERE s <> 'zzz'
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
 # the window is in the select list and only the comparison is in QUALIFY
 query II
 SELECT s, row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) AS rn
@@ -153,3 +165,13 @@ EXPLAIN SELECT s FROM dates
 QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1;
 ----
 logical_opt	<REGEX>:.*Filters:.*__internal_barrier.*>= 2020.*
+
+# an auxiliary filter that cannot throw has no barrier and still reaches the scan below a join
+statement ok
+CREATE TABLE stamps AS SELECT s::TIMESTAMP AS ts, year(s::DATE) AS k FROM dates;
+
+query II
+EXPLAIN SELECT ts FROM stamps JOIN (VALUES (2020), (2021)) u(k) USING (k)
+QUALIFY ts >= TIMESTAMP '2020-06-01 00:00:00' AND row_number() OVER (PARTITION BY epoch(ts) ORDER BY k) = 1;
+----
+logical_opt	<REGEX>:.*Join.*Filters:.*epoch\(ts\) >= .*

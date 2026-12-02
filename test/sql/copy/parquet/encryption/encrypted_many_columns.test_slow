@@ -19,7 +19,7 @@ statement ok
 CREATE MACRO d(s) AS {'a': s, 'b': s}
 
 statement ok
-COPY (SELECT d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(i))))))))))))))) AS s, i % 3 AS x FROM range(100) t(i))
+COPY (SELECT d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(i))))))))))))))) AS s, i % 3 AS x, {'a': i % 5, 'b': i % 7} AS s2 FROM range(100) t(i))
 TO '{TEST_DIR}/encrypted_many_columns.parquet' (ENCRYPTION_CONFIG {footer_key: 'key256'})
 
 query I
@@ -45,6 +45,24 @@ query I
 SELECT sum(s.b.b.b.b.b.b.b.b.b.b.b.b.b.b.b) FROM read_parquet('{TEST_DIR}/encrypted_many_columns.parquet', encryption_config = {footer_key: 'key256'})
 ----
 4950
+
+# the fields of s2 are the columns with indexes 32769 and 32770, read here through the reader of the struct
+query III
+SELECT count(s2), sum(s2.a), sum(s2.b) FROM read_parquet('{TEST_DIR}/encrypted_many_columns.parquet', encryption_config = {footer_key: 'key256'})
+----
+100	200	295
+
+# a single field of s2 is pushed down to a top-level leaf reader
+query I
+SELECT sum(s2.b) FROM read_parquet('{TEST_DIR}/encrypted_many_columns.parquet', encryption_config = {footer_key: 'key256'})
+----
+295
+
+# a filter on a field of s2 reads the encrypted bloom filter of that field first
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/encrypted_many_columns.parquet', encryption_config = {footer_key: 'key256'}) WHERE s2.b = 1
+----
+15
 
 statement ok
 SET force_mbedtls_unsafe = false

@@ -16,7 +16,7 @@ statement ok
 SET disabled_optimizers = 'filter_pushdown,unnest_rewriter'
 
 query II
-EXPLAIN SELECT i, x FROM lists, (SELECT unnest(l) AS x) u;
+EXPLAIN SELECT i, x FROM lists, LATERAL (SELECT unnest(l) AS x) u;
 ----
 logical_opt	<REGEX>:(?s).*CTE Name: __duckdb_delim_\d+.*
 
@@ -34,7 +34,7 @@ statement ok
 SET profiling_output = '{TEST_DIR}/unnest_rewriter_serialized_plan.json'
 
 statement ok
-SELECT i, x FROM lists, (SELECT unnest(l) AS x) u;
+SELECT i, x FROM lists, LATERAL (SELECT unnest(l) AS x) u;
 
 statement ok
 PRAGMA disable_profiling

@@ -128,13 +128,13 @@ statement ok
 SET disabled_optimizers = 'filter_pushdown,unnest_rewriter'
 
 query II
-EXPLAIN SELECT i, x FROM lists, (SELECT unnest(l) AS x) u;
+EXPLAIN SELECT i, x FROM lists, LATERAL (SELECT unnest(l) AS x) u;
 ----
 logical_opt	<REGEX>:(?s).*CTE Name: __duckdb_delim_\d+.*
 
 # CTE inlining folds the dedup CTE into the join side before the rewriter runs
 query II
-EXPLAIN SELECT i, x FROM lists, (SELECT unnest(l) AS x) u;
+EXPLAIN SELECT i, x FROM lists, LATERAL (SELECT unnest(l) AS x) u;
 ----
 logical_opt	<!REGEX>:(?s).*__duckdb_delim_dedup.*
 
@@ -142,7 +142,7 @@ statement ok
 SET disabled_optimizers = 'filter_pushdown'
 
 query II rowsort
-SELECT i, x FROM lists, (SELECT unnest(l) AS x) u;
+SELECT i, x FROM lists, LATERAL (SELECT unnest(l) AS x) u;
 ----
 1	10
 1	11
@@ -150,13 +150,13 @@ SELECT i, x FROM lists, (SELECT unnest(l) AS x) u;
 2	30
 
 query II
-EXPLAIN SELECT i, x FROM lists, (SELECT unnest(l) AS x) u;
+EXPLAIN SELECT i, x FROM lists, LATERAL (SELECT unnest(l) AS x) u;
 ----
 logical_opt	<!REGEX>:(.*DELIM_JOIN.*)|(.*CTE Name:.*__duckdb_delim.*)
 
 # the generated CTEs are still recognized in the copies that CTE inlining makes of a twice referenced CTE
 query IIII rowsort
-WITH c AS NOT MATERIALIZED (SELECT i, x FROM lists, (SELECT unnest(l) AS x) u)
+WITH c AS NOT MATERIALIZED (SELECT i, x FROM lists, LATERAL (SELECT unnest(l) AS x) u)
 SELECT a.i, a.x, b.i, b.x FROM c a, c b WHERE a.x < b.x;
 ----
 1	10	1	11
@@ -167,7 +167,7 @@ SELECT a.i, a.x, b.i, b.x FROM c a, c b WHERE a.x < b.x;
 1	20	2	30
 
 query II
-EXPLAIN WITH c AS NOT MATERIALIZED (SELECT i, x FROM lists, (SELECT unnest(l) AS x) u)
+EXPLAIN WITH c AS NOT MATERIALIZED (SELECT i, x FROM lists, LATERAL (SELECT unnest(l) AS x) u)
 SELECT a.i, a.x, b.i, b.x FROM c a, c b WHERE a.x < b.x;
 ----
 logical_opt	<!REGEX>:(?s).*CTE Name.*

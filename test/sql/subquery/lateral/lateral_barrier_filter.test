@@ -35,13 +35,13 @@ WHERE invoke(lambda a: invoke(lambda v: __internal_barrier(v::INTEGER = 42), a),
 1
 
 query I
-SELECT count(*) FROM strings, (SELECT x FROM unnest(strings.xs) t(x) WHERE x > 0) u
+SELECT count(*) FROM strings, LATERAL (SELECT x FROM unnest(strings.xs) t(x) WHERE x > 0) u
 WHERE __internal_barrier(strings.s::INTEGER = 42);
 ----
 1
 
 query I
-SELECT count(*) FROM strings, (SELECT x FROM unnest(strings.xs) t(x) WHERE x > 0) u
+SELECT count(*) FROM strings, LATERAL (SELECT x FROM unnest(strings.xs) t(x) WHERE x > 0) u
 WHERE list_filter([strings.s], lambda v: __internal_barrier(v::INTEGER = 42)) <> [];
 ----
 1
@@ -65,13 +65,13 @@ WHERE list_filter([strings.s], lambda v: __internal_barrier(v::INTEGER = 42)) <>
 1
 
 query I
-SELECT count(*) FROM strings, (SELECT x FROM unnest(strings.xs) t(x) LIMIT 1) u
+SELECT count(*) FROM strings, LATERAL (SELECT x FROM unnest(strings.xs) t(x) LIMIT 1) u
 WHERE __internal_barrier(strings.s::INTEGER = 42);
 ----
 1
 
 query I
-SELECT count(*) FROM strings, (SELECT x FROM unnest(strings.xs) t(x) LIMIT 1) u
+SELECT count(*) FROM strings, LATERAL (SELECT x FROM unnest(strings.xs) t(x) LIMIT 1) u
 WHERE list_filter([strings.s], lambda v: __internal_barrier(v::INTEGER = 42)) <> [];
 ----
 1
@@ -108,7 +108,7 @@ WHERE list_filter([strings.s], lambda v: __internal_barrier(v::INTEGER = 42)) <>
 1
 
 query I
-SELECT count(*) FROM strings, (SELECT x FROM unnest(strings.xs) t(x) WHERE x > 0) u
+SELECT count(*) FROM strings, LATERAL (SELECT x FROM unnest(strings.xs) t(x) WHERE x > 0) u
 WHERE list_filter([strings.s], lambda v: __internal_barrier(v::INTEGER = 42)) <> [];
 ----
 1

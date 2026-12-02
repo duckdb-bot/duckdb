@@ -117,6 +117,21 @@ TEST_CASE("A file column that equals its result column is mapped without remap_s
 		REQUIRE(reader_data.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_REF);
 		REQUIRE(reader_data.expressions[0]->GetReturnType() == struct_type);
 	}
+	SECTION("A field name in another case is remapped") {
+		// equal types can differ in the case of a field name, and only remap_struct gives a field its result name
+		auto result_field_type = LogicalType::STRUCT({{"c", LogicalType::BIGINT}});
+		auto file_field_type = LogicalType::STRUCT({{"C", LogicalType::BIGINT}});
+		auto result_type = LogicalType::STRUCT({{"l", list_type}, {"b", result_field_type}});
+		auto file_type = LogicalType::STRUCT({{"l", list_type}, {"b", file_field_type}});
+		columns.push_back(MultiFileColumnDefinition::CreateFromNameAndType(Identifier("s"), result_type));
+		reader->columns.push_back(MultiFileColumnDefinition::CreateNested(Identifier("s"), file_type));
+		REQUIRE(mapper.CreateMapping(MultiFileColumnMappingMode::BY_NAME) == ReaderInitializeType::INITIALIZED);
+		REQUIRE(reader_data.expressions.size() == 1);
+		REQUIRE(reader_data.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION);
+		REQUIRE(reader_data.expressions[0]->Cast<BoundFunctionExpression>().Function().GetName() == "remap_struct");
+		auto &mapped_field_type = StructType::GetChildType(reader_data.expressions[0]->GetReturnType(), 1);
+		REQUIRE(StructType::GetChildName(mapped_field_type, 0).GetIdentifierName() == "c");
+	}
 	SECTION("Fields in another order are remapped") {
 		auto swapped_type = LogicalType::STRUCT({{"inner", inner_type}, {"a", LogicalType::BIGINT}});
 		columns.push_back(MultiFileColumnDefinition::CreateFromNameAndType(Identifier("s"), struct_type));

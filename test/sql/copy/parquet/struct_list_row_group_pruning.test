@@ -171,3 +171,51 @@ query II
 SELECT s.value, s.entries FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.entries['k'] >= 9998 ORDER BY ALL;
 ----
 9998	{k=9998}
+
+# the field names of a second file differ in their case, and every row has the field names of the first file
+statement ok
+COPY (
+    SELECT i AS id, {'a': i, 'l': [i], 'b': {'c': i}} AS q
+    FROM range(3) t(i)
+) TO '{TEST_DIR}/struct_list_lower_case.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (
+    SELECT i + 10 AS id, {'A': i + 10, 'L': [i + 10], 'B': {'C': i + 10}} AS q
+    FROM range(3) t(i)
+) TO '{TEST_DIR}/struct_list_upper_case.parquet' (FORMAT PARQUET);
+
+query II
+SELECT id, q::VARCHAR
+FROM read_parquet(['{TEST_DIR}/struct_list_lower_case.parquet', '{TEST_DIR}/struct_list_upper_case.parquet'])
+ORDER BY id;
+----
+0	{'a': 0, 'l': [0], 'b': {'c': 0}}
+1	{'a': 1, 'l': [1], 'b': {'c': 1}}
+2	{'a': 2, 'l': [2], 'b': {'c': 2}}
+10	{'a': 10, 'l': [10], 'b': {'c': 10}}
+11	{'a': 11, 'l': [11], 'b': {'c': 11}}
+12	{'a': 12, 'l': [12], 'b': {'c': 12}}
+
+query II
+SELECT id, q.b::VARCHAR
+FROM read_parquet(['{TEST_DIR}/struct_list_lower_case.parquet', '{TEST_DIR}/struct_list_upper_case.parquet'])
+ORDER BY id;
+----
+0	{'c': 0}
+1	{'c': 1}
+2	{'c': 2}
+10	{'c': 10}
+11	{'c': 11}
+12	{'c': 12}
+
+query II
+SELECT id, q.l
+FROM read_parquet(['{TEST_DIR}/struct_list_lower_case.parquet', '{TEST_DIR}/struct_list_upper_case.parquet'])
+WHERE q.l[1] >= 2
+ORDER BY id;
+----
+2	[2]
+10	[10]
+11	[11]
+12	[12]

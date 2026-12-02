@@ -362,12 +362,13 @@ void Binder::QualifyMacroBody(StandardEntry &macro, ParsedExpression &body,
 	qualifier.Apply();
 }
 
-void Binder::QualifyWindowMacroBody(StandardEntry &macro, ParsedExpression &body, const std::function<void()> &unfold) {
+void Binder::QualifyWindowMacroBody(StandardEntry &macro, ParsedExpression &body,
+                                    const std::function<void()> &replace_parameters) {
 	MacroBodyQualifier qualifier(*this, entry_retriever, GetMacroSearchPath(macro));
 	qualifier.QualifyExpression(body);
-	// the aggregate of the body is found and replaced under its qualified name
+	// the aggregate of the body is found under its qualified name
 	qualifier.SwapNames();
-	unfold();
+	replace_parameters();
 	qualifier.SwapNames();
 	qualifier.Apply();
 }

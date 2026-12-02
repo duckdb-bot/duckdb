@@ -40,6 +40,18 @@ SELECT DISTINCT dot_max(v) FILTER (WHERE v < 2) OVER () FROM tv;
 ----
 1
 
+# through a view
+statement ok
+CREATE VIEW dot_max_view AS SELECT v, dot_max(v) OVER (PARTITION BY v % 2) AS m FROM tv;
+
+query II
+SELECT * FROM dot_max_view ORDER BY v;
+----
+0	2
+1	3
+2	2
+3	3
+
 # with a further argument
 statement ok
 CREATE MACRO dot_arg(x, y) AS x.arg_max(y);
@@ -67,6 +79,15 @@ SELECT DISTINCT dot_scalar(v, 2) OVER () FROM tv;
 ----
 3
 
+# a scalar method call on its result
+statement ok
+CREATE MACRO dot_chain(x) AS x.max().abs();
+
+query I
+SELECT DISTINCT dot_chain(v - 5) OVER () FROM tv;
+----
+2
+
 # a method call next to another aggregate makes two aggregates
 statement ok
 CREATE MACRO two_dot(x) AS sum(x) + x.max();
@@ -75,6 +96,18 @@ statement error
 SELECT two_dot(v) OVER () FROM tv GROUP BY v ORDER BY v;
 ----
 Window function macro bodies must contain exactly one aggregate function
+
+# each method call is an aggregate on its own, so two of them make two aggregates
+statement ok
+CREATE MACRO dot_sum(x) AS x.sum();
+
+query II
+SELECT v, dot_sum(v) OVER (ORDER BY v) FROM tv ORDER BY v;
+----
+0	0
+1	1
+2	3
+3	6
 
 statement ok
 CREATE MACRO two_dots(x) AS x.sum() + x.max();
@@ -109,3 +142,12 @@ statement error
 SELECT two_catalog(v) OVER () FROM tv GROUP BY v ORDER BY v;
 ----
 Window function macro bodies must contain exactly one aggregate function
+
+# through a prepared statement
+statement ok
+PREPARE dot_max_prepared AS SELECT DISTINCT dot_max(v + ?) OVER () FROM tv;
+
+query I
+EXECUTE dot_max_prepared(1);
+----
+4

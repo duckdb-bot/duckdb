@@ -9,8 +9,9 @@ statement ok
 INSERT INTO w VALUES (-0.0::DOUBLE, -0.0::FLOAT, {'a': -0.0::DOUBLE}), (0.0, 0.0, {'a': 0.0}), (1.5, 1.5, {'a': 1.5});
 
 # signed zeros share a partition, but their text tells them apart
+# the order key is the text of another column, so the numbering of the zeros does not follow the row order
 query I
-SELECT rn FROM (SELECT x, row_number() OVER (PARTITION BY x ORDER BY x::VARCHAR) AS rn FROM w) WHERE x::VARCHAR = '0.0';
+SELECT rn FROM (SELECT x, row_number() OVER (PARTITION BY x ORDER BY f::VARCHAR) AS rn FROM w) WHERE x::VARCHAR = '0.0';
 ----
 2
 
@@ -21,7 +22,7 @@ SELECT cnt FROM (SELECT x, count(*) OVER (PARTITION BY x) AS cnt FROM w) WHERE x
 
 # the negation of a filter that tells equal values apart tells them apart too
 query I
-SELECT rn FROM (SELECT x, row_number() OVER (PARTITION BY x ORDER BY x::VARCHAR) AS rn FROM w) WHERE x::VARCHAR NOT IN ('-0.0', '1.5');
+SELECT rn FROM (SELECT x, row_number() OVER (PARTITION BY x ORDER BY f::VARCHAR) AS rn FROM w) WHERE x::VARCHAR NOT IN ('-0.0', '1.5');
 ----
 2
 
@@ -278,5 +279,27 @@ logical_opt	<REGEX>:(?s).*FILTER.*WINDOW.*
 
 query II
 EXPLAIN SELECT cnt FROM (SELECT x, count(*) AS cnt FROM w GROUP BY x) l SEMI JOIN (SELECT k FROM keys WHERE k = '0.0' ORDER BY k LIMIT 10) r ON l.x::VARCHAR = r.k;
+----
+logical_opt	<REGEX>:(?s).*FILTER.*AGGREGATE.*
+
+# the FILTER clause of an ungrouped aggregate is pushed down like a WHERE filter and tells signed zeros apart too
+query I
+SELECT sum(cnt) FILTER (WHERE x::VARCHAR = '0.0') FROM (SELECT x, count(*) OVER (PARTITION BY x) AS cnt FROM w);
+----
+2
+
+query I
+SELECT count(*) FILTER (WHERE x::VARCHAR = '0.0' AND cnt = 1) FROM (SELECT x, count(*) AS cnt FROM w GROUP BY x);
+----
+0
+
+# DISTINCT and UNION remove duplicates with an aggregate, and the filter of the FILTER clause stays above it
+query II
+EXPLAIN SELECT count(*) FILTER (WHERE x::VARCHAR = '0.0') AS n FROM (SELECT DISTINCT x FROM w);
+----
+logical_opt	<REGEX>:(?s).*FILTER.*AGGREGATE.*
+
+query II
+EXPLAIN SELECT count(*) FILTER (WHERE x::VARCHAR = '0.0') AS n FROM (SELECT x FROM w UNION SELECT x FROM w);
 ----
 logical_opt	<REGEX>:(?s).*FILTER.*AGGREGATE.*

@@ -98,15 +98,29 @@ struct EqualityPartner {
 	reference<const BoundColumnRefExpression> partner;
 };
 
+//! How many filters a query derives from the conditions of its inner joins at most
+static constexpr idx_t MAX_IMPLIED_JOIN_FILTERS = 4;
+
+//! Whether a filter was derived from these conditions before
+static bool IsDerived(const vector<ImpliedJoinFilter> &derived, const ImpliedJoinFilter &filter) {
+	for (auto &entry : derived) {
+		if (entry.shared == filter.shared && entry.other == filter.other && entry.partner == filter.partner) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! A row that passes `l IS NOT DISTINCT FROM r` and `l = c` has a non-NULL l, so it also passes `r = c`. With r and c
 //! on the same side of the join, that equality filters the side before the join. Each column is in one such filter at
-//! most, and the budget of the optimizer limits them, as each can connect equalities that the side combines.
+//! most, and the query is limited in how many it derives, as each can connect equalities that the side combines. A
+//! filter that an earlier pushdown run derived from the same conditions is on its side and is not derived again.
 static vector<unique_ptr<Expression>> GetImpliedSideFilters(const vector<unique_ptr<Expression>> &join_expressions,
                                                             const unordered_set<TableIndex> &left_bindings,
                                                             const unordered_set<TableIndex> &right_bindings,
-                                                            idx_t &budget) {
+                                                            vector<ImpliedJoinFilter> &derived) {
 	vector<unique_ptr<Expression>> result;
-	if (budget == 0) {
+	if (derived.size() >= MAX_IMPLIED_JOIN_FILTERS) {
 		return result;
 	}
 	column_binding_map_t<vector<EqualityPartner>> partners;
@@ -149,9 +163,14 @@ static vector<unique_ptr<Expression>> GetImpliedSideFilters(const vector<unique_
 				}
 				used.push_back(other);
 				used.push_back(partner);
+				ImpliedJoinFilter filter {shared.Binding(), other.Binding(), partner.Binding()};
+				if (IsDerived(derived, filter)) {
+					break;
+				}
+				derived.push_back(filter);
 				result.push_back(
 				    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, other.Copy(), partner.Copy()));
-				if (--budget == 0) {
+				if (derived.size() == MAX_IMPLIED_JOIN_FILTERS) {
 					return result;
 				}
 			}
@@ -204,8 +223,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<Logi
 				}
 			}
 		}
-		for (auto &implied : GetImpliedSideFilters(join_expressions, left_bindings, right_bindings,
-		                                           optimizer.implied_join_filter_budget)) {
+		for (auto &implied :
+		     GetImpliedSideFilters(join_expressions, left_bindings, right_bindings, optimizer.implied_join_filters)) {
 			auto f = make_uniq<Filter>(std::move(implied));
 			f->ExtractBindings();
 			auto side = JoinSide::GetJoinSide(f->bindings, left_bindings, right_bindings);

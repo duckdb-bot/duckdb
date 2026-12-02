@@ -1,0 +1,115 @@
+# name: test/optimizer/pushdown/throwing_filter_stays_above_aggregate_and_window.test
+# description: A HAVING or QUALIFY filter that can throw only runs on the rows that reach it
+# group: [pushdown]
+
+statement ok
+CREATE TABLE d AS SELECT * FROM (VALUES ('2020-07-01'), ('2021-01-01'), ('zzz')) t(s);
+
+# WHERE removes the row that the cast fails on
+query I
+SELECT s FROM (SELECT s FROM d LIMIT 10) WHERE s <> 'zzz'
+GROUP BY s HAVING s::DATE >= DATE '2020-06-01'
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+query I
+SELECT s FROM (SELECT s FROM d LIMIT 10) WHERE s <> 'zzz'
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY s ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+# the guard is a join condition
+query I
+SELECT s FROM d, (VALUES ('zzz')) u(bad) WHERE s <> u.bad
+GROUP BY s HAVING s::DATE >= DATE '2020-06-01'
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+query I
+SELECT s FROM d, (VALUES ('zzz')) u(bad) WHERE s <> u.bad
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY s ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+# the guard is a filter of the table scan
+query I
+SELECT s FROM d WHERE s <> 'zzz'
+GROUP BY s HAVING s::DATE >= DATE '2020-06-01'
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+query I
+SELECT s FROM d WHERE s <> 'zzz'
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY s ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+# without a guard the filter fails on the row
+statement error
+SELECT s FROM d GROUP BY s HAVING s::DATE >= DATE '2020-06-01';
+----
+Conversion Error
+
+statement error
+SELECT s FROM d QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY s ORDER BY s) = 1;
+----
+Conversion Error
+
+# a conjunct that is written first and stays above removes the group or the row
+statement ok
+CREATE TABLE g AS SELECT * FROM (VALUES ('bad'), ('1'), ('1')) t(s);
+
+query I
+SELECT s FROM g GROUP BY s HAVING count(*) > 1 AND s::INTEGER > 0;
+----
+1
+
+query I
+SELECT DISTINCT s FROM g QUALIFY count(*) OVER (PARTITION BY s ORDER BY s) > 1 AND s::INTEGER > 0;
+----
+1
+
+query I
+SELECT s FROM g GROUP BY s HAVING random() < 0 AND s::INTEGER > 0;
+----
+
+query I
+SELECT s FROM g QUALIFY random() < 0 AND s::INTEGER > 0 AND row_number() OVER (PARTITION BY s) = 1;
+----
+
+statement ok
+SET explain_output='OPTIMIZED_ONLY'
+
+# a filter that can throw stays above the aggregate and the window
+query II
+EXPLAIN SELECT s FROM d GROUP BY s HAVING s::DATE >= DATE '2020-06-01';
+----
+logical_opt	<!REGEX>:.*Filters:.*
+
+query II
+EXPLAIN SELECT s FROM d QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY s ORDER BY s) = 1;
+----
+logical_opt	<!REGEX>:.*Filters:.*
+
+# a filter that cannot throw still reaches the scan
+query II
+EXPLAIN SELECT s FROM d GROUP BY s HAVING s >= '2021';
+----
+logical_opt	<REGEX>:.*Filters:.*s >= '2021'.*
+
+query II
+EXPLAIN SELECT s FROM d QUALIFY s >= '2021' AND row_number() OVER (PARTITION BY s ORDER BY s) = 1;
+----
+logical_opt	<REGEX>:.*Filters:.*s >= '2021'.*

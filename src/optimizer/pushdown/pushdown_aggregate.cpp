@@ -95,8 +95,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownAggregate(unique_ptr<Logical
 		if (!can_pushdown_filter) {
 			continue;
 		}
-		if (f.filter->IsVolatile() || !CanInlineGroupBindings(aggr, *f.filter)) {
-			// Keep volatile evaluation counts and the rows seen by throwing group expressions unchanged.
+		if (f.filter->IsVolatile() || f.filter->CanThrow() || !CanInlineGroupBindings(aggr, *f.filter)) {
+			// Keep volatile evaluation counts and the rows seen by throwing filters and group expressions unchanged.
 			continue;
 		}
 		// no aggregate! we can push this down

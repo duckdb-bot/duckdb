@@ -42,7 +42,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownAggregate(unique_ptr<Logical
 
 	// pushdown into AGGREGATE and GROUP BY
 	// we cannot push expressions that refer to the aggregate
-	FilterPushdown child_pushdown(optimizer, projection_mode);
+	auto child_pushdown = CreateChildPushdown();
 	bool has_volatile_filter = false;
 	for (auto &filter : filters) {
 		has_volatile_filter = has_volatile_filter || filter->filter->IsVolatile();

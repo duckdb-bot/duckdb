@@ -13,7 +13,6 @@
 #include "duckdb/execution/index/art/node256_leaf.hpp"
 #include "duckdb/execution/index/art/node48.hpp"
 #include "duckdb/execution/index/art/const_prefix_handle.hpp"
-#include "duckdb/execution/index/art/prefix.hpp"
 #include "duckdb/execution/index/art/prefix_handle.hpp"
 #include "duckdb/storage/table_io_manager.hpp"
 
@@ -230,10 +229,6 @@ const unsafe_optional_ptr<NodePtr> NodePtr::GetChild(ART &art, const uint8_t byt
 	return GetChildInternal(art, *this, byte, false);
 }
 
-unsafe_optional_ptr<NodePtr> NodePtr::GetChildMutableUnsafe(ART &art, const uint8_t byte) const {
-	return GetChildInternal(art, *this, byte, false);
-}
-
 OptionalNodePtr NodePtr::GetChildNode(const ART &art, const uint8_t byte) const {
 	D_ASSERT(HasMetadata());
 	auto type = GetType();
@@ -418,6 +413,10 @@ bool NodePtr::IsAnyLeaf() const {
 	default:
 		return false;
 	}
+}
+
+bool NodePtr::HasNoStorageVersion(const ART &art) {
+	return art.storage_version == StorageVersion::INVALID;
 }
 
 //===--------------------------------------------------------------------===//

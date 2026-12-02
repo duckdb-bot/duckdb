@@ -122,7 +122,7 @@ TEST_CASE("A file column that equals its result column is mapped without remap_s
 		REQUIRE(reader_data.expressions[0]->GetReturnType() == struct_type);
 	}
 	SECTION("A field name in another case is remapped") {
-		// equal types can differ in the case of a field name, and only remap_struct gives a field its result name
+		// equal types can differ in the case of a field name
 		auto result_field_type = LogicalType::STRUCT({{"c", LogicalType::BIGINT}});
 		auto file_field_type = LogicalType::STRUCT({{"C", LogicalType::BIGINT}});
 		auto result_type = LogicalType::STRUCT({{"l", list_type}, {"b", result_field_type}});
@@ -154,6 +154,22 @@ TEST_CASE("A file column that equals its result column is mapped without remap_s
 		auto local_column = Field("s", pair_type, 1);
 		local_column.children.push_back(Field("a", LogicalType::BIGINT, 3));
 		local_column.children.push_back(Field("b", LogicalType::BIGINT, 2));
+		columns.push_back(global_column);
+		reader->columns.push_back(local_column);
+		REQUIRE(mapper.CreateMapping(MultiFileColumnMappingMode::BY_FIELD_ID) == ReaderInitializeType::INITIALIZED);
+		REQUIRE(reader_data.expressions.size() == 1);
+		REQUIRE(reader_data.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION);
+		REQUIRE(reader_data.expressions[0]->Cast<BoundFunctionExpression>().Function().GetName() == "remap_struct");
+	}
+	SECTION("A map with described keys and values is remapped") {
+		auto global_column = Field("m", map_type, 1);
+		global_column.children.push_back(Field("key", LogicalType::VARCHAR, 2));
+		global_column.children.push_back(Field("value", LogicalType::BIGINT, 3));
+		MultiFileColumnDefinition key_value("key_value", ListType::GetChildType(map_type));
+		key_value.children.push_back(Field("key", LogicalType::VARCHAR, 2));
+		key_value.children.push_back(Field("value", LogicalType::BIGINT, 3));
+		auto local_column = Field("m", map_type, 1);
+		local_column.children.push_back(key_value);
 		columns.push_back(global_column);
 		reader->columns.push_back(local_column);
 		REQUIRE(mapper.CreateMapping(MultiFileColumnMappingMode::BY_FIELD_ID) == ReaderInitializeType::INITIALIZED);

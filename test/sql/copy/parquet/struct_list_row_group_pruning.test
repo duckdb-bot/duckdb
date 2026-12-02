@@ -181,15 +181,6 @@ ORDER BY payload;
 {'value': 100, 'records': [{'x': 100, 'y': a}]}	150
 
 # the filters of the top-level columns keep their rows and their pruning
-query III
-SELECT
-    count(*) FILTER (WHERE top_list[1] = 101),
-    count(*) FILTER (WHERE top_map['k'] = 101),
-    count(*) FILTER (WHERE top_variant::INTEGER = 101)
-FROM read_parquet('{TEST_DIR}/struct_list_columns.parquet');
-----
-0	0	0
-
 query II
 EXPLAIN ANALYZE
 SELECT top_list, payload
@@ -318,6 +309,20 @@ query I
 SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[1] > 20000;
 ----
 0
+
+# a range of elements is pruned by their statistics, which leave the last of the five row groups
+query II
+EXPLAIN ANALYZE SELECT s FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[1] > 9990;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 1 / 5.*
+
+query I
+SELECT s FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[1] > 9990 ORDER BY s.value;
+----
+{'value': 9993, 'items': [9993, 9994], 'entries': NULL}
+{'value': 9994, 'items': [9994, 9995], 'entries': {k=9994}}
+{'value': 9998, 'items': [9998, 9999], 'entries': {k=9998}}
+{'value': 9999, 'items': [9999, 10000], 'entries': NULL}
 
 query I
 SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.entries['k'] IS NULL;

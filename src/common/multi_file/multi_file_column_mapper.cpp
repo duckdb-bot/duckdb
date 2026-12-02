@@ -226,8 +226,8 @@ void MultiFileColumnMapper::ThrowColumnNotFoundError(const string &global_column
 	                            candidate_names);
 }
 
-//! Whether two equal types spell their struct fields alike, since type equality ignores the case of field names
-static bool HasSameFieldNames(const LogicalType &left, const LogicalType &right) {
+//! Whether equal types also agree on the case of their STRUCT field names
+static bool HasSameStructFieldNames(const LogicalType &left, const LogicalType &right) {
 	vector<const_reference<Identifier>> left_names;
 	TypeVisitor::Contains(left, [&](const LogicalType &type) {
 		if (type.id() == LogicalTypeId::STRUCT) {
@@ -271,8 +271,8 @@ static bool IsTriviallyMappable(const MultiFileColumnDefinition &global_column,
 		return false;
 	}
 	if (!expected_idx.IsValid()) {
-		// remap_struct names the fields of a whole column, so the names are compared once for the top-level column
-		same_field_names = HasSameFieldNames(local_column.type, global_column.type);
+		// compare the names once for the whole column that remap_struct would rebuild
+		same_field_names = HasSameStructFieldNames(local_column.type, global_column.type);
 	}
 	if (global_column.children.empty() && same_field_names) {
 		// the global column does not describe its children, so the file column is mapped as a whole

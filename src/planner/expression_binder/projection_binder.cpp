@@ -1,5 +1,6 @@
 #include "duckdb/planner/expression_binder/projection_binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -19,7 +20,11 @@ BindResult ProjectionBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_pt
 	if (result.HasError()) {
 		return result;
 	}
-	if (result.expression->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA_REF) {
+	// a lambda parameter and its fields stay in the lambda
+	bool reads_lambda_parameter = false;
+	ExpressionIterator::VisitExpressionClass(*result.expression, ExpressionClass::BOUND_LAMBDA_REF,
+	                                         [&](const Expression &) { reads_lambda_parameter = true; });
+	if (reads_lambda_parameter) {
 		return result;
 	}
 	// we have successfully bound a column - push it into the projection and emit a reference

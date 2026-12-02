@@ -21,7 +21,8 @@
       "paths": [
         "test/optimizer/join_to_semi_join_volatile.test",
         "test/optimizer/pushdown/filter_projection_map.test",
-        "test/optimizer/pushdown/guaranteed_join_filters_volatile.test"
+        "test/optimizer/pushdown/guaranteed_join_filters_volatile.test",
+        "test/optimizer/filter_pushdown/throwing_conjunct_behind_volatile_conjunct.test"
       ]
     },
     {

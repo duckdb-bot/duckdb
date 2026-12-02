@@ -1,0 +1,122 @@
+# name: test/sql/parser/function_chaining_lambda_field.test
+# description: Test macros called on a struct field of a lambda parameter
+# group: [parser]
+
+statement ok
+CREATE MACRO identity_macro(p) AS p;
+
+statement ok
+CREATE MACRO minus_macro(p, q) AS p - q;
+
+statement ok
+CREATE TABLE struct_lists(k INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO struct_lists VALUES (1, [{'a': 2}, {'a': 3}]), (2, [{'a': 5}]), (3, [{'a': 2}, {'a': 3}]), (4, []), (5, NULL), (6, [{'a': NULL}, {'a': 3}]);
+
+# every clause below binds the call without the select list's qualification pass
+
+# a WHERE clause over a table column
+query I
+SELECT k FROM struct_lists WHERE list_transform(l, lambda x: x.a.identity_macro()) = [2, 3] ORDER BY k;
+----
+1
+3
+
+# a WHERE clause with list_filter
+query I
+SELECT k FROM struct_lists WHERE len(list_filter(l, lambda x: x.a.identity_macro() > 2)) = 1 ORDER BY k;
+----
+1
+2
+3
+6
+
+# the WHERE clause of a subquery in the select list
+query II
+SELECT k, (SELECT 'hit' WHERE list_transform(l, lambda x: x.a.identity_macro()) = [5]) FROM struct_lists ORDER BY k;
+----
+1	NULL
+2	hit
+3	NULL
+4	NULL
+5	NULL
+6	NULL
+
+# a join condition
+query II
+SELECT t1.k, t2.k FROM struct_lists t1 JOIN struct_lists t2 ON t1.k < t2.k AND list_transform(t1.l, lambda x: x.a.identity_macro()) = list_transform(t2.l, lambda y: y.a.identity_macro());
+----
+1	3
+
+# a field of a field
+query I
+SELECT k FROM (VALUES (1, [{'a': {'b': 2}}]), (2, [{'a': {'b': 4}}])) nested_lists(k, l) WHERE list_transform(l, lambda x: x.a.b.identity_macro()) = [4];
+----
+2
+
+# a macro with two parameters, the field is the first and a column the second
+query I
+SELECT k FROM struct_lists WHERE list_transform(l, lambda x: x.a.minus_macro(k)) = [1, 2];
+----
+1
+
+# a nested lambda whose inner body calls the macro on a field of the outer parameter
+query I
+SELECT k FROM struct_lists WHERE list_transform(l, lambda x: list_transform([10, 20], lambda y: y + x.a.identity_macro())) = [[15, 25]];
+----
+2
+
+# a prepared statement
+statement ok
+PREPARE prepared_field_call AS SELECT k FROM struct_lists WHERE list_transform(l, lambda x: x.a.identity_macro())[1] = ?::INTEGER ORDER BY k;
+
+query I
+EXECUTE prepared_field_call(2);
+----
+1
+3
+
+query I
+EXECUTE prepared_field_call(5);
+----
+2
+
+# the force_restart configs restart the database before a statement only while no prepared statement exists
+statement ok
+DEALLOCATE prepared_field_call;
+
+# a view
+statement ok
+CREATE VIEW field_call_view AS SELECT k FROM struct_lists WHERE list_transform(l, lambda x: x.a.identity_macro()) = [2, 3];
+
+query I
+SELECT k FROM field_call_view ORDER BY k;
+----
+1
+3
+
+# the SET and WHERE clauses of an UPDATE and the WHERE clause of a DELETE
+query I
+UPDATE struct_lists SET l = list_transform(l, lambda x: {'a': x.a.identity_macro() + 100}) WHERE k = 2;
+----
+1
+
+query I
+UPDATE struct_lists SET k = k + 10 WHERE list_transform(l, lambda x: x.a.identity_macro()) = [2, 3];
+----
+2
+
+query I
+DELETE FROM struct_lists WHERE len(list_filter(l, lambda x: x.a.identity_macro() IS NULL)) = 1;
+----
+1
+
+query II
+SELECT k, l FROM struct_lists ORDER BY k;
+----
+2	[{'a': 105}]
+4	[]
+5	NULL
+11	[{'a': 2}, {'a': 3}]
+13	[{'a': 2}, {'a': 3}]

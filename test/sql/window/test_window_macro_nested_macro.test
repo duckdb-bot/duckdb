@@ -1,0 +1,272 @@
+# name: test/sql/window/test_window_macro_nested_macro.test
+# description: A window macro whose body calls another macro with an aggregate hands the window to that call
+# group: [window]
+
+statement ok
+CREATE TABLE tv AS SELECT range + 1 AS v FROM range(4);
+
+statement ok
+CREATE MACRO plain_sum(x) AS sum(x);
+
+statement ok
+CREATE MACRO plain_list(x) AS list(x);
+
+statement ok
+CREATE MACRO outer_sum(x) AS plain_sum(x);
+
+query II
+SELECT plain_sum(v), outer_sum(v) FROM tv;
+----
+10	10
+
+# two levels
+query II
+SELECT v, outer_sum(v) OVER (ORDER BY v) FROM tv ORDER BY v;
+----
+1	1
+2	3
+3	6
+4	10
+
+query II
+SELECT v, outer_sum(v) OVER (PARTITION BY v % 2 ORDER BY v) FROM tv ORDER BY v;
+----
+1	1
+2	2
+3	4
+4	6
+
+# the filter and the DISTINCT of the call reach the aggregate
+query I
+SELECT DISTINCT outer_sum(v) FILTER (WHERE v > 1) OVER () FROM tv;
+----
+9
+
+query I
+SELECT DISTINCT outer_sum(DISTINCT v % 2) OVER () FROM tv;
+----
+1
+
+# three levels
+statement ok
+CREATE MACRO outer_list(x) AS plain_list(x);
+
+statement ok
+CREATE MACRO outer3_list(x) AS outer_list(x);
+
+query I
+SELECT DISTINCT outer3_list(v) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM tv;
+----
+[1, 2, 3, 4]
+
+# the inner macro lives in another schema
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE MACRO s.inner_list(x) AS list(x);
+
+statement ok
+CREATE MACRO via_schema(x) AS s.inner_list(x);
+
+query I
+SELECT DISTINCT via_schema(v) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM tv;
+----
+[1, 2, 3, 4]
+
+# the inner macro has a filter or an order of its own
+statement ok
+CREATE MACRO filtered_list(x) AS list(x) FILTER (WHERE x > 1);
+
+statement ok
+CREATE MACRO outer_filtered(x) AS filtered_list(x);
+
+query I
+SELECT DISTINCT outer_filtered(v) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM tv;
+----
+[2, 3, 4]
+
+statement ok
+CREATE MACRO ordered_list(x) AS list(x ORDER BY x DESC);
+
+statement ok
+CREATE MACRO outer_ordered(x) AS ordered_list(x);
+
+query I
+SELECT DISTINCT outer_ordered(v) OVER () FROM tv;
+----
+[4, 3, 2, 1]
+
+# scalar functions around the inner call, in the outer or in the inner macro
+statement ok
+CREATE MACRO len_list(x) AS len(plain_list(x)) + 1;
+
+query I
+SELECT DISTINCT len_list(v) OVER () FROM tv;
+----
+5
+
+statement ok
+CREATE MACRO inner_wrapped(x) AS len(list(x)) + 1;
+
+statement ok
+CREATE MACRO outer_of_wrapped(x) AS inner_wrapped(x);
+
+query I
+SELECT DISTINCT outer_of_wrapped(v) OVER () FROM tv;
+----
+5
+
+# a built-in macro over a macro
+query I
+SELECT DISTINCT geometric_mean(v) OVER () = geomean(v) OVER () FROM tv;
+----
+true
+
+# a lambda next to the inner call
+statement ok
+CREATE MACRO doubled(x) AS list_transform(plain_list(x), lambda e: e * 2);
+
+query I
+SELECT DISTINCT doubled(v) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM tv;
+----
+[2, 4, 6, 8]
+
+# a macro call inside a lambda takes no window
+statement ok
+CREATE MACRO lambda_local(x) AS list_transform([x], lambda e: plain_sum(e));
+
+statement error
+SELECT lambda_local(1) OVER ();
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# two macro calls in a body without an aggregate
+statement ok
+CREATE MACRO two_macros(x) AS plain_sum(x) + outer_sum(x);
+
+statement error
+SELECT two_macros(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# two aggregates behind the one macro call
+statement ok
+CREATE MACRO two_plain(x) AS sum(x) + max(x);
+
+statement ok
+CREATE MACRO outer_two(x) AS two_plain(x);
+
+statement error
+SELECT outer_two(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# a scalar macro holds no aggregate, alone or around one
+statement ok
+CREATE MACRO add_one(x) AS x + 1;
+
+statement ok
+CREATE MACRO outer_scalar(x) AS add_one(x);
+
+statement error
+SELECT outer_scalar(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+statement ok
+CREATE MACRO sum_plus_one(x) AS add_one(sum(x));
+
+query I
+SELECT DISTINCT sum_plus_one(v) OVER () FROM tv;
+----
+11
+
+# the arguments of a macro call are not searched for another macro call
+statement ok
+CREATE MACRO outer_add(x) AS add_one(plain_sum(x));
+
+statement error
+SELECT outer_add(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# a body with an aggregate of its own keeps its window on that aggregate
+statement ok
+CREATE MACRO discard(x) AS 0;
+
+statement ok
+CREATE MACRO with_discarded(x) AS sum(x) + discard(plain_sum(x));
+
+query I
+SELECT DISTINCT with_discarded(v) OVER () FROM tv;
+----
+10
+
+statement ok
+CREATE MACRO discarded_sum(x) AS discard(sum(x));
+
+statement ok
+CREATE MACRO with_discarded_sum(x) AS sum(x) + discarded_sum(x);
+
+query I
+SELECT DISTINCT with_discarded_sum(v) OVER () FROM tv;
+----
+10
+
+statement ok
+CREATE MACRO mixed(a) AS a + 1, (a, b) AS sum(a) + b;
+
+statement ok
+CREATE MACRO uses_mixed(x) AS mixed(sum(x));
+
+query I
+SELECT DISTINCT uses_mixed(v) OVER () FROM tv;
+----
+11
+
+# two macros with several definitions that call each other
+statement ok
+CREATE MACRO a(x) AS sum(x), (x, y) AS sum(x);
+
+statement ok
+CREATE MACRO b(x) AS a(x);
+
+statement ok
+CREATE OR REPLACE MACRO a(x) AS sum(x), (x, y) AS sum(x) + b(x);
+
+query III
+SELECT a(v), a(v, 0), b(v) FROM tv;
+----
+10	20	10
+
+statement ok
+CREATE MACRO ab(x) AS a(x) + b(x);
+
+statement error
+SELECT ab(v) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+statement ok
+CREATE MACRO ba(x) AS b(x) + a(x);
+
+statement error
+SELECT ba(v) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# two macros that call each other end at the expression depth limit, as they do without a window
+statement ok
+CREATE MACRO c1(x) AS sum(x);
+
+statement ok
+CREATE MACRO c2(x) AS c1(x);
+
+statement ok
+CREATE OR REPLACE MACRO c1(x) AS c2(x);
+
+statement error
+SELECT c2(v) OVER () FROM tv;
+----
+Max expression depth limit

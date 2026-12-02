@@ -344,6 +344,7 @@ protected:
 	virtual BindResult BindMacro(FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
 	                             unique_ptr<ParsedExpression> &expr_ptr);
 	void FindAggregateExprs(ParsedExpression &expr, vector<reference<FunctionExpression>> &exprs);
+	void FindFunctionExprs(ParsedExpression &expr, CatalogType type, vector<reference<FunctionExpression>> &exprs);
 	MacroFunction &UnfoldMacroExpression(FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                     unique_ptr<ParsedExpression> &expr, idx_t depth);
 

@@ -199,6 +199,74 @@ static bool RewriteScanConjuncts(unique_ptr<Expression> &expr, reference_set_t<c
 	return changed;
 }
 
+//! Whether two equal constants are the same value as well, since 0.0 equals -0.0
+static bool IsSameConstant(const Value &left, const Value &right) {
+	if (left.type().EqualValuesAreIdentical()) {
+		return true;
+	}
+	if (left.IsNull() || right.IsNull()) {
+		return left.IsNull() && right.IsNull();
+	}
+	switch (left.type().id()) {
+	case LogicalTypeId::FLOAT:
+		return std::signbit(FloatValue::Get(left)) == std::signbit(FloatValue::Get(right));
+	case LogicalTypeId::DOUBLE:
+		return std::signbit(DoubleValue::Get(left)) == std::signbit(DoubleValue::Get(right));
+	default:
+		return false;
+	}
+}
+
+//! Whether two equal scan filters hold the same constants as well
+static bool HoldSameConstants(const Expression &left, const Expression &right) {
+	if (left.GetExpressionClass() != right.GetExpressionClass()) {
+		return false;
+	}
+	if (left.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		return IsSameConstant(left.Cast<BoundConstantExpression>().GetValue(),
+		                      right.Cast<BoundConstantExpression>().GetValue());
+	}
+	// Optional wrappers keep their predicate in bind data rather than in the expression's children.
+	auto left_optional = ExpressionFilter::GetOptionalFilterChild(left);
+	auto right_optional = ExpressionFilter::GetOptionalFilterChild(right);
+	if (left_optional && right_optional && !HoldSameConstants(*left_optional, *right_optional)) {
+		return false;
+	}
+	vector<reference<const Expression>> left_children;
+	vector<reference<const Expression>> right_children;
+	ExpressionIterator::EnumerateChildren(left, [&](const Expression &child) { left_children.push_back(child); });
+	ExpressionIterator::EnumerateChildren(right, [&](const Expression &child) { right_children.push_back(child); });
+	if (left_children.size() != right_children.size()) {
+		return false;
+	}
+	if (left.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+		// Equal conjunctions can hold their children in another order.
+		reference_set_t<const Expression> matched;
+		for (auto &left_child : left_children) {
+			bool found = false;
+			for (auto &right_child : right_children) {
+				if (matched.find(right_child) == matched.end() && left_child.get().Equals(right_child.get()) &&
+				    HoldSameConstants(left_child.get(), right_child.get())) {
+					matched.insert(right_child);
+					found = true;
+					break;
+				}
+			}
+			if (!found) {
+				return false;
+			}
+		}
+		return true;
+	}
+	for (idx_t i = 0; i < left_children.size(); i++) {
+		if (!left_children[i].get().Equals(right_children[i].get()) ||
+		    !HoldSameConstants(left_children[i].get(), right_children[i].get())) {
+			return false;
+		}
+	}
+	return true;
+}
+
 FilterResult TableFilterSet::Finalize() {
 	for (auto &entry : *this) {
 		auto &filter = entry.Filter().Cast<ExpressionFilter>();
@@ -225,6 +293,8 @@ FilterResult TableFilterSet::Finalize() {
 			continue;
 		}
 		expression_set_t seen;
+		// A filter that expression equality cannot match is a duplicate only of a filter with the same constants.
+		vector<reference<const Expression>> unmatched;
 		reference_set_t<const Expression> removed;
 		reference_set_t<const Expression> promoted;
 		for (auto &conjunct : conjuncts) {
@@ -241,10 +311,24 @@ FilterResult TableFilterSet::Finalize() {
 				continue;
 			}
 			// Optional duplicates include the wrapper's configuration. Runtime state stays opaque.
-			if (!can_match || seen.insert(expr).second) {
-				candidates.push_back(expr);
+			bool is_duplicate = false;
+			if (can_match) {
+				is_duplicate = !seen.insert(expr).second;
 			} else {
+				for (auto &other : unmatched) {
+					if (expr.Equals(other.get()) && HoldSameConstants(expr, other.get())) {
+						is_duplicate = true;
+						break;
+					}
+				}
+				if (!is_duplicate) {
+					unmatched.push_back(expr);
+				}
+			}
+			if (is_duplicate) {
 				removed.insert(expr);
+			} else {
+				candidates.push_back(expr);
 			}
 		}
 		if (CombineScanComparisons(candidates, removed, promoted) == FilterResult::UNSATISFIABLE) {

@@ -1,0 +1,130 @@
+# name: test/optimizer/filter_pushdown/repeated_pushdown_optional_in_filter.test
+# description: A repeated filter pushdown leaves the optional filter of an IN list in a scan once
+# group: [filter_pushdown]
+
+statement ok
+CREATE TABLE t AS SELECT range::DOUBLE AS x FROM range(3);
+
+statement ok
+CREATE TABLE tf AS SELECT range::FLOAT AS x FROM range(3);
+
+statement ok
+CREATE TABLE ti AS SELECT range::INTEGER AS x FROM range(10);
+
+statement ok
+CREATE TABLE big AS SELECT range::DOUBLE AS x, range % 3 AS a, range % 5 AS b FROM range(100000);
+
+statement ok
+SET explain_output='OPTIMIZED_ONLY'
+
+# a materialized CTE makes the filter pushdown run again
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i) SELECT x FROM t, m WHERE x IN (0, 2);
+----
+logical_opt	<REGEX>:.*optional: \(x IN \(0.0, 2.0\)\).*
+
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i) SELECT x FROM t, m WHERE x IN (0, 2);
+----
+logical_opt	<!REGEX>:.*optional:.*optional:.*
+
+query I
+WITH m AS MATERIALIZED (SELECT 42 AS i) SELECT x FROM t, m WHERE x IN (0, 2) ORDER BY x;
+----
+0.0
+2.0
+
+# a FLOAT column and two equalities that become an IN list
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i) SELECT x FROM tf, m WHERE x IN (0, 2);
+----
+logical_opt	<REGEX>:.*optional: \(x IN \(0.0, 2.0\)\).*
+
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i) SELECT x FROM tf, m WHERE x IN (0, 2);
+----
+logical_opt	<!REGEX>:.*optional:.*optional:.*
+
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i) SELECT x FROM t, m WHERE x = 0 OR x = 2;
+----
+logical_opt	<!REGEX>:.*optional:.*optional:.*
+
+# lists that are equal but hold 0.0 and -0.0 stay apart, each of them once
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i)
+SELECT x FROM t, m WHERE x IN (0.0::DOUBLE, 2.0) AND x IN ('-0.0'::DOUBLE, 2.0);
+----
+logical_opt	<REGEX>:.*optional: \(x IN \(0.0, 2.0\)\) AND optional: \(x IN \('-0.0'::DOUBLE, 2.0\)\).*
+
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i)
+SELECT x FROM t, m WHERE x IN (0.0::DOUBLE, 2.0) AND x IN ('-0.0'::DOUBLE, 2.0);
+----
+logical_opt	<!REGEX>:.*optional:.*optional:.*optional:.*
+
+# equal disjunctions can hold their members in another order
+statement ok
+CREATE TABLE signs(k DOUBLE);
+
+statement ok
+INSERT INTO signs VALUES (-1), (1);
+
+query I
+WITH c AS MATERIALIZED (
+	SELECT * FROM signs
+	WHERE (signbit(k * 0.0::DOUBLE) OR k > 2.0) AND (k > 2.0 OR signbit(k * 0.0::DOUBLE))
+)
+SELECT count(*) FROM c WHERE k <> 0;
+----
+1
+
+query I
+WITH c AS MATERIALIZED (
+	SELECT * FROM signs
+	WHERE (signbit(k * 0.0::DOUBLE) OR k > 2.0) AND (k > 2.0 OR signbit(k * '-0.0'::DOUBLE))
+)
+SELECT count(*) FROM c WHERE k <> 0;
+----
+0
+
+# a correlated subquery and a lateral join are planned with a materialized CTE
+query II
+EXPLAIN SELECT x FROM t WHERE x IN (0, 2) AND EXISTS (SELECT 1 FROM ti WHERE ti.x = t.x + 1);
+----
+logical_opt	<!REGEX>:.*optional:.*optional:.*
+
+query I
+SELECT x FROM t WHERE x IN (0, 2) AND EXISTS (SELECT 1 FROM ti WHERE ti.x = t.x + 1) ORDER BY x;
+----
+0.0
+2.0
+
+query II
+EXPLAIN SELECT x, y FROM t, LATERAL (SELECT t.x + 1 AS y) l WHERE x IN (0, 2);
+----
+logical_opt	<!REGEX>:.*optional:.*optional:.*
+
+# filters of aggregates make the pushdown run again, also together with a CTE
+query II
+EXPLAIN SELECT count(DISTINCT a) FILTER (WHERE a > 0), sum(DISTINCT b) FILTER (WHERE b > 1) FROM big WHERE x IN (0, 2, 7);
+----
+logical_opt	<!REGEX>:.*optional:.*optional:.*
+
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i)
+SELECT * FROM (SELECT count(DISTINCT a) FILTER (WHERE a > 0) AS c, sum(DISTINCT b) FILTER (WHERE b > 1) AS s FROM big WHERE x IN (0, 2, 7)) q, m;
+----
+logical_opt	<REGEX>:.*optional: \(x IN \(0.0, 2.0, 7.0\)\).*
+
+query II
+EXPLAIN WITH m AS MATERIALIZED (SELECT 42 AS i)
+SELECT * FROM (SELECT count(DISTINCT a) FILTER (WHERE a > 0) AS c, sum(DISTINCT b) FILTER (WHERE b > 1) AS s FROM big WHERE x IN (0, 2, 7)) q, m;
+----
+logical_opt	<!REGEX>:.*optional:.*optional:.*
+
+query II
+WITH m AS MATERIALIZED (SELECT 42 AS i)
+SELECT c, s FROM (SELECT count(DISTINCT a) FILTER (WHERE a > 0) AS c, sum(DISTINCT b) FILTER (WHERE b > 1) AS s FROM big WHERE x IN (0, 2, 7)) q, m;
+----
+2	2

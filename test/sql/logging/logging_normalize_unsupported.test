@@ -26,9 +26,24 @@ CALL enable_logging(storage = 'memory', storage_config = {'normalize': false});
 ----
 Invalid Input Error: Unrecognized log sink config option for sink: 'InMemoryLogSink': 'normalize'
 
+statement error
+CALL enable_logging(storage = 'memory', storage_config = {'normalize': true});
+----
+Invalid Input Error: Unrecognized log sink config option for sink: 'InMemoryLogSink': 'normalize'
+
 # stdout storage writes one stream and has none either
 statement error
 CALL enable_logging(storage = 'stdout', storage_normalize = false);
+----
+Invalid Input Error: Unrecognized log sink config option for sink: 'StdOutLogSink': 'normalize'
+
+statement error
+CALL enable_logging(storage = 'stdout', storage_normalize = true);
+----
+Invalid Input Error: Unrecognized log sink config option for sink: 'StdOutLogSink': 'normalize'
+
+statement error
+CALL enable_logging(storage = 'stdout', storage_config = {'normalize': false});
 ----
 Invalid Input Error: Unrecognized log sink config option for sink: 'StdOutLogSink': 'normalize'
 

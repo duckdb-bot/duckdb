@@ -289,6 +289,21 @@ SELECT db.main.window_s1(s1(i)) OVER (ORDER BY i) FROM range(3) r(i)
 203
 306
 
+# the OVER clause is the caller's, a column or an alias in it that is named like the parameter of the macro is not replaced
+query II
+SELECT i, db.main.window_s1(i) OVER (ORDER BY x) FROM (SELECT i, -i AS x FROM range(3) r(i)) ORDER BY i
+----
+0	6
+1	5
+2	3
+
+query III
+SELECT i, -i AS x, db.main.window_s1(i) OVER (ORDER BY x) FROM range(3) r(i) ORDER BY i
+----
+0	0	6
+1	-1	5
+2	-2	3
+
 # a column of the body of a window macro is named as in a scalar call, with the argument and without the qualification
 # the constant argument is a default, written in the call it is a parameter under prepared statement verification
 query T
@@ -567,3 +582,40 @@ query I
 SELECT near_db.near_scalar()
 ----
 10
+
+# what the substitution of the arguments looks up in the body is looked up in the macro's database first as well
+# first is a macro there and an aggregate where the macro is called, its lambda parameter is named like one of the macro
+statement ok
+ATTACH ':memory:' AS lambda_db;
+
+statement ok
+CREATE MACRO lambda_db.first(l, f) AS list_transform(l, f);
+
+statement ok
+CREATE MACRO lambda_db.lambda_scalar(l, x) AS first(l, lambda x: x + 1);
+
+statement ok
+CREATE MACRO lambda_db.lambda_table(l, x) AS TABLE SELECT first(l, lambda x: x + 1) AS r;
+
+statement ok
+CREATE MACRO lambda_db.lambda_window(l, x) AS sum(x) + first(l, lambda x: x + 1)[1];
+
+query T
+SELECT lambda_db.lambda_scalar([1, 2], 100)
+----
+[2, 3]
+
+query T
+SELECT * FROM lambda_db.lambda_table([1, 2], 100)
+----
+[2, 3]
+
+query I
+SELECT lambda_db.lambda_window([1, 2], 100)
+----
+102
+
+query I
+SELECT lambda_db.main.lambda_window([1, 2], 100) OVER ()
+----
+102

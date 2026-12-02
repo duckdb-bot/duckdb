@@ -1,0 +1,118 @@
+# name: test/sql/function/list/lambdas/lambda_field_in_having.test
+# description: A field of a lambda parameter in the HAVING clause is read from the parameter
+# group: [lambdas]
+
+query I
+SELECT count(*) FROM range(1) HAVING list_transform([{'a': 2}], lambda x: x.a) = [2];
+----
+1
+
+query I
+SELECT count(*) FROM range(1) HAVING list_transform([{'a': 2}], lambda x: x.a) = [3];
+----
+
+query I
+SELECT range FROM range(3) GROUP BY range HAVING list_transform([{'a': 2}], lambda x: x.a) = [2] ORDER BY range;
+----
+0
+1
+2
+
+# with GROUP BY ALL the field does not become a group
+query I
+SELECT range FROM range(3) GROUP BY ALL HAVING list_transform([{'a': 2}], lambda x: x.a) = [2] ORDER BY range;
+----
+0
+1
+2
+
+query I
+SELECT count(*) FROM range(3) GROUP BY ALL HAVING list_transform([{'a': 2}], lambda x: x.a) = [2];
+----
+3
+
+# a select list alias with the name of the parameter
+query I
+SELECT {'a': 42} AS z FROM range(1) GROUP BY ALL HAVING list_transform([{'a': 2}], lambda z: z.a) = [2];
+----
+{'a': 42}
+
+# nested fields, several parameters and the other lambda functions
+query I
+SELECT count(*) FROM range(1) HAVING list_transform([{'a': {'b': 3}}], lambda x: x.a.b) = [3];
+----
+1
+
+query I
+SELECT range FROM range(1) GROUP BY ALL HAVING list_transform([{'a': {'b': 3}}], lambda x: x.a.b) = [3];
+----
+0
+
+query I
+SELECT count(*) FROM range(1) HAVING list_transform([{'a': 2}], lambda x, i: x.a + i) = [3];
+----
+1
+
+query I
+SELECT count(*) FROM range(1) HAVING len(list_filter([{'a': 2}, {'a': 5}], lambda x: x.a > 3)) = 1;
+----
+1
+
+query I
+SELECT count(*) FROM range(1) HAVING list_reduce([{'a': 2}, {'a': 5}], lambda acc, x: {'a': acc.a + x.a}) = {'a': 7};
+----
+1
+
+query I
+SELECT count(*) FROM range(1) HAVING [x.a FOR x IN [{'a': 2}]] = [2];
+----
+1
+
+# a function called on the field
+statement ok
+CREATE MACRO identity_macro(p) AS p;
+
+query I
+SELECT count(*) FROM range(1) HAVING list_transform([{'a': -2}], lambda x: x.a.abs() + x.a.identity_macro()) = [0];
+----
+1
+
+# a group of the query next to the field
+query I
+SELECT range FROM range(3) GROUP BY range HAVING list_transform([{'a': 2}], lambda x: x.a + range) = [3];
+----
+1
+
+# in a subquery, also with a column of the enclosing query
+query I
+SELECT (SELECT count(*) FROM range(1) HAVING list_transform([{'a': 2}], lambda x: x.a) = [2]);
+----
+1
+
+query I
+SELECT (SELECT count(*) FROM range(1) HAVING list_transform([{'a': 2}], lambda x: x.a + o.v) = [5]) FROM (SELECT 3 AS v) o;
+----
+1
+
+statement ok
+PREPARE field_in_having AS SELECT range FROM range(1) GROUP BY ALL HAVING list_transform([{'a': 2}], lambda x: x.a) = [?];
+
+query I
+EXECUTE field_in_having(2);
+----
+0
+
+query I
+EXECUTE field_in_having(3);
+----
+
+# a column of a table with the name of the parameter comes first, as in the other clauses
+statement error
+SELECT count(*) FROM (SELECT 1 AS a) x HAVING list_transform([{'a': 2}], lambda x: x.a) = [2];
+----
+column "a" must appear in the GROUP BY clause or be used in an aggregate function
+
+query I
+SELECT count(*) FROM (SELECT 1 AS a) x GROUP BY ALL HAVING list_transform([{'a': 2}], lambda x: x.a) = [1];
+----
+1

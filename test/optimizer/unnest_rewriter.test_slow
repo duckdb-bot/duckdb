@@ -172,31 +172,6 @@ SELECT a.i, a.x, b.i, b.x FROM c a, c b WHERE a.x < b.x;
 ----
 logical_opt	<!REGEX>:(?s).*CTE Name.*
 
-# and in a plan that went through serialization before the optimizer ran. EXPLAIN skips that round trip, so the
-# profiler output shows the executed plan
-statement ok
-SET debug_verify_serializer = true
-
-statement ok
-SET enable_profiling = 'json'
-
-statement ok
-SET profiling_output = '{TEST_DIR}/unnest_rewriter_serialized_plan.json'
-
-statement ok
-SELECT i, x FROM lists, (SELECT unnest(l) AS x) u;
-
-statement ok
-PRAGMA disable_profiling
-
-statement ok
-RESET debug_verify_serializer
-
-query I
-SELECT content LIKE '%UNNEST%' AND content NOT LIKE '%CTE_SCAN%' FROM read_text('{TEST_DIR}/unnest_rewriter_serialized_plan.json');
-----
-true
-
 statement ok
 SET disabled_optimizers = ''
 

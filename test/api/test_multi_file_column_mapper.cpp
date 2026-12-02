@@ -8,6 +8,10 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 
 using namespace duckdb;
@@ -156,6 +160,50 @@ TEST_CASE("A file column that equals its result column is mapped without remap_s
 		REQUIRE(reader_data.expressions.size() == 1);
 		REQUIRE(reader_data.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION);
 		REQUIRE(reader_data.expressions[0]->Cast<BoundFunctionExpression>().Function().GetName() == "remap_struct");
+	}
+	SECTION("A struct whose list has no field id for its element is referenced directly") {
+		auto id_list_type = LogicalType::LIST(LogicalType::BIGINT);
+		auto id_struct_type = LogicalType::STRUCT({{"a", LogicalType::BIGINT}, {"l", id_list_type}});
+		auto global_column = Field("s", id_struct_type, 1);
+		global_column.children.push_back(Field("a", LogicalType::BIGINT, 2));
+		global_column.children.push_back(Field("l", id_list_type, 3));
+		auto local_list = Field("l", id_list_type, 3);
+		local_list.children.push_back(Field("element", LogicalType::BIGINT, 4));
+		auto local_column = Field("s", id_struct_type, 1);
+		local_column.children.push_back(Field("a", LogicalType::BIGINT, 2));
+		local_column.children.push_back(local_list);
+		columns.push_back(global_column);
+		reader->columns.push_back(local_column);
+		REQUIRE(mapper.CreateMapping(MultiFileColumnMappingMode::BY_FIELD_ID) == ReaderInitializeType::INITIALIZED);
+		REQUIRE(reader_data.expressions.size() == 1);
+		REQUIRE(reader_data.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_REF);
+	}
+	SECTION("A filter on a list, a map or a variant reaches the reader without an expression") {
+		// a file describes the element of a list, the entries of a map and the parts of a variant
+		auto column_type =
+		    GENERATE(LogicalType::LIST(LogicalType::BIGINT),
+		             LogicalType::MAP(LogicalType::VARCHAR, LogicalType::BIGINT), LogicalType::VARIANT());
+		auto file_column = MultiFileColumnDefinition::CreateNested(Identifier("c"), column_type);
+		if (column_type.id() == LogicalTypeId::VARIANT) {
+			file_column.children.emplace_back("metadata", LogicalType::BLOB);
+			file_column.children.emplace_back("value", LogicalType::BLOB);
+		}
+		columns.push_back(MultiFileColumnDefinition::CreateFromNameAndType(Identifier("c"), column_type));
+		reader->columns.push_back(file_column);
+		// a comparison of the column with itself is a filter that the mapper can hand on but not convert
+		TableFilterSet filters;
+		auto comparison = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+		                                                    make_uniq<BoundReferenceExpression>(column_type, 0ULL),
+		                                                    make_uniq<BoundReferenceExpression>(column_type, 0ULL));
+		filters.SetFilterByColumnIndex(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(comparison)));
+		MultiFileColumnMapper filter_mapper(*con.context, multi_file_reader, reader_data, columns, indexes, &filters,
+		                                    files, virtual_columns);
+		REQUIRE(filter_mapper.CreateMapping(MultiFileColumnMappingMode::BY_NAME) == ReaderInitializeType::INITIALIZED);
+		REQUIRE(reader_data.expressions.size() == 1);
+		REQUIRE(reader_data.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_REF);
+		REQUIRE(reader->filters);
+		REQUIRE(reader->filters->HasFilter(ProjectionIndex(0)));
+		REQUIRE(reader->expression_map.empty());
 	}
 	con.Rollback();
 	REQUIRE_NO_FAIL(con.Query("SELECT 42"));

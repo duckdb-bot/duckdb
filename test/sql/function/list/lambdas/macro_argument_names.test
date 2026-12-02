@@ -1,0 +1,629 @@
+# name: test/sql/function/list/lambdas/macro_argument_names.test
+# description: A name in a macro argument refers to what it refers to at the macro call, also in a lambda of the macro
+# group: [lambdas]
+
+statement ok
+CREATE MACRO addn(l, n) AS list_transform(l, lambda x: x + n);
+
+statement ok
+CREATE TABLE c AS SELECT 100 AS x;
+
+statement ok
+CREATE TABLE cy AS SELECT 100 AS y;
+
+# a column with the name of the lambda parameter
+
+query II
+SELECT x, addn([1, 2], x) FROM c WHERE addn([1, 2], x) = [101, 102];
+----
+100	[101, 102]
+
+query I
+SELECT count(*) FROM c WHERE addn([1, 2], x) = [2, 4];
+----
+0
+
+query I
+SELECT count(*) FROM c JOIN (SELECT 1 AS k) d ON addn([1, 2], x) = [101, 102];
+----
+1
+
+query I
+SELECT d.k FROM c LEFT JOIN (SELECT 1 AS k) d ON addn([1, 2], x) = [2, 4];
+----
+NULL
+
+query I
+SELECT (SELECT count(*) FROM c WHERE addn([1, 2], x) = [101, 102]);
+----
+1
+
+query I
+SELECT EXISTS (SELECT 1 FROM c WHERE addn([1, 2], x) = [101, 102]);
+----
+true
+
+query I
+SELECT k FROM (SELECT count(*) AS k FROM c WHERE addn([1, 2], x) = [101, 102]);
+----
+1
+
+# a column of an enclosing query
+
+query I
+SELECT (SELECT count(*) FROM (SELECT 1 AS k) d WHERE addn([1, 2], x) = [101, 102]) FROM c;
+----
+1
+
+query I
+SELECT (SELECT addn([1, 2], x)) FROM c;
+----
+[101, 102]
+
+# an argument that is more than the name
+
+query IIIII
+SELECT addn([1, 2], x + 0), addn([1, 2], (x)), addn([1, 2], x::BIGINT), addn([1, 2], "x"), addn([1, 2], n := x)
+FROM c
+WHERE addn([1, 2], x + 0) = [101, 102]
+  AND addn([1, 2], (x)) = [101, 102]
+  AND addn([1, 2], x::BIGINT) = [101, 102]
+  AND addn([1, 2], "x") = [101, 102]
+  AND addn([1, 2], n := x) = [101, 102];
+----
+[101, 102]	[101, 102]	[101, 102]	[101, 102]	[101, 102]
+
+query I
+SELECT count(*) FROM c WHERE addn([1, 2], CASE WHEN x > 0 THEN coalesce(x, 0) ELSE 0 END) = [101, 102];
+----
+1
+
+# a call on the name
+
+query I
+SELECT count(*) FROM c WHERE addn([1, 2], x.abs()) = [101, 102];
+----
+1
+
+# a field of the name
+
+statement ok
+CREATE TABLE cs AS SELECT {'a': 100} AS x;
+
+query I
+SELECT count(*) FROM cs WHERE addn([1, 2], x.a) = [101, 102];
+----
+1
+
+# a column of a USING join
+
+query I
+SELECT count(*) FROM c JOIN (SELECT 100 AS x) d USING (x) WHERE addn([1, 2], x) = [101, 102];
+----
+1
+
+# a name that is ambiguous at the call
+
+statement error
+SELECT count(*) FROM c, (SELECT 100 AS x) d WHERE addn([1, 2], x) = [101, 102];
+----
+Ambiguous reference to column name "x"
+
+# the parameter of a lambda around the call
+
+query II
+SELECT list_transform([10, 20], lambda x: addn([1, 2], x)), list_transform([10, 20], lambda z: addn([1, 2], z));
+----
+[[11, 12], [21, 22]]	[[11, 12], [21, 22]]
+
+query I
+SELECT list_transform([[10], [20]], lambda x: list_transform(x, lambda x: addn([1, 2], x)));
+----
+[[[11, 12]], [[21, 22]]]
+
+query I
+SELECT list_transform([10, 20], lambda x: list_transform([1], lambda y: addn([1, 2], x)));
+----
+[[[11, 12]], [[21, 22]]]
+
+query I
+SELECT count(*) FROM c WHERE list_transform([1, 2], lambda x: addn([x], x)[1]) = [2, 4];
+----
+1
+
+# a select list alias
+
+query II
+SELECT y AS x, addn([1, 2], x) FROM cy;
+----
+100	[101, 102]
+
+query I
+SELECT y AS x FROM cy WHERE addn([1, 2], x) = [101, 102];
+----
+100
+
+query I
+SELECT y AS x FROM cy GROUP BY ALL HAVING addn([1, 2], x) = [101, 102];
+----
+100
+
+query I
+SELECT y AS x FROM cy QUALIFY row_number() OVER () = 1 AND addn([1, 2], x) = [101, 102];
+----
+100
+
+# a name that refers to nothing at the call is not found
+
+statement error
+SELECT addn([1, 2], x);
+----
+Referenced column "x"
+
+# the select alias of the same item cannot be referenced
+
+statement error
+SELECT addn([1, 2], x) AS x;
+----
+cannot be referenced before it is defined
+
+# an alias in an expression of the GROUP BY cannot be referenced either
+
+statement error
+SELECT y AS x, addn([1, 2], x) AS r FROM cy GROUP BY x, r;
+----
+aliases cannot be used as part of an expression in the GROUP BY
+
+# other statements
+
+statement ok
+CREATE TABLE u AS SELECT 100 AS x, NULL::INTEGER[] AS r;
+
+statement ok
+UPDATE u SET r = addn([1, 2], x) WHERE addn([1, 2], x) = [101, 102];
+
+query II
+SELECT x, r FROM u;
+----
+100	[101, 102]
+
+query I
+UPDATE u SET x = x RETURNING addn([1, 2], x);
+----
+[101, 102]
+
+statement ok
+DELETE FROM u WHERE addn([1, 2], x) = [2, 4];
+
+query I
+SELECT count(*) FROM u;
+----
+1
+
+# other lambdas in the macro
+
+statement ok
+CREATE MACRO keepn(l, n) AS list_filter(l, lambda x: x < n);
+
+query I
+SELECT count(*) FROM c WHERE keepn([1, 200], x) = [1];
+----
+1
+
+statement ok
+CREATE MACRO sumn(l, n) AS list_reduce(l, lambda acc, x: acc + x + n);
+
+query I
+SELECT count(*) FROM c WHERE sumn([1, 2], x) = 103;
+----
+1
+
+statement ok
+CREATE TABLE ci AS SELECT 100 AS i;
+
+statement ok
+CREATE MACRO addi(l, n) AS list_transform(l, lambda x, i: x + i + n);
+
+query I
+SELECT count(*) FROM ci WHERE addi([1, 2], i) = [102, 104];
+----
+1
+
+statement ok
+CREATE MACRO nested(l, n) AS list_transform(l, lambda y: list_transform([y], lambda x: x + n));
+
+query II
+SELECT (SELECT count(*) FROM c WHERE nested([1, 2], x) = [[101], [102]]),
+       (SELECT count(*) FROM cy WHERE nested([1, 2], y) = [[101], [102]]);
+----
+1	1
+
+statement ok
+CREATE MACRO compn(l, n) AS [x + n FOR x IN l];
+
+query I
+SELECT count(*) FROM c WHERE compn([1, 2], x) = [101, 102];
+----
+1
+
+statement ok
+CREATE MACRO lsum(l, n) AS list_transform(l, lambda x: list_sum(n) + x);
+
+query I
+SELECT count(*) FROM (SELECT [1, 2] AS x) WHERE lsum([10], x) = [13];
+----
+1
+
+statement ok
+CREATE MACRO subn(l, n) AS (SELECT list_transform(l, lambda x: x + n));
+
+query I
+SELECT count(*) FROM c WHERE subn([1, 2], x) = [101, 102];
+----
+1
+
+# a lambda as argument
+
+statement ok
+CREATE MACRO applyn(l, f) AS list_transform(l, lambda x: list_transform([x], f)[1]);
+
+query I
+SELECT count(*) FROM c WHERE applyn([1, 2], lambda y: y + x) = [101, 102];
+----
+1
+
+query I
+SELECT count(*) FROM c WHERE applyn([1, 2], lambda x: x + 1) = [2, 3];
+----
+1
+
+# a macro in a macro
+
+statement ok
+CREATE MACRO passn(l, x) AS addn(l, x);
+
+query II
+SELECT (SELECT count(*) FROM c WHERE passn([1, 2], x) = [101, 102]),
+       (SELECT count(*) FROM cy WHERE passn([1, 2], y) = [101, 102]);
+----
+1	1
+
+statement ok
+CREATE MACRO inn(l, m) AS list_transform(l, lambda x: addn([x], m)[1]);
+
+query I
+SELECT count(*) FROM c WHERE inn([1, 2], x) = [101, 102];
+----
+1
+
+# a table macro
+
+statement ok
+CREATE MACRO taddn(l, n) AS TABLE SELECT list_transform(l, lambda x: x + n) AS r;
+
+query I
+SELECT (SELECT r FROM taddn([1, 2], x)) FROM c;
+----
+[101, 102]
+
+query I
+SELECT t.r FROM c, taddn([1, 2], x) t;
+----
+[101, 102]
+
+# a function without parentheses
+
+statement ok
+CREATE MACRO adduser(l, n) AS list_transform(l, lambda "user": "user" || n);
+
+query I
+SELECT adduser(['a'], user) = ['a' || user];
+----
+true
+
+# a group by alias
+
+query I
+SELECT y AS x FROM cy GROUP BY x HAVING addn([1, 2], x) = [101, 102];
+----
+100
+
+query I
+SELECT count(*) FROM c WHERE addn([1, 2], x) = [101, 102] GROUP BY addn([1, 2], x);
+----
+1
+
+# a lateral subquery, a value list and a recursive query
+
+query I
+SELECT r FROM c, LATERAL (SELECT addn([1, 2], x) AS r);
+----
+[101, 102]
+
+query I
+SELECT x FROM (VALUES (100)) v(x) WHERE addn([1, 2], x) = [101, 102];
+----
+100
+
+query I
+WITH RECURSIVE r(x) AS (
+	SELECT 100
+	UNION ALL
+	SELECT x + 1 FROM r WHERE x < 101 AND addn([1], x) = [101]
+)
+SELECT count(*) FROM r;
+----
+2
+
+# a prepared statement and a view
+
+statement ok
+PREPARE p AS SELECT count(*) FROM c WHERE addn([1, 2], x) = $1;
+
+query I
+EXECUTE p([101, 102]);
+----
+1
+
+statement ok
+CREATE VIEW v AS SELECT x FROM c WHERE addn([1, 2], x) = [101, 102];
+
+query I
+SELECT x FROM v;
+----
+100
+
+# the row of a table
+
+statement ok
+CREATE MACRO rown(l, n) AS list_transform(l, lambda x: n.a + x);
+
+query I
+SELECT count(*) FROM (SELECT 100 AS a) x WHERE rown([1, 2], x) = [101, 102];
+----
+1
+
+# the name in another case and a quoted name
+
+statement ok
+CREATE MACRO addu(l, n) AS list_transform(l, lambda X: X + n);
+
+query I
+SELECT count(*) FROM c WHERE addu([1, 2], x) = [101, 102];
+----
+1
+
+statement ok
+CREATE TABLE cq AS SELECT 100 AS "a b";
+
+statement ok
+CREATE MACRO addq(l, n) AS list_transform(l, lambda "a b": "a b" + n);
+
+query I
+SELECT count(*) FROM cq WHERE addq([1, 2], "a b") = [101, 102];
+----
+1
+
+# both parameters of a lambda
+
+statement ok
+CREATE TABLE cxy AS SELECT 100 AS x, 1000 AS y;
+
+statement ok
+CREATE MACRO addxy(l, n) AS list_transform(l, lambda x, y: x + y + n);
+
+query I
+SELECT count(*) FROM cxy WHERE addxy([1, 2], x + y) = [1102, 1104];
+----
+1
+
+# a reduce with an initial value and an invoke
+
+statement ok
+CREATE MACRO redn(l, n) AS list_reduce(l, lambda acc, x: acc + x + n, 0);
+
+query I
+SELECT count(*) FROM c WHERE redn([1, 2], x) = 203;
+----
+1
+
+statement ok
+CREATE MACRO inv(n) AS invoke(lambda x: x + n, 1);
+
+query I
+SELECT count(*) FROM c WHERE inv(x) = 101;
+----
+1
+
+# what the lambda does with its parameter stays the same
+
+statement ok
+CREATE MACRO shadow(l, n) AS list_transform(l, lambda x: list_transform([x], lambda x: x + n)[1]);
+
+query I
+SELECT count(*) FROM c WHERE shadow([1, 2], x) = [101, 102];
+----
+1
+
+statement ok
+CREATE MACRO outerp(l, n) AS list_transform(l, lambda x: list_transform([10], lambda y: x + y + n)[1]);
+
+query I
+SELECT count(*) FROM c WHERE outerp([1, 2], x) = [111, 112];
+----
+1
+
+statement ok
+CREATE MACRO fieldn(l, n) AS list_transform(l, lambda x: x.a + n);
+
+query I
+SELECT count(*) FROM c WHERE fieldn([{'a': 1}], x) = [101];
+----
+1
+
+statement ok
+CREATE MACRO absn(l, n) AS list_transform(l, lambda x: x.abs() + n);
+
+query I
+SELECT count(*) FROM c WHERE absn([-1], x) = [101];
+----
+1
+
+statement ok
+CREATE MACRO subscriptn(l, n) AS list_transform(l, lambda x: x[1] + n);
+
+query I
+SELECT count(*) FROM c WHERE subscriptn([[1]], x) = [101];
+----
+1
+
+# a macro in a lambda of a macro that is called in a lambda
+
+query I
+SELECT list_transform([10, 20], lambda x: inn([1, 2], x));
+----
+[[11, 12], [21, 22]]
+
+# a table macro whose lambda calls a function on its parameter
+
+statement ok
+CREATE MACRO tabsn(l, n) AS TABLE SELECT list_transform(l, lambda x: x.abs() + n) AS r;
+
+query I
+SELECT t.r FROM c, tabsn([-1], x) t;
+----
+[101]
+
+statement ok
+CREATE MACRO tfabsn(l, n) AS TABLE SELECT list_transform(l, lambda x: x.a.abs() + n) AS r;
+
+query I
+SELECT t.r FROM c, tfabsn([{'a': -1}], x) t;
+----
+[101]
+
+statement ok
+CREATE MACRO tfieldn(l, n) AS TABLE SELECT list_transform(l, lambda x: x.a + n) AS r;
+
+query I
+SELECT t.r FROM c, tfieldn([{'a': 1}], x) t;
+----
+[101]
+
+# the parameter only gets another name when an argument that the lambda uses holds that name
+
+statement ok
+CREATE MACRO tname(l, n) AS TABLE SELECT list_transform(l, lambda x: x + n);
+
+statement ok
+CREATE TABLE cn AS SELECT [1, 2] AS l, 5 AS k, 100 AS x;
+
+statement ok
+CREATE TABLE cl AS SELECT [1, 2] AS x, 5 AS k;
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, tname(l, k) t);
+----
+list_transform(l, (lambda x: (x + k)))
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cl, tname(x, k) t);
+----
+list_transform(x, (lambda x: (x + k)))
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, tname(l, x) t);
+----
+list_transform(l, (lambda __lambda_x: (__lambda_x + x)))
+
+query I
+SELECT t.* FROM cn, tname(l, x) t;
+----
+[101, 102]
+
+# the new name is one that the lambda and the arguments do not use
+
+statement ok
+CREATE TABLE fresh AS SELECT 100 AS x, 1000 AS __lambda_x;
+
+statement ok
+CREATE MACRO freshn(l, n) AS list_transform(l, lambda x: x + n + __lambda_x);
+
+query I
+SELECT count(*) FROM fresh WHERE freshn([1, 2], x) = [1101, 1102];
+----
+1
+
+query I
+SELECT count(*) FROM fresh WHERE addn([1, 2], x + __lambda_x) = [1101, 1102];
+----
+1
+
+query I
+SELECT count(*) FROM fresh WHERE addn([1, 2], x + __lambda_x.abs()) = [1101, 1102];
+----
+1
+
+# a function in a schema with the name of the parameter stays that function
+
+statement ok
+CREATE SCHEMA x;
+
+statement ok
+CREATE MACRO x.only_here(a) AS a + 1000;
+
+statement ok
+CREATE MACRO schemacall(l, n) AS list_transform(l, lambda x: x.only_here(1) + n);
+
+query II
+SELECT schemacall([0], 5), schemacall([0], x) FROM c WHERE schemacall([0], x) = [1101];
+----
+[1006]	[1101]
+
+# with a table of the parameter's name, the lambda reads its parameter once the parameter has another name
+
+statement ok
+CREATE TABLE xt AS SELECT 5 AS a, 100 AS b;
+
+query I
+SELECT count(*) FROM xt x WHERE fieldn([{'a': 1}], x.b) = [101];
+----
+1
+
+require json
+
+# a JSON arrow on a name of the macro call
+
+statement ok
+CREATE TABLE js AS SELECT '{"k": 1}'::JSON AS x;
+
+statement ok
+CREATE MACRO in_function(x) AS json_extract_string(x -> 'k', '$');
+
+query II
+SELECT in_function(x), (SELECT count(*) FROM js WHERE in_function(x) = '1') FROM js;
+----
+1	1
+
+query I
+SELECT count(*) FROM js WHERE addn([1, 2], (x -> 'k')::INTEGER) = [2, 3];
+----
+1
+
+# a JSON arrow on the parameter
+
+statement ok
+CREATE MACRO jl(l, n) AS list_transform(l, lambda x: (x -> 'k')::INTEGER + n);
+
+query I
+SELECT count(*) FROM c WHERE jl(['{"k": 1}'::JSON], x) = [101];
+----
+1
+
+statement ok
+CREATE MACRO jf(l, n) AS list_transform(l, lambda x: json_extract_string(x -> 'k', '$')::INTEGER + n);
+
+query I
+SELECT count(*) FROM c WHERE jf(['{"k": 1}'::JSON], x) = [101];
+----
+1

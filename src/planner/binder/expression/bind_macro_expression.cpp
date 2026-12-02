@@ -1,3 +1,4 @@
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -20,8 +21,121 @@
 
 namespace duckdb {
 
+//! The name a call such as name.function() is made on, if the function is qualified
+static optional_ptr<const Identifier> CallQualifier(const FunctionExpression &function) {
+	auto &path = function.GetQualifiedName().Path();
+	if (path.size() < 2) {
+		return nullptr;
+	}
+	return path[0];
+}
+
+//! Collects the names of the column references and the qualifiers of the calls in the expression
+static void CollectNames(ParsedExpression &expr, identifier_set_t &names) {
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		for (auto &name : expr.Cast<ColumnRefExpression>().ColumnNames()) {
+			names.insert(name);
+		}
+		return;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto qualifier = CallQualifier(expr.Cast<FunctionExpression>());
+		if (qualifier) {
+			names.insert(*qualifier);
+		}
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { CollectNames(child, names); });
+}
+
+//! Whether the function binds lambdas, so that an arrow in its arguments is a lambda and cannot be the JSON operator
+static bool BindsLambdas(optional_ptr<CatalogEntry> entry) {
+	if (!entry || entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+		return false;
+	}
+	return entry->Cast<ScalarFunctionCatalogEntry>().functions.functions.front()->HasBindLambdaCallback();
+}
+
+//! Whether a column reference in the expression starts with the name, or a call in it is qualified with the name
+static bool StartsWithName(ParsedExpression &expr, const Identifier &name) {
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		return expr.Cast<ColumnRefExpression>().ColumnNames()[0] == name;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto qualifier = CallQualifier(expr.Cast<FunctionExpression>());
+		if (qualifier && *qualifier == name) {
+			return true;
+		}
+	}
+	bool result = false;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { result = result || StartsWithName(child, name); });
+	return result;
+}
+
+void ExpressionBinder::RenameLambdaParameter(ParsedExpression &expr, const Identifier &name,
+                                             const Identifier &new_name) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::COLUMN_REF: {
+		auto &column_names = expr.Cast<ColumnRefExpression>().ColumnNamesMutable();
+		if (column_names[0] == name) {
+			column_names[0] = new_name;
+		}
+		return;
+	}
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		auto qualifier = CallQualifier(function);
+		if (!qualifier || *qualifier != name) {
+			break;
+		}
+		// the call is made on the parameter, as in x.lower(), if the function is found without the qualifier
+		EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function.FunctionName()));
+		if (GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL)) {
+			auto path = function.GetQualifiedName().Path();
+			path[0] = new_name;
+			function.SetQualifiedName(QualifiedName::FromPath(std::move(path)));
+		}
+		break;
+	}
+	default:
+		break;
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { RenameLambdaParameter(child, name, new_name); });
+}
+
+Identifier ExpressionBinder::RenameCapturingLambdaParameter(LambdaExpression &lambda_expr, const Identifier &name) {
+	D_ASSERT(macro_binding && macro_binding->arguments);
+	auto &parameter_names = macro_binding->GetColumnNames();
+	auto &arguments = *macro_binding->arguments;
+	identifier_set_t used_names;
+	CollectNames(lambda_expr, used_names);
+	bool captures = false;
+	for (idx_t i = 0; i < arguments.size() && !captures; i++) {
+		if (used_names.find(parameter_names[i]) == used_names.end()) {
+			// the lambda does not use the parameter of this argument
+			continue;
+		}
+		captures = StartsWithName(*arguments[i], name);
+	}
+	if (!captures) {
+		return name;
+	}
+	// a name that neither the lambda nor an argument uses
+	for (auto &argument : arguments) {
+		CollectNames(*argument, used_names);
+	}
+	Identifier new_name("__lambda_" + name.GetIdentifierName());
+	for (idx_t suffix = 1; used_names.find(new_name) != used_names.end(); suffix++) {
+		new_name = Identifier("__lambda_" + name.GetIdentifierName() + "_" + to_string(suffix));
+	}
+	RenameLambdaParameter(*lambda_expr.LeftMutable(), name, new_name);
+	RenameLambdaParameter(*lambda_expr.RightMutable(), name, new_name);
+	return new_name;
+}
+
 void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &function,
-                                                      vector<identifier_set_t> &lambda_params) {
+                                                      vector<identifier_set_t> &lambda_params, bool binds_lambdas) {
 	for (auto &child : function.GetArgumentsMutable()) {
 		if (child.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
 			ReplaceMacroParameters(child.GetExpressionMutable(), lambda_params);
@@ -41,11 +155,18 @@ void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &functi
 			continue;
 		}
 
+		// an arrow can be the JSON operator, unless the function binds lambdas
+		const bool is_lambda = binds_lambdas || lambda_expr.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD;
+
 		// Push the lambda parameter names of this level.
 		lambda_params.emplace_back();
 		for (const auto &column_ref_expr : column_ref_expressions) {
-			const auto &column_ref = column_ref_expr.get().Cast<ColumnRefExpression>();
-			lambda_params.back().emplace(column_ref.GetName());
+			auto parameter_name = column_ref_expr.get().Cast<ColumnRefExpression>().GetName();
+			if (is_lambda) {
+				// a name in a macro argument refers to what it refers to at the macro call, not to this parameter
+				parameter_name = RenameCapturingLambdaParameter(lambda_expr, parameter_name);
+			}
+			lambda_params.back().emplace(parameter_name);
 		}
 
 		// Only replace in the RHS of the expression.
@@ -89,7 +210,7 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 			EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName());
 			auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
 			if (!entry || entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
-				return ReplaceMacroParametersInLambda(function, lambda_params);
+				return ReplaceMacroParametersInLambda(function, lambda_params, BindsLambdas(entry));
 			}
 		}
 		break;

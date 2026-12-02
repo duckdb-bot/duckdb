@@ -246,8 +246,15 @@ public:
 	//! Recursively replaces macro parameters with the provided input parameters.
 	void ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params);
 	//! Enables special-handling of lambda parameters during macro replacement by tracking them in the lambda_params
-	//! vector.
-	void ReplaceMacroParametersInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params);
+	//! vector. With binds_lambdas, an arrow in the arguments is a lambda and cannot be the JSON operator
+	void ReplaceMacroParametersInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params,
+	                                    bool binds_lambdas);
+	//! Gives a lambda parameter of a macro another name if a macro argument that is replaced in the lambda holds the
+	//! name, so that the lambda does not capture it. Returns the name the parameter has afterwards
+	Identifier RenameCapturingLambdaParameter(LambdaExpression &lambda_expr, const Identifier &name);
+	//! Renames a lambda parameter in its lambda. A lambda inside that declares the name again is renamed with it, so
+	//! what its references refer to stays the same
+	void RenameLambdaParameter(ParsedExpression &expr, const Identifier &name, const Identifier &new_name);
 
 	static LogicalType GetExpressionReturnType(const Expression &expr);
 

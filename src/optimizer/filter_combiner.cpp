@@ -16,6 +16,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/table_filter.hpp"
@@ -129,8 +130,8 @@ void FilterCombiner::DeduplicateFilters(vector<unique_ptr<Expression>> &filters)
 	expression_set_t seen;
 	vector<unique_ptr<Expression>> unique_filters;
 	for (auto &filter : filters) {
-		if (!filter->IsVolatile() && !filter->CanThrow() && CanMatchExpression(*filter) &&
-		    !seen.insert(*filter).second) {
+		if (!filter->IsVolatile() && !filter->CanThrow() && !ExpressionBarrier::Contains(*filter) &&
+		    CanMatchExpression(*filter) && !seen.insert(*filter).second) {
 			continue;
 		}
 		unique_filters.push_back(std::move(filter));
@@ -549,6 +550,7 @@ void FilterCombiner::AddNotDistinctFromConstants() {
 }
 
 void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Expression> filter)> &callback) {
+	DeduplicateFilters(remaining_filters);
 	AddNotDistinctFromConstants();
 	vector<unique_ptr<Expression>> inferred;
 	{
@@ -1223,6 +1225,12 @@ FilterPushdownResult FilterCombiner::TryPushdownOrClause(TableFilterSet &table_f
 			conj_filter->GetChildrenMutable().push_back(
 			    CreateComparisonExpression(*column_ref, comparison_type, const_val->GetValue()));
 		}
+	}
+	if (conj_filter->GetChildren().empty()) {
+		// every child compares with a NULL constant - the OR can never be true: fold it to false
+		auto false_expr = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+		table_filters.PushFilter(proj_id, CreateOptionalExpressionFilter(std::move(false_expr), col_type));
+		return FilterPushdownResult::PUSHED_DOWN_PARTIALLY;
 	}
 	if (only_equalities && equality_column) {
 		if (TryPushdownDenseInFilter(table_filters, *equality_column, equality_values)) {

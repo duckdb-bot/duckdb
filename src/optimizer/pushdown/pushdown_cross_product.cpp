@@ -102,9 +102,11 @@ struct EqualityPartner {
 static constexpr idx_t MAX_IMPLIED_JOIN_FILTERS = 4;
 
 //! Whether a filter was derived from these conditions before
-static bool IsDerived(const vector<ImpliedJoinFilter> &derived, const ImpliedJoinFilter &filter) {
+static bool IsDerived(const vector<ImpliedJoinFilterDerivation> &derived,
+                      const ImpliedJoinFilterDerivation &derivation) {
 	for (auto &entry : derived) {
-		if (entry.shared == filter.shared && entry.other == filter.other && entry.partner == filter.partner) {
+		if (entry.shared == derivation.shared && entry.other == derivation.other &&
+		    entry.partner == derivation.partner) {
 			return true;
 		}
 	}
@@ -118,7 +120,7 @@ static bool IsDerived(const vector<ImpliedJoinFilter> &derived, const ImpliedJoi
 static vector<unique_ptr<Expression>> GetImpliedSideFilters(const vector<unique_ptr<Expression>> &join_expressions,
                                                             const unordered_set<TableIndex> &left_bindings,
                                                             const unordered_set<TableIndex> &right_bindings,
-                                                            vector<ImpliedJoinFilter> &derived) {
+                                                            vector<ImpliedJoinFilterDerivation> &derived) {
 	vector<unique_ptr<Expression>> result;
 	if (derived.size() >= MAX_IMPLIED_JOIN_FILTERS) {
 		return result;
@@ -163,11 +165,11 @@ static vector<unique_ptr<Expression>> GetImpliedSideFilters(const vector<unique_
 				}
 				used.push_back(other);
 				used.push_back(partner);
-				ImpliedJoinFilter filter {shared.Binding(), other.Binding(), partner.Binding()};
-				if (IsDerived(derived, filter)) {
+				const ImpliedJoinFilterDerivation derivation {shared.Binding(), other.Binding(), partner.Binding()};
+				if (IsDerived(derived, derivation)) {
 					break;
 				}
-				derived.push_back(filter);
+				derived.push_back(derivation);
 				result.push_back(
 				    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, other.Copy(), partner.Copy()));
 				if (derived.size() == MAX_IMPLIED_JOIN_FILTERS) {
@@ -223,8 +225,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<Logi
 				}
 			}
 		}
-		for (auto &implied :
-		     GetImpliedSideFilters(join_expressions, left_bindings, right_bindings, optimizer.implied_join_filters)) {
+		for (auto &implied : GetImpliedSideFilters(join_expressions, left_bindings, right_bindings,
+		                                           optimizer.implied_join_filter_derivations)) {
 			auto f = make_uniq<Filter>(std::move(implied));
 			f->ExtractBindings();
 			auto side = JoinSide::GetJoinSide(f->bindings, left_bindings, right_bindings);

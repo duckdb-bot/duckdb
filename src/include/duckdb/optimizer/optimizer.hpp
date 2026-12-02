@@ -22,7 +22,7 @@ class SQLStatement;
 struct MetricsTimer;
 
 //! The columns of a null-safe comparison and an equality of an inner join that a filter was derived from
-struct ImpliedJoinFilter {
+struct ImpliedJoinFilterDerivation {
 	//! The column that both conditions compare
 	ColumnBinding shared;
 	//! The other column of the null-safe comparison
@@ -52,8 +52,8 @@ public:
 	ClientContext &context;
 	Binder &binder;
 	ExpressionRewriter rewriter;
-	//! The filters that filter pushdown derived from the conditions of inner joins, which its later runs find again
-	vector<ImpliedJoinFilter> implied_join_filters;
+	//! The derivations of filters from the conditions of inner joins, kept so that a later pushdown run repeats none
+	vector<ImpliedJoinFilterDerivation> implied_join_filter_derivations;
 
 private:
 	friend class FilterStatisticsOptimizer;

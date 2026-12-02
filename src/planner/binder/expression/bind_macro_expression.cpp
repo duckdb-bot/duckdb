@@ -3,7 +3,6 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
-#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
@@ -25,12 +24,17 @@
 
 namespace duckdb {
 
-//! The comparison of a name = value argument, which a table function can read as a named parameter
-static optional_ptr<ComparisonExpression> GetNamedParameter(ParsedExpression &argument) {
-	if (argument.GetExpressionType() != ExpressionType::COMPARE_EQUAL) {
+//! The comparison of a name = value argument, which a table function reads as a named parameter
+static optional_ptr<ComparisonExpression> GetNamedParameter(FunctionArgument &argument) {
+	// the comparison of an explicitly named argument is its value
+	if (argument.HasName()) {
 		return nullptr;
 	}
-	auto &comparison = argument.Cast<ComparisonExpression>();
+	auto &expression = *argument.GetExpressionMutable();
+	if (expression.GetExpressionType() != ExpressionType::COMPARE_EQUAL) {
+		return nullptr;
+	}
+	auto &comparison = expression.Cast<ComparisonExpression>();
 	if (comparison.Left().GetExpressionType() != ExpressionType::COLUMN_REF ||
 	    comparison.Left().Cast<ColumnRefExpression>().IsQualified()) {
 		return nullptr;
@@ -42,7 +46,7 @@ void ExpressionBinder::ReplaceMacroParametersInArguments(FunctionExpression &fun
                                                          vector<identifier_set_t> &lambda_params,
                                                          bool named_parameters) {
 	for (auto &child : function.GetArgumentsMutable()) {
-		auto named_parameter = named_parameters ? GetNamedParameter(*child.GetExpressionMutable()) : nullptr;
+		auto named_parameter = named_parameters ? GetNamedParameter(child) : nullptr;
 		if (named_parameter) {
 			// the name is not a macro parameter
 			ReplaceMacroParameters(named_parameter->RightMutable(), lambda_params);
@@ -80,8 +84,8 @@ void ExpressionBinder::ReplaceMacroParametersInArguments(FunctionExpression &fun
 	}
 }
 
-//! Whether the binder reads name = value among the arguments of a table function as a named parameter. A table macro
-//! and a table in-out function read it as a comparison, unless the function takes a table.
+//! Whether the binder reads name = value among the arguments of the function as a named parameter. A table function
+//! does, a table macro reads a comparison.
 static bool TakesNamedParameters(Binder &binder, FunctionExpression &function) {
 	// the function may never be bound, so the lookup records no dependency
 	CatalogEntryRetriever retriever(binder.context);
@@ -90,21 +94,7 @@ static bool TakesNamedParameters(Binder &binder, FunctionExpression &function) {
 	EntryLookupInfo lookup(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName(function.FunctionName()));
 	auto entry = retriever.GetEntry(EntryLookupInfo(lookup, binder.BindTableName(function.GetQualifiedName())),
 	                                OnEntryNotFound::RETURN_NULL);
-	if (!entry || entry->type != CatalogType::TABLE_FUNCTION_ENTRY) {
-		return false;
-	}
-	auto &functions = entry->Cast<TableFunctionCatalogEntry>().functions;
-	bool in_out = false;
-	for (idx_t i = 0; i < functions.Size(); i++) {
-		auto &table_function = *functions.GetFunctionByOffset(i);
-		for (auto &parameter : table_function.GetSignature().GetParameters()) {
-			if (parameter.GetType().id() == LogicalTypeId::TABLE) {
-				return true;
-			}
-		}
-		in_out |= table_function.in_out_function != nullptr;
-	}
-	return !in_out;
+	return entry && entry->type == CatalogType::TABLE_FUNCTION_ENTRY;
 }
 
 void ExpressionBinder::ReplaceMacroParameters(QueryNode &node, vector<identifier_set_t> &lambda_params) {
@@ -121,7 +111,7 @@ void ExpressionBinder::ReplaceMacroParameters(QueryNode &node, vector<identifier
 		    }
 		    auto &function = function_expr->Cast<FunctionExpression>();
 		    for (auto &argument : function.GetArgumentsMutable()) {
-			    auto named_parameter = GetNamedParameter(*argument.GetExpressionMutable());
+			    auto named_parameter = GetNamedParameter(argument);
 			    if (named_parameter && macro_binding->HasMatchingBinding(
 			                               named_parameter->Left().Cast<ColumnRefExpression>().GetColumnName())) {
 				    if (TakesNamedParameters(binder, function)) {

@@ -57,6 +57,34 @@ SELECT * FROM compared(false);
 ----
 true	0
 
+# the value of an explicitly named argument is a comparison of the parameter
+statement ok
+CREATE MACRO named_value(flag) AS TABLE
+SELECT count(*) AS n FROM read_csv('{TEST_DIR}/named_parameter.csv', header := (flag = 1));
+
+query II
+SELECT (SELECT n FROM named_value(1)), (SELECT n FROM named_value(0));
+----
+3	4
+
+statement ok
+CREATE MACRO named_value_scalar(flag) AS (SELECT count(*) FROM read_csv('{TEST_DIR}/named_parameter.csv', header => (flag = 1)));
+
+query II
+SELECT named_value_scalar(1), named_value_scalar(0);
+----
+3	4
+
+# both forms in one call
+statement ok
+CREATE MACRO both_forms(flag, sep) AS TABLE
+SELECT count(*) AS n FROM read_csv('{TEST_DIR}/named_parameter.csv', header := (flag = 1), sep = sep);
+
+query II
+SELECT (SELECT n FROM both_forms(1, ',')), (SELECT n FROM both_forms(0, ','));
+----
+3	4
+
 # a table macro reads name = value as a comparison
 statement ok
 CREATE MACRO inner_macro(x) AS TABLE SELECT x AS result FROM (SELECT false AS header);

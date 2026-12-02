@@ -1,4 +1,5 @@
 #include "capi_tester.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include <cstdio>
 
 using namespace duckdb;
@@ -328,4 +329,217 @@ TEST_CASE("Test optimizer rewrites with registered casts", "[capi]") {
 	result = tester.Query("SELECT count(*) FROM enums WHERE l::VARCHAR = r::VARCHAR");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Fetch<int64_t>(0, 0) == 2);
+}
+
+// The casts below convert INTEGER values and report an error for the first negative one without looking at the cast
+// mode, so in a try cast they leave that row and the rows after it unwritten
+static const char *const STOP_AT_NEGATIVE_ERROR = "the registered cast refuses a negative value";
+
+static bool IntegerToBigintStopAtNegative(duckdb_function_info info, idx_t count, duckdb_vector input,
+                                          duckdb_vector output) {
+	auto input_data = static_cast<int32_t *>(duckdb_vector_get_data(input));
+	auto output_data = static_cast<int64_t *>(duckdb_vector_get_data(output));
+	for (idx_t i = 0; i < count; i++) {
+		if (input_data[i] < 0) {
+			duckdb_cast_function_set_error(info, STOP_AT_NEGATIVE_ERROR);
+			return false;
+		}
+		output_data[i] = input_data[i];
+	}
+	return true;
+}
+
+static bool IntegerToVarcharStopAtNegative(duckdb_function_info info, idx_t count, duckdb_vector input,
+                                           duckdb_vector output) {
+	auto input_data = static_cast<int32_t *>(duckdb_vector_get_data(input));
+	for (idx_t i = 0; i < count; i++) {
+		if (input_data[i] < 0) {
+			duckdb_cast_function_set_error(info, STOP_AT_NEGATIVE_ERROR);
+			return false;
+		}
+		const auto text = std::to_string(input_data[i]);
+		duckdb_vector_assign_string_element_len(output, i, text.c_str(), text.size());
+	}
+	return true;
+}
+
+static bool IntegerToStructStopAtNegative(duckdb_function_info info, idx_t count, duckdb_vector input,
+                                          duckdb_vector output) {
+	auto input_data = static_cast<int32_t *>(duckdb_vector_get_data(input));
+	auto number_data = static_cast<int64_t *>(duckdb_vector_get_data(duckdb_struct_vector_get_child(output, 0)));
+	auto text_vector = duckdb_struct_vector_get_child(output, 1);
+	for (idx_t i = 0; i < count; i++) {
+		if (input_data[i] < 0) {
+			duckdb_cast_function_set_error(info, STOP_AT_NEGATIVE_ERROR);
+			return false;
+		}
+		number_data[i] = input_data[i];
+		const auto text = std::to_string(input_data[i]);
+		duckdb_vector_assign_string_element_len(text_vector, i, text.c_str(), text.size());
+	}
+	return true;
+}
+
+static bool IntegerToListStopAtNegative(duckdb_function_info info, idx_t count, duckdb_vector input,
+                                        duckdb_vector output) {
+	auto input_data = static_cast<int32_t *>(duckdb_vector_get_data(input));
+	auto entries = static_cast<duckdb_list_entry *>(duckdb_vector_get_data(output));
+	duckdb_list_vector_reserve(output, count);
+	auto element_data = static_cast<int64_t *>(duckdb_vector_get_data(duckdb_list_vector_get_child(output)));
+	for (idx_t i = 0; i < count; i++) {
+		if (input_data[i] < 0) {
+			duckdb_list_vector_set_size(output, i);
+			duckdb_cast_function_set_error(info, STOP_AT_NEGATIVE_ERROR);
+			return false;
+		}
+		element_data[i] = input_data[i];
+		entries[i].offset = i;
+		entries[i].length = 1;
+	}
+	duckdb_list_vector_set_size(output, count);
+	return true;
+}
+
+TEST_CASE("Test a try cast whose registered cast stops before it wrote every row", "[capi]") {
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	// one thread, so that the chunks of the table are cast in their order
+	REQUIRE_NO_FAIL(tester.Query("SET threads = 1"));
+
+	auto integer_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	auto bigint_type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	auto varchar_type = duckdb_create_logical_type(DUCKDB_TYPE_VARCHAR);
+	duckdb_logical_type member_types[] = {bigint_type, varchar_type};
+	const char *member_names[] = {"a", "b"};
+	auto struct_type = duckdb_create_struct_type(member_types, member_names, 2);
+	auto list_type = duckdb_create_list_type(bigint_type);
+	RegisterCast(tester.connection, integer_type, bigint_type, IntegerToBigintStopAtNegative);
+	RegisterCast(tester.connection, integer_type, varchar_type, IntegerToVarcharStopAtNegative);
+	RegisterCast(tester.connection, integer_type, struct_type, IntegerToStructStopAtNegative);
+	RegisterCast(tester.connection, integer_type, list_type, IntegerToListStopAtNegative);
+	// this API has no constructor for a TUPLE, so its type comes from a result
+	result = tester.Query("SELECT NULL::TUPLE(BIGINT, VARCHAR)");
+	REQUIRE_NO_FAIL(*result);
+	auto tuple_type = duckdb_column_logical_type(&result->InternalResult(), 0);
+	RegisterCast(tester.connection, integer_type, tuple_type, IntegerToStructStopAtNegative);
+	duckdb_destroy_logical_type(&tuple_type);
+	duckdb_destroy_logical_type(&integer_type);
+	duckdb_destroy_logical_type(&bigint_type);
+	duckdb_destroy_logical_type(&varchar_type);
+	duckdb_destroy_logical_type(&struct_type);
+	duckdb_destroy_logical_type(&list_type);
+
+	// a first chunk that converts, then a value the casts refuse in the second row of the next chunk and one more
+	// after it, which is in that chunk or opens the next one. The result vector of a chunk is the one of the chunk
+	// before it, so the rows that are not written again still hold the value of that chunk
+	const idx_t first_chunk = STANDARD_VECTOR_SIZE;
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE input(value INTEGER)"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO input SELECT 7 FROM range(" + to_string(first_chunk) + ")"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO input VALUES (3), (-2), (-4)"));
+
+	// the row that was written keeps its value, the two rows that were not hold the zero value of the type
+	result = tester.Query("SELECT TRY_CAST(value AS BIGINT) FROM input");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == first_chunk + 3);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 7);
+	REQUIRE(result->Fetch<int64_t>(0, first_chunk - 1) == 7);
+	REQUIRE(result->Fetch<int64_t>(0, first_chunk) == 3);
+	for (idx_t row = first_chunk + 1; row < first_chunk + 3; row++) {
+		REQUIRE(!result->IsNull(0, row));
+		REQUIRE(result->Fetch<int64_t>(0, row) == 0);
+	}
+
+	result = tester.Query("SELECT TRY_CAST(value AS VARCHAR) FROM input");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == first_chunk + 3);
+	REQUIRE(result->Fetch<string>(0, first_chunk - 1) == "7");
+	REQUIRE(result->Fetch<string>(0, first_chunk) == "3");
+	for (idx_t row = first_chunk + 1; row < first_chunk + 3; row++) {
+		REQUIRE(!result->IsNull(0, row));
+		REQUIRE(result->Fetch<string>(0, row).empty());
+	}
+
+	// the fields of a struct and the entries of a list start from zero values too
+	result =
+	    tester.Query("SELECT s.a, s.b FROM (SELECT TRY_CAST(value AS STRUCT(a BIGINT, b VARCHAR)) AS s FROM input)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == first_chunk + 3);
+	REQUIRE(result->Fetch<int64_t>(0, first_chunk - 1) == 7);
+	REQUIRE(result->Fetch<string>(1, first_chunk - 1) == "7");
+	REQUIRE(result->Fetch<int64_t>(0, first_chunk) == 3);
+	REQUIRE(result->Fetch<string>(1, first_chunk) == "3");
+	for (idx_t row = first_chunk + 1; row < first_chunk + 3; row++) {
+		REQUIRE(!result->IsNull(0, row));
+		REQUIRE(result->Fetch<int64_t>(0, row) == 0);
+		REQUIRE(!result->IsNull(1, row));
+		REQUIRE(result->Fetch<string>(1, row).empty());
+	}
+
+	result = tester.Query("SELECT len(l), l[1] FROM (SELECT TRY_CAST(value AS BIGINT[]) AS l FROM input)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == first_chunk + 3);
+	REQUIRE(result->Fetch<int64_t>(0, first_chunk - 1) == 1);
+	REQUIRE(result->Fetch<int64_t>(1, first_chunk - 1) == 7);
+	REQUIRE(result->Fetch<int64_t>(0, first_chunk) == 1);
+	REQUIRE(result->Fetch<int64_t>(1, first_chunk) == 3);
+	for (idx_t row = first_chunk + 1; row < first_chunk + 3; row++) {
+		REQUIRE(!result->IsNull(0, row));
+		REQUIRE(result->Fetch<int64_t>(0, row) == 0);
+		REQUIRE(result->IsNull(1, row));
+	}
+
+	// the fields of a TUPLE do as well
+	result = tester.Query("SELECT t[1], t[2] FROM (SELECT TRY_CAST(value AS TUPLE(BIGINT, VARCHAR)) AS t FROM input)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == first_chunk + 3);
+	REQUIRE(result->Fetch<int64_t>(0, first_chunk - 1) == 7);
+	REQUIRE(result->Fetch<string>(1, first_chunk - 1) == "7");
+	REQUIRE(result->Fetch<int64_t>(0, first_chunk) == 3);
+	REQUIRE(result->Fetch<string>(1, first_chunk) == "3");
+	for (idx_t row = first_chunk + 1; row < first_chunk + 3; row++) {
+		REQUIRE(!result->IsNull(0, row));
+		REQUIRE(result->Fetch<int64_t>(0, row) == 0);
+		REQUIRE(!result->IsNull(1, row));
+		REQUIRE(result->Fetch<string>(1, row).empty());
+	}
+
+	// a chunk without a refused value converts as before
+	result = tester.Query("SELECT count(*), sum(TRY_CAST(value AS BIGINT)) FROM input WHERE value > 0");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == NumericCast<int64_t>(first_chunk + 1));
+	REQUIRE(result->Fetch<int64_t>(1, 0) == NumericCast<int64_t>(first_chunk * 7 + 3));
+}
+
+static bool CountCastCalls(duckdb_function_info info, idx_t count, duckdb_vector input, duckdb_vector output) {
+	auto calls = static_cast<idx_t *>(duckdb_cast_function_get_extra_info(info));
+	(*calls)++;
+	return true;
+}
+
+TEST_CASE("Test a try cast of no rows through a registered cast", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	idx_t calls = 0;
+	auto integer_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	auto bigint_type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	auto cast = duckdb_create_cast_function();
+	duckdb_cast_function_set_source_type(cast, integer_type);
+	duckdb_cast_function_set_target_type(cast, bigint_type);
+	duckdb_cast_function_set_function(cast, CountCastCalls);
+	duckdb_cast_function_set_extra_info(cast, &calls, nullptr);
+	REQUIRE(duckdb_register_cast_function(tester.connection, cast) == DuckDBSuccess);
+	duckdb_destroy_cast_function(&cast);
+	duckdb_destroy_logical_type(&integer_type);
+	duckdb_destroy_logical_type(&bigint_type);
+
+	// vectors for no rows have no buffer, and the callback runs for them as for any other chunk
+	auto connection = reinterpret_cast<Connection *>(tester.connection);
+	Vector input(LogicalType::INTEGER, 0);
+	Vector output(LogicalType::BIGINT, 0);
+	string error_message;
+	REQUIRE(VectorOperations::TryCast(*connection->context, input, output, 0, &error_message));
+	REQUIRE(error_message.empty());
+	REQUIRE(calls == 1);
 }

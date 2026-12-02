@@ -89,6 +89,7 @@ static unique_ptr<BoundCastData> BindToUnionMemberCast(BindCastInput &input, con
 		auto &member_type = UnionType::GetMemberType(target, selected.GetIndex());
 		auto member_cast = input.GetCastFunction(source, member_type);
 		input.stability = member_cast.GetStability();
+		input.fallible = member_cast.IsFallible();
 		return make_uniq<UnionMemberBoundCastData>(NumericCast<union_tag_t>(selected.GetIndex()),
 		                                           std::move(member_cast), member_type);
 	}

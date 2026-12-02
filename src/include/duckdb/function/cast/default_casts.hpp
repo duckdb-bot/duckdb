@@ -109,14 +109,6 @@ struct CastLocalStateParameters {
 	optional_ptr<BoundCastData> cast_data;
 };
 
-//! The local state of a cast to or from a wide DECIMAL: the context lets long BIGNUM conversions check for interrupts
-struct WideDecimalCastState : public FunctionLocalState {
-	explicit WideDecimalCastState(optional_ptr<ClientContext> context_p) : context(context_p) {
-	}
-
-	optional_ptr<ClientContext> context;
-};
-
 typedef bool (*cast_function_t)(Vector &source, Vector &result, idx_t count, CastParameters &parameters);
 typedef unique_ptr<FunctionLocalState> (*init_cast_local_state_t)(CastLocalStateParameters &parameters);
 
@@ -165,6 +157,13 @@ public:
 	void SetStability(FunctionStability stability_p) {
 		stability = stability_p;
 	}
+	//! Whether the cast can throw whatever its types are, e.g. because an extension implements it
+	bool IsFallible() const {
+		return fallible;
+	}
+	void SetFallible() {
+		fallible = true;
+	}
 	bool HasInitLocalState() const {
 		return init_local_state;
 	}
@@ -209,6 +208,7 @@ private:
 	unique_ptr<BoundCastData> cast_data;
 	cast_statistics_t statistics = nullptr;
 	FunctionStability stability = FunctionStability::CONSISTENT;
+	bool fallible = false;
 };
 
 struct BindCastInput {
@@ -224,6 +224,8 @@ struct BindCastInput {
 	QueryLocation query_location;
 	//! The stability of the bound cast, lowered by a bind that reads settings such as TimeZone and by child casts
 	FunctionStability stability = FunctionStability::CONSISTENT;
+	//! Whether a child cast can throw whatever its types are, which makes the bound cast fallible too
+	bool fallible = false;
 
 public:
 	DUCKDB_API BoundCastInfo GetCastFunction(const LogicalType &source, const LogicalType &target);

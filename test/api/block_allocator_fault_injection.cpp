@@ -130,26 +130,22 @@ public:
 	}
 
 	static bool IsInPool(const BlockAllocator &allocator, data_ptr_t pointer) {
-		return allocator.IsInPool(pointer);
+		return allocator.pool->IsInPool(pointer);
 	}
 	static bool InitializePool(const BlockAllocator &allocator) {
-		return allocator.InitializePool();
+		return allocator.pool->InitializePool();
 	}
 	static idx_t UsableBlocks(const BlockAllocator &allocator) {
-		return allocator.GetUsableBlockCount();
+		return allocator.pool->GetUsableBlockCount();
 	}
 	static idx_t GuardBlocks(const BlockAllocator &allocator) {
-		return allocator.GetGuardBlockCount();
+		return allocator.pool->GetGuardBlockCount();
 	}
 	static idx_t AllocationCacheBuckets(const BlockAllocator &allocator) {
 		return allocator.GetAllocationCacheBucketCount();
 	}
 	static data_ptr_t AllocateHuge(const BlockAllocator &allocator, idx_t size) {
-		optional_idx home;
-		return allocator.AllocateHugeData(size, home);
-	}
-	static void FreeHuge(const BlockAllocator &allocator, data_ptr_t pointer, idx_t size) {
-		allocator.FreeHugeData(pointer, size, optional_idx());
+		return allocator.AllocateHugeData(size);
 	}
 };
 } // namespace duckdb
@@ -310,7 +306,7 @@ static void CheckAllocationCacheBucketFailure() {
 	using namespace duckdb;
 	constexpr idx_t BLOCK_SIZE = 65536;
 	for (idx_t huge = 0; huge < 2; huge++) {
-		// the two routes return buffers of different size classes
+		// the two routes allocate buffers of different size classes
 		const idx_t buffer_size = (huge ? 16 : 8) * BLOCK_SIZE;
 		Allocator fallback;
 		BlockAllocator allocator(fallback, BLOCK_SIZE, 0);
@@ -318,26 +314,19 @@ static void CheckAllocationCacheBucketFailure() {
 			return huge ? BlockAllocatorTestHelper::AllocateHuge(allocator, buffer_size)
 			            : allocator.AllocateData(buffer_size);
 		};
-		auto release = [&](data_ptr_t pointer) {
-			if (huge) {
-				BlockAllocatorTestHelper::FreeHuge(allocator, pointer, buffer_size);
-			} else {
-				allocator.FreeData(pointer, buffer_size);
-			}
-		};
 		auto pointer = allocate();
 		pointer[0] = pointer[buffer_size - 1] = 42;
 		Check(BlockAllocatorTestHelper::AllocationCacheBuckets(allocator) == 0, "an allocation creates no bucket");
 		const auto previous_failures = failures;
 		reject_aligned_new = true;
-		release(pointer);
+		allocator.FreeData(pointer, buffer_size);
 		reject_aligned_new = false;
 		Check(failures > previous_failures, "bucket fault injection must activate");
 		Check(BlockAllocatorTestHelper::AllocationCacheBuckets(allocator) == 0, "a failed bucket is not published");
 		Check(allocator.GetCachedMemory() == 0, "a buffer returned without a bucket is not cached");
 		pointer = allocate();
 		pointer[0] = pointer[buffer_size - 1] = 42;
-		release(pointer);
+		allocator.FreeData(pointer, buffer_size);
 		Check(BlockAllocatorTestHelper::AllocationCacheBuckets(allocator) == 1, "the next return creates the bucket");
 		Check(allocator.GetCachedMemory() == buffer_size, "the next return is cached");
 		allocator.FlushAll();

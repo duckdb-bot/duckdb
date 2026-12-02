@@ -11,11 +11,13 @@
 #include "duckdb/execution/radix_partitioned_hashtable.hpp"
 #include "duckdb/execution/aggregate_hashtable.hpp"
 #include "duckdb/execution/aggregate_state_spilling.hpp"
+#include "duckdb/execution/radix_ht_adaptivity.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
 
 namespace duckdb {
 
 class RadixHTGlobalSinkState;
+class RadixHTLocalSinkState;
 
 //! How aggregate state spilling and native row combining are allowed to interleave
 enum class SpillPhase {
@@ -82,7 +84,7 @@ public:
 	static constexpr idx_t REPARTITION_RADIX_BITS = 2;
 	//! Thread-limit divisor for state export and exported partition sizing
 	static constexpr idx_t AGGREGATE_STATE_SPILL_DIVISOR = 8;
-	//! Arena-only pressure that forces external aggregation
+	//! Arena share of the thread limit once the thread spills
 	static constexpr idx_t AGGREGATE_STATE_PRESSURE_DIVISOR = 2;
 	//! Estimated memory amplification when importing exported states
 	static constexpr idx_t EXPORTED_STATE_MEMORY_MULTIPLIER = 2;
@@ -108,8 +110,10 @@ public:
 	idx_t GetThreadLimit() const {
 		return temporary_memory_state->GetReservation() / number_of_threads / 10 * 8;
 	}
-	//! Whether the aggregate arena alone approaches the thread memory limit
-	bool StatePressureExceeded(GroupedAggregateHashTable &ht) const;
+	//! Whether the aggregate arena may exceed the thread memory limit before the next check
+	bool StatePressureExceeded(const RadixHTLocalSinkState &lstate) const;
+	//! HT size without the arena when there is no spill plan: the arena then stays in memory whatever the sink does
+	idx_t SpillableSize(GroupedAggregateHashTable &ht) const;
 
 public:
 	ClientContext &context;
@@ -140,6 +144,8 @@ public:
 	const RadixPartitionedHashTable &radix_ht;
 	//! The spill metadata of the aggregate layout, set if the states can spill
 	unique_ptr<AggregateStateSpillPlan> spill_plan;
+	//! debug_force_external: also export every arena-backed state that has a spill plan
+	const bool force_external;
 	//! Config for partitioning
 	RadixHTConfig config;
 
@@ -186,6 +192,10 @@ public:
 	bool spilling = false;
 	//! Sink capacity for this thread
 	idx_t local_sink_capacity;
+	//! Spillable size of the HT after it was last abandoned
+	idx_t size_after_abandon = 0;
+	//! Adaptivity policy for this local sink
+	RadixHTAdaptivity adaptivity;
 	//! Data that is abandoned ends up here (only if we're doing external aggregation)
 	unique_ptr<PartitionedTupleData> abandoned_data;
 	//! Exported abandoned aggregate states, aligned one-to-one with the partitions of abandoned_data

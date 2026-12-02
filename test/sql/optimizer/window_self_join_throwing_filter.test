@@ -24,6 +24,24 @@ SELECT DISTINCT s FROM g2 QUALIFY sum(length(s)) OVER (PARTITION BY k) < 3 AND s
 ----
 1
 
+# the result does not depend on a runtime join filter
+statement ok
+SET disabled_optimizers = 'join_filter_pushdown';
+
+query I
+SELECT DISTINCT s FROM g2 QUALIFY count(*) OVER (PARTITION BY k) > 1 AND s::INTEGER > 0;
+----
+1
+
+statement ok
+RESET disabled_optimizers;
+
+# the first conjunct reads the input and the cast reads the result of the window
+query I
+SELECT DISTINCT s FROM g2 QUALIFY s <> 'bad' AND (max(s) OVER (PARTITION BY k))::INTEGER > 0;
+----
+1
+
 # another optimizer puts a second filter between the filter that can throw and the window
 query I
 SELECT s FROM g2 QUALIFY count(*) OVER () > 5 AND regexp_full_match(s, '1|bad') AND s::INTEGER > 0;
@@ -48,6 +66,17 @@ query II
 EXPLAIN SELECT DISTINCT s FROM g2 QUALIFY count(*) OVER () > 5 AND s::INTEGER > 0;
 ----
 logical_opt	<REGEX>:.*WINDOW.*
+
+# nothing is joined: the filter with the cast stands above the window and the window above the scan
+query II
+EXPLAIN SELECT DISTINCT s FROM g2 QUALIFY count(*) OVER (PARTITION BY k) > 1 AND s::INTEGER > 0;
+----
+logical_opt	<!REGEX>:.*(JOIN|CROSS_PRODUCT).*
+
+query II
+EXPLAIN SELECT DISTINCT s FROM g2 QUALIFY count(*) OVER (PARTITION BY k) > 1 AND s::INTEGER > 0;
+----
+logical_opt	<REGEX>:.*FILTER.*CAST\(s AS INTEGER\).*WINDOW.*SEQ_SCAN.*
 
 # and still becomes a join below a filter that cannot throw
 query II

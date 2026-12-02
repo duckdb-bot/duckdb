@@ -178,20 +178,29 @@ CreateRecursiveKeyProbeNormalizers(ClientContext &context, const PhysicalRecursi
 
 //! The size of the hash table of a join over a constant collection whose key is one of its columns, if it has one
 static optional_idx ConstantBuildSize(const PhysicalHashJoin &join, PhysicalOperator &right) {
-	if (right.type != PhysicalOperatorType::COLUMN_DATA_SCAN) {
+	// the hash table stores the key of each condition and the columns of a residual predicate, so only a single key
+	// that is a column of the collection keeps it within the size of the collection
+	if (join.conditions.size() != 1 || join.predicate || !join.conditions[0].IsComparison()) {
 		return optional_idx();
 	}
-	auto &scan = right.Cast<PhysicalColumnDataScan>();
+	reference<const Expression> key = join.conditions[0].GetRHS();
+	reference<PhysicalOperator> build = right;
+	// a projection emits one row per row of its child, so a key it passes on is still a column of the collection
+	while (build.get().type == PhysicalOperatorType::PROJECTION &&
+	       key.get().GetExpressionType() == ExpressionType::BOUND_REF) {
+		auto &projection = build.get().Cast<PhysicalProjection>();
+		key = *projection.select_list[key.get().Cast<BoundReferenceExpression>().Index()];
+		build = projection.children[0];
+	}
+	if (build.get().type != PhysicalOperatorType::COLUMN_DATA_SCAN ||
+	    key.get().GetExpressionType() != ExpressionType::BOUND_REF) {
+		return optional_idx();
+	}
+	auto &scan = build.get().Cast<PhysicalColumnDataScan>();
 	if (!scan.collection) {
 		return optional_idx();
 	}
-	// the hash table stores the key of each condition and the columns of a residual predicate, so only a single key
-	// that is a column of the collection keeps it within the size of the collection
-	if (join.conditions.size() != 1 || join.predicate || !join.conditions[0].IsComparison() ||
-	    join.conditions[0].GetRHS().GetExpressionType() != ExpressionType::BOUND_REF) {
-		return optional_idx();
-	}
-	if (join.conditions[0].GetRHS().GetReturnType().IsNested()) {
+	if (key.get().GetReturnType().IsNested()) {
 		// the hash table lays out nested keys with more validity than the collection
 		return optional_idx();
 	}

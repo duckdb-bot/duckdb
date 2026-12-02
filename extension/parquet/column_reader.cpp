@@ -418,7 +418,7 @@ void ColumnReader::PlainSelect(shared_ptr<ResizeableBuffer> &plain_data, uint8_t
 }
 
 void ColumnReader::InitializeCryptoMetadata(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm,
-                                            idx_t row_group_ordinal_p) {
+                                            int16_t row_group_ordinal_p) {
 	std::string unique_file_identifier;
 	if (encryption_algorithm.__isset.AES_GCM_V1) {
 		unique_file_identifier = encryption_algorithm.AES_GCM_V1.aad_file_unique;
@@ -428,8 +428,7 @@ void ColumnReader::InitializeCryptoMetadata(const duckdb_parquet::EncryptionAlgo
 		throw InvalidInputException("File is encrypted but no encryption algorithm is set");
 	}
 
-	aad_crypto_metadata.Initialize(unique_file_identifier, NumericCast<int16_t>(row_group_ordinal_p),
-	                               NumericCast<int16_t>(ColumnIndex()));
+	aad_crypto_metadata.Initialize(unique_file_identifier, row_group_ordinal_p, ColumnIndex());
 }
 
 void ColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,

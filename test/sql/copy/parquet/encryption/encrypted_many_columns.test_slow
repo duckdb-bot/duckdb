@@ -1,0 +1,50 @@
+# name: test/sql/copy/parquet/encryption/encrypted_many_columns.test_slow
+# description: Read the columns above index 32767 of an encrypted Parquet file
+# group: [encryption]
+
+require parquet
+
+# parquet keys are not persisted across restarts
+require noforcestorage
+
+# writing encrypted parquet requires a crypto provider; use the built-in mbedtls one
+statement ok
+SET force_mbedtls_unsafe = true
+
+statement ok
+PRAGMA add_parquet_key('key256', '01234567891123450123456789112345')
+
+# every application doubles the fields of the struct, so s has 32768 leaf columns and x is the column with index 32768
+statement ok
+CREATE MACRO d(s) AS {'a': s, 'b': s}
+
+statement ok
+COPY (SELECT d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(i))))))))))))))) AS s, i % 3 AS x FROM range(100) t(i))
+TO '{TEST_DIR}/encrypted_many_columns.parquet' (ENCRYPTION_CONFIG {footer_key: 'key256'})
+
+query I
+SELECT count(s) FROM read_parquet('{TEST_DIR}/encrypted_many_columns.parquet', encryption_config = {footer_key: 'key256'})
+----
+100
+
+query II
+SELECT x, count(*) FROM read_parquet('{TEST_DIR}/encrypted_many_columns.parquet', encryption_config = {footer_key: 'key256'}) GROUP BY x ORDER BY x
+----
+0	34
+1	33
+2	33
+
+# a filter on the column reads its encrypted bloom filter first
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/encrypted_many_columns.parquet', encryption_config = {footer_key: 'key256'}) WHERE x = 1
+----
+33
+
+# the last field of the struct is the column with index 32767
+query I
+SELECT sum(s.b.b.b.b.b.b.b.b.b.b.b.b.b.b.b) FROM read_parquet('{TEST_DIR}/encrypted_many_columns.parquet', encryption_config = {footer_key: 'key256'})
+----
+4950
+
+statement ok
+SET force_mbedtls_unsafe = false

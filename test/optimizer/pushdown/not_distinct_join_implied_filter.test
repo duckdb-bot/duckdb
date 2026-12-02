@@ -70,6 +70,22 @@ SELECT count(*) FROM keys JOIN wide ON keys.k = wide.k0 AND keys.k IS NOT DISTIN
 ----
 10
 
+# a second pushdown run, as for a materialized CTE, adds no filter for a column that is in a derived one
+query II
+EXPLAIN WITH j AS MATERIALIZED (SELECT count(*) AS c FROM keys JOIN wide ON keys.k = wide.k0 AND keys.k IS NOT DISTINCT FROM wide.k1 AND keys.k IS NOT DISTINCT FROM wide.k2 AND keys.k IS NOT DISTINCT FROM wide.k3 AND keys.k IS NOT DISTINCT FROM wide.k4) SELECT c FROM j
+----
+physical_plan	<REGEX>:.*Filter.*Expression: k1 = k0.*
+
+query II
+EXPLAIN WITH j AS MATERIALIZED (SELECT count(*) AS c FROM keys JOIN wide ON keys.k = wide.k0 AND keys.k IS NOT DISTINCT FROM wide.k1 AND keys.k IS NOT DISTINCT FROM wide.k2 AND keys.k IS NOT DISTINCT FROM wide.k3 AND keys.k IS NOT DISTINCT FROM wide.k4) SELECT c FROM j
+----
+physical_plan	<!REGEX>:.*(k[234] = k[0-4]|k[0-4] = k[234]).*
+
+query I
+WITH j AS MATERIALIZED (SELECT count(*) AS c FROM keys JOIN wide ON keys.k = wide.k0 AND keys.k IS NOT DISTINCT FROM wide.k1 AND keys.k IS NOT DISTINCT FROM wide.k2 AND keys.k IS NOT DISTINCT FROM wide.k3 AND keys.k IS NOT DISTINCT FROM wide.k4) SELECT c FROM j
+----
+10
+
 # at most four filters are derived for a join, as each can connect equalities of its side
 statement ok
 CREATE TABLE many AS SELECT i AS c0, i AS c1, i AS c2, i AS c3, i AS c4, i AS x0, i AS x1, i AS x2, i AS x3, i AS x4 FROM range(10) r(i);
@@ -102,6 +118,33 @@ query I
 SELECT count(*) FROM many m JOIN many_keys k0 ON k0.k0 IS NOT DISTINCT FROM m.x0 AND k0.k0 = m.c0 JOIN many_keys k1 ON k1.k0 IS NOT DISTINCT FROM m.x1 AND k1.k0 = m.c1 JOIN many_keys k2 ON k2.k0 IS NOT DISTINCT FROM m.x2 AND k2.k0 = m.c2 JOIN many_keys k3 ON k3.k0 IS NOT DISTINCT FROM m.x3 AND k3.k0 = m.c3 JOIN many_keys k4 ON k4.k0 IS NOT DISTINCT FROM m.x4 AND k4.k0 = m.c4
 ----
 10
+
+# a second pushdown run, as for a materialized CTE, counts no filter twice, so the join in the CTE gets the fourth
+query II
+EXPLAIN WITH j AS MATERIALIZED (SELECT a.x AS ax, b.y AS b_y FROM a JOIN b ON a.x IS NOT DISTINCT FROM b.x) SELECT count(*), max(q.c) FROM j, (SELECT count(*) AS c FROM many_keys k JOIN many m ON k.k0 IS NOT DISTINCT FROM m.x0 AND k.k0 = m.c0 AND k.k1 IS NOT DISTINCT FROM m.x1 AND k.k1 = m.c1 AND k.k2 IS NOT DISTINCT FROM m.x2 AND k.k2 = m.c2) q WHERE ax = b_y
+----
+physical_plan	<REGEX>:.*Hash Join.*Filter.*Expression: x = y.*Table: \S+\.main\.b.*
+
+query II
+WITH j AS MATERIALIZED (SELECT a.x AS ax, b.y AS b_y FROM a JOIN b ON a.x IS NOT DISTINCT FROM b.x) SELECT count(*), max(q.c) FROM j, (SELECT count(*) AS c FROM many_keys k JOIN many m ON k.k0 IS NOT DISTINCT FROM m.x0 AND k.k0 = m.c0 AND k.k1 IS NOT DISTINCT FROM m.x1 AND k.k1 = m.c1 AND k.k2 IS NOT DISTINCT FROM m.x2 AND k.k2 = m.c2) q WHERE ax = b_y
+----
+1	10
+
+# with four filters derived beside the CTE, the join in the CTE gets none
+query II
+EXPLAIN WITH j AS MATERIALIZED (SELECT a.x AS ax, b.y AS b_y FROM a JOIN b ON a.x IS NOT DISTINCT FROM b.x) SELECT count(*), max(q.c) FROM j, (SELECT count(*) AS c FROM many_keys k JOIN many m ON k.k0 IS NOT DISTINCT FROM m.x0 AND k.k0 = m.c0 AND k.k1 IS NOT DISTINCT FROM m.x1 AND k.k1 = m.c1 AND k.k2 IS NOT DISTINCT FROM m.x2 AND k.k2 = m.c2 AND k.k3 IS NOT DISTINCT FROM m.x3 AND k.k3 = m.c3) q WHERE ax = b_y
+----
+physical_plan	<REGEX>:.*(x3 = c3|c3 = x3).*
+
+query II
+EXPLAIN WITH j AS MATERIALIZED (SELECT a.x AS ax, b.y AS b_y FROM a JOIN b ON a.x IS NOT DISTINCT FROM b.x) SELECT count(*), max(q.c) FROM j, (SELECT count(*) AS c FROM many_keys k JOIN many m ON k.k0 IS NOT DISTINCT FROM m.x0 AND k.k0 = m.c0 AND k.k1 IS NOT DISTINCT FROM m.x1 AND k.k1 = m.c1 AND k.k2 IS NOT DISTINCT FROM m.x2 AND k.k2 = m.c2 AND k.k3 IS NOT DISTINCT FROM m.x3 AND k.k3 = m.c3) q WHERE ax = b_y
+----
+physical_plan	<!REGEX>:.*Expression: x = y.*
+
+query II
+WITH j AS MATERIALIZED (SELECT a.x AS ax, b.y AS b_y FROM a JOIN b ON a.x IS NOT DISTINCT FROM b.x) SELECT count(*), max(q.c) FROM j, (SELECT count(*) AS c FROM many_keys k JOIN many m ON k.k0 IS NOT DISTINCT FROM m.x0 AND k.k0 = m.c0 AND k.k1 IS NOT DISTINCT FROM m.x1 AND k.k1 = m.c1 AND k.k2 IS NOT DISTINCT FROM m.x2 AND k.k2 = m.c2 AND k.k3 IS NOT DISTINCT FROM m.x3 AND k.k3 = m.c3) q WHERE ax = b_y
+----
+1	10
 
 # volatile operands are not copied, also in a join
 statement ok

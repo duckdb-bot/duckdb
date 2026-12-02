@@ -90,3 +90,55 @@ SELECT context_id, connection_id, transaction_id, query_id FROM duckdb_log_conte
 ----
 1	7	8	9
 1	8	9	10
+
+# a directory without normalization also has a single file, and both functions read it
+statement ok
+CALL enable_logging(['QueryLog'], storage='file', storage_path='{TEST_DIR}/logging_single_csv_functions_dir', storage_normalize=false, storage_buffer_size=0);
+
+statement ok
+SELECT write_log('in a directory ' || i, log_type := 'QueryLog') FROM range(3) t(i)
+
+statement ok
+CALL disable_logging();
+
+query II
+SELECT type, message FROM duckdb_logs() WHERE starts_with(message, 'in a directory ') ORDER BY message
+----
+QueryLog	in a directory 0
+QueryLog	in a directory 1
+QueryLog	in a directory 2
+
+query I
+SELECT count(*) = count(DISTINCT context_id) FROM duckdb_log_contexts();
+----
+true
+
+# the contexts joined with their entries are the rows of the view
+query IIIIIIIIII nosort directory_logs
+SELECT * FROM duckdb_logs ORDER BY ALL
+----
+
+query IIIIIIIIII nosort directory_logs
+SELECT * FROM duckdb_log_contexts() JOIN duckdb_logs() USING (context_id) ORDER BY ALL
+----
+
+# in a directory that also holds normalized logs, both functions read the single file
+statement ok
+CALL enable_logging(['QueryLog'], storage='file', storage_path='{TEST_DIR}/logging_single_csv_functions_switch', storage_normalize=true, storage_buffer_size=0);
+
+statement ok
+SELECT write_log('normalized', log_type := 'QueryLog')
+
+statement ok
+CALL enable_logging(['QueryLog'], storage='file', storage_path='{TEST_DIR}/logging_single_csv_functions_switch', storage_normalize=false);
+
+statement ok
+SELECT write_log('not normalized', log_type := 'QueryLog')
+
+statement ok
+CALL disable_logging();
+
+query II
+SELECT c.scope, l.message FROM duckdb_logs() l JOIN duckdb_log_contexts() c USING (context_id) WHERE l.message IN ('normalized', 'not normalized')
+----
+CONNECTION	not normalized

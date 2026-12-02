@@ -222,6 +222,22 @@ unique_ptr<LogicalOperator> WindowSelfJoinOptimizer::OptimizeInternal(unique_ptr
 	if (op->type == LogicalOperatorType::LOGICAL_PREPARE) {
 		parameter_data = op->Cast<LogicalPrepare>().prepared->value_map;
 	}
+	if (op->type == LogicalOperatorType::LOGICAL_FILTER) {
+		// above a join a filter that can throw no longer waits for the filters on the window results
+		bool can_throw = false;
+		reference<LogicalOperator> below = *op;
+		while (below.get().type == LogicalOperatorType::LOGICAL_FILTER) {
+			for (auto &expr : below.get().expressions) {
+				can_throw = can_throw || expr->CanThrow();
+			}
+			below = *below.get().children[0];
+		}
+		if (can_throw && below.get().type == LogicalOperatorType::LOGICAL_WINDOW) {
+			auto &window = below.get();
+			window.children[0] = OptimizeInternal(std::move(window.children[0]), replacer);
+			return op;
+		}
+	}
 	if (op->type == LogicalOperatorType::LOGICAL_WINDOW) {
 		auto &window = op->Cast<LogicalWindow>();
 

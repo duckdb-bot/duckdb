@@ -1,0 +1,66 @@
+# name: test/sql/optimizer/window_self_join_throwing_filter.test
+# description: The window self join leaves a window alone when the filter above it can throw
+# group: [optimizer]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+CREATE TABLE g2 AS SELECT * FROM (VALUES ('a', 'bad'), ('b', '1'), ('b', '1')) t(k, s);
+
+# the count over the whole input removes every row before the cast sees one
+query I
+SELECT DISTINCT s FROM g2 QUALIFY count(*) OVER () > 5 AND s::INTEGER > 0;
+----
+
+# the count per partition removes the partition whose value cannot be cast
+query I
+SELECT DISTINCT s FROM g2 QUALIFY count(*) OVER (PARTITION BY k) > 1 AND s::INTEGER > 0;
+----
+1
+
+query I
+SELECT DISTINCT s FROM g2 QUALIFY sum(length(s)) OVER (PARTITION BY k) < 3 AND s::INTEGER > 0;
+----
+1
+
+# another optimizer puts a second filter between the filter that can throw and the window
+query I
+SELECT s FROM g2 QUALIFY count(*) OVER () > 5 AND regexp_full_match(s, '1|bad') AND s::INTEGER > 0;
+----
+
+# without the first conjunct the cast fails
+statement error
+SELECT DISTINCT s FROM g2 QUALIFY count(*) OVER (PARTITION BY k) > 0 AND s::INTEGER > 0;
+----
+Conversion Error
+
+statement ok
+SET explain_output='OPTIMIZED_ONLY'
+
+# the window stays below a filter that can throw
+query II
+EXPLAIN SELECT DISTINCT s FROM g2 QUALIFY count(*) OVER (PARTITION BY k) > 1 AND s::INTEGER > 0;
+----
+logical_opt	<REGEX>:.*WINDOW.*
+
+query II
+EXPLAIN SELECT DISTINCT s FROM g2 QUALIFY count(*) OVER () > 5 AND s::INTEGER > 0;
+----
+logical_opt	<REGEX>:.*WINDOW.*
+
+# and still becomes a join below a filter that cannot throw
+query II
+EXPLAIN SELECT DISTINCT s FROM g2 QUALIFY count(*) OVER (PARTITION BY k) > 1 AND s <> 'x';
+----
+logical_opt	<!REGEX>:.*WINDOW.*
+
+query II
+EXPLAIN SELECT DISTINCT s FROM g2 QUALIFY count(*) OVER (PARTITION BY k) > 1 AND s <> 'x';
+----
+logical_opt	<REGEX>:.*COMPARISON_JOIN.*
+
+query I
+SELECT DISTINCT s FROM g2 QUALIFY count(*) OVER (PARTITION BY k) > 1 AND s <> 'x';
+----
+1

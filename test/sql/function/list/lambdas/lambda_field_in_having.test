@@ -117,6 +117,18 @@ SELECT (SELECT 1 GROUP BY ALL HAVING list_transform([1], lambda x: x.a) = [42]) 
 ----
 1
 
+# and so does a struct parameter without such a field
+query I
+SELECT (SELECT 1 HAVING list_transform([{'b': 1}], lambda x: x.a) = [42]) FROM (SELECT 42 AS a) x;
+----
+1
+
+# here the name is left to the alias qualifier
+query I
+SELECT 42 AS a GROUP BY ALL HAVING list_transform([{'b': 1}], lambda alias: alias.a) = [42];
+----
+42
+
 # a column of a table with the name of the parameter comes first, as in the other clauses
 statement error
 SELECT count(*) FROM (SELECT 1 AS a) x HAVING list_transform([{'a': 2}], lambda x: x.a) = [2];

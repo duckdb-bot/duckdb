@@ -43,7 +43,16 @@ BindResult HavingBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, i
 			ErrorData error;
 			auto field = QualifyColumnName(col_ref, error);
 			if (field && IsLambdaParameterField(*field)) {
-				auto result = BindExpression(field, depth);
+				BindResult result;
+				try {
+					result = BindExpression(field, depth);
+				} catch (const std::exception &ex) {
+					ErrorData bind_error(ex);
+					if (bind_error.Type() != ExceptionType::BINDER) {
+						throw;
+					}
+					result = BindResult(std::move(bind_error));
+				}
 				if (!result.HasError()) {
 					return result;
 				}

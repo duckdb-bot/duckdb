@@ -433,6 +433,29 @@ TEST_CASE("Test a COPY that writes no file does not launch the async threads", "
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 }
 
+TEST_CASE("Test a buffer above the block size does not launch the async threads", "[api]") {
+	// one byte above a page multiple, so the allocator pads the slot of the buffer
+	constexpr idx_t SIZE = 1024 * 1024 + 1;
+	const auto threads_before = ProcessThreadIds();
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(16));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	auto &allocator = BlockAllocator::Get(*db.instance);
+	auto pointer = allocator.AllocateData(SIZE);
+	allocator.FreeData(pointer, SIZE);
+	auto &scheduler = TaskScheduler::GetScheduler(*con.context);
+	REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 0);
+	// the merge buffer of a sort is such a buffer
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE sorted AS SELECT i FROM range(100000) t(i) ORDER BY hash(i)"));
+	REQUIRE(scheduler.NumberOfLaunchedAsyncThreads() == 0);
+	REQUIRE(NewThreadCount(threads_before) < 16);
+
+	REQUIRE(scheduler.NumberOfAsyncThreads() == 16);
+	REQUIRE(NewThreadCount(threads_before) >= 16);
+}
+
 TEST_CASE("Test idle memory reclamation does not launch the async threads", "[api]") {
 	const auto threads_before = ProcessThreadIds();
 	DBConfig config;

@@ -96,12 +96,12 @@ SET explain_output='OPTIMIZED_ONLY'
 query II
 EXPLAIN SELECT s FROM d GROUP BY s HAVING s::DATE >= DATE '2020-06-01';
 ----
-logical_opt	<!REGEX>:.*Filters:.*
+logical_opt	<REGEX>:.*─ Filter ─.*CAST\(s AS DATE\) >= .*─ Aggregate ─.*
 
 query II
 EXPLAIN SELECT s FROM d QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY s ORDER BY s) = 1;
 ----
-logical_opt	<!REGEX>:.*Filters:.*
+logical_opt	<REGEX>:.*─ Filter ─.*CAST\(s AS DATE\) >= .*─ Window ─.*
 
 # a filter that cannot throw still reaches the scan
 query II
@@ -113,3 +113,29 @@ query II
 EXPLAIN SELECT s FROM d QUALIFY s >= '2021' AND row_number() OVER (PARTITION BY s ORDER BY s) = 1;
 ----
 logical_opt	<REGEX>:.*Filters:.*s >= '2021'.*
+
+# a materialized CTE makes the filter pushdown run a second time
+query I
+WITH c AS MATERIALIZED (SELECT s FROM g)
+SELECT s FROM c GROUP BY s HAVING count(*) > 1 AND s::INTEGER > 0;
+----
+1
+
+query I
+WITH c AS MATERIALIZED (SELECT s FROM g)
+SELECT DISTINCT s FROM c QUALIFY count(*) OVER (PARTITION BY s ORDER BY s) > 1 AND s::INTEGER > 0;
+----
+1
+
+# every grouping set holds the column of the filter
+query II
+SELECT s, count(*) FROM g GROUP BY GROUPING SETS ((s), (s, length(s))) HAVING count(*) > 1 AND s::INTEGER > 0;
+----
+1	2
+1	2
+
+# the filter can throw on a group expression that cannot
+query II
+SELECT trim(s), count(*) FROM g GROUP BY trim(s) HAVING count(*) > 1 AND trim(s)::INTEGER > 0;
+----
+1	2

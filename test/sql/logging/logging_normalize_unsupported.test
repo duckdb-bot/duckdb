@@ -5,7 +5,7 @@
 require noforcestorage
 
 statement ok
-CREATE VIEW log_settings AS select name, value from duckdb_settings() where name in ['logging_level', 'logging_mode', 'logging_sink', 'enable_logging'] ORDER BY name
+CREATE VIEW log_settings AS select name, value from duckdb_settings() where name in ['logging_level', 'logging_mode', 'logging_sink', 'enable_logging', 'enabled_log_types'] ORDER BY name
 
 statement ok
 CREATE TABLE numbers AS SELECT 42 AS x
@@ -43,28 +43,48 @@ SELECT x FROM numbers
 ----
 42
 
-# the option for the storage that is already in use
+# the option for the storage that is already in use, with settings that a call without arguments would replace
 statement ok
-CALL enable_logging(storage = 'memory');
+CALL enable_logging('QueryLog', storage = 'memory');
+
+statement ok
+SELECT write_log('written before the refused calls', log_type := 'QueryLog');
 
 statement error
 CALL enable_logging(storage_normalize = false);
 ----
 Invalid Input Error: Unrecognized log sink config option for sink: 'InMemoryLogSink': 'normalize'
 
-# the failing call leaves the settings of the call before it in place
+# the refused call leaves the settings of the call before it in place
 query II
 FROM log_settings;
 ----
 enable_logging	1
+enabled_log_types	QueryLog
 logging_level	INFO
-logging_mode	LEVEL_ONLY
+logging_mode	ENABLE_SELECTED
 logging_sink	memory
 
-query I
-SELECT x FROM numbers
+# and so does a refused switch to another storage with another log type
+statement error
+CALL enable_logging('FileSystem', storage = 'stdout', storage_normalize = false);
 ----
-42
+Invalid Input Error: Unrecognized log sink config option for sink: 'StdOutLogSink': 'normalize'
+
+query II
+FROM log_settings;
+----
+enable_logging	1
+enabled_log_types	QueryLog
+logging_level	INFO
+logging_mode	ENABLE_SELECTED
+logging_sink	memory
+
+# the memory storage still has its entries
+query I
+SELECT count(*) FROM duckdb_logs WHERE message = 'written before the refused calls'
+----
+1
 
 statement ok
 CALL disable_logging();

@@ -18,11 +18,30 @@
 
 namespace duckdb {
 
-enum class DistinctCountSource : uint8_t { CARDINALITY, MIN_MAX, HLL, EXACT };
+class BaseStatistics;
+
+enum class DistinctCountSource : uint8_t {
+	CARDINALITY,
+	MIN_MAX,
+	HLL,
+	EXACT,
+	//! Combined domains estimate equality denominators without establishing value coverage.
+	COMBINED
+};
 
 struct DistinctCount {
 public:
 	DistinctCount(CardinalityValue distinct_count, DistinctCountSource source);
+
+public:
+	//! Counts obtained from observations or exact expressions, excluding range estimates.
+	bool IsObserved() const {
+		return source == DistinctCountSource::HLL || source == DistinctCountSource::EXACT;
+	}
+
+	bool CanEstimateCoverage() const {
+		return IsObserved() || source == DistinctCountSource::MIN_MAX;
+	}
 
 public:
 	CardinalityValue distinct_count;
@@ -59,6 +78,10 @@ public:
 	DistinctCount current_domain;
 	//! Structural evidence that permits using current_domain for SEMI/ANTI joins.
 	SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
+	//! For list columns: type-level statistics carrying the estimated total element count
+	//! (ListStats), produced by aggregate and scalar statistics callbacks and consumed by
+	//! UNNEST estimation. Shared, treated as immutable: rescaling replaces the pointer.
+	shared_ptr<BaseStatistics> list_stats;
 	Identifier name;
 };
 

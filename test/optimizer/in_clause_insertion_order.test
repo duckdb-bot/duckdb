@@ -25,6 +25,15 @@ SELECT list(ts ORDER BY rowid)[2046:2052], count(*) FROM r4
 ----
 [4083, 4084, 4085, 4086, 4087, 4088, 4089]	2058
 
+# a constant list that the join reads through a projection keeps the order too
+statement ok
+CREATE TABLE r5_projected AS SELECT ts FROM t WHERE symbol IN (SELECT x FROM (VALUES ('a', 1), ('b', 2), ('c', 3), ('d', 4), ('e', 5)) v(x, y));
+
+query II
+SELECT list(ts ORDER BY rowid)[2046:2052], count(*) FROM r5_projected
+----
+[4083, 4084, 4085, 4086, 4087, 4088, 4089]	2058
+
 query I
 SELECT list(ts) FROM (SELECT ts FROM t WHERE list_contains(['a', 'b', 'c', 'd', 'e'], symbol) LIMIT 12)
 ----

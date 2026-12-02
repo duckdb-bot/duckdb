@@ -139,7 +139,7 @@ physical_plan	<REGEX>:.*(x3 = c3|c3 = x3).*
 query II
 EXPLAIN WITH j AS MATERIALIZED (SELECT a.x AS ax, b.y AS b_y FROM a JOIN b ON a.x IS NOT DISTINCT FROM b.x) SELECT count(*), max(q.c) FROM j, (SELECT count(*) AS c FROM many_keys k JOIN many m ON k.k0 IS NOT DISTINCT FROM m.x0 AND k.k0 = m.c0 AND k.k1 IS NOT DISTINCT FROM m.x1 AND k.k1 = m.c1 AND k.k2 IS NOT DISTINCT FROM m.x2 AND k.k2 = m.c2 AND k.k3 IS NOT DISTINCT FROM m.x3 AND k.k3 = m.c3) q WHERE ax = b_y
 ----
-physical_plan	<!REGEX>:.*Expression: x = y.*
+physical_plan	<!REGEX>:.*Expression: (x = y|y = x).*
 
 query II
 WITH j AS MATERIALIZED (SELECT a.x AS ax, b.y AS b_y FROM a JOIN b ON a.x IS NOT DISTINCT FROM b.x) SELECT count(*), max(q.c) FROM j, (SELECT count(*) AS c FROM many_keys k JOIN many m ON k.k0 IS NOT DISTINCT FROM m.x0 AND k.k0 = m.c0 AND k.k1 IS NOT DISTINCT FROM m.x1 AND k.k1 = m.c1 AND k.k2 IS NOT DISTINCT FROM m.x2 AND k.k2 = m.c2 AND k.k3 IS NOT DISTINCT FROM m.x3 AND k.k3 = m.c3) q WHERE ax = b_y

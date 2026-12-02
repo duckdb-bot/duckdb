@@ -104,6 +104,69 @@ SELECT count(*) FROM c WHERE k <> 0;
 ----
 0
 
+# NaN values with another payload are other constants, the bits of the first hold 13 ones and those of the second 14
+query I
+WITH c AS MATERIALIZED (
+	SELECT * FROM signs
+	WHERE (bit_count(TRY_CAST(greatest(k, '0111111111111000000000000000000000000000000000000000000000000001'::BIT::DOUBLE) AS BIT)) = 13 OR k > 2.0)
+	AND (k > 2.0 OR bit_count(TRY_CAST(greatest(k, '0111111111111000000000000000000000000000000000000000000000000011'::BIT::DOUBLE) AS BIT)) = 13)
+)
+SELECT count(*) FROM c WHERE k <> 0;
+----
+0
+
+query I
+WITH c AS MATERIALIZED (
+	SELECT * FROM signs
+	WHERE (bit_count(TRY_CAST(greatest(k, '0111111111111000000000000000000000000000000000000000000000000001'::BIT::DOUBLE) AS BIT)) = 13 OR k > 2.0)
+	AND (bit_count(TRY_CAST(greatest(k, '0111111111111000000000000000000000000000000000000000000000000011'::BIT::DOUBLE) AS BIT)) = 13 OR k > 2.0)
+)
+SELECT count(*) FROM c WHERE k <> 0;
+----
+0
+
+query I
+WITH c AS MATERIALIZED (
+	SELECT * FROM tf
+	WHERE (bit_count(TRY_CAST(greatest(x, '01111111110000000000000000000001'::BIT::FLOAT) AS BIT)) = 10 OR x > 5)
+	AND (x > 5 OR bit_count(TRY_CAST(greatest(x, '01111111110000000000000000000011'::BIT::FLOAT) AS BIT)) = 10)
+)
+SELECT count(*) FROM c WHERE x <> 0;
+----
+0
+
+# the same NaN twice is a duplicate
+query II
+EXPLAIN WITH c AS MATERIALIZED (
+	SELECT * FROM signs
+	WHERE (bit_count(TRY_CAST(greatest(k, '0111111111111000000000000000000000000000000000000000000000000001'::BIT::DOUBLE) AS BIT)) = 13 OR k > 2.0)
+	AND (k > 2.0 OR bit_count(TRY_CAST(greatest(k, '0111111111111000000000000000000000000000000000000000000000000001'::BIT::DOUBLE) AS BIT)) = 13)
+)
+SELECT count(*) FROM c WHERE k <> 0;
+----
+logical_opt	<REGEX>:.*bit_count\(TRY_CAST\(greatest\(k, 'nan'::DOUBLE\) AS BIT\)\) = 13.*
+
+query II
+EXPLAIN WITH c AS MATERIALIZED (
+	SELECT * FROM signs
+	WHERE (bit_count(TRY_CAST(greatest(k, '0111111111111000000000000000000000000000000000000000000000000001'::BIT::DOUBLE) AS BIT)) = 13 OR k > 2.0)
+	AND (k > 2.0 OR bit_count(TRY_CAST(greatest(k, '0111111111111000000000000000000000000000000000000000000000000001'::BIT::DOUBLE) AS BIT)) = 13)
+)
+SELECT count(*) FROM c WHERE k <> 0;
+----
+logical_opt	<!REGEX>:.*bit_count.*bit_count.*
+
+# equal constants of a nested type that holds a DOUBLE are never the same constant
+query I
+WITH c AS MATERIALIZED (
+	SELECT * FROM signs
+	WHERE (signbit(k * struct_extract(struct_insert({'z': 0.0::DOUBLE}, v := k), 'z')) OR k > 2.0)
+	AND (k > 2.0 OR signbit(k * struct_extract(struct_insert({'z': '-0.0'::DOUBLE}, v := k), 'z')))
+)
+SELECT count(*) FROM c WHERE k <> 0;
+----
+0
+
 # a correlated subquery and a lateral join are planned with a materialized CTE
 query II
 EXPLAIN SELECT x FROM t WHERE x IN (0, 2) AND EXISTS (SELECT 1 FROM ti WHERE ti.x = t.x + 1);

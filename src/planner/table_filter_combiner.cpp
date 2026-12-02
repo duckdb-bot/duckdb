@@ -199,7 +199,7 @@ static bool RewriteScanConjuncts(unique_ptr<Expression> &expr, reference_set_t<c
 	return changed;
 }
 
-//! Whether two equal constants are the same value as well, since 0.0 equals -0.0
+//! Whether two equal constants have the same bits as well, since 0.0 equals -0.0 and every NaN equals every NaN
 static bool IsSameConstant(const Value &left, const Value &right) {
 	if (left.type().EqualValuesAreIdentical()) {
 		return true;
@@ -208,10 +208,16 @@ static bool IsSameConstant(const Value &left, const Value &right) {
 		return left.IsNull() && right.IsNull();
 	}
 	switch (left.type().id()) {
-	case LogicalTypeId::FLOAT:
-		return std::signbit(FloatValue::Get(left)) == std::signbit(FloatValue::Get(right));
-	case LogicalTypeId::DOUBLE:
-		return std::signbit(DoubleValue::Get(left)) == std::signbit(DoubleValue::Get(right));
+	case LogicalTypeId::FLOAT: {
+		auto left_float = FloatValue::Get(left);
+		auto right_float = FloatValue::Get(right);
+		return memcmp(&left_float, &right_float, sizeof(float)) == 0;
+	}
+	case LogicalTypeId::DOUBLE: {
+		auto left_double = DoubleValue::Get(left);
+		auto right_double = DoubleValue::Get(right);
+		return memcmp(&left_double, &right_double, sizeof(double)) == 0;
+	}
 	default:
 		return false;
 	}

@@ -85,7 +85,7 @@ aggregate functions cannot reference lambda parameters
 
 # window functions that do not reference the lambda parameters are computed over the rows of the query
 query I
-SELECT list_transform([1, 2], lambda x: x + sum(i) OVER ()) FROM t;
+SELECT list_transform([1, 2], lambda x: sum(i) OVER () + x) FROM t;
 ----
 [4, 5]
 [4, 5]

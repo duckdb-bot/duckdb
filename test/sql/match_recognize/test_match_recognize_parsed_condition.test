@@ -57,3 +57,50 @@ FROM s MATCH_RECOGNIZE (
  DEFINE B AS list_transform([sum(A.v)], lambda y: y, lambda z: z) IS NOT NULL)
 ----
 <REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\(sum\(A\.v\)\), \(lambda y: y\), \(lambda z: z\)\)'.*
+
+# also behind a navigation or an aggregate that names no pattern variable, and behind a step over CLASSIFIER()
+statement error
+FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+ DEFINE B AS list_transform([LAST(v)], lambda y: y, lambda z: z) IS NOT NULL)
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\("last"\([^()]+\)\), \(lambda y: y\), \(lambda z: z\)\)'.*
+
+statement error
+FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+ DEFINE B AS list_transform([sum(v)], lambda y: y, lambda z: z) IS NOT NULL)
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\(sum\([^()]+\)\), \(lambda y: y\), \(lambda z: z\)\)'.*
+
+statement error
+FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+ DEFINE B AS list_transform([PREV(CLASSIFIER())], lambda y: y, lambda z: z) IS NOT NULL)
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\(prev\(classifier\(\)\)\), \(lambda y: y\), \(lambda z: z\)\)'.*
+
+# the same navigation written twice is read twice, and the matcher is handed those two readings and no third
+query I
+FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+ DEFINE B AS LAST(A.v) < v AND LAST(A.v) + 10 = v)
+----
+2
+
+query II
+EXPLAIN FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+ DEFINE B AS LAST(A.v) < v AND LAST(A.v) + 10 = v)
+----
+physical_plan	<REGEX>:.*match_recognize\(__mr_nav, __mr_nav_0, __mr_ref_[0-9]+\).*
+
+# an arrow is read as a lambda and then as a JSON arrow, which binds the argument before it a second time
+require json
+
+statement error
+FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+ DEFINE B AS list_transform(LAST(A.v), v -> 'k') IS NOT NULL)
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(INTEGER, JSON\)'.*

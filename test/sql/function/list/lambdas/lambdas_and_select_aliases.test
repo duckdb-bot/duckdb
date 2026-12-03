@@ -281,3 +281,47 @@ SELECT i, (SELECT r FROM (SELECT i + 1 AS a, list_transform(l, lambda i: a) AS r
 0	[1]
 1	[2]
 2	[3]
+
+# a measure of MATCH_RECOGNIZE that names an earlier measure
+
+statement ok
+CREATE TABLE q (g INTEGER, i INTEGER);
+
+statement ok
+INSERT INTO q VALUES (1, 1), (1, 2), (1, 3), (2, 5), (2, 7);
+
+query IIII
+SELECT *
+FROM q MATCH_RECOGNIZE (
+	PARTITION BY g ORDER BY i
+	MEASURES count(*) AS x, x + 1 AS a, list_transform([10], lambda x: a) AS r
+	ONE ROW PER MATCH
+	PATTERN (A+)
+	DEFINE A AS true
+)
+ORDER BY g;
+----
+1	3	4	[4]
+2	2	3	[3]
+
+# the alias holds a JSON arrow, alone and as an argument
+
+require json
+
+statement ok
+CREATE TABLE j (k JSON, l JSON[]);
+
+statement ok
+INSERT INTO j VALUES ('{"f": 1}', ['{"f": 10}']), ('{"f": 2}', ['{"f": 10}']);
+
+query III
+SELECT k AS x, x -> 'f' AS a, list_transform(l, lambda x: a) FROM j ORDER BY 2;
+----
+{"f": 1}	1	[1]
+{"f": 2}	2	[2]
+
+query III
+SELECT k AS x, json_array(x -> 'f') AS a, list_transform(l, lambda x: a) FROM j ORDER BY 2;
+----
+{"f": 1}	[1]	[[1]]
+{"f": 2}	[2]	[[2]]

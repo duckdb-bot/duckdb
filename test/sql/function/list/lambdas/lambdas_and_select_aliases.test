@@ -345,6 +345,89 @@ SELECT i AS x, x + 1 AS a FROM t GROUP BY ALL ORDER BY list_transform([10], lamb
 ----
 Binder Error: column "i" must appear in the GROUP BY clause
 
+# the lambda of the alias calls a macro, and a subquery behind the alias reads a table macro with a typed parameter
+
+statement ok
+CREATE MACRO one_more(v INTEGER) AS TABLE SELECT v + 1 AS n;
+
+query III
+SELECT
+	i,
+	list_transform(l, lambda q: add_one(q)) AS a,
+	list_transform([10], lambda x: a[1] + sum((SELECT n FROM one_more(i))))
+FROM t
+GROUP BY i, l
+ORDER BY i;
+----
+0	[11]	[12]
+1	[11]	[13]
+2	[11]	[14]
+
+query II
+SELECT i, list_transform(l, lambda q: add_one(q)) AS a
+FROM t
+GROUP BY i, l
+HAVING list_transform([10], lambda x: a[1] + sum((SELECT n FROM one_more(i))))[1] > 12
+ORDER BY i;
+----
+1	[11]
+2	[11]
+
+query II
+SELECT i, list_transform(l, lambda q: add_one(q)) AS a
+FROM t
+QUALIFY list_transform([10], lambda x: a[1] + sum((SELECT n FROM one_more(i))) OVER (ORDER BY i))[1] > 12
+ORDER BY i;
+----
+1	[11]
+2	[11]
+
+# the alias is read in a lambda inside the lambda that holds the subquery
+
+query III
+SELECT
+	i,
+	list_transform(l, lambda q: add_one(q)) AS a,
+	list_transform([10], lambda x: list_transform([x], lambda y: a[1] + y)[1] + sum((SELECT n FROM one_more(i))))
+FROM t
+GROUP BY i, l
+ORDER BY i;
+----
+0	[11]	[22]
+1	[11]	[23]
+2	[11]	[24]
+
+# the alias holds two lambdas, and the second one calls the macro
+
+query III
+SELECT
+	i,
+	list_transform(l, lambda q: q + i)[1] + list_transform(l, lambda r: add_one(r))[1] AS a,
+	list_transform([10], lambda x: a + sum((SELECT n FROM one_more(i))))
+FROM t
+GROUP BY i, l
+ORDER BY i;
+----
+0	21	[22]
+1	22	[24]
+2	23	[26]
+
+# a subquery in a lambda body stays refused, where the body holds it and where the alias holds it behind its lambda
+
+statement error
+SELECT i, list_transform(l, lambda q: add_one(q)) AS a
+FROM t
+WHERE list_transform([10], lambda x: a[1] + (SELECT n FROM one_more(x)))[1] > 0;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+statement error
+SELECT i, list_transform(l, lambda q: add_one(q))[1] + (SELECT n FROM one_more(i)) AS a
+FROM t
+WHERE list_transform([10], lambda x: a)[1] > 0;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
 # a measure of MATCH_RECOGNIZE that names an earlier measure
 
 statement ok

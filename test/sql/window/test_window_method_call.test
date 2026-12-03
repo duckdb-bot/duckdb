@@ -74,6 +74,12 @@ SELECT DISTINCT t.s.b.max() OVER (), t.b.max() OVER () FROM (VALUES ({'b': 2}, 9
 ----
 2	9
 
+# a table is the receiver when no column has its name
+query I
+SELECT DISTINCT tv.max() OVER () FROM tv;
+----
+{'v': 3, 'g': 1, 's': {'f': 3}}
+
 # in QUALIFY and in ORDER BY
 query I
 SELECT v FROM tv QUALIFY v.sum() OVER (ORDER BY v DESC) > 5 ORDER BY v;
@@ -88,6 +94,18 @@ SELECT v FROM tv ORDER BY v.sum() OVER (ORDER BY v DESC), v;
 2
 0
 1
+
+# the column of a USING clause over a full outer join, and a group of a grouped query
+query II
+SELECT DISTINCT v.min() OVER (), v.max() OVER () FROM tv FULL JOIN (SELECT v + 2 AS v FROM tv) AS t2 USING (v);
+----
+0	5
+
+query II
+SELECT g, g.sum() OVER () FROM tv GROUP BY g ORDER BY g;
+----
+0	1
+1	1
 
 # a column of a subquery, a view, a prepared statement and a table macro
 query I
@@ -174,6 +192,22 @@ SELECT v.no_such_function() OVER () FROM tv;
 ----
 no_such_function does not exist
 
+# a column of two tables gets the error of the column, a column of an outer query and an alias are no receivers
+statement error
+SELECT v.max() OVER () FROM tv AS t1, tv AS t2;
+----
+Ambiguous reference to column name "v"
+
+statement error
+SELECT (SELECT o.max() OVER ()) FROM tv AS t(o);
+----
+Aggregate Function with name max does not exist
+
+statement error
+SELECT v AS a, a.max() OVER () FROM tv;
+----
+Aggregate Function with name max does not exist
+
 # a function that is no aggregate and no window function, and a window function that takes no argument
 statement error
 SELECT v.abs() OVER () FROM tv;
@@ -195,6 +229,51 @@ statement error
 CREATE MACRO window_lag(c, o) AS TABLE SELECT c.lag(o) OVER () FROM tv;
 ----
 Aggregate Function with name lag does not exist
+
+# the same holds where the macro is only bound when it is called, also next to a column with the name of the parameter
+statement ok
+CREATE TABLE tc AS SELECT range AS c, 100 + range AS w FROM range(3);
+
+statement ok
+CREATE MACRO window_share(c) AS 100 * c / c.max() OVER ();
+
+statement error
+SELECT window_share(w) FROM tc;
+----
+Aggregate Function with name max does not exist
+
+statement ok
+CREATE MACRO window_default(x, c := 5) AS x * c + c.max() OVER ();
+
+statement error
+SELECT window_default(1) FROM tc;
+----
+Aggregate Function with name max does not exist
+
+statement ok
+CREATE MACRO window_table(c) AS TABLE SELECT c + 1 AS a, c.max() OVER () AS r FROM tc;
+
+statement error
+SELECT * FROM window_table(w);
+----
+Aggregate Function with name max does not exist
+
+statement ok
+CREATE MACRO window_subquery(c, n) AS (SELECT c.max() OVER () FROM (SELECT n AS c));
+
+statement error
+SELECT window_subquery(7, 100);
+----
+Aggregate Function with name max does not exist
+
+# a column of such a macro is still a receiver, next to a parameter with another name
+statement ok
+CREATE MACRO window_subquery_local(n) AS (SELECT c.max() OVER () FROM (SELECT n AS c));
+
+query I
+SELECT window_subquery_local(100);
+----
+100
 
 # a window function cannot read the parameter of a lambda, so inside a lambda the name stays as it is
 statement error

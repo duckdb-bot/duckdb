@@ -107,6 +107,30 @@ SELECT v FROM tz;
 ----
 [-0.0]
 
+# under a collation the incoming key is another text than the stored one
+statement ok
+CREATE TABLE tn(k VARCHAR COLLATE NOCASE PRIMARY KEY, v VARCHAR);
+
+statement ok
+INSERT INTO tn VALUES ('abc', 'old');
+
+statement ok
+INSERT INTO tn VALUES ('ABC', 'new') ON CONFLICT (k) DO UPDATE SET v = list_transform([1], lambda x: k)::VARCHAR;
+
+query II
+SELECT k, v FROM tn;
+----
+abc	[abc]
+
+statement ok
+INSERT INTO tn VALUES ('ABC', 'new')
+ON CONFLICT (k) DO UPDATE SET v = 'updated' WHERE list_transform([1], lambda x: k)::VARCHAR = '[abc]';
+
+query II
+SELECT k, v FROM tn;
+----
+abc	updated
+
 # a generated column and rowid as whole lambda bodies
 statement ok
 CREATE TABLE tg(id INTEGER PRIMARY KEY, n INTEGER, g INTEGER AS (n + 5), v VARCHAR);
@@ -193,6 +217,7 @@ statement ok
 INSERT INTO t VALUES (1, [9], 'new')
 ON CONFLICT (id) DO UPDATE SET l = list_transform([{'q': 7}], lambda t: q + list_sum(list_transform([1], lambda q: 1)));
 
+# this keeps what main does today. A plain UPDATE says that the column q is not found
 query I
 SELECT l FROM t;
 ----
@@ -203,6 +228,7 @@ INSERT INTO t VALUES (1, [9], 'new')
 ON CONFLICT (id) DO UPDATE SET
 	v = list_transform([{'current_schema': 'field'}], lambda t: concat(current_schema, '!'))::VARCHAR;
 
+# this keeps what main does today. A plain UPDATE gives [main!]
 query I
 SELECT v FROM t;
 ----
@@ -218,6 +244,7 @@ INSERT INTO tc VALUES (1, 'old');
 statement ok
 INSERT INTO tc VALUES (1, 'new') ON CONFLICT (id) DO UPDATE SET v = current_schema;
 
+# this keeps what main does today. A plain UPDATE gives main
 query I
 SELECT v FROM tc;
 ----

@@ -35,3 +35,27 @@ query IIII
 SELECT * FROM t2;
 ----
 1	{"a": 5, "b": 6}	b	new
+
+# a conflict key on the right of the arrow is the one of the table, like every other unqualified column
+statement ok
+CREATE TABLE tnj(k VARCHAR COLLATE NOCASE PRIMARY KEY, j JSON, v VARCHAR);
+
+statement ok
+INSERT INTO tnj VALUES ('abc', '{"abc": 1, "ABC": 2}', 'old');
+
+statement ok
+INSERT INTO tnj VALUES ('ABC', '{}', 'new') ON CONFLICT (k) DO UPDATE SET v = concat(tnj.j -> k, '!');
+
+query II
+SELECT k, v FROM tnj;
+----
+abc	1!
+
+statement ok
+INSERT INTO tnj VALUES ('ABC', '{}', 'new')
+ON CONFLICT (k) DO UPDATE SET v = 'updated' WHERE concat(tnj.j -> k, '') = '1';
+
+query II
+SELECT k, v FROM tnj;
+----
+abc	updated

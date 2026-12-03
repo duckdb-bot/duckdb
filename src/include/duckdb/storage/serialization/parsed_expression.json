@@ -345,6 +345,12 @@
         "equals_skip": true,
         "accessor_mut": "GetLambdaSyntaxTypeMutable()",
         "accessor": "GetLambdaSyntaxType()"
+      },
+      {
+        "name": "syntax_type_known",
+        "type": "bool",
+        "serialize_skip": true,
+        "equals_skip": true
       }
     ],
     "finalize_deserialization": [

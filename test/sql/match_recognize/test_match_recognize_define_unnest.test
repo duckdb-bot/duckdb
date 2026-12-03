@@ -1,0 +1,141 @@
+# name: test/sql/match_recognize/test_match_recognize_define_unnest.test
+# description: A DEFINE condition of MATCH_RECOGNIZE refuses unnest
+# group: [match_recognize]
+
+statement ok
+CREATE TABLE s(id INTEGER, v INTEGER, l INTEGER[]);
+
+statement ok
+INSERT INTO s VALUES (1, 10, [1, 2]), (2, 20, [3, 4]), (3, 30, [5, 6]);
+
+query I
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS A.v > 0);
+----
+2
+
+# an unnest would run below the matcher and hand it every row once per element
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest(l) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([v, v + 1]) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id ALL ROWS PER MATCH PATTERN (A B) DEFINE B AS unnest([v, v + 1]) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unlist(l) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+# a macro that unnests
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS generate_subscripts(l, 1) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+# over what only the matcher knows
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([A.v]) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([LAST(A.v)]) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([PREV(v)]) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([sum(A.v)]) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A) DEFINE A AS unnest([count(*)]) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([CLASSIFIER(A)]) = 'A');
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([MATCH_NUMBER()]) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+# inside an aggregate of the condition
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS sum(unnest([v, v])) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+# a prepared statement and a view are refused when they are made
+statement error
+PREPARE unnest_condition AS
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([A.v]) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+CREATE VIEW unnest_condition AS
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([A.v]) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+# the other places of the clause that refused it before
+statement error
+FROM s MATCH_RECOGNIZE (PARTITION BY unnest(l) ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS true);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY unnest(l) MEASURES count(*) AS n PATTERN (A B) DEFINE B AS true);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS sum(unnest(l)) OVER () > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+DEFINE B AS list_sum(list_transform(l, lambda x: unnest([x]))) > 0);
+----
+<REGEX>:Binder Error.*UNNEST.*not supported.*
+
+# a condition over the elements of a list
+query I
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS list_max(l) > 0);
+----
+2
+
+query I
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS list_max([A.v]) > 0);
+----
+2
+
+# MEASURES unnest as a select list does
+query I
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest([LAST(A.v)]) AS m PATTERN (A B) DEFINE B AS true);
+----
+10
+
+query I rowsort
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest([1, 2]) AS m PATTERN (A B) DEFINE B AS true);
+----
+1
+2

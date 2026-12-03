@@ -122,6 +122,7 @@ public:
 protected:
 	BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) override;
 	BindResult BindAggregate(FunctionExpression &expr, AggregateFunctionCatalogEntry &function, idx_t depth) override;
+	BindResult BindUnnest(FunctionExpression &function, idx_t depth, bool root_expression) override;
 	string UnsupportedAggregateMessage() override;
 
 public:

@@ -251,6 +251,8 @@ public:
 	//! vector. With named_parameters, the name of a name = value argument is not replaced.
 	void ReplaceMacroParametersInArguments(FunctionExpression &function, vector<identifier_set_t> &lambda_params,
 	                                       bool named_parameters);
+	//! Replace the parameters of a macro body with the arguments the binding carries
+	void SubstituteMacroParameters(unique_ptr<ParsedExpression> &expr, DummyBinding &binding);
 
 	static LogicalType GetExpressionReturnType(const Expression &expr);
 

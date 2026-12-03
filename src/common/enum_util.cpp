@@ -239,6 +239,7 @@
 #include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 #include "duckdb/planner/logical_plan_verification_result.hpp"
@@ -3756,6 +3757,25 @@ const char* EnumUtil::ToChars<KeywordCategory>(KeywordCategory value) {
 template<>
 KeywordCategory EnumUtil::FromString<KeywordCategory>(const char *value) {
 	return static_cast<KeywordCategory>(StringUtil::StringToEnum(GetKeywordCategoryValues(), 6, "KeywordCategory", value));
+}
+
+const StringUtil::EnumStringLiteral *GetLambdaBarrierValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(LambdaBarrier::AGGREGATE), "AGGREGATE" },
+		{ static_cast<uint32_t>(LambdaBarrier::WINDOW), "WINDOW" },
+		{ static_cast<uint32_t>(LambdaBarrier::NAVIGATION), "NAVIGATION" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<LambdaBarrier>(LambdaBarrier value) {
+	return StringUtil::EnumToString(GetLambdaBarrierValues(), 3, "LambdaBarrier", static_cast<uint32_t>(value));
+}
+
+template<>
+LambdaBarrier EnumUtil::FromString<LambdaBarrier>(const char *value) {
+	return static_cast<LambdaBarrier>(StringUtil::StringToEnum(GetLambdaBarrierValues(), 3, "LambdaBarrier", value));
 }
 
 const StringUtil::EnumStringLiteral *GetLambdaSyntaxValues() {

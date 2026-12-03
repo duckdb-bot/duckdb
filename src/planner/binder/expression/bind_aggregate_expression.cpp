@@ -135,7 +135,7 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 	}
 	// an aggregate is computed over the rows of the query, not over the elements an enclosing lambda is applied to -
 	// so the parameters of the enclosing lambdas can not be referenced in the aggregate
-	InaccessibleLambdaBindings inaccessible_lambdas(*this, false);
+	InaccessibleLambdaBindings inaccessible_lambdas(*this, LambdaBarrier::AGGREGATE);
 
 	// first bind the child of the aggregate expression (if any)
 	this->bound_aggregate = true;

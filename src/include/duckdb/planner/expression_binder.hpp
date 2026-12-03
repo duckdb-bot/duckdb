@@ -88,6 +88,9 @@ struct BindResult {
 	ErrorData error;
 };
 
+//! What is computed outside the lambdas around it
+enum class LambdaBarrier : uint8_t { AGGREGATE, WINDOW, NAVIGATION };
+
 class ExpressionBinder {
 	friend class StackChecker<ExpressionBinder>;
 
@@ -119,8 +122,8 @@ public:
 	optional_ptr<vector<DummyBinding>> lambda_bindings;
 	//! The number of (outer) lambda bindings whose parameters can not be referenced, e.g. inside an aggregate
 	idx_t inaccessible_lambda_binding_count = 0;
-	//! Whether it is a window function that makes them inaccessible
-	bool lambda_bindings_inaccessible_in_window = false;
+	//! What makes them inaccessible
+	LambdaBarrier lambda_barrier = LambdaBarrier::AGGREGATE;
 
 public:
 	unique_ptr<Expression> Bind(unique_ptr<ParsedExpression> &expr, optional_ptr<LogicalType> result_type = nullptr,
@@ -372,15 +375,16 @@ protected:
 	virtual void ThrowIfUnnestInLambda(const ColumnBinding &column_binding);
 };
 
-//! Makes the parameters of the lambdas around an aggregate or a window function inaccessible while it is bound.
-//! Such a function is computed over the rows of the query, not over the elements a lambda is applied to
+//! Makes the parameters of the lambdas around an aggregate, a window function or a row pattern navigation
+//! inaccessible while it is bound. It is computed over the rows of the query, not over the elements a lambda is
+//! applied to, so it cannot read them, and a lambda function inside it does not get them
 struct InaccessibleLambdaBindings {
-	InaccessibleLambdaBindings(ExpressionBinder &binder, bool in_window);
+	InaccessibleLambdaBindings(ExpressionBinder &binder, LambdaBarrier barrier);
 	~InaccessibleLambdaBindings();
 
 	ExpressionBinder &binder;
 	idx_t previous_count;
-	bool previous_in_window;
+	LambdaBarrier previous_barrier;
 };
 
 } // namespace duckdb

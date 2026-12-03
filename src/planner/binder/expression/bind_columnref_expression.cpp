@@ -66,11 +66,23 @@ void ExpressionBinder::QualifyColumnNames(ExpressionBinder &expression_binder, u
 	qualifier.QualifyColumnNames(expr, lambda_params);
 }
 
+static const char *LambdaBarrierName(LambdaBarrier barrier) {
+	switch (barrier) {
+	case LambdaBarrier::AGGREGATE:
+		return "aggregate functions";
+	case LambdaBarrier::WINDOW:
+		return "window functions";
+	case LambdaBarrier::NAVIGATION:
+		return "row pattern navigations";
+	default:
+		throw InternalException("Unknown lambda barrier");
+	}
+}
+
 BindResult ExpressionBinder::BindExpression(LambdaRefExpression &lambda_ref, idx_t depth) {
 	D_ASSERT(lambda_bindings && lambda_ref.LambdaIndex() < lambda_bindings->size());
 	if (lambda_ref.LambdaIndex() < inaccessible_lambda_binding_count) {
-		throw BinderException(lambda_ref, "%s functions cannot reference lambda parameters",
-		                      lambda_bindings_inaccessible_in_window ? "window" : "aggregate");
+		throw BinderException(lambda_ref, "%s cannot reference lambda parameters", LambdaBarrierName(lambda_barrier));
 	}
 	return (*lambda_bindings)[lambda_ref.LambdaIndex()].Bind(lambda_ref, depth);
 }

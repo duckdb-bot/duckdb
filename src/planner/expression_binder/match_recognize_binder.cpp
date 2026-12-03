@@ -647,6 +647,8 @@ BindResult MatchRecognizeDefineBinder::BindAggregate(FunctionExpression &expr, A
 		BindResult operand;
 		{
 			const ScopedScope navigated(scope, MatchRecognizeScope::NAVIGATED);
+			// the operand is computed below the matcher, outside the lambdas around the aggregate
+			InaccessibleLambdaBindings inaccessible_lambdas(*this, LambdaBarrier::AGGREGATE);
 			operand = BindExpression(inner, depth, false);
 		}
 		if (operand.HasError()) {
@@ -796,6 +798,8 @@ BindResult MatchRecognizeDefineBinder::BindNavigated(unique_ptr<ParsedExpression
 	BindResult bound;
 	{
 		const ScopedScope navigated(scope, MatchRecognizeScope::NAVIGATED);
+		// what is navigated is computed below the matcher, outside the lambdas around the navigation
+		InaccessibleLambdaBindings inaccessible_lambdas(*this, LambdaBarrier::NAVIGATION);
 		bound = BindExpression(inner, depth, false);
 	}
 	if (bound.HasError()) {

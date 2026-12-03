@@ -2,7 +2,7 @@
 # description: ALTER TABLE ... SET TYPE ... USING with a cast to a user type replays from the WAL
 # group: [general]
 
-# a storage version before v2.0.0 binds every logged cast target at commit, also in an argument a macro drops
+# below storage version v2.1.0 main binds every builtin cast target of a logged expression, also in a dropped argument
 load {TEST_DIR}/alter_type_using_replay.db readwrite v2.0.0
 
 statement ok
@@ -98,10 +98,10 @@ statement ok
 CREATE MACRO keep_one(x) AS 1;
 
 statement ok
-CREATE TABLE t5 (p VARCHAR, q INTEGER, r INTEGER, s INTEGER, u INTEGER);
+CREATE TABLE t5 (p VARCHAR, q INTEGER, r INTEGER, s INTEGER, u INTEGER, v VARCHAR);
 
 statement ok
-INSERT INTO t5 VALUES ('b', 5, 6, 7, 8);
+INSERT INTO t5 VALUES ('b', 5, 6, 7, 8, 'a');
 
 statement ok
 ALTER TABLE t5 ALTER p SET TYPE USING ident(p::e);
@@ -109,13 +109,22 @@ ALTER TABLE t5 ALTER p SET TYPE USING ident(p::e);
 statement ok
 ALTER TABLE t5 ALTER q SET TYPE INTEGER USING keep_one(q::missing_type);
 
+# a user type in a dropped argument, which neither the ALTER nor the replay binds
 statement ok
+ALTER TABLE t5 ALTER v SET TYPE INTEGER USING keep_one(v::e);
+
+# a builtin type that does not bind is refused below v2.1.0
+statement error
 ALTER TABLE t5 ALTER r SET TYPE INTEGER USING keep_one(r::DECIMAL(1, 2));
+----
+DECIMAL type scale cannot be greater than width
 
-statement ok
+statement error
 ALTER TABLE t5 ALTER s SET TYPE INTEGER USING keep_one(s::ENUM('a', 'a'));
+----
+Attempted to create ENUM type with duplicate value a
 
-# and does not load the extension of a type that only a dropped argument names
+# the ALTER does not load the extension of a type that only a dropped argument names
 statement ok
 SET autoinstall_known_extensions = false;
 
@@ -161,10 +170,10 @@ ALTER TABLE t6 ALTER g SET TYPE USING g::myint;
 
 restart
 
-query IIIIII
-SELECT p, typeof(p), q, r, s, u FROM t5;
+query IIIIIII
+SELECT p, typeof(p), q, r, s, u, v FROM t5;
 ----
-b	ENUM('a', 'b')	1	1	1	1
+b	ENUM('a', 'b')	1	6	7	1	1
 
 query IIIIII
 SELECT typeof(COLUMNS(*)) FROM t6;
@@ -259,7 +268,7 @@ SELECT p, typeof(p) FROM d3.w;
 m	ENUM('m', 'n')
 
 # the default of an added struct field keeps the name of the user type it casts to
-# checked after the last replay, which does not resolve a user type in a field default
+# checked after the last replay of this database, which does not resolve a user type in a field default
 statement ok
 CREATE TABLE t7 (i INTEGER, h STRUCT(x INTEGER) DEFAULT {'x': 1});
 
@@ -288,3 +297,34 @@ query II
 SELECT h, typeof(h) FROM t7;
 ----
 {'x': 1, 'c': a, 'n': 7}	STRUCT(x INTEGER, c ENUM('a', 'b'), n INTEGER)
+
+# from storage version v2.1.0 on nothing binds the cast of a dropped argument, the ALTER is accepted and replays
+load {TEST_DIR}/alter_type_using_replay_v2_1.db readwrite v2.1.0
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint = '1GB';
+
+statement ok
+CREATE MACRO keep_one(x) AS 1;
+
+statement ok
+CREATE TABLE t8 (r INTEGER, s INTEGER);
+
+statement ok
+INSERT INTO t8 VALUES (6, 7);
+
+statement ok
+ALTER TABLE t8 ALTER r SET TYPE INTEGER USING keep_one(r::DECIMAL(1, 2));
+
+statement ok
+ALTER TABLE t8 ALTER s SET TYPE INTEGER USING keep_one(s::ENUM('a', 'a'));
+
+restart
+
+query II
+SELECT r, s FROM t8;
+----
+1	1

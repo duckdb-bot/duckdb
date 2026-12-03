@@ -596,9 +596,9 @@ DROP MACRO freshn;
 # the new name is not one that a lambda of the query around the call has
 
 query I
-SELECT list_transform([7], lambda __lambda_x: addn([1], x + __lambda_x)) FROM c;
+SELECT count(*) FROM c WHERE list_transform([7], lambda __lambda_x: addn([1], x + __lambda_x)) = [[108]];
 ----
-[[108]]
+1
 
 # nor a select alias, which another alias can bring into the lambda
 

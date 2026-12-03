@@ -81,6 +81,19 @@ static void CheckFieldAlterIsSupported(const AlterInfo &info, const LogicalType 
 	}
 }
 
+//! Throws when a field ALTER has to remap a default whose type no cast can spell, except when it is replayed
+static void CheckFieldAlterDefaultIsSupported(const AlterInfo &info, const ColumnDefinition &col, const char *action) {
+	if (info.bind_mode == AlterBindMode::SKIP_BINDING || !col.HasDefaultValue()) {
+		return;
+	}
+	if (TypeExpression::OmitsStructMemberName(col.Type())) {
+		throw BinderException("Cannot %s a field of column %s because the column has a default and its type %s has an "
+		                      "empty STRUCT member name, which cannot be written in SQL. Drop the default, alter the "
+		                      "field and set the default again",
+		                      action, col.Name(), col.Type().ToString());
+	}
+}
+
 static void CheckTypeIsSupported(const LogicalType &logical_type, AttachedDatabase &db) {
 	if (TypeVisitor::Contains(logical_type, LogicalTypeId::TYPE)) {
 		throw InvalidInputException("A table cannot be created with a 'TYPE' column");
@@ -756,6 +769,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddField(ClientContext &context, AddFie
 		return nullptr;
 	}
 	CheckFieldAlterIsSupported(info, col.Type(), res.new_type, catalog.GetAttached());
+	CheckFieldAlterDefaultIsSupported(info, col, "add");
 
 	// construct the struct remapping expression
 	vector<unique_ptr<ParsedExpression>> children;
@@ -1107,6 +1121,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameField(ClientContext &context, Ren
 		res.error.Throw();
 	}
 	CheckFieldAlterIsSupported(info, col.Type(), res.new_type, catalog.GetAttached());
+	CheckFieldAlterDefaultIsSupported(info, col, "rename");
 
 	// construct the struct remapping expression
 	vector<unique_ptr<ParsedExpression>> children;

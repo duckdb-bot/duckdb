@@ -1,0 +1,100 @@
+# name: test/sql/alter/struct/alter_field_empty_member_name_default.test
+# description: Adding or renaming a field of a column with a default says why it fails when the type has an empty STRUCT member name
+# group: [struct]
+
+statement ok
+CREATE TEMP TABLE m AS SELECT 1 AS i, {'': 1} AS s;
+
+statement ok
+ALTER TABLE m ALTER s SET DEFAULT {'': 7};
+
+statement error
+ALTER TABLE m ADD COLUMN s.c INTEGER;
+----
+<REGEX>:Binder Error: Cannot add a field of column "s" because the column has a default and its type STRUCT\("" INTEGER\) has an empty STRUCT member name, which cannot be written in SQL\. Drop the default, alter the field and set the default again.*
+
+# a mix of names, also in a list
+statement ok
+CREATE TEMP TABLE mixed AS SELECT 1 AS i, {'': 1, 'a': 2} AS s, [{'': 1, 'a': 2}] AS l, {'x': 1} AS named;
+
+statement ok
+ALTER TABLE mixed ALTER s SET DEFAULT {'': 7, 'a': 8};
+
+statement ok
+ALTER TABLE mixed ALTER l SET DEFAULT [{'': 7, 'a': 8}];
+
+statement error
+ALTER TABLE mixed RENAME COLUMN s.a TO b;
+----
+<REGEX>:Binder Error: Cannot rename a field of column "s" because the column has a default and its type STRUCT\("" INTEGER, a INTEGER\) has an empty STRUCT member name.*
+
+statement error
+ALTER TABLE mixed ADD COLUMN s.c INTEGER;
+----
+<REGEX>:Binder Error: Cannot add a field of column "s" because the column has a default and its type STRUCT\("" INTEGER, a INTEGER\) has an empty STRUCT member name.*
+
+statement error
+ALTER TABLE mixed ADD COLUMN s.c INTEGER DEFAULT 5;
+----
+<REGEX>:Binder Error: Cannot add a field of column "s" because the column has a default and its type STRUCT\("" INTEGER, a INTEGER\) has an empty STRUCT member name.*
+
+statement error
+ALTER TABLE mixed RENAME COLUMN l.element.a TO b;
+----
+<REGEX>:Binder Error: Cannot rename a field of column "l" because the column has a default and its type STRUCT\("" INTEGER, a INTEGER\)\[\] has an empty STRUCT member name.*
+
+statement error
+ALTER TABLE mixed ADD COLUMN l.element.c INTEGER;
+----
+<REGEX>:Binder Error: Cannot add a field of column "l" because the column has a default and its type STRUCT\("" INTEGER, a INTEGER\)\[\] has an empty STRUCT member name.*
+
+# the table is as it was and its defaults apply
+statement ok
+INSERT INTO mixed (i) VALUES (2);
+
+query IIII
+SELECT * FROM mixed ORDER BY i;
+----
+1	{'': 1, 'a': 2}	[{'': 1, 'a': 2}]	{'x': 1}
+2	{'': 7, 'a': 8}	[{'': 7, 'a': 8}]	NULL
+
+# a field of another column is added, and a field of the column is dropped
+statement ok
+ALTER TABLE mixed ADD COLUMN named.y INTEGER;
+
+statement ok
+ALTER TABLE mixed DROP COLUMN l.element.a;
+
+statement ok
+INSERT INTO mixed (i) VALUES (3);
+
+query IIII
+SELECT * FROM mixed ORDER BY i;
+----
+1	{'': 1, 'a': 2}	[{'': 1}]	{'x': 1, 'y': NULL}
+2	{'': 7, 'a': 8}	[{'': 7}]	NULL
+3	{'': 7, 'a': 8}	[{'': 7}]	NULL
+
+# without the default the fields are altered, and the default is set again
+statement ok
+ALTER TABLE mixed ALTER s DROP DEFAULT;
+
+statement ok
+ALTER TABLE mixed ADD COLUMN s.c INTEGER;
+
+statement ok
+ALTER TABLE mixed RENAME COLUMN s.a TO b;
+
+statement ok
+ALTER TABLE mixed ALTER s SET DEFAULT {'': 7, 'b': 8, 'c': 9};
+
+statement ok
+INSERT INTO mixed (i) VALUES (4);
+
+query II
+SELECT i, s FROM mixed ORDER BY i;
+----
+1	{'': 1, 'b': 2, 'c': NULL}
+2	{'': 7, 'b': 8, 'c': NULL}
+3	{'': 7, 'b': 8, 'c': NULL}
+4	{'': 7, 'b': 8, 'c': 9}

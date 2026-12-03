@@ -40,6 +40,48 @@ bool TypeExpression::HasEmptyStructMemberName(const LogicalType &type) {
 	});
 }
 
+bool TypeExpression::OmitsStructMemberName(const LogicalType &type) {
+	vector<reference<const LogicalType>> work;
+	work.emplace_back(type);
+	while (!work.empty()) {
+		auto &current = work.back().get();
+		work.pop_back();
+		if (current.HasAlias() || !current.HasParameters()) {
+			// a type with an alias is written by its alias
+			continue;
+		}
+		switch (current.id()) {
+		case LogicalTypeId::STRUCT:
+		case LogicalTypeId::TUPLE:
+			for (auto &entry : StructType::GetChildTypes(current)) {
+				if (current.id() == LogicalTypeId::STRUCT && entry.first.empty()) {
+					return true;
+				}
+				work.emplace_back(entry.second);
+			}
+			break;
+		case LogicalTypeId::UNION:
+			for (idx_t i = 0; i < UnionType::GetMemberCount(current); i++) {
+				work.emplace_back(UnionType::GetMemberType(current, i));
+			}
+			break;
+		case LogicalTypeId::MAP:
+			work.emplace_back(MapType::KeyType(current));
+			work.emplace_back(MapType::ValueType(current));
+			break;
+		case LogicalTypeId::LIST:
+			work.emplace_back(ListType::GetChildType(current));
+			break;
+		case LogicalTypeId::ARRAY:
+			work.emplace_back(ArrayType::GetChildType(current));
+			break;
+		default:
+			break;
+		}
+	}
+	return false;
+}
+
 bool TypeExpression::CanRepresent(const LogicalType &type) {
 	if (HasEmptyStructMemberName(type)) {
 		return false;

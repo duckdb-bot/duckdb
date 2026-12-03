@@ -135,6 +135,92 @@ TEST_CASE("Test Custom Type Registration", "[capi]") {
 	REQUIRE(result->Fetch<string>(0, 0) == "NUMBER");
 }
 
+TEST_CASE("Test a registered type with an empty STRUCT member name in generated columns and field ALTERs", "[capi]") {
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	// the alias spells a type that has no spelling of its own
+	auto first_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	auto second_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	duckdb_logical_type member_types[] = {first_type, second_type};
+	const char *member_names[] = {"", "a"};
+	auto struct_type = duckdb_create_struct_type(member_types, member_names, 2);
+	duckdb_logical_type_set_alias(struct_type, "empty_named");
+	REQUIRE(duckdb_register_logical_type(tester.connection, struct_type, nullptr) == DuckDBSuccess);
+	duckdb_destroy_logical_type(&struct_type);
+	duckdb_destroy_logical_type(&first_type);
+	duckdb_destroy_logical_type(&second_type);
+
+	// a generated column takes the type from its expression, also inside a list
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE generated (s empty_named, g AS (s), l AS ([s]))"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO generated (s) VALUES ({'': 1, 'a': 2})"));
+	result = tester.Query("SELECT g[1], g[2], l[1], l[2] FROM (SELECT CAST(g AS TUPLE(INTEGER, INTEGER)) AS g, "
+	                      "CAST(l[1] AS TUPLE(INTEGER, INTEGER)) AS l FROM generated)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 1);
+	REQUIRE(result->Fetch<int32_t>(0, 0) == 1);
+	REQUIRE(result->Fetch<int32_t>(1, 0) == 2);
+	REQUIRE(result->Fetch<int32_t>(2, 0) == 1);
+	REQUIRE(result->Fetch<int32_t>(3, 0) == 2);
+
+	// a field is added to a column with a default
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE added (s empty_named DEFAULT {'': 7, 'a': 8})"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO added VALUES ({'': 1, 'a': 2})"));
+	REQUIRE_NO_FAIL(tester.Query("ALTER TABLE added ADD COLUMN s.b INTEGER DEFAULT 9"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO added DEFAULT VALUES"));
+	result = tester.Query("SELECT s[1], s[2], s[3] FROM (SELECT CAST(s AS TUPLE(INTEGER, INTEGER, INTEGER)) AS s "
+	                      "FROM added) ORDER BY ALL");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 2);
+	REQUIRE(result->Fetch<int32_t>(0, 0) == 1);
+	REQUIRE(result->Fetch<int32_t>(1, 0) == 2);
+	REQUIRE(result->Fetch<int32_t>(2, 0) == 9);
+	REQUIRE(result->Fetch<int32_t>(0, 1) == 7);
+	REQUIRE(result->Fetch<int32_t>(1, 1) == 8);
+	REQUIRE(result->Fetch<int32_t>(2, 1) == 9);
+
+	// a field is renamed in a column with a default
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE renamed (s empty_named DEFAULT {'': 7, 'a': 8})"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO renamed VALUES ({'': 1, 'a': 2})"));
+	REQUIRE_NO_FAIL(tester.Query("ALTER TABLE renamed RENAME COLUMN s.a TO c"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO renamed DEFAULT VALUES"));
+	result = tester.Query("SELECT s[1], s[2] FROM (SELECT CAST(s AS TUPLE(INTEGER, INTEGER)) AS s FROM renamed) "
+	                      "ORDER BY ALL");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 2);
+	REQUIRE(result->Fetch<int32_t>(0, 0) == 1);
+	REQUIRE(result->Fetch<int32_t>(1, 0) == 2);
+	REQUIRE(result->Fetch<int32_t>(0, 1) == 7);
+	REQUIRE(result->Fetch<int32_t>(1, 1) == 8);
+
+	// the ALTER is replayed from the WAL
+	auto path = TestCreatePath("capi_empty_named_alias.db");
+	std::remove(path.c_str());
+	std::remove((path + ".wal").c_str());
+	REQUIRE_NO_FAIL(tester.Query("ATTACH '" + path + "' AS replayed (STORAGE_VERSION 'v2.1.0')"));
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE replayed.t (s empty_named DEFAULT {'': 7, 'a': 8})"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO replayed.t VALUES ({'': 1, 'a': 2})"));
+	REQUIRE_NO_FAIL(tester.Query("CHECKPOINT replayed"));
+	REQUIRE_NO_FAIL(tester.Query("SET checkpoint_on_detach = 'DISABLED'"));
+	REQUIRE_NO_FAIL(tester.Query("SET wal_autocheckpoint = '1TB'"));
+	REQUIRE_NO_FAIL(tester.Query("ALTER TABLE replayed.t ADD COLUMN s.b INTEGER DEFAULT 9"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO replayed.t DEFAULT VALUES"));
+	REQUIRE_NO_FAIL(tester.Query("DETACH replayed"));
+	REQUIRE_NO_FAIL(tester.Query("ATTACH '" + path + "' AS replayed"));
+	result = tester.Query("SELECT s[1], s[2], s[3] FROM (SELECT CAST(s AS TUPLE(INTEGER, INTEGER, INTEGER)) AS s "
+	                      "FROM replayed.t) ORDER BY ALL");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 2);
+	REQUIRE(result->Fetch<int32_t>(0, 0) == 1);
+	REQUIRE(result->Fetch<int32_t>(1, 0) == 2);
+	REQUIRE(result->Fetch<int32_t>(2, 0) == 9);
+	REQUIRE(result->Fetch<int32_t>(0, 1) == 7);
+	REQUIRE(result->Fetch<int32_t>(1, 1) == 8);
+	REQUIRE(result->Fetch<int32_t>(2, 1) == 9);
+	REQUIRE_NO_FAIL(tester.Query("DETACH replayed"));
+}
+
 TEST_CASE("Test Custom Type Function", "[capi]") {
 	CAPITester tester;
 	duckdb::unique_ptr<CAPIResult> result;

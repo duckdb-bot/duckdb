@@ -36,6 +36,18 @@ SELECT v, outer_sum(v) OVER (PARTITION BY v % 2 ORDER BY v) FROM tv ORDER BY v;
 3	4
 4	6
 
+# two levels through a view
+statement ok
+CREATE VIEW outer_sum_view AS SELECT v, outer_sum(v) OVER (PARTITION BY v % 2 ORDER BY v) AS s FROM tv;
+
+query II
+SELECT v, s FROM outer_sum_view ORDER BY v;
+----
+1	1
+2	2
+3	4
+4	6
+
 # the filter and the DISTINCT of the call reach the aggregate
 query I
 SELECT DISTINCT outer_sum(v) FILTER (WHERE v > 1) OVER () FROM tv;
@@ -191,6 +203,14 @@ SELECT outer_add(v) OVER () FROM tv;
 ----
 Window function macro bodies must contain exactly one aggregate function
 
+statement ok
+CREATE MACRO sum_of_add(x) AS plain_sum(add_one(x));
+
+query I
+SELECT DISTINCT sum_of_add(v) OVER () FROM tv;
+----
+14
+
 # a body with an aggregate of its own keeps its window on that aggregate
 statement ok
 CREATE MACRO discard(x) AS 0;
@@ -225,6 +245,23 @@ SELECT DISTINCT uses_mixed(v) OVER () FROM tv;
 ----
 11
 
+# the inner macro has a scalar and an aggregate definition, the one that binds decides
+statement ok
+CREATE MACRO lone_mixed(x) AS mixed(x, 0);
+
+query I
+SELECT DISTINCT lone_mixed(v) OVER () FROM tv;
+----
+10
+
+statement ok
+CREATE MACRO lone_mixed_scalar(x) AS mixed(x);
+
+statement error
+SELECT lone_mixed_scalar(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
 # two macros with several definitions that call each other
 statement ok
 CREATE MACRO a(x) AS sum(x), (x, y) AS sum(x);
@@ -239,6 +276,11 @@ query III
 SELECT a(v), a(v, 0), b(v) FROM tv;
 ----
 10	20	10
+
+query I
+SELECT DISTINCT b(v) OVER () FROM tv;
+----
+10
 
 statement ok
 CREATE MACRO ab(x) AS a(x) + b(x);
@@ -270,3 +312,12 @@ statement error
 SELECT c2(v) OVER () FROM tv;
 ----
 Max expression depth limit
+
+# two levels in a prepared statement
+statement ok
+PREPARE outer_sum_prepared AS SELECT DISTINCT outer_sum(v + ?) OVER () FROM tv;
+
+query I
+EXECUTE outer_sum_prepared(1);
+----
+14

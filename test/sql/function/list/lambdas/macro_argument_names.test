@@ -963,6 +963,9 @@ SELECT outer_field([1], 100), outer_field([1], x.only_here(-900)) FROM s1.p, s2.
 statement ok
 DROP MACRO add_hidden;
 
+statement ok
+DROP MACRO via_field;
+
 # for a macro that stands in for a window function
 
 statement ok
@@ -1005,7 +1008,7 @@ DROP MACRO "user";
 # So it is for a name behind user
 
 statement ok
-CREATE TABLE cand AS SELECT 1000 AS __lambda_w, 3000 AS __lambda_q;
+CREATE TABLE cand AS SELECT 1000 AS __lambda_w, 3000 AS __lambda_q, 5000 AS __lambda_g;
 
 statement ok
 CREATE SCHEMA w;
@@ -1049,6 +1052,35 @@ SELECT a.r, b.r FROM touter_sub([1], 100) a, touter_sub([1], q.hundred()) b;
 statement ok
 DROP MACRO sum_sub;
 
+# and for a name in the query of a table macro, which such a subquery can call
+
+statement ok
+CREATE SCHEMA g;
+
+statement ok
+CREATE MACRO g.hundred() AS 100;
+
+statement ok
+CREATE MACRO table_sum(v) AS TABLE SELECT list_sum(v) + __lambda_g AS r;
+
+statement ok
+CREATE MACRO sum_table(v) AS sum((SELECT r FROM table_sum(v)));
+
+statement ok
+CREATE MACRO touter_table(l, n) AS TABLE
+	SELECT list_transform(l, lambda g: g + n + sum_table([2])) AS r FROM cand;
+
+query II
+SELECT a.r, b.r FROM touter_table([1], 100) a, touter_table([1], g.hundred()) b;
+----
+[5103]	[5103]
+
+statement ok
+DROP MACRO sum_table;
+
+statement ok
+DROP MACRO TABLE table_sum;
+
 # a field of a macro parameter stays as it is written in a lambda that has a parameter of the field's name, and is
 # then read where the macro is expanded
 
@@ -1071,6 +1103,56 @@ SELECT outer_shield([{'a': 10}], 100), outer_shield([{'a': 10}], p.hundred());
 
 statement ok
 DROP MACRO field_shield;
+
+# a macro whose body cannot be expanded where the decision is made does not end the query
+
+statement ok
+CREATE MACRO y.twice(v) AS v * 2;
+
+statement ok
+CREATE MACRO ambiguous_call(x) AS y.twice(x);
+
+statement ok
+CREATE SCHEMA y;
+
+query I
+SELECT addn([1], x.only_here(-900)) FROM ch;
+----
+[101]
+
+statement ok
+DROP SCHEMA y;
+
+statement ok
+DROP MACRO ambiguous_call;
+
+# a macro that names a function of an extension that is not loaded is not expanded, the decision loads nothing
+
+statement ok
+SET autoinstall_known_extensions = false;
+
+statement ok
+SET autoload_known_extensions = false;
+
+statement ok
+CREATE MACRO stemmed(x) AS list_transform([x], lambda z: stem(z, 'english'));
+
+statement ok
+SET autoload_known_extensions = true;
+
+query I
+SELECT addn([1], x.only_here(-900)) FROM ch;
+----
+[101]
+
+statement ok
+DROP MACRO stemmed;
+
+statement ok
+RESET autoload_known_extensions;
+
+statement ok
+RESET autoinstall_known_extensions;
 
 # a view does not depend on a macro that was only looked at to decide on the name
 

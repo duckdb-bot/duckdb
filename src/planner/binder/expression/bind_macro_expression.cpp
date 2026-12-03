@@ -1,6 +1,7 @@
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/table_macro_catalog_entry.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -10,10 +11,14 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/database.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/extension_entries.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
@@ -79,9 +84,17 @@ struct AttachedMacros {
 		for (auto &database : databases) {
 			for (auto &schema : database->GetCatalog().GetSchemas(context)) {
 				schemas.push_back(schema);
+				if (schema.get().catalog.IsSystemCatalog() && schema.get().name == DEFAULT_SCHEMA) {
+					builtin_schema = schema.get();
+				}
 				schema.get().Scan(context, CatalogType::SCALAR_FUNCTION_ENTRY, [&](CatalogEntry &entry) {
 					if (entry.type == CatalogType::MACRO_ENTRY) {
 						macros.push_back(entry.Cast<ScalarMacroCatalogEntry>());
+					}
+				});
+				schema.get().Scan(context, CatalogType::TABLE_FUNCTION_ENTRY, [&](CatalogEntry &entry) {
+					if (entry.type == CatalogType::TABLE_MACRO_ENTRY) {
+						table_macros.push_back(entry.Cast<TableMacroCatalogEntry>());
 					}
 				});
 			}
@@ -109,18 +122,40 @@ struct AttachedMacros {
 		return found && binds_lambdas;
 	}
 
+	//! Whether a lookup of a function of this name can load an extension. It does when it finds nothing and an
+	//! extension that is not loaded has a function of the name. A call without a qualifier finds a function of the
+	//! main schema of the system catalog on every search path
+	bool LookupCanLoadExtension(const Identifier &function_name, bool qualified) {
+		if (!qualified && builtin_schema &&
+		    builtin_schema->GetEntry(builtin_schema->GetCatalogTransaction(context), CatalogType::SCALAR_FUNCTION_ENTRY,
+		                             function_name)) {
+			return false;
+		}
+		for (auto &extension : ExtensionHelper::FindExtensionInFunctionEntries(function_name, EXTENSION_FUNCTIONS)) {
+			if (!context.db->ExtensionIsLoaded(extension.first)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	ClientContext &context;
 	//! Keeps the databases attached while their schemas and macros are looked at
 	vector<shared_ptr<AttachedDatabase>> databases;
 	vector<reference<SchemaCatalogEntry>> schemas;
+	//! The main schema of the system catalog
+	optional_ptr<SchemaCatalogEntry> builtin_schema;
 	vector<reference<ScalarMacroCatalogEntry>> macros;
+	//! A table macro is expanded in a subquery, which a scalar macro can have below an aggregate
+	vector<reference<TableMacroCatalogEntry>> table_macros;
 	identifier_map_t<bool> arrow_is_lambda;
 };
 
 //! Whether a column reference in the expression starts with the name, or a call in it is qualified with the name.
 //! A lambda in the expression that declares the name has it for itself. An arrow can be the JSON operator, whose
 //! left side is a reference, unless the macros of the catalogs are given and tell that the call it stands in
-//! always binds a lambda
+//! always binds a lambda. The query of a subquery is left out. A subquery is bound in a lambda only below an
+//! aggregate, where a name that reads a lambda parameter is an error
 static bool StartsWithName(const ParsedExpression &expr, const Identifier &name,
                            optional_ptr<AttachedMacros> attached = nullptr,
                            optional_ptr<const Identifier> call_name = nullptr) {
@@ -148,18 +183,6 @@ static bool StartsWithName(const ParsedExpression &expr, const Identifier &name,
 		identifier_set_t parameters;
 		CollectNames(lambda_expr.Left(), parameters);
 		return parameters.find(name) == parameters.end() && StartsWithName(lambda_expr.Right(), name, attached);
-	}
-	case ExpressionClass::SUBQUERY: {
-		// a name in the query of a subquery counts, whatever the tables of that query are
-		bool in_query = false;
-		auto node = expr.Cast<SubqueryExpression>().Subquery()->node->Copy();
-		ParsedExpressionIterator::EnumerateQueryNodeChildren(*node, [&](unique_ptr<ParsedExpression> &child) {
-			in_query = in_query || StartsWithName(*child, name, attached);
-		});
-		if (in_query) {
-			return true;
-		}
-		break;
 	}
 	default:
 		break;
@@ -201,6 +224,26 @@ struct SilentCatalogLookups {
 	catalog_entry_callback_t callback;
 };
 
+//! Whether the expansion of the expression would look a function up that can load an extension
+static bool ExpansionCanLoadExtension(AttachedMacros &attached, const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr.Cast<FunctionExpression>();
+		if (attached.LookupCanLoadExtension(function.FunctionName(), CallQualifier(function) != nullptr)) {
+			return true;
+		}
+	}
+	bool result = false;
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		auto node = expr.Cast<SubqueryExpression>().Subquery()->node->Copy();
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(*node, [&](unique_ptr<ParsedExpression> &child) {
+			result = result || ExpansionCanLoadExtension(attached, *child);
+		});
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { result = result || ExpansionCanLoadExtension(attached, child); });
+	return result;
+}
+
 //! The body of a macro as a call expands it, with a name that the body does not have in place of each parameter.
 //! The steps are those of UnfoldMacroExpression of the expression binder, so a parameter stays wherever a call
 //! leaves it
@@ -235,6 +278,10 @@ static unique_ptr<ParsedExpression> ExpandWithMarkers(ExpressionBinder &expressi
 //! arrow. Such a name is read where the macro is expanded
 static bool HoldsFreeName(ExpressionBinder &expression_binder, AttachedMacros &attached, const Identifier &macro_name,
                           const MacroFunction &macro, const Identifier &name) {
+	// a search for a name loads no extension, so what such a body holds after a call is not known either
+	if (ExpansionCanLoadExtension(attached, *macro.Cast<ScalarMacroFunction>().expression)) {
+		return true;
+	}
 	unique_ptr<ParsedExpression> body;
 	try {
 		body = ExpandWithMarkers(expression_binder, macro_name, macro);
@@ -248,8 +295,8 @@ static bool HoldsFreeName(ExpressionBinder &expression_binder, AttachedMacros &a
 	return StartsWithName(*body, name, attached);
 }
 
-//! Whether one of the macros holds the name after a call has replaced its parameters. Collects the names that the
-//! bodies of all macros use
+//! Whether one of the scalar macros holds the name after a call has replaced its parameters. Collects the names
+//! that the bodies of all macros use, the queries of the table macros included
 static bool MacrosHoldFreeName(ExpressionBinder &expression_binder, AttachedMacros &attached, const Identifier &name,
                                identifier_set_t &used_names) {
 	bool result = false;
@@ -262,6 +309,14 @@ static bool MacrosHoldFreeName(ExpressionBinder &expression_binder, AttachedMacr
 			if (!result && body_names.find(name) != body_names.end()) {
 				result = HoldsFreeName(expression_binder, attached, macro_entry.get().name, *macro, name);
 			}
+		}
+	}
+	for (auto &macro_entry : attached.table_macros) {
+		for (auto &macro : macro_entry.get().macros) {
+			// the walk over a query takes one that it may change
+			auto node = macro->Cast<TableMacroFunction>().query_node->Copy();
+			ParsedExpressionIterator::EnumerateQueryNodeChildren(
+			    *node, [&](unique_ptr<ParsedExpression> &child) { CollectNames(*child, used_names); });
 		}
 	}
 	return result;

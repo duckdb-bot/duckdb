@@ -246,3 +246,19 @@ SELECT k FROM docs ORDER BY s COLLATE c, k;
 1
 3
 4
+
+# the SQL that is printed for a plan gives a state no COLLATE either
+statement ok
+SET debug_verify_statement = 'explain_sql_strict';
+
+query I
+SELECT to_aggregate_state(s, 'min', [get_type('' COLLATE c)]) IS NULL FROM docs ORDER BY k;
+----
+false
+false
+false
+true
+false
+
+statement ok
+SET debug_verify_statement = 'none';

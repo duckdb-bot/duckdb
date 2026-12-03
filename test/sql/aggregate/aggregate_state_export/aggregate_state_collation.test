@@ -128,6 +128,23 @@ SELECT count(*) FROM (SELECT DISTINCT st, word COLLATE c FROM cased);
 ----
 2
 
+# a state inside a list or a struct
+query I
+SELECT count(*) FROM (SELECT DISTINCT [st] FROM cased);
+----
+2
+
+query I
+SELECT word FROM cased ORDER BY {'state': st};
+----
+X
+x
+
+query I
+SELECT list_transform(min([st], 2), lambda x: finalize(x[1])) FROM cased;
+----
+[X, x]
+
 # states of min and max over strings
 query I
 SELECT grp FROM extremes ORDER BY lo;
@@ -209,6 +226,17 @@ query I
 SELECT count(*) FROM (SELECT DISTINCT word FROM cased);
 ----
 1
+
+# in a struct the state stays as it is and the string next to it takes the collation
+query I
+SELECT count(*) FROM (SELECT DISTINCT {'state': a.st, 'text': b.word} FROM cased a, cased b);
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT {'state': a.st, 'text': b.word COLLATE c} FROM cased a, cased b);
+----
+4
 
 query I
 SELECT k FROM docs ORDER BY s COLLATE c, k;

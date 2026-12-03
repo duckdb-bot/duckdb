@@ -56,6 +56,8 @@ private:
 private:
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDotsInternal(ColumnRefExpression &col_ref, ErrorData &error,
 	                                                                   idx_t &struct_extract_start);
+	//! Finds the table of a reference with two or more dots, the part after it being one of its columns
+	optional_ptr<Binding> FindTableOfColumn(const vector<Identifier> &names, idx_t &table_index, ErrorData &best_error);
 	//! Whether the given (possibly nested) table qualification matches a binding in the current bind context
 	bool TableBindingExists(const BindingAlias &alias);
 	//! Whether any binding in the current bind context has the given table name (ignoring catalog/schema)

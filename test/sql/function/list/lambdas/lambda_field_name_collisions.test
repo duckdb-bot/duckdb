@@ -50,9 +50,10 @@ SELECT row_number() OVER () FROM t QUALIFY list_transform([{'a': 2}], lambda x: 
 1
 
 query I
-SELECT b FROM t ORDER BY list_transform([{'a': 2}], lambda x: x.a);
+SELECT i FROM (VALUES (1, {'a': 98}), (2, {'a': 99})) v(i, x) ORDER BY list_transform([{'a': -i}], lambda x: x.a);
 ----
-41
+2
+1
 
 # the column of that name can have any type
 query I
@@ -62,6 +63,12 @@ SELECT list_transform([{'a': 2}], lambda x: x.a) FROM (SELECT {'b': 99} AS x);
 
 query I
 SELECT list_transform([{'a': 2}], lambda x: x.a) FROM (SELECT 'plain' AS x);
+----
+[2]
+
+# columns of several tables with the name of the parameter do not make the field ambiguous
+query I
+SELECT list_transform([{'a': {'x': 2}}], lambda x: x.a.x) FROM (SELECT 1 x) p, (SELECT 2 x) q;
 ----
 [2]
 
@@ -117,3 +124,33 @@ query I
 SELECT count(*) FROM (SELECT 1 AS a) x GROUP BY x.a HAVING list_transform([10], lambda x: x + x.a) = [11];
 ----
 1
+
+# also when USING columns have that name
+query I
+SELECT list_transform([2], lambda x: x + x.a)
+FROM (SELECT 1 x) p JOIN (SELECT 1 x) q USING (x),
+     (SELECT 1 x) r JOIN (SELECT 1 x) s USING (x),
+     (SELECT 3 a) x;
+----
+[5]
+
+# the whole name is a table in a nested schema, which needs storage v2 and so lives in an attached in-memory database
+statement ok
+ATTACH ':memory:' AS nested_db;
+
+statement ok
+CREATE SCHEMA nested_db.x;
+
+statement ok
+CREATE SCHEMA nested_db.x.a;
+
+statement ok
+CREATE TABLE nested_db.x.a.x(c INT);
+
+statement ok
+INSERT INTO nested_db.x.a.x VALUES (99);
+
+query I
+SELECT list_transform([{'a': {'x': 2}}], lambda x: x.a.x) FROM nested_db.x.a.x;
+----
+[2]

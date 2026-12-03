@@ -1,0 +1,15 @@
+# name: test/sql/function/list/lambdas/lambda_field_name_collisions_json.test
+# description: An arrow that is the JSON operator keeps its right side a column of the query
+# group: [lambdas]
+
+require json
+
+query I
+SELECT count(*) FROM (SELECT {'a': 'a'} x) t GROUP BY ALL HAVING json_valid(x -> x.a);
+----
+1
+
+query I
+SELECT coalesce(j -> t.j, NULL) FROM (SELECT '{"a": 2}'::JSON j) t GROUP BY j;
+----
+NULL

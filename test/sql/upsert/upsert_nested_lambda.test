@@ -143,3 +143,44 @@ query I
 SELECT c FROM deep;
 ----
 [[[11, 21]], [[31]]]
+
+# a column with the name of a lambda parameter is the column again after the lambda
+statement ok
+CREATE TABLE named(id INTEGER PRIMARY KEY, x INTEGER, y INTEGER, l INTEGER[][], li INTEGER[]);
+
+statement ok
+INSERT INTO named VALUES (1, 7, 8, [[1, 2], [3]], [0]);
+
+statement ok
+INSERT INTO named VALUES (1, 70, 80, [[10, 20], [30]], [40])
+ON CONFLICT (id) DO UPDATE SET
+	l = list_transform(EXCLUDED.l, lambda x: list_transform(x, lambda y: y + 1)) || [[x, y]];
+
+query I
+SELECT l FROM named;
+----
+[[11, 21], [31], [7, 8]]
+
+# also in the argument that follows the inner lambda
+statement ok
+INSERT INTO named VALUES (1, 70, 80, [[10, 20], [30]], [40])
+ON CONFLICT (id) DO UPDATE SET li = list_transform(EXCLUDED.l, lambda x: list_reduce(x, lambda y, z: y + z, y));
+
+query I
+SELECT li FROM named;
+----
+[38, 38]
+
+# a lambda that is the whole body of a lambda stays an invalid lambda expression
+statement error
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x: lambda y: y + 1);
+----
+invalid lambda expression
+
+statement error
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET
+	l = list_transform(EXCLUDED.l, lambda x: list_transform(x, lambda y: lambda z: z + 1));
+----
+invalid lambda expression

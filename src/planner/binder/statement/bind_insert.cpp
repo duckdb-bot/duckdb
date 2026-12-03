@@ -230,6 +230,25 @@ void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_
 		}
 		break;
 	}
+	case ExpressionClass::LAMBDA: {
+		// A lambda in the body of another lambda arrives here, and its parameters are no columns either.
+		// FIXME: an arrow can be a JSON arrow, so only the lambda keyword counts
+		auto &lambda_expr = expr->Cast<LambdaExpression>();
+		if (lambda_expr.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD) {
+			break;
+		}
+		string error_message;
+		auto column_ref_expressions = lambda_expr.ExtractColumnRefExpressions(error_message);
+		lambda_params.emplace_back();
+		for (const auto &column_ref_expr : column_ref_expressions) {
+			const auto &column_ref = column_ref_expr.get().Cast<ColumnRefExpression>();
+			lambda_params.back().emplace(column_ref.GetName());
+		}
+		ParsedExpressionIterator::EnumerateChildren(
+		    *expr, [&](unique_ptr<ParsedExpression> &child) { DoUpdateSetQualify(child, table_name, lambda_params); });
+		lambda_params.pop_back();
+		return;
+	}
 	case ExpressionClass::SUBQUERY: {
 		throw BinderException("DO UPDATE SET clause cannot contain a subquery");
 	}

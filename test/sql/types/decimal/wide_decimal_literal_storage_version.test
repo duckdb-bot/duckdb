@@ -64,6 +64,10 @@ DECIMAL(38,4)	1234567890123456789012345678901234.1234
 statement ok
 CREATE VIEW IF NOT EXISTS old.vfit AS SELECT 123456789012345678901234567890123456789012.1234 AS c;
 
+# the same holds for an empty member name, which this storage version cannot store either
+statement ok
+CREATE VIEW IF NOT EXISTS old.vfit AS SELECT {'': 1} AS s;
+
 query II
 SELECT typeof(c), c::VARCHAR FROM old.vfit;
 ----

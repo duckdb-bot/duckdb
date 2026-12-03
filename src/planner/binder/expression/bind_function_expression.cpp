@@ -222,6 +222,13 @@ BindResult ExpressionBinder::TryBindLambdaOrJson(FunctionExpression &function, i
 	                   "Use SET lambda_syntax='ENABLE_SINGLE_ARROW' to revert to the deprecated behavior.\n"
 	                   "For more information, see https://duckdb.org/docs/current/sql/functions/lambda.html.";
 
+	// A function that takes lambdas binds its other arguments before the lambda reading can fail, and a bound
+	// argument such as a subquery cannot be bound again, so the JSON reading gets a copy of the call
+	unique_ptr<ParsedExpression> json_reading;
+	if (func.Cast<ScalarFunctionCatalogEntry>().functions.functions.front()->GetBindLambdaCallback()) {
+		json_reading = function.Copy();
+	}
+
 	BindResult lambda_bind_result;
 	ErrorData error;
 	try {
@@ -251,7 +258,8 @@ BindResult ExpressionBinder::TryBindLambdaOrJson(FunctionExpression &function, i
 	// lambda attempt already bound is therefore bound twice, which repeats that bind's side effects
 	// (correlated-column registration, subquery planning). Only the deprecated arrow syntax is
 	// ambiguous enough to reach here, so this goes away with it rather than being worked around.
-	auto json_bind_result = BindFunction(function, func.Cast<ScalarFunctionCatalogEntry>(), depth);
+	auto &json_function = json_reading ? json_reading->Cast<FunctionExpression>() : function;
+	auto json_bind_result = BindFunction(json_function, func.Cast<ScalarFunctionCatalogEntry>(), depth);
 	if (!json_bind_result.HasError()) {
 		return json_bind_result;
 	}

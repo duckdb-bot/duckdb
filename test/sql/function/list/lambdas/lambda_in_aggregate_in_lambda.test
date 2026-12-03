@@ -138,6 +138,15 @@ QUALIFY list_transform([1], lambda x: sum(i) OVER (ORDER BY list_transform(l, la
 1
 2
 
+# the inner lambda captures columns of the query, and the outer one uses its parameter next to the window function
+query I
+SELECT list_transform([1000, 2000], lambda x: x + sum(list_transform(l, lambda y: y + c + d)[1]) OVER (ORDER BY d))
+FROM v ORDER BY d;
+----
+[1111, 2111]
+[1334, 2334]
+[1664, 2664]
+
 statement error
 SELECT list_transform([1], lambda x: sum(i) OVER (ORDER BY list_transform(l, lambda y: y + x))) FROM t;
 ----

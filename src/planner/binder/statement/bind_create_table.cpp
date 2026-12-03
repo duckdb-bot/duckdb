@@ -349,6 +349,32 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 	}
 }
 
+void Binder::VerifyGeneratedColumnsForAppend(const CreateTableInfo &base) {
+	if (base.columns.LogicalColumnCount() == base.columns.PhysicalColumnCount()) {
+		return;
+	}
+	// every append binds the generated columns this way
+	auto binder = Binder::CreateBinder(context);
+	physical_index_set_t bound_columns;
+	CheckBinder check_binder(*binder, context, base.GetTableName(), base.columns, bound_columns);
+	for (auto &col : base.columns.Logical()) {
+		if (!col.Generated()) {
+			continue;
+		}
+		check_binder.target_type = col.Type();
+		auto expression = col.GeneratedExpression().Copy();
+		try {
+			check_binder.Bind(expression);
+		} catch (const std::exception &ex) {
+			if (ErrorData(ex).Type() != ExceptionType::NOT_IMPLEMENTED) {
+				throw;
+			}
+			// a macro hides its lambda from the check on the parsed expression
+			throw NotImplementedException("Lambda functions are currently not supported in generated columns.");
+		}
+	}
+}
+
 void Binder::BindDefaultValue(const ColumnDefinition &column, vector<unique_ptr<Expression>> &bound_defaults,
                               const string &catalog, const vector<Identifier> &schema_path) {
 	ColumnList col_list;

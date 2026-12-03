@@ -1,0 +1,149 @@
+# name: test/sql/generated_columns/virtual/lambda_through_macro.test
+# description: A generated column whose lambda sits in a macro is refused at CREATE when no append can bind it
+# group: [virtual]
+
+statement ok
+CREATE MACRO addn(l, n) AS list_transform(l, lambda x: x + n);
+
+# the lambda written out is refused
+statement error
+CREATE TABLE direct(x INTEGER, y INTEGER[] AS (list_transform([1, 2], lambda e: e + x)));
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+# and so is the same lambda behind a macro, which used to make a table that refused every INSERT
+statement error
+CREATE TABLE g1(x INTEGER, y INTEGER[] AS (addn([1, 2], x)));
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+statement error
+SELECT * FROM g1;
+----
+<REGEX>:Catalog Error.*Table with name g1 does not exist.*
+
+# only constants as arguments
+statement error
+CREATE TABLE g1(x INTEGER, y INTEGER[] AS (addn([1, 2], 5)));
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+# no column type
+statement error
+CREATE TABLE g1(x INTEGER, y AS (addn([1, 2], x)));
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+statement error
+CREATE TABLE g1(x INTEGER, y INTEGER[] GENERATED ALWAYS AS (addn([1, 2], x)) VIRTUAL);
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+statement error
+CREATE TEMP TABLE g1(x INTEGER, y INTEGER[] AS (addn([1, 2], x)));
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+# a macro that calls the macro
+statement ok
+CREATE MACRO addn_outer(l, n) AS addn(l, n);
+
+statement error
+CREATE TABLE g1(x INTEGER, y INTEGER[] AS (addn_outer([1, 2], x)));
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+# a macro in another schema
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE MACRO s1.addn(l, n) AS list_transform(l, lambda x: x + n);
+
+statement error
+CREATE TABLE g1(x INTEGER, y INTEGER[] AS (s1.addn([1, 2], x)));
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+# a lambda that only names its own parameter
+statement ok
+CREATE MACRO same(l) AS list_transform(l, lambda x: x);
+
+statement error
+CREATE TABLE g1(x INTEGER, y INTEGER[] AS (same([1, 2])));
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+# a list comprehension
+statement ok
+CREATE MACRO comprehension(l, n) AS [e + n for e in l];
+
+statement error
+CREATE TABLE g1(x INTEGER, y INTEGER[] AS (comprehension([1, 2], x)));
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+# a second generated column over the refused one
+statement error
+CREATE TABLE g1(x INTEGER, y INTEGER[] AS (addn([1, 2], x)), z INTEGER AS (len(y)));
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+# an existing table stays as it is
+statement ok
+CREATE TABLE existing(x INTEGER);
+
+statement error
+CREATE OR REPLACE TABLE existing(x INTEGER, y INTEGER[] AS (addn([1, 2], x)));
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+statement error
+CREATE TABLE IF NOT EXISTS existing(x INTEGER, y INTEGER[] AS (addn([1, 2], x)));
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+statement ok
+INSERT INTO existing VALUES (1);
+
+query I
+SELECT * FROM existing;
+----
+1
+
+# a lambda that names neither a column nor its parameter can be bound by an append, so it stays supported
+statement ok
+CREATE MACRO const5(l) AS list_transform(l, lambda x: 5);
+
+statement ok
+CREATE TABLE g2(x INTEGER, y INTEGER[] AS (const5([1, 2])));
+
+statement ok
+INSERT INTO g2 VALUES (100);
+
+query II
+SELECT x, y FROM g2;
+----
+100	[5, 5]
+
+# a macro without a lambda
+statement ok
+CREATE MACRO plus1(n) AS n + 1;
+
+statement ok
+CREATE TABLE g3(x INTEGER, y INTEGER AS (plus1(x)), z INTEGER AS (plus1(y)));
+
+statement ok
+INSERT INTO g3 VALUES (1), (NULL);
+
+query III
+SELECT x, y, z FROM g3 ORDER BY x;
+----
+1	2	3
+NULL	NULL	NULL
+
+# the macro still works in a query
+query II
+SELECT x, addn([1, 2], x) FROM (SELECT 100 AS x);
+----
+100	[101, 102]

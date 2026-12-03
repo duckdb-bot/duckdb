@@ -512,6 +512,8 @@ private:
 	void IncreaseDepth();
 	//! Bind the expressions of generated columns to check for errors
 	void BindGeneratedColumns(BoundCreateTableInfo &info);
+	//! Refuse a generated column of a new table that no append can bind
+	void VerifyGeneratedColumnsForAppend(const CreateTableInfo &info);
 	//! Bind the default values of the columns of a table
 	void BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expression>> &bound_defaults,
 	                       const string &catalog = "", const vector<Identifier> &schema_path = {});

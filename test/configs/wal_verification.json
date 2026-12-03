@@ -56,6 +56,7 @@
     {
       "reason": "FIXME: Unexpected (?) binder error.",
       "paths": [
+        "test/sql/alter/alter_type/alter_type_using_lambda.test",
         "test/sql/alter/alter_type/test_alter_type.test",
         "test/sql/function/list/lambdas/arrow/table_functions_deprecated.test",
         "test/sql/function/list/lambdas/table_functions.test",

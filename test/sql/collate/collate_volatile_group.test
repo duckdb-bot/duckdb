@@ -227,3 +227,52 @@ query I
 SELECT (SELECT s || CASE WHEN random() >= 0 THEN '' END FROM inner_rows) FROM outer_rows GROUP BY s || CASE WHEN random() >= 0 THEN '' END;
 ----
 A
+
+# a qualified COUNT over the NULL-extended side of an outer join finds its row presence above the group's projection
+statement ok
+CREATE SEQUENCE seq13;
+
+query III
+SELECT (nextval('seq13') * 0 + a.i % 2)::VARCHAR COLLATE NOCASE AS k, count(b.*), count(*) FROM range(4) a(i) LEFT JOIN range(2) b(j) ON a.i = b.j GROUP BY k ORDER BY k;
+----
+0	1	2
+1	1	2
+
+query III
+SELECT (nextval('seq13') * 0 + a.i % 2)::VARCHAR COLLATE NOCASE AS k, count(b.*), count(*) FROM range(4) a(i) LEFT JOIN range(2) b(j) ON a.i = b.j GROUP BY ALL ORDER BY k;
+----
+0	1	2
+1	1	2
+
+query I
+SELECT currval('seq13');
+----
+8
+
+# input rows in which every column is NULL are counted, the rows the join pads are not
+statement ok
+CREATE SEQUENCE seq14;
+
+query IIII
+WITH b AS MATERIALIZED (SELECT NULL::INT AS x FROM range(2)) SELECT (nextval('seq14') * 0 + a.i % 2)::VARCHAR COLLATE NOCASE AS k, count(b.*), count(b.x), count(*) FROM range(4) a(i) LEFT JOIN b ON a.i = 0 GROUP BY k ORDER BY k;
+----
+0	2	0	3
+1	0	0	2
+
+query IIII
+SELECT (nextval('seq14') * 0 + a.i % 2)::VARCHAR COLLATE NOCASE AS k, count(b.*), count(b.x), count(*) FROM range(4) a(i) LEFT JOIN (SELECT NULL::INT AS x FROM range(2)) b ON a.i = 0 GROUP BY k ORDER BY k;
+----
+0	2	0	3
+1	0	0	2
+
+# three qualified counts, over a subquery, over the outer join around it and over the other side of a FULL JOIN
+query IIIII
+SELECT (nextval('seq14') * 0 + coalesce(a.i, c.m) % 2)::VARCHAR COLLATE NOCASE AS k, count(a.*), count(b.*), count(c.*), count(*) FROM (range(2) a(i) LEFT JOIN (SELECT NULL::INT AS x) b ON a.i = 1) FULL JOIN range(3, 5) c(m) ON a.i = c.m GROUP BY k ORDER BY k;
+----
+0	1	0	1	2
+1	1	1	1	2
+
+query I
+SELECT currval('seq14');
+----
+14

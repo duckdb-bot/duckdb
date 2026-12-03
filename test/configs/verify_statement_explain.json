@@ -21,7 +21,9 @@
     {
       "reason": "Binding the explained statement evaluates its table function arguments a second time",
       "paths": [
-        "test/issues/general/test_26175_bind_once.test"
+        "test/issues/general/test_26175_bind_once.test",
+        "test/issues/general/test_26144.test",
+        "test/extension/test_table_in_out_named_args_prepare.test"
       ]
     },
     {

@@ -134,6 +134,15 @@ FROM (SELECT 1 x) p JOIN (SELECT 1 x) q USING (x),
 ----
 [5]
 
+# without such a table a USING column of that name comes before the parameter
+query I
+SELECT count(*)
+FROM (SELECT {'a': 99} x) p JOIN (SELECT {'a': 99} x) q USING (x)
+GROUP BY x
+HAVING list_transform([{'a': 2}], lambda x: x.a) = [99];
+----
+1
+
 # the whole name is a table in a nested schema, which needs storage v2 and so lives in an attached in-memory database
 statement ok
 ATTACH ':memory:' AS nested_db;

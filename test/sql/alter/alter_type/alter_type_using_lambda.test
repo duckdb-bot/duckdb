@@ -146,3 +146,50 @@ query I
 SELECT l FROM t8;
 ----
 [2, 3]
+
+# list_reduce without an initial value, with a column of the type of the list and of a wider type
+statement ok
+CREATE TABLE t9 AS SELECT 10 AS k, 10::BIGINT AS w, [1, 2] AS l, [1, 2] AS m;
+
+statement ok
+ALTER TABLE t9 ALTER l TYPE INTEGER USING list_reduce(l, lambda a, b: a + b + k);
+
+statement ok
+ALTER TABLE t9 ALTER m TYPE BIGINT USING list_reduce(m, lambda a, b: a + b + w);
+
+query II
+SELECT l, m FROM t9;
+----
+13	13
+
+# beside a struct column named like the parameter, a field is the parameter's, and the column's after the table name
+statement ok
+CREATE TABLE t10 AS SELECT {'a': 99} AS x, [1] AS l, [1] AS m;
+
+statement ok
+ALTER TABLE t10 ALTER l TYPE INTEGER[] USING list_transform([{'a': 2}], lambda x: x.a);
+
+statement ok
+ALTER TABLE t10 ALTER m TYPE INTEGER[] USING list_transform([{'a': 2}], lambda x: x.a + t10.x.a);
+
+query II
+SELECT l, m FROM t10;
+----
+[2]	[101]
+
+# the default of a new struct field is a constant, so a lambda in it cannot read a column
+statement ok
+CREATE TABLE t11 AS SELECT 5 AS i, {'a': 1} AS s;
+
+statement error
+ALTER TABLE t11 ADD COLUMN s.c INTEGER[] DEFAULT list_transform([1, 2], lambda e: e + i);
+----
+Default values must be constants
+
+statement ok
+ALTER TABLE t11 ADD COLUMN s.d INTEGER[] DEFAULT list_transform([1, 2], lambda e: e + 10);
+
+query II
+SELECT i, s FROM t11;
+----
+5	{'a': 1, 'd': [11, 12]}

@@ -1,6 +1,119 @@
 # name: test/sql/generated_columns/virtual/volatile_expression.test
-# description: A volatile generated column is not computed when rows are appended to its table
+# description: A generated column that writes a sequence is not computed when rows are appended to its table
 # group: [virtual]
+
+# a volatile expression that writes no sequence is computed when a row is appended
+statement ok
+CREATE TEMP TABLE r(x VARCHAR, y INTEGER AS (CASE WHEN random() < 2 THEN x::INTEGER ELSE 1 END));
+
+statement error
+INSERT INTO r VALUES ('bad');
+----
+Incorrect value for generated column
+
+query I
+SELECT count(*) FROM r;
+----
+0
+
+# so is currval, which fails before the first value of its sequence
+statement ok
+CREATE SEQUENCE unused;
+
+statement ok
+CREATE TEMP TABLE u(x INTEGER, y BIGINT AS (currval('unused')));
+
+statement error
+INSERT INTO u VALUES (1);
+----
+sequence is not yet defined
+
+query I
+SELECT count(*) FROM u;
+----
+0
+
+# and a column that refuses rows with error()
+statement ok
+CREATE TABLE e(x INTEGER, y INTEGER AS (CASE WHEN x < 0 THEN error('x must not be negative') ELSE x END));
+
+statement ok
+INSERT INTO e VALUES (1);
+
+statement error
+INSERT INTO e VALUES (-1);
+----
+Incorrect value for generated column
+
+statement error
+INSERT INTO e VALUES (2), (-2), (3);
+----
+x must not be negative
+
+query II
+SELECT x, y FROM e;
+----
+1	1
+
+# also when error() stands behind a macro
+statement ok
+CREATE MACRO must_be_positive(v) AS CASE WHEN v <= 0 THEN error('not positive') ELSE v END;
+
+statement ok
+CREATE TABLE em(x INTEGER, y INTEGER AS (must_be_positive(x)));
+
+statement ok
+INSERT INTO em VALUES (5);
+
+statement error
+INSERT INTO em VALUES (0);
+----
+Incorrect value for generated column
+
+query II
+SELECT x, y FROM em;
+----
+5	5
+
+# or inside a lambda
+statement ok
+CREATE MACRO refuse_each(l) AS list_transform(l, lambda v: error('in lambda'));
+
+statement ok
+CREATE TABLE el(x INTEGER, y INTEGER[] AS (refuse_each(CASE WHEN x < 0 THEN [x] ELSE [] END)));
+
+statement ok
+INSERT INTO el VALUES (1);
+
+statement error
+INSERT INTO el VALUES (-1);
+----
+Incorrect value for generated column
+
+query II
+SELECT x, y FROM el;
+----
+1	[]
+
+# or beside a column that writes a sequence
+statement ok
+CREATE SEQUENCE beside;
+
+statement ok
+CREATE TABLE b(x INTEGER, y BIGINT AS (nextval('beside')), z INTEGER AS (CASE WHEN x < 0 THEN error('x must not be negative') ELSE x END));
+
+statement ok
+INSERT INTO b VALUES (1);
+
+statement error
+INSERT INTO b VALUES (-1);
+----
+x must not be negative
+
+query II
+SELECT x, z FROM b;
+----
+1	1
 
 statement ok
 CREATE SEQUENCE seq;
@@ -76,37 +189,35 @@ SELECT y FROM s;
 ----
 50
 
-# a volatile expression that fails is reported when the column is read
+# so does a call behind a macro, inside a lambda or in a generated column that another one reads
 statement ok
-CREATE TEMP TABLE r(x VARCHAR, y INTEGER AS (CASE WHEN random() < 2 THEN x::INTEGER ELSE 1 END));
+CREATE MACRO next_id() AS nextval('seq');
 
 statement ok
-INSERT INTO r VALUES ('bad');
+CREATE TEMP TABLE m(x INTEGER, y BIGINT AS (next_id()));
+
+statement ok
+INSERT INTO m VALUES (1);
+
+statement ok
+CREATE MACRO two_ids() AS list_transform([1, 2], lambda v: nextval('seq'));
+
+statement ok
+CREATE TEMP TABLE l(x INTEGER, y BIGINT[] AS (two_ids()));
+
+statement ok
+INSERT INTO l VALUES (1);
+
+statement ok
+CREATE TEMP TABLE g(x INTEGER, y BIGINT AS (nextval('seq')), z BIGINT AS (y + 1));
+
+statement ok
+INSERT INTO g VALUES (1);
 
 query I
-SELECT count(*) FROM r;
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'seq';
 ----
-1
-
-statement error
-SELECT y FROM r;
-----
-Could not convert string 'bad'
-
-# and so is currval before the first value of its sequence
-statement ok
-CREATE SEQUENCE unused;
-
-statement ok
-CREATE TEMP TABLE u(x INTEGER, y BIGINT AS (currval('unused')));
-
-statement ok
-INSERT INTO u VALUES (1);
-
-statement error
-SELECT y FROM u;
-----
-sequence is not yet defined
+50
 
 # a sequence in the database of the table is left alone as well
 statement ok
@@ -120,6 +231,12 @@ INSERT INTO d VALUES (1);
 
 query I
 SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'same_database';
+----
+NULL
+
+# also beside a generated column that is computed
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'beside';
 ----
 NULL
 

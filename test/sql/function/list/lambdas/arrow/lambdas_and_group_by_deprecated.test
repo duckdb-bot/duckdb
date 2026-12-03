@@ -49,3 +49,11 @@ FROM test_all_types() GROUP BY ALL HAVING array_intersect(NULL, NULL);
 query I
 SELECT x FROM (VALUES (42)) t(x) GROUP BY x HAVING list_filter(NULL, lambda_param -> lambda_param = 1);
 ----
+
+# a parameter with the name of a select alias that the query groups by
+
+query II
+SELECT i AS x, list_transform([10, 20], x -> x + 1) FROM range(2) t(i) GROUP BY x ORDER BY 1;
+----
+0	[11, 21]
+1	[11, 21]

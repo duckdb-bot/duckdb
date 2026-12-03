@@ -1,0 +1,302 @@
+# name: test/sql/function/list/lambdas/lambda_parameters_and_groups.test
+# description: A lambda parameter with the name of a group of the query is the parameter
+# group: [lambdas]
+
+statement ok
+CREATE TABLE t AS SELECT range AS i FROM range(3);
+
+# a select alias that the query groups by
+
+query II
+SELECT i AS x, list_transform([10, 20], lambda x: x + 1) FROM t GROUP BY x ORDER BY 1;
+----
+0	[11, 21]
+1	[11, 21]
+2	[11, 21]
+
+query II
+SELECT 7 AS x, list_filter([0, 1, 2], lambda x: x > 0) GROUP BY x;
+----
+7	[1, 2]
+
+query II
+SELECT 'a' AS x, list_transform([10, 20], lambda x: x + 1) GROUP BY x;
+----
+a	[11, 21]
+
+query II
+SELECT list_transform([10, 20], lambda x: x + 1), i + 5 AS x FROM t GROUP BY x ORDER BY 2;
+----
+[11, 21]	5
+[11, 21]	6
+[11, 21]	7
+
+query II
+SELECT i AS "X", list_transform([10, 20], lambda x: x + 1) FROM t GROUP BY "X" ORDER BY 1;
+----
+0	[11, 21]
+1	[11, 21]
+2	[11, 21]
+
+# each parameter of a lambda, also of one inside or around another
+
+query III
+SELECT i AS x, list_reduce([10, 20], lambda x, y: x + y), list_transform([10, 20], lambda v, x: x)
+FROM t GROUP BY x ORDER BY 1;
+----
+0	30	[1, 2]
+1	30	[1, 2]
+2	30	[1, 2]
+
+query II
+SELECT i AS y, list_reduce([10, 20], lambda x, y: x + y) FROM t GROUP BY y ORDER BY 1;
+----
+0	30
+1	30
+2	30
+
+query III
+SELECT i AS x,
+	list_transform([[10], [20]], lambda l: list_transform(l, lambda x: x + 1)),
+	list_transform([10, 20], lambda x: list_transform([1], lambda z: z + x))
+FROM t GROUP BY x ORDER BY 1;
+----
+0	[[11], [21]]	[[11], [21]]
+1	[[11], [21]]	[[11], [21]]
+2	[[11], [21]]	[[11], [21]]
+
+query II
+SELECT i AS x, [x + 1 FOR x IN [10, 20]] FROM t GROUP BY x ORDER BY 1;
+----
+0	[11, 21]
+1	[11, 21]
+2	[11, 21]
+
+# the parameter under a subscript, where the alias is a struct
+
+query II
+SELECT {'a': i} AS x, list_transform([{'a': 10}], lambda x: x['a'] + x.a) FROM t GROUP BY x ORDER BY 1;
+----
+{'a': 0}	[20]
+{'a': 1}	[20]
+{'a': 2}	[20]
+
+# grouping sets
+
+query II
+SELECT i AS x, list_transform([10, 20], lambda x: x + 1) FROM t GROUP BY ROLLUP (x) ORDER BY 1 NULLS LAST;
+----
+0	[11, 21]
+1	[11, 21]
+2	[11, 21]
+NULL	[11, 21]
+
+# a group by position is kept under the text of its position
+
+query II
+SELECT i, list_transform([10, 20], lambda "0": "0" + 1) FROM t GROUP BY 1 ORDER BY 1;
+----
+0	[11, 21]
+1	[11, 21]
+2	[11, 21]
+
+# the other clauses of a grouped query
+
+query I
+SELECT i AS x FROM t GROUP BY x HAVING list_transform([10, 20], lambda x: x + 1) = [11, 21] ORDER BY 1;
+----
+0
+1
+2
+
+query I
+SELECT i AS x FROM t GROUP BY x
+QUALIFY list_transform([10, 20], lambda x: x + 1) = [11, 21] AND row_number() OVER () > 0 ORDER BY 1;
+----
+0
+1
+2
+
+query I
+SELECT i AS x FROM t GROUP BY x ORDER BY list_transform([10], lambda x: -x)[1], 1;
+----
+0
+1
+2
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (list_transform([10], lambda x: x + 1)) i AS x FROM t GROUP BY x);
+----
+1
+
+query III
+SELECT i AS x,
+	sum(list_transform([10, 20], lambda x: x + 1)[1]) OVER (),
+	count(*) OVER (PARTITION BY list_transform([10], lambda x: x + 1))
+FROM t GROUP BY x ORDER BY 1;
+----
+0	33	3
+1	33	3
+2	33	3
+
+# a lambda that comes from a macro
+
+statement ok
+CREATE MACRO add_one(l) AS list_transform(l, lambda x: x + 1);
+
+query II
+SELECT i AS x, add_one([10, 20]) FROM t GROUP BY x ORDER BY 1;
+----
+0	[11, 21]
+1	[11, 21]
+2	[11, 21]
+
+# a group that is a column of an enclosing query, alone, in an expression and with a field
+
+query III
+SELECT (SELECT list_transform([1], lambda k: k + 1) FROM range(1) GROUP BY k),
+	(SELECT list_transform([1], lambda k: k + 1) FROM range(1) GROUP BY k + 1),
+	(SELECT list_transform([{'a': 1}], lambda s: s.a + 1) FROM range(1) GROUP BY s.a)
+FROM (SELECT 99 AS k, {'a': 99} AS s) o;
+----
+[2]	[2]	[2]
+
+# what a statement stores
+
+statement ok
+CREATE TABLE stored AS SELECT i AS x, list_transform([10, 20], lambda x: x + 1) AS r FROM t GROUP BY x;
+
+statement ok
+CREATE VIEW v AS SELECT i AS x, list_transform([10, 20], lambda x: x + 1) AS r FROM t GROUP BY x;
+
+query I
+SELECT count(*) FROM stored JOIN v USING (x) WHERE stored.r = [11, 21] AND v.r = [11, 21];
+----
+3
+
+statement ok
+PREPARE p AS SELECT i AS x, list_transform([10, ?], lambda x: x + 1) FROM t GROUP BY x ORDER BY 1;
+
+query II
+EXECUTE p(20);
+----
+0	[11, 21]
+1	[11, 21]
+2	[11, 21]
+
+# a group is still read inside a lambda that has no parameter of its name
+
+query III
+SELECT i AS g, list_transform([10, 20], lambda x: x + g), list_transform([10], lambda x: grouping(g))
+FROM t GROUP BY g ORDER BY 1;
+----
+0	[10, 20]	[0]
+1	[11, 21]	[0]
+2	[12, 22]	[0]
+
+query II
+SELECT list_transform([10], lambda x: x + (i + 1)), (SELECT list_transform([10], lambda x: x + (i + 1)))
+FROM t GROUP BY i + 1 ORDER BY 1;
+----
+[11]	[11]
+[12]	[12]
+[13]	[13]
+
+# so is a group that has a lambda with the same parameter name inside
+
+query I
+SELECT list_transform([1], lambda x: x + list_sum(list_transform([i], lambda x: x * 2)))
+FROM t GROUP BY list_sum(list_transform([i], lambda x: x * 2)) ORDER BY 1;
+----
+[1]
+[3]
+[5]
+
+# a table with the name of the parameter keeps its column, also in a group that is an expression
+
+query II
+SELECT list_transform([{'i': 10}], lambda s: s.i + 1), list_transform([10], lambda s: (s.i + 1) * 2)
+FROM (SELECT i FROM t) s GROUP BY s.i + 1 ORDER BY 1;
+----
+[1]	[2]
+[2]	[4]
+[3]	[6]
+
+query I
+SELECT s.i FROM (SELECT i FROM t) s GROUP BY s.i
+HAVING list_transform([10], lambda s: s.i + 1) = [s.i + 1] ORDER BY list_transform([10], lambda s: -s.i)[1];
+----
+2
+1
+0
+
+query I
+SELECT s.i FROM (SELECT i FROM t) s GROUP BY s.i
+QUALIFY list_transform([10], lambda s: s.i + 1) = [s.i + 1] AND row_number() OVER () > 0 ORDER BY 1;
+----
+0
+1
+2
+
+# a group of an enclosing query in HAVING
+
+query II
+SELECT (SELECT count(*) FROM range(1) GROUP BY k HAVING list_transform([1], lambda k: k + 1) = [2]),
+	(SELECT count(*) FROM range(1) GROUP BY k HAVING list_transform([1], lambda x: x + k) = [100])
+FROM (SELECT 99 AS k) o;
+----
+1	1
+
+# GROUPING of a lambda parameter is refused whatever else has that name
+
+statement error
+SELECT i, list_transform([10], lambda p: grouping(p)) FROM t GROUP BY i;
+----
+must be a grouping column
+
+statement error
+SELECT i AS x, list_transform([10], lambda x: grouping(x)) FROM t GROUP BY x;
+----
+must be a grouping column
+
+statement error
+SELECT i, list_transform([10], lambda i: grouping(i)) FROM t GROUP BY i;
+----
+must be a grouping column
+
+statement error
+SELECT (SELECT list_transform([10], lambda i: grouping(i))) FROM t GROUP BY i;
+----
+GROUPING statement cannot be used without groups
+
+query III
+SELECT i AS x, grouping(x), list_transform([10], lambda x: x + 1) FROM t GROUP BY x ORDER BY 1;
+----
+0	0	[11]
+1	0	[11]
+2	0	[11]
+
+require json
+
+# a JSON arrow on the parameter is the parameter as well, for an alias and for a group of an enclosing query
+
+query II
+SELECT j AS k, list_transform(['{"f": 1}'::JSON], lambda k: (k -> 'f')::INTEGER + 1)
+FROM (SELECT '{"f": 99}'::JSON AS j) t GROUP BY k;
+----
+{"f": 99}	[2]
+
+query II
+SELECT (SELECT list_transform(['{"f": 1}'::JSON], lambda k: k -> 'f') FROM range(1) GROUP BY k -> 'f'),
+	(SELECT list_transform(['{"f": 1}'::JSON], lambda k: (k -> 'f')::INTEGER) FROM range(1) GROUP BY (k -> 'f')::INTEGER)
+FROM (SELECT '{"f": 99}'::JSON AS k) o;
+----
+[1]	[1]
+
+# a group with a JSON arrow is still read in a lambda with another parameter
+
+query I
+SELECT list_transform([1], lambda x: x + (j -> 'f')::INTEGER)
+FROM (SELECT '{"f": 99}'::JSON AS j) t GROUP BY (j -> 'f')::INTEGER;
+----
+[100]

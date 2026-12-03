@@ -240,6 +240,93 @@ optional_idx ExpressionBinder::ResolveAggregateOwner(FunctionExpression &aggrega
 	return ResolveOwner(columns, start);
 }
 
+static bool HasLambdaReference(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::LAMBDA_REF) {
+		return true;
+	}
+	bool result = false;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { result = result || HasLambdaReference(child); });
+	return result;
+}
+
+//! Whether the expression reads a parameter of a lambda whose body the binder is binding. A lambda inside the
+//! expression is read as the qualification of column names reads it, where only an argument of a function declares
+//! parameters and any other arrow is the JSON operator
+static bool ReadsLambdaParameter(ExpressionBinder &expression_binder, ParsedExpression &expr,
+                                 vector<identifier_set_t> &declared_params) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::SUBQUERY:
+		return false;
+	case ExpressionClass::COLUMN_REF: {
+		auto &col_ref = expr.Cast<ColumnRefExpression>();
+		auto &name = col_ref.ColumnNames()[0];
+		if (LambdaExpression::IsLambdaParameter(declared_params, name)) {
+			return false;
+		}
+		bool is_parameter = false;
+		for (auto &binding : *expression_binder.lambda_bindings) {
+			is_parameter = is_parameter || binding.HasMatchingBinding(name);
+		}
+		if (!is_parameter || !col_ref.IsQualified()) {
+			// a bare name is the parameter before it is anything else
+			return is_parameter;
+		}
+		// x.a is a column of a table x when there is one, which the qualification decides
+		ErrorData error;
+		ColumnQualifier qualifier(expression_binder.GetBinder(), expression_binder.lambda_bindings);
+		auto qualified = qualifier.QualifyColumnName(col_ref, error);
+		return qualified && HasLambdaReference(*qualified);
+	}
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		if (!function.IsLambdaFunction()) {
+			break;
+		}
+		for (auto &argument : function.GetArgumentsMutable()) {
+			auto &child = *argument.GetExpressionMutable();
+			string error_message;
+			vector<reference<const ParsedExpression>> parameters;
+			if (child.GetExpressionClass() == ExpressionClass::LAMBDA) {
+				parameters = child.Cast<LambdaExpression>().ExtractColumnRefExpressions(error_message);
+			}
+			if (parameters.empty() || !error_message.empty()) {
+				if (ReadsLambdaParameter(expression_binder, child, declared_params)) {
+					return true;
+				}
+				continue;
+			}
+			declared_params.emplace_back();
+			for (auto &parameter : parameters) {
+				declared_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
+			}
+			auto &body = *child.Cast<LambdaExpression>().RightMutable();
+			auto reads_parameter = ReadsLambdaParameter(expression_binder, body, declared_params);
+			declared_params.pop_back();
+			if (reads_parameter) {
+				return true;
+			}
+		}
+		return false;
+	}
+	default:
+		break;
+	}
+	bool result = false;
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) {
+		result = result || ReadsLambdaParameter(expression_binder, child, declared_params);
+	});
+	return result;
+}
+
+bool ExpressionBinder::ReadsLambdaParameter(ParsedExpression &expr) {
+	if (!lambda_bindings) {
+		return false;
+	}
+	vector<identifier_set_t> declared_params;
+	return duckdb::ReadsLambdaParameter(*this, expr, declared_params);
+}
+
 optional_idx ExpressionBinder::ResolveExpressionOwner(ParsedExpression &expr, idx_t start) {
 	vector<reference<ColumnRefExpression>> columns;
 	vector<identifier_set_t> lambda_params;
@@ -266,6 +353,12 @@ optional_idx ExpressionBinder::ResolveOwner(vector<reference<ColumnRefExpression
 }
 
 optional_idx ExpressionBinder::ResolveOuterGroup(vector<reference<ParsedExpression>> &expressions, idx_t start) {
+	for (auto &expr : expressions) {
+		// the enclosing queries do not see the lambda parameters, and none of their groups reads one
+		if (ReadsLambdaParameter(expr.get())) {
+			return optional_idx();
+		}
+	}
 	for (idx_t depth = start; depth < ScopeCount(); depth++) {
 		bool all_match = true;
 		for (auto &expr : expressions) {

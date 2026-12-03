@@ -1,0 +1,119 @@
+# name: test/sql/function/list/lambdas/lambda_field_name_collisions.test
+# description: Names of several parts inside a lambda when a column or a table has the name of the parameter
+# group: [lambdas]
+
+statement ok
+CREATE TABLE t(x STRUCT(a INT), b INT, g AS (b + 1));
+
+statement ok
+INSERT INTO t(x, b) VALUES ({'a': 99}, 41);
+
+# a field of the parameter is read from the parameter, also next to a struct column of its name
+query I
+SELECT list_transform([{'a': 2}], lambda x: x.a) FROM t;
+----
+[2]
+
+query I
+SELECT list_transform([{'a': {'c': 2}}], lambda x: x.a.c) FROM t;
+----
+[2]
+
+query I
+SELECT list_transform([{'a': [1]}], lambda x: list_transform(x.a, lambda y: y + 1)) FROM t;
+----
+[[2]]
+
+query I
+SELECT count(*) FROM t WHERE list_transform([{'a': 2}], lambda x: x.a) = [2];
+----
+1
+
+query I
+SELECT list_transform([{'a': 2}], lambda x: x.a) FROM t GROUP BY x;
+----
+[2]
+
+query I
+SELECT count(*) FROM t GROUP BY x HAVING list_transform([{'a': 2}], lambda x: x.a) = [2];
+----
+1
+
+query I
+SELECT count(*) FROM t GROUP BY ALL HAVING list_transform([{'a': 2}], lambda x: x.a) = [2];
+----
+1
+
+query I
+SELECT row_number() OVER () FROM t QUALIFY list_transform([{'a': 2}], lambda x: x.a) = [2];
+----
+1
+
+query I
+SELECT b FROM t ORDER BY list_transform([{'a': 2}], lambda x: x.a);
+----
+41
+
+# the column of that name can have any type
+query I
+SELECT list_transform([{'a': 2}], lambda x: x.a) FROM (SELECT {'b': 99} AS x);
+----
+[2]
+
+query I
+SELECT list_transform([{'a': 2}], lambda x: x.a) FROM (SELECT 'plain' AS x);
+----
+[2]
+
+# a column whose last part has the name of the parameter stays a column
+query I
+SELECT list_transform([2], lambda b: b + t.b) FROM t;
+----
+[43]
+
+query I
+SELECT list_transform([2], lambda b: b + t.b) FROM t GROUP BY b;
+----
+[43]
+
+query I
+SELECT count(*) FROM t GROUP BY b HAVING list_transform([2], lambda b: b + t.b) = [43];
+----
+1
+
+query I
+SELECT count(*) FROM t GROUP BY g HAVING list_transform([2], lambda g: g + t.g) = [44];
+----
+1
+
+query I
+SELECT count(*) FROM t GROUP BY ALL HAVING list_transform([2], lambda g: g + t.g) = [44];
+----
+1
+
+# a table with the name of the parameter comes first
+statement ok
+CREATE TABLE x(a INT, s STRUCT(b INT));
+
+statement ok
+INSERT INTO x VALUES (1, {'b': 5});
+
+query II
+SELECT list_transform([10], lambda x: x + x.a), list_transform([10], lambda x: x + x.s.b) FROM x;
+----
+[11]	[15]
+
+query II
+SELECT x.a, list_transform([10], lambda x: x + x.a) FROM x GROUP BY x.a;
+----
+1	[11]
+
+query I
+SELECT count(*) FROM x GROUP BY x.a HAVING list_transform([10], lambda x: x + x.a) = [11];
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT 1 AS a) x GROUP BY x.a HAVING list_transform([10], lambda x: x + x.a) = [11];
+----
+1

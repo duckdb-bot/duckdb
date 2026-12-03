@@ -60,6 +60,8 @@ private:
 	bool TableBindingExists(const BindingAlias &alias);
 	//! Whether any binding in the current bind context has the given table name (ignoring catalog/schema)
 	bool TableNameExists(const Identifier &table_name);
+	//! Whether the reference is one of the lambda parameters or a field of one
+	bool IsLambdaParameterReference(ColumnRefExpression &col_ref, const vector<identifier_set_t> &lambda_params);
 	//! Whether the name is a lambda parameter of an enclosing lambda (while qualifying or binding its body)
 	bool IsActiveLambdaParameter(const Identifier &name);
 

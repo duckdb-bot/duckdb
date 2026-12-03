@@ -193,6 +193,28 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 	return nullptr;
 }
 
+bool ColumnQualifier::IsLambdaParameterReference(ColumnRefExpression &col_ref,
+                                                 const vector<identifier_set_t> &lambda_params) {
+	auto &names = col_ref.ColumnNames();
+	if (!LambdaExpression::IsLambdaParameter(lambda_params, names[0])) {
+		return false;
+	}
+	if (names.size() == 1) {
+		return true;
+	}
+	// a USING column or a table of this name comes first, as it does when the name is bound
+	if (binder.bind_context.GetUsingBinding(names[0])) {
+		return false;
+	}
+	ErrorData error;
+	if (names.size() == 2) {
+		return !binder.GetMatchingBinding(names[0], names[1], error);
+	}
+	idx_t struct_extract_start = names.size();
+	auto qualified = QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start);
+	return !qualified || struct_extract_start == 1;
+}
+
 void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params,
                                          const bool within_function_expression) {
 	bool next_within_function_expression = false;
@@ -201,7 +223,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 		auto &col_ref = expr->Cast<ColumnRefExpression>();
 
 		// don't qualify lambda parameters
-		if (LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName())) {
+		if (IsLambdaParameterReference(col_ref, lambda_params)) {
 			return;
 		}
 

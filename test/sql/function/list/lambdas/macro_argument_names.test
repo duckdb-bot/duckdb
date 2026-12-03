@@ -694,6 +694,45 @@ SELECT count(*) FROM s1.__lambda_x, s2.__lambda_x WHERE fieldn([{'a': 1}], x.onl
 ----
 1
 
+# a macro that the lambda or an argument calls can hold a name of the query in a lambda of its own
+
+statement ok
+CREATE TABLE ch AS SELECT 1000 AS __lambda_x, 10 AS x;
+
+statement ok
+CREATE MACRO hidden(l, n) AS list_transform(l, lambda z: z + n + __lambda_x);
+
+statement ok
+CREATE MACRO outer_new(l, n) AS list_transform(l, lambda x: x + n + hidden([2], 0)[1]);
+
+query II
+SELECT outer_new([1], 100), outer_new([1], x.only_here(-900)) FROM ch;
+----
+[1103]	[1103]
+
+query I
+SELECT count(*) FROM ch WHERE outer_new([1], x.only_here(-900)) = [1103];
+----
+1
+
+query I
+SELECT count(*) FROM ch WHERE addn([1], x.only_here(-900) + hidden([2], 0)[1]) = [1103];
+----
+1
+
+# and it can hold the name of the parameter, which it then reads
+
+statement ok
+CREATE MACRO hidden_old(l, n) AS list_transform(l, lambda z: z + n + x);
+
+statement ok
+CREATE MACRO outer_old(l, n) AS list_transform(l, lambda x: x + n + hidden_old([2], 0)[1]);
+
+query II
+SELECT outer_old([1], 100), outer_old([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
 # an enclosing query with a table of that name is asked when the parameter has no such field
 
 query II

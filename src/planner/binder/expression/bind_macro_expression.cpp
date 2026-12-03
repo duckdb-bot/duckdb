@@ -6,6 +6,7 @@
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -33,7 +34,7 @@ static optional_ptr<const Identifier> CallQualifier(const FunctionExpression &fu
 }
 
 //! Collects the names of the column references and the qualifiers of the calls in the expression
-static void CollectNames(ParsedExpression &expr, identifier_set_t &names) {
+static void CollectNames(const ParsedExpression &expr, identifier_set_t &names) {
 	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 		for (auto &name : expr.Cast<ColumnRefExpression>().ColumnNames()) {
 			names.insert(name);
@@ -46,7 +47,8 @@ static void CollectNames(ParsedExpression &expr, identifier_set_t &names) {
 			names.insert(*qualifier);
 		}
 	}
-	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { CollectNames(child, names); });
+	ParsedExpressionIterator::EnumerateChildren(expr,
+	                                            [&](const ParsedExpression &child) { CollectNames(child, names); });
 }
 
 //! Whether the function binds lambdas, so that an arrow in its arguments is a lambda and cannot be the JSON operator
@@ -59,7 +61,7 @@ static bool BindsLambdas(optional_ptr<CatalogEntry> entry) {
 
 //! Whether a column reference in the expression starts with the name, or a call in it is qualified with the name.
 //! A lambda in the expression that declares the name has it for itself
-static bool StartsWithName(ParsedExpression &expr, const Identifier &name) {
+static bool StartsWithName(const ParsedExpression &expr, const Identifier &name) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF:
 		return expr.Cast<ColumnRefExpression>().ColumnNames()[0] == name;
@@ -77,16 +79,59 @@ static bool StartsWithName(ParsedExpression &expr, const Identifier &name) {
 			break;
 		}
 		identifier_set_t parameters;
-		CollectNames(*lambda_expr.LeftMutable(), parameters);
-		return parameters.find(name) == parameters.end() && StartsWithName(*lambda_expr.RightMutable(), name);
+		CollectNames(lambda_expr.Left(), parameters);
+		return parameters.find(name) == parameters.end() && StartsWithName(lambda_expr.Right(), name);
 	}
 	default:
 		break;
 	}
 	bool result = false;
 	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](ParsedExpression &child) { result = result || StartsWithName(child, name); });
+	    expr, [&](const ParsedExpression &child) { result = result || StartsWithName(child, name); });
 	return result;
+}
+
+//! Collects the scalar macros that the expression calls, and the macros that their bodies call. Their bodies are
+//! expanded where the call stands, when it is bound
+static void CollectCalledMacros(Binder &binder, const ParsedExpression &expr,
+                                reference_set_t<ScalarMacroCatalogEntry> &macros) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr.Cast<FunctionExpression>();
+		// a call can be made on a value, as in x.f(), so the function is looked up with and without its qualifier
+		vector<QualifiedName> names {function.GetQualifiedName(), QualifiedName(function.FunctionName())};
+		for (auto &name : names) {
+			EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, name);
+			auto entry = binder.GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+			if (!entry || entry->type != CatalogType::MACRO_ENTRY) {
+				continue;
+			}
+			auto &macro_entry = entry->Cast<ScalarMacroCatalogEntry>();
+			if (!macros.insert(macro_entry).second) {
+				continue;
+			}
+			for (auto &macro : macro_entry.macros) {
+				CollectCalledMacros(binder, *macro->Cast<ScalarMacroFunction>().expression, macros);
+			}
+		}
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { CollectCalledMacros(binder, child, macros); });
+}
+
+//! Whether the body of the macro holds the name and the macro has no parameter of that name, as a lambda of the
+//! body can
+static bool HoldsFreeName(const MacroFunction &macro, const Identifier &name) {
+	for (auto &parameter : macro.parameters) {
+		if (parameter->Cast<ColumnRefExpression>().GetColumnName() == name) {
+			return false;
+		}
+	}
+	for (auto &parameter : macro.default_parameters) {
+		if (parameter.first == name) {
+			return false;
+		}
+	}
+	return StartsWithName(*macro.Cast<ScalarMacroFunction>().expression, name);
 }
 
 //! How the binder reads a reference in a lambda that starts with the name of a parameter of that lambda
@@ -124,8 +169,8 @@ static vector<DummyBinding> ParameterInScope(const Identifier &name) {
 	return result;
 }
 
-//! Whether the exception is an error of the binder about a name, such as a table name that two tables have
-static bool IsNameError(const std::exception &ex) {
+//! Whether the exception is an error of the binder or of the catalog, such as a table name that two tables have
+static bool IsBinderOrCatalogError(const std::exception &ex) {
 	auto type = ErrorData(ex).Type();
 	return type == ExceptionType::BINDER || type == ExceptionType::CATALOG;
 }
@@ -155,7 +200,7 @@ static ParameterReading ReadQualifiedReference(ExpressionBinder &expression_bind
 		}
 	} catch (const std::exception &ex) {
 		// an error about the name is for the binding of the lambda to report
-		if (!IsNameError(ex)) {
+		if (!IsBinderOrCatalogError(ex)) {
 			throw;
 		}
 		return ParameterReading::UNDECIDED;
@@ -177,7 +222,7 @@ static ParameterReading ReadCallQualifier(ExpressionBinder &expression_binder, F
 	try {
 		qualifier.QualifyFunction(call);
 	} catch (const std::exception &ex) {
-		if (!IsNameError(ex)) {
+		if (!IsBinderOrCatalogError(ex)) {
 			throw;
 		}
 		return ParameterReading::UNDECIDED;
@@ -244,6 +289,18 @@ static bool FindParameterReferences(ExpressionBinder &expression_binder, ParsedE
 //! Whether the references are the parameter as well once the parameter has the new name
 static bool KeepReading(ExpressionBinder &expression_binder, ParameterReferences &references,
                         const Identifier &new_name) {
+	// a name that the query can read can come into the lambda later, behind a select alias
+	ColumnRefExpression bare(new_name);
+	try {
+		if (expression_binder.ResolveColumn(bare, 0).found) {
+			return false;
+		}
+	} catch (const std::exception &ex) {
+		if (!IsBinderOrCatalogError(ex)) {
+			throw;
+		}
+		return false;
+	}
 	for (auto &col_ref : references.columns) {
 		if (!col_ref.get().IsQualified()) {
 			continue;
@@ -341,17 +398,34 @@ static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_bi
 	if (!captures) {
 		return name;
 	}
+	// a macro that the lambda calls can refer to the parameter in a lambda of its own, and that cannot be renamed
+	auto &binder = expression_binder.GetBinder();
+	reference_set_t<ScalarMacroCatalogEntry> called_macros;
+	CollectCalledMacros(binder, lambda_expr, called_macros);
+	for (auto &macro_entry : called_macros) {
+		for (auto &macro : macro_entry.get().macros) {
+			if (HoldsFreeName(*macro, name)) {
+				return name;
+			}
+		}
+	}
 	ParameterReferences references;
 	if (!FindParameterReferences(expression_binder, *lambda_expr.LeftMutable(), name, in_subquery, references) ||
 	    !FindParameterReferences(expression_binder, *lambda_expr.RightMutable(), name, in_subquery, references)) {
 		// renaming could change what a reference in the lambda reads, so the parameter keeps its name
 		return name;
 	}
-	// a name that neither the lambda nor an argument uses, and that no table of the query has
+	// a name that the lambda, the arguments and the macros that they call do not use, and that the query cannot read
 	identifier_set_t used_names;
 	CollectNames(lambda_expr, used_names);
 	for (auto &argument : arguments) {
 		CollectNames(*argument, used_names);
+		CollectCalledMacros(binder, *argument, called_macros);
+	}
+	for (auto &macro_entry : called_macros) {
+		for (auto &macro : macro_entry.get().macros) {
+			CollectNames(*macro->Cast<ScalarMacroFunction>().expression, used_names);
+		}
 	}
 	Identifier new_name("__lambda_" + name.GetIdentifierName());
 	for (idx_t suffix = 1;

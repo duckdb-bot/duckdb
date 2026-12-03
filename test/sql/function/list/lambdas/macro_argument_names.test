@@ -887,7 +887,7 @@ SELECT outer_value([1], 100), outer_value([1], x.only_here(-900)) FROM ch;
 ----
 [104]	[104]
 
-# the parameter keeps its name when the binder cannot tell at the macro call what a called macro calls
+# a called macro calls on a field of its parameter, and two tables of the query have the name of that parameter
 
 statement ok
 CREATE TABLE s1.p AS SELECT 5 AS s;
@@ -905,6 +905,39 @@ query II
 SELECT outer_field([1], 100), outer_field([1], x.only_here(-900)) FROM s1.p, s2.p, ch;
 ----
 [104]	[104]
+
+# macros that call each other do not keep the search for the macros of a lambda going
+
+statement ok
+CREATE MACRO pong(a) AS a;
+
+statement ok
+CREATE MACRO ping (a) AS a, (a, b) AS pong(a + b);
+
+statement ok
+CREATE OR REPLACE MACRO pong (a) AS a, (a, b) AS ping(a + b);
+
+statement ok
+CREATE MACRO outer_cycle(l, n) AS list_transform(l, lambda x: x + n + ping(2));
+
+query I
+SELECT count(*) FROM ch WHERE outer_cycle([1], x) = [13];
+----
+1
+
+# a window function in the lambda can expand a macro as well, so the parameter keeps its name
+
+statement ok
+CREATE MACRO window_hidden(v) AS sum(v) + list_transform([v], lambda z: z + x)[1];
+
+statement ok
+CREATE MACRO outer_window(l, n) AS TABLE
+	SELECT list_transform(l, lambda x: x + n + window_hidden(1000) OVER ()) AS r;
+
+query II
+SELECT a.r, b.r FROM outer_window([1], 100) a, outer_window([1], x.only_here(-900)) b;
+----
+[2102]	[2102]
 
 # a view does not depend on a macro that was only looked at to decide on the name
 

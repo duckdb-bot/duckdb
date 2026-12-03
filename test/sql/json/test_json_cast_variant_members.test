@@ -1,0 +1,111 @@
+# name: test/sql/json/test_json_cast_variant_members.test
+# description: JSON casts to nested types that have a VARIANT member
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE docs (k INTEGER, j JSON);
+
+statement ok
+INSERT INTO docs VALUES
+	(1, '[1, 2]'), (2, '{"a": 1, "b": [true]}'), (3, NULL), (4, '[null, "x", 1.5, {"c": [1, {"d": null}]}, [], {}]'),
+	(5, '{"a": null, "b": "text"}');
+
+# a list and an array of VARIANT, with the values and the types of a cast in two steps
+query III
+SELECT k, CAST(j AS VARIANT[]), CAST(CAST(j AS JSON[]) AS VARIANT[]) FROM docs WHERE k IN (1, 3, 4) ORDER BY k;
+----
+1	[1, 2]	[1, 2]
+3	NULL	NULL
+4	[NULL, x, 1.5, {'c': [1, {'d': NULL}]}, [], {}]	[NULL, x, 1.5, {'c': [1, {'d': NULL}]}, [], {}]
+
+query III
+SELECT k, [variant_typeof(x) FOR x IN CAST(j AS VARIANT[])], [variant_typeof(x) FOR x IN CAST(CAST(j AS JSON[]) AS VARIANT[])]
+FROM docs WHERE k IN (1, 4) ORDER BY k;
+----
+1	[UINT64, UINT64]	[UINT64, UINT64]
+4	[VARIANT_NULL, VARCHAR, DOUBLE, 'OBJECT(c)', 'ARRAY(0)', 'OBJECT()']	[VARIANT_NULL, VARCHAR, DOUBLE, 'OBJECT(c)', 'ARRAY(0)', 'OBJECT()']
+
+query II
+SELECT k, CAST(j AS VARIANT[2]) FROM docs WHERE k = 1;
+----
+1	[1, 2]
+
+query II
+SELECT k, CAST(j AS VARIANT[][]) FROM (SELECT 7 AS k, '[[1, "a"], [], [{"b": 2}]]'::JSON AS j);
+----
+7	[[1, a], [], [{'b': 2}]]
+
+# numbers keep the types of a cast in two steps, also next to a member that reads the number as it is written
+query III
+SELECT CAST(j AS VARIANT[]), [variant_typeof(x) FOR x IN CAST(j AS VARIANT[])], [variant_typeof(x) FOR x IN CAST(CAST(j AS JSON[]) AS VARIANT[])]
+FROM (SELECT '[-1, 18446744073709551615, 18446744073709551616, 1e400, 0.1]'::JSON AS j);
+----
+[-1, 18446744073709551615, 1.8446744073709552e+19, inf, 0.1]	[INT64, UINT64, DOUBLE, DOUBLE, DOUBLE]	[INT64, UINT64, DOUBLE, DOUBLE, DOUBLE]
+
+query I
+SELECT CAST(j AS STRUCT(d DECIMAL(38, 0), v VARIANT))
+FROM (SELECT '{"d": 12345678901234567890123456789012345678, "v": 18446744073709551615}'::JSON AS j);
+----
+{'d': 12345678901234567890123456789012345678, 'v': 18446744073709551615}
+
+# a list with more elements than a vector holds
+query IIII
+SELECT len(l), l[1]::BIGINT, l[10000]::BIGINT, list_sum([x::BIGINT FOR x IN l])
+FROM (SELECT CAST(('[' || string_agg(i::VARCHAR, ',' ORDER BY i) || ']')::JSON AS VARIANT[]) AS l FROM range(10000) t(i));
+----
+10000	0	9999	49995000
+
+# a struct and a map
+query III
+SELECT k, CAST(j AS STRUCT(a VARIANT, b VARIANT)), CAST(CAST(j AS STRUCT(a JSON, b JSON)) AS STRUCT(a VARIANT, b VARIANT))
+FROM docs WHERE k IN (2, 3, 5) ORDER BY k;
+----
+2	{'a': 1, 'b': [true]}	{'a': 1, 'b': [true]}
+3	NULL	NULL
+5	{'a': NULL, 'b': text}	{'a': NULL, 'b': text}
+
+query II
+SELECT k, CAST(j AS MAP(VARCHAR, VARIANT)) FROM docs WHERE k IN (2, 5) ORDER BY k;
+----
+2	{a=1, b=[true]}
+5	{a=NULL, b=text}
+
+query III
+SELECT k, CAST(j AS STRUCT(a INTEGER, b VARIANT[])), CAST(j AS STRUCT(a VARIANT, b BOOLEAN[])) FROM docs WHERE k = 2;
+----
+2	{'a': 1, 'b': [true]}	{'a': 1, 'b': [true]}
+
+# json_transform and from_json
+query III
+SELECT k, json_transform(j, '["VARIANT"]'), json_transform_strict(j, '["VARIANT"]') FROM docs WHERE k = 1;
+----
+1	[1, 2]	[1, 2]
+
+query III
+SELECT k, from_json(j, '{"a": "VARIANT"}'), json_transform(j, '"VARIANT"') FROM docs WHERE k IN (2, 5) ORDER BY k;
+----
+2	{'a': 1}	{'a': 1, 'b': [true]}
+5	{'a': NULL}	{'a': NULL, 'b': text}
+
+# a value that is no list is an error of the cast, and NULL in a TRY_CAST
+statement error
+SELECT k, CAST(j AS VARIANT[]) FROM docs WHERE k = 2;
+----
+Expected ARRAY, but got OBJECT
+
+query III
+SELECT k, TRY_CAST(j AS VARIANT[]), TRY_CAST(j AS VARIANT[2]) FROM docs ORDER BY k;
+----
+1	[1, 2]	[1, 2]
+2	NULL	NULL
+3	NULL	NULL
+4	[NULL, x, 1.5, {'c': [1, {'d': NULL}]}, [], {}]	NULL
+5	NULL	NULL
+
+# a type that JSON cannot be read into keeps its error as a member
+statement error
+SELECT CAST('[1010]'::JSON AS BIT[]);
+----
+Cannot read a value of type BIT from a json file

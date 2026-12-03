@@ -1,5 +1,5 @@
 # name: test/sql/match_recognize/test_match_recognize_define_unnest.test
-# description: A DEFINE condition of MATCH_RECOGNIZE refuses unnest
+# description: MATCH_RECOGNIZE refuses unnest in a DEFINE condition and in its PARTITION BY and ORDER BY
 # group: [match_recognize]
 
 statement ok
@@ -52,7 +52,7 @@ FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE 
 <REGEX>:Binder Error.*UNNEST not supported here.*
 
 statement error
-FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([PREV(v)]) > 0);
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([PREV(A.v)]) > 0);
 ----
 <REGEX>:Binder Error.*UNNEST not supported here.*
 
@@ -76,6 +76,17 @@ FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE 
 ----
 <REGEX>:Binder Error.*UNNEST not supported here.*
 
+# one element per row, which gave the rows of the condition without it
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([v]) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([PREV(v)]) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
 # inside an aggregate of the condition
 statement error
 FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS sum(unnest([v, v])) > 0);
@@ -95,7 +106,34 @@ FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE 
 ----
 <REGEX>:Binder Error.*UNNEST not supported here.*
 
-# the other places of the clause that refused it before
+# the same binder binds the PARTITION BY and the ORDER BY of the clause, below the matcher as well
+query IIT
+FROM s MATCH_RECOGNIZE (ORDER BY id ALL ROWS PER MATCH PATTERN (A B) DEFINE B AS true);
+----
+1	10	[1, 2]
+2	20	[3, 4]
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY unnest(l) ALL ROWS PER MATCH PATTERN (A B) DEFINE B AS true);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY unnest([id]) ALL ROWS PER MATCH PATTERN (A B) DEFINE B AS true);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (PARTITION BY unnest(l) ORDER BY id ALL ROWS PER MATCH PATTERN (A B) DEFINE B AS true);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (PARTITION BY unnest([1]) ORDER BY id ALL ROWS PER MATCH PATTERN (A B) DEFINE B AS true);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+# with an aggregate in MEASURES they were refused before, and so were a window and a lambda in a condition
 statement error
 FROM s MATCH_RECOGNIZE (PARTITION BY unnest(l) ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS true);
 ----

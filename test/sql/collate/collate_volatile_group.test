@@ -276,3 +276,23 @@ query I
 SELECT currval('seq14');
 ----
 14
+
+# a lambda refuses a subquery whose second group or aggregate FILTER reads the lambda parameter
+statement error
+SELECT list_transform([1], lambda p: (SELECT count(*) FROM (VALUES ('a'), ('A')) t(s) GROUP BY (s || (random() * 0)::INTEGER::VARCHAR) COLLATE NOCASE, p + 0));
+----
+<REGEX>:Binder Error.*subqueries in lambda expressions are not supported.*
+
+statement error
+SELECT list_transform([1], lambda p: (SELECT sum(1) FILTER (WHERE length(s) > p) FROM (VALUES ('a'), ('A')) t(s) GROUP BY (s || (random() * 0)::INTEGER::VARCHAR) COLLATE NOCASE));
+----
+<REGEX>:Binder Error.*subqueries in lambda expressions are not supported.*
+
+# a typed macro binds an argument its body does not use, and the lambda does not see that subquery
+statement ok
+CREATE MACRO first_typed(p INTEGER, q INTEGER) AS p;
+
+query I
+SELECT list_transform([1], lambda p: first_typed(p, (SELECT count(*)::INTEGER FROM (VALUES ('a'), ('A')) t(s) GROUP BY (s || (random() * 0)::INTEGER::VARCHAR) COLLATE NOCASE, p + 0 LIMIT 1)));
+----
+[1]

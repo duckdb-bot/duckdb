@@ -38,6 +38,7 @@
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/parser/expression/type_expression.hpp"
 
 namespace duckdb {
 
@@ -51,6 +52,33 @@ IndexStorageInfo GetIndexInfo(const IndexConstraintType type, const bool v1_0_0_
 		index_info.options.emplace("v1_0_0_storage", v1_0_0_storage);
 	}
 	return index_info;
+}
+
+//! Throws when an expression an ALTER stores (in the catalog and the WAL) holds an empty member name that the storage
+//! version of the database cannot store; a replayed ALTER was checked when it was issued
+static void CheckAlterExpressionIsSupported(const AlterInfo &info, const ParsedExpression &expression,
+                                            AttachedDatabase &db) {
+	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
+		return;
+	}
+	db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(expression);
+}
+
+//! Throws when a field ALTER changes a STRUCT with an empty member name below the storage version that can replay it
+static void CheckFieldAlterIsSupported(const AlterInfo &info, const LogicalType &old_type, const LogicalType &new_type,
+                                       AttachedDatabase &db) {
+	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
+		return;
+	}
+	auto &storage_manager = db.GetStorageManager();
+	if (storage_manager.GetStorageVersion() >= StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+		return;
+	}
+	if (TypeExpression::HasEmptyStructMemberName(old_type) || TypeExpression::HasEmptyStructMemberName(new_type)) {
+		throw InvalidInputException(storage_manager.GetUnsupportedPriorToVersionReason(
+		    "ALTERs that add, drop or rename a field of a STRUCT with an empty member name",
+		    StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED));
+	}
 }
 
 static void CheckTypeIsSupported(const LogicalType &logical_type, AttachedDatabase &db) {
@@ -112,6 +140,24 @@ DuckTableEntry::DuckTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, Bou
 			storage->SetIndexStorageInfo(std::move(info.indexes));
 		}
 		return;
+	}
+
+	// the default, generated and check expressions are written to the catalog, as are the generated column types
+	auto &storage_manager = catalog.GetAttached().GetStorageManager();
+	for (auto &col_def : columns.Logical()) {
+		if (col_def.Generated()) {
+			storage_manager.CheckEmptyMemberNamesAreSupported(col_def.Type(), "columns");
+			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(col_def.GeneratedExpression());
+		}
+		if (col_def.HasDefaultValue()) {
+			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(col_def.DefaultValue());
+		}
+	}
+	for (auto &constraint : constraints) {
+		if (constraint->type == ConstraintType::CHECK) {
+			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(
+			    *constraint->Cast<CheckConstraint>().expression);
+		}
 	}
 
 	// create the physical storage
@@ -554,6 +600,10 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddColumn(ClientContext &context, AddCo
 	CheckTypeIsSupported(info.new_column.GetType(), catalog.GetAttached());
 	if (info.new_column.HasDefaultValue()) {
 		CheckAddedExpressionIsSupported(info.new_column.DefaultValue(), info, catalog.GetAttached());
+		CheckAlterExpressionIsSupported(info, info.new_column.DefaultValue(), catalog.GetAttached());
+	}
+	if (info.new_column.Generated()) {
+		CheckAlterExpressionIsSupported(info, info.new_column.GeneratedExpression(), catalog.GetAttached());
 	}
 
 	info.new_column.SetOid(columns.LogicalColumnCount());
@@ -701,6 +751,10 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddField(ClientContext &context, AddFie
 	// follow the path - the parent column must exist regardless of IF NOT EXISTS (which only applies to the new field)
 	auto col_idx = GetColumnIndex(info.column_path[0], false);
 	auto &col = GetColumn(col_idx);
+	// the new field's default is stored with the ALTER (unlike the remap expression built from it below)
+	if (info.new_field.HasDefaultValue()) {
+		CheckAlterExpressionIsSupported(info, info.new_field.DefaultValue(), catalog.GetAttached());
+	}
 	auto res = AddFieldToStruct(col.Type(), info.column_path, info.new_field);
 	if (res.error.HasError()) {
 		if (!info.if_field_not_exists) {
@@ -711,6 +765,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddField(ClientContext &context, AddFie
 	if (info.new_field.HasDefaultValue()) {
 		CheckAddedExpressionIsSupported(info.new_field.DefaultValue(), info, catalog.GetAttached());
 	}
+	CheckFieldAlterIsSupported(info, col.Type(), res.new_type, catalog.GetAttached());
 
 	// construct the struct remapping expression
 	vector<unique_ptr<ParsedExpression>> children;
@@ -966,6 +1021,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RemoveField(ClientContext &context, Rem
 		}
 		return nullptr;
 	}
+	CheckFieldAlterIsSupported(info, col.Type(), res.new_type, catalog.GetAttached());
 
 	// construct the struct remapping expression
 	vector<unique_ptr<ParsedExpression>> children;
@@ -1062,6 +1118,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameField(ClientContext &context, Ren
 	if (res.error.HasError()) {
 		res.error.Throw();
 	}
+	CheckFieldAlterIsSupported(info, col.Type(), res.new_type, catalog.GetAttached());
 
 	// construct the struct remapping expression
 	vector<unique_ptr<ParsedExpression>> children;
@@ -1096,6 +1153,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::SetDefault(ClientContext &context, SetD
 	}
 	if (info.expression) {
 		CheckAddedExpressionIsSupported(*info.expression, info, catalog.GetAttached());
+		CheckAlterExpressionIsSupported(info, *info.expression, catalog.GetAttached());
 	}
 	col.SetDefaultValue(info.expression ? info.expression->Copy() : nullptr);
 
@@ -1185,7 +1243,11 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 	create_info->comment = comment;
 	create_info->tags = tags;
 
-	// Bind the USING expression.
+	// Bind the USING expression. Only a user's USING expression is checked: ADD/REMOVE/RENAME_FIELD build an
+	// internal remap expression that is not stored.
+	if (alter_table_type == AlterTableType::ALTER_COLUMN_TYPE) {
+		CheckAlterExpressionIsSupported(info, *info.expression, catalog.GetAttached());
+	}
 	auto binder = Binder::CreateBinder(context);
 	vector<LogicalIndex> bound_columns;
 	AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);

@@ -76,15 +76,9 @@ BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
 		if (!expr.CopiedExprMutable()) {
 			expr.CopiedExprMutable() = expr.Right().Copy();
 		}
-		OperatorExpression arrow_expr(ExpressionType::ARROW, std::move(expr.LeftMutable()),
-		                              std::move(expr.RightMutable()));
-		auto bind_result = BindExpression(arrow_expr, depth);
-
-		// Binding leaves the parsed children in place, so the lambda expression takes them back either way.
-		D_ASSERT(arrow_expr.GetChildren().size() == 2);
-		expr.LeftMutable() = std::move(arrow_expr.GetChildrenMutable()[0]);
-		expr.RightMutable() = std::move(arrow_expr.GetChildrenMutable()[1]);
-		return bind_result;
+		// The operator binds copies, as binding rewrites its input and the parsed children are read again.
+		OperatorExpression arrow_expr(ExpressionType::ARROW, expr.Left().Copy(), expr.Right().Copy());
+		return BindExpression(arrow_expr, depth);
 	}
 
 	// extract and verify lambda parameters to create dummy columns

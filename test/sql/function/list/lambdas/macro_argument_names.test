@@ -694,7 +694,7 @@ SELECT count(*) FROM s1.__lambda_x, s2.__lambda_x WHERE fieldn([{'a': 1}], x.onl
 ----
 1
 
-# a macro that the lambda or an argument calls can hold a name of the query in a lambda of its own
+# a macro can hold a name of the query in a lambda of its own, and the new name stays away from it
 
 statement ok
 CREATE TABLE ch AS SELECT 1000 AS __lambda_x, 10 AS x;
@@ -720,7 +720,8 @@ SELECT count(*) FROM ch WHERE addn([1], x.only_here(-900) + hidden([2], 0)[1]) =
 ----
 1
 
-# and it can hold the name of the parameter, which it then reads
+# and a macro can hold the name of the parameter, which it then reads. The parameter keeps its name as long as
+# such a macro exists
 
 statement ok
 CREATE MACRO hidden_old(l, n) AS list_transform(l, lambda z: z + n + x);
@@ -732,6 +733,9 @@ query II
 SELECT outer_old([1], 100), outer_old([1], x.only_here(-900)) FROM ch;
 ----
 [104]	[104]
+
+statement ok
+DROP MACRO hidden_old;
 
 # an enclosing query with a table of that name is asked when the parameter has no such field
 
@@ -824,7 +828,7 @@ SELECT t.r FROM cb y, tdbcall([{'a': -1}], y.b) t;
 ----
 [1100]
 
-# a called macro in another database is found as the binder finds it
+# so it is for a macro of another database
 
 statement ok
 CREATE MACRO y.hidden_far(l, n) AS list_transform(l, lambda z: z + n + x);
@@ -845,7 +849,10 @@ SELECT count(*) FROM ch WHERE outer_bridge([1], x.only_here(-900)) = [104];
 ----
 1
 
-# a macro in a schema is not taken for a macro of the same name on the search path
+statement ok
+DROP MACRO y.hidden_far;
+
+# for a macro of another schema, whatever the macro of that name on the search path holds
 
 statement ok
 CREATE SCHEMA sq;
@@ -864,8 +871,43 @@ SELECT outer_twin([1], 100), outer_twin([1], x.only_here(-900)) FROM ch;
 ----
 [104]	[104]
 
-# a called macro calls the macro on the search path on its lambda parameter, also when a schema has the name of
-# that parameter
+statement ok
+DROP MACRO sq.twin;
+
+# for a temporary macro
+
+statement ok
+CREATE TEMPORARY MACRO temp_hidden(l, n) AS list_transform(l, lambda z: z + n + x);
+
+statement ok
+CREATE MACRO outer_temp(l, n) AS list_transform(l, lambda x: x + n + temp_hidden([2], 0)[1]);
+
+query II
+SELECT outer_temp([1], 100), outer_temp([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+statement ok
+DROP MACRO temp_hidden;
+
+# for a macro with several definitions
+
+statement ok
+CREATE MACRO two_bodies (a) AS a, (l, n) AS list_transform(l, lambda z: z + n + x);
+
+statement ok
+CREATE MACRO outer_two(l, n) AS list_transform(l, lambda x: x + n + two_bodies([2], 0)[1]);
+
+query II
+SELECT outer_two([1], 100), outer_two([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+statement ok
+DROP MACRO two_bodies;
+
+# for a macro that a called macro calls on its lambda parameter or on a field of its parameter, also when a schema
+# or two tables of the query have the name of that parameter
 
 statement ok
 CREATE SCHEMA z2;
@@ -887,8 +929,6 @@ SELECT outer_value([1], 100), outer_value([1], x.only_here(-900)) FROM ch;
 ----
 [104]	[104]
 
-# a called macro calls on a field of its parameter, and two tables of the query have the name of that parameter
-
 statement ok
 CREATE TABLE s1.p AS SELECT 5 AS s;
 
@@ -906,26 +946,10 @@ SELECT outer_field([1], 100), outer_field([1], x.only_here(-900)) FROM s1.p, s2.
 ----
 [104]	[104]
 
-# macros that call each other do not keep the search for the macros of a lambda going
-
 statement ok
-CREATE MACRO pong(a) AS a;
+DROP MACRO add_hidden;
 
-statement ok
-CREATE MACRO ping (a) AS a, (a, b) AS pong(a + b);
-
-statement ok
-CREATE OR REPLACE MACRO pong (a) AS a, (a, b) AS ping(a + b);
-
-statement ok
-CREATE MACRO outer_cycle(l, n) AS list_transform(l, lambda x: x + n + ping(2));
-
-query I
-SELECT count(*) FROM ch WHERE outer_cycle([1], x) = [13];
-----
-1
-
-# a window function in the lambda can expand a macro as well, so the parameter keeps its name
+# for a macro that stands in for a window function
 
 statement ok
 CREATE MACRO window_hidden(v) AS sum(v) + list_transform([v], lambda z: z + x)[1];
@@ -938,6 +962,43 @@ query II
 SELECT a.r, b.r FROM outer_window([1], 100) a, outer_window([1], x.only_here(-900)) b;
 ----
 [2102]	[2102]
+
+statement ok
+DROP MACRO window_hidden;
+
+# and for a macro with the name of a function that the binder calls for a bare name such as user
+
+statement ok
+CREATE MACRO "user"(v := 2) AS list_transform([v], lambda z: z + x)[1];
+
+statement ok
+CREATE MACRO outer_user(l, n) AS list_transform(l, lambda x: x + n + user);
+
+query II
+SELECT outer_user([1], 100), outer_user([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+query I
+SELECT count(*) FROM ch WHERE outer_user([1], x.only_here(-900)) = [104];
+----
+1
+
+# the new name stays away from the names of such a macro too, where the query of a table macro cannot be asked yet
+
+statement ok
+CREATE OR REPLACE MACRO "user"(v := 2) AS list_transform([v], lambda z: z + __lambda_x)[1];
+
+statement ok
+CREATE MACRO touter_user(l, n) AS TABLE SELECT list_transform(l, lambda x: x + n + user) AS r FROM ch;
+
+query II
+SELECT a.r, b.r FROM touter_user([1], 100) a, touter_user([1], x.only_here(-900)) b;
+----
+[1103]	[1103]
+
+statement ok
+DROP MACRO "user";
 
 # a view does not depend on a macro that was only looked at to decide on the name
 
@@ -1022,3 +1083,20 @@ query I
 SELECT count(*) FROM c WHERE jf(['{"k": 1}'::JSON], x) = [101];
 ----
 1
+
+# a JSON arrow in another macro can read the parameter, which then keeps its name
+
+statement ok
+CREATE MACRO json_hidden(v := 0) AS
+	list_transform([v], lambda z: json_extract_string(x -> 'k', '$')::INTEGER + z)[1];
+
+statement ok
+CREATE MACRO outer_json(l, n) AS list_transform(l, lambda x: json_hidden() + n);
+
+query II
+SELECT outer_json(['{"k": 4}'::JSON], 100), outer_json(['{"k": 4}'::JSON], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+statement ok
+DROP MACRO json_hidden;

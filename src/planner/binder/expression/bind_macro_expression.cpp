@@ -1,13 +1,13 @@
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
-#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -62,89 +62,97 @@ static bool BindsLambdas(optional_ptr<CatalogEntry> entry) {
 	return entry->Cast<ScalarFunctionCatalogEntry>().functions.functions.front()->HasBindLambdaCallback();
 }
 
+//! The scalar macros of every schema of the attached databases, of the system catalog and of the temporary
+//! catalog. Any of them can be expanded in a lambda when it is bound, also by a call that the binder only makes
+//! then, as it does for a name such as current_date
+struct AttachedMacros {
+	explicit AttachedMacros(ClientContext &context)
+	    : context(context), databases(DatabaseManager::Get(context).GetDatabases(context)) {
+		for (auto &database : databases) {
+			for (auto &schema : database->GetCatalog().GetSchemas(context)) {
+				schemas.push_back(schema);
+				schema.get().Scan(context, CatalogType::SCALAR_FUNCTION_ENTRY, [&](CatalogEntry &entry) {
+					if (entry.type == CatalogType::MACRO_ENTRY) {
+						macros.push_back(entry.Cast<ScalarMacroCatalogEntry>());
+					}
+				});
+			}
+		}
+	}
+
+	//! Whether an arrow among the arguments of a call of this name is a lambda wherever the call is bound, which it
+	//! is when every function of the name binds lambdas
+	bool ArrowIsLambda(const Identifier &function_name) {
+		auto known = arrow_is_lambda.find(function_name);
+		if (known != arrow_is_lambda.end()) {
+			return known->second;
+		}
+		bool found = false;
+		bool binds_lambdas = true;
+		for (auto &schema : schemas) {
+			auto entry = schema.get().GetEntry(schema.get().GetCatalogTransaction(context),
+			                                   CatalogType::SCALAR_FUNCTION_ENTRY, function_name);
+			if (entry) {
+				found = true;
+				binds_lambdas = binds_lambdas && BindsLambdas(entry);
+			}
+		}
+		arrow_is_lambda[function_name] = found && binds_lambdas;
+		return found && binds_lambdas;
+	}
+
+	ClientContext &context;
+	//! Keeps the databases attached while their schemas and macros are looked at
+	vector<shared_ptr<AttachedDatabase>> databases;
+	vector<reference<SchemaCatalogEntry>> schemas;
+	vector<reference<ScalarMacroCatalogEntry>> macros;
+	identifier_map_t<bool> arrow_is_lambda;
+};
+
 //! Whether a column reference in the expression starts with the name, or a call in it is qualified with the name.
-//! A lambda in the expression that declares the name has it for itself
-static bool StartsWithName(const ParsedExpression &expr, const Identifier &name) {
+//! A lambda in the expression that declares the name has it for itself. An arrow can be the JSON operator, whose
+//! left side is a reference, unless the macros of the catalogs are given and tell that the call it stands in
+//! always binds a lambda
+static bool StartsWithName(const ParsedExpression &expr, const Identifier &name,
+                           optional_ptr<AttachedMacros> attached = nullptr,
+                           optional_ptr<const Identifier> call_name = nullptr) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF:
 		return expr.Cast<ColumnRefExpression>().ColumnNames()[0] == name;
 	case ExpressionClass::FUNCTION: {
-		auto qualifier = CallQualifier(expr.Cast<FunctionExpression>());
+		auto &function = expr.Cast<FunctionExpression>();
+		auto qualifier = CallQualifier(function);
 		if (qualifier && *qualifier == name) {
 			return true;
 		}
-		break;
+		bool result = false;
+		ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+			result = result || StartsWithName(child, name, attached, function.FunctionName());
+		});
+		return result;
 	}
 	case ExpressionClass::LAMBDA: {
 		auto &lambda_expr = expr.Cast<LambdaExpression>();
-		if (lambda_expr.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD) {
-			// an arrow can be the JSON operator, whose left side is a reference
+		if (lambda_expr.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD &&
+		    !(attached && call_name && attached->ArrowIsLambda(*call_name))) {
 			break;
 		}
 		identifier_set_t parameters;
 		CollectNames(lambda_expr.Left(), parameters);
-		return parameters.find(name) == parameters.end() && StartsWithName(lambda_expr.Right(), name);
+		return parameters.find(name) == parameters.end() && StartsWithName(lambda_expr.Right(), name, attached);
 	}
 	default:
 		break;
 	}
 	bool result = false;
 	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { result = result || StartsWithName(child, name); });
+	    expr, [&](const ParsedExpression &child) { result = result || StartsWithName(child, name, attached); });
 	return result;
-}
-
-//! The schemas of every attached database, of the system catalog and of the temporary catalog
-struct AttachedSchemas {
-	explicit AttachedSchemas(ClientContext &context) : databases(DatabaseManager::Get(context).GetDatabases(context)) {
-		for (auto &database : databases) {
-			auto database_schemas = database->GetCatalog().GetSchemas(context);
-			schemas.insert(schemas.end(), database_schemas.begin(), database_schemas.end());
-		}
-	}
-
-	//! Keeps the databases attached while their schemas are looked at
-	vector<shared_ptr<AttachedDatabase>> databases;
-	vector<reference<SchemaCatalogEntry>> schemas;
-};
-
-//! Collects every scalar macro that has the name of a function that the expression calls, and the macros that the
-//! bodies of those name in the same way. Which of them a call expands is decided when the call is bound, by the
-//! search path of the binder that binds it, so the macros of that name in every schema count. Returns false for a
-//! window function, which can get another name before it is bound
-static bool CollectCalledMacros(ClientContext &context, const AttachedSchemas &attached, const ParsedExpression &expr,
-                                identifier_set_t &function_names, reference_set_t<ScalarMacroCatalogEntry> &macros) {
-	if (expr.GetExpressionClass() == ExpressionClass::WINDOW) {
-		return false;
-	}
-	bool collected = true;
-	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
-		auto &name = expr.Cast<FunctionExpression>().FunctionName();
-		if (function_names.insert(name).second) {
-			for (auto &schema : attached.schemas) {
-				auto entry = schema.get().GetEntry(schema.get().GetCatalogTransaction(context),
-				                                   CatalogType::SCALAR_FUNCTION_ENTRY, name);
-				if (!entry || entry->type != CatalogType::MACRO_ENTRY) {
-					continue;
-				}
-				auto &macro_entry = entry->Cast<ScalarMacroCatalogEntry>();
-				macros.insert(macro_entry);
-				for (auto &macro : macro_entry.macros) {
-					auto &body = *macro->Cast<ScalarMacroFunction>().expression;
-					collected = CollectCalledMacros(context, attached, body, function_names, macros) && collected;
-				}
-			}
-		}
-	}
-	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
-		collected = CollectCalledMacros(context, attached, child, function_names, macros) && collected;
-	});
-	return collected;
 }
 
 //! Whether the body of the macro holds the name and the macro has no parameter of that name, as a lambda of the
 //! body can
-static bool HoldsFreeName(const MacroFunction &macro, const Identifier &name) {
+static bool HoldsFreeName(const MacroFunction &macro, const Identifier &name, AttachedMacros &attached) {
 	for (auto &parameter : macro.parameters) {
 		if (parameter->Cast<ColumnRefExpression>().GetColumnName() == name) {
 			return false;
@@ -155,7 +163,20 @@ static bool HoldsFreeName(const MacroFunction &macro, const Identifier &name) {
 			return false;
 		}
 	}
-	return StartsWithName(*macro.Cast<ScalarMacroFunction>().expression, name);
+	return StartsWithName(*macro.Cast<ScalarMacroFunction>().expression, name, attached);
+}
+
+//! Whether one of the macros holds the name without having a parameter of that name. Collects the names that the
+//! bodies of all macros use
+static bool MacrosHoldFreeName(AttachedMacros &attached, const Identifier &name, identifier_set_t &used_names) {
+	bool result = false;
+	for (auto &macro_entry : attached.macros) {
+		for (auto &macro : macro_entry.get().macros) {
+			result = result || HoldsFreeName(*macro, name, attached);
+			CollectNames(*macro->Cast<ScalarMacroFunction>().expression, used_names);
+		}
+	}
+	return result;
 }
 
 //! How the binder reads a reference in a lambda that starts with the name of a parameter of that lambda
@@ -422,21 +443,12 @@ static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_bi
 	if (!captures) {
 		return name;
 	}
-	// a macro that is expanded in the lambda can refer to the parameter in a lambda of its own, and that cannot be
-	// renamed
-	auto &context = expression_binder.GetBinder().context;
-	AttachedSchemas attached(context);
-	identifier_set_t function_names;
-	reference_set_t<ScalarMacroCatalogEntry> called_macros;
-	if (!CollectCalledMacros(context, attached, lambda_expr, function_names, called_macros)) {
+	// a macro that is expanded in the lambda when it is bound can refer to the parameter in a lambda of its own, and
+	// that cannot be renamed. Which macros that will be is only known then, so every macro counts
+	AttachedMacros attached(expression_binder.GetBinder().context);
+	identifier_set_t used_names;
+	if (MacrosHoldFreeName(attached, name, used_names)) {
 		return name;
-	}
-	for (auto &macro_entry : called_macros) {
-		for (auto &macro : macro_entry.get().macros) {
-			if (HoldsFreeName(*macro, name)) {
-				return name;
-			}
-		}
 	}
 	ParameterReferences references;
 	if (!FindParameterReferences(expression_binder, *lambda_expr.LeftMutable(), name, in_subquery, references) ||
@@ -444,19 +456,10 @@ static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_bi
 		// renaming could change what a reference in the lambda reads, so the parameter keeps its name
 		return name;
 	}
-	// a name that the lambda, the arguments and the macros that they call do not use, and that the query cannot read
-	identifier_set_t used_names;
+	// a name that the lambda, the arguments and the macros do not use, and that the query cannot read
 	CollectNames(lambda_expr, used_names);
 	for (auto &argument : arguments) {
 		CollectNames(*argument, used_names);
-		if (!CollectCalledMacros(context, attached, *argument, function_names, called_macros)) {
-			return name;
-		}
-	}
-	for (auto &macro_entry : called_macros) {
-		for (auto &macro : macro_entry.get().macros) {
-			CollectNames(*macro->Cast<ScalarMacroFunction>().expression, used_names);
-		}
 	}
 	Identifier new_name("__lambda_" + name.GetIdentifierName());
 	for (idx_t suffix = 1;

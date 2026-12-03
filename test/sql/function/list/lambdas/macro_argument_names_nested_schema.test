@@ -1,5 +1,5 @@
 # name: test/sql/function/list/lambdas/macro_argument_names_nested_schema.test
-# description: A lambda of a macro calls a macro in a schema of a schema that holds the name of the lambda parameter
+# description: A macro in a schema of a schema or behind a view holds the name of a lambda parameter of another macro
 # group: [lambdas]
 
 # nested schemas require v2 storage, so they live in an attached in-memory catalog
@@ -52,6 +52,9 @@ SELECT t.r FROM ch, touter_nested([1], x.only_here(-900)) t;
 ----
 [104]
 
+statement ok
+DROP MACRO sn.t.hidden_deep;
+
 # a view in another database binds with a search path of its own, which finds another macro for a call in a
 # called macro than the place where that macro is expanded
 
@@ -99,6 +102,9 @@ query I
 SELECT n FROM view_db.matching;
 ----
 1
+
+statement ok
+DROP MACRO add_field;
 
 # a count with a filter over a window is bound under the name count, which a macro of that name stands in for
 

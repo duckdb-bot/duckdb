@@ -134,6 +134,13 @@ SELECT i AS x, x + 1 AS a, list_filter(l, lambda x: a = 2) FROM t ORDER BY i;
 1	2	[10]
 2	3	[]
 
+query III
+SELECT i AS x, x + 1 AS a, invoke(lambda x, k: a + x + k, 10, 20) FROM t ORDER BY i;
+----
+0	1	31
+1	2	32
+2	3	33
+
 # the alias holds a macro call
 
 statement ok
@@ -212,6 +219,15 @@ SELECT i AS x, x + 1 AS a, sum(i) FILTER (WHERE list_transform(l, lambda x: a)[1
 1	2	1
 2	3	NULL
 
+query III
+SELECT i % 2 AS x, x + 1 AS a, list(i ORDER BY list_transform([i], lambda x: x * (a - 2))[1])
+FROM t
+GROUP BY i % 2
+ORDER BY 1;
+----
+0	1	[2, 0]
+1	2	[1]
+
 # groups, aggregates and windows
 
 query III
@@ -281,6 +297,18 @@ SELECT i, (SELECT r FROM (SELECT i + 1 AS a, list_transform(l, lambda i: a) AS r
 0	[1]
 1	[2]
 2	[3]
+
+# an alias of UNNEST cannot be read in a lambda, with any parameter name
+
+statement error
+SELECT unnest([1, 2]) AS x, x + 1 AS a, list_transform([10], lambda x: a);
+----
+Binder Error: UNNEST in lambda expressions is not supported
+
+statement error
+SELECT unnest([1, 2]) AS x, x + 1 AS a, list_transform([10], lambda p: a);
+----
+Binder Error: UNNEST in lambda expressions is not supported
 
 # a measure of MATCH_RECOGNIZE that names an earlier measure
 

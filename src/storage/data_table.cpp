@@ -946,6 +946,10 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 			generated_check_binder.target_type = col.Type();
 			auto to_be_bound_expression = col.GeneratedExpression().Copy();
 			auto bound_expression = generated_check_binder.Bind(to_be_bound_expression);
+			if (bound_expression->IsVolatile()) {
+				// A read gets another value than the one computed here, and computing it can write, as nextval does
+				continue;
+			}
 			VerifyGeneratedExpressionSuccess(context, table, chunk, *bound_expression, col.Oid());
 		}
 	}

@@ -1,0 +1,86 @@
+# name: test/sql/generated_columns/virtual/volatile_expression.test
+# description: A volatile generated column is not computed when rows are appended to its table
+# group: [virtual]
+
+statement ok
+CREATE SEQUENCE seq;
+
+# the sequence lives in another database than the table
+statement ok
+CREATE TEMP TABLE t(x INTEGER PRIMARY KEY, y BIGINT AS (nextval('seq')));
+
+statement ok
+INSERT INTO t VALUES (1);
+
+statement ok
+INSERT INTO t SELECT range + 2 FROM range(3);
+
+statement ok
+UPDATE t SET x = x + 10;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t VALUES (100);
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM t;
+----
+5
+
+# none of these statements took a value from the sequence
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'seq';
+----
+NULL
+
+# a read of the column does
+query I
+SELECT y > 0 FROM t WHERE x = 11;
+----
+true
+
+query I
+SELECT last_value > 0 FROM duckdb_sequences() WHERE sequence_name = 'seq';
+----
+true
+
+# the same with the table in an attached database
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+CREATE TABLE other.t(x INTEGER, y BIGINT AS (nextval('seq')));
+
+statement ok
+INSERT INTO other.t VALUES (1);
+
+query I
+SELECT y > 0 FROM other.t;
+----
+true
+
+# setval writes too
+statement ok
+CREATE TEMP TABLE s(x INTEGER, y BIGINT AS (setval('seq', 50)));
+
+statement ok
+INSERT INTO s VALUES (1);
+
+query I
+SELECT y FROM s;
+----
+50
+
+# a generated column that is not volatile is still computed when a row is appended
+statement ok
+CREATE TEMP TABLE c(x VARCHAR, y INTEGER AS (x::INTEGER));
+
+statement error
+INSERT INTO c VALUES ('a');
+----
+Incorrect value for generated column

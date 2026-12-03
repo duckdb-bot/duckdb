@@ -223,6 +223,8 @@ struct GlobalBinderState {
 	optional_ptr<BoundParameterMap> parameters;
 	//! The parameters declared by the statement text, as found by the parser
 	identifier_map_t<idx_t> statement_parameters;
+	//! Whether a macro body is bound only for the entries that it names (see Binder::BindCreateFunctionInfo)
+	bool dependency_scan = false;
 	//! Tables whose triggers have already been expanded in this query (recursion detection)
 	reference_set_t<TableCatalogEntry> trigger_expanded_tables;
 	//! Generated base-UPDATE nodes that must capture the pre-update (OLD) row image (the capture request),

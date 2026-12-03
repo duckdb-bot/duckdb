@@ -313,3 +313,33 @@ TEST_CASE("Test that Catalog::CreateSchema rejects unsupported options", "[api]"
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 1);
 }
+
+static void ReturnFortyTwo(DataChunk &args, ExpressionState &, Vector &result) {
+	result.Reference(Value::BIGINT(42), count_t(args.size()));
+}
+
+TEST_CASE("An extension function with the name of a sequence function gives a macro no sequence", "[api]") {
+	DuckDB db(nullptr);
+	Connection conn(db);
+
+	// an overload of nextval, and a setval in a schema of the extension
+	auto loader = CreateExtensionLoader(db, "test_ext");
+	loader.RegisterFunction(
+	    ScalarFunction("nextval", {LogicalType::VARCHAR, LogicalType::BIGINT}, LogicalType::BIGINT, ReturnFortyTwo));
+	loader.CreateSchema("sequence_schema");
+	loader.UseDefaultSchema("sequence_schema");
+	loader.AddSchemaToSearchPath("sequence_schema");
+	loader.RegisterFunction(
+	    ScalarFunction("setval", {LogicalType::VARCHAR, LogicalType::BIGINT}, LogicalType::BIGINT, ReturnFortyTwo));
+	loader.RefreshSearchPath(*conn.context);
+
+	REQUIRE_NO_FAIL(conn.Query("SET enable_macro_dependencies = true"));
+	REQUIRE_NO_FAIL(conn.Query("CREATE SEQUENCE s"));
+	REQUIRE_NO_FAIL(conn.Query("CREATE MACRO m(n) AS TABLE "
+	                           "SELECT nextval('s', 1) AS a, sequence_schema.setval('s', 1) AS b FROM range(n)"));
+	// neither function looks the sequence up
+	REQUIRE_NO_FAIL(conn.Query("DROP SEQUENCE s"));
+	auto result = conn.Query("SELECT * FROM m(1)");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	REQUIRE(CHECK_COLUMN(result, 1, {42}));
+}

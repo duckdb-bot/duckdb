@@ -623,6 +623,8 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 		// bind it to verify the function was defined correctly
 		ErrorData error;
+		// the callback of the binder that binds the body, which is set when dependencies are recorded
+		catalog_entry_callback_t dependency_callback;
 		if (info.type == CatalogType::MACRO_ENTRY) {
 			BoundSelectNode sel_node;
 			SelectBinder binder(*this, context, sel_node);
@@ -642,6 +644,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			} catch (const std::exception &ex) {
 				error = ErrorData(ex);
 			}
+			dependency_callback = entry_retriever.GetCallback();
 		} else {
 			D_ASSERT(info.type == CatalogType::TABLE_MACRO_ENTRY);
 			auto dummy_binder = CreateBinder(context, this);
@@ -660,11 +663,40 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			} catch (const std::exception &ex) {
 				error = ErrorData(ex);
 			}
+			dependency_callback = dummy_binder->entry_retriever.GetCallback();
 		}
 
 		// if we cannot resolve parameters we postpone binding until the macro function is used
 		if (error.HasError() && error.Type() != ExceptionType::PARAMETER_NOT_RESOLVED) {
 			error.Throw();
+		}
+		if (error.HasError() && dependency_callback) {
+			// The bind stopped at a parameter, so the entries that the body names behind it have not been looked up.
+			// The names of the body are bound once more by a binder of their own, which needs no parameter
+			auto scan_binder = Binder::CreateBinder(context);
+			scan_binder->macro_binding = macro_binding;
+			scan_binder->SetBindingMode(BindingMode::EXTRACT_NAMES);
+			scan_binder->global_binder_state->dependency_scan = true;
+			scan_binder->SetCatalogLookupCallback(std::move(dependency_callback));
+			try {
+				if (info.type == CatalogType::MACRO_ENTRY) {
+					BoundSelectNode sel_node;
+					SelectBinder binder(*scan_binder, context, sel_node);
+					auto expression = function->Cast<ScalarMacroFunction>().expression->Copy();
+					ExpressionBinder::QualifyColumnNames(*scan_binder, expression);
+					binder.Bind(expression, 0, false);
+				} else {
+					auto query_node = function->Cast<TableMacroFunction>().query_node->Copy();
+					scan_binder->Bind(*query_node);
+				}
+			} catch (const std::exception &ex) {
+				// a body that cannot be bound this way keeps the entries that were found
+				auto error_type = ErrorData(ex).Type();
+				if (error_type == ExceptionType::INTERNAL || error_type == ExceptionType::OUT_OF_MEMORY ||
+				    error_type == ExceptionType::INTERRUPT || Exception::InvalidatesDatabase(error_type)) {
+					throw;
+				}
+			}
 		}
 	}
 

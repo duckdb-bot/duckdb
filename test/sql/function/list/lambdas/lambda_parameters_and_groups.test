@@ -205,8 +205,8 @@ FROM t GROUP BY i + 1 ORDER BY 1;
 # so is a group that has a lambda with the same parameter name inside
 
 query I
-SELECT list_transform([1], lambda x: x + list_sum(list_transform([i], lambda x: x * 2)))
-FROM t GROUP BY list_sum(list_transform([i], lambda x: x * 2)) ORDER BY 1;
+SELECT list_transform([1], lambda x: x + list_transform([i], lambda x: x * 2)[1])
+FROM t GROUP BY list_transform([i], lambda x: x * 2) ORDER BY 1;
 ----
 [1]
 [3]
@@ -354,6 +354,12 @@ FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY list_transform([k -> 'f'], lambd
 ----
 [[1]]
 
+statement error
+SELECT list_transform(['{"f": 1}'::JSON], lambda k: grouping(list_transform([k -> 'f'], lambda k: k)))
+FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY list_transform([k -> 'f'], lambda k: k);
+----
+must be a grouping column
+
 statement ok
 CREATE TABLE gen_t(j VARCHAR, k JSON GENERATED ALWAYS AS (CAST(j || '' AS JSON)));
 
@@ -365,12 +371,25 @@ SELECT list_transform(['{"f": 1}'::JSON], lambda k: json_array(k -> 'f')) FROM g
 ----
 [[1]]
 
+statement error
+SELECT list_transform(['{"f": 1}'::JSON], lambda k: grouping(json_array(k -> 'f')))
+FROM gen_t GROUP BY json_array(k -> 'f');
+----
+must be a grouping column
+
 query I
 SELECT (SELECT list_transform([{'k': '{"f": 1}'::JSON}], lambda s: json_array(s.k -> 'f'))
 	FROM range(1) GROUP BY json_array(s.k -> 'f'))
 FROM (SELECT {'k': '{"f": 99}'::JSON} AS s) o;
 ----
 [[1]]
+
+statement error
+SELECT (SELECT list_transform([{'k': '{"f": 1}'::JSON}], lambda s: grouping(json_array(s.k -> 'f')))
+	FROM range(1) GROUP BY json_array(s.k -> 'f'))
+FROM (SELECT {'k': '{"f": 99}'::JSON} AS s) o;
+----
+must be a grouping column
 
 # and GROUPING of it in a subquery of the query that groups by it
 
@@ -379,3 +398,17 @@ SELECT (SELECT list_transform(['{"f": 1}'::JSON], lambda k: grouping(json_array(
 FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY json_array(k -> 'f');
 ----
 GROUPING statement cannot be used without groups
+
+# FIXME: a lambda parameter inside the call of a macro that is a group is still read as that group
+mode skip
+
+statement ok
+CREATE MACRO json_wrap(v) AS json_array(v);
+
+query I
+SELECT list_transform(['{"f": 1}'::JSON], lambda k: json_wrap(k -> 'f'))
+FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY json_wrap(k -> 'f');
+----
+[[1]]
+
+mode unskip

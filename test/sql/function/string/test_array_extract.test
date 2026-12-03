@@ -160,10 +160,18 @@ SELECT '0'[-9223372036854775808];
 ----
 Out of Range Error: Substring offset outside of supported range (< -4294967296)
 
+# a subscript on a collated string compares with its collation
+statement ok
+CREATE TABLE collated(s VARCHAR COLLATE nocase);
+
+statement ok
+INSERT INTO collated VALUES ('Ab'), ('Ba')
+
 query TT
-SELECT 'abc'[0], ('Ab' COLLATE nocase)[1] = 'a'
+SELECT 'abc'[0], s[1] = 'a' FROM collated
 ----
 (empty)	true
+(empty)	false
 
 statement ok
 PREPARE subscript_base AS SELECT $1[2]

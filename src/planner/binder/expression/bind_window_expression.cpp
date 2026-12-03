@@ -159,6 +159,11 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		                                                 error_context);
 	}
 
+	// DISTINCT compares the arguments, so it needs one, as it does where it is written
+	if (window.Distinct() && window.GetArguments().empty()) {
+		throw BinderException(error_context, "DISTINCT requires at least one argument");
+	}
+
 	// If we have range expressions, then only one order by clause is allowed.
 	const auto is_range = (window.WindowStart() == WindowBoundary::EXPR_PRECEDING_RANGE ||
 	                       window.WindowStart() == WindowBoundary::EXPR_FOLLOWING_RANGE ||

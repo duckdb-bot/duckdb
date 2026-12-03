@@ -13,3 +13,22 @@ query I
 SELECT coalesce(j -> t.j, NULL) FROM (SELECT '{"a": 2}'::JSON j) t GROUP BY j;
 ----
 NULL
+
+# a JSON arrow inside a keyword lambda reads the fields of the parameter on both sides
+query I
+SELECT list_transform([{'j': '{"k": 5}', 'p': '$.k'}], lambda x: x.j -> x.p)
+FROM (SELECT {'j': '{"k": 6}', 'p': '$.k'} x) t;
+----
+[5]
+
+# also when its left side is the bare parameter
+query I
+SELECT list_transform([{'a': 'b', 'b': 1}], lambda x: x -> x.a) FROM (SELECT {'a': 'a', 'b': 2} x) t;
+----
+[1]
+
+# with a parameter of another name both sides are the column of the query
+query I
+SELECT list_transform([{'a': 'b', 'b': 1}], lambda y: x -> x.a) FROM (SELECT {'a': 'a', 'b': 2} x) t;
+----
+["a"]

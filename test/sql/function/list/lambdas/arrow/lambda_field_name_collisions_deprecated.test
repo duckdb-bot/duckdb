@@ -35,3 +35,15 @@ GROUP BY x
 HAVING list_transform([1], lambda a: list_transform([{'a': 2}], x -> x.a)) = [[2]];
 ----
 1
+
+# an arrow parameter with the name of a keyword parameter around it stays a parameter
+query I
+SELECT list_transform([1], lambda x: list_transform([{'a': 2}], x -> x.a)) FROM (SELECT {'a': 99} x) t;
+----
+[[2]]
+
+# and so does a keyword parameter with the name of an arrow parameter around it
+query I
+SELECT list_transform([{'a': 2}], x -> list_transform([{'a': 3}], lambda x: x.a)) FROM (SELECT {'a': 99} x) t;
+----
+[[3]]

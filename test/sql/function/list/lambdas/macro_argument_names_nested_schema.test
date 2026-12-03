@@ -1,0 +1,53 @@
+# name: test/sql/function/list/lambdas/macro_argument_names_nested_schema.test
+# description: A lambda of a macro calls a macro in a schema of a schema that holds the name of the lambda parameter
+# group: [lambdas]
+
+# nested schemas require v2 storage, so they live in an attached in-memory catalog
+
+statement ok
+ATTACH ':memory:' AS nested_db;
+
+statement ok
+USE nested_db;
+
+statement ok
+CREATE SCHEMA x;
+
+statement ok
+CREATE MACRO x.only_here(a) AS a + 1000;
+
+statement ok
+CREATE TABLE ch AS SELECT 1000 AS __lambda_x, 10 AS x;
+
+statement ok
+CREATE SCHEMA sn;
+
+statement ok
+CREATE SCHEMA sn.t;
+
+statement ok
+CREATE MACRO sn.t.hidden_deep(l, n) AS list_transform(l, lambda z: z + n + x);
+
+statement ok
+CREATE MACRO outer_nested(l, n) AS list_transform(l, lambda x: x + n + sn.t.hidden_deep([2], 0)[1]);
+
+# the name in the called macro reads the lambda parameter, so the parameter keeps its name
+
+query II
+SELECT outer_nested([1], 100), outer_nested([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+query I
+SELECT count(*) FROM ch WHERE outer_nested([1], x.only_here(-900)) = [104];
+----
+1
+
+statement ok
+CREATE MACRO touter_nested(l, n) AS TABLE
+	SELECT list_transform(l, lambda x: x + n + sn.t.hidden_deep([2], 0)[1]) AS r;
+
+query I
+SELECT t.r FROM ch, touter_nested([1], x.only_here(-900)) t;
+----
+[104]

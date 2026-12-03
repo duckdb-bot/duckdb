@@ -824,6 +824,124 @@ SELECT t.r FROM cb y, tdbcall([{'a': -1}], y.b) t;
 ----
 [1100]
 
+# a called macro in another database is found as the binder finds it
+
+statement ok
+CREATE MACRO y.hidden_far(l, n) AS list_transform(l, lambda z: z + n + x);
+
+statement ok
+CREATE MACRO bridge(l, n) AS list_transform(l, lambda z: y.hidden_far([z], n)[1]);
+
+statement ok
+CREATE MACRO outer_bridge(l, n) AS list_transform(l, lambda x: x + n + bridge([2], 0)[1]);
+
+query II
+SELECT outer_bridge([1], 100), outer_bridge([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+query I
+SELECT count(*) FROM ch WHERE outer_bridge([1], x.only_here(-900)) = [104];
+----
+1
+
+# a macro in a schema is not taken for a macro of the same name on the search path
+
+statement ok
+CREATE SCHEMA sq;
+
+statement ok
+CREATE MACRO sq.twin(l, n) AS list_transform(l, lambda z: z + n + x);
+
+statement ok
+CREATE MACRO twin(l, n) AS list_transform(l, lambda z: z + n);
+
+statement ok
+CREATE MACRO outer_twin(l, n) AS list_transform(l, lambda x: x + n + sq.twin([2], 0)[1]);
+
+query II
+SELECT outer_twin([1], 100), outer_twin([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+# a called macro calls the macro on the search path on its lambda parameter, also when a schema has the name of
+# that parameter
+
+statement ok
+CREATE SCHEMA z2;
+
+statement ok
+CREATE MACRO z2.add_hidden(v) AS v;
+
+statement ok
+CREATE MACRO add_hidden(v) AS list_transform([v], lambda e: e + x)[1];
+
+statement ok
+CREATE MACRO via_value(l) AS list_transform(l, lambda z2: z2.add_hidden());
+
+statement ok
+CREATE MACRO outer_value(l, n) AS list_transform(l, lambda x: x + n + via_value([2])[1]);
+
+query II
+SELECT outer_value([1], 100), outer_value([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+# the parameter keeps its name when the binder cannot tell at the macro call what a called macro calls
+
+statement ok
+CREATE TABLE s1.p AS SELECT 5 AS s;
+
+statement ok
+CREATE TABLE s2.p AS SELECT 6 AS s;
+
+statement ok
+CREATE MACRO via_field(p) AS p.s.add_hidden();
+
+statement ok
+CREATE MACRO outer_field(l, n) AS list_transform(l, lambda x: x + n + via_field({'s': 2}));
+
+query II
+SELECT outer_field([1], 100), outer_field([1], x.only_here(-900)) FROM s1.p, s2.p, ch;
+----
+[104]	[104]
+
+# a view does not depend on a macro that was only looked at to decide on the name
+
+statement ok
+SET enable_view_dependencies = true;
+
+statement ok
+CREATE SCHEMA sd;
+
+statement ok
+CREATE MACRO sd.helper() AS 2;
+
+statement ok
+CREATE MACRO helper(l, n) AS list_transform(l, lambda z: z + n);
+
+statement ok
+CREATE MACRO outer_schema(l, n) AS list_transform(l, lambda x: x + n + sd.helper());
+
+statement ok
+CREATE VIEW schema_view AS SELECT count(*) AS matching FROM ch WHERE outer_schema([1], x) = [13];
+
+statement ok
+DROP MACRO helper;
+
+query I
+SELECT matching FROM schema_view;
+----
+1
+
+statement error
+DROP MACRO sd.helper;
+----
+because there are entries that depend on it
+
+statement ok
+RESET enable_view_dependencies;
+
 require json
 
 # a JSON arrow on a macro parameter in an aggregate is replaced, so its argument is not captured either

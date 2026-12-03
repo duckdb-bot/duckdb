@@ -91,17 +91,48 @@ static bool StartsWithName(const ParsedExpression &expr, const Identifier &name)
 	return result;
 }
 
+//! Whether the exception is an error of the binder or of the catalog, such as a table name that two tables have
+static bool IsBinderOrCatalogError(const std::exception &ex) {
+	auto type = ErrorData(ex).Type();
+	return type == ExceptionType::BINDER || type == ExceptionType::CATALOG;
+}
+
+//! The lambda bindings in a lambda that has the name as its only parameter
+static vector<DummyBinding> ParameterInScope(const Identifier &name) {
+	vector<DummyBinding> result;
+	result.emplace_back(vector<LogicalType> {LogicalType::UNKNOWN}, vector<Identifier> {name},
+	                    name.GetIdentifierName());
+	return result;
+}
+
 //! Collects the scalar macros that the expression calls, and the macros that their bodies call. Their bodies are
-//! expanded where the call stands, when it is bound
-static void CollectCalledMacros(Binder &binder, const ParsedExpression &expr,
+//! expanded where the call stands, when it is bound. Returns false if the binder cannot tell what a call is bound to
+static bool CollectCalledMacros(Binder &binder, const ParsedExpression &expr,
                                 reference_set_t<ScalarMacroCatalogEntry> &macros) {
-	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+	bool resolved = true;
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION &&
+	    !ExpressionBinder::IsUnnestFunction(expr.Cast<FunctionExpression>().FunctionName())) {
 		auto &function = expr.Cast<FunctionExpression>();
-		// a call can be made on a value, as in x.f(), so the function is looked up with and without its qualifier
-		vector<QualifiedName> names {function.GetQualifiedName(), QualifiedName(function.FunctionName())};
-		for (auto &name : names) {
-			EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, name);
-			auto entry = binder.GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+		// the binder finds the function. A qualifier is the value that the call is made on when it names a lambda
+		// parameter, as in x.f(), and a schema otherwise, so the binder is asked with such a parameter and without
+		vector<vector<DummyBinding>> lambda_scopes(1);
+		auto qualifier = CallQualifier(function);
+		if (qualifier) {
+			lambda_scopes.push_back(ParameterInScope(*qualifier));
+		}
+		for (auto &lambda_scope : lambda_scopes) {
+			auto call = function.Copy();
+			optional_ptr<CatalogEntry> entry;
+			try {
+				ColumnQualifier column_qualifier(binder, &lambda_scope);
+				entry = column_qualifier.QualifyFunction(call->Cast<FunctionExpression>());
+			} catch (const std::exception &ex) {
+				if (!IsBinderOrCatalogError(ex)) {
+					throw;
+				}
+				resolved = false;
+				continue;
+			}
 			if (!entry || entry->type != CatalogType::MACRO_ENTRY) {
 				continue;
 			}
@@ -110,12 +141,15 @@ static void CollectCalledMacros(Binder &binder, const ParsedExpression &expr,
 				continue;
 			}
 			for (auto &macro : macro_entry.macros) {
-				CollectCalledMacros(binder, *macro->Cast<ScalarMacroFunction>().expression, macros);
+				resolved =
+				    CollectCalledMacros(binder, *macro->Cast<ScalarMacroFunction>().expression, macros) && resolved;
 			}
 		}
 	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { CollectCalledMacros(binder, child, macros); });
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+		resolved = CollectCalledMacros(binder, child, macros) && resolved;
+	});
+	return resolved;
 }
 
 //! Whether the body of the macro holds the name and the macro has no parameter of that name, as a lambda of the
@@ -150,6 +184,21 @@ struct ParameterReferences {
 	vector<reference<FunctionExpression>> calls;
 };
 
+//! Keeps the catalog lookups of the binder to itself while it is alive. An entry that is only looked at to decide on
+//! a name is not one that the statement depends on
+struct SilentCatalogLookups {
+	explicit SilentCatalogLookups(Binder &binder)
+	    : retriever(binder.EntryRetriever()), callback(retriever.GetCallback()) {
+		retriever.SetCallback(nullptr);
+	}
+	~SilentCatalogLookups() {
+		retriever.SetCallback(std::move(callback));
+	}
+
+	CatalogEntryRetriever &retriever;
+	catalog_entry_callback_t callback;
+};
+
 //! Whether the expression holds a reference to a lambda parameter
 static bool HasLambdaReference(const ParsedExpression &expr) {
 	if (expr.GetExpressionClass() == ExpressionClass::LAMBDA_REF) {
@@ -159,20 +208,6 @@ static bool HasLambdaReference(const ParsedExpression &expr) {
 	ParsedExpressionIterator::EnumerateChildren(
 	    expr, [&](const ParsedExpression &child) { result = result || HasLambdaReference(child); });
 	return result;
-}
-
-//! The lambda bindings in a lambda that has the name as its only parameter
-static vector<DummyBinding> ParameterInScope(const Identifier &name) {
-	vector<DummyBinding> result;
-	result.emplace_back(vector<LogicalType> {LogicalType::UNKNOWN}, vector<Identifier> {name},
-	                    name.GetIdentifierName());
-	return result;
-}
-
-//! Whether the exception is an error of the binder or of the catalog, such as a table name that two tables have
-static bool IsBinderOrCatalogError(const std::exception &ex) {
-	auto type = ErrorData(ex).Type();
-	return type == ExceptionType::BINDER || type == ExceptionType::CATALOG;
 }
 
 //! How the binder reads a reference such as x.a in a lambda with a parameter x
@@ -390,6 +425,9 @@ static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_bi
 	if (holders.empty()) {
 		return name;
 	}
+	// what is looked up from here on only decides on the name, the statement depends on what the binding finds
+	auto &binder = expression_binder.GetBinder();
+	SilentCatalogLookups silent_lookups(binder);
 	auto in_lambda = ArgumentsInLambda(expression_binder, lambda_expr, lambda_params, in_subquery);
 	bool captures = false;
 	for (auto &holder : holders) {
@@ -399,9 +437,10 @@ static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_bi
 		return name;
 	}
 	// a macro that the lambda calls can refer to the parameter in a lambda of its own, and that cannot be renamed
-	auto &binder = expression_binder.GetBinder();
 	reference_set_t<ScalarMacroCatalogEntry> called_macros;
-	CollectCalledMacros(binder, lambda_expr, called_macros);
+	if (!CollectCalledMacros(binder, lambda_expr, called_macros)) {
+		return name;
+	}
 	for (auto &macro_entry : called_macros) {
 		for (auto &macro : macro_entry.get().macros) {
 			if (HoldsFreeName(*macro, name)) {
@@ -420,7 +459,9 @@ static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_bi
 	CollectNames(lambda_expr, used_names);
 	for (auto &argument : arguments) {
 		CollectNames(*argument, used_names);
-		CollectCalledMacros(binder, *argument, called_macros);
+		if (!CollectCalledMacros(binder, *argument, called_macros)) {
+			return name;
+		}
 	}
 	for (auto &macro_entry : called_macros) {
 		for (auto &macro : macro_entry.get().macros) {

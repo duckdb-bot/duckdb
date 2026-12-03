@@ -1,0 +1,224 @@
+# name: test/sql/upsert/upsert_unqualified_names.test
+# description: Unqualified names in ON CONFLICT DO UPDATE that are no columns, and a column that is a whole lambda body
+# group: [upsert]
+
+statement ok
+CREATE TABLE tw(id INTEGER PRIMARY KEY, n INTEGER, v VARCHAR, ts TIMESTAMPTZ, la INTEGER[]);
+
+statement ok
+INSERT INTO tw VALUES (1, 100, 'old', TIMESTAMPTZ '2000-01-01 00:00:00+00', [1, 2]);
+
+# a value keyword without parentheses
+statement ok
+INSERT INTO tw VALUES (1, 200, 'new', NULL, [3]) ON CONFLICT (id) DO UPDATE SET ts = current_timestamp;
+
+query I
+SELECT ts > TIMESTAMPTZ '2020-01-01 00:00:00+00' FROM tw;
+----
+true
+
+statement ok
+UPDATE tw SET ts = TIMESTAMPTZ '2000-01-01 00:00:00+00';
+
+statement ok
+INSERT INTO tw VALUES (1, 200, 'new', NULL, [3])
+ON CONFLICT (id) DO UPDATE SET n = EXCLUDED.n WHERE ts < current_timestamp;
+
+query I
+SELECT n FROM tw;
+----
+200
+
+statement ok
+INSERT INTO tw VALUES (1, 200, 'new', NULL, [3]) ON CONFLICT (id) DO UPDATE SET v = current_user;
+
+query I
+SELECT v = current_user FROM tw;
+----
+true
+
+statement ok
+INSERT INTO tw VALUES (1, 200, 'new', NULL, [3])
+ON CONFLICT (id) DO UPDATE SET v = (current_timestamp IS NOT NULL AND current_schema IS NOT NULL)::VARCHAR;
+
+query I
+SELECT v FROM tw;
+----
+true
+
+# inside a lambda
+statement ok
+INSERT INTO tw VALUES (1, 200, 'new', NULL, [3])
+ON CONFLICT (id) DO UPDATE SET v = list_transform([1], lambda x: current_timestamp > ts)::VARCHAR;
+
+query I
+SELECT v FROM tw;
+----
+[true]
+
+# EXCLUDED and the table as whole rows
+statement ok
+INSERT INTO tw VALUES (1, 300, 'new', NULL, [3]) ON CONFLICT (id) DO UPDATE SET n = (excluded).n + (tw).n;
+
+query I
+SELECT n FROM tw;
+----
+500
+
+statement ok
+INSERT INTO tw AS a VALUES (1, 300, 'new', NULL, [3]) ON CONFLICT (id) DO UPDATE SET n = (a).n + 1, v = current_user;
+
+query II
+SELECT n, v = current_user FROM tw;
+----
+501	true
+
+# a column that is the whole body of a lambda
+statement ok
+INSERT INTO tw VALUES (1, 300, 'new', NULL, [3, 4]) ON CONFLICT (id) DO UPDATE SET la = list_transform(EXCLUDED.la, lambda x: n);
+
+query I
+SELECT la FROM tw;
+----
+[501, 501]
+
+statement ok
+INSERT INTO tw VALUES (1, 300, 'new', NULL, [3, 4])
+ON CONFLICT (id) DO UPDATE SET la = EXCLUDED.la WHERE list_transform([1], lambda x: n) = [501];
+
+query I
+SELECT la FROM tw;
+----
+[3, 4]
+
+# a conflict key as a whole lambda body is the one of the table, like every other unqualified column
+statement ok
+CREATE TABLE tz(id DOUBLE PRIMARY KEY, v VARCHAR);
+
+statement ok
+INSERT INTO tz VALUES ('-0.0'::DOUBLE, 'old');
+
+statement ok
+INSERT INTO tz VALUES ('0.0'::DOUBLE, 'new')
+ON CONFLICT (id) DO UPDATE SET v = list_transform([1], lambda x: id)::VARCHAR;
+
+query I
+SELECT v FROM tz;
+----
+[-0.0]
+
+# a generated column and rowid as whole lambda bodies
+statement ok
+CREATE TABLE tg(id INTEGER PRIMARY KEY, n INTEGER, g INTEGER AS (n + 5), v VARCHAR);
+
+statement ok
+INSERT INTO tg VALUES (1, 100, 'old');
+
+statement ok
+INSERT INTO tg VALUES (1, 200, 'new') ON CONFLICT (id) DO UPDATE SET v = list_transform([1], lambda x: g)::VARCHAR;
+
+query I
+SELECT v FROM tg;
+----
+[105]
+
+statement ok
+INSERT INTO tg VALUES (1, 200, 'new')
+ON CONFLICT (id) DO UPDATE SET v = len(list_transform([1], lambda x: rowid))::VARCHAR;
+
+query I
+SELECT v FROM tg;
+----
+1
+
+# rowid is still the one of the table
+statement ok
+INSERT INTO tw VALUES (1, 300, 'new', NULL, [3, 4]) ON CONFLICT (id) DO UPDATE SET v = (rowid IS NOT NULL)::VARCHAR;
+
+query I
+SELECT v FROM tw;
+----
+true
+
+# a name that is neither keeps its error
+statement error
+INSERT INTO tw VALUES (1, 300, 'new', NULL, [3, 4]) ON CONFLICT (id) DO UPDATE SET n = nope;
+----
+<REGEX>:.*Binder Error.*does not have a column named "nope".*
+
+statement error
+INSERT INTO tw VALUES (1, 300, 'new', NULL, [3, 4])
+ON CONFLICT (id) DO UPDATE SET v = list_transform([1], lambda x: nope)::VARCHAR;
+----
+<REGEX>:.*Binder Error.*Referenced column "nope" not found.*
+
+# a column with the name of a value keyword stays a column
+statement ok
+CREATE TABLE tk(id INTEGER PRIMARY KEY, "current_schema" INTEGER, "user" VARCHAR, n INTEGER);
+
+statement ok
+INSERT INTO tk VALUES (1, 5, 'me', 0);
+
+statement ok
+INSERT INTO tk VALUES (1, 6, 'you', 1) ON CONFLICT (id) DO UPDATE SET n = current_schema + 10, "user" = user || '!';
+
+query III
+SELECT "current_schema", "user", n FROM tk;
+----
+5	me!	15
+
+# and so does a column with the name of EXCLUDED or of the table
+statement ok
+CREATE TABLE te(id INTEGER PRIMARY KEY, excluded INTEGER, te INTEGER);
+
+statement ok
+INSERT INTO te VALUES (1, 5, 7);
+
+statement ok
+INSERT INTO te VALUES (1, 6, 8) ON CONFLICT (id) DO UPDATE SET excluded = excluded + 100, te = te + 1000;
+
+query III
+SELECT * FROM te;
+----
+1	105	1007
+
+# a lambda parameter with the name of the table. The table name in front of a field means that parameter
+statement ok
+CREATE TABLE t(id INTEGER PRIMARY KEY, l INTEGER[], v VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, [0], 'old');
+
+statement ok
+INSERT INTO t VALUES (1, [9], 'new')
+ON CONFLICT (id) DO UPDATE SET l = list_transform([{'q': 7}], lambda t: q + list_sum(list_transform([1], lambda q: 1)));
+
+query I
+SELECT l FROM t;
+----
+[8]
+
+statement ok
+INSERT INTO t VALUES (1, [9], 'new')
+ON CONFLICT (id) DO UPDATE SET
+	v = list_transform([{'current_schema': 'field'}], lambda t: concat(current_schema, '!'))::VARCHAR;
+
+query I
+SELECT v FROM t;
+----
+[field!]
+
+# and with a column that has the name of the table it means a field of that column
+statement ok
+CREATE TABLE tc(id INTEGER PRIMARY KEY, tc AS ({'current_schema': 'field'}), v VARCHAR);
+
+statement ok
+INSERT INTO tc VALUES (1, 'old');
+
+statement ok
+INSERT INTO tc VALUES (1, 'new') ON CONFLICT (id) DO UPDATE SET v = current_schema;
+
+query I
+SELECT v FROM tc;
+----
+field

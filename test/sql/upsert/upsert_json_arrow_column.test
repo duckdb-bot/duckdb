@@ -1,0 +1,37 @@
+# name: test/sql/upsert/upsert_json_arrow_column.test
+# description: A column on the right of a JSON arrow among the arguments of a function in ON CONFLICT DO UPDATE
+# group: [upsert]
+
+require json
+
+statement ok
+CREATE TABLE t2(id INTEGER PRIMARY KEY, j JSON, k VARCHAR, v VARCHAR);
+
+statement ok
+INSERT INTO t2 VALUES (1, '{"a": 5, "b": 6}', 'b', 'old');
+
+statement ok
+INSERT INTO t2 VALUES (1, '{"a": 9}', 'a', 'new') ON CONFLICT (id) DO UPDATE SET v = concat(t2.j -> k, '!');
+
+query I
+SELECT v FROM t2;
+----
+6!
+
+statement ok
+INSERT INTO t2 VALUES (1, '{"a": 9}', 'a', 'new')
+ON CONFLICT (id) DO UPDATE SET v = concat('{"a": 5, "b": 6}'::JSON -> k, '?');
+
+query I
+SELECT v FROM t2;
+----
+6?
+
+statement ok
+INSERT INTO t2 VALUES (1, '{"a": 9}', 'a', 'new')
+ON CONFLICT (id) DO UPDATE SET v = EXCLUDED.v WHERE concat(t2.j -> k, '') = '6';
+
+query IIII
+SELECT * FROM t2;
+----
+1	{"a": 5, "b": 6}	b	new

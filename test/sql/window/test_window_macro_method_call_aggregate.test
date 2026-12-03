@@ -117,6 +117,18 @@ SELECT two_dots(v) OVER () FROM tv;
 ----
 Window function macro bodies must contain exactly one aggregate function
 
+# an aggregate in an argument of the call is no aggregate of the macro
+statement ok
+CREATE MACRO dot_plus(x, y) AS x.sum() + y;
+
+query II
+SELECT v, dot_plus(v, max(v)) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+0	6
+1	7
+2	8
+3	9
+
 # a scalar method call is no aggregate
 statement ok
 CREATE MACRO dot_abs(x) AS x.abs();

@@ -17,6 +17,15 @@ SELECT i AS x, x + 1 AS a, list_transform(l, lambda x: a) FROM t ORDER BY i;
 1	2	[2]
 2	3	[3]
 
+# the result takes the type of the alias, where the parameter of that name has another type
+
+query IIII
+SELECT i AS x, x AS a, list_transform(['z'], lambda x: a), typeof(list_transform(['z'], lambda x: a)) FROM t ORDER BY i;
+----
+0	0	[0]	INTEGER[]
+1	1	[1]	INTEGER[]
+2	2	[2]	INTEGER[]
+
 # what is written in the lambda body still reads the parameter
 
 query III
@@ -282,10 +291,19 @@ SELECT i AS x, sum(x) OVER (ORDER BY i) AS a, list_transform(l, lambda x: a) FRO
 1	1	[1]
 2	3	[3]
 
+# an alias with a lambda of its own is read inside a window in a lambda, also where it names nothing outside
+
+query III
+SELECT i, list_transform(l, lambda q: q + 1) AS a, list_transform([10], lambda p: sum(a[1]) OVER ()) FROM t ORDER BY i;
+----
+0	[11]	[33]
+1	[11]	[33]
+2	[11]	[33]
+
 # the alias reads a column of the enclosing query
 
 query II
-SELECT s.a, s.r FROM t, LATERAL (SELECT i + 1 AS a, list_transform(l, lambda i: a) AS r) s ORDER BY 1;
+SELECT s.a, s.r FROM t, LATERAL (SELECT i + 1 AS a, list_transform(l, lambda i: a) AS r) s ORDER BY s.a;
 ----
 1	[1]
 2	[2]
@@ -309,6 +327,23 @@ statement error
 SELECT unnest([1, 2]) AS x, x + 1 AS a, list_transform([10], lambda p: a);
 ----
 Binder Error: UNNEST in lambda expressions is not supported
+
+# what a clause refuses stays refused behind an alias that a lambda names, with any parameter name
+
+statement error
+SELECT sum(i) AS x, x + 1 AS a, max(list_transform(l, lambda x: a)[1]) FROM t;
+----
+Binder Error: aggregate function calls cannot be nested
+
+statement error
+SELECT i AS x, sum(i) OVER () AS w, w + 1 AS a FROM t WHERE list_transform(l, lambda w: a)[1] > 0;
+----
+Binder Error: WHERE clause cannot contain window functions!
+
+statement error
+SELECT i AS x, x + 1 AS a FROM t GROUP BY ALL ORDER BY list_transform([10], lambda x: -a)[1], 1;
+----
+Binder Error: column "i" must appear in the GROUP BY clause
 
 # a measure of MATCH_RECOGNIZE that names an earlier measure
 

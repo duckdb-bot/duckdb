@@ -541,6 +541,29 @@ SELECT t.* FROM cn, tname(l, x) t;
 ----
 [101, 102]
 
+# a lambda of the argument that declares the name keeps it, and so does a lambda that hides a macro parameter
+
+statement ok
+CREATE MACRO tapply(l, f) AS TABLE SELECT list_transform(l, lambda x: list_transform([x], f));
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, tapply(l, lambda x: x) t);
+----
+list_transform(l, (lambda x: list_transform(list_value(x), (lambda x: x))))
+
+query I
+SELECT t.* FROM cn, tapply(l, lambda y: y + x) t;
+----
+[[101], [102]]
+
+statement ok
+CREATE MACRO thide(l, x) AS TABLE SELECT list_transform(l, lambda x: x);
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, thide(l, x) t);
+----
+list_transform(l, (lambda x: x))
+
 # the new name is one that the lambda and the arguments do not use
 
 statement ok
@@ -580,15 +603,63 @@ SELECT schemacall([0], 5), schemacall([0], x) FROM c WHERE schemacall([0], x) = 
 ----
 [1006]	[1101]
 
-# with a table of the parameter's name, the lambda reads its parameter once the parameter has another name
+# a table with the name of the parameter keeps its column in the lambda, with any argument
 
 statement ok
 CREATE TABLE xt AS SELECT 5 AS a, 100 AS b;
 
+query III
+SELECT fieldn([{'a': 1}], 7), fieldn([{'a': 1}], x.b), fieldn([1], x.b) FROM xt x;
+----
+[12]	[105]	[105]
+
 query I
-SELECT count(*) FROM xt x WHERE fieldn([{'a': 1}], x.b) = [101];
+SELECT count(*) FROM xt x WHERE fieldn([{'a': 1}], x.b) = [105];
 ----
 1
+
+query II
+SELECT fieldn([{'a': 1}], invoke(lambda x: x + 100, 0)), fieldn([{'a': 1}], invoke(lambda z: z + 100, 0)) FROM xt x;
+----
+[105]	[105]
+
+statement ok
+CREATE MACRO fieldcall(l, n) AS list_transform(l, lambda x: x.a.abs() + n);
+
+query II
+SELECT fieldcall([{'a': -1}], 7), fieldcall([{'a': -1}], x.b) FROM xt x;
+----
+[12]	[105]
+
+# and a column with the name of the parameter is read at the call
+
+statement ok
+CREATE TABLE xx AS SELECT 5 AS a, 100 AS x;
+
+query I
+SELECT count(*) FROM xx x WHERE fieldn([{'a': 1}], x) = [105];
+----
+1
+
+# in a subquery of the macro and in a table macro, the parameter goes before a table of the call
+
+statement ok
+CREATE MACRO subfield(l, n) AS (SELECT list_transform(l, lambda x: x.a + n));
+
+query II
+SELECT subfield([{'a': 1}], 7), subfield([{'a': 1}], x.b) FROM xt x;
+----
+[8]	[101]
+
+query I
+SELECT t.r FROM xt x, tfieldn([{'a': 1}], x.b) t;
+----
+[101]
+
+query I
+SELECT t.r FROM xt x, tfabsn([{'a': -1}], x.b) t;
+----
+[101]
 
 require json
 

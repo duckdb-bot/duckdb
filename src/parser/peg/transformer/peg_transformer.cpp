@@ -393,7 +393,6 @@ void PEGTransformer::Clear() {
 	pivot_entries.clear();
 	stored_cte_map.clear();
 	window_clauses.clear();
-	finished_select_windows.clear();
 	finished_statement_windows.clear();
 }
 
@@ -498,7 +497,7 @@ unique_ptr<WindowExpression> PEGTransformer::GetWindowClause(const Identifier &w
 	if (window_clauses.empty()) {
 		throw ParserException("window %s does not exist", window_name);
 	}
-	auto &current_windows = window_clauses.back();
+	auto &current_windows = window_clauses.back().definitions;
 	auto it = current_windows.find(window_name);
 	if (it == current_windows.end()) {
 		throw ParserException("window %s does not exist", window_name);

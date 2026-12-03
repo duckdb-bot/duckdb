@@ -1,0 +1,376 @@
+# name: test/sql/window/test_window_clause_result_modifiers.test
+# description: The result modifiers of a select statement can name the windows of its SELECT
+# group: [window]
+
+statement ok
+CREATE TABLE t (i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO t VALUES (0, 0), (1, 0), (2, 1);
+
+# ORDER BY names a window of the WINDOW clause
+
+query I
+SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i;
+----
+2
+0
+1
+
+query I
+SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w DESC, i LIMIT 1 OFFSET 1;
+----
+1
+
+query I
+SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER (w), i;
+----
+2
+0
+1
+
+# a window that builds on a named window, in place and in the WINDOW clause
+
+query I
+SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY sum(i) OVER (w ORDER BY i) DESC, i;
+----
+2
+1
+0
+
+query I
+SELECT i FROM t WINDOW w AS (PARTITION BY j), w2 AS (w ORDER BY i) ORDER BY sum(i) OVER w2 DESC, i;
+----
+2
+1
+0
+
+query I
+SELECT i
+FROM t
+WINDOW w AS (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+ORDER BY sum(i) OVER w DESC, i;
+----
+2
+1
+0
+
+# other shapes of the SELECT
+
+query I
+FROM t SELECT i WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i;
+----
+2
+0
+1
+
+query I
+SELECT DISTINCT ON (j) i FROM t WINDOW w AS (PARTITION BY j) ORDER BY j, count(*) OVER w, i DESC;
+----
+1
+2
+
+query I
+SELECT i FROM t WINDOW w AS (PARTITION BY j) QUALIFY count(*) OVER w > 1 ORDER BY sum(i) OVER w, i DESC;
+----
+1
+0
+
+query I
+WITH c AS (SELECT i, j FROM t WINDOW w AS ())
+SELECT i FROM c WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i;
+----
+2
+0
+1
+
+# the SELECT stands in parentheses and the ORDER BY behind them
+
+query I
+(SELECT i FROM t WINDOW w AS (PARTITION BY j)) ORDER BY count(*) OVER w, i;
+----
+2
+0
+1
+
+query I
+((SELECT i FROM t WINDOW w AS (PARTITION BY j))) ORDER BY count(*) OVER w, i;
+----
+2
+0
+1
+
+query I
+(SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY i DESC LIMIT 2) ORDER BY count(*) OVER w, i;
+----
+2
+1
+
+# a subquery reads its own window, also when the query around it has one of the same name
+
+query I
+SELECT * FROM (SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i LIMIT 1) WINDOW w AS ();
+----
+2
+
+query I
+SELECT * FROM (SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i LIMIT 1);
+----
+2
+
+query I
+SELECT * FROM ((SELECT i FROM t WINDOW w AS (PARTITION BY j)) ORDER BY count(*) OVER w, i LIMIT 1) WINDOW w AS ();
+----
+2
+
+query II
+SELECT
+	(SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i LIMIT 1),
+	(SELECT i FROM t WINDOW w AS () ORDER BY count(*) OVER w, i LIMIT 1);
+----
+2	0
+
+query I
+SELECT
+	(
+		SELECT (SELECT u.i FROM t u WINDOW w AS (PARTITION BY u.j) ORDER BY count(*) OVER w, u.i LIMIT 1)
+		FROM t v
+		WINDOW w AS ()
+		ORDER BY count(*) OVER w, v.i DESC
+		LIMIT 1
+	)
+FROM (SELECT 1)
+WINDOW w AS (ORDER BY 1);
+----
+2
+
+query II
+SELECT (SELECT i FROM t WINDOW v AS () ORDER BY count(*) OVER v, i LIMIT 1), count(*) OVER w
+FROM t
+WINDOW w AS (PARTITION BY j)
+ORDER BY count(*) OVER w, i;
+----
+0	1
+0	2
+0	2
+
+query I
+WITH c AS (SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i LIMIT 1)
+SELECT * FROM c WINDOW w AS ();
+----
+2
+
+# the kinds of subqueries
+
+query I
+SELECT i
+FROM t
+WHERE i IN (SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i LIMIT 2)
+ORDER BY i;
+----
+0
+2
+
+query I
+SELECT ARRAY(SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i);
+----
+[2, 0, 1]
+
+query I
+SELECT i
+FROM t o
+WHERE EXISTS (SELECT 1 FROM t u WINDOW w AS (PARTITION BY u.j) ORDER BY count(*) OVER w, u.i LIMIT 1)
+ORDER BY i;
+----
+0
+1
+2
+
+query II
+SELECT t.i, s.k
+FROM t, LATERAL (SELECT u.i AS k FROM t u WINDOW w AS (PARTITION BY u.j) ORDER BY count(*) OVER w, u.i LIMIT 1) s
+ORDER BY t.i;
+----
+0	2
+1	2
+2	2
+
+query I
+SELECT i
+FROM t
+ORDER BY (SELECT u.i FROM t u WINDOW w AS (PARTITION BY u.j) ORDER BY count(*) OVER w, u.i LIMIT 1) + i DESC;
+----
+2
+1
+0
+
+# statements that hold a select statement
+
+statement ok
+CREATE TABLE created AS SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i LIMIT 1;
+
+query I
+SELECT * FROM created;
+----
+2
+
+statement ok
+INSERT INTO created SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w DESC, i LIMIT 1;
+
+query I
+SELECT * FROM created ORDER BY i;
+----
+0
+2
+
+statement ok
+UPDATE created
+SET i = (SELECT u.i FROM t u WINDOW w AS (PARTITION BY u.j) ORDER BY count(*) OVER w, u.i DESC LIMIT 1) + 10
+WHERE i = 0;
+
+query I
+SELECT * FROM created ORDER BY i;
+----
+2
+12
+
+statement ok
+CREATE VIEW ordered AS SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i;
+
+query I
+SELECT * FROM ordered;
+----
+2
+0
+1
+
+statement ok
+CREATE MACRO ordered_macro() AS TABLE SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i;
+
+query I
+SELECT * FROM ordered_macro();
+----
+2
+0
+1
+
+statement ok
+PREPARE ordered_statement AS SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i LIMIT $1;
+
+query I
+EXECUTE ordered_statement(2);
+----
+2
+0
+
+# a window of the query around a subquery is not visible in the ORDER BY of the subquery
+
+statement error
+SELECT (SELECT i FROM t ORDER BY count(*) OVER w, i LIMIT 1) FROM (SELECT 1) WINDOW w AS (PARTITION BY j);
+----
+window "w" does not exist
+
+statement error
+WITH c AS (SELECT i FROM t ORDER BY count(*) OVER w, i LIMIT 1) SELECT * FROM c WINDOW w AS (PARTITION BY j);
+----
+window "w" does not exist
+
+statement error
+SELECT (VALUES (count(*) OVER w)) FROM t WINDOW w AS ();
+----
+window "w" does not exist
+
+statement error
+SELECT * FROM (VALUES (1), (2) ORDER BY count(*) OVER w) v WINDOW w AS ();
+----
+window "w" does not exist
+
+statement error
+SELECT * FROM (TABLE t ORDER BY count(*) OVER w, i LIMIT 1) v WINDOW w AS (PARTITION BY j);
+----
+window "w" does not exist
+
+# a subquery in the ORDER BY does not see the window of its statement
+
+statement error
+SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY (SELECT count(*) OVER w FROM t LIMIT 1), i;
+----
+window "w" does not exist
+
+# a window of a subquery is not visible in the ORDER BY of the query around it or of another subquery
+
+statement error
+SELECT i FROM (SELECT i, j FROM t WINDOW w AS (PARTITION BY j)) ORDER BY count(*) OVER w, i;
+----
+window "w" does not exist
+
+statement error
+SELECT
+	(SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY i LIMIT 1),
+	(SELECT i FROM t ORDER BY count(*) OVER w, i LIMIT 1);
+----
+window "w" does not exist
+
+statement error
+SELECT * FROM (VALUES ((SELECT 1 WINDOW w AS ())) ORDER BY count(*) OVER w) v;
+----
+window "w" does not exist
+
+# a set operation has no windows of its own, whichever operand defines one
+
+statement error
+SELECT i FROM t WINDOW w AS (PARTITION BY j) UNION ALL SELECT i + 10 FROM t ORDER BY count(*) OVER w, i;
+----
+window "w" does not exist
+
+statement error
+SELECT i FROM t UNION ALL SELECT i + 10 FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i;
+----
+window "w" does not exist
+
+statement error
+SELECT i FROM t INTERSECT SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w;
+----
+window "w" does not exist
+
+statement error
+SELECT i FROM t EXCEPT SELECT 5 FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w;
+----
+window "w" does not exist
+
+statement error
+(SELECT i FROM t UNION ALL SELECT i FROM t WINDOW w AS (PARTITION BY j)) ORDER BY count(*) OVER w, i;
+----
+window "w" does not exist
+
+statement error
+SELECT 7 UNION ALL (SELECT i FROM t WINDOW w AS (PARTITION BY j)) ORDER BY count(*) OVER w;
+----
+window "w" does not exist
+
+# an operand does not see the windows of the operand before it
+
+statement error
+SELECT count(*) OVER w FROM t WINDOW w AS (PARTITION BY j) UNION ALL VALUES (count(*) OVER w);
+----
+window "w" does not exist
+
+# an operand in parentheses keeps the windows for its own ORDER BY
+
+query I
+(SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i LIMIT 1) UNION ALL SELECT 7 ORDER BY 1;
+----
+2
+7
+
+# no WINDOW clause at all
+
+statement error
+SELECT i FROM t ORDER BY count(*) OVER w, i;
+----
+window "w" does not exist
+
+statement error
+SELECT * FROM (VALUES (1), (2) ORDER BY count(*) OVER w) v;
+----
+window "w" does not exist

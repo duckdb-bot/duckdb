@@ -52,12 +52,8 @@ PEGTransformerFactory::TransformSelectStatement(PEGTransformer &transformer,
 	return std::move(select_statement_internal);
 }
 
-static void PushSelectStatementInternalRemainder(GeneratedTransformProcess &process) {
+static void PushSelectStatementInternalBody(GeneratedTransformProcess &process) {
 	auto &list_pr = process.parse_result.Cast<ListParseResult>();
-	auto &result_modifiers_opt = list_pr.Child<OptionalParseResult>(2);
-	if (result_modifiers_opt.HasResult()) {
-		process.PushChild({result_modifiers_opt.GetResult()}, 2);
-	}
 	process.PushChild({list_pr.GetChild(1)}, 1);
 }
 
@@ -65,6 +61,8 @@ void PEGTransformerFactory::InitializeSelectStatementInternalTrampoline(PEGTrans
                                                                         GeneratedTransformProcess &process) {
 	auto &list_pr = process.parse_result.Cast<ListParseResult>();
 	process.ReserveChildSlots(3);
+	// the statement does not see the windows of the SELECT around it
+	transformer.window_clauses.emplace_back();
 	auto &with_clause_opt = list_pr.Child<OptionalParseResult>(0);
 	if (with_clause_opt.HasResult()) {
 		process.manual_state = 0;
@@ -72,7 +70,7 @@ void PEGTransformerFactory::InitializeSelectStatementInternalTrampoline(PEGTrans
 		return;
 	}
 	process.manual_state = 1;
-	PushSelectStatementInternalRemainder(process);
+	PushSelectStatementInternalBody(process);
 }
 
 arena_ptr<TransformResultValue>
@@ -84,9 +82,26 @@ PEGTransformerFactory::FinalizeSelectStatementInternalTrampoline(PEGTransformer 
 			transformer.stored_cte_map.push_back(cte_map);
 		}
 		process.manual_state = 1;
-		PushSelectStatementInternalRemainder(process);
+		PushSelectStatementInternalBody(process);
 		return nullptr;
 	}
+	if (process.manual_state == 1) {
+		// the result modifiers can name the windows that the body left, a set operation leaves none
+		D_ASSERT(!transformer.window_clauses.empty());
+		std::swap(transformer.window_clauses.back(), transformer.finished_select_windows);
+		process.manual_state = 2;
+		auto &list_pr = process.parse_result.Cast<ListParseResult>();
+		auto &result_modifiers_opt = list_pr.Child<OptionalParseResult>(2);
+		if (result_modifiers_opt.HasResult()) {
+			process.PushChild({result_modifiers_opt.GetResult()}, 2);
+			return nullptr;
+		}
+	}
+
+	// the windows stay behind for the statement around this one, in case this one stands in parentheses
+	D_ASSERT(!transformer.window_clauses.empty());
+	transformer.finished_statement_windows = std::move(transformer.window_clauses.back());
+	transformer.window_clauses.pop_back();
 
 	CommonTableExpressionMap cte_map;
 	if (process.child_results[0]) {
@@ -130,6 +145,8 @@ unique_ptr<SelectStatement> PEGTransformerFactory::TransformSelectSetOpChain(
 	if (!select_set_op_chain_tail) {
 		return select;
 	}
+	// a set operation has no windows of its own
+	transformer.finished_select_windows.clear();
 	// the chain only extends the N-ary nodes it builds itself: an operand that already is a set operation was written
 	// in parentheses and resolves its own result type before the outer operation unifies over it
 	bool chain_node = false;
@@ -169,6 +186,8 @@ unique_ptr<SelectStatement> PEGTransformerFactory::TransformIntersectChain(
 	if (!intersect_chain_tail) {
 		return select;
 	}
+	// a set operation has no windows of its own
+	transformer.finished_select_windows.clear();
 	for (auto &tail : *intersect_chain_tail) {
 		auto intersect_node = std::move(tail.first);
 		auto right_select = std::move(tail.second);
@@ -317,7 +336,9 @@ PEGTransformerFactory::FinalizeSimpleSelectTrampoline(PEGTransformer &transforme
 	}
 	auto select_statement = make_uniq<SelectStatement>();
 	select_statement->node = std::move(select_node);
+	// the windows stay behind for the result modifiers of the statement
 	D_ASSERT(!transformer.window_clauses.empty());
+	transformer.finished_select_windows = std::move(transformer.window_clauses.back());
 	transformer.window_clauses.pop_back();
 	return transformer.MakeResult<unique_ptr<SelectStatement>>(std::move(select_statement));
 }
@@ -1234,6 +1255,8 @@ bool PEGTransformerFactory::TransformSampleRows(PEGTransformer &transformer) {
 unique_ptr<SelectStatement>
 PEGTransformerFactory::TransformSelectParens(PEGTransformer &transformer,
                                              unique_ptr<SelectStatement> select_statement_internal) {
+	// the statement in the parentheses counts as the SELECT that was transformed last
+	transformer.finished_select_windows = std::move(transformer.finished_statement_windows);
 	return select_statement_internal;
 }
 

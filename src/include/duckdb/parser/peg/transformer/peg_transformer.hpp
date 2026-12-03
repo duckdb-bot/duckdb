@@ -655,7 +655,13 @@ public:
 	idx_t prepared_statement_parameter_index = 0;
 	PreparedParamType last_param_type = PreparedParamType::INVALID;
 
+	//! The window definitions in scope, one map for each select statement and one on top of it for each of its SELECTs
+	//! while that SELECT is transformed. A name is looked up in the last map only.
 	deque<identifier_map_t<unique_ptr<WindowExpression>>> window_clauses;
+	//! The window definitions of the SELECT that was transformed last, for the statement that it is the body of
+	identifier_map_t<unique_ptr<WindowExpression>> finished_select_windows;
+	//! The window definitions of the select statement that was transformed last, for the parentheses around it
+	identifier_map_t<unique_ptr<WindowExpression>> finished_statement_windows;
 
 	vector<unique_ptr<CreatePivotEntry>> pivot_entries;
 	vector<reference<CommonTableExpressionMap>> stored_cte_map;

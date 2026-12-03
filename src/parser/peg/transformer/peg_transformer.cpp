@@ -393,6 +393,8 @@ void PEGTransformer::Clear() {
 	pivot_entries.clear();
 	stored_cte_map.clear();
 	window_clauses.clear();
+	finished_select_windows.clear();
+	finished_statement_windows.clear();
 }
 
 idx_t PEGTransformer::ParamCount() const {

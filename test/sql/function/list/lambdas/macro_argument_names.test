@@ -590,6 +590,46 @@ SELECT count(*) FROM fresh WHERE addn([1, 2], x + __lambda_x.abs()) = [1101, 110
 ----
 1
 
+statement ok
+DROP MACRO freshn;
+
+# the new name is not one that a lambda of the query around the call has
+
+query I
+SELECT list_transform([7], lambda __lambda_x: addn([1], x + __lambda_x)) FROM c;
+----
+[[108]]
+
+# nor a select alias, which another alias can bring into the lambda
+
+query I
+SELECT count(*)
+FROM (SELECT 1000 AS __lambda_x, __lambda_x + 0 AS al FROM c WHERE addn([1, 2], x + al) = [1101, 1102]);
+----
+1
+
+# nor the name of a schema that an argument calls a function of
+
+statement ok
+CREATE SCHEMA __lambda_x;
+
+statement ok
+CREATE MACRO __lambda_x.plus_ten(v) AS v + 10;
+
+statement ok
+CREATE MACRO plus_ten(v) AS v + 1;
+
+query I
+SELECT count(*) FROM c WHERE addn([1], x + __lambda_x.plus_ten(0)) = [111];
+----
+1
+
+statement ok
+DROP SCHEMA __lambda_x CASCADE;
+
+statement ok
+DROP MACRO plus_ten;
+
 # a function in a schema with the name of the parameter stays that function
 
 statement ok
@@ -662,6 +702,25 @@ FROM (SELECT {'a': 5} AS __lambda_x) t1 JOIN (SELECT {'a': 5} AS __lambda_x) t2 
 ----
 [101]
 
+# a table in a schema that has the new name keeps its column as well
+
+statement ok
+CREATE SCHEMA __lambda_x;
+
+statement ok
+CREATE TABLE __lambda_x.a AS SELECT 5 AS b;
+
+statement ok
+CREATE MACRO deepfield(l, n) AS list_transform(l, lambda x: x.a.b + n);
+
+query II
+SELECT deepfield([{'a': {'b': 1}}], 100), deepfield([{'a': {'b': 1}}], x.only_here(-900)) FROM __lambda_x.a;
+----
+[101]	[101]
+
+statement ok
+DROP SCHEMA __lambda_x CASCADE;
+
 statement ok
 CREATE MACRO freshfield(l, n) AS list_transform(l, lambda x: x.a + n + __lambda_x);
 
@@ -669,6 +728,9 @@ query I
 SELECT freshfield([{'a': 1}], x.only_here(-900)) FROM (SELECT 5 AS a, 0 AS __lambda_x) __lambda_x_1;
 ----
 [101]
+
+statement ok
+DROP MACRO freshfield;
 
 # two tables of the call that have the new name do not make the call fail
 
@@ -694,6 +756,25 @@ SELECT count(*) FROM s1.__lambda_x, s2.__lambda_x WHERE fieldn([{'a': 1}], x.onl
 ----
 1
 
+# nor do two tables of an enclosing query that have the name of the parameter
+
+statement ok
+CREATE TABLE s1.x AS SELECT 5 AS a;
+
+statement ok
+CREATE TABLE s2.x AS SELECT 6 AS a;
+
+query I
+SELECT (SELECT fieldn([{'a': 1}], x.only_here(-900))) FROM s1.x, s2.x;
+----
+[101]
+
+statement ok
+DROP TABLE s1.x;
+
+statement ok
+DROP TABLE s2.x;
+
 # a macro can hold a name of the query in a lambda of its own, and the new name stays away from it
 
 statement ok
@@ -717,6 +798,19 @@ SELECT count(*) FROM ch WHERE outer_new([1], x.only_here(-900)) = [1103];
 
 query I
 SELECT count(*) FROM ch WHERE addn([1], x.only_here(-900) + hidden([2], 0)[1]) = [1103];
+----
+1
+
+# a macro that has the name only in a query of its own does not keep it, nor does a table macro
+
+statement ok
+CREATE MACRO owner() AS (SELECT count(*) FROM c WHERE x = 100);
+
+statement ok
+CREATE MACRO towner() AS TABLE SELECT x FROM c;
+
+query I
+SELECT count(*) FROM ch WHERE addn([1], x) = [11];
 ----
 1
 
@@ -790,6 +884,18 @@ query II
 SELECT (SELECT t.r FROM townfrom([{'a': 1}], x.b) t), (SELECT t.r FROM townfrom([1], x.b) t) FROM xt x;
 ----
 [105]	[105]
+
+# the same without a table of that name in the query of the call
+
+query II
+SELECT ownfrom([{'a': 1}], x.only_here(-900)), subfield([{'a': 1}], x.only_here(-900));
+----
+[105]	[101]
+
+query I
+SELECT r FROM townfrom([{'a': 1}], x.only_here(-900));
+----
+[105]
 
 # a table in a schema with the name of the parameter, read in a subquery of the macro and in a table macro
 
@@ -1076,6 +1182,21 @@ SELECT a.r, b.r FROM touter_table([1], 100) a, touter_table([1], g.hundred()) b;
 [5103]	[5103]
 
 statement ok
+CREATE MACRO window_table(v) AS sum((SELECT r FROM table_sum(v))) OVER ();
+
+statement ok
+CREATE MACRO touter_window(l, n) AS TABLE
+	SELECT list_transform(l, lambda g: g + n + window_table([2])) AS r FROM cand;
+
+query II
+SELECT a.r, b.r FROM touter_window([1], 100) a, touter_window([1], g.hundred()) b;
+----
+[5103]	[5103]
+
+statement ok
+DROP MACRO window_table;
+
+statement ok
 DROP MACRO sum_table;
 
 statement ok
@@ -1138,12 +1259,21 @@ statement ok
 CREATE MACRO stemmed(x) AS list_transform([x], lambda z: stem(z, 'english'));
 
 statement ok
+CREATE TABLE loaded_before AS SELECT extension_name FROM duckdb_extensions() WHERE loaded;
+
+statement ok
 SET autoload_known_extensions = true;
 
 query I
 SELECT addn([1], x.only_here(-900)) FROM ch;
 ----
 [101]
+
+query I
+SELECT count(*) FROM duckdb_extensions()
+WHERE loaded AND extension_name NOT IN (SELECT extension_name FROM loaded_before);
+----
+0
 
 statement ok
 DROP MACRO stemmed;
@@ -1234,6 +1364,19 @@ DROP MACRO in_function;
 
 query I
 SELECT count(*) FROM js WHERE addn([1, 2], (x -> 'k')::INTEGER) = [2, 3];
+----
+1
+
+# the left side of such an arrow in a table macro is a column, whatever name an argument holds
+
+statement ok
+CREATE MACRO x.key_name() AS 'k';
+
+statement ok
+CREATE MACRO tjkey(k) AS TABLE SELECT json_extract_string(x -> k, '$') AS r FROM js;
+
+query I
+SELECT r FROM tjkey(x.key_name());
 ----
 1
 

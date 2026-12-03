@@ -1,0 +1,220 @@
+# name: test/sql/aggregate/aggregate_state_export/aggregate_state_collation.test
+# description: An exported aggregate state takes no collation, neither the default one nor one given with COLLATE
+# group: [aggregate_state_export]
+
+statement ok
+CREATE TABLE docs(k INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO docs VALUES (1, 'x'), (2, 'X'), (3, 'y'), (4, NULL), (5, 'Y');
+
+statement ok
+CREATE TEMP TABLE states AS SELECT k % 2 AS grp, string_agg(s, ',') EXPORT_STATE AS st FROM docs GROUP BY k % 2;
+
+# two states that differ in case only
+statement ok
+CREATE TEMP TABLE cased AS
+SELECT s AS word, string_agg(s, ',') EXPORT_STATE AS st FROM docs WHERE s IN ('x', 'X') GROUP BY s;
+
+statement ok
+CREATE TEMP TABLE extremes AS SELECT k % 2 AS grp, min(s) EXPORT_STATE AS lo, max(s) EXPORT_STATE AS hi FROM docs GROUP BY k % 2;
+
+# every default collation gives what the binary one gives
+foreach collation binary nocase nocase.noaccent
+
+statement ok
+SET default_collation = '{collation}';
+
+query I
+SELECT grp FROM states ORDER BY st;
+----
+0
+1
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT st FROM states);
+----
+2
+
+query I
+SELECT word FROM cased ORDER BY st;
+----
+X
+x
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT st FROM cased);
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT st FROM cased GROUP BY st);
+----
+2
+
+query II
+SELECT a.word, b.word FROM cased a, cased b WHERE a.st = b.st ORDER BY a.word COLLATE c, b.word COLLATE c;
+----
+X	X
+x	x
+
+query II
+SELECT a.word, b.word FROM cased a, cased b WHERE a.st < b.st;
+----
+X	x
+
+query II
+SELECT finalize(min(st)), finalize(max(st)) FROM cased;
+----
+X	x
+
+query II
+SELECT a.word, b.word FROM cased a JOIN cased b ON a.st = b.st ORDER BY a.word COLLATE c;
+----
+X	X
+x	x
+
+query I
+SELECT count(*) FROM cased a JOIN cased b USING (st);
+----
+2
+
+query I
+SELECT list_transform(list_sort(list(st)), lambda x: finalize(x)) FROM cased;
+----
+[X, x]
+
+query I
+SELECT list_grade_up(list(st ORDER BY word COLLATE c)) FROM cased;
+----
+[1, 2]
+
+query II
+SELECT word, row_number() OVER (ORDER BY st) FROM cased ORDER BY word COLLATE c;
+----
+X	1
+x	2
+
+query II
+SELECT word, count(*) OVER (PARTITION BY st) FROM cased ORDER BY word COLLATE c;
+----
+X	1
+x	1
+
+query I
+SELECT count(*) FROM (SELECT st FROM cased UNION SELECT st FROM cased);
+----
+2
+
+query I
+SELECT word FROM cased WHERE st IN (SELECT st FROM cased WHERE word COLLATE c = 'x');
+----
+x
+
+query I
+SELECT a.word FROM cased a, cased b, cased c
+WHERE b.word COLLATE c = 'X' AND c.word COLLATE c = 'x' AND a.st BETWEEN b.st AND c.st ORDER BY a.word COLLATE c;
+----
+X
+x
+
+query I
+SELECT list(finalize(st) ORDER BY st) FROM cased;
+----
+[X, x]
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT st, word COLLATE c FROM cased);
+----
+2
+
+# states of min and max over strings
+query I
+SELECT grp FROM extremes ORDER BY lo;
+----
+0
+1
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT hi FROM extremes);
+----
+2
+
+query III
+SELECT grp, finalize(lo), finalize(hi) FROM extremes ORDER BY grp;
+----
+0	X	X
+1	Y	y
+
+# a collation cannot be given to a state
+statement error
+SELECT grp FROM states ORDER BY st COLLATE c;
+----
+<REGEX>:Binder Error.*collations are only supported for type varchar.*
+
+statement error
+SELECT grp FROM states ORDER BY st COLLATE nocase;
+----
+<REGEX>:Binder Error.*collations are only supported for type varchar.*
+
+statement error
+SELECT grp FROM states ORDER BY st COLLATE "binary";
+----
+<REGEX>:Binder Error.*collations are only supported for type varchar.*
+
+statement error
+SELECT count(*) FROM (SELECT DISTINCT st COLLATE posix FROM states);
+----
+<REGEX>:Binder Error.*collations are only supported for type varchar.*
+
+statement error
+SELECT grp, st COLLATE c AS projected FROM states;
+----
+<REGEX>:Binder Error.*collations are only supported for type varchar.*
+
+statement error
+SELECT grp, finalize(st COLLATE c) FROM states;
+----
+<REGEX>:Binder Error.*collations are only supported for type varchar.*
+
+statement error
+SELECT count(*) FROM cased a, cased b WHERE a.st COLLATE c = b.st COLLATE c;
+----
+<REGEX>:Binder Error.*collations are only supported for type varchar.*
+
+statement error
+SELECT grp FROM extremes ORDER BY lo COLLATE c;
+----
+<REGEX>:Binder Error.*collations are only supported for type varchar.*
+
+# the state cast to a string takes one
+query I
+SELECT grp FROM states ORDER BY st::VARCHAR COLLATE c;
+----
+0
+1
+
+endloop
+
+# strings keep the default collation
+statement ok
+SET default_collation = 'nocase';
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT s FROM docs);
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT word FROM cased);
+----
+1
+
+query I
+SELECT k FROM docs ORDER BY s COLLATE c, k;
+----
+2
+5
+1
+3
+4

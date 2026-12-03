@@ -89,6 +89,15 @@ CREATE TABLE g1(x INTEGER, y INTEGER[] AS (addn([1, 2], x)), z INTEGER AS (len(y
 ----
 <REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
 
+# a macro whose body is a SQL value function is refused as well, no append can bind that name
+statement ok
+CREATE MACRO schema_m() AS current_schema;
+
+statement error
+CREATE TABLE g1(x INTEGER, s VARCHAR AS (schema_m()));
+----
+<REGEX>:Binder Error.*Table does not contain column "current_schema".*
+
 # an existing table stays as it is
 statement ok
 CREATE TABLE existing(x INTEGER);
@@ -123,6 +132,18 @@ INSERT INTO g2 VALUES (100);
 
 query II
 SELECT x, y FROM g2;
+----
+100	[5, 5]
+
+# the column may stand outside the lambda
+statement ok
+CREATE TABLE g4(x INTEGER, y INTEGER[] AS (const5([x, x + 1])));
+
+statement ok
+INSERT INTO g4 VALUES (100);
+
+query II
+SELECT x, y FROM g4;
 ----
 100	[5, 5]
 

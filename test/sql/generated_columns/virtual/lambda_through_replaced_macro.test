@@ -66,3 +66,60 @@ query III
 SELECT * FROM dst.retained2;
 ----
 5	[5]	6
+
+# a table that got its lambda after its rows is replayed from its write-ahead log and read as before
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_through_replaced_macro.db' AS kept;
+
+statement ok
+CREATE TABLE kept.t(x INTEGER, y INTEGER[] AS (funcs.m([x])));
+
+statement ok
+INSERT INTO kept.t VALUES (1), (2);
+
+statement ok
+CREATE OR REPLACE MACRO funcs.m(l) AS list_transform(l, lambda e: e);
+
+restart
+
+statement ok
+ATTACH ':memory:' AS funcs;
+
+statement ok
+CREATE MACRO funcs.m(l) AS list_transform(l, lambda e: e);
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_through_replaced_macro.db' AS kept;
+
+query II
+SELECT * FROM kept.t ORDER BY x;
+----
+1	[1]
+2	[2]
+
+statement error
+INSERT INTO kept.t VALUES (3);
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported.*
+
+# and it is loaded from its checkpoint
+statement ok
+CHECKPOINT kept;
+
+statement ok
+DETACH kept;
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_through_replaced_macro.db' AS kept;
+
+query II
+SELECT * FROM kept.t ORDER BY x;
+----
+1	[1]
+2	[2]

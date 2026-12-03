@@ -26,9 +26,10 @@ statement ok
 CALL enable_logging('PhysicalOperator');
 
 # all build rows share one key, so one partition holds the whole build and nothing can spill
+# the key is computed from the rows, a constant key is folded into the condition and leaves no hash join
 query I
 SELECT count(*)
-FROM range(10) t(i) JOIN (SELECT 7 AS k FROM range(500000) s(i)) b ON t.i = b.k;
+FROM range(10) t(i) JOIN (SELECT CASE WHEN i < 0 THEN 0 ELSE 7 END AS k FROM range(500000) s(i)) b ON t.i = b.k;
 ----
 500000
 

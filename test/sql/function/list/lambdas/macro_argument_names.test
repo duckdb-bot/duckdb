@@ -549,6 +549,17 @@ SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, thide(l, x) t);
 list_transform(l, (lambda x: x))
 
 statement ok
+CREATE TABLE marker_t AS SELECT 7 AS "0_macro_argument0";
+
+statement ok
+CREATE MACRO tmarker(n) AS TABLE SELECT list_transform([1], lambda x: x + "0_macro_argument0") FROM marker_t;
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, tmarker(x) t);
+----
+list_transform(list_value(1), (lambda x: (x + "0_macro_argument0")))
+
+statement ok
 CREATE MACRO thideinner(l, y) AS TABLE SELECT list_transform(l, lambda x: list_transform([x], lambda y: y));
 
 query I
@@ -658,6 +669,30 @@ query I
 SELECT freshfield([{'a': 1}], x.only_here(-900)) FROM (SELECT 5 AS a, 0 AS __lambda_x) __lambda_x_1;
 ----
 [101]
+
+# two tables of the call that have the new name do not make the call fail
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE TABLE s1.__lambda_x AS SELECT 5 AS a;
+
+statement ok
+CREATE TABLE s2.__lambda_x AS SELECT 6 AS a;
+
+query II
+SELECT fieldn([{'a': 1}], 100), fieldn([{'a': 1}], x.only_here(-900)) FROM s1.__lambda_x, s2.__lambda_x;
+----
+[101]	[101]
+
+query I
+SELECT count(*) FROM s1.__lambda_x, s2.__lambda_x WHERE fieldn([{'a': 1}], x.only_here(-900)) = [101];
+----
+1
 
 # an enclosing query with a table of that name is asked when the parameter has no such field
 

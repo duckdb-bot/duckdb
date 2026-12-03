@@ -124,6 +124,12 @@ static vector<DummyBinding> ParameterInScope(const Identifier &name) {
 	return result;
 }
 
+//! Whether the exception is an error of the binder about a name, such as a table name that two tables have
+static bool IsNameError(const std::exception &ex) {
+	auto type = ErrorData(ex).Type();
+	return type == ExceptionType::BINDER || type == ExceptionType::CATALOG;
+}
+
 //! How the binder reads a reference such as x.a in a lambda with a parameter x
 static ParameterReading ReadQualifiedReference(ExpressionBinder &expression_binder, ColumnRefExpression &col_ref,
                                                bool in_subquery) {
@@ -134,16 +140,24 @@ static ParameterReading ReadQualifiedReference(ExpressionBinder &expression_bind
 	// qualify the reference with only the parameter in scope, as the binder does in the lambda
 	auto parameter = ParameterInScope(col_ref.ColumnNames()[0]);
 	ColumnQualifier qualifier(expression_binder.GetBinder(), &parameter);
-	ErrorData error;
-	auto qualified = qualifier.QualifyColumnName(col_ref, error);
-	if (!qualified) {
-		return ParameterReading::UNDECIDED;
-	}
-	if (!HasLambdaReference(*qualified)) {
-		return ParameterReading::OTHER;
-	}
-	// a field that the parameter does not have is looked for in the enclosing queries
-	if (expression_binder.ScopeCount() > 1 && expression_binder.ResolveColumn(col_ref, 1).found) {
+	try {
+		ErrorData error;
+		auto qualified = qualifier.QualifyColumnName(col_ref, error);
+		if (!qualified) {
+			return ParameterReading::UNDECIDED;
+		}
+		if (!HasLambdaReference(*qualified)) {
+			return ParameterReading::OTHER;
+		}
+		// a field that the parameter does not have is looked for in the enclosing queries
+		if (expression_binder.ScopeCount() > 1 && expression_binder.ResolveColumn(col_ref, 1).found) {
+			return ParameterReading::UNDECIDED;
+		}
+	} catch (const std::exception &ex) {
+		// an error about the name is for the binding of the lambda to report
+		if (!IsNameError(ex)) {
+			throw;
+		}
 		return ParameterReading::UNDECIDED;
 	}
 	return ParameterReading::PARAMETER;
@@ -160,7 +174,14 @@ static ParameterReading ReadCallQualifier(ExpressionBinder &expression_binder, F
 	ColumnQualifier qualifier(expression_binder.GetBinder(), &parameter);
 	auto copy = function.Copy();
 	auto &call = copy->Cast<FunctionExpression>();
-	qualifier.QualifyFunction(call);
+	try {
+		qualifier.QualifyFunction(call);
+	} catch (const std::exception &ex) {
+		if (!IsNameError(ex)) {
+			throw;
+		}
+		return ParameterReading::UNDECIDED;
+	}
 	if (call.GetQualifiedName().Path().size() > 1) {
 		// a function in a schema with that name, or no function at all
 		return ParameterReading::OTHER;
@@ -249,6 +270,16 @@ static bool KeepReading(ExpressionBinder &expression_binder, ParameterReferences
 	return true;
 }
 
+//! Whether one of the names is a marker with this prefix
+static bool HasMarker(const identifier_set_t &names, const string &prefix, idx_t marker_count) {
+	for (idx_t i = 0; i < marker_count; i++) {
+		if (names.find(Identifier(prefix + to_string(i))) != names.end()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! Which arguments of the macro call end up in the lambda, found by replacing the parameters in a copy of its body
 static vector<bool> ArgumentsInLambda(ExpressionBinder &expression_binder, LambdaExpression &lambda_expr,
                                       vector<identifier_set_t> lambda_params, bool in_subquery) {
@@ -257,19 +288,26 @@ static vector<bool> ArgumentsInLambda(ExpressionBinder &expression_binder, Lambd
 	for (auto &parameter : lambda_expr.ExtractColumnRefExpressions(error_message)) {
 		lambda_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
 	}
-	// each parameter is replaced by a name that tells which one it was
+	// each parameter is replaced by a name that the body does not have, which tells which one it was
+	auto body = lambda_expr.Right().Copy();
+	identifier_set_t names;
+	CollectNames(*body, names);
 	auto marker_binding = *expression_binder.macro_binding;
+	auto marker_count = marker_binding.arguments->size();
+	string marker_name = "0_macro_argument";
+	while (HasMarker(names, marker_name, marker_count)) {
+		marker_name += "_";
+	}
 	vector<unique_ptr<ParsedExpression>> markers;
-	for (idx_t i = 0; i < marker_binding.arguments->size(); i++) {
-		markers.push_back(make_uniq<ColumnRefExpression>(Identifier(DummyBinding::DUMMY_NAME + to_string(i))));
+	for (idx_t i = 0; i < marker_count; i++) {
+		markers.push_back(make_uniq<ColumnRefExpression>(Identifier(marker_name + to_string(i))));
 	}
 	marker_binding.arguments = &markers;
 	auto &binder = expression_binder.GetBinder();
 	ExpressionBinder marker_binder(binder, binder.context);
 	marker_binder.macro_binding = &marker_binding;
-	auto body = lambda_expr.Right().Copy();
 	marker_binder.ReplaceMacroParameters(body, lambda_params, in_subquery);
-	identifier_set_t names;
+	names.clear();
 	CollectNames(*body, names);
 	vector<bool> result;
 	for (auto &marker : markers) {

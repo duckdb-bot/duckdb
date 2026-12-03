@@ -89,40 +89,8 @@ static bool StartsWithName(ParsedExpression &expr, const Identifier &name) {
 	return result;
 }
 
-//! Whether the expression refers to the macro parameter. A lambda in the expression that declares the name hides it
-static bool UsesMacroParameter(ParsedExpression &expr, const Identifier &name) {
-	switch (expr.GetExpressionClass()) {
-	case ExpressionClass::COLUMN_REF: {
-		// a parameter is a bare name, or has the name of the macro binding in front
-		auto &names = expr.Cast<ColumnRefExpression>().ColumnNames();
-		return names.back() == name &&
-		       (names.size() == 1 || names[names.size() - 2].StartsWith(DummyBinding::DUMMY_NAME));
-	}
-	case ExpressionClass::LAMBDA: {
-		auto &lambda_expr = expr.Cast<LambdaExpression>();
-		string error_message;
-		auto parameters = lambda_expr.ExtractColumnRefExpressions(error_message);
-		if (!error_message.empty()) {
-			break;
-		}
-		for (auto &parameter : parameters) {
-			if (parameter.get().Cast<ColumnRefExpression>().GetName() == name) {
-				return false;
-			}
-		}
-		return UsesMacroParameter(*lambda_expr.RightMutable(), name);
-	}
-	default:
-		break;
-	}
-	bool result = false;
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](ParsedExpression &child) { result = result || UsesMacroParameter(child, name); });
-	return result;
-}
-
 //! How the binder reads a reference in a lambda that starts with the name of a parameter of that lambda
-enum class ParameterReading : uint8_t {
+enum class ParameterReading {
 	//! As the parameter
 	PARAMETER,
 	//! As something else, such as a column of a table with that name
@@ -252,18 +220,85 @@ static bool FindParameterReferences(ExpressionBinder &expression_binder, ParsedE
 	return decided;
 }
 
+//! Whether the references are the parameter as well once the parameter has the new name
+static bool KeepReading(ExpressionBinder &expression_binder, ParameterReferences &references,
+                        const Identifier &new_name) {
+	for (auto &col_ref : references.columns) {
+		if (!col_ref.get().IsQualified()) {
+			continue;
+		}
+		// a table of the query can have the new name
+		auto names = col_ref.get().ColumnNames();
+		names[0] = new_name;
+		ColumnRefExpression renamed(std::move(names));
+		if (ReadQualifiedReference(expression_binder, renamed, false) != ParameterReading::PARAMETER) {
+			return false;
+		}
+	}
+	for (auto &function : references.calls) {
+		// a schema can have the new name
+		auto renamed = function.get().Copy();
+		auto &call = renamed->Cast<FunctionExpression>();
+		auto path = call.GetQualifiedName().Path();
+		path[0] = new_name;
+		call.SetQualifiedName(QualifiedName::FromPath(std::move(path)));
+		if (ReadCallQualifier(expression_binder, call, false) != ParameterReading::PARAMETER) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! Which arguments of the macro call end up in the lambda, found by replacing the parameters in a copy of its body
+static vector<bool> ArgumentsInLambda(ExpressionBinder &expression_binder, LambdaExpression &lambda_expr,
+                                      vector<identifier_set_t> lambda_params, bool in_subquery) {
+	// the parameters of the lambda hide macro parameters of the same name
+	string error_message;
+	for (auto &parameter : lambda_expr.ExtractColumnRefExpressions(error_message)) {
+		lambda_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
+	}
+	// each parameter is replaced by a name that tells which one it was
+	auto marker_binding = *expression_binder.macro_binding;
+	vector<unique_ptr<ParsedExpression>> markers;
+	for (idx_t i = 0; i < marker_binding.arguments->size(); i++) {
+		markers.push_back(make_uniq<ColumnRefExpression>(Identifier(DummyBinding::DUMMY_NAME + to_string(i))));
+	}
+	marker_binding.arguments = &markers;
+	auto &binder = expression_binder.GetBinder();
+	ExpressionBinder marker_binder(binder, binder.context);
+	marker_binder.macro_binding = &marker_binding;
+	auto body = lambda_expr.Right().Copy();
+	marker_binder.ReplaceMacroParameters(body, lambda_params, in_subquery);
+	identifier_set_t names;
+	CollectNames(*body, names);
+	vector<bool> result;
+	for (auto &marker : markers) {
+		result.push_back(names.find(marker->Cast<ColumnRefExpression>().GetColumnName()) != names.end());
+	}
+	return result;
+}
+
 //! Gives a lambda parameter of a macro another name if a macro argument that is replaced in the lambda holds the
 //! name, so that the lambda does not capture it. Returns the name the parameter has afterwards
 static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_binder, LambdaExpression &lambda_expr,
-                                                 const Identifier &name, bool in_subquery) {
-	auto &macro_binding = *expression_binder.macro_binding;
-	D_ASSERT(macro_binding.arguments);
-	auto &parameter_names = macro_binding.GetColumnNames();
-	auto &arguments = *macro_binding.arguments;
+                                                 const Identifier &name, const vector<identifier_set_t> &lambda_params,
+                                                 bool in_subquery) {
+	D_ASSERT(expression_binder.macro_binding && expression_binder.macro_binding->arguments);
+	auto &arguments = *expression_binder.macro_binding->arguments;
+	// the arguments that hold the name
+	vector<idx_t> holders;
+	for (idx_t i = 0; i < arguments.size(); i++) {
+		if (StartsWithName(*arguments[i], name)) {
+			holders.push_back(i);
+		}
+	}
+	if (holders.empty()) {
+		return name;
+	}
+	auto in_lambda = ArgumentsInLambda(expression_binder, lambda_expr, lambda_params, in_subquery);
 	bool captures = false;
-	for (idx_t i = 0; i < arguments.size() && !captures; i++) {
-		// an argument ends up in the lambda if the lambda refers to its macro parameter
-		captures = UsesMacroParameter(lambda_expr, parameter_names[i]) && StartsWithName(*arguments[i], name);
+	for (auto &holder : holders) {
+		captures = captures || in_lambda[holder];
 	}
 	if (!captures) {
 		return name;
@@ -274,14 +309,16 @@ static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_bi
 		// renaming could change what a reference in the lambda reads, so the parameter keeps its name
 		return name;
 	}
-	// a name that neither the lambda nor an argument uses
+	// a name that neither the lambda nor an argument uses, and that no table of the query has
 	identifier_set_t used_names;
 	CollectNames(lambda_expr, used_names);
 	for (auto &argument : arguments) {
 		CollectNames(*argument, used_names);
 	}
 	Identifier new_name("__lambda_" + name.GetIdentifierName());
-	for (idx_t suffix = 1; used_names.find(new_name) != used_names.end(); suffix++) {
+	for (idx_t suffix = 1;
+	     used_names.find(new_name) != used_names.end() || !KeepReading(expression_binder, references, new_name);
+	     suffix++) {
 		new_name = Identifier("__lambda_" + name.GetIdentifierName() + "_" + to_string(suffix));
 	}
 	for (auto &col_ref : references.columns) {
@@ -326,7 +363,8 @@ void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &functi
 			auto parameter_name = column_ref_expr.get().Cast<ColumnRefExpression>().GetName();
 			if (is_lambda) {
 				// a name in a macro argument refers to what it refers to at the macro call, not to this parameter
-				parameter_name = RenameCapturingLambdaParameter(*this, lambda_expr, parameter_name, in_subquery);
+				parameter_name =
+				    RenameCapturingLambdaParameter(*this, lambda_expr, parameter_name, lambda_params, in_subquery);
 			}
 			lambda_params.back().emplace(parameter_name);
 		}

@@ -633,6 +633,32 @@ SELECT count(*) FROM xx x WHERE fieldn([{'a': 1}], x) = [105];
 ----
 1
 
+# a table of the call that has the new name of the parameter keeps out of the lambda
+
+query II
+SELECT fieldn([{'a': 1}], 100), fieldn([{'a': 1}], x.only_here(-900)) FROM xt __lambda_x;
+----
+[101]	[101]
+
+query I
+SELECT count(*) FROM xt __lambda_x WHERE fieldn([{'a': 1}], x.only_here(-900)) = [101];
+----
+1
+
+query I
+SELECT fieldn([{'a': 1}], x.only_here(-900))
+FROM (SELECT {'a': 5} AS __lambda_x) t1 JOIN (SELECT {'a': 5} AS __lambda_x) t2 USING (__lambda_x);
+----
+[101]
+
+statement ok
+CREATE MACRO freshfield(l, n) AS list_transform(l, lambda x: x.a + n + __lambda_x);
+
+query I
+SELECT freshfield([{'a': 1}], x.only_here(-900)) FROM (SELECT 5 AS a, 0 AS __lambda_x) __lambda_x_1;
+----
+[101]
+
 # an enclosing query with a table of that name is asked when the parameter has no such field
 
 query II
@@ -725,6 +751,16 @@ SELECT t.r FROM cb y, tdbcall([{'a': -1}], y.b) t;
 [1100]
 
 require json
+
+# a JSON arrow on a macro parameter in an aggregate is replaced, so its argument is not captured either
+
+statement ok
+CREATE MACRO taggarrow(l, n) AS TABLE SELECT list_transform(l, lambda x: x + first(n -> 'k')::INTEGER) AS r;
+
+query I
+SELECT t.r FROM (SELECT '{"k": 100}'::JSON AS x) c, taggarrow([1], x) t;
+----
+[101]
 
 # a JSON arrow on a name of the macro call
 

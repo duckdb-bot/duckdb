@@ -23,13 +23,19 @@ class JoinOrderSourceStats;
 
 using relation_stats_cte_callback_t = std::function<optional_ptr<LogicalOperator>(TableIndex)>;
 
+//! Cached estimates require unchanged operators and CTE definitions; recreate the extractor after rewriting them.
 class RelationStatsExtractor {
 public:
 	explicit RelationStatsExtractor(ClientContext &context);
 	RelationStatsExtractor(ClientContext &context, relation_stats_cte_callback_t cte_callback);
-	RelationStatsExtractor(ClientContext &context, shared_ptr<const JoinOrderSourceStats> source_stats);
+	RelationStatsExtractor(ClientContext &context, shared_ptr<const JoinOrderSourceStats> source_stats,
+	                       relation_stats_cte_callback_t cte_callback = {});
 
 public:
+	ClientContext &GetContext() const {
+		return context;
+	}
+
 	optional_ptr<const RelationStats> Extract(LogicalOperator &op);
 	optional_ptr<LogicalOperator> GetCTEDefinition(const LogicalCTERef &cte_ref) const;
 	idx_t ExtractedOperatorCount() const;

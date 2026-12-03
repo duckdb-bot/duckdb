@@ -1,0 +1,55 @@
+# name: test/sql/function/list/lambdas/subquery_qualified_count.test
+# description: A subquery in a lambda body that counts the rows of an outer join side is refused with a Binder Error
+# group: [lambdas]
+
+statement ok
+CREATE TABLE a(i INTEGER);
+
+statement ok
+INSERT INTO a VALUES (1), (2);
+
+statement ok
+CREATE TABLE l(v INTEGER[]);
+
+statement ok
+INSERT INTO l VALUES ([1]);
+
+query I
+SELECT count(b.*) FROM a LEFT JOIN range(2) b(j) ON a.i = b.j WHERE a.i < 2;
+----
+1
+
+# the count needs a projection over the padded side, which is planned while the lambda parameter is still in the subquery
+statement error
+SELECT list_transform(v, lambda p: (SELECT count(b.*) FROM a LEFT JOIN range(2) b(j) ON a.i = b.j WHERE a.i < p)) FROM l;
+----
+<REGEX>:Binder Error.*subqueries in lambda expressions are not supported.*
+
+statement error
+SELECT list_transform([1], lambda p: (SELECT count(b.*) + p FROM range(1) a LEFT JOIN range(1) b ON true));
+----
+<REGEX>:Binder Error.*subqueries in lambda expressions are not supported.*
+
+statement error
+SELECT list_filter(v, lambda p: p IN (SELECT count(b.*) + p FROM a LEFT JOIN range(2) b(j) ON a.i = b.j)) FROM l;
+----
+<REGEX>:Binder Error.*subqueries in lambda expressions are not supported.*
+
+statement error
+SELECT list_reduce(v, lambda acc, p: acc + (SELECT count(b.*) + p FROM a LEFT JOIN range(2) b(j) ON a.i = b.j), 0) FROM l;
+----
+<REGEX>:Binder Error.*subqueries in lambda expressions are not supported.*
+
+statement error
+SELECT [(SELECT count(b.*) + p FROM a LEFT JOIN range(2) b(j) ON a.i = b.j) FOR p IN v] FROM l;
+----
+<REGEX>:Binder Error.*subqueries in lambda expressions are not supported.*
+
+# a typed macro binds its arguments to find their types, and an argument its body does not use is no part of the lambda
+statement ok
+CREATE MACRO first_typed(p INTEGER, q INTEGER) AS p;
+
+query I
+SELECT list_transform(v, lambda p: first_typed(p, (SELECT (count(b.*) + p)::INTEGER FROM a LEFT JOIN range(2) b(j) ON a.i = b.j))) FROM l;
+----
+[1]

@@ -121,7 +121,7 @@ BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
 
 	// successfully bound a subtree of nested lambdas, set this to nullptr in case other parts of the
 	// query also contain lambdas
-	if (lambda_bindings->empty()) {
+	if (lambda_bindings.get() == &local_bindings) {
 		lambda_bindings = nullptr;
 	}
 
@@ -137,21 +137,31 @@ BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
 
 BindResult ExpressionBinder::BindOutsideLambdas(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth,
                                                 bool root_expression) {
+	if (!lambda_bindings) {
+		return BindExpression(expr_ptr, depth, root_expression);
+	}
 	// the lambdas that are bound right now do not contain this expression, so it does not see their parameters
 	struct LambdaBindingsSetAside {
 		explicit LambdaBindingsSetAside(ExpressionBinder &binder_p)
 		    : binder(binder_p), lambda_bindings(binder.lambda_bindings),
 		      inaccessible_count(binder.inaccessible_lambda_binding_count) {
-			binder.lambda_bindings = nullptr;
+			// the lambdas of the expression get bindings that live until all of it is bound
+			binder.lambda_bindings = &expression_bindings;
 			binder.inaccessible_lambda_binding_count = 0;
 		}
 		~LambdaBindingsSetAside() {
+			auto &query_binder = binder.GetBinder();
+			if (query_binder.lambda_bindings.get() == &expression_bindings) {
+				// a macro call of the expression left them with the query binder, which outlives them
+				query_binder.lambda_bindings = lambda_bindings;
+			}
 			binder.lambda_bindings = lambda_bindings;
 			binder.inaccessible_lambda_binding_count = inaccessible_count;
 		}
 		ExpressionBinder &binder;
 		optional_ptr<vector<DummyBinding>> lambda_bindings;
 		idx_t inaccessible_count;
+		vector<DummyBinding> expression_bindings;
 	};
 	LambdaBindingsSetAside set_aside(*this);
 	return BindExpression(expr_ptr, depth, root_expression);

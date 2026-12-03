@@ -1,0 +1,59 @@
+# name: test/sql/match_recognize/test_match_recognize_parsed_condition.test
+# description: MATCH_RECOGNIZE DEFINE conditions can still be printed once their navigations are bound
+# group: [match_recognize]
+
+statement ok
+CREATE TABLE s(id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO s VALUES (1, 10), (2, 20);
+
+query I
+FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+ DEFINE B AS list_transform([CLASSIFIER(A)], lambda y: y) IS NOT NULL)
+----
+2
+
+# a second lambda is refused with the call, also behind an argument that reads the match
+statement error
+FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+ DEFINE B AS list_transform([CLASSIFIER(A)], lambda y: y, lambda z: z) IS NOT NULL)
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\(classifier\(A\)\), \(lambda y: y\), \(lambda z: z\)\)'.*
+
+statement error
+FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+ DEFINE B AS list_transform([LAST(A.v)], lambda y: y, lambda z: z) IS NOT NULL)
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\("last"\(A\.v\)\), \(lambda y: y\), \(lambda z: z\)\)'.*
+
+statement error
+FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+ DEFINE B AS list_transform([FIRST(A.v)], lambda y: y, lambda z: z) IS NOT NULL)
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\("first"\(A\.v\)\), \(lambda y: y\), \(lambda z: z\)\)'.*
+
+statement error
+FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+ DEFINE B AS list_transform([PREV(A.v)], lambda y: y, lambda z: z) IS NOT NULL)
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\(prev\(A\.v\)\), \(lambda y: y\), \(lambda z: z\)\)'.*
+
+statement error
+FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+ DEFINE B AS list_transform([NEXT(A.v)], lambda y: y, lambda z: z) IS NOT NULL)
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\("next"\(A\.v\)\), \(lambda y: y\), \(lambda z: z\)\)'.*
+
+statement error
+FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+ DEFINE B AS list_transform([sum(A.v)], lambda y: y, lambda z: z) IS NOT NULL)
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\(sum\(A\.v\)\), \(lambda y: y\), \(lambda z: z\)\)'.*

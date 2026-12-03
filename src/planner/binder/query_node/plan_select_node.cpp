@@ -1,6 +1,7 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -138,6 +139,27 @@ bool Binder::DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_
 	return true;
 }
 
+//! Replaces bindings in the groups and aggregates of a select node. A subquery in a lambda body is planned before
+//! the lambda refuses it and can hold the parameters of the lambda, whose bindings are no columns of the plan.
+class VolatileGroupBindingReplacer : public ColumnBindingReplacer {
+public:
+	void VisitExpression(unique_ptr<Expression> *expression) override {
+		vector<reference<unique_ptr<Expression>>> pending {*expression};
+		while (!pending.empty()) {
+			auto &current = pending.back().get();
+			pending.pop_back();
+			if (current->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA_REF) {
+				continue;
+			}
+			if (VisitExpressionReplacement(&current)) {
+				continue;
+			}
+			ExpressionIterator::EnumerateChildren(*current,
+			                                      [&](unique_ptr<Expression> &child) { pending.push_back(child); });
+		}
+	}
+};
+
 unique_ptr<LogicalOperator> Binder::PlanVolatileGroups(BoundSelectNode &statement, unique_ptr<LogicalOperator> root) {
 	// the projection computes the volatile groups and passes every column of its child through
 	auto expressions = std::move(statement.volatile_groups);
@@ -151,7 +173,7 @@ unique_ptr<LogicalOperator> Binder::PlanVolatileGroups(BoundSelectNode &statemen
 		pass_through_bindings.emplace_back(statement.volatile_group_index, ProjectionIndex(expressions.size()));
 		expressions.push_back(make_uniq<BoundColumnRefExpression>(root->types[i], child_bindings[i]));
 	}
-	ColumnBindingReplacer replacer;
+	VolatileGroupBindingReplacer replacer;
 	replacer.AddReplacements(child_bindings, pass_through_bindings);
 	// the presence column of a qualified COUNT is planned last, so its reserved binding passes through as well
 	vector<ColumnBinding> reserved_presence;

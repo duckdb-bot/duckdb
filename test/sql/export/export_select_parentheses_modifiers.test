@@ -1,0 +1,66 @@
+# name: test/sql/export/export_select_parentheses_modifiers.test
+# description: A view over a select in parentheses with clauses inside and behind it survives an export and an import
+# group: [export]
+
+statement ok
+CREATE TABLE t(i INTEGER);
+
+statement ok
+INSERT INTO t VALUES (0), (1), (2), (3);
+
+statement ok
+CREATE VIEW v AS (SELECT i FROM t ORDER BY i LIMIT 2) ORDER BY i DESC;
+
+statement ok
+CREATE VIEW nested AS ((SELECT i FROM t ORDER BY i LIMIT 3) ORDER BY i DESC LIMIT 2) ORDER BY i;
+
+# without the parentheses this text parses too, as a LIMIT with its own OFFSET
+statement ok
+CREATE VIEW limit_then_offset AS (SELECT i FROM t ORDER BY i LIMIT 2) OFFSET 1;
+
+statement ok
+CREATE MACRO m() AS TABLE (SELECT i FROM t ORDER BY i LIMIT 2) ORDER BY i DESC;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_select_parentheses_modifiers';
+
+statement ok
+DROP VIEW v;
+
+statement ok
+DROP VIEW nested;
+
+statement ok
+DROP VIEW limit_then_offset;
+
+statement ok
+DROP MACRO TABLE m;
+
+statement ok
+DROP TABLE t;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_select_parentheses_modifiers';
+
+query I
+FROM v;
+----
+1
+0
+
+query I
+FROM nested;
+----
+1
+2
+
+query I
+FROM limit_then_offset;
+----
+1
+
+query I
+FROM m();
+----
+1
+0

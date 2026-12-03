@@ -1,0 +1,167 @@
+# name: test/sql/parser/select_parentheses_modifiers_to_string.test
+# description: The text of a select in parentheses keeps the parentheses that its ORDER BY and LIMIT clauses need
+# group: [parser]
+
+statement ok
+CREATE TABLE t(i INTEGER);
+
+statement ok
+INSERT INTO t VALUES (0), (1), (2), (3);
+
+# an ORDER BY behind a LIMIT, behind another ORDER BY, and a LIMIT behind a LIMIT apply to the select in parentheses
+statement ok
+CREATE VIEW v1 AS (SELECT i FROM t ORDER BY i LIMIT 2) ORDER BY i DESC;
+
+statement ok
+CREATE VIEW v2 AS (SELECT i FROM t ORDER BY i) ORDER BY i DESC;
+
+statement ok
+CREATE VIEW v3 AS (SELECT i FROM t ORDER BY i LIMIT 3) LIMIT 2;
+
+statement ok
+CREATE VIEW v4 AS (SELECT i FROM t ORDER BY i OFFSET 1) LIMIT 2;
+
+statement ok
+CREATE VIEW v5 AS ((SELECT i FROM t ORDER BY i LIMIT 3) ORDER BY i DESC LIMIT 2) ORDER BY i;
+
+# the text of a view starts with its name, which a test configuration can qualify
+query II
+SELECT view_name, sql[position(' AS ' IN sql) + 4:] FROM duckdb_views() WHERE view_name IN ('v1', 'v2', 'v3', 'v4', 'v5') ORDER BY view_name;
+----
+v1	(SELECT i FROM t ORDER BY i LIMIT 2) ORDER BY i DESC;
+v2	(SELECT i FROM t ORDER BY i) ORDER BY i DESC;
+v3	(SELECT i FROM t ORDER BY i LIMIT 3) LIMIT 2;
+v4	(SELECT i FROM t ORDER BY i OFFSET 1) LIMIT 2;
+v5	((SELECT i FROM t ORDER BY i LIMIT 3) ORDER BY i DESC LIMIT 2) ORDER BY i;
+
+query I
+FROM v1;
+----
+1
+0
+
+query I
+FROM v2;
+----
+3
+2
+1
+0
+
+query I
+FROM v3;
+----
+0
+1
+
+query I
+FROM v4;
+----
+1
+2
+
+query I
+FROM v5;
+----
+1
+2
+
+# an OFFSET behind a LIMIT is not the offset of that LIMIT
+statement ok
+CREATE VIEW o1 AS (SELECT i FROM t ORDER BY i LIMIT 2) OFFSET 1;
+
+statement ok
+CREATE VIEW o2 AS (SELECT i FROM t ORDER BY i LIMIT 50 PERCENT) OFFSET 1;
+
+query II
+SELECT view_name, sql[position(' AS ' IN sql) + 4:] FROM duckdb_views() WHERE view_name IN ('o1', 'o2') ORDER BY view_name;
+----
+o1	(SELECT i FROM t ORDER BY i LIMIT 2) OFFSET 1;
+o2	(SELECT i FROM t ORDER BY i LIMIT (50) %) OFFSET 1;
+
+query I
+FROM o1;
+----
+1
+
+query I
+FROM o2;
+----
+1
+
+# behind a WITH clause, over a set operation, with DISTINCT and with a percentage
+statement ok
+CREATE VIEW w1 AS WITH c AS (SELECT i + 10 AS i FROM t) (SELECT i FROM c ORDER BY i LIMIT 3) ORDER BY i DESC;
+
+statement ok
+CREATE VIEW w2 AS (SELECT i FROM t UNION ALL SELECT i + 10 FROM t ORDER BY i LIMIT 5) ORDER BY i DESC LIMIT 2;
+
+statement ok
+CREATE VIEW w3 AS (SELECT DISTINCT i % 2 AS p FROM t ORDER BY p LIMIT 1) ORDER BY p DESC;
+
+statement ok
+CREATE VIEW w4 AS (SELECT i FROM t ORDER BY i LIMIT 50 PERCENT) ORDER BY i DESC;
+
+query II
+SELECT view_name, sql[position(' AS ' IN sql) + 4:] FROM duckdb_views() WHERE view_name IN ('w1', 'w2', 'w3', 'w4') ORDER BY view_name;
+----
+w1	WITH c AS (SELECT (i + 10) AS i FROM t) (SELECT i FROM c ORDER BY i LIMIT 3) ORDER BY i DESC;
+w2	((SELECT i FROM t) UNION ALL (SELECT (i + 10) FROM t) ORDER BY i LIMIT 5) ORDER BY i DESC LIMIT 2;
+w3	(SELECT DISTINCT (i % 2) AS p FROM t ORDER BY p LIMIT 1) ORDER BY p DESC;
+w4	(SELECT i FROM t ORDER BY i LIMIT (50) %) ORDER BY i DESC;
+
+query I
+FROM w1;
+----
+12
+11
+10
+
+query I
+FROM w2;
+----
+10
+3
+
+query I
+FROM w3;
+----
+0
+
+query I
+FROM w4;
+----
+1
+0
+
+# in a subquery and in a table macro
+statement ok
+CREATE VIEW s1 AS SELECT * FROM ((SELECT i FROM t ORDER BY i LIMIT 2) ORDER BY i DESC) AS s;
+
+statement ok
+CREATE MACRO m() AS TABLE (SELECT i FROM t ORDER BY i LIMIT 2) ORDER BY i DESC;
+
+query I
+SELECT sql[position(' AS ' IN sql) + 4:] FROM duckdb_views() WHERE view_name = 's1';
+----
+SELECT * FROM ((SELECT i FROM t ORDER BY i LIMIT 2) ORDER BY i DESC) AS s;
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE function_name = 'm';
+----
+(SELECT i FROM t ORDER BY i LIMIT 2) ORDER BY i DESC
+
+query I
+FROM m();
+----
+1
+0
+
+# clauses that can follow one another get no parentheses
+statement ok
+CREATE VIEW plain AS (SELECT i FROM t) ORDER BY i DESC LIMIT 2;
+
+query I
+SELECT sql[position(' AS ' IN sql) + 4:] FROM duckdb_views() WHERE view_name = 'plain';
+----
+SELECT i FROM t ORDER BY i DESC LIMIT 2;

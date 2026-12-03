@@ -43,7 +43,7 @@ SELECT l, m FROM t3;
 ----
 [99]	[text]
 
-# an index parameter, list_filter and list_reduce
+# an index parameter, list_filter and list_reduce with an initial value
 statement ok
 CREATE TABLE t4 AS SELECT 10 AS k, [1, 2] AS l, [5, 20] AS m, [1, 2] AS n;
 
@@ -54,12 +54,12 @@ statement ok
 ALTER TABLE t4 ALTER m TYPE INTEGER[] USING list_filter(m, lambda e: e > k);
 
 statement ok
-ALTER TABLE t4 ALTER n TYPE INTEGER USING list_reduce(n, lambda a, b: a + b + k);
+ALTER TABLE t4 ALTER n TYPE INTEGER USING list_reduce(n, lambda a, b: a + b + k, 0);
 
 query III
 SELECT l, m, n FROM t4;
 ----
-[12, 14]	[20]	13
+[12, 14]	[20]	23
 
 # nested lambdas, a column read twice, and a column outside the lambda as well
 statement ok

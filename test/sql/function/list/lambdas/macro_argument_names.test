@@ -494,22 +494,6 @@ SELECT t.r FROM c, tabsn([-1], x) t;
 ----
 [101]
 
-statement ok
-CREATE MACRO tfabsn(l, n) AS TABLE SELECT list_transform(l, lambda x: x.a.abs() + n) AS r;
-
-query I
-SELECT t.r FROM c, tfabsn([{'a': -1}], x) t;
-----
-[101]
-
-statement ok
-CREATE MACRO tfieldn(l, n) AS TABLE SELECT list_transform(l, lambda x: x.a + n) AS r;
-
-query I
-SELECT t.r FROM c, tfieldn([{'a': 1}], x) t;
-----
-[101]
-
 # the parameter only gets another name when an argument that the lambda uses holds that name
 
 statement ok
@@ -563,6 +547,14 @@ query I
 SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, thide(l, x) t);
 ----
 list_transform(l, (lambda x: x))
+
+statement ok
+CREATE MACRO thideinner(l, y) AS TABLE SELECT list_transform(l, lambda x: list_transform([x], lambda y: y));
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, thideinner(l, x) t);
+----
+list_transform(l, (lambda x: list_transform(list_value(x), (lambda y: y))))
 
 # the new name is one that the lambda and the arguments do not use
 
@@ -641,25 +633,96 @@ SELECT count(*) FROM xx x WHERE fieldn([{'a': 1}], x) = [105];
 ----
 1
 
-# in a subquery of the macro and in a table macro, the parameter goes before a table of the call
+# an enclosing query with a table of that name is asked when the parameter has no such field
+
+query II
+SELECT (SELECT fieldn([1], 7)), (SELECT fieldn([1], x.b)) FROM xt x;
+----
+[12]	[105]
+
+# in a subquery of the macro the parameter goes before a table of the call
 
 statement ok
 CREATE MACRO subfield(l, n) AS (SELECT list_transform(l, lambda x: x.a + n));
 
+query I
+SELECT subfield([{'a': 1}], 7) FROM xt x;
+----
+[8]
+
+# a table of the macro's own query with the name of the parameter keeps its column
+
+statement ok
+CREATE MACRO ownfrom(l, n) AS (SELECT list_transform(l, lambda x: x.a + n) FROM xt x);
+
+query III
+SELECT ownfrom([{'a': 1}], 100), ownfrom([{'a': 1}], x.b), ownfrom([1], x.b) FROM xt x;
+----
+[105]	[105]	[105]
+
+statement ok
+CREATE MACRO townfrom(l, n) AS TABLE SELECT list_transform(l, lambda x: x.a + n) AS r FROM xt x;
+
+query I
+SELECT r FROM townfrom([{'a': 1}], 100);
+----
+[105]
+
 query II
-SELECT subfield([{'a': 1}], 7), subfield([{'a': 1}], x.b) FROM xt x;
+SELECT (SELECT t.r FROM townfrom([{'a': 1}], x.b) t), (SELECT t.r FROM townfrom([1], x.b) t) FROM xt x;
 ----
-[8]	[101]
+[105]	[105]
+
+# a table in a schema with the name of the parameter, read in a subquery of the macro and in a table macro
+
+statement ok
+CREATE TABLE x.t AS SELECT {'b': 5} AS a, 100 AS k;
+
+statement ok
+CREATE MACRO schemasub(l, n) AS (SELECT list_transform(l, lambda x: x.t.a.b + n));
+
+query II
+SELECT schemasub([1], 100), schemasub([1], x.t.k) FROM x.t;
+----
+[105]	[105]
+
+statement ok
+CREATE MACRO schematable(l, n) AS TABLE SELECT list_transform(l, lambda x: x.t.a.b + n) AS r;
+
+query II
+SELECT (SELECT r FROM schematable([1], 100)), (SELECT r FROM schematable([1], x.t.k)) FROM x.t;
+----
+[105]	[105]
+
+# a function in a schema of a database, named as the parameter and its field, stays that function
+
+statement ok
+ATTACH ':memory:' AS y;
+
+statement ok
+CREATE SCHEMA y.a;
+
+statement ok
+CREATE MACRO y.a.abs() AS 1000;
+
+statement ok
+CREATE MACRO dbcall(l, n) AS list_transform(l, lambda y: y.a.abs() + n);
+
+statement ok
+CREATE TABLE cb AS SELECT 100 AS b;
+
+query III
+SELECT dbcall([{'a': -1}], 100), dbcall([{'a': -1}], y.b), dbcall([1], y.b) FROM cb y;
+----
+[1100]	[1100]	[1100]
+
+statement ok
+CREATE MACRO tdbcall(l, n) AS TABLE SELECT list_transform(l, lambda y: y.a.abs() + n) AS r;
 
 query I
-SELECT t.r FROM xt x, tfieldn([{'a': 1}], x.b) t;
+SELECT t.r FROM cb y, tdbcall([{'a': -1}], y.b) t;
 ----
-[101]
-
-query I
-SELECT t.r FROM xt x, tfabsn([{'a': -1}], x.b) t;
-----
-[101]
+[1100]
 
 require json
 

@@ -251,16 +251,6 @@ public:
 	//! vector. With binds_lambdas, an arrow in the arguments is a lambda and cannot be the JSON operator
 	void ReplaceMacroParametersInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params,
 	                                    bool binds_lambdas, bool in_subquery);
-	//! Gives a lambda parameter of a macro another name if a macro argument that is replaced in the lambda holds the
-	//! name, so that the lambda does not capture it. Returns the name the parameter has afterwards
-	Identifier RenameCapturingLambdaParameter(LambdaExpression &lambda_expr, const Identifier &name, bool in_subquery);
-	//! Renames a lambda parameter in its lambda. A lambda inside that declares the name again is renamed with it, so
-	//! what its references refer to stays the same
-	void RenameLambdaParameter(ParsedExpression &expr, const Identifier &name, const Identifier &new_name,
-	                           bool in_subquery);
-	//! Whether the binder reads the qualified reference as the lambda parameter that its first component names,
-	//! when that lambda is bound in this scope. A column of a table of that name goes first
-	bool ReadsLambdaParameter(ColumnRefExpression &col_ref);
 
 	static LogicalType GetExpressionReturnType(const Expression &expr);
 

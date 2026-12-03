@@ -89,6 +89,54 @@ static bool StartsWithName(ParsedExpression &expr, const Identifier &name) {
 	return result;
 }
 
+//! Whether the expression refers to the macro parameter. A lambda in the expression that declares the name hides it
+static bool UsesMacroParameter(ParsedExpression &expr, const Identifier &name) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::COLUMN_REF: {
+		// a parameter is a bare name, or has the name of the macro binding in front
+		auto &names = expr.Cast<ColumnRefExpression>().ColumnNames();
+		return names.back() == name &&
+		       (names.size() == 1 || names[names.size() - 2].StartsWith(DummyBinding::DUMMY_NAME));
+	}
+	case ExpressionClass::LAMBDA: {
+		auto &lambda_expr = expr.Cast<LambdaExpression>();
+		string error_message;
+		auto parameters = lambda_expr.ExtractColumnRefExpressions(error_message);
+		if (!error_message.empty()) {
+			break;
+		}
+		for (auto &parameter : parameters) {
+			if (parameter.get().Cast<ColumnRefExpression>().GetName() == name) {
+				return false;
+			}
+		}
+		return UsesMacroParameter(*lambda_expr.RightMutable(), name);
+	}
+	default:
+		break;
+	}
+	bool result = false;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { result = result || UsesMacroParameter(child, name); });
+	return result;
+}
+
+//! How the binder reads a reference in a lambda that starts with the name of a parameter of that lambda
+enum class ParameterReading : uint8_t {
+	//! As the parameter
+	PARAMETER,
+	//! As something else, such as a column of a table with that name
+	OTHER,
+	//! Only the binding of the lambda can tell
+	UNDECIDED
+};
+
+//! The references to a lambda parameter in its lambda, which get another name together with it
+struct ParameterReferences {
+	vector<reference<ColumnRefExpression>> columns;
+	vector<reference<FunctionExpression>> calls;
+};
+
 //! Whether the expression holds a reference to a lambda parameter
 static bool HasLambdaReference(const ParsedExpression &expr) {
 	if (expr.GetExpressionClass() == ExpressionClass::LAMBDA_REF) {
@@ -100,32 +148,84 @@ static bool HasLambdaReference(const ParsedExpression &expr) {
 	return result;
 }
 
-bool ExpressionBinder::ReadsLambdaParameter(ColumnRefExpression &col_ref) {
-	// qualify the reference with only the parameter in scope, as the binder does in the lambda
-	auto &name = col_ref.ColumnNames()[0];
-	vector<DummyBinding> parameter;
-	parameter.emplace_back(vector<LogicalType> {LogicalType::UNKNOWN}, vector<Identifier> {name},
-	                       name.GetIdentifierName());
-	ColumnQualifier qualifier(binder, &parameter);
-	ErrorData error;
-	auto qualified = qualifier.QualifyColumnName(col_ref, error);
-	return qualified && HasLambdaReference(*qualified);
+//! The lambda bindings in a lambda that has the name as its only parameter
+static vector<DummyBinding> ParameterInScope(const Identifier &name) {
+	vector<DummyBinding> result;
+	result.emplace_back(vector<LogicalType> {LogicalType::UNKNOWN}, vector<Identifier> {name},
+	                    name.GetIdentifierName());
+	return result;
 }
 
-void ExpressionBinder::RenameLambdaParameter(ParsedExpression &expr, const Identifier &name, const Identifier &new_name,
-                                             bool in_subquery) {
+//! How the binder reads a reference such as x.a in a lambda with a parameter x
+static ParameterReading ReadQualifiedReference(ExpressionBinder &expression_binder, ColumnRefExpression &col_ref,
+                                               bool in_subquery) {
+	if (in_subquery) {
+		// the tables of the query that holds the lambda go first, and that query is not bound yet
+		return ParameterReading::UNDECIDED;
+	}
+	// qualify the reference with only the parameter in scope, as the binder does in the lambda
+	auto parameter = ParameterInScope(col_ref.ColumnNames()[0]);
+	ColumnQualifier qualifier(expression_binder.GetBinder(), &parameter);
+	ErrorData error;
+	auto qualified = qualifier.QualifyColumnName(col_ref, error);
+	if (!qualified) {
+		return ParameterReading::UNDECIDED;
+	}
+	if (!HasLambdaReference(*qualified)) {
+		return ParameterReading::OTHER;
+	}
+	// a field that the parameter does not have is looked for in the enclosing queries
+	if (expression_binder.ScopeCount() > 1 && expression_binder.ResolveColumn(col_ref, 1).found) {
+		return ParameterReading::UNDECIDED;
+	}
+	return ParameterReading::PARAMETER;
+}
+
+//! How the binder reads the qualifier of a call such as x.f() or x.a.f() in a lambda with a parameter x
+static ParameterReading ReadCallQualifier(ExpressionBinder &expression_binder, FunctionExpression &function,
+                                          bool in_subquery) {
+	if (ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+		return ParameterReading::UNDECIDED;
+	}
+	// let the binder qualify a copy of the call with only the parameter in scope
+	auto parameter = ParameterInScope(function.GetQualifiedName().Path()[0]);
+	ColumnQualifier qualifier(expression_binder.GetBinder(), &parameter);
+	auto copy = function.Copy();
+	auto &call = copy->Cast<FunctionExpression>();
+	qualifier.QualifyFunction(call);
+	if (call.GetQualifiedName().Path().size() > 1) {
+		// a function in a schema with that name, or no function at all
+		return ParameterReading::OTHER;
+	}
+	// the qualifier is the first argument of the call now
+	if (function.GetQualifiedName().Path().size() == 2) {
+		// x.f() is a call on the parameter wherever the lambda is bound
+		return ParameterReading::PARAMETER;
+	}
+	// x.a.f() is a call on the reference x.a
+	ColumnRefExpression field(function.GetQualifiedName().Schema(), function.GetQualifiedName().Catalog());
+	return ReadQualifiedReference(expression_binder, field, in_subquery);
+}
+
+//! Collects the references to the parameter with this name in a lambda. A lambda inside that declares the name again
+//! is included, so that the two stay in step. Returns false if the reading of one reference is undecided
+static bool FindParameterReferences(ExpressionBinder &expression_binder, ParsedExpression &expr, const Identifier &name,
+                                    bool in_subquery, ParameterReferences &references) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {
 		auto &col_ref = expr.Cast<ColumnRefExpression>();
 		if (col_ref.ColumnNames()[0] != name) {
-			return;
+			return true;
 		}
-		// in the query of the macro call, x.a is a column of a table x before it is a field of the parameter
-		if (col_ref.IsQualified() && !in_subquery && !ReadsLambdaParameter(col_ref)) {
-			return;
+		// a bare name is the parameter, x.a can be a column of a table x
+		auto reading = ParameterReading::PARAMETER;
+		if (col_ref.IsQualified()) {
+			reading = ReadQualifiedReference(expression_binder, col_ref, in_subquery);
 		}
-		col_ref.ColumnNamesMutable()[0] = new_name;
-		return;
+		if (reading == ParameterReading::PARAMETER) {
+			references.columns.push_back(col_ref);
+		}
+		return reading != ParameterReading::UNDECIDED;
 	}
 	case ExpressionClass::FUNCTION: {
 		auto &function = expr.Cast<FunctionExpression>();
@@ -133,53 +233,50 @@ void ExpressionBinder::RenameLambdaParameter(ParsedExpression &expr, const Ident
 		if (!qualifier || *qualifier != name) {
 			break;
 		}
-		// the call is made on the parameter, as in x.lower(), if the function is found without the qualifier
-		EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function.FunctionName()));
-		if (!GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL)) {
-			break;
+		auto reading = ReadCallQualifier(expression_binder, function, in_subquery);
+		if (reading == ParameterReading::UNDECIDED) {
+			return false;
 		}
-		if (function.GetQualifiedName().Path().size() > 2 && !in_subquery) {
-			// a longer qualifier is a reference of its own, as in x.a.lower()
-			ColumnRefExpression called_on(function.GetQualifiedName().Schema(), function.GetQualifiedName().Catalog());
-			if (!ReadsLambdaParameter(called_on)) {
-				break;
-			}
+		if (reading == ParameterReading::PARAMETER) {
+			references.calls.push_back(function);
 		}
-		auto path = function.GetQualifiedName().Path();
-		path[0] = new_name;
-		function.SetQualifiedName(QualifiedName::FromPath(std::move(path)));
 		break;
 	}
 	default:
 		break;
 	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](ParsedExpression &child) { RenameLambdaParameter(child, name, new_name, in_subquery); });
+	bool decided = true;
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) {
+		decided = FindParameterReferences(expression_binder, child, name, in_subquery, references) && decided;
+	});
+	return decided;
 }
 
-Identifier ExpressionBinder::RenameCapturingLambdaParameter(LambdaExpression &lambda_expr, const Identifier &name,
-                                                            bool in_subquery) {
-	D_ASSERT(macro_binding && macro_binding->arguments);
-	auto &parameter_names = macro_binding->GetColumnNames();
-	auto &arguments = *macro_binding->arguments;
-	identifier_set_t own_names;
-	CollectNames(*lambda_expr.LeftMutable(), own_names);
-	identifier_set_t used_names;
-	CollectNames(*lambda_expr.RightMutable(), used_names);
+//! Gives a lambda parameter of a macro another name if a macro argument that is replaced in the lambda holds the
+//! name, so that the lambda does not capture it. Returns the name the parameter has afterwards
+static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_binder, LambdaExpression &lambda_expr,
+                                                 const Identifier &name, bool in_subquery) {
+	auto &macro_binding = *expression_binder.macro_binding;
+	D_ASSERT(macro_binding.arguments);
+	auto &parameter_names = macro_binding.GetColumnNames();
+	auto &arguments = *macro_binding.arguments;
 	bool captures = false;
 	for (idx_t i = 0; i < arguments.size() && !captures; i++) {
-		if (used_names.find(parameter_names[i]) == used_names.end() ||
-		    own_names.find(parameter_names[i]) != own_names.end()) {
-			// the lambda does not use the parameter of this argument, or hides it with a parameter of its own
-			continue;
-		}
-		captures = StartsWithName(*arguments[i], name);
+		// an argument ends up in the lambda if the lambda refers to its macro parameter
+		captures = UsesMacroParameter(lambda_expr, parameter_names[i]) && StartsWithName(*arguments[i], name);
 	}
 	if (!captures) {
 		return name;
 	}
+	ParameterReferences references;
+	if (!FindParameterReferences(expression_binder, *lambda_expr.LeftMutable(), name, in_subquery, references) ||
+	    !FindParameterReferences(expression_binder, *lambda_expr.RightMutable(), name, in_subquery, references)) {
+		// renaming could change what a reference in the lambda reads, so the parameter keeps its name
+		return name;
+	}
 	// a name that neither the lambda nor an argument uses
-	used_names.insert(own_names.begin(), own_names.end());
+	identifier_set_t used_names;
+	CollectNames(lambda_expr, used_names);
 	for (auto &argument : arguments) {
 		CollectNames(*argument, used_names);
 	}
@@ -187,8 +284,14 @@ Identifier ExpressionBinder::RenameCapturingLambdaParameter(LambdaExpression &la
 	for (idx_t suffix = 1; used_names.find(new_name) != used_names.end(); suffix++) {
 		new_name = Identifier("__lambda_" + name.GetIdentifierName() + "_" + to_string(suffix));
 	}
-	RenameLambdaParameter(*lambda_expr.LeftMutable(), name, new_name, in_subquery);
-	RenameLambdaParameter(*lambda_expr.RightMutable(), name, new_name, in_subquery);
+	for (auto &col_ref : references.columns) {
+		col_ref.get().ColumnNamesMutable()[0] = new_name;
+	}
+	for (auto &function : references.calls) {
+		auto path = function.get().GetQualifiedName().Path();
+		path[0] = new_name;
+		function.get().SetQualifiedName(QualifiedName::FromPath(std::move(path)));
+	}
 	return new_name;
 }
 
@@ -223,7 +326,7 @@ void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &functi
 			auto parameter_name = column_ref_expr.get().Cast<ColumnRefExpression>().GetName();
 			if (is_lambda) {
 				// a name in a macro argument refers to what it refers to at the macro call, not to this parameter
-				parameter_name = RenameCapturingLambdaParameter(lambda_expr, parameter_name, in_subquery);
+				parameter_name = RenameCapturingLambdaParameter(*this, lambda_expr, parameter_name, in_subquery);
 			}
 			lambda_params.back().emplace(parameter_name);
 		}

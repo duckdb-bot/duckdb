@@ -276,12 +276,7 @@ QualifiedName Binder::BindTableName(CatalogEntryRetriever &retriever, const Qual
 			catalog = DatabaseManager::GetDefaultDatabase(retriever.GetContext());
 		}
 	}
-	auto result = QualifiedName::FromCatalogSchema(std::move(catalog), std::move(schema_path), resolved.Name());
-	auto catalog_entry = Catalog::GetCatalogEntry(retriever, result.Catalog());
-	if (catalog_entry) {
-		catalog_entry->CheckNestedSchemaSupport(result, CatalogType::TABLE_ENTRY);
-	}
-	return result;
+	return QualifiedName::FromCatalogSchema(std::move(catalog), std::move(schema_path), resolved.Name());
 }
 
 QualifiedName Binder::BindTableName(const QualifiedName &name) {
@@ -595,6 +590,20 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			} else {
 				storage_manager.CheckQueryDecimalsAreSupported(*function->Cast<TableMacroFunction>().query_node);
 			}
+			for (const auto &type : function->types) {
+				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters");
+			}
+			storage_manager.CheckEmptyMemberNamesAreSupported(function->return_type, "macro return types");
+			for (auto &default_parameter : function->default_parameters) {
+				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*default_parameter.second);
+			}
+			if (info.type == CatalogType::MACRO_ENTRY) {
+				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(
+				    *function->Cast<ScalarMacroFunction>().expression);
+			} else {
+				storage_manager.CheckQueryEmptyMemberNamesAreSupported(
+				    *function->Cast<TableMacroFunction>().query_node);
+			}
 		}
 
 		vector<LogicalType> dummy_types;
@@ -763,6 +772,10 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 			string msg = "CREATE TRIGGER is only supported for storage versions v2.0.0 and higher.\n";
 			msg += "Use an in-memory database, ATTACH with (STORAGE_VERSION v2.0.0)";
 			throw BinderException(msg);
+		}
+		if (!create_trigger_info.temporary && !attached.IsTemporary() && create_trigger_info.trigger_action) {
+			// the trigger action is stored
+			storage_manager.CheckQueryEmptyMemberNamesAreSupported(*create_trigger_info.trigger_action);
 		}
 	}
 
@@ -970,6 +983,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			auto &attached = schema.ParentCatalog().GetAttached();
 			if (!attached.IsTemporary() && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckQueryDecimalsAreSupported(*base.query->node);
+				attached.GetStorageManager().CheckQueryEmptyMemberNamesAreSupported(*base.query->node);
 			}
 		}
 		BindCreateViewInfo(base);
@@ -1099,6 +1113,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			auto &attached = catalog.GetAttached();
 			if (!create_type_info.temporary && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckDecimalWidthIsSupported(create_type_info.type);
+				attached.GetStorageManager().CheckEmptyMemberNamesAreSupported(create_type_info.type, "types");
 			}
 		}
 		break;

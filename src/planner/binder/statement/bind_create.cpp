@@ -544,14 +544,12 @@ void Binder::CheckStorageVersion(Catalog &catalog, CreateInfo &info) {
 			if (info.temporary || !attached.HasStorageManager()) {
 				continue;
 			}
-			// the defaults of a macro that is in a catalog are constants
+			// the defaults of a macro that is in a catalog are folded values, bound here for their types
 			vector<LogicalType> default_value_types;
 			for (auto &default_parameter : function->default_parameters) {
-				auto &default_expr = *default_parameter.second;
-				if (default_expr.GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
-					default_value_types.push_back(
-					    default_expr.Cast<ConstantExpression>().GetLiteral().ToValue().type());
-				}
+				ConstantBinder default_binder(*this, context, "Default value");
+				auto default_expr = default_parameter.second->Copy();
+				default_value_types.push_back(default_binder.Bind(default_expr)->GetReturnType());
 			}
 			CheckMacroFunctionStorageVersion(attached.GetStorageManager(), info.type, *function, default_value_types);
 		}

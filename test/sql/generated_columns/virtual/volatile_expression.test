@@ -76,6 +76,53 @@ SELECT y FROM s;
 ----
 50
 
+# a volatile expression that fails is reported when the column is read
+statement ok
+CREATE TEMP TABLE r(x VARCHAR, y INTEGER AS (CASE WHEN random() < 2 THEN x::INTEGER ELSE 1 END));
+
+statement ok
+INSERT INTO r VALUES ('bad');
+
+query I
+SELECT count(*) FROM r;
+----
+1
+
+statement error
+SELECT y FROM r;
+----
+Could not convert string 'bad'
+
+# and so is currval before the first value of its sequence
+statement ok
+CREATE SEQUENCE unused;
+
+statement ok
+CREATE TEMP TABLE u(x INTEGER, y BIGINT AS (currval('unused')));
+
+statement ok
+INSERT INTO u VALUES (1);
+
+statement error
+SELECT y FROM u;
+----
+sequence is not yet defined
+
+# a sequence in the database of the table is left alone as well
+statement ok
+CREATE SEQUENCE same_database;
+
+statement ok
+CREATE TABLE d(x INTEGER, y BIGINT AS (nextval('same_database')));
+
+statement ok
+INSERT INTO d VALUES (1);
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'same_database';
+----
+NULL
+
 # a generated column that is not volatile is still computed when a row is appended
 statement ok
 CREATE TEMP TABLE c(x VARCHAR, y INTEGER AS (x::INTEGER));

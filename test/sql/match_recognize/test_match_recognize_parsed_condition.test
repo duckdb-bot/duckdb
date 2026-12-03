@@ -40,9 +40,9 @@ FROM s MATCH_RECOGNIZE (
 statement error
 FROM s MATCH_RECOGNIZE (
     ORDER BY id MEASURES count(*) AS n PATTERN (A B)
- DEFINE B AS list_transform([PREV(A.v)], lambda y: y, lambda z: z) IS NOT NULL)
+ DEFINE B AS list_transform([PREV(A.v, 1)], lambda y: y, lambda z: z) IS NOT NULL)
 ----
-<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\(prev\(A\.v\)\), \(lambda y: y\), \(lambda z: z\)\)'.*
+<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\(prev\(A\.v, (1|\$[0-9]+)\)\), \(lambda y: y\), \(lambda z: z\)\)'.*
 
 statement error
 FROM s MATCH_RECOGNIZE (

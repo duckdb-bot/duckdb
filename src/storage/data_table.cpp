@@ -291,7 +291,7 @@ void DataTable::InitializeScan(ClientContext &context, DuckTransaction &transact
 void DataTable::InitializeScanWithOffset(DuckTransaction &transaction, TableScanState &state,
                                          const vector<StorageIndex> &column_ids, idx_t start_row, idx_t end_row) {
 	state.Initialize(column_ids);
-	row_groups->InitializeScanWithOffset(QueryContext(), state.table_state, column_ids, start_row, end_row);
+	row_groups->InitializeScanWithOffset(db.GetContext(), state.table_state, column_ids, start_row, end_row);
 }
 
 idx_t DataTable::GetRowGroupSize() const {
@@ -525,7 +525,7 @@ void DataTable::RebuildIndexes() {
 		CreateIndexScanState state;
 		auto scan_type = TableScanType::TABLE_SCAN_COMMITTED_ROWS;
 		state.Initialize(scan_column_ids, nullptr);
-		QueryContext context;
+		Context &context = db.GetContext();
 		row_groups->InitializeScan(context, state.table_state, scan_column_ids, nullptr);
 		row_groups->InitializeCreateIndexScan(state);
 
@@ -612,6 +612,7 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	if (!has_local) {
 		// All committed rows — fast path (common case).
 		row_groups->Fetch(transaction, result, column_ids, row_identifiers, fetch_count, state);
+		RowGroup::VerifyScannedValues(result);
 		return;
 	}
 
@@ -646,8 +647,7 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	local_chunk.Initialize(allocator, result.GetTypes());
 	Vector local_row_ids(row_identifiers, local_sel, local_count);
 	local_row_ids.Flatten();
-	ColumnFetchState local_fetch_state;
-	local_fetch_state.context = state.context;
+	ColumnFetchState local_fetch_state(state.context);
 	local_storage.FetchChunk(*this, local_row_ids, local_count, column_ids, local_chunk, local_fetch_state);
 
 	// Append local rows after committed rows in the result.
@@ -668,6 +668,7 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	for (idx_t col = 0; col < result.ColumnCount(); col++) {
 		result.data[col].Slice(inv_perm, fetch_count);
 	}
+	RowGroup::VerifyScannedValues(result);
 }
 
 void DataTable::FetchCommitted(DataChunk &result, const vector<StorageIndex> &column_ids, const Vector &row_identifiers,
@@ -1388,9 +1389,8 @@ void DataTable::RevertAppend(DuckTransaction &transaction, idx_t start_row, idx_
 //===--------------------------------------------------------------------===//
 // Indexes
 //===--------------------------------------------------------------------===//
-void DataTable::RemoveFromIndexes(const QueryContext &context, Vector &row_identifiers, idx_t count,
-                                  IndexRemovalType removal_type, optional_idx active_checkpoint,
-                                  VisibilityBound bound) {
+void DataTable::RemoveFromIndexes(Context &context, Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
+                                  optional_idx active_checkpoint, VisibilityBound bound) {
 	row_groups->RemoveFromIndexes(context, info->indexes, row_identifiers, count, removal_type, active_checkpoint,
 	                              bound);
 }
@@ -1496,7 +1496,7 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 		if (is_transaction_delete) {
 			if (state.has_delete_constraints) {
 				// Verify any delete constraints.
-				ColumnFetchState fetch_state;
+				ColumnFetchState fetch_state(context);
 				local_storage.FetchChunk(*this, offset_ids, current_count, state.col_ids, state.verify_chunk,
 				                         fetch_state);
 				VerifyDeleteConstraints(storage, state, context, state.verify_chunk);
@@ -1508,7 +1508,7 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 		// This is a regular DELETE.
 		if (state.has_delete_constraints) {
 			// Verify any delete constraints.
-			ColumnFetchState fetch_state;
+			ColumnFetchState fetch_state(context);
 			Fetch(transaction, state.verify_chunk, state.col_ids, offset_ids, current_count, fetch_state);
 			VerifyDeleteConstraints(storage, state, context, state.verify_chunk);
 		}
@@ -1593,9 +1593,6 @@ void DataTable::VerifyUpdateConstraints(ConstraintState &state, ClientContext &c
 			throw NotImplementedException("Constraint type not implemented!");
 		}
 	}
-	// Ensure that we never call UPDATE for indexed columns.
-	// Instead, we must rewrite these updates into DELETE + INSERT.
-	info->indexes.VerifyUpdate(column_ids);
 }
 
 unique_ptr<TableUpdateState> DataTable::InitializeUpdate(TableCatalogEntry &table, ClientContext &context,
@@ -1626,6 +1623,9 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 
 	// first verify that no constraints are violated
 	VerifyUpdateConstraints(*state.constraint_state, context, updates, column_ids);
+	// Ensure that we never call UPDATE for indexed columns.
+	// Instead, we must rewrite these updates into DELETE + INSERT.
+	info->indexes.VerifyUpdate(column_ids);
 
 	// now perform the actual update
 	Vector row_ids_slice(LogicalType::BIGINT);
@@ -1635,11 +1635,17 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 	SelectionVector sel_local_update(count), sel_global_update(count);
 	idx_t n_local_update = 0;
 	idx_t n_global_update = 0;
-	for (auto row_id : row_ids.Values<row_t>()) {
-		if (row_id.GetValue() >= MAX_ROW_ID) {
-			sel_local_update.set_index(n_local_update++, row_id.GetIndex());
+	auto ids = row_ids.Values<row_t>();
+	for (idx_t i = 0; i < count; i++) {
+		auto row_id = ids[i].GetValue();
+		if (i + 1 < count && ids[i + 1].GetValue() == row_id) {
+			// of adjacent entries for the same row only the last one is written, all of them were checked above
+			continue;
+		}
+		if (row_id >= MAX_ROW_ID) {
+			sel_local_update.set_index(n_local_update++, i);
 		} else {
-			sel_global_update.set_index(n_global_update++, row_id.GetIndex());
+			sel_global_update.set_index(n_global_update++, i);
 		}
 	}
 
@@ -1841,7 +1847,7 @@ idx_t DataTable::GetRowGroupCountWithLocalStorage(ClientContext &context) {
 //===--------------------------------------------------------------------===//
 // Column Segment Info
 //===--------------------------------------------------------------------===//
-vector<ColumnSegmentInfo> DataTable::GetColumnSegmentInfo(const QueryContext &context,
+vector<ColumnSegmentInfo> DataTable::GetColumnSegmentInfo(Context &context,
                                                           const ColumnSegmentInfoScanOptions &options) {
 	return row_groups->GetColumnSegmentInfo(context, options);
 }
@@ -1850,7 +1856,7 @@ void DataTable::InitializeColumnSegmentInfoScan(ColumnSegmentInfoScanState &stat
 	row_groups->InitializeColumnSegmentInfoScan(state);
 }
 
-bool DataTable::ScanColumnSegmentInfo(const QueryContext &context, ColumnSegmentInfoScanState &state,
+bool DataTable::ScanColumnSegmentInfo(Context &context, ColumnSegmentInfoScanState &state,
                                       vector<ColumnSegmentInfo> &result) {
 	return row_groups->ScanColumnSegmentInfo(context, state, result);
 }

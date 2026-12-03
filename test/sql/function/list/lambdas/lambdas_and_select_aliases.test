@@ -1,0 +1,283 @@
+# name: test/sql/function/list/lambdas/lambdas_and_select_aliases.test
+# description: A SELECT alias named in a lambda body keeps the names it was written with
+# group: [lambdas]
+
+statement ok
+CREATE TABLE t (i INTEGER, l INTEGER[]);
+
+statement ok
+INSERT INTO t VALUES (0, [10]), (1, [10]), (2, [10]);
+
+# a stands for x + 1 where x is the alias of i, also inside a lambda with a parameter x
+
+query III
+SELECT i AS x, x + 1 AS a, list_transform(l, lambda x: a) FROM t ORDER BY i;
+----
+0	1	[1]
+1	2	[2]
+2	3	[3]
+
+# what is written in the lambda body still reads the parameter
+
+query III
+SELECT i AS x, x + 1 AS a, list_transform(l, lambda x: a + x) FROM t ORDER BY i;
+----
+0	1	[11]
+1	2	[12]
+2	3	[13]
+
+query III
+SELECT i AS x, x + 1 AS a, list_transform(l, lambda a: a) FROM t ORDER BY i;
+----
+0	1	[10]
+1	2	[10]
+2	3	[10]
+
+# an alias that names another alias
+
+query IIII
+SELECT i AS x, x + 1 AS a, a * 2 AS b, list_transform(l, lambda a: b + a) FROM t ORDER BY i;
+----
+0	1	2	[12]
+1	2	4	[14]
+2	3	6	[16]
+
+# several parameters, and the index parameter
+
+query IIII
+SELECT i AS x, i * 10 AS y, x + y AS a, list_transform(l, lambda x, y: a) FROM t ORDER BY i;
+----
+0	0	0	[0]
+1	10	11	[11]
+2	20	22	[22]
+
+query III
+SELECT i AS idx, idx + 1 AS a, list_transform(l, lambda v, idx: a) FROM t ORDER BY i;
+----
+0	1	[1]
+1	2	[2]
+2	3	[3]
+
+# lambdas inside each other, the name belongs to the outer one, the inner one, or is read next to the alias
+
+query III
+SELECT i AS x, x + 1 AS a, list_transform(l, lambda x: list_transform([x], lambda y: a + y)[1]) FROM t ORDER BY i;
+----
+0	1	[11]
+1	2	[12]
+2	3	[13]
+
+query III
+SELECT i AS x, x + 1 AS a, list_transform(l, lambda y: list_transform([y], lambda x: a + x)[1]) FROM t ORDER BY i;
+----
+0	1	[11]
+1	2	[12]
+2	3	[13]
+
+query III
+SELECT i AS x, x + 1 AS a, list_transform(l, lambda x: list_transform([1], lambda y: a + x + y)[1]) FROM t ORDER BY i;
+----
+0	1	[12]
+1	2	[13]
+2	3	[14]
+
+# the alias holds a lambda of its own, which reads another alias
+
+query III
+SELECT i AS x, list_transform(l, lambda q: q + x) AS a, list_transform(l, lambda x: a[1] + x) FROM t ORDER BY i;
+----
+0	[10]	[20]
+1	[11]	[21]
+2	[12]	[22]
+
+query III
+SELECT
+	i AS x,
+	list_transform(l, lambda q, k: q + x + k) AS a,
+	list_transform(l, lambda x, k: list_transform(a, lambda z: z + x + k)[1])
+FROM t
+ORDER BY i;
+----
+0	[11]	[22]
+1	[12]	[23]
+2	[13]	[24]
+
+# the alias holds a lambda that names an alias, and is itself named in a lambda
+
+query IIII
+SELECT i AS x, x + 1 AS a, list_transform(l, lambda x: a) AS b, list_transform(l, lambda a: b[1] + a) FROM t ORDER BY i;
+----
+0	1	[1]	[11]
+1	2	[2]	[12]
+2	3	[3]	[13]
+
+# other functions that take a lambda
+
+query III
+SELECT i AS x, x + 1 AS a, [a + x FOR x IN l] FROM t ORDER BY i;
+----
+0	1	[11]
+1	2	[12]
+2	3	[13]
+
+query III
+SELECT i AS x, x + 1 AS a, list_reduce(l, lambda x, y: x + y + a, 0) FROM t ORDER BY i;
+----
+0	1	11
+1	2	12
+2	3	13
+
+query III
+SELECT i AS x, x + 1 AS a, list_filter(l, lambda x: a = 2) FROM t ORDER BY i;
+----
+0	1	[]
+1	2	[10]
+2	3	[]
+
+# the alias holds a macro call
+
+statement ok
+CREATE MACRO add_one(v) AS v + 1;
+
+query III
+SELECT i AS x, add_one(x) AS a, list_transform(l, lambda x: a) FROM t ORDER BY i;
+----
+0	1	[1]
+1	2	[2]
+2	3	[3]
+
+# the alias written with the alias qualifier
+
+query III
+SELECT i AS x, alias.x + 1 AS a, list_transform(l, lambda alias: a) FROM t ORDER BY i;
+----
+0	1	[1]
+1	2	[2]
+2	3	[3]
+
+query III
+SELECT i AS x, x + 1 AS a, list_transform(l, lambda x: alias.a) FROM t ORDER BY i;
+----
+0	1	[1]
+1	2	[2]
+2	3	[3]
+
+# the other clauses that can name an alias
+
+query II
+SELECT i AS x, x + 1 AS a FROM t WHERE list_transform(l, lambda x: a)[1] = 2;
+----
+1	2
+
+query II
+SELECT i AS x, x + 1 AS a FROM t WHERE list_transform(l, lambda y: list_transform([y], lambda x: a)[1])[1] = 2;
+----
+1	2
+
+query II
+SELECT i AS x, x + 1 AS a FROM t GROUP BY i HAVING list_transform([10], lambda x: a)[1] = 2;
+----
+1	2
+
+query III
+SELECT i AS x, x + 1 AS a, row_number() OVER (ORDER BY i) FROM t QUALIFY list_transform(l, lambda x: a)[1] = 2;
+----
+1	2	2
+
+query II
+SELECT i AS x, x + 1 AS a FROM t ORDER BY list_transform(l, lambda x: -a)[1];
+----
+2	3
+1	2
+0	1
+
+query II
+SELECT DISTINCT ON (list_transform(l, lambda x: a)) i AS x, x + 1 AS a FROM t ORDER BY i;
+----
+0	1
+1	2
+2	3
+
+query III
+SELECT i AS x, x + 1 AS a, count(*) OVER (PARTITION BY list_transform(l, lambda x: a)) FROM t ORDER BY i;
+----
+0	1	1
+1	2	1
+2	3	1
+
+query III
+SELECT i AS x, x + 1 AS a, sum(i) FILTER (WHERE list_transform(l, lambda x: a)[1] = 2) FROM t GROUP BY i ORDER BY i;
+----
+0	1	NULL
+1	2	1
+2	3	NULL
+
+# groups, aggregates and windows
+
+query III
+SELECT i AS x, x + 1 AS a, list_transform(l, lambda x: a) FROM t GROUP BY ALL ORDER BY i;
+----
+0	1	[1]
+1	2	[2]
+2	3	[3]
+
+query III
+SELECT i AS x, x + 1 AS a, list_transform(l, lambda x: a) FROM t GROUP BY x, l ORDER BY i;
+----
+0	1	[1]
+1	2	[2]
+2	3	[3]
+
+query III
+SELECT sum(i) AS x, x + 1 AS a, list_transform([10], lambda x: a) FROM t;
+----
+3	4	[4]
+
+query III
+SELECT i AS x, x + 1 AS a, list_transform([10], lambda x: sum(a)) FROM t GROUP BY i ORDER BY i;
+----
+0	1	[1]
+1	2	[2]
+2	3	[3]
+
+# the lambda of the alias is its own, also inside an aggregate that cannot read the parameter around it
+
+query III
+SELECT i AS x, list_transform(l, lambda q: q + x) AS a, list_transform([10], lambda x: sum(a[1]))
+FROM t
+GROUP BY i, l
+ORDER BY i;
+----
+0	[10]	[10]
+1	[11]	[11]
+2	[12]	[12]
+
+# and after the alias the aggregate still cannot read that parameter
+
+statement error
+SELECT i AS x, x + 1 AS a, list_transform([10], lambda x: sum(a + x)) FROM t GROUP BY i;
+----
+Binder Error: aggregate functions cannot reference lambda parameters
+
+query III
+SELECT i AS x, sum(x) OVER (ORDER BY i) AS a, list_transform(l, lambda x: a) FROM t ORDER BY i;
+----
+0	0	[0]
+1	1	[1]
+2	3	[3]
+
+# the alias reads a column of the enclosing query
+
+query II
+SELECT s.a, s.r FROM t, LATERAL (SELECT i + 1 AS a, list_transform(l, lambda i: a) AS r) s ORDER BY 1;
+----
+1	[1]
+2	[2]
+3	[3]
+
+query II
+SELECT i, (SELECT r FROM (SELECT i + 1 AS a, list_transform(l, lambda i: a) AS r)) FROM t ORDER BY i;
+----
+0	[1]
+1	[2]
+2	[3]

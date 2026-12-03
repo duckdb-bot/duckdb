@@ -135,6 +135,28 @@ BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
 	return BindResult(std::move(bound_lambda));
 }
 
+BindResult ExpressionBinder::BindOutsideLambdas(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth,
+                                                bool root_expression) {
+	// the lambdas that are bound right now do not contain this expression, so it does not see their parameters
+	struct LambdaBindingsSetAside {
+		explicit LambdaBindingsSetAside(ExpressionBinder &binder_p)
+		    : binder(binder_p), lambda_bindings(binder.lambda_bindings),
+		      inaccessible_count(binder.inaccessible_lambda_binding_count) {
+			binder.lambda_bindings = nullptr;
+			binder.inaccessible_lambda_binding_count = 0;
+		}
+		~LambdaBindingsSetAside() {
+			binder.lambda_bindings = lambda_bindings;
+			binder.inaccessible_lambda_binding_count = inaccessible_count;
+		}
+		ExpressionBinder &binder;
+		optional_ptr<vector<DummyBinding>> lambda_bindings;
+		idx_t inaccessible_count;
+	};
+	LambdaBindingsSetAside set_aside(*this);
+	return BindExpression(expr_ptr, depth, root_expression);
+}
+
 void ExpressionBinder::TransformCapturedLambdaColumn(unique_ptr<Expression> &original,
                                                      unique_ptr<Expression> &replacement,
                                                      BoundLambdaExpression &bound_lambda_expr,

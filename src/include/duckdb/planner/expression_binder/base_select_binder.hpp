@@ -48,8 +48,6 @@ protected:
 	virtual BindResult BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression);
 
 	ProjectionIndex TryBindGroup(ParsedExpression &expr);
-	//! The bound expression of a group, if it is bound already
-	optional_ptr<const Expression> BoundGroup(ProjectionIndex group_index);
 	ProjectionIndex FindGroup(ParsedExpression &expr);
 	bool MatchesGroup(ParsedExpression &expr) override;
 	bool MatchesGroupWithoutSubquery(ParsedExpression &expr) override;

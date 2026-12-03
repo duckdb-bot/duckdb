@@ -247,6 +247,29 @@ FROM (SELECT 99 AS k) o;
 ----
 1	1
 
+# the call of a macro is not looked at, as the macro can leave an argument out, so a group with it is still found
+
+statement ok
+CREATE MACRO first_argument(l, c) AS l;
+
+query III
+SELECT list_transform([7], lambda p: first_argument([i], p)),
+	list_transform([7], lambda p: first_argument([i], lambda x: p)),
+	list_transform([7], lambda p: grouping(first_argument([i], p)))
+FROM t GROUP BY first_argument([i], p), first_argument([i], lambda x: p) ORDER BY 1;
+----
+[[0]]	[[0]]	[0]
+[[1]]	[[1]]	[0]
+[[2]]	[[2]]	[0]
+
+# a parameter next to such a call is read
+
+query I
+SELECT (SELECT list_transform([1], lambda k: k + first_argument(5, 6)) FROM range(1) GROUP BY k + first_argument(5, 6))
+FROM (SELECT 99 AS k) o;
+----
+[6]
+
 # GROUPING of a lambda parameter is refused whatever else has that name
 
 statement error
@@ -316,17 +339,7 @@ FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY json_array(k -> 'f');
 ----
 must be a grouping column
 
-# so is an arrow that a macro hands to such a function, and one in a lambda of the group
-
-statement ok
-CREATE MACRO json_wrap(v) AS json_array(v);
-
-query II
-SELECT list_transform(['{"f": 1}'::JSON], lambda k: json_wrap(k -> 'f')),
-	list_transform([1], lambda x: json_wrap(k -> 'f'))
-FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY json_wrap(k -> 'f');
-----
-[[1]]	[[99]]
+# so is an arrow in a lambda of the group, next to a lambda of that name, on a generated column and on a field
 
 query II
 SELECT list_transform(['{"f": 1}'::JSON], lambda k: list_transform([1], lambda y: json_array(k -> 'f'))),
@@ -334,3 +347,35 @@ SELECT list_transform(['{"f": 1}'::JSON], lambda k: list_transform([1], lambda y
 FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY list_transform([1], lambda y: json_array(k -> 'f'));
 ----
 [[[1]]]	[[[99]]]
+
+query I
+SELECT list_transform(['{"f": 1}'::JSON], lambda k: list_transform([k -> 'f'], lambda k: k))
+FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY list_transform([k -> 'f'], lambda k: k);
+----
+[[1]]
+
+statement ok
+CREATE TABLE gen_t(j VARCHAR, k JSON GENERATED ALWAYS AS (CAST(j || '' AS JSON)));
+
+statement ok
+INSERT INTO gen_t(j) VALUES ('{"f": 99}');
+
+query I
+SELECT list_transform(['{"f": 1}'::JSON], lambda k: json_array(k -> 'f')) FROM gen_t GROUP BY json_array(k -> 'f');
+----
+[[1]]
+
+query I
+SELECT (SELECT list_transform([{'k': '{"f": 1}'::JSON}], lambda s: json_array(s.k -> 'f'))
+	FROM range(1) GROUP BY json_array(s.k -> 'f'))
+FROM (SELECT {'k': '{"f": 99}'::JSON} AS s) o;
+----
+[[1]]
+
+# and GROUPING of it in a subquery of the query that groups by it
+
+statement error
+SELECT (SELECT list_transform(['{"f": 1}'::JSON], lambda k: grouping(json_array(k -> 'f'))))
+FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY json_array(k -> 'f');
+----
+GROUPING statement cannot be used without groups

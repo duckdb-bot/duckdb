@@ -102,3 +102,29 @@ FROM range(3) t(i) GROUP BY without_arrow([i], x -> x * 2) ORDER BY 1;
 [[0]]
 [[1]]
 [[2]]
+
+# nor is the group lost where it reads a column with the name of the arrow, or has a lambda of its own with it
+
+statement ok
+CREATE MACRO concat_second(l, c, f) AS list_concat(l, [c]);
+
+statement ok
+CREATE MACRO own_lambda(l, f) AS list_transform(l, lambda x: x);
+
+query II
+SELECT list_transform([7], lambda x: concat_second([i], t.x, x -> x * 2)),
+	list_transform([7], lambda x: grouping(concat_second([i], t.x, x -> x * 2)))
+FROM (VALUES (0, 99), (1, 99), (2, 99)) t(i, x) GROUP BY concat_second([i], t.x, x -> x * 2) ORDER BY 1;
+----
+[[0, 99]]	[0]
+[[1, 99]]	[0]
+[[2, 99]]	[0]
+
+query II
+SELECT list_transform([7], lambda p: own_lambda([i], x -> p)),
+	list_transform([7], lambda p: grouping(own_lambda([i], x -> p)))
+FROM range(3) t(i) GROUP BY own_lambda([i], x -> p) ORDER BY 1;
+----
+[[0]]	[0]
+[[1]]	[0]
+[[2]]	[0]

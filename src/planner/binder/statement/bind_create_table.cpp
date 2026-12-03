@@ -660,20 +660,25 @@ static void BindCreateTableConstraints(CreateTableInfo &create_info, CatalogEntr
 	}
 }
 
-static void VerifyStoredExpressionDecimals(const StorageManager &storage_manager, const CreateTableInfo &info) {
+static void VerifyStoredExpressions(const StorageManager &storage_manager, const CreateTableInfo &info) {
 	// the default, generated and check expressions are written to the catalog, as are the generated column types
 	for (auto &col_def : info.columns.Logical()) {
 		if (col_def.Generated()) {
 			storage_manager.CheckDecimalWidthIsSupported(col_def.Type());
 			storage_manager.CheckExpressionDecimalsAreSupported(col_def.GeneratedExpression());
+			storage_manager.CheckEmptyMemberNamesAreSupported(col_def.Type(), "columns");
+			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(col_def.GeneratedExpression());
 		}
 		if (col_def.HasDefaultValue()) {
 			storage_manager.CheckExpressionDecimalsAreSupported(col_def.DefaultValue());
+			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(col_def.DefaultValue());
 		}
 	}
 	for (auto &constraint : info.constraints) {
 		if (constraint->type == ConstraintType::CHECK) {
 			storage_manager.CheckExpressionDecimalsAreSupported(*constraint->Cast<CheckConstraint>().expression);
+			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(
+			    *constraint->Cast<CheckConstraint>().expression);
 		}
 	}
 }
@@ -827,7 +832,7 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 	auto &catalog = schema.ParentCatalog();
 	if (catalog.IsDuckCatalog() && !catalog.InMemory()) {
 		// a new table writes every expression it holds, ALTER TABLE checks the ones it adds
-		VerifyStoredExpressionDecimals(StorageManager::Get(catalog), result->Base());
+		VerifyStoredExpressions(StorageManager::Get(catalog), result->Base());
 	}
 	return result;
 }

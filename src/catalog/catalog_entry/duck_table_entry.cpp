@@ -142,24 +142,6 @@ DuckTableEntry::DuckTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, Bou
 		return;
 	}
 
-	// the default, generated and check expressions are written to the catalog, as are the generated column types
-	auto &storage_manager = catalog.GetAttached().GetStorageManager();
-	for (auto &col_def : columns.Logical()) {
-		if (col_def.Generated()) {
-			storage_manager.CheckEmptyMemberNamesAreSupported(col_def.Type(), "columns");
-			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(col_def.GeneratedExpression());
-		}
-		if (col_def.HasDefaultValue()) {
-			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(col_def.DefaultValue());
-		}
-	}
-	for (auto &constraint : constraints) {
-		if (constraint->type == ConstraintType::CHECK) {
-			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(
-			    *constraint->Cast<CheckConstraint>().expression);
-		}
-	}
-
 	// create the physical storage
 	vector<ColumnDefinition> column_defs;
 	for (auto &col_def : columns.Physical()) {

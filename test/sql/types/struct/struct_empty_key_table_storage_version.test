@@ -1,0 +1,40 @@
+# name: test/sql/types/struct/struct_empty_key_table_storage_version.test
+# description: CREATE TABLE checks every expression it stores for empty member names the storage version cannot store
+# group: [struct]
+
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_table_v200.db' AS old (STORAGE_VERSION 'v2.0.0')
+
+statement error
+CREATE TABLE old.t (i INTEGER CHECK (i <> {'': 1}['']))
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE TABLE old.t (i INTEGER, g AS ({'': i}['']))
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# the type of a generated column is stored as well
+statement error
+CREATE TABLE old.t (i INTEGER, g AS ({'': i}))
+----
+STRUCT columns with only empty member names are not supported in storage versions prior to v2.1.0
+
+# the same table with a member name is stored, and the database reopens
+statement ok
+CREATE TABLE old.t (i INTEGER CHECK (i <> {'a': 1}['a']), g AS ({'a': i}))
+
+statement ok
+INSERT INTO old.t VALUES (2)
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_table_v200.db' AS old
+
+query IT
+SELECT i, g FROM old.t
+----
+2	{'a': 2}

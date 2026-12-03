@@ -581,6 +581,45 @@ SET schema = 'main';
 statement ok
 DROP MACRO IF EXISTS missing_entry(INTEGER);
 
+# a table macro with the name of a built-in function is found behind the built-in
+statement ok
+CREATE MACRO abs(x INTEGER) AS TABLE (SELECT x AS v), (x VARCHAR) AS TABLE (SELECT 0 AS v);
+
+statement ok
+DROP MACRO abs(VARCHAR);
+
+statement error
+SELECT v FROM abs('x');
+----
+<REGEX>:.*does not support the supplied arguments.*
+
+query T
+SELECT v FROM abs(7);
+----
+7
+
+statement ok
+DROP MACRO IF EXISTS abs(VARCHAR);
+
+statement error
+DROP MACRO abs(INTEGER);
+----
+<REGEX>:.*Cannot drop the last overload of "abs": drop the macro itself instead.*
+
+statement ok
+DROP MACRO TABLE abs;
+
+# without a macro of the user the built-in function is still refused, and it is untouched
+statement error
+DROP MACRO abs(INTEGER);
+----
+<REGEX>:.*Can not comment on System Catalog entries.*
+
+query T
+SELECT abs(-3);
+----
+3
+
 statement error
 DROP MACRO IF EXISTS missing_entry(nonexistent_type);
 ----

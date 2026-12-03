@@ -200,8 +200,11 @@ bool ColumnQualifier::IsLambdaParameterReference(ColumnRefExpression &col_ref,
 		return LambdaExpression::IsLambdaParameter(lambda_params, names[0]);
 	}
 	if (!LambdaExpression::IsLambdaParameter(definite_lambda_params, names[0])) {
-		// an arrow can be the JSON operator, so its parameters are still told by the last part of a name
-		return LambdaExpression::IsLambdaParameter(lambda_params, names.back()) &&
+		if (!LambdaExpression::IsLambdaParameter(lambda_params, names.back())) {
+			return false;
+		}
+		// an arrow can be the JSON operator, so a name with one of its parameters is still told by the last part
+		return LambdaExpression::IsLambdaParameter(lambda_params, names[0]) ||
 		       !LambdaExpression::IsLambdaParameter(definite_lambda_params, names.back());
 	}
 	// a table with such a column comes first and then a USING column, as they do when the name is bound

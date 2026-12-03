@@ -273,6 +273,10 @@ private:
 
 	void InitializeStackCheck();
 	StackChecker<ExpressionBinder> StackCheck(const ParsedExpression &expr, idx_t extra_stack = 1);
+	//! Whether an argument that is written as a lambda is bound as one, and not as the JSON arrow operator
+	bool BindsAsLambda(FunctionExpression &function, LambdaExpression &lambda);
+	//! Whether the expression reads a lambda parameter, apart from the names that lambdas inside it declare
+	bool ReadsLambdaParameter(ParsedExpression &expr, vector<identifier_set_t> &declared_params);
 
 protected:
 	BindResult BindExpression(BetweenExpression &expr, idx_t depth);

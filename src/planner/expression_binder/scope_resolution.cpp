@@ -1,5 +1,7 @@
 #include "duckdb/planner/expression_binder.hpp"
 
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -250,11 +252,20 @@ static bool HasLambdaReference(const ParsedExpression &expr) {
 	return result;
 }
 
-//! Whether the expression reads a parameter of a lambda whose body the binder is binding. A lambda inside the
-//! expression is read as the qualification of column names reads it, where only an argument of a function declares
-//! parameters and any other arrow is the JSON operator
-static bool ReadsLambdaParameter(ExpressionBinder &expression_binder, ParsedExpression &expr,
-                                 vector<identifier_set_t> &declared_params) {
+bool ExpressionBinder::BindsAsLambda(FunctionExpression &function, LambdaExpression &lambda) {
+	if (lambda.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD) {
+		return true;
+	}
+	// an arrow is a lambda only in a scalar function that takes lambdas
+	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName());
+	auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+	if (!entry || entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+		return false;
+	}
+	return entry->Cast<ScalarFunctionCatalogEntry>().functions.functions.front()->HasBindLambdaCallback();
+}
+
+bool ExpressionBinder::ReadsLambdaParameter(ParsedExpression &expr, vector<identifier_set_t> &declared_params) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::SUBQUERY:
 		return false;
@@ -265,7 +276,7 @@ static bool ReadsLambdaParameter(ExpressionBinder &expression_binder, ParsedExpr
 			return false;
 		}
 		bool is_parameter = false;
-		for (auto &binding : *expression_binder.lambda_bindings) {
+		for (auto &binding : *lambda_bindings) {
 			is_parameter = is_parameter || binding.HasMatchingBinding(name);
 		}
 		if (!is_parameter || !col_ref.IsQualified()) {
@@ -274,7 +285,7 @@ static bool ReadsLambdaParameter(ExpressionBinder &expression_binder, ParsedExpr
 		}
 		// x.a is a column of a table x when there is one, which the qualification decides
 		ErrorData error;
-		ColumnQualifier qualifier(expression_binder.GetBinder(), expression_binder.lambda_bindings);
+		ColumnQualifier qualifier(binder, lambda_bindings);
 		auto qualified = qualifier.QualifyColumnName(col_ref, error);
 		return qualified && HasLambdaReference(*qualified);
 	}
@@ -287,11 +298,12 @@ static bool ReadsLambdaParameter(ExpressionBinder &expression_binder, ParsedExpr
 			auto &child = *argument.GetExpressionMutable();
 			string error_message;
 			vector<reference<const ParsedExpression>> parameters;
-			if (child.GetExpressionClass() == ExpressionClass::LAMBDA) {
+			if (child.GetExpressionClass() == ExpressionClass::LAMBDA &&
+			    BindsAsLambda(function, child.Cast<LambdaExpression>())) {
 				parameters = child.Cast<LambdaExpression>().ExtractColumnRefExpressions(error_message);
 			}
 			if (parameters.empty() || !error_message.empty()) {
-				if (ReadsLambdaParameter(expression_binder, child, declared_params)) {
+				if (ReadsLambdaParameter(child, declared_params)) {
 					return true;
 				}
 				continue;
@@ -301,7 +313,7 @@ static bool ReadsLambdaParameter(ExpressionBinder &expression_binder, ParsedExpr
 				declared_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
 			}
 			auto &body = *child.Cast<LambdaExpression>().RightMutable();
-			auto reads_parameter = ReadsLambdaParameter(expression_binder, body, declared_params);
+			auto reads_parameter = ReadsLambdaParameter(body, declared_params);
 			declared_params.pop_back();
 			if (reads_parameter) {
 				return true;
@@ -313,9 +325,8 @@ static bool ReadsLambdaParameter(ExpressionBinder &expression_binder, ParsedExpr
 		break;
 	}
 	bool result = false;
-	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) {
-		result = result || ReadsLambdaParameter(expression_binder, child, declared_params);
-	});
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { result = result || ReadsLambdaParameter(child, declared_params); });
 	return result;
 }
 
@@ -324,7 +335,7 @@ bool ExpressionBinder::ReadsLambdaParameter(ParsedExpression &expr) {
 		return false;
 	}
 	vector<identifier_set_t> declared_params;
-	return duckdb::ReadsLambdaParameter(*this, expr, declared_params);
+	return ReadsLambdaParameter(expr, declared_params);
 }
 
 optional_idx ExpressionBinder::ResolveExpressionOwner(ParsedExpression &expr, idx_t start) {

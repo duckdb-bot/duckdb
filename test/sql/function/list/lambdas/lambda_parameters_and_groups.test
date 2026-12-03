@@ -300,3 +300,18 @@ SELECT list_transform([1], lambda x: x + (j -> 'f')::INTEGER)
 FROM (SELECT '{"f": 99}'::JSON AS j) t GROUP BY (j -> 'f')::INTEGER;
 ----
 [100]
+
+# an arrow in an argument of a function that takes no lambda is the JSON operator, so its left side is read
+
+query II
+SELECT list_transform(['{"f": 1}'::JSON], lambda k: json_array(k -> 'f')),
+	list_transform([1], lambda x: json_array(k -> 'f'))
+FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY json_array(k -> 'f');
+----
+[[1]]	[[99]]
+
+statement error
+SELECT list_transform(['{"f": 1}'::JSON], lambda k: grouping(json_array(k -> 'f')))
+FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY json_array(k -> 'f');
+----
+must be a grouping column

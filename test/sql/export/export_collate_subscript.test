@@ -1,0 +1,116 @@
+# name: test/sql/export/export_collate_subscript.test
+# description: The subscript and the slice of a COLLATE expression keep their parentheses in the text of an expression
+# group: [export]
+
+statement ok
+CREATE TABLE t (s VARCHAR);
+
+statement ok
+INSERT INTO t VALUES ('Ab');
+
+# without the parentheses the brackets are read as a part of the collation
+statement ok
+CREATE VIEW cv AS SELECT (s COLLATE nocase)[1] AS c, (s COLLATE nocase)[1:1] AS d, ((s COLLATE nocase)[1:2])[1] AS e FROM t;
+
+query III
+FROM cv;
+----
+A	A	A
+
+# the text of the view starts with its name, which a test configuration can qualify
+query I
+SELECT sql LIKE '% AS SELECT (s COLLATE nocase)[1] AS c, (s COLLATE nocase)[1:1] AS d, (s COLLATE nocase)[1:2][1] AS e FROM t;' FROM duckdb_views() WHERE view_name = 'cv';
+----
+true
+
+# an expression without an alias is named by its text
+query I
+SELECT "(s COLLATE nocase)[1]" FROM (SELECT (s COLLATE nocase)[1] FROM t);
+----
+A
+
+statement ok
+CREATE MACRO first_char() AS ('abc' COLLATE nocase)[1];
+
+query II
+SELECT macro_definition, first_char() FROM duckdb_functions() WHERE function_name = 'first_char';
+----
+('abc' COLLATE nocase)[1]	a
+
+statement ok
+CREATE MACRO first_chars() AS TABLE SELECT ('abc' COLLATE nocase)[1:2] AS r;
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE function_name = 'first_chars';
+----
+SELECT ('abc' COLLATE nocase)[1:2] AS r
+
+statement ok
+CREATE TABLE checked (s VARCHAR CHECK ((s COLLATE nocase)[1] = 'a'), d VARCHAR DEFAULT (('Ab' COLLATE nocase)[1]));
+
+query I
+SELECT constraint_text FROM duckdb_constraints() WHERE table_name = 'checked' AND constraint_type = 'CHECK';
+----
+CHECK(((s COLLATE nocase)[1] = 'a'))
+
+query I
+SELECT column_default FROM duckdb_columns() WHERE table_name = 'checked' AND column_name = 'd';
+----
+('Ab' COLLATE nocase)[1]
+
+# other bases print as before
+statement ok
+CREATE VIEW other AS SELECT (s || s)[3] AS operator_base, s[1] COLLATE nocase AS collate_of_subscript, upper(s COLLATE nocase) AS collate_argument FROM t;
+
+query I
+SELECT sql LIKE '% AS SELECT (s || s)[3] AS operator_base, s[1] COLLATE nocase AS collate_of_subscript, upper(s COLLATE nocase) AS collate_argument FROM t;' FROM duckdb_views() WHERE view_name = 'other';
+----
+true
+
+# the export is text, and the import reads it again
+statement ok
+INSERT INTO checked (s) VALUES ('Ab');
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_collate_subscript';
+
+statement ok
+DROP VIEW cv;
+
+statement ok
+DROP VIEW other;
+
+statement ok
+DROP MACRO first_char;
+
+statement ok
+DROP MACRO TABLE first_chars;
+
+statement ok
+DROP TABLE checked;
+
+statement ok
+DROP TABLE t;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_collate_subscript';
+
+query III
+FROM cv;
+----
+A	A	A
+
+query II
+SELECT first_char(), r FROM first_chars();
+----
+a	ab
+
+query II
+FROM checked;
+----
+Ab	A
+
+statement error
+INSERT INTO checked (s) VALUES ('Bb');
+----
+CHECK constraint failed

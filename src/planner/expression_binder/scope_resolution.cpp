@@ -1,7 +1,5 @@
 #include "duckdb/planner/expression_binder.hpp"
 
-#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
-#include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -12,6 +10,7 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -252,20 +251,69 @@ static bool HasLambdaReference(const ParsedExpression &expr) {
 	return result;
 }
 
-bool ExpressionBinder::BindsAsLambda(FunctionExpression &function, LambdaExpression &lambda) {
-	if (lambda.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD) {
-		return true;
+//! The names in a group as it is bound, outside of every lambda of the query
+struct BoundGroupNames {
+	//! The parameters of the lambdas inside the group
+	identifier_set_t lambda_params;
+	//! The columns that the group reads
+	identifier_set_t columns;
+};
+
+static void CollectBoundGroupNames(const Expression &expr, BoundGroupNames &names) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::BOUND_COLUMN_REF:
+		names.columns.insert(expr.GetAlias());
+		return;
+	case ExpressionClass::BOUND_LAMBDA: {
+		// the iteration over the children leaves the body and the captured columns of a lambda out
+		auto &lambda = expr.Cast<BoundLambdaExpression>();
+		names.lambda_params.insert(lambda.ParameterNames().begin(), lambda.ParameterNames().end());
+		if (lambda.LambdaExpr()) {
+			CollectBoundGroupNames(*lambda.LambdaExpr(), names);
+		}
+		for (auto &capture : lambda.Captures()) {
+			CollectBoundGroupNames(*capture, names);
+		}
+		return;
 	}
-	// an arrow is a lambda only in a scalar function that takes lambdas
-	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName());
-	auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
-	if (!entry || entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
-		return false;
+	default:
+		break;
 	}
-	return entry->Cast<ScalarFunctionCatalogEntry>().functions.functions.front()->HasBindLambdaCallback();
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { CollectBoundGroupNames(child, names); });
 }
 
-bool ExpressionBinder::ReadsLambdaParameter(ParsedExpression &expr, vector<identifier_set_t> &declared_params) {
+//! What an argument that is written as a lambda is. An arrow can also be the JSON operator
+enum class LambdaArgument {
+	//! A lambda, which declares its parameters for its body
+	LAMBDA,
+	//! The JSON operator, which reads both of its sides
+	JSON_ARROW,
+	//! An argument that the group does not have, as a macro can leave one out
+	UNUSED
+};
+
+//! Tells what an argument is from the group that the expression matched, which had the same argument bound
+static LambdaArgument ReadLambdaArgument(const LambdaExpression &lambda,
+                                         const vector<reference<const ParsedExpression>> &parameters,
+                                         optional_ptr<const BoundGroupNames> group_names) {
+	if (lambda.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD || !group_names) {
+		return LambdaArgument::LAMBDA;
+	}
+	bool is_lambda = true;
+	bool is_read = false;
+	for (auto &parameter : parameters) {
+		auto name = parameter.get().Cast<ColumnRefExpression>().GetName();
+		is_lambda = is_lambda && group_names->lambda_params.find(name) != group_names->lambda_params.end();
+		is_read = is_read || group_names->columns.find(name) != group_names->columns.end();
+	}
+	if (is_lambda) {
+		return LambdaArgument::LAMBDA;
+	}
+	return is_read ? LambdaArgument::JSON_ARROW : LambdaArgument::UNUSED;
+}
+
+bool ExpressionBinder::ReadsLambdaParameter(ParsedExpression &expr, vector<identifier_set_t> &declared_params,
+                                            optional_ptr<const BoundGroupNames> group_names) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::SUBQUERY:
 		return false;
@@ -298,12 +346,18 @@ bool ExpressionBinder::ReadsLambdaParameter(ParsedExpression &expr, vector<ident
 			auto &child = *argument.GetExpressionMutable();
 			string error_message;
 			vector<reference<const ParsedExpression>> parameters;
-			if (child.GetExpressionClass() == ExpressionClass::LAMBDA &&
-			    BindsAsLambda(function, child.Cast<LambdaExpression>())) {
+			if (child.GetExpressionClass() == ExpressionClass::LAMBDA) {
 				parameters = child.Cast<LambdaExpression>().ExtractColumnRefExpressions(error_message);
 			}
-			if (parameters.empty() || !error_message.empty()) {
-				if (ReadsLambdaParameter(child, declared_params)) {
+			auto argument_reading = LambdaArgument::JSON_ARROW;
+			if (!parameters.empty() && error_message.empty()) {
+				argument_reading = ReadLambdaArgument(child.Cast<LambdaExpression>(), parameters, group_names);
+			}
+			if (argument_reading == LambdaArgument::UNUSED) {
+				continue;
+			}
+			if (argument_reading == LambdaArgument::JSON_ARROW) {
+				if (ReadsLambdaParameter(child, declared_params, group_names)) {
 					return true;
 				}
 				continue;
@@ -313,7 +367,7 @@ bool ExpressionBinder::ReadsLambdaParameter(ParsedExpression &expr, vector<ident
 				declared_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
 			}
 			auto &body = *child.Cast<LambdaExpression>().RightMutable();
-			auto reads_parameter = ReadsLambdaParameter(body, declared_params);
+			auto reads_parameter = ReadsLambdaParameter(body, declared_params, group_names);
 			declared_params.pop_back();
 			if (reads_parameter) {
 				return true;
@@ -325,17 +379,23 @@ bool ExpressionBinder::ReadsLambdaParameter(ParsedExpression &expr, vector<ident
 		break;
 	}
 	bool result = false;
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](ParsedExpression &child) { result = result || ReadsLambdaParameter(child, declared_params); });
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) {
+		result = result || ReadsLambdaParameter(child, declared_params, group_names);
+	});
 	return result;
 }
 
-bool ExpressionBinder::ReadsLambdaParameter(ParsedExpression &expr) {
+bool ExpressionBinder::ReadsLambdaParameter(ParsedExpression &expr, optional_ptr<const Expression> bound_group) {
 	if (!lambda_bindings) {
 		return false;
 	}
 	vector<identifier_set_t> declared_params;
-	return ReadsLambdaParameter(expr, declared_params);
+	if (!bound_group) {
+		return ReadsLambdaParameter(expr, declared_params, nullptr);
+	}
+	BoundGroupNames group_names;
+	CollectBoundGroupNames(*bound_group, group_names);
+	return ReadsLambdaParameter(expr, declared_params, group_names);
 }
 
 optional_idx ExpressionBinder::ResolveExpressionOwner(ParsedExpression &expr, idx_t start) {

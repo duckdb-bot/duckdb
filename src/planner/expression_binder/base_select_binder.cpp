@@ -75,6 +75,14 @@ bool BaseSelectBinder::MatchesGroupWithoutSubquery(ParsedExpression &expr) {
 	return !groups[group_index]->HasSubquery();
 }
 
+optional_ptr<const Expression> BaseSelectBinder::BoundGroup(ProjectionIndex group_index) {
+	auto &groups = node.groups.group_expressions;
+	if (group_index.GetIndex() >= groups.size()) {
+		return nullptr;
+	}
+	return groups[group_index].get();
+}
+
 ProjectionIndex BaseSelectBinder::TryBindGroup(ParsedExpression &expr) {
 	if (inside_aggregate) {
 		return ProjectionIndex();
@@ -103,7 +111,7 @@ ProjectionIndex BaseSelectBinder::TryBindGroup(ParsedExpression &expr) {
 	}
 	if (group_index.IsValid()) {
 		// a group is bound outside of every lambda, so an expression that reads a lambda parameter is not one
-		return ReadsLambdaParameter(expr) ? ProjectionIndex() : group_index;
+		return ReadsLambdaParameter(expr, BoundGroup(group_index)) ? ProjectionIndex() : group_index;
 	}
 #ifdef DEBUG
 	for (auto map_entry : group_map) {
@@ -130,11 +138,15 @@ BindResult BaseSelectBinder::BindGroupingFunction(OperatorExpression &op, idx_t 
 		}
 	} else {
 		for (auto &child : op.GetChildrenMutable()) {
-			ProjectionIndex idx;
 			// the qualification does not know the lambda parameters and takes one for a column of the same name
-			if (!ReadsLambdaParameter(*child)) {
-				ExpressionBinder::QualifyColumnNames(binder, child);
-				idx = TryBindGroup(*child);
+			unique_ptr<ParsedExpression> written;
+			if (lambda_bindings) {
+				written = child->Copy();
+			}
+			ExpressionBinder::QualifyColumnNames(binder, child);
+			auto idx = TryBindGroup(*child);
+			if (written && idx.IsValid() && ReadsLambdaParameter(*written, BoundGroup(idx))) {
+				idx = ProjectionIndex();
 			}
 			if (!idx.IsValid()) {
 				return BindResult(BinderException(op, "GROUPING child %s must be a grouping column", child->GetName()));

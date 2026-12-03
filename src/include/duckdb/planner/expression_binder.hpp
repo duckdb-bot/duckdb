@@ -39,6 +39,7 @@ class MacroFunction;
 class CatalogEntry;
 class SimpleFunction;
 class HavingBinder;
+struct BoundGroupNames;
 class ColumnAliasBinder;
 class LogicalOperator;
 class LogicalProjection;
@@ -192,8 +193,9 @@ public:
 	//! arguments resolves a column. Invalid when no argument resolves a column at or beyond `start` -
 	//! at `start == 0` that pins a constant-only aggregate to the scope it appears in.
 	optional_idx ResolveAggregateOwner(FunctionExpression &aggregate, idx_t start);
-	//! Whether the expression reads a parameter of a lambda whose body is being bound
-	bool ReadsLambdaParameter(ParsedExpression &expr);
+	//! Whether the expression reads a parameter of a lambda whose body is being bound. The group that the expression
+	//! matched is the same expression bound outside of the lambda, and tells what each of its arrows is
+	bool ReadsLambdaParameter(ParsedExpression &expr, optional_ptr<const Expression> bound_group = nullptr);
 	//! The innermost scope at or beyond `start` in which any column of the expression resolves
 	optional_idx ResolveExpressionOwner(ParsedExpression &expr, idx_t start);
 	//! The innermost scope at or beyond `start` in which any of the columns resolves
@@ -273,10 +275,9 @@ private:
 
 	void InitializeStackCheck();
 	StackChecker<ExpressionBinder> StackCheck(const ParsedExpression &expr, idx_t extra_stack = 1);
-	//! Whether an argument that is written as a lambda is bound as one, and not as the JSON arrow operator
-	bool BindsAsLambda(FunctionExpression &function, LambdaExpression &lambda);
 	//! Whether the expression reads a lambda parameter, apart from the names that lambdas inside it declare
-	bool ReadsLambdaParameter(ParsedExpression &expr, vector<identifier_set_t> &declared_params);
+	bool ReadsLambdaParameter(ParsedExpression &expr, vector<identifier_set_t> &declared_params,
+	                          optional_ptr<const BoundGroupNames> group_names);
 
 protected:
 	BindResult BindExpression(BetweenExpression &expr, idx_t depth);

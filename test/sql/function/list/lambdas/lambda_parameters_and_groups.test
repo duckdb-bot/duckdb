@@ -315,3 +315,22 @@ SELECT list_transform(['{"f": 1}'::JSON], lambda k: grouping(json_array(k -> 'f'
 FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY json_array(k -> 'f');
 ----
 must be a grouping column
+
+# so is an arrow that a macro hands to such a function, and one in a lambda of the group
+
+statement ok
+CREATE MACRO json_wrap(v) AS json_array(v);
+
+query II
+SELECT list_transform(['{"f": 1}'::JSON], lambda k: json_wrap(k -> 'f')),
+	list_transform([1], lambda x: json_wrap(k -> 'f'))
+FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY json_wrap(k -> 'f');
+----
+[[1]]	[[99]]
+
+query II
+SELECT list_transform(['{"f": 1}'::JSON], lambda k: list_transform([1], lambda y: json_array(k -> 'f'))),
+	list_transform([7], lambda x: list_transform([1], lambda y: json_array(k -> 'f')))
+FROM (SELECT '{"f": 99}'::JSON AS k) t GROUP BY list_transform([1], lambda y: json_array(k -> 'f'));
+----
+[[[1]]]	[[[99]]]

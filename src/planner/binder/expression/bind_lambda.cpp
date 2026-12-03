@@ -80,13 +80,10 @@ BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
 		                              std::move(expr.RightMutable()));
 		auto bind_result = BindExpression(arrow_expr, depth);
 
-		// The arrow_expr now might contain bound nodes.
-		// Restore the original expression.
-		if (bind_result.HasError()) {
-			D_ASSERT(arrow_expr.GetChildren().size() == 2);
-			expr.LeftMutable() = std::move(arrow_expr.GetChildrenMutable()[0]);
-			expr.RightMutable() = std::move(arrow_expr.GetChildrenMutable()[1]);
-		}
+		// Binding leaves the parsed children in place, so the lambda expression takes them back either way.
+		D_ASSERT(arrow_expr.GetChildren().size() == 2);
+		expr.LeftMutable() = std::move(arrow_expr.GetChildrenMutable()[0]);
+		expr.RightMutable() = std::move(arrow_expr.GetChildrenMutable()[1]);
 		return bind_result;
 	}
 

@@ -1,0 +1,33 @@
+# name: test/sql/function/list/lambdas/second_lambda_argument.test
+# description: A second lambda behind an argument with a JSON arrow is refused with a Binder Error
+# group: [lambdas]
+
+require json
+
+statement error
+SELECT list_transform(['X'], lambda y: y, lambda z: z);
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(.*\(lambda y: y\), \(lambda z: z\)\)'.*
+
+# the arrow of an argument that is already bound is still printed
+query I
+SELECT list_transform([json_extract_string(j->'a', '$')], lambda y: y) FROM (SELECT '{"a": "X"}'::JSON AS j);
+----
+[X]
+
+statement error
+SELECT list_transform([json_extract_string(j->'a', '$')], lambda y: y, lambda z: z)
+FROM (SELECT '{"a": "X"}'::JSON AS j);
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(.*json_extract_string\(\(j -> .*\(lambda y: y\), \(lambda z: z\)\)'.*
+
+statement error
+SELECT list_transform([j->'a'], lambda y: y, lambda z: z) FROM (SELECT '{"a": "X"}'::JSON AS j);
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\(\(j -> .*\(lambda y: y\), \(lambda z: z\)\)'.*
+
+statement error
+SELECT list_reduce([json_extract_string(j->'a', '$')], lambda a, b: a || b, lambda z: z)
+FROM (SELECT '{"a": "X"}'::JSON AS j);
+----
+<REGEX>:Binder Error.*No function matches.*'list_reduce\(.*\(j -> .*\(lambda z: z\)\)'.*

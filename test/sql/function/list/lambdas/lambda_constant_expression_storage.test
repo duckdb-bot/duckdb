@@ -1,0 +1,25 @@
+# name: test/sql/function/list/lambdas/lambda_constant_expression_storage.test
+# description: A default with a lambda that reads its parameter is stored and read back
+# group: [lambdas]
+
+load {TEST_DIR}/lambda_constant_expression_storage.db
+
+statement ok
+CREATE TABLE defaults(k INTEGER, l INTEGER[] DEFAULT list_transform([1, 2], lambda e: e + 10));
+
+statement ok
+ALTER TABLE defaults ADD COLUMN m INTEGER[] DEFAULT list_filter([1, 2, 3], lambda e: e > 1);
+
+statement ok
+INSERT INTO defaults(k) VALUES (1);
+
+restart
+
+statement ok
+INSERT INTO defaults(k) VALUES (2);
+
+query III
+SELECT * FROM defaults ORDER BY k;
+----
+1	[11, 12]	[2, 3]
+2	[11, 12]	[2, 3]

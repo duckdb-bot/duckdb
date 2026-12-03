@@ -529,8 +529,9 @@ static bool OpenWriterFrame(ParquetWriter &writer, vector<Identifier> path_in_sc
 		break;
 	}
 	case CreateWriterFrameType::STRUCT:
-		// TUPLE children have empty names - NamedChildren synthesizes positional ones for a valid Parquet schema
-		frame.child_types = TupleType::NamedChildren(type);
+		// only STRUCT members keep their names (an empty name included) - TUPLE and UNION members get positional ones
+		frame.child_types =
+		    type.id() == LogicalTypeId::STRUCT ? StructType::GetChildTypes(type) : TupleType::NamedChildren(type);
 		break;
 	case CreateWriterFrameType::LIST:
 		frame.path_in_schema.push_back("list");

@@ -31,3 +31,9 @@ SELECT list_reduce([json_extract_string(j->'a', '$')], lambda a, b: a || b, lamb
 FROM (SELECT '{"a": "X"}'::JSON AS j);
 ----
 <REGEX>:Binder Error.*No function matches.*'list_reduce\(.*\(j -> .*\(lambda z: z\)\)'.*
+
+# an error in an argument in front of the second lambda is reported first
+statement error
+SELECT list_transform(no_such_column, lambda y: y, lambda z: z);
+----
+<REGEX>:Binder Error.*Referenced column.*no_such_column.*not found.*

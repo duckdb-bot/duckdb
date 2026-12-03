@@ -458,7 +458,25 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 	return nullptr;
 }
 
+void ColumnQualifier::MarkNoMethodCall(WindowExpression &window) {
+	// a qualified count is bound through a copy that is made when the mark is gone, so it gets none
+	if (Binder::IsQualifiedCountStar(window)) {
+		return;
+	}
+	// the mark is an empty name in front of the qualification, which is not printed
+	auto path = window.GetQualifiedName().Path();
+	path.insert(path.begin(), Identifier());
+	window.SetQualifiedName(QualifiedName::FromPath(std::move(path)));
+}
+
 void ColumnQualifier::QualifyMethodCall(WindowExpression &window) {
+	auto &marked_path = window.GetQualifiedName().Path();
+	if (marked_path.size() > 1 && marked_path[0].empty()) {
+		// a marked call gets its name back and is left alone
+		vector<Identifier> path(marked_path.begin() + 1, marked_path.end());
+		window.SetQualifiedName(QualifiedName::FromPath(std::move(path)));
+		return;
+	}
 	auto &name = window.GetQualifiedName();
 	if (name.Schema().empty()) {
 		return;

@@ -183,13 +183,13 @@ statement error
 FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B)
 DEFINE B AS list_transform(unnest([[LAST(A.v)]]), v -> 'k') IS NOT NULL);
 ----
-<REGEX>:Binder Error.*UNNEST not supported here.*
+<REGEX>:Binder Error: UNNEST not supported here.*
 
 statement error
 FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B)
 DEFINE B AS list_transform([LAST(unnest([A.v]))], v -> 'k') IS NOT NULL);
 ----
-<REGEX>:Binder Error.*UNNEST not supported here.*
+<REGEX>:Binder Error: UNNEST not supported here.*
 
 # a condition over the elements of a list
 query I

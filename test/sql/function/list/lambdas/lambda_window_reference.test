@@ -83,6 +83,12 @@ SELECT list_transform([1, 2], lambda x: sum(sum(x)) OVER ()) FROM t;
 ----
 aggregate functions cannot reference lambda parameters
 
+# after that aggregate the window function names itself again
+statement error
+SELECT list_transform([1, 2], lambda x: sum(sum(i) + x) OVER ()) FROM t;
+----
+window functions cannot reference lambda parameters
+
 # window functions that do not reference the lambda parameters are computed over the rows of the query
 query I
 SELECT list_transform([1, 2], lambda x: sum(i) OVER () + x) FROM t;

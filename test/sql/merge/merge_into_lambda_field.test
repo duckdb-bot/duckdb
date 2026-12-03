@@ -79,22 +79,30 @@ WHEN MATCHED THEN ERROR list_transform(t.l, lambda x: x.a)::VARCHAR;
 [7]
 
 # the WHERE of ON CONFLICT DO UPDATE
-statement ok
+query I
 INSERT INTO target (id, l) VALUES (3, [{'a': 9}])
 ON CONFLICT (id) DO UPDATE SET l = EXCLUDED.l WHERE list_transform(target.l, lambda x: x.a) = [7];
+----
+1
 
-statement ok
+query I
 INSERT INTO target (id, l) VALUES (3, [{'a': 1}])
 ON CONFLICT (id) DO UPDATE SET l = EXCLUDED.l WHERE list_transform(l, lambda x: x.a) = [7];
+----
+0
 
-statement ok
+query I
 INSERT INTO target (id, l) VALUES (3, [{'a': 10}])
 ON CONFLICT DO UPDATE SET l = EXCLUDED.l WHERE list_transform(EXCLUDED.l, lambda x: x.a) = [10];
+----
+1
 
 # a row without a conflict is inserted
-statement ok
+query I
 INSERT INTO target (id, l) VALUES (5, [{'a': 11}])
 ON CONFLICT (id) DO UPDATE SET l = EXCLUDED.l WHERE list_transform(target.l, lambda x: x.a) = [0];
+----
+1
 
 query II
 SELECT id, l FROM target ORDER BY id;
@@ -106,14 +114,34 @@ statement ok
 PREPARE upsert_field AS INSERT INTO target (id, l) VALUES (5, [{'a': 12}])
 ON CONFLICT (id) DO UPDATE SET l = EXCLUDED.l WHERE list_transform(target.l, lambda x: x.a) = [?];
 
-statement ok
+query I
 EXECUTE upsert_field(0);
+----
+0
 
-statement ok
+query I
 EXECUTE upsert_field(11);
+----
+1
 
 query II
 SELECT id, l FROM target ORDER BY id;
 ----
 3	[{'a': 10}]
 5	[{'a': 12}]
+
+# a generated column whose expression reads the lambda parameter next to a column of the table
+statement ok
+CREATE MACRO field_sum(p) AS p.a + x.a;
+
+statement ok
+CREATE TABLE generated(x STRUCT(a INT), g INT AS (field_sum(x)));
+
+statement ok
+INSERT INTO generated(x) VALUES ({'a': 100});
+
+query I
+MERGE INTO generated USING (VALUES (1)) AS s(id) ON TRUE
+WHEN MATCHED AND list_transform([{'a': 2}], lambda x: generated.g)[1] > 100 THEN DELETE;
+----
+1

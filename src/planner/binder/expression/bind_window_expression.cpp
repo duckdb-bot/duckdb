@@ -11,6 +11,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -117,6 +118,8 @@ static void RewriteFilteredCountStar(WindowExpression &window) {
 BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_t depth) {
 	QueryErrorContext error_context(window.GetQueryLocation());
 
+	ColumnQualifier qualifier(binder, lambda_bindings);
+	qualifier.QualifyMethodCall(window);
 	RewriteFilteredCountStar(window);
 
 	//	Check for macros pretending to be aggregates

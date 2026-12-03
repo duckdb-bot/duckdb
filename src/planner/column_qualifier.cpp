@@ -5,6 +5,7 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/positional_reference_expression.hpp"
@@ -455,6 +456,52 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 	// we could not find the column - return the most specific error we encountered
 	error = std::move(best_error);
 	return nullptr;
+}
+
+void ColumnQualifier::QualifyMethodCall(WindowExpression &window) {
+	auto &name = window.GetQualifiedName();
+	if (name.Schema().empty()) {
+		return;
+	}
+	// a window function cannot read the parameter of a lambda, so a call inside a lambda is left alone, and so is
+	// a call on the parameter of a macro, whose argument can be such a parameter
+	if (lambda_bindings && !lambda_bindings->empty()) {
+		return;
+	}
+	if (binder.macro_binding && binder.macro_binding->HasMatchingBinding(name.Path()[0])) {
+		return;
+	}
+	// a window call finds its function under the name as written, so only a name that finds none is a method call
+	QueryErrorContext error_context(window.GetQueryLocation());
+	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, name, error_context);
+	if (binder.GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL)) {
+		return;
+	}
+	// the function has to exist without the qualification
+	EntryLookupInfo method_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(window.FunctionName()),
+	                              error_context);
+	if (!binder.GetCatalogEntry(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), method_lookup,
+	                            OnEntryNotFound::RETURN_NULL)) {
+		return;
+	}
+	// and the whole qualification has to be a column
+	vector<Identifier> receiver_names;
+	for (idx_t i = 0; i + 1 < name.Path().size(); i++) {
+		if (name.Path()[i].empty()) {
+			return;
+		}
+		receiver_names.push_back(name.Path()[i]);
+	}
+	ColumnRefExpression receiver(std::move(receiver_names));
+	ErrorData error;
+	auto column = QualifyColumnName(receiver, error);
+	if (!column) {
+		return;
+	}
+	column->ClearAlias();
+	// "x.sum() OVER ()" becomes "sum(x) OVER ()"
+	window.GetArgumentsMutable().insert(window.GetArgumentsMutable().begin(), std::move(column));
+	window.SetQualifiedName(QualifiedName(window.FunctionName()));
 }
 
 bool ColumnQualifier::TableNameExists(const Identifier &table_name) {

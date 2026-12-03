@@ -13,6 +13,7 @@
 namespace duckdb {
 class ColumnAliasBinder;
 class HavingBinder;
+class WindowExpression;
 
 class ColumnQualifier {
 public:
@@ -28,6 +29,8 @@ public:
 	unique_ptr<ParsedExpression> CreateStructExtract(unique_ptr<ParsedExpression> base, const Identifier &field_name);
 	//! Returns a STRUCT_PACK function expression
 	unique_ptr<ParsedExpression> CreateStructPack(ColumnRefExpression &col_ref);
+	//! Turns a window call whose qualification is a column and no schema of its function into a call on that column
+	void QualifyMethodCall(WindowExpression &window);
 
 	//! Returns a qualified column reference from a column name
 	unique_ptr<ParsedExpression> QualifyColumnName(const ParsedExpression &expr, const Identifier &column_name,

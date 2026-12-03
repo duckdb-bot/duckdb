@@ -1,0 +1,164 @@
+# name: test/sql/catalog/function/test_macro_parameter_in_at_clause.test
+# description: A macro parameter in an AT clause is checked when the macro is called
+# group: [function]
+
+statement ok
+CREATE TABLE at_table(i INTEGER);
+
+statement ok
+INSERT INTO at_table VALUES (42);
+
+# the catalog of this database has no time travel, so its error shows that the clause was evaluated
+statement error
+SELECT * FROM at_table AT (VERSION => 7);
+----
+Catalog type does not support time travel
+
+# a table macro, with a default and with a type
+statement ok
+CREATE MACRO at_version(v) AS TABLE SELECT * FROM at_table AT (VERSION => v);
+
+statement error
+SELECT * FROM at_version(7);
+----
+Catalog type does not support time travel
+
+statement ok
+CREATE MACRO at_default(v := 7) AS TABLE SELECT * FROM at_table AT (VERSION => v);
+
+statement error
+SELECT * FROM at_default();
+----
+Catalog type does not support time travel
+
+statement ok
+CREATE MACRO at_typed(v INTEGER) AS TABLE SELECT * FROM at_table AT (VERSION => v);
+
+statement error
+SELECT * FROM at_typed(7);
+----
+Catalog type does not support time travel
+
+# an expression over the parameter, a scalar macro and a clause in a subquery
+statement ok
+CREATE MACRO at_days_after(d) AS TABLE SELECT * FROM at_table AT (TIMESTAMP => TIMESTAMP '2020-01-01' + to_days(d));
+
+statement error
+SELECT * FROM at_days_after(1);
+----
+Catalog type does not support time travel
+
+statement ok
+CREATE MACRO count_at(v) AS (SELECT count(*) FROM at_table AT (VERSION => v));
+
+statement error
+SELECT count_at(7);
+----
+Catalog type does not support time travel
+
+statement ok
+CREATE MACRO at_in_subquery(v) AS TABLE SELECT * FROM (SELECT * FROM at_table AT (VERSION => v));
+
+statement error
+SELECT * FROM at_in_subquery(7);
+----
+Catalog type does not support time travel
+
+# a field of a struct parameter, and a parameter in the body of a lambda
+statement ok
+CREATE MACRO at_field(v) AS TABLE SELECT * FROM at_table AT (VERSION => v['x']);
+
+statement error
+SELECT * FROM at_field({'x': 7});
+----
+Catalog type does not support time travel
+
+statement ok
+CREATE MACRO count_at_field(v) AS (SELECT count(*) FROM at_table AT (VERSION => v['x']));
+
+statement error
+SELECT count_at_field({'x': 7});
+----
+Catalog type does not support time travel
+
+statement ok
+CREATE MACRO at_in_lambda(v) AS TABLE SELECT * FROM at_table AT (VERSION => list_extract(list_transform([7], lambda x: v), 1));
+
+statement error
+SELECT * FROM at_in_lambda(7);
+----
+Catalog type does not support time travel
+
+# through another macro and in a prepared statement
+statement ok
+CREATE MACRO at_nested(v) AS TABLE SELECT * FROM at_version(v);
+
+statement error
+SELECT * FROM at_nested(7);
+----
+Catalog type does not support time travel
+
+statement ok
+PREPARE p AS SELECT * FROM at_version(?);
+
+statement error
+EXECUTE p(7);
+----
+Catalog type does not support time travel
+
+# the argument is checked like the clause of a statement
+statement error
+SELECT * FROM at_version((SELECT 7));
+----
+AT clause cannot contain subqueries
+
+statement error
+SELECT * FROM at_table t, at_version(t.i);
+----
+AT clause cannot contain column names
+
+# a clause without a parameter is still evaluated when the macro is created, also when a lambda parameter has the name
+statement error
+CREATE MACRO at_constant(v) AS TABLE SELECT * FROM at_table AT (VERSION => 7);
+----
+Catalog type does not support time travel
+
+statement error
+CREATE MACRO at_lambda_name(v) AS TABLE SELECT * FROM at_table AT (VERSION => list_extract(list_transform([7], lambda v: 7), 1));
+----
+Catalog type does not support time travel
+
+statement error
+CREATE MACRO at_arrow_name(v) AS TABLE SELECT * FROM at_table AT (VERSION => list_extract(list_transform([7], v -> 7), 1));
+----
+Deprecated lambda arrow
+
+statement error
+CREATE MACRO at_enclosing_lambda(v) AS list_transform([7], lambda v: (SELECT count(*) FROM at_table AT (VERSION => v)));
+----
+AT clause cannot contain column names
+
+# a column that is no parameter is still refused when the macro is created
+statement error
+CREATE MACRO at_column(v) AS TABLE SELECT * FROM at_table AT (VERSION => i);
+----
+AT clause cannot contain column names
+
+statement error
+CREATE MACRO at_qualified(v) AS TABLE SELECT * FROM at_table AT (VERSION => at_table.i);
+----
+AT clause cannot contain column names
+
+statement error
+CREATE MACRO at_subquery(v) AS TABLE SELECT * FROM at_table AT (VERSION => (SELECT v));
+----
+AT clause cannot contain subqueries
+
+# next to a parameter it is refused when the macro is called
+statement ok
+CREATE MACRO at_mixed(v) AS TABLE SELECT * FROM at_table AT (VERSION => v + i);
+
+statement error
+SELECT * FROM at_mixed(7);
+----
+AT clause cannot contain column names

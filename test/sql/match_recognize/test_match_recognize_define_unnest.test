@@ -93,6 +93,12 @@ FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE 
 ----
 <REGEX>:Binder Error.*UNNEST not supported here.*
 
+# inside the argument of a navigation of the condition
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS LAST(unnest(A.l)) > 0);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
 # a prepared statement and a view are refused when they are made
 statement error
 PREPARE unnest_condition AS
@@ -133,6 +139,17 @@ FROM s MATCH_RECOGNIZE (PARTITION BY unnest([1]) ORDER BY id ALL ROWS PER MATCH 
 ----
 <REGEX>:Binder Error.*UNNEST not supported here.*
 
+# a struct, which unnests into columns
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY unnest({'a': id}) ALL ROWS PER MATCH PATTERN (A B) DEFINE B AS true);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (PARTITION BY unnest({'a': id}) ORDER BY id ALL ROWS PER MATCH PATTERN (A B) DEFINE B AS true);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
 # with an aggregate in MEASURES they were refused before, and so were a window and a lambda in a condition
 statement error
 FROM s MATCH_RECOGNIZE (PARTITION BY unnest(l) ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS true);
@@ -153,7 +170,20 @@ statement error
 FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B)
 DEFINE B AS list_sum(list_transform(l, lambda x: unnest([x]))) > 0);
 ----
-<REGEX>:Binder Error.*UNNEST.*not supported.*
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+# under a function whose arrow can be a lambda or a JSON operator, so its arguments can be bound twice
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+DEFINE B AS list_transform(unnest([[LAST(A.v)]]), v -> 'k') IS NOT NULL);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+DEFINE B AS list_transform([LAST(unnest([A.v]))], v -> 'k') IS NOT NULL);
+----
+<REGEX>:Binder Error.*UNNEST not supported here.*
 
 # a condition over the elements of a list
 query I

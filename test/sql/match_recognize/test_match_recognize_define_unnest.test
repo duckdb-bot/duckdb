@@ -99,6 +99,12 @@ FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE 
 ----
 <REGEX>:Binder Error.*UNNEST not supported here.*
 
+# an error in the argument of the call comes first, as it does in WHERE
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B) DEFINE B AS unnest([FINAL LAST(A.v)]) > 0);
+----
+<REGEX>:Binder Error.*FINAL reads the whole match.*
+
 # a prepared statement and a view are refused when they are made
 statement error
 PREPARE unnest_condition AS

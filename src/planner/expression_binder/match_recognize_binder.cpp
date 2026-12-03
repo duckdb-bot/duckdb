@@ -680,7 +680,8 @@ BindResult MatchRecognizeDefineBinder::BindAggregate(FunctionExpression &expr, A
 BindResult MatchRecognizeDefineBinder::BindUnnest(FunctionExpression &function, idx_t depth, bool root_expression) {
 	// an unnest would run below the matcher and hand it every row once per element
 	// thrown, since a caller that binds a refused call again would meet the arguments this binder has moved out
-	throw BinderException::Unsupported(function, UnsupportedUnnestMessage());
+	auto refusal = ExpressionBinder::BindUnnest(function, depth, root_expression);
+	refusal.error.Throw();
 }
 
 string MatchRecognizeDefineBinder::UnsupportedAggregateMessage() {

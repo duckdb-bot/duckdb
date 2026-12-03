@@ -34,3 +34,104 @@ statement error
 from m();
 ----
 with name m does not exist
+
+# a table macro with the name of a built-in function is found behind the built-in
+statement ok
+create macro abs(x) as table (select x as v);
+
+statement ok
+create macro sum(x) as table (select x as v);
+
+statement ok
+create macro row_number(x) as table (select x as v);
+
+statement ok
+create macro range(x) as table (select x as v);
+
+statement ok
+drop macro abs;
+
+statement ok
+drop macro if exists sum;
+
+statement ok
+drop function row_number;
+
+statement ok
+drop macro range;
+
+query I
+select count(*) from duckdb_functions() where function_name in ('abs', 'sum', 'row_number', 'range') and not internal;
+----
+0
+
+# the built-in functions are still there
+query III
+select abs(-3), sum(v), row_number() over () from (select 4 as v);
+----
+3	4	1
+
+query I
+from range(1);
+----
+0
+
+# a scalar macro of that name is dropped first
+statement ok
+create macro abs(x) as x + 100;
+
+statement ok
+create macro abs(x) as table (select x as v);
+
+statement ok
+drop macro abs;
+
+query I
+select abs(-3);
+----
+3
+
+query I
+from abs(5);
+----
+5
+
+statement ok
+drop macro abs;
+
+query I
+select count(*) from duckdb_functions() where function_name = 'abs' and not internal;
+----
+0
+
+# without a macro of the user the built-in function is named
+statement error
+drop macro abs;
+----
+Cannot drop internal catalog entry "abs"
+
+statement error
+drop macro range;
+----
+Cannot drop internal catalog entry "range"
+
+statement ok
+drop macro if exists no_such_macro;
+
+# a name with a schema and a temporary table macro
+statement ok
+create macro main.abs(x) as table (select x as v);
+
+statement ok
+drop macro main.abs;
+
+statement ok
+create temporary macro abs(x) as table (select x as v);
+
+statement ok
+drop macro abs;
+
+query I
+select count(*) from duckdb_functions() where function_name = 'abs' and not internal;
+----
+0

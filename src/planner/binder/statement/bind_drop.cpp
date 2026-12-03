@@ -74,11 +74,12 @@ BoundStatement Binder::Bind(DropStatement &stmt) {
 			// First try to drop a scalar macro
 			EntryLookupInfo macro_entry_lookup(stmt.info->type, stmt.info->GetQualifiedName());
 			entry = Catalog::GetEntry(context, macro_entry_lookup, OnEntryNotFound::RETURN_NULL);
-			if (!entry) {
-				// Unable to find a scalar macro, try to drop a table macro
+			if (!entry || entry->internal) {
+				// Unable to find a scalar macro that can be dropped, try to drop a table macro
 				EntryLookupInfo table_macro_entry_lookup(CatalogType::TABLE_MACRO_ENTRY, stmt.info->GetQualifiedName());
-				entry = Catalog::GetEntry(context, table_macro_entry_lookup, OnEntryNotFound::RETURN_NULL);
-				if (entry) {
+				auto table_macro = Catalog::GetEntry(context, table_macro_entry_lookup, OnEntryNotFound::RETURN_NULL);
+				if (table_macro && (!entry || !table_macro->internal)) {
+					entry = table_macro;
 					// Change type to table macro so future lookups get the correct one
 					stmt.info->type = CatalogType::TABLE_MACRO_ENTRY;
 				}

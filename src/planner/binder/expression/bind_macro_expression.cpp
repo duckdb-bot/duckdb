@@ -36,13 +36,21 @@ static optional_ptr<const Identifier> CallQualifier(const FunctionExpression &fu
 	return path[0];
 }
 
-//! Collects the names of the column references and the qualifiers of the calls in the expression
+//! Collects the names of the column references and the qualifiers of the calls in the expression, also in the
+//! queries of its subqueries
 static void CollectNames(const ParsedExpression &expr, identifier_set_t &names) {
 	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 		for (auto &name : expr.Cast<ColumnRefExpression>().ColumnNames()) {
 			names.insert(name);
 		}
 		return;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		// the expressions of the query are no children of the subquery, and the walk over a query takes one that it
+		// may change
+		auto node = expr.Cast<SubqueryExpression>().Subquery()->node->Copy();
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(
+		    *node, [&](unique_ptr<ParsedExpression> &child) { CollectNames(*child, names); });
 	}
 	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto qualifier = CallQualifier(expr.Cast<FunctionExpression>());
@@ -141,6 +149,18 @@ static bool StartsWithName(const ParsedExpression &expr, const Identifier &name,
 		CollectNames(lambda_expr.Left(), parameters);
 		return parameters.find(name) == parameters.end() && StartsWithName(lambda_expr.Right(), name, attached);
 	}
+	case ExpressionClass::SUBQUERY: {
+		// a name in the query of a subquery counts, whatever the tables of that query are
+		bool in_query = false;
+		auto node = expr.Cast<SubqueryExpression>().Subquery()->node->Copy();
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(*node, [&](unique_ptr<ParsedExpression> &child) {
+			in_query = in_query || StartsWithName(*child, name, attached);
+		});
+		if (in_query) {
+			return true;
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -150,30 +170,98 @@ static bool StartsWithName(const ParsedExpression &expr, const Identifier &name,
 	return result;
 }
 
-//! Whether the body of the macro holds the name and the macro has no parameter of that name, as a lambda of the
-//! body can
-static bool HoldsFreeName(const MacroFunction &macro, const Identifier &name, AttachedMacros &attached) {
-	for (auto &parameter : macro.parameters) {
-		if (parameter->Cast<ColumnRefExpression>().GetColumnName() == name) {
-			return false;
-		}
-	}
-	for (auto &parameter : macro.default_parameters) {
-		if (parameter.first == name) {
-			return false;
-		}
-	}
-	return StartsWithName(*macro.Cast<ScalarMacroFunction>().expression, name, attached);
+//! Whether the exception is an error of the binder or of the catalog, such as a table name that two tables have
+static bool IsBinderOrCatalogError(const std::exception &ex) {
+	auto type = ErrorData(ex).Type();
+	return type == ExceptionType::BINDER || type == ExceptionType::CATALOG;
 }
 
-//! Whether one of the macros holds the name without having a parameter of that name. Collects the names that the
+//! Whether one of the names is a marker with this prefix
+static bool HasMarker(const identifier_set_t &names, const string &prefix, idx_t marker_count) {
+	for (idx_t i = 0; i < marker_count; i++) {
+		if (names.find(Identifier(prefix + to_string(i))) != names.end()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Keeps the catalog lookups of the binder to itself while it is alive. An entry that is only looked at to decide on
+//! a name is not one that the statement depends on
+struct SilentCatalogLookups {
+	explicit SilentCatalogLookups(Binder &binder)
+	    : retriever(binder.EntryRetriever()), callback(retriever.GetCallback()) {
+		retriever.SetCallback(nullptr);
+	}
+	~SilentCatalogLookups() {
+		retriever.SetCallback(std::move(callback));
+	}
+
+	CatalogEntryRetriever &retriever;
+	catalog_entry_callback_t callback;
+};
+
+//! The body of a macro as a call expands it, with a name that the body does not have in place of each parameter.
+//! The steps are those of UnfoldMacroExpression of the expression binder, so a parameter stays wherever a call
+//! leaves it
+static unique_ptr<ParsedExpression> ExpandWithMarkers(ExpressionBinder &expression_binder, const Identifier &macro_name,
+                                                      const MacroFunction &macro) {
+	auto body = macro.Cast<ScalarMacroFunction>().expression->Copy();
+	identifier_set_t names;
+	CollectNames(*body, names);
+	string marker_name = "0_macro_argument";
+	while (HasMarker(names, marker_name, macro.parameters.size())) {
+		marker_name += "_";
+	}
+	vector<unique_ptr<ParsedExpression>> markers;
+	for (idx_t i = 0; i < macro.parameters.size(); i++) {
+		markers.push_back(make_uniq<ColumnRefExpression>(Identifier(marker_name + to_string(i))));
+	}
+	InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> named_markers;
+	auto marker_binding = MacroFunction::CreateDummyBinding(macro, macro_name, markers, named_markers);
+	auto &binder = expression_binder.GetBinder();
+	auto dummy_binder = Binder::CreateBinder(binder.context);
+	dummy_binder->macro_binding = marker_binding.get();
+	ExpressionBinder::QualifyColumnNames(*dummy_binder, body);
+	ExpressionBinder marker_binder(binder, binder.context);
+	marker_binder.macro_binding = marker_binding.get();
+	vector<identifier_set_t> lambda_params;
+	marker_binder.ReplaceMacroParameters(body, lambda_params);
+	return body;
+}
+
+//! Whether the body of the macro still holds the name after a call has replaced its parameters. A name that the
+//! macro does not declare stays, and so does a parameter where the replacement leaves it, as on the left of an
+//! arrow. Such a name is read where the macro is expanded
+static bool HoldsFreeName(ExpressionBinder &expression_binder, AttachedMacros &attached, const Identifier &macro_name,
+                          const MacroFunction &macro, const Identifier &name) {
+	unique_ptr<ParsedExpression> body;
+	try {
+		body = ExpandWithMarkers(expression_binder, macro_name, macro);
+	} catch (const std::exception &ex) {
+		if (!IsBinderOrCatalogError(ex)) {
+			throw;
+		}
+		// what such a body holds where it can be expanded is not known
+		return true;
+	}
+	return StartsWithName(*body, name, attached);
+}
+
+//! Whether one of the macros holds the name after a call has replaced its parameters. Collects the names that the
 //! bodies of all macros use
-static bool MacrosHoldFreeName(AttachedMacros &attached, const Identifier &name, identifier_set_t &used_names) {
+static bool MacrosHoldFreeName(ExpressionBinder &expression_binder, AttachedMacros &attached, const Identifier &name,
+                               identifier_set_t &used_names) {
 	bool result = false;
 	for (auto &macro_entry : attached.macros) {
 		for (auto &macro : macro_entry.get().macros) {
-			result = result || HoldsFreeName(*macro, name, attached);
-			CollectNames(*macro->Cast<ScalarMacroFunction>().expression, used_names);
+			identifier_set_t body_names;
+			CollectNames(*macro->Cast<ScalarMacroFunction>().expression, body_names);
+			used_names.insert(body_names.begin(), body_names.end());
+			// only a body that has the name can hold it after the replacement
+			if (!result && body_names.find(name) != body_names.end()) {
+				result = HoldsFreeName(expression_binder, attached, macro_entry.get().name, *macro, name);
+			}
 		}
 	}
 	return result;
@@ -212,12 +300,6 @@ static vector<DummyBinding> ParameterInScope(const Identifier &name) {
 	result.emplace_back(vector<LogicalType> {LogicalType::UNKNOWN}, vector<Identifier> {name},
 	                    name.GetIdentifierName());
 	return result;
-}
-
-//! Whether the exception is an error of the binder or of the catalog, such as a table name that two tables have
-static bool IsBinderOrCatalogError(const std::exception &ex) {
-	auto type = ErrorData(ex).Type();
-	return type == ExceptionType::BINDER || type == ExceptionType::CATALOG;
 }
 
 //! How the binder reads a reference such as x.a in a lambda with a parameter x
@@ -372,16 +454,6 @@ static bool KeepReading(ExpressionBinder &expression_binder, ParameterReferences
 	return true;
 }
 
-//! Whether one of the names is a marker with this prefix
-static bool HasMarker(const identifier_set_t &names, const string &prefix, idx_t marker_count) {
-	for (idx_t i = 0; i < marker_count; i++) {
-		if (names.find(Identifier(prefix + to_string(i))) != names.end()) {
-			return true;
-		}
-	}
-	return false;
-}
-
 //! Which arguments of the macro call end up in the lambda, found by replacing the parameters in a copy of its body
 static vector<bool> ArgumentsInLambda(ExpressionBinder &expression_binder, LambdaExpression &lambda_expr,
                                       vector<identifier_set_t> lambda_params, bool in_subquery) {
@@ -435,6 +507,9 @@ static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_bi
 	if (holders.empty()) {
 		return name;
 	}
+	// what is looked up from here on only decides on the name, the statement depends on what the binding finds
+	auto &binder = expression_binder.GetBinder();
+	SilentCatalogLookups silent_lookups(binder);
 	auto in_lambda = ArgumentsInLambda(expression_binder, lambda_expr, lambda_params, in_subquery);
 	bool captures = false;
 	for (auto &holder : holders) {
@@ -445,9 +520,9 @@ static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_bi
 	}
 	// a macro that is expanded in the lambda when it is bound can refer to the parameter in a lambda of its own, and
 	// that cannot be renamed. Which macros that will be is only known then, so every macro counts
-	AttachedMacros attached(expression_binder.GetBinder().context);
+	AttachedMacros attached(binder.context);
 	identifier_set_t used_names;
-	if (MacrosHoldFreeName(attached, name, used_names)) {
+	if (MacrosHoldFreeName(expression_binder, attached, name, used_names)) {
 		return name;
 	}
 	ParameterReferences references;

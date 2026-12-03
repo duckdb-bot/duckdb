@@ -720,6 +720,20 @@ SELECT count(*) FROM ch WHERE addn([1], x.only_here(-900) + hidden([2], 0)[1]) =
 ----
 1
 
+# a macro that has a parameter of the name and uses it, also as the start of a field or of a call on it, does not
+# keep the name
+
+statement ok
+CREATE MACRO field_of(x) AS x.a;
+
+statement ok
+CREATE MACRO method_on(x) AS x.abs();
+
+query I
+SELECT count(*) FROM ch WHERE addn([1], x) = [11];
+----
+1
+
 # and a macro can hold the name of the parameter, which it then reads. The parameter keeps its name as long as
 # such a macro exists
 
@@ -984,21 +998,79 @@ SELECT count(*) FROM ch WHERE outer_user([1], x.only_here(-900)) = [104];
 ----
 1
 
-# the new name stays away from the names of such a macro too, where the query of a table macro cannot be asked yet
+statement ok
+DROP MACRO "user";
+
+# the new name stays away from the names of every macro too, where the query of a table macro cannot be asked yet.
+# So it is for a name behind user
 
 statement ok
-CREATE OR REPLACE MACRO "user"(v := 2) AS list_transform([v], lambda z: z + __lambda_x)[1];
+CREATE TABLE cand AS SELECT 1000 AS __lambda_w, 3000 AS __lambda_q;
 
 statement ok
-CREATE MACRO touter_user(l, n) AS TABLE SELECT list_transform(l, lambda x: x + n + user) AS r FROM ch;
+CREATE SCHEMA w;
+
+statement ok
+CREATE MACRO w.hundred() AS 100;
+
+statement ok
+CREATE MACRO "user"(v := 2) AS list_transform([v], lambda z: z + __lambda_w)[1];
+
+statement ok
+CREATE MACRO touter_user(l, n) AS TABLE SELECT list_transform(l, lambda w: w + n + user) AS r FROM cand;
 
 query II
-SELECT a.r, b.r FROM touter_user([1], 100) a, touter_user([1], x.only_here(-900)) b;
+SELECT a.r, b.r FROM touter_user([1], 100) a, touter_user([1], w.hundred()) b;
 ----
 [1103]	[1103]
 
 statement ok
 DROP MACRO "user";
+
+# and for a name in the query of a subquery, which an aggregate brings into the lambda
+
+statement ok
+CREATE SCHEMA q;
+
+statement ok
+CREATE MACRO q.hundred() AS 100;
+
+statement ok
+CREATE MACRO sum_sub(v) AS sum((SELECT list_sum(v) + __lambda_q));
+
+statement ok
+CREATE MACRO touter_sub(l, n) AS TABLE SELECT list_transform(l, lambda q: q + n + sum_sub([2])) AS r FROM cand;
+
+query II
+SELECT a.r, b.r FROM touter_sub([1], 100) a, touter_sub([1], q.hundred()) b;
+----
+[3103]	[3103]
+
+statement ok
+DROP MACRO sum_sub;
+
+# a field of a macro parameter stays as it is written in a lambda that has a parameter of the field's name, and is
+# then read where the macro is expanded
+
+statement ok
+CREATE SCHEMA p;
+
+statement ok
+CREATE MACRO p.hundred() AS 100;
+
+statement ok
+CREATE MACRO field_shield(p) AS list_transform([1], lambda a: p.a + a);
+
+statement ok
+CREATE MACRO outer_shield(l, n) AS list_transform(l, lambda p: field_shield(p)[1] + n);
+
+query II
+SELECT outer_shield([{'a': 10}], 100), outer_shield([{'a': 10}], p.hundred());
+----
+[111]	[111]
+
+statement ok
+DROP MACRO field_shield;
 
 # a view does not depend on a macro that was only looked at to decide on the name
 
@@ -1018,10 +1090,22 @@ statement ok
 CREATE MACRO outer_schema(l, n) AS list_transform(l, lambda x: x + n + sd.helper());
 
 statement ok
+CREATE MACRO my_apply(l, f) AS list_transform(l, f);
+
+statement ok
+CREATE MACRO unrelated(x) AS my_apply(x, lambda e: e + 1);
+
+statement ok
 CREATE VIEW schema_view AS SELECT count(*) AS matching FROM ch WHERE outer_schema([1], x) = [13];
 
 statement ok
 DROP MACRO helper;
+
+statement ok
+DROP MACRO unrelated;
+
+statement ok
+DROP MACRO my_apply;
 
 query I
 SELECT matching FROM schema_view;
@@ -1060,6 +1144,11 @@ query II
 SELECT in_function(x), (SELECT count(*) FROM js WHERE in_function(x) = '1') FROM js;
 ----
 1	1
+
+# that macro leaves its x on the left of the arrow as it is written, which keeps the name for the cases below
+
+statement ok
+DROP MACRO in_function;
 
 query I
 SELECT count(*) FROM js WHERE addn([1, 2], (x -> 'k')::INTEGER) = [2, 3];
@@ -1100,3 +1189,24 @@ SELECT outer_json(['{"k": 4}'::JSON], 100), outer_json(['{"k": 4}'::JSON], x.onl
 
 statement ok
 DROP MACRO json_hidden;
+
+# a macro parameter on the left of a JSON arrow stays as it is written and is read where the macro is expanded
+
+statement ok
+CREATE MACRO js_field(x) AS json_extract_string(x -> 'k', '$')::INTEGER;
+
+statement ok
+CREATE MACRO outer_js(l, n) AS list_transform(l, lambda x: js_field(x) + n);
+
+query II
+SELECT outer_js(['{"k": 4}'::JSON], 100), outer_js(['{"k": 4}'::JSON], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+query I
+SELECT count(*) FROM ch WHERE outer_js(['{"k": 4}'::JSON], x.only_here(-900)) = [104];
+----
+1
+
+statement ok
+DROP MACRO js_field;

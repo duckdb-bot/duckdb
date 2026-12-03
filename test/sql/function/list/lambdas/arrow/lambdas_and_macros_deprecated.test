@@ -147,6 +147,11 @@ SELECT count(*) FROM js WHERE in_function(x) = '1';
 ----
 1
 
+# that macro leaves its x on the left of the arrow as it is written, which keeps the name for the cases below
+
+statement ok
+DROP MACRO in_function;
+
 query I
 SELECT count(*) FROM js WHERE addn_arrow([1, 2], (x -> 'k')::INTEGER) = [2, 3];
 ----

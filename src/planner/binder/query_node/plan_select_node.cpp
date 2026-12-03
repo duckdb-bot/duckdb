@@ -139,7 +139,7 @@ bool Binder::DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_
 }
 
 //! Replaces bindings in a plan that is still being bound. A subquery in a lambda body holds the parameters of
-//! the lambda until the lambda refuses the subquery, and such a parameter is a leaf with no binding in it.
+//! the lambda until the lambda refuses the subquery, and the binding of such a parameter is no column of the plan.
 class RowPresenceBindingReplacer : public CorrelatedColumnBindingReplacer {
 public:
 	void VisitExpression(unique_ptr<Expression> *expression) override {

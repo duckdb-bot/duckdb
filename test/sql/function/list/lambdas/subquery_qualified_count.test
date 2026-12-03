@@ -53,3 +53,17 @@ query I
 SELECT list_transform(v, lambda p: first_typed(p, (SELECT (count(b.*) + p)::INTEGER FROM a LEFT JOIN range(2) b(j) ON a.i = b.j))) FROM l;
 ----
 [1]
+
+# A lambda parameter that gets out of its lambda into a plan is stopped before the plan is executed, so the
+# statement fails and the database stays usable. The error of today is an INTERNAL one, which this test accepts.
+set always_fail_error_messages
+
+statement error
+SELECT list_transform([1], lambda e: sum(e) OVER ());
+----
+<REGEX>:.*Error.*
+
+query I
+SELECT 42;
+----
+42

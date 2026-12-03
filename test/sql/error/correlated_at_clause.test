@@ -11,3 +11,49 @@ FROM t, t AT (VERSION => i)
 ----
 <REGEX>:Binder Error.*AT clause cannot contain column names.*
 
+
+statement ok
+CREATE TABLE at_table(i INTEGER);
+
+statement ok
+INSERT INTO at_table VALUES (42);
+
+# an aggregate or a group of the enclosing query is no constant either
+statement error
+SELECT (SELECT count(*) FROM at_table AT (VERSION => sum(o.i))) FROM at_table AS o;
+----
+<REGEX>:Binder Error.*AT clause must be a constant expression.*
+
+statement error
+SELECT (SELECT count(*) FROM at_table AT (VERSION => o.i + 1)) FROM at_table AS o GROUP BY o.i + 1;
+----
+<REGEX>:Binder Error.*AT clause must be a constant expression.*
+
+# and neither is a volatile function
+statement error
+SELECT count(*) FROM at_table AT (VERSION => (random() * 0)::INTEGER);
+----
+<REGEX>:Binder Error.*AT clause must be a constant expression.*
+
+# a column of the enclosing query is refused as before
+statement error
+SELECT (SELECT count(*) FROM at_table AT (VERSION => o.i)) FROM at_table AS o;
+----
+<REGEX>:Binder Error.*AT clause cannot contain column names.*
+
+# a parameter is bound once it has a value
+statement ok
+PREPARE at_version AS SELECT count(*) FROM at_table AT (VERSION => ?::INTEGER);
+
+statement error
+EXECUTE at_version(1);
+----
+<REGEX>:Binder Error.*Catalog type does not support time travel.*
+
+statement ok
+PREPARE at_aggregate AS SELECT (SELECT count(*) FROM at_table AT (VERSION => sum(o.i) + ?::INTEGER)) FROM at_table AS o;
+
+statement error
+EXECUTE at_aggregate(1);
+----
+<REGEX>:Binder Error.*AT clause must be a constant expression.*

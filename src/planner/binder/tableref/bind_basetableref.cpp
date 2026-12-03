@@ -113,7 +113,15 @@ unique_ptr<BoundAtClause> Binder::BindAtClause(optional_ptr<AtClause> at_clause)
 		return nullptr;
 	}
 	ConstantBinder binder(*this, context, "AT clause");
+	auto location = at_clause->Expression()->GetQueryLocation();
 	auto expr = binder.Bind(at_clause->ExpressionMutable());
+	if (expr->HasParameter()) {
+		throw ParameterNotResolvedException();
+	}
+	if (!expr->IsFoldable()) {
+		// an aggregate or a group of an enclosing query binds, but it is not a constant
+		throw BinderException(location, "AT clause must be a constant expression");
+	}
 	auto val = ExpressionExecutor::EvaluateScalar(context, *expr);
 	return make_uniq<BoundAtClause>(at_clause->Unit(), std::move(val));
 }

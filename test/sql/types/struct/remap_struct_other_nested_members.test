@@ -57,3 +57,54 @@ ORDER BY r.a NULLS LAST;
 false	false	7	x	7
 false	false	7	x	7
 true	true	NULL	NULL	NULL
+
+# a member of such a type is cast as a whole when the target type differs
+query II
+SELECT r, typeof(r)
+FROM (
+	SELECT remap_struct(
+		{'t': CAST([i, i, i] AS INTEGER[3]), 'u': union_value(n := i), 'p': (i, i), 'a': 2},
+		CAST(NULL AS STRUCT(t BIGINT[3], u VARCHAR, p TUPLE(BIGINT, VARCHAR), b INTEGER)),
+		{'t': 't', 'u': 'u', 'p': 'p', 'b': 'a'},
+		NULL
+	) AS r
+	FROM range(1, 3) v(i)
+)
+ORDER BY ALL;
+----
+{'t': [1, 1, 1], 'u': 1, 'p': (1, 1), 'b': 2}	STRUCT(t BIGINT[3], u VARCHAR, p TUPLE(BIGINT, VARCHAR), b INTEGER)
+{'t': [2, 2, 2], 'u': 2, 'p': (2, 2), 'b': 2}	STRUCT(t BIGINT[3], u VARCHAR, p TUPLE(BIGINT, VARCHAR), b INTEGER)
+
+# such a cast fails for a value that does not fit the target type
+statement error
+SELECT remap_struct({'t': CAST([i, i, i] AS INTEGER[3]), 'a': 2}, CAST(NULL AS STRUCT(t TINYINT[3], b INTEGER)), {'t': 't', 'b': 'a'}, NULL)
+FROM range(127, 129) v(i);
+----
+<REGEX>:Conversion Error:.*out of range.*
+
+# the multi-file reader remaps with this function when the struct of two files differs by a field
+statement ok
+ATTACH '{TEST_DIR}/remap_struct_other_nested_members1.db' AS rd (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE rd.t AS SELECT 1 AS i, {'a': 1, 'm': CAST([1, 2, 3] AS INTEGER[3]), 'u': union_value(n := 1), 'p': (1, 'x')} AS s;
+
+statement ok
+DETACH rd;
+
+statement ok
+ATTACH '{TEST_DIR}/remap_struct_other_nested_members2.db' AS rd (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE rd.t AS SELECT 2 AS i, {'a': 2, 'm': CAST([4, 5, 6] AS INTEGER[3]), 'u': union_value(n := 2), 'p': (2, 'y'), 'b': 9} AS s;
+
+statement ok
+DETACH rd;
+
+query II
+SELECT i, s
+FROM read_duckdb(['{TEST_DIR}/remap_struct_other_nested_members1.db', '{TEST_DIR}/remap_struct_other_nested_members2.db'], union_by_name = true)
+ORDER BY i;
+----
+1	{'a': 1, 'm': [1, 2, 3], 'u': 1, 'p': (1, x), 'b': NULL}
+2	{'a': 2, 'm': [4, 5, 6], 'u': 2, 'p': (2, y), 'b': 9}

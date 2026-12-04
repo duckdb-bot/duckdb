@@ -175,6 +175,17 @@ SELECT id, s FROM nulls ORDER BY id;
 2	NULL
 3	{'a': 3, 'p': (7, x), 'u': 7, 'm': [7, 8, 9], 'v': 7, 'n': {'x': 1, 'q': (2, y)}}
 
+# the elements of an ARRAY default are not read where the struct is NULL
+query II
+SELECT id, unnest(s.m) FROM nulls ORDER BY ALL;
+----
+1	7
+1	8
+1	9
+3	7
+3	8
+3	9
+
 # members of a struct that is NULL stay NULL through the ALTERs
 statement ok
 CREATE TEMP TABLE members AS
@@ -196,3 +207,110 @@ SELECT id, s IS NULL, s.p[1], union_extract(s.u, 'n'), s.m[2], s.c FROM members 
 1	false	1	1	2	4
 2	true	NULL	NULL	NULL	NULL
 3	false	NULL	NULL	NULL	4
+
+# such defaults below a list element, a map value and a nested struct that are NULL
+statement ok
+CREATE TEMP TABLE inner_nulls (l STRUCT(a INTEGER)[], mp MAP(VARCHAR, STRUCT(a INTEGER)), s STRUCT(n STRUCT(a INTEGER)));
+
+statement ok
+INSERT INTO inner_nulls VALUES ([{'a': 1}, NULL], MAP {'k': {'a': 1}, 'n': NULL}, {'n': NULL});
+
+statement ok
+ALTER TABLE inner_nulls ADD COLUMN l.element.p TUPLE(INTEGER, VARCHAR) DEFAULT (7, 'x');
+
+statement ok
+ALTER TABLE inner_nulls ADD COLUMN l.element.v VARIANT DEFAULT 7::VARIANT;
+
+statement ok
+ALTER TABLE inner_nulls ADD COLUMN mp.value.p TUPLE(INTEGER, VARCHAR) DEFAULT (7, 'x');
+
+statement ok
+ALTER TABLE inner_nulls ADD COLUMN mp.value.v VARIANT DEFAULT 7::VARIANT;
+
+statement ok
+ALTER TABLE inner_nulls ADD COLUMN s.n.p TUPLE(INTEGER, VARCHAR) DEFAULT (7, 'x');
+
+statement ok
+ALTER TABLE inner_nulls ADD COLUMN s.n.v VARIANT DEFAULT 7::VARIANT;
+
+query IIIIII
+SELECT l[1].p[1], l[2].p[1], mp['k'].p[1], mp['n'].p[1], s.n.p[1], l[2].v::INTEGER FROM inner_nulls;
+----
+7	NULL	7	NULL	NULL	NULL
+
+query III
+SELECT * FROM inner_nulls;
+----
+[{'a': 1, 'p': (7, x), 'v': 7}, NULL]	{k={'a': 1, 'p': (7, x), 'v': 7}, n=NULL}	{'n': NULL}
+
+# a path through the elements of an ARRAY is refused as well
+statement ok
+CREATE TEMP TABLE array_of_structs (asx STRUCT(x INTEGER)[2]);
+
+statement error
+ALTER TABLE array_of_structs ADD COLUMN asx.element.y INTEGER;
+----
+<REGEX>:Binder Error:.*Sub-field "element" does not exist.*
+
+# on stored tables, with the member types that every storage version can store
+# the defaults are written as strings so that a WAL replay binds them without core_functions
+statement ok
+CREATE TABLE stored AS
+SELECT i, CASE WHEN i = 2 THEN NULL ELSE {'m': CAST([i, i, i] AS INTEGER[3]), 'u': union_value(n := i), 'a': 2, 'z': 3} END AS s
+FROM range(1, 4) r(i);
+
+statement ok
+ALTER TABLE stored ADD COLUMN s.c INTEGER DEFAULT 7;
+
+statement ok
+ALTER TABLE stored ADD COLUMN s.r INTEGER[3] DEFAULT CAST('[7, 8, 9]' AS INTEGER[3]);
+
+statement ok
+ALTER TABLE stored RENAME COLUMN s.a TO b;
+
+statement ok
+ALTER TABLE stored RENAME COLUMN s.m TO arr;
+
+statement ok
+ALTER TABLE stored DROP COLUMN s.z;
+
+query II
+SELECT * FROM stored ORDER BY i;
+----
+1	{'arr': [1, 1, 1], 'u': 1, 'b': 2, 'c': 7, 'r': [7, 8, 9]}
+2	NULL
+3	{'arr': [3, 3, 3], 'u': 3, 'b': 2, 'c': 7, 'r': [7, 8, 9]}
+
+statement ok
+ALTER TABLE stored DROP COLUMN s.u;
+
+query IIII
+SELECT i, s.arr, s.r IS NULL, list_sum(CAST(s.r AS INTEGER[])) FROM stored ORDER BY i;
+----
+1	[1, 1, 1]	false	24
+2	NULL	true	NULL
+3	[3, 3, 3]	false	24
+
+query II
+SELECT i, unnest(s.r) FROM stored WHERE i > 1 ORDER BY ALL;
+----
+3	7
+3	8
+3	9
+
+statement ok
+CREATE TABLE stored_default (i INTEGER, s STRUCT(a INTEGER, m INTEGER[3]) DEFAULT '{a: 0, m: [0, 0, 0]}');
+
+statement ok
+ALTER TABLE stored_default ADD COLUMN s.c INTEGER DEFAULT 5;
+
+statement ok
+ALTER TABLE stored_default RENAME COLUMN s.a TO b;
+
+statement ok
+INSERT INTO stored_default (i) VALUES (1);
+
+query II
+SELECT * FROM stored_default;
+----
+1	{'b': 0, 'm': [0, 0, 0], 'c': 5}

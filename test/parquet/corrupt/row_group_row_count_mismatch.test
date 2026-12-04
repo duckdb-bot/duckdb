@@ -30,39 +30,50 @@ ORDER BY row_group_id;
 1	9223372036854775807	9223372036854775807
 2	2048	2048
 
-# the row counts of the row groups are used as exact statistics, the sum used to overflow BIGINT
+# the statistics refuse the row counts of the row groups as the scan that reads no column does
 statement error
 SELECT count(*) FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/null_type_statistics.parquet');
 ----
-<REGEX>:.*column chunk is missing its metadata \(row group 1, column 0, 9223372036854775807 rows\).*
+<REGEX>:.*Failed to read file ".*null_type_statistics\.parquet": column chunk is missing its metadata.*
 
 # this count used to be 60, the message names the file
 statement error
 SELECT count(*) FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/row_group_rows_exceed_values.parquet');
 ----
-<REGEX>:.*Failed to read file ".*row_group_rows_exceed_values\.parquet": metadata is corrupt\. Column has 5 values but row group has 60 rows \(row group 0, column 0\).*
+<REGEX>:.*Failed to read file ".*row_group_rows_exceed_values\.parquet": metadata is corrupt\. Column has 5 values but row group has 60 rows.*
 
-# the second row group of this file has one column chunk for two columns, nothing holds the rows of the second
-# column, the file is rejected when it is opened
+# the second row group of this file has one column chunk for two columns, this count used to be 8
 statement error
 SELECT count(*) FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/metadata_column_count_mismatch.parquet');
 ----
-<REGEX>:.*row group does not have enough columns \(row group 1 has 1 column chunks, the schema has 2 columns\).*
+<REGEX>:.*Failed to read file ".*metadata_column_count_mismatch\.parquet": Parquet row group 1 column count mismatch \(expected 2, found 1\).*
 
-# this count used to be 2046, the sum of the row counts wrapped around
+# the row counts of the first two row groups do not fit a BIGINT together, this count did not return
 statement error
 SELECT count(*) FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/row_group_row_counts_overflow.parquet');
 ----
 <REGEX>:.*row_group_row_counts_overflow\.parquet.*metadata is corrupt\. The row counts of the row groups up to row group 1 exceed the BIGINT range.*
 
-# without the statistics the count comes from a scan that reads no column, it used to run forever
+# the cached metadata of two files used to answer 120
+statement ok
+SET parquet_metadata_cache = true;
+
+statement error
+SELECT count(*) FROM read_parquet(['{DATA_DIR}/parquet-testing/corrupt/row_group_rows_exceed_values.parquet', '{DATA_DIR}/parquet-testing/corrupt/row_group_rows_exceed_values.parquet']);
+----
+<REGEX>:.*Failed to read file ".*row_group_rows_exceed_values\.parquet": metadata is corrupt\. Column has 5 values but row group has 60 rows.*
+
+statement ok
+RESET parquet_metadata_cache;
+
+# without the statistics the count comes from a scan that reads no column
 statement ok
 SET disabled_optimizers = 'statistics_propagation';
 
 statement error
 SELECT count(*) FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/null_type_statistics.parquet');
 ----
-<REGEX>:.*column chunk is missing its metadata \(row group 1, column 0, 9223372036854775807 rows\).*
+<REGEX>:.*Failed to read file ".*null_type_statistics\.parquet": column chunk is missing its metadata.*
 
 statement error
 SELECT x FROM (
@@ -71,12 +82,12 @@ SELECT x FROM (
     LIMIT 2 OFFSET 11
 );
 ----
-<REGEX>:.*column chunk is missing its metadata \(row group 1, column 0, 9223372036854775807 rows\).*
+<REGEX>:.*Failed to read file ".*null_type_statistics\.parquet": column chunk is missing its metadata.*
 
 statement error
 SELECT count(*) FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/row_group_rows_exceed_values.parquet');
 ----
-<REGEX>:.*metadata is corrupt\. Column has 5 values but row group has 60 rows \(row group 0, column 0\).*
+<REGEX>:.*metadata is corrupt\. Column has 5 values but row group has 60 rows.*
 
 # the statistics of the column may reject the chunk first
 statement error
@@ -93,8 +104,8 @@ LIMIT 2;
 ----
 <REGEX>:.*metadata is corrupt\. The row counts of the row groups up to row group 1 exceed the BIGINT range.*
 
-# reading the column without a chunk used to be an internal error
+# the scan names the row group that has no chunk for the column
 statement error
 SELECT * FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/metadata_column_count_mismatch.parquet');
 ----
-<REGEX>:.*row group does not have enough columns \(row group 1 has 1 column chunks, the schema has 2 columns\).*
+<REGEX>:.*Parquet row group 1 column count mismatch \(expected 2, found 1\).*

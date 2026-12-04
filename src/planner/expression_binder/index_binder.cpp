@@ -6,10 +6,12 @@
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_binding.hpp"
+#include "duckdb/planner/table_binding.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -427,6 +429,154 @@ static bool IsValidIndexExpression(Binder &binder, const Expression &expr, Error
 	return true;
 }
 
+//! The names a stored key can mean its database by. A column reference of three or more parts can start with the
+//! database, so what it reads depends on the name the database has when the key is bound
+static vector<Identifier> KeyDatabaseNames(const vector<unique_ptr<ParsedExpression>> &keys) {
+	vector<Identifier> result;
+	vector<reference<const ParsedExpression>> work;
+	for (auto &key : keys) {
+		work.emplace_back(*key);
+	}
+	while (!work.empty()) {
+		auto &expr = work.back().get();
+		work.pop_back();
+		if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+			auto &names = expr.Cast<ColumnRefExpression>().ColumnNames();
+			if (names.size() >= 3 && std::find(result.begin(), result.end(), names[0]) == result.end()) {
+				result.push_back(names[0]);
+			}
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr,
+		                                            [&](const ParsedExpression &child) { work.emplace_back(child); });
+	}
+	return result;
+}
+
+//! Whether bound keys read the columns the index stores its keys of, in the order the index lists them
+static bool ReadsStoredColumns(TableBinding &table, const vector<column_t> &column_ids) {
+	auto &bound_column_ids = table.GetBoundColumnIds();
+	if (bound_column_ids.size() != column_ids.size()) {
+		return false;
+	}
+	auto &columns = table.entry->Cast<TableCatalogEntry>().GetColumns();
+	for (idx_t i = 0; i < column_ids.size(); i++) {
+		auto logical_index = bound_column_ids[i].GetPrimaryIndex();
+		if (logical_index >= columns.LogicalColumnCount() ||
+		    columns.LogicalToPhysical(LogicalIndex(logical_index)).index != column_ids[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! Whether an error says that stored keys are no index keys under one name of the database
+static bool IsKeyBindError(const ErrorData &error) {
+	return error.Type() == ExceptionType::BINDER || error.Type() == ExceptionType::DATA_CORRUPTION;
+}
+
+vector<unique_ptr<Expression>> IndexBinder::BindStoredKeys(const UnboundIndex &unbound_index,
+                                                           IndexKeyBinding &binding) {
+	auto &create_info = unbound_index.GetCreateInfo();
+	auto &properties = binder.GetStatementProperties();
+	const auto statement_requires_rebind = properties.always_require_rebind;
+	vector<unique_ptr<Expression>> unbound_expressions;
+	unbound_expressions.reserve(unbound_index.GetParsedExpressions().size());
+	{
+		IndexKeyBindingScope scope(keys, binding);
+		KeyDecimalWidthScope key_width(binder, binding.version);
+		for (auto &expr : unbound_index.GetParsedExpressions()) {
+			auto copy = expr->Copy();
+			properties.always_require_rebind = false;
+			unbound_expressions.push_back(Bind(copy));
+			// Stored keys must satisfy the same requirements as newly created keys.
+			ErrorData error;
+			if (!IsValidIndexExpression(binder, *unbound_expressions.back(), error)) {
+				throw DataCorruptionException("Invalid index %s: %s", create_info.GetIndexName(), error.RawMessage());
+			}
+		}
+	}
+	properties.always_require_rebind = statement_requires_rebind;
+	return unbound_expressions;
+}
+
+bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, const vector<Identifier> &databases,
+                                            IndexKeyBinding &binding, vector<unique_ptr<Expression>> &result,
+                                            string &difference) {
+	auto &bindings = binder.bind_context.GetBindingsList();
+	if (bindings.size() != 1 || bindings[0]->GetBindingType() != BindingType::TABLE ||
+	    !bindings[0]->Cast<TableBinding>().entry) {
+		result = BindStoredKeys(unbound_index, binding);
+		return true;
+	}
+	auto &table = bindings[0]->Cast<TableBinding>();
+	auto &column_ids = unbound_index.GetCreateInfo().column_ids;
+	// the index lists the columns its keys read when it was created, so keys that read those columns under the
+	// name the database has now are the same keys
+	ErrorData bind_error;
+	try {
+		IndexKeyBinding current {binding.version, binding.stored, string()};
+		auto keys_now = BindStoredKeys(unbound_index, current);
+		if (ReadsStoredColumns(table, column_ids)) {
+			binding = current;
+			result = std::move(keys_now);
+			return true;
+		}
+	} catch (std::exception &ex) {
+		bind_error = ErrorData(ex);
+		if (!IsKeyBindError(bind_error)) {
+			throw;
+		}
+	}
+	// else the database was attached or copied under another name, which the keys can name or not
+	auto candidates = databases;
+	candidates.emplace_back();
+	idx_t readings = 0;
+	for (auto &database : candidates) {
+		if (database == table.GetBindingAlias().GetCatalog()) {
+			continue;
+		}
+		// the table as if its database had that name, or none that a reference can name
+		auto key_binder = Binder::CreateBinder(context);
+		vector<ColumnIndex> bound_column_ids;
+		auto &alias = table.GetBindingAlias();
+		key_binder->bind_context.AddBaseTable(
+		    table.GetIndex(), BindingAlias(database, alias.GetSchemaPath(), alias.GetAlias()), table.GetColumnNames(),
+		    table.GetColumnTypes(), bound_column_ids, table.entry->Cast<TableCatalogEntry>(), table.virtual_columns);
+		auto &key_table = key_binder->bind_context.GetBindingsList()[0]->Cast<TableBinding>();
+		IndexBinder key_index_binder(*key_binder, context);
+		IndexKeyBinding candidate {binding.version, binding.stored, string()};
+		vector<unique_ptr<Expression>> candidate_keys;
+		try {
+			candidate_keys = key_index_binder.BindStoredKeys(unbound_index, candidate);
+		} catch (std::exception &ex) {
+			if (!IsKeyBindError(ErrorData(ex))) {
+				throw;
+			}
+			continue;
+		}
+		if (!ReadsStoredColumns(key_table, column_ids)) {
+			continue;
+		}
+		if (readings > 0 && Expression::ListEquals(result, candidate_keys)) {
+			continue;
+		}
+		readings++;
+		if (readings == 1) {
+			binding = candidate;
+			result = std::move(candidate_keys);
+		}
+	}
+	if (readings == 1) {
+		return true;
+	}
+	if (readings == 0 && bind_error.HasError()) {
+		bind_error.Throw();
+	}
+	difference = "its key expressions were written for another name of the database, and they read the columns the "
+	             "index was created on in no way or in more than one";
+	return false;
+}
+
 unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index, bool skip_mismatched_keys) {
 	auto &index_type_name = unbound_index.GetIndexType();
 	// Do we know the type of this index now?
@@ -444,25 +594,19 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 	// bind the parsed expressions to create unbound expressions, within the decimal width of their storage version
 	// and as the engines of that version bound them
 	IndexKeyBinding binding {IndexKeyStorageVersion(unbound_index.db, storage_info), true, string()};
-	auto &properties = binder.GetStatementProperties();
-	const auto statement_requires_rebind = properties.always_require_rebind;
 	vector<unique_ptr<Expression>> unbound_expressions;
-	unbound_expressions.reserve(parsed_expressions.size());
-	{
-		IndexKeyBindingScope scope(keys, binding);
-		KeyDecimalWidthScope key_width(binder, binding.version);
-		for (auto &expr : parsed_expressions) {
-			auto copy = expr->Copy();
-			properties.always_require_rebind = false;
-			unbound_expressions.push_back(Bind(copy));
-			// Stored keys must satisfy the same requirements as newly created keys.
-			ErrorData error;
-			if (!IsValidIndexExpression(binder, *unbound_expressions.back(), error)) {
-				throw DataCorruptionException("Invalid index %s: %s", create_info.GetIndexName(), error.RawMessage());
+	auto key_databases = KeyDatabaseNames(parsed_expressions);
+	if (key_databases.empty()) {
+		unbound_expressions = BindStoredKeys(unbound_index, binding);
+	} else {
+		string difference;
+		if (!BindKeysOfRenamedDatabase(unbound_index, key_databases, binding, unbound_expressions, difference)) {
+			if (skip_mismatched_keys) {
+				return nullptr;
 			}
+			ThrowMismatchedStoredKeyType(unbound_index, difference);
 		}
 	}
-	properties.always_require_rebind = statement_requires_rebind;
 	if (KeysPredateWideDecimals(binding.version)) {
 		auto difference = DescribeLegacyKeyDifference(unbound_expressions, binding);
 		if (!difference.empty()) {

@@ -247,6 +247,70 @@ FROM (SELECT 99 AS k) o;
 ----
 1	1
 
+# a CASE that is a group is found in its simple and in its searched spelling, so a parameter that the lambda
+# reads in the other spelling than the group has is the parameter as well, and another name is the enclosing column
+
+query III
+SELECT (SELECT list_transform([1], lambda k: CASE k WHEN 1 THEN 'one' WHEN 99 THEN 'outer' END)
+		FROM range(1) GROUP BY CASE WHEN k = 1 THEN 'one' WHEN k = 99 THEN 'outer' END),
+	(SELECT list_transform([1], lambda k: CASE WHEN k = 1 THEN 'one' WHEN k = 99 THEN 'outer' END)
+		FROM range(1) GROUP BY CASE k WHEN 1 THEN 'one' WHEN 99 THEN 'outer' END),
+	(SELECT list_transform([1], lambda x: CASE k WHEN 1 THEN 'one' WHEN 99 THEN 'outer' END)
+		FROM range(1) GROUP BY CASE WHEN k = 1 THEN 'one' WHEN k = 99 THEN 'outer' END)
+FROM (SELECT 99 AS k) o;
+----
+[one]	[one]	[outer]
+
+# also inside a function call of the lambda, where the group is the CASE or the whole call
+
+query II
+SELECT (SELECT list_transform([1], lambda k: upper(CASE k WHEN 1 THEN 'one' WHEN 99 THEN 'outer' END))
+		FROM range(1) GROUP BY CASE WHEN k = 1 THEN 'one' WHEN k = 99 THEN 'outer' END),
+	(SELECT list_transform([1], lambda k: upper(CASE WHEN k = 1 THEN 'one' WHEN k = 99 THEN 'outer' END))
+		FROM range(1) GROUP BY upper(CASE k WHEN 1 THEN 'one' WHEN 99 THEN 'outer' END))
+FROM (SELECT 99 AS k) o;
+----
+[ONE]	[ONE]
+
+# and in HAVING and QUALIFY of the grouped query
+
+query II
+SELECT (SELECT count(*) FROM range(1) GROUP BY CASE WHEN k = 1 THEN 'one' WHEN k = 99 THEN 'outer' END
+		HAVING list_transform([1], lambda k: CASE k WHEN 1 THEN 'one' WHEN 99 THEN 'outer' END) = ['one']),
+	(SELECT count(*) FROM range(1) GROUP BY CASE k WHEN 1 THEN 'one' WHEN 99 THEN 'outer' END
+		QUALIFY list_transform([1], lambda k: CASE WHEN k = 1 THEN 'one' WHEN k = 99 THEN 'outer' END) = ['one']
+			AND row_number() OVER () > 0)
+FROM (SELECT 99 AS k) o;
+----
+1	1
+
+# a lambda with another parameter name still reads a group in the other spelling of its CASE
+
+query I
+SELECT list_transform([7], lambda x: CASE i WHEN 0 THEN 'zero' WHEN 1 THEN 'one' ELSE 'two' END) AS r
+FROM t GROUP BY CASE WHEN i = 0 THEN 'zero' WHEN i = 1 THEN 'one' ELSE 'two' END ORDER BY r;
+----
+[one]
+[two]
+[zero]
+
+query I
+SELECT list_transform([7], lambda x: CASE WHEN i = 0 THEN 'zero' WHEN i = 1 THEN 'one' ELSE 'two' END) AS r
+FROM t GROUP BY CASE i WHEN 0 THEN 'zero' WHEN 1 THEN 'one' ELSE 'two' END ORDER BY r;
+----
+[one]
+[two]
+[zero]
+
+# and a table with the name of the parameter keeps its column there
+
+query I
+SELECT list_transform([{'i': 10}], lambda s: CASE s.i WHEN 0 THEN 'zero' WHEN 10 THEN 'ten' ELSE 'other' END) AS r
+FROM (SELECT i FROM t) s GROUP BY CASE WHEN s.i = 0 THEN 'zero' WHEN s.i = 10 THEN 'ten' ELSE 'other' END ORDER BY r;
+----
+[other]
+[zero]
+
 # the call of a macro is not looked at, as the macro can leave an argument out, so a group with it is still found
 
 statement ok

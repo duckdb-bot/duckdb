@@ -70,7 +70,8 @@ class BatchInsertGlobalState : public GlobalSinkState {
 public:
 	BatchInsertGlobalState(ClientContext &context, DuckTableEntry &table, const idx_t minimum_memory_per_thread)
 	    : memory_manager(context, minimum_memory_per_thread), table(table), insert_count(0),
-	      optimistically_written(false), minimum_memory_per_thread(minimum_memory_per_thread) {
+	      optimistically_written(false), minimum_memory_per_thread(minimum_memory_per_thread),
+	      combined_writer(table.GetStorage()) {
 		row_group_size = table.GetStorage().GetRowGroupSize();
 		table.GetStorage().BindIndexes(context);
 	}
@@ -85,6 +86,8 @@ public:
 	idx_t next_start = 0;
 	atomic<bool> optimistically_written;
 	idx_t minimum_memory_per_thread;
+	//! Collects the partial blocks of the thread-local writers until Finalize hands them to the table's writer
+	OptimisticDataWriter combined_writer;
 
 	bool ReadyToMerge(const idx_t count) const;
 	void ScheduleMergeTasks(ClientContext &context, const idx_t min_batch_index);
@@ -519,9 +522,9 @@ SinkCombineResultType PhysicalBatchInsert::Combine(ExecutionContext &context, Op
 		}
 	}
 	if (lstate.optimistic_writer) {
+		// merging into the table's writer waits for Finalize since it can flush blocks that this pipeline still scans
 		annotated_lock_guard<annotated_mutex> l(gstate.lock);
-		auto &optimistic_writer = gstate.table.GetStorage().GetOptimisticWriter(context.client);
-		optimistic_writer.Merge(context.client.GetContext(), *lstate.optimistic_writer);
+		gstate.combined_writer.Merge(context.client.GetContext(), *lstate.optimistic_writer);
 	}
 
 	// unblock any blocked tasks
@@ -591,6 +594,7 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 		}
 
 		auto &optimistic_writer = data_table.GetOptimisticWriter(context);
+		optimistic_writer.Merge(context.GetContext(), g_state.combined_writer);
 		optimistic_writer.Merge(context.GetContext(), *writer);
 		optimistic_writer.FinalFlush(context.GetContext());
 		memory_manager.FinalCheck();

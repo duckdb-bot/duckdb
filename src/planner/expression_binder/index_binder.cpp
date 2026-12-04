@@ -432,7 +432,8 @@ static bool IsValidIndexExpression(Binder &binder, const Expression &expr, Error
 }
 
 //! Index keys look up the functions, macros and types they name in the schema of their table and in the main schema
-//! of its database first, as column defaults do, so that a key means the same in every session
+//! of its database before the search path of the session, as column defaults do, so that a name those schemas hold
+//! means the same in every session. The temporary schema still comes first, as in every search path
 static void SetKeySearchPath(Binder &binder, const Identifier &catalog_name, vector<Identifier> schema_path) {
 	if (schema_path.empty()) {
 		schema_path.emplace_back(DEFAULT_SCHEMA);
@@ -578,8 +579,23 @@ vector<unique_ptr<Expression>> IndexBinder::BindStoredKeys(const UnboundIndex &u
 		// the place of what they meant, a macro with the name of a built-in function for one
 		auto &catalog = unbound_index.db.GetCatalog();
 		SetCatalogLookupCallback([&](CatalogEntry &entry) {
-			if (&entry.ParentCatalog() != &catalog || entry.internal || entry.type == CatalogType::TABLE_ENTRY ||
-			    entry.type == CatalogType::SCHEMA_ENTRY || !unrecorded.empty()) {
+			if (entry.internal || entry.type == CatalogType::TABLE_ENTRY || entry.type == CatalogType::SCHEMA_ENTRY ||
+			    !unrecorded.empty()) {
+				return;
+			}
+			if (entry.ParentCatalog().IsTemporaryCatalog()) {
+				// the temporary schema comes first in every search path, so an entry there takes the place of an
+				// entry of that name that the index recorded
+				for (auto &dependency : create_info.dependencies.Set()) {
+					if (dependency.entry.type == entry.type && dependency.entry.name == entry.name) {
+						unrecorded = StringUtil::Format("temporary %s %s in place of the one",
+						                                CatalogTypeToString(entry.type), SQLIdentifier(entry.name));
+						return;
+					}
+				}
+				return;
+			}
+			if (&entry.ParentCatalog() != &catalog) {
 				return;
 			}
 			LogicalDependency found(entry);
@@ -637,13 +653,12 @@ bool IndexBinder::BindKeysThatCanNameDatabase(const UnboundIndex &unbound_index,
 	// the index computes its keys over the columns it stores, so keys that read those columns, each at its stored
 	// position, under the name the database has now are computed over the columns they name. They are kept
 	ErrorData bind_error;
+	// under a name the database does not have any more, the keys can find another entry than under the right one
+	string entry_difference;
 	try {
 		IndexKeyBinding current {binding.version, binding.stored, string()};
-		auto keys_now = BindStoredKeys(unbound_index, current, difference);
-		if (!difference.empty()) {
-			return false;
-		}
-		if (ReadsStoredColumns(table, column_ids, keys_now)) {
+		auto keys_now = BindStoredKeys(unbound_index, current, entry_difference);
+		if (entry_difference.empty() && ReadsStoredColumns(table, column_ids, keys_now)) {
 			binding = current;
 			result = std::move(keys_now);
 			return true;
@@ -707,6 +722,10 @@ bool IndexBinder::BindKeysThatCanNameDatabase(const UnboundIndex &unbound_index,
 	}
 	if (readings == 1) {
 		return true;
+	}
+	if (readings == 0 && !entry_difference.empty()) {
+		difference = entry_difference;
+		return false;
 	}
 	if (readings == 0) {
 		if (bind_error.HasError()) {

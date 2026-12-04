@@ -376,6 +376,151 @@ INSERT INTO d.main.y VALUES (1);
 statement ok
 DETACH d;
 
+# a temporary macro of that name comes first in every search path. The index is refused while it is there
+statement ok
+ATTACH '{TEST_DIR}/keys_temporary_macro.db' AS d;
+
+statement ok
+CREATE MACRO d.main.keys_temp_pick(a) AS a + 100;
+
+statement ok
+CREATE TABLE d.main.t (x INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX ix ON d.main.t ((keys_temp_pick(x)));
+
+statement ok
+INSERT INTO d.main.t VALUES (1), (2);
+
+statement ok
+DETACH d;
+
+statement ok
+CREATE TEMP MACRO keys_temp_pick(a) AS a + 1;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_temporary_macro.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1);
+----
+<REGEX>:Binder Error.*Cannot bind index "ix" on table "t": its key expressions find the temporary Macro Function "?keys_temp_pick"? in place of the one of its database.*
+
+query I
+SELECT x FROM d.main.t WHERE x = 2;
+----
+2
+
+statement ok
+DROP MACRO keys_temp_pick;
+
+statement error
+INSERT INTO d.main.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key "\(x \+ 100\): 101".*
+
+statement ok
+DELETE FROM d.main.t WHERE x = 1;
+
+statement ok
+DETACH d;
+
+# with a temporary macro of that name there when the index is created, the key uses the temporary one, as before.
+# The index did not record the macro of its database, so it is refused once the temporary one is gone
+statement ok
+ATTACH '{TEST_DIR}/keys_temporary_at_create.db' AS d;
+
+statement ok
+CREATE MACRO d.main.keys_temp_first(a) AS a + 100;
+
+statement ok
+CREATE TEMP MACRO keys_temp_first(a) AS a + 1;
+
+statement ok
+CREATE TABLE d.main.t (x INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX ix ON d.main.t ((keys_temp_first(x)));
+
+statement ok
+INSERT INTO d.main.t VALUES (1);
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_temporary_at_create.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key "\(x \+ 1\): 2".*
+
+statement ok
+DETACH d;
+
+statement ok
+DROP MACRO keys_temp_first;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_temporary_at_create.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1);
+----
+<REGEX>:Binder Error.*Cannot bind index "ix" on table "t": its key expressions find the Macro Function "?keys_temp_first"? of its database, which the index was not created with.*
+
+query I
+SELECT x FROM d.main.t WHERE x = 1;
+----
+1
+
+statement ok
+DETACH d;
+
+# a file under another name, where the key under the new name reads a field of another type and so another
+# overload of its macro, which calls a macro the index did not record. The name the keys were written for binds them
+statement ok
+ATTACH '{TEST_DIR}/keys_rename_overload.db' AS src;
+
+statement ok con4
+SET search_path = 'src';
+
+statement ok con4
+CREATE MACRO keys_other(a) AS length(a);
+
+statement ok con4
+CREATE MACRO keys_typed(a INTEGER) AS a + 100, (a VARCHAR) AS keys_other(a);
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER, src STRUCT(t STRUCT(x VARCHAR)));
+
+statement ok
+CREATE UNIQUE INDEX ix ON src.main.t ((keys_typed(src.t.x)));
+
+statement ok
+INSERT INTO src.main.t VALUES (1, {'t': {'x': 'hello'}});
+
+statement ok con4
+RESET search_path;
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_rename_overload.db' AS dst;
+
+statement ok
+INSERT INTO dst.main.t VALUES (2, {'t': {'x': 'world'}});
+
+statement error
+INSERT INTO dst.main.t VALUES (1, {'t': {'x': 'again'}});
+----
+<REGEX>:Constraint Error.*Duplicate key "\(x \+ 100\): 101".*
+
+statement ok
+DETACH dst;
+
 # an index that is still in the write-ahead log when its file is attached
 statement ok
 SET checkpoint_threshold = '1TB';

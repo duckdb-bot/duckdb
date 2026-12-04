@@ -4,6 +4,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/storage/storage_info.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 
 namespace duckdb {
 
@@ -39,7 +40,13 @@ void CastExpression::Serialize(Serializer &serializer) const {
 		// unbound type: below v1.5.0 an unbound type degrades to the legacy USER type, whose modifiers are bare
 		// values, so a named modifier such as a VARCHAR collation would be lost.
 		D_ASSERT(cast_type);
-		serializer.WriteProperty<LogicalType>(201, "cast_type", UnboundType::TryDefaultBind(*cast_type));
+		const auto keep_unbound = serializer.GetOptions().serialize_unbound_cast_targets;
+		auto target = UnboundType::TryDefaultBind(*cast_type);
+		if (keep_unbound && StorageManager::ContainsWideDecimal(target)) {
+			// the releases that read these storage versions do not have this type, so the target stays unbound
+			target = LogicalType::UNBOUND(cast_type->Copy());
+		}
+		serializer.WriteProperty<LogicalType>(201, "cast_type", target);
 	}
 	serializer.WritePropertyWithDefault<bool>(202, "try_cast", try_cast);
 	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {

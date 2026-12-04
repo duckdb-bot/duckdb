@@ -119,13 +119,35 @@ FROM (SELECT [max(d) EXPORT_STATE] AS l, {'s': min(d) EXPORT_STATE} AS x FROM w)
 ----
 3.00	1.00
 
-# as a window function, and next to the aggregates that took such a state before
+# in a window any_value and arbitrary stay aggregates, first becomes first_value
+query III
+SELECT i, finalize(any_value(dec_state) OVER (ORDER BY i)), finalize(first(dec_state) OVER (ORDER BY i))
+FROM states ORDER BY i;
+----
+0	1.00	1.00
+1	1.00	1.00
+2	1.00	1.00
+
 query II
-SELECT i, finalize(first(dec_state) OVER (ORDER BY i)) FROM states ORDER BY i;
+SELECT i, finalize(arbitrary(dec_state) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW))
+FROM states ORDER BY i;
 ----
 0	1.00
 1	1.00
-2	1.00
+2	2.00
+
+query II
+SELECT k, finalize(any_value(st) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING))
+FROM (
+    SELECT 0 AS k, max(d) EXPORT_STATE AS st FROM w WHERE false
+    UNION ALL
+    SELECT 1, max(d) EXPORT_STATE FROM w
+) ORDER BY k;
+----
+0	3.00
+1	3.00
+
+# the aggregates that took such a state before
 
 query III
 SELECT finalize(arg_min(dec_state, i)), finalize(min(dec_state)), finalize(max(dec_state)) FROM states;

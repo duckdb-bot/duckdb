@@ -81,6 +81,22 @@ SELECT k, (v::VARIANT[])[1]::JSON FROM empty_key WHERE k = 1;
 ----
 1	{"":1}
 
+# object keys that differ only in case stay as they are next to a row that is converted
+statement ok
+CREATE TEMP TABLE case_keys AS
+SELECT * FROM (VALUES (1, '[{"a":1},{"A":2}]'::JSON::VARIANT), (2, '[2, 3]'::VARIANT)) t(k, v);
+
+query III
+SELECT k, (v::VARIANT[])[2]::JSON, (v::VARIANT[2])[2]::JSON FROM case_keys ORDER BY k;
+----
+1	{"A":2}	{"A":2}
+2	"3"	"3"
+
+query III
+SELECT k, (v::VARIANT[])[2]::JSON, (v::VARIANT[2])[2]::JSON FROM case_keys WHERE k = 1;
+----
+1	{"A":2}	{"A":2}
+
 # a row that cannot be converted fails by itself, and is NULL in a TRY_CAST
 statement error
 SELECT k, len(CAST(v AS VARIANT[])) FROM mix WHERE k IN (1, 5) ORDER BY k;
@@ -171,3 +187,46 @@ query II
 SELECT count(*), count(TRY_CAST(v AS VARIANT[1])) FROM big;
 ----
 4096	4085
+
+# a hundred converted rows at the start of a vector, in front of the arrays
+statement ok
+CREATE TEMP TABLE converted_first AS
+SELECT i AS k,
+	CASE WHEN i < 100 THEN ('[' || i || ']')::VARIANT
+		WHEN i = 100 THEN (SELECT v FROM src WHERE k = 1)
+		ELSE [i, i]::VARIANT END AS v
+FROM range(200) t(i);
+
+query IIII
+SELECT count(*), count(CAST(v AS VARIANT[])), sum(len(CAST(v AS VARIANT[]))),
+	count(*) FILTER (WHERE (CAST(v AS VARIANT[]))[1]::VARCHAR = k::VARCHAR)
+FROM converted_first;
+----
+200	200	299	199
+
+# a struct member is cast over the vector of the members
+statement ok
+CREATE TEMP TABLE members AS SELECT k, {'a': v} AS s FROM mix WHERE k IN (1, 3) ORDER BY k;
+
+query II
+SELECT k, len(CAST(s AS STRUCT(a VARIANT[])).a) FROM members ORDER BY k;
+----
+1	1
+3	2
+
+# a list of more elements than a vector holds, half of them converted
+statement ok
+CREATE TEMP TABLE long_list AS
+SELECT list(v ORDER BY i) AS vs
+FROM (
+	SELECT i, CASE WHEN i % 2 = 0 THEN ('[' || i || ']')::VARIANT ELSE [i, i]::VARIANT END AS v
+	FROM range(1, 6000) t(i)
+	UNION ALL
+	SELECT 0, v FROM src WHERE k = 1
+);
+
+query IIIIII
+SELECT len(l), len(flatten(l)), len(l[1]), l[1000]::VARCHAR, l[1001]::VARCHAR, l[6000]::VARCHAR
+FROM (SELECT CAST(vs AS VARIANT[][]) AS l FROM long_list);
+----
+6000	9000	1	[999, 999]	[1000]	[5999, 5999]

@@ -22,6 +22,7 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/common/type_visitor.hpp"
 
 namespace duckdb {
 
@@ -225,10 +226,38 @@ void MultiFileColumnMapper::ThrowColumnNotFoundError(const string &global_column
 	                            candidate_names);
 }
 
+//! Whether equal types also agree on the case of their STRUCT field names
+static bool HasSameStructFieldNames(const LogicalType &left, const LogicalType &right) {
+	vector<const_reference<Identifier>> left_names;
+	TypeVisitor::Contains(left, [&](const LogicalType &type) {
+		if (type.id() == LogicalTypeId::STRUCT) {
+			for (auto &child : StructType::GetChildTypes(type)) {
+				left_names.push_back(child.first);
+			}
+		}
+		return false;
+	});
+	idx_t name_idx = 0;
+	auto has_other_name = TypeVisitor::Contains(right, [&](const LogicalType &type) {
+		if (type.id() != LogicalTypeId::STRUCT) {
+			return false;
+		}
+		for (auto &child : StructType::GetChildTypes(type)) {
+			if (name_idx >= left_names.size() ||
+			    child.first.GetIdentifierName() != left_names[name_idx].get().GetIdentifierName()) {
+				return true;
+			}
+			name_idx++;
+		}
+		return false;
+	});
+	return !has_other_name && name_idx == left_names.size();
+}
+
 //! Check if a column is trivially mappable (i.e. the column is effectively identical to the global column)
 static bool IsTriviallyMappable(const MultiFileColumnDefinition &global_column,
                                 const vector<MultiFileColumnDefinition> &local_columns, const ColumnMapper &mapper,
-                                optional_idx expected_idx = optional_idx()) {
+                                optional_idx expected_idx = optional_idx(), bool same_field_names = false) {
 	auto entry = mapper.Find(global_column);
 	if (!entry.IsValid()) {
 		return false;
@@ -241,6 +270,14 @@ static bool IsTriviallyMappable(const MultiFileColumnDefinition &global_column,
 	if (local_column.type != global_column.type) {
 		return false;
 	}
+	if (!expected_idx.IsValid()) {
+		// compare the names once for the whole column that remap_struct would rebuild
+		same_field_names = HasSameStructFieldNames(local_column.type, global_column.type);
+	}
+	if (global_column.children.empty() && same_field_names) {
+		// the global column does not describe its children, so the file column is mapped as a whole
+		return true;
+	}
 	if (local_column.children.size() != global_column.children.size()) {
 		// child count difference - cannot map trivially
 		return false;
@@ -248,7 +285,8 @@ static bool IsTriviallyMappable(const MultiFileColumnDefinition &global_column,
 	auto nested_mapper = mapper.Create(local_column.children);
 	for (idx_t i = 0; i < global_column.children.size(); i++) {
 		auto &global_child = global_column.children[i];
-		bool trivially_mappable = IsTriviallyMappable(global_child, local_column.children, *nested_mapper, i);
+		bool trivially_mappable =
+		    IsTriviallyMappable(global_child, local_column.children, *nested_mapper, i, same_field_names);
 		if (!trivially_mappable) {
 			return false;
 		}

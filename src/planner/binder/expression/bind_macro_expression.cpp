@@ -205,8 +205,10 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 
 void ExpressionBinder::SubstituteMacroParameters(unique_ptr<ParsedExpression> &expr, DummyBinding &binding) {
 	macro_binding = &binding;
-	// qualify only the macro parameters with a new empty binder that only knows the macro binding
+	// qualify only the macro parameters with a new empty binder that only knows the macro binding. It looks up the
+	// functions of the body where the binder of the call looks them up
 	auto dummy_binder = Binder::CreateBinder(context);
+	dummy_binder->entry_retriever.Inherit(binder.entry_retriever);
 	dummy_binder->macro_binding = &binding;
 	ExpressionBinder::QualifyColumnNames(*dummy_binder, expr);
 

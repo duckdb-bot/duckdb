@@ -148,7 +148,8 @@ INSERT INTO d.s.t VALUES (1);
 statement ok
 INSERT INTO d.s.t VALUES (2);
 
-# a macro in another schema of the table's database, which only the search path of the creating session finds
+# two macros of one name in two schemas, one meant through the search path of the session and one through its
+# schema. The index recorded both, and a session with that search path binds the keys as they were made
 statement ok
 CREATE SCHEMA d.s1;
 
@@ -156,19 +157,19 @@ statement ok
 CREATE SCHEMA d.s2;
 
 statement ok
-CREATE MACRO d.s1.keys_path_pick(a) AS a + 1;
+CREATE MACRO d.s1.keys_path_pick(a) AS a + 100;
 
 statement ok
-CREATE MACRO d.s2.keys_path_pick(a) AS a + 100;
+CREATE MACRO d.s2.keys_path_pick(a) AS a + 1;
 
 statement ok
 CREATE TABLE d.main.w (x INTEGER);
 
 statement ok con1
-SET search_path = 'd.s1';
+SET search_path = 'd.s2,d.s1';
 
 statement ok con1
-CREATE UNIQUE INDEX iw ON d.main.w ((keys_path_pick(x)));
+CREATE UNIQUE INDEX iw ON d.main.w ((keys_path_pick(x)), (s1.keys_path_pick(x)));
 
 statement ok con1
 INSERT INTO d.main.w VALUES (1);
@@ -179,16 +180,16 @@ DETACH d;
 statement ok
 ATTACH '{TEST_DIR}/keys_two_macros.db' AS d;
 
-statement ok
-INSERT INTO d.main.w VALUES (2);
-
 statement ok con2
-SET search_path = 'd.s2';
+SET search_path = 'd.s2,d.s1';
 
 statement error con2
 INSERT INTO d.main.w VALUES (1);
 ----
-<REGEX>:Constraint Error.*Duplicate key "\(x \+ 1\): 2".*
+<REGEX>:Constraint Error.*Duplicate key "\(x \+ 1\): 2, \(x \+ 100\): 101".*
+
+statement ok con2
+DELETE FROM d.main.w WHERE x = 1;
 
 statement ok
 DETACH d;
@@ -223,6 +224,48 @@ INSERT INTO d.main.t VALUES ('aB');
 
 statement ok
 DELETE FROM d.main.t WHERE x = 'Ab';
+
+statement ok
+DETACH d;
+
+# a macro of the table's database whose body calls a macro in another schema of that database
+statement ok
+ATTACH '{TEST_DIR}/keys_macro_in_macro.db' AS d;
+
+statement ok
+CREATE SCHEMA d.s;
+
+statement ok
+CREATE MACRO d.s.keys_inner(a) AS a + 100;
+
+statement ok con3
+SET search_path = 'd';
+
+statement ok con3
+CREATE MACRO keys_outer(a) AS s.keys_inner(a);
+
+statement ok
+CREATE TABLE d.main.t (x INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX ix ON d.main.t ((keys_outer(x)));
+
+statement ok
+INSERT INTO d.main.t VALUES (1);
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_macro_in_macro.db' AS d;
+
+statement ok
+INSERT INTO d.main.t VALUES (2);
+
+statement error
+INSERT INTO d.main.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key "\(x \+ 100\): 101".*
 
 statement ok
 DETACH d;

@@ -432,40 +432,15 @@ static bool IsValidIndexExpression(Binder &binder, const Expression &expr, Error
 }
 
 //! Index keys look up the functions, macros and types they name in the schema of their table and in the main schema
-//! of its database first, as column defaults do. A stored key looks next in the schemas of the entries that its
-//! index recorded when it was created. So a key means the same in every session
-static void SetKeySearchPath(Binder &binder, const Identifier &catalog_name, vector<Identifier> schema_path,
-                             optional_ptr<const LogicalDependencyList> recorded = nullptr) {
+//! of its database first, as column defaults do, so that a key means the same in every session
+static void SetKeySearchPath(Binder &binder, const Identifier &catalog_name, vector<Identifier> schema_path) {
 	if (schema_path.empty()) {
 		schema_path.emplace_back(DEFAULT_SCHEMA);
 	}
-	vector<vector<Identifier>> schemas;
-	schemas.push_back(std::move(schema_path));
-	schemas.push_back({Identifier(DEFAULT_SCHEMA)});
-	if (recorded) {
-		vector<vector<Identifier>> recorded_schemas;
-		for (auto &dependency : recorded->Set()) {
-			if (!dependency.entry.schema_path.empty()) {
-				recorded_schemas.push_back(dependency.entry.schema_path);
-			}
-		}
-		// the set has no order, the search path needs one
-		std::sort(recorded_schemas.begin(), recorded_schemas.end(),
-		          [](const vector<Identifier> &left, const vector<Identifier> &right) {
-			          return StringUtil::Join(IdentifiersToStrings(left), ".") <
-			                 StringUtil::Join(IdentifiersToStrings(right), ".");
-		          });
-		for (auto &schema : recorded_schemas) {
-			schemas.push_back(std::move(schema));
-		}
-	}
 	vector<CatalogSearchEntry> search_path;
-	for (idx_t i = 0; i < schemas.size(); i++) {
-		if (std::find(schemas.begin(), schemas.begin() + NumericCast<int64_t>(i), schemas[i]) !=
-		    schemas.begin() + NumericCast<int64_t>(i)) {
-			continue;
-		}
-		search_path.push_back(CatalogSearchEntry::FromSchemaPath(catalog_name, schemas[i]));
+	search_path.push_back(CatalogSearchEntry::FromSchemaPath(catalog_name, schema_path));
+	if (schema_path.size() != 1 || schema_path[0] != DEFAULT_SCHEMA) {
+		search_path.emplace_back(catalog_name, DEFAULT_SCHEMA);
 	}
 	binder.EntryRetriever().SetSearchPath(std::move(search_path));
 }
@@ -586,7 +561,8 @@ vector<unique_ptr<Expression>> IndexBinder::BindKeyExpressions(const UnboundInde
 	return unbound_expressions;
 }
 
-bool IndexBinder::KeysFindRecordedEntries(const UnboundIndex &unbound_index, const IndexKeyBinding &binding) {
+bool IndexBinder::KeysFindRecordedEntries(const UnboundIndex &unbound_index, const IndexKeyBinding &binding,
+                                          bool key_search_path) {
 	auto &bindings = binder.bind_context.GetBindingsList();
 	if (bindings.size() != 1 || bindings[0]->GetBindingType() != BindingType::TABLE ||
 	    !bindings[0]->Cast<TableBinding>().entry) {
@@ -594,51 +570,74 @@ bool IndexBinder::KeysFindRecordedEntries(const UnboundIndex &unbound_index, con
 	}
 	auto &table = bindings[0]->Cast<TableBinding>();
 	auto &create_info = unbound_index.GetCreateInfo();
+	// the functions, macros and types of its database that the index recorded when it was created
+	vector<CatalogEntryInfo> recorded;
+	for (auto &dependency : create_info.dependencies.Set()) {
+		if (dependency.entry.type == CatalogType::TABLE_ENTRY || dependency.entry.type == CatalogType::SCHEMA_ENTRY) {
+			continue;
+		}
+		if (key_search_path) {
+			// two recorded entries of one name do not say which of them a name without a schema meant
+			for (auto &other : recorded) {
+				if (other.name == dependency.entry.name) {
+					return false;
+				}
+			}
+		}
+		recorded.push_back(dependency.entry);
+	}
 	// the keys are bound in a binder of their own, what they find there decides the search path of the bind proper
-	auto probe_binder = Binder::CreateBinder(context);
+	auto trial_binder = Binder::CreateBinder(context);
 	vector<ColumnIndex> bound_column_ids;
-	probe_binder->bind_context.AddBaseTable(table.GetIndex(), table.GetBindingAlias(), table.GetColumnNames(),
+	trial_binder->bind_context.AddBaseTable(table.GetIndex(), table.GetBindingAlias(), table.GetColumnNames(),
 	                                        table.GetColumnTypes(), bound_column_ids,
 	                                        table.entry->Cast<TableCatalogEntry>(), table.virtual_columns);
-	SetKeySearchPath(*probe_binder, unbound_index.db.GetName(), create_info.GetQualifiedName().SchemaPath(),
-	                 &create_info.dependencies);
-	IndexBinder probe(*probe_binder, context);
+	if (key_search_path) {
+		SetKeySearchPath(*trial_binder, unbound_index.db.GetName(), create_info.GetQualifiedName().SchemaPath());
+	}
+	IndexBinder trial(*trial_binder, context);
 	auto &catalog = unbound_index.db.GetCatalog();
-	bool recorded = true;
-	probe.SetCatalogLookupCallback([&](CatalogEntry &entry) {
+	vector<CatalogEntryInfo> found;
+	trial.SetCatalogLookupCallback([&](CatalogEntry &entry) {
 		if (&entry.ParentCatalog() != &catalog || entry.internal || entry.type == CatalogType::TABLE_ENTRY ||
 		    entry.type == CatalogType::SCHEMA_ENTRY) {
 			return;
 		}
 		LogicalDependency used(entry);
-		for (auto &dependency : create_info.dependencies.Set()) {
-			if (dependency.entry == used.entry) {
-				return;
-			}
+		if (std::find(found.begin(), found.end(), used.entry) == found.end()) {
+			found.push_back(used.entry);
 		}
-		recorded = false;
 	});
-	IndexKeyBinding probe_binding {binding.version, binding.stored, string()};
+	IndexKeyBinding trial_binding {binding.version, binding.stored, string()};
 	try {
-		probe.BindKeyExpressions(unbound_index, probe_binding);
+		trial.BindKeyExpressions(unbound_index, trial_binding);
 	} catch (std::exception &ex) {
 		if (!IsKeyBindError(ErrorData(ex))) {
 			throw;
 		}
 		return false;
 	}
-	return recorded;
+	if (found.size() != recorded.size()) {
+		return false;
+	}
+	for (auto &entry : found) {
+		if (std::find(recorded.begin(), recorded.end(), entry) == recorded.end()) {
+			return false;
+		}
+	}
+	return true;
 }
 
 vector<unique_ptr<Expression>> IndexBinder::BindStoredKeys(const UnboundIndex &unbound_index,
                                                            IndexKeyBinding &binding) {
-	// an index that was made before index keys had a search path of their own can find another entry of its
-	// database there than the one it was made with. Its keys are bound with the search path of the session then,
-	// as they were before
-	if (KeysFindRecordedEntries(unbound_index, binding)) {
+	// an index records the entries of its database that its keys looked up when it was created. Keys that look up
+	// exactly those entries with the search path of the session are bound with it, as they always were. Else the
+	// keys take the search path of index keys when they look up exactly those entries with it. An index that was
+	// made with other entries than either finds keeps the search path of the session
+	if (!KeysFindRecordedEntries(unbound_index, binding, false) &&
+	    KeysFindRecordedEntries(unbound_index, binding, true)) {
 		auto &create_info = unbound_index.GetCreateInfo();
-		SetKeySearchPath(binder, unbound_index.db.GetName(), create_info.GetQualifiedName().SchemaPath(),
-		                 &create_info.dependencies);
+		SetKeySearchPath(binder, unbound_index.db.GetName(), create_info.GetQualifiedName().SchemaPath());
 	}
 	return BindKeyExpressions(unbound_index, binding);
 }

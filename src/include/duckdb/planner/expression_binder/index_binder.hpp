@@ -58,9 +58,9 @@ private:
 	vector<unique_ptr<Expression>> BindStoredKeys(const UnboundIndex &index, IndexKeyBinding &binding);
 	//! Binds the key expressions of a stored index with the search path the binder has
 	vector<unique_ptr<Expression>> BindKeyExpressions(const UnboundIndex &index, IndexKeyBinding &binding);
-	//! Whether the stored keys, bound with the search path of index keys, find no other entry of their database
-	//! than the ones the index recorded when it was created
-	bool KeysFindRecordedEntries(const UnboundIndex &index, const IndexKeyBinding &binding);
+	//! Whether the stored keys bind and look up exactly the entries of their database that the index recorded when
+	//! it was created, with the search path of the session or with the search path of index keys
+	bool KeysFindRecordedEntries(const UnboundIndex &index, const IndexKeyBinding &binding, bool key_search_path);
 	//! Binds stored keys that can name their database, so that they read the columns the index was created on
 	//! whatever name the database has now. False with the difference when they cannot be bound that way
 	bool BindKeysThatCanNameDatabase(const UnboundIndex &index, const vector<Identifier> &databases,

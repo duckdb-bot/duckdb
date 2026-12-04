@@ -372,16 +372,15 @@ bool NumericStats::ConstantsCoverRange(const BaseStatistics &stats, array_ptr<co
 	return true;
 }
 
-//! Whether the floating point values within equal bounds all have the same bits
 template <class T>
-static bool EqualBoundsHaveSameBits(const BaseStatistics &stats) {
+static bool FloatBoundsAreConstant(const BaseStatistics &stats) {
 	auto min = NumericStats::GetMinUnsafe<T>(stats);
 	auto max = NumericStats::GetMaxUnsafe<T>(stats);
 	if (Value::IsNan(max)) {
-		// NaN values compare equal whatever their sign and payload
+		// all NaN values compare equal, so the bounds cannot tell NaN values with a different sign or payload apart
+		// (the min of empty statistics is NaN as well, so only the max shows that a NaN value was added)
 		return false;
 	}
-	// -0.0 == 0.0, so a zero range is only constant if both bounds have the same sign
 	return min != T(0) || std::signbit(min) == std::signbit(max);
 }
 
@@ -389,11 +388,13 @@ bool NumericStats::IsConstant(const BaseStatistics &stats) {
 	if (NumericStats::Max(stats) > NumericStats::Min(stats)) {
 		return false;
 	}
+	// -0.0 == 0.0, so a zero range is only constant if both bounds have the same sign
+	// NaN == NaN for every sign and payload, so a NaN range is never constant
 	switch (stats.GetType().InternalType()) {
 	case PhysicalType::FLOAT:
-		return EqualBoundsHaveSameBits<float>(stats);
+		return FloatBoundsAreConstant<float>(stats);
 	case PhysicalType::DOUBLE:
-		return EqualBoundsHaveSameBits<double>(stats);
+		return FloatBoundsAreConstant<double>(stats);
 	default:
 		return true;
 	}

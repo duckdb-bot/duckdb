@@ -3,6 +3,9 @@
 #include "duckdb/common/algorithm.hpp"
 
 #include "duckdb/common/sql_identifier.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/query_node.hpp"
 
 namespace duckdb {
@@ -59,6 +62,50 @@ bool CopyInfo::Equals(const CopyInfo &other) const {
 	return !select_statement && !other.select_statement;
 }
 
+// The ORDER_BY option keeps the terms of a parenthesized list as the strings of a row function. Exactly that row is
+// written as the list of terms again, so that a parameter in a term is declared when the text is parsed
+static bool TryOrderByTermsToString(const ParsedExpression &expr, string &result) {
+	if (expr.GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return false;
+	}
+	vector<string> terms;
+	for (auto &argument : expr.Cast<FunctionExpression>().GetArguments()) {
+		auto &term = argument.GetExpression();
+		if (term.GetExpressionClass() != ExpressionClass::CONSTANT) {
+			return false;
+		}
+		auto &literal = term.Cast<ConstantExpression>().GetLiteral();
+		if (literal.kind != LiteralKind::STRING) {
+			return false;
+		}
+		terms.push_back(literal.text);
+	}
+	if (terms.empty()) {
+		return false;
+	}
+	// the row that the parser makes of these terms has to be this one, any other row keeps its own text
+	vector<unique_ptr<ParsedExpression>> parsed_terms;
+	try {
+		auto orders = Parser::GetBuiltinParser().ParseOrderList(StringUtil::Join(terms, ", "));
+		for (auto &order : orders) {
+			parsed_terms.push_back(ConstantExpression::String(order.ToString()));
+		}
+	} catch (std::exception &ex) {
+		auto error_type = ErrorData(ex).Type();
+		if (Exception::InvalidatesDatabase(error_type) || error_type == ExceptionType::INTERNAL ||
+		    error_type == ExceptionType::OUT_OF_MEMORY || error_type == ExceptionType::INTERRUPT) {
+			throw;
+		}
+		// the strings are no list of terms, which the binder reports
+		return false;
+	}
+	if (!FunctionExpression("row", std::move(parsed_terms)).Equals(expr)) {
+		return false;
+	}
+	result = "(" + StringUtil::Join(terms, ", ") + ")";
+	return true;
+}
+
 string CopyInfo::CopyOptionsToString() const {
 	// We only output the format if there is a format, and it was manually set.
 	const bool output_format = !format.empty() && !is_format_auto_detected;
@@ -81,7 +128,10 @@ string CopyInfo::CopyOptionsToString() const {
 	for (auto &name : parsed_option_names) {
 		auto &expr = parsed_options.find(name)->second;
 		string option_string = StringUtil::Format("%s", name);
-		if (expr) {
+		string order_terms;
+		if (expr && name == "order_by" && TryOrderByTermsToString(*expr, order_terms)) {
+			option_string += " " + order_terms;
+		} else if (expr) {
 			option_string += " " + expr->ToString();
 		}
 		stringified.push_back(option_string);

@@ -1,0 +1,81 @@
+# name: test/sql/aggregate/aggregate_state_export/combine_error_messages.test
+# description: The errors of combine name what differs between two aggregate states
+# group: [aggregate_state_export]
+
+statement ok
+CREATE TABLE docs (k INTEGER, j INTEGER, v VARCHAR);
+
+statement ok
+INSERT INTO docs VALUES (1, 30, 'c'), (2, 20, 'b'), (3, 10, 'a');
+
+# the same aggregate with two orders
+statement error
+SELECT finalize(combine(list(k ORDER BY k ASC NULLS LAST) EXPORT_STATE, list(k ORDER BY k DESC NULLS LAST) EXPORT_STATE)) FROM docs;
+----
+Cannot COMBINE aggregate states of "list" that were created with a different ORDER BY: [{'column': 0, 'order': ASCENDING NULLS LAST}] <> [{'column': 0, 'order': DESCENDING NULLS LAST}]
+
+statement error
+SELECT finalize(combine(string_agg(v, ',' ORDER BY k ASC NULLS LAST) EXPORT_STATE, string_agg(v, ',' ORDER BY k DESC NULLS LAST) EXPORT_STATE)) FROM docs;
+----
+Cannot COMBINE aggregate states of "string_agg" that were created with a different ORDER BY: [{'column': 2, 'order': ASCENDING NULLS LAST}] <> [{'column': 2, 'order': DESCENDING NULLS LAST}]
+
+statement error
+SELECT finalize(combine(list(k ORDER BY k ASC NULLS FIRST) EXPORT_STATE, list(k ORDER BY k ASC NULLS LAST) EXPORT_STATE)) FROM docs;
+----
+Cannot COMBINE aggregate states of "list" that were created with a different ORDER BY: [{'column': 0, 'order': ASCENDING NULLS FIRST}] <> [{'column': 0, 'order': ASCENDING NULLS LAST}]
+
+statement error
+SELECT finalize(combine(list(k ORDER BY j ASC NULLS LAST) EXPORT_STATE, list(k ORDER BY j ASC NULLS LAST, k ASC NULLS LAST) EXPORT_STATE)) FROM docs;
+----
+Cannot COMBINE aggregate states of "list" that were created with a different ORDER BY: [{'column': 1, 'order': ASCENDING NULLS LAST}] <> [{'column': 1, 'order': ASCENDING NULLS LAST}, {'column': 0, 'order': ASCENDING NULLS LAST}]
+
+# an order on one side only
+statement error
+SELECT finalize(combine(list(k ORDER BY k ASC NULLS LAST) EXPORT_STATE, list(k) EXPORT_STATE)) FROM docs;
+----
+Cannot COMBINE aggregate states of "list" that were created with a different ORDER BY: [{'column': 0, 'order': ASCENDING NULLS LAST}] <> none
+
+statement error
+SELECT finalize(combine(list(k) EXPORT_STATE, list(k ORDER BY k ASC NULLS LAST) EXPORT_STATE)) FROM docs;
+----
+Cannot COMBINE aggregate states of "list" that were created with a different ORDER BY: none <> [{'column': 0, 'order': ASCENDING NULLS LAST}]
+
+# the same order over keys of two types
+statement error
+SELECT finalize(combine(list(k ORDER BY j ASC NULLS LAST) EXPORT_STATE, list(k ORDER BY v ASC NULLS LAST) EXPORT_STATE)) FROM docs;
+----
+Cannot COMBINE aggregate states of "list" that hold different types: STRUCT(v0 INTEGER, v1 INTEGER)[] <> STRUCT(v0 INTEGER, v1 VARCHAR)[]
+
+# two aggregates
+statement error
+SELECT finalize(combine(min(k) EXPORT_STATE, max(k) EXPORT_STATE)) FROM docs;
+----
+Cannot COMBINE aggregate states from different functions, min(INTEGER) <> max(INTEGER)
+
+statement error
+SELECT finalize(combine(list(k ORDER BY k ASC NULLS LAST) EXPORT_STATE, min(k) EXPORT_STATE)) FROM docs;
+----
+Cannot COMBINE aggregate states from different functions, list(INTEGER ORDER BY [{'column': 0, 'order': ASCENDING NULLS LAST}]) <> min(INTEGER)
+
+# a state and a value that is no state
+statement error
+SELECT finalize(combine(min(k) EXPORT_STATE, 5)) FROM docs;
+----
+Cannot COMBINE aggregate states from different functions, min(INTEGER) <> INTEGER
+
+# parameters that differ are named as before
+statement error
+SELECT finalize(combine(min(k) EXPORT_STATE, min(k::BIGINT) EXPORT_STATE)) FROM docs;
+----
+Cannot COMBINE aggregate states of "min" that were created with different parameters: [INTEGER] <> [BIGINT]
+
+statement error
+SELECT finalize(combine(string_agg(v, '|' ORDER BY k ASC NULLS LAST) EXPORT_STATE, string_agg(v, '-' ORDER BY k DESC NULLS LAST) EXPORT_STATE)) FROM docs;
+----
+that were created with different parameters
+
+# the same order combines
+query I
+SELECT finalize(combine(list(k ORDER BY k DESC NULLS LAST) EXPORT_STATE, list(k ORDER BY k DESC NULLS LAST) EXPORT_STATE)) FROM docs;
+----
+[3, 3, 2, 2, 1, 1]

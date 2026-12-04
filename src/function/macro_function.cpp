@@ -14,6 +14,9 @@
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/tableref.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 
@@ -261,6 +264,7 @@ MacroBindResult MacroFunction::BindMacroFunction(
 		D_ASSERT(default_it != macro_def.default_parameters.end());
 		auto &named_arg = named_arguments[param_name];
 		named_arg = default_it->second->Copy();
+		SetCallLocation(*named_arg, function_expr.GetQueryLocation());
 		if (parameter_types[param_idx] != LogicalType::UNKNOWN) {
 			// This macro parameter is typed, add a cast
 			named_arg = make_uniq<CastExpression>(parameter_types[param_idx], std::move(named_arg));
@@ -268,6 +272,23 @@ MacroBindResult MacroFunction::BindMacroFunction(
 	}
 
 	return MacroBindResult(macro_idx);
+}
+
+void MacroFunction::SetCallLocation(ParsedExpression &expr, const QueryLocation &location) {
+	// the expression has the offsets of the statement that created the macro
+	expr.SetQueryLocation(location);
+	if (expr.GetExpressionClass() == ExpressionClass::CAST) {
+		// the target type is no child of the cast
+		SetCallLocation(expr.Cast<CastExpression>().TargetTypeMutable(), location);
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		auto &subquery = expr.Cast<SubqueryExpression>();
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(
+		    *subquery.Subquery()->node, [&](unique_ptr<ParsedExpression> &child) { SetCallLocation(*child, location); },
+		    [&](TableRef &ref) { ref.query_location = location; });
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr,
+	                                            [&](ParsedExpression &child) { SetCallLocation(child, location); });
 }
 
 unique_ptr<DummyBinding> MacroFunction::CreateDummyBinding(

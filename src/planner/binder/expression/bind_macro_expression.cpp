@@ -194,6 +194,8 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 		}
 	}
 
+	// an error in the body points at the call, the arguments keep their own place
+	MacroFunction::SetCallLocation(*macro_body, expr->GetQueryLocation());
 	// Substitute before attaching the window so its clauses retain the caller's scope.
 	SubstituteMacroParameters(macro_body, *new_macro_binding);
 	if (!aggregate_exprs.empty() && !ApplyWindowToMacroAggregate(macro_body, aggregate_exprs[0], expr)) {

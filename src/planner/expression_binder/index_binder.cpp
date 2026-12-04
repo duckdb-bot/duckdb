@@ -6,6 +6,7 @@
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -430,8 +431,8 @@ static bool IsValidIndexExpression(Binder &binder, const Expression &expr, Error
 }
 
 //! The names a stored key can mean its database by. A column reference of two or more parts can start with the
-//! database (two parts name a whole row of a table), so what it reads depends on the name the database has when the
-//! key is bound
+//! database (two parts name a whole row of a table), and so can the name of a function that is called on such a
+//! reference, so what they read depends on the name the database has when the key is bound
 static vector<Identifier> KeyDatabaseNames(const vector<unique_ptr<ParsedExpression>> &keys) {
 	vector<Identifier> result;
 	vector<reference<const ParsedExpression>> work;
@@ -441,11 +442,20 @@ static vector<Identifier> KeyDatabaseNames(const vector<unique_ptr<ParsedExpress
 	while (!work.empty()) {
 		auto &expr = work.back().get();
 		work.pop_back();
+		optional_ptr<const Identifier> database;
 		if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 			auto &names = expr.Cast<ColumnRefExpression>().ColumnNames();
-			if (names.size() >= 2 && std::find(result.begin(), result.end(), names[0]) == result.end()) {
-				result.push_back(names[0]);
+			if (names.size() >= 2) {
+				database = names[0];
 			}
+		} else if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+			auto &name = expr.Cast<FunctionExpression>().GetQualifiedName();
+			if (!name.Catalog().empty()) {
+				database = name.Catalog();
+			}
+		}
+		if (database && std::find(result.begin(), result.end(), *database) == result.end()) {
+			result.push_back(*database);
 		}
 		ParsedExpressionIterator::EnumerateChildren(expr,
 		                                            [&](const ParsedExpression &child) { work.emplace_back(child); });
@@ -453,10 +463,13 @@ static vector<Identifier> KeyDatabaseNames(const vector<unique_ptr<ParsedExpress
 	return result;
 }
 
-//! Whether bound keys read the columns the index stores its keys of, in the order the index lists them
-static bool ReadsStoredColumns(TableBinding &table, const vector<column_t> &column_ids) {
+//! Whether bound keys read the columns the index stores its keys of. The stored columns are the first ones the
+//! binding collected, in the order the index lists them, and the keys read no column behind them. The binding
+//! can collect more columns than the keys read, such as those of an argument that a function drops
+static bool ReadsStoredColumns(TableBinding &table, const vector<column_t> &column_ids,
+                               const vector<unique_ptr<Expression>> &keys) {
 	auto &bound_column_ids = table.GetBoundColumnIds();
-	if (bound_column_ids.size() != column_ids.size()) {
+	if (bound_column_ids.size() < column_ids.size()) {
 		return false;
 	}
 	auto &columns = table.entry->Cast<TableCatalogEntry>().GetColumns();
@@ -467,7 +480,15 @@ static bool ReadsStoredColumns(TableBinding &table, const vector<column_t> &colu
 			return false;
 		}
 	}
-	return true;
+	bool reads_other_column = false;
+	for (auto &key : keys) {
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(*key, [&](const BoundColumnRefExpression &ref) {
+			if (ref.Binding().column_index >= column_ids.size()) {
+				reads_other_column = true;
+			}
+		});
+	}
+	return !reads_other_column;
 }
 
 //! Whether an error says that stored keys are no index keys under one name of the database. An error that is not
@@ -527,7 +548,7 @@ bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, c
 	try {
 		IndexKeyBinding current {binding.version, binding.stored, string()};
 		auto keys_now = BindStoredKeys(unbound_index, current);
-		if (ReadsStoredColumns(table, column_ids)) {
+		if (ReadsStoredColumns(table, column_ids, keys_now)) {
 			binding = current;
 			result = std::move(keys_now);
 			return true;
@@ -538,15 +559,21 @@ bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, c
 			throw;
 		}
 	}
-	// else the database was attached or copied under another name, which the keys can name or not
+	// else the database was attached or copied under another name, which the keys can name or not. A name that
+	// none of their references starts with stands for a database that they do not name
+	auto &current_name = table.GetBindingAlias().GetCatalog();
 	auto candidates = databases;
-	candidates.emplace_back();
+	Identifier unnamed("unnamed");
+	while (unnamed == current_name || std::find(candidates.begin(), candidates.end(), unnamed) != candidates.end()) {
+		unnamed = Identifier(unnamed.GetIdentifierName() + "_");
+	}
+	candidates.push_back(unnamed);
 	idx_t readings = 0;
 	for (auto &database : candidates) {
-		if (database == table.GetBindingAlias().GetCatalog()) {
+		if (database == current_name) {
 			continue;
 		}
-		// the table as if its database had that name, or none that a reference can name
+		// the table as if its database had that name
 		auto key_binder = Binder::CreateBinder(context);
 		vector<ColumnIndex> bound_column_ids;
 		auto &alias = table.GetBindingAlias();
@@ -565,7 +592,7 @@ bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, c
 			}
 			continue;
 		}
-		if (!ReadsStoredColumns(key_table, column_ids)) {
+		if (!ReadsStoredColumns(key_table, column_ids, candidate_keys)) {
 			continue;
 		}
 		if (readings > 0 && Expression::ListEquals(result, candidate_keys)) {
@@ -580,11 +607,16 @@ bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, c
 	if (readings == 1) {
 		return true;
 	}
-	if (readings == 0 && bind_error.HasError()) {
-		bind_error.Throw();
+	if (readings == 0) {
+		if (bind_error.HasError()) {
+			bind_error.Throw();
+		}
+		difference = "its key expressions read other columns than the index was created on, under the name the "
+		             "database has now and under the other names they can mean it by";
+	} else {
+		difference = "its key expressions were written for another name of the database and can read the columns "
+		             "the index was created on in more than one way";
 	}
-	difference = "its key expressions were written for another name of the database, and they read the columns the "
-	             "index was created on in no way or in more than one";
 	return false;
 }
 

@@ -223,7 +223,7 @@ statement ok
 CREATE UNIQUE INDEX i ON src.main.t ((a.t.a.f), (n.t.c));
 
 statement ok
-INSERT INTO src.main.t VALUES ({'f': 1, 't': {'a': {'f': 10}}}, {'t': {'c': 100}}, 7);
+INSERT INTO src.main.t VALUES ({'f': 1, 't': {'a': {'f': 10}}}, {'t': {'c': 100}}, 7), ({'f': 5, 't': {'a': {'f': 50}}}, {'t': {'c': 500}}, 9);
 
 statement ok
 DETACH src;
@@ -232,19 +232,26 @@ statement ok
 ATTACH '{TEST_DIR}/keys_two_readings.db' AS n;
 
 query I
-SELECT c FROM n.main.t;
+SELECT c FROM n.main.t ORDER BY c;
 ----
 7
+9
 
 statement error
 INSERT INTO n.main.t VALUES ({'f': 2, 't': {'a': {'f': 20}}}, {'t': {'c': 200}}, 8);
 ----
 <REGEX>:Binder Error.*Cannot bind index "i" on table "t": its key expressions were written for another name of the database.*DROP INDEX "i" and CREATE it again.*
 
+# a scan with a filter looks at the indexes of the table and leaves this one aside
+query I
+SELECT c FROM n.main.t WHERE c = 7;
+----
+7
+
 query I
 SELECT count(*) FROM n.main.t;
 ----
-1
+2
 
 statement ok
 DETACH n;
@@ -377,6 +384,119 @@ SELECT count(*) FROM dst.main.t;
 
 statement ok
 DETACH dst;
+
+# a table in a nested schema, with a struct path key and with keys that read their columns in two ways
+statement ok
+ATTACH '{TEST_DIR}/keys_nested_schema.db' AS src (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE SCHEMA src.a;
+
+statement ok
+CREATE SCHEMA src.a.b;
+
+statement ok
+CREATE TABLE src.a.b.t (x INTEGER, dst STRUCT(t STRUCT(x INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX i ON src.a.b.t ((dst.t.x));
+
+statement ok
+CREATE TABLE src.a.b.u (k STRUCT(f INTEGER, u STRUCT(k STRUCT(f INTEGER))), dst STRUCT(u STRUCT(c INTEGER)), c INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX j ON src.a.b.u ((k.u.k.f), (dst.u.c));
+
+statement ok
+INSERT INTO src.a.b.t VALUES (1, {'t': {'x': 10}});
+
+statement ok
+INSERT INTO src.a.b.u VALUES ({'f': 1, 'u': {'k': {'f': 10}}}, {'u': {'c': 100}}, 7);
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_nested_schema.db' AS dst;
+
+statement ok
+INSERT INTO dst.a.b.t VALUES (2, {'t': {'x': 20}});
+
+statement error
+INSERT INTO dst.a.b.t VALUES (3, {'t': {'x': 10}});
+----
+<REGEX>:Constraint Error.*Duplicate key.*: 10".*
+
+statement error
+INSERT INTO dst.a.b.u VALUES ({'f': 2, 'u': {'k': {'f': 10}}}, {'u': {'c': 100}}, 8);
+----
+<REGEX>:Binder Error.*Cannot bind index "j" on table "u": its key expressions were written for another name of the database.*
+
+statement ok
+DETACH dst;
+
+# a key that is a function called on the whole row of its table, which it names through its database
+statement ok
+ATTACH '{TEST_DIR}/keys_dot_call.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((src.t.hash()));
+
+statement ok
+INSERT INTO src.main.t VALUES (1);
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_dot_call.db' AS other;
+
+statement ok
+INSERT INTO other.main.t VALUES (2);
+
+statement error
+INSERT INTO other.main.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+DETACH other;
+
+# a database that keeps its name, a key with an argument that its function drops, and a column added later
+statement ok
+ATTACH '{TEST_DIR}/keys_added_column.db' AS d;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((cast_to_type(t.a, struct_extract(d.t, 'a'))));
+
+statement ok
+INSERT INTO d.main.t VALUES (1);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN b INTEGER;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_added_column.db' AS d;
+
+statement ok
+INSERT INTO d.main.t VALUES (2, 20);
+
+statement error
+INSERT INTO d.main.t VALUES (1, 10);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+DETACH d;
 
 # an index that is still in the write-ahead log when the file is attached under the name of the struct column
 statement ok

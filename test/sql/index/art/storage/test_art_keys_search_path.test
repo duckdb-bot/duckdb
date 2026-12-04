@@ -303,7 +303,8 @@ DELETE FROM d.main.t WHERE x = 'Ab';
 statement ok
 DETACH d;
 
-# a macro of the table's database whose body calls a macro in another schema of that database
+# a macro of the table's database whose body calls, by its schema, a macro of that database that is named like a
+# built-in function. The body is looked up where the key is, so the schema is not taken for a column
 statement ok
 ATTACH '{TEST_DIR}/keys_macro_in_macro.db' AS d;
 
@@ -311,13 +312,13 @@ statement ok
 CREATE SCHEMA d.s;
 
 statement ok
-CREATE MACRO d.s.keys_inner(a) AS a + 100;
+CREATE MACRO d.s.abs(a) AS a + 100;
 
 statement ok con3
 SET search_path = 'd';
 
 statement ok con3
-CREATE MACRO keys_outer(a) AS s.keys_inner(a);
+CREATE MACRO keys_outer(a) AS s.abs(a);
 
 statement ok
 CREATE TABLE d.main.t (x INTEGER);

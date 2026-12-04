@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -137,6 +138,27 @@ bool Binder::DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_
 	return true;
 }
 
+//! Replaces bindings in a plan that is still being bound. A subquery in a lambda body holds the parameters of
+//! the lambda until the lambda refuses the subquery, and the binding of such a parameter is no column of the plan.
+class RowPresenceBindingReplacer : public CorrelatedColumnBindingReplacer {
+public:
+	void VisitExpression(unique_ptr<Expression> *expression) override {
+		vector<reference<unique_ptr<Expression>>> pending {*expression};
+		while (!pending.empty()) {
+			auto &current = pending.back().get();
+			pending.pop_back();
+			if (current->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA_REF) {
+				continue;
+			}
+			if (VisitExpressionReplacement(&current)) {
+				continue;
+			}
+			ExpressionIterator::EnumerateChildren(*current,
+			                                      [&](unique_ptr<Expression> &child) { pending.push_back(child); });
+		}
+	}
+};
+
 static idx_t PlanRowPresence(Binder &binder, LogicalOperator &root, unique_ptr<LogicalOperator> &input,
                              const reference_map_t<LogicalOperator, ColumnBinding> &row_presence) {
 	idx_t found = 0;
@@ -157,7 +179,7 @@ static idx_t PlanRowPresence(Binder &binder, LogicalOperator &root, unique_ptr<L
 	auto marker_column = ColumnBinding::PushExpression(projection->expressions,
 	                                                   make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
 
-	CorrelatedColumnBindingReplacer replacer;
+	RowPresenceBindingReplacer replacer;
 	replacer.AddReplacements(input_bindings, LogicalOperator::GenerateColumnBindings(index, input_bindings.size()));
 	replacer.replacement_bindings.emplace_back(marker->second, ColumnBinding(index, marker_column));
 	replacer.BuildIndex();

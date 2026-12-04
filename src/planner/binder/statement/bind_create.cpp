@@ -18,6 +18,7 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -361,6 +362,35 @@ static void CheckTypedMacroParameters(Catalog &catalog, const CreateMacroInfo &i
 	}
 }
 
+static void AddStoredValueTypes(const ParsedExpression &expression, vector<LogicalType> &types) {
+	// a folded value is written as literals, casts and constructor calls, which carry its type
+	vector<reference<const ParsedExpression>> work;
+	work.emplace_back(expression);
+	while (!work.empty()) {
+		auto &expr = work.back().get();
+		work.pop_back();
+		switch (expr.GetExpressionClass()) {
+		case ExpressionClass::CONSTANT:
+			types.push_back(expr.Cast<ConstantExpression>().GetLiteral().ToValue().type());
+			continue;
+		case ExpressionClass::CAST:
+			// the target is the type of everything below the cast
+			types.push_back(UnboundType::TryDefaultBind(expr.Cast<CastExpression>().TargetType()));
+			continue;
+		case ExpressionClass::FUNCTION:
+			if (expr.Cast<FunctionExpression>().FunctionName() == "get_type") {
+				// a value of type TYPE, the argument only spells the type that is the value
+				continue;
+			}
+			break;
+		default:
+			break;
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr,
+		                                            [&](const ParsedExpression &child) { work.emplace_back(child); });
+	}
+}
+
 static void CheckMacroFunctionStorageVersion(const StorageManager &storage_manager, CatalogType macro_type,
                                              MacroFunction &function, const vector<LogicalType> &default_value_types) {
 	// the parameter, default and return types are written to the catalog, and the stored expressions may cast
@@ -544,12 +574,10 @@ void Binder::CheckStorageVersion(Catalog &catalog, CreateInfo &info) {
 			if (info.temporary || !attached.HasStorageManager()) {
 				continue;
 			}
-			// the defaults of a macro that is in a catalog are folded values, bound here for their types
+			// the defaults of a macro that is in a catalog are folded values
 			vector<LogicalType> default_value_types;
 			for (auto &default_parameter : function->default_parameters) {
-				ConstantBinder default_binder(*this, context, "Default value");
-				auto default_expr = default_parameter.second->Copy();
-				default_value_types.push_back(default_binder.Bind(default_expr)->GetReturnType());
+				AddStoredValueTypes(*default_parameter.second, default_value_types);
 			}
 			CheckMacroFunctionStorageVersion(attached.GetStorageManager(), info.type, *function, default_value_types);
 		}

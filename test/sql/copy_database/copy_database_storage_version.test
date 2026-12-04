@@ -142,15 +142,17 @@ COPY FROM DATABASE src TO v200;
 statement ok
 DETACH src;
 
-# a default whose value is a wide decimal, which CREATE refuses below v2.1.0
+# a default whose value is or holds a wide decimal, which CREATE refuses below v2.1.0
+foreach wide_default 1::DECIMAL(50,4) NULL::DECIMAL(50,4) [NULL::DECIMAL(50,4)] []::DECIMAL(50,4)[] 1234567890123456789012345678901234567890.5
+
 statement ok
 ATTACH ':memory:' AS src;
 
 statement ok
-CREATE MACRO src.m(x := 1::DECIMAL(50, 4)) AS x;
+CREATE MACRO src.m(x := {wide_default}) AS x;
 
 statement error
-CREATE MACRO v200.m(x := 1::DECIMAL(50, 4)) AS x;
+CREATE MACRO v200.m(x := {wide_default}) AS x;
 ----
 <REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
 
@@ -162,25 +164,13 @@ COPY FROM DATABASE src TO v200;
 statement ok
 DETACH src;
 
-statement ok
-ATTACH ':memory:' AS src;
-
-statement ok
-CREATE MACRO src.m(x := [NULL::DECIMAL(50, 4)]) AS x;
-
-statement error
-COPY FROM DATABASE src TO v200;
-----
-<REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
-
-statement ok
-DETACH src;
+endloop
 
 statement ok
 ATTACH ':memory:' AS src;
 
 statement ok
-CREATE MACRO src.m(x := 1::DECIMAL(50, 4)) AS TABLE SELECT x AS y;
+CREATE MACRO src.m(x := {'k': 1::DECIMAL(50, 4)}) AS TABLE SELECT x AS y;
 
 statement error
 COPY FROM DATABASE src TO v200;
@@ -292,6 +282,36 @@ query I
 SELECT count(*) FROM duckdb_schemas() WHERE database_name IN ('v200', 'v150', 'v130') AND schema_name <> 'main';
 ----
 0
+
+# a default that holds a wide decimal only below a cast to another type is stored by CREATE and by the copy
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.variant_default(x := 1::DECIMAL(50, 4)::VARIANT) AS x;
+
+statement ok
+CREATE MACRO src.type_default(x := get_type(1::DECIMAL(50, 4))) AS x;
+
+statement ok
+CREATE MACRO src.text_default(x := 1::DECIMAL(50, 4)::VARCHAR) AS x;
+
+statement ok
+CREATE MACRO v200.created_variant_default(x := 1::DECIMAL(50, 4)::VARIANT) AS x;
+
+statement ok
+CREATE MACRO v200.created_type_default(x := get_type(1::DECIMAL(50, 4))) AS x;
+
+statement ok
+COPY FROM DATABASE src TO v200;
+
+statement ok
+DETACH src;
+
+query TTT
+SELECT typeof(v200.variant_default()), v200.type_default()::VARCHAR, v200.text_default();
+----
+VARIANT	DECIMAL(50,4)	1.0000
 
 # what CREATE accepts is copied as before
 statement ok
@@ -523,3 +543,32 @@ query I
 SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'v210' AND schema_name = 'inner_schema';
 ----
 1
+
+statement ok
+DETACH src;
+
+# the decimal width limit of the session does not decide what the copy of a default may store
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.wide_default(x := 1::DECIMAL(50, 4), y := 1234567890123456789012345678901234567890.5) AS x;
+
+statement ok
+SET max_decimal_width = 38;
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+COPY FROM DATABASE src TO v210;
+
+statement ok
+RESET max_decimal_width;
+
+query T
+SELECT typeof(v210.wide_default());
+----
+DECIMAL(50,4)

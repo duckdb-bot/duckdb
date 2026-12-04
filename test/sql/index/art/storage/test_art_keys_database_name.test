@@ -240,7 +240,7 @@ SELECT c FROM n.main.t ORDER BY c;
 statement error
 INSERT INTO n.main.t VALUES ({'f': 2, 't': {'a': {'f': 20}}}, {'t': {'c': 200}}, 8);
 ----
-<REGEX>:Binder Error.*Cannot bind index "i" on table "t": its key expressions were written for another name of the database.*DROP INDEX "i" and CREATE it again.*
+<REGEX>:Binder Error.*Cannot bind index "i" on table "t": its key expressions read other columns than the index was created on.*in more than one way.*DROP INDEX "i" and CREATE it again.*
 
 # a scan with a filter looks at the indexes of the table and leaves this one aside
 query I
@@ -430,7 +430,7 @@ INSERT INTO dst.a.b.t VALUES (3, {'t': {'x': 10}});
 statement error
 INSERT INTO dst.a.b.u VALUES ({'f': 2, 'u': {'k': {'f': 10}}}, {'u': {'c': 100}}, 8);
 ----
-<REGEX>:Binder Error.*Cannot bind index "j" on table "u": its key expressions were written for another name of the database.*
+<REGEX>:Binder Error.*Cannot bind index "j" on table "u": its key expressions read other columns than the index was created on.*in more than one way.*
 
 statement ok
 DETACH dst;

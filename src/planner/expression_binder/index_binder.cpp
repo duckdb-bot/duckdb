@@ -546,9 +546,9 @@ vector<unique_ptr<Expression>> IndexBinder::BindStoredKeys(const UnboundIndex &u
 	return unbound_expressions;
 }
 
-bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, const vector<Identifier> &databases,
-                                            IndexKeyBinding &binding, vector<unique_ptr<Expression>> &result,
-                                            string &difference) {
+bool IndexBinder::BindKeysThatCanNameDatabase(const UnboundIndex &unbound_index, const vector<Identifier> &databases,
+                                              IndexKeyBinding &binding, vector<unique_ptr<Expression>> &result,
+                                              string &difference) {
 	auto &bindings = binder.bind_context.GetBindingsList();
 	if (bindings.size() != 1 || bindings[0]->GetBindingType() != BindingType::TABLE ||
 	    !bindings[0]->Cast<TableBinding>().entry) {
@@ -574,9 +574,10 @@ bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, c
 			throw;
 		}
 	}
-	// else the database was attached or copied under another name, which the keys can name or not. A name that
-	// none of their references starts with stands for a database that they do not name. Another name is taken when
-	// the bind collects exactly the stored columns under it, as it did when the index was created
+	// else the keys read a column that the index does not store at that position, or they do not bind. They can
+	// mean their database by another name than it has now, so they are bound under every name they can mean it
+	// by. A name that none of their references starts with stands for a database that they do not name. Another
+	// name is taken when the bind collects exactly the stored columns under it, as it did when the index was created
 	auto &current_name = table.GetBindingAlias().GetCatalog();
 	auto candidates = databases;
 	Identifier unnamed("unnamed");
@@ -630,8 +631,9 @@ bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, c
 		difference = "its key expressions read other columns than the index was created on, under the name the "
 		             "database has now and under the other names they can mean it by";
 	} else {
-		difference = "its key expressions were written for another name of the database and can read the columns "
-		             "the index was created on in more than one way";
+		difference = "its key expressions read other columns than the index was created on under the name the "
+		             "database has now, and they read those columns in more than one way under the other names "
+		             "they can mean it by";
 	}
 	return false;
 }
@@ -659,7 +661,7 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 		unbound_expressions = BindStoredKeys(unbound_index, binding);
 	} else {
 		string difference;
-		if (!BindKeysOfRenamedDatabase(unbound_index, key_databases, binding, unbound_expressions, difference)) {
+		if (!BindKeysThatCanNameDatabase(unbound_index, key_databases, binding, unbound_expressions, difference)) {
 			if (skip_mismatched_keys) {
 				return nullptr;
 			}

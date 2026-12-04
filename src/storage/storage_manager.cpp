@@ -26,6 +26,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/valid_checker.hpp"
+#include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/checkpoint_manager.hpp"
 #include "duckdb/storage/in_memory_block_manager.hpp"
 #include "duckdb/storage/single_file_block_manager.hpp"
@@ -1224,7 +1225,9 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 				timer = profiler->StartTimer<MetricStorageCheckpointLatency>();
 			}
 
-			// Write the checkpoint.
+			// Write the checkpoint. Its failure invalidates the database, so it goes over the memory limit when it
+			// finds no buffer memory within it.
+			MemoryLimitExemption exemption;
 			auto checkpointer = CreateCheckpointWriter(context, options, checkpoint_context);
 			checkpointer->CreateCheckpoint();
 			timer.EndTimer();

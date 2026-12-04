@@ -41,6 +41,10 @@ SET temp_directory = '{TEST_DIR}/tmp_acct';
 statement ok
 SET memory_limit = '50MB';
 
+# the commits do not checkpoint, so the strings stay in memory until they are evicted
+statement ok
+SET checkpoint_threshold = '1TB';
+
 statement ok
 ATTACH '{TEST_DIR}/acct.db' AS acct;
 
@@ -55,7 +59,7 @@ loop b 0 5
 statement maybe
 INSERT INTO acct.t SELECT range + {b}*20, hex(repeat(md5(range::VARCHAR)::BLOB, 9000)) FROM range(20);
 ----
-<REGEX>:.*invalidated.*
+<REGEX>:.*(invalidated|failed to pin block).*
 
 endloop
 

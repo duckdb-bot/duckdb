@@ -35,6 +35,34 @@ struct BufferEvictionNode {
 	bool IsDeadNode(optional_idx debug_sleep_micros = optional_idx());
 };
 
+//! While one of these lives, buffer requests of its thread are not refused for the memory limit. A request that finds
+//! nothing left to evict goes over the limit instead. For work that cannot fail, such as a rollback.
+class MemoryLimitExemption {
+public:
+	DUCKDB_API MemoryLimitExemption();
+	DUCKDB_API ~MemoryLimitExemption();
+	MemoryLimitExemption(const MemoryLimitExemption &) = delete;
+	MemoryLimitExemption &operator=(const MemoryLimitExemption &) = delete;
+
+public:
+	//! Whether the current thread holds an exemption
+	DUCKDB_API static bool IsActive();
+};
+
+//! While one of these lives, its thread holds no exemption. For unrelated work that an exempt thread happens to run,
+//! such as a callback.
+class MemoryLimitExemptionSuspension {
+public:
+	DUCKDB_API MemoryLimitExemptionSuspension();
+	DUCKDB_API ~MemoryLimitExemptionSuspension();
+	MemoryLimitExemptionSuspension(const MemoryLimitExemptionSuspension &) = delete;
+	MemoryLimitExemptionSuspension &operator=(const MemoryLimitExemptionSuspension &) = delete;
+
+private:
+	//! The exemptions that the thread gets back
+	idx_t suspended;
+};
+
 //! The BufferPool is in charge of handling memory management for one or more databases. It defines memory limits
 //! and implements priority eviction among all users of the pool.
 class BufferPool {

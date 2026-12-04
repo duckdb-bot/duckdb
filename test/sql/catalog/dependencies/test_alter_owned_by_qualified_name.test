@@ -283,6 +283,19 @@ ALTER SEQUENCE h.outer_s.inner_s.seq_l OWNED BY h.inner_s.l;
 ----
 "seq_l" is already owned by "l"
 
+# a sequence does not become its own owner
+
+statement ok
+CREATE SEQUENCE seq_o;
+
+statement error
+ALTER SEQUENCE seq_o OWNED BY seq_o;
+----
+"seq_o" can not become its own owner
+
+statement ok
+DROP SEQUENCE seq_o;
+
 # the owner is the same after the plan is written and read again
 
 statement ok

@@ -715,6 +715,35 @@ static bool TransformObjectInternal(yyjson_val *objects[], yyjson_alc *alc, Vect
 	                                      error_unknown_key);
 }
 
+//! Transforms the values below a nested level. An error that the level already has stays as it is
+static bool TransformNestedValues(yyjson_val *vals[], yyjson_alc *alc, Vector &result, const idx_t count,
+                                  JSONTransformOptions &options, const bool has_error) {
+	if (!has_error) {
+		return JSONTransform::Transform(vals, alc, result, count, options, nullptr);
+	}
+	auto error_message = options.error_message;
+	auto object_index = options.object_index;
+	auto success = JSONTransform::Transform(vals, alc, result, count, options, nullptr);
+	options.error_message = std::move(error_message);
+	options.object_index = object_index;
+	return success;
+}
+
+//! The row whose list holds the element at a position of the child vector
+static idx_t GetRowOfListElement(const list_entry_t *list_entries, const ValidityMask &list_validity, const idx_t count,
+                                 const idx_t element_index) {
+	for (idx_t i = 0; i < count; i++) {
+		if (!list_validity.RowIsValid(i)) {
+			continue;
+		}
+		auto &entry = list_entries[i];
+		if (element_index >= entry.offset && element_index < entry.offset + entry.length) {
+			return i;
+		}
+	}
+	return element_index;
+}
+
 static bool TransformArrayToList(yyjson_val *arrays[], yyjson_alc *alc, Vector &result, const idx_t count,
                                  JSONTransformOptions &options) {
 	bool success = true;
@@ -768,21 +797,12 @@ static bool TransformArrayToList(yyjson_val *arrays[], yyjson_alc *alc, Vector &
 	}
 	D_ASSERT(list_i == offset);
 
-	if (!success) {
-		// Set object index in case of error in nested list so we can get accurate line number information
-		for (idx_t i = 0; i < count; i++) {
-			if (!list_validity.RowIsValid(i)) {
-				continue;
-			}
-			auto &entry = list_entries[i];
-			if (options.object_index >= entry.offset && options.object_index < entry.offset + entry.length) {
-				options.object_index = i;
-			}
-		}
-	}
-
 	// Transform array values
-	if (!JSONTransform::Transform(nested_vals, alc, ListVector::GetChildMutable(result), offset, options, nullptr)) {
+	if (!TransformNestedValues(nested_vals, alc, ListVector::GetChildMutable(result), offset, options, !success)) {
+		if (success) {
+			// the error is at an element, the line number comes from the row of its list
+			options.object_index = GetRowOfListElement(list_entries, list_validity, count, options.object_index);
+		}
 		success = false;
 	}
 
@@ -912,22 +932,13 @@ static bool TransformArrayToArray(yyjson_val *arrays[], yyjson_alc *alc, Vector 
 		}
 	}
 
-	if (!success) {
-		// Set object index in case of error in nested array so we can get accurate line number information
-		for (idx_t i = 0; i < count; i++) {
-			if (!result_validity.RowIsValid(i)) {
-				continue;
-			}
-			auto offset = i * array_size;
-			if (options.object_index >= offset && options.object_index < offset + array_size) {
-				options.object_index = i;
-			}
-		}
-	}
-
 	// Transform array values
-	if (!JSONTransform::Transform(nested_vals, alc, ArrayVector::GetChildMutable(result), child_count, options,
-	                              nullptr)) {
+	if (!TransformNestedValues(nested_vals, alc, ArrayVector::GetChildMutable(result), child_count, options,
+	                           !success)) {
+		if (success) {
+			// the error is at an element, the line number comes from the row of its array
+			options.object_index /= array_size;
+		}
 		success = false;
 	}
 
@@ -994,13 +1005,19 @@ static bool TransformObjectToMap(yyjson_val *objects[], yyjson_alc *alc, Vector 
 	}
 	D_ASSERT(list_offset == list_size);
 
-	// Transform keys
-	if (!JSONTransform::Transform(keys, alc, MapVector::GetKeys(result), list_size, options, nullptr)) {
+	// Transform keys, the line number of an error at a key or a value comes from the row of its map
+	if (!TransformNestedValues(keys, alc, MapVector::GetKeys(result), list_size, options, !success)) {
+		if (success) {
+			options.object_index = GetRowOfListElement(list_entries, list_validity, count, options.object_index);
+		}
 		success = false;
 	}
 
 	// Transform values
-	if (!JSONTransform::Transform(vals, alc, MapVector::GetValues(result), list_size, options, nullptr)) {
+	if (!TransformNestedValues(vals, alc, MapVector::GetValues(result), list_size, options, !success)) {
+		if (success) {
+			options.object_index = GetRowOfListElement(list_entries, list_validity, count, options.object_index);
+		}
 		success = false;
 	}
 
@@ -1123,7 +1140,11 @@ static bool TransformValueIntoUnion(yyjson_val **vals, yyjson_alc *alc, Vector &
 		idx_t actual_tag = tag - names.begin();
 
 		Vector single(UnionType::GetMemberType(type, actual_tag), 1);
-		if (!JSONTransform::Transform(&val, alc, single, 1, options, nullptr)) {
+		if (!TransformNestedValues(&val, alc, single, 1, options, !success)) {
+			if (success) {
+				// the member is transformed on its own, its error is in this row
+				options.object_index = i;
+			}
 			success = false;
 		}
 

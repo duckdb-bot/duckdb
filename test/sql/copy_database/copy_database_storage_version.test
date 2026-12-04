@@ -252,6 +252,165 @@ COPY FROM DATABASE src TO v200;
 statement ok
 DETACH src;
 
+# the key of an index that casts between BIGNUM and DECIMAL, which CREATE INDEX refuses below v2.1.0
+foreach key_version v2.0.0 v1.5.0
+
+statement ok
+ATTACH '{TEST_DIR}/copy_storage_version_keys_{key_version}.db' AS key_target (STORAGE_VERSION '{key_version}');
+
+statement ok
+CREATE TABLE key_target.created(x BIGNUM);
+
+statement error
+CREATE INDEX i ON key_target.created ((x::DECIMAL(18, 0)));
+----
+<REGEX>:Invalid Input Error.*Index key expressions with a cast between BIGNUM and DECIMAL are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DROP TABLE key_target.created;
+
+# the copy of an empty table, of the schema alone and of a table with rows
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x BIGNUM);
+
+statement ok
+CREATE INDEX i ON src.t ((x::DECIMAL(18, 0)));
+
+statement error
+COPY FROM DATABASE src TO key_target;
+----
+<REGEX>:Invalid Input Error.*Index key expressions with a cast between BIGNUM and DECIMAL are not supported in storage versions prior to v2.1.0.*
+
+statement error
+COPY FROM DATABASE src TO key_target (SCHEMA);
+----
+<REGEX>:Invalid Input Error.*Index key expressions with a cast between BIGNUM and DECIMAL are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+INSERT INTO src.t VALUES (10), (20);
+
+statement error
+COPY FROM DATABASE src TO key_target;
+----
+<REGEX>:Invalid Input Error.*Index key expressions with a cast between BIGNUM and DECIMAL are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'key_target';
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_indexes() WHERE database_name = 'key_target';
+----
+0
+
+# other casts of the two types are keys the storage version holds, copied without and with rows
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.empty_t(x BIGNUM, d DECIMAL(18, 0));
+
+statement ok
+CREATE INDEX empty_i ON src.empty_t ((x::DOUBLE), (d::DECIMAL(38, 2)));
+
+statement ok
+CREATE TABLE src.t(x BIGNUM, d DECIMAL(18, 0));
+
+statement ok
+INSERT INTO src.t VALUES (10, 10), (20, 20);
+
+statement ok
+CREATE INDEX i ON src.t ((x::DOUBLE), (d::DECIMAL(38, 2)));
+
+statement ok
+COPY FROM DATABASE src TO key_target;
+
+statement ok
+DETACH src;
+
+query I
+SELECT count(*) FROM duckdb_indexes() WHERE database_name = 'key_target';
+----
+2
+
+statement ok
+INSERT INTO key_target.empty_t VALUES (30, 30);
+
+statement ok
+INSERT INTO key_target.t VALUES (30, 30);
+
+query I
+SELECT count(*) FROM key_target.empty_t;
+----
+1
+
+query I
+SELECT count(*) FROM key_target.t;
+----
+3
+
+# the macros that a key names are those of the source, also when the target is the default database
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok key_connection
+USE src;
+
+statement ok key_connection
+CREATE MACRO to_decimal(a) AS a::DECIMAL(18, 0);
+
+statement ok key_connection
+CREATE MACRO to_double(a) AS a::DOUBLE;
+
+statement ok key_connection
+CREATE TABLE m(x BIGNUM);
+
+statement ok key_connection
+CREATE INDEX double_i ON m ((to_double(x)));
+
+statement ok key_connection
+CREATE INDEX decimal_i ON m ((to_decimal(x)));
+
+statement ok key_connection
+USE key_target;
+
+statement error key_connection
+COPY FROM DATABASE src TO key_target;
+----
+<REGEX>:Invalid Input Error.*Index key expressions with a cast between BIGNUM and DECIMAL are not supported in storage versions prior to v2.1.0.*
+
+statement ok key_connection
+DROP INDEX src.decimal_i;
+
+statement ok key_connection
+COPY FROM DATABASE src TO key_target;
+
+statement ok key_connection
+INSERT INTO m VALUES (10);
+
+query I key_connection
+SELECT count(*) FROM m;
+----
+1
+
+statement ok key_connection
+USE v200;
+
+statement ok
+DETACH src;
+
+statement ok
+DETACH key_target;
+
+endloop
+
 # the default of a table column, which the table entry refuses
 statement ok
 ATTACH ':memory:' AS src;
@@ -529,6 +688,12 @@ statement ok
 CREATE SCHEMA src.outer_schema.inner_schema;
 
 statement ok
+CREATE TABLE src.cast_keys(x BIGNUM);
+
+statement ok
+CREATE INDEX cast_i ON src.cast_keys ((x::DECIMAL(18, 0)));
+
+statement ok
 COPY FROM DATABASE src TO v210;
 
 query I
@@ -546,6 +711,14 @@ query I
 SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'v210' AND schema_name = 'inner_schema';
 ----
 1
+
+statement ok
+INSERT INTO v210.cast_keys VALUES (30);
+
+query I
+SELECT x FROM v210.cast_keys;
+----
+30
 
 statement ok
 DETACH src;

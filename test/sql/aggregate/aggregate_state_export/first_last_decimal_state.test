@@ -1,0 +1,150 @@
+# name: test/sql/aggregate/aggregate_state_export/first_last_decimal_state.test
+# description: first, last and any_value over exported states whose value is a DECIMAL
+# group: [aggregate_state_export]
+
+statement ok
+CREATE TEMP TABLE w AS SELECT (range + 1)::DECIMAL(9, 2) AS d, range::INTEGER AS i FROM range(3);
+
+statement ok
+CREATE TEMP TABLE states AS
+SELECT i, max(i) EXPORT_STATE AS int_state, max(d) EXPORT_STATE AS dec_state, min(d) EXPORT_STATE AS min_state
+FROM w GROUP BY i;
+
+# the state of max over a DECIMAL is that DECIMAL under the state alias
+query III
+SELECT finalize(first(dec_state ORDER BY i)), finalize(last(dec_state ORDER BY i)), finalize(any_value(dec_state ORDER BY i))
+FROM states;
+----
+1.00	3.00	1.00
+
+query II
+SELECT finalize(first(dec_state ORDER BY i DESC)), finalize(last(dec_state ORDER BY i DESC)) FROM states;
+----
+3.00	1.00
+
+query I
+SELECT finalize(arbitrary(dec_state)) FROM states WHERE i = 1;
+----
+2.00
+
+query II
+SELECT finalize(first(min_state ORDER BY i DESC)), finalize(any_value(min_state ORDER BY i)) FROM states WHERE i > 0;
+----
+3.00	2.00
+
+# no ORDER BY and no GROUP BY
+query III
+SELECT finalize(first(st)), finalize(last(st)), finalize(any_value(st)) FROM (SELECT max(d) EXPORT_STATE AS st FROM w);
+----
+3.00	3.00	3.00
+
+# every physical type of a DECIMAL
+foreach type DECIMAL(4,1) DECIMAL(9,2) DECIMAL(18,4) DECIMAL(38,4) DECIMAL(50,4)
+
+query IIII
+SELECT finalize(first(st))::DOUBLE, finalize(last(st))::DOUBLE, finalize(any_value(st))::DOUBLE,
+       typeof(finalize(first(st))) = '{type}'
+FROM (SELECT max(range::{type}) EXPORT_STATE AS st FROM range(4));
+----
+3.0	3.0	3.0	true
+
+query II
+SELECT finalize(first(st ORDER BY k))::DOUBLE, finalize(last(st ORDER BY k))::DOUBLE
+FROM (SELECT range % 2 AS k, min(range::{type}) EXPORT_STATE AS st FROM range(4) GROUP BY k);
+----
+0.0	1.0
+
+endloop
+
+# with groups
+query IIII
+SELECT i % 2 AS g, finalize(first(dec_state ORDER BY i)), finalize(last(dec_state ORDER BY i)),
+       finalize(any_value(dec_state ORDER BY i))
+FROM states GROUP BY g ORDER BY g;
+----
+0	1.00	3.00	1.00
+1	2.00	2.00	2.00
+
+query I
+SELECT finalize(first(dec_state ORDER BY i) FILTER (WHERE i > 0)) FROM states;
+----
+2.00
+
+# a NULL state is a value for first and is skipped by any_value
+query II
+SELECT finalize(first(st ORDER BY k)), finalize(any_value(st ORDER BY k))
+FROM (
+    SELECT 0 AS k, max(d) EXPORT_STATE AS st FROM w WHERE false
+    UNION ALL
+    SELECT 1, max(d) EXPORT_STATE FROM w
+);
+----
+NULL	3.00
+
+query I
+SELECT finalize(first(st)) FROM (SELECT max(d) EXPORT_STATE AS st FROM w WHERE false);
+----
+NULL
+
+# the result is the state, which can be exported, combined and finalized again
+query I
+SELECT typeof(first(dec_state ORDER BY i)) FROM states;
+----
+AGGREGATE_STATE
+
+query I
+SELECT finalize(finalize(first(dec_state ORDER BY i) EXPORT_STATE)) FROM states;
+----
+1.00
+
+query I
+SELECT finalize(combine_aggr(f)) FROM (SELECT i % 2 AS g, first(dec_state ORDER BY i) AS f FROM states GROUP BY g);
+----
+2.00
+
+query I
+SELECT finalize(list_aggregate(list(dec_state ORDER BY i), 'first')) FROM states;
+----
+1.00
+
+query I
+SELECT finalize(first(st)) FROM (SELECT to_aggregate_state(7.25::DECIMAL(9, 2), 'max', ['DECIMAL(9,2)']) AS st);
+----
+7.25
+
+# states inside a list and a struct
+query II
+SELECT finalize(first(u.st)), finalize(last(struct_extract(x, 's')))
+FROM (SELECT [max(d) EXPORT_STATE] AS l, {'s': min(d) EXPORT_STATE} AS x FROM w), unnest(l) u(st);
+----
+3.00	1.00
+
+# as a window function, and next to the aggregates that took such a state before
+query II
+SELECT i, finalize(first(dec_state) OVER (ORDER BY i)) FROM states ORDER BY i;
+----
+0	1.00
+1	1.00
+2	1.00
+
+query III
+SELECT finalize(arg_min(dec_state, i)), finalize(min(dec_state)), finalize(max(dec_state)) FROM states;
+----
+1.00	1.00	3.00
+
+# a state is no number
+statement error
+SELECT sum(dec_state) FROM states;
+----
+<REGEX>:Binder Error.*No function matches the given name and argument types 'sum\(AGGREGATE_STATE\)'.*
+
+# a plain DECIMAL and the state of another type take the overloads they took before
+query IIII
+SELECT first(d ORDER BY i), last(d ORDER BY i), any_value(d ORDER BY i), typeof(first(d)) FROM w;
+----
+1.00	3.00	1.00	DECIMAL(9,2)
+
+query II
+SELECT finalize(first(int_state ORDER BY i)), finalize(last(int_state ORDER BY i)) FROM states;
+----
+0	2

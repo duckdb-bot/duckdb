@@ -495,21 +495,14 @@ unique_ptr<FunctionData> BindDecimalFirst(BindAggregateFunctionInput &input) {
 }
 
 template <bool LAST, bool SKIP_NULLS>
-AggregateFunction GetFirstOperator(const LogicalType &type) {
-	if (type.id() == LogicalTypeId::DECIMAL) {
-		throw InternalException("FIXME: this shouldn't happen...");
-	}
-	return GetFirstFunction<LAST, SKIP_NULLS>(type);
-}
-
-template <bool LAST, bool SKIP_NULLS>
 unique_ptr<FunctionData> BindFirst(BindAggregateFunctionInput &input) {
 	auto &function = input.GetBoundFunction();
 	auto &arguments = input.GetArguments();
 
+	// a DECIMAL under an alias, such as an exported aggregate state, takes this overload as well
 	auto input_type = arguments[0]->GetReturnType();
 	auto name = function.GetName();
-	function.ReplaceImplementation(GetFirstOperator<LAST, SKIP_NULLS>(input_type));
+	function.ReplaceImplementation(GetFirstFunction<LAST, SKIP_NULLS>(input_type));
 	function.SetName(std::move(name));
 	function.SetDistinctDependent(AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT);
 	function.SetDirectRewriteCallback(RewriteOrderedFirst<LAST, SKIP_NULLS>);

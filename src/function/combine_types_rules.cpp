@@ -363,6 +363,20 @@ static bool CombineStringLiteral(LogicalTypeResolver &, const LogicalType &left,
 	return true;
 }
 
+static bool CombineListArray(LogicalTypeResolver &logical_type_resolver, const LogicalType &left,
+                             const LogicalType &right, LogicalType &result) {
+	// a list holds the values of an array of any size, an array only the lists of its own size
+	auto &left_child = left.id() == LogicalTypeId::LIST ? ListType::GetChildType(left) : ArrayType::GetChildType(left);
+	auto &right_child =
+	    right.id() == LogicalTypeId::LIST ? ListType::GetChildType(right) : ArrayType::GetChildType(right);
+	LogicalType new_child;
+	if (!logical_type_resolver.Operation(left_child, right_child, new_child)) {
+		return false;
+	}
+	result = LogicalType::LIST(new_child);
+	return true;
+}
+
 // BIGNUM has no implicit cast to or from FLOAT and DECIMAL; like their arithmetic, these pairs meet in DOUBLE
 static bool CombineBignumFloatOrDecimal(LogicalTypeResolver &, const LogicalType &, const LogicalType &,
                                         LogicalType &result) {
@@ -404,6 +418,11 @@ static bool UnequalMatchesBignumFloatOrDecimal(const LogicalType &left, const Lo
 	return is_pair(left, right) || is_pair(right, left);
 }
 
+static bool UnequalMatchesListArray(const LogicalType &left, const LogicalType &right) {
+	return (left.id() == LogicalTypeId::LIST && right.id() == LogicalTypeId::ARRAY) ||
+	       (left.id() == LogicalTypeId::ARRAY && right.id() == LogicalTypeId::LIST);
+}
+
 static bool UnequalMatchesStringLiteral(const LogicalType &left, const LogicalType &right) {
 	if (left.id() == right.id()) {
 		// rule only applies to unequal types
@@ -422,6 +441,7 @@ array_ptr<const CombineTypesRule> DefaultCombineTypesRules() {
 	    {UnequalMatchesStruct, CombineStructTypes},
 	    {UnequalMatchesStringLiteral, CombineStringLiteral},
 	    {UnequalMatchesBignumFloatOrDecimal, CombineBignumFloatOrDecimal},
+	    {UnequalMatchesListArray, CombineListArray},
 	    {EqualMatchesStringLiteral, CombineEqualStringLiteral},
 	    {EqualMatchesIntegerLiteral, CombineEqualIntegerLiteral},
 	    {EqualMatchesEnum, CombineEqualEnum},

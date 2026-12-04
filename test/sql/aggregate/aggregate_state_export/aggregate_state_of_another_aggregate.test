@@ -352,3 +352,16 @@ query I
 SELECT finalize(st) FROM int_states WHERE made_by = 'plain value';
 ----
 7
+
+# the SQL export keeps the cast between the states of two aggregates
+
+statement ok
+SET debug_verify_statement = 'explain_sql_strict';
+
+statement error
+SELECT finalize(st) FROM (SELECT min(k) EXPORT_STATE AS st FROM docs UNION ALL SELECT max(k) EXPORT_STATE FROM docs);
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement ok
+RESET debug_verify_statement;

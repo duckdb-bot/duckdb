@@ -595,7 +595,7 @@ vector<unique_ptr<Expression>> IndexBinder::BindStoredKeys(const UnboundIndex &u
 	const auto statement_requires_rebind = properties.always_require_rebind;
 	vector<unique_ptr<Expression>> unbound_expressions;
 	unbound_expressions.reserve(unbound_index.GetParsedExpressions().size());
-	{
+	try {
 		IndexKeyBindingScope scope(keys, binding);
 		KeyDecimalWidthScope key_width(binder, binding.version);
 		for (auto &expr : unbound_index.GetParsedExpressions()) {
@@ -607,6 +607,11 @@ vector<unique_ptr<Expression>> IndexBinder::BindStoredKeys(const UnboundIndex &u
 			if (!IsValidIndexExpression(binder, *unbound_expressions.back(), error)) {
 				throw DataCorruptionException("Invalid index %s: %s", create_info.GetIndexName(), error.RawMessage());
 			}
+		}
+	} catch (std::exception &ex) {
+		// keys that found another entry than the index was created with need not bind with it
+		if (unrecorded.empty() || !IsKeyBindError(ErrorData(ex))) {
+			throw;
 		}
 	}
 	properties.always_require_rebind = statement_requires_rebind;
@@ -806,12 +811,6 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	auto &catalog = table_entry.ParentCatalog();
 	SetCatalogLookupCallback([&dependencies, &catalog, &table_entry](CatalogEntry &entry) {
 		if (&catalog != &entry.ParentCatalog()) {
-			if (entry.internal || entry.ParentCatalog().IsSystemCatalog() || table_entry.temporary) {
-				return;
-			}
-			// the keys are bound again in sessions where the other database can be missing or hold another entry
-			// of that name, so such an entry is refused below, as for the expressions of a table
-			dependencies.AddDependency(entry);
 			return;
 		}
 		if (&entry == &table_entry) {
@@ -855,7 +854,6 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 		}
 	}
 	properties.always_require_rebind = statement_requires_rebind;
-	dependencies.VerifyDependencies(catalog, create_index_info->GetIndexName());
 	if (!table_entry.temporary) {
 		// the stored keys are bound with this search path again when the index records the schema of its table
 		dependencies.AddDependency(table_entry.ParentSchema(), DependencyDependentFlags());

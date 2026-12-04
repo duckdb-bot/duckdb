@@ -274,6 +274,29 @@ INSERT INTO d.main.t VALUES ('aB');
 ----
 <REGEX>:Constraint Error.*Duplicate key "lower\(x\): ab".*
 
+# a macro whose body is no index key takes the place of the function, the index is left aside for a read as well
+statement ok
+CREATE MACRO d.main.lower(a) AS (SELECT upper(a));
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_later_macro.db' AS d;
+
+query I
+SELECT x FROM d.main.t WHERE x = 'Cd';
+----
+Cd
+
+statement error
+INSERT INTO d.main.t VALUES ('Ef');
+----
+<REGEX>:Binder Error.*Cannot bind index "ix" on table "t": its key expressions find the Macro Function "?lower"? of its database.*
+
+statement ok
+DROP MACRO d.main.lower;
+
 statement ok
 DELETE FROM d.main.t WHERE x = 'Ab';
 
@@ -325,48 +348,30 @@ DETACH d;
 statement ok
 ATTACH '{TEST_DIR}/keys_two_macros.db' AS d;
 
-# a macro or a type of another database is no key of a stored index, the other database can be missing later
+# a name that neither the schema of the table nor the main schema holds is looked up where the session looks,
+# as before, here in the default database
 statement ok
 CREATE MACRO keys_only_here(a) AS a + 1;
 
-statement error
-CREATE INDEX iy ON d.main.t ((keys_only_here(x)));
-----
-<REGEX>:Dependency Error.*dependency "?keys_only_here"? is in catalog.*Cross catalog dependencies are not supported.*
+statement ok
+CREATE TABLE d.main.y (x INTEGER);
 
 statement ok
-CREATE TYPE keys_only_here_type AS ENUM ('a', 'b');
-
-statement error
-CREATE INDEX iy ON d.main.u ((c::keys_only_here_type));
-----
-<REGEX>:Dependency Error.*Cross catalog dependencies are not supported.*
+CREATE UNIQUE INDEX iy ON d.main.y ((keys_only_here(x)));
 
 statement ok
-CREATE TEMP MACRO keys_temporary(a) AS a + 1;
-
-statement error
-CREATE INDEX iy ON d.main.t ((keys_temporary(x)));
-----
-<REGEX>:Dependency Error.*Cross catalog dependencies are not supported.*
-
-# the index of a temporary table lives as long as the session, so it can use what the session sees
-statement ok
-CREATE TEMP TABLE keys_temporary_table (x INTEGER);
+INSERT INTO d.main.y VALUES (1);
 
 statement ok
-CREATE UNIQUE INDEX iy ON keys_temporary_table ((keys_only_here(x)), (keys_temporary(x)));
+DETACH d;
 
 statement ok
-INSERT INTO keys_temporary_table VALUES (1);
+ATTACH '{TEST_DIR}/keys_two_macros.db' AS d;
 
 statement error
-INSERT INTO keys_temporary_table VALUES (1);
+INSERT INTO d.main.y VALUES (1);
 ----
-<REGEX>:Constraint Error.*Duplicate key.*
-
-statement ok
-DROP TABLE keys_temporary_table;
+<REGEX>:Constraint Error.*Duplicate key "\(x \+ 1\): 2".*
 
 statement ok
 DETACH d;
@@ -426,6 +431,3 @@ DROP MACRO keys_only_here;
 
 statement ok
 DROP TYPE keys_code;
-
-statement ok
-DROP TYPE keys_only_here_type;

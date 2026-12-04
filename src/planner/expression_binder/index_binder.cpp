@@ -522,6 +522,20 @@ static bool ReadsStoredColumns(TableBinding &table, const vector<column_t> &colu
 	return !reads_other_column;
 }
 
+//! Whether bound keys read a column beyond those the index stores, which the index cannot compute a key from. A key
+//! over the whole row of its table does when the table got a column after the index was created
+static bool ReadsUnstoredColumn(const vector<unique_ptr<Expression>> &keys, idx_t stored_column_count) {
+	bool reads_unstored_column = false;
+	for (auto &key : keys) {
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(*key, [&](const BoundColumnRefExpression &ref) {
+			if (ref.Binding().column_index >= stored_column_count) {
+				reads_unstored_column = true;
+			}
+		});
+	}
+	return reads_unstored_column;
+}
+
 //! Whether an error says that stored keys are no index keys under one name of the database. An error that is not
 //! about the keys, such as an interrupt, says nothing about the name
 static bool IsKeyBindError(const ErrorData &error) {
@@ -765,6 +779,9 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 		unbound_expressions = BindStoredKeys(unbound_index, binding, difference);
 	} else {
 		BindKeysThatCanNameDatabase(unbound_index, key_databases, binding, unbound_expressions, difference);
+	}
+	if (difference.empty() && ReadsUnstoredColumn(unbound_expressions, create_info.column_ids.size())) {
+		difference = "its key expressions read columns that the index was not created on";
 	}
 	if (!difference.empty()) {
 		if (skip_mismatched_keys) {

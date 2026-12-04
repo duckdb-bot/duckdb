@@ -13,6 +13,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_binding.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -546,12 +547,12 @@ static void StoreColumnNames(unique_ptr<ParsedExpression> &expr, const vector<Id
 	    *expr, [&](unique_ptr<ParsedExpression> &child) { StoreColumnNames(child, table_names); });
 }
 
-//! Resolves the names of a key. Where an expression does not resolve as a whole, its children are resolved one by
-//! one, so that a name that raises an error leaves the rest of the key alone
-static void ResolveNames(Binder &key_binder, unique_ptr<ParsedExpression> &expr) {
-	auto resolved = expr->Copy();
+//! Runs a step of the resolution of names and returns whether it raised no error. An error that ends the statement
+//! in any case is raised
+template <class FUN>
+static bool TryResolve(FUN &&step) {
 	try {
-		ExpressionBinder::QualifyColumnNames(key_binder, resolved);
+		step();
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		switch (error.Type()) {
@@ -561,18 +562,37 @@ static void ResolveNames(Binder &key_binder, unique_ptr<ParsedExpression> &expr)
 		case ExceptionType::OUT_OF_MEMORY:
 			throw;
 		default:
-			break;
+			return false;
 		}
-		if (expr->GetExpressionClass() == ExpressionClass::FUNCTION &&
-		    expr->Cast<FunctionExpression>().IsLambdaFunction()) {
+	}
+	return true;
+}
+
+//! Resolves the names of a key. Where an expression does not resolve as a whole, its call and its children are
+//! resolved one by one, so that a name that raises an error leaves the rest of the key alone
+static void ResolveNames(Binder &key_binder, unique_ptr<ParsedExpression> &expr) {
+	auto resolved = expr->Copy();
+	if (TryResolve([&]() { ExpressionBinder::QualifyColumnNames(key_binder, resolved); })) {
+		expr = std::move(resolved);
+		return;
+	}
+	if (expr->GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr->Cast<FunctionExpression>();
+		if (function.IsLambdaFunction()) {
 			// the parameters of a lambda are names of their own
 			return;
 		}
-		ParsedExpressionIterator::EnumerateChildren(
-		    *expr, [&](unique_ptr<ParsedExpression> &child) { ResolveNames(key_binder, child); });
-		return;
+		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+			// a call on a value gets the value as its first argument, as in the bind of the key
+			auto call = expr->Copy();
+			ColumnQualifier qualifier(key_binder);
+			if (TryResolve([&]() { qualifier.QualifyFunction(call->Cast<FunctionExpression>()); })) {
+				expr = std::move(call);
+			}
+		}
 	}
-	expr = std::move(resolved);
+	ParsedExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<ParsedExpression> &child) { ResolveNames(key_binder, child); });
 }
 
 //! Replaces the keys that name the row of the table by keys in which the row is a struct of the columns that the

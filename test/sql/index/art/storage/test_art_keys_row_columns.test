@@ -203,12 +203,15 @@ DETACH d;
 statement ok
 DROP MACRO keys_row_far;
 
-# the row next to an argument that a macro drops and whose names raise an error
+# the row next to an argument that a macro drops and whose names raise an error, also as the value of a dot call
 statement ok
 CREATE SCHEMA keys_row_both;
 
 statement ok
 ATTACH ':memory:' AS keys_row_both;
+
+statement ok
+CREATE MACRO keys_row_far_first(x, y) AS hash(x);
 
 statement ok
 ATTACH '{TEST_DIR}/keys_row_columns_dropped.db' AS d;
@@ -220,13 +223,25 @@ statement ok
 CREATE TABLE d.main.t (a INTEGER, c INTEGER);
 
 statement ok
+CREATE TABLE d.main.u (a INTEGER, c INTEGER);
+
+statement ok
 CREATE UNIQUE INDEX i ON d.main.t ((hash(t) + d.main.keys_row_first(a, keys_row_both.keys_row_function(c))));
+
+statement ok
+CREATE UNIQUE INDEX j ON d.main.u ((u.keys_row_far_first(keys_row_both.keys_row_function(c))));
 
 statement ok
 INSERT INTO d.main.t VALUES (1, 10), (2, 20);
 
 statement ok
+INSERT INTO d.main.u VALUES (1, 10), (2, 20);
+
+statement ok
 ALTER TABLE d.main.t ADD COLUMN t INTEGER;
+
+statement ok
+ALTER TABLE d.main.u ADD COLUMN u INTEGER;
 
 statement ok
 DETACH d;
@@ -239,16 +254,28 @@ INSERT INTO d.main.t VALUES (1, 10, 5);
 ----
 <REGEX>:Constraint Error.*Duplicate key.*
 
+statement error
+INSERT INTO d.main.u VALUES (1, 10, 5);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
 statement ok
 DELETE FROM d.main.t WHERE a = 2;
 
-query I
-SELECT expressions FROM duckdb_indexes() WHERE database_name = 'd';
+statement ok
+DELETE FROM d.main.u WHERE a = 2;
+
+query II
+SELECT index_name, expressions FROM duckdb_indexes() WHERE database_name = 'd' ORDER BY index_name;
 ----
-['((hash(struct_pack(a := t.a, c := t.c)) + d.main.keys_row_first(t.a, keys_row_both.keys_row_function(t.c))))']
+i	['((hash(struct_pack(a := t.a, c := t.c)) + d.main.keys_row_first(t.a, keys_row_both.keys_row_function(t.c))))']
+j	['(keys_row_far_first(struct_pack(a := u.a, c := u.c), keys_row_both.keys_row_function(u.c)))']
 
 statement ok
 DETACH d;
+
+statement ok
+DROP MACRO keys_row_far_first;
 
 statement ok
 DETACH keys_row_both;

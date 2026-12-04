@@ -1,0 +1,20 @@
+# name: test/optimizer/filter_pushdown/throwing_conjunct_behind_volatile_conjunct.test
+# description: In a filter no conjunct moves across a volatile conjunct
+# group: [filter_pushdown]
+
+statement ok
+CREATE TABLE w AS SELECT * FROM (VALUES (1, 'true'), (2, 'bad'), (3, 'true')) v(i, s);
+
+statement ok
+CREATE SEQUENCE seq;
+
+# the sequence removes the row that cannot be cast, and the comparison behind the cast does not change its values
+query I
+SELECT i FROM (SELECT * FROM w LIMIT 10) WHERE nextval('seq') % 2 = 1 AND s::BOOLEAN AND i > 1 ORDER BY i;
+----
+3
+
+query I
+SELECT currval('seq');
+----
+3

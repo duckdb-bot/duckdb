@@ -109,3 +109,83 @@ statement error
 SELECT CAST('[1010]'::JSON AS BIT[]);
 ----
 Cannot read a value of type BIT from a json file
+
+statement ok
+CREATE TABLE members (k INTEGER, j JSON);
+
+statement ok
+INSERT INTO members VALUES
+	(1, '{"v": [1, {"b": 2}]}'), (2, '{"n": 5}'), (3, '{"v": null}'), (4, '[[1, 2], 5]'), (5, '{"a": 1, "b": 2}'),
+	(6, '{"a": 1, "a": 2}'), (7, '[]'), (8, NULL);
+
+# a list without elements and a NULL value leave no member to read
+query III
+SELECT k, CAST(j AS VARIANT[]), len(CAST(j AS VARIANT[])) FROM members WHERE k IN (7, 8) ORDER BY k;
+----
+7	[]	0
+8	NULL	NULL
+
+# NULL elements behind the first vector of a long list
+query III
+SELECT len(l), [i FOR i IN range(1, 10001) IF l[i] IS NULL], list_sum([x::BIGINT FOR x IN l])
+FROM (SELECT CAST(('[' || string_agg(CASE WHEN i % 3000 = 2999 THEN 'null' ELSE i::VARCHAR END, ',' ORDER BY i) || ']')::JSON AS VARIANT[]) AS l FROM range(10000) t(i));
+----
+10000	[3000, 6000, 9000]	49977003
+
+# a number whose text changes when it is written as JSON keeps the type of a cast in two steps
+query III
+SELECT CAST(j AS VARIANT[]), [variant_typeof(x) FOR x IN CAST(j AS VARIANT[])], [variant_typeof(x) FOR x IN CAST(CAST(j AS JSON[]) AS VARIANT[])]
+FROM (SELECT '[-0, 1e2, 0.10]'::JSON AS j);
+----
+[0, 100.0, 0.1]	[UINT64, DOUBLE, DOUBLE]	[UINT64, DOUBLE, DOUBLE]
+
+# next to a DECIMAL member every number is read as it is written, and the members keep their types
+query II
+SELECT [variant_typeof(x) FOR x IN CAST(j AS STRUCT(d DECIMAL(38, 0), v VARIANT[])).v],
+	[variant_typeof(x) FOR x IN CAST(CAST(j AS STRUCT(d DECIMAL(38, 0), v JSON[])) AS STRUCT(d DECIMAL(38, 0), v VARIANT[])).v]
+FROM (SELECT '{"d": 12345678901234567890123456789012345678, "v": [5, 1.50, 1e2, 18446744073709551616, -0, "5"]}'::JSON AS j);
+----
+[UINT64, DOUBLE, DOUBLE, DOUBLE, UINT64, VARCHAR]	[UINT64, DOUBLE, DOUBLE, DOUBLE, UINT64, VARCHAR]
+
+# a union and a tuple
+query IIII
+SELECT k, u, union_tag(u), variant_typeof(union_extract(u, 'v'))
+FROM (SELECT k, CAST(j AS UNION(v VARIANT, n INTEGER)) AS u FROM members WHERE k IN (1, 2, 3)) ORDER BY k;
+----
+1	[1, {'b': 2}]	v	ARRAY(2)
+2	5	n	VARIANT_NULL
+3	NULL	v	VARIANT_NULL
+
+query II
+SELECT k, CAST(j AS TUPLE(VARIANT, INTEGER)) FROM members WHERE k = 4;
+----
+4	([1, 2], 5)
+
+# the keys of a map, which have to differ
+query III
+SELECT k, CAST(j AS MAP(VARIANT, INTEGER)), [variant_typeof(x) FOR x IN map_keys(CAST(j AS MAP(VARIANT, INTEGER)))] FROM members WHERE k = 5;
+----
+5	{a=1, b=2}	[VARCHAR, VARCHAR]
+
+statement error
+SELECT k, CAST(j AS MAP(VARIANT, INTEGER)) FROM members WHERE k = 6;
+----
+Map keys must be unique
+
+query II
+SELECT k, TRY_CAST(j AS MAP(VARIANT, INTEGER)) FROM members WHERE k IN (5, 6) ORDER BY k;
+----
+5	{a=1, b=2}
+6	NULL
+
+# a JSON value that is assigned to a column
+statement ok
+CREATE TEMPORARY TABLE lists (l VARIANT[]);
+
+statement ok
+INSERT INTO lists SELECT j FROM docs WHERE k = 1;
+
+query II
+SELECT l, [variant_typeof(x) FOR x IN l] FROM lists;
+----
+[1, 2]	[UINT64, UINT64]

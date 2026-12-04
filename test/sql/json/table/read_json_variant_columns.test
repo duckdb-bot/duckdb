@@ -37,3 +37,25 @@ SELECT a, variant_typeof(a), n FROM read_json('{TEST_DIR}/read_json_variant_rows
 NULL	VARIANT_NULL	3
 NULL	VARIANT_NULL	4
 text	VARCHAR	NULL
+
+# a VARIANT member of a STRUCT column that is read alone
+statement ok
+COPY (SELECT * FROM (VALUES ('{"s": {"a": [1], "n": 2}}'), ('{"s": {"n": 3}}')) t(line)) TO '{TEST_DIR}/read_json_variant_struct_member.json' (FORMAT csv, HEADER false, QUOTE '');
+
+query II
+SELECT s.a, variant_typeof(s.a) FROM read_json('{TEST_DIR}/read_json_variant_struct_member.json', columns = {s: 'STRUCT(a VARIANT, n INTEGER)'}) ORDER BY 2;
+----
+[1]	ARRAY(1)
+NULL	VARIANT_NULL
+
+# COPY reads a file into columns of these types
+statement ok
+CREATE TEMPORARY TABLE variant_columns (a VARIANT[], n VARIANT);
+
+statement ok
+COPY variant_columns FROM '{TEST_DIR}/read_json_variant_list_column.json' (FORMAT json);
+
+query IIII
+SELECT a, variant_typeof(a[2]), n, variant_typeof(n) FROM variant_columns;
+----
+[1, {'b': 2}]	OBJECT(b)	5	UINT64

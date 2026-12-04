@@ -54,6 +54,14 @@ FROM (SELECT range % 2 AS k, min(range::{type}) EXPORT_STATE AS st FROM range(4)
 ----
 0.0	1.0
 
+# without ORDER BY the export is the state of first, last and any_value themselves
+query III
+SELECT finalize(finalize(first(st) EXPORT_STATE))::DOUBLE, finalize(finalize(last(st) EXPORT_STATE))::DOUBLE,
+       finalize(finalize(any_value(st) EXPORT_STATE))::DOUBLE
+FROM (SELECT max(range::{type}) EXPORT_STATE AS st FROM range(4));
+----
+3.0	3.0	3.0
+
 endloop
 
 # with groups
@@ -147,6 +155,52 @@ FROM (
 0	3.00
 1	3.00
 
+# the planner binds first itself for a scalar subquery
+# stored in a table since the SQL export verification does not rebind the single row check over a state
+statement ok
+CREATE TEMP TABLE picked AS SELECT (SELECT dec_state FROM states WHERE i = 1) AS st;
+
+query I
+SELECT finalize(st) FROM picked;
+----
+2.00
+
+# DISTINCT ON takes the other columns of a group through first
+query II
+SELECT g, finalize(dec_state)
+FROM (SELECT DISTINCT ON (i % 2) i % 2 AS g, dec_state FROM states ORDER BY i % 2, i DESC) ORDER BY g;
+----
+0	3.00
+1	2.00
+
+# a recursive CTE with a key takes the other columns through last
+query II
+WITH RECURSIVE r(k, st) USING KEY (k) AS (
+    SELECT i, dec_state FROM states
+    UNION
+    SELECT k, st FROM r WHERE false
+)
+SELECT k, finalize(st) FROM r ORDER BY k;
+----
+0	1.00
+1	2.00
+2	3.00
+
+# an ASOF join over few rows takes the probe columns through first
+query III
+SELECT s.i, finalize(s.dec_state), w.d FROM states s ASOF JOIN w ON s.i > w.i ORDER BY s.i;
+----
+1	2.00	1.00
+2	3.00	2.00
+
+# a volatile correlated subquery is not deduplicated and takes the outer columns through first
+query II
+SELECT i, (SELECT finalize(s.dec_state) + 0 * count(*) * random() FROM w WHERE w.i <= s.i) FROM states s ORDER BY i;
+----
+0	1.0
+1	2.0
+2	3.0
+
 # the aggregates that took such a state before
 
 query III
@@ -170,3 +224,10 @@ query II
 SELECT finalize(first(int_state ORDER BY i)), finalize(last(int_state ORDER BY i)) FROM states;
 ----
 0	2
+
+# kept last since an internal error inside a PIVOT statement invalidates the database
+query III
+SELECT finalize("0"), finalize("1"), finalize("2")
+FROM (PIVOT (SELECT i, dec_state FROM states) ON i USING first(dec_state));
+----
+1.00	2.00	3.00

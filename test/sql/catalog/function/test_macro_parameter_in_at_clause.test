@@ -162,3 +162,52 @@ statement error
 SELECT * FROM at_mixed(7);
 ----
 AT clause cannot contain column names
+
+# a parameter with the name of a SQL value function is the parameter
+statement ok
+CREATE MACRO count_at_user(user) AS (SELECT count(*) FROM at_table AT (VERSION => user));
+
+statement error
+SELECT count_at_user((SELECT 7));
+----
+AT clause cannot contain subqueries
+
+# a lambda parameter hides the macro parameter of the same name inside its lambda only
+statement error
+CREATE MACRO at_lambda_reads_name(v) AS TABLE SELECT * FROM at_table AT (VERSION => list_extract(list_transform([7], lambda v: v), 1));
+----
+AT clause cannot contain column names
+
+statement ok
+CREATE MACRO at_after_lambda(v) AS TABLE SELECT * FROM at_table AT (VERSION => list_extract(list_transform([7], lambda v: 7), 1) + v);
+
+statement error
+SELECT * FROM at_after_lambda(1);
+----
+Catalog type does not support time travel
+
+# a column of a table with the name of the parameter is no parameter
+statement error
+CREATE MACRO at_qualified_name(v) AS TABLE SELECT * FROM at_table AT (VERSION => at_table.v);
+----
+AT clause cannot contain column names
+
+# the body in front of the clause is still checked when the macro is created
+statement error
+CREATE MACRO at_after_missing_table(v) AS TABLE SELECT * FROM no_such_table, at_table AT (VERSION => v);
+----
+Table with name no_such_table does not exist
+
+# every overload is checked on its own
+statement ok
+CREATE MACRO count_at_overloads(v) AS (SELECT count(*) FROM at_table AT (VERSION => v)), (v, w) AS (SELECT count(*) FROM at_table AT (VERSION => v + w));
+
+statement error
+SELECT count_at_overloads(3, 4);
+----
+Catalog type does not support time travel
+
+statement error
+CREATE MACRO count_at_bad_overload(v) AS (SELECT count(*) FROM at_table AT (VERSION => v)), (v, w) AS (SELECT count(*) FROM no_such_table);
+----
+Table with name no_such_table does not exist

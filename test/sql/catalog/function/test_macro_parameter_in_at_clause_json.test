@@ -22,3 +22,12 @@ statement error
 SELECT count_at_json(JSON '{"a": {"b": 7}}');
 ----
 Catalog type does not support time travel
+
+# a chain of arrows as the argument of a function
+statement ok
+CREATE MACRO at_json_length(v) AS TABLE SELECT * FROM at_table AT (VERSION => json_array_length((v -> 'a') -> 'b'));
+
+statement error
+SELECT * FROM at_json_length('{"a": {"b": [1, 2, 3]}}');
+----
+Catalog type does not support time travel

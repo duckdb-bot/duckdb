@@ -49,13 +49,16 @@ SELECT * FROM s MATCH_RECOGNIZE (
 ----
 <REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
 
+foreach semantics RUNNING FINAL
+
 statement error
 SELECT * FROM s MATCH_RECOGNIZE (
-    ORDER BY id MEASURES {step}(RUNNING sum(v)) AS p, {step}(FINAL sum(v)) AS q ALL ROWS PER MATCH
-    PATTERN (A+) DEFINE A AS TRUE
+    ORDER BY id MEASURES {step}({semantics} sum(v)) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
 );
 ----
 <REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+endloop
 
 statement error
 SELECT * FROM s MATCH_RECOGNIZE (
@@ -77,6 +80,25 @@ statement error
 SELECT * FROM s MATCH_RECOGNIZE (
     ORDER BY id MEASURES {step}((SELECT sum(v))) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
 );
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+# an enclosing query with a column of the same name does not take the aggregate over
+statement error
+SELECT (
+    SELECT p FROM s MATCH_RECOGNIZE (
+        ORDER BY id MEASURES {step}((SELECT sum(v))) AS p PATTERN (A+) DEFINE A AS TRUE
+    )
+) FROM (VALUES (100), (200)) o(v);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+statement error
+SELECT (
+    SELECT p FROM s MATCH_RECOGNIZE (
+        ORDER BY id MEASURES {step}(sum(v)) AS p PATTERN (A+) DEFINE A AS TRUE
+    )
+) FROM (VALUES (100), (200)) o(v);
 ----
 <REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
 
@@ -156,6 +178,16 @@ SELECT id, p FROM s MATCH_RECOGNIZE (
 1	20
 2	30
 3	NULL
+
+# an aggregate over a column that only an enclosing query has is that query's
+query I
+SELECT (
+    SELECT p FROM s MATCH_RECOGNIZE (
+        ORDER BY id MEASURES PREV((SELECT sum(z))) AS p PATTERN (A+) DEFINE A AS TRUE
+    )
+) FROM (VALUES (100), (200)) o(z);
+----
+300
 
 # steps and aggregates next to each other in one measure
 query III

@@ -1111,8 +1111,9 @@ MatchRecognizeStepBinder::MatchRecognizeStepBinder(Binder &binder, ClientContext
 BindResult MatchRecognizeStepBinder::BindAggregate(FunctionExpression &expr, AggregateFunctionCatalogEntry &function,
                                                    idx_t depth) {
 	// bound as an aggregate of the input it would group the rows away before the matcher reads them
-	return BindResult(BinderException(expr, "An aggregate reads the rows of the match, so it cannot be part of %s",
-	                                  ScopeName(MatchRecognizeScope::WINDOW)));
+	// thrown, since a returned error hands the aggregate to an enclosing query with a column of that name
+	throw BinderException(expr, "An aggregate reads the rows of the match, so it cannot be part of %s",
+	                      ScopeName(MatchRecognizeScope::WINDOW));
 }
 
 } // namespace duckdb

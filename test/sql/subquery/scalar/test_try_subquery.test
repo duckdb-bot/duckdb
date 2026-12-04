@@ -1689,6 +1689,12 @@ SELECT TRY((SELECT CASE WHEN (count(*) = 1) AND ((SELECT 1 // 0) = 1) THEN 1 ELS
 ----
 An error was raised in a nested subquery under TRY
 
+# a simple CASE evaluates the subquery it compares before its first WHEN, so the flag joins the gate
+query I
+SELECT TRY((SELECT CASE (SELECT 1 // 0) WHEN 1 THEN count(*) WHEN 2 THEN 0 END))
+----
+NULL
+
 # the executor skips later function arguments after a constant NULL argument; the gate still fires
 # for a re-raise in such a position, reading the nested subquery error eagerly (the scalar form
 # TRY(COALESCE(NULLIF(1, 1) + (1 // 0), 42)) follows the skip and yields 42)

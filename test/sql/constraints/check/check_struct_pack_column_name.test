@@ -1,0 +1,97 @@
+# name: test/sql/constraints/check/check_struct_pack_column_name.test
+# description: struct_pack names a member after a column in a CHECK constraint, as it does in a query
+# group: [check]
+
+statement ok
+CREATE TABLE c (i INTEGER, CHECK (struct_extract(struct_pack(i), 'i') > 0));
+
+statement ok
+INSERT INTO c VALUES (1);
+
+statement error
+INSERT INTO c VALUES (-1);
+----
+CHECK constraint failed
+
+# the column with the name of its table in front, and two columns
+statement ok
+CREATE TABLE q (i INTEGER, j INTEGER, CHECK (struct_pack(q.i, j).i < struct_pack(i, q.j).j));
+
+statement ok
+INSERT INTO q VALUES (1, 2);
+
+statement error
+INSERT INTO q VALUES (2, 1);
+----
+CHECK constraint failed
+
+statement error
+UPDATE q SET i = 5;
+----
+CHECK constraint failed
+
+query II
+SELECT * FROM q;
+----
+1	2
+
+# an argument that is no column has no name
+statement error
+CREATE TABLE unnamed (i INTEGER, CHECK (struct_pack(i + 1) IS NOT NULL));
+----
+<REGEX>:Binder Error:.*struct_pack.*
+
+# the name has the spelling of the column in the catalog, as in a query
+statement ok
+CREATE TABLE spelling (
+	"MiX" INTEGER,
+	CHECK (typeof(struct_pack(mix)) = 'STRUCT(MiX INTEGER)'),
+	CHECK (alias(mix) = 'MiX')
+);
+
+statement ok
+INSERT INTO spelling VALUES (1);
+
+query II
+SELECT typeof(struct_pack(mix)), alias(mix) FROM spelling;
+----
+STRUCT(MiX INTEGER)	MiX
+
+# a column behind a named argument
+statement ok
+CREATE TABLE behind (i INTEGER, CHECK (struct_pack(k := 1, i).i > 0));
+
+statement ok
+INSERT INTO behind VALUES (1);
+
+statement error
+INSERT INTO behind VALUES (-1);
+----
+CHECK constraint failed
+
+# a column that reaches the call through a macro
+statement ok
+CREATE MACRO packed(x) AS struct_pack(x);
+
+statement ok
+CREATE TABLE through_macro (i INTEGER, CHECK (packed(i).i > 0));
+
+statement ok
+INSERT INTO through_macro VALUES (1);
+
+statement error
+INSERT INTO through_macro VALUES (-1);
+----
+CHECK constraint failed
+
+# a failed cast names the column it reads
+statement ok
+CREATE TABLE casts (v VARCHAR, CHECK (v::INTEGER > 0));
+
+statement ok
+INSERT INTO casts VALUES ('1');
+
+statement error
+INSERT INTO casts VALUES ('abc');
+----
+when casting from source column v

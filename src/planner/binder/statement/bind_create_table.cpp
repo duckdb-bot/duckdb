@@ -29,6 +29,52 @@
 
 namespace duckdb {
 
+//! Writes the names in a table expression that are no column but a value function, like current_date, as calls
+static void ReplaceValueFunctionNames(Binder &binder, const ColumnList &columns, unique_ptr<ParsedExpression> &expr) {
+	if (expr->GetExpressionClass() == ExpressionClass::LAMBDA) {
+		// a lambda keeps its names, they can be parameters, and the JSON arrow is parsed as a lambda
+		return;
+	}
+	if (expr->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto &colref = expr->Cast<ColumnRefExpression>();
+		if (colref.IsQualified() || columns.ColumnExists(colref.GetColumnName())) {
+			return;
+		}
+		auto value_function = binder.GetSQLValueFunction(colref.GetColumnName());
+		if (value_function) {
+			expr = std::move(value_function);
+		}
+		return;
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<ParsedExpression> &child) { ReplaceValueFunctionNames(binder, columns, child); });
+}
+
+static void ReplaceValueFunctionNames(Binder &binder, CreateTableInfo &base) {
+	for (idx_t i = 0; i < base.columns.LogicalColumnCount(); i++) {
+		auto &col = base.columns.GetColumnMutable(LogicalIndex(i));
+		if (!col.Generated()) {
+			continue;
+		}
+		auto &expression = col.GeneratedExpressionMutable();
+		if (expression.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+			// an expression that is one name has no cast to a declared type around it
+			auto name = expression.Copy();
+			ReplaceValueFunctionNames(binder, base.columns, name);
+			col.SetGeneratedExpression(std::move(name));
+			continue;
+		}
+		ParsedExpressionIterator::EnumerateChildren(expression, [&](unique_ptr<ParsedExpression> &child) {
+			ReplaceValueFunctionNames(binder, base.columns, child);
+		});
+	}
+	for (auto &constraint : base.constraints) {
+		if (constraint->type == ConstraintType::CHECK) {
+			ReplaceValueFunctionNames(binder, base.columns, constraint->Cast<CheckConstraint>().expression);
+		}
+	}
+}
+
 static void CreateColumnDependencyManager(BoundCreateTableInfo &info) {
 	auto &base = info.base->Cast<CreateTableInfo>();
 	for (auto &col : base.columns.Logical()) {
@@ -748,6 +794,8 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 
 		auto &config = DBConfig::Get(catalog.GetAttached());
 		VerifyCompressionType(context, storage_manager, config, *result);
+		// what reads a stored expression later takes every name in it for a column
+		ReplaceValueFunctionNames(*this, base);
 		CreateColumnDependencyManager(*result);
 		// bind the generated column expressions
 		BindGeneratedColumns(*result);

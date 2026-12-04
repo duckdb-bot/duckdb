@@ -372,6 +372,11 @@ private:
 					return BindResult(make_uniq<BoundReferenceExpression>(types[column_idx], i));
 				}
 			}
+			// a name that is no PARTITION_BY column can be a value function such as current_date
+			auto value_function = GetSQLValueFunction(column_name);
+			if (value_function) {
+				return BindExpression(value_function, 0, false);
+			}
 		}
 		throw BinderException(col_ref, "Column \"%s\" referenced in PARTITION_PATH is not a PARTITION_BY column",
 		                      col_ref.ToString());

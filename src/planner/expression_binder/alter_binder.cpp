@@ -46,6 +46,15 @@ BindResult AlterBinder::BindColumnReference(ColumnRefExpression &col_ref, idx_t 
 		}
 	}
 
+	if (col_ref.IsQualified()) {
+		// only a name on its own can be a value function, so the column of a qualified name has to exist
+		auto &names = col_ref.ColumnNames();
+		auto column_name = names[names[0] == table.name ? 1 : 0];
+		auto is_lambda_parameter = LambdaRefExpression::FindMatchingBinding(lambda_bindings, column_name) != nullptr;
+		if (!is_lambda_parameter && !table.GetColumnIndex(column_name, true).IsValid()) {
+			throw BinderException("Table does not contain column %s referenced in alter statement!", column_name);
+		}
+	}
 	if (col_ref.ColumnNames().size() > 1) {
 		return BindQualifiedColumnName(col_ref, table.name);
 	}
@@ -53,6 +62,11 @@ BindResult AlterBinder::BindColumnReference(ColumnRefExpression &col_ref, idx_t 
 	auto col_name = col_ref.ColumnNames()[0];
 	auto idx = table.GetColumnIndex(col_name, true);
 	if (!idx.IsValid()) {
+		// a name that is no column of the table can be a value function such as current_date
+		auto value_function = GetSQLValueFunction(col_name);
+		if (value_function) {
+			return BindExpression(value_function, depth);
+		}
 		throw BinderException("Table does not contain column %s referenced in alter statement!",
 		                      col_ref.ColumnNames()[0]);
 	}

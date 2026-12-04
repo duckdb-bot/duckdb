@@ -1327,10 +1327,15 @@ static void WriteVariantElement(VectorWriter<VectorVariantType> &writer, const V
 	}
 }
 
-static void CopyToVariantList(const VectorIterator<VectorVariantType> &variants, Vector &result, idx_t count) {
+//! The rows in other_rows are left NULL for the caller to fill
+static void CopyToVariantList(const VectorIterator<VectorVariantType> &variants, Vector &result, idx_t count,
+                              const SelectionVector &other_rows, idx_t other_count) {
 	auto writer = FlatVector::Writer<VectorListType<VectorVariantType>>(result, count);
+	idx_t other_idx = 0;
 	for (idx_t row = 0; row < count; row++) {
-		if (IsNullVariant(variants, row)) {
+		const bool is_other = other_idx < other_count && other_rows.get_index(other_idx) == row;
+		other_idx += is_other;
+		if (is_other || IsNullVariant(variants, row)) {
 			writer.WriteNull();
 			continue;
 		}
@@ -1342,12 +1347,17 @@ static void CopyToVariantList(const VectorIterator<VectorVariantType> &variants,
 	}
 }
 
-static void CopyToVariantArray(const VectorIterator<VectorVariantType> &variants, Vector &result, idx_t count) {
+//! The rows in other_rows are left NULL for the caller to fill
+static void CopyToVariantArray(const VectorIterator<VectorVariantType> &variants, Vector &result, idx_t count,
+                               const SelectionVector &other_rows, idx_t other_count) {
 	auto array_size = ArrayType::GetSize(result.GetType());
 	auto writer = FlatVector::Writer<VectorVariantType>(ArrayVector::GetChildMutable(result), count * array_size);
 	auto &validity = FlatVector::ValidityMutable(result);
+	idx_t other_idx = 0;
 	for (idx_t row = 0; row < count; row++) {
-		if (IsNullVariant(variants, row)) {
+		const bool is_other = other_idx < other_count && other_rows.get_index(other_idx) == row;
+		other_idx += is_other;
+		if (is_other || IsNullVariant(variants, row)) {
 			validity.SetInvalid(row);
 			for (idx_t i = 0; i < array_size; i++) {
 				writer.WriteNull();
@@ -1378,9 +1388,13 @@ static bool HasElementCastOverride(optional_ptr<ClientContext> client, const Log
 	return has_cast_to(target_type) || has_cast_to(element_type);
 }
 
-//! Casts to VARIANT[] or VARIANT[N] by copying each element, when every row is NULL or an ARRAY that fits
-static bool TryCopyVariantElements(Vector &variant_vec, Vector &result, idx_t count,
-                                   optional_ptr<ClientContext> client) {
+static bool CastFromVARIANT(Vector &variant_vec, Vector &result, idx_t count, CastParameters &parameters);
+
+//! Casts to VARIANT[] or VARIANT[N] by copying the elements of each row that is an ARRAY that fits. The rows that are
+//! something else are converted on their own, so that no row decides how another row is cast. Returns false when no
+//! row can be copied, and sets success to whether every row was cast otherwise
+static bool TryCopyVariantElements(Vector &variant_vec, Vector &result, idx_t count, optional_ptr<ClientContext> client,
+                                   CastParameters &parameters, bool &success) {
 	auto &target_type = result.GetType();
 	optional_idx array_size;
 	optional_ptr<const LogicalType> element_type;
@@ -1395,6 +1409,9 @@ static bool TryCopyVariantElements(Vector &variant_vec, Vector &result, idx_t co
 		return false;
 	}
 	VectorIterator<VectorVariantType> variants(variant_vec);
+	SelectionVector other_rows(count);
+	idx_t other_count = 0;
+	bool has_array = false;
 	for (idx_t row = 0; row < count; row++) {
 		if (IsNullVariant(variants, row)) {
 			continue;
@@ -1402,16 +1419,39 @@ static bool TryCopyVariantElements(Vector &variant_vec, Vector &result, idx_t co
 		auto root = variants[row];
 		if (root.GetTypeId() != LogicalTypeId::LIST ||
 		    (array_size.IsValid() && root.GetArrayChildren().size() != array_size.GetIndex())) {
-			return false;
+			other_rows.set_index(other_count++, row);
+		} else {
+			has_array = true;
 		}
 	}
-	if (array_size.IsValid()) {
-		CopyToVariantArray(variants, result, count);
-	} else {
-		CopyToVariantList(variants, result, count);
+	if (other_count > 0 && !has_array) {
+		// nothing to copy
+		return false;
 	}
-	if (variant_vec.GetVectorType() == VectorType::CONSTANT_VECTOR) {
-		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	if (array_size.IsValid()) {
+		CopyToVariantArray(variants, result, count, other_rows, other_count);
+	} else {
+		CopyToVariantList(variants, result, count, other_rows, other_count);
+	}
+	success = true;
+	if (other_count == 0) {
+		if (variant_vec.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+			result.SetVectorType(VectorType::CONSTANT_VECTOR);
+		}
+		return true;
+	}
+	Vector others(variant_vec, other_rows, other_count);
+	Vector converted(target_type, other_count);
+	success = CastFromVARIANT(others, converted, other_count, parameters);
+	// put the converted rows in their places, one run of neighbouring rows at a time
+	for (idx_t i = 0; i < other_count;) {
+		const auto row = other_rows.get_index(i);
+		idx_t run = 1;
+		while (i + run < other_count && other_rows.get_index(i + run) == row + run) {
+			run++;
+		}
+		VectorOperations::Copy(converted, result, i + run, i, row);
+		i += run;
 	}
 	return true;
 }
@@ -1424,8 +1464,9 @@ static bool CastFromVARIANT(Vector &variant_vec, Vector &result, idx_t count, Ca
 	if (parameters.cast_data) {
 		client = parameters.cast_data->Cast<ToVariantCastData>().client;
 	}
-	if (TryCopyVariantElements(variant_vec, result, count, client)) {
-		return true;
+	bool copy_success = true;
+	if (TryCopyVariantElements(variant_vec, result, count, client, parameters, copy_success)) {
+		return copy_success;
 	}
 	// fallback to conversion
 	D_ASSERT(variant_vec.GetType().id() == LogicalTypeId::VARIANT);

@@ -55,6 +55,14 @@ ORDER BY sum(i) OVER w DESC, i;
 1
 0
 
+statement error
+SELECT i
+FROM t
+WINDOW w AS (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+ORDER BY sum(i) OVER (w) DESC, i;
+----
+cannot copy window "w" because it has a frame clause
+
 # other shapes of the SELECT
 
 query I
@@ -83,6 +91,39 @@ SELECT i FROM c WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i;
 2
 0
 1
+
+query I
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3)
+SELECT n FROM r WINDOW w AS (ORDER BY n DESC) ORDER BY row_number() OVER w;
+----
+3
+2
+1
+
+query I
+SELECT j FROM t GROUP BY j WINDOW w AS (ORDER BY j) ORDER BY row_number() OVER w DESC;
+----
+1
+0
+
+query I
+SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY list_transform([i], lambda p: count(*) OVER w)[1], i;
+----
+2
+0
+1
+
+# LIMIT and OFFSET find the window, where a window function is refused
+
+statement error
+SELECT i FROM t WINDOW w AS () ORDER BY i LIMIT count(*) OVER w;
+----
+Window functions are not supported here
+
+statement error
+SELECT i FROM t WINDOW w AS () ORDER BY i OFFSET count(*) OVER w;
+----
+Window functions are not supported here
 
 # the SELECT stands in parentheses and the ORDER BY behind them
 
@@ -115,6 +156,11 @@ mode unskip
 
 query I
 SELECT * FROM (SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i LIMIT 1) WINDOW w AS ();
+----
+2
+
+query I
+SELECT * FROM (FROM t SELECT i WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i LIMIT 1) WINDOW w AS ();
 ----
 2
 
@@ -268,6 +314,21 @@ EXECUTE ordered_statement(2);
 2
 0
 
+statement ok
+CREATE VIEW ordered_subquery AS
+SELECT * FROM (SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i LIMIT 1) WINDOW w AS ();
+
+query I
+SELECT * FROM ordered_subquery;
+----
+2
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT i FROM t WINDOW w AS (PARTITION BY j) ORDER BY count(*) OVER w, i);
+----
+i	INTEGER
+
 # a window of the query around a subquery is not visible in the ORDER BY of the subquery
 
 statement error
@@ -276,7 +337,49 @@ SELECT (SELECT i FROM t ORDER BY count(*) OVER w, i LIMIT 1) FROM (SELECT 1) WIN
 window "w" does not exist
 
 statement error
+SELECT * FROM (SELECT i FROM t ORDER BY count(*) OVER w, i LIMIT 1) WINDOW w AS (PARTITION BY j);
+----
+window "w" does not exist
+
+statement error
+SELECT ARRAY(SELECT i FROM t ORDER BY count(*) OVER w, i) FROM (SELECT 1) WINDOW w AS (PARTITION BY j);
+----
+window "w" does not exist
+
+statement error
+SELECT i
+FROM t
+WHERE i IN (SELECT i FROM t ORDER BY count(*) OVER w, i LIMIT 2)
+WINDOW w AS (PARTITION BY j)
+ORDER BY i;
+----
+window "w" does not exist
+
+statement error
+SELECT i
+FROM t o
+WHERE EXISTS (SELECT 1 FROM t u ORDER BY count(*) OVER w LIMIT 1)
+WINDOW w AS (PARTITION BY j)
+ORDER BY i;
+----
+window "w" does not exist
+
+statement error
+SELECT x.a, s.k
+FROM (SELECT 1 AS a) x, LATERAL (SELECT i AS k FROM t ORDER BY count(*) OVER w, i LIMIT 1) s
+WINDOW w AS (PARTITION BY j);
+----
+window "w" does not exist
+
+statement error
 WITH c AS (SELECT i FROM t ORDER BY count(*) OVER w, i LIMIT 1) SELECT * FROM c WINDOW w AS (PARTITION BY j);
+----
+window "w" does not exist
+
+statement error
+SELECT *
+FROM (WITH c AS (SELECT i FROM t ORDER BY count(*) OVER w, i LIMIT 1) SELECT * FROM c)
+WINDOW w AS (PARTITION BY j);
 ----
 window "w" does not exist
 
@@ -292,6 +395,11 @@ window "w" does not exist
 
 statement error
 SELECT * FROM (TABLE t ORDER BY count(*) OVER w, i LIMIT 1) v WINDOW w AS (PARTITION BY j);
+----
+window "w" does not exist
+
+statement error
+SELECT * FROM (PIVOT t ON j IN (0, 1) USING count(*) GROUP BY i ORDER BY count(*) OVER w, i) WINDOW w AS ();
 ----
 window "w" does not exist
 
@@ -372,6 +480,28 @@ window "w" does not exist
 
 statement error
 SELECT 9 AS c WINDOW w AS (ORDER BY c DESC) INTERSECT (VALUES (1), (2) ORDER BY row_number() OVER w LIMIT 1);
+----
+window "w" does not exist
+
+# a set operation in a subquery does not see the windows of the query around it
+
+statement error
+SELECT * FROM (SELECT i FROM t UNION ALL SELECT i + 10 FROM t ORDER BY count(*) OVER w, i) WINDOW w AS ();
+----
+window "w" does not exist
+
+statement error
+SELECT *
+FROM (SELECT i FROM t WINDOW w AS (PARTITION BY i) UNION ALL SELECT i + 10 FROM t ORDER BY count(*) OVER w DESC, i)
+WINDOW w AS ();
+----
+window "w" does not exist
+
+statement error
+SELECT *
+FROM (SELECT i, j FROM t UNION ALL (TABLE t ORDER BY count(*) OVER w, i LIMIT 1))
+WINDOW w AS (PARTITION BY j)
+ORDER BY i, j;
 ----
 window "w" does not exist
 

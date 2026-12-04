@@ -115,31 +115,34 @@ ProjectionIndex BaseSelectBinder::TryBindGroup(ParsedExpression &expr) {
 			group_index = entry->second;
 		}
 	}
-	if (group_index.IsValid()) {
-		// a group is bound outside of every lambda, so an expression that reads a lambda parameter is not one
-		return ReadsLambdaParameter(expr) ? ProjectionIndex() : group_index;
-	}
 #ifdef DEBUG
-	for (auto map_entry : group_map) {
-		D_ASSERT(!map_entry.first.get().Equals(expr));
-		D_ASSERT(!expr.Equals(map_entry.first.get()));
+	if (!group_index.IsValid()) {
+		for (auto map_entry : group_map) {
+			D_ASSERT(!map_entry.first.get().Equals(expr));
+			D_ASSERT(!expr.Equals(map_entry.first.get()));
+		}
 	}
 #endif
 	auto &case_groups = node.bind_state.searched_case_groups;
-	if (!case_groups.empty()) {
+	if (!group_index.IsValid() && !case_groups.empty()) {
 		auto key = SelectBindState::SearchedCaseGroupKey(expr);
 		if (key) {
 			auto exact = group_map.find(*key);
 			if (exact != group_map.end() && IsRepeatableGroup(node, exact->second)) {
-				return exact->second;
-			}
-			auto alternate = case_groups.find(*key);
-			if (alternate != case_groups.end()) {
-				return alternate->second;
+				group_index = exact->second;
+			} else {
+				auto alternate = case_groups.find(*key);
+				if (alternate != case_groups.end()) {
+					group_index = alternate->second;
+				}
 			}
 		}
 	}
-	return ProjectionIndex();
+	if (group_index.IsValid() && ReadsLambdaParameter(expr)) {
+		// a group is bound outside of every lambda, so an expression that reads a lambda parameter is not one
+		return ProjectionIndex();
+	}
+	return group_index;
 }
 
 BindResult BaseSelectBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {

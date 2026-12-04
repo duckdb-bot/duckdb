@@ -3,6 +3,8 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/enums/checkpoint_abort.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/serializer/binary_serializer.hpp"
+#include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -11,6 +13,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/parsed_data/create_info.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
@@ -522,6 +525,22 @@ void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) con
 	}
 	ParsedExpressionIterator::EnumerateQueryNodeChildren(
 	    node, [&](unique_ptr<ParsedExpression> &child) { CheckExpressionEmptyMemberNamesAreSupported(*child); });
+}
+
+void StorageManager::CheckStoredEntryIsSupported(const CreateInfo &info) const {
+	if (InMemory() || !IsLoaded() || GetStorageVersion() >= StorageVersion::V2_1_0) {
+		return;
+	}
+	// serialize the entry as the WAL and the checkpoint will, with those clauses refused
+	// a walk over the query would miss what the walker does not visit
+	MemoryStream stream(Allocator::Get(db));
+	SerializationOptions options(db);
+	options.refuse_unreadable_clauses = true;
+	try {
+		BinarySerializer::Serialize(info, stream, options);
+	} catch (SerializationException &) {
+		// what this storage version cannot hold for another reason fails when the entry is written, as before
+	}
 }
 
 bool StorageManager::HasWAL() const {

@@ -64,10 +64,30 @@ ALTER TABLE d.m ADD COLUMN s.x INTEGER DEFAULT struct_extract({'': 5}, '');
 ----
 <REGEX>:Catalog Error.*Duplicate field.*
 
+# a missing path and a column that is not nested are reported as well
+statement error
+ALTER TABLE d.m ADD COLUMN s.nosuch.z INTEGER DEFAULT struct_extract({'': 5}, '');
+----
+Sub-field "nosuch" does not exist
+
+statement error
+ALTER TABLE d.m ADD COLUMN i.z INTEGER DEFAULT struct_extract({'': 5}, '');
+----
+is not a nested type
+
 query I
 SELECT typeof(s) FROM d.m LIMIT 1;
 ----
 STRUCT(x INTEGER, t STRUCT(y INTEGER))
+
+# a struct with an empty member name reports that it cannot get a new field in this storage version
+statement ok
+CREATE TABLE d.e AS SELECT {'': 1, 'a': 2} AS s;
+
+statement error
+ALTER TABLE d.e ADD COLUMN s.z INTEGER DEFAULT struct_extract({'': 5}, '');
+----
+ALTERs that add, drop or rename a field of a STRUCT with an empty member name are not supported in storage versions prior to v2.1.0
 
 statement ok
 DETACH d;

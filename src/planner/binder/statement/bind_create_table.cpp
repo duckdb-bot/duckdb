@@ -391,9 +391,25 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 	return BindCreateTableInfo(std::move(info), schema, bound_defaults, bind_mode);
 }
 
+//! A resolved foreign key references a table of its own schema, serialization below v2.1.0 does not keep that path
+static void SetResolvedForeignKeyPaths(CreateTableInfo &create_info, SchemaCatalogEntry &schema) {
+	for (auto &constraint : create_info.constraints) {
+		if (constraint->type != ConstraintType::FOREIGN_KEY) {
+			continue;
+		}
+		auto &fk = constraint->Cast<ForeignKeyConstraint>();
+		if (fk.info.type == ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE || fk.info.pk_keys.empty() ||
+		    fk.info.fk_keys.empty() || !fk.referenced_table.Path().empty()) {
+			continue;
+		}
+		fk.referenced_table = QualifiedName(schema.GetSchemaPath(), fk.info.table);
+	}
+}
+
 unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableCheckpoint(unique_ptr<CreateInfo> info,
                                                                    SchemaCatalogEntry &schema) {
 	auto result = make_uniq<BoundCreateTableInfo>(schema, std::move(info));
+	SetResolvedForeignKeyPaths(result->Base(), schema);
 	CreateColumnDependencyManager(*result);
 	return result;
 }
@@ -583,6 +599,7 @@ static void CheckForeignKeyTypes(const ColumnList &pk_columns, const ColumnList 
 
 static void BindCreateTableConstraints(CreateTableInfo &create_info, CatalogEntryRetriever &entry_retriever,
                                        SchemaCatalogEntry &schema) {
+	SetResolvedForeignKeyPaths(create_info, schema);
 	// If there is a foreign key constraint, resolve primary key column's index from primary key column's name
 	reference_set_t<SchemaCatalogEntry> fk_schemas;
 	for (idx_t i = 0; i < create_info.constraints.size(); i++) {

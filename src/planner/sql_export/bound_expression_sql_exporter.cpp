@@ -112,6 +112,10 @@ BoundExpressionSQLExportState::PreserveCollation(const LogicalType &type, BoundE
 	if (result.HasError()) {
 		return result;
 	}
+	if (type.IsAggregateState()) {
+		// a state takes no COLLATE, the call that returns it carries its type
+		return result;
+	}
 	if (type.id() == LogicalTypeId::VARCHAR) {
 		auto collation = StringType::GetCollation(type);
 		if (!collation.empty()) {

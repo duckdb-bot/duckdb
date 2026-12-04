@@ -89,6 +89,20 @@ FROM o2;
 ----
 1
 
+# a percentage LIMIT behind an OFFSET is not the limit of that OFFSET
+statement ok
+CREATE VIEW o3 AS (SELECT i FROM t ORDER BY i OFFSET 1) LIMIT 50 PERCENT;
+
+query I
+SELECT sql[position(' AS ' IN sql) + 4:] FROM duckdb_views() WHERE view_name = 'o3';
+----
+(SELECT i FROM t ORDER BY i OFFSET 1) LIMIT (50) %;
+
+query I
+FROM o3;
+----
+1
+
 # behind a WITH clause, over a set operation, with DISTINCT and with a percentage
 statement ok
 CREATE VIEW w1 AS WITH c AS (SELECT i + 10 AS i FROM t) (SELECT i FROM c ORDER BY i LIMIT 3) ORDER BY i DESC;
@@ -134,6 +148,21 @@ FROM w4;
 1
 0
 
+# a WITH clause stays in front of the parentheses of a set operation
+statement ok
+CREATE VIEW w5 AS WITH c AS (SELECT i FROM t) ((SELECT i FROM c) UNION ALL (SELECT i + 10 FROM c) ORDER BY i LIMIT 5) ORDER BY i DESC LIMIT 2;
+
+query I
+SELECT sql[position(' AS ' IN sql) + 4:] FROM duckdb_views() WHERE view_name = 'w5';
+----
+WITH c AS (SELECT i FROM t) ((SELECT i FROM c) UNION ALL (SELECT (i + 10) FROM c) ORDER BY i LIMIT 5) ORDER BY i DESC LIMIT 2;
+
+query I
+FROM w5;
+----
+10
+3
+
 # in a subquery and in a table macro
 statement ok
 CREATE VIEW s1 AS SELECT * FROM ((SELECT i FROM t ORDER BY i LIMIT 2) ORDER BY i DESC) AS s;
@@ -157,6 +186,12 @@ FROM m();
 1
 0
 
+# a column without an alias is named by the text of its expression
+query I
+SELECT column_name FROM (DESCRIBE SELECT EXISTS((SELECT i FROM t ORDER BY i) ORDER BY i DESC));
+----
+EXISTS((SELECT i FROM t ORDER BY i) ORDER BY i DESC)
+
 # clauses that can follow one another get no parentheses
 statement ok
 CREATE VIEW plain AS (SELECT i FROM t) ORDER BY i DESC LIMIT 2;
@@ -165,3 +200,27 @@ query I
 SELECT sql[position(' AS ' IN sql) + 4:] FROM duckdb_views() WHERE view_name = 'plain';
 ----
 SELECT i FROM t ORDER BY i DESC LIMIT 2;
+
+# in the body of a trigger, on temporary tables so that every storage version takes the trigger
+statement ok
+CREATE TEMPORARY TABLE trigger_source(i INTEGER);
+
+statement ok
+CREATE TEMPORARY TABLE trigger_log(i INTEGER);
+
+statement ok
+CREATE TRIGGER tr AFTER INSERT ON trigger_source FOR EACH STATEMENT INSERT INTO trigger_log (SELECT i FROM trigger_source ORDER BY i LIMIT 2) ORDER BY i DESC;
+
+query I
+SELECT sql[position(' FOR EACH STATEMENT ' IN sql) + 20:] FROM duckdb_triggers() WHERE trigger_name = 'tr';
+----
+INSERT INTO trigger_log (SELECT i FROM trigger_source ORDER BY i LIMIT 2) ORDER BY i DESC;
+
+statement ok
+INSERT INTO trigger_source VALUES (0), (1), (2), (3);
+
+query I
+SELECT i FROM trigger_log ORDER BY i;
+----
+0
+1

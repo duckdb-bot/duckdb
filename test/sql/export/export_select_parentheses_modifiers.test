@@ -18,6 +18,10 @@ CREATE VIEW nested AS ((SELECT i FROM t ORDER BY i LIMIT 3) ORDER BY i DESC LIMI
 statement ok
 CREATE VIEW limit_then_offset AS (SELECT i FROM t ORDER BY i LIMIT 2) OFFSET 1;
 
+# and so does this text, as a percentage LIMIT with its own OFFSET
+statement ok
+CREATE VIEW offset_then_percent AS (SELECT i FROM t ORDER BY i OFFSET 1) LIMIT 50 PERCENT;
+
 statement ok
 CREATE MACRO m() AS TABLE (SELECT i FROM t ORDER BY i LIMIT 2) ORDER BY i DESC;
 
@@ -32,6 +36,9 @@ DROP VIEW nested;
 
 statement ok
 DROP VIEW limit_then_offset;
+
+statement ok
+DROP VIEW offset_then_percent;
 
 statement ok
 DROP MACRO TABLE m;
@@ -60,7 +67,21 @@ FROM limit_then_offset;
 1
 
 query I
+FROM offset_then_percent;
+----
+1
+
+query I
 FROM m();
 ----
 1
 0
+
+# the imported views print the same text again
+query II
+SELECT view_name, sql[position(' AS ' IN sql) + 4:] FROM duckdb_views() WHERE view_name IN ('v', 'nested', 'limit_then_offset', 'offset_then_percent') ORDER BY view_name;
+----
+limit_then_offset	(SELECT i FROM t ORDER BY i LIMIT 2) OFFSET 1;
+nested	((SELECT i FROM t ORDER BY i LIMIT 3) ORDER BY i DESC LIMIT 2) ORDER BY i;
+offset_then_percent	(SELECT i FROM t ORDER BY i OFFSET 1) LIMIT (50) %;
+v	(SELECT i FROM t ORDER BY i LIMIT 2) ORDER BY i DESC;

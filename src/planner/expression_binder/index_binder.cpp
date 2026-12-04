@@ -511,6 +511,30 @@ void IndexBinder::InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info) {
 	get.AddColumnId(COLUMN_IDENTIFIER_ROW_ID);
 }
 
+vector<unique_ptr<Expression>> IndexBinder::BindNewKeys(AttachedDatabase &db,
+                                                        vector<unique_ptr<ParsedExpression>> &key_expressions) {
+	const auto key_version = db.HasStorageManager() ? IndexKeyStorageVersion(db, nullptr) : StorageVersion::LATEST;
+	IndexKeyBinding binding {key_version, false, string()};
+	auto &properties = binder.GetStatementProperties();
+	const auto statement_requires_rebind = properties.always_require_rebind;
+	vector<unique_ptr<Expression>> expressions;
+	{
+		IndexKeyBindingScope scope(keys, binding);
+		KeyDecimalWidthScope key_width(binder, key_version);
+		for (auto &expr : key_expressions) {
+			properties.always_require_rebind = false;
+			expressions.push_back(Bind(expr));
+			ErrorData error;
+			if (!IsValidIndexExpression(binder, *expressions.back(), error)) {
+				error.Throw();
+			}
+		}
+	}
+	properties.always_require_rebind = statement_requires_rebind;
+	CheckNewKeys(db, expressions, binding);
+	return expressions;
+}
+
 unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
                                                          unique_ptr<CreateIndexInfo> create_index_info,
                                                          TableCatalogEntry &table_entry,
@@ -538,31 +562,13 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	// they are bound in (e.g. now(), getvariable()) - such functions are folded to constants while binding, and
 	// decimals are bound within the width of the storage version instead of the max_decimal_width setting.
 	auto &db = table_entry.ParentCatalog().GetAttached();
-	const auto key_version = db.HasStorageManager() ? IndexKeyStorageVersion(db, nullptr) : StorageVersion::LATEST;
-	IndexKeyBinding binding {key_version, false, string()};
-	auto &properties = binder.GetStatementProperties();
-	const auto statement_requires_rebind = properties.always_require_rebind;
 	if (db.HasStorageManager()) {
 		// the key expressions are stored with the index
 		for (auto &expr : create_index_info->expressions) {
 			db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(*expr);
 		}
 	}
-	vector<unique_ptr<Expression>> expressions;
-	{
-		IndexKeyBindingScope scope(keys, binding);
-		KeyDecimalWidthScope key_width(binder, key_version);
-		for (auto &expr : create_index_info->expressions) {
-			properties.always_require_rebind = false;
-			expressions.push_back(Bind(expr));
-			ErrorData error;
-			if (!IsValidIndexExpression(binder, *expressions.back(), error)) {
-				error.Throw();
-			}
-		}
-	}
-	properties.always_require_rebind = statement_requires_rebind;
-	CheckNewKeys(db, expressions, binding);
+	auto expressions = BindNewKeys(db, create_index_info->expressions);
 
 	auto &get = plan->Cast<LogicalGet>();
 	InitCreateIndexInfo(get, *create_index_info);

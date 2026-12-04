@@ -567,7 +567,7 @@ void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &i
 	}
 }
 
-void Binder::CheckStorageVersion(Catalog &catalog, CreateInfo &info) {
+void Binder::CheckStorageVersion(Catalog &catalog, CreateInfo &info, CatalogEntry &source_entry) {
 	switch (info.type) {
 	case CatalogType::SCHEMA_ENTRY:
 		CheckSchemaStorageVersion(catalog, info.Cast<CreateSchemaInfo>());
@@ -610,6 +610,28 @@ void Binder::CheckStorageVersion(Catalog &catalog, CreateInfo &info) {
 		for (auto &expr : index_info.parsed_expressions) {
 			attached.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(*expr);
 		}
+		// the keys are computed again for the copy, so they are bound as the keys of a new index on their table
+		auto &schema = source_entry.ParentSchema();
+		auto key_binder = Binder::CreateBinder(context);
+		// what the keys name is copied too, so where the session searches the target the source is searched now
+		auto default_database = DatabaseManager::TryGetDefaultDatabase(context);
+		auto search_path = ClientData::Get(context).catalog_search_path->Get();
+		for (auto &entry : search_path) {
+			auto &entry_catalog = IsInvalidCatalog(entry.GetCatalog()) ? default_database : entry.GetCatalog();
+			if (entry_catalog == catalog.GetName()) {
+				entry.SetCatalog(schema.ParentCatalog().GetName());
+			}
+		}
+		key_binder->entry_retriever.SetSearchPath(std::move(search_path));
+		BaseTableRef table_ref(TableDescription(schema.GetQualifiedName(index_info.table)));
+		// the bound table owns the column ids that the keys are bound to
+		auto bound_table = key_binder->Bind(table_ref);
+		vector<unique_ptr<ParsedExpression>> keys;
+		for (auto &expr : index_info.parsed_expressions) {
+			keys.push_back(expr->Copy());
+		}
+		IndexBinder index_binder(*key_binder, context);
+		index_binder.BindNewKeys(attached, keys);
 		break;
 	}
 	default:

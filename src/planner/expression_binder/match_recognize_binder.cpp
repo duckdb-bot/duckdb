@@ -1104,4 +1104,24 @@ BindResult MatchRecognizeMeasureBinder::BindNavigation(FunctionExpression &funct
 	return BindGenerated(expr_ptr, depth, root_expression);
 }
 
+MatchRecognizeStepBinder::MatchRecognizeStepBinder(Binder &binder, ClientContext &context, BoundSelectNode &node)
+    : SelectBinder(binder, context, node) {
+}
+
+BindResult MatchRecognizeStepBinder::BindAggregate(FunctionExpression &expr, AggregateFunctionCatalogEntry &function,
+                                                   idx_t depth) {
+	const auto function_name = StringUtil::Upper(expr.FunctionName().GetIdentifierName());
+	if (function_name == "FIRST" || function_name == "LAST") {
+		// a navigation the step does not start from reads a row of the match, which the window has none of
+		throw BinderException(expr,
+		                      "Reading a row of the match only means something while the matcher is assembling a "
+		                      "match, so it cannot be part of %s",
+		                      ScopeName(MatchRecognizeScope::WINDOW));
+	}
+	// bound as an aggregate of the input it would group the rows away before the matcher reads them
+	// thrown, since a returned error hands the aggregate to an enclosing query with a column of that name
+	throw BinderException(expr, "An aggregate reads the rows of the match, so it cannot be part of %s",
+	                      ScopeName(MatchRecognizeScope::WINDOW));
+}
+
 } // namespace duckdb

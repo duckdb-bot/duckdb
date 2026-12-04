@@ -105,6 +105,12 @@
       ]
     },
     {
+      "reason": "The fixture folds four ranges of 250000 values into lists under a 48 MB memory limit; reconstructing and rebinding their SQL literals exceeds that limit",
+      "paths": [
+        "test/optimizer/in_clause_insertion_order_large.test_slow"
+      ]
+    },
+    {
       "reason": "Reconstructed expressions have locations in generated SQL rather than the original source; the fixture requires original-source error carets",
       "paths": [
         "test/sql/cast/cast_error_location.test"

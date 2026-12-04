@@ -44,6 +44,26 @@ SELECT currval('s')
 ----
 1
 
+statement ok
+CREATE SEQUENCE nested_calls
+
+# A CASE nested in the MATCH_RECOGNIZE input uses the same representation as a top-level CASE.
+statement ok
+CREATE VIEW nested_view AS
+SELECT x FROM (
+    SELECT (SELECT CASE nextval('nested_calls') WHEN -1 THEN 0 WHEN -2 THEN 1 ELSE 42 END) AS x
+) t MATCH_RECOGNIZE (ORDER BY x MEASURES FIRST(A.x) AS x PATTERN (A) DEFINE A AS true)
+
+query I
+SELECT * FROM nested_view
+----
+42
+
+query I
+SELECT currval('nested_calls')
+----
+1
+
 restart
 
 query II
@@ -53,6 +73,16 @@ SELECT result, classify(2) FROM v
 
 query I
 SELECT currval('s')
+----
+2
+
+query I
+SELECT * FROM nested_view
+----
+42
+
+query I
+SELECT currval('nested_calls')
 ----
 2
 

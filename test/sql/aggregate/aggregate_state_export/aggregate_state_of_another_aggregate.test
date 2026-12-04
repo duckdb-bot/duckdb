@@ -43,6 +43,20 @@ UPDATE int_states SET st = (SELECT max(k) EXPORT_STATE FROM docs) WHERE made_by 
 ----
 Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
 
+statement error
+MERGE INTO int_states USING (SELECT 'max' AS made_by, max(k) EXPORT_STATE AS st FROM docs) other
+ON int_states.made_by = other.made_by
+WHEN NOT MATCHED THEN INSERT VALUES (other.made_by, other.st);
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement error
+MERGE INTO int_states USING (SELECT max(k) EXPORT_STATE AS st FROM docs) other
+ON int_states.made_by = 'min'
+WHEN MATCHED THEN UPDATE SET st = other.st;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
 # a NULL of another state type is still a NULL
 
 statement ok
@@ -56,6 +70,11 @@ SELECT made_by, finalize(st) FROM int_states ORDER BY made_by;
 min	1
 min again	11
 null of max	NULL
+
+# a source without rows passes as well, the cast meets no value
+
+statement ok
+INSERT INTO int_states SELECT 'no max', max(k) EXPORT_STATE FROM docs GROUP BY k HAVING false;
 
 # the same aggregate with other parameters has another state
 
@@ -97,6 +116,16 @@ SELECT finalize(combine_aggr(total)), finalize(combine_aggr(joined)), count(*) F
 ----
 15.00	x,Y,z,x,Y,z	2
 
+# the same aggregate under another of its names has another state too
+
+statement ok
+CREATE TEMPORARY TABLE avg_states AS SELECT avg(k) EXPORT_STATE AS st FROM docs;
+
+statement error
+INSERT INTO avg_states SELECT mean(k) EXPORT_STATE FROM docs;
+----
+Cannot cast an aggregate state of mean(INTEGER) to an aggregate state of avg(INTEGER)
+
 # two aggregates can have the same layout, their states still differ
 
 statement ok
@@ -119,6 +148,11 @@ statement error
 INSERT INTO median_states SELECT list(k) EXPORT_STATE FROM docs;
 ----
 Cannot cast an aggregate state of list(INTEGER) to an aggregate state of median(INTEGER)
+
+statement error
+SELECT finalize(cast_to_type(md.st, ls.st)) FROM median_states md, list_states ls;
+----
+Cannot cast an aggregate state of median(INTEGER) to an aggregate state of list(INTEGER)
 
 query II
 SELECT (SELECT finalize(st) FROM list_states), (SELECT finalize(st) FROM median_states);
@@ -153,6 +187,31 @@ SELECT finalize(st) FROM list_states ORDER BY 1;
 [1, 2, 3]
 [7, 8]
 [11, 12, 13]
+
+statement ok
+UPDATE list_states SET st = [9, 10] WHERE finalize(st) = [11, 12, 13];
+
+query I
+SELECT finalize(st) FROM list_states ORDER BY 1;
+----
+[1, 2, 3]
+[7, 8]
+[9, 10]
+
+# in a set operation a plain list becomes a state of the list state next to it
+
+query I rowsort
+SELECT finalize(st) FROM (SELECT st FROM list_states UNION ALL SELECT [7, 8]);
+----
+[1, 2, 3]
+[7, 8]
+[7, 8]
+[9, 10]
+
+query I
+SELECT finalize(st) FROM (SELECT st FROM list_states INTERSECT SELECT [1, 2, 3]);
+----
+[1, 2, 3]
 
 # min and max of a string under a collation have another state
 
@@ -207,6 +266,17 @@ SELECT [(SELECT min(k) EXPORT_STATE FROM docs), (SELECT max(k) EXPORT_STATE FROM
 ----
 Cannot deduce template type
 
+statement error
+SELECT (SELECT min(k) EXPORT_STATE FROM docs)
+	BETWEEN (SELECT max(k) EXPORT_STATE FROM docs) AND (SELECT max(k) EXPORT_STATE FROM docs);
+----
+in BETWEEN clause
+
+statement error
+SELECT (SELECT min(k) EXPORT_STATE FROM docs) < (SELECT max(k) EXPORT_STATE FROM docs);
+----
+Cannot compare values of type
+
 # where the first state decides the type, the other one is refused when it arrives
 
 statement error
@@ -218,6 +288,54 @@ statement error
 SELECT (SELECT min(k) EXPORT_STATE FROM docs) = (SELECT max(k) EXPORT_STATE FROM docs);
 ----
 Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+# so a join, an IN list, a view and a prepared statement are made and fail when the other state arrives
+
+statement ok
+CREATE TEMPORARY TABLE max_states AS SELECT 'max' AS made_by, max(k) EXPORT_STATE AS st FROM docs;
+
+statement error
+SELECT count(*) FROM int_states a JOIN max_states b ON a.st = b.st;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement error
+SELECT count(*) FROM int_states a JOIN max_states b USING (st);
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement error
+SELECT a.st IN (b.st) FROM int_states a, max_states b;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement ok
+CREATE TEMPORARY VIEW both_states AS SELECT made_by, st FROM int_states UNION ALL SELECT made_by, st FROM max_states;
+
+statement error
+SELECT made_by, finalize(st) FROM both_states;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement ok
+PREPARE both_prepared AS SELECT finalize(st) FROM (SELECT st FROM int_states UNION ALL SELECT st FROM max_states);
+
+statement error
+EXECUTE both_prepared;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+# between two layouts the one that ranks higher as a type decides, also from the second side and without a row
+
+statement error
+SELECT finalize(st) FROM (SELECT st FROM int_states UNION ALL SELECT st FROM avg_states WHERE false);
+----
+Cannot cast an aggregate state of min(INTEGER) to an aggregate state of avg(INTEGER)
+
+query I
+SELECT finalize(st) FROM (SELECT st FROM int_states WHERE false UNION ALL SELECT st FROM avg_states);
+----
+2.0
 
 # states of the same aggregate still have one type
 
@@ -259,6 +377,23 @@ ORDER BY made_by;
 1	NULL	1	1
 NULL	NULL	11	11
 NULL	NULL	NULL	NULL
+
+query I rowsort
+SELECT finalize(col0) FROM (VALUES ((SELECT st FROM int_states WHERE made_by = 'min')), (NULL));
+----
+1
+NULL
+
+query II
+SELECT finalize(l[1][1]), l[2][1] IS NULL FROM (SELECT [[st], [NULL]] AS l FROM int_states WHERE made_by = 'min');
+----
+1	true
+
+query II
+SELECT finalize(l[1].a), l[2].a IS NULL
+FROM (SELECT [{'a': st}, {'a': NULL}] AS l FROM int_states WHERE made_by = 'min');
+----
+1	true
 
 # a plain value takes no state type, with or without a value
 

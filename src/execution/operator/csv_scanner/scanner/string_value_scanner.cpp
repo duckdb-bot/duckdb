@@ -1482,6 +1482,17 @@ void StringValueScanner::ProcessOverBufferValue() {
 	string over_buffer_string = std::move(over_buffer_value);
 	over_buffer_value.clear();
 	auto previous_buffer = previous_buffer_handle->Ptr();
+	if (!value_goes_on &&
+	    state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON &&
+	    result.cur_col_id == 0 && result.last_position.buffer_pos >= 2 &&
+	    result.last_position.buffer_pos <= previous_buffer_handle->actual_size &&
+	    previous_buffer[result.last_position.buffer_pos - 2] == '\r' &&
+	    previous_buffer[result.last_position.buffer_pos - 1] ==
+	        state_machine->dialect_options.state_machine_options.quote.GetValue()) {
+		// The start of a line is set two bytes behind a carriage return. If a quote followed it instead of a line
+		// feed, the value starts at that quote
+		result.last_position.buffer_pos--;
+	}
 	idx_t j = value_goes_on ? over_buffer_value_position : 0;
 	if (!value_goes_on) {
 		result.quoted = false;
@@ -1618,7 +1629,10 @@ void StringValueScanner::FinishOverBufferValue(const string &over_buffer_string,
 	bool skip_value = false;
 	if (result.projecting_columns) {
 		if (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id]) {
-			result.cur_col_id++;
+			// only count a skipped column if we would have added a value, the text of a comment is not a value
+			if (single_column_empty_line || (!states.IsNotSet() && (!result.comment || !over_buffer_string.empty()))) {
+				result.cur_col_id++;
+			}
 			skip_value = true;
 		}
 	}

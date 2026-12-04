@@ -278,10 +278,70 @@ CREATE SEQUENCE h.outer_s.inner_s.seq_l;
 statement ok
 ALTER SEQUENCE h.outer_s.inner_s.seq_l OWNED BY h.outer_s.inner_s.l;
 
+statement ok
+ALTER SEQUENCE h.outer_s.inner_s.seq_l OWNED BY h.outer_s.inner_s.l;
+
 statement error
 ALTER SEQUENCE h.outer_s.inner_s.seq_l OWNED BY h.inner_s.l;
 ----
 "seq_l" is already owned by "l"
+
+statement ok
+DROP TABLE h.inner_s.l;
+
+query I
+SELECT nextval('h.outer_s.inner_s.seq_l');
+----
+1
+
+statement ok
+DROP TABLE h.outer_s.inner_s.l;
+
+statement error
+SELECT nextval('h.outer_s.inner_s.seq_l');
+----
+Sequence with name seq_l does not exist
+
+# a single qualifier that names a database is that database, or ambiguous with a schema, as in a table reference
+
+statement ok
+CREATE SCHEMA h.g;
+
+statement ok
+CREATE TABLE h.g.p (x INTEGER);
+
+statement ok
+CREATE TABLE g.main.p (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.main.seq_p;
+
+statement error
+ALTER SEQUENCE h.main.seq_p OWNED BY g.p;
+----
+cannot be owned by "p" from a different catalog ("g")
+
+statement ok
+USE h;
+
+statement error
+ALTER SEQUENCE h.main.seq_p OWNED BY g.p;
+----
+Ambiguous reference to catalog or schema "g"
+
+statement ok
+USE g;
+
+statement ok
+ALTER SEQUENCE h.main.seq_p OWNED BY h.g.p;
+
+statement ok
+DROP TABLE h.g.p;
+
+statement error
+SELECT nextval('h.main.seq_p');
+----
+Sequence with name seq_p does not exist
 
 # a sequence does not become its own owner
 

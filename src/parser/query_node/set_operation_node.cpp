@@ -7,9 +7,7 @@ SetOperationNode::SetOperationNode() : QueryNode(QueryNodeType::SET_OPERATION_NO
 }
 
 string SetOperationNode::ToString() const {
-	string result;
-	result = cte_map.ToString();
-	result += "(" + children[0]->ToString() + ") ";
+	string result = "(" + children[0]->ToString() + ") ";
 
 	for (idx_t i = 1; i < children.size(); i++) {
 		switch (setop_type) {
@@ -30,7 +28,7 @@ string SetOperationNode::ToString() const {
 		}
 		result += " (" + children[i]->ToString() + ")";
 	}
-	return result + ResultModifiersToString();
+	return cte_map.ToString() + ResultModifiersToString(std::move(result));
 }
 
 bool SetOperationNode::Equals(const QueryNode *other_p) const {

@@ -83,12 +83,20 @@ string CommonTableExpressionMap::ToString() const {
 	return result + " ";
 }
 
-string QueryNode::ResultModifiersToString() const {
-	string result;
+string QueryNode::ResultModifiersToString(string query) const {
+	// a query takes one ORDER BY and one LIMIT behind it, so a modifier after those applies to the query in parentheses
+	auto result = std::move(query);
+	bool has_order = false;
+	bool has_limit = false;
 	for (idx_t modifier_idx = 0; modifier_idx < modifiers.size(); modifier_idx++) {
 		auto &modifier = *modifiers[modifier_idx];
 		if (modifier.type == ResultModifierType::ORDER_MODIFIER) {
 			auto &order_modifier = modifier.Cast<OrderModifier>();
+			if (has_order || has_limit) {
+				result = "(" + result + ")";
+				has_limit = false;
+			}
+			has_order = true;
 			result += " ORDER BY ";
 			for (idx_t k = 0; k < order_modifier.orders.size(); k++) {
 				if (k > 0) {
@@ -98,6 +106,14 @@ string QueryNode::ResultModifiersToString() const {
 			}
 		} else if (modifier.type == ResultModifierType::LIMIT_MODIFIER) {
 			auto &limit_modifier = modifier.Cast<LimitModifier>();
+			if (!limit_modifier.limit && !limit_modifier.offset) {
+				continue;
+			}
+			if (has_limit) {
+				result = "(" + result + ")";
+				has_order = false;
+			}
+			has_limit = true;
 			if (limit_modifier.limit) {
 				if (limit_modifier.limit_type == LimitValueType::PERCENTAGE) {
 					result += " LIMIT (" + limit_modifier.limit->ToString() + ") %";

@@ -147,7 +147,9 @@ unique_ptr<SelectStatement> PEGTransformerFactory::TransformSelectSetOpChain(
 		return select;
 	}
 	// a set operation has no windows of its own
-	transformer.window_clauses.back().body_definitions.clear();
+	if (!transformer.window_clauses.empty()) {
+		transformer.window_clauses.back().body_definitions.clear();
+	}
 	// the chain only extends the N-ary nodes it builds itself: an operand that already is a set operation was written
 	// in parentheses and resolves its own result type before the outer operation unifies over it
 	bool chain_node = false;
@@ -188,7 +190,9 @@ unique_ptr<SelectStatement> PEGTransformerFactory::TransformIntersectChain(
 		return select;
 	}
 	// a set operation has no windows of its own
-	transformer.window_clauses.back().body_definitions.clear();
+	if (!transformer.window_clauses.empty()) {
+		transformer.window_clauses.back().body_definitions.clear();
+	}
 	for (auto &tail : *intersect_chain_tail) {
 		auto intersect_node = std::move(tail.first);
 		auto right_select = std::move(tail.second);
@@ -337,11 +341,13 @@ PEGTransformerFactory::FinalizeSimpleSelectTrampoline(PEGTransformer &transforme
 	}
 	auto select_statement = make_uniq<SelectStatement>();
 	select_statement->node = std::move(select_node);
-	// the SELECT leaves its windows to its statement, whose result modifiers can name them
-	D_ASSERT(transformer.window_clauses.size() >= 2);
+	D_ASSERT(!transformer.window_clauses.empty());
 	auto select_windows = std::move(transformer.window_clauses.back().definitions);
 	transformer.window_clauses.pop_back();
-	transformer.window_clauses.back().body_definitions = std::move(select_windows);
+	if (!transformer.window_clauses.empty()) {
+		// the SELECT leaves its windows to its statement, whose result modifiers can name them
+		transformer.window_clauses.back().body_definitions = std::move(select_windows);
+	}
 	return transformer.MakeResult<unique_ptr<SelectStatement>>(std::move(select_statement));
 }
 
@@ -1257,9 +1263,10 @@ bool PEGTransformerFactory::TransformSampleRows(PEGTransformer &transformer) {
 unique_ptr<SelectStatement>
 PEGTransformerFactory::TransformSelectParens(PEGTransformer &transformer,
                                              unique_ptr<SelectStatement> select_statement_internal) {
-	// the statement in the parentheses is the body of the statement around them, or one of its operands
-	D_ASSERT(!transformer.window_clauses.empty());
-	transformer.window_clauses.back().body_definitions = std::move(transformer.finished_statement_windows);
+	if (!transformer.window_clauses.empty()) {
+		// the statement in the parentheses is the body of the statement around them, or one of its operands
+		transformer.window_clauses.back().body_definitions = std::move(transformer.finished_statement_windows);
+	}
 	return select_statement_internal;
 }
 

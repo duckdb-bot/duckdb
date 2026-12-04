@@ -664,7 +664,8 @@ public:
 	PreparedParamType last_param_type = PreparedParamType::INVALID;
 
 	//! The window definitions in scope, one entry for each select statement and one on top of it for each of its
-	//! SELECTs while that SELECT is transformed. A name is looked up in the last entry only.
+	//! SELECTs while that SELECT is transformed. A name is looked up in the last entry only. A select rule that a
+	//! grammar extension uses outside a select statement has no entry of a statement below it.
 	deque<WindowDefinitionScope> window_clauses;
 	//! The window definitions of the select statement that was transformed last, for the parentheses around it
 	identifier_map_t<unique_ptr<WindowExpression>> finished_statement_windows;

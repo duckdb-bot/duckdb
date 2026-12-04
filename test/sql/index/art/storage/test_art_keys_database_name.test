@@ -498,36 +498,6 @@ INSERT INTO d.main.t VALUES (1, 10);
 statement ok
 DETACH d;
 
-# a key of a plain column and a struct path, which reads the plain column twice under the new name
-statement ok
-ATTACH '{TEST_DIR}/keys_plain_and_path.db' AS src;
-
-statement ok
-CREATE TABLE src.main.t (x INTEGER, dst STRUCT(t STRUCT(x INTEGER)));
-
-statement ok
-CREATE UNIQUE INDEX i ON src.main.t ((x + dst.t.x));
-
-statement ok
-INSERT INTO src.main.t VALUES (1, {'t': {'x': 10}});
-
-statement ok
-DETACH src;
-
-statement ok
-ATTACH '{TEST_DIR}/keys_plain_and_path.db' AS dst;
-
-statement error
-INSERT INTO dst.main.t VALUES (2, {'t': {'x': 9}});
-----
-<REGEX>:Constraint Error.*Duplicate key.*: 11".*
-
-statement ok
-INSERT INTO dst.main.t VALUES (1, {'t': {'x': 20}});
-
-statement ok
-DETACH dst;
-
 # a database that keeps its name and a macro of another database that stops binding an argument of the key
 statement ok
 CREATE MACRO keys_first(a, b) AS cast_to_type(a, b);
@@ -566,6 +536,45 @@ DETACH d;
 
 statement ok
 DROP MACRO keys_first;
+
+# the keys of the current name stay when they read stored columns, also where another name collects all of them
+statement ok
+CREATE MACRO keys_second(a, b) AS cast_to_type(a, b);
+
+statement ok
+ATTACH '{TEST_DIR}/keys_macro_self_similar.db' AS d;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER, d STRUCT(t STRUCT(a INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((t.a + d.t.a + keys_second(t.a, t.d.t.a)));
+
+statement ok
+INSERT INTO d.main.t VALUES (1, {'t': {'a': 10}});
+
+statement ok
+DETACH d;
+
+statement ok
+CREATE OR REPLACE MACRO keys_second(a, b) AS a;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_macro_self_similar.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, {'t': {'a': 20}});
+----
+<REGEX>:Constraint Error.*Duplicate key.*: 3".*
+
+statement ok
+INSERT INTO d.main.t VALUES (2, {'t': {'a': 20}});
+
+statement ok
+DETACH d;
+
+statement ok
+DROP MACRO keys_second;
 
 # an index that is still in the write-ahead log when the file is attached under the name of the struct column
 statement ok

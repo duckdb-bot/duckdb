@@ -557,20 +557,17 @@ bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, c
 	}
 	auto &table = bindings[0]->Cast<TableBinding>();
 	auto &column_ids = unbound_index.GetCreateInfo().column_ids;
-	// the index lists the columns the bind of its keys collected when it was created, so keys that collect those
-	// columns under the name the database has now are the same keys
+	// the index computes its keys over the columns it stores, so keys that read those columns, each at its stored
+	// position, under the name the database has now are computed over the columns they name. They are kept
 	ErrorData bind_error;
-	IndexKeyBinding current {binding.version, binding.stored, string()};
-	vector<unique_ptr<Expression>> keys_now;
-	bool reads_stored_columns = false;
 	try {
-		keys_now = BindStoredKeys(unbound_index, current);
-		if (CollectsStoredColumns(table, column_ids)) {
+		IndexKeyBinding current {binding.version, binding.stored, string()};
+		auto keys_now = BindStoredKeys(unbound_index, current);
+		if (ReadsStoredColumns(table, column_ids, keys_now)) {
 			binding = current;
 			result = std::move(keys_now);
 			return true;
 		}
-		reads_stored_columns = ReadsStoredColumns(table, column_ids, keys_now);
 	} catch (std::exception &ex) {
 		bind_error = ErrorData(ex);
 		if (!IsKeyBindError(bind_error)) {
@@ -578,7 +575,8 @@ bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, c
 		}
 	}
 	// else the database was attached or copied under another name, which the keys can name or not. A name that
-	// none of their references starts with stands for a database that they do not name
+	// none of their references starts with stands for a database that they do not name. Another name is taken when
+	// the bind collects exactly the stored columns under it, as it did when the index was created
 	auto &current_name = table.GetBindingAlias().GetCatalog();
 	auto candidates = databases;
 	Identifier unnamed("unnamed");
@@ -623,12 +621,6 @@ bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, c
 		}
 	}
 	if (readings == 1) {
-		return true;
-	}
-	if (reads_stored_columns) {
-		// no other name tells more, and under the current name the keys are computed over the columns they name
-		binding = current;
-		result = std::move(keys_now);
 		return true;
 	}
 	if (readings == 0) {

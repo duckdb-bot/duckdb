@@ -58,6 +58,18 @@ SELECT column_default FROM duckdb_columns() WHERE table_name = 'checked' AND col
 ----
 ('Ab' COLLATE nocase)[1]
 
+# a string cannot be sliced with a step, which a prepared statement only finds out when it is executed
+statement ok
+PREPARE stepped AS SELECT ($1 COLLATE nocase)[1:4:2];
+
+query I
+SELECT statement FROM duckdb_prepared_statements() WHERE name = 'stepped';
+----
+SELECT ($1 COLLATE nocase)[1:4:2]
+
+statement ok
+DEALLOCATE stepped;
+
 # other bases print as before
 statement ok
 CREATE VIEW other AS SELECT (s || s)[3] AS operator_base, s[1] COLLATE nocase AS collate_of_subscript, upper(s COLLATE nocase) AS collate_argument FROM t;

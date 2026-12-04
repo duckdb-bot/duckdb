@@ -215,8 +215,9 @@ BindResult ExpressionBinder::TryBindLambdaOrJson(FunctionExpression &function, i
 
 	auto setting = Settings::Get<LambdaSyntaxSetting>(context);
 	bool invalid_syntax = setting != LambdaSyntax::ENABLE_SINGLE_ARROW && syntax_type == LambdaSyntaxType::SINGLE_ARROW;
-	// only arrow lambdas reach this point
-	bool warn_deprecated_syntax = setting == LambdaSyntax::DEFAULT;
+	// only arrow lambdas reach this point, and one without a known syntax type can have been written with the keyword
+	auto &lambda = function.IsLambdaFunction()->Cast<LambdaExpression>();
+	bool warn_deprecated_syntax = setting == LambdaSyntax::DEFAULT && lambda.HasKnownSyntaxType();
 	const string msg = "Deprecated lambda arrow (->) detected. Please transition to the new lambda syntax, "
 	                   "i.e.., lambda x, i: x + i, before DuckDB's next release.\n"
 	                   "Use SET lambda_syntax='ENABLE_SINGLE_ARROW' to revert to the deprecated behavior.\n"

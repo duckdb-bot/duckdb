@@ -8,6 +8,7 @@
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/main/database.hpp"
@@ -22,6 +23,7 @@
 #include "duckdb/planner/constraints/bound_foreign_key_constraint.hpp"
 #include "duckdb/planner/constraints/bound_not_null_constraint.hpp"
 #include "duckdb/planner/constraints/bound_unique_constraint.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder/alter_binder.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -672,6 +674,64 @@ Value ConstructMapping(const Identifier &name, const LogicalType &type) {
 	return Value::STRUCT(std::move(child_mapping));
 }
 
+//! Whether remap_struct takes a default of this type for a new field, it finds the members of a struct by name
+static bool FieldDefaultFitsType(const LogicalType &default_type, const LogicalType &field_type) {
+	if (default_type.id() != LogicalTypeId::STRUCT || field_type.id() != LogicalTypeId::STRUCT) {
+		return default_type == field_type;
+	}
+	auto &default_members = StructType::GetChildTypes(default_type);
+	auto &field_members = StructType::GetChildTypes(field_type);
+	if (default_members.size() != field_members.size()) {
+		return false;
+	}
+	for (auto &default_member : default_members) {
+		bool fits = false;
+		for (auto &field_member : field_members) {
+			if (field_member.first == default_member.first) {
+				fits = FieldDefaultFitsType(default_member.second, field_member.second);
+				break;
+			}
+		}
+		if (!fits) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! Casts the default of a new field to the type of the field unless remap_struct takes it as written
+static void CastFieldDefault(ClientContext &context, TableCatalogEntry &table, const AddFieldInfo &info,
+                             unique_ptr<ParsedExpression> &packed_default) {
+	// the default is the innermost argument, it is packed once for every level of the path
+	reference<unique_ptr<ParsedExpression>> field_default(packed_default);
+	for (idx_t level = 0; level < info.column_path.size(); level++) {
+		auto &pack = field_default.get()->Cast<FunctionExpression>();
+		field_default = pack.GetArgumentsMutable()[0].GetExpressionMutable();
+	}
+	auto &field_type = info.new_field.Type();
+	auto binder = Binder::CreateBinder(context);
+	binder->SetCanContainNulls(true);
+	vector<LogicalIndex> bound_columns;
+	AlterBinder default_binder(*binder, context, table, bound_columns, LogicalType::INVALID);
+	auto default_copy = field_default.get()->Copy();
+	auto bound_default = default_binder.Bind(default_copy);
+	auto &default_type = bound_default->GetReturnType();
+	if (FieldDefaultFitsType(default_type, field_type)) {
+		return;
+	}
+	bool is_list_or_map = field_type.id() == LogicalTypeId::LIST || field_type.id() == LogicalTypeId::MAP;
+	if (default_type.id() == LogicalTypeId::STRUCT && is_list_or_map) {
+		// remap_struct reads such a struct as defaults for the entries and rejects it
+		return;
+	}
+	if (info.bind_mode != AlterBindMode::SKIP_BINDING && bound_default->IsFoldable()) {
+		// a default that cannot be cast is rejected for a table without rows as well
+		auto bound_cast = BoundCastExpression::AddCastToType(context, std::move(bound_default), field_type);
+		ExpressionExecutor::EvaluateScalar(context, *bound_cast);
+	}
+	field_default.get() = make_uniq<CastExpression>(field_type, std::move(field_default.get()));
+}
+
 StructMappingInfo AddFieldToStruct(const LogicalType &type, const vector<Identifier> &column_path,
                                    const ColumnDefinition &new_field, idx_t depth = 0) {
 	if (!type.IsNested()) {
@@ -763,6 +823,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddField(ClientContext &context, AddFie
 	children.push_back(ConstantExpression::FromValue(Value(res.new_type)));
 	children.push_back(ConstantExpression::FromValue(ConstructMapping(col.Name(), col.Type())));
 	D_ASSERT(res.default_value);
+	if (info.new_field.HasDefaultValue()) {
+		CastFieldDefault(context, *this, info, res.default_value);
+	}
 	children.push_back(std::move(res.default_value));
 
 	auto function = make_uniq<FunctionExpression>("remap_struct", std::move(children));

@@ -54,13 +54,10 @@ protected:
 	string UnsupportedAggregateMessage() override;
 
 private:
-	//! Binds the keys of a stored index against the table of the binder
-	vector<unique_ptr<Expression>> BindStoredKeys(const UnboundIndex &index, IndexKeyBinding &binding);
-	//! Binds the key expressions of a stored index with the search path the binder has
-	vector<unique_ptr<Expression>> BindKeyExpressions(const UnboundIndex &index, IndexKeyBinding &binding);
-	//! Whether the stored keys bind and look up exactly the entries of their database that the index recorded when
-	//! it was created, with the search path of the session or with the search path of index keys
-	bool KeysFindRecordedEntries(const UnboundIndex &index, const IndexKeyBinding &binding, bool key_search_path);
+	//! Binds the keys of a stored index against the table of the binder. Sets the difference when they find an
+	//! entry of their database that the index was not created with
+	vector<unique_ptr<Expression>> BindStoredKeys(const UnboundIndex &index, IndexKeyBinding &binding,
+	                                              string &difference);
 	//! Binds stored keys that can name their database, so that they read the columns the index was created on
 	//! whatever name the database has now. False with the difference when they cannot be bound that way
 	bool BindKeysThatCanNameDatabase(const UnboundIndex &index, const vector<Identifier> &databases,

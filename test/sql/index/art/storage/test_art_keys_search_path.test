@@ -191,11 +191,50 @@ INSERT INTO d.main.w VALUES (1);
 statement ok con2
 DELETE FROM d.main.w WHERE x = 1;
 
+# a name that the main schema holds too, where the search path of the session puts another schema first
+statement ok
+CREATE MACRO d.main.keys_path_pick(a) AS a + 1000;
+
+statement ok
+CREATE TABLE d.main.v (x INTEGER);
+
+statement ok con1
+CREATE UNIQUE INDEX iv2 ON d.main.v ((keys_path_pick(x)), (s2.keys_path_pick(x)));
+
+statement ok con1
+INSERT INTO d.main.v VALUES (1);
+
+# the same name without and with its database, where the default database has a macro of that name
+statement ok
+CREATE TABLE d.main.z (x INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX iz ON d.main.z ((keys_pick(x)), (d.main.keys_pick(x)));
+
+statement ok
+INSERT INTO d.main.z VALUES (1);
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_two_macros.db' AS d;
+
+statement error con2
+INSERT INTO d.main.v VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key "\(x \+ 1000\): 1001, \(x \+ 1\): 2".*
+
+statement error
+INSERT INTO d.main.z VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key "\(x \+ 100\): 101, \(x \+ 100\): 101".*
+
 statement ok
 DETACH d;
 
 # a macro that its database gets later, with the name of a function the key calls, is not what the index was made
-# with, so the key keeps the function while the search path of the session does not hold the macro
+# with. The index is refused while the macro is there, reads go on, and it binds again once the macro is gone
 statement ok
 ATTACH '{TEST_DIR}/keys_later_macro.db' AS d;
 
@@ -206,7 +245,7 @@ statement ok
 CREATE UNIQUE INDEX ix ON d.main.t ((lower(x)));
 
 statement ok
-INSERT INTO d.main.t VALUES ('Ab');
+INSERT INTO d.main.t VALUES ('Ab'), ('Cd');
 
 statement ok
 CREATE MACRO d.main.lower(a) AS upper(a);
@@ -216,6 +255,19 @@ DETACH d;
 
 statement ok
 ATTACH '{TEST_DIR}/keys_later_macro.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES ('aB');
+----
+<REGEX>:Binder Error.*Cannot bind index "ix" on table "t": its key expressions find the Macro Function "?lower"? of its database, which the index was not created with.*DROP INDEX "ix" and CREATE it again.*
+
+query I
+SELECT x FROM d.main.t WHERE x = 'Cd';
+----
+Cd
+
+statement ok
+DROP MACRO d.main.lower;
 
 statement error
 INSERT INTO d.main.t VALUES ('aB');

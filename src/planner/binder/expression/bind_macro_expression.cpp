@@ -209,6 +209,8 @@ void ExpressionBinder::SubstituteMacroParameters(unique_ptr<ParsedExpression> &e
 	// functions of the body where the binder of the call looks them up
 	auto dummy_binder = Binder::CreateBinder(context);
 	dummy_binder->entry_retriever.Inherit(binder.entry_retriever);
+	dummy_binder->entry_retriever.SetCallback(nullptr);
+	dummy_binder->entry_retriever.SetAtClause(nullptr);
 	dummy_binder->macro_binding = &binding;
 	ExpressionBinder::QualifyColumnNames(*dummy_binder, expr);
 

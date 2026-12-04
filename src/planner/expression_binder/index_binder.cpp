@@ -463,13 +463,11 @@ static vector<Identifier> KeyDatabaseNames(const vector<unique_ptr<ParsedExpress
 	return result;
 }
 
-//! Whether bound keys read the columns the index stores its keys of. The stored columns are the first ones the
-//! binding collected, in the order the index lists them, and the keys read no column behind them. The binding
-//! can collect more columns than the keys read, such as those of an argument that a function drops
-static bool ReadsStoredColumns(TableBinding &table, const vector<column_t> &column_ids,
-                               const vector<unique_ptr<Expression>> &keys) {
+//! Whether a bind of stored keys collected the columns the index stores its keys of, in the order the index lists
+//! them. That is what the bind collected when the index was created
+static bool CollectsStoredColumns(TableBinding &table, const vector<column_t> &column_ids) {
 	auto &bound_column_ids = table.GetBoundColumnIds();
-	if (bound_column_ids.size() < column_ids.size()) {
+	if (bound_column_ids.size() != column_ids.size()) {
 		return false;
 	}
 	auto &columns = table.entry->Cast<TableCatalogEntry>().GetColumns();
@@ -480,10 +478,27 @@ static bool ReadsStoredColumns(TableBinding &table, const vector<column_t> &colu
 			return false;
 		}
 	}
+	return true;
+}
+
+//! Whether every column that bound keys read is the column the index stores at that position. The index computes
+//! its keys over the stored positions, so these keys are computed over the columns they name. A bind can collect
+//! columns that the keys do not read, such as those of an argument that a function drops
+static bool ReadsStoredColumns(TableBinding &table, const vector<column_t> &column_ids,
+                               const vector<unique_ptr<Expression>> &keys) {
+	auto &bound_column_ids = table.GetBoundColumnIds();
+	auto &columns = table.entry->Cast<TableCatalogEntry>().GetColumns();
 	bool reads_other_column = false;
 	for (auto &key : keys) {
 		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(*key, [&](const BoundColumnRefExpression &ref) {
-			if (ref.Binding().column_index >= column_ids.size()) {
+			idx_t position = ref.Binding().column_index;
+			if (position >= column_ids.size() || position >= bound_column_ids.size()) {
+				reads_other_column = true;
+				return;
+			}
+			auto logical_index = bound_column_ids[position].GetPrimaryIndex();
+			if (logical_index >= columns.LogicalColumnCount() ||
+			    columns.LogicalToPhysical(LogicalIndex(logical_index)).index != column_ids[position]) {
 				reads_other_column = true;
 			}
 		});
@@ -542,17 +557,20 @@ bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, c
 	}
 	auto &table = bindings[0]->Cast<TableBinding>();
 	auto &column_ids = unbound_index.GetCreateInfo().column_ids;
-	// the index lists the columns its keys read when it was created, so keys that read those columns under the
-	// name the database has now are the same keys
+	// the index lists the columns the bind of its keys collected when it was created, so keys that collect those
+	// columns under the name the database has now are the same keys
 	ErrorData bind_error;
+	IndexKeyBinding current {binding.version, binding.stored, string()};
+	vector<unique_ptr<Expression>> keys_now;
+	bool reads_stored_columns = false;
 	try {
-		IndexKeyBinding current {binding.version, binding.stored, string()};
-		auto keys_now = BindStoredKeys(unbound_index, current);
-		if (ReadsStoredColumns(table, column_ids, keys_now)) {
+		keys_now = BindStoredKeys(unbound_index, current);
+		if (CollectsStoredColumns(table, column_ids)) {
 			binding = current;
 			result = std::move(keys_now);
 			return true;
 		}
+		reads_stored_columns = ReadsStoredColumns(table, column_ids, keys_now);
 	} catch (std::exception &ex) {
 		bind_error = ErrorData(ex);
 		if (!IsKeyBindError(bind_error)) {
@@ -592,7 +610,7 @@ bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, c
 			}
 			continue;
 		}
-		if (!ReadsStoredColumns(key_table, column_ids, candidate_keys)) {
+		if (!CollectsStoredColumns(key_table, column_ids)) {
 			continue;
 		}
 		if (readings > 0 && Expression::ListEquals(result, candidate_keys)) {
@@ -605,6 +623,12 @@ bool IndexBinder::BindKeysOfRenamedDatabase(const UnboundIndex &unbound_index, c
 		}
 	}
 	if (readings == 1) {
+		return true;
+	}
+	if (reads_stored_columns) {
+		// no other name tells more, and under the current name the keys are computed over the columns they name
+		binding = current;
+		result = std::move(keys_now);
 		return true;
 	}
 	if (readings == 0) {

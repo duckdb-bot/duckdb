@@ -4434,7 +4434,21 @@ static const TransformChildPlan FRAME_CHILDREN_DotMethodOperator[] = {{PEGRuleId
                                                                        {0, TRANSFORM_PATH_END, 0},
                                                                        {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_DotMethodOperator = {FRAME_CHILDREN_DotMethodOperator, 1, 1, false, 0, {}};
-static const TransformChildPlan FRAME_CHILDREN_MethodExpression[] = {{PEGRuleId::MethodExpressionArguments,
+static const TransformChildPlan FRAME_CHILDREN_MethodExpression[] = {{PEGRuleId::OverClause,
+                                                                      TransformChildKind::OPTIONAL,
+                                                                      3,
+                                                                      3,
+                                                                      false,
+                                                                      {0, TRANSFORM_PATH_END, 0},
+                                                                      {0, TRANSFORM_PATH_END, 0}},
+                                                                     {PEGRuleId::FilterClause,
+                                                                      TransformChildKind::OPTIONAL,
+                                                                      2,
+                                                                      2,
+                                                                      false,
+                                                                      {0, TRANSFORM_PATH_END, 0},
+                                                                      {0, TRANSFORM_PATH_END, 0}},
+                                                                     {PEGRuleId::MethodExpressionArguments,
                                                                       TransformChildKind::REQUIRED,
                                                                       1,
                                                                       1,
@@ -4448,7 +4462,7 @@ static const TransformChildPlan FRAME_CHILDREN_MethodExpression[] = {{PEGRuleId:
                                                                       false,
                                                                       {0, TRANSFORM_PATH_END, 0},
                                                                       {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_MethodExpression = {FRAME_CHILDREN_MethodExpression, 2, 2, false, 0, {}};
+static const TransformFramePlan FRAME_PLAN_MethodExpression = {FRAME_CHILDREN_MethodExpression, 4, 4, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_MethodExpressionArguments[] = {{PEGRuleId::MethodExpressionArgumentList,
                                                                                TransformChildKind::REQUIRED,
                                                                                0,
@@ -16300,7 +16314,16 @@ PEGTransformerFactory::FinalizeMethodExpressionTrampoline(PEGTransformer &transf
                                                           GeneratedTransformProcess &process) {
 	auto col_label = process.TakeResult<string>(0);
 	auto method_expression_arguments = process.TakeResult<MethodArguments>(1);
-	auto result = TransformMethodExpression(transformer, col_label, std::move(method_expression_arguments));
+	optional<unique_ptr<ParsedExpression>> filter_clause {};
+	if (process.child_results[2]) {
+		filter_clause = process.TakeResult<unique_ptr<ParsedExpression>>(2);
+	}
+	optional<unique_ptr<WindowExpression>> over_clause {};
+	if (process.child_results[3]) {
+		over_clause = process.TakeResult<unique_ptr<WindowExpression>>(3);
+	}
+	auto result = TransformMethodExpression(transformer, col_label, std::move(method_expression_arguments),
+	                                        std::move(filter_clause), std::move(over_clause));
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
 }
 

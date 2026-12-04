@@ -3886,7 +3886,9 @@ public:
 	static unique_ptr<ParsedExpression> TransformDotColumnOperator(PEGTransformer &transformer,
 	                                                               const string &col_label);
 	static unique_ptr<ParsedExpression> TransformMethodExpression(PEGTransformer &transformer, const string &col_label,
-	                                                              MethodArguments method_expression_arguments);
+	                                                              MethodArguments method_expression_arguments,
+	                                                              optional<unique_ptr<ParsedExpression>> filter_clause,
+	                                                              optional<unique_ptr<WindowExpression>> over_clause);
 	static MethodArguments TransformMethodExpressionArguments(PEGTransformer &transformer,
 	                                                          MethodArguments method_expression_argument_list);
 	static MethodArguments

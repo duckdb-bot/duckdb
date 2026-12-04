@@ -250,7 +250,7 @@ protected:
 private:
 	//! Initializes the AAD metadata of this (leaf) reader for the row group, called by InitializeRead
 	void InitializeCryptoMetadata(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm,
-	                              idx_t row_group_ordinal_p);
+	                              int16_t row_group_ordinal_p);
 	//! this function tries to skip a page in the below conditions:
 	//! 1. a previous table filter has filtered out this page
 	//! 2. page statistics can be used to skip page

@@ -1342,8 +1342,7 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(
 	CryptoMetaData bloom_crypto_metadata(allocator);
 	if (encrypted) {
 		bloom_crypto_metadata.Initialize(file_crypto_metadata->encryption_algorithm.AES_GCM_V1.aad_file_unique,
-		                                 row_group_ordinal, NumericCast<int16_t>(column_ordinal),
-		                                 ParquetCrypto::BLOOM_FILTER_HEADER);
+		                                 row_group_ordinal, column_ordinal, ParquetCrypto::BLOOM_FILTER_HEADER);
 		reader.ReadEncrypted(filter_header, file_proto, bloom_crypto_metadata);
 	} else {
 		filter_header.read(&file_proto);

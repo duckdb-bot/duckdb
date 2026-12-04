@@ -216,6 +216,33 @@ SELECT (SELECT min(k) EXPORT_STATE FROM docs) = (SELECT min(k) EXPORT_STATE FROM
 ----
 true
 
+# a NULL takes the type of the state next to it
+
+query IIII
+SELECT
+	finalize(CASE WHEN made_by = 'min' THEN st END),
+	finalize(nullif(st, st)),
+	finalize(coalesce(NULL, st)),
+	finalize(coalesce(st, NULL))
+FROM int_states
+ORDER BY made_by;
+----
+1	NULL	1	1
+NULL	NULL	11	11
+NULL	NULL	NULL	NULL
+
+# a plain value takes no state type, with or without a value
+
+statement error
+SELECT finalize(coalesce(st, 5)) FROM int_states;
+----
+Cannot mix values of type AGGREGATE_STATE and INTEGER_LITERAL in COALESCE operator
+
+statement error
+SELECT finalize(CASE WHEN made_by = 'min' THEN NULL::INTEGER ELSE st END) FROM int_states;
+----
+Cannot mix values of type AGGREGATE_STATE and INTEGER in CASE expression
+
 # states inside a list or a struct
 
 statement ok
@@ -286,3 +313,13 @@ FROM int_states a, (SELECT min(k - 5) EXPORT_STATE AS st FROM docs) b
 WHERE a.made_by = 'min';
 ----
 -4
+
+# a plain value still becomes a state when it is inserted
+
+statement ok
+INSERT INTO int_states VALUES ('plain value', 7);
+
+query I
+SELECT finalize(st) FROM int_states WHERE made_by = 'plain value';
+----
+7

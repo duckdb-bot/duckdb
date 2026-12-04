@@ -73,6 +73,52 @@ SELECT CAST('[{"a": 1}, {"A": 1}]'::JSON::VARIANT AS VARCHAR);
 ----
 [{'a': 1}, {'a': 1}]
 
+# the Value conversion casts a list of several types element by element, so the object is written there too
+query I
+SELECT CAST('[{"a": 1, "A": 2}, {"a": 3, "b": 4}]'::JSON::VARIANT AS VARCHAR);
+----
+[{'A': 2, 'a': 1}, {'a': 3, 'b': 4}]
+
+query I
+SELECT CAST('{"": 1, "x": [1, {"a": 1, "A": 2}]}'::JSON::VARIANT AS VARCHAR);
+----
+{'': 1, 'x': [1, {'A': 2, 'a': 1}]}
+
+# as elements of a VARCHAR list the objects are written one by one
+query I
+SELECT CAST('[{"ab": 1, "Ab": 2}, {"aB": 1, "AB": 2}]'::JSON::VARIANT AS VARCHAR[]);
+----
+['{\'Ab\': 2, \'ab\': 1}', '{\'AB\': 2, \'aB\': 1}']
+
+# what the Value conversion turns into a STRUCT still fails, TRY_CAST included
+# an empty key in the row keeps it on that conversion
+statement error
+SELECT CAST('{"": 1, "b": 2, "B": 3}'::JSON::VARIANT AS VARCHAR);
+----
+duplicate name "b" in struct
+
+statement error
+SELECT TRY_CAST('{"": 1, "b": 2, "B": 3}'::JSON::VARIANT AS VARCHAR);
+----
+duplicate name "b" in struct
+
+statement error
+SELECT CAST('{"x": {"": 1}, "y": {"a": 1, "A": 2}}'::JSON::VARIANT AS VARCHAR);
+----
+duplicate name "a" in struct
+
+# so does a list whose objects spell the keys differently
+statement error
+SELECT CAST('[{"ab": 1, "Ab": 2}, {"aB": 1, "AB": 2}]'::JSON::VARIANT AS VARCHAR);
+----
+duplicate name "ab" in struct
+
+# and a value the serializer does not write
+statement error
+SELECT CAST({'x': '{"a": 1, "A": 2}'::JSON::VARIANT, 'b': '\x01'::BLOB}::VARIANT AS VARCHAR);
+----
+duplicate name "a" in struct
+
 # the other casts of such an object are as before
 query I
 SELECT CAST(v AS JSON) FROM t WHERE id = 1;

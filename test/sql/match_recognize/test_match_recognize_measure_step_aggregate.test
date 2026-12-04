@@ -75,6 +75,14 @@ SELECT * FROM s MATCH_RECOGNIZE (
 ----
 <REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
 
+# a FIRST() or LAST() that is only a part of what the step reads is refused as well
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}(1 + LAST(A.v)) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*so it cannot be part of a window function.*
+
 # an aggregate over a column of the input belongs to the step also when a subquery is written around it
 statement error
 SELECT * FROM s MATCH_RECOGNIZE (
@@ -102,6 +110,16 @@ SELECT (
 ----
 <REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
 
+# without a subquery around it, an aggregate over a column that only an enclosing query has is the step's too
+statement error
+SELECT (
+    SELECT p FROM s MATCH_RECOGNIZE (
+        ORDER BY id MEASURES {step}(sum(z)) AS p PATTERN (A+) DEFINE A AS TRUE
+    )
+) FROM (VALUES (100), (200)) o(z);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
 # next to other measures and with a partition
 statement error
 SELECT * FROM s MATCH_RECOGNIZE (
@@ -110,6 +128,21 @@ SELECT * FROM s MATCH_RECOGNIZE (
 );
 ----
 <REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+# an aggregate in the PARTITION BY or the ORDER BY of the clause stays refused next to a step
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    PARTITION BY sum(v) ORDER BY id MEASURES {step}(v) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of.*
+
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY sum(v) MEASURES {step}(v) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of.*
 
 # without an order these returned one row for a match of three
 statement error
@@ -179,7 +212,18 @@ SELECT id, p FROM s MATCH_RECOGNIZE (
 2	30
 3	NULL
 
-# an aggregate over a column that only an enclosing query has is that query's
+# it stays the subquery's own when it reads a column of the step's row next to one of its own
+query II
+SELECT id, p FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES PREV((SELECT sum(x + v) FROM (SELECT id AS x FROM s) q)) AS p ALL ROWS PER MATCH
+    PATTERN (A+) DEFINE A AS TRUE
+) ORDER BY id;
+----
+1	NULL
+2	36
+3	66
+
+# inside a subquery, an aggregate over a column that only an enclosing query has is that query's
 query I
 SELECT (
     SELECT p FROM s MATCH_RECOGNIZE (

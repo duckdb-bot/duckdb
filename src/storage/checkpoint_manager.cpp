@@ -299,7 +299,10 @@ void SingleFileCheckpointWriter::CreateCheckpoint() {
 	        ]
 	    }
 	 */
-	BinarySerializer serializer(*metadata_writer, SerializationOptions(db));
+	SerializationOptions serialization_options(db);
+	// these entries are committed already, so a cast target that fails to default bind is written back unbound
+	serialization_options.serialize_unbound_cast_targets = true;
+	BinarySerializer serializer(*metadata_writer, serialization_options);
 	serializer.Begin();
 	serializer.WriteList(100, "catalog_entries", catalog_entries.size(), [&](Serializer::List &list, idx_t i) {
 		auto &entry = catalog_entries[i];

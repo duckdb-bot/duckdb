@@ -18,9 +18,9 @@ static unique_ptr<Expression> AddCastExpressionInternal(unique_ptr<Expression> e
 		return expr;
 	}
 	auto &expr_type = expr->GetReturnType();
-	// two lists with the same child type need no cast, unless they are the states of two aggregates
-	bool both_states = expr_type.IsAggregateState() && target_type.IsAggregateState();
-	if (target_type.id() == LogicalTypeId::LIST && expr_type.id() == LogicalTypeId::LIST && !both_states) {
+	// two lists with the same child type need no cast, unless one of them is an aggregate state
+	bool has_state = expr_type.IsAggregateState() || target_type.IsAggregateState();
+	if (target_type.id() == LogicalTypeId::LIST && expr_type.id() == LogicalTypeId::LIST && !has_state) {
 		auto &target_list = ListType::GetChildType(target_type);
 		auto &expr_list = ListType::GetChildType(expr_type);
 		if (target_list.id() == LogicalTypeId::ANY || expr_list == target_list) {

@@ -125,6 +125,35 @@ SELECT (SELECT finalize(st) FROM list_states), (SELECT finalize(st) FROM median_
 ----
 [1, 2, 3]	2.0
 
+# a state with a list layout casts to a plain list and back, as the other layouts do
+
+query T
+SELECT typeof((list(k) EXPORT_STATE)::INTEGER[]) FROM docs;
+----
+INTEGER[]
+
+statement ok
+INSERT INTO median_states SELECT (list(k + 10) EXPORT_STATE)::INTEGER[] FROM docs;
+
+statement ok
+INSERT INTO list_states SELECT (median(k + 10) EXPORT_STATE)::INTEGER[] FROM docs;
+
+statement ok
+INSERT INTO list_states VALUES ([7, 8]);
+
+query I
+SELECT finalize(st) FROM median_states ORDER BY 1;
+----
+2.0
+12.0
+
+query I
+SELECT finalize(st) FROM list_states ORDER BY 1;
+----
+[1, 2, 3]
+[7, 8]
+[11, 12, 13]
+
 # min and max of a string under a collation have another state
 
 statement ok

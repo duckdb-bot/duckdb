@@ -29,6 +29,12 @@ SELECT finalize(combine(list(k ORDER BY j ASC NULLS LAST) EXPORT_STATE, list(k O
 ----
 Cannot COMBINE aggregate states of "list" that were created with a different ORDER BY: [{'column': 1, 'order': ASCENDING NULLS LAST}] <> [{'column': 1, 'order': ASCENDING NULLS LAST}, {'column': 0, 'order': ASCENDING NULLS LAST}]
 
+# one ORDER BY text, where the key is the aggregated column on the left only
+statement error
+SELECT finalize(combine(list(j ORDER BY j ASC NULLS LAST) EXPORT_STATE, list(k ORDER BY j ASC NULLS LAST) EXPORT_STATE)) FROM docs;
+----
+created with a different ORDER BY: [{'column': 0, 'order': ASCENDING NULLS LAST}] <> [{'column': 1, 'order': ASCENDING NULLS LAST}]
+
 # an order on one side only
 statement error
 SELECT finalize(combine(list(k ORDER BY k ASC NULLS LAST) EXPORT_STATE, list(k) EXPORT_STATE)) FROM docs;
@@ -57,6 +63,18 @@ SELECT finalize(combine(list(k ORDER BY k ASC NULLS LAST) EXPORT_STATE, min(k) E
 ----
 Cannot COMBINE aggregate states from different functions, list(INTEGER ORDER BY [{'column': 0, 'order': ASCENDING NULLS LAST}]) <> min(INTEGER)
 
+# two aggregates, one with a constant parameter
+statement error
+SELECT finalize(combine(string_agg(v, ',') EXPORT_STATE, min(v) EXPORT_STATE)) FROM docs;
+----
+from different functions, string_agg({'type': VARCHAR, 'value': NULL}, {'type': VARCHAR, 'value': ','}) <> min(VARCHAR)
+
+# two aggregates, one that takes any type and one without parameters
+statement error
+SELECT finalize(combine(count(k) EXPORT_STATE, count(*) EXPORT_STATE)) FROM docs;
+----
+from different functions, count(ANY) <> count_star()
+
 # a state and a value that is no state
 statement error
 SELECT finalize(combine(min(k) EXPORT_STATE, 5)) FROM docs;
@@ -74,8 +92,26 @@ SELECT finalize(combine(string_agg(v, '|' ORDER BY k ASC NULLS LAST) EXPORT_STAT
 ----
 that were created with different parameters
 
+# a parameter list of types beside one of type and value pairs, with an order on one side only
+statement error
+SELECT finalize(combine(string_agg(v ORDER BY k ASC NULLS LAST) EXPORT_STATE, string_agg(v, ',') EXPORT_STATE)) FROM docs;
+----
+that were created with different parameters
+
 # the same order combines
 query I
 SELECT finalize(combine(list(k ORDER BY k DESC NULLS LAST) EXPORT_STATE, list(k ORDER BY k DESC NULLS LAST) EXPORT_STATE)) FROM docs;
 ----
 [3, 3, 2, 2, 1, 1]
+
+# a null order that is not written is the one of the setting
+statement ok
+SET default_null_order = 'nulls_first';
+
+statement error
+SELECT finalize(combine(list(k ORDER BY k ASC NULLS LAST) EXPORT_STATE, list(k ORDER BY k ASC) EXPORT_STATE)) FROM docs;
+----
+created with a different ORDER BY: [{'column': 0, 'order': ASCENDING NULLS LAST}] <> [{'column': 0, 'order': ASCENDING NULLS FIRST}]
+
+statement ok
+RESET default_null_order;

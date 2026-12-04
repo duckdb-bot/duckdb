@@ -426,6 +426,10 @@ void CheckpointReader::LoadCheckpoint(CatalogTransaction transaction, MetadataRe
 	});
 	deserializer.End();
 	deserializer.Unset<Catalog>();
+	// every index entry has taken the index storage info of its name by now
+	for (auto &index : indexes_without_storage_info) {
+		index.get().GetDataTableInfo().VerifyIndexStorageInfosTaken(index.get().name);
+	}
 }
 
 MetadataManager &SingleFileCheckpointReader::GetMetadataManager() {
@@ -721,6 +725,8 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 		// Read older duckdb files.
 		index_storage_info.name = index.name;
 		index_storage_info.root_block_ptr = root_block_pointer;
+		// The table data of these files holds the same root block pointer.
+		table_info->RemoveIndexStorageInfo(root_block_pointer);
 	} else if (table_info->HasIndexStorageInfo(index.name)) {
 		// Extract the matching index storage info (moves it out of the stored collection).
 		index_storage_info = table_info->ExtractIndexStorageInfo(index.name);
@@ -730,6 +736,7 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 		// table stays readable, and modifying it raises an error that asks to create the index again.
 		index_storage_info.name = index.name;
 		storage_missing = true;
+		indexes_without_storage_info.push_back(index);
 	}
 	D_ASSERT(!index_storage_info.name.empty());
 

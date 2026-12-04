@@ -88,6 +88,26 @@ IndexStorageInfo DataTableInfo::ExtractIndexStorageInfo(const Identifier &name) 
 	throw DataCorruptionException("corrupt database file - index entry %s without index storage info", name);
 }
 
+void DataTableInfo::RemoveIndexStorageInfo(const BlockPointer &root_block_ptr) {
+	for (idx_t i = 0; i < index_storage_infos.size(); i++) {
+		auto &stored_ptr = index_storage_infos[i].root_block_ptr;
+		if (stored_ptr.block_id == root_block_ptr.block_id && stored_ptr.offset == root_block_ptr.offset) {
+			index_storage_infos.erase_at(i);
+			return;
+		}
+	}
+}
+
+void DataTableInfo::VerifyIndexStorageInfosTaken(const Identifier &index_name) const {
+	for (auto &index_storage_info : index_storage_infos) {
+		if (index_storage_info.IsValid()) {
+			// the index data belongs to no index entry
+			throw DataCorruptionException("corrupt database file - index entry %s without index storage info",
+			                              index_name);
+		}
+	}
+}
+
 DataTable::DataTable(AttachedDatabase &db, shared_ptr<TableIOManager> table_io_manager_p,
                      vector<Identifier> schema_path, Identifier table, vector<ColumnDefinition> column_definitions_p,
                      unique_ptr<PersistentTableData> data)

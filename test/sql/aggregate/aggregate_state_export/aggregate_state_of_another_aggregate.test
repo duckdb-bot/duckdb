@@ -316,6 +316,13 @@ INSERT INTO union_states SELECT sum(k) EXPORT_STATE FROM docs;
 ----
 can't be implicitly cast to any of the union member types
 
+# a union value keeps its member name, and that member takes no state of another aggregate
+
+statement error
+INSERT INTO union_states SELECT union_value(a := max(k + 30) EXPORT_STATE) FROM docs;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
 query III
 SELECT union_tag(v), finalize(v.a), finalize(v.b) FROM union_states ORDER BY ALL;
 ----

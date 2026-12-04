@@ -1,0 +1,1437 @@
+# name: test/sql/function/list/lambdas/macro_argument_names.test
+# description: A name in a macro argument refers to what it refers to at the macro call, also in a lambda of the macro
+# group: [lambdas]
+
+statement ok
+CREATE MACRO addn(l, n) AS list_transform(l, lambda x: x + n);
+
+statement ok
+CREATE TABLE c AS SELECT 100 AS x;
+
+statement ok
+CREATE TABLE cy AS SELECT 100 AS y;
+
+# a column with the name of the lambda parameter
+
+query II
+SELECT x, addn([1, 2], x) FROM c WHERE addn([1, 2], x) = [101, 102];
+----
+100	[101, 102]
+
+query I
+SELECT count(*) FROM c WHERE addn([1, 2], x) = [2, 4];
+----
+0
+
+query I
+SELECT count(*) FROM c JOIN (SELECT 1 AS k) d ON addn([1, 2], x) = [101, 102];
+----
+1
+
+query I
+SELECT d.k FROM c LEFT JOIN (SELECT 1 AS k) d ON addn([1, 2], x) = [2, 4];
+----
+NULL
+
+query I
+SELECT (SELECT count(*) FROM c WHERE addn([1, 2], x) = [101, 102]);
+----
+1
+
+query I
+SELECT EXISTS (SELECT 1 FROM c WHERE addn([1, 2], x) = [101, 102]);
+----
+true
+
+query I
+SELECT k FROM (SELECT count(*) AS k FROM c WHERE addn([1, 2], x) = [101, 102]);
+----
+1
+
+# a column of an enclosing query
+
+query I
+SELECT (SELECT count(*) FROM (SELECT 1 AS k) d WHERE addn([1, 2], x) = [101, 102]) FROM c;
+----
+1
+
+query I
+SELECT (SELECT addn([1, 2], x)) FROM c;
+----
+[101, 102]
+
+# an argument that is more than the name
+
+query IIIII
+SELECT addn([1, 2], x + 0), addn([1, 2], (x)), addn([1, 2], x::BIGINT), addn([1, 2], "x"), addn([1, 2], n := x)
+FROM c
+WHERE addn([1, 2], x + 0) = [101, 102]
+  AND addn([1, 2], (x)) = [101, 102]
+  AND addn([1, 2], x::BIGINT) = [101, 102]
+  AND addn([1, 2], "x") = [101, 102]
+  AND addn([1, 2], n := x) = [101, 102];
+----
+[101, 102]	[101, 102]	[101, 102]	[101, 102]	[101, 102]
+
+query I
+SELECT count(*) FROM c WHERE addn([1, 2], CASE WHEN x > 0 THEN coalesce(x, 0) ELSE 0 END) = [101, 102];
+----
+1
+
+# a call on the name
+
+query I
+SELECT count(*) FROM c WHERE addn([1, 2], x.abs()) = [101, 102];
+----
+1
+
+# a field of the name
+
+statement ok
+CREATE TABLE cs AS SELECT {'a': 100} AS x;
+
+query I
+SELECT count(*) FROM cs WHERE addn([1, 2], x.a) = [101, 102];
+----
+1
+
+# a column of a USING join
+
+query I
+SELECT count(*) FROM c JOIN (SELECT 100 AS x) d USING (x) WHERE addn([1, 2], x) = [101, 102];
+----
+1
+
+# a name that is ambiguous at the call
+
+statement error
+SELECT count(*) FROM c, (SELECT 100 AS x) d WHERE addn([1, 2], x) = [101, 102];
+----
+Ambiguous reference to column name "x"
+
+# the parameter of a lambda around the call
+
+query II
+SELECT list_transform([10, 20], lambda x: addn([1, 2], x)), list_transform([10, 20], lambda z: addn([1, 2], z));
+----
+[[11, 12], [21, 22]]	[[11, 12], [21, 22]]
+
+query I
+SELECT list_transform([[10], [20]], lambda x: list_transform(x, lambda x: addn([1, 2], x)));
+----
+[[[11, 12]], [[21, 22]]]
+
+query I
+SELECT list_transform([10, 20], lambda x: list_transform([1], lambda y: addn([1, 2], x)));
+----
+[[[11, 12]], [[21, 22]]]
+
+query I
+SELECT count(*) FROM c WHERE list_transform([1, 2], lambda x: addn([x], x)[1]) = [2, 4];
+----
+1
+
+# a select list alias
+
+query II
+SELECT y AS x, addn([1, 2], x) FROM cy;
+----
+100	[101, 102]
+
+query I
+SELECT y AS x FROM cy WHERE addn([1, 2], x) = [101, 102];
+----
+100
+
+query I
+SELECT y AS x FROM cy GROUP BY ALL HAVING addn([1, 2], x) = [101, 102];
+----
+100
+
+query I
+SELECT y AS x FROM cy QUALIFY row_number() OVER () = 1 AND addn([1, 2], x) = [101, 102];
+----
+100
+
+# a name that refers to nothing at the call is not found
+
+statement error
+SELECT addn([1, 2], x);
+----
+Referenced column "x"
+
+# the select alias of the same item cannot be referenced
+
+statement error
+SELECT addn([1, 2], x) AS x;
+----
+cannot be referenced before it is defined
+
+# an alias in an expression of the GROUP BY cannot be referenced either
+
+statement error
+SELECT y AS x, addn([1, 2], x) AS r FROM cy GROUP BY x, r;
+----
+aliases cannot be used as part of an expression in the GROUP BY
+
+# other statements
+
+statement ok
+CREATE TABLE u AS SELECT 100 AS x, NULL::INTEGER[] AS r;
+
+statement ok
+UPDATE u SET r = addn([1, 2], x) WHERE addn([1, 2], x) = [101, 102];
+
+query II
+SELECT x, r FROM u;
+----
+100	[101, 102]
+
+query I
+UPDATE u SET x = x RETURNING addn([1, 2], x);
+----
+[101, 102]
+
+statement ok
+DELETE FROM u WHERE addn([1, 2], x) = [2, 4];
+
+query I
+SELECT count(*) FROM u;
+----
+1
+
+# other lambdas in the macro
+
+statement ok
+CREATE MACRO keepn(l, n) AS list_filter(l, lambda x: x < n);
+
+query I
+SELECT count(*) FROM c WHERE keepn([1, 200], x) = [1];
+----
+1
+
+statement ok
+CREATE MACRO sumn(l, n) AS list_reduce(l, lambda acc, x: acc + x + n);
+
+query I
+SELECT count(*) FROM c WHERE sumn([1, 2], x) = 103;
+----
+1
+
+statement ok
+CREATE TABLE ci AS SELECT 100 AS i;
+
+statement ok
+CREATE MACRO addi(l, n) AS list_transform(l, lambda x, i: x + i + n);
+
+query I
+SELECT count(*) FROM ci WHERE addi([1, 2], i) = [102, 104];
+----
+1
+
+statement ok
+CREATE MACRO nested(l, n) AS list_transform(l, lambda y: list_transform([y], lambda x: x + n));
+
+query II
+SELECT (SELECT count(*) FROM c WHERE nested([1, 2], x) = [[101], [102]]),
+       (SELECT count(*) FROM cy WHERE nested([1, 2], y) = [[101], [102]]);
+----
+1	1
+
+statement ok
+CREATE MACRO compn(l, n) AS [x + n FOR x IN l];
+
+query I
+SELECT count(*) FROM c WHERE compn([1, 2], x) = [101, 102];
+----
+1
+
+statement ok
+CREATE MACRO lsum(l, n) AS list_transform(l, lambda x: list_sum(n) + x);
+
+query I
+SELECT count(*) FROM (SELECT [1, 2] AS x) WHERE lsum([10], x) = [13];
+----
+1
+
+statement ok
+CREATE MACRO subn(l, n) AS (SELECT list_transform(l, lambda x: x + n));
+
+query I
+SELECT count(*) FROM c WHERE subn([1, 2], x) = [101, 102];
+----
+1
+
+# a lambda as argument
+
+statement ok
+CREATE MACRO applyn(l, f) AS list_transform(l, lambda x: list_transform([x], f)[1]);
+
+query I
+SELECT count(*) FROM c WHERE applyn([1, 2], lambda y: y + x) = [101, 102];
+----
+1
+
+query I
+SELECT count(*) FROM c WHERE applyn([1, 2], lambda x: x + 1) = [2, 3];
+----
+1
+
+# a macro in a macro
+
+statement ok
+CREATE MACRO passn(l, x) AS addn(l, x);
+
+query II
+SELECT (SELECT count(*) FROM c WHERE passn([1, 2], x) = [101, 102]),
+       (SELECT count(*) FROM cy WHERE passn([1, 2], y) = [101, 102]);
+----
+1	1
+
+statement ok
+CREATE MACRO inn(l, m) AS list_transform(l, lambda x: addn([x], m)[1]);
+
+query I
+SELECT count(*) FROM c WHERE inn([1, 2], x) = [101, 102];
+----
+1
+
+# a table macro
+
+statement ok
+CREATE MACRO taddn(l, n) AS TABLE SELECT list_transform(l, lambda x: x + n) AS r;
+
+query I
+SELECT (SELECT r FROM taddn([1, 2], x)) FROM c;
+----
+[101, 102]
+
+query I
+SELECT t.r FROM c, taddn([1, 2], x) t;
+----
+[101, 102]
+
+# a function without parentheses
+
+statement ok
+CREATE MACRO adduser(l, n) AS list_transform(l, lambda "user": "user" || n);
+
+query I
+SELECT adduser(['a'], user) = ['a' || user];
+----
+true
+
+# a group by alias
+
+query I
+SELECT y AS x FROM cy GROUP BY x HAVING addn([1, 2], x) = [101, 102];
+----
+100
+
+query I
+SELECT count(*) FROM c WHERE addn([1, 2], x) = [101, 102] GROUP BY addn([1, 2], x);
+----
+1
+
+# a lateral subquery, a value list and a recursive query
+
+query I
+SELECT r FROM c, LATERAL (SELECT addn([1, 2], x) AS r);
+----
+[101, 102]
+
+query I
+SELECT x FROM (VALUES (100)) v(x) WHERE addn([1, 2], x) = [101, 102];
+----
+100
+
+query I
+WITH RECURSIVE r(x) AS (
+	SELECT 100
+	UNION ALL
+	SELECT x + 1 FROM r WHERE x < 101 AND addn([1], x) = [101]
+)
+SELECT count(*) FROM r;
+----
+2
+
+# a prepared statement and a view
+
+statement ok
+PREPARE p AS SELECT count(*) FROM c WHERE addn([1, 2], x) = $1;
+
+query I
+EXECUTE p([101, 102]);
+----
+1
+
+statement ok
+CREATE VIEW v AS SELECT x FROM c WHERE addn([1, 2], x) = [101, 102];
+
+query I
+SELECT x FROM v;
+----
+100
+
+# the row of a table
+
+statement ok
+CREATE MACRO rown(l, n) AS list_transform(l, lambda x: n.a + x);
+
+query I
+SELECT count(*) FROM (SELECT 100 AS a) x WHERE rown([1, 2], x) = [101, 102];
+----
+1
+
+# the name in another case and a quoted name
+
+statement ok
+CREATE MACRO addu(l, n) AS list_transform(l, lambda X: X + n);
+
+query I
+SELECT count(*) FROM c WHERE addu([1, 2], x) = [101, 102];
+----
+1
+
+statement ok
+CREATE TABLE cq AS SELECT 100 AS "a b";
+
+statement ok
+CREATE MACRO addq(l, n) AS list_transform(l, lambda "a b": "a b" + n);
+
+query I
+SELECT count(*) FROM cq WHERE addq([1, 2], "a b") = [101, 102];
+----
+1
+
+# both parameters of a lambda
+
+statement ok
+CREATE TABLE cxy AS SELECT 100 AS x, 1000 AS y;
+
+statement ok
+CREATE MACRO addxy(l, n) AS list_transform(l, lambda x, y: x + y + n);
+
+query I
+SELECT count(*) FROM cxy WHERE addxy([1, 2], x + y) = [1102, 1104];
+----
+1
+
+# a reduce with an initial value and an invoke
+
+statement ok
+CREATE MACRO redn(l, n) AS list_reduce(l, lambda acc, x: acc + x + n, 0);
+
+query I
+SELECT count(*) FROM c WHERE redn([1, 2], x) = 203;
+----
+1
+
+statement ok
+CREATE MACRO inv(n) AS invoke(lambda x: x + n, 1);
+
+query I
+SELECT count(*) FROM c WHERE inv(x) = 101;
+----
+1
+
+# what the lambda does with its parameter stays the same
+
+statement ok
+CREATE MACRO shadow(l, n) AS list_transform(l, lambda x: list_transform([x], lambda x: x + n)[1]);
+
+query I
+SELECT count(*) FROM c WHERE shadow([1, 2], x) = [101, 102];
+----
+1
+
+statement ok
+CREATE MACRO outerp(l, n) AS list_transform(l, lambda x: list_transform([10], lambda y: x + y + n)[1]);
+
+query I
+SELECT count(*) FROM c WHERE outerp([1, 2], x) = [111, 112];
+----
+1
+
+statement ok
+CREATE MACRO fieldn(l, n) AS list_transform(l, lambda x: x.a + n);
+
+query I
+SELECT count(*) FROM c WHERE fieldn([{'a': 1}], x) = [101];
+----
+1
+
+statement ok
+CREATE MACRO absn(l, n) AS list_transform(l, lambda x: x.abs() + n);
+
+query I
+SELECT count(*) FROM c WHERE absn([-1], x) = [101];
+----
+1
+
+statement ok
+CREATE MACRO subscriptn(l, n) AS list_transform(l, lambda x: x[1] + n);
+
+query I
+SELECT count(*) FROM c WHERE subscriptn([[1]], x) = [101];
+----
+1
+
+# a macro in a lambda of a macro that is called in a lambda
+
+query I
+SELECT list_transform([10, 20], lambda x: inn([1, 2], x));
+----
+[[11, 12], [21, 22]]
+
+# a table macro whose lambda calls a function on its parameter
+
+statement ok
+CREATE MACRO tabsn(l, n) AS TABLE SELECT list_transform(l, lambda x: x.abs() + n) AS r;
+
+query I
+SELECT t.r FROM c, tabsn([-1], x) t;
+----
+[101]
+
+# the parameter only gets another name when an argument that the lambda uses holds that name
+
+statement ok
+CREATE MACRO tname(l, n) AS TABLE SELECT list_transform(l, lambda x: x + n);
+
+statement ok
+CREATE TABLE cn AS SELECT [1, 2] AS l, 5 AS k, 100 AS x;
+
+statement ok
+CREATE TABLE cl AS SELECT [1, 2] AS x, 5 AS k;
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, tname(l, k) t);
+----
+list_transform(l, (lambda x: (x + k)))
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cl, tname(x, k) t);
+----
+list_transform(x, (lambda x: (x + k)))
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, tname(l, x) t);
+----
+list_transform(l, (lambda __lambda_x: (__lambda_x + x)))
+
+query I
+SELECT t.* FROM cn, tname(l, x) t;
+----
+[101, 102]
+
+# a lambda of the argument that declares the name keeps it, and so does a lambda that hides a macro parameter
+
+statement ok
+CREATE MACRO tapply(l, f) AS TABLE SELECT list_transform(l, lambda x: list_transform([x], f));
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, tapply(l, lambda x: x) t);
+----
+list_transform(l, (lambda x: list_transform(list_value(x), (lambda x: x))))
+
+query I
+SELECT t.* FROM cn, tapply(l, lambda y: y + x) t;
+----
+[[101], [102]]
+
+statement ok
+CREATE MACRO thide(l, x) AS TABLE SELECT list_transform(l, lambda x: x);
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, thide(l, x) t);
+----
+list_transform(l, (lambda x: x))
+
+statement ok
+CREATE TABLE marker_t AS SELECT 7 AS "0_macro_argument0";
+
+statement ok
+CREATE MACRO tmarker(n) AS TABLE SELECT list_transform([1], lambda x: x + "0_macro_argument0") FROM marker_t;
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, tmarker(x) t);
+----
+list_transform(list_value(1), (lambda x: (x + "0_macro_argument0")))
+
+statement ok
+CREATE MACRO thideinner(l, y) AS TABLE SELECT list_transform(l, lambda x: list_transform([x], lambda y: y));
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT t.* FROM cn, thideinner(l, x) t);
+----
+list_transform(l, (lambda x: list_transform(list_value(x), (lambda y: y))))
+
+# the new name is one that the lambda and the arguments do not use
+
+statement ok
+CREATE TABLE fresh AS SELECT 100 AS x, 1000 AS __lambda_x;
+
+statement ok
+CREATE MACRO freshn(l, n) AS list_transform(l, lambda x: x + n + __lambda_x);
+
+query I
+SELECT count(*) FROM fresh WHERE freshn([1, 2], x) = [1101, 1102];
+----
+1
+
+query I
+SELECT count(*) FROM fresh WHERE addn([1, 2], x + __lambda_x) = [1101, 1102];
+----
+1
+
+query I
+SELECT count(*) FROM fresh WHERE addn([1, 2], x + __lambda_x.abs()) = [1101, 1102];
+----
+1
+
+statement ok
+DROP MACRO freshn;
+
+# the new name is not one that a lambda of the query around the call has
+
+query I
+SELECT count(*) FROM c WHERE list_transform([7], lambda __lambda_x: addn([1], x + __lambda_x)) = [[108]];
+----
+1
+
+# nor a select alias, which another alias can bring into the lambda
+
+query I
+SELECT count(*)
+FROM (SELECT 1000 AS __lambda_x, __lambda_x + 0 AS al FROM c WHERE addn([1, 2], x + al) = [1101, 1102]);
+----
+1
+
+# nor the name of a schema that an argument calls a function of
+
+statement ok
+CREATE SCHEMA __lambda_x;
+
+statement ok
+CREATE MACRO __lambda_x.plus_ten(v) AS v + 10;
+
+statement ok
+CREATE MACRO plus_ten(v) AS v + 1;
+
+query I
+SELECT count(*) FROM c WHERE addn([1], x + __lambda_x.plus_ten(0)) = [111];
+----
+1
+
+statement ok
+DROP SCHEMA __lambda_x CASCADE;
+
+statement ok
+DROP MACRO plus_ten;
+
+# a function in a schema with the name of the parameter stays that function
+
+statement ok
+CREATE SCHEMA x;
+
+statement ok
+CREATE MACRO x.only_here(a) AS a + 1000;
+
+statement ok
+CREATE MACRO schemacall(l, n) AS list_transform(l, lambda x: x.only_here(1) + n);
+
+query II
+SELECT schemacall([0], 5), schemacall([0], x) FROM c WHERE schemacall([0], x) = [1101];
+----
+[1006]	[1101]
+
+# a table with the name of the parameter keeps its column in the lambda, with any argument
+
+statement ok
+CREATE TABLE xt AS SELECT 5 AS a, 100 AS b;
+
+query III
+SELECT fieldn([{'a': 1}], 7), fieldn([{'a': 1}], x.b), fieldn([1], x.b) FROM xt x;
+----
+[12]	[105]	[105]
+
+query I
+SELECT count(*) FROM xt x WHERE fieldn([{'a': 1}], x.b) = [105];
+----
+1
+
+query II
+SELECT fieldn([{'a': 1}], invoke(lambda x: x + 100, 0)), fieldn([{'a': 1}], invoke(lambda z: z + 100, 0)) FROM xt x;
+----
+[105]	[105]
+
+statement ok
+CREATE MACRO fieldcall(l, n) AS list_transform(l, lambda x: x.a.abs() + n);
+
+query II
+SELECT fieldcall([{'a': -1}], 7), fieldcall([{'a': -1}], x.b) FROM xt x;
+----
+[12]	[105]
+
+# and a column with the name of the parameter is read at the call
+
+statement ok
+CREATE TABLE xx AS SELECT 5 AS a, 100 AS x;
+
+query I
+SELECT count(*) FROM xx x WHERE fieldn([{'a': 1}], x) = [105];
+----
+1
+
+# a table of the call that has the new name of the parameter keeps out of the lambda
+
+query II
+SELECT fieldn([{'a': 1}], 100), fieldn([{'a': 1}], x.only_here(-900)) FROM xt __lambda_x;
+----
+[101]	[101]
+
+query I
+SELECT count(*) FROM xt __lambda_x WHERE fieldn([{'a': 1}], x.only_here(-900)) = [101];
+----
+1
+
+query I
+SELECT fieldn([{'a': 1}], x.only_here(-900))
+FROM (SELECT {'a': 5} AS __lambda_x) t1 JOIN (SELECT {'a': 5} AS __lambda_x) t2 USING (__lambda_x);
+----
+[101]
+
+# a table in a schema that has the new name keeps its column as well
+
+statement ok
+CREATE SCHEMA __lambda_x;
+
+statement ok
+CREATE TABLE __lambda_x.a AS SELECT 5 AS b;
+
+statement ok
+CREATE MACRO deepfield(l, n) AS list_transform(l, lambda x: x.a.b + n);
+
+query II
+SELECT deepfield([{'a': {'b': 1}}], 100), deepfield([{'a': {'b': 1}}], x.only_here(-900)) FROM __lambda_x.a;
+----
+[101]	[101]
+
+statement ok
+DROP SCHEMA __lambda_x CASCADE;
+
+statement ok
+CREATE MACRO freshfield(l, n) AS list_transform(l, lambda x: x.a + n + __lambda_x);
+
+query I
+SELECT freshfield([{'a': 1}], x.only_here(-900)) FROM (SELECT 5 AS a, 0 AS __lambda_x) __lambda_x_1;
+----
+[101]
+
+statement ok
+DROP MACRO freshfield;
+
+# two tables of the call that have the new name do not make the call fail
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE TABLE s1.__lambda_x AS SELECT 5 AS a;
+
+statement ok
+CREATE TABLE s2.__lambda_x AS SELECT 6 AS a;
+
+query II
+SELECT fieldn([{'a': 1}], 100), fieldn([{'a': 1}], x.only_here(-900)) FROM s1.__lambda_x, s2.__lambda_x;
+----
+[101]	[101]
+
+query I
+SELECT count(*) FROM s1.__lambda_x, s2.__lambda_x WHERE fieldn([{'a': 1}], x.only_here(-900)) = [101];
+----
+1
+
+# nor do two tables of an enclosing query that have the name of the parameter
+
+statement ok
+CREATE TABLE s1.x AS SELECT 5 AS a;
+
+statement ok
+CREATE TABLE s2.x AS SELECT 6 AS a;
+
+query I
+SELECT (SELECT fieldn([{'a': 1}], x.only_here(-900))) FROM s1.x, s2.x;
+----
+[101]
+
+statement ok
+DROP TABLE s1.x;
+
+statement ok
+DROP TABLE s2.x;
+
+# a macro can hold a name of the query in a lambda of its own, and the new name stays away from it
+
+statement ok
+CREATE TABLE ch AS SELECT 1000 AS __lambda_x, 10 AS x;
+
+statement ok
+CREATE MACRO hidden(l, n) AS list_transform(l, lambda z: z + n + __lambda_x);
+
+statement ok
+CREATE MACRO outer_new(l, n) AS list_transform(l, lambda x: x + n + hidden([2], 0)[1]);
+
+query II
+SELECT outer_new([1], 100), outer_new([1], x.only_here(-900)) FROM ch;
+----
+[1103]	[1103]
+
+query I
+SELECT count(*) FROM ch WHERE outer_new([1], x.only_here(-900)) = [1103];
+----
+1
+
+query I
+SELECT count(*) FROM ch WHERE addn([1], x.only_here(-900) + hidden([2], 0)[1]) = [1103];
+----
+1
+
+# a macro that has the name only in a query of its own does not keep it, nor does a table macro
+
+statement ok
+CREATE MACRO owner() AS (SELECT count(*) FROM c WHERE x = 100);
+
+statement ok
+CREATE MACRO towner() AS TABLE SELECT x FROM c;
+
+query I
+SELECT count(*) FROM ch WHERE addn([1], x) = [11];
+----
+1
+
+# a macro that has a parameter of the name and uses it, also as the start of a field or of a call on it, does not
+# keep the name
+
+statement ok
+CREATE MACRO field_of(x) AS x.a;
+
+statement ok
+CREATE MACRO method_on(x) AS x.abs();
+
+query I
+SELECT count(*) FROM ch WHERE addn([1], x) = [11];
+----
+1
+
+# and a macro can hold the name of the parameter, which it then reads. The parameter keeps its name as long as
+# such a macro exists
+
+statement ok
+CREATE MACRO hidden_old(l, n) AS list_transform(l, lambda z: z + n + x);
+
+statement ok
+CREATE MACRO outer_old(l, n) AS list_transform(l, lambda x: x + n + hidden_old([2], 0)[1]);
+
+query II
+SELECT outer_old([1], 100), outer_old([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+statement ok
+DROP MACRO hidden_old;
+
+# an enclosing query with a table of that name is asked when the parameter has no such field
+
+query II
+SELECT (SELECT fieldn([1], 7)), (SELECT fieldn([1], x.b)) FROM xt x;
+----
+[12]	[105]
+
+# in a subquery of the macro the parameter goes before a table of the call
+
+statement ok
+CREATE MACRO subfield(l, n) AS (SELECT list_transform(l, lambda x: x.a + n));
+
+query I
+SELECT subfield([{'a': 1}], 7) FROM xt x;
+----
+[8]
+
+# a table of the macro's own query with the name of the parameter keeps its column
+
+statement ok
+CREATE MACRO ownfrom(l, n) AS (SELECT list_transform(l, lambda x: x.a + n) FROM xt x);
+
+query III
+SELECT ownfrom([{'a': 1}], 100), ownfrom([{'a': 1}], x.b), ownfrom([1], x.b) FROM xt x;
+----
+[105]	[105]	[105]
+
+statement ok
+CREATE MACRO townfrom(l, n) AS TABLE SELECT list_transform(l, lambda x: x.a + n) AS r FROM xt x;
+
+query I
+SELECT r FROM townfrom([{'a': 1}], 100);
+----
+[105]
+
+query II
+SELECT (SELECT t.r FROM townfrom([{'a': 1}], x.b) t), (SELECT t.r FROM townfrom([1], x.b) t) FROM xt x;
+----
+[105]	[105]
+
+# the same without a table of that name in the query of the call
+
+query II
+SELECT ownfrom([{'a': 1}], x.only_here(-900)), subfield([{'a': 1}], x.only_here(-900));
+----
+[105]	[101]
+
+query I
+SELECT r FROM townfrom([{'a': 1}], x.only_here(-900));
+----
+[105]
+
+# a table in a schema with the name of the parameter, read in a subquery of the macro and in a table macro
+
+statement ok
+CREATE TABLE x.t AS SELECT {'b': 5} AS a, 100 AS k;
+
+statement ok
+CREATE MACRO schemasub(l, n) AS (SELECT list_transform(l, lambda x: x.t.a.b + n));
+
+query II
+SELECT schemasub([1], 100), schemasub([1], x.t.k) FROM x.t;
+----
+[105]	[105]
+
+statement ok
+CREATE MACRO schematable(l, n) AS TABLE SELECT list_transform(l, lambda x: x.t.a.b + n) AS r;
+
+query II
+SELECT (SELECT r FROM schematable([1], 100)), (SELECT r FROM schematable([1], x.t.k)) FROM x.t;
+----
+[105]	[105]
+
+# a function in a schema of a database, named as the parameter and its field, stays that function
+
+statement ok
+ATTACH ':memory:' AS y;
+
+statement ok
+CREATE SCHEMA y.a;
+
+statement ok
+CREATE MACRO y.a.abs() AS 1000;
+
+statement ok
+CREATE MACRO dbcall(l, n) AS list_transform(l, lambda y: y.a.abs() + n);
+
+statement ok
+CREATE TABLE cb AS SELECT 100 AS b;
+
+query III
+SELECT dbcall([{'a': -1}], 100), dbcall([{'a': -1}], y.b), dbcall([1], y.b) FROM cb y;
+----
+[1100]	[1100]	[1100]
+
+statement ok
+CREATE MACRO tdbcall(l, n) AS TABLE SELECT list_transform(l, lambda y: y.a.abs() + n) AS r;
+
+query I
+SELECT t.r FROM cb y, tdbcall([{'a': -1}], y.b) t;
+----
+[1100]
+
+# so it is for a macro of another database
+
+statement ok
+CREATE MACRO y.hidden_far(l, n) AS list_transform(l, lambda z: z + n + x);
+
+statement ok
+CREATE MACRO bridge(l, n) AS list_transform(l, lambda z: y.hidden_far([z], n)[1]);
+
+statement ok
+CREATE MACRO outer_bridge(l, n) AS list_transform(l, lambda x: x + n + bridge([2], 0)[1]);
+
+query II
+SELECT outer_bridge([1], 100), outer_bridge([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+query I
+SELECT count(*) FROM ch WHERE outer_bridge([1], x.only_here(-900)) = [104];
+----
+1
+
+statement ok
+DROP MACRO y.hidden_far;
+
+# for a macro of another schema, whatever the macro of that name on the search path holds
+
+statement ok
+CREATE SCHEMA sq;
+
+statement ok
+CREATE MACRO sq.twin(l, n) AS list_transform(l, lambda z: z + n + x);
+
+statement ok
+CREATE MACRO twin(l, n) AS list_transform(l, lambda z: z + n);
+
+statement ok
+CREATE MACRO outer_twin(l, n) AS list_transform(l, lambda x: x + n + sq.twin([2], 0)[1]);
+
+query II
+SELECT outer_twin([1], 100), outer_twin([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+statement ok
+DROP MACRO sq.twin;
+
+# for a temporary macro
+
+statement ok
+CREATE TEMPORARY MACRO temp_hidden(l, n) AS list_transform(l, lambda z: z + n + x);
+
+statement ok
+CREATE MACRO outer_temp(l, n) AS list_transform(l, lambda x: x + n + temp_hidden([2], 0)[1]);
+
+query II
+SELECT outer_temp([1], 100), outer_temp([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+statement ok
+DROP MACRO temp_hidden;
+
+# for a macro with several definitions
+
+statement ok
+CREATE MACRO two_bodies (a) AS a, (l, n) AS list_transform(l, lambda z: z + n + x);
+
+statement ok
+CREATE MACRO outer_two(l, n) AS list_transform(l, lambda x: x + n + two_bodies([2], 0)[1]);
+
+query II
+SELECT outer_two([1], 100), outer_two([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+statement ok
+DROP MACRO two_bodies;
+
+# for a macro that a called macro calls on its lambda parameter or on a field of its parameter, also when a schema
+# or two tables of the query have the name of that parameter
+
+statement ok
+CREATE SCHEMA z2;
+
+statement ok
+CREATE MACRO z2.add_hidden(v) AS v;
+
+statement ok
+CREATE MACRO add_hidden(v) AS list_transform([v], lambda e: e + x)[1];
+
+statement ok
+CREATE MACRO via_value(l) AS list_transform(l, lambda z2: z2.add_hidden());
+
+statement ok
+CREATE MACRO outer_value(l, n) AS list_transform(l, lambda x: x + n + via_value([2])[1]);
+
+query II
+SELECT outer_value([1], 100), outer_value([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+statement ok
+CREATE TABLE s1.p AS SELECT 5 AS s;
+
+statement ok
+CREATE TABLE s2.p AS SELECT 6 AS s;
+
+statement ok
+CREATE MACRO via_field(p) AS p.s.add_hidden();
+
+statement ok
+CREATE MACRO outer_field(l, n) AS list_transform(l, lambda x: x + n + via_field({'s': 2}));
+
+query II
+SELECT outer_field([1], 100), outer_field([1], x.only_here(-900)) FROM s1.p, s2.p, ch;
+----
+[104]	[104]
+
+statement ok
+DROP MACRO add_hidden;
+
+statement ok
+DROP MACRO via_field;
+
+# for a macro that stands in for a window function
+
+statement ok
+CREATE MACRO window_hidden(v) AS sum(v) + list_transform([v], lambda z: z + x)[1];
+
+statement ok
+CREATE MACRO outer_window(l, n) AS TABLE
+	SELECT list_transform(l, lambda x: x + n + window_hidden(1000) OVER ()) AS r;
+
+query II
+SELECT a.r, b.r FROM outer_window([1], 100) a, outer_window([1], x.only_here(-900)) b;
+----
+[2102]	[2102]
+
+statement ok
+DROP MACRO window_hidden;
+
+# and for a macro with the name of a function that the binder calls for a bare name such as user
+
+statement ok
+CREATE MACRO "user"(v := 2) AS list_transform([v], lambda z: z + x)[1];
+
+statement ok
+CREATE MACRO outer_user(l, n) AS list_transform(l, lambda x: x + n + user);
+
+query II
+SELECT outer_user([1], 100), outer_user([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+query I
+SELECT count(*) FROM ch WHERE outer_user([1], x.only_here(-900)) = [104];
+----
+1
+
+statement ok
+DROP MACRO "user";
+
+# the new name stays away from the names of every macro too, where the query of a table macro cannot be asked yet.
+# So it is for a name behind user
+
+statement ok
+CREATE TABLE cand AS SELECT 1000 AS __lambda_w, 3000 AS __lambda_q, 5000 AS __lambda_g;
+
+statement ok
+CREATE SCHEMA w;
+
+statement ok
+CREATE MACRO w.hundred() AS 100;
+
+statement ok
+CREATE MACRO "user"(v := 2) AS list_transform([v], lambda z: z + __lambda_w)[1];
+
+statement ok
+CREATE MACRO touter_user(l, n) AS TABLE SELECT list_transform(l, lambda w: w + n + user) AS r FROM cand;
+
+query II
+SELECT a.r, b.r FROM touter_user([1], 100) a, touter_user([1], w.hundred()) b;
+----
+[1103]	[1103]
+
+statement ok
+DROP MACRO "user";
+
+# and for a name in the query of a subquery, which an aggregate brings into the lambda
+
+statement ok
+CREATE SCHEMA q;
+
+statement ok
+CREATE MACRO q.hundred() AS 100;
+
+statement ok
+CREATE MACRO sum_sub(v) AS sum((SELECT list_sum(v) + __lambda_q));
+
+statement ok
+CREATE MACRO touter_sub(l, n) AS TABLE SELECT list_transform(l, lambda q: q + n + sum_sub([2])) AS r FROM cand;
+
+query II
+SELECT a.r, b.r FROM touter_sub([1], 100) a, touter_sub([1], q.hundred()) b;
+----
+[3103]	[3103]
+
+statement ok
+DROP MACRO sum_sub;
+
+# and for a name in the query of a table macro, which such a subquery can call
+
+statement ok
+CREATE SCHEMA g;
+
+statement ok
+CREATE MACRO g.hundred() AS 100;
+
+statement ok
+CREATE MACRO table_sum(v) AS TABLE SELECT list_sum(v) + __lambda_g AS r;
+
+statement ok
+CREATE MACRO sum_table(v) AS sum((SELECT r FROM table_sum(v)));
+
+statement ok
+CREATE MACRO touter_table(l, n) AS TABLE
+	SELECT list_transform(l, lambda g: g + n + sum_table([2])) AS r FROM cand;
+
+query II
+SELECT a.r, b.r FROM touter_table([1], 100) a, touter_table([1], g.hundred()) b;
+----
+[5103]	[5103]
+
+statement ok
+CREATE MACRO window_table(v) AS sum((SELECT r FROM table_sum(v))) OVER ();
+
+statement ok
+CREATE MACRO touter_window(l, n) AS TABLE
+	SELECT list_transform(l, lambda g: g + n + window_table([2])) AS r FROM cand;
+
+query II
+SELECT a.r, b.r FROM touter_window([1], 100) a, touter_window([1], g.hundred()) b;
+----
+[5103]	[5103]
+
+statement ok
+DROP MACRO window_table;
+
+statement ok
+DROP MACRO sum_table;
+
+statement ok
+DROP MACRO TABLE table_sum;
+
+# a field of a macro parameter stays as it is written in a lambda that has a parameter of the field's name, and is
+# then read where the macro is expanded
+
+statement ok
+CREATE SCHEMA p;
+
+statement ok
+CREATE MACRO p.hundred() AS 100;
+
+statement ok
+CREATE MACRO field_shield(p) AS list_transform([1], lambda a: p.a + a);
+
+statement ok
+CREATE MACRO outer_shield(l, n) AS list_transform(l, lambda p: field_shield(p)[1] + n);
+
+query II
+SELECT outer_shield([{'a': 10}], 100), outer_shield([{'a': 10}], p.hundred());
+----
+[111]	[111]
+
+statement ok
+DROP MACRO field_shield;
+
+# a macro whose body cannot be expanded where the decision is made does not end the query
+
+statement ok
+CREATE MACRO y.twice(v) AS v * 2;
+
+statement ok
+CREATE MACRO ambiguous_call(x) AS y.twice(x);
+
+statement ok
+CREATE SCHEMA y;
+
+query I
+SELECT addn([1], x.only_here(-900)) FROM ch;
+----
+[101]
+
+statement ok
+DROP SCHEMA y;
+
+statement ok
+DROP MACRO ambiguous_call;
+
+# a macro that names a function of an extension that is not loaded is not expanded, the decision loads nothing
+
+statement ok
+SET autoinstall_known_extensions = false;
+
+statement ok
+SET autoload_known_extensions = false;
+
+statement ok
+CREATE MACRO stemmed(x) AS list_transform([x], lambda z: stem(z, 'english'));
+
+statement ok
+CREATE TABLE loaded_before AS SELECT extension_name FROM duckdb_extensions() WHERE loaded;
+
+statement ok
+SET autoload_known_extensions = true;
+
+query I
+SELECT addn([1], x.only_here(-900)) FROM ch;
+----
+[101]
+
+query I
+SELECT count(*) FROM duckdb_extensions()
+WHERE loaded AND extension_name NOT IN (SELECT extension_name FROM loaded_before);
+----
+0
+
+statement ok
+DROP MACRO stemmed;
+
+statement ok
+RESET autoload_known_extensions;
+
+statement ok
+RESET autoinstall_known_extensions;
+
+# a view does not depend on a macro that was only looked at to decide on the name
+
+statement ok
+SET enable_view_dependencies = true;
+
+statement ok
+CREATE SCHEMA sd;
+
+statement ok
+CREATE MACRO sd.helper() AS 2;
+
+statement ok
+CREATE MACRO helper(l, n) AS list_transform(l, lambda z: z + n);
+
+statement ok
+CREATE MACRO outer_schema(l, n) AS list_transform(l, lambda x: x + n + sd.helper());
+
+statement ok
+CREATE MACRO my_apply(l, f) AS list_transform(l, f);
+
+statement ok
+CREATE MACRO unrelated(x) AS my_apply(x, lambda e: e + 1);
+
+statement ok
+CREATE VIEW schema_view AS SELECT count(*) AS matching FROM ch WHERE outer_schema([1], x) = [13];
+
+statement ok
+DROP MACRO helper;
+
+statement ok
+DROP MACRO unrelated;
+
+statement ok
+DROP MACRO my_apply;
+
+query I
+SELECT matching FROM schema_view;
+----
+1
+
+statement error
+DROP MACRO sd.helper;
+----
+because there are entries that depend on it
+
+statement ok
+RESET enable_view_dependencies;
+
+require json
+
+# a JSON arrow on a macro parameter in an aggregate is replaced, so its argument is not captured either
+
+statement ok
+CREATE MACRO taggarrow(l, n) AS TABLE SELECT list_transform(l, lambda x: x + first(n -> 'k')::INTEGER) AS r;
+
+query I
+SELECT t.r FROM (SELECT '{"k": 100}'::JSON AS x) c, taggarrow([1], x) t;
+----
+[101]
+
+# a JSON arrow on a name of the macro call
+
+statement ok
+CREATE TABLE js AS SELECT '{"k": 1}'::JSON AS x;
+
+statement ok
+CREATE MACRO in_function(x) AS json_extract_string(x -> 'k', '$');
+
+query II
+SELECT in_function(x), (SELECT count(*) FROM js WHERE in_function(x) = '1') FROM js;
+----
+1	1
+
+# that macro leaves its x on the left of the arrow as it is written, which keeps the name for the cases below
+
+statement ok
+DROP MACRO in_function;
+
+query I
+SELECT count(*) FROM js WHERE addn([1, 2], (x -> 'k')::INTEGER) = [2, 3];
+----
+1
+
+# the left side of such an arrow in a table macro is a column, whatever name an argument holds
+
+statement ok
+CREATE MACRO x.key_name() AS 'k';
+
+statement ok
+CREATE MACRO tjkey(k) AS TABLE SELECT json_extract_string(x -> k, '$') AS r FROM js;
+
+query I
+SELECT r FROM tjkey(x.key_name());
+----
+1
+
+# a JSON arrow on the parameter
+
+statement ok
+CREATE MACRO jl(l, n) AS list_transform(l, lambda x: (x -> 'k')::INTEGER + n);
+
+query I
+SELECT count(*) FROM c WHERE jl(['{"k": 1}'::JSON], x) = [101];
+----
+1
+
+statement ok
+CREATE MACRO jf(l, n) AS list_transform(l, lambda x: json_extract_string(x -> 'k', '$')::INTEGER + n);
+
+query I
+SELECT count(*) FROM c WHERE jf(['{"k": 1}'::JSON], x) = [101];
+----
+1
+
+# a JSON arrow in another macro can read the parameter, which then keeps its name
+
+statement ok
+CREATE MACRO json_hidden(v := 0) AS
+	list_transform([v], lambda z: json_extract_string(x -> 'k', '$')::INTEGER + z)[1];
+
+statement ok
+CREATE MACRO outer_json(l, n) AS list_transform(l, lambda x: json_hidden() + n);
+
+query II
+SELECT outer_json(['{"k": 4}'::JSON], 100), outer_json(['{"k": 4}'::JSON], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+statement ok
+DROP MACRO json_hidden;
+
+# a macro parameter on the left of a JSON arrow stays as it is written and is read where the macro is expanded
+
+statement ok
+CREATE MACRO js_field(x) AS json_extract_string(x -> 'k', '$')::INTEGER;
+
+statement ok
+CREATE MACRO outer_js(l, n) AS list_transform(l, lambda x: js_field(x) + n);
+
+query II
+SELECT outer_js(['{"k": 4}'::JSON], 100), outer_js(['{"k": 4}'::JSON], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+query I
+SELECT count(*) FROM ch WHERE outer_js(['{"k": 4}'::JSON], x.only_here(-900)) = [104];
+----
+1
+
+statement ok
+DROP MACRO js_field;

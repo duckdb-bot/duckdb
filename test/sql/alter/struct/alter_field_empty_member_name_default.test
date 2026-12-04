@@ -98,3 +98,16 @@ SELECT i, s FROM mixed ORDER BY i;
 2	{'': 7, 'b': 8, 'c': NULL}
 3	{'': 7, 'b': 8, 'c': NULL}
 4	{'': 7, 'b': 8, 'c': 9}
+
+# a field that exists is not added again, so nothing is refused
+statement ok
+ALTER TABLE mixed ADD COLUMN IF NOT EXISTS s.b INTEGER;
+
+# a default of NULL is a default too
+statement ok
+ALTER TABLE m ALTER s SET DEFAULT NULL;
+
+statement error
+ALTER TABLE m ADD COLUMN s.c INTEGER;
+----
+<REGEX>:Binder Error: Cannot add a field of column "s" because the column has a default and its type STRUCT\("" INTEGER\) has an empty STRUCT member name.*

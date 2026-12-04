@@ -91,3 +91,41 @@ query IIII
 SELECT typeof(member), typeof(text), typeof(named), typeof(tuple) FROM gm LIMIT 1;
 ----
 INTEGER	VARCHAR	STRUCT(a INTEGER)	TUPLE(INTEGER, INTEGER)
+
+# a tuple, a union, an array and a map key that hold the struct
+statement error
+CREATE TABLE nested (i INTEGER, g AS ((i, {'': i})));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type TUPLE\(INTEGER, STRUCT\("" INTEGER\)\) has an empty STRUCT member name.*
+
+statement error
+CREATE TABLE nested (i INTEGER, g AS (union_value(u := {'': i})));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type UNION\(u STRUCT\("" INTEGER\)\) has an empty STRUCT member name.*
+
+statement error
+CREATE TABLE nested (i INTEGER, g AS (array_value({'': i})));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type STRUCT\("" INTEGER\)\[1\] has an empty STRUCT member name.*
+
+statement error
+CREATE TABLE nested (i INTEGER, g AS (MAP {{'': i}: i}));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type MAP\(STRUCT\("" INTEGER\), INTEGER\) has an empty STRUCT member name.*
+
+# the definition is bound before the table is looked up, so IF NOT EXISTS fails too and OR REPLACE keeps the old table
+statement error
+CREATE TABLE IF NOT EXISTS src (i INTEGER, g AS ({'': i}));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type STRUCT\("" INTEGER\) has an empty STRUCT member name.*
+
+statement error
+CREATE OR REPLACE TABLE src (i INTEGER, g AS ({'': i}));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type STRUCT\("" INTEGER\) has an empty STRUCT member name.*
+
+query I
+SELECT i FROM src ORDER BY i;
+----
+1
+2

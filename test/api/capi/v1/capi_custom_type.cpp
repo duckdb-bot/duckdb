@@ -194,6 +194,23 @@ TEST_CASE("Test a registered type with an empty STRUCT member name in generated 
 	REQUIRE(result->Fetch<int32_t>(0, 1) == 7);
 	REQUIRE(result->Fetch<int32_t>(1, 1) == 8);
 
+	// without the alias the type has no spelling, so such an expression and the next field change are refused
+	result = tester.Query("CREATE TABLE lost (s empty_named, g AS (struct_insert(s, z := 1)))");
+	REQUIRE_FAIL(result);
+	REQUIRE_THAT(result->ErrorMessage(),
+	             Catch::Matchers::StartsWith("Binder Error: Failed to bind generated column \"g\" because its type "
+	                                         "STRUCT(\"\" INTEGER, a INTEGER, z INTEGER) has an empty STRUCT member"));
+	result = tester.Query("ALTER TABLE added ADD COLUMN s.d INTEGER");
+	REQUIRE_FAIL(result);
+	REQUIRE_THAT(result->ErrorMessage(),
+	             Catch::Matchers::StartsWith("Binder Error: Cannot add a field of column \"s\" because the column has "
+	                                         "a default and its type STRUCT(\"\" INTEGER, a INTEGER, b INTEGER)"));
+	result = tester.Query("ALTER TABLE renamed RENAME COLUMN s.c TO d");
+	REQUIRE_FAIL(result);
+	REQUIRE_THAT(result->ErrorMessage(),
+	             Catch::Matchers::StartsWith("Binder Error: Cannot rename a field of column \"s\" because the column "
+	                                         "has a default and its type STRUCT(\"\" INTEGER, c INTEGER)"));
+
 	// the ALTER is replayed from the WAL
 	auto path = TestCreatePath("capi_empty_named_alias.db");
 	std::remove(path.c_str());

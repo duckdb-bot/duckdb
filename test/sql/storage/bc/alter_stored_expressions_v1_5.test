@@ -1,0 +1,317 @@
+# name: test/sql/storage/bc/alter_stored_expressions_v1_5.test
+# description: A table of v1.5 with stored expressions the check refuses can be altered, ALTER TABLE checks what it adds
+# group: [bc]
+
+# data/storage/alter_stored_expressions_v1_5.db.gz was written by DuckDB v1.5.6 at storage version v1.5.0 with
+#   ATTACH 'alter_stored_expressions_v1_5.db' AS old (STORAGE_VERSION 'v1.5.0');
+#   CREATE MACRO old.keep_one(x) AS 1;
+#   CREATE TABLE old.defaults (i INTEGER, n INTEGER, s STRUCT(x INTEGER, z INTEGER) DEFAULT {'x': 1, 'z': 2}, d INTEGER DEFAULT old.keep_one(1::DECIMAL(18.0, 3.0)), g VARCHAR DEFAULT CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR));
+#   CREATE TABLE old.checked (i INTEGER, n INTEGER, CHECK (i < 1000 + old.keep_one(1::DECIMAL(50, 4))));
+#   CREATE TABLE old.generated (i INTEGER, n INTEGER, g AS (i::VARCHAR || CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)));
+#   INSERT INTO old.defaults (i, n) VALUES (1, 10);
+#   INSERT INTO old.checked VALUES (1, 10);
+#   INSERT INTO old.generated VALUES (1, 10);
+#   CHECKPOINT old;
+# keep_one drops its argument, so v1.5 never bound the DECIMAL casts, and the GEOMETRY cast binds only with a connection
+require exact_vector_size 2048
+
+unzip data/storage/alter_stored_expressions_v1_5.db.gz {TEST_DIR}/alter_stored_expressions_v1_5.db
+
+statement ok
+ATTACH '{TEST_DIR}/alter_stored_expressions_v1_5.db' AS old (READ_ONLY)
+
+query IIIIT
+SELECT i, n, d, g, s FROM old.defaults
+----
+1	10	1	POINT (0 0)	{'x': 1, 'z': 2}
+
+statement ok
+DETACH old
+
+# nothing below checkpoints, writing such a cast back is not what this test covers
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+ATTACH '{TEST_DIR}/alter_stored_expressions_v1_5.db' AS old
+
+query TT
+SELECT column_name, column_default FROM duckdb_columns() WHERE database_name = 'old' AND table_name = 'defaults' AND column_name IN ('d', 'g') ORDER BY column_name
+----
+d	"old".keep_one(CAST(1 AS DECIMAL(18.0, 3.0)))
+g	CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)
+
+query I
+SELECT sql FROM duckdb_tables() WHERE database_name = 'old' AND table_name IN ('checked', 'generated') ORDER BY table_name
+----
+CREATE TABLE checked(i INTEGER, n INTEGER, CHECK((i < (1000 + "old".keep_one(CAST(1 AS DECIMAL(50, 4)))))));
+CREATE TABLE "generated"(i INTEGER, n INTEGER, g VARCHAR GENERATED ALWAYS AS((CAST(i AS VARCHAR) || CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR))));
+
+# the stored defaults, the CHECK and the generated column still work
+statement ok
+INSERT INTO old.defaults (i, n) VALUES (2, 20)
+
+statement ok
+INSERT INTO old.generated VALUES (2, 20)
+
+query IT
+SELECT i, g FROM old.generated ORDER BY i
+----
+1	1POINT (0 0)
+2	2POINT (0 0)
+
+statement error
+INSERT INTO old.checked VALUES (2000, 20)
+----
+CHECK constraint failed
+
+# a statement that adds nothing the check refuses is not held up by the stored expressions
+statement ok
+ALTER TABLE old.defaults ADD COLUMN k INTEGER
+
+statement ok
+ALTER TABLE old.defaults RENAME COLUMN n TO m
+
+statement ok
+ALTER TABLE old.defaults ALTER COLUMN m TYPE BIGINT
+
+statement ok
+ALTER TABLE old.defaults ALTER COLUMN m SET DEFAULT 7
+
+statement ok
+ALTER TABLE old.defaults ALTER COLUMN m DROP DEFAULT
+
+statement ok
+ALTER TABLE old.defaults ALTER COLUMN m SET NOT NULL
+
+statement ok
+ALTER TABLE old.defaults ALTER COLUMN m DROP NOT NULL
+
+statement ok
+ALTER TABLE old.defaults ADD COLUMN s.y INTEGER DEFAULT 3
+
+statement ok
+ALTER TABLE old.defaults RENAME COLUMN s.x TO xx
+
+statement ok
+ALTER TABLE old.defaults DROP COLUMN s.z
+
+statement ok
+COMMENT ON COLUMN old.defaults.m IS 'renamed'
+
+statement ok
+ALTER TABLE old.defaults ADD PRIMARY KEY (i)
+
+statement ok
+ALTER TABLE old.defaults DROP COLUMN k
+
+statement ok
+ALTER TABLE old.checked ADD COLUMN k INTEGER DEFAULT 5
+
+statement ok
+ALTER TABLE old.checked DROP COLUMN n
+
+# a rename rewrites the column in the stored CHECK and in the stored generated expression
+statement ok
+ALTER TABLE old.checked RENAME COLUMN i TO j
+
+statement error
+INSERT INTO old.checked (j) VALUES (2000)
+----
+CHECK constraint failed
+
+statement ok
+INSERT INTO old.checked (j) VALUES (3)
+
+statement ok
+ALTER TABLE old.generated RENAME COLUMN i TO j
+
+query IT
+SELECT j, g FROM old.generated ORDER BY j
+----
+1	1POINT (0 0)
+2	2POINT (0 0)
+
+# an expression that the statement adds is checked like one of CREATE TABLE, and the error names that expression
+statement error
+ALTER TABLE old.defaults ADD COLUMN bad VARCHAR DEFAULT CAST(1 AS DECIMAL(50,4))
+----
+DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE old.defaults ALTER COLUMN m SET DEFAULT old.keep_one(1::DECIMAL(18.0, 3.0))
+----
+Binder Error: Type "DECIMAL" does not accept type parameters
+
+statement error
+ALTER TABLE old.defaults ADD COLUMN s.w VARCHAR DEFAULT CAST(1 AS DECIMAL(50,4))::VARCHAR
+----
+DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE old.generated ADD COLUMN bad GEOMETRY('OGC:CRS84') DEFAULT CAST('POINT(1 1)' AS GEOMETRY('OGC:CRS84'))
+----
+Binder Error: Cannot create GEOMETRY type with coordinate system without a connection
+
+statement error
+CREATE TABLE old.fresh (i INTEGER, d INTEGER DEFAULT old.keep_one(1::DECIMAL(18.0, 3.0)))
+----
+Binder Error: Type "DECIMAL" does not accept type parameters
+
+# the refused statements left the table as it was, so it stays writable
+query TTT
+SELECT column_name, data_type, column_default FROM duckdb_columns() WHERE database_name = 'old' AND table_name = 'defaults' AND column_name <> 's' ORDER BY column_index
+----
+i	INTEGER	NULL
+m	BIGINT	NULL
+d	INTEGER	"old".keep_one(CAST(1 AS DECIMAL(18.0, 3.0)))
+g	VARCHAR	CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)
+
+statement ok
+INSERT INTO old.defaults (i, m) VALUES (3, 30)
+
+statement ok
+UPDATE old.defaults SET m = 11 WHERE i = 1
+
+# a stored default can be dropped while the other one is still there, then the other one is replaced
+statement ok
+ALTER TABLE old.defaults ALTER COLUMN d DROP DEFAULT
+
+statement ok
+ALTER TABLE old.defaults ALTER COLUMN g SET DEFAULT 'none'
+
+statement ok
+INSERT INTO old.defaults (i, m) VALUES (4, 40)
+
+query IIIIT
+SELECT i, m, d, g, s FROM old.defaults ORDER BY i
+----
+1	11	1	POINT (0 0)	{'xx': 1, 'y': 3}
+2	20	1	POINT (0 0)	{'xx': 1, 'y': 3}
+3	30	1	POINT (0 0)	{'xx': 1, 'y': 3}
+4	40	NULL	none	{'xx': 1, 'y': 3}
+
+statement ok
+ALTER TABLE old.generated DROP COLUMN g
+
+# the committed statements are replayed when the database is attached again
+statement ok
+DETACH old
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/alter_stored_expressions_v1_5.db.wal')
+----
+1
+
+statement ok
+ATTACH '{TEST_DIR}/alter_stored_expressions_v1_5.db' AS old
+
+query TTTT
+SELECT column_name, data_type, column_default, comment FROM duckdb_columns() WHERE database_name = 'old' AND table_name = 'defaults' AND column_name <> 's' ORDER BY column_index
+----
+i	INTEGER	NULL	NULL
+m	BIGINT	NULL	renamed
+d	INTEGER	NULL	NULL
+g	VARCHAR	'none'	NULL
+
+query I
+SELECT sql FROM duckdb_tables() WHERE database_name = 'old' AND table_name IN ('checked', 'generated') ORDER BY table_name
+----
+CREATE TABLE checked(j INTEGER, k INTEGER DEFAULT(5), CHECK((j < (1000 + "old".keep_one(CAST(1 AS DECIMAL(50, 4)))))));
+CREATE TABLE "generated"(j INTEGER, n INTEGER);
+
+# the struct default that the field statements rewrote still applies after the replay
+statement ok
+INSERT INTO old.defaults (i, m) VALUES (5, 50)
+
+query IIIIT
+SELECT i, m, d, g, s FROM old.defaults ORDER BY i
+----
+1	11	1	POINT (0 0)	{'xx': 1, 'y': 3}
+2	20	1	POINT (0 0)	{'xx': 1, 'y': 3}
+3	30	1	POINT (0 0)	{'xx': 1, 'y': 3}
+4	40	NULL	none	{'xx': 1, 'y': 3}
+5	50	NULL	none	{'xx': 1, 'y': 3}
+
+# the primary key that was added is there
+statement error
+INSERT INTO old.defaults (i, m) VALUES (5, 51)
+----
+Duplicate key
+
+query II
+SELECT j, k FROM old.checked ORDER BY j
+----
+1	5
+3	5
+
+query II
+SELECT j, n FROM old.generated ORDER BY j
+----
+1	10
+2	20
+
+statement ok
+DETACH old
+
+# data/storage/alter_stored_expressions_wal_v1_5.db.gz and its .db.wal.gz were written by DuckDB v1.5.6 with
+#   ATTACH 'alter_stored_expressions_wal_v1_5.db' AS old (STORAGE_VERSION 'v1.5.0');
+#   CREATE MACRO old.keep_one(x) AS 1;
+#   CREATE TABLE old.t (i INTEGER, v VARCHAR, n INTEGER, s STRUCT(x INTEGER));
+#   INSERT INTO old.t (i, v, s) VALUES (1, 'a', {'x': 1});
+#   CHECKPOINT old;
+#   PRAGMA disable_checkpoint_on_shutdown;
+#   SET wal_autocheckpoint = '1TB';
+#   ALTER TABLE old.t ALTER COLUMN v SET DEFAULT CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR);
+#   ALTER TABLE old.t ALTER COLUMN n SET DEFAULT old.keep_one(1::DECIMAL(50, 4));
+#   ALTER TABLE old.t ADD COLUMN IF NOT EXISTS q GEOMETRY('OGC:CRS84') DEFAULT CAST('POINT(2 2)' AS GEOMETRY('OGC:CRS84'));
+#   ALTER TABLE old.t ADD COLUMN s.y VARCHAR DEFAULT CAST(CAST('POINT(1 1)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR);
+#   INSERT INTO old.t (i) VALUES (2);
+# the four ALTER statements are in the write ahead log with their defaults, and are replayed as v1.5 committed them
+unzip data/storage/alter_stored_expressions_wal_v1_5.db.gz {TEST_DIR}/alter_stored_expressions_wal_v1_5.db
+
+unzip data/storage/alter_stored_expressions_wal_v1_5.db.wal.gz {TEST_DIR}/alter_stored_expressions_wal_v1_5.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/alter_stored_expressions_wal_v1_5.db' AS old
+
+query TT
+SELECT column_name, column_default FROM duckdb_columns() WHERE database_name = 'old' AND table_name = 't' AND column_default IS NOT NULL ORDER BY column_name
+----
+n	"old".keep_one(CAST(1 AS DECIMAL(50, 4)))
+q	CAST('POINT(2 2)' AS GEOMETRY('OGC:CRS84'))
+v	CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)
+
+statement ok
+INSERT INTO old.t (i) VALUES (3)
+
+query ITITT
+SELECT i, v, n, s, q FROM old.t ORDER BY i
+----
+1	a	NULL	{'x': 1, 'y': 'POINT (1 1)'}	POINT (2 2)
+2	POINT (0 0)	1	NULL	POINT (2 2)
+3	POINT (0 0)	1	NULL	POINT (2 2)
+
+# the same statements are refused when they are run now
+statement error
+ALTER TABLE old.t ALTER COLUMN v SET DEFAULT CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)
+----
+Binder Error: Cannot create GEOMETRY type with coordinate system without a connection
+
+statement error
+ALTER TABLE old.t ALTER COLUMN n SET DEFAULT old.keep_one(1::DECIMAL(50, 4))
+----
+DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE old.t ADD COLUMN IF NOT EXISTS q2 GEOMETRY('OGC:CRS84') DEFAULT CAST('POINT(2 2)' AS GEOMETRY('OGC:CRS84'))
+----
+Binder Error: Cannot create GEOMETRY type with coordinate system without a connection
+
+statement error
+ALTER TABLE old.t ADD COLUMN s.z VARCHAR DEFAULT CAST(CAST('POINT(1 1)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)
+----
+Binder Error: Cannot create GEOMETRY type with coordinate system without a connection

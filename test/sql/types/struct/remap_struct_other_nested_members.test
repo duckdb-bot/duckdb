@@ -1,0 +1,59 @@
+# name: test/sql/types/struct/remap_struct_other_nested_members.test
+# description: remap_struct takes an ARRAY, UNION, TUPLE or VARIANT member as a whole
+# group: [struct]
+
+query I
+SELECT remap_struct(
+	{'t': CAST([1, 2, 3] AS INTEGER[3]), 'u': union_value(n := 1), 'p': (1, 'x'), 'v': CAST(1 AS VARIANT), 'a': 2},
+	CAST(NULL AS STRUCT(arr INTEGER[3], u UNION(n INTEGER), p TUPLE(INTEGER, VARCHAR), v VARIANT, b INTEGER, c INTEGER)),
+	{'arr': 't', 'u': 'u', 'p': 'p', 'v': 'v', 'b': 'a'},
+	{'c': 9}
+);
+----
+{'arr': [1, 2, 3], 'u': 1, 'p': (1, x), 'v': 1, 'b': 2, 'c': 9}
+
+# a member that is given as a default
+query I
+SELECT remap_struct({'a': 1}, CAST(NULL AS STRUCT(a INTEGER, t INTEGER[3])), {'a': 'a'}, {'t': CAST([9, 9, 9] AS INTEGER[3])});
+----
+{'a': 1, 't': [9, 9, 9]}
+
+# such a member has no fields to map
+statement error
+SELECT remap_struct({'t': CAST([1, 2, 3] AS INTEGER[3]), 'a': 2}, CAST(NULL AS STRUCT(t INTEGER[3], b INTEGER)), {'t': ('t', {'x': 'y'}), 'b': 'a'}, NULL);
+----
+<REGEX>:Binder Error:.*Found a struct value.*only expected for a nested type.*
+
+# a value of such a type is no struct to remap
+statement error
+SELECT remap_struct(CAST([1, 2, 3] AS INTEGER[3]), CAST(NULL AS INTEGER[3]), {'a': 'a'}, NULL);
+----
+<REGEX>:Binder Error:.*Struct remap can only remap nested types.*
+
+statement error
+SELECT remap_struct(union_value(n := 1), CAST(NULL AS UNION(n INTEGER)), {'n': 'n'}, NULL);
+----
+<REGEX>:Binder Error:.*Struct remap can only remap nested types.*
+
+statement error
+SELECT remap_struct(ROW(1, 2), CAST(NULL AS STRUCT(a INTEGER)), {'a': 'a'}, NULL);
+----
+<REGEX>:Binder Error:.*Struct remap can only remap named structs.*
+
+# a default of such a type is NULL where the struct is NULL, with everything inside it
+query IIIII
+SELECT r IS NULL, r.u IS NULL, union_extract(r.u, 'n'), r.p[2], r.m[1]
+FROM (
+	SELECT remap_struct(
+		s,
+		CAST(NULL AS STRUCT(a INTEGER, u UNION(n INTEGER), p TUPLE(INTEGER, VARCHAR), m INTEGER[3])),
+		{'a': 'a'},
+		{'u': union_value(n := 7), 'p': (7, 'x'), 'm': CAST([7, 8, 9] AS INTEGER[3])}
+	) AS r
+	FROM (VALUES ({'a': 1}), (NULL), ({'a': 3})) v(s)
+)
+ORDER BY r.a NULLS LAST;
+----
+false	false	7	x	7
+false	false	7	x	7
+true	true	NULL	NULL	NULL

@@ -68,6 +68,8 @@ void TransactionContext::BeginTransaction() {
 		try {
 			state->TransactionBegin(*current_transaction, context);
 		} catch (std::exception &ex) {
+			// a fatal failure invalidates the database also when another failure is the one reported
+			ValidChecker::InvalidateOnFatalError(DatabaseInstance::GetDatabase(context), ex);
 			if (!begin_error.HasError()) {
 				begin_error = ErrorData(ex);
 			}
@@ -196,6 +198,8 @@ void TransactionContext::RollbackTransaction(const shared_ptr<MetaTransaction> &
 		try {
 			s->TransactionRollback(*transaction, context, error);
 		} catch (std::exception &ex) {
+			// a fatal failure invalidates the database also when another failure is the one reported
+			ValidChecker::InvalidateOnFatalError(DatabaseInstance::GetDatabase(context), ex);
 			if (!rollback_error.HasError()) {
 				rollback_error = ErrorData(ex);
 			}

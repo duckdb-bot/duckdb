@@ -10,6 +10,7 @@
 #include "duckdb/common/operator/subtract.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -60,7 +61,38 @@ ConversionException TryCast::UnimplementedErrorMessage(PhysicalType source, Phys
 	return ConversionException(query_location, "Unimplemented type for cast (%s -> %s)", source, target);
 }
 
+//! The aggregate, the parameters and the order that an aggregate state was exported with
+static string AggregateStateSignature(const LogicalType &type) {
+	string function_name = "?";
+	vector<string> parameters;
+	string order;
+	auto ext_info = type.GetExtensionInfo();
+	if (ext_info) {
+		auto name_entry = ext_info->properties.find("function_name");
+		if (name_entry != ext_info->properties.end()) {
+			function_name = name_entry->second.ToString();
+		}
+		auto parameter_entry = ext_info->properties.find("parameters");
+		if (parameter_entry != ext_info->properties.end() && !parameter_entry->second.IsNull() &&
+		    parameter_entry->second.type().id() == LogicalTypeId::LIST) {
+			for (auto &parameter : ListValue::GetChildren(parameter_entry->second)) {
+				parameters.push_back(parameter.ToString());
+			}
+		}
+		auto order_entry = ext_info->properties.find("order_bys");
+		if (order_entry != ext_info->properties.end()) {
+			order = " ORDER BY " + order_entry->second.ToString();
+		}
+	}
+	return function_name + "(" + StringUtil::Join(parameters, ", ") + order + ")";
+}
+
 string TryCast::UnimplementedCastMessage(const LogicalType &source, const LogicalType &target) {
+	if (source.IsAggregateState() && target.IsAggregateState()) {
+		// both types print as AGGREGATE_STATE, so the message names the aggregates
+		return StringUtil::Format("Cannot cast an aggregate state of %s to an aggregate state of %s",
+		                          AggregateStateSignature(source), AggregateStateSignature(target));
+	}
 	return StringUtil::Format("Unimplemented type for cast (%s -> %s)", source, target);
 }
 

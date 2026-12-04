@@ -11,8 +11,8 @@ namespace duckdb {
 // ===========================================
 static bool CombineNoAliasTypes(LogicalTypeResolver &logical_type_resolver, const LogicalType &left,
                                 const LogicalType &right, LogicalType &result) {
-	// a plain value cannot implicitly become an aggregate state
-	if (left.IsAggregateState() != right.IsAggregateState()) {
+	// an aggregate state only combines with a state of the same aggregate, a plain value does not become one
+	if ((left.IsAggregateState() || right.IsAggregateState()) && left != right) {
 		return false;
 	}
 	// we always prefer aliased types

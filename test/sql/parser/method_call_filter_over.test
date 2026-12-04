@@ -61,6 +61,29 @@ SELECT DISTINCT (v::VARCHAR).string_agg('-' ORDER BY v DESC) OVER () FROM tv;
 ----
 3-2-1-0
 
+# the chain goes on behind a clause with a method, a subscript, a struct field and a cast
+query III
+SELECT (-v).sum() FILTER (WHERE v > 1).abs(), (v).list(ORDER BY v DESC) FILTER (WHERE v > 0)[1],
+({'a': v}).max() FILTER (WHERE v < 3).a FROM tv;
+----
+5	3	2
+
+query IIII
+SELECT v, (-v).sum() OVER ().abs(), (v).avg() OVER ()::INT, v::INT.list() OVER (ORDER BY v)[2]
+FROM tv ORDER BY v;
+----
+0	6	2	NULL
+1	6	2	1
+2	6	2	1
+3	6	2	1
+
+# a star among the arguments is dropped as without the clauses, the value is what is counted
+query II
+SELECT DISTINCT (CASE WHEN v > 1 THEN v END).count(*) OVER (),
+(CASE WHEN v > 1 THEN v END).count(*) FILTER (WHERE v < 3) OVER () FROM tv;
+----
+2	1
+
 # in QUALIFY, in a view, in a table macro and in a prepared statement
 query I
 SELECT v FROM tv QUALIFY (v).sum() OVER (ORDER BY v DESC) > 5 ORDER BY v;
@@ -78,6 +101,23 @@ SELECT * FROM vw ORDER BY v;
 1	1	3
 2	3	3
 3	6	3
+
+# the stored text of a view is that of the function spelling
+statement ok
+CREATE VIEW vm AS SELECT (v).first() OVER (ORDER BY v DESC) AS f, (v).lag(1 IGNORE NULLS) OVER (ORDER BY v) AS l,
+(g).count(DISTINCT) FILTER (WHERE v > 0) OVER () AS d, (v::VARCHAR).string_agg('-' ORDER BY v DESC) OVER () AS s
+FROM tv;
+
+statement ok
+CREATE VIEW vm_function AS SELECT first(v) OVER (ORDER BY v DESC) AS f, lag(v, 1 IGNORE NULLS) OVER (ORDER BY v) AS l,
+count(DISTINCT g) FILTER (WHERE v > 0) OVER () AS d, string_agg(v::VARCHAR, '-' ORDER BY v DESC) OVER () AS s
+FROM tv;
+
+query II
+SELECT count(*), count(DISTINCT replace(sql, 'vm_function', 'vm')) FROM duckdb_views()
+WHERE view_name IN ('vm', 'vm_function');
+----
+2	1
 
 statement ok
 CREATE MACRO running(x) AS TABLE SELECT v, (v + x).sum() OVER (ORDER BY v) AS r FROM tv;
@@ -130,6 +170,12 @@ SELECT (v).ifnull(1) OVER () FROM tv;
 ----
 Aggregate Function with name ifnull does not exist
 
+# coalesce has a spelling of its own that takes no OVER, the method call is looked up like ifnull
+statement error
+SELECT (v).coalesce(1) OVER () FROM tv;
+----
+Aggregate Function with name coalesce does not exist
+
 # one clause of each kind, and no IGNORE NULLS without OVER
 statement error
 SELECT (v).sum() FILTER (WHERE v > 1) FILTER (WHERE v > 2) FROM tv;
@@ -145,3 +191,24 @@ statement error
 SELECT (v).lag(1 IGNORE NULLS) FROM tv;
 ----
 RESPECT/IGNORE NULLS is not supported for non-window functions
+
+# FILTER stands before OVER, IGNORE NULLS behind an argument, and WITHIN GROUP and EXPORT_STATE stay out
+statement error
+SELECT (v).sum() OVER () FILTER (WHERE v > 1) FROM tv;
+----
+syntax error at or near "FILTER"
+
+statement error
+SELECT (v).first_value(IGNORE NULLS) OVER (ORDER BY v) FROM tv;
+----
+syntax error at or near "NULLS"
+
+statement error
+SELECT (0.5).percentile_cont() WITHIN GROUP (ORDER BY v) FROM tv;
+----
+syntax error at or near "WITHIN"
+
+statement error
+SELECT (v).sum() EXPORT_STATE FROM tv;
+----
+syntax error at or near "EXPORT_STATE"

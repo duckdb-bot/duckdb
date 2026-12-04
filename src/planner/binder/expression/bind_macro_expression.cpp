@@ -1,4 +1,5 @@
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
@@ -15,6 +16,7 @@
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 
@@ -55,8 +57,23 @@ void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &functi
 	}
 }
 
+void ExpressionBinder::ReplaceMacroParameters(QueryNode &node, vector<identifier_set_t> &lambda_params) {
+	// the functions of the table function references are no calls of scalar functions
+	reference_set_t<const ParsedExpression> table_functions;
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	    node, [](unique_ptr<ParsedExpression> &child) {},
+	    [&table_functions](TableRef &ref) {
+		    if (ref.type == TableReferenceType::TABLE_FUNCTION) {
+			    table_functions.insert(*ref.Cast<TableFunctionRef>().function);
+		    }
+	    });
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(node, [&](unique_ptr<ParsedExpression> &child) {
+		ReplaceMacroParameters(child, lambda_params, table_functions.find(*child) != table_functions.end());
+	});
+}
+
 void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr,
-                                              vector<identifier_set_t> &lambda_params) {
+                                              vector<identifier_set_t> &lambda_params, bool table_function) {
 	switch (expr->GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {
 		// If the expression is a column reference, we replace it with its argument.
@@ -87,7 +104,18 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 		auto &function = expr->Cast<FunctionExpression>();
 		if (function.IsLambdaFunction()) {
 			EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName());
-			auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+			optional_ptr<CatalogEntry> entry;
+			if (table_function) {
+				// The name of a table function is looked up among the scalar functions only to tell an aggregate
+				// with a JSON arrow from a function with a lambda. That is no use of what the lookup finds, so it
+				// is not reported to whoever expands the macro
+				CatalogEntryRetriever retriever(context);
+				retriever.Inherit(binder.EntryRetriever());
+				retriever.SetCallback(nullptr);
+				entry = retriever.GetEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+			} else {
+				entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+			}
 			if (!entry || entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
 				return ReplaceMacroParametersInLambda(function, lambda_params);
 			}
@@ -96,8 +124,7 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 	}
 	case ExpressionClass::SUBQUERY: {
 		auto &sq = (expr->Cast<SubqueryExpression>()).Subquery();
-		ParsedExpressionIterator::EnumerateQueryNodeChildren(
-		    *sq->node, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(child, lambda_params); });
+		ReplaceMacroParameters(*sq->node, lambda_params);
 		break;
 	}
 	default:

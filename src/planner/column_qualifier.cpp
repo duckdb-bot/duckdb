@@ -568,4 +568,35 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRe
 	return QualifyColumnNameWithManyDots(col_ref, error);
 }
 
+void ColumnQualifier::QualifyTableFunction(unique_ptr<ParsedExpression> &expr) {
+	vector<identifier_set_t> lambda_params;
+	if (expr->GetExpressionType() != ExpressionType::FUNCTION) {
+		QualifyColumnNames(expr, lambda_params);
+		return;
+	}
+	auto &function = expr->Cast<FunctionExpression>();
+	optional_ptr<CatalogEntry> function_entry;
+	if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+		// The name of a table function is looked up among the scalar functions only to find a method call. That is
+		// no use of what the lookup finds, so it is not reported
+		struct RestoreCallback {
+			CatalogEntryRetriever &retriever;
+			catalog_entry_callback_t callback;
+			~RestoreCallback() {
+				retriever.SetCallback(std::move(callback));
+			}
+		} restore {binder.EntryRetriever(), binder.EntryRetriever().GetCallback()};
+		binder.EntryRetriever().SetCallback(nullptr);
+		function_entry = QualifyFunction(function);
+	}
+	// the arguments are qualified like those of every other function
+	if (function.IsLambdaFunction() &&
+	    (!function_entry || function_entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY)) {
+		QualifyColumnNamesInLambda(function, lambda_params);
+		return;
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<ParsedExpression> &child) { QualifyColumnNames(child, lambda_params, true); });
+}
+
 } // namespace duckdb

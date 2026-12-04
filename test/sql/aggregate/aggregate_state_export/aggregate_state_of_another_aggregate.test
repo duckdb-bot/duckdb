@@ -9,7 +9,7 @@ statement ok
 INSERT INTO docs VALUES (1, 'x', 1.5), (2, 'Y', 2.5), (3, 'z', 3.5);
 
 statement ok
-CREATE TABLE int_states AS SELECT 'min' AS made_by, min(k) EXPORT_STATE AS st FROM docs;
+CREATE TEMPORARY TABLE int_states AS SELECT 'min' AS made_by, min(k) EXPORT_STATE AS st FROM docs;
 
 # a column of states takes the states of its own aggregate
 
@@ -65,7 +65,7 @@ INSERT INTO int_states SELECT 'min of bigint', min(k::BIGINT) EXPORT_STATE FROM 
 Cannot cast an aggregate state of min(BIGINT) to an aggregate state of min(INTEGER)
 
 statement ok
-CREATE TABLE more_states AS
+CREATE TEMPORARY TABLE more_states AS
 SELECT
 	sum(x) EXPORT_STATE AS total,
 	string_agg(s, ',') EXPORT_STATE AS joined,
@@ -100,7 +100,7 @@ SELECT finalize(combine_aggr(total)), finalize(combine_aggr(joined)), count(*) F
 # two aggregates can have the same layout, their states still differ
 
 statement ok
-CREATE TABLE list_states AS SELECT list(k) EXPORT_STATE AS st FROM docs;
+CREATE TEMPORARY TABLE list_states AS SELECT list(k) EXPORT_STATE AS st FROM docs;
 
 statement error
 INSERT INTO list_states SELECT median(k) EXPORT_STATE FROM docs;
@@ -108,7 +108,7 @@ INSERT INTO list_states SELECT median(k) EXPORT_STATE FROM docs;
 Cannot cast an aggregate state of median(INTEGER) to an aggregate state of list(INTEGER)
 
 statement ok
-CREATE TABLE median_states AS SELECT median(k) EXPORT_STATE AS st FROM docs;
+CREATE TEMPORARY TABLE median_states AS SELECT median(k) EXPORT_STATE AS st FROM docs;
 
 statement error
 INSERT INTO median_states SELECT quantile_disc(k, 0.9) EXPORT_STATE FROM docs;
@@ -157,7 +157,7 @@ SELECT finalize(st) FROM list_states ORDER BY 1;
 # min and max of a string under a collation have another state
 
 statement ok
-CREATE TABLE string_states AS
+CREATE TEMPORARY TABLE string_states AS
 SELECT 'plain' AS exported, min(s) EXPORT_STATE AS lo, max(s) EXPORT_STATE AS hi FROM docs;
 
 statement error
@@ -275,7 +275,7 @@ Cannot mix values of type AGGREGATE_STATE and INTEGER in CASE expression
 # states inside a list or a struct
 
 statement ok
-CREATE TABLE nested_states AS
+CREATE TEMPORARY TABLE nested_states AS
 SELECT [min(k) EXPORT_STATE] AS in_list, {'a': min(k) EXPORT_STATE} AS in_struct FROM docs;
 
 statement error
@@ -300,7 +300,7 @@ SELECT finalize(in_list[1]), finalize(in_struct.a) FROM nested_states ORDER BY 1
 # a state goes to the member of a union that has its type
 
 statement ok
-CREATE TABLE union_states AS
+CREATE TEMPORARY TABLE union_states AS
 SELECT union_value(a := min(k) EXPORT_STATE) AS v FROM docs
 UNION ALL
 SELECT union_value(b := max(k) EXPORT_STATE) FROM docs;

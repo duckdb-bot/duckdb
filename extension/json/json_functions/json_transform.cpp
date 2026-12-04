@@ -115,8 +115,9 @@ static inline string_t GetString(yyjson_val *val) {
 	return string_t(unsafe_yyjson_get_str(val), unsafe_yyjson_get_len(val));
 }
 
+//! Only writes the error message when set_error is set, so that it stays the one of the first value that fails
 template <class T, class OP = TryCast>
-static inline bool GetValueNumerical(yyjson_val *val, T &result, JSONTransformOptions &options) {
+static inline bool GetValueNumerical(yyjson_val *val, T &result, JSONTransformOptions &options, bool set_error) {
 	D_ASSERT(unsafe_yyjson_get_tag(val) != (YYJSON_TYPE_NULL | YYJSON_SUBTYPE_NONE));
 	bool success;
 	switch (unsafe_yyjson_get_tag(val)) {
@@ -128,7 +129,7 @@ static inline bool GetValueNumerical(yyjson_val *val, T &result, JSONTransformOp
 		// a number kept as text for a DECIMAL column reads as the default flags would have read it
 		yyjson_val number;
 		if (JSONCommon::ReadRawNumber(val, number)) {
-			return GetValueNumerical<T, OP>(&number, result, options);
+			return GetValueNumerical<T, OP>(&number, result, options, set_error);
 		}
 		success = OP::template Operation<string_t, T>(GetString(val), result, options.strict_cast);
 		break;
@@ -153,7 +154,7 @@ static inline bool GetValueNumerical(yyjson_val *val, T &result, JSONTransformOp
 	default:
 		throw InternalException("Unknown yyjson tag in GetValueNumerical");
 	}
-	if (!success && options.strict_cast) {
+	if (!success && options.strict_cast && set_error) {
 		options.error_message =
 		    StringUtil::Format("Failed to cast value to numerical: %s", JSONCommon::ValToString(val, 50));
 	}
@@ -162,7 +163,7 @@ static inline bool GetValueNumerical(yyjson_val *val, T &result, JSONTransformOp
 
 template <class T, class OP = TryCastToDecimal>
 static inline bool GetValueDecimal(yyjson_val *val, T &result, Vector &vector, uint32_t w, uint32_t s,
-                                   JSONTransformOptions &options) {
+                                   JSONTransformOptions &options, bool set_error) {
 	D_ASSERT(unsafe_yyjson_get_tag(val) != (YYJSON_TYPE_NULL | YYJSON_SUBTYPE_NONE));
 	bool success;
 	switch (unsafe_yyjson_get_tag(val)) {
@@ -196,7 +197,7 @@ static inline bool GetValueDecimal(yyjson_val *val, T &result, Vector &vector, u
 	default:
 		throw InternalException("Unknown yyjson tag in GetValueString");
 	}
-	if (!success && options.strict_cast) {
+	if (!success && options.strict_cast && set_error) {
 		options.error_message =
 		    StringUtil::Format("Failed to cast value to decimal: %s", JSONCommon::ValToString(val, 50));
 	}
@@ -252,7 +253,7 @@ static bool TransformNumerical(yyjson_val *vals[], Vector &result, const idx_t c
 		const auto &val = vals[i];
 		if (!val || unsafe_yyjson_is_null(val)) {
 			validity.SetInvalid(i);
-		} else if (!GetValueNumerical<T>(val, data[i], options)) {
+		} else if (!GetValueNumerical<T>(val, data[i], options, success)) {
 			validity.SetInvalid(i);
 			if (success && options.strict_cast) {
 				options.object_index = i;
@@ -274,7 +275,7 @@ static bool TransformDecimal(yyjson_val *vals[], Vector &result, const idx_t cou
 		const auto &val = vals[i];
 		if (!val || unsafe_yyjson_is_null(val)) {
 			validity.SetInvalid(i);
-		} else if (!GetValueDecimal<T>(val, data[i], result, width, scale, options)) {
+		} else if (!GetValueDecimal<T>(val, data[i], result, width, scale, options, success)) {
 			validity.SetInvalid(i);
 			if (success && options.strict_cast) {
 				options.object_index = i;
@@ -326,11 +327,15 @@ static bool TransformFromString(yyjson_val *vals[], Vector &result, const idx_t 
 		success = false;
 	}
 
-	if (!VectorOperations::DefaultTryCast(string_vector, result, count, &options.error_message) &&
-	    options.strict_cast) {
-		options.object_index = 0; // Can't get line number information here
-		options.error_message +=
-		    "\n If this error occurred during read_json, line/object number information is approximate";
+	// the cast only writes into an empty message
+	string error_message;
+	if (!VectorOperations::DefaultTryCast(string_vector, result, count, &error_message) && options.strict_cast) {
+		if (success) {
+			options.object_index = 0; // Can't get line number information here
+			options.error_message =
+			    error_message +
+			    "\n If this error occurred during read_json, line/object number information is approximate";
+		}
 		success = false;
 	}
 	return success;
@@ -345,7 +350,9 @@ static bool TransformToBlob(yyjson_val *vals[], yyjson_alc *alc, Vector &result,
 	auto &validity = FlatVector::ValidityMutable(result);
 	JSONRawNumberWriter raw_writer(alc);
 
-	CastParameters parameters(options.strict_cast, &options.error_message);
+	// the cast only writes into an empty message
+	string error_message;
+	CastParameters parameters(options.strict_cast, &error_message);
 	bool success = true;
 	for (idx_t i = 0; i < count; i++) {
 		const auto &val = vals[i];
@@ -355,6 +362,7 @@ static bool TransformToBlob(yyjson_val *vals[], yyjson_alc *alc, Vector &result,
 			if (!TryCastToBlob::Operation(GetString(val), data[i], result, parameters)) {
 				validity.SetInvalid(i);
 				if (success && options.strict_cast) {
+					options.error_message = error_message;
 					options.object_index = i;
 					success = false;
 				}
@@ -509,6 +517,12 @@ static bool TransformFromStringWithFormat(yyjson_val *vals[], Vector &result, co
 		if (!parsed) {
 			target_validity.SetInvalid(i);
 			if (success && options.strict_cast) {
+				if (error_message.empty()) {
+					// the value matches a format and is no date or timestamp
+					error_message = StringUtil::Format("Could not convert string \"%s\" to %s",
+					                                   source_strings[i].GetString(), result.GetType().ToString());
+				}
+				options.error_message = error_message;
 				options.object_index = i;
 				success = false;
 			}

@@ -173,3 +173,102 @@ SELECT count(*), count(b.*) OVER ()
 FROM a LEFT JOIN b ON a.i = b.x;
 ----
 must appear in the GROUP BY clause
+
+# a positional join pads the shorter table
+query III
+SELECT c.x, c.y, count(c.*) OVER ()
+FROM range(3) r POSITIONAL JOIN c
+GROUP BY c.x, c.y
+ORDER BY c.x NULLS LAST;
+----
+1	10	2
+3	NULL	2
+NULL	NULL	2
+
+# a group that computes with the row id is not the row id
+query II
+SELECT b.x, count(b.*) OVER ()
+FROM a LEFT JOIN b ON a.i = b.x
+GROUP BY b.x, b.rowid + 0
+ORDER BY b.x NULLS LAST;
+----
+1	1
+NULL	1
+
+# the row id of another table is not the row id of this one
+query IIIII
+SELECT a.i, c.x, c.y, count(a.*) OVER (), count(c.*) OVER ()
+FROM a FULL JOIN c ON a.i = c.x
+GROUP BY a.i, a.rowid, c.x, c.y
+ORDER BY a.i NULLS LAST;
+----
+1	1	10	2	2
+2	NULL	NULL	2	2
+NULL	3	NULL	2	2
+
+# an empty grouping set alone leaves the column of b ungrouped
+statement error
+SELECT count(b.*) OVER ()
+FROM a LEFT JOIN b ON a.i = b.x
+GROUP BY ();
+----
+<REGEX>:Binder Error.*column "x" must appear in the GROUP BY clause.*
+
+# the row id is found among the groups through a table alias, a position and in QUALIFY
+query III
+SELECT t.x, t.rowid, count(t.*) OVER ()
+FROM a FULL JOIN b AS t ON a.i = t.x
+GROUP BY 1, 2
+QUALIFY count(t.*) OVER (PARTITION BY t.x) = 1
+ORDER BY 1 NULLS LAST, 2 NULLS LAST;
+----
+1	0	2
+NULL	1	2
+NULL	NULL	2
+
+# a row id in some of the grouping sets is counted where it is a group
+query IIII
+SELECT b.x, b.rowid, grouping(b.rowid), count(b.*) OVER (PARTITION BY grouping(b.rowid))
+FROM a FULL JOIN b ON a.i = b.x
+GROUP BY ROLLUP (b.x, b.rowid)
+ORDER BY grouping(b.rowid), b.x NULLS LAST, b.rowid NULLS LAST;
+----
+1	0	0	2
+NULL	1	0	2
+NULL	NULL	0	2
+1	NULL	1	0
+NULL	NULL	1	0
+NULL	NULL	1	0
+
+# a table that no join NULL-extends counts every group, also the group of its NULL values
+query II
+SELECT b.x, count(b.*) OVER ()
+FROM b LEFT JOIN a ON a.i = b.x
+GROUP BY b.x
+ORDER BY b.x NULLS LAST;
+----
+1	2
+NULL	2
+
+# the star of a struct column counts the struct, which has to be a group
+statement ok
+CREATE TABLE st(k INTEGER, v STRUCT(p INTEGER, q INTEGER));
+
+statement ok
+INSERT INTO st VALUES (1, {'p': 1, 'q': 2}), (2, NULL);
+
+query II
+SELECT st.v, count(v.*) OVER ()
+FROM a LEFT JOIN st ON a.i = st.k
+GROUP BY st.v
+ORDER BY st.v NULLS LAST;
+----
+{'p': 1, 'q': 2}	1
+NULL	1
+
+statement error
+SELECT st.k, count(v.*) OVER ()
+FROM a LEFT JOIN st ON a.i = st.k
+GROUP BY st.k;
+----
+<REGEX>:Binder Error.*column "v" must appear in the GROUP BY clause.*

@@ -69,6 +69,30 @@ SELECT typeof(wide), typeof(other) FROM typed LIMIT 1;
 ----
 STRUCT(i BIGINT)	STRUCT(plus INTEGER)
 
+# a generated column that only passes a column on has its own name, not the name of that column
+statement ok
+CREATE TABLE passed (
+	i INTEGER,
+	same AS (i),
+	big BIGINT AS (i),
+	from_same AS (struct_pack(same)),
+	from_big AS (struct_pack(big))
+);
+
+statement ok
+INSERT INTO passed SELECT i FROM src;
+
+query IIIII
+SELECT * FROM passed ORDER BY i;
+----
+1	1	1	{'same': 1}	{'big': 1}
+2	2	2	{'same': 2}	{'big': 2}
+
+query II
+SELECT typeof(from_same), typeof(from_big) FROM passed LIMIT 1;
+----
+STRUCT(same INTEGER)	STRUCT(big BIGINT)
+
 # an argument that is no column has no name, in a query and in a generated column
 statement error
 SELECT struct_pack(i + 1) FROM src;

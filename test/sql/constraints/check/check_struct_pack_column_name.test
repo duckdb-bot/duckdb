@@ -56,3 +56,42 @@ query II
 SELECT typeof(struct_pack(mix)), alias(mix) FROM spelling;
 ----
 STRUCT(MiX INTEGER)	MiX
+
+# a column behind a named argument
+statement ok
+CREATE TABLE behind (i INTEGER, CHECK (struct_pack(k := 1, i).i > 0));
+
+statement ok
+INSERT INTO behind VALUES (1);
+
+statement error
+INSERT INTO behind VALUES (-1);
+----
+CHECK constraint failed
+
+# a column that reaches the call through a macro
+statement ok
+CREATE MACRO packed(x) AS struct_pack(x);
+
+statement ok
+CREATE TABLE through_macro (i INTEGER, CHECK (packed(i).i > 0));
+
+statement ok
+INSERT INTO through_macro VALUES (1);
+
+statement error
+INSERT INTO through_macro VALUES (-1);
+----
+CHECK constraint failed
+
+# a failed cast names the column it reads
+statement ok
+CREATE TABLE casts (v VARCHAR, CHECK (v::INTEGER > 0));
+
+statement ok
+INSERT INTO casts VALUES ('1');
+
+statement error
+INSERT INTO casts VALUES ('abc');
+----
+when casting from source column v

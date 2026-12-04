@@ -20,6 +20,7 @@
 #include "duckdb/parser/query_node/set_operation_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
@@ -1821,6 +1822,10 @@ void RemotePushdownOptimizer::StripCatalogName(AlterInfo &info, const Identifier
 	auto name = info.GetQualifiedName();
 	StripCatalogFromName(name, catalog_name);
 	info.SetQualifiedName(std::move(name));
+	if (info.type == AlterType::CHANGE_OWNERSHIP) {
+		// the owner is named in the catalog of the entry
+		StripCatalogFromName(info.Cast<ChangeOwnershipInfo>().owner, catalog_name);
+	}
 }
 
 void RemotePushdownOptimizer::StripCatalogName(SQLStatement &statement, const Identifier &catalog_name) {

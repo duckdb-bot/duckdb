@@ -1,0 +1,320 @@
+# name: test/sql/catalog/dependencies/test_alter_owned_by_qualified_name.test
+# description: ALTER SEQUENCE OWNED BY finds the owner by its whole name
+# group: [dependencies]
+
+# FIXME: we don't preserve OWNED BY on restarts
+require skip_reload
+
+statement ok
+ATTACH ':memory:' AS h;
+
+statement ok
+ATTACH ':memory:' AS g;
+
+statement ok
+CREATE SCHEMA h.outer_s;
+
+statement ok
+CREATE SCHEMA h.outer_s.inner_s;
+
+statement ok
+CREATE SCHEMA h.outer_s.inner_s.deep;
+
+statement ok
+CREATE SCHEMA h.inner_s;
+
+statement ok
+CREATE SCHEMA h.s;
+
+statement ok
+CREATE SCHEMA g.s;
+
+# a table in a nested schema, with a table of the same name in a schema that has the last name of the path
+
+statement ok
+CREATE TABLE h.outer_s.inner_s.a (x INTEGER);
+
+statement ok
+CREATE TABLE h.inner_s.a (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.outer_s.inner_s.seq_a;
+
+statement ok
+ALTER SEQUENCE h.outer_s.inner_s.seq_a OWNED BY h.outer_s.inner_s.a;
+
+statement ok
+DROP TABLE h.inner_s.a;
+
+query I
+SELECT nextval('h.outer_s.inner_s.seq_a');
+----
+1
+
+statement ok
+DROP TABLE h.outer_s.inner_s.a;
+
+statement error
+SELECT nextval('h.outer_s.inner_s.seq_a');
+----
+Sequence with name seq_a does not exist
+
+# three levels, and no schema of that last name at the top
+
+statement ok
+CREATE TABLE h.outer_s.inner_s.deep.b (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.outer_s.inner_s.deep.seq_b;
+
+statement ok
+ALTER SEQUENCE h.outer_s.inner_s.deep.seq_b OWNED BY h.outer_s.inner_s.deep.b;
+
+statement error
+DROP SEQUENCE h.outer_s.inner_s.deep.seq_b;
+----
+table "b" depends on sequence "seq_b"
+
+statement ok
+DROP TABLE h.outer_s.inner_s.deep.b;
+
+statement error
+SELECT nextval('h.outer_s.inner_s.deep.seq_b');
+----
+Sequence with name seq_b does not exist
+
+# the owner is a sequence in a nested schema
+
+statement ok
+CREATE SEQUENCE h.outer_s.inner_s.seq_owner;
+
+statement ok
+CREATE SEQUENCE h.outer_s.inner_s.seq_c;
+
+statement ok
+ALTER SEQUENCE h.outer_s.inner_s.seq_c OWNED BY h.outer_s.inner_s.seq_owner;
+
+statement ok
+DROP SEQUENCE h.outer_s.inner_s.seq_owner;
+
+statement error
+SELECT nextval('h.outer_s.inner_s.seq_c');
+----
+Sequence with name seq_c does not exist
+
+# names that need quotes
+
+statement ok
+CREATE SCHEMA h.outer_s."in.ner";
+
+statement ok
+CREATE TABLE h.outer_s."in.ner"."t d" (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.outer_s."in.ner"."seq d";
+
+statement ok
+ALTER SEQUENCE h.outer_s."in.ner"."seq d" OWNED BY h.outer_s."in.ner"."t d";
+
+statement ok
+DROP TABLE h.outer_s."in.ner"."t d";
+
+statement error
+SELECT nextval('h.outer_s."in.ner"."seq d"');
+----
+does not exist
+
+# an owner without a schema is looked up in the current schema, as a table reference is
+
+statement ok
+CREATE TABLE h.s.e (x INTEGER);
+
+statement ok
+CREATE TABLE h.main.e (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.s.seq_e;
+
+statement ok
+USE h.s;
+
+statement ok
+ALTER SEQUENCE seq_e OWNED BY e;
+
+statement ok
+USE g;
+
+statement ok
+DROP TABLE h.main.e;
+
+query I
+SELECT nextval('h.s.seq_e');
+----
+1
+
+statement ok
+DROP TABLE h.s.e;
+
+statement error
+SELECT nextval('h.s.seq_e');
+----
+Sequence with name seq_e does not exist
+
+# also when the current schema is a nested one
+
+statement ok
+CREATE TABLE h.outer_s.inner_s.f (x INTEGER);
+
+statement ok
+CREATE TABLE h.main.f (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.outer_s.inner_s.seq_f;
+
+statement ok
+USE h.outer_s.inner_s;
+
+statement ok
+ALTER SEQUENCE seq_f OWNED BY f;
+
+statement ok
+USE g;
+
+statement ok
+DROP TABLE h.main.f;
+
+query I
+SELECT nextval('h.outer_s.inner_s.seq_f');
+----
+1
+
+statement ok
+DROP TABLE h.outer_s.inner_s.f;
+
+statement error
+SELECT nextval('h.outer_s.inner_s.seq_f');
+----
+Sequence with name seq_f does not exist
+
+# an owner in another database is refused, the table of that name in the database of the sequence is not taken
+
+statement ok
+CREATE TABLE g.s.i (x INTEGER);
+
+statement ok
+CREATE TABLE h.s.i (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.s.seq_i;
+
+statement error
+ALTER SEQUENCE h.s.seq_i OWNED BY g.s.i;
+----
+cannot be owned by "i" from a different catalog ("g")
+
+statement ok
+DROP TABLE h.s.i;
+
+query I
+SELECT nextval('h.s.seq_i');
+----
+1
+
+# an owner that names no database is looked up in the database of the sequence
+
+statement ok
+CREATE TABLE h.s.j (x INTEGER);
+
+statement ok
+CREATE TABLE h.main.k (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.s.seq_j;
+
+statement ok
+CREATE SEQUENCE h.s.seq_k;
+
+statement ok
+ALTER SEQUENCE h.s.seq_j OWNED BY s.j;
+
+statement ok
+ALTER SEQUENCE h.s.seq_k OWNED BY k;
+
+statement ok
+DROP TABLE h.s.j;
+
+statement ok
+DROP TABLE h.main.k;
+
+query I
+SELECT count(*) FROM duckdb_sequences() WHERE sequence_name IN ('seq_j', 'seq_k');
+----
+0
+
+# an owner that does not exist
+
+statement ok
+CREATE SEQUENCE h.s.seq_n;
+
+statement error
+ALTER SEQUENCE h.s.seq_n OWNED BY h.outer_s.inner_s.nothing;
+----
+Table with name nothing does not exist
+
+statement ok
+ALTER SEQUENCE IF EXISTS h.outer_s.inner_s.no_sequence OWNED BY h.outer_s.inner_s.nothing;
+
+# a second owner is refused, the first one stays
+
+statement ok
+CREATE TABLE h.outer_s.inner_s.l (x INTEGER);
+
+statement ok
+CREATE TABLE h.inner_s.l (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.outer_s.inner_s.seq_l;
+
+statement ok
+ALTER SEQUENCE h.outer_s.inner_s.seq_l OWNED BY h.outer_s.inner_s.l;
+
+statement error
+ALTER SEQUENCE h.outer_s.inner_s.seq_l OWNED BY h.inner_s.l;
+----
+"seq_l" is already owned by "l"
+
+# the owner is the same after the plan is written and read again
+
+statement ok
+CREATE TABLE h.outer_s.inner_s.m (x INTEGER);
+
+statement ok
+CREATE TABLE h.inner_s.m (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.outer_s.inner_s.seq_m;
+
+statement ok
+SET debug_verify_serializer = true;
+
+statement ok
+ALTER SEQUENCE h.outer_s.inner_s.seq_m OWNED BY h.outer_s.inner_s.m;
+
+statement ok
+RESET debug_verify_serializer;
+
+statement ok
+DROP TABLE h.inner_s.m;
+
+query I
+SELECT nextval('h.outer_s.inner_s.seq_m');
+----
+1
+
+statement ok
+DROP TABLE h.outer_s.inner_s.m;
+
+statement error
+SELECT nextval('h.outer_s.inner_s.seq_m');
+----
+Sequence with name seq_m does not exist

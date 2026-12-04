@@ -19,6 +19,7 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -294,6 +295,150 @@ void Binder::RegisterEntryRead(optional_ptr<Binder> binder, ClientContext &conte
 	binder->GetStatementProperties().RegisterDBRead(entry.ParentCatalog(), context);
 }
 
+// What CREATE refuses to write to a database of an older storage version, also applied by CheckStorageVersion
+
+static void CheckSchemaStorageVersion(Catalog &catalog, const CreateSchemaInfo &info) {
+	if (!info.IsNested()) {
+		return;
+	}
+	// nested schemas can only be persisted with storage version v2.0.0 or higher
+	auto &attached = catalog.GetAttached();
+	if (attached.HasStorageManager()) {
+		auto &storage_manager = attached.GetStorageManager();
+		if (!attached.IsTemporary() && !storage_manager.InMemory() &&
+		    storage_manager.GetStorageVersion() < StorageVersion::V2_0_0) {
+			throw BinderException("Nested schemas are only supported for storage versions v2.0.0 and higher.\n"
+			                      "Use an in-memory database, or ATTACH with (STORAGE_VERSION 'v2.0.0')");
+		}
+	}
+}
+
+static void CheckViewStorageVersion(Catalog &catalog, CreateViewInfo &info) {
+	auto &attached = catalog.GetAttached();
+	if (info.temporary || attached.IsTemporary() || !attached.HasStorageManager()) {
+		return;
+	}
+	auto &storage_manager = attached.GetStorageManager();
+	if (info.security_type == ViewSecurityType::SECURE_VIEW && !storage_manager.InMemory() &&
+	    storage_manager.GetStorageVersion() < StorageVersion::V2_0_0) {
+		// secure views cannot be persisted in older storage formats, so block their creation instead of silently
+		// turning them into regular views on the next checkpoint
+		throw BinderException("CREATE SECURE VIEW is only supported for storage versions v2.0.0 and "
+		                      "higher.\nUse an in-memory database, or ATTACH with (STORAGE_VERSION "
+		                      "v2.0.0)");
+	}
+	if (info.query) {
+		// the query of the view is stored, so a cast in it may not target a decimal wider than the database stores
+		storage_manager.CheckQueryDecimalsAreSupported(*info.query->node);
+		storage_manager.CheckQueryEmptyMemberNamesAreSupported(*info.query->node);
+	}
+}
+
+static void CheckTypeStorageVersion(Catalog &catalog, const CreateTypeInfo &info) {
+	// the type is written to the catalog
+	auto &attached = catalog.GetAttached();
+	if (!info.temporary && attached.HasStorageManager()) {
+		attached.GetStorageManager().CheckDecimalWidthIsSupported(info.type);
+		attached.GetStorageManager().CheckEmptyMemberNamesAreSupported(info.type, "types");
+	}
+}
+
+static void CheckTypedMacroParameters(Catalog &catalog, const CreateMacroInfo &info, const MacroFunction &function) {
+	auto &attached = catalog.GetAttached();
+	if (!attached.HasStorageManager()) {
+		return;
+	}
+	// If DuckDB is used as a storage, we must check the version.
+	auto &storage_manager = attached.GetStorageManager();
+	const auto since = StorageCompatibility::FromString("v1.4.0").storage_version;
+	if (info.temporary || attached.IsTemporary() || storage_manager.InMemory() ||
+	    storage_manager.GetStorageVersion() >= since) {
+		return;
+	}
+	for (const auto &type : function.types) {
+		if (type.id() != LogicalTypeId::UNKNOWN) {
+			string msg = "Typed macro parameters are only supported for storage versions v1.4.0 and higher.\n";
+			msg += "Use an in-memory database, ATTACH with (STORAGE_VERSION v1.4.0), or create a TEMP macro";
+			throw BinderException(msg);
+		}
+	}
+}
+
+static void AddStoredValueTypes(const ParsedExpression &expression, vector<LogicalType> &types) {
+	// a folded value is written as literals, casts and constructor calls, which carry its type
+	vector<reference<const ParsedExpression>> work;
+	work.emplace_back(expression);
+	while (!work.empty()) {
+		auto &expr = work.back().get();
+		work.pop_back();
+		switch (expr.GetExpressionClass()) {
+		case ExpressionClass::CONSTANT:
+			types.push_back(expr.Cast<ConstantExpression>().GetLiteral().ToValue().type());
+			continue;
+		case ExpressionClass::CAST:
+			// the target is the type of everything below the cast
+			types.push_back(UnboundType::TryDefaultBind(expr.Cast<CastExpression>().TargetType()));
+			continue;
+		case ExpressionClass::FUNCTION: {
+			auto &function = expr.Cast<FunctionExpression>();
+			if (function.FunctionName() == "get_type") {
+				// a value of type TYPE, the argument only spells the type that is the value
+				continue;
+			}
+			if (function.FunctionName() == "to_aggregate_state" && function.GetArguments().size() > 2) {
+				// an aggregate state, whose type includes its argument types, written as a list of type values
+				auto &signature = function.GetArguments()[2].GetExpression();
+				ParsedExpressionIterator::EnumerateChildren(signature, [&](const ParsedExpression &entry) {
+					if (entry.GetExpressionClass() != ExpressionClass::FUNCTION ||
+					    entry.Cast<FunctionExpression>().FunctionName() != "get_type") {
+						return;
+					}
+					ParsedExpressionIterator::EnumerateChildren(
+					    entry, [&](const ParsedExpression &child) { work.emplace_back(child); });
+				});
+			}
+			break;
+		}
+		default:
+			break;
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr,
+		                                            [&](const ParsedExpression &child) { work.emplace_back(child); });
+	}
+}
+
+static void CheckMacroFunctionStorageVersion(const StorageManager &storage_manager, CatalogType macro_type,
+                                             MacroFunction &function, const vector<LogicalType> &default_value_types) {
+	// the parameter, default and return types are written to the catalog, and the stored expressions may cast
+	for (const auto &type : function.types) {
+		storage_manager.CheckDecimalWidthIsSupported(type);
+	}
+	for (const auto &type : default_value_types) {
+		storage_manager.CheckDecimalWidthIsSupported(type);
+	}
+	storage_manager.CheckDecimalWidthIsSupported(function.return_type);
+	for (auto &default_parameter : function.default_parameters) {
+		storage_manager.CheckExpressionDecimalsAreSupported(*default_parameter.second);
+	}
+	if (macro_type == CatalogType::MACRO_ENTRY) {
+		storage_manager.CheckExpressionDecimalsAreSupported(*function.Cast<ScalarMacroFunction>().expression);
+	} else {
+		storage_manager.CheckQueryDecimalsAreSupported(*function.Cast<TableMacroFunction>().query_node);
+	}
+	for (const auto &type : function.types) {
+		storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters");
+	}
+	storage_manager.CheckEmptyMemberNamesAreSupported(function.return_type, "macro return types");
+	for (auto &default_parameter : function.default_parameters) {
+		storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*default_parameter.second);
+	}
+	if (macro_type == CatalogType::MACRO_ENTRY) {
+		storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*function.Cast<ScalarMacroFunction>().expression);
+	} else {
+		storage_manager.CheckQueryEmptyMemberNamesAreSupported(*function.Cast<TableMacroFunction>().query_node);
+	}
+}
+
 void Binder::BindCreateSchema(CreateSchemaInfo &info) {
 	if (info.temporary) {
 		// unsupported - otherwise the schema silently lands in (and is persisted to) the default catalog
@@ -309,18 +454,7 @@ void Binder::BindCreateSchema(CreateSchemaInfo &info) {
 	if (supports_create_schema.HasError()) {
 		supports_create_schema.Throw();
 	}
-	if (info.IsNested()) {
-		// nested schemas can only be persisted with storage version v2.0.0 or higher
-		auto &attached = resolved_catalog.GetAttached();
-		if (attached.HasStorageManager()) {
-			auto &storage_manager = attached.GetStorageManager();
-			if (!attached.IsTemporary() && !storage_manager.InMemory() &&
-			    storage_manager.GetStorageVersion() < StorageVersion::V2_0_0) {
-				throw BinderException("Nested schemas are only supported for storage versions v2.0.0 and higher.\n"
-				                      "Use an in-memory database, or ATTACH with (STORAGE_VERSION 'v2.0.0')");
-			}
-		}
-	}
+	CheckSchemaStorageVersion(resolved_catalog, info);
 }
 
 SchemaCatalogEntry &Binder::BindSchema(CreateInfo &info) {
@@ -436,6 +570,78 @@ void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &i
 	}
 }
 
+void Binder::CheckStorageVersion(Catalog &catalog, CreateInfo &info, CatalogEntry &source_entry) {
+	switch (info.type) {
+	case CatalogType::SCHEMA_ENTRY:
+		CheckSchemaStorageVersion(catalog, info.Cast<CreateSchemaInfo>());
+		break;
+	case CatalogType::VIEW_ENTRY:
+		CheckViewStorageVersion(catalog, info.Cast<CreateViewInfo>());
+		break;
+	case CatalogType::TYPE_ENTRY:
+		CheckTypeStorageVersion(catalog, info.Cast<CreateTypeInfo>());
+		break;
+	case CatalogType::MACRO_ENTRY:
+	case CatalogType::TABLE_MACRO_ENTRY: {
+		auto &macro_info = info.Cast<CreateMacroInfo>();
+		CheckMacroStorageVersion(catalog, macro_info);
+		auto &attached = catalog.GetAttached();
+		for (auto &function : macro_info.macros) {
+			CheckTypedMacroParameters(catalog, macro_info, *function);
+			if (info.temporary || !attached.HasStorageManager()) {
+				continue;
+			}
+			// the defaults of a macro that is in a catalog are folded values
+			vector<LogicalType> default_value_types;
+			for (auto &default_parameter : function->default_parameters) {
+				AddStoredValueTypes(*default_parameter.second, default_value_types);
+			}
+			CheckMacroFunctionStorageVersion(attached.GetStorageManager(), info.type, *function, default_value_types);
+		}
+		break;
+	}
+	case CatalogType::INDEX_ENTRY: {
+		auto &attached = catalog.GetAttached();
+		if (!attached.HasStorageManager()) {
+			break;
+		}
+		// the key expressions are stored with the index
+		auto &index_info = info.Cast<CreateIndexInfo>();
+		for (auto &expr : index_info.expressions) {
+			attached.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(*expr);
+		}
+		for (auto &expr : index_info.parsed_expressions) {
+			attached.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(*expr);
+		}
+		// the keys are computed again for the copy, so they are bound as the keys of a new index on their table
+		auto &schema = source_entry.ParentSchema();
+		auto key_binder = Binder::CreateBinder(context);
+		// what the keys name is copied too, so where the session searches the target the source is searched now
+		auto default_database = DatabaseManager::TryGetDefaultDatabase(context);
+		auto search_path = ClientData::Get(context).catalog_search_path->Get();
+		for (auto &entry : search_path) {
+			auto &entry_catalog = IsInvalidCatalog(entry.GetCatalog()) ? default_database : entry.GetCatalog();
+			if (entry_catalog == catalog.GetName()) {
+				entry.SetCatalog(schema.ParentCatalog().GetName());
+			}
+		}
+		key_binder->entry_retriever.SetSearchPath(std::move(search_path));
+		BaseTableRef table_ref(TableDescription(schema.GetQualifiedName(index_info.table)));
+		// the bound table owns the column ids that the keys are bound to
+		auto bound_table = key_binder->Bind(table_ref);
+		vector<unique_ptr<ParsedExpression>> keys;
+		for (auto &expr : index_info.parsed_expressions) {
+			keys.push_back(expr->Copy());
+		}
+		IndexBinder index_binder(*key_binder, context);
+		index_binder.BindNewKeys(attached, keys);
+		break;
+	}
+	default:
+		break;
+	}
+}
+
 SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	//! Set to identify exact matches in macro overloads
 	struct VectorOfLogicalTypeHash {
@@ -469,31 +675,14 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	SearchSchema(info);
 	auto &catalog = Catalog::GetCatalog(context, info.GetQualifiedName().Catalog());
 
-	// Figure out if we can store typed macro parameters
 	auto &attached = catalog.GetAttached();
-	auto store_types = true;
-	if (attached.HasStorageManager()) {
-		// If DuckDB is used as a storage, we must check the version.
-		auto &storage_manager = attached.GetStorageManager();
-		const auto since = StorageCompatibility::FromString("v1.4.0").storage_version;
-		store_types = info.temporary || attached.IsTemporary() || storage_manager.InMemory() ||
-		              storage_manager.GetStorageVersion() >= since;
-	}
 	// try to bind each of the included functions
 	vector_of_logical_type_set_t type_overloads;
 	auto &base = info.Cast<CreateMacroInfo>();
 	CheckMacroStorageVersion(catalog, base);
 	LegacyCase::Normalize(catalog, base);
 	for (auto &function : base.macros) {
-		if (!store_types) {
-			for (const auto &type : function->types) {
-				if (type.id() != LogicalTypeId::UNKNOWN) {
-					string msg = "Typed macro parameters are only supported for storage versions v1.4.0 and higher.\n";
-					msg += "Use an in-memory database, ATTACH with (STORAGE_VERSION v1.4.0), or create a TEMP macro";
-					throw BinderException(msg);
-				}
-			}
-		}
+		CheckTypedMacroParameters(catalog, base, *function);
 
 		if (info.type == CatalogType::MACRO_ENTRY) {
 			auto &scalar_function = function->Cast<ScalarMacroFunction>();
@@ -577,37 +766,11 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 		}
 
 		if (!info.temporary && attached.HasStorageManager()) {
-			// the parameter, default and return types are written to the catalog, and the stored expressions may cast
-			auto &storage_manager = attached.GetStorageManager();
-			for (const auto &type : function->types) {
-				storage_manager.CheckDecimalWidthIsSupported(type);
-			}
+			vector<LogicalType> default_value_types;
 			for (const auto &default_value : default_values) {
-				storage_manager.CheckDecimalWidthIsSupported(default_value.second.type());
+				default_value_types.push_back(default_value.second.type());
 			}
-			storage_manager.CheckDecimalWidthIsSupported(function->return_type);
-			for (auto &default_parameter : function->default_parameters) {
-				storage_manager.CheckExpressionDecimalsAreSupported(*default_parameter.second);
-			}
-			if (info.type == CatalogType::MACRO_ENTRY) {
-				storage_manager.CheckExpressionDecimalsAreSupported(*function->Cast<ScalarMacroFunction>().expression);
-			} else {
-				storage_manager.CheckQueryDecimalsAreSupported(*function->Cast<TableMacroFunction>().query_node);
-			}
-			for (const auto &type : function->types) {
-				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters");
-			}
-			storage_manager.CheckEmptyMemberNamesAreSupported(function->return_type, "macro return types");
-			for (auto &default_parameter : function->default_parameters) {
-				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*default_parameter.second);
-			}
-			if (info.type == CatalogType::MACRO_ENTRY) {
-				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(
-				    *function->Cast<ScalarMacroFunction>().expression);
-			} else {
-				storage_manager.CheckQueryEmptyMemberNamesAreSupported(
-				    *function->Cast<TableMacroFunction>().query_node);
-			}
+			CheckMacroFunctionStorageVersion(attached.GetStorageManager(), info.type, *function, default_value_types);
 		}
 
 		vector<LogicalType> dummy_types;
@@ -960,33 +1123,13 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		auto &base = stmt.info->Cast<CreateViewInfo>();
 		// bind the schema
 		auto &schema = BindCreateSchema(*stmt.info);
-		if (base.security_type == ViewSecurityType::SECURE_VIEW) {
-			// secure views cannot be persisted in older storage formats - block their creation instead of silently
-			// turning them into regular views on the next checkpoint
-			auto &attached = schema.ParentCatalog().GetAttached();
-			if (!base.temporary && !attached.IsTemporary() && attached.HasStorageManager()) {
-				auto &storage_manager = attached.GetStorageManager();
-				if (!storage_manager.InMemory() && storage_manager.GetStorageVersion() < StorageVersion::V2_0_0) {
-					throw BinderException("CREATE SECURE VIEW is only supported for storage versions v2.0.0 and "
-					                      "higher.\nUse an in-memory database, or ATTACH with (STORAGE_VERSION "
-					                      "v2.0.0)");
-				}
-			}
-		}
+		CheckViewStorageVersion(schema.ParentCatalog(), base);
 		if (stmt.info->on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
 			CatalogTransaction transaction(schema.ParentCatalog(), context);
 			auto existing_entry = schema.GetEntry(transaction, CatalogType::VIEW_ENTRY, base.GetViewName());
 			if (existing_entry && existing_entry->type == CatalogType::VIEW_ENTRY) {
 				// IF EXISTS and the view already exists - avoid binding
 				base.binding_mode = CreateViewBindingMode::SKIP_BINDING;
-			}
-		}
-		if (base.query && !base.temporary) {
-			// the query of the view is stored, so a cast in it may not target a decimal wider than the database stores
-			auto &attached = schema.ParentCatalog().GetAttached();
-			if (!attached.IsTemporary() && attached.HasStorageManager()) {
-				attached.GetStorageManager().CheckQueryDecimalsAreSupported(*base.query->node);
-				attached.GetStorageManager().CheckQueryEmptyMemberNamesAreSupported(*base.query->node);
 			}
 		}
 		BindCreateViewInfo(schema.ParentCatalog(), base);
@@ -1113,12 +1256,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			SetCatalogLookupCallback(dependency_callback);
 			// Bind the underlying type
 			BindLogicalType(create_type_info.type);
-			// the type is written to the catalog
-			auto &attached = catalog.GetAttached();
-			if (!create_type_info.temporary && attached.HasStorageManager()) {
-				attached.GetStorageManager().CheckDecimalWidthIsSupported(create_type_info.type);
-				attached.GetStorageManager().CheckEmptyMemberNamesAreSupported(create_type_info.type, "types");
-			}
+			CheckTypeStorageVersion(catalog, create_type_info);
 		}
 		break;
 	}

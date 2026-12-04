@@ -224,7 +224,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction tr
 	if (attached.HasStorageManager() &&
 	    (info.type == CatalogType::MACRO_ENTRY || info.type == CatalogType::TABLE_MACRO_ENTRY) &&
 	    !IgnoredOnConflict(transaction, info, info.GetFunctionName())) {
-		// the body of a macro is written to the catalog as it is here
+		// the body of a macro is checked as it is here, the CASE rewrite below only moves and copies its parts
 		attached.GetStorageManager().CheckStoredEntryIsSupported(info);
 	}
 	if (info.on_conflict == OnCreateConflict::ALTER_ON_CONFLICT) {

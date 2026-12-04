@@ -75,13 +75,28 @@ SELECT * FROM s MATCH_RECOGNIZE (
 ----
 <REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
 
-# a FIRST() or LAST() that is only a part of what the step reads is refused as well
+# a FIRST() or LAST() that is only a part of what the step reads is refused as reading a row of the match
 statement error
 SELECT * FROM s MATCH_RECOGNIZE (
     ORDER BY id MEASURES {step}(1 + LAST(A.v)) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
 );
 ----
-<REGEX>:Binder Error.*so it cannot be part of a window function.*
+<REGEX>:Binder Error.*Reading a row of the match only means something.*so it cannot be part of a window function.*
+
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}(FIRST(v) * 2) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*Reading a row of the match only means something.*so it cannot be part of a window function.*
+
+# inside an aggregate it is the aggregate that is refused
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}(sum(LAST(A.v))) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
 
 # an aggregate over a column of the input belongs to the step also when a subquery is written around it
 statement error
@@ -143,6 +158,14 @@ SELECT * FROM s MATCH_RECOGNIZE (
 );
 ----
 <REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of.*
+
+# a FIRST() or LAST() there stays refused as reading a row of the match
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY LAST(v) MEASURES {step}(v) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*Reading a row of the match only means something while the matcher is assembling a match.*
 
 # without an order these returned one row for a match of three
 statement error

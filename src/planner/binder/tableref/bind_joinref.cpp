@@ -191,7 +191,13 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 	if (ref.ref_type == JoinRefType::NEAREST) {
 		return BindNearestJoin(ref);
 	}
-	auto result = make_uniq<BoundJoinRef>(ref.ref_type);
+	auto ref_type = ref.ref_type;
+	if (global_binder_state->dependency_scan &&
+	    (ref_type == JoinRefType::NATURAL || ref_type == JoinRefType::ASOF || !ref.using_columns.empty())) {
+		// the tables of a dependency scan have no columns for the conditions of these joins
+		ref_type = JoinRefType::CROSS;
+	}
+	auto result = make_uniq<BoundJoinRef>(ref_type);
 	result->left_binder = Binder::CreateBinder(context, this);
 	result->right_binder = Binder::CreateBinder(context, this);
 	auto &left_binder = *result->left_binder;
@@ -248,7 +254,7 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 
 	vector<unique_ptr<Expression>> extra_conditions;
 	vector<Identifier> extra_using_columns;
-	switch (ref.ref_type) {
+	switch (ref_type) {
 	case JoinRefType::NATURAL: {
 		// natural join, figure out which column names are present in both sides of the join
 		// first bind the left hand side and get a list of all the tables and column names

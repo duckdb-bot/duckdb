@@ -17,6 +17,7 @@
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/main/settings.hpp"
 
@@ -384,6 +385,63 @@ BindResult ExpressionBinder::BindAggregateInEnclosingScope(FunctionExpression &a
 	return BindResult(std::move(bind_error));
 }
 
+//! Whether the bind of a function looks up a catalog entry that its arguments name, as the bind of nextval does
+static bool BindLooksUpEntry(const ScalarFunctionCatalogEntry &func) {
+	for (auto &overload : func.functions.functions) {
+		if (overload->HasModifiedDatabasesCallback()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Whether an expression of a dependency scan is a constant. A NULL constant stands for a value that the scan does
+//! not know there, so an expression that holds one has no value either
+static bool HasConstantValue(Expression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		return !expr.Cast<BoundConstantExpression>().GetValue().IsNull();
+	}
+	bool result = expr.IsFoldable();
+	ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { result = result && HasConstantValue(child); });
+	return result;
+}
+
+//! Binds a call for the entry that its bind looks up, in a dependency scan, which leaves other functions unbound.
+//! An argument without a constant value is passed with an unknown type, like an untyped macro parameter
+static void BindForLookup(Binder &binder, const FunctionExpression &function, const ScalarFunctionCatalogEntry &func,
+                          vector<unique_ptr<Expression>> children) {
+	// a legacy call binds its arguments by position, and by name when that fails
+	const bool legacy = function.IsLegacyFunctionCall();
+	vector<pair<Identifier, unique_ptr<Expression>>> arguments;
+	vector<pair<Identifier, unique_ptr<Expression>>> named_fallback;
+	for (idx_t i = 0; i < children.size(); i++) {
+		auto &child = children[i];
+		if (!HasConstantValue(*child)) {
+			child = make_uniq<BoundReferenceExpression>(LogicalType::UNKNOWN, 0U);
+		}
+		auto &name = function.GetArguments()[i].GetName();
+		if (legacy) {
+			named_fallback.emplace_back(name, child->Copy());
+		}
+		arguments.emplace_back(legacy ? Identifier() : name, std::move(child));
+	}
+	try {
+		ErrorData error;
+		FunctionBinder function_binder(binder);
+		auto result =
+		    function_binder.BindScalarFunction(func, std::move(arguments), error, function.IsOperator(), &binder);
+		if (!result && legacy) {
+			function_binder.BindScalarFunction(func, std::move(named_fallback), error, function.IsOperator(), &binder);
+		}
+	} catch (const std::exception &ex) {
+		// an entry that does not exist, or whose name is not known yet, is no dependency
+		auto error_type = ErrorData(ex).Type();
+		if (error_type != ExceptionType::CATALOG && error_type != ExceptionType::PARAMETER_NOT_RESOLVED) {
+			throw;
+		}
+	}
+}
+
 BindResult ExpressionBinder::BindFunction(FunctionExpression &function, ScalarFunctionCatalogEntry &func, idx_t depth) {
 	// a bound subquery cannot be copied, so keep the parsed arguments to bind them again for the named fallback
 	vector<FunctionArgument> named_fallback;
@@ -416,6 +474,9 @@ BindResult ExpressionBinder::BindFunction(FunctionExpression &function, ScalarFu
 	}
 	if (binder.GetBindingMode() == BindingMode::EXTRACT_NAMES ||
 	    binder.GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
+		if (binder.global_binder_state->dependency_scan && BindLooksUpEntry(func)) {
+			BindForLookup(binder, function, func, std::move(bound_children));
+		}
 		return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));
 	}
 

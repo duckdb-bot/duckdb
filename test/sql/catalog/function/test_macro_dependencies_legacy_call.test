@@ -1,0 +1,82 @@
+# name: test/sql/catalog/function/test_macro_dependencies_legacy_call.test
+# description: A stored call that binds its arguments by position names its sequence by position
+# group: [function]
+
+statement ok
+ATTACH ':memory:' AS mem;
+
+# a macro that is stored below v2.0.0 keeps the names of its arguments as aliases
+statement ok
+ATTACH '{TEST_DIR}/macro_dependencies_legacy_call.db' AS old (STORAGE_VERSION 'v1.4.0');
+
+statement ok
+USE old;
+
+statement ok
+CREATE SEQUENCE s;
+
+statement ok
+CREATE SEQUENCE "42";
+
+statement ok
+CREATE SEQUENCE named_seq;
+
+statement ok
+CREATE MACRO inner_macro(n) AS TABLE SELECT setval(value := 's', sequence_name := 42) AS v FROM range(n);
+
+# a call that cannot be bound by position is bound by name
+statement ok
+CREATE MACRO inner_named(n) AS TABLE SELECT setval(value := 20, sequence_name := 'named_seq') AS v FROM range(n);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+USE mem;
+
+statement ok
+DETACH old;
+
+statement ok
+ATTACH '{TEST_DIR}/macro_dependencies_legacy_call.db' AS old;
+
+statement ok
+USE old;
+
+statement ok
+SET enable_macro_dependencies = true;
+
+# the stored call sets the sequence s to 42
+query I
+SELECT * FROM inner_macro(1);
+----
+42
+
+query I
+SELECT * FROM inner_named(1);
+----
+20
+
+statement ok
+CREATE MACRO outer_macro(n) AS TABLE SELECT * FROM inner_macro(n);
+
+statement ok
+CREATE MACRO outer_named(n) AS TABLE SELECT * FROM inner_named(n);
+
+statement error
+DROP SEQUENCE s;
+----
+table macro function "outer_macro" depends on sequence "s"
+
+statement error
+DROP SEQUENCE named_seq;
+----
+table macro function "outer_named" depends on sequence "named_seq"
+
+statement ok
+DROP SEQUENCE "42" CASCADE;
+
+query I
+SELECT * FROM outer_macro(1);
+----
+42

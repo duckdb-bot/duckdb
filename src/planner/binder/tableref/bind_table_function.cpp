@@ -10,6 +10,7 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/window/rows_functions.hpp"
@@ -471,6 +472,30 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 	auto &func_catalog =
 	    *GetCatalogEntry(EntryLookupInfo(table_function_lookup, bound_name), OnEntryNotFound::THROW_EXCEPTION);
 
+	if (global_binder_state->dependency_scan && func_catalog.type == CatalogType::TABLE_FUNCTION_ENTRY) {
+		// the function is not bound, only the names in its arguments are
+		for (auto &argument : fexpr.GetArgumentsMutable()) {
+			auto &child = argument.GetExpressionMutable();
+			if (child->GetExpressionType() == ExpressionType::SUBQUERY) {
+				auto binder = Binder::CreateBinder(context, this);
+				binder->BindNode(*child->Cast<SubqueryExpression>().Subquery()->node);
+				continue;
+			}
+			ExpressionBinder argument_binder(*this, context);
+			argument_binder.Bind(child);
+		}
+		auto table_index = GenerateTableIndex();
+		auto ref_alias = ref.alias.empty() ? fexpr.FunctionName() : ref.alias;
+		vector<LogicalType> types {LogicalType::INTEGER};
+		vector<Identifier> names {Identifier("__dummy_col" + to_string(table_index.index))};
+		bind_context.AddGenericBinding(table_index, ref_alias, names, types);
+
+		BoundStatement result;
+		result.types = std::move(types);
+		result.names = std::move(names);
+		result.plan = make_uniq<LogicalDummyScan>(table_index);
+		return result;
+	}
 	if (func_catalog.type == CatalogType::TABLE_MACRO_ENTRY) {
 		auto &macro_func = func_catalog.Cast<TableMacroCatalogEntry>();
 		if (!func_catalog.ParentCatalog().IsSystemCatalog()) {

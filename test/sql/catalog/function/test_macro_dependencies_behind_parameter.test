@@ -1,0 +1,442 @@
+# name: test/sql/catalog/function/test_macro_dependencies_behind_parameter.test
+# description: A macro depends on what its body names behind the first use of an untyped parameter
+# group: [function]
+
+statement ok
+SET enable_macro_dependencies = true;
+
+statement ok
+CREATE TABLE tb AS SELECT 1 AS i;
+
+statement ok
+CREATE MACRO sm(a) AS a;
+
+# a table that is read behind the parameter
+statement ok
+CREATE MACRO table_after(n) AS TABLE SELECT * FROM range(n), tb;
+
+statement error
+DROP TABLE tb;
+----
+table macro function "table_after" depends on table "tb"
+
+# in a subquery of the FROM clause, and through a view
+statement ok
+CREATE VIEW vw AS SELECT * FROM tb;
+
+statement ok
+CREATE MACRO view_after(n) AS TABLE SELECT * FROM range(n), (SELECT i FROM vw);
+
+statement error
+DROP VIEW vw;
+----
+table macro function "view_after" depends on view "vw"
+
+# a table macro
+statement ok
+CREATE MACRO inner_table() AS TABLE SELECT 1 AS i;
+
+statement ok
+CREATE MACRO table_macro_after(n) AS TABLE SELECT * FROM range(n), inner_table();
+
+statement error
+DROP MACRO TABLE inner_table;
+----
+table macro function "table_macro_after" depends on table macro function "inner_table"
+
+# a type and a sequence
+statement ok
+CREATE TYPE ty AS ENUM ('a', 'b');
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+CREATE MACRO type_and_sequence(n) AS TABLE SELECT 'a'::ty AS e, nextval('seq') AS s FROM range(n);
+
+statement error
+DROP TYPE ty;
+----
+table macro function "type_and_sequence" depends on type "ty"
+
+statement error
+DROP SEQUENCE seq;
+----
+table macro function "type_and_sequence" depends on sequence "seq"
+
+# creating the macro has not taken a value from the sequence
+query TI
+SELECT * FROM type_and_sequence(1);
+----
+a	1
+
+# setval with the parameter or a subquery as its value, currval, named arguments and a cast name their sequence
+statement ok
+CREATE SEQUENCE set_seq;
+
+statement ok
+CREATE SEQUENCE subquery_seq;
+
+statement ok
+CREATE SEQUENCE cur_seq;
+
+statement ok
+CREATE SEQUENCE scalar_seq;
+
+statement ok
+CREATE SEQUENCE named_seq;
+
+statement ok
+CREATE SEQUENCE cast_seq;
+
+statement ok
+CREATE MACRO sets_sequence(n) AS TABLE SELECT setval('set_seq', n) AS s FROM range(n);
+
+statement ok
+CREATE MACRO subquery_value(n) AS TABLE SELECT setval('subquery_seq', (SELECT max(i) FROM tb)) AS s FROM range(n);
+
+statement ok
+CREATE MACRO reads_sequence(n) AS TABLE SELECT currval('cur_seq') AS c FROM range(n);
+
+statement ok
+CREATE MACRO scalar_currval(x) AS struct_extract(x, 'a') + currval('scalar_seq');
+
+statement ok
+CREATE MACRO named_setval(n) AS TABLE SELECT setval(value := 42, is_called := false, sequence_name := 'named_seq') AS s FROM range(n);
+
+statement ok
+CREATE MACRO cast_name(n) AS TABLE SELECT nextval('cast_seq'::VARCHAR) AS s FROM range(n);
+
+statement error
+DROP SEQUENCE set_seq;
+----
+table macro function "sets_sequence" depends on sequence "set_seq"
+
+statement error
+DROP SEQUENCE subquery_seq;
+----
+table macro function "subquery_value" depends on sequence "subquery_seq"
+
+statement error
+DROP SEQUENCE cur_seq;
+----
+table macro function "reads_sequence" depends on sequence "cur_seq"
+
+statement error
+DROP SEQUENCE scalar_seq;
+----
+macro function "scalar_currval" depends on sequence "scalar_seq"
+
+statement error
+DROP SEQUENCE named_seq;
+----
+table macro function "named_setval" depends on sequence "named_seq"
+
+statement error
+DROP SEQUENCE cast_seq;
+----
+table macro function "cast_name" depends on sequence "cast_seq"
+
+query I
+SELECT * FROM sets_sequence(1);
+----
+1
+
+# a name that is computed is not known, also where a constant stands next to it
+statement ok
+CREATE SEQUENCE actual_seq;
+
+statement ok
+CREATE SEQUENCE decoy_seq;
+
+statement ok
+CREATE MACRO computed_name(n) AS TABLE SELECT nextval(coalesce('actual' || '_seq', 'decoy_seq')) AS s FROM range(n);
+
+statement ok
+DROP SEQUENCE decoy_seq;
+
+query I
+SELECT * FROM computed_name(1);
+----
+1
+
+# a sequence that does not exist or whose name is not known does not hide what follows it
+statement ok
+CREATE TABLE after_missing AS SELECT 1 AS i;
+
+statement ok
+CREATE TABLE after_unknown AS SELECT 1 AS i;
+
+statement ok
+CREATE MACRO missing_sequence(n) AS TABLE SELECT nextval('no_such_sequence') AS s, (SELECT max(i) FROM after_missing) AS m FROM range(n);
+
+statement ok
+CREATE MACRO unknown_sequence(n) AS TABLE SELECT nextval(n::VARCHAR) AS s, (SELECT max(i) FROM after_unknown) AS m FROM range(n);
+
+statement error
+DROP TABLE after_missing;
+----
+table macro function "missing_sequence" depends on table "after_missing"
+
+statement error
+DROP TABLE after_unknown;
+----
+table macro function "unknown_sequence" depends on table "after_unknown"
+
+# a macro with the name of a sequence function and a common table expression that is not used name no sequence
+statement ok
+CREATE SCHEMA other_schema;
+
+statement ok
+CREATE MACRO other_schema.nextval(a) AS 42;
+
+statement ok
+CREATE SEQUENCE unused_seq;
+
+statement ok
+CREATE MACRO calls_macro(n) AS TABLE SELECT other_schema.nextval('unused_seq') AS r FROM range(n);
+
+statement ok
+CREATE MACRO unused_cte(n) AS TABLE WITH unused AS (SELECT nextval('unused_seq')) SELECT * FROM range(n);
+
+statement ok
+DROP SEQUENCE unused_seq;
+
+query I
+SELECT * FROM calls_macro(1);
+----
+42
+
+query I
+SELECT * FROM unused_cte(1);
+----
+0
+
+# a scalar macro that is called in a subquery of the select list, of WHERE, and of a table macro argument
+statement ok
+CREATE MACRO call_in_subquery(n) AS TABLE SELECT (SELECT sm(7)) AS r FROM range(n);
+
+statement ok
+CREATE MACRO call_in_where(n) AS TABLE SELECT * FROM repeat_row(1, num_rows = n) t(x) WHERE x IN (SELECT sm(1));
+
+statement ok
+CREATE MACRO two_arguments(a, b) AS TABLE SELECT a + b AS r;
+
+statement ok
+CREATE MACRO call_in_argument(n) AS TABLE SELECT * FROM two_arguments((SELECT sm(7)), n);
+
+# the select list uses the parameter before the subquery
+statement ok
+CREATE MACRO parameter_first(n) AS TABLE SELECT n + 1 AS m, (SELECT sm(7)) AS r FROM range(2);
+
+# scalar macros
+statement ok
+CREATE MACRO scalar_subquery(x) AS struct_extract(x, 'a') + (SELECT sm(7));
+
+statement ok
+CREATE MACRO scalar_range(x) AS (SELECT max(i) + sm(0) FROM range(x), tb);
+
+statement error
+DROP MACRO sm;
+----
+table macro function "call_in_subquery" depends on macro function "sm"
+
+statement error
+DROP MACRO sm;
+----
+table macro function "call_in_where" depends on macro function "sm"
+
+statement error
+DROP MACRO sm;
+----
+table macro function "call_in_argument" depends on macro function "sm"
+
+statement error
+DROP MACRO sm;
+----
+table macro function "parameter_first" depends on macro function "sm"
+
+statement error
+DROP MACRO sm;
+----
+macro function "scalar_subquery" depends on macro function "sm"
+
+statement error
+DROP MACRO sm;
+----
+macro function "scalar_range" depends on macro function "sm"
+
+statement error
+DROP TABLE tb;
+----
+macro function "scalar_range" depends on table "tb"
+
+query I
+SELECT * FROM call_in_subquery(1);
+----
+7
+
+query I
+SELECT * FROM call_in_argument(1);
+----
+8
+
+query I
+SELECT scalar_subquery({'a': 1});
+----
+8
+
+query I
+SELECT scalar_range(2);
+----
+1
+
+# a join on columns that its tables share, or with an inequality, does not hide what follows it
+statement ok
+CREATE TABLE join_left AS SELECT 0 AS i;
+
+statement ok
+CREATE TABLE join_right AS SELECT 0 AS i;
+
+statement ok
+CREATE TABLE after_join AS SELECT 1 AS k;
+
+statement ok
+CREATE MACRO using_join(n) AS TABLE SELECT sm(i) AS r FROM range(n) r(i) JOIN join_left USING (i) NATURAL JOIN join_right, after_join;
+
+statement ok
+CREATE MACRO asof_join(n) AS TABLE SELECT * FROM range(n) r(i) ASOF JOIN join_left l ON r.i >= l.i, after_join;
+
+statement error
+DROP TABLE after_join;
+----
+table macro function "using_join" depends on table "after_join"
+
+statement error
+DROP TABLE after_join;
+----
+table macro function "asof_join" depends on table "after_join"
+
+statement error
+DROP TABLE join_right;
+----
+table macro function "using_join" depends on table "join_right"
+
+query I
+SELECT * FROM using_join(1);
+----
+0
+
+query III
+SELECT * FROM asof_join(1);
+----
+0	0	1
+
+# a macro that is created before the scalar macro it calls gives the dependency to its caller
+statement ok
+CREATE MACRO early_callee(n) AS TABLE SELECT late_scalar(7) AS r FROM range(n);
+
+statement ok
+CREATE MACRO late_scalar(a) AS a;
+
+statement ok
+CREATE MACRO early_caller(z) AS TABLE SELECT * FROM early_callee(z);
+
+statement error
+DROP MACRO late_scalar;
+----
+table macro function "early_caller" depends on macro function "late_scalar"
+
+# a scalar macro with the name of a table function keeps its place in front of the built-in
+statement ok
+CREATE MACRO range(a) AS a;
+
+statement ok
+CREATE MACRO scalar_range_call(n) AS TABLE SELECT (SELECT range(7)) AS r FROM repeat_row(1, num_rows = n);
+
+statement error
+DROP MACRO range;
+----
+table macro function "scalar_range_call" depends on macro function "range"
+
+query I
+SELECT * FROM scalar_range_call(1);
+----
+7
+
+# a common table expression with the name of a table is no use of the table
+statement ok
+CREATE TABLE shadowed AS SELECT 1 AS i;
+
+statement ok
+CREATE MACRO uses_cte(n) AS TABLE WITH shadowed AS (SELECT 2 AS i) SELECT * FROM range(n), shadowed;
+
+statement ok
+DROP TABLE shadowed;
+
+query II
+SELECT * FROM uses_cte(1);
+----
+0	2
+
+# what the body names behind the parameter is not bound, so a file is not read and a missing entry is no error
+statement ok
+CREATE MACRO reads_file(n) AS TABLE SELECT * FROM range(n), read_csv('{TEST_DIR}/macro_dependency_no_such_file.csv');
+
+statement ok
+CREATE MACRO missing_entries(n) AS TABLE SELECT no_such_function(1), nextval('no_such_sequence') FROM range(n), no_such_table;
+
+# a sequence of another database is no dependency, and the macro can still be created
+statement ok
+ATTACH ':memory:' AS other_db;
+
+statement ok
+CREATE SEQUENCE other_db.other_seq;
+
+statement ok
+CREATE MACRO other_sequence(n) AS TABLE SELECT nextval('other_db.other_seq') AS s FROM range(n);
+
+query I
+SELECT * FROM other_sequence(1);
+----
+1
+
+# a replacement that depends on itself behind a parameter is refused like one that does so in front of it
+statement ok
+CREATE MACRO replaced(n) AS TABLE SELECT * FROM range(n);
+
+statement ok
+CREATE MACRO uses_replaced(n) AS TABLE SELECT * FROM range(n), replaced(n);
+
+statement error
+CREATE OR REPLACE MACRO replaced(n) AS TABLE SELECT * FROM range(n), uses_replaced(n);
+----
+CREATE OR REPLACE is not allowed to depend on itself
+
+# a cascade takes the macro along
+statement ok
+CREATE TABLE cascaded AS SELECT 1 AS i;
+
+statement ok
+CREATE MACRO uses_cascaded(n) AS TABLE SELECT * FROM range(n), cascaded;
+
+statement ok
+DROP TABLE cascaded CASCADE;
+
+statement error
+SELECT * FROM uses_cascaded(1);
+----
+Table Function with name uses_cascaded does not exist
+
+# without the setting nothing is recorded
+statement ok
+SET enable_macro_dependencies = false;
+
+statement ok
+CREATE TABLE untracked AS SELECT 1 AS i;
+
+statement ok
+CREATE MACRO uses_untracked(n) AS TABLE SELECT * FROM range(n), untracked;
+
+statement ok
+DROP TABLE untracked;

@@ -307,6 +307,77 @@ SELECT x, g FROM dst.main.t ORDER BY x;
 statement ok
 DETACH dst;
 
+# a key that reads the whole row of its table through the name of its database
+statement ok
+ATTACH '{TEST_DIR}/keys_whole_row.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((src.t::VARCHAR));
+
+statement ok
+INSERT INTO src.main.t VALUES (1);
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_whole_row.db' AS other;
+
+statement ok
+INSERT INTO other.main.t VALUES (3);
+
+statement error
+INSERT INTO other.main.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+query I
+SELECT x FROM other.main.t ORDER BY x;
+----
+1
+3
+
+statement ok
+DETACH other;
+
+# a reading under the new name that a function of the key refuses is no reading of the stored keys
+statement ok
+ATTACH '{TEST_DIR}/keys_refused_reading.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER, dst STRUCT(t STRUCT(x MAP(INTEGER, INTEGER))));
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((map_concat(dst.t.x, MAP())::VARCHAR));
+
+statement ok
+INSERT INTO src.main.t VALUES (1, {'t': {'x': MAP([1], [10])}});
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_refused_reading.db' AS dst;
+
+statement ok
+INSERT INTO dst.main.t VALUES (2, {'t': {'x': MAP([2], [20])}});
+
+statement error
+INSERT INTO dst.main.t VALUES (3, {'t': {'x': MAP([2], [20])}});
+----
+<REGEX>:Constraint Error.*Duplicate key.*\{2=20\}".*
+
+query I
+SELECT count(*) FROM dst.main.t;
+----
+2
+
+statement ok
+DETACH dst;
+
 # an index that is still in the write-ahead log when the file is attached under the name of the struct column
 statement ok
 SET checkpoint_threshold = '1TB';

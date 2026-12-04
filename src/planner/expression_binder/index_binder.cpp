@@ -429,8 +429,9 @@ static bool IsValidIndexExpression(Binder &binder, const Expression &expr, Error
 	return true;
 }
 
-//! The names a stored key can mean its database by. A column reference of three or more parts can start with the
-//! database, so what it reads depends on the name the database has when the key is bound
+//! The names a stored key can mean its database by. A column reference of two or more parts can start with the
+//! database (two parts name a whole row of a table), so what it reads depends on the name the database has when the
+//! key is bound
 static vector<Identifier> KeyDatabaseNames(const vector<unique_ptr<ParsedExpression>> &keys) {
 	vector<Identifier> result;
 	vector<reference<const ParsedExpression>> work;
@@ -442,7 +443,7 @@ static vector<Identifier> KeyDatabaseNames(const vector<unique_ptr<ParsedExpress
 		work.pop_back();
 		if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 			auto &names = expr.Cast<ColumnRefExpression>().ColumnNames();
-			if (names.size() >= 3 && std::find(result.begin(), result.end(), names[0]) == result.end()) {
+			if (names.size() >= 2 && std::find(result.begin(), result.end(), names[0]) == result.end()) {
 				result.push_back(names[0]);
 			}
 		}
@@ -469,9 +470,19 @@ static bool ReadsStoredColumns(TableBinding &table, const vector<column_t> &colu
 	return true;
 }
 
-//! Whether an error says that stored keys are no index keys under one name of the database
+//! Whether an error says that stored keys are no index keys under one name of the database. An error that is not
+//! about the keys, such as an interrupt, says nothing about the name
 static bool IsKeyBindError(const ErrorData &error) {
-	return error.Type() == ExceptionType::BINDER || error.Type() == ExceptionType::DATA_CORRUPTION;
+	switch (error.Type()) {
+	case ExceptionType::INVALID:
+	case ExceptionType::INTERNAL:
+	case ExceptionType::FATAL:
+	case ExceptionType::INTERRUPT:
+	case ExceptionType::OUT_OF_MEMORY:
+		return false;
+	default:
+		return true;
+	}
 }
 
 vector<unique_ptr<Expression>> IndexBinder::BindStoredKeys(const UnboundIndex &unbound_index,

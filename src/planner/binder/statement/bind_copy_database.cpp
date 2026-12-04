@@ -121,6 +121,12 @@ BoundStatement Binder::Bind(CopyDatabaseStatement &stmt) {
 	if (target_catalog.IsSystemCatalog()) {
 		throw BinderException("Cannot copy to the system catalog");
 	}
+	if (source_catalog.IsSystemCatalog()) {
+		throw BinderException("Cannot copy from the system catalog");
+	}
+	if (source_catalog.IsTemporaryCatalog()) {
+		throw BinderException("Cannot copy from the temporary catalog");
+	}
 	if (stmt.copy_type == CopyDatabaseType::COPY_SCHEMA) {
 		result.types = {LogicalType::BOOLEAN};
 		result.names = {"Success"};

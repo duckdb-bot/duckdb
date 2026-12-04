@@ -12,6 +12,7 @@
 #include "duckdb/optimizer/matcher/type_matcher_id.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/common/types.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/operator/add.hpp"
 
 namespace duckdb {
@@ -53,13 +54,20 @@ static optional_ptr<BoundFunctionExpression> GetTimestampCast(Expression &expr) 
 	return &cast_expr;
 }
 
-static Value DateToTimestampValue(date_t date, dtime_t time) {
+static bool TryDateToTimestampValue(date_t date, dtime_t time, Value &result) {
 	if (date == date_t::infinity()) {
-		return Value::TIMESTAMP(timestamp_t::infinity());
+		result = Value::TIMESTAMP(timestamp_t::infinity());
+		return true;
 	} else if (date == date_t::ninfinity()) {
-		return Value::TIMESTAMP(timestamp_t::ninfinity());
+		result = Value::TIMESTAMP(timestamp_t::ninfinity());
+		return true;
 	}
-	return Value::TIMESTAMP(date, time);
+	timestamp_t timestamp;
+	if (!Timestamp::TryFromDatetime(date, time, timestamp)) {
+		return false;
+	}
+	result = Value::TIMESTAMP(timestamp);
+	return true;
 }
 
 unique_ptr<Expression> TimeStampComparison::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
@@ -90,13 +98,12 @@ unique_ptr<Expression> TimeStampComparison::Apply(LogicalOperator &op, vector<re
 		auto original_val = result.GetValue<duckdb::date_t>();
 		auto no_seconds = dtime_t(0);
 
-		timestamp_t midnight;
-		if (original_val.IsFinite() && !Timestamp::TryFromDatetime(original_val, no_seconds, midnight)) {
-			// the first day of the range has no midnight, so the comparison is kept
+		// original date as timestamp with no seconds
+		Value original_val_ts;
+		if (!TryDateToTimestampValue(original_val, no_seconds, original_val_ts)) {
+			// the date is outside of the timestamp range: don't rewrite the expression
 			return nullptr;
 		}
-		// original date as timestamp with no seconds
-		auto original_val_ts = DateToTimestampValue(original_val, no_seconds);
 		auto original_val_for_comparison = make_uniq<BoundConstantExpression>(original_val_ts);
 
 		if (!original_val.IsFinite()) {
@@ -119,12 +126,11 @@ unique_ptr<Expression> TimeStampComparison::Apply(LogicalOperator &op, vector<re
 			return nullptr;
 		}
 
-		timestamp_t next_midnight;
-		if (!Timestamp::TryFromDatetime(date_t_result, no_seconds, next_midnight)) {
-			// the last day of the range has no next midnight, so the comparison is kept
+		Value original_val_plus_on_date_ts;
+		if (!TryDateToTimestampValue(date_t_result, no_seconds, original_val_plus_on_date_ts)) {
+			// the next day is outside of the timestamp range: don't rewrite the expression
 			return nullptr;
 		}
-		auto original_val_plus_on_date_ts = Value::TIMESTAMP(next_midnight);
 
 		auto val_for_comparison = make_uniq<BoundConstantExpression>(original_val_plus_on_date_ts);
 

@@ -68,6 +68,62 @@ SELECT i FROM t WINDOW w AS (PARTITION BY j) QUALIFY list_sum(list_transform(l, 
 ----
 <REGEX>:Binder Error.*window functions cannot reference lambda parameters.*
 
+# the window is also used outside the lambda
+statement error
+SELECT i, count(*) OVER w, list_transform(l, lambda j: count(*) OVER w) FROM t WINDOW w AS (PARTITION BY j) ORDER BY i;
+----
+<REGEX>:Binder Error.*window functions cannot reference lambda parameters.*
+
+# the name is also a group of the query
+statement error
+SELECT j, list_transform([1], lambda j: count(*) OVER w) FROM t GROUP BY j WINDOW w AS (PARTITION BY j) ORDER BY j;
+----
+<REGEX>:Binder Error.*window functions cannot reference lambda parameters.*
+
+# a method call on the name
+statement error
+SELECT i, list_transform(l, lambda j: count(*) OVER w) FROM t WINDOW w AS (PARTITION BY j.abs()) ORDER BY i;
+----
+<REGEX>:Binder Error.*window functions cannot reference lambda parameters.*
+
+# a qualified count, which is rewritten before its window is bound
+statement error
+SELECT i, list_transform(l, lambda j: count(t.*) OVER w) FROM t WINDOW w AS (PARTITION BY j) ORDER BY i;
+----
+<REGEX>:Binder Error.*window functions cannot reference lambda parameters.*
+
+# a macro that is called as the window function
+statement ok
+CREATE MACRO window_sum(v) AS sum(v);
+
+statement error
+SELECT i, list_transform(l, lambda j: window_sum(i) OVER w) FROM t WINDOW w AS (PARTITION BY j) ORDER BY i;
+----
+<REGEX>:Binder Error.*window functions cannot reference lambda parameters.*
+
+# functions that only need the type of the name
+statement error
+SELECT i, list_transform(l, lambda j: count(*) OVER w) FROM t WINDOW w AS (PARTITION BY typeof(j)) ORDER BY i;
+----
+<REGEX>:Binder Error.*window functions cannot reference lambda parameters.*
+
+statement error
+SELECT i, list_transform(l, lambda j: count(*) OVER w) FROM t WINDOW w AS (PARTITION BY pg_typeof(j)) ORDER BY i;
+----
+<REGEX>:Binder Error.*window functions cannot reference lambda parameters.*
+
+statement error
+SELECT i, list_transform(l, lambda j: count(*) OVER w) FROM t
+WINDOW w AS (ORDER BY i ROWS BETWEEN can_cast_implicitly(j, 1::BIGINT)::INTEGER PRECEDING AND CURRENT ROW) ORDER BY i;
+----
+<REGEX>:Binder Error.*window functions cannot reference lambda parameters.*
+
+# a statement that is only described
+statement error
+DESCRIBE SELECT i, list_transform(l, lambda j: count(*) OVER w) FROM t WINDOW w AS (PARTITION BY j);
+----
+<REGEX>:Binder Error.*window functions cannot reference lambda parameters.*
+
 # a prepared statement, a view and a table macro are refused when they are made
 statement error
 PREPARE named_window AS
@@ -83,6 +139,13 @@ CREATE VIEW v AS SELECT i, list_transform(l, lambda j: count(*) OVER w) AS r FRO
 statement error
 CREATE MACRO window_macro() AS TABLE
 SELECT i, list_transform(l, lambda j: count(*) OVER w) AS r FROM t WINDOW w AS (PARTITION BY j);
+----
+<REGEX>:Binder Error.*window functions cannot reference lambda parameters.*
+
+# a scalar macro whose body is a subquery
+statement error
+CREATE MACRO window_subquery() AS
+(SELECT list_transform(l, lambda j: count(*) OVER w) FROM t WINDOW w AS (PARTITION BY j) ORDER BY i LIMIT 1);
 ----
 <REGEX>:Binder Error.*window functions cannot reference lambda parameters.*
 

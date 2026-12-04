@@ -67,18 +67,20 @@ string AlterBinder::UnsupportedAggregateMessage() {
 BindResult AlterBinder::BindColumnReference(ColumnRefExpression &col_ref, idx_t depth) {
 	const bool is_table_column = table_qualified;
 	table_qualified = false;
-	if (!col_ref.IsQualified() && !is_table_column) {
+	if (col_ref.IsQualified()) {
+		// the first name (after the table name) is bound on its own, the remaining names are struct fields:
+		// a field of a lambda parameter is not a captured column
+		// A name after the name of the table is a column of the table, also when a lambda parameter has that name
+		table_qualified = col_ref.ColumnNames()[0] == table.name;
+		return BindQualifiedColumnName(col_ref, table.name);
+	}
+
+	if (!is_table_column) {
 		// Try binding as a lambda parameter.
 		auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
 		if (lambda_ref) {
 			return BindLambdaReference(lambda_ref->Cast<LambdaRefExpression>(), depth);
 		}
-	}
-
-	if (col_ref.ColumnNames().size() > 1) {
-		// A name after the name of the table is a column of the table, also when a lambda parameter has that name
-		table_qualified = col_ref.ColumnNames()[0] == table.name;
-		return BindQualifiedColumnName(col_ref, table.name);
 	}
 
 	auto col_name = col_ref.ColumnNames()[0];

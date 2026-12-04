@@ -142,8 +142,8 @@ COPY FROM DATABASE src TO v200;
 statement ok
 DETACH src;
 
-# a default whose value is or holds a wide decimal, which CREATE refuses below v2.1.0
-foreach wide_default 1::DECIMAL(50,4) NULL::DECIMAL(50,4) [NULL::DECIMAL(50,4)] []::DECIMAL(50,4)[] 1234567890123456789012345678901234567890.5
+# a default whose value is or holds a wide decimal, or the state of an aggregate over one, which CREATE refuses below v2.1.0
+foreach wide_default 1::DECIMAL(50,4) NULL::DECIMAL(50,4) [NULL::DECIMAL(50,4)] []::DECIMAL(50,4)[] 1234567890123456789012345678901234567890.5 to_aggregate_state(375::BIGNUM,'sum',['DECIMAL(40,2)']) to_aggregate_state(NULL::BIGNUM,'sum',['DECIMAL(40,2)']) [to_aggregate_state(375::BIGNUM,'sum',['DECIMAL(40,2)'])]
 
 statement ok
 ATTACH ':memory:' AS src;
@@ -283,7 +283,7 @@ SELECT count(*) FROM duckdb_schemas() WHERE database_name IN ('v200', 'v150', 'v
 ----
 0
 
-# a default that holds a wide decimal only below a cast to another type is stored by CREATE and by the copy
+# a default that holds a wide decimal only below a cast to another type, and a state without one, are stored by CREATE and by the copy
 statement ok
 ATTACH ':memory:' AS src;
 
@@ -297,6 +297,9 @@ statement ok
 CREATE MACRO src.text_default(x := 1::DECIMAL(50, 4)::VARCHAR) AS x;
 
 statement ok
+CREATE MACRO src.state_default(x := to_aggregate_state(375::HUGEINT, 'sum', ['DECIMAL(20,2)'])) AS finalize(x);
+
+statement ok
 CREATE MACRO v200.created_variant_default(x := 1::DECIMAL(50, 4)::VARIANT) AS x;
 
 statement ok
@@ -308,10 +311,10 @@ COPY FROM DATABASE src TO v200;
 statement ok
 DETACH src;
 
-query TTT
-SELECT typeof(v200.variant_default()), v200.type_default()::VARCHAR, v200.text_default();
+query TTTT
+SELECT typeof(v200.variant_default()), v200.type_default()::VARCHAR, v200.text_default(), v200.state_default();
 ----
-VARIANT	DECIMAL(50,4)	1.0000
+VARIANT	DECIMAL(50,4)	1.0000	3.75
 
 # what CREATE accepts is copied as before
 statement ok

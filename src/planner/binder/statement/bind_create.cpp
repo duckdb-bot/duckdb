@@ -377,12 +377,26 @@ static void AddStoredValueTypes(const ParsedExpression &expression, vector<Logic
 			// the target is the type of everything below the cast
 			types.push_back(UnboundType::TryDefaultBind(expr.Cast<CastExpression>().TargetType()));
 			continue;
-		case ExpressionClass::FUNCTION:
-			if (expr.Cast<FunctionExpression>().FunctionName() == "get_type") {
+		case ExpressionClass::FUNCTION: {
+			auto &function = expr.Cast<FunctionExpression>();
+			if (function.FunctionName() == "get_type") {
 				// a value of type TYPE, the argument only spells the type that is the value
 				continue;
 			}
+			if (function.FunctionName() == "to_aggregate_state" && function.GetArguments().size() > 2) {
+				// an aggregate state, whose type includes its argument types, written as a list of type values
+				auto &signature = function.GetArguments()[2].GetExpression();
+				ParsedExpressionIterator::EnumerateChildren(signature, [&](const ParsedExpression &entry) {
+					if (entry.GetExpressionClass() != ExpressionClass::FUNCTION ||
+					    entry.Cast<FunctionExpression>().FunctionName() != "get_type") {
+						return;
+					}
+					ParsedExpressionIterator::EnumerateChildren(
+					    entry, [&](const ParsedExpression &child) { work.emplace_back(child); });
+				});
+			}
 			break;
+		}
 		default:
 			break;
 		}

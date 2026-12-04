@@ -1,0 +1,599 @@
+# name: test/sql/merge/merge_into_try_subquery_lambda_field.test
+# description: A lambda that reads a field of its parameter in MERGE INTO action conditions and error messages and in the WHERE of ON CONFLICT DO UPDATE, also next to TRY over a scalar subquery
+# group: [merge]
+
+statement ok
+CREATE TABLE t0(k INTEGER, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO t0 VALUES (1, 10, [{'a': 2}]), (2, 20, [{'a': 3}]), (3, 30, [{'a': 2}, {'a': 5}]), (4, 40, NULL), (5, 50, []), (6, 60, [{'a': NULL}]), (7, 70, [{'a': 2}]);
+
+statement ok
+CREATE TABLE s(k INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO s VALUES (1, [{'a': 5}]), (2, [{'a': 6}]), (3, [{'a': 5}]), (4, [{'a': 5}]), (8, [{'a': 5}]), (9, [{'a': 7}]), (10, NULL);
+
+# in a plain query the condition holds for the target rows 1 and 7, of which the source matches row 1
+query I
+SELECT k FROM t0 WHERE list_transform(l, lambda x: x.a) = [2] ORDER BY k;
+----
+1
+7
+
+# WHEN MATCHED with a DELETE action
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: x.a) = [2] THEN DELETE;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+
+# an UPDATE action
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: x.a) = [2] THEN UPDATE SET v = 0;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	0
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+
+# DO NOTHING, which keeps its row from the action after it
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: x.a) = [2] THEN DO NOTHING
+  WHEN MATCHED THEN UPDATE SET v = -1;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	-1
+3	-1
+4	-1
+5	50
+6	60
+7	70
+
+# WHEN NOT MATCHED over the list of the source, with an INSERT action
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN NOT MATCHED AND list_transform(s.l, lambda x: x.a) = [5] THEN INSERT VALUES (s.k, 0, s.l);
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+8	0
+
+# DO NOTHING
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN NOT MATCHED AND list_transform(s.l, lambda x: x.a) = [5] THEN DO NOTHING
+  WHEN NOT MATCHED THEN INSERT VALUES (s.k, -1, s.l);
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+9	-1
+10	-1
+
+# WHEN NOT MATCHED BY SOURCE with a DELETE action
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN NOT MATCHED BY SOURCE AND list_transform(t.l, lambda x: x.a) = [2] THEN DELETE;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+5	50
+6	60
+
+# an UPDATE action
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN NOT MATCHED BY SOURCE AND list_transform(t.l, lambda x: x.a) = [2] THEN UPDATE SET v = 0;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+5	50
+6	60
+7	0
+
+# DO NOTHING
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN NOT MATCHED BY SOURCE AND list_transform(t.l, lambda x: x.a) = [2] THEN DO NOTHING
+  WHEN NOT MATCHED BY SOURCE THEN DELETE;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+7	70
+
+# the message of an ERROR action
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement error
+MERGE INTO t USING (VALUES (3)) src(k) ON t.k = src.k
+  WHEN MATCHED THEN ERROR concat('fields ', list_transform(t.l, lambda x: x.a)::VARCHAR);
+----
+fields [2, 5]
+
+# a constant list
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform([{'a': 2}], lambda x: x.a) = [2] THEN UPDATE SET v = 0;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	0
+2	0
+3	0
+4	0
+5	50
+6	60
+7	70
+
+# list_filter
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND len(list_filter(t.l, lambda x: x.a > 2)) = 1 THEN UPDATE SET v = 0;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	0
+3	0
+4	40
+5	50
+6	60
+7	70
+
+# a list comprehension
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND [x.a FOR x IN t.l] = [2] THEN UPDATE SET v = 0;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	0
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+
+# two parameters
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x, i: x.a + i) = [3, 7] THEN UPDATE SET v = 0;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	0
+4	40
+5	50
+6	60
+7	70
+
+# the lambda body reads its field next to a column of the target and of the source, each with another value
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: x.a + 10 * t.v + 1000 * s.k) = [2203] THEN UPDATE SET v = 0;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	0
+3	30
+4	40
+5	50
+6	60
+7	70
+
+# TRY without a subquery around the lambda, whose body reads its field and a column of the target
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND TRY(list_transform(t.l, lambda x: x.a + t.v)) = [12] THEN UPDATE SET v = 0;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	0
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+
+# a field of a field, and a nested lambda over a list field whose body reads a field of the outer parameter
+statement ok
+CREATE TABLE n(k INTEGER, v INTEGER, l STRUCT(a STRUCT(b INTEGER), e INTEGER[])[]);
+
+statement ok
+INSERT INTO n VALUES (1, 10, [{'a': {'b': 2}, 'e': [1, 2]}]), (2, 20, [{'a': {'b': 3}, 'e': [5]}]), (3, 30, NULL);
+
+statement ok
+MERGE INTO n USING (VALUES (1), (2), (3)) src(k) ON n.k = src.k
+  WHEN MATCHED AND list_transform(n.l, lambda x: x.a.b) = [2] THEN UPDATE SET v = 0;
+
+query II
+SELECT k, v FROM n ORDER BY k;
+----
+1	0
+2	20
+3	30
+
+statement ok
+MERGE INTO n USING (VALUES (1), (2), (3)) src(k) ON n.k = src.k
+  WHEN MATCHED AND list_transform(n.l, lambda x: list_transform(x.e, lambda y: y + x.a.b)) = [[8]] THEN UPDATE SET v = 1;
+
+query II
+SELECT k, v FROM n ORDER BY k;
+----
+1	0
+2	1
+3	30
+
+# every kind of WHEN in one statement
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: x.a) = [2] THEN UPDATE SET v = 0
+  WHEN MATCHED AND list_transform(t.l, lambda x: x.a) = [3] THEN DELETE
+  WHEN NOT MATCHED AND list_transform(s.l, lambda x: x.a) = [7] THEN INSERT VALUES (s.k, -7, s.l)
+  WHEN NOT MATCHED BY SOURCE AND list_transform(t.l, lambda x: x.a) = [NULL] THEN UPDATE SET v = -6
+  WHEN NOT MATCHED BY SOURCE AND list_transform(t.l, lambda x: x.a) = [2] THEN DELETE;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	0
+3	30
+4	40
+5	50
+6	-6
+9	-7
+
+# EXPLAIN
+statement ok
+EXPLAIN MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: x.a) = [2] THEN DELETE;
+
+# inside a transaction
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+BEGIN;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: x.a) = [2] THEN DELETE;
+
+query I
+SELECT count(*) FROM t;
+----
+6
+
+statement ok
+COMMIT;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+
+# the WHERE of ON CONFLICT DO UPDATE over the list of the table, with a row that conflicts and passes, a row that
+# conflicts and does not pass, and a row that does not conflict
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM t0;
+
+statement ok
+INSERT INTO u VALUES (1, 100, [{'a': 9}]), (2, 200, [{'a': 9}]), (11, 1100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: x.a) = [2];
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	100
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+11	1100
+
+# an INSERT whose only row does not conflict
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM t0;
+
+statement ok
+INSERT INTO u VALUES (11, 1100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: x.a) = [2];
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+11	1100
+
+# over the list of EXCLUDED
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM t0;
+
+statement ok
+INSERT INTO u VALUES (1, 100, [{'a': 9}]), (2, 200, [{'a': 8}]), (11, 1100, [{'a': 8}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(EXCLUDED.l, lambda x: x.a) = [9];
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	100
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+11	1100
+
+# the list column without the name of the table
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM t0;
+
+statement ok
+INSERT INTO u VALUES (1, 100, [{'a': 9}]), (2, 200, [{'a': 9}]), (11, 1100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(l, lambda x: x.a) = [2];
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	100
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+11	1100
+
+# without a conflict target
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM t0;
+
+statement ok
+INSERT INTO u VALUES (1, 100, [{'a': 9}]), (2, 200, [{'a': 9}]), (11, 1100, [{'a': 9}])
+  ON CONFLICT DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: x.a) = [2];
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	100
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+11	1100
+
+# a prepared INSERT
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM t0;
+
+statement ok
+PREPARE upsert AS INSERT INTO u VALUES (1, 100, [{'a': 9}]), (2, 200, [{'a': 9}]), (11, 1100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: x.a) = [2];
+
+statement ok
+EXECUTE upsert;
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	100
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+11	1100
+
+# a lambda field beside TRY over a scalar subquery, whose lookup raises for row 1, adds 5 to the field of row 2, finds
+# NULL for row 3 and no row for row 4, as a plain query shows
+statement ok
+CREATE TABLE lookup(k INTEGER, txt VARCHAR);
+
+statement ok
+INSERT INTO lookup VALUES (1, 'bad'), (2, '5'), (3, NULL);
+
+query IIII
+SELECT t0.k, list_transform(t0.l, lambda x: x.a)[1],
+       TRY(list_transform(t0.l, lambda x: x.a)[1] + (SELECT lk.txt::INTEGER FROM lookup lk WHERE lk.k = t0.k)),
+       HAS_ERROR(list_transform(t0.l, lambda x: x.a)[1] + (SELECT lk.txt::INTEGER FROM lookup lk WHERE lk.k = t0.k))
+FROM t0 JOIN s ON t0.k = s.k ORDER BY t0.k;
+----
+1	2	NULL	true
+2	3	8	false
+3	2	NULL	false
+4	NULL	NULL	false
+
+# the lambda and the subquery in the argument of one TRY or HAS_ERROR, so every row sees its own value and error flag
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND TRY(list_transform(t.l, lambda x: x.a)[1] + (SELECT lk.txt::INTEGER FROM lookup lk WHERE lk.k = t.k)) = 8
+    THEN UPDATE SET v = 1
+  WHEN MATCHED AND HAS_ERROR(list_transform(t.l, lambda x: x.a)[1] + (SELECT lk.txt::INTEGER FROM lookup lk WHERE lk.k = t.k))
+    THEN UPDATE SET v = -1;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	-1
+2	1
+3	30
+4	40
+5	50
+6	60
+7	70
+
+# the lambda next to a TRY that masks the error of its subquery
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: x.a) = [2]
+    AND TRY(1 + (SELECT lk.txt::INTEGER FROM lookup lk WHERE lk.k = 1)) IS NULL THEN UPDATE SET v = 0;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	0
+2	20
+3	30
+4	40
+5	50
+6	60
+7	70
+
+# both in the message of an ERROR action
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement error
+MERGE INTO t USING (VALUES (3)) src(k) ON t.k = src.k
+  WHEN MATCHED THEN ERROR concat('fields ', list_transform(t.l, lambda x: x.a)::VARCHAR, ' masked ',
+    TRY(list_transform(t.l, lambda x: x.a)[1] + (SELECT lk.txt::INTEGER FROM lookup lk WHERE lk.k = 1))::VARCHAR, 'end');
+----
+fields [2, 5] masked end

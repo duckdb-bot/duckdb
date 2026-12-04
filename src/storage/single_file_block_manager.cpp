@@ -915,18 +915,18 @@ bool SingleFileBlockManager::IsRootBlock(MetaBlockPointer root) {
 
 block_id_t SingleFileBlockManager::GetFreeBlockIdInternal(FreeBlockType type) {
 	lock_guard<mutex> lock(single_file_block_lock);
-	block_id_t block_id;
-	if (!free_list.empty()) {
-		// The free list is not empty, so we take its first element.
-		block_id = *free_list.begin();
-		// erase the entry from the free list again
-		free_list.erase(free_list.begin());
-	} else {
-		block_id = max_block++;
-	}
-	// add the entry to the list of newly used blocks
+	// The first element of the free list, or a new block if the free list is empty.
+	auto free_entry = free_list.begin();
+	block_id_t block_id = free_entry == free_list.end() ? max_block : *free_entry;
+	// add the entry to the list of newly used blocks, before the block stops being free
 	if (type == FreeBlockType::NEWLY_USED_BLOCK) {
 		newly_used_blocks[block_id] = MAX_TRANSACTION_ID;
+	}
+	if (free_entry == free_list.end()) {
+		max_block++;
+	} else {
+		// erase the entry from the free list again
+		free_list.erase(free_entry);
 	}
 	if (BlockIsRegistered(block_id)) {
 		throw InternalException("Free block %d is already registered", block_id);
@@ -1019,14 +1019,17 @@ void SingleFileBlockManager::MarkBlockAsModified(block_id_t block_id) {
 	if (newly_used_entry != newly_used_blocks.end() && newly_used_entry->second == MAX_TRANSACTION_ID) {
 		// this block was newly used - and now we are labeling it as no longer being required
 		// we can directly add it back to the free list
+		auto block_in_use = AddFreeBlock(lock, block_id);
 		newly_used_blocks.erase(block_id);
-		AddFreeBlock(lock, block_id);
+		// release the lock while destroying the block since the block destructor can call UnregisterBlock
+		lock.unlock();
+		block_in_use.reset();
 	} else {
 		// this block was used in storage, we cannot directly re-use it
 		// add it to the modified blocks indicating it will be re-usable after the next checkpoint
 		// so is a committed newly used block, which the WAL of its commit refers to until a header includes it
-		newly_used_blocks.erase(block_id);
 		modified_blocks.insert(block_id);
+		newly_used_blocks.erase(block_id);
 	}
 }
 
@@ -1346,7 +1349,7 @@ protected:
 	}
 };
 
-bool SingleFileBlockManager::AddFreeBlock(unique_lock<mutex> &lock, block_id_t block_id) {
+shared_ptr<BlockHandle> SingleFileBlockManager::AddFreeBlock(unique_lock<mutex> &lock, block_id_t block_id) {
 	if (!lock.owns_lock()) {
 		throw InternalException("AddFreeBlock must be called while holding the lock");
 	}
@@ -1355,16 +1358,13 @@ bool SingleFileBlockManager::AddFreeBlock(unique_lock<mutex> &lock, block_id_t b
 		// the block does not exist
 		// regular free block
 		free_list.insert(block_id);
-		return true;
+		return nullptr;
 	}
 	// the block exists - add to blocks in use
 	free_blocks_in_use.insert(block_id);
 
-	// release the lock while destroying the block since the block destructor can call UnregisterBlock
-	lock.unlock();
-	block.reset();
-	lock.lock();
-	return false;
+	// the caller destroys the block without the lock, once the block is gone from the list it was in
+	return block;
 }
 void SingleFileBlockManager::WriteHeader(Context &context, DatabaseHeader header, VisibilityBound bound,
                                          transaction_t read_stamp, transaction_t lowest_active_start) {
@@ -1490,30 +1490,37 @@ void SingleFileBlockManager::ReuseFreedBlocks(transaction_t lowest_active_start)
 		return;
 	}
 	set<block_id_t> fully_freed_blocks;
-	vector<unordered_map<block_id_t, idx_t>> metadata_blocks;
-	{
-		unique_lock<mutex> lock(single_file_block_lock);
-		// the batches are ordered by stamp
-		auto end = pending_reuse_batches.upper_bound(lowest_active_start);
-		vector<block_id_t> blocks;
-		for (auto entry = pending_reuse_batches.begin(); entry != end; entry++) {
-			blocks.insert(blocks.end(), entry->second.blocks.begin(), entry->second.blocks.end());
-			metadata_blocks.push_back(std::move(entry->second.metadata_blocks));
+	unique_lock<mutex> lock(single_file_block_lock);
+	// the batches are ordered by stamp, and the first one is looked up again whenever the lock was given up
+	while (!pending_reuse_batches.empty() && pending_reuse_batches.begin()->first <= lowest_active_start) {
+		auto batch = pending_reuse_batches.begin();
+		auto &blocks = batch->second.blocks;
+		if (blocks.empty()) {
+			// all blocks of the batch are free, what is left of it are its metadata blocks
+			auto metadata_blocks = std::move(batch->second.metadata_blocks);
+			pending_reuse_batches.erase(batch);
+			lowest_pending_reuse_stamp =
+			    pending_reuse_batches.empty() ? MAX_TRANSACTION_ID : pending_reuse_batches.begin()->first;
+			lock.unlock();
+			GetMetadataManager().ReuseFreedBlocks(metadata_blocks);
+			lock.lock();
+			continue;
 		}
-		pending_reuse_batches.erase(pending_reuse_batches.begin(), end);
-		lowest_pending_reuse_stamp =
-		    pending_reuse_batches.empty() ? MAX_TRANSACTION_ID : pending_reuse_batches.begin()->first;
-		// AddFreeBlock can give up the lock: no batch is looked at from here on
-		for (auto &block : blocks) {
-			free_blocks_pending_reuse.erase(block);
-			if (AddFreeBlock(lock, block)) {
-				fully_freed_blocks.insert(block);
-			}
+		// a block leaves its batch once it is free
+		auto block_id = blocks.back();
+		auto block_in_use = AddFreeBlock(lock, block_id);
+		free_blocks_pending_reuse.erase(block_id);
+		blocks.pop_back();
+		if (!block_in_use) {
+			fully_freed_blocks.insert(block_id);
+			continue;
 		}
+		// release the lock while destroying the block since the block destructor can call UnregisterBlock
+		lock.unlock();
+		block_in_use.reset();
+		lock.lock();
 	}
-	for (auto &freed : metadata_blocks) {
-		GetMetadataManager().ReuseFreedBlocks(freed);
-	}
+	lock.unlock();
 	// Release the free fully freed blocks to the filesystem.
 	TrimFreeBlocks(fully_freed_blocks);
 }
@@ -1530,8 +1537,8 @@ void SingleFileBlockManager::ReleaseFreeBlockInUse(unique_lock<mutex> &lock, blo
 	auto entry = free_blocks_in_use.find(id);
 	if (entry != free_blocks_in_use.end()) {
 		// it is! move it to the regular free list so the block can be re-used
-		free_list.insert(id);
-		free_blocks_in_use.erase(entry);
+		// the node moves along, so that no allocation can fail here
+		free_list.insert(free_blocks_in_use.extract(entry));
 	}
 }
 

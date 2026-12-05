@@ -197,8 +197,9 @@ private:
 	void AddStorageVersionTag();
 
 	block_id_t GetFreeBlockIdInternal(FreeBlockType type);
-	//! Adds a free block to the free_list, returns true if it was added to the regular free_list
-	bool AddFreeBlock(unique_lock<mutex> &lock, block_id_t block_id);
+	//! Adds a free block to the free_list, or to free_blocks_in_use if the block still has a handle
+	//! Returns that handle, which the caller destroys without the lock
+	shared_ptr<BlockHandle> AddFreeBlock(unique_lock<mutex> &lock, block_id_t block_id);
 	//! Move the block from free_blocks_in_use to the free list, if present
 	void ReleaseFreeBlockInUse(unique_lock<mutex> &lock, block_id_t id);
 	//! Returns true, if the block is in the free list. Takes the lock (verification only).

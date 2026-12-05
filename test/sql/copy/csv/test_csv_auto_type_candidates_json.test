@@ -68,15 +68,15 @@ SELECT column0 FROM read_csv('{TEST_DIR}/candidates_timestamp.csv', header = fal
 statement ok
 COPY (SELECT CASE WHEN i < 5000 THEN 'true' ELSE '{"a":1}' END AS line FROM range(5001) t(i)) TO '{TEST_DIR}/candidates_later.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
 
-query II
-SELECT count(*), min(typeof(column0)) FROM read_csv('{TEST_DIR}/candidates_later.csv', header = false, auto_type_candidates = ['JSON', 'BOOLEAN']);
+query III
+SELECT count(*), min(typeof(column0)), count(column0) FROM read_csv('{TEST_DIR}/candidates_later.csv', header = false, auto_type_candidates = ['JSON', 'BOOLEAN']);
 ----
-5001	JSON
+5001	JSON	5001
 
-query II
-SELECT count(*), min(typeof(column0)) FROM read_csv('{TEST_DIR}/candidates_later.csv', header = false, auto_type_candidates = ['JSON', 'BOOLEAN'], sample_size = -1);
+query III
+SELECT count(*), min(typeof(column0)), count(column0) FROM read_csv('{TEST_DIR}/candidates_later.csv', header = false, auto_type_candidates = ['JSON', 'BOOLEAN'], sample_size = -1);
 ----
-5001	JSON
+5001	JSON	5001
 
 # a value that is no JSON either is an error of the conversion, as with JSON as the only candidate
 statement ok
@@ -91,3 +91,19 @@ statement error
 SELECT column0 FROM read_csv('{TEST_DIR}/candidates_text.csv', header = false, auto_type_candidates = ['JSON']);
 ----
 <REGEX>:Conversion Error.*Could not convert string "not json" to 'JSON'.*
+
+# a file that is first sniffed during the scan falls back as well, so its schema differs from the first file's
+statement ok
+COPY (SELECT * FROM (VALUES ('true'), ('false')) t(line)) TO '{TEST_DIR}/candidates_all_boolean.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT column0 FROM read_csv(['{TEST_DIR}/candidates_all_boolean.csv', '{TEST_DIR}/candidates_boolean.csv'], header = false, auto_type_candidates = ['JSON', 'BOOLEAN'], files_to_sniff = 1);
+----
+<REGEX>:Invalid Input Error.*Schema mismatch between globbed files.*BOOLEAN But has type: JSON.*
+
+# the database stays usable after that error
+query II
+SELECT column0, typeof(column0) FROM read_csv('{TEST_DIR}/candidates_all_boolean.csv', header = false, auto_type_candidates = ['JSON', 'BOOLEAN']);
+----
+true	BOOLEAN
+false	BOOLEAN

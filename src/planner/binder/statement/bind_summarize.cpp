@@ -13,9 +13,15 @@
 
 namespace duckdb {
 
+//! A call of a function in the system catalog, which a macro of the user with that name does not replace
+static unique_ptr<FunctionExpression> SummarizeCreateFunction(const string &name,
+                                                              vector<unique_ptr<ParsedExpression>> children) {
+	return make_uniq<FunctionExpression>(QualifiedName("system", "main", Identifier(name)), std::move(children));
+}
+
 static unique_ptr<ParsedExpression> SummarizeWrapUnnest(vector<unique_ptr<ParsedExpression>> &children,
                                                         const string &alias) {
-	auto list_function = make_uniq<FunctionExpression>("list_value", std::move(children));
+	auto list_function = SummarizeCreateFunction("list_value", std::move(children));
 	vector<unique_ptr<ParsedExpression>> unnest_children;
 	unnest_children.push_back(std::move(list_function));
 	auto unnest_function = make_uniq<FunctionExpression>("unnest", std::move(unnest_children));
@@ -26,7 +32,7 @@ static unique_ptr<ParsedExpression> SummarizeWrapUnnest(vector<unique_ptr<Parsed
 static unique_ptr<ParsedExpression> SummarizeCreateAggregate(const string &aggregate, Identifier column_name) {
 	vector<unique_ptr<ParsedExpression>> children;
 	children.push_back(make_uniq<ColumnRefExpression>(std::move(column_name)));
-	auto aggregate_function = make_uniq<FunctionExpression>(Identifier(aggregate), std::move(children));
+	auto aggregate_function = SummarizeCreateFunction(aggregate, std::move(children));
 	auto cast_function = make_uniq<CastExpression>(LogicalType::VARCHAR, std::move(aggregate_function));
 	return std::move(cast_function);
 }
@@ -36,14 +42,14 @@ static unique_ptr<ParsedExpression> SummarizeCreateAggregate(const string &aggre
 	vector<unique_ptr<ParsedExpression>> children;
 	children.push_back(make_uniq<ColumnRefExpression>(std::move(column_name)));
 	children.push_back(ConstantExpression::FromValue(modifier));
-	auto aggregate_function = make_uniq<FunctionExpression>(Identifier(aggregate), std::move(children));
+	auto aggregate_function = SummarizeCreateFunction(aggregate, std::move(children));
 	auto cast_function = make_uniq<CastExpression>(LogicalType::VARCHAR, std::move(aggregate_function));
 	return std::move(cast_function);
 }
 
 static unique_ptr<ParsedExpression> SummarizeCreateCountStar() {
 	vector<unique_ptr<ParsedExpression>> children;
-	auto aggregate_function = make_uniq<FunctionExpression>("count_star", std::move(children));
+	auto aggregate_function = SummarizeCreateFunction("count_star", std::move(children));
 	return std::move(aggregate_function);
 }
 
@@ -52,7 +58,7 @@ static unique_ptr<ParsedExpression> SummarizeCreateBinaryFunction(const string &
 	vector<unique_ptr<ParsedExpression>> children;
 	children.push_back(std::move(left));
 	children.push_back(std::move(right));
-	auto binary_function = make_uniq<FunctionExpression>(Identifier(op), std::move(children));
+	auto binary_function = SummarizeCreateFunction(op, std::move(children));
 	return std::move(binary_function);
 }
 

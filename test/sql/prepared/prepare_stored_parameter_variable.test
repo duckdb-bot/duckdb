@@ -1,0 +1,113 @@
+# name: test/sql/prepared/prepare_stored_parameter_variable.test
+# description: A parameter in a generated column, a view or a CHECK constraint reads its user variable in a prepared statement as well
+# group: [prepared]
+
+statement ok
+SET VARIABLE x = 5;
+
+statement ok
+CREATE TABLE u (a INTEGER, g AS (a + $x));
+
+statement ok
+INSERT INTO u VALUES (1);
+
+statement ok
+PREPARE p AS SELECT a, g FROM u;
+
+query II
+EXECUTE p;
+----
+1	6
+
+# next to a parameter of the statement
+statement ok
+PREPARE p_own AS SELECT g FROM u WHERE a = $1;
+
+query I
+EXECUTE p_own(1);
+----
+6
+
+# a view and a CHECK constraint
+statement ok
+CREATE VIEW v AS SELECT $x AS y;
+
+statement ok
+PREPARE p_view AS SELECT * FROM v;
+
+query I
+EXECUTE p_view;
+----
+5
+
+statement ok
+CREATE TABLE c (a INTEGER CHECK (a < $x));
+
+statement ok
+PREPARE p_check AS INSERT INTO c VALUES (4);
+
+statement ok
+EXECUTE p_check;
+
+query I
+SELECT count(*) FROM c;
+----
+1
+
+# the statements follow the variable, as with getvariable
+statement ok
+SET VARIABLE x = 7;
+
+query II
+EXECUTE p;
+----
+1	8
+
+query I
+EXECUTE p_view;
+----
+7
+
+statement ok
+EXECUTE p_check;
+
+statement ok
+SET VARIABLE x = 3;
+
+statement error
+EXECUTE p_check;
+----
+CHECK constraint failed
+
+# a parameter of the statement text keeps its slot, also when it has the name of the variable
+statement ok
+PREPARE p_slot AS SELECT g, $x AS own FROM u;
+
+query II
+EXECUTE p_slot;
+----
+4	3
+
+query II
+EXECUTE p_slot(x := 100);
+----
+101	100
+
+# without the variable the statements are refused
+statement ok
+RESET VARIABLE x;
+
+statement error
+EXECUTE p;
+----
+Values were not provided for the following parameters: x
+
+statement error
+PREPARE p_gone AS SELECT a, g FROM u;
+----
+Values were not provided for the following parameters: x
+
+statement error
+PREPARE p_gone AS SELECT * FROM v;
+----
+Values were not provided for the following parameters: x

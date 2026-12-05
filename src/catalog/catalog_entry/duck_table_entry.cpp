@@ -634,6 +634,11 @@ unique_ptr<ParsedExpression> PackExpression(unique_ptr<ParsedExpression> expr, I
 	return make_uniq<FunctionExpression>("struct_pack", std::move(children));
 }
 
+//! Whether a field ALTER maps the members of the type one by one, a member of any other type is mapped as a whole
+static bool HasMappedMembers(const LogicalType &type) {
+	return type.id() == LogicalTypeId::STRUCT || type.id() == LogicalTypeId::LIST || type.id() == LogicalTypeId::MAP;
+}
+
 static child_list_t<LogicalType> GetChildList(const LogicalType &type) {
 	child_list_t<LogicalType> child_types;
 	switch (type.id()) {
@@ -651,20 +656,21 @@ static child_list_t<LogicalType> GetChildList(const LogicalType &type) {
 		break;
 	}
 	default:
-		throw BinderException("Can't ConstructMapping for type '%s'", type.ToString());
+		// the other nested types have no member that a field path can name
+		break;
 	}
 	return child_types;
 }
 
 Value ConstructMapping(const Identifier &name, const LogicalType &type) {
-	if (!type.IsNested()) {
+	if (!HasMappedMembers(type)) {
 		return Value(name);
 	}
 	child_list_t<Value> child_mapping;
 	auto child_types = GetChildList(type);
 	for (auto &entry : child_types) {
 		auto mapping_value = ConstructMapping(entry.first, entry.second);
-		if (entry.second.IsNested()) {
+		if (HasMappedMembers(entry.second)) {
 			vector<Value> child_values;
 			child_values.push_back(Value(entry.first));
 			child_values.push_back(std::move(mapping_value));
@@ -978,7 +984,7 @@ DroppedFieldMapping DropFieldFromStruct(const LogicalType &type, const vector<Id
 			type_value = entry.second;
 		}
 
-		if (entry.second.IsNested()) {
+		if (HasMappedMembers(entry.second)) {
 			vector<Value> child_values;
 			child_values.push_back(Value(entry.first));
 			child_values.push_back(std::move(mapping_value));
@@ -1080,7 +1086,7 @@ DroppedFieldMapping RenameFieldFromStruct(const LogicalType &type, const vector<
 			mapping_value = ConstructMapping(entry.first, entry.second);
 			type_value = entry.second;
 		}
-		if (entry.second.IsNested()) {
+		if (HasMappedMembers(entry.second)) {
 			vector<Value> child_values;
 			child_values.push_back(Value(entry.first));
 			child_values.push_back(std::move(mapping_value));

@@ -27,7 +27,7 @@ SELECT Delimiter, Quote, SkipRows FROM sniff_csv('{TEST_DIR}/skip_text_after_quo
 ----
 ,	"	1
 
-# the options that returned no rows
+# with ignored errors, with a given dialect and in COPY
 query II
 SELECT count(*), max(column1)
 FROM read_csv('{TEST_DIR}/skip_text_after_quote.csv', header = false, skip = 1, ignore_errors = true);
@@ -79,6 +79,26 @@ FROM read_csv('{TEST_DIR}/skip_two_buffers.csv', header = false, skip = 1, buffe
 	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
 ----
 2999	1	2999
+
+# the line is passed over as text across the end of a buffer, a quote behind the refused text opens nothing
+foreach filler 8189 8190 8180
+
+statement ok
+COPY (
+	FROM csv_lines(['"' || repeat('x', {filler}) || '"X and more text,"open', 'r1,1', 'r2,2', '"x y",3', 'r4,4'])
+) TO '{TEST_DIR}/skip_buffer_end_{filler}.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_buffer_end_{filler}.csv', header = false, skip = 1, buffer_size = 8192,
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY n;
+----
+r1	1
+r2	2
+x y	3
+r4	4
+
+endloop
 
 # other lines that the quote cannot read, alone and among other skipped lines
 foreach title 1 2 3 4
@@ -150,13 +170,35 @@ abc	1
 x y	2
 abc	3
 
-# a line break that the given new line does not take is not passed over
+# a line break that the given new line does not take is not passed over, in front of the refused text or behind it
 statement ok
 COPY (SELECT 'title' || chr(10) || 'abc,1' || chr(13) || chr(10) || 'abc,2' || chr(13) AS line)
 TO '{TEST_DIR}/skip_other_line_break.csv' (HEADER false, QUOTE '', ESCAPE '');
 
 statement error
 SELECT * FROM read_csv('{TEST_DIR}/skip_other_line_break.csv', header = false, skip = 1, new_line = '\r\n');
+----
+The CSV Parser state machine reached an invalid state
+
+statement ok
+COPY (
+	SELECT '"bad" text' || chr(10) || 'r1,1' || chr(13) || chr(10) || '"x y",2' || chr(13) || chr(10) || 'r3,3' || chr(13)
+	AS line
+) TO '{TEST_DIR}/skip_line_feed_behind.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_line_feed_behind.csv', header = false, skip = 1, new_line = '\r\n', delim = ',',
+	quote = '"');
+----
+It was not possible to automatically detect the CSV parsing types
+
+statement ok
+COPY (SELECT 'title' || chr(13) || 'more' || chr(10) || 'abc,1' || chr(10) || '"x y",2' AS line)
+TO '{TEST_DIR}/skip_carriage_return.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/skip_carriage_return.csv', header = false, skip = 1, new_line = '\n');
 ----
 The CSV Parser state machine reached an invalid state
 

@@ -60,10 +60,13 @@ private:
 
 	void FinalizeChunkProcess() override;
 
-	//! Skips the rest of a line that the dialect cannot read, returns false when the line is left as it is
+	//! Passes over the rest of a line that the dialect cannot read, up to its line break or the end of the buffer.
+	//! Returns whether the line break was read
 	bool SkipInvalidLine();
 
 	SkipResult result;
+	//! Whether the rest of the current line is passed over as text
+	bool invalid_line = false;
 };
 
 } // namespace duckdb

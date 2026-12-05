@@ -76,27 +76,37 @@ void SkipScanner::Initialize() {
 }
 
 bool SkipScanner::SkipInvalidLine() {
-	if (!states.IsInvalid() || result.quoted_new_line || iterator.pos.buffer_pos == 0 ||
-	    iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
-		return false;
+	if (!invalid_line) {
+		if (!states.IsInvalid() || result.quoted_new_line || iterator.pos.buffer_pos == 0) {
+			return false;
+		}
+		const auto invalid_byte = buffer_handle_ptr[iterator.pos.buffer_pos - 1];
+		if (invalid_byte == '\n' || invalid_byte == '\r') {
+			// a line break that the dialect does not take
+			return false;
+		}
+		// The dialect cannot read a value of this line, the rest of the line is text up to its line break
+		invalid_line = true;
 	}
-	const auto invalid_byte = buffer_handle_ptr[iterator.pos.buffer_pos - 1];
-	if (invalid_byte == '\n' || invalid_byte == '\r') {
-		// a line break that the dialect does not take
-		return false;
-	}
-	// The dialect cannot read a value of this line, the rest of the line is text up to its line break
 	while (iterator.pos.buffer_pos < cur_buffer_handle->actual_size) {
+		const auto byte = buffer_handle_ptr[iterator.pos.buffer_pos];
 		CSVStates next_states = states;
-		state_machine->Transition(next_states, buffer_handle_ptr[iterator.pos.buffer_pos]);
+		state_machine->Transition(next_states, byte);
 		if (next_states.IsCurrentNewRow()) {
 			// the line break ends the row, the rows behind it are skipped as before
+			invalid_line = false;
 			Process(result);
-			break;
+			return true;
+		}
+		if (byte == '\n' || byte == '\r') {
+			// a line break that the dialect does not take, the line is left as it is
+			invalid_line = false;
+			return false;
 		}
 		iterator.pos.buffer_pos++;
 	}
-	return true;
+	// the line goes on in the next buffer
+	return false;
 }
 
 void SkipScanner::FinalizeChunkProcess() {
@@ -109,7 +119,9 @@ void SkipScanner::FinalizeChunkProcess() {
 		if (cur_buffer_handle) {
 			iterator.pos.buffer_pos = 0;
 			buffer_handle_ptr = cur_buffer_handle->Ptr();
-			Process(result);
+			if (!invalid_line) {
+				Process(result);
+			}
 		}
 	}
 	// Skip the LF of a CRLF pair

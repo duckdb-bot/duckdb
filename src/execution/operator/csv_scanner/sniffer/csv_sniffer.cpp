@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 
 namespace duckdb {
 
@@ -77,6 +78,35 @@ void CSVSniffer::SetResultOptions() const {
 	options.dialect_options.rows_until_header = best_candidate->GetStateMachine().dialect_options.rows_until_header;
 }
 
+//! Whether a value of the chunk starts with a quote that the sniffer looks for and the dialect does not have
+static bool FindOtherQuote(const DataChunk &chunk, const CSVStateMachineOptions &dialect) {
+	const DialectCandidates candidates(dialect);
+	string other_quotes;
+	for (auto &candidate : candidates.quote_escape_candidates) {
+		if (candidate.quote != '\0' && candidate.quote != dialect.quote.GetValue()) {
+			other_quotes += candidate.quote;
+		}
+	}
+	if (other_quotes.empty()) {
+		return false;
+	}
+	for (auto &column : chunk.data) {
+		for (auto entry : column.ValidValues<string_t>()) {
+			// a quote opens a value behind spaces as well
+			const auto &value = entry.GetValue();
+			const auto data = value.GetData();
+			idx_t start = 0;
+			while (start < value.GetSize() && data[start] == ' ') {
+				start++;
+			}
+			if (start < value.GetSize() && other_quotes.find(data[start]) != string::npos) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	if (set_columns.IsSet()) {
 		// Nothing to see here
@@ -144,7 +174,10 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 		}
 		detected_types.push_back(d_type);
 	}
-	return {detected_types, names, sniffed_column_counts.result_position > 1};
+	AdaptiveSnifferResult result(detected_types, names, sniffed_column_counts.result_position > 1);
+	result.found_other_quote = FindOtherQuote(data_chunk, options.dialect_options.state_machine_options);
+	result.found_quoted_value = count_scanner.ever_quoted;
+	return result;
 }
 
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
@@ -170,10 +203,41 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 		}
 		return full_sniffer;
 	}
+	if (min_sniff_res.found_other_quote) {
+		// The file may have a quote of its own. The quote and escape of its dialect are taken when the quote is another
+		// one than the quote of the scan, and the file passes the check with them and has a value in that quote
+		SniffDialect();
+		auto &sniffed_dialect = best_candidate->GetStateMachine().state_machine_options;
+		auto own_options = options;
+		auto &own_dialect = own_options.dialect_options.state_machine_options;
+		own_dialect.quote.Set(sniffed_dialect.quote.GetValue(), false);
+		own_dialect.escape.Set(sniffed_dialect.escape.GetValue(), false);
+		if (buffer_manager->file_handle->compression_type != FileCompressionType::UNCOMPRESSED) {
+			// a compressed file is read from the start again
+			buffer_manager->ResetBufferManager();
+		}
+		if (own_dialect.quote.GetValue() != '\0' &&
+		    own_dialect.quote != options.dialect_options.state_machine_options.quote) {
+			// the header setting of the scan stays
+			auto &own_header = own_options.dialect_options.header;
+			own_header = CSVOption<bool>(own_header.GetValue(), true);
+			CSVSniffer own_sniffer(own_options, file_options, buffer_manager, state_machine_cache,
+			                       default_null_to_varchar);
+			auto own_sniff_res = own_sniffer.MinimalSniff();
+			own_header = options.dialect_options.header;
+			string error;
+			if (own_sniff_res.found_quoted_value && !own_sniffer.error_handler->AnyErrors() &&
+			    !own_sniffer.detection_error_handler->AnyErrors() &&
+			    file_schema.SchemasMatch(error, own_sniff_res, options.file_path, true)) {
+				options = own_options;
+				return own_sniff_res.ToSnifferResult();
+			}
+		}
+	}
 	return min_sniff_res.ToSnifferResult();
 }
 
-SnifferResult CSVSniffer::SniffCSV(const bool force_match) {
+void CSVSniffer::SniffDialect() {
 	buffer_manager->sniffing = true;
 	// 1. Dialect Detection
 	DetectDialect();
@@ -183,6 +247,10 @@ SnifferResult CSVSniffer::SniffCSV(const bool force_match) {
 	}
 	// 2. Type Detection
 	DetectTypes();
+}
+
+SnifferResult CSVSniffer::SniffCSV(const bool force_match) {
+	SniffDialect();
 	// 3. Type Refinement
 	RefineTypes();
 	// 4. Header Detection

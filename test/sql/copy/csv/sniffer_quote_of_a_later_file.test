@@ -1,0 +1,449 @@
+# name: test/sql/copy/csv/sniffer_quote_of_a_later_file.test
+# description: A file of a multi file read is sniffed on its own when it has a quote that the first file lacks
+# group: [csv]
+
+# the lines are written as they are
+statement ok
+CREATE MACRO csv_lines(lines) AS TABLE
+SELECT line FROM (SELECT unnest(lines) AS line, generate_subscripts(lines, 1) AS line_number) ORDER BY line_number;
+
+statement ok
+COPY (FROM csv_lines(['abc,1', 'abd,2'])) TO '{TEST_DIR}/later_quote_plain.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (FROM csv_lines(['abe,3', '"x y",4'])) TO '{TEST_DIR}/later_quote_quoted.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+# a quoted value in a file behind a file without quoted values
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_quoted.csv']) ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+x y	4
+
+query II
+SELECT column0, column1 FROM '{TEST_DIR}/later_quote_*.csv' ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+x y	4
+
+statement ok
+CREATE TABLE later_quote AS FROM '{TEST_DIR}/later_quote_*.csv';
+
+query II
+SELECT column0, column1 FROM later_quote WHERE column1 = 4;
+----
+x y	4
+
+# the other order of the files and the file alone
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_quoted.csv', '{TEST_DIR}/later_quote_plain.csv']) ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+x y	4
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/later_quote_quoted.csv') ORDER BY ALL;
+----
+abe	3
+x y	4
+
+# the options of the reader do not change that
+
+foreach option sample_size=-1 files_to_sniff=-1 files_to_sniff=1 all_varchar=true parallel=false strict_mode=false
+
+query I
+SELECT column0
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_quoted.csv'], {option})
+WHERE column0 LIKE '%x%';
+----
+x y
+
+endloop
+
+foreach option ignore_errors=true null_padding=true header=false delim=',' escape='"' store_rejects=true
+
+query I
+SELECT column0
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_quoted.csv'], {option})
+WHERE column0 LIKE '%x%';
+----
+x y
+
+endloop
+
+# the escape of the later file is found as well
+
+statement ok
+COPY (FROM csv_lines(['"a ""b"" c",5', '"",6', 'abf,7', 'abg,8']))
+TO '{TEST_DIR}/later_quote_doubled.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_doubled.csv'])
+WHERE column1 > 2 ORDER BY ALL;
+----
+a "b" c	5
+abf	7
+abg	8
+NULL	6
+
+statement ok
+COPY (FROM csv_lines(['"a \"b\" c",9', 'abh,10']))
+TO '{TEST_DIR}/later_quote_backslash.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_backslash.csv'])
+WHERE column1 > 2 ORDER BY ALL;
+----
+a "b" c	9
+abh	10
+
+# apostrophes as quotes, also behind a file with double quotes
+
+statement ok
+COPY (FROM csv_lines(['''p q'',11', 'abi,12']))
+TO '{TEST_DIR}/later_quote_apostrophes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_apostrophes.csv']) WHERE column1 > 2
+ORDER BY ALL;
+----
+abi	12
+p q	11
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_quoted.csv', '{TEST_DIR}/later_quote_apostrophes.csv']) ORDER BY ALL;
+----
+abe	3
+abi	12
+p q	11
+x y	4
+
+# a space in front of the quote
+
+statement ok
+COPY (FROM csv_lines([' "x y",13', 'abj,14']))
+TO '{TEST_DIR}/later_quote_space.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_space.csv']) WHERE column1 > 2 ORDER BY ALL;
+----
+abj	14
+x y	13
+
+# a file behind the files that are sniffed for the schema
+
+statement ok
+COPY (FROM csv_lines(['abc,1', 'abd,2'])) TO '{TEST_DIR}/later_quote_many_a.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+loop i 0 10
+
+statement ok
+COPY (FROM csv_lines(['abc,1', 'abd,2']))
+TO '{TEST_DIR}/later_quote_many_b{i}.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+endloop
+
+statement ok
+COPY (FROM csv_lines(['abe,3', '"x y",4'])) TO '{TEST_DIR}/later_quote_many_c.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), count(*) FILTER (column0 = 'x y'), count(*) FILTER (column0 LIKE '%"%')
+FROM read_csv('{TEST_DIR}/later_quote_many_*.csv');
+----
+24	1	0
+
+# the last line that the check of a later file reads
+
+statement ok
+COPY (SELECT CASE WHEN i = 2047 THEN '"x y",15' ELSE 'abk,16' END AS line FROM range(2060) t(i) ORDER BY i)
+TO '{TEST_DIR}/later_quote_line_2048.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_line_2048.csv']) WHERE column1 = 15;
+----
+x y	15
+
+# with a header in every file
+
+statement ok
+COPY (FROM csv_lines(['s,n', 'abc,1', 'abd,2']))
+TO '{TEST_DIR}/later_quote_header_plain.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (FROM csv_lines(['s,n', '"x y",17', 'abl,18']))
+TO '{TEST_DIR}/later_quote_header_quoted.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv(['{TEST_DIR}/later_quote_header_plain.csv', '{TEST_DIR}/later_quote_header_quoted.csv']) ORDER BY ALL;
+----
+abc	1
+abd	2
+abl	18
+x y	17
+
+# a quoted line break in a file of one column
+
+statement ok
+COPY (FROM csv_lines(['abc', 'abd'])) TO '{TEST_DIR}/later_quote_one_column.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (FROM csv_lines(['"line one', 'line two"', 'abm']))
+TO '{TEST_DIR}/later_quote_line_break.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), count(*) FILTER (column0 = 'line one' || chr(10) || 'line two')
+FROM read_csv(['{TEST_DIR}/later_quote_one_column.csv', '{TEST_DIR}/later_quote_line_break.csv'], header = false);
+----
+4	1
+
+# a compressed file
+
+statement ok
+COPY (FROM csv_lines(['abe,3', '"x y",4']))
+TO '{TEST_DIR}/later_quote_compressed.csv.gz' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_compressed.csv.gz']) ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+x y	4
+
+# a compressed file that is read in several buffers
+
+statement ok
+COPY (SELECT CASE WHEN i = 10 THEN '"x y",4' ELSE 'abe,3' END AS line FROM range(5000) t(i) ORDER BY i)
+TO '{TEST_DIR}/later_quote_buffers.csv.gz' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), count(*) FILTER (column0 = 'x y'), count(*) FILTER (column0 LIKE '%"%')
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_buffers.csv.gz'], buffer_size = 2000);
+----
+5002	1	0
+
+# behind an empty file
+
+statement ok
+COPY (SELECT 'abc' AS line LIMIT 0) TO '{TEST_DIR}/later_quote_empty.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_empty.csv', '{TEST_DIR}/later_quote_quoted.csv']) ORDER BY ALL;
+----
+abe	3
+x y	4
+
+# a table that COPY wrote into partitions comes back as it was
+
+statement ok
+CREATE TABLE partitioned AS
+SELECT *
+FROM (VALUES (1, 'abc', 10), (1, 'abd', 11), (2, '"quoted"', 12), (2, 'say "hi"', 13), (3, NULL, 14)) t(p, s, n);
+
+statement ok
+COPY partitioned TO '{TEST_DIR}/later_quote_partitions' (FORMAT csv, PARTITION_BY (p));
+
+query II
+SELECT (SELECT count(*) FROM (SELECT p, s, n FROM partitioned EXCEPT ALL
+                              SELECT p, s, n FROM read_csv('{TEST_DIR}/later_quote_partitions/*/*.csv'))),
+       (SELECT count(*) FROM (SELECT p, s, n FROM read_csv('{TEST_DIR}/later_quote_partitions/*/*.csv') EXCEPT ALL
+                              SELECT p, s, n FROM partitioned));
+----
+0	0
+
+# the header setting of the scan stays. On its own the second file would take its first line as the header
+
+statement ok
+COPY (FROM csv_lines(['"a ""b"" c",19', '"",20']))
+TO '{TEST_DIR}/later_quote_two_lines.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_two_lines.csv'])
+WHERE column1 > 2 ORDER BY ALL;
+----
+a "b" c	19
+NULL	20
+
+# a quoted value in the last column
+
+statement ok
+COPY (FROM csv_lines(['1,abc', '2,abd']))
+TO '{TEST_DIR}/later_quote_last_plain.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (FROM csv_lines(['3,abe', '4,"x y"']))
+TO '{TEST_DIR}/later_quote_last_quoted.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_last_plain.csv', '{TEST_DIR}/later_quote_last_quoted.csv']) ORDER BY ALL;
+----
+1	abc
+2	abd
+3	abe
+4	x y
+
+# a quote that the user gave stays
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_quoted.csv'], quote = '') ORDER BY ALL;
+----
+"x y"	4
+abc	1
+abd	2
+abe	3
+
+# a value that only starts with a quote character stays as it is
+
+statement ok
+COPY (FROM csv_lines(['"abc,21', '''tis,22', '"x" y,23', 'say "hi",24']))
+TO '{TEST_DIR}/later_quote_no_quote.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_no_quote.csv']) WHERE column1 > 2
+ORDER BY column1;
+----
+"abc	21
+'tis	22
+"x" y	23
+say "hi"	24
+
+# the quote of the scan stays for a file whose own sample has no quoted value. On its own the second file would be read
+# without a quote, and its last line would have three columns
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '''tis,25' WHEN 20999 THEN '"a,b",26' ELSE 'abn,27' END AS line
+      FROM range(21000) t(i) ORDER BY i)
+TO '{TEST_DIR}/later_quote_behind_sample.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_quoted.csv', '{TEST_DIR}/later_quote_behind_sample.csv'])
+WHERE column1 IN (4, 25, 26) ORDER BY column1;
+----
+x y	4
+'tis	25
+a,b	26
+
+# the delimiter of the scan stays. On its own the second file is read with a comma and a quote, with the semicolon
+# of the scan its lines do not fit that quote
+
+statement ok
+COPY (FROM csv_lines(['abc;def', 'abd;deg']))
+TO '{TEST_DIR}/later_quote_semicolons.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (FROM csv_lines(['"x y",w;z', '"p q",v;u']))
+TO '{TEST_DIR}/later_quote_commas.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/later_quote_commas.csv', header = false) ORDER BY ALL;
+----
+p q	v;u
+x y	w;z
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_semicolons.csv', '{TEST_DIR}/later_quote_commas.csv'], header = false)
+ORDER BY ALL;
+----
+"p q",v	u
+"x y",w	z
+abc	def
+abd	deg
+
+# a file that has the columns of the scan only without its quote keeps the dialect of the scan
+
+statement ok
+COPY (FROM csv_lines(['abc,def,1', 'abd,deg,2']))
+TO '{TEST_DIR}/later_quote_three_columns.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (FROM csv_lines(['"a,b",3', '"c,d",4']))
+TO '{TEST_DIR}/later_quote_two_columns.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT column0, column1, column2
+FROM read_csv(['{TEST_DIR}/later_quote_three_columns.csv', '{TEST_DIR}/later_quote_two_columns.csv']) ORDER BY ALL;
+----
+"a	b"	3
+"c	d"	4
+abc	def	1
+abd	deg	2
+
+# an error behind the first lines of the file shows its quote, and the header setting as detected
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '"x y",33' WHEN 2100 THEN 'abp,not a number' ELSE 'abp,34' END AS line
+      FROM range(2200) t(i) ORDER BY i)
+TO '{TEST_DIR}/later_quote_error.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT sum(column1)
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_error.csv'], files_to_sniff = 1);
+----
+quote = " (Auto-Detected)
+
+statement error
+SELECT sum(column1)
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_error.csv'], files_to_sniff = 1);
+----
+header = false (Auto-Detected)
+
+# a file behind the files that are sniffed for the schema, with strict_mode = false
+
+loop i 0 11
+
+statement ok
+COPY (FROM csv_lines(['abc;1', 'abd;2']))
+TO '{TEST_DIR}/later_quote_lenient_a{i}.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+endloop
+
+statement ok
+COPY (FROM csv_lines(['"x y";31', 'abo;32']))
+TO '{TEST_DIR}/later_quote_lenient_b.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), count(*) FILTER (column0 = 'x y'), count(*) FILTER (column0 LIKE '%"%')
+FROM read_csv('{TEST_DIR}/later_quote_lenient_*.csv', strict_mode = false);
+----
+24	1	0
+
+# the single line of a file behind a file with a header is its header
+
+statement ok
+COPY (FROM csv_lines(['s,n', 'abc,1', 'abd,2']))
+TO '{TEST_DIR}/later_quote_header_first.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (FROM csv_lines(['"x y",28'])) TO '{TEST_DIR}/later_quote_one_line.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv(['{TEST_DIR}/later_quote_header_first.csv', '{TEST_DIR}/later_quote_one_line.csv']) ORDER BY ALL;
+----
+abc	1
+abd	2

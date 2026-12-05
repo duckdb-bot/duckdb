@@ -224,3 +224,97 @@ FROM (
  DEFINE X AS true)
 ----
 Ambiguous reference to column name "j"
+
+# An aggregate or a navigation inside a lambda body is computed outside that lambda, over the rows of the
+# match, so a lambda inside it does not get the parameters of the lambda around it and cannot read them.
+query I
+FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
+    ORDER BY rn
+    MEASURES list_transform([1], lambda x: min(list_transform(Y.l, lambda y: y + 1))) AS r PATTERN (Y+)
+ DEFINE Y AS true)
+----
+[[2, 3]]
+
+query I
+FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
+    ORDER BY rn
+    MEASURES list_transform([1], lambda x: LAST(list_transform(Y.l, lambda y: y + 1))) AS r PATTERN (Y+)
+ DEFINE Y AS true)
+----
+[[4]]
+
+query I
+FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
+    ORDER BY rn
+    MEASURES count(*) AS r PATTERN (Y+)
+ DEFINE Y AS list_transform([1], lambda x: min(list_transform(Y.l, lambda y: y + 1))[1])[1] = 2)
+----
+2
+
+query I
+FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
+    ORDER BY rn
+    MEASURES count(*) AS r PATTERN (Y+)
+ DEFINE Y AS list_transform([1], lambda x: FIRST(list_transform(Y.l, lambda y: y + 1))[1])[1] = 2)
+----
+2
+
+# the inner lambda captures a column of the row, and the outer one uses its parameter next to the aggregate or
+# the navigation
+query I
+FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
+    ORDER BY rn
+    MEASURES list_transform([100, 200], lambda x: x + sum(list_transform(l, lambda y: y + rn)[1])) AS r PATTERN (Y+)
+ DEFINE Y AS true)
+----
+[134, 234]
+
+query I
+FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
+    ORDER BY rn
+    MEASURES count(*) AS r PATTERN (Y+)
+ DEFINE Y AS list_transform([100, 200], lambda x: x + sum(list_transform(l, lambda y: y + rn)[1]))[2] IN (211, 234))
+----
+2
+
+query I
+FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
+    ORDER BY rn
+    MEASURES count(*) AS r PATTERN (Y+)
+ DEFINE Y AS list_transform([100, 200], lambda x: x + LAST(list_transform(l, lambda y: y + rn)[1]))[2] IN (211, 223))
+----
+2
+
+statement error
+FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
+    ORDER BY rn
+    MEASURES count(*) AS r PATTERN (Y+)
+ DEFINE Y AS list_transform([1], lambda x: min(Y.rn + x))[1] > 0)
+----
+aggregate functions cannot reference lambda parameters
+
+statement error
+FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
+    ORDER BY rn
+    MEASURES count(*) AS r PATTERN (Y+)
+ DEFINE Y AS list_transform([1], lambda x: FIRST(Y.rn + x))[1] > 0)
+----
+row pattern navigations cannot reference lambda parameters
+
+# a view over such a condition is refused where it is created
+statement error
+CREATE VIEW refused_view AS FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
+    ORDER BY rn
+    MEASURES count(*) AS r PATTERN (Y+)
+ DEFINE Y AS list_transform([1], lambda x: min(Y.rn + x))[1] > 0)
+----
+aggregate functions cannot reference lambda parameters
+
+# next to the aggregate or the navigation the parameter is read as before
+query I
+FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
+    ORDER BY rn
+    MEASURES count(*) AS r PATTERN (Y+)
+ DEFINE Y AS list_transform([1], lambda x: x + min(Y.rn))[1] = 11 AND list_transform([1], lambda x: x + FIRST(Y.rn))[1] = 11)
+----
+2

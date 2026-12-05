@@ -358,6 +358,8 @@ enum class KeywordCase : uint8_t;
 
 enum class KeywordCategory : uint8_t;
 
+enum class LambdaBarrier : uint8_t;
+
 enum class LambdaSyntax : uint8_t;
 
 enum class LambdaSyntaxType : uint8_t;
@@ -1227,6 +1229,9 @@ const char* EnumUtil::ToChars<KeywordCase>(KeywordCase value);
 
 template<>
 const char* EnumUtil::ToChars<KeywordCategory>(KeywordCategory value);
+
+template<>
+const char* EnumUtil::ToChars<LambdaBarrier>(LambdaBarrier value);
 
 template<>
 const char* EnumUtil::ToChars<LambdaSyntax>(LambdaSyntax value);
@@ -2287,6 +2292,9 @@ KeywordCase EnumUtil::FromString<KeywordCase>(const char *value);
 
 template<>
 KeywordCategory EnumUtil::FromString<KeywordCategory>(const char *value);
+
+template<>
+LambdaBarrier EnumUtil::FromString<LambdaBarrier>(const char *value);
 
 template<>
 LambdaSyntax EnumUtil::FromString<LambdaSyntax>(const char *value);

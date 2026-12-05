@@ -171,7 +171,8 @@ CountedOpenFile::~CountedOpenFile() {
 
 } // namespace
 
-TEST_CASE("Read-ahead keeps the files open ahead of a scan within its window", "[api]") {
+//! Scans many one-row files with a small window and checks the most files open at once
+static void CheckFilesOpenAheadOfScan(bool cache_files) {
 #ifdef DUCKDB_NO_THREADS
 	SKIP_TEST("read-ahead opens files on the async pool");
 	return;
@@ -196,6 +197,10 @@ TEST_CASE("Read-ahead keeps the files open ahead of a scan within its window", "
 	const idx_t async_threads = 4;
 	REQUIRE_NO_FAIL(con.Query("SET threads = " + to_string(threads)));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads = " + to_string(async_threads)));
+	if (cache_files) {
+		// a job whose data is in the file cache is queued without a read task
+		REQUIRE_NO_FAIL(con.Query("SET cache_local_files = true"));
+	}
 	auto result = con.Query("SELECT count(*), sum(i) FROM read_parquet([" + file_list + "])");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(CHECK_COLUMN(result, 0, {1000}));
@@ -204,4 +209,12 @@ TEST_CASE("Read-ahead keeps the files open ahead of a scan within its window", "
 	const idx_t open_window = 2 * async_threads;
 	REQUIRE(counting_fs.MaxOpenFiles() <= open_window + 2 * threads + 1);
 #endif
+}
+
+TEST_CASE("Read-ahead keeps the files open ahead of a scan within its window", "[api]") {
+	CheckFilesOpenAheadOfScan(false);
+}
+
+TEST_CASE("Read-ahead keeps the files open ahead of a scan of cached files within its window", "[api]") {
+	CheckFilesOpenAheadOfScan(true);
 }

@@ -513,12 +513,15 @@ void CSVSniffer::RefineCandidates() {
 		return;
 	}
 
+	// after the round that finds a candidate finished, the others are only checked against the rest of the sample
+	bool only_checking = false;
 	for (idx_t i = 1; i <= options.sample_size_chunks; i++) {
 		vector<unique_ptr<ColumnCountScanner>> successful_candidates;
-		bool done = candidates.empty();
+		bool done = true;
+		bool finished = false;
 		for (auto &cur_candidate : candidates) {
 			const bool finished_file = cur_candidate->FinishedFile();
-			if (successful_candidates.empty()) {
+			if (successful_candidates.empty() && !only_checking) {
 				lines_sniffed += cur_candidate->GetResult().result_position;
 			}
 			if (finished_file || i == options.sample_size_chunks) {
@@ -526,10 +529,19 @@ void CSVSniffer::RefineCandidates() {
 				if (!cur_candidate->GetResult().error) {
 					successful_candidates.push_back(std::move(cur_candidate));
 				}
-				done = true;
+				finished = true;
 				continue;
 			}
-			if (RefineCandidateNextChunk(*cur_candidate) && !cur_candidate->GetResult().error) {
+			done = false;
+			const bool ever_quoted = cur_candidate->ever_quoted;
+			const bool ever_escaped = cur_candidate->ever_escaped;
+			const bool refined = RefineCandidateNextChunk(*cur_candidate) && !cur_candidate->GetResult().error;
+			if (only_checking) {
+				// what a candidate quotes in these chunks does not make it preferred
+				cur_candidate->ever_quoted = ever_quoted;
+				cur_candidate->ever_escaped = ever_escaped;
+			}
+			if (refined) {
 				successful_candidates.push_back(std::move(cur_candidate));
 			}
 		}
@@ -537,6 +549,7 @@ void CSVSniffer::RefineCandidates() {
 		if (done) {
 			break;
 		}
+		only_checking = only_checking || finished;
 	}
 	// If we have multiple candidates with quotes set, we will give the preference to ones
 	// that have actually quoted values, otherwise we will choose quotes = \0
@@ -614,6 +627,7 @@ void CSVSniffer::DetectDialect() {
 	// Step 1: Generate state machines
 	GenerateStateMachineSearchSpace(csv_state_machines, dialect_candidates);
 	// Step 2: Analyze all candidates on the first chunk
+	const idx_t errors_before = detection_error_handler->GetSize();
 	for (auto &state_machine : csv_state_machines) {
 		AnalyzeDialectCandidate(std::move(state_machine), stats, candidates);
 	}
@@ -631,5 +645,7 @@ void CSVSniffer::DetectDialect() {
 		}
 		error_handler->Error(error, true);
 	}
+	// an error that a dropped candidate met is no error of the file
+	detection_error_handler->RemoveErrorsBehind(errors_before);
 }
 } // namespace duckdb

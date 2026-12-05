@@ -11,6 +11,9 @@ unique_ptr<CreateStatement> PEGTransformerFactory::TransformCreateTypeStmt(PEGTr
                                                                            const QualifiedName &qualified_name,
                                                                            unique_ptr<CreateTypeInfo> create_type) {
 	auto result = make_uniq<CreateStatement>();
+	if (qualified_name.Name().empty()) {
+		throw ParserException("Empty type name not supported");
+	}
 	create_type->SetQualifiedName(qualified_name);
 	create_type->on_conflict =
 	    if_not_exists ? OnCreateConflict::IGNORE_ON_CONFLICT : OnCreateConflict::ERROR_ON_CONFLICT;

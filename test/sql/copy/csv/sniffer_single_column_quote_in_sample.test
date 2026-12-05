@@ -376,17 +376,6 @@ SELECT count(*), count(*) FILTER (s = '''a''''b''') FROM two_quotes;
 ----
 2050	1
 
-statement ok
-COPY (SELECT CASE i WHEN 2048 THEN '''a''''b'',1' WHEN 2049 THEN 'x,"opening' WHEN 7999 THEN '''unclosed,1'
-                    WHEN 9999 THEN 'closing"' ELSE 'abc,1' END AS line
-      FROM range(10000) t(i) ORDER BY i)
-TO '{TEST_DIR}/two_quotes_two_columns.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
-
-query I
-SELECT count(*) FROM read_csv('{TEST_DIR}/two_quotes_two_columns.csv', header = false);
-----
-2050
-
 # a candidate that fails behind the first chunk leaves no error behind. The double quote reads lines 2049 to 4000
 # as one value, which is longer than the given line size
 
@@ -425,3 +414,18 @@ query II
 SELECT column0, column1 FROM read_csv('{TEST_DIR}/two_columns.csv', header = false) WHERE column0 <> 'abc';
 ----
 x y	2
+
+# the candidates of two columns are refined as before. The double quote reads lines 2050 to 10000 as one value and
+# wins, the apostrophe is not read up to its value of lines 8000 to 11999, which is longer than the line size
+
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN '''a'',1' WHEN 2049 THEN 'x,"opening' WHEN 7999 THEN '''unclosed,1'
+                    WHEN 9999 THEN 'closing"' WHEN 11998 THEN 'close'',1'
+                    ELSE (CASE WHEN i < 10000 THEN 'abc' ELSE repeat('x', 100) END) || ',1' END AS line
+      FROM range(12000) t(i) ORDER BY i)
+TO '{TEST_DIR}/two_columns_two_quotes.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/two_columns_two_quotes.csv', header = false, max_line_size = 70000);
+----
+4050

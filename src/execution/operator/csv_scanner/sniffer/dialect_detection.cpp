@@ -541,7 +541,8 @@ void CSVSniffer::RefineCandidates() {
 
 	for (idx_t i = 1; i <= options.sample_size_chunks; i++) {
 		vector<unique_ptr<ColumnCountScanner>> successful_candidates;
-		bool done = true;
+		bool done = candidates.empty();
+		bool refined = false;
 		for (auto &cur_candidate : candidates) {
 			const bool finished_file = cur_candidate->FinishedFile();
 			if (successful_candidates.empty()) {
@@ -552,15 +553,19 @@ void CSVSniffer::RefineCandidates() {
 				if (!cur_candidate->GetResult().error) {
 					successful_candidates.push_back(std::move(cur_candidate));
 				}
+				done = true;
 				continue;
 			}
-			// a candidate that is done does not end the sample of the others
-			done = false;
+			refined = true;
 			if (RefineCandidateNextChunk(*cur_candidate) && !cur_candidate->GetResult().error) {
 				successful_candidates.push_back(std::move(cur_candidate));
 			}
 		}
 		candidates = std::move(successful_candidates);
+		if (first_chunk_candidate) {
+			// the candidates of a single column chunk read on when one of them is done
+			done = !refined;
+		}
 		if (done) {
 			break;
 		}

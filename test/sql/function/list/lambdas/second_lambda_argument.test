@@ -1,0 +1,83 @@
+# name: test/sql/function/list/lambdas/second_lambda_argument.test
+# description: A second lambda behind an argument with a JSON arrow is refused with a Binder Error
+# group: [lambdas]
+
+require json
+
+statement error
+SELECT list_transform(['X'], lambda y: y, lambda z: z);
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(.*\(lambda y: y\), \(lambda z: z\)\)'.*
+
+# the arrow of an argument that is already bound is still printed
+query I
+SELECT list_transform([json_extract_string(j->'a', '$')], lambda y: y) FROM (SELECT '{"a": "X"}'::JSON AS j);
+----
+[X]
+
+statement error
+SELECT list_transform([json_extract_string(j->'a', '$')], lambda y: y, lambda z: z)
+FROM (SELECT '{"a": "X"}'::JSON AS j);
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(.*json_extract_string\(\(j -> .*\(lambda y: y\), \(lambda z: z\)\)'.*
+
+statement error
+SELECT list_transform([j->'a'], lambda y: y, lambda z: z) FROM (SELECT '{"a": "X"}'::JSON AS j);
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\(\(j -> .*\(lambda y: y\), \(lambda z: z\)\)'.*
+
+statement error
+SELECT list_reduce([json_extract_string(j->'a', '$')], lambda a, b: a || b, lambda z: z)
+FROM (SELECT '{"a": "X"}'::JSON AS j);
+----
+<REGEX>:Binder Error.*No function matches.*'list_reduce\(.*\(j -> .*\(lambda z: z\)\)'.*
+
+# an error in an argument in front of the second lambda is reported first
+statement error
+SELECT list_transform(no_such_column, lambda y: y, lambda z: z);
+----
+<REGEX>:Binder Error.*Referenced column.*no_such_column.*not found.*
+
+statement ok
+CREATE TABLE js (j JSON, n INTEGER);
+
+statement ok
+INSERT INTO js VALUES ('{"a": "X"}', 7);
+
+# a subquery under the arrow of an argument is bound again when the call is read as JSON
+statement error
+SELECT list_transform(((SELECT j)->'a')::VARCHAR, x -> x) FROM js;
+----
+<REGEX>:Binder Error.*
+
+# the same call in a column default leaves the table and the connection usable
+statement error
+ALTER TABLE js ADD COLUMN d VARCHAR[] DEFAULT (list_transform(((SELECT '{"a": 1}'::JSON)->'a')::VARCHAR, x -> x));
+----
+<REGEX>:Binder Error.*
+
+query II
+SELECT * FROM js;
+----
+{"a": "X"}	7
+
+# the group lookup of the JSON reading reads the arrow of an argument that is already bound
+statement error
+SELECT list_transform((j->'a')::VARCHAR, x -> x) FROM js GROUP BY j;
+----
+<REGEX>:Binder Error.*failed to bind function.*Invalid LIST argument.*
+
+# a view stores the arrow in front of a lambda as it was written
+statement ok
+CREATE VIEW arrow_view AS SELECT list_transform([j->'a'], lambda y: y) AS l FROM js;
+
+query I
+SELECT l FROM arrow_view;
+----
+["X"]
+
+query I
+SELECT contains(sql, 'list_transform(list_value((j -> ''a'')), (lambda y: y))')
+FROM duckdb_views() WHERE view_name = 'arrow_view';
+----
+true

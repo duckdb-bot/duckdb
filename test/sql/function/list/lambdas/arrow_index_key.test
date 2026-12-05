@@ -1,0 +1,133 @@
+# name: test/sql/function/list/lambdas/arrow_index_key.test
+# description: An index key with a JSON arrow is created in a database file and still works after a restart
+# group: [lambdas]
+
+require json
+
+# the test restarts, so it runs on a database file
+load {TEST_DIR}/arrow_index_key.db
+
+# an attached file at the default storage version
+statement ok
+ATTACH '{TEST_DIR}/arrow_index_key_attached.db' AS d;
+
+statement ok
+CREATE TABLE d.t (j JSON);
+
+statement ok
+INSERT INTO d.t VALUES ('{"a": 1}'), ('{"a": 2}');
+
+statement ok
+CREATE INDEX i ON d.t ((j -> 'a'));
+
+query I
+SELECT count(*) AS n FROM d.t;
+----
+2
+
+query I
+SELECT 42 AS session_goes_on;
+----
+42
+
+# a VARCHAR column
+statement ok
+CREATE TABLE d.s (j VARCHAR);
+
+statement ok
+INSERT INTO d.s VALUES ('{"a": 1}'), ('{"a": 2}');
+
+statement ok
+CREATE INDEX si ON d.s ((j -> 'a'));
+
+# a file attached at storage version v1.0.0
+statement ok
+ATTACH '{TEST_DIR}/arrow_index_key_v1.db' AS v1 (STORAGE_VERSION 'v1.0.0');
+
+statement ok
+CREATE TABLE v1.t (j JSON);
+
+statement ok
+INSERT INTO v1.t VALUES ('{"a": 1}'), ('{"a": 2}');
+
+statement ok
+CREATE INDEX i ON v1.t ((j -> 'a'));
+
+# the file as the main database
+statement ok
+CREATE TABLE t (j JSON);
+
+statement ok
+INSERT INTO t VALUES ('{"a": 1}'), ('{"a": 2}');
+
+statement ok
+CREATE INDEX i ON t ((j -> 'a'));
+
+# the arrow inside a function call of a unique key
+statement ok
+CREATE UNIQUE INDEX u ON t (hash(j -> 'a'));
+
+# the unique key is computed from the member, so a second document with that member is refused
+statement error
+INSERT INTO t VALUES ('{"a": 1, "b": 0}');
+----
+<REGEX>:Constraint Error.*Duplicate key.*hash\(json_extract\(j, 'a'\)\).*violates unique constraint.*
+
+statement ok
+INSERT INTO t VALUES ('{"a": 3, "b": 0}');
+
+statement ok
+DETACH d;
+
+statement ok
+DETACH v1;
+
+restart
+
+# the keys are read back from the file and are still maintained
+statement error
+INSERT INTO t VALUES ('{"a": 3}');
+----
+<REGEX>:Constraint Error.*Duplicate key.*hash\(json_extract\(j, 'a'\)\).*violates unique constraint.*
+
+statement ok
+DELETE FROM t WHERE (j -> 'a') = '3';
+
+statement ok
+INSERT INTO t VALUES ('{"a": 3}');
+
+query I
+SELECT j FROM t WHERE (j -> 'a') = '3';
+----
+{"a": 3}
+
+statement ok
+ATTACH '{TEST_DIR}/arrow_index_key_attached.db' AS d;
+
+statement ok
+ATTACH '{TEST_DIR}/arrow_index_key_v1.db' AS v1;
+
+statement ok
+INSERT INTO d.t VALUES ('{"a": 3}');
+
+statement ok
+INSERT INTO d.s VALUES ('{"a": 3}');
+
+statement ok
+INSERT INTO v1.t VALUES ('{"a": 3}');
+
+# the stored definitions hold the arrow as it was written
+query II
+SELECT index_name, contains(sql, '(j -> ''a'')') FROM duckdb_indexes()
+WHERE database_name = current_database() ORDER BY ALL;
+----
+i	true
+u	true
+
+query III
+SELECT database_name, index_name, contains(sql, '(j -> ''a'')') FROM duckdb_indexes()
+WHERE database_name IN ('d', 'v1') ORDER BY ALL;
+----
+d	i	true
+d	si	true
+v1	i	true

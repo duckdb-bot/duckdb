@@ -59,6 +59,12 @@ private:
 	//! Binds the casts between BIGNUM and DECIMAL of a bound key node as the engines before wide decimals bound them
 	void BindLegacyCasts(unique_ptr<Expression> &expr);
 	void BindLegacyCast(unique_ptr<Expression> &expr);
+	//! Stores the names of new keys that the bind reads as the row of the table as a struct of the columns that the
+	//! table has now, so that the row of a stored key does not follow the columns that the table gets later
+	void StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &table_entry, const IndexKeyBinding &key_binding);
+	//! Binds a copy of a key in a binder of its own, nullptr when it does not bind there
+	unique_ptr<Expression> BindKeyCopy(Binder &key_binder, const ParsedExpression &key,
+	                                   const IndexKeyBinding &key_binding);
 
 private:
 	// Only for WAL replay.

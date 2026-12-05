@@ -1,5 +1,5 @@
 # name: test/sql/index/art/storage/test_art_keys_row_columns_arrow.test
-# description: An index key that names the row of its table on a side of a JSON arrow keeps the columns of the row
+# description: An index key that names the row of its table next to an arrow or a lambda keeps the columns of the row
 # group: [storage]
 
 require json
@@ -52,8 +52,69 @@ query II
 SELECT index_name, expressions FROM duckdb_indexes() WHERE database_name = 'd' ORDER BY index_name;
 ----
 i1	['(hash((struct_pack(a := t.a, c := t.c) -> \'a\')))']
-i2	['((hash((to_json(struct_pack(a := t.a, c := t.c)) -> typeof(struct_pack(a := t.a, c := t.c)))) + t.a))']
-i3	['((hash((struct_pack(a := t.a, c := t.c) -> typeof(struct_pack(a := t.a, c := t.c)))) + t.c))']
+i2	['((hash((to_json(struct_pack(a := t.a, c := t.c)) -> typeof(struct_pack(a := t.a, c := t.c)))) + a))']
+i3	['((hash((struct_pack(a := t.a, c := t.c) -> typeof(struct_pack(a := t.a, c := t.c)))) + c))']
 
 statement ok
 DETACH d;
+
+
+# the row in a lambda that the binder folds, also where the parameter has the name of the table, and a lambda in an
+# argument that a macro drops
+statement ok
+CREATE MACRO keys_row_arrow_first(x, y) AS hash(x);
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_lambda.db' AS d (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER, c INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i1 ON d.main.t ((a::VARCHAR || typeof(list_transform([1], lambda t: main.t))));
+
+statement ok
+CREATE UNIQUE INDEX i2 ON d.main.t ((c::VARCHAR || typeof(list_transform([1], lambda x: t))));
+
+statement ok
+CREATE UNIQUE INDEX i3 ON d.main.t ((keys_row_arrow_first(hash(t) + a, sum(lambda t: t))));
+
+statement ok
+CREATE UNIQUE INDEX i4 ON d.main.t ((keys_row_arrow_first(c, sum(lambda t: t))));
+
+statement ok
+INSERT INTO d.main.t VALUES (1, 10), (2, 20);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN x INTEGER;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_lambda.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, 11, 5);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO d.main.t VALUES (3, 30, 5);
+
+statement ok
+DELETE FROM d.main.t WHERE a = 2;
+
+query II
+SELECT index_name, expressions FROM duckdb_indexes() WHERE database_name = 'd' ORDER BY index_name;
+----
+i1	['((CAST(a AS VARCHAR) || typeof(list_transform(list_value(1), (lambda t: struct_pack(a := t.a, c := t.c))))))']
+i2	['((CAST(c AS VARCHAR) || typeof(list_transform(list_value(1), (lambda x: struct_pack(a := t.a, c := t.c))))))']
+i3	['(keys_row_arrow_first((hash(struct_pack(a := t.a, c := t.c)) + a), sum((lambda t: t))))']
+i4	['(keys_row_arrow_first(c, sum((lambda t: t))))']
+
+statement ok
+DETACH d;
+
+statement ok
+DROP MACRO keys_row_arrow_first;

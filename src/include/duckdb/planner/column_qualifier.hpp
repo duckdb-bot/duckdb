@@ -44,12 +44,6 @@ public:
 	                        const bool within_function_expression = false);
 
 	optional_ptr<CatalogEntry> QualifyFunction(FunctionExpression &function);
-	//! Qualifies the keys of an index, of which the binder may never bind a part and which cannot hold a lambda. A
-	//! function whose name raises an error stays as it is written while its arguments are still qualified, and an
-	//! arrow is the JSON operator, so both of its sides are qualified
-	void QualifyIndexKeys() {
-		index_keys = true;
-	}
 
 private:
 	Binder &binder;
@@ -58,8 +52,6 @@ private:
 	optional_ptr<HavingBinder> having_binder;
 	//! The parameters of enclosing keyword-syntax lambdas, pushed while qualifying their bodies
 	vector<identifier_set_t> definite_lambda_params;
-	//! Whether the expressions are the keys of an index
-	bool index_keys = false;
 
 private:
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDotsInternal(ColumnRefExpression &col_ref, ErrorData &error,
@@ -70,8 +62,6 @@ private:
 	bool TableNameExists(const Identifier &table_name);
 	//! Whether the name is a lambda parameter of an enclosing lambda (while qualifying or binding its body)
 	bool IsActiveLambdaParameter(const Identifier &name);
-	//! QualifyFunction for a function that stays as it is written when its name raises an error
-	optional_ptr<CatalogEntry> TryQualifyFunction(FunctionExpression &function);
 
 	unique_ptr<ParsedExpression> QualifyColumnNameInternal(ColumnRefExpression &col_ref, ErrorData &error);
 };

@@ -240,7 +240,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 		auto &function = expr->Cast<FunctionExpression>();
 		optional_ptr<CatalogEntry> function_entry;
 		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
-			function_entry = index_keys ? TryQualifyFunction(function) : QualifyFunction(function);
+			function_entry = QualifyFunction(function);
 		}
 		// Aggregate arguments use JSON arrows, never lambda parameters.
 		if (function.IsLambdaFunction() &&
@@ -268,23 +268,6 @@ bool ColumnQualifier::IsActiveLambdaParameter(const Identifier &name) {
 	}
 	// while binding a lambda body, the parameters live in the lambda bindings
 	return LambdaRefExpression::FindMatchingBinding(lambda_bindings, name) != nullptr;
-}
-
-optional_ptr<CatalogEntry> ColumnQualifier::TryQualifyFunction(FunctionExpression &function) {
-	try {
-		return QualifyFunction(function);
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		switch (error.Type()) {
-		case ExceptionType::INTERNAL:
-		case ExceptionType::FATAL:
-		case ExceptionType::INTERRUPT:
-		case ExceptionType::OUT_OF_MEMORY:
-			throw;
-		default:
-			return nullptr;
-		}
-	}
 }
 
 optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &function) {
@@ -372,8 +355,7 @@ void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function,
 		string error_message;
 		auto column_ref_expressions = lambda_expr.ExtractColumnRefExpressions(error_message);
 
-		const bool is_keyword_lambda = lambda_expr.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD;
-		if (!error_message.empty() || (index_keys && !is_keyword_lambda)) {
+		if (!error_message.empty()) {
 			// possibly a JSON function, qualify both LHS and RHS
 			QualifyColumnNames(lambda_expr.LeftMutable(), lambda_params, true);
 			QualifyColumnNames(lambda_expr.RightMutable(), lambda_params, true);
@@ -383,6 +365,7 @@ void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function,
 		// push this level
 		lambda_params.emplace_back();
 		// an arrow can turn out to be the JSON operator, so only keyword parameters shadow function qualifiers
+		const bool is_keyword_lambda = lambda_expr.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD;
 		if (is_keyword_lambda) {
 			definite_lambda_params.emplace_back();
 		}

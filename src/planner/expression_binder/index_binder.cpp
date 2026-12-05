@@ -515,18 +515,6 @@ void IndexBinder::InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info) {
 	get.AddColumnId(COLUMN_IDENTIFIER_ROW_ID);
 }
 
-//! The number of calls of struct_pack in a key, which is what a name of the row of the table becomes
-static idx_t CountStructPacks(const ParsedExpression &expr) {
-	idx_t count = 0;
-	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION &&
-	    expr.Cast<FunctionExpression>().FunctionName() == "struct_pack") {
-		count++;
-	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { count += CountStructPacks(child); });
-	return count;
-}
-
 //! Writes the names of a key that are resolved to a column of the table as the table and the column, without the
 //! database and the schema of the table
 static void StoreColumnNames(unique_ptr<ParsedExpression> &expr, const vector<Identifier> &table_names) {
@@ -547,69 +535,188 @@ static void StoreColumnNames(unique_ptr<ParsedExpression> &expr, const vector<Id
 	    *expr, [&](unique_ptr<ParsedExpression> &child) { StoreColumnNames(child, table_names); });
 }
 
-//! Resolves the names of a key. A part of the key that the binder never binds leaves the rest of the key alone
-static void ResolveNames(Binder &key_binder, unique_ptr<ParsedExpression> &expr) {
-	ColumnQualifier qualifier(key_binder);
-	qualifier.QualifyIndexKeys();
-	vector<identifier_set_t> lambda_params;
-	qualifier.QualifyColumnNames(expr, lambda_params);
+//! Collects the places of a key that could name the row of the table, which are a column reference that ends in the
+//! name of the table and a call on a value of that name. A place holds the positions of the children that lead to it
+static void FindRowCandidates(const ParsedExpression &expr, const Identifier &table_name, vector<idx_t> &place,
+                              vector<vector<idx_t>> &candidates) {
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		if (expr.Cast<ColumnRefExpression>().ColumnNames().back() == table_name) {
+			candidates.push_back(place);
+		}
+	} else if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		if (expr.Cast<FunctionExpression>().GetQualifiedName().Schema() == table_name) {
+			candidates.push_back(place);
+		}
+	}
+	idx_t position = 0;
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+		place.push_back(position++);
+		FindRowCandidates(child, table_name, place, candidates);
+		place.pop_back();
+	});
 }
 
-//! Replaces the keys that name the row of the table by keys in which the row is a struct of the columns that the
-//! table has now, and every name is resolved. The row of a stored key does not follow the columns the table gets
-static void StoreRowColumns(ClientContext &context, Binder &binder, CreateIndexInfo &info,
-                            TableCatalogEntry &table_entry) {
-	vector<Identifier> names;
-	vector<LogicalType> types;
-	for (auto &column : table_entry.GetColumns().Logical()) {
-		names.push_back(column.Name());
-		types.push_back(column.Type());
+//! The expression of a key at a place
+static unique_ptr<ParsedExpression> &ExpressionAt(unique_ptr<ParsedExpression> &key, const vector<idx_t> &place) {
+	reference<unique_ptr<ParsedExpression>> current(key);
+	for (auto position : place) {
+		optional_ptr<unique_ptr<ParsedExpression>> next;
+		idx_t index = 0;
+		ParsedExpressionIterator::EnumerateChildren(*current.get(), [&](unique_ptr<ParsedExpression> &child) {
+			if (index++ == position) {
+				next = &child;
+			}
+		});
+		if (!next) {
+			throw InternalException("ExpressionAt - the key has no expression at this place");
+		}
+		current = *next;
 	}
-	// The names are resolved by a binder of its own, with the lookup settings of the binder of the statement. An
-	// entry binding has the name of the table with its database and schema and leaves generated columns as names
+	return current.get();
+}
+
+//! Puts a value in the place of a name that could be the row. A call on that name gets the value as its first
+//! argument, as in the bind of such a call
+static void ReplaceRowName(unique_ptr<ParsedExpression> &expr, unique_ptr<ParsedExpression> value) {
+	if (expr->GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr->Cast<FunctionExpression>();
+		function.GetArgumentsMutable().insert(function.GetArgumentsMutable().begin(), std::move(value));
+		function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Name()));
+		return;
+	}
+	value->SetAlias(expr->GetAlias());
+	value->SetQueryLocation(expr->GetQueryLocation());
+	expr = std::move(value);
+}
+
+unique_ptr<Expression> IndexBinder::BindKeyCopy(Binder &key_binder, const ParsedExpression &key,
+                                                const IndexKeyBinding &key_binding) {
+	IndexBinder index_binder(key_binder, context);
+	auto binding = key_binding;
+	IndexKeyBindingScope scope(index_binder.keys, binding);
+	KeyDecimalWidthScope key_width(key_binder, binding.version);
+	auto copy = key.Copy();
+	try {
+		return index_binder.Bind(copy);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		switch (error.Type()) {
+		case ExceptionType::FATAL:
+		case ExceptionType::INTERRUPT:
+		case ExceptionType::OUT_OF_MEMORY:
+			throw;
+		default:
+			return nullptr;
+		}
+	}
+}
+
+void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &table_entry,
+                                  const IndexKeyBinding &key_binding) {
+	vector<vector<vector<idx_t>>> candidates(info.expressions.size());
+	bool has_candidates = false;
+	for (idx_t i = 0; i < info.expressions.size(); i++) {
+		vector<idx_t> place;
+		FindRowCandidates(*info.expressions[i], table_entry.name, place, candidates[i]);
+		has_candidates = has_candidates || !candidates[i].empty();
+	}
+	if (!has_candidates) {
+		return;
+	}
+	// The binder decides what a name is. It is asked in a binder of its own that has the table as the statement
+	// has it, so that nothing of these binds reaches the statement
 	auto key_binder = Binder::CreateBinder(context);
 	key_binder->EntryRetriever().Inherit(binder.EntryRetriever());
 	key_binder->EntryRetriever().SetCallback(nullptr);
-	key_binder->bind_context.AddEntryBinding(TableIndex(0), Identifier(), names, types, table_entry);
-	// the name of a virtual column of the table is that column and not the row, as in the bind of the key
-	for (auto &virtual_column : table_entry.GetVirtualColumns()) {
-		key_binder->bind_context.AddColumnAlias(TableIndex(0), virtual_column.second.name, 0);
+	vector<Identifier> names;
+	vector<LogicalType> types;
+	idx_t longest_name = table_entry.name.GetIdentifierName().size();
+	for (auto &column : table_entry.GetColumns().Logical()) {
+		names.push_back(column.Name());
+		types.push_back(column.Type());
+		longest_name = MaxValue<idx_t>(longest_name, column.Name().GetIdentifierName().size());
 	}
-	auto &alias = key_binder->bind_context.GetBindingsList()[0]->GetBindingAlias();
-	vector<Identifier> table_names;
-	if (!alias.GetCatalog().empty()) {
-		table_names.push_back(alias.GetCatalog());
+	// stands in for a name, and no column or table has this name
+	const string marker(longest_name + 1, '#');
+	vector<ColumnIndex> bound_column_ids;
+	unique_ptr<ParsedExpression> row;
+	try {
+		key_binder->bind_context.AddBaseTable(key_binder->GenerateTableIndex(), Identifier(), names, types,
+		                                      bound_column_ids, table_entry);
+		auto &alias = key_binder->bind_context.GetBindingsList()[0]->GetBindingAlias();
+		vector<Identifier> table_names;
+		if (!alias.GetCatalog().empty()) {
+			table_names.push_back(alias.GetCatalog());
+		}
+		for (auto &schema : alias.GetSchemaPath()) {
+			table_names.push_back(schema);
+		}
+		table_names.push_back(alias.GetAlias());
+		// the row as the struct of the columns that the table has now
+		ColumnRefExpression row_name(table_names);
+		ColumnQualifier qualifier(*key_binder);
+		row = qualifier.CreateStructPack(row_name);
+		if (row) {
+			StoreColumnNames(row, table_names);
+		}
+		child_list_t<LogicalType> marker_fields;
+		marker_fields.emplace_back(marker, LogicalType::BOOLEAN);
+		key_binder->bind_context.AddGenericBinding(key_binder->GenerateTableIndex(), Identifier(marker),
+		                                           {Identifier(marker)},
+		                                           {LogicalType::STRUCT(std::move(marker_fields))});
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		switch (error.Type()) {
+		case ExceptionType::FATAL:
+		case ExceptionType::INTERRUPT:
+		case ExceptionType::OUT_OF_MEMORY:
+			throw;
+		default:
+			return;
+		}
 	}
-	for (auto &schema : alias.GetSchemaPath()) {
-		table_names.push_back(schema);
+	if (!row) {
+		return;
 	}
-	table_names.push_back(alias.GetAlias());
+	const ColumnRefExpression marker_name {Identifier(marker), Identifier(marker)};
 	for (idx_t i = 0; i < info.expressions.size(); i++) {
-		auto resolved = info.expressions[i]->Copy();
-		try {
-			ResolveNames(*key_binder, resolved);
-		} catch (std::exception &ex) {
-			ErrorData error(ex);
-			switch (error.Type()) {
-			case ExceptionType::INTERNAL:
-			case ExceptionType::FATAL:
-			case ExceptionType::INTERRUPT:
-			case ExceptionType::OUT_OF_MEMORY:
-				throw;
-			default:
-				break;
+		if (candidates[i].empty()) {
+			continue;
+		}
+		auto bound_key = BindKeyCopy(*key_binder, *info.expressions[i], key_binding);
+		if (!bound_key) {
+			// the bind of the key raises what the key raises
+			continue;
+		}
+		auto stored = info.expressions[i]->Copy();
+		bool changed = false;
+		// from the last place to the first, because a call that gets an argument moves the places inside it
+		for (idx_t c = candidates[i].size(); c > 0; c--) {
+			auto &place = candidates[i][c - 1];
+			auto marked = stored->Copy();
+			ReplaceRowName(ExpressionAt(marked, place), marker_name.Copy());
+			auto bound_marked = BindKeyCopy(*key_binder, *marked, key_binding);
+			if (bound_marked && bound_marked->Equals(*bound_key)) {
+				// the keys do not read this name
+				continue;
 			}
-			// the bind of the key raises what its names raise
+			auto with_row = stored->Copy();
+			ReplaceRowName(ExpressionAt(with_row, place), row->Copy());
+			auto bound_row = BindKeyCopy(*key_binder, *with_row, key_binding);
+			if (!bound_row || !bound_row->Equals(*bound_key)) {
+				// this name is not the row
+				continue;
+			}
+			stored = std::move(with_row);
+			changed = true;
+		}
+		if (!changed) {
 			continue;
 		}
-		if (CountStructPacks(*resolved) <= CountStructPacks(*info.expressions[i])) {
-			continue;
-		}
-		StoreColumnNames(resolved, table_names);
 		if (i < info.parsed_expressions.size()) {
-			info.parsed_expressions[i] = resolved->Copy();
+			info.parsed_expressions[i] = stored->Copy();
 		}
-		info.expressions[i] = std::move(resolved);
+		info.expressions[i] = std::move(stored);
 	}
 }
 
@@ -644,8 +751,8 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	IndexKeyBinding binding {key_version, false, string()};
 	auto &properties = binder.GetStatementProperties();
 	const auto statement_requires_rebind = properties.always_require_rebind;
-	// a key that names the row of the table is stored with the columns that the row has
-	StoreRowColumns(context, binder, *create_index_info, table_entry);
+	// a key that reads the row of the table is stored with the columns that the row has
+	StoreRowColumns(*create_index_info, table_entry, binding);
 	if (db.HasStorageManager()) {
 		// the key expressions are stored with the index
 		for (auto &expr : create_index_info->expressions) {

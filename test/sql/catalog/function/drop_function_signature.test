@@ -581,6 +581,88 @@ SET schema = 'main';
 statement ok
 DROP MACRO IF EXISTS missing_entry(INTEGER);
 
+# a table macro with the name of a built-in function is found behind the built-in
+statement ok
+CREATE MACRO abs(x INTEGER) AS TABLE (SELECT x AS v), (x VARCHAR) AS TABLE (SELECT 0 AS v);
+
+statement ok
+DROP MACRO abs(VARCHAR);
+
+statement error
+SELECT v FROM abs('x');
+----
+<REGEX>:.*does not support the supplied arguments.*
+
+query T
+SELECT v FROM abs(7);
+----
+7
+
+statement ok
+DROP MACRO IF EXISTS abs(VARCHAR);
+
+statement error
+DROP MACRO abs(INTEGER);
+----
+<REGEX>:.*Cannot drop the last overload of "abs": drop the macro itself instead.*
+
+statement ok
+DROP MACRO TABLE abs;
+
+# without a macro of the user the built-in function is still refused, and it is untouched
+statement error
+DROP MACRO abs(INTEGER);
+----
+<REGEX>:.*Can not comment on System Catalog entries.*
+
+query T
+SELECT abs(-3);
+----
+3
+
+# DROP FUNCTION and a name with a schema find the table macro behind the built-in as well
+statement ok
+CREATE MACRO abs(x INTEGER) AS TABLE (SELECT x AS v), (x VARCHAR) AS TABLE (SELECT 0 AS v), (x DATE) AS TABLE (SELECT 1 AS v);
+
+statement ok
+DROP FUNCTION abs(VARCHAR);
+
+statement ok
+DROP MACRO main.abs(DATE);
+
+statement error
+SELECT v FROM abs('x');
+----
+<REGEX>:.*does not support the supplied arguments.*
+
+statement error
+SELECT v FROM abs(DATE '2024-01-01');
+----
+<REGEX>:.*does not support the supplied arguments.*
+
+# a scalar macro of the user with that name is found first, and the table macro keeps its overload
+statement ok
+CREATE MACRO abs(x INTEGER) AS x + 100, (x VARCHAR) AS x || '!';
+
+statement ok
+DROP MACRO abs(INTEGER);
+
+statement error
+SELECT abs(7);
+----
+<REGEX>:.*does not support the supplied arguments.*
+
+query T
+SELECT v FROM abs(7);
+----
+7
+
+statement ok
+DROP MACRO TABLE abs;
+
+statement ok
+DROP MACRO abs;
+
 statement error
 DROP MACRO IF EXISTS missing_entry(nonexistent_type);
 ----

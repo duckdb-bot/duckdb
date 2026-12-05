@@ -1,0 +1,147 @@
+# name: test/sql/merge/merge_into_lambda_field.test
+# description: A field of a lambda parameter in MERGE action conditions and in the WHERE of ON CONFLICT DO UPDATE
+# group: [merge]
+
+statement ok
+CREATE TABLE target(id INT PRIMARY KEY, l STRUCT(a INT)[], n STRUCT(a STRUCT(b INT))[], m STRUCT(a INT[])[]);
+
+statement ok
+INSERT INTO target VALUES (1, [{'a': 2}], [{'a': {'b': 3}}], [{'a': [1, 2]}]), (2, [{'a': 5}], [{'a': {'b': 6}}], [{'a': [4]}]);
+
+# the condition of a WHEN MATCHED action
+query I
+MERGE INTO target AS t
+USING (VALUES (1), (2)) AS s(id)
+ON t.id = s.id
+WHEN MATCHED AND list_transform(t.l, lambda x: x.a) = [2] THEN UPDATE SET l = [{'a': 20}];
+----
+1
+
+query II
+SELECT id, l FROM target ORDER BY id;
+----
+1	[{'a': 20}]
+2	[{'a': 5}]
+
+# a nested field, a column of the target next to the field, and a lambda over the field
+query I
+MERGE INTO target AS t
+USING (VALUES (1), (2)) AS s(id)
+ON t.id = s.id
+WHEN MATCHED AND list_transform(t.n, lambda x: x.a.b + t.id) = [8] THEN UPDATE SET l = [{'a': 50}]
+WHEN MATCHED AND list_transform(t.m, lambda x: list_transform(x.a, lambda y: y + 1)) = [[2, 3]] THEN UPDATE SET l = [{'a': 21}];
+----
+2
+
+query II
+SELECT id, l FROM target ORDER BY id;
+----
+1	[{'a': 21}]
+2	[{'a': 50}]
+
+# several parameters, list_filter and a list comprehension
+query I
+MERGE INTO target AS t
+USING (VALUES (1), (2)) AS s(id)
+ON t.id = s.id
+WHEN MATCHED AND list_transform(t.l, lambda x, i: x.a + i) = [22] THEN DO NOTHING
+WHEN MATCHED AND len(list_filter(t.l, lambda x: x.a > 40)) = 1 AND [x.a FOR x IN t.l] = [50] THEN DELETE;
+----
+1
+
+query II
+SELECT id, l FROM target ORDER BY id;
+----
+1	[{'a': 21}]
+
+# the conditions of the two WHEN NOT MATCHED actions
+query I
+MERGE INTO target AS t
+USING (VALUES (3, [{'a': 7}]), (4, [{'a': 8}])) AS s(id, l)
+ON t.id = s.id
+WHEN NOT MATCHED AND list_transform(s.l, lambda x: x.a) = [7] THEN INSERT (id, l) VALUES (s.id, s.l)
+WHEN NOT MATCHED BY SOURCE AND list_transform(t.l, lambda x: x.a) = [21] THEN DELETE;
+----
+2
+
+query II
+SELECT id, l FROM target ORDER BY id;
+----
+3	[{'a': 7}]
+
+# the message of an ERROR action
+statement error
+MERGE INTO target AS t
+USING (VALUES (3)) AS s(id)
+ON t.id = s.id
+WHEN MATCHED THEN ERROR list_transform(t.l, lambda x: x.a)::VARCHAR;
+----
+[7]
+
+# the WHERE of ON CONFLICT DO UPDATE
+query I
+INSERT INTO target (id, l) VALUES (3, [{'a': 9}])
+ON CONFLICT (id) DO UPDATE SET l = EXCLUDED.l WHERE list_transform(target.l, lambda x: x.a) = [7];
+----
+1
+
+query I
+INSERT INTO target (id, l) VALUES (3, [{'a': 1}])
+ON CONFLICT (id) DO UPDATE SET l = EXCLUDED.l WHERE list_transform(l, lambda x: x.a) = [7];
+----
+0
+
+query I
+INSERT INTO target (id, l) VALUES (3, [{'a': 10}])
+ON CONFLICT DO UPDATE SET l = EXCLUDED.l WHERE list_transform(EXCLUDED.l, lambda x: x.a) = [10];
+----
+1
+
+# a row without a conflict is inserted
+query I
+INSERT INTO target (id, l) VALUES (5, [{'a': 11}])
+ON CONFLICT (id) DO UPDATE SET l = EXCLUDED.l WHERE list_transform(target.l, lambda x: x.a) = [0];
+----
+1
+
+query II
+SELECT id, l FROM target ORDER BY id;
+----
+3	[{'a': 10}]
+5	[{'a': 11}]
+
+statement ok
+PREPARE upsert_field AS INSERT INTO target (id, l) VALUES (5, [{'a': 12}])
+ON CONFLICT (id) DO UPDATE SET l = EXCLUDED.l WHERE list_transform(target.l, lambda x: x.a) = [?];
+
+query I
+EXECUTE upsert_field(0);
+----
+0
+
+query I
+EXECUTE upsert_field(11);
+----
+1
+
+query II
+SELECT id, l FROM target ORDER BY id;
+----
+3	[{'a': 10}]
+5	[{'a': 12}]
+
+# a generated column whose expression reads the lambda parameter next to a column of the table
+statement ok
+CREATE MACRO field_sum(p) AS p.a + x.a;
+
+statement ok
+CREATE TABLE generated(x STRUCT(a INT), g INT AS (field_sum(x)));
+
+statement ok
+INSERT INTO generated(x) VALUES ({'a': 100});
+
+query I
+MERGE INTO generated USING (VALUES (1)) AS s(id) ON TRUE
+WHEN MATCHED AND list_transform([{'a': 2}], lambda x: generated.g)[1] > 100 THEN DELETE;
+----
+1

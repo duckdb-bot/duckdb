@@ -8,6 +8,7 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -576,14 +577,103 @@ static unique_ptr<ParsedExpression> &ExpressionAt(unique_ptr<ParsedExpression> &
 	return current.get();
 }
 
-//! Finds the expression that holds the outermost lambda around a place, where a name can be a parameter of that
-//! lambda. An arrow is a lambda until it is bound. Returns the count of positions that lead to that expression
-static optional_idx OutermostLambdaScope(const ParsedExpression &key, const vector<idx_t> &place) {
+//! What the lambdas around a place say about the name in it
+enum class LambdaScope : uint8_t {
+	//! No lambda gives the name another meaning
+	NONE,
+	//! The name is a parameter of a lambda
+	PARAMETER,
+	//! The name depends on an arrow, which is a lambda or a JSON arrow until it is bound
+	ARROW
+};
+
+struct LambdaPlace {
+	LambdaScope scope = LambdaScope::NONE;
+	//! The place of the name on the left of the arrow
+	vector<idx_t> arrow_name;
+	//! The count of positions that lead to the expression that holds the arrow
+	idx_t arrow_scope_depth = 0;
+};
+
+//! Whether a lambda has a parameter of the name that a place holds, as a column reference or as the value that a
+//! call is made on. Gives the positions that lead from the lambda to that parameter
+static bool DeclaresParameter(const LambdaExpression &lambda, const ParsedExpression &name, vector<idx_t> &parameter) {
+	Identifier bare_name;
+	if (name.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto &names = name.Cast<ColumnRefExpression>().ColumnNames();
+		if (names.size() != 1) {
+			return false;
+		}
+		bare_name = names[0];
+	} else {
+		auto &qualified_name = name.Cast<FunctionExpression>().GetQualifiedName();
+		if (!qualified_name.Catalog().empty()) {
+			return false;
+		}
+		bare_name = qualified_name.Schema();
+	}
+	string error;
+	auto parameters = lambda.ExtractColumnRefExpressions(error);
+	if (!error.empty()) {
+		return false;
+	}
+	const bool is_list = lambda.Left().GetExpressionClass() != ExpressionClass::COLUMN_REF;
+	for (idx_t i = 0; i < parameters.size(); i++) {
+		auto &names = parameters[i].get().Cast<ColumnRefExpression>().ColumnNames();
+		if (names.size() == 1 && names[0] == bare_name) {
+			parameter.push_back(0);
+			if (is_list) {
+				parameter.push_back(i);
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Looks at the lambdas around a place. With the lambda keyword the parameters are known. An arrow is a lambda or a
+//! JSON arrow until it is bound, so a name that is or could be a parameter of an arrow depends on its left side
+static LambdaPlace FindLambdaScope(const ParsedExpression &key, const vector<idx_t> &place,
+                                   const ParsedExpression &name) {
+	LambdaPlace result;
 	reference<const ParsedExpression> current(key);
 	for (idx_t depth = 0; depth < place.size(); depth++) {
 		if (current.get().GetExpressionClass() == ExpressionClass::LAMBDA) {
-			// the expression above the lambda, or the lambda when it is the key
-			return depth == 0 ? 0 : depth - 1;
+			auto &lambda = current.get().Cast<LambdaExpression>();
+			const bool is_arrow = lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD;
+			const bool on_the_left = place[depth] == 0;
+			vector<idx_t> parameter;
+			string error;
+			bool depends_on_arrow = false;
+			if (on_the_left) {
+				if (!is_arrow) {
+					result.scope = LambdaScope::PARAMETER;
+					return result;
+				}
+				// the left side of a JSON arrow can be any expression, the parameters of a lambda are names
+				lambda.ExtractColumnRefExpressions(error);
+				if (error.empty()) {
+					depends_on_arrow = true;
+					parameter.insert(parameter.end(), place.begin() + NumericCast<int64_t>(depth), place.end());
+				}
+			} else if (DeclaresParameter(lambda, name, parameter)) {
+				if (!is_arrow) {
+					result.scope = LambdaScope::PARAMETER;
+					return result;
+				}
+				depends_on_arrow = true;
+			}
+			if (depends_on_arrow) {
+				if (result.scope == LambdaScope::ARROW) {
+					// arrows inside arrows stay as they are written
+					result.scope = LambdaScope::PARAMETER;
+					return result;
+				}
+				result.scope = LambdaScope::ARROW;
+				result.arrow_name.assign(place.begin(), place.begin() + NumericCast<int64_t>(depth));
+				result.arrow_name.insert(result.arrow_name.end(), parameter.begin(), parameter.end());
+				result.arrow_scope_depth = depth == 0 ? 0 : depth - 1;
+			}
 		}
 		optional_ptr<const ParsedExpression> next;
 		idx_t index = 0;
@@ -593,11 +683,11 @@ static optional_idx OutermostLambdaScope(const ParsedExpression &key, const vect
 			}
 		});
 		if (!next) {
-			throw InternalException("OutermostLambdaScope - the key has no expression at this place");
+			throw InternalException("FindLambdaScope - the key has no expression at this place");
 		}
 		current = *next;
 	}
-	return optional_idx();
+	return result;
 }
 
 //! Puts a value in the place of a name that could be the row. A call on that name gets the value as its first
@@ -763,23 +853,28 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 				// a column of that name, or a qualifier that is no value
 				continue;
 			}
-			auto scope_depth = OutermostLambdaScope(*stored, place);
-			if (scope_depth.IsValid()) {
-				// A name inside a lambda can be one of its parameters. The expression around the lambda is bound
-				// on its own, and the name is tried when that bind reads it and is the same with the row in it
-				vector<idx_t> scope_place(place.begin(), place.begin() + NumericCast<int64_t>(scope_depth.GetIndex()));
-				vector<idx_t> place_in_scope(place.begin() + NumericCast<int64_t>(scope_depth.GetIndex()), place.end());
+			auto lambda_place = FindLambdaScope(*stored, place, *ExpressionAt(stored, place));
+			if (lambda_place.scope == LambdaScope::PARAMETER) {
+				continue;
+			}
+			if (lambda_place.scope == LambdaScope::ARROW) {
+				// The arrow is a JSON arrow, and no lambda, when the expression that holds it reads the name on its
+				// left and binds the same with the row there
+				auto &name_place = lambda_place.arrow_name;
+				const auto scope_depth = NumericCast<int64_t>(lambda_place.arrow_scope_depth);
+				vector<idx_t> scope_place(name_place.begin(), name_place.begin() + scope_depth);
+				vector<idx_t> name_in_scope(name_place.begin() + scope_depth, name_place.end());
 				auto scope = ExpressionAt(stored, scope_place)->Copy();
 				auto scope_written = BindKeyCopy(*key_binder, *scope, key_binding);
 				auto scope_marked = scope->Copy();
-				ReplaceRowName(ExpressionAt(scope_marked, place_in_scope), marker.Copy());
+				ReplaceRowName(ExpressionAt(scope_marked, name_in_scope), marker.Copy());
 				if (BindKeyCopy(*key_binder, *scope_marked, key_binding).Equals(scope_written)) {
-					// the bind does not read this name
+					// the bind does not read the arrow
 					continue;
 				}
-				ReplaceRowName(ExpressionAt(scope, place_in_scope), row->Copy());
+				ReplaceRowName(ExpressionAt(scope, name_in_scope), row->Copy());
 				if (!BindKeyCopy(*key_binder, *scope, key_binding).Equals(scope_written)) {
-					// the name is a parameter of the lambda
+					// the arrow is a lambda
 					continue;
 				}
 			}

@@ -59,10 +59,13 @@ statement ok
 DETACH d;
 
 
-# the row in a lambda that the binder folds, also where the parameter has the name of the table, and a lambda in an
-# argument that a macro drops
+# the row in a lambda that the binder folds, also where the parameter has the name of the table, a lambda in an
+# argument that a macro drops, and parameters of the name of the table in calls that fold to what the row gives
 statement ok
 CREATE MACRO keys_row_arrow_first(x, y) AS hash(x);
+
+statement ok
+CREATE MACRO keys_row_arrow_fold(x, l) AS hash(x)::VARCHAR || can_cast_implicitly(list_transform([1], l), 1)::VARCHAR;
 
 statement ok
 ATTACH '{TEST_DIR}/keys_row_columns_lambda.db' AS d (STORAGE_VERSION 'v2.1.0');
@@ -84,6 +87,12 @@ CREATE UNIQUE INDEX i4 ON d.main.t ((keys_row_arrow_first(c, sum(lambda t: t))))
 
 statement ok
 CREATE UNIQUE INDEX i5 ON d.main.t ((a::VARCHAR || typeof(list_transform([{'##': {'a': 1, 'c': 1}}], lambda "##": t))));
+
+statement ok
+CREATE UNIQUE INDEX i6 ON d.main.t ((keys_row_arrow_fold(a, lambda t: t)));
+
+statement ok
+CREATE UNIQUE INDEX i7 ON d.main.t ((a::VARCHAR || typeof(list_transform([{'a': 1, 'c': 1}], lambda t: typeof(t)))));
 
 statement ok
 INSERT INTO d.main.t VALUES (1, 10), (2, 20);
@@ -116,9 +125,55 @@ i2	['((CAST(c AS VARCHAR) || typeof(list_transform(list_value(1), (lambda x: str
 i3	['(keys_row_arrow_first((hash(struct_pack(a := t.a, c := t.c)) + a), sum((lambda t: t))))']
 i4	['(keys_row_arrow_first(c, sum((lambda t: t))))']
 i5	['((CAST(a AS VARCHAR) || typeof(list_transform(list_value(struct_pack("##" := struct_pack(a := 1, c := 1))), (lambda "##": struct_pack(a := t.a, c := t.c))))))']
+i6	['(keys_row_arrow_fold(a, (lambda t: t)))']
+i7	['((CAST(a AS VARCHAR) || typeof(list_transform(list_value(struct_pack(a := 1, c := 1)), (lambda t: typeof(t))))))']
 
 statement ok
 DETACH d;
 
 statement ok
 DROP MACRO keys_row_arrow_first;
+
+statement ok
+DROP MACRO keys_row_arrow_fold;
+
+# the row as the argument of a macro that is chosen by the types of its arguments, inside a lambda
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_lambda_typed.db' AS d (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE MACRO d.main.keys_row_arrow_same(x INTEGER, y INTEGER) AS 1, (x VARCHAR, y BIGINT) AS 'x', (x, y) AS 1;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((a::VARCHAR || typeof(list_transform([1], lambda z: d.main.keys_row_arrow_same(t, a)))));
+
+statement ok
+INSERT INTO d.main.t VALUES (1), (2);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN t VARCHAR;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_lambda_typed.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, 'x');
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+DELETE FROM d.main.t WHERE a = 2;
+
+query I
+SELECT expressions FROM duckdb_indexes() WHERE database_name = 'd';
+----
+['((CAST(a AS VARCHAR) || typeof(list_transform(list_value(1), (lambda z: d.main.keys_row_arrow_same(struct_pack(a := t.a), a))))))']
+
+statement ok
+DETACH d;

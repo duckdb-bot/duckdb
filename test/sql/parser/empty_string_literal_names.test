@@ -94,6 +94,59 @@ WITH '' AS (SELECT 1 AS a) SELECT 42;
 ----
 Parser Error: Empty CTE name not supported
 
+# the other spellings of an empty string literal
+statement error
+ALTER TABLE t RENAME TO $$$$;
+----
+Parser Error: Empty name not supported
+
+statement error
+CREATE VIEW $x$$x$ AS SELECT 1 AS a;
+----
+Parser Error: Empty view name not supported
+
+statement error
+ALTER TABLE t RENAME COLUMN b TO E'';
+----
+Parser Error: Empty column name not supported
+
+statement error
+CREATE SEQUENCE X'';
+----
+Parser Error: Empty sequence name not supported
+
+statement error
+CREATE TYPE B'' AS ENUM ('a');
+----
+Parser Error: Empty type name not supported
+
+statement error
+CREATE MACRO N''(x) AS x + 1;
+----
+Parser Error: Empty macro name not supported
+
+statement error
+CREATE SCHEMA e'';
+----
+Parser Error: Empty schema name not supported
+
+statement error
+WITH ''
+'' AS (SELECT 1 AS a) SELECT 42;
+----
+Parser Error: Empty CTE name not supported
+
+# a sequence and a schema cannot be renamed yet, the empty name is refused first
+statement error
+ALTER SEQUENCE q RENAME TO '';
+----
+Parser Error: Empty name not supported
+
+statement error
+ALTER SCHEMA s RENAME TO '';
+----
+Parser Error: Empty name not supported
+
 # nothing with an empty name was made
 query I
 SELECT count(*) FROM (

@@ -63,3 +63,9 @@ SELECT * FROM json_execute_serialized_sql(json_serialize_sql('WITH RECURSIVE c(a
 ----
 1
 2
+
+# such a statement can still be deserialized and printed, the name is refused when it is bound
+query I
+SELECT json_deserialize_sql(replace(json_serialize_sql('WITH c AS (SELECT 1 AS a) SELECT x.a FROM c AS x')::VARCHAR, '"c"', '""'));
+----
+WITH "" AS (SELECT 1 AS a) SELECT x.a FROM "" AS x

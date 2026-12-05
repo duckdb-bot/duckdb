@@ -8,6 +8,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/planner/table_filter.hpp"
+#include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/partial_block_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -225,6 +226,8 @@ ErrorData LocalTableStorage::AppendToTable(DuckTransaction &transaction, TableAp
 		}
 		table.FinalizeAppend(transaction, append_state);
 	} catch (std::exception &ex) {
+		// an undo that fails invalidates the database, so it goes over the memory limit when it has to
+		MemoryLimitExemption exemption;
 		// remove the rows and index entries that the failed append added
 		table.RevertFailedAppend(append_state);
 		// free the memory of the reverted rows before this storage is scanned again
@@ -252,6 +255,8 @@ ErrorData LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, Table
 	auto &collection = *row_groups->collection;
 	auto error = AppendToIndexes(transaction, collection, index_list, table.GetTypes(), append_state.current_row);
 	if (error.HasError()) {
+		// an undo that fails invalidates the database, so it goes over the memory limit when it has to
+		MemoryLimitExemption exemption;
 		// the failing chunk's keys were already removed; revert the chunks appended before it
 		auto revert_error = RevertAppendToIndexes(transaction, append_state.row_start, append_state.current_row);
 		if (revert_error.HasError()) {

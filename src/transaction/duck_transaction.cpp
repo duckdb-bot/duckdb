@@ -10,6 +10,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/parser/column_definition.hpp"
+#include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -341,6 +342,8 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 
 ErrorData DuckTransaction::Rollback() {
 	try {
+		// a failed rollback is fatal, so it goes over the memory limit when it finds no buffer memory within it
+		MemoryLimitExemption exemption;
 		storage->Rollback();
 		undo_buffer.Rollback();
 		return ErrorData();

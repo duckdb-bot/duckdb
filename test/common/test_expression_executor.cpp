@@ -337,7 +337,7 @@ TEST_CASE("TRY restores the outer CASE operand and selected input", "[expression
 	}
 }
 
-// CASE operand WHEN the operand THEN then_expr ELSE else_expr END
+// CASE operand WHEN true THEN then_expr ELSE else_expr END
 static unique_ptr<BoundCaseExpression> SimpleCase(unique_ptr<Expression> operand, unique_ptr<Expression> then_expr,
                                                   unique_ptr<Expression> else_expr) {
 	auto result = make_uniq<BoundCaseExpression>(make_uniq<BoundCaseOperandExpression>(LogicalType::BOOLEAN),

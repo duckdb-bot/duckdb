@@ -551,3 +551,112 @@ FROM read_csv(['{TEST_DIR}/later_quote_header_first.csv', '{TEST_DIR}/later_quot
 ----
 abc	1
 abd	2
+
+# a first file with a value that only starts with a quote character. The value stays as it is, and the file behind
+# it takes its own quote
+
+statement ok
+COPY (FROM csv_lines(['''tis,50', 'abw,51']))
+TO '{TEST_DIR}/later_quote_first_literal.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_first_literal.csv', '{TEST_DIR}/later_quote_quoted.csv']) ORDER BY ALL;
+----
+'tis	50
+abe	3
+abw	51
+x y	4
+
+# behind a file that only has a header
+
+statement ok
+COPY (FROM csv_lines(['s,n'])) TO '{TEST_DIR}/later_quote_only_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv(['{TEST_DIR}/later_quote_only_header.csv', '{TEST_DIR}/later_quote_header_quoted.csv']) ORDER BY ALL;
+----
+abl	18
+x y	17
+
+# two values that are only a quote character are read as in the file alone, as one value with a line break
+
+statement ok
+COPY (FROM csv_lines(['abx,52', '",53', '",54', 'aby,55']))
+TO '{TEST_DIR}/later_quote_ditto_marks.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), count(*) FILTER (column0 = '"'), count(*) FILTER (column0 = ',53' || chr(10))
+FROM read_csv('{TEST_DIR}/later_quote_ditto_marks.csv');
+----
+3	0	1
+
+query III
+SELECT count(*), count(*) FILTER (column0 = '"'), count(*) FILTER (column0 = ',53' || chr(10))
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_ditto_marks.csv']);
+----
+5	0	1
+
+# with null_padding the parallel reader refuses a quoted line break, as in the file alone
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/later_quote_line_break.csv', header = false, null_padding = true);
+----
+does not support null_padding in conjunction with quoted new lines
+
+statement error
+SELECT count(*)
+FROM read_csv(['{TEST_DIR}/later_quote_one_column.csv', '{TEST_DIR}/later_quote_line_break.csv'],
+              header = false, null_padding = true);
+----
+does not support null_padding in conjunction with quoted new lines
+
+query II
+SELECT count(*), count(*) FILTER (column0 = 'line one' || chr(10) || 'line two')
+FROM read_csv(['{TEST_DIR}/later_quote_one_column.csv', '{TEST_DIR}/later_quote_line_break.csv'],
+              header = false, null_padding = true, parallel = false);
+----
+4	1
+
+# with ignore_errors the lines behind a line that the quote of the sample does not read are left out as well, as
+# in the file alone
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '"x y",0' WHEN 2048 THEN '"abz,2048' ELSE 'aca,' || i END AS line
+      FROM range(2060) t(i) ORDER BY i)
+TO '{TEST_DIR}/later_quote_open_quote.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), max(column1)
+FROM read_csv('{TEST_DIR}/later_quote_open_quote.csv', sample_size = 2048, ignore_errors = true);
+----
+2048	2047
+
+query II
+SELECT count(*), max(column1)
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_open_quote.csv'],
+              files_to_sniff = 1, sample_size = 2048, ignore_errors = true);
+----
+2050	2047
+
+# a line that the scan skips and that the quote of the file does not read. The file keeps the dialect of the scan
+
+statement ok
+COPY (FROM csv_lines(['title,7', 'abc,1', 'abd,2']))
+TO '{TEST_DIR}/later_quote_title_plain.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (FROM csv_lines(['"Report" of 2026,7', 'abe,3', '"x y",4']))
+TO '{TEST_DIR}/later_quote_title_quoted.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_title_plain.csv', '{TEST_DIR}/later_quote_title_quoted.csv'],
+              header = false, skip = 1, files_to_sniff = 1)
+ORDER BY ALL;
+----
+"x y"	4
+abc	1
+abd	2
+abe	3

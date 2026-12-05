@@ -58,8 +58,9 @@ ATTACH '{TEST_DIR}/no_wal_buffered.db' AS d (RECOVERY_MODE NO_WAL_WRITES);
 statement ok
 INSERT INTO d.notes VALUES (2, 'second');
 
+# more than one row group, so that the commit writes its row groups to the file before the WAL names them
 statement ok
-CREATE TABLE d.big AS SELECT range AS i, range % 97 AS g FROM range(100000);
+CREATE TABLE d.big AS SELECT range AS i, range % 97 AS g FROM range(300000);
 
 statement ok
 DETACH d;
@@ -81,14 +82,31 @@ SELECT * FROM d.notes ORDER BY n;
 query II
 SELECT count(*), sum(i) FROM d.big;
 ----
-100000	4999950000
+300000	44999850000
 
-# a session in this mode that binds the index, so its closing checkpoint runs and removes the WAL
+# a session in this mode that binds the index, so a checkpoint runs and removes the WAL
 statement ok
 INSERT INTO d.orders VALUES (3, 'fig');
 
 statement ok
 INSERT INTO d.notes VALUES (3, 'third');
+
+statement ok
+CHECKPOINT d;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/no_wal_buffered.db.wal');
+----
+0
+
+# this attachment goes on writing the WAL after that checkpoint
+statement ok
+INSERT INTO d.notes VALUES (5, 'fifth');
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/no_wal_buffered.db.wal');
+----
+1
 
 statement ok
 DETACH d;
@@ -128,6 +146,7 @@ SELECT * FROM d.notes ORDER BY n;
 2	second
 3	third
 4	fourth
+5	fifth
 
 query IT
 SELECT * FROM d.orders ORDER BY id;
@@ -139,7 +158,7 @@ SELECT * FROM d.orders ORDER BY id;
 query I
 SELECT count(*) FROM d.big;
 ----
-100000
+300000
 
 statement ok
 DETACH d;

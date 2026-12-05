@@ -15,7 +15,6 @@
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
-#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -577,6 +576,30 @@ static unique_ptr<ParsedExpression> &ExpressionAt(unique_ptr<ParsedExpression> &
 	return current.get();
 }
 
+//! Finds the expression that holds the outermost lambda around a place, where a name can be a parameter of that
+//! lambda. An arrow is a lambda until it is bound. Returns the count of positions that lead to that expression
+static optional_idx OutermostLambdaScope(const ParsedExpression &key, const vector<idx_t> &place) {
+	reference<const ParsedExpression> current(key);
+	for (idx_t depth = 0; depth < place.size(); depth++) {
+		if (current.get().GetExpressionClass() == ExpressionClass::LAMBDA) {
+			// the expression above the lambda, or the lambda when it is the key
+			return depth == 0 ? 0 : depth - 1;
+		}
+		optional_ptr<const ParsedExpression> next;
+		idx_t index = 0;
+		ParsedExpressionIterator::EnumerateChildren(current.get(), [&](const ParsedExpression &child) {
+			if (index++ == place[depth]) {
+				next = &child;
+			}
+		});
+		if (!next) {
+			throw InternalException("OutermostLambdaScope - the key has no expression at this place");
+		}
+		current = *next;
+	}
+	return optional_idx();
+}
+
 //! Puts a value in the place of a name that could be the row. A call on that name gets the value as its first
 //! argument, as in the bind of such a call
 static void ReplaceRowName(unique_ptr<ParsedExpression> &expr, unique_ptr<ParsedExpression> value) {
@@ -666,11 +689,9 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 	key_binder->EntryRetriever().SetCallback(nullptr);
 	vector<Identifier> names;
 	vector<LogicalType> types;
-	child_list_t<LogicalType> row_columns;
 	for (auto &column : table_entry.GetColumns().Logical()) {
 		names.push_back(column.Name());
 		types.push_back(column.Type());
-		row_columns.emplace_back(column.Name(), column.Type());
 	}
 	vector<ColumnIndex> bound_column_ids;
 	unique_ptr<ParsedExpression> row;
@@ -707,28 +728,8 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 	if (!row) {
 		return;
 	}
-	// An expression that an index key cannot hold, so the bind of a key raises wherever it reads this marker
+	// An expression that an index key cannot hold, so a bind raises wherever it reads this marker
 	const WindowExpression marker(INVALID_CATALOG, INVALID_SCHEMA, "row_number");
-	// Values that have the type of the row and another type, for a bind that reads the type of a name alone
-	unique_ptr<ParsedExpression> row_type_marker;
-	unique_ptr<ParsedExpression> other_type_marker;
-	try {
-		row_type_marker = make_uniq<CastExpression>(LogicalType::STRUCT(std::move(row_columns)),
-		                                            ConstantExpression::FromValue(Value()));
-		other_type_marker = make_uniq<CastExpression>(LogicalType::INTERVAL, ConstantExpression::FromValue(Value()));
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		switch (error.Type()) {
-		case ExceptionType::FATAL:
-		case ExceptionType::INTERRUPT:
-		case ExceptionType::OUT_OF_MEMORY:
-			throw;
-		default:
-			// a row with a type that cannot be written, the type of a name is not asked for then
-			row_type_marker.reset();
-			break;
-		}
-	}
 	for (idx_t i = 0; i < info.expressions.size(); i++) {
 		if (candidates[i].empty()) {
 			continue;
@@ -762,24 +763,23 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 				// a column of that name, or a qualifier that is no value
 				continue;
 			}
-			auto marked = stored->Copy();
-			ReplaceRowName(ExpressionAt(marked, place), marker.Copy());
-			if (BindKeyCopy(*key_binder, *marked, key_binding).Equals(written)) {
-				// The bind does not read the value of this name. It can still read its type, as the choice of a
-				// macro by the types of its arguments does
-				if (!row_type_marker) {
-					continue;
-				}
-				auto other_type = stored->Copy();
-				ReplaceRowName(ExpressionAt(other_type, place), other_type_marker->Copy());
-				if (BindKeyCopy(*key_binder, *other_type, key_binding).Equals(written)) {
+			auto scope_depth = OutermostLambdaScope(*stored, place);
+			if (scope_depth.IsValid()) {
+				// A name inside a lambda can be one of its parameters. The expression around the lambda is bound
+				// on its own, and the name is tried when that bind reads it and is the same with the row in it
+				vector<idx_t> scope_place(place.begin(), place.begin() + NumericCast<int64_t>(scope_depth.GetIndex()));
+				vector<idx_t> place_in_scope(place.begin() + NumericCast<int64_t>(scope_depth.GetIndex()), place.end());
+				auto scope = ExpressionAt(stored, scope_place)->Copy();
+				auto scope_written = BindKeyCopy(*key_binder, *scope, key_binding);
+				auto scope_marked = scope->Copy();
+				ReplaceRowName(ExpressionAt(scope_marked, place_in_scope), marker.Copy());
+				if (BindKeyCopy(*key_binder, *scope_marked, key_binding).Equals(scope_written)) {
 					// the bind does not read this name
 					continue;
 				}
-				auto row_type = stored->Copy();
-				ReplaceRowName(ExpressionAt(row_type, place), row_type_marker->Copy());
-				if (!BindKeyCopy(*key_binder, *row_type, key_binding).Equals(written)) {
-					// the type that the bind reads is not the type of the row
+				ReplaceRowName(ExpressionAt(scope, place_in_scope), row->Copy());
+				if (!BindKeyCopy(*key_binder, *scope, key_binding).Equals(scope_written)) {
+					// the name is a parameter of the lambda
 					continue;
 				}
 			}

@@ -10,6 +10,11 @@
 namespace duckdb {
 
 BindResult ExpressionBinder::BindExpression(ParameterExpression &expr, idx_t depth) {
+	if (binder.IsBindingIndexKey()) {
+		// A key is stored as text and bound again at every load, where a parameter has no value or another one.
+		// Raised, because the choice of a macro binds an argument for its type and goes on when that does not bind
+		throw BinderException(expr, "parameters are not allowed in index expressions");
+	}
 	auto parameters = binder.GetParameters();
 	auto parameter_id = expr.Identifier();
 

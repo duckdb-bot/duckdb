@@ -1,0 +1,263 @@
+# name: test/sql/copy/csv/sniffer_given_types_tied_delimiters.test
+# description: Types given for the columns choose between delimiters that split every line into as many columns
+# group: [csv]
+
+# a long file whose lines split at the comma and at the semicolon, the values at the semicolon fit the given types
+statement ok
+COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/given_types_names.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(column0), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_names.csv', types = ['BIGINT', 'VARCHAR']);
+----
+2048	2047	Doe, John
+
+query I
+SELECT Delimiter FROM sniff_csv('{TEST_DIR}/given_types_names.csv', types = ['BIGINT', 'VARCHAR']);
+----
+;
+
+query III
+SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/given_types_names.csv', types = ['BIGINT']);
+----
+2048	2047	Doe, John
+
+# the same lines with the columns given, and copied into a table
+statement ok
+COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/given_columns_names.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(id), min(name)
+FROM read_csv('{TEST_DIR}/given_columns_names.csv', columns = {'id': 'BIGINT', 'name': 'VARCHAR'});
+----
+2048	2047	Doe, John
+
+statement ok
+CREATE TABLE given_columns_names(id BIGINT, name VARCHAR);
+
+statement ok
+COPY given_columns_names FROM '{TEST_DIR}/given_columns_names.csv';
+
+query III
+SELECT count(*), max(id), min(name) FROM given_columns_names;
+----
+2048	2047	Doe, John
+
+# a short file, the types that the sniffer detects at the semicolon do not fit the given ones
+statement ok
+COPY (SELECT '42;2,5' AS line FROM range(3))
+TO '{TEST_DIR}/given_types_decimal.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_decimal.csv', header = false, types = ['VARCHAR', 'BIGINT'],
+	decimal_separator = ',');
+----
+3	42;2	5
+
+query III
+SELECT count(*), min(s), min(n)
+FROM read_csv('{TEST_DIR}/given_types_decimal.csv', columns = {'s': 'VARCHAR', 'n': 'BIGINT'},
+	decimal_separator = ',');
+----
+3	42;2	5
+
+statement ok
+CREATE TABLE given_types_decimal(s VARCHAR, n BIGINT);
+
+statement ok
+COPY given_types_decimal FROM '{TEST_DIR}/given_types_decimal.csv' (DECIMAL_SEPARATOR ',');
+
+query III
+SELECT count(*), min(s), min(n) FROM given_types_decimal;
+----
+3	42;2	5
+
+# the values fit at the second of three delimiters, in a short file and in a long one
+foreach size 3 2048
+
+statement ok
+COPY (SELECT i::VARCHAR || '|2;3,4' AS line FROM range({size}) t(i) ORDER BY i)
+TO '{TEST_DIR}/given_types_pipe_{size}.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*) = {size}, min(column0), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_pipe_{size}.csv', header = false, types = ['BIGINT', 'VARCHAR']);
+----
+true	0	2;3,4
+
+endloop
+
+# a type that the sniffer does not detect, and values that are empty
+statement ok
+COPY (
+	SELECT '00000000-0000-0000-0000-' || lpad(i::VARCHAR, 12, '0') || ';Doe, John' AS line
+	FROM range(2047) t(i) ORDER BY i
+) TO '{TEST_DIR}/given_types_uuid.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(column0), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_uuid.csv', header = false, types = ['UUID', 'VARCHAR']);
+----
+2047	00000000-0000-0000-0000-000000002046	Doe, John
+
+statement ok
+COPY (
+	SELECT CASE WHEN i % 5 = 4 THEN '' ELSE i::VARCHAR END || ';Doe, John' AS line
+	FROM range(2048) t(i) ORDER BY i
+) TO '{TEST_DIR}/given_types_empty.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT count(*), count(column0), max(column0), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_empty.csv', header = false, types = ['BIGINT', 'VARCHAR']);
+----
+2048	1639	2047	Doe, John
+
+# values in a spelling that the scan converts and the type detection does not take fit as well
+foreach size 3 2048
+
+statement ok
+COPY (SELECT '00' || i::VARCHAR || ';Doe, John' AS line FROM range({size}) t(i) ORDER BY i)
+TO '{TEST_DIR}/given_types_zeros_{size}.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*) = {size}, min(column0), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_zeros_{size}.csv', header = false, types = ['BIGINT', 'VARCHAR']);
+----
+true	0	Doe, John
+
+endloop
+
+# the names of the header come from the delimiter whose values fit
+statement ok
+COPY (
+	SELECT CASE WHEN i = 0 THEN 'id;full, name' ELSE i::VARCHAR || ';Doe, John' END AS line
+	FROM range(2048) t(i) ORDER BY i
+) TO '{TEST_DIR}/given_types_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(id), min("full, name")
+FROM read_csv('{TEST_DIR}/given_types_header.csv', types = ['BIGINT', 'VARCHAR']);
+----
+2047	2047	Doe, John
+
+# the first delimiter stays when its values fit the given types, also when only the scan converts them
+statement ok
+COPY (SELECT '42;2,5' AS line FROM range(2048))
+TO '{TEST_DIR}/given_types_first_fits.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_first_fits.csv', header = false, types = ['VARCHAR', 'BIGINT'],
+	decimal_separator = ',');
+----
+2048	42;2	5
+
+statement ok
+COPY (SELECT i::VARCHAR || chr(9) || ',abc' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/given_types_first_converts.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(column0), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_first_converts.csv', header = false, types = ['BIGINT', 'VARCHAR']);
+----
+2048	2047	abc
+
+statement ok
+COPY (SELECT '2024-01-' || lpad((i % 28 + 1)::VARCHAR, 2, '0') || ';a,b' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/given_types_first_date.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(column0), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_first_date.csv', header = false, types = ['DATE', 'VARCHAR']);
+----
+2048	2024-01-28	b
+
+# types that fit the values at both delimiters do not choose, in a long file and in a short one
+statement ok
+COPY (SELECT i::VARCHAR || ',box,10;20;30' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/given_types_text.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT count(*), min(column0), min(column1), min(column2)
+FROM read_csv('{TEST_DIR}/given_types_text.csv', header = false, types = ['VARCHAR', 'VARCHAR', 'VARCHAR']);
+----
+2048	0	box	10;20;30
+
+statement ok
+COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(3) t(i) ORDER BY i)
+TO '{TEST_DIR}/given_types_text_short.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_text_short.csv', header = false, types = ['VARCHAR', 'VARCHAR']);
+----
+3	0	Doe, John
+
+# no delimiter has values that fit, the choice is the one without given types
+statement ok
+COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/given_types_none.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/given_types_none.csv', header = false, types = ['BIGINT', 'BIGINT']);
+----
+Could not convert string "0;Doe" to 'BIGINT'
+
+statement ok
+COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(3) t(i) ORDER BY i)
+TO '{TEST_DIR}/given_types_none_short.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/given_types_none_short.csv', header = false, types = ['BIGINT', 'BIGINT']);
+----
+Could not convert string "Doe, John" to 'BIGINT'
+
+# one value of the sample that does not fit is enough
+statement ok
+COPY (
+	SELECT CASE WHEN i = 1000 THEN 'x' ELSE i::VARCHAR END || ';Doe, John' AS line
+	FROM range(2048) t(i) ORDER BY i
+) TO '{TEST_DIR}/given_types_one_value.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/given_types_one_value.csv', header = false, types = ['BIGINT', 'VARCHAR']);
+----
+Could not convert string "0;Doe" to 'BIGINT'
+
+# types given by name follow the names of the header and are not compared
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN 'a;b,c' ELSE i::VARCHAR || ';y,2' END AS line FROM range(4) t(i) ORDER BY i)
+TO '{TEST_DIR}/given_types_by_name.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min("a;b"), min(c) FROM read_csv('{TEST_DIR}/given_types_by_name.csv', types = {'c': 'BIGINT'});
+----
+3	1;y	2
+
+# a delimiter that needs a comment character is not taken when the first delimiter has none
+statement ok
+COPY (
+	SELECT CASE WHEN i = 1000 THEN '#a,b' ELSE i::VARCHAR || ';Doe, John' END AS line
+	FROM range(2048) t(i) ORDER BY i
+) TO '{TEST_DIR}/given_types_comment.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/given_types_comment.csv', header = false, types = ['BIGINT', 'VARCHAR']);
+----
+Could not convert string "0;Doe" to 'BIGINT'
+
+# a delimiter whose values fit only when lines are taken for comments is not chosen, in a short file
+statement ok
+COPY (
+	SELECT CASE WHEN i % 500 = 499 THEN '#' ELSE '' END || '00000000-0000-0000-0000-' || lpad(i::VARCHAR, 12, '0')
+		|| ';Doe, John' AS line
+	FROM range(2047) t(i) ORDER BY i
+) TO '{TEST_DIR}/given_types_comment_short.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/given_types_comment_short.csv', header = false, types = ['UUID', 'VARCHAR']);
+----
+Could not convert string "00000000-0000-0000-0000-000000000000;Doe" to 'UUID'

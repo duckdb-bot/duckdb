@@ -436,6 +436,81 @@ void CSVSniffer::SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machin
 	}
 }
 
+bool CSVSniffer::ComparesGivenTypes() const {
+	if (options.sql_type_list.empty() || options.ignore_errors.GetValue()) {
+		return false;
+	}
+	// types given by name belong to the names of the header, which is detected after the types
+	return options.columns_set || options.sql_types_per_column.empty();
+}
+
+//! Whether the scan converts a value that the type detection does not take
+static bool ScanConvertsValue(ClientContext &context, const string_t value, const LogicalType &type) {
+	auto value_ptr = value.GetData();
+	auto value_size = value.GetSize();
+	// dates and times are converted by the scan itself, without the strictness of the type detection
+	idx_t pos;
+	switch (type.id()) {
+	case LogicalTypeId::DATE: {
+		bool special;
+		date_t result;
+		if (Date::TryConvertDate(value_ptr, value_size, pos, result, special, false) == DateCastResult::SUCCESS) {
+			return true;
+		}
+		break;
+	}
+	case LogicalTypeId::TIME: {
+		dtime_t result;
+		if (Time::TryConvertTime(value_ptr, value_size, pos, result, false)) {
+			return true;
+		}
+		break;
+	}
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_TZ: {
+		timestamp_t result;
+		const bool use_offset = type.id() == LogicalTypeId::TIMESTAMP_TZ;
+		if (Timestamp::TryConvertTimestamp(value_ptr, value_size, result, use_offset) == TimestampCastResult::SUCCESS) {
+			return true;
+		}
+		break;
+	}
+	default:
+		break;
+	}
+	// every other value goes through the cast that is not strict
+	string error_message;
+	Value text(value);
+	auto converted = text.TryCastAs(context, type, &error_message, false);
+	return converted.has_value() && error_message.empty();
+}
+
+bool CSVSniffer::FitsGivenTypes(DataChunk &data_chunk, CSVStateMachine &state_machine,
+                                idx_t start_idx_detection) const {
+	auto &given_types = options.sql_type_list;
+	const idx_t column_count = MinValue<idx_t>(given_types.size(), data_chunk.ColumnCount());
+	for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {
+		auto &given_type = given_types[col_idx];
+		if (given_type.id() == LogicalTypeId::VARCHAR) {
+			continue;
+		}
+		auto values = data_chunk.data[col_idx].Values<string_t>();
+		for (idx_t row_idx = start_idx_detection; row_idx < data_chunk.size(); row_idx++) {
+			auto value = values[row_idx];
+			if (!value.IsValid() ||
+			    CanYouCastIt(buffer_manager->context, value.GetValue(), given_type, state_machine.dialect_options,
+			                 false, state_machine.options.decimal_separator[0],
+			                 state_machine.options.thousands_separator)) {
+				continue;
+			}
+			if (!ScanConvertsValue(buffer_manager->context, value.GetValue(), given_type)) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 // If we have a predefined date/timestamp format we set it
 void CSVSniffer::SetUserDefinedDateTimeFormat(CSVStateMachine &candidate) const {
 	const vector<LogicalTypeId> data_time_formats {LogicalTypeId::DATE, LogicalTypeId::TIMESTAMP};
@@ -450,8 +525,14 @@ void CSVSniffer::DetectTypes() {
 	idx_t min_varchar_cols = max_columns_found + 1;
 	idx_t min_errors = NumericLimits<idx_t>::Maximum();
 	vector<LogicalType> return_types;
+	const bool compares_given_types = candidates.size() > 1 && ComparesGivenTypes();
+	bool best_fits_given_types = !compares_given_types;
 	// check which info candidate leads to the minimum number of non-varchar columns...
 	for (auto &candidate_cc : candidates) {
+		const bool needs_given_types = other_candidates_need_given_types && &candidate_cc != &candidates.front();
+		if (needs_given_types && best_fits_given_types) {
+			continue;
+		}
 		auto &sniffing_state_machine = candidate_cc->GetStateMachine();
 		unordered_map<idx_t, vector<LogicalType>> info_sql_types_candidates;
 		for (idx_t i = 0; i < max_columns_found; i++) {
@@ -502,9 +583,18 @@ void CSVSniffer::DetectTypes() {
 		const idx_t number_of_errors = candidate->error_handler->GetSize();
 		const bool better_strictness = best_candidate_is_strict ? !candidate->used_unstrictness : true;
 		const bool acceptable_candidate = has_less_varchar_cols && acceptable_best_num_cols && better_strictness;
+		// values that fit the types given by the user go before the number of varchar columns
+		const bool fits_given_types =
+		    !compares_given_types || FitsGivenTypes(data_chunk, sniffing_state_machine, start_idx_detection);
+		// a candidate with another comment character leaves other lines out, its values do not make it better
+		const bool same_comment = !best_candidate || best_candidate->GetStateMachine().state_machine_options.comment ==
+		                                                 sniffing_state_machine.state_machine_options.comment;
+		const bool fits_better = fits_given_types && !best_fits_given_types && better_strictness && same_comment;
+		const bool by_detected_types = !needs_given_types && (fits_given_types || !best_fits_given_types);
+		const bool fewer_errors = !options.ignore_errors.GetValue() || number_of_errors < min_errors;
 		// If we escaped an unquoted character when strict is false.
-		if (!best_candidate ||
-		    (acceptable_candidate && (!options.ignore_errors.GetValue() || number_of_errors < min_errors))) {
+		if (fits_better || (by_detected_types && (!best_candidate || (acceptable_candidate && fewer_errors)))) {
+			best_fits_given_types = fits_given_types;
 			min_errors = number_of_errors;
 			best_header_row.clear();
 			// we have a new best_options candidate

@@ -1,0 +1,84 @@
+# name: test/sql/index/art/storage/test_art_old_format_empty_buffer.test
+# description: Commits that empty an index buffer of a database file written by v0.9
+# group: [storage]
+
+# data/storage/index_0-9-1.db was written with a 64-bit version of duckdb.
+require 64bit
+
+# The database is written with a vector size of 2048.
+require vector_size 2048
+
+unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/old_format_empty_buffer.db
+
+statement ok
+ATTACH '{TEST_DIR}/old_format_empty_buffer.db' AS old;
+
+statement ok
+USE old;
+
+# every commit runs on the allocators that were read from the file, a checkpoint would replace them
+statement ok
+SET wal_autocheckpoint='1TB';
+
+# deleting one of the two rows empties a buffer of the foreign key index
+statement ok
+DELETE FROM fk_tbl WHERE id = 3;
+
+query I
+SELECT id FROM fk_tbl;
+----
+2
+
+# the fifth key replaces a node of the primary key index, which empties the buffer of the old node
+statement ok
+INSERT INTO pk_tbl VALUES (4, 'dana');
+
+statement ok
+INSERT INTO pk_tbl VALUES (5, 'emil');
+
+query I
+SELECT count(*) FROM pk_tbl;
+----
+5
+
+# rows that come and go empty buffers of the indexes of CREATE INDEX
+statement ok
+INSERT INTO idx_tbl SELECT range, range, range FROM range(5);
+
+statement ok
+DELETE FROM idx_tbl WHERE i < 5;
+
+query III
+SELECT i, j, k FROM idx_tbl WHERE i = 11;
+----
+11	22	31
+
+# the indexes still enforce their constraints
+statement error
+INSERT INTO pk_tbl VALUES (5, 'again');
+----
+Constraint Error
+
+statement error
+INSERT INTO fk_tbl VALUES (9);
+----
+Constraint Error
+
+statement ok
+DELETE FROM fk_tbl;
+
+statement ok
+DELETE FROM pk_tbl WHERE id > 1;
+
+query II
+SELECT id, name FROM pk_tbl;
+----
+1	alice
+
+statement ok
+CHECKPOINT;
+
+query III
+SELECT i, j, k FROM idx_tbl WHERE i = 110;
+----
+110	220	310

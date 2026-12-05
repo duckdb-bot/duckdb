@@ -406,3 +406,92 @@ endloop
 
 statement ok
 DETACH sibling_db
+
+# the CREATE INDEX indexes of a file of release 0.9 keep their data when an attach raises the version
+# data/storage/index_0-9-1.db was written with a 64-bit version of duckdb.
+require 64bit
+
+# The database is written with a vector size of 2048.
+require vector_size 2048
+
+unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/upgrade_at_attach_old_index.db
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_old_index.db' AS old_index_db (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+DETACH old_index_db
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_old_index.db' AS old_index_db;
+
+query III
+SELECT i, j, k FROM old_index_db.idx_tbl WHERE i = 11;
+----
+11	22	31
+
+query I
+SELECT count(*) FROM old_index_db.idx_tbl WHERE i = 11;
+----
+1
+
+statement ok
+DETACH old_index_db
+
+# also when that attach is rolled back
+unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/upgrade_at_attach_old_index_rollback.db
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_old_index_rollback.db' AS old_index_db (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+ROLLBACK
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_old_index_rollback.db' AS old_index_db;
+
+query III
+SELECT i, j, k FROM old_index_db.idx_tbl WHERE i = 11;
+----
+11	22	31
+
+query I
+SELECT count(*) FROM old_index_db.idx_tbl WHERE i = 11;
+----
+1
+
+statement ok
+DETACH old_index_db
+
+# and when it fails after the file is loaded, because its name is taken
+unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/upgrade_at_attach_old_index_taken.db
+
+statement ok
+ATTACH ':memory:' AS old_index_db;
+
+statement error
+ATTACH '{TEST_DIR}/upgrade_at_attach_old_index_taken.db' AS old_index_db (STORAGE_VERSION 'v2.1.0');
+----
+database with name "old_index_db" already exists
+
+statement ok
+DETACH old_index_db
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_at_attach_old_index_taken.db' AS old_index_db;
+
+query III
+SELECT i, j, k FROM old_index_db.idx_tbl WHERE i = 11;
+----
+11	22	31
+
+query I
+SELECT count(*) FROM old_index_db.idx_tbl WHERE i = 11;
+----
+1
+
+statement ok
+DETACH old_index_db

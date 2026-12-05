@@ -1,5 +1,6 @@
 #include "parquet_reader.hpp"
 #include "duckdb/common/types/decimal.hpp"
+#include "duckdb/common/operator/add.hpp"
 
 #include <string.h>
 #include <unordered_map>
@@ -733,13 +734,14 @@ unique_ptr<BaseStatistics> ParquetReader::ReadStatistics(const Identifier &name)
 	return stats ? stats->ToUnique() : nullptr;
 }
 
-unique_ptr<BaseStatistics> ParquetReader::ReadStatistics(ClientContext &context, ParquetOptions parquet_options,
+unique_ptr<BaseStatistics> ParquetReader::ReadStatistics(ClientContext &context, OpenFileInfo file,
+                                                         ParquetOptions parquet_options,
                                                          shared_ptr<ParquetFileMetadataCache> metadata,
                                                          const Identifier &name) {
 	if (!CanUseParquetMetadataStatistics(context, metadata, parquet_options)) {
 		return nullptr;
 	}
-	ParquetReader reader(context, std::move(parquet_options), std::move(metadata));
+	ParquetReader reader(context, std::move(parquet_options), std::move(metadata), std::move(file));
 	return reader.ReadStatistics(name);
 }
 
@@ -1638,10 +1640,10 @@ unique_ptr<BaseStatistics> ParquetUnionData::GetStatistics(ClientContext &contex
 }
 
 ParquetReader::ParquetReader(ClientContext &context_p, ParquetOptions parquet_options_p,
-                             shared_ptr<ParquetFileMetadataCache> metadata_p)
-    : BaseFileReader(string()), fs(CachingFileSystem::Get(context_p)), allocator(BufferAllocator::Get(context_p)),
-      buffer_manager(BufferManager::GetBufferManager(context_p)), metadata(std::move(metadata_p)),
-      parquet_options(std::move(parquet_options_p)), rows_read(0) {
+                             shared_ptr<ParquetFileMetadataCache> metadata_p, OpenFileInfo file_p)
+    : BaseFileReader(std::move(file_p)), fs(CachingFileSystem::Get(context_p)),
+      allocator(BufferAllocator::Get(context_p)), buffer_manager(BufferManager::GetBufferManager(context_p)),
+      metadata(std::move(metadata_p)), parquet_options(std::move(parquet_options_p)), rows_read(0) {
 	can_use_metadata_statistics = CanUseParquetMetadataStatistics(context_p, metadata, parquet_options);
 	interval_bloom_filter_version = ParquetStatisticsUtils::GetIntervalBloomFilterVersion(*GetFileMetadata());
 	InitializeSchema(context_p);
@@ -1689,11 +1691,46 @@ uint32_t ParquetReader::ReadDataEncrypted(duckdb_apache::thrift::protocol::TProt
 	                               *encryption_util, aad_crypto_metadata);
 }
 
-static idx_t GetRowGroupOffset(const ParquetReader &reader, idx_t group_idx) {
+//! The start of a message about corrupt metadata, naming the file when it is known
+static string CorruptMetadataMessage(const char *file_name) {
+	if (file_name) {
+		return StringUtil::Format("Failed to read file \"%s\": metadata is corrupt.", file_name);
+	}
+	return "Parquet metadata is corrupt.";
+}
+
+//! The row count of a row group, which a valid file does not state as negative
+static idx_t GetRowGroupRowCount(const duckdb_parquet::FileMetaData &metadata, idx_t row_group_idx,
+                                 const char *file_name) {
+	auto num_rows = metadata.row_groups[row_group_idx].num_rows;
+	if (num_rows < 0) {
+		throw InvalidInputException("%s Row group %llu has invalid number of rows (%lld)",
+		                            CorruptMetadataMessage(file_name), row_group_idx, num_rows);
+	}
+	return NumericCast<idx_t>(num_rows);
+}
+
+//! The row offset after a row group, which stays within the BIGINT range of the file row number in a valid file
+static idx_t AddRowGroupRowCount(idx_t row_offset, idx_t num_rows, idx_t row_group_idx, const char *file_name) {
+	idx_t result;
+	if (!TryAddOperator::Operation(row_offset, num_rows, result) ||
+	    result > NumericCast<idx_t>(NumericLimits<int64_t>::Maximum())) {
+		throw DataCorruptionException(
+		    "%s The row counts of the row groups up to row group %llu exceed the BIGINT range",
+		    CorruptMetadataMessage(file_name), row_group_idx);
+	}
+	return result;
+}
+
+idx_t ParquetReader::GetRowGroupOffset(const duckdb_parquet::FileMetaData &metadata, idx_t group_idx,
+                                       const char *file_name) {
 	idx_t row_group_offset = 0;
-	auto &row_groups = reader.GetFileMetadata()->row_groups;
-	for (idx_t i = 0; i < group_idx; i++) {
-		row_group_offset += row_groups[i].num_rows;
+	idx_t row_group_end = 0;
+	// also the end of the row group lies within the BIGINT range, so its file row numbers do
+	for (idx_t i = 0; i <= group_idx; i++) {
+		row_group_offset = row_group_end;
+		row_group_end =
+		    AddRowGroupRowCount(row_group_offset, GetRowGroupRowCount(metadata, i, file_name), i, file_name);
 	}
 	return row_group_offset;
 }
@@ -2635,16 +2672,18 @@ void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanStat
 	state.repeat_buf.Resize(allocator, STANDARD_VECTOR_SIZE);
 }
 
-shared_ptr<ParquetReader> ParquetReader::CreateMetadataReader(ClientContext &context, ParquetOptions parquet_options,
+shared_ptr<ParquetReader> ParquetReader::CreateMetadataReader(ClientContext &context, OpenFileInfo file,
+                                                              ParquetOptions parquet_options,
                                                               shared_ptr<ParquetFileMetadataCache> metadata) {
-	return shared_ptr<ParquetReader>(new ParquetReader(context, std::move(parquet_options), std::move(metadata)));
+	return shared_ptr<ParquetReader>(
+	    new ParquetReader(context, std::move(parquet_options), std::move(metadata), std::move(file)));
 }
 
 void ParquetReader::GetPartitionStats(vector<PartitionStatistics> &result) {
 	if (!can_use_metadata_statistics) {
 		return;
 	}
-	GetPartitionStats(*GetFileMetadata(), result, *root_schema, parquet_options);
+	GetPartitionStats(*GetFileMetadata(), GetFileName(), result, *root_schema, parquet_options);
 }
 
 struct ParquetPartitionRowGroup : public PartitionRowGroup {
@@ -2731,23 +2770,56 @@ struct ParquetPartitionRowGroup : public PartitionRowGroup {
 	}
 };
 
-void ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metadata, vector<PartitionStatistics> &result,
+//! Whether the row count of the row group passes the checks of a scan that reads no column chunk, so that it can be
+//! used without a scan
+static bool CanUseRowGroupRowCount(const duckdb_parquet::FileMetaData &metadata, idx_t row_group_idx) {
+	auto &row_group = metadata.row_groups[row_group_idx];
+	if (row_group.num_rows < 0 || row_group.columns.size() != metadata.row_groups[0].columns.size()) {
+		return false;
+	}
+	if (row_group.num_rows == 0) {
+		return true;
+	}
+	for (auto &column : row_group.columns) {
+		if (!column.__isset.meta_data) {
+			// only the metadata of an encrypted column is not part of the footer
+			if (!column.__isset.encrypted_column_metadata) {
+				return false;
+			}
+			continue;
+		}
+		if (column.meta_data.num_values < row_group.num_rows) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metadata, const string &file_name,
+                                      vector<PartitionStatistics> &result,
                                       optional_ptr<ParquetColumnSchema> root_schema,
                                       optional_ptr<ParquetOptions> parquet_options) {
+	const auto file_start = result.size();
 	idx_t offset = 0;
 	for (idx_t i = 0; i < metadata.row_groups.size(); i++) {
 		auto &row_group = metadata.row_groups[i];
+		if (!CanUseRowGroupRowCount(metadata, i)) {
+			// the counts are promised as exact, so the scan decides about a file with a count that it refuses
+			result.resize(file_start);
+			return false;
+		}
 		PartitionStatistics partition_stats;
 		partition_stats.row_start = offset;
-		partition_stats.count = row_group.num_rows;
+		partition_stats.count = NumericCast<idx_t>(row_group.num_rows);
 		partition_stats.count_type = CountType::COUNT_EXACT;
 		if (root_schema && parquet_options) {
 			partition_stats.partition_row_group =
 			    make_shared_ptr<ParquetPartitionRowGroup>(metadata, root_schema, parquet_options, i);
 		}
-		offset += row_group.num_rows;
+		offset = AddRowGroupRowCount(offset, partition_stats.count, i, file_name.c_str());
 		result.push_back(partition_stats);
 	}
+	return true;
 }
 
 optional_idx ParquetReader::GetScanAffinity(ParquetReaderScanState &state) {
@@ -2939,9 +3011,6 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 		trans.SetAcceptedColumnGap(DetermineAcceptedColumnGap(context, state));
 	}
 
-	// TODO: only need this if we have a deletion vector?
-	state.group_offset = GetRowGroupOffset(*this, state.group_index);
-
 	auto &group = GetGroup(state);
 	// the schema is checked against the column chunks of the first row group: the others must have the same chunks
 	auto expected_column_count = GetFileMetadata()->row_groups[0].columns.size();
@@ -2966,6 +3035,9 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 		// no column chunk is read: nothing else compares the row count with the contents of the row group
 		ValidateRowGroupRowCount(*this, group);
 	}
+	// the file row numbers of the row group rely on the check of the row counts up to its end
+	state.group_offset = GetRowGroupOffset(*GetFileMetadata(), state.group_index, GetFileName().c_str());
+
 	// the row group statistics could not rule the row group out - the page index may still rule out pages
 	PreparePageIndex(context, state);
 	uint64_t to_scan_compressed_bytes = 0;

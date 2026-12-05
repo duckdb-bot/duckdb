@@ -55,10 +55,12 @@ public:
 		return LocalFileSystem::FileExists(context, MapPath(path));
 	}
 
+	//! Glob through the override below, since the local glob would stat the unmapped path
+	bool SupportsGlobExtended() const override {
+		return false;
+	}
+
 	vector<OpenFileInfo> Glob(Context &context, const string &path) override {
-		if (!CanHandleFile(path)) {
-			return LocalFileSystem::Glob(context, path);
-		}
 		vector<OpenFileInfo> result;
 		if (LocalFileSystem::FileExists(context, MapPath(path))) {
 			result.emplace_back(path);

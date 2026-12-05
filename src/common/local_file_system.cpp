@@ -670,6 +670,20 @@ optional<FileMetadata> LocalFileSystem::GetStatsIfExists(Context &context, const
 	return file_metadata;
 }
 
+optional<FileMetadata> LocalFileSystem::TryGetStats(Context &context, const string &path) {
+	if (path.empty()) {
+		return nullopt;
+	}
+	auto normalized_path = FileSystem::ExpandPath(context, path);
+	struct stat status;
+	if (stat(normalized_path.c_str(), &status) != 0) {
+		return nullopt;
+	}
+	auto file_metadata = StatsFromStruct(status);
+	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
+	return file_metadata;
+}
+
 void LocalFileSystem::Truncate(FileHandle &handle, int64_t new_size) {
 	int fd = handle.Cast<UnixFileHandle>().fd;
 	if (ftruncate(fd, new_size) != 0) {
@@ -1150,27 +1164,24 @@ static timestamp_t FiletimeToTimeStamp(FILETIME file_time) {
 	return Timestamp::FromEpochSeconds(fileTime64 / WINDOWS_TICK - SEC_TO_UNIX_EPOCH);
 }
 
-static FileMetadata StatsInternal(HANDLE hFile, const string &path) {
-	FileMetadata file_metadata;
-
+static bool TryStatsInternal(HANDLE hFile, const string &path, FileMetadata &file_metadata) {
 	DWORD handle_type = GetFileType(hFile);
 	if (handle_type == FILE_TYPE_CHAR) {
 		file_metadata.file_type = FileType::FILE_TYPE_CHARDEV;
 		file_metadata.file_size = 0;
 		file_metadata.last_modification_time = Timestamp::FromEpochSeconds(0);
-		return file_metadata;
+		return true;
 	}
 	if (handle_type == FILE_TYPE_PIPE) {
 		file_metadata.file_type = FileType::FILE_TYPE_FIFO;
 		file_metadata.file_size = 0;
 		file_metadata.last_modification_time = Timestamp::FromEpochSeconds(0);
-		return file_metadata;
+		return true;
 	}
 
 	BY_HANDLE_FILE_INFORMATION file_info;
 	if (!GetFileInformationByHandle(hFile, &file_info)) {
-		auto error = LocalFileSystem::GetLastErrorAsString();
-		throw IOException("Failed to get stats for file \"%s\": %s", path, error);
+		return false;
 	}
 
 	// Get file size from high and low parts.
@@ -1199,6 +1210,15 @@ static FileMetadata StatsInternal(HANDLE hFile, const string &path) {
 		file_metadata.file_type = FileType::FILE_TYPE_INVALID;
 	}
 
+	return true;
+}
+
+static FileMetadata StatsInternal(HANDLE hFile, const string &path) {
+	FileMetadata file_metadata;
+	if (!TryStatsInternal(hFile, path, file_metadata)) {
+		auto error = LocalFileSystem::GetLastErrorAsString();
+		throw IOException("Failed to get stats for file \"%s\": %s", path, error);
+	}
 	return file_metadata;
 }
 
@@ -1793,6 +1813,30 @@ optional<FileMetadata> LocalFileSystem::GetStatsIfExists(Context &context, const
 	return file_metadata;
 }
 
+optional<FileMetadata> LocalFileSystem::TryGetStats(Context &context, const string &path) {
+	if (path.empty()) {
+		return nullopt;
+	}
+	auto unicode_path = NormalizePathAndConvertToUnicode(*this, path, context);
+	auto raw_handle = CreateFileW(unicode_path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+	                              OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (raw_handle == INVALID_HANDLE_VALUE) {
+		return nullopt;
+	}
+	unique_ptr<void, decltype(&CloseHandle)> handle(raw_handle, CloseHandle);
+
+	FileMetadata file_metadata;
+	if (!TryStatsInternal(handle.get(), path, file_metadata)) {
+		return nullopt;
+	}
+	if (file_metadata.file_type == FileType::FILE_TYPE_LINK) {
+		// stat reports a file with a reparse point, such as a OneDrive file, as a regular file
+		file_metadata.file_type = FileType::FILE_TYPE_REGULAR;
+	}
+	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
+	return file_metadata;
+}
+
 bool LocalFileSystem::TryCanonicalizeExistingPath(string &input) {
 	auto unicode_path = ConvertPathToUnicode(input);
 	HANDLE handle = CreateFileW(unicode_path.c_str(),
@@ -2196,36 +2240,43 @@ static bool IsSymbolicLink(const string &path) {
 #endif
 }
 
+OpenFileInfo LocalFileSystem::RegularFileInfo(const string &path, const FileMetadata &file_metadata) {
+	OpenFileInfo result(path);
+	result.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+	auto &options = result.extended_info->options;
+	options.emplace("type", Value("file"));
+	FillFileOptions(file_metadata, options);
+	return result;
+}
+
+//! Adds the path to the result when a single stat call finds a regular file, a pipe or a character device there
+static bool TryAddFileOrPipe(Context &context, LocalFileSystem &fs, const string &path, vector<OpenFileInfo> &result) {
+	auto file_metadata = fs.TryGetStats(context, path);
+	if (!file_metadata) {
+		return false;
+	}
+	switch (file_metadata->file_type) {
+	case FileType::FILE_TYPE_REGULAR:
+		result.push_back(fs.RegularFileInfo(path, *file_metadata));
+		return true;
+	case FileType::FILE_TYPE_FIFO:
+	case FileType::FILE_TYPE_CHARDEV:
+		result.emplace_back(path);
+		return true;
+	default:
+		return false;
+	}
+}
+
 vector<OpenFileInfo> LocalFileSystem::FetchFileWithoutGlob(const string &path, Context &context, bool absolute_path) {
 	vector<OpenFileInfo> result;
-	// a regular file comes with its type, size, modification time and version tag, as from a glob
-	auto add_file = [&](const string &file_path) {
-		OpenFileInfo info(file_path);
-		auto file_metadata = GetStatsIfExists(context, info);
-		if (file_metadata) {
-			info.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
-			auto &options = info.extended_info->options;
-			options.emplace("type", Value("file"));
-			FillFileOptions(*file_metadata, options);
-		}
-		result.push_back(std::move(info));
-	};
-	if (FileExists(context, path)) {
-		add_file(path);
-	} else if (IsPipe(context, path)) {
-		result.emplace_back(path);
-	} else if (!absolute_path) {
+	if (!TryAddFileOrPipe(context, *this, path, result) && !absolute_path) {
 		Value value;
 		if (context.TryGetCurrentSetting("file_search_path", value)) {
 			auto search_paths_str = value.ToString();
 			vector<std::string> search_paths = StringUtil::Split(search_paths_str, ',');
 			for (const auto &search_path : search_paths) {
-				auto joined_path = JoinPath(search_path, path);
-				if (FileExists(context, joined_path)) {
-					add_file(joined_path);
-				} else if (IsPipe(context, joined_path)) {
-					result.emplace_back(joined_path);
-				}
+				TryAddFileOrPipe(context, *this, JoinPath(search_path, path), result);
 			}
 		}
 	}
@@ -2419,7 +2470,10 @@ bool LocalGlobResult::ExpandNextPath() const {
 			if (is_last_component) {
 				// last component - we are emitting a result here
 				auto filename = fs.JoinPath(current_path, next_component);
-				if (fs.FileExists(context, filename) || fs.DirectoryExists(context, filename)) {
+				auto file_metadata = fs.TryGetStats(context, filename);
+				if (file_metadata && file_metadata->file_type == FileType::FILE_TYPE_REGULAR) {
+					expanded_files.push_back(fs.RegularFileInfo(filename, *file_metadata));
+				} else if (file_metadata && file_metadata->file_type == FileType::FILE_TYPE_DIR) {
 					expanded_files.emplace_back(std::move(filename));
 				}
 			} else {

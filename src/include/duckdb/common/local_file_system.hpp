@@ -115,6 +115,10 @@ public:
 	static bool IsPrivateFile(const string &path_p);
 
 	vector<OpenFileInfo> FetchFileWithoutGlob(const string &path, Context &context, bool absolute_path);
+	//! The stats of a path from a single stat call, or nothing when the path cannot be stat'ed for any reason
+	optional<FileMetadata> TryGetStats(Context &context, const string &path);
+	//! A regular file, with the options that a directory listing gives the files it finds
+	OpenFileInfo RegularFileInfo(const string &path, const FileMetadata &file_metadata);
 
 	string CanonicalizePath(Context &context, const string &path_p) override;
 	//! Canonicalizes a path, expanding "~" with the given home directory

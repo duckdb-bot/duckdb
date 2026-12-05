@@ -817,6 +817,63 @@ DROP TABLE keys_row_inside;
 statement ok
 DROP MACRO keys_row_body;
 
+# a column that a pivot names with a zero byte. A stored key holds the empty name of a struct member as that byte,
+# so the keys of such a table stay as they are written. A name that has the byte behind a letter is kept in the struct
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_names.db' AS d;
+
+statement ok
+CREATE TABLE d.main.k (g INTEGER, cat VARCHAR, v INTEGER);
+
+statement ok
+INSERT INTO d.main.k VALUES (1, chr(0), 1), (2, chr(0), 2);
+
+statement ok
+CREATE TABLE d.main.t AS PIVOT d.main.k ON cat USING max(v) GROUP BY g;
+
+statement ok
+UPDATE d.main.k SET cat = 'a' || chr(0);
+
+statement ok
+CREATE TABLE d.main.u AS PIVOT d.main.k ON cat USING max(v) GROUP BY g;
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((t::VARCHAR));
+
+statement ok
+CREATE UNIQUE INDEX j ON d.main.u ((u::VARCHAR));
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_names.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, 1);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement error
+INSERT INTO d.main.u VALUES (1, 1);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+DELETE FROM d.main.t WHERE g = 2;
+
+statement ok
+DELETE FROM d.main.u WHERE g = 2;
+
+query II
+SELECT index_name, replace(expressions, chr(0), '0') FROM duckdb_indexes() WHERE database_name = 'd' ORDER BY ALL;
+----
+i	['(CAST(t AS VARCHAR))']
+j	['(CAST(struct_pack(g := u.g, "a0" := u."a0") AS VARCHAR))']
+
+statement ok
+DETACH d;
+
 # the index and the new column are still in the write-ahead log when the file is attached, and a copy
 statement ok
 SET checkpoint_threshold = '1TB';

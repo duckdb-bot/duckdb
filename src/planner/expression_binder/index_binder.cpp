@@ -636,8 +636,6 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 		types.push_back(column.Type());
 		longest_name = MaxValue<idx_t>(longest_name, column.Name().GetIdentifierName().size());
 	}
-	// stands in for a name, and no column or table has this name
-	const string marker(longest_name + 1, '#');
 	vector<ColumnIndex> bound_column_ids;
 	unique_ptr<ParsedExpression> row;
 	try {
@@ -652,6 +650,9 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 			table_names.push_back(schema);
 		}
 		table_names.push_back(alias.GetAlias());
+		for (auto &name : table_names) {
+			longest_name = MaxValue<idx_t>(longest_name, name.GetIdentifierName().size());
+		}
 		// the row as the struct of the columns that the table has now
 		ColumnRefExpression row_name(table_names);
 		ColumnQualifier qualifier(*key_binder);
@@ -659,11 +660,6 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 		if (row) {
 			StoreColumnNames(row, table_names);
 		}
-		child_list_t<LogicalType> marker_fields;
-		marker_fields.emplace_back(marker, LogicalType::BOOLEAN);
-		key_binder->bind_context.AddGenericBinding(key_binder->GenerateTableIndex(), Identifier(marker),
-		                                           {Identifier(marker)},
-		                                           {LogicalType::STRUCT(std::move(marker_fields))});
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		switch (error.Type()) {
@@ -678,6 +674,8 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 	if (!row) {
 		return;
 	}
+	// a name that nothing of the table has, so a bind that reads it raises
+	const string marker(longest_name + 1, '#');
 	const ColumnRefExpression marker_name {Identifier(marker), Identifier(marker)};
 	for (idx_t i = 0; i < info.expressions.size(); i++) {
 		if (candidates[i].empty()) {
@@ -697,7 +695,7 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 			ReplaceRowName(ExpressionAt(marked, place), marker_name.Copy());
 			auto bound_marked = BindKeyCopy(*key_binder, *marked, key_binding);
 			if (bound_marked && bound_marked->Equals(*bound_key)) {
-				// the keys do not read this name
+				// the bind does not read this name
 				continue;
 			}
 			auto with_row = stored->Copy();

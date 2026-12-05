@@ -366,6 +366,44 @@ SELECT expressions FROM duckdb_indexes() WHERE database_name = 'd';
 statement ok
 DETACH d;
 
+# the row in a call that the binder folds to a value that says little about its type
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_folded.db' AS d;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((a::VARCHAR || can_cast_implicitly(t, {'a': 1, 'c': 1})::VARCHAR));
+
+statement ok
+INSERT INTO d.main.t VALUES (1), (2);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN c INTEGER;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_folded.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, 11);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+DELETE FROM d.main.t WHERE a = 2;
+
+query I
+SELECT expressions FROM duckdb_indexes() WHERE database_name = 'd';
+----
+['((CAST(a AS VARCHAR) || CAST(can_cast_implicitly(struct_pack(a := t.a), struct_pack(a := 1, c := 1)) AS VARCHAR)))']
+
+statement ok
+DETACH d;
+
 # keys that do not name the row are stored as they are written
 statement ok
 ATTACH '{TEST_DIR}/keys_row_columns_other.db' AS d;

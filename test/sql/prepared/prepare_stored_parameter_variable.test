@@ -211,6 +211,170 @@ SELECT b FROM v_less WHERE a = 1;
 ----
 true
 
+# a view that filters by the parameter gives the rows of the plain statement, also below an aggregate
+statement ok
+SET VARIABLE x = 2.4;
+
+statement ok
+CREATE TABLE t (a INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1), (2), (3);
+
+statement ok
+CREATE VIEW v_low AS SELECT a FROM t WHERE a < $x;
+
+statement ok
+PREPARE p_low AS SELECT a FROM v_low WHERE a <> $1 ORDER BY a;
+
+query I
+EXECUTE p_low(99);
+----
+1
+2
+
+statement ok
+PREPARE p_low_agg AS SELECT count(*), sum(a) FROM v_low WHERE a > $1;
+
+query II
+EXECUTE p_low_agg(0);
+----
+2	3
+
+# next to a parameter of an INSERT a CHECK constraint accepts and refuses the values of the plain statement
+statement ok
+CREATE TABLE c_ins (a INTEGER CHECK (a < $x));
+
+statement ok
+PREPARE p_ins AS INSERT INTO c_ins VALUES ($1);
+
+statement ok
+EXECUTE p_ins(2);
+
+statement error
+EXECUTE p_ins(3);
+----
+CHECK constraint failed
+
+query I
+SELECT a FROM c_ins;
+----
+2
+
+# and next to a parameter of an UPDATE
+statement ok
+CREATE TABLE c_upd (a INTEGER CHECK (a < $x));
+
+statement ok
+INSERT INTO c_upd VALUES (1);
+
+statement ok
+PREPARE p_upd AS UPDATE c_upd SET a = $1 WHERE a = 1;
+
+statement error
+EXECUTE p_upd(3);
+----
+CHECK constraint failed
+
+statement ok
+EXECUTE p_upd(2);
+
+query I
+SELECT a FROM c_upd;
+----
+2
+
+# a generated column that compares with the variable, next to a named parameter of the statement
+statement ok
+CREATE TABLE u_less (a INTEGER, lt AS (a < $x));
+
+statement ok
+INSERT INTO u_less VALUES (2);
+
+statement ok
+PREPARE p_named AS SELECT lt FROM u_less WHERE a = $k;
+
+query I
+EXECUTE p_named(k := 2);
+----
+true
+
+# the subquery of a macro that is called with a parameter of the statement
+statement ok
+CREATE MACRO m_less(n) AS (SELECT n < $x);
+
+statement ok
+PREPARE p_macro_own AS SELECT m_less($1);
+
+query I
+EXECUTE p_macro_own(2);
+----
+true
+
+# a variable that does not fit the type of the column, a TIMESTAMP compared with a DATE column and a DOUBLE
+statement ok
+CREATE TABLE t_types (a INTEGER, d DATE, ti TINYINT);
+
+statement ok
+INSERT INTO t_types VALUES (2, DATE '2026-01-01', 2);
+
+statement ok
+SET VARIABLE big = 1000;
+
+statement ok
+CREATE VIEW v_big AS SELECT a, ti < $big AS b FROM t_types;
+
+statement ok
+PREPARE p_big AS SELECT b FROM v_big WHERE a = $1;
+
+query I
+EXECUTE p_big(2);
+----
+true
+
+statement ok
+SET VARIABLE ts = TIMESTAMP '2026-01-01 12:00:00';
+
+statement ok
+CREATE VIEW v_ts AS SELECT a, d < $ts AS b FROM t_types;
+
+statement ok
+PREPARE p_ts AS SELECT b FROM v_ts WHERE a = $1;
+
+query I
+EXECUTE p_ts(2);
+----
+true
+
+statement ok
+SET VARIABLE dbl = 2.4::DOUBLE;
+
+statement ok
+CREATE VIEW v_dbl AS SELECT a, a < $dbl AS b FROM t_types;
+
+statement ok
+PREPARE p_dbl AS SELECT b FROM v_dbl WHERE a = $1;
+
+query I
+EXECUTE p_dbl(2);
+----
+true
+
+# a view column that the statement does not select needs its variable as well
+statement ok
+CREATE VIEW v_unused AS SELECT 1 AS one, has_error($x) AS r;
+
+statement ok
+PREPARE p_unused AS SELECT one FROM v_unused;
+
+statement ok
+RESET VARIABLE x;
+
+statement error
+EXECUTE p_unused;
+----
+Not all parameters were bound
+
 # the type of the variable can change between two executions
 statement ok
 SET VARIABLE x = [1, 2];

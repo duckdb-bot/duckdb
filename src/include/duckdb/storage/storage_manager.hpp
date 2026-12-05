@@ -171,6 +171,10 @@ public:
 	void CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression) const;
 	//! The same check over every expression of a stored query (a view or a table macro)
 	void CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) const;
+	//! Throws when an entry that is about to be stored (a view, a macro or a trigger) holds a clause that the releases
+	//! reading this storage version do not have, what the file already holds is loaded and replayed as it is
+	//! The info is the one that is written for the entry
+	void CheckStoredEntryIsSupported(const CreateInfo &info) const;
 	bool CompressionIsEnabled() const {
 		return storage_options.compress_in_memory == CompressInMemory::COMPRESS;
 	}

@@ -261,6 +261,18 @@ SELECT count(*), max(column0), max(column1) FROM read_csv('{TEST_DIR}/tied_behin
 ----
 30000	29999	Smith
 
+# a line behind the sample that has only the comma fails the read
+statement ok
+COPY (
+	SELECT CASE WHEN i = 25000 THEN 'Smith, Anna' ELSE i::VARCHAR || ';Doe, John' END AS line
+	FROM range(30000) t(i) ORDER BY i
+) TO '{TEST_DIR}/tied_behind_sample_comma.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*), max(column0), max(column1) FROM read_csv('{TEST_DIR}/tied_behind_sample_comma.csv', header = false);
+----
+Original Line: Smith, Anna
+
 # delimiters that give as many typed columns, the first one stays
 statement ok
 COPY (SELECT 'x' || i::VARCHAR || ';Doe, John' AS line FROM range(2048) t(i) ORDER BY i)

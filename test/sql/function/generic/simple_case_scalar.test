@@ -36,7 +36,7 @@ SELECT count(*) FROM range(CASE random() < 2 WHEN true THEN CASE random() < 2 WH
 ----
 2
 
-# the operand of the inner CASE reads the operand of the outer one
+# the comparisons of a CASE inside an arm read its own operand, which has another value than the outer one
 query I
 SELECT count(*) FROM range(CASE floor(random()) + 5 WHEN 5 THEN CASE floor(random()) + 6 WHEN 5 THEN 1 WHEN 6 THEN 7 END WHEN 6 THEN 4 END);
 ----

@@ -19,6 +19,7 @@ namespace duckdb {
 
 class BoundColumnRefExpression;
 class ConstantExpression;
+class LambdaExpression;
 class LogicalOperator;
 
 //! The keys of an index while they are bound
@@ -29,6 +30,16 @@ struct IndexKeyBinding {
 	bool stored;
 	//! The first cast between BIGNUM and DECIMAL that the engines before wide decimals compute otherwise, if any
 	string legacy_cast;
+};
+
+//! What the bind of a new key finds for a place of the key that could name the row of the table
+struct IndexKeyRowPlace {
+	//! The class of the expression in the place
+	ExpressionClass expression_class = ExpressionClass::INVALID;
+	//! The bind reads the name as the row
+	bool is_row = false;
+	//! The bind reads the name as something else, a column or a parameter of a lambda
+	bool is_other = false;
 };
 
 //! The IndexBinder binds indexes and expressions within index statements.
@@ -51,6 +62,8 @@ public:
 protected:
 	BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth,
 	                          bool root_expression = false) override;
+	BindResult BindMacro(FunctionExpression &function, ScalarMacroCatalogEntry &macro, idx_t depth,
+	                     unique_ptr<ParsedExpression> &expr_ptr) override;
 	string UnsupportedAggregateMessage() override;
 
 private:
@@ -73,8 +86,14 @@ private:
 			       legacy_cast == other.legacy_cast;
 		}
 	};
-	//! Binds a copy of a key in a binder of its own, without a bound key when it does not bind there
-	KeyCopy BindKeyCopy(Binder &key_binder, const ParsedExpression &key, const IndexKeyBinding &key_binding);
+	//! Binds a copy of a key in a binder of its own, without a bound key when it does not bind there. With places,
+	//! the bind records how it resolves the names that are marked in the key
+	KeyCopy BindKeyCopy(Binder &key_binder, const ParsedExpression &key, const IndexKeyBinding &key_binding,
+	                    optional_ptr<vector<IndexKeyRowPlace>> places = nullptr);
+	//! Records how an argument of a macro reads the marked places in it, where the macro is called. A name that a
+	//! lambda in the argument declares is no row there, it is a parameter of that lambda or, with an arrow, could be
+	//! one. Nothing is recorded for the arguments of another macro, which are read where that macro is bound
+	void WatchArgument(const ParsedExpression &expr, vector<reference<const LambdaExpression>> &lambdas);
 
 private:
 	// Only for WAL replay.
@@ -82,6 +101,8 @@ private:
 	optional_ptr<CreateIndexInfo> info;
 	//! The keys being bound, set while BindIndex or BindCreateIndex binds them
 	optional_ptr<IndexKeyBinding> keys;
+	//! The marked places of the key that is bound, set while StoreRowColumns watches a bind
+	optional_ptr<vector<IndexKeyRowPlace>> row_places;
 };
 
 } // namespace duckdb

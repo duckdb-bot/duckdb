@@ -122,6 +122,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
                  PRIVATE api/test_block_allocator_fault_injection.cpp)
   add_dependencies(duckdb_tests_loadable_extension
                    block_allocator_fault_injection)
+  # Fail single allocations of a library function through a replaced operator
+  # new, which serves the library as well.
+  add_executable(block_registration_fault_injection
+                 api/block_registration_fault_injection.cpp)
+  target_link_libraries(block_registration_fault_injection duckdb pthread)
+  set_target_properties(block_registration_fault_injection
+                        PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE)
+  add_dependencies(duckdb_tests_loadable_extension
+                   block_registration_fault_injection)
 endif()
 
 if(TARGET shell)

@@ -193,6 +193,35 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 	return nullptr;
 }
 
+bool ColumnQualifier::IsLambdaParameterReference(ColumnRefExpression &col_ref,
+                                                 const vector<identifier_set_t> &lambda_params) {
+	auto &names = col_ref.ColumnNames();
+	if (names.size() == 1) {
+		return LambdaExpression::IsLambdaParameter(lambda_params, names[0]);
+	}
+	if (!LambdaExpression::IsLambdaParameter(definite_lambda_params, names[0])) {
+		if (!LambdaExpression::IsLambdaParameter(lambda_params, names.back())) {
+			return false;
+		}
+		// an arrow can be the JSON operator, so a name with one of its parameters is still told by the last part
+		return LambdaExpression::IsLambdaParameter(lambda_params, names[0]) ||
+		       !LambdaExpression::IsLambdaParameter(definite_lambda_params, names.back());
+	}
+	// a table with such a column comes first and then a USING column, as they do when the name is bound
+	ErrorData error;
+	if (names.size() == 2) {
+		if (binder.GetMatchingBinding(names[0], names[1], error)) {
+			return false;
+		}
+	} else {
+		idx_t table_index;
+		if (FindTableOfColumn(names, table_index, error)) {
+			return false;
+		}
+	}
+	return !binder.bind_context.GetUsingBinding(names[0]);
+}
+
 void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params,
                                          const bool within_function_expression) {
 	bool next_within_function_expression = false;
@@ -201,7 +230,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 		auto &col_ref = expr->Cast<ColumnRefExpression>();
 
 		// don't qualify lambda parameters
-		if (LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName())) {
+		if (IsLambdaParameterReference(col_ref, lambda_params)) {
 			return;
 		}
 
@@ -390,36 +419,21 @@ void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function,
 	}
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInternal(ColumnRefExpression &col_ref,
-                                                                                    ErrorData &error,
-                                                                                    idx_t &struct_extract_start) {
-	// two or more dots (i.e. "part1.part2.part3.part4...")
-	// the reference can be qualified with an arbitrarily deep catalog/schema path, e.g.:
-	// -> catalog.schema1.schema2...table.column.field...
-	// -> schema1.schema2...table.column.field...
-	// -> catalog.table.column.field...
-	// -> table.column.field...
-	// -> column.field...
-
-	// we always prefer the most top-level view - i.e. we resolve the table as far to the right as possible (so the
-	// leading components are treated as catalog/schema rather than column/struct fields), and within a given table
-	// position we prefer treating the leading component as a catalog over a schema
-	auto &names = col_ref.ColumnNames();
+optional_ptr<Binding> ColumnQualifier::FindTableOfColumn(const vector<Identifier> &names, idx_t &table_index,
+                                                         ErrorData &best_error) {
 	// we could not find the column - remember the most specific error to return. In order of preference:
 	//  2. the table qualification matched a binding, but it has no such column
 	//  1. the table name matches a binding, but the catalog/schema qualification does not
 	//  0. the shallowest "table.column" error (nothing matched)
-	ErrorData best_error;
 	idx_t best_error_priority = 0;
 	// try each possible table position, from the most-qualified (table furthest to the right) to the least
-	for (idx_t table_index = names.size() - 2;; table_index--) {
+	for (table_index = names.size() - 2;; table_index--) {
 		auto &column_name = names[table_index + 1];
 		for (auto &alias : GetTableQualifications(names, table_index)) {
 			ErrorData attempt_error;
 			auto binding = binder.GetMatchingBinding(alias, column_name, attempt_error);
 			if (binding) {
-				struct_extract_start = table_index + 2;
-				return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), column_name);
+				return binding;
 			}
 			idx_t priority = 0;
 			if (TableBindingExists(alias)) {
@@ -438,6 +452,31 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 		if (table_index == 0) {
 			break;
 		}
+	}
+	return nullptr;
+}
+
+unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInternal(ColumnRefExpression &col_ref,
+                                                                                    ErrorData &error,
+                                                                                    idx_t &struct_extract_start) {
+	// two or more dots (i.e. "part1.part2.part3.part4...")
+	// the reference can be qualified with an arbitrarily deep catalog/schema path, e.g.:
+	// -> catalog.schema1.schema2...table.column.field...
+	// -> schema1.schema2...table.column.field...
+	// -> catalog.table.column.field...
+	// -> table.column.field...
+	// -> column.field...
+
+	// we always prefer the most top-level view - i.e. we resolve the table as far to the right as possible (so the
+	// leading components are treated as catalog/schema rather than column/struct fields), and within a given table
+	// position we prefer treating the leading component as a catalog over a schema
+	auto &names = col_ref.ColumnNames();
+	ErrorData best_error;
+	idx_t table_index;
+	auto binding = FindTableOfColumn(names, table_index, best_error);
+	if (binding) {
+		struct_extract_start = table_index + 2;
+		return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), names[table_index + 1]);
 	}
 	// part1 could be a column
 	ErrorData unused_error;

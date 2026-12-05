@@ -1,0 +1,280 @@
+# name: test/sql/function/list/lambdas/lambda_field_name_collisions.test
+# description: Names of several parts inside a lambda when a column or a table has the name of the parameter
+# group: [lambdas]
+
+statement ok
+CREATE TABLE t(x STRUCT(a INT), b INT, g AS (b + 1));
+
+statement ok
+INSERT INTO t(x, b) VALUES ({'a': 99}, 41);
+
+# a field of the parameter is read from the parameter, also next to a struct column of its name
+query I
+SELECT list_transform([{'a': 2}], lambda x: x.a) FROM t;
+----
+[2]
+
+query I
+SELECT list_transform([{'a': {'c': 2}}], lambda x: x.a.c) FROM t;
+----
+[2]
+
+query I
+SELECT list_transform([{'a': [1]}], lambda x: list_transform(x.a, lambda y: y + 1)) FROM t;
+----
+[[2]]
+
+query I
+SELECT count(*) FROM t WHERE list_transform([{'a': 2}], lambda x: x.a) = [2];
+----
+1
+
+query I
+SELECT list_transform([{'a': 2}], lambda x: x.a) FROM t GROUP BY x;
+----
+[2]
+
+query I
+SELECT count(*) FROM t GROUP BY x HAVING list_transform([{'a': 2}], lambda x: x.a) = [2];
+----
+1
+
+query I
+SELECT count(*) FROM t GROUP BY ALL HAVING list_transform([{'a': 2}], lambda x: x.a) = [2];
+----
+1
+
+query I
+SELECT row_number() OVER () FROM t QUALIFY list_transform([{'a': 2}], lambda x: x.a) = [2];
+----
+1
+
+query I
+SELECT i FROM (VALUES (1, {'a': 98}), (2, {'a': 99})) v(i, x) ORDER BY list_transform([{'a': -i}], lambda x: x.a);
+----
+2
+1
+
+# and in DISTINCT ON, in the arguments of an aggregate or a window function and in the ORDER BY of an aggregate
+query I
+SELECT count(*)
+FROM (SELECT DISTINCT ON (list_transform([{'a': 0}], lambda x: x.a)) i
+      FROM (VALUES (1, {'a': 98}), (2, {'a': 99})) v(i, x));
+----
+1
+
+query II
+SELECT sum(list_transform([{'a': i}], lambda x: x.a)[1]), list(i ORDER BY list_transform([{'a': -i}], lambda x: x.a)[1])
+FROM (VALUES (1, {'a': 98}), (2, {'a': 99})) v(i, x);
+----
+3	[2, 1]
+
+query II
+SELECT i, sum(list_transform([{'a': i}], lambda x: x.a)[1]) OVER ()
+FROM (VALUES (1, {'a': 98}), (2, {'a': 99})) v(i, x)
+ORDER BY i;
+----
+1	3
+2	3
+
+# a group that is the lambda matches the same lambda in the select list
+query II
+SELECT list_transform([{'a': 2}], lambda x: x.a), count(*) FROM t GROUP BY list_transform([{'a': 2}], lambda x: x.a);
+----
+[2]	1
+
+# a CTE, a view, a table macro and a prepared statement read the field from the parameter too
+query I
+WITH field_cte AS (SELECT list_transform([{'a': 2}], lambda x: x.a) AS l FROM t) SELECT l FROM field_cte;
+----
+[2]
+
+statement ok
+CREATE VIEW field_view AS SELECT list_transform([{'a': 2}], lambda x: x.a) AS l FROM t;
+
+query I
+SELECT l FROM field_view;
+----
+[2]
+
+statement ok
+CREATE MACRO field_macro() AS TABLE SELECT list_transform([{'a': 2}], lambda x: x.a) AS l FROM t;
+
+query I
+SELECT l FROM field_macro();
+----
+[2]
+
+statement ok
+PREPARE field_statement AS SELECT list_transform([{'a': ?}], lambda x: x.a) FROM t;
+
+query I
+EXECUTE field_statement(2);
+----
+[2]
+
+# a function that the parser rewrites and that is called on the field takes the field of the parameter
+query I
+SELECT list_transform([{'a': 2}], lambda x: x.a.ifnull(0)) FROM t;
+----
+[2]
+
+# the subscript reads the parameter and the name with its table reads the column
+query II
+SELECT list_transform([{'a': 2}], lambda x: x['a']), list_transform([{'a': 2}], lambda x: t.x.a) FROM t;
+----
+[2]	[99]
+
+# a parameter without such a field is not replaced by the column of the same query
+statement error
+SELECT list_transform([1], lambda x: x.a) FROM t;
+----
+Cannot extract field 'a' from expression "x"
+
+statement error
+SELECT list_transform([{'b': 1}], lambda x: x.a) FROM t;
+----
+Could not find key "a" in struct
+
+# an aggregate cannot read a lambda parameter, so one over the column takes the name with its table
+statement error
+SELECT list_transform([{'a': 2}], lambda x: sum(x.a)) FROM t;
+----
+aggregate functions cannot reference lambda parameters
+
+query I
+SELECT list_transform([{'a': 2}], lambda x: sum(t.x.a)) FROM t;
+----
+[99]
+
+# and so does a window function over the column
+query I
+SELECT list_transform([{'a': 2}], lambda x: sum(t.x.a) OVER ()) FROM t;
+----
+[99]
+
+# the column of that name can have any type
+query I
+SELECT list_transform([{'a': 2}], lambda x: x.a) FROM (SELECT {'b': 99} AS x);
+----
+[2]
+
+query I
+SELECT list_transform([{'a': 2}], lambda x: x.a) FROM (SELECT 'plain' AS x);
+----
+[2]
+
+# columns of several tables with the name of the parameter do not make the field ambiguous
+query I
+SELECT list_transform([{'a': {'x': 2}}], lambda x: x.a.x) FROM (SELECT 1 x) p, (SELECT 2 x) q;
+----
+[2]
+
+# a column whose last part has the name of the parameter stays a column
+query I
+SELECT list_transform([2], lambda b: b + t.b) FROM t;
+----
+[43]
+
+query I
+SELECT list_transform([2], lambda b: b + t.b) FROM t GROUP BY b;
+----
+[43]
+
+query I
+SELECT count(*) FROM t GROUP BY b HAVING list_transform([2], lambda b: b + t.b) = [43];
+----
+1
+
+query I
+SELECT count(*) FROM t GROUP BY g HAVING list_transform([2], lambda g: g + t.g) = [44];
+----
+1
+
+query I
+SELECT count(*) FROM t GROUP BY ALL HAVING list_transform([2], lambda g: g + t.g) = [44];
+----
+1
+
+# a macro parameter can have the name of the lambda parameter, and its field the name of a lambda parameter
+statement ok
+CREATE MACRO parameter_field(x) AS list_transform([{'a': 2}], lambda x: x.a);
+
+query I
+SELECT parameter_field({'a': 5});
+----
+[2]
+
+statement ok
+CREATE MACRO field_of_parameter(l, s) AS list_transform(l, lambda a: a + s.a);
+
+query I
+SELECT field_of_parameter([1], {'a': 5});
+----
+[6]
+
+# a table with the name of the parameter comes first
+statement ok
+CREATE TABLE x(a INT, s STRUCT(b INT));
+
+statement ok
+INSERT INTO x VALUES (1, {'b': 5});
+
+query II
+SELECT list_transform([10], lambda x: x + x.a), list_transform([10], lambda x: x + x.s.b) FROM x;
+----
+[11]	[15]
+
+query II
+SELECT x.a, list_transform([10], lambda x: x + x.a) FROM x GROUP BY x.a;
+----
+1	[11]
+
+query I
+SELECT count(*) FROM x GROUP BY x.a HAVING list_transform([10], lambda x: x + x.a) = [11];
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT 1 AS a) x GROUP BY x.a HAVING list_transform([10], lambda x: x + x.a) = [11];
+----
+1
+
+# also when USING columns have that name
+query I
+SELECT list_transform([2], lambda x: x + x.a)
+FROM (SELECT 1 x) p JOIN (SELECT 1 x) q USING (x),
+     (SELECT 1 x) r JOIN (SELECT 1 x) s USING (x),
+     (SELECT 3 a) x;
+----
+[5]
+
+# without such a table a USING column of that name comes before the parameter
+query I
+SELECT count(*)
+FROM (SELECT {'a': 99} x) p JOIN (SELECT {'a': 99} x) q USING (x)
+GROUP BY x
+HAVING list_transform([{'a': 2}], lambda x: x.a) = [99];
+----
+1
+
+# the whole name is a table in a nested schema, which needs storage v2 and so lives in an attached in-memory database
+statement ok
+ATTACH ':memory:' AS nested_db;
+
+statement ok
+CREATE SCHEMA nested_db.x;
+
+statement ok
+CREATE SCHEMA nested_db.x.a;
+
+statement ok
+CREATE TABLE nested_db.x.a.x(c INT);
+
+statement ok
+INSERT INTO nested_db.x.a.x VALUES (99);
+
+query I
+SELECT list_transform([{'a': {'x': 2}}], lambda x: x.a.x) FROM nested_db.x.a.x;
+----
+[2]

@@ -119,6 +119,7 @@
         "test/sql/function/list/lambdas/arrow/arrow_storage_before_v2.test",
         "test/sql/function/list/lambdas/arrow/expression_iterator_cases_deprecated.test",
         "test/sql/function/list/lambdas/arrow/filter_deprecated.test",
+        "test/sql/function/list/lambdas/arrow/lambda_field_name_collisions_deprecated.test",
         "test/sql/function/list/lambdas/arrow/lambda_scope_deprecated.test",
         "test/sql/function/list/lambdas/arrow/lambdas_and_functions_deprecated.test",
         "test/sql/function/list/lambdas/arrow/lambdas_and_group_by_deprecated.test",

@@ -124,6 +124,19 @@ SELECT nextval('h.outer_s."in.ner"."seq d"');
 ----
 does not exist
 
+# a sequence in the schema a session starts in does not become its own owner
+
+statement ok
+CREATE SEQUENCE seq_self;
+
+statement error
+ALTER SEQUENCE seq_self OWNED BY seq_self;
+----
+"seq_self" can not become its own owner
+
+statement ok
+DROP SEQUENCE seq_self;
+
 # an owner without a schema is looked up in the current schema, as a table reference is
 
 statement ok
@@ -250,6 +263,44 @@ query I
 SELECT count(*) FROM duckdb_sequences() WHERE sequence_name IN ('seq_j', 'seq_k');
 ----
 0
+
+# a nested schema path without a database starts at the root of the database of the sequence
+
+statement ok
+CREATE TABLE h.outer_s.inner_s.q (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.outer_s.inner_s.seq_q;
+
+statement ok
+ALTER SEQUENCE h.outer_s.inner_s.seq_q OWNED BY outer_s.inner_s.q;
+
+statement ok
+DROP TABLE h.outer_s.inner_s.q;
+
+statement error
+SELECT nextval('h.outer_s.inner_s.seq_q');
+----
+Sequence with name seq_q does not exist
+
+# a single qualifier that names the database of the sequence finds the owner in the default schema of that database
+
+statement ok
+CREATE TABLE h.main.r (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.s.seq_r;
+
+statement ok
+ALTER SEQUENCE h.s.seq_r OWNED BY h.r;
+
+statement ok
+DROP TABLE h.main.r;
+
+statement error
+SELECT nextval('h.s.seq_r');
+----
+Sequence with name seq_r does not exist
 
 # an owner that does not exist
 
@@ -391,3 +442,36 @@ statement error
 SELECT nextval('h.outer_s.inner_s.seq_m');
 ----
 Sequence with name seq_m does not exist
+
+# the copy of a statement names the same sequence
+
+statement ok
+CREATE TABLE h.inner_s.u (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.outer_s.inner_s.seq_u;
+
+statement ok
+CREATE SEQUENCE h.inner_s.seq_u;
+
+statement ok
+SET debug_verify_statement = 'copy_statement';
+
+statement ok
+ALTER SEQUENCE h.outer_s.inner_s.seq_u OWNED BY h.inner_s.u;
+
+statement ok
+RESET debug_verify_statement;
+
+statement ok
+DROP TABLE h.inner_s.u;
+
+statement error
+SELECT nextval('h.outer_s.inner_s.seq_u');
+----
+Sequence with name seq_u does not exist
+
+query I
+SELECT nextval('h.inner_s.seq_u');
+----
+1

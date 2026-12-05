@@ -251,19 +251,27 @@ bool CatalogSet::AlterOwnership(CatalogTransaction transaction, ChangeOwnershipI
 		return false;
 	}
 	optional_ptr<CatalogEntry> owner_entry;
-	auto schema = catalog.GetSchema(transaction, info.owner_schema, OnEntryNotFound::RETURN_NULL);
+	auto &owner_catalog = info.owner.Catalog();
+	auto owner_schema_path = info.owner.SchemaPath();
+	if (owner_schema_path.empty()) {
+		// an owner that was not bound has no schema
+		owner_schema_path.push_back(Identifier::DefaultSchema());
+	}
+	optional_ptr<SchemaCatalogEntry> schema;
+	if (owner_catalog.empty() || owner_catalog == catalog.GetName()) {
+		schema = catalog.GetSchema(transaction, owner_schema_path, OnEntryNotFound::RETURN_NULL);
+	}
 	if (schema) {
 		vector<CatalogType> entry_types {CatalogType::TABLE_ENTRY, CatalogType::SEQUENCE_ENTRY};
 		for (auto entry_type : entry_types) {
-			owner_entry = schema->GetEntry(transaction, entry_type, info.owner_name);
+			owner_entry = schema->GetEntry(transaction, entry_type, info.owner.Name());
 			if (owner_entry) {
 				break;
 			}
 		}
 	}
 	if (!owner_entry) {
-		throw CatalogException("CatalogElement \"%s.%s\" does not exist!", info.owner_schema.GetIdentifierName(),
-		                       info.owner_name.GetIdentifierName());
+		throw CatalogException("CatalogElement \"%s\" does not exist!", info.owner.ToString());
 	}
 	write_lock.unlock();
 	catalog.GetDependencyManager()->AddOwnership(transaction, *owner_entry, *entry);

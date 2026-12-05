@@ -1,0 +1,50 @@
+# name: test/sql/copy/csv/sniffer_comment_flag_of_earlier_chunk.test
+# description: A comment line does not switch off the column check for the row at its position in later chunks
+# group: [csv]
+
+# line 100 is a comment and line 2148, at the same position of the second chunk, has three values with the comma
+statement ok
+COPY (SELECT CASE WHEN i = 100 THEN '# a comment' WHEN i = 2148 THEN 'a,b;c,d' ELSE 'a,b;c' END AS line FROM range(1, 4001) t(i) ORDER BY i) TO '{TEST_DIR}/comment_slot_2148.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TT
+SELECT Delimiter, Comment FROM sniff_csv('{TEST_DIR}/comment_slot_2148.csv', header = false);
+----
+;	#
+
+query III
+SELECT count(*), count(DISTINCT column0), count(DISTINCT column1) FROM read_csv('{TEST_DIR}/comment_slot_2148.csv', header = false);
+----
+3999	1	2
+
+# the same position of the third chunk
+statement ok
+COPY (SELECT CASE WHEN i = 100 THEN '# a comment' WHEN i = 4196 THEN 'a,b;c,d' ELSE 'a,b;c' END AS line FROM range(1, 6001) t(i) ORDER BY i) TO '{TEST_DIR}/comment_slot_4196.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TI
+SELECT Delimiter, count(*) FROM sniff_csv('{TEST_DIR}/comment_slot_4196.csv', header = false), read_csv('{TEST_DIR}/comment_slot_4196.csv', header = false) GROUP BY ALL;
+----
+;	5999
+
+# the comment character given by the user
+query TI
+SELECT Delimiter, count(*) FROM sniff_csv('{TEST_DIR}/comment_slot_2148.csv', header = false, comment = '#'), read_csv('{TEST_DIR}/comment_slot_2148.csv', header = false, comment = '#') GROUP BY ALL;
+----
+;	3999
+
+# one line later the row was always checked
+statement ok
+COPY (SELECT CASE WHEN i = 100 THEN '# a comment' WHEN i = 2149 THEN 'a,b;c,d' ELSE 'a,b;c' END AS line FROM range(1, 4001) t(i) ORDER BY i) TO '{TEST_DIR}/comment_slot_2149.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TI
+SELECT Delimiter, count(*) FROM sniff_csv('{TEST_DIR}/comment_slot_2149.csv', header = false), read_csv('{TEST_DIR}/comment_slot_2149.csv', header = false) GROUP BY ALL;
+----
+;	3999
+
+# a comment line of a later chunk is still no row
+statement ok
+COPY (SELECT CASE WHEN i IN (100, 2148, 3000) THEN '# a comment' ELSE 'a,b' END AS line FROM range(1, 4001) t(i) ORDER BY i) TO '{TEST_DIR}/comments_in_two_chunks.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TTI
+SELECT Delimiter, Comment, count(*) FROM sniff_csv('{TEST_DIR}/comments_in_two_chunks.csv', header = false), read_csv('{TEST_DIR}/comments_in_two_chunks.csv', header = false) GROUP BY ALL;
+----
+,	#	3997

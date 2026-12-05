@@ -152,6 +152,8 @@ public:
 	Identifier GetName() const;
 	//! Returns the physical index type.
 	string GetIndexType() const;
+	//! Returns whether the storage of an unbound index is the root block pointer of an older file.
+	bool HasOldStorage() const;
 	//! Returns whether an unbound index has buffered WAL operations.
 	bool HasBufferedReplays() const;
 	//! Destroys the physical index.

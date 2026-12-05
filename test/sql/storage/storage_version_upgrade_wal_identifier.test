@@ -1,0 +1,103 @@
+# name: test/sql/storage/storage_version_upgrade_wal_identifier.test
+# description: A WAL written after the checkpoint of a storage version upgrade still matches the database file
+# group: [storage]
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+# a file created with a storage version below v1.2.0 gets a new main header at the checkpoint of the upgrade
+foreach target v1.2.0 v1.3.0 v1.4.0 v1.5.0 v2.0.0 v2.1.0
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_wal_identifier_{target}.db' AS db (STORAGE_VERSION 'v1.0.0');
+
+statement ok
+CREATE TABLE db.log(i INTEGER);
+
+statement ok
+INSERT INTO db.log VALUES (1);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_wal_identifier_{target}.db' AS db (STORAGE_VERSION '{target}');
+
+statement ok
+INSERT INTO db.log VALUES (2);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+INSERT INTO db.log VALUES (3);
+
+statement ok
+DETACH db
+
+# the last commit is only in the WAL
+statement ok
+ATTACH '{TEST_DIR}/upgrade_wal_identifier_{target}.db' AS db;
+
+query I
+SELECT i FROM db.log ORDER BY i;
+----
+1
+2
+3
+
+# every later checkpoint of the session that upgraded the file writes the main header again
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_wal_identifier_again_{target}.db' AS db (STORAGE_VERSION 'v1.0.0');
+
+statement ok
+CREATE TABLE db.log(i INTEGER);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_wal_identifier_again_{target}.db' AS db (STORAGE_VERSION '{target}');
+
+statement ok
+INSERT INTO db.log VALUES (1);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+INSERT INTO db.log VALUES (2);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+INSERT INTO db.log VALUES (3);
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/upgrade_wal_identifier_again_{target}.db' AS db;
+
+query II
+SELECT count(*), sum(i) FROM db.log;
+----
+3	6
+
+statement ok
+DETACH db
+
+endloop

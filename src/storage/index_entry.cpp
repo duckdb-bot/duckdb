@@ -404,6 +404,14 @@ string IndexEntry::GetIndexType() const {
 	return owned_index->GetIndexType();
 }
 
+bool IndexEntry::HasOldStorage() const {
+	auto entry_lock = lock.GetSharedLock();
+	if (!owned_index || owned_index->IsBound()) {
+		return false;
+	}
+	return owned_index->Cast<UnboundIndex>().GetStorageInfo().root_block_ptr.IsValid();
+}
+
 bool IndexEntry::HasBufferedReplays() const {
 	auto entry_lock = lock.GetSharedLock();
 	if (!owned_index || owned_index->IsBound()) {

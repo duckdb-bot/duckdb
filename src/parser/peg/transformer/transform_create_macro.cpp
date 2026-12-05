@@ -10,6 +10,9 @@ unique_ptr<CreateStatement> PEGTransformerFactory::TransformCreateMacroStmt(
     PEGTransformer &transformer, const bool &macro_or_function, const optional<bool> &if_not_exists,
     const QualifiedName &qualified_name, vector<unique_ptr<MacroFunction>> macro_definition) {
 	auto result = make_uniq<CreateStatement>();
+	if (qualified_name.Name().empty()) {
+		throw ParserException("Empty macro name not supported");
+	}
 	auto info = make_uniq<CreateMacroInfo>(CatalogType::MACRO_ENTRY);
 
 	info->SetQualifiedName(qualified_name);

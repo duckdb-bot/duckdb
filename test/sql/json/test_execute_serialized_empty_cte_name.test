@@ -1,0 +1,65 @@
+# name: test/sql/json/test_execute_serialized_empty_cte_name.test
+# description: A deserialized statement cannot hold a CTE with an empty name
+# group: [json]
+
+require json
+
+# the statement as the parser makes it
+query I
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('WITH c AS (SELECT 1 AS a) SELECT * FROM c'));
+----
+1
+
+# the same statement with the name of the CTE taken out
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('WITH c AS (SELECT 1 AS a) SELECT * FROM c')::VARCHAR, '"c"', '""'));
+----
+Binder Error: CTE name cannot be empty
+
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('WITH c AS (SELECT 1 AS a) SELECT a FROM c')::VARCHAR, '"c"', '""'));
+----
+Binder Error: CTE name cannot be empty
+
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('WITH RECURSIVE c AS (SELECT 1 AS a UNION ALL SELECT a + 1 FROM c WHERE a < 3) SELECT * FROM c')::VARCHAR, '"c"', '""'));
+----
+Binder Error: CTE name cannot be empty
+
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('WITH RECURSIVE c(a) USING KEY(a) AS (SELECT 1 UNION SELECT 2) SELECT * FROM c')::VARCHAR, '"c"', '""'));
+----
+Binder Error: CTE name cannot be empty
+
+# the recursive node carries the name a second time
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('WITH RECURSIVE c(a) USING KEY(a) AS (SELECT 1 UNION SELECT 2) SELECT * FROM c')::VARCHAR, '"cte_name":"c"', '"cte_name":""'));
+----
+Binder Error: CTE name cannot be empty
+
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('WITH RECURSIVE c AS (SELECT 1 AS a UNION ALL SELECT a + 1 FROM c WHERE a < 3) SELECT * FROM c')::VARCHAR, '"cte_name":"c"', '"cte_name":""'));
+----
+Binder Error: CTE name cannot be empty
+
+# also when the CTE is read with an alias or not read
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('WITH RECURSIVE c(a) USING KEY(a) AS (SELECT 1 UNION SELECT 2) SELECT x.a FROM c AS x')::VARCHAR, '"c"', '""'));
+----
+Binder Error: CTE name cannot be empty
+
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('WITH c AS (SELECT 1 AS a) SELECT x.a FROM c AS x')::VARCHAR, '"c"', '""'));
+----
+Binder Error: CTE name cannot be empty
+
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('WITH c AS (SELECT 1 AS a) SELECT 42')::VARCHAR, '"c"', '""'));
+----
+Binder Error: CTE name cannot be empty
+
+query I
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('WITH RECURSIVE c(a) USING KEY(a) AS (SELECT 1 UNION SELECT 2) SELECT * FROM c ORDER BY ALL'));
+----
+1
+2

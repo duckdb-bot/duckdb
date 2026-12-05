@@ -69,3 +69,98 @@ CREATE OR REPLACE MACRO foo(bar) AS (SELECT apply([bar], x -> 0));
 statement ok
 SELECT foo(v) FROM (SELECT 0 AS v);
 
+
+# a name in a macro argument refers to what it refers to at the macro call, also in an arrow lambda of the macro
+
+statement ok
+CREATE TABLE c AS SELECT 100 AS x;
+
+statement ok
+CREATE MACRO addn_arrow(l, n) AS list_transform(l, x -> x + n);
+
+query II
+SELECT addn_arrow([1, 2], x), (SELECT count(*) FROM c WHERE addn_arrow([1, 2], x) = [101, 102]) FROM c;
+----
+[101, 102]	1
+
+statement ok
+CREATE MACRO keepn_arrow(l, n) AS list_filter(l, x -> x < n);
+
+query I
+SELECT count(*) FROM c WHERE keepn_arrow([1, 200], x) = [1];
+----
+1
+
+statement ok
+CREATE MACRO sumn_arrow(l, n) AS list_reduce(l, (acc, x) -> acc + x + n);
+
+query I
+SELECT count(*) FROM c WHERE sumn_arrow([1, 2], x) = 103;
+----
+1
+
+statement ok
+CREATE MACRO nested_arrow(l, n) AS list_transform(l, x -> list_transform([x], x -> x + n)[1]);
+
+query I
+SELECT count(*) FROM c WHERE nested_arrow([1, 2], x) = [101, 102];
+----
+1
+
+statement ok
+CREATE MACRO inv_arrow(n) AS invoke(x -> x + n, 1);
+
+query I
+SELECT count(*) FROM c WHERE inv_arrow(x) = 101;
+----
+1
+
+# the parameter of an arrow lambda around the call
+
+query I
+SELECT list_transform([10, 20], x -> addn_arrow([1, 2], x));
+----
+[[11, 12], [21, 22]]
+
+# an arrow lambda as argument
+
+statement ok
+CREATE MACRO applyn(l, f) AS list_transform(l, lambda x: list_transform([x], f)[1]);
+
+query I
+SELECT count(*) FROM c WHERE applyn([1, 2], y -> y + x) = [101, 102];
+----
+1
+
+require json
+
+# an arrow that is the JSON operator keeps the name on its left
+
+statement ok
+CREATE TABLE js AS SELECT '{"k": 1}'::JSON AS x;
+
+statement ok
+CREATE MACRO in_function(x) AS json_extract_string(x -> 'k', '$');
+
+query I
+SELECT count(*) FROM js WHERE in_function(x) = '1';
+----
+1
+
+# that macro leaves its x on the left of the arrow as it is written, which keeps the name for the cases below
+
+statement ok
+DROP MACRO in_function;
+
+query I
+SELECT count(*) FROM js WHERE addn_arrow([1, 2], (x -> 'k')::INTEGER) = [2, 3];
+----
+1
+
+statement ok
+CREATE MACRO json_in_arrow(l, n) AS list_transform(l, x -> (x -> 'k')::INTEGER + n);
+
+query I
+SELECT count(*) FROM c WHERE json_in_arrow(['{"k": 1}'::JSON], x) = [101];
+----
+1

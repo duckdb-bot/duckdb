@@ -175,6 +175,126 @@ SELECT i, j, k FROM d.idx_tbl WHERE i = 11;
 statement ok
 DETACH d;
 
+# an explicit checkpoint before the first write finds an empty write-ahead log and binds nothing
+unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/index_checkpoint_empty_log.db
+
+statement ok
+ATTACH '{TEST_DIR}/index_checkpoint_empty_log.db' AS d;
+
+statement ok
+CHECKPOINT d;
+
+statement ok
+CREATE TABLE d.other AS SELECT 1 AS x;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/index_checkpoint_empty_log.db' AS d;
+
+query III
+SELECT i, j, k FROM d.idx_tbl WHERE i = 11;
+----
+11	22	31
+
+statement ok
+DETACH d;
+
+# closing the database without a DETACH has no connection either
+unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/index_checkpoint_close.db
+
+statement ok
+ATTACH '{TEST_DIR}/index_checkpoint_close.db' AS d;
+
+statement ok
+CREATE TABLE d.other AS SELECT 1 AS x;
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/index_checkpoint_close.db' AS d;
+
+query III
+SELECT i, j, k FROM d.idx_tbl WHERE i = 11;
+----
+11	22	31
+
+query I
+SELECT x FROM d.other;
+----
+1
+
+statement ok
+DETACH d;
+
+# a read-only session finds the write and the index data, and so does the session after it
+unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/index_checkpoint_read_only.db
+
+statement ok
+ATTACH '{TEST_DIR}/index_checkpoint_read_only.db' AS d;
+
+statement ok
+CREATE TABLE d.other AS SELECT 1 AS x;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/index_checkpoint_read_only.db' AS d (READ_ONLY);
+
+query III
+SELECT i, j, k FROM d.idx_tbl WHERE i = 11;
+----
+11	22	31
+
+query I
+SELECT x FROM d.other;
+----
+1
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/index_checkpoint_read_only.db' AS d;
+
+query III
+SELECT i, j, k FROM d.idx_tbl WHERE i = 11;
+----
+11	22	31
+
+query I
+SELECT x FROM d.other;
+----
+1
+
+statement ok
+DETACH d;
+
+# a new column of the indexed table binds nothing
+unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/index_checkpoint_add_column.db
+
+statement ok
+ATTACH '{TEST_DIR}/index_checkpoint_add_column.db' AS d;
+
+statement ok
+ALTER TABLE d.idx_tbl ADD COLUMN c INTEGER;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/index_checkpoint_add_column.db' AS d;
+
+query IIII
+SELECT i, j, k, c FROM d.idx_tbl WHERE i = 11;
+----
+11	22	31	NULL
+
+statement ok
+DETACH d;
+
 # a checkpoint that a commit starts has a connection and binds the indexes first
 unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/index_checkpoint_commit.db
 

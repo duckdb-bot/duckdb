@@ -548,9 +548,13 @@ l	['((a + d.main.keys_row_either(d.main.keys_row_through(struct_pack(a := z.a)))
 statement ok
 DETACH d;
 
-# in an argument that a macro drops, no bind reads a name, so the row and a call of unnest on its name stay as written
+# in an argument that a macro drops, no bind reads a name, so the row and a call of unnest on its name stay as written.
+# The choice of a macro with a typed parameter binds the argument, so the row is the struct there and the call stays
 statement ok
 CREATE MACRO keys_row_first(x, y) AS x;
+
+statement ok
+CREATE MACRO keys_row_typed_first(x INTEGER, y) AS x;
 
 statement ok
 CREATE TABLE keys_row_unnest (a INTEGER);
@@ -561,10 +565,18 @@ CREATE INDEX keys_row_unnest_index ON keys_row_unnest ((keys_row_first(a, keys_r
 statement ok
 CREATE INDEX keys_row_dropped_index ON keys_row_unnest ((keys_row_first(a, keys_row_unnest)));
 
+statement ok
+CREATE INDEX keys_row_typed_unnest_index ON keys_row_unnest ((keys_row_typed_first(a, keys_row_unnest.unnest())));
+
+statement ok
+CREATE INDEX keys_row_typed_dropped_index ON keys_row_unnest ((keys_row_typed_first(a, keys_row_unnest)));
+
 query II
 SELECT index_name, expressions FROM duckdb_indexes() WHERE table_name = 'keys_row_unnest' ORDER BY index_name;
 ----
 keys_row_dropped_index	['(keys_row_first(a, keys_row_unnest))']
+keys_row_typed_dropped_index	['(keys_row_typed_first(a, struct_pack(a := keys_row_unnest.a)))']
+keys_row_typed_unnest_index	['(keys_row_typed_first(a, keys_row_unnest.unnest()))']
 keys_row_unnest_index	['(keys_row_first(a, keys_row_unnest.unnest()))']
 
 statement ok
@@ -572,6 +584,9 @@ DROP TABLE keys_row_unnest;
 
 statement ok
 DROP MACRO keys_row_first;
+
+statement ok
+DROP MACRO keys_row_typed_first;
 
 # keys that do not name the row are stored as they are written
 statement ok

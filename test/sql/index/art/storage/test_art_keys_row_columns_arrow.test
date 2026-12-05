@@ -234,3 +234,50 @@ DETACH d;
 
 statement ok
 DROP MACRO keys_row_arrow_inner;
+
+# the row in a call on a parameter of a lambda, in an argument that a macro reads for its type alone. The parameter
+# has the name of the database, and only the binder that binds the lambda reads the call as one on the parameter
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_lambda_receiver.db' AS d (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER);
+
+statement ok
+CREATE MACRO d.main.keys_row_arrow_pick(x STRUCT(a INTEGER)[][]) AS 1, (x) AS 2;
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((a + d.main.keys_row_arrow_pick(list_transform([NULL], lambda d: d.list_value(t)))));
+
+statement ok
+INSERT INTO d.main.t VALUES (10), (30);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN t INTEGER;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_lambda_receiver.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (10, 5);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+DELETE FROM d.main.t WHERE a = 30;
+
+query II
+SELECT * FROM d.main.t;
+----
+10	NULL
+
+query I
+SELECT expressions FROM duckdb_indexes() WHERE database_name = 'd';
+----
+['((a + d.main.keys_row_arrow_pick(list_transform(list_value(NULL), (lambda d: d.list_value(struct_pack(a := t.a)))))))']
+
+statement ok
+DETACH d;

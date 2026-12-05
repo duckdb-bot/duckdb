@@ -15,6 +15,7 @@
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -598,6 +599,10 @@ static bool NamesRowOnItsOwn(Binder &key_binder, const ParsedExpression &expr) {
 	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto call = expr.Copy();
 		auto &function = call->Cast<FunctionExpression>();
+		if (ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+			// the binder does not resolve the qualifier of such a call
+			return false;
+		}
 		const auto argument_count = function.GetArguments().size();
 		qualifier.QualifyFunction(function);
 		if (function.GetArguments().size() != argument_count + 1) {
@@ -661,9 +666,11 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 	key_binder->EntryRetriever().SetCallback(nullptr);
 	vector<Identifier> names;
 	vector<LogicalType> types;
+	child_list_t<LogicalType> row_columns;
 	for (auto &column : table_entry.GetColumns().Logical()) {
 		names.push_back(column.Name());
 		types.push_back(column.Type());
+		row_columns.emplace_back(column.Name(), column.Type());
 	}
 	vector<ColumnIndex> bound_column_ids;
 	unique_ptr<ParsedExpression> row;
@@ -702,6 +709,26 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 	}
 	// An expression that an index key cannot hold, so the bind of a key raises wherever it reads this marker
 	const WindowExpression marker(INVALID_CATALOG, INVALID_SCHEMA, "row_number");
+	// Values that have the type of the row and another type, for a bind that reads the type of a name alone
+	unique_ptr<ParsedExpression> row_type_marker;
+	unique_ptr<ParsedExpression> other_type_marker;
+	try {
+		row_type_marker = make_uniq<CastExpression>(LogicalType::STRUCT(std::move(row_columns)),
+		                                            ConstantExpression::FromValue(Value()));
+		other_type_marker = make_uniq<CastExpression>(LogicalType::INTERVAL, ConstantExpression::FromValue(Value()));
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		switch (error.Type()) {
+		case ExceptionType::FATAL:
+		case ExceptionType::INTERRUPT:
+		case ExceptionType::OUT_OF_MEMORY:
+			throw;
+		default:
+			// a row with a type that cannot be written, the type of a name is not asked for then
+			row_type_marker.reset();
+			break;
+		}
+	}
 	for (idx_t i = 0; i < info.expressions.size(); i++) {
 		if (candidates[i].empty()) {
 			continue;
@@ -738,8 +765,23 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 			auto marked = stored->Copy();
 			ReplaceRowName(ExpressionAt(marked, place), marker.Copy());
 			if (BindKeyCopy(*key_binder, *marked, key_binding).Equals(written)) {
-				// the bind does not read this name
-				continue;
+				// The bind does not read the value of this name. It can still read its type, as the choice of a
+				// macro by the types of its arguments does
+				if (!row_type_marker) {
+					continue;
+				}
+				auto other_type = stored->Copy();
+				ReplaceRowName(ExpressionAt(other_type, place), other_type_marker->Copy());
+				if (BindKeyCopy(*key_binder, *other_type, key_binding).Equals(written)) {
+					// the bind does not read this name
+					continue;
+				}
+				auto row_type = stored->Copy();
+				ReplaceRowName(ExpressionAt(row_type, place), row_type_marker->Copy());
+				if (!BindKeyCopy(*key_binder, *row_type, key_binding).Equals(written)) {
+					// the type that the bind reads is not the type of the row
+					continue;
+				}
 			}
 			auto with_row = stored->Copy();
 			ReplaceRowName(ExpressionAt(with_row, place), row->Copy());

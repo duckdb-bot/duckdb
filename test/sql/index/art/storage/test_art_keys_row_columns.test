@@ -422,6 +422,98 @@ SELECT expressions FROM duckdb_indexes() WHERE index_name = 'keys_row_named_inde
 statement ok
 DROP TABLE keys_row_named;
 
+# the row as an argument that a macro reads for its type alone, with one macro and with a choice between two
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_typed.db' AS d;
+
+statement ok
+CREATE MACRO d.main.keys_row_typed(x STRUCT(a INTEGER)) AS 1;
+
+statement ok
+CREATE MACRO d.main.keys_row_either(x STRUCT(a INTEGER)) AS 1, (x) AS 2;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER);
+
+statement ok
+CREATE TABLE d.main.u (a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((a + d.main.keys_row_typed(t)));
+
+statement ok
+CREATE UNIQUE INDEX j ON d.main.u ((a + d.main.keys_row_either(u)));
+
+statement ok
+INSERT INTO d.main.t VALUES (1), (2);
+
+statement ok
+INSERT INTO d.main.u VALUES (1), (2);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN t INTEGER;
+
+statement ok
+ALTER TABLE d.main.u ADD COLUMN u INTEGER;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_typed.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, 5);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement error
+INSERT INTO d.main.u VALUES (1, 5);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO d.main.t VALUES (3, 5);
+
+statement ok
+INSERT INTO d.main.u VALUES (3, 5);
+
+statement ok
+DELETE FROM d.main.t WHERE a = 2;
+
+statement ok
+DELETE FROM d.main.u WHERE a = 2;
+
+query II
+SELECT index_name, expressions FROM duckdb_indexes() WHERE database_name = 'd' ORDER BY index_name;
+----
+i	['((a + d.main.keys_row_typed(struct_pack(a := t.a))))']
+j	['((a + d.main.keys_row_either(struct_pack(a := u.a))))']
+
+statement ok
+DETACH d;
+
+# a call whose qualifier the binder does not resolve, in an argument that a macro drops
+statement ok
+CREATE MACRO keys_row_first(x, y) AS x;
+
+statement ok
+CREATE TABLE keys_row_unnest (a INTEGER);
+
+statement ok
+CREATE INDEX keys_row_unnest_index ON keys_row_unnest ((keys_row_first(a, keys_row_unnest.unnest())));
+
+query I
+SELECT expressions FROM duckdb_indexes() WHERE index_name = 'keys_row_unnest_index';
+----
+['(keys_row_first(a, keys_row_unnest.unnest()))']
+
+statement ok
+DROP TABLE keys_row_unnest;
+
+statement ok
+DROP MACRO keys_row_first;
+
 # keys that do not name the row are stored as they are written
 statement ok
 ATTACH '{TEST_DIR}/keys_row_columns_other.db' AS d;

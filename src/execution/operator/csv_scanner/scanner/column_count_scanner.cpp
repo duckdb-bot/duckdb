@@ -15,6 +15,9 @@ void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
 inline void ColumnCountResult::InternalAddRow() {
 	const idx_t column_count = current_column_count + 1;
 	column_counts[result_position].number_of_columns = column_count;
+	// the entry may hold the comment flags of a row of an earlier chunk
+	column_counts[result_position].is_comment = false;
+	column_counts[result_position].is_mid_comment = false;
 	column_counts[result_position].empty_lines = empty_lines;
 	rows_per_column_count[column_count]++;
 	current_column_count = 0;

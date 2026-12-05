@@ -665,6 +665,14 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 				if (CheckExclusionList(expr, qualified_name, star_state)) {
 					continue;
 				}
+				if (child.first.empty()) {
+					// the column of this member would have an empty name, which no statement can spell
+					throw BinderException(expr,
+					                      "Cannot expand \"%s\" because the struct has a member with an empty name, "
+					                      "read it with struct_extract(%s, '') or unnest(%s) instead",
+					                      expr.ToString(), SQLIdentifier(expr.RelationName().GetIdentifierName()),
+					                      SQLIdentifier(expr.RelationName().GetIdentifierName()));
+				}
 				column_names[2] = child.first;
 				unique_ptr<ParsedExpression> new_expr = make_uniq<ColumnRefExpression>(column_names);
 				if (HandleRename(expr, qualified_name, new_expr, star_state)) {

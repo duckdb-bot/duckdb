@@ -1,0 +1,86 @@
+# name: test/sql/types/struct/struct_star_empty_member_name.test
+# description: A star over a STRUCT with an empty member name is refused, its column would have an empty name
+# group: [struct]
+
+statement error
+SELECT s.* FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand "s\.\*" because the struct has a member with an empty name, read it with struct_extract\(s, ''\) or unnest\(s\) instead.*
+
+# the member is read by its key or with unnest
+query II
+SELECT struct_extract(s, ''), s.b FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+1	10
+
+query II
+SELECT unnest(s) FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+1	10
+
+# a column whose name needs quotes
+statement error
+SELECT "my s".* FROM (SELECT {'': 1, 'b': 10} AS "my s") q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*read it with struct_extract\("my s", ''\) or unnest\("my s"\) instead.*
+
+# the modifiers of the star do not help, the member cannot be named in them
+statement error
+SELECT s.* EXCLUDE (b) FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+statement error
+SELECT s.* RENAME (b AS c) FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+statement error
+SELECT COLUMNS(s.*) + 1 FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+# the star in a subquery that reads the struct from outside
+statement error
+SELECT * FROM (SELECT {'': 1, 'b': 10} AS s) q, LATERAL (SELECT s.*) x;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+statement error
+SELECT (SELECT s.*) FROM (SELECT {'': 1} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+# no table or view gets a column with an empty name
+statement error
+CREATE TABLE star_table AS SELECT s.* FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+statement error
+CREATE TEMPORARY VIEW star_view AS SELECT s.* FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+query I
+SELECT count(*) FROM duckdb_columns() WHERE column_name = '';
+----
+0
+
+# a struct whose members all have names is expanded as before, also next to one that is not
+query II
+SELECT s.* FROM (SELECT {'a': 1, 'b': 10} AS s, {'': 2} AS r) q;
+----
+1	10
+
+# so is a member that is a struct with an empty member name
+query IT
+SELECT s.* FROM (SELECT {'a': 1, 'b': {'': 5}} AS s) q;
+----
+1	{'': 5}
+
+# and a star over the table does not look into its structs
+query T
+SELECT * FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+{'': 1, 'b': 10}

@@ -111,6 +111,16 @@ static bool FindOtherQuote(const DataChunk &chunk, const CSVStateMachineOptions 
 	return false;
 }
 
+//! Whether the type candidates hold the plain VARCHAR that the type detection falls back to
+static bool HasVarcharCandidate(const vector<LogicalType> &type_candidates) {
+	for (auto &type_candidate : type_candidates) {
+		if (type_candidate == LogicalType::VARCHAR) {
+			return true;
+		}
+	}
+	return false;
+}
+
 AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	if (set_columns.IsSet()) {
 		// Nothing to see here
@@ -207,7 +217,8 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 		}
 		return full_sniffer;
 	}
-	if (min_sniff_res.found_other_quote) {
+	// FIXME: without a plain VARCHAR among the type candidates the type detection of the file alone can fail
+	if (min_sniff_res.found_other_quote && HasVarcharCandidate(options.auto_type_candidates)) {
 		// The file may have a quote that the scan lacks. The quote and escape of its own dialect are taken when the
 		// file passes the check with them and has a value in that quote
 		bool found_dialect = true;

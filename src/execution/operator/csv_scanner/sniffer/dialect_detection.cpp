@@ -529,6 +529,7 @@ void CSVSniffer::RefineCandidates() {
 	}
 	// The best candidate of a single column chunk is kept aside, the ones that tie with it are refined in its place
 	unique_ptr<ColumnCountScanner> first_chunk_candidate;
+	const idx_t first_chunk_errors = detection_error_handler->GetSize();
 	if (!single_column_candidates.empty()) {
 		D_ASSERT(candidates.size() == 1 && !candidates[0]->ever_quoted);
 		first_chunk_candidate = std::move(candidates[0]);
@@ -563,6 +564,10 @@ void CSVSniffer::RefineCandidates() {
 		if (done) {
 			break;
 		}
+	}
+	if (first_chunk_candidate) {
+		// an error that one of these candidates met in the rest of the sample is no error of the file
+		detection_error_handler->RemoveErrorsBehind(first_chunk_errors);
 	}
 	// If we have multiple candidates with quotes set, we will give the preference to ones
 	// that have actually quoted values, otherwise we will choose quotes = \0

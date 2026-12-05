@@ -387,6 +387,34 @@ SELECT count(*) FROM read_csv('{TEST_DIR}/two_quotes_two_columns.csv', header = 
 ----
 2050
 
+# a candidate that fails behind the first chunk leaves no error behind. The double quote reads lines 2049 to 4000
+# as one value, which is longer than the given line size
+
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN '"open' WHEN 3999 THEN 'close"' ELSE 'abc' END AS line
+      FROM range(5000) t(i) ORDER BY i)
+TO '{TEST_DIR}/long_quoted_value.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_quoted_value.csv', header = false, max_line_size = 1000);
+----
+5000
+
+query II
+SELECT Quote, Escape FROM sniff_csv('{TEST_DIR}/long_quoted_value.csv', header = false, max_line_size = 1000);
+----
+(empty)	(empty)
+
+statement ok
+COPY (FROM single_column_lines(5000, 2049, '"open'))
+TO '{TEST_DIR}/open_quote_small_buffers.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/open_quote_small_buffers.csv', header = false, max_line_size = 1000, buffer_size = 2000);
+----
+5000
+
 # two columns were always read with the quote of the sample
 
 statement ok

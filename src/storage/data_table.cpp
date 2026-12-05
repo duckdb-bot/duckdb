@@ -58,8 +58,22 @@ void DataTableInfo::BindIndexes(ClientContext &context, const optional<string> &
 	indexes.Bind(context, *this, index_type, skip_mismatched_keys);
 }
 
+void DataTableInfo::BindIndexesToModify(ClientContext &context) {
+	BindIndexes(context);
+	indexes.ThrowIfStorageMissing(*this);
+}
+
 bool DataTableInfo::IsTemporary() const {
 	return db.IsTemporary();
+}
+
+bool DataTableInfo::HasIndexStorageInfo(const Identifier &name) const {
+	for (auto &index_storage_info : index_storage_infos) {
+		if (index_storage_info.name == name) {
+			return true;
+		}
+	}
+	return false;
 }
 
 IndexStorageInfo DataTableInfo::ExtractIndexStorageInfo(const Identifier &name) {
@@ -72,6 +86,26 @@ IndexStorageInfo DataTableInfo::ExtractIndexStorageInfo(const Identifier &name) 
 	}
 	// the index storage infos and the index entries are read from the same checkpoint
 	throw DataCorruptionException("corrupt database file - index entry %s without index storage info", name);
+}
+
+void DataTableInfo::RemoveIndexStorageInfo(const BlockPointer &root_block_ptr) {
+	for (idx_t i = 0; i < index_storage_infos.size(); i++) {
+		auto &stored_ptr = index_storage_infos[i].root_block_ptr;
+		if (stored_ptr.block_id == root_block_ptr.block_id && stored_ptr.offset == root_block_ptr.offset) {
+			index_storage_infos.erase_at(i);
+			return;
+		}
+	}
+}
+
+void DataTableInfo::VerifyIndexStorageInfosTaken(const Identifier &index_name) const {
+	for (auto &index_storage_info : index_storage_infos) {
+		if (index_storage_info.IsValid()) {
+			// the index data belongs to no index entry
+			throw DataCorruptionException("corrupt database file - index entry %s without index storage info",
+			                              index_name);
+		}
+	}
 }
 
 DataTable::DataTable(AttachedDatabase &db, shared_ptr<TableIOManager> table_io_manager_p,
@@ -130,7 +164,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_co
 	}
 
 	// Bind all indexes.
-	info->BindIndexes(context);
+	info->BindIndexesToModify(context);
 
 	// first check if there are any indexes that exist that point to the removed column
 	for (const auto column_id : info->indexes.GetIndexedColumns()) {
@@ -171,7 +205,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, BoundConstraint 
 	// ALTER COLUMN to add a new constraint.
 
 	// Bind all indexes.
-	info->BindIndexes(context);
+	info->BindIndexesToModify(context);
 
 	auto &local_storage = LocalStorage::Get(context, db);
 	lock_guard<mutex> parent_lock(parent.append_lock);
@@ -212,7 +246,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
 	}
 
 	// Bind all indexes.
-	info->BindIndexes(context);
+	info->BindIndexesToModify(context);
 
 	// first check if there are any indexes that exist that point to the changed column
 	for (const auto column_id : info->indexes.GetIndexedColumns()) {
@@ -401,7 +435,7 @@ shared_ptr<DataTableInfo> &DataTable::GetDataTableInfo() {
 }
 
 void DataTable::BindIndexes(ClientContext &context) {
-	info->BindIndexes(context);
+	info->BindIndexesToModify(context);
 }
 
 bool DataTable::HasIndexes() const {
@@ -1014,6 +1048,12 @@ string DataTable::TableModification() const {
 
 void DataTable::InitializeLocalAppend(LocalAppendState &state, DuckTableEntry &table, ClientContext &context,
                                       const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
+	info->GetIndexes().ThrowIfStorageMissing(*info);
+	InitializeLocalAppendInternal(state, table, context, bound_constraints);
+}
+
+void DataTable::InitializeLocalAppendInternal(LocalAppendState &state, DuckTableEntry &table, ClientContext &context,
+                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
 	if (!IsMainTable()) {
 		throw TransactionException("Transaction conflict: attempting to insert into table %s but it has been %s by "
 		                           "a different transaction",
@@ -1033,7 +1073,7 @@ void DataTable::InitializeLocalStorage(LocalAppendState &state, DuckTableEntry &
 	}
 
 	// The transaction-local indexes are created with the local storage, and only for indexes that are bound
-	info->BindIndexes(context);
+	info->BindIndexesToModify(context);
 	auto &local_storage = LocalStorage::Get(context, db);
 	local_storage.InitializeStorage(context.GetContext(), state, *this, table);
 	state.constraint_state = InitializeConstraintState(table, bound_constraints);
@@ -1097,6 +1137,7 @@ OptimisticDataWriter &DataTable::GetOptimisticWriter(ClientContext &context) {
 }
 
 void DataTable::LocalMerge(ClientContext &context, DuckTableEntry &table_entry, OptimisticWriteCollection &collection) {
+	info->GetIndexes().ThrowIfStorageMissing(*info);
 	auto &local_storage = LocalStorage::Get(context, db);
 	local_storage.LocalMerge(context.GetContext(), *this, table_entry, collection);
 }
@@ -1105,7 +1146,8 @@ void DataTable::LocalWALAppend(DuckTableEntry &table, ClientContext &context, Da
                                const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
 	LocalAppendState append_state;
 	auto &storage = table.GetStorage();
-	storage.InitializeLocalAppend(append_state, table, context, bound_constraints);
+	// the replayed rows were checked when they were first written, also against an index without stored data
+	storage.InitializeLocalAppendInternal(append_state, table, context, bound_constraints);
 
 	storage.LocalAppend(append_state, table, context, chunk, true);
 	append_state.storage->index_append_mode = IndexAppendMode::INSERT_DUPLICATES;
@@ -1447,7 +1489,7 @@ void DataTable::VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage,
 unique_ptr<TableDeleteState> DataTable::InitializeDelete(TableCatalogEntry &table, ClientContext &context,
                                                          const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
 	// Bind all indexes.
-	info->BindIndexes(context);
+	info->BindIndexesToModify(context);
 
 	auto binder = Binder::CreateBinder(context);
 	vector<LogicalType> types;
@@ -1602,7 +1644,7 @@ void DataTable::VerifyUpdateConstraints(ConstraintState &state, ClientContext &c
 unique_ptr<TableUpdateState> DataTable::InitializeUpdate(TableCatalogEntry &table, ClientContext &context,
                                                          const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
 	// Bind all indexes.
-	info->BindIndexes(context);
+	info->BindIndexesToModify(context);
 	auto result = make_uniq<TableUpdateState>();
 	result->constraint_state = InitializeConstraintState(table, bound_constraints);
 	return result;

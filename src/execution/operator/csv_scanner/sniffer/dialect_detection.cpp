@@ -213,6 +213,22 @@ bool AreCommentsAcceptable(const ColumnCountResult &result, idx_t num_cols, cons
 	return valid_comments / detected_comments >= min_majority;
 }
 
+//! Whether the rest of the sample can tell the candidate apart from the best candidate of a single column chunk
+static bool IsSingleColumnTie(const ColumnCountScanner &scanner,
+                              const vector<unique_ptr<ColumnCountScanner>> &successful_candidates) {
+	if (successful_candidates.empty() || scanner.FinishedFile()) {
+		return false;
+	}
+	auto &best_candidate = *successful_candidates.front();
+	if (best_candidate.ever_quoted) {
+		// the quote of the file is known
+		return false;
+	}
+	// a single column reads the same with every delimiter, so the one of the best candidate is enough
+	return scanner.GetStateMachine().state_machine_options.delimiter ==
+	       best_candidate.GetStateMachine().state_machine_options.delimiter;
+}
+
 void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner, CandidateStats &stats,
                                          vector<unique_ptr<ColumnCountScanner>> &successful_candidates) {
 	// The sniffed_column_counts variable keeps track of the number of columns found for each row
@@ -457,15 +473,17 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
 		}
 		successful_candidates.clear();
+		single_column_candidates.clear();
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
 		lines_sniffed = sniffed_column_counts.result_position;
 		successful_candidates.emplace_back(std::move(scanner));
 		return;
 	}
-	// If there's more than one row and column, the start is good, rows are consistent,
+	// If there's more than one row and column or a single column tie, the start is good, rows are consistent,
 	// no additional padding is required, and there is no invalid padding, and there is not yet a candidate
 	// with the same quote, we add this state_machine as a suitable candidate.
-	if (columns_match_set && more_than_one_row && more_than_one_column && start_good && rows_consistent &&
+	if (columns_match_set && more_than_one_row &&
+	    (more_than_one_column || IsSingleColumnTie(*scanner, successful_candidates)) && start_good && rows_consistent &&
 	    !require_more_padding && !invalid_padding && num_cols == max_columns_found && comments_are_acceptable) {
 		auto &sniffing_state_machine = scanner->GetStateMachine();
 
@@ -481,7 +499,8 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		}
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
 		lines_sniffed = sniffed_column_counts.result_position;
-		successful_candidates.emplace_back(std::move(scanner));
+		auto &tied_candidates = more_than_one_column ? successful_candidates : single_column_candidates;
+		tied_candidates.emplace_back(std::move(scanner));
 	}
 }
 
@@ -508,7 +527,14 @@ void CSVSniffer::RefineCandidates() {
 		// No candidates to refine
 		return;
 	}
-	if (candidates.size() == 1 || candidates[0]->FinishedFile()) {
+	// The best candidate of a single column chunk is kept aside, the ones that tie with it are refined in its place
+	unique_ptr<ColumnCountScanner> first_chunk_candidate;
+	const idx_t first_chunk_errors = detection_error_handler->GetSize();
+	if (!single_column_candidates.empty()) {
+		D_ASSERT(candidates.size() == 1 && !candidates[0]->ever_quoted);
+		first_chunk_candidate = std::move(candidates[0]);
+		candidates = std::move(single_column_candidates);
+	} else if (candidates.size() == 1 || candidates[0]->FinishedFile()) {
 		// Only one candidate nothing to refine, or all candidates already checked
 		return;
 	}
@@ -516,6 +542,7 @@ void CSVSniffer::RefineCandidates() {
 	for (idx_t i = 1; i <= options.sample_size_chunks; i++) {
 		vector<unique_ptr<ColumnCountScanner>> successful_candidates;
 		bool done = candidates.empty();
+		bool refined = false;
 		for (auto &cur_candidate : candidates) {
 			const bool finished_file = cur_candidate->FinishedFile();
 			if (successful_candidates.empty()) {
@@ -529,14 +556,23 @@ void CSVSniffer::RefineCandidates() {
 				done = true;
 				continue;
 			}
+			refined = true;
 			if (RefineCandidateNextChunk(*cur_candidate) && !cur_candidate->GetResult().error) {
 				successful_candidates.push_back(std::move(cur_candidate));
 			}
 		}
 		candidates = std::move(successful_candidates);
+		if (first_chunk_candidate) {
+			// the candidates of a single column chunk read on when one of them is done
+			done = !refined;
+		}
 		if (done) {
 			break;
 		}
+	}
+	if (first_chunk_candidate) {
+		// an error that one of these candidates met in the rest of the sample is no error of the file
+		detection_error_handler->RemoveErrorsBehind(first_chunk_errors);
 	}
 	// If we have multiple candidates with quotes set, we will give the preference to ones
 	// that have actually quoted values, otherwise we will choose quotes = \0
@@ -561,6 +597,11 @@ void CSVSniffer::RefineCandidates() {
 				candidates.push_back(std::move(cc_best_candidate));
 			}
 		}
+	}
+	if (first_chunk_candidate && (candidates.empty() || !candidates[0]->ever_quoted)) {
+		// no other candidate found a quoted value in the rest of the sample
+		candidates.clear();
+		candidates.push_back(std::move(first_chunk_candidate));
 	}
 	if (candidates.size() > 1) {
 		successful_candidates = std::move(candidates);

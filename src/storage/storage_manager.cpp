@@ -890,6 +890,14 @@ void SingleFileStorageManager::LoadDatabase(Context &context) {
 	load_complete = true;
 
 	if (!read_only && block_manager->Cast<SingleFileBlockManager>().StorageVersionRaised()) {
+		if (HasUnboundIndexWithOldStorage()) {
+			// a checkpoint here would write that index without its data, so the file keeps its version for now
+			DUCKDB_LOG_INFO(db.GetDatabase(),
+			                "Skipped the checkpoint that writes the later storage version of database %s to its file: "
+			                "an index stored in the format of an older version is not bound",
+			                db.GetName());
+			return;
+		}
 		// the file header still has the earlier version and the WAL does not record one
 		// write the requested version before a commit of that version can reach the WAL
 		// a concurrent checkpoint leaves the vacuum to the checkpoints that follow
@@ -1100,6 +1108,18 @@ static vector<shared_ptr<DataTable>> GetTablesWithUnboundIndexes(AttachedDatabas
 		}
 	}
 	return result;
+}
+
+bool SingleFileStorageManager::HasUnboundIndexWithOldStorage() {
+	for (auto &table : GetTablesWithUnboundIndexes(db)) {
+		for (auto entry : table->GetDataTableInfo()->GetIndexes().IndexEntries()) {
+			// An index with buffered replays is bound before the checkpoint, or the checkpoint is skipped.
+			if (entry->HasOldStorage() && !entry->HasBufferedReplays()) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 static ErrorData TryBindIndexes(DataTableInfo &info, ClientContext &context) {

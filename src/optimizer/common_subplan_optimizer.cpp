@@ -663,13 +663,14 @@ private:
 			if (ClassifyLogicalOperatorRepeatability(get) != LogicalOperatorRepeatability::REPEATABLE) {
 				return false;
 			}
-			if (get.bind_data && !get.bind_data->IsIdentifiedByCall() && !get.function.HasSerializationCallbacks() &&
-			    get.parameters.empty()) {
+			if (get.bind_data && !get.function.HasSerializationCallbacks() &&
+			    ((get.parameters.empty() && !get.bind_data->IsIdentifiedByCall()) || get.has_pushed_complex_filter)) {
 				// Without serialization callbacks, the serialized form carries only the call parameters
 				// (see LogicalGet::Serialize). A scan without positional parameters - e.g., one created through
 				// an attached catalog - keeps its identity solely in the bind data, and its options do not
 				// identify what it reads, so equal serialized bytes cannot prove that two scans read the same
-				// table.
+				// table, unless the bind data is identified by its call.
+				// Filters that a complex filter pushdown moved into the bind data are not serialized either.
 				return false;
 			}
 			return true;

@@ -68,8 +68,45 @@ EXECUTE combine_two(to_aggregate_state(7::BIGINT, 'count', ['BIGINT']), 1);
 ----
 7
 
+# the second parameter is the multiplicity of the state
+query I
+EXECUTE combine_two(to_aggregate_state(7::BIGINT, 'count', ['BIGINT']), 3);
+----
+21
+
 # a parameter with a type that is no state is refused when the statement is prepared
 statement error
 PREPARE combine_integer AS SELECT finalize(combine_aggr(?::INTEGER));
+----
+Can only "combine_aggr"
+
+# a macro that passes its parameter to combine_aggr answers as the plain call does
+statement ok
+CREATE MACRO combine_macro(s) AS finalize(combine_aggr(s));
+
+query RR
+SELECT combine_macro(st), finalize(combine_aggr(st)) FROM (SELECT avg(i) EXPORT_STATE AS st FROM range(10) t(i) GROUP BY i % 3);
+----
+4.5	4.5
+
+statement ok
+CREATE MACRO combine_macro_times(s, n) AS finalize(combine_aggr(s, n));
+
+query II
+SELECT combine_macro_times(st, 3), finalize(combine_aggr(st, 3)) FROM (SELECT count(i) EXPORT_STATE AS st FROM range(7) t(i) GROUP BY i % 2);
+----
+21	21
+
+statement ok
+CREATE MACRO combine_macro_table(s) AS TABLE SELECT finalize(combine_aggr(s)) AS f;
+
+query R
+SELECT * FROM combine_macro_table((SELECT avg(i) EXPORT_STATE FROM range(10) t(i)));
+----
+4.5
+
+# a value that is no state is refused when the macro is called
+statement error
+SELECT combine_macro(42);
 ----
 Can only "combine_aggr"

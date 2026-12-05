@@ -99,7 +99,7 @@ void CSVSniffer::RefineTypes() {
 				if (col_type_candidates.back() == LogicalType::BOOLEAN && is_bool_type) {
 					// If we thought this was a boolean value (i.e., T,F, True, False) and it is not, we
 					// immediately pop to varchar.
-					while (col_type_candidates.back() != LogicalType::VARCHAR) {
+					while (col_type_candidates.back().id() != LogicalTypeId::VARCHAR) {
 						col_type_candidates.pop_back();
 					}
 					break;

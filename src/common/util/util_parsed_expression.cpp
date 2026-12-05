@@ -745,6 +745,7 @@ unique_ptr<ParsedExpression> LambdaExpression::Copy() const {
 	copy->lhs = lhs ? lhs->Copy() : nullptr;
 	copy->expr = expr ? expr->Copy() : nullptr;
 	copy->syntax_type = syntax_type;
+	copy->syntax_type_known = syntax_type_known;
 	copy->CopyBase(*this);
 	return std::move(copy);
 }

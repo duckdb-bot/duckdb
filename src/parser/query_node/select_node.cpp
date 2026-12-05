@@ -14,9 +14,7 @@ string SelectNode::ToString() const {
 		D_ASSERT(select_list.size() == 1);
 		return from_table->ToString();
 	}
-	string result;
-	result = cte_map.ToString();
-	result += "SELECT ";
+	string result = "SELECT ";
 
 	// search for a distinct modifier
 	for (idx_t modifier_idx = 0; modifier_idx < modifiers.size(); modifier_idx++) {
@@ -110,7 +108,7 @@ string SelectNode::ToString() const {
 		result += ")";
 	}
 
-	return result + ResultModifiersToString();
+	return cte_map.ToString() + ResultModifiersToString(std::move(result));
 }
 
 bool SelectNode::Equals(const QueryNode *other_p) const {

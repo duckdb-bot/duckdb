@@ -36,6 +36,8 @@ BindResult ExpressionBinder::BindExpression(ParameterExpression &expr, idx_t dep
 	    PreparedStatement::AllowsUserVariableFallback(parameter_id)) {
 		Value variable_value;
 		if (ClientConfig::GetConfig(context).GetUserVariable(parameter_id, variable_value)) {
+			// the constant holds the value that the variable has in this query, as getvariable does
+			binder.SetAlwaysRequireRebind();
 			auto constant = make_uniq<BoundConstantExpression>(variable_value, expr.GetAlias());
 			return BindResult(std::move(constant));
 		}

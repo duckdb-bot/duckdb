@@ -1,0 +1,125 @@
+# name: test/sql/index/art/create_index_variable_parameter.test
+# description: An index key cannot hold a parameter that reads a user variable
+# group: [art]
+
+# The database of the last part is written with a vector size of 2048.
+require vector_size 2048
+
+statement ok
+SET VARIABLE x = 5;
+
+statement ok
+ATTACH '{TEST_DIR}/create_index_variable_parameter.db' AS d;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER);
+
+# the parameter reads the variable as getvariable does, and a key cannot depend on a variable
+statement error
+CREATE UNIQUE INDEX i ON d.main.t ((a + $x));
+----
+Index keys cannot contain expressions with side effects
+
+statement error
+CREATE UNIQUE INDEX i ON d.main.t ((a + getvariable('x')));
+----
+Index keys cannot contain expressions with side effects
+
+statement error
+CREATE INDEX i ON d.main.t ((CASE WHEN a > $x THEN 1 ELSE 0 END), (a * 2));
+----
+Index keys cannot contain expressions with side effects
+
+# also through a generated column
+statement ok
+CREATE TABLE d.main.u (a INTEGER, g AS (a + $x));
+
+statement error
+CREATE UNIQUE INDEX i ON d.main.u (g);
+----
+Index keys cannot contain expressions with side effects
+
+# a parameter without a variable of its name is refused as before
+statement error
+CREATE INDEX i ON d.main.t ((a + $create_index_no_such_variable));
+----
+Values were not provided
+
+# a key without the parameter is created
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((a + 5));
+
+statement ok
+INSERT INTO d.main.t VALUES (1), (2);
+
+statement error
+INSERT INTO d.main.t VALUES (1);
+----
+Duplicate key
+
+# the parameter keeps its value of the query in other statements
+query I
+SELECT $x + 1;
+----
+6
+
+statement ok
+SET VARIABLE x = 6;
+
+query I
+SELECT $x + 1;
+----
+7
+
+query I
+SELECT count(*) FROM d.main.t WHERE a + $x = 7;
+----
+1
+
+statement ok
+DETACH d;
+
+# data/storage/index_key_variable_parameter.db.gz was written by a DuckDB without this check (v2.1.0-dev97351) at
+# storage version v2.0.0, with the variable x set to 5 and
+#   CREATE TABLE t (a INTEGER);
+#   CREATE UNIQUE INDEX i ON t ((a + $x));
+#   INSERT INTO t VALUES (1), (2);
+# The stored key is refused when the index is bound, as a stored key with getvariable is
+unzip data/storage/index_key_variable_parameter.db.gz {TEST_DIR}/index_key_variable_parameter.db
+
+statement ok
+ATTACH '{TEST_DIR}/index_key_variable_parameter.db' AS old;
+
+query I
+SELECT a FROM old.main.t ORDER BY a;
+----
+1
+2
+
+statement error
+INSERT INTO old.main.t VALUES (0);
+----
+Data Corruption Error: Invalid index "i": Index keys cannot contain expressions with side effects
+
+statement ok
+DETACH old;
+
+statement ok
+ATTACH '{TEST_DIR}/index_key_variable_parameter.db' AS old;
+
+# without the index the table takes rows again
+statement ok
+DROP INDEX old.main.i;
+
+statement ok
+INSERT INTO old.main.t VALUES (0);
+
+query I
+SELECT a FROM old.main.t ORDER BY a;
+----
+0
+1
+2
+
+statement ok
+DETACH old;

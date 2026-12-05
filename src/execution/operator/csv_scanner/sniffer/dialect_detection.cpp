@@ -548,7 +548,8 @@ void CSVSniffer::RefineCandidates() {
 			}
 		}
 		candidates = std::move(successful_candidates);
-		if (done) {
+		// with ignore_errors the scan skips a row with an error, so the candidates are not checked against the rest
+		if (done || (finished && options.ignore_errors.GetValue())) {
 			break;
 		}
 		only_checking = only_checking || finished;

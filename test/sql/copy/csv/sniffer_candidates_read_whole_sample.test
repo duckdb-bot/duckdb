@@ -22,6 +22,12 @@ SELECT Quote, Escape FROM sniff_csv('{TEST_DIR}/sniffer_finished_candidate.csv',
 ----
 "	"
 
+# the apostrophe is dropped as well when errors are ignored
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_finished_candidate.csv', header = false, ignore_errors = true);
+----
+2050
+
 # a sample of one chunk ends before the quotes
 statement error
 SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_finished_candidate.csv', header = false, sample_size = 1);
@@ -85,6 +91,15 @@ query I
 SELECT count(*) FROM read_csv(['{TEST_DIR}/sniffer_dropped_quote_plain.csv', '{TEST_DIR}/sniffer_dropped_quote_two_columns.csv'], header = false, max_line_size = 1000);
 ----
 8000
+
+# a quote that never closes is over the limit where its row continues into the next buffer
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN '"open,1' ELSE 'abc,1' END AS line FROM range(5000) t(i) ORDER BY i) TO '{TEST_DIR}/sniffer_dropped_quote_never_closed.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_dropped_quote_never_closed.csv', header = false, max_line_size = 1000, buffer_size = 5000);
+----
+5000
 
 # a line over the limit that every candidate meets is still the error
 statement ok

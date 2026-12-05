@@ -1,0 +1,75 @@
+# name: test/sql/copy/csv/test_header_error_later_file.test
+# description: A later file whose header has fewer columns than its dialect raises the sniffing error of that file
+# group: [csv]
+
+statement ok
+COPY (SELECT unnest(['abc;1', 'abd;2']) AS line) TO '{TEST_DIR}/header_error_first.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '"x y";x' AS line) TO '{TEST_DIR}/header_error_second.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['"x y";x', '"x z";6']) AS line) TO '{TEST_DIR}/header_error_third.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+# the second file alone, and behind the first one when both are sniffed for the schema
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/header_error_second.csv', strict_mode = false);
+----
+Error when sniffing file "{TEST_DIR}/header_error_second.csv".
+It was not possible to detect the CSV Header, due to the header having less columns than expected
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_second.csv'], strict_mode = false);
+----
+Error when sniffing file "{TEST_DIR}/header_error_second.csv".
+It was not possible to detect the CSV Header, due to the header having less columns than expected
+
+# behind the first one when only the first is sniffed for the schema
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_second.csv'], files_to_sniff = 1);
+----
+Schema mismatch between globbed files.
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_second.csv'], files_to_sniff = 1, strict_mode = false);
+----
+Error when sniffing file "{TEST_DIR}/header_error_second.csv".
+It was not possible to detect the CSV Header, due to the header having less columns than expected
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_second.csv'], files_to_sniff = 1, strict_mode = false, filename = true);
+----
+Error when sniffing file "{TEST_DIR}/header_error_second.csv".
+It was not possible to detect the CSV Header, due to the header having less columns than expected
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_second.csv'], files_to_sniff = 1, strict_mode = false, header = true);
+----
+Error when sniffing file "{TEST_DIR}/header_error_second.csv".
+It was not possible to detect the CSV Header, due to the header having less columns than expected
+
+# behind more files than the default number of sniffed files
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_second.csv'], strict_mode = false);
+----
+Error when sniffing file "{TEST_DIR}/header_error_second.csv".
+It was not possible to detect the CSV Header, due to the header having less columns than expected
+
+# when the reader is told there is no header, the sniffing error comes before the error of the first row
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_third.csv'], files_to_sniff = 1, strict_mode = false, header = false);
+----
+Error when sniffing file "{TEST_DIR}/header_error_third.csv".
+It was not possible to detect the CSV Header, due to the header having less columns than expected
+
+# errors that the reader is told to ignore are still ignored in a later file
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_second.csv'], files_to_sniff = 1, strict_mode = false, ignore_errors = true) ORDER BY ALL;
+----
+abc	1
+abd	2
+
+query I
+SELECT 42;
+----
+42

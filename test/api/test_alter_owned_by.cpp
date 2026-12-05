@@ -102,6 +102,35 @@ TEST_CASE("A pushed ALTER SEQUENCE names its owner without the remote catalog", 
 	REQUIRE(pushed->statements.size() == 5);
 }
 
+TEST_CASE("The text of an ALTER SEQUENCE keeps the default schema of its owner", "[api]") {
+	auto pushed = make_shared_ptr<PushedStatements>();
+	auto extension = make_shared_ptr<TestStatementStorageExtension>();
+	extension->storage_info = pushed;
+	DBConfig config;
+	StorageExtension::Register(config, "test_statement_pushdown", std::move(extension));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_statement_pushdown)"));
+
+	// the remote catalog looks an owner without a schema up in its current schema first
+	auto result = con.Query("ALTER SEQUENCE s.sch.seq OWNED BY s.main.t");
+	REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+	REQUIRE(pushed->statements.back() == "ALTER SEQUENCE sch.seq OWNED BY main.t;");
+	result = con.Query("ALTER SEQUENCE s.sch.seq OWNED BY main.t");
+	REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+	REQUIRE(pushed->statements.back() == "ALTER SEQUENCE sch.seq OWNED BY main.t;");
+	REQUIRE(pushed->statements.size() == 2);
+
+	// the owner in separate parts with the default schema, and an owner with its catalog
+	ChangeOwnershipInfo from_parts(CatalogType::SEQUENCE_ENTRY, "h", "s", "seq", DEFAULT_SCHEMA, "t",
+	                               OnEntryNotFound::THROW_EXCEPTION);
+	REQUIRE(from_parts.ToString() == "ALTER SEQUENCE h.s.seq OWNED BY main.t;");
+	ChangeOwnershipInfo with_catalog(CatalogType::SEQUENCE_ENTRY, QualifiedName("h", "s", "seq"),
+	                                 QualifiedName("h", "main", "t"), OnEntryNotFound::THROW_EXCEPTION);
+	REQUIRE(with_catalog.ToString() == "ALTER SEQUENCE h.s.seq OWNED BY h.main.t;");
+}
+
 TEST_CASE("The catalog finds an owner of a sequence that was not bound", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

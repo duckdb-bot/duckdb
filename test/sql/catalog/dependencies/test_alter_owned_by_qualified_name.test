@@ -209,6 +209,155 @@ SELECT nextval('h.outer_s.inner_s.seq_f');
 ----
 Sequence with name seq_f does not exist
 
+# an owner without a schema that is not in the current schema is looked up in the default schema of that database
+
+statement ok
+CREATE TABLE h.main.v (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.s.seq_v;
+
+statement ok
+USE h.s;
+
+statement ok
+ALTER SEQUENCE seq_v OWNED BY v;
+
+statement ok
+USE g;
+
+statement ok
+DROP TABLE h.main.v;
+
+statement error
+SELECT nextval('h.s.seq_v');
+----
+Sequence with name seq_v does not exist
+
+# also when the current schema is a nested one
+
+statement ok
+CREATE TABLE h.main.w (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.outer_s.inner_s.seq_w;
+
+statement ok
+USE h.outer_s.inner_s;
+
+statement ok
+ALTER SEQUENCE seq_w OWNED BY w;
+
+statement ok
+USE g;
+
+statement ok
+DROP TABLE h.main.w;
+
+statement error
+SELECT nextval('h.outer_s.inner_s.seq_w');
+----
+Sequence with name seq_w does not exist
+
+# and when the owner in the default schema is a sequence
+
+statement ok
+CREATE SEQUENCE h.main.seq_x_owner;
+
+statement ok
+CREATE SEQUENCE h.s.seq_x;
+
+statement ok
+USE h.s;
+
+statement ok
+ALTER SEQUENCE seq_x OWNED BY seq_x_owner;
+
+statement ok
+USE g;
+
+statement ok
+DROP SEQUENCE h.main.seq_x_owner;
+
+statement error
+SELECT nextval('h.s.seq_x');
+----
+Sequence with name seq_x does not exist
+
+# a sequence in the current schema is the owner before a same-named table in the default schema when the default schema is not on the search path
+
+statement ok
+CREATE SEQUENCE h.s.y;
+
+statement ok
+CREATE TABLE h.main.y (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.s.seq_y;
+
+statement ok
+USE h.s;
+
+statement ok
+ALTER SEQUENCE seq_y OWNED BY y;
+
+statement ok
+USE g;
+
+statement ok
+DROP TABLE h.main.y;
+
+query I
+SELECT nextval('h.s.seq_y');
+----
+1
+
+statement ok
+DROP SEQUENCE h.s.y;
+
+statement error
+SELECT nextval('h.s.seq_y');
+----
+Sequence with name seq_y does not exist
+
+# an owner qualified with its database alone stays in the schemas of the search path, as a table reference does
+
+statement ok
+CREATE TABLE h.main.z (x INTEGER);
+
+statement ok
+CREATE TABLE h.s.z2 (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.s.seq_z;
+
+statement ok
+USE h.s;
+
+statement error
+SELECT x FROM h.z;
+----
+Table with name z does not exist
+
+statement error
+ALTER SEQUENCE seq_z OWNED BY h.z;
+----
+Table with name z does not exist
+
+statement ok
+ALTER SEQUENCE seq_z OWNED BY h.z2;
+
+statement ok
+USE g;
+
+statement ok
+DROP TABLE h.s.z2;
+
+statement error
+SELECT nextval('h.s.seq_z');
+----
+Sequence with name seq_z does not exist
+
 # an owner in another database is refused, the table of that name in the database of the sequence is not taken
 
 statement ok
@@ -270,16 +419,16 @@ statement ok
 CREATE TABLE h.outer_s.inner_s.q (x INTEGER);
 
 statement ok
-CREATE SEQUENCE h.outer_s.inner_s.seq_q;
+CREATE SEQUENCE h.s.seq_q;
 
 statement ok
-ALTER SEQUENCE h.outer_s.inner_s.seq_q OWNED BY outer_s.inner_s.q;
+ALTER SEQUENCE h.s.seq_q OWNED BY outer_s.inner_s.q;
 
 statement ok
 DROP TABLE h.outer_s.inner_s.q;
 
 statement error
-SELECT nextval('h.outer_s.inner_s.seq_q');
+SELECT nextval('h.s.seq_q');
 ----
 Sequence with name seq_q does not exist
 
@@ -475,3 +624,42 @@ query I
 SELECT nextval('h.inner_s.seq_u');
 ----
 1
+
+# the statement that is printed and read again names the same owner
+
+statement ok
+CREATE TABLE h.s.pr (x INTEGER);
+
+statement ok
+CREATE TABLE h.main.pr (x INTEGER);
+
+statement ok
+CREATE SEQUENCE h.s.seq_pr;
+
+statement ok
+USE h.s;
+
+statement ok
+SET debug_verify_statement = 'reparse_statement';
+
+statement ok
+ALTER SEQUENCE seq_pr OWNED BY main.pr;
+
+statement ok
+RESET debug_verify_statement;
+
+statement ok
+DROP TABLE h.s.pr;
+
+query I
+SELECT nextval('h.s.seq_pr');
+----
+1
+
+statement ok
+DROP TABLE h.main.pr;
+
+statement error
+SELECT nextval('h.s.seq_pr');
+----
+Sequence with name seq_pr does not exist

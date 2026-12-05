@@ -44,6 +44,21 @@ SELECT v FROM t
 statement ok
 ROLLBACK
 
+# a value function in a lambda body is no captured column, rolled back for the same reason
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE t ALTER COLUMN v TYPE VARCHAR USING list_transform([1, 2], lambda x: current_user)
+
+query I
+SELECT v FROM t
+----
+[duckdb, duckdb]
+
+statement ok
+ROLLBACK
+
 # value functions that are built in
 statement ok
 ALTER TABLE t ADD COLUMN s.u VARCHAR DEFAULT current_user
@@ -86,3 +101,9 @@ statement error
 ALTER TABLE t ADD COLUMN s.x INTEGER DEFAULT nosuchname
 ----
 Table does not contain column "nosuchname" referenced in alter statement
+
+# a qualified name in a lambda body is no value function either
+statement error
+ALTER TABLE t ALTER COLUMN v TYPE VARCHAR USING list_transform([1, 2], lambda x: t.current_user)
+----
+Table does not contain column "current_user" referenced in alter statement

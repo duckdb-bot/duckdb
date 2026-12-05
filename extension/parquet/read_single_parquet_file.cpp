@@ -66,7 +66,7 @@ struct ReadSingleParquetFileData : public TableFunctionData {
 	//! it holds, so it is kept for as long as this bind data is
 	ParquetReader &GetMetadataReader(ClientContext &context) const {
 		CallOnce(metadata_reader_initialized,
-		         [&] { metadata_reader = ParquetReader::CreateMetadataReader(context, options, metadata); });
+		         [&] { metadata_reader = ParquetReader::CreateMetadataReader(context, file, options, metadata); });
 		return *metadata_reader;
 	}
 
@@ -186,6 +186,8 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 		    make_shared_ptr<ParquetReader>(context, parquet_data.file, parquet_data.options, parquet_data.metadata);
 	}
 	auto &reader = *result->reader;
+	// the index of this file in the scan it is part of
+	reader.file_list_idx = file_input.file_index;
 	for (auto &entry : parquet_data.projection_expressions) {
 		// the reader may have been opened before these expressions were pushed into the scan
 		auto column_idx = entry.first;

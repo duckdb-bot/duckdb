@@ -1,0 +1,147 @@
+# name: test/sql/storage/bc/test_empty_column_name_v2_0.test
+# description: A file in which v2.0 stored expressions that name an empty column can be attached and replayed
+# group: [bc]
+
+# data/storage/empty_column_name_v2_0_0.db.gz was written by DuckDB 2.0.1 at storage version v2.0.0. That release
+# takes an empty string literal as the new name of a column and as a lambda parameter, so the file holds a CHECK
+# constraint and a generated column over a column that was renamed to an empty name, and two views and a macro
+# whose lambda parameter has an empty name. The CHECK constraints of two more tables have an empty qualifier, one
+# after the table was renamed to an empty name, one after its STRUCT column was
+require vector_size 2048
+
+unzip data/storage/empty_column_name_v2_0_0.db.gz {TEST_DIR}/empty_column_name.db
+
+statement ok
+ATTACH '{TEST_DIR}/empty_column_name.db' AS old
+
+query I
+SELECT x FROM old.keep
+----
+42
+
+# the table with the CHECK constraint and the one with the generated column
+query II
+SELECT * FROM old.t AS r(a, b)
+----
+1	2
+
+query III
+SELECT * FROM old.g AS r(a, b, c)
+----
+1	2	3
+
+# the CHECK constraints with an empty qualifier
+query I
+SELECT sql FROM duckdb_tables() WHERE database_name = 'old' AND table_name IN ('', 'sc') ORDER BY ALL
+----
+CREATE TABLE ""(a INTEGER, b INTEGER, CHECK(("".b > "".a)));
+CREATE TABLE sc("" STRUCT(x INTEGER), CHECK(("".x > 0)));
+
+query I
+SELECT * FROM old.sc AS r(s)
+----
+{'x': 5}
+
+query I
+SELECT view_name FROM duckdb_views() WHERE database_name = 'old' AND NOT internal ORDER BY ALL
+----
+v
+vc
+
+query I
+SELECT function_name FROM duckdb_functions() WHERE database_name = 'old' AND function_name = 'm'
+----
+m
+
+# a checkpoint writes the expressions back, and the file is attached again
+statement ok
+CREATE TABLE old.unrelated (i INTEGER)
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/empty_column_name.db' AS old
+
+query III
+SELECT * FROM old.g AS r(a, b, c)
+----
+1	2	3
+
+query I
+SELECT sql FROM duckdb_tables() WHERE database_name = 'old' AND table_name IN ('', 'sc') ORDER BY ALL
+----
+CREATE TABLE ""(a INTEGER, b INTEGER, CHECK(("".b > "".a)));
+CREATE TABLE sc("" STRUCT(x INTEGER), CHECK(("".x > 0)));
+
+statement ok
+DETACH old
+
+# data/storage/empty_column_name_wal_v2_0_0.db.gz and .db.wal.gz were written by DuckDB 2.0.1 as well. The file was
+# checkpointed with the row 42 in keep, the write-ahead log holds an INSERT of 1, a view whose lambda parameter has
+# an empty name, an INSERT of 43, a table with a CHECK constraint whose column is renamed to an empty name, a
+# table with a qualified CHECK constraint that is renamed to an empty name, and a table that is created last
+
+unzip data/storage/empty_column_name_wal_v2_0_0.db.gz {TEST_DIR}/empty_column_name_wal.db
+
+unzip data/storage/empty_column_name_wal_v2_0_0.db.wal.gz {TEST_DIR}/empty_column_name_wal.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/empty_column_name_wal.db' AS wal
+
+# every commit of the log is replayed
+query I
+SELECT x FROM wal.keep ORDER BY x
+----
+1
+42
+43
+
+query I
+SELECT z FROM wal.later
+----
+1
+
+query II
+SELECT * FROM wal.t AS r(a, b)
+----
+1	2
+
+query I
+SELECT sql FROM duckdb_tables() WHERE database_name = 'wal' AND table_name = ''
+----
+CREATE TABLE ""(a INTEGER, b INTEGER, CHECK(("".b > "".a)));
+
+query I
+SELECT view_name FROM duckdb_views() WHERE database_name = 'wal' AND NOT internal
+----
+v
+
+statement ok
+CHECKPOINT wal
+
+statement ok
+DETACH wal
+
+statement ok
+ATTACH '{TEST_DIR}/empty_column_name_wal.db' AS wal
+
+query II
+SELECT * FROM wal.t AS r(a, b)
+----
+1	2
+
+query I
+SELECT sql FROM duckdb_tables() WHERE database_name = 'wal' AND table_name = ''
+----
+CREATE TABLE ""(a INTEGER, b INTEGER, CHECK(("".b > "".a)));
+
+query I
+SELECT x FROM wal.keep ORDER BY x
+----
+1
+42
+43

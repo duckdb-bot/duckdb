@@ -219,7 +219,10 @@ GetCachedPartitionStats(ClientContext &context, const vector<ParquetMetadataCach
 
 	// all caches are valid! we can return the partition stats
 	for (auto &cache : cached_metadata) {
-		ParquetReader::GetPartitionStats(cache.metadata->metadata->file_metadata, cache.file_path, result);
+		if (!ParquetReader::GetPartitionStats(cache.metadata->metadata->file_metadata, cache.file_path, result)) {
+			// the row groups of the other files alone are not those of the scan
+			return vector<PartitionStatistics>();
+		}
 	}
 	return result;
 }

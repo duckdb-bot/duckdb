@@ -488,14 +488,12 @@ public:
 	//! within the BIGINT range, with the file named in the error when it is known
 	static idx_t GetRowGroupOffset(const duckdb_parquet::FileMetaData &metadata, idx_t group_idx,
 	                               const char *file_name);
-	static void GetPartitionStats(const duckdb_parquet::FileMetaData &metadata, const string &file_name,
+	//! Adds the row groups of the file to the result, unless a scan that reads no column chunk refuses the row count
+	//! of one of them. The result is then left as it was and false is returned
+	static bool GetPartitionStats(const duckdb_parquet::FileMetaData &metadata, const string &file_name,
 	                              vector<PartitionStatistics> &result,
 	                              optional_ptr<ParquetColumnSchema> root_schema = nullptr,
 	                              optional_ptr<ParquetOptions> parquet_options = nullptr);
-	//! Rejects a row group that a scan reading no column chunk rejects, and a negative row count, so that its row
-	//! count can be used without a scan
-	static void ValidateRowGroup(const duckdb_parquet::FileMetaData &metadata, idx_t row_group_idx,
-	                             const string &file_name);
 	static bool MetadataCacheEnabled(ClientContext &context);
 	static shared_ptr<ParquetFileMetadataCache> GetMetadataCacheEntry(ClientContext &context, const OpenFileInfo &file);
 

@@ -2770,15 +2770,44 @@ struct ParquetPartitionRowGroup : public PartitionRowGroup {
 	}
 };
 
-void ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metadata, const string &file_name,
+//! Whether the row count of the row group passes the checks of a scan that reads no column chunk, so that it can be
+//! used without a scan
+static bool CanUseRowGroupRowCount(const duckdb_parquet::FileMetaData &metadata, idx_t row_group_idx) {
+	auto &row_group = metadata.row_groups[row_group_idx];
+	if (row_group.num_rows < 0 || row_group.columns.size() != metadata.row_groups[0].columns.size()) {
+		return false;
+	}
+	if (row_group.num_rows == 0) {
+		return true;
+	}
+	for (auto &column : row_group.columns) {
+		if (!column.__isset.meta_data) {
+			// only the metadata of an encrypted column is not part of the footer
+			if (!column.__isset.encrypted_column_metadata) {
+				return false;
+			}
+			continue;
+		}
+		if (column.meta_data.num_values < row_group.num_rows) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metadata, const string &file_name,
                                       vector<PartitionStatistics> &result,
                                       optional_ptr<ParquetColumnSchema> root_schema,
                                       optional_ptr<ParquetOptions> parquet_options) {
+	const auto file_start = result.size();
 	idx_t offset = 0;
 	for (idx_t i = 0; i < metadata.row_groups.size(); i++) {
 		auto &row_group = metadata.row_groups[i];
-		// the counts are promised as exact, so they must be ones the file can hold
-		ValidateRowGroup(metadata, i, file_name);
+		if (!CanUseRowGroupRowCount(metadata, i)) {
+			// the counts are promised as exact, so the scan decides about a file with a count that it refuses
+			result.resize(file_start);
+			return false;
+		}
 		PartitionStatistics partition_stats;
 		partition_stats.row_start = offset;
 		partition_stats.count = NumericCast<idx_t>(row_group.num_rows);
@@ -2790,6 +2819,7 @@ void ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metada
 		offset = AddRowGroupRowCount(offset, partition_stats.count, i, file_name.c_str());
 		result.push_back(partition_stats);
 	}
+	return true;
 }
 
 optional_idx ParquetReader::GetScanAffinity(ParquetReaderScanState &state) {
@@ -2947,43 +2977,23 @@ ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState
 	return strategy;
 }
 
-//! The schema is checked against the column chunks of the first row group, the others must have the same chunks
-static void ValidateRowGroupColumnCount(const duckdb_parquet::FileMetaData &metadata, idx_t row_group_idx,
-                                        const string &file_name) {
-	auto expected_column_count = metadata.row_groups[0].columns.size();
-	auto column_count = metadata.row_groups[row_group_idx].columns.size();
-	if (column_count != expected_column_count) {
-		throw DataCorruptionException(
-		    "Failed to read file \"%s\": Parquet row group %llu column count mismatch (expected %llu, found %llu)",
-		    file_name, row_group_idx, expected_column_count, column_count);
-	}
-}
-
 //! Rows that are produced without reading a column chunk come from the row count of the row group alone. Every
 //! column chunk has a value (or NULL) per row, so a row group cannot have more rows than its chunks have values
-static void ValidateRowGroupRowCount(const duckdb_parquet::RowGroup &group, const string &file_name) {
+static void ValidateRowGroupRowCount(const ParquetReader &reader, const duckdb_parquet::RowGroup &group) {
 	for (auto &column : group.columns) {
 		if (!column.__isset.meta_data) {
 			// only the metadata of an encrypted column is not part of the footer
 			if (!column.__isset.encrypted_column_metadata) {
 				throw InvalidInputException("Failed to read file \"%s\": column chunk is missing its metadata",
-				                            file_name);
+				                            reader.GetFileName());
 			}
 			continue;
 		}
 		if (column.meta_data.num_values < group.num_rows) {
 			throw DataCorruptionException(
 			    "Failed to read file \"%s\": metadata is corrupt. Column has %lld values but row group has %lld rows",
-			    file_name, column.meta_data.num_values, group.num_rows);
+			    reader.GetFileName(), column.meta_data.num_values, group.num_rows);
 		}
-	}
-}
-
-void ParquetReader::ValidateRowGroup(const duckdb_parquet::FileMetaData &metadata, idx_t row_group_idx,
-                                     const string &file_name) {
-	ValidateRowGroupColumnCount(metadata, row_group_idx, file_name);
-	if (GetRowGroupRowCount(metadata, row_group_idx, file_name.c_str()) > 0) {
-		ValidateRowGroupRowCount(metadata.row_groups[row_group_idx], file_name);
 	}
 }
 
@@ -3002,7 +3012,13 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 	}
 
 	auto &group = GetGroup(state);
-	ValidateRowGroupColumnCount(*GetFileMetadata(), state.group_index, GetFileName());
+	// the schema is checked against the column chunks of the first row group: the others must have the same chunks
+	auto expected_column_count = GetFileMetadata()->row_groups[0].columns.size();
+	if (group.columns.size() != expected_column_count) {
+		throw DataCorruptionException(
+		    "Failed to read file \"%s\": Parquet row group %llu column count mismatch (expected %llu, found %llu)",
+		    GetFileName(), state.group_index, expected_column_count, group.columns.size());
+	}
 	// rule the row group out on the statistics of all filters before any column reads a Bloom filter
 	if (filters && group.num_rows > 0 && FiltersExcludeRowGroup(context, state, false)) {
 		rows_read += NumericCast<idx_t>(group.num_rows);
@@ -3017,7 +3033,7 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 	}
 	if (scanned_column_chunks.empty() && group.num_rows > 0) {
 		// no column chunk is read: nothing else compares the row count with the contents of the row group
-		ValidateRowGroupRowCount(group, GetFileName());
+		ValidateRowGroupRowCount(*this, group);
 	}
 	// the file row numbers of the row group rely on the check of the row counts up to its end
 	state.group_offset = GetRowGroupOffset(*GetFileMetadata(), state.group_index, GetFileName().c_str());

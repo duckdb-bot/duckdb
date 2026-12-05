@@ -868,6 +868,9 @@ void DependencyManager::AddOwnership(CatalogTransaction transaction, CatalogEntr
 	if (IsSystemEntry(entry) || IsSystemEntry(owner)) {
 		return;
 	}
+	if (&owner == &entry) {
+		throw DependencyException("%s can not become its own owner", entry.name);
+	}
 
 	// If the owner is already owned by something else, throw an error
 	const auto owner_info = GetLookupProperties(owner);

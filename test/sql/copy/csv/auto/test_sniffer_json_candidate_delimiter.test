@@ -70,3 +70,27 @@ statement error
 SELECT * FROM read_csv('{TEST_DIR}/json_candidate_only.csv', header = false, auto_type_candidates = ['JSON']);
 ----
 Could not convert string "true,0" to 'JSON'
+
+# all_varchar keeps the delimiter and returns its values as text
+query TT
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/json_candidate_semicolon.csv', header = false, all_varchar = true, auto_type_candidates = ['JSON', 'BIGINT']);
+----
+1	[1,2]
+2	[3,4]
+3	[5,6]
+
+query TT
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/json_candidate_only.csv', header = false, all_varchar = true, auto_type_candidates = ['JSON']);
+----
+true,0	NULL
+2,[]	NULL
+
+# a comma inside a JSON value does not split the line when a tab leaves fewer JSON columns
+statement ok
+COPY (SELECT * FROM (VALUES ('[1,2]' || chr(9)), ('[3,4]' || chr(9))) t(line)) TO '{TEST_DIR}/json_candidate_list.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TTT
+SELECT column0, column1, typeof(column0) FROM read_csv('{TEST_DIR}/json_candidate_list.csv', header = false, auto_type_candidates = ['JSON']);
+----
+[1,2]	NULL	JSON
+[3,4]	NULL	JSON

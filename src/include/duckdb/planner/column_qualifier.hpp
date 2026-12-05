@@ -44,9 +44,11 @@ public:
 	                        const bool within_function_expression = false);
 
 	optional_ptr<CatalogEntry> QualifyFunction(FunctionExpression &function);
-	//! Lets a function whose name raises an error stay as it is written, while its arguments are still qualified
-	void SkipFunctionErrors() {
-		skip_function_errors = true;
+	//! Qualifies the keys of an index, of which the binder may never bind a part and which cannot hold a lambda. A
+	//! function whose name raises an error stays as it is written while its arguments are still qualified, and an
+	//! arrow is the JSON operator, so both of its sides are qualified
+	void QualifyIndexKeys() {
+		index_keys = true;
 	}
 
 private:
@@ -56,8 +58,8 @@ private:
 	optional_ptr<HavingBinder> having_binder;
 	//! The parameters of enclosing keyword-syntax lambdas, pushed while qualifying their bodies
 	vector<identifier_set_t> definite_lambda_params;
-	//! Whether QualifyColumnNames goes on when the name of a function raises an error
-	bool skip_function_errors = false;
+	//! Whether the expressions are the keys of an index
+	bool index_keys = false;
 
 private:
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDotsInternal(ColumnRefExpression &col_ref, ErrorData &error,

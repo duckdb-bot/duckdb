@@ -547,11 +547,10 @@ static void StoreColumnNames(unique_ptr<ParsedExpression> &expr, const vector<Id
 	    *expr, [&](unique_ptr<ParsedExpression> &child) { StoreColumnNames(child, table_names); });
 }
 
-//! Resolves the names of a key. A function whose name raises an error stays as it is written, so that a part of the
-//! key that the binder never binds leaves the rest of the key alone
+//! Resolves the names of a key. A part of the key that the binder never binds leaves the rest of the key alone
 static void ResolveNames(Binder &key_binder, unique_ptr<ParsedExpression> &expr) {
 	ColumnQualifier qualifier(key_binder);
-	qualifier.SkipFunctionErrors();
+	qualifier.QualifyIndexKeys();
 	vector<identifier_set_t> lambda_params;
 	qualifier.QualifyColumnNames(expr, lambda_params);
 }

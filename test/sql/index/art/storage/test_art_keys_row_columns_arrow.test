@@ -1,0 +1,59 @@
+# name: test/sql/index/art/storage/test_art_keys_row_columns_arrow.test
+# description: An index key that names the row of its table on a side of a JSON arrow keeps the columns of the row
+# group: [storage]
+
+require json
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_arrow.db' AS d (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER, c INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i1 ON d.main.t ((hash(t -> 'a')));
+
+statement ok
+CREATE UNIQUE INDEX i2 ON d.main.t ((hash(to_json(t) -> typeof(t)) + a));
+
+statement ok
+CREATE UNIQUE INDEX i3 ON d.main.t ((hash(t -> typeof(t)) + c));
+
+statement ok
+INSERT INTO d.main.t VALUES (1, 10), (2, 20);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN t JSON DEFAULT '{"a": 99}';
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_arrow.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, 10, '{"a": 99}');
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO d.main.t VALUES (3, 30, '{"a": 99}');
+
+statement ok
+DELETE FROM d.main.t WHERE a = 2;
+
+query II
+SELECT a, c FROM d.main.t ORDER BY ALL;
+----
+1	10
+3	30
+
+query II
+SELECT index_name, expressions FROM duckdb_indexes() WHERE database_name = 'd' ORDER BY index_name;
+----
+i1	['(hash((struct_pack(a := t.a, c := t.c) -> \'a\')))']
+i2	['((hash((to_json(struct_pack(a := t.a, c := t.c)) -> typeof(struct_pack(a := t.a, c := t.c)))) + t.a))']
+i3	['((hash((struct_pack(a := t.a, c := t.c) -> typeof(struct_pack(a := t.a, c := t.c)))) + t.c))']
+
+statement ok
+DETACH d;

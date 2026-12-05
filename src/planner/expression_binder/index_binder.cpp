@@ -428,6 +428,18 @@ static bool IsValidIndexExpression(Binder &binder, const Expression &expr, Error
 	return true;
 }
 
+//! A key is stored as text and bound again at every load, where a parameter has no value or another one. The bind of
+//! the key does not reach all of that text, the choice of a macro reads an argument with a binder of its own and a
+//! macro can drop one, so a parameter and a subquery are refused in the text as well
+static void CheckKeyText(ParsedExpression &key) {
+	if (key.HasParameter()) {
+		throw BinderException::Unsupported(key, "parameters are not allowed in index expressions");
+	}
+	if (key.HasSubquery()) {
+		throw BinderException::Unsupported(key, "cannot use subquery in index expressions");
+	}
+}
+
 unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index, bool skip_mismatched_keys) {
 	auto &index_type_name = unbound_index.GetIndexType();
 	// Do we know the type of this index now?
@@ -454,6 +466,7 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 		KeyDecimalWidthScope key_width(binder, binding.version);
 		for (auto &expr : parsed_expressions) {
 			auto copy = expr->Copy();
+			CheckKeyText(*copy);
 			properties.always_require_rebind = false;
 			unbound_expressions.push_back(Bind(copy));
 			// Stored keys must satisfy the same requirements as newly created keys.
@@ -554,6 +567,7 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 		IndexKeyBindingScope scope(keys, binding);
 		KeyDecimalWidthScope key_width(binder, key_version);
 		for (auto &expr : create_index_info->expressions) {
+			CheckKeyText(*expr);
 			properties.always_require_rebind = false;
 			expressions.push_back(Bind(expr));
 			ErrorData error;
@@ -584,7 +598,7 @@ BindResult IndexBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, i
 	case ExpressionClass::SUBQUERY:
 		return BindResult(BinderException::Unsupported(expr, "cannot use subquery in index expressions"));
 	case ExpressionClass::PARAMETER:
-		// the key is stored as text and bound again at every load, where the parameter has no value or another one
+		// a parameter that the text of the key does not hold, one of a generated column
 		return BindResult(BinderException::Unsupported(expr, "parameters are not allowed in index expressions"));
 	case ExpressionClass::CONSTANT:
 		if (legacy_keys && keys->stored) {

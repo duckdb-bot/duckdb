@@ -851,6 +851,7 @@ void SingleFileBlockManager::Initialize(const DatabaseHeader &header, const opti
 			    "the database itself uses (%d). The storage version of an existing database cannot be lowered.",
 			    path, requested_compat_version, header.storage_compatibility);
 		}
+		storage_version_raised = requested_compat_version > header.storage_compatibility;
 	} else {
 		// load storage version from header
 		options.storage_version = header.storage_compatibility;
@@ -877,6 +878,8 @@ void SingleFileBlockManager::Initialize(const DatabaseHeader &header, const opti
 
 void SingleFileBlockManager::RewriteMainHeader(Context &context, StorageVersion version_number) {
 	MainHeader main_header = ConstructMainHeader(version_number);
+	// the WAL names the identifier that this database was loaded with
+	StoreDBIdentifier(main_header, options.db_identifier);
 	SerializeHeaderStructure<MainHeader>(main_header, header_buffer.GetDataMutable());
 	// now write the header to the file
 	ChecksumAndWrite(context, header_buffer, 0);

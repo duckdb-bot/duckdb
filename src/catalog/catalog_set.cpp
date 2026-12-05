@@ -576,6 +576,10 @@ SimilarCatalogEntry CatalogSet::SimilarEntry(CatalogTransaction transaction, con
 	// The candidates are visited in map order, so ties resolve as they would if the defaults had been created.
 	set<Identifier, IdentifierCompare> candidates;
 	for (auto &kv : map.Entries()) {
+		if (GetEntryForTransaction(transaction, *kv.second).deleted) {
+			// the transaction sees no entry with this name
+			continue;
+		}
 		candidates.insert(kv.first);
 	}
 	if (defaults && !defaults->created_all_entries) {

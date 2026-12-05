@@ -1,5 +1,6 @@
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
@@ -98,6 +99,15 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 		auto &sq = (expr->Cast<SubqueryExpression>()).Subquery();
 		ParsedExpressionIterator::EnumerateQueryNodeChildren(
 		    *sq->node, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(child, lambda_params); });
+		break;
+	}
+	case ExpressionClass::WINDOW: {
+		// A qualification that starts with a parameter is no column that the call could be a method of.
+		auto &window = expr->Cast<WindowExpression>();
+		auto &path = window.GetQualifiedName().Path();
+		if (path.size() > 1 && macro_binding->HasMatchingBinding(path[0])) {
+			ColumnQualifier::MarkNoMethodCall(window);
+		}
 		break;
 	}
 	default:

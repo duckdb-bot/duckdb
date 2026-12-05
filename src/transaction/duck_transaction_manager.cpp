@@ -452,7 +452,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		// we must write the WAL if an unbound index has buffered replays or data in an older format, because the
 		// checkpoint may be skipped
 		if (undo_properties.estimated_size >= Settings::Get<AutoCheckpointSkipWalThresholdSetting>(context) &&
-		    !db.GetStorageManager().HasBufferedIndexReplays()) {
+		    !db.GetStorageManager().HasIndexesToBindForCheckpoint()) {
 			skip_wal_write_due_to_checkpoint = true;
 		}
 	}

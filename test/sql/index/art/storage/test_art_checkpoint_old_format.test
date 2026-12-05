@@ -187,6 +187,11 @@ SET checkpoint_threshold = '1KB';
 statement ok
 CREATE TABLE d.other AS SELECT range AS x FROM range(20000);
 
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'd';
+----
+0 bytes
+
 statement ok
 DETACH d;
 

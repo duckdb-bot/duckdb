@@ -208,12 +208,12 @@ void StorageManager::SetWALSize(idx_t size) {
 	wal_size = size;
 }
 
-void StorageManager::MarkBufferedIndexReplays() {
-	buffered_index_replays = true;
+void StorageManager::MarkIndexesToBindForCheckpoint() {
+	indexes_to_bind_for_checkpoint = true;
 }
 
-bool StorageManager::HasBufferedIndexReplays() const {
-	return buffered_index_replays;
+bool StorageManager::HasIndexesToBindForCheckpoint() const {
+	return indexes_to_bind_for_checkpoint;
 }
 
 idx_t StorageManager::GetWALEntriesCount() const {
@@ -1116,19 +1116,19 @@ static bool MustBindBeforeCheckpoint(const vector<shared_ptr<DataTable>> &tables
 bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientContext> checkpoint_context,
                                                         bool explicit_checkpoint) {
 	// Explicit checkpoints also bind indexes without buffered replays, so that their tables can be vacuumed.
-	if (!buffered_index_replays && !explicit_checkpoint) {
+	if (!indexes_to_bind_for_checkpoint && !explicit_checkpoint) {
 		return true;
 	}
 	auto tables = GetTablesWithUnboundIndexes(db);
 	if (tables.empty()) {
-		buffered_index_replays = false;
+		indexes_to_bind_for_checkpoint = false;
 		return true;
 	}
 
 	// Shutdown and DETACH do not bind.
 	if (!checkpoint_context) {
-		buffered_index_replays = MustBindBeforeCheckpoint(tables);
-		return !buffered_index_replays;
+		indexes_to_bind_for_checkpoint = MustBindBeforeCheckpoint(tables);
+		return !indexes_to_bind_for_checkpoint;
 	}
 
 	auto checkpoint_sleep_ms = Settings::Get<DebugCheckpointSleepMsSetting>(db.GetDatabase());
@@ -1175,7 +1175,7 @@ bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientConte
 		                   db.GetName(), message);
 		return false;
 	}
-	buffered_index_replays = false;
+	indexes_to_bind_for_checkpoint = false;
 	return true;
 }
 

@@ -730,7 +730,7 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 
 	if (index_storage_info.root_block_ptr.IsValid()) {
 		// a checkpoint has to bind this index first, it cannot write the old format
-		data_table.db.GetStorageManager().MarkBufferedIndexReplays();
+		data_table.db.GetStorageManager().MarkIndexesToBindForCheckpoint();
 	}
 
 	// Create an unbound index and add it to the table.

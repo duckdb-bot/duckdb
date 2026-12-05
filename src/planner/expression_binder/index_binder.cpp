@@ -1,6 +1,8 @@
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/common/error_data.hpp"
 
 #include "duckdb/planner/binder.hpp"
@@ -638,11 +640,12 @@ static void ReplaceRowName(unique_ptr<ParsedExpression> &expr, unique_ptr<Parsed
 	expr = std::move(value);
 }
 
-//! Whether a qualifier resolves a name that could be the row to the row of the table. The qualifier of a bind knows
-//! the parameters of the lambdas that are bound around the name. For a call it is the value that the function is
-//! called on. A name that does not resolve is no row
+//! Whether a qualifier resolves a name that could be the row to the row of the table, which is the struct that it
+//! makes for the name of a table. The qualifier of a bind knows the parameters of the lambdas that are bound around
+//! the name. For a call it is the value that the function is called on. A name that does not resolve is no row
 static bool NamesRow(ColumnQualifier &qualifier, const ParsedExpression &expr) {
 	unique_ptr<ParsedExpression> value;
+	unique_ptr<ParsedExpression> row;
 	try {
 		if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 			auto call = expr.Copy();
@@ -651,6 +654,12 @@ static bool NamesRow(ColumnQualifier &qualifier, const ParsedExpression &expr) {
 				// the binder does not resolve the qualifier of such a call
 				return false;
 			}
+			auto &qualified_name = expr.Cast<FunctionExpression>().GetQualifiedName();
+			vector<Identifier> names;
+			if (!qualified_name.Catalog().empty()) {
+				names.push_back(qualified_name.Catalog());
+			}
+			names.push_back(qualified_name.Schema());
 			const auto argument_count = function.GetArguments().size();
 			qualifier.QualifyFunction(function);
 			if (function.GetArguments().size() != argument_count + 1) {
@@ -658,10 +667,14 @@ static bool NamesRow(ColumnQualifier &qualifier, const ParsedExpression &expr) {
 				return false;
 			}
 			value = std::move(function.GetArgumentsMutable()[0].GetExpressionMutable());
+			ColumnRefExpression name(std::move(names));
+			row = qualifier.CreateStructPack(name);
 		} else {
 			ErrorData error;
 			auto name = expr.Copy();
 			value = qualifier.QualifyColumnName(name->Cast<ColumnRefExpression>(), error);
+			auto table_name = expr.Copy();
+			row = qualifier.CreateStructPack(table_name->Cast<ColumnRefExpression>());
 		}
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
@@ -675,11 +688,83 @@ static bool NamesRow(ColumnQualifier &qualifier, const ParsedExpression &expr) {
 			return false;
 		}
 	}
-	return value && value->GetExpressionClass() == ExpressionClass::FUNCTION &&
-	       value->Cast<FunctionExpression>().FunctionName() == "struct_pack";
+	return value && row && value->Equals(*row);
 }
 
-void IndexBinder::WatchArgument(const ParsedExpression &expr, vector<reference<const LambdaExpression>> &lambdas) {
+optional_ptr<CatalogEntry> IndexBinder::FindFunction(const FunctionExpression &function) {
+	try {
+		auto call = function.Copy();
+		ColumnQualifier qualifier(binder, lambda_bindings);
+		return qualifier.QualifyFunction(call->Cast<FunctionExpression>());
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		switch (error.Type()) {
+		case ExceptionType::INTERNAL:
+		case ExceptionType::FATAL:
+		case ExceptionType::INTERRUPT:
+		case ExceptionType::OUT_OF_MEMORY:
+			throw;
+		default:
+			return nullptr;
+		}
+	}
+}
+
+bool IndexBinder::BodyDeclares(const ParsedExpression &expr, const Identifier &name,
+                               reference_set_t<ScalarMacroCatalogEntry> &visited) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::LAMBDA:
+		if (HasParameter(expr.Cast<LambdaExpression>(), name)) {
+			return true;
+		}
+		break;
+	case ExpressionClass::SUBQUERY:
+		// the query of a subquery is not looked at
+		return true;
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		if (ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+			break;
+		}
+		auto entry = FindFunction(function);
+		if (!entry) {
+			return true;
+		}
+		if (entry->type == CatalogType::MACRO_ENTRY &&
+		    MacroDeclares(entry->Cast<ScalarMacroCatalogEntry>(), name, visited)) {
+			return true;
+		}
+		break;
+	}
+	default:
+		break;
+	}
+	bool declares = false;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { declares = declares || BodyDeclares(child, name, visited); });
+	return declares;
+}
+
+bool IndexBinder::MacroDeclares(ScalarMacroCatalogEntry &macro, const Identifier &name,
+                                reference_set_t<ScalarMacroCatalogEntry> &visited) {
+	if (!visited.insert(macro).second) {
+		return false;
+	}
+	for (auto &function : macro.macros) {
+		if (BodyDeclares(*function->Cast<ScalarMacroFunction>().expression, name, visited)) {
+			return true;
+		}
+		for (auto &parameter : function->default_parameters) {
+			if (BodyDeclares(*parameter.second, name, visited)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+void IndexBinder::WatchArgument(const ParsedExpression &expr, vector<reference<const LambdaExpression>> &lambdas,
+                                vector<reference<ScalarMacroCatalogEntry>> &macros) {
 	idx_t index;
 	if (IsRowPlace(expr, *row_places, index)) {
 		auto &place = (*row_places)[index];
@@ -691,9 +776,16 @@ void IndexBinder::WatchArgument(const ParsedExpression &expr, vector<reference<c
 				break;
 			}
 		}
+		for (auto &macro : macros) {
+			if (is_declared) {
+				break;
+			}
+			reference_set_t<ScalarMacroCatalogEntry> visited;
+			is_declared = MacroDeclares(macro.get(), first_name, visited);
+		}
 		ColumnQualifier qualifier(binder, lambda_bindings);
 		if (is_declared || !NamesRow(qualifier, expr)) {
-			// a parameter of a lambda in the argument, or what an arrow there could take as one, or no row at all
+			// a parameter of a lambda around the name, or what an arrow or a macro there could take as one, or no row
 			place.is_other = true;
 		} else {
 			place.is_row = true;
@@ -706,38 +798,30 @@ void IndexBinder::WatchArgument(const ParsedExpression &expr, vector<reference<c
 		if (error.empty()) {
 			// the left side is a list of parameters, or the value of a JSON arrow, which the bind of the arrow decides
 			lambdas.push_back(lambda);
-			WatchArgument(lambda.Right(), lambdas);
+			WatchArgument(lambda.Right(), lambdas, macros);
 			lambdas.pop_back();
 			return;
 		}
 	} else if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &function = expr.Cast<FunctionExpression>();
 		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
-			optional_ptr<CatalogEntry> entry;
-			try {
-				auto call = expr.Copy();
-				ColumnQualifier qualifier(binder, lambda_bindings);
-				entry = qualifier.QualifyFunction(call->Cast<FunctionExpression>());
-			} catch (std::exception &ex) {
-				ErrorData error(ex);
-				switch (error.Type()) {
-				case ExceptionType::INTERNAL:
-				case ExceptionType::FATAL:
-				case ExceptionType::INTERRUPT:
-				case ExceptionType::OUT_OF_MEMORY:
-					throw;
-				default:
-					break;
-				}
+			auto entry = FindFunction(function);
+			if (!entry) {
+				// the bind of such a call raises
+				return;
 			}
-			if (!entry || entry->type == CatalogType::MACRO_ENTRY) {
-				// the arguments of a macro are read where that macro is bound
+			if (entry->type == CatalogType::MACRO_ENTRY) {
+				// the choice of the macro around this one binds this call, with the lambdas of its body
+				macros.push_back(entry->Cast<ScalarMacroCatalogEntry>());
+				ParsedExpressionIterator::EnumerateChildren(
+				    expr, [&](const ParsedExpression &child) { WatchArgument(child, lambdas, macros); });
+				macros.pop_back();
 				return;
 			}
 		}
 	}
-	ParsedExpressionIterator::EnumerateChildren(expr,
-	                                            [&](const ParsedExpression &child) { WatchArgument(child, lambdas); });
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { WatchArgument(child, lambdas, macros); });
 }
 
 BindResult IndexBinder::BindMacro(FunctionExpression &function, ScalarMacroCatalogEntry &macro, idx_t depth,
@@ -746,8 +830,9 @@ BindResult IndexBinder::BindMacro(FunctionExpression &function, ScalarMacroCatal
 		// The choice of a macro binds copies of the arguments, and a macro can drop an argument, so the places in the
 		// arguments are read here, as the binder resolves them where the macro is called
 		vector<reference<const LambdaExpression>> lambdas;
+		vector<reference<ScalarMacroCatalogEntry>> macros;
 		ParsedExpressionIterator::EnumerateChildren(
-		    function, [&](const ParsedExpression &child) { WatchArgument(child, lambdas); });
+		    function, [&](const ParsedExpression &child) { WatchArgument(child, lambdas, macros); });
 	}
 	return ExpressionBinder::BindMacro(function, macro, depth, expr_ptr);
 }

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
@@ -92,8 +93,16 @@ private:
 	                    optional_ptr<vector<IndexKeyRowPlace>> places = nullptr);
 	//! Records how an argument of a macro reads the marked places in it, where the macro is called. A name that a
 	//! lambda in the argument declares is no row there, it is a parameter of that lambda or, with an arrow, could be
-	//! one. Nothing is recorded for the arguments of another macro, which are read where that macro is bound
-	void WatchArgument(const ParsedExpression &expr, vector<reference<const LambdaExpression>> &lambdas);
+	//! one, and so is a name that a lambda in the body of another macro in the argument could take hold of
+	void WatchArgument(const ParsedExpression &expr, vector<reference<const LambdaExpression>> &lambdas,
+	                   vector<reference<ScalarMacroCatalogEntry>> &macros);
+	//! The function that the binder finds for a call, if it finds one
+	optional_ptr<CatalogEntry> FindFunction(const FunctionExpression &function);
+	//! Whether a lambda in the body of a macro, or of a macro that the body calls, has a parameter of a name
+	bool MacroDeclares(ScalarMacroCatalogEntry &macro, const Identifier &name,
+	                   reference_set_t<ScalarMacroCatalogEntry> &visited);
+	bool BodyDeclares(const ParsedExpression &expr, const Identifier &name,
+	                  reference_set_t<ScalarMacroCatalogEntry> &visited);
 
 private:
 	// Only for WAL replay.

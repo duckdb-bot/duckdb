@@ -422,8 +422,8 @@ SELECT expressions FROM duckdb_indexes() WHERE index_name = 'keys_row_named_inde
 statement ok
 DROP TABLE keys_row_named;
 
-# the row as an argument that a macro reads for its type alone, with one macro, with a choice between two, and
-# with a choice in which a value of another type gives the macro that the row gives
+# the row as an argument that a macro reads for its type alone, with one macro, with a choice between two, with
+# a choice in which a value of another type gives the macro that the row gives, and behind a second macro
 statement ok
 ATTACH '{TEST_DIR}/keys_row_columns_typed.db' AS d;
 
@@ -446,6 +446,15 @@ statement ok
 CREATE TABLE d.main.w (a INTEGER);
 
 statement ok
+CREATE MACRO d.main.keys_row_through(x) AS x;
+
+statement ok
+CREATE TABLE d.main.z (a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX l ON d.main.z ((a + d.main.keys_row_either(d.main.keys_row_through(z))));
+
+statement ok
 CREATE UNIQUE INDEX i ON d.main.t ((a + d.main.keys_row_typed(t)));
 
 statement ok
@@ -462,6 +471,12 @@ INSERT INTO d.main.u VALUES (1), (2);
 
 statement ok
 INSERT INTO d.main.w VALUES (1), (2);
+
+statement ok
+INSERT INTO d.main.z VALUES (1), (2);
+
+statement ok
+ALTER TABLE d.main.z ADD COLUMN z INTEGER;
 
 statement ok
 ALTER TABLE d.main.t ADD COLUMN t INTEGER;
@@ -493,6 +508,17 @@ INSERT INTO d.main.w VALUES (1, 'x');
 ----
 <REGEX>:Constraint Error.*Duplicate key.*
 
+statement error
+INSERT INTO d.main.z VALUES (1, 5);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO d.main.z VALUES (3, 5);
+
+statement ok
+DELETE FROM d.main.z WHERE a = 2;
+
 statement ok
 INSERT INTO d.main.t VALUES (3, 5);
 
@@ -517,6 +543,7 @@ SELECT index_name, expressions FROM duckdb_indexes() WHERE database_name = 'd' O
 i	['((a + d.main.keys_row_typed(struct_pack(a := t.a))))']
 j	['((a + d.main.keys_row_either(struct_pack(a := u.a))))']
 k	['((a + d.main.keys_row_same(struct_pack(a := w.a), a)))']
+l	['((a + d.main.keys_row_either(d.main.keys_row_through(struct_pack(a := z.a)))))']
 
 statement ok
 DETACH d;

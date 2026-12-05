@@ -564,25 +564,35 @@ void CSVSniffer::RefineCandidates() {
 		}
 	}
 	if (candidates.size() > 1) {
-		// The candidates of a delimiter are cut to one, the first with the same quote and escape or else the first.
-		// The other delimiters stay for the type detection
+		// The first candidate with the same quote and escape goes first, or else the first candidate
 		successful_candidates = std::move(candidates);
 		std::stable_partition(successful_candidates.begin(), successful_candidates.end(),
 		                      [](const unique_ptr<ColumnCountScanner> &candidate) {
 			                      auto &dialect = candidate->state_machine->state_machine_options;
 			                      return dialect.quote == dialect.escape;
 		                      });
-		for (auto &candidate : successful_candidates) {
-			auto &delimiter = candidate->state_machine->state_machine_options.delimiter;
+		candidates.push_back(std::move(successful_candidates[0]));
+		if (!options.sql_type_list.empty()) {
+			// types given by the user are not compared with the values of a candidate, the first candidate stays alone
+			return;
+		}
+		// The first candidate of every other delimiter stays as well when it has the same comment. The type detection
+		// chooses between the delimiters
+		auto &first_dialect = candidates[0]->state_machine->state_machine_options;
+		for (idx_t i = 1; i < successful_candidates.size(); i++) {
+			auto &dialect = successful_candidates[i]->state_machine->state_machine_options;
+			if (dialect.comment != first_dialect.comment) {
+				continue;
+			}
 			bool is_kept = false;
 			for (auto &kept_candidate : candidates) {
-				if (kept_candidate->state_machine->state_machine_options.delimiter == delimiter) {
+				if (kept_candidate->state_machine->state_machine_options.delimiter == dialect.delimiter) {
 					is_kept = true;
 					break;
 				}
 			}
 			if (!is_kept) {
-				candidates.push_back(std::move(candidate));
+				candidates.push_back(std::move(successful_candidates[i]));
 			}
 		}
 	}

@@ -552,9 +552,11 @@ BindResult MatchRecognizeDefineBinder::BindExpression(unique_ptr<ParsedExpressio
 		}
 		if (function_name == "CLASSIFIER" && function.GetArguments().size() == 1) {
 			// the classifier of the last row mapped to the variable so far, which is what LAST() reads
+			// a copy is navigated, so that the parsed condition keeps the call as it was written
+			auto classifier = expr_ptr->Copy();
 			auto variable = MatchRecognizeNavigationVariable(
-			    expr_ptr, [&](const string &name) { return symbols.count(name) > 0; }, universal, "CLASSIFIER");
-			return BindNavigated(std::move(expr_ptr), MatchRecognizeDefineColumn(variable), true, 0, depth);
+			    classifier, [&](const string &name) { return symbols.count(name) > 0; }, universal, "CLASSIFIER");
+			return BindNavigated(std::move(classifier), MatchRecognizeDefineColumn(variable), true, 0, depth);
 		}
 		if (function_name == "MATCH_NUMBER" && function.GetArguments().empty()) {
 			OutsideMatch("MATCH_NUMBER()");
@@ -635,7 +637,8 @@ BindResult MatchRecognizeDefineBinder::BindAggregate(FunctionExpression &expr, A
 	unique_ptr<ParsedExpression> inner;
 	if (!arguments.empty()) {
 		MatchRecognizeRejectNavigationInAggregate(arguments[0].GetExpression(), function_name);
-		inner = std::move(arguments[0].GetExpressionMutable());
+		// the operand is bound from a copy, so that the parsed aggregate keeps its argument
+		inner = arguments[0].GetExpression().Copy();
 		variable = MatchRecognizeNavigationVariable(inner, is_symbol, universal, function_name);
 	}
 
@@ -706,7 +709,8 @@ BindResult MatchRecognizeDefineBinder::BindNeighbour(FunctionExpression &functio
 	// variable's rows (5.6.4). Stepping and then reading the row reached is the same as reading the
 	// already-stepped column off the row it started from, so the step is computed below the matcher
 	// and a navigation reads it from there.
-	auto inner = std::move(arguments[0].GetExpressionMutable());
+	// the arguments are bound from copies, so that the parsed call keeps them
+	auto inner = arguments[0].GetExpression().Copy();
 	auto variable = MatchRecognizeNavigationVariable(
 	    inner, [&](const string &name) { return symbols.count(name) > 0; }, universal, function_name);
 	auto stepped = MatchRecognizePeelStep(context.GetContext(), inner);
@@ -735,7 +739,7 @@ BindResult MatchRecognizeDefineBinder::BindNeighbour(FunctionExpression &functio
 	window.SetFunctionName(function_name == "PREV" ? "lag" : "lead");
 	window.GetArgumentsMutable().push_back(std::move(inner));
 	if (arguments.size() == 2) {
-		window.GetArgumentsMutable().push_back(std::move(arguments[1].GetExpressionMutable()));
+		window.GetArgumentsMutable().push_back(arguments[1].GetExpression().Copy());
 	}
 	// While a variable's own condition is being settled, the row it denotes is the row being tested:
 	// its rows are the ones up to and including that one, so the last of them is that one. A step
@@ -762,7 +766,8 @@ BindResult MatchRecognizeDefineBinder::BindNavigation(FunctionExpression &functi
 	if (arguments.size() == 2) {
 		offset = MatchRecognizeNavigationOffset(context.GetContext(), function_name, arguments[1].GetExpression());
 	}
-	auto inner = std::move(arguments[0].GetExpressionMutable());
+	// the operand is bound from a copy, so that the parsed call keeps its argument
+	auto inner = arguments[0].GetExpression().Copy();
 	auto variable = MatchRecognizeNavigationVariable(
 	    inner, [&](const string &name) { return symbols.count(name) > 0; }, universal, function_name);
 	// the qualifiers are gone, so what is left is read off the row this navigates to

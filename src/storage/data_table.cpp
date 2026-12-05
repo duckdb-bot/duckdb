@@ -17,6 +17,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
+#include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/profiler/profiling_utils.hpp"
@@ -24,9 +25,11 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/planner/constraints/list.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder/check_binder.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/storage/checkpoint/pending_publication.hpp"
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
@@ -696,6 +699,34 @@ static void VerifyNotNullConstraint(TableCatalogEntry &table, const Vector &vect
 	throw ConstraintException("NOT NULL constraint failed: %s.%s", SQLIdentifier(table.name), SQLIdentifier(col_name));
 }
 
+// Returns whether computing the expression modifies a database, as nextval modifies the database of its sequence
+static bool ModifiesDatabase(ClientContext &context, const Expression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		auto &function_expr = expr.Cast<BoundFunctionExpression>();
+		auto &function = function_expr.Function();
+		auto &bind_info = function_expr.BindInfo();
+		if (function.HasModifiedDatabasesCallback()) {
+			StatementProperties properties;
+			FunctionModifiedDatabasesInput input(bind_info.get(), properties);
+			function.GetModifiedDatabasesCallback()(context, input);
+			if (!properties.IsReadOnly()) {
+				return true;
+			}
+		}
+		if (function.HasBindLambdaCallback() && bind_info) {
+			auto lambda_expr = bind_info->Cast<LambdaFunctionData>().GetLambdaExpression();
+			if (lambda_expr && ModifiesDatabase(context, *lambda_expr)) {
+				return true;
+			}
+		}
+	}
+	bool modifies_database = false;
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+		modifies_database = modifies_database || ModifiesDatabase(context, child);
+	});
+	return modifies_database;
+}
+
 // To avoid throwing an error at SELECT, instead this moves the error detection to INSERT
 static void VerifyGeneratedExpressionSuccess(ClientContext &context, TableCatalogEntry &table, DataChunk &chunk,
                                              Expression &expr, column_t index) {
@@ -950,6 +981,10 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 			generated_check_binder.target_type = col.Type();
 			auto to_be_bound_expression = col.GeneratedExpression().Copy();
 			auto bound_expression = generated_check_binder.Bind(to_be_bound_expression);
+			if (ModifiesDatabase(context, *bound_expression)) {
+				// The statement did not register that write, so the column is only computed when it is read
+				continue;
+			}
 			VerifyGeneratedExpressionSuccess(context, table, chunk, *bound_expression, col.Oid());
 		}
 	}

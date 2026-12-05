@@ -78,12 +78,16 @@ void CSVSniffer::SetResultOptions() const {
 	options.dialect_options.rows_until_header = best_candidate->GetStateMachine().dialect_options.rows_until_header;
 }
 
-//! Whether a value of the chunk starts with a quote that the sniffer looks for and the dialect does not have
+//! Whether a value of the chunk starts with a quote that the sniffer looks for, for a strict dialect without a quote
 static bool FindOtherQuote(const DataChunk &chunk, const CSVStateMachineOptions &dialect) {
+	if (dialect.quote.GetValue() != '\0' || !dialect.strict_mode.GetValue()) {
+		// a quote of the dialect stays, and without strict mode a quote also reads values that are not well formed
+		return false;
+	}
 	const DialectCandidates candidates(dialect);
 	string other_quotes;
 	for (auto &candidate : candidates.quote_escape_candidates) {
-		if (candidate.quote != '\0' && candidate.quote != dialect.quote.GetValue()) {
+		if (candidate.quote != '\0') {
 			other_quotes += candidate.quote;
 		}
 	}
@@ -204,20 +208,25 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 		return full_sniffer;
 	}
 	if (min_sniff_res.found_other_quote) {
-		// The file may have a quote of its own. The quote and escape of its dialect are taken when the quote is another
-		// one than the quote of the scan, and the file passes the check with them and has a value in that quote
-		SniffDialect();
-		auto &sniffed_dialect = best_candidate->GetStateMachine().state_machine_options;
-		auto own_options = options;
-		auto &own_dialect = own_options.dialect_options.state_machine_options;
-		own_dialect.quote.Set(sniffed_dialect.quote.GetValue(), false);
-		own_dialect.escape.Set(sniffed_dialect.escape.GetValue(), false);
+		// The file may have a quote that the scan lacks. The quote and escape of its own dialect are taken when the
+		// file passes the check with them and has a value in that quote
+		bool found_dialect = true;
+		try {
+			SniffDialect();
+		} catch (const InvalidInputException &) {
+			// the sniffer finds no dialect for the file alone
+			found_dialect = false;
+		}
 		if (buffer_manager->file_handle->compression_type != FileCompressionType::UNCOMPRESSED) {
 			// a compressed file is read from the start again
 			buffer_manager->ResetBufferManager();
 		}
-		if (own_dialect.quote.GetValue() != '\0' &&
-		    own_dialect.quote != options.dialect_options.state_machine_options.quote) {
+		if (found_dialect && best_candidate->GetStateMachine().state_machine_options.quote.GetValue() != '\0') {
+			auto &sniffed_dialect = best_candidate->GetStateMachine().state_machine_options;
+			auto own_options = options;
+			auto &own_dialect = own_options.dialect_options.state_machine_options;
+			own_dialect.quote.Set(sniffed_dialect.quote.GetValue(), false);
+			own_dialect.escape.Set(sniffed_dialect.escape.GetValue(), false);
 			// the header setting of the scan stays
 			auto &own_header = own_options.dialect_options.header;
 			own_header = CSVOption<bool>(own_header.GetValue(), true);

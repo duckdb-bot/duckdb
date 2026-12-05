@@ -159,3 +159,54 @@ SELECT a FROM old.main.t ORDER BY a;
 
 statement ok
 DETACH old;
+
+# a parameter and a subquery in an argument that no bind reads have no effect on the key and are accepted as before
+statement ok
+CREATE MACRO create_index_parameter_first(x, y) AS x;
+
+statement ok
+ATTACH '{TEST_DIR}/create_index_variable_parameter_unread.db' AS e;
+
+statement ok
+CREATE TABLE e.main.t (a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON e.main.t ((create_index_parameter_first(a, $x)));
+
+statement ok
+CREATE INDEX j ON e.main.t ((create_index_parameter_first(a, (SELECT 1))));
+
+statement ok
+INSERT INTO e.main.t VALUES (1), (2);
+
+statement ok
+DETACH e;
+
+statement ok
+SET VARIABLE x = 'another';
+
+statement ok
+ATTACH '{TEST_DIR}/create_index_variable_parameter_unread.db' AS e;
+
+statement error
+INSERT INTO e.main.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO e.main.t VALUES (3);
+
+statement ok
+DELETE FROM e.main.t WHERE a = 2;
+
+query I
+SELECT a FROM e.main.t ORDER BY a;
+----
+1
+3
+
+statement ok
+DETACH e;
+
+statement ok
+DROP MACRO create_index_parameter_first;

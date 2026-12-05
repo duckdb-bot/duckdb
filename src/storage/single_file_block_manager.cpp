@@ -907,6 +907,13 @@ void SingleFileBlockManager::LoadFreeList(Context &context) {
 	}
 	GetMetadataManager().Read(reader);
 	GetMetadataManager().MarkBlocksAsModified(false);
+	// a checkpoint truncates the free blocks at the end of the file after it wrote the header
+	auto file_size = handle->GetBlockStorageSize();
+	auto file_block_count = file_size < BLOCK_START ? 0 : (file_size - BLOCK_START) / GetBlockAllocSize();
+	while (NumericCast<idx_t>(max_block) > file_block_count && free_list.find(max_block - 1) != free_list.end()) {
+		free_list.erase(max_block - 1);
+		max_block--;
+	}
 }
 
 bool SingleFileBlockManager::IsRootBlock(MetaBlockPointer root) {

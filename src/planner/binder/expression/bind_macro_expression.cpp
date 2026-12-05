@@ -110,21 +110,40 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 
 // Find aggregate expression children
 void ExpressionBinder::FindAggregateExprs(ParsedExpression &expr, vector<reference<FunctionExpression>> &exprs) {
+	FindFunctionExprs(expr, CatalogType::AGGREGATE_FUNCTION_ENTRY, exprs);
+	if (exprs.empty()) {
+		// A body without an aggregate of its own can call one macro that holds it. That call takes the window and
+		// unfolds as a window macro in turn
+		FindFunctionExprs(expr, CatalogType::MACRO_ENTRY, exprs);
+	}
+}
+
+// Find the calls of functions of one catalog type, without entering the arguments of such a call
+void ExpressionBinder::FindFunctionExprs(ParsedExpression &expr, CatalogType type,
+                                         vector<reference<FunctionExpression>> &exprs) {
+	if (type == CatalogType::MACRO_ENTRY && expr.GetExpressionClass() == ExpressionClass::LAMBDA) {
+		string error_message;
+		expr.Cast<LambdaExpression>().ExtractColumnRefExpressions(error_message);
+		if (error_message.empty()) {
+			// A macro call inside a lambda takes no window, its arguments can hold the parameters of the lambda
+			return;
+		}
+	}
 	if (expr.GetExpressionType() == ExpressionType::FUNCTION) {
 		auto &fn_expr = expr.Cast<FunctionExpression>();
 
-		// Look up the function in the catalog, check to see if it is actually an aggregate function
+		// Look up the function in the catalog, check to see if it is actually a function of that type
 		EntryLookupInfo fn_entry(CatalogType::AGGREGATE_FUNCTION_ENTRY, fn_expr.GetQualifiedName());
 		auto entry = GetCatalogEntry(fn_entry, OnEntryNotFound::RETURN_NULL);
 
-		if (entry && entry->type == CatalogType::AGGREGATE_FUNCTION_ENTRY) {
+		if (entry && entry->type == type) {
 			exprs.push_back(fn_expr);
 			return;
 		}
 	}
 
-	ParsedExpressionIterator::EnumerateChildren(expr,
-	                                            [&](ParsedExpression &child) { FindAggregateExprs(child, exprs); });
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { FindFunctionExprs(child, type, exprs); });
 }
 
 static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, FunctionExpression &agg_fn_expr,

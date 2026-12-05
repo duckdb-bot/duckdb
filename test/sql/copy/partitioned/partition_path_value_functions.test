@@ -34,25 +34,55 @@ SELECT count(*) FROM glob('{TEST_DIR}/partition_path_value_function_macro/m=duck
 ----
 1
 
-# a column of the query that is no PARTITION_BY column is not seen by the path, there the name is the value function
-statement ok
-COPY (SELECT 1 AS a, 'x' AS p, 'u' AS "current_user") TO '{TEST_DIR}/partition_path_value_function_query_column'
-(FORMAT csv, PARTITION_BY (p), PARTITION_PATH 'c=' || current_user);
-
-query I
-SELECT count(*) FROM glob('{TEST_DIR}/partition_path_value_function_query_column/c=duckdb/*.csv');
-----
-1
-
-# the receiver of a dot call is a value function in a path, where a CHECK constraint needs the parentheses
+# the receiver of a dot call is a value function too
 statement ok
 COPY (SELECT 1 AS a, 'x' AS p) TO '{TEST_DIR}/partition_path_value_function_dot_call' (FORMAT csv, PARTITION_BY (p),
-PARTITION_PATH 'c=' || current_user.upper());
+PARTITION_PATH 'c=' || current_user.substring(1, 4));
 
 query I
-SELECT count(*) FROM glob('{TEST_DIR}/partition_path_value_function_dot_call/c=DUCKDB/*.csv');
+SELECT count(*) FROM glob('{TEST_DIR}/partition_path_value_function_dot_call/c=duck/*.csv');
 ----
 1
+
+# a query column with such a name that is no PARTITION_BY column is an error, not the value function
+statement error
+COPY (SELECT 1 AS a, 'x' AS p, 'u' AS "current_user") TO '{TEST_DIR}/partition_path_value_function_query_column'
+(FORMAT csv, PARTITION_BY (p), PARTITION_PATH 'c=' || current_user);
+----
+Column "current_user" referenced in PARTITION_PATH is not a PARTITION_BY column
+
+# column names compare without case
+statement error
+COPY (SELECT 1 AS a, 'x' AS p, 'u' AS "CURRENT_USER") TO '{TEST_DIR}/partition_path_value_function_column_case'
+(FORMAT csv, PARTITION_BY (p), PARTITION_PATH 'c=' || current_user);
+----
+Column "current_user" referenced in PARTITION_PATH is not a PARTITION_BY column
+
+# the same holds for the receiver of a dot call and for the body of a macro
+statement error
+COPY (SELECT 1 AS a, 'x' AS p, 'u' AS "current_user") TO '{TEST_DIR}/partition_path_value_function_column_dot_call'
+(FORMAT csv, PARTITION_BY (p), PARTITION_PATH 'c=' || current_user.upper());
+----
+Column "current_user" referenced in PARTITION_PATH is not a PARTITION_BY column
+
+statement error
+COPY (SELECT 1 AS a, 'x' AS p, 'u' AS "current_user") TO '{TEST_DIR}/partition_path_value_function_column_macro'
+(FORMAT csv, PARTITION_BY (p), PARTITION_PATH 'm=' || who());
+----
+Column "current_user" referenced in PARTITION_PATH is not a PARTITION_BY column
+
+# the columns of a copied table are columns of the query
+statement ok
+CREATE TABLE tbl (a INTEGER, p VARCHAR, "current_user" VARCHAR);
+
+statement ok
+INSERT INTO tbl VALUES (1, 'x', 'u');
+
+statement error
+COPY tbl TO '{TEST_DIR}/partition_path_value_function_table' (FORMAT csv, PARTITION_BY (p),
+PARTITION_PATH 'c=' || current_user);
+----
+Column "current_user" referenced in PARTITION_PATH is not a PARTITION_BY column
 
 # other names keep their error
 statement error
@@ -72,3 +102,21 @@ COPY (SELECT 1 AS a, 'x' AS p) TO '{TEST_DIR}/partition_path_value_function_erro
 PARTITION_PATH 'c=' || a);
 ----
 Column "a" referenced in PARTITION_PATH is not a PARTITION_BY column
+
+require json
+
+# the JSON writer rewrites the COPY, the columns of the query count there too
+statement error
+COPY (SELECT 1 AS a, 'x' AS p, 'u' AS "current_user") TO '{TEST_DIR}/partition_path_value_function_json_column'
+(FORMAT json, PARTITION_BY (p), PARTITION_PATH 'c=' || current_user);
+----
+Column "current_user" referenced in PARTITION_PATH is not a PARTITION_BY column
+
+statement ok
+COPY (SELECT 1 AS a, 'x' AS p) TO '{TEST_DIR}/partition_path_value_function_json' (FORMAT json, PARTITION_BY (p),
+PARTITION_PATH 'c=' || current_user);
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/partition_path_value_function_json/c=duckdb/*.json');
+----
+1

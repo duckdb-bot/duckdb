@@ -67,8 +67,8 @@ vector<string> CollationFunctions::GetCollations(ClientContext &context) {
 
 static vector<CollationFunctionName> GetVarcharCollationFunctions(ClientContext &context, const LogicalType &sql_type,
                                                                   CollationType type) {
-	if (sql_type.id() != LogicalTypeId::VARCHAR) {
-		// only VARCHAR columns require collation
+	if (sql_type.id() != LogicalTypeId::VARCHAR || sql_type.IsAggregateState()) {
+		// only VARCHAR columns require collation, and an exported aggregate state is not a string
 		return vector<CollationFunctionName>();
 	}
 	// replace default collation with system collation

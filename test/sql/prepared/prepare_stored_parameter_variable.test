@@ -1,5 +1,5 @@
 # name: test/sql/prepared/prepare_stored_parameter_variable.test
-# description: A parameter in a generated column, a view or a CHECK constraint reads its user variable in a prepared statement as well
+# description: A parameter in a generated column, a view, a CHECK constraint or a macro reads its user variable in a prepared statement as well
 # group: [prepared]
 
 statement ok
@@ -133,3 +133,99 @@ query II
 EXECUTE p;
 ----
 1	10
+
+# a parameter that has a type, here by a cast in the view, is named when the variable is missing
+statement ok
+CREATE VIEW v_typed AS SELECT $x::INTEGER AS y;
+
+statement ok
+PREPARE p_typed AS SELECT * FROM v_typed;
+
+query I
+EXECUTE p_typed;
+----
+9
+
+statement ok
+RESET VARIABLE x;
+
+statement error
+EXECUTE p_typed;
+----
+Values were not provided for the following parameters: x
+
+statement error
+SELECT * FROM v_typed;
+----
+Values were not provided for the following parameters: x
+
+# it keeps the slot of a PREPARE without the variable, so that statement has to be prepared again
+statement ok
+PREPARE p_typed_gone AS SELECT * FROM v_typed;
+
+statement ok
+SET VARIABLE x = 9;
+
+statement error
+EXECUTE p_typed_gone;
+----
+Values were not provided for the following parameters: x
+
+statement ok
+PREPARE p_typed_again AS SELECT * FROM v_typed;
+
+query I
+EXECUTE p_typed_again;
+----
+9
+
+# a parameter in the subquery of a macro
+statement ok
+CREATE MACRO m_plus(n) AS (SELECT n + $x);
+
+statement ok
+PREPARE p_macro AS SELECT m_plus(a) FROM u;
+
+query I
+EXECUTE p_macro;
+----
+10
+
+# a variable of another type than the column it is compared with gives the result of the plain statement
+statement ok
+CREATE VIEW v_less AS SELECT a, a < $x AS b FROM u;
+
+statement ok
+PREPARE p_less AS SELECT b FROM v_less WHERE a = $1;
+
+statement ok
+SET VARIABLE x = 1.4;
+
+query I
+EXECUTE p_less(1);
+----
+true
+
+query I
+SELECT b FROM v_less WHERE a = 1;
+----
+true
+
+# the type of the variable can change between two executions
+statement ok
+SET VARIABLE x = [1, 2];
+
+query I
+EXECUTE p_view;
+----
+[1, 2]
+
+statement error
+EXECUTE p;
+----
+No function matches the given name and argument types
+
+statement error
+SELECT a, g FROM u;
+----
+No function matches the given name and argument types

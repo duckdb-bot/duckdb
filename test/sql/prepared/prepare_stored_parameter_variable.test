@@ -93,21 +93,43 @@ EXECUTE p_slot(x := 100);
 ----
 101	100
 
-# without the variable the statements are refused
+# without the variable the statements are refused as the plain statements are
 statement ok
 RESET VARIABLE x;
 
 statement error
 EXECUTE p;
 ----
-Values were not provided for the following parameters: x
+Not all parameters were bound
 
 statement error
+SELECT a, g FROM u;
+----
+Not all parameters were bound
+
+statement error
+EXECUTE p_view;
+----
+Not all parameters were bound
+
+# a statement that is prepared without the variable works once the variable is there
+statement ok
 PREPARE p_gone AS SELECT a, g FROM u;
-----
-Values were not provided for the following parameters: x
 
 statement error
-PREPARE p_gone AS SELECT * FROM v;
+EXECUTE p_gone;
 ----
-Values were not provided for the following parameters: x
+Not all parameters were bound
+
+statement ok
+SET VARIABLE x = 9;
+
+query II
+EXECUTE p_gone;
+----
+1	10
+
+query II
+EXECUTE p;
+----
+1	10

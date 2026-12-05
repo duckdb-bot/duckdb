@@ -47,10 +47,6 @@ BindResult ExpressionBinder::BindExpression(ParameterExpression &expr, idx_t dep
 			return BindResult(std::move(constant));
 		}
 	}
-	if (is_prepare && !has_slot) {
-		throw InvalidInputException("Values were not provided for the following parameters: %s",
-		                            parameter_id.GetIdentifierName());
-	}
 	if (!parameters) {
 		throw BinderException("Unexpected prepared parameter. This type of statement can't be prepared!");
 	}

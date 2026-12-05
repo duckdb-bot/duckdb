@@ -497,7 +497,8 @@ ORDER BY ALL;
 abc	1
 abd	2
 
-# behind its sample the file is read with the quote and escape of the sample, as it is alone
+# behind its sample the file is read with the quote and escape of the sample, as it is alone. With ignore_errors
+# the line that these do not read is left out
 
 statement ok
 COPY (SELECT CASE i WHEN 0 THEN '"x y",44' WHEN 2048 THEN '"say \"hi\"",46' ELSE 'abt,45' END AS line
@@ -515,6 +516,19 @@ FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_late_
               files_to_sniff = 1, sample_size = 2048);
 ----
 Value with unterminated quote found
+
+query II
+SELECT count(*), count(*) FILTER (column1 = 46)
+FROM read_csv('{TEST_DIR}/later_quote_late_escape.csv', sample_size = 2048, ignore_errors = true);
+----
+2048	0
+
+query II
+SELECT count(*), count(*) FILTER (column1 = 46)
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_late_escape.csv'],
+              files_to_sniff = 1, sample_size = 2048, ignore_errors = true);
+----
+2050	0
 
 query II
 SELECT count(*), count(*) FILTER (column0 = 'say "hi"')

@@ -47,6 +47,27 @@ SELECT expressions FROM duckdb_indexes() WHERE database_name = 'd';
 ----
 ['((CAST(a AS VARCHAR) || typeof(struct_pack(a := t.a, c := t.c))))']
 
+# the columns of the stored row cannot leave the table or change their type or name, and the table keeps its name
+statement error
+ALTER TABLE d.main.t DROP COLUMN c;
+----
+<REGEX>:Catalog Error.*Cannot drop this column.*an index depends on it.*
+
+statement error
+ALTER TABLE d.main.t ALTER c TYPE BIGINT;
+----
+<REGEX>:Catalog Error.*Cannot change the type of this column.*an index depends on it.*
+
+statement error
+ALTER TABLE d.main.t RENAME COLUMN c TO k;
+----
+<REGEX>:Dependency Error.*Cannot alter entry "t".*
+
+statement error
+ALTER TABLE d.main.t RENAME TO u;
+----
+<REGEX>:Dependency Error.*Cannot alter entry "t".*
+
 statement ok
 DETACH d;
 
@@ -613,6 +634,188 @@ i3	['(hash(struct_pack(k := a)))', '(a.abs())']
 
 statement ok
 DETACH d;
+
+# the row named with its database, as a name and as the value of a dot call, and in capital letters
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_database.db' AS d;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER, c INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i1 ON d.main.t ((hash(d.main.t)));
+
+statement ok
+CREATE UNIQUE INDEX i2 ON d.main.t ((d.main.t.hash() + 1));
+
+statement ok
+CREATE UNIQUE INDEX i3 ON d.main.t ((hash(T) + 2));
+
+statement ok
+INSERT INTO d.main.t VALUES (1, 10), (2, 20);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN x INTEGER;
+
+statement ok
+DETACH d;
+
+# the stored key does not name the database, so the file can get another name
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_database.db' AS e;
+
+statement error
+INSERT INTO e.main.t VALUES (1, 10, 5);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO e.main.t VALUES (1, 11, 5);
+
+statement ok
+DELETE FROM e.main.t WHERE a = 2;
+
+query III
+SELECT a, c, x FROM e.main.t ORDER BY ALL;
+----
+1	10	NULL
+1	11	5
+
+query II
+SELECT index_name, expressions FROM duckdb_indexes() WHERE database_name = 'e' ORDER BY index_name;
+----
+i1	['(hash(struct_pack(a := t.a, c := t.c)))']
+i2	['((hash(struct_pack(a := t.a, c := t.c)) + 1))']
+i3	['((hash(struct_pack(a := t.a, c := t.c)) + 2))']
+
+statement ok
+DETACH e;
+
+# a column of the name of the table is added to a table with a key over the row. A read with a filter on the first
+# column and a read with the key find their row, an update moves a key and a conflict is skipped
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_paths.db' AS d;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((t::VARCHAR || 'x'));
+
+statement ok
+INSERT INTO d.main.t VALUES (1), (2), (40);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN t INTEGER;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_paths.db' AS d;
+
+query II
+SELECT a, t FROM d.main.t WHERE a::VARCHAR || 'x' = '40x';
+----
+40	NULL
+
+query II
+SELECT a, t FROM d.main.t WHERE struct_pack(a := a)::VARCHAR || 'x' = '{''a'': 40}x';
+----
+40	NULL
+
+statement ok
+INSERT INTO d.main.t VALUES (40, 7) ON CONFLICT DO NOTHING;
+
+statement ok
+UPDATE d.main.t SET a = 3 WHERE a = 2;
+
+statement error
+INSERT INTO d.main.t VALUES (3, 7);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO d.main.t VALUES (2, 7);
+
+query II
+SELECT a, t FROM d.main.t ORDER BY ALL;
+----
+1	NULL
+2	7
+3	NULL
+40	NULL
+
+statement ok
+DETACH d;
+
+# the key keeps the columns of its row through an export and an import, where the table has a column more
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_export.db' AS d;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER, "c d" INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((hash(t)));
+
+statement ok
+INSERT INTO d.main.t VALUES (1, 10), (2, 20);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN x INTEGER;
+
+statement ok
+EXPORT DATABASE d TO '{TEST_DIR}/keys_row_columns_export';
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH ':memory:' AS e;
+
+statement ok con1
+USE e;
+
+statement ok con1
+IMPORT DATABASE '{TEST_DIR}/keys_row_columns_export';
+
+statement error
+INSERT INTO e.main.t VALUES (1, 10, 7);
+----
+<REGEX>:Constraint Error.*Duplicate key "hash\(struct_pack\(a, c d\)\): .*
+
+statement ok
+INSERT INTO e.main.t VALUES (1, 11, 7);
+
+query I
+SELECT expressions FROM duckdb_indexes() WHERE database_name = 'e';
+----
+['(hash(struct_pack(a := t.a, "c d" := t."c d")))']
+
+statement ok
+DETACH e;
+
+# the row in the body of a macro is not a name of the key, the key stays as it is written
+statement ok
+CREATE TABLE keys_row_inside (a INTEGER, c INTEGER);
+
+statement ok
+CREATE MACRO keys_row_body(x) AS hash(x) + hash(keys_row_inside);
+
+statement ok
+CREATE INDEX keys_row_inside_index ON keys_row_inside ((keys_row_body(a) % 1000));
+
+query I
+SELECT expressions FROM duckdb_indexes() WHERE index_name = 'keys_row_inside_index';
+----
+['((keys_row_body(a) % 1000))']
+
+statement ok
+DROP TABLE keys_row_inside;
+
+statement ok
+DROP MACRO keys_row_body;
 
 # the index and the new column are still in the write-ahead log when the file is attached, and a copy
 statement ok

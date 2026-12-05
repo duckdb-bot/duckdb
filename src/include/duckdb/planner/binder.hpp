@@ -341,6 +341,8 @@ public:
 	SchemaCatalogEntry &BindCreateFunctionInfo(CreateInfo &info);
 	//! Reject macro entries with declared RETURNS types in storage below v2.1.0
 	static void CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &info);
+	//! The storage version checks of CREATE, for an entry that reaches the catalog without the CREATE binder
+	void CheckStorageVersion(Catalog &catalog, CreateInfo &info, CatalogEntry &source_entry);
 	SchemaCatalogEntry &BindCreateTriggerInfo(CreateTriggerInfo &info);
 
 	unique_ptr<BoundPragmaInfo> BindPragma(PragmaInfo &info, QueryErrorContext error_context);

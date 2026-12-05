@@ -24,6 +24,8 @@ public:
 
 	idx_t row_count = 0;
 	idx_t rows_to_skip;
+	//! Whether the row that is being skipped has a line break inside a quoted value
+	bool quoted_new_line = false;
 
 	//! Adds a Value to the result
 	static inline void AddValue(SkipResult &result, const idx_t buffer_pos);
@@ -57,6 +59,9 @@ private:
 	void Initialize() override;
 
 	void FinalizeChunkProcess() override;
+
+	//! Skips the rest of a line that the dialect cannot read, returns false when the line is left as it is
+	bool SkipInvalidLine();
 
 	SkipResult result;
 };

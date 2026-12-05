@@ -13,10 +13,11 @@ void SkipResult::AddValue(SkipResult &result, const idx_t buffer_pos) {
 
 inline void SkipResult::InternalAddRow() {
 	row_count++;
+	quoted_new_line = false;
 }
 
 void SkipResult::QuotedNewLine(SkipResult &result) {
-	// nop
+	result.quoted_new_line = true;
 }
 
 void SkipResult::SetComment(SkipResult &result, idx_t buffer_pos) {
@@ -74,9 +75,36 @@ void SkipScanner::Initialize() {
 	states.Initialize();
 }
 
+bool SkipScanner::SkipInvalidLine() {
+	if (!states.IsInvalid() || result.quoted_new_line || iterator.pos.buffer_pos == 0 ||
+	    iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
+		return false;
+	}
+	const auto invalid_byte = buffer_handle_ptr[iterator.pos.buffer_pos - 1];
+	if (invalid_byte == '\n' || invalid_byte == '\r') {
+		// a line break that the dialect does not take
+		return false;
+	}
+	// The dialect cannot read a value of this line, the rest of the line is text up to its line break
+	while (iterator.pos.buffer_pos < cur_buffer_handle->actual_size) {
+		CSVStates next_states = states;
+		state_machine->Transition(next_states, buffer_handle_ptr[iterator.pos.buffer_pos]);
+		if (next_states.IsCurrentNewRow()) {
+			// the line break ends the row, the rows behind it are skipped as before
+			Process(result);
+			break;
+		}
+		iterator.pos.buffer_pos++;
+	}
+	return true;
+}
+
 void SkipScanner::FinalizeChunkProcess() {
 	// We continue skipping until we skipped enough rows, or we have nothing else to read.
 	while (!FinishedFile() && result.row_count < result.rows_to_skip) {
+		if (SkipInvalidLine()) {
+			continue;
+		}
 		cur_buffer_handle = buffer_manager->GetBuffer(++iterator.pos.buffer_idx);
 		if (cur_buffer_handle) {
 			iterator.pos.buffer_pos = 0;

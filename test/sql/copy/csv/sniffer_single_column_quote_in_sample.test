@@ -81,7 +81,7 @@ SELECT column0 FROM read_csv('{TEST_DIR}/quoted_10000.csv', header = false) WHER
 ----
 x y
 
-# a quoted value in the first 2048 lines was always found
+# a quoted value in the first 2048 lines is found by the first chunk
 
 statement ok
 COPY (FROM single_column_lines(2048, 2048, '"x y"'))
@@ -252,7 +252,7 @@ SELECT (SELECT count(*) FROM (SELECT s FROM written EXCEPT ALL SELECT s FROM rea
 ----
 0	0
 
-# without a quoted value in the sample the file is read as before
+# without a quoted value in the sample the file is read without a quote
 
 statement ok
 COPY (FROM single_column_lines(4000, 0, ''))
@@ -290,7 +290,7 @@ SELECT column0 FROM read_csv('{TEST_DIR}/inner_quotes.csv', header = false) WHER
 ----
 say "hi" now
 
-# a delimiter without quotes behind the first 2048 lines is reported with its line, as before
+# a delimiter without quotes behind the first 2048 lines is reported with its line
 
 statement ok
 COPY (FROM single_column_lines(2049, 2049, 'a,b'))
@@ -404,7 +404,7 @@ FROM read_csv('{TEST_DIR}/open_quote_small_buffers.csv', header = false, max_lin
 ----
 5000
 
-# two columns were always read with the quote of the sample
+# two columns are read with the quote of the sample
 
 statement ok
 COPY (SELECT CASE WHEN i < 2048 THEN 'abc,1' ELSE '"x y",2' END AS line FROM range(2049) t(i) ORDER BY i)
@@ -415,8 +415,8 @@ SELECT column0, column1 FROM read_csv('{TEST_DIR}/two_columns.csv', header = fal
 ----
 x y	2
 
-# the candidates of two columns are refined as before. The double quote reads lines 2050 to 10000 as one value and
-# wins, the apostrophe is not read up to its value of lines 8000 to 11999, which is longer than the line size
+# with two columns a candidate that reaches the end of the file ends the sample of the others. The double quote
+# reads lines 2050 to 10000 as one value, the apostrophe does not get to its value of lines 8000 to 11999
 
 statement ok
 COPY (SELECT CASE i WHEN 2048 THEN '''a'',1' WHEN 2049 THEN 'x,"opening' WHEN 7999 THEN '''unclosed,1'

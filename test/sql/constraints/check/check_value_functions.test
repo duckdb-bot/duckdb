@@ -80,3 +80,50 @@ statement error
 INSERT INTO cq VALUES ('duckdb')
 ----
 CHECK constraint failed
+
+# an argument that a macro drops is never bound, it is stored as the call too and the catalog functions keep working
+statement ok
+CREATE MACRO discard(x) AS true
+
+statement ok
+CREATE TABLE cm (v VARCHAR CHECK (discard(current_user)))
+
+statement ok
+INSERT INTO cm VALUES ('a')
+
+query II
+SELECT constraint_text, constraint_column_names FROM duckdb_constraints() WHERE table_name = 'cm'
+----
+CHECK("discard"(current_user()))	[]
+
+# the operand and the alternatives of a simple CASE take a value function too
+statement ok
+CREATE TABLE cs (v VARCHAR CHECK (CASE current_user WHEN v THEN false WHEN 'x' THEN false ELSE true END),
+w VARCHAR CHECK (CASE w WHEN session_user THEN false WHEN 'y' THEN false ELSE true END))
+
+statement ok
+INSERT INTO cs VALUES ('a', 'b')
+
+statement error
+INSERT INTO cs VALUES ('duckdb', 'b')
+----
+CHECK constraint failed
+
+statement error
+INSERT INTO cs VALUES ('a', 'duckdb')
+----
+CHECK constraint failed
+
+# an aggregate over a value function has the error of the aggregate
+statement error
+CREATE TABLE ca (v VARCHAR CHECK (max(current_user) > v))
+----
+aggregate functions are not allowed in check constraints
+
+require json
+
+# the JSON arrow is parsed as a lambda, so the function needs its parentheses under it
+statement error
+CREATE TABLE cj (j JSON CHECK ((j -> current_user) IS NOT NULL))
+----
+Table does not contain column "current_user" referenced in check constraint

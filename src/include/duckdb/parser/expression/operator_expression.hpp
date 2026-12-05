@@ -29,6 +29,15 @@ public:
 	static bool IsEmptySliceBound(const string &rendered_bound) {
 		return rendered_bound == "list_value()" || rendered_bound == "[]";
 	}
+	//! The text of the base of a subscript or a slice
+	template <class BASE>
+	static string SubscriptBaseToString(const BASE &base) {
+		if (base.GetExpressionClass() == ExpressionClass::COLLATE) {
+			// without parentheses the brackets would be read as a part of the collation
+			return "(" + base.ToString() + ")";
+		}
+		return base.ToString();
+	}
 
 public:
 	const vector<unique_ptr<ParsedExpression>> &GetChildren() const {
@@ -106,7 +115,7 @@ public:
 		case ExpressionType::OPERATOR_IS_NOT_NULL:
 			return "(" + children[0]->ToString() + " IS NOT NULL)";
 		case ExpressionType::ARRAY_EXTRACT:
-			return children[0]->ToString() + "[" + children[1]->ToString() + "]";
+			return SubscriptBaseToString(*children[0]) + "[" + children[1]->ToString() + "]";
 		case ExpressionType::ARRAY_SLICE: {
 			string begin = children[1]->ToString();
 			if (IsEmptySliceBound(begin)) {
@@ -121,9 +130,10 @@ public:
 				}
 			}
 			if (children.size() == 4) {
-				return children[0]->ToString() + "[" + begin + ":" + end + ":" + children[3]->ToString() + "]";
+				return SubscriptBaseToString(*children[0]) + "[" + begin + ":" + end + ":" + children[3]->ToString() +
+				       "]";
 			}
-			return children[0]->ToString() + "[" + begin + ":" + end + "]";
+			return SubscriptBaseToString(*children[0]) + "[" + begin + ":" + end + "]";
 		}
 		case ExpressionType::STRUCT_EXTRACT: {
 			if (children[1]->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {

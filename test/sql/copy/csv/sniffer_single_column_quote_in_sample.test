@@ -92,6 +92,14 @@ SELECT column0 FROM read_csv('{TEST_DIR}/quoted_2048.csv', header = false) WHERE
 ----
 x y
 
+# a list of files takes the quote from the sample of its first file
+
+query II
+SELECT count(*) FILTER (column0 = 'x y'), count(*) FILTER (column0 = '"x y"')
+FROM read_csv(['{TEST_DIR}/quoted_2049.csv', '{TEST_DIR}/quoted_2048.csv'], header = false);
+----
+2	0
+
 # the escape is found as well, also when the user gave the quote
 
 statement ok
@@ -155,6 +163,19 @@ FROM read_csv('{TEST_DIR}/line_break.csv', header = false);
 ----
 2049	1
 
+# with null_padding the parallel reader refuses a quoted line break and names parallel = false, which reads it
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/line_break.csv', header = false, null_padding = true);
+----
+null_padding in conjunction with quoted new lines
+
+query II
+SELECT count(*), count(*) FILTER (column0 = 'line one' || chr(10) || 'line two')
+FROM read_csv('{TEST_DIR}/line_break.csv', header = false, null_padding = true, parallel = false);
+----
+2049	1
+
 # a quoted delimiter is part of the value
 
 statement ok
@@ -165,6 +186,17 @@ query I
 SELECT column0 FROM read_csv('{TEST_DIR}/quoted_delimiter.csv', header = false) WHERE column0 <> 'abc';
 ----
 a,b
+
+# an empty quoted value is NULL
+
+statement ok
+COPY (FROM single_column_lines(2049, 2049, '""'))
+TO '{TEST_DIR}/empty_quoted.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), count(column0) FROM read_csv('{TEST_DIR}/empty_quoted.csv', header = false);
+----
+2049	2048
 
 # a quoted number keeps the type of the column
 
@@ -224,6 +256,25 @@ query I
 SELECT column0 FROM read_csv('{TEST_DIR}/quoted_30001.csv', header = false, sample_size = -1) WHERE column0 <> 'abc';
 ----
 x y
+
+# the quote of the sample is the quote of the lines behind the sample. A line there that opens a quote and does not
+# close it is an error with its line. With the whole file as the sample the file is read without a quote
+
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN '"x y"' WHEN 24999 THEN '"abc' ELSE 'abc' END AS line
+      FROM range(30000) t(i) ORDER BY i)
+TO '{TEST_DIR}/open_quote_behind_sample.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/open_quote_behind_sample.csv', header = false);
+----
+CSV Error on Line: 25000
+
+query II
+SELECT count(*), count(*) FILTER (column0 = '"x y"')
+FROM read_csv('{TEST_DIR}/open_quote_behind_sample.csv', header = false, sample_size = -1);
+----
+30000	1
 
 # a table of one column that COPY wrote comes back as it was
 
@@ -320,6 +371,23 @@ statement error
 SELECT column0 FROM read_csv('{TEST_DIR}/quote_and_delimiter.csv', header = false) WHERE column0 <> 'abc';
 ----
 CSV Error on Line: 2050
+
+# a comma on line 5 leaves the pipe as the delimiter of the first chunk, and the quote is found with that delimiter
+
+statement ok
+COPY (SELECT CASE i WHEN 4 THEN 'a,b' WHEN 2048 THEN '"x y"' ELSE 'abc' END AS line FROM range(2049) t(i) ORDER BY i)
+TO '{TEST_DIR}/pipe_delimiter.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT Delimiter, Quote, Escape FROM sniff_csv('{TEST_DIR}/pipe_delimiter.csv', header = false);
+----
+|	"	"
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/pipe_delimiter.csv', header = false) WHERE column0 <> 'abc' ORDER BY ALL;
+----
+a,b
+x y
 
 # a quote that the first chunk found stays, whatever another quote finds behind it
 

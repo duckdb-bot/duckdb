@@ -479,7 +479,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		successful_candidates.emplace_back(std::move(scanner));
 		return;
 	}
-	// If there's more than one row and column, the start is good, rows are consistent,
+	// If there's more than one row and column or a single column tie, the start is good, rows are consistent,
 	// no additional padding is required, and there is no invalid padding, and there is not yet a candidate
 	// with the same quote, we add this state_machine as a suitable candidate.
 	if (columns_match_set && more_than_one_row &&
@@ -540,7 +540,7 @@ void CSVSniffer::RefineCandidates() {
 
 	for (idx_t i = 1; i <= options.sample_size_chunks; i++) {
 		vector<unique_ptr<ColumnCountScanner>> successful_candidates;
-		bool done = candidates.empty();
+		bool done = true;
 		for (auto &cur_candidate : candidates) {
 			const bool finished_file = cur_candidate->FinishedFile();
 			if (successful_candidates.empty()) {
@@ -551,9 +551,10 @@ void CSVSniffer::RefineCandidates() {
 				if (!cur_candidate->GetResult().error) {
 					successful_candidates.push_back(std::move(cur_candidate));
 				}
-				done = true;
 				continue;
 			}
+			// a candidate that is done does not end the sample of the others
+			done = false;
 			if (RefineCandidateNextChunk(*cur_candidate) && !cur_candidate->GetResult().error) {
 				successful_candidates.push_back(std::move(cur_candidate));
 			}

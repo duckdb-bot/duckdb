@@ -189,7 +189,27 @@ SELECT line FROM read_csv('{TEST_DIR}/with_header.csv') WHERE line <> 'abc';
 ----
 x y
 
-# the sample decides, a quoted value behind it is found when the sample is the whole file
+# the sample ends behind line 20480
+
+statement ok
+COPY (FROM single_column_lines(20481, 20480, '"x y"'))
+TO '{TEST_DIR}/quoted_20480.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/quoted_20480.csv', header = false) WHERE column0 <> 'abc';
+----
+x y
+
+statement ok
+COPY (FROM single_column_lines(20481, 20481, '"x y"'))
+TO '{TEST_DIR}/quoted_20481.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/quoted_20481.csv', header = false) WHERE column0 <> 'abc';
+----
+"x y"
+
+# a quoted value behind the sample is found when the sample is the whole file
 
 statement ok
 COPY (FROM single_column_lines(30001, 30001, '"x y"'))
@@ -226,10 +246,11 @@ SELECT (SELECT count(*) FROM written), (SELECT count(*) FROM read_back);
 ----
 4000	4000
 
-query I
-SELECT count(*) FROM read_back WHERE s NOT IN (SELECT s FROM written);
+query II
+SELECT (SELECT count(*) FROM (SELECT s FROM written EXCEPT ALL SELECT s FROM read_back)),
+       (SELECT count(*) FROM (SELECT s FROM read_back EXCEPT ALL SELECT s FROM written));
 ----
-0
+0	0
 
 # without a quoted value in the sample the file is read as before
 
@@ -324,6 +345,47 @@ WHERE column0 <> 'abc' ORDER BY ALL;
 ----
 'p q'
 x y
+
+# a candidate that reaches the end of the file does not end the sample of the others. The apostrophe reads
+# line 2049 as a quoted value and does not close on line 8000, the double quote reads lines 2050 to 10000 as one value
+
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN '''a''''b''' WHEN 2049 THEN '"opening' WHEN 7999 THEN '''unclosed'
+                    WHEN 9999 THEN 'closing"' ELSE 'abc' END AS line
+      FROM range(10000) t(i) ORDER BY i)
+TO '{TEST_DIR}/two_quotes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/two_quotes.csv', header = false);
+----
+2050
+
+query II
+SELECT Quote, Escape FROM sniff_csv('{TEST_DIR}/two_quotes.csv', header = false, sample_size = -1);
+----
+"	"
+
+statement ok
+CREATE TABLE two_quotes (s VARCHAR);
+
+statement ok
+COPY two_quotes FROM '{TEST_DIR}/two_quotes.csv' (HEADER false, SAMPLE_SIZE -1);
+
+query II
+SELECT count(*), count(*) FILTER (s = '''a''''b''') FROM two_quotes;
+----
+2050	1
+
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN '''a''''b'',1' WHEN 2049 THEN 'x,"opening' WHEN 7999 THEN '''unclosed,1'
+                    WHEN 9999 THEN 'closing"' ELSE 'abc,1' END AS line
+      FROM range(10000) t(i) ORDER BY i)
+TO '{TEST_DIR}/two_quotes_two_columns.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/two_quotes_two_columns.csv', header = false);
+----
+2050
 
 # two columns were always read with the quote of the sample
 

@@ -681,6 +681,17 @@ static void WatchRowPlace(ExpressionBinder &expression_binder, const ParsedExpre
 	}
 }
 
+//! Whether a stored key can hold the name of a column, in a reference to the column and as the name of a member of
+//! the struct of the row
+static bool CanStoreColumnName(const Identifier &name) {
+	if (name.empty()) {
+		// a reference without a column name is not read back
+		return false;
+	}
+	// a member name is read back from its serialized form, in which a single zero byte stands for the empty name
+	return Identifier::FromSerializedName(name.GetSerializedName()) == name;
+}
+
 IndexBinder::KeyCopy IndexBinder::BindKeyCopy(Binder &key_binder, const ParsedExpression &key,
                                               const IndexKeyBinding &key_binding,
                                               optional_ptr<vector<IndexKeyRowPlace>> places) {
@@ -746,6 +757,10 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 	vector<Identifier> names;
 	vector<LogicalType> types;
 	for (auto &column : table_entry.GetColumns().Logical()) {
+		if (!CanStoreColumnName(column.Name())) {
+			// the struct of the row would hold that name, so the keys stay as they are written
+			return;
+		}
 		names.push_back(column.Name());
 		types.push_back(column.Type());
 	}

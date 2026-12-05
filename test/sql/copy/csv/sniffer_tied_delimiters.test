@@ -94,6 +94,12 @@ FROM read_csv('{TEST_DIR}/tied_types.csv', header = false, columns = {'a': 'VARC
 ----
 2048	42;2	5
 
+query III
+SELECT count(*), min(column0), min(column1)
+FROM read_csv('{TEST_DIR}/tied_types.csv', header = false, types = {'column1': 'BIGINT'}, decimal_separator = ',');
+----
+2048	42;2	5
+
 statement ok
 CREATE TABLE tied_copy(a VARCHAR, b BIGINT);
 
@@ -105,24 +111,58 @@ SELECT count(*), min(a), min(b) FROM tied_copy;
 ----
 2048	42;2	5
 
+statement ok
+CREATE TABLE tied_copy_list(c INTEGER DEFAULT 9, a VARCHAR, b BIGINT);
+
+statement ok
+COPY tied_copy_list(a, b) FROM '{TEST_DIR}/tied_types.csv' (HEADER false, DECIMAL_SEPARATOR ',');
+
+query IIII
+SELECT count(*), min(a), min(b), min(c) FROM tied_copy_list;
+----
+2048	42;2	5	9
+
 # the first file of a list decides for the files behind it
 statement ok
 COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(2048) t(i) ORDER BY i)
 TO '{TEST_DIR}/tied_list_1.csv' (HEADER false, QUOTE '', ESCAPE '');
 
 statement ok
-COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(2048, 2058) t(i) ORDER BY i)
+COPY (SELECT i::VARCHAR || ';Doe, 7' AS line FROM range(2048, 2058) t(i) ORDER BY i)
 TO '{TEST_DIR}/tied_list_2.csv' (HEADER false, QUOTE '', ESCAPE '');
 
-query III
-SELECT count(*), max(column0), min(column1) FROM read_csv(['{TEST_DIR}/tied_list_1.csv', '{TEST_DIR}/tied_list_2.csv']);
+query I
+SELECT Delimiter FROM sniff_csv('{TEST_DIR}/tied_list_2.csv');
 ----
-2058	2057	Doe, John
+,
+
+query IIII
+SELECT count(*), max(column0::BIGINT), min(column1), count(*) FILTER (column1 = 'Doe, 7')
+FROM read_csv(['{TEST_DIR}/tied_list_1.csv', '{TEST_DIR}/tied_list_2.csv']);
+----
+2058	2057	Doe, 7	10
+
+query IIII
+SELECT count(*), max(column0::BIGINT), min(column1), count(*) FILTER (column1 = 'Doe, 7')
+FROM '{TEST_DIR}/tied_list_*.csv';
+----
+2058	2057	Doe, 7	10
+
+# an insert into a table whose types fit the delimiter that the types find
+statement ok
+COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_insert.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+CREATE TABLE tied_insert(a BIGINT, b VARCHAR);
+
+statement ok
+INSERT INTO tied_insert SELECT * FROM read_csv('{TEST_DIR}/tied_insert.csv');
 
 query III
-SELECT count(*), max(column0), min(column1) FROM '{TEST_DIR}/tied_list_*.csv';
+SELECT count(*), max(a), min(b) FROM tied_insert;
 ----
-2058	2057	Doe, John
+2048	2047	Doe, John
 
 # every pair of two delimiters, the one that leaves a number in the first column is taken
 # the first letter of a pair is the delimiter of the columns, the second one is in the text

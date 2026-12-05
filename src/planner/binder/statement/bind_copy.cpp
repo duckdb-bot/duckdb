@@ -363,6 +363,15 @@ protected:
 	}
 
 private:
+	//! Whether the copied query has a column of this name, among its results or in the scope of its FROM clause
+	bool IsQueryColumn(const Identifier &column_name) {
+		if (std::find(names.begin(), names.end(), column_name) != names.end()) {
+			return true;
+		}
+		// a writer that rewrites the COPY selects from the query, whose columns are then found in this scope only
+		return !binder.bind_context.GetMatchingBindings(column_name).empty();
+	}
+
 	BindResult BindColumnReference(ColumnRefExpression &col_ref) {
 		if (col_ref.ColumnNames().size() == 1) {
 			auto &column_name = col_ref.GetColumnName();
@@ -372,10 +381,12 @@ private:
 					return BindResult(make_uniq<BoundReferenceExpression>(types[column_idx], i));
 				}
 			}
-			// a name that is no PARTITION_BY column can be a value function such as current_date
-			auto value_function = GetSQLValueFunction(column_name);
-			if (value_function) {
-				return BindExpression(value_function, 0, false);
+			// a name that is no column of the query can be a value function such as current_date
+			if (!IsQueryColumn(column_name)) {
+				auto value_function = GetSQLValueFunction(column_name);
+				if (value_function) {
+					return BindExpression(value_function, 0, false);
+				}
 			}
 		}
 		throw BinderException(col_ref, "Column \"%s\" referenced in PARTITION_PATH is not a PARTITION_BY column",

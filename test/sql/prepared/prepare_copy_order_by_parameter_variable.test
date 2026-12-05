@@ -1,0 +1,63 @@
+# name: test/sql/prepared/prepare_copy_order_by_parameter_variable.test
+# description: A parameter in the ORDER_BY string of a prepared COPY reads its user variable at every execution
+# group: [prepared]
+
+statement ok
+SET VARIABLE v = -1;
+
+statement ok
+CREATE TABLE s (p INTEGER);
+
+statement ok
+INSERT INTO s VALUES (1), (3), (2);
+
+statement ok
+PREPARE p_copy AS COPY (SELECT p FROM s) TO '{TEST_DIR}/prepare_copy_order_by_parameter.csv' (FORMAT csv, ORDER_BY 'p * $v', OVERWRITE);
+
+statement ok
+EXECUTE p_copy;
+
+query I
+SELECT p FROM read_csv('{TEST_DIR}/prepare_copy_order_by_parameter.csv');
+----
+3
+2
+1
+
+# a parameter that has a type, here by a cast
+statement ok
+PREPARE p_copy_typed AS COPY (SELECT p FROM s) TO '{TEST_DIR}/prepare_copy_order_by_parameter_typed.csv' (FORMAT csv, ORDER_BY 'p * $v::INTEGER', OVERWRITE);
+
+statement ok
+EXECUTE p_copy_typed;
+
+query I
+SELECT p FROM read_csv('{TEST_DIR}/prepare_copy_order_by_parameter_typed.csv');
+----
+3
+2
+1
+
+# the statements follow the variable
+statement ok
+SET VARIABLE v = 1;
+
+statement ok
+EXECUTE p_copy;
+
+query I
+SELECT p FROM read_csv('{TEST_DIR}/prepare_copy_order_by_parameter.csv');
+----
+1
+2
+3
+
+statement ok
+EXECUTE p_copy_typed;
+
+query I
+SELECT p FROM read_csv('{TEST_DIR}/prepare_copy_order_by_parameter_typed.csv');
+----
+1
+2
+3

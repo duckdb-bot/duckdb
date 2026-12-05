@@ -32,10 +32,17 @@ BindResult ExpressionBinder::BindExpression(ParameterExpression &expr, idx_t dep
 		}
 	}
 	// No explicit parameter value supplied; fall back to a user variable of the same name.
-	if (binder.GetBindingMode() != BindingMode::PREPARE &&
-	    PreparedStatement::AllowsUserVariableFallback(parameter_id)) {
+	// A prepared statement keeps a slot for the parameters of its own text, which get their value at EXECUTE.
+	// A parameter of a stored expression, such as a generated column or a view, has no slot that could be filled
+	const bool is_prepare = binder.GetBindingMode() == BindingMode::PREPARE;
+	const bool has_slot = is_prepare && binder.StatementHasParameter(parameter_id);
+	if (!has_slot && PreparedStatement::AllowsUserVariableFallback(parameter_id)) {
 		Value variable_value;
 		if (ClientConfig::GetConfig(context).GetUserVariable(parameter_id, variable_value)) {
+			if (is_prepare) {
+				// the plan holds the value of the variable, so every EXECUTE has to bind again, as with getvariable
+				binder.SetAlwaysRequireRebind();
+			}
 			auto constant = make_uniq<BoundConstantExpression>(variable_value, expr.GetAlias());
 			return BindResult(std::move(constant));
 		}

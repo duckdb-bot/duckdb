@@ -535,7 +535,9 @@ void CSVSniffer::RefineCandidates() {
 			done = false;
 			const bool ever_quoted = cur_candidate->ever_quoted;
 			const bool ever_escaped = cur_candidate->ever_escaped;
-			const bool refined = RefineCandidateNextChunk(*cur_candidate) && !cur_candidate->GetResult().error;
+			// a candidate that is only checked is dropped for an error, its column counts are left to the scan
+			const bool refined =
+			    (RefineCandidateNextChunk(*cur_candidate) || only_checking) && !cur_candidate->GetResult().error;
 			if (only_checking) {
 				// what a candidate quotes in these chunks does not make it preferred
 				cur_candidate->ever_quoted = ever_quoted;

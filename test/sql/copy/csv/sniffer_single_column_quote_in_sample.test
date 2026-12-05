@@ -163,7 +163,7 @@ FROM read_csv('{TEST_DIR}/line_break.csv', header = false);
 ----
 2049	1
 
-# with null_padding the parallel reader refuses a quoted line break and names parallel = false, which reads it
+# with null_padding the parallel reader refuses a quoted line break, and parallel = false reads it as one value
 
 statement error
 SELECT count(*) FROM read_csv('{TEST_DIR}/line_break.csv', header = false, null_padding = true);
@@ -258,7 +258,7 @@ SELECT column0 FROM read_csv('{TEST_DIR}/quoted_30001.csv', header = false, samp
 x y
 
 # the quote of the sample is the quote of the lines behind the sample. A line there that opens a quote and does not
-# close it is an error with its line. With the whole file as the sample the file is read without a quote
+# close it is an error with its line. With the whole file as the sample the value of line 2049 keeps its quotes
 
 statement ok
 COPY (SELECT CASE i WHEN 2048 THEN '"x y"' WHEN 24999 THEN '"abc' ELSE 'abc' END AS line

@@ -1,0 +1,75 @@
+# name: test/extension/test_loadable_grammar_extension_bare_select.test
+# description: A grammar extension statement can hold a select rule with no select statement around it.
+# group: [extension]
+
+require skip_reload
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_grammar_extension_demo.duckdb_extension';
+
+statement ok
+SET active_grammar_extensions = ['bare_select_syntax'];
+
+statement ok
+CREATE TABLE t (i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO t VALUES (0, 0), (1, 0), (2, 1);
+
+# a SELECT, without and with a WINDOW clause
+query I
+BARE_SELECT SELECT 42;
+----
+42
+
+query II rowsort
+BARE_SELECT SELECT i, count(*) OVER w FROM t WINDOW w AS (PARTITION BY j);
+----
+0	2
+1	2
+2	1
+
+query I rowsort
+BARE_SELECT SELECT i FROM t WINDOW w AS (PARTITION BY j) QUALIFY count(*) OVER w > 1;
+----
+0
+1
+
+# a select in parentheses
+query I rowsort
+BARE_PARENS (VALUES (1), (2));
+----
+1
+2
+
+query I
+BARE_PARENS (SELECT i FROM t WINDOW w AS (PARTITION BY j) QUALIFY count(*) OVER w > 1 ORDER BY i DESC LIMIT 1);
+----
+1
+
+# a set operation
+query I rowsort
+BARE_CHAIN VALUES (1) UNION ALL VALUES (2);
+----
+1
+2
+
+query I
+BARE_CHAIN VALUES (1) INTERSECT VALUES (1);
+----
+1
+
+query I rowsort
+BARE_CHAIN
+SELECT i FROM t WINDOW w AS (PARTITION BY j) QUALIFY count(*) OVER w = 1
+UNION ALL
+SELECT i + 5 FROM t WINDOW w AS (ORDER BY i) QUALIFY row_number() OVER w = 1;
+----
+2
+5
+
+# the windows of a SELECT end with it
+statement error
+BARE_CHAIN SELECT i FROM t WINDOW w AS (PARTITION BY j) UNION ALL VALUES (count(*) OVER w);
+----
+window "w" does not exist

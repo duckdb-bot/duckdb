@@ -1,0 +1,170 @@
+# name: test/sql/copy/csv/sniffer_empty_value_behind_last_column.test
+# description: When no dialect reads the sample, the sniffer accepts an empty value behind the last column as the scan does
+# group: [csv]
+
+# a header and 3000 rows that all end with a delimiter
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN 'id,name' ELSE i::VARCHAR || ',abc,' END AS line FROM range(3001) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_every_row.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query IIIT
+SELECT count(*), min(id), max(id), min(name) FROM read_csv('{TEST_DIR}/trailing_every_row.csv');
+----
+3000	1	3000	abc
+
+statement ok
+CREATE TABLE trailing_every_row (id BIGINT, name VARCHAR);
+
+statement ok
+COPY trailing_every_row FROM '{TEST_DIR}/trailing_every_row.csv';
+
+query II
+SELECT count(*), sum(id) FROM trailing_every_row;
+----
+3000	4501500
+
+# one such row behind the first chunk
+statement ok
+COPY (SELECT 'abc,' || i || CASE WHEN i = 7000 THEN ',' ELSE '' END AS line FROM range(1, 30001) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_line_7000.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TTT
+SELECT Delimiter, HasHeader, Columns FROM sniff_csv('{TEST_DIR}/trailing_line_7000.csv');
+----
+,	false	[{'name': column0, 'type': VARCHAR}, {'name': column1, 'type': BIGINT}]
+
+query TI
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/trailing_line_7000.csv') WHERE column1 BETWEEN 6999 AND 7001 ORDER BY column1;
+----
+abc	6999
+abc	7000
+abc	7001
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/trailing_line_7000.csv');
+----
+30000
+
+# the first row of the second chunk, also when the columns are given
+statement ok
+COPY (SELECT 'abc,' || i || CASE WHEN i = 2049 THEN ',' ELSE '' END AS line FROM range(1, 4098) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_line_2049.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(column1) FROM read_csv('{TEST_DIR}/trailing_line_2049.csv', header = false);
+----
+4097	8394753
+
+query II
+SELECT count(*), sum(n) FROM read_csv('{TEST_DIR}/trailing_line_2049.csv', columns = {'s': 'VARCHAR', 'n': 'BIGINT'});
+----
+4097	8394753
+
+# another delimiter
+statement ok
+COPY (SELECT 'abc;' || i || CASE WHEN i = 3000 THEN ';' ELSE '' END AS line FROM range(1, 4098) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_semicolon.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TI
+SELECT Delimiter, count(*) FROM sniff_csv('{TEST_DIR}/trailing_semicolon.csv', header = false), read_csv('{TEST_DIR}/trailing_semicolon.csv', header = false) GROUP BY ALL;
+----
+;	4097
+
+# the empty value is only dropped when it is a null string or the scan is not strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/trailing_line_2049.csv', header = false, nullstr = 'NULL');
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/trailing_line_2049.csv', header = false, nullstr = ['NULL', '']);
+----
+4097
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/trailing_line_2049.csv', header = false, nullstr = 'NULL', strict_mode = false);
+----
+4097
+
+# a dialect that reads every row with the same number of columns stays
+statement ok
+COPY (SELECT CASE WHEN i = 2049 THEN 'd,e;f,' ELSE 'a,b;c' END AS line FROM range(1, 4098) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_other_delimiter.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TT
+SELECT DISTINCT column0, column1 FROM read_csv('{TEST_DIR}/trailing_other_delimiter.csv', header = false) ORDER BY ALL;
+----
+a,b	c
+d,e	f,
+
+# a compressed file
+statement ok
+COPY (SELECT 'abc,' || i || CASE WHEN i = 7000 THEN ',' ELSE '' END AS line FROM range(1, 30001) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_line_7000.csv.gz' (HEADER false, DELIM '|', QUOTE '', ESCAPE '', COMPRESSION gzip);
+
+query II
+SELECT count(*), sum(column1) FROM read_csv('{TEST_DIR}/trailing_line_7000.csv.gz');
+----
+30000	450015000
+
+# the last row of a file without a final line break, behind a quoted value
+statement ok
+COPY (SELECT 'abc,"' || i || '"' AS line FROM range(1, 2050) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_end_of_file.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '', PREFIX E'abc,"0"\n', SUFFIX ',');
+
+query TTT
+SELECT Quote, HasHeader, Columns FROM sniff_csv('{TEST_DIR}/trailing_end_of_file.csv');
+----
+"	false	[{'name': column0, 'type': VARCHAR}, {'name': column1, 'type': BIGINT}]
+
+query II
+SELECT count(*), sum(column1) FROM read_csv('{TEST_DIR}/trailing_end_of_file.csv');
+----
+2050	2100225
+
+# a delimiter of two bytes at the end of such a file
+statement ok
+COPY (SELECT 'abc||' || i AS line FROM range(1, 2050) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_two_bytes.csv' (HEADER false, DELIM ';', QUOTE '', ESCAPE '', PREFIX E'abc||0\n', SUFFIX '||');
+
+query II
+SELECT count(*), sum(column1) FROM read_csv('{TEST_DIR}/trailing_two_bytes.csv', delim = '||');
+----
+2050	2100225
+
+# one quoted column
+statement ok
+COPY (SELECT '"abc"' || CASE WHEN i = 2049 THEN ',' ELSE '' END AS line FROM range(1, 4098) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_one_quoted_column.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query IT
+SELECT count(*), min(column0) FROM read_csv('{TEST_DIR}/trailing_one_quoted_column.csv', header = false);
+----
+4097	abc
+
+# a value behind the last column is no empty value
+statement ok
+COPY (SELECT 'abc,' || i || CASE WHEN i = 7000 THEN ',x' ELSE '' END AS line FROM range(1, 30001) t(i) ORDER BY i) TO '{TEST_DIR}/extra_value_line_7000.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/extra_value_line_7000.csv');
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+# also not in a later row
+statement ok
+COPY (SELECT 'abc,' || i || CASE i WHEN 7000 THEN ',' WHEN 9000 THEN ',x' ELSE '' END AS line FROM range(1, 30001) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_then_extra_value.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/trailing_then_extra_value.csv');
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+# neither are two empty values
+statement ok
+COPY (SELECT 'abc,' || i || CASE WHEN i = 7000 THEN ',,' ELSE '' END AS line FROM range(1, 30001) t(i) ORDER BY i) TO '{TEST_DIR}/two_empty_values_line_7000.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/two_empty_values_line_7000.csv');
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+# rows that all end with a delimiter and have no header above them keep the empty column
+statement ok
+COPY (SELECT 'abc,' || i || ',' AS line FROM range(1, 4098) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_no_header.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TTT
+SELECT Delimiter, HasHeader, Columns FROM sniff_csv('{TEST_DIR}/trailing_no_header.csv');
+----
+,	false	[{'name': column0, 'type': VARCHAR}, {'name': column1, 'type': BIGINT}, {'name': column2, 'type': VARCHAR}]

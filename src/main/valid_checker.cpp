@@ -38,6 +38,17 @@ void ValidChecker::Invalidate(DatabaseInstance &db, const ErrorData &error) {
 	Get(db).Invalidate(error.RawMessage());
 }
 
+void ValidChecker::InvalidateOnFatalError(DatabaseInstance &db, const std::exception &ex) {
+	// an exception that cannot be read as an error is no fatal error
+	try {
+		ErrorData error(ex);
+		if (Exception::InvalidatesDatabase(error.Type()) || error.Type() == ExceptionType::INTERNAL) {
+			Invalidate(db, error);
+		}
+	} catch (...) { // NOLINT
+	}
+}
+
 string ValidChecker::InvalidatedMessage() {
 	lock_guard<mutex> l(invalidate_lock);
 	return invalidated_msg;

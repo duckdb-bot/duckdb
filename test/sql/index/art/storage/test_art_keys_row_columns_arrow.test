@@ -1,0 +1,283 @@
+# name: test/sql/index/art/storage/test_art_keys_row_columns_arrow.test
+# description: An index key that names the row of its table next to an arrow or a lambda keeps the columns of the row
+# group: [storage]
+
+require json
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_arrow.db' AS d (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER, c INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i1 ON d.main.t ((hash(t -> 'a')));
+
+statement ok
+CREATE UNIQUE INDEX i2 ON d.main.t ((hash(to_json(t) -> typeof(t)) + a));
+
+statement ok
+CREATE UNIQUE INDEX i3 ON d.main.t ((hash(t -> typeof(t)) + c));
+
+statement ok
+INSERT INTO d.main.t VALUES (1, 10), (2, 20);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN t JSON DEFAULT '{"a": 99}';
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_arrow.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, 10, '{"a": 99}');
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO d.main.t VALUES (3, 30, '{"a": 99}');
+
+statement ok
+DELETE FROM d.main.t WHERE a = 2;
+
+query II
+SELECT a, c FROM d.main.t ORDER BY ALL;
+----
+1	10
+3	30
+
+query II
+SELECT index_name, expressions FROM duckdb_indexes() WHERE database_name = 'd' ORDER BY index_name;
+----
+i1	['(hash((struct_pack(a := t.a, c := t.c) -> \'a\')))']
+i2	['((hash((to_json(struct_pack(a := t.a, c := t.c)) -> typeof(struct_pack(a := t.a, c := t.c)))) + a))']
+i3	['((hash((struct_pack(a := t.a, c := t.c) -> typeof(struct_pack(a := t.a, c := t.c)))) + c))']
+
+statement ok
+DETACH d;
+
+
+# the row in a lambda that the binder folds, also where the parameter has the name of the table, a lambda in an
+# argument that a macro drops, and parameters in calls that fold to what the row gives, of the name of the table, of
+# the name of the schema or of the database with a field of the name of the table, and with a call on such a field
+statement ok
+CREATE MACRO keys_row_arrow_first(x, y) AS hash(x);
+
+statement ok
+CREATE MACRO keys_row_arrow_fold(x, l) AS hash(x)::VARCHAR || can_cast_implicitly(list_transform([1], l), 1)::VARCHAR;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_lambda.db' AS d (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER, c INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i1 ON d.main.t ((a::VARCHAR || typeof(list_transform([1], lambda t: main.t))));
+
+statement ok
+CREATE UNIQUE INDEX i2 ON d.main.t ((c::VARCHAR || typeof(list_transform([1], lambda x: t))));
+
+statement ok
+CREATE UNIQUE INDEX i3 ON d.main.t ((keys_row_arrow_first(hash(t) + a, sum(lambda t: t))));
+
+statement ok
+CREATE UNIQUE INDEX i4 ON d.main.t ((keys_row_arrow_first(c, sum(lambda t: t))));
+
+statement ok
+CREATE UNIQUE INDEX i5 ON d.main.t ((a::VARCHAR || typeof(list_transform([{'##': {'a': 1, 'c': 1}}], lambda "##": t))));
+
+statement ok
+CREATE UNIQUE INDEX i6 ON d.main.t ((keys_row_arrow_fold(a, lambda t: t)));
+
+statement ok
+CREATE UNIQUE INDEX i7 ON d.main.t ((a::VARCHAR || typeof(list_transform([{'a': 1, 'c': 1}], lambda t: typeof(t)))));
+
+statement ok
+CREATE UNIQUE INDEX i8 ON d.main.t ((c::VARCHAR || typeof(list_transform([{'t': {'a': 1, 'c': 1}}], lambda main: main.t))));
+
+statement ok
+CREATE UNIQUE INDEX i9 ON d.main.t ((a::VARCHAR || typeof(list_transform([{'main': {'t': {'a': 1, 'c': 1}}}], lambda d: d.main.t))));
+
+statement ok
+CREATE UNIQUE INDEX j1 ON d.main.t ((c::VARCHAR || typeof(list_transform([{'t': {'a': 1, 'c': 1}}], lambda main: main.t.list_value()))));
+
+statement ok
+INSERT INTO d.main.t VALUES (1, 10), (2, 20);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN x INTEGER;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_lambda.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, 11, 5);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO d.main.t VALUES (3, 30, 5);
+
+statement ok
+DELETE FROM d.main.t WHERE a = 2;
+
+query II
+SELECT index_name, expressions FROM duckdb_indexes() WHERE database_name = 'd' ORDER BY index_name;
+----
+i1	['((CAST(a AS VARCHAR) || typeof(list_transform(list_value(1), (lambda t: struct_pack(a := t.a, c := t.c))))))']
+i2	['((CAST(c AS VARCHAR) || typeof(list_transform(list_value(1), (lambda x: struct_pack(a := t.a, c := t.c))))))']
+i3	['(keys_row_arrow_first((hash(struct_pack(a := t.a, c := t.c)) + a), sum((lambda t: t))))']
+i4	['(keys_row_arrow_first(c, sum((lambda t: t))))']
+i5	['((CAST(a AS VARCHAR) || typeof(list_transform(list_value(struct_pack("##" := struct_pack(a := 1, c := 1))), (lambda "##": struct_pack(a := t.a, c := t.c))))))']
+i6	['(keys_row_arrow_fold(a, (lambda t: t)))']
+i7	['((CAST(a AS VARCHAR) || typeof(list_transform(list_value(struct_pack(a := 1, c := 1)), (lambda t: typeof(t))))))']
+i8	['((CAST(c AS VARCHAR) || typeof(list_transform(list_value(struct_pack(t := struct_pack(a := 1, c := 1))), (lambda main: main.t)))))']
+i9	['((CAST(a AS VARCHAR) || typeof(list_transform(list_value(struct_pack(main := struct_pack(t := struct_pack(a := 1, c := 1)))), (lambda d: d.main.t)))))']
+j1	['((CAST(c AS VARCHAR) || typeof(list_transform(list_value(struct_pack(t := struct_pack(a := 1, c := 1))), (lambda main: main.t.list_value())))))']
+
+statement ok
+DETACH d;
+
+statement ok
+DROP MACRO keys_row_arrow_first;
+
+statement ok
+DROP MACRO keys_row_arrow_fold;
+
+# the row as the argument of a macro that is chosen by the types of its arguments, inside a lambda
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_lambda_typed.db' AS d (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE MACRO d.main.keys_row_arrow_same(x INTEGER, y INTEGER) AS 1, (x VARCHAR, y BIGINT) AS 'x', (x, y) AS 1;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((a::VARCHAR || typeof(list_transform([1], lambda z: d.main.keys_row_arrow_same(t, a)))));
+
+statement ok
+INSERT INTO d.main.t VALUES (1), (2);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN t VARCHAR;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_lambda_typed.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, 'x');
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+DELETE FROM d.main.t WHERE a = 2;
+
+query I
+SELECT expressions FROM duckdb_indexes() WHERE database_name = 'd';
+----
+['((CAST(a AS VARCHAR) || typeof(list_transform(list_value(1), (lambda z: d.main.keys_row_arrow_same(struct_pack(a := t.a), a))))))']
+
+statement ok
+DETACH d;
+
+# a name that a lambda in the body of a macro takes hold of stays as it is written, where the macro folds as well
+statement ok
+CREATE MACRO keys_row_arrow_inner(x) AS can_cast_implicitly(list_transform([1], lambda t: x), 1)::VARCHAR;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_macro_lambda.db' AS d (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((a::VARCHAR || keys_row_arrow_inner(t)));
+
+statement ok
+INSERT INTO d.main.t VALUES (1), (2);
+
+statement ok
+DETACH d;
+
+statement ok
+CREATE OR REPLACE MACRO keys_row_arrow_inner(x) AS can_cast_implicitly(list_transform([1], lambda t: x), [{'a': 1}])::VARCHAR;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_macro_lambda.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+DELETE FROM d.main.t WHERE a = 2;
+
+query I
+SELECT expressions FROM duckdb_indexes() WHERE database_name = 'd';
+----
+['((CAST(a AS VARCHAR) || keys_row_arrow_inner(t)))']
+
+statement ok
+DETACH d;
+
+statement ok
+DROP MACRO keys_row_arrow_inner;
+
+# the row in a call on a parameter of a lambda, in an argument that a macro reads for its type alone. The parameter
+# has the name of the database, and only the binder that binds the lambda reads the call as one on the parameter
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_lambda_receiver.db' AS d (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER);
+
+statement ok
+CREATE MACRO d.main.keys_row_arrow_pick(x STRUCT(a INTEGER)[][]) AS 1, (x) AS 2;
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((a + d.main.keys_row_arrow_pick(list_transform([NULL], lambda d: d.list_value(t)))));
+
+statement ok
+INSERT INTO d.main.t VALUES (10), (30);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN t INTEGER;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_lambda_receiver.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (10, 5);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+DELETE FROM d.main.t WHERE a = 30;
+
+query II
+SELECT * FROM d.main.t;
+----
+10	NULL
+
+query I
+SELECT expressions FROM duckdb_indexes() WHERE database_name = 'd';
+----
+['((a + d.main.keys_row_arrow_pick(list_transform(list_value(NULL), (lambda d: d.list_value(struct_pack(a := t.a)))))))']
+
+statement ok
+DETACH d;

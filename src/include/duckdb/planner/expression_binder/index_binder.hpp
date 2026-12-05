@@ -31,6 +31,16 @@ struct IndexKeyBinding {
 	string legacy_cast;
 };
 
+//! What the bind of a new key finds for a place of the key that could name the row of the table
+struct IndexKeyRowPlace {
+	//! The class of the expression in the place
+	ExpressionClass expression_class = ExpressionClass::INVALID;
+	//! A bind reads the name as the row
+	bool is_row = false;
+	//! A bind reads the name as something else, a column or a parameter of a lambda
+	bool is_other = false;
+};
+
 //! The IndexBinder binds indexes and expressions within index statements.
 class IndexBinder : public ExpressionBinder {
 public:
@@ -59,6 +69,24 @@ private:
 	//! Binds the casts between BIGNUM and DECIMAL of a bound key node as the engines before wide decimals bound them
 	void BindLegacyCasts(unique_ptr<Expression> &expr);
 	void BindLegacyCast(unique_ptr<Expression> &expr);
+	//! Stores the names of new keys that are the row of the table as a struct of the columns that the table has
+	//! now, so that the row of a stored key does not follow the columns that the table gets later
+	void StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &table_entry, const IndexKeyBinding &key_binding);
+	//! What the bind of a copy of a key gives, with what it leaves behind for the checks of a new key
+	struct KeyCopy {
+		unique_ptr<Expression> bound;
+		bool requires_rebind = false;
+		string legacy_cast;
+
+		bool Equals(const KeyCopy &other) const {
+			return bound && other.bound && bound->Equals(*other.bound) && requires_rebind == other.requires_rebind &&
+			       legacy_cast == other.legacy_cast;
+		}
+	};
+	//! Binds a copy of a key in a binder of its own, without a bound key when it does not bind there. With places,
+	//! every expression binder of that binder records how it resolves the names that are marked in the key
+	KeyCopy BindKeyCopy(Binder &key_binder, const ParsedExpression &key, const IndexKeyBinding &key_binding,
+	                    optional_ptr<vector<IndexKeyRowPlace>> places = nullptr);
 
 private:
 	// Only for WAL replay.

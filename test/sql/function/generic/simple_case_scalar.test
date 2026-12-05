@@ -60,6 +60,21 @@ SELECT count(*) FROM first_numbers(CASE random() < 2 WHEN true THEN 3 WHEN false
 ----
 3
 
+# as the value of a setting
+statement ok
+SET threads = CASE random() < 2 WHEN true THEN 2 WHEN false THEN 3 END;
+
+query I
+SELECT current_setting('threads');
+----
+2
+
+# as the limit of a query, which EXPLAIN (SQL) spells as a simple CASE with one operand
+query TT
+EXPLAIN (SQL) SELECT i FROM range(10) t(i) LIMIT CASE random() < 2 WHEN true THEN 3 WHEN false THEN 4 END;
+----
+sql	<REGEX>:(?s).*LIMIT.*CASE\s+\(.*random.*\)\s+WHEN.*END.*
+
 # as the value of a prepared statement parameter and of a COPY option
 statement ok
 PREPARE p AS SELECT $1 + 1 AS v;

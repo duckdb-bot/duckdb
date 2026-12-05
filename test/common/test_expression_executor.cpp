@@ -384,6 +384,14 @@ TEST_CASE("A simple CASE is scalar when its operand and its body are", "[express
 	REQUIRE_FALSE(input_arm->IsScalar());
 	REQUIRE_FALSE(SimpleCase(boolean_value(true), number(1), std::move(input_operand))->IsScalar());
 
+	// A comparison that reads the operand and the input
+	auto input_when = make_uniq<BoundCaseExpression>(
+	    make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, operand_reference(),
+	                                          make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 0)),
+	    number(1), number(2));
+	input_when->OperandMutable() = boolean_value(true);
+	REQUIRE_FALSE(input_when->IsScalar());
+
 	// A searched CASE in the body reads the operand as well
 	auto searched = make_uniq<BoundCaseExpression>(operand_reference(), number(1), number(2));
 	REQUIRE_FALSE(searched->IsScalar());

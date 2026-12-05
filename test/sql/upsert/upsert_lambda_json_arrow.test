@@ -1,0 +1,87 @@
+# name: test/sql/upsert/upsert_lambda_json_arrow.test
+# description: A JSON arrow among the arguments of a function that is the body of a lambda in ON CONFLICT DO UPDATE
+# group: [upsert]
+
+require json
+
+statement ok
+CREATE TABLE t(id INTEGER PRIMARY KEY, j JSON, v VARCHAR[]);
+
+statement ok
+INSERT INTO t VALUES (1, '{"a": 5}', ['old']);
+
+# the arrow is no lambda, its left side is the column of the table
+statement ok
+INSERT INTO t VALUES (1, '{"a": 9}', ['new'])
+ON CONFLICT (id) DO UPDATE SET v = list_transform([1], lambda x: concat(j -> 'a', '!'));
+
+query I
+SELECT v FROM t;
+----
+[5!]
+
+statement ok
+INSERT INTO t VALUES (1, '{"a": 9}', ['new'])
+ON CONFLICT (id) DO UPDATE SET v = list_transform([1], lambda x: concat(EXCLUDED.j -> 'a', '?'))
+WHERE list_transform([1], lambda x: concat(j -> 'a', '!')) = ['5!'];
+
+query I
+SELECT v FROM t;
+----
+[9?]
+
+# next to a lambda function inside the same body
+statement ok
+INSERT INTO t VALUES (1, '{"a": 9}', ['new'])
+ON CONFLICT (id) DO UPDATE SET
+	v = list_transform([1], lambda x: concat(j -> 'a', list_transform([x], lambda y: y + 1)::VARCHAR));
+
+query I
+SELECT v FROM t;
+----
+['5[2]']
+
+# a macro that takes a lambda and an arrow
+statement ok
+CREATE MACRO apply_and_json(xs, fun, doc) AS concat(list_transform(xs, fun)::VARCHAR, doc);
+
+statement ok
+INSERT INTO t VALUES (1, '{"a": 9}', ['new'])
+ON CONFLICT (id) DO UPDATE SET v = list_transform([1], lambda x: apply_and_json([1], lambda x: x + 1, j -> 'a'));
+
+query I
+SELECT v FROM t;
+----
+['[2]5']
+
+statement ok
+INSERT INTO t VALUES (1, '{"a": 9}', ['new'])
+ON CONFLICT (id) DO UPDATE SET v = list_transform([1], lambda x: apply_and_json([x], lambda y: y + 2, j -> 'a'));
+
+query I
+SELECT v FROM t;
+----
+['[3]5']
+
+# a macro that leaves its lambda out
+statement ok
+CREATE MACRO keep_first(a, ignored) AS a;
+
+statement ok
+INSERT INTO t VALUES (1, '{"a": 9}', ['new'])
+ON CONFLICT (id) DO UPDATE SET v = list_transform([1], lambda x: keep_first(j -> 'a', lambda y: y + 1));
+
+query I
+SELECT v FROM t;
+----
+[5]
+
+# a lambda function as one side of an arrow
+statement ok
+INSERT INTO t VALUES (1, '{"a": 9}', ['new'])
+ON CONFLICT (id) DO UPDATE SET v = [concat(list_transform([1], lambda y: y + 1) -> 0, '!')];
+
+query I
+SELECT v FROM t;
+----
+[2!]

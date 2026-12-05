@@ -185,9 +185,12 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 	    MacroFunction::CreateDummyBinding(macro_def, macro_func.name, positional_arguments, named_arguments);
 
 	auto macro_body = macro_def.expression->Copy();
-	// Select the aggregate from the original body. Qualification can move its owning slot.
 	vector<reference<FunctionExpression>> aggregate_exprs;
 	if (expr->GetExpressionClass() == ExpressionClass::WINDOW) {
+		// Select the aggregate once a method call on a parameter is a call of its function, so that it counts as well.
+		auto dummy_binder = Binder::CreateBinder(context);
+		dummy_binder->macro_binding = new_macro_binding.get();
+		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
 		FindAggregateExprs(*macro_body, aggregate_exprs);
 		if (aggregate_exprs.size() != 1) {
 			throw BinderException("Window function macro bodies must contain exactly one aggregate function");

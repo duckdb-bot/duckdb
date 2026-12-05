@@ -1,0 +1,165 @@
+# name: test/sql/window/test_window_macro_method_call_aggregate.test
+# description: A method call on a parameter counts as an aggregate of a window macro
+# group: [window]
+
+statement ok
+CREATE TABLE tv AS SELECT range AS v FROM range(4);
+
+statement ok
+CREATE MACRO dot_max(x) AS x.max();
+
+query I
+SELECT dot_max(v) FROM tv;
+----
+3
+
+# the method call is the one aggregate of the macro
+query I
+SELECT DISTINCT dot_max(v) OVER () FROM tv;
+----
+3
+
+query II
+SELECT v, dot_max(v) OVER (ORDER BY v ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM tv ORDER BY v;
+----
+0	0
+1	1
+2	2
+3	3
+
+query II
+SELECT v, dot_max(v) OVER (PARTITION BY v % 2) FROM tv ORDER BY v;
+----
+0	2
+1	3
+2	2
+3	3
+
+query I
+SELECT DISTINCT dot_max(v) FILTER (WHERE v < 2) OVER () FROM tv;
+----
+1
+
+# through a view
+statement ok
+CREATE VIEW dot_max_view AS SELECT v, dot_max(v) OVER (PARTITION BY v % 2) AS m FROM tv;
+
+query II
+SELECT * FROM dot_max_view ORDER BY v;
+----
+0	2
+1	3
+2	2
+3	3
+
+# with a further argument
+statement ok
+CREATE MACRO dot_arg(x, y) AS x.arg_max(y);
+
+query I
+SELECT DISTINCT dot_arg(v, -v) OVER () FROM tv;
+----
+0
+
+# on a field of a parameter
+statement ok
+CREATE MACRO field_max(s) AS s.a.max();
+
+query I
+SELECT DISTINCT field_max({'a': v}) OVER () FROM tv;
+----
+3
+
+# a scalar method call around it
+statement ok
+CREATE MACRO dot_scalar(x, y) AS y.greatest(x.max());
+
+query I
+SELECT DISTINCT dot_scalar(v, 2) OVER () FROM tv;
+----
+3
+
+# a scalar method call on its result
+statement ok
+CREATE MACRO dot_chain(x) AS x.max().abs();
+
+query I
+SELECT DISTINCT dot_chain(v - 5) OVER () FROM tv;
+----
+2
+
+# a method call next to another aggregate makes two aggregates
+statement ok
+CREATE MACRO two_dot(x) AS sum(x) + x.max();
+
+statement error
+SELECT two_dot(v) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# each method call is an aggregate on its own, so two of them make two aggregates
+statement ok
+CREATE MACRO dot_sum(x) AS x.sum();
+
+query II
+SELECT v, dot_sum(v) OVER (ORDER BY v) FROM tv ORDER BY v;
+----
+0	0
+1	1
+2	3
+3	6
+
+statement ok
+CREATE MACRO two_dots(x) AS x.sum() + x.max();
+
+statement error
+SELECT two_dots(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# an aggregate in an argument of the call is no aggregate of the macro
+statement ok
+CREATE MACRO dot_plus(x, y) AS x.sum() + y;
+
+query II
+SELECT v, dot_plus(v, max(v)) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+0	6
+1	7
+2	8
+3	9
+
+# a scalar method call is no aggregate
+statement ok
+CREATE MACRO dot_abs(x) AS x.abs();
+
+statement error
+SELECT dot_abs(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# an aggregate that is qualified with the system catalog alone counts as well
+statement ok
+CREATE MACRO catalog_max(x) AS system.max(x);
+
+query I
+SELECT DISTINCT catalog_max(v) OVER () FROM tv;
+----
+3
+
+statement ok
+CREATE MACRO two_catalog(x) AS max(x) + system.sum(x);
+
+statement error
+SELECT two_catalog(v) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# through a prepared statement
+statement ok
+PREPARE dot_max_prepared AS SELECT DISTINCT dot_max(v + ?) OVER () FROM tv;
+
+query I
+EXECUTE dot_max_prepared(1);
+----
+4

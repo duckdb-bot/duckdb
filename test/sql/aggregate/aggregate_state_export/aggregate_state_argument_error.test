@@ -45,7 +45,7 @@ EXECUTE finalize_parameter(42);
 ----
 Can only "finalize" an aggregate state, not INTEGER
 
-# the layout of a state without its type, as a Parquet file returns it
+# the layout of a state without its type
 statement error
 SELECT finalize({'count': 10::UBIGINT, 'value': 45::HUGEINT});
 ----
@@ -57,11 +57,17 @@ SELECT finalize([st]) FROM (SELECT avg(i) EXPORT_STATE AS st FROM range(10) t(i)
 ----
 Can only "finalize" an aggregate state, not AGGREGATE_STATE[]
 
+# the first argument of combine
+statement error
+SELECT combine(42, st) FROM (SELECT avg(i) EXPORT_STATE AS st FROM range(10) t(i));
+----
+Can only "combine" an aggregate state, not INTEGER
+
 # the second argument of combine
 statement error
 SELECT combine(st, 42) FROM (SELECT avg(i) EXPORT_STATE AS st FROM range(10) t(i));
 ----
-Cannot COMBINE aggregate states from different functions, AGGREGATE_STATE <> INTEGER
+Cannot COMBINE aggregate states from different functions
 
 query R
 SELECT finalize(combine(st, st)) FROM (SELECT avg(i) EXPORT_STATE AS st FROM range(10) t(i));

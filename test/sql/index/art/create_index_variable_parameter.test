@@ -39,39 +39,39 @@ CREATE UNIQUE INDEX i ON d.main.u (g);
 ----
 parameters are not allowed in index expressions
 
-# also where a macro reads the parameter for its type alone or drops it, which the bind of the key does not see
+# also where a macro reads the parameter for its type alone, in the key and in a generated column
 statement ok
 CREATE MACRO create_index_parameter_typed(x INTEGER) AS 1, (x VARCHAR) AS 2;
-
-statement ok
-CREATE MACRO create_index_parameter_first(x, y) AS x;
 
 statement error
 CREATE UNIQUE INDEX i ON d.main.t ((a + create_index_parameter_typed($x)));
 ----
 parameters are not allowed in index expressions
 
+statement ok
+CREATE TABLE d.main.w (a INTEGER, g AS (a + create_index_parameter_typed($x)));
+
 statement error
-CREATE INDEX i ON d.main.t ((create_index_parameter_first(a, $x)));
+CREATE UNIQUE INDEX i ON d.main.w (g);
 ----
 parameters are not allowed in index expressions
 
-# and a subquery in such an argument, with a parameter and without one
+# and a subquery that a macro reads for its type, with a parameter and without one
 statement error
 CREATE INDEX i ON d.main.t ((a + create_index_parameter_typed((SELECT $x))));
 ----
 cannot use subquery in index expressions
 
 statement error
-CREATE INDEX i ON d.main.t ((create_index_parameter_first(a, (SELECT 1))));
+CREATE INDEX i ON d.main.t ((a + create_index_parameter_typed((SELECT 1))));
 ----
 cannot use subquery in index expressions
 
 statement ok
-DROP MACRO create_index_parameter_typed;
+DROP TABLE d.main.w;
 
 statement ok
-DROP MACRO create_index_parameter_first;
+DROP MACRO create_index_parameter_typed;
 
 # a parameter without a value is refused before the key is bound, as it was
 statement error

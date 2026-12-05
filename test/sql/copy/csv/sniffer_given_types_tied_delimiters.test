@@ -175,6 +175,49 @@ FROM read_csv('{TEST_DIR}/given_types_first_date.csv', header = false, types = [
 ----
 2048	2024-01-28	b
 
+statement ok
+COPY (SELECT 'box,+1;0' AS line FROM range(2048))
+TO '{TEST_DIR}/given_types_first_thousands.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_first_thousands.csv', header = false, types = ['VARCHAR', 'INTEGER'],
+	thousands = ';');
+----
+2048	box	10
+
+statement ok
+COPY (SELECT 'box|+1,5|tail;3;4' AS line FROM range(2048))
+TO '{TEST_DIR}/given_types_first_decimal.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT count(*), min(column0), min(column1), min(column2)
+FROM read_csv('{TEST_DIR}/given_types_first_decimal.csv', header = false, types = ['VARCHAR', 'DOUBLE', 'VARCHAR'],
+	decimal_separator = ',');
+----
+2048	box	1.5	tail;3;4
+
+statement ok
+COPY (SELECT '+1' || chr(9) || ',abc' AS line FROM range(2048))
+TO '{TEST_DIR}/given_types_first_bignum.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_first_bignum.csv', header = false, types = ['BIGNUM', 'VARCHAR']);
+----
+2048	1	abc
+
+# a delimiter whose values raise an error in the cast does not end the read
+statement ok
+COPY (SELECT 'tag;word,[1]' AS line FROM range(3))
+TO '{TEST_DIR}/given_types_array.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_array.csv', header = false, types = ['VARCHAR', 'INTEGER[1]']);
+----
+3	tag;word	[1]
+
 # types that fit the values at both delimiters do not choose, in a long file and in a short one
 statement ok
 COPY (SELECT i::VARCHAR || ',box,10;20;30' AS line FROM range(2048) t(i) ORDER BY i)
@@ -261,3 +304,16 @@ statement error
 SELECT * FROM read_csv('{TEST_DIR}/given_types_comment_short.csv', header = false, types = ['UUID', 'VARCHAR']);
 ----
 Could not convert string "00000000-0000-0000-0000-000000000000;Doe" to 'UUID'
+
+# a JSON column takes the delimiter whose values are JSON
+require json
+
+statement ok
+COPY (SELECT '{"a": ' || i::VARCHAR || '};Doe, John' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/given_types_json.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max((column0->>'a')::BIGINT), min(column1)
+FROM read_csv('{TEST_DIR}/given_types_json.csv', header = false, types = ['JSON', 'VARCHAR']);
+----
+2048	2047	Doe, John

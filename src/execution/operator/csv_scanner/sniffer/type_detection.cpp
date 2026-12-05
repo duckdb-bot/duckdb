@@ -445,23 +445,38 @@ bool CSVSniffer::ComparesGivenTypes() const {
 }
 
 //! Whether the scan converts a value that the type detection does not take
-static bool ScanConvertsValue(ClientContext &context, const string_t value, const LogicalType &type) {
-	auto value_ptr = value.GetData();
-	auto value_size = value.GetSize();
-	// dates and times are converted by the scan itself, without the strictness of the type detection
+static bool ScanConvertsValue(ClientContext &context, const string_t value, const LogicalType &type,
+                              const CSVReaderOptions &options) {
+	string text(value.GetData(), value.GetSize());
+	if ((type.IsNumeric() || type.id() == LogicalTypeId::BIGNUM) && options.thousands_separator != '\0') {
+		text = BaseScanner::RemoveSeparator(text.c_str(), text.size(), options.thousands_separator);
+	}
+	// numbers with a decimal separator, dates and times are converted by the scan itself
 	idx_t pos;
 	switch (type.id()) {
+	case LogicalTypeId::DOUBLE: {
+		double result;
+		return TryDoubleCast<double>(text.c_str(), text.size(), result, false, options.decimal_separator[0]);
+	}
+	case LogicalTypeId::FLOAT: {
+		float result;
+		return TryDoubleCast<float>(text.c_str(), text.size(), result, false, options.decimal_separator[0]);
+	}
+	case LogicalTypeId::BIGNUM:
+		StringUtil::Trim(text);
+		Bignum::VarcharToBignum(string_t(text));
+		return true;
 	case LogicalTypeId::DATE: {
 		bool special;
 		date_t result;
-		if (Date::TryConvertDate(value_ptr, value_size, pos, result, special, false) == DateCastResult::SUCCESS) {
+		if (Date::TryConvertDate(text.c_str(), text.size(), pos, result, special, false) == DateCastResult::SUCCESS) {
 			return true;
 		}
 		break;
 	}
 	case LogicalTypeId::TIME: {
 		dtime_t result;
-		if (Time::TryConvertTime(value_ptr, value_size, pos, result, false)) {
+		if (Time::TryConvertTime(text.c_str(), text.size(), pos, result, false)) {
 			return true;
 		}
 		break;
@@ -470,7 +485,8 @@ static bool ScanConvertsValue(ClientContext &context, const string_t value, cons
 	case LogicalTypeId::TIMESTAMP_TZ: {
 		timestamp_t result;
 		const bool use_offset = type.id() == LogicalTypeId::TIMESTAMP_TZ;
-		if (Timestamp::TryConvertTimestamp(value_ptr, value_size, result, use_offset) == TimestampCastResult::SUCCESS) {
+		if (Timestamp::TryConvertTimestamp(text.c_str(), text.size(), result, use_offset) ==
+		    TimestampCastResult::SUCCESS) {
 			return true;
 		}
 		break;
@@ -480,9 +496,25 @@ static bool ScanConvertsValue(ClientContext &context, const string_t value, cons
 	}
 	// every other value goes through the cast that is not strict
 	string error_message;
-	Value text(value);
-	auto converted = text.TryCastAs(context, type, &error_message, false);
+	auto converted = Value(text).TryCastAs(context, type, &error_message, false);
 	return converted.has_value() && error_message.empty();
+}
+
+//! Whether the type detection takes a value for a type given by the user, or the scan converts it
+static bool ValueFitsGivenType(ClientContext &context, const string_t value, const LogicalType &type,
+                               CSVStateMachine &state_machine) {
+	try {
+		// a JSON value is text for the type detection and is checked by the cast of the scan
+		if (!type.IsJSONType() && CSVSniffer::CanYouCastIt(context, value, type, state_machine.dialect_options, false,
+		                                                   state_machine.options.decimal_separator[0],
+		                                                   state_machine.options.thousands_separator)) {
+			return true;
+		}
+		return ScanConvertsValue(context, value, type, state_machine.options);
+	} catch (const ConversionException &) {
+		// some casts raise their error
+		return false;
+	}
 }
 
 bool CSVSniffer::FitsGivenTypes(DataChunk &data_chunk, CSVStateMachine &state_machine,
@@ -491,19 +523,14 @@ bool CSVSniffer::FitsGivenTypes(DataChunk &data_chunk, CSVStateMachine &state_ma
 	const idx_t column_count = MinValue<idx_t>(given_types.size(), data_chunk.ColumnCount());
 	for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {
 		auto &given_type = given_types[col_idx];
-		if (given_type.id() == LogicalTypeId::VARCHAR) {
+		if (given_type.id() == LogicalTypeId::VARCHAR && !given_type.IsJSONType()) {
 			continue;
 		}
 		auto values = data_chunk.data[col_idx].Values<string_t>();
 		for (idx_t row_idx = start_idx_detection; row_idx < data_chunk.size(); row_idx++) {
 			auto value = values[row_idx];
-			if (!value.IsValid() ||
-			    CanYouCastIt(buffer_manager->context, value.GetValue(), given_type, state_machine.dialect_options,
-			                 false, state_machine.options.decimal_separator[0],
-			                 state_machine.options.thousands_separator)) {
-				continue;
-			}
-			if (!ScanConvertsValue(buffer_manager->context, value.GetValue(), given_type)) {
+			if (value.IsValid() &&
+			    !ValueFitsGivenType(buffer_manager->context, value.GetValue(), given_type, state_machine)) {
 				return false;
 			}
 		}
@@ -583,17 +610,21 @@ void CSVSniffer::DetectTypes() {
 		const idx_t number_of_errors = candidate->error_handler->GetSize();
 		const bool better_strictness = best_candidate_is_strict ? !candidate->used_unstrictness : true;
 		const bool acceptable_candidate = has_less_varchar_cols && acceptable_best_num_cols && better_strictness;
-		// values that fit the types given by the user go before the number of varchar columns
-		const bool fits_given_types =
-		    !compares_given_types || FitsGivenTypes(data_chunk, sniffing_state_machine, start_idx_detection);
+		const bool fewer_errors = !options.ignore_errors.GetValue() || number_of_errors < min_errors;
+		const bool better_by_detected_types = !best_candidate || (acceptable_candidate && fewer_errors);
+		// values that fit the types given by the user go before the number of varchar columns. They are looked at
+		// when they can change the choice
+		bool fits_given_types = true;
+		if (compares_given_types && (!best_fits_given_types || better_by_detected_types)) {
+			fits_given_types = FitsGivenTypes(data_chunk, sniffing_state_machine, start_idx_detection);
+		}
 		// a candidate with another comment character leaves other lines out, its values do not make it better
 		const bool same_comment = !best_candidate || best_candidate->GetStateMachine().state_machine_options.comment ==
 		                                                 sniffing_state_machine.state_machine_options.comment;
 		const bool fits_better = fits_given_types && !best_fits_given_types && better_strictness && same_comment;
 		const bool by_detected_types = !needs_given_types && (fits_given_types || !best_fits_given_types);
-		const bool fewer_errors = !options.ignore_errors.GetValue() || number_of_errors < min_errors;
 		// If we escaped an unquoted character when strict is false.
-		if (fits_better || (by_detected_types && (!best_candidate || (acceptable_candidate && fewer_errors)))) {
+		if (fits_better || (by_detected_types && better_by_detected_types)) {
 			best_fits_given_types = fits_given_types;
 			min_errors = number_of_errors;
 			best_header_row.clear();

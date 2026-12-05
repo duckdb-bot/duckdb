@@ -1,0 +1,290 @@
+# name: test/sql/copy/csv/sniffer_tied_delimiters.test
+# description: Delimiters that fit every line of the sample are told apart by the column types in a long file
+# group: [csv]
+
+# every line has one semicolon and one comma, and the file ends inside or behind the first chunk of the sniffer
+foreach lines 2047 2048 2049 30000
+
+statement ok
+COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range({lines}) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_names_{lines}.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IIIII
+SELECT Delimiter, Quote, Escape, HasHeader, Columns FROM sniff_csv('{TEST_DIR}/tied_names_{lines}.csv');
+----
+;	(empty)	(empty)	false	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': VARCHAR}]
+
+query IIII
+SELECT count(*) = {lines}, min(column0), max(column0) = {lines} - 1, min(column1)
+FROM read_csv('{TEST_DIR}/tied_names_{lines}.csv');
+----
+true	0	true	Doe, John
+
+endloop
+
+# the options of the reader do not change that
+statement ok
+COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_options.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/tied_options.csv', sample_size = -1);
+----
+2048	2047	Doe, John
+
+query III
+SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/tied_options.csv', sample_size = 1);
+----
+2048	2047	Doe, John
+
+query III
+SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/tied_options.csv', header = false);
+----
+2048	2047	Doe, John
+
+query III
+SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/tied_options.csv', strict_mode = false);
+----
+2048	2047	Doe, John
+
+query III
+SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/tied_options.csv', null_padding = true);
+----
+2048	2047	Doe, John
+
+query III
+SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/tied_options.csv', parallel = false);
+----
+2048	2047	Doe, John
+
+query III
+SELECT count(*), max(a), min(b) FROM read_csv('{TEST_DIR}/tied_options.csv', names = ['a', 'b']);
+----
+2048	2047	Doe, John
+
+query III
+SELECT count(*), max(column0::BIGINT), min(column1) FROM read_csv('{TEST_DIR}/tied_options.csv', all_varchar = true);
+----
+2048	2047	Doe, John
+
+# column types given by the user fit the delimiter that the types find
+statement ok
+COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_types.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/tied_types.csv', types = ['BIGINT', 'VARCHAR']);
+----
+2048	2047	Doe, John
+
+query III
+SELECT count(*), max(a), min(b) FROM read_csv('{TEST_DIR}/tied_types.csv', columns = {'a': 'BIGINT', 'b': 'VARCHAR'});
+----
+2048	2047	Doe, John
+
+statement ok
+CREATE TABLE tied_copy(a BIGINT, b VARCHAR);
+
+statement ok
+COPY tied_copy FROM '{TEST_DIR}/tied_types.csv';
+
+query III
+SELECT count(*), max(a), min(b) FROM tied_copy;
+----
+2048	2047	Doe, John
+
+# the first file of a list decides for the files behind it
+statement ok
+COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_list_1.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(2048, 2058) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_list_2.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(column0), min(column1) FROM read_csv(['{TEST_DIR}/tied_list_1.csv', '{TEST_DIR}/tied_list_2.csv']);
+----
+2058	2057	Doe, John
+
+query III
+SELECT count(*), max(column0), min(column1) FROM '{TEST_DIR}/tied_list_*.csv';
+----
+2058	2057	Doe, John
+
+# every pair of two delimiters, the one that leaves a number in the first column is taken
+# the first letter of a pair is the delimiter of the columns, the second one is in the text
+statement ok
+CREATE TABLE tied_delimiters AS
+SELECT * FROM (VALUES ('c', ','), ('p', '|'), ('s', ';'), ('t', chr(9))) t(letter, delimiter);
+
+foreach pair c_p c_s c_t p_c p_s p_t s_c s_p s_t t_c t_p t_s
+
+statement ok
+COPY (
+	SELECT i::VARCHAR || r.delimiter || 'a' || o.delimiter || 'b' AS line
+	FROM range(2048) t(i), tied_delimiters r, tied_delimiters o
+	WHERE r.letter = '{pair}'[1] AND o.letter = '{pair}'[3] ORDER BY i
+) TO '{TEST_DIR}/tied_pair_{pair}.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(column0), bool_and(column1 = 'a' || o.delimiter || 'b')
+FROM read_csv('{TEST_DIR}/tied_pair_{pair}.csv', header = false), tied_delimiters o
+WHERE o.letter = '{pair}'[3];
+----
+2048	2047	true
+
+endloop
+
+# a header that has both delimiters
+statement ok
+COPY (
+	SELECT CASE WHEN i = 0 THEN 'id;last, first' ELSE i::VARCHAR || ';Doe, John' END AS line
+	FROM range(2048) t(i) ORDER BY i
+) TO '{TEST_DIR}/tied_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT Delimiter, HasHeader, Columns FROM sniff_csv('{TEST_DIR}/tied_header.csv');
+----
+;	true	[{'name': id, 'type': BIGINT}, {'name': 'last, first', 'type': VARCHAR}]
+
+query IIII
+SELECT count(*), min(id), max(id), min("last, first") FROM read_csv('{TEST_DIR}/tied_header.csv');
+----
+2047	1	2047	Doe, John
+
+# three columns, and a typed column stays for the first delimiter as well
+statement ok
+COPY (SELECT i::VARCHAR || ';7;x,y,5' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_three.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT Delimiter, Columns FROM sniff_csv('{TEST_DIR}/tied_three.csv');
+----
+;	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': BIGINT}, {'name': column2, 'type': VARCHAR}]
+
+query IIII
+SELECT count(*), max(column0), max(column1), min(column2) FROM read_csv('{TEST_DIR}/tied_three.csv');
+----
+2048	2047	7	x,y,5
+
+# a decimal comma
+statement ok
+COPY (SELECT i::VARCHAR || ';2,5' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_decimal.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(column0), sum(column1) FROM read_csv('{TEST_DIR}/tied_decimal.csv', decimal_separator = ',');
+----
+2048	2047	5120.0
+
+# a line behind the sample that has only one of the delimiters
+statement ok
+COPY (
+	SELECT CASE WHEN i = 25000 THEN '25000;Smith' ELSE i::VARCHAR || ';Doe, John' END AS line
+	FROM range(30000) t(i) ORDER BY i
+) TO '{TEST_DIR}/tied_behind_sample.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(column0), max(column1) FROM read_csv('{TEST_DIR}/tied_behind_sample.csv');
+----
+30000	29999	Smith
+
+# delimiters that give as many typed columns, the first one stays
+statement ok
+COPY (SELECT 'x' || i::VARCHAR || ';Doe, John' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_all_text.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT Delimiter, Columns FROM sniff_csv('{TEST_DIR}/tied_all_text.csv', header = false);
+----
+,	[{'name': column0, 'type': VARCHAR}, {'name': column1, 'type': VARCHAR}]
+
+statement ok
+COPY (SELECT i::VARCHAR || ',x;' || i::VARCHAR AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_equal_types.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT Delimiter, Columns FROM sniff_csv('{TEST_DIR}/tied_equal_types.csv');
+----
+,	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': VARCHAR}]
+
+# the first delimiter gives more typed columns
+statement ok
+COPY (SELECT i::VARCHAR || ',' || i::VARCHAR || ';x' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_first_typed.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT Delimiter, Columns FROM sniff_csv('{TEST_DIR}/tied_first_typed.csv');
+----
+,	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': VARCHAR}]
+
+# a delimiter given by the user stays
+statement ok
+COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_delimiter_given.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), min(column1)
+FROM read_csv('{TEST_DIR}/tied_delimiter_given.csv', delim = ',', header = false);
+----
+2048	0;Doe	 John
+
+# quoted values without an escape, the quote is the escape as well for a long file
+statement ok
+COPY (SELECT i::VARCHAR || ';"Doe, John"' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_quoted.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT Delimiter, Quote, Escape, Columns FROM sniff_csv('{TEST_DIR}/tied_quoted.csv');
+----
+;	"	"	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': VARCHAR}]
+
+query III
+SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/tied_quoted.csv');
+----
+2048	2047	Doe, John
+
+# a line inside the sample that has only one of the delimiters decides
+statement ok
+COPY (
+	SELECT CASE WHEN i = 3000 THEN '3000;Smith' ELSE i::VARCHAR || ';Doe, John' END AS line
+	FROM range(5000) t(i) ORDER BY i
+) TO '{TEST_DIR}/tied_inside_sample.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(column0), max(column1) FROM read_csv('{TEST_DIR}/tied_inside_sample.csv');
+----
+5000	4999	Smith
+
+# rows that start with the comment character and split like the other rows stay rows
+statement ok
+COPY (SELECT CASE WHEN i % 500 = 499 THEN '#N/A' ELSE i::VARCHAR END || ',5' AS line FROM range(2048) t(i) ORDER BY i)
+TO '{TEST_DIR}/tied_comment_character.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT Delimiter, Comment, Columns FROM sniff_csv('{TEST_DIR}/tied_comment_character.csv');
+----
+,	(empty)	[{'name': column0, 'type': VARCHAR}, {'name': column1, 'type': BIGINT}]
+
+query II
+SELECT count(*), count(*) FILTER (column0 = '#N/A') FROM read_csv('{TEST_DIR}/tied_comment_character.csv');
+----
+2048	4
+
+# comment lines that fit only one of the delimiters as rows
+statement ok
+COPY (
+	SELECT CASE WHEN i % 500 = 499 THEN '# a note, with a comma' ELSE i::VARCHAR || ';Doe, John' END AS line
+	FROM range(2048) t(i) ORDER BY i
+) TO '{TEST_DIR}/tied_comment_lines.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT Delimiter, Comment, Columns FROM sniff_csv('{TEST_DIR}/tied_comment_lines.csv');
+----
+;	#	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': VARCHAR}]
+
+query III
+SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/tied_comment_lines.csv');
+----
+2044	2047	Doe, John

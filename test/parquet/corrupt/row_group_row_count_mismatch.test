@@ -222,3 +222,86 @@ statement error
 SELECT * FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/metadata_column_count_mismatch.parquet');
 ----
 <REGEX>:.*Parquet row group 1 column count mismatch \(expected 2, found 1\).*
+
+statement ok
+RESET disabled_optimizers;
+
+# the second row group claims 9223372036854775807 rows with as many values, the first row group is sound
+query III
+SELECT row_group_id, row_group_num_rows, num_values
+FROM parquet_metadata('{DATA_DIR}/parquet-testing/corrupt/row_group_row_counts_overflow_later.parquet')
+ORDER BY row_group_id;
+----
+0	2048	2048
+1	9223372036854775807	9223372036854775807
+2	2048	2048
+
+# a scan that decodes every row needs the row counts only for the file row numbers: the first rows are read although
+# the read-ahead has registered the next row group, with four threads and with one
+statement ok
+SET threads = 4;
+
+statement ok
+SET async_threads = 4;
+
+query I
+SELECT b FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/row_group_row_counts_overflow.parquet') LIMIT 3;
+----
+true
+true
+true
+
+# the filter stays above the scan, so the other threads of the limit start the next row groups
+query I
+SELECT b FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/row_group_row_counts_overflow.parquet') WHERE random() >= 0 LIMIT 3;
+----
+true
+true
+true
+
+# the file row numbers are checked when the scan of a row group starts
+statement error
+SELECT sum(b::INTEGER), max(file_row_number) FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/row_group_row_counts_overflow_later.parquet');
+----
+<REGEX>:.*row_group_row_counts_overflow_later\.parquet.*metadata is corrupt\. The row counts of the row groups up to row group 1 exceed the BIGINT range.*
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET async_threads = 1;
+
+query I
+SELECT b FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/row_group_row_counts_overflow.parquet') LIMIT 3;
+----
+true
+true
+true
+
+query II
+SELECT b, file_row_number FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/row_group_row_counts_overflow.parquet') LIMIT 3;
+----
+true	0
+true	1
+true	2
+
+statement error
+SELECT sum(b::INTEGER), max(file_row_number) FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/row_group_row_counts_overflow_later.parquet');
+----
+<REGEX>:.*row_group_row_counts_overflow_later\.parquet.*metadata is corrupt\. The row counts of the row groups up to row group 1 exceed the BIGINT range.*
+
+# with four threads this limit is not parallel, a parallel one starts the next row groups and their row numbers
+require no_alternative_verify
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET async_threads = 4;
+
+query II
+SELECT b, file_row_number FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/row_group_row_counts_overflow.parquet') LIMIT 3;
+----
+true	0
+true	1
+true	2

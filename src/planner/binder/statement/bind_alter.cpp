@@ -125,10 +125,18 @@ static void BindOwner(CatalogEntryRetriever &retriever, ChangeOwnershipInfo &inf
 	    QualifiedName::FromCatalogSchema(std::move(owner_catalog), std::move(owner_schema), info.owner.Name());
 
 	EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, owner_name);
+	EntryLookupInfo sequence_lookup(CatalogType::SEQUENCE_ENTRY, owner_name);
 	auto owner = retriever.GetEntry(table_lookup, OnEntryNotFound::RETURN_NULL);
 	if (!owner) {
-		EntryLookupInfo sequence_lookup(CatalogType::SEQUENCE_ENTRY, owner_name);
 		owner = retriever.GetEntry(sequence_lookup, OnEntryNotFound::RETURN_NULL);
+	}
+	auto default_schema = catalog.GetDefaultSchema();
+	if (!owner && info.owner.Path().size() == 1 && default_schema) {
+		// a bare name that no schema of the search path holds is looked up in the default schema
+		owner = retriever.GetEntry(catalog, *default_schema, table_lookup, OnEntryNotFound::RETURN_NULL);
+		if (!owner) {
+			owner = retriever.GetEntry(catalog, *default_schema, sequence_lookup, OnEntryNotFound::RETURN_NULL);
+		}
 	}
 	if (!owner) {
 		// neither a table nor a sequence, report the missing table

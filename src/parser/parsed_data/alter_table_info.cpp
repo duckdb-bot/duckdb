@@ -47,7 +47,8 @@ string ChangeOwnershipInfo::ToString() const {
 	}
 	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
 	result += " OWNED BY ";
-	result += owner.ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	// the owner keeps its default schema, a bare owner is looked up in the current schema first
+	result += owner.ToString();
 	result += ";";
 	return result;
 }

@@ -1,0 +1,323 @@
+# name: test/sql/constraints/foreignkey/fk_rename_search_path.test
+# description: Renaming a table with a foreign key binds no expression of the table it references
+# group: [foreignkey]
+
+statement ok
+CREATE SCHEMA lookup;
+
+statement ok
+CREATE MACRO lookup.fortytwo() AS 42;
+
+statement ok
+CREATE MACRO lookup.twice(x) AS x * 2;
+
+statement ok
+CREATE MACRO lookup.small(x) AS x < 1000;
+
+statement ok
+CREATE TYPE lookup.mood AS ENUM ('sad', 'happy');
+
+# only the search path of this connection finds the macros and the type
+statement ok
+SET search_path = 'main,lookup';
+
+statement ok
+CREATE TABLE p_default (id INTEGER PRIMARY KEY, v INTEGER DEFAULT fortytwo());
+
+statement ok
+CREATE TABLE c_default (pid INTEGER REFERENCES p_default (id));
+
+statement ok
+CREATE TABLE p_type (id INTEGER PRIMARY KEY, m mood DEFAULT 'happy'::mood);
+
+statement ok
+CREATE TABLE c_type (pid INTEGER REFERENCES p_type (id));
+
+statement ok
+CREATE TABLE p_check (id INTEGER PRIMARY KEY, CHECK (small(id)));
+
+statement ok
+CREATE TABLE c_check (pid INTEGER REFERENCES p_check (id));
+
+statement ok
+CREATE TABLE p_generated (id INTEGER PRIMARY KEY, g INTEGER GENERATED ALWAYS AS (twice(id)));
+
+statement ok
+CREATE TABLE c_generated (pid INTEGER REFERENCES p_generated (id));
+
+# tables in another schema
+statement ok
+CREATE SCHEMA other;
+
+statement ok
+CREATE TABLE other.p (id INTEGER PRIMARY KEY, CHECK (small(id)));
+
+statement ok
+CREATE TABLE other.c (pid INTEGER REFERENCES other.p (id));
+
+# a table that references two tables
+statement ok
+CREATE TABLE p_two (id INTEGER PRIMARY KEY, v INTEGER DEFAULT fortytwo());
+
+statement ok
+CREATE TABLE q_two (id INTEGER PRIMARY KEY, g INTEGER GENERATED ALWAYS AS (twice(id)));
+
+statement ok
+CREATE TABLE c_two (pid INTEGER REFERENCES p_two (id), qid INTEGER REFERENCES q_two (id));
+
+# tables for a rename inside a transaction that commits and inside one that rolls back
+statement ok
+CREATE TABLE p_commit (id INTEGER PRIMARY KEY, CHECK (small(id)));
+
+statement ok
+CREATE TABLE c_commit (pid INTEGER REFERENCES p_commit (id));
+
+statement ok
+CREATE TABLE p_rollback (id INTEGER PRIMARY KEY, CHECK (small(id)));
+
+statement ok
+CREATE TABLE c_rollback (pid INTEGER REFERENCES p_rollback (id));
+
+foreach parent p_default p_type p_check p_generated other.p p_two q_two p_commit p_rollback
+
+statement ok
+INSERT INTO {parent} (id) VALUES (1), (2), (3);
+
+endloop
+
+foreach child c_default c_type c_check c_generated other.c c_commit c_rollback
+
+statement ok
+INSERT INTO {child} VALUES (1);
+
+endloop
+
+statement ok
+INSERT INTO c_two VALUES (1, 1);
+
+# a connection without the search path renames the tables
+statement ok con2
+ALTER TABLE c_default RENAME TO c_default2;
+
+statement ok con2
+ALTER TABLE c_type RENAME TO c_type2;
+
+statement ok con2
+ALTER TABLE c_check RENAME TO c_check2;
+
+statement ok con2
+ALTER TABLE c_generated RENAME TO c_generated2;
+
+statement ok con2
+ALTER TABLE other.c RENAME TO c2;
+
+statement ok con2
+ALTER TABLE c_two RENAME TO c_two2;
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+ALTER TABLE c_commit RENAME TO c_commit2;
+
+statement ok con2
+INSERT INTO c_commit2 VALUES (3);
+
+statement ok con2
+COMMIT;
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+ALTER TABLE c_rollback RENAME TO c_rollback2;
+
+statement ok con2
+ROLLBACK;
+
+# the rollback brings the old name back in both tables
+statement ok
+INSERT INTO c_rollback VALUES (3);
+
+statement error
+DELETE FROM p_rollback WHERE id = 3;
+----
+Violates foreign key constraint
+
+statement ok
+ALTER TABLE c_rollback RENAME TO c_rollback2;
+
+# the foreign keys work under the new names, nothing references the second row
+foreach parent p_default p_type p_check p_generated other.p p_two q_two p_commit p_rollback
+
+statement ok
+DELETE FROM {parent} WHERE id = 2;
+
+statement error
+DELETE FROM {parent} WHERE id = 1;
+----
+Violates foreign key constraint
+
+endloop
+
+statement error
+DELETE FROM p_commit WHERE id = 3;
+----
+Violates foreign key constraint
+
+foreach child c_default2 c_type2 c_check2 c_generated2 other.c2 c_commit2 c_rollback2
+
+statement error
+INSERT INTO {child} VALUES (4);
+----
+Violates foreign key constraint
+
+endloop
+
+statement error
+INSERT INTO c_two2 VALUES (3, 4);
+----
+Violates foreign key constraint
+
+# the primary key of a referenced table is still enforced
+statement error
+INSERT INTO p_default (id) VALUES (1);
+----
+violates primary key constraint
+
+# the referenced tables still depend on what their expressions use
+statement error
+DROP MACRO lookup.fortytwo;
+----
+table "p_default" depends on macro function "fortytwo"
+
+statement error
+DROP TYPE lookup.mood;
+----
+table "p_type" depends on type "mood"
+
+statement error
+DROP MACRO lookup.small;
+----
+table "p_check" depends on macro function "small"
+
+statement error
+DROP MACRO lookup.twice;
+----
+table "p_generated" depends on macro function "twice"
+
+# the expressions of the referenced tables are still in place
+statement ok
+INSERT INTO p_default (id) VALUES (5);
+
+query II
+SELECT id, v FROM p_default WHERE id = 5;
+----
+5	42
+
+statement ok
+INSERT INTO p_type (id) VALUES (5);
+
+query II
+SELECT id, m FROM p_type WHERE id = 5;
+----
+5	happy
+
+statement error
+INSERT INTO p_check VALUES (1000);
+----
+CHECK constraint failed
+
+query II
+SELECT id, g FROM p_generated WHERE id = 3;
+----
+3	6
+
+statement error
+INSERT INTO other.p VALUES (1000);
+----
+CHECK constraint failed
+
+statement ok
+INSERT INTO p_two (id) VALUES (5);
+
+query II
+SELECT id, v FROM p_two WHERE id = 5;
+----
+5	42
+
+query II
+SELECT id, g FROM q_two WHERE id = 3;
+----
+3	6
+
+# a rename by the connection that has the search path, the expressions work in the same transaction
+statement ok
+CREATE TABLE p_all (
+	id INTEGER PRIMARY KEY,
+	v INTEGER DEFAULT fortytwo(),
+	g INTEGER GENERATED ALWAYS AS (twice(id)),
+	CHECK (small(id))
+);
+
+statement ok
+CREATE TABLE c_all (pid INTEGER REFERENCES p_all (id));
+
+statement ok
+INSERT INTO p_all (id) VALUES (1), (2);
+
+statement ok
+INSERT INTO c_all VALUES (1);
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE c_all RENAME TO c_all2;
+
+statement ok
+INSERT INTO p_all (id) VALUES (3);
+
+query III
+SELECT id, v, g FROM p_all WHERE id = 3;
+----
+3	42	6
+
+statement error
+INSERT INTO p_all (id) VALUES (1000);
+----
+CHECK constraint failed
+
+statement ok
+ROLLBACK;
+
+# the same connection renames after it took the lookup schema out of its search path
+statement ok
+SET search_path = 'main';
+
+statement ok
+ALTER TABLE c_all RENAME TO c_all2;
+
+statement ok
+SET search_path = 'main,lookup';
+
+statement ok
+DELETE FROM p_all WHERE id = 2;
+
+statement error
+DELETE FROM p_all WHERE id = 1;
+----
+Violates foreign key constraint
+
+statement ok
+INSERT INTO p_all (id) VALUES (3);
+
+query III
+SELECT id, v, g FROM p_all WHERE id = 3;
+----
+3	42	6
+
+statement error
+INSERT INTO p_all (id) VALUES (1000);
+----
+CHECK constraint failed

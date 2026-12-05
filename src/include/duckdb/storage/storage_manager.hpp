@@ -222,7 +222,8 @@ protected:
 	//! WAL.
 	atomic<idx_t> wal_size;
 	atomic<idx_t> wal_entries_count;
-	//! Set when an unbound index buffers an operation. Cleared by BindIndexesForCheckpoint once none remain.
+	//! Set when an unbound index buffers an operation, or is loaded with data in the format of an older storage
+	//! version. Cleared by BindIndexesForCheckpoint once none remain.
 	atomic<bool> buffered_index_replays {false};
 	//! Storage options passed in through configuration
 	StorageOptions storage_options;

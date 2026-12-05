@@ -1104,9 +1104,9 @@ static ErrorData TryBindIndexes(DataTableInfo &info, ClientContext &context) {
 	return ErrorData();
 }
 
-static bool HasBufferedReplays(const vector<shared_ptr<DataTable>> &tables) {
+static bool MustBindBeforeCheckpoint(const vector<shared_ptr<DataTable>> &tables) {
 	for (auto &table : tables) {
-		if (table->GetDataTableInfo()->GetIndexes().HasBufferedReplays()) {
+		if (table->GetDataTableInfo()->GetIndexes().MustBindBeforeCheckpoint()) {
 			return true;
 		}
 	}
@@ -1127,7 +1127,7 @@ bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientConte
 
 	// Shutdown and DETACH do not bind.
 	if (!checkpoint_context) {
-		buffered_index_replays = HasBufferedReplays(tables);
+		buffered_index_replays = MustBindBeforeCheckpoint(tables);
 		return !buffered_index_replays;
 	}
 
@@ -1141,19 +1141,22 @@ bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientConte
 	transaction.BeginTransaction();
 	transaction.SetReadOnly();
 
-	// Indexes with buffered replays must be bound, otherwise the checkpoint would lose these operations.
+	// Indexes with buffered replays must be bound, otherwise the checkpoint would lose these operations. Indexes in
+	// the format of an older storage version must be bound as well, otherwise the checkpoint would lose their data.
 	ErrorData failure;
 	string failed_table;
+	bool failed_replays = false;
 	for (auto &table : tables) {
 		auto &info = *table->GetDataTableInfo();
-		if (!explicit_checkpoint && !info.GetIndexes().HasBufferedReplays()) {
+		if (!explicit_checkpoint && !info.GetIndexes().MustBindBeforeCheckpoint()) {
 			continue;
 		}
 		auto error = TryBindIndexes(info, *checkpoint_context);
-		// A failed bind only matters if it leaves buffered replays behind.
-		if (error.HasError() && info.GetIndexes().HasBufferedReplays()) {
+		// A failed bind only matters if it leaves such an index behind.
+		if (error.HasError() && info.GetIndexes().MustBindBeforeCheckpoint()) {
 			failure = std::move(error);
 			failed_table = info.GetTableName().GetIdentifierName();
+			failed_replays = info.GetIndexes().HasBufferedReplays();
 			break;
 		}
 	}
@@ -1161,8 +1164,9 @@ bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientConte
 	transaction.Rollback(nullptr);
 
 	if (failure.HasError()) {
-		auto message = StringUtil::Format("an index on table \"%s\" has buffered operations and cannot be bound: %s",
-		                                  failed_table, failure.RawMessage());
+		auto reason = failed_replays ? "has buffered operations" : "is stored in the format of an older version";
+		auto message = StringUtil::Format("an index on table \"%s\" %s and cannot be bound: %s", failed_table, reason,
+		                                  failure.RawMessage());
 		if (explicit_checkpoint) {
 			throw Exception(failure.Type(), "Cannot CHECKPOINT: " + message);
 		}

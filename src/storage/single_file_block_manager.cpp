@@ -864,6 +864,7 @@ void SingleFileBlockManager::Initialize(const DatabaseHeader &header, const opti
 
 	db.GetStorageManager().SetStorageVersion(options.storage_version);
 	GetMetadataManager().SetStorageVersion(options.storage_version);
+	opened_with_later_storage_version = options.storage_version > header.storage_compatibility;
 
 	if (block_alloc_size.IsValid() && block_alloc_size.GetIndex() != header.block_alloc_size) {
 		throw InvalidInputException(

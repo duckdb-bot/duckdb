@@ -227,3 +227,72 @@ DETACH d;
 
 statement ok
 DROP MACRO no_wal_buffered_key;
+
+# a read-only attachment in this mode replays the WAL and leaves it in place
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+ATTACH '{TEST_DIR}/no_wal_buffered_exit.db' AS d;
+
+statement ok
+CREATE TABLE d.orders (id INTEGER, item VARCHAR);
+
+statement ok
+CREATE INDEX orders_id ON d.orders (id);
+
+statement ok
+CREATE TABLE d.notes (n INTEGER, txt VARCHAR);
+
+statement ok
+CHECKPOINT d;
+
+statement ok
+INSERT INTO d.orders VALUES (1, 'apple');
+
+statement ok
+DETACH d;
+
+statement ok
+PRAGMA enable_checkpoint_on_shutdown;
+
+statement ok
+ATTACH '{TEST_DIR}/no_wal_buffered_exit.db' AS d (READ_ONLY, RECOVERY_MODE NO_WAL_WRITES);
+
+query IT
+SELECT * FROM d.orders ORDER BY id;
+----
+1	apple
+
+statement ok
+DETACH d;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/no_wal_buffered_exit.db.wal');
+----
+1
+
+# a session in this mode that ends without a DETACH, so the database is closed with the instance
+statement ok
+ATTACH '{TEST_DIR}/no_wal_buffered_exit.db' AS d (RECOVERY_MODE NO_WAL_WRITES);
+
+statement ok
+INSERT INTO d.notes VALUES (1, 'first');
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/no_wal_buffered_exit.db' AS d;
+
+query IT
+SELECT * FROM d.notes ORDER BY n;
+----
+1	first
+
+query IT
+SELECT * FROM d.orders ORDER BY id;
+----
+1	apple
+
+statement ok
+DETACH d;

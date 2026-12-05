@@ -1,0 +1,195 @@
+# name: test/sql/alter/alter_type/alter_type_using_lambda.test
+# description: A lambda in ALTER TABLE ... ALTER ... TYPE ... USING that reads columns of the table in its body
+# group: [alter_type]
+
+# a column next to the parameter
+statement ok
+CREATE TABLE t1 AS SELECT 10 AS k, [1, 2] AS l;
+
+statement ok
+ALTER TABLE t1 ALTER l TYPE INTEGER[] USING list_transform(l, lambda e: e + k);
+
+query I
+SELECT l FROM t1;
+----
+[11, 12]
+
+# several rows
+statement ok
+CREATE TABLE t2 AS SELECT range AS k, [range, range + 1] AS l FROM range(3);
+
+statement ok
+ALTER TABLE t2 ALTER l TYPE BIGINT[] USING list_transform(l, lambda e: e + k);
+
+query I
+SELECT l FROM t2 ORDER BY k;
+----
+[0, 1]
+[2, 3]
+[4, 5]
+
+# the body reads only the column, of the type of the parameter and of another type
+statement ok
+CREATE TABLE t3 AS SELECT 99 AS x, 'text' AS y, [1] AS l, [1] AS m;
+
+statement ok
+ALTER TABLE t3 ALTER l SET DATA TYPE INTEGER[] USING list_transform([2], lambda p: x);
+
+statement ok
+ALTER TABLE t3 ALTER m TYPE VARCHAR[] USING list_transform([2], lambda p: y);
+
+query II
+SELECT l, m FROM t3;
+----
+[99]	[text]
+
+# an index parameter, list_filter and list_reduce with an initial value
+statement ok
+CREATE TABLE t4 AS SELECT 10 AS k, [1, 2] AS l, [5, 20] AS m, [1, 2] AS n;
+
+statement ok
+ALTER TABLE t4 ALTER l TYPE INTEGER[] USING list_transform(l, lambda e, i: e + i + k);
+
+statement ok
+ALTER TABLE t4 ALTER m TYPE INTEGER[] USING list_filter(m, lambda e: e > k);
+
+statement ok
+ALTER TABLE t4 ALTER n TYPE INTEGER USING list_reduce(n, lambda a, b: a + b + k, 0);
+
+query III
+SELECT l, m, n FROM t4;
+----
+[12, 14]	[20]	23
+
+# nested lambdas, a column read twice, and a column outside the lambda as well
+statement ok
+CREATE TABLE t5 AS SELECT 10 AS k, 5 AS j, [1, 2] AS l, [100] AS m, [1, 2] AS n, [1, 2] AS o;
+
+statement ok
+ALTER TABLE t5 ALTER l TYPE INTEGER[][] USING list_transform(l, lambda e: list_transform(m, lambda f: f + e + k));
+
+statement ok
+ALTER TABLE t5 ALTER n TYPE INTEGER[] USING list_transform(n, lambda e: e + k + j + k);
+
+statement ok
+ALTER TABLE t5 ALTER o TYPE INTEGER[] USING list_transform(o, lambda e: e + k) || [k];
+
+query III
+SELECT l, n, o FROM t5;
+----
+[[111], [112]]	[26, 27]	[11, 12, 10]
+
+# a field of a struct column, with and without the name of the table
+statement ok
+CREATE TABLE t6 AS SELECT {'a': 7} AS s, [1, 2] AS l, [1, 2] AS m;
+
+statement ok
+ALTER TABLE t6 ALTER l TYPE INTEGER[] USING list_transform(l, lambda e: e + s.a);
+
+statement ok
+ALTER TABLE t6 ALTER m TYPE INTEGER[] USING list_transform(m, lambda e: e + t6.s.a);
+
+query II
+SELECT l, m FROM t6;
+----
+[8, 9]	[8, 9]
+
+# after the name of the table a name is the column, also when the parameter has that name
+statement ok
+CREATE TABLE t7 AS SELECT 99 AS x, {'a': 98} AS y, [1] AS l, [1] AS m, [1] AS n;
+
+statement ok
+ALTER TABLE t7 ALTER l TYPE INTEGER[] USING list_transform([2], lambda x: t7.x + x);
+
+statement ok
+ALTER TABLE t7 ALTER m TYPE INTEGER[] USING list_filter([1, 99], lambda x: x = t7.x);
+
+statement ok
+ALTER TABLE t7 ALTER n TYPE INTEGER[] USING list_transform([{'a': 2}], lambda y: t7.y.a);
+
+query III
+SELECT l, m, n FROM t7;
+----
+[101]	[99]	[98]
+
+# without it the name is the parameter, and so is a field of the parameter
+statement ok
+CREATE TABLE t8 AS SELECT 10 AS k, [1, 2] AS l, [{'a': 1}, {'a': 2}] AS m;
+
+statement ok
+ALTER TABLE t8 ALTER l TYPE INTEGER[] USING list_transform(l, lambda k: k + 1);
+
+statement ok
+ALTER TABLE t8 ALTER m TYPE INTEGER[] USING list_transform(m, lambda x: x.a + k);
+
+query II
+SELECT l, m FROM t8;
+----
+[2, 3]	[11, 12]
+
+# the change is undone with its transaction
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE t8 ALTER l TYPE INTEGER[] USING list_transform(l, lambda e: e + k);
+
+query I
+SELECT l FROM t8;
+----
+[12, 13]
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT l FROM t8;
+----
+[2, 3]
+
+# list_reduce without an initial value, with a column of the type of the list and of a wider type
+statement ok
+CREATE TABLE t9 AS SELECT 10 AS k, 10::BIGINT AS w, [1, 2] AS l, [1, 2] AS m;
+
+statement ok
+ALTER TABLE t9 ALTER l TYPE INTEGER USING list_reduce(l, lambda a, b: a + b + k);
+
+statement ok
+ALTER TABLE t9 ALTER m TYPE BIGINT USING list_reduce(m, lambda a, b: a + b + w);
+
+query II
+SELECT l, m FROM t9;
+----
+13	13
+
+# beside a struct column named like the parameter, a field is the parameter's, and the column's after the table name
+statement ok
+CREATE TABLE t10 AS SELECT {'a': 99} AS x, [1] AS l, [1] AS m;
+
+statement ok
+ALTER TABLE t10 ALTER l TYPE INTEGER[] USING list_transform([{'a': 2}], lambda x: x.a);
+
+statement ok
+ALTER TABLE t10 ALTER m TYPE INTEGER[] USING list_transform([{'a': 2}], lambda x: x.a + t10.x.a);
+
+query II
+SELECT l, m FROM t10;
+----
+[2]	[101]
+
+# the default of a new struct field is a constant, so a lambda in it cannot read a column
+statement ok
+CREATE TABLE t11 AS SELECT 5 AS i, {'a': 1} AS s;
+
+statement error
+ALTER TABLE t11 ADD COLUMN s.c INTEGER[] DEFAULT list_transform([1, 2], lambda e: e + i);
+----
+Default values must be constants
+
+statement ok
+ALTER TABLE t11 ADD COLUMN s.d INTEGER[] DEFAULT list_transform([1, 2], lambda e: e + 10);
+
+query II
+SELECT i, s FROM t11;
+----
+5	{'a': 1, 'd': [11, 12]}

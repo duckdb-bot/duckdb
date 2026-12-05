@@ -29,8 +29,16 @@ protected:
 	string UnsupportedAggregateMessage() override;
 
 private:
+	//! Replaces the columns of the table that a lambda function captured with references into the bound columns
+	void ReadCapturedColumns(Expression &expr);
+
+private:
 	TableCatalogEntry &table;
 	vector<LogicalIndex> &bound_columns;
+	//! The table index of the columns of the table that are bound inside a lambda body
+	TableIndex table_index;
+	//! Whether the next column reference follows the name of the table
+	bool table_qualified = false;
 };
 
 } // namespace duckdb

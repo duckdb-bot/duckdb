@@ -26,8 +26,9 @@ SELECT list_transform(k, lambda x, i: [stats(x).max::INT, stats(i).min::INT, sta
 ----
 [[5, NULL, 10, 20], [5, NULL, 10, 20]]
 
+# a conjunction propagates no statistics behind a volatile operand such as stats, so list_filter compares one list
 query I
-SELECT list_filter(k, lambda x, i: stats(x).max::INT = 5 AND stats(i).min IS NULL AND stats(n).min::INT = 10 AND stats(m).min::INT = 20) FROM t;
+SELECT list_filter(k, lambda x, i: [stats(x).max::INT, stats(i).min::INT, stats(n).min::INT, stats(m).min::INT] IS NOT DISTINCT FROM [5, NULL, 10, 20]) FROM t;
 ----
 [3, 5]
 

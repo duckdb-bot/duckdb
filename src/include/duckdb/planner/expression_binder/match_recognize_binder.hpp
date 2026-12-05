@@ -194,6 +194,15 @@ private:
 	bool scoped = false;
 };
 
+//! Binds the PREV() and NEXT() of the MEASURES, which are windows over the input of the matcher
+class MatchRecognizeStepBinder : public SelectBinder {
+public:
+	MatchRecognizeStepBinder(Binder &binder, ClientContext &context, BoundSelectNode &node);
+
+protected:
+	BindResult BindAggregate(FunctionExpression &expr, AggregateFunctionCatalogEntry &function, idx_t depth) override;
+};
+
 //! Everything a reference names behind its first name is navigation into the column, so dropping a
 //! qualifier drops that one name and keeps the rest: X.c.f is field f of column c, not column f.
 unique_ptr<ParsedExpression> MatchRecognizeWithoutQualifier(const ColumnRefExpression &colref);

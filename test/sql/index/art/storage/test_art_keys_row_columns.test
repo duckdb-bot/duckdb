@@ -404,6 +404,24 @@ SELECT expressions FROM duckdb_indexes() WHERE database_name = 'd';
 statement ok
 DETACH d;
 
+# a column that has the name of its table, in a call that the binder folds, in a table whose row cannot be a key
+statement ok
+SET VARIABLE keys_row_variable = 1;
+
+statement ok
+CREATE TABLE keys_row_named (a INTEGER, keys_row_named INTEGER, g AS (getvariable('keys_row_variable')));
+
+statement ok
+CREATE INDEX keys_row_named_index ON keys_row_named ((a::VARCHAR || can_cast_implicitly(keys_row_named, 'x')::VARCHAR));
+
+query I
+SELECT expressions FROM duckdb_indexes() WHERE index_name = 'keys_row_named_index';
+----
+['((CAST(a AS VARCHAR) || CAST(can_cast_implicitly(keys_row_named, \'x\') AS VARCHAR)))']
+
+statement ok
+DROP TABLE keys_row_named;
+
 # keys that do not name the row are stored as they are written
 statement ok
 ATTACH '{TEST_DIR}/keys_row_columns_other.db' AS d;

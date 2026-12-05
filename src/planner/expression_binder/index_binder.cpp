@@ -14,6 +14,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -589,15 +590,42 @@ static void ReplaceRowName(unique_ptr<ParsedExpression> &expr, unique_ptr<Parsed
 	expr = std::move(value);
 }
 
-unique_ptr<Expression> IndexBinder::BindKeyCopy(Binder &key_binder, const ParsedExpression &key,
-                                                const IndexKeyBinding &key_binding) {
+//! Whether a name that could be the row is the row of the table when it is resolved on its own, without the key
+//! around it. For a call it is the value that the function is called on
+static bool NamesRowOnItsOwn(Binder &key_binder, const ParsedExpression &expr) {
+	ColumnQualifier qualifier(key_binder);
+	unique_ptr<ParsedExpression> value;
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto call = expr.Copy();
+		auto &function = call->Cast<FunctionExpression>();
+		const auto argument_count = function.GetArguments().size();
+		qualifier.QualifyFunction(function);
+		if (function.GetArguments().size() != argument_count + 1) {
+			// the qualifier is no value that the function is called on
+			return false;
+		}
+		value = std::move(function.GetArgumentsMutable()[0].GetExpressionMutable());
+	} else {
+		ErrorData error;
+		auto name = expr.Copy();
+		value = qualifier.QualifyColumnName(name->Cast<ColumnRefExpression>(), error);
+	}
+	return value && value->GetExpressionClass() == ExpressionClass::FUNCTION &&
+	       value->Cast<FunctionExpression>().FunctionName() == "struct_pack";
+}
+
+IndexBinder::KeyCopy IndexBinder::BindKeyCopy(Binder &key_binder, const ParsedExpression &key,
+                                              const IndexKeyBinding &key_binding) {
+	KeyCopy result;
 	IndexBinder index_binder(key_binder, context);
 	auto binding = key_binding;
+	auto &properties = key_binder.GetStatementProperties();
+	properties.always_require_rebind = false;
 	IndexKeyBindingScope scope(index_binder.keys, binding);
 	KeyDecimalWidthScope key_width(key_binder, binding.version);
 	auto copy = key.Copy();
 	try {
-		return index_binder.Bind(copy);
+		result.bound = index_binder.Bind(copy);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		switch (error.Type()) {
@@ -606,9 +634,12 @@ unique_ptr<Expression> IndexBinder::BindKeyCopy(Binder &key_binder, const Parsed
 		case ExceptionType::OUT_OF_MEMORY:
 			throw;
 		default:
-			return nullptr;
+			return KeyCopy();
 		}
 	}
+	result.requires_rebind = properties.always_require_rebind;
+	result.legacy_cast = binding.legacy_cast;
+	return result;
 }
 
 void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &table_entry,
@@ -630,11 +661,9 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 	key_binder->EntryRetriever().SetCallback(nullptr);
 	vector<Identifier> names;
 	vector<LogicalType> types;
-	idx_t longest_name = table_entry.name.GetIdentifierName().size();
 	for (auto &column : table_entry.GetColumns().Logical()) {
 		names.push_back(column.Name());
 		types.push_back(column.Type());
-		longest_name = MaxValue<idx_t>(longest_name, column.Name().GetIdentifierName().size());
 	}
 	vector<ColumnIndex> bound_column_ids;
 	unique_ptr<ParsedExpression> row;
@@ -650,9 +679,6 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 			table_names.push_back(schema);
 		}
 		table_names.push_back(alias.GetAlias());
-		for (auto &name : table_names) {
-			longest_name = MaxValue<idx_t>(longest_name, name.GetIdentifierName().size());
-		}
 		// the row as the struct of the columns that the table has now
 		ColumnRefExpression row_name(table_names);
 		ColumnQualifier qualifier(*key_binder);
@@ -674,15 +700,14 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 	if (!row) {
 		return;
 	}
-	// a name that nothing of the table has, so a bind that reads it raises
-	const string marker(longest_name + 1, '#');
-	const ColumnRefExpression marker_name {Identifier(marker), Identifier(marker)};
+	// An expression that an index key cannot hold, so the bind of a key raises wherever it reads this marker
+	const WindowExpression marker(INVALID_CATALOG, INVALID_SCHEMA, "row_number");
 	for (idx_t i = 0; i < info.expressions.size(); i++) {
 		if (candidates[i].empty()) {
 			continue;
 		}
-		auto bound_key = BindKeyCopy(*key_binder, *info.expressions[i], key_binding);
-		if (!bound_key) {
+		auto written = BindKeyCopy(*key_binder, *info.expressions[i], key_binding);
+		if (!written.bound) {
 			// the bind of the key raises what the key raises
 			continue;
 		}
@@ -691,18 +716,35 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 		// from the last place to the first, because a call that gets an argument moves the places inside it
 		for (idx_t c = candidates[i].size(); c > 0; c--) {
 			auto &place = candidates[i][c - 1];
+			bool names_row = false;
+			try {
+				names_row = NamesRowOnItsOwn(*key_binder, *ExpressionAt(stored, place));
+			} catch (std::exception &ex) {
+				ErrorData error(ex);
+				switch (error.Type()) {
+				case ExceptionType::INTERNAL:
+				case ExceptionType::FATAL:
+				case ExceptionType::INTERRUPT:
+				case ExceptionType::OUT_OF_MEMORY:
+					throw;
+				default:
+					break;
+				}
+			}
+			if (!names_row) {
+				// a column of that name, or a qualifier that is no value
+				continue;
+			}
 			auto marked = stored->Copy();
-			ReplaceRowName(ExpressionAt(marked, place), marker_name.Copy());
-			auto bound_marked = BindKeyCopy(*key_binder, *marked, key_binding);
-			if (bound_marked && bound_marked->Equals(*bound_key)) {
+			ReplaceRowName(ExpressionAt(marked, place), marker.Copy());
+			if (BindKeyCopy(*key_binder, *marked, key_binding).Equals(written)) {
 				// the bind does not read this name
 				continue;
 			}
 			auto with_row = stored->Copy();
 			ReplaceRowName(ExpressionAt(with_row, place), row->Copy());
-			auto bound_row = BindKeyCopy(*key_binder, *with_row, key_binding);
-			if (!bound_row || !bound_row->Equals(*bound_key)) {
-				// this name is not the row
+			if (!BindKeyCopy(*key_binder, *with_row, key_binding).Equals(written)) {
+				// the bind reads this name as something else than the row
 				continue;
 			}
 			stored = std::move(with_row);

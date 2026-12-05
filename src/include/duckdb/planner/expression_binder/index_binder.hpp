@@ -62,9 +62,19 @@ private:
 	//! Stores the names of new keys that the bind reads as the row of the table as a struct of the columns that the
 	//! table has now, so that the row of a stored key does not follow the columns that the table gets later
 	void StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &table_entry, const IndexKeyBinding &key_binding);
-	//! Binds a copy of a key in a binder of its own, nullptr when it does not bind there
-	unique_ptr<Expression> BindKeyCopy(Binder &key_binder, const ParsedExpression &key,
-	                                   const IndexKeyBinding &key_binding);
+	//! What the bind of a copy of a key gives, with what it leaves behind for the checks of a new key
+	struct KeyCopy {
+		unique_ptr<Expression> bound;
+		bool requires_rebind = false;
+		string legacy_cast;
+
+		bool Equals(const KeyCopy &other) const {
+			return bound && other.bound && bound->Equals(*other.bound) && requires_rebind == other.requires_rebind &&
+			       legacy_cast == other.legacy_cast;
+		}
+	};
+	//! Binds a copy of a key in a binder of its own, without a bound key when it does not bind there
+	KeyCopy BindKeyCopy(Binder &key_binder, const ParsedExpression &key, const IndexKeyBinding &key_binding);
 
 private:
 	// Only for WAL replay.

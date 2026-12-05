@@ -83,6 +83,9 @@ statement ok
 CREATE UNIQUE INDEX i4 ON d.main.t ((keys_row_arrow_first(c, sum(lambda t: t))));
 
 statement ok
+CREATE UNIQUE INDEX i5 ON d.main.t ((a::VARCHAR || typeof(list_transform([{'##': {'a': 1, 'c': 1}}], lambda "##": t))));
+
+statement ok
 INSERT INTO d.main.t VALUES (1, 10), (2, 20);
 
 statement ok
@@ -112,6 +115,7 @@ i1	['((CAST(a AS VARCHAR) || typeof(list_transform(list_value(1), (lambda t: str
 i2	['((CAST(c AS VARCHAR) || typeof(list_transform(list_value(1), (lambda x: struct_pack(a := t.a, c := t.c))))))']
 i3	['(keys_row_arrow_first((hash(struct_pack(a := t.a, c := t.c)) + a), sum((lambda t: t))))']
 i4	['(keys_row_arrow_first(c, sum((lambda t: t))))']
+i5	['((CAST(a AS VARCHAR) || typeof(list_transform(list_value(struct_pack("##" := struct_pack(a := 1, c := 1))), (lambda "##": struct_pack(a := t.a, c := t.c))))))']
 
 statement ok
 DETACH d;

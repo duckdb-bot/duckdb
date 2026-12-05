@@ -100,6 +100,22 @@ r4	4
 
 endloop
 
+# a quoted value over two lines that lies across the end of a buffer is one row behind a line that was passed over
+statement ok
+COPY (
+	FROM csv_lines(['"x" y', '"' || repeat('x', 8190), 'more"', 'r1,1', 'r2,2', '"x y",3', 'r4,4'])
+) TO '{TEST_DIR}/skip_then_quoted_line_break.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_then_quoted_line_break.csv', header = false, skip = 2, buffer_size = 8192,
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY n;
+----
+r1	1
+r2	2
+x y	3
+r4	4
+
 # other lines that the quote cannot read, alone and among other skipped lines
 foreach title 1 2 3 4
 
@@ -189,6 +205,17 @@ COPY (
 statement error
 SELECT *
 FROM read_csv('{TEST_DIR}/skip_line_feed_behind.csv', header = false, skip = 1, new_line = '\r\n', delim = ',',
+	quote = '"');
+----
+It was not possible to automatically detect the CSV parsing types
+
+statement ok
+COPY (SELECT '"bad" text' || chr(13) || 'more' || chr(10) || 'abc,1' || chr(10) || '"x y",2' AS line)
+TO '{TEST_DIR}/skip_carriage_return_behind.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_carriage_return_behind.csv', header = false, skip = 1, new_line = '\n', delim = ',',
 	quote = '"');
 ----
 It was not possible to automatically detect the CSV parsing types

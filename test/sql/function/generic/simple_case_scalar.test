@@ -1,0 +1,84 @@
+# name: test/sql/function/generic/simple_case_scalar.test
+# description: A simple CASE with a volatile operand and several comparisons is a constant where a statement needs one
+# group: [generic]
+
+# as the argument of a table function
+query I
+SELECT count(*) FROM range(CASE random() < 2 WHEN true THEN 3 WHEN false THEN 4 END);
+----
+3
+
+query I
+SELECT count(*) FROM generate_series(1, CASE random() < 2 WHEN true THEN 3 WHEN false THEN 4 END);
+----
+3
+
+query I
+SELECT count(*) FROM range(1 + CASE random() < 2 WHEN true THEN 3 WHEN false THEN 4 END);
+----
+4
+
+query I
+SELECT x FROM unnest(CASE random() < 2 WHEN true THEN [1, 2] WHEN false THEN [3] END) t(x) ORDER BY x;
+----
+1
+2
+
+query I
+CALL repeat(CASE random() < 2 WHEN true THEN 'a' WHEN false THEN 'b' END, 2);
+----
+a
+a
+
+# a CASE inside an arm has an operand of its own
+query I
+SELECT count(*) FROM range(CASE random() < 2 WHEN true THEN CASE random() < 2 WHEN false THEN 1 WHEN true THEN 2 END WHEN false THEN 4 END);
+----
+2
+
+# the operand of the inner CASE reads the operand of the outer one
+query I
+SELECT count(*) FROM range(CASE floor(random()) + 5 WHEN 5 THEN CASE floor(random()) + 6 WHEN 5 THEN 1 WHEN 6 THEN 7 END WHEN 6 THEN 4 END);
+----
+7
+
+# an operand that changes a sequence, and a comparison with two values
+statement ok
+CREATE SEQUENCE s;
+
+query I
+SELECT x FROM repeat(CASE nextval('s') > 0 WHEN true, false THEN 'either' ELSE 'none' END, 1) AS t(x);
+----
+either
+
+# as the argument of a table macro
+statement ok
+CREATE MACRO first_numbers(n) AS TABLE SELECT * FROM range(n);
+
+query I
+SELECT count(*) FROM first_numbers(CASE random() < 2 WHEN true THEN 3 WHEN false THEN 4 END);
+----
+3
+
+# as the value of a prepared statement parameter and of a COPY option
+statement ok
+PREPARE p AS SELECT $1 + 1 AS v;
+
+query I
+EXECUTE p(CASE random() < 2 WHEN true THEN 3 WHEN false THEN 4 END);
+----
+4
+
+statement ok
+COPY (SELECT 1 AS a) TO '{TEST_DIR}/simple_case_scalar.csv' (HEADER CASE random() < 2 WHEN true THEN true WHEN false THEN false END);
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/simple_case_scalar.csv', header = CASE random() < 2 WHEN true THEN true WHEN false THEN false END);
+----
+1
+
+# an operand with a column is no constant, and a table function takes it as a lateral argument
+query II
+SELECT i, count(*) FROM (SELECT 2 AS i) t, range(CASE t.i + floor(random()) WHEN 1 THEN 3 WHEN 2 THEN 4 END) GROUP BY i;
+----
+2	4

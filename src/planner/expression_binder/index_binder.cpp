@@ -547,52 +547,13 @@ static void StoreColumnNames(unique_ptr<ParsedExpression> &expr, const vector<Id
 	    *expr, [&](unique_ptr<ParsedExpression> &child) { StoreColumnNames(child, table_names); });
 }
 
-//! Runs a step of the resolution of names and returns whether it raised no error. An error that ends the statement
-//! in any case is raised
-template <class FUN>
-static bool TryResolve(FUN &&step) {
-	try {
-		step();
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		switch (error.Type()) {
-		case ExceptionType::INTERNAL:
-		case ExceptionType::FATAL:
-		case ExceptionType::INTERRUPT:
-		case ExceptionType::OUT_OF_MEMORY:
-			throw;
-		default:
-			return false;
-		}
-	}
-	return true;
-}
-
-//! Resolves the names of a key. Where an expression does not resolve as a whole, its call and its children are
-//! resolved one by one, so that a name that raises an error leaves the rest of the key alone
+//! Resolves the names of a key. A function whose name raises an error stays as it is written, so that a part of the
+//! key that the binder never binds leaves the rest of the key alone
 static void ResolveNames(Binder &key_binder, unique_ptr<ParsedExpression> &expr) {
-	auto resolved = expr->Copy();
-	if (TryResolve([&]() { ExpressionBinder::QualifyColumnNames(key_binder, resolved); })) {
-		expr = std::move(resolved);
-		return;
-	}
-	if (expr->GetExpressionClass() == ExpressionClass::FUNCTION) {
-		auto &function = expr->Cast<FunctionExpression>();
-		if (function.IsLambdaFunction()) {
-			// the parameters of a lambda are names of their own
-			return;
-		}
-		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
-			// a call on a value gets the value as its first argument, as in the bind of the key
-			auto call = expr->Copy();
-			ColumnQualifier qualifier(key_binder);
-			if (TryResolve([&]() { qualifier.QualifyFunction(call->Cast<FunctionExpression>()); })) {
-				expr = std::move(call);
-			}
-		}
-	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    *expr, [&](unique_ptr<ParsedExpression> &child) { ResolveNames(key_binder, child); });
+	ColumnQualifier qualifier(key_binder);
+	qualifier.SkipFunctionErrors();
+	vector<identifier_set_t> lambda_params;
+	qualifier.QualifyColumnNames(expr, lambda_params);
 }
 
 //! Replaces the keys that name the row of the table by keys in which the row is a struct of the columns that the
@@ -626,7 +587,22 @@ static void StoreRowColumns(ClientContext &context, Binder &binder, CreateIndexI
 	table_names.push_back(alias.GetAlias());
 	for (idx_t i = 0; i < info.expressions.size(); i++) {
 		auto resolved = info.expressions[i]->Copy();
-		ResolveNames(*key_binder, resolved);
+		try {
+			ResolveNames(*key_binder, resolved);
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			switch (error.Type()) {
+			case ExceptionType::INTERNAL:
+			case ExceptionType::FATAL:
+			case ExceptionType::INTERRUPT:
+			case ExceptionType::OUT_OF_MEMORY:
+				throw;
+			default:
+				break;
+			}
+			// the bind of the key raises what its names raise
+			continue;
+		}
 		if (CountStructPacks(*resolved) <= CountStructPacks(*info.expressions[i])) {
 			continue;
 		}

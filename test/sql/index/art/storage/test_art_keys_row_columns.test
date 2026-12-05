@@ -204,6 +204,7 @@ statement ok
 DROP MACRO keys_row_far;
 
 # the row next to an argument that a macro drops and whose names raise an error, also as the value of a dot call
+# and next to an argument with an arrow
 statement ok
 CREATE SCHEMA keys_row_both;
 
@@ -226,10 +227,16 @@ statement ok
 CREATE TABLE d.main.u (a INTEGER, c INTEGER);
 
 statement ok
+CREATE TABLE d.main.w (a INTEGER, c INTEGER);
+
+statement ok
 CREATE UNIQUE INDEX i ON d.main.t ((hash(t) + d.main.keys_row_first(a, keys_row_both.keys_row_function(c))));
 
 statement ok
 CREATE UNIQUE INDEX j ON d.main.u ((u.keys_row_far_first(keys_row_both.keys_row_function(c))));
+
+statement ok
+CREATE UNIQUE INDEX k ON d.main.w ((keys_row_far_first(w, keys_row_both.keys_row_function(c) -> 'x')));
 
 statement ok
 INSERT INTO d.main.t VALUES (1, 10), (2, 20);
@@ -238,10 +245,16 @@ statement ok
 INSERT INTO d.main.u VALUES (1, 10), (2, 20);
 
 statement ok
+INSERT INTO d.main.w VALUES (1, 10), (2, 20);
+
+statement ok
 ALTER TABLE d.main.t ADD COLUMN t INTEGER;
 
 statement ok
 ALTER TABLE d.main.u ADD COLUMN u INTEGER;
+
+statement ok
+ALTER TABLE d.main.w ADD COLUMN w INTEGER;
 
 statement ok
 DETACH d;
@@ -259,17 +272,26 @@ INSERT INTO d.main.u VALUES (1, 10, 5);
 ----
 <REGEX>:Constraint Error.*Duplicate key.*
 
+statement error
+INSERT INTO d.main.w VALUES (1, 10, 5);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
 statement ok
 DELETE FROM d.main.t WHERE a = 2;
 
 statement ok
 DELETE FROM d.main.u WHERE a = 2;
 
+statement ok
+DELETE FROM d.main.w WHERE a = 2;
+
 query II
 SELECT index_name, expressions FROM duckdb_indexes() WHERE database_name = 'd' ORDER BY index_name;
 ----
 i	['((hash(struct_pack(a := t.a, c := t.c)) + d.main.keys_row_first(t.a, keys_row_both.keys_row_function(t.c))))']
 j	['(keys_row_far_first(struct_pack(a := u.a, c := u.c), keys_row_both.keys_row_function(u.c)))']
+k	['(keys_row_far_first(struct_pack(a := w.a, c := w.c), (keys_row_both.keys_row_function(w.c) -> \'x\')))']
 
 statement ok
 DETACH d;

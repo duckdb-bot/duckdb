@@ -240,7 +240,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 		auto &function = expr->Cast<FunctionExpression>();
 		optional_ptr<CatalogEntry> function_entry;
 		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
-			function_entry = QualifyFunction(function);
+			function_entry = skip_function_errors ? TryQualifyFunction(function) : QualifyFunction(function);
 		}
 		// Aggregate arguments use JSON arrows, never lambda parameters.
 		if (function.IsLambdaFunction() &&
@@ -268,6 +268,23 @@ bool ColumnQualifier::IsActiveLambdaParameter(const Identifier &name) {
 	}
 	// while binding a lambda body, the parameters live in the lambda bindings
 	return LambdaRefExpression::FindMatchingBinding(lambda_bindings, name) != nullptr;
+}
+
+optional_ptr<CatalogEntry> ColumnQualifier::TryQualifyFunction(FunctionExpression &function) {
+	try {
+		return QualifyFunction(function);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		switch (error.Type()) {
+		case ExceptionType::INTERNAL:
+		case ExceptionType::FATAL:
+		case ExceptionType::INTERRUPT:
+		case ExceptionType::OUT_OF_MEMORY:
+			throw;
+		default:
+			return nullptr;
+		}
+	}
 }
 
 optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &function) {

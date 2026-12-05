@@ -1,0 +1,337 @@
+# name: test/sql/copy/csv/sniffer_single_column_quote_in_sample.test
+# description: The sniffer finds the quote and escape of a single column file in the whole sample
+# group: [csv]
+
+# the lines are written as they are, a line holds 'abc' unless it is the given one
+statement ok
+CREATE MACRO single_column_lines(line_count, special_line, special) AS TABLE
+SELECT CASE WHEN i = special_line - 1 THEN special ELSE 'abc' END AS line FROM range(line_count) t(i) ORDER BY i;
+
+statement ok
+COPY (FROM single_column_lines(2049, 2049, '"x y"'))
+TO '{TEST_DIR}/quoted_2049.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+# a quoted value behind the first 2048 lines
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/quoted_2049.csv', header = false) WHERE column0 <> 'abc';
+----
+x y
+
+query III
+SELECT Delimiter, Quote, Escape FROM sniff_csv('{TEST_DIR}/quoted_2049.csv', header = false);
+----
+,	"	"
+
+# without options the first line is the header
+
+query I
+SELECT abc FROM '{TEST_DIR}/quoted_2049.csv' WHERE abc <> 'abc';
+----
+x y
+
+# COPY takes the column of the table
+
+statement ok
+CREATE TABLE quoted_2049 (s VARCHAR);
+
+statement ok
+COPY quoted_2049 FROM '{TEST_DIR}/quoted_2049.csv' (HEADER false);
+
+query I
+SELECT s FROM quoted_2049 WHERE s <> 'abc';
+----
+x y
+
+# the options of the reader do not change that
+
+foreach option delim=',' columns={'column0':'VARCHAR'} all_varchar=true strict_mode=false parallel=false
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/quoted_2049.csv', header = false, {option}) WHERE column0 <> 'abc';
+----
+x y
+
+endloop
+
+foreach option null_padding=true ignore_errors=true sample_size=4096 sample_size=-1
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/quoted_2049.csv', header = false, {option}) WHERE column0 <> 'abc';
+----
+x y
+
+endloop
+
+# a sample of one chunk ends in front of the quoted value
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/quoted_2049.csv', header = false, sample_size = 2048) WHERE column0 <> 'abc';
+----
+"x y"
+
+# a quoted value in a later chunk of the sample, in a file that goes on behind the sample
+
+statement ok
+COPY (FROM single_column_lines(30000, 10000, '"x y"'))
+TO '{TEST_DIR}/quoted_10000.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/quoted_10000.csv', header = false) WHERE column0 <> 'abc';
+----
+x y
+
+# a quoted value in the first 2048 lines was always found
+
+statement ok
+COPY (FROM single_column_lines(2048, 2048, '"x y"'))
+TO '{TEST_DIR}/quoted_2048.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/quoted_2048.csv', header = false) WHERE column0 <> 'abc';
+----
+x y
+
+# the escape is found as well, also when the user gave the quote
+
+statement ok
+COPY (FROM single_column_lines(2049, 2049, '"a""b"'))
+TO '{TEST_DIR}/doubled_quote.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/doubled_quote.csv', header = false) WHERE column0 <> 'abc';
+----
+a"b
+
+query II
+SELECT Quote, Escape FROM sniff_csv('{TEST_DIR}/doubled_quote.csv', header = false);
+----
+"	"
+
+statement ok
+COPY (FROM single_column_lines(2049, 2049, '"a\"b"'))
+TO '{TEST_DIR}/backslash.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/backslash.csv', header = false) WHERE column0 <> 'abc';
+----
+a"b
+
+query II
+SELECT Quote, Escape FROM sniff_csv('{TEST_DIR}/backslash.csv', header = false);
+----
+"	\
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/doubled_quote.csv', header = false, quote = '"') WHERE column0 <> 'abc';
+----
+a"b
+
+# apostrophes as quotes, also when the user gave the escape and one other candidate is left
+
+statement ok
+COPY (FROM single_column_lines(2049, 2049, '''x y'''))
+TO '{TEST_DIR}/apostrophes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/apostrophes.csv', header = false) WHERE column0 <> 'abc';
+----
+x y
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/apostrophes.csv', header = false, escape = '\') WHERE column0 <> 'abc';
+----
+x y
+
+# a quoted line break is one value
+
+statement ok
+COPY (FROM single_column_lines(2049, 2049, '"line one' || chr(10) || 'line two"'))
+TO '{TEST_DIR}/line_break.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), count(*) FILTER (column0 = 'line one' || chr(10) || 'line two')
+FROM read_csv('{TEST_DIR}/line_break.csv', header = false);
+----
+2049	1
+
+# a quoted delimiter is part of the value
+
+statement ok
+COPY (FROM single_column_lines(2049, 2049, '"a,b"'))
+TO '{TEST_DIR}/quoted_delimiter.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/quoted_delimiter.csv', header = false) WHERE column0 <> 'abc';
+----
+a,b
+
+# a quoted number keeps the type of the column
+
+statement ok
+COPY (SELECT CASE WHEN i < 2048 THEN '1' ELSE '"5"' END AS line FROM range(2049) t(i) ORDER BY i)
+TO '{TEST_DIR}/quoted_number.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT typeof(column0), sum(column0) FROM read_csv('{TEST_DIR}/quoted_number.csv', header = false) GROUP BY ALL;
+----
+BIGINT	2053
+
+# with a header
+
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN 'line' WHEN i < 2048 THEN 'abc' ELSE '"x y"' END AS line
+      FROM range(2049) t(i) ORDER BY i)
+TO '{TEST_DIR}/with_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT line FROM read_csv('{TEST_DIR}/with_header.csv') WHERE line <> 'abc';
+----
+x y
+
+# the sample decides, a quoted value behind it is found when the sample is the whole file
+
+statement ok
+COPY (FROM single_column_lines(30001, 30001, '"x y"'))
+TO '{TEST_DIR}/quoted_30001.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/quoted_30001.csv', header = false) WHERE column0 <> 'abc';
+----
+"x y"
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/quoted_30001.csv', header = false, sample_size = -1) WHERE column0 <> 'abc';
+----
+x y
+
+# a table of one column that COPY wrote comes back as it was
+
+statement ok
+CREATE TABLE written AS
+SELECT CASE i WHEN 2500 THEN 'say "hi"' WHEN 3000 THEN 'line one' || chr(10) || 'line two' ELSE 'v' || i END AS s
+FROM range(4000) t(i);
+
+statement ok
+COPY written TO '{TEST_DIR}/written.csv';
+
+statement ok
+CREATE TABLE read_back (s VARCHAR);
+
+statement ok
+COPY read_back FROM '{TEST_DIR}/written.csv';
+
+query II
+SELECT (SELECT count(*) FROM written), (SELECT count(*) FROM read_back);
+----
+4000	4000
+
+query I
+SELECT count(*) FROM read_back WHERE s NOT IN (SELECT s FROM written);
+----
+0
+
+# without a quoted value in the sample the file is read as before
+
+statement ok
+COPY (FROM single_column_lines(4000, 0, ''))
+TO '{TEST_DIR}/plain.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT Delimiter, Quote, Escape FROM sniff_csv('{TEST_DIR}/plain.csv', header = false);
+----
+,	(empty)	(empty)
+
+statement ok
+COPY (FROM single_column_lines(2049, 2049, '"abc'))
+TO '{TEST_DIR}/open_quote.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/open_quote.csv', header = false) WHERE column0 <> 'abc';
+----
+"abc
+
+statement ok
+COPY (FROM single_column_lines(2049, 2049, '"x" y'))
+TO '{TEST_DIR}/text_behind_quote.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/text_behind_quote.csv', header = false) WHERE column0 <> 'abc';
+----
+"x" y
+
+statement ok
+COPY (FROM single_column_lines(2049, 2049, 'say "hi" now'))
+TO '{TEST_DIR}/inner_quotes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/inner_quotes.csv', header = false) WHERE column0 <> 'abc';
+----
+say "hi" now
+
+# a delimiter without quotes behind the first 2048 lines is reported with its line, as before
+
+statement ok
+COPY (FROM single_column_lines(2049, 2049, 'a,b'))
+TO '{TEST_DIR}/delimiter.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT column0 FROM read_csv('{TEST_DIR}/delimiter.csv', header = false) WHERE column0 <> 'abc';
+----
+CSV Error on Line: 2049
+
+query III
+SELECT Delimiter, Quote, Escape FROM sniff_csv('{TEST_DIR}/delimiter.csv', header = false);
+----
+,	(empty)	(empty)
+
+query I
+SELECT count(*) FROM (SELECT column0 FROM read_csv('{TEST_DIR}/delimiter.csv', header = false) LIMIT 10);
+----
+10
+
+statement ok
+COPY (SELECT CASE WHEN i < 2048 THEN 'abc' WHEN i = 2048 THEN '"x y"' ELSE 'a,b' END AS line
+      FROM range(2050) t(i) ORDER BY i)
+TO '{TEST_DIR}/quote_and_delimiter.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT column0 FROM read_csv('{TEST_DIR}/quote_and_delimiter.csv', header = false) WHERE column0 <> 'abc';
+----
+CSV Error on Line: 2050
+
+# a quote that the first chunk found stays, whatever another quote finds behind it
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '''it''''s''' WHEN 2048 THEN '"q r"' ELSE 'abc' END AS line
+      FROM range(2049) t(i) ORDER BY i)
+TO '{TEST_DIR}/apostrophes_first.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/apostrophes_first.csv', header = false) WHERE column0 <> 'abc' ORDER BY ALL;
+----
+"q r"
+it's
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '"x y"' WHEN 2048 THEN '''p q''' ELSE 'abc' END AS line
+      FROM range(2049) t(i) ORDER BY i)
+TO '{TEST_DIR}/quotes_first.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/quotes_first.csv', header = false, delim = ',', escape = '\')
+WHERE column0 <> 'abc' ORDER BY ALL;
+----
+'p q'
+x y
+
+# two columns were always read with the quote of the sample
+
+statement ok
+COPY (SELECT CASE WHEN i < 2048 THEN 'abc,1' ELSE '"x y",2' END AS line FROM range(2049) t(i) ORDER BY i)
+TO '{TEST_DIR}/two_columns.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/two_columns.csv', header = false) WHERE column0 <> 'abc';
+----
+x y	2

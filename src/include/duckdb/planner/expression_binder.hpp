@@ -199,6 +199,9 @@ public:
 	//! arguments resolves a column. Invalid when no argument resolves a column at or beyond `start` -
 	//! at `start == 0` that pins a constant-only aggregate to the scope it appears in.
 	optional_idx ResolveAggregateOwner(FunctionExpression &aggregate, idx_t start);
+	//! Whether the expression reads a parameter of a lambda whose body is being bound, for certain. What a macro
+	//! does with its arguments is not known before it is expanded, so the call of a macro is not looked at
+	bool ReadsLambdaParameter(ParsedExpression &expr);
 	//! The innermost scope at or beyond `start` in which any column of the expression resolves
 	optional_idx ResolveExpressionOwner(ParsedExpression &expr, idx_t start);
 	//! The innermost scope at or beyond `start` in which any of the columns resolves
@@ -278,6 +281,8 @@ private:
 
 	void InitializeStackCheck();
 	StackChecker<ExpressionBinder> StackCheck(const ParsedExpression &expr, idx_t extra_stack = 1);
+	//! Whether the expression reads a lambda parameter, apart from the names that lambdas inside it declare
+	bool ReadsLambdaParameter(ParsedExpression &expr, vector<identifier_set_t> &declared_params);
 
 protected:
 	BindResult BindExpression(BetweenExpression &expr, idx_t depth);

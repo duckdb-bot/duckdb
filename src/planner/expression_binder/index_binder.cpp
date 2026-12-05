@@ -583,6 +583,9 @@ BindResult IndexBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, i
 		return BindResult(BinderException::Unsupported(expr, "window functions are not allowed in index expressions"));
 	case ExpressionClass::SUBQUERY:
 		return BindResult(BinderException::Unsupported(expr, "cannot use subquery in index expressions"));
+	case ExpressionClass::PARAMETER:
+		// the key is stored as text and bound again at every load, where the parameter has no value or another one
+		return BindResult(BinderException::Unsupported(expr, "parameters are not allowed in index expressions"));
 	case ExpressionClass::CONSTANT:
 		if (legacy_keys && keys->stored) {
 			return BindLegacyConstant(expr.Cast<ConstantExpression>());

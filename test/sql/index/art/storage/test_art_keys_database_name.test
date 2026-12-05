@@ -1,0 +1,1011 @@
+# name: test/sql/index/art/storage/test_art_keys_database_name.test
+# description: Stored index keys read the columns they were created on, whatever name their database has
+# group: [storage]
+
+# a key that is a struct path, in a file that is attached under the name of the struct column
+statement ok
+ATTACH '{TEST_DIR}/keys_struct_path.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER, dst STRUCT(t STRUCT(x INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((dst.t.x));
+
+statement ok
+INSERT INTO src.main.t VALUES (1, {'t': {'x': 10}}), (2, {'t': {'x': 20}});
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_struct_path.db' AS dst;
+
+statement ok
+INSERT INTO dst.main.t VALUES (3, {'t': {'x': 30}});
+
+statement error
+INSERT INTO dst.main.t VALUES (4, {'t': {'x': 30}});
+----
+<REGEX>:Constraint Error.*Duplicate key "struct_extract\(struct_extract\(dst, 't'\), 'x'\): 30".*
+
+# the key is the field of the struct, so a second row with the same x is no duplicate
+statement ok
+INSERT INTO dst.main.t VALUES (1, {'t': {'x': 40}});
+
+statement ok
+DELETE FROM dst.main.t WHERE x = 2;
+
+query II
+SELECT x, struct_extract(struct_extract(dst, 't'), 'x') FROM dst.main.t ORDER BY ALL;
+----
+1	10
+1	40
+3	30
+
+query I
+SELECT x FROM dst.main.t WHERE struct_extract(struct_extract(dst, 't'), 'x') = 30;
+----
+3
+
+statement ok
+CHECKPOINT dst;
+
+statement ok
+DETACH dst;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_struct_path.db' AS third;
+
+statement error
+INSERT INTO third.main.t VALUES (5, {'t': {'x': 10}});
+----
+<REGEX>:Constraint Error.*Duplicate key.*: 10".*
+
+statement ok
+INSERT INTO third.main.t VALUES (5, {'t': {'x': 20}});
+
+statement ok
+DETACH third;
+
+# a key that names its database, in a file that is attached under another name
+statement ok
+ATTACH '{TEST_DIR}/keys_database_name.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER, y INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((src.main.t.x + 1));
+
+statement ok
+INSERT INTO src.main.t VALUES (1, 10), (2, 20);
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_database_name.db' AS other;
+
+statement ok
+INSERT INTO other.main.t VALUES (11, 0);
+
+statement error
+INSERT INTO other.main.t VALUES (1, 0);
+----
+<REGEX>:Constraint Error.*Duplicate key "\(x \+ 1\): 2".*
+
+statement ok
+DELETE FROM other.main.t WHERE x = 2;
+
+query II
+SELECT x, y FROM other.main.t ORDER BY x;
+----
+1	10
+11	0
+
+statement ok
+DETACH other;
+
+# COPY FROM DATABASE into a database with the name of the struct column
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+ATTACH ':memory:' AS dst;
+
+statement ok
+CREATE TABLE src.main.t (x STRUCT(t STRUCT(x INTEGER), u INTEGER), dst STRUCT(t STRUCT(x INTEGER), u INTEGER));
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((dst.t.x::VARCHAR));
+
+statement ok
+CREATE TABLE src.main.both (x INTEGER, dst STRUCT(t STRUCT(x INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX i_both ON src.main.both ((dst.t.x + x), (src.main.both.x));
+
+statement ok
+INSERT INTO src.main.both VALUES (1, {'t': {'x': 10}});
+
+statement ok
+COPY FROM DATABASE src TO dst;
+
+statement ok
+INSERT INTO dst.main.t VALUES ({'t': {'x': 1}, 'u': 0}, {'t': {'x': 5}, 'u': 1});
+
+# the key is dst.t.x, which is 5 again, the struct columns as a whole differ
+statement error
+INSERT INTO dst.main.t VALUES ({'t': {'x': 2}, 'u': 0}, {'t': {'x': 5}, 'u': 2});
+----
+<REGEX>:Constraint Error.*Duplicate key "CAST\(struct_extract\(struct_extract\(dst, 't'\), 'x'\) AS VARCHAR\): 5".*
+
+statement ok
+INSERT INTO dst.main.t VALUES ({'t': {'x': 1}, 'u': 0}, {'t': {'x': 6}, 'u': 1});
+
+query I
+SELECT count(*) FROM dst.main.t;
+----
+2
+
+# both readings in one index, each as in the source
+statement error
+INSERT INTO dst.main.both VALUES (1, {'t': {'x': 10}});
+----
+<REGEX>:Constraint Error.*Duplicate key.*: 11, x: 1".*
+
+statement ok
+INSERT INTO dst.main.both VALUES (2, {'t': {'x': 9}});
+
+statement ok
+INSERT INTO dst.main.both VALUES (1, {'t': {'x': 11}});
+
+query II
+SELECT x, struct_extract(struct_extract(dst, 't'), 'x') FROM dst.main.both ORDER BY ALL;
+----
+1	10
+1	11
+2	9
+
+statement ok
+DETACH src;
+
+statement ok
+DETACH dst;
+
+# a database that keeps its name binds its keys as before
+statement ok
+ATTACH '{TEST_DIR}/keys_same_name.db' AS d;
+
+statement ok
+CREATE TABLE d.main.t (x INTEGER, d STRUCT(t STRUCT(x INTEGER)), s STRUCT(a STRUCT(b INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX i1 ON d.main.t ((d.main.t.x + 1));
+
+statement ok
+CREATE UNIQUE INDEX i2 ON d.main.t ((s.a.b));
+
+statement ok
+INSERT INTO d.main.t VALUES (1, {'t': {'x': 10}}, {'a': {'b': 100}});
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_same_name.db' AS d;
+
+statement ok
+INSERT INTO d.main.t VALUES (2, {'t': {'x': 20}}, {'a': {'b': 200}});
+
+statement error
+INSERT INTO d.main.t VALUES (1, {'t': {'x': 30}}, {'a': {'b': 300}});
+----
+<REGEX>:Constraint Error.*Duplicate key "\(x \+ 1\): 2".*
+
+statement error
+INSERT INTO d.main.t VALUES (3, {'t': {'x': 30}}, {'a': {'b': 100}});
+----
+<REGEX>:Constraint Error.*Duplicate key.*: 100".*
+
+statement ok
+DETACH d;
+
+# keys that read the columns of the index in two ways under the new name are refused, reads still work
+statement ok
+ATTACH '{TEST_DIR}/keys_two_readings.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (a STRUCT(f INTEGER, t STRUCT(a STRUCT(f INTEGER))), n STRUCT(t STRUCT(c INTEGER)), c INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((a.t.a.f), (n.t.c));
+
+statement ok
+INSERT INTO src.main.t VALUES ({'f': 1, 't': {'a': {'f': 10}}}, {'t': {'c': 100}}, 7), ({'f': 5, 't': {'a': {'f': 50}}}, {'t': {'c': 500}}, 9);
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_two_readings.db' AS n;
+
+query I
+SELECT c FROM n.main.t ORDER BY c;
+----
+7
+9
+
+statement error
+INSERT INTO n.main.t VALUES ({'f': 2, 't': {'a': {'f': 20}}}, {'t': {'c': 200}}, 8);
+----
+<REGEX>:Binder Error.*Cannot bind index "i" on table "t": its key expressions read other columns than the index was created on.*in more than one way.*DROP INDEX "i" and CREATE it again.*
+
+# a scan with a filter looks at the indexes of the table and leaves this one aside
+query I
+SELECT c FROM n.main.t WHERE c = 7;
+----
+7
+
+query I
+SELECT count(*) FROM n.main.t;
+----
+2
+
+statement ok
+DETACH n;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_two_readings.db' AS other;
+
+statement ok
+INSERT INTO other.main.t VALUES ({'f': 2, 't': {'a': {'f': 20}}}, {'t': {'c': 200}}, 8);
+
+statement error
+INSERT INTO other.main.t VALUES ({'f': 3, 't': {'a': {'f': 10}}}, {'t': {'c': 100}}, 9);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+DETACH other;
+
+# a generated column before the columns of the keys, and a key that names one through its database
+statement ok
+ATTACH '{TEST_DIR}/keys_generated_column.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (g AS (x + 1), x INTEGER, dst STRUCT(t STRUCT(x INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((dst.t.x));
+
+statement ok
+CREATE UNIQUE INDEX j ON src.main.t ((src.main.t.g));
+
+statement ok
+INSERT INTO src.main.t VALUES (1, {'t': {'x': 10}});
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_generated_column.db' AS dst;
+
+statement ok
+INSERT INTO dst.main.t VALUES (2, {'t': {'x': 20}});
+
+statement error
+INSERT INTO dst.main.t VALUES (3, {'t': {'x': 20}});
+----
+<REGEX>:Constraint Error.*Duplicate key "struct_extract\(struct_extract\(dst, 't'\), 'x'\): 20".*
+
+statement error
+INSERT INTO dst.main.t VALUES (2, {'t': {'x': 30}});
+----
+<REGEX>:Constraint Error.*Duplicate key "g: 3".*
+
+query II
+SELECT x, g FROM dst.main.t ORDER BY x;
+----
+1	2
+2	3
+
+statement ok
+DETACH dst;
+
+# a key that reads the whole row of its table through the name of its database
+statement ok
+ATTACH '{TEST_DIR}/keys_whole_row.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((src.t::VARCHAR));
+
+statement ok
+INSERT INTO src.main.t VALUES (1);
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_whole_row.db' AS other;
+
+statement ok
+INSERT INTO other.main.t VALUES (3);
+
+statement error
+INSERT INTO other.main.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+query I
+SELECT x FROM other.main.t ORDER BY x;
+----
+1
+3
+
+statement ok
+DETACH other;
+
+# a reading under the new name that a function of the key refuses is no reading of the stored keys
+statement ok
+ATTACH '{TEST_DIR}/keys_refused_reading.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER, dst STRUCT(t STRUCT(x MAP(INTEGER, INTEGER))));
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((map_concat(dst.t.x, MAP())::VARCHAR));
+
+statement ok
+INSERT INTO src.main.t VALUES (1, {'t': {'x': MAP([1], [10])}});
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_refused_reading.db' AS dst;
+
+statement ok
+INSERT INTO dst.main.t VALUES (2, {'t': {'x': MAP([2], [20])}});
+
+statement error
+INSERT INTO dst.main.t VALUES (3, {'t': {'x': MAP([2], [20])}});
+----
+<REGEX>:Constraint Error.*Duplicate key.*\{2=20\}".*
+
+query I
+SELECT count(*) FROM dst.main.t;
+----
+2
+
+statement ok
+DETACH dst;
+
+# a table in a nested schema, with a struct path key and with keys that read their columns in two ways
+statement ok
+ATTACH '{TEST_DIR}/keys_nested_schema.db' AS src (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE SCHEMA src.a;
+
+statement ok
+CREATE SCHEMA src.a.b;
+
+statement ok
+CREATE TABLE src.a.b.t (x INTEGER, dst STRUCT(t STRUCT(x INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX i ON src.a.b.t ((dst.t.x));
+
+statement ok
+CREATE TABLE src.a.b.u (k STRUCT(f INTEGER, u STRUCT(k STRUCT(f INTEGER))), dst STRUCT(u STRUCT(c INTEGER)), c INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX j ON src.a.b.u ((k.u.k.f), (dst.u.c));
+
+statement ok
+INSERT INTO src.a.b.t VALUES (1, {'t': {'x': 10}});
+
+statement ok
+INSERT INTO src.a.b.u VALUES ({'f': 1, 'u': {'k': {'f': 10}}}, {'u': {'c': 100}}, 7);
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_nested_schema.db' AS dst;
+
+statement ok
+INSERT INTO dst.a.b.t VALUES (2, {'t': {'x': 20}});
+
+statement error
+INSERT INTO dst.a.b.t VALUES (3, {'t': {'x': 10}});
+----
+<REGEX>:Constraint Error.*Duplicate key.*: 10".*
+
+statement error
+INSERT INTO dst.a.b.u VALUES ({'f': 2, 'u': {'k': {'f': 10}}}, {'u': {'c': 100}}, 8);
+----
+<REGEX>:Binder Error.*Cannot bind index "j" on table "u": its key expressions read other columns than the index was created on.*in more than one way.*
+
+statement ok
+DETACH dst;
+
+# a key that is a function called on the whole row of its table, which it names through its database
+statement ok
+ATTACH '{TEST_DIR}/keys_dot_call.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((src.t.hash()));
+
+statement ok
+INSERT INTO src.main.t VALUES (1);
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_dot_call.db' AS other;
+
+statement ok
+INSERT INTO other.main.t VALUES (2);
+
+statement error
+INSERT INTO other.main.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+DETACH other;
+
+# a database that keeps its name, a key with an argument that its function drops, and a column added later
+statement ok
+ATTACH '{TEST_DIR}/keys_added_column.db' AS d;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((cast_to_type(t.a, struct_extract(d.t, 'a'))));
+
+statement ok
+INSERT INTO d.main.t VALUES (1);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN b INTEGER;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_added_column.db' AS d;
+
+statement ok
+INSERT INTO d.main.t VALUES (2, 20);
+
+statement error
+INSERT INTO d.main.t VALUES (1, 10);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+DETACH d;
+
+# a database that keeps its name and a macro of another database that stops binding an argument of the key
+statement ok
+CREATE MACRO keys_first(a, b) AS cast_to_type(a, b);
+
+statement ok
+ATTACH '{TEST_DIR}/keys_macro_argument.db' AS d;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER, b INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((keys_first(t.a, t.b)));
+
+statement ok
+INSERT INTO d.main.t VALUES (1, 10);
+
+statement ok
+DETACH d;
+
+statement ok
+CREATE OR REPLACE MACRO keys_first(a, b) AS a;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_macro_argument.db' AS d;
+
+statement ok
+INSERT INTO d.main.t VALUES (2, 20);
+
+statement error
+INSERT INTO d.main.t VALUES (1, 30);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+DETACH d;
+
+statement ok
+DROP MACRO keys_first;
+
+# the keys of the current name stay when they read stored columns, also where another name collects all of them
+statement ok
+CREATE MACRO keys_second(a, b) AS cast_to_type(a, b);
+
+statement ok
+ATTACH '{TEST_DIR}/keys_macro_self_similar.db' AS d;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER, d STRUCT(t STRUCT(a INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((t.a + d.t.a + keys_second(t.a, t.d.t.a)));
+
+statement ok
+INSERT INTO d.main.t VALUES (1, {'t': {'a': 10}});
+
+statement ok
+DETACH d;
+
+statement ok
+CREATE OR REPLACE MACRO keys_second(a, b) AS a;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_macro_self_similar.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, {'t': {'a': 20}});
+----
+<REGEX>:Constraint Error.*Duplicate key.*: 3".*
+
+statement ok
+INSERT INTO d.main.t VALUES (2, {'t': {'a': 20}});
+
+statement ok
+DETACH d;
+
+statement ok
+DROP MACRO keys_second;
+
+# default indexes on plain columns store their keys with the name of the table and keep them under another name
+statement ok
+ATTACH '{TEST_DIR}/keys_plain_columns.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (a INTEGER, g AS (a + 1), b INTEGER, t INTEGER, src INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i_a ON src.main.t (a);
+
+statement ok
+CREATE INDEX i_b_a ON src.main.t (b, a);
+
+statement ok
+CREATE UNIQUE INDEX i_src_t ON src.main.t (src, t);
+
+statement ok
+CREATE INDEX i_g ON src.main.t (g);
+
+statement ok
+INSERT INTO src.main.t SELECT i, i % 10, i % 7, i FROM range(3000) r(i);
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_plain_columns.db' AS other;
+
+statement error
+INSERT INTO other.main.t VALUES (5, 0, 100, 5000);
+----
+<REGEX>:Constraint Error.*Duplicate key "a: 5".*
+
+statement error
+INSERT INTO other.main.t VALUES (5000, 0, 5, 12);
+----
+<REGEX>:Constraint Error.*Duplicate key "src: 12, t: 5".*
+
+statement ok
+INSERT INTO other.main.t VALUES (5000, 0, 6, 12);
+
+statement ok
+UPDATE other.main.t SET b = 77 WHERE a < 20;
+
+statement ok
+DELETE FROM other.main.t WHERE a % 2 = 0;
+
+query I
+SELECT count(*) FROM other.main.t WHERE b = 77;
+----
+10
+
+query II
+SELECT a, g FROM other.main.t WHERE a = 2999;
+----
+2999	3000
+
+statement ok
+CHECKPOINT other;
+
+statement ok
+DETACH other;
+
+# a read with a filter, an UPDATE and a DELETE bind the keys under the new name as an INSERT does
+statement ok
+ATTACH '{TEST_DIR}/keys_other_statements.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER, y INTEGER, dst STRUCT(t STRUCT(x INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((src.main.t.x + 1));
+
+statement ok
+CREATE INDEX j ON src.main.t ((dst.t.x));
+
+statement ok
+INSERT INTO src.main.t VALUES (1, 10, {'t': {'x': 100}}), (2, 20, {'t': {'x': 200}}), (3, 30, {'t': {'x': 200}});
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_other_statements.db' AS dst;
+
+query I
+SELECT x FROM dst.main.t WHERE y = 20;
+----
+2
+
+statement ok
+DETACH dst;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_other_statements.db' AS dst;
+
+statement ok
+UPDATE dst.main.t SET x = 12, dst = {'t': {'x': 300}} WHERE x = 2;
+
+statement error
+UPDATE dst.main.t SET x = 1 WHERE x = 3;
+----
+<REGEX>:Constraint Error.*Duplicate key "\(x \+ 1\): 2".*
+
+statement ok
+DETACH dst;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_other_statements.db' AS dst;
+
+statement ok
+DELETE FROM dst.main.t WHERE x = 3;
+
+query III
+SELECT x, y, struct_extract(struct_extract(dst, 't'), 'x') FROM dst.main.t ORDER BY x;
+----
+1	10	100
+12	20	300
+
+statement ok
+DETACH dst;
+
+# keys that no name binds to the stored columns are refused, keys that bind under no name raise their error
+statement ok
+ATTACH '{TEST_DIR}/keys_no_reading.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((src.t::VARCHAR));
+
+statement ok
+INSERT INTO src.main.t VALUES (1), (2);
+
+statement ok
+ALTER TABLE src.main.t ADD COLUMN b INTEGER;
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_no_reading.db' AS src;
+
+# the whole row has two columns now and the index stores one, a scan with a filter leaves the index aside
+query I
+SELECT x FROM src.main.t WHERE x = 1;
+----
+1
+
+statement error
+INSERT INTO src.main.t VALUES (3, 30);
+----
+<REGEX>:Binder Error.*Cannot bind index "i" on table "t".*created on, under the name the database has now and under the other names.*DROP INDEX "i".*
+
+query I
+SELECT count(*) FROM src.main.t;
+----
+2
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_no_reading.db' AS other;
+
+statement error
+INSERT INTO other.main.t VALUES (3, 30);
+----
+<REGEX>:Binder Error.*Referenced table "src" not found.*
+
+statement ok
+DROP INDEX other.main.i;
+
+statement ok
+INSERT INTO other.main.t VALUES (3, 30);
+
+query II
+SELECT x, b FROM other.main.t ORDER BY x;
+----
+1	NULL
+2	NULL
+3	30
+
+statement ok
+DETACH other;
+
+# the name for a database that no key names differs from the name of the database and from the names in the keys
+statement ok
+ATTACH '{TEST_DIR}/keys_unnamed.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER, unnamed STRUCT(t STRUCT(x INTEGER)), dst STRUCT(t STRUCT(x INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((unnamed.t.x), (dst.t.x));
+
+statement ok
+INSERT INTO src.main.t VALUES (1, {'t': {'x': 10}}, {'t': {'x': 100}});
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_unnamed.db' AS unnamed;
+
+statement ok
+INSERT INTO unnamed.main.t VALUES (1, {'t': {'x': 20}}, {'t': {'x': 100}});
+
+statement error
+INSERT INTO unnamed.main.t VALUES (2, {'t': {'x': 10}}, {'t': {'x': 100}});
+----
+<REGEX>:Constraint Error.*Duplicate key.*: 10, .*: 100".*
+
+statement ok
+DETACH unnamed;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_unnamed.db' AS dst;
+
+statement ok
+INSERT INTO dst.main.t VALUES (1, {'t': {'x': 10}}, {'t': {'x': 200}});
+
+statement error
+INSERT INTO dst.main.t VALUES (3, {'t': {'x': 20}}, {'t': {'x': 100}});
+----
+<REGEX>:Constraint Error.*Duplicate key.*: 20, .*: 100".*
+
+query I
+SELECT count(*) FROM dst.main.t;
+----
+3
+
+statement ok
+DETACH dst;
+
+# a file that records the types of its keys and keeps a simple CASE as it was written
+statement ok
+ATTACH '{TEST_DIR}/keys_storage_version.db' AS src (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE src.main.t (x VARCHAR, dst STRUCT(t STRUCT(x INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((dst.t.x));
+
+statement ok
+CREATE TABLE src.main.u (x INTEGER, dst STRUCT(u STRUCT(x INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX j ON src.main.u ((CASE dst.u.x WHEN 10 THEN 1 WHEN 20 THEN 2 ELSE 3 END));
+
+statement ok
+INSERT INTO src.main.t VALUES ('a', {'t': {'x': 10}});
+
+statement ok
+INSERT INTO src.main.u VALUES (1, {'u': {'x': 10}});
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_storage_version.db' AS dst;
+
+statement ok
+INSERT INTO dst.main.t VALUES ('b', {'t': {'x': 20}});
+
+statement error
+INSERT INTO dst.main.t VALUES ('c', {'t': {'x': 10}});
+----
+<REGEX>:Constraint Error.*Duplicate key "struct_extract\(struct_extract\(dst, 't'\), 'x'\): 10".*
+
+statement ok
+DELETE FROM dst.main.t WHERE x = 'a';
+
+query I
+SELECT count(*) FROM dst.main.t;
+----
+1
+
+statement ok
+INSERT INTO dst.main.u VALUES (2, {'u': {'x': 20}});
+
+statement error
+INSERT INTO dst.main.u VALUES (3, {'u': {'x': 10}});
+----
+<REGEX>:Constraint Error.*Duplicate key.*: 1".*
+
+statement ok
+DELETE FROM dst.main.u WHERE x = 1;
+
+statement ok
+INSERT INTO dst.main.u VALUES (3, {'u': {'x': 10}});
+
+statement ok
+DETACH dst;
+
+# an index that is still in the write-ahead log when the file is attached under the name of the struct column
+statement ok
+SET checkpoint_threshold = '1TB';
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_wal.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER, dst STRUCT(t STRUCT(x INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((dst.t.x));
+
+statement ok
+INSERT INTO src.main.t VALUES (1, {'t': {'x': 10}});
+
+statement ok
+DETACH src;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/keys_wal.db.wal');
+----
+1
+
+statement ok
+ATTACH '{TEST_DIR}/keys_wal.db' AS dst;
+
+statement ok
+INSERT INTO dst.main.t VALUES (2, {'t': {'x': 20}});
+
+statement error
+INSERT INTO dst.main.t VALUES (1, {'t': {'x': 20}});
+----
+<REGEX>:Constraint Error.*Duplicate key.*: 20".*
+
+query I
+SELECT count(*) FROM dst.main.t;
+----
+2
+
+statement ok
+DETACH dst;
+
+# refused keys with rows of their table in the write-ahead log, a checkpoint names the index until it is dropped
+statement ok
+ATTACH '{TEST_DIR}/keys_refused_wal.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (a STRUCT(f INTEGER, t STRUCT(a STRUCT(f INTEGER))), n STRUCT(t STRUCT(c INTEGER)), c INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((a.t.a.f), (n.t.c));
+
+statement ok
+CHECKPOINT src;
+
+statement ok
+INSERT INTO src.main.t VALUES ({'f': 1, 't': {'a': {'f': 10}}}, {'t': {'c': 100}}, 7);
+
+statement ok
+DETACH src;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/keys_refused_wal.db.wal');
+----
+1
+
+statement ok
+ATTACH '{TEST_DIR}/keys_refused_wal.db' AS n;
+
+query I
+SELECT count(*) FROM n.main.t;
+----
+1
+
+statement error
+CHECKPOINT n;
+----
+<REGEX>:Binder Error.*Cannot CHECKPOINT: an index on table "t" has buffered operations.*Cannot bind index "i".*in more than one way.*
+
+statement ok
+DROP INDEX n.main.i;
+
+statement ok
+CHECKPOINT n;
+
+statement ok
+INSERT INTO n.main.t VALUES ({'f': 2, 't': {'a': {'f': 20}}}, {'t': {'c': 200}}, 8);
+
+query I
+SELECT count(*) FROM n.main.t;
+----
+2
+
+statement ok
+DETACH n;
+
+# a reading that is no valid index key under the new name is no reading of the stored keys
+require icu
+
+statement ok
+ATTACH '{TEST_DIR}/keys_invalid_reading.db' AS src;
+
+statement ok
+CREATE TABLE src.main.t (x TIMESTAMPTZ, dst STRUCT(t STRUCT(x INTEGER)));
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((dst.t.x::VARCHAR));
+
+statement ok
+INSERT INTO src.main.t VALUES (TIMESTAMPTZ '2020-01-01 00:00:00+00', {'t': {'x': 1}});
+
+statement ok
+CHECKPOINT src;
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_invalid_reading.db' AS dst;
+
+statement ok
+INSERT INTO dst.main.t VALUES (TIMESTAMPTZ '2020-01-01 00:00:00+00', {'t': {'x': 2}});
+
+statement error
+INSERT INTO dst.main.t VALUES (TIMESTAMPTZ '2021-01-01 00:00:00+00', {'t': {'x': 2}});
+----
+<REGEX>:Constraint Error.*Duplicate key "CAST\(struct_extract\(struct_extract\(dst, 't'\), 'x'\) AS VARCHAR\): 2".*
+
+query I
+SELECT count(*) FROM dst.main.t;
+----
+2

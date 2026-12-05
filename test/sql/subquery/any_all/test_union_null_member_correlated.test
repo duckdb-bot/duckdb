@@ -126,7 +126,9 @@ NULL
 
 mode unskip
 
-# range joins that sort on other inequalities
+# range joins that sort on other inequalities. Each join is written once, as a join that a statement repeats becomes
+# a CTE that can run another join operator. Its count and the sum of the hashes of its rows are those of the pairs
+# that compare as true, taken beside count(*), which keeps the cross product
 statement ok
 CREATE TABLE ml AS SELECT i % 2 AS a, CASE WHEN i % 2 = 0 THEN union_value(k := NULL::INTEGER) ELSE union_value(k := i) END::UNION(k INTEGER) x
 FROM range(2000) t(i);
@@ -138,25 +140,23 @@ FROM range(2000) t(i);
 statement ok
 SET merge_join_threshold = 0;
 
-query I
-SELECT count(*) FROM (
-	(SELECT ml.a, ml.x, mr.a, mr.y FROM ml JOIN mr ON ml.a < mr.a AND ml.x < mr.y
-	 EXCEPT ALL SELECT ml.a, ml.x, mr.a, mr.y FROM ml, mr WHERE (ml.a < mr.a AND ml.x < mr.y) IS TRUE)
-	UNION ALL
-	(SELECT ml.a, ml.x, mr.a, mr.y FROM ml, mr WHERE (ml.a < mr.a AND ml.x < mr.y) IS TRUE
-	 EXCEPT ALL SELECT ml.a, ml.x, mr.a, mr.y FROM ml JOIN mr ON ml.a < mr.a AND ml.x < mr.y));
+query IIII
+SELECT j.n, e.n, j.h = e.h, e.pairs
+FROM (SELECT count(*) AS n, sum(hash(ml.a, ml.x, mr.a, mr.y)) AS h FROM ml JOIN mr ON ml.a < mr.a AND ml.x < mr.y) j,
+	(SELECT count(*) FILTER (ml.a < mr.a AND ml.x < mr.y) AS n,
+		sum(hash(ml.a, ml.x, mr.a, mr.y)) FILTER (ml.a < mr.a AND ml.x < mr.y) AS h, count(*) AS pairs FROM ml, mr) e;
 ----
-0
+333333	333333	true	4000000
 
-query I
-SELECT count(*) FROM (
-	(SELECT ml.a, ml.x, mr.a, mr.y FROM ml JOIN mr ON ml.a <= mr.a AND ml.x > mr.y AND ml.a + 1 >= mr.a
-	 EXCEPT ALL SELECT ml.a, ml.x, mr.a, mr.y FROM ml, mr WHERE (ml.a <= mr.a AND ml.x > mr.y AND ml.a + 1 >= mr.a) IS TRUE)
-	UNION ALL
-	(SELECT ml.a, ml.x, mr.a, mr.y FROM ml, mr WHERE (ml.a <= mr.a AND ml.x > mr.y AND ml.a + 1 >= mr.a) IS TRUE
-	 EXCEPT ALL SELECT ml.a, ml.x, mr.a, mr.y FROM ml JOIN mr ON ml.a <= mr.a AND ml.x > mr.y AND ml.a + 1 >= mr.a));
+query IIII
+SELECT j.n, e.n, j.h = e.h, e.pairs
+FROM (SELECT count(*) AS n, sum(hash(ml.a, ml.x, mr.a, mr.y)) AS h
+	FROM ml JOIN mr ON ml.a <= mr.a AND ml.x > mr.y AND ml.a + 1 >= mr.a) j,
+	(SELECT count(*) FILTER (ml.a <= mr.a AND ml.x > mr.y AND ml.a + 1 >= mr.a) AS n,
+		sum(hash(ml.a, ml.x, mr.a, mr.y)) FILTER (ml.a <= mr.a AND ml.x > mr.y AND ml.a + 1 >= mr.a) AS h,
+		count(*) AS pairs FROM ml, mr) e;
 ----
-0
+666333	666333	true	4000000
 
 statement ok
 SET prefer_range_joins = true;
@@ -223,3 +223,53 @@ SELECT n, actual FROM r ORDER BY n;
 8	NULL
 9	false
 10	NULL
+
+# a hash join probes through a bloom filter, which rejects rows before the lookup, when its right side has at least
+# 1024 rows, at most half the estimated left rows, and keys too sparse for a perfect hash table. Kind 0 is a NULL
+# UNION, 1 and 2 are a NULL member of tag i and of tag s, 3 and 4 a value of tag s and of tag i. Group g of the right
+# side keeps the kinds from g % 5 on, and the left side has ten groups more
+statement ok
+CREATE TABLE fr AS SELECT g * 1000003 AS k, (CASE kind WHEN 0 THEN NULL WHEN 1 THEN union_value(i := NULL::INTEGER)
+	WHEN 2 THEN union_value(s := NULL::VARCHAR) WHEN 3 THEN union_value(s := r::VARCHAR)
+	ELSE union_value(i := r) END)::UNION(i INTEGER, s VARCHAR) y
+FROM (SELECT g, r, CASE WHEN r < 3 THEN r ELSE 3 + r % 2 END AS kind FROM range(40) t(g), range(60) u(r))
+WHERE kind >= g % 5;
+
+statement ok
+CREATE TABLE fl AS SELECT g * 1000003 AS k, (CASE kind WHEN 0 THEN NULL WHEN 1 THEN union_value(i := NULL::INTEGER)
+	WHEN 2 THEN union_value(s := NULL::VARCHAR) WHEN 3 THEN union_value(s := (v % 120)::VARCHAR)
+	ELSE union_value(i := v % 120) END)::UNION(i INTEGER, s VARCHAR) x
+FROM (SELECT i % 50 AS g, i // 50 AS v, CASE WHEN v % 40 < 3 THEN v % 40 ELSE 3 + v % 2 END AS kind
+	FROM range(12000) t(i));
+
+foreach op < <= > >= = <>
+
+query I
+SELECT count(*) FROM fl
+WHERE (x {op} ANY (SELECT y FROM fr WHERE fr.k = fl.k)) IS DISTINCT FROM
+	(SELECT CASE WHEN bool_or(fl.x {op} y) THEN true WHEN bool_or((fl.x {op} y) IS NULL) THEN NULL ELSE false END
+	 FROM fr WHERE fr.k = fl.k);
+----
+0
+
+query I
+SELECT count(*) FROM fl
+WHERE (x {op} ALL (SELECT y FROM fr WHERE fr.k = fl.k)) IS DISTINCT FROM
+	(SELECT CASE WHEN bool_or(NOT (fl.x {op} y)) THEN false WHEN bool_or((fl.x {op} y) IS NULL) THEN NULL ELSE true END
+	 FROM fr WHERE fr.k = fl.k);
+----
+0
+
+endloop
+
+query IIIIII
+SELECT count(*) FILTER (m), count(*) FILTER (NOT m), count(*) FILTER (m IS NULL),
+	count(*) FILTER (n), count(*) FILTER (NOT n), count(*) FILTER (n IS NULL)
+FROM (SELECT x IN (SELECT y FROM fr WHERE fr.k = fl.k) m, x < ANY (SELECT y FROM fr WHERE fr.k = fl.k) n FROM fl);
+----
+3904	5152	2944	7152	3936	912
+
+query I
+SELECT count(*) FROM fl WHERE x NOT IN (SELECT y FROM fr WHERE fr.k = fl.k);
+----
+5152

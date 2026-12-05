@@ -110,7 +110,8 @@ SELECT count(*) FROM ones JOIN null_members ON ones.x < null_members.y;
 ----
 0
 
-# joins on an inequality of UNIONs against the comparison of every pair
+# joins on an inequality of UNIONs against the comparison of every pair, counted beside count(*), which keeps the
+# cross product
 statement ok
 CREATE TABLE jl AS SELECT CASE i % 4 WHEN 0 THEN union_value(i := NULL::INTEGER) WHEN 1 THEN union_value(i := i)
 	WHEN 2 THEN union_value(s := i::VARCHAR) ELSE NULL END::UNION(i INTEGER, s VARCHAR) x FROM range(40) t(i);
@@ -122,10 +123,11 @@ CREATE TABLE jr AS SELECT CASE i % 5 WHEN 0 THEN union_value(s := NULL::VARCHAR)
 
 foreach op < <= > >=
 
-query I
-SELECT (SELECT count(*) FROM jl JOIN jr ON jl.x {op} jr.y) - (SELECT count(*) FROM jl, jr WHERE (jl.x {op} jr.y) IS TRUE);
+query II
+SELECT (SELECT count(*) FROM jl JOIN jr ON jl.x {op} jr.y) - matches, pairs
+FROM (SELECT count(*) FILTER (jl.x {op} jr.y) AS matches, count(*) AS pairs FROM jl, jr);
 ----
-0
+0	2000
 
 query I
 SELECT count(*) FROM jl
@@ -245,3 +247,41 @@ WITH RECURSIVE rec(n, err) AS (
 SELECT count(*), sum(err) FROM rec;
 ----
 15	0
+
+# a hash join probes through a bloom filter, which rejects rows before the lookup, when its right side has at least
+# 1024 rows and at most half the estimated left rows. Kind 0 is a NULL UNION, 1 and 2 are a NULL member of tag i and of
+# tag s, 3 and 4 a value of tag s and of tag i, and the right side keeps the kinds from k on
+statement ok
+CREATE TABLE fr AS SELECT kind, (CASE kind WHEN 0 THEN NULL WHEN 1 THEN union_value(i := NULL::INTEGER)
+	WHEN 2 THEN union_value(s := NULL::VARCHAR) WHEN 3 THEN union_value(s := (i % 150)::VARCHAR)
+	ELSE union_value(i := i % 150) END)::UNION(i INTEGER, s VARCHAR) y
+FROM (SELECT i, CASE WHEN i < 3 THEN i ELSE 3 + i % 2 END AS kind FROM range(2400) t(i));
+
+statement ok
+CREATE TABLE fl AS SELECT (CASE kind WHEN 0 THEN NULL WHEN 1 THEN union_value(i := NULL::INTEGER)
+	WHEN 2 THEN union_value(s := NULL::VARCHAR) WHEN 3 THEN union_value(s := (i % 300)::VARCHAR)
+	ELSE union_value(i := i % 300) END)::UNION(i INTEGER, s VARCHAR) x
+FROM (SELECT i, CASE WHEN i % 100 < 3 THEN i % 100 ELSE 3 + i % 2 END AS kind FROM range(12000) t(i));
+
+loop k 0 5
+
+query I
+SELECT count(*) FROM fl
+WHERE (x IN (SELECT y FROM fr WHERE kind >= {k})) IS DISTINCT FROM
+	(SELECT CASE WHEN bool_or(fl.x = y) THEN true WHEN bool_or((fl.x = y) IS NULL) THEN NULL ELSE false END
+	 FROM fr WHERE kind >= {k});
+----
+0
+
+endloop
+
+query III
+SELECT count(*) FILTER (m), count(*) FILTER (NOT m), count(*) FILTER (m IS NULL)
+FROM (SELECT x IN (SELECT y FROM fr WHERE kind >= 2) m FROM fl);
+----
+5760	2960	3280
+
+query I
+SELECT count(*) FROM fl WHERE x NOT IN (SELECT y FROM fr WHERE kind >= 2);
+----
+2960

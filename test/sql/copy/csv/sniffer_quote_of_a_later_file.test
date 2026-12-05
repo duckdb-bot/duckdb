@@ -660,3 +660,118 @@ ORDER BY ALL;
 abc	1
 abd	2
 abe	3
+
+# without a plain VARCHAR among the type candidates the type detection of a file alone has no type to fall back to,
+# and a later file keeps the dialect of the scan. The second file has a value that is no BOOLEAN behind one that is
+
+require json
+
+statement ok
+COPY (FROM csv_lines(['[1]', '[2]'])) TO '{TEST_DIR}/later_quote_json_plain.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (FROM csv_lines(['"true"', '"[3]"']))
+TO '{TEST_DIR}/later_quote_json_quoted.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, typeof(column0)
+FROM read_csv(['{TEST_DIR}/later_quote_json_plain.csv', '{TEST_DIR}/later_quote_json_quoted.csv'],
+              auto_type_candidates = ['JSON', 'BOOLEAN'], header = false, files_to_sniff = 1)
+ORDER BY ALL;
+----
+"[3]"	JSON
+"true"	JSON
+[1]	JSON
+[2]	JSON
+
+query I
+SELECT 42;
+----
+42
+
+# without a header option
+
+query II
+SELECT column0, typeof(column0)
+FROM read_csv(['{TEST_DIR}/later_quote_json_plain.csv', '{TEST_DIR}/later_quote_json_quoted.csv'],
+              auto_type_candidates = ['JSON', 'BOOLEAN'], files_to_sniff = 1)
+ORDER BY ALL;
+----
+"[3]"	JSON
+"true"	JSON
+[1]	JSON
+[2]	JSON
+
+query I
+SELECT 42;
+----
+42
+
+# a file of three lines
+
+statement ok
+COPY (FROM csv_lines(['"true"', '"false"', '"[3]"']))
+TO '{TEST_DIR}/later_quote_json_three_lines.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, typeof(column0)
+FROM read_csv(['{TEST_DIR}/later_quote_json_plain.csv', '{TEST_DIR}/later_quote_json_three_lines.csv'],
+              auto_type_candidates = ['JSON', 'BOOLEAN'], files_to_sniff = 1)
+ORDER BY ALL;
+----
+"[3]"	JSON
+"false"	JSON
+"true"	JSON
+[1]	JSON
+[2]	JSON
+
+# a compressed file
+
+statement ok
+COPY (FROM csv_lines(['"true"', '"[3]"']))
+TO '{TEST_DIR}/later_quote_json_compressed.csv.gz' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, typeof(column0)
+FROM read_csv(['{TEST_DIR}/later_quote_json_plain.csv', '{TEST_DIR}/later_quote_json_compressed.csv.gz'],
+              auto_type_candidates = ['JSON', 'BOOLEAN'], header = false, files_to_sniff = 1)
+ORDER BY ALL;
+----
+"[3]"	JSON
+"true"	JSON
+[1]	JSON
+[2]	JSON
+
+# with VARCHAR among the type candidates the second file takes its quote
+
+query II
+SELECT column0, typeof(column0)
+FROM read_csv(['{TEST_DIR}/later_quote_json_plain.csv', '{TEST_DIR}/later_quote_json_quoted.csv'],
+              auto_type_candidates = ['VARCHAR', 'BOOLEAN'], header = false, files_to_sniff = 1)
+ORDER BY ALL;
+----
+[1]	VARCHAR
+[2]	VARCHAR
+[3]	VARCHAR
+true	VARCHAR
+
+# FIXME: a file whose values the type detection reads keeps the dialect of the scan with these type candidates as
+# well. It takes its quote once the type detection falls back to a type candidate that is a string
+mode skip
+
+statement ok
+COPY (FROM csv_lines(['"[3]"', '"true"']))
+TO '{TEST_DIR}/later_quote_json_first.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, typeof(column0)
+FROM read_csv(['{TEST_DIR}/later_quote_json_plain.csv', '{TEST_DIR}/later_quote_json_first.csv'],
+              auto_type_candidates = ['JSON', 'BOOLEAN'], files_to_sniff = 1)
+ORDER BY ALL;
+----
+[1]	JSON
+[2]	JSON
+[3]	JSON
+true	JSON
+
+mode unskip

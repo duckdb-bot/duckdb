@@ -232,6 +232,8 @@ public:
 	idx_t group_index;
 	idx_t offset_in_group;
 	idx_t group_offset;
+	//! Whether the row counts up to the registered row group are checked once its scan starts
+	bool group_offset_pending = false;
 	shared_ptr<CachingFileHandle> file_handle;
 	vector<unique_ptr<ColumnReader>> column_readers;
 	duckdb_base_std::unique_ptr<duckdb_apache::thrift::protocol::TProtocol> thrift_file_proto;

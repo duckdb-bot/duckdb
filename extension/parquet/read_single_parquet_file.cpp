@@ -186,6 +186,8 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 		    make_shared_ptr<ParquetReader>(context, parquet_data.file, parquet_data.options, parquet_data.metadata);
 	}
 	auto &reader = *result->reader;
+	// the index of this file in the scan it is part of
+	reader.file_list_idx = file_input.file_index;
 	for (auto &entry : parquet_data.projection_expressions) {
 		// the reader may have been opened before these expressions were pushed into the scan
 		auto column_idx = entry.first;

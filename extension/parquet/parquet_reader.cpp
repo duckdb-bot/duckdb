@@ -1710,16 +1710,37 @@ static idx_t GetRowGroupRowCount(const duckdb_parquet::FileMetaData &metadata, i
 	return NumericCast<idx_t>(num_rows);
 }
 
+//! Adds the row count of a row group to a row offset, unless the result leaves the BIGINT range of the file row number
+static bool TryAddRowGroupRowCount(idx_t row_offset, idx_t num_rows, idx_t &result) {
+	return TryAddOperator::Operation(row_offset, num_rows, result) &&
+	       result <= NumericCast<idx_t>(NumericLimits<int64_t>::Maximum());
+}
+
 //! The row offset after a row group, which stays within the BIGINT range of the file row number in a valid file
 static idx_t AddRowGroupRowCount(idx_t row_offset, idx_t num_rows, idx_t row_group_idx, const char *file_name) {
 	idx_t result;
-	if (!TryAddOperator::Operation(row_offset, num_rows, result) ||
-	    result > NumericCast<idx_t>(NumericLimits<int64_t>::Maximum())) {
+	if (!TryAddRowGroupRowCount(row_offset, num_rows, result)) {
 		throw DataCorruptionException(
 		    "%s The row counts of the row groups up to row group %llu exceed the BIGINT range",
 		    CorruptMetadataMessage(file_name), row_group_idx);
 	}
 	return result;
+}
+
+//! Whether the row counts of the row groups up to and including a row group leave the BIGINT range
+static bool RowGroupOffsetOverflows(const duckdb_parquet::FileMetaData &metadata, idx_t group_idx) {
+	idx_t row_group_end = 0;
+	for (idx_t i = 0; i <= group_idx; i++) {
+		auto num_rows = metadata.row_groups[i].num_rows;
+		if (num_rows < 0) {
+			// an invalid row count is not an overflow
+			return false;
+		}
+		if (!TryAddRowGroupRowCount(row_group_end, NumericCast<idx_t>(num_rows), row_group_end)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 idx_t ParquetReader::GetRowGroupOffset(const duckdb_parquet::FileMetaData &metadata, idx_t group_idx,
@@ -2997,6 +3018,40 @@ static void ValidateRowGroupRowCount(const ParquetReader &reader, const duckdb_p
 	}
 }
 
+//! Whether a scan that reads the column chunks decodes values of the row group
+static bool DecodesRowGroup(const duckdb_parquet::RowGroup &group, const unordered_set<idx_t> &column_chunks) {
+	for (auto column_chunk : column_chunks) {
+		if (column_chunk >= group.columns.size()) {
+			continue;
+		}
+		auto &column = group.columns[column_chunk];
+		// a column chunk whose values are all NULL by its statistics is not read
+		if (!column.__isset.meta_data || !column.meta_data.__isset.statistics ||
+		    !column.meta_data.statistics.__isset.null_count ||
+		    column.meta_data.statistics.null_count != column.meta_data.num_values) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Whether a scan that reads the column chunks decodes every row of the row groups up to and including a row group.
+//! Such a scan cannot stay in one of them without end
+static bool DecodesEveryRow(const ParquetReader &reader, idx_t group_idx, const unordered_set<idx_t> &column_chunks) {
+	const bool first_file = !reader.file_list_idx.IsValid() || reader.file_list_idx.GetIndex() == 0;
+	if (!first_file || reader.filters || reader.deletion_filter) {
+		// the scan can stay in a file before this one, or it does not decode every row it produces
+		return false;
+	}
+	auto &row_groups = reader.GetFileMetadata()->row_groups;
+	for (idx_t i = 0; i <= group_idx; i++) {
+		if (!DecodesRowGroup(row_groups[i], column_chunks)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &context, ParquetReaderScanState &state) {
 	const bool log_prefetch =
 	    Logger::Get(context).ShouldLog(ParquetPrefetchLogType::NAME, ParquetPrefetchLogType::LEVEL);
@@ -3035,8 +3090,20 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 		// no column chunk is read: nothing else compares the row count with the contents of the row group
 		ValidateRowGroupRowCount(*this, group);
 	}
-	// the file row numbers of the row group rely on the check of the row counts up to its end
-	state.group_offset = GetRowGroupOffset(*GetFileMetadata(), state.group_index, GetFileName().c_str());
+	state.group_offset_pending = false;
+	if (RowGroupOffsetOverflows(*GetFileMetadata(), state.group_index) &&
+	    DecodesEveryRow(*this, state.group_index, scanned_column_chunks)) {
+		// the scan reaches this row group or ends before: only its file row numbers rely on the row counts up to the
+		// end of the row group, which are checked when its scan starts
+		for (idx_t i = 0; i < column_ids.size(); i++) {
+			auto schema_type = state.GetColumnReader(i).Schema().schema_type;
+			state.group_offset_pending =
+			    state.group_offset_pending || schema_type == ParquetColumnSchemaType::FILE_ROW_NUMBER;
+		}
+	} else {
+		// the file row numbers of the row group rely on the check of the row counts up to its end
+		state.group_offset = GetRowGroupOffset(*GetFileMetadata(), state.group_index, GetFileName().c_str());
+	}
 
 	// the row group statistics could not rule the row group out - the page index may still rule out pages
 	PreparePageIndex(context, state);
@@ -3302,6 +3369,11 @@ AsyncResult ParquetReader::Process(ClientContext &context, ParquetReaderScanStat
 		// the row group is fully consumed
 		FinishRowGroup(context, state, log_prefetch);
 		return SourceResultType::FINISHED;
+	}
+	if (state.group_offset_pending) {
+		// the file row numbers of the row group rely on the check of the row counts up to its end
+		state.group_offset = GetRowGroupOffset(*GetFileMetadata(), state.group_index, GetFileName().c_str());
+		state.group_offset_pending = false;
 	}
 	if (state.pending_bytes_scanned > 0) {
 		state.bytes_scanned += state.pending_bytes_scanned;

@@ -548,7 +548,7 @@ l	['((a + d.main.keys_row_either(d.main.keys_row_through(struct_pack(a := z.a)))
 statement ok
 DETACH d;
 
-# in an argument that a macro drops, a call whose qualifier the binder does not resolve stays and the row is the struct
+# in an argument that a macro drops, no bind reads a name, so the row and a call of unnest on its name stay as written
 statement ok
 CREATE MACRO keys_row_first(x, y) AS x;
 
@@ -564,7 +564,7 @@ CREATE INDEX keys_row_dropped_index ON keys_row_unnest ((keys_row_first(a, keys_
 query II
 SELECT index_name, expressions FROM duckdb_indexes() WHERE table_name = 'keys_row_unnest' ORDER BY index_name;
 ----
-keys_row_dropped_index	['(keys_row_first(a, struct_pack(a := keys_row_unnest.a)))']
+keys_row_dropped_index	['(keys_row_first(a, keys_row_unnest))']
 keys_row_unnest_index	['(keys_row_first(a, keys_row_unnest.unnest()))']
 
 statement ok

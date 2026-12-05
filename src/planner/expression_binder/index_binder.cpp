@@ -1,8 +1,6 @@
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/catalog/catalog.hpp"
-#include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
-#include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/common/error_data.hpp"
 
 #include "duckdb/planner/binder.hpp"
@@ -601,31 +599,6 @@ static bool IsRowPlace(const ParsedExpression &expr, const vector<IndexKeyRowPla
 	return true;
 }
 
-//! The first part of a name that could be the row, which is the part that can be a parameter of a lambda
-static const Identifier &FirstNamePart(const ParsedExpression &name) {
-	if (name.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
-		return name.Cast<ColumnRefExpression>().ColumnNames()[0];
-	}
-	auto &qualified_name = name.Cast<FunctionExpression>().GetQualifiedName();
-	return qualified_name.Catalog().empty() ? qualified_name.Schema() : qualified_name.Catalog();
-}
-
-//! Whether the left side of a lambda is a list of parameters that has a name
-static bool HasParameter(const LambdaExpression &lambda, const Identifier &name) {
-	string error;
-	auto parameters = lambda.ExtractColumnRefExpressions(error);
-	if (!error.empty()) {
-		return false;
-	}
-	for (auto &parameter : parameters) {
-		auto &names = parameter.get().Cast<ColumnRefExpression>().ColumnNames();
-		if (names.size() == 1 && names[0] == name) {
-			return true;
-		}
-	}
-	return false;
-}
-
 //! Puts a value in the place of a name that could be the row. A call on that name gets the value as its first
 //! argument, as in the bind of such a call
 static void ReplaceRowName(unique_ptr<ParsedExpression> &expr, unique_ptr<ParsedExpression> value) {
@@ -691,150 +664,21 @@ static bool NamesRow(ColumnQualifier &qualifier, const ParsedExpression &expr) {
 	return value && row && value->Equals(*row);
 }
 
-optional_ptr<CatalogEntry> IndexBinder::FindFunction(const FunctionExpression &function) {
-	try {
-		auto call = function.Copy();
-		ColumnQualifier qualifier(binder, lambda_bindings);
-		return qualifier.QualifyFunction(call->Cast<FunctionExpression>());
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		switch (error.Type()) {
-		case ExceptionType::INTERNAL:
-		case ExceptionType::FATAL:
-		case ExceptionType::INTERRUPT:
-		case ExceptionType::OUT_OF_MEMORY:
-			throw;
-		default:
-			return nullptr;
-		}
-	}
-}
-
-bool IndexBinder::BodyDeclares(const ParsedExpression &expr, const Identifier &name,
-                               reference_set_t<ScalarMacroCatalogEntry> &visited) {
-	switch (expr.GetExpressionClass()) {
-	case ExpressionClass::LAMBDA:
-		if (HasParameter(expr.Cast<LambdaExpression>(), name)) {
-			return true;
-		}
-		break;
-	case ExpressionClass::SUBQUERY:
-		// the query of a subquery is not looked at
-		return true;
-	case ExpressionClass::FUNCTION: {
-		auto &function = expr.Cast<FunctionExpression>();
-		if (ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
-			break;
-		}
-		auto entry = FindFunction(function);
-		if (!entry) {
-			return true;
-		}
-		if (entry->type == CatalogType::MACRO_ENTRY &&
-		    MacroDeclares(entry->Cast<ScalarMacroCatalogEntry>(), name, visited)) {
-			return true;
-		}
-		break;
-	}
-	default:
-		break;
-	}
-	bool declares = false;
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { declares = declares || BodyDeclares(child, name, visited); });
-	return declares;
-}
-
-bool IndexBinder::MacroDeclares(ScalarMacroCatalogEntry &macro, const Identifier &name,
-                                reference_set_t<ScalarMacroCatalogEntry> &visited) {
-	if (!visited.insert(macro).second) {
-		return false;
-	}
-	for (auto &function : macro.macros) {
-		if (BodyDeclares(*function->Cast<ScalarMacroFunction>().expression, name, visited)) {
-			return true;
-		}
-		for (auto &parameter : function->default_parameters) {
-			if (BodyDeclares(*parameter.second, name, visited)) {
-				return true;
-			}
-		}
-	}
-	return false;
-}
-
-void IndexBinder::WatchArgument(const ParsedExpression &expr, vector<reference<const LambdaExpression>> &lambdas,
-                                vector<reference<ScalarMacroCatalogEntry>> &macros) {
+//! Records how an expression binder resolves a marked place of the key that is bound, which it is about to bind.
+//! The binder of the key calls this for the index binder and for the binder that chooses a macro by its arguments
+static void WatchRowPlace(ExpressionBinder &expression_binder, const ParsedExpression &expr,
+                          vector<IndexKeyRowPlace> &places) {
 	idx_t index;
-	if (IsRowPlace(expr, *row_places, index)) {
-		auto &place = (*row_places)[index];
-		auto &first_name = FirstNamePart(expr);
-		bool is_declared = false;
-		for (auto &lambda : lambdas) {
-			if (HasParameter(lambda.get(), first_name)) {
-				is_declared = true;
-				break;
-			}
-		}
-		for (auto &macro : macros) {
-			if (is_declared) {
-				break;
-			}
-			reference_set_t<ScalarMacroCatalogEntry> visited;
-			is_declared = MacroDeclares(macro.get(), first_name, visited);
-		}
-		ColumnQualifier qualifier(binder, lambda_bindings);
-		if (is_declared || !NamesRow(qualifier, expr)) {
-			// a parameter of a lambda around the name, or what an arrow or a macro there could take as one, or no row
-			place.is_other = true;
-		} else {
-			place.is_row = true;
-		}
+	if (!IsRowPlace(expr, places, index)) {
+		return;
 	}
-	if (expr.GetExpressionClass() == ExpressionClass::LAMBDA) {
-		auto &lambda = expr.Cast<LambdaExpression>();
-		string error;
-		lambda.ExtractColumnRefExpressions(error);
-		if (error.empty()) {
-			// the left side is a list of parameters, or the value of a JSON arrow, which the bind of the arrow decides
-			lambdas.push_back(lambda);
-			WatchArgument(lambda.Right(), lambdas, macros);
-			lambdas.pop_back();
-			return;
-		}
-	} else if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
-		auto &function = expr.Cast<FunctionExpression>();
-		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
-			auto entry = FindFunction(function);
-			if (!entry) {
-				// the bind of such a call raises
-				return;
-			}
-			if (entry->type == CatalogType::MACRO_ENTRY) {
-				// the choice of the macro around this one binds this call, with the lambdas of its body
-				macros.push_back(entry->Cast<ScalarMacroCatalogEntry>());
-				ParsedExpressionIterator::EnumerateChildren(
-				    expr, [&](const ParsedExpression &child) { WatchArgument(child, lambdas, macros); });
-				macros.pop_back();
-				return;
-			}
-		}
+	// the name as that binder resolves it here, inside the lambdas that it binds around it
+	ColumnQualifier qualifier(expression_binder.GetBinder(), expression_binder.lambda_bindings);
+	if (NamesRow(qualifier, expr)) {
+		places[index].is_row = true;
+	} else {
+		places[index].is_other = true;
 	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { WatchArgument(child, lambdas, macros); });
-}
-
-BindResult IndexBinder::BindMacro(FunctionExpression &function, ScalarMacroCatalogEntry &macro, idx_t depth,
-                                  unique_ptr<ParsedExpression> &expr_ptr) {
-	if (row_places) {
-		// The choice of a macro binds copies of the arguments, and a macro can drop an argument, so the places in the
-		// arguments are read here, as the binder resolves them where the macro is called
-		vector<reference<const LambdaExpression>> lambdas;
-		vector<reference<ScalarMacroCatalogEntry>> macros;
-		ParsedExpressionIterator::EnumerateChildren(
-		    function, [&](const ParsedExpression &child) { WatchArgument(child, lambdas, macros); });
-	}
-	return ExpressionBinder::BindMacro(function, macro, depth, expr_ptr);
 }
 
 IndexBinder::KeyCopy IndexBinder::BindKeyCopy(Binder &key_binder, const ParsedExpression &key,
@@ -842,7 +686,22 @@ IndexBinder::KeyCopy IndexBinder::BindKeyCopy(Binder &key_binder, const ParsedEx
                                               optional_ptr<vector<IndexKeyRowPlace>> places) {
 	KeyCopy result;
 	IndexBinder index_binder(key_binder, context);
-	index_binder.row_places = places;
+	// takes the watcher off the binder on exit, the bind can raise
+	struct WatcherScope {
+		WatcherScope(Binder &binder_p, optional_ptr<vector<IndexKeyRowPlace>> places) : binder(binder_p) {
+			if (places) {
+				auto &watched = *places;
+				binder.SetExpressionWatcher(
+				    [&watched](ExpressionBinder &expression_binder, const ParsedExpression &expr) {
+					    WatchRowPlace(expression_binder, expr, watched);
+				    });
+			}
+		}
+		~WatcherScope() {
+			binder.SetExpressionWatcher(nullptr);
+		}
+		Binder &binder;
+	} watcher_scope(key_binder, places);
 	auto binding = key_binding;
 	auto &properties = key_binder.GetStatementProperties();
 	properties.always_require_rebind = false;
@@ -930,7 +789,7 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 			continue;
 		}
 		// The bind of the key says what each place is. Every place is marked in a copy of the key, and the bind of
-		// that copy records how it resolves the marked names, inside the lambdas and the macros that it binds
+		// that copy records how every binder that binds a marked name resolves it
 		auto marked = info.expressions[i]->Copy();
 		vector<IndexKeyRowPlace> places;
 		for (auto &place : candidates[i]) {
@@ -950,7 +809,7 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 		// from the last place to the first, because a call that gets an argument moves the places inside it
 		for (idx_t c = candidates[i].size(); c > 0; c--) {
 			if (!places[c - 1].is_row || places[c - 1].is_other) {
-				// a column or a parameter of a lambda, a name with two meanings, or a name that the bind does not read
+				// a column or a parameter of a lambda, a name with two meanings, or a name that no bind reads
 				continue;
 			}
 			auto with_row = stored->Copy();
@@ -1039,17 +898,6 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 
 BindResult IndexBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
 	auto &expr = *expr_ptr;
-	idx_t place_index;
-	if (row_places && IsRowPlace(expr, *row_places, place_index)) {
-		// the name as the binder resolves it here, inside the lambdas that are bound around it
-		ColumnQualifier qualifier(binder, lambda_bindings);
-		auto &place = (*row_places)[place_index];
-		if (NamesRow(qualifier, expr)) {
-			place.is_row = true;
-		} else {
-			place.is_other = true;
-		}
-	}
 	const bool legacy_keys = keys && KeysPredateWideDecimals(keys->version);
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::WINDOW:

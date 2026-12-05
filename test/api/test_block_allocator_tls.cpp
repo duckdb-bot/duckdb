@@ -2577,6 +2577,8 @@ TEST_CASE("Allocation cache idle decay uses bounded tasks and preserves active s
 		{
 			BlockAllocatorAsyncGate gate(scheduler);
 			REQUIRE(gate.WaitUntilBlocked());
+			// extensions that are loaded at startup can leave freed memory that waits for a flush
+			allocator.FlushAll();
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(650));
 		allocator.FreeData(pointer, SIZE);
@@ -2589,6 +2591,8 @@ TEST_CASE("Allocation cache idle decay uses bounded tasks and preserves active s
 	SECTION("Controlled execution bounds reclamation and protects refreshed size classes") {
 		BlockAllocatorAsyncGate gate(scheduler);
 		REQUIRE(gate.WaitUntilBlocked());
+		// extensions that are loaded at startup can leave freed memory that waits for a flush
+		allocator.FlushAll();
 
 		vector<data_ptr_t> blocks;
 		for (idx_t i = 0; i < COUNT; i++) {

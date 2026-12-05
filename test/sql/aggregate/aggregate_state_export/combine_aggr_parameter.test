@@ -1,0 +1,75 @@
+# name: test/sql/aggregate/aggregate_state_export/combine_aggr_parameter.test
+# description: combine_aggr takes its state from a prepared statement parameter
+# group: [aggregate_state_export]
+
+statement ok
+PREPARE combine_one AS SELECT finalize(combine_aggr(?));
+
+query R
+EXECUTE combine_one(to_aggregate_state({'count': 10::UBIGINT, 'value': 45::HUGEINT}, 'avg', ['BIGINT']));
+----
+4.5
+
+query R
+EXECUTE combine_one(to_aggregate_state({'count': 4::UBIGINT, 'value': 10::HUGEINT}, 'avg', ['BIGINT']));
+----
+2.5
+
+# the statement is bound again for the state of another aggregate
+query I
+EXECUTE combine_one(to_aggregate_state(7::BIGINT, 'count', ['BIGINT']));
+----
+7
+
+query T
+EXECUTE combine_one(to_aggregate_state('zebra', 'max', ['VARCHAR']));
+----
+zebra
+
+# a value that is no state is refused when the statement is executed
+statement error
+EXECUTE combine_one(42);
+----
+Can only "combine_aggr"
+
+# several rows, groups and a window
+statement ok
+PREPARE combine_rows AS SELECT finalize(combine_aggr(?)) FROM range(3);
+
+query I
+EXECUTE combine_rows(to_aggregate_state(7::BIGINT, 'count', ['BIGINT']));
+----
+21
+
+statement ok
+PREPARE combine_groups AS SELECT i % 2 AS g, finalize(combine_aggr(?)) FROM range(4) t(i) GROUP BY ALL ORDER BY ALL;
+
+query II
+EXECUTE combine_groups(to_aggregate_state(7::BIGINT, 'count', ['BIGINT']));
+----
+0	14
+1	14
+
+statement ok
+PREPARE combine_window AS SELECT finalize(combine_aggr(?) OVER ()) FROM range(2);
+
+query I
+EXECUTE combine_window(to_aggregate_state(7::BIGINT, 'count', ['BIGINT']));
+----
+14
+14
+
+# both arguments as parameters
+statement ok
+PREPARE combine_two AS SELECT finalize(combine_aggr(?, ?));
+
+query I
+EXECUTE combine_two(to_aggregate_state(7::BIGINT, 'count', ['BIGINT']), 1);
+----
+7
+
+# a parameter with a type that is no state is refused when the statement is prepared
+statement error
+PREPARE combine_integer AS SELECT finalize(combine_aggr(?::INTEGER));
+----
+Can only "combine_aggr"

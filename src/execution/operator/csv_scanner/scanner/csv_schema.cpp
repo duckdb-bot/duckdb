@@ -159,10 +159,15 @@ bool CSVSchema::SchemasMatch(string &error_message, SnifferResult &sniffer_resul
 	D_ASSERT(sniffer_result.names.size() == sniffer_result.return_types.size());
 	bool match = true;
 	unordered_map<string, TypeIdxPair> current_schema;
+	// a full sniff also matches names that differ in case, as column names do everywhere else
+	identifier_map_t<TypeIdxPair> current_schema_any_case;
 
 	for (idx_t i = 0; i < sniffer_result.names.size(); i++) {
 		// Populate our little schema
 		current_schema[sniffer_result.names[i].GetIdentifierName()] = {sniffer_result.return_types[i], i};
+		if (!is_minimal_sniffer) {
+			current_schema_any_case.emplace(sniffer_result.names[i], TypeIdxPair(sniffer_result.return_types[i], i));
+		}
 	}
 	if (is_minimal_sniffer) {
 		auto min_sniffer = static_cast<AdaptiveSnifferResult &>(sniffer_result);
@@ -213,15 +218,25 @@ bool CSVSchema::SchemasMatch(string &error_message, SnifferResult &sniffer_resul
 	error << "Current file: " << cur_file_path << "\n";
 
 	for (auto &column : columns) {
-		if (current_schema.find(column.name.GetIdentifierName()) == current_schema.end()) {
+		optional_ptr<TypeIdxPair> current_column;
+		auto entry = current_schema.find(column.name.GetIdentifierName());
+		if (entry != current_schema.end()) {
+			current_column = entry->second;
+		} else {
+			auto any_case_entry = current_schema_any_case.find(column.name);
+			if (any_case_entry != current_schema_any_case.end()) {
+				current_column = any_case_entry->second;
+			}
+		}
+		if (!current_column) {
 			error << "Column with name: \"" << column.name.GetIdentifierName() << "\" is missing"
 			      << "\n";
 			match = false;
 		} else {
-			if (!CanWeCastIt(current_schema[column.name.GetIdentifierName()].type.id(), column.type.id())) {
+			if (!CanWeCastIt(current_column->type.id(), column.type.id())) {
 				error << "Column with name: \"" << column.name.GetIdentifierName()
 				      << "\" is expected to have type: " << column.type.ToString();
-				error << " But has type: " << current_schema[column.name.GetIdentifierName()].type.ToString() << "\n";
+				error << " But has type: " << current_column->type.ToString() << "\n";
 				match = false;
 			}
 		}

@@ -7,9 +7,58 @@
 # is created. The file holds two views and two macros with such a PIVOT in a CTE that is never read, a table macro
 # that binds it when it is called, and the same table macro with a group that has a name. It also holds a table whose
 # first column was renamed to an empty name and a view qv whose PIVOT names that column as its group
+# The file was written by these statements
+# CREATE TABLE keep AS SELECT 42 AS x
+# CREATE TABLE p AS SELECT * FROM (VALUES (1, 'x', 10), (1, 'y', 20), (2, 'x', 30)) v(id, k, n)
+# CREATE TABLE q AS SELECT * FROM p
+# ALTER TABLE q RENAME COLUMN id TO ''
+# CREATE VIEW pvc AS WITH c AS (SELECT * FROM (PIVOT p ON k IN ('x', 'y') USING sum(n) GROUP BY '')) SELECT 42 AS a
+# CREATE VIEW pvk AS WITH c AS (SELECT * FROM p PIVOT (sum(n) FOR k IN ('x', 'y') GROUP BY id, '')) SELECT 43 AS a
+# CREATE VIEW qv AS SELECT * FROM q PIVOT (sum(n) FOR k IN ('x', 'y') GROUP BY '')
+# CREATE MACRO smc(x) AS (WITH c AS (SELECT * FROM (PIVOT p ON k IN ('x', 'y') USING sum(n) GROUP BY '')) SELECT x)
+# CREATE MACRO tmc() AS TABLE WITH c AS (SELECT * FROM (PIVOT p ON k IN ('x', 'y') USING sum(n) GROUP BY ''))
+#   SELECT 42 AS a
+# CREATE MACRO tmn(t) AS TABLE SELECT * FROM (PIVOT query_table(t) ON k IN ('x', 'y') USING sum(n) GROUP BY id)
+# CREATE MACRO tmq(t) AS TABLE SELECT * FROM (PIVOT query_table(t) ON k IN ('x', 'y') USING sum(n) GROUP BY '')
+# CHECKPOINT
 require vector_size 2048
 
 unzip data/storage/empty_pivot_group_v2_0_0.db.gz {TEST_DIR}/empty_pivot_group.db
+
+# the file is first attached read-only, as the release wrote it
+statement ok
+ATTACH '{TEST_DIR}/empty_pivot_group.db' AS old (READ_ONLY)
+
+query I
+SELECT x FROM old.keep
+----
+42
+
+query I
+SELECT * FROM old.pvc
+----
+42
+
+# the stored definitions keep the empty group
+query II
+SELECT view_name, regexp_extract(sql, 'GROUP BY [^)]*') FROM duckdb_views()
+WHERE database_name = 'old' AND NOT internal ORDER BY ALL
+----
+pvc	GROUP BY ""
+pvk	GROUP BY id, ""
+qv	GROUP BY ""
+
+query II
+SELECT function_name, regexp_extract(macro_definition, 'GROUP BY [^)]*') FROM duckdb_functions()
+WHERE database_name = 'old' ORDER BY ALL
+----
+smc	GROUP BY ""
+tmc	GROUP BY ""
+tmn	GROUP BY id
+tmq	GROUP BY ""
+
+statement ok
+DETACH old
 
 statement ok
 ATTACH '{TEST_DIR}/empty_pivot_group.db' AS old
@@ -78,6 +127,24 @@ SELECT * FROM old.pvc, old.tmc()
 ----
 42	42
 
+# the definitions that the checkpoint wrote keep the empty group
+query II
+SELECT view_name, regexp_extract(sql, 'GROUP BY [^)]*') FROM duckdb_views()
+WHERE database_name = 'old' AND NOT internal ORDER BY ALL
+----
+pvc	GROUP BY ""
+pvk	GROUP BY id, ""
+qv	GROUP BY ""
+
+query II
+SELECT function_name, regexp_extract(macro_definition, 'GROUP BY [^)]*') FROM duckdb_functions()
+WHERE database_name = 'old' ORDER BY ALL
+----
+smc	GROUP BY ""
+tmc	GROUP BY ""
+tmn	GROUP BY id
+tmq	GROUP BY ""
+
 statement error
 SELECT * FROM old.tmq('old.p')
 ----
@@ -89,9 +156,50 @@ DETACH old
 # data/storage/empty_pivot_group_wal_v2_0_0.db.gz was checkpointed with the table keep and the row 42. Its WAL holds
 # an INSERT of 1, a view with the PIVOT in a CTE that is never read, an INSERT of 43, the table macro that binds
 # the PIVOT, and a table later
+# The two files were written by these statements
+# CREATE TABLE keep AS SELECT 42 AS x
+# CREATE TABLE p AS SELECT * FROM (VALUES (1, 'x', 10), (1, 'y', 20), (2, 'x', 30)) v(id, k, n)
+# CHECKPOINT
+# PRAGMA disable_checkpoint_on_shutdown
+# INSERT INTO keep VALUES (1)
+# CREATE VIEW pvc AS WITH c AS (SELECT * FROM (PIVOT p ON k IN ('x', 'y') USING sum(n) GROUP BY '')) SELECT 42 AS a
+# INSERT INTO keep VALUES (43)
+# CREATE MACRO tmq(t) AS TABLE SELECT * FROM (PIVOT query_table(t) ON k IN ('x', 'y') USING sum(n) GROUP BY '')
+# CREATE TABLE later AS SELECT 1 AS z
 unzip data/storage/empty_pivot_group_wal_v2_0_0.db.gz {TEST_DIR}/empty_pivot_group_wal.db
 
 unzip data/storage/empty_pivot_group_wal_v2_0_0.db.wal.gz {TEST_DIR}/empty_pivot_group_wal.db.wal
+
+# a read-only attach replays the log as well
+statement ok
+ATTACH '{TEST_DIR}/empty_pivot_group_wal.db' AS wal (READ_ONLY)
+
+query I
+SELECT x FROM wal.keep ORDER BY x
+----
+1
+42
+43
+
+query II
+SELECT * FROM wal.pvc, wal.later
+----
+42	1
+
+query II
+SELECT view_name, regexp_extract(sql, 'GROUP BY [^)]*') FROM duckdb_views()
+WHERE database_name = 'wal' AND NOT internal
+----
+pvc	GROUP BY ""
+
+query II
+SELECT function_name, regexp_extract(macro_definition, 'GROUP BY [^)]*') FROM duckdb_functions()
+WHERE database_name = 'wal'
+----
+tmq	GROUP BY ""
+
+statement ok
+DETACH wal
 
 statement ok
 ATTACH '{TEST_DIR}/empty_pivot_group_wal.db' AS wal
@@ -131,3 +239,16 @@ query II
 SELECT * FROM wal.pvc, wal.later
 ----
 42	1
+
+# the replayed definitions are stored with the empty group
+query II
+SELECT view_name, regexp_extract(sql, 'GROUP BY [^)]*') FROM duckdb_views()
+WHERE database_name = 'wal' AND NOT internal
+----
+pvc	GROUP BY ""
+
+query II
+SELECT function_name, regexp_extract(macro_definition, 'GROUP BY [^)]*') FROM duckdb_functions()
+WHERE database_name = 'wal'
+----
+tmq	GROUP BY ""

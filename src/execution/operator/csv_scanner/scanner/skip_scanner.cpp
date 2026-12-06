@@ -20,6 +20,18 @@ void SkipResult::QuotedNewLine(SkipResult &result) {
 	result.quoted_new_line = true;
 }
 
+void SkipResult::SetQuoted(SkipResult &result, const idx_t quoted_position) {
+	if (result.states.WasState(CSVState::ESCAPE)) {
+		// A line break behind an escape character, or as the escape character, is inside the quoted value
+		const auto escape = result.state_machine.state_machine_options.escape.GetValue();
+		const auto escaped_byte = result.buffer_ptr[quoted_position];
+		if (escape == '\n' || escape == '\r' || escaped_byte == '\n' || escaped_byte == '\r') {
+			result.quoted_new_line = true;
+		}
+	}
+	ScannerResult::SetQuoted(result, quoted_position);
+}
+
 void SkipResult::SetComment(SkipResult &result, idx_t buffer_pos) {
 	// The rule of the sniffer, which counts the lines to skip: a comment behind a delimiter does not start the line
 	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER)) {
@@ -60,6 +72,7 @@ SkipScanner::SkipScanner(shared_ptr<CSVBufferManager> buffer_manager, const shar
                          shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip)
     : BaseScanner(std::move(buffer_manager), state_machine, std::move(error_handler)),
       result(states, *state_machine, rows_to_skip) {
+	result.buffer_ptr = buffer_handle_ptr;
 }
 
 SkipResult &SkipScanner::ParseChunk() {
@@ -119,6 +132,7 @@ void SkipScanner::FinalizeChunkProcess() {
 		if (cur_buffer_handle) {
 			iterator.pos.buffer_pos = 0;
 			buffer_handle_ptr = cur_buffer_handle->Ptr();
+			result.buffer_ptr = buffer_handle_ptr;
 			if (!invalid_line) {
 				Process(result);
 			}

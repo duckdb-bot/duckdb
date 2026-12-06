@@ -1485,6 +1485,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 		result.last_position.buffer_pos--;
 	}
 	if (result.comment && !open_comment && result.cur_col_id == 0 && result.last_position.buffer_pos >= 2 &&
+	    result.position_before_comment + 1 == result.last_position.buffer_pos &&
 	    state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON &&
 	    previous_buffer[result.last_position.buffer_pos - 2] == '\r' &&
 	    previous_buffer[result.last_position.buffer_pos - 1] ==

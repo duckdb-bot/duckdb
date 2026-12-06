@@ -24,6 +24,7 @@
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/tableref/column_data_ref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
@@ -334,7 +335,8 @@ class PartitionPathBinder : public ExpressionBinder {
 public:
 	PartitionPathBinder(Binder &binder, ClientContext &context, const vector<Identifier> &names,
 	                    const vector<LogicalType> &types, const vector<idx_t> &partition_columns)
-	    : ExpressionBinder(binder, context), names(names), types(types), partition_columns(partition_columns) {
+	    : ExpressionBinder(binder, context), names(names), types(types), partition_columns(partition_columns),
+	      method_binder(Binder::CreateBinder(context, binder)) {
 		target_type = LogicalType::VARCHAR;
 	}
 
@@ -348,6 +350,15 @@ protected:
 			return BindResult(BinderException::Unsupported(expr, "cannot use subquery in PARTITION_PATH"));
 		case ExpressionClass::COLUMN_REF:
 			return BindColumnReference(expr.Cast<ColumnRefExpression>());
+		case ExpressionClass::FUNCTION: {
+			auto &function = expr.Cast<FunctionExpression>();
+			if (!IsUnnestFunction(function.FunctionName())) {
+				// a method call takes its column from the partition columns, not from the tables of the query
+				ColumnQualifier qualifier(*method_binder);
+				qualifier.QualifyFunction(function);
+			}
+			return ExpressionBinder::BindExpression(expr_ptr, depth, root_expression);
+		}
 		default:
 			return ExpressionBinder::BindExpression(expr_ptr, depth, root_expression);
 		}
@@ -381,6 +392,8 @@ private:
 	const vector<Identifier> &names;
 	const vector<LogicalType> &types;
 	const vector<idx_t> &partition_columns;
+	//! A binder without the tables of the query
+	shared_ptr<Binder> method_binder;
 };
 
 BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &function, CopyToType copy_to_type) {

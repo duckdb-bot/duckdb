@@ -140,6 +140,147 @@ SELECT count(*) FROM no_flush_db.t
 statement ok
 DETACH no_flush_db
 
+# the same WAL with one changed byte in the checksum of the flush behind the row group entry, and with the flush as
+# it was behind that. A complete frame that does not match its checksum is no torn end of the WAL, so the scan for a
+# commit behind the entry fails as the replay does at such a frame
+statement ok
+COPY (SELECT content[:366] || '\x18'::BLOB || content[368:] || content[359:]
+      FROM read_blob('{TEST_DIR}/wal_row_group_whole.wal'))
+TO '{TEST_DIR}/wal_row_group_bad_flush.wal' (FORMAT BLOB)
+
+query I
+SELECT size FROM read_blob('{TEST_DIR}/wal_row_group_bad_flush.wal')
+----
+400
+
+unzip data/storage/corrupt/wal_list_type_without_type_info.db.gz {TEST_DIR}/wal_row_group_bad_flush.db
+
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/wal_row_group_bad_flush.wal'))
+TO '{TEST_DIR}/wal_row_group_bad_flush.db.wal' (FORMAT BLOB)
+
+statement error
+ATTACH '{TEST_DIR}/wal_row_group_bad_flush.db' AS bad_flush_db (READ_ONLY)
+----
+<REGEX>:.*Failure while replaying WAL file.*does not match stored checksum.*
+
+# the READ_ONLY attach that fails changes neither the database file nor the WAL
+unzip data/storage/corrupt/wal_list_type_without_type_info.db.gz {TEST_DIR}/wal_row_group_untouched.db
+
+query I
+SELECT attached.content = untouched.content
+FROM read_blob('{TEST_DIR}/wal_row_group_bad_flush.db') attached,
+     read_blob('{TEST_DIR}/wal_row_group_untouched.db') untouched
+----
+true
+
+query I
+SELECT attached.content = untouched.content
+FROM read_blob('{TEST_DIR}/wal_row_group_bad_flush.db.wal') attached,
+     read_blob('{TEST_DIR}/wal_row_group_bad_flush.wal') untouched
+----
+true
+
+statement error
+ATTACH '{TEST_DIR}/wal_row_group_bad_flush.db' AS bad_flush_db
+----
+<REGEX>:.*Failure while replaying WAL file.*does not match stored checksum.*
+
+# the same WAL cut behind the flush with the changed byte. No flush lies behind the row group entry there, but the
+# changed frame is complete, and the replay never takes such a frame for the torn end of the WAL
+unzip data/storage/corrupt/wal_list_type_without_type_info.db.gz {TEST_DIR}/wal_row_group_bad_frame.db
+
+statement ok
+COPY (SELECT content[:379] FROM read_blob('{TEST_DIR}/wal_row_group_bad_flush.wal'))
+TO '{TEST_DIR}/wal_row_group_bad_frame.db.wal' (FORMAT BLOB)
+
+query I
+SELECT size FROM read_blob('{TEST_DIR}/wal_row_group_bad_frame.db.wal')
+----
+379
+
+statement error
+ATTACH '{TEST_DIR}/wal_row_group_bad_frame.db' AS bad_frame_db
+----
+<REGEX>:.*Failure while replaying WAL file.*does not match stored checksum.*
+
+# the same WAL with a frame of eight zero bytes behind the row group entry instead of the flush. The frame matches
+# its checksum, which is 5381 for zero bytes, and holds no entry type. No commit lies behind the row group entry
+unzip data/storage/corrupt/wal_list_type_without_type_info.db.gz {TEST_DIR}/wal_row_group_no_type.db
+
+statement ok
+COPY (SELECT content[:358] || '\x08\x00\x00\x00\x00\x00\x00\x00\x05\x15\x00\x00\x00\x00\x00\x00'::BLOB ||
+             repeat('\x00'::BLOB, 8)
+      FROM read_blob('{TEST_DIR}/wal_row_group_whole.wal'))
+TO '{TEST_DIR}/wal_row_group_no_type.db.wal' (FORMAT BLOB)
+
+query I
+SELECT size FROM read_blob('{TEST_DIR}/wal_row_group_no_type.db.wal')
+----
+382
+
+# and with the flush behind that frame. The scan for a commit skips the frame without a type and finds the flush
+unzip data/storage/corrupt/wal_list_type_without_type_info.db.gz {TEST_DIR}/wal_row_group_no_type_flush.db
+
+statement ok
+COPY (SELECT no_type.content || whole.content[359:]
+      FROM read_blob('{TEST_DIR}/wal_row_group_no_type.db.wal') no_type,
+           read_blob('{TEST_DIR}/wal_row_group_whole.wal') whole)
+TO '{TEST_DIR}/wal_row_group_no_type_flush.db.wal' (FORMAT BLOB)
+
+query I
+SELECT size FROM read_blob('{TEST_DIR}/wal_row_group_no_type_flush.db.wal')
+----
+403
+
+statement error
+ATTACH '{TEST_DIR}/wal_row_group_no_type_flush.db' AS no_type_flush_db
+----
+<REGEX>:.*Failure while replaying WAL file.*Failed to deserialize type LIST.*
+
+statement ok
+ATTACH '{TEST_DIR}/wal_row_group_no_type.db' AS no_type_db
+
+query I
+SELECT count(*) FROM no_type_db.t
+----
+0
+
+statement ok
+DETACH no_type_db
+
+# the same WAL with a frame of 2097152 zero bytes and the flush behind the row group entry. The buffer for that
+# frame cannot be allocated under a memory limit of 2MB, which is no torn end of the WAL either
+unzip data/storage/corrupt/wal_list_type_without_type_info.db.gz {TEST_DIR}/wal_row_group_large_frame.db
+
+statement ok
+COPY (SELECT content[:358] || '\x00\x00\x20\x00\x00\x00\x00\x00\x05\x15\x00\x00\x00\x00\x00\x00'::BLOB ||
+             repeat('\x00'::BLOB, 2097152) || content[359:]
+      FROM read_blob('{TEST_DIR}/wal_row_group_whole.wal'))
+TO '{TEST_DIR}/wal_row_group_large_frame.db.wal' (FORMAT BLOB)
+
+query I
+SELECT size FROM read_blob('{TEST_DIR}/wal_row_group_large_frame.db.wal')
+----
+2097547
+
+statement ok
+SET memory_limit = '2MB'
+
+statement error
+ATTACH '{TEST_DIR}/wal_row_group_large_frame.db' AS large_frame_db
+----
+<REGEX>:.*Failure while replaying WAL file.*failed to allocate data of size.*
+
+statement ok
+RESET memory_limit
+
+# without the limit the scan reads the frame and finds the flush behind it
+statement error
+ATTACH '{TEST_DIR}/wal_row_group_large_frame.db' AS large_frame_db
+----
+<REGEX>:.*Failure while replaying WAL file.*Failed to deserialize type LIST.*
+
 # the first WAL with a version entry in front of its second commit, which no version writes there. The entry sets
 # another WAL version and then fails at a field that is not known
 unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_version_entry.db

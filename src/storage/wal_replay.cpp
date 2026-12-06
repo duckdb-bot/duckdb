@@ -257,6 +257,17 @@ public:
 		return deserialize_only;
 	}
 
+	//! Whether the entry was read in full and passed its checksum. Entries of WAL version 1 are not framed
+	bool IsVerified() const {
+		return data.get() != nullptr;
+	}
+
+	//! Whether an entry that was not replayed is a WAL_FLUSH. Reads only the type of the entry
+	bool IsFlush() {
+		deserializer.Begin();
+		return deserializer.ReadProperty<WALType>(100, "wal_type") == WALType::WAL_FLUSH;
+	}
+
 	static void ThrowVersionError(idx_t checkpoint_iteration, idx_t expected_checkpoint_iteration);
 
 protected:
@@ -480,6 +491,37 @@ void WriteAheadLogReplayer::MergeIntoRecoveryWAL(Connection &con, const ReplaySt
 	fs.RemoveFile(checkpoint_wal_path);
 }
 
+//! Whether a replay failure can be the torn end of the WAL
+static bool IsTornWAL(const DBConfig &config, const ErrorData &error) {
+	if (Settings::Get<DebugAbortOnWalFailureSetting>(config)) {
+		return false;
+	}
+	return error.Type() == ExceptionType::SERIALIZATION;
+}
+
+//! Whether a complete WAL_FLUSH entry lies at or behind the position, so that a commit would be lost by ending the
+//! replay there
+static bool HasCommitFrom(ReplayState &state, BufferedFileReader &reader, idx_t position) {
+	D_ASSERT(state.wal_version == 2 || state.wal_version == 3);
+	reader.Seek(position);
+	while (!reader.Finished()) {
+		bool entry_verified = false;
+		try {
+			auto deserializer = WriteAheadLogDeserializer::GetEntryDeserializer(state, reader, true);
+			entry_verified = true;
+			if (deserializer.IsFlush()) {
+				return true;
+			}
+		} catch (std::exception &) {
+			if (!entry_verified) {
+				// the entries that can be read end here
+				return false;
+			}
+		}
+	}
+	return false;
+}
+
 unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle> handle, WALReplayState replay_state) {
 	auto &database = storage_manager.GetAttached();
 	Connection con(database.GetDatabase());
@@ -500,13 +542,19 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 	idx_t last_wal_flush_end = 0;
 	idx_t checkpoint_truncate_offset = 0;
 	idx_t last_wal_flush_row_group_blocks = 0;
+	bool entry_verified = false;
+	// the WAL version that the current entry is read with, a version entry changes the version of the state
+	idx_t entry_wal_version = checkpoint_state.wal_version;
 	try {
 		idx_t replay_entry_count = 0;
 		while (true) {
 			replay_entry_count++;
+			entry_verified = false;
+			entry_wal_version = checkpoint_state.wal_version;
 			// read the current entry (deserialize only)
 			checkpoint_state.current_position = reader.CurrentOffset();
 			auto deserializer = WriteAheadLogDeserializer::GetEntryDeserializer(checkpoint_state, reader, true);
+			entry_verified = deserializer.IsVerified();
 			auto is_wal_flush = deserializer.ReplayEntry();
 			if (checkpoint_state.checkpoint_position.IsValid() && !checkpoint_state.checkpoint_end_position.IsValid()) {
 				checkpoint_state.checkpoint_end_position = reader.CurrentOffset();
@@ -528,8 +576,15 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 		}
 	} catch (std::exception &ex) { // LCOV_EXCL_START
 		ErrorData error(ex);
-		// ignore serialization exceptions - they signal a torn WAL
-		if (Settings::Get<DebugAbortOnWalFailureSetting>(config) || error.Type() != ExceptionType::SERIALIZATION) {
+		// a serialization exception signals a torn WAL and is ignored
+		bool is_torn = IsTornWAL(config, error);
+		if (is_torn && entry_verified) {
+			// an entry that passed its checksum is not torn, it is only dropped when no commit lies behind it
+			ReplayState scan_state(database, *con.context, replay_state);
+			scan_state.wal_version = entry_wal_version;
+			is_torn = !HasCommitFrom(scan_state, reader, checkpoint_state.current_position.GetIndex());
+		}
+		if (!is_torn) {
 			con.Rollback();
 			error.Throw("Failure while replaying WAL file \"" + wal_path + "\": ");
 		}
@@ -663,8 +718,10 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 	bool all_succeeded = false;
 	try {
 		while (wal_reader.CurrentOffset() < last_wal_flush_end) {
+			entry_verified = false;
 			// read the current entry
 			auto deserializer = WriteAheadLogDeserializer::GetEntryDeserializer(state, wal_reader);
+			entry_verified = deserializer.IsVerified();
 			if (deserializer.ReplayEntry()) {
 				con.Commit();
 
@@ -689,10 +746,10 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 		// exception thrown in WAL replay: rollback
 		con.Query("ROLLBACK");
 		ErrorData error(ex);
-		// serialization failure means a truncated WAL
+		// serialization failure means a truncated WAL, unless the entry passed its checksum
 		// these failures are ignored unless abort_on_wal_failure is true
 		// other failures always result in an error
-		if (Settings::Get<DebugAbortOnWalFailureSetting>(config) || error.Type() != ExceptionType::SERIALIZATION) {
+		if (entry_verified || !IsTornWAL(config, error)) {
 			error.Throw("Failure while replaying WAL file \"" + wal_path + "\": ");
 		}
 	} catch (...) {

@@ -1,0 +1,134 @@
+# name: test/sql/storage/corrupt/wal_unreadable_entry.test
+# description: A WAL entry that passes its checksum and cannot be deserialized fails the replay
+# group: [corrupt]
+
+require vector_size 2048
+
+# the test runner sets this, and then a torn WAL is an error as well
+statement ok
+SET debug_abort_on_wal_failure = false
+
+# the database holds keep with the row 42, the WAL of 2.0.1 holds an INSERT of 1, CREATE VIEW v AS SELECT 7 AS i,
+# an INSERT of 43 and CREATE TABLE later AS SELECT 1 AS z
+unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_intact_entry.db
+
+unzip data/storage/corrupt/wal_unreadable_entry_intact.db.wal.gz {TEST_DIR}/wal_intact_entry.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/wal_intact_entry.db' AS intact_db
+
+query I
+SELECT * FROM intact_db.keep ORDER BY x
+----
+1
+42
+43
+
+query II
+SELECT * FROM intact_db.v, intact_db.later
+----
+7	1
+
+statement ok
+DETACH intact_db
+
+# the same WAL with the expression class of the constant of the view changed to a value that no version defines, and
+# with the checksum of the changed entry
+unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_unreadable_entry.db
+
+unzip data/storage/corrupt/wal_unreadable_entry.db.wal.gz {TEST_DIR}/wal_unreadable_entry.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_unreadable_entry.db' AS unreadable_db
+----
+<REGEX>:.*Failure while replaying WAL file.*Unsupported type for deserialization of ParsedExpression.*
+
+# the WAL is kept with the commits behind the entry, so the next attempt fails the same way
+statement error
+ATTACH '{TEST_DIR}/wal_unreadable_entry.db' AS unreadable_db
+----
+<REGEX>:.*Failure while replaying WAL file.*Unsupported type for deserialization of ParsedExpression.*
+
+statement error
+ATTACH '{TEST_DIR}/wal_unreadable_entry.db' AS unreadable_db (READ_ONLY)
+----
+<REGEX>:.*Failure while replaying WAL file.*Unsupported type for deserialization of ParsedExpression.*
+
+# a row group entry is deserialized when the WAL is scanned for its last commit
+unzip data/storage/corrupt/wal_list_type_without_type_info.db.gz {TEST_DIR}/wal_unreadable_row_group.db
+
+unzip data/storage/corrupt/wal_list_type_without_type_info.db.wal.gz {TEST_DIR}/wal_unreadable_row_group.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_unreadable_row_group.db' AS unreadable_db
+----
+<REGEX>:.*Failure while replaying WAL file.*Failed to deserialize type LIST.*
+
+# the first WAL with a version entry in front of its second commit, which no version writes there. The entry sets
+# another WAL version and then fails at a field that is not known
+unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_version_entry.db
+
+unzip data/storage/corrupt/wal_unreadable_entry_version.db.wal.gz {TEST_DIR}/wal_version_entry.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_version_entry.db' AS version_db
+----
+<REGEX>:.*Failure while replaying WAL file.*expected end of object.*
+
+# the first WAL cut short inside the entries of its last commit is a torn WAL, the commits before it are replayed
+unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_torn_entry.db
+
+unzip data/storage/corrupt/wal_unreadable_entry_torn.db.wal.gz {TEST_DIR}/wal_torn_entry.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/wal_torn_entry.db' AS torn_db
+
+query I
+SELECT * FROM torn_db.keep ORDER BY x
+----
+1
+42
+43
+
+query I
+SELECT * FROM torn_db.v
+----
+7
+
+statement error
+SELECT * FROM torn_db.later
+----
+<REGEX>:.*Catalog Error.*Table with name later does not exist.*
+
+statement ok
+DETACH torn_db
+
+# the first WAL with a copy of the view entry behind its last commit, without the terminator of the entry and with
+# its checksum. No commit lies behind the entry, so it is dropped as a torn entry is
+unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_uncommitted_entry.db
+
+unzip data/storage/corrupt/wal_unreadable_entry_uncommitted.db.wal.gz {TEST_DIR}/wal_uncommitted_entry.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/wal_uncommitted_entry.db' AS uncommitted_db
+
+query I
+SELECT * FROM uncommitted_db.keep ORDER BY x
+----
+1
+42
+43
+
+query II
+SELECT * FROM uncommitted_db.v, uncommitted_db.later
+----
+7	1
+
+statement ok
+DETACH uncommitted_db
+
+# the instance is still usable
+query I
+SELECT 42
+----
+42

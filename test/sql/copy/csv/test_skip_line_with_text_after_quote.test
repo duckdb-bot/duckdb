@@ -353,3 +353,98 @@ r1	1
 r2	2
 x y	3
 r4	4
+
+# a line break behind an escape character is inside the quoted value, such a line is not passed over
+# the rows behind it come back all or not at all
+statement ok
+COPY (FROM csv_lines(['"note\', '"x y",1', 'abc,2', 'abc,3']))
+TO '{TEST_DIR}/skip_escaped_line_break.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) IN (0, 3)
+FROM read_csv('{TEST_DIR}/skip_escaped_line_break.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = '\');
+----
+true
+
+statement error
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_escaped_line_break.csv', header = false, skip = 1, quote = '"', escape = '\');
+----
+It was not possible to automatically detect the CSV parsing types
+
+query I
+SELECT count(*) IN (0, 3)
+FROM read_csv('{TEST_DIR}/skip_escaped_line_break.csv', header = false, skip = 1, quote = '"', escape = '\',
+	ignore_errors = true);
+----
+true
+
+query I
+SELECT count(*) IN (0, 3)
+FROM read_csv('{TEST_DIR}/skip_escaped_line_break.csv', header = true, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = '\');
+----
+true
+
+statement ok
+CREATE TABLE skip_escaped_copy(s VARCHAR, n BIGINT);
+
+statement ok
+COPY skip_escaped_copy FROM '{TEST_DIR}/skip_escaped_line_break.csv'
+(HEADER false, SKIP 1, AUTO_DETECT false, DELIM ',', QUOTE '"', ESCAPE '\');
+
+query I
+SELECT count(*) IN (0, 3) FROM skip_escaped_copy;
+----
+true
+
+# the quoted value goes on in a second line that ends in text
+statement ok
+COPY (FROM csv_lines(['"exported \', 'on 2026" by x', 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_escaped_two_lines.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) IN (0, 3)
+FROM read_csv('{TEST_DIR}/skip_escaped_two_lines.csv', header = false, skip = 2, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = '\');
+----
+true
+
+# the escape character is the last byte of a buffer and the line break the first byte of the next buffer
+statement ok
+COPY (FROM csv_lines(['"' || repeat('x', 14) || '\', '"x y",1', 'abc,2']))
+TO '{TEST_DIR}/skip_escape_at_buffer_end.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) IN (0, 2)
+FROM read_csv('{TEST_DIR}/skip_escape_at_buffer_end.csv', header = false, skip = 1, buffer_size = 16,
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = '\');
+----
+true
+
+# an escape character that is itself a line break
+statement ok
+COPY (FROM csv_lines(['"note', 'x "y" z,1', 'abc,2', 'abc,3']))
+TO '{TEST_DIR}/skip_line_break_as_escape.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) IN (0, 3)
+FROM read_csv('{TEST_DIR}/skip_line_break_as_escape.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = chr(10), new_line = '\n');
+----
+true
+
+# an escaped quote is no line break, a line with text after its closing quote is passed over
+statement ok
+COPY (FROM csv_lines(['"a \"b\" c" d', 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_escaped_quotes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_escaped_quotes.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = '\') ORDER BY n;
+----
+abc	1
+x y	2
+abc	3

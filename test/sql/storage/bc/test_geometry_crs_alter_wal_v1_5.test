@@ -2,7 +2,7 @@
 # description: A WAL of v1.5 with rows behind an ALTER TABLE that names a GEOMETRY coordinate system is replayed
 # group: [bc]
 
-# data/storage/geometry_crs_alter_wal_v1_5_0.db.gz and .db.wal.gz were written by DuckDB 1.5.6 at storage version
+# data/storage/geometry_crs_alter_wal_v1_5.db.gz and .db.wal.gz were written by DuckDB 1.5.6 at storage version
 # v1.5.0. That release writes the type of an ALTER TABLE entry without the coordinate system of a GEOMETRY and the
 # rows of a later INSERT with it, so the replayed table has a plain GEOMETRY where the rows name a coordinate system
 # The file was written by these statements, with a checkpoint before the first ALTER TABLE and none behind it
@@ -46,9 +46,9 @@
 # CREATE TABLE later AS SELECT 1 AS z
 require vector_size 2048
 
-unzip data/storage/geometry_crs_alter_wal_v1_5_0.db.gz {TEST_DIR}/geometry_crs_alter_wal_ro.db
+unzip data/storage/geometry_crs_alter_wal_v1_5.db.gz {TEST_DIR}/geometry_crs_alter_wal_ro.db
 
-unzip data/storage/geometry_crs_alter_wal_v1_5_0.db.wal.gz {TEST_DIR}/geometry_crs_alter_wal_ro.db.wal
+unzip data/storage/geometry_crs_alter_wal_v1_5.db.wal.gz {TEST_DIR}/geometry_crs_alter_wal_ro.db.wal
 
 # a read-only attach replays the WAL in memory
 statement ok
@@ -74,9 +74,9 @@ SELECT z FROM ro.later
 statement ok
 DETACH ro
 
-unzip data/storage/geometry_crs_alter_wal_v1_5_0.db.gz {TEST_DIR}/geometry_crs_alter_wal.db
+unzip data/storage/geometry_crs_alter_wal_v1_5.db.gz {TEST_DIR}/geometry_crs_alter_wal.db
 
-unzip data/storage/geometry_crs_alter_wal_v1_5_0.db.wal.gz {TEST_DIR}/geometry_crs_alter_wal.db.wal
+unzip data/storage/geometry_crs_alter_wal_v1_5.db.wal.gz {TEST_DIR}/geometry_crs_alter_wal.db.wal
 
 statement ok
 ATTACH '{TEST_DIR}/geometry_crs_alter_wal.db' AS old
@@ -166,3 +166,65 @@ query I
 SELECT count(*) FROM old.added WHERE g IS NOT NULL
 ----
 3
+
+# data/storage/geometry_crs_alter_wal_row_groups_v1_5.db.gz and .db.wal.gz were written by DuckDB 1.5.6 at storage
+# version v1.5.0 by these statements, with no checkpoint behind the ALTER TABLE
+# CREATE TABLE t (i INTEGER)
+# INSERT INTO t VALUES (1)
+# CHECKPOINT
+# ALTER TABLE t ADD COLUMN g GEOMETRY('OGC:CRS84')
+# INSERT INTO t VALUES (2, 'POINT(1 2)')
+# INSERT INTO t SELECT range, 'POINT(3 4)' FROM range(3, 160003)
+# INSERT INTO t VALUES (160003, 'POINT(5 6)')
+# The WAL holds the two single rows as INSERT entries and the 160000 rows between them as row group data
+unzip data/storage/geometry_crs_alter_wal_row_groups_v1_5.db.gz {TEST_DIR}/geometry_crs_row_groups_ro.db
+
+unzip data/storage/geometry_crs_alter_wal_row_groups_v1_5.db.wal.gz {TEST_DIR}/geometry_crs_row_groups_ro.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_crs_row_groups_ro.db' AS bulk_ro (READ_ONLY)
+
+query TIII
+SELECT g::VARCHAR, count(*), min(i), max(i) FROM bulk_ro.t GROUP BY ALL ORDER BY min(i)
+----
+NULL	1	1	1
+POINT (1 2)	1	2	2
+POINT (3 4)	160000	3	160002
+POINT (5 6)	1	160003	160003
+
+statement ok
+DETACH bulk_ro
+
+unzip data/storage/geometry_crs_alter_wal_row_groups_v1_5.db.gz {TEST_DIR}/geometry_crs_row_groups.db
+
+unzip data/storage/geometry_crs_alter_wal_row_groups_v1_5.db.wal.gz {TEST_DIR}/geometry_crs_row_groups.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_crs_row_groups.db' AS bulk
+
+# the rows are read once from the replayed WAL and once from the checkpointed file
+loop pass 0 2
+
+query TIII
+SELECT g::VARCHAR, count(*), min(i), max(i) FROM bulk.t GROUP BY ALL ORDER BY min(i)
+----
+NULL	1	1	1
+POINT (1 2)	1	2	2
+POINT (3 4)	160000	3	160002
+POINT (5 6)	1	160003	160003
+
+query T
+SELECT DISTINCT typeof(g) FROM bulk.t
+----
+GEOMETRY
+
+statement ok
+CHECKPOINT bulk
+
+statement ok
+DETACH bulk
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_crs_row_groups.db' AS bulk
+
+endloop

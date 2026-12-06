@@ -222,7 +222,9 @@ TEST_CASE("Test WAL insert entry whose GEOMETRY has a coordinate system that the
 	result = con.Query("SELECT g::GEOMETRY('OGC:CRS84') IS NULL FROM replayed.t ORDER BY i");
 	REQUIRE(CHECK_COLUMN(result, 0, {true, true}));
 	// the primary key holds the replayed rows
-	REQUIRE_FAIL(con.Query("INSERT INTO replayed.t VALUES (3, 'POINT(1 2)')"));
+	result = con.Query("INSERT INTO replayed.t VALUES (3, 'POINT(1 2)')");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(StringUtil::Lower(result->GetError()), "duplicate key"));
 	REQUIRE_NO_FAIL(con.Query("DETACH replayed"));
 	DeleteDatabase(storage_database);
 }

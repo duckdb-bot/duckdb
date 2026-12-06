@@ -4,8 +4,14 @@
 
 require vector_size 2048
 
-# the table is t(i INTEGER, g GEOMETRY('OGC:CRS84')), the chunk of the INSERT in the WAL is
-# (INTEGER, GEOMETRY('OGC:CRS83'))
+# data/storage/corrupt/wal_insert_chunk_geometry_crs.db.gz and .db.wal.gz were written by DuckDB 1.5.6 at storage
+# version v1.5.0 by these statements, with no checkpoint behind the second INSERT
+# CREATE TABLE t (i INTEGER, g GEOMETRY('OGC:CRS84'))
+# INSERT INTO t VALUES (1, 'POINT(0 0)')
+# CHECKPOINT
+# INSERT INTO t VALUES (2, 'POINT(1 2)')
+# One byte of the INSERT entry in the WAL was then changed and the checksum of the entry written again, so the table
+# is t(i INTEGER, g GEOMETRY('OGC:CRS84')) and the chunk of the INSERT in the WAL is (INTEGER, GEOMETRY('OGC:CRS83'))
 unzip data/storage/corrupt/wal_insert_chunk_geometry_crs.db.gz {TEST_DIR}/wal_insert_chunk_geometry_crs.db
 
 unzip data/storage/corrupt/wal_insert_chunk_geometry_crs.db.wal.gz {TEST_DIR}/wal_insert_chunk_geometry_crs.db.wal
@@ -15,8 +21,15 @@ ATTACH '{TEST_DIR}/wal_insert_chunk_geometry_crs.db' AS corrupt_db
 ----
 Corrupt WAL: insert chunk does not match the columns of the table
 
-# the table is t(x) with a GEOMETRY that has extension type information, the chunk of the INSERT in the WAL has
-# a GEOMETRY with other extension type information
+# data/storage/corrupt/wal_insert_chunk_extension_type.db.gz and .db.wal.gz were written by DuckDB 2.0.1 at its
+# default storage version, v2.0.0, by these statements, with no checkpoint behind the INSERT
+# CREATE TABLE t AS SELECT min(g) EXPORT_STATE AS x FROM (SELECT 'POINT(0 0)'::GEOMETRY AS g)
+# CHECKPOINT
+# INSERT INTO t SELECT min(g) EXPORT_STATE FROM (SELECT 'POINT(1 2)'::GEOMETRY AS g)
+# The state of min over a GEOMETRY is a GEOMETRY whose extension type information names the aggregate. Two bytes of
+# the INSERT entry in the WAL were then changed and the checksum of the entry written again, so the table is t(x)
+# with a GEOMETRY that has extension type information and the chunk of the INSERT in the WAL has a GEOMETRY with
+# other extension type information, that of max
 unzip data/storage/corrupt/wal_insert_chunk_extension_type.db.gz {TEST_DIR}/wal_insert_chunk_extension_type.db
 
 unzip data/storage/corrupt/wal_insert_chunk_extension_type.db.wal.gz {TEST_DIR}/wal_insert_chunk_extension_type.db.wal

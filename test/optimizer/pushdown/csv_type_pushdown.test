@@ -593,6 +593,60 @@ SELECT * FROM type_pushdown_sink ORDER BY i;
 1.0	3
 2.0	1
 
+# a later integer beyond the detected BIGINT fails in the reader, main and 2.0.x return 1.2345678901234567e+19
+statement error
+SELECT max(n) FROM (
+	SELECT n::DOUBLE AS n FROM read_csv('{TEST_DIR}/type_pushdown_late_integer.csv', sample_size = 2048)
+);
+----
+Could not convert string "12345678901234567890" to 'BIGINT'
+
+# the cast converts the DOUBLE that the column is detected as, main and 2.0.x return 12345678901234567.89
+query I
+SELECT amount::DECIMAL(38,2) FROM read_csv('{TEST_DIR}/type_pushdown_digits.csv') ORDER BY 1;
+----
+0.10
+12345678901234567.68
+
+# a later 10.5 is read into the detected BIGINT as 11, main and 2.0.x return 10.5 and 11.0
+query I
+SELECT n FROM (
+	SELECT n::DOUBLE AS n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+) ORDER BY n LIMIT 2 OFFSET 10;
+----
+11.0
+11.0
+
+# a later time of day is not read into the detected DATE, main and 2.0.x return 2024-01-31 10:00:00
+query I
+SELECT max(day) FROM (
+	SELECT day::TIMESTAMP AS day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+);
+----
+2024-01-31 00:00:00
+
+# in a set operation only day is read as the common type, main and 2.0.x return 10.5 with this time of day
+query II
+SELECT n, day FROM (
+	SELECT n::DOUBLE AS n, day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+	UNION ALL SELECT 0.25::DOUBLE, TIMESTAMP '2000-01-01 00:00:00'
+) ORDER BY day DESC, n DESC LIMIT 1;
+----
+11.0	2024-01-31 10:00:00
+
+# a cast between integer types or of a column of text stays with the reader, ignore_errors skips what it cannot read
+foreach column_type BIGINT VARCHAR
+
+query II
+SELECT count(*), max(n) FROM (
+	SELECT n::UTINYINT AS n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', ignore_errors = true,
+	    types = {'n': '{column_type}'})
+);
+----
+256	255
+
+endloop
+
 # a column of text is read as the target type with the options of the reader
 statement ok
 COPY (SELECT line FROM (VALUES (0, 'x'), (1, '2,5'), (2, '1,25')) t(n, line) ORDER BY n)
@@ -685,3 +739,11 @@ SELECT * FROM type_pushdown_json_restored ORDER BY j::VARCHAR;
 1.50
 12345678901234567.89
 1e3
+
+# a cast to JSON that the query writes converts the detected DOUBLE, main and 2.0.x return the text of the file
+query I
+SELECT j::JSON FROM read_csv('{TEST_DIR}/type_pushdown_json_numbers.csv') ORDER BY 1;
+----
+1.5
+1000.0
+12345678901234568.0

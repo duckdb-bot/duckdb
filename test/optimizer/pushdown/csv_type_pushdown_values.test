@@ -116,6 +116,15 @@ SELECT id, x::BIGINT FROM read_csv(['{TEST_DIR}/cast_values_integers.csv', '{TES
 6	2
 7	4
 
+# a cast to VARIANT holds the values in the type of the column
+query II
+SELECT id, variant_typeof(v) FROM (
+	SELECT id, x::VARIANT AS v FROM read_csv('{TEST_DIR}/cast_values_integers.csv', delim = '|')
+) ORDER BY id;
+----
+6	INT64
+7	INT64
+
 # an integer that a DOUBLE column does not hold exactly is cast as the column holds it
 statement ok
 COPY (SELECT line FROM (VALUES (0, 'id|x'), (1, '1|0.5'), (2, '2|9007199254740993')) t(i, line) ORDER BY i)
@@ -216,6 +225,18 @@ SELECT x, coalesce(x, 0.25::DOUBLE) AS y FROM read_csv('{TEST_DIR}/cast_values_d
 3.0	3.0
 4.0	4.0
 7.0	7.0
+
+# the labels of an ENUM that is created from a query are the text of the values as well
+statement ok
+CREATE TYPE cast_values_labels AS ENUM (
+	SELECT x FROM read_csv('{TEST_DIR}/cast_values_separators.csv', delim = '|', decimal_separator = ',',
+	    thousands = '.')
+);
+
+query I
+SELECT enum_range(NULL::cast_values_labels);
+----
+[2.5, -2.5, 1234.5, 7.0]
 
 # given types, a DECIMAL rounds half away from zero and a FLOAT half to even
 query II

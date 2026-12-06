@@ -1,0 +1,393 @@
+# name: test/sql/copy/csv/test_skip_unreadable_row.test
+# description: A row to skip that the dialect cannot read is passed over as one line
+# group: [csv]
+
+# a line to skip with a quote that is not closed, the quote of a later row would close it
+statement ok
+COPY (SELECT unnest(['"open', 'abc,1', 'abc,2', '"x y",3', 'abc,4']) AS line) TO '{TEST_DIR}/skip_open.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_open.csv', header = false, skip = 1) ORDER BY ALL;
+----
+abc	1
+abc	2
+abc	4
+x y	3
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_open.csv', header = false, skip = 1, ignore_errors = true) ORDER BY ALL;
+----
+abc	1
+abc	2
+abc	4
+x y	3
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_open.csv', header = false, skip = 1, quote = '"') ORDER BY ALL;
+----
+abc	1
+abc	2
+abc	4
+x y	3
+
+query II
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_open.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY ALL;
+----
+abc	1
+abc	2
+abc	4
+x y	3
+
+query IT
+SELECT SkipRows, Quote FROM sniff_csv('{TEST_DIR}/skip_open.csv', header = false, skip = 1);
+----
+1	"
+
+statement ok
+CREATE TABLE skip_open_copy(s VARCHAR, n BIGINT);
+
+statement ok
+COPY skip_open_copy FROM '{TEST_DIR}/skip_open.csv' (HEADER false, SKIP 1);
+
+query II
+SELECT * FROM skip_open_copy ORDER BY ALL;
+----
+abc	1
+abc	2
+abc	4
+x y	3
+
+# the quote is behind a delimiter, and no later row has a quote
+statement ok
+COPY (SELECT unnest(['title,"open', 'abc,1', 'abc,2']) AS line) TO '{TEST_DIR}/skip_open_to_the_end.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_open_to_the_end.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY ALL;
+----
+abc	1
+abc	2
+
+# a quoted value over two lines with text behind it is two lines to skip
+statement ok
+COPY (SELECT unnest(['"Report', 'of 2026" x', 'abc,1', '"x y",2']) AS line) TO '{TEST_DIR}/skip_two_lines.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_two_lines.csv', header = false, skip = 2) ORDER BY ALL;
+----
+abc	1
+x y	2
+
+query II
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_two_lines.csv', header = false, skip = 2, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY ALL;
+----
+abc	1
+x y	2
+
+# a quoted value over two lines that the dialect reads is one row to skip, as before
+statement ok
+COPY (SELECT unnest(['"Report', 'of 2026"', 'abc,1', '"x y",2', 'abc,3']) AS line)
+TO '{TEST_DIR}/skip_quoted_two_lines.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_quoted_two_lines.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY ALL;
+----
+abc	1
+abc	3
+x y	2
+
+# rows that the dialect reads in front of the row, a comment line is no row to skip
+statement ok
+COPY (SELECT unnest(['title', '# note', '"open', 'abc,1', '"x y",2', 'abc,3']) AS line)
+TO '{TEST_DIR}/skip_title_comment_open.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_title_comment_open.csv', header = false, skip = 2, comment = '#')
+ORDER BY ALL;
+----
+abc	1
+abc	3
+x y	2
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_title_comment_open.csv', header = false, skip = 3, comment = '#')
+ORDER BY ALL;
+----
+abc	3
+x y	2
+
+# a comment line behind the row is no row to skip either
+statement ok
+COPY (SELECT unnest(['"open', '# note', 'abc,1', '"x y",2', 'abc,3']) AS line)
+TO '{TEST_DIR}/skip_open_comment.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_open_comment.csv', header = false, skip = 2, comment = '#') ORDER BY ALL;
+----
+abc	3
+x y	2
+
+# two such rows, one behind the other, and an empty line between them
+statement ok
+COPY (SELECT unnest(['"open', '"open again', 'abc,1', '"x y",2']) AS line) TO '{TEST_DIR}/skip_open_twice.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_open_twice.csv', header = false, skip = 2) ORDER BY ALL;
+----
+abc	1
+x y	2
+
+statement ok
+COPY (SELECT unnest(['"open', '', '"open again', 'abc,1', '"x y",2']) AS line)
+TO '{TEST_DIR}/skip_open_empty_open.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_open_empty_open.csv', header = false, skip = 3) ORDER BY ALL;
+----
+abc	1
+x y	2
+
+# two such rows behind a row that the dialect reads
+statement ok
+COPY (SELECT unnest(['title', '"open', '"open again', 'abc,1', '"x y",2']) AS line)
+TO '{TEST_DIR}/skip_title_open_twice.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_title_open_twice.csv', header = false, skip = 3) ORDER BY ALL;
+----
+abc	1
+x y	2
+
+# the header line behind the row names the columns
+statement ok
+COPY (SELECT unnest(['"open', 's,n', 'abc,1', '"x y",2']) AS line) TO '{TEST_DIR}/skip_open_header.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n FROM read_csv('{TEST_DIR}/skip_open_header.csv', header = true, skip = 1) ORDER BY ALL;
+----
+abc	1
+x y	2
+
+# a header line that the given dialect cannot read
+statement ok
+COPY (SELECT unnest(['"s,n', 'abc,1', '"x y",2']) AS line) TO '{TEST_DIR}/skip_header_open.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_header_open.csv', header = true, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY ALL;
+----
+abc	1
+x y	2
+
+# line breaks of two bytes, with a row that the dialect reads in front of the row
+statement ok
+COPY (
+	SELECT 'title' || chr(13) || chr(10) || '"open' || chr(13) || chr(10) || 'abc,1' || chr(13) || chr(10) ||
+		'"x y",2' || chr(13) AS line
+) TO '{TEST_DIR}/skip_open_crlf.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_open_crlf.csv', header = false, skip = 2) ORDER BY ALL;
+----
+abc	1
+x y	2
+
+# the byte that the dialect refuses is many buffers behind the start of the row
+statement ok
+COPY (
+	SELECT CASE WHEN i = 0 THEN '"open' WHEN i = 3001 THEN '"x y",3001' ELSE 'r' || i || ',' || i END AS line
+	FROM range(3002) t(i) ORDER BY i
+) TO '{TEST_DIR}/skip_open_buffers.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT count(*), min(n), max(n), count(*) FILTER (s = 'x y')
+FROM read_csv('{TEST_DIR}/skip_open_buffers.csv', header = false, skip = 1, buffer_size = 8192, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+----
+3001	1	3001	1
+
+# the scanner stops at the byte that the dialect refuses, the buffers behind it are read when it gets to them
+statement ok
+COPY (SELECT unnest(['"open', '"t" two', repeat('x', 9000), '"y" z', 'abc,1', '"x y",2']) AS line)
+TO '{TEST_DIR}/skip_open_two_buffers.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_open_two_buffers.csv', header = false, skip = 4, buffer_size = 8192,
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY ALL;
+----
+abc	1
+x y	2
+
+# the line of the row is longer than a buffer
+statement ok
+COPY (SELECT unnest(['"' || repeat('x', 20000), 'abc,1', '"x y",2']) AS line) TO '{TEST_DIR}/skip_open_long.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_open_long.csv', header = false, skip = 1, buffer_size = 8192, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY ALL;
+----
+abc	1
+x y	2
+
+# a list of files, the first line of each file is skipped
+query II
+SELECT *
+FROM read_csv(['{TEST_DIR}/skip_open.csv', '{TEST_DIR}/skip_open_to_the_end.csv'], header = false, skip = 1,
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY ALL;
+----
+abc	1
+abc	1
+abc	2
+abc	2
+abc	4
+x y	3
+
+# another quote and an escape character in front of the line break
+statement ok
+COPY (SELECT unnest(['''open', 'abc,1', '''x y'',2']) AS line) TO '{TEST_DIR}/skip_open_apostrophe.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_open_apostrophe.csv', header = false, skip = 1, quote = '''') ORDER BY ALL;
+----
+abc	1
+x y	2
+
+statement ok
+COPY (SELECT unnest(['"note\', '"x y",1', 'abc,2']) AS line) TO '{TEST_DIR}/skip_open_escape.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_open_escape.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = '\') ORDER BY ALL;
+----
+abc	2
+x y	1
+
+# an error behind the skipped lines names its line of the file
+statement ok
+COPY (SELECT unnest(['"Report', 'of 2026" x', 'abc,1', 'abc,x']) AS line) TO '{TEST_DIR}/skip_then_error.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_then_error.csv', header = false, skip = 2, quote = '"',
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'});
+----
+CSV Error on Line: 4
+
+statement ok
+COPY (SELECT unnest(['title', '# note', '"open', 'abc,1', 'abc,x']) AS line)
+TO '{TEST_DIR}/skip_then_error_comment.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_then_error_comment.csv', header = false, skip = 2, comment = '#', quote = '"',
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'});
+----
+CSV Error on Line: 5
+
+# with strict_mode off the dialect reads the lines as one row, and that row is skipped as before
+statement ok
+COPY (SELECT unnest(['"open', 'abc,1', 'abc,2']) AS line) TO '{TEST_DIR}/skip_open_lenient.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/skip_open_lenient.csv', header = false, strict_mode = false, null_padding = true,
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+----
+1
+
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/skip_open_lenient.csv', header = false, skip = 1, strict_mode = false, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+----
+0
+
+# behind a line that ends in a line break that the given new line does not take, the rows come back all or not at all
+statement ok
+COPY (
+	SELECT '"open' || chr(10) || 'abc,1' || chr(13) || chr(10) || '"x y",2' || chr(13) || chr(10) || 'abc,3' ||
+		chr(13) AS line
+) TO '{TEST_DIR}/skip_open_other_line_break.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) IN (0, 3)
+FROM read_csv('{TEST_DIR}/skip_open_other_line_break.csv', header = false, skip = 1, new_line = '\r\n',
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+----
+true
+
+statement error
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_open_other_line_break.csv', header = false, skip = 1, new_line = '\r\n', quote = '"');
+----
+It was not possible to automatically detect the CSV parsing types
+
+# the same for a line of one line feed between the lines to skip of such a file
+statement ok
+COPY (
+	SELECT 'title' || chr(13) || chr(10) || chr(10) || 'abc,1' || chr(13) || chr(10) || '"x y",2' || chr(13) ||
+		chr(10) || 'abc,3' || chr(13) AS line
+) TO '{TEST_DIR}/skip_line_feed_line.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) IN (0, 3)
+FROM read_csv('{TEST_DIR}/skip_line_feed_line.csv', header = false, skip = 2, new_line = '\r\n',
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+----
+true
+
+# a row that is the last line of the file, with and without a line break behind it
+statement ok
+COPY (SELECT unnest(['title', '"open']) AS line) TO '{TEST_DIR}/skip_open_last.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/skip_open_last.csv', header = false, skip = 2, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+----
+0
+
+query I
+SELECT count(*)
+FROM read_csv('{DATA_DIR}/csv/skip_open_quote_no_final_line_break.csv', header = false, skip = 2,
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+----
+0
+
+statement error
+SELECT *
+FROM read_csv('{DATA_DIR}/csv/skip_open_quote_no_final_line_break.csv', header = false, skip = 2, quote = '"');
+----
+It was not possible to automatically detect the CSV parsing types
+
+# more lines to skip than the file has
+
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/skip_open.csv', header = false, skip = 9, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+----
+0

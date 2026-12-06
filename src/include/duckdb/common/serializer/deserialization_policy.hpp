@@ -34,8 +34,8 @@ public:
 		return !disallowed_literals.test(static_cast<idx_t>(kind));
 	}
 
-	//! Refuse column references with an empty name. A catalog or a WAL of an older version can hold them, so they
-	//! are only refused where a policy asks for it
+	//! Refuse column references and PIVOT groups with an empty name. A catalog or a WAL of an older version can hold
+	//! them, so they are only refused where a policy asks for it
 	void DisallowEmptyColumnNames() {
 		allow_empty_column_names = false;
 	}

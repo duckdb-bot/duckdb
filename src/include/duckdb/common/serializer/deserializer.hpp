@@ -75,7 +75,7 @@ public:
 		}
 	}
 
-	//! Whether a column reference with an empty name may be reconstructed. Without a policy it may.
+	//! Whether a column reference or a PIVOT group with an empty name may be reconstructed. Without a policy it may.
 	bool AllowsEmptyColumnNames() const {
 		return !policy || policy->AllowsEmptyColumnNames();
 	}

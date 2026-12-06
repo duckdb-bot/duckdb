@@ -3,6 +3,7 @@
 #include "duckdb/common/printer.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/to_string.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/list.hpp"
@@ -77,7 +78,7 @@ bool TableRef::Equals(const unique_ptr<TableRef> &left, const unique_ptr<TableRe
 	return left->Equals(*right);
 }
 
-void TableRef::VerifyDeserialized() const {
+void TableRef::VerifyDeserialized(const Deserializer &deserializer) const {
 	auto invalid = [&](const string &reason) {
 		return SerializationException("Failed to deserialize %s table reference: %s", EnumUtil::ToString(type), reason);
 	};
@@ -112,9 +113,12 @@ void TableRef::VerifyDeserialized() const {
 			// bound pivot
 			break;
 		}
-		for (auto &group : pivot_ref.groups) {
-			if (group.empty()) {
-				throw invalid("empty group name");
+		if (!deserializer.AllowsEmptyColumnNames()) {
+			// a stored PIVOT can have a group that an older version let be empty
+			for (auto &group : pivot_ref.groups) {
+				if (group.empty()) {
+					throw invalid("empty group name");
+				}
 			}
 		}
 		if (!pivot_ref.aggregates.empty()) {

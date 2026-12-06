@@ -1,0 +1,133 @@
+# name: test/sql/storage/bc/test_empty_pivot_group_v2_0.test
+# description: A file in which v2.0 stored a PIVOT with an empty group name can be attached and replayed
+# group: [bc]
+
+# data/storage/empty_pivot_group_v2_0_0.db.gz was written by DuckDB 2.0.1 at storage version v2.0.0. That release
+# takes an empty string literal as the group of a PIVOT and stores it where the PIVOT is not bound when the entry
+# is created. The file holds two views and two macros with such a PIVOT in a CTE that is never read, a table macro
+# that binds it when it is called, and the same table macro with a group that has a name. It also holds a table whose
+# first column was renamed to an empty name and a view qv whose PIVOT names that column as its group
+require vector_size 2048
+
+unzip data/storage/empty_pivot_group_v2_0_0.db.gz {TEST_DIR}/empty_pivot_group.db
+
+statement ok
+ATTACH '{TEST_DIR}/empty_pivot_group.db' AS old
+
+query I
+SELECT x FROM old.keep
+----
+42
+
+# the entries that never bind the PIVOT work as they do in that release
+query I
+SELECT * FROM old.pvc
+----
+42
+
+query I
+SELECT * FROM old.pvk
+----
+43
+
+query I
+SELECT * FROM old.tmc()
+----
+42
+
+query I
+SELECT old.smc(7)
+----
+7
+
+# the view over the column with the empty name is there, a build with assertions cannot read it
+query I
+SELECT view_name FROM duckdb_views() WHERE database_name = 'old' AND NOT internal ORDER BY ALL
+----
+pvc
+pvk
+qv
+
+# the macro that binds the PIVOT over a table without such a column is refused where it is used
+statement error
+SELECT * FROM old.tmq('old.p')
+----
+Binder Error: Referenced column "" not found in FROM clause!
+
+query III
+SELECT * FROM old.tmn('old.p') ORDER BY id
+----
+1	10	20
+2	30	NULL
+
+# the stored entries are written back by a checkpoint and read again
+statement ok
+CREATE TABLE old.unrelated AS SELECT 1 AS a
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/empty_pivot_group.db' AS old
+
+query II
+SELECT * FROM old.pvc, old.tmc()
+----
+42	42
+
+statement error
+SELECT * FROM old.tmq('old.p')
+----
+Binder Error: Referenced column "" not found in FROM clause!
+
+statement ok
+DETACH old
+
+# data/storage/empty_pivot_group_wal_v2_0_0.db.gz was checkpointed with the table keep and the row 42. Its WAL holds
+# an INSERT of 1, a view with the PIVOT in a CTE that is never read, an INSERT of 43, the table macro that binds
+# the PIVOT, and a table later
+unzip data/storage/empty_pivot_group_wal_v2_0_0.db.gz {TEST_DIR}/empty_pivot_group_wal.db
+
+unzip data/storage/empty_pivot_group_wal_v2_0_0.db.wal.gz {TEST_DIR}/empty_pivot_group_wal.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/empty_pivot_group_wal.db' AS wal
+
+query I
+SELECT x FROM wal.keep ORDER BY x
+----
+1
+42
+43
+
+query II
+SELECT * FROM wal.pvc, wal.later
+----
+42	1
+
+statement error
+SELECT * FROM wal.tmq('wal.p')
+----
+Binder Error: Referenced column "" not found in FROM clause!
+
+statement ok
+CHECKPOINT wal
+
+statement ok
+DETACH wal
+
+statement ok
+ATTACH '{TEST_DIR}/empty_pivot_group_wal.db' AS wal
+
+query II
+SELECT count(*), sum(x) FROM wal.keep
+----
+3	86
+
+query II
+SELECT * FROM wal.pvc, wal.later
+----
+42	1

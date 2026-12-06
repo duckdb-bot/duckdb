@@ -1,0 +1,40 @@
+# name: test/sql/storage/bc/test_empty_pivot_group_bind_v2_0.test
+# description: A stored PIVOT of a v2.0 file whose group names a column with an empty name is bound and run
+# group: [bc]
+
+# The fixture is that of test_empty_pivot_group_v2_0.test. Here the view qv is read, which binds the column with the
+# empty name. A build with assertions refuses that, so there the test is skipped at its first query
+require vector_size 2048
+
+unzip data/storage/empty_pivot_group_v2_0_0.db.gz {TEST_DIR}/empty_pivot_group_bind.db
+
+statement ok
+ATTACH '{TEST_DIR}/empty_pivot_group_bind.db' AS old
+
+set ignore_error_messages !name.empty()
+
+# the group of the PIVOT is the column of q that was renamed to an empty name
+query III
+SELECT * FROM old.qv ORDER BY ALL
+----
+1	10	20
+2	30	NULL
+
+# the same after the stored view was written back by a checkpoint
+statement ok
+CREATE TABLE old.unrelated AS SELECT 1 AS a
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/empty_pivot_group_bind.db' AS old
+
+query III
+SELECT * FROM old.qv ORDER BY ALL
+----
+1	10	20
+2	30	NULL

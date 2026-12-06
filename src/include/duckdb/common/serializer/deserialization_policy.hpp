@@ -44,6 +44,16 @@ public:
 		return allow_empty_column_names;
 	}
 
+	//! Refuse table function references whose function is not a function call. The parser of an older version
+	//! rewrote some calls into other expressions, and a catalog or a WAL can hold them
+	void DisallowRewrittenTableFunctions() {
+		allow_rewritten_table_functions = false;
+	}
+
+	bool AllowsRewrittenTableFunctions() const {
+		return allow_rewritten_table_functions;
+	}
+
 private:
 	using LogicalTypeStorage = std::underlying_type<LogicalTypeId>::type;
 	using LiteralKindStorage = std::underlying_type<LiteralKind>::type;
@@ -52,6 +62,7 @@ private:
 	bitset<static_cast<idx_t>(NumericLimits<LogicalTypeStorage>::Maximum()) + 1> disallowed_types;
 	bitset<static_cast<idx_t>(NumericLimits<LiteralKindStorage>::Maximum()) + 1> disallowed_literals;
 	bool allow_empty_column_names = true;
+	bool allow_rewritten_table_functions = true;
 };
 
 } // namespace duckdb

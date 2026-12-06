@@ -1,0 +1,120 @@
+# name: test/sql/storage/bc/test_rewritten_table_function_v1_5.test
+# description: A file in which v1.5 stored a table function call that its parser rewrote can be attached and replayed
+# group: [bc]
+
+# data/storage/rewritten_table_function_v1_5_0.db.gz was written by DuckDB 1.5.6. The parser of that release rewrites
+# calls such as if, ifnull, try, construct_array and date into other expressions, also where a table function is
+# expected, and the result is stored where the call is not bound when the entry is created. The file holds five
+# views and two macros with such a call in a CTE that is never read, a table macro tmq that binds the call when it
+# is used, and the same table macro with a call that stays a function
+require vector_size 2048
+
+unzip data/storage/rewritten_table_function_v1_5_0.db.gz {TEST_DIR}/rewritten_table_function.db
+
+statement ok
+ATTACH '{TEST_DIR}/rewritten_table_function.db' AS old
+
+query I
+SELECT x FROM old.keep
+----
+42
+
+# the entries that never bind the call work as they do in that release
+query IIIII
+SELECT * FROM old.tv, old.tv_ifnull, old.tv_try, old.tv_array, old.tv_date
+----
+42	43	44	45	46
+
+query I
+SELECT * FROM old.tm()
+----
+42
+
+query I
+SELECT old.sm(7)
+----
+7
+
+# the macro that binds the rewritten call is refused where it is used
+statement error
+SELECT * FROM old.tmq('old.keep')
+----
+Binder Error: Expected a table function call
+
+query II
+SELECT * FROM old.tmr('old.keep') ORDER BY ALL
+----
+42	0
+42	1
+
+# the stored entries are written back by a checkpoint and read again
+statement ok
+CREATE TABLE old.unrelated AS SELECT 1 AS a
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/rewritten_table_function.db' AS old
+
+query II
+SELECT * FROM old.tv, old.tm()
+----
+42	42
+
+statement error
+SELECT * FROM old.tmq('old.keep')
+----
+Binder Error: Expected a table function call
+
+statement ok
+DETACH old
+
+# data/storage/rewritten_table_function_wal_v1_5_0.db.gz was checkpointed with the table keep and the row 42. Its WAL
+# holds an INSERT of 1, a view with the rewritten call in a CTE that is never read, an INSERT of 43, the table macro
+# that binds the call, and a table later
+unzip data/storage/rewritten_table_function_wal_v1_5_0.db.gz {TEST_DIR}/rewritten_table_function_wal.db
+
+unzip data/storage/rewritten_table_function_wal_v1_5_0.db.wal.gz {TEST_DIR}/rewritten_table_function_wal.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/rewritten_table_function_wal.db' AS wal
+
+query I
+SELECT x FROM wal.keep ORDER BY x
+----
+1
+42
+43
+
+query II
+SELECT * FROM wal.tv, wal.later
+----
+42	1
+
+statement error
+SELECT * FROM wal.tmq('wal.keep')
+----
+Binder Error: Expected a table function call
+
+statement ok
+CHECKPOINT wal
+
+statement ok
+DETACH wal
+
+statement ok
+ATTACH '{TEST_DIR}/rewritten_table_function_wal.db' AS wal
+
+query II
+SELECT count(*), sum(x) FROM wal.keep
+----
+3	86
+
+query II
+SELECT * FROM wal.tv, wal.later
+----
+42	1

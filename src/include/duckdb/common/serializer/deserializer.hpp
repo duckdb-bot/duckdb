@@ -80,6 +80,12 @@ public:
 		return !policy || policy->AllowsEmptyColumnNames();
 	}
 
+	//! Whether a table function reference whose function is not a function call may be reconstructed. Without a
+	//! policy it may.
+	bool AllowsRewrittenTableFunctions() const {
+		return !policy || policy->AllowsRewrittenTableFunctions();
+	}
+
 	// Read into an existing value
 	template <typename T>
 	inline void ReadProperty(const field_id_t field_id, const char *tag, T &ret) {

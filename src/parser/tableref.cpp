@@ -143,7 +143,12 @@ void TableRef::VerifyDeserialized(const Deserializer &deserializer) const {
 	}
 	case TableReferenceType::TABLE_FUNCTION: {
 		auto &function = Cast<TableFunctionRef>().function;
-		if (!function || function->GetExpressionClass() != ExpressionClass::FUNCTION) {
+		if (!function) {
+			throw invalid("the table function must be a function expression");
+		}
+		// a stored reference can hold a call that the parser of an older version rewrote into another expression
+		if (function->GetExpressionClass() != ExpressionClass::FUNCTION &&
+		    !deserializer.AllowsRewrittenTableFunctions()) {
 			throw invalid("the table function must be a function expression");
 		}
 		break;

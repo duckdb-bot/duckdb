@@ -142,6 +142,39 @@ SELECT a, b FROM read_csv('{TEST_DIR}/long_comment_after_value.csv', header = tr
 ----
 3	4
 
+# a comment fills whole buffers and its line feed starts the next one, the row behind the comment stays
+statement ok
+COPY (SELECT l FROM (VALUES (1, 'a,b'), (2, '1,2'), (3, '#' || repeat('c', 23)), (4, '5,6'), (5, '7,8')) t(i, l) ORDER BY i) TO '{TEST_DIR}/comment_fills_buffers.csv' (HEADER false, QUOTE '');
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/comment_fills_buffers.csv', header = true, auto_detect = false, columns = {'a': 'INTEGER', 'b': 'INTEGER'}, comment = '#', buffer_size = 8, parallel = false);
+----
+1	2
+5	6
+7	8
+
+# a comment starts at the last byte of a buffer and fills the next one, the row behind it keeps its first value
+statement ok
+COPY (SELECT l FROM (VALUES (1, 'a,b'), (2, '1,2'), (3, '#' || repeat('c', 9)), (4, '5,6'), (5, '7,8')) t(i, l) ORDER BY i) TO '{TEST_DIR}/comment_from_buffer_end.csv' (HEADER false, QUOTE '');
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/comment_from_buffer_end.csv', header = true, auto_detect = false, columns = {'a': 'INTEGER', 'b': 'INTEGER'}, comment = '#', buffer_size = 9, parallel = false);
+----
+1	2
+5	6
+7	8
+
+# a comment fills a buffer and goes on with delimiters in the next one, its text adds no row
+statement ok
+COPY (SELECT l FROM (VALUES (1, 'a,b'), (2, '1,2'), (3, '#' || repeat('c', 7) || '9,3,4,9'), (4, '5,6'), (5, '7,8')) t(i, l) ORDER BY i) TO '{TEST_DIR}/comment_text_behind_buffer.csv' (HEADER false, QUOTE '');
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/comment_text_behind_buffer.csv', header = true, auto_detect = false, columns = {'a': 'INTEGER', 'b': 'INTEGER'}, comment = '#', buffer_size = 8, parallel = false);
+----
+1	2
+5	6
+7	8
+
 # a line of spaces and a comment in a file with two columns, the buffer ends before, within and behind the spaces
 statement ok
 COPY (SELECT l FROM (VALUES (1, 'a,b'), (2, '1,2'), (3, '    #zz'), (4, '3,4')) t(i, l) ORDER BY i) TO '{TEST_DIR}/indented_comment_two_columns.csv' (HEADER false, QUOTE '');
@@ -329,6 +362,25 @@ loop buffer_size 8 19
 query II
 SELECT a, b FROM read_csv('{DATA_DIR}/csv/comment_eof_no_newline.csv', header = true, skip = 2, auto_detect = false, columns = {'a': 'INTEGER', 'b': 'INTEGER'}, comment = '#', buffer_size = {buffer_size}, parallel = {parallel}, ignore_errors = true);
 ----
+
+endloop
+
+endloop
+
+# the last comment of a \r\n file ends in a line feed that is alone in the last buffer, the value before it stays
+statement ok
+COPY (SELECT E'a,b\r\n1,2\r\n3,4\r\n5,6#comment\n'::BLOB) TO '{TEST_DIR}/comment_line_feed_eof_crlf.csv' (FORMAT BLOB);
+
+foreach parallel false true
+
+foreach buffer_size 13 26
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/comment_line_feed_eof_crlf.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, comment = '#', new_line = '\r\n', buffer_size = {buffer_size}, parallel = {parallel});
+----
+1	2
+3	4
+5	6
 
 endloop
 

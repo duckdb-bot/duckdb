@@ -1619,8 +1619,8 @@ void StringValueScanner::ProcessOverBufferValue() {
 	    comment_only_line || open_comment || (open_value && comment_started && over_buffer_string.empty());
 	if (result.projecting_columns && !skip_value) {
 		if (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id]) {
-			// only count a skipped column if we would have added a value, the text of a comment is not a value
-			if (single_column_empty_line || (!states.IsNotSet() && (!result.comment || !over_buffer_string.empty()))) {
+			// a column that is not read is counted where a column that is read gets a value
+			if (!single_column_empty_line && !states.IsNotSet()) {
 				result.cur_col_id++;
 			}
 			skip_value = true;

@@ -500,7 +500,7 @@ static bool IsTornWAL(const DBConfig &config, const ErrorData &error) {
 }
 
 //! Whether a complete WAL_FLUSH entry lies at or behind the position, so that a commit would be lost by ending the
-//! replay there
+//! replay there. Throws every error of the scan that is no serialization error
 static bool HasCommitFrom(ReplayState &state, BufferedFileReader &reader, idx_t position) {
 	D_ASSERT(state.wal_version == 2 || state.wal_version == 3);
 	reader.Seek(position);
@@ -512,7 +512,12 @@ static bool HasCommitFrom(ReplayState &state, BufferedFileReader &reader, idx_t 
 			if (deserializer.IsFlush()) {
 				return true;
 			}
-		} catch (std::exception &) {
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			if (error.Type() != ExceptionType::SERIALIZATION) {
+				// a wrong checksum or a failed read or allocation is no torn end of the WAL
+				throw;
+			}
 			if (!entry_verified) {
 				// the entries that can be read end here
 				return false;
@@ -582,7 +587,13 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 			// an entry that passed its checksum is not torn, it is only dropped when no commit lies behind it
 			ReplayState scan_state(database, *con.context, replay_state);
 			scan_state.wal_version = entry_wal_version;
-			is_torn = !HasCommitFrom(scan_state, reader, checkpoint_state.current_position.GetIndex());
+			try {
+				is_torn = !HasCommitFrom(scan_state, reader, checkpoint_state.current_position.GetIndex());
+			} catch (std::exception &scan_ex) {
+				// the entries behind it end in an error of their own, which is thrown in place of the first one
+				error = ErrorData(scan_ex);
+				is_torn = false;
+			}
 		}
 		if (!is_torn) {
 			con.Rollback();

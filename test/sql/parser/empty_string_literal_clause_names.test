@@ -44,6 +44,27 @@ CREATE TABLE pt AS PIVOT p ON k USING sum(n) GROUP BY ''
 ----
 Parser Error: PIVOT GROUP BY column name cannot be empty
 
+statement error
+PIVOT_WIDER p ON k IN ('x', 'y') USING sum(n) GROUP BY ''
+----
+Parser Error: PIVOT GROUP BY column name cannot be empty
+
+statement error
+PIVOT p ON k IN ('x', 'y') USING sum(n) GROUP BY B''
+----
+Parser Error: PIVOT GROUP BY column name cannot be empty
+
+# a PIVOT that is never bound
+statement error
+WITH c AS (PIVOT p ON k IN ('x', 'y') USING sum(n) GROUP BY '') SELECT 42 AS a
+----
+Parser Error: PIVOT GROUP BY column name cannot be empty
+
+statement error
+CREATE MACRO tmq(t) AS TABLE SELECT * FROM (PIVOT query_table(t) ON k IN ('x', 'y') USING sum(n) GROUP BY '')
+----
+Parser Error: PIVOT GROUP BY column name cannot be empty
+
 # the database is not invalidated
 query III
 SELECT * FROM (PIVOT p ON k USING sum(n) GROUP BY 'id') ORDER BY id
@@ -82,10 +103,21 @@ CREATE TABLE ld (a INTEGER, l INTEGER[] DEFAULT list_transform([1, 2], lambda ''
 ----
 Parser Error: Lambda parameter name cannot be empty
 
+statement error
+SELECT list_transform([1, 2], lambda E'': 42)
+----
+Parser Error: Lambda parameter name cannot be empty
+
 query I
 SELECT list_transform([1, 2], lambda 'x': x + 1)
 ----
 [2, 3]
+
+# a name of one space is not empty
+query I
+SELECT list_transform([1, 2], lambda ' ': 42)
+----
+[42, 42]
 
 # the variable of a list comprehension
 statement error
@@ -100,6 +132,11 @@ Parser Error: List comprehension variable name cannot be empty
 
 statement error
 SELECT [x FOR x, '' IN [1, 2]]
+----
+Parser Error: List comprehension variable name cannot be empty
+
+statement error
+SELECT [42 FOR N'' IN [1, 2]]
 ----
 Parser Error: List comprehension variable name cannot be empty
 
@@ -159,6 +196,38 @@ SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A B
 ----
 Parser Error: Pattern variable name cannot be empty
 
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN ('') DEFINE AUTO)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (PERMUTE(A, '')) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+CREATE MACRO mmb() AS TABLE SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A '') DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+# other spellings of the empty literal
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS $x$$x$ PATTERN (A) DEFINE A AS true)
+----
+Parser Error: MEASURES alias cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A B) SUBSET X'' = (A, B) DEFINE A AS true, B AS true)
+----
+Parser Error: SUBSET name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH SKIP TO ''
+'' PATTERN (A) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
 query I rowsort
 SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS 'c' PATTERN ('A') DEFINE 'A' AS true)
 ----
@@ -179,7 +248,7 @@ SELECT count(*) FROM duckdb_views() WHERE NOT internal
 0
 
 query I
-SELECT count(*) FROM duckdb_functions() WHERE function_name = 'lm'
+SELECT count(*) FROM duckdb_functions() WHERE function_name IN ('lm', 'tmq', 'mmb')
 ----
 0
 

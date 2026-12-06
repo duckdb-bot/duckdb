@@ -26,6 +26,8 @@ struct GetAnalysis {
 	 * or without expression in the query plan.
 	 */
 	unordered_map<ProjectionIndex, const Expression *> col_to_expr;
+	//! The columns with a cast other than the ones that an INSERT or a set operation adds for the type it expects
+	unordered_set<ProjectionIndex> value_cast_columns;
 
 	idx_t StorageIndex(ProjectionIndex idx) const;
 };
@@ -122,7 +124,8 @@ unique_ptr<LogicalOperator> PushdownOptimize(ClientContext &context, unique_ptr<
 			}
 			// Resolve() never yields a virtual column as a candidate
 			D_ASSERT(!analysis.get.GetColumnIds()[column_index].IsVirtualColumn());
-			TableFunctionProjectionExpressionInput input {analysis.get, *expr, column_index};
+			const bool value_cast = analysis.value_cast_columns.count(column_index) > 0;
+			TableFunctionProjectionExpressionInput input {analysis.get, *expr, column_index, value_cast};
 			if (analysis.get.function.projection_expression_pushdown(context, input)) {
 				analysis.get.has_pushed_projection = true;
 				analysis.get.returned_types[analysis.StorageIndex(column_index)] = expr->GetReturnType();

@@ -25,6 +25,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression_binder/where_binder.hpp"
 #include "duckdb/planner/expression_binder/update_binder.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/parser/statement/update_statement.hpp"
@@ -122,6 +123,7 @@ unique_ptr<LogicalOperator> Binder::ResolveInputProjection(LogicalInsert &insert
 		auto source_binding = source_bindings[mapped_index];
 		auto expression = table.GetDefaultExpressionForColumn(context, original_type, col.Type(), source_binding,
 		                                                      *insert.bound_defaults[storage_idx]);
+		BoundCastExpression::SetExpectedTypeCast(*expression);
 		if (!expression->HasQueryLocation() && root->type == LogicalOperatorType::LOGICAL_PROJECTION) {
 			expression->SetQueryLocation(root->expressions[mapped_index]->GetQueryLocation());
 		}

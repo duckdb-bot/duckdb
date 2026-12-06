@@ -1,0 +1,423 @@
+# name: test/optimizer/pushdown/csv_type_pushdown_values.test
+# description: A cast that a query writes over a read_csv column gives the values of the cast
+# group: [pushdown]
+
+# a column detected as DOUBLE cast to an integer type rounds as the cast of a DOUBLE does
+statement ok
+COPY (
+	SELECT line FROM (VALUES (0, 'id|x'), (1, '1|2.5'), (2, '2|-2.5'), (3, '3|0.5'), (4, '4|3.5'), (5, '5|7')) t(i, line)
+	ORDER BY i
+) TO '{TEST_DIR}/cast_values_double.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+foreach type TINYINT SMALLINT INTEGER BIGINT HUGEINT BIGNUM
+
+query II
+SELECT id, x::{type} FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|') ORDER BY id;
+----
+1	2
+2	-2
+3	0
+4	4
+5	7
+
+endloop
+
+# the same through a view, in CREATE TABLE AS and under an aggregate
+statement ok
+CREATE VIEW cast_values_view AS SELECT id, x FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|');
+
+query II
+SELECT id, x::BIGINT FROM cast_values_view ORDER BY id;
+----
+1	2
+2	-2
+3	0
+4	4
+5	7
+
+statement ok
+CREATE TABLE cast_values_created AS
+SELECT id, x::INTEGER AS x FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|');
+
+query II
+SELECT * FROM cast_values_created ORDER BY id;
+----
+1	2
+2	-2
+3	0
+4	4
+5	7
+
+query I
+SELECT sum(x) FROM (SELECT x::BIGINT AS x FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|'));
+----
+11
+
+# a typed macro parameter casts its argument in the same way, here a column that is given as BIGINT
+statement ok
+CREATE MACRO cast_values_widen(v DOUBLE) AS v;
+
+query II
+SELECT id, cast_values_widen(x) FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|',
+    types = {'x': 'BIGINT'}) ORDER BY id;
+----
+1	3.0
+2	-3.0
+3	1.0
+4	4.0
+5	7.0
+
+# and for a cast that the query of an INSERT writes, in its select list or in a CTE of the statement
+statement ok
+CREATE TABLE cast_values_inserted(place VARCHAR, id BIGINT, x BIGINT);
+
+statement ok
+INSERT INTO cast_values_inserted
+SELECT 'select list', id, x::BIGINT FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|');
+
+statement ok
+CREATE TABLE cast_values_from_cte(id BIGINT, x BIGINT);
+
+statement ok
+WITH converted AS MATERIALIZED (
+	SELECT id, x::BIGINT AS x FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|')
+)
+INSERT INTO cast_values_from_cte SELECT * FROM converted;
+
+statement ok
+INSERT INTO cast_values_from_cte
+WITH converted AS MATERIALIZED (
+	SELECT id, x::BIGINT AS x FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|')
+)
+SELECT * FROM converted;
+
+statement ok
+INSERT INTO cast_values_from_cte SELECT id, x::BIGINT FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|');
+
+query II
+SELECT (SELECT sum(x) FROM cast_values_inserted), (SELECT sum(x) FROM cast_values_from_cte);
+----
+11	33
+
+# the same over two files whose columns are detected with different types
+statement ok
+COPY (SELECT line FROM (VALUES (0, 'id|x'), (1, '6|2'), (2, '7|4')) t(i, line) ORDER BY i)
+TO '{TEST_DIR}/cast_values_integers.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT id, x::BIGINT FROM read_csv(['{TEST_DIR}/cast_values_integers.csv', '{TEST_DIR}/cast_values_double.csv'],
+    delim = '|', union_by_name = true) ORDER BY id;
+----
+1	2
+2	-2
+3	0
+4	4
+5	7
+6	2
+7	4
+
+# an integer that a DOUBLE column does not hold exactly is cast as the column holds it
+statement ok
+COPY (SELECT line FROM (VALUES (0, 'id|x'), (1, '1|0.5'), (2, '2|9007199254740993')) t(i, line) ORDER BY i)
+TO '{TEST_DIR}/cast_values_precision.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT id, x::BIGINT FROM read_csv('{TEST_DIR}/cast_values_precision.csv', delim = '|') ORDER BY id;
+----
+1	0
+2	9007199254740992
+
+# a value that the cast cannot convert gives NULL with TRY_CAST
+query II
+SELECT id, TRY_CAST(x AS UTINYINT) FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|') ORDER BY id;
+----
+1	2
+2	NULL
+3	0
+4	4
+5	7
+
+# and raises the error of the cast, ignore_errors skips the lines that the reader cannot read
+statement error
+SELECT id, x::UTINYINT FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|', ignore_errors = true);
+----
+out of range
+
+statement error
+SELECT id, x::UTINYINT FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|', store_rejects = true);
+----
+out of range
+
+# a decimal separator and a thousands separator are read by the type of the column
+statement ok
+COPY (
+	SELECT line FROM (VALUES (0, 'id|x'), (1, '1|2,5'), (2, '2|-2,5'), (3, '3|1.234,5'), (4, '4|7')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/cast_values_separators.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT id, x::BIGINT FROM read_csv('{TEST_DIR}/cast_values_separators.csv', delim = '|', decimal_separator = ',',
+    thousands = '.') ORDER BY id;
+----
+1	2
+2	-2
+3	1234
+4	7
+
+# a cast to VARCHAR gives the text of the value, not the text of the file
+query II
+SELECT id, x::VARCHAR FROM read_csv('{TEST_DIR}/cast_values_separators.csv', delim = '|', decimal_separator = ',',
+    thousands = '.') ORDER BY id;
+----
+1	2.5
+2	-2.5
+3	1234.5
+4	7.0
+
+# also in a branch of a set operation
+query I
+SELECT x::VARCHAR FROM read_csv('{TEST_DIR}/cast_values_separators.csv', delim = '|', decimal_separator = ',',
+    thousands = '.') UNION ALL SELECT 'text' ORDER BY 1;
+----
+-2.5
+1234.5
+2.5
+7.0
+text
+
+# and next to the same column selected plain, which the set operation casts to the same type
+query II
+SELECT x AS a, x::VARCHAR AS b FROM read_csv('{TEST_DIR}/cast_values_separators.csv', delim = '|',
+    decimal_separator = ',', thousands = '.') UNION ALL SELECT 'text', 'text' ORDER BY ALL;
+----
+-2.5	-2.5
+1234.5	1234.5
+2.5	2.5
+7.0	7.0
+text	text
+
+query II
+SELECT x::VARCHAR AS b, x AS a FROM read_csv('{TEST_DIR}/cast_values_separators.csv', delim = '|',
+    decimal_separator = ',', thousands = '.') UNION ALL SELECT 'text', 'text' ORDER BY ALL;
+----
+-2.5	-2.5
+1234.5	1234.5
+2.5	2.5
+7.0	7.0
+text	text
+
+# also when the other cast is one that a function adds for its argument, over a column that is given as BIGINT
+query II
+SELECT x, coalesce(x, 0.25::DOUBLE) AS y FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|',
+    types = {'x': 'BIGINT'}) UNION ALL SELECT 0.25::DOUBLE, 0.25::DOUBLE ORDER BY ALL;
+----
+-3.0	-3.0
+0.25	0.25
+1.0	1.0
+3.0	3.0
+4.0	4.0
+7.0	7.0
+
+# given types, a DECIMAL rounds half away from zero and a FLOAT half to even
+query II
+SELECT id, x::INTEGER FROM read_csv('{TEST_DIR}/cast_values_separators.csv', delim = '|', decimal_separator = ',',
+    thousands = '.', columns = {'id': 'BIGINT', 'x': 'DECIMAL(18,3)'}) ORDER BY id;
+----
+1	3
+2	-3
+3	1235
+4	7
+
+query II
+SELECT id, x::INTEGER FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|',
+    types = {'x': 'FLOAT'}) ORDER BY id;
+----
+1	2
+2	-2
+3	0
+4	4
+5	7
+
+# a DECIMAL column cast to a smaller scale rounds the value of the column
+statement ok
+COPY (
+	SELECT line FROM (VALUES (0, 'id|x'), (1, '1|2.45'), (2, '2|2.44'), (3, '3|-2.45')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/cast_values_decimal.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT id, x, x::DECIMAL(4,0) FROM (
+	SELECT id, x FROM read_csv('{TEST_DIR}/cast_values_decimal.csv', delim = '|', types = {'x': 'DECIMAL(4,1)'})
+) ORDER BY id;
+----
+1	2.5	3
+2	2.4	2
+3	-2.5	-3
+
+query II
+SELECT id, x::DECIMAL(4,0) FROM read_csv('{TEST_DIR}/cast_values_decimal.csv', delim = '|',
+    types = {'x': 'DECIMAL(4,1)'}) ORDER BY id;
+----
+1	3
+2	2
+3	-3
+
+# BOOLEAN and numbers
+statement ok
+COPY (
+	SELECT line FROM (VALUES (0, 'id|flag|n'), (1, '1|true|0'), (2, '2|False|1'), (3, '3|TRUE|2')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/cast_values_boolean.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT id, flag::INTEGER FROM read_csv('{TEST_DIR}/cast_values_boolean.csv', delim = '|') ORDER BY id;
+----
+1	1
+2	0
+3	1
+
+query II
+SELECT id, flag::DOUBLE FROM read_csv('{TEST_DIR}/cast_values_boolean.csv', delim = '|') ORDER BY id;
+----
+1	1.0
+2	0.0
+3	1.0
+
+query II
+SELECT id, flag::DECIMAL(10,1) FROM read_csv('{TEST_DIR}/cast_values_boolean.csv', delim = '|') ORDER BY id;
+----
+1	1.0
+2	0.0
+3	1.0
+
+query II
+SELECT id, n::BOOLEAN FROM read_csv('{TEST_DIR}/cast_values_boolean.csv', delim = '|') ORDER BY id;
+----
+1	false
+2	true
+3	true
+
+# a timestamp read with a format gives its date and its time
+statement ok
+COPY (
+	SELECT line FROM (VALUES (0, 'id|ts'), (1, '1|31/01/2024 10:00:00'), (2, '2|28/02/2023 23:59:59')) t(i, line)
+	ORDER BY i
+) TO '{TEST_DIR}/cast_values_timestamp.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT id, ts::DATE FROM read_csv('{TEST_DIR}/cast_values_timestamp.csv', delim = '|') ORDER BY id;
+----
+1	2024-01-31
+2	2023-02-28
+
+query II
+SELECT id, ts::TIME FROM read_csv('{TEST_DIR}/cast_values_timestamp.csv', delim = '|') ORDER BY id;
+----
+1	10:00:00
+2	23:59:59
+
+query II
+SELECT id, ts::TIMESTAMP_S FROM read_csv('{TEST_DIR}/cast_values_timestamp.csv', delim = '|') ORDER BY id;
+----
+1	2024-01-31 10:00:00
+2	2023-02-28 23:59:59
+
+query II
+SELECT id, ts::VARCHAR FROM read_csv('{TEST_DIR}/cast_values_timestamp.csv', delim = '|') ORDER BY id;
+----
+1	2024-01-31 10:00:00
+2	2023-02-28 23:59:59
+
+query II
+SELECT id, ts::TIMESTAMPTZ = ts FROM (
+	SELECT id, ts FROM read_csv('{TEST_DIR}/cast_values_timestamp.csv', delim = '|')
+) ORDER BY id;
+----
+1	true
+2	true
+
+query II
+SELECT id, ts::TIMESTAMP_NS FROM read_csv('{TEST_DIR}/cast_values_timestamp.csv', delim = '|') ORDER BY id;
+----
+1	2024-01-31 10:00:00
+2	2023-02-28 23:59:59
+
+# a cast that has no implementation fails as it does on a table, and gives NULL with TRY_CAST
+statement ok
+COPY (SELECT line FROM (VALUES (0, 'id|day'), (1, '1|2024-01-31')) t(i, line) ORDER BY i)
+TO '{TEST_DIR}/cast_values_date.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT id, day::TIME FROM read_csv('{TEST_DIR}/cast_values_date.csv', delim = '|');
+----
+Unimplemented type for cast
+
+query II
+SELECT id, TRY_CAST(day AS TIME) FROM read_csv('{TEST_DIR}/cast_values_date.csv', delim = '|');
+----
+1	NULL
+
+# a timestamp with a time zone offset cast to TIMESTAMP is the cast of its instant
+statement ok
+COPY (
+	SELECT line FROM (VALUES (0, 'id|ts'), (1, '1|2024-01-31 10:00:00+02'), (2, '2|2024-01-31 10:00:00-05')) t(i, line)
+	ORDER BY i
+) TO '{TEST_DIR}/cast_values_offset.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+CREATE TABLE cast_values_offset AS
+SELECT id, ts::TIMESTAMP AS ts FROM read_csv('{TEST_DIR}/cast_values_offset.csv', delim = '|',
+    types = {'ts': 'TIMESTAMPTZ'});
+
+query II
+SELECT id, ts = CASE id WHEN 1 THEN (TIMESTAMPTZ '2024-01-31 10:00:00+02')::TIMESTAMP
+                        ELSE (TIMESTAMPTZ '2024-01-31 10:00:00-05')::TIMESTAMP END
+FROM cast_values_offset ORDER BY id;
+----
+1	true
+2	true
+
+statement ok
+CREATE TABLE cast_values_offset_ns AS
+SELECT id, ts::TIMESTAMP_NS AS ts FROM read_csv('{TEST_DIR}/cast_values_offset.csv', delim = '|',
+    types = {'ts': 'TIMESTAMPTZ'});
+
+query II
+SELECT id, ts = CASE id WHEN 1 THEN (TIMESTAMPTZ '2024-01-31 10:00:00+02')::TIMESTAMP_NS
+                        ELSE (TIMESTAMPTZ '2024-01-31 10:00:00-05')::TIMESTAMP_NS END
+FROM cast_values_offset_ns ORDER BY id;
+----
+1	true
+2	true
+
+require core_functions
+
+# a function that converts to the type of its argument converts the values as well
+query II
+SELECT id, cast_to_type(x, NULL::BIGINT) FROM read_csv('{TEST_DIR}/cast_values_double.csv', delim = '|') ORDER BY id;
+----
+1	2
+2	-2
+3	0
+4	4
+5	7
+
+require json
+
+# a date and a BOOLEAN cast to JSON, and a JSON column cast to a date
+statement ok
+COPY (
+	SELECT line FROM (VALUES (0, 'id|d|b|j'),
+	                         (1, '1|2024-01-01|True|"2024-01-31"'),
+	                         (2, '2|2024-02-03|False|"1999-12-31"')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/cast_values_json.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT id, d::JSON, b::JSON FROM read_csv('{TEST_DIR}/cast_values_json.csv', delim = '|') ORDER BY id;
+----
+1	"2024-01-01"	true
+2	"2024-02-03"	false
+
+query II
+SELECT id, j::DATE FROM read_csv('{TEST_DIR}/cast_values_json.csv', delim = '|', quote = '', types = {'j': 'JSON'})
+ORDER BY id;
+----
+1	2024-01-31
+2	1999-12-31

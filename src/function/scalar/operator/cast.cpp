@@ -57,16 +57,20 @@ struct CastFunctionData : public FunctionData {
 	LogicalType target_type;
 	BoundCastInfo bound_cast;
 	bool try_cast;
+	//! Whether the binder added the cast to give a column the type that an INSERT or a set operation expects
+	bool expected_type_cast = false;
 
 public:
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<CastFunctionData>(source_type, target_type, bound_cast.Copy(), try_cast);
+		auto result = make_uniq<CastFunctionData>(source_type, target_type, bound_cast.Copy(), try_cast);
+		result->expected_type_cast = expected_type_cast;
+		return std::move(result);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<CastFunctionData>();
 		return source_type == other.source_type && target_type == other.target_type && try_cast == other.try_cast &&
-		       bound_cast.Equals(other.bound_cast);
+		       expected_type_cast == other.expected_type_cast && bound_cast.Equals(other.bound_cast);
 	}
 };
 
@@ -212,6 +216,18 @@ LogicalType BoundCastExpression::SourceType(const BoundFunctionExpression &cast_
 
 bool BoundCastExpression::IsTryCast(const BoundFunctionExpression &cast_expr) {
 	return cast_expr.BindInfo()->Cast<CastFunctionData>().try_cast;
+}
+
+bool BoundCastExpression::IsExpectedTypeCast(const BoundFunctionExpression &cast_expr) {
+	return cast_expr.BindInfo()->Cast<CastFunctionData>().expected_type_cast;
+}
+
+void BoundCastExpression::SetExpectedTypeCast(Expression &expr) {
+	if (!IsCast(expr)) {
+		return;
+	}
+	auto &cast_expr = expr.Cast<BoundFunctionExpression>();
+	cast_expr.BindInfoMutable().write().Cast<CastFunctionData>().expected_type_cast = true;
 }
 
 bool BoundCastExpression::HasValidBindData(const BoundFunctionExpression &cast_expr) {

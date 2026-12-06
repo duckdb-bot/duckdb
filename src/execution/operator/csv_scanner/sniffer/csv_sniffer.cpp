@@ -159,6 +159,8 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 		}
 	}
 	if (run_full) {
+		// The options that read this file as the scan reads its files
+		auto scan_options = options;
 		// We run full sniffer
 		auto full_sniffer = SniffCSV();
 		if (!set_columns.IsSet() && !file_options.AnySet()) {
@@ -166,6 +168,24 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 			if (!file_schema.SchemasMatch(error, full_sniffer, options.file_path, false) &&
 			    !options.ignore_errors.GetValue()) {
 				throw InvalidInputException(error);
+			}
+		}
+		if (options.dialect_options.skip_rows.GetValue() > scan_options.dialect_options.skip_rows.GetValue()) {
+			// The full sniffer skips lines. When the first line of the file has a value for every column of the scan,
+			// they are rows of the scan. The file is read as the scan reads its files then, with the dialect that the
+			// full sniffer found, so that the line that does not fit is reported
+			scan_options.dialect_options.state_machine_options = options.dialect_options.state_machine_options;
+			auto row_options = scan_options;
+			auto &header = row_options.dialect_options.header;
+			if (!header.IsSetByUser() && !header.GetValue()) {
+				// The files of the scan have no header, so the first line gets no names of its own
+				header.Set(false);
+			}
+			CSVSniffer row_sniffer(row_options, file_options, buffer_manager, state_machine_cache, false);
+			auto rows = row_sniffer.MinimalSniff();
+			if (rows.names.size() >= file_schema.GetColumnCount()) {
+				options = scan_options;
+				return rows.ToSnifferResult();
 			}
 		}
 		return full_sniffer;

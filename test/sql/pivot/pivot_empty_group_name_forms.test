@@ -1,0 +1,95 @@
+# name: test/sql/pivot/pivot_empty_group_name_forms.test
+# description: Spellings and placements of a PIVOT group given as an empty string literal, bound and never bound
+# group: [pivot]
+
+statement ok
+CREATE TABLE p AS SELECT * FROM (VALUES (1, 'x', 10), (1, 'y', 20), (2, 'x', 30)) v(id, k, n)
+
+# other spellings of the empty literal
+statement error
+PIVOT p ON k USING sum(n) GROUP BY ('')
+----
+Binder Error: Referenced column "" not found in FROM clause!
+
+statement error
+PIVOT p ON k USING sum(n) GROUP BY $$$$
+----
+Binder Error: Referenced column "" not found in FROM clause!
+
+statement error
+PIVOT p ON k IN ('x', 'y') USING sum(n) GROUP BY B''
+----
+Binder Error: Referenced column "" not found in FROM clause!
+
+# beside a group that names a column, without an IN list
+statement error
+PIVOT p ON k USING sum(n) GROUP BY id, ''
+----
+Binder Error: Referenced column "" not found in FROM clause!
+
+# the PIVOT clause of a table reference
+statement error
+SELECT * FROM p PIVOT (sum(n) FOR k IN ('x', 'y') GROUP BY '')
+----
+Binder Error: Referenced column "" not found in FROM clause!
+
+statement error
+PIVOT_WIDER p ON k IN ('x', 'y') USING sum(n) GROUP BY ''
+----
+Binder Error: Referenced column "" not found in FROM clause!
+
+# a view or a table over such a PIVOT is not made
+statement error
+CREATE VIEW pv AS SELECT * FROM p PIVOT (sum(n) FOR k IN ('x', 'y') GROUP BY '')
+----
+Binder Error: Referenced column "" not found in FROM clause!
+
+statement error
+CREATE TABLE pt AS PIVOT p ON k USING sum(n) GROUP BY ''
+----
+Binder Error: Referenced column "" not found in FROM clause!
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE NOT internal
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_tables()
+----
+1
+
+# a string literal that is not empty names a group, and the database is still usable
+query III
+SELECT * FROM (PIVOT p ON k USING sum(n) GROUP BY 'id') ORDER BY id
+----
+1	10	20
+2	30	NULL
+
+# a PIVOT that is never bound is not refused
+query I
+WITH c AS (PIVOT p ON k IN ('x', 'y') USING sum(n) GROUP BY '') SELECT 42 AS a
+----
+42
+
+# a table macro over query_table is bound when it is called
+statement ok
+CREATE MACRO tmq(t) AS TABLE SELECT * FROM (PIVOT query_table(t) ON k IN ('x', 'y') USING sum(n) GROUP BY '')
+
+statement error
+SELECT * FROM tmq('p')
+----
+Binder Error: Referenced column "" not found in FROM clause!
+
+# such a macro and its empty group survive a restart
+load {TEST_DIR}/pivot_empty_group_name_forms.db
+
+statement ok
+CREATE MACRO tmq(t) AS TABLE SELECT * FROM (PIVOT query_table(t) ON k IN ('x', 'y') USING sum(n) GROUP BY '')
+
+restart
+
+query II
+SELECT function_name, regexp_extract(macro_definition, 'GROUP BY [^)]*') FROM duckdb_functions() WHERE function_name = 'tmq'
+----
+tmq	GROUP BY ""

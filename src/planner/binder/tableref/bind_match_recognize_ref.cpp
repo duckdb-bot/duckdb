@@ -390,6 +390,28 @@ static MatchRecognizeSymbols CollectSymbols(const MatchRecognizeConfig &config) 
 //! What the clause asks for that this implementation does not do, reported before anything is bound
 static void ValidateClauses(const MatchRecognizeConfig &config, const MatchRecognizeSymbols &symbols,
                             bool has_exclusion) {
+	// a name of the clause is not empty, which a statement that was not parsed can still carry
+	for (auto &expr : config.defines_expression_list) {
+		if (expr->GetAlias().empty()) {
+			throw BinderException("Pattern variable name cannot be empty");
+		}
+	}
+	for (auto &expr : config.measures_expression_list) {
+		if (expr->GetAlias().empty()) {
+			throw BinderException("MEASURES alias cannot be empty");
+		}
+	}
+	for (auto &subset : config.subsets) {
+		if (subset.name.empty()) {
+			throw BinderException("SUBSET name cannot be empty");
+		}
+	}
+	const bool skips_to_variable =
+	    config.after_match == MatchRecognizeAfterMatch::MATCH_RECOGNIZE_AFTER_MATCH_FIRST_VAR ||
+	    config.after_match == MatchRecognizeAfterMatch::MATCH_RECOGNIZE_AFTER_MATCH_LAST_VAR;
+	if (skips_to_variable && config.after_match_variable.empty()) {
+		throw BinderException("Pattern variable name cannot be empty");
+	}
 	// {- -} decides which of a match's rows reach the output. ONE ROW PER MATCH reports the match
 	// rather than its rows, so there it is permitted and simply has no effect. WITH UNMATCHED ROWS is
 	// there to report every row and {- -} is there to drop some: a row it dropped is one a match did

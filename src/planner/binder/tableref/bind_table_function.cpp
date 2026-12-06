@@ -19,6 +19,7 @@
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -45,6 +46,57 @@ static bool NamedArgumentShaped(const FunctionArgument &argument) {
 static bool HasTableInputBesidesNamedArguments(const vector<FunctionArgument> &arguments) {
 	for (auto &argument : arguments) {
 		if (!NamedArgumentShaped(argument) && !argument.GetExpression().IsScalar()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Whether the expression holds a call with a qualifier, which can be a method call on a column
+static bool HasQualifiedCall(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION &&
+	    !expr.Cast<FunctionExpression>().GetQualifiedName().Schema().empty()) {
+		return true;
+	}
+	bool has_qualified_call = false;
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+		has_qualified_call = has_qualified_call || HasQualifiedCall(child);
+	});
+	return has_qualified_call;
+}
+
+//! Whether an argument that looks like a constant reads a column of an enclosing scope once it is bound, as the
+//! method call p.len() does, in a function that can be bound over rows
+static bool ReadsEnclosingColumn(Binder &binder, TableFunctionCatalogEntry &table_function,
+                                 const vector<FunctionArgument> &arguments) {
+	for (idx_t function_idx = 0; function_idx < table_function.functions.Size(); function_idx++) {
+		const auto &function = *table_function.functions.GetFunctionByOffset(function_idx);
+		if (!function.in_out_function) {
+			return false;
+		}
+		for (auto &param : function.GetSignature().GetParameters()) {
+			if (param.GetType().id() == LogicalTypeId::TABLE) {
+				return false;
+			}
+		}
+	}
+	const auto function_name = table_function.name.GetIdentifierName();
+	for (auto &argument : arguments) {
+		if (NamedArgumentShaped(argument) || !HasQualifiedCall(argument.GetExpression())) {
+			continue;
+		}
+		// bind a copy as a constant, the argument itself is bound afterwards and reports its errors there
+		auto copy = argument.GetExpression().Copy();
+		auto saved_correlated_columns = binder.correlated_columns;
+		TableFunctionBinder trial(binder, binder.context, function_name, "Table function",
+		                          TableFunctionBinder::IdentifierConversionPolicy::FOLLOW_SETTING_QUIETLY);
+		try {
+			trial.Bind(copy);
+		} catch (const std::exception &) {
+			// only the column of an enclosing scope matters here
+		}
+		binder.correlated_columns = std::move(saved_correlated_columns);
+		if (trial.FoundLateralParameter()) {
 			return true;
 		}
 	}
@@ -131,6 +183,11 @@ bool Binder::BindTableFunctionParameters(TableFunctionCatalogEntry &table_functi
 		bind_type = TableFunctionBindType::STANDARD_TABLE_FUNCTION;
 	}
 	vector<unique_ptr<ParsedExpression>> input_expressions;
+	if (bind_type == TableFunctionBindType::STANDARD_TABLE_FUNCTION &&
+	    ReadsEnclosingColumn(*this, table_function, arguments)) {
+		// a method call on a column has no column reference before it is bound
+		bind_type = TableFunctionBindType::TABLE_IN_OUT_FUNCTION;
+	}
 	bool seen_subquery = false;
 	for (auto &argument : arguments) {
 		auto &child = argument.GetExpressionMutable();

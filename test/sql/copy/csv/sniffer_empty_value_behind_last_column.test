@@ -43,6 +43,24 @@ SELECT count(*) FROM read_csv('{TEST_DIR}/trailing_line_7000.csv');
 ----
 30000
 
+# such a row in a later file of a list
+statement ok
+COPY (SELECT 'abc,' || i AS line FROM range(1, 30001) t(i) ORDER BY i) TO '{TEST_DIR}/no_trailing.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(column1) FROM read_csv(['{TEST_DIR}/no_trailing.csv', '{TEST_DIR}/trailing_line_7000.csv']);
+----
+60000	900030000
+
+# such a row behind line 20480 when the whole file is the sample
+statement ok
+COPY (SELECT 'abc,' || i || CASE WHEN i = 25000 THEN ',' ELSE '' END AS line FROM range(1, 30001) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_line_25000.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(column1) FROM read_csv('{TEST_DIR}/trailing_line_25000.csv', sample_size = -1);
+----
+30000	450015000
+
 # the first row of the second chunk, also when the columns are given
 statement ok
 COPY (SELECT 'abc,' || i || CASE WHEN i = 2049 THEN ',' ELSE '' END AS line FROM range(1, 4098) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_line_2049.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
@@ -92,6 +110,15 @@ SELECT DISTINCT column0, column1 FROM read_csv('{TEST_DIR}/trailing_other_delimi
 a,b	c
 d,e	f,
 
+# of two delimiters that read the first chunk, the one whose row ends with it stays
+statement ok
+COPY (SELECT CASE WHEN i = 3000 THEN 'd,e;f;g,' ELSE 'a,b;c' END AS line FROM range(1, 4098) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_first_delimiter.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TITT
+SELECT Delimiter, count(*), max(column0), max(column1) FROM sniff_csv('{TEST_DIR}/trailing_first_delimiter.csv', header = false), read_csv('{TEST_DIR}/trailing_first_delimiter.csv', header = false) GROUP BY ALL;
+----
+,	4097	d	e;f;g
+
 # a compressed file
 statement ok
 COPY (SELECT 'abc,' || i || CASE WHEN i = 7000 THEN ',' ELSE '' END AS line FROM range(1, 30001) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_line_7000.csv.gz' (HEADER false, DELIM '|', QUOTE '', ESCAPE '', COMPRESSION gzip);
@@ -100,6 +127,33 @@ query II
 SELECT count(*), sum(column1) FROM read_csv('{TEST_DIR}/trailing_line_7000.csv.gz');
 ----
 30000	450015000
+
+# carriage return line feed line ends
+statement ok
+COPY (SELECT 'abc,' || i || CASE WHEN i = 7000 THEN ',' ELSE '' END || chr(13) AS line FROM range(1, 30001) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_line_7000_crlf.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(column1) FROM read_csv('{TEST_DIR}/trailing_line_7000_crlf.csv');
+----
+30000	450015000
+
+# a comment line in the first chunk
+statement ok
+COPY (SELECT CASE WHEN i = 100 THEN '# a comment' ELSE 'abc,' || i || CASE WHEN i = 7000 THEN ',' ELSE '' END END AS line FROM range(1, 30001) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_line_7000_comment.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query IIT
+SELECT count(*), sum(column1), Comment FROM sniff_csv('{TEST_DIR}/trailing_line_7000_comment.csv'), read_csv('{TEST_DIR}/trailing_line_7000_comment.csv') GROUP BY ALL;
+----
+29999	450014900	#
+
+# a skipped line
+statement ok
+COPY (SELECT CASE WHEN i = 1 THEN 'a note line' ELSE 'abc,' || i || CASE WHEN i = 7000 THEN ',' ELSE '' END END AS line FROM range(1, 30001) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_line_7000_skip.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(column1) FROM read_csv('{TEST_DIR}/trailing_line_7000_skip.csv', skip = 1);
+----
+29999	450014999
 
 # the last row of a file without a final line break, behind a quoted value
 statement ok

@@ -54,6 +54,33 @@ ATTACH '{TEST_DIR}/wal_unreadable_entry.db' AS unreadable_db (READ_ONLY)
 ----
 <REGEX>:.*Failure while replaying WAL file.*Unsupported type for deserialization of ParsedExpression.*
 
+# a READ_ONLY attach that fails changes neither the database file nor the WAL, both equal a copy that was never
+# attached
+unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_read_only.db
+
+unzip data/storage/corrupt/wal_unreadable_entry.db.wal.gz {TEST_DIR}/wal_read_only.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_read_only.db' AS read_only_db (READ_ONLY)
+----
+<REGEX>:.*Failure while replaying WAL file.*Unsupported type for deserialization of ParsedExpression.*
+
+unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_untouched.db
+
+unzip data/storage/corrupt/wal_unreadable_entry.db.wal.gz {TEST_DIR}/wal_untouched.db.wal
+
+query I
+SELECT attached.content = untouched.content
+FROM read_blob('{TEST_DIR}/wal_read_only.db') attached, read_blob('{TEST_DIR}/wal_untouched.db') untouched
+----
+true
+
+query I
+SELECT attached.content = untouched.content
+FROM read_blob('{TEST_DIR}/wal_read_only.db.wal') attached, read_blob('{TEST_DIR}/wal_untouched.db.wal') untouched
+----
+true
+
 # a row group entry is deserialized when the WAL is scanned for its last commit
 unzip data/storage/corrupt/wal_list_type_without_type_info.db.gz {TEST_DIR}/wal_unreadable_row_group.db
 
@@ -63,6 +90,55 @@ statement error
 ATTACH '{TEST_DIR}/wal_unreadable_row_group.db' AS unreadable_db
 ----
 <REGEX>:.*Failure while replaying WAL file.*Failed to deserialize type LIST.*
+
+# the same WAL without the last byte of the flush behind the row group entry. No complete commit lies behind the
+# entry, so it is dropped as a torn entry is
+unzip data/storage/corrupt/wal_list_type_without_type_info.db.gz {TEST_DIR}/wal_row_group_torn_flush.db
+
+unzip data/storage/corrupt/wal_list_type_without_type_info.db.wal.gz {TEST_DIR}/wal_row_group_whole.wal
+
+statement ok
+COPY (SELECT content[:378] FROM read_blob('{TEST_DIR}/wal_row_group_whole.wal'))
+TO '{TEST_DIR}/wal_row_group_torn_flush.db.wal' (FORMAT BLOB)
+
+query I
+SELECT size FROM read_blob('{TEST_DIR}/wal_row_group_torn_flush.db.wal')
+----
+378
+
+statement ok
+ATTACH '{TEST_DIR}/wal_row_group_torn_flush.db' AS torn_flush_db
+
+query I
+SELECT count(*) FROM torn_flush_db.t
+----
+0
+
+statement ok
+DETACH torn_flush_db
+
+# the same WAL cut right behind the row group entry, at 358 of its 379 bytes
+unzip data/storage/corrupt/wal_list_type_without_type_info.db.gz {TEST_DIR}/wal_row_group_no_flush.db
+
+statement ok
+COPY (SELECT content[:358] FROM read_blob('{TEST_DIR}/wal_row_group_whole.wal'))
+TO '{TEST_DIR}/wal_row_group_no_flush.db.wal' (FORMAT BLOB)
+
+query I
+SELECT size FROM read_blob('{TEST_DIR}/wal_row_group_no_flush.db.wal')
+----
+358
+
+statement ok
+ATTACH '{TEST_DIR}/wal_row_group_no_flush.db' AS no_flush_db
+
+query I
+SELECT count(*) FROM no_flush_db.t
+----
+0
+
+statement ok
+DETACH no_flush_db
 
 # the first WAL with a version entry in front of its second commit, which no version writes there. The entry sets
 # another WAL version and then fails at a field that is not known

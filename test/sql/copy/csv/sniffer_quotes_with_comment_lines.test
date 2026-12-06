@@ -152,6 +152,37 @@ SELECT Quote, Comment, SkipRows FROM sniff_csv('{TEST_DIR}/comment_given_first_l
 ----
 "	#	0
 
+# lines to skip in front of the first row keep their count without the comment lines among them
+statement ok
+COPY (
+	SELECT line FROM (
+		SELECT k, line FROM (VALUES (-10, ''), (-9, 'note'), (-8, '# lead'), (-7, ''), (-6, '# lead2')) p(k, line)
+		UNION ALL SELECT i, i::VARCHAR || ',"a b"' FROM range(2048) t(i)
+	) ORDER BY k
+) TO '{TEST_DIR}/comment_mixed_prefix.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), min(column1) FROM read_csv('{TEST_DIR}/comment_mixed_prefix.csv', comment = '#');
+----
+2048	0	a b
+
+query III
+SELECT Quote, Comment, SkipRows FROM sniff_csv('{TEST_DIR}/comment_mixed_prefix.csv', comment = '#');
+----
+"	#	3
+
+# a comment character inside a quoted value is part of the value
+statement ok
+COPY (
+	SELECT line FROM (VALUES (0, '1,"a#b"'), (1, '# note'), (2, '2,"c#d"')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_character_quoted.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_character_quoted.csv') ORDER BY column0;
+----
+1	a#b
+2	c#d
+
 # a comment line in front of the first row alone is a line to skip
 statement ok
 COPY (

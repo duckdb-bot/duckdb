@@ -469,6 +469,11 @@ static bool ScanConvertsValue(ClientContext &context, const string_t value, cons
 	case LogicalTypeId::DATE: {
 		bool special;
 		date_t result;
+		auto &format = options.dialect_options.date_format.at(LogicalTypeId::DATE);
+		if (format.IsSetByUser()) {
+			// the scan reads a date with the format of the user and with nothing else
+			return format.GetValue().TryParseDate(text.c_str(), text.size(), result);
+		}
 		if (Date::TryConvertDate(text.c_str(), text.size(), pos, result, special, false) == DateCastResult::SUCCESS) {
 			return true;
 		}
@@ -484,6 +489,10 @@ static bool ScanConvertsValue(ClientContext &context, const string_t value, cons
 	case LogicalTypeId::TIMESTAMP:
 	case LogicalTypeId::TIMESTAMP_TZ: {
 		timestamp_t result;
+		auto &format = options.dialect_options.date_format.at(LogicalTypeId::TIMESTAMP);
+		if (format.IsSetByUser()) {
+			return format.GetValue().TryParseTimestamp(text.c_str(), text.size(), result);
+		}
 		const bool use_offset = type.id() == LogicalTypeId::TIMESTAMP_TZ;
 		if (Timestamp::TryConvertTimestamp(text.c_str(), text.size(), result, use_offset) ==
 		    TimestampCastResult::SUCCESS) {

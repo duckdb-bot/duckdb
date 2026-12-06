@@ -201,9 +201,19 @@ bool PEGTransformerFactory::TransformFinalSemantics(PEGTransformer &transformer)
 	return true;
 }
 
+//! A pattern variable can be given as a string literal, which can be empty
+static void VerifyPatternVariableName(const Identifier &name) {
+	if (name.empty()) {
+		throw ParserException("Pattern variable name cannot be empty");
+	}
+}
+
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformMeasuresElement(PEGTransformer &transformer,
                                                                              unique_ptr<ParsedExpression> expression,
                                                                              const Identifier &col_label_or_string) {
+	if (col_label_or_string.empty()) {
+		throw ParserException("MEASURES alias cannot be empty");
+	}
 	expression->SetAlias(col_label_or_string);
 	return expression;
 }
@@ -221,6 +231,7 @@ PEGTransformerFactory::TransformMeasureSemanticsExpression(PEGTransformer &trans
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformDefineElement(PEGTransformer &transformer,
                                                                            const Identifier &col_label_or_string,
                                                                            unique_ptr<ParsedExpression> expression) {
+	VerifyPatternVariableName(col_label_or_string);
 	expression->SetAlias(col_label_or_string);
 	return expression;
 }
@@ -234,9 +245,13 @@ PEGTransformerFactory::TransformMeasuresClause(PEGTransformer &transformer,
 MatchRecognizeSubset PEGTransformerFactory::TransformSubsetElement(PEGTransformer &transformer,
                                                                    const Identifier &col_label_or_string,
                                                                    const vector<Identifier> &col_label_or_string_1) {
+	if (col_label_or_string.empty()) {
+		throw ParserException("SUBSET name cannot be empty");
+	}
 	MatchRecognizeSubset result;
 	result.name = col_label_or_string.GetIdentifierName();
 	for (auto &member : col_label_or_string_1) {
+		VerifyPatternVariableName(member);
 		result.members.push_back(member.GetIdentifierName());
 	}
 	return result;
@@ -292,18 +307,21 @@ MatchRecognizeAfterMatchClause PEGTransformerFactory::TransformSkipPastLastRow(P
 
 MatchRecognizeAfterMatchClause PEGTransformerFactory::TransformSkipToFirstVar(PEGTransformer &transformer,
                                                                               const Identifier &col_label_or_string) {
+	VerifyPatternVariableName(col_label_or_string);
 	return MatchRecognizeAfterMatchClause {MatchRecognizeAfterMatch::MATCH_RECOGNIZE_AFTER_MATCH_FIRST_VAR,
 	                                       col_label_or_string.GetIdentifierName()};
 }
 
 MatchRecognizeAfterMatchClause PEGTransformerFactory::TransformSkipToLastVar(PEGTransformer &transformer,
                                                                              const Identifier &col_label_or_string) {
+	VerifyPatternVariableName(col_label_or_string);
 	return MatchRecognizeAfterMatchClause {MatchRecognizeAfterMatch::MATCH_RECOGNIZE_AFTER_MATCH_LAST_VAR,
 	                                       col_label_or_string.GetIdentifierName()};
 }
 
 MatchRecognizeAfterMatchClause PEGTransformerFactory::TransformSkipToVar(PEGTransformer &transformer,
                                                                          const Identifier &col_label_or_string) {
+	VerifyPatternVariableName(col_label_or_string);
 	// naming a variable without saying which of its rows resumes at its last one
 	return MatchRecognizeAfterMatchClause {MatchRecognizeAfterMatch::MATCH_RECOGNIZE_AFTER_MATCH_LAST_VAR,
 	                                       col_label_or_string.GetIdentifierName()};
@@ -410,6 +428,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformPatternEnd(PEGTrans
 
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformRowPatternLabel(PEGTransformer &transformer,
                                                                              const Identifier &col_label_or_string) {
+	VerifyPatternVariableName(col_label_or_string);
 	return make_uniq_base<ParsedExpression, ColumnRefExpression>(col_label_or_string);
 }
 

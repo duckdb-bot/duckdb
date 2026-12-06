@@ -1,0 +1,189 @@
+# name: test/sql/parser/empty_string_literal_clause_names.test
+# description: An empty string literal is refused as a PIVOT group, lambda parameter or MATCH_RECOGNIZE name
+# group: [parser]
+
+statement ok
+CREATE TABLE p AS SELECT * FROM (VALUES (1, 'x', 10), (1, 'y', 20), (2, 'x', 30)) v(id, k, n);
+
+statement ok
+CREATE TABLE m AS SELECT * FROM (VALUES (1, 10), (2, 20), (3, 30)) v(ts, price);
+
+# the group of a PIVOT
+statement error
+PIVOT p ON k USING sum(n) GROUP BY ''
+----
+Parser Error: PIVOT GROUP BY column name cannot be empty
+
+statement error
+PIVOT p ON k USING sum(n) GROUP BY ('')
+----
+Parser Error: PIVOT GROUP BY column name cannot be empty
+
+statement error
+PIVOT p ON k USING sum(n) GROUP BY id, ''
+----
+Parser Error: PIVOT GROUP BY column name cannot be empty
+
+statement error
+PIVOT p ON k USING sum(n) GROUP BY $$$$
+----
+Parser Error: PIVOT GROUP BY column name cannot be empty
+
+statement error
+SELECT * FROM p PIVOT (sum(n) FOR k IN ('x', 'y') GROUP BY '')
+----
+Parser Error: PIVOT GROUP BY column name cannot be empty
+
+statement error
+CREATE VIEW pv AS SELECT * FROM p PIVOT (sum(n) FOR k IN ('x', 'y') GROUP BY '')
+----
+Parser Error: PIVOT GROUP BY column name cannot be empty
+
+statement error
+CREATE TABLE pt AS PIVOT p ON k USING sum(n) GROUP BY ''
+----
+Parser Error: PIVOT GROUP BY column name cannot be empty
+
+# the database is not invalidated
+query III
+SELECT * FROM (PIVOT p ON k USING sum(n) GROUP BY 'id') ORDER BY id
+----
+1	10	20
+2	30	NULL
+
+# the parameter of a lambda
+statement error
+SELECT list_transform([1, 2], lambda '': 42)
+----
+Parser Error: Lambda parameter name cannot be empty
+
+statement error
+SELECT list_transform([1, 2], lambda x, '': x + 1)
+----
+Parser Error: Lambda parameter name cannot be empty
+
+statement error
+SELECT list_reduce([1, 2, 3], lambda '', y: y)
+----
+Parser Error: Lambda parameter name cannot be empty
+
+statement error
+CREATE VIEW lv AS SELECT list_transform([1, 2], lambda '': 42) AS l
+----
+Parser Error: Lambda parameter name cannot be empty
+
+statement error
+CREATE MACRO lm(l) AS list_transform(l, lambda '': 42)
+----
+Parser Error: Lambda parameter name cannot be empty
+
+statement error
+CREATE TABLE ld (a INTEGER, l INTEGER[] DEFAULT list_transform([1, 2], lambda '': 42))
+----
+Parser Error: Lambda parameter name cannot be empty
+
+query I
+SELECT list_transform([1, 2], lambda 'x': x + 1)
+----
+[2, 3]
+
+# the variable of a list comprehension
+statement error
+SELECT [42 FOR '' IN [1, 2]]
+----
+Parser Error: List comprehension variable name cannot be empty
+
+statement error
+SELECT [42 FOR '' IN [1, 2] IF true]
+----
+Parser Error: List comprehension variable name cannot be empty
+
+statement error
+SELECT [x FOR x, '' IN [1, 2]]
+----
+Parser Error: List comprehension variable name cannot be empty
+
+query I
+SELECT [x + 1 FOR 'x' IN [1, 2]]
+----
+[2, 3]
+
+# the names of MATCH_RECOGNIZE
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN ('') DEFINE '' AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A '') DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+CREATE VIEW mv AS SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN ('') DEFINE '' AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A) DEFINE A AS true, '' AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS '' PATTERN (A) DEFINE A AS true)
+----
+Parser Error: MEASURES alias cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH SKIP TO '' PATTERN (A) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH SKIP TO FIRST '' PATTERN (A) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH SKIP TO LAST '' PATTERN (A) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A B) SUBSET '' = (A, B) DEFINE A AS true, B AS true)
+----
+Parser Error: SUBSET name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A B) SUBSET S = (A, '') DEFINE A AS true, B AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+query I rowsort
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS 'c' PATTERN ('A') DEFINE 'A' AS true)
+----
+10
+20
+30
+
+query I
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH SKIP TO LAST 'B' PATTERN (A B) SUBSET 'S' = (A, B) DEFINE A AS true, B AS true)
+----
+2
+2
+
+# no view, macro or table was made
+query I
+SELECT count(*) FROM duckdb_views() WHERE NOT internal
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE function_name = 'lm'
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_tables()
+----
+2

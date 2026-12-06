@@ -1499,6 +1499,11 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformParensTableRef(PEGTransform
 
 vector<string> PEGTransformerFactory::TransformPivotGroupByList(PEGTransformer &transformer,
                                                                 const vector<string> &optional_parens_name_list) {
+	for (auto &group_name : optional_parens_name_list) {
+		if (group_name.empty()) {
+			throw ParserException("PIVOT GROUP BY column name cannot be empty");
+		}
+	}
 	return optional_parens_name_list;
 }
 

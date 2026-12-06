@@ -2646,6 +2646,9 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformLambdaExpression(
     PEGTransformer &transformer, const vector<Identifier> &col_id_or_string, unique_ptr<ParsedExpression> expression) {
 	vector<string> parameters;
 	for (auto &parameter : col_id_or_string) {
+		if (parameter.empty()) {
+			throw ParserException("Lambda parameter name cannot be empty");
+		}
 		parameters.push_back(parameter.GetIdentifierName());
 	}
 	auto result = make_uniq<LambdaExpression>(parameters, std::move(expression));
@@ -3032,6 +3035,9 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformListComprehensionEx
 	auto in_expr = std::move(expression_1);
 	vector<string> lambda_columns;
 	for (auto &col : col_id_or_string) {
+		if (col.empty()) {
+			throw ParserException("List comprehension variable name cannot be empty");
+		}
 		lambda_columns.push_back(col.GetIdentifierName());
 	}
 

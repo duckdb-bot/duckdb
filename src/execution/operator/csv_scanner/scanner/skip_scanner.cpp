@@ -13,10 +13,23 @@ void SkipResult::AddValue(SkipResult &result, const idx_t buffer_pos) {
 
 inline void SkipResult::InternalAddRow() {
 	row_count++;
+	quoted_new_line = false;
 }
 
 void SkipResult::QuotedNewLine(SkipResult &result) {
-	// nop
+	result.quoted_new_line = true;
+}
+
+void SkipResult::SetQuoted(SkipResult &result, const idx_t quoted_position) {
+	if (result.states.WasState(CSVState::ESCAPE)) {
+		// A line break behind an escape character, or as the escape character, is inside the quoted value
+		const auto escape = result.state_machine.state_machine_options.escape.GetValue();
+		const auto escaped_byte = result.buffer_ptr[quoted_position];
+		if (escape == '\n' || escape == '\r' || escaped_byte == '\n' || escaped_byte == '\r') {
+			result.quoted_new_line = true;
+		}
+	}
+	ScannerResult::SetQuoted(result, quoted_position);
 }
 
 void SkipResult::SetComment(SkipResult &result, idx_t buffer_pos) {
@@ -59,6 +72,7 @@ SkipScanner::SkipScanner(shared_ptr<CSVBufferManager> buffer_manager, const shar
                          shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip)
     : BaseScanner(std::move(buffer_manager), state_machine, std::move(error_handler)),
       result(states, *state_machine, rows_to_skip) {
+	result.buffer_ptr = buffer_handle_ptr;
 }
 
 SkipResult &SkipScanner::ParseChunk() {
@@ -74,14 +88,54 @@ void SkipScanner::Initialize() {
 	states.Initialize();
 }
 
+bool SkipScanner::SkipInvalidLine() {
+	if (!invalid_line) {
+		if (!states.IsInvalid() || result.quoted_new_line || iterator.pos.buffer_pos == 0) {
+			return false;
+		}
+		const auto invalid_byte = buffer_handle_ptr[iterator.pos.buffer_pos - 1];
+		if (invalid_byte == '\n' || invalid_byte == '\r') {
+			// a line break that the dialect does not take
+			return false;
+		}
+		// The dialect cannot read a value of this line, the rest of the line is text up to its line break
+		invalid_line = true;
+	}
+	while (iterator.pos.buffer_pos < cur_buffer_handle->actual_size) {
+		const auto byte = buffer_handle_ptr[iterator.pos.buffer_pos];
+		CSVStates next_states = states;
+		state_machine->Transition(next_states, byte);
+		if (next_states.IsCurrentNewRow()) {
+			// the line break ends the row, the rows behind it are skipped as before
+			invalid_line = false;
+			Process(result);
+			return true;
+		}
+		if (byte == '\n' || byte == '\r') {
+			// a line break that the dialect does not take, the line is left as it is
+			invalid_line = false;
+			return false;
+		}
+		iterator.pos.buffer_pos++;
+	}
+	// the line goes on in the next buffer
+	return false;
+}
+
 void SkipScanner::FinalizeChunkProcess() {
 	// We continue skipping until we skipped enough rows, or we have nothing else to read.
 	while (!FinishedFile() && result.row_count < result.rows_to_skip) {
+		if (SkipInvalidLine()) {
+			continue;
+		}
 		cur_buffer_handle = buffer_manager->GetBuffer(++iterator.pos.buffer_idx);
 		if (cur_buffer_handle) {
 			iterator.pos.buffer_pos = 0;
 			buffer_handle_ptr = cur_buffer_handle->Ptr();
-			Process(result);
+			result.buffer_ptr = buffer_handle_ptr;
+			if (!invalid_line) {
+				Process(result);
+			}
 		}
 	}
 	// Skip the LF of a CRLF pair

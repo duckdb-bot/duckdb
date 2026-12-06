@@ -238,3 +238,118 @@ statement error
 SELECT column0, column1 FROM read_csv('{TEST_DIR}/skip_open_quote.csv', header = false, skip = 1);
 ----
 It was not possible to automatically detect the CSV parsing types
+
+# an escape that is not the quote, the rows behind the skipped line keep their escaped quotes
+statement ok
+COPY (FROM csv_lines(['"Report" of 2026', 'abc,1', '"x \"y\"",2', 'abc,3']))
+TO '{TEST_DIR}/skip_backslash_escape.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv('{TEST_DIR}/skip_backslash_escape.csv', header = false, skip = 1) ORDER BY column1;
+----
+abc	1
+x "y"	2
+abc	3
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_backslash_escape.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = '\') ORDER BY n;
+----
+abc	1
+x "y"	2
+abc	3
+
+# a header line behind the skipped line names the columns
+statement ok
+COPY (FROM csv_lines(['"Report" of 2026', 's,n', 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_then_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n FROM read_csv('{TEST_DIR}/skip_then_header.csv', header = true, skip = 1) ORDER BY n;
+----
+abc	1
+x y	2
+abc	3
+
+# a comment line is not a line to skip, behind a line that the quote cannot read as behind one that it can read
+foreach title 1 2
+
+statement ok
+COPY (FROM csv_lines([(['"Report" of 2026', 'Report of 2026'])[{title}], '# note', 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_comment_{title}.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_comment_{title}.csv', header = false, skip = 1, comment = '#', auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY n;
+----
+abc	1
+x y	2
+abc	3
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_comment_{title}.csv', header = false, skip = 2, comment = '#', auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY n;
+----
+x y	2
+abc	3
+
+endloop
+
+# a skipped line is not checked against the maximum line size
+statement ok
+COPY (FROM csv_lines(['"Report" of 2026' || repeat(' and more text', 6), 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_long_line.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv('{TEST_DIR}/skip_long_line.csv', header = false, skip = 1, max_line_size = 40) ORDER BY column1;
+----
+abc	1
+x y	2
+abc	3
+
+# the new line is detected on the skipped line, a row that ends in another line break is refused as behind any line
+statement ok
+COPY (SELECT '"x" y' || chr(13) || chr(10) || 'abc,1' || chr(10) || '"x y",2' || chr(10) || 'abc,3' AS line)
+TO '{TEST_DIR}/skip_detected_new_line.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_detected_new_line.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+----
+The CSV Parser state machine reached an invalid state
+
+# a list of files, the first line of each file is skipped
+statement ok
+COPY (FROM csv_lines(['plain title', 'abc,6', 'abc,7']))
+TO '{TEST_DIR}/skip_plain_title.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT parse_filename(filename), count(*)
+FROM read_csv(['{TEST_DIR}/skip_plain_title.csv', '{TEST_DIR}/skip_text_after_quote.csv'], header = false, skip = 1,
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', filename = true)
+GROUP BY ALL ORDER BY ALL;
+----
+skip_plain_title.csv	2
+skip_text_after_quote.csv	5
+
+# the line is passed over as text across several buffers that hold no line break
+statement ok
+COPY (
+	FROM csv_lines(['"x" y and a tail of text that is longer than two buffers,"q', 'r1,1', 'r2,2', '"x y",3', 'r4,4'])
+) TO '{TEST_DIR}/skip_several_buffers.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_several_buffers.csv', header = false, skip = 1, buffer_size = 16, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY n;
+----
+r1	1
+r2	2
+x y	3
+r4	4

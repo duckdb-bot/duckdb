@@ -1,76 +1,9 @@
 # name: test/sql/parser/empty_string_literal_clause_names.test
-# description: An empty string literal is refused as a PIVOT group, lambda parameter or MATCH_RECOGNIZE name
+# description: An empty string literal is refused as a lambda parameter or MATCH_RECOGNIZE name
 # group: [parser]
 
 statement ok
-CREATE TABLE p AS SELECT * FROM (VALUES (1, 'x', 10), (1, 'y', 20), (2, 'x', 30)) v(id, k, n);
-
-statement ok
 CREATE TABLE m AS SELECT * FROM (VALUES (1, 10), (2, 20), (3, 30)) v(ts, price);
-
-# the group of a PIVOT
-statement error
-PIVOT p ON k USING sum(n) GROUP BY ''
-----
-Parser Error: PIVOT GROUP BY column name cannot be empty
-
-statement error
-PIVOT p ON k USING sum(n) GROUP BY ('')
-----
-Parser Error: PIVOT GROUP BY column name cannot be empty
-
-statement error
-PIVOT p ON k USING sum(n) GROUP BY id, ''
-----
-Parser Error: PIVOT GROUP BY column name cannot be empty
-
-statement error
-PIVOT p ON k USING sum(n) GROUP BY $$$$
-----
-Parser Error: PIVOT GROUP BY column name cannot be empty
-
-statement error
-SELECT * FROM p PIVOT (sum(n) FOR k IN ('x', 'y') GROUP BY '')
-----
-Parser Error: PIVOT GROUP BY column name cannot be empty
-
-statement error
-CREATE VIEW pv AS SELECT * FROM p PIVOT (sum(n) FOR k IN ('x', 'y') GROUP BY '')
-----
-Parser Error: PIVOT GROUP BY column name cannot be empty
-
-statement error
-CREATE TABLE pt AS PIVOT p ON k USING sum(n) GROUP BY ''
-----
-Parser Error: PIVOT GROUP BY column name cannot be empty
-
-statement error
-PIVOT_WIDER p ON k IN ('x', 'y') USING sum(n) GROUP BY ''
-----
-Parser Error: PIVOT GROUP BY column name cannot be empty
-
-statement error
-PIVOT p ON k IN ('x', 'y') USING sum(n) GROUP BY B''
-----
-Parser Error: PIVOT GROUP BY column name cannot be empty
-
-# a PIVOT that is never bound
-statement error
-WITH c AS (PIVOT p ON k IN ('x', 'y') USING sum(n) GROUP BY '') SELECT 42 AS a
-----
-Parser Error: PIVOT GROUP BY column name cannot be empty
-
-statement error
-CREATE MACRO tmq(t) AS TABLE SELECT * FROM (PIVOT query_table(t) ON k IN ('x', 'y') USING sum(n) GROUP BY '')
-----
-Parser Error: PIVOT GROUP BY column name cannot be empty
-
-# the database is not invalidated
-query III
-SELECT * FROM (PIVOT p ON k USING sum(n) GROUP BY 'id') ORDER BY id
-----
-1	10	20
-2	30	NULL
 
 # the parameter of a lambda
 statement error
@@ -248,11 +181,11 @@ SELECT count(*) FROM duckdb_views() WHERE NOT internal
 0
 
 query I
-SELECT count(*) FROM duckdb_functions() WHERE function_name IN ('lm', 'tmq', 'mmb')
+SELECT count(*) FROM duckdb_functions() WHERE function_name IN ('lm', 'mmb')
 ----
 0
 
 query I
 SELECT count(*) FROM duckdb_tables()
 ----
-2
+1

@@ -18,12 +18,18 @@ public:
 	//! How an identifier that is not a lambda parameter or lateral column is bound. FOLLOW_SETTING: resolve SQL value
 	//! functions (e.g. user), then convert to a string as table_function_identifier_conversion allows. ALLOW: the
 	//! identifier is a name (e.g. a COPY column list): bind it as the string it spells, without warning and without
-	//! resolving SQL value functions.
-	enum class IdentifierConversionPolicy : uint8_t { FOLLOW_SETTING, ALLOW };
+	//! resolving SQL value functions. FOLLOW_SETTING_QUIETLY: as FOLLOW_SETTING without the deprecation warning, for
+	//! an expression that is bound again.
+	enum class IdentifierConversionPolicy : uint8_t { FOLLOW_SETTING, ALLOW, FOLLOW_SETTING_QUIETLY };
 
 	TableFunctionBinder(
 	    Binder &binder, ClientContext &context, string table_function_name = string(), string clause = "Table function",
 	    IdentifierConversionPolicy identifier_conversion_policy = IdentifierConversionPolicy::FOLLOW_SETTING);
+
+	//! Whether a column of an enclosing scope was found, which this binder refuses
+	bool FoundLateralParameter() const {
+		return found_lateral_parameter;
+	}
 
 protected:
 	BindResult BindLambdaReference(LambdaRefExpression &expr, idx_t depth);
@@ -36,6 +42,7 @@ private:
 	string table_function_name;
 	string clause;
 	IdentifierConversionPolicy identifier_conversion_policy;
+	bool found_lateral_parameter = false;
 };
 
 } // namespace duckdb

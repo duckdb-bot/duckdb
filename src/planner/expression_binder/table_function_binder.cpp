@@ -53,6 +53,7 @@ BindResult TableFunctionBinder::BindColumnReference(unique_ptr<ParsedExpression>
 	if (!table_function_name.empty()) {
 		if (!BindInEnclosingScope(col_ref, depth, expr_ptr, not_a_parameter).HasError()) {
 			// it is a lateral join parameter - this is not supported in this type of table function
+			found_lateral_parameter = true;
 			throw BinderException(query_location,
 			                      "Table function \"%s\" does not support lateral join column parameters - cannot use "
 			                      "column \"%s\" in this context.\nThe function only supports literals as parameters.",
@@ -82,7 +83,8 @@ BindResult TableFunctionBinder::BindColumnReference(unique_ptr<ParsedExpression>
 	                   ? TableFunctionIdentifierConversion::ENABLE_IMPLICIT_STRING
 	                   : Settings::Get<TableFunctionIdentifierConversionSetting>(context);
 	auto implicit_conversion_disabled = setting == TableFunctionIdentifierConversion::DISABLE_IMPLICIT_STRING;
-	auto warn_implicit_conversion = setting == TableFunctionIdentifierConversion::DEFAULT;
+	auto warn_implicit_conversion = setting == TableFunctionIdentifierConversion::DEFAULT &&
+	                                identifier_conversion_policy != IdentifierConversionPolicy::FOLLOW_SETTING_QUIETLY;
 	const auto msg =
 	    StringUtil::Format("Deprecated implicit conversion of unbound identifiers to strings in table function "
 	                       "arguments detected. Please use a string literal instead, e.g. %s.\n"

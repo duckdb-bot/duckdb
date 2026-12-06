@@ -385,3 +385,37 @@ SELECT a, b FROM read_csv('{TEST_DIR}/comment_line_feed_eof_crlf.csv', header = 
 endloop
 
 endloop
+
+# an empty last value before a comment is a column of its row also when it is not read and a buffer ends behind it
+statement ok
+COPY (SELECT l FROM (VALUES (1, 'a,b,c'), (2, '1,2,3'), (3, '7,,#x'), (4, '17,18,#x'), (5, '19,20,21')) t(i, l) ORDER BY i) TO '{TEST_DIR}/empty_value_before_comment.csv' (HEADER false, QUOTE '');
+
+foreach parallel false true
+
+# a buffer ends between the last delimiter and the line feed of 7,,#x at 15 to 17 and of 17,18,#x at 12, 13 and 24 to 26
+foreach buffer_size 12 13 15 16 17 24 25 26
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/empty_value_before_comment.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, comment = '#', buffer_size = {buffer_size}, parallel = {parallel});
+----
+1
+7
+17
+19
+
+query I
+SELECT b FROM read_csv('{TEST_DIR}/empty_value_before_comment.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, comment = '#', buffer_size = {buffer_size}, parallel = {parallel});
+----
+2
+NULL
+18
+20
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/empty_value_before_comment.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, comment = '#', buffer_size = {buffer_size}, parallel = {parallel});
+----
+4
+
+endloop
+
+endloop

@@ -1,0 +1,33 @@
+# name: test/sql/storage/corrupt/wal_insert_chunk_geometry_crs.test
+# description: Reject a WAL insert entry whose GEOMETRY has another coordinate system or extension type information than the column
+# group: [corrupt]
+
+require vector_size 2048
+
+# the table is t(i INTEGER, g GEOMETRY('OGC:CRS84')), the chunk of the INSERT in the WAL is
+# (INTEGER, GEOMETRY('OGC:CRS83'))
+unzip data/storage/corrupt/wal_insert_chunk_geometry_crs.db.gz {TEST_DIR}/wal_insert_chunk_geometry_crs.db
+
+unzip data/storage/corrupt/wal_insert_chunk_geometry_crs.db.wal.gz {TEST_DIR}/wal_insert_chunk_geometry_crs.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_insert_chunk_geometry_crs.db' AS corrupt_db
+----
+Corrupt WAL: insert chunk does not match the columns of the table
+
+# the table is t(x) with a GEOMETRY that has extension type information, the chunk of the INSERT in the WAL has
+# a GEOMETRY with other extension type information
+unzip data/storage/corrupt/wal_insert_chunk_extension_type.db.gz {TEST_DIR}/wal_insert_chunk_extension_type.db
+
+unzip data/storage/corrupt/wal_insert_chunk_extension_type.db.wal.gz {TEST_DIR}/wal_insert_chunk_extension_type.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_insert_chunk_extension_type.db' AS corrupt_db
+----
+Corrupt WAL: insert chunk does not match the columns of the table
+
+# the instance is still usable
+query I
+SELECT 42
+----
+42

@@ -1,0 +1,168 @@
+# name: test/sql/storage/bc/test_geometry_crs_alter_wal_v1_5.test
+# description: A WAL of v1.5 with rows behind an ALTER TABLE that names a GEOMETRY coordinate system is replayed
+# group: [bc]
+
+# data/storage/geometry_crs_alter_wal_v1_5_0.db.gz and .db.wal.gz were written by DuckDB 1.5.6 at storage version
+# v1.5.0. That release writes the type of an ALTER TABLE entry without the coordinate system of a GEOMETRY and the
+# rows of a later INSERT with it, so the replayed table has a plain GEOMETRY where the rows name a coordinate system
+# The file was written by these statements, with a checkpoint before the first ALTER TABLE and none behind it
+# CREATE TABLE keep AS SELECT 42 AS x
+# CREATE TABLE added (i INTEGER)
+# INSERT INTO added VALUES (1)
+# CREATE TABLE nested (i INTEGER)
+# INSERT INTO nested VALUES (1)
+# CREATE TABLE retyped (i INTEGER, g GEOMETRY)
+# INSERT INTO retyped VALUES (1, 'POINT(0 0)')
+# CREATE TABLE field (i INTEGER, s STRUCT(a GEOMETRY('OGC:CRS84')))
+# INSERT INTO field VALUES (1, {'a': 'POINT(0 0)'})
+# CREATE TABLE unchanged (i INTEGER, g GEOMETRY('OGC:CRS84'))
+# INSERT INTO unchanged VALUES (1, 'POINT(0 0)')
+# CREATE TYPE located AS STRUCT(g GEOMETRY('OGC:CRS84'), k INTEGER)
+# CREATE TABLE typed (i INTEGER)
+# INSERT INTO typed VALUES (1)
+# CREATE TABLE keyed (i INTEGER)
+# CHECKPOINT
+# ALTER TABLE added ADD COLUMN g GEOMETRY('OGC:CRS84')
+# INSERT INTO added VALUES (2, 'POINT(1 2)'), (3, NULL)
+# UPDATE added SET g = 'POINT(9 9)' WHERE i = 1
+# ALTER TABLE nested ADD COLUMN s STRUCT(g GEOMETRY('OGC:CRS84'), k INTEGER)
+# ALTER TABLE nested ADD COLUMN l GEOMETRY('OGC:CRS84')[]
+# ALTER TABLE nested ADD COLUMN m MAP(VARCHAR, GEOMETRY('OGC:CRS84'))
+# ALTER TABLE nested ADD COLUMN a GEOMETRY('OGC:CRS84')[2]
+# ALTER TABLE nested ADD COLUMN u UNION(g GEOMETRY('OGC:CRS84'), n INTEGER)
+# INSERT INTO nested VALUES (2, {'g': 'POINT(1 2)', 'k': 7}, ['POINT(1 2)', NULL], MAP {'k': 'POINT(1 2)'},
+#   ['POINT(1 2)', 'POINT(3 4)'], union_value(g := 'POINT(1 2)'::GEOMETRY('OGC:CRS84')))
+# INSERT INTO nested (i, u) VALUES (3, union_value(n := 5))
+# ALTER TABLE retyped ALTER g TYPE GEOMETRY('OGC:CRS84')
+# INSERT INTO retyped VALUES (2, 'POINT(1 2)')
+# ALTER TABLE field ADD COLUMN s.b GEOMETRY('OGC:CRS83')
+# INSERT INTO field VALUES (2, {'a': 'POINT(1 2)', 'b': 'POINT(3 4)'})
+# INSERT INTO unchanged VALUES (2, 'POINT(1 2)')
+# ALTER TABLE typed ADD COLUMN s located
+# INSERT INTO typed VALUES (2, {'g': 'POINT(1 2)', 'k': 7})
+# ALTER TABLE keyed ADD COLUMN g GEOMETRY('OGC:CRS84')
+# ALTER TABLE keyed ADD PRIMARY KEY (g)
+# INSERT INTO keyed VALUES (1, 'POINT(1 2)'), (2, 'POINT(3 4)')
+# CREATE TABLE later AS SELECT 1 AS z
+require vector_size 2048
+
+unzip data/storage/geometry_crs_alter_wal_v1_5_0.db.gz {TEST_DIR}/geometry_crs_alter_wal_ro.db
+
+unzip data/storage/geometry_crs_alter_wal_v1_5_0.db.wal.gz {TEST_DIR}/geometry_crs_alter_wal_ro.db.wal
+
+# a read-only attach replays the WAL in memory
+statement ok
+ATTACH '{TEST_DIR}/geometry_crs_alter_wal_ro.db' AS ro (READ_ONLY)
+
+query I
+SELECT x FROM ro.keep
+----
+42
+
+query ITT
+SELECT i, g, typeof(g) FROM ro.added ORDER BY i
+----
+1	POINT (9 9)	GEOMETRY
+2	POINT (1 2)	GEOMETRY
+3	NULL	GEOMETRY
+
+query I
+SELECT z FROM ro.later
+----
+1
+
+statement ok
+DETACH ro
+
+unzip data/storage/geometry_crs_alter_wal_v1_5_0.db.gz {TEST_DIR}/geometry_crs_alter_wal.db
+
+unzip data/storage/geometry_crs_alter_wal_v1_5_0.db.wal.gz {TEST_DIR}/geometry_crs_alter_wal.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_crs_alter_wal.db' AS old
+
+# the rows are read once from the replayed WAL and once from the checkpointed file
+loop pass 0 2
+
+# the column has the type of the ALTER TABLE entry, the UPDATE is a delete and an insert in the WAL
+query ITT
+SELECT i, g, typeof(g) FROM old.added ORDER BY i
+----
+1	POINT (9 9)	GEOMETRY
+2	POINT (1 2)	GEOMETRY
+3	NULL	GEOMETRY
+
+query TTTTT
+SELECT typeof(s), typeof(l), typeof(m), typeof(a), typeof(u) FROM old.nested LIMIT 1
+----
+STRUCT(g GEOMETRY, k INTEGER)	GEOMETRY[]	MAP(VARCHAR, GEOMETRY)	GEOMETRY[2]	UNION(g GEOMETRY, n INTEGER)
+
+query ITITTTTI
+SELECT i, s.g, s.k, l[1], m['k'], a[2], u.g, u.n FROM old.nested ORDER BY i
+----
+1	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+2	POINT (1 2)	7	POINT (1 2)	POINT (1 2)	POINT (3 4)	POINT (1 2)	NULL
+3	NULL	NULL	NULL	NULL	NULL	NULL	5
+
+query ITT
+SELECT i, g, typeof(g) FROM old.retyped ORDER BY i
+----
+1	POINT (0 0)	GEOMETRY
+2	POINT (1 2)	GEOMETRY
+
+# a field of the checkpointed table keeps its coordinate system next to the field that lost it
+query ITTT
+SELECT i, s.a, s.b, typeof(s) FROM old.field ORDER BY i
+----
+1	POINT (0 0)	NULL	STRUCT(a GEOMETRY('OGC:CRS84'), b GEOMETRY)
+2	POINT (1 2)	POINT (3 4)	STRUCT(a GEOMETRY('OGC:CRS84'), b GEOMETRY)
+
+query ITT
+SELECT i, g, typeof(g) FROM old.unchanged ORDER BY i
+----
+1	POINT (0 0)	GEOMETRY('OGC:CRS84')
+2	POINT (1 2)	GEOMETRY('OGC:CRS84')
+
+# a column of a user type
+query ITIT
+SELECT i, s.g, s.k, typeof(s) FROM old.typed ORDER BY i
+----
+1	NULL	NULL	STRUCT(g GEOMETRY, k INTEGER)
+2	POINT (1 2)	7	STRUCT(g GEOMETRY, k INTEGER)
+
+# the primary key that the WAL adds on the new column takes the replayed rows
+query ITT
+SELECT i, g, typeof(g) FROM old.keyed ORDER BY i
+----
+1	POINT (1 2)	GEOMETRY
+2	POINT (3 4)	GEOMETRY
+
+statement error
+INSERT INTO old.keyed VALUES (3, 'POINT(1 2)')
+----
+<REGEX>:.*(D|d)uplicate key.*
+
+# the last entry of the WAL
+query I
+SELECT z FROM old.later
+----
+1
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_crs_alter_wal.db' AS old
+
+endloop
+
+statement ok
+INSERT INTO old.added VALUES (4, 'POINT(5 5)')
+
+query I
+SELECT count(*) FROM old.added WHERE g IS NOT NULL
+----
+3

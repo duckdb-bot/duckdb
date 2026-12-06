@@ -117,6 +117,8 @@ private:
 	//! Highest number of columns found
 	idx_t max_columns_found = 0;
 	idx_t max_columns_found_error = 0;
+	//! If a row behind the first chunk may have an empty value behind the last column
+	bool accept_empty_last_value = false;
 	bool best_candidate_is_strict = false;
 	//! Current Candidates being considered
 	vector<unique_ptr<ColumnCountScanner>> candidates;

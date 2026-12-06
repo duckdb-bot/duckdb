@@ -16,6 +16,7 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/storage/block.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
+#include "duckdb/storage/storage_info.hpp"
 
 namespace duckdb {
 
@@ -84,6 +85,11 @@ struct IndexStorageInfo {
 	bool IsValid() const {
 		return root_block_ptr.IsValid() || !allocator_infos.empty();
 	}
+
+	//! The storage version that the index was written under, as its options record it. INVALID if they record none
+	StorageVersion GetStorageVersion() const;
+	//! Records the storage version that the index is written under in its options
+	void SetStorageVersion(StorageVersion storage_version);
 
 	void Serialize(Serializer &serializer) const;
 	static IndexStorageInfo Deserialize(Deserializer &deserializer);

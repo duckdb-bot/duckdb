@@ -1,0 +1,298 @@
+# name: test/sql/storage/bc/test_geometry_index_v1_5.test
+# description: An index over a GEOMETRY column that v1.5 wrote at storage version v1.5.0 is read with the keys it holds
+# group: [bc]
+
+# data/storage/geometry_index_v1_5_6_storage_v1_5_0.db.gz was written by DuckDB 1.5.6 at storage version v1.5.0.
+# That release records its serialization version in the options of an index, 7 at v1.5.0, where later releases
+# record the storage version. The keys of these indexes are the GEOMETRY values as they are
+# The file was written by these statements
+# CREATE TABLE t (i INTEGER, v VARCHAR, q GEOMETRY)
+# INSERT INTO t VALUES (1, 'a', NULL), (2, 'b', 'POINT(1 2)'), (3, 'c', 'POINT(3 4)'), (4, 'd', 'POINT(5 6)'),
+#   (5, 'e', 'LINESTRING(0 0, 1 1)'), (6, 'f', 'POLYGON((0 0, 1 0, 1 1, 0 0))')
+# CREATE INDEX idx_t ON t (q)
+# CREATE TABLE tu (i INTEGER, q GEOMETRY)
+# INSERT INTO tu VALUES (1, NULL), (2, 'POINT(1 2)'), (3, 'POINT(3 4)'), (4, 'POINT(5 6)')
+# CREATE UNIQUE INDEX idx_tu ON tu (q)
+# CREATE TABLE tpk (i INTEGER, q GEOMETRY PRIMARY KEY)
+# INSERT INTO tpk VALUES (2, 'POINT(1 2)'), (3, 'POINT(3 4)'), (4, 'POINT(5 6)')
+# CREATE TABLE tc (i INTEGER, q GEOMETRY)
+# INSERT INTO tc VALUES (1, NULL), (2, 'POINT(1 2)'), (3, 'POINT(3 4)'), (4, 'POINT(5 6)')
+# CREATE INDEX idx_tc ON tc (i, q)
+# CREATE TABLE tg (i INTEGER, q GEOMETRY('OGC:CRS84'))
+# INSERT INTO tg VALUES (2, 'POINT(1 2)'), (3, 'POINT(3 4)'), (4, 'POINT(5 6)')
+# CREATE INDEX idx_tg ON tg (q)
+# CHECKPOINT
+require exact_vector_size 2048
+
+unzip data/storage/geometry_index_v1_5_6_storage_v1_5_0.db.gz {TEST_DIR}/geometry_index_v1_5.db
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_index_v1_5.db' AS old
+
+# lookups through each kind of index find the stored rows
+query I
+SELECT i FROM old.t WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+3
+
+query I
+SELECT i FROM old.t WHERE q = 'LINESTRING(0 0, 1 1)'::GEOMETRY
+----
+5
+
+query I
+SELECT i FROM old.t WHERE q = 'POLYGON((0 0, 1 0, 1 1, 0 0))'::GEOMETRY
+----
+6
+
+query I
+SELECT i FROM old.tu WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+3
+
+query I
+SELECT i FROM old.tpk WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+3
+
+query I
+SELECT i FROM old.tg WHERE q = 'POINT(3 4)'::GEOMETRY('OGC:CRS84')
+----
+3
+
+# a range over the index
+query I
+SELECT i FROM old.t WHERE q >= 'POINT(3 4)'::GEOMETRY AND q <= 'POINT(3 4)'::GEOMETRY
+----
+3
+
+# a DELETE and an UPDATE that find their rows through the index
+query I
+DELETE FROM old.t WHERE q = 'POINT(1 2)'::GEOMETRY
+----
+1
+
+query I
+UPDATE old.t SET v = 'z' WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+1
+
+query IT
+SELECT i, v FROM old.t ORDER BY i
+----
+1	a
+3	z
+4	d
+5	e
+6	f
+
+# a DELETE and an UPDATE by another column remove the keys of their rows from the index
+statement ok
+DELETE FROM old.t WHERE i = 4
+
+statement ok
+UPDATE old.tu SET q = 'POINT(9 9)' WHERE i = 3
+
+query I
+SELECT i FROM old.tu WHERE q = 'POINT(9 9)'::GEOMETRY
+----
+3
+
+query I
+SELECT count(*) FROM old.tu WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+0
+
+statement ok
+DELETE FROM old.tc WHERE i = 3
+
+statement ok
+DELETE FROM old.tg WHERE i = 4
+
+# a new row is found next to the rows of the file
+statement ok
+INSERT INTO old.t VALUES (7, 'g', 'POINT(7 8)')
+
+query I
+SELECT i FROM old.t WHERE q = 'POINT(3 4)'::GEOMETRY OR q = 'POINT(7 8)'::GEOMETRY ORDER BY i
+----
+3
+7
+
+query I
+SELECT i FROM old.t WHERE q = 'POINT(7 8)'::GEOMETRY
+----
+7
+
+# the stored values stay unique, and a conflict is found
+statement error
+INSERT INTO old.tpk VALUES (9, 'POINT(3 4)')
+----
+<REGEX>:.*(D|d)uplicate key.*
+
+statement error
+INSERT INTO old.tu VALUES (9, 'POINT(1 2)')
+----
+<REGEX>:.*(D|d)uplicate key.*
+
+statement ok
+INSERT INTO old.tpk VALUES (9, 'POINT(3 4)') ON CONFLICT (q) DO UPDATE SET i = 99
+
+query I
+SELECT i FROM old.tpk WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+99
+
+statement ok
+INSERT OR IGNORE INTO old.tpk VALUES (10, 'POINT(1 2)')
+
+query I
+SELECT count(*) FROM old.tpk
+----
+3
+
+# the indexes are written back and read again
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_index_v1_5.db' AS old
+
+query I
+SELECT i FROM old.t WHERE q = 'POINT(3 4)'::GEOMETRY OR q = 'POINT(7 8)'::GEOMETRY ORDER BY i
+----
+3
+7
+
+query I
+SELECT i FROM old.tpk WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+99
+
+query I
+SELECT i FROM old.tu WHERE q = 'POINT(9 9)'::GEOMETRY
+----
+3
+
+statement ok
+DELETE FROM old.t WHERE i = 7
+
+statement ok
+DETACH old
+
+# data/storage/geometry_index_wal_v1_5_6_storage_v1_5_0.db.gz and .db.wal.gz were written by DuckDB 1.5.6 at storage
+# version v1.5.0. The file holds an indexed table t and a table w, the WAL a row of t and an index over w
+# The pair was written by these statements, with a checkpoint where the list says so and none at the end
+# CREATE TABLE t (i INTEGER, q GEOMETRY)
+# INSERT INTO t VALUES (1, NULL), (2, 'POINT(1 2)'), (3, 'POINT(3 4)')
+# CREATE INDEX idx_t ON t (q)
+# CREATE TABLE w (i INTEGER, q GEOMETRY)
+# INSERT INTO w VALUES (2, 'POINT(1 2)'), (3, 'POINT(3 4)')
+# CHECKPOINT
+# INSERT INTO t VALUES (4, 'POINT(5 6)')
+# CREATE INDEX idx_w ON w (q)
+# INSERT INTO w VALUES (4, 'POINT(5 6)')
+unzip data/storage/geometry_index_wal_v1_5_6_storage_v1_5_0.db.gz {TEST_DIR}/geometry_index_wal_v1_5.db
+
+unzip data/storage/geometry_index_wal_v1_5_6_storage_v1_5_0.db.wal.gz {TEST_DIR}/geometry_index_wal_v1_5.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_index_wal_v1_5.db' AS wal
+
+# the checkpointed rows and the replayed row are found through the same index
+query I
+SELECT i FROM wal.t WHERE q = 'POINT(3 4)'::GEOMETRY OR q = 'POINT(5 6)'::GEOMETRY ORDER BY i
+----
+3
+4
+
+query I
+SELECT i FROM wal.t WHERE q = 'POINT(5 6)'::GEOMETRY
+----
+4
+
+# the index of the WAL finds the rows from before and from behind its creation
+query I
+SELECT i FROM wal.w WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+3
+
+query I
+SELECT i FROM wal.w WHERE q = 'POINT(5 6)'::GEOMETRY
+----
+4
+
+statement ok
+DELETE FROM wal.t WHERE i = 3
+
+query I
+DELETE FROM wal.t WHERE q = 'POINT(5 6)'::GEOMETRY
+----
+1
+
+statement ok
+DELETE FROM wal.w WHERE i = 4
+
+statement ok
+CHECKPOINT wal
+
+statement ok
+DETACH wal
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_index_wal_v1_5.db' AS wal
+
+query I
+SELECT i FROM wal.t WHERE q = 'POINT(1 2)'::GEOMETRY
+----
+2
+
+query I
+SELECT i FROM wal.w WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+3
+
+statement ok
+DETACH wal
+
+# data/storage/geometry_index_v2_0_1_storage_v1_4_0.db.gz was written by DuckDB 2.0.1 at storage version v1.4.0. It
+# records the storage version in the options of the index, and the keys have the form of the storage versions
+# before v1.5.0
+# The file was written by these statements
+# CREATE TABLE t (i INTEGER, q GEOMETRY)
+# INSERT INTO t VALUES (1, NULL), (2, 'POINT(1 2)'), (3, 'POINT(3 4)'), (4, 'POINT(5 6)')
+# CREATE INDEX idx_t ON t (q)
+# CHECKPOINT
+unzip data/storage/geometry_index_v2_0_1_storage_v1_4_0.db.gz {TEST_DIR}/geometry_index_v1_4.db
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_index_v1_4.db' AS older
+
+query I
+SELECT i FROM older.t WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+3
+
+statement ok
+DELETE FROM older.t WHERE i = 4
+
+statement ok
+INSERT INTO older.t VALUES (5, 'POINT(7 8)')
+
+statement ok
+CHECKPOINT older
+
+statement ok
+DETACH older
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_index_v1_4.db' AS older
+
+query I
+SELECT i FROM older.t WHERE q = 'POINT(3 4)'::GEOMETRY OR q = 'POINT(7 8)'::GEOMETRY ORDER BY i
+----
+3
+5

@@ -11,6 +11,35 @@ require vector_size 2048
 
 unzip data/storage/empty_column_name_v2_0_0.db.gz {TEST_DIR}/empty_column_name.db
 
+# the file is first attached read-only, as the release wrote it
+statement ok
+ATTACH '{TEST_DIR}/empty_column_name.db' AS old (READ_ONLY)
+
+query I
+SELECT x FROM old.keep
+----
+42
+
+query II
+SELECT * FROM old.t AS r(a, b)
+----
+1	2
+
+# the lambda parameters of the views and of the macro keep their empty name
+query II
+SELECT view_name, sql FROM duckdb_views() WHERE database_name = 'old' AND NOT internal ORDER BY ALL
+----
+v	CREATE VIEW v AS SELECT list_transform(list_value(1, 2), (lambda "": 42)) AS l;
+vc	CREATE VIEW vc AS SELECT list_apply(list_value(1, 2), (lambda "": 42)) AS l;
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE database_name = 'old' AND function_name = 'm'
+----
+list_transform(l, (lambda "": 42))
+
+statement ok
+DETACH old
+
 statement ok
 ATTACH '{TEST_DIR}/empty_column_name.db' AS old
 
@@ -77,6 +106,17 @@ SELECT sql FROM duckdb_tables() WHERE database_name = 'old' AND table_name IN ('
 CREATE TABLE ""(a INTEGER, b INTEGER, CHECK(("".b > "".a)));
 CREATE TABLE sc("" STRUCT(x INTEGER), CHECK(("".x > 0)));
 
+query II
+SELECT view_name, sql FROM duckdb_views() WHERE database_name = 'old' AND NOT internal ORDER BY ALL
+----
+v	CREATE VIEW v AS SELECT list_transform(list_value(1, 2), (lambda "": 42)) AS l;
+vc	CREATE VIEW vc AS SELECT list_apply(list_value(1, 2), (lambda "": 42)) AS l;
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE database_name = 'old' AND function_name = 'm'
+----
+list_transform(l, (lambda "": 42))
+
 statement ok
 DETACH old
 
@@ -88,6 +128,25 @@ DETACH old
 unzip data/storage/empty_column_name_wal_v2_0_0.db.gz {TEST_DIR}/empty_column_name_wal.db
 
 unzip data/storage/empty_column_name_wal_v2_0_0.db.wal.gz {TEST_DIR}/empty_column_name_wal.db.wal
+
+# a read-only attach replays the log as well
+statement ok
+ATTACH '{TEST_DIR}/empty_column_name_wal.db' AS wal (READ_ONLY)
+
+query I
+SELECT x FROM wal.keep ORDER BY x
+----
+1
+42
+43
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'wal' AND NOT internal
+----
+CREATE VIEW v AS SELECT list_transform(list_value(1, 2), (lambda "": 42)) AS l;
+
+statement ok
+DETACH wal
 
 statement ok
 ATTACH '{TEST_DIR}/empty_column_name_wal.db' AS wal

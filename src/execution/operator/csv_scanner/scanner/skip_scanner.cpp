@@ -4,7 +4,10 @@
 namespace duckdb {
 
 SkipResult::SkipResult(CSVStates &states, CSVStateMachine &state_machine, idx_t rows_to_skip_p)
-    : ScannerResult(states, state_machine, STANDARD_VECTOR_SIZE), rows_to_skip(rows_to_skip_p) {
+    : ScannerResult(states, state_machine, STANDARD_VECTOR_SIZE), rows_to_skip(rows_to_skip_p),
+      sniffed_rows_to_skip(state_machine.options.dialect_options.skip_rows.IsSetByUser()
+                               ? 0
+                               : state_machine.dialect_options.skip_rows.GetValue()) {
 }
 
 void SkipResult::AddValue(SkipResult &result, const idx_t buffer_pos) {
@@ -21,7 +24,12 @@ void SkipResult::QuotedNewLine(SkipResult &result) {
 
 void SkipResult::SetComment(SkipResult &result, idx_t buffer_pos) {
 	// The rule of the sniffer, which counts the lines to skip: a comment behind a delimiter does not start the line
-	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER)) {
+	bool starts_line = !result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER);
+	if (starts_line && result.states.WasState(CSVState::UNQUOTED)) {
+		// Behind a quoted value a comment starts the line for the sniffer alone, the lines it did not count are rows
+		starts_line = result.row_count < result.sniffed_rows_to_skip;
+	}
+	if (starts_line) {
 		result.cur_line_starts_as_comment = true;
 	}
 	result.comment = true;

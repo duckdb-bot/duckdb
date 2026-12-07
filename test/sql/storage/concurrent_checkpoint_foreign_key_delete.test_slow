@@ -1,0 +1,295 @@
+# name: test/sql/storage/concurrent_checkpoint_foreign_key_delete.test_slow
+# description: A referenced row is deleted while a checkpoint runs, after rows that referenced it were deleted
+# group: [storage]
+
+# v1.0.0 stores the rows of a key in the older leaf format, which the index keeps in memory after a checkpoint
+foreach version v1.0.0 v2.1.0
+
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_foreign_key_delete_{version}.db' AS f (STORAGE_VERSION '{version}')
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+CREATE TABLE f.p (id INTEGER PRIMARY KEY)
+
+statement ok
+INSERT INTO f.p SELECT i FROM range(10) t(i)
+
+statement ok
+CREATE TABLE f.c (id INTEGER, pid INTEGER REFERENCES f.p (id))
+
+# three rows reference each of the keys 2, 3, 4 and 6, one row references 5
+statement ok
+INSERT INTO f.c VALUES (20, 2), (21, 2), (22, 2), (30, 3), (31, 3), (32, 3), (40, 4), (41, 4), (42, 4), (50, 5), (60, 6), (61, 6), (62, 6)
+
+# a key of two columns
+statement ok
+CREATE TABLE f.p2 (a VARCHAR, b INTEGER, PRIMARY KEY (a, b))
+
+statement ok
+INSERT INTO f.p2 VALUES ('x', 1), ('y', 2), ('z', 3)
+
+statement ok
+CREATE TABLE f.c2 (id INTEGER, a VARCHAR, b INTEGER, FOREIGN KEY (a, b) REFERENCES f.p2 (a, b))
+
+statement ok
+INSERT INTO f.c2 VALUES (1, 'x', 1), (2, 'x', 1), (3, 'y', 2), (4, 'y', 2), (5, 'y', 2)
+
+statement ok
+CHECKPOINT f
+
+# the checkpoint waits before it writes any table, so the index of c records removed rows in a delta meanwhile
+statement ok
+SET debug_checkpoint_sleep_ms=3000
+
+concurrentloop threadid 0 3
+
+# thread 2 is a reader that needs the state from before the insert below, so that this is a concurrent checkpoint
+onlyif threadid=2
+statement ok
+BEGIN TRANSACTION
+
+onlyif threadid=2
+query I
+SELECT COUNT(*) FROM f.c
+----
+13
+
+sleep 300 millisecond
+
+onlyif threadid=0
+statement ok
+INSERT INTO f.p VALUES (100)
+
+onlyif threadid=0
+statement ok
+CHECKPOINT f
+
+sleep 700 millisecond
+
+# every row that references 2 is deleted, so 2 can go
+onlyif threadid=1
+statement ok
+DELETE FROM f.c WHERE pid = 2
+
+onlyif threadid=1
+statement ok
+DELETE FROM f.p WHERE id = 2
+
+# a key that is gone cannot be referenced
+onlyif threadid=1
+statement error
+INSERT INTO f.c VALUES (23, 2)
+----
+does not exist in the referenced table
+
+# two of the three rows that reference 3 are deleted, the third still references it
+onlyif threadid=1
+statement ok
+DELETE FROM f.c WHERE id IN (30, 31)
+
+onlyif threadid=1
+statement error
+DELETE FROM f.p WHERE id = 3
+----
+still referenced by a foreign key
+
+# one of the three rows that reference 4 is deleted
+onlyif threadid=1
+statement ok
+DELETE FROM f.c WHERE id = 40
+
+onlyif threadid=1
+statement error
+DELETE FROM f.p WHERE id = 4
+----
+still referenced by a foreign key
+
+# the only row that references 5 is deleted
+onlyif threadid=1
+statement ok
+DELETE FROM f.c WHERE id = 50
+
+onlyif threadid=1
+statement ok
+DELETE FROM f.p WHERE id = 5
+
+# the key 5 is inserted again and referenced again
+onlyif threadid=1
+statement ok
+INSERT INTO f.p VALUES (5)
+
+onlyif threadid=1
+statement ok
+INSERT INTO f.c VALUES (51, 5), (52, 5)
+
+onlyif threadid=1
+statement error
+DELETE FROM f.p WHERE id = 5
+----
+still referenced by a foreign key
+
+# the rows that reference 6 are deleted by three statements
+onlyif threadid=1
+statement ok
+DELETE FROM f.c WHERE id = 60
+
+onlyif threadid=1
+statement ok
+DELETE FROM f.c WHERE id = 61
+
+onlyif threadid=1
+statement error
+DELETE FROM f.p WHERE id = 6
+----
+still referenced by a foreign key
+
+onlyif threadid=1
+statement ok
+DELETE FROM f.c WHERE id = 62
+
+onlyif threadid=1
+statement ok
+DELETE FROM f.p WHERE id = 6
+
+# rows that are inserted and deleted during the checkpoint
+onlyif threadid=1
+statement ok
+INSERT INTO f.c VALUES (70, 7), (71, 7)
+
+onlyif threadid=1
+statement error
+DELETE FROM f.p WHERE id = 7
+----
+still referenced by a foreign key
+
+onlyif threadid=1
+statement ok
+DELETE FROM f.c WHERE id = 70
+
+onlyif threadid=1
+statement error
+DELETE FROM f.p WHERE id = 7
+----
+still referenced by a foreign key
+
+onlyif threadid=1
+statement ok
+DELETE FROM f.c WHERE id = 71
+
+onlyif threadid=1
+statement ok
+DELETE FROM f.p WHERE id = 7
+
+# a row that is deleted and inserted again during the checkpoint references its key again
+onlyif threadid=1
+statement ok
+DELETE FROM f.c WHERE id IN (41, 42)
+
+onlyif threadid=1
+statement ok
+INSERT INTO f.c VALUES (43, 4)
+
+onlyif threadid=1
+statement error
+DELETE FROM f.p WHERE id = 4
+----
+still referenced by a foreign key
+
+# several referenced rows in one statement, both rows of ('x', 1) are gone and one row of ('y', 2) is left
+onlyif threadid=1
+statement ok
+DELETE FROM f.c2 WHERE a = 'x'
+
+onlyif threadid=1
+statement ok
+DELETE FROM f.c2 WHERE id IN (3, 4)
+
+onlyif threadid=1
+statement error
+DELETE FROM f.p2 WHERE b IN (1, 2)
+----
+still referenced by a foreign key
+
+onlyif threadid=1
+statement ok
+DELETE FROM f.p2 WHERE b IN (1, 3)
+
+sleep 4000 millisecond
+
+onlyif threadid=2
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+SET debug_checkpoint_sleep_ms=0
+
+query I
+SELECT id FROM f.p ORDER BY id
+----
+0
+1
+3
+4
+5
+8
+9
+100
+
+query II
+SELECT id, pid FROM f.c ORDER BY id
+----
+32	3
+43	4
+51	5
+52	5
+
+query TI
+SELECT a, b FROM f.p2
+----
+y	2
+
+query ITI
+SELECT id, a, b FROM f.c2
+----
+5	y	2
+
+# the same checks hold after the checkpoint
+statement error
+DELETE FROM f.p WHERE id = 3
+----
+still referenced by a foreign key
+
+statement ok
+DELETE FROM f.c WHERE id = 32
+
+statement ok
+DELETE FROM f.p WHERE id = 3
+
+statement ok
+CHECKPOINT f
+
+statement ok
+DETACH f
+
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_foreign_key_delete_{version}.db' AS f
+
+statement error
+DELETE FROM f.p WHERE id = 4
+----
+still referenced by a foreign key
+
+query II
+SELECT (SELECT count(*) FROM f.p), (SELECT count(*) FROM f.c)
+----
+7	3
+
+statement ok
+DETACH f
+
+endloop

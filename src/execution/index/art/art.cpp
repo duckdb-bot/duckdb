@@ -1010,12 +1010,21 @@ void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo
 			if (!deleted_leaf_ptr) {
 				continue;
 			}
-			// All leaves in the delete ART are inlined.
-			if (deleted_leaf_ptr.Get().GetType() != NType::LEAF_INLINED) {
+			if (deleted_leaf_ptr.Get().GetType() == NType::LEAF_INLINED) {
+				deleted_row_ids.push_back(deleted_leaf_ptr.Get().GetRowId());
+				continue;
+			}
+			// Only a FOREIGN KEY has several rows per key, so only its delete ART can hold a nested leaf.
+			if (index_constraint_type != IndexConstraintType::FOREIGN) {
 				throw InternalException("Non-inlined leaf?");
 			}
-			auto deleted_row_id = deleted_leaf_ptr.Get().GetRowId();
-			deleted_row_ids.push_back(deleted_row_id);
+			Iterator delete_it(delete_art);
+			delete_it.FindMinimum(deleted_leaf_ptr.Get());
+			ARTKey empty_key = ARTKey();
+			set<row_t> nested_row_ids;
+			RowIdSetOutput output(nested_row_ids, NumericLimits<idx_t>().Maximum());
+			delete_it.Scan(empty_key, output, false);
+			deleted_row_ids.insert(deleted_row_ids.end(), nested_row_ids.begin(), nested_row_ids.end());
 		}
 	}
 
@@ -1037,11 +1046,33 @@ void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo
 		return;
 	}
 
-	// Fast path for FOREIGN KEY constraints.
+	// FOREIGN KEY constraints.
 	// Up to here, the above code paths work implicitly for FKs, as the leaf is inlined.
-	// FIXME: proper foreign key + delete ART support.
 	if (index_constraint_type == IndexConstraintType::FOREIGN) {
-		D_ASSERT(deleted_row_ids.empty());
+		if (!deleted_row_ids.empty()) {
+			// The key is referenced unless every row ID of the leaf is in the delete ARTs.
+			// One row ID more than the deleted ones is enough to know that a row is left.
+			const set<row_t> deleted_set(deleted_row_ids.begin(), deleted_row_ids.end());
+			set<row_t> row_ids;
+			bool complete;
+			if (leaf_ptr.GetType() == NType::LEAF) {
+				// The iterator reads the whole chain of a deprecated leaf, so read it here with the limit.
+				complete = Leaf::DeprecatedGetRowIds(*this, leaf_ptr, row_ids, deleted_set.size());
+			} else {
+				Iterator it(*this);
+				it.FindMinimum(leaf_ptr);
+				ARTKey empty_key = ARTKey();
+				RowIdSetOutput output(row_ids, deleted_set.size() + 1);
+				complete = it.Scan(empty_key, output, false) == ARTScanProgress::COMPLETED;
+			}
+			auto referenced = !complete || row_ids.size() > deleted_set.size();
+			for (auto row_id_it = row_ids.begin(); !referenced && row_id_it != row_ids.end(); row_id_it++) {
+				referenced = deleted_set.find(*row_id_it) == deleted_set.end();
+			}
+			if (!referenced) {
+				return;
+			}
+		}
 		// We don't handle FK conflicts in UPSERT, so the row ID should not matter.
 		if (manager.AddHit(i, MAX_ROW_ID)) {
 			conflict_idx = i;

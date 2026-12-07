@@ -523,7 +523,7 @@ static bool KeyInputNeedConversion(const vector<LogicalType> &types, StorageVers
 	return false;
 }
 
-static void ConvertKeyInput(DataChunk &input, DataChunk &result) {
+static void ConvertKeyInput(DataChunk &input, DataChunk &result, const bool zero_m_only_range = false) {
 	vector<LogicalType> new_types;
 
 	for (auto &type : input.GetTypes()) {
@@ -540,7 +540,7 @@ static void ConvertKeyInput(DataChunk &input, DataChunk &result) {
 	// Reference or convert the input data into the result chunk
 	for (idx_t i = 0; i < input.ColumnCount(); i++) {
 		if (input.data[i].GetType().id() == LogicalTypeId::GEOMETRY) {
-			Geometry::ToSpatialGeometry(input.data[i], result.data[i], input.size());
+			Geometry::ToSpatialGeometry(input.data[i], result.data[i], input.size(), zero_m_only_range);
 		} else {
 			result.data[i].Reference(input.data[i]);
 		}
@@ -613,14 +613,15 @@ ErrorData ART::Insert(IndexLock &l, DataChunk &chunk, Vector &row_ids, IndexAppe
 	unsafe_vector<ARTKey> keys(row_count);
 	unsafe_vector<ARTKey> row_id_keys(row_count);
 	GenerateKeyVectors(arena, chunk, row_ids, keys, row_id_keys);
+	RestoreExtensionKeys(arena, chunk, row_ids, keys);
 
 	return InsertKeys(arena, keys, row_id_keys, row_count, DeleteIndexInfo(info.delete_indexes), info.append_mode,
-	                  &chunk);
+	                  &chunk, info.skip_existing_rows);
 }
 
 ErrorData ART::InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys,
                           idx_t row_count, const DeleteIndexInfo &delete_info, IndexAppendMode append_mode,
-                          optional_ptr<DataChunk> chunk) {
+                          optional_ptr<DataChunk> chunk, const bool skip_existing_rows) {
 	auto conflict_type = ARTConflictType::NO_CONFLICT;
 	optional_idx conflict_idx;
 	auto was_empty = !root_ptr.HasMetadata();
@@ -629,6 +630,14 @@ ErrorData ART::InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, un
 	for (idx_t i = 0; i < row_count; i++) {
 		if (keys[i].Empty()) {
 			continue;
+		}
+		if (skip_existing_rows) {
+			auto leaf_ptr = ARTOperator::Lookup(*this, root_ptr, keys[i], 0);
+			if (leaf_ptr && ARTOperator::LookupInLeaf(*this, leaf_ptr.Get(), row_id_keys[i])) {
+				// The row is there, and its key is cleared for the loops below.
+				keys[i] = ARTKey();
+				continue;
+			}
 		}
 		conflict_type = ARTOperator::Insert(arena, *this, root_ptr, keys[i], 0, row_id_keys[i],
 		                                    GateStatus::GATE_NOT_SET, delete_info, append_mode);
@@ -715,6 +724,7 @@ void ART::ResetStorage(IndexLock &index_lock) {
 		allocator->Reset();
 	}
 	root_ptr.Clear();
+	extension_key_row_ids.clear();
 }
 
 void ART::DisownStorage(IndexLock &index_lock) {
@@ -741,18 +751,62 @@ idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, opti
 	unsafe_vector<ARTKey> keys(row_count);
 	unsafe_vector<ARTKey> row_id_keys(row_count);
 	GenerateKeyVectors(allocator, expr_chunk, row_ids, keys, row_id_keys);
+	if (!HasExtensionGeometryKeys()) {
+		return DeleteKeys(keys, row_id_keys, row_count, deleted_sel, non_deleted_sel);
+	}
 
-	return DeleteKeys(keys, row_id_keys, row_count, deleted_sel, non_deleted_sel);
+	unsafe_vector<ARTKey> extension_keys(row_count);
+	GenerateExtensionKeys(allocator, expr_chunk, extension_keys);
+	vector<idx_t> other_key_rows;
+	const auto delete_count =
+	    DeleteKeys(keys, row_id_keys, row_count, deleted_sel, non_deleted_sel, extension_keys, other_key_rows);
+	if (!other_key_rows.empty()) {
+		auto row_id_values = row_ids.Values<row_t>();
+		for (const auto idx : other_key_rows) {
+			extension_key_row_ids.insert(row_id_values[idx].GetValue());
+		}
+	}
+	return delete_count;
+}
+
+void ART::RestoreExtensionKeys(ArenaAllocator &allocator, DataChunk &input, const Vector &row_ids,
+                               unsafe_vector<ARTKey> &keys) {
+	if (extension_key_row_ids.empty()) {
+		return;
+	}
+	// An append of a row that was deleted by the key of the former spatial extension reverts that delete.
+	vector<idx_t> restored_rows;
+	auto row_id_values = row_ids.Values<row_t>();
+	for (idx_t i = 0; i < input.size(); i++) {
+		if (extension_key_row_ids.erase(row_id_values[i].GetValue()) > 0) {
+			restored_rows.push_back(i);
+		}
+	}
+	if (restored_rows.empty()) {
+		return;
+	}
+	unsafe_vector<ARTKey> extension_keys(input.size());
+	GenerateExtensionKeys(allocator, input, extension_keys);
+	for (const auto idx : restored_rows) {
+		keys[idx] = extension_keys[idx];
+	}
 }
 
 idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys, idx_t row_count,
-                      optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) {
+                      optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel,
+                      optional_ptr<unsafe_vector<ARTKey>> other_keys, optional_ptr<vector<idx_t>> other_key_rows) {
 	idx_t delete_count = 0;
 	for (idx_t i = 0; i < row_count; i++) {
 		bool deleted = true;
 		if (!keys[i].Empty()) {
 			D_ASSERT(root_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET);
 			deleted = ARTOperator::Delete(*this, root_ptr, keys[i], row_id_keys[i]);
+			if (!deleted && other_keys) {
+				deleted = ARTOperator::Delete(*this, root_ptr, (*other_keys)[i], row_id_keys[i]);
+				if (deleted && other_key_rows) {
+					other_key_rows->push_back(i);
+				}
+			}
 		}
 		if (deleted) {
 			if (deleted_sel) {
@@ -788,6 +842,87 @@ idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id
 bool ART::HasLegacyGeometryKeys() const {
 	// Equivalent to asking whether key generation applies the legacy GEOMETRY conversion for this index.
 	return KeyInputNeedConversion(logical_types, storage_version);
+}
+
+bool ART::HasExtensionGeometryKeys() const {
+	// An index without a storage version was created before v1.5.0, with GEOMETRY keys by the spatial extension.
+	return storage_version == StorageVersion::INVALID && HasLegacyGeometryKeys();
+}
+
+bool ART::RemovedRowsShareKeys() const {
+	return HasExtensionGeometryKeys();
+}
+
+void ART::GenerateExtensionKeys(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) const {
+	DataChunk converted;
+	ConvertKeyInput(input, converted, true);
+	GenerateKeys<>(allocator, converted, keys);
+}
+
+//! Rewrites a generated key into the key that the former spatial extension wrote for the same values.
+//! Returns false if the two keys are equal or the key cannot be read.
+static bool ToExtensionKey(ArenaAllocator &allocator, const vector<LogicalType> &key_types, const ARTKey &key,
+                           ARTKey &result) {
+	// The layout starts with its type, its flags and six unused bytes, followed by the X and Y range.
+	constexpr idx_t M_RANGE_START = 24;
+	constexpr idx_t M_RANGE_END = 32;
+
+	vector<data_t> extension_key;
+	extension_key.reserve(key.len);
+	vector<data_t> value;
+	bool changed = false;
+	idx_t pos = 0;
+	for (auto &type : key_types) {
+		if (type.InternalType() != PhysicalType::VARCHAR) {
+			const auto size = GetTypeIdSize(type.InternalType());
+			if (pos + size > key.len) {
+				return false;
+			}
+			extension_key.insert(extension_key.end(), key.data + pos, key.data + pos + size);
+			pos += size;
+			continue;
+		}
+		// A string ends with a zero byte and has its zero and one bytes escaped by a one byte.
+		value.clear();
+		while (pos < key.len && key.data[pos] != 0) {
+			if (key.data[pos] == 1) {
+				pos++;
+				if (pos == key.len) {
+					return false;
+				}
+			}
+			value.push_back(key.data[pos++]);
+		}
+		if (pos == key.len) {
+			return false;
+		}
+		pos++;
+		if (type.id() == LogicalTypeId::GEOMETRY && value.size() >= M_RANGE_END) {
+			const auto flags = value[1];
+			const auto has_z = (flags & 0x01) != 0;
+			const auto has_m = (flags & 0x02) != 0;
+			const auto has_bbox = (flags & 0x04) != 0;
+			if (has_bbox && has_m && !has_z) {
+				for (idx_t i = M_RANGE_START; i < M_RANGE_END; i++) {
+					changed = changed || value[i] != 0;
+					value[i] = 0;
+				}
+			}
+		}
+		for (auto byte : value) {
+			if (byte <= 1) {
+				extension_key.push_back(1);
+			}
+			extension_key.push_back(byte);
+		}
+		extension_key.push_back(0);
+	}
+	if (!changed || pos != key.len) {
+		return false;
+	}
+	result = ARTKey(allocator, extension_key.size());
+	memcpy(result.data, extension_key.data(), extension_key.size());
+	return true;
 }
 
 //===--------------------------------------------------------------------===//
@@ -878,10 +1013,21 @@ ARTSearchResult ART::ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) con
 	} else {
 		GenerateKeys<>(arena, input, keys);
 	}
+	const auto has_extension_keys = HasExtensionGeometryKeys();
+	unsafe_vector<ARTKey> extension_keys(has_extension_keys ? input.size() : 0);
+	if (has_extension_keys) {
+		GenerateExtensionKeys(arena, input, extension_keys);
+	}
 	IndexLock guard(*this);
-	for (const auto &key : keys) {
-		D_ASSERT(!key.Empty());
-		if (SearchEqual(key, row_ids) == ARTSearchResult::CAPACITY_EXCEEDED) {
+	for (idx_t i = 0; i < input.size(); i++) {
+		D_ASSERT(!keys[i].Empty());
+		if (SearchEqual(keys[i], row_ids) == ARTSearchResult::CAPACITY_EXCEEDED) {
+			return ARTSearchResult::CAPACITY_EXCEEDED;
+		}
+		if (!has_extension_keys || extension_keys[i] == keys[i]) {
+			continue;
+		}
+		if (SearchEqual(extension_keys[i], row_ids) == ARTSearchResult::CAPACITY_EXCEEDED) {
 			return ARTSearchResult::CAPACITY_EXCEEDED;
 		}
 	}
@@ -908,7 +1054,15 @@ ARTSearchResult ART::ScanInternal(IndexScanState &state, RowIdVectorOutput &row_
 		ArenaAllocator arena_allocator(Allocator::Get(db));
 		auto key = ARTKey::CreateKey(arena_allocator, scan_state.values[0], storage_version);
 		IndexLock l(*this);
-		return SearchEqual(key, row_ids);
+		const auto result = SearchEqual(key, row_ids);
+		if (result != ARTSearchResult::COMPLETED || !HasExtensionGeometryKeys()) {
+			return result;
+		}
+		auto extension_key = ARTKey::CreateKey(arena_allocator, scan_state.values[0], storage_version, true);
+		if (extension_key == key) {
+			return result;
+		}
+		return SearchEqual(extension_key, row_ids);
 	}
 	case ARTScanType::RANGE:
 		D_ASSERT(!scan_state.batch_equality_keys);
@@ -999,7 +1153,7 @@ string ART::GenerateConstraintErrorMessage(VerifyExistenceType verify_type, cons
 	}
 }
 
-void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo delete_index_info,
+bool ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo delete_index_info,
                      ConflictManager &manager, optional_idx &conflict_idx, idx_t i) const {
 	// Get the set of deleted row ids for this value if we have any delete indexes
 	vector<row_t> deleted_row_ids;
@@ -1014,8 +1168,8 @@ void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo
 				deleted_row_ids.push_back(deleted_leaf_ptr.Get().GetRowId());
 				continue;
 			}
-			// Only a FOREIGN KEY has several rows per key, so only its delete ART can hold a nested leaf.
-			if (index_constraint_type != IndexConstraintType::FOREIGN) {
+			// Only an index whose rows can share a key has a delete ART with a nested leaf.
+			if (index_constraint_type != IndexConstraintType::FOREIGN && !RemovedRowsShareKeys()) {
 				throw InternalException("Non-inlined leaf?");
 			}
 			Iterator delete_it(delete_art);
@@ -1035,7 +1189,7 @@ void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo
 			// check if the row-id matches - if it does there is no conflict
 			for (auto &deleted_row_id : deleted_row_ids) {
 				if (deleted_row_id == this_row_id) {
-					return;
+					return false;
 				}
 			}
 		}
@@ -1043,7 +1197,7 @@ void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo
 		if (manager.AddHit(i, this_row_id)) {
 			conflict_idx = i;
 		}
-		return;
+		return true;
 	}
 
 	// FOREIGN KEY constraints.
@@ -1070,14 +1224,14 @@ void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo
 				referenced = deleted_set.find(*row_id_it) == deleted_set.end();
 			}
 			if (!referenced) {
-				return;
+				return false;
 			}
 		}
 		// We don't handle FK conflicts in UPSERT, so the row ID should not matter.
 		if (manager.AddHit(i, MAX_ROW_ID)) {
 			conflict_idx = i;
 		}
-		return;
+		return true;
 	}
 
 	// Scan the two row IDs in the leaf.
@@ -1095,7 +1249,7 @@ void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo
 		for (const auto row_id : row_ids) {
 			for (auto deleted_row_id : deleted_row_ids) {
 				if (deleted_row_id == row_id) {
-					return;
+					return false;
 				}
 			}
 		}
@@ -1107,6 +1261,7 @@ void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo
 	}
 	row_id_it++;
 	manager.AddSecondHit(i, *row_id_it);
+	return true;
 }
 
 void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictManager &manager) {
@@ -1126,6 +1281,11 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 	} else {
 		GenerateKeys<>(arena_allocator, expr_chunk, keys);
 	}
+	const auto has_extension_keys = HasExtensionGeometryKeys();
+	unsafe_vector<ARTKey> extension_keys(has_extension_keys ? expr_chunk.size() : 0);
+	if (has_extension_keys) {
+		GenerateExtensionKeys(arena_allocator, expr_chunk, extension_keys);
+	}
 
 	optional_idx conflict_idx;
 	for (idx_t i = 0; !conflict_idx.IsValid() && i < chunk.size(); i++) {
@@ -1136,11 +1296,19 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 			continue;
 		}
 
+		// The delete indexes are built in this session, so they hold the generated key of a row.
 		auto leaf_ptr = ARTOperator::Lookup(*this, root_ptr, keys[i], 0);
-		if (!leaf_ptr) {
+		if (leaf_ptr &&
+		    VerifyLeaf(leaf_ptr.Get(), keys[i], DeleteIndexInfo(info.delete_indexes), manager, conflict_idx, i)) {
 			continue;
 		}
-		VerifyLeaf(leaf_ptr.Get(), keys[i], DeleteIndexInfo(info.delete_indexes), manager, conflict_idx, i);
+		if (!has_extension_keys || extension_keys[i] == keys[i]) {
+			continue;
+		}
+		leaf_ptr = ARTOperator::Lookup(*this, root_ptr, extension_keys[i], 0);
+		if (leaf_ptr) {
+			VerifyLeaf(leaf_ptr.Get(), keys[i], DeleteIndexInfo(info.delete_indexes), manager, conflict_idx, i);
+		}
 	}
 
 	manager.FinishLookup();
@@ -1560,14 +1728,32 @@ void ART::RemovalMerge(IndexLock &state, BoundIndex &source_index) {
 	unsafe_vector<ARTKey> row_id_keys(STANDARD_VECTOR_SIZE);
 	ARTKey empty_key = ARTKey();
 
+	// The source holds generated keys. A row that the former spatial extension wrote has the other key.
+	const auto has_extension_keys = HasExtensionGeometryKeys();
+	SelectionVector non_deleted_sel(STANDARD_VECTOR_SIZE);
+
 	KeyRowIdOutput output(arena, keys, row_id_keys, STANDARD_VECTOR_SIZE);
 	ARTScanProgress result;
 	do {
 		output.Reset();
 		result = it.Scan(empty_key, output, false);
 		if (output.Count() > 0) {
-			scan_count += output.Count();
-			delete_count += DeleteKeys(keys, row_id_keys, output.Count());
+			const auto count = output.Count();
+			scan_count += count;
+			const auto deleted =
+			    DeleteKeys(keys, row_id_keys, count, nullptr, has_extension_keys ? &non_deleted_sel : nullptr);
+			delete_count += deleted;
+			if (!has_extension_keys) {
+				continue;
+			}
+			for (idx_t i = 0; i < count - deleted; i++) {
+				const auto idx = non_deleted_sel.get_index(i);
+				ARTKey extension_key;
+				if (ToExtensionKey(arena, logical_types, keys[idx], extension_key) &&
+				    ARTOperator::Delete(*this, root_ptr, extension_key, row_id_keys[idx])) {
+					delete_count++;
+				}
+			}
 		}
 	} while (result == ARTScanProgress::PAUSED);
 

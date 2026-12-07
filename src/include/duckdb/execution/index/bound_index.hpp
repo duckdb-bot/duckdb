@@ -49,6 +49,8 @@ public:
 public:
 	IndexAppendMode append_mode;
 	vector<reference<const BoundIndex>> delete_indexes;
+	//! Skips a row that the index already holds under its key
+	bool skip_existing_rows = false;
 };
 
 //! Identifies the logical purpose of a delta owned by an index entry.
@@ -220,6 +222,10 @@ protected:
 
 	//! Creates an empty physical copy with the requested constraint type.
 	virtual unique_ptr<BoundIndex> CreateEmptyCopy(IndexConstraintType constraint_type) const;
+	//! Returns true if two rows of the index can have one key in the copies that hold its removed rows.
+	virtual bool RemovedRowsShareKeys() const {
+		return false;
+	}
 	//! Merges a delta into this index, using the append mode for added rows
 	virtual ErrorData MergeDelta(IndexDeltaType type, BoundIndex &delta_index, IndexAppendMode append_mode);
 

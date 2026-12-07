@@ -57,7 +57,8 @@ public:
 		return ARTKey(new_data, len);
 	}
 
-	static ARTKey CreateKey(ArenaAllocator &allocator, Value &value, StorageVersion storage_version);
+	static ARTKey CreateKey(ArenaAllocator &allocator, Value &value, StorageVersion storage_version,
+	                        bool zero_m_only_range = false);
 
 public:
 	data_t &operator[](idx_t i) {

@@ -176,6 +176,12 @@ void IndexEntry::AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids) {
 	}
 	auto &bound_index = owned_index->Cast<BoundIndex>();
 	IndexAppendInfo index_append_info(IndexAppendMode::IGNORE_DUPLICATES, nullptr);
+	if (bound_index.RemovedRowsShareKeys()) {
+		// The delete index keeps every row of a key. A statement can name a row more than once, and the index
+		// takes each row once.
+		index_append_info.append_mode = IndexAppendMode::INSERT_DUPLICATES;
+		index_append_info.skip_existing_rows = true;
+	}
 	auto result = bound_index.Append(chunk, row_ids, index_append_info);
 	if (result.HasError()) {
 		if (result.Type() != ExceptionType::CONSTRAINT) {
@@ -711,6 +717,9 @@ BoundIndex &IndexDeltas::GetOrCreate(BoundIndex &index, const IndexDeltaType typ
 		auto constraint_type = index.GetConstraintType();
 		if (type == IndexDeltaType::DELETED_ROWS_IN_USE) {
 			// deleted_rows_in_use allows duplicates regardless of whether the main index is unique
+			constraint_type = IndexConstraintType::NONE;
+		}
+		if (type == IndexDeltaType::REMOVED_DATA && index.RemovedRowsShareKeys()) {
 			constraint_type = IndexConstraintType::NONE;
 		}
 		delta = index.CreateEmptyCopy(constraint_type);

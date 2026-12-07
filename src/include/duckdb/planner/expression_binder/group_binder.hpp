@@ -25,6 +25,8 @@ public:
 public:
 	static void ReplaceSelectRef(SelectNode &node, SelectBindState &bind_state, ProjectionIndex index,
 	                             unique_ptr<ParsedExpression> &expr_ptr);
+	//! Sets the index of the group whose expression is bound next
+	void SetBoundGroup(idx_t group_index);
 
 protected:
 	BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) override;
@@ -37,9 +39,15 @@ protected:
 	                              unique_ptr<ParsedExpression> &expr_ptr) override;
 
 private:
+	//! Whether the name is a SQL value function in a select item that became the group being bound and has this alias
+	bool ReadsValueFunctionOfOwnAlias(const ColumnRefExpression &colref, idx_t alias_index);
+
+private:
 	BoundSelectNode &node;
 	SelectBindState &bind_state;
 	idx_t unnest_level = 0;
+	//! The index of the group whose expression is being bound
+	idx_t bound_group = 0;
 };
 
 } // namespace duckdb

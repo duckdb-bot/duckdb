@@ -104,6 +104,11 @@ void GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState &bind_state
 	node.select_list[select_list_idx] = make_uniq<ColumnRefExpression>(Identifier(to_string(select_list_idx)));
 	// insert into the set of used aliases
 	used_aliases.insert(select_list_idx);
+	bind_state.grouped_select_items[group_index.GetIndex()] = select_list_idx;
+}
+
+void GroupBinder::SetBoundGroup(idx_t group_index) {
+	bound_group = group_index;
 }
 
 bool GroupBinder::TryResolveAliasReference(ColumnRefExpression &colref, idx_t depth, bool root_expression,
@@ -118,10 +123,30 @@ bool GroupBinder::TryResolveAliasReference(ColumnRefExpression &colref, idx_t de
 		// no matching alias found
 		return false;
 	}
+	if (ReadsValueFunctionOfOwnAlias(colref, entry->second)) {
+		// a select item that became a group cannot read its own alias, so the name is the SQL value function
+		return false;
+	}
 	result = BindResult(BinderException(
 	    colref, "Alias with name %s exists, but aliases cannot be used as part of an expression in the GROUP BY",
 	    alias_name));
 	return true;
+}
+
+bool GroupBinder::ReadsValueFunctionOfOwnAlias(const ColumnRefExpression &colref, idx_t alias_index) {
+	// the select item of the alias became the group that is bound
+	auto select_item = bind_state.grouped_select_items.find(bound_group);
+	if (colref.IsQualified() || select_item == bind_state.grouped_select_items.end() ||
+	    select_item->second != alias_index) {
+		return false;
+	}
+	// the name refers to an earlier select item that has the same alias
+	for (idx_t i = 0; i < alias_index; i++) {
+		if (bind_state.original_expressions[i]->GetAlias() == colref.GetColumnName()) {
+			return false;
+		}
+	}
+	return GetSQLValueFunction(colref.GetColumnName()) != nullptr;
 }
 
 } // namespace duckdb

@@ -235,6 +235,8 @@ public:
 
 	//! Commits the local storage, writing it to the WAL and completing the commit
 	void Commit(Context &context, optional_ptr<StorageCommitState> commit_state);
+	//! Verify the foreign keys of the appended rows again, other transactions may have committed since their statements
+	void VerifyForeignKeys();
 	//! Rollback the local storage
 	void Rollback();
 

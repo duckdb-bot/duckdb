@@ -87,6 +87,8 @@ public:
 	                 unique_ptr<StorageCommitState> commit_state) noexcept;
 	//! Returns whether or not a commit of this transaction should trigger an automatic checkpoint
 	bool AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties);
+	//! Verifies the foreign keys of the appended and the deleted rows again, against what is committed by now
+	ErrorData VerifyForeignKeys(ClientContext &context) noexcept;
 
 	//! Rollback
 	ErrorData Rollback();

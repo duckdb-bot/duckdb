@@ -1,0 +1,47 @@
+# name: test/sql/constraints/foreignkey/test_fk_failed_commit_loop.test_slow
+# description: Threads insert rows that reference a key of a transaction whose commit fails
+# group: [foreignkey]
+
+statement ok
+SET checkpoint_threshold = '1TB';
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY, d INTEGER UNIQUE DEFERRED);
+
+statement ok
+CREATE TABLE c (id INTEGER, pid INTEGER REFERENCES p (id));
+
+statement ok
+INSERT INTO p VALUES (1, -1);
+
+# the commit of thread 0 appends its keys to the index and then fails on the last two values of d
+# the other threads insert rows that reference its first key all the time
+
+concurrentloop threadid 0 6
+
+loop i 0 20
+
+loop j 0 400
+
+statement maybe
+INSERT INTO p SELECT 100000 + range, least(range, 199998) FROM range(200000) WHERE {threadid} = 0 AND {j} = 0;
+----
+Error
+
+statement maybe
+INSERT INTO c SELECT {threadid}, 100000 WHERE {threadid} > 0;
+----
+Error
+
+endloop
+
+endloop
+
+endloop
+
+# no row references a missing row, and no commit of thread 0 succeeded
+
+query II
+SELECT (SELECT count(*) FROM c LEFT JOIN p ON (c.pid = p.id) WHERE p.id IS NULL), (SELECT count(*) FROM p);
+----
+0	1

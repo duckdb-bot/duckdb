@@ -279,6 +279,11 @@ public:
 	//! Verify the NOT NULL and CHECK constraints of a chunk from the Update containing only the specified column_ids
 	void VerifyUpdateConstraints(ConstraintState &state, ClientContext &context, DataChunk &chunk,
 	                             const vector<PhysicalIndex> &column_ids);
+	//! Verify the foreign keys of the rows that the transaction appended to this table again, at its commit
+	void VerifyAppendedForeignKeys(DuckTransaction &transaction, LocalTableStorage &storage);
+	//! Verify again, at the commit of the transaction, that no row references the rows that it deleted from this table
+	void VerifyDeletedForeignKeys(Context &context, DuckTransaction &transaction, TableCatalogEntry &table,
+	                              Vector &row_ids, idx_t count);
 
 	shared_ptr<DataTableInfo> &GetDataTableInfo();
 

@@ -183,6 +183,40 @@ SELECT * FROM read_csv('{TEST_DIR}/comment_character_quoted.csv') ORDER BY colum
 1	a#b
 2	c#d
 
+# a comment behind a quoted value, in the first row too, is no line to skip when the comment character is given
+statement ok
+COPY (
+	SELECT i::VARCHAR || ',"a b"' || CASE WHEN i % 3 = 0 THEN ' # tail' ELSE '' END AS line FROM range(2048) t(i) ORDER BY i
+) TO '{TEST_DIR}/comment_behind_value.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT count(*), min(column0), min(column1), max(column1) FROM read_csv('{TEST_DIR}/comment_behind_value.csv', comment = '#');
+----
+2048	0	a b	a b
+
+query III
+SELECT Quote, Comment, SkipRows FROM sniff_csv('{TEST_DIR}/comment_behind_value.csv', comment = '#');
+----
+"	#	0
+
+# behind lines to skip that the user gave, the quotes are taken off the values as well
+statement ok
+COPY (
+	SELECT line FROM (VALUES (1, 'a title'), (2, '1,"a b"'), (3, '# a note'), (4, '2,"c d"'), (5, '3,"e f"')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_skip_given.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_skip_given.csv', skip = 1) ORDER BY column0;
+----
+1	a b
+2	c d
+3	e f
+
+query III
+SELECT Quote, Comment, SkipRows FROM sniff_csv('{TEST_DIR}/comment_skip_given.csv', skip = 1);
+----
+"	#	1
+
 # a comment line in front of the first row alone is a line to skip
 statement ok
 COPY (

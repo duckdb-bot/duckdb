@@ -96,6 +96,10 @@ BindResult ExpressionBinder::BindExpression(ColumnRefExpression &col_ref_p, idx_
 			if (found_alias) {
 				return alias_result;
 			}
+			if (col_ref_p.IsQualified()) {
+				// a name that is qualified with alias can only be an alias
+				return BindInEnclosingScope(col_ref_p, depth, expr_ptr, std::move(error));
+			}
 
 			auto value_function = GetSQLValueFunction(col_ref_p.GetColumnName());
 			if (value_function) {

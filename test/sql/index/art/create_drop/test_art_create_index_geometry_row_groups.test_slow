@@ -64,6 +64,88 @@ SELECT i FROM geo.lines WHERE q = 'LINESTRING(110999.63 999, 300000 5)'::GEOMETR
 statement ok
 DELETE FROM geo.lines
 
+# rows of one value in three row groups, as points and as lines, so that the index of every thread holds each key
+statement ok
+CREATE TABLE geo.dup_points AS SELECT i::INTEGER AS i, ('POINT(' || ((i % 100000) * 0.37) || ' ' || (i % 1000) || ')')::GEOMETRY AS q FROM range(300000) r(i)
+
+statement ok
+CREATE TABLE geo.dup_lines AS SELECT i::INTEGER AS i, ('LINESTRING(' || ((i % 100000) * 0.37) || ' ' || (i % 1000) || ', ' || ((i % 100000) + 1) || ' 5)')::GEOMETRY AS q FROM range(300000) r(i)
+
+statement ok
+CHECKPOINT geo
+
+# keep both indexes in the WAL, so that the next ATTACH replays them
+statement ok
+SET checkpoint_on_detach = 'DISABLED'
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+CREATE INDEX idx_dup_points ON geo.dup_points (q)
+
+statement ok
+CREATE INDEX idx_dup_lines ON geo.dup_lines (q)
+
+query III
+SELECT count(*), min(i), max(i) FROM geo.dup_points WHERE q = 'POINT(28.49 77)'::GEOMETRY
+----
+3	77	200077
+
+query III
+SELECT count(*), min(i), max(i) FROM geo.dup_lines WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+3	77	200077
+
+statement ok
+DETACH geo
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/create_index_geometry_row_groups_{version}.db.wal')
+----
+1
+
+statement ok
+RESET checkpoint_on_detach
+
+statement ok
+RESET wal_autocheckpoint
+
+statement ok
+ATTACH '{TEST_DIR}/create_index_geometry_row_groups_{version}.db' AS geo
+
+query III
+SELECT count(*), min(i), max(i) FROM geo.dup_points WHERE q = 'POINT(28.49 77)'::GEOMETRY
+----
+3	77	200077
+
+query III
+SELECT count(*), min(i), max(i) FROM geo.dup_lines WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+3	77	200077
+
+statement ok
+DELETE FROM geo.dup_points WHERE i = 100077
+
+statement ok
+DELETE FROM geo.dup_lines WHERE i = 100077
+
+query III
+SELECT count(*), min(i), max(i) FROM geo.dup_points WHERE q = 'POINT(28.49 77)'::GEOMETRY
+----
+2	77	200077
+
+query III
+SELECT count(*), min(i), max(i) FROM geo.dup_lines WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+2	77	200077
+
+statement ok
+DELETE FROM geo.dup_points
+
+statement ok
+DELETE FROM geo.dup_lines
+
 statement ok
 CHECKPOINT geo
 

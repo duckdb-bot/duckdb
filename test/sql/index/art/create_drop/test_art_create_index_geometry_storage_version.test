@@ -243,6 +243,90 @@ SELECT i FROM geo.more WHERE q = 'LINESTRING(5 5, 6 6)'::GEOMETRY
 ----
 77
 
+# a unique constraint that is added to a table with rows and NULLs, which a primary key refuses
+statement ok
+CREATE TABLE geo.au AS SELECT i::INTEGER AS i, ('LINESTRING(' || (i * 0.37) || ' ' || (i % 1000) || ', ' || (i + 1) || ' 5)')::GEOMETRY AS q FROM range(3000) r(i)
+
+statement ok
+INSERT INTO geo.au VALUES (-1, NULL), (-2, NULL)
+
+statement error
+ALTER TABLE geo.au ADD PRIMARY KEY (q)
+----
+<REGEX>:Constraint Error.*NOT NULL constraint failed.*
+
+statement ok
+ALTER TABLE geo.au ADD UNIQUE (q)
+
+query I
+SELECT i FROM geo.au WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+77
+
+statement error
+INSERT INTO geo.au VALUES (-3, 'LINESTRING(28.49 77, 78 5)')
+----
+<REGEX>:.*uplicate key.*LINESTRING \(28.49 77, 78 5\).*
+
+statement ok
+INSERT INTO geo.au VALUES (-4, NULL)
+
+query I
+SELECT count(*) FROM geo.au
+----
+3003
+
+# a plain index holds every row of a value that occurs three times
+statement ok
+CREATE TABLE geo.dups AS SELECT i::INTEGER AS i, ('LINESTRING(' || ((i % 2000) * 0.37) || ' ' || (i % 1000) || ', ' || ((i % 2000) + 1) || ' 5)')::GEOMETRY AS q FROM range(6000) r(i)
+
+statement ok
+CREATE INDEX idx_dups ON geo.dups (q)
+
+query III
+SELECT count(*), min(i), max(i) FROM geo.dups WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+3	77	4077
+
+statement ok
+DELETE FROM geo.dups WHERE i = 2077
+
+query III
+SELECT count(*), min(i), max(i) FROM geo.dups WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+2	77	4077
+
+# an index created in a transaction that inserted rows holds the rows of before and the rows of the transaction
+statement ok
+CREATE TABLE geo.txn AS SELECT i::INTEGER AS i, ('LINESTRING(' || (i * 0.37) || ' ' || (i % 1000) || ', ' || (i + 1) || ' 5)')::GEOMETRY AS q FROM range(3000) r(i)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO geo.txn SELECT i::INTEGER AS i, ('LINESTRING(' || (i * 0.37) || ' ' || (i % 1000) || ', ' || (i + 1) || ' 5)')::GEOMETRY AS q FROM range(3000, 6000) r(i)
+
+statement ok
+CREATE INDEX idx_txn ON geo.txn (q)
+
+query I
+SELECT i FROM geo.txn WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+77
+
+query I
+SELECT i FROM geo.txn WHERE q = 'LINESTRING(1480 0, 4001 5)'::GEOMETRY
+----
+4000
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM geo.txn WHERE q = 'LINESTRING(1480 0, 4001 5)'::GEOMETRY
+----
+4000
+
 # the indexes hold their rows after they are read back from the file
 statement ok
 CHECKPOINT geo
@@ -268,6 +352,21 @@ SELECT i FROM geo.more WHERE q = 'LINESTRING(5 5, 6 6)'::GEOMETRY
 ----
 77
 
+query I
+SELECT i FROM geo.au WHERE q = 'LINESTRING(1109.63 999, 3000 5)'::GEOMETRY
+----
+2999
+
+query III
+SELECT count(*), min(i), max(i) FROM geo.dups WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+2	77	4077
+
+query I
+SELECT i FROM geo.txn WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+77
+
 statement error
 INSERT INTO geo.u VALUES (-1, 'LINESTRING(28.49 77, 78 5)')
 ----
@@ -281,6 +380,15 @@ DELETE FROM geo.pk
 
 statement ok
 DELETE FROM geo.more
+
+statement ok
+DELETE FROM geo.au
+
+statement ok
+DELETE FROM geo.dups
+
+statement ok
+DELETE FROM geo.txn
 
 statement ok
 DETACH geo

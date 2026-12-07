@@ -1,0 +1,73 @@
+# name: test/sql/index/art/create_drop/test_art_create_index_geometry_row_groups.test_slow
+# description: An index built over GEOMETRY rows of several row groups holds every row below storage version v1.5.0
+# group: [create_drop]
+
+foreach version v1.0.0 v1.4.0
+
+statement ok
+ATTACH '{TEST_DIR}/create_index_geometry_row_groups_{version}.db' AS geo (STORAGE_VERSION '{version}')
+
+# three row groups, so that several threads build the index
+statement ok
+CREATE TABLE geo.lines AS SELECT i::INTEGER AS i, ('LINESTRING(' || (i * 0.37) || ' ' || (i % 1000) || ', ' || (i + 1) || ' 5)')::GEOMETRY AS q FROM range(300000) r(i)
+
+statement ok
+CREATE INDEX idx_lines ON geo.lines (q)
+
+query I
+SELECT i FROM geo.lines WHERE q = 'LINESTRING(0 0, 1 5)'::GEOMETRY
+----
+0
+
+query I
+SELECT i FROM geo.lines WHERE q = 'LINESTRING(92500 0, 250001 5)'::GEOMETRY
+----
+250000
+
+query I
+SELECT i FROM geo.lines WHERE q = 'LINESTRING(110999.63 999, 300000 5)'::GEOMETRY
+----
+299999
+
+statement ok
+DROP INDEX geo.idx_lines
+
+# a duplicate of a row in another row group
+statement ok
+INSERT INTO geo.lines VALUES (300000, 'LINESTRING(1.85 5, 6 5)')
+
+statement error
+CREATE UNIQUE INDEX idx_lines ON geo.lines (q)
+----
+<REGEX>:Constraint Error.*Data contains duplicates on indexed column.*
+
+statement ok
+DELETE FROM geo.lines WHERE i = 300000
+
+statement ok
+CREATE UNIQUE INDEX idx_lines ON geo.lines (q)
+
+statement error
+INSERT INTO geo.lines VALUES (300001, 'LINESTRING(92500 0, 250001 5)')
+----
+<REGEX>:.*uplicate key.*LINESTRING \(92500 0, 250001 5\).*
+
+# a delete has to find the key of each of its rows in the index
+statement ok
+DELETE FROM geo.lines WHERE i % 2 = 0
+
+query I
+SELECT i FROM geo.lines WHERE q = 'LINESTRING(110999.63 999, 300000 5)'::GEOMETRY
+----
+299999
+
+statement ok
+DELETE FROM geo.lines
+
+statement ok
+CHECKPOINT geo
+
+statement ok
+DETACH geo
+
+endloop

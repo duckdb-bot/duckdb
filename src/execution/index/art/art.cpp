@@ -790,6 +790,10 @@ bool ART::HasLegacyGeometryKeys() const {
 	return KeyInputNeedConversion(logical_types, storage_version);
 }
 
+bool ART::HasLegacyGeometryKeys(const vector<LogicalType> &key_types, const StorageVersion storage_version) {
+	return KeyInputNeedConversion(key_types, storage_version);
+}
+
 //===--------------------------------------------------------------------===//
 // Point and range lookups
 //===--------------------------------------------------------------------===//

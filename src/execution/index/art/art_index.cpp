@@ -33,6 +33,16 @@ unique_ptr<IndexBuildBindData> ARTBuildBind(IndexBuildBindInput &input) {
 	// The new sorting implementation handles these cases much better and sorting improves performance now
 	bind_data->sorted = true;
 
+	// The sort orders by value, which is not the order of GEOMETRY keys in the legacy encoding.
+	vector<LogicalType> key_types;
+	for (auto &expr : input.expressions) {
+		key_types.push_back(expr->GetReturnType());
+	}
+	auto &db = input.table.GetStorage().db;
+	if (ART::HasLegacyGeometryKeys(key_types, db.GetStorageManager().GetStorageVersion())) {
+		bind_data->sorted = false;
+	}
+
 	return std::move(bind_data);
 }
 
@@ -112,6 +122,7 @@ void ARTBuildSinkSorted(IndexBuildSinkInput &input, DataChunk &key_chunk, DataCh
 	auto &l_state = input.local_state.Cast<ARTBuildLocalState>();
 	auto &storage = input.table.GetStorage();
 	auto &l_index = l_state.local_index;
+	D_ASSERT(!l_index->Cast<ART>().HasLegacyGeometryKeys());
 
 	// Construct an ART for this chunk.
 	auto art = make_uniq<ART>(input.info.GetIndexName(), l_index->GetConstraintType(), l_index->GetColumnIds(),

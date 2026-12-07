@@ -29,7 +29,12 @@ public:
 	static bool EndsInAggregateOrDistinct(const LogicalOperator &op);
 
 private:
-	void TryInlining(unique_ptr<LogicalOperator> &op);
+	//! The depth leaves out the CTE nodes above the query that the operator is in, inlining a CTE removes its node
+	void TryInlining(unique_ptr<LogicalOperator> &op, idx_t depth);
+	//! Inlines the CTE of a LOGICAL_MATERIALIZED_CTE into the query that reads it
+	void InlineCTE(unique_ptr<LogicalOperator> &op, idx_t depth, bool requires_copy);
+	//! Throws if inlining made the plan deeper than twice the maximum depth
+	void CheckDepth(idx_t depth) const;
 	bool Inline(unique_ptr<LogicalOperator> &op, LogicalOperator &materialized_cte, bool requires_copy = true);
 
 private:
@@ -37,6 +42,10 @@ private:
 	Optimizer &optimizer;
 
 	optional_ptr<bound_parameter_map_t> parameter_data;
+	//! The maximum depth of a plan that the planner accepts
+	idx_t max_expression_depth = 0;
+	//! The depth of the plan before CTEs are inlined
+	idx_t initial_depth = 0;
 };
 
 class PreventInlining : public LogicalOperatorVisitor {

@@ -14,15 +14,80 @@
 #include "duckdb/planner/operator/logical_prepare.hpp"
 
 #include "duckdb/function/scalar/generic_functions.hpp"
+#include "duckdb/common/exception/parser_exception.hpp"
+#include "duckdb/common/optional_idx.hpp"
+#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 
 CTEInlining::CTEInlining(Optimizer &optimizer_p) : optimizer(optimizer_p) {
 }
 
+//! The number of levels below an operator
+static idx_t GetSubtreeDepth(const LogicalOperator &op) {
+	idx_t depth = 0;
+	for (auto &child : op.children) {
+		depth = MaxValue<idx_t>(depth, GetSubtreeDepth(*child) + 1);
+	}
+	return depth;
+}
+
 unique_ptr<LogicalOperator> CTEInlining::Optimize(unique_ptr<LogicalOperator> op) {
-	TryInlining(op);
+	max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(optimizer.context);
+	initial_depth = GetSubtreeDepth(*op);
+	TryInlining(op, 0);
+	// CTE nodes that stay in the plan are levels that the checks of the single CTEs left out
+	CheckDepth(GetSubtreeDepth(*op));
 	return op;
+}
+
+void CTEInlining::CheckDepth(idx_t depth) const {
+	// Inlining puts a projection between a reader and the definition, which can double the depth of a plan of
+	// nested CTEs that the planner accepted. A plan that gets deeper has definitions stacked on each other, and
+	// the passes after this one walk it recursively. A plan that was deeper already keeps its depth
+	if (depth / 2 < max_expression_depth || depth <= initial_depth) {
+		return;
+	}
+	throw ParserException("Twice the maximum tree depth of %lld exceeded while inlining a CTE. Use \"SET "
+	                      "max_expression_depth TO x\" to increase the maximum expression depth, or, if the "
+	                      "statement defines CTEs, mark them as MATERIALIZED to keep them out of the plan of the "
+	                      "query that reads them.",
+	                      max_expression_depth);
+}
+
+//! The depth of the deepest reference to a CTE below an operator that sits at the given depth
+static optional_idx GetDeepestCTEReference(const LogicalOperator &op, TableIndex cte_index, idx_t depth) {
+	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		auto &cte = op.Cast<LogicalCTERef>();
+		if (cte.cte_index == cte_index) {
+			return depth;
+		}
+	}
+	optional_idx deepest_reference;
+	for (auto &child : op.children) {
+		auto child_reference = GetDeepestCTEReference(*child, cte_index, depth + 1);
+		if (child_reference.IsValid() &&
+		    (!deepest_reference.IsValid() || child_reference.GetIndex() > deepest_reference.GetIndex())) {
+			deepest_reference = child_reference;
+		}
+	}
+	return deepest_reference;
+}
+
+void CTEInlining::InlineCTE(unique_ptr<LogicalOperator> &op, idx_t depth, bool requires_copy) {
+	// The query moves up to the place of the CTE node, so the definition lands on the level of the reference that
+	// it replaces, below a projection
+	auto &cte = op->Cast<LogicalMaterializedCTE>();
+	auto deepest_reference = GetDeepestCTEReference(*op->children[1], cte.table_index, depth + 1);
+	auto definition_depth = GetSubtreeDepth(*op->children[0]);
+	if (!Inline(op->children[1], *op, requires_copy)) {
+		// the definition cannot be copied, so the CTE stays materialized
+		return;
+	}
+	if (deepest_reference.IsValid()) {
+		CheckDepth(deepest_reference.GetIndex() + definition_depth);
+	}
+	op = std::move(op->children[1]);
 }
 
 static idx_t CountBaseTableReferences(const LogicalOperator &op) {
@@ -137,7 +202,7 @@ static bool HasCTEReferenceBelowDelimJoin(const LogicalOperator &op, TableIndex 
 	return false;
 }
 
-void CTEInlining::TryInlining(unique_ptr<LogicalOperator> &op) {
+void CTEInlining::TryInlining(unique_ptr<LogicalOperator> &op, idx_t depth) {
 	if (op->type == LogicalOperatorType::LOGICAL_PREPARE) {
 		// we are in a prepare statement, if we have to copy an operator during inlining,
 		// we have to be careful to use the correct parameter data
@@ -146,8 +211,10 @@ void CTEInlining::TryInlining(unique_ptr<LogicalOperator> &op) {
 	}
 
 	// traverse children first, so we can inline the deepest CTEs first
-	for (auto &child : op->children) {
-		TryInlining(child);
+	for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {
+		// the query of a CTE takes the place of the CTE node when the CTE is inlined
+		bool replaces_parent = op->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && child_idx == 1;
+		TryInlining(op->children[child_idx], replaces_parent ? depth : depth + 1);
 	}
 
 	if (op->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
@@ -179,20 +246,14 @@ void CTEInlining::TryInlining(unique_ptr<LogicalOperator> &op) {
 		}
 		if (ref_count == 1) {
 			// this CTE is only referenced once, we can inline it directly without copying
-			bool success = Inline(op->children[1], *op, false);
-			if (success) {
-				op = std::move(op->children[1]);
-			}
+			InlineCTE(op, depth, false);
 			return;
 		}
 		if (ref_count > 1) {
 			if (cte.materialize == CTEMaterialize::CTE_MATERIALIZE_NEVER) {
 				// this CTE is referenced multiple times, but we are not allowed to materialize it
 				// we have to inline it if possible
-				bool success = Inline(op->children[1], *op, true);
-				if (success) {
-					op = std::move(op->children[1]);
-				}
+				InlineCTE(op, depth, true);
 				return;
 			}
 			// check if we can inline this CTE
@@ -228,10 +289,7 @@ void CTEInlining::TryInlining(unique_ptr<LogicalOperator> &op) {
 			// and if so, we try to inline the CTE definition.
 			if (is_cheap_to_inline || ContainsLimit(*op->children[1])) {
 				// this CTE is referenced multiple times and has a limit, we want to inline it
-				bool success = Inline(op->children[1], *op, true);
-				if (success) {
-					op = std::move(op->children[1]);
-				}
+				InlineCTE(op, depth, true);
 				return;
 			}
 		}

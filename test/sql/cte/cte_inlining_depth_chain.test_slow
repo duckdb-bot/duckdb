@@ -1,0 +1,13 @@
+# name: test/sql/cte/cte_inlining_depth_chain.test_slow
+# description: A chain of 100 CTEs of 100 subqueries each raises the depth error and no longer ends the process
+# group: [cte]
+
+statement error
+FROM query('WITH c0 AS (SELECT 1 AS a), ' || array_to_string(list_transform(range(1, 101), lambda i: 'c' || i || ' AS (' || repeat('SELECT * FROM (', 100) || 'FROM c' || (i - 1) || repeat(')', 100) || ')'), ', ') || ' SELECT count(*) AS n FROM (' || array_to_string(list_transform(range(1, 101), lambda i: 'FROM c' || i), ' UNION ALL ') || ')');
+----
+<REGEX>:.*Parser Error.*Twice the maximum tree depth of 1000 exceeded while inlining a CTE.*
+
+query I
+SELECT 42;
+----
+42

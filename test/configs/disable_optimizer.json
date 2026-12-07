@@ -341,6 +341,13 @@
       "reason": "Without optimizer cardinality estimates the probe consumer is kept materialized by cost, so no cycle demotion occurs.",
       "paths": [
         "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test"      ]
+    },
+    {
+      "reason": "Without the optimizer no CTE is inlined, so the depth error of the inlining is not raised.",
+      "paths": [
+        "test/sql/cte/cte_inlining_depth.test",
+        "test/sql/cte/cte_inlining_depth_chain.test_slow"
+      ]
     }
   ]
 }

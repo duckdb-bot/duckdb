@@ -140,6 +140,28 @@ void ExpressionBinder::CombineErrors(ErrorData &current, ErrorData new_error) {
 	current = std::move(new_error);
 }
 
+bool ExpressionBinder::EnclosingScopeHasColumn(ColumnRefExpression &colref) {
+	auto &name = colref.GetColumnName();
+	for (idx_t depth = 1; depth < ScopeCount(); depth++) {
+		auto &scope = ScopeAt(depth);
+		if (binder.IsDetachedScope(scope)) {
+			return false;
+		}
+		// the name is only looked up and not bound, so that an ambiguous name is no error here
+		auto &bind_context = scope.binder.bind_context;
+		ErrorData error;
+		if (!bind_context.GetMatchingBindings(name).empty() ||
+		    !bind_context.GetBindings(BindingAlias(name), error).empty()) {
+			return true;
+		}
+		if (scope.ClaimsAlias(colref) || scope.MatchesGroup(colref)) {
+			// an alias of this scope hides the columns of the scopes beyond it
+			return false;
+		}
+	}
+	return false;
+}
+
 ColumnResolution ExpressionBinder::ResolveColumn(ColumnRefExpression &colref, idx_t start) {
 	ColumnResolution result;
 	for (idx_t depth = start; depth < ScopeCount(); depth++) {

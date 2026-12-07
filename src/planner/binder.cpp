@@ -71,6 +71,7 @@ Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType b
 		if (binder_type != BinderType::VIEW_BINDER) {
 			// inherit expression binders from parent
 			active_binders = parent->active_binders;
+			detached_scopes = parent->detached_scopes;
 		}
 	}
 }
@@ -351,6 +352,16 @@ bool Binder::HasEnclosingScope() {
 
 const vector<reference<ExpressionBinder>> &Binder::GetEnclosingScopes() const {
 	return active_binders;
+}
+
+void Binder::DetachEnclosingScope() {
+	if (!active_binders.empty()) {
+		detached_scopes.insert(active_binders.back());
+	}
+}
+
+bool Binder::IsDetachedScope(ExpressionBinder &scope) const {
+	return detached_scopes.find(scope) != detached_scopes.end();
 }
 
 void Binder::PushScope(ExpressionBinder &binder) {

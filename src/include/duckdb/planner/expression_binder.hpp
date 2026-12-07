@@ -195,6 +195,8 @@ public:
 	//! Resolution consults exactly what a real bind against a scope would, by reusing the qualifier
 	//! that scope builds for itself.
 	ColumnResolution ResolveColumn(ColumnRefExpression &colref, idx_t start);
+	//! Whether an enclosing scope has a column of this name, with no detached scope and no alias of this name in front
+	bool EnclosingScopeHasColumn(ColumnRefExpression &colref);
 	//! The scope that owns an aggregate: the innermost one at or beyond `start` in which any of its
 	//! arguments resolves a column. Invalid when no argument resolves a column at or beyond `start` -
 	//! at `start == 0` that pins a constant-only aggregate to the scope it appears in.

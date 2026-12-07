@@ -109,6 +109,23 @@ INSERT INTO geo_1_{i}.c VALUES (8, 'POINT(3 4)')
 statement ok
 ROLLBACK
 
+# a row is deleted and its key inserted again in one transaction
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM geo_1_{i}.p WHERE i = 3
+
+statement ok
+INSERT INTO geo_1_{i}.p VALUES (3, 'POINT(3 4)')
+
+statement ok
+COMMIT
+
+# a key is set to itself
+statement ok
+UPDATE geo_1_{i}.p SET q = 'POINT(3 4)' WHERE i = 3
+
 # a unique index
 statement ok
 CREATE TABLE geo_1_{i}.u (i INTEGER, q GEOMETRY)

@@ -1119,7 +1119,13 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 
 	ArenaAllocator arena_allocator(BufferAllocator::Get(db));
 	unsafe_vector<ARTKey> keys(expr_chunk.size());
-	GenerateKeys<>(arena_allocator, expr_chunk, keys);
+	if (HasLegacyGeometryKeys()) {
+		DataChunk converted;
+		ConvertKeyInput(expr_chunk, converted);
+		GenerateKeys<>(arena_allocator, converted, keys);
+	} else {
+		GenerateKeys<>(arena_allocator, expr_chunk, keys);
+	}
 
 	optional_idx conflict_idx;
 	for (idx_t i = 0; !conflict_idx.IsValid() && i < chunk.size(); i++) {
@@ -1340,7 +1346,10 @@ bool ART::SupportsDeltaIndexes() const {
 }
 
 unique_ptr<BoundIndex> ART::CreateEmptyCopy(const IndexConstraintType constraint_type) const {
-	return make_uniq<ART>(name, constraint_type, GetColumnIds(), table_io_manager, unbound_expressions, db);
+	auto copy = make_uniq<ART>(name, constraint_type, GetColumnIds(), table_io_manager, unbound_expressions, db);
+	// The keys of the copy are matched with the keys of this ART, so it stores them in the same form.
+	copy->storage_version = storage_version;
+	return std::move(copy);
 }
 
 //===-------------------------------------------------------------------===//

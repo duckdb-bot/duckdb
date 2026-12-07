@@ -1,0 +1,311 @@
+# name: test/sql/storage/concurrent_checkpoint_geometry_key_form.test_slow
+# description: Rows committed while a checkpoint runs get the key form of the index, also when the database has a newer storage version than the index
+# group: [storage]
+
+# The index is created at v1.4.0 and stores its GEOMETRY keys in the older form. It keeps that form when the
+# storage version of the database is raised
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_geometry_key_form.db' AS raised (STORAGE_VERSION 'v1.4.0')
+
+statement ok
+CREATE TABLE raised.t (id INTEGER, q GEOMETRY PRIMARY KEY)
+
+statement ok
+INSERT INTO raised.t SELECT i, ('POINT(' || i || ' 0)')::GEOMETRY FROM range(1000) r(i)
+
+statement ok
+CREATE TABLE raised.p (id INTEGER, q GEOMETRY PRIMARY KEY)
+
+statement ok
+INSERT INTO raised.p VALUES (2, 'POINT(2 0)'), (3, 'POINT(3 0)'), (4, 'POINT(4 0)')
+
+statement ok
+CREATE TABLE raised.c (id INTEGER, q GEOMETRY REFERENCES raised.p (q))
+
+statement ok
+INSERT INTO raised.c VALUES (20, 'POINT(2 0)'), (21, 'POINT(2 0)'), (30, 'POINT(3 0)'), (31, 'POINT(3 0)'), (40, 'POINT(4 0)')
+
+statement ok
+DETACH raised
+
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_geometry_key_form.db' AS raised (STORAGE_VERSION 'v1.5.0')
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+CHECKPOINT raised
+
+# the checkpoint waits before it writes any table, so the index of t routes changes through its deltas meanwhile
+statement ok
+SET debug_checkpoint_sleep_ms=3000
+
+concurrentloop threadid 0 3
+
+# thread 2 is a reader that needs the state from before the insert below, so that this is a concurrent checkpoint
+onlyif threadid=2
+statement ok
+BEGIN TRANSACTION
+
+onlyif threadid=2
+query I
+SELECT COUNT(*) FROM raised.t
+----
+1000
+
+sleep 300 millisecond
+
+onlyif threadid=0
+statement ok
+INSERT INTO raised.t VALUES (-1, 'POINT(-1 0)')
+
+onlyif threadid=0
+statement ok
+CHECKPOINT raised
+
+sleep 700 millisecond
+
+onlyif threadid=1
+statement ok
+INSERT INTO raised.t VALUES (5000, 'POINT(5000 0)'), (6000, 'POINT(6000 0)')
+
+# a key committed during the checkpoint and a key of the table are duplicates at once
+onlyif threadid=1
+statement error
+INSERT INTO raised.t VALUES (7000, 'POINT(5000 0)')
+----
+violates primary key constraint
+
+onlyif threadid=1
+statement error
+INSERT INTO raised.t VALUES (7000, 'POINT(20 0)')
+----
+violates primary key constraint
+
+# a row of the table is deleted during the checkpoint
+onlyif threadid=1
+statement ok
+DELETE FROM raised.t WHERE id = 10
+
+# both rows that reference a key are deleted during the checkpoint, so the referenced row can go
+onlyif threadid=1
+statement ok
+DELETE FROM raised.c WHERE id IN (20, 21)
+
+onlyif threadid=1
+statement ok
+DELETE FROM raised.p WHERE id = 2
+
+# one of the two rows that reference a key is deleted
+onlyif threadid=1
+statement ok
+DELETE FROM raised.c WHERE id = 30
+
+onlyif threadid=1
+statement error
+DELETE FROM raised.p WHERE id = 3
+----
+still referenced by a foreign key
+
+# the only row that references a key is deleted
+onlyif threadid=1
+statement ok
+DELETE FROM raised.c WHERE id = 40
+
+onlyif threadid=1
+statement ok
+DELETE FROM raised.p WHERE id = 4
+
+sleep 4000 millisecond
+
+onlyif threadid=2
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+SET debug_checkpoint_sleep_ms=0
+
+# the rows committed during the checkpoint are found through the index, the deleted row is not
+query I
+SELECT id FROM raised.t WHERE q = 'POINT(5000 0)'::GEOMETRY
+----
+5000
+
+query I
+SELECT id FROM raised.t WHERE q = 'POINT(6000 0)'::GEOMETRY
+----
+6000
+
+query I
+SELECT count(*) FROM raised.t WHERE q = 'POINT(10 0)'::GEOMETRY
+----
+0
+
+statement error
+INSERT INTO raised.t VALUES (7000, 'POINT(6000 0)')
+----
+violates primary key constraint
+
+statement ok
+INSERT INTO raised.t VALUES (10, 'POINT(10 0)')
+
+statement ok
+DELETE FROM raised.t WHERE id = 5000
+
+statement ok
+DELETE FROM raised.t WHERE id = 6000
+
+query II
+SELECT count(*), count(DISTINCT q) FROM raised.t
+----
+1001	1001
+
+query IT
+SELECT id, q FROM raised.p ORDER BY id
+----
+3	POINT (3 0)
+
+query IT
+SELECT id, q FROM raised.c ORDER BY id
+----
+31	POINT (3 0)
+
+statement error
+DELETE FROM raised.p WHERE id = 3
+----
+still referenced by a foreign key
+
+statement ok
+CHECKPOINT raised
+
+statement ok
+DETACH raised
+
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_geometry_key_form.db' AS raised
+
+query I
+SELECT id FROM raised.t WHERE q = 'POINT(-1 0)'::GEOMETRY
+----
+-1
+
+query I
+SELECT id FROM raised.t WHERE q = 'POINT(10 0)'::GEOMETRY
+----
+10
+
+statement ok
+DETACH raised
+
+# The same checks of a foreign key in a database that stays below v1.5.0. At v1.0.0 the index has the older
+# leaf format as well
+foreach version v1.0.0 v1.4.0
+
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_geometry_key_form_{version}.db' AS old (STORAGE_VERSION '{version}')
+
+statement ok
+CREATE TABLE old.p (id INTEGER, q GEOMETRY PRIMARY KEY)
+
+statement ok
+INSERT INTO old.p VALUES (2, 'POINT(2 0)'), (3, 'POINT(3 0)'), (4, 'POINT(4 0)')
+
+statement ok
+CREATE TABLE old.c (id INTEGER, q GEOMETRY REFERENCES old.p (q))
+
+statement ok
+INSERT INTO old.c VALUES (20, 'POINT(2 0)'), (21, 'POINT(2 0)'), (30, 'POINT(3 0)'), (31, 'POINT(3 0)'), (40, 'POINT(4 0)')
+
+statement ok
+CHECKPOINT old
+
+statement ok
+SET debug_checkpoint_sleep_ms=3000
+
+concurrentloop threadid 0 3
+
+onlyif threadid=2
+statement ok
+BEGIN TRANSACTION
+
+onlyif threadid=2
+query I
+SELECT COUNT(*) FROM old.c
+----
+5
+
+sleep 300 millisecond
+
+onlyif threadid=0
+statement ok
+INSERT INTO old.p VALUES (100, 'POINT(100 0)')
+
+onlyif threadid=0
+statement ok
+CHECKPOINT old
+
+sleep 700 millisecond
+
+# both rows that reference a key are deleted during the checkpoint, so the referenced row can go
+onlyif threadid=1
+statement ok
+DELETE FROM old.c WHERE id IN (20, 21)
+
+onlyif threadid=1
+statement ok
+DELETE FROM old.p WHERE id = 2
+
+# one of the two rows that reference a key is deleted
+onlyif threadid=1
+statement ok
+DELETE FROM old.c WHERE id = 30
+
+onlyif threadid=1
+statement error
+DELETE FROM old.p WHERE id = 3
+----
+still referenced by a foreign key
+
+# the only row that references a key is deleted
+onlyif threadid=1
+statement ok
+DELETE FROM old.c WHERE id = 40
+
+onlyif threadid=1
+statement ok
+DELETE FROM old.p WHERE id = 4
+
+sleep 4000 millisecond
+
+onlyif threadid=2
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+SET debug_checkpoint_sleep_ms=0
+
+query IT
+SELECT id, q FROM old.p ORDER BY id
+----
+3	POINT (3 0)
+100	POINT (100 0)
+
+query IT
+SELECT id, q FROM old.c ORDER BY id
+----
+31	POINT (3 0)
+
+statement error
+DELETE FROM old.p WHERE id = 3
+----
+still referenced by a foreign key
+
+statement ok
+DETACH old
+
+endloop

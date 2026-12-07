@@ -11,6 +11,7 @@
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/enums/constraint_check_mode.hpp"
 #include "duckdb/common/identifier.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unordered_set.hpp"
@@ -90,6 +91,10 @@ struct IndexStorageInfo {
 	StorageVersion GetStorageVersion() const;
 	//! Records the storage version that the index is written under in its options
 	void SetStorageVersion(StorageVersion storage_version);
+	//! The recorded number if release 1.5 and the releases after it both store keys under it, invalid otherwise
+	optional_idx GetSharedStorageVersion() const;
+	//! Records such a number as it is, for an index whose keys follow no single storage version
+	void SetSharedStorageVersion(idx_t recorded);
 
 	void Serialize(Serializer &serializer) const;
 	static IndexStorageInfo Deserialize(Deserializer &deserializer);

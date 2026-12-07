@@ -55,4 +55,25 @@ void IndexStorageInfo::SetStorageVersion(StorageVersion storage_version) {
 	options[STORAGE_VERSION_OPTION] = Value::UBIGINT(recorded);
 }
 
+optional_idx IndexStorageInfo::GetSharedStorageVersion() const {
+	auto entry = options.find(STORAGE_VERSION_OPTION);
+	if (entry == options.end()) {
+		return optional_idx();
+	}
+	auto recorded = entry->second.GetValue<uint64_t>();
+	// Release 1.5 reads these numbers as v1.5.0 or later and the releases after it as older than v1.5.0, and each
+	// of them stores GEOMETRY keys in the form of its own reading
+	const auto recorded_by_release_1_5 = recorded == static_cast<uint64_t>(SerializationVersionDeprecated::V1_5_0);
+	const auto recorded_by_later_releases = recorded >= static_cast<uint64_t>(StorageVersion::V0_10_2) &&
+	                                        recorded < static_cast<uint64_t>(StorageVersion::V1_5_0);
+	if (recorded_by_release_1_5 || recorded_by_later_releases) {
+		return optional_idx(recorded);
+	}
+	return optional_idx();
+}
+
+void IndexStorageInfo::SetSharedStorageVersion(idx_t recorded) {
+	options[STORAGE_VERSION_OPTION] = Value::UBIGINT(recorded);
+}
+
 } // namespace duckdb

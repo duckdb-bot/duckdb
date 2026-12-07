@@ -296,3 +296,436 @@ SELECT i FROM older.t WHERE q = 'POINT(3 4)'::GEOMETRY OR q = 'POINT(7 8)'::GEOM
 ----
 3
 5
+
+statement ok
+DETACH older
+
+# data/storage/geometry_index_empty_v1_5_6_rows_v2_0_1_storage_v1_5_0.db.gz holds tables that DuckDB 1.5.6 created at
+# storage version v1.5.0 and that DuckDB 2.0.1 filled. The indexes record the 7 of v1.5, which v2.0 reads as a storage
+# version before v1.5.0, so every key has the form of those versions
+# data/storage/geometry_index_empty_v2_0_1_rows_v1_5_6_storage_v1_4_0.db.gz holds the same tables, created by DuckDB
+# 2.0.1 at storage version v1.4.0 and filled by DuckDB 1.5.6. The indexes record the storage version, which v1.5
+# reads as v1.5.0 or later, so the keys are the GEOMETRY values as they are
+# The first release ran these statements
+# CREATE TABLE t (i INTEGER, v VARCHAR, q GEOMETRY)
+# CREATE INDEX idx_t ON t (q)
+# CREATE TABLE tpk (i INTEGER, q GEOMETRY PRIMARY KEY)
+# CREATE TABLE tu (i INTEGER, q GEOMETRY)
+# CREATE UNIQUE INDEX idx_tu ON tu (q)
+# CREATE TABLE tc (i INTEGER, q GEOMETRY)
+# CREATE INDEX idx_tc ON tc (i, q)
+# CREATE INDEX idx_tq ON tc (q, i)
+# CREATE INDEX idx_te ON tc ((coalesce(q, 'POINT(0 0)'::GEOMETRY)))
+# CREATE TABLE t1 (i INTEGER, q GEOMETRY UNIQUE)
+# CREATE TABLE tn (i INTEGER, q GEOMETRY)
+# CREATE INDEX idx_tn ON tn (q)
+# CHECKPOINT
+# The second release ran these statements
+# INSERT INTO t VALUES (1, 'a', NULL), (2, 'b', 'POINT(1 2)'), (3, 'c', 'POINT(3 4)'), (4, 'd', 'POINT(5 6)'),
+#   (5, 'e', 'LINESTRING(0 0, 1 1)'), (6, 'f', 'LINESTRING(1.000030517578125 0, 2 2)'),
+#   (7, 'g', 'MULTIPOINT((0 0), (1 1))'), (8, 'h', 'GEOMETRYCOLLECTION EMPTY')
+# INSERT INTO tpk VALUES (2, 'POINT(1 2)'), (3, 'POINT(3 4)'), (4, 'POINT(5 6)')
+# INSERT INTO tu VALUES (1, NULL), (2, 'POINT(1 2)'), (3, 'POINT(3 4)'), (4, 'POINT(5 6)')
+# INSERT INTO tc VALUES (1, NULL), (2, 'POINT(1 2)'), (3, 'POINT(3 4)'), (4, 'POINT(5 6)')
+# INSERT INTO t1 VALUES (2, 'POINT(1 2)')
+# INSERT INTO tn VALUES (1, NULL), (2, NULL)
+# CHECKPOINT
+unzip data/storage/geometry_index_empty_v1_5_6_rows_v2_0_1_storage_v1_5_0.db.gz {TEST_DIR}/geometry_index_later_rows.db
+
+unzip data/storage/geometry_index_empty_v2_0_1_rows_v1_5_6_storage_v1_4_0.db.gz {TEST_DIR}/geometry_index_earlier_rows.db
+
+# the keys decide which form an index has when both releases store keys under its number
+foreach db later_rows earlier_rows
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_index_{db}.db' AS {db}
+
+query I
+SELECT i FROM {db}.t WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+3
+
+query I
+SELECT i FROM {db}.t WHERE q = 'LINESTRING(0 0, 1 1)'::GEOMETRY
+----
+5
+
+query I
+SELECT i FROM {db}.t WHERE q = 'LINESTRING(1.000030517578125 0, 2 2)'::GEOMETRY
+----
+6
+
+query I
+SELECT i FROM {db}.t WHERE q = 'MULTIPOINT((0 0), (1 1))'::GEOMETRY
+----
+7
+
+query I
+SELECT i FROM {db}.t WHERE q = 'GEOMETRYCOLLECTION EMPTY'::GEOMETRY
+----
+8
+
+query I
+SELECT i FROM {db}.tpk WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+3
+
+query I
+SELECT i FROM {db}.tu WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+3
+
+query I
+SELECT i FROM {db}.t1 WHERE q = 'POINT(1 2)'::GEOMETRY
+----
+2
+
+# a DELETE by another column removes the keys of its rows from every index of the table
+statement ok
+DELETE FROM {db}.t WHERE i = 4
+
+statement ok
+DELETE FROM {db}.tc WHERE i = 4
+
+query I
+UPDATE {db}.t SET v = 'z' WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+1
+
+query I
+DELETE FROM {db}.t WHERE q = 'POINT(1 2)'::GEOMETRY
+----
+1
+
+statement ok
+UPDATE {db}.tu SET q = 'POINT(9 9)' WHERE i = 3
+
+query I
+SELECT i FROM {db}.tu WHERE q = 'POINT(9 9)'::GEOMETRY
+----
+3
+
+statement ok
+INSERT INTO {db}.tpk VALUES (9, 'POINT(3 4)') ON CONFLICT (q) DO UPDATE SET i = 99
+
+query I
+SELECT i FROM {db}.tpk WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+99
+
+statement error
+INSERT INTO {db}.tpk VALUES (9, 'POINT(5 6)')
+----
+<REGEX>:.*(D|d)uplicate key.*
+
+statement error
+INSERT INTO {db}.tu VALUES (9, 'POINT(1 2)')
+----
+<REGEX>:.*(D|d)uplicate key.*
+
+statement error
+INSERT INTO {db}.t1 VALUES (9, 'POINT(1 2)')
+----
+<REGEX>:.*(D|d)uplicate key.*
+
+# an index without keys takes its first key
+statement ok
+INSERT INTO {db}.tn VALUES (3, 'POINT(1 1)')
+
+query I
+SELECT i FROM {db}.tn WHERE q = 'POINT(1 1)'::GEOMETRY
+----
+3
+
+# the indexes are written back and read again
+statement ok
+CHECKPOINT {db}
+
+statement ok
+DETACH {db}
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_index_{db}.db' AS {db}
+
+query I
+SELECT i FROM {db}.t WHERE q = 'LINESTRING(1.000030517578125 0, 2 2)'::GEOMETRY OR q = 'POINT(3 4)'::GEOMETRY ORDER BY i
+----
+3
+6
+
+query I
+SELECT i FROM {db}.tpk WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+99
+
+query I
+SELECT i FROM {db}.tn WHERE q = 'POINT(1 1)'::GEOMETRY
+----
+3
+
+statement ok
+DELETE FROM {db}.t WHERE i = 5
+
+statement ok
+DELETE FROM {db}.tc WHERE i = 3
+
+query I
+UPDATE {db}.t SET v = 'y' WHERE q = 'MULTIPOINT((0 0), (1 1))'::GEOMETRY
+----
+1
+
+query I
+DELETE FROM {db}.t WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+1
+
+statement ok
+INSERT INTO {db}.tpk VALUES (8, 'POINT(5 6)') ON CONFLICT (q) DO UPDATE SET i = 98
+
+query I
+SELECT i FROM {db}.tpk WHERE q = 'POINT(5 6)'::GEOMETRY
+----
+98
+
+statement error
+INSERT INTO {db}.tpk VALUES (9, 'POINT(1 2)')
+----
+<REGEX>:.*(D|d)uplicate key.*
+
+statement error
+INSERT INTO {db}.tu VALUES (9, 'POINT(9 9)')
+----
+<REGEX>:.*(D|d)uplicate key.*
+
+query IT
+SELECT i, v FROM {db}.t ORDER BY i
+----
+1	a
+6	f
+7	y
+8	h
+
+statement ok
+DETACH {db}
+
+endloop
+
+# data/storage/geometry_index_v1_5_6_more_rows_v2_0_1_storage_v1_5_0.db.gz was written by DuckDB 1.5.6 at storage
+# version v1.5.0, and DuckDB 2.0.1 inserted more rows. The keys of v1.5 are the GEOMETRY values as they are, the keys
+# of v2.0 have the form of the storage versions before v1.5.0, and both stand in the same indexes
+# 1.5.6 ran these statements
+# CREATE TABLE t (i INTEGER, v VARCHAR, q GEOMETRY)
+# INSERT INTO t VALUES (1, 'a', NULL), (2, 'b', 'POINT(1 2)'), (3, 'c', 'POINT(3 4)'), (4, 'd', 'POINT(5 6)')
+# CREATE INDEX idx_t ON t (q)
+# CREATE TABLE tpk (i INTEGER, q GEOMETRY PRIMARY KEY)
+# INSERT INTO tpk VALUES (2, 'POINT(1 2)'), (3, 'POINT(3 4)')
+# CREATE TABLE tu (i INTEGER, q GEOMETRY)
+# INSERT INTO tu VALUES (1, NULL), (2, 'POINT(1 2)'), (3, 'POINT(3 4)')
+# CREATE UNIQUE INDEX idx_tu ON tu (q)
+# CREATE TABLE tfk (i INTEGER, q GEOMETRY REFERENCES tpk (q))
+# CHECKPOINT
+# 2.0.1 ran these statements
+# INSERT INTO t VALUES (5, 'e', 'POINT(7 8)'), (6, 'f', 'POINT(9 9)')
+# INSERT INTO tpk VALUES (5, 'POINT(7 8)')
+# INSERT INTO tu VALUES (5, 'POINT(7 8)')
+# CHECKPOINT
+unzip data/storage/geometry_index_v1_5_6_more_rows_v2_0_1_storage_v1_5_0.db.gz {TEST_DIR}/geometry_index_both_rows.db
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_index_both_rows.db' AS both_rows
+
+# no index with keys of both forms answers a lookup, so the rows of both releases are found
+query I
+SELECT i FROM both_rows.t WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+3
+
+query I
+SELECT i FROM both_rows.t WHERE q = 'POINT(7 8)'::GEOMETRY
+----
+5
+
+query I
+SELECT i FROM both_rows.t WHERE q IN ('POINT(5 6)'::GEOMETRY, 'POINT(9 9)'::GEOMETRY) ORDER BY i
+----
+4
+6
+
+query I
+SELECT i FROM both_rows.tpk WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+3
+
+query I
+SELECT i FROM both_rows.tpk WHERE q = 'POINT(7 8)'::GEOMETRY
+----
+5
+
+query I
+SELECT i FROM both_rows.tu WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+3
+
+query I
+SELECT i FROM both_rows.tu WHERE q = 'POINT(7 8)'::GEOMETRY
+----
+5
+
+# the constraints cannot be checked, and the error names the way out
+statement error
+INSERT INTO both_rows.tpk VALUES (9, 'POINT(3 4)')
+----
+<REGEX>:.*Cannot check the constraint of index "PRIMARY_tpk_0".*GEOMETRY keys in different forms.*DROP INDEX.*
+
+statement error
+INSERT INTO both_rows.tpk VALUES (9, 'POINT(7 8)')
+----
+<REGEX>:.*Cannot check the constraint of index "PRIMARY_tpk_0".*
+
+statement error
+INSERT INTO both_rows.tpk VALUES (9, 'POINT(0 0)')
+----
+<REGEX>:.*Cannot check the constraint of index "PRIMARY_tpk_0".*
+
+statement error
+INSERT INTO both_rows.tu VALUES (9, 'POINT(7 8)')
+----
+<REGEX>:.*Cannot check the constraint of index "idx_tu".*
+
+statement error
+INSERT INTO both_rows.tfk VALUES (1, 'POINT(1 2)')
+----
+<REGEX>:.*Cannot check the constraint of index "PRIMARY_tpk_0".*
+
+statement error
+UPDATE both_rows.tpk SET q = 'POINT(0 0)' WHERE i = 2
+----
+<REGEX>:.*Cannot check the constraint of index "PRIMARY_tpk_0".*
+
+# an upsert finds the stored key and takes its conflict action, a new key has to check the constraint
+statement ok
+INSERT INTO both_rows.tpk VALUES (9, 'POINT(7 8)') ON CONFLICT (q) DO UPDATE SET i = 99
+
+statement error
+INSERT INTO both_rows.tpk VALUES (9, 'POINT(0 0)') ON CONFLICT (q) DO UPDATE SET i = 98
+----
+<REGEX>:.*Cannot check the constraint of index "PRIMARY_tpk_0".*
+
+query II
+SELECT count(*), max(i) FROM both_rows.tpk
+----
+3	99
+
+# a DELETE and an UPDATE remove the key of a row in either form
+statement ok
+DELETE FROM both_rows.t WHERE i = 3
+
+statement ok
+UPDATE both_rows.t SET q = 'POINT(6 6)' WHERE i = 5
+
+statement ok
+DELETE FROM both_rows.tu WHERE i = 3
+
+query I
+UPDATE both_rows.t SET v = 'z' WHERE q = 'POINT(1 2)'::GEOMETRY
+----
+1
+
+# an index without a constraint takes new rows
+statement ok
+INSERT INTO both_rows.t VALUES (7, 'g', 'POINT(2 2)')
+
+# the indexes are written back and read again, they still hold keys of both forms
+statement ok
+CHECKPOINT both_rows
+
+statement ok
+DETACH both_rows
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_index_both_rows.db' AS both_rows
+
+query IT
+SELECT i, v FROM both_rows.t WHERE q = 'POINT(1 2)'::GEOMETRY OR q = 'POINT(9 9)'::GEOMETRY OR q = 'POINT(6 6)'::GEOMETRY OR q = 'POINT(2 2)'::GEOMETRY ORDER BY i
+----
+2	z
+5	e
+6	f
+7	g
+
+query I
+SELECT i FROM both_rows.tpk WHERE q = 'POINT(3 4)'::GEOMETRY OR q = 'POINT(7 8)'::GEOMETRY ORDER BY i
+----
+3
+99
+
+query I
+SELECT i FROM both_rows.tu WHERE q = 'POINT(1 2)'::GEOMETRY OR q = 'POINT(7 8)'::GEOMETRY ORDER BY i
+----
+2
+5
+
+statement error
+INSERT INTO both_rows.tpk VALUES (9, 'POINT(3 4)')
+----
+<REGEX>:.*Cannot check the constraint of index "PRIMARY_tpk_0".*
+
+statement error
+INSERT INTO both_rows.tu VALUES (9, 'POINT(1 2)')
+----
+<REGEX>:.*Cannot check the constraint of index "idx_tu".*
+
+query I
+DELETE FROM both_rows.t WHERE q = 'POINT(5 6)'::GEOMETRY
+----
+1
+
+query I
+DELETE FROM both_rows.t WHERE q = 'POINT(9 9)'::GEOMETRY
+----
+1
+
+statement ok
+DELETE FROM both_rows.t WHERE i = 2
+
+statement ok
+DELETE FROM both_rows.tpk WHERE i = 3
+
+statement ok
+DELETE FROM both_rows.tpk WHERE i = 99
+
+statement ok
+DELETE FROM both_rows.tu WHERE i = 5
+
+query I
+SELECT i FROM both_rows.tpk
+----
+2
+
+query I
+SELECT i FROM both_rows.t ORDER BY i
+----
+1
+5
+7
+
+# a new index holds its keys in one form
+statement ok
+DROP INDEX both_rows.idx_tu
+
+statement ok
+CREATE UNIQUE INDEX idx_tu ON both_rows.tu (q)
+
+statement error
+INSERT INTO both_rows.tu VALUES (9, 'POINT(1 2)')
+----
+<REGEX>:.*(D|d)uplicate key.*
+
+statement ok
+INSERT INTO both_rows.tu VALUES (9, 'POINT(7 8)')
+
+query I
+SELECT i FROM both_rows.tu WHERE q = 'POINT(1 2)'::GEOMETRY OR q = 'POINT(7 8)'::GEOMETRY ORDER BY i
+----
+2
+9

@@ -891,7 +891,7 @@ BindResult MatchRecognizeMeasureBinder::BindExpression(unique_ptr<ParsedExpressi
 			    running);
 			return BindGenerated(expr_ptr, depth, root_expression);
 		}
-		if (ClaimsAlias(colref)) {
+		if (ClaimsAlias(colref) && !ReadsValueFunctionOfOwnAlias(colref)) {
 			// A measure may name an earlier measure, but a column of the input takes precedence, and
 			// which of the two this is only shows once it is bound. Binding a column ref twice is free.
 			auto probe = expr_ptr->Copy();

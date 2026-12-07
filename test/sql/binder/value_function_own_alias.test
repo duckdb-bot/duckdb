@@ -1,0 +1,224 @@
+# name: test/sql/binder/value_function_own_alias.test
+# description: A select item that reads a SQL value function and has the name of that function as its alias
+# group: [binder]
+
+# the item cannot read its own alias, so the name is the value function
+statement ok
+SELECT current_timestamp AS "current_timestamp"
+
+query I
+SELECT current_user AS current_user
+----
+duckdb
+
+query I
+SELECT current_user AS "CURRENT_USER"
+----
+duckdb
+
+query II
+SELECT upper(user) AS user, session_user || '' AS session_user
+----
+DUCKDB	duckdb
+
+# the items behind it read the alias
+query III
+SELECT upper(current_user) AS current_user, current_user || 'x' AS y, y || alias.current_user AS z
+----
+DUCKDB	DUCKDBx	DUCKDBxDUCKDB
+
+# WHERE, ORDER BY and DISTINCT ON read the alias
+query I
+SELECT upper(current_user) AS current_user WHERE current_user || 'x' = 'DUCKDBx'
+----
+DUCKDB
+
+query II
+SELECT upper(current_user) AS current_user, i FROM range(3) t(i) ORDER BY current_user || i::VARCHAR DESC
+----
+DUCKDB	2
+DUCKDB	1
+DUCKDB	0
+
+query I
+SELECT DISTINCT ON (current_user || 'x') upper(current_user) AS current_user
+----
+DUCKDB
+
+query II
+SELECT current_user AS current_user, sum(i) AS s FROM range(3) t(i) GROUP BY ALL HAVING current_user = 'duckdb'
+----
+duckdb	3
+
+query II
+SELECT current_user AS current_user, row_number() OVER () AS r QUALIFY current_user = 'duckdb'
+----
+duckdb	1
+
+# the name within an aggregate, a window and a lambda
+query I
+SELECT min(current_user) AS current_user
+----
+duckdb
+
+query II
+SELECT current_user AS current_user, min(current_user) OVER () AS m
+----
+duckdb	duckdb
+
+query I
+SELECT list_transform(['a'], lambda x: x || current_user) AS current_user
+----
+[aduckdb]
+
+# a lambda parameter and a column of that name are read first
+query I
+SELECT list_transform(['a'], lambda current_user: current_user || 'x') AS current_user
+----
+[ax]
+
+query II
+SELECT current_user AS current_user, current_user || 'x' AS y FROM (SELECT 'col' AS current_user) t
+----
+col	colx
+
+# GROUP BY ALL binds a collated item with a subquery again after the select list
+query II
+SELECT (current_user || (SELECT 'x') || i::VARCHAR) COLLATE NOCASE AS current_user, count(*) AS c FROM range(2) t(i) GROUP BY ALL ORDER BY ALL
+----
+duckdbx0	1
+duckdbx1	1
+
+# derived tables, common table expressions and set operations
+query II
+WITH c AS (SELECT current_user AS current_user) SELECT * FROM c, (SELECT upper(current_user) AS current_user)
+----
+duckdb	DUCKDB
+
+query I
+SELECT current_user AS current_user UNION ALL SELECT 'x' ORDER BY current_user
+----
+duckdb
+x
+
+# a subquery of a later item reads the alias
+query II
+SELECT upper(current_user) AS current_user, (SELECT max(current_user)) AS s
+----
+DUCKDB	DUCKDB
+
+# a subquery and a lateral join
+query I
+SELECT (SELECT current_user AS current_user) FROM range(2)
+----
+duckdb
+duckdb
+
+query II
+SELECT * FROM range(2) t(i), LATERAL (SELECT current_user || i::VARCHAR AS current_user) ORDER BY ALL
+----
+0	duckdb0
+1	duckdb1
+
+# the alias decides which query an aggregate or a group expression of a subquery belongs to, so there the error stays
+statement error
+SELECT (SELECT max(current_user) AS current_user FROM range(3)) FROM range(2)
+----
+cannot be referenced before it is defined
+
+statement error
+SELECT (SELECT max(current_user) FROM range(3)) AS current_user FROM range(2)
+----
+cannot be referenced before it is defined
+
+statement error
+SELECT (SELECT coalesce(i::VARCHAR, current_user) AS current_user) FROM range(2) t(i) GROUP BY GROUPING SETS ((i, coalesce(i::VARCHAR, current_user)), ()) ORDER BY ALL
+----
+cannot be referenced before it is defined
+
+# a name that a macro does not read keeps its aggregate in the subquery
+statement ok
+CREATE MACRO discard(x) AS 1
+
+query I
+SELECT (SELECT count(discard(current_user)) AS current_user) FROM range(2) t(current_user)
+----
+1
+1
+
+query I
+SELECT (SELECT discard(current_user) AS current_user) FROM range(2) t(current_user) GROUP BY GROUPING SETS ((discard(current_user)), ()) ORDER BY ALL
+----
+1
+1
+
+# views
+statement ok
+CREATE VIEW own_alias_view AS SELECT current_user AS current_user, current_user || 'x' AS y
+
+query II
+SELECT * FROM own_alias_view
+----
+duckdb	duckdbx
+
+# measures of MATCH_RECOGNIZE, which are NULL for an empty match like any other measure
+query II
+FROM (VALUES (1), (2)) t(x) MATCH_RECOGNIZE (
+    ORDER BY x MEASURES current_user AS current_user, current_user || 'x' AS y PATTERN (A+)
+ DEFINE A AS true)
+----
+duckdb	duckdbx
+
+query II
+FROM (VALUES (1), (2)) t(x) MATCH_RECOGNIZE (
+    ORDER BY x MEASURES current_user AS current_user ALL ROWS PER MATCH SHOW EMPTY MATCHES PATTERN (A*)
+ DEFINE A AS x > 5)
+----
+1	NULL
+2	NULL
+
+# an alias that is defined before the item is still read
+query II
+SELECT 1 AS current_user, current_user
+----
+1	1
+
+# an alias behind the item is not read, and neither is one of two items with that alias
+statement error
+SELECT current_user AS u, 1 AS current_user
+----
+cannot be referenced before it is defined
+
+statement error
+SELECT 1 AS current_user, current_user AS current_user
+----
+"current_user"
+
+# a qualified name asks for the alias, and a name that is no value function has nothing else to be
+statement error
+SELECT alias.current_user AS current_user
+----
+cannot be referenced before it is defined
+
+statement error
+SELECT x AS x
+----
+cannot be referenced before it is defined
+
+# an alias that cannot be referenced stays that way
+statement error
+SELECT current_user || (SELECT 'x') AS current_user, current_user
+----
+the expression has a subquery
+
+require icu
+
+# every SQL value function
+foreach value_function current_catalog current_date current_schema current_role current_time current_timestamp current_user localtime localtimestamp session_user user
+
+query II
+SELECT {value_function} IS NOT NULL AS {value_function}, {value_function} IS NOT NULL
+----
+true	true
+
+endloop

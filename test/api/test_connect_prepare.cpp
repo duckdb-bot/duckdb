@@ -5,6 +5,7 @@
 #include "duckdb/common/arrow/arrow.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
@@ -39,6 +40,12 @@ public:
 		}
 		routed_queries.push_back(sql);
 		auto node = make_uniq<SelectNode>();
+		if (sql == "FAILING") {
+			// fails when it runs
+			vector<unique_ptr<ParsedExpression>> message;
+			message.push_back(ConstantExpression::String("the statement failed"));
+			node->select_list.push_back(make_uniq<FunctionExpression>(Identifier("error"), std::move(message)));
+		}
 		node->select_list.push_back(ConstantExpression::String(sql));
 		node->select_list.push_back(ConstantExpression::String(GetName().GetIdentifierName()));
 		node->from_table = make_uniq<EmptyTableRef>();
@@ -133,6 +140,84 @@ TEST_CASE("duckdb_arrow_scan fails while CONNECT-ed", "[api][connect][capi][arro
 	REQUIRE_NO_FAIL(con.Query("DISCONNECT"));
 	auto result = con.Query("SELECT count(*) FROM duckdb_views() WHERE view_name = 'arrow_input'");
 	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+}
+
+TEST_CASE("A DISCONNECT prepared before CONNECT disconnects while CONNECT-ed", "[api][connect][capi]") {
+	DBConfig config;
+	StorageExtension::Register(config, "connect_routing_test", make_shared_ptr<RoutingStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'routed' AS remote (TYPE connect_routing_test)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE remote.r (i INTEGER)"));
+	auto disconnect = con.Prepare("DISCONNECT");
+	REQUIRE(!disconnect->HasError());
+	auto select = con.Prepare("SELECT 42");
+	REQUIRE(!select->HasError());
+	auto c_connection = reinterpret_cast<duckdb_connection>(&con);
+	duckdb_prepared_statement c_disconnect;
+	REQUIRE(duckdb_prepare(c_connection, "DISCONNECT", &c_disconnect) == DuckDBSuccess);
+	// there is nothing to disconnect from yet
+	REQUIRE_FAIL(disconnect->Execute());
+
+	REQUIRE_NO_FAIL(con.Query("CONNECT remote"));
+	routed_queries.clear();
+	// the other statements prepared before CONNECT run on the connected database
+	auto result = select->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {"SELECT 42"}));
+	REQUIRE(routed_queries.size() == 1);
+	// the DISCONNECT runs locally
+	REQUIRE_NO_FAIL(disconnect->Execute());
+	REQUIRE(!con.context->IsConnected());
+	REQUIRE_FAIL(con.Query("DISCONNECT"));
+	result = select->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+
+	// at each execution
+	REQUIRE_NO_FAIL(con.Query("CONNECT remote"));
+	auto handle = disconnect->Submit();
+	REQUIRE_NO_FAIL(*handle);
+	handle->Complete();
+	REQUIRE(!con.context->IsConnected());
+
+	// through the C API
+	REQUIRE_NO_FAIL(con.Query("CONNECT remote"));
+	duckdb_result c_result;
+	REQUIRE(duckdb_execute_prepared(c_disconnect, &c_result) == DuckDBSuccess);
+	duckdb_destroy_result(&c_result);
+	duckdb_destroy_prepare(&c_disconnect);
+	REQUIRE(!con.context->IsConnected());
+
+	// a parameter value is refused as it is when not CONNECT-ed
+	REQUIRE_NO_FAIL(con.Query("CONNECT remote"));
+	vector<Value> values {Value::INTEGER(1)};
+	result = disconnect->Execute(values);
+	REQUIRE_FAIL(result);
+	REQUIRE(StringUtil::Contains(result->GetError(), "count mismatch"));
+	REQUIRE(con.context->IsConnected());
+	REQUIRE_NO_FAIL(disconnect->Execute());
+	REQUIRE(!con.context->IsConnected());
+
+	// in an aborted transaction, like a DISCONNECT that was not prepared
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO remote.r VALUES (1)"));
+	REQUIRE_NO_FAIL(con.Query("CONNECT remote"));
+	REQUIRE_FAIL(con.Query("FAILING"));
+	result = select->Execute();
+	REQUIRE_FAIL(result);
+	REQUIRE(StringUtil::Contains(result->GetError(), "transaction is aborted"));
+	REQUIRE_NO_FAIL(disconnect->Execute());
+	REQUIRE(!con.context->IsConnected());
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+	// once another connection detached the connected database
+	REQUIRE_NO_FAIL(con.Query("CONNECT remote"));
+	Connection detacher(db);
+	REQUIRE_NO_FAIL(detacher.Query("DETACH remote"));
+	REQUIRE_FAIL(select->Execute());
+	REQUIRE_NO_FAIL(disconnect->Execute());
+	REQUIRE(!con.context->IsConnected());
+	REQUIRE(routed_queries == vector<string> {"SELECT 42", "FAILING", "SELECT 42"});
 }
 
 TEST_CASE("Prepare statements while CONNECT-ed", "[api][connect]") {

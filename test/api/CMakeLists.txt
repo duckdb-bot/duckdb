@@ -106,6 +106,7 @@ set(TEST_API_OBJECTS
     test_scheduler_fairness.cpp
     test_worker_exception.cpp
     test_buffer_pool_eviction.cpp
+    test_encrypted_spill_failure.cpp
     test_block_allocator_tls.cpp
     test_rollback_delete_checkpoint_flag.cpp
     test_constant_vector_reference.cpp

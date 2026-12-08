@@ -64,9 +64,12 @@ public:
 	static void DecryptBlock(AttachedDatabase &attached_db, const string &key_id, data_ptr_t internal_buffer,
 	                         uint64_t block_size, uint64_t delta);
 
+	//! Encrypts the buffer in place. A failure after the cipher started is fatal, the buffer may be changed by then
 	static void EncryptTemporaryBuffer(DatabaseInstance &db, data_ptr_t buffer, idx_t buffer_size, data_ptr_t metadata);
 
 	static void DecryptTemporaryBuffer(DatabaseInstance &db, data_ptr_t buffer, idx_t buffer_size, data_ptr_t metadata);
+	//! Gives a buffer that EncryptTemporaryBuffer encrypted its contents back, for a buffer that stays in use
+	static void RestoreTemporaryBuffer(DatabaseInstance &db, data_ptr_t buffer, idx_t buffer_size, data_ptr_t metadata);
 };
 
 } // namespace duckdb

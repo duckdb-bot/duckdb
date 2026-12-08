@@ -56,7 +56,7 @@ static bool IsRangeType(const LogicalType &type) {
 static LogicalType BindRangeExpression(ClientContext &context, const string &name, unique_ptr<Expression> &bound,
                                        unique_ptr<Expression> &bound_order,
                                        optional_ptr<unique_ptr<WindowRangeBoundary>> origin = nullptr) {
-	vector<unique_ptr<Expression>> children;
+	auto children = vector<unique_ptr<Expression>>::WithCapacity(2);
 
 	D_ASSERT(bound_order);
 	children.emplace_back(bound_order->Copy());
@@ -176,7 +176,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	const auto was_binding_try_select_item = binding_try_select_item;
 	binding_try_select_item = false;
 	ErrorData error;
-	vector<unique_ptr<Expression>> bound_args;
+	auto bound_args = vector<unique_ptr<Expression>>::WithCapacity(window.GetArguments().size());
 	if (presence) {
 		D_ASSERT(window.GetArguments().size() == 1);
 		const auto &star = window.GetArguments()[0].GetExpression().Cast<StarExpression>();
@@ -188,11 +188,11 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 			bound_args.push_back(BindChild(child.GetExpressionMutable(), depth, error, child.GetName()));
 		}
 	}
-	vector<unique_ptr<Expression>> bound_partitions;
+	auto bound_partitions = vector<unique_ptr<Expression>>::WithCapacity(window.Partitions().size());
 	for (auto &child : window.PartitionsMutable()) {
 		bound_partitions.push_back(BindChild(child, depth, error));
 	}
-	vector<unique_ptr<Expression>> bound_orders;
+	auto bound_orders = vector<unique_ptr<Expression>>::WithCapacity(window.OrderBy().size());
 	for (auto &order : window.OrderByMutable()) {
 		auto bound_order = BindChild(order.expression, depth, error);
 
@@ -215,7 +215,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	auto bound_start = BindChild(window.StartExprMutable(), depth, error);
 	auto bound_end = BindChild(window.EndExprMutable(), depth, error);
 
-	vector<unique_ptr<Expression>> bound_arg_orders;
+	auto bound_arg_orders = vector<unique_ptr<Expression>>::WithCapacity(window.ArgOrders().size());
 	for (auto &order : window.ArgOrdersMutable()) {
 		bound_arg_orders.push_back(BindChild(order.expression, depth, error));
 	}
@@ -238,8 +238,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		ExpressionBinder::PushCollation(context, bound_order, bound_order->GetReturnType());
 	}
 
-	vector<pair<Identifier, unique_ptr<Expression>>> arguments;
-	arguments.reserve(window.GetArguments().size());
+	auto arguments = vector<pair<Identifier, unique_ptr<Expression>>>::WithCapacity(window.GetArguments().size());
 	for (idx_t arg_idx = 0; arg_idx < window.GetArgumentsMutable().size(); arg_idx++) {
 		auto &arg = window.GetArgumentsMutable()[arg_idx];
 		auto bound_arg = std::move(bound_args[arg_idx]);
@@ -287,11 +286,11 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 
 		FunctionBinder function_binder(binder);
 		// resolve the types of the ORDER BY expressions for the function's bind callback
-		vector<LogicalType> order_types;
+		auto order_types = vector<LogicalType>::WithCapacity(bound_orders.size());
 		for (auto &bound_order : bound_orders) {
 			order_types.push_back(bound_order->GetReturnType());
 		}
-		vector<LogicalType> arg_order_types;
+		auto arg_order_types = vector<LogicalType>::WithCapacity(bound_arg_orders.size());
 		for (auto &bound_order : bound_arg_orders) {
 			arg_order_types.push_back(bound_order->GetReturnType());
 		}
@@ -421,6 +420,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		start_type = end_type = order_type;
 	}
 
+	result->OrderByMutable().reserve(window.OrderBy().size());
 	for (idx_t order_idx = 0; order_idx < window.OrderByMutable().size(); order_idx++) {
 		auto &order = window.OrderByMutable()[order_idx];
 		auto type = config.ResolveOrder(context, order.type);
@@ -429,6 +429,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	}
 
 	// Argument orders are just like arguments, not frames
+	result->ArgOrdersMutable().reserve(window.ArgOrders().size());
 	for (idx_t order_idx = 0; order_idx < window.ArgOrdersMutable().size(); order_idx++) {
 		auto &order = window.ArgOrdersMutable()[order_idx];
 		auto type = config.ResolveOrder(context, order.type);

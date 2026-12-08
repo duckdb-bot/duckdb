@@ -589,6 +589,14 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 	bool size_on_disk_increased = false;
 	bool encrypted = false;
 	uint8_t encryption_metadata[DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE];
+	auto cleanup = [&]() {
+		// roll back the accounting and remove the partially written file
+		if (size_on_disk_increased) {
+			temporary_directory.handle->GetTempFile().DecreaseSizeOnDisk(buffer.AllocSize() + header_size);
+		}
+		handle.reset();
+		fs.RemoveFile(path);
+	};
 	try {
 		temporary_directory.handle->GetTempFile().IncreaseSizeOnDisk(buffer.AllocSize() + header_size);
 		size_on_disk_increased = true;
@@ -609,25 +617,17 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 		}
 
 		buffer.Write(context, *handle, offset);
-	} catch (std::exception &ex) {
-		// a fatal error stays the error, whatever the cleanup below runs into
-		const bool fatal = Exception::InvalidatesDatabase(ErrorData(ex).Type());
+	} catch (...) {
 		if (encrypted) {
-			// the buffer stays in memory, and it was encrypted in place
+			// the buffer stays in memory, and it was encrypted in place. Nothing that can fail comes before this,
+			// and a restore that fails raises the error that goes on
 			EncryptionEngine::RestoreTemporaryBuffer(db, buffer.InternalBuffer(), buffer.AllocSize(),
 			                                         encryption_metadata);
 		}
-		// roll back the accounting and remove the partially written file
-		if (size_on_disk_increased) {
-			temporary_directory.handle->GetTempFile().DecreaseSizeOnDisk(buffer.AllocSize() + header_size);
-		}
 		try {
-			handle.reset();
-			fs.RemoveFile(path);
+			cleanup();
 		} catch (...) {
-			if (!fatal) {
-				throw;
-			}
+			// the error of the write stays the error, whatever the cleanup runs into
 		}
 		throw;
 	}

@@ -1,6 +1,7 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/encryption_key_manager.hpp"
 #include "duckdb/common/encryption_functions.hpp"
@@ -155,6 +156,32 @@ void EncryptionEngine::DecryptBlock(AttachedDatabase &attached_db, const string 
 	encryption_state->Finalize(internal_buffer + delta, 0, tag.data(), tag.size());
 }
 
+//! Raises the fatal error for a temporary buffer that is left with changed contents. The buffer can belong to any
+//! attached database, so the whole instance is invalid from here on, also when the error cannot be built. Nothing
+//! but a fatal error or a failed allocation leaves this function
+[[noreturn]] static void ThrowTemporaryBufferLost(DatabaseInstance &db, const char *what, std::exception &ex) {
+	ValidChecker::Invalidate(db, string());
+	try {
+		string reason;
+		try {
+			reason = ErrorData(ex).RawMessage();
+		} catch (std::bad_alloc &) {
+			throw;
+		} catch (...) {
+			// the message cannot be read as one of our errors, so it goes into the fatal error as it is
+			reason = ex.what();
+		}
+		auto message = StringUtil::Format("%s: %s", what, reason);
+		ValidChecker::Invalidate(db, message);
+		throw FatalException("%s", message);
+	} catch (FatalException &) {
+		throw;
+	} catch (...) {
+		// building the fatal error failed, which only an allocation can do, whatever error reports it
+		throw std::bad_alloc();
+	}
+}
+
 void EncryptionEngine::EncryptTemporaryBuffer(DatabaseInstance &db, data_ptr_t buffer, idx_t buffer_size,
                                               data_ptr_t metadata) {
 	if (!ContainsKey(db, "temp_key")) {
@@ -192,10 +219,7 @@ void EncryptionEngine::EncryptTemporaryBuffer(DatabaseInstance &db, data_ptr_t b
 		encryption_state->Finalize(buffer, 0, tag.data(), tag.size());
 	} catch (std::exception &ex) {
 		// the buffer may be partly encrypted by now, and there is no tag to decrypt it with
-		FatalException error("Temporary buffer encryption failure: %s", ErrorData(ex).RawMessage());
-		// any attached database can own the buffer, so the instance is invalidated here, where no scope narrows it
-		ValidChecker::Invalidate(db, ErrorData(error));
-		throw error;
+		ThrowTemporaryBufferLost(db, "Temporary buffer encryption failure", ex);
 	}
 
 	//! store the generated tag after consequetively the nonce
@@ -244,11 +268,7 @@ void EncryptionEngine::RestoreTemporaryBuffer(DatabaseInstance &db, data_ptr_t b
 		DecryptTemporaryBuffer(db, buffer, buffer_size, metadata);
 	} catch (std::exception &ex) {
 		// the buffer stays in use with contents that nothing can read
-		FatalException error("Failed to restore a temporary buffer that was encrypted in place: %s",
-		                     ErrorData(ex).RawMessage());
-		// any attached database can own the buffer, so the instance is invalidated here, where no scope narrows it
-		ValidChecker::Invalidate(db, ErrorData(error));
-		throw error;
+		ThrowTemporaryBufferLost(db, "Failed to restore a temporary buffer that was encrypted in place", ex);
 	}
 }
 

@@ -3,6 +3,7 @@
 #include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/local_file_system.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector.hpp"
@@ -10,12 +11,14 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/valid_checker.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 
 #include <cstring>
+#include <new>
 #include <stdexcept>
 
 using namespace duckdb;
@@ -26,6 +29,12 @@ namespace {
 struct SpillFaults {
 	//! The write of a buffer to a temporary file
 	bool write = false;
+	//! Whether that write fails with an error that cannot be examined
+	bool opaque_error = false;
+	//! Whether that write fails with a fatal error, an internal error or a failed allocation
+	bool fatal_error = false;
+	bool internal_error = false;
+	bool allocation_error = false;
 	//! Truncating and removing a temporary file, which the cleanup after a failed write does
 	bool cleanup = false;
 	//! The cipher, before it starts on its input
@@ -37,9 +46,37 @@ struct SpillFaults {
 	//! The smallest buffer that the write and the encryption fail for. A buffer that the manager compressed is smaller
 	//! than a block, and it is encrypted as a copy
 	idx_t smallest_buffer = 4096;
+	//! What the cipher says when it fails
+	const char *cipher_message = "Encryption or Decryption failed at Process";
+	//! The instance to look at when that message is read for the first time, and what was seen then
+	optional_ptr<DatabaseInstance> instance;
+	mutable bool message_read = false;
+	mutable bool invalid_at_first_read = false;
 	idx_t failed_writes = 0;
 	idx_t failed_cleanups = 0;
 };
+
+//! The error of the failing cipher. Reading its message notes once whether the instance is invalid by then
+class CipherError : public std::exception {
+public:
+	explicit CipherError(const SpillFaults &faults_p) : faults(faults_p) {
+	}
+
+	const char *what() const noexcept override {
+		auto instance = faults.instance;
+		if (instance && !faults.message_read) {
+			faults.message_read = true;
+			faults.invalid_at_first_read = ValidChecker::IsInvalidated(*instance);
+		}
+		return faults.cipher_message;
+	}
+
+private:
+	const SpillFaults &faults;
+};
+
+//! An error that offers nothing to examine, it is no standard exception
+struct OpaqueError {};
 
 //! Fails operations on temporary files. Of the writes only that of a buffer fails, the small writes before it succeed
 //! (the size of a larger buffer, the encryption metadata), so a write fails after the buffer was encrypted
@@ -56,6 +93,19 @@ public:
 		const bool buffer_write = NumericCast<idx_t>(nr_bytes) >= faults.smallest_buffer;
 		if (faults.write && buffer_write && IsTemporaryFile(handle.GetPath())) {
 			faults.failed_writes++;
+			if (faults.opaque_error) {
+				throw OpaqueError();
+			}
+			if (faults.fatal_error) {
+				throw FatalException("Could not write file \"%s\"", handle.GetPath());
+			}
+			if (faults.internal_error) {
+				// an InternalException ends the process in builds that crash on assertions
+				throw Exception(ExceptionType::INTERNAL, "Could not write file \"" + handle.GetPath() + "\"");
+			}
+			if (faults.allocation_error) {
+				throw std::bad_alloc();
+			}
 			throw IOException("Could not write file \"%s\": No space left on device", handle.GetPath());
 		}
 		LocalFileSystem::Write(handle, buffer, nr_bytes, location);
@@ -110,11 +160,11 @@ public:
 	}
 	size_t Process(const_data_ptr_t in, idx_t in_len, data_ptr_t out, idx_t out_len) override {
 		if (decrypting && faults.decrypt && faults.failed_writes > 0) {
-			throw std::runtime_error("Encryption or Decryption failed at Process");
+			throw CipherError(faults);
 		}
 		auto result = inner->Process(in, in_len, out, out_len);
 		if (!decrypting && faults.encrypt && in_len >= faults.smallest_buffer) {
-			throw std::runtime_error("Encryption or Decryption failed at Process");
+			throw CipherError(faults);
 		}
 		return result;
 	}
@@ -218,10 +268,10 @@ TEST_CASE("A failed write of a temporary buffer leaves the buffer as it was", "[
 				faults.cleanup = failing_cleanup;
 				{
 					auto lock = block->GetMemory().GetLock();
-					// the error of the cleanup takes the place of the error of the write
-					const char *message = failing_cleanup ? "Input/output error" : "No space left on device";
-					REQUIRE_THROWS_MATCHES(block->GetMemory().Unload(lock), std::exception,
-					                       ExceptionMatches(ExceptionType::IO, Catch::Contains(message)));
+					// the error of the write stays the error when the cleanup fails as well
+					REQUIRE_THROWS_MATCHES(
+					    block->GetMemory().Unload(lock), std::exception,
+					    ExceptionMatches(ExceptionType::IO, Catch::Contains("No space left on device")));
 				}
 				faults.write = false;
 				faults.cleanup = false;
@@ -245,6 +295,84 @@ TEST_CASE("A failed write of a temporary buffer leaves the buffer as it was", "[
 				REQUIRE(bm.GetUsedSwap() > 0);
 				auto reloaded = bm.Pin(block);
 				REQUIRE(Mismatches(reloaded.Ptr(), expected) == 0);
+			}
+		}
+	}
+}
+
+TEST_CASE("A failed write of a temporary buffer is undone whatever its error is", "[storage][buffer_pool]") {
+	for (bool encrypted : {false, true}) {
+		// an error that is no standard exception, a fatal error, an internal error and a failed allocation
+		for (idx_t kind = 0; kind < 4; kind++) {
+			for (idx_t size_multiplier : {1, 2}) {
+				// the cleanup after the failed write can fail as well, and its error never takes the place of the first
+				for (bool failing_cleanup : {false, true}) {
+					CAPTURE(encrypted, kind, size_multiplier, failing_cleanup);
+					SpillFaults faults;
+					auto config = FaultConfig(faults);
+					DuckDB db(nullptr, config.get());
+					Connection con(db);
+					auto &bm = BufferManager::GetBufferManager(*db.instance);
+					bm.SetTemporaryDirectory(TestCreatePath("encrypted_spill_opaque"));
+					if (encrypted) {
+						EncryptTemporaryFiles(db, con, faults);
+					} else {
+						REQUIRE_NO_FAIL(con.Query("SET temp_file_encryption=false"));
+					}
+					const auto size = bm.GetBlockSize() * size_multiplier;
+
+					auto pin = bm.Allocate(MemoryTag::EXTENSION, size, false);
+					auto block = pin.GetBlockHandle();
+					const auto expected = FillBuffer(pin.GetDataMutable(), size);
+					pin.Destroy();
+
+					// the buffer is restored and the failed write cleaned up without a look at the error
+					faults.write = true;
+					faults.opaque_error = kind == 0;
+					faults.fatal_error = kind == 1;
+					faults.internal_error = kind == 2;
+					faults.allocation_error = kind == 3;
+					faults.cleanup = failing_cleanup;
+					{
+						auto lock = block->GetMemory().GetLock();
+						switch (kind) {
+						case 0:
+							REQUIRE_THROWS_AS(block->GetMemory().Unload(lock), OpaqueError);
+							break;
+						case 1:
+							REQUIRE_THROWS_MATCHES(
+							    block->GetMemory().Unload(lock), std::exception,
+							    ExceptionMatches(ExceptionType::FATAL, Catch::Contains("Could not write file")));
+							break;
+						case 2:
+							REQUIRE_THROWS_MATCHES(
+							    block->GetMemory().Unload(lock), std::exception,
+							    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Could not write file")));
+							break;
+						default:
+							REQUIRE_THROWS_AS(block->GetMemory().Unload(lock), std::bad_alloc);
+							break;
+						}
+					}
+					faults = SpillFaults();
+					REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_LOADED);
+					if (!failing_cleanup) {
+						REQUIRE(bm.GetUsedSwap() == 0);
+					}
+					{
+						auto loaded = bm.Pin(block);
+						REQUIRE(Mismatches(loaded.Ptr(), expected) == 0);
+					}
+
+					// the same buffer can go to the temporary directory afterwards and come back
+					{
+						auto lock = block->GetMemory().GetLock();
+						block->GetMemory().Unload(lock);
+					}
+					REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
+					auto reloaded = bm.Pin(block);
+					REQUIRE(Mismatches(reloaded.Ptr(), expected) == 0);
+				}
 			}
 		}
 	}
@@ -481,6 +609,56 @@ TEST_CASE("A statement of an attached database that leaves a temporary buffer en
 			REQUIRE_NO_FAIL(con.Query("ATTACH '" + path_b + "' AS b (READ_ONLY)"));
 			auto result = con.Query(intact_rows);
 			REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(2000000)}));
+		}
+	}
+}
+
+TEST_CASE("A temporary buffer that cannot be restored leaves no valid database behind", "[storage][buffer_pool]") {
+	// the cipher fails while it encrypts the buffer in place, or the write fails and the cipher fails to decrypt.
+	// The second message of the cipher looks like the start of one of our errors and cannot be read as one
+	for (bool failing_restore : {false, true}) {
+		for (idx_t size_multiplier : {1, 2}) {
+			for (auto cipher_message : {"Encryption or Decryption failed at Process", "{cipher failure}"}) {
+				CAPTURE(failing_restore, size_multiplier, cipher_message);
+				SpillFaults faults;
+				auto config = FaultConfig(faults);
+				DuckDB db(nullptr, config.get());
+				Connection con(db);
+				auto &bm = BufferManager::GetBufferManager(*db.instance);
+				bm.SetTemporaryDirectory(TestCreatePath("encrypted_spill_lost"));
+				EncryptTemporaryFiles(db, con, faults);
+				const auto size = bm.GetBlockSize() * size_multiplier;
+
+				auto pin = bm.Allocate(MemoryTag::EXTENSION, size, false);
+				auto block = pin.GetBlockHandle();
+				FillBuffer(pin.GetDataMutable(), size);
+				pin.Destroy();
+
+				// no statement is there to see the fatal error. The buffer could be that of any attached database
+				faults.encrypt = !failing_restore;
+				faults.write = failing_restore;
+				faults.decrypt = failing_restore;
+				faults.cipher_message = cipher_message;
+				faults.instance = *db.instance;
+				const char *message =
+				    failing_restore ? "Failed to restore a temporary buffer" : "Temporary buffer encryption failure";
+				{
+					auto lock = block->GetMemory().GetLock();
+					REQUIRE_THROWS_MATCHES(block->GetMemory().Unload(lock), std::exception,
+					                       ExceptionMatches(ExceptionType::FATAL, Catch::Contains(message)));
+				}
+				// the instance was invalid before the message of the cipher was read, which is the first thing that
+				// can fail when the fatal error is built
+				REQUIRE(faults.message_read);
+				REQUIRE(faults.invalid_at_first_read);
+				faults = SpillFaults();
+				REQUIRE(ValidChecker::IsInvalidated(*db.instance));
+				auto result = con.Query("SELECT 42");
+				REQUIRE(result->HasError());
+				REQUIRE_THAT(result->GetError(), Catch::Contains("database has been invalidated"));
+				REQUIRE_THAT(result->GetError(), Catch::Contains(message));
+				REQUIRE_THAT(result->GetError(), Catch::Contains(cipher_message));
+			}
 		}
 	}
 }

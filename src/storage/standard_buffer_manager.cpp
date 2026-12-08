@@ -137,18 +137,42 @@ template <typename... ARGS>
 TempBufferPoolReservation StandardBufferManager::EvictBlocksOrThrow(Context &context, MemoryTag tag, idx_t memory_delta,
                                                                     unique_ptr<FileBuffer> *buffer,
                                                                     const ARGS &...args) {
+	if (MemoryLimitExemption::IsActive()) {
+		return EvictBlocksOrExceedLimit(context, tag, memory_delta, buffer);
+	}
 	auto r = buffer_pool.EvictBlocks(context, tag, memory_delta, buffer_pool.maximum_memory, buffer);
 	if (!r.success) {
-		if (MemoryLimitExemption::IsActive()) {
-			// nothing is left to evict and this thread cannot fail, so the request goes over the limit
-			return TempBufferPoolReservation(tag, buffer_pool, memory_delta);
-		}
 		string extra_text = StringUtil::Format(" (%s/%s used)", StringUtil::BytesToHumanReadableString(GetUsedMemory()),
 		                                       StringUtil::BytesToHumanReadableString(GetMaxMemory()));
 		extra_text += InMemoryWarning();
 		throw OutOfMemoryException(args..., extra_text);
 	}
 	return std::move(r.reservation);
+}
+
+TempBufferPoolReservation StandardBufferManager::EvictBlocksOrExceedLimit(Context &context, MemoryTag tag,
+                                                                          idx_t memory_delta,
+                                                                          unique_ptr<FileBuffer> *buffer) {
+	try {
+		auto r = buffer_pool.EvictBlocks(context, tag, memory_delta, buffer_pool.maximum_memory, buffer);
+		if (r.success) {
+			return std::move(r.reservation);
+		}
+	} catch (std::bad_alloc &) {
+		// the process itself is out of memory, which is no failed eviction
+		throw;
+	} catch (FatalException &) {
+		// a fatal error is one by its class, also when its message could not be written in full
+		throw;
+	} catch (std::exception &ex) {
+		// an eviction that fails, e.g. on a full temporary directory, makes no room either
+		auto type = ErrorData(ex).Type();
+		if (type == ExceptionType::FATAL || type == ExceptionType::INTERNAL) {
+			throw;
+		}
+	}
+	// this thread cannot fail, so the request goes over the limit
+	return TempBufferPoolReservation(tag, buffer_pool, memory_delta);
 }
 
 shared_ptr<BlockHandle> StandardBufferManager::RegisterTransientMemory(const idx_t size, BlockManager &block_manager) {

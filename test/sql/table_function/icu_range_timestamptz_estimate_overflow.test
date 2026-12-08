@@ -47,6 +47,11 @@ EXPLAIN SELECT * FROM range(make_timestamp(2305843009213693952)::TIMESTAMPTZ, ma
 physical_plan	<REGEX>:.*~4,611,686,018,427,387,904 rows.*
 
 # the same bounds with a step pointing away from the end give an empty range
+query II
+EXPLAIN SELECT * FROM range(make_timestamp(4611686018427387904)::TIMESTAMPTZ, make_timestamp(-4611686018427387904)::TIMESTAMPTZ, INTERVAL '1 microsecond')
+----
+physical_plan	<REGEX>:.*~1 row .*
+
 query I
 SELECT count(*) FROM range(make_timestamp(4611686018427387904)::TIMESTAMPTZ, make_timestamp(-4611686018427387904)::TIMESTAMPTZ, INTERVAL '1 microsecond')
 ----

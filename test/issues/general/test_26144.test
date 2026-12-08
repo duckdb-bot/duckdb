@@ -140,6 +140,34 @@ EXECUTE e(1 + nextval('s'));
 ----
 18
 
+# an EXECUTE that binds its statement again registers what its parameters modify too
+statement ok
+CREATE SEQUENCE s2;
+
+statement ok
+PREPARE u AS SELECT $1;
+
+query I
+EXECUTE u(nextval('s2'));
+----
+1
+
+statement ok
+CREATE TABLE numbers AS SELECT i FROM range(5) t(i);
+
+statement ok
+PREPARE w AS SELECT count(*) FROM numbers WHERE i < $1;
+
+query I
+EXECUTE w(nextval('s2'));
+----
+2
+
+query I
+EXECUTE w(nextval('s2'));
+----
+3
+
 # an expression that is evaluated while executing advances the sequence on every EXECUTE too
 statement ok
 PREPARE l AS SELECT count(*) FROM (SELECT * FROM range(100) LIMIT nextval('s'));

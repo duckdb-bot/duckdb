@@ -172,7 +172,8 @@ DROP TABLE reject_errors;
 statement ok
 DROP TABLE reject_scans;
 
-# the unterminated value is the second of three columns and crosses into the last buffer
+# the unterminated value is the second of three columns and crosses into the last buffer, the row is finished at
+# the end of the file, which also reports its missing third column
 query III
 SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_three_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'VARCHAR'}, buffer_size=10, parallel=true, strict_mode=true, store_rejects=true);
 ----
@@ -182,6 +183,7 @@ query IIII
 SELECT line, line_byte_position, error_type, csv_line FROM reject_errors ORDER BY line, error_type;
 ----
 2	7	CAST	x,"abc
+2	7	MISSING COLUMNS	x,"abc
 2	7	UNQUOTED VALUE	x,"abc
 
 statement ok
@@ -226,6 +228,7 @@ DROP TABLE reject_scans;
 
 # a malformed quoted value before a quoted value that crosses into the last buffer and is left open, read without
 # parallelism, which returned a garbage row before, with parallelism the boundary ends at the malformed value
+# the row of seven bytes is longer than the buffer, whose size is the maximum line size
 query II
 SELECT * FROM read_csv('data/csv/malformed_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=6, parallel=false, strict_mode=true, store_rejects=true);
 ----
@@ -235,6 +238,7 @@ SELECT line, column_idx, byte_position, error_type, csv_line FROM reject_errors 
 ----
 1	1	1	UNQUOTED VALUE	"a"b,"c
 1	2	6	UNQUOTED VALUE	"a"b,"c
+1	NULL	1	LINE SIZE OVER MAXIMUM	"a"b,"c
 
 statement ok
 DROP TABLE reject_errors;
@@ -252,6 +256,27 @@ SELECT line, column_idx, byte_position, error_type, csv_line FROM reject_errors 
 ----
 1	1	1	UNQUOTED VALUE	"a"b,"c
 1	2	6	UNQUOTED VALUE	"a"b,"c
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# a value that crosses into the last buffer and has a byte behind its closing quote leaves its row open in an
+# invalid state at the end of the file, its reject has the position and the text of that row
+statement ok
+COPY (SELECT encode('1,a' || chr(10) || '2,"b"c')) TO '{TEST_DIR}/malformed_quote_at_eof.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/malformed_quote_at_eof.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, parallel=true, strict_mode=true, store_rejects=true);
+----
+1	a
+
+query IIIIII
+SELECT line, column_idx, line_byte_position, byte_position, error_type, csv_line FROM reject_errors;
+----
+2	2	5	7	UNQUOTED VALUE	2,"b"c
 
 statement ok
 DROP TABLE reject_errors;

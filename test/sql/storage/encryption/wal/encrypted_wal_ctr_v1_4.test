@@ -220,3 +220,146 @@ SELECT sum(a), count(*) FROM enc.test
 
 statement ok
 DETACH enc
+
+# a log of 1.4 that ends inside the first entry of its second transaction. The test runner turns the torn tail into
+# an error, and the position it names is behind the three entries of the first transaction
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_key=abcde.db'))
+TO '{TEST_DIR}/ctr_wal_torn.db' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT content[:280] FROM read_blob('data/attach_test/encrypted_ctr_wal_v1_4_4.wal'))
+TO '{TEST_DIR}/ctr_wal_torn.db.wal' (FORMAT BLOB)
+
+statement error
+ATTACH '{TEST_DIR}/ctr_wal_torn.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+----
+entry size exceeded remaining data in file at byte position 232
+
+# with debug_abort_on_wal_failure off, as outside the test runner, the torn tail is no error and the first
+# transaction is replayed
+statement ok
+SET debug_abort_on_wal_failure = false
+
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_torn.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+3	2
+
+statement ok
+DETACH enc
+
+# a write cuts the torn tail off. The log stays without a checkpoint and has no torn tail when it is replayed again
+statement ok
+SET checkpoint_on_detach = 'DISABLED'
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_torn.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR')
+
+statement ok
+INSERT INTO enc.test VALUES (100)
+
+statement ok
+DETACH enc
+
+statement ok
+SET debug_abort_on_wal_failure = true
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/ctr_wal_torn.db.wal')
+----
+1
+
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_torn.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+103	3
+
+statement ok
+DETACH enc
+
+# a write behind a sound log of 1.4 leaves its entries where they are and puts the new ones behind them
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_key=abcde.db'))
+TO '{TEST_DIR}/ctr_wal_appended.db' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_wal_v1_4_4.wal'))
+TO '{TEST_DIR}/ctr_wal_appended.db.wal' (FORMAT BLOB)
+
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_appended.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR')
+
+statement ok
+INSERT INTO enc.test VALUES (100)
+
+statement ok
+DETACH enc
+
+query II
+SELECT octet_length(b.content) > octet_length(a.content), b.content[:octet_length(a.content)] = a.content
+FROM read_blob('data/attach_test/encrypted_ctr_wal_v1_4_4.wal') a,
+     read_blob('{TEST_DIR}/ctr_wal_appended.db.wal') b
+----
+true	true
+
+# that log has the entries of 1.4 and the ones this version wrote behind them, and is replayed whole
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_appended.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+106	4
+
+statement ok
+DETACH enc
+
+statement ok
+RESET checkpoint_on_detach
+
+statement ok
+RESET wal_autocheckpoint
+
+# FIXME: damage in the second entry of a log of 1.4 is not reported. No tag was skipped in front of the first entry,
+# so the scan stops behind it as at a torn tail and no row of the log is replayed. Byte 141 is inside the second entry
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_key=abcde.db'))
+TO '{TEST_DIR}/ctr_wal_damaged_second.db' (FORMAT BLOB)
+
+statement ok
+COPY (
+	SELECT content[:140] || (CASE WHEN content[141:141] = '\x00'::BLOB THEN '\x01' ELSE '\x00' END)::BLOB || content[142:]
+	FROM read_blob('data/attach_test/encrypted_ctr_wal_v1_4_4.wal')
+) TO '{TEST_DIR}/ctr_wal_damaged_second.db.wal' (FORMAT BLOB)
+
+statement error
+ATTACH '{TEST_DIR}/ctr_wal_damaged_second.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+----
+entry size exceeded remaining data in file at byte position 96
+
+statement ok
+SET debug_abort_on_wal_failure = false
+
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_damaged_second.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+1	1
+
+statement ok
+DETACH enc
+
+statement ok
+SET debug_abort_on_wal_failure = true

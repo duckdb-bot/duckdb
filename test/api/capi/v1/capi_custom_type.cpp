@@ -543,3 +543,99 @@ TEST_CASE("Test a try cast of no rows through a registered cast", "[capi]") {
 	REQUIRE(error_message.empty());
 	REQUIRE(calls == 1);
 }
+
+// Marks the first negative value NULL with its error and returns at once, so the rows after it stay unwritten
+static bool IntegerToBigintMarkNegativeAndStop(duckdb_function_info info, idx_t count, duckdb_vector input,
+                                               duckdb_vector output) {
+	auto input_data = static_cast<int32_t *>(duckdb_vector_get_data(input));
+	auto output_data = static_cast<int64_t *>(duckdb_vector_get_data(output));
+	for (idx_t i = 0; i < count; i++) {
+		if (input_data[i] < 0) {
+			duckdb_cast_function_set_row_error(info, STOP_AT_NEGATIVE_ERROR, i, output);
+			return false;
+		}
+		output_data[i] = input_data[i];
+	}
+	return true;
+}
+
+TEST_CASE("Test a try cast whose registered cast marks a row and stops", "[capi]") {
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	// one thread, so that the chunks of the table are cast in their order
+	REQUIRE_NO_FAIL(tester.Query("SET threads = 1"));
+
+	auto integer_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	auto bigint_type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	RegisterCast(tester.connection, integer_type, bigint_type, IntegerToBigintMarkNegativeAndStop);
+	duckdb_destroy_logical_type(&integer_type);
+	duckdb_destroy_logical_type(&bigint_type);
+
+	// a first chunk that converts, then a chunk whose first value is marked and whose second is not reached
+	const idx_t first_chunk = STANDARD_VECTOR_SIZE;
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE input(value INTEGER)"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO input SELECT 7 FROM range(" + to_string(first_chunk) + ")"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO input VALUES (-2), (5)"));
+
+	// the marked row stays NULL, the row that was not written holds the zero value
+	result = tester.Query("SELECT TRY_CAST(value AS BIGINT) FROM input");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == first_chunk + 2);
+	REQUIRE(result->Fetch<int64_t>(0, first_chunk - 1) == 7);
+	REQUIRE(result->IsNull(0, first_chunk));
+	REQUIRE(!result->IsNull(0, first_chunk + 1));
+	REQUIRE(result->Fetch<int64_t>(0, first_chunk + 1) == 0);
+}
+
+TEST_CASE("Test a try cast of constants through a registered cast that stops", "[capi]") {
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	auto integer_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	auto bigint_type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	RegisterCast(tester.connection, integer_type, bigint_type, IntegerToBigintStopAtNegative);
+	duckdb_destroy_logical_type(&integer_type);
+	duckdb_destroy_logical_type(&bigint_type);
+
+	// the constant that converts keeps its value, the refused one holds the zero value
+	result = tester.Query("SELECT TRY_CAST(CAST(5 AS INTEGER) AS BIGINT), TRY_CAST(CAST(-2 AS INTEGER) AS BIGINT)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 1);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 5);
+	REQUIRE(!result->IsNull(1, 0));
+	REQUIRE(result->Fetch<int64_t>(1, 0) == 0);
+}
+
+TEST_CASE("Test a try cast of list elements through a registered cast that stops", "[capi]") {
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	// one thread, so that the chunks of the table are cast in their order
+	REQUIRE_NO_FAIL(tester.Query("SET threads = 1"));
+
+	auto integer_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	auto bigint_type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	RegisterCast(tester.connection, integer_type, bigint_type, IntegerToBigintStopAtNegative);
+	duckdb_destroy_logical_type(&integer_type);
+	duckdb_destroy_logical_type(&bigint_type);
+
+	const idx_t first_chunk = STANDARD_VECTOR_SIZE;
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE input(value INTEGER)"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO input SELECT 7 FROM range(" + to_string(first_chunk) + ")"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO input VALUES (3), (-2), (-4)"));
+
+	// the elements of the lists of a chunk are cast in one call, which has more rows than the chunk
+	result = tester.Query("SELECT l[1], l[2] FROM (SELECT TRY_CAST([value, value] AS BIGINT[]) AS l FROM input)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == first_chunk + 3);
+	for (idx_t col = 0; col < 2; col++) {
+		REQUIRE(result->Fetch<int64_t>(col, first_chunk - 1) == 7);
+		REQUIRE(result->Fetch<int64_t>(col, first_chunk) == 3);
+		for (idx_t row = first_chunk + 1; row < first_chunk + 3; row++) {
+			REQUIRE(!result->IsNull(col, row));
+			REQUIRE(result->Fetch<int64_t>(col, row) == 0);
+		}
+	}
+}

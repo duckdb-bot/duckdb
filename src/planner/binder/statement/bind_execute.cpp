@@ -107,6 +107,8 @@ BoundStatement Binder::BindExecute(PreparedExecution &execution) {
 	properties.parameter_count = execution.parameter_count;
 	// the parameters are evaluated by this statement
 	properties.MergeDatabases(execution.parameter_properties);
+	// a later PREPARE or DEALLOCATE can replace the prepared statement this resolved
+	SetAlwaysRequireRebind();
 
 	prepared->Bind(context, execution.bind_values);
 

@@ -1,0 +1,103 @@
+# name: test/sql/types/variant/variant_to_map_fallback_key_errors.test
+# description: A VARIANT to MAP cast that converts row by row reports the keys of the first row it refuses
+# group: [variant]
+
+# a string that holds the entries converts, a later row has duplicate or NULL keys
+
+statement error
+SELECT CAST(v AS MAP(INTEGER, INTEGER))
+FROM (
+	VALUES ('[{"key": 2, "value": 3}]'::VARIANT),
+	       ([{'key': '1', 'value': '2'}, {'key': '01', 'value': '3'}]::VARIANT)
+) t(v);
+----
+Map keys must be unique.
+
+statement error
+SELECT CAST(v AS MAP(INTEGER, INTEGER))
+FROM (
+	VALUES ('[{"key": 2, "value": 3}]'::VARIANT),
+	       ([{'key': '1', 'value': '2'}, {'key': NULL, 'value': '3'}]::VARIANT)
+) t(v);
+----
+Map keys can not be NULL.
+
+statement error
+SELECT CAST(v AS MAP(INTEGER, INTEGER))
+FROM (
+	VALUES ('[{"key": 2, "value": 3}]'::VARIANT),
+	       ([{'key': '1', 'value': '2'}, NULL]::VARIANT)
+) t(v);
+----
+Map keys can not be NULL.
+
+# the string itself holds a key twice
+
+statement error
+SELECT CAST('[{"key": 2, "value": 3}, {"key": 2, "value": 4}]'::VARIANT AS MAP(INTEGER, INTEGER));
+----
+Map keys must be unique.
+
+# a map inside a struct, where one row holds the entries as a string
+
+statement error
+SELECT CAST(v AS STRUCT(m MAP(INTEGER, INTEGER)))
+FROM (
+	VALUES ({'m': '[{"key": 2, "value": 3}]'}::VARIANT),
+	       ({'m': [{'key': '1', 'value': '2'}, {'key': '01', 'value': '3'}]}::VARIANT)
+) t(v);
+----
+Map keys must be unique.
+
+# the first row that is refused decides, here the duplicate before a value that does not convert
+
+statement error
+SELECT CAST(v AS MAP(INTEGER, INTEGER))
+FROM (
+	VALUES ([{'key': '1', 'value': '2'}, {'key': '01', 'value': '3'}]::VARIANT),
+	       ([{'key': '1', 'value': 'x'}]::VARIANT)
+) t(v);
+----
+Map keys must be unique.
+
+# a row without a reason of its own keeps the text of the conversion that failed before
+
+statement error
+SELECT CAST(v AS MAP(INTEGER, INTEGER))
+FROM (
+	VALUES ([{'key': '1', 'value': 'x'}]::VARIANT),
+	       ([{'key': '1', 'value': '2'}, {'key': '01', 'value': '3'}]::VARIANT)
+) t(v);
+----
+Can't convert VARIANT(VARCHAR) value 'x' to 'MAP(INTEGER, INTEGER)'
+
+statement error
+SELECT CAST('nonsense'::VARIANT AS MAP(INTEGER, INTEGER));
+----
+Expected to find VARIANT(ARRAY), found VARIANT(VARCHAR) instead
+
+# rows that convert, and TRY_CAST
+
+query II
+SELECT i, CAST(v AS MAP(INTEGER, INTEGER))
+FROM (
+	VALUES (1, '[{"key": 2, "value": 3}]'::VARIANT),
+	       (2, [{'key': '4', 'value': '5'}]::VARIANT)
+) t(i, v)
+ORDER BY i;
+----
+1	{2=3}
+2	{4=5}
+
+query II
+SELECT i, TRY_CAST(v AS MAP(INTEGER, INTEGER))
+FROM (
+	VALUES (1, '[{"key": 2, "value": 3}]'::VARIANT),
+	       (2, [{'key': '1', 'value': '2'}, {'key': '01', 'value': '3'}]::VARIANT),
+	       (3, 'x'::VARIANT)
+) t(i, v)
+ORDER BY i;
+----
+1	{2=3}
+2	NULL
+3	NULL

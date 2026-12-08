@@ -59,11 +59,14 @@ struct StoredDatabasePath {
 	DatabaseManager &db_manager;
 	DatabaseFilePathManager &manager;
 	string path;
+	Identifier name;
+	bool detached = false;
 	//! The registry of the process the open is registered in, if any, with the access mode of the open
 	shared_ptr<DatabaseFileRegistry> file_registry;
 	AccessMode registered_access_mode = AccessMode::READ_ONLY;
 
 	void OnDetach();
+	void OnRename(const Identifier &new_name);
 };
 
 //! AttachOptions holds information about a database we plan to attach. These options are generalized, i.e.,
@@ -169,9 +172,7 @@ public:
 	const Identifier &GetName() const {
 		return name;
 	}
-	void SetName(const Identifier &new_name) {
-		name = new_name;
-	}
+	void SetName(const Identifier &new_name);
 	//! Move the deleter binding out, if any. Call once the attachment is out of the databases map and
 	//! held exclusively, and run the deleter only with no lock held -- it executes SQL.
 	unique_ptr<ResourceDeleter> ExtractDeleter();

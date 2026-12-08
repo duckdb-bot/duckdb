@@ -31,10 +31,8 @@ public:
 private:
 	//! The depth leaves out the CTE nodes above the query that the operator is in, inlining a CTE removes its node
 	void TryInlining(unique_ptr<LogicalOperator> &op, idx_t depth);
-	//! Inlines the CTE of a LOGICAL_MATERIALIZED_CTE into the query that reads it
-	void InlineCTE(unique_ptr<LogicalOperator> &op, idx_t depth, bool requires_copy);
-	//! Throws if inlining made the plan deeper than twice the maximum depth
-	void CheckDepth(idx_t depth) const;
+	//! Whether inlining the CTE of a node at the given depth would end a copy of its definition too deep in the plan
+	bool InliningExceedsDepth(const LogicalMaterializedCTE &cte, idx_t depth) const;
 	bool Inline(unique_ptr<LogicalOperator> &op, LogicalOperator &materialized_cte, bool requires_copy = true);
 
 private:

@@ -1,3 +1,5 @@
+#include "duckdb/common/error_data.hpp"
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/encryption_key_manager.hpp"
@@ -178,15 +180,19 @@ void EncryptionEngine::EncryptTemporaryBuffer(DatabaseInstance &db, data_ptr_t b
 	memcpy(metadata, nonce.data(), nonce.size());
 	encryption_state->InitializeEncryption(nonce, temp_key);
 
-	auto aes_res = encryption_state->Process(buffer, buffer_size, buffer, buffer_size);
+	try {
+		auto aes_res = encryption_state->Process(buffer, buffer_size, buffer, buffer_size);
 
-	if (aes_res != buffer_size) {
-		throw IOException("Temporary buffer encryption failure: in- and output size differ (%llu/%llu)", buffer_size,
-		                  aes_res);
+		if (aes_res != buffer_size) {
+			throw IOException("in- and output size differ (%llu/%llu)", buffer_size, aes_res);
+		}
+
+		//! Finalize and extract the tag
+		encryption_state->Finalize(buffer, 0, tag.data(), tag.size());
+	} catch (std::exception &ex) {
+		// the buffer may be partly encrypted by now, and there is no tag to decrypt it with
+		throw FatalException("Temporary buffer encryption failure: %s", ErrorData(ex).RawMessage());
 	}
-
-	//! Finalize and extract the tag
-	encryption_state->Finalize(buffer, 0, tag.data(), tag.size());
 
 	//! store the generated tag after consequetively the nonce
 	memcpy(metadata + nonce.size(), tag.data(), tag.size());
@@ -226,6 +232,17 @@ void EncryptionEngine::DecryptTemporaryBuffer(DatabaseInstance &db, data_ptr_t b
 	auto encryption_state = encryption_util->CreateEncryptionState(std::move(state_metadata));
 
 	DecryptBuffer(*encryption_state, temp_key, buffer, buffer_size, metadata);
+}
+
+void EncryptionEngine::RestoreTemporaryBuffer(DatabaseInstance &db, data_ptr_t buffer, idx_t buffer_size,
+                                              data_ptr_t metadata) {
+	try {
+		DecryptTemporaryBuffer(db, buffer, buffer_size, metadata);
+	} catch (std::exception &ex) {
+		// the buffer stays in use with contents that nothing can read
+		throw FatalException("Failed to restore a temporary buffer that was encrypted in place: %s",
+		                     ErrorData(ex).RawMessage());
+	}
 }
 
 } // namespace duckdb

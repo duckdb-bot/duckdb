@@ -1283,6 +1283,28 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 	}
 }
 
+//! Casts the rows to a UNION, which cannot be read from a value, so only a NULL converts
+static bool CastNullVariantsToUnion(FromVariantConversionData &conversion_data, const Vector &variant_vec,
+                                    Vector &result, idx_t count, CastParameters &parameters) {
+	auto &variant = conversion_data.variant;
+	// zero rows are refused too, the conversion of a document relies on that to fall back
+	bool all_null = count > 0;
+	for (idx_t i = 0; i < count; i++) {
+		if (variant.RowIsValid(i) && variant.GetTypeId(i, 0) != VariantLogicalType::VARIANT_NULL) {
+			all_null = false;
+		}
+		FlatVector::SetNull(result, i, true);
+	}
+	if (variant_vec.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	}
+	if (all_null) {
+		return true;
+	}
+	conversion_data.error = "Can't convert VARIANT";
+	return FinalizeErrorMessage(conversion_data, result, parameters);
+}
+
 static bool TryFromShreddedCast(Vector &variant_vec, Vector &result) {
 	if (variant_vec.GetVectorType() != VectorType::SHREDDED_VECTOR) {
 		// input vector is not shredded
@@ -1432,6 +1454,9 @@ static bool CastFromVARIANT(Vector &variant_vec, Vector &result, idx_t count, Ca
 	RecursiveUnifiedVectorFormat variant_format;
 	Vector::RecursiveToUnifiedFormat(variant_vec, variant_format);
 	FromVariantConversionData conversion_data(variant_format, client);
+	if (result.GetType().id() == LogicalTypeId::UNION) {
+		return CastNullVariantsToUnion(conversion_data, variant_vec, result, count, parameters);
+	}
 
 	reference<const SelectionVector> sel(*ConstantVector::ZeroSelectionVector());
 	SelectionVector zero_sel;

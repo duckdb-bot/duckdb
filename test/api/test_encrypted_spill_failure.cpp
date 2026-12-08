@@ -28,6 +28,8 @@ struct SpillFaults {
 	bool write = false;
 	//! Truncating and removing a temporary file, which the cleanup after a failed write does
 	bool cleanup = false;
+	//! The cipher, before it starts on its input
+	bool initialize = false;
 	//! The cipher, after it has encrypted its input
 	bool encrypt = false;
 	//! The cipher, before it decrypts its input
@@ -93,6 +95,9 @@ public:
 
 	void InitializeEncryption(EncryptionNonce &nonce, const_data_ptr_t key, const_data_ptr_t aad,
 	                          idx_t aad_len) override {
+		if (faults.initialize) {
+			throw std::runtime_error("Failed to set AES key for encryption");
+		}
 		decrypting = false;
 		inner->InitializeEncryption(nonce, key, aad, aad_len);
 	}
@@ -294,4 +299,105 @@ TEST_CASE("An encrypted temporary buffer that cannot be restored invalidates the
 			}
 		}
 	}
+}
+
+TEST_CASE("A cipher that fails before it encrypts a temporary buffer leaves the database in use",
+          "[storage][buffer_pool]") {
+	for (idx_t size_multiplier : {1, 2}) {
+		CAPTURE(size_multiplier);
+		SpillFaults faults;
+		auto config = FaultConfig(faults);
+		DuckDB db(nullptr, config.get());
+		Connection con(db);
+		auto &bm = BufferManager::GetBufferManager(*db.instance);
+		bm.SetTemporaryDirectory(TestCreatePath("encrypted_spill_ordinary"));
+		EncryptTemporaryFiles(db, con, faults);
+		const auto size = bm.GetBlockSize() * size_multiplier;
+
+		auto pin = bm.Allocate(MemoryTag::EXTENSION, size, false);
+		auto block = pin.GetBlockHandle();
+		const auto expected = FillBuffer(pin.GetDataMutable(), size);
+		pin.Destroy();
+
+		// the cipher fails before it has changed a byte of the buffer
+		faults.initialize = true;
+		const char *message = "Failed to set AES key for encryption";
+		{
+			auto lock = block->GetMemory().GetLock();
+			REQUIRE_THROWS_MATCHES(block->GetMemory().Unload(lock), std::exception,
+			                       ExceptionMatches(ExceptionType::INVALID, Catch::Contains(message)));
+		}
+		// a statement that evicts the buffer gets the same error, and it is the error of that statement alone
+		auto result = con.Query("SET memory_limit='0B'");
+		faults = SpillFaults();
+		REQUIRE(result->HasError());
+		REQUIRE(result->GetErrorType() != ExceptionType::FATAL);
+		REQUIRE_THAT(result->GetError(), Catch::Contains(message));
+		REQUIRE_NO_FAIL(con.Query("SELECT 42"));
+		REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_LOADED);
+		REQUIRE(bm.GetUsedSwap() == 0);
+		{
+			auto loaded = bm.Pin(block);
+			REQUIRE(Mismatches(loaded.Ptr(), expected) == 0);
+		}
+
+		// the same buffer can go to the temporary directory afterwards and come back
+		{
+			auto lock = block->GetMemory().GetLock();
+			block->GetMemory().Unload(lock);
+		}
+		REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
+		auto reloaded = bm.Pin(block);
+		REQUIRE(Mismatches(reloaded.Ptr(), expected) == 0);
+	}
+}
+
+TEST_CASE("A failed write of an encrypted temporary buffer leaves committed rows as they were",
+          "[storage][buffer_pool]") {
+	SpillFaults faults;
+	auto config = FaultConfig(faults);
+	const auto path = TestCreatePath("encrypted_spill_rows.db");
+	DeleteDatabase(path);
+	// the rows of the table that it was not filled with, and the rows it was filled with that it no longer has
+	const string changed_rows =
+	    "SELECT (SELECT count(*) FROM (SELECT h FROM spilled.t EXCEPT ALL SELECT hash(range) FROM range(300000))) + "
+	    "(SELECT count(*) FROM (SELECT hash(range) FROM range(300000) EXCEPT ALL SELECT h FROM spilled.t))";
+	{
+		DuckDB db(nullptr, config.get());
+		Connection con(db);
+		auto &bm = BufferManager::GetBufferManager(*db.instance);
+		bm.SetTemporaryDirectory(TestCreatePath("encrypted_spill_rows"));
+		EncryptTemporaryFiles(db, con, faults);
+		// committed rows stay in memory until a checkpoint, and hashes do not compress
+		REQUIRE_NO_FAIL(con.Query("SET checkpoint_threshold='10GB'"));
+		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS spilled"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE spilled.t (h UBIGINT)"));
+		for (idx_t i = 0; i < 3; i++) {
+			const auto first = std::to_string(i * 100000);
+			const auto last = std::to_string((i + 1) * 100000);
+			REQUIRE_NO_FAIL(
+			    con.Query("INSERT INTO spilled.t SELECT hash(range) FROM range(" + first + ", " + last + ")"));
+		}
+
+		// every statement fails at the write of one buffer and puts it behind the others, so each buffer has its turn
+		faults.write = true;
+		for (idx_t failed_evictions = 1; failed_evictions <= 32; failed_evictions++) {
+			auto failed = con.Query("SET memory_limit='0B'");
+			REQUIRE(failed->HasError());
+			REQUIRE(failed->GetErrorType() == ExceptionType::IO);
+			REQUIRE_THAT(failed->GetError(), Catch::Contains("No space left on device"));
+			REQUIRE(faults.failed_writes == failed_evictions);
+		}
+		faults.write = false;
+
+		auto result = con.Query(changed_rows);
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(0)}));
+		// a checkpoint writes the rows out of their buffers
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT spilled"));
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS spilled (READ_ONLY)"));
+	auto result = con.Query(changed_rows);
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(0)}));
 }

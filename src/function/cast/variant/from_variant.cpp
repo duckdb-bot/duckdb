@@ -991,7 +991,9 @@ static bool CastVariantToJSON(FromVariantConversionData &conversion_data, Vector
 //! * @param count The amount of values we're converting
 //! * @param row The row of the Variant to pull data from, if 'IsValid()' is true
 //! Maps cannot have NULL or duplicate keys - such rows are set to NULL, reporting the error
-static bool VerifyConvertedMaps(FromVariantConversionData &conversion_data, Vector &result, idx_t offset, idx_t count) {
+//! With replace_error the first reason replaces a text that the conversion of the entries left behind
+static bool VerifyConvertedMaps(FromVariantConversionData &conversion_data, Vector &result, idx_t offset, idx_t count,
+                                bool replace_error) {
 	bool all_valid = true;
 	SelectionVector row_sel(1);
 	for (idx_t i = 0; i < count; i++) {
@@ -1003,7 +1005,7 @@ static bool VerifyConvertedMaps(FromVariantConversionData &conversion_data, Vect
 		if (reason == MapInvalidReason::VALID) {
 			continue;
 		}
-		if (conversion_data.error.empty()) {
+		if (conversion_data.error.empty() || (replace_error && all_valid)) {
 			conversion_data.error =
 			    reason == MapInvalidReason::DUPLICATE_KEY ? "Map keys must be unique." : "Map keys can not be NULL.";
 		}
@@ -1076,7 +1078,8 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 			break;
 		case LogicalTypeId::MAP: {
 			if (ConvertVariantToList(conversion_data, result, sel, offset, count, row)) {
-				return VerifyConvertedMaps(conversion_data, result, offset, count);
+				// the entries converted, so a text that is left is from a value its fallback converted
+				return VerifyConvertedMaps(conversion_data, result, offset, count, true);
 			}
 			break;
 		}
@@ -1130,7 +1133,7 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 			}
 		}
 		if (target_type.id() == LogicalTypeId::MAP) {
-			all_valid = VerifyConvertedMaps(conversion_data, result, offset, count) && all_valid;
+			all_valid = VerifyConvertedMaps(conversion_data, result, offset, count, false) && all_valid;
 		}
 		return all_valid;
 	} else {

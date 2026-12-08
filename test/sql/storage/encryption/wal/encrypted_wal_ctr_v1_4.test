@@ -1,0 +1,222 @@
+# name: test/sql/storage/encryption/wal/encrypted_wal_ctr_v1_4.test
+# description: Replay a CTR write-ahead log of DuckDB 1.4, which has 16 unused bytes behind every entry
+# group: [wal]
+
+# the database file was written with vector size 2048
+require exact_vector_size 2048
+
+statement ok
+SET force_mbedtls_unsafe = true
+
+# data/attach_test/encrypted_ctr_key=abcde.db was written by DuckDB 1.4 and holds one row with the value 1
+# the two log files belong to it, each holds two committed INSERTs, of 2 and of 3, and was left without a checkpoint
+# DuckDB 1.4.4 wrote the first one and DuckDB 2.0.1 the second one, which has nothing behind its entries
+
+foreach writer v1_4_4 v2_0_1
+
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_key=abcde.db'))
+TO '{TEST_DIR}/ctr_wal_{writer}.db' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_wal_{writer}.wal'))
+TO '{TEST_DIR}/ctr_wal_{writer}.db.wal' (FORMAT BLOB)
+
+# a read only attach replays the log and leaves it where it is
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_{writer}.db' AS ro (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+
+query II
+SELECT sum(a), count(*) FROM ro.test
+----
+6	3
+
+statement ok
+DETACH ro
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/ctr_wal_{writer}.db.wal')
+----
+1
+
+# the rows of the log are still there after a write and a checkpoint
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_{writer}.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR')
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+6	3
+
+statement ok
+INSERT INTO enc.test VALUES (100)
+
+statement ok
+CHECKPOINT enc
+
+statement ok
+DETACH enc
+
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_{writer}.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR')
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+106	4
+
+statement ok
+DETACH enc
+
+endloop
+
+# a log of 1.4 that ends behind its last entry, without the 16 bytes
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_key=abcde.db'))
+TO '{TEST_DIR}/ctr_wal_short.db' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT content[:octet_length(content) - 16] FROM read_blob('data/attach_test/encrypted_ctr_wal_v1_4_4.wal'))
+TO '{TEST_DIR}/ctr_wal_short.db.wal' (FORMAT BLOB)
+
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_short.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+6	3
+
+statement ok
+DETACH enc
+
+# the 16 bytes behind an entry are not initialized by 1.4 and can look like the size of an entry that fits
+# here the first of them hold the size 1, and the entry behind them is still found
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_key=abcde.db'))
+TO '{TEST_DIR}/ctr_wal_size.db' (FORMAT BLOB)
+
+statement ok
+COPY (
+	SELECT content[:88] || '\x01\x00\x00\x00\x00\x00\x00\x00'::BLOB || content[97:]
+	FROM read_blob('data/attach_test/encrypted_ctr_wal_v1_4_4.wal')
+) TO '{TEST_DIR}/ctr_wal_size.db.wal' (FORMAT BLOB)
+
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_size.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+6	3
+
+statement ok
+DETACH enc
+
+# a damaged entry in the middle of a log of 1.4 is reported, and not taken for the end of the log
+# byte 271 is inside the first entry of the second transaction
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_key=abcde.db'))
+TO '{TEST_DIR}/ctr_wal_damaged.db' (FORMAT BLOB)
+
+statement ok
+COPY (
+	SELECT content[:270] || (CASE WHEN content[271:271] = '\x00'::BLOB THEN '\x01' ELSE '\x00' END)::BLOB || content[272:]
+	FROM read_blob('data/attach_test/encrypted_ctr_wal_v1_4_4.wal')
+) TO '{TEST_DIR}/ctr_wal_damaged.db.wal' (FORMAT BLOB)
+
+statement error
+ATTACH '{TEST_DIR}/ctr_wal_damaged.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+----
+does not match stored checksum
+
+# encrypted_ctr_wal_v2_0_1_nonce.wal is the log of 2.0.1 with the first entry of its second transaction encrypted
+# again under a nonce whose second half is the number 1. Those 8 bytes are 16 bytes behind the entry before it,
+# where they look like the size of an entry that fits and fails its checksum. The log has no entry of 1.4
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_key=abcde.db'))
+TO '{TEST_DIR}/ctr_wal_nonce.db' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_wal_v2_0_1_nonce.wal'))
+TO '{TEST_DIR}/ctr_wal_nonce.db.wal' (FORMAT BLOB)
+
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_nonce.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+6	3
+
+statement ok
+DETACH enc
+
+# cut inside that entry, the same log has a torn tail and no damage. The test runner turns a torn tail into an error
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_key=abcde.db'))
+TO '{TEST_DIR}/ctr_wal_nonce_torn.db' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT content[:241] FROM read_blob('data/attach_test/encrypted_ctr_wal_v2_0_1_nonce.wal'))
+TO '{TEST_DIR}/ctr_wal_nonce_torn.db.wal' (FORMAT BLOB)
+
+statement error
+ATTACH '{TEST_DIR}/ctr_wal_nonce_torn.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+----
+entry size exceeded remaining data
+
+# one log made of two, with entries of both kinds in either order. The first 37 bytes of a log are its version entry
+foreach first v1_4_4 v2_0_1
+
+foreach second v1_4_4 v2_0_1
+
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_key=abcde.db'))
+TO '{TEST_DIR}/ctr_wal_{first}_then_{second}.db' (FORMAT BLOB)
+
+statement ok
+COPY (
+	SELECT a.content || b.content[38:]
+	FROM read_blob('data/attach_test/encrypted_ctr_wal_{first}.wal') a,
+	     read_blob('data/attach_test/encrypted_ctr_wal_{second}.wal') b
+) TO '{TEST_DIR}/ctr_wal_{first}_then_{second}.db.wal' (FORMAT BLOB)
+
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_{first}_then_{second}.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+11	5
+
+statement ok
+DETACH enc
+
+endloop
+
+endloop
+
+# the log of 1.4, one entry without a tag, and the transaction with the chosen nonce. The entry without a tag stands
+# behind a tag, 16 bytes behind it an entry fits and fails its checksum, and the entry at the position is sound
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_key=abcde.db'))
+TO '{TEST_DIR}/ctr_wal_v1_4_4_then_nonce.db' (FORMAT BLOB)
+
+statement ok
+COPY (
+	SELECT a.content || b.content[38:88] || b.content[193:]
+	FROM read_blob('data/attach_test/encrypted_ctr_wal_v1_4_4.wal') a,
+	     read_blob('data/attach_test/encrypted_ctr_wal_v2_0_1_nonce.wal') b
+) TO '{TEST_DIR}/ctr_wal_v1_4_4_then_nonce.db.wal' (FORMAT BLOB)
+
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_v1_4_4_then_nonce.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+9	4
+
+statement ok
+DETACH enc

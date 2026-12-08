@@ -62,6 +62,8 @@ public:
 	optional_ptr<DuckTableEntry> current_table;
 	MetaBlockPointer checkpoint_id;
 	idx_t wal_version = 1;
+	//! Whether the 16 bytes of a tag were skipped in front of the CTR entry that was read last. DuckDB 1.4 wrote them
+	bool ctr_entry_behind_tag = false;
 	optional_idx current_position;
 	optional_idx checkpoint_position;
 	optional_idx checkpoint_end_position;
@@ -112,6 +114,85 @@ public:
 		return BufferAllocator::Get(state_p.db).Allocate(size);
 	}
 
+	//! The cipher state that decrypts an entry of the WAL with the given nonce
+	static shared_ptr<EncryptionState> InitializeEntryDecryption(ReplayState &state_p, EncryptionNonce &nonce) {
+		auto &storage_manager = state_p.db.GetStorageManager();
+		auto &keys = EncryptionKeyManager::Get(state_p.db.GetDatabase());
+		auto &catalog = state_p.db.GetCatalog().Cast<DuckCatalog>();
+		auto metadata =
+		    make_uniq<EncryptionStateMetadata>(storage_manager.GetCipher(), MainHeader::DEFAULT_ENCRYPTION_KEY_LENGTH,
+		                                       storage_manager.GetEncryptionVersion());
+		auto encryption_state = state_p.db.GetDatabase()
+		                            .GetEncryptionUtil(state_p.db.IsReadOnly())
+		                            ->CreateEncryptionState(std::move(metadata));
+		encryption_state->InitializeDecryption(nonce, keys.GetKey(catalog.GetEncryptionKeyId()));
+		return encryption_state;
+	}
+
+	//! Whether the bytes at the offset can be an encrypted entry, that is a size other than 0 with as many bytes behind
+	//! it as an entry of that size has. Moves the stream
+	static bool EncryptedEntryFits(ReplayState &state_p, BufferedFileReader &stream, idx_t offset, idx_t &size) {
+		auto &storage_manager = state_p.db.GetStorageManager();
+		EncryptionNonce nonce(storage_manager.GetCipher(), storage_manager.GetEncryptionVersion());
+		const auto file_size = stream.FileSize();
+		// the size, the nonce and the checksum
+		const idx_t fixed_size = sizeof(uint64_t) + nonce.size() + sizeof(uint64_t);
+		if (offset > file_size || file_size - offset < fixed_size) {
+			return false;
+		}
+		stream.Seek(offset);
+		size = stream.Read<uint64_t>();
+		return size != 0 && size <= file_size - offset - fixed_size;
+	}
+
+	//! Whether the CTR entry of the given size at the offset decrypts to data that matches its checksum. Moves the
+	//! stream
+	static bool EncryptedCTREntryMatchesChecksum(ReplayState &state_p, BufferedFileReader &stream, idx_t offset,
+	                                             idx_t size) {
+		auto &storage_manager = state_p.db.GetStorageManager();
+		EncryptionNonce nonce(storage_manager.GetCipher(), storage_manager.GetEncryptionVersion());
+		stream.Seek(offset + sizeof(uint64_t));
+		stream.ReadData(nonce.data(), nonce.size());
+		const auto ciphertext_size = size + sizeof(uint64_t);
+		auto buffer = AllocateEntryBuffer(state_p, ciphertext_size);
+		stream.ReadData(buffer.get(), ciphertext_size);
+
+		auto encryption_state = InitializeEntryDecryption(state_p, nonce);
+		encryption_state->Process(buffer.get(), ciphertext_size, buffer.get(), ciphertext_size);
+		encryption_state->Finalize(buffer.get(), ciphertext_size, nullptr, 0);
+		return Load<uint64_t>(buffer.get()) == Checksum(buffer.get() + sizeof(uint64_t), size);
+	}
+
+	//! DuckDB 1.4 wrote the 16 bytes of a tag behind every entry, also for CTR, which has no tag. Later versions write
+	//! nothing there, so the WAL of a database in the encryption format of 1.4 can hold entries of either kind.
+	//! The 16 bytes behind a CTR entry are skipped when the file ends with them or an entry starts behind them
+	static void SkipTagOfCTREntry(ReplayState &state_p, BufferedFileReader &stream) {
+		const auto offset = stream.CurrentOffset();
+		const auto remaining = stream.FileSize() - offset;
+		const idx_t tag_size = MainHeader::AES_TAG_LEN;
+		const auto behind_tag = state_p.ctr_entry_behind_tag;
+		state_p.ctr_entry_behind_tag = false;
+		if (remaining < tag_size) {
+			return;
+		}
+		bool skip = remaining == tag_size;
+		if (!skip) {
+			idx_t size_behind_tag = 0;
+			idx_t size_here = 0;
+			const auto fits_behind_tag = EncryptedEntryFits(state_p, stream, offset + tag_size, size_behind_tag);
+			if (fits_behind_tag &&
+			    EncryptedCTREntryMatchesChecksum(state_p, stream, offset + tag_size, size_behind_tag)) {
+				skip = true;
+			} else if (behind_tag && fits_behind_tag) {
+				// the log has entries of 1.4 here, and the next one is damaged. Reading it reports that, unless an
+				// entry fits right at this position, which is then read as one
+				skip = !EncryptedEntryFits(state_p, stream, offset, size_here);
+			}
+		}
+		state_p.ctr_entry_behind_tag = skip;
+		stream.Seek(skip ? offset + tag_size : offset);
+	}
+
 	static WriteAheadLogDeserializer GetEntryDeserializer(ReplayState &state_p, BufferedFileReader &stream,
 	                                                      bool deserialize_only = false) {
 		if (state_p.wal_version == 1) {
@@ -153,7 +234,6 @@ public:
 			if (!state_p.db.GetStorageManager().IsEncrypted()) {
 				throw IOException("Failed to read WAL: the WAL is marked as encrypted, but the database is not");
 			}
-			auto &database = state_p.db.GetDatabase();
 			//! Version 3 means that the WAL is encrypted
 			//! For encryption, the length field remains plaintext
 			//! After the length field, we store a 12-byte nonce (for GCM)
@@ -174,16 +254,8 @@ public:
 
 			stream.ReadData(nonce.data(), nonce.size());
 
-			auto &keys = EncryptionKeyManager::Get(state_p.db.GetDatabase());
-			auto &catalog = state_p.db.GetCatalog().Cast<DuckCatalog>();
-			auto derived_key = keys.GetKey(catalog.GetEncryptionKeyId());
-			auto metadata = make_uniq<EncryptionStateMetadata>(state_p.db.GetStorageManager().GetCipher(),
-			                                                   MainHeader::DEFAULT_ENCRYPTION_KEY_LENGTH,
-			                                                   state_p.db.GetStorageManager().GetEncryptionVersion());
 			//! initialize the decryption
-			auto encryption_state =
-			    database.GetEncryptionUtil(state_p.db.IsReadOnly())->CreateEncryptionState(std::move(metadata));
-			encryption_state->InitializeDecryption(nonce, derived_key);
+			auto encryption_state = InitializeEntryDecryption(state_p, nonce);
 
 			if (encryption_state->GetCipher() == EncryptionTypes::CipherType::CTR) {
 				tag.SetSize(0);
@@ -226,6 +298,11 @@ public:
 				    "Corrupt WAL file: entry at byte position %llu computed checksum %llu does not match "
 				    "stored checksum %llu",
 				    offset, computed_checksum, stored_checksum);
+			}
+
+			if (encryption_state->GetCipher() == EncryptionTypes::CipherType::CTR &&
+			    state_p.db.GetStorageManager().GetEncryptionVersion() == EncryptionTypes::V0_0) {
+				SkipTagOfCTREntry(state_p, stream);
 			}
 
 			return WriteAheadLogDeserializer(state_p, std::move(out_buffer), size, deserialize_only);

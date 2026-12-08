@@ -1,13 +1,50 @@
 # name: test/sql/cte/cte_inlining_depth_chain.test_slow
-# description: A chain of 100 CTEs of 100 subqueries each raises the depth error and no longer ends the process
+# description: Chains of CTEs at the default expression depth limit, cheap CTEs stay materialized at twice the limit
 # group: [cte]
 
-statement error
+# plans of about 2000 levels are too deep for a debug build
+require notdebug
+
+# 100 CTEs of 100 subqueries each, every one is cheap and is read by the next one and by the query
+query I
 FROM query('WITH c0 AS (SELECT 1 AS a), ' || array_to_string(list_transform(range(1, 101), lambda i: 'c' || i || ' AS (' || repeat('SELECT * FROM (', 100) || 'FROM c' || (i - 1) || repeat(')', 100) || ')'), ', ') || ' SELECT count(*) AS n FROM (' || array_to_string(list_transform(range(1, 101), lambda i: 'FROM c' || i), ' UNION ALL ') || ')');
 ----
-<REGEX>:.*Parser Error.*Twice the maximum tree depth of 1000 exceeded while inlining a CTE.*
+100
 
 query I
 SELECT 42;
 ----
 42
+
+# 19 of them are inlined into a plan just below twice the limit, of 20 one stays materialized
+query I
+FROM query('WITH c0 AS (SELECT 1 AS a), ' || array_to_string(list_transform(range(1, 20), lambda i: 'c' || i || ' AS (' || repeat('SELECT * FROM (', 100) || 'FROM c' || (i - 1) || repeat(')', 100) || ')'), ', ') || ' SELECT count(*) AS n FROM (' || array_to_string(list_transform(range(1, 20), lambda i: 'FROM c' || i), ' UNION ALL ') || ')');
+----
+19
+
+query I
+FROM query('WITH c0 AS (SELECT 1 AS a), ' || array_to_string(list_transform(range(1, 21), lambda i: 'c' || i || ' AS (' || repeat('SELECT * FROM (', 100) || 'FROM c' || (i - 1) || repeat(')', 100) || ')'), ', ') || ' SELECT count(*) AS n FROM (' || array_to_string(list_transform(range(1, 21), lambda i: 'FROM c' || i), ' UNION ALL ') || ')');
+----
+20
+
+# 700 CTEs that are read once are inlined at any depth, also behind a view and behind a table macro
+query I
+FROM query('WITH c0 AS (SELECT 1 AS a), ' || array_to_string(list_transform(range(1, 701), lambda i: 'c' || i || ' AS (SELECT * FROM c' || (i - 1) || ' WHERE a > 0)'), ', ') || ' SELECT count(*) AS n FROM c700');
+----
+1
+
+statement ok
+CREATE VIEW v700 AS FROM query('WITH c0 AS (SELECT 1 AS a), ' || array_to_string(list_transform(range(1, 701), lambda i: 'c' || i || ' AS (SELECT * FROM c' || (i - 1) || ' WHERE a > 0)'), ', ') || ' SELECT * FROM c700');
+
+query I
+SELECT count(*) AS n FROM v700;
+----
+1
+
+statement ok
+CREATE MACRO m700(x) AS TABLE FROM query('WITH c0 AS (SELECT 1 AS a), ' || array_to_string(list_transform(range(1, 701), lambda i: 'c' || i || ' AS (SELECT * FROM c' || (i - 1) || ' WHERE a > 0)'), ', ') || ' SELECT a + ' || x || ' AS a FROM c700');
+
+query I
+SELECT count(*) AS n FROM m700(1);
+----
+1

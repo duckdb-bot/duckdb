@@ -12,6 +12,12 @@
       ]
     },
     {
+      "reason": "The generated SQL of the inlined CTE chains exceeds the default expression-depth limit",
+      "paths": [
+        "test/sql/cte/cte_inlining_depth_chain.test_slow"
+      ]
+    },
+    {
       "reason": "Rebinding combines the signed-zero atan2 bounds into one filter batch, exposing native FilterCombiner expression matching that also fails over VALUES without scan filters or SQL export",
       "paths": [
         "test/optimizer/filter_pushdown/signed_zero_scan_filters.test"

@@ -601,6 +601,9 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientContext &context,
                                                         const NodeStatistics &source_stats) {
 	D_ASSERT(source_stats.has_estimated_cardinality);
+	if (get.table_filters.HasFilters()) {
+		get.table_filters.Verify(get);
+	}
 	auto base_table_cardinality = source_stats.estimated_cardinality;
 	RelationStats result;
 	result.cardinality = base_table_cardinality;
@@ -634,10 +637,17 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 	}
 	RelationColumnStatsLookup columns(result);
 	FilterEstimate estimate {base_table_cardinality, true};
+	bool can_skip_evaluation = true;
+	get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex>) {
+		const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "ExtractGetStats");
+		if (!ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+			can_skip_evaluation &= !filter.expr->CanThrow();
+		}
+	});
 	for (auto &entry : get.table_filters.ColumnFilters()) {
 		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ExtractGetStats");
 		vector<ColumnBinding> bindings {ColumnBinding(get.table_index, entry.GetIndex())};
-		D_ASSERT(filter.column_indexes.size() <= 1);
+		D_ASSERT(filter.GetColumnIndexes().size() <= 1);
 		auto &statistics = scan_statistics[entry.GetIndex().GetIndex()];
 		IntegerRangeEstimate range(statistics);
 		estimate.Combine(
@@ -658,13 +668,14 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 			current_estimate = MinValue(current_estimate, FilterFraction(base_table_cardinality, DEFAULT_SELECTIVITY));
 		}
 		// an estimate of at most one row cannot be improved
-		if (current_estimate > 1) {
+		if (can_skip_evaluation && current_estimate > 1) {
 			auto zonemap_bound = ZonemapFilterBound(get, context, current_estimate);
 			if (zonemap_bound.IsValid()) {
 				estimate.Combine({zonemap_bound.GetIndex(), true, zonemap_bound.GetIndex() == 0});
 			}
 		}
 	}
+	estimate.proven_empty &= can_skip_evaluation;
 	ApplyFilterEstimate(result, estimate);
 	for (auto &entry : get.table_filters.ColumnFilters()) {
 		if (ExpressionFilter::IsOptionalFilter(entry.Filter())) {
@@ -711,20 +722,41 @@ optional<RelationStats> RelationStatisticsHelper::ExtractFilterStats(const Relat
 	return ProjectOutputStats(conditioned, output_bindings);
 }
 
-RelationStats RelationStatisticsHelper::ConditionFilterStats(const RelationStats &child_stats,
-                                                             const vector<unique_ptr<Expression>> &expressions,
-                                                             const vector<ColumnBinding> &bindings) {
+static const Expression &GetFilterExpression(const unique_ptr<Expression> &expression) {
+	return *expression;
+}
+
+static const Expression &GetFilterExpression(reference<const Expression> expression) {
+	return expression.get();
+}
+
+template <class T>
+static RelationStats ConditionFilterStatsInternal(const RelationStats &child_stats, const vector<T> &expressions,
+                                                  const vector<ColumnBinding> &bindings) {
 	auto result = child_stats;
 	RelationColumnStatsLookup columns(child_stats);
 	FilterEstimate estimate {child_stats.cardinality, true};
 	for (auto &expression : expressions) {
-		estimate.Combine(EstimateFilterRows(child_stats.cardinality, *expression, columns, bindings));
+		estimate.Combine(
+		    EstimateFilterRows(child_stats.cardinality, GetFilterExpression(expression), columns, bindings));
 	}
 	ApplyFilterEstimate(result, estimate);
 	for (auto &expression : expressions) {
-		ApplyDirectFilterDomains(result, *expression);
+		ApplyDirectFilterDomains(result, GetFilterExpression(expression));
 	}
 	return result;
+}
+
+RelationStats RelationStatisticsHelper::ConditionFilterStats(const RelationStats &child_stats,
+                                                             const vector<unique_ptr<Expression>> &expressions,
+                                                             const vector<ColumnBinding> &bindings) {
+	return ConditionFilterStatsInternal(child_stats, expressions, bindings);
+}
+
+RelationStats RelationStatisticsHelper::ConditionFilterStats(const RelationStats &child_stats,
+                                                             const vector<reference<const Expression>> &expressions,
+                                                             const vector<ColumnBinding> &bindings) {
+	return ConditionFilterStatsInternal(child_stats, expressions, bindings);
 }
 
 RelationStats RelationStatisticsHelper::ExtractDelimGetStats(LogicalDelimGet &delim_get, ClientContext &context) {

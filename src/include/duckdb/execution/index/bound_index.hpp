@@ -20,6 +20,8 @@
 #include "duckdb/storage/index.hpp"
 
 namespace duckdb {
+
+enum class VerifyExistenceType : uint8_t;
 class BoundIndex;
 
 class ClientContext;
@@ -217,6 +219,8 @@ public:
 	//! Serializes index memory to the WAL, the caller must have exclusive access to the index.
 	virtual IndexStorageInfo SerializeToWAL(StorageVersion storage_version);
 
+	//! Initialize a DataChunk for ExecuteExpressions, allocating buffers only for computed expressions
+	void InitializeExpressionChunk(DataChunk &result, idx_t capacity) const;
 	//! Execute the index expressions on an input chunk, with the client context of the operation when it has one
 	void ExecuteExpressions(DataChunk &input, DataChunk &result, optional_ptr<Context> context = nullptr) const;
 	static string AppendRowError(DataChunk &input, idx_t index);
@@ -256,8 +260,10 @@ protected:
 private:
 	//! Expression executor to execute the index expressions
 	mutable ExpressionExecutor executor;
-	//! Whether a key is an expression rather than a column, so the client context of the operation can matter
-	bool has_expression_keys = false;
+	//! Whether each bound expression needs an allocated output vector (non-BOUND_REF)
+	vector<bool> initialize_expr_chunk;
+	//! Whether any bound expression is computed (non-BOUND_REF)
+	bool has_computed_expressions = false;
 
 	//! Bind the unbound expressions of the index
 	unique_ptr<Expression> BindExpression(unique_ptr<Expression> expr);

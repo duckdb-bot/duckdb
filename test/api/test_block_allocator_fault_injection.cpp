@@ -45,6 +45,9 @@ TEST_CASE("BlockAllocator preserves ownership under allocation failures", "[bloc
 	RunFaultInjection("block_allocator_fault_injection");
 }
 
+// the thread sanitizer has an operator new of its own, so its builds have no executable for this case
+#ifndef DUCKDB_THREAD_SANITIZER
 TEST_CASE("Freeing a block survives an allocation failure when its last handle goes", "[storage]") {
 	RunFaultInjection("free_block_fault_injection");
 }
+#endif

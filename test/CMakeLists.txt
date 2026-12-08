@@ -118,12 +118,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
   add_dependencies(duckdb_tests_loadable_extension
                    block_allocator_fault_injection)
   # Fail single allocations of a library function through a replaced operator
-  # new, which serves the library as well.
-  add_executable(free_block_fault_injection api/free_block_fault_injection.cpp)
-  target_link_libraries(free_block_fault_injection duckdb pthread)
-  set_target_properties(free_block_fault_injection
-                        PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE)
-  add_dependencies(duckdb_tests_loadable_extension free_block_fault_injection)
+  # new, which serves the library as well. The thread sanitizer has an operator
+  # new of its own, so its builds leave the executable and its test case out.
+  if(NOT ${ENABLE_THREAD_SANITIZER})
+    add_executable(free_block_fault_injection
+                   api/free_block_fault_injection.cpp)
+    target_link_libraries(free_block_fault_injection duckdb pthread)
+    set_target_properties(free_block_fault_injection
+                          PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE)
+    add_dependencies(duckdb_tests_loadable_extension free_block_fault_injection)
+  endif()
 endif()
 
 if(TARGET shell)

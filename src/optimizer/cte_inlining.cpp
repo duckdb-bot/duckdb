@@ -215,6 +215,11 @@ void CTEInlining::TryInlining(unique_ptr<LogicalOperator> &op, idx_t depth) {
 			// This CTE is always materialized, we cannot inline it
 			return;
 		}
+		if (InliningExceedsDepth(cte, depth)) {
+			// Inlined, its definition would end too deep in the plan, so it stays materialized. That holds for
+			// every reason to inline it below, one reader, the hint, a LIMIT above and a cheap definition
+			return;
+		}
 		if (ref_count == 1) {
 			// this CTE is only referenced once, we can inline it directly without copying
 			bool success = Inline(op->children[1], *op, false);
@@ -256,11 +261,6 @@ void CTEInlining::TryInlining(unique_ptr<LogicalOperator> &op, idx_t depth) {
 			auto base_table_references = CountBaseTableReferences(*op->children[0]);
 
 			if (!is_cheap_to_inline && base_table_references > 2 && base_table_references * ref_count > 10) {
-				return;
-			}
-
-			// A cheap CTE without a LIMIT above stays materialized when its copies would end too deep in the plan
-			if (is_cheap_to_inline && !ContainsLimit(*op->children[1]) && InliningExceedsDepth(cte, depth)) {
 				return;
 			}
 

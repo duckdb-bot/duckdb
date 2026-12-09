@@ -2084,6 +2084,7 @@ void StringValueScanner::FinalizeChunkProcess() {
 }
 
 void StringValueScanner::FinishBoundaryScan(const bool moved) {
+	const idx_t lines_read_before = lines_read;
 	if (cur_buffer_handle) {
 		if (moved && result.cur_col_id > 0) {
 			ProcessExtraRow();
@@ -2113,7 +2114,10 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 		result.InvalidateUnwrittenColumns(chunk_col_id_before);
 		result.StoreLinePosition();
 		result.number_of_rows++;
-		lines_read++;
+		if (lines_read == lines_read_before) {
+			// the line break of the row was not read above, so nothing has counted its line yet
+			lines_read++;
+		}
 	}
 	if (!iterator.done) {
 		if (iterator.pos.buffer_pos >= iterator.GetEndPos() || iterator.pos.buffer_idx > iterator.GetBufferIdx() ||

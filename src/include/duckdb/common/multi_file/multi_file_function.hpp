@@ -836,8 +836,9 @@ public:
 		}
 		idx_t affinity_shards = 0;
 		// These jobs retain input buffers before decoding, so affinity also requires read-ahead.
-		const bool prefetch = TaskScheduler::GetScheduler(context).NumberOfAsyncThreads() > 0 &&
-		                      Settings::Get<ReadAheadDepthSetting>(context) != 0;
+		// the depth comes first, asking for the async threads launches them
+		const bool prefetch = Settings::Get<ReadAheadDepthSetting>(context) != 0 &&
+		                      TaskScheduler::GetScheduler(context).NumberOfAsyncThreads() > 0;
 		if (prefetch && input.execution_order == PipelineExecutionOrder::UNORDERED && input.max_threads > 1 &&
 		    type == MultiFileReadAhead::AFFINITY) {
 			const auto shards = BlockAllocator::Get(*context.db).GetFallbackShardCount();

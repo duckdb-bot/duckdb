@@ -35,8 +35,10 @@ BufferHandle AllocateUncachedReadBuffer(BufferManager &buffer_manager, idx_t siz
 		const auto limit = buffer_manager.GetMaxMemory();
 		const auto used = buffer_manager.GetBufferPool().GetUsedMemory(false);
 		const auto available = limit - MinValue(limit, used);
-		auto &scheduler = TaskScheduler::GetScheduler(buffer_manager.GetDatabase());
-		const auto workers = MaxValue<idx_t>(1, scheduler.NumberOfThreads() + scheduler.NumberOfAsyncThreads());
+		auto &db = buffer_manager.GetDatabase();
+		// the configured async threads count as workers, whether or not they have been launched
+		const auto async_threads = NumericCast<idx_t>(Settings::Get<AsyncThreadsSetting>(db));
+		const auto workers = MaxValue<idx_t>(1, TaskScheduler::GetScheduler(db).NumberOfThreads() + async_threads);
 		// Leave room for a second read per worker before rounding pinned buffers.
 		// Changes to rounding should be tested with ClickBench on Parquet on a 192-core machine.
 		if (capacity <= available / workers / 2) {
@@ -642,13 +644,13 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 void CachingFileHandle::ReadUncached(data_ptr_t buffer, idx_t nr_bytes, idx_t location) {
 	const idx_t max_block_size = external_file_cache.GetCacheMaxBlockSize(path.path);
 	auto &scheduler = TaskScheduler::GetScheduler(db);
-	// idle worker threads also run async tasks, so the pieces are only sure to run serially without any other thread
-	const bool single_threaded = scheduler.NumberOfThreads() <= 1 && scheduler.NumberOfAsyncThreads() == 0;
 	const bool exact_uncached =
 	    !external_file_cache.IsEnabled() &&
 	    Settings::Get<ExternalFileCacheRequestSizingSetting>(db) == ExternalFileCacheRequestSizing::EXACT;
-	if (nr_bytes <= max_block_size || !external_file_cache.ShouldCacheFile(path.path) || !CanSeek() ||
-	    single_threaded || exact_uncached) {
+	// idle worker threads also run async tasks, so the pieces are only sure to run serially without any other thread
+	// the thread counts come last, asking for the async threads launches them
+	if (nr_bytes <= max_block_size || !external_file_cache.ShouldCacheFile(path.path) || !CanSeek() || exact_uncached ||
+	    (scheduler.NumberOfThreads() <= 1 && scheduler.NumberOfAsyncThreads() == 0)) {
 		ReadAndRecord(context, buffer, nr_bytes, location);
 		return;
 	}

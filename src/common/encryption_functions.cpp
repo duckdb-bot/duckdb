@@ -5,6 +5,7 @@
 #include "duckdb/common/encryption_key_manager.hpp"
 #include "duckdb/common/encryption_functions.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/valid_checker.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/storage_info.hpp"
@@ -191,7 +192,10 @@ void EncryptionEngine::EncryptTemporaryBuffer(DatabaseInstance &db, data_ptr_t b
 		encryption_state->Finalize(buffer, 0, tag.data(), tag.size());
 	} catch (std::exception &ex) {
 		// the buffer may be partly encrypted by now, and there is no tag to decrypt it with
-		throw FatalException("Temporary buffer encryption failure: %s", ErrorData(ex).RawMessage());
+		FatalException error("Temporary buffer encryption failure: %s", ErrorData(ex).RawMessage());
+		// any attached database can own the buffer, so the instance is invalidated here, where no scope narrows it
+		ValidChecker::Invalidate(db, ErrorData(error));
+		throw error;
 	}
 
 	//! store the generated tag after consequetively the nonce
@@ -240,8 +244,11 @@ void EncryptionEngine::RestoreTemporaryBuffer(DatabaseInstance &db, data_ptr_t b
 		DecryptTemporaryBuffer(db, buffer, buffer_size, metadata);
 	} catch (std::exception &ex) {
 		// the buffer stays in use with contents that nothing can read
-		throw FatalException("Failed to restore a temporary buffer that was encrypted in place: %s",
+		FatalException error("Failed to restore a temporary buffer that was encrypted in place: %s",
 		                     ErrorData(ex).RawMessage());
+		// any attached database can own the buffer, so the instance is invalidated here, where no scope narrows it
+		ValidChecker::Invalidate(db, ErrorData(error));
+		throw error;
 	}
 }
 

@@ -330,7 +330,7 @@ static void CheckViewStorageVersion(Catalog &catalog, CreateViewInfo &info) {
 	if (info.query) {
 		// the query of the view is stored, so a cast in it may not target a decimal wider than the database stores
 		storage_manager.CheckQueryDecimalsAreSupported(*info.query->node);
-		storage_manager.CheckQueryEmptyMemberNamesAreSupported(*info.query->node);
+		storage_manager.CheckViewEmptyMemberNamesAreSupported(info);
 	}
 }
 
@@ -426,9 +426,9 @@ static void CheckMacroFunctionStorageVersion(const StorageManager &storage_manag
 		storage_manager.CheckQueryDecimalsAreSupported(*function.Cast<TableMacroFunction>().query_node);
 	}
 	for (const auto &type : function.types) {
-		storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters");
+		storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters", true);
 	}
-	storage_manager.CheckEmptyMemberNamesAreSupported(function.return_type, "macro return types");
+	storage_manager.CheckEmptyMemberNamesAreSupported(function.return_type, "macro return types", true);
 	for (auto &default_parameter : function.default_parameters) {
 		storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*default_parameter.second);
 	}

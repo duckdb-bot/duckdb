@@ -103,6 +103,25 @@ class ExportedSymbolsCheckTest(unittest.TestCase):
             ],
         )
 
+    def test_main_returns_1_for_a_leaked_symbol_alone(self):
+        with tempfile.NamedTemporaryFile() as library:
+            with mock.patch.object(
+                exported_symbols_check,
+                "get_symbols",
+                side_effect=[["duckdb_bind_timestamp_tz", "leaked_symbol"], ["puts"]],
+            ):
+                with mock.patch("builtins.print") as print_mock:
+                    result = exported_symbols_check.main(["exported_symbols_check.py", library.name])
+
+        self.assertEqual(result, 1)
+        self.assertEqual(
+            print_mock.call_args_list,
+            [
+                mock.call("Found leaked symbols. Either white-list above or change visibility:"),
+                mock.call("leaked_symbol"),
+            ],
+        )
+
     def test_main_reports_leaked_symbols_and_cxx_functions_with_c_api_names(self):
         cxx_function = "duckdb_bind_timestamp_tz_ns(_duckdb_prepared_statement*, unsigned long, duckdb_timestamp_ns)"
         with tempfile.NamedTemporaryFile() as library:

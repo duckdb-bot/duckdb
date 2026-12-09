@@ -238,15 +238,22 @@ duckdb_state duckdb_bind_value(duckdb_prepared_statement prepared_statement, idx
 	if (!wrapper || !wrapper->statement || wrapper->statement->HasError()) {
 		return DuckDBError;
 	}
-	if (param_idx <= 0 || param_idx > wrapper->param_index_to_name.size()) {
-		wrapper->error_data =
-		    duckdb::InvalidInputException("Can not bind to parameter number %d, statement only has %d parameter(s)",
-		                                  param_idx, wrapper->param_index_to_name.size());
+	// parameter numbers can have gaps, so the number has to be one that the statement uses
+	auto &index_to_name = wrapper->param_index_to_name;
+	auto entry = index_to_name.find(param_idx);
+	if (entry == index_to_name.end()) {
+		if (param_idx <= 0 || param_idx > index_to_name.size()) {
+			wrapper->error_data =
+			    duckdb::InvalidInputException("Can not bind to parameter number %d, statement only has %d parameter(s)",
+			                                  param_idx, index_to_name.size());
+		} else {
+			wrapper->error_data = duckdb::InvalidInputException(
+			    "Can not bind to parameter number %d, the statement has no parameter with that number", param_idx);
+		}
 		wrapper->success = false;
 		return DuckDBError;
 	}
-	auto identifier = duckdb_parameter_name_internal(prepared_statement, param_idx);
-	wrapper->values[duckdb::Identifier(identifier)] = duckdb::BoundParameterData(*value);
+	wrapper->values[duckdb::Identifier(entry->second)] = duckdb::BoundParameterData(*value);
 	return DuckDBSuccess;
 }
 

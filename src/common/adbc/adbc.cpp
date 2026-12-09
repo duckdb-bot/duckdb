@@ -2310,6 +2310,7 @@ AdbcStatusCode StatementExecuteQuery(struct AdbcStatement *statement, struct Arr
 				auto res = duckdb_bind_value(wrapper->statement, 1 + col_idx, duck_val);
 				if (res != DuckDBSuccess) {
 					SetError(error, duckdb_prepare_error(wrapper->statement));
+					AppendDuckDBErrorDetails(error, duckdb::ErrorTypeToC(prepared.error_data.Type()));
 					return ADBC_STATUS_INVALID_ARGUMENT;
 				}
 			}

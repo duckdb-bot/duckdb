@@ -1167,13 +1167,7 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 
 	ArenaAllocator arena_allocator(BufferAllocator::Get(db));
 	unsafe_vector<ARTKey> keys(expr_chunk.size());
-	if (HasLegacyGeometryKeys()) {
-		DataChunk converted;
-		ConvertKeyInput(expr_chunk, converted);
-		GenerateKeys<>(arena_allocator, converted, keys);
-	} else {
-		GenerateKeys<>(arena_allocator, expr_chunk, keys);
-	}
+	GenerateKeys<>(arena_allocator, expr_chunk, keys);
 
 	optional_idx conflict_idx;
 	for (idx_t i = 0; !conflict_idx.IsValid() && i < chunk.size(); i++) {

@@ -404,3 +404,75 @@ SELECT 42;
 42
 
 endloop
+
+# an escaped quoted value whose cast fails crosses into the next buffer and its row ends there with a newline, that
+# row counts as one line, so the cast error of the row behind it is reported on its own line 3
+# FIXME: the reject of the escaped value belongs to line 2, where its line byte position 5 points, not to line 3
+statement ok
+COPY (SELECT encode('1,2' || chr(10) || '3,"x""y"' || chr(10) || 'z,6' || chr(10))) TO '{TEST_DIR}/escaped_cast_error_then_cast_error.csv' (FORMAT BLOB);
+
+foreach buffer_size 7 8 9 10
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/escaped_cast_error_then_cast_error.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size={buffer_size}, parallel=true, strict_mode=true, store_rejects=true);
+----
+1	2
+
+query IIII
+SELECT line, column_idx, line_byte_position, error_type FROM reject_errors ORDER BY line_byte_position;
+----
+3	2	5	CAST
+3	1	14	CAST
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop
+
+# the same without strict mode
+foreach buffer_size 7 8 10
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/escaped_cast_error_then_cast_error.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size={buffer_size}, parallel=true, strict_mode=false, store_rejects=true);
+----
+1	2
+
+query IIII
+SELECT line, column_idx, line_byte_position, error_type FROM reject_errors ORDER BY line_byte_position;
+----
+3	2	5	CAST
+3	1	14	CAST
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop
+
+# with a buffer of three bytes the scan of the second row ends inside the quoted value before it reads the newline,
+# that row still counts as a line
+foreach strict_mode true false
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/escaped_cast_error_then_cast_error.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=3, parallel=true, strict_mode={strict_mode}, store_rejects=true);
+----
+1	2
+
+query IIII
+SELECT line, column_idx, line_byte_position, error_type FROM reject_errors ORDER BY line_byte_position;
+----
+2	2	5	CAST
+3	1	14	CAST
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop

@@ -46,6 +46,8 @@ public:
 public:
 	//! Index type name for the ART.
 	static constexpr const char *TYPE_NAME = "ART";
+	//! The storage option recording the variant_comparator encoding version of stored VARIANT keys
+	static constexpr const char *VARIANT_KEY_ENCODING_OPTION = "variant_key_encoding";
 	//! FixedSizeAllocator count of the ART.
 	static constexpr uint8_t ALLOCATOR_COUNT = 9;
 	//! FixedSizeAllocator count of deprecated ARTs.
@@ -175,6 +177,10 @@ public:
 	bool HasLegacyGeometryKeys() const;
 	//! Returns true if a new ART over these key types holds GEOMETRY keys in the legacy encoding.
 	static bool HasLegacyGeometryKeys(const vector<LogicalType> &key_types, StorageVersion storage_version);
+	//! Why the stored VARIANT keys of an ART with these key types cannot be matched by the variant_comparator keys
+	//! this engine computes, empty when they can
+	static string DescribeVariantKeyEncodingDifference(const vector<LogicalType> &key_types,
+	                                                   const IndexStorageInfo &info);
 
 	//! Verifies the nodes.
 	void Verify(IndexLock &l) override DUCKDB_REQUIRES(l);

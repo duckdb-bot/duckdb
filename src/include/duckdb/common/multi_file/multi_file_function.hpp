@@ -846,8 +846,9 @@ public:
 			}
 		}
 		const auto policy = affinity_shards ? ScanReadAheadPolicy::AFFINITY : ScanReadAheadPolicy::ORDERED;
+		// every queued job keeps its file open, so the open window bounds the queued jobs too
 		gstate.read_ahead =
-		    ScanReadAhead::Create(context, policy, true, MaxValue<idx_t>(affinity_shards, 1), input.max_threads);
+		    ScanReadAhead::Create(context, policy, true, MaxValue<idx_t>(affinity_shards, 1), input.max_threads, true);
 		gstate.scheduling = affinity_shards     ? MultiFileScheduling::AFFINITY
 		                    : gstate.read_ahead ? MultiFileScheduling::ORDERED
 		                                        : MultiFileScheduling::DIRECT;
@@ -1087,7 +1088,7 @@ public:
 			return ScanReadAheadAcquire::ACQUIRED;
 		}
 		if (!read_ahead.CanScheduleOpen(0)) {
-			// the open file budget is full and the finished job may hold the last reference to its reader
+			// no file may be opened ahead and the finished job may hold the last reference to its reader
 			lstate.job.reset();
 		}
 		unique_ptr<ScanReadAheadJob> claimed;

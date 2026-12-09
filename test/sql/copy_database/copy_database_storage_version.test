@@ -32,6 +32,24 @@ COPY FROM DATABASE src TO v200;
 statement ok
 DETACH src;
 
+# a view whose column list holds an empty name
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x INTEGER);
+
+statement ok
+CREATE VIEW src.v(a, "") AS SELECT x, x + 1 FROM src.t;
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
 # a view with a cast to a wide decimal
 statement ok
 ATTACH ':memory:' AS src;
@@ -79,6 +97,21 @@ statement error
 COPY FROM DATABASE src TO v130;
 ----
 <REGEX>:Binder Error.*Typed macro parameters are only supported for storage versions v1.4.0 and higher.*
+
+statement ok
+DETACH src;
+
+# a typed macro parameter whose STRUCT type has an empty member name
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.m(p STRUCT("" INTEGER, b INTEGER)) AS p.b;
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*STRUCT macro parameters with empty member names are not supported in storage versions prior to v2.1.0.*
 
 statement ok
 DETACH src;

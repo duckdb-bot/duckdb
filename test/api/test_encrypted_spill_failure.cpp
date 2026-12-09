@@ -32,8 +32,11 @@ struct SpillFaults {
 	bool initialize = false;
 	//! The cipher, after it has encrypted its input
 	bool encrypt = false;
-	//! The cipher, before it decrypts its input
+	//! The cipher, when it decrypts after a write has failed, which the restoration of that buffer does first
 	bool decrypt = false;
+	//! The smallest buffer that the write and the encryption fail for. A buffer that the manager compressed is smaller
+	//! than a block, and it is encrypted as a copy
+	idx_t smallest_buffer = 4096;
 	idx_t failed_writes = 0;
 	idx_t failed_cleanups = 0;
 };
@@ -50,7 +53,8 @@ public:
 	}
 
 	void Write(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override {
-		if (faults.write && nr_bytes >= MINIMUM_BUFFER_WRITE && IsTemporaryFile(handle.GetPath())) {
+		const bool buffer_write = NumericCast<idx_t>(nr_bytes) >= faults.smallest_buffer;
+		if (faults.write && buffer_write && IsTemporaryFile(handle.GetPath())) {
 			faults.failed_writes++;
 			throw IOException("Could not write file \"%s\": No space left on device", handle.GetPath());
 		}
@@ -74,8 +78,6 @@ public:
 	}
 
 private:
-	static constexpr int64_t MINIMUM_BUFFER_WRITE = 4096;
-
 	static bool IsTemporaryFile(const string &path) {
 		return StringUtil::EndsWith(path, ".tmp") || StringUtil::EndsWith(path, ".block");
 	}
@@ -107,11 +109,11 @@ public:
 		inner->InitializeDecryption(nonce, key, aad, aad_len);
 	}
 	size_t Process(const_data_ptr_t in, idx_t in_len, data_ptr_t out, idx_t out_len) override {
-		if (decrypting && faults.decrypt) {
+		if (decrypting && faults.decrypt && faults.failed_writes > 0) {
 			throw std::runtime_error("Encryption or Decryption failed at Process");
 		}
 		auto result = inner->Process(in, in_len, out, out_len);
-		if (!decrypting && faults.encrypt) {
+		if (!decrypting && faults.encrypt && in_len >= faults.smallest_buffer) {
 			throw std::runtime_error("Encryption or Decryption failed at Process");
 		}
 		return result;
@@ -400,4 +402,85 @@ TEST_CASE("A failed write of an encrypted temporary buffer leaves committed rows
 	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS spilled (READ_ONLY)"));
 	auto result = con.Query(changed_rows);
 	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(0)}));
+}
+
+TEST_CASE("A statement of an attached database that leaves a temporary buffer encrypted invalidates the instance",
+          "[storage][buffer_pool]") {
+	idx_t scenario = 0;
+	// a commit and a rollback scope a fatal error to their database, and a checkpoint reports it as its own failure
+	for (const string statement : {"COMMIT", "ROLLBACK", "CHECKPOINT a"}) {
+		// the cipher fails while it encrypts the buffer in place, or the write fails and the cipher fails to decrypt
+		for (bool failing_restore : {false, true}) {
+			CAPTURE(statement, failing_restore);
+			SpillFaults faults;
+			auto config = FaultConfig(faults);
+			// one thread, so that the scan of b below decides what the statement of a evicts
+			config->SetOptionByName("threads", Value::INTEGER(1));
+			const auto name = "encrypted_spill_scope_" + std::to_string(scenario++);
+			const auto path_a = TestCreatePath(name + "_a.db");
+			const auto path_b = TestCreatePath(name + "_b.db");
+			DeleteDatabase(path_a);
+			DeleteDatabase(path_b);
+			// the rows of b that are the ones it was filled with
+			const string intact_rows = "SELECT count(*) FROM b.t WHERE h = hash(rowid)";
+			{
+				DuckDB db(nullptr, config.get());
+				Connection con(db);
+				Connection other(db);
+				auto &bm = BufferManager::GetBufferManager(*db.instance);
+				bm.SetTemporaryDirectory(TestCreatePath("encrypted_spill_scope"));
+				EncryptTemporaryFiles(db, con, faults);
+				// committed rows stay in memory until a checkpoint, and hashes do not compress
+				REQUIRE_NO_FAIL(con.Query("SET checkpoint_threshold='10GB'"));
+				REQUIRE_NO_FAIL(con.Query("ATTACH '" + path_a + "' AS a"));
+				REQUIRE_NO_FAIL(con.Query("ATTACH '" + path_b + "' AS b"));
+				REQUIRE_NO_FAIL(con.Query("CREATE TABLE b.t (h UBIGINT)"));
+				for (idx_t i = 0; i < 20; i++) {
+					const auto first = std::to_string(i * 100000);
+					const auto last = std::to_string((i + 1) * 100000);
+					REQUIRE_NO_FAIL(
+					    con.Query("INSERT INTO b.t SELECT hash(range) FROM range(" + first + ", " + last + ")"));
+				}
+				// changes of a that its commit, its rollback or its checkpoint need memory for
+				REQUIRE_NO_FAIL(con.Query("CREATE TABLE a.s AS SELECT range AS i FROM range(100000)"));
+				REQUIRE_NO_FAIL(con.Query("CHECKPOINT a"));
+				if (statement != "CHECKPOINT a") {
+					REQUIRE_NO_FAIL(con.Query("BEGIN"));
+				}
+				REQUIRE_NO_FAIL(con.Query("UPDATE a.s SET i = i + 1"));
+				// with little memory, a scan of b leaves its rows as what the statement of a evicts
+				REQUIRE_NO_FAIL(other.Query("SET memory_limit='8MB'"));
+				auto result = other.Query(intact_rows);
+				REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(2000000)}));
+
+				faults.encrypt = !failing_restore;
+				faults.write = failing_restore;
+				faults.decrypt = failing_restore;
+				// only a buffer that goes out as it is, with the size of a block, is encrypted in place
+				faults.smallest_buffer = bm.GetBlockAllocSize();
+				result = con.Query(statement);
+				faults = SpillFaults();
+				REQUIRE(result->HasError());
+				const char *message =
+				    failing_restore ? "Failed to restore a temporary buffer" : "Temporary buffer encryption failure";
+				REQUIRE_THAT(result->GetError(), Catch::Contains(message));
+				// nothing goes on with the buffer, on either connection
+				result = con.Query("SELECT 42");
+				REQUIRE(result->HasError());
+				REQUIRE_THAT(result->GetError(), Catch::Contains("database has been invalidated"));
+				result = other.Query("SELECT 42");
+				REQUIRE(result->HasError());
+				REQUIRE_THAT(result->GetError(), Catch::Contains("database has been invalidated"));
+			}
+			// the instance ended without a checkpoint of b, so its WAL is still there, and its file has every row as it
+			// was committed
+			REQUIRE(TestLocalFileSystem().FileExists(path_b + ".wal"));
+			auto reader_config = GetTestConfig();
+			DuckDB db(nullptr, reader_config.get());
+			Connection con(db);
+			REQUIRE_NO_FAIL(con.Query("ATTACH '" + path_b + "' AS b (READ_ONLY)"));
+			auto result = con.Query(intact_rows);
+			REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(2000000)}));
+		}
+	}
 }

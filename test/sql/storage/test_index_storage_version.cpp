@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -8,6 +9,7 @@
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/index_entry.hpp"
+#include "duckdb/storage/table/table_index_list.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -93,6 +95,19 @@ static map<string, uint64_t> WrittenVersions(Connection &con, const string &data
 	return result;
 }
 
+//! Reverts the append of a chunk without rows in the indexes of a table
+static void RevertAppendWithoutRows(Connection &con, const string &database, const string &table_name) {
+	con.context->RunFunctionInTransaction([&]() {
+		QualifiedName name(Identifier(database), Identifier(DEFAULT_SCHEMA), Identifier(table_name));
+		auto &storage = Catalog::GetEntry<TableCatalogEntry>(*con.context, name).Cast<DuckTableEntry>().GetStorage();
+		storage.BindIndexes(*con.context);
+		DataChunk chunk;
+		chunk.Initialize(Allocator::DefaultAllocator(), storage.GetTypes());
+		chunk.SetChildCardinality(0);
+		storage.GetDataTableInfo()->GetIndexes().RevertAppend(chunk, 0);
+	});
+}
+
 //! Unzips a database file of data/storage into the test directory and returns its path
 static string UnzipStorageFile(const string &name) {
 	constexpr int64_t BUFFER_SIZE = 1 << 20;
@@ -174,6 +189,9 @@ TEST_CASE("Test the storage version that an index records for its GEOMETRY keys"
 	REQUIRE(WrittenVersions(con, "both_rows", "tpk") == map<string, uint64_t> {{"PRIMARY_tpk_0", 7}});
 	REQUIRE(WrittenVersions(con, "both_rows", "tu") == map<string, uint64_t> {{"idx_tu", 7}});
 	REQUIRE(WrittenVersions(con, "both_rows", "tfk") == map<string, uint64_t> {{"FOREIGN_tfk_0", 68}});
+	// a chunk without rows has no keys, in either form
+	REQUIRE_NOTHROW(RevertAppendWithoutRows(con, "both_rows", "t"));
+	REQUIRE_NOTHROW(RevertAppendWithoutRows(con, "both_rows", "tpk"));
 	REQUIRE_NO_FAIL(con.Query("DETACH both_rows"));
 	DeleteDatabase(path);
 }

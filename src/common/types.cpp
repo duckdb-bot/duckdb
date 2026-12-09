@@ -9,6 +9,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/decimal.hpp"
@@ -99,6 +100,7 @@ static bool TryGetBuiltinPhysicalType(LogicalTypeId id, PhysicalType &result) no
 	case LogicalTypeId::BIT:
 	case LogicalTypeId::TYPE:
 	case LogicalTypeId::GEOMETRY:
+	case LogicalTypeId::GEOGRAPHY:
 		result = PhysicalType::VARCHAR;
 		return true;
 	case LogicalTypeId::INTERVAL:
@@ -237,8 +239,9 @@ const LogicalTypeInfo &LogicalType::GetBuiltinTypeInfo(LogicalTypeId id) {
 		throw InternalException("Invalid LogicalType %d", static_cast<uint8_t>(id));
 	}
 	if (id == LogicalTypeId::VARIANT) {
-		static const auto variant_type = CreateImmortal(LogicalTypeId::VARIANT, CreateVariantTypeInfo());
-		return variant_type.GetTypeInfo();
+		static const NoDestructor<LogicalType> variant_type(
+		    CreateImmortal(LogicalTypeId::VARIANT, CreateVariantTypeInfo()));
+		return variant_type->GetTypeInfo();
 	}
 	return *info;
 }
@@ -253,6 +256,15 @@ const LogicalTypeInfo &LogicalType::AdoptNewTypeInfo(LogicalTypeId id, unique_pt
 	// Only resolve built-in info when none was supplied, to avoid recursive initialization.
 	if (!type_info) {
 		return GetBuiltinTypeInfo(id);
+	}
+	if (type_info->type == LogicalTypeInfoType::INVALID_TYPE_INFO &&
+	    (!type_info->alias.empty() || type_info->extension_info)) {
+		// serialization drops a parameterless info entirely, losing its metadata: adopt the
+		// serializable representation the stock factories produce instead
+		auto generic_info =
+		    make_uniq<LogicalTypeInfo>(LogicalTypeInfoType::GENERIC_TYPE_INFO, std::move(type_info->alias));
+		generic_info->extension_info = std::move(type_info->extension_info);
+		type_info = std::move(generic_info);
 	}
 	if (!TryGetPhysicalType(id, *type_info, type_info->physical_type)) {
 		throw InternalException("Invalid LogicalType %d", static_cast<uint8_t>(id));
@@ -318,6 +330,7 @@ bool LogicalType::HasParameters() const {
 	case LogicalTypeId::TEMPLATE:
 		return info_type == LogicalTypeInfoType::TEMPLATE_TYPE_INFO;
 	case LogicalTypeId::GEOMETRY:
+	case LogicalTypeId::GEOGRAPHY:
 		return info_type == LogicalTypeInfoType::GEO_TYPE_INFO;
 	case LogicalTypeId::UNBOUND:
 		return info_type == LogicalTypeInfoType::UNBOUND_TYPE_INFO;
@@ -414,10 +427,10 @@ const vector<LogicalType> LogicalType::AllTypes() {
 	    LogicalTypeId::UBIGINT,   LogicalTypeId::TIMESTAMP_TZ,  LogicalTypeId::TIMESTAMP_TZ_NS,
 	    LogicalTypeId::TIME_TZ,   LogicalTypeId::TIME_NS,       LogicalTypeId::BIT,
 	    LogicalTypeId::BIGNUM,    LogicalTypeId::UHUGEINT,      LogicalTypeId::HUGEINT,
-	    LogicalTypeId::UUID,      LogicalTypeId::GEOMETRY,      LogicalTypeId::STRUCT,
-	    LogicalTypeId::TUPLE,     LogicalTypeId::LIST,          LogicalTypeId::MAP,
-	    LogicalTypeId::ENUM,      LogicalTypeId::UNION,         LogicalTypeId::ARRAY,
-	    LogicalTypeId::VARIANT,
+	    LogicalTypeId::UUID,      LogicalTypeId::GEOMETRY,      LogicalTypeId::GEOGRAPHY,
+	    LogicalTypeId::STRUCT,    LogicalTypeId::TUPLE,         LogicalTypeId::LIST,
+	    LogicalTypeId::MAP,       LogicalTypeId::ENUM,          LogicalTypeId::UNION,
+	    LogicalTypeId::ARRAY,     LogicalTypeId::VARIANT,
 	};
 	return types;
 }
@@ -717,6 +730,15 @@ string LogicalType::ToString() const {
 			result += StringUtil::Format("GEOMETRY(%s)", SQLString(crs.GetDefinition()));
 			break;
 		}
+		case LogicalTypeId::GEOGRAPHY: {
+			if (!GeoType::HasCRS(type)) {
+				result += "GEOGRAPHY";
+				break;
+			}
+			auto &crs = GeoType::GetCRS(type);
+			result += StringUtil::Format("GEOGRAPHY(%s)", SQLString(crs.GetDefinition()));
+			break;
+		}
 		case LogicalTypeId::VARCHAR: {
 			// a collation is part of the type's identity: the constructor form parses in type position
 			auto &string_type_info = type.GetTypeInfo();
@@ -906,6 +928,71 @@ bool LogicalType::IsTemplated() const {
 	return TypeVisitor::Contains(*this, LogicalTypeId::TEMPLATE);
 }
 
+bool LogicalType::EqualValuesAreIdentical() const {
+	switch (id()) {
+	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+	case LogicalTypeId::UHUGEINT:
+	case LogicalTypeId::DECIMAL:
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIME:
+	case LogicalTypeId::TIME_NS:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+	case LogicalTypeId::BLOB:
+	case LogicalTypeId::UUID:
+	case LogicalTypeId::ENUM:
+		return true;
+	case LogicalTypeId::VARCHAR:
+		return StringType::GetCollation(*this).empty();
+	case LogicalTypeId::STRUCT:
+		for (auto &child : StructType::GetChildTypes(*this)) {
+			if (!child.second.EqualValuesAreIdentical()) {
+				return false;
+			}
+		}
+		return true;
+	case LogicalTypeId::LIST:
+		return ListType::GetChildType(*this).EqualValuesAreIdentical();
+	case LogicalTypeId::ARRAY:
+		return ArrayType::GetChildType(*this).EqualValuesAreIdentical();
+	default:
+		return false;
+	}
+}
+
+bool LogicalType::HasPhysicalType() const {
+	return !TypeVisitor::Contains(*this, [](const LogicalType &type) {
+		switch (type.InternalType()) {
+		case PhysicalType::INVALID:
+			return true;
+		case PhysicalType::LIST:
+		case PhysicalType::STRUCT:
+		case PhysicalType::ARRAY:
+			if (!type.HasParameters()) {
+				return true;
+			}
+			// the visitor does not look at the child types of a VARIANT, which are those of its storage layout
+			return type.id() == LogicalTypeId::VARIANT &&
+			       StructType::GetChildTypes(type) != StructType::GetChildTypes(LogicalType::VARIANT());
+		default:
+			return false;
+		}
+	});
+}
+
 bool LogicalType::SupportsRegularUpdate() const {
 	switch (id()) {
 	case LogicalTypeId::LIST:
@@ -913,7 +1000,8 @@ bool LogicalType::SupportsRegularUpdate() const {
 	case LogicalTypeId::MAP:
 	case LogicalTypeId::UNION:
 	case LogicalTypeId::VARIANT:
-	case LogicalTypeId::GEOMETRY: // If geometry is shredded, its parts (lists/structs) can't be regularly updated.
+	case LogicalTypeId::GEOMETRY:  // If geometry is shredded, its parts (lists/structs) can't be regularly updated.
+	case LogicalTypeId::GEOGRAPHY: // Same shredded storage as geometry.
 		return false;
 	case LogicalTypeId::STRUCT:
 	case LogicalTypeId::TUPLE: {
@@ -1053,6 +1141,10 @@ static LogicalType CombineNumericTypes(const LogicalType &left, const LogicalTyp
 	// e.g. INTEGER and UINTEGER
 	// in this case we need to upcast to make sure the types fit
 
+	// no integer type holds both UHUGEINT and negative values, so casting to double is required
+	if (left.id() == LogicalTypeId::UHUGEINT || right.id() == LogicalTypeId::UHUGEINT) {
+		return LogicalType::DOUBLE;
+	}
 	if (left.id() == LogicalTypeId::BIGINT || right.id() == LogicalTypeId::UBIGINT) {
 		return LogicalType::HUGEINT;
 	}
@@ -1066,9 +1158,8 @@ static LogicalType CombineNumericTypes(const LogicalType &left, const LogicalTyp
 		return LogicalType::SMALLINT;
 	}
 
-	// No type is larger than (u)hugeint, so casting to double is required
-	// UHUGEINT is on the left because the enum is lower
-	if (left.id() == LogicalTypeId::UHUGEINT || right.id() == LogicalTypeId::HUGEINT) {
+	// No integer type is larger than hugeint, so casting to double is required
+	if (right.id() == LogicalTypeId::HUGEINT) {
 		return LogicalType::DOUBLE;
 	}
 	throw InternalException("Cannot combine these numeric types (%s & %s)", left.ToString(), right.ToString());
@@ -1313,6 +1404,8 @@ static idx_t GetLogicalTypeScore(const LogicalType &type) {
 		return 103;
 	case LogicalTypeId::GEOMETRY:
 		return 104;
+	case LogicalTypeId::GEOGRAPHY:
+		return 106;
 	// nested types
 	case LogicalTypeId::STRUCT:
 	case LogicalTypeId::TUPLE:
@@ -1396,19 +1489,11 @@ void LogicalType::Verify() const {
 		D_ASSERT(Decimal::IsValidWidthScale(DecimalType::GetWidth(*this), DecimalType::GetScale(*this)));
 		break;
 	case LogicalTypeId::STRUCT: {
-		// verify child types
+		// verify child types - names (including the empty name) must be unique
 		identifier_set_t child_names;
-		bool all_empty = true;
 		for (auto &entry : StructType::GetChildTypes(*this)) {
-			if (entry.first.empty()) {
-				D_ASSERT(all_empty);
-			} else {
-				// check for duplicate struct names
-				all_empty = false;
-				auto existing_entry = child_names.find(entry.first);
-				D_ASSERT(existing_entry == child_names.end());
-				child_names.insert(entry.first);
-			}
+			D_ASSERT(child_names.find(entry.first) == child_names.end());
+			child_names.insert(entry.first);
 			entry.second.Verify();
 		}
 		break;
@@ -1466,6 +1551,12 @@ void LogicalType::Serialize(Serializer &serializer) const {
 		return;
 	}
 
+	// GEOGRAPHY has no legacy representation, so it cannot be downgraded to older storage versions.
+	if (id() == LogicalTypeId::GEOGRAPHY && !serializer.ShouldSerialize(Geometry::GEOGRAPHY_VERSION_ADDED)) {
+		throw NotImplementedException("The GEOGRAPHY type cannot be written to a storage version older than %s",
+		                              GetStorageVersionName(Geometry::GEOGRAPHY_VERSION_ADDED, false));
+	}
+
 	// This is a UNBOUND type and we are writing to older storage.
 	// 1. try to default-bind into a concrete logical type, and serialize that
 	// 2. if that fails, serialize normally, in which case the UNBOUND_TYPE_INFO will try to
@@ -1503,6 +1594,28 @@ void LogicalType::Serialize(Serializer &serializer) const {
 		type_info = type_info_.get();
 	}
 	serializer.WritePropertyWithDefault<optional_ptr<const LogicalTypeInfo>>(101, "type_info", type_info);
+	// a STRUCT with only empty member names is read back as a TUPLE (see Deserialize), unless it is marked otherwise;
+	// readers before v2.1.0 do not skip the marker, such STRUCTs are not stored for them (see StorageManager)
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0) && id() == LogicalTypeId::STRUCT && type_info &&
+	    type_info->type == LogicalTypeInfoType::STRUCT_TYPE_INFO &&
+	    StructType::AllUnnamed(type_info->Cast<StructTypeInfo>().child_types)) {
+		serializer.WriteProperty<bool>(102, "is_tuple", false);
+	}
+}
+
+//! Whether a type cannot be used without its type info (the info holds the child types / members)
+static bool RequiresTypeInfo(LogicalTypeId id) {
+	switch (id) {
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP:
+	case LogicalTypeId::ARRAY:
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::UNION:
+	case LogicalTypeId::ENUM:
+		return true;
+	default:
+		return false;
+	}
 }
 
 LogicalType LogicalType::Deserialize(Deserializer &deserializer) {
@@ -1514,9 +1627,10 @@ LogicalType LogicalType::Deserialize(Deserializer &deserializer) {
 		return LogicalType::BLOB;
 	}
 
-	// Convert unnamed (non-empty) STRUCTs back to TUPLE
+	// Convert STRUCTs with only empty member names back to TUPLE (older versions store a TUPLE as such a STRUCT)
 	if (id == LogicalTypeId::STRUCT && type_info && type_info->type == LogicalTypeInfoType::STRUCT_TYPE_INFO &&
-	    StructType::AllUnnamed(type_info->Cast<StructTypeInfo>().child_types)) {
+	    StructType::AllUnnamed(type_info->Cast<StructTypeInfo>().child_types) &&
+	    deserializer.ReadPropertyWithExplicitDefault<bool>(102, "is_tuple", true)) {
 		id = LogicalTypeId::TUPLE;
 	}
 
@@ -1536,6 +1650,10 @@ LogicalType LogicalType::Deserialize(Deserializer &deserializer) {
 	    !result.HasParameters()) {
 		throw SerializationException("Failed to deserialize type %s: type info %s does not match the type",
 		                             EnumUtil::ToString(id), EnumUtil::ToString(info_type));
+	}
+	if (RequiresTypeInfo(id) && !result.HasParameters()) {
+		// the child types of these types are looked up in the type info without checking that it is there
+		throw SerializationException("Failed to deserialize type %s: missing type info", EnumUtil::ToString(id));
 	}
 	if (Geometry::IsSpatialGeometryType(result)) {
 		// This is a legacy geometry type, deserialize as geometry
@@ -1621,17 +1739,18 @@ static constexpr idx_t DecimalTypeInfoIndex(idx_t width, idx_t scale) {
 }
 
 LogicalType LogicalType::DECIMAL(uint32_t width, uint32_t scale) {
+	static constexpr uint32_t MAX_CACHED_WIDTH = 64;
 	// width 0 and scale > width stay constructible and are reported by IsComplete
 	D_ASSERT(width >= scale);
-	// the shared infos cover the fixed-size tiers: wide decimals have too many widths to share, and are rare
-	if (!Decimal::IsValidWidthScale(width, scale) || Decimal::IsWide(width)) {
+	// Include common widened intermediates, while bounding the number of immortal infos.
+	if (!Decimal::IsValidWidthScale(width, scale) || width > MAX_CACHED_WIDTH) {
 		return LogicalType(LogicalTypeId::DECIMAL, make_uniq<DecimalTypeInfo>(width, scale));
 	}
-	static constexpr idx_t TYPE_COUNT = DecimalTypeInfoIndex(Decimal::MAX_WIDTH_INT128, Decimal::MAX_WIDTH_INT128) + 1;
+	static constexpr idx_t TYPE_COUNT = DecimalTypeInfoIndex(MAX_CACHED_WIDTH, MAX_CACHED_WIDTH) + 1;
 	static const auto decimal_types = []() {
 		// Finish allocation before immortalizing any info so failed initialization releases partial allocations.
 		array<unique_ptr<LogicalTypeInfo>, TYPE_COUNT> infos;
-		for (uint32_t width = 1; width <= Decimal::MAX_WIDTH_INT128; width++) {
+		for (uint32_t width = 1; width <= MAX_CACHED_WIDTH; width++) {
 			for (uint32_t scale = 0; scale <= width; scale++) {
 				infos[DecimalTypeInfoIndex(width, scale)] = make_uniq<DecimalTypeInfo>(width, scale);
 			}
@@ -1737,10 +1856,6 @@ bool StructType::AllUnnamed(const child_list_t<LogicalType> &children) {
 }
 
 LogicalType LogicalType::STRUCT(child_list_t<LogicalType> children) {
-	if (StructType::AllUnnamed(children)) {
-		// a struct without any member names is a TUPLE
-		return LogicalType::TUPLE(std::move(children));
-	}
 	auto info = make_uniq<StructTypeInfo>(std::move(children));
 	return LogicalType(LogicalTypeId::STRUCT, std::move(info));
 }
@@ -1952,9 +2067,9 @@ PhysicalType EnumType::GetPhysicalType(const LogicalType &type) {
 // JSON Type
 //===--------------------------------------------------------------------===//
 LogicalType LogicalType::JSON() {
-	static const auto json_type = CreateImmortal(
-	    LogicalTypeId::VARCHAR, make_uniq<LogicalTypeInfo>(LogicalTypeInfoType::GENERIC_TYPE_INFO, JSON_TYPE_NAME));
-	return json_type;
+	static const NoDestructor<LogicalType> json_type(CreateImmortal(
+	    LogicalTypeId::VARCHAR, make_uniq<LogicalTypeInfo>(LogicalTypeInfoType::GENERIC_TYPE_INFO, JSON_TYPE_NAME)));
+	return *json_type;
 }
 
 bool LogicalType::IsJSONType() const {
@@ -2145,8 +2260,27 @@ LogicalType LogicalType::GEOMETRY(const CoordinateReferenceSystem &crs) {
 	return LogicalType(LogicalTypeId::GEOMETRY, std::move(info));
 }
 
+LogicalType LogicalType::GEOGRAPHY() {
+	return LogicalType(LogicalTypeId::GEOGRAPHY);
+}
+
+LogicalType LogicalType::GEOGRAPHY(const string &crs) {
+	if (crs.empty()) {
+		return LogicalType::GEOGRAPHY();
+	}
+	auto info = make_uniq<GeoTypeInfo>();
+	info->crs = CoordinateReferenceSystem(crs);
+	return LogicalType(LogicalTypeId::GEOGRAPHY, std::move(info));
+}
+
+LogicalType LogicalType::GEOGRAPHY(const CoordinateReferenceSystem &crs) {
+	auto info = make_uniq<GeoTypeInfo>();
+	info->crs = crs;
+	return LogicalType(LogicalTypeId::GEOGRAPHY, std::move(info));
+}
+
 bool GeoType::HasCRS(const LogicalType &type) {
-	D_ASSERT(type.id() == LogicalTypeId::GEOMETRY);
+	D_ASSERT(type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::GEOGRAPHY);
 	auto &info = type.GetTypeInfo();
 	if (info.type != LogicalTypeInfoType::GEO_TYPE_INFO) {
 		// a GEOMETRY type without geo type info has no CRS - this can happen when an alias is set on a geometry
@@ -2159,7 +2293,7 @@ bool GeoType::HasCRS(const LogicalType &type) {
 }
 
 const CoordinateReferenceSystem &GeoType::GetCRS(const LogicalType &type) {
-	D_ASSERT(type.id() == LogicalTypeId::GEOMETRY);
+	D_ASSERT(type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::GEOGRAPHY);
 	auto &info = type.GetTypeInfo();
 	if (info.type != LogicalTypeInfoType::GEO_TYPE_INFO) {
 		throw InternalException("Geometry type has no CRS information");
@@ -2203,16 +2337,16 @@ static LogicalType TryDefaultBindTypeExpression(const ParsedExpression &expr) {
 	auto &name = type_expr.GetTypeName();
 	auto &args = type_expr.GetChildren();
 
-	vector<pair<string, Value>> bound_args;
+	vector<TypeArgument> bound_args;
 	for (auto &arg : args) {
 		switch (arg->GetExpressionType()) {
 		case ExpressionType::TYPE: {
 			auto type = TryDefaultBindTypeExpression(*arg);
-			bound_args.emplace_back(arg->GetAlias().GetIdentifierName(), Value::TYPE(type));
+			bound_args.emplace_back(arg->GetAlias(), Value::TYPE(type));
 		} break;
 		case ExpressionType::VALUE_CONSTANT: {
 			auto &const_expr = arg->Cast<ConstantExpression>();
-			bound_args.emplace_back(arg->GetAlias().GetIdentifierName(), const_expr.GetLiteral().ToValue());
+			bound_args.emplace_back(arg->GetAlias(), const_expr.GetLiteral().ToValue());
 		} break;
 		default:
 			throw InvalidInputException("Cannot default bind unbound type with non-type, non-expression parameter");

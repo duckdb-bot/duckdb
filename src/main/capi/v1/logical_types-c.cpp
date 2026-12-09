@@ -118,12 +118,7 @@ duckdb_logical_type duckdb_create_struct_type(duckdb_logical_type *member_types_
 		for (idx_t i = 0; i < member_count; i++) {
 			members.emplace_back(make_pair(member_names[i], *member_types[i]));
 		}
-		// an unnamed (empty member names) struct is a TUPLE - construct it as such so it is treated canonically
-		auto struct_type = duckdb::LogicalType::STRUCT(members);
-		if (duckdb::StructType::IsUnnamed(struct_type)) {
-			struct_type = duckdb::LogicalType::TUPLE(std::move(members));
-		}
-		duckdb::LogicalType *mtype = new duckdb::LogicalType(std::move(struct_type));
+		duckdb::LogicalType *mtype = new duckdb::LogicalType(duckdb::LogicalType::STRUCT(std::move(members)));
 		return reinterpret_cast<duckdb_logical_type>(mtype);
 	} catch (...) {
 		return nullptr;
@@ -438,7 +433,8 @@ duckdb_state duckdb_register_logical_type(duckdb_connection connection, duckdb_l
 }
 
 char *duckdb_geometry_type_get_crs(duckdb_logical_type type) {
-	if (!AssertLogicalTypeId(type, duckdb::LogicalTypeId::GEOMETRY)) {
+	if (!AssertLogicalTypeId(type, duckdb::LogicalTypeId::GEOMETRY) &&
+	    !AssertLogicalTypeId(type, duckdb::LogicalTypeId::GEOGRAPHY)) {
 		return nullptr;
 	}
 	auto &logical_type = *(reinterpret_cast<duckdb::LogicalType *>(type));

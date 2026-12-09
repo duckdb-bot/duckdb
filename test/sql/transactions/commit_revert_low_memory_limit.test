@@ -26,6 +26,9 @@ INSERT INTO mem.p SELECT i, repeat(md5(i::VARCHAR), 32), repeat(md5(i::VARCHAR),
 statement ok
 SET memory_limit = '4MB'
 
+statement ok
+SET VARIABLE usage_before_commit = (SELECT sum(memory_usage_bytes) FROM duckdb_memory())
+
 # the commit fails after its undo buffer is committed, and the revert scans the appended rows
 statement ok
 SET debug_force_commit_failure = true
@@ -33,7 +36,13 @@ SET debug_force_commit_failure = true
 statement error
 COMMIT
 ----
-Forced commit failure
+Failed to commit: Forced commit failure
+
+# the rows of the failed commit hold no buffer memory any more, and the pool is within its limit again
+query II
+SELECT sum(memory_usage_bytes) <= 4000000, sum(memory_usage_bytes) < getvariable('usage_before_commit') FROM duckdb_memory()
+----
+true	true
 
 statement ok
 SET debug_force_commit_failure = false

@@ -631,13 +631,21 @@ class AllocationCache {
 		alignas(64) atomic<idx_t> count {0};
 	};
 
+	//! A size class. Its bucket is created when the first buffer of the size is returned
+	struct BucketSlot {
+		optional_ptr<Bucket> Get() const {
+			return created.load(std::memory_order_acquire) ? bucket.get() : nullptr;
+		}
+
+		atomic<bool> created {false};
+		mutex create_lock;
+		unique_ptr<Bucket> bucket;
+	};
+
 public:
 	AllocationCache(Allocator &allocator, idx_t block_size, idx_t pool_size)
 	    : allocator(allocator), block_size(block_size), first_pool_shift(CountZeros<idx_t>::Trailing(block_size) + 1),
 	      shard_count(AllocatorShardCount()) {
-		for (auto &bucket : buckets) {
-			bucket = make_uniq<Bucket>(shard_count);
-		}
 		const auto budget = pool_size / POOL_BUDGET_DIVISOR;
 		idx_t class_count = 0;
 		for (auto shift = first_pool_shift; shift <= MAX_SHIFT; shift++) {
@@ -782,8 +790,12 @@ public:
 	}
 	data_ptr_t TryAllocate(idx_t size) {
 		D_ASSERT(SupportsSize(size));
+		auto bucket_ptr = buckets[CountZeros<idx_t>::Trailing(size) - MIN_SHIFT].Get();
+		if (!bucket_ptr) {
+			return nullptr;
+		}
+		auto &bucket = *bucket_ptr;
 		const auto shard = LocalShard();
-		auto &bucket = *buckets[CountZeros<idx_t>::Trailing(size) - MIN_SHIFT];
 		data_ptr_t pointer;
 		if (bucket.queues.Get(shard).TryDequeue(pointer)) {
 			bucket.count.fetch_sub(1, std::memory_order_relaxed);
@@ -848,7 +860,11 @@ public:
 		}
 		// Fallback reuse remains available, but its physical placement is unknown.
 		const auto shard = LocalShard();
-		auto &bucket = *buckets[CountZeros<idx_t>::Trailing(size) - MIN_SHIFT];
+		auto bucket_ptr = GetOrCreateBucket(size);
+		if (!bucket_ptr) {
+			return false;
+		}
+		auto &bucket = *bucket_ptr;
 		const auto capacity = MaxValue<idx_t>(MAX_CACHED_BYTES_PER_BUCKET / size, 1);
 		if (bucket.count.fetch_add(1, std::memory_order_relaxed) < capacity) {
 			try {
@@ -880,9 +896,20 @@ public:
 			}
 		}
 		for (idx_t i = 0; i < buckets.size(); i++) {
-			bytes += Reclaimable(*buckets[i], idle_before) * (static_cast<idx_t>(1) << (MIN_SHIFT + i));
+			if (auto bucket = buckets[i].Get()) {
+				bytes += Reclaimable(*bucket, idle_before) * (static_cast<idx_t>(1) << (MIN_SHIFT + i));
+			}
 		}
 		return bytes;
+	}
+
+	//! The size classes whose bucket exists
+	idx_t GetBucketCount() const {
+		idx_t count = 0;
+		for (auto &slot : buckets) {
+			count += slot.Get() ? 1 : 0;
+		}
+		return count;
 	}
 
 	// Maintenance is serialized by BlockAllocator; allocation and return never take that lock.
@@ -902,7 +929,11 @@ public:
 			freed += discarded * pool.block_size;
 		}
 		for (idx_t i = buckets.size(); i > 0 && freed < byte_limit; i--) {
-			auto &bucket = *buckets[i - 1];
+			auto bucket_ptr = buckets[i - 1].Get();
+			if (!bucket_ptr) {
+				continue;
+			}
+			auto &bucket = *bucket_ptr;
 			const auto size = (static_cast<idx_t>(1) << (MIN_SHIFT + i - 1));
 			// A snapshot bounds the work even if producers continue returning buffers.
 			auto remaining = Reclaimable(bucket, idle_before);
@@ -979,6 +1010,23 @@ private:
 	idx_t LocalShard() const {
 		return BlockAllocator::GetLocalShard(shard_count);
 	}
+	//! Returns nullptr when the queues of a new bucket cannot be allocated
+	optional_ptr<Bucket> GetOrCreateBucket(idx_t size) {
+		auto &slot = buckets[CountZeros<idx_t>::Trailing(size) - MIN_SHIFT];
+		if (auto bucket = slot.Get()) {
+			return bucket;
+		}
+		try {
+			lock_guard<mutex> guard(slot.create_lock);
+			if (!slot.created.load(std::memory_order_relaxed)) {
+				slot.bucket = make_uniq<Bucket>(shard_count);
+				slot.created.store(true, std::memory_order_release);
+			}
+		} catch (...) {
+			return nullptr;
+		}
+		return slot.bucket.get();
+	}
 
 	Allocator &allocator;
 	const idx_t block_size;
@@ -992,8 +1040,12 @@ private:
 	atomic<int64_t> live_padding {0};
 	idx_t rounded_pool_count = 0;
 	vector<unique_ptr<BlockAllocatorPool>> pools;
-	array<unique_ptr<Bucket>, MAX_SHIFT - MIN_SHIFT + 1> buckets;
+	array<BucketSlot, MAX_SHIFT - MIN_SHIFT + 1> buckets;
 };
+
+idx_t BlockAllocator::GetAllocationCacheBucketCount() const {
+	return allocation_cache->GetBucketCount();
+}
 
 idx_t BlockAllocatorPool::GetGuardBlockCount() const {
 	// Power-of-two blocks of at least 64 KiB align to all supported OS page sizes.

@@ -849,14 +849,17 @@ format_venv:
 	@$(FORMAT_PYTHON) -m pip show clang_format >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install clang_format==11.0.1
 
 # Venv holding capigen (the C API generator) and the formatters it needs, pinned by api_spec/pyproject.toml
+# format_venv may have created the venv with the pip of the Python installation, which can be too old to install a
+# dependency group, so pip is upgraded whenever capigen is installed
 .PHONY: capigen_venv
 capigen_venv:
 	@if [ ! -x "$(CAPIGEN_PYTHON)" ]; then \
 		mkdir -p "$(dir $(CAPIGEN_VENV))" && \
-		$(PYTHON) -m venv "$(CAPIGEN_VENV)" && \
-		$(CAPIGEN_PYTHON) -m pip install -U pip; \
+		$(PYTHON) -m venv "$(CAPIGEN_VENV)"; \
 	fi
-	@$(CAPIGEN_PYTHON) -m pip show capigen >/dev/null 2>&1 || $(CAPIGEN_PYTHON) -m pip install --group api_spec/pyproject.toml:generate
+	@$(CAPIGEN_PYTHON) -m pip show capigen >/dev/null 2>&1 || \
+		{ $(CAPIGEN_PYTHON) -m pip install -U pip && \
+		$(CAPIGEN_PYTHON) -m pip install --group api_spec/pyproject.toml:generate; }
 
 benchmark:
 	mkdir -p ./build/release && \

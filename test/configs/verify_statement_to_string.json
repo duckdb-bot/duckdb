@@ -10,7 +10,8 @@
         "test/sql/binder/empty_column_alias.test",
         "test/sql/subquery/scalar/array_order_subquery.test",
         "test/fuzzer/duckfuzz/list_try_cast.test",
-        "test/fuzzer/duckfuzz/vector_size_out_of_range.test"
+        "test/fuzzer/duckfuzz/vector_size_out_of_range.test",
+        "test/sql/pivot/pivot_empty_group_name.test"
       ]
     },
     {

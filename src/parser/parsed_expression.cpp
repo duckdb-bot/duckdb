@@ -107,7 +107,7 @@ static bool IsValidOperator(ExpressionType type, idx_t child_count) {
 	}
 }
 
-void ParsedExpression::VerifyDeserialized() {
+void ParsedExpression::VerifyDeserialized(const Deserializer &deserializer) {
 	auto invalid = [&](const string &reason) {
 		return SerializationException("Failed to deserialize %s expression: %s",
 		                              EnumUtil::ToString(GetExpressionClass()), reason);
@@ -121,6 +121,10 @@ void ParsedExpression::VerifyDeserialized() {
 	case ExpressionClass::COLUMN_REF:
 		if (Cast<ColumnRefExpression>().ColumnNames().empty()) {
 			throw invalid("no column names");
+		}
+		if (deserializer.AllowsEmptyColumnNames()) {
+			// a stored expression can name a column or a lambda parameter that an older version let be empty
+			break;
 		}
 		for (auto &column_name : Cast<ColumnRefExpression>().ColumnNames()) {
 			if (column_name.empty()) {

@@ -2949,6 +2949,7 @@ struct ToSpatialGeometryState {
 	bool root_hasz = false;
 	bool root_hasm = false;
 	bool root_bbox = false;
+	bool zero_m_only_range = false;
 	uint32_t required_size = 0;
 };
 
@@ -3121,7 +3122,10 @@ static void ToSpatialGeometryConvert(ToSpatialGeometryState &state, FixedSizeBlo
 			writer.Write<float>(DoubleToFloatDown(state.extent.z_min));
 			writer.Write<float>(DoubleToFloatUp(state.extent.z_max));
 		}
-		if (state.root_hasm) {
+		if (state.root_hasm && state.zero_m_only_range && !state.root_hasz) {
+			writer.Write<float>(0);
+			writer.Write<float>(0);
+		} else if (state.root_hasm) {
 			writer.Write<float>(DoubleToFloatDown(state.extent.m_min));
 			writer.Write<float>(DoubleToFloatUp(state.extent.m_max));
 		}
@@ -3204,8 +3208,10 @@ static void ToSpatialGeometryConvert(ToSpatialGeometryState &state, FixedSizeBlo
 	}
 }
 
-void Geometry::ToSpatialGeometry(const string_t &source, string_t &target, Vector &vector) {
+void Geometry::ToSpatialGeometry(const string_t &source, string_t &target, Vector &vector,
+                                 const bool zero_m_only_range) {
 	ToSpatialGeometryState state;
+	state.zero_m_only_range = zero_m_only_range;
 	state.reader = BlobReader(source.GetData(), static_cast<uint32_t>(source.GetSize()));
 
 	ToSpatialGeometryAnalyze(state);
@@ -3222,16 +3228,17 @@ void Geometry::ToSpatialGeometry(const string_t &source, string_t &target, Vecto
 	target = blob;
 }
 
-void Geometry::ToSpatialGeometry(const Vector &source, Vector &target, idx_t count) {
+void Geometry::ToSpatialGeometry(const Vector &source, Vector &target, idx_t count, const bool zero_m_only_range) {
 	UnaryExecutor::Execute<string_t, string_t>(source, target, count, [&](const string_t &source) {
 		string_t result;
-		ToSpatialGeometry(source, result, target);
+		ToSpatialGeometry(source, result, target, zero_m_only_range);
 		return result;
 	});
 }
 
-void Geometry::ToSpatialGeometry(const string_t &source, string &target) {
+void Geometry::ToSpatialGeometry(const string_t &source, string &target, const bool zero_m_only_range) {
 	ToSpatialGeometryState state;
+	state.zero_m_only_range = zero_m_only_range;
 	state.reader = BlobReader(source.GetData(), static_cast<uint32_t>(source.GetSize()));
 
 	ToSpatialGeometryAnalyze(state);

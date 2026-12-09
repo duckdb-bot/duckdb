@@ -77,6 +77,9 @@ public:
 	bool owns_data;
 	//! Storage version that the ART was created in, used for backwards compatible key generation
 	StorageVersion storage_version;
+	//! Row IDs that a delete removed by the key of the former spatial extension. A delete that is reverted gives
+	//! the row that key back.
+	unordered_set<row_t> extension_key_row_ids;
 
 public:
 	//! Try to initialize a scan on the ART with the given expression and filter.
@@ -114,10 +117,11 @@ public:
 	//! Insert a chunk and verify constraint violations (generates keys and calls InsertKeys which does the
 	//! verification).
 	ErrorData Insert(IndexLock &l, DataChunk &data, Vector &row_ids, IndexAppendInfo &info) override DUCKDB_REQUIRES(l);
-	//! Insert keys and row_ids into ART and verify constraint violations.
+	//! Insert keys and row_ids into ART and verify constraint violations. With skip_existing_rows a row that the
+	//! ART already holds under its key is left out, and its key is cleared.
 	ErrorData InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys,
 	                     idx_t count, const DeleteIndexInfo &delete_info, IndexAppendMode append_mode,
-	                     optional_ptr<DataChunk> chunk = nullptr);
+	                     optional_ptr<DataChunk> chunk = nullptr, bool skip_existing_rows = false);
 
 	//! Verify that data can be appended to the index without a constraint violation.
 	void VerifyAppend(DataChunk &chunk, IndexAppendInfo &info, optional_ptr<ConflictManager> manager) override
@@ -127,10 +131,12 @@ public:
 	idx_t TryDelete(IndexLock &state, DataChunk &entries, Vector &row_identifiers,
 	                optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) override
 	    DUCKDB_REQUIRES(state);
-	//! Delete keys and row_ids from the ART.
+	//! Delete keys and row_ids from the ART. A row whose key is not found is deleted by its other key, if any.
 	idx_t DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys, idx_t count,
 	                 optional_ptr<SelectionVector> deleted_sel = nullptr,
-	                 optional_ptr<SelectionVector> non_deleted_sel = nullptr);
+	                 optional_ptr<SelectionVector> non_deleted_sel = nullptr,
+	                 optional_ptr<unsafe_vector<ARTKey>> other_keys = nullptr,
+	                 optional_ptr<vector<idx_t>> other_key_rows = nullptr);
 
 	//! Reset all ART storage.
 	void ResetStorage(IndexLock &index_lock) override DUCKDB_REQUIRES(index_lock);
@@ -173,6 +179,18 @@ public:
 	//! Returns true if this ART may hold GEOMETRY keys in the legacy pre-v1.5.0 encoding,
 	//! which key generation cannot reproduce byte-identically.
 	bool HasLegacyGeometryKeys() const;
+	//! Returns true if this ART may hold GEOMETRY keys that the former spatial extension wrote. For a value with M
+	//! and without Z they differ from the keys that key generation builds.
+	bool HasExtensionGeometryKeys() const;
+	//! Two rows of such an ART can have one generated key, so the copies with its removed rows hold several rows
+	//! per key.
+	bool RemovedRowsShareKeys() const override;
+	//! Replaces the generated key of a row by the key of the former spatial extension, if a delete removed the row by
+	//! that key before.
+	void RestoreExtensionKeys(ArenaAllocator &allocator, DataChunk &input, const Vector &row_ids,
+	                          unsafe_vector<ARTKey> &keys);
+	//! Generates the keys that the former spatial extension wrote for the input.
+	void GenerateExtensionKeys(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) const;
 
 	//! Verifies the nodes.
 	void Verify(IndexLock &l) override DUCKDB_REQUIRES(l);
@@ -209,7 +227,8 @@ private:
 
 	string GenerateErrorKeyName(DataChunk &input, idx_t row) const;
 	string GenerateConstraintErrorMessage(VerifyExistenceType verify_type, const string &key_name) const;
-	void VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo delete_index_info,
+	//! Returns true if the leaf holds a row that is not deleted, which is then added to the manager.
+	bool VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo delete_index_info,
 	                ConflictManager &manager, optional_idx &conflict_idx, idx_t i) const;
 	void VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictManager &manager) override
 	    DUCKDB_EXCLUDES(lock);

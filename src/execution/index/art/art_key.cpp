@@ -63,7 +63,8 @@ void ARTKey::CreateARTKey(ArenaAllocator &allocator, ARTKey &key, const char *va
 	ARTKey::CreateARTKey(allocator, key, string_t(value, UnsafeNumericCast<uint32_t>(strlen(value))));
 }
 
-ARTKey ARTKey::CreateKey(ArenaAllocator &allocator, Value &value, StorageVersion storage_version) {
+ARTKey ARTKey::CreateKey(ArenaAllocator &allocator, Value &value, StorageVersion storage_version,
+                         const bool zero_m_only_range) {
 	const auto &type = value.type();
 	D_ASSERT(type.InternalType() == value.type().InternalType());
 
@@ -71,7 +72,7 @@ ARTKey ARTKey::CreateKey(ArenaAllocator &allocator, Value &value, StorageVersion
 	    (storage_version == StorageVersion::INVALID || (storage_version < StorageVersion::V1_5_0))) {
 		// Convert to old-style geometry for older storage versions.
 		string buffer;
-		Geometry::ToSpatialGeometry(value.GetValueUnsafe<string>(), buffer);
+		Geometry::ToSpatialGeometry(value.GetValueUnsafe<string>(), buffer, zero_m_only_range);
 		return ARTKey::CreateARTKey(allocator, string_t(buffer));
 	}
 

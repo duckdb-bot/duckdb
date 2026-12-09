@@ -11,6 +11,7 @@
 #include "duckdb/common/optional.hpp"
 #include "duckdb/execution/index/art/art_key.hpp"
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/execution/index/art/iterator.hpp"
 #include "duckdb/execution/index/art/const_prefix_handle.hpp"
 #include "duckdb/execution/index/art/node_handle.hpp"
 #include "duckdb/execution/index/art/prefix_handle.hpp"
@@ -395,12 +396,30 @@ private:
 		for (auto &delete_index : *delete_index_info.delete_indexes) {
 			auto &delete_art = delete_index.get().Cast<ART>();
 			auto delete_leaf_ptr = Lookup(delete_art, delete_art.root_ptr, key, 0);
-			if (!delete_leaf_ptr || delete_leaf_ptr.Get().GetType() != NType::LEAF_INLINED) {
+			if (!delete_leaf_ptr) {
 				continue;
 			}
-			auto deleted_row_id = ARTKey::CreateARTKey<row_t>(arena, delete_leaf_ptr.Get().GetRowId());
-			if (LookupInLeaf(art, gate_ptr, deleted_row_id)) {
-				return true;
+			if (delete_leaf_ptr.Get().GetType() == NType::LEAF_INLINED) {
+				auto deleted_row_id = ARTKey::CreateARTKey<row_t>(arena, delete_leaf_ptr.Get().GetRowId());
+				if (LookupInLeaf(art, gate_ptr, deleted_row_id)) {
+					return true;
+				}
+				continue;
+			}
+			if (!delete_art.RemovedRowsShareKeys()) {
+				continue;
+			}
+			// A delete ART whose rows can share a key holds several row IDs for the key.
+			Iterator it(delete_art);
+			it.FindMinimum(delete_leaf_ptr.Get());
+			ARTKey empty_key = ARTKey();
+			set<row_t> deleted_row_ids;
+			RowIdSetOutput output(deleted_row_ids, NumericLimits<idx_t>().Maximum());
+			it.Scan(empty_key, output, false);
+			for (const auto row_id : deleted_row_ids) {
+				if (LookupInLeaf(art, gate_ptr, ARTKey::CreateARTKey<row_t>(arena, row_id))) {
+					return true;
+				}
 			}
 		}
 		return false;
@@ -428,10 +447,10 @@ private:
 
 				// The row ID has changed.
 				// Thus, the local index has a newer (local) row ID, and this is a constraint violation.
-				D_ASSERT(delete_leaf_ptr.Get().GetType() == NType::LEAF_INLINED);
-				auto deleted_row_id = delete_leaf_ptr.Get().GetRowId();
-				auto this_row_id = node_ptr.GetRowId();
-				if (deleted_row_id != this_row_id) {
+				// A delete ART whose rows can share a key holds several row IDs for the key.
+				D_ASSERT(delete_leaf_ptr.Get().GetType() == NType::LEAF_INLINED || delete_art.RemovedRowsShareKeys());
+				auto this_row_id = ARTKey::CreateARTKey<row_t>(arena, node_ptr.GetRowId());
+				if (!LookupInLeaf(delete_art, delete_leaf_ptr.Get(), this_row_id)) {
 					continue;
 				}
 

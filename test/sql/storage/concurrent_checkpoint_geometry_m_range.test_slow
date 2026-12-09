@@ -1,0 +1,231 @@
+# name: test/sql/storage/concurrent_checkpoint_geometry_m_range.test_slow
+# description: Rows of an index of the former spatial extension are deleted and inserted while a checkpoint runs
+# group: [storage]
+
+# data/storage/spatial_geo.db was created with DuckDB v1.4.3 and the spatial extension. Its unique index holds keys
+# with a zero M range for values with M and without Z, while the keys that are generated for a row hold the range
+require exact_vector_size 2048
+
+statement ok
+COPY (SELECT content FROM read_blob('{DATA_DIR}/storage/spatial_geo.db')) TO '{TEST_DIR}/concurrent_checkpoint_geometry_m_range.db' (FORMAT BLOB)
+
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_geometry_m_range.db' AS spatial
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+# the checkpoint waits before it writes any table, so the index records removed rows in a delta meanwhile
+statement ok
+SET debug_checkpoint_sleep_ms=3000
+
+concurrentloop threadid 0 3
+
+# thread 2 is a reader that needs the state from before the insert below, so that this is a concurrent checkpoint
+onlyif threadid=2
+statement ok
+BEGIN TRANSACTION
+
+onlyif threadid=2
+query I
+SELECT COUNT(*) FROM spatial.t_all_types
+----
+28
+
+sleep 300 millisecond
+
+onlyif threadid=0
+statement ok
+INSERT INTO spatial.t_all_types VALUES (100, 'POINT (100 100)')
+
+onlyif threadid=0
+statement ok
+CHECKPOINT spatial
+
+sleep 700 millisecond
+
+# a row of the extension is deleted and its value inserted again
+onlyif threadid=1
+statement ok
+DELETE FROM spatial.t_all_types WHERE id = 7
+
+onlyif threadid=1
+statement ok
+INSERT INTO spatial.t_all_types VALUES (107, 'LINESTRING M (1 2 4, 4 5 7)')
+
+onlyif threadid=1
+statement error
+INSERT INTO spatial.t_all_types VALUES (207, 'LINESTRING M (1 2 4, 4 5 7)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+# rows of the extension with and without an M range in their key are deleted
+onlyif threadid=1
+statement ok
+DELETE FROM spatial.t_all_types WHERE id IN (8, 11, 15)
+
+# a row of the extension that is still there is a duplicate
+onlyif threadid=1
+statement error
+INSERT INTO spatial.t_all_types VALUES (119, 'MULTILINESTRING M ((1 2 4, 3 4 6), (5 6 8, 7 8 10))')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+# a row that was inserted during the checkpoint is deleted
+onlyif threadid=1
+statement ok
+INSERT INTO spatial.t_all_types VALUES (130, 'POLYGON M ((10 20 40, 30 40 60, 50 60 80, 10 20 40))')
+
+onlyif threadid=1
+statement ok
+DELETE FROM spatial.t_all_types WHERE id = 130
+
+sleep 4000 millisecond
+
+onlyif threadid=2
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+SET debug_checkpoint_sleep_ms=0
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+107
+
+query I
+SELECT count(*) FROM spatial.t_all_types WHERE g IN ('POLYGON M ((1 2 4, 3 4 6, 5 6 8, 1 2 4))'::GEOMETRY, 'MULTIPOINT M (1 2 4, 3 4 6, 5 6 8)'::GEOMETRY, 'LINESTRING ZM (1 2 3 4, 4 5 6 7)'::GEOMETRY, 'POLYGON M ((10 20 40, 30 40 60, 50 60 80, 10 20 40))'::GEOMETRY)
+----
+0
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'MULTILINESTRING M ((1 2 4, 3 4 6), (5 6 8, 7 8 10))'::GEOMETRY
+----
+19
+
+query I
+SELECT count(*) FROM spatial.t_all_types
+----
+26
+
+statement ok
+CHECKPOINT spatial
+
+statement ok
+DETACH spatial
+
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_geometry_m_range.db' AS spatial
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+107
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'MULTILINESTRING M ((1 2 4, 3 4 6), (5 6 8, 7 8 10))'::GEOMETRY
+----
+19
+
+statement ok
+DELETE FROM spatial.t_all_types
+
+query I
+SELECT count(*) FROM spatial.t_all_types
+----
+0
+
+statement ok
+DETACH spatial
+
+# data/storage/spatial_geo_v2_0_1_m_rows.db.gz is a copy of that file into which DuckDB 2.0.1 inserted a second row
+# with the value of row 7. Both rows are deleted while a checkpoint runs
+unzip data/storage/spatial_geo_v2_0_1_m_rows.db.gz {TEST_DIR}/concurrent_checkpoint_geometry_m_range_mixed.db
+
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_geometry_m_range_mixed.db' AS mixed
+
+statement ok
+SET debug_checkpoint_sleep_ms=3000
+
+concurrentloop threadid 0 3
+
+onlyif threadid=2
+statement ok
+BEGIN TRANSACTION
+
+onlyif threadid=2
+query I
+SELECT COUNT(*) FROM mixed.t_all_types
+----
+31
+
+sleep 300 millisecond
+
+onlyif threadid=0
+statement ok
+INSERT INTO mixed.t_all_types VALUES (100, 'POINT (100 100)')
+
+onlyif threadid=0
+statement ok
+CHECKPOINT mixed
+
+sleep 700 millisecond
+
+onlyif threadid=1
+statement ok
+DELETE FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+
+onlyif threadid=1
+statement ok
+INSERT INTO mixed.t_all_types VALUES (207, 'LINESTRING M (1 2 4, 4 5 7)')
+
+onlyif threadid=1
+statement error
+INSERT INTO mixed.t_all_types VALUES (208, 'LINESTRING M (1 2 4, 4 5 7)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+sleep 4000 millisecond
+
+onlyif threadid=2
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+SET debug_checkpoint_sleep_ms=0
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+207
+
+query I
+SELECT count(*) FROM mixed.t_all_types WHERE id IN (7, 107)
+----
+0
+
+statement ok
+CHECKPOINT mixed
+
+statement ok
+DETACH mixed
+
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_geometry_m_range_mixed.db' AS mixed
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+207
+
+statement ok
+DELETE FROM mixed.t_all_types
+
+statement ok
+DETACH mixed

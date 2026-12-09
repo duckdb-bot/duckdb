@@ -354,6 +354,13 @@ void ParseStateParameters(const Value &parameters, vector<LogicalType> &argument
 // parses an ORDER BY spec (a list of {column, order} structs) - shared by the re-bind path and to_aggregate_state
 void ParseOrderBys(const Value &order_value, idx_t column_count, vector<SortedAggregateStateOrder> &orders);
 
+//! A client can give any type the name of an exported state. Such a type does not say which aggregate it belongs to
+[[noreturn]] void ThrowNotAnExportedState(BoundSimpleFunction &function) {
+	throw BinderException("Can only %s the exported state of an aggregate, not a type that only has the name "
+	                      "AGGREGATE_STATE",
+	                      function.GetName());
+}
+
 unique_ptr<ExportAggregateBindData> BindAggregateStateInternal(FunctionBinder &function_binder,
                                                                BoundSimpleFunction &function,
                                                                vector<unique_ptr<Expression>> &arguments) {
@@ -365,6 +372,9 @@ unique_ptr<ExportAggregateBindData> BindAggregateStateInternal(FunctionBinder &f
 	//
 	// now we can look up the function in the catalog again and bind it
 	auto ext_info = arg_return_type.GetExtensionInfo();
+	if (!ext_info) {
+		ThrowNotAnExportedState(function);
+	}
 	auto entry = ext_info->properties.find("function_name");
 	if (entry == ext_info->properties.end() || entry->second.type().id() != LogicalTypeId::VARCHAR ||
 	    entry->second.IsNull()) {
@@ -418,6 +428,11 @@ unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 	auto &arguments = input.GetArguments();
 	auto function_binder = input.NestedFunctionBinder();
 	auto bind_data = BindAggregateStateInternal(function_binder, bound_function, arguments);
+	if (arguments.size() == 2 && arguments[1]->GetReturnType().IsAggregateState() &&
+	    !arguments[1]->GetReturnType().GetExtensionInfo()) {
+		// the second argument of combine has the name of a state and was not exported from an aggregate either
+		ThrowNotAnExportedState(bound_function);
+	}
 
 	// combine - both arguments must be aggregate states of the same function with the same signature
 	// the states hold collated values, so states built under different collations cannot be combined

@@ -813,6 +813,14 @@ void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> com
 	}
 }
 
+void LocalStorage::VerifyForeignKeys() {
+	for (auto &storage : table_manager.GetEntries()) {
+		if (!storage->is_dropped) {
+			storage->table_ref.get().VerifyAppendedForeignKeys(transaction, *storage);
+		}
+	}
+}
+
 void LocalStorage::Rollback() {
 	// rollback local storage
 	// after this, the local storage is no longer required and can be cleared

@@ -228,6 +228,16 @@ static void RevertCommitState(unique_ptr<StorageCommitState> &commit_state) noex
 	}
 }
 
+ErrorData DuckTransaction::VerifyForeignKeys(ClientContext &context) noexcept {
+	try {
+		storage->VerifyForeignKeys();
+		undo_buffer.VerifyDeletedForeignKeys(context.GetContext());
+	} catch (std::exception &ex) {
+		return ErrorData(ex);
+	}
+	return ErrorData();
+}
+
 ErrorData DuckTransaction::AppendLocalStorage(ClientContext &context, AttachedDatabase &db,
                                               unique_ptr<StorageCommitState> &commit_state) noexcept {
 	ErrorData error_data;

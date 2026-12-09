@@ -168,6 +168,8 @@ private:
 	atomic<transaction_t> lowest_remaining_start;
 	//! The last commit timestamp
 	atomic<transaction_t> last_commit;
+	//! The timestamp of the last commit with changes that has ended, whether it succeeded or failed
+	atomic<transaction_t> last_change_commit;
 	//! The currently active checkpoint, zero when none is running
 	atomic<idx_t> active_checkpoint;
 	//! Source of checkpoint identities

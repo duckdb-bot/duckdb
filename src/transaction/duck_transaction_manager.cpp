@@ -55,6 +55,7 @@ DuckTransactionManager::DuckTransactionManager(AttachedDatabase &db) : Transacti
 	current_start_timestamp = SYSTEM_TRANSACTION_TIMESTAMP + 1;
 	lowest_remaining_start = current_start_timestamp;
 	last_commit = SYSTEM_TRANSACTION_TIMESTAMP;
+	last_change_commit = SYSTEM_TRANSACTION_TIMESTAMP;
 	// transaction ID starts very high:
 	// it should be much higher than the current start timestamp
 	// if transaction_id < start_timestamp for any set of active transactions
@@ -466,6 +467,10 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		held_commit_lock = db.GetStorageManager().GetCommitLock();
 		// a commit that failed while we waited for the commit lock may have invalidated the database
 		error = db.InvalidationError("commit");
+		if (!error.HasError() && last_change_commit > transaction.start_time) {
+			// a commit since this transaction started can have changed what its foreign key checks saw
+			error = transaction.VerifyForeignKeys(context);
+		}
 
 		if (!error.HasError() && !skip_wal_write_due_to_checkpoint) {
 			error = transaction.AppendLocalStorage(context, db, commit_state);
@@ -551,6 +556,10 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		if (transaction.catalog_version >= TRANSACTION_ID_START) {
 			transaction.catalog_version = ++last_committed_version;
 		}
+	}
+	if (has_changes) {
+		// a failed commit counts too, other transactions could see the rows that it appended to the indexes
+		last_change_commit = info.commit_id;
 	}
 	OnCommitCheckpointDecision(checkpoint_decision, transaction);
 

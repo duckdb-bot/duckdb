@@ -719,12 +719,17 @@ void CatalogSet::CreateDefaultEntries(CatalogTransaction transaction, unique_loc
 				read_lock.unlock();
 			}
 			auto entry = defaults->CreateDefaultEntry(transaction, default_entry);
-			if (!entry) {
-				throw InternalException("Failed to create default entry for %s", default_entry);
-			}
-
 			if (unlock) {
 				read_lock.lock();
+			}
+			if (!entry) {
+				for (auto &remaining_entry : defaults->GetDefaultEntries()) {
+					if (remaining_entry == default_entry) {
+						throw InternalException("Failed to create default entry for %s", default_entry);
+					}
+				}
+				// the generator no longer has this entry
+				continue;
 			}
 			CreateCommittedEntry(std::move(entry));
 		}

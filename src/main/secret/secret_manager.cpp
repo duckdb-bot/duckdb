@@ -819,6 +819,19 @@ DefaultSecretGenerator::DefaultSecretGenerator(Catalog &catalog, SecretManager &
       files(std::move(files_p)) {
 }
 
+//! Whether nothing is left at the path of a secret file, which a path that cannot be looked up does not tell
+static bool PendingSecretFileIsGone(FileSystem &fs, const string &secret_path) {
+	try {
+		return !fs.GetStatsIfExists(secret_path).has_value();
+	} catch (std::exception &ex) {
+		auto error_type = ErrorData(ex).Type();
+		if (error_type != ExceptionType::IO && error_type != ExceptionType::PERMISSION) {
+			throw;
+		}
+		return false;
+	}
+}
+
 unique_ptr<CatalogEntry> DefaultSecretGenerator::CreateDefaultEntryInternal(const Identifier &entry_name) {
 	lock_guard<mutex> guard(lock);
 	auto secret_lu = persistent_secrets.find(Identifier(entry_name));
@@ -871,6 +884,12 @@ unique_ptr<CatalogEntry> DefaultSecretGenerator::CreateDefaultEntryInternal(cons
 			    "corrupt, please remove the file, restart and try again. (error message: '%s')",
 			    secret_path, error.RawMessage());
 		case ExceptionType::IO:
+			if (PendingSecretFileIsGone(fs, secret_path)) {
+				// another process removed the file, so the secret no longer exists
+				persistent_secrets.erase(secret_lu);
+				files->Remove(entry_name);
+				return nullptr;
+			}
 			throw IOException(
 			    "Failed to open the persistent secret file: '%s'. Some other process may have removed it, "
 			    "please restart and try again. (error message: '%s')",

@@ -65,7 +65,7 @@ SET memory_limit = '24MB'
 statement error
 DELETE FROM q WHERE v % 50 = 0
 ----
-could not allocate block
+Failed to commit: could not allocate block
 
 # the database is not invalidated and nothing was deleted
 statement ok
@@ -123,7 +123,7 @@ SET memory_limit = '24MB'
 statement error
 DELETE FROM u WHERE v % 50 = 0
 ----
-could not allocate block
+Failed to commit: could not allocate block
 
 statement ok
 SET memory_limit = '1GB'
@@ -150,7 +150,7 @@ SET memory_limit = '24MB'
 statement error
 DELETE FROM p WHERE v % 50 = 0
 ----
-could not allocate block
+Failed to commit: could not allocate block
 
 statement ok
 SET memory_limit = '1GB'
@@ -195,7 +195,7 @@ SET memory_limit = '24MB'
 statement error
 COMMIT
 ----
-could not allocate block
+Failed to commit: could not allocate block
 
 statement ok
 SET memory_limit = '1GB'
@@ -234,7 +234,7 @@ SET memory_limit = '24MB'
 statement error
 DELETE FROM u WHERE v % 50 = 0
 ----
-could not allocate block
+Failed to commit: could not allocate block
 
 statement ok
 SET memory_limit = '1GB'
@@ -386,7 +386,7 @@ SET memory_limit = '48MB'
 statement error
 COMMIT
 ----
-could not allocate block
+Failed to commit: could not allocate block
 
 statement ok
 SET memory_limit = '1GB'
@@ -423,7 +423,7 @@ SET memory_limit = '24MB'
 statement error
 COMMIT
 ----
-could not allocate block
+Failed to commit: could not allocate block
 
 statement ok
 SET memory_limit = '1GB'
@@ -531,7 +531,7 @@ SET memory_limit = '12MB'
 statement error
 DELETE FROM u WHERE v % 333 = 0
 ----
-block of size 256.0 KiB
+<REGEX>:.*Failed to commit:.*block of size 256.0 KiB.*
 
 statement ok
 SET memory_limit = '1GB'
@@ -712,7 +712,7 @@ SET memory_limit = '24MB'
 statement error
 DELETE FROM legacy.t WHERE v % 100 = 0
 ----
-block of size 256.0 KiB
+<REGEX>:.*Failed to commit:.*block of size 256.0 KiB.*
 
 statement ok
 SET memory_limit = '1GB'
@@ -732,3 +732,64 @@ SELECT count(*) FROM legacy.t
 
 statement ok
 DETACH legacy
+
+# A commit whose undo entries fill several blocks, with the deletes of the indexed table in front. A walk over the
+# entries holds two blocks where it steps from one to the next, and so does the one that loads first. The limit
+# leaves room for the index and two undo blocks, not for a third
+statement ok
+CREATE TABLE b (k VARCHAR PRIMARY KEY, v BIGINT)
+
+statement ok
+INSERT INTO b SELECT repeat(md5(i::VARCHAR), 32), i FROM range(20000) r(i)
+
+statement ok
+CREATE TABLE s AS SELECT range AS i FROM range(400000)
+
+statement ok
+CHECKPOINT
+
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM b WHERE v % 50 = 0
+
+statement ok
+DELETE FROM s WHERE i % 4 = 0
+
+statement ok
+DELETE FROM s WHERE i % 4 = 1
+
+statement ok
+DELETE FROM s WHERE i % 4 = 2
+
+# the undo entries fill three blocks behind a small first one
+query I
+SELECT memory_usage_bytes >= 3 * 262144 FROM duckdb_memory() WHERE tag = 'TRANSACTION'
+----
+true
+
+statement ok
+SET memory_limit = '34740KB'
+
+statement ok
+COMMIT
+
+statement ok
+SET memory_limit = '1GB'
+
+query II
+SELECT (SELECT count(*) FROM b), (SELECT count(*) FROM s)
+----
+19600	100000

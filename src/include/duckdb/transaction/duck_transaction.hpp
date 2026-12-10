@@ -92,6 +92,8 @@ public:
 	ErrorData Rollback();
 	//! Cleanup the undo buffer
 	void Cleanup(VisibilityBound lowest_visibility_bound);
+	//! The table storages that an ALTER TABLE of this transaction replaced, each with the storage that replaced it
+	reference_map_t<DataTable, reference<DataTable>> GetAlteredTableStorages();
 
 	bool ChangesMade();
 	UndoBufferProperties GetUndoProperties();

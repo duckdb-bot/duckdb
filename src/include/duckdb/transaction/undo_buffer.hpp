@@ -10,6 +10,7 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/enums/undo_flags.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/transaction/undo_buffer_allocator.hpp"
 #include "duckdb/common/enums/active_transaction_state.hpp"
 
@@ -17,6 +18,7 @@ namespace duckdb {
 class BufferManager;
 class ClientContext;
 class DatabaseInstance;
+class DataTable;
 class CommitDropState;
 class DuckTransaction;
 class StorageCommitState;
@@ -53,6 +55,9 @@ public:
 
 	bool ChangesMade();
 	UndoBufferProperties GetProperties();
+	//! The table storages that an ALTER TABLE of this transaction replaced, each with the storage that replaced it.
+	//! Entries that are cleaned up already are left out, their catalog entries are gone
+	reference_map_t<DataTable, reference<DataTable>> GetAlteredTableStorages();
 
 	//! Cleanup the undo buffer
 	void Cleanup(VisibilityBound lowest_visibility_bound);

@@ -1,0 +1,456 @@
+# name: test/sql/transactions/commit_delete_before_alter_and_unique_index.test
+# description: A commit removes rows that were deleted before an ALTER TABLE of the same transaction from a unique index of the new version
+# group: [transactions]
+
+# A unique index over the new column. Its key of a deleted row is free after the commit
+statement ok
+CREATE TABLE u (k INTEGER PRIMARY KEY, v BIGINT)
+
+statement ok
+INSERT INTO u SELECT i, i FROM range(100) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM u WHERE v % 50 = 0
+
+statement ok
+ALTER TABLE u ADD COLUMN c BIGINT DEFAULT 7
+
+statement ok
+CREATE UNIQUE INDEX uc ON u((k + c))
+
+statement ok
+DELETE FROM u WHERE v % 50 = 1
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(c) FROM u
+----
+96	672
+
+# 7 was the key of the row with k 0 and 8 the key of the row with k 1, 9 is the key of the row with k 2
+statement ok
+INSERT INTO u VALUES (1000, 0, -993)
+
+statement ok
+INSERT INTO u VALUES (1001, 0, -993)
+
+statement error
+INSERT INTO u VALUES (1002, 0, -993)
+----
+violates unique constraint
+
+statement ok
+INSERT INTO u VALUES (0, 0, 5000)
+
+statement error
+INSERT INTO u VALUES (2, 2, 6000)
+----
+violates primary key constraint
+
+# A dropped column in front of the indexed one, with another type and with the same type
+statement ok
+CREATE TABLE d (a INTEGER, b VARCHAR, c INTEGER)
+
+statement ok
+INSERT INTO d VALUES (1, 'x', 10), (2, 'y', 20), (3, 'z', 30)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM d WHERE a = 1
+
+statement ok
+ALTER TABLE d DROP COLUMN b
+
+statement ok
+CREATE UNIQUE INDEX dc ON d(c)
+
+statement ok
+COMMIT
+
+query II
+SELECT * FROM d ORDER BY a
+----
+2	20
+3	30
+
+statement ok
+INSERT INTO d VALUES (4, 10)
+
+statement error
+INSERT INTO d VALUES (5, 20)
+----
+violates unique constraint
+
+statement ok
+CREATE TABLE s (a INTEGER, b INTEGER, c INTEGER)
+
+statement ok
+INSERT INTO s VALUES (1, 20, 10), (2, 10, 20), (3, 30, 30)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM s WHERE a = 1
+
+statement ok
+ALTER TABLE s DROP COLUMN b
+
+statement ok
+CREATE UNIQUE INDEX sc ON s(c)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO s VALUES (4, 10)
+
+statement error
+INSERT INTO s VALUES (5, 20)
+----
+violates unique constraint
+
+query II
+SELECT * FROM s ORDER BY a
+----
+2	20
+3	30
+4	10
+
+# A changed column type
+statement ok
+CREATE TABLE y (k INTEGER PRIMARY KEY, v BIGINT)
+
+statement ok
+INSERT INTO y SELECT i, i FROM range(100) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM y WHERE v % 50 = 0
+
+statement ok
+ALTER TABLE y ALTER v TYPE VARCHAR
+
+statement ok
+CREATE UNIQUE INDEX yv ON y(v)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO y VALUES (300, '0')
+
+statement error
+INSERT INTO y VALUES (301, '1')
+----
+violates unique constraint
+
+query I
+SELECT count(*) FROM y
+----
+99
+
+# Two renames, which keep the storage, and two more versions of the table between the delete and the index
+statement ok
+CREATE TABLE r (k INTEGER PRIMARY KEY, v BIGINT)
+
+statement ok
+INSERT INTO r SELECT i, i FROM range(100) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM r WHERE v % 50 = 0
+
+statement ok
+ALTER TABLE r RENAME TO r2
+
+statement ok
+ALTER TABLE r2 RENAME COLUMN v TO w
+
+statement ok
+ALTER TABLE r2 ADD COLUMN c BIGINT DEFAULT 7
+
+statement ok
+ALTER TABLE r2 ADD COLUMN d BIGINT DEFAULT 9
+
+statement ok
+CREATE UNIQUE INDEX rd ON r2((k + d))
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), sum(c), sum(d) FROM r2
+----
+98	686	882
+
+statement ok
+INSERT INTO r2 VALUES (1000, 0, 7, -991)
+
+statement error
+INSERT INTO r2 VALUES (1001, 0, 7, -991)
+----
+violates unique constraint
+
+statement ok
+INSERT INTO r2 VALUES (0, 0, 7, 500)
+
+# Two tables that the transaction deletes from and alters, each removal reads its own table
+statement ok
+CREATE TABLE m1 (k INTEGER PRIMARY KEY, v BIGINT)
+
+statement ok
+INSERT INTO m1 SELECT i, i FROM range(100) t(i)
+
+statement ok
+CREATE TABLE m2 (k INTEGER PRIMARY KEY, v VARCHAR)
+
+statement ok
+INSERT INTO m2 SELECT i, 'x' || i FROM range(100) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM m1 WHERE v % 50 = 0
+
+statement ok
+DELETE FROM m2 WHERE k % 50 = 1
+
+statement ok
+ALTER TABLE m1 ADD COLUMN c BIGINT DEFAULT 7
+
+statement ok
+ALTER TABLE m2 ADD COLUMN d VARCHAR DEFAULT 'z'
+
+statement ok
+CREATE UNIQUE INDEX m1c ON m1((k + c))
+
+statement ok
+CREATE UNIQUE INDEX m2d ON m2((v || d))
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM m1), (SELECT count(*) FROM m2)
+----
+98	98
+
+statement ok
+INSERT INTO m1 VALUES (1000, 0, -993)
+
+statement error
+INSERT INTO m1 VALUES (1001, 0, -992)
+----
+violates unique constraint
+
+statement ok
+INSERT INTO m2 VALUES (1000, 'x1', 'z')
+
+statement error
+INSERT INTO m2 VALUES (1001, 'x2', 'z')
+----
+violates unique constraint
+
+# Another transaction is open during the commit, so the deleted rows are kept for it until it ends
+statement ok
+CREATE TABLE o (k INTEGER PRIMARY KEY, v BIGINT)
+
+statement ok
+INSERT INTO o SELECT i, i FROM range(100) t(i)
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM o
+----
+100
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM o WHERE v % 50 = 0
+
+statement ok
+ALTER TABLE o ADD COLUMN c BIGINT DEFAULT 7
+
+statement ok
+CREATE UNIQUE INDEX oc ON o((k + c))
+
+statement ok
+COMMIT
+
+query I con2
+SELECT count(*) FROM o
+----
+100
+
+statement ok con2
+COMMIT
+
+query II
+SELECT count(*), sum(c) FROM o
+----
+98	686
+
+statement ok
+INSERT INTO o VALUES (1000, 0, -993)
+
+statement error
+INSERT INTO o VALUES (1001, 0, -993)
+----
+violates unique constraint
+
+statement ok
+INSERT INTO o VALUES (0, 0, 5000)
+
+statement error
+INSERT INTO o VALUES (1, 1, 6000)
+----
+violates primary key constraint
+
+# The same with an ALTER TABLE in front of the first delete. Its catalog entry is cleaned up before the delete
+# is, and the cleanup of the deletes still finds the versions behind them
+statement ok
+CREATE TABLE p (k INTEGER PRIMARY KEY, v INTEGER)
+
+statement ok
+INSERT INTO p VALUES (1, 10), (2, 20), (3, 30)
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM p
+----
+3
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE p ADD COLUMN c INTEGER DEFAULT 7
+
+statement ok
+DELETE FROM p WHERE k = 1
+
+statement ok
+ALTER TABLE p ADD COLUMN d INTEGER DEFAULT 9
+
+statement ok
+CREATE UNIQUE INDEX pd ON p((k + d))
+
+statement ok
+DELETE FROM p WHERE k = 2
+
+statement ok
+ALTER TABLE p ADD COLUMN e INTEGER DEFAULT 11
+
+statement ok
+CREATE UNIQUE INDEX pe ON p((k + e))
+
+statement ok
+COMMIT
+
+query I con2
+SELECT count(*) FROM p
+----
+3
+
+statement ok con2
+COMMIT
+
+# 10 and 11 were the keys of the deleted rows in the first index, 12 and 13 in the second
+statement ok
+INSERT INTO p VALUES (10, 10, 7, 0, 2), (11, 20, 7, 0, 2)
+
+statement error
+INSERT INTO p VALUES (12, 30, 7, 0, 2)
+----
+violates unique constraint
+
+query I
+SELECT count(*) FROM p
+----
+3
+
+# The commit fails at a later entry, so the removal is taken back
+statement ok
+CREATE TABLE f (k INTEGER PRIMARY KEY, v BIGINT)
+
+statement ok
+INSERT INTO f SELECT i, i FROM range(100) t(i)
+
+statement ok
+CREATE TABLE other (i BIGINT)
+
+statement ok
+INSERT INTO other VALUES (1), (2)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM f WHERE v % 50 = 0
+
+statement ok
+ALTER TABLE f ADD COLUMN c BIGINT DEFAULT 7
+
+statement ok
+CREATE UNIQUE INDEX fc ON f((k + c))
+
+statement ok
+DELETE FROM other WHERE i = 1
+
+statement ok con2
+ALTER TABLE other ADD COLUMN x BIGINT
+
+statement error
+COMMIT
+----
+another transaction has altered this table
+
+query II
+SELECT count(*), sum(v) FROM f
+----
+100	4950
+
+query I
+SELECT count(*) FROM other
+----
+2
+
+statement error
+INSERT INTO f VALUES (0, 0)
+----
+violates primary key constraint
+
+statement error
+INSERT INTO f VALUES (50, 50)
+----
+violates primary key constraint
+
+statement ok
+DELETE FROM f WHERE k = 50
+
+statement ok
+INSERT INTO f VALUES (50, 51)
+
+query II
+SELECT count(*), sum(v) FROM f
+----
+100	4951

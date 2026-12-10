@@ -56,7 +56,7 @@ SELECT g, rank() OVER (ORDER BY sum(v)) + dense_rank() OVER (ORDER BY count(*)) 
 1	2
 2	3
 
-# aggregates nested in window arguments, defaults and ordering
+# aggregates nested in window arguments, defaults, partitions and ordering
 query II
 SELECT g, sum(sum(v) + count(*)) OVER () FROM t GROUP BY ALL ORDER BY g;
 ----
@@ -65,11 +65,18 @@ SELECT g, sum(sum(v) + count(*)) OVER () FROM t GROUP BY ALL ORDER BY g;
 2	55
 
 query II
-SELECT g, lag(sum(v), 1, 0) OVER (ORDER BY count(*), sum(v)) FROM t GROUP BY ALL ORDER BY g;
+SELECT g, lag(sum(v), 1, min(v)) OVER (ORDER BY count(*), sum(v)) FROM t GROUP BY ALL ORDER BY g;
 ----
 0	15
-1	0
+1	1
 2	12
+
+query II
+SELECT g, sum(sum(v)) OVER (PARTITION BY count(*)) FROM t GROUP BY ALL ORDER BY g;
+----
+0	18
+1	27
+2	27
 
 # window FILTER over aggregates
 query III
@@ -95,11 +102,11 @@ SELECT g, sum(sum(v)) OVER (ORDER BY sum(v) ROWS BETWEEN 1 PRECEDING AND CURRENT
 2	27
 
 query II
-SELECT g, sum(sum(v)) OVER (ORDER BY sum(v) RANGE BETWEEN min(v) + 3 PRECEDING AND CURRENT ROW) FROM t GROUP BY ALL ORDER BY g;
+SELECT g, sum(sum(v)) OVER (ORDER BY sum(v) RANGE BETWEEN 3 - min(v) PRECEDING AND CURRENT ROW) FROM t GROUP BY ALL ORDER BY g;
 ----
 0	33
 1	12
-2	27
+2	15
 
 # an aggregate alias and a named window
 query III

@@ -541,6 +541,9 @@ TEST_CASE("A checkpoint that keeps commits out ends its transaction without the 
 				REQUIRE(gate.CheckpointWALOpened() == !older);
 				if (older) {
 					REQUIRE_FAIL(con.Query("INSERT INTO old.t VALUES (100)"));
+				} else {
+					// a newer database can stay valid on the checkpoint WAL, where a checkpoint is an internal error
+					REQUIRE_NO_FAIL(con.Query("PRAGMA disable_checkpoint_on_shutdown"));
 				}
 				continue;
 			}
@@ -760,6 +763,8 @@ TEST_CASE("A commit whose own checkpoint fails leaves the checkpoint WAL to no l
 					REQUIRE(insert->HasError());
 				}
 				REQUIRE(gate.CheckpointWALOpened() == !insert->HasError());
+				// a newer database can stay valid on the checkpoint WAL, where a checkpoint is an internal error
+				REQUIRE_NO_FAIL(later.Query("PRAGMA disable_checkpoint_on_shutdown"));
 			}
 		}
 	}

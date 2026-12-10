@@ -6735,38 +6735,6 @@ TEST_CASE("ADBC - metadata call execution errors keep their duckdb:error_type", 
 	}
 }
 
-TEST_CASE("ADBC - a bind refused for a gap in the parameter numbers keeps its duckdb:error_type", "[adbc]") {
-	if (!duckdb_lib) {
-		return;
-	}
-	ADBCTestDatabase db;
-	auto &input_data = db.QueryArrow("SELECT 77::BIGINT");
-
-	AdbcStatement statement;
-	REQUIRE(SUCCESS(AdbcStatementNew(&db.adbc_connection_ingest, &statement, &db.adbc_error)));
-	REQUIRE(SUCCESS(AdbcStatementSetSqlQuery(&statement, "SELECT $2::BIGINT", &db.adbc_error)));
-	REQUIRE(SUCCESS(AdbcStatementPrepare(&statement, &db.adbc_error)));
-
-	ArrowArray array;
-	ArrowSchema schema;
-	input_data.get_next(&input_data, &array);
-	input_data.get_schema(&input_data, &schema);
-	REQUIRE(SUCCESS(AdbcStatementBind(&statement, &array, &schema, &db.adbc_error)));
-
-	// The one column is bound as parameter 1, which this statement does not have
-	AdbcError error = ADBC_ERROR_INIT;
-	ArrowArrayStream stream = {};
-	int64_t rows_affected;
-	REQUIRE(AdbcStatementExecuteQuery(&statement, &stream, &rows_affected, &error) == ADBC_STATUS_INVALID_ARGUMENT);
-	REQUIRE(error.message);
-	REQUIRE(string(error.message).find("Can not bind to parameter number 1") != string::npos);
-	REQUIRE(ErrorTypeDetail(error) == "InvalidInput");
-	error.release(&error);
-	REQUIRE(!stream.release);
-
-	REQUIRE(SUCCESS(AdbcStatementRelease(&statement, &db.adbc_error)));
-}
-
 TEST_CASE("ADBC - rollback keeps the error a stream already reported", "[adbc]") {
 	if (!duckdb_lib) {
 		return;

@@ -23,6 +23,9 @@ public:
 	~LogicalDrop() override;
 
 	unique_ptr<DropInfo> info;
+	//! Whether the binder found no entry under the name of the statement, which IF EXISTS allows. The statement is
+	//! then bound to change nothing
+	bool entry_not_found = false;
 
 public:
 	void Serialize(Serializer &serializer) const override;

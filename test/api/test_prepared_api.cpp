@@ -603,6 +603,118 @@ TEST_CASE("Test prepared statements that require rebind", "[api]") {
 	REQUIRE_NO_FAIL(prepared->Execute());
 }
 
+TEST_CASE("A prepared DROP or ALTER with IF EXISTS that finds its table after USE", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db2.main.t1 (c1 VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db2.main.t2 (c1 VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA db2.s2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db2.s2.t3 (c1 VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db2.s2.t4 (c1 VARCHAR)"));
+
+	// no name leads anywhere when the statements are prepared, so they are bound to change nothing
+	auto alter = con.Prepare("ALTER TABLE IF EXISTS t1 ADD PRIMARY KEY (c1)");
+	auto drop = con.Prepare("DROP TABLE IF EXISTS t2");
+	// the same for names with their database, which the default schema of that database does not have
+	auto alter_in_database = con.Prepare("ALTER TABLE IF EXISTS db2.t3 ADD COLUMN c2 INTEGER");
+	auto drop_in_database = con.Prepare("DROP TABLE IF EXISTS db2.t4");
+	REQUIRE(!alter->HasError());
+	REQUIRE(!drop->HasError());
+	REQUIRE(!alter_in_database->HasError());
+	REQUIRE(!drop_in_database->HasError());
+	REQUIRE_NO_FAIL(alter->Execute());
+	REQUIRE_NO_FAIL(drop->Execute());
+	REQUIRE_NO_FAIL(alter_in_database->Execute());
+	REQUIRE_NO_FAIL(drop_in_database->Execute());
+
+	// USE changes no catalog version, so the statements are not bound again. The new default database has the
+	// tables, and the statements refuse to change what they were not bound for
+	REQUIRE_NO_FAIL(con.Query("USE db2"));
+	auto result = alter->Execute();
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "was not found when the statement was bound"));
+	result = drop->Execute();
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "was not found when the statement was bound"));
+	// the same in a transaction that wrote to that database before
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t2 VALUES ('a')"));
+	result = alter->Execute();
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "was not found when the statement was bound"));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+	// and with the schema of the tables as the default one, for the names with their database
+	REQUIRE_NO_FAIL(con.Query("USE db2.s2"));
+	result = alter_in_database->Execute();
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "was not found when the statement was bound"));
+	result = drop_in_database->Execute();
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "was not found when the statement was bound"));
+
+	result = con.Query("SELECT table_name, column_count FROM duckdb_tables() WHERE database_name = 'db2' ORDER BY 1");
+	REQUIRE(CHECK_COLUMN(result, 0, {"t1", "t2", "t3", "t4"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {1, 1, 1, 1}));
+	result = con.Query("SELECT count(*) FROM duckdb_constraints() WHERE database_name = 'db2'");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+	result = con.Query("SELECT count(*) FROM db2.main.t2");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+
+	// prepared again, they find the tables and change them
+	REQUIRE_NO_FAIL(con.Query("USE db2"));
+	alter = con.Prepare("ALTER TABLE IF EXISTS t1 ADD PRIMARY KEY (c1)");
+	drop = con.Prepare("DROP TABLE IF EXISTS t2");
+	REQUIRE_NO_FAIL(alter->Execute());
+	REQUIRE_NO_FAIL(drop->Execute());
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t1 VALUES ('a')"));
+	REQUIRE_FAIL(con.Query("INSERT INTO t1 VALUES ('a')"));
+	result = con.Query("SELECT table_name FROM duckdb_tables() WHERE database_name = 'db2' ORDER BY 1");
+	REQUIRE(CHECK_COLUMN(result, 0, {"t1", "t3", "t4"}));
+}
+
+TEST_CASE("A prepared ALTER with IF EXISTS is bound again after its table was created", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db2.main.written (i INTEGER)"));
+
+	// the names lead to nothing when the statements are prepared
+	auto add_column = con.Prepare("ALTER TABLE IF EXISTS t1 ADD COLUMN j INTEGER");
+	auto rename_view = con.Prepare("ALTER VIEW IF EXISTS v1 RENAME TO v2");
+	auto add_key = con.Prepare("ALTER TABLE IF EXISTS db2.main.t2 ADD PRIMARY KEY (i)");
+	REQUIRE(!add_column->HasError());
+	REQUIRE(!rename_view->HasError());
+	REQUIRE(!add_key->HasError());
+	REQUIRE_NO_FAIL(add_column->Execute());
+	REQUIRE_NO_FAIL(rename_view->Execute());
+	REQUIRE_NO_FAIL(add_key->Execute());
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t1 (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW v1 AS SELECT 42 AS a"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db2.main.t2 (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO db2.main.t2 VALUES (1), (2)"));
+
+	// the catalog of each name changed, so the statements are bound again, to the entries that exist now
+	REQUIRE_NO_FAIL(add_column->Execute());
+	REQUIRE_NO_FAIL(rename_view->Execute());
+	auto result = con.Query("SELECT column_name FROM duckdb_columns() WHERE table_name = 't1' ORDER BY column_index");
+	REQUIRE(CHECK_COLUMN(result, 0, {"i", "j"}));
+	result = con.Query("SELECT a FROM v2");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+
+	// also in a transaction that wrote to the database before. The key gets the index that its binder plans
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO db2.main.written VALUES (1)"));
+	REQUIRE_NO_FAIL(add_key->Execute());
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	result = con.Query("INSERT INTO db2.main.t2 VALUES (1)");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "Duplicate key"));
+	result = con.Query("SELECT count(*) FROM db2.main.t2");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+}
+
 TEST_CASE("EXECUTE sees inserts after an API-prepared PREPARE", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -724,12 +724,8 @@ static void WatchRowPlace(ExpressionBinder &expression_binder, const ParsedExpre
 //! Whether a stored key can hold the name of a column, in a reference to the column and as the name of a member of
 //! the struct of the row
 static bool CanStoreColumnName(const Identifier &name) {
-	if (name.empty()) {
-		// a reference without a column name is not read back
-		return false;
-	}
-	// a member name is read back from its serialized form, in which a single zero byte stands for the empty name
-	return Identifier::FromSerializedName(name.GetSerializedName()) == name;
+	// an empty name is refused in stored expressions below storage version v2.1.0
+	return !name.empty();
 }
 
 IndexBinder::KeyCopy IndexBinder::BindKeyCopy(Binder &key_binder, const ParsedExpression &key,

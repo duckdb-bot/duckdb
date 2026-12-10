@@ -43,6 +43,12 @@
       ]
     },
     {
+      "reason": "The verification EXPLAIN of the COMMIT does not fit in the memory limit that makes the commit fail",
+      "paths": [
+        "test/sql/transactions/commit_fails_before_first_step.test"
+      ]
+    },
+    {
       "reason": "Statement verification temporarily disables profiling for its internal EXPLAIN",
       "paths": [
         "test/sql/pragma/profiling/test_custom_profiling_using_groups.test",

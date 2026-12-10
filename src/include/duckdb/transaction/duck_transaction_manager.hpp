@@ -106,6 +106,19 @@ protected:
 	};
 
 private:
+	//! The locks that a commit holds and how far it has come
+	struct CommitScope {
+		unique_lock<mutex> transaction_guard;
+		unique_lock<mutex> commit_guard;
+		//! The transaction is committed or its rollback has run
+		bool finished = false;
+		//! The rollback of a failed commit has started and must not start again
+		bool rollback_started = false;
+		//! The transaction has left the active transactions
+		bool removed = false;
+	};
+	//! Runs the commit. When it throws, CommitTransaction ends the transaction as far as the scope says it has not
+	ErrorData CommitTransactionInternal(ClientContext &context, DuckTransaction &transaction, CommitScope &scope);
 	//! Generates a new commit timestamp
 	transaction_t GetCommitTimestamp();
 	//! Allocates the cleanup info, and reserves the space RemoveTransaction needs to re-home a transaction.

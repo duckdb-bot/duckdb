@@ -40,25 +40,36 @@ idx_t CV2InstanceConfig::GetOptionCount() {
 // Client Config
 //----------------------------------------------------------------------------------------------------------------------
 
-CV2ClientConfig::CV2ClientConfig(CV2Context &handle) : context(handle.context), handle(handle) {
-}
-
 DUCKDB_V2_SETTING_SCOPE CV2ClientConfig::ReadValue(std::string_view name, Value &result) {
 	return CV2OptionSource(context).ReadValue(name, result);
 }
 
+//! Whether an extension or the application registered the option with a callback of its own that runs when it is set
+static bool HasOwnSetCallback(ClientContext &context, const Identifier &name) {
+	ExtensionOption extension_option;
+	if (DBConfig::GetOptionByName(name) ||
+	    !DBConfig::GetConfig(context).TryGetExtensionOption(name, extension_option)) {
+		return false;
+	}
+	return extension_option.set_function || extension_option.info;
+}
+
 void CV2ClientConfig::Write(const Identifier &name, const Value &value, DUCKDB_V2_SETTING_SCOPE scope) {
 	const auto set_scope = ConvertSetScope(scope);
-	if (context.transaction.HasActiveTransaction() || context.IsInsideStatement()) {
-		// The write uses the transaction that is open, and a failed write leaves it as it is. A thread that is inside
-		// a statement of the context cannot start a transaction, also when the statement has ended its own, as in a
-		// callback of a connection state. The option is written as it is there
+	const auto write = [&]() {
 		PhysicalSet::SetVariable(context, name, set_scope, value);
+	};
+	// The write uses the transaction that is open, and a failed write leaves it as it is. A callback of the option
+	// itself can run a statement on the connection, so such an option is written as it is, without the connection held
+	if (context.transaction.HasActiveTransaction() || HasOwnSetCallback(context, name)) {
+		write();
 		return;
 	}
-	// Some options look into the catalog when they are set, so the write gets a transaction the way its context handle
-	// gives one. A connection runs it in a transaction of its own, as a SET statement does
-	handle.WithContext([&](ClientContext &) { PhysicalSet::SetVariable(context, name, set_scope, value); });
+	// Some options look into the catalog when they are set, so the write runs in a transaction of its own, as a SET
+	// statement does. Where none can begin or another thread holds the connection, the option is written as it is
+	if (!context.TryRunFunctionInTransaction(write)) {
+		write();
+	}
 }
 
 unique_ptr<CV2Option> CV2ClientConfig::GetOption(std::string_view name) {

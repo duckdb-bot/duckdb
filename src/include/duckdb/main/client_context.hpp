@@ -270,6 +270,10 @@ public:
 	//! Same as RunFunctionInTransaction, but does not obtain a lock on the client context or check for validation
 	DUCKDB_API void RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,
 	                                                 bool requires_valid_transaction = true);
+	//! Same as RunFunctionInTransaction, but never waits for the lock on the client context and never starts a
+	//! transaction where none can start. Returns false without running the function when another thread holds the
+	//! lock, when the calling thread is inside a statement of this context and while a transaction of it ends
+	DUCKDB_API bool TryRunFunctionInTransaction(const std::function<void(void)> &fun);
 
 	//! Equivalent to CURRENT_SETTING(key) SQL function.
 	DUCKDB_API SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result) const;
@@ -328,10 +332,6 @@ public:
 
 	//! Returns true if execution of the current query is finished
 	DUCKDB_API bool ExecutionIsFinished();
-	//! Whether the calling thread is inside a statement of this context, where no transaction can be started on it.
-	//! That is the case while a query of the context is active, of which the calling thread can run a task, and
-	//! while the calling thread holds the lock of the context, as it does while it starts or ends a query
-	DUCKDB_API bool IsInsideStatement() const;
 
 	//! Process an error for display to the user
 	DUCKDB_API void ProcessError(ErrorData &error, const string &query) const;
@@ -423,6 +423,10 @@ private:
 	                                      QueryParameters query_parameters);
 
 	unique_ptr<ClientContextLock> LockContext();
+	//! Whether the calling thread is inside a statement of this context, where no transaction can be started on it.
+	//! That is the case while a query of the context is active, of which the calling thread can run a task, and
+	//! while the calling thread holds the lock of the context, as it does while it starts or ends a query
+	bool IsInsideStatement() const;
 
 	//! Begins the query of a user statement, whose first statement runs next
 	void BeginQueryInternal(ClientContextLock &lock, PreprocessedStatement statements,
@@ -509,6 +513,12 @@ public:
 	//! Takes the lock and says for as long as it is held that the calling thread holds it
 	ClientContextLock(mutex &context_lock, ClientContextLockHolder &holder_p)
 	    : client_guard(context_lock), holder(holder_p) {
+		holder.thread = ThreadUtil::GetThreadId();
+		holder.holds_lock = true;
+	}
+	//! Says the same for a lock that the calling thread has taken already
+	ClientContextLock(mutex &context_lock, ClientContextLockHolder &holder_p, std::adopt_lock_t adopt)
+	    : client_guard(context_lock, adopt), holder(holder_p) {
 		holder.thread = ThreadUtil::GetThreadId();
 		holder.holds_lock = true;
 	}

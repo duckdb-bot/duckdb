@@ -1376,6 +1376,20 @@ void ClientContext::RunFunctionInTransaction(const std::function<void(void)> &fu
 	RunFunctionInTransactionInternal(*lock, fun, requires_valid_transaction);
 }
 
+bool ClientContext::TryRunFunctionInTransaction(const std::function<void(void)> &fun) {
+	// the thread that holds the lock must not try it again, and another thread that holds it may wait for this one
+	if (IsInsideStatement() || !context_lock.try_lock()) {
+		return false;
+	}
+	ClientContextLock lock(context_lock, lock_holder, std::adopt_lock);
+	if (active_query || transaction.IsEnding()) {
+		// a transaction also ends without the lock, in a task of a query and when the context goes away
+		return false;
+	}
+	RunFunctionInTransactionInternal(lock, fun);
+	return true;
+}
+
 unique_ptr<TableDescription> ClientContext::TableInfo(const Identifier &database_name, const Identifier &schema_name,
                                                       const Identifier &table_name) {
 	unique_ptr<TableDescription> result;

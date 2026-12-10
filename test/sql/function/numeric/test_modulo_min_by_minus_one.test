@@ -35,7 +35,10 @@ SELECT mod((-128)::TINYINT, (-1)::TINYINT), mod((-32768)::SMALLINT, (-1)::SMALLI
 
 # column inputs with NULLs
 statement ok
-CREATE TABLE integers AS SELECT * FROM (VALUES (-2147483648, -1), (-2147483648, 3), (7, -1), (NULL, -1)) t(i, j);
+CREATE TABLE integers(i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO integers VALUES (-2147483648, -1), (-2147483648, 3), (7, -1), (NULL, -1);
 
 query II
 SELECT i % j, mod(i, j) FROM integers;

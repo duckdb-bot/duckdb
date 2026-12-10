@@ -38,6 +38,7 @@
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/in_memory_checkpoint.hpp"
+#include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
@@ -174,8 +175,41 @@ void StorageOptions::Initialize(Context &context, unordered_map<string, Value> &
 	}
 }
 
+//! The threads that run tasks of a checkpoint, as its executors report them
+class CheckpointTaskThreads : public TaskThreadObserver {
+public:
+	void TaskThreadStarts() override {
+		lock_guard<mutex> guard(lock);
+		threads.push_back(ThreadUtil::GetThreadId());
+	}
+	void TaskThreadEnds() noexcept override {
+		lock_guard<mutex> guard(lock);
+		const auto current = ThreadUtil::GetThreadId();
+		for (idx_t i = 0; i < threads.size(); i++) {
+			if (threads[i] == current) {
+				threads.erase_at(i);
+				return;
+			}
+		}
+	}
+	bool Contains(thread_id thread) {
+		lock_guard<mutex> guard(lock);
+		for (auto &entry : threads) {
+			if (entry == thread) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+private:
+	mutex lock;
+	vector<thread_id> threads;
+};
+
 StorageManager::StorageManager(AttachedDatabase &db, string path_p, AttachOptions &options)
-    : db(db), path(std::move(path_p)), read_only(options.access_mode == AccessMode::READ_ONLY), wal_size(0),
+    : db(db), path(std::move(path_p)), checkpoint_task_threads(make_uniq<CheckpointTaskThreads>()),
+      read_only(options.access_mode == AccessMode::READ_ONLY), wal_size(0),
       prefetched_file(std::move(options.prefetched)) {
 	if (path.empty()) {
 		path = IN_MEMORY_PATH;
@@ -720,7 +754,31 @@ void StorageManager::WALFinishCheckpoint(unique_lock<mutex> &) {
 }
 
 unique_lock<mutex> StorageManager::GetCommitLock() {
+	if (checkpoint_holds_commit_lock) {
+		const auto current = ThreadUtil::GetThreadId();
+		if (checkpoint_thread.load() == current || checkpoint_task_threads->Contains(current)) {
+			// This thread runs the checkpoint that holds the commit lock, or one of its tasks. What it commits
+			// meanwhile is written like a commit during any other checkpoint
+			return unique_lock<mutex>(checkpoint_thread_commit_lock);
+		}
+	}
 	return unique_lock<mutex>(commit_lock);
+}
+
+TaskThreadObserver &StorageManager::GetCheckpointTaskObserver() {
+	return *checkpoint_task_threads;
+}
+
+unique_lock<mutex> StorageManager::HoldCommitLockForCheckpoint() {
+	unique_lock<mutex> held_commit_lock(commit_lock);
+	checkpoint_thread = ThreadUtil::GetThreadId();
+	checkpoint_holds_commit_lock = true;
+	return held_commit_lock;
+}
+
+void StorageManager::ReleaseCheckpointCommitLock(unique_lock<mutex> &held_commit_lock) {
+	checkpoint_holds_commit_lock = false;
+	held_commit_lock.unlock();
 }
 
 string StorageManager::GetWALPath(const string &suffix) {
@@ -1314,6 +1372,13 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	}
 
 	if (should_checkpoint) {
+		// Releases before v1.5.0 replay one WAL file. While the header in the file is one they can open, commits wait
+		// until the checkpoint has finished its WAL, so that none of them goes to the checkpoint WAL
+		const bool older_releases_open_file =
+		    !InMemory() &&
+		    IsPriorToVersion(StorageVersion::V1_5_0,
+		                     GetBlockManager().Cast<SingleFileBlockManager>().GetWrittenStorageVersion());
+		options.hold_commit_lock = older_releases_open_file && !options.commit_lock;
 		try {
 			// Start timing the checkpoint.
 			auto profiler = context.TryGetQueryProfiler();
@@ -1328,22 +1393,51 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 			timer.EndTimer();
 
 		} catch (std::exception &ex) {
+			if (older_releases_open_file) {
+				// The checkpoint WAL may still be the active one, and the caller can hold the commit lock itself. The
+				// database is invalid before anything else here can fail, the reading of the error included
+				InvalidateAfterFailedCheckpoint(CheckpointFailureMessage(ex));
+			}
 			ErrorData error(ex);
+			InvalidateAfterFailedCheckpoint(error.RawMessage());
 			if (!db.SupportsScopedInvalidation()) {
-				ValidChecker::Invalidate(db.GetDatabase(), error.RawMessage());
 				throw FatalException("Failed to create checkpoint because of error: %s", error.RawMessage());
 			}
-			// A non-initial database can be detached and reattached, so scope invalidation to this db.
-			db.Invalidate("checkpointing failed", error.RawMessage());
 			throw IOException("Checkpoint failed for database %s. The database has been invalidated. Original "
 			                  "error: %s",
 			                  db.GetName(), error.RawMessage());
+		} catch (...) {
+			if (older_releases_open_file) {
+				// The same for a failure that is no exception of the standard library
+				InvalidateAfterFailedCheckpoint(UNKNOWN_CHECKPOINT_FAILURE);
+			}
+			throw;
 		}
+		// what follows gets the options of the caller
+		options.hold_commit_lock = false;
 	}
 
 	if (db.GetStorageExtension()) {
 		db.GetStorageExtension()->OnCheckpointEnd(db, options);
 	}
+}
+
+string SingleFileStorageManager::CheckpointFailureMessage(const std::exception &ex) {
+	try {
+		return ErrorData(ex).RawMessage();
+	} catch (...) {
+		// the text of the failure is no error that can be read, so it is taken as it is
+		return ex.what();
+	}
+}
+
+void SingleFileStorageManager::InvalidateAfterFailedCheckpoint(const string &message) {
+	if (!db.SupportsScopedInvalidation()) {
+		ValidChecker::Invalidate(db.GetDatabase(), message);
+		return;
+	}
+	// A non-initial database can be detached and reattached, so scope invalidation to this db.
+	db.Invalidate("checkpointing failed", message);
 }
 
 void SingleFileStorageManager::Destroy() {

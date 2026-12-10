@@ -30,6 +30,9 @@ struct CheckpointOptions {
 	VisibilityBound visibility_bound;
 	//! The commit lock, when the committing transaction holds it for the whole checkpoint (checkpoint instead of WAL)
 	optional_ptr<unique_lock<mutex>> commit_lock;
+	//! Whether the checkpoint takes the commit lock itself, from its start until its WAL is finished, so that no
+	//! commit is written to the checkpoint WAL
+	bool hold_commit_lock = false;
 };
 
 } // namespace duckdb

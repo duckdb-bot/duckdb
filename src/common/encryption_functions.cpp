@@ -220,6 +220,10 @@ void EncryptionEngine::EncryptTemporaryBuffer(DatabaseInstance &db, data_ptr_t b
 	} catch (std::exception &ex) {
 		// the buffer may be partly encrypted by now, and there is no tag to decrypt it with
 		ThrowTemporaryBufferLost(db, "Temporary buffer encryption failure", ex);
+	} catch (...) {
+		// an error that is no standard exception has no message, and it leaves the buffer the same way
+		std::exception unknown;
+		ThrowTemporaryBufferLost(db, "Temporary buffer encryption failure", unknown);
 	}
 
 	//! store the generated tag after consequetively the nonce
@@ -269,6 +273,9 @@ void EncryptionEngine::RestoreTemporaryBuffer(DatabaseInstance &db, data_ptr_t b
 	} catch (std::exception &ex) {
 		// the buffer stays in use with contents that nothing can read
 		ThrowTemporaryBufferLost(db, "Failed to restore a temporary buffer that was encrypted in place", ex);
+	} catch (...) {
+		std::exception unknown;
+		ThrowTemporaryBufferLost(db, "Failed to restore a temporary buffer that was encrypted in place", unknown);
 	}
 }
 

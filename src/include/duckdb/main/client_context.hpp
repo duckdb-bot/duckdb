@@ -20,6 +20,7 @@
 #include "duckdb/common/enums/result_lifetime.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/pair.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/winapi.hpp"
 #include "duckdb/logging/logging.hpp"
@@ -64,6 +65,14 @@ class Connection;
 class PhysicalTransaction;
 class RegisteredStateManager;
 struct TransactionInfo;
+
+//! The thread that holds the lock of a client context
+struct ClientContextLockHolder {
+	//! The thread that took the lock last
+	atomic<thread_id> thread {thread_id()};
+	//! Whether that thread still holds the lock
+	atomic<bool> holds_lock {false};
+};
 
 //! A statement parameter: identifier ($1 -> "1"), binding index, and inferred type (UNKNOWN if not inferred).
 struct StatementParameter {
@@ -319,6 +328,10 @@ public:
 
 	//! Returns true if execution of the current query is finished
 	DUCKDB_API bool ExecutionIsFinished();
+	//! Whether the calling thread is inside a statement of this context, where no transaction can be started on it.
+	//! That is the case while a query of the context is active, of which the calling thread can run a task, and
+	//! while the calling thread holds the lock of the context, as it does while it starts or ends a query
+	DUCKDB_API bool IsInsideStatement() const;
 
 	//! Process an error for display to the user
 	DUCKDB_API void ProcessError(ErrorData &error, const string &query) const;
@@ -471,6 +484,8 @@ private:
 private:
 	//! Lock on using the ClientContext in parallel
 	mutex context_lock;
+	//! The thread that holds context_lock
+	ClientContextLockHolder lock_holder;
 	//! The currently active query context
 	unique_ptr<ActiveQueryContext> active_query;
 	//! The current query progress
@@ -491,14 +506,20 @@ private:
 
 class ClientContextLock {
 public:
-	explicit ClientContextLock(mutex &context_lock) : client_guard(context_lock) {
+	//! Takes the lock and says for as long as it is held that the calling thread holds it
+	ClientContextLock(mutex &context_lock, ClientContextLockHolder &holder_p)
+	    : client_guard(context_lock), holder(holder_p) {
+		holder.thread = ThreadUtil::GetThreadId();
+		holder.holds_lock = true;
 	}
 
 	~ClientContextLock() {
+		holder.holds_lock = false;
 	}
 
 private:
 	lock_guard<mutex> client_guard;
+	ClientContextLockHolder &holder;
 };
 
 } // namespace duckdb

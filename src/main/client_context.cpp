@@ -182,7 +182,15 @@ ClientContext::~ClientContext() {
 }
 
 unique_ptr<ClientContextLock> ClientContext::LockContext() {
-	return make_uniq<ClientContextLock>(context_lock);
+	return make_uniq<ClientContextLock>(context_lock, lock_holder);
+}
+
+bool ClientContext::IsInsideStatement() const {
+	if (active_query) {
+		// read without the lock, which the thread of a task does not hold and the thread of the query may hold
+		return true;
+	}
+	return lock_holder.holds_lock && lock_holder.thread.load() == ThreadUtil::GetThreadId();
 }
 
 void ClientContext::ConnectToCatalog(const shared_ptr<AttachedDatabase> &target) {
@@ -231,7 +239,7 @@ static unique_ptr<SQLStatement> WrapAsSelect(unique_ptr<TableRef> from_ref) {
 void ClientContext::Destroy() {
 	// the destructor runs this when the heap may be exhausted: lock on the stack, so the tasks of an active query are
 	// still drained before their executor goes away
-	ClientContextLock lock(context_lock);
+	ClientContextLock lock(context_lock, lock_holder);
 	transaction.ResetActiveQuery();
 	CleanupInternal(lock);
 }

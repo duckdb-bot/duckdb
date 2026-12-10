@@ -19,7 +19,9 @@ void CV2InstanceConfig::Write(const Identifier &name, const Value &value, DUCKDB
 		throw InvalidInputException("an instance has no SESSION scope: write the option through a connection");
 	}
 	auto connection = Connection::CreateInternal(*instance.GetDatabase().instance);
-	PhysicalSet::SetVariable(*connection.context, name, SetScope::GLOBAL, value);
+	auto &context = *connection.context;
+	// Some options look into the catalog when they are set, so the write runs in a transaction as a SET statement does
+	context.RunFunctionInTransaction([&]() { PhysicalSet::SetVariable(context, name, SetScope::GLOBAL, value); });
 }
 
 unique_ptr<CV2Option> CV2InstanceConfig::GetOption(std::string_view name) {
@@ -38,12 +40,25 @@ idx_t CV2InstanceConfig::GetOptionCount() {
 // Client Config
 //----------------------------------------------------------------------------------------------------------------------
 
+CV2ClientConfig::CV2ClientConfig(CV2Context &handle) : context(handle.context), handle(handle) {
+}
+
 DUCKDB_V2_SETTING_SCOPE CV2ClientConfig::ReadValue(std::string_view name, Value &result) {
 	return CV2OptionSource(context).ReadValue(name, result);
 }
 
 void CV2ClientConfig::Write(const Identifier &name, const Value &value, DUCKDB_V2_SETTING_SCOPE scope) {
-	PhysicalSet::SetVariable(context, name, ConvertSetScope(scope), value);
+	const auto set_scope = ConvertSetScope(scope);
+	if (context.transaction.HasActiveTransaction() || context.IsInsideStatement()) {
+		// The write uses the transaction that is open, and a failed write leaves it as it is. A thread that is inside
+		// a statement of the context cannot start a transaction, also when the statement has ended its own, as in a
+		// callback of a connection state. The option is written as it is there
+		PhysicalSet::SetVariable(context, name, set_scope, value);
+		return;
+	}
+	// Some options look into the catalog when they are set, so the write gets a transaction the way its context handle
+	// gives one. A connection runs it in a transaction of its own, as a SET statement does
+	handle.WithContext([&](ClientContext &) { PhysicalSet::SetVariable(context, name, set_scope, value); });
 }
 
 unique_ptr<CV2Option> CV2ClientConfig::GetOption(std::string_view name) {

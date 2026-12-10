@@ -390,8 +390,7 @@ class CV2Context;
 //! A client's config: the connection's cascade (SESSION, then GLOBAL, then the default), written like SQL `SET`.
 class CV2ClientConfig final : public CV2Config {
 public:
-	explicit CV2ClientConfig(ClientContext &context) : context(context) {
-	}
+	explicit CV2ClientConfig(CV2Context &handle);
 
 	DUCKDB_V2_SETTING_SCOPE ReadValue(std::string_view name, Value &result) override;
 	void Write(const Identifier &name, const Value &value, DUCKDB_V2_SETTING_SCOPE scope) override;
@@ -401,6 +400,8 @@ public:
 
 private:
 	ClientContext &context;
+	//! The context handle that this config belongs to, which knows how a write gets a transaction
+	CV2Context &handle;
 };
 
 //! A context's factory: the context's catalog and settings.
@@ -421,7 +422,7 @@ private:
 class CV2Context {
 public:
 	explicit CV2Context(ClientContext &context)
-	    : context(context), factory(*this), config_handle(context),
+	    : context(context), factory(*this), config_handle(*this),
 	      file_system(FileSystem::GetFileSystem(context), context.GetContext()) {
 	}
 	virtual ~CV2Context() = default;

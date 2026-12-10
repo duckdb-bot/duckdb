@@ -1,0 +1,495 @@
+# name: test/sql/index/art/storage/test_art_wal_replay_delete_and_index.test
+# description: A replayed index does not keep the rows that the transaction that created it deleted
+# group: [storage]
+
+load {TEST_DIR}/test_art_wal_replay_delete_and_index.db
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+foreach tbl a b d e f g h i1 j kk l m1 o1 o2 o3 o4
+
+statement ok
+CREATE TABLE {tbl} (k INTEGER PRIMARY KEY, v BIGINT);
+
+statement ok
+INSERT INTO {tbl} SELECT i, i FROM range(100) t(i);
+
+endloop
+
+statement ok
+CREATE TABLE c (k INTEGER, v BIGINT);
+
+statement ok
+INSERT INTO c SELECT i, i FROM range(100) t(i);
+
+foreach tbl i2 m2
+
+statement ok
+CREATE TABLE {tbl} (k INTEGER, v BIGINT);
+
+statement ok
+INSERT INTO {tbl} SELECT i, i FROM range(100) t(i);
+
+endloop
+
+statement ok
+INSERT INTO e SELECT i, i FROM range(100, 9000) t(i);
+
+# the delete in front of the index
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM a WHERE v % 50 = 0;
+
+statement ok
+CREATE UNIQUE INDEX a_v ON a(v);
+
+statement ok
+COMMIT;
+
+# the delete behind the index
+statement ok
+BEGIN;
+
+statement ok
+CREATE UNIQUE INDEX b_v ON b(v);
+
+statement ok
+DELETE FROM b WHERE v % 50 = 0;
+
+statement ok
+COMMIT;
+
+# the index of an added constraint, with a delete on each side
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM c WHERE v % 50 = 0;
+
+statement ok
+ALTER TABLE c ADD PRIMARY KEY (v);
+
+statement ok
+DELETE FROM c WHERE v % 50 = 1;
+
+statement ok
+COMMIT;
+
+# an update of the key, which deletes the old row
+statement ok
+BEGIN;
+
+statement ok
+CREATE UNIQUE INDEX d_v ON d(v);
+
+statement ok
+UPDATE d SET v = v + 1000 WHERE v % 50 = 0;
+
+statement ok
+COMMIT;
+
+# more deleted rows than a vector holds, on both sides of the index
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM e WHERE v % 3 = 0;
+
+statement ok
+CREATE UNIQUE INDEX e_v ON e(v);
+
+statement ok
+DELETE FROM e WHERE v % 3 = 1 AND v > 4000;
+
+statement ok
+COMMIT;
+
+# an index over two expressions
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM f WHERE v % 50 = 0;
+
+statement ok
+CREATE UNIQUE INDEX f_x ON f((v + k), (v % 7));
+
+statement ok
+COMMIT;
+
+# another version of the table between the delete and the index, and between the index and the delete
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM g WHERE v % 50 = 0;
+
+statement ok
+ALTER TABLE g ADD COLUMN c BIGINT DEFAULT 7;
+
+statement ok
+CREATE UNIQUE INDEX g_v ON g(v);
+
+statement ok
+COMMIT;
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE UNIQUE INDEX h_v ON h(v);
+
+statement ok
+ALTER TABLE h ADD COLUMN c BIGINT DEFAULT 7;
+
+statement ok
+DELETE FROM h WHERE v % 50 = 0;
+
+statement ok
+COMMIT;
+
+# deletes of two tables and an index on one of them
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM i1 WHERE v < 10;
+
+statement ok
+DELETE FROM i2 WHERE v >= 90;
+
+statement ok
+CREATE UNIQUE INDEX i2_v ON i2(v);
+
+statement ok
+COMMIT;
+
+# an index on one table and a delete of another one behind it
+statement ok
+BEGIN;
+
+statement ok
+CREATE UNIQUE INDEX m2_v ON m2(v);
+
+statement ok
+DELETE FROM m1 WHERE v < 10;
+
+statement ok
+COMMIT;
+
+# an index that the transaction drops, and a second one of that name
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM j WHERE v % 50 = 0;
+
+statement ok
+CREATE UNIQUE INDEX j_v ON j(v);
+
+statement ok
+DROP INDEX j_v;
+
+statement ok
+CREATE UNIQUE INDEX j_v ON j(v);
+
+statement ok
+COMMIT;
+
+# later transactions that insert a deleted key and delete other rows
+statement ok
+BEGIN;
+
+statement ok
+CREATE UNIQUE INDEX kk_v ON kk(v);
+
+statement ok
+DELETE FROM kk WHERE v % 50 = 0;
+
+statement ok
+COMMIT;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO kk VALUES (200, 0);
+
+statement ok
+DELETE FROM kk WHERE v = 1;
+
+statement ok
+COMMIT;
+
+statement ok
+INSERT INTO kk VALUES (201, 1);
+
+statement ok
+DELETE FROM kk WHERE v = 2;
+
+# the index type as a statement can spell it, with the delete on either side
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM o1 WHERE v % 50 = 0;
+
+statement ok
+CREATE UNIQUE INDEX o1_v ON o1 USING art (v);
+
+statement ok
+COMMIT;
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE UNIQUE INDEX o2_v ON o2 USING art (v);
+
+statement ok
+DELETE FROM o2 WHERE v % 50 = 0;
+
+statement ok
+COMMIT;
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM o3 WHERE v % 50 = 0;
+
+statement ok
+CREATE UNIQUE INDEX o3_v ON o3 USING ArT (v);
+
+statement ok
+COMMIT;
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE UNIQUE INDEX o4_v ON o4 USING ArT (v);
+
+statement ok
+DELETE FROM o4 WHERE v % 50 = 0;
+
+statement ok
+COMMIT;
+
+# a delete of an earlier transaction, which the index data never held
+statement ok
+DELETE FROM l WHERE v % 50 = 0;
+
+statement ok
+CREATE UNIQUE INDEX l_v ON l(v);
+
+# The first start replays the log and leaves the removals buffered in the indexes, which nothing has bound. The
+# shutdown does not bind them either, so the second start replays the log again
+restart
+
+restart
+
+foreach tbl a b j l o1 o2 o3 o4
+
+query I
+SELECT count(*) FROM {tbl};
+----
+98
+
+statement ok
+INSERT INTO {tbl} VALUES (1000, 0);
+
+statement error
+INSERT INTO {tbl} VALUES (1001, 1);
+----
+Duplicate key "v: 1" violates unique constraint
+
+query I
+SELECT k FROM {tbl} WHERE v = 0;
+----
+1000
+
+endloop
+
+statement ok
+INSERT INTO c VALUES (1000, 0);
+
+statement ok
+INSERT INTO c VALUES (1001, 51);
+
+statement error
+INSERT INTO c VALUES (1002, 2);
+----
+Duplicate key "v: 2" violates primary key constraint
+
+query I
+SELECT count(*) FROM c;
+----
+98
+
+statement ok
+INSERT INTO d VALUES (1000, 0);
+
+statement error
+INSERT INTO d VALUES (1001, 1000);
+----
+Duplicate key "v: 1000" violates unique constraint
+
+query I
+SELECT k FROM d WHERE v IN (0, 50, 1000, 1050) ORDER BY k;
+----
+0
+50
+1000
+
+query II
+SELECT count(*), sum(v) FROM e;
+----
+4334	16170167
+
+statement ok
+INSERT INTO e SELECT 100000 + i, i FROM range(9000) t(i) WHERE i % 3 = 0 OR (i % 3 = 1 AND i > 4000);
+
+statement error
+INSERT INTO e VALUES (200000, 2);
+----
+Duplicate key "v: 2" violates unique constraint
+
+query I
+SELECT count(*) FROM e;
+----
+9000
+
+statement ok
+INSERT INTO f VALUES (700, -700);
+
+statement error
+INSERT INTO f VALUES (-6, 8);
+----
+Duplicate key
+
+foreach tbl g h
+
+statement ok
+INSERT INTO {tbl} VALUES (1000, 0, 1);
+
+statement error
+INSERT INTO {tbl} VALUES (1001, 1, 1);
+----
+Duplicate key "v: 1" violates unique constraint
+
+query II
+SELECT count(*), sum(c) FROM {tbl};
+----
+99	687
+
+endloop
+
+# the rows of i2 with the row ids that were deleted in i1 are still in its index
+statement ok
+INSERT INTO i2 VALUES (1000, 95);
+
+statement error
+INSERT INTO i2 VALUES (1001, 5);
+----
+Duplicate key "v: 5" violates unique constraint
+
+statement ok
+INSERT INTO i1 VALUES (5, 5);
+
+statement error
+INSERT INTO m2 VALUES (1001, 5);
+----
+Duplicate key "v: 5" violates unique constraint
+
+statement ok
+INSERT INTO m1 VALUES (5, 5);
+
+query I
+SELECT k FROM kk WHERE v IN (0, 1) ORDER BY k;
+----
+200
+201
+
+statement error
+INSERT INTO kk VALUES (1000, 0);
+----
+Duplicate key "v: 0" violates unique constraint
+
+statement error
+INSERT INTO kk VALUES (1001, 1);
+----
+Duplicate key "v: 1" violates unique constraint
+
+statement ok
+INSERT INTO kk VALUES (1002, 2);
+
+statement ok
+INSERT INTO kk VALUES (1003, 50);
+
+# the indexes are bound now, a checkpoint writes them
+statement ok
+CHECKPOINT;
+
+restart
+
+foreach tbl a b j l o1 o2 o3 o4
+
+statement ok
+INSERT INTO {tbl} VALUES (1002, 50);
+
+statement error
+INSERT INTO {tbl} VALUES (1003, 0);
+----
+Duplicate key "v: 0" violates unique constraint
+
+query I
+SELECT count(*) FROM {tbl};
+----
+100
+
+endloop
+
+statement ok
+INSERT INTO c VALUES (1003, 50);
+
+statement ok
+INSERT INTO c VALUES (1004, 1);
+
+statement error
+INSERT INTO c VALUES (1005, 0);
+----
+Duplicate key "v: 0" violates primary key constraint
+
+statement ok
+INSERT INTO d VALUES (1002, 50);
+
+statement error
+INSERT INTO d VALUES (1003, 1050);
+----
+Duplicate key "v: 1050" violates unique constraint
+
+statement error
+INSERT INTO e VALUES (200000, 3);
+----
+Duplicate key "v: 3" violates unique constraint
+
+statement ok
+DELETE FROM e WHERE v = 3;
+
+statement ok
+INSERT INTO e VALUES (200000, 3);
+
+statement ok
+INSERT INTO i2 VALUES (1002, 99);
+
+statement error
+INSERT INTO i2 VALUES (1003, 95);
+----
+Duplicate key "v: 95" violates unique constraint

@@ -1,6 +1,5 @@
 #include "duckdb/storage/temporary_file_manager.hpp"
 
-#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 
 #include "duckdb/common/enum_util.hpp"
@@ -587,17 +586,13 @@ idx_t TemporaryFileManager::WriteTemporaryBuffer(Context &context, block_id_t bl
 
 	try {
 		handle->WriteTemporaryBuffer(context, buffer, index.block_index.GetIndex(), compressed_buffer);
-	} catch (std::exception &ex) {
-		// a fatal error stays the error, whatever the cleanup below runs into
-		const bool fatal = Exception::InvalidatesDatabase(ErrorData(ex).Type());
+	} catch (...) {
+		// the block was registered under the lock above - unregister it again on write failure
 		try {
-			// the block was registered under the lock above - unregister it again on write failure
 			TemporaryFileManagerLock lock(manager_lock);
 			EraseUsedBlock(lock, block_id, *handle, index);
 		} catch (...) {
-			if (!fatal) {
-				throw;
-			}
+			// the error of the write stays the error, whatever unregistering the block runs into
 		}
 		throw;
 	}

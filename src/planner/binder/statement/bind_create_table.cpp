@@ -359,6 +359,12 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 			                      col.Name());
 		}
 		if (col.Type().id() == LogicalTypeId::ANY) {
+			// the type is kept as a cast around the expression, which has to spell the type
+			if (TypeExpression::OmitsStructMemberName(bound_expression->GetReturnType())) {
+				throw BinderException("Failed to bind generated column %s because its type %s has an empty STRUCT "
+				                      "member name, which cannot be written in SQL",
+				                      col.Name(), bound_expression->GetReturnType().ToString());
+			}
 			// Do this before changing the type, so we know it's the first time the type is set
 			col.ChangeGeneratedExpressionType(bound_expression->GetReturnType());
 			col.SetType(bound_expression->GetReturnType());

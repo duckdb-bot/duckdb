@@ -35,6 +35,8 @@ public:
 	DUCKDB_API static bool CanRepresent(const LogicalType &type);
 	//! Whether the type contains a STRUCT with an empty member name
 	DUCKDB_API static bool HasEmptyStructMemberName(const LogicalType &type);
+	//! Whether FromLogicalType leaves out an empty STRUCT member name of the type, which only a type alias spells
+	DUCKDB_API static bool OmitsStructMemberName(const LogicalType &type);
 
 	const QualifiedName &GetQualifiedName() const {
 		return qualified_name;

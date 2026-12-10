@@ -1,0 +1,734 @@
+# name: test/sql/transactions/commit_delete_index_low_memory_limit.test_slow
+# description: A commit whose deletes need more of an index than the memory limit leaves fails with an ordinary error instead of invalidating the database
+# group: [transactions]
+
+require block_size 262144
+
+# a statement that is verified first needs memory for that
+require no_alternative_verify
+
+require skip_reload
+
+load {TEST_DIR}/commit_delete_index_low_memory_limit.db
+
+statement ok
+SET threads = 1
+
+# the commits below do not checkpoint, a checkpoint needs memory of its own
+statement ok
+SET checkpoint_threshold = '1TB'
+
+# 20000 keys of 1024 characters, an index of about 32 MiB each
+statement ok
+CREATE TABLE q (k VARCHAR PRIMARY KEY, v BIGINT)
+
+statement ok
+CREATE TABLE u (k VARCHAR, v BIGINT)
+
+statement ok
+CREATE UNIQUE INDEX u_k ON u(k)
+
+statement ok
+CREATE TABLE p (k VARCHAR, v BIGINT)
+
+statement ok
+CREATE INDEX p_k ON p(k)
+
+statement ok
+CREATE TABLE t (k VARCHAR PRIMARY KEY, v BIGINT)
+
+statement ok
+INSERT INTO q SELECT repeat(md5(i::VARCHAR), 32), i FROM range(20000) r(i)
+
+statement ok
+INSERT INTO u FROM q
+
+statement ok
+INSERT INTO p FROM q
+
+statement ok
+INSERT INTO t FROM q
+
+# after the checkpoint the indexes are in the file and no longer in memory
+statement ok
+CHECKPOINT
+
+query I
+SELECT count(*) FROM duckdb_memory() WHERE tag = 'ART_INDEX' AND memory_usage_bytes > 0
+----
+0
+
+statement ok
+SET memory_limit = '24MB'
+
+# the commit removes the 400 keys from the index, which reads all of it
+statement error
+DELETE FROM q WHERE v % 50 = 0
+----
+could not allocate block
+
+# the database is not invalidated and nothing was deleted
+statement ok
+SET memory_limit = '1GB'
+
+query II
+SELECT count(*), count(*) FILTER (WHERE v % 50 = 0) FROM q
+----
+20000	400
+
+query II
+SELECT count(*), min(v) FROM q WHERE k = repeat(md5('50'), 32)
+----
+1	50
+
+# with enough memory the same delete commits
+statement ok
+DELETE FROM q WHERE v % 50 = 0
+
+query I
+SELECT count(*) FROM q
+----
+19600
+
+query I
+SELECT count(*) FROM q WHERE k = repeat(md5('50'), 32)
+----
+0
+
+# and the index agrees with the table
+statement ok
+INSERT INTO q VALUES (repeat(md5('50'), 32), 50)
+
+statement error
+INSERT INTO q VALUES (repeat(md5('51'), 32), 51)
+----
+violates primary key constraint
+
+# the indexes go back to the file, a restart alone can leave the changes in the WAL
+statement ok
+CHECKPOINT
+
+# the same for a unique index and for an index without a constraint
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+SET memory_limit = '24MB'
+
+statement error
+DELETE FROM u WHERE v % 50 = 0
+----
+could not allocate block
+
+statement ok
+SET memory_limit = '1GB'
+
+query I
+SELECT count(*) FROM u
+----
+20000
+
+statement ok
+CHECKPOINT
+
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+SET memory_limit = '24MB'
+
+statement error
+DELETE FROM p WHERE v % 50 = 0
+----
+could not allocate block
+
+statement ok
+SET memory_limit = '1GB'
+
+query II
+SELECT count(*), count(*) FILTER (WHERE v % 50 = 0) FROM p
+----
+20000	400
+
+statement ok
+DELETE FROM p WHERE v % 50 = 0
+
+query II
+SELECT count(*), (SELECT count(*) FROM p WHERE k = repeat(md5('50'), 32)) FROM p
+----
+19600	0
+
+statement ok
+CHECKPOINT
+
+# a commit of a transaction, with the limit lowered before it
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM u WHERE v % 50 = 0
+
+statement ok
+SET memory_limit = '24MB'
+
+statement error
+COMMIT
+----
+could not allocate block
+
+statement ok
+SET memory_limit = '1GB'
+
+query I
+SELECT count(*) FROM u
+----
+20000
+
+statement ok
+CHECKPOINT
+
+# while another transaction still reads the rows, the commit keeps their keys for it
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM u
+----
+20000
+
+statement ok
+SET memory_limit = '24MB'
+
+statement error
+DELETE FROM u WHERE v % 50 = 0
+----
+could not allocate block
+
+statement ok
+SET memory_limit = '1GB'
+
+query I
+SELECT count(*) FROM u
+----
+20000
+
+statement ok
+DELETE FROM u WHERE v % 50 = 0
+
+query I
+SELECT count(*) FROM u
+----
+19600
+
+query II con2
+SELECT count(*), (SELECT count(*) FROM u WHERE k = repeat(md5('50'), 32)) FROM u
+----
+20000	1
+
+statement ok con2
+COMMIT
+
+query II con2
+SELECT count(*), (SELECT count(*) FROM u WHERE k = repeat(md5('50'), 32)) FROM u
+----
+19600	0
+
+statement ok
+CHECKPOINT
+
+# What the removal needs beyond what was loaded goes over the limit, because it cannot stop half way. Here that is
+# the copy of the removed keys that the commit keeps for the transaction that still reads them
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+SET memory_limit = '48MB'
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM p
+----
+19600
+
+statement ok
+DELETE FROM p
+
+query I
+SELECT count(*) FROM p
+----
+0
+
+query II con2
+SELECT count(*), (SELECT count(*) FROM p WHERE k = repeat(md5('51'), 32)) FROM p
+----
+19600	1
+
+statement ok con2
+COMMIT
+
+query II con2
+SELECT count(*), (SELECT count(*) FROM p WHERE k = repeat(md5('51'), 32)) FROM p
+----
+0	0
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+CHECKPOINT
+
+# a transaction that deletes every row and lowers the limit before it commits
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM t
+
+statement ok
+SET memory_limit = '36MB'
+
+statement ok
+COMMIT
+
+statement ok
+SET memory_limit = '1GB'
+
+query I
+SELECT count(*) FROM t
+----
+0
+
+statement ok
+INSERT INTO t VALUES (repeat(md5('51'), 32), 51)
+
+statement ok
+CHECKPOINT
+
+# Two tables in one commit. The index of each fits into the memory that is free, the two together do not, so both
+# are loaded first and the commit is refused within the limit
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM q WHERE v % 50 = 1
+
+statement ok
+DELETE FROM u WHERE v % 50 = 1
+
+# the table data that the deletes read leaves the memory again
+statement ok
+SET memory_limit = '8MB'
+
+statement ok
+SET memory_limit = '48MB'
+
+statement error
+COMMIT
+----
+could not allocate block
+
+statement ok
+SET memory_limit = '1GB'
+
+query II
+SELECT (SELECT count(*) FROM q), (SELECT count(*) FROM u)
+----
+19601	19600
+
+# a table that the transaction itself changes after the delete is loaded first as well
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM q WHERE v % 50 = 1
+
+statement ok
+ALTER TABLE q ADD COLUMN c BIGINT DEFAULT 7
+
+statement ok
+SET memory_limit = '24MB'
+
+statement error
+COMMIT
+----
+could not allocate block
+
+statement ok
+SET memory_limit = '1GB'
+
+query I
+SELECT count(*) FROM q
+----
+19601
+
+# A table that another transaction changes after the delete. The commit refuses such a delete, so nothing is loaded
+# for it. The indexes can have a column by then that the deleted rows do not have
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM q WHERE v % 50 = 1
+
+statement ok con2
+ALTER TABLE q ADD COLUMN c BIGINT DEFAULT 7
+
+statement ok con2
+CREATE INDEX q_c ON q(c)
+
+statement ok
+SET memory_limit = '24MB'
+
+statement error
+COMMIT
+----
+another transaction has altered this table
+
+statement ok
+SET memory_limit = '1GB'
+
+query II
+SELECT count(*), sum(c) FROM q
+----
+19601	137207
+
+# the same without an index on the new column
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM u WHERE v % 50 = 1
+
+statement ok con2
+ALTER TABLE u ADD COLUMN c BIGINT DEFAULT 7
+
+statement ok
+SET memory_limit = '24MB'
+
+statement error
+COMMIT
+----
+another transaction has altered this table
+
+statement ok
+SET memory_limit = '1GB'
+
+query II
+SELECT count(*), sum(c) FROM u
+----
+19600	137200
+
+# the deletes commit in transactions of their own
+statement ok
+DELETE FROM q WHERE v % 50 = 1
+
+statement ok
+DELETE FROM u WHERE v % 50 = 1
+
+query II
+SELECT (SELECT count(*) FROM q), (SELECT count(*) FROM u)
+----
+19201	19200
+
+statement ok
+CHECKPOINT
+
+# A commit that deletes fewer rows than the indexes have buffers is loaded first as well. No look at the buffers is
+# taken for it
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+SET memory_limit = '12MB'
+
+statement error
+DELETE FROM u WHERE v % 333 = 0
+----
+block of size 256.0 KiB
+
+statement ok
+SET memory_limit = '1GB'
+
+query II
+SELECT count(*), count(*) FILTER (WHERE v % 333 = 0) FROM u
+----
+19200	58
+
+# An entry that the commit refuses ends the walks. The commit commits nothing behind it, so nothing is loaded for
+# the deletes behind it either, here one of a table that got a new column and an index on it in the transaction
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+CREATE TABLE early (i BIGINT)
+
+statement ok
+INSERT INTO early VALUES (1)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM early
+
+statement ok con2
+ALTER TABLE early ADD COLUMN c BIGINT DEFAULT 7
+
+statement ok
+DELETE FROM q WHERE v % 50 = 3
+
+statement ok
+ALTER TABLE q ADD COLUMN d BIGINT DEFAULT 7
+
+statement ok
+CREATE INDEX q_d ON q(d)
+
+statement ok
+SET memory_limit = '24MB'
+
+statement error
+COMMIT
+----
+another transaction has altered this table
+
+statement ok
+SET memory_limit = '1GB'
+
+query II
+SELECT (SELECT count(*) FROM early), (SELECT count(*) FROM q)
+----
+1	19201
+
+# A catalog entry that the commit refuses ends the walks as well. The commit gives its conflict error, also where
+# the deletes behind that entry would not fit
+statement ok
+CHECKPOINT
+
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+CREATE SEQUENCE seq
+
+statement ok
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok
+DROP SEQUENCE seq
+
+statement ok con2
+CREATE TABLE dep (i BIGINT DEFAULT nextval('seq'))
+
+statement ok con2
+COMMIT
+
+statement ok
+DELETE FROM q WHERE v % 50 = 4
+
+statement ok
+SET memory_limit = '24MB'
+
+statement error
+COMMIT
+----
+Could not commit DROP of "seq"
+
+statement ok
+SET memory_limit = '1GB'
+
+query I
+SELECT count(*) FROM q
+----
+19201
+
+# A refusal that the walks do not foresee, with a delete behind it whose table got a new column and an index on it
+# in the transaction. The rows of that delete cannot be read through the version of the delete, so they are left
+# to the commit, which never gets there
+statement ok
+CREATE SEQUENCE seq2
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dep2 (i BIGINT DEFAULT nextval('seq2'))
+
+statement ok con2
+DROP SEQUENCE seq2
+
+statement ok
+DELETE FROM q WHERE v % 50 = 4
+
+statement ok
+ALTER TABLE q ADD COLUMN e BIGINT DEFAULT 7
+
+statement ok
+CREATE INDEX q_e ON q(e)
+
+statement ok
+SET memory_limit = '24MB'
+
+statement error
+COMMIT
+----
+Could not commit creation of dependency
+
+statement ok
+SET memory_limit = '1GB'
+
+query I
+SELECT count(*) FROM q
+----
+19201
+
+# An index of a database with an older storage version has leaves of the deprecated layout, which the removal reads
+# in full before it changes them. They are loaded first as well
+restart
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+ATTACH '{TEST_DIR}/commit_delete_index_low_memory_limit_legacy.db' AS legacy (STORAGE_VERSION 'v1.0.0')
+
+statement ok
+CREATE TABLE legacy.t AS SELECT hash(i // 2)::UBIGINT AS k, i AS v FROM range(600000) r(i)
+
+statement ok
+CREATE INDEX t_k ON legacy.t(k)
+
+statement ok
+CHECKPOINT legacy
+
+statement ok
+SET memory_limit = '24MB'
+
+statement error
+DELETE FROM legacy.t WHERE v % 100 = 0
+----
+block of size 256.0 KiB
+
+statement ok
+SET memory_limit = '1GB'
+
+query II
+SELECT count(*), count(*) FILTER (WHERE v % 100 = 0) FROM legacy.t
+----
+600000	6000
+
+statement ok
+DELETE FROM legacy.t WHERE v % 100 = 0
+
+query I
+SELECT count(*) FROM legacy.t
+----
+594000
+
+statement ok
+DETACH legacy

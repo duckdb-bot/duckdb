@@ -1393,6 +1393,13 @@ void DataTable::RemoveFromIndexes(Context &context, Vector &row_identifiers, idx
 	                              bound);
 }
 
+void DataTable::LoadIndexesForRemoval(Context &context, Vector &row_identifiers, idx_t count,
+                                      optional_idx active_checkpoint, VisibilityBound bound,
+                                      RemovalLoadState &load_state) {
+	row_groups->LoadIndexesForRemoval(context, info->indexes, row_identifiers, count, active_checkpoint, bound,
+	                                  load_state);
+}
+
 //===--------------------------------------------------------------------===//
 // Delete
 //===--------------------------------------------------------------------===//

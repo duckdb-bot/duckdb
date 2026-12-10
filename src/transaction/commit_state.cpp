@@ -12,6 +12,9 @@
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/storage/block_manager.hpp"
+#include "duckdb/storage/buffer/buffer_pool.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/chunk_info.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/row_version_manager.hpp"
@@ -90,15 +93,8 @@ IndexDataRemover::IndexDataRemover(DuckTransaction &transaction_p, Context &cont
     : transaction(transaction_p), context(context), removal_type(removal_type) {
 }
 
-bool IndexDataRemover::PushDelete(DeleteInfo &info) {
-	auto &version_table = info.table->GetStorage();
-	if (!version_table.HasIndexes()) {
-		// this table has no indexes: no cleanup to be done
-		return false;
-	}
-
+idx_t IndexDataRemover::GetRowNumbers(DeleteInfo &info, row_t *row_numbers) {
 	idx_t count = 0;
-	row_t row_numbers[STANDARD_VECTOR_SIZE];
 	if (info.is_consecutive) {
 		for (idx_t i = 0; i < info.count; i++) {
 			row_numbers[count++] = UnsafeNumericCast<int64_t>(info.base_row + i);
@@ -109,6 +105,92 @@ bool IndexDataRemover::PushDelete(DeleteInfo &info) {
 			row_numbers[count++] = UnsafeNumericCast<int64_t>(info.base_row + rows[i]);
 		}
 	}
+	return count;
+}
+
+bool IndexDataRemover::ReadsThroughVersion(DataTable &version_table) {
+	if (version_table.IsMainTable()) {
+		return true;
+	}
+	return !version_table.GetDataTableInfo()->GetIndexes().HasIndexBuiltBy(transaction.GetTransactionId());
+}
+
+void IndexDataRemover::MeasureForDelete(DeleteInfo &info) {
+	if (removal_type != IndexRemovalType::MAIN_INDEX_ONLY && removal_type != IndexRemovalType::MAIN_INDEX) {
+		// only a commit removes rows from the indexes on disk
+		return;
+	}
+	auto &version_table = info.table->GetStorage();
+	if (!version_table.HasIndexes() || !ReadsThroughVersion(version_table)) {
+		return;
+	}
+	load_tables.insert(*version_table.GetDataTableInfo());
+	deleted_rows += info.count;
+}
+
+bool IndexDataRemover::LoadsFirst() {
+	auto &db = transaction.manager.GetDB();
+	if (load_tables.empty() || db.GetStorageManager().InMemory()) {
+		// the indexes of an in-memory database are never on disk
+		return false;
+	}
+	auto &buffer_manager = BufferManager::GetBufferManager(db);
+	const auto used_memory = buffer_manager.GetUsedMemory();
+	const auto maximum_memory = buffer_manager.GetMaxMemory();
+	const auto free_memory = used_memory >= maximum_memory ? 0 : maximum_memory - used_memory;
+	// The removal reads the indexes of every table of the commit, so they are compared together
+	idx_t all_buffers_size = 0;
+	for (auto &table_info : load_tables) {
+		all_buffers_size += table_info.get().GetIndexes().GetNotLoadedSize(NotLoadedMeasure::ALL_BUFFERS);
+	}
+	if (all_buffers_size <= free_memory) {
+		return false;
+	}
+	if (deleted_rows < all_buffers_size / buffer_manager.GetBlockSize()) {
+		// a look at every buffer would cost more than the lookups for these rows
+		return true;
+	}
+	idx_t not_loaded_size = 0;
+	for (auto table_info = load_tables.begin(); table_info != load_tables.end();) {
+		const auto table_size = table_info->get().GetIndexes().GetNotLoadedSize(NotLoadedMeasure::NOT_LOADED_BUFFERS);
+		if (table_size == 0) {
+			// the indexes of this table are in memory
+			table_info = load_tables.erase(table_info);
+			continue;
+		}
+		not_loaded_size += table_size;
+		table_info++;
+	}
+	return not_loaded_size > free_memory;
+}
+
+void IndexDataRemover::LoadForDelete(DeleteInfo &info) {
+	auto &version_table = info.table->GetStorage();
+	if (load_tables.find(*version_table.GetDataTableInfo()) == load_tables.end() ||
+	    !ReadsThroughVersion(version_table)) {
+		return;
+	}
+	row_t row_numbers[STANDARD_VECTOR_SIZE];
+	const auto count = GetRowNumbers(info, row_numbers);
+	if (count == 0) {
+		return;
+	}
+	Vector row_identifiers(LogicalType::ROW_TYPE, data_ptr_cast(row_numbers), count);
+	auto checkpoint_id = transaction.GetTransactionManager().Cast<DuckTransactionManager>().GetActiveCheckpoint();
+	// This runs within the memory limit. A refusal is an ordinary error of the commit
+	version_table.LoadIndexesForRemoval(context, row_identifiers, count, checkpoint_id,
+	                                    VisibilityBound::Before(transaction.commit_id), load_state);
+}
+
+bool IndexDataRemover::PushDelete(DeleteInfo &info) {
+	auto &version_table = info.table->GetStorage();
+	if (!version_table.HasIndexes()) {
+		// this table has no indexes: no cleanup to be done
+		return false;
+	}
+
+	row_t row_numbers[STANDARD_VECTOR_SIZE];
+	const auto count = GetRowNumbers(info, row_numbers);
 	Flush(version_table, row_numbers, count);
 	return removal_type == IndexRemovalType::MAIN_INDEX;
 }
@@ -142,6 +224,9 @@ void IndexDataRemover::Flush(DataTable &table, row_t *row_numbers, idx_t count) 
 	// If there is any issue with removal, a FatalException must be thrown since there may be a corruption of
 	// data, hence the transaction cannot be guaranteed.
 	try {
+		// What was removed cannot be put back when the removal stops half way, so what it needs beyond what was
+		// loaded before goes over the memory limit
+		MemoryLimitExemption exemption;
 		table.RemoveFromIndexes(context, row_identifiers, count, removal_type, checkpoint_id,
 		                        VisibilityBound::Before(transaction.commit_id));
 	} catch (std::exception &ex) {
@@ -432,6 +517,74 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 	default:
 		throw InternalException("UndoBuffer - don't know how to commit this type!");
 	}
+}
+
+bool CommitState::RefusesCatalogEntry(CatalogEntry &old_entry) {
+	auto &new_entry = old_entry.Parent();
+	if (old_entry.type == CatalogType::TABLE_ENTRY && new_entry.type == CatalogType::TABLE_ENTRY) {
+		auto &old_storage = old_entry.Cast<DuckTableEntry>().GetStorage();
+		auto &new_storage = new_entry.Cast<DuckTableEntry>().GetStorage();
+		if (!RefersToSameObject(old_storage, new_storage) && old_storage.IsMainTable()) {
+			return true;
+		}
+	}
+	if (new_entry.type == CatalogType::DEPENDENCY_ENTRY || !old_entry.set) {
+		return false;
+	}
+	if (new_entry.type != CatalogType::DELETED_ENTRY && !new_entry.InvalidatesDependents(old_entry)) {
+		return false;
+	}
+	try {
+		// the check of the commit for a drop or an alter that raced a dependency created meanwhile
+		old_entry.set->VerifyCommitDrop(commit_id, transaction.view.visibility_bound, old_entry);
+	} catch (std::exception &) {
+		return true;
+	}
+	return false;
+}
+
+bool CommitState::RefusesEntry(UndoFlags type, data_ptr_t data) {
+	optional_ptr<DuckTableEntry> table;
+	switch (type) {
+	case UndoFlags::CATALOG_ENTRY:
+		return RefusesCatalogEntry(*Load<CatalogEntry *>(data));
+	case UndoFlags::INSERT_TUPLE:
+		table = reinterpret_cast<AppendInfo *>(data)->table;
+		break;
+	case UndoFlags::DELETE_TUPLE:
+		table = reinterpret_cast<DeleteInfo *>(data)->table;
+		break;
+	case UndoFlags::UPDATE_TUPLE:
+		table = reinterpret_cast<UpdateInfo *>(data)->table;
+		break;
+	default:
+		return false;
+	}
+	return table->HasParent() && table->Parent().timestamp != transaction.GetTransactionId();
+}
+
+bool CommitState::MeasureEntry(UndoFlags type, data_ptr_t data) {
+	if (RefusesEntry(type, data)) {
+		return false;
+	}
+	if (type == UndoFlags::DELETE_TUPLE) {
+		index_data_remover.MeasureForDelete(*reinterpret_cast<DeleteInfo *>(data));
+	}
+	return true;
+}
+
+bool CommitState::LoadsFirst() {
+	return index_data_remover.LoadsFirst();
+}
+
+bool CommitState::LoadEntry(UndoFlags type, data_ptr_t data) {
+	if (RefusesEntry(type, data)) {
+		return false;
+	}
+	if (type == UndoFlags::DELETE_TUPLE) {
+		index_data_remover.LoadForDelete(*reinterpret_cast<DeleteInfo *>(data));
+	}
+	return true;
 }
 
 bool CommitState::CommitDelete(DeleteInfo &info, transaction_t old_id) {

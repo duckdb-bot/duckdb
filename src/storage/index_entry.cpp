@@ -355,6 +355,21 @@ void IndexEntry::RemoveFromIndex(DataChunk &chunk, Vector &row_ids, const IndexR
 	}
 }
 
+void IndexEntry::LoadForRemoval(DataChunk &chunk, Vector &row_ids, const optional_idx active_checkpoint,
+                                RemovalLoadState &load_state) {
+	auto entry_lock = lock.GetExclusiveLock();
+	if (!owned_index->IsBound() || building) {
+		// the removal is buffered, or goes to the deltas
+		return;
+	}
+	auto &bound_index = owned_index->Cast<BoundIndex>();
+	if (bound_index.SupportsDeltaIndexes() && UseDeltas(active_checkpoint)) {
+		// during a checkpoint the removal goes to the deltas as well
+		return;
+	}
+	bound_index.LoadForRemoval(chunk, row_ids, load_state);
+}
+
 bool IndexEntry::IsUnique() const {
 	auto entry_lock = lock.GetSharedLock();
 	return owned_index->IsUnique();
@@ -572,6 +587,14 @@ idx_t IndexEntry::GetInMemorySize() const {
 		return 0;
 	}
 	return owned_index->Cast<BoundIndex>().GetInMemorySize();
+}
+
+idx_t IndexEntry::GetNotLoadedSize(const NotLoadedMeasure measure) const {
+	auto entry_lock = lock.GetSharedLock();
+	if (!owned_index->IsBound()) {
+		return 0;
+	}
+	return owned_index->Cast<BoundIndex>().GetNotLoadedSize(measure);
 }
 
 IndexCheckpointResult IndexEntry::Checkpoint(TableIndexWriter &index_writer) {

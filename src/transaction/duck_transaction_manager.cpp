@@ -508,6 +508,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// obtain a commit id for the transaction
 	CommitInfo info;
 	info.commit_id = GetCommitTimestamp();
+	info.has_deletes = undo_properties.has_deletes;
 
 	// commit the UndoBuffer of the transaction
 	if (!error.HasError()) {

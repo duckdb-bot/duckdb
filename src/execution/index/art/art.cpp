@@ -745,6 +745,40 @@ idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, opti
 	return DeleteKeys(keys, row_id_keys, row_count, deleted_sel, non_deleted_sel);
 }
 
+void ART::LoadForRemoval(IndexLock &state, DataChunk &entries, Vector &row_ids, RemovalLoadState &load_state) {
+	state.AssertHeld(*this);
+	auto row_count = entries.size();
+
+	DataChunk expr_chunk;
+	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	ExecuteExpressions(entries, expr_chunk);
+
+	ArenaAllocator allocator(BufferAllocator::Get(db));
+	unsafe_vector<ARTKey> keys(row_count);
+	unsafe_vector<ARTKey> row_id_keys(row_count);
+	GenerateKeyVectors(allocator, expr_chunk, row_ids, keys, row_id_keys);
+
+	// the leaves of the deprecated layout that were read for an earlier row of this commit
+	auto &loaded_leaves = load_state.loaded_leaves[*this];
+	for (idx_t i = 0; i < row_count; i++) {
+		if (keys[i].Empty()) {
+			continue;
+		}
+		auto leaf_ptr = ARTOperator::Lookup(*this, root_ptr, keys[i], 0);
+		if (!leaf_ptr) {
+			continue;
+		}
+		if (leaf_ptr.Get().GetType() == NType::LEAF) {
+			// a leaf of the deprecated layout, which the removal reads in full when it transforms it
+			if (loaded_leaves.insert(leaf_ptr.Get().Get()).second) {
+				Leaf::DeprecatedLoad(*this, leaf_ptr.Get());
+			}
+			continue;
+		}
+		ARTOperator::LookupInLeaf(*this, leaf_ptr.Get(), row_id_keys[i]);
+	}
+}
+
 idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys, idx_t row_count,
                       optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) {
 	idx_t delete_count = 0;
@@ -1301,6 +1335,17 @@ idx_t ART::GetInMemorySize(IndexLock &index_lock) const {
 		in_memory_size += allocator->GetInMemorySize();
 	}
 	return in_memory_size;
+}
+
+idx_t ART::GetNotLoadedSize(IndexLock &index_lock, const NotLoadedMeasure measure) const {
+	index_lock.AssertHeld(*this);
+	D_ASSERT(owns_data);
+
+	idx_t not_loaded_size = 0;
+	for (const auto &allocator : *allocators) {
+		not_loaded_size += allocator->GetNotLoadedSize(measure);
+	}
+	return not_loaded_size;
 }
 
 bool ART::SupportsDeltaIndexes() const {

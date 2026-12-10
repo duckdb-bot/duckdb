@@ -161,6 +161,19 @@ idx_t FixedSizeAllocator::GetInMemorySize() const {
 	return memory_usage;
 }
 
+idx_t FixedSizeAllocator::GetNotLoadedSize(const NotLoadedMeasure measure) const {
+	if (measure == NotLoadedMeasure::ALL_BUFFERS) {
+		return buffers.size() * block_manager.GetBlockSize();
+	}
+	idx_t not_loaded_size = 0;
+	for (auto &buffer : buffers) {
+		if (!buffer.second->InMemory()) {
+			not_loaded_size += block_manager.GetBlockSize();
+		}
+	}
+	return not_loaded_size;
+}
+
 idx_t FixedSizeAllocator::GetUpperBoundBufferId() const {
 	idx_t upper_bound_id = 0;
 	for (auto &buffer : buffers) {

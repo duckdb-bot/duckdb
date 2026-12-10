@@ -14,6 +14,7 @@
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/persistent_table_data.hpp"
 #include "duckdb/transaction/local_storage.hpp"
+#include "duckdb/execution/index/removal_load_state.hpp"
 
 namespace duckdb {
 
@@ -216,6 +217,9 @@ public:
 	//! Remove the row identifiers from the indexes of the table added before the bound
 	void RemoveFromIndexes(Context &context, Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
 	                       optional_idx checkpoint_id, VisibilityBound bound);
+	//! Loads what RemoveFromIndexes reads of the indexes for these rows. Changes nothing, so it can fail
+	void LoadIndexesForRemoval(Context &context, Vector &row_identifiers, idx_t count, optional_idx checkpoint_id,
+	                           VisibilityBound bound, RemovalLoadState &load_state);
 
 	void SetAsMainTable() {
 		this->version = DataTableVersion::MAIN_TABLE;

@@ -15,7 +15,8 @@ unique_ptr<Expression> ProjectionBinder::ProjectExpression(unique_ptr<Expression
 	auto return_type = expr->GetReturnType();
 	auto alias = expr->GetName();
 	auto proj_col_idx = ColumnBinding::PushExpression(proj_expressions, std::move(expr));
-	return make_uniq<BoundColumnRefExpression>(std::move(alias), return_type, ColumnBinding(proj_index, proj_col_idx));
+	return make_uniq<BoundColumnRefExpression>(std::move(alias), std::move(return_type),
+	                                           ColumnBinding(proj_index, proj_col_idx));
 }
 
 void ProjectionBinder::ProjectLeaves(unique_ptr<Expression> &expr) {

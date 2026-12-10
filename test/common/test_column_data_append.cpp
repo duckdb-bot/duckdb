@@ -223,6 +223,44 @@ TEST_CASE("ColumnDataCollection copies NULL inner arrays under valid rows", "[co
 	                     "STRUCT(p INTEGER)[2][2]");
 }
 
+TEST_CASE("ColumnDataCollection::ResultEquals starts from an empty message and names the column counts",
+          "[column_data_result_equals]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto one_column = con.Query("SELECT * FROM (VALUES (1), (2)) t(a) ORDER BY a");
+	auto other_row = con.Query("SELECT * FROM (VALUES (1), (3)) t(a) ORDER BY a");
+	auto three_columns = con.Query("SELECT 1, 2, 3");
+	REQUIRE_NO_FAIL(*one_column);
+	REQUIRE_NO_FAIL(*other_row);
+	REQUIRE_NO_FAIL(*three_columns);
+	auto &rows = one_column->Collection();
+
+	SECTION("A column count mismatch names the column counts") {
+		string error;
+		REQUIRE(!ColumnDataCollection::ResultEquals(rows, three_columns->Collection(), error));
+		REQUIRE(error == "Column count mismatch (1 vs 3)");
+		// the row counts are compared when the column counts are the same
+		auto three_rows = con.Query("SELECT * FROM range(3)");
+		REQUIRE_NO_FAIL(*three_rows);
+		REQUIRE(!ColumnDataCollection::ResultEquals(rows, three_rows->Collection(), error));
+		REQUIRE(error == "Row count mismatch (2 vs 3)");
+	}
+	SECTION("A message left in the string is not a difference") {
+		for (auto ordered : {true, false}) {
+			string error = "old message";
+			REQUIRE(ColumnDataCollection::ResultEquals(rows, rows, error, ordered));
+			REQUIRE(error.empty());
+		}
+	}
+	SECTION("A message left in the string is replaced by the difference that was found") {
+		for (auto ordered : {true, false}) {
+			string error = "old message";
+			REQUIRE(!ColumnDataCollection::ResultEquals(rows, other_row->Collection(), error, ordered));
+			REQUIRE(StringUtil::Contains(error, "2 <> 3 (row: 1, col: 0)"));
+		}
+	}
+}
+
 // One vector of rows, the given columns of every shape the copy functions handle: NULLs, long strings, empty lists.
 static unique_ptr<DataChunk> SelectionInputChunk(Connection &con, const string &columns) {
 	auto result = con.Query(StringUtil::Format(R"(

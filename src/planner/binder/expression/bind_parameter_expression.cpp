@@ -43,7 +43,7 @@ BindResult ExpressionBinder::BindExpression(ParameterExpression &expr, idx_t dep
 				// the plan holds the value of the variable, so every EXECUTE has to bind again, as with getvariable
 				binder.SetAlwaysRequireRebind();
 			}
-			auto constant = make_uniq<BoundConstantExpression>(variable_value, expr.GetAlias());
+			auto constant = make_uniq<BoundConstantExpression>(std::move(variable_value), expr.GetAlias());
 			return BindResult(std::move(constant));
 		}
 	}

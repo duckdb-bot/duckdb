@@ -1,5 +1,7 @@
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/storage/block_allocator.hpp"
+#include "duckdb/storage/buffer/buffer_pool.hpp"
+#include "duckdb/storage/buffer/buffer_pool_reservation.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -24,6 +26,17 @@ static thread_local size_t failures = 0;
 static thread_local size_t new_calls = 0;
 static thread_local bool track_new = false;
 static thread_local int64_t new_balance = 0;
+static thread_local bool track_mapping = false;
+static thread_local size_t fail_protection_at = 0;
+static thread_local size_t protection_calls = 0;
+static thread_local void *tracked_mapping = nullptr;
+static thread_local size_t tracked_length = 0;
+static thread_local size_t released_mappings = 0;
+struct DiscardPressureRelief {
+	duckdb::TempBufferPoolReservation &reservation;
+	duckdb::idx_t remaining;
+};
+static thread_local DiscardPressureRelief *release_on_discard = nullptr;
 
 extern "C" {
 void *__real_malloc(size_t size);
@@ -31,6 +44,18 @@ void *__real__Znwm(size_t size);
 void __real__ZdlPv(void *pointer);
 void __real__ZdlPvm(void *pointer, size_t size);
 void *__real_mmap(void *address, size_t length, int protection, int flags, int fd, off_t offset);
+int __real_mprotect(void *address, size_t length, int protection);
+int __real_munmap(void *address, size_t length);
+
+int __real_madvise(void *address, size_t length, int advice);
+int __wrap_madvise(void *address, size_t length, int advice) {
+	const auto result = __real_madvise(address, length, advice);
+	if (result == 0 && advice == MADV_DONTNEED && release_on_discard) {
+		release_on_discard->reservation.Resize(release_on_discard->remaining);
+		release_on_discard = nullptr;
+	}
+	return result;
+}
 
 void *__wrap_malloc(size_t size) {
 	if (reject_malloc) {
@@ -76,18 +101,55 @@ void *__wrap_mmap(void *address, size_t length, int protection, int flags, int f
 		errno = ENOMEM;
 		return MAP_FAILED;
 	}
-	return __real_mmap(address, length, protection, flags, fd, offset);
+	auto result = __real_mmap(address, length, protection, flags, fd, offset);
+	if (track_mapping && result != MAP_FAILED) {
+		tracked_mapping = result;
+		tracked_length = length;
+	}
+	return result;
+}
+
+int __wrap_mprotect(void *address, size_t length, int protection) {
+	if (track_mapping && protection == PROT_NONE) {
+		protection_calls++;
+		if (protection_calls == fail_protection_at) {
+			errno = ENOMEM;
+			return -1;
+		}
+	}
+	return __real_mprotect(address, length, protection);
+}
+
+int __wrap_munmap(void *address, size_t length) {
+	const auto result = __real_munmap(address, length);
+	if (track_mapping && result == 0 && address == tracked_mapping && length == tracked_length) {
+		released_mappings++;
+	}
+	return result;
 }
 }
 
 namespace duckdb {
 class BlockAllocatorTestHelper {
 public:
+	static BlockAllocator CreateWithShards(Allocator &allocator, idx_t block_size, idx_t pool_size, idx_t shard_count) {
+		return BlockAllocator(allocator, block_size, pool_size, shard_count);
+	}
+
 	static bool IsInPool(const BlockAllocator &allocator, data_ptr_t pointer) {
-		return allocator.IsInPool(pointer);
+		return allocator.pool->IsInPool(pointer);
 	}
 	static bool InitializePool(const BlockAllocator &allocator) {
-		return allocator.InitializePool();
+		return allocator.pool->InitializePool();
+	}
+	static idx_t UsableBlocks(const BlockAllocator &allocator) {
+		return allocator.pool->GetUsableBlockCount();
+	}
+	static idx_t GuardBlocks(const BlockAllocator &allocator) {
+		return allocator.pool->GetGuardBlockCount();
+	}
+	static idx_t Deallocated(const BlockAllocator &allocator) {
+		return allocator.estimated_unflushed_memory.load(std::memory_order_relaxed);
 	}
 };
 } // namespace duckdb
@@ -146,10 +208,11 @@ static void CheckAbandonedInitialization() {
 static void CheckPoolOwnership() {
 	using namespace duckdb;
 	constexpr idx_t BLOCK_SIZE = 65536;
-	constexpr idx_t BLOCK_COUNT = 2049;
+	constexpr idx_t POOL_BLOCKS = 2049;
 	for (idx_t mode = 0; mode < 4; mode++) {
 		Allocator fallback;
-		BlockAllocator allocator(fallback, BLOCK_SIZE, BLOCK_COUNT * BLOCK_SIZE);
+		BlockAllocator allocator(fallback, BLOCK_SIZE, POOL_BLOCKS * BLOCK_SIZE);
+		const auto BLOCK_COUNT = BlockAllocatorTestHelper::UsableBlocks(allocator);
 		std::vector<data_ptr_t> original;
 		reject_malloc = mode == 0;
 		for (idx_t i = 0; i < BLOCK_COUNT; i++) {
@@ -217,6 +280,86 @@ static void CheckPoolOwnership() {
 	}
 }
 
+static void CheckProtectionRollback() {
+	using namespace duckdb;
+	constexpr idx_t BLOCK_SIZE = 65536;
+	Allocator fallback;
+	auto allocator = BlockAllocatorTestHelper::CreateWithShards(fallback, BLOCK_SIZE, 1025 * BLOCK_SIZE, 4);
+	Check(BlockAllocatorTestHelper::GuardBlocks(allocator) == 3, "rollback test must exercise multiple guards");
+	track_mapping = true;
+	fail_protection_at = 2;
+	protection_calls = released_mappings = 0;
+	Check(!BlockAllocatorTestHelper::InitializePool(allocator), "partial protection failure must reject the pool");
+	Check(protection_calls == 2, "protection failure follows one successful guard");
+	Check(released_mappings == 1, "partial protection failure must unmap the entire reservation");
+	unsigned char resident = 0;
+	errno = 0;
+	Check(mincore(tracked_mapping, 4096, &resident) == -1 && errno == ENOMEM, "failed pool is no longer mapped");
+	Check(!BlockAllocatorTestHelper::InitializePool(allocator), "failed pool must remain unavailable");
+	Check(protection_calls == 2, "failed pool must not retry protection");
+	track_mapping = false;
+	auto pointer = allocator.AllocateData(BLOCK_SIZE);
+	Check(!BlockAllocatorTestHelper::IsInPool(allocator, pointer), "protection failure uses the fallback allocator");
+	pointer[0] = pointer[BLOCK_SIZE - 1] = 42;
+	allocator.FreeData(pointer, BLOCK_SIZE);
+	allocator.FlushAll();
+	Check(allocator.GetCachedMemory() == 0, "fallback remains reclaimable");
+}
+
+static void CheckPressureSubsidesDuringDiscard() {
+	using namespace duckdb;
+	constexpr idx_t BLOCK_SIZE = 65536;
+	constexpr idx_t LIMIT = 32 * 1024 * 1024;
+	Allocator fallback;
+	auto allocator = BlockAllocatorTestHelper::CreateWithShards(fallback, BLOCK_SIZE, 16 * BLOCK_SIZE, 2);
+	BufferPool pool(allocator, LIMIT, false, LIMIT);
+	std::vector<data_ptr_t> blocks;
+	for (idx_t i = 0; i < BlockAllocatorTestHelper::UsableBlocks(allocator); i++) {
+		blocks.push_back(allocator.AllocateData(BLOCK_SIZE));
+	}
+	for (auto block : blocks) {
+		allocator.FreeData(block, BLOCK_SIZE);
+	}
+	allocator.ThreadExit();
+	Check(allocator.GetCachedMemory() == blocks.size() * BLOCK_SIZE, "fixture caches both shards");
+
+	TempBufferPoolReservation reservation(MemoryTag::EXTENSION, pool, LIMIT - BLOCK_SIZE);
+	DiscardPressureRelief pressure_relief {reservation, LIMIT - 4 * BLOCK_SIZE};
+	release_on_discard = &pressure_relief;
+	Check(pool.TryReserveMemory(MemoryTag::EXTENSION, BLOCK_SIZE, 0), "reservation at the limit succeeds");
+	Check(!release_on_discard && reservation.size == pressure_relief.remaining, "pressure partially subsided");
+	// With the additional reservation, three blocks now fit within the limit.
+	Check(allocator.GetCachedMemory() == 3 * BLOCK_SIZE, "later batches trim to the refreshed budget");
+	pool.UpdateUsedMemory(MemoryTag::EXTENSION, -int64_t(BLOCK_SIZE));
+}
+
+static void CheckFallbackPurgeUsesRefreshedHeadroom() {
+	using namespace duckdb;
+	if (!Allocator::SupportsFlush()) {
+		return;
+	}
+	constexpr idx_t BLOCK_SIZE = 65536;
+	constexpr idx_t LIMIT = 32 * 1024 * 1024;
+	// This size exceeds the purge threshold and bypasses the small fixture's cache.
+	constexpr idx_t FALLBACK_SIZE = LIMIT / 16 + 4096;
+	Allocator fallback;
+	auto allocator = BlockAllocatorTestHelper::CreateWithShards(fallback, BLOCK_SIZE, 16 * BLOCK_SIZE, 2);
+	BufferPool pool(allocator, LIMIT, false, LIMIT);
+	allocator.FreeData(allocator.AllocateData(BLOCK_SIZE), BLOCK_SIZE);
+	allocator.ThreadExit();
+	Check(allocator.GetCachedMemory() == BLOCK_SIZE, "fixture caches one block");
+	allocator.FreeData(allocator.AllocateData(FALLBACK_SIZE), FALLBACK_SIZE);
+	Check(BlockAllocatorTestHelper::Deallocated(allocator) == FALLBACK_SIZE, "fixture has a pending fallback free");
+
+	TempBufferPoolReservation reservation(MemoryTag::EXTENSION, pool, LIMIT - BLOCK_SIZE);
+	DiscardPressureRelief pressure_relief {reservation, LIMIT - 2 * FALLBACK_SIZE};
+	release_on_discard = &pressure_relief;
+	Check(pool.TryReserveMemory(MemoryTag::EXTENSION, BLOCK_SIZE, 0), "reservation at the limit succeeds");
+	Check(!release_on_discard && reservation.size == pressure_relief.remaining, "pressure partially subsided");
+	Check(BlockAllocatorTestHelper::Deallocated(allocator) == FALLBACK_SIZE, "purge uses the refreshed headroom");
+	pool.UpdateUsedMemory(MemoryTag::EXTENSION, -int64_t(BLOCK_SIZE));
+}
+
 int main(int argc, char **argv) {
 	Check(argc == 1 || argc == 2, "expected an optional parent process ID");
 	if (argc == 2) {
@@ -227,6 +370,9 @@ int main(int argc, char **argv) {
 		}
 	}
 	CheckAbandonedInitialization();
+	CheckProtectionRollback();
 	CheckPoolOwnership();
+	CheckPressureSubsidesDuringDiscard();
+	CheckFallbackPurgeUsesRefreshedHeadroom();
 	std::puts("BlockAllocator allocation-failure checks passed");
 }

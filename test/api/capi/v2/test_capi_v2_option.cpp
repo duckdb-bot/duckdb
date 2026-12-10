@@ -1,11 +1,12 @@
 #include "test_capi_v2.hpp"
 
+#include "duckdb/main/capi_v2/capi_v2_internal.hpp"
+
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <atomic>
 #include <future>
-#include <thread>
 
 // ---------------------------------------------------------------------------
 // V2 options: values written and read by name on an instance, connection or
@@ -780,6 +781,9 @@ void InitEndCallbackWrites(duckdb_v2_context_handle, void *init_user_data, duckd
 
 // What the callbacks of a connection state saw when its connection went away inside a transaction.
 struct TeardownWrites {
+	// when set, the rollback callback writes through this config of a connection, otherwise through that of its
+	// context
+	duckdb_v2_config_handle connection_config = nullptr;
 	DUCKDB_V2_ERROR rollback_rc = DUCKDB_V2_ERROR_RUNTIME_INTERNAL;
 	idx_t begins = 0;
 	idx_t commits = 0;
@@ -797,44 +801,63 @@ void CountCommit(duckdb_v2_context_handle, void *user_data) {
 void WriteOnRollback(duckdb_v2_context_handle context, void *user_data) {
 	auto &writes = *static_cast<TeardownWrites *>(user_data);
 	writes.rollbacks++;
-	duckdb_v2_config_handle config = nullptr;
-	writes.rollback_rc = duckdb_v2_context_get_config(context, &config, nullptr);
+	auto config = writes.connection_config;
+	writes.rollback_rc = DUCKDB_V2_ERROR_NONE;
+	if (!config) {
+		writes.rollback_rc = duckdb_v2_context_get_config(context, &config, nullptr);
+	}
 	if (writes.rollback_rc == DUCKDB_V2_ERROR_NONE) {
 		writes.rollback_rc =
 		    SetOptionText(config, "default_null_order", "nulls_first", DUCKDB_V2_SETTING_SCOPE_SESSION);
 	}
 }
 
-// A second thread that writes an option while a statement of the connection is in its commit callback.
-struct OtherThreadWrite {
+// The callback of a connection state that hands an option write to another thread.
+enum class HandOver { ON_COMMIT, ON_ROLLBACK, ON_QUERY_END };
+
+// An option write that a callback of a statement hands to another thread, which the callback then waits for.
+struct HandedOverWrite {
 	duckdb_v2_config_handle connection_config = nullptr;
-	std::atomic<bool> started {false};
-	std::atomic<idx_t> commits {0};
+	HandOver callback = HandOver::ON_COMMIT;
+	// set for the one statement whose callback hands the write over
+	std::atomic<bool> armed {false};
 	std::future<DUCKDB_V2_ERROR> result;
+	// whether the other thread came back while the callback waited for it
+	bool returned_to_callback = false;
 };
 
-void WriteFromOtherThreadOnCommit(duckdb_v2_context_handle, void *user_data) {
-	auto &write = *static_cast<OtherThreadWrite *>(user_data);
-	// the transaction of the write itself commits as well, on the other thread
-	if (write.commits++ != 0) {
+void HandWriteToOtherThread(void *user_data, HandOver callback) {
+	auto &write = *static_cast<HandedOverWrite *>(user_data);
+	if (write.callback != callback || !write.armed.exchange(false)) {
 		return;
 	}
+	// this option looks nothing up in the catalog, so it can be written where no transaction is open
 	write.result = std::async(std::launch::async, [&write]() {
-		write.started = true;
-		return SetOptionText(write.connection_config, "schema", "other", DUCKDB_V2_SETTING_SCOPE_SESSION);
+		return SetOptionText(write.connection_config, "default_null_order", "nulls_first",
+		                     DUCKDB_V2_SETTING_SCOPE_SESSION);
 	});
-	// the other thread is inside its write before this callback returns
-	while (!write.started) {
-		std::this_thread::yield();
-	}
-	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	write.returned_to_callback = write.result.wait_for(std::chrono::seconds(120)) == std::future_status::ready;
 }
 
-void InitOtherThreadWrite(duckdb_v2_context_handle, void *init_user_data, duckdb_v2_context_state_handle state,
-                          duckdb_v2_error_info_handle *err) {
+void HandWriteOnCommit(duckdb_v2_context_handle, void *user_data) {
+	HandWriteToOtherThread(user_data, HandOver::ON_COMMIT);
+}
+
+void HandWriteOnRollback(duckdb_v2_context_handle, void *user_data) {
+	HandWriteToOtherThread(user_data, HandOver::ON_ROLLBACK);
+}
+
+void HandWriteOnQueryEnd(duckdb_v2_context_handle, void *user_data, const char *, idx_t) {
+	HandWriteToOtherThread(user_data, HandOver::ON_QUERY_END);
+}
+
+void InitHandedOverWrite(duckdb_v2_context_handle, void *init_user_data, duckdb_v2_context_state_handle state,
+                         duckdb_v2_error_info_handle *err) {
 	duckdb_v2_opaque data = {init_user_data, nullptr, nullptr};
 	duckdb_v2_context_state_set_user_data(state, &data, err);
-	duckdb_v2_context_state_set_transaction_commit_callback(state, WriteFromOtherThreadOnCommit, err);
+	duckdb_v2_context_state_set_transaction_commit_callback(state, HandWriteOnCommit, err);
+	duckdb_v2_context_state_set_transaction_rollback_callback(state, HandWriteOnRollback, err);
+	duckdb_v2_context_state_set_query_end_callback(state, HandWriteOnQueryEnd, err);
 }
 
 void InitTeardownWrites(duckdb_v2_context_handle, void *init_user_data, duckdb_v2_context_state_handle state,
@@ -844,6 +867,55 @@ void InitTeardownWrites(duckdb_v2_context_handle, void *init_user_data, duckdb_v
 	duckdb_v2_context_state_set_transaction_begin_callback(state, CountBegin, err);
 	duckdb_v2_context_state_set_transaction_commit_callback(state, CountCommit, err);
 	duckdb_v2_context_state_set_transaction_rollback_callback(state, WriteOnRollback, err);
+}
+
+// Runs a statement whose callback hands an option write to another thread, and requires that this thread came back
+// to the callback that waited for it.
+void RequireHandedOverWriteReturns(HandOver callback, std::string_view sql, bool statement_succeeds) {
+	// declared in front of the fixture, the state of the connection points at it
+	HandedOverWrite write;
+	EnvFixture fx;
+	auto null_order = Setting(fx.config, "default_null_order");
+	std::string_view key = "v2_test.handed_over_write";
+	REQUIRE(duckdb_v2_connection_get_or_create_state(fx.conn, key.data(), key.size(), InitHandedOverWrite, &write,
+	                                                 nullptr, nullptr) == DUCKDB_V2_ERROR_NONE);
+	write.connection_config = fx.config;
+	write.callback = callback;
+	// whatever the registration itself ran hands nothing over
+	write.armed = true;
+
+	// The statement holds the connection in its callback and has no transaction any more, and the callback waits for
+	// the other thread. The write of that thread must not wait for the connection, which would never return. It is
+	// written as it is
+	auto statement_rc = RunSql(fx.conn, sql);
+	REQUIRE(write.result.valid());
+	if (write.result.wait_for(std::chrono::seconds(120)) != std::future_status::ready) {
+		std::fprintf(stderr, "deadlock: an option write of a second thread did not return\n");
+		std::abort();
+	}
+	REQUIRE((statement_rc == DUCKDB_V2_ERROR_NONE) == statement_succeeds);
+	REQUIRE(write.returned_to_callback);
+	REQUIRE(write.result.get() == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(Setting(fx.config, "default_null_order") != null_order);
+	REQUIRE(duckdb_v2_connection_remove_state(fx.conn, key.data(), key.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+}
+
+// What the update callback of a custom option got when it ran a statement on the connection that wrote the option.
+struct StatementInUpdate {
+	duckdb_v2_connection_handle conn = nullptr;
+	idx_t calls = 0;
+	DUCKDB_V2_ERROR statement_rc = DUCKDB_V2_ERROR_RUNTIME_INTERNAL;
+};
+
+void RunStatementOnUpdate(duckdb_v2_custom_option_update_info_handle info, duckdb_v2_context_handle,
+                          duckdb_v2_error_info_handle *err) {
+	void *user_data = nullptr;
+	if (duckdb_v2_custom_option_update_get_user_data(info, &user_data, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	auto &update = *static_cast<StatementInUpdate *>(user_data);
+	update.calls++;
+	update.statement_rc = RunSql(update.conn, "SELECT 42");
 }
 
 } // namespace
@@ -1003,34 +1075,78 @@ TEST_CASE("V2 context option: a write in the rollback callback of a connection t
 	REQUIRE(writes.rollback_rc == DUCKDB_V2_ERROR_NONE);
 }
 
-TEST_CASE("V2 conn option: a write from another thread waits for the statement that holds the connection",
+TEST_CASE("V2 conn option: a write in the rollback callback of a connection that goes away",
           "[capi_v2][conn][option]") {
 	// declared in front of the fixture, the state of the connection points at it
-	OtherThreadWrite write;
+	TeardownWrites writes;
 	EnvFixture fx;
-	ExecSQL(fx.conn, "ATTACH ':memory:' AS mem");
-	ExecSQL(fx.conn, "USE mem");
-	ExecSQL(fx.conn, "CREATE SCHEMA other");
-	std::string_view key = "v2_test.other_thread_write";
-	REQUIRE(duckdb_v2_connection_get_or_create_state(fx.conn, key.data(), key.size(), InitOtherThreadWrite, &write,
-	                                                 nullptr, nullptr) == DUCKDB_V2_ERROR_NONE);
-	write.connection_config = fx.config;
+	duckdb_v2_connection_handle conn = nullptr;
+	REQUIRE(duckdb_v2_connection_create(fx.instance, &conn, nullptr) == DUCKDB_V2_ERROR_NONE);
+	// The config that a connection lends out goes away with the connection, in front of this rollback. This handle
+	// is of the same kind for the same client, and it stays valid
+	duckdb::capiv2::CV2ConnectionContext handle(*duckdb::capiv2::Convert(conn)->context);
+	duckdb::capiv2::CV2Config *config = &handle.config_handle;
+	std::string_view key = "v2_test.teardown_connection_writes";
+	REQUIRE(duckdb_v2_connection_get_or_create_state(conn, key.data(), key.size(), InitTeardownWrites, &writes, nullptr,
+	                                                 nullptr) == DUCKDB_V2_ERROR_NONE);
 	// whatever the registration itself ran is not counted
-	write.commits = 0;
+	writes = TeardownWrites();
+	writes.connection_config = duckdb::capiv2::Convert(config);
+	ExecSQL(conn, "BEGIN");
 
-	// The statement holds the connection in its commit callback and has no transaction any more. Only the thread of
-	// the statement writes as it is there. Another thread waits for the statement and then gets a transaction of its
-	// own, which this option needs
-	REQUIRE(RunSql(fx.conn, "SELECT 42") == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(write.result.valid());
-	if (write.result.wait_for(std::chrono::seconds(120)) != std::future_status::ready) {
-		std::fprintf(stderr, "deadlock: an option write of a second thread did not return\n");
+	// The rollback callback writes through a config of the connection here, where a write between two statements
+	// gets a transaction of its own. None can begin inside that rollback, so the option is written as it is
+	REQUIRE(duckdb_v2_connection_destroy(&conn) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(writes.begins == 1);
+	REQUIRE(writes.commits == 0);
+	REQUIRE(writes.rollbacks == 1);
+	REQUIRE(writes.rollback_rc == DUCKDB_V2_ERROR_NONE);
+}
+
+TEST_CASE("V2 conn option: a write that a commit callback hands to another thread", "[capi_v2][conn][option]") {
+	RequireHandedOverWriteReturns(HandOver::ON_COMMIT, "SELECT 42", true);
+}
+
+TEST_CASE("V2 conn option: a write that a query end callback hands to another thread", "[capi_v2][conn][option]") {
+	RequireHandedOverWriteReturns(HandOver::ON_QUERY_END, "SELECT 42", true);
+}
+
+TEST_CASE("V2 conn option: a write that a rollback callback hands to another thread", "[capi_v2][conn][option]") {
+	// a statement that fails rolls its transaction back when it ends
+	RequireHandedOverWriteReturns(HandOver::ON_ROLLBACK, "SELECT i FROM no_such_table", false);
+}
+
+TEST_CASE("V2 conn option: a write of a custom option whose update callback runs a statement",
+          "[capi_v2][conn][option]") {
+	// declared in front of the fixture, the option of the instance points at it
+	StatementInUpdate update;
+	EnvFixture fx;
+	update.conn = fx.conn;
+	duckdb_v2_custom_option_handle option = nullptr;
+	REQUIRE(duckdb_v2_custom_option_create(fx.factory, &option, nullptr) == DUCKDB_V2_ERROR_NONE);
+	std::string_view name = "statement_in_update";
+	REQUIRE(duckdb_v2_custom_option_set_name(option, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto default_value = MakeVarcharValue(fx.factory, "unwritten");
+	REQUIRE(duckdb_v2_custom_option_set_default_value(option, default_value, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_value_destroy(&default_value);
+	duckdb_v2_opaque user_data = {&update, nullptr, nullptr};
+	REQUIRE(duckdb_v2_custom_option_set_user_data(option, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_custom_option_set_update_callback(option, RunStatementOnUpdate, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_connection_register_custom_option(fx.conn, option, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_custom_option_destroy(&option);
+
+	// The update callback is code of the application, which can run a statement on the connection. The write must
+	// not hold the connection around it, which would never return. Such an option is written as it is
+	auto run = std::async(std::launch::async,
+	                      [&]() { return SetOptionText(fx.config, name, "written", DUCKDB_V2_SETTING_SCOPE_SESSION); });
+	if (run.wait_for(std::chrono::seconds(120)) != std::future_status::ready) {
+		std::fprintf(stderr, "deadlock: a write of an option whose update callback runs a statement did not return\n");
 		std::abort();
 	}
-	REQUIRE(write.result.get() == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_connection_remove_state(fx.conn, key.data(), key.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
-	ExecSQL(fx.conn, "CREATE TABLE from_other_thread (i INTEGER)");
-	REQUIRE(RunSql(fx.conn, "SELECT i FROM mem.other.from_other_thread") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(run.get() == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(update.calls == 1);
+	REQUIRE(update.statement_rc == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(Setting(fx.config, name) == "written");
 }
 
 TEST_CASE("V2 db option: a write to the instance that looks into the catalog", "[capi_v2][db][option]") {

@@ -135,7 +135,7 @@ private:
 //! The RemoveUnusedColumns optimizer traverses the logical operator tree and removes any columns that are not required
 class RemoveUnusedColumns : public BaseColumnPruner {
 public:
-	explicit RemoveUnusedColumns(Optimizer &optimizer);
+	explicit RemoveUnusedColumns(Optimizer &optimizer, bool keep_volatile_columns = false);
 	RemoveUnusedColumns(RemoveUnusedColumns &parent, bool is_root);
 
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
@@ -148,6 +148,8 @@ private:
 	//! output implicitly refers all the columns below it)
 	bool everything_referenced;
 	bool allow_missing_cte_references = false;
+	//! Whether a projection or an aggregate keeps a volatile expression whose column nothing reads any more
+	bool keep_volatile_columns;
 	RemoveUnusedColumnsMode mode = RemoveUnusedColumnsMode::APPLY;
 
 	RemoveUnusedColumns &root;
@@ -167,6 +169,8 @@ private:
 	void RecordSecureViewReplacement(ColumnBinding old_binding, ColumnBinding new_binding,
 	                                 unique_ptr<Expression> expression = nullptr);
 	void ApplySecureViewReplacements();
+	//! Marks the volatile expressions of an operator as read
+	void KeepVolatileExpressions(const vector<unique_ptr<Expression>> &expressions, TableIndex table_idx);
 	void RemoveColumnsFromLogicalColumnDataGet(LogicalColumnDataGet &get);
 	struct ScanFilterExpression;
 	//! The owned expressions must remain alive while registered column references are rewritten.

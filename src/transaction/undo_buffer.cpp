@@ -199,11 +199,14 @@ void UndoBuffer::Commit(UndoBuffer::IteratorState &iterator_state, CommitInfo &i
 		// on disk may not fit into memory, what the removal reads of them is loaded before anything is committed.
 		// That runs within the memory limit, and a refusal leaves nothing to revert
 		// Both walks end at the first entry that the commit refuses, behind which it commits nothing
-		IteratorState measure_state;
-		bool measuring = true;
-		IterateEntries(measure_state, [&](UndoFlags type, data_ptr_t data) {
-			measuring = measuring && state.MeasureEntry(type, data);
-		});
+		{
+			// the state of a walk keeps its last undo block pinned, so it ends before the indexes are loaded
+			IteratorState measure_state;
+			bool measuring = true;
+			IterateEntries(measure_state, [&](UndoFlags type, data_ptr_t data) {
+				measuring = measuring && state.MeasureEntry(type, data);
+			});
+		}
 		if (state.LoadsFirst()) {
 			IteratorState load_state;
 			bool loading = true;

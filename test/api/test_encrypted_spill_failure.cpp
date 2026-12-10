@@ -45,6 +45,8 @@ struct SpillFaults {
 	bool encrypt = false;
 	//! The cipher, when it decrypts after a write has failed, which the restoration of that buffer does first
 	bool decrypt = false;
+	//! Whether the cipher fails with an error that cannot be examined
+	bool opaque_cipher_error = false;
 	//! The smallest buffer that the write and the encryption fail for. A buffer that the manager compressed is smaller
 	//! than a block, and it is encrypted as a copy
 	idx_t smallest_buffer = 4096;
@@ -165,10 +167,16 @@ public:
 	}
 	size_t Process(const_data_ptr_t in, idx_t in_len, data_ptr_t out, idx_t out_len) override {
 		if (decrypting && faults.decrypt && faults.failed_writes > 0) {
+			if (faults.opaque_cipher_error) {
+				throw OpaqueError();
+			}
 			throw CipherError(faults);
 		}
 		auto result = inner->Process(in, in_len, out, out_len);
 		if (!decrypting && faults.encrypt && in_len >= faults.smallest_buffer) {
+			if (faults.opaque_cipher_error) {
+				throw OpaqueError();
+			}
 			throw CipherError(faults);
 		}
 		return result;
@@ -713,6 +721,47 @@ TEST_CASE("A temporary buffer that cannot be restored leaves no valid database b
 				REQUIRE_THAT(result->GetError(), Catch::Contains(message));
 				REQUIRE_THAT(result->GetError(), Catch::Contains(cipher_message));
 			}
+		}
+	}
+}
+
+TEST_CASE("A cipher error that offers nothing to examine leaves no valid database behind", "[storage][buffer_pool]") {
+	// the cipher fails while it encrypts the buffer in place, or the write fails and the cipher fails to decrypt
+	for (bool failing_restore : {false, true}) {
+		for (idx_t size_multiplier : {1, 2}) {
+			CAPTURE(failing_restore, size_multiplier);
+			SpillFaults faults;
+			auto config = FaultConfig(faults);
+			DuckDB db(nullptr, config.get());
+			Connection con(db);
+			auto &bm = BufferManager::GetBufferManager(*db.instance);
+			bm.SetTemporaryDirectory(TestCreatePath("encrypted_spill_opaque_cipher"));
+			EncryptTemporaryFiles(db, con, faults);
+			const auto size = bm.GetBlockSize() * size_multiplier;
+
+			auto pin = bm.Allocate(MemoryTag::EXTENSION, size, false);
+			auto block = pin.GetBlockHandle();
+			FillBuffer(pin.GetDataMutable(), size);
+			pin.Destroy();
+
+			// the error of the cipher is no standard exception, and the buffer is lost all the same
+			faults.encrypt = !failing_restore;
+			faults.write = failing_restore;
+			faults.decrypt = failing_restore;
+			faults.opaque_cipher_error = true;
+			const char *message =
+			    failing_restore ? "Failed to restore a temporary buffer" : "Temporary buffer encryption failure";
+			{
+				auto lock = block->GetMemory().GetLock();
+				REQUIRE_THROWS_MATCHES(block->GetMemory().Unload(lock), std::exception,
+				                       ExceptionMatches(ExceptionType::FATAL, Catch::Contains(message)));
+			}
+			faults = SpillFaults();
+			REQUIRE(ValidChecker::IsInvalidated(*db.instance));
+			auto result = con.Query("SELECT 42");
+			REQUIRE(result->HasError());
+			REQUIRE_THAT(result->GetError(), Catch::Contains("database has been invalidated"));
+			REQUIRE_THAT(result->GetError(), Catch::Contains(message));
 		}
 	}
 }

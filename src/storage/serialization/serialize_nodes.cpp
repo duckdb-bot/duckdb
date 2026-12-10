@@ -232,7 +232,7 @@ ColumnBinding ColumnBinding::Deserialize(Deserializer &deserializer) {
 }
 
 void ColumnDefinition::Serialize(Serializer &serializer) const {
-	serializer.WritePropertyWithDefault<Identifier>(100, "name", name);
+	serializer.WriteProperty<Identifier>(100, "name", name);
 	serializer.WriteProperty<LogicalType>(101, "type", type);
 	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(102, "expression", expression);
 	serializer.WriteProperty<TableColumnType>(103, "category", category);
@@ -242,7 +242,7 @@ void ColumnDefinition::Serialize(Serializer &serializer) const {
 }
 
 ColumnDefinition ColumnDefinition::Deserialize(Deserializer &deserializer) {
-	auto name = deserializer.ReadPropertyWithDefault<Identifier>(100, "name");
+	auto name = deserializer.ReadPropertyWithExplicitDefault<Identifier>(100, "name", Identifier(string()));
 	auto type = deserializer.ReadProperty<LogicalType>(101, "type");
 	auto expression = deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(102, "expression");
 	auto category = deserializer.ReadProperty<TableColumnType>(103, "category");

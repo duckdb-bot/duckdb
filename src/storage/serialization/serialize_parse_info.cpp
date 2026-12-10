@@ -650,13 +650,13 @@ unique_ptr<AlterMacroInfo> RemoveMacroOverloadInfo::Deserialize(Deserializer &de
 void RenameColumnInfo::Serialize(Serializer &serializer) const {
 	AlterTableInfo::Serialize(serializer);
 	serializer.WritePropertyWithDefault<Identifier>(400, "old_name", old_name);
-	serializer.WritePropertyWithDefault<Identifier>(401, "new_name", new_name);
+	serializer.WriteProperty<Identifier>(401, "new_name", new_name);
 }
 
 unique_ptr<AlterTableInfo> RenameColumnInfo::Deserialize(Deserializer &deserializer) {
 	auto result = duckdb::unique_ptr<RenameColumnInfo>(new RenameColumnInfo());
 	deserializer.ReadPropertyWithDefault<Identifier>(400, "old_name", result->old_name);
-	deserializer.ReadPropertyWithDefault<Identifier>(401, "new_name", result->new_name);
+	deserializer.ReadPropertyWithExplicitDefault<Identifier>(401, "new_name", result->new_name, Identifier(string()));
 	return std::move(result);
 }
 
@@ -674,13 +674,13 @@ unique_ptr<AlterDatabaseInfo> RenameDatabaseInfo::Deserialize(Deserializer &dese
 void RenameFieldInfo::Serialize(Serializer &serializer) const {
 	AlterTableInfo::Serialize(serializer);
 	serializer.WritePropertyWithDefault<vector<Identifier>>(400, "column_path", column_path);
-	serializer.WritePropertyWithDefault<Identifier>(401, "new_name", new_name);
+	serializer.WriteProperty<Identifier>(401, "new_name", new_name);
 }
 
 unique_ptr<AlterTableInfo> RenameFieldInfo::Deserialize(Deserializer &deserializer) {
 	auto result = duckdb::unique_ptr<RenameFieldInfo>(new RenameFieldInfo());
 	deserializer.ReadPropertyWithDefault<vector<Identifier>>(400, "column_path", result->column_path);
-	deserializer.ReadPropertyWithDefault<Identifier>(401, "new_name", result->new_name);
+	deserializer.ReadPropertyWithExplicitDefault<Identifier>(401, "new_name", result->new_name, Identifier(string()));
 	return std::move(result);
 }
 

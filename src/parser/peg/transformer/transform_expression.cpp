@@ -198,6 +198,12 @@ PEGTransformerFactory::TransformBaseExpression(PEGTransformer &transformer,
 			auto function_expr = unique_ptr_cast<ParsedExpression, FunctionExpression>(std::move(indirection_expr));
 			expr = TransformMethodCall(std::move(expr), std::move(function_expr));
 			prev_indirection_was_cast = false;
+		} else if (indirection_expr->GetExpressionClass() == ExpressionClass::WINDOW) {
+			// x.f(y) OVER (...) is the window call f(x, y) OVER (...)
+			auto window_expr = unique_ptr_cast<ParsedExpression, WindowExpression>(std::move(indirection_expr));
+			window_expr->GetArgumentsMutable().insert(window_expr->GetArgumentsMutable().begin(), std::move(expr));
+			expr = std::move(window_expr);
+			prev_indirection_was_cast = false;
 		} else if (indirection_expr->GetExpressionClass() == ExpressionClass::CONSTANT) {
 			vector<unique_ptr<ParsedExpression>> struct_children;
 			struct_children.push_back(std::move(expr));
@@ -2049,13 +2055,34 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformDotColumnOperator(P
 	return ConstantExpression::String(col_label);
 }
 
-unique_ptr<ParsedExpression>
-PEGTransformerFactory::TransformMethodExpression(PEGTransformer &transformer, const string &col_label,
-                                                 MethodArguments method_expression_arguments) {
+unique_ptr<ParsedExpression> PEGTransformerFactory::TransformMethodExpression(
+    PEGTransformer &transformer, const string &col_label, MethodArguments method_expression_arguments,
+    optional<unique_ptr<ParsedExpression>> filter_clause, optional<unique_ptr<WindowExpression>> over_clause) {
 	if (method_expression_arguments.arguments.size() == 1 &&
 	    ExpressionIsUnqualifiedStar(method_expression_arguments.arguments[0].GetExpression())) {
 		// COUNT(*) gets converted into COUNT()
 		method_expression_arguments.arguments.clear();
+	}
+	if (over_clause) {
+		// the value the method is called on becomes the first argument in TransformBaseExpression
+		auto lowercase_name = StringUtil::Lower(col_label);
+		if (lowercase_name == "first" || lowercase_name == "last") {
+			// as for a function call, first/last OVER() are first_value/last_value
+			lowercase_name += "_value";
+		}
+		auto window = std::move(*over_clause);
+		window->SetFunctionName(lowercase_name);
+		for (auto &arg : method_expression_arguments.arguments) {
+			window->GetArgumentsMutable().push_back(std::move(arg));
+		}
+		window->HasIgnoreNullsMutable() = method_expression_arguments.has_ignore_nulls;
+		window->IgnoreNullsMutable() = method_expression_arguments.ignore_nulls;
+		if (filter_clause) {
+			window->FilterMutable() = std::move(*filter_clause);
+		}
+		window->ArgOrdersMutable() = std::move(method_expression_arguments.order_bys);
+		window->DistinctMutable() = method_expression_arguments.distinct;
+		return std::move(window);
 	}
 	if (method_expression_arguments.has_ignore_nulls) {
 		throw ParserException("RESPECT/IGNORE NULLS is not supported for non-window functions");
@@ -2063,6 +2090,9 @@ PEGTransformerFactory::TransformMethodExpression(PEGTransformer &transformer, co
 	auto result =
 	    make_uniq<FunctionExpression>(Identifier(col_label), std::move(method_expression_arguments.arguments));
 	result->DistinctMutable() = method_expression_arguments.distinct;
+	if (filter_clause) {
+		result->FilterMutable() = std::move(*filter_clause);
+	}
 	if (!method_expression_arguments.order_bys.empty()) {
 		auto order_by_modifier = make_uniq<OrderModifier>();
 		order_by_modifier->orders = std::move(method_expression_arguments.order_bys);

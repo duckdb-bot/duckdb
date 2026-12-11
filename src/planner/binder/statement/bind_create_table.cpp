@@ -162,7 +162,9 @@ unique_ptr<BoundConstraint> BindCheckConstraint(Binder &binder, const Constraint
 	auto &bound_check = bound_constraint->Cast<BoundCheckConstraint>();
 
 	// Bind the CHECK expression.
-	CheckBinder check_binder(binder, binder.context, table, columns, bound_check.bound_columns);
+	// Like a view, it sees nothing of the statement that checks it, only the columns of its table.
+	auto check_scope = Binder::CreateBinder(binder.context, &binder, BinderType::VIEW_BINDER);
+	CheckBinder check_binder(*check_scope, binder.context, table, columns, bound_check.bound_columns);
 	auto &check = constraint.Cast<CheckConstraint>();
 
 	// Create a copy of the unbound expression because binding can invalidate it.

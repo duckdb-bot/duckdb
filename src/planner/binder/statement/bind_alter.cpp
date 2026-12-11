@@ -139,6 +139,12 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 
 	// resolve the (possibly nested) catalog/schema qualification of the altered entry
 	stmt.info->SetQualifiedName(BindTableName(stmt.info->GetQualifiedName()));
+	// the catalog of the name as it is in front of the lookup, which only a statement that finds no entry reads
+	StatementProperties name_catalog_read;
+	auto name_catalog = Catalog::GetCatalogEntry(context, stmt.info->GetQualifiedName().Catalog());
+	if (name_catalog) {
+		name_catalog_read.RegisterDBRead(*name_catalog, context);
+	}
 
 	optional_ptr<CatalogEntry> entry;
 	if (stmt.info->type == AlterType::SET_COLUMN_COMMENT) {
@@ -177,11 +183,9 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 	auto &properties = GetStatementProperties();
 	properties.return_type = StatementReturnType::NOTHING;
 	if (!entry) {
-		auto name_catalog = Catalog::GetCatalogEntry(context, stmt.info->GetQualifiedName().Catalog());
-		if (name_catalog) {
-			// mark the catalog as accessed, so that a prepared statement is bound again when the catalog changes
-			properties.RegisterDBRead(*name_catalog, context);
-		}
+		// mark the catalog as accessed, so that a prepared statement is bound again when the catalog changes
+		properties.read_databases.insert(name_catalog_read.read_databases.begin(),
+		                                 name_catalog_read.read_databases.end());
 		// Bind types in this binder
 		BindAlterTypes(*this, stmt);
 

@@ -170,6 +170,10 @@ FilterResult FilterPushdown::PushFilters() {
 			return FilterResult::UNSATISFIABLE;
 		}
 	}
+	if (!filters.empty()) {
+		// the filters of the operators below are evaluated before these
+		combiner.StartFilterGroup();
+	}
 	filters.clear();
 	return FilterResult::SUCCESS;
 }

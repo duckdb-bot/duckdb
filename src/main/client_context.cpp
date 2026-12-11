@@ -182,7 +182,15 @@ ClientContext::~ClientContext() {
 }
 
 unique_ptr<ClientContextLock> ClientContext::LockContext() {
-	return make_uniq<ClientContextLock>(context_lock);
+	return make_uniq<ClientContextLock>(context_lock, lock_holder);
+}
+
+bool ClientContext::IsInsideStatement() const {
+	if (active_query) {
+		// read without the lock, which the thread of a task does not hold and the thread of the query may hold
+		return true;
+	}
+	return lock_holder.holds_lock && lock_holder.thread.load() == ThreadUtil::GetThreadId();
 }
 
 void ClientContext::ConnectToCatalog(const shared_ptr<AttachedDatabase> &target) {
@@ -231,7 +239,7 @@ static unique_ptr<SQLStatement> WrapAsSelect(unique_ptr<TableRef> from_ref) {
 void ClientContext::Destroy() {
 	// the destructor runs this when the heap may be exhausted: lock on the stack, so the tasks of an active query are
 	// still drained before their executor goes away
-	ClientContextLock lock(context_lock);
+	ClientContextLock lock(context_lock, lock_holder);
 	transaction.ResetActiveQuery();
 	CleanupInternal(lock);
 }
@@ -1366,6 +1374,20 @@ void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, co
 void ClientContext::RunFunctionInTransaction(const std::function<void(void)> &fun, bool requires_valid_transaction) {
 	auto lock = LockContext();
 	RunFunctionInTransactionInternal(*lock, fun, requires_valid_transaction);
+}
+
+bool ClientContext::TryRunFunctionInTransaction(const std::function<void(void)> &fun) {
+	// the thread that holds the lock must not try it again, and another thread that holds it may wait for this one
+	if (IsInsideStatement() || !context_lock.try_lock()) {
+		return false;
+	}
+	ClientContextLock lock(context_lock, lock_holder, std::adopt_lock);
+	if (active_query || transaction.IsEnding()) {
+		// a transaction also ends without the lock, in a task of a query and when the context goes away
+		return false;
+	}
+	RunFunctionInTransactionInternal(lock, fun);
+	return true;
 }
 
 unique_ptr<TableDescription> ClientContext::TableInfo(const Identifier &database_name, const Identifier &schema_name,

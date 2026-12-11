@@ -20,6 +20,7 @@
 #include "duckdb/common/enums/result_lifetime.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/pair.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/winapi.hpp"
 #include "duckdb/logging/logging.hpp"
@@ -64,6 +65,14 @@ class Connection;
 class PhysicalTransaction;
 class RegisteredStateManager;
 struct TransactionInfo;
+
+//! The thread that holds the lock of a client context
+struct ClientContextLockHolder {
+	//! The thread that took the lock last
+	atomic<thread_id> thread {thread_id()};
+	//! Whether that thread still holds the lock
+	atomic<bool> holds_lock {false};
+};
 
 //! A statement parameter: identifier ($1 -> "1"), binding index, and inferred type (UNKNOWN if not inferred).
 struct StatementParameter {
@@ -261,6 +270,10 @@ public:
 	//! Same as RunFunctionInTransaction, but does not obtain a lock on the client context or check for validation
 	DUCKDB_API void RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,
 	                                                 bool requires_valid_transaction = true);
+	//! Same as RunFunctionInTransaction, but never waits for the lock on the client context and never starts a
+	//! transaction where none can start. Returns false without running the function when another thread holds the
+	//! lock, when the calling thread is inside a statement of this context and while a transaction of it ends
+	DUCKDB_API bool TryRunFunctionInTransaction(const std::function<void(void)> &fun);
 
 	//! Equivalent to CURRENT_SETTING(key) SQL function.
 	DUCKDB_API SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result) const;
@@ -410,6 +423,10 @@ private:
 	                                      QueryParameters query_parameters);
 
 	unique_ptr<ClientContextLock> LockContext();
+	//! Whether the calling thread is inside a statement of this context, where no transaction can be started on it.
+	//! That is the case while a query of the context is active, of which the calling thread can run a task, and
+	//! while the calling thread holds the lock of the context, as it does while it starts or ends a query
+	bool IsInsideStatement() const;
 
 	//! Begins the query of a user statement, whose first statement runs next
 	void BeginQueryInternal(ClientContextLock &lock, PreprocessedStatement statements,
@@ -471,6 +488,8 @@ private:
 private:
 	//! Lock on using the ClientContext in parallel
 	mutex context_lock;
+	//! The thread that holds context_lock
+	ClientContextLockHolder lock_holder;
 	//! The currently active query context
 	unique_ptr<ActiveQueryContext> active_query;
 	//! The current query progress
@@ -491,14 +510,26 @@ private:
 
 class ClientContextLock {
 public:
-	explicit ClientContextLock(mutex &context_lock) : client_guard(context_lock) {
+	//! Takes the lock and says for as long as it is held that the calling thread holds it
+	ClientContextLock(mutex &context_lock, ClientContextLockHolder &holder_p)
+	    : client_guard(context_lock), holder(holder_p) {
+		holder.thread = ThreadUtil::GetThreadId();
+		holder.holds_lock = true;
+	}
+	//! Says the same for a lock that the calling thread has taken already
+	ClientContextLock(mutex &context_lock, ClientContextLockHolder &holder_p, std::adopt_lock_t adopt)
+	    : client_guard(context_lock, adopt), holder(holder_p) {
+		holder.thread = ThreadUtil::GetThreadId();
+		holder.holds_lock = true;
 	}
 
 	~ClientContextLock() {
+		holder.holds_lock = false;
 	}
 
 private:
 	lock_guard<mutex> client_guard;
+	ClientContextLockHolder &holder;
 };
 
 } // namespace duckdb

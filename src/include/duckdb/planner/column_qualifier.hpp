@@ -56,10 +56,14 @@ private:
 private:
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDotsInternal(ColumnRefExpression &col_ref, ErrorData &error,
 	                                                                   idx_t &struct_extract_start);
+	//! Finds the table of a reference with two or more dots, the part after it being one of its columns
+	optional_ptr<Binding> FindTableOfColumn(const vector<Identifier> &names, idx_t &table_index, ErrorData &best_error);
 	//! Whether the given (possibly nested) table qualification matches a binding in the current bind context
 	bool TableBindingExists(const BindingAlias &alias);
 	//! Whether any binding in the current bind context has the given table name (ignoring catalog/schema)
 	bool TableNameExists(const Identifier &table_name);
+	//! Whether the reference is one of the lambda parameters or a field of one
+	bool IsLambdaParameterReference(ColumnRefExpression &col_ref, const vector<identifier_set_t> &lambda_params);
 	//! Whether the name is a lambda parameter of an enclosing lambda (while qualifying or binding its body)
 	bool IsActiveLambdaParameter(const Identifier &name);
 

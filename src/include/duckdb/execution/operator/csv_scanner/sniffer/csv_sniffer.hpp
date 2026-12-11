@@ -118,6 +118,8 @@ private:
 	idx_t max_columns_found = 0;
 	idx_t max_columns_found_error = 0;
 	bool best_candidate_is_strict = false;
+	//! Whether the candidates behind the first one are only chosen when their values fit the types given by the user
+	bool other_candidates_need_given_types = false;
 	//! Current Candidates being considered
 	vector<unique_ptr<ColumnCountScanner>> candidates;
 	//! Reference to original CSV Options, it will be modified as a result of the sniffer.
@@ -176,6 +178,10 @@ private:
 	//! Sniffs the types from a data chunk
 	void SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machine,
 	                unordered_map<idx_t, vector<LogicalType>> &info_sql_types_candidates, idx_t start_idx_detection);
+	//! Whether the types given by the user are compared with the values of the candidates
+	bool ComparesGivenTypes() const;
+	//! Whether the values of a chunk behind a possible header can be cast to the types given by the user
+	bool FitsGivenTypes(DataChunk &data_chunk, CSVStateMachine &state_machine, idx_t start_idx_detection) const;
 
 	//! Variables for Type Detection
 	//! Format Candidates for Date and Timestamp Types

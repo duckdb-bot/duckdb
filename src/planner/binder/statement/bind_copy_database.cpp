@@ -1,5 +1,7 @@
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/parser/statement/copy_database_statement.hpp"
@@ -21,6 +23,8 @@
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
+#include "duckdb/main/attached_database.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 
 namespace duckdb {
 
@@ -38,6 +42,24 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 		create_info->SetQualifiedName(create_info->GetQualifiedName().WithCatalog(target_database_name));
 		// this path bypasses the CREATE binder, enforce its storage version checks here
 		CheckStorageVersion(target_catalog, *create_info, entry);
+		auto &target_attached = target_catalog.GetAttached();
+		if (!target_attached.IsTemporary() && target_attached.HasStorageManager() &&
+		    target_attached.GetStorageManager().GetStorageVersion() <
+		        StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+			// copied views bypass the CREATE binder, bind them here to check what they extract by an empty name
+			auto &storage_manager = target_attached.GetStorageManager();
+			if (create_info->type == CatalogType::VIEW_ENTRY) {
+				auto &view_info = create_info->Cast<CreateViewInfo>();
+				if (view_info.query) {
+					// bind against the source database, where the view's tables live until they are copied
+					vector<LogicalType> types;
+					vector<Identifier> names;
+					BindView(context, *view_info.query, from_database.GetName(),
+					         create_info->GetQualifiedName().SchemaPath(), nullptr, view_info.aliases, types, names,
+					         storage_manager);
+				}
+			}
+		}
 		LegacyCase::Normalize(target_catalog, *create_info);
 		auto on_conflict = create_info->type == CatalogType::SCHEMA_ENTRY ? OnCreateConflict::IGNORE_ON_CONFLICT
 		                                                                  : OnCreateConflict::ERROR_ON_CONFLICT;
@@ -48,7 +70,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 			altered_dep.catalog = target_database_name;
 			altered_dependencies.AddDependency(altered_dep);
 		}
-		create_info->dependencies = altered_dependencies;
+		create_info->dependencies = std::move(altered_dependencies);
 		create_info->on_conflict = on_conflict;
 		info->entries.push_back(std::move(create_info));
 	}

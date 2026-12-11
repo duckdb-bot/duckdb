@@ -558,6 +558,8 @@ vector<unique_ptr<Expression>> IndexBinder::BindNewKeys(AttachedDatabase &db,
 	IndexKeyBinding binding {key_version, false, string()};
 	auto &properties = binder.GetStatementProperties();
 	const auto statement_requires_rebind = properties.always_require_rebind;
+	const auto statement_extracts_empty_member_name = binder.ExtractsEmptyMemberName();
+	binder.ResetExtractsEmptyMemberName();
 	auto expressions = vector<unique_ptr<Expression>>::WithCapacity(key_expressions.size());
 	{
 		IndexKeyBindingScope scope(keys, binding);
@@ -570,6 +572,12 @@ vector<unique_ptr<Expression>> IndexBinder::BindNewKeys(AttachedDatabase &db,
 				error.Throw();
 			}
 		}
+	}
+	if (db.HasStorageManager()) {
+		db.GetStorageManager().CheckBoundEmptyMemberNamesAreSupported(binder);
+	}
+	if (statement_extracts_empty_member_name) {
+		binder.SetExtractsEmptyMemberName();
 	}
 	properties.always_require_rebind = statement_requires_rebind;
 	CheckNewKeys(db, expressions, binding);

@@ -249,6 +249,10 @@ public:
 	virtual BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth,
 	                                  bool root_expression = false);
 
+	//! Binds an expression that stands outside of the lambdas that are bound right now, like the expression of a
+	//! SELECT alias that a lambda body names. The parameters of these lambdas are not visible to it.
+	BindResult BindOutsideLambdas(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression);
+
 	//! FIXME: Generalise this for extensibility.
 	//! Recursively replaces macro parameters with the provided input parameters.
 	void ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params);

@@ -111,7 +111,7 @@ CREATE MACRO src.m(p STRUCT("" INTEGER, b INTEGER)) AS p.b;
 statement error
 COPY FROM DATABASE src TO v200;
 ----
-<REGEX>:Invalid Input Error.*STRUCT macro parameters with empty member names are not supported in storage versions prior to v2.1.0.*
+<REGEX>:Invalid Input Error.*STRUCT or UNION macro parameters with empty member names are not supported in storage versions prior to v2.1.0.*
 
 statement ok
 DETACH src;
@@ -156,6 +156,36 @@ statement error
 COPY FROM DATABASE src TO v150;
 ----
 <REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+# a literal extract key with an empty name in the body of a macro, refused while the copy is bound
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.m(x) AS union_extract(x, '');
+
+statement error
+EXPLAIN COPY FROM DATABASE src TO v200 (SCHEMA);
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+# a named key is copied
+statement ok
+CREATE OR REPLACE MACRO src.m(x) AS union_extract(x, 'b');
+
+statement ok
+COPY FROM DATABASE src TO v200;
+
+statement ok
+DROP MACRO v200.m;
 
 statement ok
 DETACH src;
@@ -281,6 +311,45 @@ statement error
 COPY FROM DATABASE src TO v200;
 ----
 <REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+# the key of an index that extracts a member by an empty name, refused while the copy is bound
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(s STRUCT(a INTEGER, "" INTEGER));
+
+statement ok
+INSERT INTO src.t VALUES ({'a': 1, '': 2});
+
+statement ok
+CREATE INDEX i ON src.t ((s['']));
+
+statement error
+EXPLAIN COPY FROM DATABASE src TO v200 (SCHEMA);
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+# the table and a key that extracts a named member are copied
+statement ok
+DROP INDEX src.i;
+
+statement ok
+CREATE INDEX i ON src.t ((s['a']));
+
+statement ok
+COPY FROM DATABASE src TO v200;
+
+statement ok
+DROP TABLE v200.t;
 
 statement ok
 DETACH src;
@@ -472,6 +541,11 @@ SELECT count(*) FROM duckdb_views() WHERE database_name IN ('v200', 'v150', 'v13
 
 query I
 SELECT count(*) FROM duckdb_schemas() WHERE database_name IN ('v200', 'v150', 'v130') AND schema_name <> 'main';
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE database_name IN ('v200', 'v150', 'v130');
 ----
 0
 

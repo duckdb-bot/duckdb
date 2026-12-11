@@ -647,6 +647,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		SetCanContainNulls(true);
 		for (idx_t i = 0; i < group_expressions.size(); i++) {
 			// bind the groups
+			group_binder.SetBoundGroup(i);
 			LogicalType group_type;
 			// bound subqueries cannot be copied, so keep the parsed expression in case we need to bind it again
 			auto parsed_copy = group_expressions[i]->Copy();

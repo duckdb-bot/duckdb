@@ -34,6 +34,8 @@ struct SelectBindState {
 	bool has_compound_groups = false;
 	unordered_map<ProjectionIndex, ProjectionIndex> collated_groups;
 	unordered_set<idx_t> used_group_aliases;
+	//! The select items that became groups, by the index of the group
+	unordered_map<idx_t, idx_t> grouped_select_items;
 
 public:
 	void RegisterCaseGroup(const ParsedExpression &parsed, const Expression &bound, ProjectionIndex index);

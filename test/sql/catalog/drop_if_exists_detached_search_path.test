@@ -36,6 +36,9 @@ statement ok
 CREATE MACRO tm() AS TABLE SELECT 1 AS a
 
 statement ok
+CREATE MACRO alt(x INTEGER) AS x + 1, (x VARCHAR) AS concat(x, '!')
+
+statement ok
 CREATE INDEX ix ON t2(i)
 
 statement ok
@@ -106,6 +109,16 @@ ALTER SEQUENCE IF EXISTS sq OWNED BY t
 ----
 was not found when the statement was bound
 
+# a signature that the macro does not have names nothing to drop, so the statement changes nothing and is no error
+statement ok
+DROP MACRO IF EXISTS alt(DOUBLE)
+
+statement ok
+DROP MACRO IF EXISTS mc(INTEGER)
+
+statement ok
+DROP MACRO TABLE IF EXISTS tm(INTEGER)
+
 # also in a transaction that wrote to the database before
 statement ok
 BEGIN
@@ -134,6 +147,50 @@ was not found when the statement was bound
 
 statement ok
 ROLLBACK
+
+# a signature that names an overload of the macro is refused like the macro itself
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO db2.main.t VALUES (2)
+
+statement error
+DROP MACRO IF EXISTS alt(VARCHAR)
+----
+was not found when the statement was bound
+
+statement ok
+ROLLBACK
+
+# the refusal aborts the transaction under the default invalidation policy, which a test config overrides. Its COMMIT
+# then commits nothing, so the row that the transaction wrote before is lost
+statement ok
+SET default_transaction_invalidation_policy='ALL_ERRORS_INVALIDATE_TRANSACTION'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO db2.main.t VALUES (3)
+
+statement error
+DROP TABLE IF EXISTS t
+----
+was not found when the statement was bound
+
+statement error
+SELECT i FROM db2.main.t
+----
+Current transaction is aborted
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM db2.main.t
+----
+2
 
 # a name that leads to nothing is still no error, also in a transaction that may not write
 statement ok
@@ -188,6 +245,11 @@ query IIII
 SELECT (SELECT count(*) FROM duckdb_sequences() WHERE database_name = 'db2'), (SELECT count(*) FROM duckdb_types() WHERE database_name = 'db2' AND type_name = 'ty'), (SELECT count(*) FROM duckdb_functions() WHERE database_name = 'db2' AND function_name IN ('mc', 'tm')), (SELECT count(*) FROM duckdb_indexes() WHERE database_name = 'db2')
 ----
 1	1	2	1
+
+query IT
+SELECT alt(1), alt('x')
+----
+2	x!
 
 # a name with its database is found by the binder and changed
 statement ok

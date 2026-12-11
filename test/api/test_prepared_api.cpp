@@ -715,6 +715,71 @@ TEST_CASE("A prepared ALTER with IF EXISTS is bound again after its table was cr
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
 }
 
+TEST_CASE("A prepared ALTER that found its entry runs after the default database of its prepare was detached",
+          "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db2"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db3"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db3.main.in_path (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("USE db2"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'db2,db3'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE in_temp (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE in_temp_if_exists (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMP VIEW view_in_temp AS SELECT 42 AS a"));
+
+	// no name has a database, and the binder finds each entry outside the default one
+	auto add_in_temp = con.Prepare("ALTER TABLE in_temp ADD COLUMN j INTEGER");
+	auto add_in_path = con.Prepare("ALTER TABLE in_path ADD COLUMN j INTEGER");
+	auto add_if_exists = con.Prepare("ALTER TABLE IF EXISTS in_temp_if_exists ADD COLUMN j INTEGER");
+	auto rename_view = con.Prepare("ALTER VIEW view_in_temp RENAME TO renamed_view");
+	REQUIRE(!add_in_temp->HasError());
+	REQUIRE(!add_in_path->HasError());
+	REQUIRE(!add_if_exists->HasError());
+	REQUIRE(!rename_view->HasError());
+
+	REQUIRE_NO_FAIL(con.Query("USE db3"));
+	REQUIRE_NO_FAIL(con.Query("DETACH db2"));
+
+	// the statements are bound to their entries, whose databases are still attached, so they run
+	REQUIRE_NO_FAIL(add_in_temp->Execute());
+	REQUIRE_NO_FAIL(add_in_path->Execute());
+	REQUIRE_NO_FAIL(add_if_exists->Execute());
+	REQUIRE_NO_FAIL(rename_view->Execute());
+	auto result = con.Query("SELECT table_name, column_name FROM duckdb_columns() WHERE table_name IN ('in_temp', "
+	                        "'in_path', 'in_temp_if_exists') ORDER BY table_name, column_index");
+	REQUIRE(CHECK_COLUMN(result, 0,
+	                     {"in_path", "in_path", "in_temp", "in_temp", "in_temp_if_exists", "in_temp_if_exists"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"i", "j", "i", "j", "i", "j"}));
+	result = con.Query("SELECT a FROM renamed_view");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+}
+
+TEST_CASE("A prepared ALTER that found its entry keeps the rows of its transaction after that detach", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE memory.main.written (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("USE db2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE in_temp (i INTEGER)"));
+	auto add_in_temp = con.Prepare("ALTER TABLE in_temp ADD COLUMN j INTEGER");
+	REQUIRE(!add_in_temp->HasError());
+	REQUIRE_NO_FAIL(con.Query("USE memory"));
+	REQUIRE_NO_FAIL(con.Query("DETACH db2"));
+
+	// an error of the statement would abort the transaction, and its COMMIT would then commit nothing
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO memory.main.written VALUES (1)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO in_temp VALUES (7)"));
+	REQUIRE_NO_FAIL(add_in_temp->Execute());
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	auto result = con.Query("SELECT i FROM memory.main.written");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	result = con.Query("SELECT i, j FROM in_temp");
+	REQUIRE(CHECK_COLUMN(result, 0, {7}));
+	REQUIRE(CHECK_COLUMN(result, 1, {Value()}));
+}
+
 TEST_CASE("EXECUTE sees inserts after an API-prepared PREPARE", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

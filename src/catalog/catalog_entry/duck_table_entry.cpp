@@ -89,6 +89,23 @@ static void CheckTypeIsSupported(const LogicalType &logical_type, AttachedDataba
 	db.GetStorageManager().CheckTypeIsSupported(logical_type);
 }
 
+//! Checks an expression that ALTER TABLE adds to the catalog, the expressions the table already holds are kept as is
+static void CheckAddedExpressionIsSupported(const ParsedExpression &expression, const AlterTableInfo &info,
+                                            const AttachedDatabase &db) {
+	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
+		// replayed from the write ahead log as it was committed
+		return;
+	}
+	db.GetStorageManager().CheckExpressionDecimalsAreSupported(expression);
+}
+
+//! Throws when an expression of a table holds an empty name the storage version of the database cannot store. The cast
+//! targets stay unbound, a table read back from storage can hold one that does not bind without a connection
+static void CheckStoredExpressionNamesAreSupported(const ParsedExpression &expression,
+                                                   const StorageManager &storage_manager) {
+	storage_manager.CheckExpressionEmptyMemberNamesAreSupported(expression, false, false);
+}
+
 static void SetAlterDependencies(ClientContext &context, BoundCreateTableInfo &info, AlterInfo &alter_info) {
 	// The foreign key dependency on the referenced parent table is registered when the table is created
 	// (DuckSchemaEntry::CreateTable), but it is not part of the stored create info - re-add it here,
@@ -133,25 +150,20 @@ DuckTableEntry::DuckTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, Bou
 		return;
 	}
 
-	// the default, generated and check expressions are written to the catalog, as are the generated column types
+	// a table read back from storage is not bound again, so the names of its stored expressions are checked here
 	auto &storage_manager = catalog.GetAttached().GetStorageManager();
 	for (auto &col_def : columns.Logical()) {
 		if (col_def.Generated()) {
-			storage_manager.CheckDecimalWidthIsSupported(col_def.Type());
-			storage_manager.CheckExpressionDecimalsAreSupported(col_def.GeneratedExpression());
 			storage_manager.CheckEmptyMemberNamesAreSupported(col_def.Type(), "columns");
-			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(col_def.GeneratedExpression());
+			CheckStoredExpressionNamesAreSupported(col_def.GeneratedExpression(), storage_manager);
 		}
 		if (col_def.HasDefaultValue()) {
-			storage_manager.CheckExpressionDecimalsAreSupported(col_def.DefaultValue());
-			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(col_def.DefaultValue());
+			CheckStoredExpressionNamesAreSupported(col_def.DefaultValue(), storage_manager);
 		}
 	}
 	for (auto &constraint : constraints) {
 		if (constraint->type == ConstraintType::CHECK) {
-			storage_manager.CheckExpressionDecimalsAreSupported(*constraint->Cast<CheckConstraint>().expression);
-			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(
-			    *constraint->Cast<CheckConstraint>().expression);
+			CheckStoredExpressionNamesAreSupported(*constraint->Cast<CheckConstraint>().expression, storage_manager);
 		}
 	}
 
@@ -600,6 +612,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddColumn(ClientContext &context, AddCo
 	// Check if type is supported in this database version
 	CheckTypeIsSupported(info.new_column.GetType(), catalog.GetAttached());
 	if (info.new_column.HasDefaultValue()) {
+		CheckAddedExpressionIsSupported(info.new_column.DefaultValue(), info, catalog.GetAttached());
 		CheckAlterExpressionIsSupported(info, info.new_column.DefaultValue(), catalog.GetAttached());
 	}
 	if (info.new_column.Generated()) {
@@ -762,6 +775,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddField(ClientContext &context, AddFie
 		}
 		return nullptr;
 	}
+	if (info.new_field.HasDefaultValue()) {
+		CheckAddedExpressionIsSupported(info.new_field.DefaultValue(), info, catalog.GetAttached());
+	}
 	CheckFieldAlterIsSupported(info, col.Type(), res.new_type, catalog.GetAttached());
 
 	// construct the struct remapping expression
@@ -776,6 +792,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddField(ClientContext &context, AddFie
 
 	ChangeColumnTypeInfo change_column_type(info.GetAlterEntryData(), vector<Identifier> {info.column_path[0]},
 	                                        std::move(res.new_type), std::move(function));
+	change_column_type.bind_mode = info.bind_mode;
 	return ChangeColumnType(context, change_column_type, AlterTableType::ADD_FIELD);
 }
 
@@ -1033,6 +1050,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RemoveField(ClientContext &context, Rem
 
 	ChangeColumnTypeInfo change_column_type(info.GetAlterEntryData(), vector<Identifier> {info.column_path[0]},
 	                                        std::move(res.new_type), std::move(function));
+	change_column_type.bind_mode = info.bind_mode;
 	return ChangeColumnType(context, change_column_type, AlterTableType::REMOVE_FIELD);
 }
 
@@ -1128,6 +1146,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameField(ClientContext &context, Ren
 	auto function = make_uniq<FunctionExpression>("remap_struct", std::move(children));
 	ChangeColumnTypeInfo change_column_type(info.GetAlterEntryData(), vector<Identifier> {info.column_path[0]},
 	                                        std::move(res.new_type), std::move(function));
+	change_column_type.bind_mode = info.bind_mode;
 	return ChangeColumnType(context, change_column_type, AlterTableType::RENAME_FIELD);
 }
 
@@ -1149,6 +1168,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::SetDefault(ClientContext &context, SetD
 		throw BinderException("Cannot SET DEFAULT for generated column %s", col.Name());
 	}
 	if (info.expression) {
+		CheckAddedExpressionIsSupported(*info.expression, info, catalog.GetAttached());
 		CheckAlterExpressionIsSupported(info, *info.expression, catalog.GetAttached());
 	}
 	col.SetDefaultValue(info.expression ? info.expression->Copy() : nullptr);
@@ -1272,6 +1292,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 			    copy.HasDefaultValue()) {
 				// the stored default is not cast yet, the mapping is for the old type of the column
 				auto old_default = make_uniq<CastExpression>(col.Type(), copy.DefaultValue().Copy());
+				// only the cast is new, so it is checked around no expression
+				CheckAddedExpressionIsSupported(CastExpression(col.Type(), ConstantExpression::Null()), info,
+				                                catalog.GetAttached());
 				copy.SetDefaultValue(RemapStructDefault(std::move(old_default), info.target_type, info));
 			}
 		}

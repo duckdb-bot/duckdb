@@ -1,0 +1,85 @@
+# name: test/sql/alter/struct/struct_field_default_cast_storage_version.test
+# description: The cast a struct field statement puts around the stored default of its column is checked
+# group: [struct]
+
+statement ok
+ATTACH '{TEST_DIR}/struct_field_default_cast_v150.db' AS old (STORAGE_VERSION 'v1.5.0')
+
+statement ok
+CREATE TABLE old.t (i INTEGER, s STRUCT(g GEOMETRY('OGC:CRS84')) DEFAULT {'g': NULL})
+
+statement ok
+INSERT INTO old.t (i) VALUES (1)
+
+# the rewritten default casts the stored one to the old type of the column, which this storage version cannot write
+statement error
+ALTER TABLE old.t RENAME COLUMN s.g TO h
+----
+Binder Error: Cannot create GEOMETRY type with coordinate system without a connection
+
+statement error
+ALTER TABLE old.t ADD COLUMN s.n INTEGER
+----
+Binder Error: Cannot create GEOMETRY type with coordinate system without a connection
+
+# the refused statements leave the table as it was, so the database checkpoints and the default still applies
+statement ok
+INSERT INTO old.t (i) VALUES (2)
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/struct_field_default_cast_v150.db' AS old
+
+statement ok
+INSERT INTO old.t (i) VALUES (3)
+
+query IT
+SELECT i, s FROM old.t ORDER BY i
+----
+1	{'g': NULL}
+2	{'g': NULL}
+3	{'g': NULL}
+
+# from storage version v2.0.0 a cast stores a type expression the reader binds itself, so the statements are accepted
+statement ok
+ATTACH '{TEST_DIR}/struct_field_default_cast_v200.db' AS new (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+CREATE TABLE new.t (i INTEGER, s STRUCT(g GEOMETRY('OGC:CRS84')) DEFAULT {'g': NULL})
+
+statement ok
+INSERT INTO new.t (i) VALUES (1)
+
+statement ok
+ALTER TABLE new.t RENAME COLUMN s.g TO h
+
+statement ok
+ALTER TABLE new.t ADD COLUMN s.n INTEGER
+
+statement ok
+INSERT INTO new.t (i) VALUES (2)
+
+statement ok
+CHECKPOINT new
+
+statement ok
+DETACH new
+
+# the stored default holds that cast, and loading the table does not bind it without a connection
+statement ok
+ATTACH '{TEST_DIR}/struct_field_default_cast_v200.db' AS new
+
+statement ok
+INSERT INTO new.t (i) VALUES (3)
+
+query IT
+SELECT i, s FROM new.t ORDER BY i
+----
+1	{'h': NULL, 'n': NULL}
+2	{'h': NULL, 'n': NULL}
+3	{'h': NULL, 'n': NULL}

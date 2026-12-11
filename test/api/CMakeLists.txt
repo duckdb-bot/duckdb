@@ -27,6 +27,7 @@ set(TEST_API_OBJECTS
     test_state_layout_finalize.cpp
     test_function_signature_variadic.cpp
     test_scalar_function_decimal_return.cpp
+    test_to_json_shared_list_children.cpp
     test_aggregate_state_bind_data.cpp
     test_function_transaction.cpp
     test_config.cpp

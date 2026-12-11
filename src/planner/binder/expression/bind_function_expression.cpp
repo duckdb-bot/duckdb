@@ -19,6 +19,7 @@
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 
 #include <functional>
 
@@ -218,6 +219,19 @@ BindResult ExpressionBinder::TryBindLambdaOrJson(FunctionExpression &function, i
 	                   "Use SET lambda_syntax='ENABLE_SINGLE_ARROW' to revert to the deprecated behavior.\n"
 	                   "For more information, see https://duckdb.org/docs/current/sql/functions/lambda.html.";
 
+	// A function that takes lambdas binds its other arguments before the lambda reading can fail, and a bound
+	// argument such as a subquery cannot be bound again, so the JSON reading gets copies of the arguments
+	vector<unique_ptr<ParsedExpression>> json_arguments;
+	if (func.Cast<ScalarFunctionCatalogEntry>().functions.functions.front()->GetBindLambdaCallback()) {
+		for (auto &argument : function.GetArguments()) {
+			bool holds_lambda_reference = false;
+			ParsedExpressionIterator::VisitExpression<LambdaRefExpression>(
+			    argument.GetExpression(), [&](const LambdaRefExpression &) { holds_lambda_reference = true; });
+			// a reference to a lambda parameter has no copy, so the JSON reading binds such an argument again
+			json_arguments.push_back(holds_lambda_reference ? nullptr : argument.GetExpression().Copy());
+		}
+	}
+
 	BindResult lambda_bind_result;
 	ErrorData error;
 	try {
@@ -241,6 +255,14 @@ BindResult ExpressionBinder::TryBindLambdaOrJson(FunctionExpression &function, i
 			return lambda_bind_result;
 		}
 		throw BinderException(msg);
+	}
+
+	// the arguments the lambda reading bound stay alive while the JSON reading binds the copies
+	auto &arguments = function.GetArgumentsMutable();
+	for (idx_t i = 0; i < json_arguments.size(); i++) {
+		if (json_arguments[i]) {
+			std::swap(arguments[i].GetExpressionMutable(), json_arguments[i]);
+		}
 	}
 
 	// The lambda reading failed - the JSON reading binds the same nodes from scratch. Any child the

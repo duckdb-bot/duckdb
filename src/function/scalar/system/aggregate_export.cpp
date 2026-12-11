@@ -413,6 +413,31 @@ unique_ptr<ExportAggregateBindData> BindAggregateStateInternal(FunctionBinder &f
 	return make_uniq<ExportAggregateBindData>(std::move(wrapper), std::move(reconstructed.second), state_size);
 }
 
+// the aggregate that a state was exported from, with its parameters and its order
+string StateSignature(const LogicalType &type) {
+	auto info = type.GetExtensionInfo();
+	if (!type.IsAggregateState() || !info) {
+		return type.ToString();
+	}
+	auto &properties = info->properties;
+	auto name = properties.find("function_name");
+	auto parameters = properties.find("parameters");
+	auto orders = properties.find("order_bys");
+	vector<string> parameter_names;
+	if (parameters != properties.end() && !parameters->second.IsNull() &&
+	    parameters->second.type().id() == LogicalTypeId::LIST) {
+		for (auto &parameter : ListValue::GetChildren(parameters->second)) {
+			parameter_names.push_back(parameter.ToString());
+		}
+	}
+	auto result = (name == properties.end() ? "?" : name->second.ToString()) + "(";
+	result += StringUtil::Join(parameter_names, ", ");
+	if (orders != properties.end()) {
+		result += " ORDER BY " + orders->second.ToString();
+	}
+	return result + ")";
+}
+
 unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 	auto &bound_function = input.GetBoundFunction();
 	auto &arguments = input.GetArguments();
@@ -426,8 +451,7 @@ unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 		auto &left_type = arguments[0]->GetReturnType();
 		auto &right_type = arguments[1]->GetReturnType();
 		if (left_type.IsAggregateState() && right_type.IsAggregateState()) {
-			// both are aggregate states but they are not equal - if the function and signature match, the states
-			// were bound with different constant parameters (e.g. string_agg states with different separators)
+			// both are aggregate states and they are not equal, so the error names what differs
 			auto &left_props = left_type.GetExtensionInfo()->properties;
 			auto &right_props = right_type.GetExtensionInfo()->properties;
 			auto left_name = left_props.find("function_name");
@@ -441,15 +465,34 @@ unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 				}
 				auto left_params = left_props.find("parameters");
 				auto right_params = right_props.find("parameters");
-				throw BinderException(
-				    "Cannot COMBINE aggregate states of \"%s\" that were created with different parameters: %s <> %s",
-				    StringValue::Get(left_name->second),
-				    left_params == left_props.end() ? "?" : left_params->second.ToString(),
-				    right_params == right_props.end() ? "?" : right_params->second.ToString());
+				if (left_params == left_props.end() || right_params == right_props.end() ||
+				    left_params->second != right_params->second) {
+					throw BinderException("Cannot COMBINE aggregate states of \"%s\" that were created with different "
+					                      "parameters: %s <> %s",
+					                      StringValue::Get(left_name->second),
+					                      left_params == left_props.end() ? "?" : left_params->second.ToString(),
+					                      right_params == right_props.end() ? "?" : right_params->second.ToString());
+				}
+				// states with the same parameters differ in their order, or in the types of what they hold
+				auto left_orders = left_props.find("order_bys");
+				auto right_orders = right_props.find("order_bys");
+				const bool left_ordered = left_orders != left_props.end();
+				const bool right_ordered = right_orders != right_props.end();
+				if (left_ordered != right_ordered || (left_ordered && left_orders->second != right_orders->second)) {
+					throw BinderException("Cannot COMBINE aggregate states of \"%s\" that were created with a "
+					                      "different ORDER BY: %s <> %s",
+					                      StringValue::Get(left_name->second),
+					                      left_ordered ? left_orders->second.ToString() : "none",
+					                      right_ordered ? right_orders->second.ToString() : "none");
+				}
+				throw BinderException("Cannot COMBINE aggregate states of \"%s\" that hold different types: %s <> %s",
+				                      StringValue::Get(left_name->second),
+				                      left_type.WithAlias("").WithExtensionInfo(nullptr).ToString(),
+				                      right_type.WithAlias("").WithExtensionInfo(nullptr).ToString());
 			}
 		}
 		throw BinderException("Cannot COMBINE aggregate states from different functions, %s <> %s",
-		                      left_type.ToString(), right_type.ToString());
+		                      StateSignature(left_type), StateSignature(right_type));
 	}
 
 	if (bound_function.GetName() == "finalize") {

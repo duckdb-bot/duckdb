@@ -291,6 +291,11 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 		}
 	}
 
+	// DISTINCT compares the arguments, so it needs one, as it does where it is written
+	if (aggr.Distinct() && arguments.empty()) {
+		throw BinderException(aggr, "DISTINCT requires at least one argument");
+	}
+
 	// If the aggregate is DISTINCT then the ORDER BYs need to be functional dependencies of the arguments.
 	if (aggr.Distinct() && order_bys) {
 		vector<reference<Expression>> arg_refs;

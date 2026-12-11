@@ -191,6 +191,8 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 		}
 	}
 
+	// an error in the body points at the call, the arguments keep their own place
+	MacroFunction::SetCallLocation(*macro_body, expr->GetQueryLocation());
 	// Substitute before attaching the window so its clauses retain the caller's scope.
 	{
 		macro_binding = new_macro_binding.get();

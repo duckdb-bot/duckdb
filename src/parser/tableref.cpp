@@ -113,12 +113,9 @@ void TableRef::VerifyDeserialized(const Deserializer &deserializer) const {
 			// bound pivot
 			break;
 		}
-		if (!deserializer.AllowsEmptyColumnNames()) {
-			// a stored PIVOT can have a group that an older version let be empty
-			for (auto &group : pivot_ref.groups) {
-				if (group.empty()) {
-					throw invalid("empty group name");
-				}
+		for (auto &group : pivot_ref.groups) {
+			if (!group.IsSet()) {
+				throw invalid("empty group name");
 			}
 		}
 		if (!pivot_ref.aggregates.empty()) {

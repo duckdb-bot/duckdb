@@ -915,6 +915,8 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	const auto statement_requires_rebind = properties.always_require_rebind;
 	// a key that reads the row of the table is stored with the columns that the row has
 	StoreRowColumns(*create_index_info, table_entry, binding);
+	const auto statement_extracts_empty_member_name = binder.ExtractsEmptyMemberName();
+	binder.ResetExtractsEmptyMemberName();
 	if (db.HasStorageManager()) {
 		// the key expressions are stored with the index
 		for (auto &expr : create_index_info->expressions) {
@@ -933,6 +935,12 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 				error.Throw();
 			}
 		}
+	}
+	if (db.HasStorageManager()) {
+		db.GetStorageManager().CheckBoundEmptyMemberNamesAreSupported(binder);
+	}
+	if (statement_extracts_empty_member_name) {
+		binder.SetExtractsEmptyMemberName();
 	}
 	properties.always_require_rebind = statement_requires_rebind;
 	CheckNewKeys(db, expressions, binding);

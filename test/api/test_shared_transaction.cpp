@@ -474,3 +474,38 @@ TEST_CASE("A prepared DROP or ALTER with IF EXISTS leaves a table alone that app
 	REQUIRE_NO_FAIL(other.Query("ROLLBACK"));
 	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
 }
+
+TEST_CASE("A prepared ALTER with IF EXISTS is bound again when its table appears behind the lookup of its binder",
+          "[api][transaction]") {
+	DBConfig config;
+	StorageExtension::Register(config, "lookup_miss", make_shared_ptr<LookupMissStorage>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	Connection other(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db2 (TYPE lookup_miss)"));
+	REQUIRE_NO_FAIL(con.Query("USE db2"));
+
+	// a second connection shares the transaction
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(other.Query("JOIN TRANSACTION '" + ShareTransaction(con) + "'"));
+
+	// the other connection creates the table right behind the one lookup of the binder, which has found nothing
+	auto &catalog = Catalog::GetCatalog(*con.context, "db2").Cast<LookupMissCatalog>();
+	catalog.watched_name = "added_late";
+	catalog.after_miss = [&]() {
+		REQUIRE_NO_FAIL(other.Query("CREATE TABLE db2.main.added_late (i INTEGER)"));
+	};
+	auto alter = con.Prepare("ALTER TABLE IF EXISTS db2.main.added_late ADD PRIMARY KEY (i)");
+	REQUIRE(!alter->HasError());
+	REQUIRE(catalog.lookups == 1);
+	catalog.watched_name = string();
+
+	// the statement read the catalog in front of that lookup, so it is bound again and the key gets its index
+	REQUIRE_NO_FAIL(alter->Execute());
+	REQUIRE_NO_FAIL(other.Query("COMMIT"));
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO db2.main.added_late VALUES (1)"));
+	auto result = con.Query("INSERT INTO db2.main.added_late VALUES (1)");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "Duplicate key"));
+}

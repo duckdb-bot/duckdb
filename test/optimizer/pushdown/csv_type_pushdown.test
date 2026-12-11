@@ -375,3 +375,375 @@ query II
 SELECT x::UTINYINT, y::UTINYINT FROM pv3 ORDER BY x DESC LIMIT 1;
 ----
 3	3
+
+# a cast that the query writes is pushed for a column of text and between integer types
+statement ok
+COPY (
+	SELECT line FROM (VALUES (0, 'i|f|d|day|ts|t|v'),
+	                         (1, '1|2.5|2.5|2024-01-31|2024-01-31 10:00:00|10:00:00|5'),
+	                         (2, '2|0.5|1.25|1999-12-31|1999-12-31 23:59:59|23:59:59|6')) t(n, line) ORDER BY n
+) TO '{TEST_DIR}/type_pushdown_wider.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+CREATE MACRO wider_scan() AS TABLE
+SELECT * FROM read_csv('{TEST_DIR}/type_pushdown_wider.csv', delim = '|', header = true,
+    columns = {'i': 'INTEGER', 'f': 'DOUBLE', 'd': 'DECIMAL(18,3)', 'day': 'DATE', 'ts': 'TIMESTAMP', 't': 'TIME',
+               'v': 'VARCHAR'});
+
+foreach cast i::UTINYINT i::HUGEINT v::INTEGER v::DOUBLE v::DECIMAL(18,3) v::BOOLEAN
+
+query II
+EXPLAIN SELECT {cast} FROM wider_scan();
+----
+physical_plan	<!REGEX>:.*PROJECTION.*
+
+endloop
+
+# every other cast of the query converts the values of the column and stays above the scan
+foreach cast i::DOUBLE i::DECIMAL(18,3) i::BIGNUM i::BOOLEAN i::VARCHAR f::BIGINT f::FLOAT f::DECIMAL(18,3) f::VARCHAR
+
+query II
+EXPLAIN SELECT {cast} FROM wider_scan();
+----
+physical_plan	<REGEX>:.*PROJECTION.*
+
+endloop
+
+foreach cast d::DOUBLE d::INTEGER d::DECIMAL(38,10) day::TIMESTAMP day::VARCHAR ts::DATE ts::TIMESTAMPTZ t::TIME_NS
+
+query II
+EXPLAIN SELECT {cast} FROM wider_scan();
+----
+physical_plan	<REGEX>:.*PROJECTION.*
+
+endloop
+
+# the casts of an INSERT are pushed, the file is read with the types of the table
+statement ok
+CREATE TABLE type_pushdown_wider(i DOUBLE, f DECIMAL(18,3), d DOUBLE, day TIMESTAMP, ts TIMESTAMPTZ, t TIME_NS,
+    v BIGINT);
+
+query II
+EXPLAIN INSERT INTO type_pushdown_wider SELECT * FROM wider_scan();
+----
+physical_plan	<!REGEX>:.*PROJECTION.*
+
+statement ok
+INSERT INTO type_pushdown_wider SELECT * FROM wider_scan();
+
+query IIIIII
+SELECT i, f, d, day, t, v FROM type_pushdown_wider ORDER BY i;
+----
+1.0	2.500	2.5	2024-01-31 00:00:00	10:00:00	5
+2.0	0.500	1.25	1999-12-31 00:00:00	23:59:59	6
+
+# so a column detected from its first rows is read with the type of the table behind them
+statement ok
+COPY (
+	SELECT CASE WHEN i = 0 THEN 'n|day' WHEN i = 3000 THEN '10.5|2024-01-31 10:00:00'
+	            ELSE i::VARCHAR || '|2024-01-31' END AS line FROM range(3001) t(i) ORDER BY i
+) TO '{TEST_DIR}/type_pushdown_late.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|',
+    sample_size = 2048));
+----
+n	BIGINT
+day	DATE
+
+statement ok
+CREATE TABLE type_pushdown_late(n DECIMAL(18,3), day TIMESTAMP);
+
+statement ok
+INSERT INTO type_pushdown_late SELECT * FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|',
+    sample_size = 2048);
+
+query II
+SELECT sum(n), max(day) FROM type_pushdown_late;
+----
+4498510.500	2024-01-31 10:00:00
+
+# and an integer behind the first rows that only the type of the table holds
+statement ok
+COPY (
+	SELECT CASE WHEN i = 0 THEN 'n' WHEN i = 3000 THEN '12345678901234567890' ELSE i::VARCHAR END AS line
+	FROM range(3001) t(i) ORDER BY i
+) TO '{TEST_DIR}/type_pushdown_late_integer.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+foreach type UBIGINT HUGEINT BIGNUM
+
+statement ok
+CREATE OR REPLACE TABLE type_pushdown_late_integer(n {type});
+
+statement ok
+INSERT INTO type_pushdown_late_integer SELECT * FROM read_csv('{TEST_DIR}/type_pushdown_late_integer.csv',
+    sample_size = 2048);
+
+query I
+SELECT max(n) FROM type_pushdown_late_integer;
+----
+12345678901234567890
+
+endloop
+
+# the cast that a set operation adds is pushed as well, the file is read with the common type of its branches
+query II
+EXPLAIN SELECT n, day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+UNION ALL
+SELECT n, day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|',
+    types = {'n': 'DOUBLE', 'day': 'TIMESTAMP'});
+----
+physical_plan	<!REGEX>:.*PROJECTION.*
+
+query II
+SELECT sum(n), max(day) FROM (
+	SELECT n, day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+	UNION ALL SELECT 0.25::DOUBLE, TIMESTAMP '2000-01-01 00:00:00'
+);
+----
+4498510.75	2024-01-31 10:00:00
+
+query I
+SELECT n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+EXCEPT SELECT i::DOUBLE FROM range(3000) t(i);
+----
+10.5
+
+# with a branch of text the column is read as text, also when the result goes into a table
+query III
+SELECT count(*), max(n), count(*) FILTER (WHERE n = '10.5') FROM (
+	SELECT n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+	UNION ALL SELECT 'text'
+);
+----
+3001	text	1
+
+statement ok
+CREATE TABLE type_pushdown_union(n VARCHAR);
+
+statement ok
+INSERT INTO type_pushdown_union
+SELECT n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048) UNION ALL SELECT 'text';
+
+query I
+SELECT n FROM type_pushdown_union WHERE n NOT SIMILAR TO '[0-9]+' ORDER BY n;
+----
+10.5
+text
+
+# a DECIMAL holds the digits that a column detected as DOUBLE does not
+statement ok
+COPY (
+	SELECT line FROM (VALUES (0, 'amount'), (1, '12345678901234567.89'), (2, '0.1')) t(n, line) ORDER BY n
+) TO '{TEST_DIR}/type_pushdown_digits.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+CREATE TABLE type_pushdown_amounts(amount DECIMAL(38,10));
+
+statement ok
+INSERT INTO type_pushdown_amounts SELECT * FROM read_csv('{TEST_DIR}/type_pushdown_digits.csv');
+
+query I
+SELECT * FROM type_pushdown_amounts ORDER BY amount;
+----
+0.1000000000
+12345678901234567.8900000000
+
+# the same when the INSERT reads a column twice
+statement ok
+CREATE TABLE type_pushdown_twice(a DECIMAL(38,2), b DECIMAL(38,2));
+
+statement ok
+INSERT INTO type_pushdown_twice SELECT amount, amount FROM read_csv('{TEST_DIR}/type_pushdown_digits.csv');
+
+query II
+SELECT * FROM type_pushdown_twice ORDER BY a;
+----
+0.10	0.10
+12345678901234567.89	12345678901234567.89
+
+statement ok
+CREATE TABLE type_pushdown_integers(a BIGINT, b BIGINT);
+
+statement ok
+INSERT INTO type_pushdown_integers SELECT f, f FROM wider_scan();
+
+query II
+SELECT * FROM type_pushdown_integers ORDER BY a;
+----
+1	1
+3	3
+
+# a query next to an INSERT in the same statement converts the values of the column
+statement ok
+CREATE TABLE type_pushdown_sink(i DOUBLE, f BIGINT);
+
+query I
+WITH inserted AS (
+	INSERT INTO type_pushdown_sink SELECT i, f FROM wider_scan() RETURNING f
+)
+SELECT f FROM (SELECT f::BIGINT AS f FROM wider_scan()) ORDER BY f;
+----
+0
+2
+
+query II
+SELECT * FROM type_pushdown_sink ORDER BY i;
+----
+1.0	3
+2.0	1
+
+# a later integer beyond the detected BIGINT fails in the reader, main and 2.0.x return 1.2345678901234567e+19
+statement error
+SELECT max(n) FROM (
+	SELECT n::DOUBLE AS n FROM read_csv('{TEST_DIR}/type_pushdown_late_integer.csv', sample_size = 2048)
+);
+----
+Could not convert string "12345678901234567890" to 'BIGINT'
+
+# the cast converts the DOUBLE that the column is detected as, main and 2.0.x return 12345678901234567.89
+query I
+SELECT amount::DECIMAL(38,2) FROM read_csv('{TEST_DIR}/type_pushdown_digits.csv') ORDER BY 1;
+----
+0.10
+12345678901234567.68
+
+# a later 10.5 is read into the detected BIGINT as 11, main and 2.0.x return 10.5 and 11.0
+query I
+SELECT n FROM (
+	SELECT n::DOUBLE AS n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+) ORDER BY n LIMIT 2 OFFSET 10;
+----
+11.0
+11.0
+
+# a later time of day is not read into the detected DATE, main and 2.0.x return 2024-01-31 10:00:00
+query I
+SELECT max(day) FROM (
+	SELECT day::TIMESTAMP AS day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+);
+----
+2024-01-31 00:00:00
+
+# in a set operation only day is read as the common type, main and 2.0.x return 10.5 with this time of day
+query II
+SELECT n, day FROM (
+	SELECT n::DOUBLE AS n, day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+	UNION ALL SELECT 0.25::DOUBLE, TIMESTAMP '2000-01-01 00:00:00'
+) ORDER BY day DESC, n DESC LIMIT 1;
+----
+11.0	2024-01-31 10:00:00
+
+# a cast between integer types or of a column of text stays with the reader, ignore_errors skips what it cannot read
+foreach column_type BIGINT VARCHAR
+
+query II
+SELECT count(*), max(n) FROM (
+	SELECT n::UTINYINT AS n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', ignore_errors = true,
+	    types = {'n': '{column_type}'})
+);
+----
+256	255
+
+endloop
+
+# a column of text is read as the target type with the options of the reader
+statement ok
+COPY (SELECT line FROM (VALUES (0, 'x'), (1, '2,5'), (2, '1,25')) t(n, line) ORDER BY n)
+TO '{TEST_DIR}/type_pushdown_text.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT sum(x) FROM (SELECT x::DOUBLE AS x FROM read_csv('{TEST_DIR}/type_pushdown_text.csv', delim = '|',
+    all_varchar = true, decimal_separator = ','));
+----
+3.75
+
+# a table comes back from an export, also where its text is detected as another type
+statement ok
+CREATE TABLE type_pushdown_exported(s VARCHAR, day VARCHAR, b BIT, d INTERVAL, tz TIMESTAMPTZ_NS, ts TIMESTAMP_NS,
+    t TIME_NS);
+
+statement ok
+INSERT INTO type_pushdown_exported VALUES
+	('1.50', '31/01/2024', '101', '10:00:00', '2024-01-31 10:00:00.123456789+00', '2024-01-31 10:00:00.123456789',
+	 '10:00:00.123456789'),
+	('2.0', '28/02/2023', '110', '01:30:00', '1969-12-31 23:59:59.999999999+00', 'infinity', '23:59:59.999999999');
+
+statement ok
+COPY type_pushdown_exported TO '{TEST_DIR}/type_pushdown_exported.csv' (HEADER);
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM read_csv('{TEST_DIR}/type_pushdown_exported.csv'));
+----
+s	DOUBLE
+day	DATE
+b	BIGINT
+d	TIME
+tz	TIMESTAMP WITH TIME ZONE
+ts	TIMESTAMP WITH TIME ZONE
+t	TIME
+
+statement ok
+CREATE TABLE type_pushdown_restored AS FROM type_pushdown_exported LIMIT 0;
+
+statement ok
+INSERT INTO type_pushdown_restored SELECT * FROM read_csv('{TEST_DIR}/type_pushdown_exported.csv');
+
+query IIIIIII
+SELECT s, day, b, d, epoch_ns(tz), ts, t FROM type_pushdown_restored ORDER BY s;
+----
+1.50	31/01/2024	101	10:00:00	1706695200123456789	2024-01-31 10:00:00.123456789	10:00:00.123456789
+2.0	28/02/2023	110	01:30:00	-1	infinity	23:59:59.999999999
+
+require json
+
+# a column of text is read as JSON, a typed column is cast to it
+statement ok
+COPY (
+	SELECT line FROM (VALUES (0, 'j|i|d'), (1, '{"a": 1}|1|2024-01-31'), (2, '[1, 2]|2|1999-12-31')) t(n, line) ORDER BY n
+) TO '{TEST_DIR}/type_pushdown_json.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+EXPLAIN SELECT j::JSON FROM read_csv('{TEST_DIR}/type_pushdown_json.csv', delim = '|');
+----
+physical_plan	<!REGEX>:.*PROJECTION.*
+
+foreach column i d
+
+query II
+EXPLAIN SELECT {column}::JSON FROM read_csv('{TEST_DIR}/type_pushdown_json.csv', delim = '|');
+----
+physical_plan	<REGEX>:.*PROJECTION.*
+
+endloop
+
+# a JSON column of numbers comes back from an export as it was written
+statement ok
+CREATE TABLE type_pushdown_json_numbers(j JSON);
+
+statement ok
+INSERT INTO type_pushdown_json_numbers VALUES ('12345678901234567.89'), ('1.50'), ('1e3');
+
+statement ok
+COPY type_pushdown_json_numbers TO '{TEST_DIR}/type_pushdown_json_numbers.csv' (HEADER);
+
+statement ok
+CREATE TABLE type_pushdown_json_restored(j JSON);
+
+statement ok
+INSERT INTO type_pushdown_json_restored SELECT * FROM read_csv('{TEST_DIR}/type_pushdown_json_numbers.csv');
+
+query I
+SELECT * FROM type_pushdown_json_restored ORDER BY j::VARCHAR;
+----
+1.50
+12345678901234567.89
+1e3
+
+# a cast to JSON that the query writes converts the detected DOUBLE, main and 2.0.x return the text of the file
+query I
+SELECT j::JSON FROM read_csv('{TEST_DIR}/type_pushdown_json_numbers.csv') ORDER BY 1;
+----
+1.5
+1000.0
+12345678901234568.0

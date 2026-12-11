@@ -150,12 +150,24 @@ static unique_ptr<FunctionData> CSVReaderDeserialize(Deserializer &deserializer,
 	// return bind_data;
 }
 
+//! The casts of the values of a column that the reader takes as its type. It converts a column of text itself, with
+//! its options, and reads the text of an integer column as another integer type
+static bool ReaderTakesValueCast(const LogicalType &column_type, const LogicalType &target_type) {
+	const bool column_is_text = column_type.id() == LogicalTypeId::VARCHAR && !column_type.IsJSONType();
+	return column_is_text || (column_type.IsIntegral() && target_type.IsIntegral());
+}
+
 static bool PushdownProjectionExpression(ClientContext &context, const TableFunctionProjectionExpressionInput &input) {
 	if (!BoundCastExpression::IsCast(input.expr)) {
 		return false;
 	}
 	const auto &cast = input.expr.Cast<BoundFunctionExpression>();
 	const auto &target_type = cast.GetReturnType();
+	// The casts that an INSERT or a set operation adds make the type they expect the type the file is read with, as
+	// the types option does. Any other cast of the column converts its values and stays above the scan
+	if (input.value_cast && !ReaderTakesValueCast(BoundCastExpression::SourceType(cast), target_type)) {
+		return false;
+	}
 	auto &bind_data = input.get.bind_data.write().Cast<MultiFileBindData>();
 	// With a custom schema (the 'schema' option, or a MultiFileReader that binds its own schema) the files are mapped
 	// onto that schema, not onto bind_data.columns, so retyping the columns would not reach the column mapping.

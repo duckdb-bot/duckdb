@@ -591,8 +591,21 @@ CryptoMetaData::CryptoMetaData(Allocator &allocator) {
 	additional_authenticated_data = make_uniq<ParquetAdditionalAuthenticatedData>(allocator);
 }
 
+static int16_t CheckedColumnOrdinal(optional_idx column_ordinal) {
+	if (!column_ordinal.IsValid()) {
+		return -1;
+	}
+	const auto maximum = NumericLimits<int16_t>::Maximum();
+	if (column_ordinal.GetIndex() > NumericCast<idx_t>(maximum)) {
+		throw InvalidInputException("An encrypted file has a column with ordinal %llu, exceeding the maximum column "
+		                            "ordinal (%d) supported by Parquet modular encryption",
+		                            column_ordinal.GetIndex(), maximum);
+	}
+	return UnsafeNumericCast<int16_t>(column_ordinal.GetIndex());
+}
+
 void CryptoMetaData::Initialize(const std::string &unique_file_identifier_p, int16_t row_group_ordinal_p,
-                                int16_t column_ordinal_p, int8_t module_p, int16_t page_ordinal_p) {
+                                optional_idx column_ordinal_p, int8_t module_p, int16_t page_ordinal_p) {
 	if (unique_file_identifier_p.empty()) {
 		// aad not used for encryption
 		// this happens with old duckdb-parquet encryption
@@ -601,7 +614,8 @@ void CryptoMetaData::Initialize(const std::string &unique_file_identifier_p, int
 	unique_file_identifier = unique_file_identifier_p;
 	module = module_p;
 	row_group_ordinal = row_group_ordinal_p;
-	column_ordinal = column_ordinal_p;
+	// the AAD has two bytes for the column ordinal, which only a file with an AAD has to fit
+	column_ordinal = CheckedColumnOrdinal(column_ordinal_p);
 	page_ordinal = page_ordinal_p;
 }
 

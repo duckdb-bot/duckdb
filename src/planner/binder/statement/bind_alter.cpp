@@ -111,6 +111,50 @@ static void BindAlterTypes(Binder &binder, AlterStatement &stmt) {
 	}
 }
 
+//! Looks up the owner of an entry and completes its name with its catalog and schema
+static void BindOwner(CatalogEntryRetriever &retriever, ChangeOwnershipInfo &info, CatalogEntry &entry) {
+	auto &catalog = entry.ParentCatalog();
+	auto owner_path = Binder::ResolveCatalog(retriever, info.owner, false).Path();
+	auto owner_catalog = std::move(owner_path.front());
+	if (IsInvalidCatalog(owner_catalog)) {
+		// an owner that names no catalog is looked up in the catalog of the entry
+		owner_catalog = catalog.GetName();
+	}
+	vector<Identifier> owner_schema(owner_path.begin() + 1, owner_path.end() - 1);
+	auto owner_name =
+	    QualifiedName::FromCatalogSchema(std::move(owner_catalog), std::move(owner_schema), info.owner.Name());
+
+	EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, owner_name);
+	EntryLookupInfo sequence_lookup(CatalogType::SEQUENCE_ENTRY, owner_name);
+	auto owner = retriever.GetEntry(table_lookup, OnEntryNotFound::RETURN_NULL);
+	if (!owner) {
+		owner = retriever.GetEntry(sequence_lookup, OnEntryNotFound::RETURN_NULL);
+	}
+	auto default_schema = catalog.GetDefaultSchema();
+	if (!owner && info.owner.Path().size() == 1 && default_schema) {
+		// a bare name that no schema of the search path holds is looked up in the default schema
+		owner = retriever.GetEntry(EntryLookupInfo(table_lookup, QualifiedName(catalog.GetName(), *default_schema,
+		                                                                       table_lookup.GetEntryIdentifier())),
+		                           OnEntryNotFound::RETURN_NULL);
+		if (!owner) {
+			owner = retriever.GetEntry(
+			    EntryLookupInfo(sequence_lookup, QualifiedName(catalog.GetName(), *default_schema,
+			                                                   sequence_lookup.GetEntryIdentifier())),
+			    OnEntryNotFound::RETURN_NULL);
+		}
+	}
+	if (!owner) {
+		// neither a table nor a sequence, report the missing table
+		owner = retriever.GetEntry(table_lookup, OnEntryNotFound::THROW_EXCEPTION);
+	}
+	if (&owner->ParentCatalog() != &catalog) {
+		throw BinderException("%s %s cannot be owned by %s from a different catalog (%s)",
+		                      CatalogTypeToString(entry.type), entry.name, owner->name,
+		                      owner->ParentCatalog().GetName());
+	}
+	info.owner = owner->ParentSchema().GetQualifiedName(owner->name);
+}
+
 BoundStatement Binder::Bind(AlterStatement &stmt) {
 	BoundStatement result;
 	result.names = {"Success"};
@@ -198,6 +242,9 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 	}
 	properties.RegisterDBModify(catalog, context, stmt.info->GetModifications());
 	stmt.info->SetQualifiedName(entry->ParentSchema().GetQualifiedName(stmt.info->GetQualifiedName().Name()));
+	if (stmt.info->type == AlterType::CHANGE_OWNERSHIP) {
+		BindOwner(entry_retriever, stmt.info->Cast<ChangeOwnershipInfo>(), *entry);
+	}
 
 	if (!stmt.info->IsAddUniqueConstraint()) {
 		result.plan = make_uniq<LogicalAlter>(std::move(stmt.info));

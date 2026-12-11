@@ -40,6 +40,7 @@ set(TEST_API_OBJECTS
     test_remote_pushdown_macro_arguments.cpp
     test_remote_binding.cpp
     test_remote_pushdown_merge.cpp
+    test_alter_owned_by.cpp
     test_os_util.cpp
     test_compression_select.cpp
     test_dictionary_filter_cache.cpp

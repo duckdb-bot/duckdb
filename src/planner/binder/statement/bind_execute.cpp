@@ -91,7 +91,10 @@ BoundStatement Binder::BindExecute(PreparedExecution &execution) {
 	Planner prepared_planner(context);
 	prepared_planner.parameter_data = execution.bind_values;
 	auto prepared = prepared_planner.PrepareSQLStatement(execution.prepared->unbound_statement->Copy());
-	D_ASSERT(prepared->properties.bound_all_parameters);
+	if (!prepared->properties.bound_all_parameters) {
+		// a parameter that the statement text does not have gets no value here, one of a stored expression for instance
+		throw InvalidInputException("Not all parameters were bound");
+	}
 	global_binder_state->bound_tables = prepared_planner.binder->global_binder_state->bound_tables;
 
 	// copy the properties of the prepared statement into the planner

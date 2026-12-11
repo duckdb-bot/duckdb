@@ -12,6 +12,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/exception/catalog_exception.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include <algorithm>
 #include "duckdb/function/function_binder.hpp"
 
@@ -25,6 +26,11 @@ void CollationFunctions::SetCombinable(ScalarFunction &function) {
 }
 
 CollationFunction CollationFunctions::Lookup(ClientContext &context, const string &collation) {
+	if (!context.transaction.HasActiveTransaction()) {
+		// the collation is looked up in the catalog, which only a transaction can read
+		throw TransactionException(
+		    "The collation \"%s\" is looked up in the catalog, which needs an active transaction", collation);
+	}
 	auto &catalog = Catalog::GetSystemCatalog(context);
 	QualifiedName qualified_name(catalog.GetName(), GetSchema(), Identifier(collation));
 	auto entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(context, qualified_name, OnEntryNotFound::RETURN_NULL);

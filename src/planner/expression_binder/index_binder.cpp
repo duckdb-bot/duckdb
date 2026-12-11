@@ -721,11 +721,11 @@ static void WatchRowPlace(ExpressionBinder &expression_binder, const ParsedExpre
 	}
 }
 
-//! Whether a stored key can hold the name of a column, in a reference to the column and as the name of a member of
-//! the struct of the row
-static bool CanStoreColumnName(const Identifier &name) {
+//! Whether a stored key of the storage version can hold the name of a column, in a reference to the column and as
+//! the name of a member of the struct of the row
+static bool CanStoreColumnName(const Identifier &name, StorageVersion key_version) {
 	// an empty name is refused in stored expressions below storage version v2.1.0
-	return !name.empty();
+	return !name.empty() || key_version >= StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED;
 }
 
 IndexBinder::KeyCopy IndexBinder::BindKeyCopy(Binder &key_binder, const ParsedExpression &key,
@@ -793,7 +793,7 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 	vector<Identifier> names;
 	vector<LogicalType> types;
 	for (auto &column : table_entry.GetColumns().Logical()) {
-		if (!CanStoreColumnName(column.Name())) {
+		if (!CanStoreColumnName(column.Name(), key_binding.version)) {
 			// the struct of the row would hold that name, so the keys stay as they are written
 			return;
 		}

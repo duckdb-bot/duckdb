@@ -30,6 +30,7 @@
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 
 #include <cmath>
 #include "duckdb/common/types/geometry.hpp"
@@ -1542,6 +1543,19 @@ bool ApproxEqual(double ldecimal, double rdecimal) {
 	return std::fabs(ldecimal - rdecimal) <= epsilon;
 }
 
+//! Whether an unbound type can be written as the USER type of the storage versions before v1.5.0
+static bool HasLegacyUserForm(const ParsedExpression &expr) {
+	if (expr.GetExpressionType() != ExpressionType::TYPE) {
+		return false;
+	}
+	for (auto &param : expr.Cast<TypeExpression>().GetChildren()) {
+		if (param->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void LogicalType::Serialize(Serializer &serializer) const {
 	// Serialize geometry as old extension geometry type if required
 	if (id() == LogicalTypeId::GEOMETRY && !serializer.ShouldSerialize(StorageVersion::V1_5_0)) {
@@ -1564,7 +1578,12 @@ void LogicalType::Serialize(Serializer &serializer) const {
 	if (id() == LogicalTypeId::UNBOUND && !serializer.ShouldSerialize(StorageVersion::V1_5_0)) {
 		try {
 			auto bound_type = UnboundType::TryDefaultBind(*this);
-			if (bound_type.id() != LogicalTypeId::INVALID && bound_type.id() != LogicalTypeId::UNBOUND) {
+			// a checkpoint writes a DECIMAL too wide for these storage versions as a USER type, as their releases did
+			const bool stays_unbound = serializer.GetOptions().serialize_unbound_cast_targets &&
+			                           StorageManager::ContainsWideDecimal(bound_type) &&
+			                           HasLegacyUserForm(*UnboundType::GetTypeExpression(*this));
+			if (bound_type.id() != LogicalTypeId::INVALID && bound_type.id() != LogicalTypeId::UNBOUND &&
+			    !stays_unbound) {
 				bound_type.Serialize(serializer);
 				return;
 			}

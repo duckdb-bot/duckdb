@@ -103,6 +103,8 @@ public:
 	void PushAppend(DuckTableEntry &table_entry, idx_t row_start, idx_t row_count);
 	UndoBufferReference CreateUpdateInfo(DuckTableEntry &table_entry, idx_t type_size, idx_t capacity,
 	                                     idx_t value_capacity, idx_t row_group_start);
+	//! Calls the callback for every delete of this transaction, in the order in which they were made
+	void ScanDeletes(const std::function<void(DeleteInfo &info)> &callback);
 
 	DuckTransactionManager &GetTransactionManager();
 	bool IsDuckTransaction() const override {

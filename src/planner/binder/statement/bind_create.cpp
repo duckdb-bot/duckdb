@@ -1076,6 +1076,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			break;
 		}
 		auto bound_info = BindCreateTableInfo(std::move(stmt.info));
+		VerifyGeneratedColumnsForAppend(bound_info->Base());
 		auto root = std::move(bound_info->query);
 
 		// create the logical operator

@@ -43,6 +43,12 @@
       ]
     },
     {
+      "reason": "Explain exceeds 512KB memory limit",
+      "paths": [
+        "test/sql/transactions/rollback_update_low_memory_limit.test"
+      ]
+    },
+    {
       "reason": "Statement verification temporarily disables profiling for its internal EXPLAIN",
       "paths": [
         "test/sql/pragma/profiling/test_custom_profiling_using_groups.test",

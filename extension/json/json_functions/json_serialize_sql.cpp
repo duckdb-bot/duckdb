@@ -215,6 +215,7 @@ static vector<unique_ptr<SelectStatement>> DeserializeSelectStatement(string_t i
 	DeserializationPolicy policy;
 	policy.Disallow(LogicalTypeId::POINTER);
 	policy.Disallow(LiteralKind::POINTER);
+	policy.DisallowRewrittenTableFunctions();
 
 	vector<unique_ptr<SelectStatement>> result;
 

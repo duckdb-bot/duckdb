@@ -299,6 +299,14 @@ bool Binder::IsBindingIndexKey() const {
 	return binding_index_key;
 }
 
+void Binder::SetExpressionWatcher(expression_watcher_t watcher) {
+	expression_watcher = std::move(watcher);
+}
+
+const Binder::expression_watcher_t &Binder::GetExpressionWatcher() const {
+	return expression_watcher;
+}
+
 DecimalWidthLimit Binder::GetDecimalWidthLimit() const {
 	if (decimal_width_limit) {
 		return *decimal_width_limit;

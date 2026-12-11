@@ -36,6 +36,8 @@
 #include "duckdb/common/enums/copy_option_mode.hpp"
 #include "duckdb/common/enums/trigger_type.hpp"
 
+#include <functional>
+
 //! fwd declare
 namespace duckdb_re2 {
 class RE2;
@@ -464,6 +466,11 @@ public:
 	//! Set while binding the key expressions of an index
 	void SetBindingIndexKey(bool binding_index_key);
 	bool IsBindingIndexKey() const;
+	//! A function that every expression binder of this binder calls with an expression before it binds it. The
+	//! index binder sets one to see how the names of a new key are resolved
+	typedef std::function<void(ExpressionBinder &expression_binder, const ParsedExpression &expr)> expression_watcher_t;
+	void SetExpressionWatcher(expression_watcher_t watcher);
+	const expression_watcher_t &GetExpressionWatcher() const;
 	//! The widest DECIMAL the binder constructs: the max_decimal_width setting, or the fixed limit of the keys of an
 	//! index while they are bound
 	DecimalWidthLimit GetDecimalWidthLimit() const;
@@ -508,6 +515,8 @@ private:
 	bool inside_subquery = false;
 	//! Whether the key expressions of an index are being bound
 	bool binding_index_key = false;
+	//! The function that the expression binders call before they bind an expression, if one is set
+	expression_watcher_t expression_watcher;
 	//! The fixed limit of the DECIMAL widths this binder constructs, set while the keys of an index are bound
 	optional_ptr<const DecimalWidthLimit> decimal_width_limit;
 	//! Whether this binder binds a TRY subquery, which lowers TRY onto the bound plan after binding

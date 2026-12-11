@@ -1,0 +1,166 @@
+# name: test/sql/parser/empty_string_literal_clause_names.test
+# description: An empty name is refused as a pattern variable or SUBSET name of MATCH_RECOGNIZE and kept as a MEASURES alias
+# group: [parser]
+
+statement ok
+CREATE TABLE m AS SELECT * FROM (VALUES (1, 10), (2, 20), (3, 30)) v(ts, price);
+
+# the names of MATCH_RECOGNIZE
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN ('') DEFINE '' AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A '') DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+CREATE VIEW mv AS SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN ('') DEFINE '' AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A) DEFINE A AS true, '' AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH SKIP TO '' PATTERN (A) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH SKIP TO FIRST '' PATTERN (A) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH SKIP TO LAST '' PATTERN (A) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A B) SUBSET '' = (A, B) DEFINE A AS true, B AS true)
+----
+Parser Error: SUBSET name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A B) SUBSET S = (A, '') DEFINE A AS true, B AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN ('') DEFINE AUTO)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (PERMUTE(A, '')) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+CREATE MACRO mmb() AS TABLE SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A '') DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+# a pattern whose only variable is empty does not get past the DEFINE clause it lacks
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (''))
+----
+Parser Error: Pattern variable name cannot be empty
+
+# other spellings of the empty literal
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A B) SUBSET X'' = (A, B) DEFINE A AS true, B AS true)
+----
+Parser Error: SUBSET name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH SKIP TO ''
+'' PATTERN (A) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+# an empty quoted identifier names no pattern variable or SUBSET either
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN ("") DEFINE "" AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A) DEFINE A AS true, "" AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES LAST("".price) AS p PATTERN ("" A) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES LAST("".price) AS l PATTERN (A B C) SUBSET "" = (A, B) DEFINE A AS true)
+----
+Parser Error: SUBSET name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A B) SUBSET S = (A, "") DEFINE A AS true, B AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH SKIP TO "" PATTERN (A) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+# an empty MEASURES alias names a column of the output
+query I rowsort
+SELECT "" FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS '' PATTERN (A) DEFINE A AS true)
+----
+10
+20
+30
+
+query II rowsort
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS "", "" + 1 AS q PATTERN (A) DEFINE A AS true)
+----
+10	11
+20	21
+30	31
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS $x$$x$ PATTERN (A) DEFINE A AS true))
+----
+(empty)
+
+# a string literal that is not empty names a variable, a SUBSET or a measure
+query I rowsort
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS 'c' PATTERN ('A') DEFINE 'A' AS true)
+----
+10
+20
+30
+
+query I
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH SKIP TO LAST 'B' PATTERN (A B) SUBSET 'S' = (A, B) DEFINE A AS true, B AS true)
+----
+2
+2
+
+# no view, macro or table was made
+query I
+SELECT count(*) FROM duckdb_views() WHERE NOT internal
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE function_name = 'mmb'
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_tables()
+----
+1

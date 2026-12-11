@@ -1,0 +1,234 @@
+# name: test/issues/general/test_21447.test
+# description: A database file with an index entry but no index data opens, reads, and refuses changes until the index is created again
+# group: [general]
+
+# written by DuckDB 1.1.3, whose COPY FROM DATABASE wrote the entry of the unique index idx_id_date but not its data
+unzip data/storage/index_without_data_v1_1_3.db.gz {TEST_DIR}/index_without_data_v1_1_3.db
+
+statement ok
+ATTACH '{TEST_DIR}/index_without_data_v1_1_3.db' AS db113;
+
+query II
+SELECT count(*), sum(value) FROM db113.test;
+----
+10	45
+
+query I
+SELECT value FROM db113.test WHERE id = 'id3' AND date = DATE '2020-01-04';
+----
+3
+
+statement error
+INSERT INTO db113.test VALUES ('id1', DATE '2020-01-02', 1);
+----
+Cannot modify table "test", because the database file holds no data for its index "idx_id_date"
+
+statement error
+UPDATE db113.test SET value = 0;
+----
+Cannot modify table "test"
+
+statement error
+DELETE FROM db113.test;
+----
+Cannot modify table "test"
+
+statement error
+SELECT index_key({'catalog': 'db113', 'table': 'test', 'index': 'idx_id_date'}, 'id1', DATE '2020-01-02');
+----
+Cannot use index "idx_id_date", because the database file holds no data for it
+
+# a checkpoint keeps the index without data, and writes an index with data on the same table
+statement ok
+CREATE UNIQUE INDEX idx_value ON db113.test (value);
+
+statement ok
+CREATE TABLE db113.other AS SELECT 1 AS x;
+
+statement ok
+CHECKPOINT db113;
+
+statement ok
+DETACH db113;
+
+statement ok
+ATTACH '{TEST_DIR}/index_without_data_v1_1_3.db' AS db113;
+
+query I
+SELECT index_key({'catalog': 'db113', 'table': 'test', 'index': 'idx_value'}, 3);
+----
+\x80\x00\x00\x03
+
+statement error
+SELECT index_key({'catalog': 'db113', 'table': 'test', 'index': 'idx_id_date'}, 'id1', DATE '2020-01-02');
+----
+Cannot use index "idx_id_date", because the database file holds no data for it
+
+statement error
+INSERT INTO db113.test VALUES ('id1', DATE '2020-01-02', 1);
+----
+Cannot modify table "test"
+
+# creating the index again builds it from the table
+statement ok
+DROP INDEX db113.idx_id_date;
+
+statement ok
+CREATE UNIQUE INDEX idx_id_date ON db113.test (id, date);
+
+statement error
+INSERT INTO db113.test VALUES ('id1', DATE '2020-01-02', 11);
+----
+Duplicate key "id: id1, date: 2020-01-02"
+
+# the index written beside it was read back with its data
+statement error
+INSERT INTO db113.test VALUES ('id12', DATE '2020-01-13', 3);
+----
+Duplicate key "value: 3"
+
+statement ok
+INSERT INTO db113.test VALUES ('id10', DATE '2020-01-11', 10);
+
+statement ok
+DETACH db113;
+
+statement ok
+ATTACH '{TEST_DIR}/index_without_data_v1_1_3.db' AS db113;
+
+query I
+SELECT count(*) FROM db113.test;
+----
+11
+
+statement error
+INSERT INTO db113.test VALUES ('id10', DATE '2020-01-11', 12);
+----
+Duplicate key "id: id10, date: 2020-01-11"
+
+# a second index is written and read back beside the index without data, whichever of the two names sorts first
+unzip data/storage/index_without_data_v1_1_3.db.gz {TEST_DIR}/index_without_data_a_value.db
+
+unzip data/storage/index_without_data_v1_1_3.db.gz {TEST_DIR}/index_without_data_z_value.db
+
+foreach second_index a_value z_value
+
+statement ok
+ATTACH '{TEST_DIR}/index_without_data_{second_index}.db' AS db113_second;
+
+statement ok
+CREATE UNIQUE INDEX {second_index} ON db113_second.test (value);
+
+statement ok
+CHECKPOINT db113_second;
+
+statement ok
+DETACH db113_second;
+
+# the checkpoint of a DETACH binds no index, so it writes both indexes back as they were loaded
+statement ok
+ATTACH '{TEST_DIR}/index_without_data_{second_index}.db' AS db113_second;
+
+statement ok
+CREATE TABLE db113_second.other AS SELECT 1 AS x;
+
+statement ok
+DETACH db113_second;
+
+statement ok
+ATTACH '{TEST_DIR}/index_without_data_{second_index}.db' AS db113_second (READ_ONLY);
+
+query II
+SELECT count(*), sum(value) FROM db113_second.test;
+----
+10	45
+
+query I
+SELECT count(*) FROM duckdb_indexes() WHERE database_name = 'db113_second' AND index_name IN ('idx_id_date', '{second_index}');
+----
+2
+
+statement ok
+DETACH db113_second;
+
+statement ok
+ATTACH '{TEST_DIR}/index_without_data_{second_index}.db' AS db113_second;
+
+query I
+SELECT index_key({'catalog': 'db113_second', 'table': 'test', 'index': '{second_index}'}, 3);
+----
+\x80\x00\x00\x03
+
+statement error
+SELECT index_key({'catalog': 'db113_second', 'table': 'test', 'index': 'idx_id_date'}, 'id1', DATE '2020-01-02');
+----
+Cannot use index "idx_id_date", because the database file holds no data for it
+
+statement error
+INSERT INTO db113_second.test VALUES ('id1', DATE '2020-01-02', 1);
+----
+Cannot modify table "test", because the database file holds no data for its index "idx_id_date"
+
+# once the index without data is dropped, the second index rejects a key that was written back with it
+statement ok
+DROP INDEX db113_second.idx_id_date;
+
+statement error
+INSERT INTO db113_second.test VALUES ('id12', DATE '2020-01-13', 3);
+----
+Duplicate key "value: 3"
+
+statement ok
+DETACH db113_second;
+
+endloop
+
+# index data stored under a name that no index entry has is left over, so that file is corrupt and is refused
+unzip data/storage/corrupt/catalog_index_without_storage_info.db.gz {TEST_DIR}/catalog_index_without_storage_info.db
+
+statement error
+ATTACH '{TEST_DIR}/catalog_index_without_storage_info.db' AS corrupt_db;
+----
+corrupt database file - index entry "i0" without index storage info
+
+statement error
+ATTACH '{TEST_DIR}/catalog_index_without_storage_info.db' AS corrupt_db (READ_ONLY);
+----
+corrupt database file - index entry "i0" without index storage info
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'corrupt_db';
+----
+0
+
+# data/storage/index_0-9-1.db was written by DuckDB 0.9.1 with a 64-bit version and a vector size of 2048
+require 64bit
+
+require vector_size 2048
+
+# DuckDB 0.9 stored the root block pointer of an index in its catalog entry and in the table data, and an invalid
+# pointer in both for an index without keys. index_0-9-1_empty_index.db.gz is index_0-9-1.db with both pointers of
+# idx_2 made invalid. No index data is left over, so the file opens
+unzip data/storage/index_0-9-1_empty_index.db.gz {TEST_DIR}/index_0-9-1_empty_index.db
+
+statement ok
+ATTACH '{TEST_DIR}/index_0-9-1_empty_index.db' AS db091 (READ_ONLY);
+
+query II
+SELECT i, k FROM db091.idx_tbl ORDER BY i;
+----
+10	30
+11	31
+110	310
+
+statement ok
+DETACH db091;
+
+# in index_0-9-1_entry_without_root_pointer.db.gz only the catalog entry of idx_2 lost its pointer. The index data
+# that the table data still points to is left over, so the file is corrupt and is refused
+unzip data/storage/corrupt/index_0-9-1_entry_without_root_pointer.db.gz {TEST_DIR}/index_0-9-1_entry_without_root_pointer.db
+
+statement error
+ATTACH '{TEST_DIR}/index_0-9-1_entry_without_root_pointer.db' AS corrupt_db (READ_ONLY);
+----
+corrupt database file - index entry "idx_2" without index storage info

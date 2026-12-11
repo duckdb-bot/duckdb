@@ -394,3 +394,33 @@ TEST_CASE("BindStatement describes a statement that only the planning after the 
 		REQUIRE(CountRows(con, "SELECT count(*) FROM t") == 2);
 	}
 }
+
+// Prepare plans in full and BindStatement stops after the bind, and both report the same bound_all_parameters
+static void RequireBoundAllParameters(Connection &con, const string &sql, bool bound_all_parameters) {
+	INFO(sql);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	REQUIRE(prepared->GetStatementProperties().bound_all_parameters == bound_all_parameters);
+	REQUIRE(BindOne(con, sql).properties.bound_all_parameters == bound_all_parameters);
+}
+
+TEST_CASE("BindStatement and Prepare agree on a parameter occurrence that stays untyped", "[api][bind_statement]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const string left_join = " FROM range(2) r1(a) LEFT JOIN range(2) r2(b) ON ";
+	const string typed_select = "SELECT r1.a, r2.b, $1::INTEGER AS c" + left_join;
+
+	// has_error keeps its argument untyped while the cast sets the type of the parameter
+	RequireBoundAllParameters(con, "SELECT has_error($1) AS r, $1::INTEGER AS c", false);
+	RequireBoundAllParameters(con, "SELECT (SELECT has_error($1)) AS r, $1::INTEGER AS c", false);
+	// The subquery in the condition of a non-inner join is planned after the bind
+	RequireBoundAllParameters(con, typed_select + "(SELECT has_error($1)) OR r1.a = r2.b", false);
+	RequireBoundAllParameters(con, typed_select + "(SELECT (SELECT has_error($1))) OR r1.a = r2.b", false);
+	// A conjunct that reads one side becomes a filter of that side, with its subquery
+	RequireBoundAllParameters(con, typed_select + "r1.a = r2.b AND r2.b = (SELECT 1 + has_error($1)::INTEGER)", false);
+	// A subquery that is compared with another subquery
+	RequireBoundAllParameters(con, typed_select + "(SELECT has_error($1)) IN (SELECT false) OR r1.a = r2.b", false);
+	// Typed occurrences keep the plan
+	RequireBoundAllParameters(con, "SELECT coalesce($1, $1::INTEGER) AS c", true);
+	RequireBoundAllParameters(con, "SELECT r1.a" + left_join + "(SELECT $1::INTEGER = 1) OR r1.a = r2.b", true);
+}

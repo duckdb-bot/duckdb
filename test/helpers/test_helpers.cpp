@@ -910,6 +910,8 @@ bool compare_result(string csv, ColumnDataCollection &collection, vector<Logical
 	DuckDB db;
 	Connection con(db);
 	MultiFileOptions file_options;
+	// the reader looks the codec of the file up in the catalog, so the scan runs in a transaction
+	con.BeginTransaction();
 	auto scanner_ptr = StringValueScanner::GetCSVScanner(*con.context, options, file_options);
 	auto &scanner = *scanner_ptr;
 	ColumnDataCollection csv_data_collection(*con.context, sql_types);
@@ -920,6 +922,7 @@ bool compare_result(string csv, ColumnDataCollection &collection, vector<Logical
 			scanner.Flush(parsed_result);
 		} catch (std::exception &ex) {
 			error_message = "Could not parse CSV: " + string(ex.what());
+			con.Rollback();
 			return false;
 		}
 		if (parsed_result.size() == 0) {
@@ -927,6 +930,7 @@ bool compare_result(string csv, ColumnDataCollection &collection, vector<Logical
 		}
 		csv_data_collection.Append(parsed_result);
 	}
+	con.Rollback();
 	string error;
 	if (!ColumnDataCollection::ResultEquals(collection, csv_data_collection, error_message)) {
 		return false;

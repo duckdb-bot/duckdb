@@ -1,0 +1,316 @@
+# name: test/sql/alter/struct/alter_struct_other_nested_members.test
+# description: Fields of a struct are added, renamed and dropped next to ARRAY, UNION, TUPLE and VARIANT members
+# group: [struct]
+
+statement ok
+CREATE TEMP TABLE t AS
+SELECT i, {'m': CAST([i, i, i] AS INTEGER[3]), 'v': CAST(i AS VARIANT), 'u': union_value(n := i), 'p': (i, 'x'), 'a': 2, 'z': 3} AS s
+FROM range(1, 3) r(i);
+
+statement ok
+ALTER TABLE t ADD COLUMN s.c INTEGER;
+
+statement ok
+ALTER TABLE t ADD COLUMN s.d INTEGER DEFAULT 7;
+
+statement ok
+ALTER TABLE t RENAME COLUMN s.a TO b;
+
+statement ok
+ALTER TABLE t DROP COLUMN s.z;
+
+query I
+SELECT typeof(s) FROM t LIMIT 1;
+----
+STRUCT(m INTEGER[3], v VARIANT, u UNION(n BIGINT), p TUPLE(BIGINT, VARCHAR), b INTEGER, c INTEGER, d INTEGER)
+
+query II
+SELECT * FROM t ORDER BY i;
+----
+1	{'m': [1, 1, 1], 'v': 1, 'u': 1, 'p': (1, x), 'b': 2, 'c': NULL, 'd': 7}
+2	{'m': [2, 2, 2], 'v': 2, 'u': 2, 'p': (2, x), 'b': 2, 'c': NULL, 'd': 7}
+
+# the members themselves are renamed and dropped
+statement ok
+ALTER TABLE t RENAME COLUMN s.m TO arr;
+
+statement ok
+ALTER TABLE t RENAME COLUMN s.v TO var;
+
+statement ok
+ALTER TABLE t DROP COLUMN s.u;
+
+statement ok
+ALTER TABLE t DROP COLUMN s.p;
+
+query II
+SELECT * FROM t ORDER BY i;
+----
+1	{'arr': [1, 1, 1], 'var': 1, 'b': 2, 'c': NULL, 'd': 7}
+2	{'arr': [2, 2, 2], 'var': 2, 'b': 2, 'c': NULL, 'd': 7}
+
+# inside a nested struct, a list of structs and the value of a map
+statement ok
+CREATE TEMP TABLE nested AS
+SELECT i,
+	{'n': {'m': CAST([i, i, i] AS INTEGER[3]), 'a': 2}, 'z': 3} AS s,
+	[{'v': CAST(i AS VARIANT), 'a': 2, 'z': 3}] AS l,
+	MAP {'k': {'p': (i, 'x'), 'a': 2, 'z': 3}} AS mp
+FROM range(1, 3) r(i);
+
+statement ok
+ALTER TABLE nested ADD COLUMN s.n.c INTEGER;
+
+statement ok
+ALTER TABLE nested DROP COLUMN s.z;
+
+statement ok
+ALTER TABLE nested ADD COLUMN l.element.c INTEGER;
+
+statement ok
+ALTER TABLE nested RENAME COLUMN l.element.a TO b;
+
+statement ok
+ALTER TABLE nested DROP COLUMN mp.value.z;
+
+statement ok
+ALTER TABLE nested RENAME COLUMN mp.value.a TO b;
+
+query IIII
+SELECT * FROM nested ORDER BY i;
+----
+1	{'n': {'m': [1, 1, 1], 'a': 2, 'c': NULL}}	[{'v': 1, 'b': 2, 'z': 3, 'c': NULL}]	{k={'p': (1, x), 'b': 2}}
+2	{'n': {'m': [2, 2, 2], 'a': 2, 'c': NULL}}	[{'v': 2, 'b': 2, 'z': 3, 'c': NULL}]	{k={'p': (2, x), 'b': 2}}
+
+# the default of the column follows
+statement ok
+CREATE TEMP TABLE d (i INTEGER, s STRUCT(a INTEGER, m INTEGER[3]) DEFAULT {'a': 0, 'm': [0, 0, 0]});
+
+statement ok
+ALTER TABLE d ADD COLUMN s.c INTEGER DEFAULT 5;
+
+statement ok
+ALTER TABLE d RENAME COLUMN s.a TO b;
+
+statement ok
+INSERT INTO d (i) VALUES (1);
+
+query II
+SELECT * FROM d;
+----
+1	{'b': 0, 'm': [0, 0, 0], 'c': 5}
+
+# a field path cannot go into such a member, and a column of such a type has no fields
+statement error
+ALTER TABLE t ADD COLUMN s.arr.x INTEGER;
+----
+<REGEX>:Binder Error:.*"arr" is not a struct.*
+
+statement error
+ALTER TABLE t RENAME COLUMN s.arr.x TO y;
+----
+<REGEX>:Catalog Error:.*Cannot rename field "x" - it does not exist.*
+
+statement error
+ALTER TABLE t DROP COLUMN s.var.x;
+----
+<REGEX>:Catalog Error:.*Cannot drop field "x" - it does not exist.*
+
+statement ok
+CREATE TEMP TABLE whole AS SELECT CAST([1, 2, 3] AS INTEGER[3]) AS arr, CAST(1 AS VARIANT) AS var, union_value(n := 1) AS u, (1, 'x') AS p;
+
+statement error
+ALTER TABLE whole ADD COLUMN arr.x INTEGER;
+----
+<REGEX>:Binder Error:.*"arr" is not a struct.*
+
+statement error
+ALTER TABLE whole ADD COLUMN var.x INTEGER;
+----
+<REGEX>:Binder Error:.*"var" is not a struct.*
+
+statement error
+ALTER TABLE whole RENAME COLUMN u.n TO m;
+----
+<REGEX>:Catalog Error:.*Cannot rename field "n" - it does not exist.*
+
+statement error
+ALTER TABLE whole DROP COLUMN p.x;
+----
+<REGEX>:Catalog Error:.*Cannot drop field "x" - it does not exist.*
+
+# a default of such a type is NULL where the struct is NULL, with everything inside it
+statement ok
+CREATE TEMP TABLE nulls (id INTEGER, s STRUCT(a INTEGER));
+
+statement ok
+INSERT INTO nulls VALUES (1, {'a': 1}), (2, NULL), (3, {'a': 3});
+
+statement ok
+ALTER TABLE nulls ADD COLUMN s.p TUPLE(INTEGER, VARCHAR) DEFAULT (7, 'x');
+
+statement ok
+ALTER TABLE nulls ADD COLUMN s.u UNION(n INTEGER) DEFAULT union_value(n := 7);
+
+statement ok
+ALTER TABLE nulls ADD COLUMN s.m INTEGER[3] DEFAULT CAST([7, 8, 9] AS INTEGER[3]);
+
+statement ok
+ALTER TABLE nulls ADD COLUMN s.v VARIANT DEFAULT 7::VARIANT;
+
+statement ok
+ALTER TABLE nulls ADD COLUMN s.n STRUCT(x INTEGER, q TUPLE(INTEGER, VARCHAR)) DEFAULT {'x': 1, 'q': (2, 'y')};
+
+query IIIIIII
+SELECT id, s IS NULL, s.p[1], union_extract(s.u, 'n'), s.m[2], s.v::INTEGER, s.n.q[1] FROM nulls ORDER BY id;
+----
+1	false	7	7	8	7	2
+2	true	NULL	NULL	NULL	NULL	NULL
+3	false	7	7	8	7	2
+
+query II
+SELECT id, s FROM nulls ORDER BY id;
+----
+1	{'a': 1, 'p': (7, x), 'u': 7, 'm': [7, 8, 9], 'v': 7, 'n': {'x': 1, 'q': (2, y)}}
+2	NULL
+3	{'a': 3, 'p': (7, x), 'u': 7, 'm': [7, 8, 9], 'v': 7, 'n': {'x': 1, 'q': (2, y)}}
+
+# the elements of an ARRAY default are not read where the struct is NULL
+query II
+SELECT id, unnest(s.m) FROM nulls ORDER BY ALL;
+----
+1	7
+1	8
+1	9
+3	7
+3	8
+3	9
+
+# members of a struct that is NULL stay NULL through the ALTERs
+statement ok
+CREATE TEMP TABLE members AS
+SELECT * FROM (VALUES
+	(1, {'p': (1, 'x'), 'u': union_value(n := 1), 'm': CAST([1, 2, 3] AS INTEGER[3]), 'a': 1}),
+	(2, NULL),
+	(3, {'p': NULL, 'u': NULL, 'm': NULL, 'a': 3})
+) v(id, s);
+
+statement ok
+ALTER TABLE members ADD COLUMN s.c INTEGER DEFAULT 4;
+
+statement ok
+ALTER TABLE members RENAME COLUMN s.a TO b;
+
+query IIIIII
+SELECT id, s IS NULL, s.p[1], union_extract(s.u, 'n'), s.m[2], s.c FROM members ORDER BY id;
+----
+1	false	1	1	2	4
+2	true	NULL	NULL	NULL	NULL
+3	false	NULL	NULL	NULL	4
+
+# such defaults below a list element, a map value and a nested struct that are NULL
+statement ok
+CREATE TEMP TABLE inner_nulls (l STRUCT(a INTEGER)[], mp MAP(VARCHAR, STRUCT(a INTEGER)), s STRUCT(n STRUCT(a INTEGER)));
+
+statement ok
+INSERT INTO inner_nulls VALUES ([{'a': 1}, NULL], MAP {'k': {'a': 1}, 'n': NULL}, {'n': NULL});
+
+statement ok
+ALTER TABLE inner_nulls ADD COLUMN l.element.p TUPLE(INTEGER, VARCHAR) DEFAULT (7, 'x');
+
+statement ok
+ALTER TABLE inner_nulls ADD COLUMN l.element.v VARIANT DEFAULT 7::VARIANT;
+
+statement ok
+ALTER TABLE inner_nulls ADD COLUMN mp.value.p TUPLE(INTEGER, VARCHAR) DEFAULT (7, 'x');
+
+statement ok
+ALTER TABLE inner_nulls ADD COLUMN mp.value.v VARIANT DEFAULT 7::VARIANT;
+
+statement ok
+ALTER TABLE inner_nulls ADD COLUMN s.n.p TUPLE(INTEGER, VARCHAR) DEFAULT (7, 'x');
+
+statement ok
+ALTER TABLE inner_nulls ADD COLUMN s.n.v VARIANT DEFAULT 7::VARIANT;
+
+query IIIIII
+SELECT l[1].p[1], l[2].p[1], mp['k'].p[1], mp['n'].p[1], s.n.p[1], l[2].v::INTEGER FROM inner_nulls;
+----
+7	NULL	7	NULL	NULL	NULL
+
+query III
+SELECT * FROM inner_nulls;
+----
+[{'a': 1, 'p': (7, x), 'v': 7}, NULL]	{k={'a': 1, 'p': (7, x), 'v': 7}, n=NULL}	{'n': NULL}
+
+# a path through the elements of an ARRAY is refused as well
+statement ok
+CREATE TEMP TABLE array_of_structs (asx STRUCT(x INTEGER)[2]);
+
+statement error
+ALTER TABLE array_of_structs ADD COLUMN asx.element.y INTEGER;
+----
+<REGEX>:Binder Error:.*Sub-field "element" does not exist.*
+
+# on stored tables, with the member types that every storage version can store
+# the defaults are written as strings so that a WAL replay binds them without core_functions
+statement ok
+CREATE TABLE stored AS
+SELECT i, CASE WHEN i = 2 THEN NULL ELSE {'m': CAST([i, i, i] AS INTEGER[3]), 'u': union_value(n := i), 'a': 2, 'z': 3} END AS s
+FROM range(1, 4) r(i);
+
+statement ok
+ALTER TABLE stored ADD COLUMN s.c INTEGER DEFAULT 7;
+
+statement ok
+ALTER TABLE stored ADD COLUMN s.r INTEGER[3] DEFAULT CAST('[7, 8, 9]' AS INTEGER[3]);
+
+statement ok
+ALTER TABLE stored RENAME COLUMN s.a TO b;
+
+statement ok
+ALTER TABLE stored RENAME COLUMN s.m TO arr;
+
+statement ok
+ALTER TABLE stored DROP COLUMN s.z;
+
+query II
+SELECT * FROM stored ORDER BY i;
+----
+1	{'arr': [1, 1, 1], 'u': 1, 'b': 2, 'c': 7, 'r': [7, 8, 9]}
+2	NULL
+3	{'arr': [3, 3, 3], 'u': 3, 'b': 2, 'c': 7, 'r': [7, 8, 9]}
+
+statement ok
+ALTER TABLE stored DROP COLUMN s.u;
+
+query IIII
+SELECT i, s.arr, s.r IS NULL, list_sum(CAST(s.r AS INTEGER[])) FROM stored ORDER BY i;
+----
+1	[1, 1, 1]	false	24
+2	NULL	true	NULL
+3	[3, 3, 3]	false	24
+
+query II
+SELECT i, unnest(s.r) FROM stored WHERE i > 1 ORDER BY ALL;
+----
+3	7
+3	8
+3	9
+
+statement ok
+CREATE TABLE stored_default (i INTEGER, s STRUCT(a INTEGER, m INTEGER[3]) DEFAULT '{a: 0, m: [0, 0, 0]}');
+
+statement ok
+ALTER TABLE stored_default ADD COLUMN s.c INTEGER DEFAULT 5;
+
+statement ok
+ALTER TABLE stored_default RENAME COLUMN s.a TO b;
+
+statement ok
+INSERT INTO stored_default (i) VALUES (1);
+
+query II
+SELECT * FROM stored_default;
+----
+1	{'b': 0, 'm': [0, 0, 0], 'c': 5}

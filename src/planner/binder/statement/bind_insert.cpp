@@ -15,6 +15,7 @@
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/expressionlistref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/expression_binder/insert_binder.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -159,11 +160,29 @@ unique_ptr<LogicalOperator> Binder::ResolveInputProjection(LogicalInsert &insert
 	return std::move(projection);
 }
 
-void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_name,
-                        vector<identifier_set_t> &lambda_params);
+//! The lambda parameters in scope of a DO UPDATE expression, and the table whose columns are qualified
+struct DoUpdateScope : public vector<identifier_set_t> {
+	explicit DoUpdateScope(TableCatalogEntry &table_p) : table(table_p) {
+	}
+	TableCatalogEntry &table;
+};
 
-void DoUpdateSetQualifyInLambda(FunctionExpression &function, const string &table_name,
-                                vector<identifier_set_t> &lambda_params) {
+void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_name, DoUpdateScope &lambda_params);
+
+void DoUpdateSetQualifyInLambda(FunctionExpression &function, const string &table_name, DoUpdateScope &lambda_params) {
+	// A side that is one bare name has no children. It is qualified when it is a column of the table
+	auto qualify_side = [&](unique_ptr<ParsedExpression> &side) {
+		if (side->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+			auto &col_ref = side->Cast<ColumnRefExpression>();
+			if (!col_ref.IsQualified() && lambda_params.table.GetColumns().ColumnExists(col_ref.GetColumnName())) {
+				DoUpdateSetQualify(side, table_name, lambda_params);
+			}
+			return;
+		}
+		ParsedExpressionIterator::EnumerateChildren(
+		    *side, [&](unique_ptr<ParsedExpression> &child) { DoUpdateSetQualify(child, table_name, lambda_params); });
+	};
+
 	for (auto &child : function.GetArgumentsMutable()) {
 		if (child.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
 			DoUpdateSetQualify(child.GetExpressionMutable(), table_name, lambda_params);
@@ -178,12 +197,8 @@ void DoUpdateSetQualifyInLambda(FunctionExpression &function, const string &tabl
 
 		if (!error_message.empty()) {
 			// Possibly a JSON function, qualify both LHS and RHS.
-			ParsedExpressionIterator::EnumerateChildren(
-			    *lambda_expr.LeftMutable(),
-			    [&](unique_ptr<ParsedExpression> &child) { DoUpdateSetQualify(child, table_name, lambda_params); });
-			ParsedExpressionIterator::EnumerateChildren(
-			    *lambda_expr.RightMutable(),
-			    [&](unique_ptr<ParsedExpression> &child) { DoUpdateSetQualify(child, table_name, lambda_params); });
+			qualify_side(lambda_expr.LeftMutable());
+			qualify_side(lambda_expr.RightMutable());
 			continue;
 		}
 
@@ -195,16 +210,13 @@ void DoUpdateSetQualifyInLambda(FunctionExpression &function, const string &tabl
 		}
 
 		// Only qualify in the RHS of the expression.
-		ParsedExpressionIterator::EnumerateChildren(
-		    *lambda_expr.RightMutable(),
-		    [&](unique_ptr<ParsedExpression> &child) { DoUpdateSetQualify(child, table_name, lambda_params); });
+		qualify_side(lambda_expr.RightMutable());
 
 		lambda_params.pop_back();
 	}
 }
 
-void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_name,
-                        vector<identifier_set_t> &lambda_params) {
+void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_name, DoUpdateScope &lambda_params) {
 	// We avoid ambiguity with EXCLUDED columns by qualifying all column references.
 	switch (expr->GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {
@@ -216,6 +228,21 @@ void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_
 		// Don't qualify lambda parameters.
 		if (LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName())) {
 			return;
+		}
+
+		// A value keyword or a whole row is no column of the table, so it is no column of EXCLUDED either. Next to
+		// a column or a lambda parameter with the name of the table, that name in front of a field can mean those
+		auto &columns = lambda_params.table.GetColumns();
+		auto &column_name = col_ref.GetColumnName();
+		Identifier qualifier(table_name);
+		if (!columns.ColumnExists(column_name) && !columns.ColumnExists(qualifier) &&
+		    !LambdaExpression::IsLambdaParameter(lambda_params, qualifier)) {
+			// FIXME: the value keywords of planner extensions are not known here
+			auto &name = column_name.GetIdentifierName();
+			if (StringUtil::CIEquals(name, "excluded") || StringUtil::CIEquals(name, table_name) ||
+			    !ColumnQualifier::SQLValueFunctionName(column_name).empty()) {
+				return;
+			}
 		}
 
 		// Qualify the column reference.
@@ -667,11 +694,11 @@ unique_ptr<MergeIntoStatement> Binder::GenerateMergeInto(InsertQueryNode &node, 
 		update_action->column_order = node.column_order;
 		if (on_conflict_info.set_info) {
 			for (auto &col : on_conflict_info.set_info->expressions) {
-				vector<identifier_set_t> lambda_params;
+				DoUpdateScope lambda_params(table);
 				DoUpdateSetQualify(col, table_name, lambda_params);
 			}
 			if (on_conflict_info.set_info->condition) {
-				vector<identifier_set_t> lambda_params;
+				DoUpdateScope lambda_params(table);
 				DoUpdateSetQualify(on_conflict_info.set_info->condition, table_name, lambda_params);
 				update_action->condition = std::move(on_conflict_info.set_info->condition);
 			}

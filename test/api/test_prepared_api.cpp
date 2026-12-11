@@ -2,6 +2,7 @@
 #include "test_helpers.hpp"
 #include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/parser/sql_statement.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 
 using namespace duckdb;
 
@@ -764,4 +765,48 @@ TEST_CASE("Planner extension hooks run for EXECUTE", "[api]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE(execute_pre_binds == 1);
 	REQUIRE(post_binds == 2);
+}
+
+struct ValueKeywordInfo : public PlannerExtensionInfo {
+	idx_t calls = 0;
+};
+
+static GetSQLValueFunctionReturnType CountValueKeyword(PlannerExtensionInput &input, const string &column_name,
+                                                       unique_ptr<ParsedExpression> &result) {
+	if (!StringUtil::CIEquals(column_name, "custom_keyword")) {
+		return GetSQLValueFunctionReturnType::CONTINUE_BINDING;
+	}
+	static_cast<ValueKeywordInfo &>(*input.info).calls++;
+	result = ConstantExpression::Integer(7);
+	return GetSQLValueFunctionReturnType::FINISH_BINDING;
+}
+
+TEST_CASE("Value keyword of a planner extension in ON CONFLICT DO UPDATE", "[api]") {
+	DBConfig config;
+	auto info = make_shared_ptr<ValueKeywordInfo>();
+	PlannerExtension extension;
+	extension.get_sql_value_function = CountValueKeyword;
+	extension.planner_info = info;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(id INTEGER PRIMARY KEY, l INTEGER[])"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1, [0])"));
+
+	// the keyword as a whole lambda body is resolved once, where it is bound
+	info->calls = 0;
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1, [9]) ON CONFLICT (id) DO UPDATE "
+	                          "SET l = list_transform([1], lambda x: custom_keyword)"));
+	REQUIRE(info->calls == 1);
+	auto result = con.Query("SELECT l[1] FROM t");
+	REQUIRE(CHECK_COLUMN(result, 0, {7}));
+
+	// a lambda parameter with the name of the keyword is no keyword
+	info->calls = 0;
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1, [9]) ON CONFLICT (id) DO UPDATE "
+	                          "SET l = list_transform([42], lambda custom_keyword: custom_keyword)"));
+	REQUIRE(info->calls == 0);
+	result = con.Query("SELECT l[1] FROM t");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 }

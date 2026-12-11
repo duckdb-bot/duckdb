@@ -107,11 +107,8 @@ public:
 static bool FinalizeErrorMessage(FromVariantConversionData &conversion_data, Vector &result,
                                  CastParameters &parameters) {
 	auto conversion_error = StringUtil::Format("%s to '%s'", conversion_data.error, result.GetType().ToString());
-	if (parameters.error_message) {
-		*parameters.error_message = conversion_error;
-		return false;
-	}
-	throw ConversionException(conversion_error);
+	HandleCastError::AssignError(conversion_error, parameters);
+	return false;
 }
 
 //! ------- Primitive Conversion Methods -------
@@ -225,6 +222,7 @@ static bool CastVariantRows(FromVariantConversionData &conversion_data, Vector &
 	auto &variant = conversion_data.variant;
 	auto &result_validity = FlatVector::ValidityMutable(result);
 	bool all_valid = true;
+	string first_error;
 	for (idx_t i = 0; i < count; i++) {
 		auto row_index = row.IsValid() ? row.GetIndex() : i;
 		auto result_index = offset + i;
@@ -237,8 +235,15 @@ static bool CastVariantRows(FromVariantConversionData &conversion_data, Vector &
 		}
 		if (!convert(row_index, sel[i], result_index) &&
 		    !CastVariantValue(conversion_data, result, result_index, row_index, sel[i])) {
+			if (all_valid) {
+				first_error = conversion_data.error;
+			}
 			all_valid = false;
 		}
+	}
+	if (!all_valid) {
+		// the error names the first value that failed, later rows have written theirs over it
+		conversion_data.error = std::move(first_error);
 	}
 	return all_valid;
 }

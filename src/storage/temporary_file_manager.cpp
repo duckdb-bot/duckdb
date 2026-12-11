@@ -317,8 +317,16 @@ void TemporaryFileHandle::WriteTemporaryBuffer(Context &context, FileBuffer &buf
 		uint8_t encryption_metadata[DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE];
 		EncryptionEngine::EncryptTemporaryBuffer(db, write_buffer, write_size, encryption_metadata);
 
-		handle->Write(context, encryption_metadata, DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE, write_position);
-		handle->Write(context, write_buffer, write_size, write_position + DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE);
+		try {
+			handle->Write(context, encryption_metadata, DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE, write_position);
+			handle->Write(context, write_buffer, write_size, write_position + DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE);
+		} catch (...) {
+			if (is_uncompressed) {
+				// the block stays in memory, and its buffer was encrypted in place
+				EncryptionEngine::RestoreTemporaryBuffer(db, write_buffer, write_size, encryption_metadata);
+			}
+			throw;
+		}
 	} else {
 		GetIOHandle(write_buffer, write_size, write_position).Write(context, write_buffer, write_size, write_position);
 	}
@@ -580,8 +588,12 @@ idx_t TemporaryFileManager::WriteTemporaryBuffer(Context &context, block_id_t bl
 		handle->WriteTemporaryBuffer(context, buffer, index.block_index.GetIndex(), compressed_buffer);
 	} catch (...) {
 		// the block was registered under the lock above - unregister it again on write failure
-		TemporaryFileManagerLock lock(manager_lock);
-		EraseUsedBlock(lock, block_id, *handle, index);
+		try {
+			TemporaryFileManagerLock lock(manager_lock);
+			EraseUsedBlock(lock, block_id, *handle, index);
+		} catch (...) {
+			// the error of the write stays the error, whatever unregistering the block runs into
+		}
 		throw;
 	}
 

@@ -19,6 +19,10 @@
 #include "duckdb/parser/query_node/cte_node.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -108,9 +112,69 @@ BoundStatement Binder::BindWithReplacementScan(ClientContext &context, BaseTable
 	return Bind(*replacement_function);
 }
 
+//! Throws when the substitution of the parameters of the macro that is being created would change an expression
+static void CheckMacroParameters(const ParsedExpression &expr, DummyBinding &macro_binding,
+                                 vector<identifier_set_t> &lambda_params) {
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto &colref = expr.Cast<ColumnRefExpression>();
+		auto &name = colref.GetColumnName();
+		if (LambdaExpression::IsLambdaParameter(lambda_params, name)) {
+			return;
+		}
+		// a qualified name is a parameter only behind the binding of the parameters
+		auto &names = colref.ColumnNames();
+		if (colref.IsQualified() && !names[names.size() - 2].StartsWith(DummyBinding::DUMMY_NAME)) {
+			return;
+		}
+		if (macro_binding.HasMatchingBinding(name)) {
+			throw ParameterNotResolvedException();
+		}
+		return;
+	}
+	// the text arrow has the JSON arrow as an argument and takes no lambda
+	const bool takes_lambda = expr.GetExpressionClass() == ExpressionClass::FUNCTION &&
+	                          expr.Cast<FunctionExpression>().GetQualifiedName().Name() != "->>";
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+		if (!takes_lambda || child.GetExpressionClass() != ExpressionClass::LAMBDA) {
+			CheckMacroParameters(child, macro_binding, lambda_params);
+			return;
+		}
+		// an argument with names on its left declares them
+		auto &lambda = child.Cast<LambdaExpression>();
+		string error_message;
+		auto declared = lambda.ExtractColumnRefExpressions(error_message);
+		if (!error_message.empty()) {
+			CheckMacroParameters(lambda.Left(), macro_binding, lambda_params);
+			CheckMacroParameters(lambda.Right(), macro_binding, lambda_params);
+			return;
+		}
+		lambda_params.emplace_back();
+		for (auto &parameter : declared) {
+			lambda_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetColumnName());
+		}
+		CheckMacroParameters(lambda.Right(), macro_binding, lambda_params);
+		lambda_params.pop_back();
+	});
+}
+
 unique_ptr<BoundAtClause> Binder::BindAtClause(optional_ptr<AtClause> at_clause) {
 	if (!at_clause) {
 		return nullptr;
+	}
+	if (macro_binding) {
+		// a parameter only gets a value when the macro is called
+		vector<identifier_set_t> lambda_params;
+		for (auto &scope : GetEnclosingScopes()) {
+			if (!scope.get().lambda_bindings) {
+				continue;
+			}
+			// the parameters of a lambda around this query hide a macro parameter of the same name
+			for (auto &enclosing : *scope.get().lambda_bindings) {
+				auto &names = enclosing.GetColumnNames();
+				lambda_params.emplace_back(names.begin(), names.end());
+			}
+		}
+		CheckMacroParameters(*at_clause->Expression(), *macro_binding, lambda_params);
 	}
 	ConstantBinder binder(*this, context, "AT clause");
 	auto expr = binder.Bind(at_clause->ExpressionMutable());

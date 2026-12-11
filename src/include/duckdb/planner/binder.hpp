@@ -389,10 +389,14 @@ public:
 
 	//! The scopes enclosing this binder, stored outermost first
 	const vector<reference<ExpressionBinder>> &GetEnclosingScopes() const;
+	//! Whether this binder does not look in the scope, or beyond it, for a column named like an SQL value function
+	bool IsDetachedScope(ExpressionBinder &scope) const;
 	//! Add an enclosing scope that expressions bound by this binder can resolve against
 	void PushScope(ExpressionBinder &binder);
 	//! Remove the innermost enclosing scope
 	void PopScope();
+	//! Detach the innermost enclosing scope, see IsDetachedScope
+	void DetachEnclosingScope();
 	//! Remove and return the scopes added since the chain had `count` entries
 	vector<reference<ExpressionBinder>> SaveScopesAfter(idx_t count);
 	//! Restore scopes previously removed by SaveScopesAfter
@@ -528,6 +532,8 @@ private:
 	idx_t unnamed_subquery_index = 1;
 	//! The number of innermost enclosing scopes that are lateral scopes of the FROM clause being bound
 	idx_t from_clause_lateral_scopes = 0;
+	//! The enclosing scopes at which this binder stops looking for a column named like an SQL value function
+	reference_set_t<ExpressionBinder> detached_scopes;
 	//! Binder depth
 	idx_t depth;
 

@@ -223,6 +223,7 @@ static vector<PartitionStatistics> GetCachedPartitionStats(ClientContext &contex
 	}
 
 	// all caches are valid! we can return the partition stats
+	bool has_unmapped_file_without_row_groups = false;
 	for (auto &cache : cached_metadata) {
 		if (bind_data.file_options.union_by_name || !parquet_options) {
 			ParquetReader::GetPartitionStats(cache.metadata->metadata->file_metadata, result);
@@ -231,7 +232,9 @@ static vector<PartitionStatistics> GetCachedPartitionStats(ClientContext &contex
 		auto reader = ParquetReader::CreateMetadataReader(context, *parquet_options, cache.metadata);
 		// Column accessors address physical ordinals and types, not the mapped output or generated roles.
 		if (!bind_data.HasIdentityMapping(reader->GetColumns())) {
+			const idx_t first_new = result.size();
 			ParquetReader::GetPartitionStats(cache.metadata->metadata->file_metadata, result);
+			has_unmapped_file_without_row_groups |= result.size() == first_new;
 			continue;
 		}
 		const idx_t first_new = result.size();
@@ -245,6 +248,12 @@ static vector<PartitionStatistics> GetCachedPartitionStats(ClientContext &contex
 			holder->reader = reader;
 			holder->row_group = std::move(row_group);
 			row_group = shared_ptr<PartitionRowGroup>(holder, holder->row_group.get());
+		}
+	}
+	if (has_unmapped_file_without_row_groups) {
+		// the scan has to map the columns of that file, so no column statistics are handed out
+		for (auto &partition : result) {
+			partition.partition_row_group.reset();
 		}
 	}
 	return result;

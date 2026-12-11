@@ -99,6 +99,13 @@ static void CheckAddedExpressionIsSupported(const ParsedExpression &expression, 
 	db.GetStorageManager().CheckExpressionDecimalsAreSupported(expression);
 }
 
+//! Throws when an expression of a table holds an empty name the storage version of the database cannot store. The cast
+//! targets stay unbound, a table read back from storage can hold one that does not bind without a connection
+static void CheckStoredExpressionNamesAreSupported(const ParsedExpression &expression,
+                                                   const StorageManager &storage_manager) {
+	storage_manager.CheckExpressionEmptyMemberNamesAreSupported(expression, false, false);
+}
+
 static void SetAlterDependencies(ClientContext &context, BoundCreateTableInfo &info, AlterInfo &alter_info) {
 	// The foreign key dependency on the referenced parent table is registered when the table is created
 	// (DuckSchemaEntry::CreateTable), but it is not part of the stored create info - re-add it here,
@@ -141,6 +148,23 @@ DuckTableEntry::DuckTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, Bou
 			storage->SetIndexStorageInfo(std::move(info.indexes));
 		}
 		return;
+	}
+
+	// a table read back from storage is not bound again, so the names of its stored expressions are checked here
+	auto &storage_manager = catalog.GetAttached().GetStorageManager();
+	for (auto &col_def : columns.Logical()) {
+		if (col_def.Generated()) {
+			storage_manager.CheckEmptyMemberNamesAreSupported(col_def.Type(), "columns");
+			CheckStoredExpressionNamesAreSupported(col_def.GeneratedExpression(), storage_manager);
+		}
+		if (col_def.HasDefaultValue()) {
+			CheckStoredExpressionNamesAreSupported(col_def.DefaultValue(), storage_manager);
+		}
+	}
+	for (auto &constraint : constraints) {
+		if (constraint->type == ConstraintType::CHECK) {
+			CheckStoredExpressionNamesAreSupported(*constraint->Cast<CheckConstraint>().expression, storage_manager);
+		}
 	}
 
 	// create the physical storage

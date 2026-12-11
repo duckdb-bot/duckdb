@@ -38,3 +38,28 @@ query IT
 SELECT i, g FROM old.t
 ----
 2	{'a': 2}
+
+statement ok
+DETACH old
+
+# attached at v2.1.0 the file takes such a table, and it stays a v2.0.0 file until it is checkpointed
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_table_v200.db' AS old (STORAGE_VERSION 'v2.1.0')
+
+statement ok
+CREATE TABLE old.e (i INTEGER CHECK (i <> {'': 1}['']))
+
+statement ok
+DETACH old
+
+# the write ahead log brings the table back into the v2.0.0 file, where loading it refuses the empty member name
+statement error
+ATTACH '{TEST_DIR}/struct_empty_key_table_v200.db' AS old
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0

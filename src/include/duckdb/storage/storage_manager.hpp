@@ -172,11 +172,14 @@ public:
 	void CheckEmptyMemberNamesAreSupported(const LogicalType &type, const string &subject,
 	                                       bool read_as_cast = false) const;
 	//! Throws when a stored expression holds an empty alias, column, member or argument name this version cannot store,
-	//! or (for expressions that are never bound) a union_extract or struct_extract with an empty literal key
+	//! or (for expressions that are never bound) a union_extract or struct_extract with an empty literal key. The cast
+	//! targets are default bound for the member names of their types, unless the expression is read back from storage
 	void CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression,
-	                                                 bool check_extract_keys = false) const;
+	                                                 bool check_extract_keys = false,
+	                                                 bool bind_cast_targets = true) const;
 	//! The same check over every expression and column alias list of a stored query (a view or a table macro)
-	void CheckQueryEmptyMemberNamesAreSupported(QueryNode &node, bool check_extract_keys = false) const;
+	void CheckQueryEmptyMemberNamesAreSupported(QueryNode &node, bool check_extract_keys = false,
+	                                            bool bind_cast_targets = true) const;
 	//! The same check over a view's column aliases and query
 	void CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo &info, bool check_extract_keys = false) const;
 	//! Throws when the stored definition the binder bound extracts a STRUCT or UNION member by an empty name, which

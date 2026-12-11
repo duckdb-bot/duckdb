@@ -171,6 +171,8 @@ public:
 	void WriteTable(TableCatalogEntry &table, Serializer &serializer) override;
 
 private:
+	//! Writes the checkpoint, from the start of its WAL to the end of it
+	void WriteCheckpoint(MetaBlockPointer meta_block, ActiveCheckpointWrapper &active_checkpoint);
 	//! Retain prepared state until the shared blocks are flushed and publication can run.
 	void AddPendingPublication(unique_ptr<PendingPublication> publication);
 

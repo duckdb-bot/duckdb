@@ -630,6 +630,7 @@ void SingleFileBlockManager::CreateNewDatabase(Context &context) {
 
 	// ensure that writing to disk is completed before returning
 	handle->Sync();
+	written_storage_version = options.storage_version;
 	// we start with h2 as active_header, this way our initial write will be in h1
 	iteration_count = 0;
 	active_header = 1;
@@ -842,6 +843,7 @@ void SingleFileBlockManager::Initialize(const DatabaseHeader &header, const opti
 		throw DataCorruptionException("Corrupt database file: invalid block count %llu", header.block_count);
 	}
 	max_block = UnsafeNumericCast<block_id_t>(header.block_count);
+	written_storage_version = header.storage_compatibility;
 	if (options.storage_version != StorageVersion::INVALID) {
 		// storage version specified explicitly - use requested storage version
 		auto requested_compat_version = options.storage_version;
@@ -1476,6 +1478,7 @@ void SingleFileBlockManager::WriteHeader(Context &context, DatabaseHeader header
 	active_header = 1 - active_header;
 	//! Ensure the header write ends up on disk
 	handle->Sync();
+	written_storage_version = options.storage_version;
 	if (!checkpoint_freed_blocks.empty() || !freed_metadata_blocks.empty()) {
 		lock_guard<mutex> release_lock(single_file_block_lock);
 		auto &freed = pending_reuse_batches[read_stamp];

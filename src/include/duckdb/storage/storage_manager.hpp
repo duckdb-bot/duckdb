@@ -8,8 +8,10 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/prefetched_file_data.hpp"
 #include "duckdb/common/helper.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/storage/table_io_manager.hpp"
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/storage/database_size.hpp"
@@ -25,11 +27,13 @@ class QueryNode;
 struct CreateViewInfo;
 class BlockManager;
 class Catalog;
+class CheckpointTaskThreads;
 class CheckpointWriter;
 class DataTable;
 class DatabaseInstance;
 class TransactionManager;
 class TableCatalogEntry;
+class TaskThreadObserver;
 struct PersistentCollectionData;
 
 class StorageCommitState {
@@ -97,8 +101,17 @@ public:
 	                        ActiveCheckpointWrapper &active_checkpoint);
 	//! Finishes a checkpoint
 	void WALFinishCheckpoint(unique_lock<mutex> &commit_lock);
-	//! Acquires commit_lock
+	//! Acquires commit_lock. A commit on the thread of a checkpoint that holds the lock, or on a thread that runs one
+	//! of its tasks, runs inside that checkpoint and cannot wait for it, so it gets a lock of its own. A commit of
+	//! any other thread waits for the checkpoint. That includes a thread that a callback of the checkpoint starts or
+	//! lets a query run on, so such a callback has to commit on the thread that called it
 	unique_lock<mutex> GetCommitLock();
+	//! The observer for the executors of a checkpoint, which tells this manager the threads that run its tasks
+	TaskThreadObserver &GetCheckpointTaskObserver();
+	//! Acquires commit_lock for a checkpoint that keeps it until its WAL is finished
+	unique_lock<mutex> HoldCommitLockForCheckpoint();
+	//! Ends that hold
+	void ReleaseCheckpointCommitLock(unique_lock<mutex> &held_commit_lock);
 
 	//! Returns the database file path
 	string GetDBPath() const {
@@ -224,6 +237,14 @@ protected:
 	unique_ptr<WriteAheadLog> wal;
 	//! Held by every commit with changes from its append to its commit or revert, and by a checkpoint at start and end
 	mutex commit_lock;
+	//! Held by a commit that runs inside a checkpoint that holds commit_lock
+	mutex checkpoint_thread_commit_lock;
+	//! Whether a checkpoint holds commit_lock until its WAL is finished
+	atomic<bool> checkpoint_holds_commit_lock {false};
+	//! The thread of that checkpoint
+	atomic<thread_id> checkpoint_thread {thread_id()};
+	//! The threads that run tasks of a checkpoint
+	unique_ptr<CheckpointTaskThreads> checkpoint_task_threads;
 	//! Whether or not the database is opened in read-only mode
 	bool read_only;
 	//! When loading a database, we do not yet set the wal-field. Therefore, GetWriteAheadLog must
@@ -272,6 +293,12 @@ public:
 	bool IsCheckpointClean(MetaBlockPointer checkpoint_id) override;
 	void CreateCheckpoint(Context &context, CheckpointOptions options,
 	                      optional_ptr<ClientContext> client_context) override;
+	//! Invalidates the database after a checkpoint that failed
+	void InvalidateAfterFailedCheckpoint(const string &message);
+	//! The message of a failure of a checkpoint, for the invalidation. Does not throw when the failure cannot be read
+	static string CheckpointFailureMessage(const std::exception &ex);
+	//! The message for a failure that is no exception of the standard library
+	static constexpr const char *UNKNOWN_CHECKPOINT_FAILURE = "Unknown exception while writing the checkpoint";
 	DatabaseSize GetDatabaseSize() override;
 	vector<MetadataBlockInfo> GetMetadataInfo() override;
 	shared_ptr<TableIOManager> GetTableIOManager(BoundCreateTableInfo *info) override;

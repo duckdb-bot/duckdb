@@ -225,6 +225,27 @@ static catalog_entry_vector_t GetCatalogEntries(vector<reference<DuckSchemaEntry
 	return entries;
 }
 
+//! The commit lock of a checkpoint that keeps commits out of its WAL, held from the start of that WAL to its end
+struct CheckpointCommitLock {
+	explicit CheckpointCommitLock(StorageManager &storage_manager_p) : storage_manager(storage_manager_p) {
+	}
+	~CheckpointCommitLock() {
+		Release();
+	}
+
+	void Hold() {
+		lock = storage_manager.HoldCommitLockForCheckpoint();
+	}
+	void Release() {
+		if (lock.owns_lock()) {
+			storage_manager.ReleaseCheckpointCommitLock(lock);
+		}
+	}
+
+	StorageManager &storage_manager;
+	unique_lock<mutex> lock;
+};
+
 void SingleFileCheckpointWriter::CreateCheckpoint() {
 	auto &storage_manager = db.GetStorageManager().Cast<SingleFileStorageManager>();
 	if (storage_manager.InMemory()) {
@@ -237,7 +258,6 @@ void SingleFileCheckpointWriter::CreateCheckpoint() {
 	// assert that the checkpoint manager hasn't been used before
 	D_ASSERT(!metadata_writer);
 
-	auto &block_manager = GetBlockManager();
 	auto &metadata_manager = GetMetadataManager();
 
 	//! Set up the writers for the checkpoints
@@ -260,6 +280,40 @@ void SingleFileCheckpointWriter::CreateCheckpoint() {
 
 	// If there is a checkpoint context (non shutdown path), WALStartCheckpoint creates the checkpoint transaction.
 	ActiveCheckpointWrapper active_checkpoint(checkpoint_context, db, transaction_manager);
+	// Declared behind the wrapper, so that the lock is released before the transaction of the checkpoint ends
+	CheckpointCommitLock held_commit_lock(storage_manager);
+	if (options.hold_commit_lock) {
+		held_commit_lock.Hold();
+		options.commit_lock = &held_commit_lock.lock;
+	}
+	try {
+		WriteCheckpoint(meta_block, active_checkpoint);
+	} catch (std::exception &ex) {
+		if (held_commit_lock.lock.owns_lock()) {
+			// The checkpoint WAL is still the active one. The database is invalid before the lock is released, so
+			// that neither a commit that waited nor what the rollback of the checkpoint runs is written to it
+			storage_manager.InvalidateAfterFailedCheckpoint(SingleFileStorageManager::CheckpointFailureMessage(ex));
+		}
+		throw;
+	} catch (...) {
+		if (held_commit_lock.lock.owns_lock()) {
+			// The same for a failure that is no exception of the standard library
+			storage_manager.InvalidateAfterFailedCheckpoint(SingleFileStorageManager::UNKNOWN_CHECKPOINT_FAILURE);
+		}
+		throw;
+	}
+	// The WAL is finished. What runs when the transaction of the checkpoint ends can commit to this database, so
+	// that transaction ends without the lock
+	options.commit_lock = nullptr;
+	held_commit_lock.Release();
+	active_checkpoint.Commit();
+}
+
+void SingleFileCheckpointWriter::WriteCheckpoint(MetaBlockPointer meta_block,
+                                                 ActiveCheckpointWrapper &active_checkpoint) {
+	auto &storage_manager = db.GetStorageManager().Cast<SingleFileStorageManager>();
+	auto &block_manager = GetBlockManager();
+	auto &transaction_manager = db.GetTransactionManager().Cast<DuckTransactionManager>();
 	auto has_wal = storage_manager.WALStartCheckpoint(meta_block, options, active_checkpoint);
 
 	catalog_entry_vector_t catalog_entries;
@@ -414,7 +468,6 @@ void SingleFileCheckpointWriter::CreateCheckpoint() {
 		auto &index_list = table_info->GetIndexes();
 		index_list.MergeCheckpointDeltas(options.checkpoint_id);
 	}
-	active_checkpoint.Commit();
 }
 
 void CheckpointReader::LoadCheckpoint(CatalogTransaction transaction, MetadataReader &reader) {

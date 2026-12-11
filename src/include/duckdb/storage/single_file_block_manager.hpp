@@ -141,6 +141,10 @@ public:
 	//! Whether or not to prefetch
 	bool Prefetch() override;
 
+	//! Return the storage version of the header in the file, which a requested version only replaces at a checkpoint
+	StorageVersion GetWrittenStorageVersion() const {
+		return written_storage_version;
+	}
 	//! Return the checkpoint iteration of the file.
 	uint64_t GetCheckpointIteration() const {
 		return iteration_count;
@@ -239,6 +243,8 @@ private:
 	map<transaction_t, FreedByHeader> pending_reuse_batches;
 	//! The lowest stamp in pending_reuse_batches, MAX_TRANSACTION_ID if it is empty: readable without the lock
 	atomic<transaction_t> lowest_pending_reuse_stamp {MAX_TRANSACTION_ID};
+	//! The storage version of the header that was read from the file or written to it last
+	StorageVersion written_storage_version = StorageVersion::INVALID;
 	//! The current meta block id
 	idx_t meta_block;
 	//! The current maximum block id, this id will be given away first after the free_list runs out

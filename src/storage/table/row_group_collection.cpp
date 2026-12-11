@@ -31,6 +31,7 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/main/database.hpp"
 
@@ -1290,6 +1291,8 @@ public:
 	}
 
 	void ExecuteTask() override {
+		// the thread of the task works for the checkpoint
+		MemoryLimitExemption exemption;
 		auto entry = checkpoint_state.GetSegment(index);
 		auto &row_group = entry->GetNode();
 		checkpoint_state.writers[index] = checkpoint_state.writer.GetRowGroupWriter();
@@ -1433,6 +1436,8 @@ public:
 	}
 
 	void ExecuteTask() override {
+		// the thread of the task works for the checkpoint
+		MemoryLimitExemption exemption;
 		MetricsTimer timer;
 		auto profiler = checkpoint_state.writer.GetContext().TryGetQueryProfiler();
 		if (profiler) {

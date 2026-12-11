@@ -1,0 +1,111 @@
+# name: test/sql/transactions/rollback_update_low_memory_limit.test
+# description: A rollback that needs more buffer memory than the memory limit leaves goes over the limit instead of invalidating the database
+# group: [transactions]
+
+require block_size 262144
+
+# a statement that is verified first needs memory for that
+require no_alternative_verify
+
+load {TEST_DIR}/rollback_update_low_memory_limit.db
+
+statement ok
+SET threads = 1
+
+# the commits below do not checkpoint, a checkpoint needs memory of its own
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+CREATE TABLE s AS SELECT range AS i FROM range(50000)
+
+statement ok
+CHECKPOINT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE s SET i = i + 1
+
+# the rollback needs two blocks at once, the undo block it walks and the block of the update it takes back
+statement ok
+SET memory_limit = '512KB'
+
+statement ok
+ROLLBACK
+
+statement ok
+SET memory_limit = '1GB'
+
+query II
+SELECT count(*), sum(i) FROM s
+----
+50000	1249975000
+
+# a commit that fails for lack of memory is rolled back the same way
+statement ok
+BEGIN
+
+statement ok
+UPDATE s SET i = i + 1
+
+statement ok
+SET memory_limit = '512KB'
+
+statement error
+COMMIT
+----
+Failed to commit: failed to pin block
+
+statement ok
+SET memory_limit = '1GB'
+
+query II
+SELECT count(*), sum(i) FROM s
+----
+50000	1249975000
+
+# the table can be updated afterwards
+statement ok
+UPDATE s SET i = i + 1
+
+query II
+SELECT count(*), sum(i) FROM s
+----
+50000	1250025000
+
+statement ok
+CHECKPOINT
+
+query II
+SELECT count(*), sum(i) FROM s
+----
+50000	1250025000
+
+# the same for a table of an in-memory database
+statement ok
+ATTACH ':memory:' AS mem
+
+statement ok
+CREATE TABLE mem.s AS SELECT range AS i FROM range(50000)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE mem.s SET i = i + 1
+
+statement ok
+SET memory_limit = '512KB'
+
+statement ok
+ROLLBACK
+
+statement ok
+SET memory_limit = '1GB'
+
+query II
+SELECT count(*), sum(i) FROM mem.s
+----
+50000	1249975000

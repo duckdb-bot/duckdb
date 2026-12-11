@@ -1,14 +1,24 @@
 #include <duckdb/main/settings.hpp>
 
 #include "catch.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/external_resources_manager.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
+#include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/common/enums/memory_tag.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
+
+#include <thread>
 
 using namespace duckdb;
 
@@ -346,4 +356,155 @@ TEST_CASE("Test buffer allocator", "[storage][.]") {
 
 	allocator.FreeData(pointer, current_size);
 	CHECK(buffer_manager.GetUsedMemory() == 0);
+}
+
+TEST_CASE("A memory limit exemption lets its own thread go over the memory limit", "[storage]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+	// large enough to reach the memory accounting of the pool at once, whatever the block size is
+	const idx_t alloc_size = 1024 * 1024;
+
+	// one pinned buffer fits within the limit, a second one does not
+	auto first = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	auto limit = buffer_manager.GetUsedMemory() + alloc_size / 2;
+	buffer_manager.SetMemoryLimit(limit);
+	REQUIRE_THROWS_MATCHES(buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("could not allocate block")));
+	REQUIRE(!MemoryLimitExemption::IsActive());
+	{
+		MemoryLimitExemption exemption;
+		REQUIRE(MemoryLimitExemption::IsActive());
+		auto second = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+		REQUIRE(second.IsValid());
+		REQUIRE(buffer_manager.GetUsedMemory() > limit);
+		{
+			// exemptions nest
+			MemoryLimitExemption nested;
+		}
+		REQUIRE(MemoryLimitExemption::IsActive());
+#ifndef DUCKDB_NO_THREADS
+		// another thread is refused meanwhile
+		bool other_thread_exempt = true;
+		bool other_thread_refused = false;
+		std::thread other([&]() {
+			other_thread_exempt = MemoryLimitExemption::IsActive();
+			try {
+				buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+			} catch (std::exception &ex) {
+				other_thread_refused = ErrorData(ex).Type() == ExceptionType::OUT_OF_MEMORY;
+			}
+		});
+		other.join();
+		REQUIRE(!other_thread_exempt);
+		REQUIRE(other_thread_refused);
+#endif
+	}
+	REQUIRE(!MemoryLimitExemption::IsActive());
+	// the second buffer is gone and the limit holds again
+	REQUIRE(buffer_manager.GetUsedMemory() <= limit);
+	REQUIRE_THROWS_MATCHES(buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("could not allocate block")));
+}
+
+TEST_CASE("A memory limit exemption evicts before it goes over the memory limit", "[storage]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+	// large enough to reach the memory accounting of the pool at once, whatever the block size is
+	const idx_t alloc_size = 1024 * 1024;
+
+	// a pinned buffer and an unpinned one that eviction can destroy fit within the limit, a third one does not
+	auto pinned = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	auto unpinned = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, true);
+	auto evictable = unpinned.GetBlockHandle();
+	unpinned.Destroy();
+	auto limit = buffer_manager.GetUsedMemory() + alloc_size / 2;
+	buffer_manager.SetMemoryLimit(limit);
+	REQUIRE(evictable->GetMemory().GetState() == BlockState::BLOCK_LOADED);
+
+	MemoryLimitExemption exemption;
+	// the exempt request evicts the unpinned buffer and stays within the limit
+	auto third = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	REQUIRE(third.IsValid());
+	REQUIRE(evictable->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
+	REQUIRE(buffer_manager.GetUsedMemory() <= limit);
+	// nothing is left to evict, so the next request goes over the limit
+	auto fourth = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	REQUIRE(fourth.IsValid());
+	REQUIRE(buffer_manager.GetUsedMemory() > limit);
+}
+
+TEST_CASE("A suspension takes the memory limit exemption of its thread away for its scope", "[storage]") {
+	REQUIRE(!MemoryLimitExemption::IsActive());
+	{
+		MemoryLimitExemption exemption;
+		MemoryLimitExemption second_exemption;
+		{
+			MemoryLimitExemptionSuspension suspension;
+			REQUIRE(!MemoryLimitExemption::IsActive());
+			{
+				// work inside the suspension can take an exemption of its own
+				MemoryLimitExemption inner_exemption;
+				REQUIRE(MemoryLimitExemption::IsActive());
+			}
+			REQUIRE(!MemoryLimitExemption::IsActive());
+		}
+		REQUIRE(MemoryLimitExemption::IsActive());
+	}
+	REQUIRE(!MemoryLimitExemption::IsActive());
+	{
+		// nothing to take away
+		MemoryLimitExemptionSuspension suspension;
+		REQUIRE(!MemoryLimitExemption::IsActive());
+	}
+	REQUIRE(!MemoryLimitExemption::IsActive());
+}
+
+//! What the function inside a teardown callback saw
+struct ExemptionObserver : public ScalarFunctionInfo {
+	//! Whether its thread held an exemption, -1 before the function ran
+	atomic<int32_t> exempt {-1};
+};
+
+static void ObserveExemption(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &function = state.expr.Cast<BoundFunctionExpression>().Function();
+	auto &observer = function.GetExtraFunctionInfo().Cast<ExemptionObserver>();
+	auto exempt = MemoryLimitExemption::IsActive();
+	observer.exempt = exempt ? 1 : 0;
+	result.Reference(Value::BOOLEAN(exempt), count_t(args.size()));
+}
+
+TEST_CASE("A teardown callback runs without the memory limit exemption of the thread that drains it", "[storage]") {
+	auto config = GetTestConfig();
+	// with one thread the query of the callback runs on the thread that drains it
+	config->SetOptionByName("threads", Value::BIGINT(1));
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+
+	// the callback is a table macro, whose query calls a function that looks at the exemption of its thread
+	auto observer = make_shared_ptr<ExemptionObserver>();
+	ScalarFunction function("observe_exemption", {}, LogicalType::BOOLEAN, ObserveExemption);
+	function.SetVolatile();
+	function.SetExtraFunctionInfo(observer);
+	con.BeginTransaction();
+	CreateScalarFunctionInfo info(function);
+	Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, info);
+	con.Commit();
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO teardown(payload) AS TABLE SELECT observe_exemption() AS exempt"));
+
+	auto &manager = DatabaseManager::Get(*db.instance);
+	{
+		MemoryLimitExemption exemption;
+		MemoryLimitExemption second_exemption;
+		manager.AddPendingTeardown(
+		    make_uniq<ResourceDeleter>(*db.instance, "teardown", Value::BIGINT(1), "test", "resource"));
+		manager.DrainPendingTeardowns();
+		// the callback ran and saw no exemption, and this thread has its two back
+		REQUIRE(observer->exempt == 0);
+		REQUIRE(MemoryLimitExemption::IsActive());
+	}
+	REQUIRE(!MemoryLimitExemption::IsActive());
 }

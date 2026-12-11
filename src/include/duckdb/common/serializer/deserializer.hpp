@@ -75,11 +75,6 @@ public:
 		}
 	}
 
-	//! Whether a column reference or a PIVOT group with an empty name may be reconstructed. Without a policy it may.
-	bool AllowsEmptyColumnNames() const {
-		return !policy || policy->AllowsEmptyColumnNames();
-	}
-
 	//! Whether a table function reference whose function is not a function call may be reconstructed. Without a
 	//! policy it may.
 	bool AllowsRewrittenTableFunctions() const {

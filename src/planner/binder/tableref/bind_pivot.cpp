@@ -139,17 +139,6 @@ void ReplacePivotAggregateExpression(ClientContext &context, unique_ptr<ParsedEx
 	TemplatedHandlePivotAggregate<ReplacePivotAggregateOperator>(context, expr, replacement_expr);
 }
 
-//! Whether a column of the pivot source has an empty name, which a group given as a string literal can name
-static bool HasEmptyColumnName(const vector<unique_ptr<ParsedExpression>> &all_columns) {
-	for (auto &entry : all_columns) {
-		auto column_entry = Binder::GetResolvedColumnExpression(*entry);
-		if (column_entry && column_entry->Cast<ColumnRefExpression>().GetColumnName().empty()) {
-			return true;
-		}
-	}
-	return false;
-}
-
 static unique_ptr<SelectNode> ConstructInitialGrouping(PivotRef &ref, vector<unique_ptr<ParsedExpression>> all_columns,
                                                        const identifier_set_t &handled_columns) {
 	auto subquery = make_uniq<SelectNode>();
@@ -172,10 +161,6 @@ static unique_ptr<SelectNode> ConstructInitialGrouping(PivotRef &ref, vector<uni
 	} else {
 		// if rows are specified only the columns mentioned in rows are added as groups
 		for (auto &row : ref.groups) {
-			if (row.empty() && !HasEmptyColumnName(all_columns)) {
-				// a column reference with an empty name that names no column cannot be bound
-				throw BinderException(ref, "Referenced column \"\" not found in FROM clause!");
-			}
 			subquery->groups.group_expressions.push_back(
 			    ConstantExpression::Integer(NumericCast<int64_t>(subquery->select_list.size() + 1)));
 			subquery->select_list.push_back(make_uniq<ColumnRefExpression>(row));
@@ -1103,6 +1088,7 @@ BoundStatement Binder::Bind(PivotRef &ref) {
 		// bound pivot
 		return BindBoundPivot(ref);
 	}
+
 	// bind the source of the pivot
 	// we need to do this to be able to expand star expressions
 	if (ref.source->type == TableReferenceType::SUBQUERY && ref.source->alias.empty()) {

@@ -15,7 +15,7 @@
 
 namespace duckdb {
 
-//! Restrictions on the types, literals and expressions a deserializer may reconstruct.
+//! Restrictions on the types, literals and table function references a deserializer may reconstruct.
 class DeserializationPolicy {
 public:
 	void Disallow(LogicalTypeId type) {
@@ -32,16 +32,6 @@ public:
 
 	bool IsAllowed(LiteralKind kind) const {
 		return !disallowed_literals.test(static_cast<idx_t>(kind));
-	}
-
-	//! Refuse column references and PIVOT groups with an empty name. A catalog or a WAL of an older version can hold
-	//! them, so they are only refused where a policy asks for it
-	void DisallowEmptyColumnNames() {
-		allow_empty_column_names = false;
-	}
-
-	bool AllowsEmptyColumnNames() const {
-		return allow_empty_column_names;
 	}
 
 	//! Refuse table function references whose function is not a function call. The parser of an older version
@@ -61,7 +51,6 @@ private:
 	//! Size each bitset for the full range of its enum's underlying type.
 	bitset<static_cast<idx_t>(NumericLimits<LogicalTypeStorage>::Maximum()) + 1> disallowed_types;
 	bitset<static_cast<idx_t>(NumericLimits<LiteralKindStorage>::Maximum()) + 1> disallowed_literals;
-	bool allow_empty_column_names = true;
 	bool allow_rewritten_table_functions = true;
 };
 

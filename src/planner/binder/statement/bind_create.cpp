@@ -923,7 +923,9 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 			    create_trigger_info.GetTriggerName(), table.name);
 		}
 	} else {
-		validation_binder->Bind(*body_copy);
+		// the body is fired as a CTE of the statement that fires the trigger, so it is validated one level down too
+		auto body_binder = Binder::CreateBinder(context, validation_binder.get());
+		body_binder->Bind(*body_copy);
 	}
 	if (stored_in) {
 		stored_in->CheckBoundEmptyMemberNamesAreSupported(*validation_binder);

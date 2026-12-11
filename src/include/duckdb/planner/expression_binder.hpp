@@ -250,11 +250,14 @@ public:
 	                                  bool root_expression = false);
 
 	//! FIXME: Generalise this for extensibility.
-	//! Recursively replaces macro parameters with the provided input parameters.
-	void ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params);
+	//! Recursively replaces macro parameters with the provided input parameters. in_subquery tells that the expression
+	//! is bound in a query of its own, a subquery of the macro or the query of a table macro
+	void ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params,
+	                            bool in_subquery = false);
 	//! Enables special-handling of lambda parameters during macro replacement by tracking them in the lambda_params
-	//! vector.
-	void ReplaceMacroParametersInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params);
+	//! vector. With binds_lambdas, an arrow in the arguments is a lambda and cannot be the JSON operator
+	void ReplaceMacroParametersInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params,
+	                                    bool binds_lambdas, bool in_subquery);
 
 	static LogicalType GetExpressionReturnType(const Expression &expr);
 

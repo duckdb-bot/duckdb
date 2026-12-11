@@ -1,0 +1,47 @@
+# name: test/sql/types/variant/variant_to_union_member_row_independence.test
+# description: A document cast to a STRUCT with a UNION member gives a row the same result alone and next to another row
+# group: [variant]
+
+require json
+
+# a NULL member
+
+statement ok
+CREATE TABLE null_docs AS
+SELECT * FROM (VALUES (0, '{"x":1,"X":2,"u":null}'), (1, '{"X":7,"u":null}')) t(id, j);
+
+statement ok
+CREATE TABLE null_together AS
+SELECT id, CAST(j::JSON::VARIANT AS STRUCT(x INTEGER, u UNION(a VARCHAR, b BIGINT))) AS c FROM null_docs;
+
+statement ok
+CREATE TABLE null_alone AS
+SELECT id, CAST(j::JSON::VARIANT AS STRUCT(x INTEGER, u UNION(a VARCHAR, b BIGINT))) AS c
+FROM null_docs
+WHERE id = 0;
+
+query I
+SELECT null_alone.c IS NOT DISTINCT FROM null_together.c FROM null_alone JOIN null_together USING (id);
+----
+true
+
+# an empty list member
+
+statement ok
+CREATE TABLE empty_docs AS
+SELECT * FROM (VALUES (0, '{"x":1,"X":2,"u":[],"U":[null]}'), (1, '{"X":7,"u":[],"U":[null]}')) t(id, j);
+
+statement ok
+CREATE TABLE empty_together AS
+SELECT id, CAST(j::JSON::VARIANT AS STRUCT(x INTEGER, u UNION(a VARCHAR, b BIGINT)[])) AS c FROM empty_docs;
+
+statement ok
+CREATE TABLE empty_alone AS
+SELECT id, CAST(j::JSON::VARIANT AS STRUCT(x INTEGER, u UNION(a VARCHAR, b BIGINT)[])) AS c
+FROM empty_docs
+WHERE id = 0;
+
+query I
+SELECT empty_alone.c IS NOT DISTINCT FROM empty_together.c FROM empty_alone JOIN empty_together USING (id);
+----
+true

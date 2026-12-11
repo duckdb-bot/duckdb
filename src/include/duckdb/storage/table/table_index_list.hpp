@@ -99,6 +99,8 @@ public:
 	}
 	//! Returns true if an unbound index has buffered WAL operations.
 	bool HasBufferedReplays() const;
+	//! Returns true if a checkpoint cannot write one of the indexes while it is unbound.
+	bool MustBindBeforeCheckpoint() const;
 	//! Returns true, if there are unique indexes.
 	bool HasUniqueIndexes() const;
 	//! Verifies all unique ART indexes that are not deferred, optionally recording conflicts.

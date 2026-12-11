@@ -728,6 +728,11 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 	D_ASSERT(index_storage_info.IsValid());
 	D_ASSERT(!index_storage_info.name.empty());
 
+	if (index_storage_info.root_block_ptr.IsValid()) {
+		// a checkpoint has to bind this index first, it cannot write the old format
+		data_table.db.GetStorageManager().MarkIndexesToBindForCheckpoint();
+	}
+
 	// Create an unbound index and add it to the table.
 	auto unbound_index = make_uniq<UnboundIndex>(std::move(create_info), std::move(index_storage_info),
 	                                             TableIOManager::Get(data_table), data_table.db);

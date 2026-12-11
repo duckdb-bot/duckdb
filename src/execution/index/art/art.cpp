@@ -844,6 +844,10 @@ bool ART::HasLegacyGeometryKeys() const {
 	return HasLegacyGeometryKey(logical_types, storage_version);
 }
 
+bool ART::HasLegacyGeometryKeys(const vector<LogicalType> &key_types, const StorageVersion storage_version) {
+	return HasLegacyGeometryKey(key_types, storage_version);
+}
+
 //===--------------------------------------------------------------------===//
 // Point and range lookups
 //===--------------------------------------------------------------------===//

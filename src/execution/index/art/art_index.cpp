@@ -7,6 +7,7 @@
 #include "duckdb/execution/index/art/art_key.hpp"
 #include "duckdb/execution/index/art/art_operator.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -37,6 +38,16 @@ unique_ptr<IndexBuildBindData> ARTBuildBind(IndexBuildBindInput &input) {
 		if (expr->GetReturnType().id() == LogicalTypeId::VARIANT) {
 			bind_data->sorted = false;
 		}
+	}
+
+	// The sort orders by value, which is not the order of GEOMETRY keys in the legacy encoding.
+	vector<LogicalType> key_types;
+	for (auto &expr : input.expressions) {
+		key_types.push_back(expr->GetReturnType());
+	}
+	auto &db = input.table.GetStorage().db;
+	if (ART::HasLegacyGeometryKeys(key_types, db.GetStorageManager().GetStorageVersion())) {
+		bind_data->sorted = false;
 	}
 
 	return std::move(bind_data);
@@ -118,6 +129,7 @@ void ARTBuildSinkSorted(IndexBuildSinkInput &input, DataChunk &key_chunk, DataCh
 	auto &l_state = input.local_state.Cast<ARTBuildLocalState>();
 	auto &storage = input.table.GetStorage();
 	auto &l_index = l_state.local_index;
+	D_ASSERT(!l_index->Cast<ART>().HasLegacyGeometryKeys());
 
 	// Construct an ART for this chunk.
 	auto art = make_uniq<ART>(input.info.GetIndexName(), l_index->GetConstraintType(), l_index->GetColumnIds(),

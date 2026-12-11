@@ -175,6 +175,8 @@ public:
 	//! Returns true if this ART may hold GEOMETRY keys in the legacy pre-v1.5.0 encoding,
 	//! which key generation cannot reproduce byte-identically.
 	bool HasLegacyGeometryKeys() const;
+	//! Returns true if a new ART over these key types holds GEOMETRY keys in the legacy encoding.
+	static bool HasLegacyGeometryKeys(const vector<LogicalType> &key_types, StorageVersion storage_version);
 	//! Why the stored VARIANT keys of an ART with these key types cannot be matched by the variant_comparator keys
 	//! this engine computes, empty when they can
 	static string DescribeVariantKeyEncodingDifference(const vector<LogicalType> &key_types,

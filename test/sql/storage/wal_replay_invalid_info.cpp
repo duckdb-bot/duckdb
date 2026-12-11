@@ -4,9 +4,12 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/enums/wal_type.hpp"
+#include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/transaction_info.hpp"
+#include "duckdb/storage/wal_entry.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -148,4 +151,80 @@ TEST_CASE("Test WAL drop trigger entry without a base table", "[storage][.]") {
 		    serializer.WritePropertyWithDefault<Identifier>(102, "name", Identifier("trg"));
 	    },
 	    "drop trigger entry is missing its base table");
+}
+
+//! A cast between two GEOMETRY types as an extension could register it, one that returns NULL for every row
+static bool GeometryToNullCast(Vector &, Vector &result, idx_t count, CastParameters &) {
+	ConstantVector::SetNull(result, count_t(count));
+	return true;
+}
+
+TEST_CASE("Test WAL insert entry whose GEOMETRY has a coordinate system that the table lacks", "[storage][.]") {
+	auto config = GetTestConfig();
+	auto storage_database = TestCreatePath("wal_insert_geometry_crs");
+	auto storage_wal = storage_database + ".wal";
+
+	auto &lfs = TestLocalFileSystem();
+	config->options.checkpoint_wal_size = idx_t(-1);
+	config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
+	DeleteDatabase(storage_database);
+	{
+		DuckDB db(storage_database, config.get());
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (i INTEGER, g GEOMETRY PRIMARY KEY);"));
+	}
+	REQUIRE(lfs.FileExists(storage_wal));
+
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	// the rows of the INSERT name a coordinate system, as release 1.5 wrote them behind an ALTER TABLE that lost it
+	auto rows = con.Query(
+	    "SELECT i::INTEGER, ('POINT(' || i || ' 2)')::GEOMETRY('OGC:CRS84') FROM range(1, 3) r(i) ORDER BY i");
+	REQUIRE_NO_FAIL(*rows);
+	auto chunk = rows->Fetch();
+	REQUIRE(chunk);
+	{
+		MemoryStream entry;
+		BinarySerializer serializer(entry);
+		serializer.Begin();
+		serializer.WriteProperty(100, "wal_type", WALType::USE_TABLE);
+		WALUseTable(QualifiedName(Identifier(""), Identifier("main"), Identifier("t"))).Serialize(serializer);
+		serializer.End();
+		AppendWALEntry(lfs, storage_wal, entry);
+	}
+	{
+		MemoryStream entry;
+		BinarySerializer serializer(entry);
+		serializer.Begin();
+		serializer.WriteProperty(100, "wal_type", WALType::INSERT_TUPLE);
+		serializer.WriteProperty(101, "chunk", *chunk);
+		serializer.End();
+		AppendWALEntry(lfs, storage_wal, entry);
+	}
+	{
+		MemoryStream flush_entry;
+		BinarySerializer serializer(flush_entry);
+		serializer.Begin();
+		serializer.WriteProperty(100, "wal_type", WALType::WAL_FLUSH);
+		serializer.End();
+		AppendWALEntry(lfs, storage_wal, flush_entry);
+	}
+
+	// the replay converts the rows with the built-in casts, a registered cast has no part in it
+	CastFunctionSet::Get(*con.context)
+	    .RegisterCastFunction(LogicalType::GEOMETRY(), LogicalType::GEOMETRY(), BoundCastInfo(GeometryToNullCast), 0);
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + storage_database + "' AS replayed"));
+	auto result = con.Query("SELECT i, typeof(g), g::VARCHAR FROM replayed.t ORDER BY i");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"GEOMETRY", "GEOMETRY"}));
+	REQUIRE(CHECK_COLUMN(result, 2, {"POINT (1 2)", "POINT (2 2)"}));
+	// the registered cast is the one that a query gets
+	result = con.Query("SELECT g::GEOMETRY('OGC:CRS84') IS NULL FROM replayed.t ORDER BY i");
+	REQUIRE(CHECK_COLUMN(result, 0, {true, true}));
+	// the primary key holds the replayed rows
+	result = con.Query("INSERT INTO replayed.t VALUES (3, 'POINT(1 2)')");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(StringUtil::Lower(result->GetError()), "duplicate key"));
+	REQUIRE_NO_FAIL(con.Query("DETACH replayed"));
+	DeleteDatabase(storage_database);
 }

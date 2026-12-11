@@ -11,6 +11,7 @@
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/buffered_file_reader.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/enums/checkpoint_abort.hpp"
 #include "duckdb/execution/index/art/art.hpp"
@@ -1315,6 +1316,46 @@ void WriteAheadLogDeserializer::ReplayDropIndex() {
 //===--------------------------------------------------------------------===//
 // Replay Data
 //===--------------------------------------------------------------------===//
+//! Whether the type of an INSERT chunk is the type of the table, apart from coordinate systems of a GEOMETRY that
+//! the table does not have. v1.5 wrote the type of an ALTER TABLE entry without them
+static bool MatchesTableType(const LogicalType &chunk_type, const LogicalType &table_type) {
+	if (chunk_type == table_type) {
+		return true;
+	}
+	// extension type information cannot be compared here, so types that have it only match when they are equal
+	if (chunk_type.id() != table_type.id() || chunk_type.GetAlias() != table_type.GetAlias() ||
+	    chunk_type.HasExtensionInfo() || table_type.HasExtensionInfo()) {
+		return false;
+	}
+	switch (chunk_type.id()) {
+	case LogicalTypeId::GEOMETRY:
+		return !GeoType::HasCRS(table_type);
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::UNION: {
+		auto &chunk_children = StructType::GetChildTypes(chunk_type);
+		auto &table_children = StructType::GetChildTypes(table_type);
+		if (chunk_children.size() != table_children.size()) {
+			return false;
+		}
+		for (idx_t i = 0; i < chunk_children.size(); i++) {
+			if (chunk_children[i].first != table_children[i].first ||
+			    !MatchesTableType(chunk_children[i].second, table_children[i].second)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP:
+		return MatchesTableType(ListType::GetChildType(chunk_type), ListType::GetChildType(table_type));
+	case LogicalTypeId::ARRAY:
+		return ArrayType::GetSize(chunk_type) == ArrayType::GetSize(table_type) &&
+		       MatchesTableType(ArrayType::GetChildType(chunk_type), ArrayType::GetChildType(table_type));
+	default:
+		return false;
+	}
+}
+
 void WriteAheadLogDeserializer::ReplayUseTable() {
 	auto entry = WALUseTable::Deserialize(deserializer);
 	if (DeserializeOnly()) {
@@ -1336,10 +1377,26 @@ void WriteAheadLogDeserializer::ReplayInsert() {
 	// Append to the current table without constraint verification.
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
 	auto &storage = state.current_table->GetStorage();
-	if (chunk.GetTypes() != storage.GetTypes()) {
+	auto table_types = storage.GetTypes();
+	if (chunk.GetTypes() == table_types) {
+		storage.LocalWALAppend(*state.current_table, context, chunk, bound_constraints);
+		return;
+	}
+	bool matches = chunk.ColumnCount() == table_types.size();
+	for (idx_t c = 0; matches && c < chunk.ColumnCount(); c++) {
+		matches = MatchesTableType(chunk.data[c].GetType(), table_types[c]);
+	}
+	if (!matches) {
 		throw DataCorruptionException("Corrupt WAL: insert chunk does not match the columns of the table");
 	}
-	storage.LocalWALAppend(*state.current_table, context, chunk, bound_constraints);
+	// built-in casts only, a cast that an extension registered must not decide what is recovered
+	DataChunk table_chunk;
+	table_chunk.Initialize(Allocator::Get(context), table_types, MaxValue<idx_t>(chunk.size(), STANDARD_VECTOR_SIZE));
+	for (idx_t c = 0; c < chunk.ColumnCount(); c++) {
+		VectorOperations::DefaultCast(chunk.data[c], table_chunk.data[c], chunk.size());
+	}
+	table_chunk.CheckCardinality(chunk.size());
+	storage.LocalWALAppend(*state.current_table, context, table_chunk, bound_constraints);
 }
 
 void WriteAheadLogDeserializer::ReplayRowGroupData() {

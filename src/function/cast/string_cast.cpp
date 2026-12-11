@@ -103,6 +103,40 @@ static BoundCastInfo VectorStringCastNumericSwitch(BindCastInput &input, const L
 	}
 }
 
+//! How a NULL that a child cast made of a text is judged after the cast failed somewhere in its batch
+enum class ChildFailureCheck {
+	//! The value is cast again alone. A cast can succeed with a NULL, and that is no failure
+	SINGLE_CAST,
+	//! Every such NULL counts as a failure
+	ANY_NULL
+};
+
+//! Whether the child cast fails for one value of the source. The value is cast without nullify_parent, which fails
+//! the same and keeps a nested child from asking again at each of its levels. A volatile cast is not asked again,
+//! because it can answer differently. The cast runs with a local state of its own, because the result of the batch
+//! can still refer to the state that the batch was cast with. That state is made with the client context of the
+//! batch state
+static bool ChildCastFails(CastParameters &parameters, idx_t child_idx, Vector &source, const LogicalType &type,
+                           idx_t source_idx, ChildFailureCheck check) {
+	auto &child_cast = parameters.cast->GetChildCast(child_idx);
+	if (check == ChildFailureCheck::ANY_NULL || child_cast.GetStability() == FunctionStability::VOLATILE) {
+		return true;
+	}
+	// declared in front of the result, which can refer to it
+	unique_ptr<CastLocalState> single_state;
+	if (child_cast.RequiresLocalState()) {
+		auto context = parameters.cast_state ? parameters.cast_state->context : nullptr;
+		single_state = CastLocalState::Initialize(child_cast, context);
+	}
+	SelectionVector sel(1);
+	sel.set_index(0, source_idx);
+	Vector single_source(source, sel, 1);
+	Vector single_result(type, 1);
+	CastParameters single_parameters(child_cast, parameters.strict, parameters.error_message, single_state.get());
+	single_parameters.query_location = parameters.query_location;
+	return !child_cast.Cast(single_source, single_result, 1, single_parameters);
+}
+
 //===--------------------------------------------------------------------===//
 // string -> list casting
 //===--------------------------------------------------------------------===//
@@ -151,28 +185,42 @@ bool VectorStringToList::StringToNestedTypeCastLoop(const string_t *source_data,
 	D_ASSERT(total_list_size == total);
 
 	auto &result_child = ListVector::GetChildMutable(result);
-	bool all_converted =
-	    parameters.CastChild(ListBoundCastData::ELEMENT_CAST, varchar_vector, result_child, total_list_size) &&
-	    vector_cast_data.all_converted;
+	bool elements_converted = parameters.CastChild(ListBoundCastData::ELEMENT_CAST, varchar_vector, result_child,
+	                                               total_list_size, parameters.nullify_parent);
 	// set the list size after the child cast, since the cast may have replaced the child buffer
 	ListVector::SetListSize(result, total_list_size);
-	if (!all_converted && parameters.nullify_parent) {
+	if (!elements_converted && parameters.nullify_parent) {
 		auto result_child_validity = result_child.Validity();
 		auto varchar_vector_validity = varchar_vector.Validity();
-		// Something went wrong in the conversion, we need to nullify the parent
-		for (idx_t i = 0; i < count; i++) {
-			if (!result_mask.RowIsValid(i)) {
-				continue;
-			}
-			for (idx_t j = list_data[i].offset; j < list_data[i].offset + list_data[i].length; j++) {
-				if (!result_child_validity.IsValid(j) && varchar_vector_validity.IsValid(j)) {
-					result_mask.SetInvalid(i);
-					break;
+		// Something went wrong in the conversion, we need to nullify the parent. When no element fails again on its
+		// own, the cast did not fail the same way twice, and every NULL that the text does not have marks its row
+		for (auto check : {ChildFailureCheck::SINGLE_CAST, ChildFailureCheck::ANY_NULL}) {
+			bool marked = false;
+			for (idx_t i = 0; i < count; i++) {
+				idx_t idx = i;
+				if (sel) {
+					idx = sel->get_index(i);
 				}
+				if (!source_mask.RowIsValid(idx)) {
+					continue;
+				}
+				// a row that the split set to NULL is asked as well, the element that failed can be one of its own
+				for (idx_t j = list_data[i].offset; j < list_data[i].offset + list_data[i].length; j++) {
+					if (!result_child_validity.IsValid(j) && varchar_vector_validity.IsValid(j) &&
+					    ChildCastFails(parameters, ListBoundCastData::ELEMENT_CAST, varchar_vector,
+					                   result_child.GetType(), j, check)) {
+						result_mask.SetInvalid(i);
+						marked = true;
+						break;
+					}
+				}
+			}
+			if (marked) {
+				break;
 			}
 		}
 	}
-	return all_converted;
+	return elements_converted && vector_cast_data.all_converted;
 }
 
 static LogicalType InitVarcharStructType(const LogicalType &target) {
@@ -228,14 +276,55 @@ bool VectorStringToStruct::StringToNestedTypeCastLoop(const string_t *source_dat
 
 	D_ASSERT(parameters.cast->ChildCastCount() == result_children.size());
 
+	vector<idx_t> failed_children;
 	for (idx_t child_idx = 0; child_idx < result_children.size(); child_idx++) {
 		auto &child_varchar_vector = child_vectors[child_idx];
 		auto &result_child_vector = result_children[child_idx];
-		if (!parameters.CastChild(child_idx, child_varchar_vector, result_child_vector, count)) {
-			vector_cast_data.all_converted = false;
+		if (!parameters.CastChild(child_idx, child_varchar_vector, result_child_vector, count,
+		                          parameters.nullify_parent)) {
+			failed_children.push_back(child_idx);
 		}
 	}
-	return vector_cast_data.all_converted;
+	if (failed_children.empty()) {
+		return vector_cast_data.all_converted;
+	}
+	if (parameters.nullify_parent) {
+		// Something went wrong in the conversion of a member, we need to nullify the parent
+		for (auto &result_child_vector : result_children) {
+			// the members of a NULL row are set to NULL as well, which needs flat members
+			result_child_vector.Flatten();
+		}
+		// the rows are collected first, because a row that is set to NULL loses what its other members say
+		vector<bool> failed_rows(count, false);
+		for (auto child_idx : failed_children) {
+			auto result_child_validity = result_children[child_idx].Validity();
+			auto varchar_child_validity = child_vectors[child_idx].Validity();
+			// when no value of the member fails again on its own, every NULL that the text does not have marks its row
+			for (auto check : {ChildFailureCheck::SINGLE_CAST, ChildFailureCheck::ANY_NULL}) {
+				bool marked = false;
+				for (idx_t i = 0; i < count; i++) {
+					if (!result_mask.RowIsValid(i)) {
+						continue;
+					}
+					if (!result_child_validity.IsValid(i) && varchar_child_validity.IsValid(i) &&
+					    ChildCastFails(parameters, child_idx, child_vectors[child_idx],
+					                   result_children[child_idx].GetType(), i, check)) {
+						failed_rows[i] = true;
+						marked = true;
+					}
+				}
+				if (marked) {
+					break;
+				}
+			}
+		}
+		for (idx_t i = 0; i < count; i++) {
+			if (failed_rows[i]) {
+				FlatVector::SetNull(result, i, true);
+			}
+		}
+	}
+	return false;
 }
 
 //===--------------------------------------------------------------------===//
@@ -290,14 +379,49 @@ bool VectorStringToMap::StringToNestedTypeCastLoop(const string_t *source_data, 
 
 	auto &result_key_child = MapVector::GetKeys(result);
 	auto &result_val_child = MapVector::GetValues(result);
-	if (!parameters.CastChild(MapBoundCastData::KEY_CAST, varchar_key_vector, result_key_child, total)) {
+	if (!parameters.CastChild(MapBoundCastData::KEY_CAST, varchar_key_vector, result_key_child, total,
+	                          parameters.nullify_parent)) {
 		vector_cast_data.all_converted = false;
 	}
-	if (!parameters.CastChild(MapBoundCastData::VALUE_CAST, varchar_val_vector, result_val_child, total)) {
+	bool values_converted = parameters.CastChild(MapBoundCastData::VALUE_CAST, varchar_val_vector, result_val_child,
+	                                             total, parameters.nullify_parent);
+	if (!values_converted) {
 		vector_cast_data.all_converted = false;
 	}
 	// set the list size after the child casts, since the casts may have replaced the child buffers
 	ListVector::SetListSize(result, total);
+	if (!values_converted && parameters.nullify_parent) {
+		// Something went wrong in the conversion of a value, we need to nullify the parent
+		auto result_val_validity = result_val_child.Validity();
+		auto varchar_val_validity = varchar_val_vector.Validity();
+		// when no value fails again on its own, every NULL that the text does not have marks its row
+		for (auto check : {ChildFailureCheck::SINGLE_CAST, ChildFailureCheck::ANY_NULL}) {
+			bool marked = false;
+			for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+				idx_t source_idx = row_idx;
+				if (sel) {
+					source_idx = sel->get_index(row_idx);
+				}
+				if (!source_mask.RowIsValid(source_idx)) {
+					continue;
+				}
+				// a row that the split set to NULL is asked as well, the value that failed can be one of its own
+				auto list = list_data[row_idx];
+				for (idx_t idx = list.offset; idx < list.offset + list.length; idx++) {
+					if (!result_val_validity.IsValid(idx) && varchar_val_validity.IsValid(idx) &&
+					    ChildCastFails(parameters, MapBoundCastData::VALUE_CAST, varchar_val_vector,
+					                   result_val_child.GetType(), idx, check)) {
+						result_mask.SetInvalid(row_idx);
+						marked = true;
+						break;
+					}
+				}
+			}
+			if (marked) {
+				break;
+			}
+		}
+	}
 
 	if (!vector_cast_data.all_converted || parameters.error_message) {
 		// maps with a NULL key - from a failed key cast, or keys of type NULL - fail to convert
@@ -404,8 +528,33 @@ bool VectorStringToArray::StringToNestedTypeCastLoop(const string_t *source_data
 	D_ASSERT(total == child_count);
 
 	auto &result_child = ArrayVector::GetChildMutable(result);
-	bool cast_result =
-	    parameters.CastChild(ArrayBoundCastData::ELEMENT_CAST, varchar_vector, result_child, child_count);
+	bool cast_result = parameters.CastChild(ArrayBoundCastData::ELEMENT_CAST, varchar_vector, result_child, child_count,
+	                                        parameters.nullify_parent);
+	if (!cast_result && parameters.nullify_parent) {
+		// Something went wrong in the conversion of an element, we need to nullify the parent
+		auto result_child_validity = result_child.Validity();
+		auto varchar_vector_validity = varchar_vector.Validity();
+		// when no element fails again on its own, every NULL that the text does not have marks its row
+		for (auto check : {ChildFailureCheck::SINGLE_CAST, ChildFailureCheck::ANY_NULL}) {
+			bool marked = false;
+			for (idx_t i = 0; i < count; i++) {
+				// a row that the split set to NULL is asked as well, the element that failed can be one of its own.
+				// A row without a text or of another size has no element texts
+				for (idx_t j = i * array_size; j < (i + 1) * array_size; j++) {
+					if (!result_child_validity.IsValid(j) && varchar_vector_validity.IsValid(j) &&
+					    ChildCastFails(parameters, ArrayBoundCastData::ELEMENT_CAST, varchar_vector,
+					                   result_child.GetType(), j, check)) {
+						result_mask.SetInvalid(i);
+						marked = true;
+						break;
+					}
+				}
+			}
+			if (marked) {
+				break;
+			}
+		}
+	}
 
 	return all_lengths_match && cast_result && vector_cast_data.all_converted;
 }

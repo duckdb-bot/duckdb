@@ -40,19 +40,16 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 		auto create_info = entry.get().GetInfo();
 		// re-root the entry (keeping its possibly nested schema path) in the target database
 		create_info->SetQualifiedName(create_info->GetQualifiedName().WithCatalog(target_database_name));
-		if (create_info->type == CatalogType::MACRO_ENTRY || create_info->type == CatalogType::TABLE_MACRO_ENTRY) {
-			// this path bypasses the CREATE binder, enforce the storage-version gate here
-			CheckMacroStorageVersion(target_catalog, create_info->Cast<CreateMacroInfo>());
-		}
+		// this path bypasses the CREATE binder, enforce its storage version checks here
+		CheckStorageVersion(target_catalog, *create_info, entry);
 		auto &target_attached = target_catalog.GetAttached();
 		if (!target_attached.IsTemporary() && target_attached.HasStorageManager() &&
 		    target_attached.GetStorageManager().GetStorageVersion() <
 		        StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED) {
-			// copied views and index keys bypass the CREATE binder, check their empty names here
+			// copied views bypass the CREATE binder, bind them here to check what they extract by an empty name
 			auto &storage_manager = target_attached.GetStorageManager();
 			if (create_info->type == CatalogType::VIEW_ENTRY) {
 				auto &view_info = create_info->Cast<CreateViewInfo>();
-				storage_manager.CheckViewEmptyMemberNamesAreSupported(view_info);
 				if (view_info.query) {
 					// bind against the source database, where the view's tables live until they are copied
 					vector<LogicalType> types;
@@ -60,14 +57,6 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 					BindView(context, *view_info.query, from_database.GetName(),
 					         create_info->GetQualifiedName().SchemaPath(), nullptr, view_info.aliases, types, names,
 					         storage_manager);
-				}
-			} else if (create_info->type == CatalogType::INDEX_ENTRY) {
-				auto &index_info = create_info->Cast<CreateIndexInfo>();
-				for (auto &expr : index_info.expressions) {
-					storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*expr, true);
-				}
-				for (auto &expr : index_info.parsed_expressions) {
-					storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*expr, true);
 				}
 			}
 		}

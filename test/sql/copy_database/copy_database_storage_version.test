@@ -1,0 +1,857 @@
+# name: test/sql/copy_database/copy_database_storage_version.test
+# description: COPY FROM DATABASE refuses what CREATE refuses to write to a database of an older storage version
+# group: [copy_database]
+
+statement ok
+ATTACH '{TEST_DIR}/copy_storage_version_v200.db' AS v200 (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+ATTACH '{TEST_DIR}/copy_storage_version_v150.db' AS v150 (STORAGE_VERSION 'v1.5.0');
+
+statement ok
+ATTACH '{TEST_DIR}/copy_storage_version_v130.db' AS v130 (STORAGE_VERSION 'v1.3.0');
+
+# a view with an empty struct member name
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x INTEGER);
+
+statement ok
+INSERT INTO src.t VALUES (10), (20);
+
+statement ok
+CREATE VIEW src.v AS SELECT {'': x} AS e FROM src.t;
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+# a view whose column list holds an empty name
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x INTEGER);
+
+statement ok
+CREATE VIEW src.v(a, "") AS SELECT x, x + 1 FROM src.t;
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+# a view with a cast to a wide decimal
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x INTEGER);
+
+statement ok
+CREATE VIEW src.v AS SELECT x::DECIMAL(50, 4) AS d FROM src.t;
+
+statement error
+COPY FROM DATABASE src TO v150;
+----
+<REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+# a secure view
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x INTEGER);
+
+statement ok
+CREATE SECURE VIEW src.v AS SELECT x FROM src.t;
+
+statement error
+COPY FROM DATABASE src TO v150;
+----
+<REGEX>:Binder Error.*CREATE SECURE VIEW is only supported for storage versions v2.0.0 and higher.*
+
+statement ok
+DETACH src;
+
+# a macro with a typed parameter
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.m(x INTEGER) AS x + 1;
+
+statement error
+COPY FROM DATABASE src TO v130;
+----
+<REGEX>:Binder Error.*Typed macro parameters are only supported for storage versions v1.4.0 and higher.*
+
+statement ok
+DETACH src;
+
+# a typed macro parameter whose STRUCT type has an empty member name
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.m(p STRUCT("" INTEGER, b INTEGER)) AS p.b;
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*STRUCT or UNION macro parameters with empty member names are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+# a macro with a declared return type
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.m(x) RETURNS INTEGER AS x + 1;
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Binder Error.*Macros with a declared RETURNS type are only supported for storage versions v2.1.0 and higher.*
+
+statement ok
+DETACH src;
+
+# the body of a scalar macro
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.m(x) AS {'': x};
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.m(x) AS x::DECIMAL(50, 4);
+
+statement error
+COPY FROM DATABASE src TO v150;
+----
+<REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+# a literal extract key with an empty name in the body of a macro, refused while the copy is bound
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.m(x) AS union_extract(x, '');
+
+statement error
+EXPLAIN COPY FROM DATABASE src TO v200 (SCHEMA);
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+# a named key is copied
+statement ok
+CREATE OR REPLACE MACRO src.m(x) AS union_extract(x, 'b');
+
+statement ok
+COPY FROM DATABASE src TO v200;
+
+statement ok
+DROP MACRO v200.m;
+
+statement ok
+DETACH src;
+
+# the default of a macro parameter
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.m(x, y := {'': 1}) AS y;
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+# a default whose value is or holds a wide decimal, or the state of an aggregate over one, which CREATE refuses below v2.1.0
+foreach wide_default 1::DECIMAL(50,4) NULL::DECIMAL(50,4) [NULL::DECIMAL(50,4)] []::DECIMAL(50,4)[] 1234567890123456789012345678901234567890.5 to_aggregate_state(375::BIGNUM,'sum',['DECIMAL(40,2)']) to_aggregate_state(NULL::BIGNUM,'sum',['DECIMAL(40,2)']) [to_aggregate_state(375::BIGNUM,'sum',['DECIMAL(40,2)'])]
+
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.m(x := {wide_default}) AS x;
+
+statement error
+CREATE MACRO v200.m(x := {wide_default}) AS x;
+----
+<REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+endloop
+
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.m(x := {'k': 1::DECIMAL(50, 4)}) AS TABLE SELECT x AS y;
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+# the query of a table macro
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x INTEGER);
+
+statement ok
+CREATE MACRO src.m() AS TABLE SELECT {'': x} AS e FROM src.t;
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+# a type
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TYPE src.wide AS DECIMAL(50, 4);
+
+statement error
+COPY FROM DATABASE src TO v150;
+----
+<REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+# a nested schema
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE SCHEMA src.outer_schema;
+
+statement ok
+CREATE SCHEMA src.outer_schema.inner_schema;
+
+statement error
+COPY FROM DATABASE src TO v150;
+----
+<REGEX>:Binder Error.*Nested schemas are only supported for storage versions v2.0.0 and higher.*
+
+statement ok
+DETACH src;
+
+# the expression of an index
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x INTEGER);
+
+statement ok
+INSERT INTO src.t VALUES (10), (20);
+
+statement ok
+CREATE INDEX i ON src.t (CAST({'': x} AS VARCHAR));
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+# the key of an index that extracts a member by an empty name, refused while the copy is bound
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(s STRUCT(a INTEGER, "" INTEGER));
+
+statement ok
+INSERT INTO src.t VALUES ({'a': 1, '': 2});
+
+statement ok
+CREATE INDEX i ON src.t ((s['']));
+
+statement error
+EXPLAIN COPY FROM DATABASE src TO v200 (SCHEMA);
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+# the table and a key that extracts a named member are copied
+statement ok
+DROP INDEX src.i;
+
+statement ok
+CREATE INDEX i ON src.t ((s['a']));
+
+statement ok
+COPY FROM DATABASE src TO v200;
+
+statement ok
+DROP TABLE v200.t;
+
+statement ok
+DETACH src;
+
+# the key of an index that casts between BIGNUM and DECIMAL, which CREATE INDEX refuses below v2.1.0
+foreach key_version v2.0.0 v1.5.0
+
+statement ok
+ATTACH '{TEST_DIR}/copy_storage_version_keys_{key_version}.db' AS key_target (STORAGE_VERSION '{key_version}');
+
+statement ok
+CREATE TABLE key_target.created(x BIGNUM);
+
+statement error
+CREATE INDEX i ON key_target.created ((x::DECIMAL(18, 0)));
+----
+<REGEX>:Invalid Input Error.*Index key expressions with a cast between BIGNUM and DECIMAL are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DROP TABLE key_target.created;
+
+# the copy of an empty table, of the schema alone and of a table with rows
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x BIGNUM);
+
+statement ok
+CREATE INDEX i ON src.t ((x::DECIMAL(18, 0)));
+
+statement error
+COPY FROM DATABASE src TO key_target;
+----
+<REGEX>:Invalid Input Error.*Index key expressions with a cast between BIGNUM and DECIMAL are not supported in storage versions prior to v2.1.0.*
+
+statement error
+COPY FROM DATABASE src TO key_target (SCHEMA);
+----
+<REGEX>:Invalid Input Error.*Index key expressions with a cast between BIGNUM and DECIMAL are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+INSERT INTO src.t VALUES (10), (20);
+
+statement error
+COPY FROM DATABASE src TO key_target;
+----
+<REGEX>:Invalid Input Error.*Index key expressions with a cast between BIGNUM and DECIMAL are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'key_target';
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_indexes() WHERE database_name = 'key_target';
+----
+0
+
+# other casts of the two types are keys the storage version holds, copied without and with rows
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.empty_t(x BIGNUM, d DECIMAL(18, 0));
+
+statement ok
+CREATE INDEX empty_i ON src.empty_t ((x::DOUBLE), (d::DECIMAL(38, 2)));
+
+statement ok
+CREATE TABLE src.t(x BIGNUM, d DECIMAL(18, 0));
+
+statement ok
+INSERT INTO src.t VALUES (10, 10), (20, 20);
+
+statement ok
+CREATE INDEX i ON src.t ((x::DOUBLE), (d::DECIMAL(38, 2)));
+
+statement ok
+COPY FROM DATABASE src TO key_target;
+
+statement ok
+DETACH src;
+
+query I
+SELECT count(*) FROM duckdb_indexes() WHERE database_name = 'key_target';
+----
+2
+
+statement ok
+INSERT INTO key_target.empty_t VALUES (30, 30);
+
+statement ok
+INSERT INTO key_target.t VALUES (30, 30);
+
+query I
+SELECT count(*) FROM key_target.empty_t;
+----
+1
+
+query I
+SELECT count(*) FROM key_target.t;
+----
+3
+
+# the macros that a key names are those of the source, also when the target is the default database
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok key_connection
+USE src;
+
+statement ok key_connection
+CREATE MACRO to_decimal(a) AS a::DECIMAL(18, 0);
+
+statement ok key_connection
+CREATE MACRO to_double(a) AS a::DOUBLE;
+
+statement ok key_connection
+CREATE TABLE m(x BIGNUM);
+
+statement ok key_connection
+CREATE INDEX double_i ON m ((to_double(x)));
+
+statement ok key_connection
+CREATE INDEX decimal_i ON m ((to_decimal(x)));
+
+statement ok key_connection
+USE key_target;
+
+statement error key_connection
+COPY FROM DATABASE src TO key_target;
+----
+<REGEX>:Invalid Input Error.*Index key expressions with a cast between BIGNUM and DECIMAL are not supported in storage versions prior to v2.1.0.*
+
+statement ok key_connection
+DROP INDEX src.decimal_i;
+
+statement ok key_connection
+COPY FROM DATABASE src TO key_target;
+
+statement ok key_connection
+INSERT INTO m VALUES (10);
+
+query I key_connection
+SELECT count(*) FROM m;
+----
+1
+
+statement ok key_connection
+USE v200;
+
+statement ok
+DETACH src;
+
+statement ok
+DETACH key_target;
+
+endloop
+
+# the default of a table column, which the table entry refuses
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x INTEGER DEFAULT ({'': 1}['']));
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
+# a refused copy leaves nothing behind
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name IN ('v200', 'v150', 'v130');
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name IN ('v200', 'v150', 'v130') AND NOT internal;
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name IN ('v200', 'v150', 'v130') AND schema_name <> 'main';
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE database_name IN ('v200', 'v150', 'v130');
+----
+0
+
+# a default that holds a wide decimal only below a cast to another type, and a state without one, are stored by CREATE and by the copy
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.variant_default(x := 1::DECIMAL(50, 4)::VARIANT) AS x;
+
+statement ok
+CREATE MACRO src.type_default(x := get_type(1::DECIMAL(50, 4))) AS x;
+
+statement ok
+CREATE MACRO src.text_default(x := 1::DECIMAL(50, 4)::VARCHAR) AS x;
+
+statement ok
+CREATE MACRO src.state_default(x := to_aggregate_state(375::HUGEINT, 'sum', ['DECIMAL(20,2)'])) AS finalize(x);
+
+statement ok
+CREATE MACRO v200.created_variant_default(x := 1::DECIMAL(50, 4)::VARIANT) AS x;
+
+statement ok
+CREATE MACRO v200.created_type_default(x := get_type(1::DECIMAL(50, 4))) AS x;
+
+statement ok
+COPY FROM DATABASE src TO v200;
+
+statement ok
+DETACH src;
+
+query TTTT
+SELECT typeof(v200.variant_default()), v200.type_default()::VARCHAR, v200.text_default(), v200.state_default();
+----
+VARIANT	DECIMAL(50,4)	1.0000	3.75
+
+# what CREATE accepts is copied as before
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x INTEGER);
+
+statement ok
+INSERT INTO src.t VALUES (10), (20);
+
+statement ok
+CREATE VIEW src.v AS SELECT x + 1 AS y FROM src.t;
+
+statement ok
+CREATE MACRO src.m(x) AS x + 1;
+
+statement ok
+CREATE MACRO src.tm() AS TABLE SELECT 42 AS answer;
+
+statement ok
+CREATE TYPE src.mood AS ENUM ('sad', 'happy');
+
+statement ok
+CREATE SCHEMA src.other;
+
+statement ok
+CREATE SEQUENCE src.seq START 5;
+
+statement ok
+CREATE INDEX i ON src.t (x);
+
+statement ok
+COPY FROM DATABASE src TO v130;
+
+query I
+SELECT y FROM v130.v ORDER BY y;
+----
+11
+21
+
+query I
+SELECT v130.m(41);
+----
+42
+
+statement ok
+DETACH src;
+
+# the copy is there after a reopen
+statement ok
+DETACH v130;
+
+statement ok
+ATTACH '{TEST_DIR}/copy_storage_version_v130.db' AS v130;
+
+query I
+SELECT y FROM v130.v ORDER BY y;
+----
+11
+21
+
+query I
+SELECT v130.m(41);
+----
+42
+
+query I
+SELECT answer FROM v130.tm();
+----
+42
+
+# a refused copy leaves the write-ahead log of its target readable
+statement ok
+SET checkpoint_threshold = '1TB';
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+CREATE TABLE v150.log(note VARCHAR);
+
+statement ok
+INSERT INTO v150.log VALUES ('before the copy');
+
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x INTEGER);
+
+statement ok
+CREATE VIEW src.v AS SELECT x::DECIMAL(50, 4) AS d FROM src.t;
+
+statement error
+COPY FROM DATABASE src TO v150;
+----
+<REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+INSERT INTO v150.log VALUES ('after the copy');
+
+statement ok
+DETACH src;
+
+statement ok
+DETACH v150;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/copy_storage_version_v150.db.wal');
+----
+1
+
+statement ok
+ATTACH '{TEST_DIR}/copy_storage_version_v150.db' AS v150;
+
+query I
+SELECT note FROM v150.log ORDER BY note;
+----
+after the copy
+before the copy
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'v150';
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'v150' AND NOT internal;
+----
+0
+
+# an accepted copy is read back from the write-ahead log
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x INTEGER);
+
+statement ok
+INSERT INTO src.t VALUES (10), (20);
+
+statement ok
+CREATE VIEW src.v AS SELECT x + 1 AS y FROM src.t;
+
+statement ok
+CREATE MACRO src.m(x) AS x + 1;
+
+statement ok
+COPY FROM DATABASE src TO v150;
+
+statement ok
+DETACH src;
+
+statement ok
+DETACH v150;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/copy_storage_version_v150.db.wal');
+----
+1
+
+statement ok
+ATTACH '{TEST_DIR}/copy_storage_version_v150.db' AS v150;
+
+query I
+SELECT y FROM v150.v ORDER BY y;
+----
+11
+21
+
+query I
+SELECT v150.m(41);
+----
+42
+
+query I
+SELECT note FROM v150.log ORDER BY note;
+----
+after the copy
+before the copy
+
+# a database of the storage version that holds them takes all of it
+statement ok
+ATTACH '{TEST_DIR}/copy_storage_version_v210.db' AS v210 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(x INTEGER);
+
+statement ok
+INSERT INTO src.t VALUES (10), (20);
+
+statement ok
+CREATE VIEW src.v AS SELECT {'': x} AS e FROM src.t;
+
+statement ok
+CREATE SECURE VIEW src.sv AS SELECT x::DECIMAL(50, 4) AS d FROM src.t;
+
+statement ok
+CREATE MACRO src.m(x INTEGER, y := {'': 1}) RETURNS INTEGER AS x + y[''];
+
+statement ok
+CREATE TYPE src.wide AS DECIMAL(50, 4);
+
+statement ok
+CREATE SCHEMA src.outer_schema;
+
+statement ok
+CREATE SCHEMA src.outer_schema.inner_schema;
+
+statement ok
+CREATE TABLE src.cast_keys(x BIGNUM);
+
+statement ok
+CREATE INDEX cast_i ON src.cast_keys ((x::DECIMAL(18, 0)));
+
+statement ok
+COPY FROM DATABASE src TO v210;
+
+query I
+SELECT e[''] FROM v210.v ORDER BY 1;
+----
+10
+20
+
+query I
+SELECT v210.m(41);
+----
+42
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'v210' AND schema_name = 'inner_schema';
+----
+1
+
+statement ok
+INSERT INTO v210.cast_keys VALUES (30);
+
+query I
+SELECT x FROM v210.cast_keys;
+----
+30
+
+statement ok
+DETACH src;
+
+# the decimal width limit of the session does not decide what the copy of a default may store
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.wide_default(x := 1::DECIMAL(50, 4), y := 1234567890123456789012345678901234567890.5) AS x;
+
+statement ok
+SET max_decimal_width = 38;
+
+statement error
+COPY FROM DATABASE src TO v200;
+----
+<REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+COPY FROM DATABASE src TO v210;
+
+statement ok
+RESET max_decimal_width;
+
+query T
+SELECT typeof(v210.wide_default());
+----
+DECIMAL(50,4)

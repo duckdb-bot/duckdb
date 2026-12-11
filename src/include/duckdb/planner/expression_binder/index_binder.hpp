@@ -43,6 +43,9 @@ public:
 	unique_ptr<LogicalOperator> BindCreateIndex(ClientContext &context, unique_ptr<CreateIndexInfo> create_index_info,
 	                                            TableCatalogEntry &table_entry, unique_ptr<LogicalOperator> plan,
 	                                            unique_ptr<AlterTableInfo> alter_table_info);
+	//! Binds the keys of a new index, refusing keys the engines of the database's storage version compute otherwise
+	vector<unique_ptr<Expression>> BindNewKeys(AttachedDatabase &db,
+	                                           vector<unique_ptr<ParsedExpression>> &key_expressions);
 
 	static void InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info);
 	//! Throws when the database cannot store index keys of one of the types at its storage version

@@ -59,6 +59,15 @@ protected:
 	string UnsupportedAggregateMessage() override;
 
 private:
+	//! Binds the keys of a stored index against the table of the binder. Sets the difference when they find an
+	//! entry of their database that the index was not created with
+	vector<unique_ptr<Expression>> BindStoredKeys(const UnboundIndex &index, IndexKeyBinding &binding,
+	                                              string &difference);
+	//! Binds stored keys that can name their database, so that they read the columns the index was created on
+	//! whatever name the database has now. False with the difference when they cannot be bound that way
+	bool BindKeysThatCanNameDatabase(const UnboundIndex &index, const vector<Identifier> &databases,
+	                                 IndexKeyBinding &binding, vector<unique_ptr<Expression>> &result,
+	                                 string &difference);
 	//! Binds a literal of a stored key as the engines before wide decimals bound it
 	BindResult BindLegacyConstant(ConstantExpression &expr);
 	//! Binds the casts between BIGNUM and DECIMAL of a bound key node as the engines before wide decimals bound them

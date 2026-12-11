@@ -35,6 +35,10 @@ public:
 	LambdaSyntaxType &GetLambdaSyntaxTypeMutable() {
 		return syntax_type;
 	}
+	//! False for a lambda read from storage that kept no syntax type, as storage before v1.3.0 does
+	bool HasKnownSyntaxType() const {
+		return syntax_type_known;
+	}
 	const ParsedExpression &Left() const {
 		return *lhs;
 	}
@@ -70,6 +74,8 @@ public:
 private:
 	//! The syntax type.
 	LambdaSyntaxType syntax_type;
+	//! Whether the syntax type is known
+	bool syntax_type_known = true;
 	//! The LHS of a lambda expression or the JSON "->"-operator. We need the context
 	//! to determine if the LHS is a list of column references (lambda parameters) or an expression (JSON)
 	unique_ptr<ParsedExpression> lhs;

@@ -289,6 +289,47 @@ DELETE FROM l WHERE v % 50 = 0;
 statement ok
 CREATE UNIQUE INDEX l_v ON l(v);
 
+# consecutive rows from the start of the table deleted in front of the index
+statement ok
+CREATE TABLE n (k INTEGER PRIMARY KEY, v BIGINT);
+
+statement ok
+INSERT INTO n SELECT i, i FROM range(100) t(i);
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM n WHERE v < 10;
+
+statement ok
+CREATE UNIQUE INDEX n_v ON n(v);
+
+statement ok
+COMMIT;
+
+# the delete in front of an added primary key that a foreign key refers to
+statement ok
+CREATE TABLE parent (i INTEGER);
+
+statement ok
+INSERT INTO parent VALUES (1), (2), (3);
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM parent WHERE i = 1;
+
+statement ok
+ALTER TABLE parent ADD PRIMARY KEY (i);
+
+statement ok
+CREATE TABLE child (i INTEGER REFERENCES parent(i));
+
+statement ok
+COMMIT;
+
 # The first start replays the log and leaves the removals buffered in the indexes, which nothing has bound. The
 # shutdown does not bind them either, so the second start replays the log again
 restart
@@ -432,6 +473,41 @@ INSERT INTO kk VALUES (1002, 2);
 
 statement ok
 INSERT INTO kk VALUES (1003, 50);
+
+# the index of n has lost each of the deleted rows, not only the first one
+statement ok
+INSERT INTO n VALUES (1000, 5);
+
+statement error
+INSERT INTO n VALUES (1001, 10);
+----
+Duplicate key "v: 10" violates unique constraint
+
+query II
+SELECT k, v FROM n WHERE v < 12 ORDER BY k;
+----
+10	10
+11	11
+1000	5
+
+# the foreign key of child finds no row of parent for the deleted key
+statement error
+INSERT INTO child VALUES (1);
+----
+Violates foreign key constraint because key "i: 1" does not exist in the referenced table
+
+statement ok
+INSERT INTO child VALUES (2);
+
+statement ok
+INSERT INTO parent VALUES (1);
+
+query II
+SELECT parent.i, child.i FROM parent LEFT JOIN child ON parent.i = child.i ORDER BY parent.i;
+----
+1	NULL
+2	2
+3	NULL
 
 # the indexes are bound now, a checkpoint writes them
 statement ok

@@ -1,6 +1,7 @@
 #include "duckdb/planner/expression_binder/having_binder.hpp"
 
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -22,12 +23,43 @@ BindResult HavingBinder::BindLambdaReference(LambdaRefExpression &expr, idx_t de
 	return (*lambda_bindings)[expr.LambdaIndex()].Bind(lambda_ref, depth);
 }
 
+//! Whether a qualified name was resolved to a field of a lambda parameter
+static bool IsLambdaParameterField(const ParsedExpression &expr) {
+	reference<const ParsedExpression> base(expr);
+	while (base.get().GetExpressionType() == ExpressionType::STRUCT_EXTRACT) {
+		base = *base.get().Cast<OperatorExpression>().GetChildren()[0];
+	}
+	return base.get().GetExpressionClass() == ExpressionClass::LAMBDA_REF;
+}
+
 BindResult HavingBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
 	// Keep the original column name to return a meaningful error message.
 	auto col_ref = expr_ptr->Cast<ColumnRefExpression>();
 	const auto &column_name = col_ref.GetColumnName();
 
-	if (!col_ref.IsQualified()) {
+	if (col_ref.IsQualified()) {
+		if (LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.ColumnNames()[0])) {
+			// A field of a lambda parameter stays in its lambda, it is neither an alias nor a group.
+			ErrorData error;
+			auto field = QualifyColumnName(col_ref, error);
+			if (field && IsLambdaParameterField(*field)) {
+				BindResult result;
+				try {
+					result = BindExpression(field, depth);
+				} catch (const std::exception &ex) {
+					ErrorData bind_error(ex);
+					if (bind_error.Type() != ExceptionType::BINDER) {
+						throw;
+					}
+					result = BindResult(std::move(bind_error));
+				}
+				if (!result.HasError()) {
+					return result;
+				}
+				// The parameter has no such field, so the name is looked up as before.
+			}
+		}
+	} else {
 		// Try binding as a lambda parameter.
 		auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
 		if (lambda_ref) {

@@ -875,15 +875,20 @@ statement ok
 DETACH d;
 
 # a column with an empty name. The storage versions before v2.1.0 refuse an empty name in a stored key, so the keys
-# of such a table stay as they are written
+# of such a table stay as they are written there, and a key that extracts the member of that name is refused
 statement ok
-ATTACH '{TEST_DIR}/keys_row_columns_empty.db' AS d;
+ATTACH '{TEST_DIR}/keys_row_columns_empty.db' AS d (STORAGE_VERSION 'v2.0.0');
 
 statement ok
 CREATE TABLE d.main.t ("" INTEGER, a INTEGER);
 
 statement ok
 CREATE UNIQUE INDEX i ON d.main.t ((t::VARCHAR));
+
+statement error
+CREATE INDEX j ON d.main.t ((struct_extract(t, '')));
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
 
 statement ok
 INSERT INTO d.main.t VALUES (1, 10), (2, 20);
@@ -909,6 +914,88 @@ SELECT expressions FROM duckdb_indexes() WHERE database_name = 'd';
 
 statement ok
 DETACH d;
+
+# from storage version v2.1.0 on a stored key holds an empty name. The row is stored as the struct of the columns
+# there, the column with the empty name among them, and the keys keep those columns when a column is added
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_empty_latest.db' AS d (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE d.main.t ("" INTEGER, a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((hash(t)));
+
+statement ok
+CREATE INDEX j ON d.main.t ((struct_extract(t, '')));
+
+statement ok
+INSERT INTO d.main.t VALUES (1, 10), (2, 20);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN x INTEGER;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_empty_latest.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, 10, 5);
+----
+<REGEX>:Constraint Error.*Duplicate key "hash\(struct_pack\(, a\)\): .*
+
+statement ok
+INSERT INTO d.main.t VALUES (1, 11, 5);
+
+statement ok
+DELETE FROM d.main.t WHERE a = 20;
+
+query III
+SELECT "", a, x FROM d.main.t ORDER BY ALL;
+----
+1	10	NULL
+1	11	5
+
+query II
+SELECT index_name, expressions FROM duckdb_indexes() WHERE database_name = 'd' ORDER BY index_name;
+----
+i	['(hash(struct_pack("" := t."", a := t.a)))']
+j	['(struct_extract(struct_pack("" := t."", a := t.a), \'\'))']
+
+statement ok
+DETACH d;
+
+# in memory a key has the latest storage version. A file of an earlier storage version does not take the copy of
+# such a key
+statement ok
+ATTACH ':memory:' AS keys_row_memory;
+
+statement ok
+CREATE TABLE keys_row_memory.main.t ("" INTEGER, a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON keys_row_memory.main.t ((hash(t)));
+
+query I
+SELECT expressions FROM duckdb_indexes() WHERE database_name = 'keys_row_memory';
+----
+['(hash(struct_pack("" := t."", a := t.a)))']
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_empty_copy.db' AS d (STORAGE_VERSION 'v2.0.0');
+
+statement error
+COPY FROM DATABASE keys_row_memory TO d;
+----
+<REGEX>:Invalid Input Error.*Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH d;
+
+statement ok
+DETACH keys_row_memory;
 
 # the index and the new column are still in the write-ahead log when the file is attached, and a copy
 statement ok
@@ -972,6 +1059,58 @@ SELECT count(*) FROM d.main.t;
 
 statement ok
 DETACH e;
+
+statement ok
+DETACH d;
+
+# the same from the write-ahead log for a row with an empty column name at storage version v2.1.0
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_empty_wal.db' AS d (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE d.main.t ("" INTEGER, a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((hash(t)));
+
+statement ok
+INSERT INTO d.main.t VALUES (1, 10), (2, 20);
+
+statement ok
+ALTER TABLE d.main.t ADD COLUMN x INTEGER;
+
+statement ok
+DETACH d;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/keys_row_columns_empty_wal.db.wal');
+----
+1
+
+statement ok
+ATTACH '{TEST_DIR}/keys_row_columns_empty_wal.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, 10, 5);
+----
+<REGEX>:Constraint Error.*Duplicate key "hash\(struct_pack\(, a\)\): .*
+
+statement ok
+INSERT INTO d.main.t VALUES (1, 11, 5);
+
+statement ok
+DELETE FROM d.main.t WHERE a = 20;
+
+query III
+SELECT "", a, x FROM d.main.t ORDER BY ALL;
+----
+1	10	NULL
+1	11	5
+
+query I
+SELECT expressions FROM duckdb_indexes() WHERE database_name = 'd';
+----
+['(hash(struct_pack("" := t."", a := t.a)))']
 
 statement ok
 DETACH d;

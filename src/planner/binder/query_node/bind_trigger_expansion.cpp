@@ -474,7 +474,7 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	// the no-trigger path (rejects aggregates/subqueries/windows, resolves qualified columns, virtual
 	// vs real rowid).  bound_columns is the identity over all logical columns (generated included)
 	// because our RETURNING * child materialises every logical column in order.
-	auto returning_binder_owner = Binder::CreateBinder(context);
+	auto returning_binder_owner = CreateStatementBinder();
 	auto col_names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
 	auto col_types = vector<LogicalType>::WithCapacity(table.GetColumns().LogicalColumnCount());
 	auto bound_columns = vector<ColumnIndex>::WithCapacity(table.GetColumns().LogicalColumnCount());

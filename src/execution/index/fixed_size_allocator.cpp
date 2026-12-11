@@ -413,8 +413,14 @@ void FixedSizeAllocator::Deserialize(MetadataManager &metadata_manager, const Bl
 		total_segment_count += segment_count;
 	}
 	for (idx_t i = 0; i < buffers_with_free_space_count; i++) {
-		buffers_with_free_space.insert(reader.Read<idx_t>());
+		auto buffer_id = reader.Read<idx_t>();
+		if (buffers.find(buffer_id) == buffers.end()) {
+			throw DataCorruptionException(
+			    "Index storage lists buffer %llu as having free space, but it has no such buffer", buffer_id);
+		}
+		buffers_with_free_space.insert(buffer_id);
 	}
+	NextBufferWithFreeSpace();
 }
 
 idx_t FixedSizeAllocator::GetAvailableBufferId() const {

@@ -61,7 +61,9 @@ BoundStatement Binder::Bind(PragmaStatement &stmt) {
 	QueryErrorContext error_context(stmt.stmt_location);
 	auto bound_info = BindPragma(*stmt.info, error_context);
 	if (!bound_info->function.function) {
-		throw BinderException("PRAGMA function does not have a function specified");
+		// the statements it stands for only take its place where a statement is expanded
+		throw BinderException("This statement is run as one or more other statements, which is not supported here "
+		                      "(for example inside EXPLAIN)");
 	}
 
 	BoundStatement result;

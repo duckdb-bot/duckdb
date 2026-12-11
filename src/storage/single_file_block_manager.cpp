@@ -426,7 +426,8 @@ StorageVersion SingleFileBlockManager::GetVersionNumber() const {
 }
 
 MainHeader ConstructMainHeader(StorageVersion version_number) {
-	MainHeader header;
+	// every field starts out as zeros, also those that an encryption format leaves unused
+	MainHeader header {};
 	header.version_number = static_cast<idx_t>(version_number);
 	memset(header.flags, 0, sizeof(uint64_t) * MainHeader::FLAG_COUNT);
 	return header;

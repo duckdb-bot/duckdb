@@ -277,17 +277,6 @@ SELECT max(a) FROM read_csv(['{TEST_DIR}/columns_ab.csv', '{TEST_DIR}/columns_ba
 ----
 2
 
-# no warning for a column that a cast in the query sets the type of, when the files order their columns differently
-query I
-SELECT b::HUGEINT AS v FROM read_csv(['{TEST_DIR}/columns_ab.csv', '{TEST_DIR}/columns_ba.csv'], types = {'a': 'BIGINT'}, sample_size = 2048, union_by_name = true) ORDER BY v DESC LIMIT 1
-----
-2
-
-statement error
-SELECT a, b::HUGEINT FROM read_csv(['{TEST_DIR}/columns_ab.csv', '{TEST_DIR}/columns_ba.csv'], sample_size = 2048, union_by_name = true)
-----
-<REGEX>:.*Column "a" of CSV file ".*columns_ba\.csv".*
-
 # one warning per column and file, also when many scanners read a file
 statement ok
 SET warnings_as_errors=false;

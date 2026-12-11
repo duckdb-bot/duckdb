@@ -1,0 +1,30 @@
+# name: test/sql/copy/csv/test_sniffed_type_past_sample_warning_type_pushdown.test
+# description: A column that type pushdown reads with the type of a cast in the query gives no sniffed type warning
+# group: [csv]
+
+# the logging settings do not survive a restart between statements
+require skip_reload
+
+statement ok
+SET enable_logging=true;
+
+statement ok
+SET warnings_as_errors=true;
+
+# files that order their columns differently
+statement ok
+COPY (SELECT '1' AS a, '1' AS b FROM range(10)) TO '{TEST_DIR}/columns_ab.csv' (HEADER);
+
+statement ok
+COPY (SELECT CASE WHEN i < 2048 THEN '1' ELSE '1.5' END AS b, CASE WHEN i < 2048 THEN '1' ELSE '1.5' END AS a FROM range(2049) t(i)) TO '{TEST_DIR}/columns_ba.csv' (HEADER, QUOTE '');
+
+# no warning for a column that a cast in the query sets the type of, when the files order their columns differently
+query I
+SELECT b::HUGEINT AS v FROM read_csv(['{TEST_DIR}/columns_ab.csv', '{TEST_DIR}/columns_ba.csv'], types = {'a': 'BIGINT'}, sample_size = 2048, union_by_name = true) ORDER BY v DESC LIMIT 1
+----
+2
+
+statement error
+SELECT a, b::HUGEINT FROM read_csv(['{TEST_DIR}/columns_ab.csv', '{TEST_DIR}/columns_ba.csv'], sample_size = 2048, union_by_name = true)
+----
+<REGEX>:.*Column "a" of CSV file ".*columns_ba\.csv".*

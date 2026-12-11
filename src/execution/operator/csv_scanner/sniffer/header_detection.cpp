@@ -254,7 +254,8 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 		auto error =
 		    CSVError::HeaderSniffingError(options, best_header_row, best_sql_types_candidates_per_column_idx.size(),
 		                                  state_machine.dialect_options.state_machine_options.delimiter.GetValue());
-		error_handler.Error(error);
+		// The sniffer of a later file ignores the errors of its first chunk, this one ends the detection
+		error_handler.Error(error, true);
 	}
 	bool has_header;
 

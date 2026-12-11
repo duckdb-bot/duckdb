@@ -177,3 +177,28 @@ if(TARGET shell)
     endforeach()
   endif()
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND NOT CMAKE_CROSSCOMPILING
+   AND CMAKE_SIZEOF_VOID_P EQUAL 8
+   AND ENABLE_UNITTEST_CPP_TESTS
+   AND TARGET duckdb
+   AND NOT ENABLE_THREAD_SANITIZER)
+  # Fail allocations of the JSON wrapper through a replaced operator new, and
+  # count the buffers of yyjson through link wrapping, which reaches the wrapper
+  # and yyjson because both are built into the executable. The thread sanitizer
+  # has an operator new of its own, so its builds leave the test out.
+  add_executable(
+    json_document_fault_injection
+    api/json_document_fault_injection.cpp ../src/common/json_document.cpp
+    ../third_party/yyjson/yyjson.cpp)
+  target_link_libraries(json_document_fault_injection duckdb)
+  target_link_options(json_document_fault_injection PRIVATE -Wl,--wrap=malloc
+                      -Wl,--wrap=realloc -Wl,--wrap=free)
+  set_target_properties(json_document_fault_injection
+                        PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE)
+  target_sources(duckdb_tests_loadable_extension
+                 PRIVATE api/test_json_document_fault_injection.cpp)
+  add_dependencies(duckdb_tests_loadable_extension
+                   json_document_fault_injection)
+endif()

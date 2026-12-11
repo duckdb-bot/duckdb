@@ -44,6 +44,12 @@ static yyjson_write_flag TranslateWriteFlags(JSONWriteFlags flags) {
 	return result;
 }
 
+//! Copies the text that yyjson wrote and releases it
+static string TakeWrittenText(char *json, size_t len) {
+	unique_ptr<char, decltype(&free)> owner(json, free);
+	return string(json, len);
+}
+
 //===--------------------------------------------------------------------===//
 // JSONValue
 //===--------------------------------------------------------------------===//
@@ -170,9 +176,7 @@ string JSONValue::ToString(JSONWriteFlags flags) const {
 		}
 		throw SerializationException("Failed to write JSON string");
 	}
-	string result(json, len);
-	free(json);
-	return result;
+	return TakeWrittenText(json, len);
 }
 
 //===--------------------------------------------------------------------===//
@@ -198,12 +202,11 @@ JSONDocument &JSONDocument::operator=(JSONDocument &&other) noexcept {
 
 unique_ptr<JSONDocument> JSONDocument::TryParse(const char *data, idx_t len, JSONParseError &error,
                                                 JSONReadFlags flags) {
+	// the owner exists before the document, so that it frees the document on every path
+	auto result = make_uniq<JSONDocument>();
 	yyjson_read_err read_error;
-	auto parsed = yyjson_read_opts((char *)data, len, TranslateReadFlags(flags), nullptr, &read_error); // NOLINT
-	if (!parsed || read_error.code != YYJSON_READ_SUCCESS) {
-		if (parsed) {
-			yyjson_doc_free(parsed);
-		}
+	result->doc = yyjson_read_opts((char *)data, len, TranslateReadFlags(flags), nullptr, &read_error); // NOLINT
+	if (!result->doc || read_error.code != YYJSON_READ_SUCCESS) {
 		if (read_error.code == YYJSON_READ_ERROR_MEMORY_ALLOCATION) {
 			throw std::bad_alloc();
 		}
@@ -212,8 +215,6 @@ unique_ptr<JSONDocument> JSONDocument::TryParse(const char *data, idx_t len, JSO
 		error.message = read_error.msg ? read_error.msg : "Unknown error";
 		return nullptr;
 	}
-	auto result = make_uniq<JSONDocument>();
-	result->doc = parsed;
 	return result;
 }
 
@@ -236,9 +237,7 @@ string JSONDocument::ToString(JSONWriteFlags flags) const {
 	if (!json) {
 		throw SerializationException("Failed to write JSON string");
 	}
-	string result(json, len);
-	free(json);
-	return result;
+	return TakeWrittenText(json, len);
 }
 
 //===--------------------------------------------------------------------===//
@@ -342,9 +341,7 @@ string JSONWriter::ToString(JSONWriteFlags flags) const {
 	if (!json) {
 		throw SerializationException("Failed to write JSON string: %s", err.msg);
 	}
-	string result(json, len);
-	free(json);
-	return result;
+	return TakeWrittenText(json, len);
 }
 
 } // namespace duckdb

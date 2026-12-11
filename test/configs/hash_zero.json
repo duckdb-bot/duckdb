@@ -79,6 +79,7 @@
         "test/sql/types/nested/array/array_summarize.test",
         "test/sql/types/timestamp/test_infinite_time.test",
         "test/sql/show_select/test_summarize.test",
+        "test/sql/show_select/summarize_user_macros.test",
         "test/sql/vacuum/test_analyze.test",
         "test/sql/aggregate/aggregates/test_approximate_distinct_count.test",
         "test/sql/cte/recursive_cte_key_hll_aggregation.test",

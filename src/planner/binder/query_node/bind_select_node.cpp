@@ -799,7 +799,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 					// bound subqueries cannot be copied, so bind the select-list expression again
 					auto parsed_copy = bind_state.original_expressions[group_by_all_index]->Copy();
 					auto bound_column_count = select_binder.GetBoundColumns().size();
-					uncollated_expr = select_binder.Bind(parsed_copy);
+					uncollated_expr = select_binder.BindSelectItem(group_by_all_index, parsed_copy);
 					select_binder.TruncateBoundColumns(bound_column_count);
 				}
 				uncollated_first = BindUncollatedFirst(*this, std::move(uncollated_expr));

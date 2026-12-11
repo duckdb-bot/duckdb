@@ -81,6 +81,8 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 		try {
 			state->QueryBegin(*this);
 		} catch (std::exception &ex) {
+			// a fatal failure invalidates the database also when another failure is the one reported
+			ValidChecker::InvalidateOnFatalError(DatabaseInstance::GetDatabase(*this), ex);
 			if (!begin_error.HasError()) {
 				begin_error = ErrorData(ex);
 			}

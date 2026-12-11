@@ -10,7 +10,9 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "test_helpers.hpp"
 
 using namespace duckdb; // NOLINT
 
@@ -333,4 +335,70 @@ TEST_CASE("TRY restores the outer CASE operand and selected input", "[expression
 	for (idx_t i = 1; i < count; i++) {
 		REQUIRE(result.GetValue(i) == Value::INTEGER(10 + sel.get_index(i)));
 	}
+}
+
+// CASE operand WHEN true THEN then_expr ELSE else_expr END
+static unique_ptr<BoundCaseExpression> SimpleCase(unique_ptr<Expression> operand, unique_ptr<Expression> then_expr,
+                                                  unique_ptr<Expression> else_expr) {
+	auto result = make_uniq<BoundCaseExpression>(make_uniq<BoundCaseOperandExpression>(LogicalType::BOOLEAN),
+	                                             std::move(then_expr), std::move(else_expr));
+	result->OperandMutable() = std::move(operand);
+	return result;
+}
+
+TEST_CASE("A simple CASE is scalar when its operand and its body are", "[expression_executor]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto operand_reference = []() {
+		return make_uniq<BoundCaseOperandExpression>(LogicalType::BOOLEAN);
+	};
+	auto boolean_value = [](bool value) {
+		return make_uniq<BoundConstantExpression>(Value::BOOLEAN(value));
+	};
+	auto number = [](int32_t value) {
+		return make_uniq<BoundConstantExpression>(Value::INTEGER(value));
+	};
+
+	// The operand of the inner CASE is the operand of the CASE around it
+	auto inner = SimpleCase(operand_reference(), number(1), number(2));
+	REQUIRE_FALSE(operand_reference()->IsScalar());
+	REQUIRE_FALSE(inner->IsScalar());
+	for (auto outer_value : {true, false}) {
+		auto outer = SimpleCase(boolean_value(outer_value), inner->Copy(), inner->Copy());
+		REQUIRE(outer->IsScalar());
+		REQUIRE_FALSE(outer->IsFoldable());
+		// Both arms hold the inner CASE, which reads the value of the outer operand
+		auto value = ExpressionExecutor::EvaluateScalar(*con.context, *outer, true);
+		REQUIRE(value == Value::INTEGER(outer_value ? 1 : 2));
+	}
+
+	// An operand that reads the input, and an operand of a CASE that is not there
+	auto input_operand = SimpleCase(make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 0), number(1), number(2));
+	REQUIRE_FALSE(input_operand->IsScalar());
+	REQUIRE_FALSE(SimpleCase(operand_reference(), inner->Copy(), number(2))->IsScalar());
+
+	// A body that reads the input, in an arm and in the operand of a CASE in an arm
+	auto input_arm =
+	    SimpleCase(boolean_value(true), make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0), number(2));
+	REQUIRE_FALSE(input_arm->IsScalar());
+	REQUIRE_FALSE(SimpleCase(boolean_value(true), number(1), std::move(input_operand))->IsScalar());
+
+	// A comparison that reads the operand and the input
+	auto input_when = make_uniq<BoundCaseExpression>(
+	    make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, operand_reference(),
+	                                          make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 0)),
+	    number(1), number(2));
+	input_when->OperandMutable() = boolean_value(true);
+	REQUIRE_FALSE(input_when->IsScalar());
+
+	// A searched CASE in the body reads the operand as well
+	auto searched = make_uniq<BoundCaseExpression>(operand_reference(), number(1), number(2));
+	REQUIRE_FALSE(searched->IsScalar());
+	REQUIRE(SimpleCase(boolean_value(true), std::move(searched), number(2))->IsScalar());
+
+	// A subquery is no scalar, whatever it reads
+	auto subquery = make_uniq<BoundSubqueryExpression>(LogicalType::INTEGER);
+	subquery->GetChildrenMutable().push_back(operand_reference());
+	REQUIRE_FALSE(SimpleCase(boolean_value(true), std::move(subquery), number(2))->IsScalar());
 }

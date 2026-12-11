@@ -1106,9 +1106,6 @@ PEGTransformerFactory::TransformWithStatement(PEGTransformer &transformer, const
 	VerifyNonEmptyName(col_id_or_string, "CTE");
 	auto result = make_uniq<CommonTableExpressionInfo>();
 	auto cte_name = col_id_or_string;
-	if (cte_name.empty()) {
-		throw ParserException("Empty CTE name not supported");
-	}
 	if (column_aliases) {
 		result->aliases = StringsToIdentifiers(*column_aliases);
 	}

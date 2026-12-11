@@ -162,7 +162,7 @@ void CTEBindState::Bind(CTEBinding &binding) {
 BoundCTEData Binder::PrepareCTE(const Identifier &ctename, CommonTableExpressionInfo &statement) {
 	if (ctename.empty()) {
 		// the parser refuses this name, a deserialized statement can still hold it
-		throw BinderException("CTE name cannot be empty");
+		throw BinderException("Empty CTE name not supported");
 	}
 	BoundCTEData result;
 

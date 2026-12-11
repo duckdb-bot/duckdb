@@ -448,9 +448,6 @@ PEGTransformerFactory::TransformRenameColumn(PEGTransformer &transformer, const 
                                              unique_ptr<ColumnRefExpression> nested_column_name,
                                              const Identifier &identifier) {
 	if (nested_column_name->ColumnNames().size() == 1) {
-		if (identifier.empty()) {
-			throw ParserException("Empty column name not supported");
-		}
 		auto result = make_uniq<RenameColumnInfo>(AlterEntryData(), nested_column_name->ColumnNames()[0], identifier);
 		return std::move(result);
 	}
@@ -460,9 +457,6 @@ PEGTransformerFactory::TransformRenameColumn(PEGTransformer &transformer, const 
 
 unique_ptr<AlterTableInfo> PEGTransformerFactory::TransformRenameAlter(PEGTransformer &transformer,
                                                                        const Identifier &identifier) {
-	if (identifier.empty()) {
-		throw ParserException("Empty name not supported");
-	}
 	return make_uniq<RenameTableInfo>(AlterEntryData(), identifier);
 }
 

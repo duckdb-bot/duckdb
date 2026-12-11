@@ -8,9 +8,6 @@ unique_ptr<CreateStatement> PEGTransformerFactory::TransformCreateSequenceStmt(
     PEGTransformer &transformer, const optional<bool> &if_not_exists, const QualifiedName &qualified_name,
     optional<vector<pair<string, unique_ptr<SequenceOption>>>> sequence_option) {
 	auto result = make_uniq<CreateStatement>();
-	if (qualified_name.Name().empty()) {
-		throw ParserException("Empty sequence name not supported");
-	}
 	auto info = make_uniq<CreateSequenceInfo>();
 	info->SetQualifiedName(qualified_name);
 	info->on_conflict = if_not_exists ? OnCreateConflict::IGNORE_ON_CONFLICT : OnCreateConflict::ERROR_ON_CONFLICT;

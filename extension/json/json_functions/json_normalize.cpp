@@ -112,6 +112,7 @@ ScalarFunctionSet JSONFunctions::GetNormalizeFunction() {
 	ScalarFunction func({}, LogicalType::JSON(), NormalizeFunction, nullptr, nullptr, JSONFunctionLocalState::Init);
 
 	func.GetSignature().AddParameter("json", LogicalType::JSON());
+	func.SetFallible();
 
 	set.AddFunction(std::move(func));
 

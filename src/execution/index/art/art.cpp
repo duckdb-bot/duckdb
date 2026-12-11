@@ -719,7 +719,7 @@ ErrorData ART::Append(IndexLock &l, DataChunk &chunk, Vector &row_ids, IndexAppe
 	DataChunk expr_chunk;
 	InitializeExpressionChunk(expr_chunk, chunk.size());
 	try {
-		ExecuteExpressions(chunk, expr_chunk);
+		ExecuteExpressions(chunk, expr_chunk, info.context);
 	} catch (std::exception &ex) {
 		// nothing was inserted yet: return the error instead of throwing
 		return ErrorData(ex);
@@ -761,6 +761,18 @@ void ART::DisownStorage(IndexLock &index_lock) {
 
 idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, optional_ptr<SelectionVector> deleted_sel,
                      optional_ptr<SelectionVector> non_deleted_sel) {
+	// the context of the database has no client, so the keys run with the shared executor
+	return TryDelete(state, entries, row_ids, db.GetContext(), deleted_sel, non_deleted_sel);
+}
+
+void ART::Delete(IndexLock &state, DataChunk &entries, Vector &row_ids, Context &context) {
+	state.AssertHeld(*this);
+	auto deleted_rows = TryDelete(state, entries, row_ids, context, nullptr, nullptr);
+	VerifyDeleteCount(deleted_rows, entries);
+}
+
+idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, Context &context,
+                     optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) {
 	state.AssertHeld(*this);
 	// FIXME: We could pass a row_count in here, as we sometimes don't have to delete all row IDs in the chunk,
 	// FIXME: but rather all row IDs up to the conflicting row.
@@ -768,7 +780,7 @@ idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, opti
 
 	DataChunk expr_chunk;
 	InitializeExpressionChunk(expr_chunk, row_count);
-	ExecuteExpressions(entries, expr_chunk);
+	ExecuteExpressions(entries, expr_chunk, &context);
 
 	ArenaAllocator allocator(BufferAllocator::Get(db));
 	unsafe_vector<ARTKey> keys(row_count);
@@ -1132,7 +1144,7 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 
 	DataChunk expr_chunk;
 	InitializeExpressionChunk(expr_chunk, chunk.size());
-	ExecuteExpressions(chunk, expr_chunk);
+	ExecuteExpressions(chunk, expr_chunk, info.context);
 
 	ArenaAllocator arena_allocator(BufferAllocator::Get(db));
 	unsafe_vector<ARTKey> keys(expr_chunk.size());

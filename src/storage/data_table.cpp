@@ -82,7 +82,7 @@ DataTable::DataTable(AttachedDatabase &db, shared_ptr<TableIOManager> table_io_m
                      unique_ptr<PersistentTableData> data)
     : db(db),
       info(make_shared_ptr<DataTableInfo>(db, std::move(table_io_manager_p), std::move(schema_path), std::move(table))),
-      column_definitions(std::move(column_definitions_p)), version(DataTableVersion::MAIN_TABLE) {
+      column_definitions(std::move(column_definitions_p)), version(DataTableVersion::MAIN_TABLE), generation(0) {
 	// initialize the table with the existing data from disk, if any
 	auto types = GetTypes();
 	auto &io_manager = TableIOManager::Get(*this);
@@ -98,7 +98,7 @@ DataTable::DataTable(AttachedDatabase &db, shared_ptr<TableIOManager> table_io_m
 }
 
 DataTable::DataTable(ClientContext &context, DataTable &parent, ColumnDefinition &new_column, Expression &default_value)
-    : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
+    : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE), generation(parent.generation + 1) {
 	// add the column definitions from this DataTable
 	for (auto &column_def : parent.column_definitions) {
 		column_definitions.emplace_back(column_def.Copy());
@@ -123,7 +123,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, ColumnDefinition
 }
 
 DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_column)
-    : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
+    : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE), generation(parent.generation + 1) {
 	// prevent any new tuples from being added to the parent
 	auto &local_storage = LocalStorage::Get(context, db);
 	lock_guard<mutex> parent_lock(parent.append_lock);
@@ -170,7 +170,8 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_co
 
 DataTable::DataTable(ClientContext &context, DataTable &parent, BoundConstraint &constraint,
                      optional_idx max_index_count)
-    : db(parent.db), info(parent.info), row_groups(parent.row_groups), version(DataTableVersion::MAIN_TABLE) {
+    : db(parent.db), info(parent.info), row_groups(parent.row_groups), version(DataTableVersion::MAIN_TABLE),
+      generation(parent.generation + 1) {
 	// ALTER COLUMN to add a new constraint.
 
 	// Bind all indexes.
@@ -203,7 +204,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, BoundConstraint 
 DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_idx, const LogicalType &target_type,
                      const vector<StorageIndex> &bound_columns, Expression &cast_expr,
                      optional_ptr<BoundConstraint> constraint_to_verify)
-    : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
+    : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE), generation(parent.generation + 1) {
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto &local_storage = LocalStorage::Get(transaction);
 	// Function state can acquire transaction locks. Initialize it before taking the append lock.
@@ -442,7 +443,7 @@ shared_ptr<IndexEntry> DataTable::AddBuildingIndex(DuckTransaction &transaction,
 	// the transaction holds the checkpoint lock, so no checkpoint runs during the build
 	D_ASSERT(!transaction_manager.GetActiveCheckpoint().IsValid());
 	return info->indexes.AddBuildingIndex(index_template, transaction_manager.GetLastCommit(),
-	                                      transaction.GetTransactionId());
+	                                      transaction.GetTransactionId(), generation);
 }
 
 //! The maximum changed rows merged while holding the commit lock
@@ -455,7 +456,7 @@ static constexpr idx_t INDEX_BUILD_MAX_GROWING_ROUNDS = 3;
 void DataTable::AddIndex(unique_ptr<Index> index, idx_t index_oid) {
 	unique_lock<mutex> table_lock;
 	auto commit_lock = LockMainTableForIndex(table_lock);
-	info->indexes.AddIndex(std::move(index), index_oid, ConstraintCheckMode::DEFAULT);
+	info->indexes.AddIndex(std::move(index), index_oid, ConstraintCheckMode::DEFAULT, generation);
 }
 
 shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckTransaction &transaction,
@@ -467,7 +468,7 @@ shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckT
 		D_ASSERT(!index->SupportsDeltaIndexes());
 		unique_lock<mutex> table_lock;
 		auto commit_lock = LockMainTableForIndex(table_lock);
-		return info->indexes.AddIndex(std::move(index), index_oid, check_mode);
+		return info->indexes.AddIndex(std::move(index), index_oid, check_mode, generation);
 	}
 	idx_t rounds = 0;
 	idx_t growing_rounds = 0;
@@ -1893,7 +1894,7 @@ void DataTable::AddIndex(const ColumnList &columns, const vector<LogicalIndex> &
 		                           GetTableName(), TableModification());
 	}
 	auto index = CreateConstraintIndex(columns, column_indexes, type, std::move(index_info));
-	info->indexes.AddIndex(std::move(index), index_oid, check_mode);
+	info->indexes.AddIndex(std::move(index), index_oid, check_mode, generation);
 }
 
 unique_ptr<Index> DataTable::CreateConstraintIndex(const ColumnList &columns,

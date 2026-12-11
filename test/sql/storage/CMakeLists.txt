@@ -7,6 +7,7 @@ add_library_unity(
   test_storage.cpp
   test_database_size.cpp
   test_dict_fsst_size_estimate.cpp
+  test_index_storage_version.cpp
   test_revert_append_segments.cpp
   wal_checkpoint_marker.cpp
   wal_checkpoint_unknown_index_type.cpp

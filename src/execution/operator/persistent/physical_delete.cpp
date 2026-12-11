@@ -156,7 +156,7 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 				column_ids.emplace_back(i);
 			}
 		} else {
-			auto indexed_columns = table.GetDataTableInfo()->GetIndexes().GetUniqueIndexColumns();
+			auto indexed_columns = table.GetUniqueIndexColumns();
 			vector<column_t> sorted_columns(indexed_columns.begin(), indexed_columns.end());
 			std::sort(sorted_columns.begin(), sorted_columns.end());
 			for (auto col : sorted_columns) {

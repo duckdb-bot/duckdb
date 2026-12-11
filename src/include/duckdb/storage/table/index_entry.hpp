@@ -246,6 +246,11 @@ public:
 	idx_t GetTableGeneration() const {
 		return table_generation;
 	}
+	//! Whether the index was added on a later version of the table than the one of this generation, which has
+	//! other columns. Without a generation no index is left out
+	bool AddedOnLaterVersion(optional_idx generation) const {
+		return generation.IsValid() && table_generation > generation.GetIndex();
+	}
 	//! Set by the index list before it adds the entry
 	void SetTableGeneration(idx_t generation) {
 		table_generation = generation;

@@ -47,6 +47,7 @@ class WriteAheadLog;
 class TableDataWriter;
 class TableStatistics;
 class ConflictManager;
+class ConflictInfo;
 class TableScanState;
 struct TableScanAssignment;
 struct CollectionCheckpointResult;
@@ -294,7 +295,12 @@ public:
 
 	void BindIndexes(ClientContext &context);
 	bool HasIndexes() const;
+	//! The readers of the index list below see the indexes that this version of the table has. The versions of a
+	//! table share the list, and an index of a later version is built on other columns
 	bool HasUniqueIndexes() const;
+	unordered_set<column_t> GetIndexedColumns() const;
+	unordered_set<column_t> GetUniqueIndexColumns() const;
+	vector<unordered_set<column_t>> GetConflictTargetColumns(const ConflictInfo &conflict_info) const;
 	bool HasForeignKeyIndex(const vector<PhysicalIndex> &keys, ForeignKeyType type);
 	void SetIndexStorageInfo(vector<IndexStorageInfo> index_storage_info);
 	void VacuumIndexes();

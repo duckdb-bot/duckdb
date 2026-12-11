@@ -31,7 +31,7 @@ LocalTableStorage::LocalTableStorage(Context &context, DataTable &table)
 	collection.InitializeEmpty();
 
 	// Create the transaction-local delete and append indexes.
-	data_table_info->GetIndexes().InitializeLocalIndexes(GetDeleteIndexes(), GetAppendIndexes());
+	data_table_info->GetIndexes().InitializeLocalIndexes(GetDeleteIndexes(), GetAppendIndexes(), table.GetGeneration());
 }
 
 //! The storage of the old version of the table stays as it is: it shares the indexes and the persistent column

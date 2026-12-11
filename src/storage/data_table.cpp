@@ -413,7 +413,19 @@ bool DataTable::HasIndexes() const {
 }
 
 bool DataTable::HasUniqueIndexes() const {
-	return info->indexes.HasUniqueIndexes();
+	return info->indexes.HasUniqueIndexes(generation);
+}
+
+unordered_set<column_t> DataTable::GetIndexedColumns() const {
+	return info->indexes.GetIndexedColumns(VisibilityBound::IncludingUncommitted(), generation);
+}
+
+unordered_set<column_t> DataTable::GetUniqueIndexColumns() const {
+	return info->indexes.GetUniqueIndexColumns(generation);
+}
+
+vector<unordered_set<column_t>> DataTable::GetConflictTargetColumns(const ConflictInfo &conflict_info) const {
+	return info->indexes.GetConflictTargetColumns(conflict_info, generation);
 }
 
 unique_lock<mutex> DataTable::LockMainTableForIndex(unique_lock<mutex> &table_lock) {
@@ -596,7 +608,7 @@ void DataTable::SetTableName(Identifier new_name) {
 TableStorageInfo DataTable::GetStorageInfo() const {
 	TableStorageInfo result;
 	result.cardinality = GetTotalRows();
-	result.index_info = info->indexes.GetStorageInfo();
+	result.index_info = info->indexes.GetStorageInfo(generation);
 	return result;
 }
 
@@ -965,7 +977,7 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 	}
 
 	if (HasUniqueIndexes()) {
-		info->indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, chunk, manager);
+		info->indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, chunk, manager, generation);
 	}
 
 	auto &constraints = table.GetConstraints();

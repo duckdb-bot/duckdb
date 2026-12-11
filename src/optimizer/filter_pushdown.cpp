@@ -201,6 +201,15 @@ unique_ptr<LogicalOperator> FilterPushdown::AddLogicalFilter(unique_ptr<LogicalO
 		return op;
 	}
 	FilterCombiner::DeduplicateFilters(expressions);
+	// between volatile expressions, the ones that cannot throw run before the ones that can
+	auto segment = expressions.begin();
+	while (segment != expressions.end()) {
+		auto segment_end = std::find_if(segment, expressions.end(),
+		                                [](const unique_ptr<Expression> &expr) { return expr->IsVolatile(); });
+		std::stable_partition(segment, segment_end,
+		                      [](const unique_ptr<Expression> &expr) { return !expr->CanThrow(); });
+		segment = segment_end == expressions.end() ? segment_end : segment_end + 1;
+	}
 	// barred expressions are evaluated after every other expression in the filter, so that they never run on rows
 	// that one of the other expressions removes
 	std::stable_partition(expressions.begin(), expressions.end(),

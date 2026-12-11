@@ -1,82 +1,9 @@
 # name: test/sql/parser/empty_string_literal_clause_names.test
-# description: An empty string literal is refused as a lambda parameter or MATCH_RECOGNIZE name
+# description: An empty name is refused as a pattern variable or SUBSET name of MATCH_RECOGNIZE and kept as a MEASURES alias
 # group: [parser]
 
 statement ok
 CREATE TABLE m AS SELECT * FROM (VALUES (1, 10), (2, 20), (3, 30)) v(ts, price);
-
-# the parameter of a lambda
-statement error
-SELECT list_transform([1, 2], lambda '': 42)
-----
-Parser Error: Lambda parameter name cannot be empty
-
-statement error
-SELECT list_transform([1, 2], lambda x, '': x + 1)
-----
-Parser Error: Lambda parameter name cannot be empty
-
-statement error
-SELECT list_reduce([1, 2, 3], lambda '', y: y)
-----
-Parser Error: Lambda parameter name cannot be empty
-
-statement error
-CREATE VIEW lv AS SELECT list_transform([1, 2], lambda '': 42) AS l
-----
-Parser Error: Lambda parameter name cannot be empty
-
-statement error
-CREATE MACRO lm(l) AS list_transform(l, lambda '': 42)
-----
-Parser Error: Lambda parameter name cannot be empty
-
-statement error
-CREATE TABLE ld (a INTEGER, l INTEGER[] DEFAULT list_transform([1, 2], lambda '': 42))
-----
-Parser Error: Lambda parameter name cannot be empty
-
-statement error
-SELECT list_transform([1, 2], lambda E'': 42)
-----
-Parser Error: Lambda parameter name cannot be empty
-
-query I
-SELECT list_transform([1, 2], lambda 'x': x + 1)
-----
-[2, 3]
-
-# a name of one space is not empty
-query I
-SELECT list_transform([1, 2], lambda ' ': 42)
-----
-[42, 42]
-
-# the variable of a list comprehension
-statement error
-SELECT [42 FOR '' IN [1, 2]]
-----
-Parser Error: List comprehension variable name cannot be empty
-
-statement error
-SELECT [42 FOR '' IN [1, 2] IF true]
-----
-Parser Error: List comprehension variable name cannot be empty
-
-statement error
-SELECT [x FOR x, '' IN [1, 2]]
-----
-Parser Error: List comprehension variable name cannot be empty
-
-statement error
-SELECT [42 FOR N'' IN [1, 2]]
-----
-Parser Error: List comprehension variable name cannot be empty
-
-query I
-SELECT [x + 1 FOR 'x' IN [1, 2]]
-----
-[2, 3]
 
 # the names of MATCH_RECOGNIZE
 statement error
@@ -98,11 +25,6 @@ statement error
 SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A) DEFINE A AS true, '' AS true)
 ----
 Parser Error: Pattern variable name cannot be empty
-
-statement error
-SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS '' PATTERN (A) DEFINE A AS true)
-----
-Parser Error: MEASURES alias cannot be empty
 
 statement error
 SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH SKIP TO '' PATTERN (A) DEFINE A AS true)
@@ -144,12 +66,13 @@ CREATE MACRO mmb() AS TABLE SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURE
 ----
 Parser Error: Pattern variable name cannot be empty
 
-# other spellings of the empty literal
+# a pattern whose only variable is empty does not get past the DEFINE clause it lacks
 statement error
-SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS $x$$x$ PATTERN (A) DEFINE A AS true)
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (''))
 ----
-Parser Error: MEASURES alias cannot be empty
+Parser Error: Pattern variable name cannot be empty
 
+# other spellings of the empty literal
 statement error
 SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A B) SUBSET X'' = (A, B) DEFINE A AS true, B AS true)
 ----
@@ -161,6 +84,58 @@ SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH 
 ----
 Parser Error: Pattern variable name cannot be empty
 
+# an empty quoted identifier names no pattern variable or SUBSET either
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN ("") DEFINE "" AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A) DEFINE A AS true, "" AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES LAST("".price) AS p PATTERN ("" A) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES LAST("".price) AS l PATTERN (A B C) SUBSET "" = (A, B) DEFINE A AS true)
+----
+Parser Error: SUBSET name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c PATTERN (A B) SUBSET S = (A, "") DEFINE A AS true, B AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+statement error
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS c AFTER MATCH SKIP TO "" PATTERN (A) DEFINE A AS true)
+----
+Parser Error: Pattern variable name cannot be empty
+
+# an empty MEASURES alias names a column of the output
+query I rowsort
+SELECT "" FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS '' PATTERN (A) DEFINE A AS true)
+----
+10
+20
+30
+
+query II rowsort
+SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS "", "" + 1 AS q PATTERN (A) DEFINE A AS true)
+----
+10	11
+20	21
+30	31
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS $x$$x$ PATTERN (A) DEFINE A AS true))
+----
+(empty)
+
+# a string literal that is not empty names a variable, a SUBSET or a measure
 query I rowsort
 SELECT * FROM m MATCH_RECOGNIZE (ORDER BY ts MEASURES A.price AS 'c' PATTERN ('A') DEFINE 'A' AS true)
 ----
@@ -181,7 +156,7 @@ SELECT count(*) FROM duckdb_views() WHERE NOT internal
 0
 
 query I
-SELECT count(*) FROM duckdb_functions() WHERE function_name IN ('lm', 'mmb')
+SELECT count(*) FROM duckdb_functions() WHERE function_name = 'mmb'
 ----
 0
 

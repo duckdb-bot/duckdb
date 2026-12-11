@@ -3,7 +3,7 @@
     "class": "TableRef",
     "class_type": "type",
     "finalize_deserialization": [
-      "result->VerifyDeserialized(deserializer);"
+      "result->VerifyDeserialized();"
     ],
     "includes": [
       "duckdb/parser/tableref/list.hpp"

@@ -201,7 +201,7 @@ bool PEGTransformerFactory::TransformFinalSemantics(PEGTransformer &transformer)
 	return true;
 }
 
-//! A pattern variable can be given as a string literal, which can be empty
+//! A pattern variable can be given as a string literal or a quoted identifier, which can be empty
 static void VerifyPatternVariableName(const Identifier &name) {
 	if (name.empty()) {
 		throw ParserException("Pattern variable name cannot be empty");
@@ -211,9 +211,6 @@ static void VerifyPatternVariableName(const Identifier &name) {
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformMeasuresElement(PEGTransformer &transformer,
                                                                              unique_ptr<ParsedExpression> expression,
                                                                              const Identifier &col_label_or_string) {
-	if (col_label_or_string.empty()) {
-		throw ParserException("MEASURES alias cannot be empty");
-	}
 	expression->SetAlias(col_label_or_string);
 	return expression;
 }

@@ -120,10 +120,6 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(ColumnRefExpressi
 	ErrorData error;
 	optional_ptr<Binding> binding;
 	auto &names = col_ref.ColumnNames();
-	if (names.back().empty()) {
-		// an empty name is no table name
-		return nullptr;
-	}
 	for (auto &alias : GetTableQualifications(names, names.size() - 1)) {
 		binding = binder.bind_context.GetBinding(alias, error);
 		if (binding) {

@@ -1,0 +1,93 @@
+# name: test/sql/alter/struct/add_col_struct_if_not_exists_default.test
+# description: ADD COLUMN IF NOT EXISTS for a struct field that exists does not check the default it does not use
+# group: [struct]
+
+statement ok
+ATTACH '{TEST_DIR}/add_col_struct_if_not_exists_default.db' AS d (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE d.m (i INTEGER, s STRUCT(x INTEGER, t STRUCT(y INTEGER)));
+
+statement ok
+INSERT INTO d.m VALUES (1, {'x': 1, 't': {'y': 1}});
+
+# this storage version cannot store the default, and the field that exists does not use it
+statement ok
+ALTER TABLE d.m ADD COLUMN IF NOT EXISTS s.x INTEGER DEFAULT struct_extract({'': 5}, '');
+
+statement ok
+ALTER TABLE d.m ADD COLUMN IF NOT EXISTS s.x INTEGER DEFAULT struct_extract({'': 5, 'a': 1}, 'a');
+
+statement ok
+ALTER TABLE d.m ADD COLUMN IF NOT EXISTS s.t.y INTEGER DEFAULT struct_extract({'': 5}, '');
+
+# casts whose type does not bind without a connection or does not bind at all
+statement ok
+ALTER TABLE d.m ADD COLUMN IF NOT EXISTS s.x VARCHAR DEFAULT CAST(CAST('POINT(1 2)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR);
+
+statement ok
+ALTER TABLE d.m ADD COLUMN IF NOT EXISTS s.x INTEGER DEFAULT (1::DECIMAL(1, 2))::INTEGER;
+
+# the work of a transaction is kept
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO d.m VALUES (2, {'x': 2, 't': {'y': 2}});
+
+statement ok
+ALTER TABLE d.m ADD COLUMN IF NOT EXISTS s.x INTEGER DEFAULT struct_extract({'': 5}, '');
+
+statement ok
+COMMIT;
+
+query II
+SELECT * FROM d.m ORDER BY i;
+----
+1	{'x': 1, 't': {'y': 1}}
+2	{'x': 2, 't': {'y': 2}}
+
+# the default of a new field is checked, with and without IF NOT EXISTS
+statement error
+ALTER TABLE d.m ADD COLUMN IF NOT EXISTS s.z INTEGER DEFAULT struct_extract({'': 5}, '');
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE d.m ADD COLUMN s.t.z INTEGER DEFAULT struct_extract({'': 5}, '');
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# without IF NOT EXISTS the field that exists is reported
+statement error
+ALTER TABLE d.m ADD COLUMN s.x INTEGER DEFAULT struct_extract({'': 5}, '');
+----
+<REGEX>:Catalog Error.*Duplicate field.*
+
+# a missing path and a column that is not nested are reported as well
+statement error
+ALTER TABLE d.m ADD COLUMN s.nosuch.z INTEGER DEFAULT struct_extract({'': 5}, '');
+----
+Sub-field "nosuch" does not exist
+
+statement error
+ALTER TABLE d.m ADD COLUMN i.z INTEGER DEFAULT struct_extract({'': 5}, '');
+----
+is not a nested type
+
+query I
+SELECT typeof(s) FROM d.m LIMIT 1;
+----
+STRUCT(x INTEGER, t STRUCT(y INTEGER))
+
+# a struct with an empty member name reports that it cannot get a new field in this storage version
+statement ok
+CREATE TABLE d.e AS SELECT {'': 1, 'a': 2} AS s;
+
+statement error
+ALTER TABLE d.e ADD COLUMN s.z INTEGER DEFAULT struct_extract({'': 5}, '');
+----
+ALTERs that add, drop or rename a field of a STRUCT with an empty member name are not supported in storage versions prior to v2.1.0
+
+statement ok
+DETACH d;

@@ -601,7 +601,7 @@ void StringValueResult::AddPossiblyEscapedValue(StringValueResult &result, const
 		if (!result.HandleTooManyColumnsError(value_ptr, length)) {
 			// If it's an escaped value we have to remove all the escapes, this is not really great
 			// If we are going to escape, this vector must be a varchar vector
-			if (result.parse_chunk.data[result.chunk_col_id].GetType() != LogicalType::VARCHAR) {
+			if (result.parse_chunk.data[result.chunk_col_id].GetType().id() != LogicalTypeId::VARCHAR) {
 				result.current_errors.Insert(CAST_ERROR, result.cur_col_id, result.chunk_col_id, result.last_position);
 				if (!result.state_machine.options.IgnoreErrors()) {
 					// We have to write the cast error message.
@@ -1622,7 +1622,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 					result.used_unstrictness = true;
 				} else if (!result.HandleTooManyColumnsError(over_buffer_string.c_str(), over_buffer_string.size())) {
 					const auto str_ptr = over_buffer_string.c_str() + result.quoted_position;
-					if (result.parse_chunk.data[result.chunk_col_id].GetType() != LogicalType::VARCHAR) {
+					if (result.parse_chunk.data[result.chunk_col_id].GetType().id() != LogicalTypeId::VARCHAR) {
 						// We cant have escapes on non varchar columns
 						result.current_errors.Insert(CAST_ERROR, result.cur_col_id, result.chunk_col_id,
 						                             result.last_position);
@@ -1653,7 +1653,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 				    !result.state_machine.state_machine_options.strict_mode.GetValue()) {
 					result.used_unstrictness = true;
 				} else if (!result.HandleTooManyColumnsError(over_buffer_string.c_str(), over_buffer_string.size())) {
-					if (result.parse_chunk.data[result.chunk_col_id].GetType() != LogicalType::VARCHAR) {
+					if (result.parse_chunk.data[result.chunk_col_id].GetType().id() != LogicalTypeId::VARCHAR) {
 						// We cant have escapes on non varchar columns
 						result.current_errors.Insert(CAST_ERROR, result.cur_col_id, result.chunk_col_id,
 						                             result.last_position);

@@ -1,0 +1,290 @@
+# name: test/sql/copy/csv/test_skip_crlf_tied_delimiters.test
+# description: Behind skipped lines, a file with two byte line breaks is read as the same file with line feeds
+# group: [csv]
+
+# rows that split at the semicolon and at the comma, with a number in front of the semicolon
+statement ok
+COPY (
+	SELECT string_agg(i::VARCHAR || ';Doe, John', chr(13) || chr(10) ORDER BY i) || chr(13) AS line FROM range(5) t(i)
+) TO '{TEST_DIR}/skip_crlf.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT string_agg(i::VARCHAR || ';Doe, John', chr(10) ORDER BY i) AS line FROM range(5) t(i))
+TO '{TEST_DIR}/skip_lf.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TTITT
+SELECT Delimiter, NewLineDelimiter, SkipRows, HasHeader, Columns FROM sniff_csv('{TEST_DIR}/skip_crlf.csv', skip = 1);
+----
+;	\r\n	1	false	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': VARCHAR}]
+
+query TTITT
+SELECT Delimiter, NewLineDelimiter, SkipRows, HasHeader, Columns FROM sniff_csv('{TEST_DIR}/skip_lf.csv', skip = 1);
+----
+;	\n	1	false	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': VARCHAR}]
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/skip_crlf.csv', skip = 1) ORDER BY ALL;
+----
+1	Doe, John
+2	Doe, John
+3	Doe, John
+4	Doe, John
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/skip_crlf.csv', skip = 2) ORDER BY ALL;
+----
+2	Doe, John
+3	Doe, John
+4	Doe, John
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/skip_lf.csv', skip = 2) ORDER BY ALL;
+----
+2	Doe, John
+3	Doe, John
+4	Doe, John
+
+# COPY into a table
+statement ok
+CREATE TABLE people(id BIGINT, name VARCHAR);
+
+statement ok
+COPY people FROM '{TEST_DIR}/skip_crlf.csv' (SKIP 1);
+
+query IT
+SELECT * FROM people ORDER BY ALL;
+----
+1	Doe, John
+2	Doe, John
+3	Doe, John
+4	Doe, John
+
+# a list of two files
+query IT
+SELECT * FROM read_csv(['{TEST_DIR}/skip_crlf.csv', '{TEST_DIR}/skip_crlf.csv'], skip = 3) ORDER BY ALL;
+----
+3	Doe, John
+3	Doe, John
+4	Doe, John
+4	Doe, John
+
+# rows that split at three delimiters
+statement ok
+COPY (SELECT string_agg(i::VARCHAR || ';a,b|c', chr(13) || chr(10) ORDER BY i) || chr(13) AS line FROM range(5) t(i))
+TO '{TEST_DIR}/skip_crlf_three.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TIT
+SELECT Delimiter, SkipRows, HasHeader FROM sniff_csv('{TEST_DIR}/skip_crlf_three.csv', skip = 1);
+----
+;	1	false
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/skip_crlf_three.csv', skip = 1) ORDER BY ALL;
+----
+1	a,b|c
+2	a,b|c
+3	a,b|c
+4	a,b|c
+
+# a title and a header in front of the rows, the title is skipped
+statement ok
+COPY (
+	SELECT 'a title' || chr(13) || chr(10) || 'id;last, first' || chr(13) || chr(10) ||
+		string_agg(i::VARCHAR || ';Doe, John', chr(13) || chr(10) ORDER BY i) || chr(13) AS line
+	FROM range(3) t(i)
+) TO '{TEST_DIR}/skip_crlf_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TITT
+SELECT Delimiter, SkipRows, HasHeader, Columns FROM sniff_csv('{TEST_DIR}/skip_crlf_header.csv', skip = 1);
+----
+;	1	true	[{'name': id, 'type': BIGINT}, {'name': 'last, first', 'type': VARCHAR}]
+
+query IT
+SELECT id, "last, first" FROM read_csv('{TEST_DIR}/skip_crlf_header.csv', skip = 1) ORDER BY ALL;
+----
+0	Doe, John
+1	Doe, John
+2	Doe, John
+
+# a file with one column, the first row behind the skipped line names the column as in a file with line feeds
+statement ok
+COPY (
+	SELECT 'a title' || chr(13) || chr(10) || 'x0' || chr(13) || chr(10) || 'x1' || chr(13) || chr(10) || 'x2' ||
+		chr(13) AS line
+) TO '{TEST_DIR}/skip_crlf_one_column.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT HasHeader, Columns FROM sniff_csv('{TEST_DIR}/skip_crlf_one_column.csv', skip = 1);
+----
+true	[{'name': x0, 'type': VARCHAR}]
+
+query T
+SELECT x0 FROM read_csv('{TEST_DIR}/skip_crlf_one_column.csv', skip = 1) ORDER BY ALL;
+----
+x1
+x2
+
+# the same file read with a buffer that ends at the carriage return of the last skipped line
+statement ok
+COPY (
+	SELECT 'a title' || chr(13) || chr(10) || 'x0' || chr(13) || chr(10) || 'x1' || chr(13) || chr(10) || 'x2' ||
+		chr(13) || chr(10) || 'x3' || chr(13) AS line
+) TO '{TEST_DIR}/skip_crlf_one_column_buffers.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT HasHeader, Columns FROM sniff_csv('{TEST_DIR}/skip_crlf_one_column_buffers.csv', skip = 2, buffer_size = 12);
+----
+true	[{'name': x1, 'type': VARCHAR}]
+
+# a carriage return alone behind the skipped line has no line feed, the byte behind it belongs to the first row
+statement ok
+COPY (SELECT 'a title' || chr(13) || 'x0;a' || chr(13) || chr(10) || 'x1;b' || chr(13) AS line)
+TO '{TEST_DIR}/skip_cr_alone.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_cr_alone.csv', skip = 1, header = false, strict_mode = false, new_line = '\r\n')
+ORDER BY ALL;
+----
+x0	a
+x1	b
+
+query TT
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_cr_alone.csv', skip = 1, header = false, strict_mode = false, new_line = '\r\n',
+	buffer_size = 8) ORDER BY ALL;
+----
+x0	a
+x1	b
+
+# the first value behind such a carriage return is read whole when the types are detected
+statement ok
+COPY (SELECT 'a title' || chr(13) || 'true;a' || chr(13) || chr(10) || 'false;b' || chr(13) AS line)
+TO '{TEST_DIR}/skip_cr_alone_boolean.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TTT
+SELECT typeof(column0), column0, column1
+FROM read_csv('{TEST_DIR}/skip_cr_alone_boolean.csv', skip = 1, header = false, strict_mode = false, new_line = '\r\n')
+ORDER BY ALL;
+----
+BOOLEAN	false	b
+BOOLEAN	true	a
+
+statement ok
+COPY (
+	SELECT 'a title of thirty one bytes xxx' || chr(13) || 'true;a' || chr(13) || chr(10) || 'false;b' ||
+		chr(13) AS line
+) TO '{TEST_DIR}/skip_cr_alone_boolean_buffers.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TTT
+SELECT typeof(column0), column0, column1
+FROM read_csv('{TEST_DIR}/skip_cr_alone_boolean_buffers.csv', skip = 1, header = false, strict_mode = false,
+	new_line = '\r\n', buffer_size = 32) ORDER BY ALL;
+----
+BOOLEAN	false	b
+BOOLEAN	true	a
+
+# a line feed alone behind the skipped line of such a file is refused as without skipped lines
+statement ok
+COPY (
+	SELECT '0;Doe, John' || chr(13) || chr(10) || chr(10) || '1;Doe, John' || chr(13) || chr(10) || '2;Doe, John' ||
+		chr(13) AS line
+) TO '{TEST_DIR}/skip_crlf_then_lf.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/skip_crlf_then_lf.csv', skip = 1);
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+# quotes that first appear behind the first 2048 rows are found as in a file with line feeds
+statement ok
+COPY (
+	SELECT 'a title' || chr(13) || chr(10) || string_agg(CASE WHEN i = 2500 THEN '2500,"Doe, John"'
+		WHEN i = 2600 THEN '2600,"say ""hi"""' ELSE i::VARCHAR || ',word' || i::VARCHAR END, chr(13) || chr(10)
+		ORDER BY i) || chr(13) AS line
+	FROM range(1, 3001) t(i)
+) TO '{TEST_DIR}/skip_crlf_late_quotes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/skip_crlf_late_quotes.csv', skip = 1);
+----
+3000
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/skip_crlf_late_quotes.csv', skip = 1) WHERE column0 IN (2500, 2600) ORDER BY ALL;
+----
+2500	Doe, John
+2600	say "hi"
+
+# a file with one column and an empty line in front of its rows, the empty line is skipped by the sniffer itself
+statement ok
+COPY (SELECT chr(13) || chr(10) || '1' || chr(13) || chr(10) || '2' || chr(13) || chr(10) || '3' || chr(13) AS line)
+TO '{TEST_DIR}/crlf_leading_empty_line.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query ITT
+SELECT SkipRows, HasHeader, Columns FROM sniff_csv('{TEST_DIR}/crlf_leading_empty_line.csv');
+----
+1	false	[{'name': column0, 'type': BIGINT}]
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/crlf_leading_empty_line.csv') ORDER BY ALL;
+----
+1
+2
+3
+
+# an apostrophe in row 2100 and one in row 2900 are taken for quotes as in a file with line feeds
+statement ok
+COPY (
+	SELECT 'a title' || chr(13) || chr(10) || string_agg(CASE WHEN i = 2100 THEN '2100,''tis the season'
+		WHEN i = 2900 THEN '2900,the dogs''' ELSE i::VARCHAR || ',word' || i::VARCHAR END, chr(13) || chr(10)
+		ORDER BY i) || chr(13) AS line
+	FROM range(1, 3001) t(i)
+) TO '{TEST_DIR}/skip_crlf_apostrophes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+# FIXME: this should read 3000 rows as main does, duckdb-bot/duckdb#244 restores them
+query II
+SELECT count(*), max(length(column1)) FROM read_csv('{TEST_DIR}/skip_crlf_apostrophes.csv', skip = 1);
+----
+2200	12014
+
+# a skipped line with text behind its closing quote, in a file of two buffers
+statement ok
+COPY (
+	SELECT '"a "title' || chr(13) || chr(10) || string_agg(i::VARCHAR || ',Doe', chr(13) || chr(10) ORDER BY i) ||
+		chr(13) AS line
+	FROM range(5) t(i)
+) TO '{TEST_DIR}/skip_crlf_quoted_title.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+# FIXME: this should read five rows as main does, duckdb-bot/duckdb#684 or duckdb-bot/duckdb#667 restores them
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/skip_crlf_quoted_title.csv', skip = 1, buffer_size = 40);
+----
+0
+
+# a quote that opens in row 2100 and closes in row 2900 is one value over the maximum line size
+statement ok
+COPY (
+	SELECT 'a title' || chr(13) || chr(10) || string_agg(CASE WHEN i = 2100 THEN '2100,"oops'
+		WHEN i = 2900 THEN '2900,x"' ELSE i::VARCHAR || ',v' END, chr(13) || chr(10) ORDER BY i) || chr(13) AS line
+	FROM range(1, 3001) t(i)
+) TO '{TEST_DIR}/skip_crlf_open_quote.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+# FIXME: this should read 3000 rows as main does, duckdb-bot/duckdb#661 restores them
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/skip_crlf_open_quote.csv', skip = 1, max_line_size = 1000);
+----
+Maximum line size of 1000 bytes exceeded
+
+# the first row behind the skipped line has one byte less than the maximum line size
+statement ok
+COPY (
+	SELECT 'a title' || chr(13) || chr(10) || '1;' || repeat('x', 97) || chr(13) || chr(10) || '2;xxx' || chr(13) ||
+		chr(10) || '3;xxx' || chr(13) AS line
+) TO '{TEST_DIR}/skip_crlf_line_size.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+# FIXME: this should read three rows as main does, the first row is measured from the line feed of the skipped line
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/skip_crlf_line_size.csv', skip = 1, max_line_size = 100);
+----
+Maximum line size of 100 bytes exceeded

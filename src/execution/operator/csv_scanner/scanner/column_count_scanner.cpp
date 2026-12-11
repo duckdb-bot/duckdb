@@ -130,6 +130,20 @@ ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manag
 	result.cur_buffer_idx = iterator.pos.buffer_idx;
 }
 
+//! Whether a position is at the LF of a CRLF whose CR, in the same buffer, ends a skipped row
+static bool IsAtLineFeedOfSkippedRow(CSVBufferManager &buffer_manager, const CSVStateMachine &state_machine,
+                                     const CSVPosition &position) {
+	if (state_machine.state_machine_options.new_line != NewLineIdentifier::CARRY_ON || position.buffer_pos == 0) {
+		return false;
+	}
+	auto buffer_handle = buffer_manager.GetBuffer(position.buffer_idx);
+	if (!buffer_handle || position.buffer_pos >= buffer_handle->actual_size) {
+		return false;
+	}
+	auto buffer_ptr = buffer_handle->Ptr();
+	return buffer_ptr[position.buffer_pos - 1] == '\r' && buffer_ptr[position.buffer_pos] == '\n';
+}
+
 unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner() {
 	idx_t rows_to_skip = state_machine->dialect_options.skip_rows.GetValue();
 	auto iterator = SkipCSVRows(buffer_manager, state_machine, rows_to_skip);
@@ -137,6 +151,10 @@ unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner()
 		CSVIterator it {};
 		return make_uniq<StringValueScanner>(0U, buffer_manager, state_machine, error_handler, nullptr, true, it,
 		                                     result_size);
+	}
+	if (IsAtLineFeedOfSkippedRow(*buffer_manager, *state_machine, iterator.pos)) {
+		// The LF belongs to the line break of the skipped row, the scanner starts behind it
+		iterator.pos.buffer_pos++;
 	}
 	return make_uniq<StringValueScanner>(0U, buffer_manager, state_machine, error_handler, nullptr, true, iterator,
 	                                     result_size);
@@ -158,6 +176,10 @@ ColumnCountResult &ColumnCountScanner::GetResult() {
 
 void ColumnCountScanner::Initialize() {
 	states.Initialize();
+	if (IsAtLineFeedOfSkippedRow(*buffer_manager, *state_machine, iterator.pos)) {
+		// The scanner reads the LF as the end of the line break of the skipped row, and not as an empty line
+		states.Initialize(CSVState::CARRIAGE_RETURN);
+	}
 }
 
 void ColumnCountScanner::FinalizeChunkProcess() {

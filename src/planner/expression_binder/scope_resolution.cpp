@@ -1,5 +1,7 @@
 #include "duckdb/planner/expression_binder.hpp"
 
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -240,6 +242,101 @@ optional_idx ExpressionBinder::ResolveAggregateOwner(FunctionExpression &aggrega
 	return ResolveOwner(columns, start);
 }
 
+static bool HasLambdaReference(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::LAMBDA_REF) {
+		return true;
+	}
+	bool result = false;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { result = result || HasLambdaReference(child); });
+	return result;
+}
+
+bool ExpressionBinder::ReadsLambdaParameter(ParsedExpression &expr, vector<identifier_set_t> &declared_params) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::SUBQUERY:
+		return false;
+	case ExpressionClass::COLUMN_REF: {
+		auto &col_ref = expr.Cast<ColumnRefExpression>();
+		auto &name = col_ref.ColumnNames()[0];
+		if (LambdaExpression::IsLambdaParameter(declared_params, name)) {
+			return false;
+		}
+		bool is_parameter = false;
+		for (auto &binding : *lambda_bindings) {
+			is_parameter = is_parameter || binding.HasMatchingBinding(name);
+		}
+		if (!is_parameter || !col_ref.IsQualified()) {
+			// a bare name is the parameter before it is anything else
+			return is_parameter;
+		}
+		// x.a is a column of a table x when there is one, which the qualification decides
+		ErrorData error;
+		ColumnQualifier qualifier(binder, lambda_bindings);
+		auto qualified = qualifier.QualifyColumnName(col_ref, error);
+		return qualified && HasLambdaReference(*qualified);
+	}
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName());
+		auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+		if (!entry || entry->type == CatalogType::MACRO_ENTRY) {
+			// a macro can leave an argument out, pass it on or declare its names again
+			return false;
+		}
+		if (!function.IsLambdaFunction()) {
+			break;
+		}
+		// an arrow is a lambda in a function that takes lambdas, and the JSON operator in any other function
+		const bool takes_lambdas =
+		    entry->type == CatalogType::SCALAR_FUNCTION_ENTRY &&
+		    entry->Cast<ScalarFunctionCatalogEntry>().functions.functions.front()->HasBindLambdaCallback();
+		for (auto &argument : function.GetArgumentsMutable()) {
+			auto &child = *argument.GetExpressionMutable();
+			string error_message;
+			vector<reference<const ParsedExpression>> parameters;
+			if (child.GetExpressionClass() == ExpressionClass::LAMBDA) {
+				auto &lambda = child.Cast<LambdaExpression>();
+				if (takes_lambdas || lambda.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD) {
+					parameters = lambda.ExtractColumnRefExpressions(error_message);
+				}
+			}
+			if (parameters.empty() || !error_message.empty()) {
+				if (ReadsLambdaParameter(child, declared_params)) {
+					return true;
+				}
+				continue;
+			}
+			declared_params.emplace_back();
+			for (auto &parameter : parameters) {
+				declared_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
+			}
+			auto &body = *child.Cast<LambdaExpression>().RightMutable();
+			auto reads_parameter = ReadsLambdaParameter(body, declared_params);
+			declared_params.pop_back();
+			if (reads_parameter) {
+				return true;
+			}
+		}
+		return false;
+	}
+	default:
+		break;
+	}
+	bool result = false;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { result = result || ReadsLambdaParameter(child, declared_params); });
+	return result;
+}
+
+bool ExpressionBinder::ReadsLambdaParameter(ParsedExpression &expr) {
+	if (!lambda_bindings) {
+		return false;
+	}
+	vector<identifier_set_t> declared_params;
+	return ReadsLambdaParameter(expr, declared_params);
+}
+
 optional_idx ExpressionBinder::ResolveExpressionOwner(ParsedExpression &expr, idx_t start) {
 	vector<reference<ColumnRefExpression>> columns;
 	vector<identifier_set_t> lambda_params;
@@ -266,6 +363,12 @@ optional_idx ExpressionBinder::ResolveOwner(vector<reference<ColumnRefExpression
 }
 
 optional_idx ExpressionBinder::ResolveOuterGroup(vector<reference<ParsedExpression>> &expressions, idx_t start) {
+	for (auto &expr : expressions) {
+		// the enclosing queries do not see the lambda parameters, and none of their groups reads one
+		if (ReadsLambdaParameter(expr.get())) {
+			return optional_idx();
+		}
+	}
 	for (idx_t depth = start; depth < ScopeCount(); depth++) {
 		bool all_match = true;
 		for (auto &expr : expressions) {

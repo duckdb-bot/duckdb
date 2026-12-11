@@ -328,7 +328,12 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 		transformer.in_window_definition = false;
 		return std::move(expr);
 	}
-	if (lowercase_name == "count" && function_children.empty()) {
+	// x.count() parses as a call in schema x. Unless x is main, x is the column to count or a schema with a count
+	// of its own, which the binder tells apart
+	const bool count_of_all_rows =
+	    qualified_function.Path().size() == 1 ||
+	    StringUtil::CIEquals(qualified_function.Schema().GetIdentifierName(), DEFAULT_SCHEMA);
+	if (lowercase_name == "count" && function_children.empty() && count_of_all_rows) {
 		lowercase_name = "count_star";
 	}
 

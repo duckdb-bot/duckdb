@@ -101,6 +101,16 @@ void BoundIndex::Delete(IndexLock &state, DataChunk &entries, Vector &row_identi
 	}
 }
 
+void BoundIndex::LoadForRemoval(DataChunk &entries, Vector &row_identifiers, RemovalLoadState &load_state) {
+	IndexLock state(*this);
+	LoadForRemoval(state, entries, row_identifiers, load_state);
+}
+
+void BoundIndex::LoadForRemoval(IndexLock &state, DataChunk &entries, Vector &row_identifiers,
+                                RemovalLoadState &load_state) {
+	state.AssertHeld(*this);
+}
+
 ErrorData BoundIndex::Insert(IndexLock &l, DataChunk &chunk, Vector &row_ids, IndexAppendInfo &info) {
 	l.AssertHeld(*this);
 	throw NotImplementedException("this implementation of Insert does not exist.");
@@ -139,6 +149,16 @@ void BoundIndex::VerifyBuffers() {
 void BoundIndex::Vacuum() {
 	IndexLock state(*this);
 	Vacuum(state);
+}
+
+idx_t BoundIndex::GetNotLoadedSize(const NotLoadedMeasure measure) const {
+	IndexLock state(*this);
+	return GetNotLoadedSize(state, measure);
+}
+
+idx_t BoundIndex::GetNotLoadedSize(IndexLock &state, const NotLoadedMeasure measure) const {
+	state.AssertHeld(*this);
+	return 0;
 }
 
 idx_t BoundIndex::GetInMemorySize() const {

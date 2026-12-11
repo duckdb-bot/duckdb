@@ -177,6 +177,16 @@ void Leaf::DeprecatedFree(ART &art, NodePtr &node_ptr) {
 	node_ptr.Clear();
 }
 
+void Leaf::DeprecatedLoad(const ART &art, const NodePtr &node_ptr) {
+	D_ASSERT(node_ptr.GetType() == LEAF);
+
+	NodePtr current_ptr = node_ptr;
+	while (current_ptr.HasMetadata()) {
+		ConstNodeHandle handle(art, current_ptr);
+		current_ptr = handle.Get<Leaf>().next_leaf_ptr;
+	}
+}
+
 bool Leaf::DeprecatedGetRowIds(const ART &art, const NodePtr &node_ptr, set<row_t> &row_ids, const idx_t max_count) {
 	D_ASSERT(node_ptr.GetType() == LEAF);
 

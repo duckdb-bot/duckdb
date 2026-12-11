@@ -139,6 +139,16 @@ shared_ptr<IndexEntry> TableIndexList::FindBuildingIndex(transaction_t build_tra
 	return nullptr;
 }
 
+bool TableIndexList::HasIndexBuiltBy(transaction_t build_transaction) const {
+	annotated_lock_guard lock(index_entries_lock);
+	for (auto &entry : index_entries) {
+		if (entry->GetBuildTransaction() == build_transaction) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void TableIndexList::RemoveBuildingIndex(const IndexEntry &entry) {
 	// a failed build is never published: commits that still hold it only write deltas nobody reads
 	annotated_lock_guard lock(index_entries_lock);
@@ -237,6 +247,17 @@ void TableIndexList::RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, const 
 			continue;
 		}
 		entry->RemoveFromIndex(chunk, row_ids, removal_type, active_checkpoint);
+	}
+}
+
+void TableIndexList::LoadForRemoval(DataChunk &chunk, Vector &row_ids, const optional_idx active_checkpoint,
+                                    const VisibilityBound bound, RemovalLoadState &load_state) {
+	annotated_lock_guard lock(index_entries_lock);
+	for (const auto &entry : index_entries) {
+		if (!entry->AddedBefore(bound)) {
+			continue;
+		}
+		entry->LoadForRemoval(chunk, row_ids, active_checkpoint, load_state);
 	}
 }
 
@@ -365,6 +386,15 @@ idx_t TableIndexList::GetInMemorySize() const {
 	idx_t result = 0;
 	for (const auto &entry : index_entries) {
 		result += entry->GetInMemorySize();
+	}
+	return result;
+}
+
+idx_t TableIndexList::GetNotLoadedSize(const NotLoadedMeasure measure) const {
+	annotated_lock_guard lock(index_entries_lock);
+	idx_t result = 0;
+	for (const auto &entry : index_entries) {
+		result += entry->GetNotLoadedSize(measure);
 	}
 	return result;
 }

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/constants.hpp"
+#include "duckdb/common/enums/index_removal_type.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -89,6 +90,8 @@ public:
 
 	//! Returns the in-memory size in bytes
 	idx_t GetInMemorySize() const;
+	//! Returns the size in bytes of the buffers that are on disk and not in memory, measured as asked for
+	idx_t GetNotLoadedSize(NotLoadedMeasure measure) const;
 	//! Returns the segment size.
 	inline idx_t GetSegmentSize() const {
 		return segment_size;

@@ -23,4 +23,12 @@ enum class IndexRemovalType {
 	DELETED_ROWS_IN_USE
 };
 
+//! How the part of an index that is on disk and not in memory is measured
+enum class NotLoadedMeasure {
+	//! By the size of all buffers of the index, an upper bound that needs no look at the buffers
+	ALL_BUFFERS,
+	//! By the size of the buffers that are not in memory, which looks at every buffer
+	NOT_LOADED_BUFFERS
+};
+
 } // namespace duckdb

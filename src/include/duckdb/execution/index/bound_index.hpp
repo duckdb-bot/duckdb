@@ -13,6 +13,8 @@
 
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/common/enums/index_constraint_type.hpp"
+#include "duckdb/common/enums/index_removal_type.hpp"
+#include "duckdb/execution/index/removal_load_state.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression.hpp"
@@ -173,6 +175,18 @@ public:
 	virtual idx_t GetInMemorySize(IndexLock &state) const DUCKDB_REQUIRES(state) = 0;
 	//! Returns the in-memory usage of the index
 	idx_t GetInMemorySize() const DUCKDB_EXCLUDES(lock);
+	//! Returns the size of the part of the index that is on disk and not in memory. The index lock must be held.
+	//! Zero unless an index type overrides it
+	virtual idx_t GetNotLoadedSize(IndexLock &state, NotLoadedMeasure measure) const DUCKDB_REQUIRES(state);
+	//! Obtains a lock and calls GetNotLoadedSize while holding that lock
+	idx_t GetNotLoadedSize(NotLoadedMeasure measure) const DUCKDB_EXCLUDES(lock);
+	//! Loads what a removal of these entries reads, without changing the index. The index lock must be held.
+	//! Unlike the removal this can fail and leave nothing behind. Does nothing unless an index type overrides it
+	virtual void LoadForRemoval(IndexLock &state, DataChunk &entries, Vector &row_identifiers,
+	                            RemovalLoadState &load_state) DUCKDB_REQUIRES(state);
+	//! Obtains a lock and calls LoadForRemoval while holding that lock
+	void LoadForRemoval(DataChunk &entries, Vector &row_identifiers, RemovalLoadState &load_state)
+	    DUCKDB_EXCLUDES(lock);
 
 	//! Returns the string representation of an index, or only traverses and verifies the index.
 	virtual void Verify(IndexLock &l) DUCKDB_REQUIRES(l) = 0;

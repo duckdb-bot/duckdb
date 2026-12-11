@@ -194,6 +194,26 @@ void UndoBuffer::Commit(UndoBuffer::IteratorState &iterator_state, CommitInfo &i
 	active_transaction_state = info.active_transactions;
 
 	CommitState state(transaction, info.commit_id, active_transaction_state, CommitMode::COMMIT);
+	if (info.has_deletes) {
+		// The removal of deleted rows from an index cannot stop half way. So where the parts of the indexes that are
+		// on disk may not fit into memory, what the removal reads of them is loaded before anything is committed.
+		// That runs within the memory limit, and a refusal leaves nothing to revert
+		// Both walks end at the first entry that the commit refuses, behind which it commits nothing
+		{
+			// the state of a walk keeps its last undo block pinned, so it ends before the indexes are loaded
+			IteratorState measure_state;
+			bool measuring = true;
+			IterateEntries(measure_state, [&](UndoFlags type, data_ptr_t data) {
+				measuring = measuring && state.MeasureEntry(type, data);
+			});
+		}
+		if (state.LoadsFirst()) {
+			IteratorState load_state;
+			bool loading = true;
+			IterateEntries(load_state,
+			               [&](UndoFlags type, data_ptr_t data) { loading = loading && state.LoadEntry(type, data); });
+		}
+	}
 	IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) { state.CommitEntry(type, data, info); });
 	state.Verify();
 }

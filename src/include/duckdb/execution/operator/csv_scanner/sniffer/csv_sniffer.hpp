@@ -134,6 +134,8 @@ private:
 	idx_t lines_sniffed;
 	//! Sets the result options
 	void SetResultOptions() const;
+	//! The first two steps of SniffCSV, the dialect of the best candidate is the dialect of the file after them
+	void SniffDialect();
 
 	//! ------------------------------------------------------//
 	//! ----------------- Dialect Detection ----------------- //

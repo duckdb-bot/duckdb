@@ -765,3 +765,31 @@ TEST_CASE("Planner extension hooks run for EXECUTE", "[api]") {
 	REQUIRE(execute_pre_binds == 1);
 	REQUIRE(post_binds == 2);
 }
+
+TEST_CASE("A prepared CREATE INDEX cannot hold a parameter in a key", "[api]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE x = 5"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (a INTEGER)"));
+
+	// A prepared statement gets the value of the variable as a supplied value when it is executed
+	auto with_variable = con.Prepare("CREATE UNIQUE INDEX i ON t ((a + $x))");
+	REQUIRE(with_variable->HasError());
+	REQUIRE(StringUtil::Contains(with_variable->GetError(), "parameters are not allowed in index expressions"));
+
+	// The same for a value that is given to the statement
+	auto with_value = con.Prepare("CREATE INDEX j ON t ((a + $1))");
+	REQUIRE(with_value->HasError());
+	REQUIRE(StringUtil::Contains(with_value->GetError(), "parameters are not allowed in index expressions"));
+	auto result = con.Query("CREATE INDEX k ON t ((a + $1))", 5);
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "parameters are not allowed in index expressions"));
+
+	result = con.Query("SELECT count(*) FROM duckdb_indexes()");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+
+	// A parameter outside the key is still taken
+	auto with_filter = con.Prepare("SELECT count(*) FROM t WHERE a + $x = 6");
+	REQUIRE(!with_filter->HasError());
+}

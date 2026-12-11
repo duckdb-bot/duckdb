@@ -1,0 +1,266 @@
+# name: test/sql/index/art/create_index_variable_parameter.test
+# description: An index key cannot hold a parameter, which would read a user variable or a value of one execution
+# group: [art]
+
+# The database of the last part is written with a vector size of 2048.
+require exact_vector_size 2048
+
+statement ok
+SET VARIABLE x = 5;
+
+statement ok
+ATTACH '{TEST_DIR}/create_index_variable_parameter.db' AS d;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER);
+
+# the parameter reads the variable as getvariable does, and a key cannot depend on a variable
+statement error
+CREATE UNIQUE INDEX i ON d.main.t ((a + $x));
+----
+parameters are not allowed in index expressions
+
+statement error
+CREATE UNIQUE INDEX i ON d.main.t ((a + getvariable('x')));
+----
+Index keys cannot contain expressions with side effects
+
+statement error
+CREATE INDEX i ON d.main.t ((CASE WHEN a > $x THEN 1 ELSE 0 END), (a * 2));
+----
+parameters are not allowed in index expressions
+
+# also through a generated column
+statement ok
+CREATE TABLE d.main.u (a INTEGER, g AS (a + $x));
+
+statement error
+CREATE UNIQUE INDEX i ON d.main.u (g);
+----
+parameters are not allowed in index expressions
+
+# also where a macro reads the parameter for its type alone, in the key and in a generated column
+statement ok
+CREATE MACRO create_index_parameter_typed(x INTEGER) AS 1, (x VARCHAR) AS 2;
+
+statement error
+CREATE UNIQUE INDEX i ON d.main.t ((a + create_index_parameter_typed($x)));
+----
+parameters are not allowed in index expressions
+
+statement ok
+CREATE TABLE d.main.w (a INTEGER, g AS (a + create_index_parameter_typed($x)));
+
+statement error
+CREATE UNIQUE INDEX i ON d.main.w (g);
+----
+parameters are not allowed in index expressions
+
+# and a subquery that a macro reads for its type, with a parameter and without one
+statement error
+CREATE INDEX i ON d.main.t ((a + create_index_parameter_typed((SELECT $x))));
+----
+cannot use subquery in index expressions
+
+statement error
+CREATE INDEX i ON d.main.t ((a + create_index_parameter_typed((SELECT 1))));
+----
+cannot use subquery in index expressions
+
+# and through the subquery of TRY, of which typeof keeps the type alone
+statement error
+CREATE INDEX i ON d.main.t ((a + length(typeof(TRY((SELECT $x))))));
+----
+cannot use subquery in index expressions
+
+statement ok
+DROP TABLE d.main.w;
+
+statement ok
+DROP MACRO create_index_parameter_typed;
+
+# a parameter without a value is refused before the key is bound, as it was
+statement error
+CREATE INDEX i ON d.main.t ((a + $create_index_no_such_variable));
+----
+Values were not provided
+
+statement error
+CREATE INDEX i ON d.main.t ((a + $1));
+----
+Values were not provided
+
+# a key without the parameter is created
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((a + 5));
+
+statement ok
+INSERT INTO d.main.t VALUES (1), (2);
+
+statement error
+INSERT INTO d.main.t VALUES (1);
+----
+Duplicate key
+
+# the parameter keeps its value of the query in other statements
+query I
+SELECT $x + 1;
+----
+6
+
+statement ok
+SET VARIABLE x = 6;
+
+query I
+SELECT $x + 1;
+----
+7
+
+query I
+SELECT count(*) FROM d.main.t WHERE a + $x = 7;
+----
+1
+
+statement ok
+DETACH d;
+
+# data/storage/index_key_variable_parameter.db.gz was written by a DuckDB without this check (v2.1.0-dev97351) at
+# storage version v2.0.0 while the variable x was 5. It holds a table t (a INTEGER) with the rows 1 and 2 and the
+# unique index i on (a + $x). The stored key is refused when the index is bound
+unzip data/storage/index_key_variable_parameter.db.gz {TEST_DIR}/index_key_variable_parameter.db
+
+statement ok
+ATTACH '{TEST_DIR}/index_key_variable_parameter.db' AS old;
+
+query I
+SELECT a FROM old.main.t ORDER BY a;
+----
+1
+2
+
+statement error
+INSERT INTO old.main.t VALUES (0);
+----
+parameters are not allowed in index expressions
+
+# a read binds the index as well when its filter reaches the scan, EXPLAIN ANALYZE keeps the optimizer in every config
+statement error
+EXPLAIN ANALYZE SELECT a FROM old.main.t WHERE a = 1;
+----
+parameters are not allowed in index expressions
+
+statement ok
+DETACH old;
+
+statement ok
+ATTACH '{TEST_DIR}/index_key_variable_parameter.db' AS old;
+
+# a DROP INDEX in the transaction of the refused write is undone with it, under the default invalidation policy,
+# which a test config overrides
+statement ok
+SET default_transaction_invalidation_policy='ALL_ERRORS_INVALIDATE_TRANSACTION';
+
+statement ok
+BEGIN;
+
+statement ok
+DROP INDEX old.main.i;
+
+statement error
+INSERT INTO old.main.t VALUES (0);
+----
+parameters are not allowed in index expressions
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM duckdb_indexes() WHERE database_name = 'old';
+----
+1
+
+# without the index the table takes rows again
+statement ok
+DROP INDEX old.main.i;
+
+statement ok
+INSERT INTO old.main.t VALUES (0);
+
+query I
+SELECT a FROM old.main.t ORDER BY a;
+----
+0
+1
+2
+
+statement ok
+DETACH old;
+
+# a parameter and a subquery in an argument that no bind reads have no effect on the key and are accepted as before
+statement ok
+CREATE MACRO create_index_parameter_first(x, y) AS x;
+
+statement ok
+ATTACH '{TEST_DIR}/create_index_variable_parameter_unread.db' AS e;
+
+statement ok
+CREATE TABLE e.main.t (a INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON e.main.t ((create_index_parameter_first(a, $x)));
+
+statement ok
+CREATE INDEX j ON e.main.t ((create_index_parameter_first(a, (SELECT 1))));
+
+statement ok
+INSERT INTO e.main.t VALUES (1), (2);
+
+statement ok
+DETACH e;
+
+statement ok
+SET VARIABLE x = 'another';
+
+statement ok
+ATTACH '{TEST_DIR}/create_index_variable_parameter_unread.db' AS e;
+
+statement error
+INSERT INTO e.main.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO e.main.t VALUES (3);
+
+statement ok
+DELETE FROM e.main.t WHERE a = 2;
+
+query I
+SELECT a FROM e.main.t ORDER BY a;
+----
+1
+3
+
+statement ok
+DETACH e;
+
+# a macro that replaces it and reads the argument makes the stored key of i bind the parameter, which is refused then
+statement ok
+CREATE OR REPLACE MACRO create_index_parameter_first(x, y) AS x + y;
+
+statement ok
+ATTACH '{TEST_DIR}/create_index_variable_parameter_unread.db' AS e;
+
+statement ok
+DROP INDEX e.main.j;
+
+statement error
+INSERT INTO e.main.t VALUES (4);
+----
+parameters are not allowed in index expressions
+
+statement ok
+DETACH e;
+
+statement ok
+DROP MACRO create_index_parameter_first;

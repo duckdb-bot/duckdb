@@ -442,9 +442,16 @@ static unique_ptr<ParsedExpression> GetGroupedCountStarArgument(BindContext &con
 	for (auto &column : columns) {
 		column = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, std::move(column));
 	}
+	unique_ptr<ParsedExpression> any_not_null;
+	if (columns.size() == 1) {
+		// a conjunction needs at least two children
+		any_not_null = std::move(columns[0]);
+	} else {
+		any_not_null = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(columns));
+	}
 	auto result = make_uniq<CaseExpression>();
 	CaseCheck check;
-	check.when_expr = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(columns));
+	check.when_expr = std::move(any_not_null);
 	check.then_expr = ConstantExpression::FromValue(Value::BIGINT(1));
 	result->CaseChecksMutable().push_back(std::move(check));
 	result->ElseMutable() = ConstantExpression::FromValue(Value());

@@ -1,0 +1,186 @@
+# name: test/sql/storage/refused_type_parameters_storage_version.test
+# description: A stored cast whose type refuses its parameters is a Binder Error that lists the constructors below storage v2.1.0
+# group: [storage]
+
+foreach version v1.0.0 v1.5.0 v2.0.0
+
+statement ok
+ATTACH '{TEST_DIR}/refused_type_parameters_{version}.db' AS old (STORAGE_VERSION '{version}');
+
+statement ok
+CREATE MACRO old.keep_one(x) AS 1;
+
+statement ok
+CREATE TABLE old.t (i INTEGER, m INTEGER);
+
+statement ok
+INSERT INTO old.t VALUES (1, 2);
+
+# the macro drops its argument, so only the check of the stored expression binds the target of the cast
+statement error
+ALTER TABLE old.t ALTER COLUMN m SET DEFAULT old.keep_one(1::DECIMAL(18.0, 3.0));
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*DECIMAL\(\).*
+
+statement error
+ALTER TABLE old.t ADD COLUMN c INTEGER DEFAULT old.keep_one(1::DECIMAL(18.0, 3.0));
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+statement error
+ALTER TABLE old.t ALTER COLUMN m SET DATA TYPE BIGINT USING m + old.keep_one(1::DECIMAL(18.0, 3.0));
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+statement error
+CREATE TABLE old.fresh (i INTEGER, d INTEGER DEFAULT old.keep_one(1::DECIMAL(18.0, 3.0)));
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+statement error
+CREATE TABLE old.fresh (i INTEGER, CHECK (i > old.keep_one(1::DECIMAL(18.0, 3.0))));
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+statement error
+CREATE TABLE old.fresh (i INTEGER, g INTEGER GENERATED ALWAYS AS (i + old.keep_one(1::DECIMAL(18.0, 3.0))));
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+# a refused type parameter that no macro hides
+statement error
+ALTER TABLE old.t ALTER COLUMN m SET DEFAULT 1::DECIMAL(18.0, 3.0);
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+statement error
+ALTER TABLE old.t ADD COLUMN c INTEGER DEFAULT 1::DECIMAL(18.0, 3.0);
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+# the database is usable after each of them and the table is as it was
+query II
+SELECT * FROM old.t;
+----
+1	2
+
+query TT
+SELECT column_name, column_default FROM duckdb_columns() WHERE database_name = 'old' AND table_name = 't' ORDER BY column_index;
+----
+i	NULL
+m	NULL
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'old';
+----
+1
+
+# views, macros and index expressions are checked while they are bound
+statement error
+CREATE VIEW old.v AS SELECT old.keep_one(1::DECIMAL(18.0, 3.0)) AS x;
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+statement error
+CREATE MACRO old.m2() AS old.keep_one(1::DECIMAL(18.0, 3.0));
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+statement error
+CREATE MACRO old.tm() AS TABLE SELECT old.keep_one(1::DECIMAL(18.0, 3.0)) AS x;
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+statement error
+CREATE INDEX ix ON old.t ((i + old.keep_one(1::DECIMAL(18.0, 3.0))));
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+# the target of the cast inside a nested type
+statement error
+CREATE VIEW old.v AS SELECT old.keep_one(NULL::STRUCT(a DECIMAL(18.0, 3.0))) AS x;
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+statement error
+CREATE VIEW old.v AS SELECT old.keep_one(NULL::DECIMAL(18.0, 3.0)[]) AS x;
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+statement error
+CREATE VIEW old.v AS SELECT old.keep_one(NULL::MAP(INTEGER, DECIMAL(18.0, 3.0))) AS x;
+----
+<REGEX>:Binder Error.*Type "DECIMAL" does not accept type parameters.*DECIMAL\(width UINTEGER, scale UINTEGER := 0\).*
+
+# the constructors of other types
+statement error
+CREATE VIEW old.v AS SELECT old.keep_one(NULL::VARCHAR(1, 2)) AS x;
+----
+<REGEX>:Binder Error.*Type "VARCHAR" does not accept type parameters.*VARCHAR\(length BIGINT\).*VARCHAR\(collation VARCHAR\).*VARCHAR\(\).*
+
+statement error
+CREATE VIEW old.v AS SELECT old.keep_one(NULL::FLOAT(1.5)) AS x;
+----
+<REGEX>:Binder Error.*Type "FLOAT" does not accept type parameters.*FLOAT\(precision BIGINT\).*FLOAT\(\).*
+
+statement error
+CREATE VIEW old.v AS SELECT old.keep_one(NULL::MAP(INTEGER)) AS x;
+----
+<REGEX>:Binder Error.*Type "MAP" does not accept type parameters.*MAP\(key TYPE, value TYPE\).*
+
+statement error
+CREATE VIEW old.v AS SELECT old.keep_one(NULL::ENUM(42)) AS x;
+----
+<REGEX>:Binder Error.*Type "ENUM" does not accept type parameters.*ENUM\(VARCHAR\.\.\.\).*
+
+statement error
+CREATE VIEW old.v AS SELECT old.keep_one(NULL::GEOMETRY(4326)) AS x;
+----
+<REGEX>:Binder Error.*Type "GEOMETRY" does not accept type parameters.*GEOMETRY\(crs VARCHAR\).*GEOMETRY\(\).*
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'old' AND NOT internal;
+----
+0
+
+# a cast that binds is stored
+statement ok
+ALTER TABLE old.t ALTER COLUMN m SET DEFAULT old.keep_one(1::DECIMAL(18, 3));
+
+statement ok
+INSERT INTO old.t (i) VALUES (3);
+
+query II
+SELECT * FROM old.t ORDER BY i;
+----
+1	2
+3	1
+
+statement ok
+DETACH old;
+
+endloop
+
+# the same bind writes the target of a cast for the storage versions before v2.0.0
+require json
+
+statement ok
+SET storage_compatibility_version = 'v1.5.0';
+
+query I
+SELECT json_serialize_sql('SELECT 1::DECIMAL(18.0, 3.0)')::JSON->>'error_type';
+----
+binder
+
+query I
+SELECT (json_serialize_sql('SELECT 1::DECIMAL(18.0, 3.0)')::JSON->>'error_message') LIKE '%DECIMAL(width UINTEGER, scale UINTEGER := 0)%';
+----
+true
+
+query I
+SELECT json_serialize_sql('SELECT 1::DECIMAL(18, 3)')::JSON->>'error';
+----
+false
+
+statement ok
+RESET storage_compatibility_version;

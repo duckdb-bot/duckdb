@@ -285,6 +285,9 @@ protected:
 	                                                    optional_ptr<ClientContext> checkpoint_context);
 
 private:
+	//! Returns true if a checkpoint that is not explicit would write an unbound index whose storage is the root block
+	//! pointer of an older file. No checkpoint writes that pointer, so the index would lose its data.
+	bool HasUnboundIndexWithOldStorage();
 	//! Returns false if the checkpoint must be skipped to keep buffered index replays.
 	bool BindIndexesForCheckpoint(optional_ptr<ClientContext> checkpoint_context, bool explicit_checkpoint);
 };

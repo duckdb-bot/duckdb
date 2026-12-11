@@ -128,6 +128,10 @@ BoundCastInfo CastFunctionSet::GetCastFunction(const LogicalType &source, const 
 		result.SetStatisticsCallback(CastStatistics::Propagate);
 		return result;
 	}
+	if (source.IsAggregateState() && target.IsAggregateState()) {
+		// the state of one aggregate is no state of another one, so only NULL converts
+		return DefaultCasts::TryVectorNullCast;
+	}
 	if (registration_probe) {
 		// VARIANT selects additional casts from runtime values.
 		registered_cast_found |=

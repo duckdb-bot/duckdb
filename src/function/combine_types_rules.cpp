@@ -11,8 +11,9 @@ namespace duckdb {
 // ===========================================
 static bool CombineNoAliasTypes(LogicalTypeResolver &logical_type_resolver, const LogicalType &left,
                                 const LogicalType &right, LogicalType &result) {
-	// a plain value cannot implicitly become an aggregate state
-	if (left.IsAggregateState() != right.IsAggregateState()) {
+	// a state only combines with a state of the same aggregate or a NULL, a plain value does not become one
+	bool has_null = left.id() == LogicalTypeId::SQLNULL || right.id() == LogicalTypeId::SQLNULL;
+	if ((left.IsAggregateState() || right.IsAggregateState()) && left != right && !has_null) {
 		return false;
 	}
 	// we always prefer aliased types

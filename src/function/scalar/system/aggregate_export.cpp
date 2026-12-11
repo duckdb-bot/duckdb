@@ -360,7 +360,7 @@ unique_ptr<ExportAggregateBindData> BindAggregateStateInternal(FunctionBinder &f
 	auto &context = function_binder.context;
 	auto &arg_return_type = arguments[0]->GetReturnType();
 	if (!arg_return_type.IsAggregateState()) {
-		throw BinderException("Can only %s %s, not AGGREGATE_STATE", function.GetName(), arg_return_type.ToString());
+		throw BinderException("Can only %s an aggregate state, not %s", function.GetName(), arg_return_type.ToString());
 	}
 	//
 	// now we can look up the function in the catalog again and bind it

@@ -390,24 +390,17 @@ idx_t MetadataBlock::FreeBlocksToInteger() {
 	return result;
 }
 
-vector<uint8_t> MetadataBlock::BlocksFromInteger(idx_t free_list) {
-	vector<uint8_t> blocks;
-	for (idx_t i = 64; i > 0; i--) {
+void MetadataBlock::FreeBlocksFromInteger(idx_t free_list) {
+	// room for every block comes first, so that the list is rebuilt in place and without an allocation from then on
+	free_blocks.reserve(MetadataManager::METADATA_BLOCK_COUNT);
+	free_blocks.clear();
+	for (idx_t i = MetadataManager::METADATA_BLOCK_COUNT; i > 0; i--) {
 		auto index = i - 1;
 		idx_t mask = idx_t(1) << index;
 		if (free_list & mask) {
-			blocks.push_back(UnsafeNumericCast<uint8_t>(index));
+			free_blocks.push_back(UnsafeNumericCast<uint8_t>(index));
 		}
 	}
-	return blocks;
-}
-
-void MetadataBlock::FreeBlocksFromInteger(idx_t free_list) {
-	free_blocks.clear();
-	if (free_list == 0) {
-		return;
-	}
-	free_blocks = BlocksFromInteger(free_list);
 }
 
 unordered_map<block_id_t, idx_t> MetadataManager::MarkBlocksAsModified(bool has_readers) {

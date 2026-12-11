@@ -52,12 +52,8 @@ PEGTransformerFactory::TransformSelectStatement(PEGTransformer &transformer,
 	return std::move(select_statement_internal);
 }
 
-static void PushSelectStatementInternalRemainder(GeneratedTransformProcess &process) {
+static void PushSelectStatementInternalBody(GeneratedTransformProcess &process) {
 	auto &list_pr = process.parse_result.Cast<ListParseResult>();
-	auto &result_modifiers_opt = list_pr.Child<OptionalParseResult>(2);
-	if (result_modifiers_opt.HasResult()) {
-		process.PushChild({result_modifiers_opt.GetResult()}, 2);
-	}
 	process.PushChild({list_pr.GetChild(1)}, 1);
 }
 
@@ -65,6 +61,8 @@ void PEGTransformerFactory::InitializeSelectStatementInternalTrampoline(PEGTrans
                                                                         GeneratedTransformProcess &process) {
 	auto &list_pr = process.parse_result.Cast<ListParseResult>();
 	process.ReserveChildSlots(3);
+	// the statement does not see the windows of the SELECT around it
+	transformer.window_clauses.emplace_back();
 	auto &with_clause_opt = list_pr.Child<OptionalParseResult>(0);
 	if (with_clause_opt.HasResult()) {
 		process.manual_state = 0;
@@ -72,7 +70,7 @@ void PEGTransformerFactory::InitializeSelectStatementInternalTrampoline(PEGTrans
 		return;
 	}
 	process.manual_state = 1;
-	PushSelectStatementInternalRemainder(process);
+	PushSelectStatementInternalBody(process);
 }
 
 arena_ptr<TransformResultValue>
@@ -84,9 +82,27 @@ PEGTransformerFactory::FinalizeSelectStatementInternalTrampoline(PEGTransformer 
 			transformer.stored_cte_map.push_back(cte_map);
 		}
 		process.manual_state = 1;
-		PushSelectStatementInternalRemainder(process);
+		PushSelectStatementInternalBody(process);
 		return nullptr;
 	}
+	if (process.manual_state == 1) {
+		// the result modifiers can name the windows that the body left, a set operation leaves none
+		D_ASSERT(!transformer.window_clauses.empty());
+		auto &scope = transformer.window_clauses.back();
+		std::swap(scope.definitions, scope.body_definitions);
+		process.manual_state = 2;
+		auto &list_pr = process.parse_result.Cast<ListParseResult>();
+		auto &result_modifiers_opt = list_pr.Child<OptionalParseResult>(2);
+		if (result_modifiers_opt.HasResult()) {
+			process.PushChild({result_modifiers_opt.GetResult()}, 2);
+			return nullptr;
+		}
+	}
+
+	// the windows stay behind for the statement around this one, in case this one stands in parentheses
+	D_ASSERT(!transformer.window_clauses.empty());
+	transformer.finished_statement_windows = std::move(transformer.window_clauses.back().definitions);
+	transformer.window_clauses.pop_back();
 
 	CommonTableExpressionMap cte_map;
 	if (process.child_results[0]) {
@@ -130,6 +146,10 @@ unique_ptr<SelectStatement> PEGTransformerFactory::TransformSelectSetOpChain(
 	if (!select_set_op_chain_tail) {
 		return select;
 	}
+	// a set operation has no windows of its own
+	if (!transformer.window_clauses.empty()) {
+		transformer.window_clauses.back().body_definitions.clear();
+	}
 	// the chain only extends the N-ary nodes it builds itself: an operand that already is a set operation was written
 	// in parentheses and resolves its own result type before the outer operation unifies over it
 	bool chain_node = false;
@@ -168,6 +188,10 @@ unique_ptr<SelectStatement> PEGTransformerFactory::TransformIntersectChain(
 	auto select = std::move(select_atom);
 	if (!intersect_chain_tail) {
 		return select;
+	}
+	// a set operation has no windows of its own
+	if (!transformer.window_clauses.empty()) {
+		transformer.window_clauses.back().body_definitions.clear();
 	}
 	for (auto &tail : *intersect_chain_tail) {
 		auto intersect_node = std::move(tail.first);
@@ -236,7 +260,7 @@ static void RegisterWindowClause(PEGTransformer &transformer, const Identifier &
 	if (transformer.window_clauses.empty()) {
 		throw InternalException("WINDOW clause registered outside of a SELECT");
 	}
-	auto &current_windows = transformer.window_clauses.back();
+	auto &current_windows = transformer.window_clauses.back().definitions;
 	auto it = current_windows.find(window_name);
 	if (it != current_windows.end()) {
 		throw ParserException("window %s is already defined", window_name);
@@ -318,7 +342,12 @@ PEGTransformerFactory::FinalizeSimpleSelectTrampoline(PEGTransformer &transforme
 	auto select_statement = make_uniq<SelectStatement>();
 	select_statement->node = std::move(select_node);
 	D_ASSERT(!transformer.window_clauses.empty());
+	auto select_windows = std::move(transformer.window_clauses.back().definitions);
 	transformer.window_clauses.pop_back();
+	if (!transformer.window_clauses.empty()) {
+		// the SELECT leaves its windows to its statement, whose result modifiers can name them
+		transformer.window_clauses.back().body_definitions = std::move(select_windows);
+	}
 	return transformer.MakeResult<unique_ptr<SelectStatement>>(std::move(select_statement));
 }
 
@@ -1222,6 +1251,10 @@ bool PEGTransformerFactory::TransformSampleRows(PEGTransformer &transformer) {
 unique_ptr<SelectStatement>
 PEGTransformerFactory::TransformSelectParens(PEGTransformer &transformer,
                                              unique_ptr<SelectStatement> select_statement_internal) {
+	if (!transformer.window_clauses.empty()) {
+		// the statement in the parentheses is the body of the statement around them, or one of its operands
+		transformer.window_clauses.back().body_definitions = std::move(transformer.finished_statement_windows);
+	}
 	return select_statement_internal;
 }
 

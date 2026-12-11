@@ -534,6 +534,14 @@ private:
 	vector<TransformStackFrame> frames;
 };
 
+//! The window definitions of a SELECT or of a select statement
+struct WindowDefinitionScope {
+	//! The definitions that a window name is looked up in
+	identifier_map_t<unique_ptr<WindowExpression>> definitions;
+	//! The definitions that the body of a statement left, which its result modifiers can name
+	identifier_map_t<unique_ptr<WindowExpression>> body_definitions;
+};
+
 class PEGTransformer {
 public:
 	PEGTransformer(ArenaAllocator &allocator, TokenIterator &token_iterator, ParserOptions &options_p,
@@ -657,7 +665,12 @@ public:
 	idx_t prepared_statement_parameter_index = 0;
 	PreparedParamType last_param_type = PreparedParamType::INVALID;
 
-	deque<identifier_map_t<unique_ptr<WindowExpression>>> window_clauses;
+	//! The window definitions in scope, one entry for each select statement and one on top of it for each of its
+	//! SELECTs while that SELECT is transformed. A name is looked up in the last entry only. A select rule that a
+	//! grammar extension uses outside a select statement has no entry of a statement below it.
+	deque<WindowDefinitionScope> window_clauses;
+	//! The window definitions of the select statement that was transformed last, for the parentheses around it
+	identifier_map_t<unique_ptr<WindowExpression>> finished_statement_windows;
 
 	vector<unique_ptr<CreatePivotEntry>> pivot_entries;
 	vector<reference<CommonTableExpressionMap>> stored_cte_map;

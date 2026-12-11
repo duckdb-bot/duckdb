@@ -133,9 +133,14 @@ static void BindOwner(CatalogEntryRetriever &retriever, ChangeOwnershipInfo &inf
 	auto default_schema = catalog.GetDefaultSchema();
 	if (!owner && info.owner.Path().size() == 1 && default_schema) {
 		// a bare name that no schema of the search path holds is looked up in the default schema
-		owner = retriever.GetEntry(catalog, *default_schema, table_lookup, OnEntryNotFound::RETURN_NULL);
+		owner = retriever.GetEntry(EntryLookupInfo(table_lookup, QualifiedName(catalog.GetName(), *default_schema,
+		                                                                       table_lookup.GetEntryIdentifier())),
+		                           OnEntryNotFound::RETURN_NULL);
 		if (!owner) {
-			owner = retriever.GetEntry(catalog, *default_schema, sequence_lookup, OnEntryNotFound::RETURN_NULL);
+			owner = retriever.GetEntry(
+			    EntryLookupInfo(sequence_lookup, QualifiedName(catalog.GetName(), *default_schema,
+			                                                   sequence_lookup.GetEntryIdentifier())),
+			    OnEntryNotFound::RETURN_NULL);
 		}
 	}
 	if (!owner) {

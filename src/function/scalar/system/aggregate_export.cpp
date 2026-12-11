@@ -509,6 +509,9 @@ unique_ptr<FunctionData> CombineAggrBind(BindAggregateFunctionInput &input) {
 	auto &arguments = input.GetArguments();
 
 	D_ASSERT(arguments.size() == 1 || arguments.size() == 2);
+	if (arguments[0]->GetReturnType().id() == LogicalTypeId::UNKNOWN) {
+		throw ParameterNotResolvedException();
+	}
 	auto function_binder = input.NestedFunctionBinder();
 	auto bind_data = BindAggregateStateInternal(function_binder, function, arguments);
 

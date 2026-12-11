@@ -1031,7 +1031,7 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 		                       measure_navigation, names);
 	}
 	if (!measure_navigation.empty()) {
-		SelectBinder navigation_binder(*define_binder, context, define_node);
+		MatchRecognizeStepBinder navigation_binder(*define_binder, context, define_node);
 		for (auto &expr : measure_navigation) {
 			auto column = expr->GetAlias().GetIdentifierName();
 			inputs.ProjectAs(navigation_binder.Bind(expr), column);

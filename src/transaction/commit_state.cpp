@@ -91,8 +91,28 @@ IndexDataRemover::IndexDataRemover(DuckTransaction &transaction_p, Context &cont
     : transaction(transaction_p), context(context), removal_type(removal_type) {
 }
 
+DataTable &IndexDataRemover::GetRemovalTable(DataTable &version_table) {
+	if (version_table.IsMainTable()) {
+		return version_table;
+	}
+	// The table was altered after the delete. Its versions share their indexes, and an index that was created
+	// since refers to the columns of a later version. So the rows are read through the last version that this
+	// transaction made of the table, which every index that the removal reaches fits
+	if (!altered_storages_read) {
+		altered_storages = transaction.GetAlteredTableStorages();
+		altered_storages_read = true;
+	}
+	reference<DataTable> removal_table = version_table;
+	auto entry = altered_storages.find(removal_table);
+	while (entry != altered_storages.end()) {
+		removal_table = entry->second;
+		entry = altered_storages.find(removal_table);
+	}
+	return removal_table.get();
+}
+
 bool IndexDataRemover::PushDelete(DeleteInfo &info) {
-	auto &version_table = info.table->GetStorage();
+	auto &version_table = GetRemovalTable(info.table->GetStorage());
 	if (!version_table.HasIndexes()) {
 		// this table has no indexes: no cleanup to be done
 		return false;

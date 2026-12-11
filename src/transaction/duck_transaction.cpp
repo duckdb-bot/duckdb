@@ -168,6 +168,10 @@ UndoBufferProperties DuckTransaction::GetUndoProperties() {
 	return properties;
 }
 
+reference_map_t<DataTable, reference<DataTable>> DuckTransaction::GetAlteredTableStorages() {
+	return undo_buffer.GetAlteredTableStorages();
+}
+
 bool DuckTransaction::AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties) {
 	if (is_checkpoint_transaction) {
 		return false;

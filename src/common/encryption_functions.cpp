@@ -1,8 +1,12 @@
+#include "duckdb/common/error_data.hpp"
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/encryption_key_manager.hpp"
 #include "duckdb/common/encryption_functions.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/valid_checker.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/storage_info.hpp"
@@ -152,6 +156,32 @@ void EncryptionEngine::DecryptBlock(AttachedDatabase &attached_db, const string 
 	encryption_state->Finalize(internal_buffer + delta, 0, tag.data(), tag.size());
 }
 
+//! Raises the fatal error for a temporary buffer that is left with changed contents. The buffer can belong to any
+//! attached database, so the whole instance is invalid from here on, also when the error cannot be built. Nothing
+//! but a fatal error or a failed allocation leaves this function
+[[noreturn]] static void ThrowTemporaryBufferLost(DatabaseInstance &db, const char *what, std::exception &ex) {
+	ValidChecker::Invalidate(db, string());
+	try {
+		string reason;
+		try {
+			reason = ErrorData(ex).RawMessage();
+		} catch (std::bad_alloc &) {
+			throw;
+		} catch (...) {
+			// the message cannot be read as one of our errors, so it goes into the fatal error as it is
+			reason = ex.what();
+		}
+		auto message = StringUtil::Format("%s: %s", what, reason);
+		ValidChecker::Invalidate(db, message);
+		throw FatalException("%s", message);
+	} catch (FatalException &) {
+		throw;
+	} catch (...) {
+		// building the fatal error failed, which only an allocation can do, whatever error reports it
+		throw std::bad_alloc();
+	}
+}
+
 void EncryptionEngine::EncryptTemporaryBuffer(DatabaseInstance &db, data_ptr_t buffer, idx_t buffer_size,
                                               data_ptr_t metadata) {
 	if (!ContainsKey(db, "temp_key")) {
@@ -178,15 +208,19 @@ void EncryptionEngine::EncryptTemporaryBuffer(DatabaseInstance &db, data_ptr_t b
 	memcpy(metadata, nonce.data(), nonce.size());
 	encryption_state->InitializeEncryption(nonce, temp_key);
 
-	auto aes_res = encryption_state->Process(buffer, buffer_size, buffer, buffer_size);
+	try {
+		auto aes_res = encryption_state->Process(buffer, buffer_size, buffer, buffer_size);
 
-	if (aes_res != buffer_size) {
-		throw IOException("Temporary buffer encryption failure: in- and output size differ (%llu/%llu)", buffer_size,
-		                  aes_res);
+		if (aes_res != buffer_size) {
+			throw IOException("in- and output size differ (%llu/%llu)", buffer_size, aes_res);
+		}
+
+		//! Finalize and extract the tag
+		encryption_state->Finalize(buffer, 0, tag.data(), tag.size());
+	} catch (std::exception &ex) {
+		// the buffer may be partly encrypted by now, and there is no tag to decrypt it with
+		ThrowTemporaryBufferLost(db, "Temporary buffer encryption failure", ex);
 	}
-
-	//! Finalize and extract the tag
-	encryption_state->Finalize(buffer, 0, tag.data(), tag.size());
 
 	//! store the generated tag after consequetively the nonce
 	memcpy(metadata + nonce.size(), tag.data(), tag.size());
@@ -226,6 +260,16 @@ void EncryptionEngine::DecryptTemporaryBuffer(DatabaseInstance &db, data_ptr_t b
 	auto encryption_state = encryption_util->CreateEncryptionState(std::move(state_metadata));
 
 	DecryptBuffer(*encryption_state, temp_key, buffer, buffer_size, metadata);
+}
+
+void EncryptionEngine::RestoreTemporaryBuffer(DatabaseInstance &db, data_ptr_t buffer, idx_t buffer_size,
+                                              data_ptr_t metadata) {
+	try {
+		DecryptTemporaryBuffer(db, buffer, buffer_size, metadata);
+	} catch (std::exception &ex) {
+		// the buffer stays in use with contents that nothing can read
+		ThrowTemporaryBufferLost(db, "Failed to restore a temporary buffer that was encrypted in place", ex);
+	}
 }
 
 } // namespace duckdb

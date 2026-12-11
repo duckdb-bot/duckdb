@@ -2341,11 +2341,23 @@ void ColumnDataCollection::ResetForReuse() {
 	allocator->ResetPreserveLastBlock();
 }
 
-struct ValueResultEquals {
-	bool operator()(const Value &a, const Value &b) const {
-		return Value::DefaultValuesAreEqual(a, b);
+static hash_t RowResultHash(const vector<Value> &row) {
+	hash_t result = 0;
+	for (auto &value : row) {
+		// the position of a value counts, so that rows of repeated values do not all hash alike
+		result = result * 0x9E3779B97F4A7C15ULL + value.Hash();
 	}
-};
+	return result;
+}
+
+static bool RowResultEquals(const vector<Value> &a, const vector<Value> &b) {
+	for (idx_t c = 0; c < a.size(); c++) {
+		if (!Value::DefaultValuesAreEqual(a[c], b[c])) {
+			return false;
+		}
+	}
+	return true;
+}
 
 bool ColumnDataCollection::ResultEquals(const ColumnDataCollection &left, const ColumnDataCollection &right,
                                         string &error_message, bool ordered) {
@@ -2379,29 +2391,47 @@ bool ColumnDataCollection::ResultEquals(const ColumnDataCollection &left, const 
 		}
 	}
 	if (!error_message.empty()) {
-		// do an unordered comparison
-		bool found_all = true;
-		for (idx_t c = 0; c < left.ColumnCount(); c++) {
-			std::unordered_multiset<Value, ValueHashFunction, ValueResultEquals> lvalues;
-			for (idx_t r = 0; r < left.Count(); r++) {
-				auto lvalue = left_rows.GetValue(c, r);
-				lvalues.insert(lvalue);
+		// do an unordered comparison of whole rows, so that the values of a row stay together
+		const idx_t row_count = left.Count();
+		const idx_t column_count = left.ColumnCount();
+		vector<vector<Value>> lrows(row_count);
+		std::unordered_multimap<hash_t, idx_t> lrows_by_hash;
+		for (idx_t r = 0; r < row_count; r++) {
+			for (idx_t c = 0; c < column_count; c++) {
+				lrows[r].push_back(left_rows.GetValue(c, r));
 			}
-			for (idx_t r = 0; r < right.Count(); r++) {
-				auto rvalue = right_rows.GetValue(c, r);
-				auto entry = lvalues.find(rvalue);
-				if (entry == lvalues.end()) {
-					found_all = false;
-					break;
-				}
-				lvalues.erase(entry);
+			lrows_by_hash.emplace(RowResultHash(lrows[r]), r);
+		}
+		// rows that hash alike are paired first
+		vector<vector<Value>> unmatched;
+		for (idx_t r = 0; r < row_count; r++) {
+			vector<Value> rrow;
+			for (idx_t c = 0; c < column_count; c++) {
+				rrow.push_back(right_rows.GetValue(c, r));
 			}
-			if (!found_all) {
-				break;
+			// rows with one hash follow each other, and the first equal one is taken without a look at the others
+			auto hash = RowResultHash(rrow);
+			auto entry = lrows_by_hash.find(hash);
+			auto end = lrows_by_hash.end();
+			while (entry != end && entry->first == hash && !RowResultEquals(lrows[entry->second], rrow)) {
+				entry++;
+			}
+			if (entry == end || entry->first != hash) {
+				unmatched.push_back(std::move(rrow));
+			} else {
+				lrows_by_hash.erase(entry);
 			}
 		}
-		if (!found_all) {
-			return false;
+		// equal values need not hash alike, so the remaining rows are searched one by one
+		for (auto &rrow : unmatched) {
+			auto entry = lrows_by_hash.begin();
+			while (entry != lrows_by_hash.end() && !RowResultEquals(lrows[entry->second], rrow)) {
+				entry++;
+			}
+			if (entry == lrows_by_hash.end()) {
+				return false;
+			}
+			lrows_by_hash.erase(entry);
 		}
 		error_message = string();
 	}

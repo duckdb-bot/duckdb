@@ -184,6 +184,10 @@ public:
 	void CheckBoundEmptyMemberNamesAreSupported(const Binder &binder) const;
 	//! Throws the error for an empty name in a stored expression this version cannot store
 	void ThrowEmptyMemberNamesNotSupported() const;
+	//! Throws when an entry that is about to be stored (a view, a macro or a trigger) holds a clause that the releases
+	//! reading this storage version do not have, what the file already holds is loaded and replayed as it is
+	//! The info is the one that is written for the entry
+	void CheckStoredEntryIsSupported(const CreateInfo &info) const;
 	bool CompressionIsEnabled() const {
 		return storage_options.compress_in_memory == CompressInMemory::COMPRESS;
 	}

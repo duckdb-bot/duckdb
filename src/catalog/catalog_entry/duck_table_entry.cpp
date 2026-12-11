@@ -1597,7 +1597,13 @@ optional_ptr<CatalogEntry> DuckTableEntry::CreateTrigger(CatalogTransaction tran
 		if (old_entry) {
 			return nullptr;
 		}
-	} else if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
+	}
+	auto &attached = catalog.GetAttached();
+	if (attached.HasStorageManager()) {
+		// the action of a trigger is written to the catalog
+		attached.GetStorageManager().CheckStoredEntryIsSupported(*trigger->GetInfo());
+	}
+	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		auto old_entry = triggers->GetEntry(transaction, entry_name);
 		if (old_entry) {
 			triggers->DropEntry(transaction, entry_name, false);

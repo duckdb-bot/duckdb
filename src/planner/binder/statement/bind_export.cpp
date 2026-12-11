@@ -247,6 +247,16 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	// gather a list of all the tables
 	string catalog = stmt.database;
 	catalog_entry_vector_t tables;
+	if (!IsInvalidCatalog(catalog)) {
+		// the entries of these two catalogs are never exported, so an export of one of them would be empty
+		auto &source_catalog = Catalog::GetCatalog(context, Identifier(catalog));
+		if (source_catalog.IsSystemCatalog()) {
+			throw BinderException("Cannot export the system catalog");
+		}
+		if (source_catalog.IsTemporaryCatalog()) {
+			throw BinderException("Cannot export the temporary catalog");
+		}
+	}
 	auto schemas = Catalog::GetSchemas(context, catalog);
 	for (auto &schema : schemas) {
 		auto &schema_entry = schema.get();

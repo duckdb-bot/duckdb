@@ -119,7 +119,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, ColumnDefinition
 	local_storage.AddColumn(context, parent, *this, new_column, default_executor);
 
 	// this table replaces the previous table, hence the parent is no longer the root DataTable
-	parent.version = DataTableVersion::ALTERED;
+	parent.SetAsAltered();
 }
 
 DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_column)
@@ -165,7 +165,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_co
 	local_storage.DropColumn(context, parent, *this, removed_column);
 
 	// this table replaces the previous table, hence the parent is no longer the root DataTable
-	parent.version = DataTableVersion::ALTERED;
+	parent.SetAsAltered();
 }
 
 DataTable::DataTable(ClientContext &context, DataTable &parent, BoundConstraint &constraint,
@@ -197,7 +197,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, BoundConstraint 
 		}
 	}
 	local_storage.MoveStorage(context, parent, *this);
-	parent.version = DataTableVersion::ALTERED;
+	parent.SetAsAltered();
 }
 
 DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_idx, const LogicalType &target_type,
@@ -231,8 +231,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
 	// the column that had its type changed will have the new statistics computed during conversion
 	// mark the parent altered before reading, so a concurrent modification conflicts instead of
 	// being dropped by the rewrite
-	auto previous_version = parent.version.load();
-	parent.version = DataTableVersion::ALTERED;
+	auto marked_parent = parent.SetAsAltered();
 	try {
 		// read at the commits seen so far, not at this transaction's older snapshot
 		auto &transaction_manager = DuckTransactionManager::Get(db);
@@ -249,8 +248,11 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
 			VerifyNewConstraint(context, local_storage, *this, *constraint_to_verify);
 		}
 	} catch (...) {
-		// nothing reached the catalog, so no undo entry will restore the parent
-		parent.version = previous_version;
+		// nothing reached the catalog, so no undo entry will restore the parent. Take back our own mark only
+		if (marked_parent) {
+			auto altered = DataTableVersion::ALTERED;
+			parent.version.compare_exchange_strong(altered, DataTableVersion::MAIN_TABLE);
+		}
 		throw;
 	}
 }
@@ -1013,6 +1015,7 @@ string DataTable::TableModification() const {
 	case DataTableVersion::MAIN_TABLE:
 		return "no changes";
 	case DataTableVersion::ALTERED:
+	case DataTableVersion::REVERTED:
 		return "altered";
 	case DataTableVersion::DROPPED:
 		return "dropped";
@@ -1354,7 +1357,6 @@ void DataTable::CommitAppend(transaction_t commit_id, idx_t row_start, idx_t cou
 }
 
 void DataTable::RevertAppendInternal(idx_t start_row) {
-	D_ASSERT(IsMainTable());
 	// revert appends made to row_groups
 	row_groups->RevertAppendInternal(start_row);
 }
@@ -1390,11 +1392,10 @@ void DataTable::RevertAppend(DuckTransaction &transaction, idx_t start_row, idx_
 	info->indexes.VerifyBuffers();
 #endif
 
-	if (!IsMainTable()) {
-		//! The table was altered by another transaction since we staged our commit, revert it
-		//! Causing the commit of the other transaction to fail
-		version = DataTableVersion::MAIN_TABLE;
-	}
+	// A table that was altered since we staged our commit has a new version that holds the rows we revert.
+	// Mark it, so that the alteration cannot commit. The table stays closed for writes until the alteration ends
+	auto altered = DataTableVersion::ALTERED;
+	version.compare_exchange_strong(altered, DataTableVersion::REVERTED);
 	// revert the data table append
 	RevertAppendInternal(start_row);
 }

@@ -66,7 +66,8 @@ class CommitDropState;
 enum class DataTableVersion {
 	MAIN_TABLE, // this is the newest version of the table - it has not been altered or dropped
 	ALTERED,    // this table has been altered
-	DROPPED     // this table has been dropped
+	DROPPED,    // this table has been dropped
+	REVERTED    // this table has been altered, and rows that the new version was built on were reverted since
 };
 
 //! DataTable represents a physical table on disk
@@ -229,6 +230,15 @@ public:
 
 	bool IsMainTable() const {
 		return this->version == DataTableVersion::MAIN_TABLE;
+	}
+	//! Marks the main table as altered, and returns whether it was the main table. A reverted table stays reverted
+	bool SetAsAltered() {
+		auto main_table = DataTableVersion::MAIN_TABLE;
+		return this->version.compare_exchange_strong(main_table, DataTableVersion::ALTERED);
+	}
+	//! Whether rows of this table were reverted after it was altered. The alteration cannot be committed
+	bool IsReverted() const {
+		return this->version == DataTableVersion::REVERTED;
 	}
 	bool IsRoot() const {
 		return IsMainTable();

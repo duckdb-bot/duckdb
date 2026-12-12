@@ -308,7 +308,8 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 		if (old_entry.type == CatalogType::TABLE_ENTRY && new_entry.type == CatalogType::TABLE_ENTRY) {
 			auto &old_storage = old_entry.Cast<DuckTableEntry>().GetStorage();
 			auto &new_storage = new_entry.Cast<DuckTableEntry>().GetStorage();
-			if (!RefersToSameObject(old_storage, new_storage) && old_storage.IsMainTable()) {
+			if (!RefersToSameObject(old_storage, new_storage) &&
+			    (old_storage.IsMainTable() || old_storage.IsReverted())) {
 				throw TransactionException("Failed to alter table %s because the underlying table state was "
 				                           "reverted by a concurrent transaction",
 				                           old_entry.name);

@@ -478,3 +478,27 @@ SELECT count(*) FROM read_csv('{TEST_DIR}/comment_behind_carriage_return_one_col
 endloop
 
 endloop
+
+# a last row without a line break that misses a column keeps the value before its comment where a buffer ends in the comment
+statement ok
+COPY (SELECT E'a,b,c\n1,2,3\n4,5#zz'::BLOB) TO '{TEST_DIR}/missing_column_comment_eof.csv' (FORMAT BLOB);
+
+foreach parallel false true
+
+# the comment starts at the last byte of a buffer at 8 and 16, its second byte is the last byte of a buffer at 17
+foreach buffer_size 8 16 17
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/missing_column_comment_eof.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, comment = '#', buffer_size = {buffer_size}, parallel = {parallel});
+----
+Expected Number of Columns: 3 Found: 2
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/missing_column_comment_eof.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, comment = '#', null_padding = true, buffer_size = {buffer_size}, parallel = {parallel});
+----
+1	2	3
+4	5	NULL
+
+endloop
+
+endloop

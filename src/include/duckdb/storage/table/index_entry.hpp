@@ -242,6 +242,19 @@ public:
 	bool AddedBefore(VisibilityBound bound) const {
 		return last_commit < bound;
 	}
+	//! The generation of the table version that added the index, 0 for an index that was loaded with its table
+	idx_t GetTableGeneration() const {
+		return table_generation;
+	}
+	//! Whether the index was added on a later version of the table than the one of this generation, which has
+	//! other columns. Without a generation no index is left out
+	bool AddedOnLaterVersion(optional_idx generation) const {
+		return generation.IsValid() && table_generation > generation.GetIndex();
+	}
+	//! Set by the index list before it adds the entry
+	void SetTableGeneration(idx_t generation) {
+		table_generation = generation;
+	}
 
 private:
 	template <class>
@@ -273,6 +286,8 @@ private:
 	atomic<bool> building;
 	//! The transaction building the index (0 if not built in place)
 	const transaction_t build_transaction;
+	//! The generation of the table version that added the index
+	idx_t table_generation = 0;
 	//! The rows appended or removed since the last TakeBuildDeltas()
 	idx_t build_changed_rows = 0;
 	//! The first error a commit hit while writing the deltas of a building entry: fails the build, not the commit

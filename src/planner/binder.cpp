@@ -575,11 +575,9 @@ void Binder::BindDeleteIndexColumns(TableCatalogEntry &table, LogicalGet &get, v
 	// This is a sparse mapping - only indexed columns have valid indices.
 	// Used when DELETE has no RETURNING but table has unique indexes.
 	auto &storage = table.GetStorage();
-	auto &info = storage.GetDataTableInfo();
-	auto &indexes = info->GetIndexes();
 
 	// Collect column IDs from unique indexes
-	auto indexed_column_ids = indexes.GetUniqueIndexColumns();
+	auto indexed_column_ids = storage.GetUniqueIndexColumns();
 
 	if (indexed_column_ids.empty()) {
 		return;

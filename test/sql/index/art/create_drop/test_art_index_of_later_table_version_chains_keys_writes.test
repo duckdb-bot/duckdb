@@ -1,0 +1,339 @@
+# name: test/sql/index/art/create_drop/test_art_index_of_later_table_version_chains_keys_writes.test
+# description: Chains of table versions, added keys and writes of an older snapshot behind an index of a later version
+# group: [create_drop]
+
+# the index is two versions later than the snapshot, ADD COLUMN, DROP COLUMN and CREATE INDEX in one transaction
+statement ok
+CREATE TABLE ch (a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO ch VALUES (1, 20), (2, 10), (3, 30);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM ch;
+----
+3
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE ch ADD COLUMN c INTEGER DEFAULT 10;
+
+statement ok
+ALTER TABLE ch DROP COLUMN b;
+
+statement ok
+CREATE INDEX chc ON ch(c);
+
+statement ok
+COMMIT;
+
+query II con_old
+SELECT a, b FROM ch WHERE b = 20;
+----
+1	20
+
+query II con_old
+SELECT a, b FROM ch WHERE b = 30;
+----
+3	30
+
+statement ok con_old
+COMMIT;
+
+# the snapshot holds the committed second version, the index is of the third
+statement ok
+CREATE TABLE cc (a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO cc VALUES (1, 20), (2, 10), (3, 30);
+
+statement ok
+ALTER TABLE cc ADD COLUMN c INTEGER DEFAULT 10;
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM cc;
+----
+3
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE cc DROP COLUMN b;
+
+statement ok
+CREATE INDEX ccc ON cc(c);
+
+statement ok
+COMMIT;
+
+query III con_old
+SELECT a, b, c FROM cc WHERE b = 20;
+----
+1	20	10
+
+statement ok con_old
+COMMIT;
+
+# the index of a PRIMARY KEY that is added on a column of the same transaction
+statement ok
+CREATE TABLE kc (k INTEGER, v BIGINT);
+
+statement ok
+INSERT INTO kc VALUES (5, 5), (6, 6);
+
+statement ok
+DELETE FROM kc WHERE k = 6;
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM kc;
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE kc ADD COLUMN c BIGINT DEFAULT 7;
+
+statement ok
+ALTER TABLE kc ADD PRIMARY KEY (c);
+
+statement ok
+COMMIT;
+
+query I con_old
+SELECT k FROM kc WHERE v = 5;
+----
+5
+
+statement ok con_old
+COMMIT;
+
+# the index of a PRIMARY KEY that is added behind DROP COLUMN in one transaction
+statement ok
+CREATE TABLE kd (a INTEGER, b INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO kd VALUES (1, 20, 10), (2, 10, 20), (3, 30, 30);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM kd;
+----
+3
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE kd DROP COLUMN b;
+
+statement ok
+ALTER TABLE kd ADD PRIMARY KEY (c);
+
+statement ok
+COMMIT;
+
+query III con_old
+SELECT a, b, c FROM kd WHERE b = 10;
+----
+2	10	20
+
+statement ok con_old
+COMMIT;
+
+# an expression index on a column that the same transaction added
+statement ok
+CREATE TABLE ex (k INTEGER, v BIGINT);
+
+statement ok
+INSERT INTO ex SELECT i, i FROM range(100) t(i);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM ex;
+----
+100
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE ex ADD COLUMN c BIGINT DEFAULT 7;
+
+statement ok
+CREATE INDEX exc ON ex((c + 1));
+
+statement ok
+COMMIT;
+
+query I con_old
+SELECT k FROM ex WHERE v = 5;
+----
+5
+
+statement ok con_old
+COMMIT;
+
+# a DELETE of the older snapshot behind ADD COLUMN and CREATE INDEX finds its row
+statement ok
+CREATE TABLE da (k INTEGER, v BIGINT);
+
+statement ok
+INSERT INTO da SELECT i, i FROM range(100) t(i);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM da;
+----
+100
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE da ADD COLUMN c BIGINT DEFAULT 7;
+
+statement ok
+CREATE INDEX dac ON da(c);
+
+statement ok
+COMMIT;
+
+query I con_old
+DELETE FROM da WHERE v = 5;
+----
+1
+
+statement ok con_old
+ROLLBACK;
+
+# a DELETE of the older snapshot behind DROP COLUMN finds its row, and its commit is refused
+statement ok
+CREATE TABLE de (a INTEGER, b INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO de VALUES (1, 20, 10), (2, 10, 20), (3, 30, 30);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM de;
+----
+3
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE de DROP COLUMN b;
+
+statement ok
+CREATE INDEX dec ON de(c);
+
+statement ok
+COMMIT;
+
+query I con_old
+DELETE FROM de WHERE b = 10;
+----
+1
+
+statement error con_old
+COMMIT;
+----
+<REGEX>:.*another transaction has altered this table.*
+
+# an UPDATE of the older snapshot finds its row and is refused as a write to an altered table
+statement ok
+CREATE TABLE up (a INTEGER, b INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO up VALUES (1, 20, 10), (2, 10, 20), (3, 30, 30);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM up;
+----
+3
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE up DROP COLUMN b;
+
+statement ok
+CREATE INDEX upc ON up(c);
+
+statement ok
+COMMIT;
+
+statement error con_old
+UPDATE up SET a = a + 100 WHERE b = 10;
+----
+<REGEX>:.*Transaction conflict.*has been altered.*
+
+statement ok con_old
+ROLLBACK;
+
+# an older snapshot reads through an index behind RENAME COLUMN of the same transaction
+statement ok
+CREATE TABLE rn (a INTEGER, b INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO rn SELECT i, i * 2, i * 3 FROM range(1000) t(i);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM rn;
+----
+1000
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE rn RENAME COLUMN b TO bb;
+
+statement ok
+CREATE INDEX rnb ON rn(bb);
+
+statement ok
+COMMIT;
+
+query III con_old
+SELECT a, b, c FROM rn WHERE b = 20;
+----
+10	20	30
+
+query II con_old
+EXPLAIN ANALYZE SELECT a FROM rn WHERE b = 20;
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+statement ok con_old
+COMMIT;

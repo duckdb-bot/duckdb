@@ -21,8 +21,12 @@ namespace {
 struct StateCounts : public AggregateFunctionInfo {
 	atomic<idx_t> initialized {0};
 	atomic<idx_t> destroyed {0};
+	//! The finalize states that the aggregate was asked to make
+	atomic<idx_t> finalize_states {0};
 	//! Whether the finalize state of the aggregate refuses to be made while states are live
 	atomic<bool> refuse_finalize_state {false};
+	//! The request for a finalize state from which on every request is refused, counted from one, or zero for none
+	atomic<idx_t> refuse_from_request {0};
 };
 
 struct CountedSumState {
@@ -84,7 +88,12 @@ void CountedSumDestroy(Vector &, AggregateInputData &input, idx_t count) {
 unique_ptr<FunctionLocalState> CountedSumFinalizeState(const BoundAggregateFunction &function,
                                                        optional_ptr<const FunctionData>) {
 	auto &counts = GetCounts(function);
+	const idx_t request = ++counts.finalize_states;
 	if (counts.refuse_finalize_state && counts.initialized.load() > counts.destroyed.load()) {
+		throw InvalidInputException("counted_sum refuses to make its finalize state");
+	}
+	const idx_t refuse_from = counts.refuse_from_request.load();
+	if (refuse_from != 0 && request >= refuse_from) {
 		throw InvalidInputException("counted_sum refuses to make its finalize state");
 	}
 	return make_uniq<FunctionLocalState>();
@@ -101,6 +110,27 @@ shared_ptr<StateCounts> RegisterCountedSum(Connection &con) {
 	con.context->RunFunctionInTransaction(
 	    [&]() { Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, info); });
 	return counts;
+}
+
+//! Runs a query whose finalize states are refused after the first accepted_states, then the same query unhindered
+void RequireCleanupAfterRefusal(Connection &con, StateCounts &counts, const string &query,
+                                const duckdb::vector<Value> &rows, idx_t accepted_states = 0) {
+	CAPTURE(query);
+	// the states of the query exist when a finalize state is refused, and destroying them may not ask for one again
+	const auto initialized_before = counts.initialized.load();
+	counts.refuse_from_request = counts.finalize_states.load() + accepted_states + 1;
+	auto result = con.Query(query);
+	counts.refuse_from_request = 0;
+	REQUIRE(result->HasError());
+	REQUIRE_THAT(result->GetError(), Catch::Contains("counted_sum refuses to make its finalize state"));
+	REQUIRE(counts.initialized.load() > initialized_before);
+	REQUIRE(counts.destroyed.load() == counts.initialized.load());
+
+	// the same query works once every finalize state can be made
+	result = con.Query(query);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, rows));
+	REQUIRE(counts.destroyed.load() == counts.initialized.load());
 }
 
 } // namespace
@@ -180,7 +210,7 @@ TEST_CASE("A window aggregate destroys its states when the finalize state cannot
 		auto result = con.Query(form.query);
 		REQUIRE(result->HasError());
 		REQUIRE_THAT(result->GetError(), Catch::Contains("counted_sum refuses to make its finalize state"));
-		REQUIRE(counts->initialized.load() >= initialized_before + 8);
+		REQUIRE(counts->initialized.load() > initialized_before);
 		REQUIRE(counts->destroyed.load() == counts->initialized.load());
 
 		// the same query works once the finalize state can be made
@@ -190,4 +220,116 @@ TEST_CASE("A window aggregate destroys its states when the finalize state cannot
 		REQUIRE(CHECK_COLUMN(result, 0, form.sums));
 		REQUIRE(counts->destroyed.load() == counts->initialized.load());
 	}
+}
+
+TEST_CASE("A segment tree destroys both parts of an EXCLUDE frame when the finalize state cannot be made",
+          "[api][window]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto counts = RegisterCountedSum(con);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers AS SELECT 1 AS p, i, i % 4 AS x FROM range(8) t(i)"));
+	// the excluded row splits each frame in two parts, and the states of the right part are destroyed for every chunk
+	RequireCleanupAfterRefusal(con, *counts,
+	                           "SELECT counted_sum(x) OVER (PARTITION BY p ORDER BY i ROWS BETWEEN 1 PRECEDING AND 1 "
+	                           "FOLLOWING EXCLUDE CURRENT ROW) FROM numbers ORDER BY i",
+	                           {1, 2, 4, 2, 4, 2, 4, 2});
+}
+
+TEST_CASE("An EXCLUDE frame asks for as many finalize states as the same frame without it", "[api][window]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto counts = RegisterCountedSum(con);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers AS SELECT 1 AS p, i, i % 4 AS x FROM range(8) t(i)"));
+	const string frame = "PARTITION BY p ORDER BY i ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING";
+
+	auto states_before = counts->finalize_states.load();
+	auto result = con.Query("SELECT counted_sum(x) OVER (" + frame + ") FROM numbers ORDER BY i");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 3, 6, 5, 4, 3, 6, 5}));
+	const auto plain_states = counts->finalize_states.load() - states_before;
+	REQUIRE(plain_states > 0);
+
+	// destroying the states of the right part after every chunk needs no finalize state of its own
+	states_before = counts->finalize_states.load();
+	result = con.Query("SELECT counted_sum(x) OVER (" + frame + " EXCLUDE CURRENT ROW) FROM numbers ORDER BY i");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2, 4, 2, 4, 2, 4, 2}));
+	REQUIRE(counts->finalize_states.load() - states_before == plain_states);
+	REQUIRE(counts->destroyed.load() == counts->initialized.load());
+}
+
+TEST_CASE("A naive window aggregate over a sorted argument destroys its states when the finalize state cannot be made",
+          "[api][window]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto counts = RegisterCountedSum(con);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers AS SELECT 1 AS p, i, i % 4 AS x FROM range(8) t(i)"));
+	// an argument order that the window order does not give goes to the naive aggregator, also without DISTINCT
+	RequireCleanupAfterRefusal(con, *counts,
+	                           "SELECT counted_sum(x ORDER BY x DESC) OVER (PARTITION BY p ORDER BY i ROWS BETWEEN 1 "
+	                           "PRECEDING AND CURRENT ROW) FROM numbers ORDER BY i",
+	                           {0, 1, 3, 5, 3, 1, 3, 5});
+}
+
+TEST_CASE("A running total destroys its states when the finalize state cannot be made", "[api][window]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto counts = RegisterCountedSum(con);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers AS SELECT 1 AS p, i, i % 4 AS x FROM range(8) t(i)"));
+	// an aggregate with a state destructor does not stream, so the segment tree computes its running total
+	RequireCleanupAfterRefusal(con, *counts,
+	                           "SELECT max(total) FROM (SELECT counted_sum(x) OVER (ROWS BETWEEN UNBOUNDED PRECEDING "
+	                           "AND CURRENT ROW) AS total FROM numbers)",
+	                           {12});
+}
+
+TEST_CASE("A segment tree inside a recursive CTE destroys its states when the finalize state cannot be made",
+          "[api][window]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto counts = RegisterCountedSum(con);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers AS SELECT 1 AS p, i, i % 4 AS x FROM range(8) t(i)"));
+	// every iteration of the recursion evaluates the window again
+	RequireCleanupAfterRefusal(con, *counts,
+	                           "WITH RECURSIVE r(i, p, x, s, depth) AS ("
+	                           "SELECT i, p, x, 0::BIGINT, 0 FROM numbers UNION ALL "
+	                           "SELECT i, p, x, counted_sum(x + 1) OVER (PARTITION BY p ORDER BY i ROWS BETWEEN 1 "
+	                           "PRECEDING AND CURRENT ROW), depth + 1 FROM r WHERE depth < 2) "
+	                           "SELECT sum(s)::BIGINT FROM r",
+	                           {72});
+}
+
+TEST_CASE("A naive window aggregate destroys its states when the finalize state of a later chunk cannot be made",
+          "[api][window]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto counts = RegisterCountedSum(con);
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers AS SELECT i % 4 AS p, i, i % 7 AS x FROM range(20000) t(i)"));
+	// several threads evaluate the chunks of four partitions, and the first three chunks get their finalize state
+	RequireCleanupAfterRefusal(con, *counts,
+	                           "SELECT sum(total)::BIGINT FROM (SELECT counted_sum(x ORDER BY x DESC) OVER (PARTITION "
+	                           "BY p ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS total FROM numbers)",
+	                           {179955}, 3);
+}
+
+TEST_CASE("A segment tree destroys its states when the finalize state of a later chunk cannot be made",
+          "[api][window]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto counts = RegisterCountedSum(con);
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers AS SELECT i % 4 AS p, i, i % 7 AS x FROM range(20000) t(i)"));
+	// several threads evaluate the chunks of four partitions, and the first three chunks get their finalize state
+	RequireCleanupAfterRefusal(con, *counts,
+	                           "SELECT sum(total)::BIGINT FROM (SELECT counted_sum(x) OVER (PARTITION BY p ORDER BY i "
+	                           "ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS total FROM numbers)",
+	                           {179955}, 3);
 }

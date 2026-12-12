@@ -111,7 +111,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, ColumnDefinition
 	default_executor.AddExpression(default_value);
 
 	// prevent any new tuples from being added to the parent
-	lock_guard<mutex> parent_lock(parent.append_lock);
+	auto parent_lock = parent.LockForAlter();
 
 	this->row_groups = parent.row_groups->AddColumn(context, new_column, default_executor);
 
@@ -126,7 +126,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_co
     : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
 	// prevent any new tuples from being added to the parent
 	auto &local_storage = LocalStorage::Get(context, db);
-	lock_guard<mutex> parent_lock(parent.append_lock);
+	auto parent_lock = parent.LockForAlter();
 
 	for (auto &column_def : parent.column_definitions) {
 		column_definitions.emplace_back(column_def.Copy());
@@ -177,7 +177,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, BoundConstraint 
 	info->BindIndexes(context);
 
 	auto &local_storage = LocalStorage::Get(context, db);
-	lock_guard<mutex> parent_lock(parent.append_lock);
+	auto parent_lock = parent.LockForAlter();
 	// publishing needs this lock and fails once the parent is ALTERED, so no index appears after this count
 	if (max_index_count.IsValid() && info->indexes.CountBuiltIndexes() > max_index_count.GetIndex()) {
 		throw DependencyException("Cannot alter entry %s because there are entries that depend on it.",
@@ -209,7 +209,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
 	// Function state can acquire transaction locks. Initialize it before taking the append lock.
 	ExpressionExecutor cast_executor(context, cast_expr);
 	// prevent any tuples from being added to the parent
-	lock_guard<mutex> parent_lock(parent.append_lock);
+	auto parent_lock = parent.LockForAlter();
 	for (auto &column_def : parent.column_definitions) {
 		column_definitions.emplace_back(column_def.Copy());
 	}
@@ -413,6 +413,20 @@ bool DataTable::HasIndexes() const {
 
 bool DataTable::HasUniqueIndexes() const {
 	return info->indexes.HasUniqueIndexes();
+}
+
+unique_lock<mutex> DataTable::LockForAlter() {
+	while (true) {
+		// a commit in progress can still take back the rows that it appended, so the table is locked between commits
+		auto commit_lock = db.GetStorageManager().GetCommitLock();
+		// another ALTER can hold the append lock for long, so it is not awaited under the commit lock
+		unique_lock<mutex> table_lock(append_lock, std::try_to_lock);
+		if (table_lock.owns_lock()) {
+			return table_lock;
+		}
+		commit_lock.unlock();
+		lock_guard<mutex> wait_for_holder(append_lock);
+	}
 }
 
 unique_lock<mutex> DataTable::LockMainTableForIndex(unique_lock<mutex> &table_lock) {

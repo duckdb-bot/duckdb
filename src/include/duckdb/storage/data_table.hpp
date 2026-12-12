@@ -344,6 +344,8 @@ private:
 	void RebuildIndexes();
 	//! Takes the commit and append locks; throws if an ALTER replaced the table
 	unique_lock<mutex> LockMainTableForIndex(unique_lock<mutex> &table_lock);
+	//! Takes the append lock while no commit is in progress, for an ALTER that replaces the table
+	unique_lock<mutex> LockForAlter();
 
 	void VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
 	                                const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,

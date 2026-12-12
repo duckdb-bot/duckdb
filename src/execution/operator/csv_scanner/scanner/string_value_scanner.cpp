@@ -1185,6 +1185,17 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 						break;
 					}
 				}
+				if (line_error == parse_chunk.size()) {
+					// the cast marked no row, so there is no line to name and no row that could be skipped
+					idx_t file_col_idx = i;
+					if (!csv_file_scan->projection_ids.empty()) {
+						file_col_idx = csv_file_scan->projection_ids[i].first;
+					}
+					throw ConversionException("Could not convert column \"%s\" of file \"%s\" to '%s': %s",
+					                          names[file_col_idx], result.path.ToStdString(), type.ToString(),
+					                          error_message.empty() ? "the cast failed without a message"
+					                                                : error_message);
+				}
 				{
 					if (state_machine->options.ignore_errors.GetValue()) {
 						vector<Value> row;

@@ -189,3 +189,28 @@ TEST_CASE("Test CSV reads through a registered cast that fails without marking a
 	REQUIRE(result->Fetch<int64_t>(0, 0) == 4999);
 	REQUIRE(result->Fetch<int64_t>(1, 0) == 12499500);
 }
+
+TEST_CASE("Test CSV rejects of a registered cast that marks the rows it refuses", "[capi]") {
+	const auto file = TestCreatePath("capi_cast_marked_rejects.csv");
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE_NO_FAIL(tester.Query("COPY (SELECT * FROM (VALUES (1), (-2), (3))) TO '" + file + "' (HEADER false)"));
+	RegisterRefusingCast(tester.connection, RefuseNegativeMarkingRows);
+
+	// the marked row is stored as a reject and the other rows are returned
+	result = tester.Query("SELECT count(*), count(v.a), sum(v.a) FROM read_csv('" + file +
+	                      "', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, "
+	                      "store_rejects = true)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 2);
+	REQUIRE(result->Fetch<int64_t>(1, 0) == 2);
+	REQUIRE(result->Fetch<int64_t>(2, 0) == 4);
+	result = tester.Query("SELECT line, column_name, error_type::VARCHAR, csv_line FROM reject_errors");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 1);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 2);
+	REQUIRE(result->Fetch<string>(1, 0) == "v");
+	REQUIRE(result->Fetch<string>(2, 0) == "CAST");
+	REQUIRE(result->Fetch<string>(3, 0) == "-2");
+}

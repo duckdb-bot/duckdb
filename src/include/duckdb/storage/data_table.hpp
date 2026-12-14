@@ -222,6 +222,10 @@ public:
 	void SetAsMainTable() {
 		this->version = DataTableVersion::MAIN_TABLE;
 	}
+	//! The number of versions of the table that came before this one
+	idx_t GetGeneration() const {
+		return generation;
+	}
 
 	void SetAsDropped() {
 		this->version = DataTableVersion::DROPPED;
@@ -367,5 +371,8 @@ private:
 	shared_ptr<RowGroupCollection> row_groups;
 	//! The version of the data table
 	atomic<DataTableVersion> version;
+	//! The number of versions of the table that came before this one. All versions share the index list, and an
+	//! index that was added on one version matches the columns of that version and of the later ones
+	const idx_t generation;
 };
 } // namespace duckdb

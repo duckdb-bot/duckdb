@@ -154,6 +154,9 @@ public:
 	string GetIndexType() const;
 	//! Returns whether an unbound index has buffered WAL operations.
 	bool HasBufferedReplays() const;
+	//! Returns whether a checkpoint cannot write the index while it is unbound, because it has buffered WAL operations
+	//! or because its data is in the format of an older storage version.
+	bool MustBindBeforeCheckpoint() const;
 	//! Destroys the physical index.
 	void Retire();
 	//! Binds the unbound physical index without replacing it (nullptr for skipped mismatched keys).

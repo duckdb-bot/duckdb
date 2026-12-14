@@ -412,6 +412,15 @@ bool IndexEntry::HasBufferedReplays() const {
 	return owned_index->Cast<UnboundIndex>().HasBufferedReplays();
 }
 
+bool IndexEntry::MustBindBeforeCheckpoint() const {
+	auto entry_lock = lock.GetSharedLock();
+	if (!owned_index || owned_index->IsBound()) {
+		return false;
+	}
+	auto &unbound_index = owned_index->Cast<UnboundIndex>();
+	return unbound_index.HasBufferedReplays() || unbound_index.HasOldStorage();
+}
+
 void IndexEntry::Retire() {
 	auto entry_lock = lock.GetExclusiveLock();
 	deltas.Reset();

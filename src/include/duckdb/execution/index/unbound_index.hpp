@@ -103,6 +103,11 @@ public:
 	const CreateIndexInfo &GetCreateInfo() const {
 		return create_info->Cast<CreateIndexInfo>();
 	}
+	//! Whether the data of the index is in the format of an older storage version. A checkpoint writes it in the
+	//! current format, which only a bound index can do
+	bool HasOldStorage() const {
+		return storage_info->root_block_ptr.IsValid();
+	}
 	const IndexStorageInfo &GetStorageInfo() const {
 		return *storage_info;
 	}

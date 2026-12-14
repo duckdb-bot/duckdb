@@ -147,6 +147,11 @@ public:
 	}
 	//! Return the version number of the file.
 	StorageVersion GetVersionNumber() const;
+	//! Whether the database was opened with a later storage version than its file header held. Only a checkpoint
+	//! writes the later version to the header
+	bool OpenedWithLaterStorageVersion() const {
+		return opened_with_later_storage_version;
+	}
 	//! Return the database identifier.
 	data_ptr_t GetDBIdentifier() {
 		return options.db_identifier;
@@ -247,6 +252,8 @@ private:
 	idx_t free_list_id;
 	//! The current header iteration count.
 	uint64_t iteration_count;
+	//! Whether the database was opened with a later storage version than its file header held
+	bool opened_with_later_storage_version = false;
 	//! The storage manager options
 	StorageManagerOptions options;
 	//! Lock for performing various operations in the single file block manager

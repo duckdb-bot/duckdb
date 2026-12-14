@@ -1,0 +1,48 @@
+# name: test/optimizer/unnest_rewriter_serialized_plan.test
+# description: The unnest rewriter undoes the planner's delim join CTEs after a plan round trip
+# group: [optimizer]
+
+statement ok
+CREATE TABLE lists(i INTEGER, l INTEGER[]);
+
+statement ok
+INSERT INTO lists VALUES (1, [10, 11]), (1, [20]), (2, [30]);
+
+statement ok
+SET explain_output = 'OPTIMIZED_ONLY'
+
+# without filter pushdown a lateral unnest takes the general decorrelation, which builds the CTEs the rewriter undoes
+statement ok
+SET disabled_optimizers = 'filter_pushdown,unnest_rewriter'
+
+query II
+EXPLAIN SELECT i, x FROM lists, LATERAL (SELECT unnest(l) AS x) u;
+----
+logical_opt	<REGEX>:(?s).*CTE Name: __duckdb_delim_\d+.*
+
+statement ok
+SET disabled_optimizers = 'filter_pushdown'
+
+# EXPLAIN skips the plan serialization, so the profiler output shows the executed plan
+statement ok
+SET debug_verify_serializer = true
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET profiling_output = '{TEST_DIR}/unnest_rewriter_serialized_plan.json'
+
+statement ok
+SELECT i, x FROM lists, LATERAL (SELECT unnest(l) AS x) u;
+
+statement ok
+PRAGMA disable_profiling
+
+statement ok
+RESET debug_verify_serializer
+
+query I
+SELECT content LIKE '%UNNEST%' AND content NOT LIKE '%CTE_SCAN%' FROM read_text('{TEST_DIR}/unnest_rewriter_serialized_plan.json');
+----
+true

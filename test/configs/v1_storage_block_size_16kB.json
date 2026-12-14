@@ -48,6 +48,12 @@
       ]
     },
     {
+      "reason": "The generated_for_delim_join flag of a materialized CTE is only serialized with storage version v2.1.0 or higher.",
+      "paths": [
+        "test/optimizer/unnest_rewriter_serialized_plan.test"
+      ]
+    },
+    {
       "reason": "Explicit constraint check mode requires storage version v2.0.0 or higher.",
       "paths": [
         "test/sql/constraints/deferred/test_alter_constraint_check_mode.test",

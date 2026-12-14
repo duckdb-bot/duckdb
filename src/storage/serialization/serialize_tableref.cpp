@@ -195,7 +195,7 @@ unique_ptr<TableRef> JoinRef::Deserialize(Deserializer &deserializer) {
 
 void MatchRecognizeRef::Serialize(Serializer &serializer) const {
 	TableRef::Serialize(serializer);
-	serializer.WritePropertyWithDefault<unique_ptr<TableRef>>(200, "input", input);
+	serializer.WritePropertyWithDefault<unique_ptr<TableRef>>(200, "input", SerializedInput(serializer));
 	serializer.WritePropertyWithDefault<unique_ptr<MatchRecognizeConfig>>(201, "config", config);
 	serializer.WritePropertyWithDefault<vector<Identifier>>(202, "column_name_alias", column_name_alias);
 }

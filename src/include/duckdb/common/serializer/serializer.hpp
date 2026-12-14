@@ -34,6 +34,9 @@ public:
 
 	bool serialize_enum_as_string = false;
 	bool serialize_default_values = false;
+	//! Fail on a clause that the releases reading the target storage version do not have
+	//! Set to check an entry before it is stored, what a file already holds is still written
+	bool refuse_unreadable_clauses = false;
 	StorageCompatibility storage_compatibility = StorageCompatibility::Default();
 };
 

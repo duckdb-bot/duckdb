@@ -1,11 +1,22 @@
 #include "duckdb/parser/tableref/match_recognize_ref.hpp"
 
+#include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/parser/expression_util.hpp"
 
 namespace duckdb {
 
 MatchRecognizeRef::MatchRecognizeRef() : TableRef(TableReferenceType::MATCH_RECOGNIZE) {
+}
+
+const unique_ptr<TableRef> &MatchRecognizeRef::SerializedInput(Serializer &serializer) const {
+	// the releases that read storage versions below v2.1.0 do not have this table reference
+	if (serializer.GetOptions().refuse_unreadable_clauses && !serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		throw InvalidInputException(
+		    "MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher.\n"
+		    "Use an in-memory database, ATTACH with (STORAGE_VERSION 'v2.1.0'), or a temporary view or macro");
+	}
+	return input;
 }
 
 static vector<unique_ptr<ParsedExpression>> CopyExpressions(const vector<unique_ptr<ParsedExpression>> &expressions) {

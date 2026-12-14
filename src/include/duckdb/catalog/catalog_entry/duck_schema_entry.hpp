@@ -82,6 +82,8 @@ public:
 
 	//! Get the catalog set for the specified type
 	CatalogSet &GetCatalogSet(CatalogType type);
+	//! Whether a CREATE ... IF NOT EXISTS finds the entry and leaves it as it is
+	bool IgnoredOnConflict(CatalogTransaction transaction, CreateInfo &info, const Identifier &name);
 
 private:
 	//! Drop an entry and remove the foreign key references to it from its referenced tables

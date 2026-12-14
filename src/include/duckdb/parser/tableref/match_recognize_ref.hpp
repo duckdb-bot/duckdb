@@ -122,6 +122,9 @@ public:
 
 	unique_ptr<TableRef> Copy() override;
 
+	//! The input as it is serialized, refused where the serializer is told to refuse what its readers do not have
+	const unique_ptr<TableRef> &SerializedInput(Serializer &serializer) const;
+
 	//! Deserializes a blob back into a MatchRecognizeRef
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<TableRef> Deserialize(Deserializer &source);

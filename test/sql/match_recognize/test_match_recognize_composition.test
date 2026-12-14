@@ -111,9 +111,11 @@ SELECT count(*) FROM ev MATCH_RECOGNIZE(
 3
 
 # A match is a table reference, so everything that consumes one should be able to consume this.
+# The views of this test are temporary, a stored one needs storage version v2.1.0
+# (test_match_recognize_storage_version.test)
 
 statement ok
-create view mv as SELECT p, n FROM ev MATCH_RECOGNIZE(
+create temp view mv as SELECT p, n FROM ev MATCH_RECOGNIZE(
     PARTITION BY g ORDER BY i MEASURES count(*) AS n, g AS p PATTERN (A+) DEFINE A AS v > 0
 );
 
@@ -440,7 +442,7 @@ SELECT * FROM (VALUES (1), (2)) u(k), LATERAL (
 # A view over the clause is the bound plan written out and read back, which is what the matcher's
 # configuration has to survive.
 statement ok
-CREATE VIEW mr_view AS
+CREATE TEMP VIEW mr_view AS
     FROM (VALUES (10), (20), (30)) t(x) MATCH_RECOGNIZE (
         ORDER BY x MEASURES sum(x) AS s, CLASSIFIER() AS c
         ALL ROWS PER MATCH PATTERN (A B+)
@@ -463,7 +465,7 @@ SELECT * FROM mr_view ORDER BY x
 
 # a pattern with every construct in it, through the same round trip
 statement ok
-CREATE VIEW pattern_view AS
+CREATE TEMP VIEW pattern_view AS
     FROM range(6) t(x) MATCH_RECOGNIZE (
         ORDER BY x MEASURES count(*) AS n, CLASSIFIER() AS c ALL ROWS PER MATCH
         PATTERN (^ A{1,2}? (B | C)* {- D -}? $)

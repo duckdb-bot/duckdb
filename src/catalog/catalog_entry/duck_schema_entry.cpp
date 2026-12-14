@@ -39,6 +39,7 @@
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/parser/parsed_data/create_window_function_info.hpp"
@@ -212,7 +213,20 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateTable(CatalogTransaction trans
 	return entry;
 }
 
+bool DuckSchemaEntry::IgnoredOnConflict(CatalogTransaction transaction, CreateInfo &info, const Identifier &name) {
+	// IF NOT EXISTS keeps an entry that exists and stores nothing
+	return info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT &&
+	       GetCatalogSet(info.type).GetEntry(transaction, name);
+}
+
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction transaction, CreateFunctionInfo &info) {
+	auto &attached = catalog.GetAttached();
+	if (attached.HasStorageManager() &&
+	    (info.type == CatalogType::MACRO_ENTRY || info.type == CatalogType::TABLE_MACRO_ENTRY) &&
+	    !IgnoredOnConflict(transaction, info, info.GetFunctionName())) {
+		// the body of a macro is checked as it is here, the CASE rewrite below only moves and copies its parts
+		attached.GetStorageManager().CheckStoredEntryIsSupported(info);
+	}
 	if (info.on_conflict == OnCreateConflict::ALTER_ON_CONFLICT) {
 		// check if the original entry exists
 		auto &catalog_set = GetCatalogSet(info.type);
@@ -278,6 +292,11 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateView(CatalogTransaction transa
 	// Catalog API callers can install a parsed view without going through the CREATE binder.
 	LegacyCase::Normalize(catalog, info);
 	auto view = make_uniq<ViewCatalogEntry>(catalog, *this, info);
+	auto &attached = catalog.GetAttached();
+	if (attached.HasStorageManager() && !IgnoredOnConflict(transaction, info, view->name)) {
+		// what is written for a view is the info of its entry, without the types this storage version cannot hold
+		attached.GetStorageManager().CheckStoredEntryIsSupported(*view->GetInfo());
+	}
 	return AddEntry(transaction, std::move(view), info.on_conflict);
 }
 

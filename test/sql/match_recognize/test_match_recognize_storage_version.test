@@ -1,0 +1,360 @@
+# name: test/sql/match_recognize/test_match_recognize_storage_version.test
+# description: A stored query with MATCH_RECOGNIZE needs a storage version that releases without the clause do not read
+# group: [match_recognize]
+
+statement ok
+ATTACH '{TEST_DIR}/match_recognize_v2_0.db' AS old_db (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE old_db.t(x INTEGER);
+
+statement ok
+CREATE TABLE old_db.log(n BIGINT);
+
+statement ok
+INSERT INTO old_db.t VALUES (10), (20), (30);
+
+# a view, a table macro, a scalar macro and the action of a trigger are stored queries
+statement error
+CREATE VIEW old_db.v AS
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+statement error
+CREATE MACRO old_db.tm() AS TABLE
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+statement error
+CREATE MACRO old_db.sm() AS (
+    SELECT count(*) FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10)
+);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+statement error
+CREATE TRIGGER tr AFTER INSERT ON old_db.t INSERT INTO old_db.log
+    SELECT count(*) FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+# the clause is found below a subquery, a CTE, a join, a set operation and the input of another clause
+statement error
+CREATE VIEW old_db.v AS SELECT x FROM old_db.t WHERE x IN (
+    SELECT s FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10)
+);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+statement error
+CREATE VIEW old_db.v AS WITH c AS (
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10)
+) SELECT s FROM c;
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+statement error
+CREATE VIEW old_db.v AS SELECT q.s FROM old_db.t JOIN (
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10)
+) q ON (q.s = t.x);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+statement error
+CREATE VIEW old_db.v AS SELECT x FROM old_db.t UNION ALL
+    SELECT s FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+# also where a walk over the query does not look, the keys of a CTE and the query argument of a table function
+statement error
+CREATE VIEW old_db.v AS WITH c(x) USING KEY ((
+    SELECT count(*) FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10)
+)) AS (SELECT 1) SELECT * FROM c;
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+statement error
+CREATE VIEW old_db.v AS SELECT * FROM summary((
+    SELECT s FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10)
+));
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+# nothing was created, and a query without the clause is stored as before
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'old_db' AND NOT internal;
+----
+0
+
+statement ok
+CREATE VIEW old_db.plain AS SELECT x FROM old_db.t;
+
+statement ok
+CREATE MACRO old_db.plain_macro() AS TABLE SELECT x FROM old_db.t;
+
+# IF NOT EXISTS keeps an entry that exists, whatever the new definition holds
+statement ok
+CREATE VIEW IF NOT EXISTS old_db.plain AS
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+
+statement ok
+CREATE MACRO IF NOT EXISTS old_db.plain_macro() AS TABLE
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+
+query I
+SELECT x FROM old_db.plain ORDER BY x;
+----
+10
+20
+30
+
+query I
+SELECT x FROM old_db.plain_macro() ORDER BY x;
+----
+10
+20
+30
+
+statement error
+CREATE VIEW IF NOT EXISTS old_db.v AS
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+statement error
+CREATE MACRO IF NOT EXISTS old_db.tm() AS TABLE
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE database_name = 'old_db' AND function_name = 'tm';
+----
+0
+
+# OR REPLACE is refused before the entry that it would replace is dropped
+statement ok
+CREATE TABLE old_db.fired(x INTEGER);
+
+statement ok
+CREATE TRIGGER plain_tr AFTER INSERT ON old_db.fired INSERT INTO old_db.log VALUES (1);
+
+statement error
+CREATE OR REPLACE VIEW old_db.plain AS
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+statement error
+CREATE OR REPLACE MACRO old_db.plain_macro() AS TABLE
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+statement error
+CREATE OR REPLACE TRIGGER plain_tr AFTER INSERT ON old_db.fired INSERT INTO old_db.log
+    SELECT count(*) FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+query I
+SELECT x FROM old_db.plain ORDER BY x;
+----
+10
+20
+30
+
+query I
+SELECT x FROM old_db.plain_macro() ORDER BY x;
+----
+10
+20
+30
+
+statement ok
+INSERT INTO old_db.fired VALUES (1);
+
+query I
+SELECT n FROM old_db.log;
+----
+1
+
+# a view whose result types this storage version cannot hold is stored without them, as before
+statement ok
+SET max_decimal_width=76;
+
+statement ok
+CREATE VIEW old_db.wide AS SELECT 1::DECIMAL(38,0) * 1::DECIMAL(38,0) AS d, NULL::GEOGRAPHY AS g;
+
+statement ok
+RESET max_decimal_width;
+
+# a temporary view and a view of an in-memory database are not written to a file
+statement ok
+CREATE TEMP VIEW temp_view AS
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+
+query II
+SELECT * FROM temp_view ORDER BY x;
+----
+10	10
+20	30
+30	60
+
+statement ok
+ATTACH ':memory:' AS mem_db;
+
+statement ok
+CREATE TABLE mem_db.t AS FROM old_db.t;
+
+statement ok
+CREATE VIEW mem_db.v AS
+    FROM mem_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+
+query II
+SELECT * FROM mem_db.v ORDER BY x;
+----
+10	10
+20	30
+30	60
+
+# from storage version v2.1.0 on the clause is stored and read back
+statement ok
+ATTACH '{TEST_DIR}/match_recognize_v2_1.db' AS new_db (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE new_db.t AS FROM old_db.t;
+
+statement ok
+CREATE VIEW new_db.v AS
+    FROM new_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+
+statement ok
+CREATE MACRO new_db.tm() AS TABLE
+    FROM new_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+
+statement ok
+CREATE VIEW new_db.pattern_view AS
+    FROM range(6) t(x) MATCH_RECOGNIZE (
+        ORDER BY x MEASURES count(*) AS n, CLASSIFIER() AS c ALL ROWS PER MATCH
+        PATTERN (^ A{1,2}? (B | C)* {- D -}? $)
+        DEFINE A AS true, B AS x > 0, C AS x < 0, D AS false
+    );
+
+statement ok
+DETACH new_db
+
+statement ok
+ATTACH '{TEST_DIR}/match_recognize_v2_1.db' AS new_db;
+
+query II
+SELECT * FROM new_db.v ORDER BY x;
+----
+10	10
+20	30
+30	60
+
+query II
+SELECT * FROM new_db.tm() ORDER BY x;
+----
+10	10
+20	30
+30	60
+
+query III
+SELECT * FROM new_db.pattern_view ORDER BY x;
+----
+0	1	A
+1	2	B
+2	3	B
+3	4	B
+4	5	B
+5	6	B
+
+# a copy of the database into a file of the earlier storage version is refused as well
+statement ok
+ATTACH '{TEST_DIR}/match_recognize_copy.db' AS copy_db (STORAGE_VERSION 'v2.0.0');
+
+statement error
+COPY FROM DATABASE new_db TO copy_db;
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'copy_db';
+----
+0
+
+# a view that is committed at v2.1.0 and still in the WAL is replayed by the next attach
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+ATTACH '{TEST_DIR}/match_recognize_replay.db' AS replay_db (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE replay_db.t AS FROM old_db.t;
+
+statement ok
+CHECKPOINT replay_db;
+
+statement ok
+DETACH replay_db
+
+# the attach raises the storage version of the database, the view stays in the WAL at the detach
+statement ok
+ATTACH '{TEST_DIR}/match_recognize_replay.db' AS replay_db (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE VIEW replay_db.v AS
+    FROM replay_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+
+statement ok
+DETACH replay_db
+
+# the replay does not refuse the view, whether or not the file already has the later version
+statement ok
+ATTACH '{TEST_DIR}/match_recognize_replay.db' AS replay_db;
+
+query II
+SELECT * FROM replay_db.v ORDER BY x;
+----
+10	10
+20	30
+30	60
+
+# the replayed view is checkpointed and loaded again
+statement ok
+CHECKPOINT replay_db;
+
+statement ok
+DETACH replay_db
+
+statement ok
+ATTACH '{TEST_DIR}/match_recognize_replay.db' AS replay_db;
+
+query II
+SELECT * FROM replay_db.v ORDER BY x;
+----
+10	10
+20	30
+30	60
+
+# a file that stayed at v2.0.0 still refuses the clause after it is attached again
+statement ok
+DETACH old_db
+
+statement ok
+ATTACH '{TEST_DIR}/match_recognize_v2_0.db' AS old_db;
+
+statement error
+CREATE VIEW old_db.v AS
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s ALL ROWS PER MATCH PATTERN (A B+) DEFINE B AS x > 10);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher

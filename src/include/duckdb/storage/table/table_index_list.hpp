@@ -17,6 +17,7 @@
 #include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/storage/index.hpp"
+#include "duckdb/execution/index/removal_load_state.hpp"
 
 namespace duckdb {
 
@@ -53,6 +54,8 @@ public:
 	                                        transaction_t build_transaction);
 	//! Returns the entry being built by the transaction, if any
 	shared_ptr<IndexEntry> FindBuildingIndex(transaction_t build_transaction) const;
+	//! Whether the transaction built an index of the list
+	bool HasIndexBuiltBy(transaction_t build_transaction) const;
 	//! Removes the entry if it is still being built
 	void RemoveBuildingIndex(const IndexEntry &entry);
 	//! Returns the number of indexes that are not being built
@@ -74,6 +77,9 @@ public:
 	void RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
 	                       optional_idx active_checkpoint = optional_idx(),
 	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted());
+	//! Loads what RemoveFromIndexes reads of the index entries added before the bound. Changes nothing, so it can fail.
+	void LoadForRemoval(DataChunk &chunk, Vector &row_ids, optional_idx active_checkpoint, VisibilityBound bound,
+	                    RemovalLoadState &load_state);
 	//! Removes an index entry from the list of index entries and release any storage the index owns.
 	void RemoveIndex(idx_t index_oid);
 	//! Returns the entry matching the index OID.
@@ -116,6 +122,8 @@ public:
 	vector<IndexInfo> GetStorageInfo() const;
 	//! Returns the combined in-memory size of all bound indexes.
 	idx_t GetInMemorySize() const;
+	//! Returns the combined size of the parts of all bound indexes that are on disk and not in memory.
+	idx_t GetNotLoadedSize(NotLoadedMeasure measure) const;
 	//! Returns the set of distinct index types across all bound indexes.
 	unordered_set<string> DistinctIndexTypes() const;
 	//! Returns true if every index is bound and has the given type (vacuously true for an empty list).

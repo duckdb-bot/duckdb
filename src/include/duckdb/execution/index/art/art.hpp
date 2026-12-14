@@ -159,6 +159,11 @@ public:
 
 	//! Returns the in-memory usage of the ART.
 	idx_t GetInMemorySize(IndexLock &index_lock) const override DUCKDB_REQUIRES(index_lock);
+	//! Returns the size of the buffers of the ART that are on disk and not in memory.
+	idx_t GetNotLoadedSize(IndexLock &index_lock, NotLoadedMeasure measure) const override DUCKDB_REQUIRES(index_lock);
+	//! Descends the ART for a chunk the way its removal does, which loads the nodes on the way.
+	void LoadForRemoval(IndexLock &state, DataChunk &entries, Vector &row_identifiers,
+	                    RemovalLoadState &load_state) override DUCKDB_REQUIRES(state);
 
 	bool SupportsDeltaIndexes() const override;
 

@@ -138,6 +138,10 @@ TempBufferPoolReservation StandardBufferManager::EvictBlocksOrThrow(Context &con
                                                                     const ARGS &...args) {
 	auto r = buffer_pool.EvictBlocks(context, tag, memory_delta, buffer_pool.maximum_memory, buffer);
 	if (!r.success) {
+		if (MemoryLimitExemption::IsActive()) {
+			// nothing is left to evict and this thread cannot fail, so the request goes over the limit
+			return TempBufferPoolReservation(tag, buffer_pool, memory_delta);
+		}
 		string extra_text = StringUtil::Format(" (%s/%s used)", StringUtil::BytesToHumanReadableString(GetUsedMemory()),
 		                                       StringUtil::BytesToHumanReadableString(GetMaxMemory()));
 		extra_text += InMemoryWarning();

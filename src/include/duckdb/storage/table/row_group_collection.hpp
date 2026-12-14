@@ -16,6 +16,7 @@
 #include "duckdb/common/enums/column_segment_info_scan_type.hpp"
 #include "duckdb/common/enums/index_removal_type.hpp"
 #include "duckdb/common/enums/row_group_append_mode.hpp"
+#include "duckdb/execution/index/removal_load_state.hpp"
 
 namespace duckdb {
 
@@ -163,6 +164,9 @@ public:
 	void RemoveFromIndexes(Context &context, TableIndexList &indexes, Vector &row_identifiers, idx_t count,
 	                       IndexRemovalType removal_type, optional_idx active_checkpoint = optional_idx(),
 	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted());
+	//! Loads what RemoveFromIndexes reads of the indexes added before the bound. Changes nothing, so it can fail.
+	void LoadIndexesForRemoval(Context &context, TableIndexList &indexes, Vector &row_identifiers, idx_t count,
+	                           optional_idx active_checkpoint, VisibilityBound bound, RemovalLoadState &load_state);
 
 	//! Delete the given rows - optionally collects the ids of the rows that were deleted (excluding duplicates)
 	idx_t Delete(TransactionData transaction, DuckTableEntry &table_entry, row_t *ids, idx_t count,
@@ -267,6 +271,10 @@ private:
 	                                                       idx_t count) const;
 
 	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups);
+	//! Fetches the columns that the indexes added before the bound are built on, for these rows. The result chunk
+	//! has the layout of the table and refers to the fetch chunk. Returns false if there is no such index
+	bool FetchIndexedColumns(Context &context, TableIndexList &indexes, Vector &row_identifiers, idx_t count,
+	                         VisibilityBound bound, DataChunk &fetch_chunk, DataChunk &result_chunk);
 
 private:
 	//! BlockManager

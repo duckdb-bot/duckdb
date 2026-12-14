@@ -13,6 +13,8 @@
 #include "duckdb/transaction/undo_buffer_allocator.hpp"
 #include "duckdb/common/enums/active_transaction_state.hpp"
 
+#include <functional>
+
 namespace duckdb {
 class BufferManager;
 class ClientContext;
@@ -23,6 +25,7 @@ class StorageCommitState;
 class WriteAheadLog;
 struct UndoBufferPointer;
 struct CommitInfo;
+struct DeleteInfo;
 
 struct UndoBufferProperties {
 	idx_t estimated_size = 0;
@@ -66,6 +69,8 @@ public:
 	//! Rollback the changes made in this UndoBuffer: should be called on
 	//! rollback
 	void Rollback();
+	//! Calls the callback for every delete of this transaction, in the order in which they were made
+	void ScanDeletes(const std::function<void(DeleteInfo &info)> &callback);
 
 private:
 	DuckTransaction &transaction;

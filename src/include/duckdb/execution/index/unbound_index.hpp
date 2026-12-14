@@ -20,7 +20,8 @@ class ColumnDataCollection;
 class DataChunk;
 class IndexBinder;
 
-enum class BufferedIndexReplay : uint8_t { INSERT_ENTRY = 0, DEL_ENTRY = 1 };
+//! TRY_DEL_ENTRY is a delete of entries that the index data may no longer hold
+enum class BufferedIndexReplay : uint8_t { INSERT_ENTRY = 0, DEL_ENTRY = 1, TRY_DEL_ENTRY = 2 };
 
 struct ReplayRange {
 	BufferedIndexReplay type;
@@ -46,12 +47,16 @@ struct BufferedIndexReplays {
 	vector<ReplayRange> ranges;
 	unique_ptr<ColumnDataCollection> buffered_inserts;
 	unique_ptr<ColumnDataCollection> buffered_deletes;
+	unique_ptr<ColumnDataCollection> buffered_try_deletes;
 
 	BufferedIndexReplays() = default;
 
 	unique_ptr<ColumnDataCollection> &GetBuffer(const BufferedIndexReplay replay_type) {
 		if (replay_type == BufferedIndexReplay::INSERT_ENTRY) {
 			return buffered_inserts;
+		}
+		if (replay_type == BufferedIndexReplay::TRY_DEL_ENTRY) {
+			return buffered_try_deletes;
 		}
 		return buffered_deletes;
 	}

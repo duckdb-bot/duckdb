@@ -158,6 +158,10 @@ void DuckTransaction::PushSequenceUsage(SequenceCatalogEntry &sequence, const Se
 	}
 }
 
+void DuckTransaction::ScanDeletes(const std::function<void(DeleteInfo &info)> &callback) {
+	undo_buffer.ScanDeletes(callback);
+}
+
 bool DuckTransaction::ChangesMade() {
 	return undo_buffer.ChangesMade() || storage->ChangesMade();
 }

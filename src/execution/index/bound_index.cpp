@@ -230,9 +230,9 @@ void BoundIndex::ApplyBufferedReplays(const vector<LogicalType> &table_types, Bu
 		return;
 	}
 
-	// We have two replay states: one for inserts and one for deletes. These are indexed into using the
-	// replay_type. Both scans are interleaved, so the state maintains the position of each scan.
-	array<BufferedReplayState, 2> replay_states;
+	// We have a replay state for each replay type. These are indexed into using the replay_type.
+	// The scans are interleaved, so the state maintains the position of each scan.
+	array<BufferedReplayState, 3> replay_states;
 	DataChunk table_chunk;
 	table_chunk.InitializeEmpty(table_types);
 
@@ -290,7 +290,11 @@ void BoundIndex::ApplyBufferedReplays(const vector<LogicalType> &table_types, Bu
 				current_row += rows_to_process;
 				continue;
 			}
-			Delete(table_chunk, row_ids);
+			if (replay_range.type == BufferedIndexReplay::TRY_DEL_ENTRY) {
+				TryDelete(table_chunk, row_ids);
+			} else {
+				Delete(table_chunk, row_ids);
+			}
 			current_row += rows_to_process;
 		}
 	}

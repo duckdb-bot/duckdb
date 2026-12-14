@@ -1087,19 +1087,20 @@ BlockState EnumUtil::FromString<BlockState>(const char *value) {
 const StringUtil::EnumStringLiteral *GetBufferedIndexReplayValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(BufferedIndexReplay::INSERT_ENTRY), "INSERT_ENTRY" },
-		{ static_cast<uint32_t>(BufferedIndexReplay::DEL_ENTRY), "DEL_ENTRY" }
+		{ static_cast<uint32_t>(BufferedIndexReplay::DEL_ENTRY), "DEL_ENTRY" },
+		{ static_cast<uint32_t>(BufferedIndexReplay::TRY_DEL_ENTRY), "TRY_DEL_ENTRY" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<BufferedIndexReplay>(BufferedIndexReplay value) {
-	return StringUtil::EnumToString(GetBufferedIndexReplayValues(), 2, "BufferedIndexReplay", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetBufferedIndexReplayValues(), 3, "BufferedIndexReplay", static_cast<uint32_t>(value));
 }
 
 template<>
 BufferedIndexReplay EnumUtil::FromString<BufferedIndexReplay>(const char *value) {
-	return static_cast<BufferedIndexReplay>(StringUtil::StringToEnum(GetBufferedIndexReplayValues(), 2, "BufferedIndexReplay", value));
+	return static_cast<BufferedIndexReplay>(StringUtil::StringToEnum(GetBufferedIndexReplayValues(), 3, "BufferedIndexReplay", value));
 }
 
 const StringUtil::EnumStringLiteral *GetCAPIResultSetTypeValues() {

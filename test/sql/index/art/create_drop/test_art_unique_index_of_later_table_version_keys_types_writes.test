@@ -1,0 +1,499 @@
+# name: test/sql/index/art/create_drop/test_art_unique_index_of_later_table_version_keys_types_writes.test
+# description: Added keys, changed types and further writes of older snapshots behind a unique index of a later version
+# group: [create_drop]
+
+# an INSERT of another connection while the transaction that adds a column and a PRIMARY KEY on it is open
+statement ok
+CREATE TABLE pa (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO pa VALUES (1, 5);
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE pa ADD COLUMN c INTEGER DEFAULT 7;
+
+statement ok
+ALTER TABLE pa ADD PRIMARY KEY (c);
+
+statement error con_ins
+INSERT INTO pa VALUES (2, 6);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement ok
+COMMIT;
+
+query III
+SELECT * FROM pa;
+----
+1	5	7
+
+# an INSERT of an older snapshot after the commit of an added column and its PRIMARY KEY
+statement ok
+CREATE TABLE pb (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO pb VALUES (1, 5);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM pb;
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE pb ADD COLUMN c INTEGER DEFAULT 7;
+
+statement ok
+ALTER TABLE pb ADD PRIMARY KEY (c);
+
+statement ok
+COMMIT;
+
+statement error con_old
+INSERT INTO pb VALUES (2, 6);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement ok con_old
+ROLLBACK;
+
+query III
+SELECT * FROM pb;
+----
+1	5	7
+
+# the unique index is two versions later than the version that an older snapshot writes to
+statement ok
+CREATE TABLE ch (k INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO ch VALUES (1, 5);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM ch;
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE ch ADD COLUMN c INTEGER DEFAULT 7;
+
+statement ok
+ALTER TABLE ch ADD COLUMN d INTEGER DEFAULT 8;
+
+statement ok
+CREATE UNIQUE INDEX chd ON ch(d);
+
+statement ok
+COMMIT;
+
+statement error con_old
+INSERT INTO ch VALUES (2, 6);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement ok con_old
+ROLLBACK;
+
+query IIII
+SELECT * FROM ch;
+----
+1	5	7	8
+
+# a unique index on a column whose type a later version widens, the number of the column stays
+statement ok
+CREATE TABLE ty (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO ty VALUES (1, 5);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM ty;
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE ty ALTER COLUMN v TYPE BIGINT;
+
+statement ok
+CREATE UNIQUE INDEX tyv ON ty(v);
+
+statement ok
+COMMIT;
+
+statement error con_old
+INSERT INTO ty VALUES (2, 6);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement ok con_old
+ROLLBACK;
+
+query II
+SELECT * FROM ty;
+----
+1	5
+
+# the later version changes the column to a string, the value of the older row is a key of the later index
+statement ok
+CREATE TABLE tz (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO tz VALUES (1, 5);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM tz;
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE tz ALTER COLUMN v TYPE VARCHAR;
+
+statement ok
+CREATE UNIQUE INDEX tzv ON tz(v);
+
+statement ok
+COMMIT;
+
+statement error con_old
+INSERT INTO tz VALUES (2, 5);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement ok con_old
+ROLLBACK;
+
+query IT
+SELECT * FROM tz;
+----
+1	5
+
+# an older snapshot writes to a version with a unique index of its own beside the unique index of a later version
+statement ok
+CREATE TABLE ol (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO ol VALUES (1, 5);
+
+statement ok
+ALTER TABLE ol ADD COLUMN c INTEGER DEFAULT 7;
+
+statement ok
+CREATE UNIQUE INDEX olc ON ol(c);
+
+statement ok con_dup
+BEGIN;
+
+query I con_dup
+SELECT count(*) FROM ol;
+----
+1
+
+statement ok con_new
+BEGIN;
+
+query I con_new
+SELECT count(*) FROM ol;
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE ol ADD COLUMN d INTEGER DEFAULT 8;
+
+statement ok
+CREATE UNIQUE INDEX old ON ol(d);
+
+statement ok
+COMMIT;
+
+# the index of the snapshot's own version rejects its duplicate
+statement error con_dup
+INSERT INTO ol VALUES (2, 6, 7);
+----
+<REGEX>:.*Duplicate key "c: 7".*
+
+statement ok con_dup
+ROLLBACK;
+
+# a key that is new for the own index is not checked against the later index
+statement error con_new
+INSERT INTO ol VALUES (2, 6, 9);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement ok con_new
+ROLLBACK;
+
+query IIII
+SELECT * FROM ol;
+----
+1	5	7	8
+
+# an UPDATE of an older snapshot is no index update, although c of the later index has the number of its column b
+statement ok
+CREATE TABLE ud (a INTEGER, b INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO ud VALUES (1, 20, 10), (2, 10, 20);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM ud;
+----
+2
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE ud DROP COLUMN b;
+
+statement ok
+CREATE INDEX udc ON ud(c);
+
+statement ok
+COMMIT;
+
+# an update in place is refused as an update, an index update would be refused as an insert
+statement error con_old
+UPDATE ud SET b = 10 WHERE a = 1;
+----
+<REGEX>:.*Transaction conflict: attempting to update table.*altered.*
+
+statement ok con_old
+ROLLBACK;
+
+query II
+SELECT * FROM ud ORDER BY a;
+----
+1	10
+2	20
+
+# further statements of older snapshots behind a later version with a unique index
+statement ok
+CREATE TABLE q (k INTEGER PRIMARY KEY, v BIGINT);
+
+statement ok
+INSERT INTO q SELECT i, i FROM range(100) t(i);
+
+statement ok con_dup
+BEGIN;
+
+query I con_dup
+SELECT count(*) FROM q;
+----
+100
+
+statement ok con_mrg
+BEGIN;
+
+query I con_mrg
+SELECT count(*) FROM q;
+----
+100
+
+statement ok con_ign
+BEGIN;
+
+query I con_ign
+SELECT count(*) FROM q;
+----
+100
+
+statement ok con_ret
+BEGIN;
+
+query I con_ret
+SELECT count(*) FROM q;
+----
+100
+
+statement ok con_cat
+BEGIN;
+
+query I con_cat
+SELECT count(*) FROM q;
+----
+100
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE q ADD COLUMN c BIGINT DEFAULT 7;
+
+statement ok
+CREATE UNIQUE INDEX qc ON q(c, k);
+
+statement ok
+COMMIT;
+
+# the primary key of the older version still rejects its duplicate
+statement error con_dup
+INSERT INTO q VALUES (1, 6);
+----
+<REGEX>:.*Duplicate key "k: 1".*
+
+statement error con_mrg
+MERGE INTO q USING (SELECT 1000 AS k, 6 AS v) s ON q.k = s.k WHEN NOT MATCHED THEN INSERT VALUES (s.k, s.v);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement error con_ign
+INSERT INTO q VALUES (1000, 6) ON CONFLICT DO NOTHING;
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement error con_ret
+INSERT INTO q VALUES (1000, 6) RETURNING k;
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+# the older snapshot counts the indexes of its own version
+query TI con_cat
+SELECT table_name, index_count FROM duckdb_tables() WHERE table_name = 'q';
+----
+q	1
+
+statement ok con_dup
+ROLLBACK;
+
+statement ok con_mrg
+ROLLBACK;
+
+statement ok con_ign
+ROLLBACK;
+
+statement ok con_ret
+ROLLBACK;
+
+statement ok con_cat
+ROLLBACK;
+
+query III
+SELECT count(*), sum(v), sum(c) FROM q;
+----
+100	4950	700
+
+# a DELETE behind a dropped column passes and conflicts at its commit
+statement ok
+CREATE TABLE dd (a INTEGER, b INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO dd VALUES (1, 20, 10), (2, 10, 20);
+
+statement ok con_del
+BEGIN;
+
+query I con_del
+SELECT count(*) FROM dd;
+----
+2
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE dd DROP COLUMN b;
+
+statement ok
+CREATE UNIQUE INDEX ddc ON dd(c);
+
+statement ok
+COMMIT;
+
+statement ok con_del
+DELETE FROM dd WHERE a = 1;
+
+statement error con_del
+COMMIT;
+----
+<REGEX>:.*another transaction has altered this table.*
+
+query II
+SELECT * FROM dd ORDER BY a;
+----
+1	10
+2	20
+
+# the referencing table of a foreign key gets the later version
+statement ok
+CREATE TABLE fp (k INTEGER PRIMARY KEY, a INTEGER);
+
+statement ok
+CREATE TABLE fc (id INTEGER, k INTEGER REFERENCES fp(k));
+
+statement ok
+INSERT INTO fp VALUES (1, 1), (2, 2);
+
+statement ok
+INSERT INTO fc VALUES (1, 1);
+
+statement ok con_fk
+BEGIN;
+
+query I con_fk
+SELECT count(*) FROM fp;
+----
+2
+
+query I con_fk
+SELECT count(*) FROM fc;
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE fc ADD COLUMN z INTEGER;
+
+statement ok
+CREATE UNIQUE INDEX fcz ON fc(z);
+
+statement ok
+COMMIT;
+
+statement error con_fk
+INSERT INTO fc VALUES (2, 1);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement ok con_fk
+ROLLBACK;
+
+query III
+SELECT * FROM fc ORDER BY id;
+----
+1	1	NULL

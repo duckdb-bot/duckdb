@@ -33,8 +33,7 @@ PhysicalUpdate::PhysicalUpdate(PhysicalPlan &physical_plan, vector<LogicalType> 
       bound_defaults(std::move(bound_defaults)), bound_constraints(std::move(bound_constraints)),
       return_chunk(return_chunk), capture_old_rows(capture_old_rows), old_row_columns(std::move(old_row_columns)),
       index_update(false) {
-	auto &indexes = table.GetDataTableInfo().get()->GetIndexes();
-	auto index_columns = indexes.GetIndexedColumns();
+	auto index_columns = table.GetIndexedColumns();
 
 	unordered_set<column_t> update_columns;
 	update_columns.reserve(this->columns.size());
@@ -130,7 +129,7 @@ public:
 			delete_chunk.InitializeEmpty(table_types);
 
 			// Only unique indexes keep delete entries, so only their key columns are fetched; the rest are NULL.
-			auto unique_columns = table.GetDataTableInfo()->GetIndexes().GetUniqueIndexColumns();
+			auto unique_columns = table.GetUniqueIndexColumns();
 			vector<column_t> sorted_columns(unique_columns.begin(), unique_columns.end());
 			std::sort(sorted_columns.begin(), sorted_columns.end());
 			vector<LogicalType> fetch_types;

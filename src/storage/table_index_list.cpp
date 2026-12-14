@@ -109,11 +109,12 @@ TableIndexList::~TableIndexList() {
 }
 
 shared_ptr<IndexEntry> TableIndexList::AddIndex(unique_ptr<Index> index, idx_t index_oid,
-                                                const ConstraintCheckMode check_mode) {
+                                                const ConstraintCheckMode check_mode, idx_t table_generation) {
 	D_ASSERT(index);
 	D_ASSERT(index_oid != DConstants::INVALID_INDEX);
 	annotated_lock_guard lock(index_entries_lock);
 	auto index_entry = make_shared_ptr<IndexEntry>(std::move(index), index_oid, check_mode);
+	index_entry->SetTableGeneration(table_generation);
 	if (index_entry->GetBindState() != IndexBindState::BOUND) {
 		unbound_count++;
 	}
@@ -122,9 +123,10 @@ shared_ptr<IndexEntry> TableIndexList::AddIndex(unique_ptr<Index> index, idx_t i
 }
 
 shared_ptr<IndexEntry> TableIndexList::AddBuildingIndex(const BoundIndex &index_template, transaction_t build_commit,
-                                                        transaction_t build_transaction) {
+                                                        transaction_t build_transaction, idx_t table_generation) {
 	annotated_lock_guard lock(index_entries_lock);
 	auto index_entry = make_shared_ptr<IndexEntry>(index_template, build_commit, build_transaction);
+	index_entry->SetTableGeneration(table_generation);
 	index_entries.push_back(index_entry);
 	return index_entry;
 }
@@ -159,7 +161,8 @@ idx_t TableIndexList::CountBuiltIndexes() const {
 	return count;
 }
 
-void TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const {
+void TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes,
+                                            optional_idx table_generation) const {
 	D_ASSERT(this != &delete_indexes);
 	D_ASSERT(this != &append_indexes);
 	D_ASSERT(&delete_indexes != &append_indexes);
@@ -168,6 +171,9 @@ void TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, Tabl
 
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
+		if (entry->AddedOnLaterVersion(table_generation)) {
+			continue;
+		}
 		entry->InitializeLocalIndexes(delete_indexes, append_indexes);
 	}
 }
@@ -262,10 +268,10 @@ void TableIndexList::RemoveIndex(idx_t index_oid) {
 	}
 }
 
-bool TableIndexList::HasUniqueIndexes() const {
+bool TableIndexList::HasUniqueIndexes(optional_idx table_generation) const {
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
-		if (entry->IsUnique()) {
+		if (entry->IsUnique() && !entry->AddedOnLaterVersion(table_generation)) {
 			return true;
 		}
 	}
@@ -273,11 +279,12 @@ bool TableIndexList::HasUniqueIndexes() const {
 }
 
 void TableIndexList::VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
-                                         optional_ptr<ConflictManager> manager) const {
+                                         optional_ptr<ConflictManager> manager, optional_idx table_generation) const {
 	annotated_lock_guard lock(index_entries_lock);
 	if (!manager) {
 		for (const auto &entry : index_entries) {
-			if (!entry->IsUnique() || entry->IsDeferred() || entry->GetIndexType() != ART::TYPE_NAME) {
+			if (!entry->IsUnique() || entry->IsDeferred() || entry->GetIndexType() != ART::TYPE_NAME ||
+			    entry->AddedOnLaterVersion(table_generation)) {
 				continue;
 			}
 			auto delete_entry = delete_indexes ? delete_indexes->FindEntry(*entry) : nullptr;
@@ -291,7 +298,7 @@ void TableIndexList::VerifyUniqueIndexes(optional_ptr<const TableIndexList> dele
 	for (const auto &entry : index_entries) {
 		auto index_info = entry->GetStorageInfo();
 		if (!index_info.is_unique || index_info.check_mode == ConstraintCheckMode::DEFERRED ||
-		    entry->GetIndexType() != ART::TYPE_NAME ||
+		    entry->GetIndexType() != ART::TYPE_NAME || entry->AddedOnLaterVersion(table_generation) ||
 		    !conflict_info.ConflictTargetMatches(index_info.is_unique, index_info.column_set)) {
 			continue;
 		}
@@ -311,7 +318,7 @@ void TableIndexList::VerifyUniqueIndexes(optional_ptr<const TableIndexList> dele
 	manager->SetMode(ConflictManagerMode::THROW);
 	for (const auto &entry : index_entries) {
 		if (!entry->IsUnique() || entry->IsDeferred() || entry->GetIndexType() != ART::TYPE_NAME ||
-		    manager->IndexMatches(entry)) {
+		    entry->AddedOnLaterVersion(table_generation) || manager->IndexMatches(entry)) {
 			continue;
 		}
 		auto delete_entry = delete_indexes ? delete_indexes->FindEntry(*entry) : nullptr;
@@ -350,11 +357,14 @@ void TableIndexList::VerifyUpdate(const vector<PhysicalIndex> &column_ids) const
 #endif
 }
 
-vector<IndexInfo> TableIndexList::GetStorageInfo() const {
+vector<IndexInfo> TableIndexList::GetStorageInfo(optional_idx table_generation) const {
 	annotated_lock_guard lock(index_entries_lock);
 	vector<IndexInfo> result;
 	result.reserve(index_entries.size());
 	for (const auto &entry : index_entries) {
+		if (entry->AddedOnLaterVersion(table_generation)) {
+			continue;
+		}
 		result.push_back(entry->GetStorageInfo());
 	}
 	return result;
@@ -553,11 +563,12 @@ void TableIndexList::VerifyForeignKey(optional_ptr<const TableIndexList> delete_
 	entry->VerifyForeignKey(delete_entry, chunk, conflict_manager);
 }
 
-unordered_set<column_t> TableIndexList::GetIndexedColumns(const VisibilityBound bound) const {
+unordered_set<column_t> TableIndexList::GetIndexedColumns(const VisibilityBound bound,
+                                                          optional_idx table_generation) const {
 	annotated_lock_guard lock(index_entries_lock);
 	unordered_set<column_t> column_ids;
 	for (const auto &entry : index_entries) {
-		if (!entry->AddedBefore(bound)) {
+		if (!entry->AddedBefore(bound) || entry->AddedOnLaterVersion(table_generation)) {
 			continue;
 		}
 		auto index_info = entry->GetStorageInfo();
@@ -601,12 +612,14 @@ vector<shared_ptr<const IndexStorageInfo>> TableIndexList::Checkpoint(TableIndex
 	return infos;
 }
 
-vector<unordered_set<column_t>> TableIndexList::GetConflictTargetColumns(const ConflictInfo &conflict_info) const {
+vector<unordered_set<column_t>> TableIndexList::GetConflictTargetColumns(const ConflictInfo &conflict_info,
+                                                                         optional_idx table_generation) const {
 	annotated_lock_guard lock(index_entries_lock);
 	vector<unordered_set<column_t>> result;
 	for (const auto &entry : index_entries) {
 		auto index_info = entry->GetStorageInfo();
 		if (!index_info.is_unique || index_info.check_mode == ConstraintCheckMode::DEFERRED ||
+		    entry->AddedOnLaterVersion(table_generation) ||
 		    !conflict_info.ConflictTargetMatches(index_info.is_unique, index_info.column_set)) {
 			continue;
 		}
@@ -616,12 +629,12 @@ vector<unordered_set<column_t>> TableIndexList::GetConflictTargetColumns(const C
 	return result;
 }
 
-unordered_set<column_t> TableIndexList::GetUniqueIndexColumns() const {
+unordered_set<column_t> TableIndexList::GetUniqueIndexColumns(optional_idx table_generation) const {
 	annotated_lock_guard lock(index_entries_lock);
 	unordered_set<column_t> result;
 	for (const auto &entry : index_entries) {
 		auto index_info = entry->GetStorageInfo();
-		if (!index_info.is_unique) {
+		if (!index_info.is_unique || entry->AddedOnLaterVersion(table_generation)) {
 			continue;
 		}
 		result.insert(index_info.column_set.begin(), index_info.column_set.end());

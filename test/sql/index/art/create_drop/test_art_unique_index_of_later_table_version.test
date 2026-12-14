@@ -1,0 +1,257 @@
+# name: test/sql/index/art/create_drop/test_art_unique_index_of_later_table_version.test
+# description: A write to an older version of a table does not read the unique indexes of a later version
+# group: [create_drop]
+
+# an INSERT of another connection while the transaction that adds the column and the index is open
+statement ok
+CREATE TABLE a (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO a VALUES (1, 5);
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE a ADD COLUMN c INTEGER DEFAULT 7;
+
+statement ok
+CREATE UNIQUE INDEX ac ON a(c);
+
+statement error con_ins
+INSERT INTO a VALUES (2, 6);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement ok
+COMMIT;
+
+query III
+SELECT * FROM a;
+----
+1	5	7
+
+# writes of older snapshots after the commit, the table has a primary key of its own
+statement ok
+CREATE TABLE q (k INTEGER PRIMARY KEY, v BIGINT);
+
+statement ok
+INSERT INTO q SELECT i, i FROM range(100) t(i);
+
+statement ok con_ins
+BEGIN;
+
+query I con_ins
+SELECT count(*) FROM q;
+----
+100
+
+statement ok con_upd
+BEGIN;
+
+query I con_upd
+SELECT count(*) FROM q;
+----
+100
+
+statement ok con_del
+BEGIN;
+
+query I con_del
+SELECT count(*) FROM q;
+----
+100
+
+statement ok con_rep
+BEGIN;
+
+query I con_rep
+SELECT count(*) FROM q;
+----
+100
+
+statement ok con_ign
+BEGIN;
+
+query I con_ign
+SELECT count(*) FROM q;
+----
+100
+
+statement ok con_mrg
+BEGIN;
+
+query I con_mrg
+SELECT count(*) FROM q;
+----
+100
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE q ADD COLUMN c BIGINT DEFAULT 7;
+
+statement ok
+CREATE UNIQUE INDEX qc ON q(c, k);
+
+statement ok
+COMMIT;
+
+statement error con_ins
+INSERT INTO q VALUES (1000, 6);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement error con_upd
+UPDATE q SET k = k + 1000 WHERE v = 1;
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement error con_del
+DELETE FROM q WHERE v = 1;
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+# the conflict target is the primary key, the only unique index of the older version
+statement error con_rep
+INSERT OR REPLACE INTO q VALUES (1, 6);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement error con_ign
+INSERT OR IGNORE INTO q VALUES (1000, 6);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement error con_mrg
+MERGE INTO q USING (SELECT 1 AS k) s ON q.k = s.k WHEN MATCHED THEN DELETE;
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement ok con_ins
+ROLLBACK;
+
+statement ok con_upd
+ROLLBACK;
+
+statement ok con_del
+ROLLBACK;
+
+statement ok con_rep
+ROLLBACK;
+
+statement ok con_ign
+ROLLBACK;
+
+statement ok con_mrg
+ROLLBACK;
+
+query III
+SELECT count(*), sum(v), sum(c) FROM q;
+----
+100	4950	700
+
+# a table without a unique index of its own, a DELETE of an older snapshot conflicts at its commit
+statement ok
+CREATE TABLE n (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO n VALUES (1, 5);
+
+statement ok con_del
+BEGIN;
+
+query I con_del
+SELECT count(*) FROM n;
+----
+1
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE n ADD COLUMN c INTEGER DEFAULT 7;
+
+statement ok
+CREATE UNIQUE INDEX nc ON n(c);
+
+statement ok
+COMMIT;
+
+statement ok con_del
+DELETE FROM n WHERE v = 5;
+
+statement error con_del
+COMMIT;
+----
+<REGEX>:.*altered.*
+
+query I
+SELECT count(*) FROM n;
+----
+1
+
+# a dropped column in front of the unique index, the value of the old column is not a key of the index
+statement ok
+CREATE TABLE d (k INTEGER, v INTEGER, w INTEGER);
+
+statement ok
+INSERT INTO d VALUES (1, 20, 10), (2, 10, 20);
+
+statement ok con_ins
+BEGIN;
+
+query I con_ins
+SELECT count(*) FROM d;
+----
+2
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE d DROP COLUMN v;
+
+statement ok
+CREATE UNIQUE INDEX dw ON d(w);
+
+statement ok
+COMMIT;
+
+statement error con_ins
+INSERT INTO d VALUES (3, 10, 30);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement ok con_ins
+ROLLBACK;
+
+# a unique index on the version that the older snapshot writes to still counts, here the second version of s
+statement ok
+CREATE TABLE s (k INTEGER, w INTEGER);
+
+statement ok
+INSERT INTO s VALUES (1, 1), (2, 2);
+
+statement ok
+ALTER TABLE s ADD COLUMN x INTEGER;
+
+statement ok con_ins
+BEGIN;
+
+query I con_ins
+SELECT count(*) FROM s;
+----
+2
+
+statement ok
+CREATE UNIQUE INDEX sw ON s(w);
+
+statement error con_ins
+INSERT INTO s VALUES (3, 1, 0);
+----
+<REGEX>:.*Duplicate key.*
+
+statement ok con_ins
+ROLLBACK;

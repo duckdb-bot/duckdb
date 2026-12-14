@@ -530,9 +530,8 @@ idx_t PhysicalInsert::OnConflictHandling(DuckTableEntry &table, ExecutionContext
 	vector<unordered_set<column_t>> matching_index_columns;
 
 	if (conflict_info.column_ids.empty()) {
-		const auto &global_indexes = data_table.GetDataTableInfo()->GetIndexes();
 		// We care about every index that applies to the table if no ON CONFLICT (...) target is given
-		matching_index_columns = global_indexes.GetConflictTargetColumns(conflict_info);
+		matching_index_columns = data_table.GetConflictTargetColumns(conflict_info);
 
 		const auto &local_indexes = local_storage.GetIndexes(context.client.GetContext(), data_table);
 		auto local_index_columns = local_indexes.GetConflictTargetColumns(conflict_info);

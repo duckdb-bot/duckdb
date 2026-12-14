@@ -1,14 +1,25 @@
 #include <duckdb/main/settings.hpp>
 
 #include "catch.hpp"
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/local_file_system.hpp"
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/common/vector.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
+#include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/common/enums/memory_tag.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
+
+#include <cstring>
+#include <new>
+#include <thread>
 
 using namespace duckdb;
 
@@ -346,4 +357,280 @@ TEST_CASE("Test buffer allocator", "[storage][.]") {
 
 	allocator.FreeData(pointer, current_size);
 	CHECK(buffer_manager.GetUsedMemory() == 0);
+}
+
+TEST_CASE("A memory limit exemption lets its own thread go over the memory limit", "[storage]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+	// large enough to reach the memory accounting of the pool at once, whatever the block size is
+	const idx_t alloc_size = 1024 * 1024;
+
+	// one pinned buffer fits within the limit, a second one does not
+	auto first = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	auto limit = buffer_manager.GetUsedMemory() + alloc_size / 2;
+	buffer_manager.SetMemoryLimit(limit);
+	REQUIRE_THROWS_MATCHES(buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("could not allocate block")));
+	REQUIRE(!MemoryLimitExemption::IsActive());
+	{
+		MemoryLimitExemption exemption;
+		REQUIRE(MemoryLimitExemption::IsActive());
+		auto second = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+		REQUIRE(second.IsValid());
+		REQUIRE(buffer_manager.GetUsedMemory() > limit);
+		{
+			// exemptions nest
+			MemoryLimitExemption nested;
+		}
+		REQUIRE(MemoryLimitExemption::IsActive());
+#ifndef DUCKDB_NO_THREADS
+		// another thread is refused meanwhile
+		bool other_thread_exempt = true;
+		bool other_thread_refused = false;
+		std::thread other([&]() {
+			other_thread_exempt = MemoryLimitExemption::IsActive();
+			try {
+				buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+			} catch (std::exception &ex) {
+				other_thread_refused = ErrorData(ex).Type() == ExceptionType::OUT_OF_MEMORY;
+			}
+		});
+		other.join();
+		REQUIRE(!other_thread_exempt);
+		REQUIRE(other_thread_refused);
+#endif
+	}
+	REQUIRE(!MemoryLimitExemption::IsActive());
+	// the second buffer is gone and the limit holds again
+	REQUIRE(buffer_manager.GetUsedMemory() <= limit);
+	REQUIRE_THROWS_MATCHES(buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("could not allocate block")));
+}
+
+TEST_CASE("A memory limit exemption evicts before it goes over the memory limit", "[storage]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+	// large enough to reach the memory accounting of the pool at once, whatever the block size is
+	const idx_t alloc_size = 1024 * 1024;
+
+	// a pinned buffer and an unpinned one that eviction can destroy fit within the limit, a third one does not
+	auto pinned = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	auto unpinned = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, true);
+	auto evictable = unpinned.GetBlockHandle();
+	unpinned.Destroy();
+	auto limit = buffer_manager.GetUsedMemory() + alloc_size / 2;
+	buffer_manager.SetMemoryLimit(limit);
+	REQUIRE(evictable->GetMemory().GetState() == BlockState::BLOCK_LOADED);
+
+	MemoryLimitExemption exemption;
+	// the exempt request evicts the unpinned buffer and stays within the limit
+	auto third = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	REQUIRE(third.IsValid());
+	REQUIRE(evictable->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
+	REQUIRE(buffer_manager.GetUsedMemory() <= limit);
+	// nothing is left to evict, so the next request goes over the limit
+	auto fourth = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	REQUIRE(fourth.IsValid());
+	REQUIRE(buffer_manager.GetUsedMemory() > limit);
+}
+
+namespace {
+
+//! A fatal error whose message has lost its type, as when the message could not be written in full
+class UntypedFatalException : public FatalException {
+public:
+	UntypedFatalException() : FatalException("Could not write file") {
+	}
+
+	const char *what() const noexcept override {
+		return "{\"exception_message\":\"Could not write file\"}";
+	}
+};
+
+//! Fails the write of a buffer to a temporary file with an error of the given type, while a type is set. The small
+//! writes before it succeed (the size of a larger buffer, the encryption metadata)
+class FailingSpillFileSystem : public LocalFileSystem {
+public:
+	string GetName() const override {
+		return "FailingSpillFileSystem";
+	}
+
+	void Write(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override {
+		if (fail_with != ExceptionType::INVALID && nr_bytes >= MINIMUM_BUFFER_WRITE &&
+		    IsTemporaryFile(handle.GetPath())) {
+			failed_writes++;
+			if (fail_with == ExceptionType::OUT_OF_MEMORY) {
+				// what a failed allocation of the process throws, not the error of a full temporary directory
+				throw std::bad_alloc();
+			}
+			if (fail_with == ExceptionType::IO) {
+				throw IOException("Could not write file \"%s\": No space left on device", handle.GetPath());
+			}
+			if (fail_with == ExceptionType::FATAL && untyped_fatal) {
+				throw UntypedFatalException();
+			}
+			// not an InternalException, whose constructor ends the process in builds that crash on assertions
+			throw Exception(fail_with, StringUtil::Format("Could not write file \"%s\"", handle.GetPath()));
+		}
+		LocalFileSystem::Write(handle, buffer, nr_bytes, location);
+	}
+
+public:
+	ExceptionType fail_with = ExceptionType::INVALID;
+	//! Whether a fatal error is thrown as one that only its class tells from other errors
+	bool untyped_fatal = false;
+	idx_t failed_writes = 0;
+
+private:
+	static constexpr int64_t MINIMUM_BUFFER_WRITE = 4096;
+
+	static bool IsTemporaryFile(const string &path) {
+		return StringUtil::EndsWith(path, ".tmp") || StringUtil::EndsWith(path, ".block");
+	}
+};
+
+//! Fills the buffer with bytes that do not compress, so that the buffer itself is what goes to the file
+vector<data_t> FillBuffer(data_ptr_t data, idx_t size) {
+	vector<data_t> expected(size);
+	uint64_t state = 88172645463325252ULL;
+	for (idx_t i = 0; i < size; i++) {
+		state ^= state << 13;
+		state ^= state >> 7;
+		state ^= state << 17;
+		expected[i] = static_cast<data_t>(state & 0xFF);
+	}
+	memcpy(data, expected.data(), size);
+	return expected;
+}
+
+idx_t Mismatches(const_data_ptr_t data, const vector<data_t> &expected) {
+	idx_t mismatches = 0;
+	for (idx_t i = 0; i < expected.size(); i++) {
+		mismatches += data[i] != expected[i];
+	}
+	return mismatches;
+}
+
+//! An error that the write of an eviction throws
+struct EvictionError {
+	ExceptionType type;
+	//! Whether it is a fatal error whose message does not name its type
+	bool untyped_fatal;
+};
+
+} // namespace
+
+TEST_CASE("A memory limit exemption goes over the memory limit when its eviction cannot write a buffer", "[storage]") {
+	for (bool encrypted : {false, true}) {
+		// a buffer of the block size goes into a shared temporary file, a larger one into a file of its own
+		for (idx_t size_multiplier : {1, 2}) {
+			CAPTURE(encrypted, size_multiplier);
+			auto config = GetTestConfig();
+			auto file_system = make_uniq<FailingSpillFileSystem>();
+			auto &fault = *file_system;
+			config->file_system = make_uniq<VirtualFileSystem>(std::move(file_system));
+			DuckDB db(nullptr, config.get());
+			Connection con(db);
+			auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+			buffer_manager.SetTemporaryDirectory(TestCreatePath("exemption_failed_eviction"));
+			if (encrypted) {
+				REQUIRE_NO_FAIL(con.Query("SET force_mbedtls_unsafe=true"));
+			}
+			REQUIRE_NO_FAIL(con.Query(encrypted ? "SET temp_file_encryption=true" : "SET temp_file_encryption=false"));
+			const auto size = buffer_manager.GetBlockSize() * size_multiplier;
+
+			// one unpinned buffer that has to be written to make room for a second one
+			auto pin = buffer_manager.Allocate(MemoryTag::EXTENSION, size, false);
+			auto block = pin.GetBlockHandle();
+			const auto expected = FillBuffer(pin.GetDataMutable(), size);
+			pin.Destroy();
+			const auto limit = buffer_manager.GetUsedMemory() + size / 2;
+			buffer_manager.SetMemoryLimit(limit);
+
+			fault.fail_with = ExceptionType::IO;
+			// a thread without the exemption gets the error of the write
+			REQUIRE_THROWS_MATCHES(buffer_manager.Allocate(MemoryTag::EXTENSION, size, false), std::exception,
+			                       ExceptionMatches(ExceptionType::IO, Catch::Contains("No space left on device")));
+			REQUIRE(fault.failed_writes == 1);
+			{
+				MemoryLimitExemption exemption;
+				auto second = buffer_manager.Allocate(MemoryTag::EXTENSION, size, false);
+				REQUIRE(second.IsValid());
+				REQUIRE(fault.failed_writes == 2);
+				REQUIRE(buffer_manager.GetUsedMemory() > limit);
+			}
+			fault.fail_with = ExceptionType::INVALID;
+			REQUIRE(buffer_manager.GetUsedMemory() <= limit);
+
+			// the buffer that could not be written is still there as it was
+			REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_LOADED);
+			REQUIRE(buffer_manager.GetUsedSwap() == 0);
+			{
+				auto loaded = buffer_manager.Pin(block);
+				REQUIRE(Mismatches(loaded.Ptr(), expected) == 0);
+			}
+			// and it is evicted once the write works again
+			{
+				auto third = buffer_manager.Allocate(MemoryTag::EXTENSION, size, false);
+				REQUIRE(third.IsValid());
+				REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
+				REQUIRE(buffer_manager.GetUsedMemory() <= limit);
+			}
+			auto reloaded = buffer_manager.Pin(block);
+			REQUIRE(Mismatches(reloaded.Ptr(), expected) == 0);
+		}
+	}
+}
+
+TEST_CASE("A memory limit exemption does not go on after a fatal or internal error of its eviction", "[storage]") {
+	// nor after a failed allocation, which the write throws for the type OUT_OF_MEMORY, nor after a fatal error
+	// whose message does not name its type
+	duckdb::vector<EvictionError> errors {{ExceptionType::FATAL, false},
+	                                      {ExceptionType::FATAL, true},
+	                                      {ExceptionType::INTERNAL, false},
+	                                      {ExceptionType::OUT_OF_MEMORY, false}};
+	for (auto &error : errors) {
+		const auto type = error.type;
+		const auto untyped_fatal = error.untyped_fatal;
+		CAPTURE(Exception::ExceptionTypeToString(type), untyped_fatal);
+		auto config = GetTestConfig();
+		auto file_system = make_uniq<FailingSpillFileSystem>();
+		auto &fault = *file_system;
+		config->file_system = make_uniq<VirtualFileSystem>(std::move(file_system));
+		DuckDB db(nullptr, config.get());
+		Connection con(db);
+		auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+		buffer_manager.SetTemporaryDirectory(TestCreatePath("exemption_fatal_eviction"));
+		const auto size = buffer_manager.GetBlockSize();
+
+		// one unpinned buffer that has to be written to make room for a second one
+		auto pin = buffer_manager.Allocate(MemoryTag::EXTENSION, size, false);
+		auto block = pin.GetBlockHandle();
+		FillBuffer(pin.GetDataMutable(), size);
+		pin.Destroy();
+		const auto limit = buffer_manager.GetUsedMemory() + size / 2;
+		buffer_manager.SetMemoryLimit(limit);
+
+		fault.fail_with = type;
+		fault.untyped_fatal = untyped_fatal;
+		MemoryLimitExemption exemption;
+		if (type == ExceptionType::OUT_OF_MEMORY) {
+			REQUIRE_THROWS_AS(buffer_manager.Allocate(MemoryTag::EXTENSION, size, false), std::bad_alloc);
+		} else if (untyped_fatal) {
+			// the message has no type, so only the class of the error can have stopped the request
+			REQUIRE_THROWS_MATCHES(buffer_manager.Allocate(MemoryTag::EXTENSION, size, false), std::exception,
+			                       ExceptionMatches(ExceptionType::INVALID, Catch::Contains("Could not write file")));
+		} else {
+			REQUIRE_THROWS_MATCHES(buffer_manager.Allocate(MemoryTag::EXTENSION, size, false), std::exception,
+			                       ExceptionMatches(type, Catch::Contains("Could not write file")));
+		}
+		REQUIRE(fault.failed_writes == 1);
+		REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_LOADED);
+		REQUIRE(buffer_manager.GetUsedMemory() <= limit);
+		fault.fail_with = ExceptionType::INVALID;
+	}
 }

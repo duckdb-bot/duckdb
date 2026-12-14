@@ -3,6 +3,7 @@
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/common/enums/storage_block_prefetch.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
@@ -136,6 +137,9 @@ template <typename... ARGS>
 TempBufferPoolReservation StandardBufferManager::EvictBlocksOrThrow(Context &context, MemoryTag tag, idx_t memory_delta,
                                                                     unique_ptr<FileBuffer> *buffer,
                                                                     const ARGS &...args) {
+	if (MemoryLimitExemption::IsActive()) {
+		return EvictBlocksOrExceedLimit(context, tag, memory_delta, buffer);
+	}
 	auto r = buffer_pool.EvictBlocks(context, tag, memory_delta, buffer_pool.maximum_memory, buffer);
 	if (!r.success) {
 		string extra_text = StringUtil::Format(" (%s/%s used)", StringUtil::BytesToHumanReadableString(GetUsedMemory()),
@@ -144,6 +148,31 @@ TempBufferPoolReservation StandardBufferManager::EvictBlocksOrThrow(Context &con
 		throw OutOfMemoryException(args..., extra_text);
 	}
 	return std::move(r.reservation);
+}
+
+TempBufferPoolReservation StandardBufferManager::EvictBlocksOrExceedLimit(Context &context, MemoryTag tag,
+                                                                          idx_t memory_delta,
+                                                                          unique_ptr<FileBuffer> *buffer) {
+	try {
+		auto r = buffer_pool.EvictBlocks(context, tag, memory_delta, buffer_pool.maximum_memory, buffer);
+		if (r.success) {
+			return std::move(r.reservation);
+		}
+	} catch (std::bad_alloc &) {
+		// the process itself is out of memory, which is no failed eviction
+		throw;
+	} catch (FatalException &) {
+		// a fatal error is one by its class, also when its message could not be written in full
+		throw;
+	} catch (std::exception &ex) {
+		// an eviction that fails, e.g. on a full temporary directory, makes no room either
+		auto type = ErrorData(ex).Type();
+		if (type == ExceptionType::FATAL || type == ExceptionType::INTERNAL) {
+			throw;
+		}
+	}
+	// this thread cannot fail, so the request goes over the limit
+	return TempBufferPoolReservation(tag, buffer_pool, memory_delta);
 }
 
 shared_ptr<BlockHandle> StandardBufferManager::RegisterTransientMemory(const idx_t size, BlockManager &block_manager) {
@@ -582,6 +611,16 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 	auto &fs = FileSystem::GetFileSystem(db);
 	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
 	bool size_on_disk_increased = false;
+	bool encrypted = false;
+	uint8_t encryption_metadata[DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE];
+	auto cleanup = [&]() {
+		// roll back the accounting and remove the partially written file
+		if (size_on_disk_increased) {
+			temporary_directory.handle->GetTempFile().DecreaseSizeOnDisk(buffer.AllocSize() + header_size);
+		}
+		handle.reset();
+		fs.RemoveFile(path);
+	};
 	try {
 		temporary_directory.handle->GetTempFile().IncreaseSizeOnDisk(buffer.AllocSize() + header_size);
 		size_on_disk_increased = true;
@@ -594,21 +633,26 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 		idx_t offset = sizeof(idx_t) * 2;
 
 		if (EncryptTemporaryFiles()) {
-			uint8_t encryption_metadata[DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE];
 			EncryptionEngine::EncryptTemporaryBuffer(db, buffer.InternalBuffer(), buffer.AllocSize(),
 			                                         encryption_metadata);
+			encrypted = true;
 			handle->Write(context, encryption_metadata, DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE, offset);
 			offset += DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE;
 		}
 
 		buffer.Write(context, *handle, offset);
 	} catch (...) {
-		// roll back the accounting and remove the partially written file
-		if (size_on_disk_increased) {
-			temporary_directory.handle->GetTempFile().DecreaseSizeOnDisk(buffer.AllocSize() + header_size);
+		if (encrypted) {
+			// the buffer stays in memory, and it was encrypted in place. Nothing that can fail comes before this,
+			// and a restore that fails raises the error that goes on
+			EncryptionEngine::RestoreTemporaryBuffer(db, buffer.InternalBuffer(), buffer.AllocSize(),
+			                                         encryption_metadata);
 		}
-		handle.reset();
-		fs.RemoveFile(path);
+		try {
+			cleanup();
+		} catch (...) {
+			// the error of the write stays the error, whatever the cleanup runs into
+		}
 		throw;
 	}
 	evicted_data_per_tag[uint8_t(tag)] += buffer.AllocSize();

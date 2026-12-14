@@ -168,6 +168,9 @@ public:
 	//! Finds the lower bound of the ART and adds the nodes to the stack. Returns false, if the lower
 	//! bound exceeds the maximum value of the ART.
 	bool LowerBound(NodePtr current_ptr, const ARTKey &key, const bool equal);
+	//! Goes to the first leaf behind the leaves that share the first prefix_size bytes of the current key,
+	//! returns false if there is no such leaf.
+	bool SkipPrefix(idx_t prefix_size);
 
 	//! Returns the nested depth.
 	uint8_t GetNestedDepth() const {

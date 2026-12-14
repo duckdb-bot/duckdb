@@ -69,6 +69,156 @@ struct ARTIndexScanState : public IndexScanState {
 };
 
 //===--------------------------------------------------------------------===//
+// GEOMETRY key forms
+//===--------------------------------------------------------------------===//
+
+static bool HasGeometryKey(const vector<LogicalType> &types) {
+	for (auto &type : types) {
+		// ART does not support nested types, so we only need to check the top-level type.
+		if (type.id() == LogicalTypeId::GEOMETRY) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! The forms of the stored GEOMETRY keys
+enum class GeometryKeyForm {
+	//! No key is stored
+	NONE,
+	//! The layout of the former spatial extension, which the storage versions before v1.5.0 store
+	LEGACY,
+	//! The value as it is
+	CURRENT,
+	//! Keys of both forms, or a key of neither
+	MIXED
+};
+
+//! The byte that ends a string in a key, and the byte that escapes either of the two in front of it
+static constexpr uint8_t KEY_STRING_END = 0;
+static constexpr uint8_t KEY_STRING_ESCAPE = 1;
+//! A value as it is starts with its byte order and its type, a legacy value with its root type and its flags.
+//! The byte order is the root type of a legacy LINESTRING, whose flags always hold a bounding box
+static constexpr uint8_t GEOMETRY_BYTE_ORDER = 1;
+static constexpr uint8_t LEGACY_MAX_ROOT_TYPE = 6;
+static constexpr uint8_t LEGACY_LINESTRING_MIN_FLAGS = 4;
+static constexpr uint8_t LEGACY_LINESTRING_MAX_FLAGS = 7;
+//! The legacy header ends in zero bytes, where a collection as it is holds its item count behind its type
+static constexpr idx_t LEGACY_HEADER_SIZE = 8;
+//! The size of a collection without items, and the least size of one whose item count ends in three zero bytes
+static constexpr idx_t EMPTY_COLLECTION_SIZE = 9;
+static constexpr idx_t HUGE_COLLECTION_MIN_SIZE = EMPTY_COLLECTION_SIZE * (idx_t(1) << 24);
+
+static PhysicalType GetKeyPhysicalType(const LogicalType &type);
+
+//! Reads the first bytes of the first GEOMETRY value of a key back from their escaped form
+struct GeometryKeyReader {
+	//! A legacy LINESTRING and a collection as it is differ within these bytes, unless the collection is huge
+	static constexpr idx_t CAPACITY = 10;
+
+	GeometryKeyReader(const ART &art, const_data_ptr_t key, const idx_t key_size) {
+		// Skip the columns in front of the GEOMETRY column.
+		idx_t pos = 0;
+		for (idx_t i = 0; i < art.types.size() && art.logical_types[i].id() != LogicalTypeId::GEOMETRY; i++) {
+			const auto key_type = GetKeyPhysicalType(art.logical_types[i]);
+			if (key_type != PhysicalType::VARCHAR) {
+				pos += GetTypeIdSize(key_type);
+				continue;
+			}
+			while (pos < key_size && key[pos] != KEY_STRING_END) {
+				pos += key[pos] == KEY_STRING_ESCAPE ? 2 : 1;
+			}
+			pos++;
+		}
+		while (count < CAPACITY && pos < key_size) {
+			if (key[pos] == KEY_STRING_END) {
+				complete = true;
+				return;
+			}
+			if (key[pos] == KEY_STRING_ESCAPE) {
+				pos++;
+			}
+			if (pos >= key_size) {
+				return;
+			}
+			bytes[count] = key[pos++];
+			key_sizes[count++] = pos;
+		}
+	}
+
+	uint8_t bytes[CAPACITY] = {};
+	//! The size of the key up to and including each byte
+	idx_t key_sizes[CAPACITY] = {};
+	idx_t count = 0;
+	//! Whether the value ends behind the bytes
+	bool complete = false;
+};
+
+//! Returns the form of the first GEOMETRY value of a key. Every key that shares its first prefix_size bytes has
+//! that form too.
+static GeometryKeyForm GetGeometryKeyForm(const ART &art, const_data_ptr_t key, const idx_t key_size,
+                                          idx_t &prefix_size) {
+	GeometryKeyReader value(art, key, key_size);
+	prefix_size = key_size;
+	if (value.count == 0) {
+		return GeometryKeyForm::MIXED;
+	}
+	if (value.bytes[0] != GEOMETRY_BYTE_ORDER) {
+		prefix_size = value.key_sizes[0];
+		return value.bytes[0] <= LEGACY_MAX_ROOT_TYPE ? GeometryKeyForm::LEGACY : GeometryKeyForm::MIXED;
+	}
+	if (value.count < 2) {
+		return GeometryKeyForm::MIXED;
+	}
+	if (value.bytes[1] < LEGACY_LINESTRING_MIN_FLAGS || value.bytes[1] > LEGACY_LINESTRING_MAX_FLAGS) {
+		prefix_size = value.key_sizes[1];
+		return GeometryKeyForm::CURRENT;
+	}
+	// Either a legacy LINESTRING or a collection in two dimensions as it is.
+	for (idx_t i = 2; i < LEGACY_HEADER_SIZE; i++) {
+		if (value.count <= i) {
+			return GeometryKeyForm::MIXED;
+		}
+		if (value.bytes[i] != 0) {
+			prefix_size = value.key_sizes[i];
+			return GeometryKeyForm::CURRENT;
+		}
+	}
+	if (value.count == EMPTY_COLLECTION_SIZE && value.complete) {
+		return GeometryKeyForm::CURRENT;
+	}
+	if (value.count < GeometryKeyReader::CAPACITY) {
+		return GeometryKeyForm::MIXED;
+	}
+	if (value.bytes[EMPTY_COLLECTION_SIZE] != GEOMETRY_BYTE_ORDER) {
+		// No item of a collection starts here.
+		prefix_size = value.key_sizes[EMPTY_COLLECTION_SIZE];
+		return GeometryKeyForm::LEGACY;
+	}
+	return key_size < HUGE_COLLECTION_MIN_SIZE ? GeometryKeyForm::LEGACY : GeometryKeyForm::MIXED;
+}
+
+//! Returns the form of the stored GEOMETRY keys of an ART with a GEOMETRY column.
+static GeometryKeyForm ScanGeometryKeyForm(const ART &art) {
+	auto form = GeometryKeyForm::NONE;
+	if (!art.root_ptr.HasMetadata()) {
+		return form;
+	}
+	Iterator it(art);
+	it.FindMinimum(art.root_ptr);
+	idx_t prefix_size = 0;
+	do {
+		const auto key_size = it.current_key.Size() - it.GetNestedDepth();
+		const auto key_form = GetGeometryKeyForm(art, it.current_key.Data(), key_size, prefix_size);
+		if (key_form == GeometryKeyForm::MIXED || (form != GeometryKeyForm::NONE && form != key_form)) {
+			return GeometryKeyForm::MIXED;
+		}
+		form = key_form;
+	} while (it.SkipPrefix(prefix_size));
+	return form;
+}
+
+//===--------------------------------------------------------------------===//
 // ART
 //===--------------------------------------------------------------------===//
 
@@ -173,16 +323,35 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 	root_ptr.Set(info.root);
 	InitAllocators(info);
 
-	// Set the storage version of the ART
-	auto it = info.options.find("storage_version");
-	if (it != info.options.end()) {
-		// If this is an existing index with a saved storage version, use it.
-		storage_version = static_cast<StorageVersion>(it->second.GetValue<uint64_t>());
-	} else {
-		// Otherwise, this must be an existing index without a saved storage version.
-		// We started saving the storage version in v1.5.0, so if it is not present,
-		// we can not make any general assumptions about the exact storage version.
-		storage_version = StorageVersion::INVALID;
+	// Set the storage version of the ART. An existing index with a saved storage version uses it.
+	// We started saving the storage version in v1.5.0, so if it is not present,
+	// we can not make any general assumptions about the exact storage version.
+	storage_version = info.GetStorageVersion();
+	ResolveGeometryKeyForm(info);
+}
+
+void ART::ResolveGeometryKeyForm(const IndexStorageInfo &info) {
+	// Release 1.5 and the releases after it store GEOMETRY keys of different forms under some storage versions.
+	const auto shared_version = info.GetSharedStorageVersion();
+	if (!shared_version.IsValid() || !HasGeometryKey(logical_types)) {
+		return;
+	}
+	switch (ScanGeometryKeyForm(*this)) {
+	case GeometryKeyForm::NONE:
+		break;
+	case GeometryKeyForm::LEGACY:
+		if (storage_version >= StorageVersion::V1_5_0) {
+			storage_version = StorageVersion::V1_4_0;
+		}
+		break;
+	case GeometryKeyForm::CURRENT:
+		if (storage_version < StorageVersion::V1_5_0) {
+			storage_version = StorageVersion::V1_5_0;
+		}
+		break;
+	case GeometryKeyForm::MIXED:
+		mixed_keys_version = shared_version;
+		break;
 	}
 }
 
@@ -190,7 +359,7 @@ ART::ART(const ART &src, shared_ptr<AllocatorArray> allocators_ptr)
     : BoundIndex(src.name, ART::TYPE_NAME, src.index_constraint_type, src.column_ids, src.table_io_manager,
                  src.unbound_expressions, src.db),
       root_ptr(src.root_ptr), allocators(std::move(allocators_ptr)), owns_data(true),
-      storage_version(src.storage_version), prefix_count(src.prefix_count) {
+      storage_version(src.storage_version), mixed_keys_version(src.mixed_keys_version), prefix_count(src.prefix_count) {
 	D_ASSERT(allocators);
 }
 
@@ -281,6 +450,9 @@ static bool IsLowerBound(const ExpressionType comparison_type) {
 }
 
 unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const Expression &filter_expr) const {
+	if (mixed_keys_version.IsValid()) {
+		return nullptr;
+	}
 	for (auto &type : logical_types) {
 		if (type.id() == LogicalTypeId::VARIANT) {
 			// Constants are not converted to variant_comparator keys, so VARIANT indexes are not used for scans.
@@ -357,6 +529,9 @@ unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const 
 unique_ptr<IndexScanState> ART::InitializeBatchScan(unique_ptr<DataChunk> key_columns) const {
 	if (!key_columns || key_columns->GetTypes() != logical_types) {
 		throw InternalException("ART batch scan keys must have the index's logical types");
+	}
+	if (mixed_keys_version.IsValid()) {
+		return nullptr;
 	}
 	return make_uniq<ARTIndexScanState>(ARTScanType::BATCH_EQUALITY, std::move(key_columns));
 }
@@ -774,18 +949,30 @@ idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, opti
 	unsafe_vector<ARTKey> keys(row_count);
 	unsafe_vector<ARTKey> row_id_keys(row_count);
 	GenerateKeyVectors(allocator, expr_chunk, row_ids, keys, row_id_keys);
+	if (!mixed_keys_version.IsValid() || row_count == 0) {
+		return DeleteKeys(keys, row_id_keys, row_count, deleted_sel, non_deleted_sel);
+	}
 
-	return DeleteKeys(keys, row_id_keys, row_count, deleted_sel, non_deleted_sel);
+	// The key of a row is stored in one of the two forms, so its key of the other form is generated as well.
+	const auto other_form_version =
+	    HasLegacyGeometryEncoding(storage_version) ? StorageVersion::V1_5_0 : StorageVersion::V1_4_0;
+	unsafe_vector<ARTKey> other_keys(row_count);
+	GenerateConvertedKeys<false>(allocator, expr_chunk, other_keys, other_form_version);
+	return DeleteKeys(keys, row_id_keys, row_count, deleted_sel, non_deleted_sel, other_keys);
 }
 
 idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys, idx_t row_count,
-                      optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) {
+                      optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel,
+                      optional_ptr<unsafe_vector<ARTKey>> other_keys) {
 	idx_t delete_count = 0;
 	for (idx_t i = 0; i < row_count; i++) {
 		bool deleted = true;
 		if (!keys[i].Empty()) {
 			D_ASSERT(root_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET);
 			deleted = ARTOperator::Delete(*this, root_ptr, keys[i], row_id_keys[i]);
+			if (!deleted && other_keys) {
+				deleted = ARTOperator::Delete(*this, root_ptr, (*other_keys)[i], row_id_keys[i]);
+			}
 		}
 		if (deleted) {
 			if (deleted_sel) {
@@ -841,7 +1028,7 @@ string ART::DescribeVariantKeyEncodingDifference(const vector<LogicalType> &key_
 
 bool ART::HasLegacyGeometryKeys() const {
 	// Equivalent to asking whether key generation applies the legacy GEOMETRY conversion for this index.
-	return HasLegacyGeometryKey(logical_types, storage_version);
+	return mixed_keys_version.IsValid() || HasLegacyGeometryKey(logical_types, storage_version);
 }
 
 //===--------------------------------------------------------------------===//
@@ -1127,6 +1314,14 @@ void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo
 }
 
 void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictManager &manager) {
+	if (mixed_keys_version.IsValid()) {
+		throw InvalidInputException(
+		    "Cannot check the constraint of index %s: release 1.5 and a later version of DuckDB stored its GEOMETRY "
+		    "keys in different forms, so a key cannot be matched with every stored key. DROP INDEX %s and CREATE it "
+		    "again, or copy the table if the index belongs to a PRIMARY KEY, UNIQUE or FOREIGN KEY constraint; until "
+		    "then statements that have to check the constraint fail",
+		    name, name);
+	}
 	// Lock the index during constraint checking.
 	IndexLock l(*this);
 
@@ -1213,8 +1408,10 @@ IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_forma
 	info.root = root_ptr.Get();
 
 	// It never hurts to serialize the storage version, even to older formats
-	if (storage_version != StorageVersion::INVALID) {
-		info.options["storage_version"] = Value::UBIGINT(static_cast<uint64_t>(storage_version));
+	if (mixed_keys_version.IsValid()) {
+		info.SetSharedStorageVersion(mixed_keys_version.GetIndex());
+	} else if (storage_version != StorageVersion::INVALID) {
+		info.SetStorageVersion(storage_version);
 	}
 	// From the storage version of wide decimals on, the types of the keys are recorded: the stored keys are encoded
 	// from them, so an index whose expressions bind to other types when it is loaded (the result type of a key

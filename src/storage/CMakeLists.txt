@@ -21,6 +21,7 @@ add_library_unity(
   data_table.cpp
   index_entry.cpp
   index.cpp
+  index_storage_info.cpp
   local_storage.cpp
   magic_bytes.cpp
   object_cache.cpp

@@ -300,6 +300,12 @@
       ]
     },
     {
+      "reason": "Checks that a CSV column read with the type of a cast in the query gives no sniffed type warning, which requires type pushdown from the optimizer.",
+      "paths": [
+        "test/sql/copy/csv/test_sniffed_type_past_sample_warning_type_pushdown.test"
+      ]
+    },
+    {
       "reason": "Error mismatch.",
       "paths": [
         "test/sql/types/time/test_time_ns.test"

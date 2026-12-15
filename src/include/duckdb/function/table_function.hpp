@@ -223,6 +223,8 @@ struct TableFunctionProjectionExpressionInput {
 	const Expression &expr;
 	//! Position of pushed down column within get, usage: get.GetColumnIds()[column_index]
 	ProjectionIndex column_index;
+	//! Whether the column has a cast other than the ones that an INSERT or a set operation adds for the type it expects
+	bool value_cast = false;
 };
 
 struct TableFunctionToStringInput {

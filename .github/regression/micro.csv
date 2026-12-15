@@ -79,4 +79,3 @@ benchmark/micro/optimizer/physical_plan_many_ctes.benchmark
 benchmark/micro/arithmetic/float_division_statistics.benchmark
 benchmark/micro/filter/native_filter_only_column.benchmark
 benchmark/micro/map/set_variable_map_constant.benchmark
-benchmark/micro/parquet/many_cached_files.benchmark

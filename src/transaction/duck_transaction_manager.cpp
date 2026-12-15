@@ -421,8 +421,17 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// The commit is no work of the query that issued it, so its task executors stay off that query's driver
 	Executor::TaskScope no_query_task(nullptr);
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	// the commit steps cannot throw, so the error they report when memory runs out is built before the first of them
+	ErrorData allocation_failure;
+	try {
+		allocation_failure = transaction.PrepareAllocationFailure();
+	} catch (...) {
+		// the commit fails before its first step and rolls the transaction back, as it does when a step fails
+		RollbackTransaction(context, transaction_p);
+		throw;
+	}
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
-	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db);
+	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db, allocation_failure);
 	unique_lock<mutex> t_lock(transaction_lock);
 	if (!db.IsSystem() && !db.IsTemporary()) {
 		if (transaction.ChangesMade()) {
@@ -471,10 +480,10 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		error = db.InvalidationError("commit");
 
 		if (!error.HasError() && !skip_wal_write_due_to_checkpoint) {
-			error = transaction.AppendLocalStorage(context, db, commit_state);
+			error = transaction.AppendLocalStorage(context, db, commit_state, allocation_failure);
 			if (!error.HasError() && should_write_to_wal) {
 				// Commit the changes to the WAL.
-				error = transaction.WriteToWAL(context, db, commit_state);
+				error = transaction.WriteToWAL(context, db, commit_state, allocation_failure);
 				wal_written = true;
 			}
 		}
@@ -492,9 +501,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			D_ASSERT(held_commit_lock.owns_lock());
 			// unlock the transaction lock while we are writing to the WAL
 			t_lock.unlock();
-			error = transaction.AppendLocalStorage(context, db, commit_state);
+			error = transaction.AppendLocalStorage(context, db, commit_state, allocation_failure);
 			if (!error.HasError()) {
-				error = transaction.WriteToWAL(context, db, commit_state);
+				error = transaction.WriteToWAL(context, db, commit_state, allocation_failure);
 				wal_written = true;
 			}
 			t_lock.lock();
@@ -519,7 +528,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		} else {
 			info.active_transactions = ActiveTransactionState::NO_OTHER_TRANSACTIONS;
 		}
-		error = transaction.Commit(context, db, info, std::move(commit_state));
+		error = transaction.Commit(context, db, info, std::move(commit_state), allocation_failure);
 	}
 
 	if (error.HasError()) {

@@ -204,17 +204,65 @@ bool DuckTransaction::ShouldWriteToWAL(AttachedDatabase &db) {
 	return true;
 }
 
-ErrorData DuckTransaction::PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db) noexcept {
+ErrorData DuckTransaction::PrepareAllocationFailure() {
+	if (!ChangesMade()) {
+		return ErrorData();
+	}
+	return ErrorData(ExceptionType::OUT_OF_MEMORY, "Allocation failure");
+}
+
+//! Builds the error data of an exception a step of the commit caught. Building it allocates, which fails as well when
+//! the step ran out of memory, and then the error that was built before the first step is reported instead
+static ErrorData CommitStepError(const std::exception &ex, ErrorData &allocation_failure) noexcept {
+	try {
+		return ErrorData(ex);
+	} catch (...) { // NOLINT
+	}
+	return std::move(allocation_failure);
+}
+
+//! Invalidates the database after the revert of a failed commit failed too. The message allocates, which can fail when
+//! the commit ran out of memory, and the database is invalidated with as much of it as could be built then
+static void InvalidateAfterFailedRevert(AttachedDatabase &db, const ErrorData &commit_error,
+                                        optional_ptr<const std::exception> revert_error) noexcept {
+	// the texts grow piece by piece, so that the pieces built before an allocation fails are kept
+	string cause;
+	string error;
+	try {
+		cause = "reverting a failed commit failed, leaving it in an undefined state";
+		error = "commit error: ";
+		error += commit_error.RawMessage();
+		error += ". RevertCommit error: ";
+		if (revert_error) {
+			error += ErrorData(*revert_error).RawMessage();
+		} else {
+			error += "unknown error";
+		}
+	} catch (...) { // NOLINT
+	}
+	try {
+		// scoped to this database when it can be detached, otherwise the whole instance is invalidated
+		db.Invalidate(cause, error);
+	} catch (...) { // NOLINT
+		// formatting the scoped message allocates too, and when that fails the instance is invalidated with the text
+		// built so far, which allocates nothing
+		ValidChecker::Invalidate(db.GetDatabase(), std::move(error));
+	}
+}
+
+ErrorData DuckTransaction::PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db,
+                                                    ErrorData &allocation_failure) noexcept {
 	ErrorData error;
 	if (!ShouldWriteToWAL(db)) {
 		return error;
 	}
+	D_ASSERT(allocation_failure.HasError());
 	try {
 		storage->FlushBulkAppendBlocksAndSync(context.GetContext(), db);
 	} catch (std::exception &ex) {
 		// fail the commit: the flush machinery cannot safely be re-run after an error, and a failed
 		// fsync must not be retried (the retry can succeed without the data being durable)
-		error = ErrorData(ex);
+		error = CommitStepError(ex, allocation_failure);
 	}
 	return error;
 }
@@ -229,8 +277,10 @@ static void RevertCommitState(unique_ptr<StorageCommitState> &commit_state) noex
 }
 
 ErrorData DuckTransaction::AppendLocalStorage(ClientContext &context, AttachedDatabase &db,
-                                              unique_ptr<StorageCommitState> &commit_state) noexcept {
+                                              unique_ptr<StorageCommitState> &commit_state,
+                                              ErrorData &allocation_failure) noexcept {
 	ErrorData error_data;
+	D_ASSERT(allocation_failure.HasError());
 	try {
 		if (ShouldWriteToWAL(db)) {
 			auto &storage_manager = db.GetStorageManager();
@@ -242,7 +292,7 @@ ErrorData DuckTransaction::AppendLocalStorage(ClientContext &context, AttachedDa
 		commit_timer.EndTimer();
 	} catch (std::exception &ex) {
 		// Call RevertCommit() outside this try-catch as it itself may throw
-		error_data = ErrorData(ex);
+		error_data = CommitStepError(ex, allocation_failure);
 	}
 	if (commit_state && error_data.HasError()) {
 		RevertCommitState(commit_state);
@@ -251,8 +301,10 @@ ErrorData DuckTransaction::AppendLocalStorage(ClientContext &context, AttachedDa
 }
 
 ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &db,
-                                      unique_ptr<StorageCommitState> &commit_state) noexcept {
+                                      unique_ptr<StorageCommitState> &commit_state,
+                                      ErrorData &allocation_failure) noexcept {
 	ErrorData error_data;
+	D_ASSERT(allocation_failure.HasError());
 	try {
 		// the append may have consumed the last local change: do not ask ShouldWriteToWAL again here
 		D_ASSERT(commit_state);
@@ -267,7 +319,7 @@ ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &
 		D_ASSERT(!commit_state->HasRowGroupData() || storage->SyncedFlushedBlocks());
 	} catch (std::exception &ex) {
 		// Call RevertCommit() outside this try-catch as it itself may throw
-		error_data = ErrorData(ex);
+		error_data = CommitStepError(ex, allocation_failure);
 	}
 	if (commit_state && error_data.HasError()) {
 		RevertCommitState(commit_state);
@@ -276,13 +328,14 @@ ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &
 }
 
 ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, CommitInfo &commit_info,
-                                  unique_ptr<StorageCommitState> commit_state) noexcept {
+                                  unique_ptr<StorageCommitState> commit_state, ErrorData &allocation_failure) noexcept {
 	this->commit_id = commit_info.commit_id;
 	if (!ChangesMade()) {
 		// no need to flush anything if we made no changes
 		return ErrorData();
 	}
 	D_ASSERT(db.IsSystem() || db.IsTemporary() || !IsReadOnly());
+	D_ASSERT(allocation_failure.HasError());
 
 	UndoBuffer::IteratorState iterator_state;
 	optional_ptr<BlockManager> block_manager;
@@ -312,7 +365,7 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 		// Record the error and run RevertCommit() outside this try-catch: RevertCommit() iterates the
 		// undo buffer and may itself throw (e.g. Pin() failing under memory pressure), which would
 		// escape this noexcept function and trigger std::terminate.
-		error_data = ErrorData(ex);
+		error_data = CommitStepError(ex, allocation_failure);
 	}
 
 	try {
@@ -328,13 +381,10 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 	} catch (std::exception &ex) {
 		// If we fail to revert the commit, the database is left in an undefined state - invalidate it.
 		// Record both the original commit error and the revert error so the root cause stays visible.
-		db.Invalidate("reverting a failed commit failed, leaving it in an undefined state",
-		              "commit error: " + error_data.RawMessage() +
-		                  ". RevertCommit error: " + ErrorData(ex).RawMessage());
+		InvalidateAfterFailedRevert(db, error_data, &ex);
 	} catch (...) {
 		// last line of defense: this is a noexcept function, nothing may escape
-		db.Invalidate("reverting a failed commit failed, leaving it in an undefined state",
-		              "commit error: " + error_data.RawMessage() + ". RevertCommit error: unknown error");
+		InvalidateAfterFailedRevert(db, error_data, nullptr);
 	}
 	return error_data;
 }

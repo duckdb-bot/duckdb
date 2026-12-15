@@ -139,6 +139,10 @@ public:
 		overflow_stream->WriteData(buffer, write_size);
 	}
 
+	ChecksumType GetChecksumType() const {
+		return wal.GetDatabase().GetStorageManager().GetBlockManager().Cast<SingleFileBlockManager>().GetChecksumType();
+	}
+
 	void Flush() {
 		if (!stream) {
 			stream = wal.Initialize();
@@ -156,7 +160,7 @@ public:
 		auto data = GetData();
 		auto size = GetSize();
 		// compute the checksum over the entry
-		auto checksum = Checksum(data, size);
+		auto checksum = Checksum(data, size, GetChecksumType());
 		// write the checksum and the length of the entry
 		stream->Write<uint64_t>(size);
 		stream->Write<uint64_t>(checksum);
@@ -174,7 +178,7 @@ public:
 		auto size = GetSize();
 
 		// compute the checksum over the entry
-		auto checksum = Checksum(data, size);
+		auto checksum = Checksum(data, size, GetChecksumType());
 
 		auto &db = wal.GetDatabase();
 		auto &keys = EncryptionKeyManager::Get(db.GetDatabase());

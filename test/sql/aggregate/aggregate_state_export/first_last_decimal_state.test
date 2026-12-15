@@ -89,10 +89,32 @@ FROM (
 ----
 NULL	3.00
 
+# last takes a trailing NULL state and arbitrary, an alias of first, a leading one
+query II
+SELECT finalize(last(st ORDER BY k DESC)), finalize(arbitrary(st ORDER BY k))
+FROM (
+    SELECT 0 AS k, max(d) EXPORT_STATE AS st FROM w WHERE false
+    UNION ALL
+    SELECT 1, max(d) EXPORT_STATE FROM w
+);
+----
+NULL	NULL
+
 query I
 SELECT finalize(first(st)) FROM (SELECT max(d) EXPORT_STATE AS st FROM w WHERE false);
 ----
 NULL
+
+# no input rows at all
+query III
+SELECT finalize(first(dec_state)), finalize(last(dec_state)), finalize(any_value(dec_state)) FROM states WHERE false;
+----
+NULL	NULL	NULL
+
+query III
+SELECT first(d), last(d), any_value(d) FROM w WHERE false;
+----
+NULL	NULL	NULL
 
 # the result is the state, which can be exported, combined and finalized again
 query I
@@ -235,6 +257,42 @@ FROM (SELECT CASE WHEN range = 0 THEN NULL ELSE range::{type} END AS d, range AS
 NULL	3.0	1.0	true
 
 endloop
+
+# a wide DECIMAL keeps its exact value, plain and as a state
+query III
+SELECT first(d ORDER BY i), last(d ORDER BY i), any_value(d ORDER BY i)
+FROM (VALUES (1, 1234567890123456789012345678901234567890123456.7891::DECIMAL(50,4)), (2, NULL),
+             (3, -9876543210987654321098765432109876543210987654.3219::DECIMAL(50,4))) t(i, d);
+----
+1234567890123456789012345678901234567890123456.7891	-9876543210987654321098765432109876543210987654.3219	1234567890123456789012345678901234567890123456.7891
+
+query III
+SELECT finalize(first(st ORDER BY i)), finalize(last(st ORDER BY i)), finalize(any_value(st ORDER BY i))
+FROM (
+    SELECT i, max(d) EXPORT_STATE AS st
+    FROM (VALUES (1, 1234567890123456789012345678901234567890123456.7891::DECIMAL(50,4)), (2, NULL),
+                 (3, -9876543210987654321098765432109876543210987654.3219::DECIMAL(50,4))) t(i, d)
+    GROUP BY i
+);
+----
+1234567890123456789012345678901234567890123456.7891	-9876543210987654321098765432109876543210987654.3219	1234567890123456789012345678901234567890123456.7891
+
+# without ORDER BY, which rewrites to an arg_min or arg_max variant, the implementation itself keeps the wide value
+query IIII
+SELECT first(d), last(d), any_value(d), arbitrary(d)
+FROM (SELECT 1234567890123456789012345678901234567890123456.7891::DECIMAL(50,4) AS d FROM range(3));
+----
+1234567890123456789012345678901234567890123456.7891	1234567890123456789012345678901234567890123456.7891	1234567890123456789012345678901234567890123456.7891	1234567890123456789012345678901234567890123456.7891
+
+query III
+SELECT finalize(first(st)), finalize(last(st)), finalize(any_value(st))
+FROM (
+    SELECT i, max(d) EXPORT_STATE AS st
+    FROM (SELECT range AS i, 1234567890123456789012345678901234567890123456.7891::DECIMAL(50,4) AS d FROM range(3))
+    GROUP BY i
+);
+----
+1234567890123456789012345678901234567890123456.7891	1234567890123456789012345678901234567890123456.7891	1234567890123456789012345678901234567890123456.7891
 
 # kept last since an internal error inside a PIVOT statement invalidates the database
 query III

@@ -94,7 +94,8 @@
     {
       "reason": "Checks filter reordering performed by the optimizer.",
       "paths": [
-        "test/optimizer/struct_cast_can_throw_reordering.test"
+        "test/optimizer/struct_cast_can_throw_reordering.test",
+        "test/optimizer/pushdown/pushdown_throwing_filter_reordering.test"
       ]
     },
     {

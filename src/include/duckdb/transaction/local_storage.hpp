@@ -56,7 +56,8 @@ public:
 	//! is not modified (it can still be in use), the new one shares what can be shared with it.
 	LocalTableStorage(ClientContext &context, DataTable &new_data_table, LocalTableStorage &parent,
 	                  const idx_t alter_column_index, const LogicalType &target_type,
-	                  const vector<StorageIndex> &bound_columns, Expression &cast_expr, TransactionData transaction);
+	                  const vector<StorageIndex> &bound_columns, ExpressionExecutor &cast_executor,
+	                  TransactionData transaction);
 	//! Create the LocalTableStorage of the new version of a table from a DROP COLUMN.
 	LocalTableStorage(ClientContext &context, DataTable &new_data_table, LocalTableStorage &parent,
 	                  const idx_t drop_column_index);
@@ -99,8 +100,8 @@ public:
 
 public:
 	//! Locks to use the primary collection (throw if the table was altered in the meantime)
-	unique_ptr<StorageLockKey> LockShared();
-	unique_ptr<StorageLockKey> LockAppend();
+	StorageLockKey LockShared();
+	StorageLockKey LockAppend();
 	//! Initialize a scan; the context of the scanning query is used for pushed down casts and zonemap checks
 	void InitializeScan(Context &context, CollectionScanState &state,
 	                    optional_ptr<TableFilterSet> table_filters = nullptr);
@@ -250,7 +251,8 @@ public:
 	               ExpressionExecutor &default_executor);
 	void DropColumn(ClientContext &context, DataTable &old_dt, DataTable &new_dt, const idx_t drop_column_index);
 	void ChangeType(ClientContext &context, DataTable &old_dt, DataTable &new_dt, idx_t changed_idx,
-	                const LogicalType &target_type, const vector<StorageIndex> &bound_columns, Expression &cast_expr);
+	                const LogicalType &target_type, const vector<StorageIndex> &bound_columns,
+	                ExpressionExecutor &cast_executor);
 
 	void MoveStorage(ClientContext &context, DataTable &old_dt, DataTable &new_dt);
 	void FetchChunk(DataTable &table, const Vector &row_ids, idx_t count, const vector<StorageIndex> &col_ids,
@@ -274,8 +276,10 @@ public:
 private:
 	//! The locks that are held while the storage of an altered table is replaced
 	struct LocalStorageAlterLocks {
-		unique_ptr<StorageLockKey> append_key;
-		unique_ptr<StorageLockKey> flush_key;
+		//! Declared before the keys so the locks are released before the storage is destroyed
+		shared_ptr<LocalTableStorage> storage;
+		StorageLockKey append_key;
+		StorageLockKey flush_key;
 	};
 
 	DuckTransaction &transaction;

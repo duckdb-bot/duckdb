@@ -9,6 +9,7 @@
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/parsed_data/alter_info.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
@@ -205,6 +206,10 @@ void CatalogNameStripper::Strip(AlterInfo &info, const Identifier &catalog_name)
 	auto name = info.GetQualifiedName();
 	StripCatalogFromName(name, catalog_name);
 	info.SetQualifiedName(std::move(name));
+	if (info.type == AlterType::CHANGE_OWNERSHIP) {
+		// the owner is named in the catalog of the entry
+		StripCatalogFromName(info.Cast<ChangeOwnershipInfo>().owner, catalog_name);
+	}
 }
 
 void CatalogNameStripper::Strip(SQLStatement &statement, const Identifier &catalog_name) {

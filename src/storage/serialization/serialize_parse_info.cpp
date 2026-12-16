@@ -404,15 +404,23 @@ unique_ptr<AlterTableInfo> ChangeColumnTypeInfo::Deserialize(Deserializer &deser
 void ChangeOwnershipInfo::Serialize(Serializer &serializer) const {
 	AlterInfo::Serialize(serializer);
 	serializer.WriteProperty<CatalogType>(300, "entry_catalog_type", entry_catalog_type);
-	serializer.WritePropertyWithDefault<Identifier>(301, "owner_schema", owner_schema);
-	serializer.WritePropertyWithDefault<Identifier>(302, "owner_name", owner_name);
+	serializer.WritePropertyWithDefault<Identifier>(301, "owner_schema", owner.Schema());
+	serializer.WritePropertyWithDefault<Identifier>(302, "owner_name", owner.Name());
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0) || (owner.Path().size() > 3)) {
+		serializer.WriteProperty<QualifiedName>(303, "owner", owner);
+	}
 }
 
 unique_ptr<AlterInfo> ChangeOwnershipInfo::Deserialize(Deserializer &deserializer) {
 	auto result = duckdb::unique_ptr<ChangeOwnershipInfo>(new ChangeOwnershipInfo());
 	deserializer.ReadProperty<CatalogType>(300, "entry_catalog_type", result->entry_catalog_type);
-	deserializer.ReadPropertyWithDefault<Identifier>(301, "owner_schema", result->owner_schema);
-	deserializer.ReadPropertyWithDefault<Identifier>(302, "owner_name", result->owner_name);
+	auto owner_schema = deserializer.ReadPropertyWithDefault<Identifier>(301, "owner_schema");
+	auto owner_name = deserializer.ReadPropertyWithDefault<Identifier>(302, "owner_name");
+	auto owner = deserializer.ReadPropertyWithExplicitDefault<QualifiedName>(303, "owner", QualifiedName());
+	if (owner.Path().empty()) {
+		owner = QualifiedName(Identifier(), std::move(owner_schema), std::move(owner_name));
+	}
+	result->owner = std::move(owner);
 	return std::move(result);
 }
 

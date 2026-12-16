@@ -22,6 +22,10 @@ enum class AlterForeignKeyType : uint8_t { AFT_ADD = 0, AFT_DELETE = 1 };
 // Change Ownership
 //===--------------------------------------------------------------------===//
 struct ChangeOwnershipInfo : public AlterInfo {
+	ChangeOwnershipInfo(CatalogType entry_catalog_type, QualifiedName entry_name, QualifiedName owner_p,
+	                    OnEntryNotFound if_not_found);
+	//! Compatibility overload for callers that build the names from separate parts (e.g. the legacy parser
+	//! extension)
 	ChangeOwnershipInfo(CatalogType entry_catalog_type, Identifier entry_catalog, Identifier entry_schema,
 	                    Identifier entry_name, Identifier owner_schema, Identifier owner_name,
 	                    OnEntryNotFound if_not_found);
@@ -31,8 +35,8 @@ struct ChangeOwnershipInfo : public AlterInfo {
 	// here it is only possible to know the type of who is to be owned
 	CatalogType entry_catalog_type;
 
-	Identifier owner_schema;
-	Identifier owner_name;
+	//! The name of the owner as written, the binder completes it with the catalog and the schema it is found in
+	QualifiedName owner;
 
 public:
 	CatalogType GetCatalogType() const override;

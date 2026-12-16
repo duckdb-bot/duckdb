@@ -1,0 +1,509 @@
+# name: test/sql/aggregate/aggregate_state_export/aggregate_state_of_another_aggregate.test
+# description: The state of one aggregate does not convert into the state of another one
+# group: [aggregate_state_export]
+
+statement ok
+CREATE TABLE docs (k INTEGER, s VARCHAR, x DECIMAL(10,2));
+
+statement ok
+INSERT INTO docs VALUES (1, 'x', 1.5), (2, 'Y', 2.5), (3, 'z', 3.5);
+
+statement ok
+CREATE TEMPORARY TABLE int_states AS SELECT 'min' AS made_by, min(k) EXPORT_STATE AS st FROM docs;
+
+# a column of states takes the states of its own aggregate
+
+statement ok
+INSERT INTO int_states SELECT 'min again', min(k + 10) EXPORT_STATE FROM docs;
+
+# and no state of another aggregate, whatever its layout
+
+statement error
+INSERT INTO int_states SELECT 'sum', sum(k) EXPORT_STATE FROM docs;
+----
+Cannot cast an aggregate state of sum(INTEGER) to an aggregate state of min(INTEGER)
+
+statement error
+INSERT INTO int_states SELECT 'max', max(k) EXPORT_STATE FROM docs;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement error
+INSERT INTO int_states SELECT 'count', count(k) EXPORT_STATE FROM docs;
+----
+Cannot cast an aggregate state of count
+
+statement error
+INSERT INTO int_states SELECT 'avg', avg(k) EXPORT_STATE FROM docs;
+----
+Cannot cast an aggregate state of avg(INTEGER) to an aggregate state of min(INTEGER)
+
+statement error
+UPDATE int_states SET st = (SELECT max(k) EXPORT_STATE FROM docs) WHERE made_by = 'min';
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement error
+MERGE INTO int_states USING (SELECT 'max' AS made_by, max(k) EXPORT_STATE AS st FROM docs) other
+ON int_states.made_by = other.made_by
+WHEN NOT MATCHED THEN INSERT VALUES (other.made_by, other.st);
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement error
+MERGE INTO int_states USING (SELECT max(k) EXPORT_STATE AS st FROM docs) other
+ON int_states.made_by = 'min'
+WHEN MATCHED THEN UPDATE SET st = other.st;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+# a NULL of another state type is still a NULL
+
+statement ok
+INSERT INTO int_states
+SELECT 'null of max', other.st
+FROM (SELECT 1) one LEFT JOIN (SELECT max(k) EXPORT_STATE AS st FROM docs GROUP BY k HAVING false) other ON true;
+
+query II
+SELECT made_by, finalize(st) FROM int_states ORDER BY made_by;
+----
+min	1
+min again	11
+null of max	NULL
+
+# a source without rows passes as well, the cast meets no value
+
+statement ok
+INSERT INTO int_states SELECT 'no max', max(k) EXPORT_STATE FROM docs GROUP BY k HAVING false;
+
+# the same aggregate with other parameters has another state
+
+statement error
+INSERT INTO int_states SELECT 'min of bigint', min(k::BIGINT) EXPORT_STATE FROM docs;
+----
+Cannot cast an aggregate state of min(BIGINT) to an aggregate state of min(INTEGER)
+
+statement ok
+CREATE TEMPORARY TABLE more_states AS
+SELECT
+	sum(x) EXPORT_STATE AS total,
+	string_agg(s, ',') EXPORT_STATE AS joined,
+	list(k ORDER BY k DESC) EXPORT_STATE AS ks
+FROM docs;
+
+statement error
+INSERT INTO more_states SELECT sum(x::DECIMAL(12,2)) EXPORT_STATE, NULL, NULL FROM docs;
+----
+Cannot cast an aggregate state of sum(DECIMAL(12,2)) to an aggregate state of sum(DECIMAL(10,2))
+
+statement error
+INSERT INTO more_states SELECT NULL, string_agg(s, ';') EXPORT_STATE, NULL FROM docs;
+----
+Cannot cast an aggregate state of string_agg
+
+statement error
+INSERT INTO more_states SELECT NULL, NULL, list(k ORDER BY k) EXPORT_STATE FROM docs;
+----
+Cannot cast an aggregate state of list(INTEGER ORDER BY
+
+statement ok
+INSERT INTO more_states
+SELECT sum(x) EXPORT_STATE, string_agg(s, ',') EXPORT_STATE, list(k ORDER BY k DESC) EXPORT_STATE
+FROM docs;
+
+query III
+SELECT finalize(combine_aggr(total)), finalize(combine_aggr(joined)), count(*) FROM more_states;
+----
+15.00	x,Y,z,x,Y,z	2
+
+# the same aggregate under another of its names has another state too
+
+statement ok
+CREATE TEMPORARY TABLE avg_states AS SELECT avg(k) EXPORT_STATE AS st FROM docs;
+
+statement error
+INSERT INTO avg_states SELECT mean(k) EXPORT_STATE FROM docs;
+----
+Cannot cast an aggregate state of mean(INTEGER) to an aggregate state of avg(INTEGER)
+
+# two aggregates can have the same layout, their states still differ
+
+statement ok
+CREATE TEMPORARY TABLE list_states AS SELECT list(k) EXPORT_STATE AS st FROM docs;
+
+statement error
+INSERT INTO list_states SELECT median(k) EXPORT_STATE FROM docs;
+----
+Cannot cast an aggregate state of median(INTEGER) to an aggregate state of list(INTEGER)
+
+statement ok
+CREATE TEMPORARY TABLE median_states AS SELECT median(k) EXPORT_STATE AS st FROM docs;
+
+statement error
+INSERT INTO median_states SELECT quantile_disc(k, 0.9) EXPORT_STATE FROM docs;
+----
+Cannot cast an aggregate state of quantile_disc
+
+statement error
+INSERT INTO median_states SELECT list(k) EXPORT_STATE FROM docs;
+----
+Cannot cast an aggregate state of list(INTEGER) to an aggregate state of median(INTEGER)
+
+statement error
+SELECT finalize(cast_to_type(md.st, ls.st)) FROM median_states md, list_states ls;
+----
+Cannot cast an aggregate state of median(INTEGER) to an aggregate state of list(INTEGER)
+
+query II
+SELECT (SELECT finalize(st) FROM list_states), (SELECT finalize(st) FROM median_states);
+----
+[1, 2, 3]	2.0
+
+# a state with a list layout casts to a plain list and back, as the other layouts do
+
+query T
+SELECT typeof((list(k) EXPORT_STATE)::INTEGER[]) FROM docs;
+----
+INTEGER[]
+
+statement ok
+INSERT INTO median_states SELECT (list(k + 10) EXPORT_STATE)::INTEGER[] FROM docs;
+
+statement ok
+INSERT INTO list_states SELECT (median(k + 10) EXPORT_STATE)::INTEGER[] FROM docs;
+
+statement ok
+INSERT INTO list_states VALUES ([7, 8]);
+
+query I
+SELECT finalize(st) FROM median_states ORDER BY 1;
+----
+2.0
+12.0
+
+query I
+SELECT finalize(st) FROM list_states ORDER BY 1;
+----
+[1, 2, 3]
+[7, 8]
+[11, 12, 13]
+
+statement ok
+UPDATE list_states SET st = [9, 10] WHERE finalize(st) = [11, 12, 13];
+
+query I
+SELECT finalize(st) FROM list_states ORDER BY 1;
+----
+[1, 2, 3]
+[7, 8]
+[9, 10]
+
+# in a set operation a plain list becomes a state of the list state next to it
+
+query I rowsort
+SELECT finalize(st) FROM (SELECT st FROM list_states UNION ALL SELECT [7, 8]);
+----
+[1, 2, 3]
+[7, 8]
+[7, 8]
+[9, 10]
+
+query I
+SELECT finalize(st) FROM (SELECT st FROM list_states INTERSECT SELECT [1, 2, 3]);
+----
+[1, 2, 3]
+
+# min and max of a string under a collation have another state
+
+statement ok
+CREATE TEMPORARY TABLE string_states AS
+SELECT 'plain' AS exported, min(s) EXPORT_STATE AS lo, max(s) EXPORT_STATE AS hi FROM docs;
+
+statement error
+INSERT INTO string_states
+SELECT 'collated', min(s COLLATE nocase) EXPORT_STATE, max(s COLLATE nocase) EXPORT_STATE FROM docs;
+----
+Cannot cast an aggregate state of
+
+statement ok
+SET default_collation = 'nocase';
+
+statement error
+INSERT INTO string_states SELECT 'default collation', min(s) EXPORT_STATE, max(s) EXPORT_STATE FROM docs;
+----
+Cannot cast an aggregate state of
+
+statement ok
+RESET default_collation;
+
+query III
+SELECT exported, finalize(lo), finalize(hi) FROM string_states;
+----
+plain	Y	z
+
+# states of two aggregates have no common type
+
+statement error
+SELECT finalize(
+	CASE WHEN k = 1 THEN (SELECT max(k) EXPORT_STATE FROM docs) ELSE (SELECT min(k) EXPORT_STATE FROM docs) END
+)
+FROM docs;
+----
+Cannot mix values of type AGGREGATE_STATE and AGGREGATE_STATE in CASE expression
+
+statement error
+SELECT finalize(coalesce((SELECT max(k) EXPORT_STATE FROM docs WHERE false), (SELECT min(k) EXPORT_STATE FROM docs)));
+----
+Cannot mix values of type AGGREGATE_STATE and AGGREGATE_STATE in COALESCE operator
+
+statement error
+SELECT (SELECT min(k) EXPORT_STATE FROM docs) IN ((SELECT max(k) EXPORT_STATE FROM docs));
+----
+Cannot compare values of type AGGREGATE_STATE and AGGREGATE_STATE in IN/ANY/ALL clause
+
+statement error
+SELECT [(SELECT min(k) EXPORT_STATE FROM docs), (SELECT max(k) EXPORT_STATE FROM docs)];
+----
+Cannot deduce template type
+
+statement error
+SELECT (SELECT min(k) EXPORT_STATE FROM docs)
+	BETWEEN (SELECT max(k) EXPORT_STATE FROM docs) AND (SELECT max(k) EXPORT_STATE FROM docs);
+----
+in BETWEEN clause
+
+statement error
+SELECT (SELECT min(k) EXPORT_STATE FROM docs) < (SELECT max(k) EXPORT_STATE FROM docs);
+----
+Cannot compare values of type
+
+# where the first state decides the type, the other one is refused when it arrives
+
+statement error
+SELECT finalize(st) FROM (SELECT min(k) EXPORT_STATE AS st FROM docs UNION ALL SELECT max(k) EXPORT_STATE FROM docs);
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement error
+SELECT (SELECT min(k) EXPORT_STATE FROM docs) = (SELECT max(k) EXPORT_STATE FROM docs);
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+# so a join, an IN list, a view and a prepared statement are made and fail when the other state arrives
+
+statement ok
+CREATE TEMPORARY TABLE max_states AS SELECT 'max' AS made_by, max(k) EXPORT_STATE AS st FROM docs;
+
+statement error
+SELECT count(*) FROM int_states a JOIN max_states b ON a.st = b.st;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement error
+SELECT count(*) FROM int_states a JOIN max_states b USING (st);
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement error
+SELECT a.st IN (b.st) FROM int_states a, max_states b;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement ok
+CREATE TEMPORARY VIEW both_states AS SELECT made_by, st FROM int_states UNION ALL SELECT made_by, st FROM max_states;
+
+statement error
+SELECT made_by, finalize(st) FROM both_states;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement ok
+PREPARE both_prepared AS SELECT finalize(st) FROM (SELECT st FROM int_states UNION ALL SELECT st FROM max_states);
+
+statement error
+EXECUTE both_prepared;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+# between two layouts the one that ranks higher as a type decides, also from the second side and without a row
+
+statement error
+SELECT finalize(st) FROM (SELECT st FROM int_states UNION ALL SELECT st FROM avg_states WHERE false);
+----
+Cannot cast an aggregate state of min(INTEGER) to an aggregate state of avg(INTEGER)
+
+query I
+SELECT finalize(st) FROM (SELECT st FROM int_states WHERE false UNION ALL SELECT st FROM avg_states);
+----
+2.0
+
+# states of the same aggregate still have one type
+
+query I
+SELECT finalize(st)
+FROM (SELECT min(k) EXPORT_STATE AS st FROM docs UNION ALL SELECT min(k + 10) EXPORT_STATE FROM docs)
+ORDER BY 1;
+----
+1
+11
+
+query I
+SELECT finalize(
+	CASE WHEN k = 1 THEN (SELECT min(k) EXPORT_STATE FROM docs) ELSE (SELECT min(k + 10) EXPORT_STATE FROM docs) END
+)
+FROM docs
+ORDER BY k;
+----
+1
+11
+11
+
+query I
+SELECT (SELECT min(k) EXPORT_STATE FROM docs) = (SELECT min(k) EXPORT_STATE FROM docs);
+----
+true
+
+# a NULL takes the type of the state next to it
+
+query IIII
+SELECT
+	finalize(CASE WHEN made_by = 'min' THEN st END),
+	finalize(nullif(st, st)),
+	finalize(coalesce(NULL, st)),
+	finalize(coalesce(st, NULL))
+FROM int_states
+ORDER BY made_by;
+----
+1	NULL	1	1
+NULL	NULL	11	11
+NULL	NULL	NULL	NULL
+
+query I rowsort
+SELECT finalize(col0) FROM (VALUES ((SELECT st FROM int_states WHERE made_by = 'min')), (NULL));
+----
+1
+NULL
+
+query II
+SELECT finalize(l[1][1]), l[2][1] IS NULL FROM (SELECT [[st], [NULL]] AS l FROM int_states WHERE made_by = 'min');
+----
+1	true
+
+query II
+SELECT finalize(l[1].a), l[2].a IS NULL
+FROM (SELECT [{'a': st}, {'a': NULL}] AS l FROM int_states WHERE made_by = 'min');
+----
+1	true
+
+# a plain value takes no state type, with or without a value
+
+statement error
+SELECT finalize(coalesce(st, 5)) FROM int_states;
+----
+Cannot mix values of type AGGREGATE_STATE and INTEGER_LITERAL in COALESCE operator
+
+statement error
+SELECT finalize(CASE WHEN made_by = 'min' THEN NULL::INTEGER ELSE st END) FROM int_states;
+----
+Cannot mix values of type AGGREGATE_STATE and INTEGER in CASE expression
+
+# states inside a list or a struct
+
+statement ok
+CREATE TEMPORARY TABLE nested_states AS
+SELECT [min(k) EXPORT_STATE] AS in_list, {'a': min(k) EXPORT_STATE} AS in_struct FROM docs;
+
+statement error
+INSERT INTO nested_states SELECT [max(k) EXPORT_STATE], NULL FROM docs;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement error
+INSERT INTO nested_states SELECT NULL, {'a': max(k) EXPORT_STATE} FROM docs;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement ok
+INSERT INTO nested_states SELECT [min(k + 10) EXPORT_STATE], {'a': min(k + 20) EXPORT_STATE} FROM docs;
+
+query II
+SELECT finalize(in_list[1]), finalize(in_struct.a) FROM nested_states ORDER BY 1;
+----
+1	1
+11	21
+
+# a state goes to the member of a union that has its type
+
+statement ok
+CREATE TEMPORARY TABLE union_states AS
+SELECT union_value(a := min(k) EXPORT_STATE) AS v FROM docs
+UNION ALL
+SELECT union_value(b := max(k) EXPORT_STATE) FROM docs;
+
+statement ok
+INSERT INTO union_states SELECT max(k + 10) EXPORT_STATE FROM docs;
+
+statement ok
+INSERT INTO union_states SELECT min(k + 20) EXPORT_STATE FROM docs;
+
+statement error
+INSERT INTO union_states SELECT sum(k) EXPORT_STATE FROM docs;
+----
+can't be implicitly cast to any of the union member types
+
+# a union value keeps its member name, and that member takes no state of another aggregate
+
+statement error
+INSERT INTO union_states SELECT union_value(a := max(k + 30) EXPORT_STATE) FROM docs;
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+query III
+SELECT union_tag(v), finalize(v.a), finalize(v.b) FROM union_states ORDER BY ALL;
+----
+a	1	NULL
+a	21	NULL
+b	NULL	3
+b	NULL	13
+
+# a state still casts to its layout, and combine still asks for the same aggregate
+
+query I
+SELECT (min(k) EXPORT_STATE)::INTEGER FROM docs;
+----
+1
+
+statement error
+SELECT finalize(combine(a.st, b.st)) FROM int_states a, (SELECT max(k) EXPORT_STATE AS st FROM docs) b;
+----
+Cannot COMBINE aggregate states from different functions
+
+query I
+SELECT finalize(combine(a.st, b.st))
+FROM int_states a, (SELECT min(k - 5) EXPORT_STATE AS st FROM docs) b
+WHERE a.made_by = 'min';
+----
+-4
+
+# a plain value still becomes a state when it is inserted
+
+statement ok
+INSERT INTO int_states VALUES ('plain value', 7);
+
+query I
+SELECT finalize(st) FROM int_states WHERE made_by = 'plain value';
+----
+7
+
+# the SQL export keeps the cast between the states of two aggregates
+
+statement ok
+SET debug_verify_statement = 'explain_sql_strict';
+
+statement error
+SELECT finalize(st) FROM (SELECT min(k) EXPORT_STATE AS st FROM docs UNION ALL SELECT max(k) EXPORT_STATE FROM docs);
+----
+Cannot cast an aggregate state of max(INTEGER) to an aggregate state of min(INTEGER)
+
+statement ok
+RESET debug_verify_statement;

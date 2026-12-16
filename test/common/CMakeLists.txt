@@ -46,6 +46,7 @@ add_library_unity(
   test_map_value.cpp
   test_map_value_entries.cpp
   test_minmax_n_heap.cpp
+  test_nullify_parent_cast.cpp
   test_numeric_utils.cpp
   test_optional_idx.cpp
   test_time_point.cpp

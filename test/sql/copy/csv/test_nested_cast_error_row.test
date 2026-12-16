@@ -1,0 +1,363 @@
+# name: test/sql/copy/csv/test_nested_cast_error_row.test
+# description: A value inside a nested CSV column that does not convert fails its line, as it does for a list
+# group: [csv]
+
+require skip_reload
+
+# every file has three lines and the second one holds a well formed value with an inner value that does not convert
+statement ok
+COPY (SELECT unnest(['{''a'': 1}', '{''a'': x}', '{''a'': 3}'])) TO '{TEMP_DIR}/nested_struct.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (SELECT unnest(['[1, 2, 3]', '[1, x, 3]', '[4, 5, 6]'])) TO '{TEMP_DIR}/nested_array.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (SELECT unnest(['{k1=1}', '{k1=x}', '{k2=3}'])) TO '{TEMP_DIR}/nested_map.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (SELECT unnest(['[1, 2]', '[1, x]', '[3]'])) TO '{TEMP_DIR}/nested_list.csv' (HEADER false, QUOTE '', DELIM '|');
+
+# without ignore_errors the read fails and names the line
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_struct.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_struct.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+Could not convert string "{'a': x}" to 'STRUCT(a BIGINT)'
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_array.csv', columns = {'v': 'BIGINT[3]'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_array.csv', columns = {'v': 'BIGINT[3]'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+Could not convert string "[1, x, 3]" to 'BIGINT[3]'
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_map.csv', columns = {'v': 'MAP(VARCHAR, BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_map.csv', columns = {'v': 'MAP(VARCHAR, BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+Could not convert string "{k1=x}" to 'MAP(VARCHAR, BIGINT)'
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_list.csv', columns = {'v': 'BIGINT[]'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+# with ignore_errors the line is skipped
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_struct.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+{'a': 1}
+{'a': 3}
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_array.csv', columns = {'v': 'BIGINT[3]'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+[1, 2, 3]
+[4, 5, 6]
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_map.csv', columns = {'v': 'MAP(VARCHAR, BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+{k1=1}
+{k2=3}
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_list.csv', columns = {'v': 'BIGINT[]'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+[1, 2]
+[3]
+
+# and with store_rejects it is recorded
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_struct.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '', store_rejects = true);
+----
+{'a': 1}
+{'a': 3}
+
+query IIIII
+SELECT line, column_name, error_type, csv_line, error_message FROM reject_errors;
+----
+2	v	CAST	{'a': x}	Error when converting column "v". Could not convert string "{'a': x}" to 'STRUCT(a BIGINT)'
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# a value nested in another nested value fails its line as well
+statement ok
+COPY (SELECT unnest(['{''s'': {''a'': 1}}', '{''s'': {''a'': x}}', '{''s'': {''a'': 3}}'])) TO '{TEMP_DIR}/nested_struct_in_struct.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (SELECT unnest(['[{''a'': 1}]', '[{''a'': x}]', '[{''a'': 3}]'])) TO '{TEMP_DIR}/nested_list_of_struct.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (SELECT unnest(['{''l'': [1]}', '{''l'': [x]}', '{''l'': [3]}'])) TO '{TEMP_DIR}/nested_list_in_struct.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (SELECT unnest(['[[1]]', '[[x]]', '[[3]]'])) TO '{TEMP_DIR}/nested_list_of_list.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (SELECT unnest(['{k={''a'': 1}}', '{k={''a'': x}}', '{k={''a'': 3}}'])) TO '{TEMP_DIR}/nested_map_of_struct.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (SELECT unnest(['[[1, 2]]', '[[1, x]]', '[[3, 4]]'])) TO '{TEMP_DIR}/nested_list_of_array.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (SELECT unnest(['{''a'': [1, 2]}', '{''a'': [1, x]}', '{''a'': [3, 4]}'])) TO '{TEMP_DIR}/nested_array_in_struct.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (SELECT unnest(['[{''a'': 1}, {''a'': 1}]', '[{''a'': 1}, {''a'': x}]', '[{''a'': 3}, {''a'': 3}]'])) TO '{TEMP_DIR}/nested_array_of_struct.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_struct_in_struct.csv', columns = {'v': 'STRUCT(s STRUCT(a BIGINT))'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_struct_in_struct.csv', columns = {'v': 'STRUCT(s STRUCT(a BIGINT))'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+{'s': {'a': 1}}
+{'s': {'a': 3}}
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_list_of_struct.csv', columns = {'v': 'STRUCT(a BIGINT)[]'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_list_of_struct.csv', columns = {'v': 'STRUCT(a BIGINT)[]'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+[{'a': 1}]
+[{'a': 3}]
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_list_in_struct.csv', columns = {'v': 'STRUCT(l BIGINT[])'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_list_in_struct.csv', columns = {'v': 'STRUCT(l BIGINT[])'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+{'l': [1]}
+{'l': [3]}
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_list_of_list.csv', columns = {'v': 'BIGINT[][]'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_list_of_list.csv', columns = {'v': 'BIGINT[][]'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+[[1]]
+[[3]]
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_map_of_struct.csv', columns = {'v': 'MAP(VARCHAR, STRUCT(a BIGINT))'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_map_of_struct.csv', columns = {'v': 'MAP(VARCHAR, STRUCT(a BIGINT))'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+{k={'a': 1}}
+{k={'a': 3}}
+
+# also in the key of a map
+statement ok
+COPY (SELECT unnest(['{{''a'': 1}=p}', '{{''a'': x}=q}', '{{''a'': 3}=r}'])) TO '{TEMP_DIR}/nested_map_struct_key.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_map_struct_key.csv', columns = {'v': 'MAP(STRUCT(a BIGINT), VARCHAR)'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_map_struct_key.csv', columns = {'v': 'MAP(STRUCT(a BIGINT), VARCHAR)'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+{{'a': 1}=p}
+{{'a': 3}=r}
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_list_of_array.csv', columns = {'v': 'BIGINT[2][]'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_list_of_array.csv', columns = {'v': 'BIGINT[2][]'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+[[1, 2]]
+[[3, 4]]
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_array_in_struct.csv', columns = {'v': 'STRUCT(a BIGINT[2])'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_array_in_struct.csv', columns = {'v': 'STRUCT(a BIGINT[2])'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+{'a': [1, 2]}
+{'a': [3, 4]}
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_array_of_struct.csv', columns = {'v': 'STRUCT(a BIGINT)[2]'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_array_of_struct.csv', columns = {'v': 'STRUCT(a BIGINT)[2]'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+[{'a': 1}, {'a': 1}]
+[{'a': 3}, {'a': 3}]
+
+# the other members of the failed line do not matter, whatever their type is
+statement ok
+COPY (SELECT unnest(['{''a'': 1, ''b'': p, ''v'': 1}', '{''a'': x, ''b'': q, ''v'': 2}', '{''a'': 3, ''b'': r, ''v'': 3}', '{''a'': 4, ''b'': s, ''v'': y}'])) TO '{TEMP_DIR}/nested_struct_members.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+SELECT v.a, v.b, v.v::VARCHAR FROM read_csv('{TEMP_DIR}/nested_struct_members.csv', columns = {'v': 'STRUCT(a BIGINT, b VARCHAR, v VARIANT)'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+1	p	1
+3	r	3
+4	s	y
+
+# VARIANT values next to a line that fails stay what they were. The failed value is cast again alone, and the cast
+# to VARIANT leaves its result in a state that a second call with that state would change
+statement ok
+COPY (SELECT unnest(['[{1=hello, 2=first}]', '[{x=world}]', '[{3=again, 4=third}]'])) TO '{TEMP_DIR}/nested_list_map_variant.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_list_map_variant.csv', columns = {'v': 'MAP(INTEGER, VARIANT)[]'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 2
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_list_map_variant.csv', columns = {'v': 'MAP(INTEGER, VARIANT)[]'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+[{1=hello, 2=first}]
+[{3=again, 4=third}]
+
+statement ok
+COPY (SELECT unnest(['[[hello, first]]', '[[world]]', '[[again, third]]'])) TO '{TEMP_DIR}/nested_list_array_variant.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_list_array_variant.csv', columns = {'v': 'VARIANT[2][]'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+[[hello, first]]
+[[again, third]]
+
+statement ok
+COPY (SELECT unnest(['{1={5=hello, 6=first}}', '{2={x=world}}', '{3={7=again, 8=third}}'])) TO '{TEMP_DIR}/nested_map_map_variant.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_map_map_variant.csv', columns = {'v': 'MAP(INTEGER, MAP(INTEGER, VARIANT))'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+{1={5=hello, 6=first}}
+{3={7=again, 8=third}}
+
+statement ok
+COPY (SELECT unnest(['{''a'': 1, ''b'': 1}', '{''a'': 2, ''b'': x}', '{''a'': 3, ''b'': 3}'])) TO '{TEMP_DIR}/nested_struct_second_member.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_struct_second_member.csv', columns = {'v': 'STRUCT(a BIGINT, b BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+{'a': 1, 'b': 1}
+{'a': 3, 'b': 3}
+
+# a NULL inside a value is no failure, and neither is a member that the text leaves out
+statement ok
+COPY (SELECT unnest(['{''a'': 1, ''b'': 1}', '{''a'': NULL, ''b'': 2}', '{''b'': 3}'])) TO '{TEMP_DIR}/nested_struct_null.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_struct_null.csv', columns = {'v': 'STRUCT(a BIGINT, b BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+{'a': 1, 'b': 1}
+{'a': NULL, 'b': 2}
+{'a': NULL, 'b': 3}
+
+statement ok
+COPY (SELECT unnest(['[1, NULL, 3]', '[NULL, NULL, NULL]', '[4, 5, 6]'])) TO '{TEMP_DIR}/nested_array_null.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_array_null.csv', columns = {'v': 'BIGINT[3]'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+[1, NULL, 3]
+[NULL, NULL, NULL]
+[4, 5, 6]
+
+statement ok
+COPY (SELECT unnest(['{k1=1}', '{k1=NULL}', '{}'])) TO '{TEMP_DIR}/nested_map_null.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/nested_map_null.csv', columns = {'v': 'MAP(VARCHAR, BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+{k1=1}
+{k1=NULL}
+{}
+
+# several lines of a larger file, in more than one chunk
+statement ok
+COPY (SELECT CASE WHEN i IN (10, 3000, 4999) THEN '{''a'': x}' ELSE '{''a'': ' || i || '}' END FROM range(1, 5001) t(i)) TO '{TEMP_DIR}/nested_struct_large.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/nested_struct_large.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '');
+----
+CSV Error on Line: 10
+
+query III
+SELECT count(*), count(v.a), sum(v.a) FROM read_csv('{TEMP_DIR}/nested_struct_large.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+4997	4997	12494491
+
+query III
+SELECT count(*), count(v.a), sum(v.a) FROM read_csv('{TEMP_DIR}/nested_struct_large.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '', store_rejects = true);
+----
+4997	4997	12494491
+
+query II
+SELECT line, csv_line FROM reject_errors ORDER BY line;
+----
+10	{'a': x}
+3000	{'a': x}
+4999	{'a': x}
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# a cast in a query keeps the row and has a NULL inside
+query I
+SELECT TRY_CAST('{''a'': x}' AS STRUCT(a BIGINT));
+----
+{'a': NULL}
+
+query I
+SELECT TRY_CAST('[1, x, 3]' AS BIGINT[3]);
+----
+[1, NULL, 3]
+
+query I
+SELECT TRY_CAST('{k1=x}' AS MAP(VARCHAR, BIGINT));
+----
+{k1=NULL}
+
+query I
+SELECT TRY_CAST('[1, x]' AS BIGINT[]);
+----
+[1, NULL]

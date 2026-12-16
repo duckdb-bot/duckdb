@@ -5,6 +5,9 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
+#include "duckdb/catalog/entry_lookup_info.hpp"
+#include "duckdb/common/exception/catalog_exception.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parser/parsed_data/extra_drop_info.hpp"
@@ -84,6 +87,20 @@ SourceResultType PhysicalDrop::GetDataInternal(ExecutionContext &context, DataCh
 		// the catalog may be empty -> the default catalog (e.g. for an unresolved DROP ... IF EXISTS of a missing
 		// entry)
 		auto &catalog = Catalog::GetCatalog(context.client, info->GetQualifiedName().Catalog());
+		if (entry_not_found) {
+			// The statement is bound to change nothing and no database is registered as modified. A lookup that
+			// finds an entry now is not the one of the binder, and nothing is looked up a second time
+			CatalogEntryRetriever retriever(context.client);
+			EntryLookupInfo lookup_info(info->type, info->GetQualifiedName());
+			if (catalog.LookupEntry(retriever, lookup_info, info->if_not_found).Found()) {
+				throw CatalogException("%s with name %s was not found when the statement was bound, but the "
+				                       "database %s has one now. Qualify the name with its database and "
+				                       "schema, or prepare the statement again",
+				                       CatalogTypeToString(info->type), info->GetQualifiedName().Name(),
+				                       catalog.GetName());
+			}
+			break;
+		}
 		catalog.DropEntry(context.client, *info);
 		break;
 	}

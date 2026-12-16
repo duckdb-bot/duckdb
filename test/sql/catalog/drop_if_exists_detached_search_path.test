@@ -1,0 +1,333 @@
+# name: test/sql/catalog/drop_if_exists_detached_search_path.test
+# description: DROP and ALTER with IF EXISTS do not change an entry that their binder did not find
+# group: [catalog]
+
+statement ok
+ATTACH ':memory:' AS db2
+
+statement ok
+ATTACH ':memory:' AS db3
+
+statement ok
+ATTACH ':memory:' AS db4
+
+statement ok
+USE db2
+
+statement ok
+CREATE TABLE t AS SELECT 2 AS i
+
+statement ok
+CREATE TABLE t2 AS SELECT 2 AS i
+
+statement ok
+CREATE VIEW vw AS SELECT 1 AS a
+
+statement ok
+CREATE SEQUENCE sq
+
+statement ok
+CREATE TYPE ty AS ENUM ('a')
+
+statement ok
+CREATE MACRO mc(x) AS x + 1
+
+statement ok
+CREATE MACRO tm() AS TABLE SELECT 1 AS a
+
+statement ok
+CREATE MACRO alt(x INTEGER) AS x + 1, (x VARCHAR) AS concat(x, '!')
+
+statement ok
+CREATE INDEX ix ON t2(i)
+
+statement ok
+SET search_path = 'db2,db4'
+
+statement ok
+DETACH db4
+
+# The lookup of the binder ends at the detached database and finds nothing, so the statement is bound to change
+# nothing. The operator finds the entry in the default database when it runs, and refuses to change it
+statement error
+DROP TABLE IF EXISTS t
+----
+Table with name "t" was not found when the statement was bound, but the database "db2" has one now
+
+statement error
+DROP VIEW IF EXISTS vw
+----
+was not found when the statement was bound
+
+statement error
+DROP SEQUENCE IF EXISTS sq
+----
+was not found when the statement was bound
+
+statement error
+DROP TYPE IF EXISTS ty
+----
+was not found when the statement was bound
+
+statement error
+DROP MACRO IF EXISTS mc
+----
+was not found when the statement was bound
+
+statement error
+DROP MACRO TABLE IF EXISTS tm
+----
+was not found when the statement was bound
+
+statement error
+DROP INDEX IF EXISTS ix
+----
+was not found when the statement was bound
+
+statement error
+ALTER TABLE IF EXISTS t ADD COLUMN b INTEGER
+----
+Table with name "t" was not found when the statement was bound, but the database "db2" has one now
+
+statement error
+ALTER TABLE IF EXISTS t ADD PRIMARY KEY (i)
+----
+was not found when the statement was bound
+
+statement error
+ALTER TABLE IF EXISTS t RENAME TO t9
+----
+was not found when the statement was bound
+
+statement error
+ALTER VIEW IF EXISTS vw RENAME TO vw3
+----
+was not found when the statement was bound
+
+statement error
+ALTER SEQUENCE IF EXISTS sq OWNED BY t
+----
+was not found when the statement was bound
+
+# a signature that the macro does not have names nothing to drop, so the statement changes nothing and is no error
+statement ok
+DROP MACRO IF EXISTS alt(DOUBLE)
+
+statement ok
+DROP MACRO IF EXISTS mc(INTEGER)
+
+statement ok
+DROP MACRO TABLE IF EXISTS tm(INTEGER)
+
+# also in a transaction that wrote to the database before
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO db2.main.t VALUES (2)
+
+statement error
+ALTER TABLE IF EXISTS t ADD PRIMARY KEY (i)
+----
+was not found when the statement was bound
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO db2.main.t VALUES (2)
+
+statement error
+DROP TABLE IF EXISTS t
+----
+was not found when the statement was bound
+
+statement ok
+ROLLBACK
+
+# a signature that names an overload of the macro is refused like the macro itself
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO db2.main.t VALUES (2)
+
+statement error
+DROP MACRO IF EXISTS alt(VARCHAR)
+----
+was not found when the statement was bound
+
+statement ok
+ROLLBACK
+
+# the refusal aborts the transaction under the default invalidation policy, which a test config overrides. Its COMMIT
+# then commits nothing, so the row that the transaction wrote before is lost
+statement ok
+SET default_transaction_invalidation_policy='ALL_ERRORS_INVALIDATE_TRANSACTION'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO db2.main.t VALUES (3)
+
+statement error
+DROP TABLE IF EXISTS t
+----
+was not found when the statement was bound
+
+statement error
+SELECT i FROM db2.main.t
+----
+Current transaction is aborted
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM db2.main.t
+----
+2
+
+# a name that leads to nothing is still no error, also in a transaction that may not write
+statement ok
+DROP TABLE IF EXISTS no_such_table
+
+statement ok
+ALTER TABLE IF EXISTS no_such_table ADD COLUMN b INTEGER
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement ok
+DROP TABLE IF EXISTS no_such_table
+
+statement ok
+ALTER TABLE IF EXISTS no_such_table ADD COLUMN b INTEGER
+
+statement ok
+COMMIT
+
+# nothing was changed
+statement ok
+SET search_path = 'db2'
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'db2' ORDER BY table_name
+----
+t
+t2
+
+query II
+SELECT count(*), sum(i) FROM db2.main.t
+----
+1	2
+
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'db2' AND table_name = 't'
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_constraints() WHERE database_name = 'db2'
+----
+0
+
+query I
+SELECT view_name FROM duckdb_views() WHERE database_name = 'db2' AND NOT internal
+----
+vw
+
+query IIII
+SELECT (SELECT count(*) FROM duckdb_sequences() WHERE database_name = 'db2'), (SELECT count(*) FROM duckdb_types() WHERE database_name = 'db2' AND type_name = 'ty'), (SELECT count(*) FROM duckdb_functions() WHERE database_name = 'db2' AND function_name IN ('mc', 'tm')), (SELECT count(*) FROM duckdb_indexes() WHERE database_name = 'db2')
+----
+1	1	2	1
+
+query IT
+SELECT alt(1), alt('x')
+----
+2	x!
+
+# a name with its database is found by the binder and changed
+statement ok
+SET search_path = 'db2,db3'
+
+statement ok
+DETACH db3
+
+statement ok
+ALTER TABLE IF EXISTS db2.main.t ADD PRIMARY KEY (i)
+
+statement ok
+DROP INDEX IF EXISTS db2.main.ix
+
+statement ok
+DROP TABLE IF EXISTS db2.main.t2
+
+statement ok
+DROP VIEW IF EXISTS db2.main.vw
+
+statement ok
+DROP SEQUENCE IF EXISTS db2.main.sq
+
+statement error
+INSERT INTO db2.main.t VALUES (2)
+----
+violates primary key constraint
+
+statement ok
+SET search_path = 'db2'
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'db2' ORDER BY table_name
+----
+t
+
+# a default database that is attached read-only
+statement ok
+ATTACH '{TEST_DIR}/drop_if_exists_read_only.db' AS ro
+
+statement ok
+CREATE TABLE ro.main.t AS SELECT 1 AS i
+
+statement ok
+DETACH ro
+
+statement ok
+ATTACH '{TEST_DIR}/drop_if_exists_read_only.db' AS ro (READ_ONLY)
+
+statement ok
+ATTACH ':memory:' AS db5
+
+statement ok
+USE ro
+
+statement ok
+SET search_path = 'ro,db5'
+
+statement ok
+DETACH db5
+
+statement error
+DROP TABLE IF EXISTS t
+----
+was not found when the statement was bound
+
+statement error
+ALTER TABLE IF EXISTS t ADD COLUMN b INTEGER
+----
+was not found when the statement was bound
+
+statement ok
+USE db2
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'ro'
+----
+1
+
+statement ok
+DETACH ro

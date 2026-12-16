@@ -2,6 +2,14 @@
 #include "duckdb.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/duck_catalog.hpp"
+#include "duckdb/catalog/entry_lookup_info.hpp"
+#include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/storage/storage_extension.hpp"
+#include "duckdb/transaction/duck_transaction_manager.hpp"
+
+#include <functional>
 
 using namespace duckdb;
 
@@ -363,4 +371,141 @@ TEST_CASE("Closing a connection leaves the shared transaction while its results 
 	RequireValue(joined, "SELECT count(*) FROM t", 0);
 	// the transaction ended: the identifier can no longer be joined
 	REQUIRE_FAIL(joined.Query("JOIN TRANSACTION '" + share_id + "'"));
+}
+
+namespace {
+
+//! A catalog that runs an action when a lookup of one name has found nothing
+class LookupMissCatalog : public DuckCatalog {
+public:
+	explicit LookupMissCatalog(AttachedDatabase &db) : DuckCatalog(db) {
+	}
+
+	//! The name to watch, how often it was looked up, and what to run behind its first lookup that finds nothing
+	string watched_name;
+	idx_t lookups = 0;
+	std::function<void()> after_miss;
+
+private:
+	CatalogEntryLookup TryLookupEntryInternal(CatalogTransaction transaction,
+	                                          const EntryLookupInfo &lookup_info) override {
+		auto schema_path = lookup_info.GetQualifiedName().Path();
+		schema_path.pop_back();
+		auto schema_lookup = EntryLookupInfo::SchemaLookup(lookup_info, std::move(schema_path));
+		auto schema = LookupSchema(transaction, schema_lookup, OnEntryNotFound::RETURN_NULL);
+		if (!schema) {
+			return {nullptr, nullptr, ErrorData()};
+		}
+		auto entry = schema->LookupEntry(transaction, lookup_info);
+		if (lookup_info.GetEntryName() == watched_name) {
+			lookups++;
+			if (!entry && after_miss) {
+				auto action = std::move(after_miss);
+				after_miss = nullptr;
+				action();
+			}
+		}
+		return {schema, entry, ErrorData()};
+	}
+};
+
+struct LookupMissStorage : StorageExtension {
+	LookupMissStorage() {
+		attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &, AttachedDatabase &db, const string &,
+		            AttachInfo &info, AttachOptions &) -> unique_ptr<Catalog> {
+			info.path = IN_MEMORY_PATH;
+			return make_uniq_base<Catalog, LookupMissCatalog>(db);
+		};
+		create_transaction_manager = [](optional_ptr<StorageExtensionInfo>, AttachedDatabase &db,
+		                                Catalog &) -> unique_ptr<TransactionManager> {
+			return make_uniq<DuckTransactionManager>(db);
+		};
+	}
+};
+
+} // namespace
+
+TEST_CASE("A prepared DROP or ALTER with IF EXISTS leaves a table alone that appears behind its lookup",
+          "[api][transaction]") {
+	DBConfig config;
+	StorageExtension::Register(config, "lookup_miss", make_shared_ptr<LookupMissStorage>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	Connection other(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db2 (TYPE lookup_miss)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db2.main.written (i INTEGER)"));
+
+	// no name leads anywhere when the statements are prepared, and nothing binds them again behind the USE
+	auto alter = con.Prepare("ALTER TABLE IF EXISTS added_late ADD PRIMARY KEY (i)");
+	auto drop = con.Prepare("DROP TABLE IF EXISTS kept_late");
+	REQUIRE(!alter->HasError());
+	REQUIRE(!drop->HasError());
+	REQUIRE_NO_FAIL(con.Query("USE db2"));
+
+	// a second connection shares the transaction and has written to the database
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(other.Query("JOIN TRANSACTION '" + ShareTransaction(con) + "'"));
+	REQUIRE_NO_FAIL(other.Query("INSERT INTO db2.main.written VALUES (1)"));
+
+	// the other connection creates the table right behind the one lookup of the operator, which has found nothing
+	auto &catalog = Catalog::GetCatalog(*con.context, "db2").Cast<LookupMissCatalog>();
+	catalog.watched_name = "added_late";
+	catalog.after_miss = [&]() {
+		REQUIRE_NO_FAIL(other.Query("CREATE TABLE db2.main.added_late (i INTEGER)"));
+	};
+	REQUIRE_NO_FAIL(alter->Execute());
+	REQUIRE(catalog.lookups == 1);
+
+	catalog.lookups = 0;
+	catalog.watched_name = "kept_late";
+	catalog.after_miss = [&]() {
+		REQUIRE_NO_FAIL(other.Query("CREATE TABLE db2.main.kept_late (i INTEGER)"));
+	};
+	REQUIRE_NO_FAIL(drop->Execute());
+	REQUIRE(catalog.lookups == 1);
+	catalog.watched_name = string();
+
+	// both tables are there, and the first one has no constraint
+	auto result = con.Query("SELECT table_name FROM duckdb_tables() WHERE database_name = 'db2' ORDER BY 1");
+	REQUIRE(CHECK_COLUMN(result, 0, {"added_late", "kept_late", "written"}));
+	result = con.Query("SELECT count(*) FROM duckdb_constraints() WHERE database_name = 'db2'");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+
+	REQUIRE_NO_FAIL(other.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+}
+
+TEST_CASE("A prepared ALTER with IF EXISTS is bound again when its table appears behind the lookup of its binder",
+          "[api][transaction]") {
+	DBConfig config;
+	StorageExtension::Register(config, "lookup_miss", make_shared_ptr<LookupMissStorage>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	Connection other(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db2 (TYPE lookup_miss)"));
+	REQUIRE_NO_FAIL(con.Query("USE db2"));
+
+	// a second connection shares the transaction
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(other.Query("JOIN TRANSACTION '" + ShareTransaction(con) + "'"));
+
+	// the other connection creates the table right behind the one lookup of the binder, which has found nothing
+	auto &catalog = Catalog::GetCatalog(*con.context, "db2").Cast<LookupMissCatalog>();
+	catalog.watched_name = "added_late";
+	catalog.after_miss = [&]() {
+		REQUIRE_NO_FAIL(other.Query("CREATE TABLE db2.main.added_late (i INTEGER)"));
+	};
+	auto alter = con.Prepare("ALTER TABLE IF EXISTS db2.main.added_late ADD PRIMARY KEY (i)");
+	REQUIRE(!alter->HasError());
+	REQUIRE(catalog.lookups == 1);
+	catalog.watched_name = string();
+
+	// the statement read the catalog in front of that lookup, so it is bound again and the key gets its index
+	REQUIRE_NO_FAIL(alter->Execute());
+	REQUIRE_NO_FAIL(other.Query("COMMIT"));
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO db2.main.added_late VALUES (1)"));
+	auto result = con.Query("INSERT INTO db2.main.added_late VALUES (1)");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "Duplicate key"));
 }

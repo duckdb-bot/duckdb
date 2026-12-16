@@ -36,6 +36,7 @@ BoundStatement Binder::Bind(DropStatement &stmt) {
 	BoundStatement result;
 
 	auto &properties = GetStatementProperties();
+	bool entry_not_found = false;
 	switch (stmt.info->type) {
 	case CatalogType::PREPARED_STATEMENT:
 		// dropping prepared statements is always possible
@@ -93,6 +94,7 @@ BoundStatement Binder::Bind(DropStatement &stmt) {
 			entry = Catalog::GetEntry(context, entry_lookup, stmt.info->if_not_found);
 		}
 		if (!entry) {
+			entry_not_found = true;
 			break;
 		}
 		if (entry->internal) {
@@ -123,7 +125,9 @@ BoundStatement Binder::Bind(DropStatement &stmt) {
 	default:
 		throw BinderException("Unknown catalog type for drop statement: '%s'", CatalogTypeToString(stmt.info->type));
 	}
-	result.plan = make_uniq<LogicalDrop>(std::move(stmt.info));
+	auto drop = make_uniq<LogicalDrop>(std::move(stmt.info));
+	drop->entry_not_found = entry_not_found;
+	result.plan = std::move(drop);
 	result.names = {"Success"};
 	result.types = {LogicalType::BOOLEAN};
 

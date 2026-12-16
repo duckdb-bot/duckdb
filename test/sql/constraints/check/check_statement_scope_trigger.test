@@ -1,0 +1,51 @@
+# name: test/sql/constraints/check/check_statement_scope_trigger.test
+# description: A CHECK constraint binds without the new row of a trigger that checks it
+# group: [check]
+
+require noforcestorage
+
+# inside a row trigger the constraint does not see the new row
+statement ok
+CREATE MACRO positive(x INTEGER) AS (x > 0);
+
+statement ok
+CREATE TABLE gone (a INTEGER CHECK (positive(a)));
+
+statement ok
+INSERT INTO gone VALUES (1), (2);
+
+statement ok
+CREATE TABLE gone_src (a VARCHAR);
+
+statement ok
+CREATE TRIGGER clear AFTER INSERT ON gone_src FOR EACH ROW DELETE FROM gone WHERE gone.a = CAST(new.a AS INTEGER);
+
+statement ok
+INSERT INTO gone_src VALUES ('1');
+
+query I
+SELECT a FROM gone;
+----
+2
+
+statement ok
+CREATE TABLE kept (a INTEGER CHECK (positive(a)));
+
+statement ok
+CREATE TABLE kept_src (a VARCHAR);
+
+statement ok
+CREATE TRIGGER fill AFTER INSERT ON kept_src FOR EACH ROW INSERT INTO kept VALUES (CAST(new.a AS INTEGER));
+
+statement ok
+INSERT INTO kept_src VALUES ('5');
+
+query I
+SELECT a FROM kept;
+----
+5
+
+statement error
+INSERT INTO kept_src VALUES ('-5');
+----
+CHECK constraint failed

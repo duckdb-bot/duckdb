@@ -1,0 +1,306 @@
+# name: test/sql/constraints/check/check_statement_scope.test
+# description: A CHECK constraint binds without the tables of the statement that checks it
+# group: [check]
+
+# a method call on a column
+statement ok
+CREATE TABLE ck (a INTEGER PRIMARY KEY, p VARCHAR, n INTEGER, CHECK (p.lower() <> 'zz'));
+
+statement ok
+INSERT INTO ck VALUES (1, 'Ab', 10), (2, NULL, 20), (3, 'Cd', 30);
+
+# an update that does not assign the column of the constraint
+query II
+UPDATE ck SET n = 11 WHERE a = 1 RETURNING a, n;
+----
+1	11
+
+# an update that assigns it
+query IT
+UPDATE ck SET p = 'Xy' WHERE a = 2 RETURNING a, p;
+----
+2	Xy
+
+statement error
+UPDATE ck SET p = 'ZZ' WHERE a = 1;
+----
+CHECK constraint failed
+
+# the target has an alias
+query II
+UPDATE ck AS t SET n = 12 WHERE t.a = 1 RETURNING a, n;
+----
+1	12
+
+# another relation of the statement has a column of the same name
+query II
+UPDATE ck SET n = s.v FROM (SELECT 1 AS a, 13 AS v, 'zz' AS p) s WHERE ck.a = s.a RETURNING a, n;
+----
+1	13
+
+statement error
+UPDATE ck SET p = s.p FROM (SELECT 1 AS a, 'zz' AS p) s WHERE ck.a = s.a;
+----
+CHECK constraint failed
+
+# upserts
+query II
+INSERT INTO ck VALUES (1, 'Xx', 14) ON CONFLICT (a) DO UPDATE SET n = EXCLUDED.n RETURNING a, n;
+----
+1	14
+
+statement error
+INSERT INTO ck VALUES (1, 'Ok', 15) ON CONFLICT (a) DO UPDATE SET p = 'ZZ';
+----
+CHECK constraint failed
+
+query ITI
+INSERT OR REPLACE INTO ck VALUES (2, 'Rr', 16) RETURNING *;
+----
+2	Rr	16
+
+# a method call of the statement itself still reads the tables of the statement
+query II
+INSERT INTO ck AS t VALUES (1, 'Tt', 17) ON CONFLICT (a) DO UPDATE SET n = EXCLUDED.n WHERE t.p.lower() = 'ab' RETURNING a, n;
+----
+1	17
+
+# merge
+query TII
+MERGE INTO ck USING (SELECT 1 AS a, 18 AS v, 'zz' AS p) s ON ck.a = s.a WHEN MATCHED THEN UPDATE SET n = s.v RETURNING merge_action, a, n;
+----
+UPDATE	1	18
+
+statement error
+MERGE INTO ck USING (SELECT 1 AS a, 'zZ' AS p) s ON ck.a = s.a WHEN MATCHED THEN UPDATE SET p = s.p;
+----
+CHECK constraint failed
+
+# prepared statements
+statement ok
+PREPARE up AS UPDATE ck SET n = ? WHERE a = ? RETURNING a, n;
+
+query II
+EXECUTE up(19, 1);
+----
+1	19
+
+# delete and truncate
+query IT
+DELETE FROM ck WHERE a = 3 RETURNING a, p;
+----
+3	Cd
+
+statement ok
+TRUNCATE ck;
+
+# a chain of calls, a struct field, a column named with its table, arguments and a macro argument
+statement ok
+CREATE MACRO same(x) AS x;
+
+statement ok
+CREATE TABLE k (a INTEGER, p VARCHAR, s STRUCT(x VARCHAR), n INTEGER, CHECK (p.lower().upper() <> 'ZZ'), CHECK (s.x.lower() <> 'zz'), CHECK (k.p.replace('b', 'z').lower() <> 'az'), CHECK (same(p.length()) < 5 AND n.abs() < 100));
+
+statement ok
+INSERT INTO k VALUES (1, 'Ac', {'x': 'Ab'}, 10);
+
+query I
+UPDATE k SET a = 2 RETURNING a;
+----
+2
+
+statement error
+UPDATE k SET p = 'zZ';
+----
+CHECK constraint failed
+
+statement error
+UPDATE k SET s = {'x': 'ZZ'};
+----
+CHECK constraint failed
+
+statement error
+UPDATE k SET p = 'Ab';
+----
+CHECK constraint failed
+
+statement error
+UPDATE k SET p = 'abcdef';
+----
+CHECK constraint failed
+
+statement error
+UPDATE k SET n = -100;
+----
+CHECK constraint failed
+
+statement ok
+DELETE FROM k WHERE a = 0;
+
+# a column that has the name of its table
+statement ok
+CREATE TABLE p (p VARCHAR, n INTEGER, CHECK (p.lower() <> 'zz'));
+
+statement ok
+INSERT INTO p VALUES ('Ab', 10);
+
+query I
+UPDATE p SET n = 11 RETURNING n;
+----
+11
+
+statement error
+UPDATE p SET p = 'ZZ';
+----
+CHECK constraint failed
+
+# a temporary table, a table in another schema and a table in an attached database
+statement ok
+CREATE TEMP TABLE ct (p VARCHAR, n INTEGER, CHECK (p.lower() <> 'zz'));
+
+statement ok
+INSERT INTO ct VALUES ('Ab', 10);
+
+query I
+UPDATE ct SET n = 11 RETURNING n;
+----
+11
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE TABLE s1.cs (p VARCHAR, n INTEGER, CHECK (p.lower() <> 'zz'));
+
+statement ok
+INSERT INTO s1.cs VALUES ('Ab', 10);
+
+query I
+UPDATE s1.cs SET n = 11 RETURNING n;
+----
+11
+
+statement ok
+ATTACH '{TEST_DIR}/check_statement_scope.db' AS adb;
+
+statement ok
+CREATE TABLE adb.ca (p VARCHAR, n INTEGER, CHECK (p.lower() <> 'zz'));
+
+statement ok
+INSERT INTO adb.ca VALUES ('Ab', 10);
+
+statement ok
+DETACH adb;
+
+statement ok
+ATTACH '{TEST_DIR}/check_statement_scope.db' AS adb;
+
+query I
+UPDATE adb.ca SET n = 11 RETURNING n;
+----
+11
+
+statement error
+UPDATE adb.ca SET p = 'ZZ';
+----
+CHECK constraint failed
+
+statement ok
+DELETE FROM adb.ca WHERE n = 0;
+
+# a macro in another schema keeps its qualifier and the table depends on it
+statement ok
+CREATE MACRO s1.good(x) AS (x <> 'zz');
+
+statement ok
+CREATE TABLE q (p VARCHAR, n INTEGER, CHECK (s1.good(p)));
+
+statement ok
+INSERT INTO q VALUES ('Ab', 10);
+
+query I
+UPDATE q SET n = 11 RETURNING n;
+----
+11
+
+statement error
+UPDATE q SET p = 'zz';
+----
+CHECK constraint failed
+
+statement error
+DROP MACRO s1.good;
+----
+depend on it
+
+# a receiver that is no column of the table is still refused
+statement error
+CREATE TABLE r (p VARCHAR, CHECK (zz.lower() <> 'a'));
+----
+Table does not contain column "zz" referenced in check constraint
+
+# a macro with a typed parameter on a column of another type
+statement ok
+CREATE MACRO short(x VARCHAR) AS (length(x) < 3);
+
+statement ok
+CREATE TABLE tm (a INTEGER, n INTEGER, CHECK (short(a)));
+
+statement ok
+INSERT INTO tm VALUES (1, 10);
+
+query I
+UPDATE tm SET n = 11 RETURNING n;
+----
+11
+
+statement error
+UPDATE tm SET a = 1000;
+----
+CHECK constraint failed
+
+query I
+DELETE FROM tm WHERE a = 0 RETURNING a;
+----
+
+# a macro with a typed parameter next to another relation that has a column of the same name
+statement ok
+CREATE TABLE tn (a INTEGER PRIMARY KEY, p VARCHAR, n INTEGER, CHECK (short(lower(p))));
+
+statement ok
+INSERT INTO tn VALUES (1, 'Ab', 10);
+
+query I
+UPDATE tn SET n = s.v FROM (SELECT 1 AS a, 12 AS v, 'zzz' AS p) s WHERE tn.a = s.a RETURNING n;
+----
+12
+
+query I
+INSERT INTO tn VALUES (1, 'Xx', 13) ON CONFLICT (a) DO UPDATE SET n = EXCLUDED.n RETURNING n;
+----
+13
+
+statement error
+UPDATE tn SET p = s.p FROM (SELECT 1 AS a, 'zzz' AS p) s WHERE tn.a = s.a;
+----
+CHECK constraint failed
+
+# a macro with a typed and an untyped overload takes the same one in UPDATE as in INSERT
+statement ok
+CREATE MACRO small(x VARCHAR) AS (length(x) < 3), (x) AS (x < 10000);
+
+statement ok
+CREATE TABLE mo (a INTEGER, n INTEGER, CHECK (small(a)));
+
+statement ok
+INSERT INTO mo VALUES (1, 10);
+
+statement error
+INSERT INTO mo VALUES (1000, 10);
+----
+CHECK constraint failed
+
+statement error
+UPDATE mo SET a = 1000;
+----
+CHECK constraint failed

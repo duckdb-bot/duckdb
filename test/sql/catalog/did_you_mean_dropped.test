@@ -1,0 +1,168 @@
+# name: test/sql/catalog/did_you_mean_dropped.test
+# description: The suggestions of a missing entry error only name entries that the transaction sees
+# group: [catalog]
+
+# entries that were loaded from a database file and dropped afterwards
+statement ok
+ATTACH '{TEST_DIR}/did_you_mean_dropped.db' AS d;
+
+statement ok
+CREATE TABLE d.main.orders (a INTEGER);
+
+statement ok
+CREATE TABLE d.main.orders_archive (a INTEGER);
+
+statement ok
+CREATE INDEX orders_idx ON d.main.orders (a);
+
+statement ok
+CREATE INDEX orders_archive_idx ON d.main.orders_archive (a);
+
+statement ok
+CREATE VIEW d.main.shipments AS SELECT 42 AS a;
+
+statement ok
+CREATE VIEW d.main.shipments_archive AS SELECT 42 AS a;
+
+statement ok
+CREATE SEQUENCE d.main.ticket_numbers;
+
+statement ok
+CREATE SEQUENCE d.main.ticket_numbers_archive;
+
+statement ok
+CREATE TABLE d.main.parcels (a INTEGER);
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/did_you_mean_dropped.db' AS d;
+
+statement ok
+DROP INDEX d.main.orders_idx;
+
+statement error
+DROP INDEX d.main.orders_idx;
+----
+Did you mean "orders_archive_idx"
+
+statement ok
+DROP TABLE d.main.orders;
+
+statement error
+SELECT * FROM d.main.orders;
+----
+Did you mean "orders_archive"
+
+statement error
+DROP TABLE d.main.orders;
+----
+Did you mean "orders_archive"
+
+statement ok
+DROP VIEW d.main.shipments;
+
+statement error
+SELECT * FROM d.main.shipments;
+----
+Did you mean "shipments_archive"
+
+statement ok
+DROP SEQUENCE d.main.ticket_numbers;
+
+statement error
+SELECT nextval('d.main.ticket_numbers');
+----
+Did you mean "ticket_numbers_archive"
+
+# the old name of a renamed table
+statement ok
+ALTER TABLE d.main.parcels RENAME TO parcels_of_today;
+
+statement error
+SELECT * FROM d.main.parcels;
+----
+Did you mean "parcels_of_today"
+
+statement ok
+DETACH d;
+
+# an entry that the transaction itself dropped
+statement ok
+CREATE TABLE customers (a INTEGER);
+
+statement ok
+CREATE TABLE customers_archive (a INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+DROP TABLE customers;
+
+statement error
+SELECT * FROM customers;
+----
+Did you mean "customers_archive"
+
+statement ok
+ROLLBACK;
+
+# an entry that the transaction itself created
+statement ok
+BEGIN;
+
+statement ok
+CREATE TABLE customers_of_today (a INTEGER);
+
+statement error
+SELECT * FROM customers_of_toda;
+----
+Did you mean "customers_of_today"
+
+statement ok
+ROLLBACK;
+
+# an entry that another transaction created and has not committed
+statement ok con1
+BEGIN;
+
+statement ok con1
+CREATE TABLE customers_of_tomorrow (a INTEGER);
+
+statement error con2
+SELECT * FROM customers_of_tomorro;
+----
+Did you mean "customers"
+
+statement error con1
+SELECT * FROM customers_of_tomorro;
+----
+Did you mean "customers_of_tomorrow"
+
+statement ok con1
+ROLLBACK;
+
+# an entry that another transaction dropped while this one still sees it
+statement ok con1
+BEGIN;
+
+statement ok con1
+SELECT * FROM customers;
+
+statement ok con2
+DROP TABLE customers;
+
+statement error con2
+SELECT * FROM customers;
+----
+Did you mean "customers_archive"
+
+statement error con1
+SELECT * FROM customer;
+----
+Did you mean "customers"
+
+statement ok con1
+COMMIT;

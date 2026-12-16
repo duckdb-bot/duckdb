@@ -31,8 +31,8 @@ static void TestReplayInvalidEntry(const string &name, const std::function<void(
 	auto &lfs = TestLocalFileSystem();
 	config->options.checkpoint_wal_size = idx_t(-1);
 	config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
-	// a deserialization error in an entry is otherwise taken for the torn end of the WAL
-	config->SetOption(DebugAbortOnWalFailureSetting::SettingIndex, Value::BOOLEAN(true));
+	// the entry passes its checksum, so the error does not depend on debug_abort_on_wal_failure
+	config->SetOption(DebugAbortOnWalFailureSetting::SettingIndex, Value::BOOLEAN(false));
 	DeleteDatabase(storage_database);
 	{
 		DuckDB db(storage_database, config.get());

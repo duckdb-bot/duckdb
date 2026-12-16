@@ -1,0 +1,176 @@
+# name: test/sql/binder/group_by_value_function_own_alias.test
+# description: GROUP BY the alias or position of a select item that reads the SQL value function its alias names
+# group: [binder]
+
+statement ok
+CREATE TABLE t AS SELECT * FROM range(3) r(i)
+
+# the item that became the group cannot read its own alias, so the name is the value function
+query II
+SELECT current_user AS current_user, count(*) AS c FROM t GROUP BY 1
+----
+duckdb	3
+
+query II
+SELECT current_user AS current_user, count(*) AS c FROM t GROUP BY current_user
+----
+duckdb	3
+
+query II
+SELECT upper(current_user) AS "CURRENT_USER", count(*) AS c FROM t GROUP BY current_user
+----
+DUCKDB	3
+
+query II
+SELECT i, upper(current_user) || i::VARCHAR AS current_user FROM t GROUP BY i, current_user ORDER BY 1
+----
+0	DUCKDB0
+1	DUCKDB1
+2	DUCKDB2
+
+# later items, WHERE and ORDER BY read the alias
+query III
+SELECT upper(current_user) AS current_user, current_user || 'x' AS y, count(*) AS c FROM t GROUP BY 1
+----
+DUCKDB	DUCKDBx	3
+
+query II
+SELECT upper(current_user) AS current_user, count(*) AS c FROM t WHERE current_user = 'DUCKDB' GROUP BY 1
+----
+DUCKDB	3
+
+query II
+SELECT upper(current_user) AS current_user, i FROM t GROUP BY current_user, i ORDER BY current_user || i::VARCHAR DESC
+----
+DUCKDB	2
+DUCKDB	1
+DUCKDB	0
+
+query II
+SELECT upper(current_user) AS current_user, count(*) AS c FROM t GROUP BY current_user HAVING current_user = 'DUCKDB'
+----
+DUCKDB	3
+
+# grouping sets
+query III
+SELECT upper(current_user) AS current_user, i, count(*) AS c FROM t GROUP BY ROLLUP (current_user, i) ORDER BY ALL
+----
+DUCKDB	0	1
+DUCKDB	1	1
+DUCKDB	2	1
+DUCKDB	NULL	3
+NULL	NULL	3
+
+query II
+SELECT upper(current_user) AS current_user, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), ()) ORDER BY ALL
+----
+DUCKDB	3
+NULL	3
+
+# a collated group with a subquery is bound a second time
+query II
+SELECT (current_user || (SELECT 'x') || i::VARCHAR) COLLATE NOCASE AS current_user, count(*) AS c FROM t GROUP BY 1 ORDER BY ALL
+----
+duckdbx0	1
+duckdbx1	1
+duckdbx2	1
+
+# a subquery, a lateral join and a view
+query I
+SELECT (SELECT current_user AS current_user GROUP BY 1) FROM range(2)
+----
+duckdb
+duckdb
+
+query II
+SELECT * FROM range(2) s(j), LATERAL (SELECT upper(current_user) || j::VARCHAR AS current_user GROUP BY 1) ORDER BY ALL
+----
+0	DUCKDB0
+1	DUCKDB1
+
+statement ok
+CREATE VIEW grouped_own_alias AS SELECT upper(current_user) AS current_user, count(*) AS c FROM t GROUP BY 1
+
+query II
+SELECT * FROM grouped_own_alias
+----
+DUCKDB	3
+
+# a column of that name is read first
+query II
+SELECT current_user AS current_user, count(*) AS c FROM (VALUES ('e1'), ('e2'), ('e2')) e(current_user) GROUP BY 1 ORDER BY 1
+----
+e1	1
+e2	2
+
+# an expression over the alias is still not a group
+statement error
+SELECT current_user AS current_user, count(*) AS c FROM t GROUP BY current_user || 'x'
+----
+aliases cannot be used as part of an expression in the GROUP BY
+
+statement error
+SELECT current_user AS current_user, count(*) AS c FROM t GROUP BY 1, current_user || 'x'
+----
+aliases cannot be used as part of an expression in the GROUP BY
+
+# also when that expression equals the item, in front of the position of the item or behind it
+statement error
+SELECT current_user || 'x' AS current_user FROM t GROUP BY current_user || 'x', 1
+----
+aliases cannot be used as part of an expression in the GROUP BY
+
+statement error
+SELECT current_user || 'x' AS current_user FROM t GROUP BY 1, current_user || 'x'
+----
+aliases cannot be used as part of an expression in the GROUP BY
+
+# the alias of another item is not read, before or behind the item or twice in the list
+statement error
+SELECT 1 AS current_user, current_user AS u, count(*) AS c FROM t GROUP BY 2
+----
+aliases cannot be used as part of an expression in the GROUP BY
+
+statement error
+SELECT current_user AS u, 1 AS current_user, count(*) AS c FROM t GROUP BY 1
+----
+aliases cannot be used as part of an expression in the GROUP BY
+
+statement error
+SELECT 1 AS current_user, current_user AS current_user, count(*) AS c FROM t GROUP BY 2
+----
+"current_user"
+
+# also when the alias of the group looks like the position of that other item
+statement error
+SELECT upper(current_user) AS current_user, current_user AS "0", count(*) AS c FROM t GROUP BY "0"
+----
+aliases cannot be used as part of an expression in the GROUP BY
+
+statement error
+SELECT 7 AS current_user, upper(current_user) AS "0" FROM t GROUP BY 1, "0"
+----
+aliases cannot be used as part of an expression in the GROUP BY
+
+# a qualified name asks for the alias, and a name that is no value function has nothing else to be
+statement error
+SELECT alias.current_user AS current_user, count(*) AS c FROM t GROUP BY 1
+----
+aliases cannot be used as part of an expression in the GROUP BY
+
+statement error
+SELECT x AS x, count(*) AS c FROM t GROUP BY 1
+----
+aliases cannot be used as part of an expression in the GROUP BY
+
+require icu
+
+# every SQL value function
+foreach value_function current_catalog current_date current_schema current_role current_time current_timestamp current_user localtime localtimestamp session_user user
+
+query II
+SELECT {value_function} IS NOT NULL AS {value_function}, count(*) AS c FROM t GROUP BY 1
+----
+true	3
+
+endloop

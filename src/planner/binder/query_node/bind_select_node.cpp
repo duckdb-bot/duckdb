@@ -704,6 +704,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		SetCanContainNulls(true);
 		for (idx_t i = 0; i < group_expressions.size(); i++) {
 			// bind the groups
+			group_binder.SetBoundGroup(i);
 			LogicalType group_type;
 			auto bound_expr = group_binder.Bind(*group_expressions[i], &group_type);
 			if (bound_expr->GetExpressionType() == ExpressionType::BOUND_EXPANDED) {

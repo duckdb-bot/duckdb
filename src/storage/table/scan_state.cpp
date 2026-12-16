@@ -406,7 +406,7 @@ void ParallelCollectionScanState::AssignRowGroup(optional_ptr<SegmentNode<RowGro
 
 optional_ptr<SegmentNode<RowGroup>> ParallelCollectionScanState::GetRootSegment(RowGroupSegmentTree &row_groups) const {
 	if (reorderer) {
-		return reorderer->GetRootSegment(row_groups);
+		return reorderer->GetRootSegment(row_groups, max_row);
 	}
 	return row_groups.GetRootSegment();
 }
@@ -455,7 +455,7 @@ optional_ptr<SegmentNode<RowGroup>> CollectionScanState::GetNextRowGroup(Segment
 
 optional_ptr<SegmentNode<RowGroup>> CollectionScanState::GetRootSegment() const {
 	if (reorderer) {
-		return reorderer->GetRootSegment(*row_groups);
+		return reorderer->GetRootSegment(*row_groups, max_row);
 	}
 	return row_groups->GetRootSegment();
 }

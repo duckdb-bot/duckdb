@@ -117,6 +117,8 @@ public:
 	void Verify();
 	void Destroy();
 
+	//! The next row id for a scan that starts now, which leaves out the rows of a commit in progress
+	idx_t GetReadableRowEnd() const;
 	void InitializeScan(Context &context, CollectionScanState &state, const vector<StorageIndex> &column_ids,
 	                    optional_ptr<TableFilterSet> table_filters);
 	void InitializeCreateIndexScan(CreateIndexScanState &state);
@@ -150,6 +152,10 @@ public:
 	//! FinalizeAppend flushes an append with a variable number of rows.
 	void FinalizeAppend(TransactionData transaction, TableAppendState &state);
 	void CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count);
+	//! The rows from start_row on belong to a commit in progress, which can still take them back
+	void StartPendingAppend(idx_t start_row);
+	//! The commit of StartPendingAppend has ended, its rows are final or gone
+	void FinishPendingAppend();
 	void RevertAppendInternal(idx_t start_row);
 	//! Reverts an append that failed before it was finalized
 	void RevertFailedAppend(TableAppendState &state);
@@ -259,6 +265,10 @@ public:
 	}
 
 private:
+	//! Initializes a scan of the rows before the row id offset row_end
+	void InitializeScanUntil(Context &context, CollectionScanState &state, idx_t row_end);
+	//! The rowid offset behind the rows that a fetch by row id may read, or INVALID_INDEX for no bound
+	idx_t GetFetchableRowEnd() const;
 	optional_idx NextParallelScanAtomic(ClientContext &context, ParallelCollectionScanState &state,
 	                                    CollectionScanState &scan_state, bool initialize_columns);
 	optional_idx NextParallelScanLocked(ClientContext &context, ParallelCollectionScanState &state,
@@ -299,6 +309,12 @@ private:
 	RowGroupAppendMode row_group_append_mode;
 	//! Whether or not we can append to a checkpointed row group
 	bool can_append_to_checkpointed_row_group = true;
+	//! Held to change pending_append_start, and to read it together with next_row_id
+	mutable mutex pending_append_lock;
+	//! The rowid offset of the first row of a commit in progress, or INVALID_INDEX
+	atomic<idx_t> pending_append_start {DConstants::INVALID_INDEX};
+	//! Whether a commit has appended to the collection, which the local collections of transactions never see
+	atomic<bool> appended_by_commit {false};
 };
 
 class RowGroupIterationHelper {

@@ -878,7 +878,12 @@ unique_ptr<GlobalTableFunctionState> DuckTableScanInitGlobal(ClientContext &cont
 	}
 	g_state->state.scan_state.claim_mode = claim_mode;
 	g_state->state.local_state.claim_mode = claim_mode;
-	storage.InitializeParallelScan(context, g_state->state, input.column_indexes);
+	if (bind_data.is_create_index && !bind_data.index_template && !bind_data.index_build_info) {
+		// no building entry takes the rows of a commit that is in progress now
+		storage.InitializeIndexBuildScan(context, g_state->state, input.column_indexes);
+	} else {
+		storage.InitializeParallelScan(context, g_state->state, input.column_indexes);
+	}
 	g_state->InitializeScanInfo(input);
 	if (!input.CanRemoveFilterColumns()) {
 		return std::move(g_state);

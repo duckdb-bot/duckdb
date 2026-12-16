@@ -18,6 +18,9 @@ statement ok
 CREATE MACRO v15.m(l) AS list_transform(l, (x, i) -> x + i)
 
 statement ok
+CREATE MACRO v15.addn(l, n) AS list_transform(l, x -> x + n)
+
+statement ok
 DETACH v15
 
 statement ok
@@ -48,6 +51,12 @@ query I
 SELECT v15.m([10, 20])
 ----
 [11, 22]
+
+# a name in an argument refers to what it refers to at the macro call
+query I
+SELECT count(*) FROM (SELECT 100 AS x) WHERE v15.addn([1, 2], x) = [101, 102]
+----
+1
 
 query I
 SELECT count(*) > 0 FROM duckdb_logs WHERE log_level = 'WARNING' AND starts_with(message, 'Deprecated lambda arrow')

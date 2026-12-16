@@ -405,7 +405,8 @@ static unique_ptr<ParsedExpression> GetRowIdColumn(Binding &binding) {
 
 //! Resolve an existing COUNT argument, or identify the join input that needs a row-presence column.
 static unique_ptr<ParsedExpression> GetCountStarArgument(const StarExpression &star, BindContext &bind_context,
-                                                         optional_ptr<LogicalOperator> &presence_input) {
+                                                         optional_ptr<LogicalOperator> &presence_input,
+                                                         bool use_row_id = true) {
 	if (bind_context.GetBindingsList().empty()) {
 		// nothing to resolve the relation against (e.g. when verifying a macro definition)
 		return nullptr;
@@ -416,7 +417,7 @@ static unique_ptr<ParsedExpression> GetCountStarArgument(const StarExpression &s
 		if (!binding->GetNullExtendedInput()) {
 			return nullptr;
 		}
-		auto row_id = GetRowIdColumn(*binding);
+		auto row_id = use_row_id ? GetRowIdColumn(*binding) : nullptr;
 		if (row_id) {
 			// the row id is only NULL for NULL-extended rows
 			return row_id;
@@ -442,9 +443,16 @@ static unique_ptr<ParsedExpression> GetGroupedCountStarArgument(BindContext &con
 	for (auto &column : columns) {
 		column = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, std::move(column));
 	}
+	unique_ptr<ParsedExpression> any_not_null;
+	if (columns.size() == 1) {
+		// a conjunction needs at least two children
+		any_not_null = std::move(columns[0]);
+	} else {
+		any_not_null = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(columns));
+	}
 	auto result = make_uniq<CaseExpression>();
 	CaseCheck check;
-	check.when_expr = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(columns));
+	check.when_expr = std::move(any_not_null);
 	check.then_expr = ConstantExpression::FromValue(Value::BIGINT(1));
 	result->CaseChecksMutable().push_back(std::move(check));
 	result->ElseMutable() = ConstantExpression::FromValue(Value());
@@ -458,10 +466,15 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 		return nullptr;
 	}
 	auto &star = GetFunctionArguments(expr)[0].GetExpression().Cast<StarExpression>();
+	const bool grouped_window = expr.GetExpressionClass() == ExpressionClass::WINDOW &&
+	                            (!node.groups.group_expressions.empty() || !node.groups.grouping_sets.empty());
 	optional_ptr<LogicalOperator> input;
 	auto count_argument = GetCountStarArgument(star, binder.bind_context, input);
-	if (input && expr.GetExpressionClass() == ExpressionClass::WINDOW &&
-	    (!node.groups.group_expressions.empty() || !node.groups.grouping_sets.empty())) {
+	if (grouped_window && count_argument && !MatchesGroup(*count_argument)) {
+		// A window over groups can only read a row id that is one of the groups.
+		count_argument = GetCountStarArgument(star, binder.bind_context, input, false);
+	}
+	if (input && grouped_window) {
 		// Use the grouping-set output as the window's argument.
 		count_argument = GetGroupedCountStarArgument(binder.bind_context, star);
 		input = nullptr;

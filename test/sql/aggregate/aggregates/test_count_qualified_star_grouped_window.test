@@ -1,0 +1,274 @@
+# name: test/sql/aggregate/aggregates/test_count_qualified_star_grouped_window.test
+# description: count(tbl.*) in a window over a grouped query, for a table that an outer join NULL-extends
+# group: [aggregates]
+
+statement ok
+CREATE TABLE a(i INTEGER);
+
+statement ok
+INSERT INTO a VALUES (1), (2);
+
+statement ok
+CREATE TABLE b(x INTEGER);
+
+statement ok
+INSERT INTO b VALUES (1), (NULL);
+
+# the window counts the groups with a row of b, for the table as for a subquery over it
+query III
+SELECT b.x, count(b.*), count(b.*) OVER ()
+FROM a LEFT JOIN b ON a.i = b.x
+GROUP BY b.x
+ORDER BY b.x NULLS LAST;
+----
+1	1	1
+NULL	0	1
+
+query II
+SELECT b.x, count(b.*) OVER ()
+FROM a LEFT JOIN (SELECT x FROM b) b ON a.i = b.x
+GROUP BY b.x
+ORDER BY b.x NULLS LAST;
+----
+1	1
+NULL	1
+
+# on either side of the join, also when both sides are NULL-extended
+query II
+SELECT b.x, count(b.*) OVER ()
+FROM b RIGHT JOIN a ON a.i = b.x
+GROUP BY b.x
+ORDER BY b.x NULLS LAST;
+----
+1	1
+NULL	1
+
+query IIII
+SELECT a.i, b.x, count(a.*) OVER (), count(b.*) OVER ()
+FROM a FULL JOIN b ON a.i = b.x
+GROUP BY a.i, b.x
+ORDER BY a.i NULLS LAST, b.x NULLS LAST;
+----
+1	1	2	1
+2	NULL	2	1
+NULL	NULL	2	1
+
+# with a partition, an order, a filter, a named window and in QUALIFY
+query IIII
+SELECT
+	b.x,
+	count(b.*) OVER (PARTITION BY b.x),
+	count(b.*) OVER (ORDER BY b.x NULLS LAST),
+	count(b.*) FILTER (WHERE b.x IS NOT NULL) OVER win
+FROM a LEFT JOIN b ON a.i = b.x
+GROUP BY b.x
+WINDOW win AS ()
+ORDER BY b.x NULLS LAST;
+----
+1	1	1	1
+NULL	0	1	1
+
+query I
+SELECT b.x
+FROM a LEFT JOIN b ON a.i = b.x
+GROUP BY b.x
+QUALIFY count(b.*) OVER (PARTITION BY b.x) = 0;
+----
+NULL
+
+# with grouping sets, where the total has no column of b to count
+query III
+SELECT b.x, grouping(b.x), count(b.*) OVER (PARTITION BY grouping(b.x))
+FROM a LEFT JOIN b ON a.i = b.x
+GROUP BY ROLLUP (b.x)
+ORDER BY grouping(b.x), b.x NULLS LAST;
+----
+1	0	1
+NULL	0	1
+NULL	1	0
+
+# with a group that is an expression over the columns of b, and through an alias of the table
+query I
+SELECT count(b.*) OVER ()
+FROM a LEFT JOIN b ON a.i = b.x
+GROUP BY (b.x IS NOT NULL);
+----
+1
+1
+
+query II
+SELECT t.x, count(t.*) OVER ()
+FROM a LEFT JOIN b AS t ON a.i = t.x
+GROUP BY 1
+ORDER BY 1 NULLS LAST;
+----
+1	1
+NULL	1
+
+# every column of the table has to be a group, as for a subquery
+statement ok
+CREATE TABLE c(x INTEGER PRIMARY KEY, y INTEGER);
+
+statement ok
+INSERT INTO c VALUES (1, 10), (3, NULL);
+
+query III
+SELECT c.x, c.y, count(c.*) OVER ()
+FROM a LEFT JOIN c ON a.i = c.x
+GROUP BY c.x, c.y
+ORDER BY c.x NULLS LAST;
+----
+1	10	1
+NULL	NULL	1
+
+statement error
+SELECT c.x, count(c.*) OVER ()
+FROM a LEFT JOIN c ON a.i = c.x
+GROUP BY c.x;
+----
+<REGEX>:Binder Error.*column "y" must appear in the GROUP BY clause.*
+
+# in a view and in a prepared statement
+statement ok
+CREATE VIEW grouped AS SELECT b.x, count(b.*) OVER () AS w FROM a LEFT JOIN b ON a.i = b.x GROUP BY b.x;
+
+query II
+SELECT * FROM grouped ORDER BY x NULLS LAST;
+----
+1	1
+NULL	1
+
+statement ok
+PREPARE p AS SELECT b.x, count(b.*) OVER () FROM a LEFT JOIN b ON a.i = b.x WHERE a.i < ? GROUP BY b.x ORDER BY b.x NULLS LAST;
+
+query II
+EXECUTE p(10);
+----
+1	1
+NULL	1
+
+# a row id that is one of the groups is still counted, so a row of b with only NULL values counts
+query III
+SELECT b.x, b.rowid, count(b.*) OVER ()
+FROM a FULL JOIN b ON a.i = b.x
+GROUP BY b.x, b.rowid
+ORDER BY b.x NULLS LAST, b.rowid NULLS LAST;
+----
+1	0	2
+NULL	1	2
+NULL	NULL	2
+
+query II
+SELECT b.x, count(b.*) OVER ()
+FROM a FULL JOIN b ON a.i = b.x
+GROUP BY b.x
+ORDER BY b.x NULLS LAST;
+----
+1	1
+NULL	1
+
+# without a GROUP BY clause the window still has no groups to read
+statement error
+SELECT count(*), count(b.*) OVER ()
+FROM a LEFT JOIN b ON a.i = b.x;
+----
+must appear in the GROUP BY clause
+
+# a positional join pads the shorter table
+query III
+SELECT c.x, c.y, count(c.*) OVER ()
+FROM range(3) r POSITIONAL JOIN c
+GROUP BY c.x, c.y
+ORDER BY c.x NULLS LAST;
+----
+1	10	2
+3	NULL	2
+NULL	NULL	2
+
+# a group that computes with the row id is not the row id
+query II
+SELECT b.x, count(b.*) OVER ()
+FROM a LEFT JOIN b ON a.i = b.x
+GROUP BY b.x, b.rowid + 0
+ORDER BY b.x NULLS LAST;
+----
+1	1
+NULL	1
+
+# the row id of another table is not the row id of this one
+query IIIII
+SELECT a.i, c.x, c.y, count(a.*) OVER (), count(c.*) OVER ()
+FROM a FULL JOIN c ON a.i = c.x
+GROUP BY a.i, a.rowid, c.x, c.y
+ORDER BY a.i NULLS LAST;
+----
+1	1	10	2	2
+2	NULL	NULL	2	2
+NULL	3	NULL	2	2
+
+# an empty grouping set alone leaves the column of b ungrouped
+statement error
+SELECT count(b.*) OVER ()
+FROM a LEFT JOIN b ON a.i = b.x
+GROUP BY ();
+----
+<REGEX>:Binder Error.*column "x" must appear in the GROUP BY clause.*
+
+# the row id is found among the groups through a table alias, a position and in QUALIFY
+query III
+SELECT t.x, t.rowid, count(t.*) OVER ()
+FROM a FULL JOIN b AS t ON a.i = t.x
+GROUP BY 1, 2
+QUALIFY count(t.*) OVER (PARTITION BY t.x) = 1
+ORDER BY 1 NULLS LAST, 2 NULLS LAST;
+----
+1	0	2
+NULL	1	2
+NULL	NULL	2
+
+# a row id in some of the grouping sets is counted where it is a group
+query IIII
+SELECT b.x, b.rowid, grouping(b.rowid), count(b.*) OVER (PARTITION BY grouping(b.rowid))
+FROM a FULL JOIN b ON a.i = b.x
+GROUP BY ROLLUP (b.x, b.rowid)
+ORDER BY grouping(b.rowid), b.x NULLS LAST, b.rowid NULLS LAST;
+----
+1	0	0	2
+NULL	1	0	2
+NULL	NULL	0	2
+1	NULL	1	0
+NULL	NULL	1	0
+NULL	NULL	1	0
+
+# a table that no join NULL-extends counts every group, also the group of its NULL values
+query II
+SELECT b.x, count(b.*) OVER ()
+FROM b LEFT JOIN a ON a.i = b.x
+GROUP BY b.x
+ORDER BY b.x NULLS LAST;
+----
+1	2
+NULL	2
+
+# the star of a struct column counts the struct, which has to be a group
+statement ok
+CREATE TABLE st(k INTEGER, v STRUCT(p INTEGER, q INTEGER));
+
+statement ok
+INSERT INTO st VALUES (1, {'p': 1, 'q': 2}), (2, NULL);
+
+query II
+SELECT st.v, count(v.*) OVER ()
+FROM a LEFT JOIN st ON a.i = st.k
+GROUP BY st.v
+ORDER BY st.v NULLS LAST;
+----
+{'p': 1, 'q': 2}	1
+NULL	1
+
+statement error
+SELECT st.k, count(v.*) OVER ()
+FROM a LEFT JOIN st ON a.i = st.k
+GROUP BY st.k;
+----
+<REGEX>:Binder Error.*column "v" must appear in the GROUP BY clause.*

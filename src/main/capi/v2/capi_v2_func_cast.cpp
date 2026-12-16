@@ -1,13 +1,7 @@
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 #include "duckdb/main/capi_v2/capi_v2_function_internal.hpp"
+#include "duckdb/main/capi/capi_cast_result.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
-#include "duckdb/common/types/bignum.hpp"
-#include "duckdb/common/types/bit.hpp"
-#include "duckdb/common/types/geometry.hpp"
-#include "duckdb/common/vector/flat_vector.hpp"
-#include "duckdb/common/vector/string_vector.hpp"
-#include "duckdb/common/vector/array_vector.hpp"
-#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -68,138 +62,6 @@ static auto CV2CastInitLocalState(CastLocalStateParameters &parameters) -> uniqu
 	return make_uniq<CV2CastLocalState>(parameters.context);
 }
 
-//! Sets `count` rows of a flat string vector to one value stored in it
-static void FillString(Vector &vector, idx_t count, string_t stored) {
-	auto data = FlatVector::GetDataMutable<string_t>(vector);
-	for (idx_t row = 0; row < count; row++) {
-		data[row] = stored;
-	}
-}
-
-static void FillString(Vector &vector, idx_t count, const string &value) {
-	FillString(vector, count, StringVector::AddStringOrBlob(vector, value.data(), value.size()));
-}
-
-//! Sets `count` rows of a vector to NULL, including the children of a nested type
-static void SetAllNull(Vector &vector, idx_t count) {
-	for (idx_t row = 0; row < count; row++) {
-		FlatVector::SetNull(vector, row, true);
-	}
-}
-
-//! Sets `count` rows of a new vector to the zero value of its type, recursively: zero, an empty string or list, the
-//! first member of an ENUM or UNION, an empty point, a VARIANT holding 0. A type without a listed zero value, such as
-//! a wide DECIMAL, GEOGRAPHY or an ENUM without members, gets NULL rows. The context holds the services of the client
-//! the cast runs for, or those of the database when there is none.
-static void ZeroInitialize(Context &context, Vector &vector, idx_t count) {
-	const auto &type = vector.GetType();
-	switch (type.id()) {
-	case LogicalTypeId::BOOLEAN:
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-	case LogicalTypeId::UHUGEINT:
-	case LogicalTypeId::FLOAT:
-	case LogicalTypeId::DOUBLE:
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::TIME:
-	case LogicalTypeId::TIME_NS:
-	case LogicalTypeId::TIME_TZ:
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-	case LogicalTypeId::INTERVAL:
-	case LogicalTypeId::UUID:
-	case LogicalTypeId::VARCHAR:
-	case LogicalTypeId::BLOB:
-		// zero bytes are zero, or an empty string
-		memset(FlatVector::GetDataMutable(vector), 0, count * GetTypeIdSize(type.InternalType()));
-		return;
-	case LogicalTypeId::DECIMAL:
-		switch (type.InternalType()) {
-		case PhysicalType::INT16:
-		case PhysicalType::INT32:
-		case PhysicalType::INT64:
-		case PhysicalType::INT128:
-			memset(FlatVector::GetDataMutable(vector), 0, count * GetTypeIdSize(type.InternalType()));
-			return;
-		default:
-			break;
-		}
-		break;
-	case LogicalTypeId::ENUM:
-		if (EnumType::GetSize(type) > 0) {
-			memset(FlatVector::GetDataMutable(vector), 0, count * GetTypeIdSize(type.InternalType()));
-			return;
-		}
-		break;
-	case LogicalTypeId::BIT:
-		FillString(vector, count, Bit::ToBit(string_t("0")));
-		return;
-	case LogicalTypeId::BIGNUM:
-		FillString(vector, count, Bignum::InitializeBignumZero());
-		return;
-	case LogicalTypeId::GEOMETRY: {
-		string_t empty_point;
-		Geometry::FromString(string_t("POINT EMPTY"), empty_point, vector, true);
-		FillString(vector, count, empty_point);
-		return;
-	}
-	case LogicalTypeId::VARIANT: {
-		// the engine's own conversion of a zero INTEGER, which writes every child of the variant
-		Vector zero(LogicalType::INTEGER, count);
-		memset(FlatVector::GetDataMutable(zero), 0, count * sizeof(int32_t));
-		auto get_input = GetCastFunctionInput(context);
-		BindCastInput bind_input(CastFunctionSet::Get(context), nullptr, get_input);
-		auto cast = DefaultCasts::GetDefaultCastFunction(bind_input, LogicalType::INTEGER, type);
-		auto cast_state = CastLocalState::Initialize(cast, context.TryGetClientContext());
-		CastParameters cast_parameters(cast, false, nullptr, cast_state.get());
-		cast.Cast(zero, vector, count, cast_parameters);
-		vector.Flatten();
-		return;
-	}
-	case LogicalTypeId::STRUCT:
-		for (auto &child : StructVector::GetEntries(vector)) {
-			ZeroInitialize(context, child, count);
-		}
-		return;
-	case LogicalTypeId::UNION: {
-		// the tag selects the first member, which holds its zero value; the other members are NULL, with their children
-		auto &entries = StructVector::GetEntries(vector);
-		for (idx_t member = 0; member < entries.size(); member++) {
-			if (member == 0) {
-				memset(FlatVector::GetDataMutable(entries[member]), 0, count * sizeof(union_tag_t));
-			} else if (member == 1) {
-				ZeroInitialize(context, entries[member], count);
-			} else {
-				SetAllNull(entries[member], count);
-			}
-		}
-		return;
-	}
-	case LogicalTypeId::ARRAY:
-		ZeroInitialize(context, ArrayVector::GetChildMutable(vector), count * ArrayType::GetSize(type));
-		return;
-	case LogicalTypeId::LIST:
-	case LogicalTypeId::MAP:
-		memset(FlatVector::GetDataMutable(vector), 0, count * sizeof(list_entry_t));
-		return;
-	default:
-		break;
-	}
-	// no zero value is known to be valid for the type
-	SetAllNull(vector, count);
-}
-
 static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParameters &parameters) -> bool {
 	if (count == 0) {
 		return true;
@@ -231,7 +93,7 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 	if (is_try_cast) {
 		// a try function can report an error before writing every row: the rows it does not write hold zero values
 		Vector result(output.GetType(), count);
-		ZeroInitialize(Context::GetOrDatabase(context, bound_data.db), result, count);
+		CAPICastResult::ZeroInitialize(&Context::GetOrDatabase(context, bound_data.db), result, count, true);
 		output.Reference(result);
 	}
 	DataChunk chunk;

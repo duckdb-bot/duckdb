@@ -55,6 +55,10 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownAggregate(unique_ptr<Logical
 		op->children[0] = make_uniq<LogicalEmptyResult>(std::move(op->children[0]));
 		return PushFinalFilters(std::move(op));
 	}
+	bool has_volatile_filter = false;
+	for (auto &filter : filters) {
+		has_volatile_filter = has_volatile_filter || filter->filter->IsVolatile();
+	}
 	for (idx_t i = 0; i < filters.size(); i++) {
 		auto &f = *filters[i];
 		if (f.bindings.find(aggr.aggregate_index) != f.bindings.end()) {
@@ -93,6 +97,10 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownAggregate(unique_ptr<Logical
 			}
 		}
 		if (!can_pushdown_filter) {
+			continue;
+		}
+		if (has_volatile_filter && f.filter->CanThrow()) {
+			// a volatile filter stays above, and a filter that can throw must not run on rows that it removes
 			continue;
 		}
 		if (f.filter->IsVolatile() || !CanInlineGroupBindings(aggr, *f.filter)) {

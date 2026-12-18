@@ -1,0 +1,206 @@
+# name: test/sql/constraints/foreignkey/fk_rename_wal_replay.test
+# description: Replaying the rename of a table with a foreign key binds no expression of the table it references
+# group: [foreignkey]
+
+load {TEST_DIR}/fk_rename_wal_replay.db
+
+# keep the changes in the WAL until an explicit checkpoint, so that the first restart replays the renames
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint = '1GB';
+
+# list_value and abs are functions of core_functions, which is loaded after the WAL is replayed
+
+# tables that a checkpoint wrote before the rename
+statement ok
+CREATE TABLE p_checkpoint (id INTEGER PRIMARY KEY, l INTEGER[] DEFAULT list_value(1, 2));
+
+statement ok
+CREATE TABLE c_checkpoint (pid INTEGER REFERENCES p_checkpoint (id));
+
+statement ok
+CHECKPOINT;
+
+statement ok
+ALTER TABLE c_checkpoint RENAME TO c_checkpoint2;
+
+# tables that the WAL creates before the rename
+statement ok
+CREATE TABLE p_default (id INTEGER PRIMARY KEY, l INTEGER[] DEFAULT list_value(1, 2));
+
+statement ok
+CREATE TABLE c_default (pid INTEGER REFERENCES p_default (id));
+
+statement ok
+ALTER TABLE c_default RENAME TO c_default2;
+
+statement ok
+CREATE TABLE p_check (id INTEGER PRIMARY KEY, CHECK (abs(id) < 1000));
+
+statement ok
+CREATE TABLE c_check (pid INTEGER REFERENCES p_check (id));
+
+statement ok
+ALTER TABLE c_check RENAME TO c_check2;
+
+statement ok
+CREATE TABLE p_generated (id INTEGER PRIMARY KEY, g INTEGER GENERATED ALWAYS AS (abs(id)));
+
+statement ok
+CREATE TABLE c_generated (pid INTEGER REFERENCES p_generated (id));
+
+statement ok
+ALTER TABLE c_generated RENAME TO c_generated2;
+
+# tables in another schema
+statement ok
+CREATE SCHEMA other;
+
+statement ok
+CREATE TABLE other.p (id INTEGER PRIMARY KEY, l INTEGER[] DEFAULT list_value(1, 2));
+
+statement ok
+CREATE TABLE other.c (pid INTEGER REFERENCES other.p (id));
+
+statement ok
+ALTER TABLE other.c RENAME TO c2;
+
+# a rename inside a transaction with other statements
+statement ok
+CREATE TABLE p_transaction (id INTEGER PRIMARY KEY, l INTEGER[] DEFAULT list_value(1, 2));
+
+statement ok
+CREATE TABLE c_transaction (pid INTEGER REFERENCES p_transaction (id));
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO p_transaction (id) VALUES (3);
+
+statement ok
+ALTER TABLE c_transaction RENAME TO c_transaction2;
+
+statement ok
+INSERT INTO c_transaction2 VALUES (3);
+
+statement ok
+COMMIT;
+
+# macros that are only found through the search path of this session, which the replay does not have
+statement ok
+CREATE SCHEMA lookup;
+
+statement ok
+CREATE MACRO lookup.fortytwo() AS 42;
+
+statement ok
+CREATE MACRO lookup.twice(x) AS x * 2;
+
+statement ok
+CREATE MACRO lookup.small(x) AS x < 1000;
+
+statement ok
+SET search_path = 'main,lookup';
+
+statement ok
+CREATE TABLE p_macro (
+	id INTEGER PRIMARY KEY,
+	v INTEGER DEFAULT fortytwo(),
+	g INTEGER GENERATED ALWAYS AS (twice(id)),
+	CHECK (small(id))
+);
+
+statement ok
+CREATE TABLE c_macro (pid INTEGER REFERENCES p_macro (id));
+
+statement ok
+ALTER TABLE c_macro RENAME TO c_macro2;
+
+# replayed from the WAL, then read from a checkpoint
+loop i 0 2
+
+restart
+
+foreach parent,child p_checkpoint,c_checkpoint2 p_default,c_default2 p_check,c_check2 p_generated,c_generated2 other.p,other.c2 p_transaction,c_transaction2 p_macro,c_macro2
+
+statement ok
+INSERT INTO {parent} (id) VALUES (1{i}), (2{i});
+
+statement ok
+INSERT INTO {child} VALUES (1{i});
+
+# nothing references the second row, the renamed table references the first
+statement ok
+DELETE FROM {parent} WHERE id = 2{i};
+
+statement error
+DELETE FROM {parent} WHERE id = 1{i};
+----
+Violates foreign key constraint
+
+endloop
+
+statement ok
+CHECKPOINT;
+
+endloop
+
+# the expressions of the referenced tables are still in place
+query II
+SELECT id, l FROM p_checkpoint ORDER BY id;
+----
+10	[1, 2]
+11	[1, 2]
+
+query II
+SELECT id, l FROM p_default ORDER BY id;
+----
+10	[1, 2]
+11	[1, 2]
+
+statement error
+INSERT INTO p_check VALUES (-1000);
+----
+CHECK constraint failed
+
+statement ok
+INSERT INTO p_generated VALUES (-3);
+
+query II
+SELECT id, g FROM p_generated ORDER BY id;
+----
+-3	3
+10	10
+11	11
+
+query II
+SELECT id, l FROM other.p ORDER BY id;
+----
+10	[1, 2]
+11	[1, 2]
+
+query II
+SELECT id, l FROM p_transaction ORDER BY id;
+----
+3	[1, 2]
+10	[1, 2]
+11	[1, 2]
+
+statement error
+DELETE FROM p_transaction WHERE id = 3;
+----
+Violates foreign key constraint
+
+query III
+SELECT id, v, g FROM p_macro ORDER BY id;
+----
+10	42	20
+11	42	22
+
+statement error
+INSERT INTO p_macro (id) VALUES (1000);
+----
+CHECK constraint failed

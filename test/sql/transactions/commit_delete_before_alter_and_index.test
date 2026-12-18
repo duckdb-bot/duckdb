@@ -1,0 +1,110 @@
+# name: test/sql/transactions/commit_delete_before_alter_and_index.test
+# description: A commit removes rows that were deleted before an ALTER TABLE of the same transaction from the indexes
+# group: [transactions]
+
+# An index on a column that the table got after the delete
+statement ok
+CREATE TABLE q (k INTEGER PRIMARY KEY, v BIGINT)
+
+statement ok
+INSERT INTO q SELECT i, i FROM range(100) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM q WHERE v % 50 = 0
+
+statement ok
+ALTER TABLE q ADD COLUMN c BIGINT DEFAULT 7
+
+statement ok
+CREATE INDEX qc ON q(c)
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(c) FROM q
+----
+98	686
+
+# the deleted keys left the primary key index and the other keys are in it
+statement ok
+INSERT INTO q VALUES (0, 0, 7)
+
+statement error
+INSERT INTO q VALUES (1, 1, 7)
+----
+violates primary key constraint
+
+query I
+SELECT count(*) FROM q WHERE c = 7
+----
+99
+
+# An update of the key column in front of the ALTER TABLE
+statement ok
+CREATE TABLE w (a INTEGER PRIMARY KEY, v INTEGER)
+
+statement ok
+INSERT INTO w VALUES (1, 1), (2, 2)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE w SET a = a + 10 WHERE a = 1
+
+statement ok
+ALTER TABLE w ADD COLUMN e INTEGER DEFAULT 7
+
+statement ok
+CREATE INDEX we ON w(e)
+
+statement ok
+COMMIT
+
+query III
+SELECT * FROM w ORDER BY a
+----
+2	2	7
+11	1	7
+
+statement ok
+INSERT INTO w VALUES (1, 3, 7)
+
+statement error
+INSERT INTO w VALUES (11, 3, 7)
+----
+violates primary key constraint
+
+# The table is dropped at the end of the transaction
+statement ok
+CREATE TABLE gone (k INTEGER PRIMARY KEY, v BIGINT)
+
+statement ok
+INSERT INTO gone SELECT i, i FROM range(100) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM gone WHERE v % 50 = 0
+
+statement ok
+ALTER TABLE gone ADD COLUMN c BIGINT DEFAULT 7
+
+statement ok
+CREATE INDEX gone_c ON gone(c)
+
+statement ok
+DROP TABLE gone
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE table_name = 'gone'
+----
+0

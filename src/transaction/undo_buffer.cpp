@@ -161,6 +161,34 @@ UndoBufferProperties UndoBuffer::GetProperties() {
 	return properties;
 }
 
+reference_map_t<DataTable, reference<DataTable>> UndoBuffer::GetAlteredTableStorages() {
+	reference_map_t<DataTable, reference<DataTable>> altered_storages;
+	IteratorState iterator_state;
+	idx_t entry_idx = 0;
+	IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) {
+		if (entry_idx++ < cleaned_up_entries || type != UndoFlags::CATALOG_ENTRY) {
+			return;
+		}
+		auto &old_entry = *Load<CatalogEntry *>(data);
+		if (old_entry.type != CatalogType::TABLE_ENTRY || !old_entry.HasParent()) {
+			return;
+		}
+		auto &new_entry = old_entry.Parent();
+		if (new_entry.type != CatalogType::TABLE_ENTRY) {
+			return;
+		}
+		auto &old_storage = old_entry.Cast<DuckTableEntry>().GetStorage();
+		auto &new_storage = new_entry.Cast<DuckTableEntry>().GetStorage();
+		if (RefersToSameObject(old_storage, new_storage) ||
+		    !RefersToSameObject(*old_storage.GetDataTableInfo(), *new_storage.GetDataTableInfo())) {
+			// the same storage, as after a rename, or the storage of another table
+			return;
+		}
+		altered_storages.insert(make_pair(reference<DataTable>(old_storage), reference<DataTable>(new_storage)));
+	});
+	return altered_storages;
+}
+
 void UndoBuffer::Cleanup(VisibilityBound lowest_visibility_bound) {
 	// garbage collect everything in the Undo Chunk
 	// this should only happen if

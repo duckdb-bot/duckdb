@@ -29,6 +29,10 @@ struct AdaptiveSnifferResult : SnifferResult {
 	    : SnifferResult(std::move(return_types_p), std::move(names_p)), more_than_one_row(more_than_one_row_p) {
 	}
 	bool more_than_one_row;
+	//! Whether a value starts with a quote that the sniffer looks for, for a strict dialect without a quote
+	bool found_other_quote = false;
+	//! Whether a value was read in quotes
+	bool found_quoted_value = false;
 	SnifferResult ToSnifferResult() {
 		return {return_types, names};
 	}

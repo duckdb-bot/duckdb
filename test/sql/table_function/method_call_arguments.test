@@ -1,0 +1,197 @@
+# name: test/sql/table_function/method_call_arguments.test
+# description: A method call on a column of a preceding table is a column parameter of a table function
+# group: [table_function]
+
+statement ok
+CREATE TABLE u (a INTEGER, p VARCHAR, s STRUCT(x VARCHAR), l INTEGER[]);
+
+statement ok
+INSERT INTO u VALUES (1, 'Ab', {'x': 'Q'}, [1, 2]), (2, 'Cde', {'x': 'Rs'}, [3]);
+
+# the call alone, inside another call and in a chain
+query II
+SELECT a, i FROM u, range(p.len()) r(i) ORDER BY ALL;
+----
+1	0
+1	1
+2	0
+2	1
+2	2
+
+query II
+SELECT a, i FROM u, range(len(p.lower())) r(i) ORDER BY ALL;
+----
+1	0
+1	1
+2	0
+2	1
+2	2
+
+query II
+SELECT a, i FROM u, range(p.lower().len()) r(i) ORDER BY ALL;
+----
+1	0
+1	1
+2	0
+2	1
+2	2
+
+# a receiver that names its table, a struct field and a list
+query II
+SELECT a, i FROM u, range(len(u.p.lower())) r(i) ORDER BY ALL;
+----
+1	0
+1	1
+2	0
+2	1
+2	2
+
+query II
+SELECT a, i FROM u, range(s.x.len()) r(i) ORDER BY ALL;
+----
+1	0
+2	0
+2	1
+
+query II
+SELECT a, i FROM u, range(l.len()) r(i) ORDER BY ALL;
+----
+1	0
+1	1
+2	0
+
+# inside CASE, under a cast and as the argument of a macro
+query II
+SELECT a, i FROM u, range(CASE WHEN p.len() > 2 THEN 1 ELSE 2 END) r(i) ORDER BY ALL;
+----
+1	0
+1	1
+2	0
+
+query II
+SELECT a, i FROM u, range(p.len()::BIGINT) r(i) ORDER BY ALL;
+----
+1	0
+1	1
+2	0
+2	1
+2	2
+
+statement ok
+CREATE MACRO pick(x, y) AS x;
+
+query II
+SELECT a, i FROM u, range(pick(p.len(), 1)) r(i) ORDER BY ALL;
+----
+1	0
+1	1
+2	0
+2	1
+2	2
+
+# other functions and a second argument
+query II
+SELECT a, i FROM u, generate_series(1, p.len()) r(i) ORDER BY ALL;
+----
+1	1
+1	2
+2	1
+2	2
+2	3
+
+query IT
+SELECT a, c FROM u, unnest(p.string_split('')) r(c) ORDER BY ALL;
+----
+1	A
+1	b
+2	C
+2	d
+2	e
+
+# LATERAL, a join and a correlated subquery
+query II
+SELECT a, i FROM u, LATERAL range(a.abs()) r(i) ORDER BY ALL;
+----
+1	0
+2	0
+2	1
+
+query II
+SELECT a, i FROM u JOIN LATERAL range(p.len()) r(i) ON true WHERE a = 1 ORDER BY ALL;
+----
+1	0
+1	1
+
+query II
+SELECT a, (SELECT count(*) FROM range(len(p.lower()))) AS n FROM u ORDER BY ALL;
+----
+1	2
+2	3
+
+# a prepared statement and a view
+statement ok
+PREPARE q AS SELECT a, i FROM u, range(p.len() + ?) r(i) WHERE a = 1 ORDER BY ALL;
+
+query II
+EXECUTE q(1);
+----
+1	0
+1	1
+1	2
+
+statement ok
+CREATE VIEW v AS SELECT a, i FROM u, range(p.len()) r(i);
+
+query II
+SELECT * FROM v WHERE a = 2 ORDER BY ALL;
+----
+2	0
+2	1
+2	2
+
+# a SQL value function in front of the method call
+query II
+SELECT a, i FROM u, range(current_timestamp.epoch_ms() % 1 + p.len()) r(i) ORDER BY ALL;
+----
+1	0
+1	1
+2	0
+2	1
+2	2
+
+# a function without a form for rows still refuses the column
+statement error
+SELECT * FROM u, repeat(p.lower(), 2);
+----
+does not support lateral join column parameters
+
+# unnest as a method is still refused
+statement error
+SELECT a, i FROM u, range(l.unnest()) r(i);
+----
+UNNEST not supported here
+
+# a call with a schema and constant arguments is still a constant
+query II
+EXPLAIN SELECT * FROM range(main.abs(-3)) r(i);
+----
+physical_plan	<!REGEX>:.*Inout.*
+
+query I
+SELECT * FROM range(main.abs(-2)) r(i);
+----
+0
+1
+
+# a call that a macro discards is not resolved
+statement ok
+CREATE SCHEMA amb;
+
+statement ok
+ATTACH ':memory:' AS amb;
+
+query I
+SELECT * FROM range(pick(2, amb.abs(-1))) r(i);
+----
+0
+1

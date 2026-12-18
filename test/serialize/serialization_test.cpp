@@ -1,6 +1,8 @@
 #include "catch.hpp"
 
 #include "duckdb.hpp"
+#include "duckdb/common/extension_type_info.hpp"
+#include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -11,6 +13,7 @@
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 
 namespace duckdb {
 
@@ -343,6 +346,180 @@ TEST_CASE("Constraint check mode survives serialization", "[serialization][defer
 			REQUIRE(restored->Cast<UniqueConstraint>().check_mode == check_mode);
 			REQUIRE(restored->ToString() == constraint.ToString());
 		}
+	}
+}
+
+//! How an unbound type is stored, read field by field
+struct StoredUnboundTypeInfo {
+	string description;
+
+	static unique_ptr<StoredUnboundTypeInfo> Deserialize(Deserializer &deserializer) {
+		auto result = make_uniq<StoredUnboundTypeInfo>();
+		deserializer.ReadProperty<LogicalTypeInfoType>(100, "type");
+		deserializer.ReadPropertyWithDefault<string>(101, "alias");
+		deserializer.ReadDeletedProperty<vector<Value>>(102, "modifiers");
+		deserializer.ReadPropertyWithDefault<unique_ptr<ExtensionTypeInfo>>(103, "extension_info");
+		// the storage versions before v1.5.0 store a USER type, a name with constant modifiers
+		auto name = deserializer.ReadPropertyWithDefault<string>(200, "name");
+		deserializer.ReadPropertyWithDefault<string>(201, "catalog");
+		deserializer.ReadPropertyWithDefault<string>(202, "schema");
+		auto modifiers = deserializer.ReadPropertyWithDefault<vector<Value>>(203, "user_type_modifiers");
+		// later storage versions store the type expression
+		auto expr = deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(204, "expr");
+		if (expr) {
+			result->description = "unbound type " + expr->ToString();
+		} else {
+			auto modifier_list =
+			    StringUtil::Join(modifiers, ", ", [](const Value &modifier) { return modifier.ToString(); });
+			result->description = "USER type " + name + "(" + modifier_list + ")";
+		}
+		return result;
+	}
+};
+
+//! How a type is stored, read field by field
+struct StoredType {
+	string description;
+
+	static StoredType Deserialize(Deserializer &deserializer) {
+		StoredType result;
+		auto id = deserializer.ReadProperty<LogicalTypeId>(100, "id");
+		if (id == LogicalTypeId::UNBOUND) {
+			auto type_info = deserializer.ReadPropertyWithDefault<unique_ptr<StoredUnboundTypeInfo>>(101, "type_info");
+			result.description = type_info ? type_info->description : "unbound type without a type info";
+		} else {
+			auto type_info = deserializer.ReadPropertyWithDefault<unique_ptr<LogicalTypeInfo>>(101, "type_info");
+			result.description = "bound type " + LogicalType(id, std::move(type_info)).ToString();
+		}
+		return result;
+	}
+};
+
+//! The options of a serializer for a storage version, with the option that only the checkpoint writer sets
+static SerializationOptions StoredTypeOptions(StorageVersion version, bool at_checkpoint) {
+	SerializationOptions options;
+	options.storage_compatibility.storage_version = version;
+	if (at_checkpoint) {
+		options.serialize_unbound_cast_targets = true;
+	}
+	return options;
+}
+
+//! Writes a type and describes how it is stored
+static string WriteLogicalType(const LogicalType &type, StorageVersion version, bool at_checkpoint) {
+	Allocator allocator;
+	MemoryStream stream(allocator);
+	BinarySerializer::Serialize(type, stream, StoredTypeOptions(version, at_checkpoint));
+	stream.Rewind();
+	BinaryDeserializer deserializer(stream);
+	deserializer.Begin();
+	auto stored_type = StoredType::Deserialize(deserializer);
+	deserializer.End();
+	return stored_type.description;
+}
+
+//! Writes a cast and describes how its target is stored
+static string WriteCastTarget(const ParsedExpression &cast, StorageVersion version, bool at_checkpoint) {
+	Allocator allocator;
+	MemoryStream stream(allocator);
+	BinarySerializer::Serialize(cast, stream, StoredTypeOptions(version, at_checkpoint));
+	// however the target is stored, the cast reads back as it was
+	stream.Rewind();
+	auto restored = BinaryDeserializer::Deserialize<ParsedExpression>(stream);
+	REQUIRE(restored->ToString() == cast.ToString());
+
+	stream.Rewind();
+	BinaryDeserializer deserializer(stream);
+	deserializer.Begin();
+	deserializer.ReadProperty<ExpressionClass>(100, "class");
+	deserializer.ReadProperty<ExpressionType>(101, "type");
+	deserializer.ReadPropertyWithDefault<Identifier>(102, "alias");
+	deserializer.ReadPropertyWithExplicitDefault<optional_idx>(103, "query_location", optional_idx());
+	deserializer.ReadPropertyWithExplicitDefault<uint32_t>(104, "query_location_length", 0);
+	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(200, "child");
+	// the storage versions before v2.0.0 store the target as a type
+	auto cast_type = deserializer.ReadPropertyWithExplicitDefault<StoredType>(201, "cast_type", StoredType());
+	deserializer.ReadPropertyWithDefault<bool>(202, "try_cast");
+	// later storage versions store it as a type expression
+	auto type_expr = deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(203, "type_expr");
+	deserializer.End();
+	if (type_expr) {
+		// the type expression is stored instead of the type
+		REQUIRE(cast_type.description.empty());
+		return "type expression " + type_expr->ToString();
+	}
+	return cast_type.description;
+}
+
+TEST_CASE("Test the target of a cast to a wide DECIMAL written at a checkpoint", "[serialization]") {
+	auto parser = Parser::GetBuiltinParser();
+	auto plain = parser.ParseExpressionList("CAST(x AS DECIMAL(50, 4)), TRY_CAST(x AS DECIMAL(39, 0))");
+	auto nested = parser.ParseExpressionList("CAST(x AS DECIMAL(50, 4)[]), CAST(x AS STRUCT(d DECIMAL(50, 4)))");
+	auto narrow = parser.ParseExpressionList("CAST(x AS DECIMAL(38, 4)), CAST(x AS DECIMAL(18, 3)[])");
+	const bool at_checkpoint = true;
+
+	// from v1.5.0 on the unbound target is stored as its type expression
+	auto version = StorageVersion::V1_5_0;
+	REQUIRE(WriteCastTarget(*plain[0], version, at_checkpoint) == "unbound type DECIMAL(50, 4)");
+	REQUIRE(WriteCastTarget(*plain[1], version, at_checkpoint) == "unbound type DECIMAL(39, 0)");
+	REQUIRE(WriteCastTarget(*nested[0], version, at_checkpoint) == "unbound type DECIMAL(50, 4)[]");
+	REQUIRE(WriteCastTarget(*nested[1], version, at_checkpoint) == "unbound type STRUCT(d DECIMAL(50, 4))");
+	REQUIRE(WriteCastTarget(*narrow[0], version, at_checkpoint) == "bound type DECIMAL(38,4)");
+	REQUIRE(WriteCastTarget(*narrow[1], version, at_checkpoint) == "bound type DECIMAL(18,3)[]");
+
+	for (auto legacy_version : {StorageVersion::V1_0_0, StorageVersion::V1_4_0}) {
+		INFO(GetStorageVersionName(legacy_version, false));
+		// before v1.5.0 an unbound type is stored as a USER type
+		REQUIRE(WriteCastTarget(*plain[0], legacy_version, at_checkpoint) == "USER type DECIMAL(50, 4)");
+		REQUIRE(WriteCastTarget(*plain[1], legacy_version, at_checkpoint) == "USER type DECIMAL(39, 0)");
+		// a USER type holds constants only, so a nested type is written bound
+		REQUIRE(WriteCastTarget(*nested[0], legacy_version, at_checkpoint) == "bound type DECIMAL(50,4)[]");
+		REQUIRE(WriteCastTarget(*nested[1], legacy_version, at_checkpoint) == "bound type STRUCT(d DECIMAL(50,4))");
+		REQUIRE(WriteCastTarget(*narrow[0], legacy_version, at_checkpoint) == "bound type DECIMAL(38,4)");
+		REQUIRE(WriteCastTarget(*narrow[1], legacy_version, at_checkpoint) == "bound type DECIMAL(18,3)[]");
+		// the cast hands the wide type over unbound
+		auto wide_type = LogicalType::UNBOUND(plain[0]->Cast<CastExpression>().TargetType().Copy());
+		REQUIRE(WriteLogicalType(wide_type, legacy_version, at_checkpoint) == "USER type DECIMAL(50, 4)");
+		// an unbound type that these storage versions hold is default bound
+		auto narrow_type = LogicalType::UNBOUND(narrow[0]->Cast<CastExpression>().TargetType().Copy());
+		REQUIRE(WriteLogicalType(narrow_type, legacy_version, at_checkpoint) == "bound type DECIMAL(38,4)");
+	}
+
+	for (auto type_expression_version : {StorageVersion::V2_0_0, StorageVersion::LATEST}) {
+		INFO(GetStorageVersionName(type_expression_version, false));
+		REQUIRE(WriteCastTarget(*plain[0], type_expression_version, at_checkpoint) == "type expression DECIMAL(50, 4)");
+		REQUIRE(WriteCastTarget(*nested[0], type_expression_version, at_checkpoint) ==
+		        "type expression DECIMAL(50, 4)[]");
+	}
+}
+
+TEST_CASE("Test the target of a cast to a wide DECIMAL written outside of a checkpoint", "[serialization]") {
+	auto parser = Parser::GetBuiltinParser();
+	auto plain = parser.ParseExpressionList("CAST(x AS DECIMAL(50, 4)), TRY_CAST(x AS DECIMAL(39, 0))");
+	auto nested = parser.ParseExpressionList("CAST(x AS DECIMAL(50, 4)[]), CAST(x AS STRUCT(d DECIMAL(50, 4)))");
+	const bool at_checkpoint = false;
+
+	// the write ahead log and every other serializer default bind the target
+	for (auto version : {StorageVersion::V1_0_0, StorageVersion::V1_4_0, StorageVersion::V1_5_0}) {
+		INFO(GetStorageVersionName(version, false));
+		REQUIRE(WriteCastTarget(*plain[0], version, at_checkpoint) == "bound type DECIMAL(50,4)");
+		REQUIRE(WriteCastTarget(*plain[1], version, at_checkpoint) == "bound type DECIMAL(39,0)");
+		REQUIRE(WriteCastTarget(*nested[0], version, at_checkpoint) == "bound type DECIMAL(50,4)[]");
+		REQUIRE(WriteCastTarget(*nested[1], version, at_checkpoint) == "bound type STRUCT(d DECIMAL(50,4))");
+	}
+
+	// and so is an unbound type before v1.5.0
+	auto unbound_type = LogicalType::UNBOUND(plain[0]->Cast<CastExpression>().TargetType().Copy());
+	for (auto legacy_version : {StorageVersion::V1_0_0, StorageVersion::V1_4_0}) {
+		INFO(GetStorageVersionName(legacy_version, false));
+		REQUIRE(WriteLogicalType(unbound_type, legacy_version, at_checkpoint) == "bound type DECIMAL(50,4)");
+	}
+
+	for (auto type_expression_version : {StorageVersion::V2_0_0, StorageVersion::LATEST}) {
+		INFO(GetStorageVersionName(type_expression_version, false));
+		REQUIRE(WriteCastTarget(*plain[0], type_expression_version, at_checkpoint) == "type expression DECIMAL(50, 4)");
+		REQUIRE(WriteCastTarget(*nested[0], type_expression_version, at_checkpoint) ==
+		        "type expression DECIMAL(50, 4)[]");
 	}
 }
 

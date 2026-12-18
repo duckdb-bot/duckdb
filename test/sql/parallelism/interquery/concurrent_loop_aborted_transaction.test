@@ -1,0 +1,40 @@
+# name: test/sql/parallelism/interquery/concurrent_loop_aborted_transaction.test
+# description: A concurrent loop goes on after one of its statements aborted the transaction of its connection
+# group: [interquery]
+
+statement ok
+CREATE TABLE t (i INTEGER PRIMARY KEY);
+
+statement ok
+INSERT INTO t VALUES (1);
+
+concurrentloop threadid 0 4
+
+statement ok
+BEGIN
+
+statement error
+INSERT INTO t VALUES (1)
+----
+Constraint Error
+
+# the transaction is aborted now, and nothing but the statements of the test runs on the connection
+statement error
+SELECT 42
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK
+
+query I
+SELECT 42
+----
+42
+
+endloop
+
+query I
+SELECT count(*) FROM t
+----
+1

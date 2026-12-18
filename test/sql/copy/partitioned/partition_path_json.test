@@ -32,3 +32,16 @@ GROUP BY dir ORDER BY dir;
 region_eu	4	4
 region_none	3	0
 region_us	3	3
+
+# a method call on a partition column that the query computes
+statement ok
+COPY (SELECT id, 'computed_' || region AS region FROM sales) TO '{TEST_DIR}/partition_path_json_method' (FORMAT json, PARTITION_BY (region), PARTITION_PATH coalesce(region.upper(), 'none'));
+
+query II
+SELECT regexp_extract(replace(filename, '\', '/'), 'partition_path_json_method/(.*)/[^/]*$', 1) AS dir, count(*)
+FROM read_json('{TEST_DIR}/partition_path_json_method/*/*.json', hive_partitioning = false, filename = true)
+GROUP BY dir ORDER BY dir;
+----
+COMPUTED_EU	4
+COMPUTED_US	3
+none	3

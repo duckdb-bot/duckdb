@@ -16,8 +16,9 @@ namespace duckdb {
 
 namespace {
 
+//! Whether the members of the type are remapped one by one, a value of any other type is remapped as a whole
 static bool IsRemappable(const LogicalType &type) {
-	return type.IsNested() && type.id() != LogicalTypeId::VARIANT;
+	return type.id() == LogicalTypeId::STRUCT || type.id() == LogicalTypeId::LIST || type.id() == LogicalTypeId::MAP;
 }
 
 struct RemapColumnInfo {
@@ -54,9 +55,9 @@ public:
 void RemapNested(Vector &input, Vector &default_vector, Vector &result, idx_t result_size,
                  const vector<RemapColumnInfo> &remap_info);
 
-//! Marks the children of every struct row that is NULL in the validity as NULL
+//! Marks the children of every struct row that is NULL in the validity as NULL, also for a type stored as a struct
 void PropagateStructNulls(Vector &vec, const ValidityMask &validity, idx_t count) {
-	if (vec.GetType().id() != LogicalTypeId::STRUCT) {
+	if (vec.GetType().InternalType() != PhysicalType::STRUCT) {
 		return;
 	}
 	for (auto &child : StructVector::GetEntries(vec)) {
@@ -121,6 +122,7 @@ void RemapChildVectors(const Vector &result, const vector<reference<Vector>> &in
 				// if we have any top-level NULL values and the default value is not NULL, we need to propagate the NULL
 				// values to the default value
 				FlatVector::SetValidity(result_vectors[i], FlatVector::Validity(result));
+				PropagateStructNulls(result_vectors[i], FlatVector::Validity(result), count);
 			}
 		} else {
 			result_vectors[i].get().Reference(input_vectors[remap.index.GetIndex()]);
@@ -585,10 +587,11 @@ void VerifyRemapArgumentTypes(const vector<LogicalType> &types) {
 			// remap target can be NULL
 			continue;
 		}
+		if (StructType::IsStruct(arg_type) && StructType::IsUnnamed(arg_type)) {
+			throw BinderException("Struct remap can only remap named structs");
+		}
 		if (!IsRemappable(arg_type)) {
 			throw BinderException("Struct remap can only remap nested types, not '%s'", arg_type.ToString());
-		} else if (StructType::IsStruct(arg_type) && StructType::IsUnnamed(arg_type)) {
-			throw BinderException("Struct remap can only remap named structs");
 		}
 	}
 	auto &from_type = types[0];

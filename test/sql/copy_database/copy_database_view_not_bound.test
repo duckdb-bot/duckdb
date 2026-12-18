@@ -1,0 +1,229 @@
+# name: test/sql/copy_database/copy_database_view_not_bound.test
+# description: COPY FROM DATABASE into a file below storage version v2.1.0 does not bind the views it copies
+# group: [copy_database]
+
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.keep AS SELECT 42 AS x;
+
+# a view whose table was dropped
+statement ok
+CREATE TABLE src.t(x INTEGER);
+
+statement ok
+CREATE VIEW src.dropped_table AS SELECT x FROM src.t;
+
+statement ok
+DROP TABLE src.t;
+
+# a view that was never bound
+statement ok
+CREATE VIEW src.deferred WITH (DEFER_BINDING) AS SELECT x FROM src.later;
+
+# a view over a table of a database that is no longer attached
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+CREATE TABLE other.o AS SELECT 1 AS y;
+
+statement ok
+CREATE VIEW src.detached_table AS SELECT y FROM other.o;
+
+statement ok
+DETACH other;
+
+# a view with more aliases than its query has columns left
+statement ok
+CREATE TABLE src.two(x INTEGER, y INTEGER);
+
+statement ok
+CREATE VIEW src.aliases(a, b) AS SELECT * FROM src.two;
+
+statement ok
+ALTER TABLE src.two DROP COLUMN y;
+
+foreach version v1.0.0 v2.0.0
+
+statement ok
+ATTACH '{TEST_DIR}/copy_database_view_not_bound_{version}.db' AS tgt (STORAGE_VERSION '{version}');
+
+statement ok
+COPY FROM DATABASE src TO tgt;
+
+query I
+SELECT x FROM tgt.keep;
+----
+42
+
+query I
+SELECT view_name FROM duckdb_views() WHERE database_name = 'tgt' AND NOT internal ORDER BY 1;
+----
+aliases
+deferred
+detached_table
+dropped_table
+
+# the views fail when they are read, as they do in the source
+statement error
+SELECT * FROM tgt.dropped_table;
+----
+Table with name t does not exist
+
+statement error
+SELECT * FROM tgt.aliases;
+----
+has 1 columns available but 2 columns specified
+
+# the deferred view works once its table is there
+statement ok
+CREATE TABLE tgt.later AS SELECT 7 AS x;
+
+query I
+SELECT x FROM tgt.deferred;
+----
+7
+
+statement ok
+DETACH tgt;
+
+# the copied views are loaded from the file again
+statement ok
+ATTACH '{TEST_DIR}/copy_database_view_not_bound_{version}.db' AS tgt;
+
+query I
+SELECT view_name FROM duckdb_views() WHERE database_name = 'tgt' AND NOT internal ORDER BY 1;
+----
+aliases
+deferred
+detached_table
+dropped_table
+
+query I
+SELECT x FROM tgt.deferred;
+----
+7
+
+statement ok
+DETACH tgt;
+
+endloop
+
+# the schema alone is copied too
+statement ok
+ATTACH '{TEST_DIR}/copy_database_view_not_bound_schema.db' AS tgt (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+COPY FROM DATABASE src TO tgt (SCHEMA);
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'tgt' AND NOT internal;
+----
+4
+
+statement ok
+DETACH tgt;
+
+# a view whose bind advances a sequence is copied, and the copy leaves the sequence where it was
+statement ok
+CREATE SEQUENCE src.s;
+
+statement ok
+CREATE VIEW src.sequence_at_bind AS SELECT * FROM range(nextval('src.s'));
+
+statement ok
+SET VARIABLE before_copy = (SELECT last_value FROM duckdb_sequences() WHERE database_name = 'src' AND sequence_name = 's');
+
+statement ok
+ATTACH '{TEST_DIR}/copy_database_view_not_bound_sequence.db' AS tgt (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+COPY FROM DATABASE src TO tgt;
+
+query I
+SELECT last_value = getvariable('before_copy') FROM duckdb_sequences() WHERE database_name = 'src' AND sequence_name = 's';
+----
+true
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'tgt' AND NOT internal;
+----
+5
+
+statement ok
+DETACH tgt;
+
+statement ok
+DROP VIEW src.sequence_at_bind;
+
+statement ok
+ATTACH '{TEST_DIR}/copy_database_view_not_bound_keys.db' AS tgt (STORAGE_VERSION 'v2.0.0');
+
+# a literal empty extract key is refused, in a view that binds and in one that does not
+statement ok
+CREATE TABLE src.ut(u UNION("" INTEGER, b INTEGER));
+
+statement ok
+CREATE VIEW src.empty_key AS SELECT union_extract(u, '') AS x FROM src.ut;
+
+statement error
+COPY FROM DATABASE src TO tgt;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+DROP VIEW src.empty_key;
+
+statement ok
+CREATE VIEW src.empty_key WITH (DEFER_BINDING) AS SELECT union_extract(u, '') AS x FROM src.later;
+
+statement error
+COPY FROM DATABASE src TO tgt;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'tgt';
+----
+0
+
+statement ok
+DROP VIEW src.empty_key;
+
+# an empty key that only a bind shows is not seen, as in a view that CREATE VIEW does not bind
+statement ok
+CREATE TABLE src.st(s STRUCT(a INTEGER, "" INTEGER));
+
+statement ok
+CREATE TABLE tgt.st_deferred(s STRUCT(a INTEGER, "" INTEGER));
+
+statement ok
+CREATE VIEW tgt.subscript_key WITH (DEFER_BINDING) AS SELECT s[''] AS x FROM tgt.st_deferred;
+
+statement ok
+CREATE VIEW tgt.folded_key WITH (DEFER_BINDING) AS SELECT union_extract(u, lower('')) AS x FROM tgt.later;
+
+statement ok
+DROP VIEW tgt.subscript_key;
+
+statement ok
+DROP VIEW tgt.folded_key;
+
+statement ok
+DROP TABLE tgt.st_deferred;
+
+statement ok
+CREATE VIEW src.subscript_key AS SELECT s[''] AS x FROM src.st;
+
+statement ok
+CREATE VIEW src.folded_key AS SELECT union_extract(u, lower('')) AS x FROM src.ut;
+
+statement ok
+COPY FROM DATABASE src TO tgt;
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'tgt' AND NOT internal;
+----
+6

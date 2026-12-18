@@ -245,8 +245,6 @@ void BufferingLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensiti
 		} else if (StringUtil::CIEquals(it.first, "only_flush_on_full_buffer")) {
 			// This is a debug option used during testing. It disables the manual
 			only_flush_on_full_buffer = it.second.GetValue<bool>();
-		} else if (StringUtil::CIEquals(it.first, "normalize")) {
-			throw InternalException("'normalize' setting should be handled in child class");
 		} else {
 			throw InvalidInputException("Unrecognized log sink config option for sink: '%s': '%s'", GetSinkName(),
 			                            it.first);

@@ -57,6 +57,7 @@ ProjectionIndex GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState 
 			// no matching alias found
 			return ProjectionIndex();
 		}
+		bind_state.VerifyUnambiguousAlias(alias_name, colref, "GROUP BY");
 		select_list_idx = entry->second;
 		bind_state.group_alias_map[alias_name] = group_index;
 		break;

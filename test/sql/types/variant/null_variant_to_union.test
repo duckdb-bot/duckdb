@@ -1,0 +1,97 @@
+# name: test/sql/types/variant/null_variant_to_union.test
+# description: A NULL VARIANT converts to a NULL UNION, only a value is refused
+# group: [variant]
+
+# constants
+
+query I
+SELECT CAST(NULL::VARIANT AS UNION(a VARCHAR, b BIGINT));
+----
+NULL
+
+query I
+SELECT COALESCE(CAST(NULL::VARIANT AS UNION(a VARCHAR, b BIGINT)), 'y'::UNION(a VARCHAR, b BIGINT));
+----
+y
+
+# a column of NULLs, and a field that is NULL or missing
+
+query II
+SELECT i, CAST(v AS UNION(a VARCHAR, b BIGINT))
+FROM (SELECT CASE WHEN i = 1 THEN NULL::VARIANT ELSE NULL::VARIANT END AS v, i FROM range(3) t(i))
+ORDER BY i;
+----
+0	NULL
+1	NULL
+2	NULL
+
+query III
+SELECT i, CAST(v.k AS UNION(a VARCHAR, b BIGINT)), CAST(v.missing AS UNION(a VARCHAR, b BIGINT))
+FROM (
+	SELECT CASE WHEN i = 0 THEN {'k': NULL::INTEGER, 'a': 1}::VARIANT ELSE {'k': NULL::INTEGER, 'b': 2}::VARIANT END AS v, i
+	FROM range(3) t(i)
+)
+ORDER BY i;
+----
+0	NULL	NULL
+1	NULL	NULL
+2	NULL	NULL
+
+# NULL VARIANT members of arrays, lists, structs and maps
+
+query II
+SELECT i, CAST(c AS UNION(a VARCHAR, b BIGINT)[2])
+FROM (
+	SELECT CASE WHEN i = 0 THEN CAST(NULL AS VARIANT[2]) ELSE CAST([NULL, NULL] AS VARIANT[2]) END AS c, i
+	FROM range(2) t(i)
+)
+ORDER BY i;
+----
+0	NULL
+1	[NULL, NULL]
+
+query I
+SELECT CAST(CAST([NULL, NULL] AS VARIANT[]) AS UNION(a VARCHAR, b BIGINT)[]);
+----
+[NULL, NULL]
+
+query I
+SELECT CAST({'a': NULL::VARIANT, 'n': 1} AS STRUCT(a UNION(a VARCHAR, b BIGINT), n INTEGER));
+----
+{'a': NULL, 'n': 1}
+
+query I
+SELECT CAST(MAP {'k': NULL::VARIANT} AS MAP(VARCHAR, UNION(a VARCHAR, b BIGINT)));
+----
+{k=NULL}
+
+# a value is still refused, also next to NULLs
+
+statement error
+SELECT CAST('x'::VARIANT AS UNION(a VARCHAR, b BIGINT));
+----
+Can't convert VARIANT to 'UNION(a VARCHAR, b BIGINT)'
+
+statement error
+SELECT CAST(v AS UNION(a VARCHAR, b BIGINT))
+FROM (SELECT CASE WHEN i = 1 THEN 'x'::VARIANT END AS v FROM range(3) t(i));
+----
+Can't convert VARIANT to 'UNION(a VARCHAR, b BIGINT)'
+
+query II
+SELECT i, TRY_CAST(v AS UNION(a VARCHAR, b BIGINT))
+FROM (SELECT CASE WHEN i = 1 THEN 'x'::VARIANT END AS v, i FROM range(3) t(i))
+ORDER BY i;
+----
+0	NULL
+1	NULL
+2	NULL
+
+statement error
+SELECT CAST(c AS UNION(a VARCHAR, b BIGINT)[2])
+FROM (
+	SELECT CASE WHEN i = 0 THEN CAST([NULL, 'x'] AS VARIANT[2]) ELSE CAST([NULL, NULL] AS VARIANT[2]) END AS c
+	FROM range(2) t(i)
+);
+----
+Can't convert VARIANT to 'UNION(a VARCHAR, b BIGINT)'

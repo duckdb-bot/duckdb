@@ -652,7 +652,8 @@
       {
         "id": 100,
         "name": "name",
-        "type": "Identifier"
+        "type": "Identifier",
+        "deserialize_default": "Identifier(string())"
       },
       {
         "id": 101,

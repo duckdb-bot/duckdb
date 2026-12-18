@@ -139,6 +139,35 @@ TEST_CASE("V2 factory: an instance's factory refuses what needs a catalog", "[ca
 	REQUIRE(t == nullptr);
 }
 
+TEST_CASE("V2 factory: an instance's factory lists the constructors of a type that refuses its parameters",
+          "[capi_v2][factory]") {
+	UnstartedInstance fx;
+
+	// no catalog entry names the constructors of a built-in type here
+	StrArray parts = {std::string_view("decimal")};
+	duckdb_v2_qname_handle qname = nullptr;
+	REQUIRE(duckdb_v2_qname_create(parts.ptrs(), parts.lengths(), 1, &qname, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto width = MakeVarcharValue(fx.factory, "wide");
+	auto type = reinterpret_cast<duckdb_v2_logical_type_handle>(0x1);
+	duckdb_v2_error_info_handle err = nullptr;
+	auto rc = duckdb_v2_factory_create_type_from_name(fx.factory, qname, nullptr, nullptr, &width, 1, &type, &err);
+	std::string message;
+	const char *text = nullptr;
+	idx_t text_length = 0;
+	if (err && duckdb_v2_error_info_get_text(err, &text, &text_length) == DUCKDB_V2_ERROR_NONE) {
+		message = std::string(text, text_length);
+	}
+	duckdb_v2_error_info_destroy(&err);
+	duckdb_v2_value_destroy(&width);
+	duckdb_v2_qname_destroy(&qname);
+
+	REQUIRE(rc == DUCKDB_V2_ERROR_QUERY_BINDER);
+	REQUIRE(type == nullptr);
+	REQUIRE(message.find("does not accept type parameters (VARCHAR)") != std::string::npos);
+	REQUIRE(message.find("decimal(width UINTEGER, scale UINTEGER := 0)") != std::string::npos);
+	REQUIRE(message.find("decimal()") != std::string::npos);
+}
+
 TEST_CASE("V2 factory: a connection's factory works inside an open transaction", "[capi_v2][factory]") {
 	EnvFixture fx;
 	ExecSQL(fx.conn, "BEGIN TRANSACTION");

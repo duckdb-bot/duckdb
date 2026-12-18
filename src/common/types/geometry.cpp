@@ -328,9 +328,12 @@ public:
 
 	InvalidInputException MakeError() const {
 		if (query_location.IsValid()) {
-			// point at the specific byte within the WKT literal where parsing failed
-			const QueryLocation expr_location(query_location.Start() + error_offset, 0);
-			return InvalidInputException(Exception::InitializeExtraInfo(expr_location), GetErrorMessage());
+			auto error_location = query_location;
+			if (query_location.length == static_cast<idx_t>(end - beg) + 2) {
+				// a location of this length is taken as a plain literal, the failed byte follows its quote
+				error_location = QueryLocation(query_location.Start() + 1 + error_offset, 0);
+			}
+			return InvalidInputException(Exception::InitializeExtraInfo(error_location), GetErrorMessage());
 		}
 		return InvalidInputException(GetErrorMessage());
 	}

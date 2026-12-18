@@ -238,7 +238,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownWindow(unique_ptr<LogicalOpe
 		// window expressions can run for fewer partitions.
 		if ((CanPushdownFilter(window_exprs_partition_bindings, bindings) ||
 		     (only_ranks && ComparesWindowPartitions(window, *filters.at(i)->filter))) &&
-		    !filters.at(i)->filter->IsVolatile()) {
+		    !filters.at(i)->filter->IsVolatile() && !filters.at(i)->filter->CanThrow()) {
 			pushdown.filters.push_back(std::move(filters.at(i)));
 			continue;
 		}

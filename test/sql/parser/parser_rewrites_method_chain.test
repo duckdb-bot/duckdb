@@ -284,8 +284,8 @@ SELECT (a).string_agg(',' ORDER BY a DESC) FROM integers;
 ----
 3,1
 
-# RESPECT/IGNORE NULLS is rejected before the rewrite is even reached, and FILTER is not part of the
-# method grammar at all. Pinned here so the boundary of the check above is visible.
+# RESPECT/IGNORE NULLS is rejected before the rewrite is even reached, and a rewritten name rejects FILTER
+# like DISTINCT and ORDER BY.
 
 statement error
 SELECT (NULL).coalesce(5 IGNORE NULLS);
@@ -295,7 +295,7 @@ RESPECT/IGNORE NULLS is not supported for non-window functions
 statement error
 SELECT (NULL).coalesce(5) FILTER (WHERE true);
 ----
-syntax error
+FILTER is not supported in COALESCE expressions
 
 # The qualified form x.f(y) is a method call too, and the function call grammar accepts FILTER on it.
 # A rewritten name rejects FILTER there, like DISTINCT and ORDER BY.

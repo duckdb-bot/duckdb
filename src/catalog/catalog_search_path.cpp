@@ -9,6 +9,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/extension_callback_manager.hpp"
+#include "duckdb/main/valid_checker.hpp"
 
 #include "duckdb/common/exception/parser_exception.hpp"
 #include "duckdb/parser/qualified_name.hpp"
@@ -190,7 +191,16 @@ void CatalogSearchPath::Set(vector<CatalogSearchEntry> new_paths, CatalogSetPath
 			lookup_catalog = DatabaseManager::TryGetDefaultDatabase(context);
 		}
 		optional_ptr<SchemaCatalogEntry> schema_entry;
-		if (!lookup_catalog.empty()) {
+		bool probe_schema = !lookup_catalog.empty();
+		if (probe_schema && path.GetCatalog().empty() && !path.IsNested()) {
+			// the schemas of an invalidated database cannot be read, so there the name of a database selects it
+			auto lookup_entry = Catalog::GetCatalogEntry(context, lookup_catalog);
+			if (lookup_entry && ValidChecker::IsInvalidated(lookup_entry->GetAttached()) &&
+			    Catalog::GetCatalogEntry(context, path.GetSchema())) {
+				probe_schema = false;
+			}
+		}
+		if (probe_schema) {
 			schema_entry = Catalog::GetSchema(context, lookup_catalog, schema_path, OnEntryNotFound::RETURN_NULL);
 		}
 		if (schema_entry) {

@@ -2,6 +2,8 @@
 #include "test_helpers.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
@@ -9,6 +11,36 @@
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 
 using namespace duckdb;
+
+TEST_CASE("A nested search path entry is looked up in an invalidated database", "[api][nested_schema]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS m2"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS d"));
+	REQUIRE_NO_FAIL(con.Query("USE d"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA outer_s"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA outer_s.m2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE d.main.t (i INTEGER)"));
+	// a commit that fails and cannot be reverted invalidates the attached database
+	REQUIRE_NO_FAIL(con.Query("SET debug_force_commit_failure = true"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_force_commit_revert_failure = true"));
+	REQUIRE_FAIL(con.Query("INSERT INTO d.main.t VALUES (1)"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_force_commit_failure = false"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_force_commit_revert_failure = false"));
+
+	auto &search_path = *ClientData::Get(*con.context).catalog_search_path;
+	// the last part is the name of a database, but the entry names a schema below outer_s
+	con.BeginTransaction();
+	auto entry = CatalogSearchEntry::FromSchemaPath(Identifier(), {Identifier("outer_s"), Identifier("m2")});
+	REQUIRE_THROWS_WITH(search_path.Set(std::move(entry), CatalogSetPathType::SET_SCHEMA),
+	                    Catch::Contains("has been invalidated"));
+	con.Rollback();
+	REQUIRE(CatalogSearchEntry::ListToString(search_path.GetSetPaths()) == "d.main");
+
+	// the name of the database alone selects it
+	REQUIRE_NO_FAIL(con.Query("USE m2"));
+	REQUIRE(CatalogSearchEntry::ListToString(search_path.GetSetPaths()) == "m2.main");
+}
 
 namespace {
 

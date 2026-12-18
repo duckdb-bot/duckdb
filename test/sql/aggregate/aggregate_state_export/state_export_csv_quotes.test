@@ -1,0 +1,95 @@
+# name: test/sql/aggregate/aggregate_state_export/state_export_csv_quotes.test
+# description: States of string aggregates that hold the quote character survive a CSV round trip
+# group: [aggregate_state_export]
+
+statement ok
+CREATE TEMP TABLE strings AS SELECT * FROM (VALUES (0, 'plain'), (1, 'say "hi"'), (2, 'a,b'), (3, '"'), (4, 'back\slash "q"')) t(g, s);
+
+statement ok
+CREATE TEMP TABLE states AS SELECT g, min(s) EXPORT_STATE AS min_s, max(s) EXPORT_STATE AS max_s, string_agg(s, '|') EXPORT_STATE AS agg_s FROM strings GROUP BY g;
+
+statement ok
+COPY states TO '{TEST_DIR}/string_states.csv' (FORMAT csv);
+
+statement ok
+CREATE TEMP TABLE loaded AS SELECT * FROM states WITH NO DATA;
+
+statement ok
+COPY loaded FROM '{TEST_DIR}/string_states.csv' (FORMAT csv, header 1);
+
+query ITTT
+SELECT g, finalize(min_s), finalize(max_s), finalize(agg_s) FROM loaded ORDER BY g;
+----
+0	plain	plain	plain
+1	say "hi"	say "hi"	say "hi"
+2	a,b	a,b	a,b
+3	"	"	"
+4	back\slash "q"	back\slash "q"	back\slash "q"
+
+# a backslash as the escape character
+statement ok
+COPY states TO '{TEST_DIR}/string_states_backslash.csv' (FORMAT csv, escape '\');
+
+statement ok
+CREATE TEMP TABLE loaded_backslash AS SELECT * FROM states WITH NO DATA;
+
+statement ok
+COPY loaded_backslash FROM '{TEST_DIR}/string_states_backslash.csv' (FORMAT csv, header 1, escape '\');
+
+query I
+SELECT count(*) FROM states JOIN loaded_backslash USING (g) WHERE finalize(states.min_s) = finalize(loaded_backslash.min_s) AND finalize(states.max_s) = finalize(loaded_backslash.max_s) AND finalize(states.agg_s) = finalize(loaded_backslash.agg_s);
+----
+5
+
+# values that cross a buffer end
+statement ok
+CREATE TEMP TABLE long_states AS SELECT range AS g, max(repeat('x', 20) || '"' || repeat('y', 20) || '"' || range::VARCHAR) EXPORT_STATE AS max_s FROM range(200) GROUP BY range;
+
+statement ok
+COPY long_states TO '{TEST_DIR}/long_string_states.csv' (FORMAT csv);
+
+loop parallel 0 2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE long_loaded AS SELECT * FROM long_states WITH NO DATA;
+
+statement ok
+COPY long_loaded FROM '{TEST_DIR}/long_string_states.csv' (FORMAT csv, header 1, buffer_size 100, parallel {parallel});
+
+query I
+SELECT count(*) FROM long_states JOIN long_loaded USING (g) WHERE finalize(long_states.max_s) = finalize(long_loaded.max_s);
+----
+200
+
+endloop
+
+# escaped values without quotes that cross a buffer end
+statement ok
+COPY (SELECT range::VARCHAR || ',' || repeat('x', 20) || '\"' || repeat('y', 20) || '\"' || range::VARCHAR AS line FROM range(200)) TO '{TEST_DIR}/unquoted_string_states.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+loop parallel 0 2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE long_loaded AS SELECT * FROM long_states WITH NO DATA;
+
+statement ok
+COPY long_loaded FROM '{TEST_DIR}/unquoted_string_states.csv' (FORMAT csv, header false, escape '\', strict_mode false, buffer_size 100, parallel {parallel});
+
+query I
+SELECT count(*) FROM long_states JOIN long_loaded USING (g) WHERE finalize(long_states.max_s) = finalize(long_loaded.max_s);
+----
+200
+
+endloop
+
+# an escaped value is still no number
+statement ok
+CREATE TEMP TABLE sums AS SELECT sum(42) EXPORT_STATE AS sum_i;
+
+statement ok
+COPY (SELECT '1"2' AS sum_i) TO '{TEST_DIR}/no_number.csv' (FORMAT csv);
+
+statement error
+COPY sums FROM '{TEST_DIR}/no_number.csv' (FORMAT csv, header 1);
+----
+Could not convert string

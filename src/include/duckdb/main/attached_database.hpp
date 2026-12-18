@@ -61,6 +61,9 @@ struct StoredDatabasePath {
 	string path;
 	Identifier name;
 	bool detached = false;
+	//! The registry of the process the open is registered in, if any, with the access mode of the open
+	shared_ptr<DatabaseFileRegistry> file_registry;
+	AccessMode registered_access_mode = AccessMode::READ_ONLY;
 
 	void OnDetach();
 	void OnRename(const Identifier &new_name);

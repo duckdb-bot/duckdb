@@ -419,7 +419,7 @@ void CSVSniffer::SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machin
 				     cur_top_candidate == LogicalType::TIMESTAMP_TZ)) {
 					// If we thought this was a boolean value (i.e., T,F, True, False) and it is not, we
 					// immediately pop to varchar.
-					while (col_type_candidates.back() != LogicalType::VARCHAR) {
+					while (col_type_candidates.back().id() != LogicalTypeId::VARCHAR) {
 						col_type_candidates.pop_back();
 					}
 					break;

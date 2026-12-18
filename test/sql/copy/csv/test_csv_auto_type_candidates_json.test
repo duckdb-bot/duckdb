@@ -1,0 +1,109 @@
+# name: test/sql/copy/csv/test_csv_auto_type_candidates_json.test
+# description: The CSV sniffer falls back to a candidate type that is a string, such as JSON
+# group: [csv]
+
+require json
+
+# a value that is no BOOLEAN after one that is
+statement ok
+COPY (SELECT * FROM (VALUES ('true'), ('"{""a"":1}"')) t(line)) TO '{TEST_DIR}/candidates_boolean.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, typeof(column0) FROM read_csv('{TEST_DIR}/candidates_boolean.csv', header = false, auto_type_candidates = ['JSON', 'BOOLEAN']);
+----
+true	JSON
+{"a":1}	JSON
+
+query II
+SELECT column0, typeof(column0) FROM read_csv('{TEST_DIR}/candidates_boolean.csv', header = false, auto_type_candidates = ['JSON']);
+----
+true	JSON
+{"a":1}	JSON
+
+query II
+SELECT column0, typeof(column0) FROM read_csv('{TEST_DIR}/candidates_boolean.csv', header = false, auto_type_candidates = ['JSON', 'VARCHAR', 'BOOLEAN']);
+----
+true	VARCHAR
+{"a":1}	VARCHAR
+
+# a JSON candidate after VARCHAR takes its place
+query II
+SELECT column0, typeof(column0) FROM read_csv('{TEST_DIR}/candidates_boolean.csv', header = false, auto_type_candidates = ['VARCHAR', 'JSON', 'BOOLEAN']);
+----
+true	JSON
+{"a":1}	JSON
+
+# sniff_csv runs the same detection
+query II
+SELECT Columns, HasHeader FROM sniff_csv('{TEST_DIR}/candidates_boolean.csv', header = false, auto_type_candidates = ['JSON', 'BOOLEAN']);
+----
+[{'name': column0, 'type': JSON}]	false
+
+# after a DATE, a TIME or a TIMESTAMP the column is JSON as well, and the first value is no JSON
+statement ok
+COPY (SELECT * FROM (VALUES ('2020-01-01'), ('"{""a"":1}"')) t(line)) TO '{TEST_DIR}/candidates_date.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('12:00:00'), ('"{""a"":1}"')) t(line)) TO '{TEST_DIR}/candidates_time.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('2020-01-01 12:00:00'), ('"{""a"":1}"')) t(line)) TO '{TEST_DIR}/candidates_timestamp.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT column0 FROM read_csv('{TEST_DIR}/candidates_date.csv', header = false, auto_type_candidates = ['JSON', 'DATE']);
+----
+<REGEX>:Conversion Error.*Could not convert string "2020-01-01" to 'JSON'.*
+
+statement error
+SELECT column0 FROM read_csv('{TEST_DIR}/candidates_time.csv', header = false, auto_type_candidates = ['JSON', 'TIME']);
+----
+<REGEX>:Conversion Error.*Could not convert string "12.00.00" to 'JSON'.*
+
+statement error
+SELECT column0 FROM read_csv('{TEST_DIR}/candidates_timestamp.csv', header = false, auto_type_candidates = ['JSON', 'TIMESTAMP']);
+----
+<REGEX>:Conversion Error.*Could not convert string "2020-01-01 12.00.00" to 'JSON'.*
+
+# the value that is no BOOLEAN comes in a later chunk of the file
+statement ok
+COPY (SELECT CASE WHEN i < 5000 THEN 'true' ELSE '{"a":1}' END AS line FROM range(5001) t(i)) TO '{TEST_DIR}/candidates_later.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(typeof(column0)), count(column0) FROM read_csv('{TEST_DIR}/candidates_later.csv', header = false, auto_type_candidates = ['JSON', 'BOOLEAN']);
+----
+5001	JSON	5001
+
+query III
+SELECT count(*), min(typeof(column0)), count(column0) FROM read_csv('{TEST_DIR}/candidates_later.csv', header = false, auto_type_candidates = ['JSON', 'BOOLEAN'], sample_size = -1);
+----
+5001	JSON	5001
+
+# a value that is no JSON either is an error of the conversion, as with JSON as the only candidate
+statement ok
+COPY (SELECT * FROM (VALUES ('true'), ('not json')) t(line)) TO '{TEST_DIR}/candidates_text.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT column0 FROM read_csv('{TEST_DIR}/candidates_text.csv', header = false, auto_type_candidates = ['JSON', 'BOOLEAN']);
+----
+<REGEX>:Conversion Error.*Could not convert string "not json" to 'JSON'.*
+
+statement error
+SELECT column0 FROM read_csv('{TEST_DIR}/candidates_text.csv', header = false, auto_type_candidates = ['JSON']);
+----
+<REGEX>:Conversion Error.*Could not convert string "not json" to 'JSON'.*
+
+# a file that is first sniffed during the scan falls back as well, so its schema differs from the first file's
+statement ok
+COPY (SELECT * FROM (VALUES ('true'), ('false')) t(line)) TO '{TEST_DIR}/candidates_all_boolean.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT column0 FROM read_csv(['{TEST_DIR}/candidates_all_boolean.csv', '{TEST_DIR}/candidates_boolean.csv'], header = false, auto_type_candidates = ['JSON', 'BOOLEAN'], files_to_sniff = 1);
+----
+<REGEX>:Invalid Input Error.*Schema mismatch between globbed files.*BOOLEAN But has type: JSON.*
+
+# the database stays usable after that error
+query II
+SELECT column0, typeof(column0) FROM read_csv('{TEST_DIR}/candidates_all_boolean.csv', header = false, auto_type_candidates = ['JSON', 'BOOLEAN']);
+----
+true	BOOLEAN
+false	BOOLEAN

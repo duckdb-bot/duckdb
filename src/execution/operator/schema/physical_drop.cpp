@@ -42,8 +42,10 @@ SourceResultType PhysicalDrop::GetDataInternal(ExecutionContext &context, DataCh
 		auto &dropped_schema = info->GetQualifiedName().Path();
 		D_ASSERT(dropped_schema.size() > 2 || info->GetQualifiedName().Name() != DEFAULT_SCHEMA);
 
-		auto resolved_current_catalog =
-		    IsInvalidCatalog(current_catalog) ? DatabaseManager::GetDefaultDatabase(context.client) : current_catalog;
+		// the default database can be detached, and then the dropped schema was not the current one
+		auto resolved_current_catalog = IsInvalidCatalog(current_catalog)
+		                                    ? DatabaseManager::TryGetDefaultDatabase(context.client)
+		                                    : current_catalog;
 		if (catalog.GetName() == resolved_current_catalog && dropped_schema.size() - 1 <= current_schema.size() &&
 		    std::equal(dropped_schema.begin() + 1, dropped_schema.end(), current_schema.begin())) {
 			// Reset the default when dropping its schema or an ancestor.

@@ -1,0 +1,310 @@
+# name: test/sql/copy/csv/later_file_wider_line.test
+# description: A later file of a multi file CSV read keeps the rows in front of a line with more values
+# group: [csv]
+
+statement ok
+COPY (SELECT unnest(['abc;1', 'abd;2']) AS line) TO '{TEST_DIR}/wider_part1.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+# two rows that fit the columns of the scan, then a line with one value more
+statement ok
+COPY (SELECT unnest(['abe;3', 'abf;4', 'abg;5;9']) AS line) TO '{TEST_DIR}/wider_part2.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_part2.csv']);
+----
+Expected Number of Columns: 2 Found: 3
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_part2.csv'], filename = true);
+----
+CSV Error on Line: 3
+
+statement error
+SELECT * FROM '{TEST_DIR}/wider_part*.csv';
+----
+Original Line: abg;5;9
+
+# the rows come back when the line is ignored or stored as a reject
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_part2.csv'], ignore_errors = true)
+ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+abf	4
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_part2.csv'], store_rejects = true)
+ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+abf	4
+
+query IT
+SELECT line, csv_line FROM reject_errors;
+----
+3	abg;5;9
+
+# and with strict_mode off, which drops the value
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_part2.csv'], strict_mode = false)
+ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+abf	4
+abg	5
+
+# a single row in front of the line
+statement ok
+COPY (SELECT unnest(['abe;3', 'abg;5;9']) AS line) TO '{TEST_DIR}/wider_one_row.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_one_row.csv']);
+----
+CSV Error on Line: 2
+
+# many rows in front of it, and many lines with more values behind a few rows
+statement ok
+COPY (
+	SELECT CASE WHEN i < 2047 THEN 'r' || i || ';' || i ELSE 'wide;' || i || ';9' END AS line
+	FROM range(2048) t(i) ORDER BY i
+) TO '{TEST_DIR}/wider_long.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_long.csv']);
+----
+CSV Error on Line: 2048
+
+query II
+SELECT count(*), count(*) FILTER (column0 LIKE 'r%')
+FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_long.csv'], ignore_errors = true);
+----
+2049	2047
+
+statement ok
+COPY (
+	SELECT CASE WHEN i < 10 THEN 'r' || i || ';' || i ELSE 'wide;' || i || ';9' END AS line
+	FROM range(40) t(i) ORDER BY i
+) TO '{TEST_DIR}/wider_many.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_many.csv']);
+----
+CSV Error on Line: 11
+
+# a later file with other line endings
+statement ok
+COPY (SELECT 'abe;3' || chr(13) || chr(10) || 'abf;4' || chr(13) || chr(10) || 'abg;5;9' || chr(13) AS line)
+TO '{TEST_DIR}/wider_crlf.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_crlf.csv']);
+----
+Expected Number of Columns: 2 Found: 3
+
+# a later file with another delimiter
+statement ok
+COPY (
+	SELECT unnest(['abe' || chr(9) || '3', 'abf' || chr(9) || '4', 'abg' || chr(9) || '5' || chr(9) || '9']) AS line
+) TO '{TEST_DIR}/wider_tab.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_tab.csv']);
+----
+Expected Number of Columns: 2 Found: 3
+
+# the values of a column in front of the line are all empty
+statement ok
+COPY (SELECT unnest(['abe;', 'abf;', 'abg;5;9']) AS line) TO '{TEST_DIR}/wider_empty.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_empty.csv']);
+----
+CSV Error on Line: 3
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_empty.csv'], ignore_errors = true)
+ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	NULL
+abf	NULL
+
+# the numbers in front of the line are written in a way that the first file does not use
+statement ok
+COPY (SELECT unnest(['abe;3.0', 'abf;4e0', 'abg;5;9']) AS line) TO '{TEST_DIR}/wider_spelling.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_spelling.csv']);
+----
+CSV Error on Line: 3
+
+# a value in front of the line that does not fit its column is reported first
+statement ok
+COPY (SELECT unnest(['abe;x', 'abf;4', 'abg;5;9']) AS line) TO '{TEST_DIR}/wider_text_value.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_text_value.csv']);
+----
+Could not convert string "x" to 'BIGINT'
+
+# with strict_mode off the rows in front of a quoted line with more values come back as well
+statement ok
+COPY (SELECT unnest(['abe;3', 'abf;4', '"ab;g";5;9']) AS line) TO '{TEST_DIR}/wider_quoted_line.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_quoted_line.csv'], strict_mode = false)
+ORDER BY ALL;
+----
+ab;g	5
+abc	1
+abd	2
+abe	3
+abf	4
+
+# rows with one value more than the scan has columns, in front of a line with two more
+statement ok
+COPY (SELECT unnest(['abe;3;9', 'abf;4;9', 'abg;5;9;9']) AS line) TO '{TEST_DIR}/wider_twice.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_twice.csv']);
+----
+Expected Number of Columns: 3 Found: 4
+
+# the line is reported from a file in the middle of the list as well
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_part2.csv', '{TEST_DIR}/wider_part1.csv']);
+----
+Original Line: abg;5;9
+
+# the first file has names, the later one has rows and the line
+statement ok
+COPY (SELECT unnest(['s;n', 'abc;1', 'abd;2']) AS line) TO '{TEST_DIR}/wider_names.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_names.csv', '{TEST_DIR}/wider_part2.csv'], names = ['s', 'n']);
+----
+Expected Number of Columns: 2 Found: 3
+
+# both files have a header and the scan returns the names of its files
+statement ok
+COPY (SELECT unnest(['s;n', 'abe;3', 'abf;4', 'abg;5;9']) AS line) TO '{TEST_DIR}/wider_header.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_names.csv', '{TEST_DIR}/wider_header.csv'], filename = true);
+----
+Expected Number of Columns: 2 Found: 3
+
+# the header of the later file is written in another case, and the file has a second header with a name more
+statement ok
+COPY (SELECT unnest(['S;N', 'abe;3', 'abf;4', 's;n;extra', 'abg;5;9']) AS line) TO '{TEST_DIR}/wider_case.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_names.csv', '{TEST_DIR}/wider_case.csv']);
+----
+Original Line: s;n;extra
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/wider_names.csv', '{TEST_DIR}/wider_case.csv'], ignore_errors = true)
+ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+abf	4
+
+# a note in front of the rows of a later file is still skipped
+statement ok
+COPY (SELECT unnest(['a note', 'abe;3', 'abf;4']) AS line) TO '{TEST_DIR}/wider_note.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_note.csv']) ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+abf	4
+
+statement ok
+COPY (SELECT unnest(['a note', 'another note', 'abe;3', 'abf;4']) AS line) TO '{TEST_DIR}/wider_notes.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_notes.csv']) ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+abf	4
+
+# a first line with as many values as the scan has columns is read as a row, also when it is a note
+statement ok
+COPY (SELECT unnest(['a note;with a delimiter', 'abe;3;9', 'abf;4;9']) AS line) TO '{TEST_DIR}/wider_note_delim.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_note_delim.csv']);
+----
+Could not convert string "with a delimiter" to 'BIGINT'
+
+# a later file whose lines all have more values is read without them
+statement ok
+COPY (SELECT unnest(['abe;3;9', 'abf;4;9', 'abg;5;9']) AS line) TO '{TEST_DIR}/wider_all.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_all.csv']) ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+abf	4
+abg	5
+
+# a later file with a quote of its own around the delimiter is read with it
+statement ok
+COPY (SELECT unnest(['abe;3', '"ab;f";4', 'abg;5']) AS line) TO '{TEST_DIR}/wider_quoted.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_quoted.csv']) ORDER BY ALL;
+----
+ab;f	4
+abc	1
+abd	2
+abe	3
+abg	5
+
+# a first line that the delimiter of the scan splits, in front of rows with another delimiter, is still skipped
+statement ok
+COPY (SELECT unnest(['x;y', 'abe,3', 'abf,4', 'abg,5']) AS line) TO '{TEST_DIR}/wider_comma.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['abc;x', 'abd;y']) AS line) TO '{TEST_DIR}/wider_text.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/wider_text.csv', '{TEST_DIR}/wider_comma.csv'], header = false) ORDER BY ALL;
+----
+abc	x
+abd	y
+abe	3
+abf	4
+abg	5

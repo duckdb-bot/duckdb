@@ -12,6 +12,7 @@ add_library_unity(
   test_revert_append_segments.cpp
   test_scan_range.cpp
   wal_checkpoint_marker.cpp
+  wal_checkpoint_older_storage.cpp
   wal_checkpoint_unknown_index_type.cpp
   wal_prescan.cpp
   wal_replay_invalid_info.cpp

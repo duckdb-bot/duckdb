@@ -29,6 +29,8 @@ public:
 		// A failed task-start notification must retire work before the guard publishes completion.
 		bool task_body_started = false;
 		try {
+			// Declared in front of the notifier, so that it covers what the notifications run
+			ThreadGuard thread_guard(executor.thread_observer);
 			TaskNotifier task_notifier {executor.context};
 			task_body_started = true;
 			// PROCESS_ALL must run to completion, so loop the steps; PROCESS_PARTIAL does one and yields
@@ -97,6 +99,24 @@ private:
 	private:
 		TaskExecutor &executor;
 		bool dismissed = false;
+	};
+
+	//! Tells the observer of the executor that this thread runs one of its tasks
+	class ThreadGuard {
+	public:
+		explicit ThreadGuard(optional_ptr<TaskThreadObserver> observer_p) : observer(observer_p) {
+			if (observer) {
+				observer->TaskThreadStarts();
+			}
+		}
+		~ThreadGuard() {
+			if (observer) {
+				observer->TaskThreadEnds();
+			}
+		}
+
+	private:
+		optional_ptr<TaskThreadObserver> observer;
 	};
 
 	template <class FUNC>
@@ -170,6 +190,10 @@ ErrorData TaskExecutor::GetError() {
 
 bool TaskExecutor::IsCancelled() const {
 	return cancelled;
+}
+
+void TaskExecutor::SetThreadObserver(TaskThreadObserver &observer) {
+	thread_observer = &observer;
 }
 
 void TaskExecutor::ScheduleTask(unique_ptr<BaseExecutorTask> task) {

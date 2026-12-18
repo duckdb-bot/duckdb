@@ -426,6 +426,10 @@ unique_ptr<ARTScanData> ART::TryInitializeScan(const vector<IndexScanKey> &scan_
 	if (low_value.IsNull() && high_value.IsNull()) {
 		return nullptr;
 	}
+	// GEOMETRY keys of the older form do not sort like the values, so a range is left to the table scan.
+	if (HasLegacyGeometryKeys()) {
+		return nullptr;
+	}
 
 	// Initialize the index scan state and return it.
 	if (!low_value.IsNull() && !high_value.IsNull()) {

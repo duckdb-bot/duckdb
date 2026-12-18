@@ -5179,7 +5179,8 @@ SinkFinalizeType PhysicalCopyToFile::Finalize(Pipeline &pipeline, Event &event, 
 	gstate.TryFinalizeOwnedFileState();
 	gstate.WaitForLifecycleTasks();
 
-	if (use_tmp_file) {
+	// without WRITE_EMPTY_FILE a copy without rows wrote no file
+	if (use_tmp_file && gstate.initialized) {
 		D_ASSERT(!per_thread_output);
 		D_ASSERT(!partition_output);
 		D_ASSERT(!file_size_bytes.IsValid());

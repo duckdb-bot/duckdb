@@ -1,0 +1,143 @@
+# name: test/sql/json/table/read_json_first_error_value.test
+# description: read_json gives the reason and the value of the line it names
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": 1}'), ('{"a": "first"}'), ('{"a": 3}'), ('{"a": "last"}')) t(line)) TO '{TEST_DIR}/first_error.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": 300}'), ('{"a": 1}'), ('{"a": 400}')) t(line)) TO '{TEST_DIR}/first_error_range.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": {"b": "first"}}'), ('{"a": {"b": "last"}}')) t(line)) TO '{TEST_DIR}/first_error_struct.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": 3e2, "d": 1}'), ('{"a": 4e2, "d": 2}')) t(line)) TO '{TEST_DIR}/first_error_raw.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": "2020-01-01"}'), ('{"a": "not a date"}'), ('{"a": "also not"}')) t(line)) TO '{TEST_DIR}/first_error_dates.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"n": "x", "a": "2020-01-01"}'), ('{"n": 2, "a": "not a date"}')) t(line)) TO '{TEST_DIR}/first_error_mixed.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": "2020-01-01"}'), ('{"a": "2020-02-30"}')) t(line)) TO '{TEST_DIR}/first_error_invalid_date.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"n": "x", "b": "ok"}'), ('{"n": 2, "b": "\\q"}')) t(line)) TO '{TEST_DIR}/first_error_blob.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"n": 1, "d": "2020-01-01"}'), ('{"n": "x", "d": "2020-01-02"}'), ('{"n": 3, "d": "not a date"}')) t(line)) TO '{TEST_DIR}/first_error_cast.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"d": "2020-01-01"}'), ('{"d": 5}'), ('{"d": "not a date"}')) t(line)) TO '{TEST_DIR}/first_error_no_string.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": 1, "b": ["ok", "\\q"]}'), ('{"a": "bad_number", "b": ["ok"]}')) t(line)) TO '{TEST_DIR}/first_error_blob_list.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+# the first of two values that are no number
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error.json', columns := {a: 'INTEGER'})
+----
+in line 2: Failed to cast value to numerical: "first"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error.json', columns := {a: 'DOUBLE'})
+----
+in line 2: Failed to cast value to numerical: "first"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error.json', columns := {a: 'DECIMAL(5,2)'})
+----
+in line 2: Failed to cast value to decimal: "first"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error.json', columns := {a: 'DECIMAL(38,3)'})
+----
+in line 2: Failed to cast value to decimal: "first"
+
+# the first of two numbers that are out of range
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error_range.json', columns := {a: 'TINYINT'})
+----
+in line 1: Failed to cast value to numerical: 300
+
+# a number that is kept as text next to a DECIMAL column
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error_raw.json', columns := {a: 'TINYINT', d: 'DECIMAL(5,2)'})
+----
+in line 1: Failed to cast value to numerical: 300.0
+
+# a date or a timestamp that does not match its format says so
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error_dates.json', columns := {a: 'DATE'}, dateformat := '%Y-%m-%d')
+----
+in line 2: Could not parse string "not a date" according to format specifier "%Y-%m-%d"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error_dates.json', columns := {a: 'TIMESTAMP'}, timestampformat := '%Y-%m-%d')
+----
+in line 2: Could not parse string "not a date" according to format specifier "%Y-%m-%d"
+
+# and it does not keep the text of a column that failed before
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error_mixed.json', columns := {n: 'INTEGER', a: 'DATE'}, dateformat := '%Y-%m-%d')
+----
+in line 2: Could not parse string "not a date" according to format specifier "%Y-%m-%d"
+
+# a value that matches the format and is no date has a reason too
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error_invalid_date.json', columns := {a: 'DATE'}, dateformat := '%Y-%m-%d')
+----
+in line 2: Could not convert string "2020-02-30" to DATE
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error_invalid_date.json', columns := {a: 'TIMESTAMP'}, timestampformat := '%Y-%m-%d')
+----
+in line 2: Could not convert string "2020-02-30" to TIMESTAMP
+
+# a BLOB and a value that is cast through a string do not keep the text of a column that failed before
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error_blob.json', columns := {n: 'INTEGER', b: 'BLOB'})
+----
+in line 2: Invalid hex escape code encountered in string -> blob conversion of string "\q"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error_cast.json', columns := {n: 'INTEGER', d: 'DATE'})
+----
+invalid date field format: "not a date"
+
+# also for a BLOB in a list, whose line is the one of its list
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error_blob_list.json', columns := {a: 'INTEGER', b: 'BLOB[]'})
+----
+in line 1: Invalid hex escape code encountered in string -> blob conversion of string "\q"
+
+# a value that is no string keeps its line when a later value does not cast
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error_no_string.json', columns := {d: 'DATE'})
+----
+in line 2: Unable to cast '5' to DATE
+
+# a field of a struct
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_error_struct.json', columns := {a: 'STRUCT(b INTEGER)'})
+----
+in line 1: Failed to cast value to numerical: "first"
+
+# the function that transforms one value
+statement error
+SELECT json_transform_strict('["first", "last"]', '["INTEGER"]')
+----
+Failed to cast value to numerical: "first"
+
+# the rows are the same as before when the errors are ignored
+query I
+SELECT * FROM read_json('{TEST_DIR}/first_error.json', columns := {a: 'INTEGER'}, ignore_errors := true)
+----
+1
+NULL
+3
+NULL

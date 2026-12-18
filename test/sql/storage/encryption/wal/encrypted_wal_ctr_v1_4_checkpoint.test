@@ -1,0 +1,94 @@
+# name: test/sql/storage/encryption/wal/encrypted_wal_ctr_v1_4_checkpoint.test
+# description: A checkpoint that stops behind its marker in a CTR write-ahead log of DuckDB 1.4
+# group: [wal]
+
+# the database file was written with vector size 2048
+require exact_vector_size 2048
+
+require no_alternative_verify
+
+statement ok
+SET force_mbedtls_unsafe = true
+
+# data/attach_test/encrypted_ctr_key=abcde.db was written by DuckDB 1.4 and holds one row with the value 1
+# the log of DuckDB 1.4.4 holds two committed INSERTs, of 2 and of 3, with 16 unused bytes behind every entry
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_key=abcde.db'))
+TO '{TEST_DIR}/ctr_wal_marker.db' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT content FROM read_blob('data/attach_test/encrypted_ctr_wal_v1_4_4.wal'))
+TO '{TEST_DIR}/ctr_wal_marker.db.wal' (FORMAT BLOB)
+
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_marker.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR')
+
+# the checkpoint writes its marker right behind the entries of 1.4 and stops before it writes the header
+statement ok
+SET debug_checkpoint_abort = 'before_header'
+
+statement error
+CHECKPOINT enc
+----
+Checkpoint aborted before header write
+
+statement ok
+SET debug_checkpoint_abort = 'none'
+
+statement ok
+DETACH enc
+
+query II
+SELECT octet_length(b.content) > octet_length(a.content), b.content[:octet_length(a.content)] = a.content
+FROM read_blob('data/attach_test/encrypted_ctr_wal_v1_4_4.wal') a,
+     read_blob('{TEST_DIR}/ctr_wal_marker.db.wal') b
+----
+true	true
+
+# the checkpoint is not in the file, so the entries in front of the marker are replayed
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_marker.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR', READ_ONLY)
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+6	3
+
+statement ok
+DETACH enc
+
+# a read-write attach cuts the marker off behind the last entry of 1.4, and the log is as 1.4 left it
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_marker.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR')
+
+query I
+SELECT a.content = b.content
+FROM read_blob('data/attach_test/encrypted_ctr_wal_v1_4_4.wal') a,
+     read_blob('{TEST_DIR}/ctr_wal_marker.db.wal') b
+----
+true
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+6	3
+
+statement ok
+INSERT INTO enc.test VALUES (100)
+
+statement ok
+CHECKPOINT enc
+
+statement ok
+DETACH enc
+
+statement ok
+ATTACH '{TEST_DIR}/ctr_wal_marker.db' AS enc (ENCRYPTION_KEY 'abcde', ENCRYPTION_CIPHER 'CTR')
+
+query II
+SELECT sum(a), count(*) FROM enc.test
+----
+106	4
+
+statement ok
+DETACH enc

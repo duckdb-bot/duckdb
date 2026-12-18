@@ -180,8 +180,12 @@ void DuckTransactionManager::ReuseFreedBlocks(transaction_t lowest_start) noexce
 		db.GetStorageManager().GetBlockManager().ReuseFreedBlocks(lowest_start);
 	} catch (std::exception &ex) {
 		// e.g. the file could not be trimmed: a rollback, which destructors run, must not throw
-		DUCKDB_LOG_WARNING(db.GetDatabase(), "Failed to release freed blocks of database %s for reuse: %s",
-		                   db.GetName(), ErrorData(ex).RawMessage());
+		// the warning needs memory as well, and a failure to build it has nowhere to go
+		try {
+			DUCKDB_LOG_WARNING(db.GetDatabase(), "Failed to release freed blocks of database %s for reuse: %s",
+			                   db.GetName(), ErrorData(ex).RawMessage());
+		} catch (...) { // NOLINT
+		}
 	}
 }
 

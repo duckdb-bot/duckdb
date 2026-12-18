@@ -2471,4 +2471,42 @@ TEST_CASE("V2 table: stability property", "[capi_v2][table_function]") {
 	duckdb_v2_logical_type_destroy(&bigint);
 }
 
+TEST_CASE("V2 table: scans with an argument are shared unless they claimed filters", "[capi_v2][table_function]") {
+	EnvFixture fx;
+	auto bigint = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
+	auto function = MakeTable(fx.conn, "claim_arg");
+	TableSigParam(SigOf(function), "n", bigint);
+	// The declared stability makes equal calls of the function candidates for sharing.
+	REQUIRE(duckdb_v2_table_function_set_property(function, DUCKDB_V2_FUNCTION_PROPERTY_STABILITY,
+	                                              DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY,
+	                                              nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_opaque user_data = {&claim_user_data_marker, nullptr, nullptr};
+	REQUIRE(duckdb_v2_table_function_set_user_data(function, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_table_function_set_bind_callback(function, ClaimBindCb, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_data_source_set_init_global_callback(TestSourceOf(function), ClaimInitGlobalCb, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_data_source_set_exec_callback(TestSourceOf(function), ClaimExecCb, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_table_function_set_filter_pushdown_callback(function, ClaimPushdownCb, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(TestRegisterTable(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	TestDestroyTable(&function);
+	duckdb_v2_logical_type_destroy(&bigint);
+
+	// The callback claims nothing of this predicate, so the equal calls share one scan.
+	claim_init_global_count = 0;
+	auto cells = QueryCells(fx.conn, "SELECT count(*) FROM claim_arg(100) WHERE i % 2 = 0 UNION ALL "
+	                                 "SELECT count(*) FROM claim_arg(100) WHERE i % 2 = 0");
+	REQUIRE(cells == std::vector<int64_t> {50, 50});
+	REQUIRE(claim_init_global_count == 1);
+
+	// Claimed bounds live only in the bind data, which the argument does not describe, so these calls are kept apart.
+	claim_init_global_count = 0;
+	cells = QueryCells(fx.conn, "SELECT count(*) FROM claim_arg(100) WHERE i < 10 UNION ALL "
+	                            "SELECT count(*) FROM claim_arg(100) WHERE i < 20");
+	std::sort(cells.begin(), cells.end());
+	REQUIRE(cells == std::vector<int64_t> {12, 22});
+	REQUIRE(claim_init_global_count == 2);
+}
+
 } // namespace test_capi_v2

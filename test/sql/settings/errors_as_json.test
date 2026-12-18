@@ -24,3 +24,9 @@ statement error
 select corr('hello'::VARCHAR, 'world'::VARCHAR)
 ----
 NO_MATCHING_FUNCTION
+
+# a message that starts with a brace is reported as JSON too
+statement error
+SELECT error('{not our JSON}')
+----
+<REGEX>:.*"exception_type":"Invalid Input".*"exception_message":"\{not our JSON\}".*

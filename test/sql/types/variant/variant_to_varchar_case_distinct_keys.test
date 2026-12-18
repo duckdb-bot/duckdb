@@ -1,0 +1,131 @@
+# name: test/sql/types/variant/variant_to_varchar_case_distinct_keys.test
+# description: VARIANT to VARCHAR writes an object whose keys only differ in case
+# group: [variant]
+
+require json
+
+statement ok
+CREATE TEMP TABLE docs (id INTEGER, j JSON);
+
+statement ok
+INSERT INTO docs VALUES
+	(1, '{"a": 1, "A": 2}'),
+	(2, '{"a": 1, "b": 2}'),
+	(3, NULL),
+	(4, '[{"x": 1, "X": [1, {"y": "it''s", "Y": null}]}]'),
+	(5, '{"ab": 1, "Ab": 2, "AB": 3, "c": 4}');
+
+statement ok
+CREATE TEMP TABLE t AS SELECT id, CAST(j AS VARIANT) AS v FROM docs;
+
+# the keys are kept apart
+query II
+SELECT v.a, v."A" FROM t WHERE id = 1;
+----
+1	2
+
+query III
+SELECT id, CAST(v AS VARCHAR), TRY_CAST(v AS VARCHAR) FROM t ORDER BY id;
+----
+1	{'A': 2, 'a': 1}	{'A': 2, 'a': 1}
+2	{'a': 1, 'b': 2}	{'a': 1, 'b': 2}
+3	NULL	NULL
+4	[{'X': [1, {'Y': NULL, 'y': 'it\'s'}], 'x': 1}]	[{'X': [1, {'Y': NULL, 'y': 'it\'s'}], 'x': 1}]
+5	{'AB': 3, 'Ab': 2, 'ab': 1, 'c': 4}	{'AB': 3, 'Ab': 2, 'ab': 1, 'c': 4}
+
+# other ways to the text
+query III
+SELECT printf('%s', v), format('{}', v), v || '' FROM t WHERE id = 1;
+----
+{'A': 2, 'a': 1}	{'A': 2, 'a': 1}	{'A': 2, 'a': 1}
+
+statement ok
+CREATE TEMP TABLE texts AS SELECT id, v FROM t;
+
+statement ok
+ALTER TABLE texts ALTER v TYPE VARCHAR;
+
+query II
+SELECT * FROM texts WHERE id IN (1, 4) ORDER BY id;
+----
+1	{'A': 2, 'a': 1}
+4	[{'X': [1, {'Y': NULL, 'y': 'it\'s'}], 'x': 1}]
+
+# in lists, next to objects with the same keys, with fewer keys, and next to a value that is no object
+query I
+SELECT CAST('[{"a": 1, "A": 2}, {"A": 3, "a": 4}]'::JSON::VARIANT AS VARCHAR);
+----
+[{'A': 2, 'a': 1}, {'A': 3, 'a': 4}]
+
+query I
+SELECT CAST('[{"a": 1}, {"a": 1, "A": 2}]'::JSON::VARIANT AS VARCHAR);
+----
+[{'a': 1}, {'A': 2, 'a': 1}]
+
+query I
+SELECT CAST('[{"a": 1, "A": 2}, 3]'::JSON::VARIANT AS VARCHAR);
+----
+[{'A': 2, 'a': 1}, 3]
+
+# a list whose objects have one key each, in two cases, still takes the names of its first object
+query I
+SELECT CAST('[{"a": 1}, {"A": 1}]'::JSON::VARIANT AS VARCHAR);
+----
+[{'a': 1}, {'a': 1}]
+
+# the Value conversion casts a list of several types element by element, so the object is written there too
+query I
+SELECT CAST('[{"a": 1, "A": 2}, {"a": 3, "b": 4}]'::JSON::VARIANT AS VARCHAR);
+----
+[{'A': 2, 'a': 1}, {'a': 3, 'b': 4}]
+
+query I
+SELECT CAST('{"": 1, "x": [1, {"a": 1, "A": 2}]}'::JSON::VARIANT AS VARCHAR);
+----
+{'': 1, 'x': [1, {'A': 2, 'a': 1}]}
+
+# as elements of a VARCHAR list the objects are written one by one
+query I
+SELECT CAST('[{"ab": 1, "Ab": 2}, {"aB": 1, "AB": 2}]'::JSON::VARIANT AS VARCHAR[]);
+----
+['{\'Ab\': 2, \'ab\': 1}', '{\'AB\': 2, \'aB\': 1}']
+
+# what the Value conversion turns into a STRUCT still fails, TRY_CAST included
+# an empty key in the row keeps it on that conversion
+statement error
+SELECT CAST('{"": 1, "b": 2, "B": 3}'::JSON::VARIANT AS VARCHAR);
+----
+duplicate name "b" in struct
+
+statement error
+SELECT TRY_CAST('{"": 1, "b": 2, "B": 3}'::JSON::VARIANT AS VARCHAR);
+----
+duplicate name "b" in struct
+
+statement error
+SELECT CAST('{"x": {"": 1}, "y": {"a": 1, "A": 2}}'::JSON::VARIANT AS VARCHAR);
+----
+duplicate name "a" in struct
+
+# so does a list whose objects spell the keys differently
+statement error
+SELECT CAST('[{"ab": 1, "Ab": 2}, {"aB": 1, "AB": 2}]'::JSON::VARIANT AS VARCHAR);
+----
+duplicate name "ab" in struct
+
+# and a value the serializer does not write
+statement error
+SELECT CAST({'x': '{"a": 1, "A": 2}'::JSON::VARIANT, 'b': '\x01'::BLOB}::VARIANT AS VARCHAR);
+----
+duplicate name "a" in struct
+
+# the other casts of such an object are as before
+query I
+SELECT CAST(v AS JSON) FROM t WHERE id = 1;
+----
+{"A":2,"a":1}
+
+query I
+SELECT CAST(v AS STRUCT(a INTEGER)) FROM t WHERE id = 1;
+----
+{'a': 1}

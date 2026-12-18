@@ -266,8 +266,9 @@ namespace {
 
 //! Writes a VARIANT value as the text produced by casting its Value representation to VARCHAR, without
 //! materializing the Value. It handles the types JSON produces and the scalar types whose text does not depend on
-//! settings. Serialize returns false for values that need the Value conversion (objects that become MAPs or have
-//! case-insensitively duplicate keys, time zone dependent types, ...).
+//! settings. Serialize returns false for values that need the Value conversion (objects that become MAPs or hold
+//! a key twice, time zone dependent types, ...). The Value of an object whose keys only differ in case is a STRUCT
+//! whose cast to VARCHAR does not bind, so the text of such an object is written here.
 class VariantVarcharSerializer {
 public:
 	using result_type = bool;
@@ -281,6 +282,7 @@ public:
 	bool Serialize(idx_t row, uint32_t values_index) {
 		buffer.clear();
 		heap.GetAllocator().Reset();
+		case_distinct_keys = false;
 		return WriteValue(row, values_index, 0);
 	}
 
@@ -288,13 +290,18 @@ public:
 		return buffer;
 	}
 
+	//! Whether the value of the last Serialize call holds an object with keys that only differ in case
+	bool HasCaseDistinctKeys() const {
+		return case_distinct_keys;
+	}
+
 private:
 	struct ObjectEntry {
 		string_t key;
 		uint32_t values_index;
 	};
-	//! Collects the entries of an OBJECT, sorted by key. Returns false if the object is not converted to a STRUCT
-	//! with unique names.
+	//! Collects the entries of an OBJECT, sorted by key. Returns false if the object becomes a MAP or holds a key
+	//! twice.
 	bool GetSortedEntries(idx_t row, const VariantNestedData &nested_data, vector<ObjectEntry> &entries) {
 		entries.clear();
 		for (idx_t i = 0; i < nested_data.child_count; i++) {
@@ -312,11 +319,16 @@ private:
 			auto &left = entries[i - 1].key;
 			auto &right = entries[i].key;
 			if (StringUtil::CIEquals(left.GetData(), left.GetSize(), right.GetData(), right.GetSize())) {
-				return false;
+				case_distinct_keys = true;
 			}
 		}
 		std::sort(entries.begin(), entries.end(),
 		          [](const ObjectEntry &left, const ObjectEntry &right) { return left.key < right.key; });
+		for (idx_t i = 1; case_distinct_keys && i < entries.size(); i++) {
+			if (entries[i - 1].key == entries[i].key) {
+				return false;
+			}
+		}
 		return true;
 	}
 
@@ -542,6 +554,7 @@ private:
 	vector<vector<ObjectEntry>> object_entries;
 	vector<vector<ObjectEntry>> first_entries;
 	vector<vector<ObjectEntry>> other_entries;
+	bool case_distinct_keys = false;
 };
 
 } // namespace
@@ -645,7 +658,9 @@ static bool CastVariantToVarchar(FromVariantConversionData &conversion_data, Vec
 		// Let the string heap validate the full size before narrowing it to string_t's length.
 		result_data[result_index] = StringVector::GetStringHeap(result).AddBlob(serialized.data(), serialized.size());
 #ifdef D_ASSERT_IS_ENABLED
-		VerifyVarcharSerialization(conversion_data, result.GetType(), row_index, values_index, serialized);
+		if (!serializer->HasCaseDistinctKeys()) {
+			VerifyVarcharSerialization(conversion_data, result.GetType(), row_index, values_index, serialized);
+		}
 #endif
 		return true;
 	};

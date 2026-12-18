@@ -42,6 +42,40 @@ string BoundCaseExpression::ToString() const {
 	return checks;
 }
 
+//! Whether an expression in the body of a CASE that shares its operand is scalar, with a reference to an operand as
+//! a value. A CASE inside that body computes its own operand in the scope around it
+static bool IsScalarInCaseBody(const Expression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CASE_OPERAND) {
+		return true;
+	}
+	if (!BoundCaseOperandExpression::HasFreeReference(expr)) {
+		return expr.IsScalar();
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY) {
+		// a subquery is never scalar, whatever its children are
+		return false;
+	}
+	bool is_scalar = true;
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { is_scalar = is_scalar && IsScalarInCaseBody(child); });
+	return is_scalar;
+}
+
+bool BoundCaseExpression::IsScalar() const {
+	if (!operand) {
+		return Expression::IsScalar();
+	}
+	if (!operand->IsScalar()) {
+		return false;
+	}
+	for (auto &check : case_checks) {
+		if (!IsScalarInCaseBody(*check.when_expr) || !IsScalarInCaseBody(*check.then_expr)) {
+			return false;
+		}
+	}
+	return IsScalarInCaseBody(*else_expr);
+}
+
 void BoundCaseExpression::LegacySerialize(Serializer &) const {
 	throw SerializationException("A bound plan with a shared CASE operand requires storage version v2.1.0 or newer");
 }

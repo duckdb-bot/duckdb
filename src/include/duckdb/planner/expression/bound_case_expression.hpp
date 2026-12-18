@@ -89,6 +89,10 @@ public:
 public:
 	string ToString() const override;
 
+	//! A CASE that shares its operand is scalar when its operand and its body are. The references to the operand in
+	//! its body read a value that the CASE has computed
+	bool IsScalar() const override;
+
 	bool Equals(const BaseExpression &other) const override;
 
 	unique_ptr<Expression> Copy() const override;

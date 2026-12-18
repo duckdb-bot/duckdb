@@ -1,0 +1,166 @@
+# name: test/sql/copy/csv/glob/glob_header_case.test
+# description: Files whose header names differ only in case have the same schema
+# group: [glob]
+
+statement ok
+COPY (SELECT unnest(['s;n', 'abc;1', 'abd;2']) AS line) TO '{TEST_DIR}/hc_part_1.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['S;N', 'abe;3', 'abf;4']) AS line) TO '{TEST_DIR}/hc_part_2.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['N;S', '5;abg', '6;abh']) AS line) TO '{TEST_DIR}/hc_order.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['S;N', 'abi;7']) AS line) TO '{TEST_DIR}/hc_one_row.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['S;M', 'abk;8', 'abl;9']) AS line) TO '{TEST_DIR}/hc_other_name.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['a;A', '1;2', '3;4']) AS line) TO '{TEST_DIR}/hc_twice_1.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['A;a', '5;6', '7;8']) AS line) TO '{TEST_DIR}/hc_twice_2.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['S;N', '"x y";8', 'abm;9']) AS line) TO '{TEST_DIR}/hc_quoted.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['1;x', '2;y']) AS line) TO '{TEST_DIR}/hc_no_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['COLUMN0;COLUMN1']) AS line) TO '{TEST_DIR}/hc_header_only.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['a', '1', '2']) AS line) TO '{TEST_DIR}/hc_one_column.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['a;b', '3;x', '4;y']) AS line) TO '{TEST_DIR}/hc_two_columns.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['S;N', 'ace;xxx', 'acf;yyy']) AS line) TO '{TEST_DIR}/hc_other_type.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+# a list of files
+query TI
+SELECT s, n FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_part_2.csv']) ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+abf	4
+
+# the first file names the columns
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM read_csv(['{TEST_DIR}/hc_part_2.csv', '{TEST_DIR}/hc_part_1.csv'])) ORDER BY ALL;
+----
+N
+S
+
+# a glob
+query TI
+SELECT s, n FROM read_csv('{TEST_DIR}/hc_part_*.csv') ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+abf	4
+
+# another order of the columns as well
+query TI
+SELECT s, n FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_order.csv']) ORDER BY ALL;
+----
+abc	1
+abd	2
+abg	5
+abh	6
+
+# a later file with one row
+query TI
+SELECT s, n FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_one_row.csv']) ORDER BY ALL;
+----
+abc	1
+abd	2
+abi	7
+
+# three files
+query TI
+SELECT s, n FROM read_csv(['{TEST_DIR}/hc_part_2.csv', '{TEST_DIR}/hc_order.csv', '{TEST_DIR}/hc_part_1.csv']) ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+abf	4
+abg	5
+abh	6
+
+# every file is sniffed, and the header is given
+query TI
+SELECT s, n FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_part_2.csv'], files_to_sniff = -1) ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+abf	4
+
+query TI
+SELECT s, n FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_part_2.csv'], header = true) ORDER BY ALL;
+----
+abc	1
+abd	2
+abe	3
+abf	4
+
+# two names of one file that differ only in case stay two columns
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/hc_twice_1.csv', '{TEST_DIR}/hc_twice_2.csv']) ORDER BY ALL;
+----
+1	2
+3	4
+5	6
+7	8
+
+# a file in another case is still sniffed on its own, so its quote is found
+query TI
+SELECT s, n FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_quoted.csv']) ORDER BY ALL;
+----
+abc	1
+abd	2
+abm	9
+x y	8
+
+query TI
+SELECT s, n FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_quoted.csv'], filename = true) ORDER BY ALL;
+----
+abc	1
+abd	2
+abm	9
+x y	8
+
+# and its header, when it only has a header
+query IT
+SELECT column0, column1 FROM read_csv(['{TEST_DIR}/hc_no_header.csv', '{TEST_DIR}/hc_header_only.csv'], filename = true, files_to_sniff = 1) ORDER BY ALL;
+----
+1	x
+2	y
+
+# a given name that a later file then has in both cases keeps the column of its spelling
+query I
+SELECT * FROM read_csv(['{TEST_DIR}/hc_one_column.csv', '{TEST_DIR}/hc_two_columns.csv'], names = ['B'], files_to_sniff = 1, header = true) ORDER BY ALL;
+----
+1
+2
+3
+4
+
+# a column that is missing is still an error, and only that column is named
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_other_name.csv']);
+----
+<REGEX>:(?s).*Current file: [^\n]*hc_other_name.csv\nColumn with name: "n" is missing.*
+
+# the type of a column that matches in another case is still checked
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_other_type.csv'], files_to_sniff = 1, header = true);
+----
+Column with name: "n" is expected to have type: BIGINT But has type: VARCHAR

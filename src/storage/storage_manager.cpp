@@ -609,7 +609,8 @@ void StorageManager::CheckEmptyMemberNamesAreSupported(const LogicalType &type, 
 }
 
 void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression,
-                                                                 bool check_extract_keys) const {
+                                                                 bool check_extract_keys,
+                                                                 bool bind_cast_targets) const {
 	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
@@ -634,13 +635,16 @@ void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExp
 		}
 		case ExpressionClass::SUBQUERY:
 			CheckQueryEmptyMemberNamesAreSupported(*expr.Cast<SubqueryExpression>().Subquery()->node,
-			                                       check_extract_keys);
+			                                       check_extract_keys, bind_cast_targets);
 			break;
 		default:
 			break;
 		}
 		ParsedExpressionIterator::EnumerateChildren(expr,
 		                                            [&](const ParsedExpression &child) { work.emplace_back(child); });
+	}
+	if (!bind_cast_targets) {
+		return;
 	}
 	for (auto &target : cast_targets) {
 		CheckEmptyMemberNamesAreSupported(UnboundType::TryDefaultBind(target.get()), "casts");
@@ -702,14 +706,15 @@ static bool HasEmptyName(const QueryNode &node) {
 	}
 }
 
-void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node, bool check_extract_keys) const {
+void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node, bool check_extract_keys,
+                                                            bool bind_cast_targets) const {
 	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
 	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 	    node,
 	    [&](unique_ptr<ParsedExpression> &child) {
-		    CheckExpressionEmptyMemberNamesAreSupported(*child, check_extract_keys);
+		    CheckExpressionEmptyMemberNamesAreSupported(*child, check_extract_keys, bind_cast_targets);
 	    },
 	    [&](TableRef &ref) {
 		    if (HasEmptyName(ref)) {

@@ -49,9 +49,7 @@ static bool ArrayToArrayCast(Vector &source, Vector &result, idx_t count, CastPa
 		auto &source_cc = ArrayVector::GetChildMutable(source);
 		auto &result_cc = ArrayVector::GetChildMutable(result);
 
-		// If the array vector is constant, the child vector must be flat (or constant if array size is 1)
-		D_ASSERT(source_cc.GetVectorType() == VectorType::FLAT_VECTOR || source_array_size == 1);
-
+		// The child of a constant array holds the elements of one array and can have any vector type
 		bool all_ok = parameters.CastChild(ArrayBoundCastData::ELEMENT_CAST, source_cc, result_cc, source_array_size);
 		FlatVector::SetSize(result, count_t(count));
 		return all_ok;

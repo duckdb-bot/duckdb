@@ -179,6 +179,13 @@ void TransactionContext::SetReadOnly() {
 	current_transaction->SetReadOnly();
 }
 
+//! A fatal or internal error of a state invalidates the database also when another error is the one reported
+static void InvalidateDatabaseOnFatalError(ClientContext &context, const ErrorData &error) {
+	if (Exception::InvalidatesDatabase(error.Type()) || error.Type() == ExceptionType::INTERNAL) {
+		ValidChecker::Invalidate(DatabaseInstance::GetDatabase(context), error);
+	}
+}
+
 void TransactionContext::Rollback(optional_ptr<ErrorData> error) {
 	if (!current_transaction) {
 		throw TransactionException("failed to rollback: no transaction active");
@@ -194,8 +201,21 @@ void TransactionContext::Rollback(optional_ptr<ErrorData> error) {
 			ValidChecker::Invalidate(*transaction, "the transaction was rolled back while a connection that "
 			                                       "inherited it was still open");
 		}
+		// every registered state is told, also when one of them fails
+		ErrorData rollback_error;
 		for (auto &state : context.GetContext().GetRegisteredState().States()) {
-			state->TransactionRollback(*transaction, context, error);
+			try {
+				state->TransactionRollback(*transaction, context, error);
+			} catch (std::exception &ex) {
+				ErrorData state_error(ex);
+				InvalidateDatabaseOnFatalError(context, state_error);
+				if (!rollback_error.HasError()) {
+					rollback_error = std::move(state_error);
+				}
+			}
+		}
+		if (rollback_error.HasError()) {
+			rollback_error.Throw();
 		}
 		return;
 	}
@@ -294,8 +314,29 @@ void TransactionContext::EnterTransaction(shared_ptr<MetaTransaction> transactio
 			// the discarded transaction is empty, a failure to end it must not undo the join
 		}
 	}
+	// every registered state is told that the transaction began, also when one of them fails, so that all see it end
+	ErrorData begin_error;
 	for (auto &state : context.GetContext().GetRegisteredState().States()) {
-		state->TransactionBegin(*current_transaction, context);
+		try {
+			state->TransactionBegin(*current_transaction, context);
+		} catch (std::exception &ex) {
+			ErrorData state_error(ex);
+			InvalidateDatabaseOnFatalError(context, state_error);
+			if (!begin_error.HasError()) {
+				begin_error = std::move(state_error);
+			}
+		}
+	}
+	if (begin_error.HasError()) {
+		// a state rejected the transaction, so the connection does not stay in it
+		try {
+			Rollback(&begin_error);
+		} catch (std::exception &ex) {
+			// the rejection is the error reported
+			InvalidateDatabaseOnFatalError(context, ErrorData(ex));
+		} catch (...) { // NOLINT
+		}
+		begin_error.Throw();
 	}
 }
 

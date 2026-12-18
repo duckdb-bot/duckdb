@@ -1062,6 +1062,18 @@ static bool TransformToJSON(yyjson_val *vals[], yyjson_alc *alc, Vector &result,
 	return true;
 }
 
+//! VARIANT reads the value as JSON, through the cast from JSON to VARIANT
+static bool TransformToVariant(yyjson_val *vals[], yyjson_alc *alc, Vector &result, const idx_t count,
+                               JSONTransformOptions &options) {
+	Vector json_vector(LogicalType::JSON(), count);
+	TransformToJSON(vals, alc, json_vector, count, options);
+	if (!VectorOperations::DefaultTryCast(json_vector, result, count, &options.error_message) && options.strict_cast) {
+		options.object_index = 0; // Can't get line number information here
+		return false;
+	}
+	return true;
+}
+
 static bool TransformValueIntoUnion(yyjson_val **vals, yyjson_alc *alc, Vector &result, const idx_t count,
                                     JSONTransformOptions &options) {
 	auto type = result.GetType();
@@ -1227,6 +1239,8 @@ bool JSONTransform::Transform(yyjson_val *vals[], yyjson_alc *alc, Vector &resul
 		return TransformValueIntoUnion(vals, alc, result, count, options);
 	case LogicalTypeId::ARRAY:
 		return TransformArrayToArray(vals, alc, result, count, options);
+	case LogicalTypeId::VARIANT:
+		return TransformToVariant(vals, alc, result, count, options);
 	default:
 		throw NotImplementedException("Cannot read a value of type %s from a json file", result_type.ToString());
 	}

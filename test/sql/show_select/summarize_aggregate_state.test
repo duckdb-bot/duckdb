@@ -1,0 +1,36 @@
+# name: test/sql/show_select/summarize_aggregate_state.test
+# description: SUMMARIZE of exported aggregate states
+# group: [show_select]
+
+statement ok
+CREATE TABLE w (i INTEGER, d DECIMAL(9, 2), s VARCHAR, dt DATE)
+
+statement ok
+INSERT INTO w VALUES (0, 1.5, 'a', DATE '2020-01-01'), (1, 2.5, 'b', DATE '2020-01-02'), (2, 3.5, 'c', DATE '2020-01-03')
+
+# a state whose layout is a number or a temporal value is summarized like the other states
+query IIIIIIIIIIII
+SUMMARIZE SELECT i, max(i) EXPORT_STATE AS int_state, sum(d) EXPORT_STATE AS dec_state, max(dt) EXPORT_STATE AS date_state, max(s) EXPORT_STATE AS str_state FROM w GROUP BY i
+----
+i	INTEGER	0	2	3	1.0	1.0	0	1	2	3	0.0
+int_state	AGGREGATE_STATE	0	2	3	NULL	NULL	NULL	NULL	NULL	3	0.0
+dec_state	AGGREGATE_STATE	150	350	3	NULL	NULL	NULL	NULL	NULL	3	0.0
+date_state	AGGREGATE_STATE	2020-01-01	2020-01-03	3	NULL	NULL	NULL	NULL	NULL	3	0.0
+str_state	AGGREGATE_STATE	a	c	3	NULL	NULL	NULL	NULL	NULL	3	0.0
+
+# by name, a view as older storage versions do not store states
+statement ok
+CREATE VIEW states AS SELECT i, max(i) EXPORT_STATE AS int_state, count(*) EXPORT_STATE AS count_state FROM w GROUP BY i
+
+query IIIIIIIIIIII
+SUMMARIZE states
+----
+i	INTEGER	0	2	3	1.0	1.0	0	1	2	3	0.0
+int_state	AGGREGATE_STATE	0	2	3	NULL	NULL	NULL	NULL	NULL	3	0.0
+count_state	AGGREGATE_STATE	1	1	1	NULL	NULL	NULL	NULL	NULL	3	0.0
+
+# the value of a state is a number again
+query IIIIIIIIIIII
+SUMMARIZE SELECT finalize(int_state) AS int_value FROM states
+----
+int_value	INTEGER	0	2	3	1.0	1.0	0	1	2	3	0.0

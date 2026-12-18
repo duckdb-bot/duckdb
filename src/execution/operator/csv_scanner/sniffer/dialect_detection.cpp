@@ -1,3 +1,4 @@
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -563,15 +564,38 @@ void CSVSniffer::RefineCandidates() {
 		}
 	}
 	if (candidates.size() > 1) {
+		// The first candidate with the same quote and escape goes first, or else the first candidate
 		successful_candidates = std::move(candidates);
-		for (idx_t i = 0; i < successful_candidates.size(); i++) {
-			if (successful_candidates[i]->state_machine->state_machine_options.quote ==
-			    successful_candidates[i]->state_machine->state_machine_options.escape) {
-				candidates.push_back(std::move(std::move(successful_candidates[i])));
-				return;
+		std::stable_partition(successful_candidates.begin(), successful_candidates.end(),
+		                      [](const unique_ptr<ColumnCountScanner> &candidate) {
+			                      auto &dialect = candidate->state_machine->state_machine_options;
+			                      return dialect.quote == dialect.escape;
+		                      });
+		candidates.push_back(std::move(successful_candidates[0]));
+		if (!ComparesGivenTypes()) {
+			// without types given by the user to compare the values with, the first candidate stays alone
+			return;
+		}
+		// The first candidate of every other delimiter stays as well when it has the same comment. The type detection
+		// chooses one of them only when its values fit the given types and those of the first candidate do not
+		other_candidates_need_given_types = true;
+		auto &first_dialect = candidates[0]->state_machine->state_machine_options;
+		for (idx_t i = 1; i < successful_candidates.size(); i++) {
+			auto &dialect = successful_candidates[i]->state_machine->state_machine_options;
+			if (dialect.comment != first_dialect.comment) {
+				continue;
+			}
+			bool is_kept = false;
+			for (auto &kept_candidate : candidates) {
+				if (kept_candidate->state_machine->state_machine_options.delimiter == dialect.delimiter) {
+					is_kept = true;
+					break;
+				}
+			}
+			if (!is_kept) {
+				candidates.push_back(std::move(successful_candidates[i]));
 			}
 		}
-		candidates.push_back(std::move(std::move(successful_candidates[0])));
 	}
 }
 

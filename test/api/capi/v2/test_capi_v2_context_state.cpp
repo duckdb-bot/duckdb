@@ -157,6 +157,89 @@ void InitRegisteringOwnKey(duckdb_v2_context_handle context, void *init_user_dat
 	                                      nullptr, err);
 }
 
+// An option and the setting a callback writes to it.
+struct OptionWrite {
+	const char *name;
+	const char *setting;
+};
+
+// What the callbacks of a state got when they wrote options through their context.
+struct OptionWrites {
+	std::vector<std::string> lines;
+};
+
+// Writes one option that needs no catalog, the three that look into it, and two settings of those for which nothing is
+// looked up, and notes how each write ended.
+void WriteOptions(duckdb_v2_context_handle context, void *user_data, const std::string &where) {
+	auto &writes = *static_cast<OptionWrites *>(user_data);
+	duckdb_v2_config_handle config = nullptr;
+	if (duckdb_v2_context_get_config(context, &config, nullptr) != DUCKDB_V2_ERROR_NONE) {
+		writes.lines.push_back(where + " has no config");
+		return;
+	}
+	const OptionWrite options[] = {
+	    {"default_null_order", "nulls_first"}, {"schema", "main"},  {"search_path", "main"},
+	    {"default_collation", "nocase"},       {"search_path", ""}, {"default_collation", "binary"}};
+	for (auto &option : options) {
+		duckdb_v2_error_info_handle err = nullptr;
+		auto rc = duckdb_v2_config_set_option_text(config, option.name, std::strlen(option.name), option.setting,
+		                                           std::strlen(option.setting), DUCKDB_V2_SETTING_SCOPE_SESSION, &err);
+		std::string outcome = rc == DUCKDB_V2_ERROR_NONE ? "written" : "refused with another error";
+		if (err) {
+			const char *text = nullptr;
+			idx_t length = 0;
+			duckdb_v2_error_info_get_raw_text(err, &text, &length);
+			if (rc == DUCKDB_V2_ERROR_DATABASE_TRANSACTION &&
+			    std::string(text, length).find("needs an active transaction") != std::string::npos) {
+				outcome = "needs a transaction";
+			}
+			duckdb_v2_error_info_destroy(&err);
+		}
+		writes.lines.push_back(where + " " + option.name + "=" + option.setting + " " + outcome);
+	}
+}
+
+void WriteOptionsOnQueryEnd(duckdb_v2_context_handle context, void *user_data, const char *, idx_t) {
+	WriteOptions(context, user_data, "query end");
+}
+
+void WriteOptionsOnCommit(duckdb_v2_context_handle context, void *user_data) {
+	WriteOptions(context, user_data, "commit");
+}
+
+void WriteOptionsOnRollback(duckdb_v2_context_handle context, void *user_data) {
+	WriteOptions(context, user_data, "rollback");
+}
+
+void InitOptionWrites(duckdb_v2_context_handle, void *init_user_data, duckdb_v2_context_state_handle state,
+                      duckdb_v2_error_info_handle *err) {
+	duckdb_v2_opaque data = {init_user_data, nullptr, nullptr};
+	duckdb_v2_context_state_set_user_data(state, &data, err);
+	duckdb_v2_context_state_set_query_end_callback(state, WriteOptionsOnQueryEnd, err);
+	duckdb_v2_context_state_set_transaction_commit_callback(state, WriteOptionsOnCommit, err);
+	duckdb_v2_context_state_set_transaction_rollback_callback(state, WriteOptionsOnRollback, err);
+}
+
+// The lines of one callback in which no transaction is open.
+std::vector<std::string> WithoutTransaction(const std::string &where) {
+	return {where + " default_null_order=nulls_first written",
+	        where + " schema=main needs a transaction",
+	        where + " search_path=main needs a transaction",
+	        where + " default_collation=nocase needs a transaction",
+	        where + " search_path= written",
+	        where + " default_collation=binary written"};
+}
+
+// The lines of one callback that has a transaction.
+std::vector<std::string> WithTransaction(const std::string &where) {
+	return {where + " default_null_order=nulls_first written",
+	        where + " schema=main written",
+	        where + " search_path=main written",
+	        where + " default_collation=nocase written",
+	        where + " search_path= written",
+	        where + " default_collation=binary written"};
+}
+
 idx_t Count(const Recorder &recorder, const std::string &event) {
 	idx_t count = 0;
 	for (auto &entry : recorder.events) {
@@ -486,6 +569,48 @@ TEST_CASE("V2 connection state: init and destructor may use the context", "[capi
 		REQUIRE(destroyed);
 		REQUIRE(lookup == DUCKDB_V2_ERROR_NONE);
 	}
+}
+
+TEST_CASE("V2 connection state: options that look into the catalog need a transaction in a callback",
+          "[capi_v2][state]") {
+	// declared in front of the fixture, the state of the connection points at it
+	OptionWrites writes;
+	EnvFixture fx;
+	// an instance of this interface starts without a database
+	ExecSQL(fx.conn, "ATTACH ':memory:' AS mem");
+	ExecSQL(fx.conn, "USE mem");
+	const char *key = "v2_test.option_writes";
+	REQUIRE(duckdb_v2_connection_get_or_create_state(fx.conn, key, std::strlen(key), InitOptionWrites, &writes, nullptr,
+	                                                 nullptr) == DUCKDB_V2_ERROR_NONE);
+	writes.lines.clear();
+
+	// The transaction of a statement has ended when its commit and query end callbacks run, and no other one can be
+	// started there. schema, search_path and default_collation look into the catalog, so they are refused with an
+	// error that says so. An option that needs no catalog is written, and so are an empty search path and the
+	// binary collation, for which nothing is looked up
+	ExecSQL(fx.conn, "SELECT 42");
+	auto expected = WithoutTransaction("commit");
+	for (auto &line : WithoutTransaction("query end")) {
+		expected.push_back(line);
+	}
+	REQUIRE(writes.lines == expected);
+
+	// inside an explicit transaction the query end callback has that transaction
+	writes.lines.clear();
+	ExecSQL(fx.conn, "BEGIN");
+	REQUIRE(writes.lines == WithTransaction("query end"));
+
+	// the rollback callback and the query end callback behind it have none again
+	writes.lines.clear();
+	ExecSQL(fx.conn, "ROLLBACK");
+	expected = WithoutTransaction("rollback");
+	for (auto &line : WithoutTransaction("query end")) {
+		expected.push_back(line);
+	}
+	REQUIRE(writes.lines == expected);
+
+	REQUIRE(duckdb_v2_connection_remove_state(fx.conn, key, std::strlen(key), nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(fx.conn, "SELECT 42") == DUCKDB_V2_ERROR_NONE);
 }
 
 } // namespace test_capi_v2

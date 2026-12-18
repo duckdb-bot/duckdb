@@ -11,6 +11,7 @@
 #include "duckdb/main/extension_callback_manager.hpp"
 
 #include "duckdb/common/exception/parser_exception.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 
 namespace duckdb {
@@ -178,6 +179,11 @@ void CatalogSearchPath::Set(vector<CatalogSearchEntry> new_paths, CatalogSetPath
 				throw InternalException("SET_WITHOUT_VERIFICATION requires a fully qualified set path");
 			}
 			continue;
+		}
+		if (!context.transaction.HasActiveTransaction()) {
+			// the schema is looked up in the catalog, which only a transaction can read
+			throw TransactionException("%s looks up its schemas in the catalog, which needs an active transaction",
+			                           GetSetName(set_type));
 		}
 		auto catalog_name = path.GetCatalog();
 		auto schema_path = path.GetSchemaPath();

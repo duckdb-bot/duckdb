@@ -49,9 +49,22 @@ string RenderOptionList(const case_insensitive_map_t<unique_ptr<ParsedExpression
 	}
 	for (auto &opt : options) {
 		stringified.push_back(
-		    StringUtil::Format("%s %s", SQLIdentifier::ToString(opt.first), opt.second.ToSQLString()));
+		    StringUtil::Format("%s %s", SQLIdentifier::ToString(opt.first), RenderOptionValue(opt.second)));
 	}
 	return " (" + StringUtil::Join(stringified, ", ") + ")";
+}
+
+string RenderOptionValue(const Value &value) {
+	auto result = value.ToSQLString();
+	if (value.IsNull() || value.type().id() != LogicalTypeId::DOUBLE) {
+		return result;
+	}
+	if (result.find_first_not_of("0123456789.-") != string::npos) {
+		// it has an exponent already, or it is the cast that a zero with a sign and NaN are written as
+		return result;
+	}
+	// a number without an exponent is read back as a DECIMAL, which rounds differently
+	return result + "e0";
 }
 
 } // namespace duckdb

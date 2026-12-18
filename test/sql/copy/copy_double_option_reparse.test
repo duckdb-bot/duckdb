@@ -1,0 +1,76 @@
+# name: test/sql/copy/copy_double_option_reparse.test
+# description: A DOUBLE option of COPY keeps its type when the statement is printed and parsed again
+# group: [copy]
+
+statement ok
+CREATE TABLE src AS SELECT range AS a FROM range(6);
+
+statement ok
+COPY src TO '{TEST_DIR}/copy_double_option.csv' (FORMAT csv, HEADER false);
+
+statement ok
+CREATE TABLE reparsed(a INTEGER);
+
+# from here on the statement that runs is the printed text of the statement that was written
+statement ok
+SET debug_verify_statement = 'reparse_statement';
+
+# a DOUBLE 2.5 skips two rows, a DECIMAL 2.5 would skip three
+statement ok
+COPY reparsed FROM '{TEST_DIR}/copy_double_option.csv' (FORMAT csv, HEADER false, SKIP 2.5e0);
+
+query II
+SELECT count(*), min(a) FROM reparsed
+----
+4	2
+
+statement ok
+DELETE FROM reparsed
+
+statement ok
+COPY reparsed FROM '{TEST_DIR}/copy_double_option.csv' (FORMAT csv, HEADER false, SKIP 25e-1);
+
+query II
+SELECT count(*), min(a) FROM reparsed
+----
+4	2
+
+statement ok
+DELETE FROM reparsed
+
+# a DOUBLE 0.5 skips no row, a DECIMAL 0.5 would skip one
+statement ok
+COPY reparsed FROM '{TEST_DIR}/copy_double_option.csv' (FORMAT csv, HEADER false, SKIP 0.5e0);
+
+query II
+SELECT count(*), min(a) FROM reparsed
+----
+6	0
+
+# the error names the type that was written
+statement error
+COPY src TO '{TEST_DIR}/copy_double_option_out.csv' (FORMAT csv, DELIMITER 5e0);
+----
+of type DOUBLE could not be cast
+
+statement error
+COPY src TO '{TEST_DIR}/copy_double_option_out.csv' (FORMAT csv, DELIMITER 1e3);
+----
+of type DOUBLE could not be cast
+
+# a DOUBLE whose text has an exponent already, and a zero with a sign, which is printed as a cast
+statement error
+COPY src TO '{TEST_DIR}/copy_double_option_out.csv' (FORMAT csv, DELIMITER 1e20);
+----
+of type DOUBLE could not be cast
+
+statement error
+COPY src TO '{TEST_DIR}/copy_double_option_out.csv' (FORMAT csv, DELIMITER -0e0);
+----
+of type DOUBLE could not be cast
+
+# a number without an exponent stays a DECIMAL
+statement error
+COPY src TO '{TEST_DIR}/copy_double_option_out.csv' (FORMAT csv, DELIMITER 5.0);
+----
+of type DECIMAL(2,1) could not be cast

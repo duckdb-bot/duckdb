@@ -1099,6 +1099,9 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 		// Fallback: try to convert to Value and then cast
 		// This may throw bind-time exceptions for incompatible type combinations
 		// In those cases, we should fail gracefully
+		// The text of the attempt above is reported when the first row that fails here has none of its own
+		string structured_error = std::move(error);
+		error.clear();
 		bool all_valid = true;
 		for (idx_t i = 0; i < count; i++) {
 			auto row_index = row.IsValid() ? row.GetIndex() : i;
@@ -1128,9 +1131,15 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 				FlatVector::SetNull(result, offset + i, true);
 				all_valid = false;
 			}
+			if (!all_valid && error.empty()) {
+				error = structured_error;
+			}
 		}
 		if (target_type.id() == LogicalTypeId::MAP) {
 			all_valid = VerifyConvertedMaps(conversion_data, result, offset, count) && all_valid;
+		}
+		if (all_valid) {
+			error = std::move(structured_error);
 		}
 		return all_valid;
 	} else {

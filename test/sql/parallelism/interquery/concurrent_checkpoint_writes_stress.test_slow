@@ -29,6 +29,16 @@ CREATE TABLE ccw.integers AS SELECT i, i AS j, 'str' || i AS s FROM range(20000)
 statement ok
 CHECKPOINT ccw
 
+# a reader that needs the state from before the writes below, so that the checkpoints are concurrent ones (a full
+# checkpoint blocks every writer until it is done)
+statement ok
+BEGIN TRANSACTION
+
+query I
+SELECT COUNT(*) FROM ccw.integers
+----
+20000
+
 concurrentloop threadid 0 20
 
 loop x 0 10
@@ -69,6 +79,9 @@ sleep 20 millisecond
 endloop
 
 endloop
+
+statement ok
+COMMIT
 
 # 20000 original rows + 10 threads * 10 * 100 inserted - 9 threads * 10 * 100 deleted
 query IIII

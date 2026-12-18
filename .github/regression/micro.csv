@@ -40,6 +40,7 @@ benchmark/micro/optimizer/topn_window_elimination.benchmark
 benchmark/micro/window/window_streamed_sum.benchmark
 benchmark/micro/optimizer/count_not_null_column_prune.benchmark
 benchmark/micro/optimizer/removed_filter_column_prune.benchmark
+benchmark/micro/optimizer/empty_result_below_order_by.benchmark
 benchmark/micro/aggregate/group_two_string_dictionaries.benchmark
 benchmark/micro/aggregate/avg_timestamp.benchmark
 benchmark/micro/aggregate/avg_timestamp_grouped.benchmark

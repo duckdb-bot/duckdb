@@ -14,8 +14,8 @@ using duckdb::QueryResult;
 using duckdb::QueryResultState;
 using duckdb::Value;
 
-duckdb_state duckdb_pending_prepared_internal(duckdb_prepared_statement prepared_statement,
-                                              duckdb_pending_result *out_result, bool allow_streaming) {
+static duckdb_state duckdb_pending_prepared_internal(duckdb_prepared_statement prepared_statement,
+                                                     duckdb_pending_result *out_result, bool allow_streaming) {
 	if (!prepared_statement || !out_result) {
 		return DuckDBError;
 	}

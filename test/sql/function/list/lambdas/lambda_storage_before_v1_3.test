@@ -1,0 +1,162 @@
+# name: test/sql/function/list/lambdas/lambda_storage_before_v1_3.test
+# description: A lambda read from storage that kept no syntax type, as storage before v1.3.0, is not reported as an arrow
+# group: [lambdas]
+
+# logging does not survive the forced restarts
+require skip_reload
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_v1_0.db' AS v10 (STORAGE_VERSION 'v1.0.0')
+
+statement ok
+CREATE MACRO v10.add_one(l) AS list_transform(l, lambda x: x + 1)
+
+statement ok
+CREATE VIEW v10.v AS SELECT list_transform([1, 2], lambda x: x + 1) AS r
+
+statement ok
+CREATE TABLE v10.t(k INTEGER, l INTEGER[] DEFAULT list_transform([1, 2], lambda x: 7))
+
+statement ok
+DETACH v10
+
+statement ok
+SET enable_logging = true
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_v1_0.db' AS v10
+
+# the macro, the view and the default bind without a warning
+query I
+SELECT v10.add_one([1, 2])
+----
+[2, 3]
+
+query I
+SELECT r FROM v10.v
+----
+[2, 3]
+
+statement ok
+INSERT INTO v10.t(k) VALUES (1)
+
+query II
+SELECT * FROM v10.t
+----
+1	[7, 7]
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE log_level = 'WARNING' AND starts_with(message, 'Deprecated lambda arrow')
+----
+0
+
+# from here on a warning is an error
+statement ok
+SET warnings_as_errors = true
+
+query I
+SELECT v10.add_one([1, 2])
+----
+[2, 3]
+
+# a copy into a database that keeps the syntax type, after its checkpoint and reopening
+statement ok
+ATTACH '{TEST_DIR}/lambda_copy_v1_3.db' AS copied (STORAGE_VERSION 'v1.3.0')
+
+statement ok
+COPY FROM DATABASE v10 TO copied
+
+statement ok
+CHECKPOINT copied
+
+statement ok
+DETACH copied
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_copy_v1_3.db' AS copied
+
+query I
+SELECT copied.add_one([1, 2])
+----
+[2, 3]
+
+query I
+SELECT r FROM copied.v
+----
+[2, 3]
+
+statement ok
+INSERT INTO copied.t(k) VALUES (2)
+
+# the file itself with a raised storage version, also after its catalog is written again
+statement ok
+DETACH v10
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_v1_0.db' AS v10 (STORAGE_VERSION 'v1.3.0')
+
+query I
+SELECT v10.add_one([1, 2])
+----
+[2, 3]
+
+statement ok
+CREATE TABLE v10.written_again(i INTEGER)
+
+statement ok
+CHECKPOINT v10
+
+statement ok
+DETACH v10
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_v1_0.db' AS v10
+
+query I
+SELECT v10.add_one([1, 2])
+----
+[2, 3]
+
+query I
+SELECT r FROM v10.v
+----
+[2, 3]
+
+statement ok
+SET warnings_as_errors = false
+
+# a lambda replayed from the write-ahead log
+statement ok
+ATTACH '{TEST_DIR}/lambda_wal_v1_0.db' AS wal10 (STORAGE_VERSION 'v1.0.0')
+
+statement ok
+SET checkpoint_threshold = '10GB'
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+CREATE VIEW wal10.v AS SELECT list_transform([1, 2], lambda x: x + 1) AS r
+
+restart
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/lambda_wal_v1_0.db.wal')
+----
+1
+
+statement ok
+SET enable_logging = true
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_wal_v1_0.db' AS wal10
+
+query I
+SELECT r FROM wal10.v
+----
+[2, 3]
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE log_level = 'WARNING' AND starts_with(message, 'Deprecated lambda arrow')
+----
+0

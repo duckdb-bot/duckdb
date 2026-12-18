@@ -1,0 +1,130 @@
+# name: test/sql/copy/csv/csv_nested_cast_inner_value.test
+# description: Reads of a nested column with an inner value that does not convert, for which the cast marks no row
+# group: [csv]
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{''a'': 1}'), ('{''a'': x}'), ('{''a'': 3}'))) TO '{TEST_DIR}/nested_inner_struct.csv' (HEADER false, DELIMITER '|');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('[1, 2, 3]'), ('[1, x, 3]'), ('[4, 5, 6]'))) TO '{TEST_DIR}/nested_inner_array.csv' (HEADER false, DELIMITER '|');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{k1=1}'), ('{k1=x}'), ('{k1=3}'))) TO '{TEST_DIR}/nested_inner_map.csv' (HEADER false, DELIMITER '|');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{''a'': 1}'), ('{''a'': x}'), ('oops'), ('{''a'': 4}'))) TO '{TEST_DIR}/nested_inner_mixed.csv' (HEADER false, DELIMITER '|');
+
+statement ok
+COPY (SELECT CASE WHEN i = 3000 THEN '{''a'': x}' ELSE '{''a'': ' || i || '}' END FROM range(1, 5001) t(i)) TO '{TEST_DIR}/nested_inner_large.csv' (HEADER false, DELIMITER '|');
+
+statement ok
+CREATE TABLE nested_target (v STRUCT(a BIGINT));
+
+# the cast marks no row for the inner value, so the error names the column, the file and the type, and no line
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_inner_struct.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|');
+----
+<REGEX>:Conversion Error: Could not convert column "v" of file "[^"]*nested_inner_struct\.csv" to 'STRUCT\(a BIGINT\)': Could not convert string 'x' to INT64.*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_inner_array.csv', columns = {'v': 'BIGINT[3]'}, header = false, auto_detect = false, delim = '|');
+----
+<REGEX>:Conversion Error: Could not convert column "v" of file "[^"]*nested_inner_array\.csv" to 'BIGINT\[3\]': Could not convert string 'x' to INT64.*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_inner_map.csv', columns = {'v': 'MAP(VARCHAR, BIGINT)'}, header = false, auto_detect = false, delim = '|');
+----
+<REGEX>:Conversion Error: Could not convert column "v" of file "[^"]*nested_inner_map\.csv" to 'MAP\(VARCHAR, BIGINT\)': Could not convert string 'x' to INT64.*
+
+# the inner value is alone in the second chunk of a larger file
+statement error
+SELECT count(*), count(v.a), sum(v.a) FROM read_csv('{TEST_DIR}/nested_inner_large.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|');
+----
+<REGEX>:Conversion Error: Could not convert column "v" of file "[^"]*nested_inner_large\.csv" to 'STRUCT\(a BIGINT\)'.*
+
+# FIXME: these reads should skip the line of the inner value and return the other rows, as a LIST column does
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_inner_struct.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|', ignore_errors = true);
+----
+<REGEX>:Conversion Error: Could not convert column "v" of file "[^"]*nested_inner_struct\.csv" to 'STRUCT\(a BIGINT\)'.*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_inner_array.csv', columns = {'v': 'BIGINT[3]'}, header = false, auto_detect = false, delim = '|', ignore_errors = true);
+----
+<REGEX>:Conversion Error: Could not convert column "v" of file "[^"]*nested_inner_array\.csv" to 'BIGINT\[3\]'.*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_inner_map.csv', columns = {'v': 'MAP(VARCHAR, BIGINT)'}, header = false, auto_detect = false, delim = '|', ignore_errors = true);
+----
+<REGEX>:Conversion Error: Could not convert column "v" of file "[^"]*nested_inner_map\.csv" to 'MAP\(VARCHAR, BIGINT\)'.*
+
+statement error
+SELECT count(*), count(v.a), sum(v.a) FROM read_csv('{TEST_DIR}/nested_inner_large.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|', ignore_errors = true);
+----
+<REGEX>:Conversion Error: Could not convert column "v" of file "[^"]*nested_inner_large\.csv" to 'STRUCT\(a BIGINT\)'.*
+
+# FIXME: the copy should skip the line of the inner value and load the other rows
+statement error
+COPY nested_target FROM '{TEST_DIR}/nested_inner_struct.csv' (HEADER false, AUTO_DETECT false, DELIMITER '|', IGNORE_ERRORS true);
+----
+<REGEX>:Conversion Error: Could not convert column "v" of file "[^"]*nested_inner_struct\.csv" to 'STRUCT\(a BIGINT\)'.*
+
+query I
+SELECT count(*) FROM nested_target;
+----
+0
+
+# a row that the cast marks is in the chunk of the inner value, so the line of that row is named
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_inner_mixed.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|');
+----
+<REGEX>:Conversion Error: CSV Error on Line: 3[^0-9].*Could not convert string "oops" to 'STRUCT\(a BIGINT\)'.*
+
+# FIXME: line 2 should be skipped as well, its inner value is returned as a NULL
+query I
+SELECT * FROM read_csv('{TEST_DIR}/nested_inner_mixed.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|', ignore_errors = true);
+----
+{'a': 1}
+{'a': NULL}
+{'a': 4}
+
+# FIXME: line 2 should be stored as a reject as well
+query I
+SELECT * FROM read_csv('{TEST_DIR}/nested_inner_mixed.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|', store_rejects = true);
+----
+{'a': 1}
+{'a': NULL}
+{'a': 4}
+
+query IIII
+SELECT line, column_idx, column_name, error_type FROM reject_errors;
+----
+3	1	v	CAST
+
+# FIXME: these reads should store the line of the inner value as a reject and return the other rows
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_inner_struct.csv', columns = {'v': 'STRUCT(a BIGINT)'}, header = false, auto_detect = false, delim = '|', store_rejects = true);
+----
+<REGEX>:Conversion Error: Could not convert column "v" of file "[^"]*nested_inner_struct\.csv" to 'STRUCT\(a BIGINT\)'.*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_inner_array.csv', columns = {'v': 'BIGINT[3]'}, header = false, auto_detect = false, delim = '|', store_rejects = true);
+----
+<REGEX>:Conversion Error: Could not convert column "v" of file "[^"]*nested_inner_array\.csv" to 'BIGINT\[3\]'.*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_inner_map.csv', columns = {'v': 'MAP(VARCHAR, BIGINT)'}, header = false, auto_detect = false, delim = '|', store_rejects = true);
+----
+<REGEX>:Conversion Error: Could not convert column "v" of file "[^"]*nested_inner_map\.csv" to 'MAP\(VARCHAR, BIGINT\)'.*
+
+# the reads that raised stored no reject
+query II
+SELECT (SELECT count(*) FROM reject_errors), (SELECT count(*) FROM reject_scans);
+----
+1	1
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;

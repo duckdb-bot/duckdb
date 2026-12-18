@@ -33,7 +33,10 @@ public:
 		this->bound_columns.clear();
 	}
 
-	static bool IsFunctionallyDependent(const unique_ptr<Expression> &expr, const vector<reference<Expression>> &deps);
+	//! Whether the expression is a function of the dependencies. When strict, a function of a dependency whose equal
+	//! values can differ, such as signed zeros, does not count, as it can tell equal values apart
+	static bool IsFunctionallyDependent(const unique_ptr<Expression> &expr, const vector<reference<Expression>> &deps,
+	                                    bool strict = true);
 
 	//! Binds a select list entry whose expression was moved into the GROUP BY clause (GroupBinder::ReplaceSelectRef).
 	//! The entry is a reference to that group

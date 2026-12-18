@@ -603,6 +603,80 @@ TEST_CASE("Test duckdb_parameter_name", "[capi]") {
 	}
 }
 
+TEST_CASE("Bind parameters whose numbers have gaps in the C API", "[capi]") {
+	CAPITester tester;
+	duckdb_prepared_statement stmt;
+	duckdb_result res;
+
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	SECTION("A statement whose only parameter is $2") {
+		REQUIRE(duckdb_prepare(tester.connection, "SELECT $2::BIGINT", &stmt) == DuckDBSuccess);
+		REQUIRE(duckdb_nparams(stmt) == 1);
+
+		idx_t index = 0;
+		REQUIRE(duckdb_bind_parameter_index(stmt, &index, "2") == DuckDBSuccess);
+		REQUIRE(index == 2);
+		REQUIRE(duckdb_bind_int64(stmt, index, 77) == DuckDBSuccess);
+		REQUIRE(duckdb_execute_prepared(stmt, &res) == DuckDBSuccess);
+		REQUIRE(duckdb_value_int64(&res, 0, 0) == 77);
+		duckdb_destroy_result(&res);
+
+		duckdb_destroy_prepare(&stmt);
+	}
+
+	SECTION("A number that the statement does not use is refused when it is bound") {
+		REQUIRE(duckdb_prepare(tester.connection, "SELECT $2::BIGINT", &stmt) == DuckDBSuccess);
+
+		REQUIRE(duckdb_bind_int64(stmt, 1, 77) == DuckDBError);
+		REQUIRE(string(duckdb_prepare_error(stmt))
+		            .find("Can not bind to parameter number 1, the statement has no "
+		                  "parameter with that number") != string::npos);
+		REQUIRE(duckdb_bind_null(stmt, 3) == DuckDBError);
+		REQUIRE(string(duckdb_prepare_error(stmt))
+		            .find("Can not bind to parameter number 3, statement only has 1 "
+		                  "parameter(s)") != string::npos);
+		REQUIRE(duckdb_bind_int64(stmt, 0, 77) == DuckDBError);
+
+		// The statement can still be bound and executed
+		REQUIRE(duckdb_bind_int64(stmt, 2, 5) == DuckDBSuccess);
+		REQUIRE(duckdb_execute_prepared(stmt, &res) == DuckDBSuccess);
+		REQUIRE(duckdb_value_int64(&res, 0, 0) == 5);
+		duckdb_destroy_result(&res);
+
+		REQUIRE(duckdb_bind_null(stmt, 2) == DuckDBSuccess);
+		REQUIRE(duckdb_execute_prepared(stmt, &res) == DuckDBSuccess);
+		REQUIRE(duckdb_value_is_null(&res, 0, 0));
+		duckdb_destroy_result(&res);
+
+		duckdb_destroy_prepare(&stmt);
+	}
+
+	SECTION("Two numbers with a gap between them") {
+		REQUIRE(duckdb_prepare(tester.connection, "SELECT $1::BIGINT + $3::BIGINT", &stmt) == DuckDBSuccess);
+		REQUIRE(duckdb_nparams(stmt) == 2);
+
+		REQUIRE(duckdb_bind_int64(stmt, 1, 40) == DuckDBSuccess);
+		REQUIRE(duckdb_bind_int64(stmt, 2, 1000) == DuckDBError);
+		auto value = duckdb_create_int64(2);
+		REQUIRE(duckdb_bind_value(stmt, 3, value) == DuckDBSuccess);
+		duckdb_destroy_value(&value);
+		REQUIRE(duckdb_execute_prepared(stmt, &res) == DuckDBSuccess);
+		REQUIRE(duckdb_value_int64(&res, 0, 0) == 42);
+		duckdb_destroy_result(&res);
+
+		// Bindings can be cleared and set again
+		REQUIRE(duckdb_clear_bindings(stmt) == DuckDBSuccess);
+		REQUIRE(duckdb_bind_int64(stmt, 3, 1) == DuckDBSuccess);
+		REQUIRE(duckdb_bind_int64(stmt, 1, 1) == DuckDBSuccess);
+		REQUIRE(duckdb_execute_prepared(stmt, &res) == DuckDBSuccess);
+		REQUIRE(duckdb_value_int64(&res, 0, 0) == 2);
+		duckdb_destroy_result(&res);
+
+		duckdb_destroy_prepare(&stmt);
+	}
+}
+
 TEST_CASE("Prepared streaming result", "[capi]") {
 	CAPITester tester;
 

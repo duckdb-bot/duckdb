@@ -1,0 +1,204 @@
+# name: test/sql/copy/copy_option_wide_decimal.test
+# description: A decimal literal wider than 38 digits in an option list is a DOUBLE, also in a stored COPY
+# group: [copy]
+
+load {TEST_DIR}/copy_option_wide_decimal.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint='1TB'
+
+# the macro drops its argument, so the COPY in the subquery is stored with the view and never bound or run
+statement ok
+CREATE MACRO keep_one(x) AS 1;
+
+statement ok
+CREATE VIEW wide AS SELECT keep_one((WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, some_option 123456789012345678901234567890123456789.0)) SELECT 1)) AS x;
+
+statement ok
+CREATE VIEW wide_negative AS SELECT keep_one((WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, some_option -123456789012345678901234567890123456789.0)) SELECT 1)) AS x;
+
+# digit separators are not part of the number
+statement ok
+CREATE VIEW wide_separators AS SELECT keep_one((WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, some_option 12_345_678_901_234_567_890_123_456_789_012_345_678.5)) SELECT 1)) AS x;
+
+# a literal of 38 digits is a decimal for every engine and stays exact
+statement ok
+CREATE VIEW exact AS SELECT keep_one((WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, some_option 1234567890123456789012345678901234567.8)) SELECT 1)) AS x;
+
+statement ok
+CREATE VIEW narrow AS SELECT keep_one((WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, some_option 1.5)) SELECT 1)) AS x;
+
+statement ok
+CREATE VIEW text_option AS SELECT keep_one((WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, some_option '123456789012345678901234567890123456789.0')) SELECT 1)) AS x;
+
+# a macro body stores the COPY as well, and a zero keeps the sign it is written with
+statement ok
+CREATE MACRO negative_zero_option() AS keep_one((WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, some_option -0.0000000000000000000000000000000000000000)) SELECT 1));
+
+# a statement trigger stores the COPY of its body without a macro
+statement ok
+CREATE TABLE trigger_table (s INTEGER);
+
+statement ok
+CREATE TABLE trigger_log (note VARCHAR);
+
+statement ok
+CREATE TRIGGER wide_trigger AFTER INSERT ON trigger_table FOR EACH STATEMENT WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, ROW_GROUP_SIZE 100000.000000000000000000000000000000000)) INSERT INTO trigger_log SELECT 'fired';
+
+statement ok
+CREATE TRIGGER exact_trigger AFTER DELETE ON trigger_table FOR EACH STATEMENT WITH c AS (COPY (SELECT 1 AS x) TO '{TEST_DIR}/copy_option_wide_decimal.csv' (FORMAT csv, ROW_GROUP_SIZE 100000.00000000000000000000000000000000)) INSERT INTO trigger_log SELECT 'fired';
+
+query II
+SELECT view_name, regexp_extract(sql, '"some_option" (.*) \)\) SELECT', 1) FROM duckdb_views() WHERE NOT internal ORDER BY view_name
+----
+exact	1234567890123456789012345678901234567.8
+narrow	1.5
+text_option	'123456789012345678901234567890123456789.0'
+wide	1.2345678901234568e+38
+wide_negative	-1.2345678901234568e+38
+wide_separators	1.2345678901234568e+37
+
+query II
+SELECT trigger_name, regexp_extract(sql, '"row_group_size" (.*) \)\) INSERT', 1) FROM duckdb_triggers() ORDER BY trigger_name
+----
+exact_trigger	100000.00000000000000000000000000000000
+wide_trigger	100000.0
+
+# a DOUBLE negative zero is written as a cast
+query I
+SELECT regexp_extract(macro_definition, '"some_option" (?:CAST\()?''(-?0\.0)''', 1) FROM duckdb_functions() WHERE function_name = 'negative_zero_option'
+----
+-0.0
+
+# the options are read back from the WAL
+restart
+
+query II
+SELECT view_name, regexp_extract(sql, '"some_option" (.*) \)\) SELECT', 1) FROM duckdb_views() WHERE NOT internal ORDER BY view_name
+----
+exact	1234567890123456789012345678901234567.8
+narrow	1.5
+text_option	'123456789012345678901234567890123456789.0'
+wide	1.2345678901234568e+38
+wide_negative	-1.2345678901234568e+38
+wide_separators	1.2345678901234568e+37
+
+query II
+SELECT trigger_name, regexp_extract(sql, '"row_group_size" (.*) \)\) INSERT', 1) FROM duckdb_triggers() ORDER BY trigger_name
+----
+exact_trigger	100000.00000000000000000000000000000000
+wide_trigger	100000.0
+
+query I
+SELECT regexp_extract(macro_definition, '"some_option" (?:CAST\()?''(-?0\.0)''', 1) FROM duckdb_functions() WHERE function_name = 'negative_zero_option'
+----
+-0.0
+
+# and from the checkpointed catalog
+statement ok
+CHECKPOINT
+
+restart
+
+query II
+SELECT view_name, regexp_extract(sql, '"some_option" (.*) \)\) SELECT', 1) FROM duckdb_views() WHERE NOT internal ORDER BY view_name
+----
+exact	1234567890123456789012345678901234567.8
+narrow	1.5
+text_option	'123456789012345678901234567890123456789.0'
+wide	1.2345678901234568e+38
+wide_negative	-1.2345678901234568e+38
+wide_separators	1.2345678901234568e+37
+
+query II
+SELECT trigger_name, regexp_extract(sql, '"row_group_size" (.*) \)\) INSERT', 1) FROM duckdb_triggers() ORDER BY trigger_name
+----
+exact_trigger	100000.00000000000000000000000000000000
+wide_trigger	100000.0
+
+query I
+SELECT regexp_extract(macro_definition, '"some_option" (?:CAST\()?''(-?0\.0)''', 1) FROM duckdb_functions() WHERE function_name = 'negative_zero_option'
+----
+-0.0
+
+query I
+SELECT x FROM wide
+----
+1
+
+# the other statements with such an option list read the same DOUBLE
+
+# COPY FROM rounds the DOUBLE to its integer option, which is 3.5 for this number
+statement ok
+COPY (SELECT range AS a FROM range(6)) TO '{TEST_DIR}/copy_option_wide_decimal_rows.csv' (FORMAT csv, HEADER false);
+
+statement ok
+CREATE TABLE skipped (a INTEGER);
+
+statement ok
+COPY skipped FROM '{TEST_DIR}/copy_option_wide_decimal_rows.csv' (FORMAT csv, HEADER false, SKIP 3.49999999999999999999999999999999999999);
+
+query II
+SELECT count(*), min(a) FROM skipped
+----
+2	4
+
+# EXPORT DATABASE hands its options to COPY
+statement error
+EXPORT DATABASE '{TEST_DIR}/copy_option_wide_decimal_export' (FORMAT csv, DELIMITER 12345678901234567890123456789012345678.9);
+----
+the argument "1.2345678901234568e+37" of type DOUBLE could not be cast as this type
+
+# ATTACH and CONNECT name the value of an option they refuse
+statement error
+ATTACH '{TEST_DIR}/copy_option_wide_decimal_attach.db' AS attached (STORAGE_VERSION 12345678901234567890123456789012345678.9);
+----
+The version string '1.2345678901234568e+37' is not a known DuckDB version
+
+statement error
+CONNECT '{TEST_DIR}/copy_option_wide_decimal_attach.db' (STORAGE_VERSION 12345678901234567890123456789012345678.9);
+----
+The version string '1.2345678901234568e+37' is not a known DuckDB version
+
+# a temporary secret and a resource type do not survive a restart of the database
+require skip_reload
+
+# a secret keeps the text of the value, and a zero the sign it is written with
+statement ok
+CREATE SECRET wide_secret (TYPE http, HTTP_PROXY 12345678901234567890123456789012345678.9);
+
+statement ok
+CREATE SECRET negative_zero_secret (TYPE http, HTTP_PROXY -0.0000000000000000000000000000000000000000);
+
+query II
+SELECT name, regexp_extract(secret_string, 'http_proxy=([^;]*)', 1) FROM duckdb_secrets() ORDER BY name
+----
+negative_zero_secret	-0.0
+wide_secret	1.2345678901234568e+37
+
+# the create function of an external resource gets the text of the value
+statement ok
+CREATE MACRO resource_create(p) AS TABLE SELECT p AS handle;
+
+statement ok
+CREATE MACRO resource_status(h) AS TABLE SELECT 'ready' AS state, MAP {'uri': '{TEST_DIR}/copy_option_wide_decimal_resource.db', 'attached_db_type': 'duckdb'} AS result;
+
+statement ok
+CREATE MACRO resource_destroy(h) AS TABLE SELECT 'gone' AS status;
+
+statement ok
+CALL register_external_resource_type('copy_option@local', kind := 'catalog', create_function := 'resource_create', status_function := 'resource_status', destroy_function := 'resource_destroy');
+
+statement ok
+CREATE EXTERNAL RESOURCE 'copy_option@local' AS wide_resource (some_param 12345678901234567890123456789012345678.9);
+
+query I
+SELECT handle FROM duckdb_external_resources() WHERE name = 'wide_resource'
+----
+{some_param=1.2345678901234568e+37}
+
+statement ok
+DESTROY EXTERNAL RESOURCE wide_resource;

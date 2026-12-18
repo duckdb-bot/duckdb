@@ -1,0 +1,442 @@
+# name: test/sql/copy/csv/sniffer_quotes_with_comment_lines.test
+# description: Quoted values are detected in a file with comment lines as in a file without them
+# group: [csv]
+
+# a comment line behind the first row, the quotes are taken off the values
+statement ok
+COPY (
+	SELECT line FROM (VALUES (1, '1,"a b"'), (2, '# a note'), (3, '2,"c d"'), (4, '3,"e f"')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_quotes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_quotes.csv') ORDER BY column0;
+----
+1	a b
+2	c d
+3	e f
+
+query II
+SELECT Quote, Comment FROM sniff_csv('{TEST_DIR}/comment_quotes.csv');
+----
+"	#
+
+# a quoted value that holds the delimiter stays one value
+statement ok
+COPY (
+	SELECT line FROM (VALUES (1, '1,"a, b"'), (2, '# a note'), (3, '2,"c, d"'), (4, '3,"e, f"')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_quoted_delimiter.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_quoted_delimiter.csv') ORDER BY column0;
+----
+1	a, b
+2	c, d
+3	e, f
+
+# a file that ends just inside the first chunk
+statement ok
+COPY (
+	SELECT CASE WHEN i = 1 THEN '# a note' ELSE i::VARCHAR || ',"a b"' END AS line FROM range(2047) t(i) ORDER BY i
+) TO '{TEST_DIR}/comment_quotes_2047.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/comment_quotes_2047.csv');
+----
+2046	2046	a b
+
+# apostrophes, doubled quotes, empty quoted values, a header line and a comment in the last line
+statement ok
+COPY (
+	SELECT line FROM (VALUES (1, '1,''a b'''), (2, '# a note'), (3, '2,''c d''')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_apostrophes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_apostrophes.csv') ORDER BY column0;
+----
+1	a b
+2	c d
+
+statement ok
+COPY (
+	SELECT line FROM (VALUES (1, '1,"c ""d"" e"'), (2, '# a note'), (3, '2,"f ""g"" h"')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_doubled_quotes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_doubled_quotes.csv') ORDER BY column0;
+----
+1	c "d" e
+2	f "g" h
+
+statement ok
+COPY (
+	SELECT line FROM (VALUES (1, '1,""'), (2, '# a note'), (3, '2,"x"'), (4, '3,""')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_empty_quotes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_empty_quotes.csv') ORDER BY column0;
+----
+1	NULL
+2	x
+3	NULL
+
+statement ok
+COPY (
+	SELECT line FROM (VALUES (1, 'id,name'), (2, '1,"a b"'), (3, '# a note'), (4, '2,"c d"')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_header.csv') ORDER BY id;
+----
+1	a b
+2	c d
+
+statement ok
+COPY (
+	SELECT line FROM (VALUES (1, '1,"a b"'), (2, '2,"c d"'), (3, '3,"e f"'), (4, '# a note')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_last_line.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_last_line.csv') ORDER BY column0;
+----
+1	a b
+2	c d
+3	e f
+
+# two delimiters that split the lines alike, the quoted value decides with a comment line as it does without one
+statement ok
+COPY (
+	SELECT line FROM (VALUES (1, '1;"Doe, John"'), (2, '# a note'), (3, '2;"Roe, Jane"')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_tied_delimiters.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_tied_delimiters.csv') ORDER BY column0;
+----
+1	Doe, John
+2	Roe, Jane
+
+# a long file with a comment line in front of its first row and one behind it keeps every row
+statement ok
+COPY (
+	SELECT line FROM (
+		SELECT -1.0 AS k, '# a note' AS line UNION ALL SELECT 0.5, '# another note'
+		UNION ALL SELECT i::DOUBLE, i::VARCHAR || ',"a b"' FROM range(2048) t(i)
+	) ORDER BY k
+) TO '{TEST_DIR}/comment_first_line.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), min(column1) FROM read_csv('{TEST_DIR}/comment_first_line.csv');
+----
+2048	0	a b
+
+query III
+SELECT Quote, Comment, SkipRows FROM sniff_csv('{TEST_DIR}/comment_first_line.csv');
+----
+"	#	0
+
+# the same file with the comment character given
+statement ok
+COPY (
+	SELECT line FROM (
+		SELECT -1.0 AS k, '# a note' AS line UNION ALL SELECT 0.5, '# another note'
+		UNION ALL SELECT i::DOUBLE, i::VARCHAR || ',"a b"' FROM range(2048) t(i)
+	) ORDER BY k
+) TO '{TEST_DIR}/comment_given_first_line.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), min(column1) FROM read_csv('{TEST_DIR}/comment_given_first_line.csv', comment = '#');
+----
+2048	0	a b
+
+query III
+SELECT Quote, Comment, SkipRows FROM sniff_csv('{TEST_DIR}/comment_given_first_line.csv', comment = '#');
+----
+"	#	0
+
+# lines to skip in front of the first row keep their count without the comment lines among them
+statement ok
+COPY (
+	SELECT line FROM (
+		SELECT k, line FROM (VALUES (-10, ''), (-9, 'note'), (-8, '# lead'), (-7, ''), (-6, '# lead2')) p(k, line)
+		UNION ALL SELECT i, i::VARCHAR || ',"a b"' FROM range(2048) t(i)
+	) ORDER BY k
+) TO '{TEST_DIR}/comment_mixed_prefix.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), min(column1) FROM read_csv('{TEST_DIR}/comment_mixed_prefix.csv', comment = '#');
+----
+2048	0	a b
+
+query III
+SELECT Quote, Comment, SkipRows FROM sniff_csv('{TEST_DIR}/comment_mixed_prefix.csv', comment = '#');
+----
+"	#	3
+
+# a comment character inside a quoted value is part of the value
+statement ok
+COPY (
+	SELECT line FROM (VALUES (0, '1,"a#b"'), (1, '# note'), (2, '2,"c#d"')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_character_quoted.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_character_quoted.csv') ORDER BY column0;
+----
+1	a#b
+2	c#d
+
+# a comment behind a quoted value, in the first row too, is no line to skip when the comment character is given
+statement ok
+COPY (
+	SELECT i::VARCHAR || ',"a b"' || CASE WHEN i % 3 = 0 THEN ' # tail' ELSE '' END AS line FROM range(2048) t(i) ORDER BY i
+) TO '{TEST_DIR}/comment_behind_value.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT count(*), min(column0), min(column1), max(column1) FROM read_csv('{TEST_DIR}/comment_behind_value.csv', comment = '#');
+----
+2048	0	a b	a b
+
+query III
+SELECT Quote, Comment, SkipRows FROM sniff_csv('{TEST_DIR}/comment_behind_value.csv', comment = '#');
+----
+"	#	0
+
+# behind lines to skip that the user gave, the quotes are taken off the values as well
+statement ok
+COPY (
+	SELECT line FROM (VALUES (1, 'a title'), (2, '1,"a b"'), (3, '# a note'), (4, '2,"c d"'), (5, '3,"e f"')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_skip_given.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_skip_given.csv', skip = 1) ORDER BY column0;
+----
+1	a b
+2	c d
+3	e f
+
+query III
+SELECT Quote, Comment, SkipRows FROM sniff_csv('{TEST_DIR}/comment_skip_given.csv', skip = 1);
+----
+"	#	1
+
+# a line to skip that ends in a comment behind a quoted value is one of the lines that the user counted
+statement ok
+COPY (
+	SELECT line
+	FROM (VALUES (1, '"Report" # of 2026'), (2, '# a note'), (3, '1,"a b"'), (4, '2,"c d"'), (5, '3,"e f"')) t(i, line)
+	ORDER BY i
+) TO '{TEST_DIR}/comment_skip_quoted_title.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_skip_quoted_title.csv', skip = 1) ORDER BY column0;
+----
+1	a b
+2	c d
+3	e f
+
+query III
+SELECT Quote, Comment, SkipRows FROM sniff_csv('{TEST_DIR}/comment_skip_quoted_title.csv', skip = 1);
+----
+"	#	1
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_skip_quoted_title.csv', skip = 1, comment = '#') ORDER BY column0;
+----
+1	a b
+2	c d
+3	e f
+
+statement ok
+COPY (
+	SELECT line FROM (
+		SELECT -2.0 AS k, '"Report" # of 2026' AS line UNION ALL SELECT -1.0, '# a note'
+		UNION ALL SELECT i::DOUBLE, i::VARCHAR || ',"a b"' FROM range(1, 3001) t(i)
+	) ORDER BY k
+) TO '{TEST_DIR}/comment_skip_quoted_title_3000.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT count(*), min(column0), max(column0), min(column1)
+FROM read_csv('{TEST_DIR}/comment_skip_quoted_title_3000.csv', skip = 1);
+----
+3000	1	3000	a b
+
+query III
+SELECT Quote, Comment, SkipRows FROM sniff_csv('{TEST_DIR}/comment_skip_quoted_title_3000.csv', skip = 1);
+----
+"	#	1
+
+# so is the last of two lines to skip, with the comment directly behind the closing quote
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		VALUES (1, 'a title'), (2, '"Report"# of 2026'), (3, '# a "short" note'), (4, '1,"a b"'), (5, '2,"c d"'),
+		(6, '3,"e f"')
+	) t(i, line)
+	ORDER BY i
+) TO '{TEST_DIR}/comment_skip_two_lines.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_skip_two_lines.csv', skip = 2) ORDER BY column0;
+----
+1	a b
+2	c d
+3	e f
+
+# the lines to skip are counted the same way when the dialect is given and nothing is sniffed
+statement ok
+COPY (
+	SELECT line
+	FROM (VALUES (1, '"Report" # of 2026'), (2, 'second title'), (3, 'r1,1'), (4, '"x y",2'), (5, 'r3,3')) t(i, line)
+	ORDER BY i
+) TO '{TEST_DIR}/comment_skip_two_titles.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv(
+	'{TEST_DIR}/comment_skip_two_titles.csv', header = false, skip = 2, comment = '#', auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"'
+)
+ORDER BY n;
+----
+r1	1
+x y	2
+r3	3
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_skip_two_titles.csv', header = false, skip = 2, comment = '#') ORDER BY column1;
+----
+r1	1
+x y	2
+r3	3
+
+# one line to skip leaves the second title, which is no row of two values
+statement error
+SELECT s, n
+FROM read_csv(
+	'{TEST_DIR}/comment_skip_two_titles.csv', header = false, skip = 1, comment = '#', auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"'
+);
+----
+Expected Number of Columns: 2 Found: 1
+
+# a header that ends in a comment behind a quoted name is the one line that the reader passes over
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		VALUES (1, '"id","name" # the columns'), (2, '1,"a b"'), (3, '# a note'), (4, '# another note'), (5, '2,"c d"'),
+		(6, '3,"e f"')
+	) t(i, line)
+	ORDER BY i
+) TO '{TEST_DIR}/comment_header_quoted_names.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_header_quoted_names.csv') ORDER BY id;
+----
+1	a b
+2	c d
+3	e f
+
+query IIII
+SELECT Quote, Comment, SkipRows, HasHeader FROM sniff_csv('{TEST_DIR}/comment_header_quoted_names.csv');
+----
+"	#	0	true
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_header_quoted_names.csv', comment = '#') ORDER BY id;
+----
+1	a b
+2	c d
+3	e f
+
+# a quoted title with a comment that the sniffer left out of its lines to skip stays out, a header behind it is counted
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		VALUES (1, '"Report" # of 2026'), (2, 'second title'), (3, '1,"a b"'), (4, '# a note'), (5, '# another note'),
+		(6, '2,"c d"'), (7, '3,"e f"')
+	) t(i, line)
+	ORDER BY i
+) TO '{TEST_DIR}/comment_notes_quoted_title.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_notes_quoted_title.csv') ORDER BY column0;
+----
+1	a b
+2	c d
+3	e f
+
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		VALUES (1, '"Report" # of 2026'), (2, 'second title'), (3, '"id","name" # the columns'), (4, '1,"a b"'),
+		(5, '# a note'), (6, '# another note'), (7, '2,"c d"'), (8, '3,"e f"')
+	) t(i, line)
+	ORDER BY i
+) TO '{TEST_DIR}/comment_notes_quoted_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_notes_quoted_header.csv') ORDER BY id;
+----
+1	a b
+2	c d
+3	e f
+
+# a comment line in front of the first row alone is a line to skip
+statement ok
+COPY (
+	SELECT line FROM (VALUES (1, '# a note'), (2, '1,"a b"'), (3, '2,"c d"')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_only_first_line.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_only_first_line.csv') ORDER BY column0;
+----
+1	a b
+2	c d
+
+query III
+SELECT Quote, Comment, SkipRows FROM sniff_csv('{TEST_DIR}/comment_only_first_line.csv');
+----
+"	(empty)	1
+
+# values without quotes, and a quote character inside a value, stay as they are
+statement ok
+COPY (
+	SELECT line FROM (VALUES (1, '1,ab'), (2, '# a note'), (3, '2,5" pipe')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_no_quotes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_no_quotes.csv') ORDER BY column0;
+----
+1	ab
+2	5" pipe
+
+query II
+SELECT Quote, Comment FROM sniff_csv('{TEST_DIR}/comment_no_quotes.csv');
+----
+(empty)	#
+
+# lines that start with the comment character and split like the rows are rows, a quoted value does not change that
+statement ok
+COPY (
+	SELECT line FROM (VALUES (1, '#x,1'), (2, '"a, b",2'), (3, '#y,3')) t(i, line) ORDER BY i
+) TO '{TEST_DIR}/comment_character_rows.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column1, column0 FROM read_csv('{TEST_DIR}/comment_character_rows.csv') ORDER BY column1;
+----
+1	#x
+2	a, b
+3	#y
+
+# a long file with a comment line in its first chunk
+statement ok
+COPY (
+	SELECT CASE WHEN i = 1 THEN '# a note' ELSE i::VARCHAR || ',"a b"' END AS line FROM range(2049) t(i) ORDER BY i
+) TO '{TEST_DIR}/comment_quotes_2048.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/comment_quotes_2048.csv');
+----
+2048	2048	a b

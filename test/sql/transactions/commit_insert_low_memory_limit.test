@@ -1,0 +1,125 @@
+# name: test/sql/transactions/commit_insert_low_memory_limit.test
+# description: A commit whose append to an indexed table finds no buffer memory undoes the append and fails, instead of invalidating the database
+# group: [transactions]
+
+require block_size 262144
+
+# a statement that is verified first needs memory for that
+require no_alternative_verify
+
+# a restart before the next statement would replace an invalidated database
+require skip_reload
+
+# with smaller vectors another request is refused first, or the commit fits
+require vector_size 2048
+
+load {TEST_DIR}/commit_insert_low_memory_limit.db
+
+statement ok
+SET threads = 1
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+CREATE TABLE p (id BIGINT PRIMARY KEY, c0 VARCHAR, c1 VARCHAR, c2 VARCHAR, c3 VARCHAR)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO p SELECT i, repeat(md5(i::VARCHAR), 32), repeat(md5(i::VARCHAR), 32), repeat(md5(i::VARCHAR), 32), repeat(md5(i::VARCHAR), 32) FROM range(40000) r(i)
+
+# the append of the commit and the undo of that append both scan the inserted rows
+statement ok
+SET memory_limit = '4MB'
+
+statement error
+COMMIT
+----
+Failed to commit: failed to pin block
+
+statement ok
+SET memory_limit = '1GB'
+
+query I
+SELECT count(*) FROM p
+----
+0
+
+# no index entry of the failed commit is left behind
+statement ok
+INSERT INTO p SELECT i, 'a', 'b', 'c', 'd' FROM range(40000) r(i)
+
+query II
+SELECT count(*), sum(id) FROM p
+----
+40000	799980000
+
+statement ok
+CHECKPOINT
+
+restart
+
+query II
+SELECT count(*), sum(id) FROM p
+----
+40000	799980000
+
+# with more memory the append fails after it added rows to a row group that already had rows
+statement ok
+CREATE TABLE filled (id BIGINT PRIMARY KEY, c0 VARCHAR, c1 VARCHAR, c2 VARCHAR, c3 VARCHAR)
+
+statement ok
+INSERT INTO filled SELECT -i - 1, 'a', 'b', 'c', 'd' FROM range(10) r(i)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO filled SELECT i, repeat(md5(i::VARCHAR), 32), repeat(md5(i::VARCHAR), 32), repeat(md5(i::VARCHAR), 32), repeat(md5(i::VARCHAR), 32) FROM range(40000) r(i)
+
+statement ok
+SET memory_limit = '13MB'
+
+statement error
+COMMIT
+----
+<REGEX>:.*Failed to commit.*(could not allocate|failed to pin) block.*
+
+statement ok
+SET memory_limit = '1GB'
+
+# the rows and keys from before the commit are kept, those of the commit are gone
+query II
+SELECT count(*), sum(id) FROM filled
+----
+10	-55
+
+query II
+SELECT id, c0 FROM filled WHERE id = -5
+----
+-5	a
+
+statement error
+INSERT INTO filled VALUES (-5, 'e', 'f', 'g', 'h')
+----
+Duplicate key "id: -5" violates primary key constraint
+
+statement ok
+INSERT INTO filled SELECT i, 'a', 'b', 'c', 'd' FROM range(40000) r(i)
+
+query II
+SELECT count(*), sum(id) FROM filled
+----
+40010	799979945
+
+statement ok
+CHECKPOINT
+
+restart
+
+query II
+SELECT count(*), sum(id) FROM filled
+----
+40010	799979945

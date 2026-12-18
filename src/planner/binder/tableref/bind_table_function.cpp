@@ -460,7 +460,11 @@ BoundStatement Binder::BindTableFunction(TableFunction &function, vector<Value> 
 BoundStatement Binder::Bind(TableFunctionRef &ref) {
 	QueryErrorContext error_context(ref.query_location);
 
-	D_ASSERT(ref.function->GetExpressionType() == ExpressionType::FUNCTION);
+	if (ref.function->GetExpressionClass() != ExpressionClass::FUNCTION) {
+		// a stored reference can hold a call that the parser of an older version rewrote into another expression
+		throw BinderException(ref, "Expected a table function call, but found the expression \"%s\"",
+		                      ref.function->ToString());
+	}
 	auto &fexpr = ref.function->Cast<FunctionExpression>();
 
 	// fetch the function from the catalog. Resolve the qualification first: a leading component is the catalog when

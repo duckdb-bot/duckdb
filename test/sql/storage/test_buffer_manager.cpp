@@ -5,10 +5,14 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
+#include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/common/enums/memory_tag.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
+
+#include <thread>
 
 using namespace duckdb;
 
@@ -346,4 +350,83 @@ TEST_CASE("Test buffer allocator", "[storage][.]") {
 
 	allocator.FreeData(pointer, current_size);
 	CHECK(buffer_manager.GetUsedMemory() == 0);
+}
+
+TEST_CASE("A memory limit exemption lets its own thread go over the memory limit", "[storage]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+	// large enough to reach the memory accounting of the pool at once, whatever the block size is
+	const idx_t alloc_size = 1024 * 1024;
+
+	// one pinned buffer fits within the limit, a second one does not
+	auto first = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	auto limit = buffer_manager.GetUsedMemory() + alloc_size / 2;
+	buffer_manager.SetMemoryLimit(limit);
+	REQUIRE_THROWS_MATCHES(buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("could not allocate block")));
+	REQUIRE(!MemoryLimitExemption::IsActive());
+	{
+		MemoryLimitExemption exemption;
+		REQUIRE(MemoryLimitExemption::IsActive());
+		auto second = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+		REQUIRE(second.IsValid());
+		REQUIRE(buffer_manager.GetUsedMemory() > limit);
+		{
+			// exemptions nest
+			MemoryLimitExemption nested;
+		}
+		REQUIRE(MemoryLimitExemption::IsActive());
+#ifndef DUCKDB_NO_THREADS
+		// another thread is refused meanwhile
+		bool other_thread_exempt = true;
+		bool other_thread_refused = false;
+		std::thread other([&]() {
+			other_thread_exempt = MemoryLimitExemption::IsActive();
+			try {
+				buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+			} catch (std::exception &ex) {
+				other_thread_refused = ErrorData(ex).Type() == ExceptionType::OUT_OF_MEMORY;
+			}
+		});
+		other.join();
+		REQUIRE(!other_thread_exempt);
+		REQUIRE(other_thread_refused);
+#endif
+	}
+	REQUIRE(!MemoryLimitExemption::IsActive());
+	// the second buffer is gone and the limit holds again
+	REQUIRE(buffer_manager.GetUsedMemory() <= limit);
+	REQUIRE_THROWS_MATCHES(buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("could not allocate block")));
+}
+
+TEST_CASE("A memory limit exemption evicts before it goes over the memory limit", "[storage]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+	// large enough to reach the memory accounting of the pool at once, whatever the block size is
+	const idx_t alloc_size = 1024 * 1024;
+
+	// a pinned buffer and an unpinned one that eviction can destroy fit within the limit, a third one does not
+	auto pinned = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	auto unpinned = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, true);
+	auto evictable = unpinned.GetBlockHandle();
+	unpinned.Destroy();
+	auto limit = buffer_manager.GetUsedMemory() + alloc_size / 2;
+	buffer_manager.SetMemoryLimit(limit);
+	REQUIRE(evictable->GetMemory().GetState() == BlockState::BLOCK_LOADED);
+
+	MemoryLimitExemption exemption;
+	// the exempt request evicts the unpinned buffer and stays within the limit
+	auto third = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	REQUIRE(third.IsValid());
+	REQUIRE(evictable->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
+	REQUIRE(buffer_manager.GetUsedMemory() <= limit);
+	// nothing is left to evict, so the next request goes over the limit
+	auto fourth = buffer_manager.Allocate(MemoryTag::EXTENSION, alloc_size, false);
+	REQUIRE(fourth.IsValid());
+	REQUIRE(buffer_manager.GetUsedMemory() > limit);
 }

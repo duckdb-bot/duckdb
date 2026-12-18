@@ -1,0 +1,30 @@
+# name: test/sql/export/import_database_empty_load_path.test
+# description: IMPORT DATABASE with a COPY statement in load.sql whose path is empty
+# group: [export]
+
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+CREATE TABLE source.numbers AS SELECT range AS i FROM range(10);
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/import_empty_load_path' (FORMAT csv);
+
+statement ok
+COPY (SELECT 'COPY numbers FROM '''' (FORMAT csv, HEADER);') TO '{TEST_DIR}/import_empty_load_path/load.sql' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+ATTACH ':memory:' AS target;
+
+statement ok
+USE target;
+
+# the import puts every load path below its directory, so an empty path reads the csv files of that directory
+statement ok
+IMPORT DATABASE '{TEST_DIR}/import_empty_load_path';
+
+query II
+SELECT count(*), sum(i) FROM target.numbers;
+----
+10	45

@@ -1,0 +1,260 @@
+# name: test/sql/copy/parquet/parquet_hive_file_index.test
+# description: file_index is the index of the file in the file list, also when filters prune files
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (SELECT * FROM (VALUES (0, 10), (1, 20), (2, 30)) t(part, x)) TO '{TEST_DIR}/file_index_hive' (FORMAT PARQUET, PARTITION_BY (part));
+
+statement ok
+COPY (SELECT * FROM (VALUES (0, 10), (1, 20), (2, 30)) t(part, x)) TO '{TEST_DIR}/file_index_hive_csv' (FORMAT CSV, PARTITION_BY (part));
+
+query III
+SELECT file_index, part, x FROM read_parquet('{TEST_DIR}/file_index_hive/*/*.parquet', hive_partitioning = true) ORDER BY file_index
+----
+0	0	10
+1	1	20
+2	2	30
+
+query III
+SELECT file_index, part, x FROM read_parquet(['{TEST_DIR}/file_index_hive/part=0/*.parquet', '{TEST_DIR}/file_index_hive/part=1/*.parquet', '{TEST_DIR}/file_index_hive/part=2/*.parquet'], hive_partitioning = true) WHERE part = 1
+----
+1	1	20
+
+query II
+SELECT file_index, x FROM read_parquet('{TEST_DIR}/file_index_hive/*/*.parquet', hive_partitioning = true, filename = true) WHERE filename LIKE '%part=2%'
+----
+2	30
+
+query II
+SELECT file_index, x FROM read_parquet('{TEST_DIR}/file_index_hive/*/*.parquet', hive_partitioning = true) WHERE part = 1 AND file_index = 1
+----
+1	20
+
+query II
+SELECT file_index, x FROM read_parquet('{TEST_DIR}/file_index_hive/*/*.parquet', hive_partitioning = true) WHERE part >= 1 ORDER BY ALL
+----
+1	20
+2	30
+
+query II
+SELECT file_index, x FROM read_parquet(['{TEST_DIR}/file_index_hive/part=0/*.parquet', '{TEST_DIR}/file_index_hive/part=1/*.parquet', '{TEST_DIR}/file_index_hive/part=2/*.parquet'], hive_partitioning = true, union_by_name = true) WHERE part = 2
+----
+2	30
+
+query II
+SELECT file_index, x FROM read_parquet(['{TEST_DIR}/file_index_hive/part=0/*.parquet', '{TEST_DIR}/file_index_hive/part=1/*.parquet', '{TEST_DIR}/file_index_hive/part=1/*.parquet'], hive_partitioning = true) WHERE part = 1 ORDER BY ALL
+----
+1	20
+2	20
+
+query II
+SELECT file_index, x FROM read_csv(['{TEST_DIR}/file_index_hive_csv/part=0/*.csv', '{TEST_DIR}/file_index_hive_csv/part=1/*.csv', '{TEST_DIR}/file_index_hive_csv/part=2/*.csv'], hive_partitioning = true) WHERE part = 2
+----
+2	30
+
+query II
+SELECT file_index, parse_path(filename)[-2] FROM read_text('{TEST_DIR}/file_index_hive/*/*.parquet') WHERE part = 1
+----
+1	part=1
+
+query II
+SELECT file_index, parse_path(filename)[-2] FROM read_blob('{TEST_DIR}/file_index_hive/*/*.parquet') WHERE part = 2
+----
+2	part=2
+
+statement ok
+PREPARE file_index_of_part AS SELECT file_index FROM read_parquet('{TEST_DIR}/file_index_hive/*/*.parquet', hive_partitioning = true) WHERE part = $1;
+
+query I
+EXECUTE file_index_of_part(2);
+----
+2
+
+# files pruned by a join filter at run time, after a filter pruned files when binding
+statement ok
+SET disabled_optimizers = 'statistics_propagation,join_order,build_side_probe_side';
+
+statement ok
+CREATE TABLE selected AS SELECT 2 AS part;
+
+query III
+SELECT file_index, part, x FROM read_parquet('{TEST_DIR}/file_index_hive/*/*.parquet', hive_partitioning = true) JOIN selected USING (part) WHERE part >= 1
+----
+2	2	30
+
+# a top-n joins two scans of the same files on file_index and file_row_number
+# a join filter on the partition column prunes the files of one of them at run time
+statement ok
+COPY (SELECT * FROM (VALUES (0, 10), (0, 1), (1, 2), (1, 20)) t(part, x)) TO '{TEST_DIR}/file_index_top_n' (FORMAT PARQUET, PARTITION_BY (part));
+
+statement ok
+CREATE TABLE one AS SELECT 1 AS part;
+
+query II
+SELECT part, x FROM read_parquet('{TEST_DIR}/file_index_top_n/*/*.parquet', hive_partitioning = true) ORDER BY x DESC LIMIT 2
+----
+1	20
+0	10
+
+query II
+SELECT * FROM (SELECT part, x FROM read_parquet('{TEST_DIR}/file_index_top_n/*/*.parquet', hive_partitioning = true) ORDER BY x DESC LIMIT 2) t JOIN one USING (part)
+----
+1	20
+
+# four files of 1000 rows, the best row of part p is x = 100 + p
+statement ok
+COPY (SELECT (i // 1000)::INTEGER AS part, (i % 1000)::INTEGER AS x, (CASE WHEN i % 1000 = 100 + i // 1000 THEN 1000000 + i // 1000 ELSE i % 1000 END)::INTEGER AS score, 'v' || (i % 1000) AS s FROM range(4000) t(i)) TO '{TEST_DIR}/file_index_parts' (FORMAT PARQUET, PARTITION_BY (part));
+
+statement ok
+CREATE TABLE one_part AS SELECT 3 AS part;
+
+statement ok
+CREATE TABLE two_parts AS SELECT * FROM (VALUES (2), (3)) t(part);
+
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', hive_partitioning = true) ORDER BY score DESC LIMIT 3) t JOIN two_parts USING (part) ORDER BY ALL
+----
+2	102	1000002	v102
+3	103	1000003	v103
+
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', hive_partitioning = true) ORDER BY score DESC LIMIT 3) t JOIN one_part USING (part) ORDER BY ALL
+----
+3	103	1000003	v103
+
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', hive_partitioning = true) ORDER BY score DESC LIMIT 3) t WHERE part IN (SELECT part FROM two_parts) ORDER BY ALL
+----
+2	102	1000002	v102
+3	103	1000003	v103
+
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', hive_partitioning = true) ORDER BY score DESC LIMIT 3) t SEMI JOIN two_parts USING (part) ORDER BY ALL
+----
+2	102	1000002	v102
+3	103	1000003	v103
+
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', hive_partitioning = true) ORDER BY score DESC LIMIT 3) t WHERE part = (SELECT max(part) FROM two_parts) ORDER BY ALL
+----
+3	103	1000003	v103
+
+# an offset, and limits without an order
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', hive_partitioning = true) ORDER BY score DESC LIMIT 3 OFFSET 1) t JOIN two_parts USING (part) ORDER BY ALL
+----
+2	102	1000002	v102
+
+query II
+SELECT part, count(*) FROM (SELECT part, x, score, s FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', hive_partitioning = true) LIMIT 3 OFFSET 2500) t JOIN two_parts USING (part) GROUP BY ALL
+----
+2	3
+
+query I
+SELECT count(*) FROM (SELECT part, x, score, s FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', hive_partitioning = true) LIMIT 100) t JOIN two_parts USING (part)
+----
+0
+
+# a top-n written as a window, over all rows and within each part
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', hive_partitioning = true) QUALIFY row_number() OVER (ORDER BY score DESC) <= 3) t JOIN two_parts USING (part) ORDER BY ALL
+----
+2	102	1000002	v102
+3	103	1000003	v103
+
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', hive_partitioning = true) QUALIFY row_number() OVER (PARTITION BY part ORDER BY score DESC) <= 1) t JOIN two_parts USING (part) ORDER BY ALL
+----
+2	102	1000002	v102
+3	103	1000003	v103
+
+# other ways to name the files
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM read_parquet(['{TEST_DIR}/file_index_parts/part=0/*.parquet', '{TEST_DIR}/file_index_parts/part=1/*.parquet', '{TEST_DIR}/file_index_parts/part=2/*.parquet', '{TEST_DIR}/file_index_parts/part=3/*.parquet'], hive_partitioning = true) ORDER BY score DESC LIMIT 3) t JOIN two_parts USING (part) ORDER BY ALL
+----
+2	102	1000002	v102
+3	103	1000003	v103
+
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', hive_partitioning = true, union_by_name = true) ORDER BY score DESC LIMIT 3) t JOIN two_parts USING (part) ORDER BY ALL
+----
+2	102	1000002	v102
+3	103	1000003	v103
+
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM read_parquet(['{TEST_DIR}/file_index_parts/part=0/*.parquet', '{TEST_DIR}/file_index_parts/part=1/*.parquet', '{TEST_DIR}/file_index_parts/part=2/*.parquet', '{TEST_DIR}/file_index_parts/part=3/*.parquet', '{TEST_DIR}/file_index_parts/part=3/*.parquet'], hive_partitioning = true) ORDER BY score DESC LIMIT 3) t JOIN two_parts USING (part) ORDER BY ALL
+----
+2	102	1000002	v102
+3	103	1000003	v103
+3	103	1000003	v103
+
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM '{TEST_DIR}/file_index_parts/*/*.parquet' ORDER BY score DESC LIMIT 3) t JOIN two_parts USING (part) ORDER BY ALL
+----
+2	102	1000002	v102
+3	103	1000003	v103
+
+statement ok
+CREATE VIEW parts_view AS SELECT * FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', hive_partitioning = true);
+
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM parts_view ORDER BY score DESC LIMIT 3) t JOIN two_parts USING (part) ORDER BY ALL
+----
+2	102	1000002	v102
+3	103	1000003	v103
+
+# a join on filename
+statement ok
+CREATE TABLE two_files AS SELECT DISTINCT filename FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', filename = true, hive_partitioning = false) WHERE parse_path(filename)[-2] IN ('part=2', 'part=3');
+
+query IIII
+SELECT parse_path(filename)[-2], x, score, s FROM (SELECT x, score, s, filename FROM read_parquet('{TEST_DIR}/file_index_parts/*/*.parquet', filename = true, hive_partitioning = false) ORDER BY score DESC LIMIT 3) t JOIN two_files USING (filename) ORDER BY ALL
+----
+part=2	102	1000002	v102
+part=3	103	1000003	v103
+
+# database files in hive directories, which the partitioned COPY creates
+statement ok
+COPY (SELECT range AS part, 0 AS v FROM range(4)) TO '{TEST_DIR}/file_index_db' (FORMAT CSV, PARTITION_BY (part));
+
+loop p 0 4
+
+statement ok
+ATTACH '{TEST_DIR}/file_index_db/part={p}/t.db' AS file_index_db;
+
+statement ok
+CREATE TABLE file_index_db.t AS SELECT i::INTEGER AS x, (CASE WHEN i = 100 + {p} THEN 1000000 + {p} ELSE i END)::INTEGER AS score, 'v' || i AS s FROM range(1000) r(i);
+
+statement ok
+DETACH file_index_db;
+
+endloop
+
+query IIII
+SELECT * FROM (SELECT part, x, score, s FROM read_duckdb('{TEST_DIR}/file_index_db/*/*.db', hive_partitioning = true) ORDER BY score DESC LIMIT 3) t JOIN two_parts USING (part) ORDER BY ALL
+----
+2	102	1000002	v102
+3	103	1000003	v103
+
+# rejects of scans that pruned files keep their own file ids
+# the first scan lists only part=0 and part=1 so that it stores the same reject with and without pruning
+statement ok
+COPY (SELECT * FROM (VALUES (0, '1'), (1, 'x'), (2, 'y')) t(part, v)) TO '{TEST_DIR}/file_index_rejects' (FORMAT CSV, PARTITION_BY (part));
+
+query II
+EXPLAIN SELECT part, v FROM read_csv(['{TEST_DIR}/file_index_rejects/part=0/*.csv', '{TEST_DIR}/file_index_rejects/part=1/*.csv'], hive_partitioning = true, types = {'v': 'INTEGER'}, store_rejects = true) WHERE part = 1
+----
+physical_plan	<REGEX>:.*File Filters:.*part = 1.*Scanning Files:.*1/2.*
+
+query II
+SELECT part, v FROM read_csv(['{TEST_DIR}/file_index_rejects/part=0/*.csv', '{TEST_DIR}/file_index_rejects/part=1/*.csv'], hive_partitioning = true, types = {'v': 'INTEGER'}, store_rejects = true) WHERE part = 1
+UNION ALL
+SELECT part, v FROM read_csv('{TEST_DIR}/file_index_rejects/part=2/*.csv', hive_partitioning = true, types = {'v': 'INTEGER'}, store_rejects = true)
+----
+
+query II
+SELECT count(*), list(parse_path(s.file_path)[-2] ORDER BY s.file_path) FROM reject_errors e JOIN reject_scans s USING (scan_id, file_id)
+----
+2	['part=1', 'part=2']

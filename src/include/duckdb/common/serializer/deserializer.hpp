@@ -75,6 +75,11 @@ public:
 		}
 	}
 
+	//! Whether a column reference with an empty name may be reconstructed. Without a policy it may.
+	bool AllowsEmptyColumnNames() const {
+		return !policy || policy->AllowsEmptyColumnNames();
+	}
+
 	// Read into an existing value
 	template <typename T>
 	inline void ReadProperty(const field_id_t field_id, const char *tag, T &ret) {

@@ -387,6 +387,39 @@ static MatchRecognizeSymbols CollectSymbols(const MatchRecognizeConfig &config) 
 	return symbols;
 }
 
+//! A name of the clause is checked before it is read, since a statement that was not parsed can carry any
+static void VerifyClauseNames(const MatchRecognizeConfig &config) {
+	// an empty name reads as no variable where a pattern variable or a SUBSET is looked up
+	for (auto &expr : config.defines_expression_list) {
+		if (expr->GetAlias().empty()) {
+			throw BinderException("Pattern variable name cannot be empty");
+		}
+	}
+	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
+	    *config.pattern, [&](const ColumnRefExpression &colref) {
+		    if (colref.GetColumnName().empty()) {
+			    throw BinderException("Pattern variable name cannot be empty");
+		    }
+	    });
+	for (auto &subset : config.subsets) {
+		if (subset.name.empty()) {
+			throw BinderException("SUBSET name cannot be empty");
+		}
+	}
+	const bool skips_to_variable =
+	    config.after_match == MatchRecognizeAfterMatch::MATCH_RECOGNIZE_AFTER_MATCH_FIRST_VAR ||
+	    config.after_match == MatchRecognizeAfterMatch::MATCH_RECOGNIZE_AFTER_MATCH_LAST_VAR;
+	if (skips_to_variable && config.after_match_variable.empty()) {
+		throw BinderException("Pattern variable name cannot be empty");
+	}
+	// a measure names a column of the output, which can be empty but not absent
+	for (auto &expr : config.measures_expression_list) {
+		if (!expr->HasAlias()) {
+			throw BinderException("MEASURES expression without an alias");
+		}
+	}
+}
+
 //! What the clause asks for that this implementation does not do, reported before anything is bound
 static void ValidateClauses(const MatchRecognizeConfig &config, const MatchRecognizeSymbols &symbols,
                             bool has_exclusion) {
@@ -958,6 +991,7 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	const string spans_column = names.Reserve(state_column + "_spans");
 	HoistedInputRefs input_refs(names, input_column_names, input_tables);
 
+	VerifyClauseNames(*ref.config);
 	const auto symbols = CollectSymbols(*ref.config);
 	// {- -} only decides which of a match's rows reach the output, so it is also read again below
 	const bool has_exclusion = HasExclusion(*ref.config->pattern);

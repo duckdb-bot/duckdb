@@ -1152,18 +1152,20 @@ CatalogEntryLookup Catalog::TryLookupEntryAcrossCatalogs(CatalogEntryRetriever &
 		return TryLookupEntry(retriever, lookups, lookup_info, if_not_found, false);
 	}
 	auto entries = GetCatalogEntries(retriever, catalog, schema, lookup_info.GetCatalogType());
+	// without a catalog the entries come from the search path, which can name a database that was detached
+	const bool from_search_path = IsInvalidCatalog(catalog);
 	vector<CatalogLookup> final_lookups;
 	lookups.reserve(entries.size());
 	for (auto &entry : entries) {
 		optional_ptr<Catalog> catalog_entry;
-		if (if_not_found == OnEntryNotFound::RETURN_NULL || IsInvalidCatalog(entry.GetCatalog())) {
+		if (if_not_found == OnEntryNotFound::RETURN_NULL || from_search_path) {
 			catalog_entry = Catalog::GetCatalogEntry(retriever, entry.GetCatalog());
 		} else {
 			catalog_entry = &Catalog::GetCatalog(retriever, entry.GetCatalog());
 		}
 		if (!catalog_entry) {
-			if (IsInvalidCatalog(entry.GetCatalog())) {
-				// the search path's default-database entry, with no database attached: nothing to search there
+			if (from_search_path) {
+				// an entry of the search path with no database attached: nothing to search there
 				continue;
 			}
 			return {nullptr, nullptr, ErrorData()};

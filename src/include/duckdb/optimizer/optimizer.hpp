@@ -20,6 +20,16 @@ class Binder;
 class FilterStatisticsOptimizer;
 struct MetricsTimer;
 
+//! The columns of a null-safe comparison and an equality of an inner join that a filter was derived from
+struct ImpliedJoinFilterDerivation {
+	//! The column that both conditions compare
+	ColumnBinding shared;
+	//! The other column of the null-safe comparison
+	ColumnBinding other;
+	//! The other column of the equality
+	ColumnBinding partner;
+};
+
 class Optimizer {
 public:
 	Optimizer(Binder &binder, ClientContext &context);
@@ -38,6 +48,8 @@ public:
 	ClientContext &context;
 	Binder &binder;
 	ExpressionRewriter rewriter;
+	//! The derivations of filters from the conditions of inner joins, kept so that a later pushdown run repeats none
+	vector<ImpliedJoinFilterDerivation> implied_join_filter_derivations;
 
 private:
 	friend class FilterStatisticsOptimizer;

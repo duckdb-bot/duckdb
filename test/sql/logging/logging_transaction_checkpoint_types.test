@@ -1,0 +1,85 @@
+# name: test/sql/logging/logging_transaction_checkpoint_types.test
+# description: The Transaction and Checkpoint log types can be enabled by name, and their entries can be parsed
+# group: [logging]
+
+require noforcestorage
+
+statement ok
+CALL enable_logging('Transaction');
+
+statement ok
+CALL enable_logging('Checkpoint');
+
+# a name in another case enables the type under its registered name
+statement ok
+CALL enable_logging('transaction');
+
+query I
+SELECT current_setting('enabled_log_types');
+----
+Transaction
+
+statement ok
+CALL enable_logging(['Transaction', 'Checkpoint']);
+
+statement ok
+ATTACH '{TEST_DIR}/logging_transaction_checkpoint_types.db' AS logged;
+
+statement ok
+CREATE TABLE logged.t AS SELECT range AS i FROM range(1000);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO logged.t VALUES (1000);
+
+statement ok
+ROLLBACK;
+
+statement ok
+CHECKPOINT logged;
+
+statement ok
+CALL disable_logging();
+
+# both types are written at the level of their type
+query II
+SELECT DISTINCT type, log_level FROM duckdb_logs ORDER BY ALL;
+----
+Checkpoint	DEBUG
+Transaction	DEBUG
+
+# the fields of the entries of the attached database
+query II
+SELECT DISTINCT parsed.database, parsed.type
+FROM (SELECT parse_duckdb_log_message('Transaction', message) AS parsed FROM duckdb_logs WHERE type = 'Transaction')
+WHERE parsed.database = 'logged' AND parsed.type IN ('Commit', 'Rollback')
+ORDER BY ALL;
+----
+logged	Commit
+logged	Rollback
+
+query IIIII
+SELECT DISTINCT parsed.database, parsed.schema, parsed."table", parsed.type, parsed.info['segment_idx']
+FROM (SELECT parse_duckdb_log_message('Checkpoint', message) AS parsed FROM duckdb_logs WHERE type = 'Checkpoint');
+----
+logged	main	t	checkpoint	0
+
+# the parsed view puts the fields after the log columns, so the type and transaction_id of an entry get a suffix
+# a rollback logs the id of its transaction, and those start above 2^62
+query IIII
+SELECT DISTINCT type, database, type_1, transaction_id_1 >= 4611686018427387904
+FROM duckdb_logs_parsed('Transaction')
+WHERE database = 'logged' AND type_1 IN ('Commit', 'Rollback')
+ORDER BY ALL;
+----
+Transaction	logged	Commit	false
+Transaction	logged	Rollback	true
+
+query IIIIII
+SELECT DISTINCT type, database, "schema", "table", type_1, info
+FROM duckdb_logs_parsed('Checkpoint')
+WHERE database = 'logged';
+----
+Checkpoint	logged	main	t	checkpoint	{segment_idx=0, start=0, count=1000}

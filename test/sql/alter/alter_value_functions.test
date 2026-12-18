@@ -1,0 +1,109 @@
+# name: test/sql/alter/alter_value_functions.test
+# description: Value functions without parentheses in the default of a struct field and in a USING clause
+# group: [alter]
+
+statement ok
+CREATE TABLE t (id INTEGER, s STRUCT(a INTEGER), v VARCHAR)
+
+statement ok
+INSERT INTO t VALUES (1, {'a': 1}, 'x')
+
+# current_timestamp is a function of core_functions, which is not loaded when a WAL is replayed, so this is rolled back
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE t ADD COLUMN s.ts TIMESTAMPTZ DEFAULT current_timestamp
+
+statement ok
+ALTER TABLE t ADD COLUMN s.p TIMESTAMPTZ DEFAULT (current_timestamp)
+
+statement ok
+ALTER TABLE t ALTER COLUMN v TYPE TIMESTAMPTZ USING current_timestamp
+
+query III
+SELECT s.ts = now(), s.p = now(), v = now() FROM t
+----
+true	true	true
+
+statement ok
+ROLLBACK
+
+# a lambda parameter with the name of a value function stays the parameter, rolled back for the same reason
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE t ALTER COLUMN v TYPE VARCHAR USING list_transform([{'x': 41}], lambda current_user: current_user.x)
+
+query I
+SELECT v FROM t
+----
+[41]
+
+statement ok
+ROLLBACK
+
+# a value function in a lambda body is no captured column, rolled back for the same reason
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE t ALTER COLUMN v TYPE VARCHAR USING list_transform([1, 2], lambda x: current_user)
+
+query I
+SELECT v FROM t
+----
+[duckdb, duckdb]
+
+statement ok
+ROLLBACK
+
+# value functions that are built in
+statement ok
+ALTER TABLE t ADD COLUMN s.u VARCHAR DEFAULT current_user
+
+statement ok
+ALTER TABLE t ALTER COLUMN v TYPE VARCHAR USING session_user
+
+query II
+SELECT s.u, v FROM t
+----
+duckdb	duckdb
+
+# a column of the table with the name of a value function is read as the column
+statement ok
+CREATE TABLE c (id INTEGER, "current_user" VARCHAR, v VARCHAR)
+
+statement ok
+INSERT INTO c VALUES (1, 'me', 'x')
+
+statement ok
+ALTER TABLE c ALTER COLUMN v TYPE VARCHAR USING current_user
+
+query I
+SELECT v FROM c
+----
+me
+
+# a qualified name is no value function, and a name that is neither has the error of a missing column
+statement error
+ALTER TABLE t ALTER COLUMN v TYPE VARCHAR USING t.current_user
+----
+Table does not contain column "current_user" referenced in alter statement
+
+statement error
+ALTER TABLE t ALTER COLUMN v TYPE VARCHAR USING current_user.name
+----
+Table does not contain column "current_user" referenced in alter statement
+
+statement error
+ALTER TABLE t ADD COLUMN s.x INTEGER DEFAULT nosuchname
+----
+Table does not contain column "nosuchname" referenced in alter statement
+
+# a qualified name in a lambda body is no value function either
+statement error
+ALTER TABLE t ALTER COLUMN v TYPE VARCHAR USING list_transform([1, 2], lambda x: t.current_user)
+----
+Table does not contain column "current_user" referenced in alter statement

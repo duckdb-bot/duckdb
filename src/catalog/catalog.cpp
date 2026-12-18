@@ -33,6 +33,7 @@
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/catalog/default/default_types.hpp"
 #include "duckdb/main/extension_entries.hpp"
@@ -41,6 +42,7 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/function/built_in_functions.hpp"
+#include "duckdb/function/encoding_function.hpp"
 #include "duckdb/catalog/similar_catalog_entry.hpp"
 #include "duckdb/catalog/schema_scan_filters.hpp"
 #include "duckdb/catalog/entry_scan_filters.hpp"
@@ -929,6 +931,14 @@ CatalogException Catalog::UnrecognizedConfigurationError(ClientContext &context,
 	throw CatalogException::MissingEntry("configuration parameter", name, potential_names);
 }
 
+//! Whether the schema holds the functions behind the collations or the encodings
+static bool IsCollationOrEncodingSchema(const SchemaCatalogEntry &schema) {
+	if (!schema.catalog.IsSystemCatalog()) {
+		return false;
+	}
+	return schema.name == CollationFunctions::SCHEMA || schema.name == EncodingFunction::SCHEMA;
+}
+
 CatalogException Catalog::CreateMissingEntryException(CatalogEntryRetriever &retriever,
                                                       const EntryLookupInfo &lookup_info,
                                                       const reference_set_t<SchemaCatalogEntry> &schemas) {
@@ -953,7 +963,12 @@ CatalogException Catalog::CreateMissingEntryException(CatalogEntryRetriever &ret
 			if (unseen_schemas.size() >= max_schema_count) {
 				break;
 			}
-			unseen_schemas.insert(current_schema.get());
+			auto &schema = current_schema.get();
+			if (IsCollationOrEncodingSchema(schema) && lookup_info.GetQualifiedName().Schema() != schema.name) {
+				// these functions are only suggested to a lookup that names their schema
+				continue;
+			}
+			unseen_schemas.insert(schema);
 		}
 	}
 

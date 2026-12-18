@@ -1,3 +1,8 @@
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 #include <duckdb/main/settings.hpp>
 
 #include "catch.hpp"
@@ -321,8 +326,17 @@ TEST_CASE("Test buffer allocator", "[storage][.]") {
 	auto &allocator = buffer_manager.GetBufferAllocator();
 	auto &block_allocator = BlockAllocator::Get(*db.instance);
 	const auto expected_size = [&block_allocator](const_data_ptr_t pointer, idx_t size) {
-		// Mapped slots charge their full capacity, while fallback allocations retain requested-byte accounting.
-		return block_allocator.GetAllocationShard(pointer, size).IsValid() ? NextPowerOfTwo(size) : size;
+		// Fallback allocations retain requested-byte accounting.
+		if (!block_allocator.GetAllocationShard(pointer, size).IsValid()) {
+			return size;
+		}
+#if defined(__linux__) && INTPTR_MAX == INT64_MAX && defined(MADV_NOHUGEPAGE)
+		// A mapped slot charges the pages of the request, which is less than its capacity in the larger size classes
+		return AlignValue(size, idx_t(sysconf(_SC_PAGESIZE)));
+#else
+		// Mapped slots charge their full capacity
+		return NextPowerOfTwo(size);
+#endif
 	};
 	auto block_size = Settings::Get<DefaultBlockSizeSetting>(*config) - Storage::DEFAULT_BLOCK_HEADER_SIZE;
 	idx_t requested_size = block_size;

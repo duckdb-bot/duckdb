@@ -38,20 +38,22 @@ shared_ptr<BlockHandle> BlockManager::TryGetBlock(block_id_t block_id) {
 }
 
 shared_ptr<BlockHandle> BlockManager::RegisterBlock(block_id_t block_id, MemoryTag tag) {
+	// declared before the lock, so that a handle this function drops is destroyed after the lock is released
+	shared_ptr<BlockHandle> result;
 	lock_guard<mutex> lock(blocks_lock);
 	// check if the block already exists
 	auto entry = blocks.find(block_id);
 	if (entry != blocks.end()) {
 		// already exists: check if it hasn't expired yet
-		auto existing_ptr = entry->second.lock();
-		if (existing_ptr) {
+		result = entry->second.lock();
+		if (result) {
 			//! it hasn't! return it
-			D_ASSERT(existing_ptr->GetMemory().GetMemoryTag() == tag);
-			return existing_ptr;
+			D_ASSERT(result->GetMemory().GetMemoryTag() == tag);
+			return result;
 		}
 	}
 	// create a new block pointer for this block
-	auto result = make_shared_ptr<BlockHandle>(*this, block_id, tag);
+	result = make_shared_ptr<BlockHandle>(*this, block_id, tag);
 	// register the block pointer in the set of blocks as a weak pointer
 	blocks[block_id] = weak_ptr<BlockHandle>(result);
 	return result;

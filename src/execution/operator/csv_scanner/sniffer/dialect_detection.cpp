@@ -488,12 +488,14 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 bool CSVSniffer::RefineCandidateNextChunk(ColumnCountScanner &candidate) const {
 	auto &sniffed_column_counts = candidate.ParseChunk();
 	for (idx_t i = 0; i < sniffed_column_counts.result_position; i++) {
+		const bool empty_last_value = accept_empty_last_value && sniffed_column_counts[i].last_value_empty &&
+		                              sniffed_column_counts[i].number_of_columns == max_columns_found + 1;
 		if (set_columns.IsSet()) {
-			return !set_columns.IsCandidateUnacceptable(sniffed_column_counts[i].number_of_columns,
-			                                            options.null_padding, options.ignore_errors.GetValue(),
-			                                            sniffed_column_counts[i].last_value_always_empty);
+			return !set_columns.IsCandidateUnacceptable(
+			    sniffed_column_counts[i].number_of_columns, options.null_padding, options.ignore_errors.GetValue(),
+			    sniffed_column_counts[i].last_value_always_empty || empty_last_value);
 		}
-		if (max_columns_found != sniffed_column_counts[i].number_of_columns &&
+		if (max_columns_found != sniffed_column_counts[i].number_of_columns && !empty_last_value &&
 		    (!options.null_padding && !options.ignore_errors.GetValue() && !sniffed_column_counts[i].is_comment)) {
 			return false;
 		}
@@ -618,7 +620,30 @@ void CSVSniffer::DetectDialect() {
 		AnalyzeDialectCandidate(std::move(state_machine), stats, candidates);
 	}
 	// Step 3: Loop over candidates and find if they can still produce good results for the remaining chunks
+	const bool found_candidates = !candidates.empty();
 	RefineCandidates();
+	// the scan drops an empty value behind the last column when it is a null string or not strict
+	bool drops_empty_value = !options.dialect_options.state_machine_options.strict_mode.GetValue();
+	for (auto &null_str : options.null_str) {
+		drops_empty_value = drops_empty_value || null_str.empty();
+	}
+	if (candidates.empty() && found_candidates && drops_empty_value) {
+		// no candidate read the rest of the sample, so the candidates read it again and accept such a value
+		accept_empty_last_value = true;
+		stats = CandidateStats();
+		max_columns_found = 0;
+		csv_state_machines.clear();
+		if (buffer_manager->file_handle->compression_type != FileCompressionType::UNCOMPRESSED &&
+		    buffer_manager->IsBlockUnloaded(0)) {
+			// a compressed file cannot seek back to its first block
+			buffer_manager->ResetBufferManager();
+		}
+		GenerateStateMachineSearchSpace(csv_state_machines, dialect_candidates);
+		for (auto &state_machine : csv_state_machines) {
+			AnalyzeDialectCandidate(std::move(state_machine), stats, candidates);
+		}
+		RefineCandidates();
+	}
 
 	// if no dialect candidate was found, we throw an exception
 	if (candidates.empty()) {

@@ -101,6 +101,7 @@ set(TEST_API_OBJECTS
     test_grammar_extension.cpp
     test_recovery_rule_overlap.cpp
     test_parser_query_completeness.cpp
+    test_read_during_refused_commit.cpp
     test_passthrough_dialect.cpp
     test_passthrough_token_matcher.cpp
     test_progress_bar.cpp

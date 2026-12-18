@@ -26,6 +26,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
+#include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 
 namespace duckdb {
@@ -134,6 +135,19 @@ void DuckTransaction::PushAppend(DuckTableEntry &table_entry, idx_t start_row, i
 	append_info->table = &table_entry;
 	append_info->start_row = start_row;
 	append_info->count = row_count;
+}
+
+void DuckTransaction::StartPendingAppend(shared_ptr<RowGroupCollection> collection, idx_t start_row) {
+	// registered first, so that the end of the commit finds every collection that was marked
+	pending_appends.push_back(collection);
+	collection->StartPendingAppend(start_row);
+}
+
+void DuckTransaction::FinishPendingAppends() {
+	for (auto &collection : pending_appends) {
+		collection->FinishPendingAppend();
+	}
+	pending_appends.clear();
 }
 
 UndoBufferReference DuckTransaction::CreateUpdateInfo(DuckTableEntry &table_entry, idx_t type_size, idx_t capacity,
@@ -318,6 +332,8 @@ ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
 			commit_info.wal_sync_offset = commit_state->FlushCommit(commit_info.commit_id, sync_now);
 		}
 		drop_state.FinalizeCommit(manager.Cast<DuckTransactionManager>());
+		// nothing can fail from here on, and the caller still holds the lock that keeps new transactions out
+		FinishPendingAppends();
 		return ErrorData();
 	} catch (std::exception &ex) {
 		// Record the error and run RevertCommit() outside this try-catch: RevertCommit() iterates the
@@ -354,6 +370,7 @@ ErrorData DuckTransaction::Rollback() {
 	try {
 		storage->Rollback();
 		undo_buffer.Rollback();
+		FinishPendingAppends();
 		return ErrorData();
 	} catch (std::exception &ex) {
 		return ErrorData(ex);

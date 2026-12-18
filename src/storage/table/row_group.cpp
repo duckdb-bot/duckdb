@@ -1832,10 +1832,6 @@ idx_t RowGroup::GetCommittedRowCount() {
 	return vinfo->GetRowCount(options, count);
 }
 
-idx_t RowGroup::GetVisibleRowCount(TransactionData transaction) {
-	return GetVisibleRowCount(transaction, 0, count);
-}
-
 idx_t RowGroup::GetVisibleRowCount(TransactionData transaction, idx_t start_vector, idx_t scan_count) {
 	D_ASSERT(start_vector * STANDARD_VECTOR_SIZE <= count);
 	D_ASSERT(scan_count <= count - start_vector * STANDARD_VECTOR_SIZE);
@@ -2350,13 +2346,14 @@ struct DuckDBPartitionRowGroup : public PartitionRowGroup {
 	}
 };
 
-PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction) {
+PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction,
+                                                idx_t max_count) {
 	auto &row_group_ref = row_group.GetNode();
 
 	PartitionStatistics result;
 	result.row_start = row_group.GetRowStart();
 	if (row_group_ref.HasUnloadedDeletes()) {
-		result.count = row_group_ref.count;
+		result.count = MinValue<idx_t>(row_group_ref.count, max_count);
 		result.count_type = CountType::COUNT_APPROXIMATE;
 		result.partition_row_group =
 		    make_shared_ptr<DuckDBPartitionRowGroup>(row_group.ReferenceNode(), /*is_exact_p=*/false);
@@ -2364,10 +2361,10 @@ PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group
 	}
 
 	// An append creates the version info before it raises the count, so read the count first
-	const idx_t row_count = row_group_ref.count;
+	const idx_t row_count = MinValue<idx_t>(row_group_ref.count, max_count);
 	auto vinfo = row_group_ref.GetVersionInfoIfLoaded();
 	if (vinfo) {
-		result.count = row_group_ref.GetVisibleRowCount(transaction);
+		result.count = row_group_ref.GetVisibleRowCount(transaction, 0, row_count);
 	} else {
 		result.count = row_count;
 	}
@@ -2379,7 +2376,8 @@ PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group
 	return result;
 }
 
-bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction) {
+bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction,
+                                             idx_t scan_rows) {
 	if (HasUnloadedDeletes()) {
 		return false;
 	}
@@ -2388,9 +2386,13 @@ bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, Tra
 		if (vinfo->HasDeletes()) {
 			return false;
 		}
-		if (GetVisibleRowCount(transaction) != count) {
+		if (GetVisibleRowCount(transaction, 0, scan_rows) != scan_rows) {
 			return false;
 		}
+	}
+	// the statistics hold the rows behind the end of the scan as well
+	if (scan_rows != count) {
+		return false;
 	}
 	if (version_info->HasRevertedAppends()) {
 		return false;

@@ -110,6 +110,9 @@ public:
 	idx_t MaxThreads(ClientContext &context) const;
 	void InitializeParallelScan(ClientContext &context, ParallelTableScanState &state,
 	                            const vector<ColumnIndex> &column_indexes);
+	//! Initializes the scan of an index build without a building entry, between commits
+	void InitializeIndexBuildScan(ClientContext &context, ParallelTableScanState &state,
+	                              const vector<ColumnIndex> &column_indexes);
 	optional_idx NextParallelScan(ClientContext &context, ParallelTableScanState &state, TableScanState &scan_state,
 	                              bool initialize_columns = true);
 	//! Claims a range without column initialization and retains it for another worker

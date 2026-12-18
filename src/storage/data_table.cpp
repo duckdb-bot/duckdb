@@ -357,6 +357,13 @@ void DataTable::InitializeParallelScan(ClientContext &context, ParallelTableScan
 	local_storage.InitializeParallelScan(*this, state.local_state);
 }
 
+void DataTable::InitializeIndexBuildScan(ClientContext &context, ParallelTableScanState &state,
+                                         const vector<ColumnIndex> &column_indexes) {
+	// no commit is in progress, so every row in the scan range stays, and no row of a commit lies behind it
+	auto commit_lock = db.GetStorageManager().GetCommitLock();
+	InitializeParallelScan(context, state, column_indexes);
+}
+
 optional_idx DataTable::NextParallelScan(ClientContext &context, ParallelTableScanState &state,
                                          TableScanState &scan_state, bool initialize_columns) {
 	return NextParallelScanInternal(context, state, scan_state, initialize_columns, nullptr);
@@ -1308,6 +1315,8 @@ void DataTable::AppendLock(DuckTransaction &transaction, TableAppendState &state
 	}
 	state.row_start = NumericCast<row_t>(row_groups->GetNextRowId());
 	state.current_row = state.row_start;
+	// the commit can still take the rows back that it appends from here on
+	transaction.StartPendingAppend(row_groups, NumericCast<idx_t>(state.row_start));
 	auto &transaction_manager = transaction.GetTransactionManager();
 	auto active_checkpoint = transaction_manager.GetActiveCheckpoint();
 	if (info->AppendRequiresNewRowGroup(*row_groups, active_checkpoint)) {

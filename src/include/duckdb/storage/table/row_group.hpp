@@ -258,8 +258,6 @@ public:
 	RowGroupWriteData WriteToDisk(RowGroupWriteInfo &info) const;
 	//! Returns the number of committed rows (count - committed deletes)
 	idx_t GetCommittedRowCount();
-	//! Returns the number of rows visible to the given transaction
-	idx_t GetVisibleRowCount(TransactionData transaction);
 	//! Count visible rows in a scan assignment starting at a vector boundary
 	idx_t GetVisibleRowCount(TransactionData transaction, idx_t start_vector, idx_t scan_count);
 	bool CanReuseMetadata(RowGroupWriter &writer) const;
@@ -290,11 +288,14 @@ public:
 
 	void GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
 	                          const ColumnSegmentInfoScanOptions &options = ColumnSegmentInfoScanOptions {});
-	static PartitionStatistics GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction);
+	//! The statistics of the first max_count rows of the row group, the rows behind them are not readable yet
+	static PartitionStatistics GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction,
+	                                             idx_t max_count);
 	//! Whether the statistics of the given column describe exactly the rows visible to the transaction.
 	//! Deleted, updated, reverted, or invisible rows leave the statistics as a superset of the visible values, so a
 	//! statistics bound is then not necessarily attained by any row visible to the transaction.
-	bool ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction);
+	//! scan_rows are the rows of the row group before the end of the scan, the rows behind them count as invisible
+	bool ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction, idx_t scan_rows);
 
 	idx_t GetAllocationSize() const {
 		return allocation_size;

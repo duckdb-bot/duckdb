@@ -9,6 +9,8 @@ struct RowGroupSegmentNodeEntry {
 	unique_ptr<BaseStatistics> stats;
 	//! Whether the statistics describe exactly the rows visible to the transaction (no deletes/updates/invisible rows)
 	bool stats_reflect_visible_rows;
+	//! The rows of the row group that lie before the end of the scan
+	idx_t scan_rows;
 };
 
 struct RowGroupOffsetEntry {
@@ -29,7 +31,7 @@ idx_t GetMinimumQualifyingTupleCount(const RowGroupSegmentNodeEntry &entry, cons
 	auto &stats = *entry.stats;
 	if (!stats.CanHaveNull()) {
 		// every visible row is non-NULL and within the statistics bounds, so every visible row qualifies
-		return entry.row_group.get().GetNode().GetVisibleRowCount(transaction);
+		return entry.row_group.get().GetNode().GetVisibleRowCount(transaction, 0, entry.scan_rows);
 	}
 
 	if (!entry.stats_reflect_visible_rows) {
@@ -405,7 +407,7 @@ RowGroupReorderer::GetOffsetAfterPruning(const OrderByStatistics order_by, const
 	}
 }
 
-optional_ptr<SegmentNode<RowGroup>> RowGroupReorderer::GetRootSegment(RowGroupSegmentTree &row_groups) {
+optional_ptr<SegmentNode<RowGroup>> RowGroupReorderer::GetRootSegment(RowGroupSegmentTree &row_groups, idx_t max_row) {
 	if (initialized) {
 		if (ordered_row_groups.empty()) {
 			return nullptr;
@@ -437,10 +439,13 @@ optional_ptr<SegmentNode<RowGroup>> RowGroupReorderer::GetRootSegment(RowGroupSe
 			ambiguous_groups.push_back(row_group);
 			continue;
 		}
+		const auto row_start = row_group.GetRowStart();
+		const idx_t scan_rows =
+		    row_start < max_row ? MinValue<idx_t>(row_group.GetNode().count, max_row - row_start) : 0;
 		const bool stats_reflect_visible_rows =
 		    needs_qualifying_proof &&
-		    row_group.GetNode().ColumnStatsReflectVisibleRows(options.column_idx, transaction);
-		auto entry = RowGroupSegmentNodeEntry {row_group, std::move(stats), stats_reflect_visible_rows};
+		    row_group.GetNode().ColumnStatsReflectVisibleRows(options.column_idx, transaction, scan_rows);
+		auto entry = RowGroupSegmentNodeEntry {row_group, std::move(stats), stats_reflect_visible_rows, scan_rows};
 		row_group_map.emplace(comparison_value, std::move(entry));
 	}
 

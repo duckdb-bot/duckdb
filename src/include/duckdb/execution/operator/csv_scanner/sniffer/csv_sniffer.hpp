@@ -40,6 +40,10 @@ struct CandidateStats {
 	idx_t prev_padding_count = 0;
 	//! Min number of ignored rows
 	idx_t min_ignored_rows = 0;
+	//! If a line with values in front of its comment was tagged as a comment line
+	bool has_mistagged_rows = false;
+	//! If the candidates have to read these lines as rows
+	bool untag_rows = false;
 };
 
 //! All the options that will be used to sniff the dialect of the CSV file

@@ -1,0 +1,256 @@
+# name: test/sql/copy/csv/csv_comment_behind_delimiter_and_blank.test
+# description: A line with values in front of a comment is a row, also with a blank between the last delimiter and it
+# group: [csv]
+
+# one comment line and one such row
+statement ok
+COPY (SELECT 'id,name,note' || chr(10) || '# a note' || chr(10) || '1,a,x' || chr(10) || '2,b, # no note' || chr(10) ||
+      '3,c,z') TO '{TEST_DIR}/blank.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+SELECT Delimiter, Comment, len(Columns) FROM sniff_csv('{TEST_DIR}/blank.csv');
+----
+,	#	3
+
+foreach option delim=',' comment='#' header=true parallel=false
+
+query III
+SELECT id, name, '[' || note || ']' FROM read_csv('{TEST_DIR}/blank.csv', {option}) ORDER BY id;
+----
+1	a	[x]
+2	b	[ ]
+3	c	[z]
+
+endloop
+
+query III
+SELECT id, name, '[' || note || ']'
+FROM read_csv('{TEST_DIR}/blank.csv', auto_detect = false, delim = ',', comment = '#', header = true,
+              columns = {'id': 'BIGINT', 'name': 'VARCHAR', 'note': 'VARCHAR'}) ORDER BY id;
+----
+1	a	[x]
+2	b	[ ]
+3	c	[z]
+
+query III
+SELECT id, name, '[' || note || ']'
+FROM read_csv(['{TEST_DIR}/blank.csv', '{TEST_DIR}/blank.csv']) ORDER BY id;
+----
+1	a	[x]
+1	a	[x]
+2	b	[ ]
+2	b	[ ]
+3	c	[z]
+3	c	[z]
+
+query I
+SELECT id FROM read_csv('{TEST_DIR}/blank.csv') ORDER BY id;
+----
+1
+2
+3
+
+# a table with one column still takes every line
+statement ok
+CREATE TABLE lines (line VARCHAR);
+
+statement ok
+COPY lines FROM '{TEST_DIR}/blank.csv';
+
+query I
+SELECT line FROM lines ORDER BY rowid;
+----
+# a note
+1,a,x
+2,b, # no note
+3,c,z
+
+# such a row as the header line
+statement ok
+COPY (SELECT 'id,name, # the columns' || chr(10) || '# a note' || chr(10) || '1,a,' || chr(10) || '2,b,' || chr(10) ||
+      '3,c,') TO '{TEST_DIR}/header.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT string_agg(column_name, ',') FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/header.csv'));
+----
+id,name,column2
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/header.csv') ORDER BY id;
+----
+1	a	NULL
+2	b	NULL
+3	c	NULL
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/header.csv', auto_detect = false, delim = ',', comment = '#', header = true,
+                       columns = {'id': 'BIGINT', 'name': 'VARCHAR', 'note': 'VARCHAR'}) ORDER BY id;
+----
+1	a	NULL
+2	b	NULL
+3	c	NULL
+
+# such a row as the first row of a file without a header, with a quoted value
+statement ok
+COPY (SELECT '"7", # no note' || chr(10) || '# a note' || chr(10) || '"1",2' || chr(10) || '"3",4' || chr(10) ||
+      '"5",6') TO '{TEST_DIR}/first_row.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT column0, '[' || column1 || ']' FROM read_csv('{TEST_DIR}/first_row.csv', comment = '#', header = false)
+ORDER BY ALL;
+----
+1	[2]
+3	[4]
+5	[6]
+7	[ ]
+
+# such a row as the header line behind a skipped line
+statement ok
+COPY (SELECT 'Report,of,2026' || chr(10) || 'id,name, # the columns' || chr(10) || '1,a,' || chr(10) || '2,b,')
+TO '{TEST_DIR}/skipped_title.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/skipped_title.csv', skip = 1, comment = '#') ORDER BY id;
+----
+1	a	NULL
+2	b	NULL
+
+# a line with fewer columns in front of its comment is not the header line
+foreach header id,name,note id,name,<blank>#<blank>note
+
+statement ok
+COPY (SELECT ('Report, # of 2026' || chr(10) || replace('{header}', '<blank>', ' ') || chr(10) || '1,a,x' || chr(10) ||
+              '2,b,y')::BLOB) TO '{TEST_DIR}/narrow_title.csv' (FORMAT blob);
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/narrow_title.csv', auto_detect = false, delim = ',', comment = '#', header = true,
+                       columns = {'id': 'BIGINT', 'name': 'VARCHAR', 'note': 'VARCHAR'}) ORDER BY id;
+----
+1	a	x
+2	b	y
+
+endloop
+
+# every row ends in such a comment
+statement ok
+COPY (SELECT 'id, # key' || chr(10) || '# a note' || chr(10) || '1, # one' || chr(10) || '2, # two')
+TO '{TEST_DIR}/every_row.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, '[' || column1 || ']' FROM read_csv('{TEST_DIR}/every_row.csv') ORDER BY id;
+----
+1	[ ]
+2	[ ]
+
+# other delimiters and line ends
+foreach delimiter , ; |
+
+foreach newline chr(10) chr(13)||chr(10) chr(13)
+
+statement ok
+COPY (SELECT ('id{delimiter}name{delimiter}note' || {newline} || '# a note' || {newline} ||
+              '1{delimiter}a{delimiter}x' || {newline} || '2{delimiter}b{delimiter}y' || {newline} ||
+              '3{delimiter}c{delimiter} # no note' || {newline})::BLOB)
+TO '{TEST_DIR}/dialects.csv' (FORMAT blob);
+
+query III
+SELECT id, name, '[' || note || ']' FROM read_csv('{TEST_DIR}/dialects.csv') ORDER BY id;
+----
+1	a	[x]
+2	b	[y]
+3	c	[ ]
+
+endloop
+
+endloop
+
+# a comment at the end of a file without a final line break, behind a blank and behind a value
+foreach line 3,c,<blank>#<blank>last 3,c,y<blank>#<blank>last
+
+statement ok
+COPY (SELECT ('id,name,note' || chr(10) || '# a note' || chr(10) || '1,a,x' || chr(10) || '2,b,y' || chr(10) ||
+              replace('{line}', '<blank>', ' '))::BLOB) TO '{TEST_DIR}/last_line.csv' (FORMAT blob);
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/last_line.csv') ORDER BY id;
+----
+1	a
+2	b
+3	c
+
+endloop
+
+# the comment crosses the end of a buffer while the sniffer reads the file
+statement ok
+COPY (SELECT 'id,name,note' || chr(10) || '# a note' || chr(10) || '1,a,x' || chr(10) ||
+      '2,b, # no note in this line, which is long enough to cross the end of a buffer' || chr(10) || '3,c,z')
+TO '{TEST_DIR}/long_comment.csv' (HEADER false, QUOTE '', DELIM '|');
+
+foreach buffer_size 80 90 100
+
+query III
+SELECT id, name, '[' || note || ']'
+FROM read_csv('{TEST_DIR}/long_comment.csv', buffer_size = {buffer_size}) ORDER BY id;
+----
+1	a	[x]
+2	b	[ ]
+3	c	[z]
+
+endloop
+
+# such a row behind the first 2048 lines of a file
+statement ok
+COPY (SELECT CASE WHEN range = 0 THEN 'id,name,note' || chr(10) || '# a note'
+                  WHEN range IN (5, 2100) THEN range || ',b, # no note' ELSE range || ',a,x' END
+      FROM range(4001))
+TO '{TEST_DIR}/long_file.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query IIII
+SELECT count(*), count(*) FILTER (note = ' '), max(id), len(max(note)) FROM read_csv('{TEST_DIR}/long_file.csv');
+----
+4000	2	4000	1
+
+# no line is lost next to a line with another number of columns
+statement ok
+COPY (SELECT 'id,name,note' || chr(10) || '# a note' || chr(10) || '1,a, # one' || chr(10) || '9, # short' || chr(10) ||
+      '2,b, # two' || chr(10) || '3,c, # three') TO '{TEST_DIR}/other_line.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/other_line.csv');
+----
+5
+
+# comment lines stay comment lines in a file with one column, also with blanks in front
+statement ok
+COPY (SELECT '# a note' || chr(10) || 'word' || chr(10) || 'one' || chr(10) || '  # note' || chr(10) || 'two')
+TO '{TEST_DIR}/one_column.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT word FROM read_csv('{TEST_DIR}/one_column.csv', comment = '#') ORDER BY ALL;
+----
+one
+two
+
+# one line with more columns does not split a file with one column
+statement ok
+COPY (SELECT 'word' || chr(10) || 'one' || chr(10) || 'two' || chr(10) || '# a note' || chr(10) || 'three, # last')
+TO '{TEST_DIR}/one_wide_line.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT '[' || word || ']' FROM read_csv('{TEST_DIR}/one_wide_line.csv', comment = '#') ORDER BY ALL;
+----
+[one]
+[three, ]
+[two]
+
+# lines that split into rows without a comment character are rows
+statement ok
+COPY (SELECT 'id,note' || chr(10) || '1, #red' || chr(10) || '#tag,green' || chr(10) || '2, #blue')
+TO '{TEST_DIR}/no_comments.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, '[' || note || ']' FROM read_csv('{TEST_DIR}/no_comments.csv') ORDER BY id;
+----
+#tag	[green]
+1	[ #red]
+2	[ #blue]

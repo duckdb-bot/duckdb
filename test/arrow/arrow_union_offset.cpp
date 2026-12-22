@@ -172,6 +172,34 @@ TEST_CASE("Arrow scan of a dictionary of unions with a NULL index", "[arrow]") {
 	    "u::VARCHAR AS v, union_tag(u)::VARCHAR AS tag, union_extract(u, 'd') AS d, union_extract(u, 'i') AS i"));
 }
 
+TEST_CASE("Arrow scan of a NULL struct over a sparse union", "[arrow]") {
+	// the union holds i = 100 and d = 20
+	arrow_union_offset_test::UnionColumn field({1, 0}, 0);
+	// the first struct is NULL
+	const uint8_t validity[1] = {0xFE};
+	const void *buffers[1] = {validity};
+	ArrowSchema *schema_children[1] = {&field.schema};
+	ArrowSchema schema {};
+	schema.format = "+s";
+	schema.name = "c";
+	schema.flags = 2;
+	schema.n_children = 1;
+	schema.children = schema_children;
+	schema.release = arrow_union_offset_test::ReleaseSchema;
+	ArrowArray *array_children[1] = {&field.array};
+	ArrowArray array {};
+	array.length = 2;
+	array.null_count = 1;
+	array.n_buffers = 1;
+	array.buffers = buffers;
+	array.n_children = 1;
+	array.children = array_children;
+	array.release = arrow_union_offset_test::ReleaseArray;
+	REQUIRE(arrow_union_offset_test::ScanMatches(schema, array,
+	                                             "SELECT * FROM (VALUES (true, NULL), (false, '20')) t(c_is_null, u)",
+	                                             "c IS NULL AS c_is_null, c.u::VARCHAR AS u"));
+}
+
 TEST_CASE("Arrow scan of a sparse union with a nonzero offset", "[arrow]") {
 	// slots 0 and 1 are skipped by the offset
 	arrow_union_offset_test::UnionColumn col({1, 1, 0, 1, 0, 0}, 2);

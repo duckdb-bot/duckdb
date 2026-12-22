@@ -6,6 +6,7 @@
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/operator/multiply.hpp"
@@ -256,6 +257,62 @@ static ArrowListOffsetData ConvertArrowListOffsets(Vector &vector, ArrowArray &a
 	}
 }
 
+//! The elements of a NULL list and those between the lists of a view can hold anything, so they are read as NULL.
+//! Returns whether there are any
+static bool SetUnusedElementsInvalid(const Vector &vector, Vector &child_vector, idx_t size, idx_t list_size,
+                                     bool is_view) {
+	auto &list_mask = FlatVector::Validity(vector);
+	if (!is_view && list_mask.CannotHaveNull()) {
+		return false;
+	}
+	auto list_data = FlatVector::GetData<list_entry_t>(vector);
+	auto &child_mask = FlatVector::ValidityMutable(child_vector);
+	bool has_unused = false;
+	auto set_invalid = [&](idx_t begin, idx_t end) {
+		constexpr auto entry_size = ValidityMask::BITS_PER_VALUE;
+		has_unused = has_unused || begin < end;
+		for (; begin < end && begin % entry_size != 0; begin++) {
+			child_mask.SetInvalid(begin);
+		}
+		if (begin + entry_size <= end) {
+			child_mask.SetRangeInvalid(list_size, begin / entry_size, end / entry_size);
+			begin = end - end % entry_size;
+		}
+		for (; begin < end; begin++) {
+			child_mask.SetInvalid(begin);
+		}
+	};
+	if (!is_view) {
+		for (idx_t i = 0; i < size; i++) {
+			if (!list_mask.RowIsValid(i)) {
+				set_invalid(list_data[i].offset, list_data[i].offset + list_data[i].length);
+			}
+		}
+		return has_unused;
+	}
+	// the lists of a view can overlap and have any order
+	duckdb::vector<list_entry_t> used_lists;
+	used_lists.reserve(size);
+	for (idx_t i = 0; i < size; i++) {
+		if (list_mask.RowIsValid(i) && list_data[i].length > 0) {
+			used_lists.push_back(list_data[i]);
+		}
+	}
+	auto by_offset = [](const list_entry_t &a, const list_entry_t &b) {
+		return a.offset < b.offset;
+	};
+	if (!std::is_sorted(used_lists.begin(), used_lists.end(), by_offset)) {
+		std::sort(used_lists.begin(), used_lists.end(), by_offset);
+	}
+	idx_t used_end = 0;
+	for (auto &list : used_lists) {
+		set_invalid(used_end, list.offset);
+		used_end = MaxValue<idx_t>(used_end, list.offset + list.length);
+	}
+	set_invalid(used_end, list_size);
+	return has_unused;
+}
+
 static void ArrowToDuckDBList(Vector &vector, ArrowArray &array, idx_t chunk_offset, ArrowArrayScanState &array_state,
                               idx_t size, const ArrowType &arrow_type, int64_t nested_offset,
                               const ValidityMask *parent_mask, int64_t parent_offset) {
@@ -283,6 +340,7 @@ static void ArrowToDuckDBList(Vector &vector, ArrowArray &array, idx_t chunk_off
 			}
 		}
 	}
+	const auto has_unused = SetUnusedElementsInvalid(vector, child_vector, size, list_size, list_info.IsView());
 	auto &child_state = array_state.GetChild(0);
 	auto &child_array = *array.children[0];
 	auto &child_type = list_info.GetChild();
@@ -300,10 +358,17 @@ static void ArrowToDuckDBList(Vector &vector, ArrowArray &array, idx_t chunk_off
 		                                                          list_size, child_type,
 		                                                          NumericCast<int64_t>(start_offset));
 		break;
-	case ArrowArrayPhysicalType::DEFAULT:
+	case ArrowArrayPhysicalType::DEFAULT: {
+		// a nested list or array sets its validity again, so it takes the NULLs as its parent mask
+		ValidityMask child_parent_mask;
+		if (has_unused) {
+			child_parent_mask.Copy(FlatVector::Validity(child_vector), list_size);
+		}
 		ArrowToDuckDBConversion::ColumnArrowToDuckDB(child_vector, child_array, chunk_offset, child_state, list_size,
-		                                             child_type, NumericCast<int64_t>(start_offset));
+		                                             child_type, NumericCast<int64_t>(start_offset),
+		                                             has_unused ? &child_parent_mask : nullptr);
 		break;
+	}
 	default:
 		throw NotImplementedException("ArrowArrayPhysicalType not recognized");
 	}
@@ -336,10 +401,7 @@ static void ArrowToDuckDBArray(Vector &vector, ArrowArray &array, idx_t chunk_of
 	}
 
 	// Broadcast the validity mask to the child vector
-	auto broadcast_validity = [&]() {
-		if (!array_mask.CanHaveNull()) {
-			return;
-		}
+	if (array_mask.CanHaveNull()) {
 		auto &child_validity_mask = FlatVector::ValidityMutable(child_vector);
 		for (idx_t i = 0; i < size; i++) {
 			if (!array_mask.RowIsValid(i)) {
@@ -348,8 +410,7 @@ static void ArrowToDuckDBArray(Vector &vector, ArrowArray &array, idx_t chunk_of
 				}
 			}
 		}
-	};
-	broadcast_validity();
+	}
 
 	auto &child_state = array_state.GetChild(0);
 	auto &child_array = *array.children[0];
@@ -368,8 +429,6 @@ static void ArrowToDuckDBArray(Vector &vector, ArrowArray &array, idx_t chunk_of
 			ArrowToDuckDBConversion::ColumnArrowToDuckDBRunEndEncoded(child_vector, child_array, chunk_offset,
 			                                                          child_state, child_count, child_type,
 			                                                          NumericCast<int64_t>(child_offset));
-			// decoding sets the validity of every child row again
-			broadcast_validity();
 		} else {
 			// a nested list or array sets its validity again, so it takes the broadcast NULLs as its parent mask
 			ValidityMask child_parent_mask;
@@ -458,20 +517,25 @@ static void DirectConversion(Vector &vector, ArrowArray &array, idx_t chunk_offs
 	SetVectorData(vector, data_ptr, size);
 }
 
+//! Producers do not enforce that a time lies within a day. The end of the day is valid, as in the Parquet reader
+static int64_t CheckArrowTime(int64_t raw, int64_t units_per_day) {
+	if (raw < 0 || raw > units_per_day) {
+		throw ConversionException("Invalid TIME value %d in Arrow array - TIME values must be within a day", raw);
+	}
+	return raw;
+}
+
 template <class T>
 static void TimeConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset, int64_t nested_offset,
                            int64_t parent_offset, idx_t size, int64_t conversion) {
 	auto tgt_writer = FlatVector::Writer<dtime_t>(vector, size);
 	auto &validity_mask = FlatVector::ValidityMutable(vector);
+	const auto units_per_day = Interval::MICROS_PER_DAY / conversion;
 	ArrowAlignedBufferData<T> src_ptr(array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset),
 	                                  size);
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
-			int64_t result;
-			if (!TryMultiplyOperator::Operation(static_cast<int64_t>(src_ptr[row]), conversion, result)) {
-				throw ConversionException("Could not convert Time to Microsecond");
-			}
-			tgt_writer.WriteValue(dtime_t(result));
+			tgt_writer.WriteValue(dtime_t(CheckArrowTime(src_ptr[row], units_per_day) * conversion));
 		}
 	} else {
 		for (idx_t row = 0; row < size; row++) {
@@ -479,11 +543,7 @@ static void TimeConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset
 				tgt_writer.WriteNull();
 				continue;
 			}
-			int64_t result;
-			if (!TryMultiplyOperator::Operation(static_cast<int64_t>(src_ptr[row]), conversion, result)) {
-				throw ConversionException("Could not convert Time to Microsecond");
-			}
-			tgt_writer.WriteValue(dtime_t(result));
+			tgt_writer.WriteValue(dtime_t(CheckArrowTime(src_ptr[row], units_per_day) * conversion));
 		}
 	}
 }
@@ -493,14 +553,13 @@ static void TimeNSConversion(Vector &vector, ArrowArray &array, idx_t chunk_offs
                              int64_t parent_offset, idx_t size, int64_t conversion) {
 	auto tgt_ptr = FlatVector::GetDataMutable<dtime_ns_t>(vector);
 	auto &validity_mask = FlatVector::ValidityMutable(vector);
+	const auto units_per_day = Interval::NANOS_PER_DAY / conversion;
 	ArrowAlignedBufferData<T> src_ptr(array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset),
 	                                  size);
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
 			// dtime_ns_t.micros actually holds nanos (!)
-			if (!TryMultiplyOperator::Operation(static_cast<int64_t>(src_ptr[row]), conversion, tgt_ptr[row].value)) {
-				throw ConversionException("Could not convert TimeNS to Nanoseconds");
-			}
+			tgt_ptr[row].value = CheckArrowTime(src_ptr[row], units_per_day) * conversion;
 		}
 	} else {
 		for (idx_t row = 0; row < size; row++) {
@@ -508,9 +567,7 @@ static void TimeNSConversion(Vector &vector, ArrowArray &array, idx_t chunk_offs
 				continue;
 			}
 			// dtime_ns_t.micros actually holds nanos (!)
-			if (!TryMultiplyOperator::Operation(static_cast<int64_t>(src_ptr[row]), conversion, tgt_ptr[row].value)) {
-				throw ConversionException("Could not convert TimeNS to Nanoseconds");
-			}
+			tgt_ptr[row].value = CheckArrowTime(src_ptr[row], units_per_day) * conversion;
 		}
 	}
 }
@@ -689,7 +746,6 @@ static void FlattenRunEnds(Vector &result, ArrowRunEndEncodingState &run_end_enc
 				auto &value = value_entry.GetValue();
 				for (idx_t i = 0; i < to_scan; i++) {
 					result_data[index + i] = value;
-					validity.SetValid(index + i);
 				}
 			} else {
 				for (idx_t i = 0; i < to_scan; i++) {
@@ -1000,9 +1056,15 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &ar
 	case LogicalTypeId::TIMESTAMP:
 	case LogicalTypeId::TIMESTAMP_SEC:
 	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_NS: {
+		DirectConversion(vector, array, chunk_offset, nested_offset, parent_offset, size);
+		break;
+	}
 	case LogicalTypeId::TIME_TZ: {
 		DirectConversion(vector, array, chunk_offset, nested_offset, parent_offset, size);
+		for (auto entry : vector.ValidValues<dtime_tz_t>()) {
+			CheckArrowTime(entry.GetValue().time().value, Interval::MICROS_PER_DAY);
+		}
 		break;
 	}
 	case LogicalTypeId::UUID:
@@ -1038,7 +1100,6 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &ar
 			break;
 		}
 		case ArrowVariableSizeType::FIXED_SIZE: {
-			SetValidityMask(vector, array, chunk_offset, size, NumericCast<int64_t>(parent_offset), nested_offset);
 			auto fixed_size = string_info.FixedSize();
 			// Have to check validity mask before setting this up
 			idx_t offset = GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset) *
@@ -1105,11 +1166,15 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &ar
 		}
 		case ArrowDateTimeType::NANOSECONDS: {
 			auto tgt_ptr = FlatVector::GetDataMutable<dtime_t>(vector);
+			auto &validity_mask = FlatVector::Validity(vector);
 			ArrowAlignedBufferData<int64_t> src_ptr(
 			    array, 1, GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset),
 			    size);
 			for (idx_t row = 0; row < size; row++) {
-				tgt_ptr[row].value = src_ptr[row] / 1000;
+				if (validity_mask.RowIsValid(row)) {
+					tgt_ptr[row].value =
+					    CheckArrowTime(src_ptr[row], Interval::NANOS_PER_DAY) / Interval::NANOS_PER_MICRO;
+				}
 			}
 			break;
 		}
@@ -1359,22 +1424,32 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &ar
 			// the members of a sparse union have the same length as the union - they are scanned at the same offset
 			ArrowToDuckDBConversion::SetValidityMask(child, child_array, chunk_offset, size,
 			                                         NumericCast<int64_t>(member_offset), member_nested_offset);
+			// a member can hold anything in the rows of the other members, so they are read as NULL
+			auto &child_mask = FlatVector::ValidityMutable(child);
+			ValidityMask member_mask(size);
+			for (idx_t row_idx = 0; row_idx < size; row_idx++) {
+				if (int64_t(type_ids[row_idx]) != NumericCast<int64_t>(child_idx) ||
+				    !validity_mask.RowIsValid(row_idx)) {
+					child_mask.SetInvalid(row_idx);
+					member_mask.SetInvalid(row_idx);
+				}
+			}
 			auto array_physical_type = child_type.GetPhysicalType();
 
 			switch (array_physical_type) {
 			case ArrowArrayPhysicalType::DICTIONARY_ENCODED:
 				ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(child, child_array, chunk_offset, child_state,
 				                                                       size, child_type, member_nested_offset,
-				                                                       &validity_mask, member_offset);
+				                                                       &member_mask, member_offset);
 				break;
 			case ArrowArrayPhysicalType::RUN_END_ENCODED:
 				ArrowToDuckDBConversion::ColumnArrowToDuckDBRunEndEncoded(child, child_array, chunk_offset, child_state,
 				                                                          size, child_type, member_nested_offset,
-				                                                          &validity_mask, member_offset);
+				                                                          &member_mask, member_offset);
 				break;
 			case ArrowArrayPhysicalType::DEFAULT:
 				ArrowToDuckDBConversion::ColumnArrowToDuckDB(child, child_array, chunk_offset, child_state, size,
-				                                             child_type, member_nested_offset, &validity_mask,
+				                                             child_type, member_nested_offset, &member_mask,
 				                                             member_offset);
 				break;
 			default:

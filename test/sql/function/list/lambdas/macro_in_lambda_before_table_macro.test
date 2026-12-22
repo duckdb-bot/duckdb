@@ -1,0 +1,67 @@
+# name: test/sql/function/list/lambdas/macro_in_lambda_before_table_macro.test
+# description: A scalar macro inside a lambda, followed by a table macro with typed parameters in the same statement
+# group: [lambdas]
+
+statement ok
+CREATE TABLE t(i INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1);
+
+statement ok
+CREATE MACRO add_one(x) AS x + 1;
+
+statement ok
+CREATE MACRO typed_tm(a INTEGER) AS TABLE SELECT a + 1 AS v;
+
+# the arguments of the table macro are bound after the lambda is gone
+query II
+SELECT list_transform([1], lambda e: add_one(e)), (SELECT v FROM typed_tm(o.i)) FROM t AS o;
+----
+[2]	2
+
+query II
+SELECT list_transform([[1]], lambda l: list_transform(l, lambda e: add_one(e))), (SELECT v FROM typed_tm(o.i)) FROM t AS o;
+----
+[[2]]	2
+
+query II
+SELECT (SELECT v FROM typed_tm(o.i)), list_transform([1], lambda e: add_one(add_one(e))) FROM t AS o;
+----
+2	[3]
+
+# the overload of a macro is chosen by the type of a lambda parameter
+statement ok
+CREATE MACRO pick(a INTEGER) AS 'int', (a VARCHAR) AS 'text';
+
+query I
+SELECT list_transform([1, 2], lambda e: pick(e));
+----
+[int, int]
+
+query I
+SELECT list_transform(['a', 'b'], lambda outer_e: list_transform([1, 2], lambda inner_e: pick(outer_e)));
+----
+[[text, text], [text, text]]
+
+# a column next to the table macro hides a lambda parameter of the same name, as for every other reference there
+statement ok
+CREATE MACRO table_pick(a INTEGER) AS TABLE (SELECT 1 AS v), (a VARCHAR) AS TABLE (SELECT 'a' AS v);
+
+query I
+SELECT list_transform([1, 2], lambda e: pick((SELECT v FROM (SELECT 's' AS e) q, LATERAL table_pick(e))));
+----
+[text, text]
+
+# and the lambda parameter hides a column of the query around the lambda
+query I
+SELECT list_transform([1, 2], lambda e: pick((SELECT v FROM table_pick(e)))) FROM (SELECT 's' AS e) q;
+----
+[int, int]
+
+# a lambda in the argument reads the parameters of both lambdas
+query II
+SELECT list_transform(['a'], lambda e: pick((SELECT v FROM table_pick(list_transform([1], lambda j: e)[1])))),
+       list_transform(['a'], lambda e: pick((SELECT v FROM table_pick(list_transform([1], lambda j: j)[1]))));
+----
+[text]	[int]

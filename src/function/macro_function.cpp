@@ -55,8 +55,9 @@ MacroBindResult MacroFunction::BindMacroFunction(
 	if (calling_binder) {
 		// binding an argument can expand the macro again: continue the expression depth of the call
 		expr_binder.ContinueStackDepth(*calling_binder);
+		// an argument of a macro that is called in a lambda body can read the parameters of the lambda
+		expr_binder.lambda_bindings = calling_binder->lambda_bindings;
 	}
-	expr_binder.lambda_bindings = binder.lambda_bindings;
 
 	// Figure out whether we even need to bind arguments
 	bool requires_bind = false;

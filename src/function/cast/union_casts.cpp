@@ -183,9 +183,13 @@ static bool ToUnionMemberCast(Vector &source, Vector &result, idx_t count, CastP
 				ConstantVector::SetNull(result, count_t(count));
 			}
 		} else {
+			// the members are already NULL in these rows, which leaves the union and its tag
+			auto &tag_vector = UnionVector::GetTags(result);
+			auto &result_validity = FlatVector::ValidityMutable(result);
 			for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 				if (source_validity.IsValid(row_idx) && !member_validity.IsValid(row_idx)) {
-					FlatVector::SetNull(result, row_idx, true);
+					FlatVector::SetNull(tag_vector, row_idx, true);
+					result_validity.SetInvalid(row_idx);
 				}
 			}
 		}

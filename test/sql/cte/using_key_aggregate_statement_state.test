@@ -159,3 +159,18 @@ query I
 SELECT 42;
 ----
 42
+
+# the storage check of a view sees the empty member name its aggregate extracts
+statement ok
+ATTACH '{TEST_DIR}/using_key_old_version.db' AS old_version (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE old_version.items(k INTEGER, v INTEGER, s STRUCT(a INTEGER, "" INTEGER));
+
+statement ok
+CREATE VIEW old_version.named_member AS WITH RECURSIVE r(k, v, s) USING KEY (k, max(v + s['a']) AS v) AS (SELECT k, v, s FROM old_version.items UNION ALL SELECT k + 1, v + 1, s FROM r WHERE k < 2) SELECT k, v FROM r;
+
+statement error
+CREATE VIEW old_version.empty_member AS WITH RECURSIVE r(k, v, s) USING KEY (k, max(v + s['']) AS v) AS (SELECT k, v, s FROM old_version.items UNION ALL SELECT k + 1, v + 1, s FROM r WHERE k < 2) SELECT k, v FROM r;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0

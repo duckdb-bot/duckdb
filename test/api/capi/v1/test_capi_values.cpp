@@ -1,4 +1,5 @@
 #include "capi_tester.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 
 using namespace duckdb;
 
@@ -241,6 +242,28 @@ TEST_CASE("Test BIGNUM value", "[capi]") {
 		duckdb_free(output.data);
 		duckdb_destroy_value(&value);
 	}
+	{ // leading zero bytes and the sign of a zero are dropped, and no bytes at all are a zero
+		uint8_t data[] {0, 0, 5};
+		for (idx_t size = 0; size <= 3; size++) {
+			auto value = duckdb_create_bignum({data, size, true});
+			auto output = duckdb_get_bignum(value);
+			REQUIRE(output.is_negative == (size == 3));
+			REQUIRE(output.size == 1);
+			REQUIRE(output.data[0] == (size == 3 ? 5 : 0));
+			duckdb_free(output.data);
+			duckdb_destroy_value(&value);
+		}
+	}
+	{ // the size of a BIGNUM has 23 bits
+		const idx_t max_size = 8388607;
+		duckdb::vector<uint8_t> data(max_size + 1, 1);
+		REQUIRE(duckdb_create_bignum({data.data(), max_size + 1, false}) == nullptr);
+		auto value = duckdb_create_bignum({data.data(), max_size, false});
+		auto output = duckdb_get_bignum(value);
+		REQUIRE(output.size == max_size);
+		duckdb_free(output.data);
+		duckdb_destroy_value(&value);
+	}
 }
 
 TEST_CASE("Test DECIMAL value", "[capi]") {
@@ -424,6 +447,13 @@ TEST_CASE("Test DECIMAL value", "[capi]") {
 			duckdb_decimal input {entry.first, entry.second, {0, 0}};
 			REQUIRE(duckdb_create_decimal(input) == nullptr);
 		}
+		// so do values with more digits than the width
+		for (uint8_t width : {1, 4, 5, 9, 10, 18, 19, 38}) {
+			for (auto &value : {Hugeint::POWERS_OF_TEN[width], -Hugeint::POWERS_OF_TEN[width],
+			                    NumericLimits<hugeint_t>::Maximum(), NumericLimits<hugeint_t>::Minimum()}) {
+				REQUIRE(duckdb_create_decimal({width, 0, {value.lower, value.upper}}) == nullptr);
+			}
+		}
 	}
 }
 
@@ -449,6 +479,23 @@ TEST_CASE("Test BIT value", "[capi]") {
 		REQUIRE_FALSE(memcmp(output.data, input.data, input.size));
 		duckdb_free(output.data);
 		duckdb_destroy_value(&value);
+	}
+	{ // all padding bits are set in the value even if they are not in the input
+		uint8_t data[] {3, 0x81};
+		auto value = duckdb_create_bit({data, 2});
+		auto output = duckdb_get_bit(value);
+		REQUIRE(output.size == 2);
+		REQUIRE(output.data[0] == 3);
+		REQUIRE(output.data[1] == 0xe1);
+		duckdb_free(output.data);
+		duckdb_destroy_value(&value);
+	}
+	{ // too many padding bits and no data byte return nullptr
+		uint8_t data[] {8, 0xff};
+		uint8_t no_padding[] {0};
+		REQUIRE(duckdb_create_bit({data, 2}) == nullptr);
+		REQUIRE(duckdb_create_bit({no_padding, 1}) == nullptr);
+		REQUIRE(duckdb_create_bit({nullptr, 0}) == nullptr);
 	}
 }
 
@@ -702,4 +749,106 @@ TEST_CASE("Test SQL string conversion", "[capi]") {
 
 	duckdb_destroy_value(&uint_val);
 	duckdb_free(uint_val_str);
+}
+
+TEST_CASE("Test getters of values that are NULL or do not convert", "[capi]") {
+	// a TIMESTAMP_S outside of the TIMESTAMP range has no text
+	duckdb_timestamp_s seconds;
+	seconds.seconds = 9223372036855;
+	duckdb::vector<duckdb_value> values {duckdb_create_null_value(), duckdb_create_varchar("\\xZZ"),
+	                                     duckdb_create_timestamp_s(seconds)};
+	for (auto &value : values) {
+		REQUIRE(value);
+		REQUIRE(!duckdb_get_bool(value));
+		REQUIRE(duckdb_get_int8(value) == NumericLimits<int8_t>::Minimum());
+		REQUIRE(duckdb_get_uint8(value) == 0);
+		REQUIRE(duckdb_get_int16(value) == NumericLimits<int16_t>::Minimum());
+		REQUIRE(duckdb_get_uint16(value) == 0);
+		REQUIRE(duckdb_get_int32(value) == NumericLimits<int32_t>::Minimum());
+		REQUIRE(duckdb_get_uint32(value) == 0);
+		REQUIRE(duckdb_get_int64(value) == NumericLimits<int64_t>::Minimum());
+		REQUIRE(duckdb_get_uint64(value) == 0);
+		REQUIRE(duckdb_get_hugeint(value).upper == NumericLimits<int64_t>::Minimum());
+		REQUIRE(duckdb_get_uhugeint(value).upper == 0);
+		REQUIRE(Value::IsNan(duckdb_get_float(value)));
+		REQUIRE(Value::IsNan(duckdb_get_double(value)));
+		REQUIRE(duckdb_get_interval(value).months == NumericLimits<int32_t>::Minimum());
+		REQUIRE(!duckdb_get_bignum(value).data);
+		REQUIRE(!duckdb_get_blob(value).data);
+		REQUIRE(!duckdb_get_bit(value).data);
+		duckdb_get_date(value);
+		duckdb_get_time(value);
+		duckdb_get_time_ns(value);
+		duckdb_get_time_tz(value);
+		duckdb_get_timestamp(value);
+		duckdb_get_timestamp_tz(value);
+		duckdb_get_timestamp_tz_ns(value);
+		duckdb_get_timestamp_s(value);
+		duckdb_get_timestamp_ms(value);
+		duckdb_get_timestamp_ns(value);
+		duckdb_get_uuid(value);
+	}
+	REQUIRE(!duckdb_get_varchar(values[0]));
+	REQUIRE(!duckdb_get_varchar(values[2]));
+
+	// a BIGNUM without any data can only come from a function that writes the storage format
+	Value empty_bignum = Value::BIGNUM(string());
+	REQUIRE(!duckdb_get_bignum(reinterpret_cast<duckdb_value>(&empty_bignum)).data);
+
+	auto null_string = duckdb_value_to_string(values[0]);
+	REQUIRE(string(null_string) == "NULL");
+	duckdb_free(null_string);
+	REQUIRE(!duckdb_value_to_string(values[2]));
+
+	for (auto &value : values) {
+		duckdb_destroy_value(&value);
+	}
+}
+
+TEST_CASE("Test deprecated access to timestamps outside of the TIMESTAMP range", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	duckdb_timestamp_s seconds;
+	seconds.seconds = 9223372036855;
+	duckdb_timestamp_ms millis;
+	millis.millis = -9223372036854776;
+	auto seconds_value = duckdb_create_timestamp_s(seconds);
+	auto millis_value = duckdb_create_timestamp_ms(millis);
+
+	duckdb_prepared_statement stmt;
+	REQUIRE(duckdb_prepare(tester.connection,
+	                       "SELECT i, unnest([$1::TIMESTAMP_S, '1970-01-01 00:00:01', NULL, 'infinity']) AS s, "
+	                       "unnest([$2::TIMESTAMP_MS, '1970-01-01 00:00:01', NULL, 'infinity']) AS ms "
+	                       "FROM (SELECT 42 AS i)",
+	                       &stmt) == DuckDBSuccess);
+	REQUIRE(duckdb_bind_value(stmt, 1, seconds_value) == DuckDBSuccess);
+	REQUIRE(duckdb_bind_value(stmt, 2, millis_value) == DuckDBSuccess);
+
+	duckdb_result res;
+	REQUIRE(duckdb_execute_prepared(stmt, &res) == DuckDBSuccess);
+	REQUIRE(duckdb_row_count(&res) == 4);
+	for (idx_t row = 0; row < 4; row++) {
+		REQUIRE(duckdb_value_int32(&res, 0, row) == 42);
+	}
+	for (idx_t col = 1; col < 3; col++) {
+		auto data = static_cast<duckdb_timestamp *>(duckdb_column_data(&res, col));
+		auto nullmask = duckdb_nullmask_data(&res, col);
+		REQUIRE(nullmask[0]);
+		REQUIRE(data[0].micros == 0);
+		REQUIRE(duckdb_value_is_null(&res, col, 0));
+		REQUIRE(!duckdb_value_varchar(&res, col, 0));
+		REQUIRE(duckdb_value_timestamp(&res, col, 0).micros == 0);
+
+		REQUIRE(!nullmask[1]);
+		REQUIRE(data[1].micros == 1000000);
+		REQUIRE(nullmask[2]);
+		REQUIRE(!nullmask[3]);
+		REQUIRE(data[3].micros == timestamp_t::infinity().value);
+	}
+
+	duckdb_destroy_result(&res);
+	duckdb_destroy_prepare(&stmt);
+	duckdb_destroy_value(&seconds_value);
+	duckdb_destroy_value(&millis_value);
 }

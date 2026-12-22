@@ -76,6 +76,7 @@ functions:
       Sets the default value of the configuration option.
       If the type of this option has already been set with `duckdb_config_option_set_type`, the value is cast to the type.
       Otherwise, the type is inferred from the value.
+      An option whose default value does not cast to its type cannot be registered.
   config_option_set_default_scope:
     offset: 428
     lifecycle:

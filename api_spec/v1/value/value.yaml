@@ -194,7 +194,7 @@ functions:
     return_type: value
     description: |
       Creates a BIGNUM value from a duckdb_bignum
-    return_description: The value. This must be destroyed with `duckdb_destroy_value`.
+    return_description: The value, or nullptr if the number has more than 8388607 bytes. This must be destroyed with `duckdb_destroy_value`.
   create_decimal:
     offset: 115
     lifecycle:
@@ -207,7 +207,7 @@ functions:
     description: |
       Creates a DECIMAL value from a duckdb_decimal. The uint8_t fields of a duckdb_decimal reach widths up to 255
       digits; widths above 38 create a wide decimal whose unscaled value is the 128-bit value of the duckdb_decimal.
-    return_description: The value. This must be destroyed with `duckdb_destroy_value`.
+    return_description: The value, or nullptr if the width or the scale is invalid or the value has more digits than the width. This must be destroyed with `duckdb_destroy_value`.
   create_float:
     offset: 106
     lifecycle:
@@ -394,7 +394,7 @@ functions:
     return_type: value
     description: |
       Creates a BIT value from a duckdb_bit
-    return_description: The value. This must be destroyed with `duckdb_destroy_value`.
+    return_description: The value, or nullptr if there is no data byte or the first byte is not a valid number of padding bits. This must be destroyed with `duckdb_destroy_value`.
   create_uuid:
     offset: 117
     lifecycle:
@@ -552,7 +552,7 @@ functions:
     description: |
       Returns the duckdb_bignum value of the given value.
       The `data` field must be destroyed with `duckdb_free`.
-    return_description: A duckdb_bignum. The `data` field must be destroyed with `duckdb_free`.
+    return_description: A duckdb_bignum, whose `data` is nullptr if the value is NULL or cannot be converted. The `data` field must be destroyed with `duckdb_free`.
   get_decimal:
     offset: 139
     lifecycle:
@@ -747,7 +747,7 @@ functions:
     return_type: blob
     description: |
       Returns the blob value of the given value.
-    return_description: A duckdb_blob
+    return_description: A duckdb_blob, whose `data` is nullptr if the value is NULL or cannot be converted
   get_bit:
     offset: 140
     lifecycle:
@@ -760,7 +760,7 @@ functions:
     description: |
       Returns the duckdb_bit value of the given value.
       The `data` field must be destroyed with `duckdb_free`.
-    return_description: A duckdb_bit
+    return_description: A duckdb_bit, whose `data` is nullptr if the value is NULL or cannot be converted
   get_uuid:
     offset: 141
     lifecycle:
@@ -786,7 +786,7 @@ functions:
     description: |
       Obtains a string representation of the given value.
       The result must be destroyed with `duckdb_free`.
-    return_description: The string value. This must be destroyed with `duckdb_free`.
+    return_description: The string value, or nullptr if the value is NULL or cannot be converted. This must be destroyed with `duckdb_free`.
   create_struct_value:
     offset: 143
     lifecycle:
@@ -1033,7 +1033,7 @@ functions:
     return_pointer: 1
     description: |
       Returns the SQL string representation of the given value.
-    return_description: The SQL string representation as a null-terminated string. The result must be freed with `duckdb_free`.
+    return_description: The SQL string representation as a null-terminated string, or nullptr if the value cannot be converted. The result must be freed with `duckdb_free`.
   value_boolean:
     offset: 363
     lifecycle:

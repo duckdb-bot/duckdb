@@ -1,6 +1,7 @@
 #include "duckdb/main/capi/capi_internal.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/allocator.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 
@@ -59,16 +60,6 @@ struct CBlobConverter {
 	}
 };
 
-struct CTimestampMsConverter : public CBaseConverter {
-	template <class SRC, class DST>
-	static DST Convert(SRC input) {
-		if (!input.IsFinite()) {
-			return input;
-		}
-		return Timestamp::FromEpochMs(input.value);
-	}
-};
-
 struct CTimestampNsConverter : public CBaseConverter {
 	template <class SRC, class DST>
 	static DST Convert(SRC input) {
@@ -76,16 +67,6 @@ struct CTimestampNsConverter : public CBaseConverter {
 			return input;
 		}
 		return Timestamp::FromEpochNanoSeconds(input.value);
-	}
-};
-
-struct CTimestampSecConverter : public CBaseConverter {
-	template <class SRC, class DST>
-	static DST Convert(SRC input) {
-		if (!input.IsFinite()) {
-			return input;
-		}
-		return Timestamp::FromEpochSeconds(input.value);
 	}
 };
 
@@ -161,6 +142,23 @@ void WriteData(duckdb_column *column, ColumnDataCollection &source, const vector
 			} else {
 				target[row++] = OP::template Convert<SRC, DST>(entry.GetValueUnsafe());
 			}
+		}
+	}
+}
+
+//! Writes TIMESTAMP_S or TIMESTAMP_MS values as TIMESTAMP values, and those outside of its range as NULL
+template <class SRC>
+void WriteTimestampData(duckdb_column *column, ColumnDataCollection &source, const vector<column_t> &column_ids) {
+	idx_t row = 0;
+	auto target = (timestamp_t *)column->deprecated_data;
+	for (auto &input : source.Chunks(column_ids)) {
+		auto source_values = input.data[0].Values<SRC>();
+		for (auto entry : source_values) {
+			if (!entry.IsValid() || !TryCast::Operation<SRC, timestamp_t>(entry.GetValueUnsafe(), target[row])) {
+				target[row] = timestamp_t(0);
+				column->deprecated_nullmask[row] = true;
+			}
+			row++;
 		}
 	}
 }
@@ -270,11 +268,11 @@ duckdb_state deprecated_duckdb_translate_column(QueryResult &result, duckdb_colu
 		WriteData<timestamp_t, timestamp_t, CTimestampNsConverter>(column, collection, column_ids);
 		break;
 	case LogicalTypeId::TIMESTAMP_MS: {
-		WriteData<timestamp_t, timestamp_t, CTimestampMsConverter>(column, collection, column_ids);
+		WriteTimestampData<timestamp_ms_t>(column, collection, column_ids);
 		break;
 	}
 	case LogicalTypeId::TIMESTAMP_SEC: {
-		WriteData<timestamp_t, timestamp_t, CTimestampSecConverter>(column, collection, column_ids);
+		WriteTimestampData<timestamp_sec_t>(column, collection, column_ids);
 		break;
 	}
 	case LogicalTypeId::HUGEINT: {
@@ -414,13 +412,15 @@ bool DeprecatedMaterializeResult(duckdb_result *result) {
 		return false;
 	}
 	// materialize as deprecated result set
-	result_data->result_set_type = CAPIResultSetType::CAPI_RESULT_TYPE_DEPRECATED;
 	auto column_count = result_data->ColumnCount();
 	result->deprecated_columns = (duckdb_column *)duckdb_malloc(sizeof(duckdb_column) * column_count);
 	if (!result->deprecated_columns) { // LCOV_EXCL_START
 		// malloc failure
-		return DuckDBError;
+		return false;
 	} // LCOV_EXCL_STOP
+	// zero initialize the columns (so we can cleanly delete it in case the stream or a malloc fails)
+	memset(result->deprecated_columns, 0, sizeof(duckdb_column) * column_count);
+	result_data->result_set_type = CAPIResultSetType::CAPI_RESULT_TYPE_DEPRECATED;
 
 	if (result_data->IsStreaming()) {
 		// The deprecated result set is random-access: drain the stream into a collection
@@ -433,8 +433,6 @@ bool DeprecatedMaterializeResult(duckdb_result *result) {
 	auto &materialized = *result_data->result;
 
 	// convert the result to a materialized result
-	// zero initialize the columns (so we can cleanly delete it in case a malloc fails)
-	memset(result->deprecated_columns, 0, sizeof(duckdb_column) * column_count);
 	for (idx_t i = 0; i < column_count; i++) {
 		result->deprecated_columns[i].deprecated_type = LogicalTypeIdToC(materialized.GetTypes()[i].id());
 		result->deprecated_columns[i].deprecated_name = (char *)materialized.ColumnName(i).c_str(); // NOLINT

@@ -37,8 +37,13 @@ BindResult ProjectionBinder::BindExpression(const ParsedExpression &expr, idx_t 
 		return BindUnsupportedExpression(expr, depth, clause + " cannot contain DEFAULT clause");
 	case ExpressionClass::WINDOW:
 		return BindUnsupportedExpression(expr, depth, clause + " cannot contain window functions!");
-	case ExpressionClass::COLUMN_REF:
 	case ExpressionClass::SUBQUERY:
+		if (lambda_bindings && bind_try_subquery) {
+			// the argument of a TRY stays in the lambda body, which rejects it
+			return ExpressionBinder::BindExpression(expr, depth);
+		}
+		return BindColumnRef(expr, depth, root_expression);
+	case ExpressionClass::COLUMN_REF:
 		return BindColumnRef(expr, depth, root_expression);
 	default:
 		return ExpressionBinder::BindExpression(expr, depth);

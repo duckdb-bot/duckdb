@@ -85,6 +85,17 @@ MERGE INTO m USING s ON m.i = s.i WHEN NOT MATCHED THEN ERROR TRY((SELECT 'boom'
 ----
 boom
 
+# a subquery in a lambda body is rejected instead of being relocated, as in SELECT
+statement error
+MERGE INTO m USING s ON m.i = s.i WHEN MATCHED AND list_transform([m.i], lambda x: TRY((SELECT x)))[1] = 1 THEN DELETE;
+----
+subqueries in lambda expressions are not supported
+
+statement error
+MERGE INTO m USING s ON m.i = s.i WHEN MATCHED AND list_transform([m.i], lambda x: x + TRY((SELECT 1)))[1] = 2 THEN DELETE;
+----
+subqueries in lambda expressions are not supported
+
 # a TRY subquery that matches a GROUP BY expression resolves to the group like the bare subquery
 query I
 SELECT TRY((SELECT i)) FROM (VALUES (1)) t(i) GROUP BY (SELECT i);

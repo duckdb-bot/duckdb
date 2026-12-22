@@ -841,19 +841,6 @@ static bool KeysAreSkewed(const HashJoinGlobalSinkState &sink,
 	return skew > threshold;
 }
 
-//! Estimates whether an external join holds less in memory than the in-memory join. It builds its largest partition
-//! whole with a pointer table, so that has to be below the whole size and another partition has to hold rows.
-static bool ExternalJoinCanSaveMemory(const HashJoinGlobalSinkState &sink) {
-	idx_t build_count = 0;
-	for (auto &local_ht : sink.local_hash_tables) {
-		build_count += local_ht.get().GetSinkCollection().Count();
-	}
-	const auto &ht = *sink.hash_table;
-	const auto max_partition_ht_size =
-	    sink.max_partition_size + ht.PointerTableSize(sink.max_partition_count) + ht.GetRetainedDictionarySize();
-	return sink.max_partition_count < build_count && max_partition_ht_size < sink.total_size;
-}
-
 //! If we have only one thread, always finalize single-threaded. Otherwise, we finalize in parallel if we
 //! have at least 1M rows, an unskewed medium input with enough threads, or want to verify parallelism.
 static bool FinalizeSingleThreaded(const HashJoinGlobalSinkState &sink) {
@@ -905,6 +892,32 @@ static idx_t GetPartitioningSpaceRequirement(ClientContext &context, const vecto
 	auto num_partitions = RadixPartitioning::NumberOfPartitions(radix_bits);
 
 	return num_threads * num_partitions * size_per_partition;
+}
+
+//! Estimates what the probe side of an external join holds while it is partitioned, which is a whole chunk per thread
+//! in each partition. The threads share the blocks of a partition.
+static idx_t GetProbeChunksSize(const HashJoinGlobalSinkState &sink) {
+	auto &buffer_manager = sink.hash_table->buffer_manager;
+	const auto block_size = buffer_manager.GetBlockSize();
+	bool all_constant;
+	const auto chunk_size = STANDARD_VECTOR_SIZE * GetTupleWidth(sink.probe_types, all_constant);
+	const auto blocks_per_partition = (sink.num_threads * chunk_size + block_size - 1) / block_size;
+	const auto num_partitions = RadixPartitioning::NumberOfPartitions(sink.hash_table->GetRadixBits());
+	return num_partitions * blocks_per_partition * buffer_manager.GetBlockAllocSize();
+}
+
+//! Estimates whether an external join holds less in memory than the in-memory join. It builds its largest partition
+//! whole with a pointer table while the probe side is partitioned. Both together have to be below the whole size, and
+//! another partition has to hold rows.
+static bool ExternalJoinCanSaveMemory(const HashJoinGlobalSinkState &sink) {
+	idx_t build_count = 0;
+	for (auto &local_ht : sink.local_hash_tables) {
+		build_count += local_ht.get().GetSinkCollection().Count();
+	}
+	const auto &ht = *sink.hash_table;
+	const auto max_partition_ht_size =
+	    sink.max_partition_size + ht.PointerTableSize(sink.max_partition_count) + ht.GetRetainedDictionarySize();
+	return sink.max_partition_count < build_count && max_partition_ht_size + GetProbeChunksSize(sink) < sink.total_size;
 }
 
 static idx_t GetBuildSpaceRequirement(ClientContext &context, const JoinHashTable &ht, idx_t num_threads) {

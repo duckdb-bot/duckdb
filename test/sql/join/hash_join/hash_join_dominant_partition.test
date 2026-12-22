@@ -41,11 +41,39 @@ JOIN (SELECT CASE WHEN i % 10 = 0 THEN (i // 10) % 1000 ELSE 7 END AS k FROM ran
 ----
 450500
 
+# a low limit leaves the join less than its 16 partitions with a block each
+statement ok
+SET memory_limit = '64MB';
+
+# those blocks are almost empty, and an external join would need as many for the probe side
+query I
+SELECT count(*)
+FROM (SELECT i * 1000003 AS k FROM range(100000) r(i)) t
+JOIN (SELECT i * 1000003 AS k FROM range(1000) s(i)) b ON t.k = b.k;
+----
+1000
+
+statement ok
+RESET memory_limit;
+
+# these partitions are fuller, but a chunk of the wide probe rows takes several blocks in each of them
+query II
+SELECT count(*), sum(list_sum([*COLUMNS('c.*')]))
+FROM (
+	SELECT i * 1000003 AS k, i::HUGEINT AS c0, i::HUGEINT AS c1, i::HUGEINT AS c2, i::HUGEINT AS c3, i::HUGEINT AS c4,
+	       i::HUGEINT AS c5, i::HUGEINT AS c6, i::HUGEINT AS c7, i::HUGEINT AS c8, i::HUGEINT AS c9, i::HUGEINT AS c10,
+	       i::HUGEINT AS c11, i::HUGEINT AS c12, i::HUGEINT AS c13, i::HUGEINT AS c14, i::HUGEINT AS c15
+	FROM range(1000) r(i)
+) t
+JOIN (SELECT i * 1000003 AS k FROM range(250000) s(i)) b ON t.k = b.k;
+----
+1000	7992000
+
 statement ok
 CALL disable_logging();
 
 query II
-SELECT count(*) FILTER (WHERE info['external'] = '1'), count(*) FILTER (WHERE info['external'] = '0') >= 2
+SELECT count(*) FILTER (WHERE info['external'] = '1'), count(*) FILTER (WHERE info['external'] = '0') >= 4
 FROM duckdb_logs_parsed('PhysicalOperator') WHERE class = 'PhysicalHashJoin' AND event = 'Finalize';
 ----
 0	true
@@ -60,13 +88,14 @@ CALL enable_logging('PhysicalOperator');
 statement ok
 SET debug_verify_progress_ignore = 'STALLED:HASH_JOIN';
 
-# the same share of equal keys without a direct lookup, the other partitions spill while the largest one is built
+# three of four build rows share one key and no direct lookup is possible
+# the other partitions hold more than the probe side needs, so they spill while the largest one is built
 query I
 SELECT count(*)
 FROM range(10) t(i)
-JOIN (SELECT CASE WHEN i % 10 = 0 THEN i * 1000003 ELSE 7 END AS k FROM range(1000000) s(i)) b ON t.i = b.k;
+JOIN (SELECT CASE WHEN i % 4 = 0 THEN i * 1000003 ELSE 7 END AS k FROM range(1000000) s(i)) b ON t.i = b.k;
 ----
-900001
+750001
 
 statement ok
 CALL disable_logging();
@@ -116,8 +145,8 @@ WHERE class = 'PhysicalRecursiveCTE' AND event = 'RuntimeMetrics' AND parameters
 ----
 1
 
-query I
-SELECT count(*) FILTER (WHERE info['external'] = '0') >= 1
+query II
+SELECT count(*) FILTER (WHERE info['external'] = '1') >= 1, count(*) FILTER (WHERE info['external'] = '0') >= 1
 FROM duckdb_logs_parsed('PhysicalOperator') WHERE class = 'PhysicalHashJoin' AND event = 'Finalize';
 ----
-true
+true	true

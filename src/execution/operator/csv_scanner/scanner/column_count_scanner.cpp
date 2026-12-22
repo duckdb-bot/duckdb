@@ -133,14 +133,17 @@ ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manag
 
 unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner() {
 	idx_t rows_to_skip = state_machine->dialect_options.skip_rows.GetValue();
-	auto iterator = SkipCSVRows(buffer_manager, state_machine, rows_to_skip);
-	if (iterator.done) {
-		CSVIterator it {};
-		return make_uniq<StringValueScanner>(0U, buffer_manager, state_machine, error_handler, nullptr, true, it,
-		                                     result_size);
+	auto start = SkipCSVRows(buffer_manager, state_machine, rows_to_skip);
+	// Reading starts at the end of the file only when this scanner found no rows either
+	if (start.done && (!iterator.done || !buffer_manager->GetBuffer(start.pos.buffer_idx))) {
+		start = CSVIterator();
 	}
-	return make_uniq<StringValueScanner>(0U, buffer_manager, state_machine, error_handler, nullptr, true, iterator,
+	return make_uniq<StringValueScanner>(0U, buffer_manager, state_machine, error_handler, nullptr, true, start,
 	                                     result_size);
+}
+
+bool ColumnCountScanner::SkipFailed() const {
+	return iterator.done && !cur_buffer_handle;
 }
 
 ColumnCountResult &ColumnCountScanner::ParseChunk() {

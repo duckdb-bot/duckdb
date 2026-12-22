@@ -278,6 +278,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 		// the files have different columns - every file is read the way it was bound
 		return nullptr;
 	}
+	// the first file with data, or the first file of all when none has any
 	optional_ptr<const ReadSingleCSVFileData> first_file;
 	CSVSchema best_schema;
 	for (auto &bind_data : input.bind_data) {
@@ -289,12 +290,17 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 		auto schema = csv_data.csv_schema;
 		if (first_file && schema.IsEmptyFile()) {
 			// a file without any data contributes no columns to the schema of the scan
-			schema = CSVSchema(true);
+			if (!first_file->csv_schema.IsEmptyFile() || first_file->options.columns_set) {
+				continue;
+			}
+			if (csv_data.buffer_manager->file_handle->FileSize() == 0) {
+				schema = CSVSchema(true);
+			}
 		}
-		if (!first_file) {
+		if (!first_file || (first_file->csv_schema.IsEmptyFile() && !schema.IsEmptyFile())) {
 			first_file = csv_data;
-		}
-		if (best_schema.Empty() || best_schema.GetRowsRead() == 0) {
+			best_schema = schema;
+		} else if (best_schema.Empty() || best_schema.GetRowsRead() == 0) {
 			// a schema is better than no schema, and any schema beats one without data rows
 			best_schema = schema;
 		} else if (schema.GetRowsRead() != 0) {
@@ -314,7 +320,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 	VerifyForceNotNull(first_file->options, names);
 
 	auto result = make_uniq<ReadSingleCSVFileData>();
-	// the options that were sniffed on the first file are the starting point for every file of the scan. The
+	// the options that were sniffed on this file are the starting point for every file of the scan. The
 	// columns are not set on them - they are carried by the CSV schema, which each file is reconciled with
 	result->options = first_file->options;
 	result->options.dialect_options.num_cols = names.size();

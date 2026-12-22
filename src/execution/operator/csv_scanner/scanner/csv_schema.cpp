@@ -218,7 +218,8 @@ bool CSVSchema::SchemasMatch(string &error_message, SnifferResult &sniffer_resul
 			      << "\n";
 			match = false;
 		} else {
-			if (!CanWeCastIt(current_schema[column.name.GetIdentifierName()].type.id(), column.type.id())) {
+			// The types of a file without rows are not known
+			if (!empty && !CanWeCastIt(current_schema[column.name.GetIdentifierName()].type.id(), column.type.id())) {
 				error << "Column with name: \"" << column.name.GetIdentifierName()
 				      << "\" is expected to have type: " << column.type.ToString();
 				error << " But has type: " << current_schema[column.name.GetIdentifierName()].type.ToString() << "\n";

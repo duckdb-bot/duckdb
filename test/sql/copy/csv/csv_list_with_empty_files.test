@@ -1,0 +1,183 @@
+# name: test/sql/copy/csv/csv_list_with_empty_files.test
+# description: The options and columns of a read of several CSV files come from the first file with data
+# group: [csv]
+
+statement ok
+COPY (SELECT ''::BLOB) TO '{TEST_DIR}/list_empty_no_bytes.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'\n'::BLOB) TO '{TEST_DIR}/list_empty_line_break.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'name,city\n'::BLOB) TO '{TEST_DIR}/list_empty_header.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'name,city\nAnn,Rome\n'::BLOB) TO '{TEST_DIR}/list_empty_text.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'x\n1\n2\n'::BLOB) TO '{TEST_DIR}/list_empty_number.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'name,city\n1,Rome\n'::BLOB) TO '{TEST_DIR}/list_empty_number_name.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'name;city\nAnn;Rome\n'::BLOB) TO '{TEST_DIR}/list_empty_semicolon.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'1;a\n2;b\n'::BLOB) TO '{TEST_DIR}/list_empty_no_header.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'Ann\n'::BLOB) TO '{TEST_DIR}/list_empty_one_line.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'7\n'::BLOB) TO '{TEST_DIR}/list_empty_one_number.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'7,b\n'::BLOB) TO '{TEST_DIR}/list_empty_one_row.csv' (FORMAT BLOB);
+
+foreach empty no_bytes line_break
+
+# the header of the later file is not a row
+foreach option parallel=true header=true all_varchar=true filename=false ignore_errors=true sample_size=-1 delim=','
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_text.csv'], {option});
+----
+Ann	Rome
+
+query I
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_number.csv'], {option});
+----
+1
+2
+
+query I
+SELECT count(*) FROM read_csv(['{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_number.csv'], {option});
+----
+2
+
+endloop
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_semicolon.csv'], delim = ';');
+----
+Ann	Rome
+
+# without a header every line is a row
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_no_header.csv'], header = false);
+----
+1	a
+2	b
+
+query II
+SELECT p, q FROM read_csv(['{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_no_header.csv'], names = ['p', 'q']);
+----
+1	a
+2	b
+
+# a list can have more names than columns
+query I
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_number.csv', '{TEST_DIR}/list_empty_{empty}.csv'], names = ['p', 'q']);
+----
+1
+2
+
+# lines are skipped in the later file
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_no_header.csv'], skip = 1);
+----
+2	b
+
+# a header without rows gives the columns
+foreach option parallel=true header=true union_by_name=false filename=false
+
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE FROM read_csv(['{TEST_DIR}/list_empty_header.csv', '{TEST_DIR}/list_empty_{empty}.csv'], {option}));
+----
+name	VARCHAR
+city	VARCHAR
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_header.csv', '{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_{empty}.csv'], {option});
+----
+
+endloop
+
+# a file with rows gives the types
+query III
+SELECT name, city, typeof(name) FROM read_csv(['{TEST_DIR}/list_empty_header.csv', '{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_number_name.csv']);
+----
+1	Rome	BIGINT
+
+# without data in the sampled files a later file can have one column, but not more
+query I
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_no_header.csv'], maximum_sample_files = 2, header = false, skip = 1, delim = ',');
+----
+2;b
+
+query I
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_one_number.csv'], maximum_sample_files = 1);
+----
+7
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_one_row.csv'], maximum_sample_files = 1);
+----
+None of the sampled files has rows, but file
+
+foreach option delim=';' filename=true ignore_errors=true
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_no_header.csv'], maximum_sample_files = 2, header = false, skip = 1, {option});
+----
+None of the sampled files has rows, but file
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_{empty}.csv', '{TEST_DIR}/list_empty_no_header.csv'], maximum_sample_files = 1, header = false, {option});
+----
+None of the sampled files has rows, but file
+
+endloop
+
+endloop
+
+# the types of the later files are not known from the sampled file
+query I
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_no_bytes.csv', '{TEST_DIR}/list_empty_one_line.csv', '{TEST_DIR}/list_empty_number.csv'], maximum_sample_files = 1, header = false) ORDER BY ALL;
+----
+1
+2
+Ann
+x
+
+# a file with a line break and one without bytes are both sampled
+query I
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_no_bytes.csv', '{TEST_DIR}/list_empty_line_break.csv', '{TEST_DIR}/list_empty_one_line.csv'], maximum_sample_files = 2, header = false);
+----
+NULL
+Ann
+
+# as many rows as skipped lines
+statement ok
+COPY (SELECT E'-\n-\nx,y\n1,a\n2,b\n'::BLOB) TO '{TEST_DIR}/list_empty_skip.csv' (FORMAT BLOB);
+
+query II
+SELECT x, y FROM read_csv(['{TEST_DIR}/list_empty_skip.csv', '{TEST_DIR}/list_empty_no_bytes.csv'], skip = 2);
+----
+1	a
+2	b
+
+# a line break gives a column without rows
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE FROM read_csv(['{TEST_DIR}/list_empty_no_bytes.csv', '{TEST_DIR}/list_empty_line_break.csv', '{TEST_DIR}/list_empty_no_bytes.csv']));
+----
+column0	VARCHAR
+
+# without any data there are no columns
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/list_empty_no_bytes.csv', '{TEST_DIR}/list_empty_no_bytes.csv']);
+----
+No columns found in CSV files

@@ -277,11 +277,10 @@ Invalid unicode (byte sequence mismatch) detected.
 statement ok
 CREATE TABLE empty_table (a INTEGER, b INTEGER, c VARCHAR(10));
 
-statement error
+query I
 COPY empty_table FROM '{DATA_DIR}/csv/test/empty.csv' (HEADER 0);
 ----
-It was not possible to automatically detect the CSV parsing dialect
-
+0
 
 # unterminated quotes
 statement ok

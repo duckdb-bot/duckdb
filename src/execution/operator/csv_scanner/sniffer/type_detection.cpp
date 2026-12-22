@@ -107,6 +107,10 @@ bool CSVSniffer::EmptyOrOnlyHeader() const {
 	return (single_row_file && best_candidate->state_machine->dialect_options.header.GetValue()) || lines_sniffed == 0;
 }
 
+bool CSVSniffer::EmptyFile() const {
+	return empty_file;
+}
+
 bool CSVSniffer::CanYouCastBignum(const char *value_ptr, idx_t value_size) {
 	while (value_size > 0 && StringUtil::CharacterIsSpace(*value_ptr)) {
 		value_ptr++;
@@ -506,6 +510,7 @@ void CSVSniffer::DetectTypes() {
 		if (!best_candidate ||
 		    (acceptable_candidate && (!options.ignore_errors.GetValue() || number_of_errors < min_errors))) {
 			min_errors = number_of_errors;
+			empty_file = lines_sniffed == 0 && !candidate_cc->SkipFailed();
 			best_header_row.clear();
 			// we have a new best_options candidate
 			best_candidate = std::move(candidate);

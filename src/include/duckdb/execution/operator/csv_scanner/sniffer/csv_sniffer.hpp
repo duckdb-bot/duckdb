@@ -109,6 +109,9 @@ public:
 
 	bool EmptyOrOnlyHeader() const;
 
+	//! Whether the file has no rows
+	bool EmptyFile() const;
+
 private:
 	//! If all our candidates failed due to lines being bigger than the max line size.
 	bool all_fail_max_line_size = true;
@@ -217,6 +220,8 @@ private:
 	vector<Identifier> names;
 	//! If the file only has a header
 	bool single_row_file = false;
+	//! If the file has no rows
+	bool empty_file = false;
 
 	//! ------------------------------------------------------//
 	//! ------------------ Type Replacement ----------------- //

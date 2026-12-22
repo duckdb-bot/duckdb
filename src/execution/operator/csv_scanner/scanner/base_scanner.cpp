@@ -54,7 +54,7 @@ string BaseScanner::RemoveSeparator(const char *value_ptr, const idx_t size, cha
 }
 
 bool BaseScanner::FinishedFile() const {
-	if (!cur_buffer_handle) {
+	if (!cur_buffer_handle || iterator.done) {
 		return true;
 	}
 	// we have to scan to infinity, so we must check if we are done checking the whole file
@@ -75,9 +75,15 @@ CSVIterator BaseScanner::SkipCSVRows(shared_ptr<CSVBufferManager> buffer_manager
 		return {};
 	}
 	auto error_handler = make_shared_ptr<CSVErrorHandler>();
-	SkipScanner row_skipper(std::move(buffer_manager), state_machine, error_handler, rows_to_skip);
+	SkipScanner row_skipper(buffer_manager, state_machine, error_handler, rows_to_skip);
 	row_skipper.ParseChunk();
-	return row_skipper.GetIterator();
+	auto iterator = row_skipper.GetIterator();
+	if (row_skipper.FinishedFile() && !row_skipper.states.IsInsideQuotes() && !row_skipper.states.IsInvalid()) {
+		// The skipped rows are the whole file, the position is the end of its last buffer
+		iterator.pos.buffer_idx--;
+		iterator.pos.buffer_pos = buffer_manager->GetBuffer(iterator.pos.buffer_idx)->actual_size;
+	}
+	return iterator;
 }
 
 CSVIterator &BaseScanner::GetIterator() {

@@ -110,6 +110,10 @@ struct CSVStates {
 		return states[1] == CSVState::QUOTED || states[1] == CSVState::QUOTED_NO_FIELD ||
 		       states[1] == CSVState::QUOTED_NEW_LINE || states[1] == CSVState::QUOTED_CARRIAGE_RETURN;
 	}
+	//! Whether the last byte lies inside quotes, an escape there does as well
+	inline bool IsInsideQuotes() const {
+		return IsQuotedCurrent() || IsState(CSVState::ESCAPE) || IsState(CSVState::ESCAPE_NO_FIELD);
+	}
 	inline bool IsState(const CSVState state) const {
 		return states[1] == state;
 	}

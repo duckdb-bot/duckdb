@@ -33,7 +33,7 @@ CSVSchema CSVSchemaDiscovery::SchemaDiscovery(ClientContext &context, shared_ptr
 		                  (options.dialect_options.skip_rows.GetValue() + options.dialect_options.header.GetValue());
 
 		schemas.emplace_back(sniffer_result.names, sniffer_result.return_types, file_paths[0].path, rows_read,
-		                     buffer_manager->GetBuffer(0)->actual_size == 0);
+		                     sniffer.EmptyFile());
 		total_number_of_rows += sniffer.LinesSniffed();
 		current_file++;
 		if (sniffer.EmptyOrOnlyHeader()) {
@@ -52,7 +52,7 @@ CSVSchema CSVSchemaDiscovery::SchemaDiscovery(ClientContext &context, shared_ptr
 		auto sniffer_result = sniffer.SniffCSV();
 		idx_t rows_read = sniffer.LinesSniffed() - (option_copy.dialect_options.skip_rows.GetValue() +
 		                                            option_copy.dialect_options.header.GetValue());
-		if (file_buffer_manager->GetBuffer(0)->actual_size == 0) {
+		if (sniffer.EmptyFile()) {
 			schemas.emplace_back(true);
 		} else {
 			schemas.emplace_back(sniffer_result.names, sniffer_result.return_types, option_copy.file_path, rows_read);

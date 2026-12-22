@@ -1,0 +1,116 @@
+# name: test/sql/copy/csv/csv_skip_whole_file.test
+# description: A CSV file whose lines are all skipped is read like an empty file
+# group: [csv]
+
+statement ok
+COPY (SELECT E'x,y\n1,a\n2,b\n'::BLOB) TO '{TEST_DIR}/skip_whole_file.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'x,y\n1,a\n2,b'::BLOB) TO '{TEST_DIR}/skip_whole_file_no_final_line_break.csv' (FORMAT BLOB);
+
+foreach file skip_whole_file skip_whole_file_no_final_line_break
+
+foreach skip 3 4 10000
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/{file}.csv', skip = {skip});
+----
+0
+
+endloop
+
+foreach option header=true header=false delim=',' all_varchar=true ignore_errors=true max_line_size=2 buffer_size=4 sample_size=-1
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/{file}.csv', skip = 4, {option});
+----
+0
+
+endloop
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM read_csv('{TEST_DIR}/{file}.csv', skip = 4));
+----
+column0	VARCHAR
+
+query II
+SELECT SkipRows, Columns FROM sniff_csv('{TEST_DIR}/{file}.csv', skip = 4);
+----
+4	[{'name': column0, 'type': VARCHAR}]
+
+endloop
+
+# in a read of several files the other files give the columns and rows
+statement ok
+COPY (SELECT E'-\n-\n-\n-\nname,city\nAnn,Rome\n'::BLOB) TO '{TEST_DIR}/skip_whole_file_rows.csv' (FORMAT BLOB);
+
+foreach file skip_whole_file skip_whole_file_no_final_line_break
+
+foreach option parallel=true filename=false ignore_errors=true all_varchar=false header=true
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/{file}.csv', '{TEST_DIR}/skip_whole_file_rows.csv', '{TEST_DIR}/{file}.csv', '{TEST_DIR}/skip_whole_file_rows.csv'], skip = 4, {option});
+----
+Ann	Rome
+Ann	Rome
+
+endloop
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/{file}.csv', '{TEST_DIR}/skip_whole_file_rows.csv', '{TEST_DIR}/{file}.csv'], skip = 4, header = false);
+----
+name	city
+Ann	Rome
+
+query II
+SELECT p, q FROM read_csv(['{TEST_DIR}/{file}.csv', '{TEST_DIR}/skip_whole_file_rows.csv'], skip = 4, names = ['p', 'q'], header = true);
+----
+Ann	Rome
+
+endloop
+
+# a file with only line breaks has no rows either
+statement ok
+COPY (SELECT E'\n\n'::BLOB) TO '{TEST_DIR}/skip_whole_file_line_breaks.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/skip_whole_file.csv', '{TEST_DIR}/skip_whole_file_line_breaks.csv']);
+----
+1	a
+2	b
+
+# the dialect cannot read the skipped line, so the rows behind it are not known
+foreach line "open "open"text
+
+statement ok
+COPY (SELECT ('{line}' || E'\n1,a\n2,b')::BLOB) TO '{TEST_DIR}/skip_whole_file_quote.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/skip_whole_file_quote.csv', skip = 1, quote = '"');
+----
+sniffing file
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/skip_whole_file.csv', '{TEST_DIR}/skip_whole_file_quote.csv'], skip = 1, quote = '"', ignore_errors = true);
+----
+schema mismatch in glob
+
+endloop
+
+# an escape at the end of the file is inside the quotes
+statement ok
+COPY (SELECT E'x\n"a\\x5C'::BLOB) TO '{TEST_DIR}/skip_whole_file_escape.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/skip_whole_file_escape.csv', skip = 2, quote = '"', escape = '\');
+----
+sniffing file
+
+# the last row is behind two lines, and with quotes the two lines are one row
+statement ok
+COPY (SELECT E'"a title\nof two lines"\n"a\nb",1'::BLOB) TO '{TEST_DIR}/skip_whole_file_two_lines.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/skip_whole_file_two_lines.csv', skip = 2);
+----
+sniffing file

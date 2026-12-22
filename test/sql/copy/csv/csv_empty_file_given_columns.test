@@ -1,0 +1,113 @@
+# name: test/sql/copy/csv/csv_empty_file_given_columns.test
+# description: A CSV file without rows has the columns that are given
+# group: [csv]
+
+statement ok
+COPY (SELECT ''::BLOB) TO '{TEST_DIR}/given_columns_1_no_bytes.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'\r'::BLOB) TO '{TEST_DIR}/given_columns_2_line_break.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'-\n-\n'::BLOB) TO '{TEST_DIR}/given_columns_3_skipped.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'-\n-\nx;y\n1;a\n2;b\n'::BLOB) TO '{TEST_DIR}/given_columns_4_rows.csv' (FORMAT BLOB);
+
+statement ok
+CREATE TABLE given_columns (x INTEGER, y VARCHAR);
+
+foreach empty 1_no_bytes 2_line_break 3_skipped
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/given_columns_1_no_bytes.csv', '{TEST_DIR}/given_columns_1_no_bytes.csv'], columns = {'x': 'INTEGER', 'y': 'VARCHAR'});
+----
+
+query I
+COPY given_columns FROM '{TEST_DIR}/given_columns_{empty}.csv' (SKIP 2);
+----
+0
+
+foreach option parallel=true header=true header=false delim=';' null_padding=true ignore_errors=true sample_size=-1
+
+foreach columns columns={'x':'INTEGER','y':'VARCHAR'} names=['x','y'],types=['INTEGER']
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM read_csv('{TEST_DIR}/given_columns_{empty}.csv', skip = 2, {columns}, {option}));
+----
+x	INTEGER
+y	VARCHAR
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/given_columns_{empty}.csv', skip = 2, {columns}, {option});
+----
+
+endloop
+
+# all files are empty
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE FROM read_csv(['{TEST_DIR}/given_columns_{empty}.csv', '{TEST_DIR}/given_columns_1_no_bytes.csv'], skip = 2, columns = {'x': 'INTEGER', 'y': 'VARCHAR'}, {option}));
+----
+x	INTEGER
+y	VARCHAR
+
+endloop
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM read_csv('{TEST_DIR}/given_columns_{empty}.csv', skip = 2, types = ['INTEGER', 'DATE']));
+----
+column0	INTEGER
+column1	DATE
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/given_columns_{empty}.csv', skip = 2, types = {'column0': 'INTEGER', 'column1': 'DATE'});
+----
+Columns with names: "column1" do not exist
+
+# the file with rows gives the dialect, also when it is not sampled
+foreach sample -1 1
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/given_columns_{empty}.csv', '{TEST_DIR}/given_columns_4_rows.csv'], skip = 2, columns = {'x': 'INTEGER', 'y': 'VARCHAR'}, maximum_sample_files = {sample});
+----
+1	a
+2	b
+
+endloop
+
+foreach columns types=['INTEGER','VARCHAR'] names=['p','q','r']
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/given_columns_4_rows.csv', '{TEST_DIR}/given_columns_{empty}.csv'], skip = 2, {columns});
+----
+1	a
+2	b
+
+endloop
+
+endloop
+
+query I
+COPY given_columns FROM '{TEST_DIR}/given_columns_*.csv' (SKIP 2);
+----
+2
+
+query II
+FROM given_columns;
+----
+1	a
+2	b
+
+# the rows behind a quote that is not closed are not known
+statement ok
+COPY (SELECT E'"open\n1,a\n'::BLOB) TO '{TEST_DIR}/given_open_quote.csv' (FORMAT BLOB);
+
+foreach option parallel=true ignore_errors=true
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/given_open_quote.csv', skip = 1, quote = '"', columns = {'x': 'INTEGER', 'y': 'VARCHAR'}, {option});
+----
+sniffing file
+
+endloop

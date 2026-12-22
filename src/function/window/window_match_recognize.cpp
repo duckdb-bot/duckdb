@@ -540,9 +540,21 @@ public:
 			// the operand is read as the aggregate's own argument type, which binding may have widened
 			if (aggregate.operand.IsValid()) {
 				auto &column = collection.GetTypes()[columns_idx[aggregate.operand.GetIndex()]];
-				auto &argument = bound.GetChildren()[0]->GetReturnType();
+				auto &arguments = bound.GetChildren();
+				auto &argument = arguments[0]->GetReturnType();
 				run->row = make_uniq<CursorRow>(column);
-				if (column != argument) {
+				if (arguments.size() > 1) {
+					// binding gave the aggregate arguments of its own, which are computed from the operand
+					vector<LogicalType> types;
+					run->arguments = make_uniq<ExpressionExecutor>(context.client);
+					for (auto &child : arguments) {
+						types.push_back(child->GetReturnType());
+						run->arguments->AddExpression(*child);
+					}
+					run->read.InitializeEmpty({column});
+					run->operand = make_uniq<DataChunk>();
+					run->operand->Initialize(context.client, types, 1U);
+				} else if (column != argument) {
 					run->operand = make_uniq<DataChunk>();
 					run->operand->Initialize(context.client, {argument}, 1U);
 				}
@@ -772,7 +784,16 @@ private:
 			const idx_t source = positions ? (*positions)[i] : match_start + i;
 			auto &value = run.row->Read(*run.cursor, aggregate.operand.GetIndex(), source);
 			auto input = &value;
-			if (run.operand) {
+			idx_t input_count = 1;
+			if (run.arguments) {
+				// every argument is computed from the row, as it would be below any other aggregate
+				auto &operands = *run.operand;
+				run.read.data[0].Reference(value);
+				operands.Reset();
+				run.arguments->Execute(run.read, operands);
+				input = operands.data.data();
+				input_count = operands.ColumnCount();
+			} else if (run.operand) {
 				// the aggregate takes an argument wider than the column, so the row is cast into one
 				auto &operands = *run.operand;
 				operands.Reset();
@@ -780,7 +801,7 @@ private:
 				VectorOperations::Cast(context.client, value, operands.data[0], 1);
 				input = operands.data.data();
 			}
-			run.aggr.function.GetStateUpdateCallback()(input, input_data, 1, run.statep, 1);
+			run.aggr.function.GetStateUpdateCallback()(input, input_data, input_count, run.statep, 1);
 		}
 		run.folded = needed;
 
@@ -1022,6 +1043,10 @@ private:
 		unique_ptr<CursorRow> row;
 		//! Where it is cast when the aggregate's argument type is not the column's own
 		unique_ptr<DataChunk> operand;
+		//! What computes the arguments from the operand when binding gave the aggregate more than one
+		unique_ptr<ExpressionExecutor> arguments;
+		//! The row those arguments are computed from
+		DataChunk read;
 	};
 	vector<unique_ptr<AggregateRun>> aggregate_runs;
 	bool ready = false;

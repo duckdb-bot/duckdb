@@ -20,6 +20,8 @@ struct CSVSniffFunctionData : public TableFunctionData {
 	string path;
 	// The CSV reader options
 	CSVReaderOptions options;
+	// The shared options of file readers that describe the columns of the file
+	MultiFileOptions column_options;
 	// If we want to force the match of the sniffer types
 	bool force_match = true;
 };
@@ -65,6 +67,9 @@ static unique_ptr<FunctionData> CSVSniffBind(ClientContext &context, TableFuncti
 	MultiFileOptions file_options;
 	result->options.FromNamedParameters(input.named_parameters, context, file_options);
 	result->options.Verify(file_options);
+	// With the options that combine files the sniffer leaves checks to the reader, so these are not kept
+	result->column_options.schema = std::move(file_options.schema);
+	result->column_options.column_statistics = std::move(file_options.column_statistics);
 
 	// We want to return the whole CSV Configuration
 	// 1. Delimiter
@@ -146,8 +151,7 @@ static void CSVSniffFunction(ClientContext &context, TableFunctionInput &data_p,
 	sniffer_options.file_path = files[0].path;
 
 	auto buffer_manager = CSVBufferManager::Open(context, sniffer_options, sniffer_options.file_path, false);
-	MultiFileOptions file_options;
-	CSVSniffer sniffer(sniffer_options, file_options, buffer_manager, CSVStateMachineCache::Get(context));
+	CSVSniffer sniffer(sniffer_options, data.column_options, buffer_manager, CSVStateMachineCache::Get(context));
 	auto sniffer_result = sniffer.SniffCSV(data.force_match);
 	if (sniffer.EmptyOrOnlyHeader()) {
 		for (idx_t i = 0; i < sniffer_result.return_types.size(); i++) {

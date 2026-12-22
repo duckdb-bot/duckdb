@@ -1,5 +1,5 @@
 # name: test/sql/copy/csv/csv_comment_behind_delimiter_and_blank.test
-# description: A line with values in front of a comment is a row, also with a blank between the last delimiter and it
+# description: A row with all its columns is no comment line when a blank and a comment follow its last delimiter
 # group: [csv]
 
 # one comment line and one such row

@@ -259,7 +259,7 @@ bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos
 				break;
 			}
 		}
-		// Blanks behind the last delimiter are the last value of a row, other blanks belong to a comment line
+		// Blanks in the last column are a value of the row, other blanks belong to a comment line
 		if (!all_empty || (result.cur_col_id != 0 && result.cur_col_id + 1 == result.number_of_columns)) {
 			done = AddRow(result, result.position_before_comment);
 		}

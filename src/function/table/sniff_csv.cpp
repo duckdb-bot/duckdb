@@ -1,5 +1,6 @@
 #include "duckdb/function/built_in_functions.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
@@ -20,6 +21,8 @@ struct CSVSniffFunctionData : public TableFunctionData {
 	string path;
 	// The CSV reader options
 	CSVReaderOptions options;
+	// The options shared by all file readers
+	MultiFileOptions file_options;
 	// If we want to force the match of the sniffer types
 	bool force_match = true;
 };
@@ -62,9 +65,8 @@ static unique_ptr<FunctionData> CSVSniffBind(ClientContext &context, TableFuncti
 		result->force_match = it->second.GetValue<bool>();
 		input.named_parameters.erase(it);
 	}
-	MultiFileOptions file_options;
-	result->options.FromNamedParameters(input.named_parameters, context, file_options);
-	result->options.Verify(file_options);
+	result->options.FromNamedParameters(input.named_parameters, context, result->file_options);
+	result->options.Verify(result->file_options);
 
 	// We want to return the whole CSV Configuration
 	// 1. Delimiter
@@ -146,9 +148,21 @@ static void CSVSniffFunction(ClientContext &context, TableFunctionInput &data_p,
 	sniffer_options.file_path = files[0].path;
 
 	auto buffer_manager = CSVBufferManager::Open(context, sniffer_options, sniffer_options.file_path, false);
-	MultiFileOptions file_options;
+	auto file_options = data.file_options;
+	// sniffing needs to know whether there are partitions, their types are not used
+	file_options.hive_types_autocast = false;
+	SimpleMultiFileList file_list(files);
+	// with a schema the partitions are not detected, as in read_csv
+	file_options.AutoDetectHivePartitioning(file_list, context, file_options.schema.empty());
 	CSVSniffer sniffer(sniffer_options, file_options, buffer_manager, CSVStateMachineCache::Get(context));
 	auto sniffer_result = sniffer.SniffCSV(data.force_match);
+	if (file_options.union_by_name) {
+		// the sniffer accepts types for columns that are not in the file when files are unified by name
+		const auto error = CSVError::ColumnTypesError(sniffer_options.sql_types_per_column, sniffer_result.names);
+		if (!error.error_message.empty()) {
+			throw BinderException(error.error_message);
+		}
+	}
 	if (sniffer.EmptyOrOnlyHeader()) {
 		for (idx_t i = 0; i < sniffer_result.return_types.size(); i++) {
 			if (!sniffer_options.sql_types_per_column.empty()) {

@@ -1,0 +1,19 @@
+# name: benchmark/micro/optimizer/common_subplan_chain_planning.benchmark
+# description: Plan a chain of 200 CTEs that apply the same step, with a UNION ALL that reads every step
+# group: [optimizer]
+
+name Common Subplan Chain Planning
+group micro
+subgroup optimizer
+
+load
+SET VARIABLE common_subplan_sql = (
+	SELECT 'WITH c0 AS (SELECT 1.0::DOUBLE AS a), ' || string_agg('c' || i || ' AS (SELECT a * 1.01 AS a FROM c' || (i - 1) || ')', ', ' ORDER BY i) || ' SELECT count(*) AS n, round(sum(a), 3) AS total FROM (' || string_agg('SELECT ' || i || ' AS step, a FROM c' || i, ' UNION ALL ' ORDER BY i) || ')'
+	FROM range(1, 201) t(i)
+);
+
+run
+FROM query(getvariable('common_subplan_sql'))
+
+result II
+200	637.918

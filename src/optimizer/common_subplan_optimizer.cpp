@@ -1099,7 +1099,6 @@ private:
 
 						// Add subplan to existing
 						info.subplans.push_back({current.op, GetCanonicalBindings(*current.op)});
-						info.lowest_common_ancestor = LowestCommonAncestor(info.lowest_common_ancestor, current.op);
 					}
 				}
 			}
@@ -1161,10 +1160,15 @@ private:
 				}
 			}
 
+			// The subplans are in the order of the plan, so the first and the last span all of them
+			auto first_subplan = subplan_info.subplans.front().op;
+			auto last_subplan = subplan_info.subplans.back().op;
 			if (bail || !SelectPrimarySubplan(subplan_info)) {
 				to_remove.push_back(signature);
 				continue;
 			}
+			// Only a subplan that is kept needs the ancestor that its CTE is placed under
+			subplan_info.lowest_common_ancestor = LowestCommonAncestor(first_subplan, last_subplan);
 		}
 
 		// Only remove them all at the end so the logic above doesn't get affected
@@ -1548,6 +1552,9 @@ private:
 		idx_t primary_subplan_binding_count = 0;
 		for (idx_t subplan_idx = 0; subplan_idx < subplan_info.subplans.size(); subplan_idx++) {
 			auto &subplan = subplan_info.subplans[subplan_idx];
+			if (primary_subplan_idx.IsValid() && subplan.canonical_bindings.size() <= primary_subplan_binding_count) {
+				continue; // Cannot replace the primary subplan, so its bindings need not be collected
+			}
 			const auto available_bindings = GetAvailableBindings(*subplan.op.get());
 			bool contains_required_bindings = true;
 			for (auto &cb : required_bindings) {

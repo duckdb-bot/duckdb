@@ -426,8 +426,7 @@ static unique_ptr<ParsedExpression> PushTryIntoBareSubqueryItem(const SubqueryEx
 	return result;
 }
 
-//! Marks the subquery bind of a TRY argument and restores the binder state on exit, also when a binder
-//! rejects the subquery with an exception
+//! Marks the subquery bind of a TRY argument and restores the binder state on exit, also on an exception
 struct TrySubqueryBindState {
 	TrySubqueryBindState(bool &inside_try_p, bool &bind_try_subquery_p)
 	    : inside_try(inside_try_p), bind_try_subquery(bind_try_subquery_p), was_inside_try(inside_try_p) {
@@ -466,10 +465,7 @@ BindResult ExpressionBinder::BindTrySubquery(const OperatorExpression &op, idx_t
 	auto rewritten = PushTryIntoBareSubqueryItem(original_subquery);
 	auto &subquery_expr = rewritten ? rewritten->Cast<SubqueryExpression>() : original_subquery;
 
-	// bind the subquery like any other child, through the entry point a derived binder overrides, so that a
-	// binder which rejects subqueries or relocates them into a projection treats this one the same way. The
-	// marker makes the subquery bind lower TRY onto the bound plan, so inner scopes, overload resolution and
-	// aggregate ownership resolve exactly as without TRY
+	// bind through the entry point that derived binders override to reject or relocate subqueries
 	TrySubqueryBindState state(inside_try, bind_try_subquery);
 	return Bind(subquery_expr, depth);
 }

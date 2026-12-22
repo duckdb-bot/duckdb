@@ -14,10 +14,22 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/aggregate/list_aggregate.hpp"
 #include "duckdb/function/create_sort_key.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/expression.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_lambda_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 
 #include <cmath>
 
@@ -111,7 +123,7 @@ QuantileBindData::QuantileBindData(const vector<Value> &quantiles_p) {
 }
 
 QuantileBindData::QuantileBindData(const QuantileBindData &other)
-    : FunctionData(other), order(other.order), desc(other.desc) {
+    : FunctionData(other), order(other.order), desc(other.desc), collation_key_type(other.collation_key_type) {
 	for (const auto &q : other.quantiles) {
 		quantiles.emplace_back(q);
 	}
@@ -123,7 +135,8 @@ unique_ptr<FunctionData> QuantileBindData::Copy() const {
 
 bool QuantileBindData::Equals(const FunctionData &other_p) const {
 	auto &other = other_p.Cast<QuantileBindData>();
-	return desc == other.desc && quantiles == other.quantiles && order == other.order;
+	return desc == other.desc && quantiles == other.quantiles && order == other.order &&
+	       collation_key_type == other.collation_key_type;
 }
 
 void QuantileBindData::Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
@@ -320,6 +333,50 @@ static void QuantileSortKeyUpdate(Vector inputs[], AggregateInputData &aggr_inpu
 	ListUpdateFunction<true>(&sort_keys, aggr_input_data, 1, states, count);
 }
 
+//! Buffers the sort key of the collation key of each input row, the last input
+static void QuantileCollatedSortKeyUpdate(Vector inputs[], AggregateInputData &aggr_input_data, idx_t input_count,
+                                          Vector &states, idx_t count) {
+	D_ASSERT(input_count >= 2);
+	Vector sort_keys(LogicalType::BLOB);
+	const OrderModifiers modifiers(OrderType::ASCENDING, OrderByNullType::NULLS_LAST);
+	CreateSortKeyHelpers::CreateSortKeyWithValidity(inputs[input_count - 1], sort_keys, modifiers, count);
+	ListUpdateFunction<true>(&sort_keys, aggr_input_data, 1, states, count);
+}
+
+//! Decodes a buffered sort key into a row of the result, for a collation key the value that it holds
+static void DecodeQuantileSortKey(const QuantileBindData &bind_data, string_t sort_key, Vector &result,
+                                  idx_t result_idx) {
+	const OrderModifiers modifiers(OrderType::ASCENDING, OrderByNullType::NULLS_LAST);
+	if (bind_data.collation_key_type.id() == LogicalTypeId::INVALID) {
+		CreateSortKeyHelpers::DecodeSortKey(sort_key, result, result_idx, modifiers);
+		return;
+	}
+	Vector decoded(bind_data.collation_key_type, 1);
+	CreateSortKeyHelpers::DecodeSortKey(sort_key, decoded, 0, modifiers);
+	VectorOperations::Copy(StructVector::GetEntries(decoded)[1], result, 1, 0, result_idx);
+}
+
+//! Decodes the sort keys of count collation keys into the rows of the result from result_offset on, NULL for NULL
+static void DecodeCollationKeys(const QuantileBindData &bind_data, const Vector &keys, idx_t count, Vector &result,
+                                idx_t result_offset) {
+	if (count == 0) {
+		return;
+	}
+	const OrderModifiers modifiers(OrderType::ASCENDING, OrderByNullType::NULLS_LAST);
+	auto key_data = FlatVector::GetData<string_t>(keys);
+	auto &key_validity = FlatVector::Validity(keys);
+	Vector decoded(bind_data.collation_key_type, count);
+	auto &values = StructVector::GetEntries(decoded)[1];
+	for (idx_t i = 0; i < count; i++) {
+		if (key_validity.RowIsValid(i)) {
+			CreateSortKeyHelpers::DecodeSortKey(key_data[i], decoded, i, modifiers);
+		} else {
+			FlatVector::SetNull(values, i, true);
+		}
+	}
+	VectorOperations::Copy(values, result, count, 0, result_offset);
+}
+
 struct QuantileScalarFallback : QuantileOperation {
 	//! The fallback buffers sort keys instead of the input values
 	static LogicalType GetElementType(AggregateInputData &) {
@@ -338,8 +395,7 @@ struct QuantileScalarFallback : QuantileOperation {
 		auto &flattened = FlattenedQuantileValues<string_t>::Flatten(finalize_data, state.linked_list);
 		QuantileInterpolator<true> interp(bind_data.quantiles[0], state.linked_list.total_capacity, bind_data.desc);
 		auto interpolation_result = interp.InterpolateInternal<string_t>(flattened.Data());
-		CreateSortKeyHelpers::DecodeSortKey(interpolation_result, finalize_data.result, finalize_data.result_idx,
-		                                    OrderModifiers(OrderType::ASCENDING, OrderByNullType::NULLS_LAST));
+		DecodeQuantileSortKey(bind_data, interpolation_result, finalize_data.result, finalize_data.result_idx);
 	}
 };
 
@@ -461,13 +517,110 @@ struct QuantileListFallback : QuantileOperation {
 			QuantileInterpolator<true> interp(quantile, state.linked_list.total_capacity, bind_data.desc);
 			interp.begin = lower;
 			auto interpolation_result = interp.InterpolateInternal<string_t>(flattened.Data());
-			CreateSortKeyHelpers::DecodeSortKey(interpolation_result, result, ridx + q,
-			                                    OrderModifiers(OrderType::ASCENDING, OrderByNullType::NULLS_LAST));
+			DecodeQuantileSortKey(bind_data, interpolation_result, result, ridx + q);
 			lower = interp.FRN;
 		}
 		entry.length = bind_data.quantiles.size();
 
 		ListVector::SetListSize(finalize_data.result, entry.offset + entry.length);
+	}
+};
+
+//===--------------------------------------------------------------------===//
+// Collated Windows
+//===--------------------------------------------------------------------===//
+//! Window callbacks of a quantile over collation keys, the quantile of strings chooses among their sort keys
+struct QuantileCollatedWindow {
+	struct State : QuantileWindowState<string_t> {
+		//! The sort keys of the collation keys of the partition, which the state of the partition holds
+		unique_ptr<ColumnDataCollection> sort_keys;
+
+		static unique_ptr<FunctionLocalState> Init(AggregateStateInput &) {
+			return make_uniq<State>();
+		}
+	};
+
+	//! Calls the function with a partition that has the sort keys as its only input
+	template <class FUN>
+	static void WithSortKeys(const WindowPartitionInput &partition, const ColumnDataCollection &sort_keys, FUN &&fun) {
+		D_ASSERT(!partition.all_valid.empty());
+		const vector<column_t> key_ids {0};
+		const vector<bool> key_valid {partition.all_valid.back()};
+		const WindowPartitionInput keys(partition.context, &sort_keys, partition.count, key_ids, key_valid,
+		                                partition.filter_mask, partition.stats, partition.interrupt_state);
+		fun(keys);
+	}
+
+	static const ColumnDataCollection &GetSortKeys(const_data_ptr_t g_state) {
+		D_ASSERT(g_state);
+		return *reinterpret_cast<const FunctionLocalState *>(g_state)->Cast<State>().sort_keys;
+	}
+
+	static void Init(AggregateInputData &aggr_input_data, const WindowPartitionInput &partition, data_ptr_t g_state) {
+		D_ASSERT(partition.inputs && !partition.column_ids.empty());
+		auto &inputs = *partition.inputs;
+		auto &state = reinterpret_cast<FunctionLocalState *>(g_state)->Cast<State>();
+		state.sort_keys =
+		    make_uniq<ColumnDataCollection>(partition.context.client, vector<LogicalType> {LogicalType::BLOB});
+		// the collation key is the last input
+		ColumnDataScanState scan;
+		DataChunk keys;
+		inputs.InitializeScan(scan, vector<column_t> {partition.column_ids.back()});
+		inputs.InitializeScanChunk(scan, keys);
+		DataChunk sort_keys;
+		sort_keys.Initialize(partition.context.client, state.sort_keys->Types());
+		const OrderModifiers modifiers(OrderType::ASCENDING, OrderByNullType::NULLS_LAST);
+		while (inputs.Scan(scan, keys)) {
+			sort_keys.Reset();
+			CreateSortKeyHelpers::CreateSortKeyWithValidity(keys.data[0], sort_keys.data[0], modifiers, keys.size());
+			sort_keys.SetCardinality(keys.size());
+			state.sort_keys->Append(sort_keys);
+		}
+		WithSortKeys(partition, *state.sort_keys, [&](const WindowPartitionInput &key_partition) {
+			QuantileOperation::WindowInit<QuantileWindowState<string_t>, string_t>(aggr_input_data, key_partition,
+			                                                                       g_state);
+		});
+	}
+
+	static void Scalar(AggregateInputData &aggr_input_data, const WindowPartitionInput &partition,
+	                   const_data_ptr_t g_state, data_ptr_t l_state, const SubFrames *subframes_per_row, idx_t count,
+	                   Vector &result, idx_t row_idx) {
+		Vector chosen(LogicalType::BLOB, count);
+		WithSortKeys(partition, GetSortKeys(g_state), [&](const WindowPartitionInput &key_partition) {
+			QuantileScalarOperation<true>::Window<QuantileWindowState<string_t>, string_t, string_t>(
+			    aggr_input_data, key_partition, g_state, l_state, subframes_per_row, count, chosen, row_idx);
+		});
+		auto &bind_data = aggr_input_data.bind_data->Cast<QuantileBindData>();
+		DecodeCollationKeys(bind_data, chosen, count, result, 0);
+	}
+
+	static void List(AggregateInputData &aggr_input_data, const WindowPartitionInput &partition,
+	                 const_data_ptr_t g_state, data_ptr_t l_state, const SubFrames *subframes_per_row, idx_t count,
+	                 Vector &result, idx_t row_idx) {
+		Vector chosen(LogicalType::LIST(LogicalType::BLOB), count);
+		WithSortKeys(partition, GetSortKeys(g_state), [&](const WindowPartitionInput &key_partition) {
+			QuantileListOperation<string_t, true>::Window<QuantileWindowState<string_t>, string_t, list_entry_t>(
+			    aggr_input_data, key_partition, g_state, l_state, subframes_per_row, count, chosen, row_idx);
+		});
+		// the lists keep their entries, behind the values the result already holds
+		auto &bind_data = aggr_input_data.bind_data->Cast<QuantileBindData>();
+		const auto offset = ListVector::GetListSize(result);
+		const auto chosen_count = ListVector::GetListSize(chosen);
+		ListVector::Reserve(result, offset + chosen_count);
+		DecodeCollationKeys(bind_data, ListVector::GetChild(chosen), chosen_count, ListVector::GetChildMutable(result),
+		                    offset);
+		ListVector::SetListSize(result, offset + chosen_count);
+		auto chosen_entries = FlatVector::GetData<list_entry_t>(chosen);
+		auto &chosen_validity = FlatVector::Validity(chosen);
+		auto entries = FlatVector::GetDataMutable<list_entry_t>(result);
+		auto &validity = FlatVector::ValidityMutable(result);
+		for (idx_t i = 0; i < count; i++) {
+			if (chosen_validity.RowIsValid(i)) {
+				entries[i] = list_entry_t(chosen_entries[i].offset + offset, chosen_entries[i].length);
+			} else {
+				validity.SetInvalid(i);
+			}
+		}
 	}
 };
 
@@ -533,6 +686,22 @@ struct ScalarDiscreteQuantile {
 		fun.SetStructStateExport(QuantileStateLayout<STATE, StateListType<StateSortKey<StateInputType<0>>>>);
 		return fun;
 	}
+
+	//! The fallback that orders by a collation key, which is input KEY_INDEX
+	template <idx_t KEY_INDEX>
+	static AggregateFunction GetCollatedFallback(const LogicalType &type) {
+		using STATE = QuantileState<string_t>;
+		auto fun = GetFallback(type);
+		fun.SetStateUpdateCallback(QuantileCollatedSortKeyUpdate);
+		fun.SetStructStateExport(
+		    QuantileStateLayout<STATE, StateListType<StateSortKey<StateInputType<KEY_INDEX>>>, KEY_INDEX>);
+#if !DUCKDB_SMALLER_BINARY(quantile_window)
+		fun.SetInitWindowStateCallback(QuantileCollatedWindow::State::Init);
+		fun.SetWindowBatchCallback(QuantileCollatedWindow::Scalar);
+		fun.SetWindowInitCallback(QuantileCollatedWindow::Init);
+#endif
+		return fun;
+	}
 };
 
 struct ListDiscreteQuantile {
@@ -564,6 +733,22 @@ struct ListDiscreteQuantile {
 		fun.SetStructStateExport(QuantileStateLayout<STATE, StateListType<StateSortKey<StateInputType<0>>>>);
 		return fun;
 	}
+
+	//! The fallback that orders by a collation key, which is input KEY_INDEX
+	template <idx_t KEY_INDEX>
+	static AggregateFunction GetCollatedFallback(const LogicalType &type) {
+		using STATE = QuantileState<string_t>;
+		auto fun = GetFallback(type);
+		fun.SetStateUpdateCallback(QuantileCollatedSortKeyUpdate);
+		fun.SetStructStateExport(
+		    QuantileStateLayout<STATE, StateListType<StateSortKey<StateInputType<KEY_INDEX>>>, KEY_INDEX>);
+#if !DUCKDB_SMALLER_BINARY(quantile_window)
+		fun.SetInitWindowStateCallback(QuantileCollatedWindow::State::Init);
+		fun.SetWindowBatchCallback(QuantileCollatedWindow::List);
+		fun.SetWindowInitCallback(QuantileCollatedWindow::Init);
+#endif
+		return fun;
+	}
 };
 
 AggregateFunction GetDiscreteQuantile(const LogicalType &type) {
@@ -574,6 +759,19 @@ AggregateFunction GetDiscreteQuantile(const LogicalType &type) {
 
 AggregateFunction GetDiscreteQuantileList(const LogicalType &type) {
 	return GetDiscreteQuantileTemplated<ListDiscreteQuantile>(type);
+}
+
+//! The discrete quantile that orders by a collation key, the input behind the value and the quantiles
+template <class OP>
+static AggregateFunction GetCollatedDiscreteQuantile(const LogicalType &type, bool has_quantiles, bool desc) {
+	auto fun = has_quantiles ? OP::template GetCollatedFallback<2>(type) : OP::template GetCollatedFallback<1>(type);
+	if (desc) {
+		// the window callbacks of the quantile of strings rank a frame in ascending order
+		fun.SetInitWindowStateCallback(nullptr);
+		fun.SetWindowBatchCallback(nullptr);
+		fun.SetWindowInitCallback(nullptr);
+	}
+	return fun;
 }
 
 //===--------------------------------------------------------------------===//
@@ -726,7 +924,7 @@ static bool HasExtremeDecimalQuantile(const QuantileBindData &bind_data) {
 }
 
 //! Binds the quantile parameter into the bind data. It stays part of the expression tree, and the aggregate is
-//! handed it along with the input - the update callbacks only consume the leading input argument
+//! handed it along with the input - the update callbacks do not consume it
 unique_ptr<FunctionData> BindQuantile(BindAggregateFunctionInput &input) {
 	auto &arguments = input.GetArguments();
 	if (arguments.size() < 2) {
@@ -751,6 +949,68 @@ unique_ptr<FunctionData> BindQuantile(BindAggregateFunctionInput &input) {
 	}
 
 	return make_uniq<QuantileBindData>(quantiles);
+}
+
+//! Adds a collation key as the last argument when the input is ordered by sort keys or bytes and its type has a
+//! collation. The key holds the value, so the first argument only keeps its type
+static bool PushQuantileCollation(BindAggregateFunctionInput &input) {
+	auto &context = input.GetClientContext();
+	auto &arguments = input.GetArguments();
+	auto value_type = arguments[0]->GetReturnType();
+	if (input.GetBoundFunction().GetStateUpdateCallback() != QuantileSortKeyUpdate &&
+	    value_type.id() != LogicalTypeId::VARCHAR) {
+		return false;
+	}
+	const Identifier lambda_parameter("x");
+	auto parameter = make_uniq<BoundReferenceExpression>(lambda_parameter, value_type, idx_t(0));
+	auto collated = parameter->Copy();
+	if (!ExpressionBinder::PushCollation(context, collated, value_type, input.GetCollationType())) {
+		return false;
+	}
+	// the key is a struct of the collated value and the value, which orders by the first and still holds the second
+	collated->SetAlias(Identifier("collated"));
+	auto value = parameter->Copy();
+	value->SetAlias(Identifier("value"));
+	vector<unique_ptr<Expression>> fields;
+	fields.push_back(std::move(collated));
+	fields.push_back(std::move(value));
+	FunctionBinder function_binder(context);
+	auto key =
+	    function_binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier("struct_pack"), std::move(fields));
+	// a NULL value has a NULL key, so that it is skipped as before
+	auto is_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN,
+	                                                  std::move(parameter));
+	auto null_key = make_uniq<BoundConstantExpression>(Value(key->GetReturnType()));
+	auto body = make_uniq<BoundCaseExpression>(std::move(is_null), std::move(null_key), std::move(key));
+	auto lambda =
+	    make_uniq<BoundLambdaExpression>(ExpressionType::LAMBDA, LogicalType::LAMBDA, std::move(body), idx_t(1));
+	lambda->SetParameterNames({lambda_parameter});
+
+	// invoke evaluates the value once for both fields of the key
+	vector<unique_ptr<Expression>> invoke_arguments;
+	invoke_arguments.push_back(std::move(lambda));
+	invoke_arguments.push_back(std::move(arguments[0]));
+	arguments[0] = make_uniq<BoundConstantExpression>(Value(value_type));
+	arguments.push_back(
+	    function_binder.BindScalarFunction(Identifier::DefaultSchema(), "invoke", std::move(invoke_arguments)));
+	// exported states of different collations must not be combined
+	input.RecordKeyCollation(arguments.back()->GetReturnType(), arguments.size() - 1);
+	return true;
+}
+
+//! Whether the quantile orders by a collation key at key_index, which this bind adds or an earlier bind added
+static bool BindQuantileCollation(BindAggregateFunctionInput &input, idx_t key_index) {
+	auto &arguments = input.GetArguments();
+	// a function that is bound again keeps its arguments, as a state that was exported without a key has none
+	const bool bound_before = input.GetCollationType() == CollationType::EXPLICIT_COLLATIONS;
+	if (arguments.size() <= key_index) {
+		return !bound_before && PushQuantileCollation(input);
+	}
+	if (!bound_before) {
+		throw BinderException("%s adds its collation key when it is bound, a call cannot pass one",
+		                      input.GetBoundFunction().GetName());
+	}
+	return true;
 }
 
 //===--------------------------------------------------------------------===//
@@ -792,9 +1052,13 @@ static bool CanInterpolate(const LogicalType &type) {
 }
 
 struct MedianFunction {
-	static AggregateFunction GetAggregate(const LogicalType &type) {
+	static AggregateFunction GetAggregate(const LogicalType &type, const LogicalType &collation_key = LogicalType()) {
 		const auto can_interpolate = CanInterpolate(type);
 		auto fun = can_interpolate ? GetContinuousQuantile(type) : GetDiscreteQuantile(type);
+		if (collation_key.id() != LogicalTypeId::INVALID) {
+			fun = GetCollatedDiscreteQuantile<ScalarDiscreteQuantile>(type, false, false);
+			fun.GetSignature().AddParameter("collation_key", collation_key);
+		}
 		fun.SetName("median");
 		fun.SetIsHolistic(true);
 		// Only medians without window callbacks reach the trees. Discrete ones such as the sort-key fallback keep them
@@ -808,8 +1072,12 @@ struct MedianFunction {
 	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundAggregateFunction &function) {
 		auto bind_data = QuantileBindData::Deserialize(deserializer, function);
 
-		auto &input_type = function.GetArguments()[0];
-		function.ReplaceImplementation(GetAggregate(input_type));
+		auto input_type = function.GetArguments()[0];
+		auto &quantile_data = bind_data->Cast<QuantileBindData>();
+		if (function.GetArguments().size() > 1) {
+			quantile_data.collation_key_type = function.GetArguments()[1];
+		}
+		function.ReplaceImplementation(GetAggregate(input_type, quantile_data.collation_key_type));
 		return bind_data;
 	}
 
@@ -817,19 +1085,30 @@ struct MedianFunction {
 		auto &function = input.GetBoundFunction();
 		auto &arguments = input.GetArguments();
 		function.ReplaceImplementation(GetAggregate(arguments[0]->GetReturnType()));
-		return make_uniq<QuantileBindData>(Value::DECIMAL(int16_t(5), 2, 1));
+		auto bind_data = make_uniq<QuantileBindData>(Value::DECIMAL(int16_t(5), 2, 1));
+		if (BindQuantileCollation(input, 1)) {
+			bind_data->collation_key_type = arguments[1]->GetReturnType();
+			function.ReplaceImplementation(GetAggregate(arguments[0]->GetReturnType(), bind_data->collation_key_type));
+		}
+		return std::move(bind_data);
 	}
 };
 
 struct DiscreteQuantileListFunction {
-	static AggregateFunction GetAggregate(const LogicalType &type) {
-		auto fun = GetDiscreteQuantileList(type);
+	static AggregateFunction GetAggregate(const LogicalType &type, const LogicalType &collation_key = LogicalType(),
+	                                      bool desc = false) {
+		const bool collated = collation_key.id() != LogicalTypeId::INVALID;
+		auto fun = collated ? GetCollatedDiscreteQuantile<ListDiscreteQuantile>(type, true, desc)
+		                    : GetDiscreteQuantileList(type);
 		fun.SetName("quantile_disc");
 		fun.SetBindCallback(Bind);
 		fun.SetSerializeCallback(QuantileBindData::Serialize);
 		fun.SetDeserializeCallback(Deserialize);
 		// temporarily push an argument so we can bind the actual quantile
 		fun.GetSignature().AddParameter("quantile", LogicalType::LIST(LogicalType::DOUBLE));
+		if (collated) {
+			fun.GetSignature().AddParameter("collation_key", collation_key);
+		}
 		fun.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 		fun.SetIsHolistic(true);
 		return fun;
@@ -838,9 +1117,13 @@ struct DiscreteQuantileListFunction {
 	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundAggregateFunction &function) {
 		auto bind_data = QuantileBindData::Deserialize(deserializer, function);
 
-		auto &input_type = function.GetArguments()[0];
-		function.ReplaceImplementation(GetAggregate(input_type));
-		if (HasExtremeDecimalQuantile(bind_data->Cast<QuantileBindData>())) {
+		auto input_type = function.GetArguments()[0];
+		auto &quantile_data = bind_data->Cast<QuantileBindData>();
+		if (function.GetArguments().size() > 2) {
+			quantile_data.collation_key_type = function.GetArguments()[2];
+		}
+		function.ReplaceImplementation(GetAggregate(input_type, quantile_data.collation_key_type, quantile_data.desc));
+		if (HasExtremeDecimalQuantile(quantile_data)) {
 			function.SetFallible();
 		}
 		return bind_data;
@@ -851,7 +1134,13 @@ struct DiscreteQuantileListFunction {
 		auto &arguments = input.GetArguments();
 		function.ReplaceImplementation(GetAggregate(arguments[0]->GetReturnType()));
 		auto bind_data = BindQuantile(input);
-		if (HasExtremeDecimalQuantile(bind_data->Cast<QuantileBindData>())) {
+		auto &quantile_data = bind_data->Cast<QuantileBindData>();
+		if (BindQuantileCollation(input, 2)) {
+			quantile_data.collation_key_type = arguments[2]->GetReturnType();
+			function.ReplaceImplementation(
+			    GetAggregate(arguments[0]->GetReturnType(), quantile_data.collation_key_type, quantile_data.desc));
+		}
+		if (HasExtremeDecimalQuantile(quantile_data)) {
 			function.SetFallible();
 		}
 		return bind_data;
@@ -859,14 +1148,20 @@ struct DiscreteQuantileListFunction {
 };
 
 struct DiscreteQuantileFunction {
-	static AggregateFunction GetAggregate(const LogicalType &type) {
-		auto fun = GetDiscreteQuantile(type);
+	static AggregateFunction GetAggregate(const LogicalType &type, const LogicalType &collation_key = LogicalType(),
+	                                      bool desc = false) {
+		const bool collated = collation_key.id() != LogicalTypeId::INVALID;
+		auto fun = collated ? GetCollatedDiscreteQuantile<ScalarDiscreteQuantile>(type, true, desc)
+		                    : GetDiscreteQuantile(type);
 		fun.SetName("quantile_disc");
 		fun.SetBindCallback(Bind);
 		fun.SetSerializeCallback(QuantileBindData::Serialize);
 		fun.SetDeserializeCallback(Deserialize);
 		// temporarily push an argument so we can bind the actual quantile
 		fun.GetSignature().AddParameter("quantile", LogicalType::DOUBLE);
+		if (collated) {
+			fun.GetSignature().AddParameter("collation_key", collation_key);
+		}
 		fun.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 		fun.SetIsHolistic(true);
 		return fun;
@@ -876,11 +1171,16 @@ struct DiscreteQuantileFunction {
 		auto bind_data = QuantileBindData::Deserialize(deserializer, function);
 		auto &quantile_data = bind_data->Cast<QuantileBindData>();
 
-		auto &input_type = function.GetArguments()[0];
+		auto input_type = function.GetArguments()[0];
+		if (function.GetArguments().size() > 2) {
+			quantile_data.collation_key_type = function.GetArguments()[2];
+		}
 		if (quantile_data.quantiles.size() == 1) {
-			function.ReplaceImplementation(GetAggregate(input_type));
+			function.ReplaceImplementation(
+			    GetAggregate(input_type, quantile_data.collation_key_type, quantile_data.desc));
 		} else {
-			function.ReplaceImplementation(DiscreteQuantileListFunction::GetAggregate(input_type));
+			function.ReplaceImplementation(DiscreteQuantileListFunction::GetAggregate(
+			    input_type, quantile_data.collation_key_type, quantile_data.desc));
 		}
 		if (HasExtremeDecimalQuantile(quantile_data)) {
 			function.SetFallible();
@@ -893,7 +1193,13 @@ struct DiscreteQuantileFunction {
 		auto &arguments = input.GetArguments();
 		function.ReplaceImplementation(GetAggregate(arguments[0]->GetReturnType()));
 		auto bind_data = BindQuantile(input);
-		if (HasExtremeDecimalQuantile(bind_data->Cast<QuantileBindData>())) {
+		auto &quantile_data = bind_data->Cast<QuantileBindData>();
+		if (BindQuantileCollation(input, 2)) {
+			quantile_data.collation_key_type = arguments[2]->GetReturnType();
+			function.ReplaceImplementation(
+			    GetAggregate(arguments[0]->GetReturnType(), quantile_data.collation_key_type, quantile_data.desc));
+		}
+		if (HasExtremeDecimalQuantile(quantile_data)) {
 			function.SetFallible();
 		}
 		return bind_data;
@@ -967,16 +1273,62 @@ struct ContinuousQuantileListFunction {
 	}
 };
 
+//! The input of a collated quantile in the exported collation key, which is invoke(lambda, input) below casts
+static optional_ptr<ParsedExpression> FindCollatedInput(ParsedExpression &key) {
+	if (key.GetExpressionClass() == ExpressionClass::CAST) {
+		return FindCollatedInput(*key.Cast<CastExpression>().ChildMutable());
+	}
+	if (key.GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return nullptr;
+	}
+	auto &call = key.Cast<FunctionExpression>();
+	auto &arguments = call.GetArgumentsMutable();
+	if (arguments.size() != 2) {
+		return nullptr;
+	}
+	if (call.FunctionName() == "cast_to_type") {
+		return FindCollatedInput(*arguments[0].GetExpressionMutable());
+	}
+	if (call.FunctionName() == "invoke") {
+		return arguments[1].GetExpressionMutable().get();
+	}
+	return nullptr;
+}
+
+//! Writes the call as it was made. The bind of a collated quantile moved the input into the collation key
+static unique_ptr<FunctionExpression> QuantileUnbind(AggregateFunctionUnbindInput &input) {
+	auto &function = input.expression.Function();
+	auto &children = input.children;
+	const auto argument_count = function.GetLogicalArguments().size();
+	if (children.size() == argument_count + 1) {
+		auto collated_input = FindCollatedInput(*children.back());
+		if (!collated_input) {
+			return nullptr;
+		}
+		children[0] = collated_input->Copy();
+		children.pop_back();
+	}
+	if (children.size() != argument_count) {
+		return nullptr;
+	}
+	return make_uniq<FunctionExpression>(function.GetDefinition()->GetQualifiedName(), std::move(children));
+}
+
 template <class OP>
 static AggregateFunction EmptyQuantileFunction(LogicalType input, const LogicalType &result,
-                                               const LogicalType &extra_arg) {
+                                               const LogicalType &extra_arg, bool collated = false) {
 	AggregateFunction fun({std::move(input)}, result, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, OP::Bind);
 	fun.GetSignature().GetParameter(0).SetName("x");
 	if (extra_arg.id() != LogicalTypeId::INVALID) {
 		fun.GetSignature().AddParameter("quantile", extra_arg);
 	}
+	if (collated) {
+		// only a struct can be a collation key, so a call with another last argument matches no function
+		fun.GetSignature().AddParameter("collation_key", LogicalType(LogicalTypeId::STRUCT));
+	}
 	fun.SetSerializeCallback(QuantileBindData::Serialize);
 	fun.SetDeserializeCallback(OP::Deserialize);
+	fun.SetUnbindCallback(QuantileUnbind);
 	fun.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 	fun.SetIsHolistic(true);
 	return fun;
@@ -985,6 +1337,9 @@ static AggregateFunction EmptyQuantileFunction(LogicalType input, const LogicalT
 AggregateFunctionSet MedianFun::GetFunctions() {
 	AggregateFunctionSet set("median");
 	set.AddFunction(EmptyQuantileFunction<MedianFunction>(LogicalType::ANY, LogicalType::ANY, LogicalTypeId::INVALID));
+	// a median that orders by a collation is bound to this function, the bind adds the collation key
+	set.AddFunction(
+	    EmptyQuantileFunction<MedianFunction>(LogicalType::ANY, LogicalType::ANY, LogicalTypeId::INVALID, true));
 	return set;
 }
 
@@ -997,6 +1352,11 @@ AggregateFunctionSet QuantileDiscFun::GetFunctions() {
 	// this function is here for deserialization - it cannot be called by users
 	set.AddFunction(
 	    EmptyQuantileFunction<DiscreteQuantileFunction>(LogicalType::ANY, LogicalType::ANY, LogicalType::INVALID));
+	// a quantile that orders by a collation is bound to these functions, the bind adds the collation key
+	set.AddFunction(
+	    EmptyQuantileFunction<DiscreteQuantileFunction>(LogicalType::ANY, LogicalType::ANY, LogicalType::DOUBLE, true));
+	set.AddFunction(EmptyQuantileFunction<DiscreteQuantileListFunction>(LogicalType::ANY, LogicalType::ANY,
+	                                                                    LogicalType::LIST(LogicalType::DOUBLE), true));
 	return set;
 }
 

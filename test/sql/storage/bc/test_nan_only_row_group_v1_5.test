@@ -1,0 +1,71 @@
+# name: test/sql/storage/bc/test_nan_only_row_group_v1_5.test
+# description: A row group of v1.5 with only NULLs and a NaN keeps its values in ORDER BY with LIMIT and in min
+# group: [bc]
+
+# data/storage/nan_only_row_group_v1_5.db.gz was written by DuckDB v1.5.6 with a row group size of 2048
+# doubles and floats hold a row group with NULLs and one NaN, then a row group with the values 0 to 2047
+# nan_only holds only the row group with the NaN, and with_infinity has an infinity next to the NaN
+require exact_vector_size 2048
+
+unzip data/storage/nan_only_row_group_v1_5.db.gz {TEST_DIR}/nan_only_row_group_v1_5.db
+
+statement ok
+ATTACH '{TEST_DIR}/nan_only_row_group_v1_5.db' AS old
+
+# the minimum of the first row group is the infinity of empty statistics, so only the NaN is a sure row
+query I
+SELECT d FROM old.doubles ORDER BY d DESC LIMIT 2
+----
+nan
+2047.0
+
+query I
+SELECT d FROM old.doubles ORDER BY d DESC LIMIT 1 OFFSET 1
+----
+2047.0
+
+query I
+SELECT d FROM old.doubles ORDER BY d DESC LIMIT 3
+----
+nan
+2047.0
+2046.0
+
+query I
+SELECT f FROM old.floats ORDER BY f DESC LIMIT 2
+----
+nan
+2047.0
+
+# the infinity is not a value of the column
+query IIII
+SELECT min(d), max(d), min(f), max(f) FROM old.nan_only
+----
+nan	nan	nan	nan
+
+query II
+SELECT min(f), max(f) FROM old.floats
+----
+0.0	nan
+
+# an infinity among the values gives the same statistics
+query II
+SELECT min(d), max(d) FROM old.with_infinity
+----
+inf	nan
+
+query I
+SELECT d FROM old.with_infinity ORDER BY d DESC LIMIT 2
+----
+nan
+inf
+
+# a row group written by this version has a NaN as the minimum
+statement ok
+INSERT INTO old.nan_only SELECT 'NaN'::DOUBLE, 'NaN'::FLOAT FROM range(2048)
+
+# the NaN of the old row group does not sort before the new ones
+query II
+SELECT d, rowid FROM old.nan_only ORDER BY d, rowid DESC LIMIT 1
+----
+nan	4095

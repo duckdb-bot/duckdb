@@ -45,6 +45,8 @@ struct NumericStats {
 
 	//! Returns true if the stats has a constant value
 	DUCKDB_API static bool IsConstant(const BaseStatistics &stats);
+	//! Returns false if the min can be the infinity that stats written before v2.0 keep for values that are all NaN
+	DUCKDB_API static bool MinIsExact(const BaseStatistics &stats);
 	//! Returns true if the stats has both a min and max value defined
 	DUCKDB_API static bool HasMinMax(const BaseStatistics &stats);
 	//! Returns true if the stats has a min value defined

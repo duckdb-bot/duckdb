@@ -1,0 +1,50 @@
+# name: test/optimizer/statistics/min_max_nan_infinity_bounds.test
+# description: Bounds of an infinity below a NaN answer max from the statistics and min from the rows
+# group: [statistics]
+
+load {TEST_DIR}/min_max_nan_infinity_bounds.db
+
+statement ok
+CREATE TABLE t AS SELECT CASE WHEN i = 5 THEN 'NaN' ELSE 'inf' END::DOUBLE AS d FROM range(10) r(i);
+
+statement ok
+CHECKPOINT;
+
+# the NaN is a value of the column
+query II
+EXPLAIN SELECT max(d) FROM t;
+----
+physical_plan	<!REGEX>:.*Seq Scan.*
+
+query I
+SELECT max(d) FROM t;
+----
+nan
+
+# statistics written before v2.0 have these bounds without an infinity among the values
+query II
+EXPLAIN SELECT min(d) FROM t;
+----
+physical_plan	<REGEX>:.*Seq Scan.*
+
+query II
+SELECT min(d), max(d) FROM t;
+----
+inf	nan
+
+# other bounds answer both
+statement ok
+CREATE TABLE finite AS SELECT CASE WHEN i = 5 THEN 'NaN'::DOUBLE ELSE i END AS d FROM range(10) r(i);
+
+statement ok
+CHECKPOINT;
+
+query II
+EXPLAIN SELECT min(d), max(d) FROM finite;
+----
+physical_plan	<!REGEX>:.*Seq Scan.*
+
+query II
+SELECT min(d), max(d) FROM finite;
+----
+0.0	nan

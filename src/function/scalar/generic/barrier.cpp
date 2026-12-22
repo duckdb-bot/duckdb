@@ -34,8 +34,8 @@ ScalarFunction GetBarrierFunction(const LogicalType &type) {
 	// default null handling replaces the call with a NULL constant when the argument is typed as NULL - that would
 	// swallow the very expression the barrier exists to preserve, e.g. __internal_barrier(error('boom'))
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
-	// the barrier itself never throws, but marking it fallible keeps the expression out of every optimization that
-	// evaluates an expression on more rows than it would otherwise see (dictionary execution, filter reordering)
+	// the barrier itself never throws, but marking it fallible keeps the expression out of filter reordering, and
+	// dictionary execution only passes the entries of a dictionary on
 	fun.SetFallible();
 	return fun;
 }

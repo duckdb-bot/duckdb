@@ -33,7 +33,7 @@ ScalarFunction TryRethrowFun::GetFunction() {
 	// be rewritten around it: the raise on flagged rows is the entire point of the function
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	// deterministic in its inputs, so it does not poison surrounding expressions with volatility, but
-	// fallible, so nothing evaluates it on rows the plan would not evaluate it on
+	// fallible, so a raise for a value that no row of the plan holds is never reported
 	fun.SetFallible();
 	return fun;
 }

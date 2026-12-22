@@ -16,7 +16,7 @@ namespace duckdb {
 
 IndexEntry::IndexEntry(unique_ptr<Index> index_p, idx_t index_oid_p, const ConstraintCheckMode check_mode_p)
     : index_oid(index_oid_p), last_commit(0), owned_index(std::move(index_p)), check_mode(check_mode_p),
-      building(false), build_transaction(0), build_query(0) {
+      building(false), build_transaction(0), build_query(0), build_row_end(0) {
 	if (owned_index->IsBound()) {
 		bind_state = IndexBindState::BOUND;
 	} else {
@@ -28,16 +28,16 @@ IndexEntry::IndexEntry(const BoundIndex &index_template, transaction_t build_com
                        idx_t build_query_p)
     : bind_state(IndexBindState::BOUND), index_oid(DConstants::INVALID_INDEX), last_commit(build_commit),
       owned_index(index_template.CreateEmptyCopy(IndexConstraintType::NONE)), check_mode(ConstraintCheckMode::DEFAULT),
-      building(true), build_transaction(build_transaction_p), build_query(build_query_p) {
+      building(true), build_transaction(build_transaction_p), build_query(build_query_p), build_row_end(0) {
 	D_ASSERT(owned_index->GetConstraintType() == IndexConstraintType::NONE);
 	D_ASSERT(owned_index->Cast<BoundIndex>().SupportsDeltaIndexes());
 }
 
 IndexEntry::IndexEntry(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit,
-                       transaction_t build_transaction_p, idx_t build_query_p)
-    : bind_state(IndexBindState::BOUND), index_oid(DConstants::INVALID_INDEX), last_commit(build_commit),
+                       transaction_t build_transaction_p, idx_t build_query_p, idx_t build_row_end_p)
+    : bind_state(IndexBindState::UNBOUND), index_oid(DConstants::INVALID_INDEX), last_commit(build_commit),
       owned_index(std::move(placeholder)), check_mode(ConstraintCheckMode::DEFAULT), building(true),
-      build_transaction(build_transaction_p), build_query(build_query_p) {
+      build_transaction(build_transaction_p), build_query(build_query_p), build_row_end(build_row_end_p) {
 	D_ASSERT(owned_index->GetConstraintType() == IndexConstraintType::NONE);
 }
 
@@ -718,6 +718,7 @@ void IndexEntry::FinishBuild(unique_ptr<BoundIndex> index, idx_t index_oid_p, Co
 	D_ASSERT(!deltas.Find(IndexDeltaType::REMOVED_DATA));
 	D_ASSERT(owned_index->IsBound() || !owned_index->Cast<UnboundIndex>().HasBufferedReplays());
 	owned_index = std::move(index);
+	bind_state = IndexBindState::BOUND;
 	index_oid = index_oid_p;
 	check_mode = check_mode_p;
 	building = false;

@@ -277,6 +277,8 @@ void BoundIndex::ApplyBufferedReplays(const vector<LogicalType> &table_types, Bu
 				table_chunk.data[col_id].Slice(sel, rows_to_process);
 			}
 			Vector row_ids(state.current_chunk.data.back(), sel, rows_to_process);
+			// index types read the row ids of an append as a flat vector
+			row_ids.Flatten();
 
 			if (replay_range.type == BufferedIndexReplay::INSERT_ENTRY) {
 				IndexAppendInfo append_info(IndexAppendMode::INSERT_DUPLICATES, nullptr);

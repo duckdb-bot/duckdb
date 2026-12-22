@@ -473,6 +473,16 @@ private:
 	}
 
 public:
+	//! Ends the scan of a custom index build before the rows of later commits, which the building entry buffers
+	void LimitCustomIndexScan() {
+		if (!index_build || !bind_data.custom_index_plan) {
+			return;
+		}
+		auto &scan_state = state.scan_state;
+		scan_state.max_row =
+		    MinValue(scan_state.max_row, scan_state.row_groups->GetBaseRowId() + index_build->GetBuildRowEnd());
+	}
+
 	//! Retains the scan initialization info shared by all scan states of this scan
 	void InitializeScanInfo(TableFunctionInitInput &input) {
 		vector<StorageIndex> storage_ids;
@@ -744,7 +754,11 @@ public:
 
 		do {
 			if (bind_data.is_create_index) {
-				storage.CreateIndexScan(l_state.scan_state, output, index_build.get());
+				if (bind_data.custom_index_plan) {
+					storage.CreateCustomIndexScan(l_state.scan_state, output, *index_build);
+				} else {
+					storage.CreateIndexScan(l_state.scan_state, output, index_build.get());
+				}
 				UpdateScanProgress(l_state, l_state.scan_state);
 			} else if (scheduling == TableScanScheduling::ORDERED) {
 				if (!ScanWithReadAhead(context, data_p, l_state, output) &&
@@ -880,6 +894,7 @@ unique_ptr<GlobalTableFunctionState> DuckTableScanInitGlobal(ClientContext &cont
 	g_state->state.local_state.claim_mode = claim_mode;
 	storage.InitializeParallelScan(context, g_state->state, input.column_indexes);
 	g_state->InitializeScanInfo(input);
+	g_state->LimitCustomIndexScan();
 	if (!input.CanRemoveFilterColumns()) {
 		return std::move(g_state);
 	}

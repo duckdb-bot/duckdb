@@ -321,7 +321,17 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateIndex(CatalogTransaction trans
 	LegacyCase::Normalize(catalog, info);
 	auto index = make_uniq<DuckIndexEntry>(catalog, *this, info, table);
 	auto dependencies = index->dependencies;
-	return AddEntryInternal(transaction, std::move(index), info.on_conflict, dependencies);
+	auto entry = AddEntryInternal(transaction, std::move(index), info.on_conflict, dependencies);
+	if (entry && transaction.HasContext()) {
+		// an index type that plans its own build adds the index to the table by this OID
+		auto &indexes = entry->Cast<DuckIndexEntry>().GetDataTableInfo().GetIndexes();
+		auto build = indexes.FindBuildingIndex(transaction.GetTransactionId(),
+		                                       transaction.GetContext().transaction.GetActiveQuery());
+		if (build) {
+			build->SetBuildOid(entry->oid);
+		}
+	}
+	return entry;
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateCoordinateSystem(CatalogTransaction transaction,

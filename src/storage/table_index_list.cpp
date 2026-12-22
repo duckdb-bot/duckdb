@@ -136,10 +136,10 @@ shared_ptr<IndexEntry> TableIndexList::AddBuildingIndex(const BoundIndex &index_
 
 shared_ptr<IndexEntry> TableIndexList::AddBuildingIndex(unique_ptr<UnboundIndex> placeholder,
                                                         transaction_t build_commit, transaction_t build_transaction,
-                                                        idx_t build_query) {
+                                                        idx_t build_query, idx_t build_row_end) {
 	annotated_lock_guard lock(index_entries_lock);
-	auto index_entry =
-	    make_shared_ptr<IndexEntry>(std::move(placeholder), build_commit, build_transaction, build_query);
+	auto index_entry = make_shared_ptr<IndexEntry>(std::move(placeholder), build_commit, build_transaction, build_query,
+	                                               build_row_end);
 	index_entries.push_back(index_entry);
 	return index_entry;
 }
@@ -150,6 +150,19 @@ shared_ptr<IndexEntry> TableIndexList::FindBuildingIndex(transaction_t build_tra
 		// connections that share a transaction can build indexes on the table at the same time
 		if (entry->IsBuilding() && entry->GetBuildTransaction() == build_transaction &&
 		    entry->GetBuildQuery() == build_query) {
+			return entry;
+		}
+	}
+	return nullptr;
+}
+
+shared_ptr<IndexEntry> TableIndexList::FindBuildingIndex(idx_t build_oid) const {
+	if (build_oid == DConstants::INVALID_INDEX) {
+		return nullptr;
+	}
+	annotated_shared_lock lock(index_entries_lock);
+	for (auto &entry : index_entries) {
+		if (entry->IsBuilding() && entry->GetBuildOid() == build_oid) {
 			return entry;
 		}
 	}
@@ -485,7 +498,8 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 	while (true) {
 		shared_ptr<IndexEntry> index_entry;
 		for (auto &entry : index_entries) {
-			if (entry->GetBindState() != IndexBindState::BOUND &&
+			// the placeholder of an index being built is never bound
+			if (entry->GetBindState() != IndexBindState::BOUND && !entry->IsBuilding() &&
 			    (!index_type || entry->GetIndexType() == *index_type) &&
 			    std::find(skipped.begin(), skipped.end(), entry) == skipped.end()) {
 				index_entry = entry;

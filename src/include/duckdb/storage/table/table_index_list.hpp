@@ -51,11 +51,13 @@ public:
 	//! Adds the entry of an index being built (requires the commit lock)
 	shared_ptr<IndexEntry> AddBuildingIndex(const BoundIndex &index_template, transaction_t build_commit,
 	                                        transaction_t build_transaction, idx_t build_query);
-	//! Adds the entry of an index without deltas that is being built: the placeholder buffers its changes
+	//! Adds the entry of an index that is built without deltas, whose placeholder buffers its changes
 	shared_ptr<IndexEntry> AddBuildingIndex(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit,
-	                                        transaction_t build_transaction, idx_t build_query);
+	                                        transaction_t build_transaction, idx_t build_query, idx_t build_row_end);
 	//! Returns the entry being built by the query of the transaction, if any
 	shared_ptr<IndexEntry> FindBuildingIndex(transaction_t build_transaction, idx_t build_query) const;
+	//! Returns the entry being built for the catalog entry with the OID, if any
+	shared_ptr<IndexEntry> FindBuildingIndex(idx_t build_oid) const;
 	//! Removes the entry if it is still being built
 	void RemoveBuildingIndex(const IndexEntry &entry);
 	//! Returns the number of indexes that are not being built

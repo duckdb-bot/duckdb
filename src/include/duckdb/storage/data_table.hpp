@@ -270,6 +270,9 @@ public:
 
 	//! Scans the next chunk for the CREATE INDEX operator, as of the build commit when building in place
 	bool CreateIndexScan(TableScanState &state, DataChunk &result, optional_ptr<const IndexEntry> build);
+	//! Scans the next chunk for an index type that plans its own build. The rows that were deleted before the build
+	//! are scanned while an older snapshot sees them, and leave the index when the build finishes.
+	bool CreateCustomIndexScan(TableScanState &state, DataChunk &result, IndexEntry &build);
 	//! Check that the ADD COLUMN backfill can see all appends to the old table.
 	//! Call on the new table after ADD COLUMN marks the old table ALTERED to prevent further appends.
 	void VerifyDefaultMaterialization(ClientContext &context) const;
@@ -320,7 +323,8 @@ public:
 	//! information. Stored keys this engine cannot match stay in an unbound index, which writes fail to bind.
 	unique_ptr<Index> CreateConstraintIndex(const ColumnList &columns, const vector<LogicalIndex> &column_indexes,
 	                                        IndexConstraintType type, IndexStorageInfo index_info);
-	//! AddIndex moves an index to this table's index list, between commits
+	//! AddIndex moves an index to this table's index list, between commits. The index of a custom build plan first
+	//! gets the commits made during the build.
 	void AddIndex(unique_ptr<Index> index, idx_t index_oid);
 	//! Merges the commits made during an online build into the index, then publishes it between commits
 	shared_ptr<IndexEntry> FinishIndexBuild(ClientContext &context, DuckTransaction &transaction,
@@ -329,7 +333,7 @@ public:
 	//! Adds a building entry for the index, whose deltas receive later commits
 	shared_ptr<IndexEntry> AddBuildingIndex(ClientContext &context, DuckTransaction &transaction,
 	                                        const BoundIndex &index_template);
-	//! Adds a building entry for an index without deltas, which buffers later commits for a replay
+	//! Adds a building entry for an index built without deltas, which buffers later commits for a replay
 	shared_ptr<IndexEntry> AddBuildingIndex(ClientContext &context, DuckTransaction &transaction,
 	                                        const CreateIndexInfo &create_info);
 
@@ -337,6 +341,9 @@ public:
 	vector<PartitionStatistics> GetPartitionStats(ClientContext &context);
 
 private:
+	//! Merges the commits made during the build of the entry into the index, then publishes it between commits
+	void FinishIndexBuild(IndexEntry &entry, unique_ptr<BoundIndex> index, idx_t index_oid,
+	                      ConstraintCheckMode check_mode, optional_ptr<ClientContext> context);
 	optional_idx NextParallelScanInternal(ClientContext &context, ParallelTableScanState &state,
 	                                      TableScanState &scan_state, bool initialize_columns,
 	                                      optional_ptr<TableScanAssignment> assignment);

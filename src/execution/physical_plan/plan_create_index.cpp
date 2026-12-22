@@ -58,7 +58,7 @@ static shared_ptr<const BoundIndex> CreateIndexTemplate(ClientContext &context, 
 	return shared_ptr<const BoundIndex>(std::move(index));
 }
 
-//! Returns the description of an index without deltas, whose in-place build buffers concurrent changes
+//! Returns the description of an index built without deltas, whose in-place build buffers concurrent changes
 static shared_ptr<const CreateIndexInfo> CreateIndexBuildInfo(LogicalCreateIndex &op) {
 	auto build_info = unique_ptr_cast<CreateInfo, CreateIndexInfo>(op.info->Copy());
 	build_info->column_ids = GetStorageIds(op);
@@ -181,12 +181,13 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateIndex &op) {
 
 	D_ASSERT(op.children.size() == 1);
 	auto &get = op.children[0]->Cast<LogicalGet>();
+	auto &scan_bind_data = get.bind_data.write().Cast<TableScanBindData>();
+	scan_bind_data.custom_index_plan = index_type->create_plan != nullptr;
 	if (!index_type->create_plan) {
-		auto &scan_bind_data = get.bind_data.write().Cast<TableScanBindData>();
 		scan_bind_data.index_template = CreateIndexTemplate(context, op, *index_type);
-		if (!scan_bind_data.index_template) {
-			scan_bind_data.index_build_info = CreateIndexBuildInfo(op);
-		}
+	}
+	if (!scan_bind_data.index_template) {
+		scan_bind_data.index_build_info = CreateIndexBuildInfo(op);
 	}
 	auto &scan = CreatePlanRecursive(*op.children[0]);
 

@@ -138,9 +138,9 @@ public:
 	//! Creates the entry of an index that is being built, from an empty copy of the template
 	IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction,
 	           idx_t build_query);
-	//! Creates the entry of an index without deltas that is being built: the placeholder buffers its changes
+	//! Creates the entry of an index that is built without deltas, whose placeholder buffers its changes
 	IndexEntry(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit, transaction_t build_transaction,
-	           idx_t build_query);
+	           idx_t build_query, idx_t build_row_end);
 	//! Append a chunk to the physical index, buffering it while the index is unbound.
 	void Append(DataChunk &chunk, Vector &row_ids);
 	//! Appends a chunk using delete indexes and deltas where required.
@@ -248,6 +248,17 @@ public:
 	idx_t GetBuildQuery() const {
 		return build_query;
 	}
+	//! The end of the table when the placeholder was added. Later commits append their rows behind it
+	idx_t GetBuildRowEnd() const {
+		return build_row_end;
+	}
+	//! The OID of the catalog entry of the index being built (invalid until that entry is created)
+	idx_t GetBuildOid() const {
+		return build_oid;
+	}
+	void SetBuildOid(idx_t oid) {
+		build_oid = oid;
+	}
 	//! The last commit before the index was added to the index list
 	transaction_t GetLastCommit() const {
 		return last_commit;
@@ -293,6 +304,10 @@ private:
 	const transaction_t build_transaction;
 	//! The query building the index, as connections that share a transaction can build indexes at the same time
 	const idx_t build_query;
+	//! The end of the table at last_commit (0 if not built with a placeholder)
+	const idx_t build_row_end;
+	//! The OID that the index gets when the build finishes
+	atomic<idx_t> build_oid {DConstants::INVALID_INDEX};
 	//! The rows appended or removed since the last TakeBuildDeltas()
 	idx_t build_changed_rows = 0;
 	//! The first error a commit hit while writing the deltas of a building entry: fails the build, not the commit

@@ -227,8 +227,9 @@ AttachedDatabase::~AttachedDatabase() {
 		try {
 			Close(action);
 		} catch (std::exception &ex) {
-			ErrorData data(ex);
+			// building the error data allocates, which fails as well when the checkpoint ran out of memory
 			try {
+				ErrorData data(ex);
 				DUCKDB_LOG_ERROR(db, "Silent exception in ~AttachedDatabase():\t" + data.Message());
 			} catch (...) { // NOLINT
 			}

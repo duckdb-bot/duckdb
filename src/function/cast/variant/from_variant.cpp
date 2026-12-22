@@ -211,8 +211,12 @@ static bool CastVariantValue(FromVariantConversionData &conversion_data, Vector 
 	const bool success = cast_value.has_value();
 	if (!success) {
 		auto type_id = conversion_data.variant.GetTypeId(row_index, values_index);
-		conversion_data.error =
-		    StringUtil::Format("Can't convert VARIANT(%s) value '%s'", EnumUtil::ToString(type_id), value.ToString());
+		conversion_data.error = StringUtil::Format("Can't convert VARIANT(%s) value", EnumUtil::ToString(type_id));
+		// the value may not convert to VARCHAR either
+		auto value_text = value.DefaultTryCastAs(LogicalType::VARCHAR);
+		if (value_text) {
+			conversion_data.error += StringUtil::Format(" '%s'", value_text->ToString());
+		}
 		cast_value = Value(target_type);
 	}
 	result.SetValue(result_index, *cast_value);

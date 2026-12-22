@@ -4,6 +4,7 @@
 #include "duckdb/function/cast/bound_cast_data.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/context.hpp"
@@ -494,10 +495,14 @@ bool BoundCastExpression::CastCanThrow(const LogicalType &source_type, const Log
 		// try_cast turns conversion errors into NULL values instead of throwing
 		return false;
 	}
-	// Every value has a string representation, so casting to VARCHAR never throws. VARCHAR is not the maximum
-	// of the coercion lattice (you do not implicitly widen to it), so the max-type check below would miss this.
+	// Every value has a string representation, except for a TIMESTAMP_S or TIMESTAMP_MS outside of the TIMESTAMP range,
+	// which a VARIANT can hold as well. VARCHAR is not the maximum of the coercion lattice (you do not implicitly widen
+	// to it), so the max-type check below would miss this.
 	if (target_type.id() == LogicalTypeId::VARCHAR) {
-		return false;
+		return TypeVisitor::Contains(source_type, [](const LogicalType &type) {
+			return type.id() == LogicalTypeId::TIMESTAMP_SEC || type.id() == LogicalTypeId::TIMESTAMP_MS ||
+			       type.id() == LogicalTypeId::VARIANT;
+		});
 	}
 	// A geometry -> geometry cast only changes CRS metadata (incompatible CRSs are rejected at bind time)
 	if (source_type.id() == LogicalTypeId::GEOMETRY && target_type.id() == LogicalTypeId::GEOMETRY) {

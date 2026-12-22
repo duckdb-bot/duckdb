@@ -25,6 +25,8 @@ struct OptimisticWriteCollection {
 	vector<unique_ptr<PartialBlockManager>> partial_block_managers;
 
 	void MergeStorage(OptimisticWriteCollection &collection);
+	//! Whether row groups of this collection were written to disk already
+	bool IsPartlyOnDisk() const;
 	void FinalizeFlush();
 	// Reset the accounting fields to match a freshly-replaced collection
 	void ResetCollectionAccounting();
@@ -60,8 +62,8 @@ public:
 	bool CanWriteToDisk() const;
 
 private:
-	//! Prepare a write to disk
-	bool PrepareWrite(Context &context);
+	//! Prepare a write to disk, a write that was started continues when optimistic writing is disabled
+	bool PrepareWrite(Context &context, bool write_started = false);
 	//! Flushes a specific row group to disk
 	void FlushToDisk(Context &context, OptimisticWriteCollection &collection,
 	                 const vector<const_reference<RowGroup>> &row_groups, const vector<int64_t> &segment_indexes);

@@ -86,6 +86,9 @@ class Signature;
 class LogicalType;
 class Value;
 class Vector;
+class VariantNode;
+class VariantReader;
+class VariantWriter;
 class Arena;
 class DataChunk;
 class ColumnDataCollection;
@@ -108,6 +111,7 @@ class CustomType;
 class CastFunction;
 class PragmaFunction;
 class LogSink;
+class IndexType;
 class MacroFunction;
 class ReplacementScan;
 class VirtualCatalog;
@@ -125,6 +129,10 @@ class FileListingView;
 class FileListing;
 class VirtualFile;
 class VirtualFileSystem;
+class Secret;
+class SecretFunction;
+class ContextState;
+class Context;
 class MultiFileFunction;
 class ScalarFunction;
 class AggregateFunction;
@@ -403,6 +411,32 @@ public:
 	explicit FileNotFoundException(const std::string &message, std::string raw_message = {});
 };
 
+/// A file that already exists where it was to be created exclusively. A file system reports it from its open callback
+/// for `FileFlags::EXCLUSIVE_CREATE`, and a caller that asked to get no file in that case gets none.
+class FileExistsException : public Exception {
+public:
+	explicit FileExistsException(const std::string &message, std::string raw_message = {});
+};
+
+/// An I/O failure other than a missing file: a read, write or request that did not go through.
+class IOException : public Exception {
+public:
+	explicit IOException(const std::string &message, std::string raw_message = {});
+};
+
+/// A configuration that is not valid, e.g. a setting or a secret option whose value cannot be used.
+class InvalidConfigurationException : public Exception {
+public:
+	explicit InvalidConfigurationException(const std::string &message, std::string raw_message = {});
+};
+
+/// An operation the configuration does not allow, e.g. one that needs external access while `enable_external_access`
+/// is off.
+class PermissionException : public Exception {
+public:
+	explicit PermissionException(const std::string &message, std::string raw_message = {});
+};
+
 //----------------------------------------------------------------------------------------------------------------------
 // Instance Option
 //----------------------------------------------------------------------------------------------------------------------
@@ -524,6 +558,16 @@ enum class LogLevel : uint32_t {
 	LOG_FATAL = 60,
 };
 
+/// What `CreateSecret` does when a secret of the same name exists. The names stay clear of the `<windows.h>` macros.
+enum class SecretOnConflict : uint8_t {
+	/// Fail, as a plain `CREATE SECRET` does.
+	FAIL = 0,
+	/// Keep the existing secret and succeed, as `CREATE SECRET IF NOT EXISTS` does.
+	KEEP = 1,
+	/// Replace the existing secret, as `CREATE OR REPLACE SECRET` does.
+	REPLACE = 2,
+};
+
 /// A borrowed handle to the scope values, types and data chunks are created in: taken from an `Instance`, a
 /// `Connection` or a `Context`, and valid for as long as its source is. A factory resolves in the scope of its source:
 /// a connection's or a context's factory reaches the catalog and the client's settings, while an instance's factory
@@ -592,6 +636,82 @@ private:
 	explicit Factory(void *impl);
 };
 
+//----------------------------------------------------------------------------------------------------------------------
+// Context State
+//----------------------------------------------------------------------------------------------------------------------
+
+/// State of your own that lives as long as a connection does: an object of an extension's, registered on a connection
+/// under a key with `Context::GetOrCreateState`. It is told when queries and transactions begin and end, can add to
+/// the text rendering of a query profile, and is destroyed with the connection. Derive from it and override the
+/// events you care about; the others do nothing.
+///
+/// The events of one connection arrive one at a time, but a state is reached from the threads of a query too: guard
+/// what they share. Unstable API.
+class ContextState {
+	friend class Context;
+
+public:
+	/// Receives the text a state adds to the profile of a query. Borrowed, valid only for the profiling event.
+	class ProfileWriter {
+		friend detail::HandleFactory;
+
+	public:
+		/// Appends text to the profile, next to what other states wrote.
+		auto Write(std::string_view text) -> void;
+
+	private:
+		explicit ProfileWriter(void *profile) : profile(profile) {
+		}
+
+		void *profile;
+	};
+
+	virtual ~ContextState() = default;
+
+	/// A query starts on the connection, before any of it runs; also for the queries DuckDB runs on behalf of another.
+	/// No transaction is guaranteed to be active. Throwing fails the query, which still ends: every state, this one
+	/// included, receives the error in `OnQueryEnd`.
+	virtual void OnQueryBegin(Context &context) {
+		(void)context;
+	}
+	/// A query ends on the connection, whether it succeeded, failed or was canceled: the place to drop what was only
+	/// meant to last for one query. Must not throw.
+	/// @param error The message of the error that ended the query, or empty if it succeeded.
+	virtual void OnQueryEnd(Context &context, std::optional<std::string_view> error) {
+		(void)context;
+		(void)error;
+	}
+	/// A transaction starts on the connection, explicitly or automatically, and is active. Throwing fails the
+	/// statement starting it and rolls the transaction back.
+	virtual void OnTransactionBegin(Context &context) {
+		(void)context;
+	}
+	/// A transaction committed. No transaction is active any longer. Must not throw.
+	virtual void OnTransactionCommit(Context &context) {
+		(void)context;
+	}
+	/// A transaction was rolled back, explicitly or because its statement failed, or because its commit failed. Must
+	/// not throw.
+	virtual void OnTransactionRollback(Context &context) {
+		(void)context;
+	}
+	/// The text rendering of the profile of a query is written, as `EXPLAIN ANALYZE` does; what is written comes out
+	/// next to what other states wrote. An exception is dropped.
+	virtual void OnProfile(ProfileWriter &writer) {
+		(void)writer;
+	}
+
+private:
+	template <class T>
+	static auto TypeTag() -> const void * {
+		static const char tag = 0;
+		return &tag;
+	}
+
+	/// The type the state was registered as, standing in for RTTI.
+	const void *type_tag = nullptr;
+};
+
 /// A borrowed handle to a client context: the one a callback is handed, valid only for the duration of that callback.
 class Context final : public detail::Handle<Context> {
 	friend detail::HandleFactory;
@@ -639,8 +759,67 @@ public:
 	/// @param log_type The log type to record under, matched case-sensitively. Empty selects the default type.
 	auto Log(LogLevel level, std::string_view message, std::string_view log_type = {}) const -> void;
 
+	/// Looks up the secret of a type that applies best to a path, the way DuckDB resolves the credentials of a file it
+	/// opens: of the secrets of the type visible to this context's transaction, the one whose scope is the longest
+	/// prefix of the path wins, and a secret without scope matches every path with the lowest score. Also sees the
+	/// secrets created in the transaction with the `transaction` persist type.
+	/// @return A copy of the secret, or nothing when none matches.
+	auto LookupSecret(std::string_view path, std::string_view type) const -> std::optional<Secret>;
+	/// Looks up a secret by its name, across all storages.
+	/// @return A copy of the secret, or nothing when none has the name.
+	/// @throws Exception When more than one storage holds a secret of the name.
+	auto GetSecretByName(std::string_view name) const -> std::optional<Secret>;
+	/// Creates a secret as the equivalent `CREATE SECRET` statement would, in this context's transaction. The keys of
+	/// the secret are the named parameters of the statement, and its provider decides which keys of the stored secret
+	/// are redacted. Fails when `enable_external_access` is off, as `CREATE SECRET` does.
+	/// @return A copy of the secret that exists now, which with `SecretOnConflict::KEEP` is the existing one.
+	/// @throws Exception When the secret cannot be created, e.g. its name is taken and `on_conflict` is `FAIL`.
+	auto CreateSecret(const Secret &secret, SecretOnConflict on_conflict = SecretOnConflict::FAIL) const -> Secret;
+
+	/// Gets the state of your own registered under a key on this context's connection, creating it with `create` first
+	/// when there is none. `T` must derive from `ContextState`. The state lives until `RemoveState` or until the
+	/// connection is destroyed. When threads race to create the same key each may run `create`, but only one state is
+	/// registered, and all of them receive it. Valid for as long as the state is registered.
+	/// @param key The key of the state, which has to be used with one type only: the state is registered as exactly
+	/// `T`, and only `T` finds it again, not a base or another derived class.
+	/// @param create Makes a new state, run outside the lock of the connection's states, so it may use the context.
+	/// @throws InvalidInputException When the key holds a state registered as another type than `T`, or `create`
+	/// returns null.
+	template <class T, class CREATE>
+	auto GetOrCreateState(std::string_view key, CREATE &&create) const -> T & {
+		std::function<std::unique_ptr<ContextState>(Context &)> factory = [&create](Context &context) {
+			std::unique_ptr<ContextState> state(create(context));
+			if (state) {
+				state->type_tag = ContextState::TypeTag<T>();
+			}
+			return state;
+		};
+		auto &state = GetOrCreateStateInternal(key, factory);
+		if (state.type_tag != ContextState::TypeTag<T>()) {
+			throw InvalidInputException("the state under this key is not of the requested type");
+		}
+		return static_cast<T &>(state);
+	}
+	/// Gets the state registered under a key on this context's connection.
+	/// @return The state, or null when there is none or it was registered as another type than exactly `T`.
+	template <class T>
+	auto GetState(std::string_view key) const -> T * {
+		auto *state = GetStateInternal(key);
+		if (!state || state->type_tag != ContextState::TypeTag<T>()) {
+			return nullptr;
+		}
+		return static_cast<T *>(state);
+	}
+	/// Unregisters and destroys the state under a key; nothing happens when there is none. Do not remove a state
+	/// from one of its own callbacks.
+	auto RemoveState(std::string_view key) const -> void;
+
 private:
 	explicit Context(void *impl);
+	auto GetOrCreateStateInternal(std::string_view key,
+	                              std::function<std::unique_ptr<ContextState>(Context &)> &create) const
+	    -> ContextState &;
+	auto GetStateInternal(std::string_view key) const -> ContextState *;
 
 	Factory factory;
 	Config config;
@@ -1038,8 +1217,8 @@ public:
 	/// Registers the function. The function object remains valid and may be
 	/// adjusted and registered again; user data set via `SetUserData` is consumed by the first registration.
 	/// @throws InvalidInputException When the name is missing, neither side is configured, a configured
-	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
-	/// exec callback.
+	/// `COPY ... TO` side lacks its batch or flush callback, or the table function a configured `COPY ... FROM` side
+	/// reads through does not exist or has no overload taking just a path.
 	auto Register(CopyFunction &copy_function) -> void;
 	/// Registers the cast. A type pair keeps the first cast registered for it. The function object remains valid and
 	/// may be adjusted and registered again.
@@ -1056,6 +1235,28 @@ public:
 	/// data set via `SetUserData` is consumed by the first registration.
 	/// @throws InvalidInputException When the name, or both the type and the default value, are missing, the default
 	/// value does not cast to the type, the scopes are inconsistent, or an option of the same name already exists.
+	/// Registers the secret function, defining its secret type when it is the type's first provider. Not
+	/// transactional: it is visible to every connection at once, and a rollback does not undo it. The function object
+	/// remains valid; user data set via `SetUserData` is consumed by the first registration.
+	/// @throws InvalidInputException When the type, provider or create callback is missing, or the type and provider
+	/// are already registered.
+	auto Register(SecretFunction &secret_function) -> void;
+
+	/// Looks up the secret of a type that applies best to a path, the way DuckDB resolves the credentials of a file it
+	/// opens: of the secrets of the type visible to the connection's transaction, the one whose scope is the longest
+	/// prefix of the path wins, and a secret without scope matches every path with the lowest score.
+	/// @return A copy of the secret, or nothing when none matches.
+	auto LookupSecret(std::string_view path, std::string_view type) const -> std::optional<Secret>;
+	/// Looks up a secret by its name, across all storages.
+	/// @return A copy of the secret, or nothing when none has the name.
+	/// @throws Exception When more than one storage holds a secret of the name.
+	auto GetSecretByName(std::string_view name) const -> std::optional<Secret>;
+	/// Creates a secret as the equivalent `CREATE SECRET` statement would. The keys of the secret are the named
+	/// parameters of the statement and its provider decides which keys of the stored secret are redacted.
+	/// @return A copy of the secret that exists now, which with `SecretOnConflict::KEEP` is the existing one.
+	/// @throws Exception When the secret cannot be created, e.g. its name is taken and `on_conflict` is `FAIL`.
+	auto CreateSecret(const Secret &secret, SecretOnConflict on_conflict = SecretOnConflict::FAIL) const -> Secret;
+
 	auto Register(CustomOption &custom_option) -> void;
 	/// Registers the scan. Scans are consulted in registration order within
 	/// their scope, connection-scoped ones before database-wide ones, and the first to claim a name wins. A scan can
@@ -1447,6 +1648,12 @@ public:
 	/// @throws InvalidInputException When the name or write callback is missing, or the name is taken, by a sink
 	/// DuckDB provides itself or by one registered before.
 	auto Register(LogSink &log_sink) -> void;
+	/// Registers the index type, making it known under its name to every connection. Not transactional; the index
+	/// type lives as long as the database. It has no behaviour yet: `duckdb_index_types()` lists it, and
+	/// `CREATE INDEX ... USING <name>` fails.
+	/// @throws InvalidInputException When the name is missing.
+	/// @throws Exception When the name is taken, by an index type DuckDB provides itself or by one registered before.
+	auto Register(IndexType &index_type) -> void;
 
 	/// The file system of this database, with its GLOBAL settings and secrets. Borrowed, and valid only while the
 	/// instance is.
@@ -1509,8 +1716,8 @@ public:
 	/// Registers the function. The function object remains valid and may be
 	/// adjusted and registered again; user data set via `SetUserData` is consumed by the first registration.
 	/// @throws InvalidInputException When the name is missing, neither side is configured, a configured
-	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
-	/// exec callback.
+	/// `COPY ... TO` side lacks its batch or flush callback, or the table function a configured `COPY ... FROM` side
+	/// reads through does not exist or has no overload taking just a path.
 	auto Register(CopyFunction &copy_function) -> void;
 	/// Registers the cast. A type pair keeps the first cast registered for it. The function object remains valid and
 	/// may be adjusted and registered again.
@@ -1547,6 +1754,18 @@ public:
 	/// @throws InvalidInputException When the name or write callback is missing, or the name is taken, by a sink
 	/// DuckDB provides itself or by one registered before.
 	auto Register(LogSink &log_sink) -> void;
+	/// Registers the secret function, defining its secret type when it is the type's first provider. Not
+	/// transactional; the function lives as long as the database. The function object remains valid; user data set via
+	/// `SetUserData` is consumed by the first registration.
+	/// @throws InvalidInputException When the type, provider or create callback is missing, or the type and provider
+	/// are already registered.
+	auto Register(SecretFunction &secret_function) -> void;
+	/// Registers the index type, making it known under its name to every connection. Not transactional; the index
+	/// type lives as long as the database. It has no behaviour yet: `duckdb_index_types()` lists it, and
+	/// `CREATE INDEX ... USING <name>` fails.
+	/// @throws InvalidInputException When the name is missing.
+	/// @throws Exception When the name is taken, by an index type DuckDB provides itself or by one registered before.
+	auto Register(IndexType &index_type) -> void;
 
 private:
 	explicit Extension(void *impl);
@@ -2923,6 +3142,124 @@ private:
 	/// @internal Throws `InvalidInputException` if [start, start + count) is not writable: a CONSTANT vector has a
 	/// single element, so only index 0 may be written.
 	auto CheckWriteRange(idx_t start, idx_t count) const -> void;
+};
+
+//----------------------------------------------------------------------------------------------------------------------
+// VARIANT vectors
+//----------------------------------------------------------------------------------------------------------------------
+
+/// One logical value read from a VARIANT vector. It owns what it reads, so it outlives the reader and the vector, and
+/// copies share it. Built on `Vector::GetValue` and `Value::VariantToValue`: it works on every vector layout, shredded
+/// included, at the cost of one owned value per row. Unstable API.
+class VariantNode {
+	friend class VariantReader;
+
+public:
+	/// The value's type: SQLNULL for a VARIANT null, STRUCT for an OBJECT, LIST for an ARRAY, else the stored type.
+	auto GetTypeId() const -> LogicalTypeId;
+	/// True for a VARIANT null.
+	auto IsNull() const -> bool;
+	/// @throws InvalidInputException Unless the value is a BOOLEAN.
+	auto GetBool() const -> bool;
+	/// @throws InvalidInputException Unless the value is a TINYINT to BIGINT, or a UTINYINT to UINTEGER. A HUGEINT or
+	/// UHUGEINT is rejected even when it fits.
+	auto GetInt64() const -> int64_t;
+	/// @throws InvalidInputException Unless the value is a UTINYINT to UBIGINT. A UHUGEINT is rejected even when it
+	/// fits.
+	auto GetUInt64() const -> uint64_t;
+	/// @throws InvalidInputException Unless the value is a FLOAT or DOUBLE.
+	auto GetDouble() const -> double;
+	/// The bytes of a VARCHAR or BLOB value, valid as long as the node or a copy of it.
+	/// @throws InvalidInputException Unless the value is a VARCHAR or BLOB.
+	auto GetString() const -> std::string_view;
+	/// The value with the type it was stored with: an OBJECT is a STRUCT and an ARRAY a LIST, whose children may be
+	/// VARIANT values where their stored types differ. An OBJECT whose only key is empty is a MAP, as a STRUCT field
+	/// cannot be unnamed. A VARIANT null is a NULL value.
+	auto GetValue() const -> const Value &;
+	/// The number of fields of an OBJECT, or of elements of an ARRAY; 0 for anything else.
+	auto GetChildCount() const -> idx_t;
+	/// The child at `index`. The fields of an OBJECT are sorted by key.
+	/// @throws InvalidInputException Unless `index` < `GetChildCount()`.
+	auto GetChild(idx_t index) const -> VariantNode;
+	/// The key of the OBJECT field at `index`.
+	/// @throws InvalidInputException Unless the value is an OBJECT and `index` < `GetChildCount()`.
+	auto GetChildKey(idx_t index) const -> const std::string &;
+	/// The OBJECT field named `key`, if present.
+	/// @throws InvalidInputException Unless the value is an OBJECT.
+	auto FindChild(std::string_view key) const -> std::optional<VariantNode>;
+
+private:
+	struct Data;
+	explicit VariantNode(Value value);
+
+	std::shared_ptr<const Data> data;
+};
+
+/// Reads the rows of a VARIANT vector of any layout. The reader keeps a reference to the `Vector` it is given, so
+/// that object must outlive it: name the wrapper that `ExecInput::GetArg` or `DataChunk::GetVector` returns rather
+/// than passing it as a temporary. Unstable API.
+class VariantReader {
+public:
+	/// @throws InvalidInputException Unless the vector is a VARIANT vector.
+	explicit VariantReader(const Vector &vector);
+	/// Deleted: the reader would outlive a temporary vector.
+	VariantReader(const Vector &&) = delete;
+
+	/// The number of rows.
+	auto GetSize() const -> idx_t;
+	/// The value of a row, or nothing for a SQL NULL row.
+	/// @param row A row index within the vector's size.
+	auto Read(idx_t row) const -> std::optional<VariantNode>;
+
+private:
+	const Vector &vector;
+};
+
+/// Writes rows [offset, offset + count) of a FLAT VARIANT vector, growing its size to offset + count if it is smaller.
+/// `offset` must not exceed the vector's size, so that no row is left unwritten before it. Each row is
+/// `WriteNull` or one root value: an append, or `BeginObject` / `BeginArray` followed by the children, each OBJECT
+/// child preceded by `AppendKey`. Nested values are assembled as a `Value` and cast to VARIANT when complete. Rows are
+/// written as they complete; a writer destroyed before `Finish` keeps them and sets the rows it did not write to NULL.
+/// The declared counts of `BeginObject` / `BeginArray` close each container, and are not checked otherwise: a wrong
+/// count silently moves values into the next container or row. A failed cast of a completed OBJECT or ARRAY discards
+/// the open row and fails the writer: every later call throws. Every appended value and every completed OBJECT or
+/// ARRAY costs one cast to VARIANT, so writing nested values is far slower than casting them in SQL. Unstable API.
+class VariantWriter {
+public:
+	/// @throws InvalidInputException Unless the vector is a VARIANT vector and `offset` <= its size.
+	VariantWriter(Factory &factory, Vector &vector, idx_t count, idx_t offset = 0);
+	VariantWriter(const VariantWriter &) = delete;
+	VariantWriter &operator=(const VariantWriter &) = delete;
+	~VariantWriter();
+
+	/// A SQL NULL row; only valid between rows.
+	auto WriteNull() -> void;
+	/// A VARIANT null child. A root VARIANT null cannot be told apart from a SQL NULL row, so at the root this writes
+	/// one.
+	auto AppendNull() -> void;
+	/// Any value, nested ones included, cast to VARIANT. A NULL value is a VARIANT null.
+	auto AppendValue(const Value &value) -> void;
+	auto AppendBool(bool value) -> void;
+	auto AppendInt64(int64_t value) -> void;
+	auto AppendDouble(double value) -> void;
+	/// @throws InvalidInputException When the text is not valid UTF-8.
+	auto AppendVarchar(std::string_view text) -> void;
+	/// A copy of a value read from any VARIANT vector, written child by child like the calls above.
+	auto AppendNode(const VariantNode &node) -> void;
+	/// Starts an OBJECT of `child_count` fields, each written as `AppendKey` followed by one value.
+	auto BeginObject(idx_t child_count) -> void;
+	/// The key of the next OBJECT field.
+	/// @throws InvalidInputException Outside an OBJECT, twice in a row, for a key that is not valid UTF-8, or for a key
+	/// the OBJECT already has.
+	auto AppendKey(std::string_view key) -> void;
+	/// Starts an ARRAY of `element_count` values.
+	auto BeginArray(idx_t element_count) -> void;
+	/// @throws InvalidInputException Unless exactly `count` complete rows were written.
+	auto Finish() -> void;
+
+private:
+	struct State;
+	std::unique_ptr<State> state;
 };
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -5085,6 +5422,21 @@ public:
 		/// @throws InvalidInputException When the index is out of bounds.
 		auto GetInputColumnName(idx_t index) const -> std::string;
 
+		/// The number of columns the caller expects this call to produce, 0 when it expects none: the columns of the
+		/// target table of a `COPY ... FROM` reading through the function, or the columns of the scan a
+		/// `MultiFileFunction` wrapping the function reads its files with. Outside of `COPY ... FROM`, a
+		/// `MultiFileFunction` binds its first file without expected columns, as that file determines the columns
+		/// of the scan. Unstable API.
+		auto GetExpectedColumnCount() const -> idx_t;
+
+		/// The name of an expected column.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetExpectedColumnName(idx_t index) const -> std::string;
+
+		/// The type of an expected column.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetExpectedColumnType(idx_t index) const -> LogicalType;
+
 		/// Hints how many rows the scan will produce, for the optimizer. Producing a different number of rows is not
 		/// an error.
 		/// @param cardinality The estimated row count.
@@ -6203,13 +6555,13 @@ private:
 /// gathers the rows being written into batches and drives its callbacks in this order: bind (once, during planning),
 /// batch size (once, during planning, unless the statement sets `BATCH_SIZE`), init (once per output file), batch
 /// (once per batch, possibly on several threads at once), flush (once per prepared batch, never concurrently for the
-/// same file) and finalize (once per output file). The `COPY ... FROM` side reads like a table function whose columns
-/// are fixed by the target table: bind (once, during planning), init global (once per statement), init local (once
-/// per thread), exec (repeatedly, until it produces an empty batch), plus an optional progress hook.
+/// same file) and finalize (once per output file). The `COPY ... FROM` side has no callbacks of its own: it reads
+/// through a registered table function (see `SetCopyFromTableFunction`), whose columns are fixed by the target table.
 ///
-/// The callbacks receive their state through the input objects: `SetUserData` plants data readable from every
-/// callback of either side, and each side's bind callback may plant bind data readable from that side's later
-/// callbacks. A callback reports failure by throwing; the exception surfaces as the query's error.
+/// The `COPY ... TO` callbacks receive their state through the input objects: `SetUserData` plants data readable from
+/// each of them, and the bind callback may plant bind data readable from the later callbacks. The table function
+/// reading `COPY ... FROM` cannot read this user data. A callback reports failure by throwing; the exception surfaces
+/// as the query's error.
 class CopyFunction final : public detail::Handle<CopyFunction> {
 	friend detail::HandleFactory;
 	friend class Connection;
@@ -6224,11 +6576,6 @@ public:
 	class CopyToFinalizeInput;
 	class CopyToStatisticsInput;
 	class CopyToFileSizeInput;
-	class CopyFromBindInput;
-	class CopyFromInitGlobalInput;
-	class CopyFromInitLocalInput;
-	class CopyFromExecInput;
-	class CopyFromProgressInput;
 
 	/// Called once per `COPY ... TO` statement while it is bound. Optional.
 	using CopyToBindCallback = void (*)(CopyToBindInput &input);
@@ -6250,17 +6597,6 @@ public:
 	/// Called while writing a file to learn its current size, which `FILE_SIZE_BYTES` uses to rotate to a new file;
 	/// must call `SetFileSize`. Optional: without it, `FILE_SIZE_BYTES` is rejected. Unstable API.
 	using CopyToFileSizeCallback = void (*)(CopyToFileSizeInput &input);
-
-	/// Called once per `COPY ... FROM` statement while it is bound. Required for the side.
-	using CopyFromBindCallback = void (*)(CopyFromBindInput &input);
-	/// Called once per statement at the start of execution. Optional.
-	using CopyFromInitGlobalCallback = void (*)(CopyFromInitGlobalInput &input);
-	/// Called once per thread reading the file. Optional.
-	using CopyFromInitLocalCallback = void (*)(CopyFromInitLocalInput &input);
-	/// Called to fill the next batch of rows; leaving the chunk empty ends the read. Required for the side.
-	using CopyFromExecCallback = void (*)(CopyFromExecInput &input);
-	/// Called on demand during execution to report progress. Optional.
-	using CopyFromProgressCallback = void (*)(CopyFromProgressInput &input);
 
 	CopyFunction(CopyFunction &&) noexcept = default;
 	CopyFunction &operator=(CopyFunction &&) noexcept = default;
@@ -6298,18 +6634,17 @@ public:
 	auto SetCopyToStatisticsCallback(CopyToStatisticsCallback callback) & -> CopyFunction &;
 	auto SetCopyToFileSizeCallback(CopyToFileSizeCallback callback) & -> CopyFunction &;
 
-	auto SetCopyFromBindCallback(CopyFromBindCallback callback) & -> CopyFunction &;
-	auto SetCopyFromInitGlobalCallback(CopyFromInitGlobalCallback callback) & -> CopyFunction &;
-	auto SetCopyFromInitLocalCallback(CopyFromInitLocalCallback callback) & -> CopyFunction &;
-	auto SetCopyFromExecCallback(CopyFromExecCallback callback) & -> CopyFunction &;
-	auto SetCopyFromProgressCallback(CopyFromProgressCallback callback) & -> CopyFunction &;
+	/// Makes `COPY ... FROM` read through the table function of that name, registered before this function: the
+	/// statement calls it with the path as its argument and the options as its named parameters, and it has to produce
+	/// the columns of the target table, which its bind is told as the expected columns. An option of a list parameter
+	/// is a list even when it has one value, an option given several values is a list of them, and a bare option means
+	/// `true` (for a parameter of type ANY of a `MultiFileFunction`, the empty list). Unstable API.
+	auto SetCopyFromTableFunction(const std::string &name) & -> CopyFunction &;
 
 private:
 	explicit CopyFunction(void *impl);
 	//! Moves what the callbacks need into the C handle, right before it is registered.
 	auto PrepareRegistration() -> void;
-
-	auto DataSourceHandle() -> void *;
 
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
@@ -6321,14 +6656,7 @@ private:
 	CopyToFinalizeCallback copy_to_finalize_callback = nullptr;
 	CopyToStatisticsCallback copy_to_statistics_callback = nullptr;
 	CopyToFileSizeCallback copy_to_file_size_callback = nullptr;
-	CopyFromBindCallback copy_from_bind_callback = nullptr;
-	CopyFromInitGlobalCallback copy_from_init_global_callback = nullptr;
-	CopyFromInitLocalCallback copy_from_init_local_callback = nullptr;
-	CopyFromExecCallback copy_from_exec_callback = nullptr;
-	CopyFromProgressCallback copy_from_progress_callback = nullptr;
 	detail::UserData user_data;
-	//! The data source the COPY FROM side scans with, which holds the callbacks of the scan
-	std::shared_ptr<void> data_source;
 
 public:
 	/// What the `COPY ... TO` bind callback works with. Borrowed, valid only for the callback duration.
@@ -6728,311 +7056,6 @@ public:
 
 		void *GetBindDataInternal() const;
 		void *GetInitDataInternal() const;
-		void *GetUserDataInternal() const;
-	};
-
-	/// What the `COPY ... FROM` bind callback works with. Borrowed, valid only for the callback duration.
-	class CopyFromBindInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// Constructs bind data of type `T`, owned by the bound statement and readable from every later
-		/// `COPY ... FROM` callback via `GetBindData<T>`. The engine compares bind data when it compares statements:
-		/// by `operator==` when `T` has one, by identity otherwise.
-		template <class T, class... ARGS>
-		void SetBindData(ARGS &&...args) {
-			auto ptr = new T(std::forward<ARGS>(args)...);
-			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
-		}
-
-		/// The user data set via `CopyFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// The path the statement reads from, as written. The engine expands no globs and checks nothing; both are
-		/// left to the function.
-		auto GetFilePath() const -> std::string;
-
-		/// How many columns the target table expects: the columns every batch the exec callback produces must carry,
-		/// in this order. Valid indices for `GetColumnName` and `GetColumnType` are [0, GetColumnCount()).
-		auto GetColumnCount() const -> idx_t;
-
-		/// One column's name.
-		/// @param index Column index in [0, GetColumnCount()).
-		/// @throws InvalidInputException When the index is out of range.
-		auto GetColumnName(idx_t index) const -> std::string;
-
-		/// One column's type.
-		/// @param index Column index in [0, GetColumnCount()).
-		/// @throws InvalidInputException When the index is out of range.
-		auto GetColumnType(idx_t index) const -> LogicalType;
-
-		/// How many options the statement passed to the function, ordered by name; every option other than `FORMAT`.
-		/// Valid indices for the option accessors are [0, GetOptionCount()).
-		auto GetOptionCount() const -> idx_t;
-
-		/// One option's name, a SQL identifier matched case-insensitively.
-		/// @param index Option index in [0, GetOptionCount()).
-		/// @throws InvalidInputException When the index is out of range.
-		auto GetOptionName(idx_t index) const -> std::string;
-
-		/// One option's value: the value itself for `DELIM ','`, the BOOLEAN true for a bare option such as `HEADER`,
-		/// and a tuple (an unnamed STRUCT with one field per element, in order) for a parenthesized list.
-		/// @param index Option index in [0, GetOptionCount()).
-		/// @throws InvalidInputException When the index is out of range.
-		auto GetOptionValue(idx_t index) const -> Value;
-
-		/// Hints how many rows the read will produce, for the optimizer. Producing a different number of rows is not
-		/// an error.
-		/// @param cardinality The estimated row count.
-		/// @param is_exact Whether the estimate is exact, which also makes it an upper bound.
-		auto SetCardinality(idx_t cardinality, bool is_exact) -> void;
-
-		/// The binding context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		CopyFromBindInput(void *args, void *context)
-		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void SetBindDataInternal(void *data, bool (*equals)(void *a, void *b), void (*destructor)(void *));
-		void *GetUserDataInternal() const;
-	};
-
-	/// What the `COPY ... FROM` global init callback works with. Borrowed, valid only for the callback duration.
-	class CopyFromInitGlobalInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// Constructs global state of type `T`, shared by every thread reading the file and readable from the local
-		/// init, exec and progress callbacks. Since every thread sees the same object, the function must synchronize
-		/// its own access to it.
-		template <class T, class... ARGS>
-		void SetGlobalState(ARGS &&...args) {
-			auto ptr = new T(std::forward<ARGS>(args)...);
-			SetGlobalStateInternal(ptr, detail::TypedDelete<T>);
-		}
-
-		/// The bind data set via `CopyFromBindInput::SetBindData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetBindData() const -> const T & {
-			return *static_cast<const T *>(GetBindDataInternal());
-		}
-
-		/// The user data set via `CopyFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// Caps how many threads may read the file in parallel. Defaults to 1, a single-threaded read. The engine
-		/// creates at most this many local states, and may use fewer.
-		/// @param max_threads The maximum thread count. Must be at least 1.
-		auto SetMaxThreads(idx_t max_threads) -> void;
-
-		/// The query context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		CopyFromInitGlobalInput(void *args, void *context)
-		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void SetGlobalStateInternal(void *data, void (*destructor)(void *));
-		void *GetBindDataInternal() const;
-		void *GetUserDataInternal() const;
-	};
-
-	/// What the `COPY ... FROM` local init callback works with. Borrowed, valid only for the callback duration.
-	class CopyFromInitLocalInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// Constructs local state of type `T`, owned by this reading thread and readable from the exec callback via
-		/// `CopyFromExecInput::GetLocalState<T>`. No other thread observes it, so it needs no synchronization.
-		template <class T, class... ARGS>
-		void SetLocalState(ARGS &&...args) {
-			auto ptr = new T(std::forward<ARGS>(args)...);
-			SetLocalStateInternal(ptr, detail::TypedDelete<T>);
-		}
-
-		/// The bind data set via `CopyFromBindInput::SetBindData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetBindData() const -> const T & {
-			return *static_cast<const T *>(GetBindDataInternal());
-		}
-
-		/// The global state set via `CopyFromInitGlobalInput::SetGlobalState`, typically to claim this thread's share
-		/// of the work from it. Shared with every other reading thread; access must be synchronized.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetGlobalState() const -> T & {
-			return *static_cast<T *>(GetGlobalStateInternal());
-		}
-
-		/// The user data set via `CopyFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// The query context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		CopyFromInitLocalInput(void *args, void *context)
-		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void SetLocalStateInternal(void *data, void (*destructor)(void *));
-		void *GetBindDataInternal() const;
-		void *GetGlobalStateInternal() const;
-		void *GetUserDataInternal() const;
-	};
-
-	/// What the `COPY ... FROM` exec callback works with. Borrowed, valid only for the callback duration.
-	class CopyFromExecInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// The bind data set via `CopyFromBindInput::SetBindData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetBindData() const -> const T & {
-			return *static_cast<const T *>(GetBindDataInternal());
-		}
-
-		/// The global state set via `CopyFromInitGlobalInput::SetGlobalState`. Shared with every other reading thread;
-		/// access must be synchronized.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetGlobalState() const -> T & {
-			return *static_cast<T *>(GetGlobalStateInternal());
-		}
-
-		/// The local state set via `CopyFromInitLocalInput::SetLocalState`, private to this thread.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetLocalState() const -> T & {
-			return *static_cast<T *>(GetLocalStateInternal());
-		}
-
-		/// The user data set via `CopyFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// The chunk to write the next batch of rows into, with one vector per column reported by
-		/// `CopyFromBindInput::GetColumnCount`. It starts out empty on every invocation: write the rows, then give the
-		/// batch its row count with `Vector::SetSize` on the chunk's first vector, which the engine propagates to the
-		/// others. Leaving it empty ends the read, unless the invocation declares otherwise with `SetResult` or
-		/// `AddTask`.
-		/// @return A borrowed chunk, valid only for the callback duration.
-		auto GetOutputChunk() const -> DataChunk;
-
-		/// Declares what this invocation leaves the scan in, see `ScanResult`. Checked when the callback returns:
-		/// a result that does not fit the batch fails the query. Unstable API.
-		auto SetResult(ScanResult result) -> void {
-			detail::SetScanResult(args, result);
-		}
-
-		/// Adds a task to run before the scan goes on, and makes the result of this invocation `ScanResult::BLOCKED`.
-		/// The engine runs the tasks on its scheduler, or one after the other on the calling thread when the scan runs
-		/// synchronously, then invokes the exec callback again, possibly on another thread. A task runs once, cannot
-		/// reach this input, and must not touch the state of the scan that other threads write unsynchronized. An
-		/// exception it throws fails the query. Unstable API.
-		auto AddTask(std::function<void()> task) -> void {
-			detail::AddScanTask(args, std::move(task));
-		}
-
-		/// Ends this invocation without ending the scan, by blocking it on a task that does nothing: for a callback
-		/// that works long without producing rows, e.g. one generating data into tables, which hands the thread back
-		/// to the engine between steps and so keeps the progress observable. Unstable API.
-		auto Yield() -> void {
-			AddTask([] {});
-		}
-
-		/// The execution context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		CopyFromExecInput(void *args, void *context)
-		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void *GetBindDataInternal() const;
-		void *GetGlobalStateInternal() const;
-		void *GetLocalStateInternal() const;
-		void *GetUserDataInternal() const;
-	};
-
-	/// What the `COPY ... FROM` progress callback works with. Borrowed, valid only for the callback duration.
-	class CopyFromProgressInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// The bind data set via `CopyFromBindInput::SetBindData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetBindData() const -> const T & {
-			return *static_cast<const T *>(GetBindDataInternal());
-		}
-
-		/// The global state set via `CopyFromInitGlobalInput::SetGlobalState`. This callback runs while the read is
-		/// running, so the state must be read in a thread-safe way.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetGlobalState() const -> T & {
-			return *static_cast<T *>(GetGlobalStateInternal());
-		}
-
-		/// The user data set via `CopyFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// Reports how far the read has advanced, as a fraction between 0.0 and 1.0; values outside that range are
-		/// clamped. A callback that returns without calling this reports no progress.
-		/// @param progress The fraction of the read that is complete.
-		auto SetProgress(double progress) -> void;
-
-		/// The execution context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		CopyFromProgressInput(void *args, void *context)
-		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void *GetBindDataInternal() const;
-		void *GetGlobalStateInternal() const;
 		void *GetUserDataInternal() const;
 	};
 };
@@ -7448,6 +7471,41 @@ public:
 
 		void *GetUserDataInternal() const;
 	};
+};
+
+//----------------------------------------------------------------------------------------------------------------------
+// Index Type
+//----------------------------------------------------------------------------------------------------------------------
+
+/// A user-defined index type: the name `CREATE INDEX ... USING <name>` refers to. Create one through a `Factory` of
+/// the database it will be registered in, give it a name, then register it with `Instance::Register` or
+/// `Extension::Register`. The index type object may be destroyed after registration; the registered index type lives
+/// as long as the database.
+///
+/// An index type has no behaviour yet: `duckdb_index_types()` lists it under its name, and
+/// `CREATE INDEX ... USING <name>` fails.
+class IndexType final : public detail::Handle<IndexType> {
+	friend detail::HandleFactory;
+	friend class Instance;
+	friend class Extension;
+
+public:
+	IndexType(IndexType &&) noexcept = default;
+	IndexType &operator=(IndexType &&) noexcept = default;
+
+	~IndexType() override;
+
+	/// Creates an empty IndexType through `factory`. Register it through an `Instance` or an `Extension` of the
+	/// factory's database.
+	static auto Create(Factory &factory) -> IndexType;
+
+	/// Sets the name `CREATE INDEX ... USING <name>` refers to the index type by, matched case-insensitively.
+	auto SetName(const std::string &name) & -> IndexType &;
+
+private:
+	explicit IndexType(void *impl);
+	//! Moves what the callbacks need into the C handle, right before it is registered.
+	auto PrepareRegistration() -> void;
 };
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -8068,6 +8126,180 @@ public:
 		std::optional<FileMetadata> reported;
 		std::string_view path;
 		std::vector<FileFlags> flags;
+	};
+};
+
+//----------------------------------------------------------------------------------------------------------------------
+// Secret
+//----------------------------------------------------------------------------------------------------------------------
+
+/// A key/value secret: a few string properties (type, provider, name, storage, persist type), scopes, and a set of keys
+/// with values of any type, some of which are marked as redacted. It is what a lookup returns, what a secret
+/// function's create callback receives and fills, and what `Context::CreateSecret` stores. DuckDB stores, persists and
+/// drops it like any other secret.
+///
+/// Owned when built with `Create` or returned by a lookup: a copy, so a secret dropped or replaced afterwards does not
+/// change it, and changing it does not change the stored secret. Borrowed when a create callback receives it, and then
+/// valid only for the duration of the callback; its input is read-only. Unstable API.
+class Secret final : public detail::Handle<Secret> {
+	friend detail::HandleFactory;
+
+public:
+	Secret(Secret &&) noexcept = default;
+	Secret &operator=(Secret &&) noexcept = default;
+
+	~Secret() override;
+
+	/// Creates a new, empty secret through `factory`, to fill in and hand to `Context::CreateSecret`.
+	static auto Create(Factory &factory) -> Secret;
+
+	/// The secret type, e.g. `s3`.
+	auto GetType() const -> std::string;
+	/// The provider the secret is created with, e.g. `config`.
+	auto GetProvider() const -> std::string;
+	/// The name of the secret. A secret created without one is named `__default_<type>`; only a secret built with
+	/// `Create` and not named yet reads back empty.
+	auto GetName() const -> std::string;
+	/// The name of the storage the secret lives in, e.g. `memory` or `local_file`. Empty when DuckDB chooses.
+	auto GetStorage() const -> std::string;
+	/// Where the secret lives, one of `default`, `temporary`, `persistent` or `transaction`, in lower case.
+	auto GetPersistType() const -> std::string;
+
+	/// Sets the secret type.
+	auto SetType(std::string_view type) -> Secret &;
+	/// Sets the provider.
+	auto SetProvider(std::string_view provider) -> Secret &;
+	/// Sets the name.
+	auto SetName(std::string_view name) -> Secret &;
+	/// Sets the name of the storage to store the secret in.
+	auto SetStorage(std::string_view storage) -> Secret &;
+	/// Sets where the secret lives: `default`, `temporary`, `persistent` or `transaction`, matched case-insensitively.
+	auto SetPersistType(std::string_view persist_type) -> Secret &;
+
+	/// The path prefixes the secret applies to. Empty for a secret that applies to every path.
+	auto GetScopes() const -> std::vector<std::string>;
+	/// Adds a path prefix the secret applies to.
+	auto AddScope(std::string_view scope) -> Secret &;
+	/// Removes all scopes. In a create callback, the output keeps the scope of the statement until this is called.
+	auto ClearScopes() -> Secret &;
+
+	/// The keys of the secret, in the order the secret keeps them.
+	auto GetKeys() const -> std::vector<std::string>;
+	/// The value of a key.
+	/// @return The value, or nothing when the secret has no such key.
+	auto GetValue(std::string_view key) const -> std::optional<Value>;
+	/// Sets the value of a key, replacing any.
+	auto SetValue(std::string_view key, const Value &value) -> Secret &;
+	/// Marks a key as sensitive: DuckDB shows its value as `redacted`, while `GetValue` still returns it. The key does
+	/// not have to hold a value yet.
+	auto AddRedactedKey(std::string_view key) -> Secret &;
+	/// Whether a key is marked as redacted.
+	auto IsKeyRedacted(std::string_view key) const -> bool;
+
+private:
+	Secret(void *impl, bool owned);
+
+	bool owned;
+};
+
+/// One provider of a secret type, which `CREATE SECRET (TYPE <type>, PROVIDER <provider>, ...)` runs to turn the
+/// options of the statement into a secret. Create one through a `Factory` of the database it will be registered in,
+/// describe it (type, provider, named parameters, create callback), then register it with `Extension::Register` or
+/// `Connection::Register`. Registering the first function of a type defines the type; the function marked with
+/// `SetDefault` is the provider used when the statement names none. A type DuckDB or one of its extensions defines
+/// (e.g. `s3`) is never defined here: registering a provider for it loads that extension first. The function object
+/// may be destroyed after registration.
+///
+/// Registration is not transactional: a registered secret function is visible to every connection at once, is not
+/// undone by a rollback, and lives for as long as the database does. Custom secret storages are not part of this API.
+/// Unstable API.
+class SecretFunction final : public detail::Handle<SecretFunction> {
+	friend detail::HandleFactory;
+	friend class Connection;
+	friend class Extension;
+
+public:
+	class CreateInput;
+
+	/// Builds the secret of a `CREATE SECRET` statement. Runs on the thread running the statement, with a transaction
+	/// active. Throwing fails the statement and creates no secret.
+	using CreateCallback = void (*)(CreateInput &input);
+
+	SecretFunction(SecretFunction &&) noexcept = default;
+	SecretFunction &operator=(SecretFunction &&) noexcept = default;
+
+	~SecretFunction() override;
+
+	/// Creates an empty secret function through `factory`.
+	static auto Create(Factory &factory) -> SecretFunction;
+
+	/// Sets the secret type, as `TYPE` of the statement names it.
+	auto SetType(std::string_view type) & -> SecretFunction &;
+	/// Sets the provider, as `PROVIDER` of the statement names it.
+	auto SetProvider(std::string_view provider) & -> SecretFunction &;
+	/// Marks this function as the provider that `CREATE SECRET (TYPE <type>)` uses when no provider is named.
+	auto SetDefault(bool is_default = true) & -> SecretFunction &;
+	/// Declares an option the statement accepts, cast to `type` before the create callback sees it.
+	auto AddNamedParameter(std::string_view name, const LogicalType &type) & -> SecretFunction &;
+	/// Sets the callback that builds the secret. Required.
+	auto SetCreateCallback(CreateCallback callback) & -> SecretFunction &;
+
+	/// Constructs user data of type `T`, carried by the registered function and freed when the database closes; read
+	/// it from the callback via `CreateInput::GetUserData<T>`. Consumed by registration.
+	template <class T, class... ARGS>
+	auto SetUserData(ARGS &&...args) & -> SecretFunction & {
+		auto ptr = new T(std::forward<ARGS>(args)...);
+		SetUserDataInternal(ptr, detail::TypedDelete<T>);
+		return *this;
+	}
+
+private:
+	explicit SecretFunction(void *impl);
+	//! Moves what the callbacks need into the C handle, right before it is registered.
+	auto PrepareRegistration() -> void;
+
+	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
+
+	CreateCallback create_callback = nullptr;
+	detail::UserData user_data;
+
+public:
+	/// What the create callback works with. Borrowed, valid only for the callback duration.
+	class CreateInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The `CREATE SECRET` statement, read-only: its type, provider, name, storage, persist type and scope, and the
+		/// options the user gave as keys with their values, each already cast to the type its named parameter declares.
+		auto GetInput() const -> const Secret & {
+			return input;
+		}
+		/// The secret to fill. It starts out with the type, provider, name and scope of the input and no keys: set its
+		/// keys with `SetValue` and mark sensitive ones with `AddRedactedKey`. Its scope can be changed, its other
+		/// properties cannot. When the callback returns without throwing, the secret is stored.
+		auto GetOutput() -> Secret & {
+			return output;
+		}
+		/// The context running `CREATE SECRET`, e.g. to read the settings the secret is derived from.
+		auto GetContext() -> Context & {
+			return *context;
+		}
+		/// The user data set via `SecretFunction::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+	private:
+		CreateInput(Secret input, Secret output, std::unique_ptr<Context> context, void *user_data);
+
+		Secret input;
+		Secret output;
+		std::unique_ptr<Context> context;
+		void *user_data;
+
+		void *GetUserDataInternal() const;
 	};
 };
 

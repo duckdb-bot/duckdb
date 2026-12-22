@@ -29,6 +29,7 @@
 #include "duckdb/main/db_instance_cache.hpp"
 #include "duckdb/common/open_file_info.hpp"
 
+#include <cerrno>
 #include <deque>
 
 // DuckDB internals used by the option set/get bridge.
@@ -339,6 +340,14 @@ inline void CheckRegistrationTarget(const DatabaseInstance &created_for, const D
 		throw InvalidInputException("the %s was created through a factory of a different database", what);
 	}
 }
+
+//! The overloads of a table function catalog entry, copied so they outlive the transaction that read them; nullptr if
+//! there is no entry
+auto CopyTableFunctions(optional_ptr<CatalogEntry> entry) -> unique_ptr<TableFunctionSet>;
+
+//! Whether a table function reads the file it is given: it scans, and takes the path, of type VARCHAR or ANY, as its
+//! only required argument
+auto TakesOnlyAPath(const TableFunction &function) -> bool;
 
 //! A file system handle: the file system plus the query its reads and writes are attributed to, if any.
 class CV2FileSystem {
@@ -1089,6 +1098,9 @@ struct CV2ErrorInfo {
 				throw FileNotFoundException(text);
 			}
 			if (*type == ExceptionType::IO) {
+				if (code == DUCKDB_V2_ERROR_IO_FILE_EXISTS) {
+					throw IOException({{"errno", std::to_string(EEXIST)}}, text);
+				}
 				throw IOException(ExceptionType::IO, text);
 			}
 			throw duckdb::Exception(*type, text);

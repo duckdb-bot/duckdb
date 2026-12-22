@@ -1,0 +1,136 @@
+# name: test/issues/general/test_20543_attach.test
+# description: ALTER TABLE ... SET TYPE ... USING with a cast to a user type replays when another session attaches the file
+# group: [general]
+
+foreach version v1.0.0 v2.0.0 v2.1.0
+
+load {TEST_DIR}/alter_type_using_default_{version}.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint = '1GB';
+
+statement ok
+ATTACH '{TEST_DIR}/alter_type_using_attach_{version}.db' AS d2 (STORAGE_VERSION '{version}');
+
+statement ok
+CREATE TYPE d2.e AS ENUM ('a', 'b');
+
+# a type with the name that the database has now
+statement ok
+CREATE TABLE d2.t (p VARCHAR);
+
+statement ok
+INSERT INTO d2.t VALUES ('a');
+
+statement ok
+ALTER TABLE d2.t ALTER p SET TYPE USING p::d2.e;
+
+# a type of the main schema for a table of another schema
+statement ok
+CREATE SCHEMA d2.s;
+
+statement ok
+CREATE TABLE d2.s.t (p VARCHAR);
+
+statement ok
+INSERT INTO d2.s.t VALUES ('b');
+
+statement ok
+ALTER TABLE d2.s.t ALTER p SET TYPE USING p::e;
+
+# a type of the default database
+statement ok
+CREATE TYPE f AS ENUM ('m', 'n');
+
+statement ok
+CREATE TABLE d2.t2 (p VARCHAR);
+
+statement ok
+INSERT INTO d2.t2 VALUES ('m');
+
+statement ok
+ALTER TABLE d2.t2 ALTER p SET TYPE USING p::f;
+
+statement ok
+DETACH d2;
+
+# the session that attaches the file has another type of the same name, and not the type of the default database
+statement ok
+DROP TYPE f;
+
+statement ok
+CREATE TYPE e AS ENUM ('x', 'y');
+
+statement ok
+ATTACH '{TEST_DIR}/alter_type_using_attach_{version}.db' AS d3;
+
+query II
+SELECT p, typeof(p) FROM d3.t;
+----
+a	ENUM('a', 'b')
+
+query II
+SELECT p, typeof(p) FROM d3.s.t;
+----
+b	ENUM('a', 'b')
+
+query II
+SELECT p, typeof(p) FROM d3.t2;
+----
+m	ENUM('m', 'n')
+
+# a type of a schema that is named like the database
+statement ok
+ATTACH '{TEST_DIR}/alter_type_using_same_name_{version}.db' AS projects (STORAGE_VERSION '{version}');
+
+statement ok
+CREATE SCHEMA projects.projects;
+
+statement ok
+CREATE TYPE projects.projects.e AS ENUM ('a', 'b');
+
+statement ok
+CREATE TABLE projects.main.t (p VARCHAR);
+
+statement ok
+INSERT INTO projects.main.t VALUES ('a');
+
+statement ok
+SET search_path = 'projects.projects';
+
+statement ok
+ALTER TABLE projects.main.t ALTER p SET TYPE USING p::e;
+
+statement ok
+RESET search_path;
+
+statement ok
+DETACH projects;
+
+statement ok
+ATTACH '{TEST_DIR}/alter_type_using_same_name_{version}.db' AS projects;
+
+query II
+SELECT p, typeof(p) FROM projects.main.t;
+----
+a	ENUM('a', 'b')
+
+endloop
+
+# a storage version before v2.1.0 cannot hold the definition of a type with an empty member name
+statement ok
+CREATE TEMP TYPE st AS STRUCT(a INTEGER, "" INTEGER);
+
+statement ok
+ATTACH '{TEST_DIR}/alter_type_using_empty_name.db' AS d4 (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE d4.t (p VARCHAR);
+
+statement error
+ALTER TABLE d4.t ALTER p SET TYPE VARCHAR USING (p::st)::VARCHAR;
+----
+casts with empty member names are not supported in storage versions prior to v2.1.0

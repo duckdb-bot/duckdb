@@ -904,13 +904,20 @@ private:
 			if (base != cursor.state.current_row_index) {
 				auto &source = cursor.chunk.data[field];
 				// a dictionary selects rows of a flat vector, so anything else is laid out flat first
-				auto &dictionary = source.GetVectorType() == VectorType::FLAT_VECTOR ? source : Flatten(source);
-				view.Dictionary(dictionary, dictionary.size(), one, 1);
+				rows = source.GetVectorType() == VectorType::FLAT_VECTOR ? source : Flatten(source);
+				view.Dictionary(*rows, rows->size(), one, 1);
 				base = cursor.state.current_row_index;
 				slice = view.GetBufferRef();
-				sel = &DictionaryVector::SelVector(view);
-			} else if (view.GetBufferRef() != slice) {
+				// a struct or an array is sliced through its children, so it has no selection of its own
+				sel = view.GetVectorType() == VectorType::DICTIONARY_VECTOR ? &DictionaryVector::SelVector(view)
+				                                                            : nullptr;
+			} else if (sel && view.GetBufferRef() != slice) {
 				view.SetBuffer(slice);
+			}
+			if (!sel) {
+				// such a row is the range of the chunk that holds it
+				view.Slice(*rows, index, index + 1);
+				return view;
 			}
 			sel->set_index(0, UnsafeNumericCast<sel_t>(index));
 			return view;
@@ -931,6 +938,8 @@ private:
 		optional_ptr<SelectionVector> sel;
 		//! The dictionary the view was built as, owned so that a view a reader replaced is noticed and put back
 		buffer_ptr<VectorBuffer> slice;
+		//! The flat vector of the chunk the view was built over
+		optional_ptr<Vector> rows;
 		//! The chunk the view was built over, so that a cursor moving off it is noticed
 		idx_t base = DConstants::INVALID_INDEX;
 	};

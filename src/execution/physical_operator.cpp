@@ -6,7 +6,7 @@
 #include "duckdb/common/render_tree.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/tree_renderer.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/execution/operator/set/physical_recursive_cte.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -160,6 +160,11 @@ TableFunctionParallelism PhysicalOperator::SourceParallelism() const {
 	return TableFunctionParallelism::SELF_MANAGED_PARALLELISM;
 }
 
+ProgressData PhysicalOperator::GetOperatorProgress(ClientContext &context, GlobalOperatorState &gstate,
+                                                   const ProgressData upstream_progress) const {
+	return upstream_progress;
+}
+
 ProgressData PhysicalOperator::GetProgress(ClientContext &context, GlobalSourceState &gstate) const {
 	ProgressData res;
 	res.SetInvalid();
@@ -226,17 +231,17 @@ OperatorCachingMode PhysicalOperator::SelectOperatorCachingMode(ExecutionContext
 		return OperatorCachingMode::NONE;
 	} else if (!context.pipeline->GetSink()) {
 		return OperatorCachingMode::NONE;
-	} else {
-		auto partition_info = context.pipeline->GetSink()->RequiredPartitionInfo();
-		if (partition_info.AnyRequired()) {
-			return OperatorCachingMode::PARTITIONED;
-		}
 	}
-	if (context.pipeline->IsOrderDependent()) {
+	switch (context.pipeline->GetExecutionOrder()) {
+	case PipelineExecutionOrder::PARTITIONED:
+		return OperatorCachingMode::PARTITIONED;
+	case PipelineExecutionOrder::ORDERED:
 		return OperatorCachingMode::ORDERED;
+	case PipelineExecutionOrder::UNORDERED:
+		return OperatorCachingMode::UNORDERED;
+	default:
+		throw InternalException("Unknown pipeline execution order");
 	}
-
-	return OperatorCachingMode::UNORDERED;
 }
 
 //===--------------------------------------------------------------------===//

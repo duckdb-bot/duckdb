@@ -286,7 +286,10 @@ void Planner::CreatePlan(SQLStatement &statement) {
 		auto bound_statement = binder->Bind(statement);
 		binding_timer.EndTimer();
 
-		RunPostBindExtensions(context, *binder, bound_statement);
+		if (statement.type != StatementType::EXECUTE_STATEMENT) {
+			// the plan of an EXECUTE is the plan of its statement, on which that statement's planner ran the hooks
+			RunPostBindExtensions(context, *binder, bound_statement);
+		}
 
 		this->names = bound_statement.names;
 		this->types = bound_statement.types;
@@ -484,8 +487,8 @@ void Planner::CreateExecutePlan(ExecuteStatement &statement) {
 }
 
 void Planner::PlanExecuteWithValues(PreparedExecution &execution) {
+	// the planner of the statement ran the post-bind hooks on this plan
 	auto bound_statement = binder->BindExecute(execution);
-	RunPostBindExtensions(context, *binder, bound_statement);
 	names = std::move(bound_statement.names);
 	types = std::move(bound_statement.types);
 	plan = std::move(bound_statement.plan);

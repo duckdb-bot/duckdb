@@ -772,7 +772,7 @@ TEST_CASE("Planner extension hooks run for EXECUTE", "[api]") {
 	REQUIRE(execute_pre_binds == 1);
 	REQUIRE(post_binds == 0);
 
-	// a statement reading a table is planned again: the post-bind hooks see the re-planned statement and the EXECUTE
+	// a statement reading a table is planned again: the post-bind hooks see the re-planned statement once
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (42)"));
 	REQUIRE_NO_FAIL(con.Query("PREPARE scan AS SELECT i FROM t"));
@@ -781,7 +781,7 @@ TEST_CASE("Planner extension hooks run for EXECUTE", "[api]") {
 	result = con.Query("EXECUTE scan");
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE(execute_pre_binds == 1);
-	REQUIRE(post_binds == 2);
+	REQUIRE(post_binds == 1);
 }
 
 class RetryOnceState : public ClientContextState {
@@ -1159,14 +1159,14 @@ TEST_CASE("An EXECUTE after a search path change caches the plan a PREPARE creat
 	auto result = con.Query("SELECT result_types::VARCHAR FROM duckdb_prepared_statements() WHERE name = 'p'");
 	REQUIRE(CHECK_COLUMN(result, 0, {"[INTEGER, VARCHAR]"}));
 
-	// an execution that a client context state asks to plan again binds with its values and runs the hook
+	// an execution that a client context state asks to plan again binds with its values and runs the hook once
 	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA d"));
 	REQUIRE_NO_FAIL(con.Query("CREATE VIEW d.v AS SELECT 43 AS i"));
 	REQUIRE_NO_FAIL(con.Query("PREPARE q AS SELECT i FROM v"));
 	con.context->GetContext().GetRegisteredState().Insert("request_rebind", make_shared_ptr<RequestRebindState>());
 	REQUIRE_NO_FAIL(con.Query("SET schema = 'd'"));
 	result = con.Query("EXECUTE q");
-	REQUIRE(result->ColumnCount() == 3);
+	REQUIRE(result->ColumnCount() == 2);
 	// such an execution binds once and leaves preparing the statement again to a later execution
 	REQUIRE_NO_FAIL(con.Query("BEGIN"));
 	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE main.seq"));
@@ -1176,6 +1176,34 @@ TEST_CASE("An EXECUTE after a search path change caches the plan a PREPARE creat
 	result = con.Query("SELECT currval('main.seq')");
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
 	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+}
+
+TEST_CASE("An EXECUTE prepared through the API gets a post-bind hook once", "[api]") {
+	DBConfig config;
+	PlannerExtension extension;
+	extension.post_bind_function = AddColumn;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (42)"));
+	// a statement that reads a table is planned again by every execution
+	REQUIRE_NO_FAIL(con.Query("PREPARE scan AS SELECT i FROM t"));
+	auto prepared = con.Prepare("EXECUTE scan");
+	REQUIRE(!prepared->HasError());
+	auto result = prepared->Execute();
+	REQUIRE(result->ColumnCount() == 2);
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"added"}));
+	result = prepared->Execute();
+	REQUIRE(result->ColumnCount() == 2);
+	// a statement that keeps the plan of its PREPARE
+	REQUIRE_NO_FAIL(con.Query("PREPARE constant AS SELECT 42 AS i"));
+	prepared = con.Prepare("EXECUTE constant");
+	REQUIRE(!prepared->HasError());
+	result = prepared->Execute();
+	REQUIRE(result->ColumnCount() == 2);
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 }
 
 static void ReplacePreparedPlan(PlannerExtensionInput &input, BoundStatement &statement) {

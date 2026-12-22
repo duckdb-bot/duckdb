@@ -582,7 +582,7 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 	// capture the (lambda) columns: they stay on the lambda expression, so that the children of the function
 	// are the arguments that it was called with
 	auto &bound_lambda_expr = children[lambda_expr_idx]->Cast<BoundLambdaExpression>();
-	CaptureLambdaColumns(bound_lambda_expr, bound_lambda_expr.LambdaExprMutable(), capture_bind_lambda,
+	CaptureLambdaColumns(bound_lambda_expr, bound_lambda_expr.LambdaExprMutable(), depth, capture_bind_lambda,
 	                     override_bind_lambda_context, capture_child_types);
 
 	FunctionBinder function_binder(binder);

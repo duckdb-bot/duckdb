@@ -99,6 +99,10 @@ public:
 	DUCKDB_API static bool TryEvaluateScalar(Context &context, const Expression &expr, Value &result);
 	DUCKDB_API static bool TryEvaluateScalar(ClientContext &context, const Expression &expr, Value &result);
 
+	//! The most values that a list, array or struct nests when it is evaluated into a value for each of them. A longer
+	//! one becomes a value that keeps them in a vector
+	static constexpr idx_t MAX_NESTED_CONSTANT_VALUES = STANDARD_VECTOR_SIZE;
+
 	//! Initialize the state of a given expression
 	static unique_ptr<ExpressionState> InitializeState(const Expression &expr, ExpressionExecutorState &state);
 

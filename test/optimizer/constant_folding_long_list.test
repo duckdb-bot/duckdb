@@ -1,0 +1,215 @@
+# name: test/optimizer/constant_folding_long_list.test
+# description: A constant that nests more values than a vector holds keeps them in a vector and behaves as any constant
+# group: [optimizer]
+
+# a list of more values than a vector holds is a constant for the function around it
+query II
+SELECT list_sum(range(12000)), len(list_reverse(list_reverse(range(12000))));
+----
+71994000	12000
+
+query I
+SELECT variant_typeof({'a': range(12000)}::VARIANT);
+----
+OBJECT(a)
+
+# a long list that is the result of a subquery
+query II
+SELECT len(l), l[12000] FROM (SELECT range(12000) AS l);
+----
+12000	11999
+
+# a constant NULL below a long list still makes the call NULL
+query I
+SELECT len(list_concat(range(12000), NULL::BIGINT[]) || NULL);
+----
+NULL
+
+# a part that cannot be evaluated raises its error when the query runs
+statement error
+SELECT len(range(12000)) + 'abc'::INTEGER;
+----
+<REGEX>:.*Conversion Error.*
+
+# the branch that is not taken is not evaluated
+query I
+SELECT CASE WHEN len(range(12000)) > 0 THEN 1 ELSE 'abc'::INTEGER END;
+----
+1
+
+# a NULL argument that comes out of a long list makes the call NULL before its other arguments are checked
+query II
+SELECT list_sort(list_extract([range(12000)], 2), 'BAD'), struct_extract({'a': 42}, list_extract(list_transform(range(12000), lambda x: 'a'), 12001));
+----
+NULL	NULL
+
+# functions that need a constant argument get it from a long list as well
+query III
+SELECT list_aggregate(range(12000), 'sum'), list_contains(range(12000), 11999), len(array_to_string(range(12000), ','));
+----
+71994000	true	60889
+
+query II
+SELECT count(*), max(x) FROM (SELECT unnest(range(12000)) AS x);
+----
+12000	11999
+
+# next to a column the long list is one constant for every chunk
+query III
+SELECT i, len(range(12000)) + i, list_slice(range(12000), 1, i + 1)[i + 1] FROM range(3) t(i) ORDER BY i;
+----
+0	12000	0
+1	12001	1
+2	12002	2
+
+query II
+SELECT count(*), sum(range(12000)[i + 1]) FROM range(5000) t(i);
+----
+5000	12497500
+
+# lists around the size from which a constant keeps its vector
+query IIII
+SELECT len(range(2047)), len(range(2048)), len(range(2049)), list_sum(list_reverse(range(2049)));
+----
+2047	2048	2049	2098176
+
+# the size counts the values of every level
+query III
+SELECT len(list_transform(range(700), lambda x: [x, x + 1])), len({'a': range(1024), 'b': range(1024)}.b), len([{'k': x, 'v': [x]} FOR x IN range(600)]);
+----
+700	1024	600
+
+# a chain of list functions, each over the long list of the one before
+query I
+SELECT len(list_reverse(list_reverse(list_reverse(list_reverse(list_reverse(list_reverse(list_reverse(list_reverse(range(12000))))))))));
+----
+12000
+
+query I
+SELECT len(((((((((((list_concat(range(12000), []) || []) || [1]) || []) || [2]) || []) || [3]) || []) || [4]) || []) || [5]));
+----
+12005
+
+# a prepared statement with a long constant list
+statement ok
+PREPARE long_list AS SELECT len(list_concat(range(12000), range($1)));
+
+query I
+EXECUTE long_list(5);
+----
+12005
+
+query I
+EXECUTE long_list(NULL);
+----
+12000
+
+# inside a lambda the long list is a constant for every element
+query II
+SELECT list_sum(list_transform([1, 2, 3], lambda x: x + len(range(12000)))), list_transform([i, i + 1], lambda x: list_reverse(range(12000))[x + 1]) FROM range(2) t(i) ORDER BY i;
+----
+36006	[11999, 11998]
+36006	[11998, 11997]
+
+# a CHECK constraint and a default keep the long list
+statement ok
+CREATE TABLE checked (x BIGINT CHECK (x < len(range(12000))), y BIGINT CHECK (list_contains(list_reverse(range(12000)), y)), l BIGINT[] DEFAULT (list_slice(range(12000), 11999, 12000)));
+
+statement ok
+INSERT INTO checked (x, y) VALUES (5, 7), (11999, 0);
+
+statement error
+INSERT INTO checked (x, y) VALUES (12000, 7);
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed.*
+
+statement error
+INSERT INTO checked (x, y) VALUES (5, 12000);
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed.*
+
+query III
+SELECT x, y, l FROM checked ORDER BY x;
+----
+5	7	[11998, 11999]
+11999	0	[11998, 11999]
+
+# its child values are made when something asks for them
+query III
+SELECT len(range(12000)::VARCHAR), md5(l::VARCHAR), (SELECT count(*) FROM (SELECT unnest(l))) FROM (SELECT range(12000) AS l);
+----
+72890	dd588a05d38b9ffcf3b54ad6bc7678f5	12000
+
+# a struct, a map and an array that nest a long list
+query IIII
+SELECT s.b, len(s.a), s.a[12000], md5(s::VARCHAR) FROM (SELECT {'a': range(12000), 'b': 42} AS s);
+----
+42	12000	11999	2ee36d60ee78b743e07052977030dd1b
+
+query II
+SELECT cardinality(map(range(12000), range(12000))), map(range(12000), range(12000))[11999];
+----
+12000	11999
+
+query III
+SELECT len(a::BIGINT[3][]), a[3000][3], a[5] FROM (SELECT list_transform(range(3000), lambda x: [x, x, x + 1])::BIGINT[3][3000] AS a);
+----
+3000	3000	[4, 4, 5]
+
+query II
+SELECT union_tag(u), len(u.l) FROM (SELECT union_value(l := range(12000)) AS u);
+----
+l	12000
+
+# strings and NULLs among the values
+query IIII
+SELECT len(l), l[12000], l[11999], l[5] FROM (SELECT list_transform(range(12000), lambda x: CASE WHEN x % 2 = 0 THEN 'a string that is not inlined ' || x END) AS l);
+----
+12000	NULL	a string that is not inlined 11998	a string that is not inlined 4
+
+# two constants compare and hash by their values
+query III
+SELECT range(12000) = range(12000), range(12000) = list_reverse(range(12000)), count(DISTINCT l) FROM (VALUES (range(12000)), (range(12000)), (list_reverse(range(12000)))) t(l);
+----
+true	false	2
+
+# a cast of the constant and a constant of another type
+query III
+SELECT len(range(12000)::INTEGER[]), (range(12000)::VARCHAR[])[12000], len(range(12000)::DOUBLE[]::VARCHAR);
+----
+12000	11999	96890
+
+# a variable keeps the long list
+statement ok
+SET VARIABLE long_list = range(12000);
+
+query II
+SELECT len(getvariable('long_list')), getvariable('long_list')[12000];
+----
+12000	11999
+
+# a macro and a view over it
+statement ok
+CREATE MACRO long_list_tail(n) AS list_slice(range(12000), 12001 - n, 12000);
+
+statement ok
+CREATE VIEW long_list_view AS SELECT len(range(12000)) AS n, long_list_tail(2) AS tail;
+
+query II
+SELECT n, tail FROM long_list_view;
+----
+12000	[11998, 11999]
+
+# the constant is the same for every thread
+statement ok
+CREATE TABLE numbers AS SELECT range AS i FROM range(300000);
+
+query II
+SELECT count(*), sum(range(12000)[(i % 12000) + 1]) FROM numbers;
+----
+300000	1799850000
+
+query I
+SELECT count(*) FROM numbers WHERE list_contains(list_slice(range(12000), 1, 4), i);
+----
+4

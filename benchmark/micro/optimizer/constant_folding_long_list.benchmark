@@ -1,0 +1,13 @@
+# name: benchmark/micro/optimizer/constant_folding_long_list.benchmark
+# description: Fold constant expressions that have a list of ten million values between their parts
+# group: [optimizer]
+
+name Constant Folding Long List
+group micro
+subgroup optimizer
+
+run
+SELECT list_sum(list_reverse(range(10000000))), len(range(10000000)), variant_typeof({'a': range(4000000)}::VARIANT)
+
+result III
+49999995000000	10000000	OBJECT(a)

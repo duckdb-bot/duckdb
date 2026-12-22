@@ -457,6 +457,10 @@ void Binder::SetAlwaysRequireRebind() {
 	properties.always_require_rebind = true;
 }
 
+void Binder::SetHasSubqueryCasts() {
+	global_binder_state->has_subquery_casts = true;
+}
+
 void Binder::SetExtractsEmptyMemberName() {
 	global_binder_state->extracts_empty_member_name = true;
 }

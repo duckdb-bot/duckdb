@@ -320,6 +320,10 @@ void Planner::CreatePlan(SQLStatement &statement) {
 			throw;
 		}
 	}
+	if (this->plan) {
+		// the subqueries that are still in the plan are planned below, where the signature no longer changes
+		binder->CheckUnplannedSubqueryCasts(*plan);
+	}
 	if (this->plan && mode == PlanningMode::FULL) {
 #ifdef D_ASSERT_IS_ENABLED
 		// The bind only mode skips these passes, so they must not change what the signature reads

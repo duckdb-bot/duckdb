@@ -151,7 +151,8 @@ void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountSc
 	if (options.dialect_options.state_machine_options.new_line.IsSetByUser()) {
 		new_line_id = options.dialect_options.state_machine_options.new_line.GetValue();
 	} else {
-		new_line_id = DetectNewLineDelimiter(*buffer_manager);
+		// a line that is not skipped has to fit in the first buffer
+		new_line_id = DetectNewLineDelimiter(*buffer_manager, options.GetSkipRows() > 0);
 	}
 	CSVIterator first_iterator;
 	bool iterator_set = false;
@@ -594,29 +595,27 @@ void CSVSniffer::RefineCandidates() {
 	}
 }
 
-NewLineIdentifier CSVSniffer::DetectNewLineDelimiter(CSVBufferManager &buffer_manager) {
-	// Get first buffer
-	auto buffer = buffer_manager.GetBuffer(0);
-	auto buffer_ptr = buffer->Ptr();
+NewLineIdentifier CSVSniffer::DetectNewLineDelimiter(CSVBufferManager &buffer_manager, const bool any_line_size) {
 	bool carriage_return = false;
-	bool n = false;
-	for (idx_t i = 0; i < buffer->actual_size; i++) {
-		if (buffer_ptr[i] == '\r') {
-			carriage_return = true;
-		} else if (buffer_ptr[i] == '\n') {
-			n = true;
-			break;
-		} else if (carriage_return) {
+	// the line feed of a carriage return that ends a buffer is in the next one
+	for (idx_t buffer_idx = 0; buffer_idx == 0 || carriage_return || any_line_size; buffer_idx++) {
+		auto buffer = buffer_manager.GetBuffer(buffer_idx);
+		if (!buffer) {
 			break;
 		}
+		auto buffer_ptr = buffer->Ptr();
+		for (idx_t i = 0; i < buffer->actual_size; i++) {
+			if (buffer_ptr[i] == '\n') {
+				return carriage_return ? NewLineIdentifier::CARRY_ON : NewLineIdentifier::SINGLE_N;
+			}
+			if (buffer_ptr[i] == '\r') {
+				carriage_return = true;
+			} else if (carriage_return) {
+				return NewLineIdentifier::SINGLE_R;
+			}
+		}
 	}
-	if (carriage_return && n) {
-		return NewLineIdentifier::CARRY_ON;
-	}
-	if (carriage_return) {
-		return NewLineIdentifier::SINGLE_R;
-	}
-	return NewLineIdentifier::SINGLE_N;
+	return carriage_return ? NewLineIdentifier::SINGLE_R : NewLineIdentifier::SINGLE_N;
 }
 
 // Dialect Detection consists of five steps:

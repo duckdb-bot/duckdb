@@ -968,23 +968,27 @@ TEST_CASE("V2: BIT takes its wire bytes", "[capi_v2][value][bit]") {
 	EnvFixture fx;
 	// A padding-header byte plus the data bytes. The padding bits are the
 	// leading bits of the first data byte, so five bits of 10101 sit in the low
-	// five of 0b000'10101.
-	const char wire[2] = {3, '\x15'};
+	// five of 0b100'10101.
+	const char wire[2] = {3, '\x95'};
 	duckdb_v2_value_handle v = nullptr;
 	auto value_str = std::string_view {wire, 2};
 	REQUIRE(duckdb_v2_value_create_bit(fx.factory, value_str.data(), value_str.size(), &v, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(Render(v) == "10101");
-	// The same bytes come back through the byte-string getter.
-	REQUIRE(ConsumeBlob(v) == std::string(wire, 2));
+	// The byte-string getter returns the same bits, with the padding bits set.
+	const auto blob = ConsumeBlob(v);
+	REQUIRE(std::vector<uint8_t>(blob.begin(), blob.end()) == std::vector<uint8_t> {3, 0xf5});
 
-	// The header byte is mandatory.
-	auto out = reinterpret_cast<duckdb_v2_value_handle>(0x1);
-	duckdb_v2_error_info_handle err = nullptr;
-	REQUIRE(duckdb_v2_value_create_bit(fx.factory, nullptr, 0, &out, &err) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(out == nullptr);
-	REQUIRE(err != nullptr);
-	duckdb_v2_error_info_destroy(&err);
+	// The header byte counts at most 7 bits, and at least one data byte follows it.
+	for (auto invalid : {std::string_view(), std::string_view("\x00", 1), std::string_view("\x08\xff", 2)}) {
+		auto out = reinterpret_cast<duckdb_v2_value_handle>(0x1);
+		duckdb_v2_error_info_handle err = nullptr;
+		REQUIRE(duckdb_v2_value_create_bit(fx.factory, invalid.data(), invalid.size(), &out, &err) ==
+		        DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(out == nullptr);
+		REQUIRE(err != nullptr);
+		duckdb_v2_error_info_destroy(&err);
+	}
 }
 
 TEST_CASE("V2: BIGNUM takes its storage bytes from the codec", "[capi_v2][value][bignum]") {

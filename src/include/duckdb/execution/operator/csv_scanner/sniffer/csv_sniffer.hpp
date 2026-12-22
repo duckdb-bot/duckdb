@@ -135,6 +135,8 @@ private:
 	idx_t lines_sniffed;
 	//! Sets the result options
 	void SetResultOptions() const;
+	//! Sniffs the same file with other options and without counting its comment lines when delimiters tie
+	SnifferResult SniffWithoutComments(CSVReaderOptions &other_options, bool force_match = false) const;
 
 	//! ------------------------------------------------------//
 	//! ----------------- Dialect Detection ----------------- //

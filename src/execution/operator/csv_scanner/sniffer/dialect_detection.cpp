@@ -208,9 +208,10 @@ static bool CanIgnoreComments(const ColumnCountScanner &best, const ColumnCountS
                               const MultiFileOptions &file_options) {
 	const auto &best_options = best.GetStateMachine().state_machine_options;
 	const auto &tied_options = tied.GetStateMachine().state_machine_options;
-	if (options.multi_file_reader || !options.sql_type_list.empty() || !options.force_not_null_names.empty() ||
+	const bool types_by_name = !options.sql_types_per_column.empty() && !options.columns_set;
+	if ((!options.sql_type_list.empty() && !types_by_name) || !options.force_not_null_names.empty() ||
 	    !file_options.schema.empty() || !file_options.column_statistics.IsNull()) {
-		// Other files or options of the user describe the columns as well, which the type detection does not look at
+		// Options of the user describe the columns as well, which the type detection does not look at
 		return false;
 	}
 	if (IsDelimiterRefused(tied_options, options.null_str)) {
@@ -374,6 +375,11 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		sniffed_column_counts.state_machine.dialect_options.rows_until_header +=
 		    sniffed_column_counts.state_machine.options.dialect_options.skip_rows.GetValue();
 	}
+	if (options.prefer_current_delimiter &&
+	    (padding_count > 0 || ignored_rows > 0 || dirty_notes_minus_comments > empty_lines)) {
+		// The current delimiter is only preferred if it gives every row the same number of columns
+		return;
+	}
 	// Calculate the total number of consistent rows after adding padding.
 	consistent_rows += padding_count;
 
@@ -404,16 +410,21 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// If there are more than one column.
 	const bool more_than_one_column = num_cols > 1;
 
-	// The lines in front of the rows that count against a candidate that ties with the best one
-	const bool ignore_comments =
-	    !successful_candidates.empty() &&
+	// If a candidate that ties with the best one can have this number of lines in front of its rows
+	const auto is_start_good = [&](const idx_t lines) {
+		// If skip rows are set by the user, and we found dirty notes, we only accept it if either null_padding or
+		// ignore_errors is set
+		return !successful_candidates.empty() &&
+		       lines <= successful_candidates.front()->GetStateMachine().dialect_options.skip_rows.GetValue() &&
+		       (lines == 0 || !options.dialect_options.skip_rows.IsSetByUser() || options.null_padding.GetValue() ||
+		        options.ignore_errors.GetValue());
+	};
+	const bool comments_rule_out_tie =
+	    !is_start_good(dirty_notes) && is_start_good(dirty_notes_minus_comments) &&
 	    CanIgnoreComments(*successful_candidates.front(), *scanner, dirty_notes_minus_comments, options, file_options);
-	const idx_t dirty_notes_of_tie = ignore_comments ? dirty_notes_minus_comments : dirty_notes;
 
 	// If the start position is valid.
-	const bool start_good =
-	    !successful_candidates.empty() &&
-	    dirty_notes_of_tie <= successful_candidates.front()->GetStateMachine().dialect_options.skip_rows.GetValue();
+	const bool start_good = is_start_good(dirty_notes) || comments_rule_out_tie;
 
 	// If padding happened but it is not allowed.
 	const bool invalid_padding = !allow_padding && padding_count > 0;
@@ -527,6 +538,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
 		}
 		successful_candidates.clear();
+		options.comments_ruled_out_tie = false;
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
 		lines_sniffed = sniffed_column_counts.result_position;
 		successful_candidates.emplace_back(std::move(scanner));
@@ -538,13 +550,17 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	if (columns_match_set && more_than_one_row && more_than_one_column && start_good && rows_consistent &&
 	    !require_more_padding && !invalid_padding && num_cols == max_columns_found && comments_are_acceptable) {
 		auto &sniffing_state_machine = scanner->GetStateMachine();
+		if (comments_rule_out_tie && !options.ignore_comments_in_ties &&
+		    (!options.sql_type_list.empty() || (options.multi_file_reader && !file_options.union_by_name))) {
+			// Types given by name and the other files of a list describe the columns as well, so they decide later
+			const auto &best_options = successful_candidates.front()->GetStateMachine().state_machine_options;
+			if (best_options.delimiter != sniffing_state_machine.state_machine_options.delimiter) {
+				options.comments_ruled_out_tie = true;
+			}
+			return;
+		}
 
 		if (options.dialect_options.skip_rows.IsSetByUser()) {
-			// If skip rows are set by the user, and we found dirty notes, we only accept it if either null_padding or
-			// ignore_errors is set
-			if (dirty_notes_of_tie != 0 && !options.null_padding.GetValue() && !options.ignore_errors.GetValue()) {
-				return;
-			}
 			sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
 		} else if (!options.null_padding.GetValue()) {
 			sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
@@ -564,8 +580,9 @@ bool CSVSniffer::RefineCandidateNextChunk(ColumnCountScanner &candidate) const {
 			    options.ignore_errors.GetValue(), sniffed_column_counts[i].last_value_always_empty);
 		}
 		if (max_columns_found != sniffed_column_counts[i].number_of_columns &&
-		    (!options.null_padding.GetValue() && !options.ignore_errors.GetValue() &&
-		     !sniffed_column_counts[i].is_comment)) {
+		    (options.prefer_current_delimiter ||
+		     (!options.null_padding.GetValue() && !options.ignore_errors.GetValue())) &&
+		    !sniffed_column_counts[i].is_comment) {
 			return false;
 		}
 	}
@@ -579,7 +596,7 @@ void CSVSniffer::RefineCandidates() {
 		// No candidates to refine
 		return;
 	}
-	if (candidates.size() == 1 || candidates[0]->FinishedFile()) {
+	if ((candidates.size() == 1 && !options.prefer_current_delimiter) || candidates[0]->FinishedFile()) {
 		// Only one candidate nothing to refine, or all candidates already checked
 		return;
 	}
@@ -679,6 +696,9 @@ NewLineIdentifier CSVSniffer::DetectNewLineDelimiter(CSVBufferManager &buffer_ma
 void CSVSniffer::DetectDialect() {
 	// Variables for Dialect Detection
 	DialectCandidates dialect_candidates(options.dialect_options.state_machine_options);
+	if (options.prefer_current_delimiter) {
+		dialect_candidates.delim_candidates = {options.dialect_options.state_machine_options.delimiter.GetValue()};
+	}
 	CandidateStats stats;
 	// Vector of CSV State Machines
 	vector<unique_ptr<ColumnCountScanner>> csv_state_machines;
@@ -690,6 +710,15 @@ void CSVSniffer::DetectDialect() {
 	}
 	// Step 3: Loop over candidates and find if they can still produce good results for the remaining chunks
 	RefineCandidates();
+
+	if (options.prefer_current_delimiter && (candidates.empty() || max_columns_found < 2)) {
+		// The sample does not split at the current delimiter, so look at all of them
+		options.prefer_current_delimiter = false;
+		candidates.clear();
+		max_columns_found = 0;
+		DetectDialect();
+		return;
+	}
 
 	// if no dialect candidate was found, we throw an exception
 	if (candidates.empty()) {

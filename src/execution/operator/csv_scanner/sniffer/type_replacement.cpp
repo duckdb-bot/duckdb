@@ -7,6 +7,8 @@ void CSVSniffer::ReplaceTypes() {
 	if (sniffing_state_machine.options.sql_type_list.empty() || sniffing_state_machine.options.columns_set) {
 		return;
 	}
+	// The caller checks the columns when the file is sniffed again without its comment lines
+	const bool check_columns = !options.ignore_comments_in_ties;
 	// user-defined types were supplied for certain columns
 	// override the types
 	if (!sniffing_state_machine.options.sql_types_per_column.empty()) {
@@ -22,7 +24,8 @@ void CSVSniffer::ReplaceTypes() {
 				found++;
 			}
 		}
-		if (!file_options.union_by_name && found < sniffing_state_machine.options.sql_types_per_column.size()) {
+		if (check_columns && !file_options.union_by_name &&
+		    found < sniffing_state_machine.options.sql_types_per_column.size()) {
 			auto error_msg = CSVError::ColumnTypesError(options.sql_types_per_column, names);
 			error_handler->Error(error_msg);
 		}
@@ -30,6 +33,9 @@ void CSVSniffer::ReplaceTypes() {
 	}
 	// types supplied as list
 	if (names.size() < sniffing_state_machine.options.sql_type_list.size()) {
+		if (!check_columns) {
+			return;
+		}
 		throw BinderException("read_csv: %d types were provided, but CSV file only has %d columns",
 		                      sniffing_state_machine.options.sql_type_list.size(), names.size());
 	}

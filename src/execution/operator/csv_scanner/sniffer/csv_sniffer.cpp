@@ -75,6 +75,7 @@ void CSVSniffer::SetResultOptions() const {
 	                                options.sniffer_user_mismatch_error, found_date, found_timestamp);
 	options.dialect_options.num_cols = best_candidate->GetStateMachine().dialect_options.num_cols;
 	options.dialect_options.rows_until_header = best_candidate->GetStateMachine().dialect_options.rows_until_header;
+	options.found_quotes = best_candidate->ever_quoted;
 }
 
 AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
@@ -144,7 +145,24 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 		}
 		detected_types.push_back(d_type);
 	}
-	return {detected_types, names, sniffed_column_counts.result_position > 1};
+	AdaptiveSnifferResult result(detected_types, names, sniffed_column_counts.result_position > 1);
+	for (idx_t i = 0; i < sniffed_column_counts.result_position; i++) {
+		result.has_comments = result.has_comments || sniffed_column_counts[i].is_comment;
+	}
+	return result;
+}
+
+// If the file has all columns that the user gave a type for by name
+static bool HasTypedColumns(const CSVReaderOptions &options, const vector<Identifier> &names) {
+	return CSVError::ColumnTypesError(options.sql_types_per_column, names).error_message.empty();
+}
+
+SnifferResult CSVSniffer::SniffWithoutComments(CSVReaderOptions &other_options, const bool force_match) const {
+	other_options.ignore_comments_in_ties = true;
+	CSVSniffer sniffer(other_options, file_options, buffer_manager, state_machine_cache, default_null_to_varchar);
+	auto result = sniffer.SniffCSV(force_match);
+	other_options.ignore_comments_in_ties = false;
+	return result;
 }
 
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
@@ -160,7 +178,46 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 	}
 	if (run_full) {
 		// We run full sniffer
+		const auto list_options = options;
 		auto full_sniffer = SniffCSV();
+		const auto &list_dialect = list_options.dialect_options.state_machine_options;
+		const auto &file_dialect = options.dialect_options.state_machine_options;
+		const bool has_comments = min_sniff_res.has_comments || (file_dialect.comment.GetValue() != '\0' &&
+		                                                         file_dialect.comment != list_dialect.comment);
+		if (has_comments && !options.found_quotes && file_schema.GetColumnCount() > 1) {
+			// The minimal sniffer took comment lines for rows, so the file can still have the columns of the list
+			string error;
+			const bool fits = file_schema.SchemasMatch(error, full_sniffer, options.file_path, false);
+			if (file_dialect.delimiter != list_dialect.delimiter) {
+				auto other_options = list_options;
+				other_options.prefer_current_delimiter = true;
+				auto &header = other_options.dialect_options.header;
+				const bool has_no_header = options.name_list.size() >= file_schema.GetColumnCount() &&
+				                           !header.IsSetByUser() && !options.dialect_options.header.GetValue();
+				if (has_no_header) {
+					// Given names fit to any first row, so it stays a row if it is one at its own delimiter
+					header.Set(false);
+				}
+				auto result = SniffWithoutComments(other_options);
+				if (has_no_header) {
+					header = false;
+				}
+				const bool keeps_delimiter = fits && full_sniffer.HasBetterColumns(result);
+				if (!keeps_delimiter && file_schema.SchemasMatch(error, result, options.file_path, false)) {
+					options = other_options;
+					return result;
+				}
+			}
+			if (!fits && options.comments_ruled_out_tie) {
+				// Comment lines can also have ruled out the delimiter of this file
+				auto other_options = list_options;
+				auto result = SniffWithoutComments(other_options);
+				if (file_schema.SchemasMatch(error, result, options.file_path, false)) {
+					options = other_options;
+					return result;
+				}
+			}
+		}
 		if (!set_columns.IsSet() && !file_options.AnySet()) {
 			string error;
 			if (!file_schema.SchemasMatch(error, full_sniffer, options.file_path, false) &&
@@ -187,6 +244,21 @@ SnifferResult CSVSniffer::SniffCSV(const bool force_match) {
 	RefineTypes();
 	// 4. Header Detection
 	DetectHeader();
+	if (options.comments_ruled_out_tie && !HasTypedColumns(options, names)) {
+		// The user can name the columns of a delimiter that comment lines ruled out
+		auto other_options = options;
+		const auto result = SniffWithoutComments(other_options, force_match);
+		if (HasTypedColumns(options, result.names)) {
+			options = other_options;
+			return result;
+		}
+	}
+	idx_t varchar_columns = 0;
+	for (auto &column : best_sql_types_candidates_per_column_idx) {
+		if (column.second.back() == LogicalType::VARCHAR) {
+			varchar_columns++;
+		}
+	}
 	// 5. Type Replacement
 	ReplaceTypes();
 
@@ -258,7 +330,9 @@ SnifferResult CSVSniffer::SniffCSV(const bool force_match) {
 	if (set_columns.IsSet()) {
 		return SnifferResult(*set_columns.types, *set_columns.names);
 	}
-	return SnifferResult(detected_types, names);
+	SnifferResult result(detected_types, names);
+	result.varchar_columns = varchar_columns;
+	return result;
 }
 
 } // namespace duckdb

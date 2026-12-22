@@ -245,6 +245,112 @@ static unique_ptr<FunctionData> ReadSingleCSVFileBind(ClientContext &context, Ta
 	return std::move(result);
 }
 
+static const string &GetDelimiter(const FunctionData &bind_data) {
+	auto &options = bind_data.Cast<ReadSingleCSVFileData>().options;
+	return options.dialect_options.state_machine_options.delimiter.GetValue();
+}
+
+//! Sniff a file of a list again without counting its comment lines when delimiters tie
+//! With a given delimiter the others are only tried if the file does not split at it
+static unique_ptr<ReadSingleCSVFileData> SniffWithoutComments(ClientContext &context, const FunctionData &bind_data,
+                                                              const string &delimiter = string()) {
+	auto &csv_data = bind_data.Cast<ReadSingleCSVFileData>();
+	auto result = make_uniq<ReadSingleCSVFileData>();
+	result->options = csv_data.options;
+	result->options.ignore_comments_in_ties = true;
+	if (!delimiter.empty()) {
+		result->options.prefer_current_delimiter = true;
+		result->options.dialect_options.state_machine_options.delimiter.Set(delimiter, false);
+	}
+	SimpleMultiFileList file_list(vector<OpenFileInfo> {csv_data.file});
+	vector<LogicalType> return_types;
+	vector<Identifier> names;
+	result->csv_schema = CSVSchemaDiscovery::SchemaDiscovery(context, result->buffer_manager, result->options,
+	                                                         MultiFileOptions(), return_types, names, file_list, false);
+	result->options.ignore_comments_in_ties = false;
+	result->options.prefer_current_delimiter = false;
+	return result;
+}
+
+//! If a file has a value in any of its columns
+static bool HasValues(const ReadSingleCSVFileData &csv_data) {
+	for (auto &type : csv_data.csv_schema.GetTypes()) {
+		if (type.id() != LogicalTypeId::SQLNULL) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! If a file has all columns of its list, as the scan asks for
+static bool HasColumns(const ReadSingleCSVFileData &csv_data, const vector<Identifier> &names) {
+	const auto file_names = StringsToIdentifiers(csv_data.csv_schema.GetNames());
+	const identifier_set_t columns(file_names.begin(), file_names.end());
+	for (auto &name : names) {
+		if (columns.find(name) == columns.end()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! Sniff the files of a list again without counting comment lines when delimiters tie
+//! The first file with values decides the delimiter, and the result is empty if the list stays as it is
+static vector<unique_ptr<ReadSingleCSVFileData>>
+SniffListWithoutComments(ClientContext &context, const vector<reference<const FunctionData>> &files) {
+	bool comments_ruled_out_tie = false;
+	for (auto &file : files) {
+		auto &csv_data = file.get().Cast<ReadSingleCSVFileData>();
+		if (csv_data.csv_schema.Empty() || csv_data.buffer_manager->file_handle->IsPipe()) {
+			// This file cannot be sniffed again
+			return {};
+		}
+		if (csv_data.options.comments_ruled_out_tie && csv_data.options.sql_types_per_column.empty()) {
+			comments_ruled_out_tie = true;
+		}
+	}
+	if (!comments_ruled_out_tie) {
+		return {};
+	}
+	vector<unique_ptr<ReadSingleCSVFileData>> result;
+	optional_idx first_idx;
+	bool splits_differently = false;
+	for (auto &file : files) {
+		result.push_back(SniffWithoutComments(context, file));
+		if (GetDelimiter(*result.back()) != GetDelimiter(file)) {
+			splits_differently = true;
+		}
+		if (!first_idx.IsValid() && HasValues(*result.back())) {
+			first_idx = result.size() - 1;
+		}
+	}
+	if (!splits_differently || !first_idx.IsValid()) {
+		return {};
+	}
+	const auto options = result[first_idx.GetIndex()]->options;
+	const auto &delimiter = options.dialect_options.state_machine_options.delimiter.GetValue();
+	const auto names = StringsToIdentifiers(result[first_idx.GetIndex()]->csv_schema.GetNames());
+	if (names.size() < 2) {
+		return {};
+	}
+	for (idx_t i = 0; i < files.size(); i++) {
+		auto &csv_data = result[i];
+		if (csv_data->csv_schema.IsEmptyFile()) {
+			// This file does not tell how the other files are split or if they have a header
+			csv_data->options = options;
+			continue;
+		}
+		if (!csv_data->options.found_quotes && (!HasValues(*csv_data) || !HasColumns(*csv_data, names))) {
+			// This file does not ask for a delimiter, or for one that does not give the columns of the list
+			csv_data = SniffWithoutComments(context, files[i], delimiter);
+		}
+		if (!HasColumns(*csv_data, names)) {
+			return {};
+		}
+	}
+	return result;
+}
+
 //! Combine the schemas of several CSV files the way the multi-file sniffer does - the resulting CSV schema is
 //! handed to the bind of every file, whose dialect is then sniffed and reconciled with it
 static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &context,
@@ -276,9 +382,14 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 		// the files have different columns - every file is read the way it was bound
 		return nullptr;
 	}
+	auto files = input.bind_data;
+	const auto files_without_comments = SniffListWithoutComments(context, files);
+	for (idx_t i = 0; i < files_without_comments.size(); i++) {
+		files[i] = *files_without_comments[i];
+	}
 	optional_ptr<const ReadSingleCSVFileData> first_file;
 	CSVSchema best_schema;
-	for (auto &bind_data : input.bind_data) {
+	for (auto &bind_data : files) {
 		auto &csv_data = bind_data.get().Cast<ReadSingleCSVFileData>();
 		if (csv_data.csv_schema.Empty()) {
 			// the schema of this file was not sniffed - fall back to combining the types

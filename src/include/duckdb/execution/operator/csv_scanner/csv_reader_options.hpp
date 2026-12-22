@@ -160,6 +160,14 @@ struct CSVReaderOptions {
 	map<LogicalTypeId, bool> has_format = {{LogicalTypeId::DATE, false}, {LogicalTypeId::TIMESTAMP, false}};
 	//! If this reader is a multifile reader
 	bool multi_file_reader = false;
+	//! If comment lines in front of the rows do not count when delimiters tie
+	bool ignore_comments_in_ties = false;
+	//! If other delimiters are only tried when the file does not split at the current one
+	bool prefer_current_delimiter = false;
+	//! Set by the sniffer if such comment lines ruled out a delimiter that other files or given types can ask for
+	bool comments_ruled_out_tie = false;
+	//! Set by the sniffer if the file has quoted values
+	bool found_quotes = false;
 
 	void SetCompression(Context &context, const string &compression);
 

@@ -117,7 +117,10 @@ void ExpressionBinder::TransformCapturedLambdaColumn(unique_ptr<Expression> &ori
 	auto &captures = bound_lambda_expr.CapturesMutable();
 	idx_t capture_idx = 0;
 	for (; capture_idx < captures.size(); capture_idx++) {
-		if (Expression::Equals(*captures[capture_idx], *original)) {
+		auto &capture = *captures[capture_idx];
+		// equal expressions can still have different collations, which need a capture each
+		if (Expression::Equals(capture, *original) &&
+		    capture.GetReturnType().EqualsIncludingCollation(original->GetReturnType())) {
 			break;
 		}
 	}

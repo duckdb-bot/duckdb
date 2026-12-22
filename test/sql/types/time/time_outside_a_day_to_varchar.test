@@ -1,0 +1,36 @@
+# name: test/sql/types/time/time_outside_a_day_to_varchar.test
+# description: Cast TIME, TIME_NS and TIMETZ values outside of a day to VARCHAR
+# group: [time]
+
+require exact_vector_size 2048
+
+# written by DuckDB v2.0.1 with the appender of the C API, which takes any number
+unzip data/storage/time_outside_a_day_v2_0_1.db.gz {TEST_DIR}/time_outside_a_day_v2_0_1.db
+
+statement ok
+ATTACH '{TEST_DIR}/time_outside_a_day_v2_0_1.db' AS old (READ_ONLY);
+
+query IIII
+SELECT k, v::VARCHAR, ns::VARCHAR, tz::VARCHAR FROM old.t ORDER BY k;
+----
+1	-00:00:00.000001	-00:00:00.000001001	NULL
+2	-00:00:00.001	-00:00:00.001000001	NULL
+3	-25:01:01.000001	-25:01:01.000001001	NULL
+4	-2562047788:00:54.775808	-2562047:47:16.854775808	NULL
+5	24:00:00.000001	24:00:00.000001001	24:00:00.000001-05:30
+6	25:00:00	25:00:00.000000001	25:00:00+01
+7	99:59:59.999999	99:59:59.999999001	99:59:59.999999-05:30
+8	100:00:00	100:00:00.000000001	100:00:00+01
+9	305:25:11.627775	305:25:11.627775001	305:25:11.627775-05:30
+10	2562047788:00:54.775807	2562047:47:16.854775807	NULL
+11	12:34:56.789	12:34:56.789000001	12:34:56.789-05:30
+12	NULL	NULL	NULL
+
+require json
+
+# the JSON of a VARIANT formats a TIME with a function of its own
+query III
+SELECT k, v::VARIANT::JSON, tz::VARIANT::JSON FROM old.t WHERE k IN (1, 8) ORDER BY k;
+----
+1	"-00:00:00.000001"	NULL
+8	"100:00:00"	"100:00:00+01"

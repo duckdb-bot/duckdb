@@ -254,6 +254,11 @@ struct DateToStringCast {
 };
 
 struct TimeToStringCast {
+	//! Casts never leave a day, but values from the C API, Arrow and older files can
+	static bool IsWithinDay(int64_t value, int64_t precision) {
+		return value >= 0 && value <= Interval::SECS_PER_DAY * precision;
+	}
+
 	//! Format microseconds to a buffer of length 6. Returns the number of trailing zeros
 	static int32_t FormatMicros(int32_t microseconds, char micro_buffer[], int32_t nanos = 0) {
 		idx_t buf_len = 6;

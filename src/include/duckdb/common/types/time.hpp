@@ -34,6 +34,8 @@ public:
 
 	//! Convert a time object to a string in the format "hh:mm:ss"
 	DUCKDB_API static string ToString(dtime_t time);
+	//! Convert a time outside of a day to a string, with a sign and as many digits for the hours as needed
+	DUCKDB_API static string OutOfDayToString(int64_t value, int64_t precision);
 	//! Convert a UTC offset to ±HH[:MM]
 	DUCKDB_API static string ToUTCOffset(int hour_offset, int minute_offset, int second_offset = 0);
 

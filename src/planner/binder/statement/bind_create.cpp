@@ -379,13 +379,48 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	result_names = query_node.names;
 }
 
+//! The table that catalog.table names in a view, in the view's schema first and else as this session reads it
+static optional_ptr<CatalogEntry> LookupViewTable(CatalogEntryRetriever &retriever, const QualifiedName &view_name,
+                                                  const QualifiedName &name) {
+	EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, QualifiedName(name.Name()));
+	auto in_view_schema = QualifiedName::FromCatalogSchema(view_name.Catalog(), view_name.SchemaPath(), name.Name());
+	auto entry = retriever.GetEntry(EntryLookupInfo(table_lookup, in_view_schema), OnEntryNotFound::RETURN_NULL);
+	if (entry) {
+		return entry;
+	}
+	try {
+		auto bound_name = Binder::BindTableName(retriever, name);
+		if (bound_name.Catalog() != view_name.Catalog()) {
+			return nullptr;
+		}
+		return retriever.GetEntry(EntryLookupInfo(table_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
+	} catch (BinderException &) {
+		// the name is ambiguous in this session
+		return nullptr;
+	}
+}
+
 void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	LegacyCase::Normalize(catalog, base);
-	// references to the view's own catalog are resolved through the view's search path anyway - drop the qualifier so
-	// the view keeps working when the database is attached under a different alias
-	auto &view_catalog = base.GetQualifiedName().Catalog();
+	// references to the view's own catalog lose it, so the view works when the database is attached under another name
+	auto &view_name = base.GetQualifiedName();
+	auto &view_catalog = view_name.Catalog();
 	if (base.query && !view_catalog.empty()) {
-		CatalogNameStripper::Strip(*base.query, view_catalog);
+		const bool binds_query = base.binding_mode != CreateViewBindingMode::SKIP_BINDING;
+		CatalogNameStripper::Strip(*base.query->node, view_catalog, [&](QualifiedName &name) {
+			if (!binds_query || !name.Catalog().empty() || name.Schema() != view_catalog) {
+				return;
+			}
+			auto entry = LookupViewTable(entry_retriever, view_name, name);
+			if (!entry) {
+				return;
+			}
+			auto schema_path = entry->ParentSchema().GetSchemaPath();
+			if (schema_path != view_name.SchemaPath()) {
+				// name the schema when the table is outside the view's schema
+				name = QualifiedName::FromCatalogSchema(view_catalog, std::move(schema_path), name.Name());
+			}
+		});
 	}
 	if (base.binding_mode == CreateViewBindingMode::SKIP_BINDING) {
 		return;

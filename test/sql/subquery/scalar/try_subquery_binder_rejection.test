@@ -53,6 +53,12 @@ CREATE TABLE d(i INTEGER, j INTEGER DEFAULT TRY((SELECT 1)));
 ----
 DEFAULT value cannot contain subqueries
 
+# table function arguments
+statement error
+SELECT * FROM read_csv(TRY((SELECT 'try.csv')));
+----
+Table function cannot contain subqueries
+
 # PARTITION_PATH expressions
 statement error
 COPY t TO '{TEST_DIR}/try_partition' (FORMAT CSV, PARTITION_BY i, PARTITION_PATH TRY((SELECT 'x')));
@@ -79,6 +85,22 @@ query I
 SELECT i FROM m;
 ----
 2
+
+# a correlated subquery is masked for each row
+statement ok
+CREATE TABLE c(i INTEGER, v VARCHAR);
+
+statement ok
+INSERT INTO c VALUES (1, '10'), (2, 'abc'), (3, '30');
+
+statement ok
+MERGE INTO c USING (VALUES (1), (2)) x(i) ON c.i = x.i WHEN MATCHED AND TRY((SELECT c.v::INTEGER + x.i)) IS NULL THEN DELETE;
+
+query II
+SELECT i, v FROM c ORDER BY i;
+----
+1	10
+3	30
 
 statement error
 MERGE INTO m USING s ON m.i = s.i WHEN NOT MATCHED THEN ERROR TRY((SELECT 'boom'));

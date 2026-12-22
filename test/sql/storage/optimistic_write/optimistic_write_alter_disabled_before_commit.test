@@ -1,0 +1,164 @@
+# name: test/sql/storage/optimistic_write/optimistic_write_alter_disabled_before_commit.test
+# description: A bulk insert followed by an ALTER commits when optimistic writes are switched off before the commit
+# group: [optimistic_write]
+
+load {TEST_DIR}/optimistic_write_alter_disabled_before_commit.db
+
+statement ok
+CREATE TABLE src AS SELECT range::INTEGER AS i FROM range(150000);
+
+statement ok
+CHECKPOINT;
+
+# a commit can checkpoint instead of writing the WAL, so keep the commits below from doing that
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+# a constraint takes over the row groups that the insert has written to the file
+statement ok
+CREATE TABLE keyed (i INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO keyed SELECT i FROM src;
+
+statement ok
+ALTER TABLE keyed ADD PRIMARY KEY (i);
+
+statement ok
+SET enable_optimistic_write = false;
+
+statement ok
+COMMIT;
+
+statement ok
+SET enable_optimistic_write = true;
+
+statement ok
+CREATE TABLE not_null (i INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO not_null SELECT i FROM src;
+
+statement ok
+ALTER TABLE not_null ALTER COLUMN i SET NOT NULL;
+
+statement ok
+SET enable_optimistic_write = false;
+
+statement ok
+COMMIT;
+
+statement ok
+SET enable_optimistic_write = true;
+
+# so does a dropped column
+statement ok
+CREATE TABLE dropped (i INTEGER, j INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO dropped SELECT i, i FROM src;
+
+statement ok
+ALTER TABLE dropped DROP COLUMN j;
+
+statement ok
+SET enable_optimistic_write = false;
+
+statement ok
+COMMIT;
+
+statement ok
+SET enable_optimistic_write = true;
+
+# an added column is not on disk yet, so its rows go into the WAL
+statement ok
+CREATE TABLE added (i INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO added SELECT i FROM src;
+
+statement ok
+ALTER TABLE added ADD COLUMN j INTEGER DEFAULT 1;
+
+statement ok
+SET enable_optimistic_write = false;
+
+statement ok
+COMMIT;
+
+statement ok
+SET enable_optimistic_write = true;
+
+# another connection switches the setting off while the transaction is open
+statement ok
+CREATE TABLE unique_key (i INTEGER);
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO unique_key SELECT i FROM src;
+
+statement ok con1
+ALTER TABLE unique_key ADD UNIQUE (i);
+
+statement ok
+SET enable_optimistic_write = false;
+
+statement ok con1
+COMMIT;
+
+statement ok
+RESET enable_optimistic_write;
+
+statement ok
+RESET wal_autocheckpoint;
+
+query IIIIII
+SELECT (SELECT count(*) FROM keyed), (SELECT sum(i) FROM keyed), (SELECT count(*) FROM not_null), (SELECT sum(i) FROM dropped), (SELECT count(*) FROM added), (SELECT sum(j) FROM added);
+----
+150000	11249925000	150000	11249925000	150000	150000
+
+query II
+SELECT count(*), sum(i) FROM unique_key;
+----
+150000	11249925000
+
+restart
+
+query IIIIII
+SELECT (SELECT count(*) FROM keyed), (SELECT sum(i) FROM keyed), (SELECT count(*) FROM not_null), (SELECT sum(i) FROM dropped), (SELECT count(*) FROM added), (SELECT sum(j) FROM added);
+----
+150000	11249925000	150000	11249925000	150000	150000
+
+query II
+SELECT count(*), sum(i) FROM unique_key;
+----
+150000	11249925000
+
+statement error
+INSERT INTO keyed VALUES (5);
+----
+Constraint Error
+
+statement error
+INSERT INTO not_null VALUES (NULL);
+----
+Constraint Error
+
+statement error
+INSERT INTO unique_key VALUES (5);
+----
+Constraint Error

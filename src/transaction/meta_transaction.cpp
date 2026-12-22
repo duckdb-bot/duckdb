@@ -118,49 +118,66 @@ Transaction &Transaction::Get(ClientContext &context, Catalog &catalog) {
 	return Transaction::Get(context, catalog.GetAttached());
 }
 
+//! The order of a commit, the temp and the system catalog commit after the databases
+enum class CommitRank { DATABASE, TEMPORARY, SYSTEM };
+
+static CommitRank GetCommitRank(const AttachedDatabase &db) {
+	if (db.IsSystem()) {
+		return CommitRank::SYSTEM;
+	}
+	return db.IsTemporary() ? CommitRank::TEMPORARY : CommitRank::DATABASE;
+}
+
 ErrorData MetaTransaction::Commit(ClientContext &context) {
 	ErrorData error;
 #ifdef DEBUG
 	reference_set_t<AttachedDatabase> committed_tx;
 #endif
-	// commit transactions in reverse order
-	for (idx_t i = all_transactions.size(); i > 0; i--) {
-		auto &db = all_transactions[i - 1].get();
-		auto entry = transactions.find(db);
-		if (entry == transactions.end()) {
-			throw InternalException("Could not find transaction corresponding to database in MetaTransaction");
-		}
+	// a database can fail to commit on a conflict, which rolls back the catalogs that commit after it
+	for (auto rank : {CommitRank::DATABASE, CommitRank::TEMPORARY, CommitRank::SYSTEM}) {
+		// commit the transactions of this rank in reverse order
+		for (idx_t i = all_transactions.size(); i > 0; i--) {
+			auto &db = all_transactions[i - 1].get();
+			if (GetCommitRank(db) != rank) {
+				continue;
+			}
+			auto entry = transactions.find(db);
+			if (entry == transactions.end()) {
+				throw InternalException("Could not find transaction corresponding to database in MetaTransaction");
+			}
 
 #ifdef DEBUG
-		auto already_committed = committed_tx.insert(db).second == false;
-		if (already_committed) {
-			throw InternalException("All databases inside all_transactions should be unique, invariant broken!");
-		}
+			auto already_committed = committed_tx.insert(db).second == false;
+			if (already_committed) {
+				throw InternalException("All databases inside all_transactions should be unique, invariant broken!");
+			}
 #endif
 
-		auto &transaction_manager = db.GetTransactionManager();
-		auto &transaction_ref = entry->second;
-		if (ValidChecker::IsInvalidated(db)) {
-			error.Merge(ErrorData(IOException("%s", ValidChecker::InvalidatedMessage(db))));
-			continue;
-		}
-		if (transaction_ref.state != TransactionState::UNCOMMITTED) {
-			continue;
-		}
-		auto &transaction = transaction_ref.transaction;
-		try {
-			if (!error.HasError()) {
-				// Commit the transaction.
-				error = db.ScopeFatalError(transaction_manager.CommitTransaction(context, transaction));
-				transaction_ref.state = error.HasError() ? TransactionState::ROLLED_BACK : TransactionState::COMMITTED;
-			} else {
-				// Rollback due to previous error.
-				transaction_manager.RollbackTransaction(context, transaction);
+			auto &transaction_manager = db.GetTransactionManager();
+			auto &transaction_ref = entry->second;
+			if (ValidChecker::IsInvalidated(db)) {
+				error.Merge(ErrorData(IOException("%s", ValidChecker::InvalidatedMessage(db))));
+				continue;
+			}
+			if (transaction_ref.state != TransactionState::UNCOMMITTED) {
+				continue;
+			}
+			auto &transaction = transaction_ref.transaction;
+			try {
+				if (!error.HasError()) {
+					// Commit the transaction.
+					error = db.ScopeFatalError(transaction_manager.CommitTransaction(context, transaction));
+					transaction_ref.state =
+					    error.HasError() ? TransactionState::ROLLED_BACK : TransactionState::COMMITTED;
+				} else {
+					// Rollback due to previous error.
+					transaction_manager.RollbackTransaction(context, transaction);
+					transaction_ref.state = TransactionState::ROLLED_BACK;
+				}
+			} catch (std::exception &ex) {
+				error.Merge(db.ScopeFatalError(ErrorData(ex)));
 				transaction_ref.state = TransactionState::ROLLED_BACK;
 			}
-		} catch (std::exception &ex) {
-			error.Merge(db.ScopeFatalError(ErrorData(ex)));
-			transaction_ref.state = TransactionState::ROLLED_BACK;
 		}
 	}
 	return error;

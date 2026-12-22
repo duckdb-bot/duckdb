@@ -39,8 +39,22 @@ static idx_t TimestampTimeLength(const char *str, idx_t len) {
 // Z is optional
 // ISO 8601
 
+//! Rounds a time whose fraction was cut, when that changes its microseconds. The excess no longer rounds up then
+static bool RoundCutFraction(dtime_t &time, optional_ptr<int32_t> nanos, optional_ptr<FractionExcess> excess) {
+	if (!excess || !excess->rounds_up || (nanos && *nanos + 1 < Interval::NANOS_PER_MICRO)) {
+		return false;
+	}
+	if (nanos) {
+		*nanos = 0;
+	}
+	time.value++;
+	excess->rounds_up = false;
+	return true;
+}
+
 TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len, timestamp_t &result, bool use_offset,
-                                                     bool &has_offset, string_t &tz, optional_ptr<int32_t> nanos) {
+                                                     bool &has_offset, string_t &tz, optional_ptr<int32_t> nanos,
+                                                     optional_ptr<FractionExcess> excess) {
 	idx_t pos;
 	date_t date;
 	dtime_t time;
@@ -73,15 +87,23 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	// TryConvertTime may recursively call us, so we use TryConvertInterval.
 	// Note that we can't pass strict== true here because we want to process any suffix.
 	auto time_len = TimestampTimeLength(str + pos, len - pos);
-	if (!Time::TryConvertInterval(str + pos, time_len, time_pos, time, false, nanos) || time_pos != time_len) {
+	if (!Time::TryConvertInterval(str + pos, time_len, time_pos, time, false, nanos, false, excess) ||
+	    time_pos != time_len) {
 		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 	}
 	//	We parsed an interval, so make sure it is in range.
 	if (time.value > Interval::MICROS_PER_DAY) {
 		return TimestampCastResult::ERROR_RANGE;
 	}
+	// a cut fraction that rounds up past the end of the day is out of range as well
+	if (excess && excess->rounds_up && time.value == Interval::MICROS_PER_DAY &&
+	    (!nanos || *nanos + 1 == Interval::NANOS_PER_MICRO)) {
+		return TimestampCastResult::ERROR_RANGE;
+	}
 	pos += time_pos;
-	if (!Timestamp::TryFromDatetime(date, time, result)) {
+	// a cut fraction can leave the range that its rounded value stays in
+	if (!Timestamp::TryFromDatetime(date, time, result) &&
+	    (!RoundCutFraction(time, nanos, excess) || !Timestamp::TryFromDatetime(date, time, result))) {
 		return TimestampCastResult::ERROR_RANGE;
 	}
 	if (pos < len) {
@@ -93,8 +115,13 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 		} else if (Timestamp::TryParseUTCOffset(str, pos, len, hh, mm, ss)) {
 			const int64_t delta =
 			    hh * Interval::MICROS_PER_HOUR + mm * Interval::MICROS_PER_MINUTE + ss * Interval::MICROS_PER_SEC;
-			if (use_offset &&
-			    (!TrySubtractOperator::Operation(result.value, delta, result.value) || !result.IsFinite())) {
+			auto apply_offset = [&]() {
+				return TrySubtractOperator::Operation(result.value, delta, result.value) && result.IsFinite();
+			};
+			// the same holds for a cut fraction at its offset
+			if (use_offset && !apply_offset() &&
+			    (!RoundCutFraction(time, nanos, excess) || !Timestamp::TryFromDatetime(date, time, result) ||
+			     !apply_offset())) {
 				return TimestampCastResult::ERROR_RANGE;
 			}
 			has_offset = true;
@@ -126,10 +153,11 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 }
 
 TimestampCastResult Timestamp::TryConvertTimestamp(const char *str, idx_t len, timestamp_t &result, bool use_offset,
-                                                   optional_ptr<int32_t> nanos, bool strict) {
+                                                   optional_ptr<int32_t> nanos, bool strict,
+                                                   optional_ptr<FractionExcess> excess) {
 	string_t tz(nullptr, 0);
 	bool has_offset = false;
-	auto success = TryConvertTimestampTZ(str, len, result, use_offset, has_offset, tz, nanos);
+	auto success = TryConvertTimestampTZ(str, len, result, use_offset, has_offset, tz, nanos, excess);
 	if (success != TimestampCastResult::SUCCESS) {
 		return success;
 	}

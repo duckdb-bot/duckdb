@@ -1,0 +1,109 @@
+# name: test/sql/types/timestamp/timestamp_fraction_rounds_once.test
+# description: The fraction of a temporal string is rounded once, at the precision of the type and on its time
+# group: [timestamp]
+
+# seconds and milliseconds round the text once
+query II
+SELECT '2024-01-01 12:00:00.4999996'::TIMESTAMP_S, '2024-01-01 12:00:00.0004996'::TIMESTAMP_MS;
+----
+2024-01-01 12:00:00	2024-01-01 12:00:00
+
+# also before the epoch
+query II
+SELECT '1969-12-31 23:59:59.500000001'::TIMESTAMP_S, '1969-12-31 23:59:59.999500001'::TIMESTAMP_MS;
+----
+1970-01-01 00:00:00	1970-01-01 00:00:00
+
+# as a cast through nanoseconds does
+query II
+SELECT '2024-01-01 12:00:00.0004996'::TIMESTAMP_NS::TIMESTAMP_MS, '1969-12-31 23:59:59.999500001'::TIMESTAMP_NS::TIMESTAMP_MS;
+----
+2024-01-01 12:00:00	1970-01-01 00:00:00
+
+# a tie and a text of up to six digits round as before
+query IIII
+SELECT '2024-01-01 12:00:00.5'::TIMESTAMP_S, '2024-01-01 12:00:00.5000000'::TIMESTAMP_S, '2024-01-01 12:00:00.0005'::TIMESTAMP_MS, '1969-12-31 23:59:59.5'::TIMESTAMP_S;
+----
+2024-01-01 12:00:01	2024-01-01 12:00:01	2024-01-01 12:00:00.001	1969-12-31 23:59:59
+
+# digits past the microseconds decide a text next to a half
+query IIII
+SELECT '2024-01-01 12:00:00.5000001'::TIMESTAMP_S, '2024-01-01 12:00:00.4999995'::TIMESTAMP_S, '1969-12-31 23:59:59.4999996'::TIMESTAMP_S, TRY_CAST('2024-12-31 23:59:59.4999996' AS TIMESTAMP_S);
+----
+2024-01-01 12:00:01	2024-01-01 12:00:00	1969-12-31 23:59:59	2024-12-31 23:59:59
+
+query II
+SELECT '1969-12-31 23:59:59.5000004'::TIMESTAMP_S, '1969-12-31 23:59:59.9995004'::TIMESTAMP_MS;
+----
+1970-01-01 00:00:00	1970-01-01 00:00:00
+
+# a UTC offset in the text is dropped, as before
+query II
+SELECT '2024-01-01 13:59:59.4999996+02'::TIMESTAMP_S, '2024-01-01 12:00:00.0004996Z'::TIMESTAMP_MS;
+----
+2024-01-01 13:59:59	2024-01-01 12:00:00
+
+# a column takes the same cast
+query II
+SELECT s::TIMESTAMP_S, s::TIMESTAMP_MS FROM (VALUES ('2024-01-01 12:00:00.4999996'), ('2024-01-01 12:00:00.5004996'), (NULL)) t(s);
+----
+2024-01-01 12:00:00	2024-01-01 12:00:00.5
+2024-01-01 12:00:01	2024-01-01 12:00:00.5
+NULL	NULL
+
+# the lowest timestamp cannot round to a second or a millisecond, and does not become an infinity
+query III
+SELECT TRY_CAST('290309-12-21 (BC) 19:59:05.2241924' AS TIMESTAMP_S), TRY_CAST('290309-12-21 (BC) 19:59:05.2241924' AS TIMESTAMP_MS), '290309-12-22 (BC) 00:00:00.0000004'::TIMESTAMP_S;
+----
+NULL	NULL	290309-12-22 (BC) 00:00:00
+
+statement error
+SELECT '290309-12-21 (BC) 19:59:05.2241924'::TIMESTAMP_S;
+----
+Conversion Error
+
+# the time of a text with a date rounds to the end of the day, as it does without the date
+query IIII
+SELECT '2024-01-01 23:59:59.9999996'::TIME, '23:59:59.9999996'::TIME, '2024-01-01 23:59:59.9999996'::TIMETZ, '2024-01-01 12:34:56.9999996'::TIME;
+----
+24:00:00	24:00:00	24:00:00+00	12:34:57
+
+query III
+SELECT '2024-01-01 23:59:59.9999999996'::TIME_NS, '2024-01-01 23:59:59.9999994'::TIME, '2024-01-01 23:59:59.9999995'::TIME;
+----
+24:00:00	23:59:59.999999	24:00:00
+
+# nanoseconds round without a carry into the microseconds
+query III
+SELECT '2024-01-01 12:00:00.1234567894'::TIME_NS, '2024-01-01 12:00:00.1234567896'::TIME_NS, '12:00:00.1234567896'::TIME_NS;
+----
+12:00:00.123456789	12:00:00.12345679	12:00:00.12345679
+
+# the time is taken at the offset of the text
+query III
+SELECT '2024-01-01 23:59:59.9999996+02'::TIME, '2024-01-01 23:59:59.9999996+02'::TIMETZ, '2024-01-01 23:59:59.9999996Z'::TIMETZ;
+----
+24:00:00	22:00:00+00	24:00:00+00
+
+# a text that names the end of the day is the start of the next day, as before
+query III
+SELECT '2024-01-01 24:00:00'::TIME, '2024-01-01 24:00:00.0000004'::TIME, '2024-01-01 24:00:00.0000004'::TIMESTAMP_S;
+----
+00:00:00	00:00:00	2024-01-02 00:00:00
+
+# a fraction that rounds past the end of the day is still refused
+query IIII
+SELECT TRY_CAST('2024-01-01 24:00:00.0000006' AS TIME), TRY_CAST('2024-01-01 24:00:00.0000006' AS TIMETZ), TRY_CAST('2024-01-01 24:00:00.0000006' AS TIMESTAMP_S), TRY_CAST('2024-01-01 24:00:00.0000009996' AS TIME_NS);
+----
+NULL	NULL	NULL	NULL
+
+statement error
+SELECT '2024-01-01 24:00:00.0000006'::TIME;
+----
+Conversion Error
+
+# a text at the lowest timestamp still rounds into the range
+query III
+SELECT '290309-12-21 (BC) 19:59:05.2241935'::TIME, '290309-12-21 (BC) 19:59:05.2241935'::TIMETZ, '290309-12-21 (BC) 19:59:05.2241919'::TIME;
+----
+19:59:05.224194	19:59:05.224194+00	19:59:05.224192

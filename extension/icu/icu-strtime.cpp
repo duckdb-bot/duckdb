@@ -1249,8 +1249,10 @@ static bool OnlySpaceRemains(const char *buf, idx_t len, idx_t &pos) {
 	return pos == len;
 }
 
-//! A time of day, or one of up to 10 digits of hours, H+:[MM[:[SS[.F*]]]], followed by anything
-static bool TryParseTime(const char *buf, idx_t len, idx_t &pos, int64_t &result, int32_t *nanos) {
+//! A time of day, or one of up to 10 digits of hours, H+:[MM[:[SS[.F*]]]], followed by anything. With rounds_up, the
+//! fraction is cut at the precision and the caller rounds
+static bool TryParseTime(const char *buf, idx_t len, idx_t &pos, int64_t &result, int32_t *nanos,
+                         bool *rounds_up = nullptr) {
 	int32_t min = 0;
 	int32_t sec = 0;
 	pos = 0;
@@ -1304,7 +1306,10 @@ static bool TryParseTime(const char *buf, idx_t len, idx_t &pos, int64_t &result
 			}
 		}
 		// round half to even
-		if (round_digit >= 5 && (round_digit > 5 || round_nonzero || micros % 2 != 0)) {
+		const bool round_up = round_digit >= 5 && (round_digit > 5 || round_nonzero || micros % 2 != 0);
+		if (rounds_up) {
+			*rounds_up = round_up;
+		} else if (round_up) {
 			micros++;
 		}
 		if (nanos) {
@@ -1329,6 +1334,17 @@ static idx_t TimestampTimeLength(const char *str, idx_t len) {
 		suffix_pos++;
 	}
 	return suffix_pos;
+}
+
+//! Rounds a time whose fraction was cut, when that changes its microseconds. Nothing is left to round then
+static bool RoundCutFraction(dtime_t &time, TimestampText &result, bool nanoseconds) {
+	if (!result.rounds_up || (nanoseconds && result.nanos + 1 < Interval::NANOS_PER_MICRO)) {
+		return false;
+	}
+	result.nanos = 0;
+	time.micros++;
+	result.rounds_up = false;
+	return true;
 }
 
 TimestampTextResult ParseTimestampTzText(std::string_view text, TimestampText &result, bool nanoseconds) {
@@ -1369,15 +1385,23 @@ TimestampTextResult ParseTimestampTzText(std::string_view text, TimestampText &r
 	idx_t time_pos = 0;
 	const auto time_len = TimestampTimeLength(str + pos, len - pos);
 	dtime_t time;
-	if (!TryParseTime(str + pos, time_len, time_pos, time.micros, nanoseconds ? &result.nanos : nullptr) ||
+	if (!TryParseTime(str + pos, time_len, time_pos, time.micros, nanoseconds ? &result.nanos : nullptr,
+	                  &result.rounds_up) ||
 	    time_pos != time_len) {
 		return TimestampTextResult::ERROR_FORMAT;
 	}
 	if (time.micros > Interval::MICROS_PER_DAY) {
 		return TimestampTextResult::ERROR_RANGE;
 	}
+	// a cut fraction that rounds up past the end of the day is out of range as well
+	if (result.rounds_up && time.micros == Interval::MICROS_PER_DAY &&
+	    (!nanoseconds || result.nanos + 1 == Interval::NANOS_PER_MICRO)) {
+		return TimestampTextResult::ERROR_RANGE;
+	}
 	pos += time_pos;
-	if (!Timestamp::TryFromDatetime(date, time, timestamp)) {
+	// a cut fraction can leave the range that its rounded value stays in
+	if (!Timestamp::TryFromDatetime(date, time, timestamp) &&
+	    (!RoundCutFraction(time, result, nanoseconds) || !Timestamp::TryFromDatetime(date, time, timestamp))) {
 		return TimestampTextResult::ERROR_RANGE;
 	}
 	if (pos < len) {
@@ -1388,7 +1412,12 @@ TimestampTextResult ParseTimestampTzText(std::string_view text, TimestampText &r
 		} else if (TryParseUTCOffset(str, pos, len, hh, mm, ss)) {
 			const int64_t delta =
 			    hh * Interval::MICROS_PER_HOUR + mm * Interval::MICROS_PER_MINUTE + ss * Interval::MICROS_PER_SEC;
-			if (!TrySubtract(timestamp.micros, delta, timestamp.micros) || !IsFinite(timestamp)) {
+			auto apply_offset = [&]() {
+				return TrySubtract(timestamp.micros, delta, timestamp.micros) && IsFinite(timestamp);
+			};
+			// the same holds for a cut fraction at its offset
+			if (!apply_offset() && (!RoundCutFraction(time, result, nanoseconds) ||
+			                        !Timestamp::TryFromDatetime(date, time, timestamp) || !apply_offset())) {
 				return TimestampTextResult::ERROR_RANGE;
 			}
 			result.has_offset = true;
@@ -1448,7 +1477,8 @@ bool ParseTimeTzText(std::string_view text, int64_t &micros, int32_t &offset, bo
 		if (!IsFinite(instant)) {
 			return false;
 		}
-		micros = Timestamp::GetTime(instant).micros;
+		// the fraction is rounded on the time, so that it carries to 24:00:00 as it does without a date
+		micros = Timestamp::GetTime(instant).micros + (timestamp.rounds_up ? 1 : 0);
 		return true;
 	}
 	// the hours may be those of an interval, but a time is at most 24:00:00

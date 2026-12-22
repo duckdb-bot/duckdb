@@ -1581,22 +1581,34 @@ dtime_t Cast::Operation(timestamp_sec_t input) {
 //===--------------------------------------------------------------------===//
 // Cast To Timestamp
 //===--------------------------------------------------------------------===//
-template <>
-bool TryCast::Operation(string_t input, timestamp_ms_t &result, bool strict) {
+//! Casts a string to a timestamp of milliseconds or seconds, rounding its fraction once at that precision
+template <class DST>
+static bool TryCastStringToCoarseTimestamp(string_t input, DST &result, bool strict) {
 	timestamp_t us;
-	if (!TryCast::Operation<string_t, timestamp_t>(input, us, strict)) {
+	FractionExcess excess;
+	if (Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), us, false, nullptr, false, &excess) !=
+	    TimestampCastResult::SUCCESS) {
 		return false;
 	}
-	return TryCastTimestampBase<timestamp_t, timestamp_ms_t>(us, result, strict);
+	// the text lies above the microseconds it was cut to, so before the epoch a tie at them is no tie
+	if (excess.nonzero && us.IsFinite() && us.value < 0) {
+		us.value++;
+		if (!us.IsFinite()) {
+			// the microsecond above the lowest timestamp stands for negative infinity
+			return false;
+		}
+	}
+	return TryCastTimestampBase<timestamp_t, DST>(us, result, strict);
+}
+
+template <>
+bool TryCast::Operation(string_t input, timestamp_ms_t &result, bool strict) {
+	return TryCastStringToCoarseTimestamp(input, result, strict);
 }
 
 template <>
 bool TryCast::Operation(string_t input, timestamp_sec_t &result, bool strict) {
-	timestamp_t us;
-	if (!TryCast::Operation<string_t, timestamp_t>(input, us, strict)) {
-		return false;
-	}
-	return TryCastTimestampBase<timestamp_t, timestamp_sec_t>(us, result, strict);
+	return TryCastStringToCoarseTimestamp(input, result, strict);
 }
 
 template <>

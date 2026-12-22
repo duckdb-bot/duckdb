@@ -1,0 +1,88 @@
+# name: test/sql/types/timestamp/timestamp_fraction_rounds_once_icu.test
+# description: The fraction of a temporal string with a time zone is rounded once, after the zone has placed the time
+# group: [timestamp]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+# a local time is placed in its zone as it is written, and the fraction rounds the instant
+query II
+SELECT '2024-11-03 00:59:59.9999996 America/New_York'::TIMESTAMPTZ, '2024-11-03 00:59:59.9999996-04'::TIMESTAMPTZ;
+----
+2024-11-03 05:00:00+00	2024-11-03 05:00:00+00
+
+query III
+SELECT '2024-10-27 01:59:59.9999996 Europe/Berlin'::TIMESTAMPTZ, '2024-11-03 00:59:59.9999999996 America/New_York'::TIMESTAMPTZ_NS, '2024-11-03 01:00:00 America/New_York'::TIMESTAMPTZ;
+----
+2024-10-27 00:00:00+00	2024-11-03 05:00:00+00	2024-11-03 06:00:00+00
+
+# nanoseconds round without a carry into the microseconds
+query II
+SELECT '2024-01-01 12:00:00.1234567896 UTC'::TIMESTAMPTZ_NS, '2024-01-01 12:00:00.1234567896+02'::TIMESTAMPTZ_NS;
+----
+2024-01-01 12:00:00.12345679+00	2024-01-01 10:00:00.12345679+00
+
+# the time of a text with a date rounds to the end of the day
+query III
+SELECT '2024-01-01 23:59:59.9999996'::TIMETZ, '2024-01-01 23:59:59.9999996+02'::TIMETZ, '2024-01-01 23:59:59.9999996 UTC'::TIMETZ;
+----
+24:00:00+00	22:00:00+00	24:00:00+00
+
+# a fraction that rounds past the end of the day is still refused
+query III
+SELECT TRY_CAST('2024-01-01 24:00:00.0000006 UTC' AS TIMESTAMPTZ), TRY_CAST('2024-01-01 24:00:00.0000009999 UTC' AS TIMESTAMPTZ_NS), TRY_CAST('2024-01-01 24:00:00.0000006' AS TIMETZ);
+----
+NULL	NULL	NULL
+
+query II
+SELECT '2024-01-01 24:00:00.0000004 UTC'::TIMESTAMPTZ, '2024-01-01 24:00:00.0000001 UTC'::TIMESTAMPTZ_NS;
+----
+2024-01-02 00:00:00+00	2024-01-02 00:00:00.0000001+00
+
+statement error
+SELECT '2024-01-01 24:00:00.0000006 UTC'::TIMESTAMPTZ;
+----
+Conversion Error
+
+# a text at the lowest timestamp still rounds into the range
+query III
+SELECT '290309-12-21 (BC) 19:59:05.2241935'::TIMESTAMPTZ, '290309-12-21 (BC) 19:59:05.2241919'::TIMESTAMPTZ, '290309-12-21 (BC) 19:59:05.2241935'::TIMETZ;
+----
+290309-12-21 (BC) 19:59:05.224194+00	290309-12-21 (BC) 19:59:05.224192+00	19:59:05.224194+00
+
+# also when a zone moves the written time onto the lowest timestamp, by its name as by its offset
+query IIII
+SELECT '290309-12-21 (BC) 20:59:05.2241935 Etc/GMT-1'::TIMESTAMPTZ, '290309-12-21 (BC) 20:59:05.2241935+01'::TIMESTAMPTZ, '290309-12-21 (BC) 20:59:05.2241919 Etc/GMT-1'::TIMESTAMPTZ, '290309-12-21 (BC) 20:59:05.2241919+01'::TIMESTAMPTZ;
+----
+290309-12-21 (BC) 19:59:05.224194+00	290309-12-21 (BC) 19:59:05.224194+00	290309-12-21 (BC) 19:59:05.224192+00	290309-12-21 (BC) 19:59:05.224192+00
+
+# an offset can move a time past the range of timestamps back into it before the fraction rounds
+query II
+SELECT '294247-01-10 04:00:54.7758066+01'::TIMESTAMPTZ, '290309-12-21 (BC) 19:59:05.2241926-01'::TIMESTAMPTZ;
+----
+294247-01-10 03:00:54.775807+00	290309-12-21 (BC) 20:59:05.224193+00
+
+# and one at the highest timestamp does not round into an infinity
+query II
+SELECT TRY_CAST('294247-01-10 04:00:54.7758066 UTC' AS TIMESTAMPTZ), '294247-01-10 04:00:54.7758064 UTC'::TIMESTAMPTZ;
+----
+NULL	294247-01-10 04:00:54.775806+00
+
+# the zone of the session moves the written time in the same way
+statement ok
+SET TimeZone = 'Etc/GMT-1';
+
+query II
+SELECT '290309-12-21 (BC) 20:59:05.2241935'::TIMESTAMPTZ, '290309-12-21 (BC) 20:59:05.2241919'::TIMESTAMPTZ;
+----
+290309-12-21 (BC) 20:59:05.224194+01	290309-12-21 (BC) 20:59:05.224192+01
+
+statement ok
+SET TimeZone = 'America/New_York';
+
+query II
+SELECT '2024-11-03 00:59:59.9999996'::TIMESTAMPTZ, '2024-11-03 00:59:59.9999994'::TIMESTAMPTZ;
+----
+2024-11-03 01:00:00-04	2024-11-03 00:59:59.999999-04

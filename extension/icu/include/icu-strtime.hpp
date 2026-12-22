@@ -145,6 +145,9 @@ struct TimestampText {
 	int64_t micros = 0;
 	//! The nanoseconds beyond the microseconds, in [0, 1000)
 	int32_t nanos = 0;
+	//! Whether the caller still has to round the value up for the digits of the fraction beyond the precision, after
+	//! it has placed a local time in its zone
+	bool rounds_up = false;
 	//! Whether the text gave a UTC offset, which `micros` has applied, or was a special value
 	bool has_offset = false;
 	//! The time zone name that follows the time, empty when none. Points into the parsed text.
@@ -154,7 +157,8 @@ struct TimestampText {
 enum class TimestampTextResult : uint8_t { SUCCESS, ERROR_FORMAT, ERROR_RANGE };
 
 //! Parses text in the grammar of the engine's VARCHAR to TIMESTAMPTZ cast, e.g. `2026-11-27 10:30+01` or
-//! `2026-11-27 10:30 Europe/Amsterdam`. Without `nanoseconds`, the fraction is rounded to microseconds.
+//! `2026-11-27 10:30 Europe/Amsterdam`. The fraction is cut at microseconds, or at nanoseconds with `nanoseconds`. A
+//! cut value that is out of range is rounded instead, and `rounds_up` is false then.
 TimestampTextResult ParseTimestampTzText(std::string_view text, TimestampText &result, bool nanoseconds);
 
 //! Parses text in the grammar of the engine's VARCHAR to TIMETZ cast, e.g. `10:30:00+01`: the time of day in

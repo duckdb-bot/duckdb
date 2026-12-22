@@ -991,6 +991,81 @@ TEST_CASE("Test C-API Arrow conversion of unaligned buffers", "[capi][arrow]") {
 	duckdb_destroy_arrow_converted_schema(&converted_schema);
 }
 
+TEST_CASE("Test C-API reading dictionary encoded Arrow columns", "[capi][arrow]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	constexpr int64_t ROWS = 4;
+	const int32_t numbers[] = {10, 20};
+	const int32_t text_offsets[] = {0, 1, 27};
+	const char *texts = "ba text that is not inlined";
+	// The third row is NULL
+	const int32_t indexes[ROWS] = {1, 0, 0, 1};
+	const uint8_t index_validity = 0x0B;
+	const void *number_buffers[] = {nullptr, numbers};
+	const void *text_buffers[] = {nullptr, text_offsets, texts};
+	const void *index_buffers[] = {&index_validity, indexes};
+	const void *struct_buffers[] = {nullptr};
+
+	const auto release = ReleaseUnalignedSchema;
+	ArrowSchema number_values = {"i", "", nullptr, 0, 0, nullptr, nullptr, release, nullptr};
+	ArrowSchema text_values = {"u", "", nullptr, 0, 0, nullptr, nullptr, release, nullptr};
+	ArrowSchema number_schema = {"i", "n", nullptr, ARROW_FLAG_NULLABLE, 0, nullptr, &number_values, release, nullptr};
+	ArrowSchema text_schema = {"i", "t", nullptr, ARROW_FLAG_NULLABLE, 0, nullptr, &text_values, release, nullptr};
+	ArrowSchema *field_schemas[] = {&number_schema};
+	ArrowSchema struct_schema = {"+s", "s", nullptr, ARROW_FLAG_NULLABLE, 1, field_schemas, nullptr, release, nullptr};
+	ArrowSchema *column_schemas[] = {&number_schema, &text_schema, &struct_schema};
+	ArrowSchema schema = {"+s", "", nullptr, 0, 3, column_schemas, nullptr, release, nullptr};
+
+	const auto release_array = ReleaseUnalignedArray;
+	ArrowArray number_dictionary = {2, 0, 0, 2, 0, number_buffers, nullptr, nullptr, release_array, nullptr};
+	ArrowArray text_dictionary = {2, 0, 0, 3, 0, text_buffers, nullptr, nullptr, release_array, nullptr};
+	ArrowArray number_array = {ROWS, 1, 0, 2, 0, index_buffers, nullptr, &number_dictionary, release_array, nullptr};
+	ArrowArray text_array = {ROWS, 1, 0, 2, 0, index_buffers, nullptr, &text_dictionary, release_array, nullptr};
+	ArrowArray *fields[] = {&number_array};
+	ArrowArray struct_array = {ROWS, 0, 0, 1, 1, struct_buffers, fields, nullptr, release_array, nullptr};
+	ArrowArray *columns[] = {&number_array, &text_array, &struct_array};
+	idx_t release_calls = 0;
+	const auto count_release = [](ArrowArray *array) {
+		(*static_cast<idx_t *>(array->private_data))++;
+		array->release = nullptr;
+	};
+	ArrowArray array = {ROWS, 0, 0, 1, 3, struct_buffers, columns, nullptr, count_release, &release_calls};
+
+	duckdb_arrow_converted_schema converted = nullptr;
+	REQUIRE(duckdb_schema_from_arrow(tester.connection, &schema, &converted) == nullptr);
+	duckdb_data_chunk chunk = nullptr;
+	REQUIRE(duckdb_data_chunk_from_arrow(tester.connection, &array, converted, &chunk) == nullptr);
+
+	auto number_vector = duckdb_data_chunk_get_vector(chunk, 0);
+	auto text_vector = duckdb_data_chunk_get_vector(chunk, 1);
+	auto field_vector = duckdb_struct_vector_get_child(duckdb_data_chunk_get_vector(chunk, 2), 0);
+	for (auto vector : {number_vector, text_vector, field_vector}) {
+		// The import makes flat vectors, so that several threads can read the chunk
+		REQUIRE(reinterpret_cast<Vector *>(vector)->GetVectorType() == VectorType::FLAT_VECTOR);
+		auto validity = duckdb_vector_get_validity(vector);
+		for (idx_t row = 0; row < ROWS; row++) {
+			REQUIRE(duckdb_validity_row_is_valid(validity, row) == (row != 2));
+		}
+	}
+	for (auto vector : {number_vector, field_vector}) {
+		auto data = static_cast<int32_t *>(duckdb_vector_get_data(vector));
+		REQUIRE(data[0] == 20);
+		REQUIRE(data[1] == 10);
+		REQUIRE(data[3] == 20);
+	}
+	auto strings = static_cast<duckdb_string_t *>(duckdb_vector_get_data(text_vector));
+	REQUIRE(string(duckdb_string_t_data(&strings[0]), duckdb_string_t_length(strings[0])) ==
+	        "a text that is not inlined");
+	REQUIRE(string(duckdb_string_t_data(&strings[1]), duckdb_string_t_length(strings[1])) == "b");
+	// The strings still point into the array
+	REQUIRE(release_calls == 0);
+
+	duckdb_destroy_data_chunk(&chunk);
+	REQUIRE(release_calls == 1);
+	duckdb_destroy_arrow_converted_schema(&converted);
+}
+
 TEST_CASE("Test C-API appending an Arrow chunk larger than the vector size with casts", "[capi][arrow]") {
 	CAPITester tester;
 	REQUIRE(tester.OpenDatabase(nullptr));

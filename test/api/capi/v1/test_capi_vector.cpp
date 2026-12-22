@@ -128,6 +128,271 @@ TEST_CASE("Test duckdb_vector_copy_sel", "[capi]") {
 	duckdb_destroy_logical_type(&type);
 }
 
+TEST_CASE("Test accessing a vector after duckdb_slice_vector", "[capi]") {
+	auto type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	const char *names[] = {"a"};
+	auto struct_type = duckdb_create_struct_type(&type, names, 1);
+	const auto field_data = [](duckdb_vector vector) {
+		return (int64_t *)duckdb_vector_get_data(duckdb_struct_vector_get_child(vector, 0));
+	};
+	const auto is_dictionary = [](duckdb_vector vector) {
+		return reinterpret_cast<Vector *>(vector)->GetVectorType() == VectorType::DICTIONARY_VECTOR;
+	};
+	auto sel_vector = create_selection_vector_for_copy_selection_test();
+
+	SECTION("Test data and validity") {
+		auto vector = create_src_vector_for_copy_selection_test(type);
+		duckdb_slice_vector(vector, sel_vector, 4);
+
+		SECTION("read") {
+			auto validity = duckdb_vector_get_validity(vector);
+			auto data = (int64_t *)duckdb_vector_get_data(vector);
+			REQUIRE(data[0] == 60);
+			REQUIRE(data[1] == 40);
+			REQUIRE(!duckdb_validity_row_is_valid(validity, 2));
+			REQUIRE(data[3] == 10);
+		}
+		SECTION("write") {
+			duckdb_vector_ensure_validity_writable(vector);
+			duckdb_validity_set_row_invalid(duckdb_vector_get_validity(vector), 0);
+			auto data = (int64_t *)duckdb_vector_get_data(vector);
+			REQUIRE(data[1] == 40);
+			REQUIRE(!duckdb_validity_row_is_valid(duckdb_vector_get_validity(vector), 0));
+		}
+		SECTION("copy into") {
+			auto src_vector = create_src_vector_for_copy_selection_test(type);
+			duckdb_vector_copy_sel(src_vector, vector, sel_vector, 4, 3, 1);
+			auto data = (int64_t *)duckdb_vector_get_data(vector);
+			REQUIRE(data[0] == 60);
+			REQUIRE(data[1] == 10);
+			duckdb_destroy_vector(&src_vector);
+		}
+		duckdb_destroy_vector(&vector);
+	}
+
+	SECTION("Test strings") {
+		auto varchar = duckdb_create_logical_type(DUCKDB_TYPE_VARCHAR);
+		auto vector = duckdb_create_vector(varchar, 6);
+		for (idx_t i = 0; i < 6; i++) {
+			duckdb_vector_assign_string_element(vector, i, "a text that is not inlined");
+		}
+		duckdb_slice_vector(vector, sel_vector, 4);
+		duckdb_vector_assign_string_element(vector, 1, "new");
+		auto data = (duckdb_string_t *)duckdb_vector_get_data(vector);
+		REQUIRE(get_string_from_duckdb_string_t(&data[0]) == "a text that is not inlined");
+		REQUIRE(get_string_from_duckdb_string_t(&data[1]) == "new");
+		duckdb_destroy_vector(&vector);
+		duckdb_destroy_logical_type(&varchar);
+	}
+
+	SECTION("Test struct fields") {
+		auto vector = duckdb_create_vector(struct_type, 6);
+		auto src_vector = duckdb_create_vector(struct_type, 6);
+		for (int64_t i = 0; i < 6; i++) {
+			field_data(vector)[i] = i;
+			field_data(src_vector)[i] = 10 * i;
+		}
+		duckdb_slice_vector(vector, sel_vector, 4);
+
+		SECTION("read") {
+			REQUIRE(field_data(vector)[0] == 5);
+			REQUIRE(field_data(vector)[1] == 3);
+		}
+		SECTION("copy into") {
+			duckdb_vector_copy_sel(src_vector, vector, sel_vector, 2, 1, 3);
+			REQUIRE(field_data(vector)[0] == 5);
+			REQUIRE(field_data(vector)[3] == 30);
+		}
+		duckdb_destroy_vector(&vector);
+		duckdb_destroy_vector(&src_vector);
+	}
+
+	SECTION("Test list elements") {
+		auto list_type = duckdb_create_list_type(type);
+		auto vector = duckdb_create_vector(list_type, 6);
+		REQUIRE(duckdb_list_vector_reserve(vector, 6) == DuckDBSuccess);
+		REQUIRE(duckdb_list_vector_set_size(vector, 6) == DuckDBSuccess);
+		auto entries = (duckdb_list_entry *)duckdb_vector_get_data(vector);
+		auto data = (int64_t *)duckdb_vector_get_data(duckdb_list_vector_get_child(vector));
+		for (idx_t i = 0; i < 6; i++) {
+			entries[i] = {i, 1};
+			data[i] = int64_t(i);
+		}
+		duckdb_slice_vector(vector, sel_vector, 4);
+		REQUIRE(duckdb_list_vector_get_size(vector) == 6);
+		REQUIRE(is_dictionary(vector));
+		REQUIRE(duckdb_list_vector_reserve(vector, 7) == DuckDBSuccess);
+		REQUIRE(duckdb_list_vector_set_size(vector, 7) == DuckDBSuccess);
+		REQUIRE(duckdb_list_vector_get_size(vector) == 7);
+		entries = (duckdb_list_entry *)duckdb_vector_get_data(vector);
+		data = (int64_t *)duckdb_vector_get_data(duckdb_list_vector_get_child(vector));
+		REQUIRE(data[entries[0].offset] == 5);
+		REQUIRE(data[entries[1].offset] == 3);
+		duckdb_destroy_vector(&vector);
+		duckdb_destroy_logical_type(&list_type);
+	}
+
+	SECTION("Test structs in a list") {
+		auto list_type = duckdb_create_list_type(struct_type);
+		auto vector = duckdb_create_vector(list_type, 1);
+		REQUIRE(duckdb_list_vector_reserve(vector, 6) == DuckDBSuccess);
+		REQUIRE(duckdb_list_vector_set_size(vector, 6) == DuckDBSuccess);
+		auto child = duckdb_list_vector_get_child(vector);
+		for (int64_t i = 0; i < 6; i++) {
+			field_data(child)[i] = i;
+		}
+		duckdb_slice_vector(child, sel_vector, 4);
+
+		SECTION("reserve") {
+			REQUIRE(duckdb_list_vector_reserve(vector, 2 * duckdb_vector_size() + 4) == DuckDBSuccess);
+		}
+		SECTION("set size") {
+			REQUIRE(duckdb_list_vector_set_size(vector, 3) == DuckDBSuccess);
+			REQUIRE(duckdb_list_vector_get_size(vector) == 3);
+		}
+		REQUIRE(field_data(child)[0] == 5);
+		REQUIRE(field_data(child)[1] == 3);
+		duckdb_destroy_vector(&vector);
+		duckdb_destroy_logical_type(&list_type);
+	}
+
+	SECTION("Test constant list elements") {
+		// a constant is no dictionary and has its value for any number of elements
+		auto list_type = duckdb_create_list_type(type);
+		auto vector = duckdb_create_vector(list_type, 1);
+		auto value = duckdb_create_int64(7);
+		duckdb_vector_reference_value(duckdb_list_vector_get_child(vector), value);
+		const auto size = 2 * duckdb_vector_size();
+		REQUIRE(duckdb_list_vector_reserve(vector, size) == DuckDBSuccess);
+		REQUIRE(duckdb_list_vector_set_size(vector, size) == DuckDBSuccess);
+
+		auto result = duckdb_create_vector(type, 1);
+		auto last_element = duckdb_create_selection_vector(1);
+		duckdb_selection_vector_get_data_ptr(last_element)[0] = sel_t(size - 1);
+		duckdb_vector_copy_sel(duckdb_list_vector_get_child(vector), result, last_element, 1, 0, 0);
+		REQUIRE(((int64_t *)duckdb_vector_get_data(result))[0] == 7);
+		duckdb_destroy_selection_vector(last_element);
+		duckdb_destroy_vector(&result);
+		duckdb_destroy_value(&value);
+		duckdb_destroy_vector(&vector);
+		duckdb_destroy_logical_type(&list_type);
+	}
+
+	SECTION("Test elements of a constant") {
+		// slicing keeps a constant, but its elements become a dictionary
+		duckdb_value numbers[] = {duckdb_create_int64(11), duckdb_create_int64(22), duckdb_create_int64(33)};
+		auto swap = duckdb_create_selection_vector(4);
+		for (sel_t i = 0; i < 4; i++) {
+			duckdb_selection_vector_get_data_ptr(swap)[i] = i < 3 ? 2 - i : 0;
+		}
+
+		SECTION("list") {
+			auto list_type = duckdb_create_list_type(type);
+			auto vector = duckdb_create_vector(list_type, 1);
+			auto value = duckdb_create_list_value(type, numbers, 3);
+			duckdb_vector_reference_value(vector, value);
+			auto child = duckdb_list_vector_get_child(vector);
+			duckdb_slice_vector(child, swap, 3);
+			REQUIRE(is_dictionary(child));
+
+			SECTION("reserve") {
+				REQUIRE(duckdb_list_vector_reserve(vector, 2 * duckdb_vector_size()) == DuckDBSuccess);
+			}
+			SECTION("set size") {
+				REQUIRE(duckdb_list_vector_set_size(vector, 2) == DuckDBSuccess);
+				REQUIRE(duckdb_list_vector_get_size(vector) == 2);
+			}
+			auto data = (int64_t *)duckdb_vector_get_data(child);
+			REQUIRE(data[0] == 33);
+			REQUIRE(data[1] == 22);
+			duckdb_destroy_value(&value);
+			duckdb_destroy_vector(&vector);
+			duckdb_destroy_logical_type(&list_type);
+		}
+		SECTION("array in a chunk") {
+			auto array_type = duckdb_create_array_type(type, 3);
+			auto chunk = duckdb_create_data_chunk(&array_type, 1);
+			auto vector = duckdb_data_chunk_get_vector(chunk, 0);
+			auto value = duckdb_create_array_value(type, numbers, 3);
+			duckdb_vector_reference_value(vector, value);
+			auto child = duckdb_array_vector_get_child(vector);
+			duckdb_slice_vector(child, swap, 4);
+			REQUIRE(is_dictionary(child));
+
+			duckdb_data_chunk_set_size(chunk, 1);
+			REQUIRE(duckdb_data_chunk_get_size(chunk) == 1);
+			auto data = (int64_t *)duckdb_vector_get_data(child);
+			REQUIRE(data[0] == 33);
+			REQUIRE(data[1] == 22);
+			duckdb_destroy_value(&value);
+			duckdb_destroy_data_chunk(&chunk);
+			duckdb_destroy_logical_type(&array_type);
+		}
+		duckdb_destroy_selection_vector(swap);
+		for (auto &number : numbers) {
+			duckdb_destroy_value(&number);
+		}
+	}
+
+	SECTION("Test the vectors of a chunk") {
+		duckdb_logical_type types[] = {type, struct_type};
+		auto chunk = duckdb_create_data_chunk(types, 2);
+		duckdb_data_chunk_set_size(chunk, 2);
+		auto numbers = duckdb_data_chunk_get_vector(chunk, 0);
+		auto structs = duckdb_data_chunk_get_vector(chunk, 1);
+		auto reverse = duckdb_create_selection_vector(2);
+		for (sel_t i = 0; i < 2; i++) {
+			((int64_t *)duckdb_vector_get_data(numbers))[i] = i;
+			field_data(structs)[i] = i;
+			duckdb_selection_vector_get_data_ptr(reverse)[i] = 1 - i;
+		}
+		duckdb_slice_vector(numbers, reverse, 2);
+		duckdb_slice_vector(structs, reverse, 2);
+
+		SECTION("set size") {
+			duckdb_data_chunk_set_size(chunk, 1);
+			REQUIRE(duckdb_data_chunk_get_size(chunk) == 1);
+		}
+		SECTION("set the size that it has") {
+			duckdb_data_chunk_set_size(chunk, 2);
+			REQUIRE(duckdb_data_chunk_get_size(chunk) == 2);
+			REQUIRE(is_dictionary(numbers));
+			REQUIRE(!is_dictionary(duckdb_struct_vector_get_child(structs, 0)));
+		}
+		SECTION("set size of a struct with a longer field") {
+			auto first = duckdb_create_selection_vector(2);
+			duckdb_selection_vector_get_data_ptr(first)[0] = 0;
+			duckdb_selection_vector_get_data_ptr(first)[1] = 0;
+			duckdb_slice_vector(structs, first, 1);
+			duckdb_slice_vector(duckdb_struct_vector_get_child(structs, 0), first, 2);
+			duckdb_data_chunk_set_size(chunk, 1);
+			REQUIRE(duckdb_data_chunk_get_size(chunk) == 1);
+			duckdb_destroy_selection_vector(first);
+		}
+		SECTION("append a default") {
+			CAPITester tester;
+			REQUIRE(tester.OpenDatabase(nullptr));
+			REQUIRE_NO_FAIL(
+			    tester.Query("CREATE TABLE tbl (i BIGINT DEFAULT 42, s STRUCT(a BIGINT) DEFAULT {'a': 43})"));
+			duckdb_appender appender;
+			REQUIRE(duckdb_appender_create(tester.connection, nullptr, "tbl", &appender) == DuckDBSuccess);
+			REQUIRE(duckdb_append_default_to_chunk(appender, chunk, 0, 1) == DuckDBSuccess);
+			REQUIRE(duckdb_append_default_to_chunk(appender, chunk, 1, 1) == DuckDBSuccess);
+			REQUIRE(((int64_t *)duckdb_vector_get_data(numbers))[1] == 42);
+			REQUIRE(field_data(structs)[1] == 43);
+			REQUIRE(duckdb_appender_destroy(&appender) == DuckDBSuccess);
+		}
+		REQUIRE(((int64_t *)duckdb_vector_get_data(numbers))[0] == 1);
+		REQUIRE(field_data(structs)[0] == 1);
+		duckdb_destroy_selection_vector(reverse);
+		duckdb_destroy_data_chunk(&chunk);
+	}
+
+	duckdb_destroy_selection_vector(sel_vector);
+	duckdb_destroy_logical_type(&struct_type);
+	duckdb_destroy_logical_type(&type);
+}
+
 void copy_data_chunk_using_vector_copy_sel(duckdb_data_chunk src, duckdb_data_chunk dst) {
 	idx_t src_size = duckdb_data_chunk_get_size(src);
 

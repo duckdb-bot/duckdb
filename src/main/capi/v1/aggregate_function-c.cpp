@@ -147,6 +147,7 @@ void CAPIAggregateFinalize(Vector &state, AggregateFinalizeInputData &aggr_input
 	if (!exec_info.success) {
 		throw InvalidInputException(exec_info.error);
 	}
+	FlattenDictionaries(result);
 }
 
 void CAPIAggregateDestructor(Vector &state, AggregateInputData &aggr_input_data, idx_t count) {

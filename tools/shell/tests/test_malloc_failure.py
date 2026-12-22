@@ -167,8 +167,8 @@ __attribute__((destructor)) static void report(void) {
 STARTUP_SQL = "SELECT 42"
 # needs far more memory than startup, so every budget below exhausts the heap inside the query
 LARGE_SQL = "SELECT " + ",".join(["1"] * 200000)
-# writes a table, so the shutdown checkpoint of a file database has work to do
-FILE_DATABASE_SQL = "CREATE TABLE t AS SELECT range AS i FROM range(1000); SELECT 42"
+# the shell commits the table on the first line before it reads the large query, so the shutdown has a WAL to checkpoint
+FILE_DATABASE_SQL = "CREATE TABLE t AS SELECT range AS i FROM range(1000);\n" + LARGE_SQL
 
 
 def run_with_malloc_budget(shell, shim, sql, budget=None, report=False, database=":memory:", main_thread_from=None):
@@ -217,12 +217,12 @@ def malloc_shim(tmp_path_factory):
     return str(shim)
 
 
-# a complete run with the report on, the tests skip when the shim intercepts nothing under a sanitizer runtime
-def report_run(request, malloc_shim, sql=STARTUP_SQL, database=":memory:"):
+# a plain `SELECT 42` run with the report on, the tests skip when the shim intercepts nothing under a sanitizer runtime
+def report_run(request, malloc_shim):
     shell = request.config.getoption("--shell-binary")
     if not shell:
         raise ValueError("Please provide a shell binary path to the tester, using '--shell-binary <path_to_cli>'")
-    result = run_with_malloc_budget(shell, malloc_shim, sql, report=True, database=database)
+    result = run_with_malloc_budget(shell, malloc_shim, STARTUP_SQL, report=True)
     assert result.returncode == 0, result.stderr
     assert b"42" in result.stdout, result.stdout
     match = re.search(rb"failmalloc_total_bytes=(\d+)", result.stderr)
@@ -279,24 +279,17 @@ def test_malloc_failure_tail(shell, malloc_shim, startup_bytes, fraction):
         assert b"Out of Memory" in result.stderr, result.stderr
 
 
-@pytest.fixture(scope="module")
-def file_database_bytes(request, malloc_shim, tmp_path_factory):
-    database = tmp_path_factory.mktemp("filedb") / "measure.db"
-    _, total_bytes = report_run(request, malloc_shim, FILE_DATABASE_SQL, database=str(database))
-    return total_bytes
-
-
-# the heap runs out while a file database checkpoints at shutdown, which must not abort the shell
-@pytest.mark.parametrize("fraction", [0.82, 0.86, 0.9])
-def test_malloc_failure_file_database_shutdown(shell, malloc_shim, file_database_bytes, tmp_path, fraction):
-    database = tmp_path / "shutdown.db"
-    result = run_with_malloc_budget(
-        shell, malloc_shim, FILE_DATABASE_SQL, budget=int(file_database_bytes * fraction), database=str(database)
-    )
-    assert result.returncode in (0, 1), (result.returncode, result.stderr)
-    assert b"terminate called" not in result.stderr, result.stderr
-    if result.returncode == 1:
-        assert b"Out of Memory" in result.stderr, result.stderr
+# the heap runs out in a query and stays exhausted for the shutdown checkpoint of a file database, which must not abort
+@pytest.mark.parametrize("factor", [1.25, 2.0, 3.0])
+def test_malloc_failure_file_database_shutdown(shell, malloc_shim, startup_bytes, tmp_path, factor):
+    database = str(tmp_path / "shutdown.db")
+    budget = int(startup_bytes * factor)
+    result = run_with_malloc_budget(shell, malloc_shim, FILE_DATABASE_SQL, budget=budget, database=database)
+    check_out_of_memory_exit(result)
+    # the checkpoint did not complete, so the committed table is still in the WAL and the next run replays it
+    assert os.path.getsize(database + ".wal") > 0
+    result = run_with_malloc_budget(shell, malloc_shim, "SELECT sum(i) FROM t", database=database)
+    assert b"499500" in result.stdout, (result.stdout, result.stderr)
 
 
 # the heap runs out for the main thread while the scheduler launches its worker threads, from the allocation that

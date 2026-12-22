@@ -75,7 +75,7 @@ class ClientContext;
 struct StatementProperties {
 	StatementProperties()
 	    : requires_valid_transaction(true), bound_all_parameters(true), return_type(StatementReturnType::QUERY_RESULT),
-	      parameter_count(0), always_require_rebind(false) {
+	      parameter_count(0), always_require_rebind(false), reads_data(false) {
 	}
 
 	struct CatalogIdentity {
@@ -111,12 +111,16 @@ struct StatementProperties {
 	idx_t parameter_count;
 	//! Whether or not the statement ALWAYS requires a rebind
 	bool always_require_rebind;
+	//! Whether a database is read for more than the user types that the statement names
+	bool reads_data;
 
 	bool IsReadOnly() const {
 		return modified_databases.empty();
 	}
 
 	void RegisterDBRead(Catalog &catalog, ClientContext &context);
+	//! Registers the read of a catalog whose entries the statement names without reading data of its database
+	void RegisterCatalogRead(Catalog &catalog, ClientContext &context);
 	void RegisterDBModify(Catalog &catalog, ClientContext &context, DatabaseModificationType modification);
 };
 

@@ -96,6 +96,11 @@ string StatementReturnTypeToString(StatementReturnType type) {
 // LCOV_EXCL_STOP
 
 void StatementProperties::RegisterDBRead(Catalog &catalog, ClientContext &context) {
+	reads_data = true;
+	RegisterCatalogRead(catalog, context);
+}
+
+void StatementProperties::RegisterCatalogRead(Catalog &catalog, ClientContext &context) {
 	auto catalog_identity = CatalogIdentity {catalog.GetOid(), catalog.GetCatalogVersion(context)};
 	auto entry = read_databases.find(catalog.GetName());
 	if (entry != read_databases.end()) {

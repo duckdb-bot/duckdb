@@ -78,6 +78,10 @@ BindResult ExpressionBinder::BindExpression(const TypeExpression &type_expr, idx
 	// By this point we have to have found a type in the catalog
 	D_ASSERT(entry != nullptr);
 	auto &type_entry = entry->Cast<TypeCatalogEntry>();
+	if (!type_entry.internal) {
+		// the statement names a user type, so it is bound again when the catalog of the type changes
+		binder.GetStatementProperties().RegisterCatalogRead(type_entry.ParentCatalog(), context);
+	}
 
 	// Now handle type parameters
 	auto &unbound_parameters = type_expr.GetChildren();

@@ -1,0 +1,182 @@
+# name: test/sql/prepared/prepared_user_type_change.test
+# description: A prepared statement that reads no table follows a user type that is dropped or replaced
+# group: [prepared]
+
+statement ok
+CREATE TYPE mood AS ENUM ('sad', 'happy');
+
+statement ok
+PREPARE moods AS SELECT enum_range(NULL::mood) AS r;
+
+statement ok
+PREPARE cast_mood AS SELECT 'happy'::mood AS m;
+
+statement ok
+PREPARE typed_parameter AS SELECT ?::mood AS m;
+
+statement ok
+PREPARE in_list AS SELECT ['happy']::mood[] AS l;
+
+statement ok
+PREPARE in_struct AS SELECT {'k': 'sad'}::STRUCT(k mood) AS s;
+
+# a table function is no data of the type's database, so the plan is kept while the catalog stays as it is
+statement ok
+PREPARE with_range AS SELECT enum_range(NULL::mood) AS r FROM range(1);
+
+statement ok
+PREPARE builtin_range AS SELECT 42::BIGINT AS i FROM range(1);
+
+query I
+EXECUTE moods;
+----
+[sad, happy]
+
+query I
+EXECUTE cast_mood;
+----
+happy
+
+query I
+EXECUTE in_list;
+----
+[happy]
+
+query I
+EXECUTE in_struct;
+----
+{'k': sad}
+
+query I
+EXECUTE with_range;
+----
+[sad, happy]
+
+query II
+SELECT name, result_types IS NOT NULL AS keeps_plan FROM duckdb_prepared_statements() WHERE name IN ('with_range', 'builtin_range') ORDER BY name;
+----
+builtin_range	true
+with_range	true
+
+# the type gets other values
+statement ok
+DROP TYPE mood;
+
+statement ok
+CREATE TYPE mood AS ENUM ('calm');
+
+query I
+EXECUTE moods;
+----
+[calm]
+
+statement error
+EXECUTE cast_mood;
+----
+Could not convert string 'happy' to ENUM('calm')
+
+statement error
+EXECUTE in_list;
+----
+Could not convert string 'happy' to ENUM('calm')
+
+statement error
+EXECUTE in_struct;
+----
+Could not convert string 'sad' to ENUM('calm')
+
+query I
+EXECUTE with_range;
+----
+[calm]
+
+query I
+EXECUTE builtin_range;
+----
+42
+
+statement error
+EXECUTE typed_parameter('happy');
+----
+Could not convert string 'happy' to ENUM('calm')
+
+query I
+EXECUTE typed_parameter('calm');
+----
+calm
+
+# the type is gone
+statement ok
+DROP TYPE mood;
+
+statement error
+EXECUTE moods;
+----
+Type with name mood does not exist
+
+# the name is another kind of type
+statement ok
+CREATE TYPE mood AS STRUCT(a INTEGER);
+
+statement error
+EXECUTE cast_mood;
+----
+can't be cast to the destination type STRUCT(a INTEGER)
+
+statement ok
+DROP TYPE mood;
+
+# a type of an attached database
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+CREATE TYPE other.shade AS ENUM ('dark');
+
+statement ok
+PREPARE attached_type AS SELECT enum_range(NULL::other.shade) AS r;
+
+query I
+EXECUTE attached_type;
+----
+[dark]
+
+statement ok
+DROP TYPE other.shade;
+
+statement ok
+CREATE TYPE other.shade AS ENUM ('light');
+
+query I
+EXECUTE attached_type;
+----
+[light]
+
+# a temporary type
+statement ok
+CREATE TEMPORARY TYPE temp_mood AS ENUM ('before');
+
+statement ok
+PREPARE temp_type AS SELECT enum_range(NULL::temp_mood) AS r;
+
+query I
+EXECUTE temp_type;
+----
+[before]
+
+statement ok
+DROP TYPE temp_mood;
+
+statement ok
+CREATE TEMPORARY TYPE temp_mood AS ENUM ('after');
+
+query I
+EXECUTE temp_type;
+----
+[after]
+
+# a statement of built-in types names no user type and keeps its plan through all of this
+query II
+SELECT name, result_types IS NOT NULL AS keeps_plan FROM duckdb_prepared_statements() WHERE name = 'builtin_range';
+----
+builtin_range	true

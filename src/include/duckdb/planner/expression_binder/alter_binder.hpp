@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 
@@ -21,14 +20,10 @@ public:
 	AlterBinder(Binder &binder, ClientContext &context, TableCatalogEntry &table, vector<LogicalIndex> &bound_columns,
 	            LogicalType target_type);
 
-	//! The type each bound cast resolved to, by the SQL of its target type
-	unordered_map<string, LogicalType> bound_cast_types;
-
 protected:
-	BindResult BindLambdaReference(LambdaRefExpression &expr, idx_t depth);
-	BindResult BindColumnReference(ColumnRefExpression &expr, idx_t depth);
-	BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth,
-	                          bool root_expression = false) override;
+	BindResult BindLambdaReference(const LambdaRefExpression &expr, idx_t depth);
+	BindResult BindColumnReference(const ColumnRefExpression &expr, idx_t depth);
+	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false) override;
 
 	string UnsupportedAggregateMessage() override;
 

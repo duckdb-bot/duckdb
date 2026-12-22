@@ -1,4 +1,5 @@
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/function/table/read_csv.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/function/table/read_duckdb.hpp"
@@ -68,7 +69,7 @@ void ReadCSVTableFunction::ReadCSVAddNamedParameters(TableFunction &table_functi
 		    .Add("date_format", LogicalType::VARCHAR)
 		    .Add("timestamp_format", LogicalType::VARCHAR)
 		    .Add("quote", LogicalType::VARCHAR)
-		    .Add("new_line", LogicalType::VARCHAR)
+		    .Add("new_line", LogicalType::ANY)
 		    .Add("escape", LogicalType::VARCHAR)
 		    .Add("nullstr", LogicalType::ANY)
 		    .Add("columns", LogicalType::ANY)
@@ -103,13 +104,16 @@ void ReadCSVTableFunction::ReadCSVAddNamedParameters(TableFunction &table_functi
 		    .Add("column_names", LogicalType::LIST(LogicalType::VARCHAR))
 		    .Add("comment", LogicalType::VARCHAR)
 		    .Add("encoding", LogicalType::VARCHAR)
-		    .Add("strict_mode", LogicalType::BOOLEAN)
-		    .Add("thousands", LogicalType::VARCHAR)
-		    .Add("files_to_sniff", LogicalType::BIGINT);
+		    .Add("escape_mode", LogicalType::VARCHAR)
+		    .Add("embedded_quotes", LogicalType::VARCHAR)
+		    .Add("unterminated_quote", LogicalType::VARCHAR)
+		    .Add("column_count_mismatch", LogicalType::VARCHAR)
+		    .Add("unescaped_quote", LogicalType::VARCHAR)
+		    .Add("thousands", LogicalType::VARCHAR);
 	});
 }
 
-static void CSVReaderSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data_p,
+static void CSVReaderSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
                                const BoundTableFunction &function) {
 	throw NotImplementedException("CSVReaderSerialize not implemented");
 	// auto &bind_data = bind_data_p->Cast<MultiFileBindData>();
@@ -156,7 +160,7 @@ static bool PushdownProjectionExpression(ClientContext &context, const TableFunc
 	}
 	const auto &cast = input.expr.Cast<BoundFunctionExpression>();
 	const auto &target_type = cast.GetReturnType();
-	auto &bind_data = input.get.bind_data->Cast<MultiFileBindData>();
+	auto &bind_data = input.get.bind_data.write().Cast<MultiFileBindData>();
 	// With a custom schema (the 'schema' option, or a MultiFileReader that binds its own schema) the files are mapped
 	// onto that schema, not onto bind_data.columns, so retyping the columns would not reach the column mapping.
 	// See test/optimizer/pushdown/csv_type_pushdown_schema.test
@@ -189,7 +193,7 @@ static bool PushdownProjectionExpressionMultiFile(ClientContext &context,
 	if (!PushdownProjectionExpression(context, input)) {
 		return false;
 	}
-	auto &bind_data = input.get.bind_data->Cast<MultiFileBindData>();
+	auto &bind_data = input.get.bind_data.write().Cast<MultiFileBindData>();
 	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
 	const idx_t idx = input.get.GetColumnIds()[input.column_index].GetPrimaryIndex();
 	if (idx < data.options.expected_types.size()) {
@@ -257,8 +261,12 @@ void BuiltinFunctions::RegisterReadFunctions() {
 	ReadCSVTableFunction::RegisterFunction(*this);
 	AddFunction(MultiFileReader::CreateFunctionSet(ReadDuckDBTableFunction::GetFunction()));
 	auto &config = DBConfig::GetConfig(transaction.db);
-	config.replacement_scans.emplace_back(ReadCSVReplacement);
-	config.replacement_scans.emplace_back(ReadDuckDBTableFunction::ReplacementScan);
+	ReplacementScan read_csv_scan("read_csv", ReadCSVReplacement);
+	read_csv_scan.internal = true;
+	config.replacement_scans.push_back(std::move(read_csv_scan));
+	ReplacementScan read_duckdb_scan("read_duckdb", ReadDuckDBTableFunction::ReplacementScan);
+	read_duckdb_scan.internal = true;
+	config.replacement_scans.push_back(std::move(read_duckdb_scan));
 }
 
 } // namespace duckdb

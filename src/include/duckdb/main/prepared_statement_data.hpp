@@ -69,6 +69,8 @@ public:
 	//! Whether all parameters are bound and these values have the types TryGetType reports, which are the types they
 	//! were bound with also where optimization invalidated a parameter
 	bool BoundTypesFit(ClientContext &context, const identifier_map_t<BoundParameterData> &values) const;
+	//! Whether the statement keeps a plan that these values fit
+	bool KeepsPlanFor(ClientContext &context, const identifier_map_t<BoundParameterData> &values) const;
 	//! Whether the statement runs its plan for these values under its own search path, without a rebind for a catalog
 	//! change, where a detached catalog counts as changed
 	bool RunsPlan(ClientContext &context, const identifier_map_t<BoundParameterData> &values) const;

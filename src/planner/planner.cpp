@@ -398,7 +398,8 @@ static bool KeepsPlan(const StatementProperties &properties, const LogicalOperat
 	return !properties.always_require_rebind && !PlanDependsOnData(properties, plan);
 }
 
-unique_ptr<PreparedStatementReplacement> Planner::PrepareAgain(const Identifier &name, PreparedExecution &execution) {
+unique_ptr<PreparedStatementReplacement> Planner::PrepareAgain(const Identifier &name, PreparedExecution &execution,
+                                                               bool new_types) {
 	auto &old = *execution.prepared;
 	auto result = make_uniq<PreparedStatementReplacement>();
 	result->name = name;
@@ -409,18 +410,25 @@ unique_ptr<PreparedStatementReplacement> Planner::PrepareAgain(const Identifier 
 	planner.binder->SetParameters(*result->parameters);
 	bool binds_with_values;
 	try {
-		// the parameters keep the types they were bound with, which the arguments fit
 		Planner statement_planner(context);
-		for (const auto &entry : old.value_map) {
-			statement_planner.parameter_types.emplace(entry.first, old.GetType(entry.first));
+		if (!new_types) {
+			// the parameters keep the types they were bound with, which the arguments fit
+			for (const auto &entry : old.value_map) {
+				statement_planner.parameter_types.emplace(entry.first, old.GetType(entry.first));
+			}
 		}
 		auto prepared = statement_planner.PrepareSQLStatement(old.unbound_statement->Copy());
-		// bound as a PREPARE for the post-bind hooks, the stored statement already has the pre-bind rewrites
-		auto bound_statement = planner.binder->BindPrepare(name, statement_planner, std::move(prepared));
-		RunPostBindExtensions(context, *planner.binder, bound_statement);
-		auto &plan = bound_statement.plan;
-		// a hook may replace the prepare, and one that wraps it leaves no prepare to run
-		binds_with_values = !plan || plan->type != LogicalOperatorType::LOGICAL_PREPARE || plan->children.empty();
+		// parameters that got their types as in a new PREPARE run this execution only if its arguments fit them
+		binds_with_values = new_types && !prepared->BoundTypesFit(context, execution.bind_values);
+		unique_ptr<LogicalOperator> plan;
+		if (!binds_with_values) {
+			// bound as a PREPARE for the post-bind hooks, the stored statement already has the pre-bind rewrites
+			auto bound_statement = planner.binder->BindPrepare(name, statement_planner, std::move(prepared));
+			RunPostBindExtensions(context, *planner.binder, bound_statement);
+			plan = std::move(bound_statement.plan);
+			// a hook may replace the prepare, and one that wraps it leaves no prepare to run
+			binds_with_values = !plan || plan->type != LogicalOperatorType::LOGICAL_PREPARE || plan->children.empty();
+		}
 		if (!binds_with_values) {
 			auto &prepare = plan->Cast<LogicalPrepare>();
 			result->prepared = prepare.prepared;
@@ -465,19 +473,24 @@ void Planner::CreateExecutePlan(ExecuteStatement &statement) {
 		reused_statement = std::move(execution.prepared);
 		return;
 	}
-	// after a path change a plan with slots runs where the registered statement would run its plan for these
-	// arguments, and back on the path of the plan the statement kept last with nothing that plan read changed since
-	if (prepared.SearchPathChanged(context) && !execution.rebind_requested &&
-	    prepared.BoundTypesFit(context, execution.bind_values) &&
-	    (prepared.RunsPlan(context, execution.bind_values) || prepared.KeptPlanUnchanged(context))) {
-		// prepare the statement again under the current path and run this execution on it
-		replacement = PrepareAgain(statement.name, execution);
-		if (replacement->plan_source != ReplacementPlan::NONE) {
-			// the client context plans it, and binds with the values if it cannot run this execution
-			properties = replacement->prepared->properties;
-			properties.parameter_count = execution.parameter_count;
-			replacement->execution = make_uniq<PreparedExecution>(std::move(execution));
-			return;
+	if (!execution.rebind_requested && prepared.BoundTypesFit(context, execution.bind_values)) {
+		const bool keeps_plan = prepared.KeepsPlanFor(context, execution.bind_values);
+		// a statement that keeps a plan for these arguments is prepared again once after a catalog it uses changed
+		const bool after_catalog_change = keeps_plan && !prepared.RunsPlan(context, execution.bind_values);
+		// after a path change a plan with slots runs where the registered statement would run its plan for these
+		// arguments, and back on the path of the plan the statement kept last with nothing that plan read changed since
+		const bool after_path_change =
+		    prepared.SearchPathChanged(context) && (keeps_plan || prepared.KeptPlanUnchanged(context));
+		if (after_catalog_change || after_path_change) {
+			// prepare the statement again under the current path and catalogs and run this execution on it
+			replacement = PrepareAgain(statement.name, execution, after_catalog_change);
+			if (replacement->plan_source != ReplacementPlan::NONE) {
+				// the client context plans it, and binds with the values if it cannot run this execution
+				properties = replacement->prepared->properties;
+				properties.parameter_count = execution.parameter_count;
+				replacement->execution = make_uniq<PreparedExecution>(std::move(execution));
+				return;
+			}
 		}
 	}
 	PlanExecuteWithValues(execution);

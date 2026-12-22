@@ -842,7 +842,7 @@ functions:
     description: |
       Creates an array value from a child (element) type and an array of values of length `value_count`.
       Must be destroyed with `duckdb_destroy_value`.
-    return_description: The array value, or nullptr, if the child type is `DUCKDB_TYPE_ANY` or `DUCKDB_TYPE_INVALID`.
+    return_description: The array value, or nullptr, if the child type is `DUCKDB_TYPE_ANY` or `DUCKDB_TYPE_INVALID`, or if `value_count` is not between 1 and 100000.
   create_map_value:
     offset: 532
     lifecycle:

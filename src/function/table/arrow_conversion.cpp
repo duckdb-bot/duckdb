@@ -249,6 +249,13 @@ static ArrowListOffsetData ConvertArrowListOffsets(Vector &vector, ArrowArray &a
 	} else {
 		if (size_type == ArrowVariableSizeType::NORMAL) {
 			return ConvertArrowListOffsetsTemplated<uint32_t>(vector, array, size, effective_offset);
+		} else if (size_type == ArrowVariableSizeType::FIXED_SIZE) {
+			// there are no offsets, every list is empty
+			auto list_data = FlatVector::Writer<list_entry_t>(vector, size);
+			for (idx_t i = 0; i < size; i++) {
+				list_data.WriteValue(list_entry_t(0, 0));
+			}
+			return ArrowListOffsetData();
 		} else {
 			D_ASSERT(size_type == ArrowVariableSizeType::SUPER_SIZE);
 			return ConvertArrowListOffsetsTemplated<uint64_t>(vector, array, size, effective_offset);

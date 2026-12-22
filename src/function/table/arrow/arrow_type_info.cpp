@@ -111,7 +111,7 @@ unique_ptr<ArrowListInfo> ArrowListInfo::ListView(shared_ptr<ArrowType> child, A
 }
 
 unique_ptr<ArrowListInfo> ArrowListInfo::List(shared_ptr<ArrowType> child, ArrowVariableSizeType size) {
-	D_ASSERT(size == ArrowVariableSizeType::SUPER_SIZE || size == ArrowVariableSizeType::NORMAL);
+	D_ASSERT(size != ArrowVariableSizeType::VIEW);
 	return unique_ptr<ArrowListInfo>(new ArrowListInfo(std::move(child), size));
 }
 

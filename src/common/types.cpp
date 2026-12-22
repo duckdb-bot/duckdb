@@ -2147,8 +2147,8 @@ LogicalType LogicalType::ARRAY(const LogicalType &child, optional_idx size) {
 		auto info = make_uniq<ArrayTypeInfo>(child, uint32_t(0));
 		return LogicalType(LogicalTypeId::ARRAY, std::move(info));
 	} else {
+		// no array is made with a size of 0, but database files can hold such arrays
 		auto array_size = size.GetIndex();
-		D_ASSERT(array_size > 0);
 		D_ASSERT(array_size <= ArrayType::MAX_ARRAY_SIZE);
 		auto info = make_uniq<ArrayTypeInfo>(child, NumericCast<uint32_t>(array_size));
 		return LogicalType(LogicalTypeId::ARRAY, std::move(info));

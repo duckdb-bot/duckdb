@@ -158,6 +158,18 @@ TEST_CASE("Arrow scan of a NULL FIXED_SIZE_LIST row over LIST children with NULL
 	    "SELECT * FROM (VALUES (NULL), ('[[5, 5], NULL]')) t(a)"));
 }
 
+TEST_CASE("Arrow scan of FIXED_SIZE_LIST rows of size 0", "[arrow]") {
+	arrow_fixed_size_list_null_children_test::StringColumn strings({});
+	arrow_fixed_size_list_null_children_test::NestedColumn empty(strings, "+w:0", 4, {1, 3});
+	REQUIRE(arrow_fixed_size_list_null_children_test::QueryMatches(
+	    empty.schema, empty.array, "SELECT typeof(a), a, count(*) FROM arrow_view GROUP BY a ORDER BY a",
+	    "SELECT * FROM (VALUES ('VARCHAR[]', []::VARCHAR[], 2::BIGINT), ('VARCHAR[]', NULL, 2)) t"));
+	arrow_fixed_size_list_null_children_test::NestedColumn outer(empty, "+w:2", 2, {0});
+	REQUIRE(arrow_fixed_size_list_null_children_test::QueryMatches(
+	    outer.schema, outer.array, "SELECT a FROM arrow_view GROUP BY a ORDER BY a",
+	    "SELECT * FROM (VALUES ([[], NULL]::VARCHAR[][2]), (NULL)) t"));
+}
+
 TEST_CASE("Arrow scan of a NULL FIXED_SIZE_LIST row three levels above the values", "[arrow]") {
 	// the middle level has its own NULL, so the NULL of row 0 has to pass through it to the inner level
 	arrow_fixed_size_list_null_children_test::StringColumn strings(

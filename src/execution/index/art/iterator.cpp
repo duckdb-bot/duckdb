@@ -320,16 +320,7 @@ bool Iterator::LowerBound(NodePtr current_ptr, const ARTKey &key, const bool equ
 
 bool Iterator::SkipPrefix(const idx_t prefix_size) {
 	// Pop the nodes below the prefix, as every leaf below them shares it.
-	while (!nodes.empty()) {
-		auto &top = nodes.top();
-		idx_t byte_count = 1;
-		if (top.node_ptr.GetType() == NType::PREFIX) {
-			ConstNodeHandle handle(art, top.node_ptr);
-			byte_count = handle.GetPtr()[art.PrefixCount()];
-		}
-		if (current_key.Size() - byte_count < prefix_size) {
-			break;
-		}
+	while (!nodes.empty() && current_key.Size() - nodes.top().byte_count >= prefix_size) {
 		PopNode();
 	}
 	return Next();

@@ -253,12 +253,12 @@ def malloc_shim(tmp_path_factory):
     return str(shim)
 
 
-# a plain `SELECT 42` run with the report on, the tests skip when the shim intercepts nothing under a sanitizer runtime
-def report_run(request, malloc_shim):
+# a complete run with the report on, the tests skip when the shim intercepts nothing under a sanitizer runtime
+def report_run(request, malloc_shim, sql=STARTUP_SQL, database=":memory:"):
     shell = request.config.getoption("--shell-binary")
     if not shell:
         raise ValueError("Please provide a shell binary path to the tester, using '--shell-binary <path_to_cli>'")
-    result = run_with_malloc_budget(shell, malloc_shim, STARTUP_SQL, report=True)
+    result = run_with_malloc_budget(shell, malloc_shim, sql, report=True, database=database)
     assert result.returncode == 0, result.stderr
     assert b"42" in result.stdout, result.stdout
     match = re.search(rb"failmalloc_total_bytes=(\d+)", result.stderr)
@@ -318,15 +318,9 @@ def test_malloc_failure_tail(shell, malloc_shim, startup_bytes, fraction):
 # the bytes a run that writes a file database and commits it through the write ahead log requests through the shim
 @pytest.fixture(scope="module")
 def wal_commit_bytes(request, malloc_shim, tmp_path_factory):
-    shell = request.config.getoption("--shell-binary")
     database = str(tmp_path_factory.mktemp("failmalloc_wal") / "report.db")
-    result = run_with_malloc_budget(shell, malloc_shim, WAL_COMMIT_SQL, report=True, database=database)
-    assert result.returncode == 0, result.stderr
-    assert b"42" in result.stdout, result.stdout
-    match = re.search(rb"failmalloc_total_bytes=(\d+)", result.stderr)
-    if not match or int(match.group(1)) == 0:
-        pytest.skip("the malloc shim does not intercept the allocations of this shell binary")
-    return int(match.group(1))
+    _, total_bytes = report_run(request, malloc_shim, WAL_COMMIT_SQL, database)
+    return total_bytes
 
 
 # the heap runs out after startup, while the table is built or while it is written to the write ahead log and
@@ -348,14 +342,8 @@ def test_malloc_failure_wal_commit(shell, malloc_shim, startup_bytes, wal_commit
 # last, the sync of the write ahead log
 @pytest.fixture(scope="module")
 def bulk_commit_flush_sync(request, malloc_shim, tmp_path_factory):
-    shell = request.config.getoption("--shell-binary")
     database = str(tmp_path_factory.mktemp("failmalloc_bulk") / "report.db")
-    result = run_with_malloc_budget(shell, malloc_shim, BULK_COMMIT_SQL, report=True, database=database)
-    assert result.returncode == 0, result.stderr
-    assert b"42" in result.stdout, result.stdout
-    requested = re.search(rb"failmalloc_total_bytes=(\d+)", result.stderr)
-    if not requested or int(requested.group(1)) == 0:
-        pytest.skip("the malloc shim does not intercept the allocations of this shell binary")
+    result, _ = report_run(request, malloc_shim, BULK_COMMIT_SQL, database)
     syncs = re.search(rb"failmalloc_main_thread_syncs=(\d+)", result.stderr)
     if not syncs or int(syncs.group(1)) < 2:
         pytest.skip("this shell binary does not sync the database file and the write ahead log with fdatasync")

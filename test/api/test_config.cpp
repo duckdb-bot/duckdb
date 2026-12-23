@@ -1,10 +1,13 @@
 #include "catch.hpp"
+#include "duckdb/common/file_system.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/execution/operator/helper/physical_set.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/main/user_settings.hpp"
+#include "duckdb/main/generated_setting_info.hpp"
 #include "duckdb/common/types/interval.hpp"
 
 #include <set>
@@ -13,6 +16,19 @@
 #include <cmath>
 
 using namespace duckdb;
+
+TEST_CASE("Generic setting indexes are unique and in range", "[api][settings]") {
+	std::set<idx_t> indexes;
+	for (const auto &option : DBConfig::GetOptions()) {
+		if (!option.setting_idx.IsValid()) {
+			continue;
+		}
+		auto index = option.setting_idx.GetIndex();
+		INFO(option.name);
+		REQUIRE(index < GeneratedSettingInfo::MaxSettingIndex);
+		REQUIRE(indexes.insert(index).second);
+	}
+}
 
 TEST_CASE("User settings report changes without treating unset values as NULL", "[api][settings]") {
 	UserSettingsMap settings;
@@ -364,7 +380,7 @@ TEST_CASE("Repeated settings still invoke setting callbacks", "[api][settings]")
 
 class FileCleaner {
 public:
-	FileCleaner(LocalFileSystem *fs, string file) : fs(*fs), file(std::move(file)) {
+	FileCleaner(FileSystem *fs, string file) : fs(*fs), file(std::move(file)) {
 	}
 
 	~FileCleaner() {
@@ -374,7 +390,7 @@ public:
 	}
 
 private:
-	LocalFileSystem &fs;
+	FileSystem &fs;
 	string file;
 };
 
@@ -462,14 +478,10 @@ TEST_CASE("Test allowed options", "[api]") {
 		option = "disabled_log_types";
 	}
 
-	try {
-		DBConfig config(config_dict, false);
-	} catch (std::exception &ex) {
-		ErrorData error_data(ex);
-		REQUIRE(error_data.Type() == ExceptionType::INVALID_INPUT);
-		REQUIRE(error_data.RawMessage() ==
-		        StringUtil::Format("Cannot change/set %s before the database is started", option));
-	}
+	REQUIRE_THROWS_MATCHES(DBConfig(config_dict, false), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT,
+	                                        Catch::Equals(StringUtil::Format(
+	                                            "Cannot change/set %s before the database is started", option))));
 }
 
 TEST_CASE("Test user_agent", "[api]") {
@@ -549,7 +561,8 @@ TEST_CASE("Test secret_directory configuration", "[api]") {
 }
 
 TEST_CASE("Test secret creation with a custom secret_directory configuration", "[api]") {
-	LocalFileSystem fs;
+	DuckDB fs_db(nullptr);
+	auto &fs = FileSystem::GetLocal(*fs_db.instance);
 	string directory_path = TestDirectoryPath();
 	string my_secret_dir = fs.JoinPath(directory_path, "my_secret_dir");
 	string my_secret_file = fs.JoinPath(my_secret_dir, "my_secret.duckdb_secret");
@@ -575,7 +588,8 @@ TEST_CASE("Test secret creation with a custom secret_directory configuration", "
 }
 
 TEST_CASE("Test secret creation with a custom secret_directory configuration update", "[api]") {
-	LocalFileSystem fs;
+	DuckDB fs_db(nullptr);
+	auto &fs = FileSystem::GetLocal(*fs_db.instance);
 	string directory_path = TestDirectoryPath();
 	string my_secret_dir = fs.JoinPath(directory_path, "my_secret_dir");
 	string new_secret_dir = fs.JoinPath(directory_path, "new_secret_dir");
@@ -609,7 +623,8 @@ TEST_CASE("Test secret creation with a custom secret_directory configuration upd
 }
 
 TEST_CASE("Test secret_directory configuration update after secret creation", "[api]") {
-	LocalFileSystem fs;
+	DuckDB fs_db(nullptr);
+	auto &fs = FileSystem::GetLocal(*fs_db.instance);
 	string directory_path = TestDirectoryPath();
 	string my_secret_dir = fs.JoinPath(directory_path, "my_secret_dir");
 	string my_secret_file = fs.JoinPath(my_secret_dir, "my_secret.duckdb_secret");

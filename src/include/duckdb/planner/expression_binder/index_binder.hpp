@@ -45,7 +45,7 @@ public:
 	                                            unique_ptr<AlterTableInfo> alter_table_info);
 	//! Binds the keys of a new index, refusing keys the engines of the database's storage version compute otherwise
 	vector<unique_ptr<Expression>> BindNewKeys(AttachedDatabase &db,
-	                                           vector<unique_ptr<ParsedExpression>> &key_expressions);
+	                                           const vector<unique_ptr<ParsedExpression>> &key_expressions);
 
 	static void InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info);
 	//! Throws when the database cannot store index keys of one of the types at its storage version
@@ -57,13 +57,12 @@ public:
 	static void InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info, const Identifier &schema);
 
 protected:
-	BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth,
-	                          bool root_expression = false) override;
+	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false) override;
 	string UnsupportedAggregateMessage() override;
 
 private:
 	//! Binds a literal of a stored key as the engines before wide decimals bound it
-	BindResult BindLegacyConstant(ConstantExpression &expr);
+	BindResult BindLegacyConstant(const ConstantExpression &expr);
 	//! Binds the casts between BIGNUM and DECIMAL of a bound key node as the engines before wide decimals bound them
 	void BindLegacyCasts(unique_ptr<Expression> &expr);
 	void BindLegacyCast(unique_ptr<Expression> &expr);

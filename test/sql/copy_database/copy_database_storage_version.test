@@ -63,7 +63,7 @@ CREATE VIEW src.v AS SELECT x::DECIMAL(50, 4) AS d FROM src.t;
 statement error
 COPY FROM DATABASE src TO v150;
 ----
-<REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
+<REGEX>:Invalid Input Error.*DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0.*
 
 statement ok
 DETACH src;
@@ -155,7 +155,7 @@ CREATE MACRO src.m(x) AS x::DECIMAL(50, 4);
 statement error
 COPY FROM DATABASE src TO v150;
 ----
-<REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
+<REGEX>:Invalid Input Error.*DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0.*
 
 statement ok
 DETACH src;
@@ -678,7 +678,7 @@ CREATE VIEW src.v AS SELECT x::DECIMAL(50, 4) AS d FROM src.t;
 statement error
 COPY FROM DATABASE src TO v150;
 ----
-<REGEX>:Invalid Input Error.*DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0.*
+<REGEX>:Invalid Input Error.*DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0.*
 
 statement ok
 INSERT INTO v150.log VALUES ('after the copy');

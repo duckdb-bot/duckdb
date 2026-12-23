@@ -760,6 +760,7 @@ IndexBinder::KeyCopy IndexBinder::BindKeyCopy(Binder &key_binder, const ParsedEx
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		switch (error.Type()) {
+		case ExceptionType::INTERNAL:
 		case ExceptionType::FATAL:
 		case ExceptionType::INTERRUPT:
 		case ExceptionType::OUT_OF_MEMORY:
@@ -824,6 +825,7 @@ void IndexBinder::StoreRowColumns(CreateIndexInfo &info, TableCatalogEntry &tabl
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		switch (error.Type()) {
+		case ExceptionType::INTERNAL:
 		case ExceptionType::FATAL:
 		case ExceptionType::INTERRUPT:
 		case ExceptionType::OUT_OF_MEMORY:

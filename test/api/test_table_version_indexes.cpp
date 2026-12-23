@@ -48,7 +48,6 @@ TEST_CASE("An older version of a table hands out the indexes of its own version"
 	auto &storage = table.GetStorage();
 	REQUIRE(table.GetColumns().PhysicalColumnCount() == 2);
 	REQUIRE(storage.HasUniqueIndexes());
-	REQUIRE(storage.GetIndexedColumns() == key_column);
 	REQUIRE(storage.GetUniqueIndexColumns() == key_column);
 	REQUIRE(storage.GetStorageInfo().index_info.size() == 1);
 	auto conflict_targets = storage.GetConflictTargetColumns(every_unique_index);
@@ -67,21 +66,20 @@ TEST_CASE("An older version of a table hands out the indexes of its own version"
 
 	// with every unique index as the conflict target
 	ConflictManager target_manager(VerifyExistenceType::APPEND, chunk.size(), &every_unique_index);
-	REQUIRE_NOTHROW(storage.VerifyAppendConstraints(*constraint_state, context, chunk, nullptr, &target_manager));
+	REQUIRE_NOTHROW(storage.VerifyAppendConstraints(*constraint_state, context, chunk, &target_manager));
 	REQUIRE(!target_manager.HasConflicts());
 
 	// with a conflict target that no index has, so that the primary key is one of the other indexes
 	const duckdb::unordered_set<column_t> value_column {1};
 	ConflictInfo no_index(value_column);
 	ConflictManager other_manager(VerifyExistenceType::APPEND, chunk.size(), &no_index);
-	REQUIRE_NOTHROW(storage.VerifyAppendConstraints(*constraint_state, context, chunk, nullptr, &other_manager));
+	REQUIRE_NOTHROW(storage.VerifyAppendConstraints(*constraint_state, context, chunk, &other_manager));
 	con_old.Rollback();
 
 	// the newest version has both indexes
 	con.BeginTransaction();
 	auto &new_storage = Catalog::GetEntry<TableCatalogEntry>(*con.context, table_name).GetStorage();
 	const duckdb::unordered_set<column_t> key_and_new_column {0, 2};
-	REQUIRE(new_storage.GetIndexedColumns() == key_and_new_column);
 	REQUIRE(new_storage.GetUniqueIndexColumns() == key_and_new_column);
 	REQUIRE(new_storage.GetStorageInfo().index_info.size() == 2);
 	REQUIRE(new_storage.GetConflictTargetColumns(every_unique_index).size() == 2);

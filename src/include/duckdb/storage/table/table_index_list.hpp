@@ -52,9 +52,12 @@ public:
 	                                idx_t table_generation = 0);
 	//! Adds the entry of an index being built (requires the commit lock)
 	shared_ptr<IndexEntry> AddBuildingIndex(const BoundIndex &index_template, transaction_t build_commit,
-	                                        transaction_t build_transaction, idx_t table_generation);
-	//! Returns the entry being built by the transaction, if any
-	shared_ptr<IndexEntry> FindBuildingIndex(transaction_t build_transaction) const;
+	                                        transaction_t build_transaction, idx_t build_query, idx_t table_generation);
+	//! Adds the entry of an index without deltas that is being built: the placeholder buffers its changes
+	shared_ptr<IndexEntry> AddBuildingIndex(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit,
+	                                        transaction_t build_transaction, idx_t build_query, idx_t table_generation);
+	//! Returns the entry being built by the query of the transaction, if any
+	shared_ptr<IndexEntry> FindBuildingIndex(transaction_t build_transaction, idx_t build_query) const;
 	//! Removes the entry if it is still being built
 	void RemoveBuildingIndex(const IndexEntry &entry);
 	//! Returns the number of indexes that are not being built
@@ -62,8 +65,8 @@ public:
 	//! Initializes the transaction-local delete and append indexes.
 	void InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes,
 	                            optional_idx table_generation = optional_idx()) const;
-	//! Appends a chunk to all index entries.
-	void Append(DataChunk &chunk, Vector &row_ids);
+	//! Removes the transaction-local indexes of the indexes that are no longer in this list.
+	void RemoveDroppedLocalIndexes(TableIndexList &local_indexes) const;
 	//! Appends a table chunk with generated row IDs, using delete and checkpoint indexes where required.
 	ErrorData Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
 	                 IndexAppendMode append_mode, optional_idx active_checkpoint);
@@ -74,9 +77,13 @@ public:
 	//! Appends deleted rows to all unique indexes.
 	void AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids);
 	//! Applies a removal or removal rollback to the index entries added before the bound.
+	//! A removal made by a commit passes its commit id.
 	void RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
 	                       optional_idx active_checkpoint = optional_idx(),
-	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted());
+	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted(),
+	                       transaction_t commit_id = 0);
+	//! Removes all index entries and releases any storage the indexes own.
+	void Clear();
 	//! Removes an index entry from the list of index entries and release any storage the index owns.
 	void RemoveIndex(idx_t index_oid);
 	//! Returns the entry matching the index OID.
@@ -114,8 +121,8 @@ public:
 	void Rebuild(const IndexRebuildScan &scan);
 	//! Verifies the buffers of all bound indexes and their delete deltas.
 	void VerifyBuffers() const;
-	//! Verifies that no index is updated by the given columns.
-	void VerifyUpdate(const vector<PhysicalIndex> &column_ids) const;
+	//! Throws if an index covers one of the updated columns, as an update in place does not reach it.
+	void VerifyUpdate(const vector<PhysicalIndex> &column_ids, const Identifier &table_name) const;
 	//! Returns table storage metadata for all indexes.
 	vector<IndexInfo> GetStorageInfo(optional_idx table_generation = optional_idx()) const;
 	//! Returns the combined in-memory size of all bound indexes.
@@ -146,8 +153,7 @@ public:
 	//! Persist index buffers and install replacements before returning their metadata.
 	vector<shared_ptr<const IndexStorageInfo>> Checkpoint(TableIndexWriter &writer);
 	//! Returns the physical table columns of the indexes added before the bound (by default all).
-	unordered_set<column_t> GetIndexedColumns(VisibilityBound bound = VisibilityBound::IncludingUncommitted(),
-	                                          optional_idx table_generation = optional_idx()) const;
+	unordered_set<column_t> GetIndexedColumns(VisibilityBound bound = VisibilityBound::IncludingUncommitted()) const;
 	//! Returns the column sets of unique indexes matching the conflict target.
 	vector<unordered_set<column_t>> GetConflictTargetColumns(const ConflictInfo &conflict_info,
 	                                                         optional_idx table_generation = optional_idx()) const;

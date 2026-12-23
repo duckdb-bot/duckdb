@@ -191,7 +191,7 @@ SELECT k FROM ex WHERE v = 5;
 statement ok con_old
 COMMIT;
 
-# a DELETE of the older snapshot behind ADD COLUMN and CREATE INDEX finds its row
+# a DELETE of the older snapshot behind ADD COLUMN and CREATE INDEX finds its row, so it is refused
 statement ok
 CREATE TABLE da (k INTEGER, v BIGINT);
 
@@ -218,15 +218,15 @@ CREATE INDEX dac ON da(c);
 statement ok
 COMMIT;
 
-query I con_old
+statement error con_old
 DELETE FROM da WHERE v = 5;
 ----
-1
+<REGEX>:.*Transaction conflict.*delete from.*has been altered.*
 
 statement ok con_old
 ROLLBACK;
 
-# a DELETE of the older snapshot behind DROP COLUMN finds its row, and its commit is refused
+# a DELETE of the older snapshot behind DROP COLUMN finds its row, so it is refused
 statement ok
 CREATE TABLE de (a INTEGER, b INTEGER, c INTEGER);
 
@@ -253,15 +253,13 @@ CREATE INDEX dec ON de(c);
 statement ok
 COMMIT;
 
-query I con_old
+statement error con_old
 DELETE FROM de WHERE b = 10;
 ----
-1
+<REGEX>:.*Transaction conflict.*delete from.*has been altered.*
 
-statement error con_old
-COMMIT;
-----
-<REGEX>:.*another transaction has altered this table.*
+statement ok con_old
+ROLLBACK;
 
 # an UPDATE of the older snapshot finds its row and is refused as a write to an altered table
 statement ok

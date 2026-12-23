@@ -235,6 +235,17 @@ SELECT v.a, v.b, v.v::VARCHAR FROM read_csv('{TEMP_DIR}/nested_struct_members.cs
 3	r	3
 4	s	y
 
+# the UNION member of a line without a value is NULL, also next to a line that fails
+statement ok
+COPY (SELECT unnest(['1|{''u'': p, ''a'': 1}', '2|{''u'': q, ''a'': x}', '3|', '4|{''u'': r, ''a'': 4}'])) TO '{TEMP_DIR}/nested_struct_union.csv' (HEADER false, QUOTE '', DELIM '~');
+
+query IIIII
+SELECT id, v IS NULL, v.u IS NULL, union_tag(v.u), v.a FROM read_csv('{TEMP_DIR}/nested_struct_union.csv', columns = {'id': 'INTEGER', 'v': 'STRUCT(u UNION(t VARCHAR), a BIGINT)'}, header = false, auto_detect = false, delim = '|', quote = '', ignore_errors = true);
+----
+1	false	false	t	1
+3	true	true	NULL	NULL
+4	false	false	t	4
+
 # VARIANT values next to a line that fails stay what they were. The failed value is cast again alone, and the cast
 # to VARIANT leaves its result in a state that a second call with that state would change
 statement ok

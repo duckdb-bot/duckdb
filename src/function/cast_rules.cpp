@@ -2,6 +2,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/function/scalar/generic_common.hpp"
 
 namespace duckdb {
 
@@ -460,6 +461,13 @@ int64_t CastRules::ImplicitCast(const LogicalType &from, const LogicalType &to) 
 		}
 
 		return -1;
+	}
+	if (from.IsAggregateState()) {
+		// a state can only be cast to a state that it combines with
+		LogicalType combined_state;
+		if (!ExportAggregateFunction::TryCombineStateTypes(from, to, combined_state)) {
+			return -1;
+		}
 	}
 	if (from.id() == LogicalTypeId::LIST && to.id() == LogicalTypeId::LIST) {
 		// Lists can be cast if their child types can be cast

@@ -1,0 +1,132 @@
+# name: test/sql/aggregate/aggregate_state_export/aggregate_state_union_member.test
+# description: An aggregate state goes to the UNION member that holds states of the same aggregate
+# group: [aggregate_state_export]
+
+statement ok
+CREATE TEMPORARY TABLE docs AS SELECT range::INTEGER + 1 AS k, chr(97 + range::INTEGER) AS s FROM range(3);
+
+# the states of min and max have the same layout
+
+statement ok
+CREATE TEMPORARY TABLE states AS
+SELECT union_value(max_k := max(k) EXPORT_STATE) AS v FROM docs
+UNION ALL
+SELECT union_value(min_k := min(k) EXPORT_STATE) FROM docs;
+
+statement ok
+INSERT INTO states SELECT max(k + 10) EXPORT_STATE FROM docs;
+
+statement ok
+INSERT INTO states SELECT min(k + 20) EXPORT_STATE FROM docs;
+
+query III
+SELECT union_tag(v), finalize(v.max_k), finalize(v.min_k) FROM states ORDER BY ALL;
+----
+max_k	3	NULL
+max_k	13	NULL
+min_k	NULL	1
+min_k	NULL	21
+
+query I
+SELECT finalize(v.min_k) FROM states WHERE v = (SELECT min(k + 20) EXPORT_STATE FROM docs);
+----
+21
+
+statement ok
+UPDATE states SET v = (SELECT min(k + 40) EXPORT_STATE FROM docs) WHERE union_tag(v) = 'max_k';
+
+query III
+SELECT union_tag(v), finalize(v.max_k), finalize(v.min_k) FROM states ORDER BY ALL;
+----
+min_k	NULL	1
+min_k	NULL	21
+min_k	NULL	41
+min_k	NULL	41
+
+# no member has the type of these states
+
+statement error
+INSERT INTO states SELECT first(k) EXPORT_STATE FROM docs;
+----
+can't be implicitly cast to any of the union member types
+
+statement error
+INSERT INTO states SELECT max(k::BIGINT) EXPORT_STATE FROM docs;
+----
+can't be implicitly cast to any of the union member types
+
+statement error
+INSERT INTO states SELECT union_value(min_k := max(k) EXPORT_STATE) FROM docs;
+----
+Cannot cast an aggregate state to the state of a different aggregate
+
+# states in lists and structs
+
+statement ok
+CREATE TEMPORARY TABLE nested AS
+SELECT union_value(list_max := [max(k) EXPORT_STATE]) AS v FROM docs
+UNION ALL
+SELECT union_value(list_min := [min(k) EXPORT_STATE]) FROM docs
+UNION ALL
+SELECT union_value(struct_max := {'st': max(k) EXPORT_STATE}) FROM docs
+UNION ALL
+SELECT union_value(struct_min := {'st': min(k) EXPORT_STATE}) FROM docs;
+
+statement ok
+INSERT INTO nested SELECT [min(k + 10) EXPORT_STATE] FROM docs;
+
+statement ok
+INSERT INTO nested SELECT {'st': min(k + 20) EXPORT_STATE} FROM docs;
+
+query III
+SELECT union_tag(v), finalize(v.list_min[1]), finalize(v.struct_min.st) FROM nested ORDER BY ALL;
+----
+list_max	NULL	NULL
+list_min	1	NULL
+list_min	11	NULL
+struct_max	NULL	NULL
+struct_min	NULL	1
+struct_min	NULL	21
+
+# states of one aggregate with keys of different collations
+
+statement ok
+CREATE TEMPORARY TABLE keys AS
+SELECT union_value(nocase := arg_max(k, s COLLATE nocase) EXPORT_STATE) AS v FROM docs
+UNION ALL
+SELECT union_value(plain := arg_max(k, s) EXPORT_STATE) FROM docs;
+
+statement ok
+INSERT INTO keys SELECT arg_max(k + 10, s COLLATE nocase) EXPORT_STATE FROM docs;
+
+statement ok
+INSERT INTO keys SELECT arg_max(k + 20, s) EXPORT_STATE FROM docs;
+
+query III
+SELECT union_tag(v), finalize(v.nocase), finalize(v.plain) FROM keys ORDER BY ALL;
+----
+nocase	3	NULL
+nocase	13	NULL
+plain	NULL	3
+plain	NULL	23
+
+# a state in a list goes to the list and not to the array, also when the layout of the state holds a NULL type
+
+statement ok
+CREATE TEMPORARY TABLE null_states AS SELECT list(NULL) EXPORT_STATE AS st;
+
+statement ok
+CREATE TEMPORARY TABLE lists AS
+SELECT union_value(as_array := array_value(st)) AS v FROM null_states
+UNION ALL
+SELECT union_value(as_list := [st]) FROM null_states;
+
+statement ok
+INSERT INTO lists SELECT [st] FROM null_states;
+
+query I
+SELECT union_tag(v) FROM lists ORDER BY ALL;
+----
+as_array
+as_list
+as_list

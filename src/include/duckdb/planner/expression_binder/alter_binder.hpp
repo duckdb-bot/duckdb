@@ -21,16 +21,13 @@ public:
 	            LogicalType target_type);
 
 protected:
-	BindResult BindLambdaReference(LambdaRefExpression &expr, idx_t depth);
-	BindResult BindColumnReference(ColumnRefExpression &expr, idx_t depth);
-	BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth,
-	                          bool root_expression = false) override;
+	BindResult BindLambdaReference(const LambdaRefExpression &expr, idx_t depth);
+	BindResult BindColumnReference(const ColumnRefExpression &expr, idx_t depth);
+	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false) override;
+	BindResult BindLambdaFunction(const FunctionExpression &expr, ScalarFunctionCatalogEntry &function,
+	                              idx_t depth) override;
 
 	string UnsupportedAggregateMessage() override;
-
-private:
-	//! Replaces the columns of the table that a lambda function captured with references into the bound columns
-	void ReadCapturedColumns(Expression &expr);
 
 private:
 	TableCatalogEntry &table;

@@ -4,8 +4,8 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/table_binding.hpp"
 
 namespace duckdb {
@@ -17,14 +17,13 @@ AlterBinder::AlterBinder(Binder &binder, ClientContext &context, TableCatalogEnt
 	this->target_type = std::move(target_type);
 }
 
-BindResult AlterBinder::BindLambdaReference(LambdaRefExpression &expr, idx_t depth) {
+BindResult AlterBinder::BindLambdaReference(const LambdaRefExpression &expr, idx_t depth) {
 	D_ASSERT(lambda_bindings && expr.LambdaIndex() < lambda_bindings->size());
 	auto &lambda_ref = expr.Cast<LambdaRefExpression>();
 	return (*lambda_bindings)[expr.LambdaIndex()].Bind(lambda_ref, depth);
 }
 
-BindResult AlterBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
-	auto &expr = *expr_ptr;
+BindResult AlterBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::WINDOW:
 		return BindResult(BinderException::Unsupported(expr, "window functions are not allowed in alter statement"));
@@ -32,39 +31,31 @@ BindResult AlterBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, i
 		return BindResult(BinderException::Unsupported(expr, "cannot use subquery in alter statement"));
 	case ExpressionClass::COLUMN_REF:
 		return BindColumnReference(expr.Cast<ColumnRefExpression>(), depth);
-	default: {
-		auto result = ExpressionBinder::BindExpression(expr_ptr, depth);
-		if (!result.HasError() && !lambda_bindings) {
-			ReadCapturedColumns(*result.expression);
-		}
-		return result;
-	}
+	default:
+		return ExpressionBinder::BindExpression(expr, depth);
 	}
 }
 
-void AlterBinder::ReadCapturedColumns(Expression &expr) {
-	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-		return;
+BindResult AlterBinder::BindLambdaFunction(const FunctionExpression &expr, ScalarFunctionCatalogEntry &function,
+                                           idx_t depth) {
+	auto result = ExpressionBinder::BindLambdaFunction(expr, function, depth);
+	if (!result.HasError() && !lambda_bindings) {
+		// The columns that the outermost lambda captured are read from the table again
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    result.expression, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &child) {
+			    D_ASSERT(column.Binding().table_index == table_index);
+			    child = make_uniq<BoundReferenceExpression>(column.GetAlias(), column.GetReturnType(),
+			                                                column.Binding().column_index.GetIndex());
+		    });
 	}
-	// The columns that the outermost lambda captured are read from the table again
-	for (auto &child : expr.Cast<BoundFunctionExpression>().GetChildrenMutable()) {
-		if (child->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			continue;
-		}
-		auto &column = child->Cast<BoundColumnRefExpression>();
-		if (column.Binding().table_index != table_index) {
-			continue;
-		}
-		child = make_uniq<BoundReferenceExpression>(column.GetAlias(), column.GetReturnType(),
-		                                            column.Binding().column_index.GetIndex());
-	}
+	return result;
 }
 
 string AlterBinder::UnsupportedAggregateMessage() {
 	return "aggregate functions are not allowed in alter statement";
 }
 
-BindResult AlterBinder::BindColumnReference(ColumnRefExpression &col_ref, idx_t depth) {
+BindResult AlterBinder::BindColumnReference(const ColumnRefExpression &col_ref, idx_t depth) {
 	const bool is_table_column = table_qualified;
 	table_qualified = false;
 	if (col_ref.IsQualified()) {

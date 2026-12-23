@@ -1,10 +1,13 @@
 #include "catch.hpp"
+#include "duckdb/common/file_system.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/execution/operator/helper/physical_set.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/main/user_settings.hpp"
+#include "duckdb/main/generated_setting_info.hpp"
 #include "duckdb/common/types/interval.hpp"
 
 #include <set>
@@ -13,6 +16,19 @@
 #include <cmath>
 
 using namespace duckdb;
+
+TEST_CASE("Generic setting indexes are unique and in range", "[api][settings]") {
+	std::set<idx_t> indexes;
+	for (const auto &option : DBConfig::GetOptions()) {
+		if (!option.setting_idx.IsValid()) {
+			continue;
+		}
+		auto index = option.setting_idx.GetIndex();
+		INFO(option.name);
+		REQUIRE(index < GeneratedSettingInfo::MaxSettingIndex);
+		REQUIRE(indexes.insert(index).second);
+	}
+}
 
 TEST_CASE("User settings report changes without treating unset values as NULL", "[api][settings]") {
 	UserSettingsMap settings;
@@ -462,14 +478,10 @@ TEST_CASE("Test allowed options", "[api]") {
 		option = "disabled_log_types";
 	}
 
-	try {
-		DBConfig config(config_dict, false);
-	} catch (std::exception &ex) {
-		ErrorData error_data(ex);
-		REQUIRE(error_data.Type() == ExceptionType::INVALID_INPUT);
-		REQUIRE(error_data.RawMessage() ==
-		        StringUtil::Format("Cannot change/set %s before the database is started", option));
-	}
+	REQUIRE_THROWS_MATCHES(DBConfig(config_dict, false), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT,
+	                                        Catch::Equals(StringUtil::Format(
+	                                            "Cannot change/set %s before the database is started", option))));
 }
 
 TEST_CASE("Test user_agent", "[api]") {

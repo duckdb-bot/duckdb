@@ -152,7 +152,7 @@ SELECT count(*), sum(v), sum(c) FROM q;
 ----
 100	4950	700
 
-# a table without a unique index of its own, a DELETE of an older snapshot conflicts at its commit
+# a table without a unique index of its own, a DELETE of an older snapshot is refused as well
 statement ok
 CREATE TABLE n (k INTEGER, v INTEGER);
 
@@ -179,13 +179,13 @@ CREATE UNIQUE INDEX nc ON n(c);
 statement ok
 COMMIT;
 
-statement ok con_del
-DELETE FROM n WHERE v = 5;
-
 statement error con_del
-COMMIT;
+DELETE FROM n WHERE v = 5;
 ----
-<REGEX>:.*altered.*
+<REGEX>:.*Transaction conflict.*delete from.*has been altered.*
+
+statement ok con_del
+ROLLBACK;
 
 query I
 SELECT count(*) FROM n;

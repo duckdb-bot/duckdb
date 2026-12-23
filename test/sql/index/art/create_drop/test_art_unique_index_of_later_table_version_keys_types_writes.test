@@ -285,7 +285,7 @@ CREATE INDEX udc ON ud(c);
 statement ok
 COMMIT;
 
-# an update in place is refused as an update, an index update would be refused as an insert
+# an update in place is refused as an update, an index update would be refused as a delete
 statement error con_old
 UPDATE ud SET b = 10 WHERE a = 1;
 ----
@@ -406,7 +406,7 @@ SELECT count(*), sum(v), sum(c) FROM q;
 ----
 100	4950	700
 
-# a DELETE behind a dropped column passes and conflicts at its commit
+# a DELETE behind a dropped column is refused as well
 statement ok
 CREATE TABLE dd (a INTEGER, b INTEGER, c INTEGER);
 
@@ -433,13 +433,13 @@ CREATE UNIQUE INDEX ddc ON dd(c);
 statement ok
 COMMIT;
 
-statement ok con_del
-DELETE FROM dd WHERE a = 1;
-
 statement error con_del
-COMMIT;
+DELETE FROM dd WHERE a = 1;
 ----
-<REGEX>:.*another transaction has altered this table.*
+<REGEX>:.*Transaction conflict.*delete from.*has been altered.*
+
+statement ok con_del
+ROLLBACK;
 
 query II
 SELECT * FROM dd ORDER BY a;

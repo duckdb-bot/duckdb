@@ -106,6 +106,8 @@ public:
 	void WriteSetTable(const QualifiedName &table);
 
 	void WriteAlter(CatalogEntry &entry, const AlterInfo &info);
+	//! Writes values of the column that the next ALTER adds or changes
+	void WriteAlterValues(DataChunk &chunk, bool for_all_rows);
 
 	void WriteInsert(DataChunk &chunk);
 	void WriteRowGroupData(const PersistentCollectionData &data);

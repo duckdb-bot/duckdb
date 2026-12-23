@@ -750,6 +750,41 @@ void RowGroupCollection::ScanRange(idx_t row_start, idx_t count,
 	}
 }
 
+void RowGroupCollection::ScanColumn(PhysicalIndex column, idx_t count,
+                                    const std::function<void(DataChunk &chunk)> &function) {
+	auto &attached = GetAttached();
+	auto &context = attached.GetContext();
+	auto &type = types[column.index];
+	TransactionData transaction(MAX_TRANSACTION_ID, DuckTransactionManager::Get(attached).LowestVisibilityBound());
+	TableScanOptions scan_options;
+	scan_options.scan_transaction = &transaction;
+	ColumnScanState scan_state(nullptr, context);
+	scan_state.Initialize(context, type, StorageIndex(column.index), &scan_options);
+
+	DataChunk chunk;
+	chunk.Initialize(GetAllocator(), {type});
+	auto row_groups = GetRowGroups();
+	for (auto &node : row_groups->SegmentNodes()) {
+		auto &row_group = node.GetNode();
+		auto &column_data = row_group.GetRawColumnData(column.index);
+		const auto row_group_count = MinValue<idx_t>(row_group.count, count);
+		if (row_group_count > 0) {
+			column_data.InitializeScanWithOffset(scan_state, 0);
+		}
+		for (idx_t scanned = 0; scanned < row_group_count; scanned += chunk.size()) {
+			chunk.Reset();
+			const auto scan_count = MinValue<idx_t>(row_group_count - scanned, STANDARD_VECTOR_SIZE);
+			column_data.ScanCount(scan_state, chunk.data[0], scan_count);
+			chunk.SetChildCardinality(scan_count);
+			function(chunk);
+		}
+		count -= row_group_count;
+	}
+	if (count > 0) {
+		throw InternalException("RowGroupCollection::ScanColumn: %llu rows are missing", count);
+	}
+}
+
 bool RowGroupCollection::CanFetch(TransactionData transaction, const row_t row_id) {
 	auto row_groups = GetRowGroups();
 	optional_ptr<SegmentNode<RowGroup>> row_group;

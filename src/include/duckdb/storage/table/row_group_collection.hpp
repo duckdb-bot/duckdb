@@ -136,6 +136,8 @@ public:
 	//! Scans every column of the physical rows in [row_start, row_start + count) without vector alignment.
 	//! Ignores insert/delete visibility and reads committed updates using the lowest visibility bound.
 	void ScanRange(idx_t row_start, idx_t count, const std::function<void(DataChunk &chunk)> &function);
+	//! Scans one column of the first count physical rows, with the visibility of ScanRange.
+	void ScanColumn(PhysicalIndex column, idx_t count, const std::function<void(DataChunk &chunk)> &function);
 
 	//! Returns true, if the row group can fetch the row id for the transaction.
 	bool CanFetch(TransactionData, const row_t row_id);

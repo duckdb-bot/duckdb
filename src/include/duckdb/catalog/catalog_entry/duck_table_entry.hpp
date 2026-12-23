@@ -55,6 +55,11 @@ public:
 	//! Returns the backing index OIDs of UNIQUE constraints that are not in prev_table.
 	vector<idx_t> GetAddedUniqueIndexOids(const DuckTableEntry &prev_table) const;
 
+	//! Scans the values that the ALTER that created this entry computed, or one row if it is the same for all rows
+	void ScanLoggedValues(const std::function<void(DataChunk &chunk, bool for_all_rows)> &function) const;
+	//! The estimated size of these values
+	idx_t GetLoggedValuesSize() const;
+
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override;
 
 	vector<ColumnSegmentInfo>
@@ -105,6 +110,7 @@ private:
 	void UpdateConstraintsOnColumnDrop(const LogicalIndex &removed_index, const vector<LogicalIndex> &adjusted_indices,
 	                                   const RemoveColumnInfo &info, CreateTableInfo &create_info,
 	                                   const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool is_generated);
+	void SetLoggedColumn(PhysicalIndex column, bool is_constant);
 
 protected:
 	//! A list of columns that are part of this table
@@ -117,5 +123,9 @@ private:
 	shared_ptr<CatalogSet> triggers;
 	//! Manages dependencies of the individual columns of the table
 	ColumnDependencyManager column_dependency_manager;
+	//! The column that the ALTER that created this entry computed, its rows at that time, and whether all are equal
+	optional_idx logged_column;
+	idx_t logged_rows = 0;
+	bool logged_constant = false;
 };
 } // namespace duckdb

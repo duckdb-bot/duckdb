@@ -188,15 +188,6 @@ void UndoBuffer::WriteToWAL(WriteAheadLog &wal, optional_ptr<StorageCommitState>
 	IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) { state.CommitEntry(type, data); });
 }
 
-void UndoBuffer::ScanDeletes(const std::function<void(DeleteInfo &info)> &callback) {
-	UndoBuffer::IteratorState iterator_state;
-	IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) {
-		if (type == UndoFlags::DELETE_TUPLE) {
-			callback(*reinterpret_cast<DeleteInfo *>(data));
-		}
-	});
-}
-
 void UndoBuffer::Commit(UndoBuffer::IteratorState &iterator_state, CommitInfo &info) {
 	// No undo entries are allocated after this
 	allocator.ReleaseHeadPin();
@@ -217,7 +208,7 @@ void UndoBuffer::RevertCommit(UndoBuffer::IteratorState &end_state, transaction_
 void UndoBuffer::Rollback() {
 	allocator.ReleaseHeadPin();
 	// rollback needs to be performed in reverse
-	RollbackState state(transaction);
+	RollbackState state;
 	ReverseIterateEntries([&](UndoFlags type, data_ptr_t data) { state.RollbackEntry(type, data); });
 }
 } // namespace duckdb

@@ -290,7 +290,8 @@ void BoundIndex::ApplyBufferedReplays(const vector<LogicalType> &table_types, Bu
 				current_row += rows_to_process;
 				continue;
 			}
-			if (replay_range.type == BufferedIndexReplay::TRY_DEL_ENTRY) {
+			// an index type without delta indexes may only implement Delete
+			if (replay_range.type == BufferedIndexReplay::TRY_DEL_ENTRY && SupportsDeltaIndexes()) {
 				TryDelete(table_chunk, row_ids);
 			} else {
 				Delete(table_chunk, row_ids);

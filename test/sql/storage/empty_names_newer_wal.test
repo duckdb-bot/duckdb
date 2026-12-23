@@ -1,0 +1,59 @@
+# name: test/sql/storage/empty_names_newer_wal.test
+# description: Tables with empty names that a session at storage version v2.1.0 left in the write-ahead log of a v2.0.0 file are read back
+# group: [storage]
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_newer_wal.db' AS old (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+CREATE TABLE old.keep AS SELECT 42 AS x
+
+statement ok
+DETACH old
+
+# attached at v2.1.0 the file takes such tables, and it stays a v2.0.0 file until it is checkpointed
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_newer_wal.db' AS old (STORAGE_VERSION 'v2.1.0')
+
+statement ok
+CREATE TABLE old.checked (i INTEGER CHECK (i <> {'': 1}['']))
+
+# the replay of an ALTER binds the CHECK constraint of the table again
+statement ok
+CREATE TABLE old.altered (s STRUCT(b INTEGER, "" INTEGER), i INTEGER, CHECK (s[''] > 0))
+
+statement ok
+ALTER TABLE old.altered RENAME COLUMN i TO j
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_newer_wal.db' AS old
+
+query I
+SELECT x FROM old.keep
+----
+42
+
+statement error
+INSERT INTO old.checked VALUES (1)
+----
+CHECK constraint failed
+
+statement error
+INSERT INTO old.altered (s, j) VALUES ({'b': 1, '': 0}, 1)
+----
+CHECK constraint failed
+
+# the file is at v2.0.0 again, so a new table with an empty name is refused
+statement error
+CREATE TABLE old.n (i INTEGER CHECK (i <> {'': 1}['']))
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0

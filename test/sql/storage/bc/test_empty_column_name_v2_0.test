@@ -1,14 +1,27 @@
 # name: test/sql/storage/bc/test_empty_column_name_v2_0.test
-# description: A file in which v2.0 stored expressions that name an empty column can be attached and replayed
+# description: A file whose tables v2.0 stored with empty column names in their expressions is attached, used and checkpointed, while a new expression with such a name stays refused
 # group: [bc]
 
-# data/storage/empty_column_name_v2_0_0.db.gz was written by DuckDB 2.0.1 at storage version v2.0.0. That release
-# takes an empty string literal as the new name of a column and as a lambda parameter, so the file holds a CHECK
-# constraint and a generated column over a column that was renamed to an empty name, and two views and a macro
-# whose lambda parameter has an empty name. The CHECK constraints of two more tables have an empty qualifier, one
-# after the table was renamed to an empty name, one after its STRUCT column was
+# The databases are written with a vector size of 2048.
 require vector_size 2048
 
+# data/storage/empty_column_name_v2_0_0.db.gz was written by DuckDB 2.0.1 at storage version v2.0.0 with:
+#   CREATE TABLE keep AS SELECT 42 AS x;
+#   CREATE TABLE d (a INTEGER, l INTEGER[] DEFAULT list_transform([1, 2], lambda '': 42), c INTEGER[] DEFAULT [7 FOR '' IN [1, 2]]);
+#   CREATE TABLE f (l INTEGER[] CHECK (len(list_filter(l, lambda '': true)) > 1));
+#   CREATE MACRO keep_one(x) AS 1;
+#   CREATE TABLE s (a INTEGER, b INTEGER DEFAULT keep_one(COLUMNS(* EXCLUDE (''))), c INTEGER DEFAULT keep_one((SELECT 1 FROM (SELECT 1) AS q(''))));
+#   CREATE VIEW v AS SELECT list_transform([1, 2], lambda '': 42) AS l;
+#   CREATE TABLE t (a INTEGER, b INTEGER CHECK (b > 0));
+#   INSERT INTO t VALUES (1, 2);
+#   ALTER TABLE t RENAME COLUMN b TO '';
+#   CREATE TABLE g (a INTEGER, b INTEGER, c INTEGER GENERATED ALWAYS AS (b + 1));
+#   INSERT INTO g VALUES (1, 2);
+#   ALTER TABLE g RENAME COLUMN b TO '';
+#   CHECKPOINT;
+# That release takes an empty string literal as a column name and as a lambda parameter, which is stored as a column
+# reference. The name of a column itself is left out of the file when it is empty, which is a different matter: the
+# tables t and g are loaded and written back here, but not read
 unzip data/storage/empty_column_name_v2_0_0.db.gz {TEST_DIR}/empty_column_name.db
 
 # the file is first attached read-only, as the release wrote it
@@ -20,22 +33,61 @@ SELECT x FROM old.keep
 ----
 42
 
-query II
-SELECT * FROM old.t AS r(a, b)
-----
-1	2
-
-# the lambda parameters of the views and of the macro keep their empty name
-query II
-SELECT view_name, sql FROM duckdb_views() WHERE database_name = 'old' AND NOT internal ORDER BY ALL
-----
-v	CREATE VIEW v AS SELECT list_transform(list_value(1, 2), (lambda "": 42)) AS l;
-vc	CREATE VIEW vc AS SELECT list_apply(list_value(1, 2), (lambda "": 42)) AS l;
-
 query I
-SELECT macro_definition FROM duckdb_functions() WHERE database_name = 'old' AND function_name = 'm'
+SELECT l FROM old.v
 ----
-list_transform(l, (lambda "": 42))
+[42, 42]
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/empty_column_name.db' AS old
+
+# the stored defaults and the CHECK constraint are in effect
+statement ok
+INSERT INTO old.d (a) VALUES (1)
+
+query III
+SELECT a, l, c FROM old.d
+----
+1	[42, 42]	[7, 7]
+
+statement ok
+INSERT INTO old.s (a) VALUES (1)
+
+query III
+SELECT a, b, c FROM old.s
+----
+1	1	1
+
+statement ok
+INSERT INTO old.f VALUES ([1, 2])
+
+statement error
+INSERT INTO old.f VALUES ([1])
+----
+CHECK constraint failed
+
+# a new expression with an empty name is refused in this file as in any other of its storage version
+statement error
+CREATE TABLE old.n (l INTEGER[] DEFAULT list_transform([1, 2], lambda '': 42))
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE old.d ALTER COLUMN l SET DEFAULT list_transform([1, 2], lambda '': 42)
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE TABLE old.n ("" INTEGER, g INTEGER GENERATED ALWAYS AS ("" + 1))
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# a checkpoint writes the expressions back, and the file is attached again
+statement ok
+CHECKPOINT old
 
 statement ok
 DETACH old
@@ -48,83 +100,36 @@ SELECT x FROM old.keep
 ----
 42
 
-# the table with the CHECK constraint and the one with the generated column
-query II
-SELECT * FROM old.t AS r(a, b)
-----
-1	2
+statement ok
+INSERT INTO old.d (a) VALUES (2)
 
 query III
-SELECT * FROM old.g AS r(a, b, c)
+SELECT a, l, c FROM old.d ORDER BY a
 ----
-1	2	3
+1	[42, 42]	[7, 7]
+2	[42, 42]	[7, 7]
 
-# the CHECK constraints with an empty qualifier
-query I
-SELECT sql FROM duckdb_tables() WHERE database_name = 'old' AND table_name IN ('', 'sc') ORDER BY ALL
+statement error
+INSERT INTO old.f VALUES ([1])
 ----
-CREATE TABLE ""(a INTEGER, b INTEGER, CHECK(("".b > "".a)));
-CREATE TABLE sc("" STRUCT(x INTEGER), CHECK(("".x > 0)));
-
-query I
-SELECT * FROM old.sc AS r(s)
-----
-{'x': 5}
-
-query I
-SELECT view_name FROM duckdb_views() WHERE database_name = 'old' AND NOT internal ORDER BY ALL
-----
-v
-vc
-
-query I
-SELECT function_name FROM duckdb_functions() WHERE database_name = 'old' AND function_name = 'm'
-----
-m
-
-# a checkpoint writes the expressions back, and the file is attached again
-statement ok
-CREATE TABLE old.unrelated (i INTEGER)
-
-statement ok
-CHECKPOINT old
-
-statement ok
-DETACH old
-
-statement ok
-ATTACH '{TEST_DIR}/empty_column_name.db' AS old
-
-query III
-SELECT * FROM old.g AS r(a, b, c)
-----
-1	2	3
-
-query I
-SELECT sql FROM duckdb_tables() WHERE database_name = 'old' AND table_name IN ('', 'sc') ORDER BY ALL
-----
-CREATE TABLE ""(a INTEGER, b INTEGER, CHECK(("".b > "".a)));
-CREATE TABLE sc("" STRUCT(x INTEGER), CHECK(("".x > 0)));
-
-query II
-SELECT view_name, sql FROM duckdb_views() WHERE database_name = 'old' AND NOT internal ORDER BY ALL
-----
-v	CREATE VIEW v AS SELECT list_transform(list_value(1, 2), (lambda "": 42)) AS l;
-vc	CREATE VIEW vc AS SELECT list_apply(list_value(1, 2), (lambda "": 42)) AS l;
-
-query I
-SELECT macro_definition FROM duckdb_functions() WHERE database_name = 'old' AND function_name = 'm'
-----
-list_transform(l, (lambda "": 42))
+CHECK constraint failed
 
 statement ok
 DETACH old
 
 # data/storage/empty_column_name_wal_v2_0_0.db.gz and .db.wal.gz were written by DuckDB 2.0.1 as well. The file was
-# checkpointed with the row 42 in keep, the write-ahead log holds an INSERT of 1, a view whose lambda parameter has
-# an empty name, an INSERT of 43, a table with a CHECK constraint whose column is renamed to an empty name, a
-# table with a qualified CHECK constraint that is renamed to an empty name, and a table that is created last
-
+# checkpointed after
+#   CREATE TABLE keep AS SELECT 42 AS x;
+#   CREATE TABLE e (a INTEGER, l INTEGER[]);
+# and only the write-ahead log holds
+#   INSERT INTO keep VALUES (1);
+#   CREATE TABLE d (a INTEGER, l INTEGER[] DEFAULT list_transform([1, 2], lambda '': 42));
+#   ALTER TABLE e ALTER COLUMN l SET DEFAULT list_transform([1, 2], lambda '': 7);
+#   CREATE TABLE t (a INTEGER, b INTEGER CHECK (b > 0));
+#   INSERT INTO t VALUES (1, 2);
+#   ALTER TABLE t RENAME COLUMN b TO '';
+#   INSERT INTO keep VALUES (43);
+#   CREATE TABLE later AS SELECT 1 AS z;
 unzip data/storage/empty_column_name_wal_v2_0_0.db.gz {TEST_DIR}/empty_column_name_wal.db
 
 unzip data/storage/empty_column_name_wal_v2_0_0.db.wal.gz {TEST_DIR}/empty_column_name_wal.db.wal
@@ -141,9 +146,9 @@ SELECT x FROM wal.keep ORDER BY x
 43
 
 query I
-SELECT sql FROM duckdb_views() WHERE database_name = 'wal' AND NOT internal
+SELECT z FROM wal.later
 ----
-CREATE VIEW v AS SELECT list_transform(list_value(1, 2), (lambda "": 42)) AS l;
+1
 
 statement ok
 DETACH wal
@@ -151,34 +156,18 @@ DETACH wal
 statement ok
 ATTACH '{TEST_DIR}/empty_column_name_wal.db' AS wal
 
-# every commit of the log is replayed
-query I
-SELECT x FROM wal.keep ORDER BY x
-----
-1
-42
-43
+statement ok
+INSERT INTO wal.d (a) VALUES (1)
 
-query I
-SELECT z FROM wal.later
-----
-1
+statement ok
+INSERT INTO wal.e (a) VALUES (1)
 
 query II
-SELECT * FROM wal.t AS r(a, b)
+SELECT d.l, e.l FROM wal.d, wal.e
 ----
-1	2
+[42, 42]	[7, 7]
 
-query I
-SELECT sql FROM duckdb_tables() WHERE database_name = 'wal' AND table_name = ''
-----
-CREATE TABLE ""(a INTEGER, b INTEGER, CHECK(("".b > "".a)));
-
-query I
-SELECT view_name FROM duckdb_views() WHERE database_name = 'wal' AND NOT internal
-----
-v
-
+# the checkpoint moves what the log held into the file, which is attached again
 statement ok
 CHECKPOINT wal
 
@@ -188,19 +177,18 @@ DETACH wal
 statement ok
 ATTACH '{TEST_DIR}/empty_column_name_wal.db' AS wal
 
-query II
-SELECT * FROM wal.t AS r(a, b)
-----
-1	2
-
-query I
-SELECT sql FROM duckdb_tables() WHERE database_name = 'wal' AND table_name = ''
-----
-CREATE TABLE ""(a INTEGER, b INTEGER, CHECK(("".b > "".a)));
-
 query I
 SELECT x FROM wal.keep ORDER BY x
 ----
 1
 42
 43
+
+statement ok
+INSERT INTO wal.e (a) VALUES (2)
+
+query II
+SELECT a, l FROM wal.e ORDER BY a
+----
+1	[7, 7]
+2	[7, 7]

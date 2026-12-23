@@ -332,6 +332,7 @@ void BuiltinFunctions::Initialize() {
 	RegisterSQLiteFunctions();
 	RegisterReadFunctions();
 	RegisterTableFunctions();
+	RegisterAutocompleteFunctions();
 	RegisterArrowFunctions();
 
 	RegisterPragmaFunctions();
@@ -341,6 +342,8 @@ void BuiltinFunctions::Initialize() {
 	RegisterCollations();
 
 	RegisterEncodingFunctions();
+
+	RegisterFileCompressionFunctions();
 
 	RegisterExtensionOverloads();
 }

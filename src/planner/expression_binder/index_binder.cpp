@@ -465,6 +465,10 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 		                                "extension that provides this index type before table %s can be modified.",
 		                                unbound_index.GetTableName(), index_type_name, unbound_index.GetTableName());
 	}
+	if (!index_type->create_instance) {
+		throw NotImplementedException("Cannot bind index %s, index type \"%s\" does not support creating indexes",
+		                              unbound_index.GetTableName(), index_type_name);
+	}
 
 	auto &create_info = unbound_index.GetCreateInfo();
 	auto &storage_info = unbound_index.GetStorageInfo();
@@ -481,9 +485,8 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 		IndexKeyBindingScope scope(keys, binding);
 		KeyDecimalWidthScope key_width(binder, binding.version);
 		for (auto &expr : parsed_expressions) {
-			auto copy = expr->Copy();
 			properties.always_require_rebind = false;
-			unbound_expressions.push_back(Bind(copy));
+			unbound_expressions.push_back(Bind(*expr));
 			// Stored keys must satisfy the same requirements as newly created keys.
 			ErrorData error;
 			if (!IsValidIndexExpression(binder, *unbound_expressions.back(), error)) {
@@ -512,7 +515,7 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 
 	CreateIndexInput input(context, unbound_index.table_io_manager, unbound_index.db, create_info.constraint_type,
 	                       create_info.GetIndexName(), create_info.column_ids, unbound_expressions, storage_info,
-	                       create_info.options);
+	                       create_info.options, index_type->index_info);
 
 	return index_type->create_instance(input);
 }
@@ -661,33 +664,31 @@ static bool NamesRow(ColumnQualifier &qualifier, const ParsedExpression &expr) {
 	unique_ptr<ParsedExpression> row;
 	try {
 		if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
-			auto call = expr.Copy();
-			auto &function = call->Cast<FunctionExpression>();
+			auto &function = expr.Cast<FunctionExpression>();
 			if (ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
 				// the binder does not resolve the qualifier of such a call
 				return false;
 			}
-			auto &qualified_name = expr.Cast<FunctionExpression>().GetQualifiedName();
+			unique_ptr<FunctionExpression> qualified;
+			qualifier.QualifyFunction(function, qualified);
+			if (!qualified || qualified->GetArguments().size() != function.GetArguments().size() + 1) {
+				// the qualifier is no value that the function is called on
+				return false;
+			}
+			value = std::move(qualified->GetArgumentsMutable()[0].GetExpressionMutable());
+			auto &qualified_name = function.GetQualifiedName();
 			vector<Identifier> names;
 			if (!qualified_name.Catalog().empty()) {
 				names.push_back(qualified_name.Catalog());
 			}
 			names.push_back(qualified_name.Schema());
-			const auto argument_count = function.GetArguments().size();
-			qualifier.QualifyFunction(function);
-			if (function.GetArguments().size() != argument_count + 1) {
-				// the qualifier is no value that the function is called on
-				return false;
-			}
-			value = std::move(function.GetArgumentsMutable()[0].GetExpressionMutable());
 			ColumnRefExpression name(std::move(names));
 			row = qualifier.CreateStructPack(name);
 		} else {
+			auto &name = expr.Cast<ColumnRefExpression>();
 			ErrorData error;
-			auto name = expr.Copy();
-			value = qualifier.QualifyColumnName(name->Cast<ColumnRefExpression>(), error);
-			auto table_name = expr.Copy();
-			row = qualifier.CreateStructPack(table_name->Cast<ColumnRefExpression>());
+			value = qualifier.QualifyColumnName(name, error);
+			row = qualifier.CreateStructPack(name);
 		}
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
@@ -754,9 +755,8 @@ IndexBinder::KeyCopy IndexBinder::BindKeyCopy(Binder &key_binder, const ParsedEx
 	properties.always_require_rebind = false;
 	IndexKeyBindingScope scope(index_binder.keys, binding);
 	KeyDecimalWidthScope key_width(key_binder, binding.version);
-	auto copy = key.Copy();
 	try {
-		result.bound = index_binder.Bind(copy);
+		result.bound = index_binder.Bind(key);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		switch (error.Type()) {
@@ -929,7 +929,7 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 		KeyDecimalWidthScope key_width(binder, key_version);
 		for (auto &expr : create_index_info->expressions) {
 			properties.always_require_rebind = false;
-			expressions.push_back(Bind(expr));
+			expressions.push_back(Bind(*expr));
 			ErrorData error;
 			if (!IsValidIndexExpression(binder, *expressions.back(), error)) {
 				error.Throw();
@@ -955,8 +955,7 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	return std::move(result);
 }
 
-BindResult IndexBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
-	auto &expr = *expr_ptr;
+BindResult IndexBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	const bool legacy_keys = keys && KeysPredateWideDecimals(keys->version);
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::WINDOW:
@@ -982,7 +981,7 @@ BindResult IndexBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, i
 		Binder &binder;
 		bool previous;
 	} scope(binder);
-	auto result = ExpressionBinder::BindExpression(expr_ptr, depth);
+	auto result = ExpressionBinder::BindExpression(expr, depth);
 	if (legacy_keys && !result.HasError()) {
 		// the casts this node adds are bound now: an enclosing function folds a constant node to its value
 		BindLegacyCasts(result.expression);
@@ -990,7 +989,7 @@ BindResult IndexBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, i
 	return result;
 }
 
-BindResult IndexBinder::BindLegacyConstant(ConstantExpression &expr) {
+BindResult IndexBinder::BindLegacyConstant(const ConstantExpression &expr) {
 	// those engines bind a literal wider than 38 digits to a DOUBLE, the stored keys hold that value
 	return BindResult(make_uniq<BoundConstantExpression>(expr.GetLiteral().ToValue(Decimal::MAX_WIDTH_INT128)));
 }

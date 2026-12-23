@@ -1618,8 +1618,8 @@ optional_ptr<CatalogEntry> DuckTableEntry::CreateTrigger(CatalogTransaction tran
 	}
 	auto &attached = catalog.GetAttached();
 	if (attached.HasStorageManager()) {
-		// the action of a trigger is written to the catalog
-		attached.GetStorageManager().CheckStoredEntryIsSupported(*trigger->GetInfo());
+		// checked after the IF NOT EXISTS above, which stores nothing, and before the entry to replace is dropped
+		attached.GetStorageManager().CheckMatchRecognizeIsSupported(info);
 	}
 	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		auto old_entry = triggers->GetEntry(transaction, entry_name);

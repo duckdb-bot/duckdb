@@ -82,10 +82,10 @@ public:
 
 	//! Get the catalog set for the specified type
 	CatalogSet &GetCatalogSet(CatalogType type);
-	//! Whether a CREATE ... IF NOT EXISTS finds the entry and leaves it as it is
-	bool IgnoredOnConflict(CatalogTransaction transaction, CreateInfo &info, const Identifier &name);
 
 private:
+	//! Throws when the view or macro to create holds a MATCH_RECOGNIZE that the storage version cannot store
+	void CheckMatchRecognizeIsSupported(CatalogTransaction transaction, const CreateInfo &info, const Identifier &name);
 	//! Drop an entry and remove the foreign key references to it from its referenced tables
 	bool DropEntryInternal(CatalogTransaction transaction, CatalogEntry &entry, const Identifier &name, bool cascade,
 	                       bool allow_drop_internal);

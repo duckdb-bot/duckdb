@@ -68,7 +68,7 @@ CREATE VIEW old_db.v AS SELECT x FROM old_db.t UNION ALL
 ----
 MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
 
-# also where a walk over the query does not look, the keys of a CTE and the query argument of a table function
+# also in the keys of a CTE and in the query argument of a table function
 statement error
 CREATE VIEW old_db.v AS WITH c(x) USING KEY ((
     SELECT count(*) FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10)

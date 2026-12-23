@@ -3,8 +3,6 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/enums/checkpoint_abort.hpp"
 #include "duckdb/common/file_system.hpp"
-#include "duckdb/common/serializer/binary_serializer.hpp"
-#include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -747,30 +745,35 @@ void StorageManager::CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo 
 	}
 }
 
-//! Calls the callback for every query node of the query that the view, macro or trigger to create stores
-static void EnumerateStoredQueryNodes(const CreateInfo &info, const std::function<void(QueryNode &)> &callback) {
+//! Calls the callbacks for every query node and every table reference of the query that the view, macro or trigger to
+//! create stores
+static void EnumerateStoredQueryNodes(
+    const CreateInfo &info, const std::function<void(QueryNode &)> &callback,
+    const std::function<void(TableRef &)> &ref_callback = [](TableRef &) {}) {
 	switch (info.type) {
 	case CatalogType::VIEW_ENTRY: {
 		auto &view = info.Cast<CreateViewInfo>();
 		if (view.query) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node, callback);
+			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node, callback, ref_callback);
 		}
 		break;
 	}
 	case CatalogType::MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<ScalarMacroFunction>().expression, callback);
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<ScalarMacroFunction>().expression, callback,
+			                                              ref_callback);
 		}
 		break;
 	case CatalogType::TABLE_MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<TableMacroFunction>().query_node, callback);
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<TableMacroFunction>().query_node, callback,
+			                                              ref_callback);
 		}
 		break;
 	case CatalogType::TRIGGER_ENTRY: {
 		auto &trigger = info.Cast<CreateTriggerInfo>();
 		if (trigger.trigger_action) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*trigger.trigger_action, callback);
+			ParsedExpressionIterator::EnumerateQueryNodes(*trigger.trigger_action, callback, ref_callback);
 		}
 		break;
 	}
@@ -807,20 +810,20 @@ void StorageManager::CheckScopedMacrosAreSupported(const CreateInfo &info) const
 	});
 }
 
-void StorageManager::CheckStoredEntryIsSupported(const CreateInfo &info) const {
-	if (InMemory() || !IsLoaded() || GetStorageVersion() >= StorageVersion::V2_1_0) {
+void StorageManager::CheckMatchRecognizeIsSupported(const CreateInfo &info) const {
+	// the entries of the database itself are created while it loads, and an in-memory database stores nothing
+	if (info.temporary || !load_complete || InMemory() || GetStorageVersion() >= MATCH_RECOGNIZE_VERSION_ADDED) {
 		return;
 	}
-	// serialize the entry as the WAL and the checkpoint will, with those clauses refused
-	// a walk over the query would miss what the walker does not visit
-	MemoryStream stream(Allocator::Get(db));
-	SerializationOptions options(db);
-	options.refuse_unreadable_clauses = true;
-	try {
-		BinarySerializer::Serialize(info, stream, options);
-	} catch (SerializationException &) {
-		// what this storage version cannot hold for another reason fails when the entry is written, as before
-	}
+	EnumerateStoredQueryNodes(
+	    info, [](QueryNode &) {},
+	    [](TableRef &ref) {
+		    if (ref.type == TableReferenceType::MATCH_RECOGNIZE) {
+			    throw InvalidInputException(
+			        "MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher.\n"
+			        "Use an in-memory database, ATTACH with (STORAGE_VERSION 'v2.1.0'), or a temporary view or macro");
+		    }
+	    });
 }
 
 bool StorageManager::HasWAL() const {

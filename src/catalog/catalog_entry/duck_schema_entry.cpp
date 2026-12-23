@@ -242,20 +242,21 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateTable(CatalogTransaction trans
 	return entry;
 }
 
-bool DuckSchemaEntry::IgnoredOnConflict(CatalogTransaction transaction, CreateInfo &info, const Identifier &name) {
-	// IF NOT EXISTS keeps an entry that exists and stores nothing
-	return info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT &&
-	       GetCatalogSet(info.type).GetEntry(transaction, name);
+void DuckSchemaEntry::CheckMatchRecognizeIsSupported(CatalogTransaction transaction, const CreateInfo &info,
+                                                     const Identifier &name) {
+	auto &attached = catalog.GetAttached();
+	if (!attached.HasStorageManager()) {
+		return;
+	}
+	if (info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT &&
+	    GetCatalogSet(info.type).GetEntry(transaction, name)) {
+		// IF NOT EXISTS keeps an entry that exists and stores nothing
+		return;
+	}
+	attached.GetStorageManager().CheckMatchRecognizeIsSupported(info);
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction transaction, CreateFunctionInfo &info) {
-	auto &attached = catalog.GetAttached();
-	if (attached.HasStorageManager() &&
-	    (info.type == CatalogType::MACRO_ENTRY || info.type == CatalogType::TABLE_MACRO_ENTRY) &&
-	    !IgnoredOnConflict(transaction, info, info.GetFunctionName())) {
-		// the body of a macro is checked as it is here, the CASE rewrite below only moves and copies its parts
-		attached.GetStorageManager().CheckStoredEntryIsSupported(info);
-	}
 	if (info.on_conflict == OnCreateConflict::ALTER_ON_CONFLICT) {
 		// check if the original entry exists
 		auto &catalog_set = GetCatalogSet(info.type);
@@ -281,6 +282,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction tr
 	case CatalogType::TABLE_MACRO_ENTRY:
 		LegacyCase::Normalize(catalog, info);
 		CheckStoredQueryIsSupported(catalog, info);
+		CheckMatchRecognizeIsSupported(transaction, info, info.GetFunctionName());
 		function = MacroCatalogEntry::Create(catalog, *this, info.Cast<CreateMacroInfo>());
 		break;
 	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
@@ -322,12 +324,8 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateView(CatalogTransaction transa
 	// Catalog API callers can install a parsed view without going through the CREATE binder.
 	LegacyCase::Normalize(catalog, info);
 	CheckStoredQueryIsSupported(catalog, info);
+	CheckMatchRecognizeIsSupported(transaction, info, info.GetViewName());
 	auto view = make_uniq<ViewCatalogEntry>(catalog, *this, info);
-	auto &attached = catalog.GetAttached();
-	if (attached.HasStorageManager() && !IgnoredOnConflict(transaction, info, view->name)) {
-		// what is written for a view is the info of its entry, without the types this storage version cannot hold
-		attached.GetStorageManager().CheckStoredEntryIsSupported(*view->GetInfo());
-	}
 	return AddEntry(transaction, std::move(view), info.on_conflict);
 }
 

@@ -1,6 +1,10 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
+#include "duckdb/common/serializer/binary_deserializer.hpp"
+#include "duckdb/common/serializer/binary_serializer.hpp"
+#include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/common/types/blob.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -129,6 +133,39 @@ TEST_CASE("The text of an ALTER SEQUENCE keeps the default schema of its owner",
 	ChangeOwnershipInfo with_catalog(CatalogType::SEQUENCE_ENTRY, QualifiedName("h", "s", "seq"),
 	                                 QualifiedName("h", "main", "t"), OnEntryNotFound::THROW_EXCEPTION);
 	REQUIRE(with_catalog.ToString() == "ALTER SEQUENCE h.s.seq OWNED BY h.main.t;");
+}
+
+TEST_CASE("Releases before v2.1.0 read the owner of a sequence in a one-level schema", "[api][serialization]") {
+	auto write = [](const ChangeOwnershipInfo &info, StorageVersion version) {
+		SerializationOptions options;
+		options.storage_compatibility.storage_version = version;
+		Allocator allocator;
+		MemoryStream stream(allocator);
+		BinarySerializer::Serialize(info, stream, options);
+		return Blob::ToString(
+		    string_t(const_char_ptr_cast(stream.GetData()), UnsafeNumericCast<uint32_t>(stream.GetPosition())));
+	};
+	auto read = [](const string &written) {
+		auto data = Blob::ToBlob(written);
+		MemoryStream stream(data_ptr_cast(&data[0]), data.size());
+		return BinaryDeserializer::Deserialize<ParseInfo>(stream)->Cast<AlterInfo>().ToString();
+	};
+
+	// v2.0.1 writes these bytes, which hold the schema and the name of the owner but not its catalog
+	string old_release =
+	    R"(d\x00\x00\xC8\x00\x04\xC9\x00\x01h\xCA\x00\x01s\xCB\x00\x03seq\xCC\x00\x00\xCE\x00d\x00\x03\x01h)"
+	    R"(\x01s\x03seq\xFF\xFF,\x01\x06-\x01\x01s.\x01\x01t\xFF\xFF)";
+	ChangeOwnershipInfo one_level(CatalogType::SEQUENCE_ENTRY, QualifiedName("h", "s", "seq"),
+	                              QualifiedName("h", "s", "t"), OnEntryNotFound::THROW_EXCEPTION);
+	REQUIRE(write(one_level, StorageVersion::V2_0_0) == old_release);
+	REQUIRE(read(old_release) == "ALTER SEQUENCE h.s.seq OWNED BY s.t;");
+	REQUIRE(read(write(one_level, StorageVersion::V2_1_0)) == "ALTER SEQUENCE h.s.seq OWNED BY h.s.t;");
+
+	// an owner in a nested schema is written with its whole name for every version, so that no other owner is read
+	ChangeOwnershipInfo nested(CatalogType::SEQUENCE_ENTRY, QualifiedName({"h", "a", "b"}, "seq"),
+	                           QualifiedName({"h", "a", "b"}, "t"), OnEntryNotFound::THROW_EXCEPTION);
+	REQUIRE(read(write(nested, StorageVersion::V2_0_0)) == "ALTER SEQUENCE h.a.b.seq OWNED BY h.a.b.t;");
+	REQUIRE(read(write(nested, StorageVersion::V2_1_0)) == "ALTER SEQUENCE h.a.b.seq OWNED BY h.a.b.t;");
 }
 
 TEST_CASE("The catalog finds an owner of a sequence that was not bound", "[api]") {

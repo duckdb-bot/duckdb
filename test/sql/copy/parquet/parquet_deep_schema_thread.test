@@ -22,18 +22,18 @@ SELECT count(s) FROM read_parquet(['data/parquet-testing/deep_struct.parquet', '
 
 endloop
 
-# the values of the innermost fields, read through a pushed down extract
+# the innermost fields, read through a pushed down extract from several files, so that other threads can open them too
 query II
-FROM query('SELECT min(s' || repeat('.a', 200) || '), max(s' || repeat('.a', 200) || ') FROM read_parquet(''data/parquet-testing/deep_struct.parquet'')')
+FROM query('SELECT min(s' || repeat('.a', 200) || '), max(s' || repeat('.a', 200) || ') FROM read_parquet([' || repeat('''data/parquet-testing/deep_struct.parquet'', ', 4) || '])')
 ----
 0	2
 
 query II
-FROM query('SELECT count(s' || repeat('.a', 199) || '.b), sum(s' || repeat('.a', 199) || '.b) FROM read_parquet([''data/parquet-testing/deep_struct.parquet'', ''data/parquet-testing/deep_struct_wider.parquet''], union_by_name = true)')
+FROM query('SELECT count(s' || repeat('.a', 199) || '.b), sum(s' || repeat('.a', 199) || '.b) FROM read_parquet([' || repeat('''data/parquet-testing/deep_struct.parquet'', ''data/parquet-testing/deep_struct_wider.parquet'', ', 2) || '], union_by_name = true)')
 ----
-3	33
+6	66
 
 query II
-FROM query('SELECT count(s' || repeat('.a', 200) || '), sum(s' || repeat('.a', 200) || ') FROM read_parquet([''data/parquet-testing/deep_struct_wider.parquet'', ''data/parquet-testing/deep_struct.parquet''], union_by_name = true)')
+FROM query('SELECT count(s' || repeat('.a', 200) || '), sum(s' || repeat('.a', 200) || ') FROM read_parquet([' || repeat('''data/parquet-testing/deep_struct_wider.parquet'', ''data/parquet-testing/deep_struct.parquet'', ', 2) || '], union_by_name = true)')
 ----
-6	6
+12	12

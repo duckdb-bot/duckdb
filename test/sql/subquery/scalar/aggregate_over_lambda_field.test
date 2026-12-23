@@ -1,0 +1,177 @@
+# name: test/sql/subquery/scalar/aggregate_over_lambda_field.test
+# description: An aggregate of a subquery over a field of a lambda parameter is computed in the subquery
+# group: [scalar]
+
+statement ok
+CREATE TABLE t AS SELECT 7 AS x, i AS k FROM range(2) r(i);
+
+# the enclosing query has a column with the name of the lambda parameter
+query I
+SELECT (SELECT sum(list_transform([{'a': 2}], lambda x: x.a)[1]) FROM range(1)) FROM t;
+----
+2
+2
+
+query I
+SELECT count(*) FROM t HAVING (SELECT sum(list_transform([{'a': 2}], lambda x: x.a)[1]) FROM range(1)) = 2;
+----
+2
+
+query I
+SELECT (SELECT max(list_transform([{'a': 2}], lambda x: x.a)[1]) FROM range(3)) FROM t;
+----
+2
+2
+
+query I
+SELECT s.m FROM t, LATERAL (SELECT count(list_transform([{'a': 2}], lambda x: x.a)[1]) AS m FROM range(3)) s;
+----
+3
+3
+
+query I
+SELECT k FROM t WHERE (SELECT sum(list_transform([{'a': 2}], lambda x: x.a)[1]) FROM range(1)) = 2 ORDER BY k;
+----
+0
+1
+
+# a nested field, a list comprehension and two subqueries
+query I
+SELECT (SELECT sum(list_transform([{'a': {'b': 2}}], lambda x: x.a.b)[1]) FROM range(1)) FROM t;
+----
+2
+2
+
+query I
+SELECT (SELECT sum([x.a FOR x IN [{'a': 2}]][1]) FROM range(1)) FROM t;
+----
+2
+2
+
+query I
+SELECT (SELECT (SELECT sum(list_transform([{'a': 2}], lambda x: x.a)[1]) FROM range(1))) FROM t;
+----
+2
+2
+
+# an aggregate over a column of the enclosing query is still computed there
+query I
+SELECT (SELECT sum(x) FROM range(1)) FROM t;
+----
+14
+
+query I
+SELECT (SELECT sum(list_transform([{'a': 2}], lambda y: y.a + x)[1]) FROM range(1)) FROM t;
+----
+18
+
+# a table of the subquery with the name of the lambda parameter is read first
+query I
+SELECT (SELECT sum(list_transform([{'a': 2}], lambda x: x.a)[1]) FROM (SELECT 5 AS a) x) FROM t;
+----
+5
+5
+
+# and it decides where the aggregate is computed, also next to a column of the enclosing query
+query I
+SELECT (SELECT sum(list_transform([{'a': 2}], lambda x: x.a)[1] + k) FROM (SELECT 5 AS a) x) FROM t ORDER BY k;
+----
+5
+6
+
+# two tables of the enclosing query have a column with the name of the lambda parameter
+query I
+SELECT (SELECT sum(list_transform([{'a': 2}], lambda x: x.a)[1])) FROM (VALUES (7)) p(x), (VALUES (8)) q(x);
+----
+2
+
+query I
+SELECT (SELECT sum(list_transform([{'a': 2}], lambda x: x.a)[1]) FROM range(1)) FROM t p, t q;
+----
+2
+2
+2
+2
+
+# a lambda parameter with the name alias is not the alias of a column of the select list
+query I
+SELECT (
+	SELECT v
+	FROM (SELECT 9 AS a, sum(list_transform([{'a': 2}], lambda alias: alias.a)[1] + t.k) AS v FROM range(1)) s)
+FROM t;
+----
+5
+
+# a table of the subquery is read in HAVING too, also when the select list has an alias with the name of its column
+query I
+SELECT (
+	SELECT 9 AS a
+	FROM (VALUES (5)) alias(a)
+	HAVING sum(list_transform([{'a': 2}], lambda alias: alias.a)[1] + k) = 5)
+FROM t
+ORDER BY k;
+----
+9
+NULL
+
+query I
+SELECT (
+	SELECT 9 AS b
+	FROM (VALUES (5)) alias(a)
+	HAVING sum(list_transform([{'a': 2}], lambda alias: alias.a)[1] + k) = 5)
+FROM t
+ORDER BY k;
+----
+9
+NULL
+
+# in the filter and in the order of an aggregate
+query I
+SELECT (
+	SELECT 9 AS a
+	FROM (VALUES (true)) alias(a)
+	HAVING sum(k) FILTER (WHERE list_transform([{'a': false}], lambda alias: alias.a)[1]) = 0)
+FROM t
+ORDER BY k;
+----
+9
+NULL
+
+query I
+SELECT (
+	SELECT 9 AS a
+	FROM (VALUES (5)) alias(a)
+	HAVING list(k ORDER BY list_transform([{'a': 2}], lambda alias: alias.a)[1]) = [0])
+FROM t
+ORDER BY k;
+----
+9
+NULL
+
+# a column of two tables of the subquery that the lambda parameter hides is not looked up
+query I
+SELECT (
+	SELECT sum(list_transform([{'alias': 2}], lambda alias: alias.alias)[1]) AS alias
+	FROM (VALUES (5)) p(alias), (VALUES (6)) q(alias))
+FROM t;
+----
+2
+2
+
+query I
+SELECT (
+	SELECT sum(list_transform([{'alias': 2}], lambda alias: alias['alias'])[1]) AS alias
+	FROM (VALUES (5)) p(alias), (VALUES (6)) q(alias))
+FROM t;
+----
+2
+2
+
+# a struct column of the subquery that the lambda parameter hides does not keep the aggregate in the subquery
+query I
+SELECT (
+	SELECT sum(list_transform([{'x': 2}], lambda x: x.x)[1] + t.k)
+	FROM (SELECT {'x': 5} AS x) s)
+FROM t;
+----
+5

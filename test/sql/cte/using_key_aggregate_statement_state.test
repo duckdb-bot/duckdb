@@ -101,6 +101,12 @@ EXECUTE calls_macro;
 1	110
 2	111
 
+# the aggregate cannot see the columns of an enclosing query
+statement error
+SELECT (WITH RECURSIVE r(k, v) USING KEY (k, max(v + outer_column) AS v) AS (VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2) SELECT max(v) FROM r) FROM (VALUES (7)) t(outer_column);
+----
+Referenced column "outer_column" not found
+
 # the statement registers the sequence its aggregate advances
 statement ok
 CREATE SEQUENCE seq;

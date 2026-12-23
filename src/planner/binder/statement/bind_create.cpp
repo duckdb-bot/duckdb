@@ -385,7 +385,12 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	// the view keeps working when the database is attached under a different alias
 	auto &view_catalog = base.GetQualifiedName().Catalog();
 	if (base.query && !view_catalog.empty()) {
-		CatalogNameStripper::Strip(*base.query, view_catalog);
+		CatalogNameStripper::Strip(*base.query->node, view_catalog, [&](const Identifier &function_name) {
+			// a function that every query finds by its name alone, looked up without loading an extension
+			EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function_name));
+			auto &system_catalog = Catalog::GetSystemCatalog(context);
+			return system_catalog.LookupEntry(entry_retriever, lookup, OnEntryNotFound::RETURN_NULL).Found();
+		});
 	}
 	if (base.binding_mode == CreateViewBindingMode::SKIP_BINDING) {
 		return;

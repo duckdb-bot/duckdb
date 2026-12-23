@@ -1102,8 +1102,8 @@ MatchRecognizeStepBinder::MatchRecognizeStepBinder(Binder &binder, ClientContext
     : SelectBinder(binder, context, node) {
 }
 
-BindResult MatchRecognizeStepBinder::BindAggregate(FunctionExpression &expr, AggregateFunctionCatalogEntry &function,
-                                                   idx_t depth) {
+BindResult MatchRecognizeStepBinder::BindAggregate(const FunctionExpression &expr,
+                                                   AggregateFunctionCatalogEntry &function, idx_t depth) {
 	const auto function_name = StringUtil::Upper(expr.FunctionName().GetIdentifierName());
 	if (function_name == "FIRST" || function_name == "LAST") {
 		// a navigation the step does not start from reads a row of the match, which the window has none of

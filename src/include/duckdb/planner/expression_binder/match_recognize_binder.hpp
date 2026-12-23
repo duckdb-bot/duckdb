@@ -201,7 +201,8 @@ public:
 	MatchRecognizeStepBinder(Binder &binder, ClientContext &context, BoundSelectNode &node);
 
 protected:
-	BindResult BindAggregate(FunctionExpression &expr, AggregateFunctionCatalogEntry &function, idx_t depth) override;
+	BindResult BindAggregate(const FunctionExpression &expr, AggregateFunctionCatalogEntry &function,
+	                         idx_t depth) override;
 };
 
 //! Everything a reference names behind its first name is navigation into the column, so dropping a

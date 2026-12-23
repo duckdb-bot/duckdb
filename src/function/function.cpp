@@ -12,7 +12,8 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
-#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/common/types/decimal.hpp"
 
@@ -693,16 +694,18 @@ bool FunctionSignature::Equal(const FunctionSignature &other) const {
 //----------------------------------------------------------------------------------------------------------------------
 // Bind Function Input
 //----------------------------------------------------------------------------------------------------------------------
-//! An unresolved parameter or an as-yet-unknown type (e.g. a macro/prepared argument), possibly cast to the argument
-//! type of the function
-static bool IsUnresolvedArgument(const Expression &expr) {
+bool BindFunctionInput::IsUnresolvedArgument(const Expression &expr) {
 	if (expr.HasParameter() || expr.GetReturnType().id() == LogicalTypeId::UNKNOWN) {
 		return true;
 	}
-	if (BoundCastExpression::IsCast(expr)) {
-		return IsUnresolvedArgument(BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>()));
+	if (expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
+		// a parameter of a macro that is being created is bound as a column without a table
+		return !expr.Cast<BoundColumnRefExpression>().Binding().table_index.IsValid();
 	}
-	return false;
+	bool is_unresolved = false;
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { is_unresolved = is_unresolved || IsUnresolvedArgument(child); });
+	return is_unresolved;
 }
 
 Value BindFunctionInput::GetConstant(idx_t arg_idx, bool accept_null) const {

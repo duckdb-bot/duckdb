@@ -559,6 +559,9 @@ unique_ptr<FunctionData> ListAggregatesBind(BindScalarFunctionInput &input) {
 	auto &aggr_children = bound_aggr_function->GetChildrenMutable();
 	for (idx_t child_idx = 1; child_idx < aggr_children.size() && child_idx <= extra_argument_count; child_idx++) {
 		auto &child = aggr_children[child_idx];
+		if (BindFunctionInput::IsUnresolvedArgument(*child)) {
+			throw ParameterNotResolvedException();
+		}
 		if (!child->IsFoldable()) {
 			throw InvalidInputException(
 			    "Aggregate function %s is not supported for list_aggr: extra arguments must be constant",

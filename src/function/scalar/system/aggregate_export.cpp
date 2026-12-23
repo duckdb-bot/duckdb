@@ -1006,7 +1006,7 @@ unique_ptr<FunctionData> BindToAggregateState(INPUT &input) {
 	auto &arguments = input.GetArguments();
 	auto &context = input.GetClientContext();
 	for (idx_t i = 1; i < arguments.size(); i++) {
-		if (arguments[i]->HasParameter()) {
+		if (BindFunctionInput::IsUnresolvedArgument(*arguments[i])) {
 			throw ParameterNotResolvedException();
 		}
 		if (!arguments[i]->IsFoldable()) {

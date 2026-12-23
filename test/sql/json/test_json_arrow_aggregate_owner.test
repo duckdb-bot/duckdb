@@ -1,0 +1,135 @@
+# name: test/sql/json/test_json_arrow_aggregate_owner.test
+# description: An aggregate over a JSON arrow on a column of an enclosing query is computed in that query
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE o AS SELECT '{"f": 5}'::JSON AS k, 5 AS v;
+
+statement ok
+CREATE TABLE t AS SELECT ('{"a": ' || i || '}')::JSON AS j FROM (VALUES (1), (1), (2)) v(i);
+
+# the aggregate reads a column of the enclosing query, so it is computed there
+query I
+SELECT (SELECT sum((k -> 'f')::INTEGER) FROM range(2) LIMIT 1) FROM o;
+----
+5
+
+query I
+SELECT (SELECT sum((o.k -> 'f')::INTEGER) FROM range(2) LIMIT 1) FROM o;
+----
+5
+
+# and the subquery returns its value once for each of its own rows
+statement error
+SELECT (SELECT sum((k -> 'f')::INTEGER) FROM range(2)) FROM o;
+----
+More than one row returned by a subquery
+
+# the arrow as the argument of the aggregate, in a chain and in the filter of an aggregate
+query T
+SELECT (SELECT max(j -> 'a')) FROM t;
+----
+2
+
+query T
+SELECT (SELECT max(j -> 'a' -> '$') FROM range(2) LIMIT 1) FROM t;
+----
+2
+
+query I
+SELECT (SELECT count(*) FILTER (WHERE (k -> 'f')::INTEGER = 5) FROM range(2) LIMIT 1) FROM o;
+----
+1
+
+# as the argument of a function that takes no lambda
+query I
+SELECT (SELECT sum(json_extract_string(k -> 'f', '$')::INTEGER) FROM range(2) LIMIT 1) FROM o;
+----
+5
+
+# in HAVING and two queries further in
+query I
+SELECT count(*) FROM o HAVING (SELECT sum((k -> 'f')::INTEGER) FROM range(2) LIMIT 1) = 5;
+----
+1
+
+query I
+SELECT (SELECT (SELECT sum((k -> 'f')::INTEGER) FROM range(2) LIMIT 1) FROM range(1)) FROM o;
+----
+5
+
+# a column of the subquery keeps the aggregate in the subquery
+query I
+SELECT (SELECT sum((s.k -> 'f')::INTEGER) FROM (SELECT '{"f": 7}'::JSON AS k FROM range(2)) s) FROM o;
+----
+14
+
+# the parameter of a lambda still hides a column of the enclosing query
+query I
+SELECT (SELECT sum(list_transform([1], lambda k: k + 1)[1]) FROM range(2)) FROM o;
+----
+4
+
+# an arrow inside the body of a lambda
+query I
+SELECT (SELECT sum(list_transform([1], lambda x: x + (k -> 'f')::INTEGER)[1]) FROM range(2) LIMIT 1) FROM o;
+----
+6
+
+# in the ORDER BY of an aggregate and as a group of the enclosing query
+query T
+SELECT (SELECT list(9 ORDER BY (k -> 'f')::INTEGER) FROM range(2) LIMIT 1) FROM o;
+----
+[9]
+
+query I
+SELECT (SELECT (k -> 'f')::INTEGER) FROM o GROUP BY (k -> 'f')::INTEGER;
+----
+5
+
+# a method on the parameter of a lambda is no call on a column, which two tables of the subquery have here
+query I
+SELECT (SELECT 1 FROM (VALUES (10)) a(z), (VALUES (20)) b(z)
+WHERE sum(list_transform([[1]], lambda z: z.list_transform(lambda k: 2)[1])[1] + v) = 7) FROM o;
+----
+1
+
+query I
+SELECT (SELECT 1 FROM (VALUES (10)) a(z), (VALUES (20)) b(z)
+WHERE list_transform([[1]], lambda z: z.list_transform(lambda k: 2)[1])[1] = 2) FROM o GROUP BY v + 1;
+----
+1
+
+# the arguments of a macro are read when the macro is expanded, and this macro drops its argument
+statement ok
+CREATE MACRO ignored(x) AS 2;
+
+query I
+SELECT (SELECT sum(ignored(lambda main: main.list_transform([1], k -> 2))) FROM range(2)) FROM o;
+----
+4
+
+# a call below the macro that does not bind is not looked up
+statement ok
+ATTACH ':memory:' AS aux;
+
+statement ok
+CREATE SCHEMA aux;
+
+query I
+SELECT (SELECT 1 WHERE sum(ignored(aux.abs(k -> 2)) + v) = 7) FROM o;
+----
+1
+
+query I
+SELECT (SELECT 1 WHERE ignored(aux.abs(k -> 2)) = 2) FROM o GROUP BY v + 1;
+----
+1
+
+# a JSON arrow next to the argument of the macro is read by the rule again
+query I
+SELECT (SELECT sum(ignored(k -> 2) + (k -> 'f')::INTEGER) FROM range(2) LIMIT 1) FROM o;
+----
+7

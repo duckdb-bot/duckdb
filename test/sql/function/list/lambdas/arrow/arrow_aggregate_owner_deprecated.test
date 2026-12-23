@@ -1,0 +1,69 @@
+# name: test/sql/function/list/lambdas/arrow/arrow_aggregate_owner_deprecated.test
+# description: An arrow that is a lambda hides a column of an enclosing query from the aggregate around it
+# group: [arrow]
+
+statement ok
+SET lambda_syntax='ENABLE_SINGLE_ARROW'
+
+statement ok
+CREATE TABLE o AS SELECT 5 AS k, 5 AS v;
+
+# the aggregate stays in the subquery, which has two rows
+query I
+SELECT (SELECT sum(list_transform([1], k -> k + 1)[1]) FROM range(2)) FROM o;
+----
+4
+
+# as the argument of a method call and of invoke, which takes the lambda first
+query I
+SELECT (SELECT sum([1].list_transform(k -> k + 1)[1]) FROM range(2)) FROM o;
+----
+4
+
+query I
+SELECT (SELECT sum(invoke(k -> k + 1, 1)) FROM range(2)) FROM o;
+----
+4
+
+# an arrow that goes to a macro counts as a lambda
+statement ok
+CREATE MACRO apply(l, f) AS list_transform(l, f);
+
+query I
+SELECT (SELECT sum(apply([1], k -> k + 1)[1]) FROM range(2)) FROM o;
+----
+4
+
+# a column of the enclosing query in the body of the lambda moves the aggregate there
+query I
+SELECT (SELECT sum(list_transform([1], x -> x + v)[1]) FROM range(2) LIMIT 1) FROM o;
+----
+6
+
+# a call on the parameter of a lambda is a method, also when the parameter has the name of a schema
+query I
+SELECT (SELECT sum(list_transform([[1]], main -> main.list_transform(k -> 2)[1])[1]) FROM range(2)) FROM o;
+----
+4
+
+# and when two tables of the subquery have a column with the name of the parameter
+query I
+SELECT (SELECT 1 FROM (VALUES (10)) a(z), (VALUES (20)) b(z)
+WHERE sum(list_transform([[1]], z -> z.list_transform(k -> 2)[1])[1] + v) = 7) FROM o;
+----
+1
+
+query I
+SELECT (SELECT 1 FROM (VALUES (10)) a(z), (VALUES (20)) b(z)
+WHERE list_transform([[1]], z -> z.list_transform(k -> 2)[1])[1] = 2) FROM o GROUP BY v + 1;
+----
+1
+
+# an arrow below a macro call is read as before, the macro may not read its argument at all
+statement ok
+CREATE MACRO ignored(x) AS 2;
+
+query I
+SELECT (SELECT sum(ignored(main -> main.list_transform([1], k -> 2))) FROM range(2)) FROM o;
+----
+4

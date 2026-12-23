@@ -146,13 +146,21 @@ BindResult UnnestBinder::Bind(const FunctionExpression &function, idx_t depth, b
 	auto &args = function.GetArguments();
 
 	if (args.size() != 1) {
-		bool supported_argument = false;
+		auto unsupported_argument = [&]() {
+			return BindResult(BinderException(
+			    function, "UNNEST - unsupported extra argument, unnest only supports "
+			              "recursive := [true/false], max_depth := # or keep_parent_names := [true/false]"));
+		};
 		for (idx_t i = 1; i < args.size(); i++) {
 			if (args[i].GetExpression().HasParameter()) {
 				throw ParameterNotAllowedException("Parameter not allowed in unnest parameter");
 			}
 			if (!args[i].GetExpression().IsScalar()) {
-				break;
+				if (binder.macro_binding) {
+					// this can be a parameter of the macro, which has a value only when the macro is called
+					throw ParameterNotResolvedException();
+				}
+				return unsupported_argument();
 			}
 			const bool is_named = args[i].HasName() || args[i].GetExpression().HasAlias();
 			auto alias = args[i].HasName() ? args[i].GetName() : args[i].GetExpression().GetAlias();
@@ -182,14 +190,8 @@ BindResult UnnestBinder::Bind(const FunctionExpression &function, idx_t depth, b
 			} else if (is_named) {
 				throw BinderException("Unsupported parameter %s for unnest", alias);
 			} else {
-				break;
+				return unsupported_argument();
 			}
-			supported_argument = true;
-		}
-		if (!supported_argument) {
-			return BindResult(BinderException(
-			    function, "UNNEST - unsupported extra argument, unnest only supports "
-			              "recursive := [true/false], max_depth := # or keep_parent_names := [true/false]"));
 		}
 	}
 	auto outer_unnest_level = unnest_level;

@@ -1,0 +1,117 @@
+# name: test/sql/collate/collate_untyped_operand.test
+# description: COLLATE on an operand without a type, a macro parameter or NULL
+# group: [collate]
+
+statement ok
+CREATE MACRO is_a(c) AS c COLLATE NOCASE = 'a';
+
+query II
+SELECT is_a('A'), is_a('b');
+----
+true	false
+
+query I
+SELECT is_a(x) FROM (VALUES ('A'), ('b')) t(x);
+----
+true
+false
+
+# the type is known when the macro is called
+statement error
+SELECT is_a(42);
+----
+collations are only supported for type varchar
+
+statement ok
+CREATE MACRO is_a_with_default(c := 'A') AS c COLLATE NOCASE = 'a';
+
+query II
+SELECT is_a_with_default(), is_a_with_default(c := 'b');
+----
+true	false
+
+statement ok
+CREATE MACRO is_a_subquery(c) AS (SELECT c COLLATE NOCASE = 'a');
+
+query I
+SELECT is_a_subquery('A');
+----
+true
+
+statement ok
+CREATE MACRO is_a_table(c) AS TABLE SELECT c COLLATE NOCASE = 'a';
+
+query I
+FROM is_a_table('A');
+----
+true
+
+# an overload for a type that has no collation
+statement ok
+CREATE MACRO is_a_or_one(c INTEGER) AS c = 1, (c) AS c COLLATE NOCASE = 'a';
+
+query II
+SELECT is_a_or_one(1), is_a_or_one('A');
+----
+true	true
+
+# the elements of a list without a type have no type either
+statement ok
+CREATE MACRO are_a(l) AS list_transform(l, lambda x: x COLLATE NOCASE = 'a');
+
+query I
+SELECT are_a(['A', 'b']);
+----
+[true, false]
+
+statement ok
+PREPARE prepared_are_a AS SELECT list_transform($1, lambda x: x COLLATE NOCASE = 'a');
+
+query I
+EXECUTE prepared_are_a(['A', 'b']);
+----
+[true, false]
+
+# NULL is text here, like in a string function
+query II
+SELECT NULL COLLATE NOCASE, typeof(NULL COLLATE NOCASE);
+----
+NULL	VARCHAR('NOCASE')
+
+query I
+SELECT is_a(NULL);
+----
+NULL
+
+statement ok
+PREPARE prepared_is_a AS SELECT 'A' = $1 COLLATE NOCASE;
+
+query I
+EXECUTE prepared_is_a(NULL);
+----
+NULL
+
+query I
+EXECUTE prepared_is_a('a');
+----
+true
+
+statement error
+EXECUTE prepared_is_a(42);
+----
+collations are only supported for type varchar
+
+query I
+EXECUTE prepared_is_a('b');
+----
+false
+
+query I
+SELECT x COLLATE NOCASE FROM (SELECT NULL AS x);
+----
+NULL
+
+statement error
+SELECT NULL COLLATE does_not_exist;
+----
+Collation with name does_not_exist does not exist

@@ -59,7 +59,7 @@ x y	4
 
 # the options of the reader do not change that
 
-foreach option sample_size=-1 files_to_sniff=-1 files_to_sniff=1 all_varchar=true parallel=false
+foreach option sample_size=-1 maximum_sample_files=-1 maximum_sample_files=1 all_varchar=true parallel=false
 
 query I
 SELECT column0
@@ -154,7 +154,7 @@ COPY (FROM csv_lines(['abe,3', '"x y",4'])) TO '{TEST_DIR}/later_quote_many_c.cs
 
 query III
 SELECT count(*), count(*) FILTER (column0 = 'x y'), count(*) FILTER (column0 LIKE '%"%')
-FROM read_csv('{TEST_DIR}/later_quote_many_*.csv');
+FROM read_csv('{TEST_DIR}/later_quote_many_*.csv', maximum_sample_files = 10);
 ----
 24	1	0
 
@@ -353,7 +353,7 @@ TO '{TEST_DIR}/later_quote_both.csv' (HEADER false, QUOTE '', ESCAPE '');
 query II
 SELECT column0, column1
 FROM read_csv(['{TEST_DIR}/later_quote_scan_apostrophe.csv', '{TEST_DIR}/later_quote_both.csv'],
-              files_to_sniff = 1, sample_size = 2048)
+              maximum_sample_files = 1, sample_size = 2048)
 WHERE column1 IN (35, 37, 38) ORDER BY column1;
 ----
 q r	35
@@ -415,18 +415,18 @@ TO '{TEST_DIR}/later_quote_error.csv' (HEADER false, QUOTE '', ESCAPE '');
 
 statement error
 SELECT sum(column1)
-FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_error.csv'], files_to_sniff = 1);
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_error.csv'], maximum_sample_files = 1);
 ----
 quote = " (Auto-Detected)
 
 statement error
 SELECT sum(column1)
-FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_error.csv'], files_to_sniff = 1);
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_error.csv'], maximum_sample_files = 1);
 ----
 header = false (Auto-Detected)
 
-# without strict mode the files are read as the first one. On its own the reader would then drop the text behind
-# a closing quote
+# with unescaped_quote = 'ignore' the files are read as the first one. On its own the reader would then drop the text
+# behind a closing quote
 
 statement ok
 COPY (FROM csv_lines(['"x" y,39', '"x y",40']))
@@ -434,7 +434,7 @@ TO '{TEST_DIR}/later_quote_lenient.csv' (HEADER false, QUOTE '', ESCAPE '');
 
 query II
 SELECT column0, column1
-FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_lenient.csv'], strict_mode = false)
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_lenient.csv'], unescaped_quote = 'ignore')
 WHERE column1 > 2 ORDER BY column1;
 ----
 "x" y	39
@@ -451,7 +451,7 @@ TO '{TEST_DIR}/later_quote_loose_commas.csv' (HEADER false, QUOTE '', ESCAPE '')
 query II
 SELECT column0, column1
 FROM read_csv(['{TEST_DIR}/later_quote_loose_semicolons.csv', '{TEST_DIR}/later_quote_loose_commas.csv'],
-              header = false, strict_mode = false)
+              header = false, unescaped_quote = 'ignore')
 ORDER BY ALL;
 ----
 "p q",v	u
@@ -459,7 +459,7 @@ ORDER BY ALL;
 abc	def
 abd	deg
 
-# a file behind the files that are sniffed for the schema, without strict mode
+# a file behind the files that are sniffed for the schema, with unescaped_quote = 'ignore'
 
 loop i 0 11
 
@@ -475,7 +475,7 @@ TO '{TEST_DIR}/later_quote_lenient_b.csv' (HEADER false, QUOTE '', ESCAPE '');
 
 query III
 SELECT count(*), count(*) FILTER (column0 = 'x y'), count(*) FILTER (column0 = '"x y"')
-FROM read_csv('{TEST_DIR}/later_quote_lenient_*.csv', strict_mode = false);
+FROM read_csv('{TEST_DIR}/later_quote_lenient_*.csv', unescaped_quote = 'ignore', maximum_sample_files = 10);
 ----
 24	0	1
 
@@ -490,7 +490,7 @@ TO '{TEST_DIR}/later_quote_ragged.csv' (HEADER false, QUOTE '', ESCAPE '');
 query II
 SELECT column0, column1
 FROM (SELECT * FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_ragged.csv'],
-                             files_to_sniff = 1, parallel = false) LIMIT 3)
+                             maximum_sample_files = 1, parallel = false) LIMIT 3)
 ORDER BY ALL;
 ----
 'tis	41
@@ -513,7 +513,7 @@ Value with unterminated quote found
 statement error
 SELECT count(*)
 FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_late_escape.csv'],
-              files_to_sniff = 1, sample_size = 2048);
+              maximum_sample_files = 1, sample_size = 2048);
 ----
 Value with unterminated quote found
 
@@ -526,13 +526,13 @@ FROM read_csv('{TEST_DIR}/later_quote_late_escape.csv', sample_size = 2048, igno
 query II
 SELECT count(*), count(*) FILTER (column1 = 46)
 FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_late_escape.csv'],
-              files_to_sniff = 1, sample_size = 2048, ignore_errors = true);
+              maximum_sample_files = 1, sample_size = 2048, ignore_errors = true);
 ----
 2050	0
 
 query II
 SELECT count(*), count(*) FILTER (column0 = 'say "hi"')
-FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_late_escape.csv'], files_to_sniff = 1);
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_late_escape.csv'], maximum_sample_files = 1);
 ----
 2051	1
 
@@ -636,9 +636,23 @@ FROM read_csv('{TEST_DIR}/later_quote_open_quote.csv', sample_size = 2048, ignor
 query II
 SELECT count(*), max(column1)
 FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_open_quote.csv'],
-              files_to_sniff = 1, sample_size = 2048, ignore_errors = true);
+              maximum_sample_files = 1, sample_size = 2048, ignore_errors = true);
 ----
 2050	2047
+
+# where a quote that is not closed is no error, the files are read as the first one. On its own the second file would
+# then lose text behind such a quote
+
+foreach unterminated_quote value null_at_line_end
+
+query III
+SELECT count(*), max(column1), count(*) FILTER (column0 IN ('"x y"', '"abz'))
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_open_quote.csv'],
+              maximum_sample_files = 1, sample_size = 2048, unterminated_quote = '{unterminated_quote}');
+----
+2062	2059	2
+
+endloop
 
 # a line that the scan skips and that the quote of the file does not read. The file keeps the dialect of the scan
 
@@ -653,7 +667,7 @@ TO '{TEST_DIR}/later_quote_title_quoted.csv' (HEADER false, QUOTE '', ESCAPE '')
 query II
 SELECT column0, column1
 FROM read_csv(['{TEST_DIR}/later_quote_title_plain.csv', '{TEST_DIR}/later_quote_title_quoted.csv'],
-              header = false, skip = 1, files_to_sniff = 1)
+              header = false, skip = 1, maximum_sample_files = 1)
 ORDER BY ALL;
 ----
 "x y"	4
@@ -676,7 +690,7 @@ TO '{TEST_DIR}/later_quote_json_quoted.csv' (HEADER false, QUOTE '', ESCAPE '');
 query II
 SELECT column0, typeof(column0)
 FROM read_csv(['{TEST_DIR}/later_quote_json_plain.csv', '{TEST_DIR}/later_quote_json_quoted.csv'],
-              auto_type_candidates = ['JSON', 'BOOLEAN'], header = false, files_to_sniff = 1)
+              auto_type_candidates = ['JSON', 'BOOLEAN'], header = false, maximum_sample_files = 1)
 ORDER BY ALL;
 ----
 "[3]"	JSON
@@ -694,7 +708,7 @@ SELECT 42;
 query II
 SELECT column0, typeof(column0)
 FROM read_csv(['{TEST_DIR}/later_quote_json_plain.csv', '{TEST_DIR}/later_quote_json_quoted.csv'],
-              auto_type_candidates = ['JSON', 'BOOLEAN'], files_to_sniff = 1)
+              auto_type_candidates = ['JSON', 'BOOLEAN'], maximum_sample_files = 1)
 ORDER BY ALL;
 ----
 "[3]"	JSON
@@ -716,7 +730,7 @@ TO '{TEST_DIR}/later_quote_json_three_lines.csv' (HEADER false, QUOTE '', ESCAPE
 query II
 SELECT column0, typeof(column0)
 FROM read_csv(['{TEST_DIR}/later_quote_json_plain.csv', '{TEST_DIR}/later_quote_json_three_lines.csv'],
-              auto_type_candidates = ['JSON', 'BOOLEAN'], files_to_sniff = 1)
+              auto_type_candidates = ['JSON', 'BOOLEAN'], maximum_sample_files = 1)
 ORDER BY ALL;
 ----
 "[3]"	JSON
@@ -734,7 +748,7 @@ TO '{TEST_DIR}/later_quote_json_compressed.csv.gz' (HEADER false, QUOTE '', ESCA
 query II
 SELECT column0, typeof(column0)
 FROM read_csv(['{TEST_DIR}/later_quote_json_plain.csv', '{TEST_DIR}/later_quote_json_compressed.csv.gz'],
-              auto_type_candidates = ['JSON', 'BOOLEAN'], header = false, files_to_sniff = 1)
+              auto_type_candidates = ['JSON', 'BOOLEAN'], header = false, maximum_sample_files = 1)
 ORDER BY ALL;
 ----
 "[3]"	JSON
@@ -747,7 +761,7 @@ ORDER BY ALL;
 query II
 SELECT column0, typeof(column0)
 FROM read_csv(['{TEST_DIR}/later_quote_json_plain.csv', '{TEST_DIR}/later_quote_json_quoted.csv'],
-              auto_type_candidates = ['VARCHAR', 'BOOLEAN'], header = false, files_to_sniff = 1)
+              auto_type_candidates = ['VARCHAR', 'BOOLEAN'], header = false, maximum_sample_files = 1)
 ORDER BY ALL;
 ----
 [1]	VARCHAR
@@ -766,7 +780,7 @@ TO '{TEST_DIR}/later_quote_json_first.csv' (HEADER false, QUOTE '', ESCAPE '');
 query II
 SELECT column0, typeof(column0)
 FROM read_csv(['{TEST_DIR}/later_quote_json_plain.csv', '{TEST_DIR}/later_quote_json_first.csv'],
-              auto_type_candidates = ['JSON', 'BOOLEAN'], files_to_sniff = 1)
+              auto_type_candidates = ['JSON', 'BOOLEAN'], maximum_sample_files = 1)
 ORDER BY ALL;
 ----
 [1]	JSON

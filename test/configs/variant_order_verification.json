@@ -79,7 +79,8 @@
         "test/sql/sql_export/composition_plan.test",
         "test/sql/sql_export/composition_q1_plan.test",
         "test/sql/sql_export/compression_fallbacks_plan.test",
-        "test/sql/sql_export/result_modifiers_plan.test"
+        "test/sql/sql_export/result_modifiers_plan.test",
+        "test/optimizer/distinct_on_ordered_by_keys.test"
       ]
     },
     {

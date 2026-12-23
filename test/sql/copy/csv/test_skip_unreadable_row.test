@@ -206,6 +206,19 @@ SELECT * FROM read_csv('{TEST_DIR}/skip_open_crlf.csv', header = false, skip = 2
 abc	1
 x y	2
 
+# the same with text behind the closing quote, in several buffers
+statement ok
+COPY (
+	SELECT '"a "title' || chr(13) || chr(10) || string_agg(i || ',Doe', chr(13) || chr(10) ORDER BY i) || chr(13) AS line
+	FROM range(5) t(i)
+) TO '{TEST_DIR}/skip_crlf_quoted_title.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), max(column0)
+FROM read_csv('{TEST_DIR}/skip_crlf_quoted_title.csv', skip = 1, buffer_size = 40);
+----
+5	0	4
+
 # the byte that the dialect refuses is many buffers behind the start of the row
 statement ok
 COPY (
@@ -282,6 +295,19 @@ FROM read_csv('{TEST_DIR}/skip_open_escape.csv', header = false, skip = 1, auto_
 abc	2
 x y	1
 
+# an escape character that is the last byte of the file is still inside the open quote
+statement ok
+COPY (SELECT encode('"open' || chr(10) || 'abc,1' || chr(10) || 'abc,2\'))
+TO '{TEST_DIR}/skip_open_escape_at_the_end.csv' (FORMAT BLOB);
+
+query II
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_open_escape_at_the_end.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'VARCHAR'}, delim = ',', quote = '"', escape = '\') ORDER BY ALL;
+----
+abc	1
+abc	2\
+
 # an error behind the skipped lines names its line of the file
 statement ok
 COPY (SELECT unnest(['"Report', 'of 2026" x', 'abc,1', 'abc,x']) AS line) TO '{TEST_DIR}/skip_then_error.csv'
@@ -305,24 +331,33 @@ FROM read_csv('{TEST_DIR}/skip_then_error_comment.csv', header = false, skip = 2
 ----
 CSV Error on Line: 5
 
-# with strict_mode off the dialect reads the lines as one row, and that row is skipped as before
+# with unterminated_quote = 'value' the dialect reads the lines as one row, and that row is skipped as before
 statement ok
 COPY (SELECT unnest(['"open', 'abc,1', 'abc,2']) AS line) TO '{TEST_DIR}/skip_open_lenient.csv'
 (HEADER false, QUOTE '', ESCAPE '');
 
 query I
 SELECT count(*)
-FROM read_csv('{TEST_DIR}/skip_open_lenient.csv', header = false, strict_mode = false, null_padding = true,
+FROM read_csv('{TEST_DIR}/skip_open_lenient.csv', header = false, unterminated_quote = 'value', null_padding = true,
 	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
 ----
 1
 
 query I
 SELECT count(*)
-FROM read_csv('{TEST_DIR}/skip_open_lenient.csv', header = false, skip = 1, strict_mode = false, auto_detect = false,
-	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+FROM read_csv('{TEST_DIR}/skip_open_lenient.csv', header = false, skip = 1, unterminated_quote = 'value',
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
 ----
 0
+
+# with unterminated_quote = 'null_at_line_end' the row ends at its line break
+query II
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_open_lenient.csv', header = false, skip = 1, unterminated_quote = 'null_at_line_end',
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY ALL;
+----
+abc	1
+abc	2
 
 # behind a line that ends in a line break that the given new line does not take, the rows come back all or not at all
 statement ok

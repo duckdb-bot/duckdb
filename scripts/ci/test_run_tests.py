@@ -780,6 +780,11 @@ class RunTestsScriptTest(unittest.TestCase):
         self.assertEqual(run_tests.test_list_selector_expression("Compiled, test"), '"Compiled\\, test"')
         self.assertEqual(run_tests.test_list_selector_expression("[arrow]"), "[arrow]")
 
+    def test_test_list_selector_escapes_brackets_in_a_name(self):
+        self.assertEqual(run_tests.test_list_selector_expression("INTEGER[] casts"), '"INTEGER[[]] casts"')
+        for selector in ("[arrow][.]", "~[arrow]", "exclude:[arrow]", "INTEGER[[]* casts"):
+            self.assertEqual(run_tests.test_list_selector_expression(selector), selector)
+
     def test_custom_protocol_command_wraps_duckdb_shell(self):
         config = run_tests.TestRunnerConfig(
             test_list=Path("unused"),
@@ -1254,7 +1259,7 @@ class RunTestsScriptTest(unittest.TestCase):
             "/repo/build/reldebug/duckdb",
             "--force-storage --description 'two words'",
             ["test/configs/a config.json"],
-            ["test/sql/a.test", "Compiled, test's name"],
+            ["test/sql/a.test", "Compiled, test's name", "INTEGER[] casts"],
         )
 
         self.assertReproducer(
@@ -1264,7 +1269,7 @@ class RunTestsScriptTest(unittest.TestCase):
                 "--test-flags=--force-storage --description 'two words'",
                 "--test-config",
                 "test/configs/a config.json",
-                '"test/sql/a.test","Compiled\\, test\'s name"',
+                '"test/sql/a.test","Compiled\\, test\'s name","INTEGER[[]] casts"',
             ],
         )
 

@@ -2,6 +2,7 @@
 import argparse
 import concurrent.futures
 import contextlib
+import glob
 import json
 import os
 import re
@@ -99,7 +100,7 @@ class TestInvocation:
             command.append("--test-flags=" + flags)
         for config in self.config_files if configs is None else configs:
             command.extend(["--test-config", config])
-        command.append(",".join(quote_catch_test_name(name) for name in names))
+        command.append(",".join(quote_test_selector(name) for name in names))
         return command
 
 
@@ -485,14 +486,13 @@ def read_test_selectors(test_list_files: list[Path] | None):
 def is_exact_test_selector(selector: str):
     if selector.startswith(("sql:", "cpp:")) or selector.endswith((".test", ".test_slow", ".test_coverage")):
         return True
-    return not selector.startswith(("~", "exclude:")) and "*" not in selector and "[" not in selector
+    return not selector.startswith(("~", "exclude:", "[")) and "*" not in selector
 
 
 def test_list_selector_expression(selector: str):
     if not is_exact_test_selector(selector):
         return selector
-    escaped = selector.replace("\\", "\\\\").replace('"', '\\"').replace(",", "\\,")
-    return f'"{escaped}"'
+    return quote_test_selector(selector)
 
 
 def build_test_command(config: TestRunnerConfig, test_list: str, protocol: bool = False, jsonlines: bool = True):
@@ -1575,6 +1575,11 @@ def escape_catch_test_name(test_name: str):
 
 def quote_catch_test_name(test_name: str):
     return f'"{escape_catch_test_name(test_name)}"'
+
+
+def quote_test_selector(test_name: str):
+    # The test extension matches the names in selectors as glob patterns.
+    return quote_catch_test_name(glob.escape(test_name))
 
 
 def format_failed_tests_reproducer(

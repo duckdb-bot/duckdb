@@ -328,6 +328,27 @@ class TestExtensionIntegrationTest(unittest.TestCase):
         results = [row for row in rows if "status" in row]
         self.assertEqual(results, [{"test_id": expected, "status": "passed"}])
 
+    def test_list_entry_with_brackets_in_its_name_selects_only_that_test(self):
+        body = "query I\nSELECT 42\n----\n42\n"
+        test_id = self.create_test("brackets[1].test", body)
+        self.create_test("brackets1.test", body)
+        test_list = self.root / "tests.list"
+        test_list.write_text(test_id + "\n")
+        command = [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "ci" / "run_tests.py"),
+            self.binary,
+            "--test-root",
+            str(self.test_root),
+            "--list-tests",
+            "--test-list",
+            str(test_list),
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        listed_names = [line.split("\t")[0] for line in result.stdout.splitlines()[1:]]
+        self.assertEqual(listed_names, [test_id.removeprefix("sql:")])
+
     def test_legacy_unittest_entrypoint_runs_tests_from_generated_extension_roots(self):
         self.create_test(
             "legacy_runner_external_root.test",

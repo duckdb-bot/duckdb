@@ -322,8 +322,8 @@ private:
 		return true;
 	}
 
-	//! A LIST casts its elements to the type of the first one, which renames STRUCT fields whose names only differ in
-	//! case. Returns true if that can rename a field of `other`.
+	//! Elements whose STRUCT fields have names that only differ in case are no typed LIST, and the conversion of the
+	//! whole value writes them. Returns true if `other` has such a field.
 	bool NamesDifferInCase(idx_t row, uint32_t first, uint32_t other, idx_t depth) {
 		if (depth >= Visitor::MAX_RECURSION_DEPTH) {
 			return true;

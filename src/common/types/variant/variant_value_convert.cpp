@@ -51,6 +51,29 @@ struct StoredArrayElementSource {
 	idx_t depth;
 };
 
+//! Whether two types that compare equal also spell their STRUCT member names alike, which compare without case
+bool SpellsMemberNamesAlike(const LogicalType &left, const LogicalType &right) {
+	switch (left.id()) {
+	case LogicalTypeId::STRUCT: {
+		auto &left_children = StructType::GetChildTypes(left);
+		auto &right_children = StructType::GetChildTypes(right);
+		for (idx_t i = 0; i < left_children.size(); i++) {
+			if (left_children[i].first.GetIdentifierName() != right_children[i].first.GetIdentifierName() ||
+			    !SpellsMemberNamesAlike(left_children[i].second, right_children[i].second)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	case LogicalTypeId::LIST:
+		return SpellsMemberNamesAlike(ListType::GetChildType(left), ListType::GetChildType(right));
+	case LogicalTypeId::MAP:
+		return SpellsMemberNamesAlike(MapType::ValueType(left), MapType::ValueType(right));
+	default:
+		return true;
+	}
+}
+
 } // namespace
 
 Value ValueConverter::VisitArray(const UnifiedVariantVectorData &variant, idx_t row,
@@ -62,7 +85,8 @@ Value ValueConverter::VisitArray(const UnifiedVariantVectorData &variant, idx_t 
 	auto &child_type = array_items[0].type();
 	bool same_type = true;
 	for (idx_t i = 1; i < array_items.size(); i++) {
-		if (child_type != array_items[i].type()) {
+		// OBJECT keys that differ only in case make equal STRUCT types, and one type would rename the keys
+		if (child_type != array_items[i].type() || !SpellsMemberNamesAlike(child_type, array_items[i].type())) {
 			same_type = false;
 			break;
 		}

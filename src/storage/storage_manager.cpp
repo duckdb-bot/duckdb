@@ -1559,6 +1559,8 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	}
 
 	if (should_checkpoint) {
+		options.force_full_metadata_write = Settings::Get<MetadataCompactionSetting>(config) &&
+		                                    block_manager->GetMetadataManager().ShouldCompactAllMetadata();
 		// Releases before v1.5.0 replay one WAL file. While the header in the file is one they can open, commits wait
 		// until the checkpoint has finished its WAL, so that none of them goes to the checkpoint WAL
 		const bool older_releases_open_file =
@@ -1600,7 +1602,7 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 			}
 			throw;
 		}
-		// what follows gets the options of the caller
+		// the commit lock is released, so the storage extension is not told that the checkpoint holds it
 		options.hold_commit_lock = false;
 	}
 

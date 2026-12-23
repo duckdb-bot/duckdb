@@ -33,6 +33,8 @@ struct CheckpointOptions {
 	//! Whether the checkpoint takes the commit lock itself, from its start until its WAL is finished, so that no
 	//! commit is written to the checkpoint WAL
 	bool hold_commit_lock = false;
+	//! Rewrite every metadata chain instead of reusing unchanged ones, so mostly-free blocks are freed
+	bool force_full_metadata_write = false;
 };
 
 } // namespace duckdb

@@ -78,6 +78,32 @@ WHEN MATCHED THEN ERROR list_transform(t.l, lambda x: x.a)::VARCHAR;
 ----
 [7]
 
+# an inner lambda that captures the field next to a column of the target
+query I
+MERGE INTO target AS t
+USING (VALUES (3)) AS s(id)
+ON t.id = s.id
+WHEN MATCHED AND list_transform(t.l, lambda x: list_transform([1], lambda y: x.a + y + t.id)) = [[11]] THEN UPDATE SET l = t.l;
+----
+1
+
+# a subquery in the lambda is refused as in a query, also next to an inner lambda that captures the parameter
+statement error
+MERGE INTO target AS t
+USING (VALUES (3)) AS s(id)
+ON t.id = s.id
+WHEN MATCHED AND list_transform(t.l, lambda x: x.a IN (SELECT 7)) = [true] THEN DELETE;
+----
+subqueries in lambda expressions are not supported
+
+statement error
+MERGE INTO target AS t
+USING (VALUES (3)) AS s(id)
+ON t.id = s.id
+WHEN MATCHED AND list_transform(t.l, lambda x: list_transform([1], lambda y: x.a + y) IN (SELECT [8])) = [true] THEN DELETE;
+----
+subqueries in lambda expressions are not supported
+
 # the WHERE of ON CONFLICT DO UPDATE
 query I
 INSERT INTO target (id, l) VALUES (3, [{'a': 9}])
@@ -130,18 +156,36 @@ SELECT id, l FROM target ORDER BY id;
 3	[{'a': 10}]
 5	[{'a': 12}]
 
-# a generated column whose expression reads the lambda parameter next to a column of the table
+# a generated column whose expression reads the lambda parameter next to a column of the table, because the parameter
+# captures the x in the body of the macro. The conditions choose the same rows without that capture.
 statement ok
 CREATE MACRO field_sum(p) AS p.a + x.a;
 
 statement ok
-CREATE TABLE generated(x STRUCT(a INT), g INT AS (field_sum(x)));
+CREATE TABLE generated(id INT PRIMARY KEY, x STRUCT(a INT), g INT AS (field_sum(x)));
 
 statement ok
-INSERT INTO generated(x) VALUES ({'a': 100});
+INSERT INTO generated(id, x) VALUES (1, {'a': 100}), (2, {'a': 300});
 
 query I
 MERGE INTO generated USING (VALUES (1)) AS s(id) ON TRUE
-WHEN MATCHED AND list_transform([{'a': 2}], lambda x: generated.g)[1] > 100 THEN DELETE;
+WHEN MATCHED AND list_transform([{'a': 2}, {'a': 3}], lambda x: generated.g)[2] > 250 THEN DELETE;
 ----
 1
+
+query I
+INSERT INTO generated(id, x) VALUES (1, {'a': 5})
+ON CONFLICT (id) DO UPDATE SET x = EXCLUDED.x WHERE list_transform([{'a': 2}, {'a': 3}], lambda x: generated.g)[2] > 250;
+----
+0
+
+query I
+INSERT INTO generated(id, x) VALUES (1, {'a': 6})
+ON CONFLICT (id) DO UPDATE SET x = EXCLUDED.x WHERE list_transform([{'a': 2}, {'a': 3}], lambda x: generated.g)[2] > 100;
+----
+1
+
+query II
+SELECT id, x FROM generated;
+----
+1	{'a': 6}

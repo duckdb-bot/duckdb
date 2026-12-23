@@ -41,6 +41,7 @@ benchmark/micro/optimizer/group_by_top_key_join_dictionary.benchmark
 benchmark/micro/window/window_streamed_sum.benchmark
 benchmark/micro/optimizer/count_not_null_column_prune.benchmark
 benchmark/micro/optimizer/removed_filter_column_prune.benchmark
+benchmark/micro/optimizer/wide_filter_planning.benchmark
 benchmark/micro/aggregate/group_two_string_dictionaries.benchmark
 benchmark/micro/aggregate/avg_timestamp.benchmark
 benchmark/micro/aggregate/avg_timestamp_grouped.benchmark

@@ -892,7 +892,8 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 
 	for (const auto &alias : {create_trigger_info.referencing_new_table, create_trigger_info.referencing_old_table}) {
 		if (!alias.empty() && body_copy->cte_map.map.find(alias) == body_copy->cte_map.map.end()) {
-			body_copy->cte_map.map[alias] = MakeTriggerValidationCTE(table);
+			// in front of the CTEs of the body, which read the transition table as the statement does
+			body_copy->cte_map.map.insert_front(alias, MakeTriggerValidationCTE(table));
 		}
 	}
 	// For FOR EACH ROW: register NEW (INSERT) or OLD (DELETE) as a generic binding so that scope resolution can

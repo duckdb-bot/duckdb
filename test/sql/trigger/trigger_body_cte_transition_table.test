@@ -1,0 +1,221 @@
+# name: test/sql/trigger/trigger_body_cte_transition_table.test
+# description: A CTE in front of the statement of a trigger body reads the transition tables
+# group: [trigger]
+
+require noforcestorage
+
+statement ok
+CREATE TABLE t (s INTEGER);
+
+statement ok
+CREATE TABLE log (x BIGINT);
+
+# no table has the alias's name
+statement ok
+CREATE TRIGGER tr_top AFTER INSERT ON t REFERENCING NEW TABLE AS n FOR EACH STATEMENT
+	WITH w AS (SELECT sum(s) AS x FROM n) INSERT INTO log SELECT x FROM w;
+
+statement ok
+INSERT INTO t VALUES (1), (2);
+
+query I
+SELECT x FROM log;
+----
+3
+
+# a table with the alias's name does not take the place of the transition table
+statement ok
+CREATE TABLE n (s INTEGER);
+
+statement ok
+INSERT INTO n VALUES (100);
+
+statement ok
+INSERT INTO t VALUES (3), (4);
+
+query I
+SELECT x FROM log ORDER BY x;
+----
+3
+7
+
+statement ok
+DROP TRIGGER tr_top ON t;
+
+statement ok
+DELETE FROM log;
+
+# nor when it exists while the trigger is created, and the trigger does not depend on it
+statement ok
+CREATE TRIGGER tr_top AFTER INSERT ON t REFERENCING NEW TABLE AS n FOR EACH STATEMENT
+	WITH w AS (SELECT sum(s) AS x FROM n) INSERT INTO log SELECT x FROM w;
+
+statement ok
+INSERT INTO t VALUES (5), (6);
+
+query I
+SELECT x FROM log;
+----
+11
+
+statement ok
+DROP TABLE n;
+
+statement ok
+INSERT INTO t VALUES (7);
+
+query I
+SELECT x FROM log ORDER BY x;
+----
+7
+11
+
+statement ok
+DROP TRIGGER tr_top ON t;
+
+statement ok
+DELETE FROM log;
+
+# an alias with the name of the trigger's own table
+statement ok
+CREATE TRIGGER tr_self AFTER INSERT ON t REFERENCING NEW TABLE AS t FOR EACH STATEMENT
+	WITH w AS (SELECT sum(s) AS x FROM t) INSERT INTO log SELECT x FROM w;
+
+statement ok
+INSERT INTO t VALUES (8);
+
+query I
+SELECT x FROM log;
+----
+8
+
+statement ok
+DROP TRIGGER tr_self ON t;
+
+statement ok
+DELETE FROM log;
+
+# materialized, recursive, the second of two CTEs and a CTE inside a CTE
+statement ok
+CREATE TRIGGER tr_forms AFTER INSERT ON t REFERENCING NEW TABLE AS n FOR EACH STATEMENT
+	WITH RECURSIVE
+		a AS MATERIALIZED (SELECT sum(s) AS x FROM n),
+		b AS NOT MATERIALIZED (SELECT count(*) AS x FROM n),
+		c AS (WITH d AS (SELECT min(s) AS x FROM n) SELECT x FROM d),
+		r(x) AS (SELECT max(s) FROM n UNION ALL SELECT x + 1000 FROM r WHERE x < 1000)
+	INSERT INTO log SELECT x FROM a UNION ALL SELECT x FROM b UNION ALL SELECT x FROM c UNION ALL SELECT x FROM r;
+
+statement ok
+INSERT INTO t VALUES (10), (20), (30);
+
+query I
+SELECT x FROM log ORDER BY x;
+----
+3
+10
+30
+60
+1030
+
+statement ok
+DROP TRIGGER tr_forms ON t;
+
+statement ok
+DELETE FROM log;
+
+# a body CTE with the alias's name still wins
+statement ok
+CREATE TRIGGER tr_shadow AFTER INSERT ON t REFERENCING NEW TABLE AS n FOR EACH STATEMENT
+	WITH n AS (SELECT 42 AS s), w AS (SELECT sum(s) AS x FROM n) INSERT INTO log SELECT x FROM w;
+
+statement ok
+INSERT INTO t VALUES (9);
+
+query I
+SELECT x FROM log;
+----
+42
+
+statement ok
+DROP TRIGGER tr_shadow ON t;
+
+statement ok
+DELETE FROM log;
+
+# the old rows of a delete
+statement ok
+CREATE TRIGGER tr_delete AFTER DELETE ON t REFERENCING OLD TABLE AS o FOR EACH STATEMENT
+	WITH w AS (SELECT sum(s) AS x FROM o) INSERT INTO log SELECT x FROM w;
+
+statement ok
+DELETE FROM t WHERE s IN (1, 2);
+
+query I
+SELECT x FROM log;
+----
+3
+
+statement ok
+DROP TRIGGER tr_delete ON t;
+
+statement ok
+DELETE FROM log;
+
+# both tables of an update, in the CTEs in front of an update, a delete and a merge
+statement ok
+CREATE TABLE totals (k VARCHAR, x BIGINT);
+
+statement ok
+INSERT INTO totals VALUES ('old', 0), ('new', 0), ('gone', 1);
+
+statement ok
+CREATE TRIGGER tr_update AFTER UPDATE ON t REFERENCING OLD TABLE AS o NEW TABLE AS n FOR EACH STATEMENT
+	WITH w AS (SELECT (SELECT sum(s) FROM o) AS old_sum, (SELECT sum(s) FROM n) AS new_sum)
+	UPDATE totals SET x = CASE k WHEN 'old' THEN w.old_sum ELSE w.new_sum END FROM w WHERE k IN ('old', 'new');
+
+statement ok
+UPDATE t SET s = s + 1 WHERE s IN (3, 4);
+
+query II
+SELECT k, x FROM totals ORDER BY k;
+----
+gone	1
+new	9
+old	7
+
+statement ok
+DROP TRIGGER tr_update ON t;
+
+statement ok
+CREATE TRIGGER tr_update AFTER UPDATE ON t REFERENCING OLD TABLE AS o NEW TABLE AS n FOR EACH STATEMENT
+	WITH w AS (SELECT count(*) AS c FROM o JOIN n USING (s))
+	DELETE FROM totals USING w WHERE k = 'gone' AND w.c = 0;
+
+statement ok
+UPDATE t SET s = s + 100 WHERE s = 5;
+
+query II
+SELECT k, x FROM totals ORDER BY k;
+----
+new	9
+old	7
+
+statement ok
+DROP TRIGGER tr_update ON t;
+
+statement ok
+CREATE TRIGGER tr_update AFTER UPDATE ON t REFERENCING OLD TABLE AS o NEW TABLE AS n FOR EACH STATEMENT
+	WITH w AS (SELECT 'merged' AS k, sum(s) AS x FROM n)
+	MERGE INTO totals USING w ON totals.k = w.k
+	WHEN MATCHED THEN UPDATE SET x = w.x
+	WHEN NOT MATCHED THEN INSERT VALUES (w.k, w.x);
+
+statement ok
+UPDATE t SET s = 50 WHERE s = 6;
+
+query II
+SELECT k, x FROM totals ORDER BY k;
+----
+merged	50
+new	9
+old	7

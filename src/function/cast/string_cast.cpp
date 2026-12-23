@@ -28,8 +28,9 @@ static bool StringEnumCastLoop(const VectorIterator<string_t> &source_data, Vect
 		auto &source_val = source_entry.GetValue();
 		auto pos = EnumType::GetPos(result_type, source_val);
 		if (pos == -1) {
-			result_data[i] = HandleVectorCastError::Operation<T>(CastExceptionText<string_t>(source_val, result_type),
-			                                                     result_data, i, vector_cast_data);
+			result_data[i] = HandleVectorCastError::OperationLazy<T>(result_data, i, vector_cast_data, [&]() {
+				return CastExceptionText<string_t>(source_val, result_type);
+			});
 		} else {
 			result_data[i] = UnsafeNumericCast<T>(pos);
 		}
@@ -255,6 +256,7 @@ bool VectorStringToStruct::StringToNestedTypeCastLoop(const string_t *source_dat
 	}
 
 	VectorTryCastData vector_cast_data(result, parameters);
+	bool has_null_row = false;
 	for (idx_t i = 0; i < count; i++) {
 		idx_t idx = i;
 		if (sel) {
@@ -262,6 +264,7 @@ bool VectorStringToStruct::StringToNestedTypeCastLoop(const string_t *source_dat
 		}
 		if (!source_mask.RowIsValid(idx)) {
 			result_mask.SetInvalid(i);
+			has_null_row = true;
 			continue;
 		}
 		if (!VectorStringToStruct::SplitStruct(source_data[idx], child_vectors, i, child_names, child_masks)) {
@@ -271,6 +274,7 @@ bool VectorStringToStruct::StringToNestedTypeCastLoop(const string_t *source_dat
 				child_mask.get().SetInvalid(i); // some values may have already been found and set valid
 			}
 			HandleVectorCastError::Operation<string_t>(error, result_mask, i, vector_cast_data);
+			has_null_row = true;
 		}
 	}
 
@@ -282,19 +286,13 @@ bool VectorStringToStruct::StringToNestedTypeCastLoop(const string_t *source_dat
 		auto &result_child_vector = result_children[child_idx];
 		if (!parameters.CastChild(child_idx, child_varchar_vector, result_child_vector, count,
 		                          parameters.nullify_parent)) {
+			vector_cast_data.all_converted = false;
 			failed_children.push_back(child_idx);
 		}
 	}
-	if (failed_children.empty()) {
-		return vector_cast_data.all_converted;
-	}
-	if (parameters.nullify_parent) {
+	if (!failed_children.empty() && parameters.nullify_parent) {
 		// Something went wrong in the conversion of a member, we need to nullify the parent
-		for (auto &result_child_vector : result_children) {
-			// the members of a NULL row are set to NULL as well, which needs flat members
-			result_child_vector.Flatten();
-		}
-		// the rows are collected first, because a row that is set to NULL loses what its other members say
+		// the rows are marked after the search, which skips a row that is already NULL
 		vector<bool> failed_rows(count, false);
 		for (auto child_idx : failed_children) {
 			auto result_child_validity = result_children[child_idx].Validity();
@@ -320,11 +318,24 @@ bool VectorStringToStruct::StringToNestedTypeCastLoop(const string_t *source_dat
 		}
 		for (idx_t i = 0; i < count; i++) {
 			if (failed_rows[i]) {
+				// the members of the row are set to NULL below
+				result_mask.SetInvalid(i);
+				has_null_row = true;
+			}
+		}
+	}
+	if (has_null_row) {
+		// a child cast can produce a value for a NULL input (a UNION with a NULL member)
+		for (auto &result_child_vector : result_children) {
+			result_child_vector.Flatten();
+		}
+		for (idx_t i = 0; i < count; i++) {
+			if (!result_mask.RowIsValid(i)) {
 				FlatVector::SetNull(result, i, true);
 			}
 		}
 	}
-	return false;
+	return vector_cast_data.all_converted;
 }
 
 //===--------------------------------------------------------------------===//

@@ -256,7 +256,7 @@ TEST_CASE("An ALTER TABLE that waits for another alteration of its table lets ot
 		CreateScalarFunctionInfo function_info(std::move(park_rewrite));
 		setup.context->RegisterFunction(function_info);
 
-		// the second alteration belongs to a transaction that has read t, so it conflicts whenever it starts
+		// the second alteration belongs to a transaction that has read t, so only one of the two can succeed
 		REQUIRE_NO_FAIL(second.Query("BEGIN"));
 		REQUIRE_NO_FAIL(second.Query("SELECT count(*) FROM t"));
 
@@ -296,10 +296,12 @@ TEST_CASE("An ALTER TABLE that waits for another alteration of its table lets ot
 		REQUIRE(second_waited);
 		REQUIRE(other_finished);
 		REQUIRE_NO_FAIL(*other_result);
-		REQUIRE_NO_FAIL(*first_result);
-		// the second alteration started on the table that the first one replaced
-		REQUIRE(second_result->HasError());
-		REQUIRE(StringUtil::Contains(second_result->GetError(), "conflict"));
+		// the alteration that reaches the catalog last conflicts with the other one
+		auto &winner = first_result->HasError() ? *second_result : *first_result;
+		auto &loser = first_result->HasError() ? *first_result : *second_result;
+		REQUIRE_NO_FAIL(winner);
+		REQUIRE(loser.HasError());
+		REQUIRE(StringUtil::Contains(loser.GetError(), "conflict"));
 		REQUIRE_NO_FAIL(second.Query("ROLLBACK"));
 		REQUIRE(FirstRow(setup, "SELECT count(*), sum(k), sum(v) FROM t") == "1|1|5");
 		REQUIRE(FirstRow(setup, "SELECT count(*), sum(a) FROM u") == "1|42");

@@ -363,8 +363,12 @@ unique_ptr<CatalogEntry> DuckTableEntry::AlterEntry(ClientContext &context, Alte
 			auto &check = constraint->Cast<CheckConstraint>();
 			ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(
 			    *check.expression, [&](ColumnRefExpression &colref) {
+				    auto &names = colref.ColumnNamesMutable();
 				    if (ColumnNameIndex(colref, name) == 1) {
-					    colref.ColumnNamesMutable()[0] = rename_info.new_table_name;
+					    names[0] = rename_info.new_table_name;
+				    } else if (ColumnNameIndex(colref, rename_info.new_table_name) == 1) {
+					    // the first name is a column that has the new name of the table
+					    names.insert(names.begin(), rename_info.new_table_name);
 				    }
 			    });
 		}
@@ -447,8 +451,14 @@ void DuckTableEntry::UndoAlter(ClientContext &context, AlterInfo &info) {
 static void RenameExpression(ParsedExpression &root_expr, RenameColumnInfo &info, const Identifier &table_name) {
 	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(root_expr, [&](ColumnRefExpression &colref) {
 		auto column_idx = ColumnNameIndex(colref, table_name);
-		if (colref.ColumnNames()[column_idx] == info.old_name) {
-			colref.ColumnNamesMutable()[column_idx] = info.new_name;
+		auto &names = colref.ColumnNamesMutable();
+		if (names[column_idx] != info.old_name) {
+			return;
+		}
+		names[column_idx] = info.new_name;
+		if (column_idx == 0 && ColumnNameIndex(colref, table_name) == 1) {
+			// the new name of the column is the name of the table
+			names.insert(names.begin(), table_name);
 		}
 	});
 }

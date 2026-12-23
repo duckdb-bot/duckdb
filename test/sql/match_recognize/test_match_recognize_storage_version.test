@@ -90,6 +90,14 @@ CREATE VIEW old_db.v AS SELECT * FROM summary((
 ----
 MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
 
+# the check does not search the macros of a WITH clause, a file below v2.1.0 stores no query that has them
+statement error
+CREATE VIEW old_db.v AS WITH MACRO m() AS TABLE (
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10)
+) SELECT s FROM m();
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
 # nothing was created, and a query without the clause is stored as before
 query I
 SELECT count(*) FROM duckdb_views() WHERE database_name = 'old_db' AND NOT internal;

@@ -460,7 +460,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		}
 	}
 	bool has_changes = !error.HasError() && transaction.ChangesMade() && db.HasStorageManager();
-	bool should_write_to_wal = has_changes && transaction.ShouldWriteToWAL(db);
 	if (has_changes) {
 		// appending the local storage and writing the WAL can take long: other transactions run meanwhile
 		// the appended rows stay invisible until the commit below
@@ -472,8 +471,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		error = db.InvalidationError("commit");
 
 		if (!error.HasError()) {
+			// decides under the commit lock whether this commit writes to the WAL, and creates the commit state if so
 			error = transaction.AppendLocalStorage(context, db, commit_state);
-			if (!error.HasError() && should_write_to_wal && !skip_wal_write_due_to_checkpoint) {
+			if (!error.HasError() && commit_state && !skip_wal_write_due_to_checkpoint) {
 				// Commit the changes to the WAL.
 				error = transaction.WriteToWAL(context, db, commit_state);
 				wal_written = true;
@@ -487,7 +487,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		// now that we have the transaction lock again, new transactions can't start
 		// figure out the checkpoint type now
 		checkpoint_decision = GetCheckpointType(transaction, undo_properties);
-		if (should_write_to_wal && skip_wal_write_due_to_checkpoint && !checkpoint_decision.can_checkpoint) {
+		if (commit_state && skip_wal_write_due_to_checkpoint && !checkpoint_decision.can_checkpoint) {
 			// we have not written to the WAL but we have now realized we can't checkpoint after all
 			// in order to commit we need to backpedal and write to the WAL after all
 			D_ASSERT(held_commit_lock.owns_lock());

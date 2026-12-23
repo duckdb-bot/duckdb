@@ -1,0 +1,125 @@
+# name: test/sql/optimizer/temporal_cast_leap_month_icu.test
+# description: Filters on a cast of a TIMESTAMPTZ keep the rows of a leap month under the Chinese and Dangi calendars
+# group: [optimizer]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+# 2023-04-01 is the 11th day of the leap second month, 2023-03-02 the 11th day of the second month
+statement ok
+CREATE TABLE leap AS SELECT TIMESTAMPTZ '2023-04-01 12:00:00+00' AS x;
+
+statement ok
+CREATE TABLE regular AS SELECT TIMESTAMPTZ '2023-03-02 12:00:00+00' AS x;
+
+foreach calendar chinese dangi
+
+statement ok
+SET Calendar = '{calendar}';
+
+query II
+SELECT (SELECT x::DATE FROM leap), (SELECT x::DATE FROM regular);
+----
+0040-02-11	0040-02-11
+
+query IIIII
+SELECT
+	(SELECT count(*) FROM leap WHERE x::DATE = DATE '0040-02-11'),
+	(SELECT count(*) FROM leap WHERE x::DATE <= DATE '0040-02-11'),
+	(SELECT count(*) FROM leap WHERE x::DATE < DATE '0040-02-12'),
+	(SELECT count(*) FROM leap WHERE x::DATE >= DATE '0040-02-11'),
+	(SELECT count(*) FROM leap WHERE x::DATE BETWEEN DATE '0040-02-01' AND DATE '0040-02-29');
+----
+1	1	1	1	1
+
+query II
+SELECT
+	(SELECT count(*) FROM leap WHERE x::TIMESTAMP = TIMESTAMP '0040-02-11 12:00:00'),
+	(SELECT count(*) FROM leap WHERE x::TIMESTAMP <= TIMESTAMP '0040-02-11 12:00:00');
+----
+1	1
+
+query II
+SELECT
+	(SELECT count(*) FROM regular WHERE x::DATE = DATE '0040-02-11'),
+	(SELECT count(*) FROM regular WHERE x::DATE <= DATE '0040-02-11');
+----
+1	1
+
+endloop
+
+# two row groups, the 11th day of the second month in the first and of the leap month in the second
+# (the first is filled up with NULL values, which cost no conversion)
+statement ok
+SET Calendar = 'gregorian';
+
+statement ok
+CREATE TABLE two_groups (x TIMESTAMPTZ);
+
+statement ok
+INSERT INTO two_groups
+	SELECT CASE WHEN i < 1440 THEN TIMESTAMPTZ '2023-03-02 00:00:00+00' + INTERVAL (i) MINUTE END
+	FROM range(122880) r(i);
+
+statement ok
+INSERT INTO two_groups SELECT TIMESTAMPTZ '2023-04-01 00:00:00+00' + INTERVAL (i) MINUTE FROM range(1440) r(i);
+
+statement ok
+SET Calendar = 'chinese';
+
+query IIII
+SELECT
+	(SELECT count(*) FROM two_groups WHERE x::DATE = DATE '0040-02-11'),
+	(SELECT count(*) FROM two_groups WHERE x::DATE <= DATE '0040-02-11'),
+	(SELECT count(*) FROM two_groups WHERE x::DATE BETWEEN DATE '0040-02-10' AND DATE '0040-02-11'),
+	(SELECT count(*) FILTER (WHERE x::DATE = DATE '0040-02-11') FROM two_groups);
+----
+2880	2880	2880	2880
+
+# a DATE column compared with an instant, whose cast back to a DATE reads the calendar
+statement ok
+SET Calendar = 'gregorian';
+
+statement ok
+CREATE TABLE dates AS SELECT DATE '2023-04-01' AS d;
+
+statement ok
+SET Calendar = 'chinese';
+
+query II
+SELECT
+	(SELECT count(*) FROM dates WHERE d::TIMESTAMPTZ_NS = make_timestamptz(1680307200000000)::TIMESTAMPTZ_NS),
+	(SELECT count(*) FILTER (WHERE d::TIMESTAMPTZ_NS = make_timestamptz(1680307200000000)::TIMESTAMPTZ_NS)
+	 FROM dates);
+----
+1	1
+
+# a cast that only loses precision keeps its pushed filter
+statement ok
+CREATE TABLE nanos AS SELECT x::TIMESTAMPTZ_NS AS x FROM two_groups;
+
+query II
+EXPLAIN SELECT count(*) FROM nanos WHERE x::TIMESTAMP_MS = TIMESTAMP_MS '2023-03-02 00:00:00';
+----
+physical_plan	<REGEX>:.*optional.*x.*
+
+query I
+SELECT count(*) FROM nanos WHERE x::TIMESTAMP_MS = TIMESTAMP_MS '2023-03-02 00:00:00';
+----
+1
+
+# the Gregorian calendar keeps the pushed filter
+statement ok
+SET Calendar = 'gregorian';
+
+query II
+EXPLAIN SELECT count(*) FROM two_groups WHERE x::DATE = DATE '2023-04-01';
+----
+physical_plan	<REGEX>:.*optional.*x.*
+
+query I
+SELECT count(*) FROM two_groups WHERE x::DATE = DATE '2023-04-01';
+----
+1440

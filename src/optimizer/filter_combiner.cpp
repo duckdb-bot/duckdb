@@ -1147,6 +1147,29 @@ static int64_t GetTemporalCastMargin(LogicalTypeId source, LogicalTypeId target)
 	}
 }
 
+//! Whether the cast or the cast of the constant back converts an instant to or from the fields of a calendar
+static bool CastReadsCalendar(LogicalTypeId source, LogicalTypeId target) {
+	const bool source_is_instant = source == LogicalTypeId::TIMESTAMP_TZ || source == LogicalTypeId::TIMESTAMP_TZ_NS;
+	const bool target_is_instant = target == LogicalTypeId::TIMESTAMP_TZ || target == LogicalTypeId::TIMESTAMP_TZ_NS;
+	if (source_is_instant == target_is_instant) {
+		return false;
+	}
+	// ICU does not override these, so they only lose precision
+	const bool target_is_coarse = target == LogicalTypeId::TIMESTAMP_MS || target == LogicalTypeId::TIMESTAMP_SEC;
+	return source != LogicalTypeId::TIMESTAMP_TZ_NS || !target_is_coarse;
+}
+
+//! Whether a leap month of the session's calendar has the number of the month before it, beyond the margins
+static bool CalendarRepeatsMonths(ClientContext &context) {
+	Value calendar;
+	if (!context.TryGetCurrentSetting("Calendar", calendar) || calendar.IsNull()) {
+		// no calendar setting without the ICU extension
+		return false;
+	}
+	const auto name = calendar.ToString();
+	return name == "chinese" || name == "dangi";
+}
+
 //! Create a temporal Value from a raw int64 (or int32 for DATE) value.
 static Value MakeTemporalValue(LogicalTypeId type_id, int64_t result) {
 	switch (type_id) {
@@ -1242,6 +1265,9 @@ FilterPushdownResult FilterCombiner::TryPushdownTemporalCastFilter(TableFilterSe
 	auto &target_type = cast_expr.GetReturnType();
 	int64_t margin = GetTemporalCastMargin(source_type.id(), target_type.id());
 	if (margin < 0) {
+		return FilterPushdownResult::NO_PUSHDOWN;
+	}
+	if (CastReadsCalendar(source_type.id(), target_type.id()) && CalendarRepeatsMonths(context)) {
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
 

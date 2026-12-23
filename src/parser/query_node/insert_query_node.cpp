@@ -47,7 +47,8 @@ string InsertQueryNode::ToString() const {
 		D_ASSERT(!default_values);
 		auto saved_alias = values_list->alias;
 		values_list->alias = Identifier(string());
-		result += values_list->ToString();
+		// the clauses behind the list are those of the select statement
+		result += select_statement->node->ResultModifiersToString(values_list->ToString());
 		values_list->alias = saved_alias;
 	} else if (select_statement) {
 		D_ASSERT(!default_values);

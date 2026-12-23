@@ -364,7 +364,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// If a single column reading is the alternative, rows are only skipped for a delimiter that shows in more than one
 	// row of the file.
 	const bool single_column_alternative = max_columns_found < 2 && !successful_candidates.empty() &&
-	                                       !options.null_padding && set_columns.Size() < 2 &&
+	                                       !options.null_padding.GetValue() && set_columns.Size() < 2 &&
 	                                       options.name_list.size() < 2 && options.sql_type_list.size() < 2;
 	const bool skipped_rows_are_notes = !single_column_alternative || dirty_notes_minus_comments == empty_lines ||
 	                                    dirty_notes_hold_delimiter || more_than_one_row || !scanner->FinishedFile();

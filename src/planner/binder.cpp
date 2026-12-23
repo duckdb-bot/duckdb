@@ -71,6 +71,10 @@ Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType b
 
 		// We have to inherit macro and lambda parameter bindings and from the parent binder, if there is a parent.
 		macro_binding = parent->macro_binding;
+		for (auto &body : parent->macro_bodies) {
+			// a binder below the query that calls a macro binds a part of its body
+			macro_bodies.emplace_back(body.first, body.second + 1);
+		}
 		lambda_bindings = parent->lambda_bindings;
 		if (binder_type != BinderType::VIEW_BINDER) {
 			// inherit expression binders from parent
@@ -756,6 +760,16 @@ bool Binder::HasVisibleScopedMacros() {
 		current = current->parent ? current->parent.get() : current->scoped_macro_scope;
 	}
 	return false;
+}
+
+idx_t Binder::RegisterMacroExpansion(const shared_ptr<MacroExpansion> &expansion) {
+	if (!expansion->index.IsValid()) {
+		// only an expansion whose body has such a name is kept, with its arguments, until the statement is bound
+		auto &expansions = global_binder_state->macro_expansions;
+		expansion->index = expansions.size();
+		expansions.push_back(expansion);
+	}
+	return expansion->index.GetIndex();
 }
 
 void Binder::InheritScopedMacros(Binder &scope) {

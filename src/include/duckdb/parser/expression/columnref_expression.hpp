@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/parser/parsed_expression.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/vector.hpp"
 
 namespace duckdb {
@@ -44,6 +45,14 @@ public:
 		return false;
 	}
 
+	//! The macro expansion whose parameter the first name can be, invalid for the names of a query
+	optional_idx GetMacroExpansion() const {
+		return macro_expansion;
+	}
+	void SetMacroExpansion(idx_t expansion) {
+		macro_expansion = expansion;
+	}
+
 	Identifier GetName() const override;
 	string ToString() const override;
 
@@ -58,6 +67,8 @@ public:
 private:
 	//! The stack of names in order of which they appear (column_names[0].column_names[1].column_names[2]....)
 	vector<Identifier> column_names;
+	//! Set by the binder for a qualified name in the query of a macro body, it is not serialized
+	optional_idx macro_expansion;
 
 private:
 	ColumnRefExpression();

@@ -545,6 +545,9 @@ bool ColumnRefExpression::Equals(const ParsedExpression &other) const {
 			return false;
 		}
 	}
+	if (macro_expansion != other_p.macro_expansion) {
+		return false;
+	}
 	return true;
 }
 
@@ -558,6 +561,7 @@ hash_t ColumnRefExpression::Hash() const {
 
 unique_ptr<ParsedExpression> ColumnRefExpression::Copy() const {
 	auto copy = duckdb::unique_ptr<ColumnRefExpression>(new ColumnRefExpression());
+	copy->macro_expansion = macro_expansion;
 	copy->column_names = column_names;
 	copy->CopyBase(*this);
 	return std::move(copy);
@@ -701,6 +705,9 @@ bool FunctionExpression::Equals(const ParsedExpression &other) const {
 	if (catalog_owned != other_p.catalog_owned) {
 		return false;
 	}
+	if (macro_expansion != other_p.macro_expansion) {
+		return false;
+	}
 	return true;
 }
 
@@ -716,6 +723,7 @@ unique_ptr<ParsedExpression> FunctionExpression::Copy() const {
 	auto copy = duckdb::unique_ptr<FunctionExpression>(new FunctionExpression());
 	copy->is_legacy_function_call = is_legacy_function_call;
 	copy->catalog_owned = catalog_owned;
+	copy->macro_expansion = macro_expansion;
 	copy->qualified_name = qualified_name;
 	copy->filter = filter ? filter->Copy() : nullptr;
 	copy->order_bys = order_bys ? unique_ptr_cast<ResultModifier, OrderModifier>(order_bys->Copy()) : nullptr;

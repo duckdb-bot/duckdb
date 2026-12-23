@@ -24,6 +24,11 @@ BindResult TableFunctionBinder::BindLambdaReference(const LambdaRefExpression &e
 
 BindResult TableFunctionBinder::BindColumnReference(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	auto &col_ref = expr.Cast<ColumnRefExpression>();
+	if (ColumnQualifier::IsMacroQualifier(col_ref)) {
+		// a name of a macro body is bound as what its qualifier is in this scope
+		auto resolved = CreateColumnQualifier()->ResolveMacroQualifier(col_ref);
+		return BindExpression(*resolved, depth, root_expression);
+	}
 	if (!col_ref.IsQualified()) {
 		// Try binding as a lambda parameter.
 		auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());

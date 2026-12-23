@@ -1,0 +1,442 @@
+# name: test/sql/catalog/function/test_macro_body_query_parameter_qualifier.test
+# description: In a query of a macro body, a method call or a field access on a parameter reads the parameter
+# group: [function]
+
+statement ok
+CREATE TABLE tx AS SELECT 5 AS x;
+
+statement ok
+CREATE TABLE items AS SELECT * FROM (VALUES (1, 'A'), (2, 'B')) v(id, name);
+
+# a method call on a parameter of a table macro
+statement ok
+CREATE MACRO tabs(x) AS TABLE SELECT x.abs() AS r;
+
+query I
+SELECT * FROM tabs(-1);
+----
+1
+
+# a field of a parameter
+statement ok
+CREATE MACRO tfield(x) AS TABLE SELECT x.a AS r;
+
+query I
+SELECT * FROM tfield({'a': 7});
+----
+7
+
+# a nested field, a method call on a field and chained method calls
+statement ok
+CREATE MACRO tnested(x) AS TABLE SELECT x.a.b AS r, x.n.abs() AS m, x.s.upper().lower() AS c;
+
+query IIT
+SELECT * FROM tnested({'a': {'b': -4}, 'n': -3, 's': 'Ab'});
+----
+-4	3	ab
+
+# a column of the calling query with the name of the parameter is not read
+query III
+SELECT c.x, (SELECT r FROM tabs(-1)), (SELECT r FROM tfield({'a': 7})) FROM (SELECT 9 AS x) c;
+----
+9	1	7
+
+# neither is a column of a table of the body
+statement ok
+CREATE MACRO tabs_col(x) AS TABLE SELECT x.abs() AS method_call, abs(x) AS plain_call FROM tx;
+
+query II
+SELECT * FROM tabs_col(-1);
+----
+1	1
+
+# the clauses of a query, with a group that HAVING removes and a second row that LIMIT cuts off
+statement ok
+CREATE TABLE sales AS
+SELECT * FROM (VALUES (1, 'a', 10), (2, 'a', 20), (3, 'b', 30), (4, 'b', 40), (5, 'c', 50)) v(id, grp, amount);
+
+statement ok
+CREATE MACRO tclauses(x) AS TABLE
+SELECT s.grp, sum(s.amount) + x.plus AS total
+FROM sales s
+WHERE s.id >= x.lo
+GROUP BY s.grp
+HAVING sum(s.amount) > x.hi
+ORDER BY sum(s.amount) * x.dir
+LIMIT x.n;
+
+query TI
+SELECT * FROM tclauses({'plus': 1, 'lo': 2, 'hi': 25, 'dir': -1, 'n': 1});
+----
+b	71
+
+query TI
+SELECT * FROM tclauses({'plus': 1, 'lo': 2, 'hi': 25, 'dir': 1, 'n': 1});
+----
+c	51
+
+# a join condition, a list of values, an aggregate filter, a window frame and a QUALIFY clause
+statement ok
+CREATE MACRO twindow(x) AS TABLE
+SELECT s.id, v.c, sum(s.amount) FILTER (WHERE s.amount > x.f) OVER (ORDER BY s.id ROWS x.w PRECEDING) AS w
+FROM sales s JOIN (VALUES (x.a), (x.b)) v(c) ON s.id = v.c + x.d
+QUALIFY w > x.q
+ORDER BY s.id;
+
+query III
+SELECT * FROM twindow({'a': 1, 'b': 3, 'd': 1, 'f': 15, 'w': 1, 'q': 30});
+----
+4	3	60
+
+# a subquery, a CTE and the argument of a table function of the body
+statement ok
+CREATE MACRO tsub(x) AS TABLE
+WITH c AS (SELECT x.a AS v)
+SELECT (SELECT x.a.abs()) AS s, v, (SELECT count(*) FROM range(x.n)) AS n
+FROM c
+WHERE v IN (SELECT x.a);
+
+query III
+SELECT * FROM tsub({'a': -2, 'n': 3});
+----
+2	-2	3
+
+# typed and default parameters
+statement ok
+CREATE MACRO ttyped(x INTEGER, y := 'Zz') AS TABLE SELECT x.abs() AS a, y.lower() AS l;
+
+query IT
+SELECT * FROM ttyped(-4);
+----
+4	zz
+
+query IT
+SELECT * FROM ttyped(-4, y := 'QQ');
+----
+4	qq
+
+# an argument that depends on a row of the calling query
+query II
+SELECT i.id, m.r FROM items i, tfield({'a': i.id * 10}) m ORDER BY 1;
+----
+1	10
+2	20
+
+# a table of the body with the name of the parameter keeps its qualified names
+statement ok
+CREATE MACRO talias(x) AS TABLE SELECT x.x AS col, x AS param FROM tx AS x;
+
+query II
+SELECT * FROM talias(-1);
+----
+5	-1
+
+# also in a subquery below that table
+statement ok
+CREATE MACRO touter(x) AS TABLE SELECT (SELECT x.x + 1) AS col FROM tx AS x;
+
+query I
+SELECT * FROM touter(-1);
+----
+6
+
+# the catalog and the schemas of a table of an attached database
+statement ok
+ATTACH ':memory:' AS other_db;
+
+statement ok
+CREATE SCHEMA other_db.s1;
+
+statement ok
+CREATE TABLE other_db.s1.t AS SELECT 43 AS a;
+
+statement ok
+CREATE TEMP MACRO tcatalog_name(other_db) AS TABLE SELECT other_db.s1.t.a AS r FROM other_db.s1.t;
+
+statement ok
+CREATE TEMP MACRO tcatalog_schema(s1) AS TABLE SELECT s1.t.a AS r FROM other_db.s1.t;
+
+query II
+SELECT (SELECT r FROM tcatalog_name({'s1': {'t': {'a': 99}}})), (SELECT r FROM tcatalog_schema({'t': {'a': 99}}));
+----
+43	43
+
+# the default alias of a subquery
+statement ok
+CREATE MACRO tunnamed(unnamed_subquery) AS TABLE SELECT unnamed_subquery.a AS r FROM (SELECT 44 AS a);
+
+query I
+SELECT * FROM tunnamed({'a': 99});
+----
+44
+
+# a table of another subquery of the body does not hide the parameter
+statement ok
+CREATE MACRO tsibling(x) AS TABLE SELECT x.a AS r, (SELECT count(*) FROM tx AS x) AS n;
+
+query II
+SELECT (SELECT r FROM tsibling({'a': 7})), (SELECT n FROM tsibling({'a': 7})) FROM (SELECT {'a': 99} AS x) c;
+----
+7	1
+
+# the argument of a macro that the body calls is read where it is written
+statement ok
+CREATE MACRO tinner(y) AS TABLE SELECT y.a AS r FROM (SELECT 1 AS s) x;
+
+statement ok
+CREATE MACRO tcalls(x) AS TABLE SELECT * FROM tinner(x.s);
+
+query I
+SELECT * FROM tcalls({'s': {'a': 3}});
+----
+3
+
+# a lambda parameter with the name of the parameter stays the lambda parameter
+statement ok
+CREATE MACRO tlambda(x) AS TABLE SELECT list_transform([{'a': 1}], lambda x: x.a) AS r, x AS p;
+
+query II
+SELECT * FROM tlambda(7);
+----
+[1]	7
+
+# a schema with the name of the parameter keeps its functions
+statement ok
+CREATE SCHEMA sch;
+
+statement ok
+CREATE MACRO sch.twice(v) AS v * 2;
+
+statement ok
+CREATE MACRO tschema(sch) AS TABLE SELECT sch.twice(4) AS schema_function, sch.abs() AS method_call;
+
+query II
+SELECT * FROM tschema(-9);
+----
+8	9
+
+# a table macro of that schema in a FROM clause stays the call it is, also when a function has its name
+statement ok
+CREATE MACRO sch.numbers(v) AS TABLE SELECT v AS r;
+
+statement ok
+CREATE MACRO tfrom(sch) AS TABLE SELECT * FROM sch.numbers(7);
+
+statement ok
+CREATE MACRO numbers(a, b) AS a + b;
+
+statement ok
+CREATE MACRO tmethod(sch) AS TABLE SELECT sch.numbers(7) AS r;
+
+query II
+SELECT (SELECT r FROM tfrom(-9)), (SELECT r FROM tmethod(-9));
+----
+7	-2
+
+# a method that is a macro of a WITH clause of the body
+query II
+WITH MACRO tlocal(x) AS TABLE
+	WITH MACRO plus_hundred(v) AS v + 100
+	SELECT x.plus_hundred() AS method_call, plus_hundred(x) AS plain_call
+SELECT (SELECT method_call FROM tlocal(3)), (SELECT plain_call FROM tlocal(3)) FROM (SELECT 9 AS x) c;
+----
+103	103
+
+# a parameter of a WITH clause macro shadows the parameter of the macro around it
+query II
+WITH MACRO tshadow(x) AS TABLE
+	WITH MACRO inner_macro(x) AS (SELECT x.abs())
+	SELECT inner_macro(-8) AS inner_value, x.abs() AS outer_value
+SELECT * FROM tshadow(-3);
+----
+8	3
+
+# a field that the argument does not have
+statement error
+SELECT * FROM tfield({'b': 7});
+----
+<REGEX>:Binder Error.*Could not find key "a" in struct.*
+
+statement error
+SELECT * FROM tfield(3);
+----
+<REGEX>:Binder Error.*Cannot extract field 'a'.*
+
+# a scalar macro whose body is a subquery
+statement ok
+CREATE MACRO subquery_field(p) AS (SELECT p.a);
+
+statement ok
+CREATE MACRO subquery_method(p) AS (SELECT p.abs());
+
+query II
+SELECT subquery_field({'a': 1}), subquery_method(-1);
+----
+1	1
+
+statement ok
+CREATE TABLE named_p AS SELECT {'a': 100} AS p;
+
+query I
+SELECT subquery_field({'a': 1}) FROM named_p;
+----
+1
+
+statement ok
+CREATE TABLE negative_p AS SELECT -5 AS p;
+
+query I
+SELECT subquery_method(-1) FROM negative_p;
+----
+1
+
+# macros of a WITH clause
+query T
+WITH MACRO m(x) AS (SELECT x.lower()) SELECT m('Ab');
+----
+ab
+
+query T
+WITH MACRO tm(x) AS TABLE SELECT x.lower() AS r SELECT r FROM tm('Ab');
+----
+ab
+
+statement ok
+CREATE TABLE named_x AS SELECT 'COLUMN' AS x;
+
+query T
+WITH MACRO m(x) AS (SELECT x.lower()) SELECT m('Ab') FROM named_x;
+----
+ab
+
+query T
+WITH MACRO tm(x) AS TABLE SELECT x.lower() AS r FROM named_x SELECT r FROM tm('Ab');
+----
+ab
+
+# the name of a result column is the text of the call, as it is without a parameter of that name
+statement ok
+CREATE MACRO tname(x) AS TABLE SELECT x.a.abs() FROM (VALUES (-3)) x(a);
+
+query I
+SELECT "x.a.abs()" FROM tname(0);
+----
+3
+
+query I
+SELECT * FROM tname(0) UNION ALL BY NAME SELECT 9 AS "x.a.abs()" ORDER BY ALL;
+----
+3
+9
+
+# a method call and the plain call it stands for are one expression for the groups of a query
+statement ok
+CREATE MACRO tgroup_method(x) AS TABLE SELECT x.a.abs() FROM (VALUES (-3)) x(a) GROUP BY abs(x.a);
+
+query I
+SELECT * FROM tgroup_method(0);
+----
+3
+
+statement ok
+CREATE MACRO tgroup_sets(x) AS TABLE
+SELECT x.a.abs() AS method_call, abs(x.a) AS plain_call, grouping(x.a.abs(), abs(x.a)) AS grouping_bits
+FROM (VALUES (-3)) x(a)
+GROUP BY GROUPING SETS ((x.a.abs()), (abs(x.a)))
+ORDER BY ALL;
+
+query III
+SELECT * FROM tgroup_sets(0);
+----
+3	3	0
+3	3	0
+
+statement ok
+CREATE MACRO same_value(v) AS v;
+
+statement ok
+CREATE MACRO tgroup_argument(x) AS TABLE SELECT same_value(x.a.abs()) FROM (VALUES (-3)) x(a) GROUP BY x.a.abs();
+
+query I
+SELECT * FROM tgroup_argument(0);
+----
+3
+
+# so are two calls of a function of a schema that has the name of the parameter
+statement ok
+CREATE MACRO tgroup_schema(sch) AS TABLE
+SELECT same_value(sch.twice(x.a)) AS in_argument, sch.twice(x.a) AS plain_call
+FROM (VALUES (-3), (3), (-3)) x(a)
+GROUP BY sch.twice(x.a)
+ORDER BY 1;
+
+query II
+SELECT * FROM tgroup_schema(99);
+----
+-6	-6
+6	6
+
+# a WITH clause macro in a part of the body that is not used is not looked at
+query I
+WITH MACRO tunused(x) AS TABLE
+	WITH unused AS (
+		WITH MACRO bad_default(y := CAST('bad' AS INTEGER)) AS y
+		SELECT bad_default()
+	)
+	SELECT x.a.abs() AS r FROM (VALUES (-3)) x(a)
+SELECT * FROM tunused(0);
+----
+3
+
+# a field of the parameter as the argument of a table function that takes constants
+statement ok
+CREATE MACRO trepeat(x) AS TABLE SELECT * FROM repeat(x.v, 2);
+
+query I
+SELECT * FROM trepeat({'v': 7});
+----
+7
+7
+
+# the schema of a table of the body qualifies its columns, also when the FROM clause does not write it
+statement ok
+CREATE SCHEMA own_schema;
+
+statement ok
+USE own_schema;
+
+statement ok
+CREATE TABLE t AS SELECT 42 AS a;
+
+statement ok
+CREATE MACRO tschema_name(own_schema) AS TABLE SELECT own_schema.t.a AS r, own_schema.t AS whole_row FROM t;
+
+query IT
+SELECT * FROM tschema_name({'t': {'a': 99}});
+----
+42	{'a': 42}
+
+query I
+SELECT r FROM tschema_name(0);
+----
+42
+
+statement ok
+CREATE MACRO tschema_written(own_schema) AS TABLE SELECT own_schema.t.a AS r FROM own_schema.t;
+
+statement ok
+CREATE MACRO sschema_name(own_schema) AS (SELECT own_schema.t.a FROM t);
+
+query II
+SELECT (SELECT r FROM tschema_written({'t': {'a': 99}})), sschema_name({'t': {'a': 99}});
+----
+42	42
+
+# without the table the same name is a field of the parameter
+statement ok
+CREATE MACRO tschema_field(own_schema) AS TABLE SELECT own_schema.t.a AS r;
+
+query I
+SELECT * FROM tschema_field({'t': {'a': 99}});
+----
+99

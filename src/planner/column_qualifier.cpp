@@ -192,6 +192,84 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 	return nullptr;
 }
 
+bool ColumnQualifier::IsMacroQualifier(const ColumnRefExpression &col_ref) {
+	return col_ref.GetMacroExpansion().IsValid();
+}
+
+bool ColumnQualifier::NamesTable(const vector<Identifier> &names) {
+	// every component can be the table, with the components in front of it as its catalog and schemas
+	for (idx_t table_index = names.size(); table_index-- > 0;) {
+		if (names[table_index].empty()) {
+			continue;
+		}
+		const idx_t num_candidates = table_index >= 1 ? 2 : 1;
+		for (idx_t candidate_idx = 0; candidate_idx < num_candidates; candidate_idx++) {
+			auto alias = MakeTableQualification(names, table_index, table_index >= 1 && candidate_idx == 0);
+			if (TableBindingExists(alias)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+unique_ptr<ParsedExpression> ColumnQualifier::ResolveMacroQualifier(const ColumnRefExpression &col_ref) {
+	auto names = col_ref.ColumnNames();
+	shared_ptr<MacroExpansion> expansion;
+	auto &expansions = binder.global_binder_state->macro_expansions;
+	const auto expansion_idx = col_ref.GetMacroExpansion().GetIndex();
+	if (expansion_idx < expansions.size()) {
+		expansion = expansions[expansion_idx];
+	}
+	// a table of the body wins, in the scope of the name and in the scopes around it that bind the body
+	bool names_table = !expansion;
+	if (expansion) {
+		reference_set_t<Binder> scopes;
+		scopes.insert(binder);
+		for (auto &scope : binder.GetEnclosingScopes()) {
+			scopes.insert(scope.get().GetBinder());
+		}
+		for (auto &scope : scopes) {
+			for (auto &entry : scope.get().macro_bodies) {
+				if (entry.first == expansion && entry.second > 0) {
+					names_table = names_table || ColumnQualifier(scope.get()).NamesTable(names);
+				}
+			}
+		}
+	}
+	unique_ptr<ParsedExpression> result;
+	if (names_table) {
+		result = make_uniq<ColumnRefExpression>(std::move(names));
+	} else {
+		// the argument of the parameter, with the components after it as its fields
+		result = expansion->binding->ParamToArg(ColumnRefExpression(names[0]));
+		for (idx_t i = 1; i < names.size(); i++) {
+			result = CreateStructExtract(std::move(result), names[i]);
+		}
+	}
+	result->SetAlias(col_ref.GetAlias());
+	result->SetQueryLocation(col_ref.GetQueryLocation());
+	return result;
+}
+
+void ColumnQualifier::ResolveMacroQualifiers(unique_ptr<ParsedExpression> &expr) {
+	while (expr->GetExpressionClass() == ExpressionClass::COLUMN_REF &&
+	       IsMacroQualifier(expr->Cast<ColumnRefExpression>())) {
+		// the argument of a parameter can be such a name of the macro body that the call is in
+		expr = ResolveMacroQualifier(expr->Cast<ColumnRefExpression>());
+	}
+	if (expr->GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr->Cast<FunctionExpression>();
+		if (function.GetMacroExpansion().IsValid()) {
+			// a method call is given its receiver here, where its qualifier is written
+			QualifyFunction(function);
+			function.SetMacroExpansion(optional_idx());
+		}
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<ParsedExpression> &child) { ResolveMacroQualifiers(child); });
+}
+
 void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params,
                                          const bool within_function_expression) {
 	bool next_within_function_expression = false;
@@ -331,6 +409,10 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	} else {
 		colref = make_uniq<ColumnRefExpression>(qualified_name.Schema(), qualified_name.Catalog());
 	}
+	if (function.GetMacroExpansion().IsValid()) {
+		// the receiver of a call in a macro body can be a parameter of the macro
+		colref->SetMacroExpansion(function.GetMacroExpansion().GetIndex());
+	}
 	auto new_colref = QualifyColumnName(*colref, error);
 	if (!new_colref) {
 		new_colref = std::move(colref);
@@ -351,6 +433,8 @@ static void ApplyFunctionQualification(FunctionExpression &function,
 		                                      std::move(qualification.receiver));
 	}
 	function.SetQualifiedName(qualification.name);
+	// what the call names is decided, a receiver carries the macro expansion from here on
+	function.SetMacroExpansion(optional_idx());
 }
 
 optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(const FunctionExpression &function,
@@ -369,6 +453,10 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 	auto func = ResolveFunction(function, qualification);
 	if (qualification.rewritten) {
 		ApplyFunctionQualification(function, qualification);
+	}
+	if (func) {
+		// what the call names is decided, also when it is a function of a schema
+		function.SetMacroExpansion(optional_idx());
 	}
 	return func;
 }
@@ -530,6 +618,15 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDots(cons
 }
 
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ColumnRefExpression &colref, ErrorData &error) {
+	if (IsMacroQualifier(colref)) {
+		auto resolved = ResolveMacroQualifier(colref);
+		if (resolved->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+			// the argument of the parameter, which is bound as it stands
+			return resolved;
+		}
+		// the name as it is written, or an argument that is a name
+		return QualifyColumnName(resolved->Cast<ColumnRefExpression>(), error);
+	}
 	auto qualified_colref = QualifyColumnNameInternal(colref, error);
 	if (!qualified_colref) {
 		if (alias_binder) {

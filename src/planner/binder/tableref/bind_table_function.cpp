@@ -478,10 +478,15 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 		if (!func_catalog.ParentCatalog().IsSystemCatalog()) {
 			GetStatementProperties().RegisterDBRead(func_catalog.ParentCatalog(), context);
 		}
-		auto query_node = BindTableMacro(fexpr, macro_func, 0);
+		shared_ptr<MacroExpansion> expansion;
+		auto query_node = BindTableMacro(fexpr, macro_func, 0, expansion);
 		D_ASSERT(query_node);
 
 		auto binder = Binder::CreateBinder(context, this);
+		if (expansion->index.IsValid()) {
+			// this binder and the binders below it bind the body of the macro
+			binder->macro_bodies.emplace_back(std::move(expansion), 1U);
+		}
 		binder->SetCanContainNulls(true);
 		binder->AddBoundTableMacro(macro_func);
 

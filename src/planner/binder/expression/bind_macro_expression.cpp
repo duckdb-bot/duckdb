@@ -18,8 +18,64 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/common/reference_map.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
+#include "duckdb/planner/table_binding.hpp"
 
 namespace duckdb {
+
+//! What the pass that replaces the parameters has to know about the queries of a macro body
+struct MacroBodyScope {
+	//! The calls of table functions, whose qualifier is never a parameter
+	reference_set_t<const ParsedExpression> table_functions;
+	//! The names of a pattern and of a pivot are read by their own binders
+	bool has_pattern_or_pivot = false;
+};
+
+static void CollectMacroBodyScope(QueryNode &node, MacroBodyScope &scope);
+
+static void CollectMacroBodyScope(ParsedExpression &expr, MacroBodyScope &scope) {
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		CollectMacroBodyScope(*expr.Cast<SubqueryExpression>().Subquery()->node, scope);
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr,
+	                                            [&](ParsedExpression &child) { CollectMacroBodyScope(child, scope); });
+}
+
+static void CollectMacroBodyScope(QueryNode &node, MacroBodyScope &scope) {
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node, [&](unique_ptr<ParsedExpression> &child) { CollectMacroBodyScope(*child, scope); },
+	    [&](TableRef &ref) {
+		    if (ref.type == TableReferenceType::TABLE_FUNCTION) {
+			    scope.table_functions.insert(*ref.Cast<TableFunctionRef>().function);
+		    } else if (ref.type == TableReferenceType::MATCH_RECOGNIZE || ref.type == TableReferenceType::PIVOT) {
+			    scope.has_pattern_or_pivot = true;
+		    }
+	    },
+	    [&](QueryNode &child) {
+		    for (auto &macro : child.cte_map.macros) {
+			    for (auto &function : macro.functions) {
+				    if (function->type == MacroType::SCALAR_MACRO) {
+					    CollectMacroBodyScope(*function->Cast<ScalarMacroFunction>().expression, scope);
+				    } else {
+					    CollectMacroBodyScope(*function->Cast<TableMacroFunction>().query_node, scope);
+				    }
+			    }
+		    }
+	    });
+}
+
+bool ExpressionBinder::IsParameterQualifier(const Identifier &name, const vector<identifier_set_t> &lambda_params) {
+	// only in a query of the body, where a table can have the name of the parameter
+	if (!macro_body_scope || macro_body_scope->has_pattern_or_pivot || !macro_expansion) {
+		return false;
+	}
+	if (LambdaExpression::IsLambdaParameter(lambda_params, name)) {
+		return false;
+	}
+	return macro_binding->HasMatchingBinding(name);
+}
 
 void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &function,
                                                       vector<identifier_set_t> &lambda_params) {
@@ -62,6 +118,10 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 	case ExpressionClass::COLUMN_REF: {
 		// If the expression is a column reference, we replace it with its argument.
 		auto &col_ref = expr->Cast<ColumnRefExpression>();
+		if (col_ref.GetMacroExpansion().IsValid()) {
+			// the binder of the body says what the name is
+			return;
+		}
 		if (LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName())) {
 			return;
 		}
@@ -72,6 +132,10 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 			auto &names = col_ref.ColumnNames();
 			if (names[names.size() - 2].StartsWith(DummyBinding::DUMMY_NAME)) {
 				bind_macro_parameter = true;
+			} else if (IsParameterQualifier(names[0], lambda_params)) {
+				// a field of the parameter, unless a table of the body has its name, which its binder knows
+				col_ref.SetMacroExpansion(binder.RegisterMacroExpansion(macro_expansion));
+				return;
 			}
 		} else {
 			bind_macro_parameter = macro_binding->HasMatchingBinding(col_ref.GetColumnName());
@@ -84,8 +148,15 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 		return;
 	}
 	case ExpressionClass::FUNCTION: {
-		// Special-handling for lambdas, which are inside function expressions.
 		auto &function = expr->Cast<FunctionExpression>();
+		auto &path = function.GetQualifiedName().Path();
+		// the binder reads a receiver of one or two parts, so a longer one stays what it is
+		if ((path.size() == 2 || path.size() == 3) && IsParameterQualifier(path[0], lambda_params) &&
+		    !macro_body_scope->table_functions.count(*expr) && !IsUnnestFunction(function.FunctionName())) {
+			// a method call on the parameter, if the binder of the body finds no function with the qualified name
+			function.SetMacroExpansion(binder.RegisterMacroExpansion(macro_expansion));
+		}
+		// Special-handling for lambdas, which are inside function expressions.
 		if (function.IsLambdaFunction()) {
 			EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName());
 			auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
@@ -108,7 +179,25 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 	    *expr, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(child, lambda_params); });
 }
 
+//! Ends the scope of a macro body when its outermost query is done
+struct MacroBodyScopeGuard {
+	MacroBodyScopeGuard(optional_ptr<MacroBodyScope> &slot_p, MacroBodyScope &scope) : slot(slot_p) {
+		slot = scope;
+	}
+	~MacroBodyScopeGuard() {
+		slot = nullptr;
+	}
+	optional_ptr<MacroBodyScope> &slot;
+};
+
 void ExpressionBinder::ReplaceMacroParameters(QueryNode &node, vector<identifier_set_t> &lambda_params) {
+	// the names are marked in the outermost query of the body and in the queries below it
+	MacroBodyScope scope;
+	unique_ptr<MacroBodyScopeGuard> guard;
+	if (!macro_body_scope) {
+		CollectMacroBodyScope(node, scope);
+		guard = make_uniq<MacroBodyScopeGuard>(macro_body_scope, scope);
+	}
 	ParsedExpressionIterator::EnumerateQueryNodeChildren(
 	    node, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(child, lambda_params); },
 	    [](TableRef &) {},
@@ -193,9 +282,11 @@ static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, Func
 MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression &function,
                                                        ScalarMacroCatalogEntry &macro_func,
                                                        optional_ptr<const WindowExpression> window, idx_t depth,
-                                                       unique_ptr<ParsedExpression> &result) {
+                                                       unique_ptr<ParsedExpression> &result,
+                                                       shared_ptr<MacroExpansion> &expansion) {
 	// validate the arguments and separate positional and default arguments
-	vector<unique_ptr<ParsedExpression>> positional_arguments;
+	expansion = make_shared_ptr<MacroExpansion>();
+	auto &positional_arguments = expansion->arguments;
 	InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> named_arguments;
 	binder.lambda_bindings = lambda_bindings;
 	auto bind_result = MacroFunction::BindMacroFunction(binder, macro_func.macros, macro_func.name, function,
@@ -208,8 +299,13 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 	}
 	auto &macro_def = macro_func.macros[bind_result.function_idx.GetIndex()]->Cast<ScalarMacroFunction>();
 
-	auto new_macro_binding =
+	expansion->binding =
 	    MacroFunction::CreateDummyBinding(macro_def, macro_func.name, positional_arguments, named_arguments);
+	// an argument is written where the macro is called, which can be the body of another macro
+	auto qualifier = CreateColumnQualifier();
+	for (auto &argument : expansion->arguments) {
+		qualifier->ResolveMacroQualifiers(argument);
+	}
 
 	auto macro_body = macro_def.expression->Copy();
 	// Select the aggregate from the original body. Qualification can move its owning slot.
@@ -223,14 +319,16 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 
 	// Substitute before attaching the window so its clauses retain the caller's scope.
 	{
-		macro_binding = new_macro_binding.get();
+		macro_binding = expansion->binding.get();
+		macro_expansion = expansion;
 		auto dummy_binder = Binder::CreateBinder(context);
 		// a method call in the body may name a WITH clause macro
 		dummy_binder->InheritScopedMacros(binder);
-		dummy_binder->macro_binding = new_macro_binding.get();
+		dummy_binder->macro_binding = expansion->binding.get();
 		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
 		vector<identifier_set_t> lambda_params;
 		ReplaceMacroParameters(macro_body, lambda_params);
+		macro_expansion.reset();
 	}
 	if (!aggregate_exprs.empty()) {
 		auto window_copy = window->Copy();
@@ -242,6 +340,24 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 	return macro_def;
 }
 
+//! Makes the expansion of a scalar macro known to the binders below the one that binds the call
+struct MacroExpansionScope {
+	MacroExpansionScope(Binder &binder_p, shared_ptr<MacroExpansion> expansion)
+	    : binder(binder_p), active(expansion->index.IsValid()) {
+		if (active) {
+			binder.macro_bodies.emplace_back(std::move(expansion), 0U);
+		}
+	}
+	~MacroExpansionScope() {
+		if (active) {
+			binder.macro_bodies.pop_back();
+		}
+	}
+	Binder &binder;
+	//! Whether a name of the body carries the expansion
+	bool active;
+};
+
 BindResult ExpressionBinder::BindMacro(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
                                        idx_t depth, optional_ptr<const WindowExpression> window) {
 	auto stack_checker = StackCheck(function, 3);
@@ -250,13 +366,15 @@ BindResult ExpressionBinder::BindMacro(const FunctionExpression &function, Scala
 
 	// unfold the macro expression
 	unique_ptr<ParsedExpression> expr;
-	auto &member = UnfoldMacroExpression(function, macro_func, window, depth, expr);
+	shared_ptr<MacroExpansion> expansion;
+	auto &member = UnfoldMacroExpression(function, macro_func, window, depth, expr, expansion);
 	if (function.IsCatalogOwned()) {
 		// the body of a macro called from catalog-owned SQL is catalog-owned too
 		Binder::MarkCatalogOwned(*expr);
 	}
 
-	// bind the unfolded macro
+	// bind the unfolded macro, the binders of the queries in its body see the expansion and this one does not
+	MacroExpansionScope expansion_scope(binder, std::move(expansion));
 	auto result = BindExpression(*expr, depth);
 	if (result.HasError()) {
 		return result;

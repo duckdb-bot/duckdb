@@ -154,6 +154,11 @@ TEST_CASE("Test the storage version that an index records for its GEOMETRY keys"
 	}
 	DeleteDatabase(created_path);
 
+	// a build with another vector size cannot read the files of the releases
+	if (STANDARD_VECTOR_SIZE != DEFAULT_STANDARD_VECTOR_SIZE) {
+		return;
+	}
+
 	// release 1.5 created these indexes at v1.5.0 and release 2.0 stored their keys, in the form of the storage
 	// versions before v1.5.0. They are recorded as v1.4.0, and the index without keys as v1.5.0
 	auto path = UnzipStorageFile("geometry_index_empty_v1_5_6_rows_v2_0_1_storage_v1_5_0");

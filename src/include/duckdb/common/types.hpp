@@ -484,6 +484,7 @@ struct LogicalType {
 	                                                            LogicalType &result);
 	//! Forcibly returns a maximum logical type - similar to MaxLogicalType but never throws. As a fallback either left
 	//! or right are returned.
+	//! It is used for set operations, where an aggregate state beside a plain value becomes a plain value.
 	DUCKDB_API static LogicalType ForceMaxLogicalType(ClientContext &context, const LogicalType &left,
 	                                                  const LogicalType &right);
 	//! Variant of ForceMaxLogicalType for call-sites that have no ClientContext available; uses only the built-in

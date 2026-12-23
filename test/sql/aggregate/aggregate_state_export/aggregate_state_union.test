@@ -16,6 +16,184 @@ SELECT typeof(s) FROM (SELECT sum(1) AS s UNION ALL SELECT sum(1) EXPORT_STATE) 
 ----
 HUGEINT
 
+# the order of the branches does not matter
+query I
+SELECT typeof(s) FROM (SELECT sum(1) EXPORT_STATE AS s UNION ALL SELECT sum(1)) t LIMIT 1;
+----
+HUGEINT
+
+query II
+SELECT typeof(s), s FROM (SELECT min(1::BIGINT) EXPORT_STATE AS s UNION ALL SELECT 5::INTEGER) t ORDER BY s;
+----
+BIGINT	1
+BIGINT	5
+
+# a plain value keeps all its digits and fields
+query II
+SELECT typeof(s), s FROM (SELECT min(1.1::DECIMAL(2,1)) EXPORT_STATE AS s UNION ALL SELECT 2.25::DECIMAL(4,2)) t ORDER BY s;
+----
+DECIMAL(4,2)	1.10
+DECIMAL(4,2)	2.25
+
+query II
+SELECT typeof(s), s FROM (SELECT min({'a': 1}) EXPORT_STATE AS s UNION ALL SELECT {'a': 2, 'b': 3}) t ORDER BY s;
+----
+STRUCT(a INTEGER, b INTEGER)	{'a': 1, 'b': NULL}
+STRUCT(a INTEGER, b INTEGER)	{'a': 2, 'b': 3}
+
+query II
+SELECT typeof(s), s FROM (SELECT [min(1::BIGINT) EXPORT_STATE] AS s UNION ALL SELECT [5::BIGINT]) t ORDER BY s;
+----
+BIGINT[]	[1]
+BIGINT[]	[5]
+
+query II
+SELECT typeof(s), s FROM (SELECT string_agg('x', ',') EXPORT_STATE AS s UNION ALL SELECT 5) t ORDER BY s;
+----
+VARCHAR	5
+VARCHAR	x
+
+statement error
+SELECT finalize(s) FROM (
+	SELECT list(v) EXPORT_STATE AS s FROM (VALUES ([3])) t(v)
+	UNION ALL
+	SELECT list(v) AS s FROM (VALUES ([1, 2])) t(v)
+) t;
+----
+Can only "finalize" INTEGER[][], not AGGREGATE_STATE
+
+# states with different collations do not mix
+statement error
+SELECT list('a' COLLATE nocase ORDER BY 1) EXPORT_STATE AS s UNION ALL SELECT list('B' COLLATE noaccent ORDER BY 1) EXPORT_STATE;
+----
+was created with different collations
+
+# unless the result of the aggregate has no collation, then the column has the type of the first state
+query I
+SELECT finalize(combine(s, (
+	SELECT string_agg(x COLLATE nocase, ',' ORDER BY i) EXPORT_STATE FROM (VALUES ('e', 4), ('f', 3)) t(x, i)
+))) FROM (
+	SELECT string_agg(x COLLATE nocase, ',' ORDER BY i) EXPORT_STATE AS s FROM (VALUES ('a', 2), ('b', 1)) t(x, i)
+	UNION ALL
+	SELECT string_agg(x COLLATE noaccent, ',' ORDER BY i) EXPORT_STATE FROM (VALUES ('C', 2), ('D', 1)) t(x, i)
+) t ORDER BY ALL;
+----
+D,C,f,e
+b,a,f,e
+
+# beside a plain value the states of different aggregates become plain values, which keep all their digits
+query II
+SELECT typeof(s), s FROM (
+	SELECT min(1.1::DECIMAL(2,1)) EXPORT_STATE AS s
+	UNION ALL
+	SELECT min(2.25::DECIMAL(4,2)) EXPORT_STATE
+	UNION ALL
+	SELECT 0::DECIMAL(2,1)
+) t ORDER BY s;
+----
+DECIMAL(4,2)	0.00
+DECIMAL(4,2)	1.10
+DECIMAL(4,2)	2.25
+
+query II
+SELECT typeof(s), s FROM (
+	SELECT [min({'a': 1}) EXPORT_STATE] AS s
+	UNION ALL BY NAME
+	SELECT [min({'a': 2, 'b': 3}) EXPORT_STATE] AS s
+	UNION ALL BY NAME
+	SELECT [{'a': 0}] AS s
+) t ORDER BY s;
+----
+STRUCT(a INTEGER, b INTEGER)[]	[{'a': 0, 'b': NULL}]
+STRUCT(a INTEGER, b INTEGER)[]	[{'a': 1, 'b': NULL}]
+STRUCT(a INTEGER, b INTEGER)[]	[{'a': 2, 'b': 3}]
+
+# they also keep the collations of all states
+query I
+SELECT count(*) FROM (
+	SELECT list('a') EXPORT_STATE AS s
+	UNION ALL
+	SELECT list('B' COLLATE nocase) EXPORT_STATE
+	UNION ALL
+	SELECT ['A']
+) t WHERE s[1] = 'a';
+----
+2
+
+query I
+SELECT count(*) FROM (
+	SELECT list(x COLLATE noaccent ORDER BY i) EXPORT_STATE AS s FROM (VALUES ('a', 1), ('b', 2)) t(x, i)
+	UNION ALL
+	SELECT list(x COLLATE nocase ORDER BY i) EXPORT_STATE FROM (VALUES ('C', 1), ('D', 2)) t(x, i)
+	UNION ALL
+	SELECT [{'v0': 'A', 'v1': 1}]
+) t WHERE s[1].v0 = 'a';
+----
+2
+
+query I
+SELECT count(*) FROM (
+	SELECT ['A'] AS s
+	UNION ALL
+	SELECT list('a') EXPORT_STATE
+	UNION ALL
+	SELECT list('B' COLLATE nocase) EXPORT_STATE
+) t WHERE s[1] = 'a';
+----
+2
+
+# also when a later state is of the type of the first one
+query I
+SELECT count(*) FROM (
+	SELECT list('a' COLLATE nocase) EXPORT_STATE AS s
+	UNION ALL
+	SELECT list('é' COLLATE noaccent) EXPORT_STATE
+	UNION ALL
+	SELECT list('B' COLLATE nocase) EXPORT_STATE
+	UNION ALL
+	SELECT ['A']
+) t WHERE s[1] = 'a';
+----
+2
+
+# the same holds for states inside of the values of a state
+query II
+SELECT typeof(s), s FROM (
+	SELECT min({'x': v}) EXPORT_STATE AS s FROM (SELECT min(1.1::DECIMAL(2,1)) EXPORT_STATE AS v)
+	UNION ALL
+	SELECT min({'x': v}) EXPORT_STATE FROM (SELECT min(2.25::DECIMAL(4,2)) EXPORT_STATE AS v)
+	UNION ALL
+	SELECT min({'x': 0::DECIMAL(2,1)}) EXPORT_STATE
+	UNION ALL
+	SELECT {'y': 0}
+) t ORDER BY s;
+----
+STRUCT(x DECIMAL(4,2), y INTEGER)	{'x': 0.00, 'y': NULL}
+STRUCT(x DECIMAL(4,2), y INTEGER)	{'x': 1.10, 'y': NULL}
+STRUCT(x DECIMAL(4,2), y INTEGER)	{'x': 2.25, 'y': NULL}
+STRUCT(x DECIMAL(4,2), y INTEGER)	{'x': NULL, 'y': 0}
+
+# a NULL takes the type of the state
+query II
+SELECT typeof(s), finalize(s) FROM (SELECT NULL AS s UNION ALL SELECT min(1) EXPORT_STATE) t ORDER BY ALL;
+----
+AGGREGATE_STATE	1
+AGGREGATE_STATE	NULL
+
+# fields without a state combine as they do beside no state
+query II
+SELECT typeof(v), v FROM (
+	SELECT {'s': min(1) EXPORT_STATE, 'c': {'a': 1}} AS v
+	UNION ALL
+	SELECT {'s': max(2) EXPORT_STATE, 'c': row(2, 3.25)}
+	UNION ALL
+	SELECT {'s': 3, 'c': {'b': 4}}
+) t ORDER BY v.s;
+----
+STRUCT(s INTEGER, c STRUCT(a INTEGER, b INTEGER))	{'s': 1, 'c': {'a': 1, 'b': NULL}}
+STRUCT(s INTEGER, c STRUCT(a INTEGER, b INTEGER))	{'s': 2, 'c': {'a': 2, 'b': 3}}
+STRUCT(s INTEGER, c STRUCT(a INTEGER, b INTEGER))	{'s': 3, 'c': {'a': NULL, 'b': 4}}
+
 # two aggregate states can still be combined
 query I
 SELECT typeof(s) FROM (SELECT sum(1) EXPORT_STATE AS s UNION ALL SELECT sum(2) EXPORT_STATE) t LIMIT 1;

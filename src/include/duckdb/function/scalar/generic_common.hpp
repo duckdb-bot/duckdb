@@ -43,6 +43,8 @@ struct ExportAggregateFunction {
 	static bool HaveSameSignature(const LogicalType &left, const LogicalType &right);
 	//! The type of the state that holds both states combined, false if they cannot be combined
 	static bool TryCombineStateTypes(const LogicalType &left, const LogicalType &right, LogicalType &result);
+	//! A state type with the given layout for two states that do not combine, no state can be cast to it
+	static LogicalType GetMixedStateType(const LogicalType &left, const LogicalType &right, const LogicalType &layout);
 	//! The per-key (column, modifiers) of the AGGREGATE_STATE type of an ordered aggregate
 	static void GetSortedStateOrders(const LogicalType &state_type, vector<SortedAggregateStateOrder> &orders);
 	//! The serializer of the aggregate whose states a bound combine_aggr accumulates. Returns nullptr for any other

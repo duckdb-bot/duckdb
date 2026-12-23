@@ -43,7 +43,7 @@ SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/tied_optio
 2048	2047	Doe, John
 
 query III
-SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/tied_options.csv', strict_mode = false);
+SELECT count(*), max(column0), min(column1) FROM read_csv('{TEST_DIR}/tied_options.csv', column_count_mismatch = 'truncate');
 ----
 2048	2047	Doe, John
 

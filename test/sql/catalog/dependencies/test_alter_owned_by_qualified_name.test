@@ -307,6 +307,47 @@ SELECT nextval('h.s.seq_y');
 ----
 Sequence with name seq_y does not exist
 
+# a table in any schema of the search path is the owner before a sequence of an earlier schema, as a table reference finds the table
+
+statement ok
+CREATE SEQUENCE h.s.sp;
+
+statement ok
+CREATE TABLE h.inner_s.sp AS SELECT 42 AS x;
+
+statement ok
+CREATE SEQUENCE h.s.seq_sp;
+
+statement ok
+SET search_path = 'h.s,h.inner_s';
+
+query I
+SELECT x FROM sp;
+----
+42
+
+statement ok
+ALTER SEQUENCE seq_sp OWNED BY sp;
+
+statement ok
+USE g;
+
+statement ok
+DROP SEQUENCE h.s.sp;
+
+query I
+SELECT nextval('h.s.seq_sp');
+----
+1
+
+statement ok
+DROP TABLE h.inner_s.sp;
+
+statement error
+SELECT nextval('h.s.seq_sp');
+----
+Sequence with name seq_sp does not exist
+
 # an owner qualified with its database alone stays in the schemas of the search path, as a table reference does
 
 statement ok

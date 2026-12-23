@@ -411,6 +411,8 @@ unique_ptr<PreparedStatementReplacement> Planner::PrepareAgain(const Identifier 
 	try {
 		// the parameters keep the types they were bound with, which the arguments fit
 		Planner statement_planner(context);
+		// a fold that modifies a database waits until the statement binds with the values
+		statement_planner.binder->SetPrepareOnly();
 		for (const auto &entry : old.value_map) {
 			statement_planner.parameter_types.emplace(entry.first, old.GetType(entry.first));
 		}

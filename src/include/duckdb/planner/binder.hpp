@@ -221,7 +221,7 @@ struct GlobalBinderState {
 	StatementProperties prop;
 	//! Binding mode
 	BindingMode mode = BindingMode::STANDARD_BINDING;
-	//! Whether the statement is only prepared and not run, so that a fold that modifies a database waits for EXECUTE
+	//! Whether the statement is prepared instead of bound for one execution, so a fold that modifies a database waits
 	bool prepare_only = false;
 	//! Table names extracted for BindingMode::EXTRACT_NAMES or BindingMode::EXTRACT_QUALIFIED_NAMES.
 	unordered_set<string> table_names;
@@ -468,7 +468,7 @@ public:
 
 	void SetBindingMode(BindingMode mode);
 	BindingMode GetBindingMode();
-	//! Set by PREPARE, which binds the statement without running it, and inherited by the EXECUTE it prepares
+	//! Set where a statement is prepared instead of bound for one execution, and inherited by the EXECUTE it prepares
 	void SetPrepareOnly();
 	bool IsPrepareOnly() const;
 	void AddTableName(string table_name);

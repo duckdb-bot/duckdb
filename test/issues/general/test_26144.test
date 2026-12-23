@@ -186,6 +186,37 @@ EXECUTE e(nextval('main.s3'));
 statement ok
 SET schema = 'main';
 
+# a statement that modifies the database only on the new search path advances the sequence on every EXECUTE
+statement ok
+CREATE MACRO main.n() AS 7;
+
+statement ok
+CREATE MACRO other.n() AS nextval('main.s3');
+
+statement ok
+PREPARE k AS SELECT i FROM query('SELECT ' || n() || ' AS i');
+
+query I
+EXECUTE k;
+----
+7
+
+statement ok
+SET schema = 'other';
+
+query I
+EXECUTE k;
+----
+2
+
+query I
+EXECUTE k;
+----
+3
+
+statement ok
+SET schema = 'main';
+
 # an expression that is evaluated while executing advances the sequence on every EXECUTE too
 statement ok
 PREPARE l AS SELECT count(*) FROM (SELECT * FROM range(100) LIMIT nextval('s'));

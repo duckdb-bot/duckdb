@@ -1,11 +1,10 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 
-#include "duckdb/main/client_context.hpp"
-
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/radix.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -94,34 +93,9 @@ void BoundIndex::Delete(DataChunk &entries, Vector &row_identifiers) {
 	Delete(state, entries, row_identifiers);
 }
 
-idx_t BoundIndex::TryDelete(DataChunk &entries, Vector &row_identifiers, Context &context,
-                            optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) {
-	IndexLock state(*this);
-	return TryDelete(state, entries, row_identifiers, context, deleted_sel, non_deleted_sel);
-}
-
-idx_t BoundIndex::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_identifiers, Context &context,
-                            optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) {
-	return TryDelete(state, entries, row_identifiers, deleted_sel, non_deleted_sel);
-}
-
-void BoundIndex::Delete(DataChunk &entries, Vector &row_identifiers, Context &context) {
-	IndexLock state(*this);
-	Delete(state, entries, row_identifiers, context);
-}
-
-void BoundIndex::Delete(IndexLock &state, DataChunk &entries, Vector &row_identifiers, Context &context) {
-	// the virtual without the context, which extension indexes override
-	Delete(state, entries, row_identifiers);
-}
-
 void BoundIndex::Delete(IndexLock &state, DataChunk &entries, Vector &row_identifiers) {
 	state.AssertHeld(*this);
 	auto deleted_rows = TryDelete(state, entries, row_identifiers);
-	VerifyDeleteCount(deleted_rows, entries);
-}
-
-void BoundIndex::VerifyDeleteCount(idx_t deleted_rows, DataChunk &entries) {
 	if (deleted_rows != entries.size()) {
 		throw InvalidInputException("Failed to delete all rows from index. Only deleted %d out of %d rows.\nChunk: %s",
 		                            deleted_rows, entries.size(), entries.ToString());
@@ -181,18 +155,8 @@ void BoundIndex::InitializeExpressionChunk(DataChunk &result, idx_t capacity) co
 	result.Initialize(Allocator::DefaultAllocator(), logical_types, initialize_expr_chunk, capacity);
 }
 
-void BoundIndex::ExecuteExpressions(DataChunk &input, DataChunk &result, optional_ptr<Context> context) const {
-	auto client_context = Context::TryGetClientContext(context);
-	if (!has_computed_expressions || !client_context) {
-		executor.Execute(input, result);
-		return;
-	}
-	// key expressions such as list_sort run with the client context of the operation, which the shared executor lacks
-	ExpressionExecutor context_executor(*client_context);
-	for (auto &expr : bound_expressions) {
-		context_executor.AddExpression(*expr);
-	}
-	context_executor.Execute(input, result);
+void BoundIndex::ExecuteExpressions(DataChunk &input, DataChunk &result) const {
+	executor.Execute(input, result);
 }
 
 idx_t BoundIndex::UnboundExpressionCount() const {
@@ -261,9 +225,9 @@ struct BufferedReplayState {
 };
 } // namespace
 
-void BoundIndex::ApplyBufferedReplays(Context &context, const vector<LogicalType> &table_types,
-                                      BufferedIndexReplays &buffered_replays,
-                                      const vector<StorageIndex> &mapped_column_ids) {
+void BoundIndex::ApplyBufferedReplays(const vector<LogicalType> &table_types, BufferedIndexReplays &buffered_replays,
+                                      const vector<StorageIndex> &mapped_column_ids,
+                                      optional_ptr<ClientContext> context) {
 	if (!buffered_replays.HasBufferedReplays()) {
 		return;
 	}
@@ -289,6 +253,9 @@ void BoundIndex::ApplyBufferedReplays(Context &context, const vector<LogicalType
 
 		idx_t current_row = replay_range.start;
 		while (current_row < replay_range.end) {
+			if (context) {
+				context->FastInterruptCheck();
+			}
 			// Scan the next DataChunk from the ColumnDataCollection buffer if the current row is on or after
 			// that chunk's starting row index.
 			if (current_row >= state.scan_state.next_row_index) {
@@ -318,7 +285,6 @@ void BoundIndex::ApplyBufferedReplays(Context &context, const vector<LogicalType
 
 			if (replay_range.type == BufferedIndexReplay::INSERT_ENTRY) {
 				IndexAppendInfo append_info(IndexAppendMode::INSERT_DUPLICATES, nullptr);
-				append_info.context = &context;
 				const auto error = Append(table_chunk, row_ids, append_info);
 				if (error.HasError()) {
 					if (error.Type() != ExceptionType::CONSTRAINT) {
@@ -329,7 +295,7 @@ void BoundIndex::ApplyBufferedReplays(Context &context, const vector<LogicalType
 				current_row += rows_to_process;
 				continue;
 			}
-			Delete(table_chunk, row_ids, context);
+			Delete(table_chunk, row_ids);
 			current_row += rows_to_process;
 		}
 	}

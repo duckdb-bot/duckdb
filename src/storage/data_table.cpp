@@ -510,7 +510,7 @@ shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckT
 		// under the commit lock, a commit and its revert always land in the same deltas
 		auto deltas = entry->TakeBuildDeltas();
 		if (deltas.changed_rows <= INDEX_BUILD_LOCKED_ROWS) {
-			IndexEntry::MergeBuildDeltas(context.GetContext(), *index, deltas, row_groups->GetTypes());
+			IndexEntry::MergeBuildDeltas(*index, deltas, row_groups->GetTypes());
 			entry->FinishBuild(std::move(index), index_oid, check_mode);
 			return entry;
 		}
@@ -525,7 +525,7 @@ shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckT
 		}
 		table_lock.unlock();
 		commit_lock.unlock();
-		IndexEntry::MergeBuildDeltas(context.GetContext(), *index, deltas, row_groups->GetTypes());
+		IndexEntry::MergeBuildDeltas(*index, deltas, row_groups->GetTypes());
 		context.FastInterruptCheck();
 		previous_changed_rows = deltas.changed_rows;
 		rounds++;
@@ -1076,7 +1076,7 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 		// a new index of the transaction is checked once it holds the keys the transaction deleted
 		auto index_key = local_storage.LockNewIndexShared(*this);
 		storage = local_storage.GetStorage(*this);
-		info->indexes.VerifyUniqueIndexes(context, storage ? &storage->GetDeleteIndexes() : nullptr, chunk, manager);
+		info->indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, chunk, manager);
 	}
 
 	auto &constraints = table.GetConstraints();
@@ -1551,13 +1551,13 @@ void DataTable::AppendToDeleteIndexes(TableDeleteState &state, ClientContext &co
 	auto storage = local_storage.GetOrCreateStorage(context.GetContext(), *this);
 	if (chunk_complete) {
 		if (offset == 0 && count == delete_chunk->size()) {
-			storage->AppendToDeleteIndexes(context.GetContext(), row_ids, *delete_chunk);
+			storage->AppendToDeleteIndexes(row_ids, *delete_chunk);
 			return;
 		}
 		DataChunk batch_chunk;
 		batch_chunk.InitializeEmpty(delete_chunk->GetTypes());
 		batch_chunk.Slice(*delete_chunk, offset, offset + count);
-		storage->AppendToDeleteIndexes(context.GetContext(), row_ids, batch_chunk);
+		storage->AppendToDeleteIndexes(row_ids, batch_chunk);
 		return;
 	}
 	vector<column_t> sorted_columns(unique_columns.begin(), unique_columns.end());
@@ -1590,7 +1590,7 @@ void DataTable::AppendToDeleteIndexes(TableDeleteState &state, ClientContext &co
 		}
 	}
 	table_chunk.CheckCardinality(fetch_chunk.size());
-	storage->AppendToDeleteIndexes(context.GetContext(), fetch_chunk.data.back(), table_chunk);
+	storage->AppendToDeleteIndexes(fetch_chunk.data.back(), table_chunk);
 }
 
 idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTableEntry &table_entry,

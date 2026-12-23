@@ -195,7 +195,7 @@ static void ListSortFunction(DataChunk &args, ExpressionState &state, Vector &re
 	if (state.HasClientContext()) {
 		context = &state.GetClientContext();
 	} else {
-		// index maintenance that must not fail has none, and sorts with a context that nobody can interrupt
+		// index maintenance has none, and sorts with a context that nobody can interrupt
 		own_context = MakeOwnContext(info.db);
 		context = own_context.get();
 	}

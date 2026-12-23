@@ -65,17 +65,17 @@ public:
 	//! Removes the transaction-local indexes of the indexes that are no longer in this list.
 	void RemoveDroppedLocalIndexes(TableIndexList &local_indexes) const;
 	//! Appends a table chunk with generated row IDs, using delete and checkpoint indexes where required.
-	ErrorData Append(Context &context, optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
+	ErrorData Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
 	                 IndexAppendMode append_mode, optional_idx active_checkpoint);
 	//! Reverts an append to all index entries.
 	void RevertAppend(DataChunk &chunk, Vector &row_ids);
 	//! Reverts an append with generated row IDs starting at row_start.
 	void RevertAppend(DataChunk &chunk, row_t row_start);
 	//! Appends deleted rows to all unique indexes.
-	void AppendToDeleteIndexes(Context &context, DataChunk &chunk, Vector &row_ids);
+	void AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids);
 	//! Applies a removal or removal rollback to the index entries added before the bound.
 	//! A removal made by a commit passes its commit id.
-	void RemoveFromIndexes(Context &context, DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
+	void RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
 	                       optional_idx active_checkpoint = optional_idx(),
 	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted(),
 	                       transaction_t commit_id = 0);
@@ -109,7 +109,7 @@ public:
 	//! Returns true, if there are unique indexes.
 	bool HasUniqueIndexes() const;
 	//! Verifies all unique ART indexes that are not deferred, optionally recording conflicts.
-	void VerifyUniqueIndexes(Context &context, optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
+	void VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
 	                         optional_ptr<ConflictManager> manager) const;
 	//! Vacuums all bound indexes.
 	void Vacuum();

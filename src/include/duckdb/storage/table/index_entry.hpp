@@ -142,17 +142,17 @@ public:
 	IndexEntry(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit, transaction_t build_transaction,
 	           idx_t build_query);
 	//! Append a chunk to the physical index, buffering it while the index is unbound.
-	void Append(Context &context, DataChunk &chunk, Vector &row_ids);
+	void Append(DataChunk &chunk, Vector &row_ids);
 	//! Appends a chunk using delete indexes and deltas where required.
-	ErrorData Append(Context &context, DataChunk &chunk, Vector &row_ids, const shared_ptr<IndexEntry> &delete_entry,
+	ErrorData Append(DataChunk &chunk, Vector &row_ids, const shared_ptr<IndexEntry> &delete_entry,
 	                 IndexAppendMode append_mode, optional_idx active_checkpoint);
-	//! Reverts an append to the physical index or its delta, without a context whose interrupt could stop it.
+	//! Reverts an append to the physical index or its delta.
 	void RevertAppend(DataChunk &chunk, Vector &row_ids);
 	//! Appends deleted rows to the bound physical index if it enforces uniqueness.
-	void AppendToDeleteIndexes(Context &context, DataChunk &chunk, Vector &row_ids);
+	void AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids);
 	//! Applies a removal or removal rollback to the physical index and its deltas.
 	//! A removal made by a commit passes its commit id.
-	void RemoveFromIndex(Context &context, DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
+	void RemoveFromIndex(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
 	                     optional_idx active_checkpoint, transaction_t commit_id = 0);
 	//! Returns whether the physical index enforces a unique constraint.
 	bool IsUnique() const;
@@ -174,7 +174,7 @@ public:
 	//! Replaces the unbound physical index with its bound representation.
 	void CommitBind(unique_ptr<BoundIndex> bound_index);
 	//! Verifies that rows can be appended to the bound physical index.
-	void VerifyAppend(Context &context, const shared_ptr<IndexEntry> &delete_entry, DataChunk &chunk,
+	void VerifyAppend(const shared_ptr<IndexEntry> &delete_entry, DataChunk &chunk,
 	                  optional_ptr<ConflictManager> manager);
 	//! Verifies a foreign key constraint against the physical index and its checkpoint deltas.
 	void VerifyForeignKey(const shared_ptr<IndexEntry> &delete_entry, DataChunk &chunk,
@@ -209,8 +209,7 @@ public:
 	//! Takes the deltas of a building entry; later commits create new ones
 	IndexBuildDeltas TakeBuildDeltas();
 	//! Merges taken deltas into the built index, checking its constraint
-	static void MergeBuildDeltas(Context &context, BoundIndex &index, IndexBuildDeltas &deltas,
-	                             const vector<LogicalType> &table_types);
+	static void MergeBuildDeltas(BoundIndex &index, IndexBuildDeltas &deltas, const vector<LogicalType> &table_types);
 	//! Installs the built index, making it visible to readers
 	void FinishBuild(unique_ptr<BoundIndex> index, idx_t index_oid, ConstraintCheckMode check_mode);
 

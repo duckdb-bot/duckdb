@@ -213,8 +213,8 @@ void TableIndexList::RemoveDroppedLocalIndexes(TableIndexList &local_indexes) co
 	}
 }
 
-ErrorData TableIndexList::Append(Context &context, optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk,
-                                 row_t row_start, IndexAppendMode append_mode, optional_idx active_checkpoint) {
+ErrorData TableIndexList::Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
+                                 IndexAppendMode append_mode, optional_idx active_checkpoint) {
 	Vector row_ids(LogicalType::ROW_TYPE, chunk.size());
 	VectorOperations::GenerateSequence(row_ids, chunk.size(), row_start, 1);
 
@@ -228,7 +228,7 @@ ErrorData TableIndexList::Append(Context &context, optional_ptr<TableIndexList> 
 		if (delete_indexes && entry->IsUnique()) {
 			delete_entry = delete_indexes->FindEntry(*entry);
 		}
-		error = entry->Append(context, chunk, row_ids, delete_entry, append_mode, active_checkpoint);
+		error = entry->Append(chunk, row_ids, delete_entry, append_mode, active_checkpoint);
 		if (error.HasError()) {
 			break;
 		}
@@ -257,16 +257,16 @@ void TableIndexList::RevertAppend(DataChunk &chunk, row_t row_start) {
 	RevertAppend(chunk, row_ids);
 }
 
-void TableIndexList::AppendToDeleteIndexes(Context &context, DataChunk &chunk, Vector &row_ids) {
+void TableIndexList::AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids) {
 	annotated_shared_lock lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
-		entry->AppendToDeleteIndexes(context, chunk, row_ids);
+		entry->AppendToDeleteIndexes(chunk, row_ids);
 	}
 }
 
-void TableIndexList::RemoveFromIndexes(Context &context, DataChunk &chunk, Vector &row_ids,
-                                       const IndexRemovalType removal_type, const optional_idx active_checkpoint,
-                                       const VisibilityBound bound, const transaction_t commit_id) {
+void TableIndexList::RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, const IndexRemovalType removal_type,
+                                       const optional_idx active_checkpoint, const VisibilityBound bound,
+                                       const transaction_t commit_id) {
 	// Exclusive lock keeps multi-index removal atomic against concurrent constraint checks.
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
@@ -274,7 +274,7 @@ void TableIndexList::RemoveFromIndexes(Context &context, DataChunk &chunk, Vecto
 			// the index was added after this delete committed, so its build never inserted the deleted rows
 			continue;
 		}
-		entry->RemoveFromIndex(context, chunk, row_ids, removal_type, active_checkpoint, commit_id);
+		entry->RemoveFromIndex(chunk, row_ids, removal_type, active_checkpoint, commit_id);
 	}
 }
 
@@ -310,8 +310,8 @@ bool TableIndexList::HasUniqueIndexes() const {
 	return false;
 }
 
-void TableIndexList::VerifyUniqueIndexes(Context &context, optional_ptr<const TableIndexList> delete_indexes,
-                                         DataChunk &chunk, optional_ptr<ConflictManager> manager) const {
+void TableIndexList::VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
+                                         optional_ptr<ConflictManager> manager) const {
 	annotated_shared_lock lock(index_entries_lock);
 	if (!manager) {
 		for (const auto &entry : index_entries) {
@@ -319,7 +319,7 @@ void TableIndexList::VerifyUniqueIndexes(Context &context, optional_ptr<const Ta
 				continue;
 			}
 			auto delete_entry = delete_indexes ? delete_indexes->FindEntry(*entry) : nullptr;
-			entry->VerifyAppend(context, delete_entry, chunk, nullptr);
+			entry->VerifyAppend(delete_entry, chunk, nullptr);
 		}
 		return;
 	}
@@ -342,7 +342,7 @@ void TableIndexList::VerifyUniqueIndexes(Context &context, optional_ptr<const Ta
 	const auto &matching_indexes = manager->MatchingIndexes();
 	const auto &matching_delete_indexes = manager->MatchingDeleteIndexes();
 	for (idx_t i = 0; i < matching_indexes.size(); i++) {
-		matching_indexes[i]->VerifyAppend(context, matching_delete_indexes[i], chunk, manager);
+		matching_indexes[i]->VerifyAppend(matching_delete_indexes[i], chunk, manager);
 	}
 
 	// Scan the other indexes and throw if there are any conflicts.
@@ -353,7 +353,7 @@ void TableIndexList::VerifyUniqueIndexes(Context &context, optional_ptr<const Ta
 			continue;
 		}
 		auto delete_entry = delete_indexes ? delete_indexes->FindEntry(*entry) : nullptr;
-		entry->VerifyAppend(context, delete_entry, chunk, manager);
+		entry->VerifyAppend(delete_entry, chunk, manager);
 	}
 }
 

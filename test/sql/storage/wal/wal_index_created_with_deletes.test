@@ -2,7 +2,7 @@
 # description: An index created by a transaction that also deletes rows is replayed without the deleted rows
 # group: [wal]
 
-load {TEST_DIR}/wal_index_created_with_deletes.db
+load {TEST_DIR}/wal_index_created_with_deletes.db readwrite v2.1.0
 
 statement ok
 PRAGMA disable_checkpoint_on_shutdown

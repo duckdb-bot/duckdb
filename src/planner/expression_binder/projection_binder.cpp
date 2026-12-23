@@ -1,6 +1,5 @@
 #include "duckdb/planner/expression_binder/projection_binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
@@ -35,16 +34,8 @@ void ProjectionBinder::ProjectLeaves(unique_ptr<Expression> &expr) {
 	case ExpressionClass::BOUND_SUBQUERY:
 		expr = ProjectExpression(std::move(expr));
 		return;
-	case ExpressionClass::BOUND_LAMBDA: {
-		// the captured columns sit next to the body, which can hold further lambdas
-		auto &lambda = expr->Cast<BoundLambdaExpression>();
-		for (auto &capture : lambda.CapturesMutable()) {
-			ProjectLeaves(capture);
-		}
-		ProjectLeaves(lambda.LambdaExprMutable());
-		return;
-	}
 	default:
+		// a lambda has its captures as children, and its body reads the columns through them
 		ExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<Expression> &child) { ProjectLeaves(child); });
 		return;
 	}

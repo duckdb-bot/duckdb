@@ -475,6 +475,17 @@ struct MinMaxFallbackValue {
 	}
 };
 
+// A sort key that only stores its value, so decoding gives back the sign of a zero and of a NaN
+struct MinMaxStoredValue : MinMaxFallbackValue {
+	static void PrepareData(const Vector &input, EXTRA_STATE &extra_state, UnifiedVectorFormat &format,
+	                        const bool nulls_last) {
+		auto order_by_null_type = nulls_last ? OrderByNullType::NULLS_LAST : OrderByNullType::NULLS_FIRST;
+		const OrderModifiers modifiers(OrderType::ASCENDING, order_by_null_type);
+		CreateSortKeyHelpers::CreateValueKeyWithValidity(input, extra_state, modifiers);
+		extra_state.ToUnifiedFormat(format);
+	}
+};
+
 template <class T, bool NULLS_LAST>
 struct ValueOrNull {
 	T value;

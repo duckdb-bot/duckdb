@@ -22,6 +22,8 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/main/client_context.hpp"
 
+#include <cmath>
+
 namespace duckdb {
 
 namespace {
@@ -104,7 +106,8 @@ struct SortKeyVectorData {
 	static constexpr data_t LIST_DELIMITER = 0;
 	static constexpr data_t BLOB_ESCAPE_CHARACTER = 1;
 
-	SortKeyVectorData(const Vector &input, idx_t size, OrderModifiers modifiers) : vec(input) {
+	SortKeyVectorData(const Vector &input, idx_t size, OrderModifiers modifiers, bool stores_sign_p = false)
+	    : vec(input), stores_sign(stores_sign_p) {
 		if (size != 0) {
 			input.ToUnifiedFormat(format);
 		} else {
@@ -128,20 +131,21 @@ struct SortKeyVectorData {
 		case PhysicalType::STRUCT: {
 			auto &children = StructVector::GetEntries(input);
 			for (auto &child : children) {
-				child_data.push_back(make_uniq<SortKeyVectorData>(child, size, child_modifiers));
+				child_data.push_back(make_uniq<SortKeyVectorData>(child, size, child_modifiers, stores_sign));
 			}
 			break;
 		}
 		case PhysicalType::ARRAY: {
 			const auto &child_entry = ArrayVector::GetChild(input);
 			auto array_size = ArrayType::GetSize(input.GetType());
-			child_data.push_back(make_uniq<SortKeyVectorData>(child_entry, size * array_size, child_modifiers));
+			child_data.push_back(
+			    make_uniq<SortKeyVectorData>(child_entry, size * array_size, child_modifiers, stores_sign));
 			break;
 		}
 		case PhysicalType::LIST: {
 			const auto &child_entry = ListVector::GetChild(input);
 			auto child_size = size == 0 ? 0 : ListVector::GetListSize(input);
-			child_data.push_back(make_uniq<SortKeyVectorData>(child_entry, child_size, child_modifiers));
+			child_data.push_back(make_uniq<SortKeyVectorData>(child_entry, child_size, child_modifiers, stores_sign));
 			break;
 		}
 		default:
@@ -160,6 +164,8 @@ struct SortKeyVectorData {
 	}
 
 	const Vector &vec;
+	//! Whether a FLOAT or DOUBLE keeps the sign of a zero and of a NaN in its key
+	bool stores_sign;
 	idx_t size;
 	UnifiedVectorFormat format;
 	vector<unique_ptr<SortKeyVectorData>> child_data;
@@ -228,6 +234,28 @@ struct SortKeyConstantOperator {
 		} else {
 			result_value = Radix::DecodeData<T>(input);
 		}
+		return sizeof(T);
+	}
+};
+
+//! A FLOAT or DOUBLE whose key decodes into the value with its sign, also for a zero and for a NaN
+template <class T>
+struct SortKeySignedOperator : SortKeyConstantOperator<T> {
+	using BITS = typename std::conditional<sizeof(T) == sizeof(uint32_t), uint32_t, uint64_t>::type;
+
+	template <bool FLIP_BYTES>
+	static idx_t Encode(data_ptr_t result, T input) {
+		const bool is_nan = Value::IsNan(input);
+		if (!std::signbit(input) || (input != 0 && !is_nan)) {
+			return SortKeyConstantOperator<T>::template Encode<FLIP_BYTES>(result, input);
+		}
+		// the complement of the bits, as for every other negative value, which the decoder turns back
+		const T stored = is_nan ? -std::numeric_limits<T>::quiet_NaN() : input;
+		auto key = static_cast<BITS>(~Load<BITS>(const_data_ptr_cast(&stored)));
+		if (FLIP_BYTES) {
+			key = static_cast<BITS>(~key);
+		}
+		Store<BITS>(BSwapIfLE(key), result);
 		return sizeof(T);
 	}
 };
@@ -764,10 +792,18 @@ void ConstructSortKeyRecursive(SortKeyVectorData &vector_data, SortKeyChunk chun
 		TemplatedConstructSortKey<SortKeyConstantOperator<int64_t>>(vector_data, chunk, info);
 		break;
 	case PhysicalType::FLOAT:
-		TemplatedConstructSortKey<SortKeyConstantOperator<float>>(vector_data, chunk, info);
+		if (vector_data.stores_sign) {
+			TemplatedConstructSortKey<SortKeySignedOperator<float>>(vector_data, chunk, info);
+		} else {
+			TemplatedConstructSortKey<SortKeyConstantOperator<float>>(vector_data, chunk, info);
+		}
 		break;
 	case PhysicalType::DOUBLE:
-		TemplatedConstructSortKey<SortKeyConstantOperator<double>>(vector_data, chunk, info);
+		if (vector_data.stores_sign) {
+			TemplatedConstructSortKey<SortKeySignedOperator<double>>(vector_data, chunk, info);
+		} else {
+			TemplatedConstructSortKey<SortKeyConstantOperator<double>>(vector_data, chunk, info);
+		}
 		break;
 	case PhysicalType::INTERVAL:
 		TemplatedConstructSortKey<SortKeyConstantOperator<interval_t>>(vector_data, chunk, info);
@@ -993,9 +1029,21 @@ void CreateSortKeyHelpers::CreateSortKey(const Vector &input, idx_t input_count,
 	CreateSortKeyInternal(sort_key_data, modifiers, false, result, input_count, state);
 }
 
-void CreateSortKeyHelpers::CreateSortKeyWithValidity(const Vector &input, Vector &result,
-                                                     const OrderModifiers &modifiers) {
-	CreateSortKey(input, modifiers, result);
+void CreateSortKeyHelpers::CreateValueKey(const Vector &input, OrderModifiers order_modifier, Vector &result) {
+	CreateValueKey(input, input.size(), order_modifier, result);
+}
+
+void CreateSortKeyHelpers::CreateValueKey(const Vector &input, idx_t input_count, OrderModifiers order_modifier,
+                                          Vector &result) {
+	CreateSortKeyState state;
+	vector<OrderModifiers> modifiers {order_modifier};
+	vector<unique_ptr<SortKeyVectorData>> sort_key_data;
+	sort_key_data.push_back(make_uniq<SortKeyVectorData>(input, input_count, order_modifier, true));
+	CreateSortKeyInternal(sort_key_data, modifiers, false, result, input_count, state);
+}
+
+//! Marks the keys of the rows that are NULL in the input as NULL
+static void CopyValidityToKeys(const Vector &input, Vector &result) {
 	UnifiedVectorFormat format;
 	input.ToUnifiedFormat(format);
 	auto &validity = FlatVector::ValidityMutable(result);
@@ -1007,6 +1055,18 @@ void CreateSortKeyHelpers::CreateSortKeyWithValidity(const Vector &input, Vector
 			validity.SetInvalid(i);
 		}
 	}
+}
+
+void CreateSortKeyHelpers::CreateSortKeyWithValidity(const Vector &input, Vector &result,
+                                                     const OrderModifiers &modifiers) {
+	CreateSortKey(input, modifiers, result);
+	CopyValidityToKeys(input, result);
+}
+
+void CreateSortKeyHelpers::CreateValueKeyWithValidity(const Vector &input, Vector &result,
+                                                      const OrderModifiers &modifiers) {
+	CreateValueKey(input, modifiers, result);
+	CopyValidityToKeys(input, result);
 }
 
 void CreateSortKeyHelpers::CreateSortKeyWithValidity(const Vector &input, Vector &result,

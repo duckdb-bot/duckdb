@@ -82,17 +82,19 @@ LogicalType ResolveStateSourceType(const StateLayoutTypeInfo &info) {
 //! Signals that the field stores a binary sort key (string_t) that must be decoded/encoded
 //! via CreateSortKeyHelpers when exporting/importing aggregate state.
 //! SOURCE describes where the decoded logical type comes from; ORDER is the ordering used when creating the sort key.
-template <class SOURCE, OrderType ORDER = OrderType::ASCENDING>
+//! STORES_SIGN says that the key only stores its value and is created by CreateSortKeyHelpers::CreateValueKey.
+template <class SOURCE, OrderType ORDER = OrderType::ASCENDING, bool STORES_SIGN = false>
 struct StateSortKey {
 	using SOURCE_TYPE = SOURCE;
 	static constexpr OrderType order_type = ORDER;
+	static constexpr bool stores_sign = STORES_SIGN;
 };
 
-//! Detection trait: true when T is StateSortKey<SOURCE, ORDER> for some SOURCE/ORDER.
+//! Detection trait: true when T is StateSortKey<SOURCE, ORDER, STORES_SIGN> for some SOURCE/ORDER/STORES_SIGN.
 template <class T>
 struct IsStateSortKeyType : std::false_type {};
-template <class S, OrderType O>
-struct IsStateSortKeyType<StateSortKey<S, O>> : std::true_type {};
+template <class S, OrderType O, bool V>
+struct IsStateSortKeyType<StateSortKey<S, O, V>> : std::true_type {};
 
 //! Phantom marker type for fields that are physically stored as T, while their exported logical type comes from
 //! the bound aggregate function as described by SOURCE - e.g. exporting a string_t as VARCHAR, BLOB or BIT, or
@@ -242,6 +244,8 @@ struct AggregateStateField {
 	idx_t field_alignment = 0;
 	AggregateFieldKind kind = AggregateFieldKind::PRIMITIVE;
 	OrderType sort_key_order = OrderType::ASCENDING; // only meaningful when kind == SORT_KEY
+	//! For SORT_KEY: whether the key only stores its value and keeps the sign of a zero and of a NaN
+	bool sort_key_stores_sign = false;
 	//! For LIST: always holds a single element descriptor (children[0]). A SORT_KEY element means the linked list
 	//! physically stores binary sort keys; any other kind means the elements are stored directly.
 	vector<AggregateStateField> children;
@@ -450,8 +454,8 @@ template <class T, class SOURCE>
 struct StateLayoutValue<StateTypedValue<T, SOURCE>> {
 	using type = T;
 };
-template <class SOURCE, OrderType ORDER>
-struct StateLayoutValue<StateSortKey<SOURCE, ORDER>> {
+template <class SOURCE, OrderType ORDER, bool STORES_SIGN>
+struct StateLayoutValue<StateSortKey<SOURCE, ORDER, STORES_SIGN>> {
 	using type = void;
 };
 template <class SOURCE>
@@ -486,6 +490,7 @@ AggregateStateField BuildStateField() {
 	} else if constexpr (IsStateSortKeyType<T>::value) {
 		field.kind = AggregateFieldKind::SORT_KEY;
 		field.sort_key_order = T::order_type;
+		field.sort_key_stores_sign = T::stores_sign;
 		field.field_size = sizeof(string_t);
 		field.field_alignment = alignof(string_t);
 	} else if constexpr (IsStateTypedValueType<T>::value) {

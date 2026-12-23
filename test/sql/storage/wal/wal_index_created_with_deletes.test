@@ -272,6 +272,25 @@ INSERT INTO wide_index VALUES (2500);
 statement ok
 COMMIT;
 
+# more than a vector of deleted rows before and after CREATE UNIQUE INDEX
+statement ok
+CREATE TABLE both_sides AS SELECT range::INTEGER AS i FROM range(10000);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM both_sides WHERE i % 4 = 0;
+
+statement ok
+CREATE UNIQUE INDEX both_sides_i ON both_sides(i);
+
+statement ok
+DELETE FROM both_sides WHERE i % 4 = 1;
+
+statement ok
+COMMIT;
+
 restart
 
 query III
@@ -314,6 +333,19 @@ statement error
 INSERT INTO wide_index VALUES (2500);
 ----
 <REGEX>:.*Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO both_sides SELECT range FROM range(10000) WHERE range % 4 IN (0, 1);
+
+statement error
+INSERT INTO both_sides VALUES (2);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+query II
+SELECT count(*), count(DISTINCT i) FROM both_sides;
+----
+10000	10000
 
 statement ok
 INSERT INTO pk_then_delete VALUES (1);

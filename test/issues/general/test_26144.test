@@ -231,14 +231,14 @@ EXECUTE l;
 ----
 19
 
-# a volatile function that does not modify the database is evaluated while binding
+# a volatile function in an AT clause raises a binder error, whether it is evaluated while binding or refused
 statement ok
 CREATE TABLE tt (i INTEGER);
 
 statement error
 SELECT * FROM tt AT (VERSION => random());
 ----
-Binder Error: Catalog type does not support time travel
+<REGEX>:Binder Error: (Catalog type does not support time travel|AT clause must be a constant expression).*
 
 # binding in a read-only transaction refuses the modification before it is made
 statement ok

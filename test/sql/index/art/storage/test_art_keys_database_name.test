@@ -576,6 +576,128 @@ DETACH d;
 statement ok
 DROP MACRO keys_second;
 
+# keys that name their table are refused when their macro of another database reads its parameters in another order
+statement ok
+CREATE MACRO keys_weighted(x, y) AS x + 2 * y;
+
+statement ok
+CREATE MACRO keys_same(x, y) AS x + y;
+
+statement ok
+CREATE MACRO keys_joined(p, q) AS q::VARCHAR || '-' || p::VARCHAR;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_macro_order.db' AS d;
+
+statement ok
+CREATE TABLE d.main.t (a INTEGER, b INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((keys_weighted(t.a, t.b)));
+
+statement ok
+INSERT INTO d.main.t VALUES (1, 10);
+
+statement ok
+CREATE TABLE d.main.u (a INTEGER, b INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX j ON d.main.u ((keys_same(u.a, u.b) * u.a));
+
+statement ok
+INSERT INTO d.main.u VALUES (1, 10);
+
+statement ok
+CREATE TABLE d.main.v (a INTEGER, b INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX k ON d.main.v ((keys_joined(v.a, v.b)));
+
+statement ok
+INSERT INTO d.main.v VALUES (1, 10);
+
+statement ok
+DETACH d;
+
+# the same values for every row, the parameters read in another order
+statement ok
+CREATE OR REPLACE MACRO keys_weighted(x, y) AS 2 * y + x;
+
+statement ok
+CREATE OR REPLACE MACRO keys_same(x, y) AS y + x;
+
+# other values with the parameters in the same places, the file does not say which body computed its keys
+statement ok
+CREATE OR REPLACE MACRO keys_joined(p, q) AS p::VARCHAR || '-' || q::VARCHAR;
+
+statement ok
+ATTACH '{TEST_DIR}/keys_macro_order.db' AS d;
+
+statement error
+INSERT INTO d.main.t VALUES (1, 10);
+----
+<REGEX>:Binder Error.*Cannot bind index "i" on table "t".*created on, under the name the database has now and under the other names.*DROP INDEX "i".*
+
+statement error
+INSERT INTO d.main.t VALUES (10, 1);
+----
+<REGEX>:Binder Error.*Cannot bind index "i" on table "t".*
+
+statement error
+DELETE FROM d.main.t WHERE a = 1;
+----
+<REGEX>:Binder Error.*Cannot bind index "i" on table "t".*
+
+statement error
+INSERT INTO d.main.u VALUES (1, 10);
+----
+<REGEX>:Binder Error.*Cannot bind index "j" on table "u".*
+
+statement error
+INSERT INTO d.main.v VALUES (1, 10);
+----
+<REGEX>:Binder Error.*Cannot bind index "k" on table "v".*
+
+query II
+SELECT a, b FROM d.main.t WHERE a = 1;
+----
+1	10
+
+# the index is created again, with the body the macro has now
+statement ok
+DROP INDEX d.main.i;
+
+statement ok
+CREATE UNIQUE INDEX i ON d.main.t ((keys_weighted(t.a, t.b)));
+
+statement error
+INSERT INTO d.main.t VALUES (1, 10);
+----
+<REGEX>:Constraint Error.*Duplicate key.*: 21".*
+
+statement ok
+INSERT INTO d.main.t VALUES (10, 1);
+
+statement ok
+DELETE FROM d.main.t WHERE a = 1;
+
+query II
+SELECT a, b FROM d.main.t;
+----
+10	1
+
+statement ok
+DETACH d;
+
+statement ok
+DROP MACRO keys_weighted;
+
+statement ok
+DROP MACRO keys_same;
+
+statement ok
+DROP MACRO keys_joined;
+
 # default indexes on plain columns store their keys with the name of the table and keep them under another name
 statement ok
 ATTACH '{TEST_DIR}/keys_plain_columns.db' AS src;
@@ -698,18 +820,19 @@ SELECT x, y, struct_extract(struct_extract(dst, 't'), 'x') FROM dst.main.t ORDER
 statement ok
 DETACH dst;
 
-# keys that no name binds to the stored columns are refused, keys that bind under no name raise their error
+# keys that no name binds to the stored columns are refused, keys that bind under no name raise their error. Below
+# storage version v2.1.0 a stored key cannot hold the empty column name, so this key keeps the name of its table
 statement ok
-ATTACH '{TEST_DIR}/keys_no_reading.db' AS src;
+ATTACH '{TEST_DIR}/keys_no_reading.db' AS src (STORAGE_VERSION 'v2.0.0');
 
 statement ok
-CREATE TABLE src.main.t (x INTEGER);
+CREATE TABLE src.main.t (x INTEGER, "" INTEGER);
 
 statement ok
 CREATE UNIQUE INDEX i ON src.main.t ((src.t::VARCHAR));
 
 statement ok
-INSERT INTO src.main.t VALUES (1), (2);
+INSERT INTO src.main.t VALUES (1, 10), (2, 20);
 
 statement ok
 ALTER TABLE src.main.t ADD COLUMN b INTEGER;
@@ -720,14 +843,14 @@ DETACH src;
 statement ok
 ATTACH '{TEST_DIR}/keys_no_reading.db' AS src;
 
-# the whole row has two columns now and the index stores one, a scan with a filter leaves the index aside
+# the whole row has three columns now and the index stores two, a scan with a filter leaves the index aside
 query I
 SELECT x FROM src.main.t WHERE x = 1;
 ----
 1
 
 statement error
-INSERT INTO src.main.t VALUES (3, 30);
+INSERT INTO src.main.t VALUES (3, 300, 30);
 ----
 <REGEX>:Binder Error.*Cannot bind index "i" on table "t".*created on, under the name the database has now and under the other names.*DROP INDEX "i".*
 
@@ -743,7 +866,7 @@ statement ok
 ATTACH '{TEST_DIR}/keys_no_reading.db' AS other;
 
 statement error
-INSERT INTO other.main.t VALUES (3, 30);
+INSERT INTO other.main.t VALUES (3, 300, 30);
 ----
 <REGEX>:Binder Error.*Referenced table "src" not found.*
 
@@ -751,7 +874,7 @@ statement ok
 DROP INDEX other.main.i;
 
 statement ok
-INSERT INTO other.main.t VALUES (3, 30);
+INSERT INTO other.main.t VALUES (3, 300, 30);
 
 query II
 SELECT x, b FROM other.main.t ORDER BY x;

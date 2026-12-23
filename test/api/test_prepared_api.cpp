@@ -572,6 +572,21 @@ TEST_CASE("Prepare all types of statements", "[prepared]") {
 	REQUIRE_NO_FAIL(TestExecutePrepared(con, "COMMIT"));
 }
 
+TEST_CASE("PREPARE CREATE MACRO with a parameter in a default value", "[prepared]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	for (string value : {"$1", "$1 + 0", "$1::INTEGER"}) {
+		auto prepared = con.Prepare("CREATE OR REPLACE MACRO m(x := " + value + ") AS x");
+		REQUIRE(!prepared->HasError());
+		for (int32_t argument : {42, 43}) {
+			REQUIRE_NO_FAIL(prepared->Execute(argument));
+			auto result = con.Query("SELECT m()");
+			REQUIRE(CHECK_COLUMN(result, 0, {argument}));
+		}
+	}
+}
+
 TEST_CASE("Test ambiguous prepared statement parameter types", "[api]") {
 	duckdb::unique_ptr<QueryResult> result;
 	DuckDB db(nullptr);

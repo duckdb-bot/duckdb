@@ -259,6 +259,9 @@ MacroBindResult MacroFunction::BindMacroFunction(
 
 		const auto default_it = macro_def.default_parameters.find(param_name);
 		D_ASSERT(default_it != macro_def.default_parameters.end());
+		if (macro_def.unresolved_defaults.find(param_name) != macro_def.unresolved_defaults.end()) {
+			throw ParameterNotResolvedException();
+		}
 		auto &named_arg = named_arguments[param_name];
 		named_arg = default_it->second->Copy();
 		if (parameter_types[param_idx] != LogicalType::UNKNOWN) {
@@ -298,6 +301,7 @@ void MacroFunction::CopyProperties(MacroFunction &other) const {
 	for (auto &kv : default_parameters) {
 		other.default_parameters[kv.first] = kv.second->Copy();
 	}
+	other.unresolved_defaults = unresolved_defaults;
 	other.types = types;
 	other.return_type = return_type;
 }

@@ -41,6 +41,8 @@ public:
 	vector<unique_ptr<ParsedExpression>> parameters;
 	//! The default values of the parameters
 	InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> default_parameters;
+	//! The parameters whose default value needs a prepared statement parameter that has no value
+	identifier_set_t unresolved_defaults;
 	//! The types of the parameters
 	vector<LogicalType> types;
 	//! The declared return type, UNKNOWN when none was declared: the member's result is cast to it

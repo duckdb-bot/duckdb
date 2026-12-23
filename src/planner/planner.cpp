@@ -478,6 +478,7 @@ void Planner::CreateExecutePlan(ExecuteStatement &statement) {
 			// the client context plans it, and binds with the values if it cannot run this execution
 			properties = replacement->prepared->properties;
 			properties.parameter_count = execution.parameter_count;
+			properties.MergeDatabases(execution.parameter_properties);
 			replacement->execution = make_uniq<PreparedExecution>(std::move(execution));
 			return;
 		}

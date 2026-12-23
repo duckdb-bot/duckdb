@@ -75,7 +75,9 @@ TEST_CASE("Opening a database with a later storage version writes that version t
 		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(3)}));
 		REQUIRE(CHECK_COLUMN(result, 1, {Value("INTEGER")}));
 		// The row that was only in the WAL of the earlier version is in the index.
-		REQUIRE(con.Query("INSERT INTO log VALUES (2)")->HasError());
+		auto duplicate = con.Query("INSERT INTO log VALUES (2)");
+		REQUIRE(duplicate->HasError());
+		REQUIRE_THAT(duplicate->GetError(), Catch::Contains("violates primary key constraint"));
 		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 	}
 
@@ -114,7 +116,9 @@ TEST_CASE("A storage version upgrade keeps buffered replays of an index type tha
 		RegisterUpgradeTestIndexType(db);
 		Connection con(db);
 		// The unique index kept the rows that were only in the WAL.
-		REQUIRE(con.Query("INSERT INTO ext VALUES (50)")->HasError());
+		auto duplicate = con.Query("INSERT INTO ext VALUES (50)");
+		REQUIRE(duplicate->HasError());
+		REQUIRE_THAT(duplicate->GetError(), Catch::Contains("violates unique constraint"));
 		// Once the index type is loaded, a checkpoint writes the rows and the later version.
 		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 	}
@@ -127,7 +131,9 @@ TEST_CASE("A storage version upgrade keeps buffered replays of an index type tha
 		RequireStorageVersionTag(con, "v2.1.0+");
 		auto result = con.Query("SELECT count(*) FROM ext");
 		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(100)}));
-		REQUIRE(con.Query("INSERT INTO ext VALUES (50)")->HasError());
+		auto duplicate = con.Query("INSERT INTO ext VALUES (50)");
+		REQUIRE(duplicate->HasError());
+		REQUIRE_THAT(duplicate->GetError(), Catch::Contains("violates unique constraint"));
 	}
 
 	DeleteDatabase(database_path);

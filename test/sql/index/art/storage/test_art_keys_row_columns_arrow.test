@@ -5,7 +5,7 @@
 require json
 
 statement ok
-ATTACH '{TEST_DIR}/keys_row_columns_arrow.db' AS d (STORAGE_VERSION 'v2.1.0');
+ATTACH '{TEST_DIR}/keys_row_columns_arrow.db' AS d;
 
 statement ok
 CREATE TABLE d.main.t (a INTEGER, c INTEGER);

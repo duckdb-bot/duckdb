@@ -52,6 +52,7 @@ public:
 //! The BufferPool is in charge of handling memory management for one or more databases. It defines memory limits
 //! and implements priority eviction among all users of the pool.
 class BufferPool {
+	friend class BlockAllocator;
 	friend class BlockMemory;
 	friend class BlockHandle;
 	friend class BlockManager;
@@ -72,6 +73,8 @@ public:
 	idx_t GetAllocatorBulkDeallocationFlushThreshold();
 
 	void UpdateUsedMemory(MemoryTag tag, int64_t size);
+	//! Charge optional memory only if it leaves headroom without eviction; release it through UpdateUsedMemory.
+	bool TryReserveMemory(MemoryTag tag, idx_t size, idx_t headroom);
 
 	idx_t GetUsedMemory(bool flush = true) const;
 

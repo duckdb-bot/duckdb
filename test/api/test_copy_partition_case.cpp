@@ -45,10 +45,11 @@ string Map(const string &name, utf8proc_option_t options) {
 	return result;
 }
 
-//! Names that are equal once normalized and folded, such as 'Straße' and 'STRASSE', are one name
+//! Names that are equal once normalized and folded, such as 'Straße' and 'STRASSE', are one name. Characters such as
+//! the zero width joiner are ignored.
 string Fold(const string &name) {
 	auto normalized = Map(name, utf8proc_option_t(UTF8PROC_STABLE | UTF8PROC_COMPOSE));
-	return Map(normalized, UTF8PROC_CASEFOLD);
+	return Map(normalized, utf8proc_option_t(UTF8PROC_CASEFOLD | UTF8PROC_IGNORE));
 }
 
 enum class CaseMode {
@@ -221,6 +222,8 @@ TEST_CASE("COPY with PARTITION_BY refuses partitions that a file system ignoring
 			                                         "e', 1), ('STRASSE', 2)"));
 			// equal once normalized, with a mark that folding changes before the marks are put in order
 			collisions.push_back(partition_path_copy("('\xCE\xB1\xCD\x85\xCC\x93', 1), ('\xE1\xBE\x80', 2)"));
+			// equal without a zero width joiner
+			collisions.push_back(partition_path_copy("('a', 1), ('a\xE2\x80\x8D', 2)"));
 		} else {
 			// equal when uppercased, but not when folded
 			collisions.push_back(partition_path_copy("('\xC4\xB1', 1), ('I', 2)"));

@@ -1954,7 +1954,9 @@ static string UppercasePath(const string &path) {
 //! does) and one for those that uppercase each character (as NTFS does)
 static vector<string> CaseCandidateKeys(const string &path) {
 	auto composed = MapUtf8Path(path, utf8proc_option_t(UTF8PROC_STABLE | UTF8PROC_COMPOSE));
-	auto folded = MapUtf8Path(composed, utf8proc_option_t(UTF8PROC_STABLE | UTF8PROC_COMPOSE | UTF8PROC_CASEFOLD));
+	// casefolded directories of ext4 also ignore characters such as the zero width joiner
+	auto folded = MapUtf8Path(
+	    composed, utf8proc_option_t(UTF8PROC_STABLE | UTF8PROC_COMPOSE | UTF8PROC_IGNORE | UTF8PROC_CASEFOLD));
 	return {"fold:" + folded, "upper:" + UppercasePath(path)};
 }
 

@@ -902,16 +902,16 @@ TEST_CASE("Prepared statements rebind only when the search path changes", "[api]
 TEST_CASE("An EXECUTE after a search path change binds the statement once", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	// the PREPARE consumes a sequence value at bind time, which needs an explicit transaction
-	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	// the PREPARE and the EXECUTE evaluate the argument of range once each at bind time, which the log counts
+	REQUIRE_NO_FAIL(con.Query("SET enable_logging = true"));
 	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA other"));
-	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE main.s START 1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE main.t AS SELECT 1 AS i"));
-	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT count(*) FROM main.t CROSS JOIN range(nextval('main.s'))"));
+	REQUIRE_NO_FAIL(
+	    con.Query("PREPARE p AS SELECT count(*) FROM main.t CROSS JOIN range(write_log('p', return_value := 1))"));
 	REQUIRE_NO_FAIL(con.Query("SET schema = 'other'"));
-	auto result = con.Query("EXECUTE p");
+	REQUIRE_NO_FAIL(con.Query("EXECUTE p"));
+	auto result = con.Query("SELECT count(*) FROM duckdb_logs WHERE message = 'p'");
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
-	REQUIRE_NO_FAIL(con.Query("COMMIT"));
 
 	// a function that needs a constant argument gets the value of the execution
 	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s1"));
@@ -1170,14 +1170,12 @@ TEST_CASE("An EXECUTE after a search path change caches the plan a PREPARE creat
 	result = con.Query("EXECUTE q");
 	REQUIRE(result->ColumnCount() == 3);
 	// such an execution binds once and leaves preparing the statement again to a later execution
-	REQUIRE_NO_FAIL(con.Query("BEGIN"));
-	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE main.seq"));
-	REQUIRE_NO_FAIL(con.Query("PREPARE r AS SELECT count(*) AS n FROM range(nextval('main.seq'))"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_logging = true"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE r AS SELECT count(*) AS n FROM range(write_log('r', return_value := 1))"));
 	REQUIRE_NO_FAIL(con.Query("SET schema = 'c'"));
 	REQUIRE_NO_FAIL(con.Query("EXECUTE r"));
-	result = con.Query("SELECT currval('main.seq')");
+	result = con.Query("SELECT count(*) FROM duckdb_logs WHERE message = 'r'");
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
-	REQUIRE_NO_FAIL(con.Query("COMMIT"));
 }
 
 static void ReplacePreparedPlan(PlannerExtensionInput &input, BoundStatement &statement) {

@@ -2329,6 +2329,17 @@ LogicalType UnboundType::TryParseAndDefaultBind(const string &type_str) {
 	}
 }
 
+//! Whether the name can be that of a built-in type. Every schema called main holds the built-in types, and a type of
+//! another schema is a user type, whatever its name.
+static bool CanNameBuiltinType(const QualifiedName &name) {
+	auto &schema = name.Schema();
+	if (schema.empty() || schema == Identifier::DefaultSchema()) {
+		return true;
+	}
+	// a single qualifier can also name a catalog
+	return name.Path().size() == 2 && (schema == Identifier::SystemCatalog() || schema == Identifier::TempCatalog());
+}
+
 static LogicalType TryDefaultBindTypeExpression(const ParsedExpression &expr) {
 	if (expr.GetExpressionType() != ExpressionType::TYPE) {
 		throw InvalidInputException("Cannot default bind unbound type with non-type expression");
@@ -2357,9 +2368,11 @@ static LogicalType TryDefaultBindTypeExpression(const ParsedExpression &expr) {
 	}
 
 	// Try to bind as far as we can
-	auto result = DefaultTypeGenerator::TryDefaultBind(name.GetIdentifierName(), bound_args);
-	if (result.id() != LogicalTypeId::INVALID) {
-		return result;
+	if (CanNameBuiltinType(type_expr.GetQualifiedName())) {
+		auto result = DefaultTypeGenerator::TryDefaultBind(name.GetIdentifierName(), bound_args);
+		if (result.id() != LogicalTypeId::INVALID) {
+			return result;
+		}
 	}
 
 	// Otherwise, wrap this as an unbound type

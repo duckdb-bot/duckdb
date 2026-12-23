@@ -1,0 +1,124 @@
+# name: test/sql/storage/user_type_builtin_name_storage_version.test
+# description: Stored casts to a user type that is named like a built-in type keep it in every storage version
+# group: [storage]
+
+load {TEST_DIR}/user_type_builtin_name_base.db
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+foreach version v1.0.0 v1.5.0 v2.0.0
+
+# the casts are read from the file and from the WAL
+foreach checkpoint ENABLED DISABLED
+
+statement ok
+SET checkpoint_on_detach = '{checkpoint}'
+
+statement ok
+ATTACH '{TEST_DIR}/user_type_builtin_name_{version}_{checkpoint}.db' AS db (STORAGE_VERSION '{version}')
+
+statement ok
+USE db
+
+statement ok
+CREATE SCHEMA s
+
+statement ok
+CREATE TYPE s.numeric AS DECIMAL(18, 6)
+
+# these names need parameters as built-in types
+statement ok
+CREATE TYPE s.list AS INTEGER
+
+statement ok
+CREATE TYPE s.enum AS INTEGER
+
+statement ok
+CREATE VIEW v AS SELECT '1.234567'::s.numeric AS a, ['1.234567']::s.numeric[] AS b, '07'::s.list AS c
+
+statement ok
+CREATE MACRO m(x) AS (x::s.numeric)::VARCHAR
+
+statement ok
+CREATE TABLE t (p VARCHAR, g s.numeric GENERATED ALWAYS AS (p), CHECK (p::s.numeric <> 1.235))
+
+statement ok
+CREATE UNIQUE INDEX i ON t ((p::s.numeric))
+
+statement ok
+INSERT INTO t VALUES ('1.234567')
+
+statement ok
+CREATE TABLE d (p VARCHAR, q VARCHAR DEFAULT ('1.234567'::s.numeric)::VARCHAR, r VARCHAR DEFAULT ('07'::s.enum)::VARCHAR)
+
+statement ok
+INSERT INTO d (p) VALUES ('1.234567')
+
+statement ok
+ALTER TABLE d ALTER p SET TYPE VARCHAR USING (p::s.numeric)::VARCHAR
+
+# built-in types with a qualified name
+statement ok
+CREATE VIEW w AS SELECT '1.234567'::main.numeric(10, 5) AS a, '1.234567'::"system".numeric AS b
+
+query I
+SELECT wal_size <> '0 bytes' FROM pragma_database_size() WHERE database_name = 'db'
+----
+true
+
+statement ok
+USE user_type_builtin_name_base
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/user_type_builtin_name_{version}_{checkpoint}.db' AS db
+
+statement ok
+USE db
+
+query IIII
+SELECT a, b, c, m('1.234567') FROM v
+----
+1.234567	[1.234567]	7	1.234567
+
+# the same key as that of the row in the file
+statement error
+INSERT INTO t VALUES ('01.234567')
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO t VALUES ('1.234568')
+
+query II
+SELECT p, g FROM t ORDER BY p
+----
+1.234567	1.234567
+1.234568	1.234568
+
+statement ok
+INSERT INTO d (p) VALUES ('2')
+
+query III
+SELECT * FROM d ORDER BY p
+----
+1.234567	1.234567	7
+2	1.234567	7
+
+query II
+SELECT a, b FROM w
+----
+1.23457	1.235
+
+statement ok
+USE user_type_builtin_name_base
+
+statement ok
+DETACH db
+
+endloop
+
+endloop

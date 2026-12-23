@@ -111,6 +111,13 @@ string InsertKey(const string &name, idx_t key) {
 	return "INSERT INTO " + name + " VALUES (-1, [" + to_string(key + 1) + ", " + to_string(key) + "])";
 }
 
+//! Requires that the unique index already holds the key of this INSERT
+void RequireDuplicateKey(Connection &con, const string &insert) {
+	auto result = con.Query(insert);
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "Duplicate key"));
+}
+
 void RequireRows(Connection &con, const string &name, idx_t count) {
 	auto result = con.Query("SELECT count(*), max(id) FROM " + name);
 	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(NumericCast<int64_t>(count))}));
@@ -150,10 +157,11 @@ TEST_CASE("An interrupt while a commit maintains an index on sorted lists", "[ap
 		REQUIRE(hook.triggered.load() == 1);
 		REQUIRE(hook.calls.load() > 3);
 		RequireRows(con, "t", INITIAL_ROWS + MORE_ROWS);
-		// every key is in the unique index
-		REQUIRE_FAIL(con.Query(InsertKey("t", INITIAL_ROWS / 2)));
-		REQUIRE_FAIL(con.Query(InsertKey("t", INITIAL_ROWS + MORE_ROWS - 1)));
+		RequireDuplicateKey(con, InsertKey("t", INITIAL_ROWS / 2));
+		RequireDuplicateKey(con, InsertKey("t", INITIAL_ROWS + MORE_ROWS - 1));
 		REQUIRE_NO_FAIL(con.Query(InsertKey("t", INITIAL_ROWS + MORE_ROWS)));
+		// the delete fails unless the key of every row is in the indexes
+		REQUIRE_NO_FAIL(con.Query("DELETE FROM t WHERE id >= " + to_string(INITIAL_ROWS)));
 	}
 	SECTION("while a failed commit is taken back") {
 		auto commit_calls = CountCommitCalls(con, hook, "counted", MORE_ROWS);
@@ -174,7 +182,7 @@ TEST_CASE("An interrupt while a commit maintains an index on sorted lists", "[ap
 		RequireRows(con, "t", INITIAL_ROWS);
 		// the keys of the rows that were taken back are free again, the keys of the rows that are left are not
 		InsertMoreRows(con, "t");
-		REQUIRE_FAIL(con.Query(InsertKey("t", INITIAL_ROWS / 2)));
+		RequireDuplicateKey(con, InsertKey("t", INITIAL_ROWS / 2));
 		RequireRows(con, "t", INITIAL_ROWS + MORE_ROWS);
 	}
 	SECTION("a deadline that passes while a failed commit is taken back") {
@@ -197,15 +205,13 @@ TEST_CASE("An interrupt while a commit maintains an index on sorted lists", "[ap
 		REQUIRE_NO_FAIL(con.Query("SET debug_force_commit_failure = false"));
 		RequireRows(con, "t", INITIAL_ROWS);
 		InsertMoreRows(con, "t", rows);
-		REQUIRE_FAIL(con.Query(InsertKey("t", INITIAL_ROWS / 2)));
+		RequireDuplicateKey(con, InsertKey("t", INITIAL_ROWS / 2));
 		RequireRows(con, "t", INITIAL_ROWS + rows);
 	}
 	SECTION("while the commit appends a key that finalizes an ordered aggregate state") {
 		// finalize sorts the values of the state with the client that the aggregate was bound with
 		const string states = "SELECT i::INTEGER AS id, list(v ORDER BY v) EXPORT_STATE AS s FROM range(%s, %s) r(i), "
 		                      "LATERAL (VALUES (i + 1), (i)) x(v) GROUP BY i";
-		const string one_state =
-		    "INSERT INTO agg SELECT -1, list(v ORDER BY v) EXPORT_STATE FROM (VALUES (%s), (%s)) x(v)";
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE agg AS " + StringUtil::Format(states, "0", to_string(INITIAL_ROWS))));
 		REQUIRE_NO_FAIL(con.Query("CREATE INDEX agg_first ON agg (hooked_key(id))"));
 		REQUIRE_NO_FAIL(con.Query("CREATE UNIQUE INDEX agg_second ON agg ((finalize(s)[1]))"));
@@ -217,10 +223,13 @@ TEST_CASE("An interrupt while a commit maintains an index on sorted lists", "[ap
 		hook.Disarm();
 		REQUIRE(hook.triggered.load() == 1);
 		RequireRows(con, "agg", INITIAL_ROWS + MORE_ROWS);
-		// every key is in the unique index
-		auto last_key = INITIAL_ROWS + MORE_ROWS - 1;
-		REQUIRE_FAIL(con.Query(StringUtil::Format(one_state, to_string(last_key + 1), to_string(last_key))));
-		REQUIRE_NO_FAIL(con.Query(StringUtil::Format(one_state, to_string(last_key + 2), to_string(last_key + 1))));
+		auto end_key = INITIAL_ROWS + MORE_ROWS;
+		RequireDuplicateKey(con, "INSERT INTO agg " +
+		                             StringUtil::Format(states, to_string(end_key - 1), to_string(end_key)));
+		REQUIRE_NO_FAIL(
+		    con.Query("INSERT INTO agg " + StringUtil::Format(states, to_string(end_key), to_string(end_key + 1))));
+		// the delete fails unless the key of every row is in the indexes
+		REQUIRE_NO_FAIL(con.Query("DELETE FROM agg WHERE id >= " + to_string(INITIAL_ROWS)));
 	}
 	SECTION("while the commit removes deleted rows from the indexes") {
 		REQUIRE_NO_FAIL(con.Query("BEGIN"));
@@ -232,7 +241,7 @@ TEST_CASE("An interrupt while a commit maintains an index on sorted lists", "[ap
 		REQUIRE(hook.triggered.load() == 1);
 		RequireRows(con, "t", 100);
 		REQUIRE_NO_FAIL(con.Query(InsertKey("t", INITIAL_ROWS / 2)));
-		REQUIRE_FAIL(con.Query(InsertKey("t", 50)));
+		RequireDuplicateKey(con, InsertKey("t", 50));
 	}
 }
 
@@ -264,7 +273,9 @@ TEST_CASE("An interrupt while the checkpoint of a commit moves rows of an index 
 	REQUIRE(CHECK_COLUMN(result, 1, {Value::INTEGER(NumericCast<int32_t>(rows - 4))}));
 	// the key of a deleted row is free, the key of a row that is left is not
 	REQUIRE_NO_FAIL(con.Query(InsertKey("t", 1)));
-	REQUIRE_FAIL(con.Query(InsertKey("t", 1000)));
+	RequireDuplicateKey(con, InsertKey("t", 1000));
+	// the delete fails unless the indexes hold the key of every row with the row id that the checkpoint gave it
+	REQUIRE_NO_FAIL(con.Query("DELETE FROM t WHERE id >= 0"));
 }
 
 TEST_CASE("An InterruptSuppressor hides the interrupts and deadlines of a database from its own thread only",

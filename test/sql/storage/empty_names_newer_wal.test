@@ -31,6 +31,10 @@ CREATE TABLE old.altered (s STRUCT(b INTEGER, "" INTEGER), i INTEGER, CHECK (s['
 statement ok
 ALTER TABLE old.altered RENAME COLUMN i TO j
 
+# the check for empty names also binds the type of a cast, and a coordinate system only binds with a connection
+statement ok
+CREATE TABLE old.located (i INTEGER, p VARCHAR DEFAULT CAST(CAST('POINT(1 2)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR))
+
 statement ok
 DETACH old
 
@@ -53,6 +57,9 @@ INSERT INTO old.checked VALUES (2)
 
 statement ok
 INSERT INTO old.altered (s, j) VALUES ({'b': 1, '': 2}, 3)
+
+statement ok
+INSERT INTO old.located (i) VALUES (4)
 
 # a checkpoint writes the tables into the file, which is attached again
 statement ok
@@ -83,3 +90,8 @@ query II
 SELECT s[''], j FROM old.altered
 ----
 2	3
+
+query II
+SELECT i, p FROM old.located
+----
+4	POINT (1 2)

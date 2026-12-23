@@ -1103,7 +1103,7 @@ string ART::DescribeVariantKeyEncodingDifference(const vector<LogicalType> &key_
 }
 
 bool ART::HasLegacyGeometryKeys() const {
-	// Equivalent to asking whether key generation applies the legacy GEOMETRY conversion for this index.
+	// True when the keys have both forms or key generation applies the legacy GEOMETRY conversion for this index.
 	return mixed_keys_version.IsValid() || HasLegacyGeometryKey(logical_types, storage_version);
 }
 

@@ -30,8 +30,6 @@ protected:
 private:
 	//! Moves an expression into the projection and returns a reference to it
 	unique_ptr<Expression> ProjectExpression(unique_ptr<Expression> expr);
-	//! Moves the columns of an expression that stays where it is into the projection
-	void ProjectColumns(unique_ptr<Expression> &expr);
 
 private:
 	TableIndex proj_index;

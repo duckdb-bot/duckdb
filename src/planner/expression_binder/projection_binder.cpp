@@ -1,6 +1,5 @@
 #include "duckdb/planner/expression_binder/projection_binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
@@ -11,46 +10,12 @@ ProjectionBinder::ProjectionBinder(Binder &binder, ClientContext &context, Table
       clause(std::move(clause_p)) {
 }
 
-//! Whether the expression reads a parameter of a lambda around it
-static bool ReadsLambdaParameter(const Expression &expr) {
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_LAMBDA_REF) {
-		return true;
-	}
-	bool found = false;
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
-		// a bound lambda keeps what it reads from outside in its captures
-		for (auto &capture : expr.Cast<BoundLambdaExpression>().Captures()) {
-			found = found || ReadsLambdaParameter(*capture);
-		}
-		return found;
-	}
-	ExpressionIterator::EnumerateChildren(
-	    expr, [&](const Expression &child) { found = found || ReadsLambdaParameter(child); });
-	return found;
-}
-
 unique_ptr<Expression> ProjectionBinder::ProjectExpression(unique_ptr<Expression> expr) {
 	auto return_type = expr->GetReturnType();
 	auto alias = expr->GetName();
 	auto proj_col_idx = ColumnBinding::PushExpression(proj_expressions, std::move(expr));
 	return make_uniq<BoundColumnRefExpression>(std::move(alias), std::move(return_type),
 	                                           ColumnBinding(proj_index, proj_col_idx));
-}
-
-void ProjectionBinder::ProjectColumns(unique_ptr<Expression> &expr) {
-	switch (expr->GetExpressionClass()) {
-	case ExpressionClass::BOUND_COLUMN_REF:
-		expr = ProjectExpression(std::move(expr));
-		return;
-	case ExpressionClass::BOUND_LAMBDA:
-		for (auto &capture : expr->Cast<BoundLambdaExpression>().CapturesMutable()) {
-			ProjectColumns(capture);
-		}
-		return;
-	default:
-		ExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<Expression> &child) { ProjectColumns(child); });
-		return;
-	}
 }
 
 BindResult ProjectionBinder::BindColumnRef(const ParsedExpression &expr, idx_t depth, bool root_expression) {
@@ -63,9 +28,14 @@ BindResult ProjectionBinder::BindColumnRef(const ParsedExpression &expr, idx_t d
 	if (result.HasError()) {
 		return result;
 	}
-	if (ReadsLambdaParameter(*result.expression)) {
+	bool reads_lambda_parameter = false;
+	ExpressionIterator::VisitExpressionClass(*result.expression, ExpressionClass::BOUND_LAMBDA_REF,
+	                                         [&](const Expression &) { reads_lambda_parameter = true; });
+	if (reads_lambda_parameter) {
 		// a lambda parameter and its fields stay in the lambda, only the columns next to them move
-		ProjectColumns(result.expression);
+		ExpressionIterator::VisitExpressionClassMutable(
+		    result.expression, ExpressionClass::BOUND_COLUMN_REF,
+		    [&](unique_ptr<Expression> &column) { column = ProjectExpression(std::move(column)); });
 		return result;
 	}
 	// we have successfully bound a column - push it into the projection and emit a reference

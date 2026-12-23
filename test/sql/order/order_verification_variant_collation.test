@@ -70,6 +70,12 @@ SELECT id, [s, 'x'] AS v FROM words ORDER BY v, id
 3	[C, x]
 5	[NULL, x]
 
+# other types are still compared as VARIANT when no string next to them has a collation
+query TT
+EXPLAIN (SQL) SELECT {'s': s COLLATE C, 't': TIMETZ '12:00:00+01'} AS v FROM words ORDER BY v
+----
+sql	<!REGEX>:.*timetz_byte_comparable.*
+
 # the first row of every collated group
 query TI
 SELECT DISTINCT ON (s) lower(s), id FROM words ORDER BY s, id

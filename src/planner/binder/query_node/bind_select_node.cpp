@@ -470,7 +470,7 @@ void Binder::BindModifiers(BoundQueryNode &result, TableIndex table_index, const
 					// VARIANT does not carry the collations of strings, so they are applied before the cast.
 					auto collated_type = CollationBinding::GetCollatedType(context, expr->GetReturnType(),
 					                                                       CollationType::ALL_COLLATIONS);
-					if (CollationBinding::HasCollation(collated_type)) {
+					if (CollationBinding::HasCollation(CollationBinding::NormalizeCollations(collated_type))) {
 						ExpressionBinder::PushCollation(context, expr, expr->GetReturnType());
 					}
 					order_node.expression = BoundCastExpression::AddCastToType(

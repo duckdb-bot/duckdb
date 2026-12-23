@@ -1,0 +1,40 @@
+# name: test/sql/function/string/test_maximum_string_size_large.test_slow
+# description: Test string functions that exceed the maximum string size only with a large input
+# group: [string]
+
+require 64bit
+
+# the test needs up to 7.4 GB of memory
+require ram 16gb
+
+# the input depends on a column, so the functions run during execution and no plan holds a string of this size
+statement error
+SELECT length(bin(s)) FROM (SELECT repeat('x', 600000000 + i) AS s FROM range(1) t(i))
+----
+<REGEX>:.*Out of Range Error.*maximum supported string size.*
+
+statement error
+SELECT length(s || s) FROM (SELECT repeat('x', 2200000000 + i) AS s FROM range(1) t(i))
+----
+<REGEX>:.*Out of Range Error.*maximum supported string size.*
+
+statement error
+SELECT length(concat(s, s)) FROM (SELECT repeat('x', 2200000000 + i) AS s FROM range(1) t(i))
+----
+<REGEX>:.*Out of Range Error.*maximum supported string size.*
+
+statement error
+SELECT octet_length(b || b) FROM (SELECT repeat('x', 2200000000 + i)::BLOB AS b FROM range(1) t(i))
+----
+<REGEX>:.*Out of Range Error.*maximum supported string size.*
+
+require parquet
+
+# the replacement is a constant argument, it has the size of the rows again after the dictionary failed
+statement ok
+COPY (SELECT i, CASE WHEN i = 0 THEN repeat('x', 4300000 + i) ELSE 'a' END AS s FROM range(6) t(i)) TO '{TEST_DIR}/maximum_string_size_large.parquet' (FORMAT PARQUET, DICTIONARY_SIZE_LIMIT 10);
+
+query II
+SELECT length(regexp_replace(s, '.*', repeat('\0', 1000), 'g')) AS len, count(*) FROM read_parquet('{TEST_DIR}/maximum_string_size_large.parquet') WHERE i > 0 GROUP BY len;
+----
+1000	5

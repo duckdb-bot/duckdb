@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/open_file_info.hpp"
 
@@ -40,6 +41,25 @@ public:
 		}
 		auto entry = file.extended_info->options.find(FILTER_QUERY_OPTION);
 		return entry != file.extended_info->options.end() && !entry->second.IsNull();
+	}
+
+	//! The filter query of a file that has one, which must be a VARCHAR. Inline for the same reason
+	static const Value &GetFilterQuery(const OpenFileInfo &file) {
+		auto &query = file.extended_info->options.at(FILTER_QUERY_OPTION);
+		if (query.type().id() != LogicalTypeId::VARCHAR) {
+			throw InvalidInputException("The %s option of file %s must be a VARCHAR, not %s", FILTER_QUERY_OPTION,
+			                            file.path, query.type().ToString());
+		}
+		return query;
+	}
+	//! Throws for a file with a filter query that a reader of this type does not apply. Inline for the same reason
+	static void RejectFilterQuery(const OpenFileInfo &file, const string &reader_type) {
+		if (!HasFilterQuery(file)) {
+			return;
+		}
+		GetFilterQuery(file);
+		throw NotImplementedException("The %s option of file %s is not supported by the %s reader", FILTER_QUERY_OPTION,
+		                              file.path, reader_type);
 	}
 
 	idx_t Filter(row_t start_row_index, idx_t count, SelectionVector &result_sel) override;

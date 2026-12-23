@@ -1,6 +1,7 @@
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/common/multi_file/table_function_query_filter.hpp"
 #include "parquet_multi_file_info.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "parquet_reader.hpp"
@@ -8,6 +9,7 @@
 #include "duckdb/common/once_flag.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/main/database.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 
 namespace duckdb {
@@ -261,6 +263,9 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 		// our caller has deleted rows from this file - the reader skips them while scanning. The filter stays owned
 		// by the caller, which outlives this scan
 		reader.deletion_filter = make_uniq<BorrowedDeleteFilter>(*file_input.deletion_filter);
+	} else if (!input.multi_file_input) {
+		// a direct call has no scan that reads the filter query of the file
+		reader.deletion_filter = DatabaseInstance::GetDatabase(context).CreateFileFilter(context, reader);
 	}
 	result->max_threads = MaxValue<idx_t>(reader.NumRowGroups(), 1);
 	return std::move(result);
@@ -478,7 +483,8 @@ static vector<PartitionStatistics> ReadSingleParquetFilePartitionStats(ClientCon
                                                                        GetPartitionStatsInput &input) {
 	vector<PartitionStatistics> result;
 	auto &parquet_data = input.bind_data->Cast<ReadSingleParquetFileData>();
-	if (!parquet_data.metadata) {
+	if (!parquet_data.metadata || TableFunctionQueryFilter::HasFilterQuery(parquet_data.file)) {
+		// a filter query decides which rows are scanned, so the metadata does not describe the result
 		return result;
 	}
 	// the row groups carry the statistics of their columns, which lets e.g. min/max be answered from the metadata

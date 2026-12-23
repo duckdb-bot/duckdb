@@ -2,6 +2,7 @@
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/common/multi_file/table_function_query_filter.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "json_functions.hpp"
 #include "json_scan.hpp"
@@ -135,6 +136,10 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 		options.sql_type_list = *file_input.expected_types;
 	}
 	result->file = TableFunctionFileBindInput::GetFile(input);
+	if (!input.multi_file_input) {
+		// a direct call has no scan that rejects the filter query of the file
+		TableFunctionQueryFilter::RejectFilterQuery(result->file, "JSON");
+	}
 
 	// keep the detected structure around - it is used to combine the schema of this file with that of other files
 	// when this function is wrapped into a multi-file function. This is only needed when the columns are not known

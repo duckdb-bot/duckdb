@@ -3,6 +3,7 @@
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/common/multi_file/table_function_query_filter.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_error.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_schema_discovery.hpp"
 #include "duckdb/execution/operator/csv_scanner/global_csv_state.hpp"
@@ -150,6 +151,10 @@ static unique_ptr<FunctionData> ReadSingleCSVFileBind(ClientContext &context, Ta
 	result->file = TableFunctionFileBindInput::GetFile(input);
 	if (result->file.path.empty()) {
 		throw BinderException("read_single_csv_file requires a non-empty file name");
+	}
+	if (!input.multi_file_input) {
+		// a direct call has no scan that rejects the filter query of the file
+		TableFunctionQueryFilter::RejectFilterQuery(result->file, "CSV");
 	}
 
 	// the options of the scan this file is part of steer the sniffer - the file list is this single file

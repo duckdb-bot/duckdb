@@ -258,7 +258,7 @@ static bool HasCandidateReadingApostrophesAsRows(const vector<unique_ptr<ColumnC
 static void DropApostrophesAcrossLines(vector<unique_ptr<ColumnCountScanner>> &candidates,
                                        const CSVReaderOptions &options, const SetColumns &set_columns) {
 	// with padding, ignored errors or given columns the rows of the other candidate need not all have been checked
-	if (options.null_padding || options.ignore_errors.GetValue() || set_columns.IsSet()) {
+	if (options.null_padding.GetValue() || options.ignore_errors.GetValue() || set_columns.IsSet()) {
 		return;
 	}
 	// the other candidate must not have skipped an empty line, which the apostrophes can keep in a value
@@ -513,10 +513,11 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		const idx_t skip_rows = options.dialect_options.skip_rows.IsSetByUser()
 		                            ? options.dialect_options.skip_rows.GetValue()
 		                            : dirty_notes_minus_comments;
-		if (QuotesApostrophesAcrossLines(*scanner) && !options.null_padding && !ignore_errors && !set_columns.IsSet() &&
-		    !successful_candidates.empty() && CanReadApostrophesAsRows(*successful_candidates.front()) &&
-		    num_cols == max_columns_found && consistent_rows <= stats.best_consistent_rows &&
-		    stats.prev_padding_count == 0 && stats.min_ignored_rows == 0 && stats.best_discarded_lines == 0 &&
+		if (QuotesApostrophesAcrossLines(*scanner) && !options.null_padding.GetValue() && !ignore_errors &&
+		    !set_columns.IsSet() && !successful_candidates.empty() &&
+		    CanReadApostrophesAsRows(*successful_candidates.front()) && num_cols == max_columns_found &&
+		    consistent_rows <= stats.best_consistent_rows && stats.prev_padding_count == 0 &&
+		    stats.min_ignored_rows == 0 && stats.best_discarded_lines == 0 &&
 		    successful_candidates.front()->GetStateMachine().dialect_options.skip_rows.GetValue() <= skip_rows) {
 			// The best candidate reads the lines the apostrophes join as complete rows, so this one only stays as
 			// a fallback in case the rest of the sample needs its quote

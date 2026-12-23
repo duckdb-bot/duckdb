@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
@@ -22,7 +23,7 @@ namespace {
 
 constexpr idx_t ROW_COUNT = 5000;
 
-//! Parks the first write to the WAL while armed
+//! Parks the first write to the WAL while armed, which can fail once it is released
 class GatedWalWriteFileSystem : public LocalFileSystem {
 public:
 	int64_t Write(FileHandle &handle, void *buffer, int64_t nr_bytes) override {
@@ -33,15 +34,19 @@ public:
 				parked = true;
 				cv.notify_all();
 				cv.wait_for(guard, std::chrono::seconds(60), [&]() { return released; });
+				if (fail_write) {
+					throw IOException("Injected WAL write failure");
+				}
 			}
 		}
 		return LocalFileSystem::Write(handle, buffer, nr_bytes);
 	}
-	void Arm() {
+	void Arm(bool fail) {
 		lock_guard<mutex> guard(lock);
 		armed = true;
 		parked = false;
 		released = false;
+		fail_write = fail;
 	}
 	bool WaitUntilParked() {
 		unique_lock<mutex> guard(lock);
@@ -62,6 +67,7 @@ private:
 	bool armed = false;
 	bool parked = false;
 	bool released = false;
+	bool fail_write = false;
 };
 
 //! Parks the calls of a function until it is released
@@ -101,6 +107,8 @@ struct AlterCase {
 	string sums;
 	//! That row once every transaction has committed
 	string expected;
+	//! That row when the parked commit fails
+	string expected_without_commit;
 };
 
 //! The text of the first row of a query
@@ -114,7 +122,9 @@ string FirstRow(Connection &con, const string &query) {
 	return text;
 }
 
-void AlterInsideCommit(const AlterCase &alter_case) {
+void AlterInsideCommit(const AlterCase &alter_case, bool commit_fails) {
+	INFO(alter_case.alter << (commit_fails ? " during a commit that fails" : " during a commit that succeeds"));
+	auto &expected = commit_fails ? alter_case.expected_without_commit : alter_case.expected;
 	auto path = TestCreatePath("alter_during_commit.db");
 	DeleteDatabase(path);
 	auto fs = make_uniq<GatedWalWriteFileSystem>();
@@ -137,7 +147,8 @@ void AlterInsideCommit(const AlterCase &alter_case) {
 		REQUIRE_NO_FAIL(alterer.Query("BEGIN"));
 		REQUIRE_NO_FAIL(alterer.Query("UPDATE u SET a = a + 1"));
 
-		gate->Arm();
+		// a commit whose WAL write fails takes back the rows that it appended
+		gate->Arm(commit_fails);
 		duckdb::unique_ptr<QueryResult> commit_result;
 		std::thread commit_thread([&]() { commit_result = committer.Query("COMMIT"); });
 		auto parked = gate->WaitUntilParked();
@@ -157,12 +168,17 @@ void AlterInsideCommit(const AlterCase &alter_case) {
 		alter_thread.join();
 
 		REQUIRE(parked);
-		REQUIRE_NO_FAIL(*commit_result);
+		if (commit_fails) {
+			REQUIRE(commit_result->HasError());
+			REQUIRE(StringUtil::Contains(commit_result->GetError(), "Injected WAL write failure"));
+		} else {
+			REQUIRE_NO_FAIL(*commit_result);
+		}
 		REQUIRE_NO_FAIL(*alter_result);
 
 		// the altering transaction started before the commit and reads none of its rows
 		REQUIRE(FirstRow(alterer, "SELECT count(*) FROM t") == "1");
-		REQUIRE(FirstRow(watcher, "SELECT count(*) FROM t") == to_string(ROW_COUNT + 1));
+		REQUIRE(FirstRow(watcher, "SELECT count(*) FROM t") == to_string(commit_fails ? 1 : ROW_COUNT + 1));
 		REQUIRE_NO_FAIL(alterer.Query(alter_case.insert));
 		REQUIRE(FirstRow(alterer, "SELECT count(*) FROM t") == "2");
 
@@ -172,16 +188,16 @@ void AlterInsideCommit(const AlterCase &alter_case) {
 		REQUIRE(StringUtil::Contains(second_alter->GetError(), "write-write conflict"));
 
 		REQUIRE_NO_FAIL(alterer.Query("COMMIT"));
-		REQUIRE(FirstRow(watcher, alter_case.sums) == alter_case.expected);
+		REQUIRE(FirstRow(watcher, alter_case.sums) == expected);
 		REQUIRE_NO_FAIL(watcher.Query("CHECKPOINT"));
-		REQUIRE(FirstRow(watcher, alter_case.sums) == alter_case.expected);
+		REQUIRE(FirstRow(watcher, alter_case.sums) == expected);
 	}
 	{
 		// the file holds the same rows
 		auto reopen_config = GetTestConfig();
 		DuckDB db(path, reopen_config.get());
 		Connection con(db);
-		REQUIRE(FirstRow(con, alter_case.sums) == alter_case.expected);
+		REQUIRE(FirstRow(con, alter_case.sums) == expected);
 	}
 	DeleteDatabase(path);
 }
@@ -200,18 +216,21 @@ TEST_CASE("An ALTER TABLE that replaces the table waits for a commit that append
 	cases.push_back({"ALTER TABLE t ADD COLUMN c INTEGER DEFAULT 7", "INSERT INTO t VALUES (3, 30, 300)",
 	                 "SELECT count(*), sum(k), sum(v), sum(c) FROM t",
 	                 count_text + "|" + key_sum + "|" + to_string(committed_sum + 5 + 30) + "|" +
-	                     to_string((ROW_COUNT + 1) * 7 + 300)});
+	                     to_string((ROW_COUNT + 1) * 7 + 300),
+	                 "2|4|35|307"});
 	cases.push_back({"ALTER TABLE t DROP COLUMN v", "INSERT INTO t VALUES (3)", "SELECT count(*), sum(k) FROM t",
-	                 count_text + "|" + key_sum});
+	                 count_text + "|" + key_sum, "2|4"});
 	// the rewrite of a column converts the rows of the commit as well
 	cases.push_back({"ALTER TABLE t ALTER COLUMN v TYPE BIGINT USING v + 1000000", "INSERT INTO t VALUES (3, 30)",
 	                 "SELECT count(*), sum(k), sum(v) FROM t",
-	                 count_text + "|" + key_sum + "|" + to_string(committed_sum + 5 + (ROW_COUNT + 1) * 1000000 + 30)});
+	                 count_text + "|" + key_sum + "|" + to_string(committed_sum + 5 + (ROW_COUNT + 1) * 1000000 + 30),
+	                 "2|4|1000035"});
 	cases.push_back({"ALTER TABLE t ALTER COLUMN v SET NOT NULL", "INSERT INTO t VALUES (3, 30)",
 	                 "SELECT count(*), sum(k), sum(v) FROM t",
-	                 count_text + "|" + key_sum + "|" + to_string(committed_sum + 5 + 30)});
+	                 count_text + "|" + key_sum + "|" + to_string(committed_sum + 5 + 30), "2|4|35"});
 	for (auto &alter_case : cases) {
-		AlterInsideCommit(alter_case);
+		AlterInsideCommit(alter_case, false);
+		AlterInsideCommit(alter_case, true);
 	}
 }
 

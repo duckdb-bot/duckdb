@@ -49,7 +49,7 @@ class PreparedStatement {
 public:
 	//! Create a handle to the prepared statement with the given name in the client context
 	DUCKDB_API PreparedStatement(const shared_ptr<ClientContext> &context, string name, string query,
-	                             PreparedStatementInfo info);
+	                             PreparedStatementInfo info, const QuerySource &query_source = QuerySource());
 	//! Create a handle to a statement that each execution submits anew, whose result is known only at execution
 	DUCKDB_API PreparedStatement(const shared_ptr<ClientContext> &context, unique_ptr<SQLStatement> statement);
 	//! Create a prepared statement that was not successfully prepared
@@ -206,6 +206,8 @@ private:
 	string name;
 	//! The query that is being prepared
 	string query;
+	//! The parsed text that the locations of the query point into
+	QuerySource query_source;
 	//! Whether or not the statement was successfully prepared
 	bool success;
 	//! The error message (if success = false)

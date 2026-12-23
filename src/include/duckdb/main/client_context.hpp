@@ -325,7 +325,8 @@ public:
 	DUCKDB_API bool ExecutionIsFinished();
 
 	//! Process an error for display to the user
-	DUCKDB_API void ProcessError(ErrorData &error, const string &query) const;
+	DUCKDB_API void ProcessError(ErrorData &error, const string &query,
+	                             const QuerySource &query_source = QuerySource()) const;
 	//! Invalidates the active transaction (or for fatal errors the database) when the current invalidation policy says
 	//! this error type should
 	DUCKDB_API void ApplyInvalidationPolicy(const ErrorData &error);
@@ -419,7 +420,7 @@ private:
 	void BeginQueryInternal(ClientContextLock &lock, PreprocessedStatement statements,
 	                        const QueryParameters &parameters, Retention retention);
 	//! Begins one statement of the active query: its query number, its text and its query log line
-	void BeginStatementInternal(ClientContextLock &lock, const string &query);
+	void BeginStatementInternal(ClientContextLock &lock, const string &query, const QuerySource &query_source);
 	//! Refreshes the logger for the statement that begins
 	void RefreshLoggerInternal();
 	//! Replaces the logger with one created from the up-to-date log config
@@ -457,12 +458,15 @@ private:
 	QueryResultState ExecuteTaskInternal(ClientContextLock &lock, BaseQueryResult &result);
 	//! Report the execution state of the open result without running any task
 	QueryResultState PollInternal(ClientContextLock &lock, BaseQueryResult &result);
+	//! Process an error of the statement that is running for display to the user
+	void ProcessActiveQueryError(ErrorData &error) const;
 	//! Record the error on the result, end the query and report EXECUTION_ERROR
 	QueryResultState FailQueryInternal(ClientContextLock &lock, BaseQueryResult &result, ErrorData error);
 	void UpdateProgressInternal(QueryResultState state);
 
 	template <class T>
-	unique_ptr<T> ErrorResult(ErrorData error, const string &query = string());
+	unique_ptr<T> ErrorResult(ErrorData error, const string &query = string(),
+	                          const QuerySource &query_source = QuerySource());
 
 	//! One planning attempt, with the prepared statement it replaces for an EXECUTE once the attempt is accepted
 	struct PlannedStatement {

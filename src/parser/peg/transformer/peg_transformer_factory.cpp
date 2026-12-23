@@ -39,6 +39,8 @@ static unique_ptr<SQLStatement> ExtractAndTransformStatement(PEGTransformer &tra
 	}
 	transformer.Clear();
 
+	stmt->query_location = stmt_pr.GetLocation();
+
 	// Calculate location and length cleanly
 	auto offset = stmt_pr.GetOffset();
 	if (offset.IsValid()) {

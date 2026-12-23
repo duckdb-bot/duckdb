@@ -34,6 +34,8 @@ public:
 	BlockAllocatorQueryActivity allocator_activity;
 	//! The text of the statement that is running
 	string query;
+	//! The parsed text that the locations of that statement point into
+	QuerySource query_source;
 	//! Prepared statement data of the statement that is running
 	shared_ptr<PreparedStatementData> prepared;
 	//! The executor of the statement that is running

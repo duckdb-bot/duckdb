@@ -518,7 +518,7 @@ void QueryResult::HandleFetchFailure(ClientContextLock &lock, ErrorData error) {
 		auto &db_instance = DatabaseInstance::GetDatabase(*context);
 		ValidChecker::Invalidate(db_instance, error);
 	}
-	context->ProcessError(error, context->GetCurrentQuery());
+	context->ProcessActiveQueryError(error);
 	SetError(std::move(error));
 	context->CleanupInternal(lock, this, invalidate_query);
 }

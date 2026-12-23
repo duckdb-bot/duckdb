@@ -1,0 +1,112 @@
+# name: test/sql/catalog/function/test_table_macro_schema_call.test
+# description: A table macro calls a table macro of a schema that has the name of a scalar function
+# group: [function]
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE MACRO s.lower(x) AS TABLE SELECT x AS v;
+
+statement ok
+CREATE MACRO calls_lower(y) AS TABLE SELECT * FROM s.lower(y);
+
+query I
+FROM calls_lower('AB');
+----
+AB
+
+# the call has no parameter of the macro
+statement ok
+CREATE MACRO calls_lower_constant() AS TABLE SELECT * FROM s.lower('CD');
+
+query I
+FROM calls_lower_constant();
+----
+CD
+
+# the calls are in a join, a subquery and a CTE
+statement ok
+CREATE MACRO calls_nested(y) AS TABLE
+WITH c AS (SELECT v FROM s.lower(y || '1'))
+SELECT a.v AS a, b.v AS b, c.v AS c
+FROM s.lower(y) a, (SELECT v FROM s.lower(y || '2')) b, c;
+
+query III
+FROM calls_nested('AB');
+----
+AB	AB2	AB1
+
+# a parameter with the name of the schema
+statement ok
+CREATE MACRO calls_with_schema_name(s) AS TABLE SELECT * FROM s.lower(s);
+
+query I
+FROM calls_with_schema_name('EF');
+----
+EF
+
+# the schema is in another database
+statement ok
+ATTACH ':memory:' AS macro_db;
+
+statement ok
+CREATE SCHEMA macro_db.s2;
+
+statement ok
+CREATE MACRO macro_db.s2.upper(x) AS TABLE SELECT x AS v;
+
+statement ok
+CREATE MACRO calls_upper(y) AS TABLE SELECT * FROM macro_db.s2.upper(y);
+
+query I
+FROM calls_upper('gh');
+----
+gh
+
+# the name is also a table function, which does not get the schema as its first argument
+statement ok
+CREATE MACRO s.repeat(x) AS TABLE SELECT x AS v;
+
+statement ok
+SET enable_logging = true;
+
+statement ok
+SET warnings_as_errors = true;
+
+statement ok
+CREATE MACRO calls_repeat(y) AS TABLE SELECT * FROM s.repeat(y);
+
+query I
+FROM calls_repeat(4);
+----
+4
+
+# the arguments of a table function are bound
+statement ok
+CREATE MACRO calls_range(y) AS TABLE SELECT * FROM range(y, y + 2);
+
+query I
+FROM calls_range(3);
+----
+3
+4
+
+statement ok
+CREATE MACRO calls_lower_lambda(y) AS TABLE SELECT * FROM s.lower(list_transform([1, 2], lambda x: x + y));
+
+query I
+FROM calls_lower_lambda(10);
+----
+[11, 12]
+
+statement error
+CREATE MACRO wrong_argument(y) AS TABLE SELECT * FROM s.lower(no_such_column);
+----
+Referenced column "no_such_column"
+
+# a method call on a parameter does not work in FROM
+statement error
+CREATE MACRO method_call(p) AS TABLE SELECT * FROM p.range();
+----
+Table Function with name range does not exist

@@ -79,10 +79,12 @@ void CSVSniffer::SetResultOptions() const {
 	options.dialect_options.rows_until_header = best_candidate->GetStateMachine().dialect_options.rows_until_header;
 }
 
-//! Whether a value of the chunk starts with a quote that the sniffer looks for, for a strict dialect without a quote
+//! Whether a value of the chunk starts with a quote that the sniffer looks for, for a dialect without a quote
 static bool FindOtherQuote(const DataChunk &chunk, const CSVStateMachineOptions &dialect) {
-	if (dialect.quote.GetValue() != '\0' || !dialect.strict_mode.GetValue()) {
-		// a quote of the dialect stays, and without strict mode a quote also reads values that are not well formed
+	const bool reads_malformed_quotes = dialect.allow_unescaped_quotes.GetValue() ||
+	                                    dialect.unterminated_quote.GetValue() != CSVUnterminatedQuote::THROW;
+	if (dialect.quote.GetValue() != '\0' || reads_malformed_quotes) {
+		// a quote of the dialect stays, and one that also reads values that are not well formed can change their text
 		return false;
 	}
 	const DialectCandidates candidates(dialect);

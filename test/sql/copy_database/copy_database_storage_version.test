@@ -261,6 +261,48 @@ COPY FROM DATABASE src TO v200;
 statement ok
 DETACH src;
 
+# a LIMIT BY and a macro of a WITH clause in the query of a view or a macro, refused while the copy is bound
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE VIEW src.v AS SELECT 1 AS i ORDER BY i LIMIT 1 BY i;
+
+statement error
+EXPLAIN COPY FROM DATABASE src TO v200 (SCHEMA);
+----
+<REGEX>:Invalid Input Error.*LIMIT BY clauses in stored queries are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+CREATE OR REPLACE VIEW src.v AS WITH MACRO f(x) AS x + 1 SELECT f(1) AS i;
+
+statement error
+EXPLAIN COPY FROM DATABASE src TO v200 (SCHEMA);
+----
+<REGEX>:Invalid Input Error.*Macros in WITH clauses are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DROP VIEW src.v;
+
+statement ok
+CREATE MACRO src.m() AS (SELECT 1 AS i ORDER BY i LIMIT 1 BY i);
+
+statement error
+EXPLAIN COPY FROM DATABASE src TO v200 (SCHEMA);
+----
+<REGEX>:Invalid Input Error.*LIMIT BY clauses in stored queries are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+CREATE OR REPLACE MACRO src.m() AS (WITH MACRO f(x) AS x + 1 SELECT f(1));
+
+statement error
+EXPLAIN COPY FROM DATABASE src TO v200 (SCHEMA);
+----
+<REGEX>:Invalid Input Error.*Macros in WITH clauses are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH src;
+
 # a type
 statement ok
 ATTACH ':memory:' AS src;

@@ -648,6 +648,75 @@ SELECT count(*) FROM no_data
 ----
 0
 
+# the row number of a group is not part of the result when the optimizer removes an expression of the query
+statement ok
+CREATE TABLE measurements (id DOUBLE, val DOUBLE);
+
+statement ok
+INSERT INTO measurements VALUES (1, 10), (1, 11), (1, 12), (2, 20), (2, 21)
+
+query II
+SELECT id, val FROM measurements WHERE val IS NOT NULL ORDER BY id, val LIMIT 1 OFFSET 1 BY id
+----
+1	11
+2	21
+
+query II
+SELECT id, val FROM measurements WHERE val IS NOT NULL UNION ALL SELECT id, val + 100 FROM measurements ORDER BY id, val LIMIT 1 OFFSET 3 BY id
+----
+1	110
+2	121
+
+query II
+SELECT id, count(val) OVER (PARTITION BY id) AS c FROM measurements ORDER BY id, c LIMIT 1 OFFSET 1 BY id
+----
+1	3
+2	2
+
+query III
+SELECT id, sum(val) AS s, count(val) AS c FROM measurements GROUP BY id, val ORDER BY id, s LIMIT 1 OFFSET 1 BY id
+----
+1	11	1
+2	21	1
+
+query II
+SELECT a.id, b.val FROM measurements a JOIN measurements b ON a.id = b.id AND a.id IS NOT NULL ORDER BY a.id, b.val LIMIT 1 OFFSET 3 BY a.id
+----
+1	11
+2	21
+
+query II
+SELECT id, (SELECT max(val) FROM measurements m2 WHERE m2.id = m1.id) AS m FROM measurements m1 ORDER BY id, m LIMIT 1 OFFSET 1 BY id
+----
+1	12
+2	21
+
+statement ok
+CREATE TABLE wide AS SELECT i % 2 AS g, i AS o, i AS p, i AS q FROM range(10) t(i)
+
+query II
+SELECT id, val FROM measurements WHERE val < (SELECT sum(p + q) + 100 FROM (SELECT g, p, q FROM wide QUALIFY row_number() OVER (PARTITION BY g ORDER BY o) = 1)) ORDER BY id, val LIMIT 1 OFFSET 1 BY id
+----
+1	11
+2	21
+
+query III
+FROM summary((SELECT id, val FROM measurements ORDER BY id, val LIMIT 1 OFFSET 1 BY id)) UNION ALL FROM summary((SELECT id, val FROM measurements ORDER BY id, val LIMIT 1 OFFSET 1 BY id)) ORDER BY ALL
+----
+[1.0, 11.0]	1.0	11.0
+[1.0, 11.0]	1.0	11.0
+[2.0, 21.0]	2.0	21.0
+[2.0, 21.0]	2.0	21.0
+
+statement ok
+CREATE TABLE measured AS SELECT id, count(val) OVER (PARTITION BY id) AS c FROM measurements ORDER BY id, c LIMIT 1 OFFSET 1 BY id
+
+query II
+FROM measured ORDER BY ALL
+----
+1	3
+2	2
+
 # a larger input with many groups gives the rows of the equivalent window query
 statement ok
 CREATE TABLE large AS SELECT i % 1000 AS grp, (i * 7919) % 100003 AS v, i FROM range(100000) t(i)

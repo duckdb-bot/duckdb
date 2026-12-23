@@ -919,7 +919,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	}
 	result.column_count = new_names.size();
 	result.names = std::move(new_names);
-	result.need_prune = result.select_list.size() > result.column_count;
+	result.need_prune = result.select_list.size() > result.column_count || result.HasLimitBy();
 
 	// in the normal select binder, we bind columns as if there is no aggregation
 	// i.e. in the query [SELECT i, SUM(i) FROM integers;] the "i" will be bound as a normal column

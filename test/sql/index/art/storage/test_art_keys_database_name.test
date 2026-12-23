@@ -820,18 +820,19 @@ SELECT x, y, struct_extract(struct_extract(dst, 't'), 'x') FROM dst.main.t ORDER
 statement ok
 DETACH dst;
 
-# keys that no name binds to the stored columns are refused, keys that bind under no name raise their error
+# keys that no name binds to the stored columns are refused, keys that bind under no name raise their error. Below
+# storage version v2.1.0 a stored key cannot hold the empty column name, so this key keeps the name of its table
 statement ok
-ATTACH '{TEST_DIR}/keys_no_reading.db' AS src;
+ATTACH '{TEST_DIR}/keys_no_reading.db' AS src (STORAGE_VERSION 'v2.0.0');
 
 statement ok
-CREATE TABLE src.main.t (x INTEGER);
+CREATE TABLE src.main.t (x INTEGER, "" INTEGER);
 
 statement ok
 CREATE UNIQUE INDEX i ON src.main.t ((src.t::VARCHAR));
 
 statement ok
-INSERT INTO src.main.t VALUES (1), (2);
+INSERT INTO src.main.t VALUES (1, 10), (2, 20);
 
 statement ok
 ALTER TABLE src.main.t ADD COLUMN b INTEGER;
@@ -842,14 +843,14 @@ DETACH src;
 statement ok
 ATTACH '{TEST_DIR}/keys_no_reading.db' AS src;
 
-# the whole row has two columns now and the index stores one, a scan with a filter leaves the index aside
+# the whole row has three columns now and the index stores two, a scan with a filter leaves the index aside
 query I
 SELECT x FROM src.main.t WHERE x = 1;
 ----
 1
 
 statement error
-INSERT INTO src.main.t VALUES (3, 30);
+INSERT INTO src.main.t VALUES (3, 300, 30);
 ----
 <REGEX>:Binder Error.*Cannot bind index "i" on table "t".*created on, under the name the database has now and under the other names.*DROP INDEX "i".*
 
@@ -865,7 +866,7 @@ statement ok
 ATTACH '{TEST_DIR}/keys_no_reading.db' AS other;
 
 statement error
-INSERT INTO other.main.t VALUES (3, 30);
+INSERT INTO other.main.t VALUES (3, 300, 30);
 ----
 <REGEX>:Binder Error.*Referenced table "src" not found.*
 
@@ -873,7 +874,7 @@ statement ok
 DROP INDEX other.main.i;
 
 statement ok
-INSERT INTO other.main.t VALUES (3, 30);
+INSERT INTO other.main.t VALUES (3, 300, 30);
 
 query II
 SELECT x, b FROM other.main.t ORDER BY x;

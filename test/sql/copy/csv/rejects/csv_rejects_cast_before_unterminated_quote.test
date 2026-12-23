@@ -6,7 +6,7 @@
 # the row of the unterminated value when it finishes its boundary, which must count as a line like every other row
 
 query I
-SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]'}, parallel=true, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]'}, parallel=true, store_rejects=true);
 ----
 
 query IIII
@@ -22,7 +22,7 @@ statement ok
 DROP TABLE reject_scans;
 
 query I
-SELECT * FROM read_csv('data/csv/two_casts_then_unterminated_quote.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]'}, parallel=true, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('data/csv/two_casts_then_unterminated_quote.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]'}, parallel=true, store_rejects=true);
 ----
 
 query IIII
@@ -40,7 +40,7 @@ DROP TABLE reject_scans;
 
 # the same with the errors ignored and a rejects table
 query I
-SELECT * FROM read_csv('data/csv/two_casts_then_unterminated_quote.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]'}, parallel=true, strict_mode=true, ignore_errors=true, rejects_table='rejects');
+SELECT * FROM read_csv('data/csv/two_casts_then_unterminated_quote.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]'}, parallel=true, ignore_errors=true, rejects_table='rejects');
 ----
 
 query II
@@ -55,7 +55,7 @@ DROP TABLE rejects;
 
 # read without parallelism the scan has no boundary and finishes the row at the end of the file itself
 query I
-SELECT * FROM read_csv('data/csv/two_casts_then_unterminated_quote.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]'}, parallel=false, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('data/csv/two_casts_then_unterminated_quote.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]'}, parallel=false, store_rejects=true);
 ----
 
 query IIII
@@ -73,7 +73,7 @@ DROP TABLE reject_scans;
 
 # a cast done after parsing reports the text of that row
 query II
-SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]', 'b': 'VARCHAR'}, parallel=false, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]', 'b': 'VARCHAR'}, parallel=false, store_rejects=true);
 ----
 
 query IIII
@@ -91,7 +91,7 @@ DROP TABLE reject_scans;
 
 # with the errors ignored and no rejects table the row is removed as the first row of its chunk
 query I
-SELECT * FROM read_csv('data/csv/escaped_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, parallel=false, strict_mode=true, ignore_errors=true);
+SELECT * FROM read_csv('data/csv/escaped_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, parallel=false, ignore_errors=true);
 ----
 
 query I
@@ -101,7 +101,7 @@ SELECT 42;
 
 # the quoted value crosses into the last buffer, the file ends inside it and the row before it is complete
 query II
-SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, parallel=true, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, parallel=true, store_rejects=true);
 ----
 1	a
 
@@ -119,7 +119,7 @@ DROP TABLE reject_scans;
 
 # the same file as above with the quoted value crossing into the last buffer
 query I
-SELECT * FROM read_csv('data/csv/two_casts_then_unterminated_quote.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]'}, buffer_size=6, parallel=true, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('data/csv/two_casts_then_unterminated_quote.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]'}, buffer_size=6, parallel=true, store_rejects=true);
 ----
 
 query IIII
@@ -138,7 +138,7 @@ DROP TABLE reject_scans;
 
 # the same file read without parallelism takes the same end of file path
 query II
-SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, parallel=false, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, parallel=false, store_rejects=true);
 ----
 1	a
 
@@ -156,7 +156,7 @@ DROP TABLE reject_scans;
 
 # a cast done after parsing reports the text of the row the boundary ended in
 query II
-SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]', 'b': 'VARCHAR'}, parallel=true, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER[]', 'b': 'VARCHAR'}, parallel=true, store_rejects=true);
 ----
 
 query IIII
@@ -175,7 +175,7 @@ DROP TABLE reject_scans;
 # the unterminated value is the second of three columns and crosses into the last buffer, the row is finished at
 # the end of the file, which also reports its missing third column
 query III
-SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_three_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'VARCHAR'}, buffer_size=10, parallel=true, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_three_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'VARCHAR'}, buffer_size=10, parallel=true, store_rejects=true);
 ----
 1	a	z
 
@@ -193,8 +193,9 @@ statement ok
 DROP TABLE reject_scans;
 
 # the value that crosses into the last buffer has an escaped quote, the unterminated quotes are reported once
+# the row of five bytes is longer than the buffer, whose size is the maximum line size
 query I
-SELECT * FROM read_csv('data/csv/escaped_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, buffer_size=3, parallel=true, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('data/csv/escaped_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, buffer_size=3, parallel=true, store_rejects=true);
 ----
 
 query IIII
@@ -202,6 +203,7 @@ SELECT line, line_byte_position, error_type, csv_line FROM reject_errors ORDER B
 ----
 1	1	CAST	"1""2
 1	1	UNQUOTED VALUE	"1""2
+1	1	LINE SIZE OVER MAXIMUM	"1""2
 
 statement ok
 DROP TABLE reject_errors;
@@ -211,7 +213,7 @@ DROP TABLE reject_scans;
 
 # a malformed quoted value in each of the two columns, both are reported
 query II
-SELECT * FROM read_csv('data/csv/malformed_quotes_two_columns.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, parallel=true, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('data/csv/malformed_quotes_two_columns.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, parallel=true, store_rejects=true);
 ----
 
 query IIIII
@@ -230,7 +232,7 @@ DROP TABLE reject_scans;
 # parallelism, which returned a garbage row before, with parallelism the boundary ends at the malformed value
 # the row of seven bytes is longer than the buffer, whose size is the maximum line size
 query II
-SELECT * FROM read_csv('data/csv/malformed_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=6, parallel=false, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('data/csv/malformed_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=6, parallel=false, store_rejects=true);
 ----
 
 query IIIII
@@ -248,7 +250,7 @@ DROP TABLE reject_scans;
 
 # the same file in one buffer, the unterminated value at the end of the file is reported next to the malformed one
 query II
-SELECT * FROM read_csv('data/csv/malformed_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, parallel=true, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('data/csv/malformed_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, parallel=true, store_rejects=true);
 ----
 
 query IIIII
@@ -269,7 +271,7 @@ statement ok
 COPY (SELECT encode('1,a' || chr(10) || '2,"b"c')) TO '{TEST_DIR}/malformed_quote_at_eof.csv' (FORMAT BLOB);
 
 query II
-SELECT * FROM read_csv('{TEST_DIR}/malformed_quote_at_eof.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, parallel=true, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('{TEST_DIR}/malformed_quote_at_eof.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, parallel=true, store_rejects=true);
 ----
 1	a
 
@@ -286,7 +288,7 @@ DROP TABLE reject_scans;
 
 # only one of the two columns is read
 query I
-SELECT a FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, parallel=true, strict_mode=true, store_rejects=true);
+SELECT a FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, parallel=true, store_rejects=true);
 ----
 1
 
@@ -303,7 +305,7 @@ statement ok
 DROP TABLE reject_scans;
 
 query I
-SELECT b FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, parallel=true, strict_mode=true, store_rejects=true);
+SELECT b FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, parallel=true, store_rejects=true);
 ----
 a
 
@@ -321,19 +323,19 @@ DROP TABLE reject_scans;
 # with the errors ignored and no rejects table the row is removed, when it is the first row of its chunk and when
 # it crosses into the last buffer
 query I
-SELECT * FROM read_csv('data/csv/escaped_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, parallel=true, strict_mode=true, ignore_errors=true);
+SELECT * FROM read_csv('data/csv/escaped_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, parallel=true, ignore_errors=true);
 ----
 
 query I
-SELECT * FROM read_csv('data/csv/escaped_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, buffer_size=3, parallel=true, strict_mode=true, ignore_errors=true);
+SELECT * FROM read_csv('data/csv/escaped_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, buffer_size=3, parallel=true, ignore_errors=true);
 ----
 
 query II
-SELECT * FROM read_csv('data/csv/malformed_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=6, parallel=false, strict_mode=true, ignore_errors=true);
+SELECT * FROM read_csv('data/csv/malformed_quote_then_unterminated.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=6, parallel=false, ignore_errors=true);
 ----
 
 query II
-SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, parallel=true, strict_mode=true, ignore_errors=true);
+SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, parallel=true, ignore_errors=true);
 ----
 1	a
 
@@ -341,7 +343,7 @@ SELECT * FROM read_csv('data/csv/cast_then_unterminated_quote_two_columns.csv', 
 foreach parallel true false
 
 query II
-SELECT count(*), sum(a) FROM read_csv('data/csv/unterminated_quote_at_vector_end.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=10239, parallel={parallel}, strict_mode=true, store_rejects=true);
+SELECT count(*), sum(a) FROM read_csv('data/csv/unterminated_quote_at_vector_end.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=10239, parallel={parallel}, store_rejects=true);
 ----
 2047	2047
 
@@ -364,7 +366,7 @@ foreach parallel true false
 
 # a header line and the row abc, which crosses into the last buffer
 query I
-SELECT a FROM read_csv('data/csv/header_then_cast_error_at_eof.csv', auto_detect=false, header=true, columns={'a': 'INTEGER'}, buffer_size=32, parallel={parallel}, strict_mode=true, ignore_errors=true);
+SELECT a FROM read_csv('data/csv/header_then_cast_error_at_eof.csv', auto_detect=false, header=true, columns={'a': 'INTEGER'}, buffer_size=32, parallel={parallel}, ignore_errors=true);
 ----
 
 query I
@@ -374,7 +376,7 @@ SELECT 42;
 
 # the row abc is the whole file
 query I
-SELECT a FROM read_csv('data/csv/cast_error_at_eof.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, buffer_size=2, parallel={parallel}, strict_mode=true, ignore_errors=true);
+SELECT a FROM read_csv('data/csv/cast_error_at_eof.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, buffer_size=2, parallel={parallel}, ignore_errors=true);
 ----
 
 query I
@@ -383,7 +385,7 @@ SELECT 42;
 42
 
 query II
-SELECT count(*), sum(a) FROM read_csv('data/csv/cast_error_at_eof.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, buffer_size=2, parallel={parallel}, strict_mode=true, ignore_errors=true);
+SELECT count(*), sum(a) FROM read_csv('data/csv/cast_error_at_eof.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, buffer_size=2, parallel={parallel}, ignore_errors=true);
 ----
 0	NULL
 
@@ -394,7 +396,7 @@ SELECT 42;
 
 # the row abc follows 2048 rows, so with the default vector size it starts the second chunk
 query II
-SELECT count(*), sum(a) FROM read_csv('data/csv/cast_error_at_eof_after_full_vector.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, buffer_size=4097, parallel={parallel}, strict_mode=true, ignore_errors=true);
+SELECT count(*), sum(a) FROM read_csv('data/csv/cast_error_at_eof_after_full_vector.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'}, buffer_size=4097, parallel={parallel}, ignore_errors=true);
 ----
 2048	2048
 
@@ -407,21 +409,21 @@ endloop
 
 # an escaped quoted value whose cast fails crosses into the next buffer and its row ends there with a newline, that
 # row counts as one line, so the cast error of the row behind it is reported on its own line 3
-# FIXME: the reject of the escaped value belongs to line 2, where its line byte position 5 points, not to line 3
+# with 7 and 8 bytes the buffer is shorter than the escaped row, which adds a reject for its line size
 statement ok
 COPY (SELECT encode('1,2' || chr(10) || '3,"x""y"' || chr(10) || 'z,6' || chr(10))) TO '{TEST_DIR}/escaped_cast_error_then_cast_error.csv' (FORMAT BLOB);
 
 foreach buffer_size 7 8 9 10
 
 query II
-SELECT * FROM read_csv('{TEST_DIR}/escaped_cast_error_then_cast_error.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size={buffer_size}, parallel=true, strict_mode=true, store_rejects=true);
+SELECT * FROM read_csv('{TEST_DIR}/escaped_cast_error_then_cast_error.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size={buffer_size}, parallel=true, store_rejects=true);
 ----
 1	2
 
 query IIII
-SELECT line, column_idx, line_byte_position, error_type FROM reject_errors ORDER BY line_byte_position;
+SELECT line, column_idx, line_byte_position, error_type FROM reject_errors WHERE error_type = 'CAST' ORDER BY line_byte_position;
 ----
-3	2	5	CAST
+2	2	5	CAST
 3	1	14	CAST
 
 statement ok
@@ -432,18 +434,18 @@ DROP TABLE reject_scans;
 
 endloop
 
-# the same without strict mode
+# the same when text behind a closing quote is ignored
 foreach buffer_size 7 8 10
 
 query II
-SELECT * FROM read_csv('{TEST_DIR}/escaped_cast_error_then_cast_error.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size={buffer_size}, parallel=true, strict_mode=false, store_rejects=true);
+SELECT * FROM read_csv('{TEST_DIR}/escaped_cast_error_then_cast_error.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size={buffer_size}, parallel=true, unescaped_quote='ignore', store_rejects=true);
 ----
 1	2
 
 query IIII
-SELECT line, column_idx, line_byte_position, error_type FROM reject_errors ORDER BY line_byte_position;
+SELECT line, column_idx, line_byte_position, error_type FROM reject_errors WHERE error_type = 'CAST' ORDER BY line_byte_position;
 ----
-3	2	5	CAST
+2	2	5	CAST
 3	1	14	CAST
 
 statement ok
@@ -456,10 +458,10 @@ endloop
 
 # with a buffer of three bytes the scan of the second row ends inside the quoted value before it reads the newline,
 # that row still counts as a line
-foreach strict_mode true false
+foreach unescaped_quote error ignore
 
 query II
-SELECT * FROM read_csv('{TEST_DIR}/escaped_cast_error_then_cast_error.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=3, parallel=true, strict_mode={strict_mode}, store_rejects=true);
+SELECT * FROM read_csv('{TEST_DIR}/escaped_cast_error_then_cast_error.csv', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=3, parallel=true, unescaped_quote='{unescaped_quote}', store_rejects=true);
 ----
 1	2
 

@@ -1,0 +1,330 @@
+# name: test/sql/match_recognize/test_match_recognize_unnest_unmatched.test
+# description: An unnest in MEASURES reports a row in no match once under WITH UNMATCHED ROWS
+# group: [match_recognize]
+
+statement ok
+CREATE TABLE s (id INTEGER, l INTEGER[], l2 INTEGER[], ll INTEGER[][], arr INTEGER[2]);
+
+statement ok
+INSERT INTO s VALUES (1, [1, 2], [7], [[1, 2], [3]], [5, 6]), (2, [3, 4], [8, 9], [[4]], [7, 8]),
+(3, NULL, [], NULL, NULL);
+
+# without an unnest a row in no match reports itself once, with a NULL measure
+query IT
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES l AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	[1, 2]
+2	NULL
+3	NULL
+
+# and so it does when the measure unnests a list of the row
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(l) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	1
+1	2
+2	NULL
+3	NULL
+
+# a list that does not read the match has several elements there too
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest([id, id]) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	1
+1	1
+2	NULL
+3	NULL
+
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest([7, 8]) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	7
+1	8
+2	NULL
+3	NULL
+
+# the measure of such a row stays NULL
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(coalesce(l, [-1])) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	1
+1	2
+2	NULL
+3	NULL
+
+# a macro that unnests, a variable, a navigation and an unnest inside an expression
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES generate_subscripts(l, 1) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	1
+1	2
+2	NULL
+3	NULL
+
+query III
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(A.l) AS m, unnest(LAST(l2)) AS m2
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS id = 1) SELECT id, m, m2 ORDER BY ALL;
+----
+1	1	7
+1	2	NULL
+2	NULL	NULL
+3	NULL	NULL
+
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(l) + 1 AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	2
+1	3
+2	NULL
+3	NULL
+
+# beside other measures
+query IIIIT
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(l) AS m, count(*) AS n, MATCH_NUMBER() AS mn, CLASSIFIER() AS c
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS id = 1) SELECT id, m, n, mn, c ORDER BY ALL;
+----
+1	1	1	1	A
+1	2	1	1	A
+2	NULL	NULL	NULL	NULL
+3	NULL	NULL	NULL	NULL
+
+# two unnests, where a match of two rows leaves one row in no match
+query III
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(l) AS m, unnest(l2) AS m2
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A B) DEFINE A AS id = 1, B AS id = 2) SELECT id, m, m2 ORDER BY ALL;
+----
+1	1	7
+1	2	NULL
+2	3	8
+2	4	9
+3	NULL	NULL
+
+# a list of lists, one level and all levels, and a fixed size array
+query IT
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(ll) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	[1, 2]
+1	[3]
+2	NULL
+3	NULL
+
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(ll, recursive := true) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	1
+1	2
+1	3
+2	NULL
+3	NULL
+
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(arr) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	5
+1	6
+2	NULL
+3	NULL
+
+# fixed size arrays below the first level, and three levels of lists
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest([[7]::INTEGER[1]], recursive := true) AS m
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	7
+2	NULL
+3	NULL
+
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest([[7, 8]::INTEGER[2]], max_depth := 2) AS m
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	7
+1	8
+2	NULL
+3	NULL
+
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest([arr, arr], recursive := true) AS m
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	5
+1	5
+1	6
+1	6
+2	NULL
+3	NULL
+
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest([ll, ll], recursive := true) AS m
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	1
+1	1
+1	2
+1	2
+1	3
+1	3
+2	NULL
+3	NULL
+
+query IT
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest([ll, ll], max_depth := 2) AS m
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	[1, 2]
+1	[1, 2]
+1	[3]
+1	[3]
+2	NULL
+3	NULL
+
+# a row of the match loses its NULL and empty lists below the first level, a row in no match stays
+statement ok
+CREATE TABLE nested (id INTEGER, ll INTEGER[][]);
+
+statement ok
+INSERT INTO nested VALUES (1, [[1], NULL, []]), (2, [[2]]);
+
+query II
+FROM nested MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(ll, recursive := true) AS m
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	1
+2	NULL
+
+# a row of the match is dropped when its list is NULL or empty, as in a select list
+query III
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(l) AS m, unnest(l2) AS m2
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS id = 3) SELECT id, m, m2 ORDER BY ALL;
+----
+1	NULL	NULL
+2	NULL	NULL
+
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(NULL) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+2	NULL
+3	NULL
+
+# the name of an unnest is that of the list as it was written
+query IT
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES struct_pack(unnest([7])) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS true) SELECT id, m ORDER BY ALL;
+----
+1	{'UNNEST(list_value(7))': 7}
+2	{'UNNEST(list_value(7))': 7}
+3	{'UNNEST(list_value(7))': 7}
+
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES struct_pack(unnest([[7]], recursive := true)) AS m
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS true)
+SELECT id, m."UNNEST(UNNEST(list_value(list_value(7))))" ORDER BY ALL;
+----
+1	7
+2	7
+3	7
+
+# unlist, a list that an earlier measure names and a list that is a parameter
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unlist(l) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	1
+1	2
+2	NULL
+3	NULL
+
+query ITI
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES l2 AS x, unnest(x) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 2) SELECT id, x, m ORDER BY ALL;
+----
+1	NULL	NULL
+2	[8, 9]	8
+2	[8, 9]	9
+3	NULL	NULL
+
+statement ok
+PREPARE unnest_of AS FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(?::INTEGER[]) AS m
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+
+query II
+EXECUTE unnest_of([10, 20]);
+----
+1	10
+1	20
+2	NULL
+3	NULL
+
+query II
+EXECUTE unnest_of(NULL);
+----
+2	NULL
+3	NULL
+
+# with partitions, through a view and in a prepared statement
+query II
+FROM s MATCH_RECOGNIZE (PARTITION BY id % 2 ORDER BY id MEASURES unnest(l2) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A) DEFINE A AS id = 2) SELECT id, m ORDER BY ALL;
+----
+1	NULL
+2	8
+2	9
+3	NULL
+
+statement ok
+CREATE VIEW unmatched_once AS FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(l) AS m
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS id = 1) SELECT id, m;
+
+query II
+SELECT count(DISTINCT id), count(*) FROM unmatched_once;
+----
+3	4
+
+statement ok
+PREPARE unmatched_for AS FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(l) AS m
+ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS id = ?) SELECT id, m ORDER BY ALL;
+
+query II
+EXECUTE unmatched_for(2);
+----
+1	NULL
+2	3
+2	4
+3	NULL
+
+# the other forms report no row in no match, and an empty match keeps its measures
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(l) AS m ALL ROWS PER MATCH
+PATTERN (A) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	1
+1	2
+
+query I
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(l) AS m ONE ROW PER MATCH
+PATTERN (A) DEFINE A AS id < 3) SELECT m ORDER BY ALL;
+----
+1
+2
+3
+4
+
+query II
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(coalesce(l, [-1])) AS m ALL ROWS PER MATCH WITH UNMATCHED ROWS
+PATTERN (A*) DEFINE A AS id = 1) SELECT id, m ORDER BY ALL;
+----
+1	1
+1	2
+2	-1
+3	-1

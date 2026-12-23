@@ -23,6 +23,8 @@ public:
 protected:
 	void ThrowIfUnnestInLambda(const ColumnBinding &column_binding) override;
 	BindResult BindUnnest(const FunctionExpression &function, idx_t depth, bool root_expression) override;
+	//! The list that one level of an unnest expands, bound and named. A binder can return another list of its type
+	virtual unique_ptr<Expression> BindUnnestedList(unique_ptr<Expression> list);
 
 protected:
 	idx_t unnest_level = 0;

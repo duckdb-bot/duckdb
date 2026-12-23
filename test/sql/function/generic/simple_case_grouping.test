@@ -268,7 +268,7 @@ statement ok
 INSERT INTO generated_key(i) VALUES (0),(0),(0)
 
 statement ok
-CREATE TEMP TABLE before_query AS SELECT currval('generated_calls') AS initial
+CREATE TEMP TABLE before_query AS SELECT nextval('generated_calls') AS initial
 
 query I
 SELECT CASE v WHEN miss_one() THEN one_key() WHEN miss_two() THEN two_key() END

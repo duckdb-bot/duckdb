@@ -315,9 +315,9 @@ TEST_CASE("COPY with PARTITION_BY writes partitions that differ only in case whe
 	TestCreateDirectory(root + "/out/k=a");
 	TestCreateDirectory(root + "/out/k=A");
 	auto &fs = TestLocalFileSystem();
+	auto copy = "COPY (SELECT * FROM (VALUES ('a', 1), ('A', 2)) v(k, x)) TO 'casetest://out' (FORMAT parquet, "
+	            "PARTITION_BY (k), OVERWRITE_OR_IGNORE)";
 	if (!fs.DirectoryExists(root + "/out/K=A")) {
-		auto copy = "COPY (SELECT * FROM (VALUES ('a', 1), ('A', 2)) v(k, x)) TO 'casetest://out' (FORMAT parquet, "
-		            "PARTITION_BY (k), OVERWRITE_OR_IGNORE)";
 		for (auto mode :
 		     {CaseMode::NO_IDENTITY, CaseMode::STATS_THROW, CaseMode::STATS_REFUSED, CaseMode::NO_UPPERCASE_IDENTITY}) {
 			INFO("mode " << static_cast<int>(mode));
@@ -325,16 +325,23 @@ TEST_CASE("COPY with PARTITION_BY writes partitions that differ only in case whe
 			Connection con(db);
 			RegisterCaseTestFileSystem(con, root, mode);
 			REQUIRE_NO_FAIL(con.Query(copy));
-			auto result = con.Query("SELECT count(*) FROM read_parquet('" + root + "/out/**/*.parquet')");
-			REQUIRE(CHECK_COLUMN(result, 0, {2}));
+			auto result = con.Query("SELECT k, x FROM read_parquet('" + root +
+			                        "/out/**/*.parquet', hive_partitioning = true) ORDER BY x");
+			REQUIRE(CHECK_COLUMN(result, 0, {"a", "A"}));
+			REQUIRE(CHECK_COLUMN(result, 1, {1, 2}));
+			// the next mode finds the directories without files
+			for (auto &directory : {root + "/out/k=a", root + "/out/k=A"}) {
+				TestDeleteDirectory(directory);
+				TestCreateDirectory(directory);
+			}
 		}
-		// an interrupt still ends the COPY
-		DuckDB db(nullptr);
-		Connection con(db);
-		RegisterCaseTestFileSystem(con, root, CaseMode::STATS_INTERRUPTED);
-		auto result = con.Query(copy);
-		REQUIRE(result->HasError());
-		REQUIRE(result->GetErrorType() == ExceptionType::INTERRUPT);
 	}
+	// an interrupt still ends the COPY
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterCaseTestFileSystem(con, root, CaseMode::STATS_INTERRUPTED);
+	auto result = con.Query(copy);
+	REQUIRE(result->HasError());
+	REQUIRE(result->GetErrorType() == ExceptionType::INTERRUPT);
 	TestDeleteDirectory(root);
 }

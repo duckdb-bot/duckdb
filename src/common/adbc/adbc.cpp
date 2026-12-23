@@ -3579,10 +3579,10 @@ AdbcStatusCode ConnectionGetObjects(struct AdbcConnection *connection, int depth
 	if (table_type && table_type[0]) {
 		table_type_condition = " AND table_type IN (";
 		for (int i = 0; table_type[i]; ++i) {
-			if ((strcmp(table_type[i], "LOCAL TABLE") != 0) && (strcmp(table_type[i], "BASE TABLE") != 0) &&
-			    (strcmp(table_type[i], "VIEW") != 0)) {
+			if ((strcmp(table_type[i], "LOCAL TEMPORARY") != 0) && (strcmp(table_type[i], "LOCAL TABLE") != 0) &&
+			    (strcmp(table_type[i], "BASE TABLE") != 0) && (strcmp(table_type[i], "VIEW") != 0)) {
 				std::stringstream ss;
-				ss << "Table type must be \"LOCAL TABLE\", \"BASE TABLE\" or "
+				ss << "Table type must be \"LOCAL TEMPORARY\", \"LOCAL TABLE\", \"BASE TABLE\" or "
 				   << "\"VIEW\": \"" << table_type[i] << "\"";
 				SetError(error, ss.str());
 				return ADBC_STATUS_INVALID_ARGUMENT;
@@ -4674,6 +4674,7 @@ static const char *DuckDBErrorTypeToString(DUCKDB_V2_ERROR type) {
 	case DUCKDB_V2_ERROR_RUNTIME_NULL_POINTER:
 		return "NullPointer";
 	case DUCKDB_V2_ERROR_IO_GENERAL:
+	case DUCKDB_V2_ERROR_IO_FILE_EXISTS:
 	case DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND:
 	case DUCKDB_V2_ERROR_IO_READ_FAILURE:
 	case DUCKDB_V2_ERROR_IO_EOF:

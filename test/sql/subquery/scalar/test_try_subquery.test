@@ -1628,6 +1628,17 @@ SELECT (1 > ANY (SELECT 0)) AS a WHERE (SELECT TRY(a))
 ----
 true
 
+# the operand of an ordered ANY is part of that computation, so a volatile operand is rejected
+statement error
+SELECT (random() > ANY (SELECT 0)) AS a WHERE (SELECT TRY(a))
+----
+TRY can not be used in combination with a volatile function
+
+statement error
+SELECT (random() > ANY (SELECT 0)) AS a WHERE (SELECT HAS_ERROR(a))
+----
+HAS_ERROR can not be used in combination with a volatile function
+
 # the volatile check of TRY looks into lambda bodies as before, but not into subquery plans
 query II
 SELECT TRY(list_transform(NULL, lambda x: random())), HAS_ERROR(list_transform(NULL, lambda x: random()))

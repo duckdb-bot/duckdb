@@ -160,22 +160,16 @@ BindResult ExpressionBinder::BindGroupingInEnclosingScope(const OperatorExpressi
 }
 
 //! Whether the capture of TRY or HAS_ERROR would re-evaluate a volatile value. A subquery's plan runs once however
-//! often the capture retries, and the positions TRY masks inside it are checked when TRY is pushed into the subquery
+//! often the capture retries, and the positions TRY masks inside it are checked when TRY is pushed into the subquery.
+//! The children of a subquery are the values it is compared with, which an ordered ANY compares outside its plan
 static bool CaptureReevaluatesVolatileValue(const Expression &expr) {
 	if (!expr.HasSubquery()) {
 		return expr.IsVolatile();
 	}
-	switch (expr.GetExpressionClass()) {
-	case ExpressionClass::BOUND_SUBQUERY:
-		return false;
-	case ExpressionClass::BOUND_FUNCTION:
-		// a function with a volatile lambda body is volatile itself
-		if (expr.Cast<BoundFunctionExpression>().Function().GetStability() == FunctionStability::VOLATILE) {
-			return true;
-		}
-		break;
-	default:
-		break;
+	// a function with a volatile lambda body is volatile itself
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    expr.Cast<BoundFunctionExpression>().Function().GetStability() == FunctionStability::VOLATILE) {
+		return true;
 	}
 	bool result = false;
 	ExpressionIterator::EnumerateChildren(

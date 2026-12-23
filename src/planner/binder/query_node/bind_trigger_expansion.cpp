@@ -520,6 +520,8 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 		result.types.push_back(std::move(result_type));
 		proj_exprs.push_back(std::move(bound_expr));
 	}
+	// the list is bound in a binder of its own, and the statement keeps what that binder folded
+	TakeOverAlwaysRequireRebind(*returning_binder_owner);
 
 	// Virtual columns bind to a sentinel id, but the chain materialised them as trailing columns at
 	// logical_count + k.  Remap those bindings to their real positions.

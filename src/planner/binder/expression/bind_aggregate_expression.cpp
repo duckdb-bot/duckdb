@@ -280,7 +280,7 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 			auto order_expr = std::move(bound_orders[order_idx]);
 			auto collated_type =
 			    CollationBinding::GetCollatedType(context, order_expr->GetReturnType(), CollationType::ALL_COLLATIONS);
-			PushCollation(context, order_expr, order_expr->GetReturnType());
+			PushCollation(binder, order_expr, order_expr->GetReturnType());
 			// only states record their ORDER BY keys, the optimizer may remove the keys of other aggregates
 			if (aggr.ExportState()) {
 				order_collations.push_back(CollationBinding::AddCollations(order_expr->GetReturnType(), collated_type));

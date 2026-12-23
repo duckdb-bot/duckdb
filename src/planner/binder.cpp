@@ -457,6 +457,12 @@ void Binder::SetAlwaysRequireRebind() {
 	properties.always_require_rebind = true;
 }
 
+void Binder::TakeOverAlwaysRequireRebind(Binder &other) {
+	if (other.GetStatementProperties().always_require_rebind) {
+		SetAlwaysRequireRebind();
+	}
+}
+
 void Binder::SetExtractsEmptyMemberName() {
 	global_binder_state->extracts_empty_member_name = true;
 }
@@ -680,6 +686,8 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	if (new_returning_list.empty()) {
 		throw BinderException("RETURNING list is empty!");
 	}
+	// the list is bound in a binder of its own, and the statement keeps what that binder folded
+	TakeOverAlwaysRequireRebind(*binder);
 	auto projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(projection_expressions));
 	projection->AddChild(std::move(child_operator));
 	D_ASSERT(result.types.size() == result.names.size());

@@ -484,6 +484,9 @@ public:
 	void SetCanContainNulls(bool can_contain_nulls);
 	bool CanContainNulls() const;
 	void SetAlwaysRequireRebind();
+	//! Requires a rebind when the other binder does. A binder without a parent has statement properties of its own,
+	//! which the statement that keeps its bound expressions has to take over
+	void TakeOverAlwaysRequireRebind(Binder &other);
 	//! Records that the query extracts a STRUCT or UNION member by an empty name
 	DUCKDB_API void SetExtractsEmptyMemberName();
 	//! Whether a member was extracted by an empty name since the last reset

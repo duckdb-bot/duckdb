@@ -127,7 +127,7 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	// TIMETZ) rather than a value of the compared type
 	bool extremum_is_key = false;
 	if (compare_type.id() != LogicalTypeId::BIT && compare_type.id() != LogicalTypeId::VARIANT) {
-		extremum_is_key = ExpressionBinder::PushCollation(binder.context, min_max_child, compare_type);
+		extremum_is_key = ExpressionBinder::PushCollation(binder, min_max_child, compare_type);
 	}
 	if (extremum_is_key) {
 		StateBinaryCollation(*min_max_child);
@@ -189,14 +189,14 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 
 	// 3. WHEN X > MIN(Y) THEN TRUE, both sides under the collation of the compared type
 	auto x_cast = BoundCastExpression::AddCastToType(binder.context, x_expr.Copy(), compare_type);
-	ExpressionBinder::PushCollation(binder.context, x_cast, compare_type);
+	ExpressionBinder::PushCollation(binder, x_cast, compare_type);
 	if (extremum_is_key) {
 		StateBinaryCollation(*x_cast);
 	}
 	unique_ptr<Expression> extremum = std::move(extremum_ref);
 	if (!extremum_is_key) {
 		extremum = BoundCastExpression::AddCastToType(binder.context, std::move(extremum), compare_type);
-		ExpressionBinder::PushCollation(binder.context, extremum, compare_type);
+		ExpressionBinder::PushCollation(binder, extremum, compare_type);
 	}
 	// else the extremum is the key already, which orders as the comparison does and has no cast back to the
 	// compared type, so the key of X is compared with it as it is
@@ -430,8 +430,8 @@ static unique_ptr<Expression> PlanUncorrelatedSubquery(Binder &binder, BoundSubq
 			JoinCondition cond(std::move(expr.GetChildrenMutable()[0]), std::move(struct_expr), expr.ComparisonType());
 
 			// push collations
-			ExpressionBinder::PushCollation(binder.context, cond.LeftReference(), cond.GetLHS().GetReturnType());
-			ExpressionBinder::PushCollation(binder.context, cond.RightReference(), cond.GetRHS().GetReturnType());
+			ExpressionBinder::PushCollation(binder, cond.LeftReference(), cond.GetLHS().GetReturnType());
+			ExpressionBinder::PushCollation(binder, cond.RightReference(), cond.GetRHS().GetReturnType());
 
 			join->conditions.push_back(std::move(cond));
 		} else {
@@ -446,8 +446,8 @@ static unique_ptr<Expression> PlanUncorrelatedSubquery(Binder &binder, BoundSubq
 				                   expr.ComparisonType());
 
 				// push collations
-				ExpressionBinder::PushCollation(binder.context, cond.LeftReference(), compare_type);
-				ExpressionBinder::PushCollation(binder.context, cond.RightReference(), compare_type);
+				ExpressionBinder::PushCollation(binder, cond.LeftReference(), compare_type);
+				ExpressionBinder::PushCollation(binder, cond.RightReference(), compare_type);
 
 				join->conditions.push_back(std::move(cond));
 			}
@@ -616,8 +616,8 @@ static unique_ptr<Expression> PlanCorrelatedSubquery(Binder &binder, BoundSubque
 		auto &compare_type = expr.GetChildTargets()[0];
 		auto right_expr = BoundCastExpression::AddCastToType(
 		    binder.context, make_uniq<BoundColumnRefExpression>(child_type, plan_columns[0]), compare_type);
-		ExpressionBinder::PushCollation(binder.context, left_expr, compare_type);
-		ExpressionBinder::PushCollation(binder.context, right_expr, compare_type);
+		ExpressionBinder::PushCollation(binder, left_expr, compare_type);
+		ExpressionBinder::PushCollation(binder, right_expr, compare_type);
 		delim_join->condition =
 		    BoundComparisonExpression::Create(expr.ComparisonType(), std::move(left_expr), std::move(right_expr));
 

@@ -539,7 +539,7 @@ static bool MapNextChild(ClientContext &context, vector<MapColumnFrame> &frames,
 }
 
 //! Creates the mapping of a column whose children are all mapped
-static ColumnMapResult FinishMapColumnFrame(ClientContext &context, MapColumnFrame &frame) {
+static ColumnMapResult FinishMapColumnFrame(ClientContext &context, MapColumnFrame &frame, bool is_trivially_mappable) {
 	auto &local_column = frame.local_column.get();
 	auto &local_id = frame.local_id;
 	if (frame.type == MapColumnFrameType::STRUCT_EXTRACT) {
@@ -571,7 +571,8 @@ static ColumnMapResult FinishMapColumnFrame(ClientContext &context, MapColumnFra
 
 	ColumnMapResult result;
 	result.local_column = local_column;
-	if (!frame.column_mapping.empty() || !frame.is_root) {
+	// the column map nests as deep as the column, so it is only built for a column that is remapped
+	if (!is_trivially_mappable && (!frame.column_mapping.empty() || !frame.is_root)) {
 		// A nested source still supplies validity and entries when every selected child comes from a default.
 		result.column_map = Value::STRUCT(std::move(frame.column_mapping));
 		if (!frame.is_root) {
@@ -604,7 +605,7 @@ static ColumnMapResult FinishMapColumnFrame(ClientContext &context, MapColumnFra
 static ColumnMapResult MapColumn(ClientContext &context, const MultiFileColumnDefinition &global_column,
                                  const ColumnIndex &global_index,
                                  const vector<MultiFileColumnDefinition> &local_columns, const ColumnMapper &mapper,
-                                 MultiFileLocalIndex top_level_index = MultiFileLocalIndex()) {
+                                 MultiFileLocalIndex top_level_index, bool is_trivially_mappable) {
 	vector<MapColumnFrame> frames;
 	ColumnMapResult result;
 	if (!OpenMapColumnFrame(context, global_column, global_index, local_columns, mapper, mapper.Find(global_column),
@@ -620,7 +621,7 @@ static ColumnMapResult MapColumn(ClientContext &context, const MultiFileColumnDe
 			}
 			continue;
 		}
-		auto column_map = FinishMapColumnFrame(context, frames.back());
+		auto column_map = FinishMapColumnFrame(context, frames.back(), is_trivially_mappable);
 		frames.pop_back();
 		if (frames.empty()) {
 			return column_map;
@@ -955,13 +956,14 @@ ResultColumnMapping MultiFileColumnMapper::CreateColumnMappingByMapper(const Col
 		if (extract_mapping == PushdownExtractMapping::WHOLE_COLUMN) {
 			// map the whole column and extract from it, so the defaults are the same as when the whole column is read
 			ColumnIndex root_index(global_column_id);
-			auto root_map = MapColumn(context, global_column, root_index, local_columns, mapper, local_idx);
+			auto trivial_map = IsTriviallyMappable(global_column, local_columns, mapper);
+			auto root_map =
+			    MapColumn(context, global_column, root_index, local_columns, mapper, local_idx, trivial_map);
 			if (!root_map.column_index) {
 				auto default_expr = ApplyPushdownExtract(context, std::move(root_map.default_value), global_id);
 				reader_data.expressions.push_back(std::move(default_expr));
 				continue;
 			}
-			auto trivial_map = IsTriviallyMappable(global_column, local_columns, mapper);
 			auto local_index = std::move(root_map.column_index);
 			auto local_id = local_index->GetPrimaryIndex();
 			auto &local_type = local_columns[local_id].type;
@@ -975,13 +977,13 @@ ResultColumnMapping MultiFileColumnMapper::CreateColumnMappingByMapper(const Col
 			reader.column_indexes.push_back(std::move(*local_index));
 			continue;
 		}
-		auto column_map = MapColumn(context, global_column, global_id, local_columns, mapper, local_idx);
+		auto trivial_map = IsTriviallyMappable(global_column, local_columns, mapper);
+		auto column_map = MapColumn(context, global_column, global_id, local_columns, mapper, local_idx, trivial_map);
 		if (!column_map.column_index) {
 			// no columns were emitted
 			reader_data.expressions.push_back(std::move(column_map.default_value));
 			continue;
 		}
-		auto trivial_map = IsTriviallyMappable(global_column, local_columns, mapper);
 		auto local_index = std::move(column_map.column_index);
 		auto local_id = local_index->GetPrimaryIndex();
 		auto &local_type = local_columns[local_id].type;

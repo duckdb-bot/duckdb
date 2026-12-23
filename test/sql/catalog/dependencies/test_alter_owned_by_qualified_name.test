@@ -124,19 +124,6 @@ SELECT nextval('h.outer_s."in.ner"."seq d"');
 ----
 does not exist
 
-# a sequence in the schema a session starts in does not become its own owner
-
-statement ok
-CREATE SEQUENCE seq_self;
-
-statement error
-ALTER SEQUENCE seq_self OWNED BY seq_self;
-----
-"seq_self" can not become its own owner
-
-statement ok
-DROP SEQUENCE seq_self;
-
 # an owner without a schema is looked up in the current schema, as a table reference is
 
 statement ok
@@ -543,18 +530,18 @@ SELECT nextval('h.main.seq_p');
 ----
 Sequence with name seq_p does not exist
 
-# a sequence does not become its own owner
+# a sequence in a nested schema does not become its own owner
 
 statement ok
-CREATE SEQUENCE seq_o;
+CREATE SEQUENCE h.outer_s.inner_s.seq_o;
 
 statement error
-ALTER SEQUENCE seq_o OWNED BY seq_o;
+ALTER SEQUENCE h.outer_s.inner_s.seq_o OWNED BY h.outer_s.inner_s.seq_o;
 ----
 "seq_o" can not become its own owner
 
 statement ok
-DROP SEQUENCE seq_o;
+DROP SEQUENCE h.outer_s.inner_s.seq_o;
 
 # the owner is the same after the plan is written and read again
 

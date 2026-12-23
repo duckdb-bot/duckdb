@@ -21,8 +21,10 @@ TEST_CASE("Test that indexes on list_sort serve connections other than the one t
 		REQUIRE_NO_FAIL(con.Query("CREATE UNIQUE INDEX ui ON u ((list_sort(l)[1]))"));
 	}
 
-	// the indexes are read from disk and bound by the first connection that writes to the tables, which then closes
 	DuckDB db(path);
+	// opened first, as a connection opened after con1 closes can reuse the memory of its context
+	Connection con2(db);
+	// the indexes are read from disk and bound by the first connection that writes to the tables, which then closes
 	{
 		Connection con1(db);
 		REQUIRE_NO_FAIL(con1.Query("INSERT INTO t VALUES (2, [9, 8])"));
@@ -30,7 +32,6 @@ TEST_CASE("Test that indexes on list_sort serve connections other than the one t
 	}
 
 	// the key expressions run for the appends, unique checks and deletes of another connection
-	Connection con2(db);
 	REQUIRE_NO_FAIL(con2.Query("INSERT INTO t VALUES (3, [3, 4])"));
 	REQUIRE_NO_FAIL(con2.Query("INSERT INTO u VALUES (3, [3, 4])"));
 	// the smallest element of [1, 5] is that of the first row

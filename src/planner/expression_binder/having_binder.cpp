@@ -17,7 +17,7 @@ HavingBinder::HavingBinder(Binder &binder, ClientContext &context, BoundSelectNo
 	target_type = LogicalType(LogicalTypeId::BOOLEAN);
 }
 
-BindResult HavingBinder::BindLambdaReference(LambdaRefExpression &expr, idx_t depth) {
+BindResult HavingBinder::BindLambdaReference(const LambdaRefExpression &expr, idx_t depth) {
 	D_ASSERT(lambda_bindings && expr.LambdaIndex() < lambda_bindings->size());
 	auto &lambda_ref = expr.Cast<LambdaRefExpression>();
 	return (*lambda_bindings)[expr.LambdaIndex()].Bind(lambda_ref, depth);
@@ -32,9 +32,9 @@ static bool IsLambdaParameterField(const ParsedExpression &expr) {
 	return base.get().GetExpressionClass() == ExpressionClass::LAMBDA_REF;
 }
 
-BindResult HavingBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
+BindResult HavingBinder::BindColumnRef(const ParsedExpression &expr_p, idx_t depth, bool root_expression) {
 	// Keep the original column name to return a meaningful error message.
-	auto col_ref = expr_ptr->Cast<ColumnRefExpression>();
+	auto &col_ref = expr_p.Cast<ColumnRefExpression>();
 	const auto &column_name = col_ref.GetColumnName();
 
 	if (col_ref.IsQualified()) {
@@ -45,7 +45,7 @@ BindResult HavingBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, i
 			if (field && IsLambdaParameterField(*field)) {
 				BindResult result;
 				try {
-					result = BindExpression(field, depth);
+					result = BindExpression(*field, depth);
 				} catch (const std::exception &ex) {
 					ErrorData bind_error(ex);
 					if (bind_error.Type() != ExceptionType::BINDER) {
@@ -68,13 +68,13 @@ BindResult HavingBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, i
 		// column was not found - check if it is a SQL value function
 		auto value_function = GetSQLValueFunction(col_ref.GetColumnName());
 		if (value_function) {
-			return BindExpression(value_function, depth);
+			return BindExpression(*value_function, depth);
 		}
 	}
 
 	// Bind the alias.
 	BindResult alias_result;
-	auto found_alias = column_alias_binder.BindAlias(*this, expr_ptr, depth, root_expression, alias_result);
+	auto found_alias = column_alias_binder.BindAlias(*this, col_ref, depth, root_expression, alias_result);
 	if (found_alias) {
 		if (depth > 0) {
 			throw BinderException("Having clause cannot reference alias %s in correlated subquery", column_name);
@@ -88,7 +88,7 @@ BindResult HavingBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, i
 		    ExceptionType::BINDER,
 		    StringUtil::Format("column %s must appear in the GROUP BY clause or be used in an aggregate function",
 		                       column_name));
-		return BindInEnclosingScope(expr_ptr->Cast<ColumnRefExpression>(), depth, expr_ptr, std::move(local_error));
+		return BindInEnclosingScope(col_ref, depth, std::move(local_error));
 	}
 
 	if (depth > 0) {
@@ -96,7 +96,7 @@ BindResult HavingBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, i
 		                      column_name);
 	}
 
-	auto expr = duckdb::BaseSelectBinder::BindColumnRef(expr_ptr, depth, root_expression);
+	auto expr = duckdb::BaseSelectBinder::BindColumnRef(col_ref, depth, root_expression);
 	if (expr.HasError()) {
 		return expr;
 	}
@@ -105,11 +105,11 @@ BindResult HavingBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, i
 	auto return_type = expr.expression->GetReturnType();
 	auto group_idx = ColumnBinding::PushExpression(node.groups.group_expressions, std::move(expr.expression));
 	auto column_binding = ColumnBinding(node.group_index, group_idx);
-	auto group_ref = make_uniq<BoundColumnRefExpression>(return_type, column_binding);
+	auto group_ref = make_uniq<BoundColumnRefExpression>(std::move(return_type), column_binding);
 	return BindResult(std::move(group_ref));
 }
 
-BindResult HavingBinder::BindWindowExpression(WindowExpression &expr, idx_t depth) {
+BindResult HavingBinder::BindWindowExpression(const WindowExpression &expr, idx_t depth) {
 	throw BinderException::Unsupported(expr, "HAVING clause cannot contain window functions!");
 }
 
@@ -123,7 +123,7 @@ void ExpressionBinder::QualifyColumnNames(HavingBinder &having_binder, unique_pt
 	qualifier.QualifyColumnNames(expr, lambda_params);
 }
 
-bool HavingBinder::ClaimsAlias(ColumnRefExpression &colref) {
+bool HavingBinder::ClaimsAlias(const ColumnRefExpression &colref) {
 	return column_alias_binder.DoesColumnAliasExist(colref);
 }
 

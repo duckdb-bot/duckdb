@@ -45,7 +45,7 @@ x y
 
 # the options of the reader do not change that
 
-foreach option delim=',' columns={'column0':'VARCHAR'} all_varchar=true strict_mode=false parallel=false
+foreach option delim=',' columns={'column0':'VARCHAR'} all_varchar=true escape_mode='anywhere' parallel=false
 
 query I
 SELECT column0 FROM read_csv('{TEST_DIR}/quoted_2049.csv', header = false, {option}) WHERE column0 <> 'abc';

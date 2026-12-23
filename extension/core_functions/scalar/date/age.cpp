@@ -1,3 +1,4 @@
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "core_functions/scalar/date_functions.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/time.hpp"
@@ -15,7 +16,7 @@ static void AgeFunctionStandard(DataChunk &input, ExpressionState &state, Vector
 	//	plain TZ when ICU is not loaded, we implement this in UTC (like everything else)
 	//	To get the PG behaviour, we overload these functions in ICU for TSTZ arguments.
 	auto current_date = Timestamp::FromDatetime(
-	    Timestamp::GetDate(MetaTransaction::Get(state.GetContext()).start_timestamp), dtime_t(0));
+	    Timestamp::GetDate(MetaTransaction::Get(state.GetClientContext()).start_timestamp), dtime_t(0));
 
 	UnaryExecutor::Execute<timestamp_t, interval_t>(input.data[0], result,
 	                                                [&](timestamp_t input) -> optional<interval_t> {

@@ -193,3 +193,19 @@ query II
 SELECT i, s FROM t11;
 ----
 5	{'a': 1, 'd': [11, 12]}
+
+# more rows than a vector holds, with NULL in the column and NULL and empty lists, give the values of the same query
+statement ok
+CREATE TABLE t12 AS SELECT range AS id, CASE WHEN range % 7 > 0 THEN range END AS k,
+	CASE WHEN range % 5 = 0 THEN NULL WHEN range % 3 = 0 THEN [] ELSE [range, NULL, 1] END AS l FROM range(5000);
+
+statement ok
+CREATE TABLE t12_query AS SELECT id, list_transform(l, lambda e, i: e + i + k) AS l FROM t12;
+
+statement ok
+ALTER TABLE t12 ALTER l TYPE BIGINT[] USING list_transform(l, lambda e, i: e + i + k);
+
+query III
+SELECT count(*), count(DISTINCT t12.l), count(*) FILTER (t12.l IS DISTINCT FROM t12_query.l) FROM t12 JOIN t12_query USING (id);
+----
+5000	2288	0

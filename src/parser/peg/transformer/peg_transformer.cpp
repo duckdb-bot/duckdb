@@ -406,6 +406,27 @@ void PEGTransformer::SetParamCount(idx_t new_count) {
 	prepared_statement_parameter_index = new_count;
 }
 
+//! WITH <ctes> SELECT * FROM (<node>)
+static unique_ptr<SelectNode> WrapInWithClause(unique_ptr<QueryNode> node, CommonTableExpressionMap ctes) {
+	auto inner = make_uniq<SelectStatement>();
+	inner->node = std::move(node);
+	auto result = make_uniq<SelectNode>();
+	result->select_list.push_back(make_uniq<StarExpression>());
+	result->from_table = make_uniq<SubqueryRef>(std::move(inner));
+	result->cte_map = std::move(ctes);
+	return result;
+}
+
+//! Whether a WITH clause has a CTE that runs even when nothing reads it
+static bool HasSideEffects(const CommonTableExpressionMap &ctes) {
+	for (auto &cte : ctes.map) {
+		if (QueryNode::HasSideEffects(cte.second->query_node->type)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 unique_ptr<SQLStatement> PEGTransformer::GenerateCreateEnumStmt(unique_ptr<CreatePivotEntry> entry) {
 	auto result = make_uniq<CreateStatement>();
 	auto info = make_uniq<CreateTypeInfo>();
@@ -433,12 +454,7 @@ unique_ptr<SQLStatement> PEGTransformer::GenerateCreateEnumStmt(unique_ptr<Creat
 			cte_scopes.pop_back();
 		}
 		while (!cte_scopes.empty()) {
-			auto inner = make_uniq<SelectStatement>();
-			inner->node = std::move(select_node);
-			select_node = make_uniq<SelectNode>();
-			select_node->select_list.push_back(make_uniq<StarExpression>());
-			select_node->from_table = make_uniq<SubqueryRef>(std::move(inner));
-			select_node->cte_map = std::move(cte_scopes.back());
+			select_node = WrapInWithClause(std::move(select_node), std::move(cte_scopes.back()));
 			cte_scopes.pop_back();
 		}
 
@@ -450,6 +466,17 @@ unique_ptr<SQLStatement> PEGTransformer::GenerateCreateEnumStmt(unique_ptr<Creat
 		select_node->modifiers.push_back(std::move(modifier));
 		subselect = std::move(select_node);
 	} else {
+		// CTEs that write and macros are evaluated even when unused, so next to one the subquery stays as it is
+		auto &subquery = entry->subquery;
+		auto &cte_scopes = entry->cte_scopes;
+		bool sees_ctes = !HasSideEffects(subquery->cte_map);
+		for (auto &scope : cte_scopes) {
+			sees_ctes = sees_ctes && !HasSideEffects(scope) && scope.macros.empty();
+		}
+		while (sees_ctes && !cte_scopes.empty()) {
+			subquery = WrapInWithClause(std::move(subquery), std::move(cte_scopes.back()));
+			cte_scopes.pop_back();
+		}
 		subselect = std::move(entry->subquery);
 	}
 

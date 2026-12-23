@@ -2046,17 +2046,15 @@ void CopyDirectoryManager::CheckCaseCollision(FileSystem &fs, const string &dir_
 		// an object store has no directories to compare
 		return;
 	}
-	vector<string> variants;
+	set<string> variants;
 	{
 		lock_guard<mutex> guard(lock);
 		for (auto &key : CaseCandidateKeys(dir_path)) {
-			for (auto &path : directories_ignoring_case[key]) {
-				if (path != dir_path && std::find(variants.begin(), variants.end(), path) == variants.end()) {
-					variants.push_back(path);
-				}
-			}
+			auto &paths = directories_ignoring_case[key];
+			variants.insert(paths.begin(), paths.end());
 		}
 	}
+	variants.erase(dir_path);
 	if (variants.empty()) {
 		return;
 	}

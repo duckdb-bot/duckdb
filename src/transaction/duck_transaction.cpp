@@ -216,8 +216,7 @@ ErrorData DuckTransaction::PrepareAllocationFailure() {
 	return ErrorData(ExceptionType::OUT_OF_MEMORY, "Allocation failure");
 }
 
-//! Builds the error data of an exception a step of the commit caught. Building it allocates, which fails as well when
-//! the step ran out of memory, and then the error that was built before the first step is reported instead
+//! The error data of an exception, or the error that was built before the commit if there is no memory left for it
 static ErrorData CommitStepError(const std::exception &ex, ErrorData &allocation_failure) noexcept {
 	try {
 		return ErrorData(ex);
@@ -226,11 +225,10 @@ static ErrorData CommitStepError(const std::exception &ex, ErrorData &allocation
 	return std::move(allocation_failure);
 }
 
-//! Invalidates the database after the revert of a failed commit failed too. The message allocates, which can fail when
-//! the commit ran out of memory, and the database is invalidated with as much of it as could be built then
+//! Invalidates the database, with as much of the message as there is memory for
 static void InvalidateAfterFailedRevert(AttachedDatabase &db, const ErrorData &commit_error,
                                         optional_ptr<const std::exception> revert_error) noexcept {
-	// the texts grow piece by piece, so that the pieces built before an allocation fails are kept
+	// built piece by piece, to keep the pieces before an allocation that fails
 	string cause;
 	string error;
 	try {
@@ -249,8 +247,7 @@ static void InvalidateAfterFailedRevert(AttachedDatabase &db, const ErrorData &c
 		// scoped to this database when it can be detached, otherwise the whole instance is invalidated
 		db.Invalidate(cause, error);
 	} catch (...) { // NOLINT
-		// formatting the scoped message allocates too, and when that fails the instance is invalidated with the text
-		// built so far, which allocates nothing
+		// there is no memory to format the message, and invalidating the instance needs none
 		ValidChecker::Invalidate(db.GetDatabase(), std::move(error));
 	}
 }

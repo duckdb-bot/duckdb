@@ -75,8 +75,7 @@ public:
 	void SetModifications(DatabaseModificationType type) override;
 
 	bool ShouldWriteToWAL(AttachedDatabase &db);
-	//! The error a commit step reports when memory runs out while it builds the error of an exception. The steps cannot
-	//! throw, so the caller builds it before the first one. Empty without changes, when no step has work
+	//! The error that the commit steps report when memory runs out, as they cannot throw. Empty without changes
 	ErrorData PrepareAllocationFailure();
 	ErrorData PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db,
 	                                   ErrorData &allocation_failure) noexcept;

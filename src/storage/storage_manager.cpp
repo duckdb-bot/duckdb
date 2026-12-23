@@ -1226,8 +1226,7 @@ SingleFileStorageCommitState::~SingleFileStorageCommitState() {
 		// Truncate the WAL in case of a destructor.
 		RevertCommit();
 	} catch (std::exception &ex) {
-		// a destructor cannot throw, and building the error data allocates, which fails as well when the commit ran
-		// out of memory
+		// building the error data can run out of memory as well, and a destructor cannot throw
 		try {
 			ErrorData data(ex);
 			DUCKDB_LOG_ERROR(wal.GetDatabase().GetDatabase(),

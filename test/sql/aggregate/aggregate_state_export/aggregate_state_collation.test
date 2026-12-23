@@ -247,6 +247,31 @@ SELECT k FROM docs ORDER BY s COLLATE c, k;
 3
 4
 
+# the default collation is no part of an aggregate that is ordered by a state
+statement ok
+CREATE TEMP TABLE ordered AS
+SELECT arg_max(word, st) EXPORT_STATE AS top, arg_max(word, {'state': st}) EXPORT_STATE AS top_struct,
+       list(st ORDER BY st) EXPORT_STATE AS sorted
+FROM cased;
+
+statement ok
+SET default_collation = 'binary';
+
+statement ok
+INSERT INTO ordered
+SELECT arg_max(word, st) EXPORT_STATE, arg_max(word, {'state': st}) EXPORT_STATE, list(st ORDER BY st) EXPORT_STATE
+FROM cased;
+
+query III
+SELECT finalize(combine_aggr(top)), finalize(combine_aggr(top_struct)),
+       list_transform(finalize(combine_aggr(sorted)), lambda x: finalize(x))
+FROM ordered;
+----
+x	x	[X, X, x, x]
+
+statement ok
+SET default_collation = 'nocase';
+
 # the SQL that is printed for a plan gives a state no COLLATE either
 statement ok
 SET debug_verify_statement = 'explain_sql_strict';
@@ -259,6 +284,13 @@ false
 false
 true
 false
+
+query II
+SELECT finalize(arg_max(word, st) EXPORT_STATE),
+       list_transform(finalize(list(st ORDER BY st) EXPORT_STATE), lambda x: finalize(x))
+FROM cased;
+----
+x	[X, x]
 
 statement ok
 SET debug_verify_statement = 'none';

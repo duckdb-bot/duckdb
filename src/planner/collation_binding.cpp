@@ -79,10 +79,15 @@ static string GetVarcharCollation(ClientContext &context, const LogicalType &sql
 	return CollationBinding::GetCanonicalCollation(collation);
 }
 
+//! Whether the type is a string that takes a collation, which an exported aggregate state is not
+static bool IsCollatedString(const LogicalType &type) {
+	return type.id() == LogicalTypeId::VARCHAR && !type.IsAggregateState();
+}
+
 static vector<CollationFunctionName> GetVarcharCollationFunctions(ClientContext &context, const LogicalType &sql_type,
                                                                   CollationType type) {
-	if (sql_type.id() != LogicalTypeId::VARCHAR || sql_type.IsAggregateState()) {
-		// only VARCHAR columns require collation, and an exported aggregate state is not a string
+	if (!IsCollatedString(sql_type)) {
+		// only VARCHAR columns require collation
 		return vector<CollationFunctionName>();
 	}
 	auto collation = GetVarcharCollation(context, sql_type, type);
@@ -318,7 +323,7 @@ static LogicalType ReplaceCollatedFields(const LogicalType &sql_type, const REPL
 			                          ArrayType::GetSize(sql_type));
 		}
 	}
-	return sql_type.id() == LogicalTypeId::VARCHAR ? replace(sql_type) : sql_type;
+	return IsCollatedString(sql_type) ? replace(sql_type) : sql_type;
 }
 
 LogicalType CollationBinding::GetCollatedType(ClientContext &context, const LogicalType &sql_type, CollationType type) {

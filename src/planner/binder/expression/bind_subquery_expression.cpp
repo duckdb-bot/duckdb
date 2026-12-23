@@ -60,7 +60,7 @@ static void ExtractSubqueryChildren(unique_ptr<Expression> &child, vector<unique
 
 BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_t depth) {
 	if (binder.IsBindingIndexKey()) {
-		// the index binder refuses a subquery that it binds, this is one that the choice of a macro binds for its type
+		// the index binder refuses a subquery that it binds, TRY and the choice of a macro bind theirs past it
 		throw BinderException(expr, "cannot use subquery in index expressions");
 	}
 	// consume the one-shot marker BindTrySubquery sets for the subquery it is about to bind

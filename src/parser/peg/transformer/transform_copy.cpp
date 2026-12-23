@@ -40,7 +40,9 @@ void SetCopyOptions(unique_ptr<CopyInfo> &info, vector<GenericCopyOption> &optio
 				info->parsed_options[option.name] = std::move(row_func);
 			}
 		} else if (option.name == "HEADER" || option.name == "ESCAPE") {
-			if (option.children.empty()) {
+			if (option.expression) {
+				info->parsed_options[option.name] = std::move(option.expression);
+			} else if (option.children.empty()) {
 				info->parsed_options[option.name] = nullptr;
 			} else {
 				info->parsed_options[option.name] = ConstantExpression::FromValue(option.children[0]);
@@ -95,12 +97,16 @@ unique_ptr<SQLStatement>
 PEGTransformerFactory::TransformCopyFromDatabaseWithFlag(PEGTransformer &transformer, const Identifier &col_id,
                                                          const Identifier &col_id_1,
                                                          const CopyDatabaseType &copy_database_flag) {
+	VerifyNonEmptyName(col_id, "database");
+	VerifyNonEmptyName(col_id_1, "database");
 	return make_uniq<CopyDatabaseStatement>(Identifier(col_id), Identifier(col_id_1), copy_database_flag);
 }
 
 unique_ptr<SQLStatement> PEGTransformerFactory::TransformCopyFromDatabaseWithoutFlag(PEGTransformer &transformer,
                                                                                      const Identifier &col_id,
                                                                                      const Identifier &col_id_1) {
+	VerifyNonEmptyName(col_id, "database");
+	VerifyNonEmptyName(col_id_1, "database");
 	auto result = make_uniq<PragmaStatement>();
 	result->info->name = "copy_database";
 	result->info->parameters.emplace_back(ConstantExpression::String(col_id.GetIdentifierName()));
@@ -183,8 +189,13 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformCopyFileNameStringL
 
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformCopyFileNameIdentifier(PEGTransformer &transformer,
                                                                                     const Identifier &identifier) {
-	string file_name = identifier == "stdout" ? "/dev/stdout" : identifier.GetIdentifierName();
-	return ConstantExpression::String(file_name);
+	if (identifier == "stdin") {
+		return ConstantExpression::String("/dev/stdin");
+	}
+	if (identifier == "stdout") {
+		return ConstantExpression::String("/dev/stdout");
+	}
+	return ConstantExpression::String(identifier.GetIdentifierName());
 }
 
 unique_ptr<ParsedExpression>

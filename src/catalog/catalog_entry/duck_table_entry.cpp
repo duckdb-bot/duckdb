@@ -394,6 +394,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AlterEntry(ClientContext &context, Alte
 		auto &change_type_info = table_info.Cast<ChangeColumnTypeInfo>();
 		// Bind the same USING expression that this ALTER will write to the WAL.
 		LegacyCase::Normalize(*this, *change_type_info.expression);
+		ExpressionBinder::QualifyColumnNamedLikeTable(*change_type_info.expression, name, columns);
 		return ChangeColumnType(context, change_type_info, AlterTableType::ALTER_COLUMN_TYPE);
 	}
 	case AlterTableType::FOREIGN_KEY_CONSTRAINT: {

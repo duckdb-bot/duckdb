@@ -1,7 +1,9 @@
 #include "duckdb/planner/expression_binder/check_binder.hpp"
 
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/planner/table_binding.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 namespace duckdb {
@@ -42,6 +44,26 @@ BindResult ExpressionBinder::BindQualifiedColumnName(const ColumnRefExpression &
 		result = CreateStructExtract(std::move(result), colref.ColumnNames()[i]);
 	}
 	return BindExpression(*result, 0);
+}
+
+void ExpressionBinder::QualifyColumnNamedLikeTable(ParsedExpression &expr, const Identifier &table_name,
+                                                   const ColumnList &columns) {
+	if (!columns.ColumnExists(table_name)) {
+		return;
+	}
+	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(expr, [&](ColumnRefExpression &colref) {
+		auto &names = colref.ColumnNamesMutable();
+		if (names.size() == 1 || names[0] != table_name) {
+			return;
+		}
+		// a query prefers a column of the table, also when the database or a schema has the name of the table
+		const bool is_table = columns.ColumnExists(names[1]) || names[1] == "rowid";
+		const bool can_be_catalog_or_schema =
+		    std::find(names.begin() + 1, names.end() - 1, table_name) != names.end() - 1;
+		if (!is_table && !can_be_catalog_or_schema) {
+			names.insert(names.begin(), table_name);
+		}
+	});
 }
 
 BindResult CheckBinder::BindCheckColumn(const ColumnRefExpression &colref) {

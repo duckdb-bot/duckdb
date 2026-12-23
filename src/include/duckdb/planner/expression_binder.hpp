@@ -30,6 +30,7 @@ enum class LambdaSyntaxType : uint8_t;
 
 class Binder;
 class ClientContext;
+class ColumnList;
 class ColumnQualifier;
 class QueryNode;
 
@@ -152,6 +153,9 @@ public:
 	unique_ptr<ParsedExpression> CreateStructExtract(unique_ptr<ParsedExpression> base, const Identifier &field_name);
 
 	BindResult BindQualifiedColumnName(const ColumnRefExpression &colref, const Identifier &table_name);
+	//! Writes the fields of a column that has the name of the table as "tbl.tbl.field", which has only one meaning
+	static void QualifyColumnNamedLikeTable(ParsedExpression &expr, const Identifier &table_name,
+	                                        const ColumnList &columns);
 
 	//! Entry point for qualifying the column references of the expression
 	static void QualifyColumnNames(Binder &binder, unique_ptr<ParsedExpression> &expr,

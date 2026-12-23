@@ -127,7 +127,7 @@ void ParsedExpression::VerifyDeserialized(const Deserializer &deserializer) {
 			break;
 		}
 		for (auto &column_name : Cast<ColumnRefExpression>().ColumnNames()) {
-			if (column_name.empty()) {
+			if (!column_name.IsSet()) {
 				throw invalid("empty column name");
 			}
 		}

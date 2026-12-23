@@ -67,9 +67,8 @@ IndexCheckpointResult UnboundIndex::Checkpoint(PartialBlockManager &, StorageVer
 		throw InternalException("Cannot checkpoint index %s: it has buffered operations that were not applied",
 		                        GetIndexName());
 	}
-	if (HasOldStorage()) {
-		throw InternalException("Cannot checkpoint index %s: its data is in the format of an older storage version "
-		                        "and was not bound",
+	if (storage_info->root_block_ptr.IsValid()) {
+		throw InternalException("Cannot checkpoint index %s: its data is in the format of an older storage version",
 		                        GetIndexName());
 	}
 	return {storage_info, nullptr};

@@ -426,20 +426,10 @@ bool TableIndexList::AllIndexesBoundOfType(const string &index_type) const {
 	return true;
 }
 
-bool TableIndexList::HasBufferedReplays() const {
-	annotated_shared_lock lock(index_entries_lock);
-	for (const auto &entry : index_entries) {
-		if (entry->HasBufferedReplays()) {
-			return true;
-		}
-	}
-	return false;
-}
-
 bool TableIndexList::MustBindBeforeCheckpoint() const {
 	annotated_shared_lock lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
-		if (entry->MustBindBeforeCheckpoint()) {
+		if (entry->HasBufferedReplays() || entry->HasOldStorage()) {
 			return true;
 		}
 	}

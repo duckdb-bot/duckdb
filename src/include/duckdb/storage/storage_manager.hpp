@@ -246,8 +246,8 @@ protected:
 	//! WAL.
 	atomic<idx_t> wal_size;
 	atomic<idx_t> wal_entries_count;
-	//! Set when an unbound index buffers an operation, or is loaded with data in the format of an older storage
-	//! version. Cleared once a bind for a checkpoint leaves none.
+	//! Set when an unbound index buffers an operation or has the storage of an older file.
+	//! Cleared by BindIndexesForCheckpoint once none remain.
 	atomic<bool> indexes_to_bind_for_checkpoint {false};
 	//! Storage options passed in through configuration
 	StorageOptions storage_options;
@@ -297,10 +297,7 @@ protected:
 	                                                    optional_ptr<ClientContext> checkpoint_context);
 
 private:
-	//! Returns false if the checkpoint must be skipped to keep buffered index replays.
+	//! Returns false if the checkpoint must be skipped to keep buffered index replays or old index storage.
 	bool BindIndexesForCheckpoint(optional_ptr<ClientContext> checkpoint_context, bool explicit_checkpoint);
-	//! Binds the indexes that a checkpoint cannot write while they are unbound, for a database that relies on the
-	//! checkpoint of its close, which has no connection to bind with. Throws if one of them cannot be bound.
-	void BindIndexesForClosingCheckpoint();
 };
 } // namespace duckdb

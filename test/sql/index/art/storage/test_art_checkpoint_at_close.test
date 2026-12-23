@@ -1,5 +1,5 @@
 # name: test/sql/index/art/storage/test_art_checkpoint_at_close.test
-# description: A database that relies on the checkpoint of its close binds, when it is attached, the indexes that this checkpoint cannot write while they are unbound
+# description: Commits and a later storage version outlast a close whose checkpoint cannot write the unbound indexes
 # group: [storage]
 
 # data/storage/index_0-9-1.db was written with a 64-bit version of duckdb.
@@ -19,7 +19,7 @@ SET checkpoint_threshold = '1TB';
 
 unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/index_close_no_wal_detach.db
 
-# a database without a write-ahead log keeps its commits through the checkpoint of its DETACH
+# NO_WAL_WRITES writes the commits to the write-ahead log, as the checkpoint of the DETACH is skipped
 statement ok
 ATTACH '{TEST_DIR}/index_close_no_wal_detach.db' AS d (RECOVERY_MODE NO_WAL_WRITES);
 
@@ -35,7 +35,7 @@ DETACH d;
 query I
 SELECT count(*) FROM glob('{TEST_DIR}/index_close_no_wal_detach.db.wal');
 ----
-0
+1
 
 statement ok
 ATTACH '{TEST_DIR}/index_close_no_wal_detach.db' AS d;
@@ -58,7 +58,7 @@ SELECT i, j, k FROM d.idx_tbl WHERE i = 11;
 statement ok
 DETACH d;
 
-# and through the checkpoint of a close without a DETACH
+# the checkpoint of a close without a DETACH is skipped as well
 unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/index_close_no_wal_restart.db
 
 statement ok
@@ -85,7 +85,7 @@ SELECT i, j, k FROM d.idx_tbl WHERE i = 11;
 statement ok
 DETACH d;
 
-# a second session without a write-ahead log finds the commits of the first
+# a second NO_WAL_WRITES session finds the commits of the first
 unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/index_close_no_wal_sessions.db
 
 statement ok
@@ -124,15 +124,47 @@ SELECT x FROM d.other;
 ----
 1
 
-query III
-SELECT i, j, k FROM d.idx_tbl WHERE i = 11;
-----
-11	22	31
+statement ok
+DETACH d;
+
+# a write to the indexed table binds its indexes, so the checkpoint of the DETACH writes the commits and removes the log
+statement ok
+ATTACH '{TEST_DIR}/index_close_no_wal_sessions.db' AS d (RECOVERY_MODE NO_WAL_WRITES);
+
+statement ok
+INSERT INTO d.idx_tbl VALUES (12, 24, 36);
 
 statement ok
 DETACH d;
 
-# an ATTACH that raises the storage version has it written by the checkpoint of its DETACH
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/index_close_no_wal_sessions.db.wal');
+----
+0
+
+statement ok
+ATTACH '{TEST_DIR}/index_close_no_wal_sessions.db' AS d;
+
+query I
+SELECT x FROM d.other;
+----
+1
+
+query II
+SELECT id, name FROM d.pk_tbl WHERE id = 4;
+----
+4	dana
+
+query III
+SELECT i, j, k FROM d.idx_tbl WHERE i IN (11, 12) ORDER BY i;
+----
+11	22	31
+12	24	36
+
+statement ok
+DETACH d;
+
+# with a later storage version the ATTACH binds the indexes, so that the checkpoint of the DETACH writes that version
 unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/index_close_upgrade.db
 
 statement ok
@@ -172,7 +204,7 @@ DETACH d;
 
 # the same for an index of the current format with operations that a replayed write-ahead log buffered
 statement ok
-ATTACH '{TEST_DIR}/index_close_buffered.db' AS d;
+ATTACH '{TEST_DIR}/index_close_buffered.db' AS d (STORAGE_VERSION 'v2.0.0');
 
 statement ok
 CREATE TABLE d.orders (id INTEGER, item VARCHAR);
@@ -199,7 +231,7 @@ statement ok
 SET checkpoint_on_detach = 'DEFAULT';
 
 statement ok
-ATTACH '{TEST_DIR}/index_close_buffered.db' AS d (RECOVERY_MODE NO_WAL_WRITES);
+ATTACH '{TEST_DIR}/index_close_buffered.db' AS d (STORAGE_VERSION 'v2.1.0');
 
 statement ok
 INSERT INTO d.notes VALUES (1, 'first');
@@ -209,6 +241,11 @@ DETACH d;
 
 statement ok
 ATTACH '{TEST_DIR}/index_close_buffered.db' AS d;
+
+query I
+SELECT tags FROM duckdb_databases() WHERE database_name = 'd';
+----
+{storage_version=v2.1.0+}
 
 query IT
 SELECT n, txt FROM d.notes;
@@ -223,52 +260,79 @@ SELECT id, item FROM d.orders WHERE id = 2;
 statement ok
 DETACH d;
 
-# an index that cannot be bound refuses both, the connection that binds it does not see the temporary macro
+# an index that cannot be bound does not stop the ATTACH, the file keeps its version and the log keeps the commits
+unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/index_close_source.db
+
+# byte 12970 is the column name of idx_2, and bytes 12289 to 12296 are the checksum of its block
 statement ok
-CREATE TEMP MACRO tnorm(s) AS lower(s);
+COPY (
+    SELECT content[:12288] || '\x98\x90\x3B\x17\xE8\xE8\x2C\xB8'::BLOB || content[12297:12969] || 'q'::BLOB || content[12971:]
+    FROM read_blob('{TEST_DIR}/index_close_source.db')
+) TO '{TEST_DIR}/index_close_unknown_column.db' (FORMAT BLOB);
 
 statement ok
-ATTACH '{TEST_DIR}/index_close_failed_bind.db' AS d (STORAGE_VERSION 'v2.0.0');
+SET enable_logging = true;
 
 statement ok
-CREATE TABLE d.t (k VARCHAR);
+SET warnings_as_errors = true;
+
+statement error
+ATTACH '{TEST_DIR}/index_close_unknown_column.db' AS d (STORAGE_VERSION 'v2.1.0');
+----
+<REGEX>:.*Skipped the checkpoint.*index d.main.idx_2 is stored in the format of an older version and cannot be bound.*
 
 statement ok
-CREATE INDEX idx ON d.t ((tnorm(k)));
+SET warnings_as_errors = false;
 
 statement ok
+ATTACH '{TEST_DIR}/index_close_unknown_column.db' AS d (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE d.other AS SELECT 1 AS x;
+
+statement error
 CHECKPOINT d;
+----
+<REGEX>:.*Cannot CHECKPOINT.*DROP INDEX d.main.idx_2 to checkpoint without it.*
+
+# this commit starts a checkpoint that would keep it out of the log, but that checkpoint is skipped
+statement ok
+SET checkpoint_threshold = '0B';
 
 statement ok
-SET checkpoint_on_detach = 'DISABLED';
+SET auto_checkpoint_skip_wal_threshold = 0;
 
 statement ok
-INSERT INTO d.t VALUES ('a');
+INSERT INTO d.other VALUES (2);
 
 statement ok
 DETACH d;
 
 statement ok
-SET checkpoint_on_detach = 'DEFAULT';
+ATTACH '{TEST_DIR}/index_close_unknown_column.db' AS d;
 
-statement error
-ATTACH '{TEST_DIR}/index_close_failed_bind.db' AS d (RECOVERY_MODE NO_WAL_WRITES);
+query II
+SELECT x, tags FROM d.other, duckdb_databases() WHERE database_name = 'd' ORDER BY x;
 ----
-<REGEX>:.*Cannot ATTACH.*RECOVERY_MODE NO_WAL_WRITES.*has buffered operations and cannot be bound.*tnorm.*
+1	{storage_version=v1.0.0+}
+2	{storage_version=v1.0.0+}
 
-statement error
-ATTACH '{TEST_DIR}/index_close_failed_bind.db' AS d (STORAGE_VERSION 'v2.1.0');
-----
-<REGEX>:.*Cannot ATTACH.*a later STORAGE_VERSION.*has buffered operations and cannot be bound.*tnorm.*
-
-# without these options the database attaches, with the insert of its write-ahead log
 statement ok
-ATTACH '{TEST_DIR}/index_close_failed_bind.db' AS d;
+DROP INDEX d.main.idx_2;
 
-query I
-SELECT k FROM d.t;
+statement ok
+CHECKPOINT d;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/index_close_unknown_column.db' AS d;
+
+query III
+SELECT i, j, k FROM d.idx_tbl WHERE i = 11 AND k = 31;
 ----
-a
+11	22	31
 
 statement ok
 DETACH d;

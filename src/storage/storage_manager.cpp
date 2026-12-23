@@ -1173,7 +1173,12 @@ void SingleFileStorageManager::LoadDatabase(Context &context) {
 
 	load_complete = true;
 
-	BindIndexesForClosingCheckpoint();
+	if (!read_only && indexes_to_bind_for_checkpoint &&
+	    block_manager->Cast<SingleFileBlockManager>().StorageVersionRaised()) {
+		// only a checkpoint writes the later version, and the one of the close has no connection to bind these with
+		auto connection = Connection::CreateInternal(db.GetDatabase());
+		BindIndexesForCheckpoint(connection.context.get(), false);
+	}
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1399,45 +1404,14 @@ static bool MustBindBeforeCheckpoint(const vector<shared_ptr<DataTable>> &tables
 	return false;
 }
 
-//! The name of the first index of the table that a checkpoint cannot write while it is unbound
-static Identifier GetIndexToBindName(const TableIndexList &indexes) {
-	for (auto entry : indexes.IndexEntries()) {
-		if (entry->MustBindBeforeCheckpoint()) {
-			return entry->GetName();
+//! The qualified name of the first unbound index of the table with the storage of an older file, or an empty string
+static string GetIndexWithOldStorage(AttachedDatabase &db, DataTableInfo &info) {
+	for (auto entry : info.GetIndexes().IndexEntries()) {
+		if (entry->HasOldStorage()) {
+			return QualifiedName::FromCatalogSchema(db.GetName(), info.GetSchemaPath(), entry->GetName()).ToString();
 		}
 	}
-	return Identifier();
-}
-
-//! Binds the indexes that a checkpoint cannot write while they are unbound, or every unbound index. Returns why a
-//! checkpoint still cannot write an index, if a failed bind leaves one behind.
-static ErrorData BindIndexesOfTables(ClientContext &context, const vector<shared_ptr<DataTable>> &tables,
-                                     bool bind_all) {
-	for (auto &table : tables) {
-		auto &info = *table->GetDataTableInfo();
-		auto &indexes = info.GetIndexes();
-		if (!bind_all && !indexes.MustBindBeforeCheckpoint()) {
-			continue;
-		}
-		auto error = TryBindIndexes(info, context);
-		// A failed bind only matters if it leaves such an index behind.
-		if (!error.HasError() || !indexes.MustBindBeforeCheckpoint()) {
-			continue;
-		}
-		auto table_name = info.GetTableName().GetIdentifierName();
-		if (indexes.HasBufferedReplays()) {
-			return ErrorData(
-			    error.Type(),
-			    StringUtil::Format("an index on table \"%s\" has buffered operations and cannot be bound: %s",
-			                       table_name, error.RawMessage()));
-		}
-		auto index_name = GetIndexToBindName(indexes);
-		return ErrorData(error.Type(),
-		                 StringUtil::Format("index %s on table \"%s\" is stored in the format of an older version and "
-		                                    "cannot be bound, DROP INDEX %s to checkpoint without it: %s",
-		                                    index_name, table_name, index_name, error.RawMessage()));
-	}
-	return ErrorData();
+	return string();
 }
 
 bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientContext> checkpoint_context,
@@ -1467,57 +1441,50 @@ bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientConte
 	auto &transaction = checkpoint_context->transaction;
 	transaction.BeginTransaction();
 	transaction.SetReadOnly();
+	// a database that is still being attached cannot be found by its name yet
+	auto attached_db = db.shared_from_this();
+	MetaTransaction::Get(*checkpoint_context).UseDatabase(attached_db);
 
-	// Indexes with buffered replays must be bound, otherwise the checkpoint would lose these operations. Indexes in
-	// the format of an older storage version must be bound as well, otherwise the checkpoint would lose their data.
-	auto failure = BindIndexesOfTables(*checkpoint_context, tables, explicit_checkpoint);
+	// Indexes with buffered replays must be bound, otherwise the checkpoint would lose these operations.
+	// So must indexes with the storage of an older file, otherwise the checkpoint would lose their data.
+	ErrorData failure;
+	string failed_table;
+	string failed_index;
+	for (auto &table : tables) {
+		auto &info = *table->GetDataTableInfo();
+		if (!explicit_checkpoint && !info.GetIndexes().MustBindBeforeCheckpoint()) {
+			continue;
+		}
+		auto error = TryBindIndexes(info, *checkpoint_context);
+		// A failed bind only matters if it leaves buffered replays or old storage behind.
+		if (error.HasError() && info.GetIndexes().MustBindBeforeCheckpoint()) {
+			failure = std::move(error);
+			failed_table = info.GetTableName().GetIdentifierName();
+			failed_index = GetIndexWithOldStorage(db, info);
+			break;
+		}
+	}
 	// End the bind transaction: the checkpoint transaction runs on the same connection.
 	transaction.Rollback(nullptr);
 
 	if (failure.HasError()) {
+		auto message = StringUtil::Format("an index on table \"%s\" has buffered operations and cannot be bound: %s",
+		                                  failed_table, failure.RawMessage());
+		if (!failed_index.empty()) {
+			message = StringUtil::Format("index %s is stored in the format of an older version and cannot be bound, "
+			                             "DROP INDEX %s to checkpoint without it: %s",
+			                             failed_index, failed_index, failure.RawMessage());
+		}
 		if (explicit_checkpoint) {
-			throw Exception(failure.Type(), "Cannot CHECKPOINT: " + failure.RawMessage());
+			throw Exception(failure.Type(), "Cannot CHECKPOINT: " + message);
 		}
 		// FIXME: every commit that triggers an automatic checkpoint retries the bind until it succeeds
 		DUCKDB_LOG_WARNING(db.GetDatabase(), "Skipped the checkpoint of database %s and kept its write-ahead log: %s",
-		                   db.GetName(), failure.RawMessage());
+		                   db.GetName(), message);
 		return false;
 	}
 	indexes_to_bind_for_checkpoint = false;
 	return true;
-}
-
-void SingleFileStorageManager::BindIndexesForClosingCheckpoint() {
-	if (read_only || !indexes_to_bind_for_checkpoint) {
-		return;
-	}
-	string option;
-	if (db.GetRecoveryMode() == RecoveryMode::NO_WAL_WRITES) {
-		// Only a checkpoint keeps the commits of this database
-		option = "RECOVERY_MODE NO_WAL_WRITES";
-	} else if (block_manager->Cast<SingleFileBlockManager>().OpenedWithLaterStorageVersion()) {
-		// Only a checkpoint writes the later version, which the write-ahead log is written at
-		option = "a later STORAGE_VERSION";
-	} else {
-		return;
-	}
-	auto tables = GetTablesWithUnboundIndexes(db);
-	auto connection = Connection::CreateInternal(db.GetDatabase());
-	auto &context = *connection.context;
-	context.transaction.BeginTransaction();
-	context.transaction.SetReadOnly();
-	// No name finds the database before it is attached
-	auto attached_db = db.shared_from_this();
-	MetaTransaction::Get(context).UseDatabase(attached_db);
-	auto failure = BindIndexesOfTables(context, tables, false);
-	context.transaction.Rollback(nullptr);
-
-	if (failure.HasError()) {
-		throw Exception(failure.Type(),
-		                StringUtil::Format("Cannot ATTACH database %s with %s, attach it without that option: %s",
-		                                   db.GetName(), option, failure.RawMessage()));
-	}
-	indexes_to_bind_for_checkpoint = false;
 }
 
 void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOptions options,

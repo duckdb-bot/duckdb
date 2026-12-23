@@ -35,7 +35,7 @@ public:
 	idx_t volatiles = 0;
 };
 
-//	Rows that tie on the argument ordering have equal arguments, so the frame ordering cannot change the result
+//	Rows that tie on the argument ordering have identical arguments, so the frame ordering cannot change the result
 static bool FrameOrderIsRedundant(const BoundWindowExpression &w_expr) {
 	if (w_expr.ArgOrders().empty()) {
 		return false;
@@ -44,7 +44,10 @@ static bool FrameOrderIsRedundant(const BoundWindowExpression &w_expr) {
 	vector<reference<Expression>> order_refs;
 	order_refs.reserve(w_expr.ArgOrders().size());
 	for (auto &order : w_expr.ArgOrders()) {
-		order_refs.emplace_back(*order.expression);
+		//	Rows that tie on a key whose equal values can differ can hold different arguments
+		if (order.expression->GetReturnType().EqualValuesAreIdentical()) {
+			order_refs.emplace_back(*order.expression);
+		}
 	}
 	for (auto &arg : w_expr.GetChildren()) {
 		if (!BaseSelectBinder::IsFunctionallyDependent(arg, order_refs)) {
@@ -52,6 +55,23 @@ static bool FrameOrderIsRedundant(const BoundWindowExpression &w_expr) {
 		}
 	}
 	return true;
+}
+
+//	A frame key that is constant or is also an argument ordering key ties wherever the argument ordering ties
+static bool FrameKeyIsRedundant(const BoundWindowExpression &w_expr, const Expression &key) {
+	if (w_expr.ArgOrders().empty()) {
+		//	The frame ordering is the ordering of the aggregate
+		return false;
+	}
+	if (key.IsFoldable()) {
+		return true;
+	}
+	for (auto &order : w_expr.ArgOrders()) {
+		if (key.Equals(*order.expression)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool IsOrderableDistinctAggregate(const BoundWindowExpression &w_expr) {
@@ -64,9 +84,13 @@ static bool IsOrderableDistinctAggregate(const BoundWindowExpression &w_expr) {
 
 	const auto &arguments = w_expr.GetChildren();
 	vector<reference<Expression>> arg_refs;
+	vector<reference<Expression>> identical_refs;
 	arg_refs.reserve(arguments.size());
 	for (auto &arg : arguments) {
 		arg_refs.emplace_back(*arg);
+		if (arg->GetReturnType().EqualValuesAreIdentical()) {
+			identical_refs.emplace_back(*arg);
+		}
 	}
 	bool in_args = true;
 	for (auto &order : w_expr.ArgOrders()) {
@@ -76,7 +100,15 @@ static bool IsOrderableDistinctAggregate(const BoundWindowExpression &w_expr) {
 		return in_args;
 	}
 	for (auto &order : w_expr.OrderBy()) {
-		in_args &= BaseSelectBinder::IsFunctionallyDependent(order.expression, arg_refs);
+		if (FrameKeyIsRedundant(w_expr, *order.expression)) {
+			continue;
+		}
+		//	A function of an argument whose equal values can differ can tell apart values that DISTINCT counts as one
+		bool is_arg = false;
+		for (auto &arg : arguments) {
+			is_arg |= order.expression->Equals(*arg);
+		}
+		in_args &= is_arg || BaseSelectBinder::IsFunctionallyDependent(order.expression, identical_refs);
 	}
 
 	return in_args;
@@ -127,7 +159,9 @@ static unique_ptr<Expression> TranslateAggregate(ClientContext &client, const Bo
 		return std::move(result);
 	}
 	for (auto &order : w_expr.OrderBy()) {
-		orders.emplace_back(order.Copy());
+		if (!FrameKeyIsRedundant(w_expr, *order.expression)) {
+			orders.emplace_back(order.Copy());
+		}
 	}
 
 	return std::move(result);

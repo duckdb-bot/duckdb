@@ -9,6 +9,8 @@
 #pragma once
 
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/planner/expression.hpp"
@@ -50,7 +52,10 @@ public:
 	static bool IsDenseRange(vector<Value> &in_list);
 	static bool ContainsNull(vector<Value> &in_list);
 
+	//! Generates the filters, one that is volatile or can throw behind the comparisons that were added before it
 	void GenerateFilters(const std::function<void(unique_ptr<Expression> filter)> &callback);
+	//! Generates the filters in the positions that the results of a scan pushdown count by, each with its sort order
+	void GenerateFiltersWithOrder(const std::function<void(unique_ptr<Expression> filter, idx_t order)> &callback);
 	bool HasFilters();
 	//! Whether expression equality preserves the identity of constants within this expression.
 	static bool CanMatchExpression(const Expression &expr);
@@ -111,8 +116,15 @@ private:
 	                              vector<FilterPushdownResult> &pushdown_results, column_t expr_id,
 	                              vector<ExpressionValueInformation> &info_list);
 
+	//! Whether the filter compares an expression of an equivalence set from before the last filter with an effect
+	bool ComparesSetBeforeEffect(const Expression &filter);
+
 private:
 	vector<unique_ptr<Expression>> remaining_filters;
+	//! The value of set_index when a remaining filter that is volatile or can throw was added
+	reference_map_t<const Expression, idx_t> sets_before_filter;
+	//! The value of set_index when the last such filter was added
+	optional_idx last_effect_set_index;
 
 	expression_map_t<unique_ptr<Expression>> stored_expressions;
 	expression_map_t<idx_t> equivalence_set_map;

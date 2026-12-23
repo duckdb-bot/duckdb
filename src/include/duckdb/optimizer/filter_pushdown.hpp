@@ -57,6 +57,8 @@ public:
 		unique_ptr<Expression> filter;
 		//! Whether the filter contains a barrier - see ExpressionBarrier
 		bool has_barrier = false;
+		//! Where the filter sorts among the generated filters, as FilterCombiner::GenerateFiltersWithOrder gives it
+		idx_t order = 0;
 
 		Filter() {
 		}
@@ -167,7 +169,9 @@ private:
 	//! can be pushed down
 	void ExtractFilterBindings(const Expression &expr, vector<ColumnBinding> &bindings);
 	//! Generate filters from the current set of filters stored in the FilterCombiner
-	void GenerateFilters();
+	void GenerateFilters(bool keep_generation_order = false);
+	//! Puts a filter that is volatile or can throw behind the comparisons that were added before it
+	void SortFiltersByOrder();
 	//! if there are filters in this FilterPushdown node, push them into the combiner. Returns
 	//! FilterResult::UNSATISFIABLE if the subtree should be stripped, or FilterResult::SUCCESS otherwise
 	FilterResult PushFilters();

@@ -1,0 +1,26 @@
+# name: test/optimizer/pushdown/nested_filter_inferred_bound.test
+# description: A comparison around a subquery gets a bound from the filter of the subquery
+# group: [pushdown]
+
+statement ok
+SET explain_output = 'OPTIMIZED_ONLY';
+
+statement ok
+CREATE TABLE crossed AS SELECT i::INTEGER AS a, (9 - i)::INTEGER AS b FROM range(10) t(i);
+
+# the bound of a in the subquery gives one for b through the comparison around it
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM (SELECT * FROM crossed LIMIT 10) WHERE a >= 2) WHERE b >= a;
+----
+logical_opt	<REGEX>:.*b >= 2.*
+
+query I
+SELECT count(*) FROM (SELECT * FROM (SELECT * FROM crossed LIMIT 10) WHERE a >= 2) WHERE b >= a;
+----
+3
+
+# as in one clause that has the comparison in front of the bound
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM crossed LIMIT 10) WHERE b >= a AND a >= 2;
+----
+logical_opt	<REGEX>:.*b >= 2.*

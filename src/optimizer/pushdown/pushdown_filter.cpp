@@ -19,6 +19,21 @@ static bool HasConstantBehindVolatile(const vector<unique_ptr<Expression>> &expr
 	return false;
 }
 
+//! Whether a predicate of the filter or of the filters above it is volatile or can throw
+static bool HasEffect(const vector<unique_ptr<Expression>> &expressions, const vector<unique_ptr<Filter>> &filters) {
+	for (auto &expr : expressions) {
+		if (expr->IsVolatile() || expr->CanThrow()) {
+			return true;
+		}
+	}
+	for (auto &filter : filters) {
+		if (filter->filter->IsVolatile() || filter->filter->CanThrow()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_FILTER);
 	auto &filter = op->Cast<LogicalFilter>();
@@ -43,9 +58,20 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOpe
 		return FinishPushdown(std::move(op));
 	}
 	// filter: gather the filters and remove the filter from the set of operations
+	vector<unique_ptr<Filter>> filters_from_above;
+	if (HasEffect(filter.expressions, filters)) {
+		// this filter is evaluated before the filters from above, so its expressions are added in front of theirs
+		filters_from_above = std::move(filters);
+		filters.clear();
+	}
 	for (auto &expression : filter.expressions) {
 		if (AddFilter(std::move(expression)) == FilterResult::UNSATISFIABLE) {
 			// filter statically evaluates to false, strip tree
+			return make_uniq<LogicalEmptyResult>(std::move(op));
+		}
+	}
+	for (auto &filter_from_above : filters_from_above) {
+		if (combiner.AddFilter(std::move(filter_from_above->filter)) == FilterResult::UNSATISFIABLE) {
 			return make_uniq<LogicalEmptyResult>(std::move(op));
 		}
 	}

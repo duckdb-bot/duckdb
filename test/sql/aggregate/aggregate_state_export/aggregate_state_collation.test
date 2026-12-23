@@ -128,9 +128,14 @@ SELECT count(*) FROM (SELECT DISTINCT st, word COLLATE c FROM cased);
 ----
 2
 
-# a state inside a list or a struct
+# a state inside a list, an array or a struct
 query I
 SELECT count(*) FROM (SELECT DISTINCT [st] FROM cased);
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT array_value(st) FROM cased);
 ----
 2
 
@@ -282,7 +287,8 @@ SELECT k FROM docs ORDER BY s COLLATE c, k;
 # the default collation is no part of an aggregate that is ordered by a state
 statement ok
 CREATE TEMP TABLE ordered AS
-SELECT arg_max(word, st) EXPORT_STATE AS top, arg_max(word, {'state': st}) EXPORT_STATE AS top_struct,
+SELECT arg_max(word, st) EXPORT_STATE AS top,
+       arg_max(word, {'list': [st], 'array': array_value(st)}) EXPORT_STATE AS top_nested,
        list(st ORDER BY st) EXPORT_STATE AS sorted
 FROM cased;
 
@@ -291,11 +297,13 @@ SET default_collation = 'binary';
 
 statement ok
 INSERT INTO ordered
-SELECT arg_max(word, st) EXPORT_STATE, arg_max(word, {'state': st}) EXPORT_STATE, list(st ORDER BY st) EXPORT_STATE
+SELECT arg_max(word, st) EXPORT_STATE,
+       arg_max(word, {'list': [st], 'array': array_value(st)}) EXPORT_STATE,
+       list(st ORDER BY st) EXPORT_STATE
 FROM cased;
 
 query III
-SELECT finalize(combine_aggr(top)), finalize(combine_aggr(top_struct)),
+SELECT finalize(combine_aggr(top)), finalize(combine_aggr(top_nested)),
        list_transform(finalize(combine_aggr(sorted)), lambda x: finalize(x))
 FROM ordered;
 ----

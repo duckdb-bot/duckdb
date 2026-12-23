@@ -56,7 +56,6 @@
     {
       "reason": "FIXME: Unexpected (?) binder error.",
       "paths": [
-        "test/sql/alter/alter_type/alter_type_using_lambda.test",
         "test/sql/alter/alter_type/test_alter_type.test",
         "test/sql/function/list/lambdas/arrow/table_functions_deprecated.test",
         "test/sql/function/list/lambdas/table_functions.test",
@@ -91,6 +90,7 @@
     {
       "reason": "The USING expression calls list_transform of core_functions, which is not loaded while the WAL is replayed at the restart.",
       "paths": [
+        "test/sql/alter/alter_type/alter_type_using_lambda.test",
         "test/sql/alter/alter_type/test_alter_type_lambda_capture.test"
       ]
     }

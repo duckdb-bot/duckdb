@@ -216,7 +216,7 @@ statement ok
 DETACH only_db
 
 # tables that need the later version are only in the WAL, an attach without STORAGE_VERSION replays them
-foreach gate,earlier,later struct_add,v1.5.0,v2.0.0 struct_create,v1.5.0,v2.0.0 aggregate_state,v1.5.0,v2.0.0 variant,v1.4.0,v1.5.0 check_mode,v1.5.0,v2.0.0
+foreach gate,earlier,later struct_add,v1.5.0,v2.0.0 struct_create,v1.5.0,v2.0.0 aggregate_state,v1.5.0,v2.0.0 variant,v1.4.0,v1.5.0 check_mode,v1.5.0,v2.1.0
 
 statement ok
 ATTACH '{TEST_DIR}/upgrade_at_attach_{gate}.db' AS {gate}_db (STORAGE_VERSION '{earlier}');
@@ -250,7 +250,7 @@ CREATE TABLE check_mode_db.k(i INTEGER UNIQUE IMMEDIATE);
 statement ok
 ALTER TABLE check_mode_db.k ADD COLUMN j INTEGER;
 
-foreach gate,later struct_add,v2.0.0 struct_create,v2.0.0 aggregate_state,v2.0.0 variant,v1.5.0 check_mode,v2.0.0
+foreach gate,later struct_add,v2.0.0 struct_create,v2.0.0 aggregate_state,v2.0.0 variant,v1.5.0 check_mode,v2.1.0
 
 statement ok
 DETACH {gate}_db

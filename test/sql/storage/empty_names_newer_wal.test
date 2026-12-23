@@ -46,9 +46,14 @@ SELECT x FROM old.keep
 ----
 42
 
-# the file is at v2.0.0 again, so a new table with an empty name is refused
+# the file is at v2.0.0 again, so new tables with an empty name are refused
 statement error
 CREATE TABLE old.n (i INTEGER CHECK (i <> {'': 1}['']))
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE TABLE old.n (s STRUCT(b INTEGER, "" INTEGER), CHECK (s[''] > 0))
 ----
 Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
 
@@ -95,3 +100,9 @@ query II
 SELECT i, p FROM old.located
 ----
 4	POINT (1 2)
+
+# the checkpoint did not raise the storage version of the file
+statement error
+CREATE TABLE old.n (s STRUCT(b INTEGER, "" INTEGER), CHECK (s[''] > 0))
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0

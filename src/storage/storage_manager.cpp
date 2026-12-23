@@ -727,7 +727,7 @@ void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node, boo
 }
 
 void StorageManager::CheckBoundEmptyMemberNamesAreSupported(const Binder &binder) const {
-	// an ALTER that is replayed while the database loads was checked when it was issued
+	// an ALTER that is replayed while the database loads was accepted when it was issued
 	if (!load_complete || GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}

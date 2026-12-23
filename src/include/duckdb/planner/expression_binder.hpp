@@ -136,6 +136,10 @@ public:
 	const vector<BoundColumnReferenceInfo> &GetBoundColumns() {
 		return bound_columns;
 	}
+	//! Returns whether or not a parameter of the macro that is being created has been bound by the expression binder
+	bool HasBoundMacroParameter() const {
+		return bound_macro_parameter;
+	}
 	void TruncateBoundColumns(idx_t count) {
 		if (bound_columns.size() > count) {
 			bound_columns.resize(count);
@@ -379,6 +383,7 @@ protected:
 	Binder &binder;
 	ClientContext &context;
 	vector<BoundColumnReferenceInfo> bound_columns;
+	bool bound_macro_parameter = false;
 	bool inside_try = false;
 	//! Set while binding the subquery of a TRY, so the subquery binder knows TRY is lowered onto its plan
 	bool bind_try_subquery = false;

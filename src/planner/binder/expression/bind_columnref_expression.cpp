@@ -123,7 +123,6 @@ BindResult ExpressionBinder::BindExpression(const ColumnRefExpression &col_ref_p
 	// the above QualifyColumnName returned an individual column reference
 	// expression, which we resolve to either a base table or a subquery expression,
 	// and if it was a macro parameter, then we let macro_binding bind it to the argument
-	BindResult result;
 	auto &col_ref = expr->Cast<ColumnRefExpression>();
 	D_ASSERT(col_ref.IsQualified());
 	// the table qualifier is the component directly before the column name
@@ -131,11 +130,12 @@ BindResult ExpressionBinder::BindExpression(const ColumnRefExpression &col_ref_p
 	auto &table_name = names[names.size() - 2];
 
 	if (binder.macro_binding && table_name == binder.macro_binding->GetAlias()) {
-		result = binder.macro_binding->Bind(col_ref, depth);
-	} else {
-		result = binder.bind_context.BindColumn(col_ref, depth);
+		// whether a parameter has to be grouped is only known at the call, so it is not a bound column
+		bound_macro_parameter = true;
+		return binder.macro_binding->Bind(col_ref, depth);
 	}
 
+	auto result = binder.bind_context.BindColumn(col_ref, depth);
 	if (result.HasError()) {
 		result.error.AddQueryLocation(col_ref_p);
 		return result;

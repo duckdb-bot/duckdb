@@ -579,7 +579,8 @@ void StorageManager::ThrowEmptyMemberNamesNotSupported() const {
 
 void StorageManager::CheckEmptyMemberNamesAreSupported(const LogicalType &type, const string &subject,
                                                        bool read_as_cast) const {
-	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+	// the entries of the database itself are created while it loads, and older engines stored empty names as well
+	if (!load_complete || GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
 	// an unbound type is stored as its type expression, so its empty member names are aliases
@@ -611,7 +612,8 @@ void StorageManager::CheckEmptyMemberNamesAreSupported(const LogicalType &type, 
 
 void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression,
                                                                  bool check_extract_keys) const {
-	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+	// the entries of the database itself are created while it loads, and older engines stored empty names as well
+	if (!load_complete || GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
 	// a work list instead of recursion, the expression tree is user data
@@ -725,7 +727,8 @@ void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node, boo
 }
 
 void StorageManager::CheckBoundEmptyMemberNamesAreSupported(const Binder &binder) const {
-	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+	// an ALTER that is replayed while the database loads was checked when it was issued
+	if (!load_complete || GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
 	if (binder.ExtractsEmptyMemberName()) {

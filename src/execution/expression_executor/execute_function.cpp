@@ -72,12 +72,11 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 		return false; // Dictionary is too large, bail
 	}
 
-	if (failed_input_dictionary_id == input_dictionary_id) {
-		return false; // The expression fails on a value of this dictionary, only the values of the rows are executed
-	}
-
 	if (!output_dictionary || current_input_dictionary_id != input_dictionary_id) {
 		// We haven't seen this dictionary before
+		if (failed_input_dictionary_id == input_dictionary_id) {
+			return false; // The expression throws for an entry of this dictionary
+		}
 		for (idx_t col_idx = 0; col_idx < args.ColumnCount(); col_idx++) {
 			if (col_idx == input_col_idx.GetIndex()) {
 				continue;
@@ -112,8 +111,8 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 			}
 		}
 
-		// Loop over the dictionary, executing at most STANDARD_VECTOR_SIZE at a time
 		try {
+			// Loop over the dictionary, executing at most STANDARD_VECTOR_SIZE at a time
 			for (idx_t offset = 0; offset < input_dictionary_size; offset += STANDARD_VECTOR_SIZE) {
 				const auto count = MinValue<idx_t>(input_dictionary_size - offset, STANDARD_VECTOR_SIZE);
 
@@ -132,9 +131,9 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 			if (!Exception::IsExecutionError(error.Type())) {
 				throw;
 			}
-			// The dictionary can hold values that no row reads, so the error only counts when a row raises it
+			// The entry that throws may belong to no row of the chunk, so the rows decide whether this is an error
 			failed_input_dictionary_id = input_dictionary_id;
-			// The constant arguments share their buffers with the dictionary chunk, which resized them
+			// The other arguments were given the size of the dictionary, the rows need them at their own size
 			args.SetChildCardinality(args.size());
 			return false;
 		}

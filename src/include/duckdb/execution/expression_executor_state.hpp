@@ -93,7 +93,7 @@ private:
 	buffer_ptr<DictionaryEntry> output_dictionary;
 	//! ID of the input dictionary Vector
 	string current_input_dictionary_id;
-	//! ID of the last input dictionary Vector on which the expression failed
+	//! ID of the last input dictionary for which the expression threw
 	string failed_input_dictionary_id;
 };
 

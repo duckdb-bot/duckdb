@@ -49,8 +49,8 @@ void ICUDateFunc::Bind(cxx::ScalarFunction::BindInput &input) {
 	input.SetBindData<BindData>(input.GetContext());
 }
 
-//! Whether -infinity lies between the bounds of the statistics of a timestamp
-static bool HoldsNegativeInfinity(const cxx::Stats &stats) {
+//! The bounds of the statistics of a timestamp, if they have both
+static bool TryGetBounds(const cxx::Stats &stats, int64_t &lo, int64_t &hi) {
 	auto value = stats.GetValue();
 	auto type = value.GetLogicalType();
 	std::optional<cxx::Value> min;
@@ -66,8 +66,6 @@ static bool HoldsNegativeInfinity(const cxx::Stats &stats) {
 	if (!min || !max || min->IsNull() || max->IsNull()) {
 		return false;
 	}
-	int64_t lo;
-	int64_t hi;
 	switch (min->GetLogicalType().GetTypeId()) {
 	case cxx::LogicalTypeId::TIMESTAMP_TZ:
 		lo = min->Get<timestamp_tz_t>().micros;
@@ -80,13 +78,37 @@ static bool HoldsNegativeInfinity(const cxx::Stats &stats) {
 	default:
 		return false;
 	}
-	return lo < hi && lo <= TIMESTAMP_NINFINITY && TIMESTAMP_NINFINITY <= hi;
+	return true;
+}
+
+//! Whether -infinity lies between the bounds of the statistics of a timestamp
+static bool HoldsNegativeInfinity(const cxx::Stats &stats) {
+	int64_t lo;
+	int64_t hi;
+	return TryGetBounds(stats, lo, hi) && lo < hi && lo <= TIMESTAMP_NINFINITY && TIMESTAMP_NINFINITY <= hi;
+}
+
+//! Whether the statistics of a timestamp start below -infinity and reach it
+static bool StartsBelowNegativeInfinity(const cxx::Stats &stats) {
+	int64_t lo;
+	int64_t hi;
+	return TryGetBounds(stats, lo, hi) && lo < TIMESTAMP_NINFINITY && TIMESTAMP_NINFINITY <= hi;
 }
 
 void ICUDateFunc::PropagateFiniteMonotoneBounds(cxx::ScalarFunction::StatsInput &input) {
 	// -infinity gives NULL, and it can lie between the bounds of an argument
 	for (idx_t i = 0; i < input.GetArgCount(); i++) {
 		if (HoldsNegativeInfinity(input.GetArgStats(i))) {
+			return;
+		}
+	}
+	input.PropagateMonotoneBounds();
+}
+
+void ICUDateFunc::PropagateInfinityPreservingBounds(cxx::ScalarFunction::StatsInput &input) {
+	// -infinity stays itself, so it only lies outside the results of the bounds when the range starts below it
+	for (idx_t i = 0; i < input.GetArgCount(); i++) {
+		if (StartsBelowNegativeInfinity(input.GetArgStats(i))) {
 			return;
 		}
 	}

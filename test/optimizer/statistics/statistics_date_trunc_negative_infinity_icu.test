@@ -1,0 +1,37 @@
+# name: test/optimizer/statistics/statistics_date_trunc_negative_infinity_icu.test
+# description: The statistics of date_trunc of a TIMESTAMPTZ have bounds unless the column starts below -infinity
+# group: [statistics]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+# -infinity is the smallest value of the column and stays itself
+statement ok
+CREATE TABLE tz (c TIMESTAMPTZ);
+
+statement ok
+INSERT INTO tz VALUES ('-infinity'), ('2000-01-01 00:00:00.5+00'), ('2000-01-24 03:33:19.25+00');
+
+query II
+SELECT s.min, s.max FROM (SELECT stats(date_trunc('second', c)) s FROM tz LIMIT 1);
+----
+-infinity	2000-01-24 03:33:19+00
+
+# the smallest TIMESTAMPTZ_NS sorts below -infinity, its second does not, so there are no bounds
+statement ok
+CREATE TABLE tz_ns (c TIMESTAMPTZ_NS);
+
+statement ok
+INSERT INTO tz_ns VALUES (make_timestamp_ns(-9223372036854775807 - 1)::TIMESTAMPTZ_NS), ('-infinity'), ('1970-01-01');
+
+query I
+SELECT stats(date_trunc('second', c))::VARCHAR LIKE '%min%' FROM tz_ns LIMIT 1;
+----
+false
+
+query I
+SELECT min(date_trunc('second', c)) FROM tz_ns;
+----
+-infinity

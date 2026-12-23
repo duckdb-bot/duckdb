@@ -116,7 +116,9 @@
         "test/sql/optimizer/secure_view_statistics.test",
         "test/sql/window/test_window_agg_stats_propagation.test",
         "test/optimizer/statistics/statistics_cast_time_of_day.test",
-        "test/parquet/parquet_schema_time_of_day_cast.test"
+        "test/parquet/parquet_schema_time_of_day_cast.test",
+        "test/optimizer/statistics/statistics_date_trunc_negative_infinity.test",
+        "test/optimizer/statistics/statistics_date_trunc_negative_infinity_icu.test"
       ]
     }
   ]

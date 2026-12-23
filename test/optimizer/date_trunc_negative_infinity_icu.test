@@ -1,0 +1,67 @@
+# name: test/optimizer/date_trunc_negative_infinity_icu.test
+# description: date_trunc of a TIMESTAMPTZ compared with -infinity gives the results without the optimizer
+# group: [optimizer]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+CREATE TABLE tz (c TIMESTAMPTZ);
+
+statement ok
+INSERT INTO tz VALUES (make_timestamptz(-9223372036854775807 - 1)), ('-infinity'), ('1970-01-01');
+
+query IIII
+SELECT
+	(SELECT count(*) FROM tz WHERE date_trunc('millennium', c) < '-infinity'::TIMESTAMPTZ),
+	(SELECT count(*) FROM tz WHERE date_trunc('millennium', c) <= '-infinity'::TIMESTAMPTZ),
+	(SELECT count(*) FROM tz WHERE date_trunc('millennium', c) > '-infinity'::TIMESTAMPTZ),
+	(SELECT count(*) FROM tz WHERE date_trunc('millennium', c) >= '-infinity'::TIMESTAMPTZ);
+----
+0	1	2	3
+
+foreach part century decade era
+
+query II
+SELECT
+	(SELECT count(*) FROM tz WHERE date_trunc('{part}', c) < '-infinity'::TIMESTAMPTZ),
+	(SELECT count(*) FROM tz WHERE date_trunc('{part}', c) > '-infinity'::TIMESTAMPTZ);
+----
+0	2
+
+endloop
+
+# a part whose truncation of the smallest value fails raises as it does without the optimizer
+statement error
+SELECT count(*) FROM tz WHERE date_trunc('year', c) < '-infinity'::TIMESTAMPTZ;
+----
+<REGEX>:Out of Range Error.*timestamp out of range.*
+
+# the smallest TIMESTAMPTZ_NS truncates to an ordinary timestamp, -infinity stays between the two
+statement ok
+CREATE TABLE tz_ns (c TIMESTAMPTZ_NS);
+
+statement ok
+INSERT INTO tz_ns VALUES (make_timestamp_ns(-9223372036854775807 - 1)::TIMESTAMPTZ_NS), ('-infinity'), ('1970-01-01');
+
+query II
+SELECT c, date_trunc('second', c) FROM tz_ns ORDER BY c;
+----
+1677-09-21 00:12:43.145224192+00	1677-09-21 00:12:43+00
+-infinity	-infinity
+1970-01-01 00:00:00+00	1970-01-01 00:00:00+00
+
+foreach part second millisecond microsecond
+
+query IIII
+SELECT
+	(SELECT count(*) FROM tz_ns WHERE date_trunc('{part}', c) = TIMESTAMPTZ '-infinity'),
+	(SELECT count(*) FROM tz_ns WHERE date_trunc('{part}', c) < TIMESTAMPTZ '-infinity'),
+	(SELECT count(*) FROM tz_ns WHERE date_trunc('{part}', c) > TIMESTAMPTZ '-infinity'),
+	(SELECT count(*) FROM tz_ns WHERE date_trunc('{part}', c) >= TIMESTAMPTZ '-infinity');
+----
+1	0	2	3
+
+endloop

@@ -42,6 +42,28 @@ SELECT x FROM old.keep
 ----
 42
 
+# the file is at v2.0.0 again, so a new table with an empty name is refused
+statement error
+CREATE TABLE old.n (i INTEGER CHECK (i <> {'': 1}['']))
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+INSERT INTO old.checked VALUES (2)
+
+statement ok
+INSERT INTO old.altered (s, j) VALUES ({'b': 1, '': 2}, 3)
+
+# a checkpoint writes the tables into the file, which is attached again
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_newer_wal.db' AS old
+
 statement error
 INSERT INTO old.checked VALUES (1)
 ----
@@ -52,8 +74,12 @@ INSERT INTO old.altered (s, j) VALUES ({'b': 1, '': 0}, 1)
 ----
 CHECK constraint failed
 
-# the file is at v2.0.0 again, so a new table with an empty name is refused
-statement error
-CREATE TABLE old.n (i INTEGER CHECK (i <> {'': 1}['']))
+query I
+SELECT i FROM old.checked
 ----
-Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+2
+
+query II
+SELECT s[''], j FROM old.altered
+----
+2	3

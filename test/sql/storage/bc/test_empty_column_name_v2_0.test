@@ -121,7 +121,7 @@ DETACH old
 # checkpointed after
 #   CREATE TABLE keep AS SELECT 42 AS x;
 #   CREATE TABLE e (a INTEGER, l INTEGER[]);
-# and only the write-ahead log holds
+# and then, after PRAGMA disable_checkpoint_on_shutdown and SET wal_autocheckpoint = '1TB', the write-ahead log took
 #   INSERT INTO keep VALUES (1);
 #   CREATE TABLE d (a INTEGER, l INTEGER[] DEFAULT list_transform([1, 2], lambda '': 42));
 #   ALTER TABLE e ALTER COLUMN l SET DEFAULT list_transform([1, 2], lambda '': 7);

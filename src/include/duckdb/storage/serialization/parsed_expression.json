@@ -6,7 +6,7 @@
       "type"
     ],
     "finalize_deserialization": [
-      "result->VerifyDeserialized(deserializer);"
+      "result->VerifyDeserialized();"
     ],
     "includes": [
       "duckdb/parser/expression/list.hpp"

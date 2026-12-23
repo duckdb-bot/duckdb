@@ -1,0 +1,276 @@
+# name: test/sql/json/copy_geojson_geometry_column_read.test
+# description: GEOMETRY_COLUMN names the column that reads the geometry of a GeoJSON Feature
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE places (id INTEGER, geom GEOMETRY, name VARCHAR);
+
+statement ok
+INSERT INTO places VALUES (1, 'POINT(1 2)', 'alpha'), (2, 'LINESTRING(0 0, 1 1)', 'beta'), (3, NULL, NULL);
+
+statement ok
+COPY places TO '{TEST_DIR}/geom_name.geojson' (FORMAT GEOJSON);
+
+statement ok
+COPY places TO '{TEST_DIR}/geom_name.geojsonl' (FORMAT GEOJSONL);
+
+# a Feature does not hold the name of the column, so without the option a column named geom is a property
+statement ok
+CREATE TABLE places_unnamed (id INTEGER, geom GEOMETRY, name VARCHAR);
+
+statement ok
+COPY places_unnamed FROM '{TEST_DIR}/geom_name.geojson' (FORMAT GEOJSON);
+
+query II
+SELECT count(*), count(geom) FROM places_unnamed;
+----
+3	0
+
+foreach extension geojson geojsonl
+
+statement ok
+CREATE OR REPLACE TABLE places_back (id INTEGER, geom GEOMETRY, name VARCHAR);
+
+statement ok
+COPY places_back FROM '{TEST_DIR}/geom_name.{extension}' (FORMAT GEOJSON, GEOMETRY_COLUMN 'geom');
+
+query III
+SELECT id, ST_AsText(geom), name FROM places_back ORDER BY id;
+----
+1	POINT (1 2)	alpha
+2	LINESTRING (0 0, 1 1)	beta
+3	NULL	NULL
+
+endloop
+
+# the name is compared as other column names are, and a column list has to hold it
+statement ok
+CREATE OR REPLACE TABLE places_back (id INTEGER, geom GEOMETRY, name VARCHAR);
+
+statement ok
+COPY places_back (id, geom) FROM '{TEST_DIR}/geom_name.geojson' (FORMAT GEOJSON, GEOMETRY_COLUMN 'GEOM');
+
+query III
+SELECT id, ST_AsText(geom), name FROM places_back ORDER BY id;
+----
+1	POINT (1 2)	NULL
+2	LINESTRING (0 0, 1 1)	NULL
+3	NULL	NULL
+
+statement error
+COPY places_back (id, name) FROM '{TEST_DIR}/geom_name.geojson' (FORMAT GEOJSON, GEOMETRY_COLUMN 'geom');
+----
+<REGEX>:Binder Error.*GEOMETRY_COLUMN "geom" is not one of the columns that are read.*
+
+# every file of a glob is read by the option
+statement ok
+CREATE OR REPLACE TABLE places_back (id INTEGER, geom GEOMETRY, name VARCHAR);
+
+statement ok
+COPY places_back FROM '{TEST_DIR}/geom_name.geojson*' (FORMAT GEOJSON, GEOMETRY_COLUMN 'geom');
+
+query II
+SELECT count(*), count(geom) FROM places_back;
+----
+6	4
+
+# read_json names its geometry column by the option, and binds a given column by it
+query II
+SELECT ST_AsText(g), name FROM read_json('{TEST_DIR}/geom_name.geojson', geometry_column = 'g') ORDER BY name;
+----
+POINT (1 2)	alpha
+LINESTRING (0 0, 1 1)	beta
+NULL	NULL
+
+query II
+SELECT ST_AsText(geom), name
+FROM read_json(
+	'{TEST_DIR}/geom_name.geojson', columns = {'geom': 'GEOMETRY', 'name': 'VARCHAR'}, geometry_column = 'geom')
+ORDER BY name;
+----
+POINT (1 2)	alpha
+LINESTRING (0 0, 1 1)	beta
+NULL	NULL
+
+# the option has to name a column that is read
+statement error
+COPY places_back FROM '{TEST_DIR}/geom_name.geojson' (FORMAT GEOJSON, GEOMETRY_COLUMN 'shape');
+----
+<REGEX>:Binder Error.*GEOMETRY_COLUMN "shape" is not one of the columns that are read.*
+
+# of two GEOMETRY columns the named one reads the Feature and the other its property, as they were written
+statement ok
+CREATE TABLE two (id INTEGER, a GEOMETRY, b GEOMETRY);
+
+statement ok
+INSERT INTO two VALUES (1, 'POINT(1 2)', 'POINT(3 4)'), (2, 'POINT(5 6)', NULL);
+
+foreach column a b
+
+statement ok
+COPY two TO '{TEST_DIR}/two_{column}.geojson' (FORMAT GEOJSON, GEOMETRY_COLUMN '{column}');
+
+statement ok
+CREATE OR REPLACE TABLE two_back (id INTEGER, a GEOMETRY, b GEOMETRY);
+
+statement ok
+COPY two_back FROM '{TEST_DIR}/two_{column}.geojson' (FORMAT GEOJSON, GEOMETRY_COLUMN '{column}');
+
+query III
+SELECT id, ST_AsText(a), ST_AsText(b) FROM two_back ORDER BY id;
+----
+1	POINT (1 2)	POINT (3 4)
+2	POINT (5 6)	NULL
+
+endloop
+
+# a column named geometry is a property when the option names another column
+statement ok
+CREATE TABLE named (geometry GEOMETRY, other GEOMETRY, id INTEGER);
+
+statement ok
+INSERT INTO named VALUES ('POINT(1 1)', 'POINT(2 2)', 1);
+
+statement ok
+COPY named TO '{TEST_DIR}/named_other.geojson' (FORMAT GEOJSON, GEOMETRY_COLUMN 'other');
+
+statement ok
+CREATE TABLE named_back (geometry GEOMETRY, other GEOMETRY, id INTEGER);
+
+statement ok
+COPY named_back FROM '{TEST_DIR}/named_other.geojson' (FORMAT GEOJSON, GEOMETRY_COLUMN 'other');
+
+query III
+SELECT ST_AsText(geometry), ST_AsText(other), id FROM named_back;
+----
+POINT (1 1)	POINT (2 2)	1
+
+# without the option a column reads the property of its name, also when only later rows have it
+statement ok
+COPY (
+	SELECT
+		'Feature' AS type,
+		i AS id,
+		'{"type":"Point","coordinates":[1,2]}'::JSON AS geometry,
+		CASE WHEN i = 2 THEN '{"anchor":"a","geom":"POINT(9 9)"}'::JSON ELSE '{"anchor":"a"}'::JSON END AS properties
+	FROM range(3) r(i)
+) TO '{TEST_DIR}/property_geom.geojsonl' (FORMAT JSON);
+
+statement ok
+CREATE TABLE property_back (id INTEGER, geom GEOMETRY);
+
+statement ok
+COPY property_back FROM '{TEST_DIR}/property_geom.geojsonl' (FORMAT GEOJSON);
+
+query II
+SELECT id, ST_AsText(geom) FROM property_back ORDER BY id;
+----
+0	NULL
+1	NULL
+2	POINT (9 9)
+
+# also when the sample does not see the property, or reads the properties as a MAP
+statement ok
+CREATE OR REPLACE TABLE property_back (id INTEGER, geom GEOMETRY);
+
+statement ok
+COPY property_back FROM '{TEST_DIR}/property_geom.geojsonl' (FORMAT GEOJSON, SAMPLE_SIZE 1);
+
+query II
+SELECT id, ST_AsText(geom) FROM property_back ORDER BY id;
+----
+0	NULL
+1	NULL
+2	POINT (9 9)
+
+query I
+SELECT DISTINCT typeof(properties)
+FROM read_json('{TEST_DIR}/property_geom.geojsonl', geojson = false, map_inference_threshold = 1);
+----
+MAP(VARCHAR, VARCHAR)
+
+query II
+SELECT id, ST_AsText(geom)
+FROM read_json(
+	'{TEST_DIR}/property_geom.geojsonl',
+	columns = {'id': 'INTEGER', 'geom': 'GEOMETRY'},
+	map_inference_threshold = 1)
+ORDER BY id;
+----
+0	NULL
+1	NULL
+2	POINT (9 9)
+
+statement ok
+CREATE TABLE feature_back (id INTEGER, geom GEOMETRY);
+
+statement ok
+COPY feature_back FROM '{TEST_DIR}/property_geom.geojsonl' (FORMAT GEOJSON, GEOMETRY_COLUMN 'geom');
+
+query II
+SELECT id, ST_AsText(geom) FROM feature_back ORDER BY id;
+----
+0	POINT (1 2)
+1	POINT (1 2)
+2	POINT (1 2)
+
+# NULL says that no column reads the geometry of the Feature, as it does for COPY ... TO
+statement ok
+COPY named TO '{TEST_DIR}/named_none.geojson' (FORMAT GEOJSON, GEOMETRY_COLUMN NULL);
+
+statement ok
+CREATE OR REPLACE TABLE named_back (geometry GEOMETRY, other GEOMETRY, id INTEGER);
+
+statement ok
+COPY named_back FROM '{TEST_DIR}/named_none.geojson' (FORMAT GEOJSON, GEOMETRY_COLUMN NULL);
+
+query III
+SELECT ST_AsText(geometry), ST_AsText(other), id FROM named_back;
+----
+POINT (1 1)	POINT (2 2)	1
+
+query III
+SELECT ST_AsText(geometry), ST_AsText(other), id
+FROM read_json('{TEST_DIR}/named_none.geojson', geometry_column = NULL);
+----
+POINT (1 1)	POINT (2 2)	1
+
+# an empty name says the same
+query III
+SELECT ST_AsText(geometry), ST_AsText(other), id
+FROM read_json('{TEST_DIR}/named_none.geojson', geometry_column = '');
+----
+POINT (1 1)	POINT (2 2)	1
+
+# without the option the column named geometry reads the empty geometry of the Feature
+statement ok
+CREATE OR REPLACE TABLE named_back (geometry GEOMETRY, other GEOMETRY, id INTEGER);
+
+statement ok
+COPY named_back FROM '{TEST_DIR}/named_none.geojson' (FORMAT GEOJSON);
+
+query III
+SELECT ST_AsText(geometry), ST_AsText(other), id FROM named_back;
+----
+NULL	POINT (2 2)	1
+
+# the option is for GeoJSON, and it does nothing for records that are not Features
+statement ok
+COPY (SELECT 1 AS id, 'POINT(1 2)' AS geom) TO '{TEST_DIR}/plain.json' (FORMAT JSON);
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/plain.json', geometry_column = 'geom');
+----
+<REGEX>:Binder Error.*GEOMETRY_COLUMN is an option for GeoJSON.*
+
+statement error
+COPY places_back FROM '{TEST_DIR}/plain.json' (FORMAT JSON, GEOMETRY_COLUMN 'geom');
+----
+<REGEX>:Binder Error.*GEOMETRY_COLUMN is an option for GeoJSON.*
+
+query II
+SELECT id, geom FROM read_json('{TEST_DIR}/plain.json', geojson = true, geometry_column = 'geom');
+----
+1	POINT(1 2)

@@ -150,6 +150,7 @@ void JSONScan::AddReadJSONParameters(TableFunction &table_function) {
 		options.Add("columns", LogicalType::ANY)
 		    .Add("auto_detect", LogicalType::BOOLEAN)
 		    .Add("geojson", LogicalType::BOOLEAN)
+		    .Add("geometry_column", LogicalType::VARCHAR)
 		    .Add("sample_size", LogicalType::BIGINT)
 		    .Add("dateformat", LogicalType::VARCHAR)
 		    .Add("date_format", LogicalType::VARCHAR)
@@ -172,6 +173,11 @@ void JSONScan::AddAutoDetectParameters(TableFunction &table_function) {
 
 bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const Value &value,
                            JSONReaderOptions &options) {
+	if (key == "geometry_column") {
+		// NULL says that no column reads the geometry of a Feature, as it does for COPY ... TO
+		options.geometry_column = value.IsNull() ? string() : StringValue::Get(value);
+		return true;
+	}
 	if (value.IsNull()) {
 		throw BinderException("Cannot use NULL as argument to key %s", key);
 	}
@@ -394,6 +400,10 @@ void JSONScan::BindSchema(ClientContext &context, JSONScanData &json_data, Multi
 		const auto first_file = files.GetFirstFile().path;
 		options.geojson =
 		    StringUtil::CIEndsWith(first_file, ".geojson") || StringUtil::CIEndsWith(first_file, ".geojsonl");
+	}
+	if (options.geometry_column.has_value() && !options.geojson.value()) {
+		throw BinderException("GEOMETRY_COLUMN is an option for GeoJSON, which is read from a file named .geojson or "
+		                      ".geojsonl, or with the option GEOJSON");
 	}
 	// COPY ... FROM hardcodes RECORDS because it takes its columns from the target table. For GeoJSON we still
 	// need to know whether those columns live in a Feature's "properties", so let the structure decide.

@@ -125,6 +125,8 @@ struct JSONReaderOptions {
 	//! Whether GeoJSON geometry fragments are inferred as the GEOMETRY type, and Features are unnested into
 	//! geometry + property columns. Unset means "decide from the file name" (.geojson / .geojsonl)
 	optional<bool> geojson;
+	//! The column that reads the geometry of a Feature, by default the one named "geometry", and none when empty
+	optional<string> geometry_column;
 	//! If a struct contains more fields than this threshold with at least 80% similar types,
 	//! we infer it as MAP type
 	idx_t map_inference_threshold = 200;

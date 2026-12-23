@@ -12,17 +12,18 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/common/winapi.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/main/capi/extension_api.hpp"
 #include "duckdb/main/capi_v2/extension_load_v2.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension.hpp"
 #include "duckdb/main/valid_checker.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_manager.hpp"
 #include "duckdb_static_extension.h"
 
 namespace duckdb {
 class LocalDatabaseFileSystem;
+class ExtensionLoader;
 
 class BufferManager;
 class DatabaseManager;
@@ -47,6 +48,10 @@ class Context;
 class ExternalFileCache;
 class ResultSetManager;
 struct ParserCache;
+class DeleteFilter;
+class BaseFileReader;
+
+typedef unique_ptr<DeleteFilter> (*create_file_filter_fun_t)(ClientContext &context, BaseFileReader &reader);
 
 class DatabaseInstance : public enable_shared_from_this<DatabaseInstance> {
 	friend class DuckDB;
@@ -85,6 +90,8 @@ public:
 	DUCKDB_API void InvokeExtensionEntrypointV2(const ExtensionInitResult &init_result, const string &extension_name,
 	                                            ext_init_c_api_v2_fun_t init_fun, optional_ptr<ClientContext> context,
 	                                            bool statically_linked);
+	//! Creates the row filter that the open options of the file of a reader describe, see create_file_filter
+	DUCKDB_API unique_ptr<DeleteFilter> CreateFileFilter(ClientContext &context, BaseFileReader &reader);
 
 	idx_t NumberOfThreads();
 
@@ -123,6 +130,7 @@ private:
 	void Configure(DBConfig &config, const char *path);
 
 private:
+	//! Declared first: destroyed last
 	shared_ptr<BufferManager> buffer_manager;
 	unique_ptr<DatabaseManager> db_manager;
 	unique_ptr<ExternalResourceTypeRegistry> external_resource_type_registry;
@@ -136,7 +144,7 @@ private:
 	mutable mutex interrupt_suppressor_lock;
 	vector<thread_id> interrupt_suppressor_threads;
 	atomic<idx_t> interrupt_suppressors {0};
-	//! Declared before the file systems: their openers reference it
+	//! Declared before the file systems: their contexts reference it
 	unique_ptr<Context> services;
 	unique_ptr<DatabaseFileSystem> db_file_system;
 	unique_ptr<LocalDatabaseFileSystem> local_db_file_system;
@@ -153,6 +161,9 @@ private:
 	//! links, and which reaches it through autoloading - would therefore keep all of DuckDB alive in extensions that
 	//! link it statically. Only Initialize names it, and nothing that fails to open a database can reach that.
 	invoke_ext_capi_v2_fun_t invoke_capi_v2;
+	//! Set in Initialize. TableFunctionQueryFilter runs a query - naming it from the multi-file scan, which extensions
+	//! instantiate, would link the entire engine into them.
+	create_file_filter_fun_t create_file_filter;
 };
 
 //! While one of these is alive, the thread that created it sees neither the interrupt nor the query deadline of
@@ -179,11 +190,11 @@ struct StaticExtensionDescriber {
 		extension.Load(loader);
 	}
 	static int32_t Describe(duckdb_extension_descriptor *descriptor) {
-		static const std::string name = T().Name();
-		static const std::string version = T().Version();
+		static const NoDestructor<std::string> name(T().Name());
+		static const NoDestructor<std::string> version(T().Version());
 		descriptor->version = 1;
-		descriptor->name = name.c_str();
-		descriptor->extension_version = version.c_str();
+		descriptor->name = name->c_str();
+		descriptor->extension_version = version->c_str();
 		descriptor->entry_cpp = reinterpret_cast<void (*)(void)>(&Entry);
 		return 0;
 	}

@@ -95,6 +95,9 @@ public:
 
 	//! Rollback
 	ErrorData Rollback();
+	//! Rollback after a failed commit, with its commit state if set. Invalidates the database and throws if it fails
+	void RollbackFailedCommit(AttachedDatabase &db, const ErrorData &commit_error,
+	                          unique_ptr<StorageCommitState> &commit_state);
 	//! Cleanup the undo buffer
 	void Cleanup(VisibilityBound lowest_visibility_bound);
 

@@ -530,10 +530,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	}
 
 	if (error.HasError()) {
-		DUCKDB_LOG(context, TransactionLogType, db, "Rollback (after failed commit)", info.commit_id);
-
-		// COMMIT not successful: ROLLBACK.
-		checkpoint_decision = CheckpointDecision(error.Message());
+		// COMMIT not successful: ROLLBACK. Nothing before it may throw, as the tables still hold the appended rows
 		transaction.commit_id = 0;
 		if (lock) {
 			skip_wal_write_due_to_checkpoint = false;
@@ -542,13 +539,11 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 
 		// Roll back outside transaction_lock. If acquired, held_commit_lock still serializes storage/index reverts.
 		t_lock.unlock();
-		auto rollback_error = transaction.Rollback();
-		if (rollback_error.HasError()) {
-			throw FatalException(
-			    "Failed to rollback transaction. Cannot continue operation.\nOriginal Error: %s\nRollback Error: %s",
-			    error.Message(), rollback_error.Message());
-		}
+		transaction.RollbackFailedCommit(db, error, commit_state);
 		t_lock.lock();
+
+		DUCKDB_LOG(context, TransactionLogType, db, "Rollback (after failed commit)", info.commit_id);
+		checkpoint_decision = CheckpointDecision(error.Message());
 	} else {
 		DUCKDB_LOG(context, TransactionLogType, db, "Commit", info.commit_id);
 		last_commit = info.commit_id;

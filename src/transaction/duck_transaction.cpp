@@ -277,7 +277,7 @@ static void RevertCommitState(unique_ptr<StorageCommitState> &commit_state) noex
 		commit_state->RevertCommit();
 		commit_state.reset();
 	} catch (std::exception &) {
-		// Ignore this error. If we fail to RevertCommit(), just return the original exception
+		// Ignore this error and return the original exception, RollbackFailedCommit() tries to revert it again
 	}
 }
 
@@ -401,6 +401,25 @@ ErrorData DuckTransaction::Rollback() {
 		return ErrorData();
 	} catch (std::exception &ex) {
 		return ErrorData(ex);
+	}
+}
+
+void DuckTransaction::RollbackFailedCommit(AttachedDatabase &db, const ErrorData &commit_error,
+                                           unique_ptr<StorageCommitState> &commit_state) {
+	try {
+		storage->Rollback();
+		undo_buffer.Rollback();
+		if (commit_state) {
+			// the next commit would make the WAL entries of this one durable
+			commit_state->RevertCommit();
+			commit_state.reset();
+		}
+	} catch (std::exception &ex) {
+		// invalidate before building the error, which allocates and can fail as well
+		InvalidateAfterFailedRevert(db, commit_error, &ex);
+		throw FatalException(
+		    "Failed to rollback transaction. Cannot continue operation.\nOriginal Error: %s\nRollback Error: %s",
+		    commit_error.Message(), ErrorData(ex).Message());
 	}
 }
 

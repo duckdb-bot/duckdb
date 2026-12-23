@@ -52,3 +52,38 @@ query I
 SELECT COUNT(*) FROM bigtbl JOIN smalltbl ON (bigtbl.i BETWEEN low AND high AND bigtbl.i IS NOT DISTINCT FROM high - low)
 ----
 2
+
+# a merge join does not support equalities, so inputs above the nested loop threshold use an IE join
+statement ok
+RESET nested_loop_join_threshold
+
+query II
+EXPLAIN
+SELECT COUNT(*) FROM bigtbl JOIN smalltbl ON (bigtbl.i BETWEEN low AND high AND bigtbl.i = high - low)
+----
+physical_plan	<REGEX>:.*IE_JOIN.*
+
+query I
+SELECT COUNT(*) FROM bigtbl JOIN smalltbl ON (bigtbl.i BETWEEN low AND high AND bigtbl.i = high - low)
+----
+2
+
+query I
+SELECT COUNT(*) FROM bigtbl JOIN smalltbl ON (bigtbl.i BETWEEN low AND high AND bigtbl.i IS NOT DISTINCT FROM high - low)
+----
+2
+
+query III
+SELECT COUNT(*), COUNT(bigtbl.i), COUNT(low) FROM bigtbl LEFT JOIN smalltbl ON (bigtbl.i BETWEEN low AND high AND bigtbl.i = high - low)
+----
+1001	1001	2
+
+query III
+SELECT COUNT(*), COUNT(bigtbl.i), COUNT(low) FROM bigtbl RIGHT JOIN smalltbl ON (bigtbl.i BETWEEN low AND high AND bigtbl.i = high - low)
+----
+100	2	100
+
+query III
+SELECT COUNT(*), COUNT(bigtbl.i), COUNT(low) FROM bigtbl FULL JOIN smalltbl ON (bigtbl.i BETWEEN low AND high AND bigtbl.i = high - low)
+----
+1099	1001	100

@@ -49,9 +49,9 @@ SELECT line, csv_line FROM reject_errors;
 ----
 3	abg;5;9
 
-# and with strict_mode off, which drops the value
+# and when values behind the last column are ignored
 query II
-SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_part2.csv'], strict_mode = false)
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_part2.csv'], column_count_mismatch = 'truncate')
 ORDER BY ALL;
 ----
 abc	1
@@ -159,13 +159,13 @@ SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_text_val
 ----
 Could not convert string "x" to 'BIGINT'
 
-# with strict_mode off the rows in front of a quoted line with more values come back as well
+# when values behind the last column are ignored the rows in front of a quoted line with more values come back as well
 statement ok
 COPY (SELECT unnest(['abe;3', 'abf;4', '"ab;g";5;9']) AS line) TO '{TEST_DIR}/wider_quoted_line.csv'
 (HEADER false, QUOTE '', ESCAPE '');
 
 query II
-SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_quoted_line.csv'], strict_mode = false)
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_quoted_line.csv'], column_count_mismatch = 'truncate')
 ORDER BY ALL;
 ----
 ab;g	5

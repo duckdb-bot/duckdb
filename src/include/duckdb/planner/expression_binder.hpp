@@ -41,6 +41,8 @@ class MacroFunction;
 class CatalogEntry;
 class SimpleFunction;
 class HavingBinder;
+struct MacroLambdaSearch;
+struct CommonTableExpressionMacro;
 class ColumnAliasBinder;
 struct QualifiedName;
 class LogicalOperator;
@@ -256,8 +258,9 @@ public:
 	//! Replaces macro parameters in a query node, including the bodies of the macros of its WITH clauses
 	void ReplaceMacroParameters(QueryNode &node, vector<identifier_set_t> &lambda_params);
 	//! Enables special-handling of lambda parameters during macro replacement by tracking them in the lambda_params
-	//! vector.
-	void ReplaceMacroParametersInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params);
+	//! vector. A call in FROM names a table function or a table macro.
+	void ReplaceMacroParametersInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params,
+	                                    bool table_call = false);
 
 	static LogicalType GetExpressionReturnType(const Expression &expr);
 
@@ -276,6 +279,21 @@ public:
 	}
 
 private:
+	//! Whether an arrow that is the argument of a call at this position can be a lambda, by what the call names
+	bool ArrowCanBeLambda(const FunctionExpression &function, idx_t argument_idx, bool table_call,
+	                      MacroLambdaSearch &search);
+	//! Whether a macro that can take the call passes the argument at this position on as a lambda
+	bool MacroTakesLambda(const vector<unique_ptr<MacroFunction>> &macros, const FunctionExpression &function,
+	                      idx_t argument_idx, MacroLambdaSearch &search, bool &takes_call);
+	//! Whether an expression passes a macro parameter on to a place where an arrow can be a lambda
+	bool PassesParameterAsLambda(const ParsedExpression &expr, const Identifier &parameter, bool table_call,
+	                             MacroLambdaSearch &search);
+	bool PassesParameterAsLambda(QueryNode &node, const Identifier &parameter, MacroLambdaSearch &search);
+	//! The argument index at which a lambda function takes its lambda
+	static idx_t LambdaArgumentIndex(const ScalarFunctionCatalogEntry &function);
+
+	//! The WITH clause macros of the queries of the macro bodies that are visited, which are not bound yet
+	vector<reference<const CommonTableExpressionMacro>> macro_body_macros;
 	//! Current stack depth
 	idx_t stack_depth = DConstants::INVALID_INDEX;
 

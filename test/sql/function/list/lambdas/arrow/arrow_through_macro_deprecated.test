@@ -1,0 +1,188 @@
+# name: test/sql/function/list/lambdas/arrow/arrow_through_macro_deprecated.test
+# description: An arrow that a macro passes on as the lambda of a function keeps its parameters
+# group: [arrow]
+
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
+
+statement ok
+CREATE MACRO apply(l, f) AS list_transform(l, f);
+
+statement ok
+CREATE MACRO apply_twice(l, f) AS apply(apply(l, f), f);
+
+# the parameter of the arrow has the name of the parameter of the macro
+statement ok
+CREATE MACRO same_name(x) AS apply([1, 2], x -> x + 1);
+
+statement ok
+CREATE MACRO other_name(x) AS apply_twice([1, 2], y -> y + x);
+
+statement ok
+CREATE MACRO direct(x) AS list_transform([1, 2], x -> x + 1);
+
+query TTT
+SELECT same_name(10), other_name(10), direct(10) FROM (VALUES (100)) t(x);
+----
+[2, 3]	[21, 22]	[2, 3]
+
+# through two macros with the name of the parameter
+statement ok
+CREATE MACRO same_name_twice(x) AS apply_twice([1, 2], x -> x + 1);
+
+# through a subquery, a common table expression and a table macro
+statement ok
+CREATE MACRO sub_apply(l, f) AS (SELECT list_transform(l, f));
+
+statement ok
+CREATE MACRO cte_apply(l, f) AS (WITH c AS (SELECT list_transform(l, f) AS v) SELECT v FROM c);
+
+statement ok
+CREATE MACRO table_apply(l, f) AS TABLE SELECT list_transform(l, f) AS v;
+
+statement ok
+CREATE MACRO from_apply(l, f) AS (SELECT v FROM table_apply(l, f));
+
+statement ok
+CREATE MACRO through_queries(x) AS
+    [sub_apply([1, 2], x -> x + 1), cte_apply([1, 2], x -> x + 1), from_apply([1, 2], x -> x + 1)];
+
+query TT
+SELECT same_name_twice(10), through_queries(10) FROM (VALUES (100)) t(x);
+----
+[3, 4]	[[2, 3], [2, 3], [2, 3]]
+
+# a table macro and a scalar macro with one name
+statement ok
+CREATE MACRO one_name(l, f) AS TABLE SELECT list_transform(l, f) AS v;
+
+statement ok
+CREATE MACRO one_name(v) AS v;
+
+statement ok
+CREATE MACRO in_from(x) AS TABLE SELECT * FROM one_name([1, 2], x -> x + 1);
+
+query T
+SELECT * FROM in_from(10);
+----
+[2, 3]
+
+query T
+WITH MACRO scoped(l, f) AS TABLE (SELECT list_transform(l, f) AS v),
+     MACRO scoped(v) AS v,
+     MACRO scoped_outer(x) AS TABLE (SELECT * FROM scoped([1, 2], x -> x + 1))
+SELECT * FROM scoped_outer(10);
+----
+[2, 3]
+
+# an overload that takes the lambda, by position and by name
+statement ok
+CREATE MACRO choose (v) AS v, (f, l) AS list_transform(l, f);
+
+statement ok
+CREATE MACRO two_arguments(x) AS [choose(x -> x + 1, [1, 2]), choose(l := [1, 2], f := x -> x + 1)];
+
+query T
+SELECT two_arguments(10);
+----
+[[2, 3], [2, 3]]
+
+# a macro of a WITH clause in the body, also when a macro of the catalog has its name
+statement ok
+CREATE MACRO local_apply(l, f) AS l;
+
+query T
+WITH MACRO in_body(x) AS (WITH MACRO local_apply(l, f) AS list_transform(l, f) SELECT local_apply([1, 2], x -> x + 1))
+SELECT in_body(10);
+----
+[2, 3]
+
+# a macro of the catalog that calls a macro of a WITH clause in the body
+statement ok
+CREATE MACRO local_apply_bridge(l, f) AS local_apply(l, f);
+
+query T
+WITH MACRO in_body(x) AS (
+	WITH MACRO local_apply(l, f) AS list_transform(l, f)
+	SELECT local_apply_bridge([1, 2], x -> x + 1))
+SELECT in_body(10);
+----
+[2, 3]
+
+# a macro of the body that calls another macro in two subqueries, of which one takes the lambda
+query T
+WITH MACRO route(l, f) AS (
+	WITH MACRO helper(a, b) AS chosen(a, b)
+	SELECT [(WITH MACRO chosen(a, b) AS a SELECT helper(l, f)),
+	        (WITH MACRO chosen(a, b) AS list_transform(a, b) SELECT helper(l, f))]),
+     MACRO two_scopes(x) AS route([1, 2], x -> x + 1)
+SELECT two_scopes(10);
+----
+[[1, 2], [2, 3]]
+
+query T
+WITH MACRO route(l, f) AS (
+	WITH MACRO helper(a, b) AS chosen(a, b)
+	SELECT [(WITH MACRO chosen(a, b) AS list_transform(a, b) SELECT helper(l, f)),
+	        (WITH MACRO chosen(a, b) AS a SELECT helper(l, f))]),
+     MACRO two_scopes(x) AS route([1, 2], x -> x + 1)
+SELECT two_scopes(10);
+----
+[[2, 3], [1, 2]]
+
+# a macro that is reached again below a WITH clause that declares the macro it calls
+query T
+WITH MACRO hop(l, f) AS selected(l, f),
+     MACRO selected(l, f) AS (
+	WITH MACRO selected(l, f) AS list_transform(l, f)
+	SELECT hop(l, f)),
+     MACRO finite(x) AS hop([1, 2], x -> x + 1)
+SELECT finite(10);
+----
+[2, 3]
+
+# macros of the body that call each other and are never called
+query T
+WITH MACRO route(l, f) AS (
+	WITH MACRO cyc_0(l, f) AS (
+		WITH MACRO noise_0(a, b) AS a
+		SELECT list_value(cyc_1(l, f), cyc_2(l, f), cyc_3(l, f), cyc_4(l, f),
+		                  cyc_5(l, f), cyc_6(l, f), cyc_7(l, f), cyc_8(l, f))),
+	     MACRO cyc_1(l, f) AS (
+		WITH MACRO noise_1(a, b) AS a
+		SELECT list_value(cyc_0(l, f), cyc_2(l, f), cyc_3(l, f), cyc_4(l, f),
+		                  cyc_5(l, f), cyc_6(l, f), cyc_7(l, f), cyc_8(l, f))),
+	     MACRO cyc_2(l, f) AS (
+		WITH MACRO noise_2(a, b) AS a
+		SELECT list_value(cyc_0(l, f), cyc_1(l, f), cyc_3(l, f), cyc_4(l, f),
+		                  cyc_5(l, f), cyc_6(l, f), cyc_7(l, f), cyc_8(l, f))),
+	     MACRO cyc_3(l, f) AS (
+		WITH MACRO noise_3(a, b) AS a
+		SELECT list_value(cyc_0(l, f), cyc_1(l, f), cyc_2(l, f), cyc_4(l, f),
+		                  cyc_5(l, f), cyc_6(l, f), cyc_7(l, f), cyc_8(l, f))),
+	     MACRO cyc_4(l, f) AS (
+		WITH MACRO noise_4(a, b) AS a
+		SELECT list_value(cyc_0(l, f), cyc_1(l, f), cyc_2(l, f), cyc_3(l, f),
+		                  cyc_5(l, f), cyc_6(l, f), cyc_7(l, f), cyc_8(l, f))),
+	     MACRO cyc_5(l, f) AS (
+		WITH MACRO noise_5(a, b) AS a
+		SELECT list_value(cyc_0(l, f), cyc_1(l, f), cyc_2(l, f), cyc_3(l, f),
+		                  cyc_4(l, f), cyc_6(l, f), cyc_7(l, f), cyc_8(l, f))),
+	     MACRO cyc_6(l, f) AS (
+		WITH MACRO noise_6(a, b) AS a
+		SELECT list_value(cyc_0(l, f), cyc_1(l, f), cyc_2(l, f), cyc_3(l, f),
+		                  cyc_4(l, f), cyc_5(l, f), cyc_7(l, f), cyc_8(l, f))),
+	     MACRO cyc_7(l, f) AS (
+		WITH MACRO noise_7(a, b) AS a
+		SELECT list_value(cyc_0(l, f), cyc_1(l, f), cyc_2(l, f), cyc_3(l, f),
+		                  cyc_4(l, f), cyc_5(l, f), cyc_6(l, f), cyc_8(l, f))),
+	     MACRO cyc_8(l, f) AS (
+		WITH MACRO noise_8(a, b) AS a
+		SELECT list_value(cyc_0(l, f), cyc_1(l, f), cyc_2(l, f), cyc_3(l, f),
+		                  cyc_4(l, f), cyc_5(l, f), cyc_6(l, f), cyc_7(l, f))),
+	     MACRO unused() AS cyc_0(l, f)
+	SELECT l),
+     MACRO never_called(x) AS route([1, 2], x -> x + 1)
+SELECT never_called(10);
+----
+[1, 2]

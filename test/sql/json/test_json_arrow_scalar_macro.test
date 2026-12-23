@@ -1,0 +1,142 @@
+# name: test/sql/json/test_json_arrow_scalar_macro.test
+# description: A JSON arrow that a macro passes to a scalar function or to a macro reads the macro parameter
+# group: [json]
+
+require json
+
+statement ok
+CREATE MACRO show_it(v) AS 'value: ' || v::VARCHAR;
+
+statement ok
+CREATE MACRO in_macro(x) AS show_it(x -> 'k');
+
+statement ok
+CREATE MACRO in_function(x) AS json_extract_string(x -> 'k', '$');
+
+statement ok
+CREATE MACRO cast_left(x) AS show_it(x::JSON -> 'k');
+
+query T
+SELECT in_macro(j) FROM (VALUES ('{"k":1}'::JSON)) t(j);
+----
+value: 1
+
+# a column of the calling query with the name of the parameter is not read
+query TTT
+SELECT in_macro(j), in_function(j), cast_left(j) FROM (VALUES ('{"k":1}'::JSON, '{"k":9}'::JSON)) t(j, x);
+----
+value: 1	1	value: 1
+
+# in parentheses, with a path, in a WHERE clause and through two macros
+statement ok
+CREATE MACRO in_parentheses(x) AS show_it((x -> 'k'));
+
+statement ok
+CREATE MACRO with_path(x) AS json_extract_string(x -> '$.k', '$');
+
+statement ok
+CREATE MACRO show_twice(v) AS show_it(v) || ' ' || show_it(v);
+
+statement ok
+CREATE MACRO through_two(x) AS show_twice(x -> 'k');
+
+query TTT
+SELECT in_parentheses(j), with_path(j), through_two(j)
+FROM (VALUES ('{"k":1}'::JSON, '{"k":9}'::JSON)) t(j, x);
+----
+value: 1	1	value: 1 value: 1
+
+query I
+SELECT count(*) FROM (VALUES ('{"k":1}'::JSON, '{"k":9}'::JSON)) t(j, x) WHERE in_function(j) = '1';
+----
+1
+
+# only the overloads that can take the call say what the arrow is
+statement ok
+CREATE MACRO choose (v) AS 'value: ' || v::VARCHAR, (f, l) AS list_transform(l, f);
+
+statement ok
+CREATE MACRO one_argument(x) AS choose(x -> 'k');
+
+query T
+SELECT one_argument(j) FROM (VALUES ('{"k":1}'::JSON, '{"k":9}'::JSON)) t(j, x);
+----
+value: 1
+
+# a table function and a table macro that take the arrow as a value
+statement ok
+CREATE MACRO each_value(x) AS (SELECT value FROM json_each(x -> 'k'));
+
+statement ok
+CREATE MACRO show_table(v) AS TABLE SELECT 'value: ' || v::VARCHAR AS shown;
+
+statement ok
+CREATE MACRO in_table_macro(x) AS (SELECT shown FROM show_table(x -> 'k'));
+
+query TT
+SELECT each_value(j), in_table_macro(j) FROM (VALUES ('{"k":[1]}'::JSON, '{"k":[9]}'::JSON)) t(j, x);
+----
+1	value: [1]
+
+# a macro of a WITH clause in the body, also when a macro of the catalog has its name
+statement ok
+CREATE MACRO show_local(l, f) AS list_transform(l, f);
+
+query T
+WITH MACRO local_macro(x) AS (WITH MACRO show_local(v) AS 'value: ' || v::VARCHAR SELECT show_local(x -> 'k'))
+SELECT local_macro(j) FROM (VALUES ('{"k":1}'::JSON, '{"k":9}'::JSON)) t(j, x);
+----
+value: 1
+
+# an arrow inside the argument of a macro that passes it to a lambda function
+statement ok
+CREATE MACRO reduce_from(l, i) AS list_reduce(l, lambda acc, e: acc + e, i);
+
+statement ok
+CREATE MACRO reduce_from_field(v) AS reduce_from([1, 2], (v -> 'a')::INTEGER);
+
+query I
+SELECT reduce_from_field(JSON '{"a":10}') FROM (SELECT JSON '{"a":2}' AS v);
+----
+13
+
+# a lambda that a macro passes on stays a lambda
+statement ok
+CREATE MACRO apply(l, f) AS list_transform(l, f);
+
+statement ok
+CREATE MACRO keyword(x) AS apply([1, 2], lambda x: x + 1);
+
+statement ok
+CREATE MACRO keyword_other(x) AS apply([1, 2], lambda y: y + x);
+
+query TT
+SELECT keyword(10), keyword_other(10) FROM (VALUES (100)) t(x);
+----
+[2, 3]	[11, 12]
+
+# macros that call themselves or each other fail as they do without an arrow
+statement ok
+CREATE MACRO again(l, f) AS l;
+
+statement ok
+CREATE OR REPLACE MACRO again(l, f) AS again(l, f);
+
+statement error
+WITH MACRO use_again(x) AS again([1], x -> 'k') SELECT use_again(j) FROM (VALUES ('{"k":1}'::JSON)) t(j);
+----
+Max expression depth limit
+
+statement ok
+CREATE MACRO loop_a(l, f) AS l;
+
+statement ok
+CREATE MACRO loop_b(l, f) AS loop_a(l, f);
+
+statement ok
+CREATE OR REPLACE MACRO loop_a(l, f) AS loop_b(l, f);
+
+statement error
+WITH MACRO use_loop(x) AS loop_a([1], x -> 'k') SELECT use_loop(j) FROM (VALUES ('{"k":1}'::JSON)) t(j);
+----
+Max expression depth limit

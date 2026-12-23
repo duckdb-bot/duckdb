@@ -542,23 +542,21 @@ bool CommitState::RefusesCatalogEntry(CatalogEntry &old_entry) {
 }
 
 bool CommitState::RefusesEntry(UndoFlags type, data_ptr_t data) {
-	optional_ptr<DuckTableEntry> table;
 	switch (type) {
 	case UndoFlags::CATALOG_ENTRY:
 		return RefusesCatalogEntry(*Load<CatalogEntry *>(data));
 	case UndoFlags::INSERT_TUPLE:
-		table = reinterpret_cast<AppendInfo *>(data)->table;
-		break;
+		VerifyTableNotModified(*reinterpret_cast<AppendInfo *>(data)->table, transaction.GetTransactionId());
+		return false;
 	case UndoFlags::DELETE_TUPLE:
-		table = reinterpret_cast<DeleteInfo *>(data)->table;
-		break;
+		VerifyTableNotModified(*reinterpret_cast<DeleteInfo *>(data)->table, transaction.GetTransactionId());
+		return false;
 	case UndoFlags::UPDATE_TUPLE:
-		table = reinterpret_cast<UpdateInfo *>(data)->table;
-		break;
+		VerifyTableNotModified(*reinterpret_cast<UpdateInfo *>(data)->table, transaction.GetTransactionId());
+		return false;
 	default:
 		return false;
 	}
-	return table->HasParent() && table->Parent().timestamp != transaction.GetTransactionId();
 }
 
 bool CommitState::MeasureEntry(UndoFlags type, data_ptr_t data) {

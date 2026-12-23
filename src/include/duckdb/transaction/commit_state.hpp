@@ -121,12 +121,13 @@ public:
 
 public:
 	//! Notes what the commit of the entry may read of the indexes on disk. Called for the entries in their order
-	//! before LoadsFirst. Returns false for an entry that the commit refuses, behind which it commits nothing
+	//! before LoadsFirst. Returns false for a catalog entry that the commit refuses, behind which it commits nothing.
+	//! Throws the conflict of the commit for rows of a table that another transaction changed
 	bool MeasureEntry(UndoFlags type, data_ptr_t data);
 	//! Whether what the entries may read of the indexes on disk may not fit into memory together
 	bool LoadsFirst();
 	//! Loads what the commit of the entry reads of the indexes on disk. Called for the entries in their order before
-	//! the first one is committed, so that a failure leaves nothing to revert. Returns what MeasureEntry returns
+	//! the first one is committed, so that a failure leaves nothing to revert. Returns and throws like MeasureEntry
 	bool LoadEntry(UndoFlags type, data_ptr_t data);
 	void CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &info);
 	void RevertCommit(UndoFlags type, data_ptr_t data);
@@ -136,8 +137,9 @@ public:
 
 private:
 	void CommitEntryDrop(CatalogEntry &entry, data_ptr_t extra_data, CommitInfo &info);
-	//! Whether the commit refuses the entry because another transaction changed its table or, for a catalog entry,
-	//! reverted its table or made something that depends on what the entry drops or alters
+	//! Whether the commit refuses a catalog entry because another transaction reverted its table or made something
+	//! that depends on what the entry drops or alters. Throws for rows of a table that another transaction changed.
+	//! That one can roll back before the commit gets to the entry, so this conflict is not left to the commit
 	bool RefusesEntry(UndoFlags type, data_ptr_t data);
 	bool RefusesCatalogEntry(CatalogEntry &old_entry);
 	//! Returns true if the deleted rows stay in deleted_rows_in_use until cleanup

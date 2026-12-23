@@ -54,6 +54,10 @@ static T CAPIGetValue(duckdb_value val) {
 	auto &v = UnwrapValue(val);
 	auto cast = v.DefaultTryCastAs(TYPE_ID);
 	if (!cast) {
+		if (duckdb::LogicalType(TYPE_ID).IsTemporal()) {
+			// NullValue is 0 for these types
+			return duckdb::Value::MinimumValue(TYPE_ID).GetValue<T>();
+		}
 		return duckdb::NullValue<T>();
 	}
 	return cast->template GetValue<T>();

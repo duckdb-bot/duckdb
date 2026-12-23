@@ -229,7 +229,7 @@ public:
 	virtual string GetConstraintViolationMessage(VerifyExistenceType verify_type, idx_t failed_index,
 	                                             DataChunk &input) const DUCKDB_EXCLUDES(lock) = 0;
 
-	//! Replay index insert and delete operations buffered during WAL replay, with the context of the bind.
+	//! Replay index insert and delete operations buffered during WAL replay, with the context of the operation.
 	//! table_types has the physical types of the table in the order they appear, not logical (no generated columns).
 	//! mapped_column_ids maps each buffered data column to its physical table column.
 	void ApplyBufferedReplays(Context &context, const vector<LogicalType> &table_types,

@@ -25,29 +25,6 @@ public:
 	vector<string> log_types_to_set;
 };
 
-//! File logging requires a path. Reject switching to file storage without one before mutating any state, so the
-//! active storage is preserved instead of becoming a path-less storage that throws on every later flush (end-of-query
-//! and shutdown included).
-static void VerifyFileStoragePath(LogManager &log_manager, const string &storage,
-                                  const case_insensitive_map_t<Value> &storage_config) {
-	if (StringUtil::Lower(storage) != LogConfig::FILE_STORAGE_NAME) {
-		return;
-	}
-	auto current_storage = StringUtil::Lower(log_manager.GetConfig().storage);
-	// Already-active file storage keeps its existing path, only a fresh switch is guarded.
-	if (current_storage == LogConfig::FILE_STORAGE_NAME) {
-		return;
-	}
-	auto path_entry = storage_config.find("path");
-	bool has_usable_path =
-	    path_entry != storage_config.end() && !path_entry->second.IsNull() && !path_entry->second.ToString().empty();
-	if (!has_usable_path) {
-		throw InvalidInputException(
-		    "Cannot enable 'file' log storage without a valid path. Provide one via storage_path, "
-		    "e.g. CALL enable_logging(storage='file', storage_path='mylog.csv');");
-	}
-}
-
 static void EnableLogging(ClientContext &context, TableFunctionInput &data, DataChunk &output) {
 	auto bind_data = data.bind_data->Cast<EnableLoggingBindData>();
 
@@ -67,29 +44,8 @@ static void EnableLogging(ClientContext &context, TableFunctionInput &data, Data
 		                   "For more info see https://duckdb.org/docs/current/operations_manual/logging/overview.")
 	}
 
-	// a prepared call can run after the storage it was bound against changed
-	VerifyFileStoragePath(log_manager, bind_data.config.storage, bind_data.storage_config);
-
-	// Apply the config generated from the input - restoring the previous config if that fails part-way
-	auto previous = log_manager.GetConfigAndSink();
-	try {
-		log_manager.SetConfig(*context.db, bind_data.config);
-
-		if (bind_data.log_types_to_set.empty()) {
-			log_manager.SetEnableLogging(true);
-			log_manager.SetLogMode(LogMode::LEVEL_ONLY);
-		} else {
-			log_manager.SetEnableStructuredLoggers(bind_data.log_types_to_set);
-		}
-
-		if (!bind_data.storage_config.empty()) {
-			log_manager.UpdateLogSinkConfig(*context.db, bind_data.storage_config);
-		}
-	} catch (...) {
-		// the previous sink itself, as a new one of its kind would lack its storage config
-		log_manager.RestoreConfig(previous.first, std::move(previous.second));
-		throw;
-	}
+	// other connections log meanwhile, so the manager applies the whole call under its lock
+	log_manager.EnableLogging(*context.db, bind_data.config, bind_data.log_types_to_set, bind_data.storage_config);
 }
 
 //! Log types are registered by extensions when they are loaded, so an unknown type may just belong to an extension
@@ -160,7 +116,8 @@ static unique_ptr<FunctionData> BindEnableLogging(ClientContext &context, TableF
 		}
 	}
 
-	VerifyFileStoragePath(context.db->GetLogManager(), result->config.storage, result->storage_config);
+	// File logging requires a path, so a switch to file storage without one is refused before anything changes
+	context.db->GetLogManager().VerifyFileSinkPath(result->config.storage, result->storage_config);
 
 	// Process positional params
 	if (!input.inputs.empty()) {

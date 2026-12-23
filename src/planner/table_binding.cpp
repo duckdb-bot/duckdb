@@ -363,6 +363,38 @@ unique_ptr<ParsedExpression> DummyBinding::ParamToArg(const ColumnRefExpression 
 	return arg;
 }
 
+bool DummyBinding::IsParameter(const ColumnRefExpression &colref) {
+	// a name with another qualifier is a column of a table
+	return HasMatchingBinding(colref.GetColumnName()) &&
+	       (!colref.IsQualified() || colref.ColumnNames()[0] == GetAlias());
+}
+
+bool DummyBinding::IsReferencedBy(const ParsedExpression &expr) {
+	bool has_parameter = false;
+	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
+	    expr, [&](const ColumnRefExpression &colref) { has_parameter = has_parameter || IsParameter(colref); });
+	return has_parameter;
+}
+
+bool DummyBinding::HasUntypedParameter(const ParsedExpression &expr) {
+	bool has_untyped_parameter = false;
+	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(expr, [&](const ColumnRefExpression &colref) {
+		column_t column_index;
+		if (IsParameter(colref) && TryGetBindingIndex(colref.GetColumnName(), column_index) &&
+		    types[column_index].id() == LogicalTypeId::UNKNOWN) {
+			has_untyped_parameter = true;
+		}
+	});
+	return has_untyped_parameter;
+}
+
+bool DummyBinding::IsConstantWithArguments(const ParsedExpression &expr) {
+	bool has_column = false;
+	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
+	    expr, [&](const ColumnRefExpression &colref) { has_column = has_column || !IsParameter(colref); });
+	return !has_column && IsReferencedBy(expr);
+}
+
 CTEBinding::CTEBinding(BindingAlias alias, vector<LogicalType> types, vector<Identifier> names, TableIndex index,
                        CTEType cte_type)
     : Binding(BindingType::CTE, std::move(alias), std::move(types), std::move(names), index), cte_type(cte_type),

@@ -301,6 +301,23 @@ FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
 ----
 row pattern navigations cannot reference lambda parameters
 
+# a lambda inside the aggregate or the navigation cannot read it either
+statement error
+FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
+    ORDER BY rn
+    MEASURES count(*) AS r PATTERN (Y+)
+ DEFINE Y AS list_transform([1], lambda x: min(list_transform(Y.l, lambda y: y + x))[1])[1] > 0)
+----
+aggregate functions cannot reference lambda parameters
+
+statement error
+FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
+    ORDER BY rn
+    MEASURES count(*) AS r PATTERN (Y+)
+ DEFINE Y AS list_transform([1], lambda x: FIRST(list_transform(Y.l, lambda y: y + x))[1])[1] > 0)
+----
+row pattern navigations cannot reference lambda parameters
+
 # a view over such a condition is refused where it is created
 statement error
 CREATE VIEW refused_view AS FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
@@ -315,6 +332,6 @@ query I
 FROM (VALUES (10, [1, 2]), (20, [3])) t(rn, l) MATCH_RECOGNIZE (
     ORDER BY rn
     MEASURES count(*) AS r PATTERN (Y+)
- DEFINE Y AS list_transform([1], lambda x: x + min(Y.rn))[1] = 11 AND list_transform([1], lambda x: x + FIRST(Y.rn))[1] = 11)
+ DEFINE Y AS list_transform([1], lambda x: x + min(Y.rn))[1] = 11 AND list_transform([1], lambda x: FIRST(Y.rn) + x)[1] = 11)
 ----
 2

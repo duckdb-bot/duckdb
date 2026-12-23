@@ -21,6 +21,7 @@
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -466,6 +467,12 @@ void Binder::BindModifiers(BoundQueryNode &result, TableIndex table_index, const
 					// PushCollation below then routes ordering through the VARIANT comparator) to verify it
 					// produces the same ordering as the regular comparison. We do this on the *bound*
 					// expression so alias / positional / GROUP BY ALL resolution is unaffected.
+					// VARIANT does not carry the collations of strings, so they are applied before the cast.
+					auto collated_type = CollationBinding::GetCollatedType(context, expr->GetReturnType(),
+					                                                       CollationType::ALL_COLLATIONS);
+					if (CollationBinding::HasCollation(collated_type)) {
+						ExpressionBinder::PushCollation(context, expr, expr->GetReturnType());
+					}
 					order_node.expression = BoundCastExpression::AddCastToType(
 					    context, std::move(order_node.expression), LogicalType::VARIANT());
 				}

@@ -10,25 +10,6 @@
       ]
     },
     {
-      "reason": "VARIANT does not carry the VARCHAR collation, so ORDER BY on collated strings orders by the raw (binary) value instead of the collation.",
-      "paths": [
-        "test/sql/attach/attach_icu_collation.test",
-        "test/sql/collate/icu_collation_propagation.test",
-        "test/sql/collate/test_collate_accent_insensitive.test",
-        "test/sql/collate/test_collate_case_insensitive.test",
-        "test/sql/collate/test_collate_expression.test",
-        "test/sql/collate/test_collate_orderby_column_number.test",
-        "test/sql/collate/test_collation_propagation.test",
-        "test/sql/collate/test_default_collations.test",
-        "test/sql/collate/test_icu_collate.test",
-        "test/sql/settings/setting_collation.test",
-        "test/sql/storage/icu_collation.test",
-        "test/sql/types/struct/unnest_struct_mix.test",
-        "test/sql/order/order_by_collate_alias_struct_unnest.test",
-        "test/sql/order/order_by_positional_struct_unnest.test"
-      ]
-    },
-    {
       "reason": "UNION values order by tag first and then by value natively, but a UNION cast to VARIANT keeps only the active member value, so VARIANT orders by value regardless of tag.",
       "paths": [
         "test/sql/index/art/types/test_art_union.test",

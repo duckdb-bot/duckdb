@@ -1,0 +1,92 @@
+# name: test/sql/order/order_verification_variant_collation.test
+# description: Ordering by VARIANT with debug_order_verification keeps the collations of strings
+# group: [order]
+
+statement ok
+SET debug_order_verification='variant'
+
+statement ok
+CREATE TABLE words (id INTEGER, s VARCHAR COLLATE NOCASE)
+
+statement ok
+INSERT INTO words VALUES (1, 'b'), (2, 'A'), (3, 'C'), (4, 'a'), (5, NULL), (6, 'B')
+
+query IT
+SELECT id, s FROM words ORDER BY s, id
+----
+2	A
+4	a
+1	b
+6	B
+3	C
+5	NULL
+
+query IT
+SELECT id, s FROM words ORDER BY s DESC NULLS FIRST, id LIMIT 4
+----
+5	NULL
+3	C
+1	b
+6	B
+
+# a string without a collation is ordered by its bytes
+query IT
+SELECT id, s FROM words ORDER BY s COLLATE C, id
+----
+2	A
+6	B
+3	C
+4	a
+1	b
+5	NULL
+
+# collations in the ORDER BY can be combined
+query T
+SELECT s FROM (VALUES ('Mühleisen'), ('mark'), ('Muhleisen'), ('hannes')) t(s) ORDER BY s COLLATE NOCASE.NOACCENT, s
+----
+hannes
+mark
+Muhleisen
+Mühleisen
+
+# strings in nested types
+query IT
+SELECT id, {'s': s, 't': TIMETZ '12:00:00+01'} AS v FROM words ORDER BY v, id
+----
+2	{'s': A, 't': '12:00:00+01'}
+4	{'s': a, 't': '12:00:00+01'}
+1	{'s': b, 't': '12:00:00+01'}
+6	{'s': B, 't': '12:00:00+01'}
+3	{'s': C, 't': '12:00:00+01'}
+5	{'s': NULL, 't': '12:00:00+01'}
+
+query IT
+SELECT id, [s, 'x'] AS v FROM words ORDER BY v, id
+----
+2	[A, x]
+4	[a, x]
+1	[b, x]
+6	[B, x]
+3	[C, x]
+5	[NULL, x]
+
+# the first row of every collated group
+query TI
+SELECT DISTINCT ON (s) lower(s), id FROM words ORDER BY s, id
+----
+a	2
+b	1
+c	3
+NULL	5
+
+# the default collation
+statement ok
+SET default_collation='NOCASE'
+
+query T
+SELECT s FROM (VALUES ('b'), ('A'), ('C'), ('a')) t(s) ORDER BY s, s COLLATE C
+----
+A
+a
+b
+C

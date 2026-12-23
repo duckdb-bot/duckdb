@@ -1453,6 +1453,9 @@ FilterResult FilterCombiner::AddBoundComparisonFilter(Expression &expr) {
 				return FilterResult::UNSATISFIABLE;
 			}
 		}
+		// the right bucket is part of the left one now, as a bucket of its own it would generate its filters twice
+		equivalence_map.erase(right_equivalence_set);
+		constant_values.erase(right_equivalence_set);
 	}
 	return FilterResult::SUCCESS;
 }

@@ -1,0 +1,209 @@
+# name: test/sql/aggregate/aggregate_state_export/nested_state_order.test
+# description: Exported states of intervals, times, bit strings and variants sort as they compare
+# group: [aggregate_state_export]
+
+statement ok
+CREATE TABLE src(k INTEGER, v INTERVAL);
+
+statement ok
+INSERT INTO src VALUES
+	(1, INTERVAL 45 DAY), (2, INTERVAL 1 MONTH), (3, INTERVAL 30 DAY),
+	(4, INTERVAL 31 DAY), (5, INTERVAL '1 month 1 day'), (6, INTERVAL 720 HOUR);
+
+statement ok
+CREATE TEMP TABLE states AS SELECT k, first(v) EXPORT_STATE AS s FROM src GROUP BY k;
+
+query I
+SELECT k FROM states ORDER BY s, k;
+----
+2
+3
+6
+4
+5
+1
+
+query I
+SELECT k FROM states ORDER BY s DESC, k LIMIT 3;
+----
+1
+4
+5
+
+query II
+SELECT k, dense_rank() OVER (ORDER BY s) FROM states ORDER BY ALL;
+----
+1	3
+2	1
+3	1
+4	2
+5	2
+6	1
+
+query II
+SELECT k, count(*) OVER (PARTITION BY s) FROM states ORDER BY ALL;
+----
+1	1
+2	3
+3	3
+4	2
+5	2
+6	3
+
+query II
+SELECT finalize(min(s)) = INTERVAL 1 MONTH, finalize(max(s)) FROM states;
+----
+true	45 days
+
+query I
+SELECT list_transform(list_sort(list(s)), lambda x: finalize(x) + DATE '2025-01-01' < DATE '2025-02-05') FROM states;
+----
+[true, true, true, true, true, false]
+
+query I rowsort
+SELECT string_agg(k, ',' ORDER BY k) FROM states GROUP BY s;
+----
+1
+2,3,6
+4,5
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT s FROM states);
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT s FROM states UNION SELECT s FROM states);
+----
+3
+
+# every join algorithm finds the same pairs
+
+foreach threshold 0 100
+
+statement ok
+SET nested_loop_join_threshold = {threshold};
+
+statement ok
+SET merge_join_threshold = {threshold};
+
+query I
+SELECT count(*) FROM states a JOIN states b ON a.s < b.s;
+----
+11
+
+query I
+SELECT count(*) FROM states a JOIN states b ON a.s >= b.s;
+----
+25
+
+query I
+SELECT count(*) FROM states a JOIN states b ON a.s = b.s;
+----
+14
+
+query I
+SELECT count(*) FROM states a JOIN states b ON a.s < b.s AND a.k < b.k;
+----
+4
+
+endloop
+
+statement ok
+RESET nested_loop_join_threshold;
+
+statement ok
+RESET merge_join_threshold;
+
+# the rank of a state is the number of smaller states
+
+foreach aggregate last(v) any_value(v) avg(v) list(v) median(v) min(v) max(v) min(v,2) quantile_disc(v,0.5)
+
+query I
+WITH states AS MATERIALIZED (SELECT k, {aggregate} EXPORT_STATE AS s FROM src GROUP BY k)
+SELECT count(*) FROM (SELECT s, rank() OVER (ORDER BY s) AS r FROM states) a
+WHERE r <> 1 + (SELECT count(*) FROM states b WHERE b.s < a.s);
+----
+0
+
+endloop
+
+query I
+WITH states AS MATERIALIZED (SELECT k, list(v ORDER BY v) EXPORT_STATE AS s FROM src GROUP BY k)
+SELECT count(*) FROM (SELECT s, rank() OVER (ORDER BY s) AS r FROM states) a
+WHERE r <> 1 + (SELECT count(*) FROM states b WHERE b.s < a.s);
+----
+0
+
+# a state of states, also of states that hold a single value
+
+foreach inner first(v) min(v)
+
+statement ok
+CREATE OR REPLACE TEMP TABLE outer_states AS
+SELECT k, first(s) EXPORT_STATE AS s FROM (SELECT k, {inner} EXPORT_STATE AS s FROM src GROUP BY k) GROUP BY k;
+
+query I
+SELECT string_agg(k, ',' ORDER BY s, k) FROM outer_states;
+----
+2,3,6,4,5,1
+
+endloop
+
+# states inside other values
+
+query III
+SELECT string_agg(k, ',' ORDER BY {'s': s}, k), string_agg(k, ',' ORDER BY [s], k), string_agg(k, ',' ORDER BY array_value(s), k) FROM states;
+----
+2,3,6,4,5,1	2,3,6,4,5,1	2,3,6,4,5,1
+
+# a state can also be built from the stored form of the states it compares
+
+query II
+SELECT finalize(finalize(m)), finalize(finalize(combine(m, m)))
+FROM (SELECT to_aggregate_state(s, 'min', [get_type(s)]) AS m FROM states WHERE k = 1);
+----
+45 days	45 days
+
+# states of other types that are not compared by their stored form sort like their values
+
+statement ok
+CREATE TEMP TABLE others AS
+SELECT k, first(bits) EXPORT_STATE AS bits, bit_or(bits) EXPORT_STATE AS single, first(times) EXPORT_STATE AS times, first(variants) EXPORT_STATE AS variants, first(nested) EXPORT_STATE AS nested
+FROM (VALUES
+	(1, '0101'::BIT, '12:00:00+00'::TIMETZ, 1::TINYINT::VARIANT, {'l': [INTERVAL 45 DAY]}),
+	(2, '00101'::BIT, '13:00:00+01'::TIMETZ, 1::BIGINT::VARIANT, {'l': [INTERVAL 1 MONTH]}),
+	(3, '1'::BIT, '11:30:00-05'::TIMETZ, 2.5::VARIANT, {'l': [INTERVAL 30 DAY]}),
+	(4, NULL, NULL, NULL, NULL)
+) t(k, bits, times, variants, nested) GROUP BY k;
+
+foreach state bits single times variants nested
+
+query I
+SELECT count(*) FROM (
+	SELECT rank() OVER (ORDER BY {state}) AS state_rank, rank() OVER (ORDER BY finalize({state})) AS value_rank FROM others
+) WHERE state_rank <> value_rank;
+----
+0
+
+endloop
+
+# the strings of a state take no collation
+
+statement ok
+CREATE TEMP TABLE words AS
+SELECT w, first(w COLLATE nocase) EXPORT_STATE AS s, string_agg(w, ',') EXPORT_STATE AS single, first({'w': w, 'v': INTERVAL 1 DAY}) EXPORT_STATE AS nested
+FROM (VALUES ('a'), ('A')) t(w) GROUP BY w;
+
+statement ok
+SET default_collation = 'nocase';
+
+query III
+SELECT count(DISTINCT s), count(DISTINCT single), count(DISTINCT nested) FROM words;
+----
+2	2	2
+
+query II
+SELECT finalize(min(s)) COLLATE c = 'A', finalize(min(nested)).w COLLATE c = 'A' FROM words;
+----
+true	true

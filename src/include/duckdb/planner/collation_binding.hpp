@@ -79,6 +79,8 @@ public:
 	DUCKDB_API void RegisterCollation(CollationCallback callback);
 	DUCKDB_API bool PushCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,
 	                              CollationType type) const;
+	//! Whether a part of the type requires a collation, decided from the type without binding anything
+	DUCKDB_API bool RequiresCollation(ClientContext &context, const LogicalType &sql_type, CollationType type) const;
 	//! The expression that PushCollation with the given type turned into "collated", or nullptr
 	DUCKDB_API optional_ptr<const Expression> GetCollationSource(ClientContext &context, const Expression &collated,
 	                                                             const LogicalType &sql_type) const;

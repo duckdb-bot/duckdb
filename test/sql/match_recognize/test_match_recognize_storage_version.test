@@ -40,7 +40,7 @@ CREATE TRIGGER tr AFTER INSERT ON old_db.t INSERT INTO old_db.log
 ----
 MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
 
-# the clause is found below a subquery, a CTE, a join, a set operation and the input of another clause
+# the clause is found below a subquery, a CTE, a join, a set operation and a pivot
 statement error
 CREATE VIEW old_db.v AS SELECT x FROM old_db.t WHERE x IN (
     SELECT s FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10)
@@ -65,6 +65,13 @@ MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 
 statement error
 CREATE VIEW old_db.v AS SELECT x FROM old_db.t UNION ALL
     SELECT s FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+statement error
+CREATE VIEW old_db.v AS SELECT * FROM (
+    FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10)
+) PIVOT (count(*) FOR s IN (10, 60));
 ----
 MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
 
@@ -156,6 +163,17 @@ MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 
 
 statement error
 CREATE OR REPLACE TRIGGER plain_tr AFTER INSERT ON old_db.fired INSERT INTO old_db.log
+    SELECT count(*) FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10);
+----
+MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher
+
+# IF NOT EXISTS keeps a trigger that exists as well, and a new one is refused
+statement ok
+CREATE TRIGGER IF NOT EXISTS plain_tr AFTER INSERT ON old_db.fired INSERT INTO old_db.log
+    SELECT count(*) FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10);
+
+statement error
+CREATE TRIGGER IF NOT EXISTS other_tr AFTER INSERT ON old_db.fired INSERT INTO old_db.log
     SELECT count(*) FROM old_db.t MATCH_RECOGNIZE (ORDER BY x MEASURES sum(x) AS s PATTERN (A B+) DEFINE B AS x > 10);
 ----
 MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher

@@ -1567,18 +1567,16 @@ TEST_CASE("A prepared DROP or ALTER with IF EXISTS leaves a table alone that app
 	Connection other(db);
 	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db2 (TYPE lookup_miss)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db2.main.written (i INTEGER)"));
-
-	// no name leads anywhere when the statements are prepared, and nothing binds them again behind the USE
-	auto alter = con.Prepare("ALTER TABLE IF EXISTS added_late ADD PRIMARY KEY (i)");
-	auto drop = con.Prepare("DROP TABLE IF EXISTS kept_late");
-	REQUIRE(!alter->HasError());
-	REQUIRE(!drop->HasError());
 	REQUIRE_NO_FAIL(con.Query("USE db2"));
 
 	// a second connection shares the transaction and has written to the database
 	REQUIRE_NO_FAIL(con.Query("BEGIN"));
 	REQUIRE_NO_FAIL(other.Query("JOIN TRANSACTION '" + ShareTransaction(con) + "'"));
 	REQUIRE_NO_FAIL(other.Query("INSERT INTO db2.main.written VALUES (1)"));
+
+	// the name leads nowhere when the statement is prepared, and no change binds it again before it runs
+	auto alter = con.Prepare("ALTER TABLE IF EXISTS added_late ADD PRIMARY KEY (i)");
+	REQUIRE(!alter->HasError());
 
 	// the other connection creates the table right behind the one lookup of the operator, which has found nothing
 	auto &catalog = Catalog::GetCatalog(*con.context, "db2").Cast<LookupMissCatalog>();
@@ -1589,6 +1587,9 @@ TEST_CASE("A prepared DROP or ALTER with IF EXISTS leaves a table alone that app
 	REQUIRE_NO_FAIL(alter->Execute());
 	REQUIRE(catalog.lookups == 1);
 
+	// the new table changed the catalog, so the drop is prepared behind it
+	auto drop = con.Prepare("DROP TABLE IF EXISTS kept_late");
+	REQUIRE(!drop->HasError());
 	catalog.lookups = 0;
 	catalog.watched_name = "kept_late";
 	catalog.after_miss = [&]() {

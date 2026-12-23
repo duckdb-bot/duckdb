@@ -625,30 +625,19 @@ TEST_CASE("A prepared DROP or ALTER with IF EXISTS that finds its table after US
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db2"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db4"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db2.main.t1 (c1 VARCHAR)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db2.main.t2 (c1 VARCHAR)"));
-	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA db2.s2"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db2.s2.t3 (c1 VARCHAR)"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db2.s2.t4 (c1 VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'db2,db4'"));
+	REQUIRE_NO_FAIL(con.Query("DETACH db4"));
 
-	// no name leads anywhere when the statements are prepared, so they are bound to change nothing
+	// the lookup of the binder ends at the detached database, so the statements are bound to change nothing
 	auto alter = con.Prepare("ALTER TABLE IF EXISTS t1 ADD PRIMARY KEY (c1)");
 	auto drop = con.Prepare("DROP TABLE IF EXISTS t2");
-	// the same for names with their database, which the default schema of that database does not have
-	auto alter_in_database = con.Prepare("ALTER TABLE IF EXISTS db2.t3 ADD COLUMN c2 INTEGER");
-	auto drop_in_database = con.Prepare("DROP TABLE IF EXISTS db2.t4");
 	REQUIRE(!alter->HasError());
 	REQUIRE(!drop->HasError());
-	REQUIRE(!alter_in_database->HasError());
-	REQUIRE(!drop_in_database->HasError());
-	REQUIRE_NO_FAIL(alter->Execute());
-	REQUIRE_NO_FAIL(drop->Execute());
-	REQUIRE_NO_FAIL(alter_in_database->Execute());
-	REQUIRE_NO_FAIL(drop_in_database->Execute());
 
-	// USE changes no catalog version, so the statements are not bound again. The new default database has the
-	// tables, and the statements refuse to change what they were not bound for
-	REQUIRE_NO_FAIL(con.Query("USE db2"));
+	// the default database has the tables, and the statements refuse to change what they were not bound for
 	auto result = alter->Execute();
 	REQUIRE(result->HasError());
 	REQUIRE(StringUtil::Contains(result->GetError(), "was not found when the statement was bound"));
@@ -657,38 +646,26 @@ TEST_CASE("A prepared DROP or ALTER with IF EXISTS that finds its table after US
 	REQUIRE(StringUtil::Contains(result->GetError(), "was not found when the statement was bound"));
 	// the same in a transaction that wrote to that database before
 	REQUIRE_NO_FAIL(con.Query("BEGIN"));
-	REQUIRE_NO_FAIL(con.Query("INSERT INTO t2 VALUES ('a')"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO db2.main.t2 VALUES ('a')"));
 	result = alter->Execute();
 	REQUIRE(result->HasError());
 	REQUIRE(StringUtil::Contains(result->GetError(), "was not found when the statement was bound"));
 	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
-	// and with the schema of the tables as the default one, for the names with their database
-	REQUIRE_NO_FAIL(con.Query("USE db2.s2"));
-	result = alter_in_database->Execute();
-	REQUIRE(result->HasError());
-	REQUIRE(StringUtil::Contains(result->GetError(), "was not found when the statement was bound"));
-	result = drop_in_database->Execute();
-	REQUIRE(result->HasError());
-	REQUIRE(StringUtil::Contains(result->GetError(), "was not found when the statement was bound"));
 
-	result = con.Query("SELECT table_name, column_count FROM duckdb_tables() WHERE database_name = 'db2' ORDER BY 1");
-	REQUIRE(CHECK_COLUMN(result, 0, {"t1", "t2", "t3", "t4"}));
-	REQUIRE(CHECK_COLUMN(result, 1, {1, 1, 1, 1}));
+	// USE leaves the detached database out of the search path. Nothing was changed until here
+	REQUIRE_NO_FAIL(con.Query("USE db2"));
+	result = con.Query("SELECT table_name FROM duckdb_tables() WHERE database_name = 'db2' ORDER BY 1");
+	REQUIRE(CHECK_COLUMN(result, 0, {"t1", "t2"}));
 	result = con.Query("SELECT count(*) FROM duckdb_constraints() WHERE database_name = 'db2'");
 	REQUIRE(CHECK_COLUMN(result, 0, {0}));
-	result = con.Query("SELECT count(*) FROM db2.main.t2");
-	REQUIRE(CHECK_COLUMN(result, 0, {0}));
 
-	// prepared again, they find the tables and change them
-	REQUIRE_NO_FAIL(con.Query("USE db2"));
-	alter = con.Prepare("ALTER TABLE IF EXISTS t1 ADD PRIMARY KEY (c1)");
-	drop = con.Prepare("DROP TABLE IF EXISTS t2");
+	// the search path changed, so the statements are bound again. They find the tables and change them
 	REQUIRE_NO_FAIL(alter->Execute());
 	REQUIRE_NO_FAIL(drop->Execute());
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO t1 VALUES ('a')"));
 	REQUIRE_FAIL(con.Query("INSERT INTO t1 VALUES ('a')"));
 	result = con.Query("SELECT table_name FROM duckdb_tables() WHERE database_name = 'db2' ORDER BY 1");
-	REQUIRE(CHECK_COLUMN(result, 0, {"t1", "t3", "t4"}));
+	REQUIRE(CHECK_COLUMN(result, 0, {"t1"}));
 }
 
 TEST_CASE("A prepared ALTER with IF EXISTS is bound again after its table was created", "[api]") {
@@ -737,60 +714,64 @@ TEST_CASE("A prepared ALTER that found its entry runs after the default database
           "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
+	Connection other(db);
 	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db2"));
 	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db3"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db3.main.in_path (i INTEGER)"));
-	REQUIRE_NO_FAIL(con.Query("USE db2"));
-	REQUIRE_NO_FAIL(con.Query("SET search_path = 'db2,db3'"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db4"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db5"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE in_temp (i INTEGER)"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE in_temp_if_exists (i INTEGER)"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TEMP VIEW view_in_temp AS SELECT 42 AS a"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db3.main.in_path (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE db4.main.in_path_if_exists (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW db5.main.view_in_path AS SELECT 42 AS a"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'db2,db3,db4,db5'"));
 
-	// no name has a database, and the binder finds each entry outside the default one
+	// no name has a database, and the binder finds each entry in another one than the default database
 	auto add_in_temp = con.Prepare("ALTER TABLE in_temp ADD COLUMN j INTEGER");
 	auto add_in_path = con.Prepare("ALTER TABLE in_path ADD COLUMN j INTEGER");
-	auto add_if_exists = con.Prepare("ALTER TABLE IF EXISTS in_temp_if_exists ADD COLUMN j INTEGER");
-	auto rename_view = con.Prepare("ALTER VIEW view_in_temp RENAME TO renamed_view");
+	auto add_if_exists = con.Prepare("ALTER TABLE IF EXISTS in_path_if_exists ADD COLUMN j INTEGER");
+	auto rename_view = con.Prepare("ALTER VIEW view_in_path RENAME TO renamed_view");
 	REQUIRE(!add_in_temp->HasError());
 	REQUIRE(!add_in_path->HasError());
 	REQUIRE(!add_if_exists->HasError());
 	REQUIRE(!rename_view->HasError());
 
-	REQUIRE_NO_FAIL(con.Query("USE db3"));
-	REQUIRE_NO_FAIL(con.Query("DETACH db2"));
+	// another connection detaches the default database, which leaves the search path as it is
+	REQUIRE_NO_FAIL(other.Query("DETACH db2"));
 
-	// the statements are bound to their entries, whose databases are still attached, so they run
+	// each statement depends only on the database of its entry, which nothing changed. So none is bound again
 	REQUIRE_NO_FAIL(add_in_temp->Execute());
 	REQUIRE_NO_FAIL(add_in_path->Execute());
 	REQUIRE_NO_FAIL(add_if_exists->Execute());
 	REQUIRE_NO_FAIL(rename_view->Execute());
+	REQUIRE_NO_FAIL(con.Query("USE db3"));
 	auto result = con.Query("SELECT table_name, column_name FROM duckdb_columns() WHERE table_name IN ('in_temp', "
-	                        "'in_path', 'in_temp_if_exists') ORDER BY table_name, column_index");
+	                        "'in_path', 'in_path_if_exists') ORDER BY table_name, column_index");
 	REQUIRE(CHECK_COLUMN(result, 0,
-	                     {"in_path", "in_path", "in_temp", "in_temp", "in_temp_if_exists", "in_temp_if_exists"}));
+	                     {"in_path", "in_path", "in_path_if_exists", "in_path_if_exists", "in_temp", "in_temp"}));
 	REQUIRE(CHECK_COLUMN(result, 1, {"i", "j", "i", "j", "i", "j"}));
-	result = con.Query("SELECT a FROM renamed_view");
+	result = con.Query("SELECT a FROM db5.main.renamed_view");
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 }
 
 TEST_CASE("A prepared ALTER that found its entry keeps the rows of its transaction after that detach", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
+	Connection other(db);
 	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db2"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE memory.main.written (i INTEGER)"));
 	REQUIRE_NO_FAIL(con.Query("USE db2"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE in_temp (i INTEGER)"));
 	auto add_in_temp = con.Prepare("ALTER TABLE in_temp ADD COLUMN j INTEGER");
 	REQUIRE(!add_in_temp->HasError());
-	REQUIRE_NO_FAIL(con.Query("USE memory"));
-	REQUIRE_NO_FAIL(con.Query("DETACH db2"));
+	REQUIRE_NO_FAIL(other.Query("DETACH db2"));
 
 	// an error of the statement would abort the transaction, and its COMMIT would then commit nothing
 	REQUIRE_NO_FAIL(con.Query("BEGIN"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO memory.main.written VALUES (1)"));
-	REQUIRE_NO_FAIL(con.Query("INSERT INTO in_temp VALUES (7)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO temp.main.in_temp VALUES (7)"));
 	REQUIRE_NO_FAIL(add_in_temp->Execute());
 	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	REQUIRE_NO_FAIL(con.Query("USE memory"));
 	auto result = con.Query("SELECT i FROM memory.main.written");
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 	result = con.Query("SELECT i, j FROM in_temp");

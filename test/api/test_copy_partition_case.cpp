@@ -51,7 +51,16 @@ string Fold(const string &name) {
 	return Map(normalized, UTF8PROC_CASEFOLD);
 }
 
-enum class CaseMode { PRESERVE, LOWERCASE, FOLD, NO_IDENTITY, STATS_THROW, NO_UPPERCASE_IDENTITY };
+enum class CaseMode {
+	PRESERVE,
+	LOWERCASE,
+	FOLD,
+	NO_IDENTITY,
+	STATS_THROW,
+	STATS_REFUSED,
+	STATS_INTERRUPTED,
+	NO_UPPERCASE_IDENTITY
+};
 
 //! A file system under "casetest://" that ignores case, by uppercasing names (and keeping or lowercasing them) or by
 //! folding them, or that tells case apart but reports no directory identities. Its operations run one at a time.
@@ -105,6 +114,12 @@ public:
 		lock_guard<mutex> guard(lock);
 		if (mode == CaseMode::STATS_THROW) {
 			throw IOException("Cannot get the stats of \"%s\"", file.path);
+		}
+		if (mode == CaseMode::STATS_REFUSED) {
+			throw PermissionException("Not allowed to get the stats of \"%s\"", file.path);
+		}
+		if (mode == CaseMode::STATS_INTERRUPTED) {
+			throw InterruptException();
 		}
 		auto metadata = local->GetStatsIfExists(context, OpenFileInfo(Resolve(context, file.path)));
 		auto uppercase = file.path.find('A') != string::npos;
@@ -298,16 +313,25 @@ TEST_CASE("COPY with PARTITION_BY writes partitions that differ only in case whe
 	TestCreateDirectory(root + "/out/k=A");
 	auto &fs = TestLocalFileSystem();
 	if (!fs.DirectoryExists(root + "/out/K=A")) {
-		for (auto mode : {CaseMode::NO_IDENTITY, CaseMode::STATS_THROW, CaseMode::NO_UPPERCASE_IDENTITY}) {
+		auto copy = "COPY (SELECT * FROM (VALUES ('a', 1), ('A', 2)) v(k, x)) TO 'casetest://out' (FORMAT parquet, "
+		            "PARTITION_BY (k), OVERWRITE_OR_IGNORE)";
+		for (auto mode :
+		     {CaseMode::NO_IDENTITY, CaseMode::STATS_THROW, CaseMode::STATS_REFUSED, CaseMode::NO_UPPERCASE_IDENTITY}) {
 			INFO("mode " << static_cast<int>(mode));
 			DuckDB db(nullptr);
 			Connection con(db);
 			RegisterCaseTestFileSystem(con, root, mode);
-			REQUIRE_NO_FAIL(con.Query("COPY (SELECT * FROM (VALUES ('a', 1), ('A', 2)) v(k, x)) TO 'casetest://out' "
-			                          "(FORMAT parquet, PARTITION_BY (k), OVERWRITE_OR_IGNORE)"));
+			REQUIRE_NO_FAIL(con.Query(copy));
 			auto result = con.Query("SELECT count(*) FROM read_parquet('" + root + "/out/**/*.parquet')");
 			REQUIRE(CHECK_COLUMN(result, 0, {2}));
 		}
+		// an interrupt still ends the COPY
+		DuckDB db(nullptr);
+		Connection con(db);
+		RegisterCaseTestFileSystem(con, root, CaseMode::STATS_INTERRUPTED);
+		auto result = con.Query(copy);
+		REQUIRE(result->HasError());
+		REQUIRE(result->GetErrorType() == ExceptionType::INTERRUPT);
 	}
 	TestDeleteDirectory(root);
 }

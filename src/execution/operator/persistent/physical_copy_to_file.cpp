@@ -2,6 +2,7 @@
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 
 #include "duckdb/execution/chunk_hasher.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/optional.hpp"
@@ -2022,8 +2023,17 @@ static optional<pair<idx_t, idx_t>> DirectoryIdentity(FileSystem &fs, const stri
 	optional<FileMetadata> metadata;
 	try {
 		metadata = fs.GetStatsIfExists(OpenFileInfo(path));
-	} catch (NotImplementedException &) {
-	} catch (IOException &) {
+	} catch (std::exception &ex) {
+		switch (ErrorData(ex).Type()) {
+		case ExceptionType::INTERRUPT:
+		case ExceptionType::OUT_OF_MEMORY:
+		case ExceptionType::INTERNAL:
+		case ExceptionType::FATAL:
+			throw;
+		default:
+			// a directory that the file system cannot describe has no identity
+			return nullopt;
+		}
 	}
 	if (!metadata || !metadata->device_id.IsValid() || !metadata->file_id.IsValid()) {
 		return nullopt;

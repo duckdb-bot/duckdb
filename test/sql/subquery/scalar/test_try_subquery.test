@@ -684,6 +684,34 @@ SELECT TRY(1 + (WITH c AS MATERIALIZED (SELECT 1 AS i) SELECT i FROM c ORDER BY 
 ----
 TRY over a subquery with result modifiers is only supported when the subquery is the direct argument of TRY
 
+# LIMIT BY filters on a window above the select list, so TRY directly over the subquery masks below it, while the other
+# forms reject it or fall back to the plain subquery like the modifiers above
+query I
+SELECT TRY((SELECT 10 // i FROM (VALUES (0, 1), (5, 1)) t(i, g) ORDER BY i LIMIT 1 BY g))
+----
+NULL
+
+statement error
+SELECT TRY(1 + (SELECT i FROM (VALUES (1, 1)) t(i, g) ORDER BY i LIMIT 1 BY g))
+----
+TRY over a subquery with result modifiers is only supported when the subquery is the direct argument of TRY
+
+query I
+SELECT TRY((SELECT 1 + (SELECT i FROM (VALUES (1, 1), (2, 1)) t(i, g) ORDER BY i LIMIT 1 BY g)))
+----
+2
+
+query I
+SELECT TRY((SELECT (SELECT 10 // i FROM (VALUES (0, 1)) t(i, g) ORDER BY i LIMIT 1 BY g)))
+----
+NULL
+
+# the comparison child of IN is planned as it is, since TRY does not reach it
+query I
+SELECT TRY((SELECT (SELECT i FROM (VALUES (1, 1), (2, 1)) t(i, g) ORDER BY i LIMIT 1 BY g) IN (SELECT 1)))
+----
+true
+
 # modifiers inside a CTE definition belong to a different query level and transport fine
 query I
 SELECT TRY(1 + (WITH c AS MATERIALIZED (SELECT DISTINCT i FROM (VALUES (1)) t(i)) SELECT i FROM c))

@@ -50,11 +50,11 @@ void ProjectionBinder::ProjectLeaves(unique_ptr<Expression> &expr) {
 	}
 }
 
-BindResult ProjectionBinder::BindProjectedExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth) {
+BindResult ProjectionBinder::BindProjectedExpression(const std::function<BindResult()> &bind) {
 	// bind the nested column references and subqueries in place
 	const auto was_in_child_projection = in_child_projection;
 	in_child_projection = true;
-	auto result = ExpressionBinder::BindExpression(expr_ptr, depth);
+	auto result = bind();
 	in_child_projection = was_in_child_projection;
 	if (result.HasError()) {
 		return result;
@@ -68,8 +68,7 @@ BindResult ProjectionBinder::BindProjectedExpression(unique_ptr<ParsedExpression
 	return result;
 }
 
-BindResult ProjectionBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
-	auto &expr = *expr_ptr;
+BindResult ProjectionBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::DEFAULT:
 		return BindUnsupportedExpression(expr, depth, clause + " cannot contain DEFAULT clause");
@@ -77,29 +76,31 @@ BindResult ProjectionBinder::BindExpression(unique_ptr<ParsedExpression> &expr_p
 		return BindUnsupportedExpression(expr, depth, clause + " cannot contain window functions!");
 	case ExpressionClass::COLUMN_REF:
 		if (in_child_projection) {
-			return ExpressionBinder::BindExpression(expr_ptr, depth);
+			return ExpressionBinder::BindExpression(expr, depth);
 		}
-		return BindProjectedExpression(expr_ptr, depth);
+		return BindProjectedExpression([&]() { return ExpressionBinder::BindExpression(expr, depth); });
 	case ExpressionClass::SUBQUERY:
 		if (in_child_projection || lambda_bindings) {
 			// the subquery stays under the TRY that is projected with it, or in the lambda body, which rejects it
-			return ExpressionBinder::BindExpression(expr_ptr, depth);
+			return ExpressionBinder::BindExpression(expr, depth);
 		}
-		return BindProjectedExpression(expr_ptr, depth);
-	case ExpressionClass::OPERATOR: {
-		auto type = expr.GetExpressionType();
-		if ((type == ExpressionType::OPERATOR_TRY || type == ExpressionType::OPERATOR_HAS_ERROR) &&
-		    !in_child_projection && !lambda_bindings) {
-			// the operator is bound with its argument, so a subquery in the argument can be projected under the TRY
-			// that masks its errors. Inside a lambda body the argument can reference lambda parameters, which the
-			// projection cannot see
-			return BindProjectedExpression(expr_ptr, depth);
-		}
-		return ExpressionBinder::BindExpression(expr_ptr, depth);
-	}
+		return BindProjectedExpression([&]() { return ExpressionBinder::BindExpression(expr, depth); });
 	default:
-		return ExpressionBinder::BindExpression(expr_ptr, depth);
+		return ExpressionBinder::BindExpression(expr, depth);
 	}
+}
+
+BindResult ProjectionBinder::BindOperator(const ParsedExpression &op, ExpressionType operator_type,
+                                          const vector<const_reference<ParsedExpression>> &children, idx_t depth) {
+	if ((operator_type == ExpressionType::OPERATOR_TRY || operator_type == ExpressionType::OPERATOR_HAS_ERROR) &&
+	    !in_child_projection && !lambda_bindings) {
+		// the operator is bound with its argument, so a subquery in the argument can be projected under the TRY that
+		// masks its errors. Inside a lambda body the argument can reference lambda parameters, which the projection
+		// cannot see
+		return BindProjectedExpression(
+		    [&]() { return ExpressionBinder::BindOperator(op, operator_type, children, depth); });
+	}
+	return ExpressionBinder::BindOperator(op, operator_type, children, depth);
 }
 
 string ProjectionBinder::UnsupportedAggregateMessage() {

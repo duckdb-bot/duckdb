@@ -187,7 +187,7 @@ struct TrySubquerySelectItem {
 	optional_ptr<LogicalProjection> projection;
 	//! The column of the item in that projection
 	ColumnBinding binding;
-	//! Whether ORDER BY, DISTINCT or a prune projection above the projection references its columns
+	//! Whether ORDER BY, LIMIT BY, DISTINCT or a prune projection above the projection references its columns
 	bool has_result_modifiers = false;
 };
 
@@ -201,7 +201,10 @@ static TrySubquerySelectItem FindTrySubquerySelectItem(LogicalOperator &root, co
 		switch (current_op.type) {
 		case LogicalOperatorType::LOGICAL_ORDER_BY:
 		case LogicalOperatorType::LOGICAL_TOP_N:
-			// these modifiers reference the select list column
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_WINDOW:
+			// these modifiers reference the select list column. A filter over a window above the select list is a
+			// LIMIT BY
 			result.has_result_modifiers = true;
 			current = *current_op.children[0];
 			continue;

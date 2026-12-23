@@ -58,7 +58,7 @@ static void ExtractSubqueryChildren(unique_ptr<Expression> &child, vector<unique
 	result = std::move(function.GetChildrenMutable());
 }
 
-BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t depth) {
+BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_t depth) {
 	// the marker names this subquery only, not the subqueries nested in it
 	const bool is_try_argument = binding_try_subquery;
 	binding_try_subquery = false;
@@ -89,7 +89,9 @@ BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t dept
 	if (is_try_argument) {
 		inside_try = false;
 	}
-	auto bound_node = subquery_binder->BindNode(*expr.Subquery()->node);
+	// Binder::BindNode rewrites the query node it binds, so bind a copy and leave the subquery intact
+	auto subquery_node = expr.Subquery()->node->Copy();
+	auto bound_node = subquery_binder->BindNode(*subquery_node);
 	inside_try = was_inside_try;
 	subquery_binder->FinishSubqueryBind();
 
@@ -106,7 +108,7 @@ BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t dept
 	// bind the child expression the subquery is compared against, if any
 	unique_ptr<Expression> bound_child;
 	if (expr.GetChild()) {
-		auto child_result = Bind(expr.GetChildMutable(), depth);
+		auto child_result = Bind(*expr.GetChild(), depth);
 		if (child_result.HasError()) {
 			return child_result;
 		}

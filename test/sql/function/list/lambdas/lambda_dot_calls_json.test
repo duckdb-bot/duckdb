@@ -42,6 +42,16 @@ SELECT list_transform(['x'], lambda j: j.pick());
 ----
 [b]
 
+# a JSON arrow that is passed to a macro reads the columns of the calling query, not a column of the macro
+
+statement ok
+CREATE MACRO take_arg(v) AS (SELECT v FROM (VALUES ('[10,20,30]'::JSON)) s(k));
+
+query I
+SELECT take_arg(t.k -> (k.json_array_length()::BIGINT - 1)) FROM (VALUES ('[8,9]'::JSON)) t(k);
+----
+9
+
 # an arrow on a lambda-capable function resolves as a lambda at bind time, so its parameter shadows there too
 
 statement ok
@@ -51,3 +61,41 @@ query I
 SELECT list_transform(['x'], j -> j.pick());
 ----
 [b]
+
+# an arrow that is passed to a macro can be the JSON operator, so its left side shadows no function qualifier
+
+statement ok
+CREATE MACRO ident(v) AS v;
+
+query I
+SELECT ident(j -> j.pick()) FROM (VALUES ('{"a":1,"b":222}'::JSON)) t(j);
+----
+1
+
+query I
+SELECT count(*) FROM (VALUES ('{"a":1,"b":222}'::JSON)) t(j) WHERE ident(j -> j.pick()) = '1';
+----
+1
+
+query I
+SELECT ident(main -> main.lower('A')) FROM (VALUES ('{"a":1}'::JSON)) t(main);
+----
+1
+
+# and a call on a column still reads the calling query when the macro has a column or a parameter of that name
+
+query I
+SELECT take_arg(t.k -> (k.json_array_length()::BIGINT - 1)) FROM (VALUES ('[8,9]'::JSON)) t(k);
+----
+9
+
+statement ok
+CREATE MACRO key_of(v) AS v ->> 'a';
+
+statement ok
+CREATE MACRO in_lambda(v) AS list_transform(['{"a":44}'::JSON], lambda k: v);
+
+query I
+SELECT in_lambda(t.k -> k.key_of()) FROM (VALUES ('{"a":33,"33":5}'::JSON)) t(k);
+----
+[5]

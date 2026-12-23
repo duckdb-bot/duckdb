@@ -590,10 +590,12 @@ TEST_CASE("A memory limit exemption goes over the memory limit when its eviction
 TEST_CASE("A memory limit exemption does not go on after a fatal or internal error of its eviction", "[storage]") {
 	// nor after a failed allocation, which the write throws for the type OUT_OF_MEMORY, nor after a fatal error
 	// whose message does not name its type
-	duckdb::vector<EvictionError> errors {{ExceptionType::FATAL, false},
-	                                      {ExceptionType::FATAL, true},
-	                                      {ExceptionType::INTERNAL, false},
-	                                      {ExceptionType::OUT_OF_MEMORY, false}};
+	duckdb::vector<EvictionError> errors {
+	    {ExceptionType::FATAL, false}, {ExceptionType::INTERNAL, false}, {ExceptionType::OUT_OF_MEMORY, false}};
+#if !defined(__APPLE__)
+	// macOS does not recognize an exception by its class across shared objects
+	errors.push_back({ExceptionType::FATAL, true});
+#endif
 	for (auto &error : errors) {
 		const auto type = error.type;
 		const auto untyped_fatal = error.untyped_fatal;

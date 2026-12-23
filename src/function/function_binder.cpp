@@ -780,17 +780,22 @@ Value FunctionBinder::CastToParameterType(ClientContext &context, Value value, c
 
 //! Fold an argument to the constant it was bound to. A constant expression carries its value directly - evaluating
 //! one is both wasteful and impossible for the types that have no vector representation, such as TABLE
-static Value FoldArgument(Binder &binder, Expression &expr) {
+static Value FoldArgument(ClientContext &context, optional_ptr<Binder> binder, Expression &expr) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 		return expr.Cast<BoundConstantExpression>().GetValue();
 	}
-	return binder.FoldExpression(expr);
+	if (!binder) {
+		// COPY FROM binds its reader without a binder, and passes values that need at most a cast
+		return ExpressionExecutor::EvaluateScalar(context, expr, true);
+	}
+	return binder->FoldExpression(expr);
 }
 
 //! Fold an option to a constant and cast it to its type like an explicit cast - overload selection never checked it.
 //! A failed cast names the option, as the cast alone cannot tell which one it was
-static Value PlaceOption(ClientContext &context, Binder &binder, Expression &expr, const TypedKwarg &option) {
-	auto value = FoldArgument(binder, expr);
+static Value PlaceOption(ClientContext &context, optional_ptr<Binder> binder, Expression &expr,
+                         const TypedKwarg &option) {
+	auto value = FoldArgument(context, binder, expr);
 	if (RequiresCast(value.type(), option.type) != LogicalTypeComparisonResult::DIFFERENT_TYPES) {
 		return value;
 	}
@@ -860,7 +865,7 @@ static ResolvedArguments ResolveArguments(const SimpleFunction &function, const 
 //! position fill "parameters", so "range(1, col1 := 5)" reaches the callback exactly as "range(1, 5)" does. The
 //! keyword-only and "**kwargs" arguments go into "named_parameters" - an option "**kwargs" declares by the name of the
 //! option, cast to its type like an explicit cast, as it takes no part in selection
-static void FoldArguments(ClientContext &context, Binder &binder, const SimpleFunction &function,
+static void FoldArguments(ClientContext &context, optional_ptr<Binder> binder, const SimpleFunction &function,
                           ResolvedArguments &resolved, vector<Value> &parameters,
                           named_argument_map_t &named_parameters) {
 	auto &signature = function.GetSignature();
@@ -871,13 +876,13 @@ static void FoldArguments(ClientContext &context, Binder &binder, const SimpleFu
 		if (i < resolved.positional_count) {
 			// A TABLE parameter is filled by the subquery itself rather than by a value, so its slot holds a plain
 			// NULL. A NULL of type TABLE would not do: TABLE has no physical type, so it cannot be deserialized
-			parameters.push_back(resolved.types[i].id() == LogicalTypeId::TABLE ? Value()
-			                                                                    : FoldArgument(binder, argument));
+			parameters.push_back(
+			    resolved.types[i].id() == LogicalTypeId::TABLE ? Value() : FoldArgument(context, binder, argument));
 			continue;
 		}
 		auto &name = resolved.named_argument_names[i - resolved.positional_count];
 		if (!option_schema || signature.GetParameterIndexByName(name).IsValid()) {
-			named_parameters.insert(make_pair(name, FoldArgument(binder, argument)));
+			named_parameters.insert(make_pair(name, FoldArgument(context, binder, argument)));
 			continue;
 		}
 		auto option_ptr = option_schema->Find(name);
@@ -923,7 +928,7 @@ FunctionBinder::BindTableFunction(const TableFunctionSet &functions,
 	CastToFunctionArguments(definition->GetName(), resolved.types, resolved.arguments);
 	vector<Value> parameters;
 	named_argument_map_t named_parameters;
-	FoldArguments(context, *binder, *definition, resolved, parameters, named_parameters);
+	FoldArguments(context, binder, *definition, resolved, parameters, named_parameters);
 	// copied out of the set: binding the table function fills in the bound return types
 	return make_uniq<ResolvedTableFunction>(BoundTableFunction(definition), std::move(parameters),
 	                                        std::move(named_parameters));
@@ -962,7 +967,7 @@ FunctionBinder::BindTableInOutFunction(const TableFunctionSet &functions, const 
 	CastToFunctionArguments(definition->GetName(), resolved.types, resolved.arguments);
 	vector<Value> parameters;
 	named_argument_map_t named_parameters;
-	FoldArguments(context, *binder, *definition, resolved, parameters, named_parameters);
+	FoldArguments(context, binder, *definition, resolved, parameters, named_parameters);
 	return make_uniq<ResolvedTableFunction>(BoundTableFunction(definition), std::move(parameters),
 	                                        std::move(named_parameters));
 }
@@ -982,7 +987,7 @@ unique_ptr<BoundPragmaInfo> FunctionBinder::BindPragmaFunction(
 	CastToFunctionArguments(definition->GetName(), resolved.types, resolved.arguments);
 	vector<Value> parameters;
 	named_argument_map_t named_parameters;
-	FoldArguments(context, *binder, *definition, resolved, parameters, named_parameters);
+	FoldArguments(context, binder, *definition, resolved, parameters, named_parameters);
 	return make_uniq<BoundPragmaInfo>(*definition, std::move(parameters), std::move(named_parameters));
 }
 

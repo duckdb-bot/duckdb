@@ -121,8 +121,6 @@ public:
 	void InitializeScan(Context &context, CollectionScanState &state, const vector<StorageIndex> &column_ids,
 	                    optional_ptr<TableFilterSet> table_filters);
 	void InitializeCreateIndexScan(CreateIndexScanState &state);
-	void InitializeScanWithOffset(Context &context, CollectionScanState &state, const vector<StorageIndex> &column_ids,
-	                              idx_t start_row, idx_t end_row);
 	static bool InitializeScanInRowGroup(ClientContext &context, CollectionScanState &state,
 	                                     RowGroupCollection &collection, SegmentNode<RowGroup> &row_group,
 	                                     idx_t vector_index, idx_t max_row, bool initialize_columns = true);
@@ -136,6 +134,9 @@ public:
 
 	void Fetch(TransactionData transaction, DataChunk &result, const vector<StorageIndex> &column_ids,
 	           const Vector &row_identifiers, idx_t fetch_count, ColumnFetchState &state);
+	//! Scans every column of the physical rows in [row_start, row_start + count) without vector alignment.
+	//! Ignores insert/delete visibility and reads committed updates using the lowest visibility bound.
+	void ScanRange(idx_t row_start, idx_t count, const std::function<void(DataChunk &chunk)> &function);
 
 	//! Returns true, if the row group can fetch the row id for the transaction.
 	bool CanFetch(TransactionData, const row_t row_id);
@@ -163,7 +164,8 @@ public:
 	//! Removes the rows from the indexes added before the bound.
 	void RemoveFromIndexes(Context &context, TableIndexList &indexes, Vector &row_identifiers, idx_t count,
 	                       IndexRemovalType removal_type, optional_idx active_checkpoint = optional_idx(),
-	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted());
+	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted(),
+	                       transaction_t commit_id = 0);
 	//! Loads what RemoveFromIndexes reads of the indexes added before the bound. Changes nothing, so it can fail.
 	void LoadIndexesForRemoval(Context &context, TableIndexList &indexes, Vector &row_identifiers, idx_t count,
 	                           optional_idx active_checkpoint, VisibilityBound bound, RemovalLoadState &load_state);
@@ -219,7 +221,7 @@ public:
 	                                         ExpressionExecutor &default_executor);
 	shared_ptr<RowGroupCollection> RemoveColumn(idx_t col_idx);
 	shared_ptr<RowGroupCollection> AlterType(ClientContext &context, idx_t changed_idx, const LogicalType &target_type,
-	                                         vector<StorageIndex> bound_columns, Expression &cast_expr,
+	                                         vector<StorageIndex> bound_columns, ExpressionExecutor &cast_executor,
 	                                         TransactionData transaction);
 	void VerifyNewConstraint(Context &context, DuckTransaction &transaction, DataTable &parent,
 	                         const BoundConstraint &constraint);
@@ -272,7 +274,7 @@ private:
 
 	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups);
 	//! Fetches the columns that the indexes added before the bound are built on, for these rows. The result chunk
-	//! has the layout of the table and refers to the fetch chunk. Returns false if there is no such index
+	//! has the layout of the table and refers to the fetch chunk. Returns false if there is no row or no such index
 	bool FetchIndexedColumns(Context &context, TableIndexList &indexes, Vector &row_identifiers, idx_t count,
 	                         VisibilityBound bound, DataChunk &fetch_chunk, DataChunk &result_chunk);
 

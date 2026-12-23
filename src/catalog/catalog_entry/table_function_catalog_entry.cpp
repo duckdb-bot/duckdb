@@ -2,7 +2,6 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
-#include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/parser/parsed_data/alter_table_function_info.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -43,10 +42,10 @@ unique_ptr<CatalogEntry> TableFunctionCatalogEntry::AlterEntry(CatalogTransactio
 	auto new_descriptions = descriptions;
 	new_descriptions.insert(new_descriptions.end(), add_overloads.new_descriptions.begin(),
 	                        add_overloads.new_descriptions.end());
-	if (!transaction.transaction) {
-		// outside of a transaction there is no older version to keep, so the overloads are added to this entry and a
-		// reference to it, like the one a binder holds while it binds the parameters of a call, stays valid
-		lock_guard<mutex> write_lock(catalog.Cast<DuckCatalog>().GetWriteLock());
+	// a version that a transaction has replaced is left alone, and the catalog set reports the conflict
+	const bool is_newest_version = !HasParent();
+	if (!transaction.transaction && is_newest_version) {
+		// add the overloads in place, as a binder can hold a reference to this entry while it binds the parameters
 		functions = std::move(new_set);
 		descriptions = std::move(new_descriptions);
 		return nullptr;

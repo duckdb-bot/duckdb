@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -7,7 +8,11 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension/linked_extension_registry.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "test_helpers.hpp"
+
+#include <thread>
 
 using namespace duckdb;
 
@@ -72,6 +77,23 @@ void RegisterFunction(DatabaseInstance &db, TableFunction function) {
 	loader.RegisterFunction(std::move(function));
 }
 
+//! Registers a function in a transaction of the connection, as the C API does
+void RegisterInTransaction(Connection &con, CreateFunctionInfo &info) {
+	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
+	con.context->RunFunctionInTransaction(
+	    [&]() { Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, info); });
+}
+
+void RegisterFunction(Connection &con, ScalarFunction function) {
+	CreateScalarFunctionInfo info(std::move(function));
+	RegisterInTransaction(con, info);
+}
+
+void RegisterFunction(Connection &con, TableFunction function) {
+	CreateTableFunctionInfo info(std::move(function));
+	RegisterInTransaction(con, info);
+}
+
 // Adds the pending overloads while a call that they overload is bound, as autoloading an extension does
 unique_ptr<FunctionData> RegisterOverloadBind(BindScalarFunctionInput &input) {
 	auto &db = DatabaseInstance::GetDatabase(input.GetClientContext());
@@ -92,8 +114,8 @@ unique_ptr<ScalarFunction> EchoOverload(const string &name, vector<LogicalType> 
 	return make_uniq<ScalarFunction>(Identifier(name), std::move(arguments), LogicalType::VARCHAR, EchoFunction);
 }
 
-unique_ptr<TableFunction> ArgumentRowOverload(const string &name, const LogicalType &argument) {
-	return make_uniq<TableFunction>(Identifier(name), vector<LogicalType> {argument}, ArgumentRowScan, ArgumentRowBind,
+unique_ptr<TableFunction> ArgumentRowOverload(const string &name, vector<LogicalType> arguments) {
+	return make_uniq<TableFunction>(Identifier(name), std::move(arguments), ArgumentRowScan, ArgumentRowBind,
 	                                ArgumentRowInit);
 }
 
@@ -102,7 +124,7 @@ unique_ptr<TableFunction> ArgumentRowOverload(const string &name, const LogicalT
 void RegisterTestFunctions(DuckDB &db) {
 	RegisterFunction(*db.instance,
 	                 ScalarFunction("outer_function", {LogicalType::INTEGER}, LogicalType::INTEGER, AddOneFunction));
-	RegisterFunction(*db.instance, std::move(*ArgumentRowOverload("outer_table_function", LogicalType::INTEGER)));
+	RegisterFunction(*db.instance, std::move(*ArgumentRowOverload("outer_table_function", {LogicalType::INTEGER})));
 	ScalarFunction inner("inner_function", {}, LogicalType::VARCHAR, DuckFunction);
 	inner.SetBindCallback(RegisterOverloadBind);
 	RegisterFunction(*db.instance, std::move(inner));
@@ -115,6 +137,55 @@ unique_ptr<DuckDB> OpenWithoutLoadedExtensions() {
 	config.SetOptionByName("autoload_known_extensions", true);
 	config.SetOptionByName("autoinstall_known_extensions", false);
 	return make_uniq<DuckDB>(nullptr, &config);
+}
+
+//! Adds overloads of a new function from several threads, one of them in a transaction and the others as extensions do
+template <class FUNCTION_SET, class MAKE_OVERLOAD>
+void AddOverloadsFromThreads(Connection &con, const string &name, MAKE_OVERLOAD make_overload) {
+	constexpr idx_t THREAD_COUNT = 3;
+	// copying this many overloads takes long enough for the threads to meet
+	constexpr idx_t OVERLOAD_COUNT = 200;
+	auto &db = *con.context->db;
+	auto overload_with_arguments = [&](idx_t argument_count) {
+		return *make_overload(name, vector<LogicalType>(argument_count, LogicalType::VARCHAR));
+	};
+	FUNCTION_SET functions {Identifier(name)};
+	for (idx_t argument_count = 1; argument_count <= OVERLOAD_COUNT; argument_count++) {
+		functions.AddFunction(overload_with_arguments(argument_count));
+	}
+	ExtensionLoader(db, "overload_test").RegisterFunction(std::move(functions));
+
+	vector<string> errors(THREAD_COUNT);
+	vector<std::thread> threads;
+	for (idx_t thread_idx = 0; thread_idx < THREAD_COUNT; thread_idx++) {
+		threads.emplace_back([&, thread_idx]() {
+			auto overload = overload_with_arguments(OVERLOAD_COUNT + 1 + thread_idx);
+			try {
+				if (thread_idx == 0) {
+					RegisterFunction(con, std::move(overload));
+				} else {
+					RegisterFunction(db, std::move(overload));
+				}
+			} catch (const std::exception &ex) {
+				errors[thread_idx] = ErrorData(ex).Message();
+			}
+		});
+	}
+	for (auto &thread : threads) {
+		thread.join();
+	}
+
+	// an overload is either there or its thread got an error
+	auto overload_count = OVERLOAD_COUNT;
+	for (auto &error : errors) {
+		if (error.empty()) {
+			overload_count++;
+		} else {
+			REQUIRE_THAT(error, Catch::Contains("write-write conflict"));
+		}
+	}
+	auto result = con.Query("SELECT count(*) FROM duckdb_functions() WHERE function_name = '" + name + "'");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(NumericCast<int64_t>(overload_count))}));
 }
 
 } // namespace
@@ -140,7 +211,7 @@ TEST_CASE("Test adding an overload of a table function while one of its paramete
 	Connection con(db);
 
 	// the call is bound with the overload that binding its parameter adds
-	pending_table_overload = ArgumentRowOverload("outer_table_function", LogicalType::VARCHAR);
+	pending_table_overload = ArgumentRowOverload("outer_table_function", {LogicalType::VARCHAR});
 	auto result = con.Query("SELECT * FROM outer_table_function(inner_function())");
 	REQUIRE(CHECK_COLUMN(result, 0, {"duck"}));
 	REQUIRE(!pending_table_overload);
@@ -175,6 +246,40 @@ TEST_CASE("Test adding an overload of a function while an arrow is bound as a la
 	auto result = con.Query("SELECT list_filter(inner_function(), '{\"a\": 1}' -> '$.a')");
 	REQUIRE(CHECK_COLUMN(result, 0, {"duck"}));
 	REQUIRE(!pending_overload);
+}
+
+TEST_CASE("Test adding an overload of a function that an open transaction has altered", "[api]") {
+	DuckDB db(nullptr);
+	RegisterTestFunctions(db);
+	Connection con(db);
+
+	con.BeginTransaction();
+	RegisterFunction(con, *EchoOverload("outer_function", {LogicalType::VARCHAR, LogicalType::VARCHAR}));
+	RegisterFunction(con, *ArgumentRowOverload("outer_table_function", {LogicalType::BLOB}));
+
+	// an overload of the version that the transaction has replaced would be lost when it commits
+	REQUIRE_THROWS_WITH(RegisterFunction(*db.instance, *EchoOverload("outer_function")),
+	                    Catch::Contains("write-write conflict"));
+	REQUIRE_THROWS_WITH(
+	    RegisterFunction(*db.instance, *ArgumentRowOverload("outer_table_function", {LogicalType::VARCHAR})),
+	    Catch::Contains("write-write conflict"));
+	con.Rollback();
+	REQUIRE_FAIL(con.Query("SELECT outer_function('two', 'strings')"));
+
+	RegisterFunction(*db.instance, *EchoOverload("outer_function"));
+	RegisterFunction(*db.instance, *ArgumentRowOverload("outer_table_function", {LogicalType::VARCHAR}));
+	auto result = con.Query("SELECT outer_function(argument) FROM outer_table_function('duck')");
+	REQUIRE(CHECK_COLUMN(result, 0, {"duck"}));
+}
+
+TEST_CASE("Test adding overloads of a function from several threads", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	for (idx_t round = 0; round < 5; round++) {
+		AddOverloadsFromThreads<ScalarFunctionSet>(con, "shared_function_" + to_string(round), EchoOverload);
+		AddOverloadsFromThreads<TableFunctionSet>(con, "shared_table_function_" + to_string(round),
+		                                          ArgumentRowOverload);
+	}
 }
 
 TEST_CASE("Test autoloading an extension while a function call is bound", "[api]") {

@@ -39,6 +39,11 @@ void ReadAheadJobCompletion::FinishIOTask() {
 		// I/O tasks still outstanding, nothing to wake yet
 		return;
 	}
+	{
+		// a waiter checks the count under this lock, so it cannot miss the wake-up
+		const lock_guard<mutex> guard(wait_lock);
+	}
+	io_finished.notify_all();
 	if (ready_job) {
 		read_ahead->CompleteJob(std::move(ready_job));
 		return;
@@ -78,7 +83,9 @@ void ReadAheadJobCompletion::WaitForIO() {
 			continue;
 		}
 		// the remaining I/O is running on other threads, wait for it to finish
-		TaskScheduler::YieldThread();
+		// the queue can look empty while it holds a task, so look again after a short wait
+		unique_lock<mutex> guard(wait_lock);
+		io_finished.wait_for(guard, std::chrono::milliseconds(1), [&]() { return pending_io_tasks.load() == 0; });
 	}
 }
 

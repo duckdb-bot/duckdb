@@ -130,6 +130,10 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, window.GetQualifiedName(), error_context);
 	auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
 	if (entry && entry->type == CatalogType::MACRO_ENTRY) {
+		// a prepared statement must be re-bound when the macro changes
+		if (!entry->ParentCatalog().IsSystemCatalog()) {
+			binder.GetStatementProperties().RegisterDBRead(entry->ParentCatalog(), context);
+		}
 		vector<FunctionArgument> arguments;
 		for (auto &argument : window.GetArguments()) {
 			arguments.push_back(argument.Copy());

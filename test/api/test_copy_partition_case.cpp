@@ -4,6 +4,7 @@
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "utf8proc.hpp"
 

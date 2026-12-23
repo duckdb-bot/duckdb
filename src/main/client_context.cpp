@@ -1218,8 +1218,17 @@ unique_ptr<QueryResult> ClientContext::SubmitInternal(ClientContextLock &lock, u
 }
 
 void ClientContext::Interrupt() {
+	TryInterrupt();
+}
+
+bool ClientContext::TryInterrupt() {
 	ClientInterruptState expected = ClientInterruptState::NOT_INTERRUPTED;
-	interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED);
+	if (interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED)) {
+		return true;
+	}
+	// a COMMIT that has started keeps the interrupt for its own checks
+	expected = ClientInterruptState::COMMITTING;
+	return interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED_WHILE_COMMITTING);
 }
 
 bool ClientContext::IsInterrupted() const {
@@ -1227,8 +1236,41 @@ bool ClientContext::IsInterrupted() const {
 	if (state == ClientInterruptState::INTERRUPTS_SUPPRESSED) {
 		return false;
 	}
+	if (state == ClientInterruptState::INTERRUPTED || state == ClientInterruptState::INTERRUPTED_WHILE_COMMITTING) {
+		return true;
+	}
 	// an internal connection is also interrupted when its base client is
-	return state == ClientInterruptState::INTERRUPTED || (base_context && base_context->IsInterrupted());
+	return base_context && base_context->IsInterrupted();
+}
+
+bool ClientContext::InterruptReachesConsumer() const {
+	// read before the state, so that a COMMIT that starts in between still sees what is reported here
+	const bool base_interrupted = base_context && base_context->IsInterrupted();
+	auto state = interrupt_state.load();
+	if (state == ClientInterruptState::INTERRUPTED) {
+		return true;
+	}
+	// once a COMMIT has started it reports what happened to the transaction itself
+	return state == ClientInterruptState::NOT_INTERRUPTED && base_interrupted;
+}
+
+void ClientContext::BeginCommit() {
+	ClientInterruptState expected = ClientInterruptState::NOT_INTERRUPTED;
+	interrupt_state.compare_exchange_strong(expected, ClientInterruptState::COMMITTING);
+	// an interrupt from before this point stops the statement, as the thread that waits for it may have reported it
+	if (IsInterrupted()) {
+		EndFailedCommit();
+		throw InterruptException();
+	}
+}
+
+void ClientContext::EndFailedCommit() {
+	ClientInterruptState expected = ClientInterruptState::COMMITTING;
+	if (interrupt_state.compare_exchange_strong(expected, ClientInterruptState::NOT_INTERRUPTED)) {
+		return;
+	}
+	expected = ClientInterruptState::INTERRUPTED_WHILE_COMMITTING;
+	interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED);
 }
 
 void ClientContext::ClearInterrupt() {
@@ -1359,7 +1401,13 @@ void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info)
 		if (transaction.IsAutoCommit()) {
 			throw TransactionException("cannot commit - no transaction is active");
 		}
-		transaction.Commit();
+		BeginCommit();
+		try {
+			transaction.Commit();
+		} catch (...) {
+			EndFailedCommit();
+			throw;
+		}
 		// The commit is irreversible, so ignore interrupts until the next query.
 		SuppressInterrupts();
 		break;

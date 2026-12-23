@@ -204,6 +204,38 @@ SELECT grp FROM extremes ORDER BY lo COLLATE c;
 ----
 <REGEX>:Binder Error.*collations are only supported for type varchar.*
 
+# nor can it be given to a state that the query returns
+statement error
+SELECT st FROM states ORDER BY st COLLATE c;
+----
+<REGEX>:Binder Error.*COLLATE can only be applied to varchar columns.*
+
+statement error
+SELECT st AS state FROM states ORDER BY state COLLATE nocase;
+----
+<REGEX>:Binder Error.*COLLATE can only be applied to varchar columns.*
+
+# the position is a parameter in a prepared statement, which gives the error of a COLLATE expression
+statement error
+SELECT st FROM states ORDER BY 1 COLLATE c;
+----
+<REGEX>:Binder Error.*(COLLATE can only be applied to varchar columns|collations are only supported for type varchar).*
+
+statement error
+SELECT st FROM states UNION ALL SELECT st FROM cased ORDER BY st COLLATE c;
+----
+<REGEX>:Binder Error.*COLLATE can only be applied to varchar columns.*
+
+statement error
+SELECT DISTINCT ON (st COLLATE c) st FROM states;
+----
+<REGEX>:Binder Error.*COLLATE can only be applied to varchar columns.*
+
+statement error
+SELECT st FROM states ORDER BY grp LIMIT 1 BY st COLLATE c;
+----
+<REGEX>:Binder Error.*COLLATE can only be applied to varchar columns.*
+
 # the state cast to a string takes one
 query I
 SELECT grp FROM states ORDER BY st::VARCHAR COLLATE c;

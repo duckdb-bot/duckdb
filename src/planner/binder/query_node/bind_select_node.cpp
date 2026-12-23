@@ -357,8 +357,9 @@ static unique_ptr<Expression> FinalizeBindOrderExpression(unique_ptr<Expression>
 		}
 		auto result = CreateOrderExpression(std::move(expr), names, sql_types, table_index, column, column_count);
 		if (!collation.empty()) {
-			if (sql_types[column].id() != LogicalTypeId::VARCHAR || sql_types[column].IsJSONType()) {
-				// a COLLATE expression (bind_collate_expression) rejects the JSON alias of VARCHAR the same way
+			if (sql_types[column].id() != LogicalTypeId::VARCHAR || sql_types[column].IsJSONType() ||
+			    sql_types[column].IsAggregateState()) {
+				// a COLLATE expression (bind_collate_expression) rejects JSON and aggregate states the same way
 				throw BinderException(*result, "COLLATE can only be applied to varchar columns");
 			}
 			result->SetReturnType(LogicalType::VARCHAR_COLLATION(std::move(collation)));

@@ -2,6 +2,9 @@
 # description: How often an EXECUTE after a search path change binds the statement, counted by a table function argument
 # group: [prepared]
 
+# a forced database reload loses the log
+require skip_reload
+
 # PREPARE delays a statement whose binding modifies a sequence, so the evaluations are counted in the log
 statement ok
 SET logging_level = 'info';
@@ -11,6 +14,9 @@ SET enable_logging = true;
 
 statement ok
 CREATE MACRO main.binds(name) AS (SELECT count(*) FROM duckdb_logs WHERE message = name);
+
+statement ok
+CREATE MACRO main.zero() AS 0;
 
 statement ok
 CREATE SCHEMA other;
@@ -270,9 +276,6 @@ COMMIT;
 # a statement whose catalog changed after the PREPARE binds once when the new path resolves a macro created since
 statement ok
 CREATE SCHEMA d1_max;
-
-statement ok
-CREATE MACRO main.zero() AS 0;
 
 statement ok
 BEGIN;

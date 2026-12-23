@@ -112,7 +112,11 @@ void SkipScanner::GoToStart() {
 bool SkipScanner::PassUnreadableRow() {
 	auto &options = state_machine->state_machine_options;
 	if (!result.unreadable_line.IsValid()) {
-		if (result.Done() || !states.IsQuotedCurrent() || !options.strict_mode.GetValue()) {
+		// an escape that is the last byte of the file was read inside quotes as well
+		const bool ends_inside_quotes =
+		    states.IsQuotedCurrent() || states.IsState(CSVState::ESCAPE) || states.IsState(CSVState::ESCAPE_NO_FIELD);
+		if (result.Done() || !ends_inside_quotes ||
+		    options.unterminated_quote.GetValue() != CSVUnterminatedQuote::THROW) {
 			return false;
 		}
 		// The file ends inside a quoted value, so the dialect finds no end of the row
@@ -131,20 +135,10 @@ bool SkipScanner::PassUnreadableRow() {
 			return false;
 		}
 	}
-	// The line in front of the row can end in a carriage return whose line feed is not read yet
-	bool line_feed_of_last_line = states.IsCarriageReturn() && cur_buffer_handle && iterator.pos.buffer_pos > 0 &&
-	                              buffer_handle_ptr[iterator.pos.buffer_pos - 1] == '\r';
 	// The row is one line of text, up to the first line break that the dialect takes behind text
 	while (cur_buffer_handle) {
 		while (iterator.pos.buffer_pos < cur_buffer_handle->actual_size) {
 			const auto byte = buffer_handle_ptr[iterator.pos.buffer_pos];
-			if (line_feed_of_last_line) {
-				line_feed_of_last_line = false;
-				if (byte == '\n') {
-					iterator.pos.buffer_pos++;
-					continue;
-				}
-			}
 			CSVStates text;
 			text.Initialize(CSVState::STANDARD);
 			state_machine->Transition(text, byte);

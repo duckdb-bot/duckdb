@@ -419,9 +419,9 @@ static bool UnequalMatchesStringLiteral(const LogicalType &left, const LogicalTy
 // Rules are matched in order, so the first matching rule wins
 array_ptr<const CombineTypesRule> DefaultCombineTypesRules() {
 	static constexpr CombineTypesRule RULES[] = {
+	    {UnequalMatchesNullOrUnknown, CombineNullOrUnknown},
 	    {MatchesNoAlias, CombineNoAliasTypes},
 	    {UnequalMatchesVariant, CombineVariant},
-	    {UnequalMatchesNullOrUnknown, CombineNullOrUnknown},
 	    {UnequalMatchesEnum, CombineEnum},
 	    {UnequalMatchesStruct, CombineStructTypes},
 	    {UnequalMatchesStringLiteral, CombineStringLiteral},

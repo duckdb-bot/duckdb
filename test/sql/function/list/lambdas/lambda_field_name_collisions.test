@@ -213,6 +213,15 @@ SELECT field_of_parameter([1], {'a': 5});
 ----
 [6]
 
+# the parameter of a table macro can have that name too, also in HAVING
+statement ok
+CREATE MACRO field_in_having(x) AS TABLE SELECT count(*) FROM t HAVING list_transform([{'a': 2}], lambda x: x.a) = [2];
+
+query I
+FROM field_in_having({'a': 5});
+----
+1
+
 # a table with the name of the parameter comes first
 statement ok
 CREATE TABLE x(a INT, s STRUCT(b INT));

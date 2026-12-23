@@ -563,7 +563,7 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 }
 
 void TableIndexList::ThrowIfStorageMissing(DataTableInfo &table_info) const {
-	annotated_lock_guard lock(index_entries_lock);
+	annotated_shared_lock lock(index_entries_lock);
 	for (auto &entry : index_entries) {
 		if (entry->IsStorageMissing()) {
 			throw InvalidInputException("Cannot modify table %s, because the database file holds no data for its "

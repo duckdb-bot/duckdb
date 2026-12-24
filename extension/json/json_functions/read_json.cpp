@@ -178,7 +178,8 @@ static bool IsGeoJSONFeatureType(const LogicalType &type) {
 //! every member of "properties" becomes a column of its own.
 //! The Feature's own members are emitted first, so that a property of the same name is the one that gets
 //! deduplicated by the usual column name collision handling.
-static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_errors, vector<LogicalType> &return_types,
+static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_errors,
+                                 const optional<string> &geometry_column, vector<LogicalType> &return_types,
                                  vector<Identifier> &names, vector<JSONFeatureColumn> &feature_columns) {
 	const auto add_column = [&](const Identifier &name, const LogicalType &column_type, const bool from_properties,
 	                            string key) {
@@ -204,7 +205,10 @@ static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_erro
 	}
 	D_ASSERT(geometry_type && properties_type);
 
-	add_column("geometry", *geometry_type, false, "geometry");
+	const auto geometry_name = geometry_column.value_or("geometry");
+	if (!geometry_name.empty()) {
+		add_column(Identifier(geometry_name), *geometry_type, false, "geometry");
+	}
 	if (id_type) {
 		add_column("id", *id_type, false, "id");
 	}
@@ -227,6 +231,7 @@ static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_erro
 //! Feature, so that e.g. a column named "id" reads an "id" property when there is no Feature-level id - which is
 //! where auto-detection would have found it too.
 static void BindGeoJSONFeatureColumns(const LogicalType &type, const vector<Identifier> &names,
+                                      const optional<string> &geometry_column,
                                       vector<JSONFeatureColumn> &feature_columns) {
 	case_insensitive_set_t feature_members;
 	for (const auto &child : StructType::GetChildTypes(type)) {
@@ -234,9 +239,27 @@ static void BindGeoJSONFeatureColumns(const LogicalType &type, const vector<Iden
 			feature_members.insert(child.first.GetIdentifierName());
 		}
 	}
+	// the option names the column that reads the geometry of the Feature, if any
+	const auto names_column = geometry_column.has_value() && !geometry_column.value().empty();
+	bool found_geometry_column = false;
 	for (const auto &name : names) {
-		const auto from_properties = feature_members.find(name.GetIdentifierName()) == feature_members.end();
-		feature_columns.push_back(JSONFeatureColumn {from_properties, name.GetIdentifierName()});
+		const auto &column_name = name.GetIdentifierName();
+		if (names_column && StringUtil::CIEquals(column_name, geometry_column.value())) {
+			feature_columns.push_back(JSONFeatureColumn {false, "geometry"});
+			found_geometry_column = true;
+			continue;
+		}
+		if (geometry_column.has_value() && StringUtil::CIEquals(column_name, "geometry")) {
+			// a column of this name was written as a property then
+			feature_columns.push_back(JSONFeatureColumn {true, column_name});
+			continue;
+		}
+		const auto from_properties = feature_members.find(column_name) == feature_members.end();
+		feature_columns.push_back(JSONFeatureColumn {from_properties, column_name});
+	}
+	if (names_column && !found_geometry_column) {
+		throw BinderException("GEOMETRY_COLUMN \"%s\" is not one of the columns that are read",
+		                      geometry_column.value());
 	}
 }
 
@@ -308,10 +331,11 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 
 	if (options.record_type == JSONRecordType::FEATURES) {
 		if (names.empty()) {
-			UnnestGeoJSONFeature(type, options.ignore_errors, return_types, names, feature_columns);
+			UnnestGeoJSONFeature(type, options.ignore_errors, options.geometry_column, return_types, names,
+			                     feature_columns);
 		} else {
 			// COPY - we already have names/types, but we still need to know where each of them is read from
-			BindGeoJSONFeatureColumns(type, names, feature_columns);
+			BindGeoJSONFeatureColumns(type, names, options.geometry_column, feature_columns);
 		}
 		return;
 	}

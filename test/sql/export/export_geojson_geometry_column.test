@@ -1,0 +1,186 @@
+# name: test/sql/export/export_geojson_geometry_column.test
+# description: A GeoJSON export and its import keep a geometry column that is not named geometry
+# group: [export]
+
+require json
+
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+CREATE TABLE source.places (id INTEGER, geom GEOMETRY, name VARCHAR);
+
+statement ok
+INSERT INTO source.places VALUES (1, 'POINT(1 2)', 'alpha'), (2, 'LINESTRING(0 0, 1 1)', 'beta'), (3, NULL, NULL);
+
+statement ok
+CREATE TABLE source.two (id INTEGER, a GEOMETRY, b GEOMETRY);
+
+statement ok
+INSERT INTO source.two VALUES (1, 'POINT(1 2)', 'POINT(3 4)'), (2, 'POINT(5 6)', NULL);
+
+statement ok
+CREATE TABLE source.shapes (id INTEGER, geometry GEOMETRY);
+
+statement ok
+INSERT INTO source.shapes VALUES (1, 'POINT(7 8)');
+
+statement ok
+CREATE TABLE source.empty_places (id INTEGER, geom GEOMETRY);
+
+# a name that differs from geometry by its case, and one that needs a quote in the load script
+statement ok
+CREATE TABLE source.mixed (id INTEGER, "GeOmEtRy" GEOMETRY);
+
+statement ok
+INSERT INTO source.mixed VALUES (1, 'POINT(9 9)');
+
+statement ok
+CREATE TABLE source.quoted (id INTEGER, "it's" GEOMETRY);
+
+statement ok
+INSERT INTO source.quoted VALUES (1, 'POINT(5 5)');
+
+foreach format geojson geojsonl
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_{format}' (FORMAT {format});
+
+# the load script names the column that was written as the geometry of the Features
+query II
+SELECT
+	regexp_extract(line, '^COPY (\S+) FROM', 1) AS name,
+	regexp_extract(line, ', (geometry_column .*)\);$', 1) AS option
+FROM read_csv(
+	'{TEST_DIR}/export_{format}/load.sql',
+	columns = {'line': 'VARCHAR'},
+	delim = NULL,
+	quote = NULL,
+	header = false)
+ORDER BY name;
+----
+empty_places	geometry_column 'geom'
+mixed	geometry_column 'GeOmEtRy'
+places	geometry_column 'geom'
+quoted	geometry_column 'it''s'
+shapes	(empty)
+two	geometry_column 'a'
+
+statement ok
+ATTACH ':memory:' AS target_{format};
+
+statement ok
+USE target_{format};
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_{format}';
+
+query III
+SELECT id, ST_AsText(geom), name FROM places ORDER BY id;
+----
+1	POINT (1 2)	alpha
+2	LINESTRING (0 0, 1 1)	beta
+3	NULL	NULL
+
+query III
+SELECT id, ST_AsText(a), ST_AsText(b) FROM two ORDER BY id;
+----
+1	POINT (1 2)	POINT (3 4)
+2	POINT (5 6)	NULL
+
+query II
+SELECT id, ST_AsText(geometry) FROM shapes;
+----
+1	POINT (7 8)
+
+query I
+SELECT count(*) FROM empty_places;
+----
+0
+
+query II
+SELECT ST_AsText("GeOmEtRy"), ST_AsText("it's") FROM mixed JOIN quoted USING (id);
+----
+POINT (9 9)	POINT (5 5)
+
+endloop
+
+# the column that the export names
+statement ok
+ATTACH ':memory:' AS source_two;
+
+statement ok
+CREATE TABLE source_two.two AS FROM source.two;
+
+statement ok
+EXPORT DATABASE source_two TO '{TEST_DIR}/export_named' (FORMAT geojson, GEOMETRY_COLUMN 'b');
+
+query I
+SELECT regexp_extract(line, ', (geometry_column .*)\);$', 1)
+FROM read_csv(
+	'{TEST_DIR}/export_named/load.sql',
+	columns = {'line': 'VARCHAR'},
+	delim = NULL,
+	quote = NULL,
+	header = false);
+----
+geometry_column 'b'
+
+statement ok
+ATTACH ':memory:' AS target_named;
+
+statement ok
+USE target_named;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_named';
+
+query III
+SELECT id, ST_AsText(a), ST_AsText(b) FROM two ORDER BY id;
+----
+1	POINT (1 2)	POINT (3 4)
+2	POINT (5 6)	NULL
+
+# an export without a geometry in its Features says so, and a column named geometry is read from the properties
+statement ok
+ATTACH ':memory:' AS source_none;
+
+statement ok
+CREATE TABLE source_none.two AS FROM source.two;
+
+statement ok
+CREATE TABLE source_none.shapes AS FROM source.shapes;
+
+statement ok
+EXPORT DATABASE source_none TO '{TEST_DIR}/export_none' (FORMAT geojson, GEOMETRY_COLUMN NULL);
+
+query I
+SELECT DISTINCT regexp_extract(line, ', (geometry_column .*)\);$', 1)
+FROM read_csv(
+	'{TEST_DIR}/export_none/load.sql',
+	columns = {'line': 'VARCHAR'},
+	delim = NULL,
+	quote = NULL,
+	header = false);
+----
+geometry_column NULL
+
+statement ok
+ATTACH ':memory:' AS target_none;
+
+statement ok
+USE target_none;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_none';
+
+query III
+SELECT id, ST_AsText(a), ST_AsText(b) FROM two ORDER BY id;
+----
+1	POINT (1 2)	POINT (3 4)
+2	POINT (5 6)	NULL
+
+query II
+SELECT id, ST_AsText(geometry) FROM shapes;
+----
+1	POINT (7 8)

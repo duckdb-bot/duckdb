@@ -601,7 +601,7 @@ functions:
     return_type: date
     description: |
       Returns the date value of the given value.
-    return_description: A duckdb_date, or MinValue<date> if the value cannot be converted
+    return_description: A duckdb_date, or MinValue<date> (-infinity) if the value cannot be converted
   get_time:
     offset: 132
     lifecycle:
@@ -613,7 +613,7 @@ functions:
     return_type: time
     description: |
       Returns the time value of the given value.
-    return_description: A duckdb_time, or MinValue<time> if the value cannot be converted
+    return_description: A duckdb_time, or MinValue<time> (0) if the value cannot be converted
   get_time_ns:
     offset: 535
     lifecycle:
@@ -626,7 +626,7 @@ functions:
     return_type: time_ns
     description: |
       Returns the time_ns value of the given value.
-    return_description: A duckdb_time_ns, or MinValue<time_ns> if the value cannot be converted
+    return_description: A duckdb_time_ns, or MinValue<time_ns> (0) if the value cannot be converted
   get_time_tz:
     offset: 133
     lifecycle:
@@ -638,7 +638,7 @@ functions:
     return_type: time_tz
     description: |
       Returns the time_tz value of the given value.
-    return_description: A duckdb_time_tz, or MinValue<time_tz> if the value cannot be converted
+    return_description: A duckdb_time_tz, or MinValue<time_tz> (0) if the value cannot be converted
   get_timestamp:
     offset: 134
     lifecycle:
@@ -650,7 +650,7 @@ functions:
     return_type: timestamp
     description: |
       Returns the TIMESTAMP value of the given value.
-    return_description: A duckdb_timestamp, or MinValue<timestamp> if the value cannot be converted
+    return_description: A duckdb_timestamp, or MinValue<timestamp> (-infinity) if the value cannot be converted
   get_timestamp_tz:
     offset: 326
     lifecycle:
@@ -662,7 +662,7 @@ functions:
     return_type: timestamp
     description: |
       Returns the TIMESTAMP_TZ value of the given value.
-    return_description: A duckdb_timestamp, or MinValue<timestamp_tz> if the value cannot be converted
+    return_description: A duckdb_timestamp, or MinValue<timestamp_tz> (-infinity) if the value cannot be converted
   get_timestamp_tz_ns:
     lifecycle:
       - [ "stable", "v1.5.6", "2026-07-30" ]
@@ -674,7 +674,7 @@ functions:
     return_type: timestamp_ns
     description: |
       Returns the TIMESTAMP_TZ_NS value of the given value.
-    return_description: A duckdb_timestamp_ns, or MinValue<timestamp_tz_ns> if the value cannot be converted
+    return_description: A duckdb_timestamp_ns, or MinValue<timestamp_tz_ns> (-infinity) if the value cannot be converted
   get_timestamp_s:
     offset: 327
     lifecycle:
@@ -686,7 +686,7 @@ functions:
     return_type: timestamp_s
     description: |
       Returns the duckdb_timestamp_s value of the given value.
-    return_description: A duckdb_timestamp_s, or MinValue<timestamp_s> if the value cannot be converted
+    return_description: A duckdb_timestamp_s, or MinValue<timestamp_s> (-infinity) if the value cannot be converted
   get_timestamp_ms:
     offset: 328
     lifecycle:
@@ -698,7 +698,7 @@ functions:
     return_type: timestamp_ms
     description: |
       Returns the duckdb_timestamp_ms value of the given value.
-    return_description: A duckdb_timestamp_ms, or MinValue<timestamp_ms> if the value cannot be converted
+    return_description: A duckdb_timestamp_ms, or MinValue<timestamp_ms> (-infinity) if the value cannot be converted
   get_timestamp_ns:
     offset: 329
     lifecycle:
@@ -710,7 +710,7 @@ functions:
     return_type: timestamp_ns
     description: |
       Returns the duckdb_timestamp_ns value of the given value.
-    return_description: A duckdb_timestamp_ns, or MinValue<timestamp_ns> if the value cannot be converted
+    return_description: A duckdb_timestamp_ns, or MinValue<timestamp_ns> (-infinity) if the value cannot be converted
   get_interval:
     offset: 135
     lifecycle:

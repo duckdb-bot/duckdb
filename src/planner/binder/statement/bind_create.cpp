@@ -38,6 +38,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/planner/bound_query_node.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
@@ -687,8 +688,23 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 			// create a copy of the query node because we do not want to alter the original
 			auto query_node = function->Cast<TableMacroFunction>().query_node->Copy();
+			reference_set_t<const ParsedExpression> table_functions;
 			ParsedExpressionIterator::EnumerateQueryNodeChildren(
-			    *query_node, [&dummy_binder](unique_ptr<ParsedExpression> &child) {
+			    *query_node, [](unique_ptr<ParsedExpression> &child) {},
+			    [&table_functions](TableRef &ref) {
+				    if (ref.type == TableReferenceType::TABLE_FUNCTION) {
+					    table_functions.insert(*ref.Cast<TableFunctionRef>().function);
+				    }
+			    });
+			ParsedExpressionIterator::EnumerateQueryNodeChildren(
+			    *query_node, [&dummy_binder, &table_functions](unique_ptr<ParsedExpression> &child) {
+				    if (table_functions.find(*child) != table_functions.end()) {
+					    // a call in FROM is never a method call on a column, so only its arguments are qualified
+					    vector<identifier_set_t> lambda_params;
+					    ColumnQualifier(*dummy_binder)
+					        .QualifyColumnNamesInLambda(child->Cast<FunctionExpression>(), lambda_params);
+					    return;
+				    }
 				    ExpressionBinder::QualifyColumnNames(*dummy_binder, child);
 			    });
 			try {

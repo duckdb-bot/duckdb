@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/function/match_recognize.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -159,7 +160,8 @@ public:
 	MatchRecognizeMeasureBinder(Binder &binder, ClientContext &context, BoundSelectNode &node, string state,
 	                            const MatchRecognizeConfig &config,
 	                            const case_insensitive_map_t<vector<string>> &symbols,
-	                            const case_insensitive_map_t<string> &universal, bool all_rows);
+	                            const case_insensitive_map_t<string> &universal, const column_binding_set_t &steps,
+	                            bool all_rows);
 
 protected:
 	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) override;
@@ -169,6 +171,8 @@ protected:
 private:
 	//! An aggregate in MEASURES aggregates the rows of the match, which is a window over them
 	BindResult BindOverMatch(const FunctionExpression &aggregate, idx_t depth);
+	//! Whether a bound expression reads a column that holds a PREV or NEXT of the measures
+	bool ReadsStep(const Expression &expr);
 	//! One field of the matcher's state, as it stands where the measures are projected
 	unique_ptr<ParsedExpression> StateField(const string &field);
 	//! Bind an expression this binder built, whose own parts are not the clause's to interpret again
@@ -187,6 +191,10 @@ private:
 	const case_insensitive_map_t<vector<string>> &symbols;
 	//! The hoisted references that read the whole match, by the name each was written with
 	const case_insensitive_map_t<string> &universal;
+	//! The columns that hold the PREV and NEXT steps of the measures
+	const column_binding_set_t &steps;
+	//! The alias that marks the windows that BindOverMatch builds, an internal name that is drawn for this binder
+	const Identifier over_match_mark;
 	//! ONE ROW PER MATCH reports a finished match, so RUNNING and FINAL are the same thing there
 	bool one_row;
 	//! Whether the expression being bound sees the match up to the current row, or all of it

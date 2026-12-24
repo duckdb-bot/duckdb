@@ -13,12 +13,10 @@ bool ICUMakeDate::TryOperation(Calendar *calendar, timestamp_tz_t instant, date_
 
 	// Extract the time zone parts
 	SetTime(calendar, instant);
-	const auto era = ExtractField(calendar, CAL_ERA);
-	const auto year = ExtractField(calendar, CAL_YEAR);
+	const auto yyyy = ExtractField(calendar, CAL_EXTENDED_YEAR);
 	const auto mm = ExtractField(calendar, CAL_MONTH) + 1;
 	const auto dd = ExtractField(calendar, CAL_DATE);
 
-	const auto yyyy = era ? year : (-year + 1);
 	return Date::TryFromDate(yyyy, mm, dd, result);
 }
 

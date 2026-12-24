@@ -25,16 +25,16 @@ ExpressionBinder::ExpressionBinder(Binder &binder, ClientContext &context) : bin
 ExpressionBinder::~ExpressionBinder() {
 }
 
-InaccessibleLambdaBindings::InaccessibleLambdaBindings(ExpressionBinder &binder_p, bool in_window)
+InaccessibleLambdaBindings::InaccessibleLambdaBindings(ExpressionBinder &binder_p, LambdaBarrier barrier)
     : binder(binder_p), previous_count(binder.inaccessible_lambda_binding_count),
-      previous_in_window(binder.lambda_bindings_inaccessible_in_window) {
+      previous_barrier(binder.lambda_barrier) {
 	binder.inaccessible_lambda_binding_count = binder.lambda_bindings ? binder.lambda_bindings->size() : 0;
-	binder.lambda_bindings_inaccessible_in_window = in_window;
+	binder.lambda_barrier = barrier;
 }
 
 InaccessibleLambdaBindings::~InaccessibleLambdaBindings() {
 	binder.inaccessible_lambda_binding_count = previous_count;
-	binder.lambda_bindings_inaccessible_in_window = previous_in_window;
+	binder.lambda_barrier = previous_barrier;
 }
 
 void ExpressionBinder::InitializeStackCheck() {

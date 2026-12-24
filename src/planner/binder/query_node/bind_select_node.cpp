@@ -513,6 +513,10 @@ static unique_ptr<Expression> PushVolatileGroupCollation(Binder &binder, BoundSe
 
 const Expression &BoundSelectNode::GetGroupSource(ProjectionIndex index) const {
 	auto &group = *groups.group_expressions[index];
+	if (volatile_groups.empty()) {
+		// volatile_group_index is not set then, and the parameter of a macro has no table index either
+		return group;
+	}
 	reference<const Expression> source = group;
 	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(group, [&](const BoundColumnRefExpression &colref) {
 		if (colref.Binding().table_index == volatile_group_index) {

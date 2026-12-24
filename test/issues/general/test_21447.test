@@ -301,3 +301,60 @@ statement error
 ATTACH '{TEST_DIR}/index_0-9-1_entry_without_root_pointer.db' AS corrupt_db (READ_ONLY);
 ----
 corrupt database file - index entry "idx_2" without index storage info
+
+# DuckDB v0.9.2 wrote data/storage/index_with_lost_keys_v1_4_4.db.gz with
+# CREATE TABLE no_rows (i INTEGER, j INTEGER);
+# CREATE UNIQUE INDEX idx_no_rows ON no_rows (j);
+# CREATE TABLE with_keys (i INTEGER, j INTEGER);
+# INSERT INTO with_keys VALUES (1, 10), (2, 20);
+# CREATE UNIQUE INDEX idx_with_keys ON with_keys (j);
+# CHECKPOINT;
+# and DuckDB v1.4.4 opened it, ran CREATE TABLE another_table AS SELECT 1 AS x, and closed it. That wrote the file back
+# without binding the indexes, which lost the keys of idx_with_keys. The entry of idx_no_rows is now stored like that of
+# an index COPY FROM DATABASE lost, so neither of the two is loaded as an empty index
+unzip data/storage/index_with_lost_keys_v1_4_4.db.gz {TEST_DIR}/index_with_lost_keys_v1_4_4.db
+
+# the block of the lost keys is still allocated in the file
+statement ok
+SET debug_verify_blocks = false;
+
+statement ok
+ATTACH '{TEST_DIR}/index_with_lost_keys_v1_4_4.db' AS db144;
+
+query I
+SELECT i FROM db144.with_keys WHERE j = 20;
+----
+2
+
+statement ok
+CREATE TABLE db144.other AS SELECT 1 AS x;
+
+statement ok
+DETACH db144;
+
+statement ok
+ATTACH '{TEST_DIR}/index_with_lost_keys_v1_4_4.db' AS db144;
+
+statement error
+INSERT INTO db144.no_rows VALUES (3, 20);
+----
+Cannot modify table "no_rows", because the database file holds no data for its index "idx_no_rows"
+
+statement error
+INSERT INTO db144.with_keys VALUES (3, 20);
+----
+Cannot modify table "with_keys", because the database file holds no data for its index "idx_with_keys"
+
+statement ok
+DROP INDEX db144.idx_with_keys;
+
+statement ok
+CREATE UNIQUE INDEX idx_with_keys ON db144.with_keys (j);
+
+statement error
+INSERT INTO db144.with_keys VALUES (3, 20);
+----
+Duplicate key "j: 20"
+
+statement ok
+DETACH db144;

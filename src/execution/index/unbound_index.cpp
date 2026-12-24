@@ -68,8 +68,9 @@ IndexCheckpointResult UnboundIndex::Checkpoint(PartialBlockManager &, StorageVer
 		throw InternalException("Cannot checkpoint index %s: it has buffered operations that were not applied",
 		                        GetIndexName());
 	}
-	if (storage_missing) {
-		// write no data, so that the next load also finds the index without it
+	if (storage_info->name.empty()) {
+		// the file holds nothing for this index: write nothing, so that the next load finds the same
+		D_ASSERT(storage_missing);
 		return {nullptr, nullptr};
 	}
 	return {storage_info, nullptr};

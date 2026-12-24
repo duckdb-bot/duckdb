@@ -447,9 +447,8 @@ shared_ptr<IndexEntry> TableIndexList::FindEntry(idx_t index_oid) const {
 			continue;
 		}
 		if (entry->IsStorageMissing()) {
-			throw InvalidInputException("Cannot use index %s, because the database file holds no data for it (as "
-			                            "written by COPY FROM DATABASE in DuckDB 1.1). Drop the index and create it "
-			                            "again.",
+			throw InvalidInputException("Cannot use index %s, because the database file holds no data for it. Drop "
+			                            "the index and create it again.",
 			                            entry->GetName());
 		}
 		if (entry->GetBindState() != IndexBindState::BOUND) {
@@ -567,8 +566,8 @@ void TableIndexList::ThrowIfStorageMissing(DataTableInfo &table_info) const {
 	for (auto &entry : index_entries) {
 		if (entry->IsStorageMissing()) {
 			throw InvalidInputException("Cannot modify table %s, because the database file holds no data for its "
-			                            "index %s (as written by COPY FROM DATABASE in DuckDB 1.1). Drop the index "
-			                            "and create it again before the table can be modified.",
+			                            "index %s. Drop the index and create it again before the table can be "
+			                            "modified.",
 			                            table_info.GetTableName(), entry->GetName());
 		}
 	}

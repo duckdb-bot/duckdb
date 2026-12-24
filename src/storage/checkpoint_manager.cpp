@@ -721,6 +721,8 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 	auto &table_info = data_table.GetDataTableInfo();
 
 	IndexStorageInfo index_storage_info;
+	// An index without its data is never bound: the table stays readable, and modifying it raises an error that asks
+	// to create the index again.
 	bool storage_missing = false;
 	if (root_block_pointer.IsValid()) {
 		// Read older duckdb files.
@@ -735,15 +737,15 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 	} else if (table_info->HasIndexStorageInfo(index.name)) {
 		// Extract the matching index storage info (moves it out of the stored collection).
 		index_storage_info = table_info->ExtractIndexStorageInfo(index.name);
-		D_ASSERT(index_storage_info.IsValid());
+		// An ART has allocators even without keys. They are missing if a later version wrote back an index of DuckDB
+		// 0.9 that it had not bound, which loses the keys.
+		storage_missing = info.index_type == ART::TYPE_NAME && !index_storage_info.IsValid();
 	} else {
-		// COPY FROM DATABASE in DuckDB 1.1 wrote index entries without their data. The index is never bound, the
-		// table stays readable, and modifying it raises an error that asks to create the index again.
-		index_storage_info.name = index.name;
+		// COPY FROM DATABASE in DuckDB 1.1 wrote index entries without their data.
 		storage_missing = true;
 		indexes_without_storage_info.push_back(index);
 	}
-	D_ASSERT(!index_storage_info.name.empty());
+	D_ASSERT(storage_missing || (index_storage_info.IsValid() && !index_storage_info.name.empty()));
 
 	// Create an unbound index and add it to the table.
 	auto unbound_index = make_uniq<UnboundIndex>(std::move(create_info), std::move(index_storage_info),

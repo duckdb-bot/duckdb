@@ -69,6 +69,47 @@ DELETE	3	30
 INSERT	4	40
 UPDATE	1	101
 
+# an UPDATE trigger reads the whole row as well, also when it does not return it
+statement ok
+CREATE TABLE audit (id INTEGER, old_value INTEGER, new_value INTEGER, old_tags VARCHAR[], new_tags VARCHAR[]);
+
+statement ok
+CREATE TRIGGER parent_audit AFTER UPDATE ON parent REFERENCING OLD TABLE AS o NEW TABLE AS n FOR EACH STATEMENT
+INSERT INTO audit SELECT n.id, o.value, n.value, o.tags, n.tags FROM o JOIN n ON o.id = n.id;
+
+statement ok
+UPDATE parent SET value = value + 1 WHERE id <= 2;
+
+query IIIII rowsort
+SELECT * FROM audit;
+----
+1	101	102	[a]	[a]
+2	0	1	[b]	[b]
+
+statement ok
+DROP TRIGGER parent_audit ON parent;
+
+# two UPDATE actions that match the same row write only the columns they set
+statement ok
+CREATE TABLE two_actions (id INTEGER, a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO two_actions VALUES (1, 0, 0);
+
+query I
+MERGE INTO two_actions USING (VALUES (1, 'a'), (1, 'b')) src(id, col) ON two_actions.id = src.id
+WHEN MATCHED AND src.col = 'a' THEN UPDATE SET a = 1
+WHEN MATCHED THEN UPDATE SET b = 1
+RETURNING merge_action;
+----
+UPDATE
+UPDATE
+
+query III
+SELECT * FROM two_actions;
+----
+1	1	1
+
 # constraints on the updated column are still checked
 statement ok
 CREATE TABLE checked (id INTEGER PRIMARY KEY, value INTEGER NOT NULL CHECK (value > 0));
@@ -186,6 +227,18 @@ SELECT k, v FROM u ORDER BY k;
 ----
 1	10
 3	20
+
+# several matches for one row are all returned, as for a table without a key, and one of them is stored
+query I rowsort
+UPDATE u SET v = s.v FROM (VALUES (1, 100), (1, 101)) s(k, v) WHERE u.k = s.k RETURNING u.k;
+----
+1
+1
+
+query II
+SELECT k, v IN (100, 101) FROM u WHERE k = 1;
+----
+1	true
 
 # the row ids of a join arrive out of order, so the in-place update is staged and applied sorted by row id
 statement ok

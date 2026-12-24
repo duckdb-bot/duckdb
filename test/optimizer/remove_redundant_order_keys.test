@@ -259,7 +259,7 @@ physical_plan	<REGEX>:.*Order By: [^\n]*, [^\n]*│.*
 
 # Skip deferred constraints
 statement ok
-CREATE TABLE d(id INTEGER PRIMARY KEY DEFERRED, v VARCHAR);
+CREATE TEMP TABLE d(id INTEGER PRIMARY KEY DEFERRED, v VARCHAR);
 
 statement ok
 BEGIN;

@@ -2,7 +2,7 @@
 # description: Deferred constraint check mode survives checkpoints and WAL replay
 # group: [deferred]
 
-load {TEST_DIR}/deferred_constraint.db readwrite v2.0.0
+load {TEST_DIR}/deferred_constraint.db readwrite v2.1.0
 
 statement ok
 SET checkpoint_threshold = '10.0 GB';

@@ -13,17 +13,17 @@ INSERT INTO t1 VALUES (1, 2);
 statement error
 CREATE TABLE t2(i INTEGER UNIQUE IMMEDIATE);
 ----
-Binder Error: Explicit constraint check mode is only supported for storage versions v2.0.0 and higher.
+Binder Error: Explicit constraint check mode is only supported for storage versions v2.1.0 and higher.
 
 statement error
 CREATE TABLE t2(i INTEGER, PRIMARY KEY(i) IMMEDIATE);
 ----
-Binder Error: Explicit constraint check mode is only supported for storage versions v2.0.0 and higher.
+Binder Error: Explicit constraint check mode is only supported for storage versions v2.1.0 and higher.
 
 statement error
 CREATE TABLE t2(i INTEGER UNIQUE DEFERRED);
 ----
-Binder Error: Explicit constraint check mode is only supported for storage versions v2.0.0 and higher.
+Binder Error: Explicit constraint check mode is only supported for storage versions v2.1.0 and higher.
 
 statement ok
 CREATE TABLE t2(i INTEGER, j INTEGER);
@@ -31,17 +31,17 @@ CREATE TABLE t2(i INTEGER, j INTEGER);
 statement error
 ALTER TABLE t2 ADD UNIQUE(i) IMMEDIATE;
 ----
-Binder Error: Explicit constraint check mode is only supported for storage versions v2.0.0 and higher.
+Binder Error: Explicit constraint check mode is only supported for storage versions v2.1.0 and higher.
 
 statement error
 ALTER TABLE t2 ADD PRIMARY KEY(j) IMMEDIATE;
 ----
-Binder Error: Explicit constraint check mode is only supported for storage versions v2.0.0 and higher.
+Binder Error: Explicit constraint check mode is only supported for storage versions v2.1.0 and higher.
 
 statement error
 ALTER TABLE t2 ADD UNIQUE(i) DEFERRED;
 ----
-Binder Error: Explicit constraint check mode is only supported for storage versions v2.0.0 and higher.
+Binder Error: Explicit constraint check mode is only supported for storage versions v2.1.0 and higher.
 
 # Failed ALTER statements leave the table available for ordinary constraints.
 statement ok
@@ -66,8 +66,33 @@ CREATE TABLE mem.t(i INTEGER UNIQUE IMMEDIATE, j INTEGER);
 statement ok
 ALTER TABLE mem.t ADD PRIMARY KEY(j) IMMEDIATE;
 
+# Storage version v2.0.0 is also written by releases that do not read the check mode.
 statement ok
-ATTACH '{TEST_DIR}/constraint_check_mode_new.db' AS db (STORAGE_VERSION 'v2.0.0');
+ATTACH '{TEST_DIR}/constraint_check_mode_v2_0.db' AS db_v2_0 (STORAGE_VERSION 'v2.0.0');
+
+statement error
+CREATE TABLE db_v2_0.t(i INTEGER UNIQUE IMMEDIATE, j INTEGER);
+----
+Binder Error: Explicit constraint check mode is only supported for storage versions v2.1.0 and higher.
+
+statement error
+CREATE TABLE db_v2_0.t(i INTEGER PRIMARY KEY DEFERRED);
+----
+Binder Error: Explicit constraint check mode is only supported for storage versions v2.1.0 and higher.
+
+statement ok
+CREATE TABLE db_v2_0.t(i INTEGER, j INTEGER);
+
+statement error
+ALTER TABLE db_v2_0.t ADD PRIMARY KEY(j) DEFERRED;
+----
+Binder Error: Explicit constraint check mode is only supported for storage versions v2.1.0 and higher.
+
+statement ok
+ALTER TABLE db_v2_0.t ADD PRIMARY KEY(j);
+
+statement ok
+ATTACH '{TEST_DIR}/constraint_check_mode_new.db' AS db (STORAGE_VERSION 'v2.1.0');
 
 statement ok
 CREATE TABLE db.t(i INTEGER UNIQUE IMMEDIATE, j INTEGER);

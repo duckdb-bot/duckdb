@@ -104,7 +104,7 @@ Window ROWS FOLLOWING expression cannot be NULL
 
 # Deferred PKs are not UCC
 statement ok
-CREATE TABLE d(id INTEGER PRIMARY KEY DEFERRED);
+CREATE TEMP TABLE d(id INTEGER PRIMARY KEY DEFERRED);
 
 statement ok
 BEGIN;

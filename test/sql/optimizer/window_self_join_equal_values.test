@@ -1,0 +1,255 @@
+# name: test/sql/optimizer/window_self_join_equal_values.test
+# description: The window ordering decides between rows that tie on an argument ordering key but differ
+# group: [optimizer]
+
+statement ok
+CREATE TABLE zeros (p INTEGER, x DOUBLE);
+
+statement ok
+INSERT INTO zeros VALUES (1, -0.0::DOUBLE), (1, 0.0::DOUBLE);
+
+# -0.0 and 0.0 tie on the argument ordering, and the window ordering puts 0.0 first
+query I
+SELECT list(x ORDER BY x) OVER (ORDER BY signbit(x) ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros;
+----
+[0.0, -0.0]
+[0.0, -0.0]
+
+query I
+SELECT list(x ORDER BY x) OVER (
+	PARTITION BY p ORDER BY signbit(x) ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros;
+----
+[0.0, -0.0]
+[0.0, -0.0]
+
+query I
+SELECT list(x ORDER BY x) OVER (
+	PARTITION BY p ORDER BY signbit(x) DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros;
+----
+[-0.0, 0.0]
+[-0.0, 0.0]
+
+query I
+SELECT string_agg(x::VARCHAR, ',' ORDER BY x) OVER (
+	ORDER BY signbit(x) ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros;
+----
+0.0,-0.0
+0.0,-0.0
+
+# a function of the key tells the two apart
+query I
+SELECT list(signbit(x) ORDER BY x) OVER (
+	PARTITION BY p ORDER BY signbit(x) ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros;
+----
+[false, true]
+[false, true]
+
+# a FLOAT key and a key inside a struct
+query I
+SELECT list(x::FLOAT ORDER BY x::FLOAT) OVER (
+	PARTITION BY p ORDER BY signbit(x) ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros;
+----
+[0.0, -0.0]
+[0.0, -0.0]
+
+query I
+SELECT list({'a': x} ORDER BY {'a': x}) OVER (
+	PARTITION BY p ORDER BY signbit(x) ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros;
+----
+[{'a': 0.0}, {'a': -0.0}]
+[{'a': 0.0}, {'a': -0.0}]
+
+# with the rows inserted the other way round
+statement ok
+CREATE TABLE zeros_reversed (p INTEGER, x DOUBLE);
+
+statement ok
+INSERT INTO zeros_reversed VALUES (1, 0.0::DOUBLE), (1, -0.0::DOUBLE);
+
+query I
+SELECT list(x ORDER BY x) OVER (
+	PARTITION BY p ORDER BY signbit(x) DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros_reversed;
+----
+[-0.0, 0.0]
+[-0.0, 0.0]
+
+# DISTINCT keeps one of the two zeros, the one that the window ordering puts first
+query I
+SELECT list(DISTINCT x ORDER BY x) OVER (
+	ORDER BY signbit(x) ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros_reversed;
+----
+[0.0]
+[0.0]
+
+query I
+SELECT list(DISTINCT x ORDER BY x) OVER (
+	PARTITION BY p ORDER BY signbit(x) ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros;
+----
+[0.0]
+[0.0]
+
+query I
+SELECT list(DISTINCT x ORDER BY x) OVER (
+	PARTITION BY p ORDER BY signbit(x) DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros;
+----
+[-0.0]
+[-0.0]
+
+# without a window ordering the DISTINCT aggregate is still computed once for each partition
+query II
+EXPLAIN SELECT list(DISTINCT x ORDER BY x) OVER (PARTITION BY p) FROM zeros;
+----
+physical_plan	<REGEX>:.*Join Type: INNER.*
+
+query I
+SELECT len(list(DISTINCT x ORDER BY x) OVER (PARTITION BY p)) FROM zeros;
+----
+1
+1
+
+# a window key that is constant or is also an argument ordering key cannot decide, and the rewrite stays
+query II
+EXPLAIN SELECT list(DISTINCT x ORDER BY x) OVER (
+	PARTITION BY p ORDER BY 1 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros;
+----
+physical_plan	<REGEX>:.*Join Type: INNER.*
+
+query II
+EXPLAIN SELECT list(DISTINCT x ORDER BY x) OVER (
+	PARTITION BY p ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros;
+----
+physical_plan	<REGEX>:.*Join Type: INNER.*
+
+query I
+SELECT len(list(DISTINCT x ORDER BY x) OVER (
+	PARTITION BY p ORDER BY 1, x ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING))
+FROM zeros;
+----
+1
+1
+
+# a window key that is an argument cannot split what DISTINCT counts as one
+query II
+EXPLAIN SELECT list(DISTINCT x ORDER BY abs(x)) OVER (
+	PARTITION BY p ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros;
+----
+physical_plan	<REGEX>:.*Join Type: INNER.*
+
+query I
+SELECT len(list(DISTINCT x ORDER BY abs(x)) OVER (
+	PARTITION BY p ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING))
+FROM zeros;
+----
+1
+1
+
+# a window key behind such keys still decides
+query I
+SELECT list(x ORDER BY x) OVER (
+	PARTITION BY p ORDER BY 1, x, signbit(x) DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zeros_reversed;
+----
+[-0.0, 0.0]
+[-0.0, 0.0]
+
+# a window key behind such keys that tells equal arguments apart leaves a DISTINCT aggregate to the window operator
+query I
+SELECT len(list(DISTINCT x ORDER BY x) OVER (
+	PARTITION BY p ORDER BY 1, x, signbit(x) ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING))
+FROM zeros;
+----
+1
+1
+
+# equal intervals can differ as well
+statement ok
+CREATE TABLE intervals (p INTEGER, v INTERVAL);
+
+statement ok
+INSERT INTO intervals VALUES (1, INTERVAL '1 month'), (1, INTERVAL '30 days');
+
+query I
+SELECT list(v ORDER BY v) OVER (
+	PARTITION BY p ORDER BY datepart('month', v) ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM intervals;
+----
+[30 days, 1 month]
+[30 days, 1 month]
+
+query II
+EXPLAIN SELECT list(DISTINCT v ORDER BY v) OVER (
+	PARTITION BY p ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM intervals;
+----
+physical_plan	<REGEX>:.*Join Type: INNER.*
+
+query I
+SELECT len(list(DISTINCT v ORDER BY v) OVER (
+	PARTITION BY p ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING))
+FROM intervals;
+----
+1
+1
+
+# an integer key has no such ties
+statement ok
+CREATE TABLE integers (p INTEGER, i INTEGER, o INTEGER);
+
+statement ok
+INSERT INTO integers VALUES (1, 5, 2), (1, 5, 1), (1, 3, 3);
+
+query I
+SELECT list(i ORDER BY i) OVER (PARTITION BY p ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM integers;
+----
+[3, 5, 5]
+[3, 5, 5]
+[3, 5, 5]
+
+# the integer key still shows that the window ordering cannot decide when a DOUBLE key stands next to it
+query II
+EXPLAIN SELECT list(DISTINCT i ORDER BY i, i::DOUBLE) OVER (
+	PARTITION BY p ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM integers;
+----
+physical_plan	<REGEX>:.*Join Type: INNER.*
+
+query I
+SELECT list(DISTINCT i ORDER BY i, i::DOUBLE) OVER (
+	PARTITION BY p ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM integers;
+----
+[3, 5]
+[3, 5]
+[3, 5]
+
+# a window key that is a function of the INTEGER argument alone can enter the ordering of a DISTINCT aggregate
+query II
+EXPLAIN SELECT arg_min(DISTINCT i::DOUBLE, o ORDER BY i::DOUBLE) OVER (
+	PARTITION BY p ORDER BY o % 2 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM integers;
+----
+physical_plan	<REGEX>:.*Join Type: INNER.*
+
+query I
+SELECT arg_min(DISTINCT i::DOUBLE, o ORDER BY i::DOUBLE) OVER (
+	PARTITION BY p ORDER BY o % 2 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM integers;
+----
+5.0
+5.0
+5.0

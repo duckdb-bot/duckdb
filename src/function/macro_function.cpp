@@ -46,6 +46,30 @@ string FormatMacroFunction(const MacroFunction &function, const Identifier &name
 	return result;
 }
 
+bool MacroFunction::AcceptsArguments(idx_t positional_count, const identifier_set_t &named_arguments) const {
+	if (positional_count + named_arguments.size() > parameters.size()) {
+		return false;
+	}
+	idx_t named_count = 0;
+	for (idx_t param_idx = 0; param_idx < parameters.size(); param_idx++) {
+		const auto &param_name = parameters[param_idx]->Cast<ColumnRefExpression>().GetColumnName();
+		const bool is_named = named_arguments.find(param_name) != named_arguments.end();
+		if (param_idx < positional_count) {
+			if (is_named) {
+				// The parameter has a positional and a named argument
+				return false;
+			}
+		} else if (is_named) {
+			named_count++;
+		} else if (default_parameters.find(param_name) == default_parameters.end()) {
+			// The parameter has no argument (supplied/default)!
+			return false;
+		}
+	}
+	// One of the supplied named arguments is not present in the macro definition otherwise
+	return named_count == named_arguments.size();
+}
+
 MacroBindResult MacroFunction::BindMacroFunction(
     Binder &binder, const vector<unique_ptr<MacroFunction>> &functions, const Identifier &name,
     const FunctionExpression &function_expr, vector<unique_ptr<ParsedExpression>> &positional_arguments,
@@ -105,7 +129,12 @@ MacroBindResult MacroFunction::BindMacroFunction(
 	}
 	binder.correlated_columns = std::move(saved_correlated_columns);
 
-	// Check for each macro function if it matches the number of positional arguments
+	identifier_set_t named_argument_names;
+	for (auto &kv : named_arguments) {
+		named_argument_names.insert(kv.first);
+	}
+
+	// Check for each macro function if it matches the supplied arguments
 	auto lowest_cost = NumericLimits<idx_t>::Maximum();
 	vector<idx_t> result_indices;
 	for (idx_t function_idx = 0; function_idx < functions.size(); function_idx++) {
@@ -115,42 +144,18 @@ MacroBindResult MacroFunction::BindMacroFunction(
 		auto parameter_types = function->types;
 		parameter_types.resize(function->parameters.size(), LogicalType::UNKNOWN);
 
-		// Check if we can exclude the match based on argument count (also avoids out-of-bounds below)
-		if (positional_arguments.size() > function->parameters.size() ||
-		    positional_arguments.size() + named_arguments.size() > function->parameters.size()) {
+		// Check if we can exclude the match based on the number and the names of the arguments
+		if (!function->AcceptsArguments(positional_arguments.size(), named_argument_names)) {
 			continue;
-		}
-
-		// Also check if we can exclude the match based on the supplied named arguments
-		bool bail = false;
-		for (auto &kv : named_arguments) {
-			bool found = false;
-			for (const auto &parameter : function->parameters) {
-				if (kv.first == parameter->Cast<ColumnRefExpression>().GetColumnName()) {
-					found = true;
-					break;
-				}
-			}
-			if (!found) {
-				bail = true;
-				break;
-			}
-		}
-		if (bail) {
-			continue; // One of the supplied named arguments is not present in the macro definition
 		}
 
 		// Loop through arguments, positionals first, then named, summing up cost for best matching macro as we go
 		idx_t param_idx = 0;
 		idx_t macro_cost = 0;
 
-		// Figure out best function fit, bail if any positional arguments are duplicated in named arguments
+		// Figure out best function fit
+		bool bail = false;
 		for (; param_idx < positional_arguments.size(); param_idx++) {
-			const auto &param_name = function->parameters[param_idx]->Cast<ColumnRefExpression>().GetColumnName();
-			if (named_arguments.find(param_name) != named_arguments.end()) {
-				bail = true;
-				break;
-			}
 			const auto &param_type = parameter_types[param_idx];
 			if (param_type == LogicalType::UNKNOWN) {
 				macro_cost += 1000000;
@@ -165,17 +170,13 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			}
 		}
 		if (bail) {
-			continue; // Couldn't find one of the supplied named arguments, or one of the casts is not possible
+			continue; // One of the casts is not possible
 		}
 
 		// Match remaining arguments with named/defaults
 		for (; param_idx < function->parameters.size(); param_idx++) {
 			const auto &param_name = function->parameters[param_idx]->Cast<ColumnRefExpression>().GetColumnName();
 			const auto arg_it = named_arguments.find(param_name);
-			const auto default_it = function->default_parameters.find(param_name);
-			if (arg_it == named_arguments.end() && default_it == function->default_parameters.end()) {
-				break; // The parameter has no argument (supplied/default)!
-			}
 			if (arg_it == named_arguments.end()) {
 				continue; // Using default, no cost
 			}

@@ -180,6 +180,8 @@ public:
 	void InsertEntry(DataTable &table, shared_ptr<LocalTableStorage> entry);
 	//! The lock a new constraint index is published under and a constraint-adding ALTER replaces the table under
 	StorageLock &GetNewIndexLock(const DataTableInfo &info);
+	//! Marks the storage of a dropped table, also the storage that is created after the drop
+	void DropTable(DataTable &table);
 
 private:
 	mutable mutex table_storage_lock;
@@ -190,6 +192,8 @@ private:
 	//! Kept for the transaction, independent of the storage of the table, which an index can precede. Keyed by the
 	//! table info, which every version of a table shares, so the lock survives an ALTER that replaces the table.
 	reference_map_t<const DataTableInfo, unique_ptr<StorageLock>> new_index_locks;
+	//! The tables that were dropped in this transaction
+	reference_set_t<const DataTable> dropped_tables;
 };
 
 //! The LocalStorage class holds appends that have not been committed yet

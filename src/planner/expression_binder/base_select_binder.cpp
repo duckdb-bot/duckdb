@@ -19,9 +19,11 @@ BaseSelectBinder::BaseSelectBinder(Binder &binder, ClientContext &context, Bound
 }
 
 static bool IsRepeatableGroup(const BoundSelectNode &node, ProjectionIndex index) {
-	auto &groups = node.groups.group_expressions;
-	return index.IsValid() && index.GetIndex() < groups.size() && !groups[index]->HasSubquery() &&
-	       !groups[index]->IsVolatile();
+	if (!index.IsValid() || index.GetIndex() >= node.groups.group_expressions.size()) {
+		return false;
+	}
+	auto &source = node.GetGroupSource(index);
+	return !source.HasSubquery() && !source.IsVolatile();
 }
 
 unique_ptr<Expression> BaseSelectBinder::TryBindCasePredicate(const ParsedExpression &predicate, idx_t depth) {
@@ -93,7 +95,7 @@ bool BaseSelectBinder::MatchesGroupWithoutSubquery(const ParsedExpression &expr)
 	if (!group_index.IsValid() || group_index.GetIndex() >= groups.size()) {
 		return false;
 	}
-	return !groups[group_index]->HasSubquery();
+	return !node.GetGroupSource(group_index).HasSubquery();
 }
 
 ProjectionIndex BaseSelectBinder::TryBindGroup(const ParsedExpression &expr) {

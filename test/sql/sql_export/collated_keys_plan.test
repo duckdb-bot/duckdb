@@ -63,16 +63,17 @@ SELECT typeof(c0) FROM (SELECT r2.c1 COLLATE C COLLATE nocase AS c0 FROM (SELECT
 VARCHAR('nocase')
 
 # A group over a collated column that is no key function is written as before: the duplicate elimination of a delim
-# join, and a volatile group of GROUP BY ALL, which the binder pushes no collation into
+# join
 query II
 EXPLAIN (SQL) SELECT (SELECT s) AS k, count(*) AS n FROM words GROUP BY ALL;
 ----
 sql	<REGEX>:[\s\S]*FROM __duckdb_delim_\d+ AS r\d+\(c0\)\s+GROUP BY r\d+\.c0\s[\s\S]*
 
+# A volatile group is evaluated once, and the projection over it computes the key
 query II
 EXPLAIN (SQL) SELECT upper(s) || CAST(floor(random()) AS INTEGER) AS k, count(*) AS n FROM words GROUP BY ALL;
 ----
-sql	<!REGEX>:[\s\S]*GROUP BY[^\n]*COLLATE C(\s[\s\S]*)?
+sql	<REGEX>:SELECT\s+CAST\("system"\.main\."first"\(r3\.c0\) AS VARCHAR\) COLLATE nocase AS k,\s+"system"\.main\.count_star\(\) AS n\s+FROM \(\s+SELECT r2\.c0 AS c0, "system"\.collations\.nocase\(r2\.c0\) COLLATE nocase AS c1\s+FROM \(\s+SELECT [^\n]*random\(\)[^\n]* AS c0\s+FROM \S+\.main\.words AS r0\([^)]*\)\s+\) AS r2\(c0\)\s+\) AS r3\(c0, c1\)\s+GROUP BY r3\.c1 COLLATE C
 
 # DISTINCT ON
 query II

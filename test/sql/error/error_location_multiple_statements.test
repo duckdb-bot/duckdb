@@ -1,0 +1,123 @@
+# name: test/sql/error/error_location_multiple_statements.test
+# description: An error in a later statement of a query marks the text of that statement
+# group: [error]
+
+statement ok
+CREATE TABLE t (a VARCHAR)
+
+statement ok
+INSERT INTO t VALUES ('x')
+
+# the first statement is the reference for the carets below
+statement error
+SELECT foo; SELECT 1
+----
+LINE 1: SELECT foo;
+               ^^^
+
+statement error
+SELECT 1; SELECT foo
+----
+LINE 1:  SELECT foo
+                ^^^
+
+# separators in front of the first statement
+statement error
+;; SELECT foo
+----
+LINE 1:  SELECT foo
+                ^^^
+
+# the lines are counted from the start of the query
+statement error
+SELECT 1;
+SELECT 2;
+SELECT foo;
+----
+LINE 3: SELECT foo;
+               ^^^
+
+statement error
+SELECT 'ä
+ö'; -- a comment behind the statement
+/* and one in front
+of the next */ SELECT 'ü', foo; SELECT 3;
+----
+LINE 4: of the next */ SELECT 'ü', foo;
+                                   ^^^
+
+statement error
+SELECT 1; SELECT * FROM missing_table
+----
+LINE 1:  SELECT * FROM missing_table
+                       ^^^^^^^^^^^^^
+
+# an error that is found when the statement runs
+statement error
+SELECT 1;
+SELECT CAST(a AS INTEGER) FROM t
+----
+LINE 2: SELECT CAST(a AS INTEGER) FROM t
+               ^^^^^^^^^^^^^^^^^^
+
+# the default value of a new column
+statement error
+SELECT 1; ALTER TABLE t ADD COLUMN b INTEGER DEFAULT CAST('y' AS INTEGER)
+----
+LINE 1:  ALTER TABLE t ADD COLUMN b INTEGER DEFAULT CAST('y' AS INTEGER)
+                                                    ^^^^^^^^^^^^^^^^^^^^
+
+# the location of a PRAGMA is the statement without the comments and separators around it
+statement error
+SELECT 1; PRAGMA table_info(1, 2)
+----
+LINE 1:  PRAGMA table_info(1, 2)
+         ^^^^^^^^^^^^^^^^^^^^^^^
+
+statement error
+SELECT 1;
+-- a comment
+PRAGMA table_info(1, 2);
+----
+LINE 3: PRAGMA table_info(1, 2);
+        ^^^^^^^^^^^^^^^^^^^^^^^
+
+statement error
+/* a comment */ PRAGMA table_info(1, 2)
+----
+LINE 1: /* a comment */ PRAGMA table_info(1, 2)
+                        ^^^^^^^^^^^^^^^^^^^^^^^
+
+# IMPORT DATABASE parses the statements of a file as one query
+statement ok
+EXPORT DATABASE '{TEST_DIR}/error_location_multiple_statements'
+
+statement ok
+COPY (
+	SELECT 'CREATE TABLE u (a INTEGER);' || chr(10) || 'CREATE TABLE v AS SELECT CAST(''z'' || range AS INTEGER) FROM range(2);'
+) TO '{TEST_DIR}/error_location_multiple_statements/schema.sql' (FORMAT csv, HEADER false, QUOTE '')
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/error_location_multiple_statements'
+----
+LINE 2: CREATE TABLE v AS SELECT CAST('z' || range AS INTEGER) FROM range(2);
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+# an error of the parser marks the whole query
+statement error
+SELECT 1; SELEC 2
+----
+LINE 1: SELECT 1; SELEC 2
+                  ^^^^^
+
+# positions count from the start of the query
+statement ok
+SET errors_as_json = true
+
+statement error
+SELECT 1; SELECT foo
+----
+"position":"17"
+
+statement ok
+RESET errors_as_json

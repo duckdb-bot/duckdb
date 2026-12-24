@@ -149,8 +149,9 @@ void ErrorData::FinalizeError() {
 	}
 }
 
-void ErrorData::AddErrorLocation(const string &query) {
-	if (!query.empty()) {
+void ErrorData::AddErrorLocation(const string &query, const QuerySource &query_source) {
+	auto &text = query_source.text.empty() ? query : query_source.text;
+	if (!text.empty()) {
 		auto entry = extra_info.find("position");
 		if (entry != extra_info.end()) {
 			// the query location (if present) carries the length so we can underline the full source range
@@ -168,7 +169,8 @@ void ErrorData::AddErrorLocation(const string &query) {
 				}
 				extra_info.erase(location_entry);
 			}
-			raw_message = QueryErrorContext::Format(query, raw_message, std::stoull(entry->second), error_length);
+			raw_message = QueryErrorContext::Format(text, raw_message, std::stoull(entry->second), error_length, true,
+			                                        query_source);
 			extra_info.erase(entry);
 		}
 	}

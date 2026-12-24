@@ -9,38 +9,41 @@ namespace duckdb {
 QueryErrorContext::QueryErrorContext(const ParsedExpression &expr) : query_location(expr.GetQueryLocation()) {
 }
 
+//! Whether a line ends at this position, "\r\n" is one line break
+static bool IsLineBreak(const string &text, idx_t position, idx_t end) {
+	if (text[position] == '\r') {
+		return position + 1 >= end || text[position + 1] != '\n';
+	}
+	return text[position] == '\n';
+}
+
+void QuerySource::MoveTo(const string &input, idx_t new_offset) {
+	for (; offset < new_offset; offset++) {
+		if (IsLineBreak(input, offset, new_offset)) {
+			line_breaks++;
+		}
+	}
+}
+
 string QueryErrorContext::Format(const string &query, const string &error_message, optional_idx error_loc,
-                                 idx_t error_length, bool add_line_indicator) {
+                                 idx_t error_length, bool add_line_indicator, const QuerySource &query_source) {
 	static constexpr idx_t MAX_LINE_RENDER_WIDTH = 120;
 	if (!error_loc.IsValid()) {
 		// no location in query provided
 		return error_message;
 	}
 	idx_t error_location = error_loc.GetIndex();
-	if (error_location >= query.size()) {
+	if (error_location < query_source.offset || error_location - query_source.offset >= query.size()) {
 		// out of bounds
 		return error_message;
 	}
+	error_location -= query_source.offset;
 	// count the line numbers until the error location
 	// and set the start position as the first character of that line
 	idx_t start_pos = 0;
-	idx_t line_number = 1;
+	idx_t line_number = query_source.line_breaks + 1;
 	for (idx_t i = 0; i < error_location; i++) {
-		bool is_newline = false;
-		switch (query[i]) {
-		case '\r':
-			if (i + 1 >= error_location || query[i + 1] != '\n') {
-				// not \r\n
-				is_newline = true;
-			}
-			break;
-		case '\n':
-			is_newline = true;
-			break;
-		default:
-			break;
-		}
-		if (is_newline) {
+		if (IsLineBreak(query, i, error_location)) {
 			line_number++;
 			start_pos = i + 1;
 		}

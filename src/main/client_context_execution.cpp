@@ -45,6 +45,7 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 		throw ErrorManager::InvalidatedDatabase(*this, ValidChecker::InvalidatedMessage(db_inst));
 	}
 	auto query = statements.statements[0]->query;
+	auto query_source = statements.statements[0]->query_source;
 	active_query = make_uniq<ActiveQueryContext>(std::move(statements), BlockAllocator::Get(db_inst));
 	active_query->format = parameters.format;
 	if (retention == Retention::RETAINED_AT_SUBMISSION) {
@@ -59,7 +60,7 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 			throw;
 		}
 	}
-	BeginStatementInternal(lock, query);
+	BeginStatementInternal(lock, query, query_source);
 
 	query_progress.Initialize();
 	// A COMMIT suppresses interrupts only until the next query, which starts here. Otherwise a later statement in the
@@ -99,10 +100,12 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 	RefreshLoggerInternal();
 }
 
-void ClientContext::BeginStatementInternal(ClientContextLock &lock, const string &query) {
+void ClientContext::BeginStatementInternal(ClientContextLock &lock, const string &query,
+                                           const QuerySource &query_source) {
 	transaction.SetActiveQuery(db->GetDatabaseManager().GetNewQueryNumber());
 	LogQueryInternal(lock, query);
 	active_query->query = query;
+	active_query->query_source = query_source;
 }
 
 void ClientContext::RefreshLoggerInternal() {
@@ -138,7 +141,7 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 		// what the statement wrote can only be dropped with the whole transaction
 		invalidate_transaction =
 		    invalidate_transaction || statement_wrote || ErrorInvalidatesQueryTransaction(statement_error.Type());
-		ProcessError(statement_error, active_query->query);
+		ProcessActiveQueryError(statement_error);
 		previous_error = &statement_error;
 	}
 	invalidate_transaction = invalidate_transaction && !active_query->outside_local_transaction;
@@ -520,7 +523,7 @@ QueryResultState ClientContext::FailQueryInternal(ClientContextLock &lock, BaseQ
 		auto &db_instance = DatabaseInstance::GetDatabase(*this);
 		ValidChecker::Invalidate(db_instance, error);
 	}
-	ProcessError(error, active_query->query);
+	ProcessActiveQueryError(error);
 	result.SetError(std::move(error));
 	EndQueryInternal(lock, false, invalidate_transaction, result.GetErrorObject());
 	return QueryResultState::EXECUTION_ERROR;
@@ -581,7 +584,7 @@ unique_ptr<QueryResult> ClientContext::AdvanceStatementInternal(ClientContextLoc
 	transaction.ResetActiveQuery();
 	QueryProfiler::Get(*context).EndQuery();
 	auto statement = active_query->TakeNextStatement();
-	BeginStatementInternal(lock, statement->query);
+	BeginStatementInternal(lock, statement->query, statement->query_source);
 	RefreshLoggerInternal();
 	NotifyStatementBeginInternal(lock);
 	QueryParameters parameters(active_query->format);

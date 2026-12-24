@@ -100,6 +100,7 @@ void PreparedStatementVerification::ConvertConstants(unique_ptr<ParsedExpression
 //! issued - the rewrite is an internal detail, so errors and logging must keep reporting the original query
 static void ReplaceStatement(unique_ptr<SQLStatement> &statement, unique_ptr<SQLStatement> replacement) {
 	replacement->query = statement->query;
+	replacement->query_source = statement->query_source;
 	statement = std::move(replacement);
 }
 

@@ -3,6 +3,7 @@
 
 #include "duckdb.h"
 #include "duckdb/common/arrow/arrow_format.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/executor.hpp"
@@ -14,6 +15,7 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/query_result_stream.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/parser_extension.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "result_wait_helpers.hpp"
 
@@ -149,6 +151,29 @@ unique_ptr<SQLStatement> MultiOf(Connection &con, const vector<string> &queries)
 		multi->query += query + ";";
 	}
 	return std::move(multi);
+}
+
+//! The statement of a parser extension, planning it fails at the second word of its own text
+struct GreetData : public ParserExtensionParseData {
+	unique_ptr<ParserExtensionParseData> Copy() const override {
+		return make_uniq<GreetData>();
+	}
+	string ToString() const override {
+		return "GREET foo";
+	}
+};
+
+ParserExtensionParseResult ParseGreet(ParserExtensionInfo *, const vector<SimpleToken> &tokens) {
+	if (tokens.empty() || tokens[0].text != "GREET") {
+		return ParserExtensionParseResult();
+	}
+	ParserExtensionParseResult result(make_uniq<GreetData>());
+	result.consumed_tokens = NumericCast<int64_t>(tokens.size());
+	return result;
+}
+
+ParserExtensionPlanResult PlanGreet(ParserExtensionInfo *, ClientContext &, unique_ptr<ParserExtensionParseData>) {
+	throw BinderException(QueryLocation(6, 3), "the duck does not know foo");
 }
 
 class QueryCounter : public ClientContextState {
@@ -731,6 +756,37 @@ TEST_CASE("A read-only statement before a failing one keeps the user's transacti
 	REQUIRE(handle->GetErrorType() == ExceptionType::CATALOG);
 	REQUIRE_NO_FAIL(con.Query("COMMIT"));
 	REQUIRE(Count(observer, "SELECT count(*) FROM t") == 1);
+}
+
+TEST_CASE("An error in a group marks the text that its statement was parsed from", "[api][expanding_statements]") {
+	DBConfig config;
+	ParserExtension extension;
+	extension.parse_function = ParseGreet;
+	extension.plan_function = PlanGreet;
+	ParserExtension::Register(config, std::move(extension));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	auto select_error = Catch::Matchers::EndsWith("\n\nLINE 1: SELECT foo\n"
+	                                              "               ^^^");
+	auto result = con.Query(MultiOf(con, {"SELECT foo", "SELECT 1"}));
+	REQUIRE(result->HasError());
+	REQUIRE_THAT(result->GetError(), select_error);
+	result = con.Query(MultiOf(con, {"CREATE TABLE t(i INTEGER)", "SELECT foo"}));
+	REQUIRE(result->HasError());
+	REQUIRE_THAT(result->GetError(), select_error);
+	QueryResultStream<> stream(con.Submit(MultiOf(con, {"CREATE TABLE t(i INTEGER)", "SELECT foo"})));
+	REQUIRE(!stream.Fetch());
+	REQUIRE_THAT(stream.GetError(), select_error);
+
+	result = con.Query(MultiOf(con, {"CREATE TABLE t(i INTEGER)", "GREET foo"}));
+	REQUIRE(result->HasError());
+	REQUIRE_THAT(result->GetError(), Catch::Matchers::EndsWith("\n\nLINE 1: GREET foo\n"
+	                                                           "              ^^^"));
+	result = con.Query("SELECT 1;\nSELECT 2;GREET foo");
+	REQUIRE(result->HasError());
+	REQUIRE_THAT(result->GetError(), Catch::Matchers::EndsWith("\n\nLINE 2: GREET foo\n"
+	                                                           "              ^^^"));
 }
 
 TEST_CASE("A group leaves the user's invalidation policy in place", "[api][expanding_statements]") {

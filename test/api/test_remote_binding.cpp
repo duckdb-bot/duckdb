@@ -693,6 +693,11 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("SET search_path = 'r2.main,r1.main'"));
 	check({"SELECT m(i) AS v FROM t", {}, false});
 	check({"SELECT r2.main.m(i) AS v FROM t", {}, false});
+	// a subquery that casts to a type of a remote catalog is only pushed into that catalog
+	check({"SELECT * FROM (SELECT i::r2.main.BIGINT AS v FROM r1.main.t) x, memory.main.local_tbl", {}, false});
+	check({"SELECT * FROM (SELECT i::r1.main.BIGINT AS v FROM r1.main.t) x, memory.main.local_tbl",
+	       {"SELECT CAST(i AS main.BIGINT) AS v FROM main.t"},
+	       false});
 	REQUIRE_NO_FAIL(con.Query("SET search_path = 'r1.main,r2.main'"));
 	check({"SELECT m(i) AS v FROM t", {"SELECT m(i) AS v FROM t"}, false});
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));

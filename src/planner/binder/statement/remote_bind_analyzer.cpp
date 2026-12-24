@@ -276,7 +276,7 @@ CatalogPushdownResult RemoteBindAnalyzer::Rewrite(QueryNode &node) {
 		if (cte_info.query_node) {
 			RemoteBindAnalyzer child_analyzer(this);
 			cte_result = child_analyzer.Rewrite(*cte_info.query_node);
-			cte_is_self_contained = child_analyzer.IsSelfContained(*cte_info.query_node);
+			cte_is_self_contained = child_analyzer.IsSelfContained(*cte_info.query_node, cte_result.catalog);
 		} else {
 			cte_result = CatalogPushdownResult::Unknown();
 		}
@@ -945,16 +945,21 @@ CatalogPushdownResult RemoteBindAnalyzer::Rewrite(SubqueryRef &ref) {
 	}
 	// column aliases apply to the names before the server makes duplicate names unique
 	if (result.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG &&
-	    child_binder.IsSelfContained(*ref.subquery->node) && ref.column_name_alias.empty()) {
+	    child_binder.IsSelfContained(*ref.subquery->node, result.catalog) && ref.column_name_alias.empty()) {
 		remote_subqueries.emplace_back(ref, result);
 	}
 	return result;
 }
 
-bool RemoteBindAnalyzer::IsSelfContained(const QueryNode &node) const {
+bool RemoteBindAnalyzer::IsSelfContained(const QueryNode &node, optional_ptr<Catalog> catalog) const {
 	// only plain queries, a recursive CTE refers to itself
 	if (node.type != QueryNodeType::SELECT_NODE && node.type != QueryNodeType::SET_OPERATION_NODE) {
 		return false;
+	}
+	for (auto &type_catalog : cast_type_catalogs) {
+		if (type_catalog != catalog) {
+			return false;
+		}
 	}
 	return !refers_to_parent_cte && !may_refer_to_outer_column && !stays_with_parent && !in_expression_subquery;
 }
@@ -1291,6 +1296,10 @@ void RemoteBindAnalyzer::CheckCastType(const TypeExpression &type_expr) {
 		    !ResolveQualification(type_expr.GetQualifiedName(), catalog_name, schema_path, CatalogType::TYPE_ENTRY)) {
 			// a first component that is not a catalog, or a nested path the catalog does not support, stays local
 			MarkStaysWithParent();
+		} else if (!catalog->IsSystemCatalog()) {
+			for (auto scope = this; scope; scope = scope->parent.get()) {
+				scope->cast_type_catalogs.push_back(catalog);
+			}
 		}
 	} else if (!type_expr.GetSchema().empty()) {
 		// the schema could also be a catalog, which is not resolved here

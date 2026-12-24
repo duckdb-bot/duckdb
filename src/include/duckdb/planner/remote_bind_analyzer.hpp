@@ -205,8 +205,8 @@ private:
 	bool RefersToLocalTable(const ColumnRefExpression &col_ref) const;
 
 	bool RefersToCTE(const Identifier &cte_name, CatalogPushdownResult &result);
-	//! Whether the node that this analyzer walked can be pushed on its own when its parent stays local
-	bool IsSelfContained(const QueryNode &node) const;
+	//! Whether the node that this analyzer walked can be pushed to the catalog on its own when its parent stays local
+	bool IsSelfContained(const QueryNode &node, optional_ptr<Catalog> catalog) const;
 	//! Marks the scopes from which a column or a qualified star might refer to a table outside of them
 	void MarkOuterColumnReference();
 	//! Marks this scope and all enclosing scopes as unable to be pushed on their own
@@ -234,6 +234,8 @@ private:
 	bool stays_with_parent = false;
 	//! Whether this scope is part of a subquery expression, whose generated name would change with a pushdown
 	bool in_expression_subquery = false;
+	//! The remote catalogs that have the types this scope casts to
+	vector<optional_ptr<Catalog>> cast_type_catalogs;
 	//! Subqueries in the FROM clause of the current node that a single remote catalog can run on their own
 	vector<std::pair<reference<SubqueryRef>, CatalogPushdownResult>> remote_subqueries;
 	//! CTEs of the current node that a single remote catalog can run on their own

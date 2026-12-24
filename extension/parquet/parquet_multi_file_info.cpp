@@ -51,10 +51,12 @@ class LogicalGet;
 class PhysicalOperator;
 
 struct ParquetMetadataCacheEntry {
-	ParquetMetadataCacheEntry(shared_ptr<ParquetFileMetadataCache> metadata, ParquetCacheValidity validity,
-	                          bool has_deletes);
+	ParquetMetadataCacheEntry(shared_ptr<ParquetFileMetadataCache> metadata, string file_path,
+	                          ParquetCacheValidity validity, bool has_deletes);
 
 	shared_ptr<ParquetFileMetadataCache> metadata;
+	//! The file the metadata belongs to, named in the errors of its validation
+	string file_path;
 	ParquetCacheValidity validity;
 	bool has_deletes;
 };
@@ -164,8 +166,10 @@ static vector<column_t> ParquetGetRowIdColumns(ClientContext &context, optional_
 }
 
 ParquetMetadataCacheEntry::ParquetMetadataCacheEntry(shared_ptr<ParquetFileMetadataCache> metadata_p,
-                                                     ParquetCacheValidity validity_p, bool has_deletes_p)
-    : metadata(std::move(metadata_p)), validity(validity_p), has_deletes(has_deletes_p) {
+                                                     string file_path_p, ParquetCacheValidity validity_p,
+                                                     bool has_deletes_p)
+    : metadata(std::move(metadata_p)), file_path(std::move(file_path_p)), validity(validity_p),
+      has_deletes(has_deletes_p) {
 }
 
 //! The cached metadata of every file of the scan - empty unless the metadata of all of them is cached
@@ -195,7 +199,7 @@ static vector<ParquetMetadataCacheEntry> LoadMetadataCaches(ClientContext &conte
 
 		// check if the cache is valid based ONLY on the OpenFileInfo (do not do any file system requests here)
 		const auto is_valid = metadata_entry->IsValid(file, context);
-		result.emplace_back(std::move(metadata_entry), is_valid, has_deletes);
+		result.emplace_back(std::move(metadata_entry), file.path, is_valid, has_deletes);
 	}
 	return result;
 }
@@ -254,17 +258,27 @@ static vector<PartitionStatistics> GetCachedPartitionStats(ClientContext &contex
 	// all caches are valid! we can return the partition stats
 	for (auto &cache : cached_metadata) {
 		if (bind_data.file_options.union_by_name || !parquet_options) {
-			ParquetReader::GetPartitionStats(cache.metadata->metadata->file_metadata, result);
+			if (!ParquetReader::GetPartitionStats(cache.metadata->metadata->file_metadata, cache.file_path, result)) {
+				// the row groups of the other files alone are not those of the scan
+				return vector<PartitionStatistics>();
+			}
 			continue;
 		}
-		auto reader = ParquetReader::CreateMetadataReader(context, *parquet_options, cache.metadata);
+		auto reader = ParquetReader::CreateMetadataReader(context, OpenFileInfo(cache.file_path), *parquet_options,
+		                                                  cache.metadata);
 		// Column accessors address physical ordinals and types, not the mapped output or generated roles.
 		if (!bind_data.HasIdentityMapping(reader->GetColumns())) {
-			ParquetReader::GetPartitionStats(cache.metadata->metadata->file_metadata, result);
+			if (!ParquetReader::GetPartitionStats(cache.metadata->metadata->file_metadata, cache.file_path, result)) {
+				// the row groups of the other files alone are not those of the scan
+				return vector<PartitionStatistics>();
+			}
 			continue;
 		}
 		const idx_t first_new = result.size();
-		reader->GetPartitionStats(result);
+		if (!reader->GetPartitionStats(result)) {
+			// the row groups of the other files alone are not those of the scan
+			return vector<PartitionStatistics>();
+		}
 		for (idx_t i = first_new; i < result.size(); i++) {
 			auto &row_group = result[i].partition_row_group;
 			if (!row_group) {

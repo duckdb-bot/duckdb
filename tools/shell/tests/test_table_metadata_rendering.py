@@ -1,6 +1,7 @@
 # fmt: off
 
 import pytest
+import re
 import subprocess
 import sys
 from typing import List
@@ -88,6 +89,25 @@ def test_table_rendering_db(shell):
     result.check_stdout("s2")
     result.check_stdout("other_tbl")
 
+@pytest.mark.parametrize(
+    "column_type, column_count, name_length",
+    [("integer", 41, 46), ("integer", 41, 48), ("integer not null", 21, 49)],
+)
+def test_split_table_with_long_name(shell, column_type, column_count, name_length):
+    table_name = "t" * name_length
+    columns = ", ".join(f"c{i} {column_type}" for i in range(1, column_count + 1))
+    test = (
+        ShellTest(shell)
+        .statement(".maxwidth 120")
+        .statement(f"create table {table_name}({columns});")
+        .statement(f"describe {table_name}")
+    )
+
+    result = test.run()
+    result.check_stdout(f"c{column_count}")
+    lines = re.sub(r'\x1b\[[0-9;]*m', '', result.stdout).splitlines()
+    assert {len(line) for line in lines} == {name_length + 4}
+
 def test_search_path_influences_table_name(shell):
     test = (
         ShellTest(shell)
@@ -102,6 +122,25 @@ def test_search_path_influences_table_name(shell):
     result.check_not_exist("mydb.s2")
 
 
+def test_split_table_shares_display_column(shell):
+    def columns(count):
+        return ", ".join(f"c{i} integer" for i in range(1, count + 1))
+
+    test = (
+        ShellTest(shell)
+        .statement(".maxwidth 120")
+        .statement(f"create table orders({columns(18)});")
+        .statement(f"create table readings({columns(21)});")
+        .statement("create table units(name varchar);")
+        .statement('.tables')
+    )
+
+    result = test.run()
+    result.check_stdout("units")
+    lines = re.sub(r'\x1b\[[0-9;]*m', '', result.stdout).splitlines()
+    box_lines = [line for line in lines if line.startswith(("┌", "│", "└"))]
+    assert len({len(line) for line in box_lines}) == 1
+
 def test_qualified_show_tables(shell):
     test = (
         ShellTest(shell)
@@ -111,6 +150,51 @@ def test_qualified_show_tables(shell):
 
     result = test.run()
     result.check_stdout("t1")
+
+def test_widened_display_column_counts_for_max_width(shell):
+    def columns(count):
+        return ", ".join(f"c{i} integer" for i in range(1, count + 1))
+
+    test = (
+        ShellTest(shell)
+        .statement(".maxwidth 80")
+        .statement(f"create table orders({columns(18)});")
+        .statement(f"create table readings({columns(10)});")
+        .statement(f"create table samples({columns(10)});")
+        .statement("create table units(unit_of_measurement_abbreviation varchar);")
+        .statement("create table zones(zone_of_the_measurement_stations varchar);")
+        .statement("create table tiny(i integer);")
+        .statement('.tables')
+    )
+
+    result = test.run()
+    result.check_stdout("zones")
+    plain = re.sub(r'\x1b\[[0-9;]*m', '', result.stdout)
+    lines = plain.splitlines()
+    box_width = max(len(line) for line in lines if line.startswith(("┌", "│", "└")))
+    header_width = max(len(line.strip()) + 2 for line in lines if not line.startswith(("┌", "│", "└")))
+    assert header_width == box_width
+    assert box_width <= 80
+    for table_name in ["orders", "readings", "samples", "units", "zones", "tiny"]:
+        assert len(re.findall(rf"\b{table_name}\b", plain)) == 1
+
+def test_table_is_displayed_once(shell):
+    wide_columns = ", ".join(f"a_column_with_a_long_name_{i:02d} integer" for i in range(1, 19))
+    wider_columns = ", ".join(f"another_column_with_a_much_longer_name_{i} integer" for i in range(1, 3))
+    test = (
+        ShellTest(shell)
+        .statement(".maxwidth 80")
+        .statement(f"create table orders({wide_columns});")
+        .statement(f"create table settings({wider_columns});")
+        .statement("create table units(c1 integer);")
+        .statement('.tables')
+    )
+
+    result = test.run()
+    result.check_stdout("settings")
+    plain = re.sub(r'\x1b\[[0-9;]*m', '', result.stdout)
+    for table_name in ["orders", "settings", "units"]:
+        assert len(re.findall(rf"\b{table_name}\b", plain)) == 1
 
 def test_tables_rendering_large_database(shell):
     test = (

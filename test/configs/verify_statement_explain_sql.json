@@ -197,6 +197,12 @@
         "test/sql/collate/collate_rebound_function.test",
         "test/optimizer/partitioned_execution_collated_filter.test"
       ]
+    },
+    {
+      "reason": "FIXME: the rendered SQL reads two struct values that differ only in the case of a member name from one column, so both casts print the member name of the first",
+      "paths": [
+        "test/sql/types/struct/struct_cast_member_case_source.test"
+      ]
     }
   ]
 }

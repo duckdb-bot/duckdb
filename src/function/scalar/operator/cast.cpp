@@ -49,6 +49,40 @@ static bool BoundCastCanThrow(const BoundCastInfo &bound_cast, const LogicalType
 	return BoundCastExpression::CastCanThrow(source_type, target_type, try_cast);
 }
 
+//! Whether two types that compare equal also spell the names of their members alike, which compare without case
+static bool SpellsMemberNamesAlike(const LogicalType &left, const LogicalType &right) {
+	switch (left.id()) {
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::TUPLE:
+	case LogicalTypeId::UNION: {
+		auto &left_children = StructType::GetChildTypes(left);
+		auto &right_children = StructType::GetChildTypes(right);
+		for (idx_t i = 0; i < left_children.size(); i++) {
+			auto &left_name = left_children[i].first;
+			auto &right_name = right_children[i].first;
+			// the members of a TUPLE have no names
+			if (left_name.IsSet() && right_name.IsSet() &&
+			    left_name.GetIdentifierName() != right_name.GetIdentifierName()) {
+				return false;
+			}
+			if (!SpellsMemberNamesAlike(left_children[i].second, right_children[i].second)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	case LogicalTypeId::LIST:
+		return SpellsMemberNamesAlike(ListType::GetChildType(left), ListType::GetChildType(right));
+	case LogicalTypeId::ARRAY:
+		return SpellsMemberNamesAlike(ArrayType::GetChildType(left), ArrayType::GetChildType(right));
+	case LogicalTypeId::MAP:
+		return SpellsMemberNamesAlike(MapType::KeyType(left), MapType::KeyType(right)) &&
+		       SpellsMemberNamesAlike(MapType::ValueType(left), MapType::ValueType(right));
+	default:
+		return true;
+	}
+}
+
 struct CastFunctionData : public FunctionData {
 	CastFunctionData(LogicalType source_type_p, LogicalType target_type_p, BoundCastInfo bound_cast_p, bool try_cast_p)
 	    : source_type(std::move(source_type_p)), target_type(std::move(target_type_p)),
@@ -67,8 +101,12 @@ public:
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<CastFunctionData>();
-		return source_type == other.source_type && target_type == other.target_type && try_cast == other.try_cast &&
-		       bound_cast.Equals(other.bound_cast);
+		if (source_type != other.source_type || target_type != other.target_type || try_cast != other.try_cast) {
+			return false;
+		}
+		// a cast reads and writes member names as they are spelled
+		return SpellsMemberNamesAlike(source_type, other.source_type) &&
+		       SpellsMemberNamesAlike(target_type, other.target_type) && bound_cast.Equals(other.bound_cast);
 	}
 };
 

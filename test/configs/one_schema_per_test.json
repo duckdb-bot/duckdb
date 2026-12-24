@@ -5,7 +5,8 @@
   "on_load": "skip",
   "skip_compiled": "true",
   "skip_error_messages": [
-    "Catalog Error", "Unable to connect"
+    "Catalog Error", "Unable to connect",
+    "CREATE TRIGGER is only supported for storage versions v2.0.0 and higher"
   ],
   "skip_tests": [
     {

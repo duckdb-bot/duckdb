@@ -350,6 +350,17 @@ FROM read_csv('{TEST_DIR}/skip_open_lenient.csv', header = false, skip = 1, unte
 ----
 0
 
+# text behind a closing quote is an error with that option as well, so such a row is one line
+query II
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_open.csv', header = false, skip = 1, unterminated_quote = 'value', auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY ALL;
+----
+abc	1
+abc	2
+abc	4
+x y	3
+
 # with unterminated_quote = 'null_at_line_end' the row ends at its line break
 query II
 SELECT *

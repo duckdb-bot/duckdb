@@ -641,6 +641,14 @@ string StrpTimeResult::GetError(std::string_view text, std::string_view format_s
 
 enum class TimeSpecifierAMOrPM : uint8_t { TIME_SPECIFIER_NONE = 0, TIME_SPECIFIER_AM = 1, TIME_SPECIFIER_PM = 2 };
 
+//! The most digits strptime reads for a year that no number follows, which still fit an int32
+static constexpr idx_t MAX_YEAR_DIGITS = 9;
+
+//! Whether every day of the year is a valid date, so that day offsets from its January 1 cannot overflow
+static bool IsCompleteDateYear(int32_t year) {
+	return year > Date::DATE_MIN_YEAR && year < Date::DATE_MAX_YEAR;
+}
+
 bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const {
 	auto data = text.data();
 	auto size = text.size();
@@ -732,15 +740,32 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 			uint64_t number = 0;
 			int32_t digits = 0;
 			const idx_t start_pos = pos;
-			const idx_t end_pos = start_pos + idx_t(numeric_width);
+			auto width = idx_t(numeric_width);
+			bool negative = false;
+			if (specifier == StrTimeSpecifier::YEAR_DECIMAL) {
+				// like the engine's strptime: a year outside 0000 to 9999 is written in full, with a sign when it is
+				// negative
+				if (pos < size && data[pos] == '-') {
+					negative = true;
+					pos++;
+				}
+				const auto &next_literal = literals[i + 1];
+				const bool digit_follows =
+				    next_literal.empty() ? i + 1 < specifiers.size() : StringUtil::CharacterIsDigit(next_literal[0]);
+				if (!digit_follows) {
+					width = MAX_YEAR_DIGITS;
+				}
+			}
+			const idx_t digits_pos = pos;
+			const idx_t end_pos = digits_pos + width;
 			while (pos < size && pos < end_pos && StringUtil::CharacterIsDigit(data[pos])) {
 				number = number * 10 + uint64_t(data[pos] - '0');
 				pos++;
 				++digits;
 			}
-			if (pos == start_pos) {
+			if (pos == digits_pos) {
 				error_message = "Expected a number";
-				error_position = start_pos;
+				error_position = digits_pos;
 				return false;
 			}
 			switch (specifier) {
@@ -783,7 +808,7 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 				// 69 is the crossover point, as in Python
 				result_data[0] = int32_t(number >= 69 ? 1900 + number : 2000 + number);
 				break;
-			case StrTimeSpecifier::YEAR_DECIMAL:
+			case StrTimeSpecifier::YEAR_DECIMAL: {
 				switch (offset_specifier) {
 				case StrTimeSpecifier::YEAR_ISO:
 				case StrTimeSpecifier::WEEK_NUMBER_ISO:
@@ -793,8 +818,16 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 				default:
 					break;
 				}
-				result_data[0] = int32_t(number);
+				// year as full number, within the range of dates
+				const auto year = negative ? -int64_t(number) : int64_t(number);
+				if (year < Date::DATE_MIN_YEAR || year > Date::DATE_MAX_YEAR) {
+					error_message = "Year out of range";
+					error_position = start_pos;
+					return false;
+				}
+				result_data[0] = int32_t(year);
 				break;
+			}
 			case StrTimeSpecifier::YEAR_ISO:
 				switch (offset_specifier) {
 				// y/m/d overrides G/V/u but does not conflict
@@ -1126,6 +1159,11 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 			           static_cast<uint64_t>(offset_specifier == StrTimeSpecifier::WEEK_NUMBER_PADDED_MON_FIRST)) %
 			          7;
 		}
+		if (!IsCompleteDateYear(result_data[0])) {
+			error_message = "Year out of range for a week number";
+			error_position = 0;
+			return false;
+		}
 		// from the start of week 1, moved back 7 days if there is a week 0
 		const auto jan1 = Date::FromDate(result_data[0], 1, 1);
 		auto yeardate = GetMondayOfCurrentWeek(jan1.days);
@@ -1138,6 +1176,11 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 	case StrTimeSpecifier::DAY_OF_YEAR_PADDED:
 	case StrTimeSpecifier::DAY_OF_YEAR_DECIMAL: {
 		const auto year = result_data[0];
+		if (!IsCompleteDateYear(year)) {
+			error_message = "Year out of range for a year day";
+			error_position = 0;
+			return false;
+		}
 		const auto jan1 = Date::FromDate(year, 1, 1);
 		Date::Convert(date_t {int32_t(jan1.days + int64_t(yearday) - 1)}, result_data[0], result_data[1],
 		              result_data[2]);

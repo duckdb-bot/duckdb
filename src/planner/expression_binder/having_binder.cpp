@@ -33,11 +33,6 @@ BindResult HavingBinder::BindColumnRef(const ParsedExpression &expr_p, idx_t dep
 		if (lambda_ref) {
 			return BindLambdaReference(lambda_ref->Cast<LambdaRefExpression>(), depth);
 		}
-		// column was not found - check if it is a SQL value function
-		auto value_function = GetSQLValueFunction(col_ref.GetColumnName());
-		if (value_function) {
-			return BindExpression(*value_function, depth);
-		}
 	}
 
 	// Bind the alias.
@@ -48,6 +43,14 @@ BindResult HavingBinder::BindColumnRef(const ParsedExpression &expr_p, idx_t dep
 			throw BinderException("Having clause cannot reference alias %s in correlated subquery", column_name);
 		}
 		return alias_result;
+	}
+
+	if (!col_ref.IsQualified()) {
+		// no alias of the select list was bound, so the name can be a SQL value function
+		auto value_function = GetSQLValueFunction(col_ref.GetColumnName());
+		if (value_function) {
+			return BindExpression(*value_function, depth);
+		}
 	}
 
 	if (aggregate_handling != AggregateHandling::FORCE_AGGREGATES) {

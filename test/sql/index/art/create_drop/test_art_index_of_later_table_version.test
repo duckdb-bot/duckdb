@@ -1,0 +1,372 @@
+# name: test/sql/index/art/create_drop/test_art_index_of_later_table_version.test
+# description: An older snapshot does not read through an index that was created on a later version of the table
+# group: [create_drop]
+
+# a column in front of the indexed one is dropped in the transaction that creates the index
+statement ok
+CREATE TABLE s (a INTEGER, b INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO s VALUES (1, 20, 10), (2, 10, 20), (3, 30, 30);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM s;
+----
+3
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE s DROP COLUMN b;
+
+statement ok
+CREATE INDEX sc ON s(c);
+
+# c has the number in the new version that b has in the version of con_old
+query III con_old
+SELECT a, b, c FROM s WHERE b = 10;
+----
+2	10	20
+
+statement ok
+COMMIT;
+
+query III con_old
+SELECT a, b, c FROM s WHERE b = 10;
+----
+2	10	20
+
+query III con_old
+SELECT a, b, c FROM s WHERE b = 20;
+----
+1	20	10
+
+query III con_old
+SELECT a, b, c FROM s WHERE b IN (10, 30) ORDER BY a;
+----
+2	10	20
+3	30	30
+
+query III con_old
+SELECT a, b, c FROM s WHERE c = 10;
+----
+1	20	10
+
+statement ok con_old
+COMMIT;
+
+# a transaction that sees the new version reads through the index
+query II
+EXPLAIN ANALYZE SELECT a FROM s WHERE c = 20;
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+query II
+SELECT a, c FROM s WHERE c = 20;
+----
+2	20
+
+# a column is added and indexed in one transaction
+statement ok
+CREATE TABLE q (k INTEGER PRIMARY KEY, v BIGINT);
+
+statement ok
+INSERT INTO q SELECT i, i FROM range(100) t(i);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM q;
+----
+100
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE q ADD COLUMN c BIGINT DEFAULT 7;
+
+statement ok
+CREATE INDEX qc ON q(c);
+
+# the transaction that made the new version reads through the index of the primary key
+query II
+EXPLAIN ANALYZE SELECT v FROM q WHERE k = 6;
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+statement ok
+COMMIT;
+
+# the version of con_old has no third column
+query I con_old
+SELECT k FROM q WHERE v = 5;
+----
+5
+
+query I con_old
+SELECT count(*) FROM q WHERE v <> 5;
+----
+99
+
+# the primary key was there before the new version, con_old still reads through it
+query II con_old
+EXPLAIN ANALYZE SELECT v FROM q WHERE k = 5;
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+query I con_old
+SELECT v FROM q WHERE k = 5;
+----
+5
+
+statement ok con_old
+COMMIT;
+
+# the session goes on, and the later version reads through both indexes
+statement ok
+INSERT INTO q VALUES (100, 100, 8);
+
+query II
+EXPLAIN ANALYZE SELECT k FROM q WHERE c = 8;
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+query I
+SELECT k FROM q WHERE c = 8;
+----
+100
+
+query II
+EXPLAIN ANALYZE SELECT v FROM q WHERE k = 5;
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+# an index that is created on the version that an older snapshot reads does not change what it reads
+statement ok
+CREATE TABLE p (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO p SELECT i, i FROM range(1000) t(i);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM p;
+----
+1000
+
+statement ok
+CREATE INDEX pv ON p(v);
+
+query I con_old
+SELECT k FROM p WHERE v = 5;
+----
+5
+
+statement ok con_old
+COMMIT;
+
+# after a new version was rolled back, an index is created on the old one again
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE p ADD COLUMN w INTEGER;
+
+statement ok
+ROLLBACK;
+
+statement ok
+CREATE INDEX pk ON p(k);
+
+query II
+EXPLAIN ANALYZE SELECT v FROM p WHERE k = 7;
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+# the same after a change of type that fails halfway
+statement ok
+CREATE TABLE u (k INTEGER, t VARCHAR);
+
+statement ok
+INSERT INTO u SELECT i, 'x' || i FROM range(1000) t(i);
+
+statement error
+ALTER TABLE u ALTER COLUMN t TYPE INTEGER;
+----
+<REGEX>:.*Conversion Error.*
+
+statement ok
+CREATE INDEX uk ON u(k);
+
+query II
+EXPLAIN ANALYZE SELECT t FROM u WHERE k = 7;
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+query I
+SELECT t FROM u WHERE k = 7;
+----
+x7
+
+# a change of type that rewrites the values keeps the number and the type of the column
+statement ok
+CREATE TABLE w (v BIGINT);
+
+statement ok
+INSERT INTO w VALUES (5), (6);
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM w;
+----
+2
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE w ALTER COLUMN v TYPE BIGINT USING v * 10;
+
+statement ok
+CREATE INDEX wv ON w(v);
+
+query I con_old
+SELECT v FROM w WHERE v = 5;
+----
+5
+
+statement ok
+COMMIT;
+
+query I con_old
+SELECT v FROM w WHERE v = 5;
+----
+5
+
+statement ok con_old
+COMMIT;
+
+query II
+EXPLAIN ANALYZE SELECT v FROM w WHERE v = 50;
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+query I
+SELECT v FROM w WHERE v = 50;
+----
+50
+
+# an ALTER TABLE of a third connection that starts from the old version and fails changes nothing
+statement ok
+CREATE TABLE f (a INTEGER, b INTEGER, c INTEGER, t VARCHAR);
+
+statement ok
+INSERT INTO f VALUES (1, 20, 10, 'x'), (2, 10, 20, 'y'), (3, 30, 30, 'z');
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM f;
+----
+3
+
+statement ok con_stale
+BEGIN;
+
+query I con_stale
+SELECT count(*) FROM f;
+----
+3
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE f DROP COLUMN b;
+
+statement error con_stale
+ALTER TABLE f ALTER COLUMN t TYPE INTEGER;
+----
+<REGEX>:.*Conversion Error.*
+
+statement ok con_stale
+ROLLBACK;
+
+statement ok
+CREATE INDEX fc ON f(c);
+
+statement ok
+COMMIT;
+
+query III con_old
+SELECT a, b, c FROM f WHERE b = 10;
+----
+2	10	20
+
+statement ok con_old
+COMMIT;
+
+# the same for an ALTER TABLE that loses the conflict in the catalog
+statement ok
+CREATE TABLE g (k INTEGER, v VARCHAR);
+
+statement ok
+INSERT INTO g VALUES (1, 'bad'), (2, 'good');
+
+statement ok con_stale
+BEGIN;
+
+query I con_stale
+SELECT count(*) FROM g;
+----
+2
+
+statement ok
+ALTER TABLE g ADD COLUMN d INTEGER DEFAULT 4;
+
+statement ok con_old
+BEGIN;
+
+query I con_old
+SELECT count(*) FROM g;
+----
+2
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE g ADD COLUMN c INTEGER DEFAULT 7;
+
+statement error con_stale
+ALTER TABLE g ADD COLUMN x INTEGER;
+----
+<REGEX>:.*write-write conflict.*
+
+statement ok con_stale
+ROLLBACK;
+
+statement ok
+CREATE INDEX gc ON g(c);
+
+statement ok
+COMMIT;
+
+query I con_old
+SELECT k FROM g WHERE v = 'bad';
+----
+1
+
+statement ok con_old
+COMMIT;

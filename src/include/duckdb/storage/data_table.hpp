@@ -47,6 +47,7 @@ class WriteAheadLog;
 class TableDataWriter;
 class TableStatistics;
 class ConflictManager;
+class ConflictInfo;
 class TableScanState;
 struct CreateIndexInfo;
 struct TableScanAssignment;
@@ -220,6 +221,10 @@ public:
 	void SetAsMainTable() {
 		this->version = DataTableVersion::MAIN_TABLE;
 	}
+	//! The number of versions of the table that came before this one
+	idx_t GetGeneration() const {
+		return generation;
+	}
 
 	void SetAsDropped() {
 		this->version = DataTableVersion::DROPPED;
@@ -297,7 +302,11 @@ public:
 
 	void BindIndexes(ClientContext &context);
 	bool HasIndexes() const;
+	//! The readers of the index list below see the indexes that this version of the table has. The versions of a
+	//! table share the list, and an index of a later version is built on other columns
 	bool HasUniqueIndexes() const;
+	unordered_set<column_t> GetUniqueIndexColumns() const;
+	vector<unordered_set<column_t>> GetConflictTargetColumns(const ConflictInfo &conflict_info) const;
 	bool HasForeignKeyIndex(const vector<PhysicalIndex> &keys, ForeignKeyType type);
 	void SetIndexStorageInfo(vector<IndexStorageInfo> index_storage_info);
 	void VacuumIndexes();
@@ -378,5 +387,8 @@ private:
 	shared_ptr<RowGroupCollection> row_groups;
 	//! The version of the data table
 	atomic<DataTableVersion> version;
+	//! The number of versions of the table that came before this one. All versions share the index list, and an
+	//! index that was added on one version matches the columns of that version and of the later ones
+	const idx_t generation;
 };
 } // namespace duckdb

@@ -918,6 +918,36 @@ TEST_CASE("Index scan of an index without deltas sees rows deleted by a later co
 	REQUIRE(IsIndexScan(con, "SELECT v FROM tbl WHERE k = 43"));
 }
 
+TEST_CASE("Index scan of an older snapshot skips an index of a later table version", "[index_scan]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Connection other(db);
+	auto info = RegisterBucketIndexType(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl (a INTEGER, k INTEGER, v INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl SELECT 0, i, i * 2 FROM range(1000) t(i)"));
+
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	auto result = con.Query("SELECT count(*) FROM tbl");
+	REQUIRE(CHECK_COLUMN(result, 0, {1000}));
+
+	// v of the later version has the column number of k in the open transaction
+	REQUIRE_NO_FAIL(other.Query("BEGIN"));
+	REQUIRE_NO_FAIL(other.Query("ALTER TABLE tbl DROP COLUMN a"));
+	REQUIRE_NO_FAIL(other.Query("CREATE INDEX idx ON tbl USING BUCKET (v)"));
+	REQUIRE_NO_FAIL(other.Query("COMMIT"));
+
+	info->Reset();
+	result = con.Query("SELECT v FROM tbl WHERE k = 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE(info->scan_count == 0);
+
+	// transactions that see the later version use the index
+	result = other.Query("SELECT k FROM tbl WHERE v = 84");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	REQUIRE(info->scan_count == 1);
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+}
+
 TEST_CASE("Index scans of one index run concurrently", "[index_scan]") {
 	DuckDB db(nullptr);
 	Connection con(db);

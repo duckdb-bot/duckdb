@@ -33,14 +33,9 @@ unique_ptr<DeleteFilter> TableFunctionQueryFilter::TryCreate(ClientContext &cont
 	if (!HasFilterQuery(file)) {
 		return nullptr;
 	}
-	auto &query = file.extended_info->options.at(FILTER_QUERY_OPTION);
-	if (query.type().id() != LogicalTypeId::VARCHAR) {
-		throw InvalidInputException("The %s option of file %s must be a VARCHAR, not %s", FILTER_QUERY_OPTION,
-		                            file.path, query.type().ToString());
-	}
+	auto &query = GetFilterQuery(file);
 	if (!reader.SupportsDeletionFilter()) {
-		throw NotImplementedException("The %s option of file %s is not supported by the %s reader", FILTER_QUERY_OPTION,
-		                              file.path, reader.GetReaderType());
+		RejectFilterQuery(file, reader.GetReaderType());
 	}
 	auto result = make_uniq<TableFunctionQueryFilter>();
 	result->ReadFilterQuery(context, StringValue::Get(query), file.path);

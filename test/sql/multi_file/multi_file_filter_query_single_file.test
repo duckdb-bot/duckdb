@@ -1,0 +1,203 @@
+# name: test/sql/multi_file/multi_file_filter_query_single_file.test
+# description: A direct call of a single-file function applies the filter query of its file or rejects it
+# group: [multi_file]
+
+require parquet
+
+require json
+
+statement ok
+COPY (SELECT range AS x FROM range(10)) TO '{TEST_DIR}/filter_query_single.parquet';
+
+statement ok
+COPY (SELECT range AS x FROM range(10)) TO '{TEST_DIR}/filter_query_single.csv';
+
+statement ok
+COPY (SELECT range AS x FROM range(10)) TO '{TEST_DIR}/filter_query_single.json';
+
+statement ok
+SET VARIABLE ranged = {
+	'filename': '{TEST_DIR}/filter_query_single.parquet',
+	'filter_query': 'SELECT 2::BIGINT, 5::BIGINT, NULL::BIT'
+};
+
+# the Parquet function scans the rows of the filter query, as read_parquet does
+query III
+SELECT min(x), max(x), count(*) FROM read_single_parquet_file(getvariable('ranged'));
+----
+2	4	3
+
+query III
+SELECT min(x), max(x), count(*) FROM read_parquet([getvariable('ranged')]);
+----
+2	4	3
+
+query I
+SELECT count(*) FROM read_single_parquet_file(getvariable('ranged'));
+----
+3
+
+query I
+SELECT x FROM read_single_parquet_file(getvariable('ranged')) ORDER BY x;
+----
+2
+3
+4
+
+query I
+SELECT x FROM read_single_parquet_file(getvariable('ranged')) WHERE x > 2 ORDER BY x;
+----
+3
+4
+
+# a bitmap
+statement ok
+SET VARIABLE bitmap = {
+	'filename': '{TEST_DIR}/filter_query_single.parquet',
+	'filter_query': 'SELECT 4::BIGINT, NULL::BIGINT, ''101001''::BIT'
+};
+
+query I
+SELECT (SELECT list(x ORDER BY x) FROM read_single_parquet_file(getvariable('bitmap'))) =
+	(SELECT list(x ORDER BY x) FROM read_parquet([getvariable('bitmap')]));
+----
+true
+
+query I
+SELECT count(*) FROM read_single_parquet_file(getvariable('bitmap'));
+----
+3
+
+# a filter query that returns no row scans no row
+query I
+SELECT count(*)
+FROM read_single_parquet_file({
+	'filename': '{TEST_DIR}/filter_query_single.parquet',
+	'filter_query': 'SELECT 0::BIGINT, 0::BIGINT, NULL::BIT WHERE false'});
+----
+0
+
+# a NULL filter query and a file without one scan every row
+query III
+SELECT min(x), max(x), count(*)
+FROM read_single_parquet_file({'filename': '{TEST_DIR}/filter_query_single.parquet', 'filter_query': NULL});
+----
+0	9	10
+
+query III
+SELECT min(x), max(x), count(*) FROM read_single_parquet_file({'filename': '{TEST_DIR}/filter_query_single.parquet'});
+----
+0	9	10
+
+# several row groups and a filter query that reads a table
+statement ok
+COPY (SELECT range AS x FROM range(100000)) TO '{TEST_DIR}/filter_query_single_large.parquet' (ROW_GROUP_SIZE 10000);
+
+statement ok
+CREATE TABLE kept AS SELECT 25000::BIGINT AS row_start, 75000::BIGINT AS row_end;
+
+query III
+SELECT min(x), max(x), count(*)
+FROM read_single_parquet_file({
+	'filename': '{TEST_DIR}/filter_query_single_large.parquet',
+	'filter_query': 'SELECT row_start, row_end, NULL::BIT FROM kept'});
+----
+25000	74999	50000
+
+# a prepared scan runs the filter query at every execution
+statement ok
+PREPARE kept_rows AS
+SELECT min(x), max(x), count(*)
+FROM read_single_parquet_file({
+	'filename': '{TEST_DIR}/filter_query_single_large.parquet',
+	'filter_query': 'SELECT row_start, row_end, NULL::BIT FROM kept'});
+
+query III
+EXECUTE kept_rows;
+----
+25000	74999	50000
+
+statement ok
+UPDATE kept SET row_start = 10, row_end = 20;
+
+query III
+EXECUTE kept_rows;
+----
+10	19	10
+
+# the filter query must be a string, and its errors fail the scan
+statement error
+SELECT count(*)
+FROM read_single_parquet_file({'filename': '{TEST_DIR}/filter_query_single.parquet', 'filter_query': 42});
+----
+<REGEX>:Invalid Input Error.*filter_query option of file .* must be a VARCHAR, not INTEGER.*
+
+statement error
+SELECT count(*)
+FROM read_single_parquet_file({'filename': '{TEST_DIR}/filter_query_single.parquet', 'filter_query': 'SELECT 1'});
+----
+<REGEX>:.*Failed to read the filter query of file.*must return.*
+
+# the CSV and JSON functions apply no filter query and reject it, as read_csv and read_json do
+statement error
+SELECT count(*)
+FROM read_single_csv_file({
+	'filename': '{TEST_DIR}/filter_query_single.csv',
+	'filter_query': 'SELECT 2::BIGINT, 5::BIGINT, NULL::BIT'});
+----
+<REGEX>:Not implemented Error.*filter_query option of file .* is not supported by the CSV reader.*
+
+statement error
+SELECT count(*)
+FROM read_csv([{
+	'filename': '{TEST_DIR}/filter_query_single.csv',
+	'filter_query': 'SELECT 2::BIGINT, 5::BIGINT, NULL::BIT'}]);
+----
+<REGEX>:Not implemented Error.*filter_query option of file .* is not supported by the CSV reader.*
+
+statement error
+SELECT count(*) FROM read_single_csv_file({'filename': '{TEST_DIR}/filter_query_single.csv', 'filter_query': 42});
+----
+<REGEX>:Invalid Input Error.*filter_query option of file .* must be a VARCHAR, not INTEGER.*
+
+statement error
+SELECT count(*)
+FROM read_single_json_file({
+	'filename': '{TEST_DIR}/filter_query_single.json',
+	'filter_query': 'SELECT 2::BIGINT, 5::BIGINT, NULL::BIT'});
+----
+<REGEX>:Not implemented Error.*filter_query option of file .* is not supported by the JSON reader.*
+
+statement error
+SELECT count(*)
+FROM read_json([{
+	'filename': '{TEST_DIR}/filter_query_single.json',
+	'filter_query': 'SELECT 2::BIGINT, 5::BIGINT, NULL::BIT'}]);
+----
+<REGEX>:Not implemented Error.*filter_query option of file .* is not supported by the JSON reader.*
+
+statement error
+SELECT count(*) FROM read_single_json_file({'filename': '{TEST_DIR}/filter_query_single.json', 'filter_query': 42});
+----
+<REGEX>:Invalid Input Error.*filter_query option of file .* must be a VARCHAR, not INTEGER.*
+
+# without a filter query they read the file
+query I
+SELECT count(*) FROM read_single_csv_file({'filename': '{TEST_DIR}/filter_query_single.csv', 'filter_query': NULL});
+----
+10
+
+query I
+SELECT count(*) FROM read_single_csv_file({'filename': '{TEST_DIR}/filter_query_single.csv'});
+----
+10
+
+query I
+SELECT count(*) FROM read_single_json_file({'filename': '{TEST_DIR}/filter_query_single.json', 'filter_query': NULL});
+----
+10
+
+query I
+SELECT count(*) FROM read_single_json_file({'filename': '{TEST_DIR}/filter_query_single.json'});
+----
+10

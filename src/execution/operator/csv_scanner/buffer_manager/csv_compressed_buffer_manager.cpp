@@ -148,10 +148,7 @@ void CSVCompressedBufferManager::FinishBuffer(const idx_t buffer_idx, shared_ptr
 	}
 	file_handle->AddUncompressedBytesRead(size);
 	if (size == 0 && buffer_idx > 0) {
-		// the file ends with the buffer before, which was full
-		if (buffer_idx - 1 < cached_buffers.size() && cached_buffers[buffer_idx - 1]) {
-			cached_buffers[buffer_idx - 1]->last_buffer = true;
-		}
+		// the file ends before the buffer
 		done = true;
 		return;
 	}

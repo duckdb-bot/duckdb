@@ -1,0 +1,131 @@
+# name: test/sql/copy/csv/csv_sequential_file_full_last_buffer.test
+# description: A compressed or re-encoded CSV file that ends exactly at the end of a buffer reads like the plain file
+# group: [csv]
+
+foreach extension csv csv.gz csv.zst
+
+# two buffers of 8 bytes, the second row opens a quote that never closes
+statement ok
+COPY (SELECT '1,abcde' || chr(10) || '2,"bcde') TO '{TEST_DIR}/two_full_buffers.{extension}' (HEADER false, QUOTE '', DELIM '|');
+
+# three buffers of 4 bytes, without a newline at the end
+statement ok
+COPY (SELECT '1,a\x0A2,b\x0A3,"c'::BLOB) TO '{TEST_DIR}/three_full_buffers.{extension}' (FORMAT BLOB);
+
+# complete rows that end with a full buffer, and rows that go on behind one
+statement ok
+COPY (SELECT '1,a' || chr(10) || '2,b' || chr(10) || '3,c' || chr(10) || '4,d') TO '{TEST_DIR}/complete_rows_full_buffer.{extension}' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (SELECT '1,a' || chr(10) || '2,bb' || chr(10) || '3,ccc' || chr(10) || '4,dddd') TO '{TEST_DIR}/complete_rows_part_buffer.{extension}' (HEADER false, QUOTE '', DELIM '|');
+
+endloop
+
+query I
+SELECT size FROM read_blob(['{TEST_DIR}/two_full_buffers.csv', '{TEST_DIR}/three_full_buffers.csv', '{TEST_DIR}/complete_rows_full_buffer.csv']);
+----
+16
+12
+16
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads};
+
+foreach extension csv csv.gz csv.zst
+
+# the plain utf-8 file is read at known offsets, a file in another encoding is read in order
+foreach encoding utf-8 latin-1
+
+foreach parallel true false
+
+# the unterminated row is skipped
+query II
+SELECT * FROM read_csv('{TEST_DIR}/two_full_buffers.{extension}', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, encoding='{encoding}', parallel={parallel}, ignore_errors=true);
+----
+1	abcde
+
+# or recorded as a reject
+query II
+SELECT * FROM read_csv('{TEST_DIR}/two_full_buffers.{extension}', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, encoding='{encoding}', parallel={parallel}, store_rejects=true);
+----
+1	abcde
+
+query IIIIII
+SELECT line, line_byte_position, byte_position, column_idx, error_type, rtrim(csv_line, chr(10)) FROM reject_errors;
+----
+2	9	11	2	UNQUOTED VALUE	2,"bcde
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# or reported with its line
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/two_full_buffers.{extension}', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, encoding='{encoding}', parallel={parallel});
+----
+<REGEX>:(?s).*Original Line: 2,"bcde.*Value with unterminated quote found.*
+
+# or read as a value, which is longer than a line can be here
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/two_full_buffers.{extension}', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, encoding='{encoding}', parallel={parallel}, unterminated_quote='value');
+----
+Maximum line size of 8 bytes exceeded
+
+query III
+SELECT count(*), sum(a), max(b) FROM read_csv('{TEST_DIR}/complete_rows_full_buffer.{extension}', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, encoding='{encoding}', parallel={parallel});
+----
+4	10	d
+
+query III
+SELECT count(*), sum(a), max(b) FROM read_csv('{TEST_DIR}/complete_rows_part_buffer.{extension}', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=8, encoding='{encoding}', parallel={parallel});
+----
+4	10	dddd
+
+endloop
+
+# the last row is not lost
+query II
+SELECT * FROM read_csv('{TEST_DIR}/three_full_buffers.{extension}', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=4, encoding='{encoding}', unterminated_quote='value');
+----
+1	a
+2	b
+3	c
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+SET threads=1;
+
+# every buffer is a frame that stores its size, and only an empty frame without a size follows the last one
+statement ok
+COPY (SELECT system.compression.zstd_compress('1,a\x0A'::BLOB) || system.compression.zstd_compress('2,b\x0A'::BLOB) || system.compression.zstd_compress('3,"c'::BLOB) || '\x28\xB5\x2F\xFD\x00\x58\x01\x00\x00'::BLOB) TO '{TEST_DIR}/empty_last_frame.csv.zst' (FORMAT BLOB, COMPRESSION none);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/empty_last_frame.csv.zst', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=4, unterminated_quote='value');
+----
+1	a
+2	b
+3	c
+
+# the file is decoded again when it is scanned again
+query I
+WITH RECURSIVE t(i, bs) AS (
+    SELECT 0, ''
+    UNION ALL
+    SELECT i + 1, (SELECT string_agg(b, '' ORDER BY a) FROM read_single_csv_file('{TEST_DIR}/empty_last_frame.csv.zst', auto_detect=false, header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size=4, unterminated_quote='value'))
+    FROM t WHERE i < 2
+)
+SELECT list(bs ORDER BY i) FROM t;
+----
+['', abc, abc]
+
+statement ok
+RESET threads;

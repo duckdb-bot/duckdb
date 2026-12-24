@@ -35,6 +35,7 @@ struct CompressedBlockExtent {
 	//! The decompressed size of the block: every block but the last is full, a block whose size is not known yet is
 	//! assumed full
 	idx_t size = 0;
+	//! Whether the file ends with the block, which is known once the block was decoded
 	bool is_last = false;
 };
 
@@ -246,6 +247,8 @@ private:
 	//! Where decoding the next block in order got: a decode that waits for reads in the middle of a block is continued
 	//! by the next call
 	InOrderBlockProgress in_order_block;
+	//! The first byte of the next block decoded in order, which the block before it decodes to know if it is the last
+	data_t in_order_next_byte = 0;
 	//! The decompressed size of the file, once decoding in order reached its end
 	optional_idx in_order_decompressed_size;
 

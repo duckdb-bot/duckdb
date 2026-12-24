@@ -150,9 +150,10 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 	auto min_sniff_res = MinimalSniff();
-	bool run_full = error_handler->AnyErrors() || detection_error_handler->AnyErrors();
+	// The options and the schema of a file without rows say nothing about this file
+	bool run_full = file_schema.IsEmptyFile() || error_handler->AnyErrors() || detection_error_handler->AnyErrors();
 	// Check if we are happy with the result or if we need to do more sniffing
-	if (!error_handler->AnyErrors() && !detection_error_handler->AnyErrors()) {
+	if (!run_full) {
 		// If we got no errors, we also run full if schemas do not match.
 		if (!set_columns.IsSet()) {
 			string error;
@@ -162,6 +163,18 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 	if (run_full) {
 		// We run full sniffer
 		auto full_sniffer = SniffCSV();
+		if (empty_file) {
+			// A file without rows has no columns of its own
+			return SnifferResult(file_schema.GetTypes(), StringsToIdentifiers(file_schema.GetNames()));
+		}
+		if (file_schema.IsEmptyFile() && full_sniffer.names.size() > file_schema.GetColumnCount()) {
+			// The columns of a file without rows are made up and cannot stand for the columns of this file
+			throw InvalidInputException(
+			    "Schema mismatch between globbed files.\nNone of the sampled files has rows, but file \"%s\" has %d "
+			    "columns.\nPotential Fixes\n* Consider setting maximum_sample_files to a higher value (e.g., "
+			    "maximum_sample_files = -1)",
+			    options.file_path, full_sniffer.names.size());
+		}
 		if (!set_columns.IsSet() && !file_options.AnySet()) {
 			string error;
 			if (!file_schema.SchemasMatch(error, full_sniffer, options.file_path, false) &&

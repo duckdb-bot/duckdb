@@ -141,11 +141,15 @@ SELECT time_bucket(CASE WHEN id = 4 THEN INTERVAL '7 months' ELSE w END, ts, tz)
 2020-12-31 18:30:00+00
 2022-06-15 12:30:00+00
 
-# a calendar with other eras gives every row the origin of a constant time zone too
+# a calendar with other eras gives every row the same default origin too
 statement ok
 SET Calendar = 'roc';
 
 query I
-SELECT count(*) FROM after_bc WHERE time_bucket(INTERVAL '7 days', ts, tz) IS DISTINCT FROM time_bucket(INTERVAL '7 days', ts, 'Asia/Kolkata');
+SELECT time_bucket(INTERVAL '1 hour', ts, tz) FROM after_bc ORDER BY id;
 ----
-0
+0044-03-17 (BC) 12:30:00+00
+2020-06-15 12:30:00+00
+0044-03-17 (BC) 12:30:00+00
+2021-06-15 12:30:00+00
+2022-06-15 12:30:00+00

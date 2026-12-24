@@ -1,6 +1,7 @@
+#include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/function/window/window_distinct_aggregator.hpp"
 
+#include "duckdb/function/window/window_distinct_aggregator.hpp"
 #include "duckdb/common/sorting/sort.hpp"
 #include "duckdb/execution/merge_sort_tree.hpp"
 #include "duckdb/function/window/window_aggregate_states.hpp"
@@ -24,7 +25,7 @@ bool WindowDistinctAggregator::CanAggregate(const BoundWindowExpression &wexpr) 
 	}
 
 	auto &aggr = *wexpr.AggregateFunction();
-	if (!aggr.CanAggregate() || aggr.CanWindow() || aggr.IsHolistic()) {
+	if (!aggr.CanAggregate() || aggr.CanWindow() || (aggr.IsHolistic() && !aggr.AllowsWindowTrees())) {
 		return false;
 	}
 
@@ -405,7 +406,7 @@ void WindowDistinctAggregator::Finalize(ExecutionContext &context, CollectionPtr
 	while (gdsink.stage.load() != WindowDistinctSortStage::FINISHED) {
 		//	A failed task never completes its stage, so the waiting threads
 		//	leave through the interrupt that the executor raises for the failure
-		context.client.InterruptCheck();
+		context.client.FastInterruptCheck();
 		if (gdsink.TryPrepareNextStage(ldstate)) {
 			ldstate.ExecuteTask(context, gdsink);
 		} else {
@@ -538,7 +539,7 @@ void WindowDistinctSortTree::Build(ClientContext &context, WindowDistinctAggrega
 	while (build_level.load() < tree.size()) {
 		//	A failed run never completes its level, so the waiting threads
 		//	leave through the interrupt that the executor raises for the failure
-		context.InterruptCheck();
+		context.FastInterruptCheck();
 		idx_t level_idx;
 		idx_t run_idx;
 		if (TryNextRun(level_idx, run_idx)) {

@@ -461,6 +461,17 @@ void StorageManager::CheckExpressionDecimalsAreSupported(const ParsedExpression 
 			CheckDecimalWidthIsSupported(UnboundType::TryDefaultBind(expr.Cast<CastExpression>().TargetType()),
 			                             "casts");
 			break;
+		case ExpressionClass::CONSTANT: {
+			// these storage versions store a wider numeric literal as the DOUBLE their engines type it as, which the
+			// reading engine keeps, so the literal is refused like a cast to a wide decimal
+			auto &literal = expr.Cast<ConstantExpression>().GetLiteral();
+			if ((literal.kind == LiteralKind::INTEGER || literal.kind == LiteralKind::NUMERIC) &&
+			    ContainsWideDecimal(literal.ToValue().type())) {
+				auto what = StringUtil::Format("DECIMAL literals wider than %d digits", Decimal::MAX_WIDTH_INT128);
+				throw InvalidInputException(GetUnsupportedPriorToVersionReason(what, StorageVersion::V2_0_0));
+			}
+			break;
+		}
 		case ExpressionClass::SUBQUERY:
 			CheckQueryDecimalsAreSupported(*expr.Cast<SubqueryExpression>().Subquery()->node);
 			break;

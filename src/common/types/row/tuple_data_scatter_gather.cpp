@@ -1,3 +1,4 @@
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/smaller_binary.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
@@ -1476,7 +1477,7 @@ void TupleDataSortKeyGather(const TupleDataLayout &layout, Vector &row_locations
                             const SelectionVector &scan_sel, const idx_t scan_count, Vector &target,
                             const SelectionVector &target_sel, optional_ptr<Vector>,
                             const vector<TupleDataGatherFunction> &) {
-	throw NotImplementedException("Unimplemented type for TupleDataSortKeyGather");
+	NotImplementedException::Throw("Unimplemented type for TupleDataSortKeyGather");
 }
 
 static void TupleDataStructGather(const TupleDataLayout &layout, Vector &row_locations, const idx_t col_idx,

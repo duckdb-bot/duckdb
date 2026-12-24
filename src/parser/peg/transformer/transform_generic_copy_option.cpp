@@ -44,9 +44,6 @@ static void SetGenericCopyOptionExpression(GenericCopyOption &copy_option, uniqu
 				                        ExpressionClassToString(child->GetExpressionClass()));
 			}
 		}
-	} else if (expression->GetExpressionType() == ExpressionType::FUNCTION ||
-	           expression->GetExpressionType() == ExpressionType::VALUE_PARAMETER) {
-		copy_option.expression = std::move(expression);
 	} else if (expression->GetExpressionType() == ExpressionType::STAR) {
 		copy_option.children.push_back(Value("*"));
 	} else if (expression->GetExpressionType() == ExpressionType::OPERATOR_CAST) {
@@ -64,8 +61,7 @@ static void SetGenericCopyOptionExpression(GenericCopyOption &copy_option, uniqu
 			copy_option.expression = std::move(expression);
 		}
 	} else {
-		throw NotImplementedException("Unrecognized expression type %s",
-		                              ExpressionTypeToString(expression->GetExpressionType()));
+		copy_option.expression = std::move(expression);
 	}
 }
 
@@ -177,6 +173,16 @@ PEGTransformerFactory::TransformGenericCopyOptionExpression(PEGTransformer &tran
 	GenericCopyOptionValue result;
 	result.has_value = true;
 	result.expression = std::move(expression);
+	return result;
+}
+
+// A keyword that does not parse as an expression, such as BINARY in FORMAT BINARY, is read like a bare column name in
+// the same place, e.g. the csv in FORMAT csv.
+GenericCopyOptionValue PEGTransformerFactory::TransformGenericCopyOptionKeyword(PEGTransformer &transformer,
+                                                                                const string &col_label) {
+	GenericCopyOptionValue result;
+	result.has_value = true;
+	result.expression = make_uniq<ColumnRefExpression>(Identifier(col_label));
 	return result;
 }
 

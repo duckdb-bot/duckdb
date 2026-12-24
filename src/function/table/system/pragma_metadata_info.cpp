@@ -1,3 +1,5 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
@@ -5,6 +7,7 @@
 #include "duckdb/storage/database_size.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/function/function_set.hpp"
+#include "duckdb/function/table_function_input.hpp"
 namespace duckdb {
 
 struct PragmaMetadataFunctionData : public TableFunctionData {
@@ -93,6 +96,8 @@ void PragmaMetadataInfo::RegisterFunction(BuiltinFunctions &set) {
 	metadata_info.AddFunction(TableFunction(FunctionSignature().AddPositionalOnly("database", LogicalType::VARCHAR),
 	                                        PragmaMetadataInfoFunction, PragmaMetadataInfoBind,
 	                                        PragmaMetadataInfoInit));
+	// reads live block usage of the database file, which concurrent checkpoints change
+	metadata_info.ApplyToFunctions([](TableFunction &function) { function.stability = FunctionStability::VOLATILE; });
 	set.AddFunction(metadata_info);
 }
 

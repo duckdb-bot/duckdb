@@ -487,13 +487,15 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
          R"SQL(SELECT * FROM tbl AT (TIMESTAMP => CAST('2024-01-01' AS TIMESTAMP)))SQL",
      },
      false},
-    // a subquery or CTE stays local when it needs the query around it
+    // a subquery or CTE stays local when it needs the query around it, or when that cannot be told without binding it
     {R"SQL(WITH c AS (SELECT 1 AS x) SELECT * FROM (SELECT count(*) FROM s.tbl, c) t, local_tbl)SQL", {}, false},
     {R"SQL(SELECT * FROM (VALUES (1)) v(x), LATERAL (SELECT count(*) FROM s.tbl WHERE i = v.x) t, local_tbl)SQL",
      {},
      false},
+    {R"SQL(SELECT * FROM local_tbl, (SELECT sum(i) FROM s.tbl) t)SQL", {}, false},
+    {R"SQL(SELECT * FROM (SELECT (SELECT 1) AS x FROM s.tbl) t, local_tbl)SQL", {}, false},
     {R"SQL(SELECT (SELECT n FROM (SELECT count(*) AS n FROM s.tbl) t) FROM local_tbl)SQL", {}, false},
-    {R"SQL(WITH RECURSIVE r(x) AS (SELECT min(i) FROM s.tbl UNION ALL SELECT x + 1 FROM r WHERE x < 2) SELECT * FROM r, local_tbl)SQL",
+    {R"SQL(WITH RECURSIVE r AS (SELECT min(i) AS x FROM s.tbl UNION ALL SELECT x + 1 FROM r WHERE x < 2) SELECT * FROM r, local_tbl)SQL",
      {},
      false},
     {R"SQL(WITH ins AS (INSERT INTO s.tbl VALUES (42) RETURNING i) SELECT * FROM ins, local_tbl)SQL", {}, false},
@@ -507,7 +509,7 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
     // or when the names of its columns could change
     {R"SQL(SELECT * FROM (SELECT i FROM s.tbl) t(j), local_tbl)SQL", {}, false},
     {R"SQL(WITH c(j) AS (SELECT i FROM s.tbl) SELECT * FROM c, local_tbl)SQL", {}, false},
-    {R"SQL(SELECT * FROM (SELECT s.tbl.i + 1 FROM s.tbl) t, local_tbl)SQL", {}, false},
+    {R"SQL(SELECT * FROM (SELECT s.tbl.i AS v FROM s.tbl) t, local_tbl)SQL", {}, false},
     {R"SQL(SELECT * FROM (SELECT s.i FROM s.tbl s) t, local_tbl)SQL", {}, false},
     {R"SQL(SELECT * FROM (SELECT * RENAME (i AS j) FROM s.tbl) t, local_tbl)SQL", {}, false},
     {R"SQL(SELECT * FROM (SELECT min(COLUMNS(*)) FROM s.tbl) t, local_tbl)SQL", {}, false},
@@ -721,6 +723,11 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("USE s"));
 	check({"SELECT mm(i) AS v FROM (VALUES (1)) AS t(i)",
 	       {"SELECT mm(i) AS v FROM (SELECT * FROM (VALUES (1)) AS valueslist) AS t(i)"},
+	       false});
+	// without the catalog, the column of the first subquery would have another name
+	check({"SELECT * FROM (SELECT s.main.mm(i) FROM s.tbl) t, memory.main.local_tbl", {}, false});
+	check({"SELECT * FROM (SELECT s.main.mm(i) AS v FROM s.tbl) t, memory.main.local_tbl",
+	       {"SELECT main.mm(i) AS v FROM tbl"},
 	       false});
 
 	// the AT clause is pushed as written, and binds with the casts of the macros it calls

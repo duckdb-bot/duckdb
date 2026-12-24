@@ -51,16 +51,8 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 			// copied views and index keys bypass the CREATE binder, check their empty names here
 			auto &storage_manager = target_attached.GetStorageManager();
 			if (create_info->type == CatalogType::VIEW_ENTRY) {
-				auto &view_info = create_info->Cast<CreateViewInfo>();
-				storage_manager.CheckViewEmptyMemberNamesAreSupported(view_info);
-				if (view_info.query) {
-					// bind against the source database, where the view's tables live until they are copied
-					vector<LogicalType> types;
-					vector<Identifier> names;
-					BindView(context, *view_info.query, from_database.GetName(),
-					         create_info->GetQualifiedName().SchemaPath(), nullptr, view_info.aliases, types, names,
-					         storage_manager);
-				}
+				// a copied view is not bound, so its literal extract keys are checked
+				storage_manager.CheckViewEmptyMemberNamesAreSupported(create_info->Cast<CreateViewInfo>(), true);
 			} else if (create_info->type == CatalogType::INDEX_ENTRY) {
 				auto &index_info = create_info->Cast<CreateIndexInfo>();
 				for (auto &expr : index_info.expressions) {

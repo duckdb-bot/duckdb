@@ -1,0 +1,195 @@
+# name: test/sql/json/table/read_json_nested_error_line.test
+# description: read_json names the line of an error in a list, an array, a map or a union
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": [1, 2]}'), ('{"a": "text"}')) t(line)) TO '{TEST_DIR}/error_line_no_list.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": [1, 2]}'), ('{"a": [3, "x"]}')) t(line)) TO '{TEST_DIR}/error_line_element.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": []}'), ('{"a": "text"}'), ('{"a": [1, 2]}')) t(line)) TO '{TEST_DIR}/error_line_empty_first.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": [[1], [2, 3]]}'), ('{"a": [[4], [5, "x"]]}')) t(line)) TO '{TEST_DIR}/error_line_nested.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": [{"b": 1}]}'), ('{"a": [{"b": 2}, {"b": "x"}]}')) t(line)) TO '{TEST_DIR}/error_line_struct_in_list.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"s": {"a": [1, 2]}}'), ('{"s": {"a": [3, "x"]}}')) t(line)) TO '{TEST_DIR}/error_line_list_in_struct.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": [1, 2]}'), ('{"a": [3, 4]}'), ('{"a": [5, "x"]}')) t(line)) TO '{TEST_DIR}/error_line_fixed.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": [1, 2]}'), ('{"a": [3]}'), ('{"a": [5, 6]}')) t(line)) TO '{TEST_DIR}/error_line_fixed_size.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": {"k1": 1, "k2": 2}}'), ('{"a": {"k3": "x"}}')) t(line)) TO '{TEST_DIR}/error_line_map.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('[{"a": [1, 2]}, {"a": [3, "x"]}]')) t(line)) TO '{TEST_DIR}/error_line_array_format.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT CASE WHEN i = 2500 THEN '{"a": "text"}' ELSE '{"a": [' || i || ']}' END FROM range(1, 3001) t(i)) TO '{TEST_DIR}/error_line_long.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT CASE WHEN i = 2500 THEN '{"a": [1, "x"]}' ELSE '{"a": [' || i || ', ' || i || ']}' END FROM range(1, 3001) t(i)) TO '{TEST_DIR}/error_line_long_element.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": {"1": 1, "2": 2}}'), ('{"a": {"bad": 3}}')) t(line)) TO '{TEST_DIR}/error_line_map_key.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"u": {"i": 1}}'), ('{"u": {"i": "x"}}')) t(line)) TO '{TEST_DIR}/error_line_union.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": [{"i": [1, 2]}, {"i": [3]}]}'), ('{"a": [{"i": [4, "x"]}]}')) t(line)) TO '{TEST_DIR}/error_line_union_in_list.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"u": {"i": "bad_integer"}}'), ('{"u": {"b": "\\q"}}')) t(line)) TO '{TEST_DIR}/error_line_union_pair.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"u": "not_list"}'), ('{"u": ["\\q"]}')) t(line)) TO '{TEST_DIR}/error_line_blob_list.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"u": ["ok", "ok"]}'), ('{"u": ["\\q", "ok"]}'), ('{"u": "not_array"}')) t(line)) TO '{TEST_DIR}/error_line_blob_array.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"u": "not_map"}'), ('{"u": {"k": "\\q"}}')) t(line)) TO '{TEST_DIR}/error_line_blob_map.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"u": {"bad_key": 1}}'), ('{"u": {"1": "bad_value"}}')) t(line)) TO '{TEST_DIR}/error_line_map_key_value.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+# a value that is no list
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_no_list.json', columns := {a: 'INTEGER[]'})
+----
+in line 2: Expected ARRAY, but got VARCHAR: "text"
+
+# an element of a list
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_element.json', columns := {a: 'INTEGER[]'})
+----
+in line 2: Failed to cast value to numerical: "x"
+
+# the lists before the error do not move the line
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_empty_first.json', columns := {a: 'INTEGER[]'})
+----
+in line 2: Expected ARRAY, but got VARCHAR: "text"
+
+statement error
+SELECT a FROM read_json('{TEST_DIR}/error_line_long.json', columns := {a: 'INTEGER[]'})
+----
+in line 2500: Expected ARRAY, but got VARCHAR: "text"
+
+statement error
+SELECT a FROM read_json('{TEST_DIR}/error_line_long_element.json', columns := {a: 'INTEGER[]'})
+----
+in line 2500: Failed to cast value to numerical: "x"
+
+# a list in a list, a struct in a list and a list in a struct
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_nested.json', columns := {a: 'INTEGER[][]'})
+----
+in line 2: Failed to cast value to numerical: "x"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_struct_in_list.json', columns := {a: 'STRUCT(b INTEGER)[]'})
+----
+in line 2: Failed to cast value to numerical: "x"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_list_in_struct.json', columns := {s: 'STRUCT(a INTEGER[])'})
+----
+in line 2: Failed to cast value to numerical: "x"
+
+# an array of a fixed size
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_fixed.json', columns := {a: 'INTEGER[2]'})
+----
+in line 3: Failed to cast value to numerical: "x"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_fixed_size.json', columns := {a: 'INTEGER[2]'})
+----
+in line 2: Expected array of size 2
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_no_list.json', columns := {a: 'INTEGER[2]'})
+----
+in line 2: Expected ARRAY, but got VARCHAR: "text"
+
+# a value of a map
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_map.json', columns := {a: 'MAP(VARCHAR, INTEGER)'})
+----
+in line 2: Failed to cast value to numerical: "x"
+
+# a key of a map
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_map_key.json', columns := {a: 'MAP(INTEGER, INTEGER)'})
+----
+in line 2: Failed to cast value to numerical: "bad"
+
+# a member of a union, also in a list
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_union.json', columns := {u: 'UNION(i INTEGER)'})
+----
+in line 2: Failed to cast value to numerical: "x"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_union_in_list.json', columns := {a: 'UNION(i INTEGER[])[]'})
+----
+in line 2: Failed to cast value to numerical: "x"
+
+# the first of two members that fail keeps its line and its text
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_union_pair.json', columns := {u: 'UNION(i INTEGER, b BLOB)'})
+----
+in line 1: Failed to cast value to numerical: "bad_integer"
+
+# the error of a list, an array or a map keeps its line when one of their values fails as well
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_blob_list.json', columns := {u: 'BLOB[]'})
+----
+in line 1: Expected ARRAY, but got VARCHAR: "not_list"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_blob_array.json', columns := {u: 'BLOB[2]'})
+----
+in line 3: Expected ARRAY, but got VARCHAR: "not_array"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_blob_map.json', columns := {u: 'MAP(VARCHAR, BLOB)'})
+----
+in line 1: Expected OBJECT, but got VARCHAR: "not_map"
+
+# the error of a key stays when a value of a later row fails as well
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_map_key_value.json', columns := {u: 'MAP(INTEGER, INTEGER)'})
+----
+in line 1: Failed to cast value to numerical: "bad_key"
+
+# the records of one array
+statement error
+SELECT * FROM read_json('{TEST_DIR}/error_line_array_format.json', columns := {a: 'INTEGER[]'}, format := 'array')
+----
+in record/value 2: Failed to cast value to numerical: "x"
+
+# the rows are the same as before when the errors are ignored
+query I
+SELECT * FROM read_json('{TEST_DIR}/error_line_element.json', columns := {a: 'INTEGER[]'}, ignore_errors := true)
+----
+[1, 2]
+[3, NULL]
+
+query I
+SELECT * FROM read_json('{TEST_DIR}/error_line_map.json', columns := {a: 'MAP(VARCHAR, INTEGER)'}, ignore_errors := true)
+----
+{k1=1, k2=2}
+{k3=NULL}

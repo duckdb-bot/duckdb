@@ -1365,6 +1365,10 @@ void DataTable::ScanTableSegment(idx_t row_start, idx_t count, const std::functi
 	row_groups->ScanRange(row_start, count, function);
 }
 
+void DataTable::ScanColumn(PhysicalIndex column, idx_t count, const std::function<void(DataChunk &chunk)> &function) {
+	row_groups->ScanColumn(column, count, function);
+}
+
 void DataTable::MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommitState> commit_state) {
 	row_groups->MergeStorage(data, this, commit_state);
 	row_groups->Verify();

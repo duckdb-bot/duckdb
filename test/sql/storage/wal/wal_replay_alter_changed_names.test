@@ -1,0 +1,135 @@
+# name: test/sql/storage/wal/wal_replay_alter_changed_names.test
+# description: The replay of an ALTER keeps its values when another transaction changes what the expression uses first
+# group: [wal]
+
+load {TEST_DIR}/wal_replay_alter_changed_names.db
+
+foreach expression replaced(p) dropped(p) in_path(p) p::replaced_type::VARCHAR p::dropped_type::VARCHAR nextval('dropped_sequence')::VARCHAR
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT '07' AS p
+
+statement ok
+CREATE OR REPLACE TABLE no_rows (p VARCHAR)
+
+statement ok
+CREATE SCHEMA IF NOT EXISTS s
+
+foreach macro replaced dropped s.in_path
+
+statement ok
+CREATE OR REPLACE MACRO {macro}(x) AS x || '!'
+
+endloop
+
+foreach type replaced_type dropped_type
+
+statement ok
+CREATE OR REPLACE TYPE {type} AS INTEGER
+
+endloop
+
+statement ok
+CREATE OR REPLACE SEQUENCE dropped_sequence
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SET search_path = 'main,s'
+
+statement ok con1
+ALTER TABLE t ALTER p SET TYPE VARCHAR USING {expression}
+
+statement ok con1
+ALTER TABLE no_rows ALTER p SET TYPE VARCHAR USING {expression}
+
+statement ok con1
+CREATE OR REPLACE TABLE expected AS FROM t
+
+# after this, none of the names means what it did in the ALTER
+statement ok con2
+CREATE OR REPLACE MACRO replaced(x) AS 'other'
+
+statement ok con2
+CREATE OR REPLACE TYPE replaced_type AS VARCHAR
+
+statement ok con2
+DROP MACRO dropped
+
+statement ok con2
+DROP TYPE dropped_type
+
+statement ok con2
+DROP SEQUENCE dropped_sequence
+
+statement ok con1
+COMMIT
+
+restart
+
+query II
+SELECT t.p = expected.p, t.p <> 'other' FROM t, expected
+----
+true	true
+
+query I
+SELECT count(*) FROM no_rows
+----
+0
+
+endloop
+
+# the default of an added column or field is stored as well, and the rows that exist keep its first value
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+CREATE MACRO f(x) AS x || '!'
+
+statement ok
+CREATE TABLE s.d AS SELECT {'a': 1} AS st
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE s.d ADD COLUMN IF NOT EXISTS c VARCHAR DEFAULT f('x')
+
+statement ok con1
+ALTER TABLE s.d ADD COLUMN st.b VARCHAR DEFAULT f('x')
+
+statement ok con1
+ALTER TABLE s.d RENAME st.a TO d
+
+# the default cannot be bound with this macro
+statement ok con2
+CREATE MACRO s.f(x, y) AS 'other'
+
+# this macro has the name of the function that changes the fields of a struct
+statement ok con2
+CREATE MACRO s.remap_struct(a, b, c, d) AS NULL
+
+statement ok con1
+COMMIT
+
+restart
+
+query II
+FROM s.d
+----
+{'d': 1, 'b': x!}	x!
+
+statement error
+INSERT INTO s.d (st) VALUES (NULL)
+----
+f

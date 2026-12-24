@@ -1,0 +1,72 @@
+# name: test/sql/storage/wal/wal_replay_alter_extensions.test
+# description: The replay of an ALTER needs neither the extensions nor the settings that the ALTER used
+# group: [wal]
+
+load {TEST_DIR}/wal_replay_alter_extensions.db
+
+require icu
+
+require json
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+SET TimeZone = 'America/New_York'
+
+statement ok
+CREATE TABLE t AS SELECT
+	'2020-01-01 12:00:00' AS a,
+	TIMESTAMPTZ '2020-01-01 12:00:00+00' AS b,
+	'[1]' AS c,
+	'ä' AS d,
+	1 AS e,
+	{'j': '[1]'::JSON, 'x': 1, 'y': 2} AS st
+
+statement ok
+ALTER TABLE t ALTER a TYPE TIMESTAMPTZ
+
+statement ok
+ALTER TABLE t ALTER b TYPE VARCHAR
+
+statement ok
+ALTER TABLE t ALTER c TYPE JSON
+
+statement ok
+ALTER TABLE t ALTER d TYPE VARCHAR COLLATE de
+
+statement ok
+ALTER TABLE t ALTER e TYPE INTEGER[] USING list_value(e, 2)
+
+statement ok
+ALTER TABLE t ADD COLUMN f TIMESTAMPTZ DEFAULT '2020-01-01 12:00:00'
+
+statement ok
+ALTER TABLE t ADD COLUMN IF NOT EXISTS g INTEGER[] DEFAULT list_value(1, 2)
+
+statement ok
+ALTER TABLE t RENAME st.x TO z
+
+statement ok
+ALTER TABLE t DROP COLUMN st.y
+
+statement ok
+ALTER TABLE t ADD COLUMN st.k TIMESTAMPTZ DEFAULT '2020-01-01 12:00:00'::TIMESTAMPTZ
+
+restart
+
+statement ok
+SET TimeZone = 'UTC'
+
+query IIIIIIII
+FROM t
+----
+2020-01-01 17:00:00+00	2020-01-01 07:00:00-05	[1]	ä	[1, 2]	{'j': '[1]', 'z': 1, 'k': '2020-01-01 17:00:00+00'}	2020-01-01 17:00:00+00	[1, 2]
+
+query II
+SELECT typeof(c), typeof(st) FROM t
+----
+JSON	STRUCT(j JSON, z INTEGER, k TIMESTAMP WITH TIME ZONE)

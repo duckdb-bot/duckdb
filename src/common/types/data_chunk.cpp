@@ -367,14 +367,25 @@ void DataChunk::Deserialize(Deserializer &deserializer) {
 		}
 	}
 
+	if (types.empty()) {
+		throw SerializationException("Failed to deserialize data chunk: it has no columns");
+	}
+
 	// initialize the data chunk
-	D_ASSERT(!types.empty());
 	Initialize(Allocator::DefaultAllocator(), types, MaxValue<idx_t>(row_count, STANDARD_VECTOR_SIZE));
 
 	// read the data
+	idx_t column_count = 0;
 	deserializer.ReadList(102, "columns", [&](Deserializer::List &list, idx_t i) {
+		if (i >= types.size()) {
+			throw SerializationException("Failed to deserialize data chunk: it has more columns than types");
+		}
 		list.ReadObject([&](Deserializer &object) { data[i].Deserialize(object, row_count); });
+		column_count++;
 	});
+	if (column_count < types.size()) {
+		throw SerializationException("Failed to deserialize data chunk: it has more types than columns");
+	}
 	SetChildCardinality(row_count);
 }
 

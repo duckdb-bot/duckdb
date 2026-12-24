@@ -1,0 +1,264 @@
+# name: test/sql/storage/wal/wal_replay_alter_values.test
+# description: The replay of an ALTER keeps the values that the ALTER computed, whatever its expression gives later
+# group: [wal]
+
+statement ok
+SET checkpoint_on_detach = 'DISABLED'
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+SET VARIABLE v = 42
+
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_alter_values.db' AS d (ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE SEQUENCE d.sq
+
+statement ok
+CREATE MACRO d.f(x) AS x || '!'
+
+# the first row group is not full
+statement ok
+CREATE TABLE d.t (i INTEGER, a INTEGER NOT NULL, b INTEGER, c INTEGER, d INTEGER, e INTEGER, st STRUCT(x INTEGER))
+
+statement ok
+INSERT INTO d.t SELECT i, i, i, i, i, i, {'x': i} FROM range(1000) r(i)
+
+statement ok
+INSERT INTO d.t SELECT i, i, i, i, i, i, {'x': i} FROM range(1000, 9000) r(i)
+
+statement ok
+DELETE FROM d.t WHERE i % 5 = 0
+
+statement ok
+ALTER TABLE d.t ALTER a TYPE DOUBLE USING random()
+
+statement ok
+ALTER TABLE d.t ALTER b TYPE BIGINT USING nextval('d.sq')
+
+statement ok
+ALTER TABLE d.t ALTER c TYPE INTEGER USING getvariable('v')
+
+statement ok
+ALTER TABLE d.t ALTER d TYPE VARCHAR[] USING CASE WHEN d % 7 > 0 THEN [uuid()::VARCHAR, NULL, d.f(d)] END
+
+statement ok
+ALTER TABLE d.t ALTER e TYPE VARIANT USING {'r': random(), 'e': e}::VARIANT
+
+statement ok
+ALTER TABLE d.t ADD COLUMN st.y TIMESTAMPTZ DEFAULT now()
+
+statement ok
+ALTER TABLE d.t ADD COLUMN st.z INTEGER DEFAULT getvariable('v')
+
+statement ok
+ALTER TABLE d.t ADD COLUMN IF NOT EXISTS g DOUBLE DEFAULT random()
+
+statement ok
+ALTER TABLE d.t ADD COLUMN IF NOT EXISTS h BIGINT DEFAULT nextval('sq')
+
+statement ok
+CREATE TABLE d.expected AS SELECT rowid AS r, * FROM d.t
+
+# more than one ALTER in a transaction that also changes the rows
+statement ok
+CREATE TABLE d.m AS SELECT i, i AS n FROM range(10) r(i)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO d.m VALUES (10, 10)
+
+statement ok
+ALTER TABLE d.m ALTER n TYPE DOUBLE USING random()
+
+statement ok
+INSERT INTO d.m VALUES (11, 11)
+
+statement ok
+DELETE FROM d.m WHERE i = 5
+
+statement ok
+ALTER TABLE d.m ALTER n TYPE VARCHAR USING n || ' ' || random()
+
+statement ok
+UPDATE d.m SET n = 'updated' WHERE i = 6
+
+statement ok
+ALTER TABLE d.m ADD COLUMN k INTEGER DEFAULT 42
+
+statement ok
+UPDATE d.m SET k = 0 WHERE i = 0
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE d.expected_m AS SELECT rowid AS r, * FROM d.m
+
+query I
+SELECT wal_size <> '0 bytes' FROM pragma_database_size() WHERE database_name = 'd'
+----
+true
+
+statement ok
+DETACH d
+
+statement ok
+RESET VARIABLE v
+
+# the macro is called with the name that the database had
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_alter_values.db' AS other
+
+query II
+SELECT count(*), count(DISTINCT a) > 7000 FROM other.t
+----
+7200	true
+
+query I
+SELECT count(*) FROM (SELECT rowid AS r, * FROM other.t EXCEPT ALL FROM other.expected)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT rowid AS r, * FROM other.m EXCEPT ALL FROM other.expected_m)
+----
+0
+
+query II
+SELECT count(*), count(DISTINCT n) FROM other.m
+----
+11	11
+
+# the sequence goes on behind the values
+query I
+SELECT nextval('other.sq') > (SELECT max(h) FROM other.t)
+----
+true
+
+# the default of the new column still belongs to the sequence
+statement error
+DROP SEQUENCE other.sq
+----
+there are entries that depend on it
+
+# a constant default is one row in the WAL
+statement ok
+CHECKPOINT other
+
+statement ok
+ALTER TABLE other.t ADD COLUMN j BIGINT DEFAULT 42
+
+statement ok
+ALTER TABLE other.t ADD COLUMN IF NOT EXISTS k DATE DEFAULT getvariable('v')::DATE
+
+query I
+SELECT wal_size SIMILAR TO '[1-9]\d* bytes' FROM pragma_database_size() WHERE database_name = 'other'
+----
+true
+
+statement ok
+ALTER TABLE other.t RENAME st.x TO renamed
+
+statement ok
+ALTER TABLE other.t DROP COLUMN st.y
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_alter_values.db' AS d
+
+query IIII
+SELECT count(*), sum(j), count(k), sum((st = {'renamed': i, 'z': 42})::INTEGER) FROM d.t
+----
+7200	302400	0	7200
+
+# the replay does not need the limit that allowed a wide decimal
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_alter_values_decimal.db' AS w (STORAGE_VERSION 'v2.1.0')
+
+statement ok
+CREATE TABLE w.t AS SELECT 1 AS i, {'a': 1, 'b': 2::DECIMAL(50, 2)} AS st
+
+statement ok
+ALTER TABLE w.t ALTER i TYPE DECIMAL(50, 2) USING 123456789012345678901234567890123456789.5
+
+statement ok
+ALTER TABLE w.t RENAME st.a TO c
+
+statement ok
+DETACH w
+
+statement ok
+SET GLOBAL max_decimal_width = 38
+
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_alter_values_decimal.db' AS w
+
+query II
+FROM w.t
+----
+123456789012345678901234567890123456789.50	{'c': 1, 'b': 2.00}
+
+statement ok
+RESET GLOBAL max_decimal_width
+
+# many values are written to the file directly
+statement ok
+CHECKPOINT d
+
+statement ok
+SET wal_autocheckpoint = '10KB'
+
+statement ok
+ALTER TABLE d.t ADD COLUMN l BIGINT DEFAULT 42
+
+query I
+SELECT wal_size <> '0 bytes' FROM pragma_database_size() WHERE database_name = 'd'
+----
+true
+
+statement ok
+ALTER TABLE d.t ALTER b TYPE DOUBLE
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'd'
+----
+0 bytes
+
+statement ok
+ALTER TABLE d.t RENAME st.z TO w
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'd'
+----
+0 bytes
+
+# the elements of arrays and the parts of variants count as well
+statement ok
+CREATE TABLE w.n AS SELECT i, i AS j FROM range(500) r(i)
+
+statement ok
+CHECKPOINT w
+
+statement ok
+ALTER TABLE w.n ALTER i TYPE VARIANT
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'w'
+----
+0 bytes
+
+statement ok
+ALTER TABLE w.n ALTER j TYPE BIGINT[128] USING list_resize([j], 128, j)::BIGINT[128]
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'w'
+----
+0 bytes

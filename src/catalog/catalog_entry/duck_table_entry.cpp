@@ -31,6 +31,7 @@
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
@@ -1233,6 +1234,61 @@ unique_ptr<CatalogEntry> DuckTableEntry::DropNotNull(ClientContext &context, Dro
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 }
 
+//! Names a type of a logged USING expression so that the WAL replay finds it without the search path of this session
+static void QualifyLoggedType(TypeExpression &type, const DuckTableEntry &table, CatalogEntryRetriever &retriever) {
+	auto &name = type.GetQualifiedName();
+	EntryLookupInfo lookup(CatalogType::TYPE_ENTRY, Binder::BindTableName(retriever, name));
+	auto entry = retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
+	if (!entry || entry->internal) {
+		return;
+	}
+	auto &type_schema = entry->ParentSchema();
+	if (name.Path().size() == 1 && &type_schema == &table.schema) {
+		// The replay looks in the schema of the table first
+		return;
+	}
+	if (&type_schema.catalog == &table.catalog) {
+		// The database can have another name at replay, so leave it out unless one is named like the schema
+		auto path = type_schema.GetSchemaPath();
+		auto &context = retriever.GetContext();
+		if (DatabaseManager::Get(context).GetDatabase(context, path[0])) {
+			path.insert(path.begin(), table.catalog.GetName());
+		}
+		type.SetQualifiedName(name.WithQualification(std::move(path)));
+		return;
+	}
+	// The replay has no temporary types and no other databases, so log what the type stands for
+	auto &user_type = entry->Cast<TypeCatalogEntry>().user_type;
+	if (!TypeExpression::CanRepresent(user_type)) {
+		return;
+	}
+	table.catalog.GetAttached().GetStorageManager().CheckEmptyMemberNamesAreSupported(user_type, "casts", true);
+	auto definition = TypeExpression::FromLogicalType(user_type);
+	type.SetQualifiedName(definition->GetQualifiedName());
+	type.GetChildren() = std::move(definition->GetChildren());
+}
+
+static void QualifyLoggedTypes(ParsedExpression &expr, const DuckTableEntry &table, const identifier_set_t &bound_types,
+                               CatalogEntryRetriever &retriever) {
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { QualifyLoggedTypes(child, table, bound_types, retriever); });
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::CAST:
+		QualifyLoggedTypes(expr.Cast<CastExpression>().TargetTypeMutable(), table, bound_types, retriever);
+		break;
+	case ExpressionClass::TYPE: {
+		auto &type = expr.Cast<TypeExpression>();
+		// A macro drops the arguments it does not use, and looking up their types could load an extension
+		if (bound_types.find(type.GetTypeName()) != bound_types.end()) {
+			QualifyLoggedType(type, table, retriever);
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
 unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context, ChangeColumnTypeInfo &info,
                                                           AlterTableType alter_table_type) {
 	// Only reject a user issued ALTER TYPE ADD/REMOVE/RENAME_FIELD's internal calls use a single element
@@ -1261,7 +1317,18 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 	binder->SetSearchPath(catalog, schema.GetSchemaPath());
 	vector<LogicalIndex> bound_columns;
 	AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);
+	identifier_set_t bound_types;
+	expr_binder.SetCatalogLookupCallback([&](CatalogEntry &entry) {
+		if (entry.type == CatalogType::TYPE_ENTRY) {
+			bound_types.insert(entry.name);
+		}
+	});
 	auto bound_expression = expr_binder.Bind(*info.expression);
+	expr_binder.SetCatalogLookupCallback(nullptr);
+	if (alter_table_type == AlterTableType::ALTER_COLUMN_TYPE && info.bind_mode != AlterBindMode::SKIP_BINDING &&
+	    !temporary) {
+		QualifyLoggedTypes(*info.expression, *this, bound_types, binder->EntryRetriever());
+	}
 
 	// Infer the target_type from the USING expression, if not set explicitly.
 	if (info.target_type == LogicalType::UNKNOWN) {

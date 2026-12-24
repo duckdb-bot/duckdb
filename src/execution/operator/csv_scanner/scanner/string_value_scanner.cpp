@@ -631,7 +631,11 @@ void StringValueResult::AddQuotedValue(StringValueResult &result, const idx_t bu
 		result.quoted = false;
 		return;
 	}
-	length--;
+	if (result.buffer_ptr[result.quoted_position + length] ==
+	    result.state_machine.dialect_options.state_machine_options.quote.GetValue()) {
+		// remove the closing quote, which text can follow
+		length--;
+	}
 	AddPossiblyEscapedValue(result, buffer_pos, result.buffer_ptr + result.quoted_position + 1, length,
 	                        buffer_pos < result.last_position.buffer_pos + 2);
 	result.quoted = false;
@@ -1972,18 +1976,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 		}
 		bool cast_errored = false;
 		if (result.quoted && !result.comment) {
-			idx_t length;
-			if (file_ended && result.FileEndsInOpenValue()) {
-				// the value left open has no closing quote to remove
-				length = OpenQuotedValueSize(over_buffer_string.c_str() + result.quoted_position,
-				                             over_buffer_string.size() - result.quoted_position, result.state_machine);
-			} else {
-				length = over_buffer_string.size() - 1 - result.quoted_position;
-				while (length > 0 && result.ignore_empty_values &&
-				       over_buffer_string.c_str()[result.quoted_position + length] == ' ') {
-					length--;
-				}
-			}
+			idx_t length = over_buffer_string.size() - result.quoted_position;
 			// remove the extra delimiter bytes before removing escapes, which can change the length of the value
 			if (extra_delimiter_bytes > length) {
 				throw InternalException(
@@ -1991,6 +1984,21 @@ void StringValueScanner::ProcessOverBufferValue() {
 			}
 			length -= extra_delimiter_bytes;
 			removed_extra_delimiter_bytes = true;
+			if (file_ended && result.FileEndsInOpenValue()) {
+				// the value left open has no closing quote to remove
+				length = OpenQuotedValueSize(over_buffer_string.c_str() + result.quoted_position, length,
+				                             result.state_machine);
+			} else {
+				while (length > 0 && result.ignore_empty_values &&
+				       over_buffer_string.c_str()[result.quoted_position + length - 1] == ' ') {
+					length--;
+				}
+				if (length > 0 && over_buffer_string[result.quoted_position + length - 1] ==
+				                      state_machine->dialect_options.state_machine_options.quote.GetValue()) {
+					// remove the closing quote, which text can follow
+					length--;
+				}
+			}
 			value = string_t(over_buffer_string.c_str() + result.quoted_position, UnsafeNumericCast<uint32_t>(length));
 			if (result.escaped) {
 				if (result.cur_col_id >= result.number_of_columns && result.tolerate_extra_columns) {

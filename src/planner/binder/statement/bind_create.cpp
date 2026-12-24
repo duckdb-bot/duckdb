@@ -702,6 +702,8 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 		if (error.HasError() && error.Type() != ExceptionType::PARAMETER_NOT_RESOLVED) {
 			error.Throw();
 		}
+		// the default values of the next overload do not see these parameters
+		macro_binding = nullptr;
 	}
 
 	return BindCreateSchema(info);

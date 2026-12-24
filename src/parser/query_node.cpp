@@ -240,6 +240,7 @@ void QueryNode::CopyProperties(QueryNode &other) const {
 	for (auto &macro : cte_map.macros) {
 		other.cte_map.macros.push_back(macro.Copy());
 	}
+	other.macro_parameter_conflict = macro_parameter_conflict;
 }
 
 void QueryNode::VerifyDeserialized(const unique_ptr<QueryNode> &node) {

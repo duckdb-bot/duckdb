@@ -20,14 +20,20 @@ SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE i BETWEEN 2 AND 3 AND s::BOOLE
 
 # a conjunct that can throw keeps its place behind another one that can throw
 query I
-SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE i > 1 AND i % 2 = 1 AND s::BOOLEAN ORDER BY i;
+SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE i > 1 AND i * i = 9 AND s::BOOLEAN ORDER BY i;
 ----
 3
 
 statement error
-SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE s::BOOLEAN AND i % 2 = 0;
+SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE s::BOOLEAN AND i * i = 4;
 ----
 Conversion Error
+
+# a modulo with a constant divisor other than 0 cannot throw, so it runs before the cast
+query I
+SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE s::BOOLEAN AND i % 2 = 0;
+----
+2
 
 # comparisons on an expression that can throw keep their results
 query I

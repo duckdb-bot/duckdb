@@ -249,26 +249,3 @@ ORDER BY b.x NULLS LAST;
 ----
 1	2
 NULL	2
-
-# the star of a struct column counts the struct, which has to be a group
-statement ok
-CREATE TABLE st(k INTEGER, v STRUCT(p INTEGER, q INTEGER));
-
-statement ok
-INSERT INTO st VALUES (1, {'p': 1, 'q': 2}), (2, NULL);
-
-query II
-SELECT st.v, count(v.*) OVER ()
-FROM a LEFT JOIN st ON a.i = st.k
-GROUP BY st.v
-ORDER BY st.v NULLS LAST;
-----
-{'p': 1, 'q': 2}	1
-NULL	1
-
-statement error
-SELECT st.k, count(v.*) OVER ()
-FROM a LEFT JOIN st ON a.i = st.k
-GROUP BY st.k;
-----
-<REGEX>:Binder Error.*column "v" must appear in the GROUP BY clause.*

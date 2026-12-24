@@ -194,9 +194,28 @@ void ViewCatalogEntry::BindView(ClientContext &context, BindViewAction action) {
 	bind_thread = thread_id {};
 }
 
+//! Whether the columns have these types and names, spelled in the same way
+static bool HasSameColumns(const ViewColumnInfo &columns, const vector<LogicalType> &types,
+                           const vector<Identifier> &names) {
+	if (columns.types != types || columns.names != names) {
+		return false;
+	}
+	for (idx_t i = 0; i < names.size(); i++) {
+		if (columns.names[i].AsSet().GetIdentifierName() != names[i].AsSet().GetIdentifierName()) {
+			return false;
+		}
+		// the text of a type has the names of its fields
+		if (!RefersToSameObject(columns.types[i].GetTypeInfo(), types[i].GetTypeInfo()) &&
+		    columns.types[i].ToString() != types[i].ToString()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void ViewCatalogEntry::UpdateBinding(const vector<LogicalType> &types_p, const vector<Identifier> &names_p) {
 	auto columns = view_columns.atomic_load();
-	if (columns && columns->types == types_p && columns->names == names_p) {
+	if (columns && HasSameColumns(*columns, types_p, names_p)) {
 		// already bound with the current info
 		return;
 	}

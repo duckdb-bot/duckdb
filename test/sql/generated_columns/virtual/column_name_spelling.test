@@ -50,3 +50,28 @@ query I
 SELECT i FROM t WHERE alias(plain) = 'Plain' AND alias(twice) = 'Twice';
 ----
 1
+
+# the columns of a view and the fields in them get a new spelling when the view is used
+statement ok
+CREATE VIEW v AS SELECT twice FROM t;
+
+statement ok
+CREATE VIEW nested_v AS SELECT t AS whole FROM t;
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+ALTER TABLE t RENAME twice TO "TWICE";
+
+statement ok
+CREATE VIEW reads_v AS FROM v, nested_v;
+
+query II
+SELECT column_name, data_type FROM information_schema.columns WHERE table_name IN ('v', 'nested_v') ORDER BY column_name;
+----
+TWICE	INTEGER
+whole	STRUCT(i INTEGER, Plain INTEGER, TWICE INTEGER, Typed INTEGER)
+
+statement ok
+ROLLBACK

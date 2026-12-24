@@ -9,6 +9,7 @@
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
@@ -416,8 +417,16 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	if (!base.temporary && !attached.IsTemporary() && attached.HasStorageManager()) {
 		stored_in = attached.GetStorageManager();
 	}
-	BindView(context, *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().SchemaPath(),
-	         dependencies, base.aliases, base.types, base.names, stored_in);
+	ScopedPipeDeferral defer_pipes(context);
+	try {
+		BindView(context, *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().SchemaPath(),
+		         dependencies, base.aliases, base.types, base.names, stored_in);
+	} catch (const std::exception &ex) {
+		// a view that reads a pipe stays unbound until it is used
+		if (ErrorData(ex).Type() != ExceptionType::PARAMETER_NOT_RESOLVED) {
+			throw;
+		}
+	}
 }
 
 void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &info) {
@@ -659,6 +668,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 		// bind it to verify the function was defined correctly
 		ErrorData error;
+		ScopedPipeDeferral defer_pipes(context);
 		if (info.type == CatalogType::MACRO_ENTRY) {
 			BoundSelectNode sel_node;
 			SelectBinder binder(*this, context, sel_node);
@@ -698,7 +708,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			}
 		}
 
-		// if we cannot resolve parameters we postpone binding until the macro function is used
+		// if we cannot resolve parameters or read a pipe we postpone binding until the macro function is used
 		if (error.HasError() && error.Type() != ExceptionType::PARAMETER_NOT_RESOLVED) {
 			error.Throw();
 		}

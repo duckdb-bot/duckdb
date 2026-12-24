@@ -21,6 +21,10 @@
 #include "duckdb/parser/statement/prepare_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 using namespace duckdb;
 
 TEST_CASE("Test prepared statements API", "[api]") {
@@ -710,6 +714,37 @@ public:
 		return true;
 	}
 };
+
+#ifndef _WIN32
+TEST_CASE("Test prepared statements that read a pipe", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const string csv = "id\n1\n2\n";
+	int pipe_ends[2];
+	REQUIRE(pipe(pipe_ends) == 0);
+	REQUIRE(write(pipe_ends[1], csv.c_str(), csv.size()) == static_cast<ssize_t>(csv.size()));
+	close(pipe_ends[1]);
+	const auto query = "SELECT sum(id) FROM read_csv('/dev/fd/" + to_string(pipe_ends[0]) + "')";
+
+	SECTION("a prepared SELECT") {
+		auto prepared = con.Prepare(query);
+		REQUIRE(!prepared->HasError());
+		// a pipe can be read once, so its columns are known after the execution
+		REQUIRE(!prepared->MetadataAvailable());
+		auto result = prepared->Execute();
+		REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	}
+	SECTION("a prepared EXECUTE") {
+		REQUIRE_NO_FAIL(con.Query("PREPARE q AS " + query));
+		REQUIRE(!con.Prepare("EXPLAIN EXECUTE q")->HasError());
+		auto prepared = con.Prepare("EXECUTE q");
+		REQUIRE(!prepared->HasError());
+		auto result = prepared->Execute();
+		REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	}
+	close(pipe_ends[0]);
+}
+#endif
 
 TEST_CASE("Test prepared statements with extension that can request a rebind", "[api]") {
 	DuckDB db(nullptr);

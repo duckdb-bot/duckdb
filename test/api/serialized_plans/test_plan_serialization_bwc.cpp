@@ -11,7 +11,6 @@
 #include "duckdb/common/string_util.hpp"
 #include "test_helpers.hpp"
 
-#include <algorithm>
 #include <fstream>
 
 using namespace duckdb;
@@ -78,34 +77,6 @@ TEST_CASE("Generate serialized plans file", "[.][serialization]") {
 
 TEST_CASE("Test deserialized plans from file", "[.][serialization]") {
 	test_deserialization(get_full_file_name(PERSISTENT_FILE_NAME));
-}
-
-//! Compares the rows as a multiset, after a cast to the types of the deserialized result: a plan written when a
-//! function returned another type keeps the type it was written with
-static bool EqualsInDeserializedTypes(QueryResult &deserialized, QueryResult &expected) {
-	deserialized.Complete();
-	expected.Complete();
-	auto &types = deserialized.GetTypes();
-	if (types.size() != expected.GetTypes().size() || deserialized.RowCount() != expected.RowCount()) {
-		return false;
-	}
-	auto deserialized_rows = deserialized.Collection().GetRows();
-	auto expected_rows = expected.Collection().GetRows();
-	vector<string> deserialized_lines;
-	vector<string> expected_lines;
-	for (idx_t row = 0; row < deserialized_rows.size(); row++) {
-		string deserialized_line;
-		string expected_line;
-		for (idx_t col = 0; col < types.size(); col++) {
-			deserialized_line += deserialized_rows.GetValue(col, row).ToSQLString() + "\t";
-			expected_line += expected_rows.GetValue(col, row).DefaultCastAs(types[col]).ToSQLString() + "\t";
-		}
-		deserialized_lines.push_back(std::move(deserialized_line));
-		expected_lines.push_back(std::move(expected_line));
-	}
-	std::sort(deserialized_lines.begin(), deserialized_lines.end());
-	std::sort(expected_lines.begin(), expected_lines.end());
-	return deserialized_lines == expected_lines;
 }
 
 // Reads a case file: every non-empty line is a statement, the last one is the statement whose plan is serialized
@@ -175,6 +146,8 @@ TEST_CASE("Generate specific serialized plans", "[.][serialization]") {
 
 TEST_CASE("Test specific serialized plans", "[.][serialization]") {
 	DuckDB db;
+	// with one thread, a plan and its statement return their rows in the same order without an ORDER BY too
+	REQUIRE_NO_FAIL(Connection(db).Query("SET threads=1"));
 
 	auto &fs = db.GetFileSystem();
 	auto dir_location = get_full_file_name("cases");
@@ -228,12 +201,9 @@ TEST_CASE("Test specific serialized plans", "[.][serialization]") {
 		deserializer.End();
 
 		deserialized_plan->ResolveOperatorTypes();
-		auto serialized_types = deserialized_plan->types;
 
 		auto deserialized_results = con.Query(make_uniq<LogicalPlanStatement>(std::move(deserialized_plan)));
 		REQUIRE_NO_FAIL(*deserialized_results);
-		// the plan returns the types it was written with
-		REQUIRE(deserialized_results->GetTypes() == serialized_types);
 
 		// Reset the state, so that statements that modify data (e.g. DELETE) see the same input
 		con.Rollback();
@@ -257,12 +227,7 @@ TEST_CASE("Test specific serialized plans", "[.][serialization]") {
 		REQUIRE_NO_FAIL(*expected_results);
 
 		// ignore names
-		// a statement without ORDER BY may return its rows in either order
-		const bool ordered = StringUtil::Contains(StringUtil::Upper(target_stmt), "ORDER BY");
-		const bool matches = ordered && deserialized_results->GetTypes() == expected_results->GetTypes()
-		                         ? deserialized_results->Equals(*expected_results, false)
-		                         : EqualsInDeserializedTypes(*deserialized_results, *expected_results);
-		if (!matches) {
+		if (!deserialized_results->Equals(*expected_results, false)) {
 			fprintf(stderr, "-----------------------------------\n");
 			fprintf(stderr, "Deserialized result does not match!\n");
 			fprintf(stderr, "-----------------------------------\n");

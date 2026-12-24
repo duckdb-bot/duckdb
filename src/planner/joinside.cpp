@@ -74,7 +74,8 @@ static JoinSide GetJoinSideInternal(TableIndex table_binding, const unordered_se
 	if (right_bindings.find(table_binding) != right_bindings.end()) {
 		return JoinSide::RIGHT;
 	}
-	if (current_scope_only) {
+	// the parameters of a macro have no table, they belong to neither side like a constant
+	if (current_scope_only || !table_binding.IsValid()) {
 		return JoinSide::NONE;
 	}
 	D_ASSERT(false);

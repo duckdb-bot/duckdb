@@ -357,6 +357,17 @@ static bool IsDependentCondition(const Expression &expr) {
 	return expr.HasSubquery() || HasCorrelatedColumns(expr);
 }
 
+static bool HasMacroParameters(const Expression &root_expr) {
+	bool has_macro_parameters = false;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(root_expr,
+	                                                              [&](const BoundColumnRefExpression &colref) {
+		                                                              if (!colref.Binding().table_index.IsValid()) {
+			                                                              has_macro_parameters = true;
+		                                                              }
+	                                                              });
+	return has_macro_parameters;
+}
+
 //! Push the conjuncts of a non-inner join condition that reference a single side into that child
 //! Returns the remaining conjuncts, which have to be evaluated by the join
 static unique_ptr<Expression> PushSingleSideConjuncts(JoinType type, JoinRefType ref_type,
@@ -454,6 +465,10 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundJoinRef &ref) {
 		return LogicalPositionalJoin::Create(std::move(left), std::move(right));
 	default:
 		break;
+	}
+	if (macro_binding && ref.ref_type == JoinRefType::ASOF && HasMacroParameters(*ref.condition)) {
+		// an argument can be a constant or a column of either side, so only a call can check the inequality
+		ref.ref_type = JoinRefType::REGULAR;
 	}
 	auto has_dependent_condition = ref.ref_type == JoinRefType::REGULAR && ref.type != JoinType::INNER &&
 	                               IsDependentCondition(*ref.condition) && ref.duplicate_eliminated_columns.empty();

@@ -9,7 +9,6 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 
@@ -20,9 +19,11 @@ BaseSelectBinder::BaseSelectBinder(Binder &binder, ClientContext &context, Bound
 }
 
 static bool IsRepeatableGroup(const BoundSelectNode &node, ProjectionIndex index) {
-	auto &groups = node.groups.group_expressions;
-	return index.IsValid() && index.GetIndex() < groups.size() && !groups[index]->HasSubquery() &&
-	       !groups[index]->IsVolatile();
+	if (!index.IsValid() || index.GetIndex() >= node.groups.group_expressions.size()) {
+		return false;
+	}
+	auto &source = node.GetGroupSource(index);
+	return !source.HasSubquery() && !source.IsVolatile();
 }
 
 unique_ptr<Expression> BaseSelectBinder::TryBindCasePredicate(const ParsedExpression &predicate, idx_t depth) {
@@ -88,28 +89,13 @@ bool BaseSelectBinder::MatchesGroup(const ParsedExpression &expr) {
 	return FindGroup(expr).IsValid();
 }
 
-//! Whether the group contains a subquery, also in the volatile expression that a collated group is computed from
-static bool GroupHasSubquery(const BoundSelectNode &node, const Expression &group) {
-	if (group.HasSubquery()) {
-		return true;
-	}
-	bool has_subquery = false;
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(group, [&](const BoundColumnRefExpression &colref) {
-		if (colref.Binding().table_index == node.volatile_group_index &&
-		    node.volatile_groups[colref.Binding().column_index]->HasSubquery()) {
-			has_subquery = true;
-		}
-	});
-	return has_subquery;
-}
-
 bool BaseSelectBinder::MatchesGroupWithoutSubquery(const ParsedExpression &expr) {
 	auto group_index = FindGroup(expr);
 	auto &groups = node.groups.group_expressions;
 	if (!group_index.IsValid() || group_index.GetIndex() >= groups.size()) {
 		return false;
 	}
-	return !GroupHasSubquery(node, *groups[group_index]);
+	return !node.GetGroupSource(group_index).HasSubquery();
 }
 
 ProjectionIndex BaseSelectBinder::TryBindGroup(const ParsedExpression &expr) {

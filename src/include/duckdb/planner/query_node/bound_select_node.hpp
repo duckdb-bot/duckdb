@@ -120,5 +120,7 @@ public:
 	TableIndex GetRootIndex() override {
 		return need_prune ? prune_index : projection_index;
 	}
+	//! The expression that a group is computed from, also when the group reads it from volatile_groups
+	const Expression &GetGroupSource(ProjectionIndex index) const;
 };
 } // namespace duckdb

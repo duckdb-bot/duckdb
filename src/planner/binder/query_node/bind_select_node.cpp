@@ -35,6 +35,7 @@
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/planner/expression_binder/select_binder.hpp"
 #include "duckdb/planner/expression_binder/where_binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/operator/logical_sample.hpp"
 #include "duckdb/common/enums/dialect_compatibility_mode.hpp"
@@ -510,6 +511,17 @@ static unique_ptr<Expression> PushVolatileGroupCollation(Binder &binder, BoundSe
 	return std::move(evaluation);
 }
 
+const Expression &BoundSelectNode::GetGroupSource(ProjectionIndex index) const {
+	auto &group = *groups.group_expressions[index];
+	reference<const Expression> source = group;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(group, [&](const BoundColumnRefExpression &colref) {
+		if (colref.Binding().table_index == volatile_group_index) {
+			source = *volatile_groups[colref.Binding().column_index];
+		}
+	});
+	return source;
+}
+
 BoundStatement Binder::BindNode(SelectNode &statement) {
 	D_ASSERT(statement.from_table);
 
@@ -929,7 +941,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		if (group_copy->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
 			bind_state.has_compound_groups = true;
 		}
-		bind_state.RegisterCaseGroup(*group_copy, *result.groups.group_expressions[entry.second], entry.second);
+		bind_state.RegisterCaseGroup(*group_copy, result.GetGroupSource(entry.second), entry.second);
 		bind_state.unbound_groups.push_back(std::move(group_copy));
 	}
 

@@ -296,3 +296,40 @@ query I
 SELECT list_transform([1], lambda p: first_typed(p, (SELECT count(*)::INTEGER FROM (VALUES ('a'), ('A')) t(s) GROUP BY (s || (random() * 0)::INTEGER::VARCHAR) COLLATE NOCASE, p + 0 LIMIT 1)));
 ----
 [1]
+
+# the simple and the searched form of a volatile CASE are two evaluations, also beside a group that matches in both forms
+statement ok
+CREATE SEQUENCE seq15;
+
+query I
+SELECT CASE nextval('seq15') WHEN -1 THEN 'A' WHEN -2 THEN 'B' ELSE 'a' END COLLATE NOCASE FROM range(3) r(i) GROUP BY CASE i WHEN 5 THEN 1 WHEN 6 THEN 2 END, CASE WHEN nextval('seq15') = -1 THEN 'A' WHEN nextval('seq15') = -2 THEN 'B' ELSE 'a' END COLLATE NOCASE;
+----
+a
+
+query I
+SELECT currval('seq15');
+----
+7
+
+query I
+SELECT CASE WHEN nextval('seq15') = -1 THEN 'A' WHEN nextval('seq15') = -2 THEN 'B' ELSE 'a' END COLLATE NOCASE FROM range(3) r(i) GROUP BY CASE i WHEN 5 THEN 1 WHEN 6 THEN 2 END, CASE nextval('seq15') WHEN -1 THEN 'A' WHEN -2 THEN 'B' ELSE 'a' END COLLATE NOCASE;
+----
+a
+
+query I
+SELECT currval('seq15');
+----
+12
+
+statement error
+SELECT GROUPING(CASE nextval('seq15') WHEN -1 THEN 'A' WHEN -2 THEN 'B' ELSE 'a' END COLLATE NOCASE) FROM range(3) r(i) GROUP BY CASE i WHEN 5 THEN 1 WHEN 6 THEN 2 END, CASE WHEN nextval('seq15') = -1 THEN 'A' WHEN nextval('seq15') = -2 THEN 'B' ELSE 'a' END COLLATE NOCASE;
+----
+must be a grouping column
+
+# HAVING names the other form of a GROUP BY ALL group, so it groups by the column i too
+query I
+SELECT CASE nextval('seq15') + i * 0 WHEN -1 THEN 'A' WHEN -2 THEN 'B' ELSE 'a' END COLLATE NOCASE AS k FROM range(3) r(i) GROUP BY ALL HAVING CASE WHEN nextval('seq15') + i * 0 = -1 THEN 'A' WHEN nextval('seq15') + i * 0 = -2 THEN 'B' ELSE 'a' END COLLATE NOCASE = 'a';
+----
+a
+a
+a

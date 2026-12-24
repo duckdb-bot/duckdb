@@ -1,0 +1,68 @@
+# name: test/sql/catalog/function/test_table_function_name_macro_dependency.test
+# description: The call of a table function or table macro is no use of a scalar macro with the same name
+# group: [function]
+
+statement ok
+SET enable_macro_dependencies = true;
+
+# a table function with the name of a scalar macro
+statement ok
+CREATE MACRO repeat_row(a) AS a;
+
+statement ok
+CREATE MACRO own_call(n) AS TABLE SELECT * FROM repeat_row(1, num_rows = n);
+
+statement ok
+DROP MACRO repeat_row;
+
+query I
+SELECT count(*) FROM own_call(3);
+----
+3
+
+# a table macro with the name of a scalar macro
+statement ok
+CREATE MACRO pick_t(a) AS a;
+
+statement ok
+CREATE MACRO pick_t(n) AS TABLE SELECT n AS r;
+
+statement ok
+CREATE MACRO calls_pick(n) AS TABLE SELECT * FROM pick_t(n);
+
+statement ok
+DROP MACRO pick_t;
+
+statement error
+DROP MACRO TABLE pick_t;
+----
+table macro function "calls_pick" depends on table macro function "pick_t"
+
+query I
+SELECT r FROM calls_pick(7);
+----
+7
+
+# a scalar macro that the body calls stays a dependency
+statement ok
+CREATE MACRO leaf(a) AS a;
+
+statement ok
+CREATE MACRO uses_leaf(n) AS TABLE SELECT leaf(n) AS r;
+
+statement error
+DROP MACRO leaf;
+----
+table macro function "uses_leaf" depends on macro function "leaf"
+
+# also among the arguments of a table function
+statement ok
+CREATE MACRO arg_leaf(a) AS a;
+
+statement ok
+CREATE MACRO uses_arg_leaf(n) AS TABLE SELECT * FROM repeat_row(arg_leaf(1), num_rows = n);
+
+statement error
+DROP MACRO arg_leaf;
+----
+table macro function "uses_arg_leaf" depends on macro function "arg_leaf"

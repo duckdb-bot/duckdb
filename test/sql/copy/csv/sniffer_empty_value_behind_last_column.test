@@ -84,7 +84,7 @@ SELECT Delimiter, count(*) FROM sniff_csv('{TEST_DIR}/trailing_semicolon.csv', h
 ----
 ;	4097
 
-# the empty value is only dropped when it is a null string or the scan is not strict
+# the empty value is only dropped when it is a null string or extra columns are ignored
 statement error
 SELECT count(*) FROM read_csv('{TEST_DIR}/trailing_line_2049.csv', header = false, nullstr = 'NULL');
 ----
@@ -96,7 +96,7 @@ SELECT count(*) FROM read_csv('{TEST_DIR}/trailing_line_2049.csv', header = fals
 4097
 
 query I
-SELECT count(*) FROM read_csv('{TEST_DIR}/trailing_line_2049.csv', header = false, nullstr = 'NULL', strict_mode = false);
+SELECT count(*) FROM read_csv('{TEST_DIR}/trailing_line_2049.csv', header = false, nullstr = 'NULL', column_count_mismatch = 'truncate');
 ----
 4097
 

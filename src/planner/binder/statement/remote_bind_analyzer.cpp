@@ -299,10 +299,6 @@ CatalogPushdownResult RemoteBindAnalyzer::Rewrite(QueryNode &node) {
 		// stripping the catalog changes generated names that the recursive part can refer to
 		MarkStaysWithParent();
 	}
-	if (!node.cte_map.map.empty()) {
-		// once the catalog is stripped, a table of the remote catalog can resolve to a CTE of the same name
-		MarkStaysWithParent();
-	}
 	switch (node.type) {
 	case QueryNodeType::SELECT_NODE:
 		result = RewriteNode(node.Cast<SelectNode>());

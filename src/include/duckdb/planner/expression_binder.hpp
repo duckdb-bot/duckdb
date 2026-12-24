@@ -363,6 +363,7 @@ protected:
 	virtual BindResult BindMacro(const FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
 	                             optional_ptr<const WindowExpression> window = nullptr);
 	void FindAggregateExprs(ParsedExpression &expr, vector<reference<FunctionExpression>> &exprs);
+	void FindFunctionExprs(ParsedExpression &expr, CatalogType type, vector<reference<FunctionExpression>> &exprs);
 	//! Unfold a macro call into its body with the arguments substituted, returning the macro member that was used
 	MacroFunction &UnfoldMacroExpression(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                     optional_ptr<const WindowExpression> window, idx_t depth,

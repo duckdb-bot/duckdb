@@ -205,6 +205,8 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 
 	// Now that we have finished binding all aggregates, we can update the operator types
 	result.types = std::move(return_types);
+	// the keys and aggregates are bound in a binder of their own, and the statement keeps what that binder folded
+	TakeOverAlwaysRequireRebind(*aggregate_binder);
 
 	// If we have key targets, then all the other columns must be aggregated
 	if (!key_targets.empty()) {

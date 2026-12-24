@@ -1,0 +1,262 @@
+# name: test/sql/prepared/prepared_time_zone_folded_operands.test
+# description: A prepared statement is bound again when a folded RANGE offset or collated operand reads the TimeZone
+# group: [prepared]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+# the cast to VARCHAR prints the offset of the TimeZone, so the frame offset is 1 in UTC and 0 elsewhere
+statement ok
+PREPARE range_preceding AS SELECT max(c) FROM (SELECT count(*) OVER (ORDER BY x RANGE BETWEEN
+((to_timestamp(1767225600)::VARCHAR = '2026-01-01 00:00:00+00')::INTEGER) PRECEDING AND CURRENT ROW) AS c
+FROM (VALUES (1), (2)) t(x)) q;
+
+statement ok
+PREPARE range_following AS SELECT max(c) FROM (SELECT count(*) OVER (ORDER BY x DESC RANGE BETWEEN CURRENT ROW AND
+(CASE WHEN to_timestamp(1767225600)::VARCHAR = '2026-01-01 00:00:00+00' THEN 1 ELSE 0 END) FOLLOWING) AS c
+FROM (VALUES (1), (2)) t(x)) q;
+
+# a day before the second row starts an hour later in Amsterdam, where that day has 23 hours
+statement ok
+PREPARE range_interval AS SELECT max(c) FROM (SELECT count(*) OVER (ORDER BY ts RANGE BETWEEN
+INTERVAL 1 DAY PRECEDING AND CURRENT ROW) AS c
+FROM (VALUES (to_timestamp(1774740600)), (to_timestamp(1774825200))) t(ts)) q;
+
+# the operand of a collated comparison is folded into its comparison key
+foreach collation nocase noaccent nfc de
+
+statement ok
+PREPARE collated_{collation} AS
+SELECT (to_timestamp(1767225600)::VARCHAR COLLATE {collation}) = '2026-01-01 00:00:00+00';
+
+endloop
+
+statement ok
+PREPARE collated_right AS SELECT '2026-01-01 00:00:00+00' = (to_timestamp(1767225600)::VARCHAR COLLATE nocase);
+
+statement ok
+PREPARE collated_less AS SELECT (to_timestamp(1767225600)::VARCHAR COLLATE nocase) < '2026-01-01 00:30:00+00';
+
+statement ok
+PREPARE collated_distinct AS
+SELECT (to_timestamp(1767225600)::VARCHAR COLLATE nocase) IS NOT DISTINCT FROM '2026-01-01 00:00:00+00';
+
+statement ok
+PREPARE collated_in AS SELECT (to_timestamp(1767225600)::VARCHAR COLLATE nocase) IN ('2026-01-01 00:00:00+00', 'x');
+
+statement ok
+PREPARE collated_between AS SELECT (to_timestamp(1767225600)::VARCHAR COLLATE nocase)
+BETWEEN '2026-01-01 00:00:00+00' AND '2026-01-01 00:30:00+00';
+
+statement ok
+PREPARE collated_case AS SELECT CASE (to_timestamp(1767225600)::VARCHAR COLLATE nocase)
+WHEN '2026-01-01 00:00:00+00' THEN 'utc' ELSE 'other' END;
+
+statement ok
+PREPARE collated_max AS SELECT max(to_timestamp(1767225600)::VARCHAR COLLATE nocase);
+
+statement ok
+PREPARE collated_where AS SELECT count(*) FROM (VALUES (1), (2)) t(x)
+WHERE (to_timestamp(1767225600)::VARCHAR COLLATE nocase) = '2026-01-01 00:00:00+00';
+
+statement ok
+PREPARE collated_join AS SELECT count(*) FROM (VALUES ('2026-01-01 00:00:00+00')) a(s) JOIN (VALUES (1)) b(x)
+ON a.s = (to_timestamp(1767225600)::VARCHAR COLLATE nocase);
+
+statement ok
+PREPARE collated_in_subquery AS
+SELECT (to_timestamp(1767225600)::VARCHAR COLLATE nocase) IN (SELECT '2026-01-01 00:00:00+00');
+
+statement ok
+PREPARE collated_any AS
+SELECT (to_timestamp(1767225600)::VARCHAR COLLATE nocase) = ANY (SELECT '2026-01-01 00:00:00+00' UNION ALL SELECT 'x');
+
+statement ok
+PREPARE collated_all AS
+SELECT (to_timestamp(1767225600)::VARCHAR COLLATE nocase) >= ALL (SELECT '2026-01-01 00:30:00+00');
+
+# RETURNING is bound in a binder of its own, also when the table has a trigger
+statement ok
+CREATE TABLE returned (i INTEGER);
+
+statement ok
+CREATE TEMP TABLE returned_with_trigger (i INTEGER);
+
+statement ok
+CREATE TEMP TABLE audit (i INTEGER);
+
+statement ok
+CREATE TRIGGER audit_insert AFTER INSERT ON returned_with_trigger FOR EACH STATEMENT INSERT INTO audit VALUES (1);
+
+statement ok
+PREPARE collated_returning AS INSERT INTO returned VALUES (1)
+RETURNING (to_timestamp(1767225600)::VARCHAR COLLATE nocase) = '2026-01-01 00:00:00+00';
+
+statement ok
+PREPARE collated_returning_trigger AS INSERT INTO returned_with_trigger VALUES (1)
+RETURNING (to_timestamp(1767225600)::VARCHAR COLLATE nocase) = '2026-01-01 00:00:00+00';
+
+# and so are the aggregates of USING KEY
+statement ok
+PREPARE collated_using_key AS
+WITH RECURSIVE c(k, v) USING KEY
+(k, max((to_timestamp(1767225600)::VARCHAR COLLATE nocase) = '2026-01-01 00:00:00+00') AS v)
+AS (VALUES (1, true) UNION ALL SELECT k + 1, v FROM c WHERE k < 2)
+SELECT * FROM c ORDER BY k;
+
+query I
+EXECUTE range_preceding;
+----
+2
+
+query I
+EXECUTE collated_nocase;
+----
+true
+
+statement ok
+SET TimeZone = 'Europe/Amsterdam';
+
+query I
+EXECUTE range_preceding;
+----
+1
+
+query I
+EXECUTE range_following;
+----
+1
+
+query I
+EXECUTE range_interval;
+----
+1
+
+foreach collation nocase noaccent nfc de
+
+query I
+EXECUTE collated_{collation};
+----
+false
+
+endloop
+
+query I
+EXECUTE collated_right;
+----
+false
+
+query I
+EXECUTE collated_less;
+----
+false
+
+query I
+EXECUTE collated_distinct;
+----
+false
+
+query I
+EXECUTE collated_in;
+----
+false
+
+query I
+EXECUTE collated_between;
+----
+false
+
+query I
+EXECUTE collated_case;
+----
+other
+
+query I
+EXECUTE collated_max;
+----
+2026-01-01 01:00:00+01
+
+query I
+EXECUTE collated_where;
+----
+0
+
+query I
+EXECUTE collated_join;
+----
+0
+
+query I
+EXECUTE collated_in_subquery;
+----
+false
+
+query I
+EXECUTE collated_any;
+----
+false
+
+query I
+EXECUTE collated_all;
+----
+true
+
+query I
+EXECUTE collated_returning;
+----
+false
+
+query I
+EXECUTE collated_returning_trigger;
+----
+false
+
+query II
+EXECUTE collated_using_key;
+----
+1	false
+2	false
+
+# a statement whose folded operand reads no setting keeps its plan
+statement ok
+PREPARE plain_collated AS SELECT ('A' COLLATE nocase) = 'a';
+
+statement ok
+PREPARE plain_returning AS INSERT INTO returned VALUES (1) RETURNING ('A' COLLATE nocase) = 'a';
+
+statement ok
+PREPARE plain_range AS SELECT max(c) FROM (SELECT count(*) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)
+AS c FROM (VALUES (1), (2)) t(x)) q;
+
+query II
+SELECT name, result_types IS NULL FROM duckdb_prepared_statements()
+WHERE name IN ('plain_collated', 'plain_range', 'plain_returning', 'collated_nocase', 'range_preceding',
+'collated_returning', 'collated_using_key') ORDER BY name;
+----
+collated_nocase	true
+collated_returning	true
+collated_using_key	true
+plain_collated	false
+plain_range	false
+plain_returning	false
+range_preceding	true
+
+# a comparison under the default collation
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+PREPARE collated_default AS SELECT to_timestamp(1767225600)::VARCHAR = '2026-01-01 00:00:00+00';
+
+statement ok
+SET TimeZone = 'Europe/Amsterdam';
+
+query I
+EXECUTE collated_default;
+----
+false

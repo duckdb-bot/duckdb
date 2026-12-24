@@ -171,7 +171,7 @@ vector<BoundOrderByNode> BindOrderByNodes(Binder &binder, TableIndex table_index
 	vector<BoundOrderByNode> bound_orders;
 	for (auto &order : orders) {
 		auto expression = expr_binder.Bind(*order.expression);
-		ExpressionBinder::PushCollation(binder.context, expression, expression->GetReturnType());
+		ExpressionBinder::PushCollation(binder, expression, expression->GetReturnType());
 		bound_orders.emplace_back(order.type, order.null_order, std::move(expression));
 	}
 	return bound_orders;

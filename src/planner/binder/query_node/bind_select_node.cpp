@@ -386,9 +386,9 @@ static void AssignReturnType(unique_ptr<Expression> &expr, TableIndex table_inde
 }
 
 //! Resolves the targets of a DISTINCT ON or a LIMIT BY to the columns of the result
-static void FinalizeBindOrderTargets(ClientContext &context, vector<unique_ptr<Expression>> &targets,
-                                     TableIndex table_index, const vector<Identifier> &names,
-                                     const vector<LogicalType> &sql_types, const SelectBindState &bind_state) {
+static void FinalizeBindOrderTargets(Binder &binder, vector<unique_ptr<Expression>> &targets, TableIndex table_index,
+                                     const vector<Identifier> &names, const vector<LogicalType> &sql_types,
+                                     const SelectBindState &bind_state) {
 	for (auto &expr : targets) {
 		if (expr->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
 			continue;
@@ -399,7 +399,7 @@ static void FinalizeBindOrderTargets(ClientContext &context, vector<unique_ptr<E
 		}
 	}
 	for (auto &expr : targets) {
-		ExpressionBinder::PushCollation(context, expr, expr->GetReturnType());
+		ExpressionBinder::PushCollation(binder, expr, expr->GetReturnType());
 	}
 }
 
@@ -418,7 +418,7 @@ void Binder::BindModifiers(BoundQueryNode &result, TableIndex table_index, const
 					    names[i], sql_types[i], ColumnBinding(table_index, ProjectionIndex(i))));
 				}
 			}
-			FinalizeBindOrderTargets(context, distinct.target_distincts, table_index, names, sql_types, bind_state);
+			FinalizeBindOrderTargets(*this, distinct.target_distincts, table_index, names, sql_types, bind_state);
 			break;
 		}
 		case ResultModifierType::LIMIT_MODIFIER: {
@@ -429,7 +429,7 @@ void Binder::BindModifiers(BoundQueryNode &result, TableIndex table_index, const
 		}
 		case ResultModifierType::LIMIT_BY_MODIFIER: {
 			auto &limit_by = bound_mod->Cast<BoundLimitByModifier>();
-			FinalizeBindOrderTargets(context, limit_by.targets, table_index, names, sql_types, bind_state);
+			FinalizeBindOrderTargets(*this, limit_by.targets, table_index, names, sql_types, bind_state);
 			break;
 		}
 		case ResultModifierType::ORDER_MODIFIER: {
@@ -469,7 +469,7 @@ void Binder::BindModifiers(BoundQueryNode &result, TableIndex table_index, const
 					order_node.expression = BoundCastExpression::AddCastToType(
 					    context, std::move(order_node.expression), LogicalType::VARIANT());
 				}
-				ExpressionBinder::PushCollation(context, order_node.expression, order_node.expression->GetReturnType());
+				ExpressionBinder::PushCollation(*this, order_node.expression, order_node.expression->GetReturnType());
 			}
 			break;
 		}
@@ -731,7 +731,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			unique_ptr<Expression> uncollated_expr = contains_subquery ? nullptr : bound_expr->Copy();
 
 			// push a potential collation, if necessary
-			bool requires_collation = ExpressionBinder::PushCollation(context, bound_expr, group_type);
+			bool requires_collation = ExpressionBinder::PushCollation(*this, bound_expr, group_type);
 			if (requires_collation && contains_subquery) {
 				// bound subqueries cannot be copied, so bind the group a second time
 				uncollated_expr = group_binder.Bind(*group_expressions[i]);
@@ -869,7 +869,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			// copy before pushing the collation, which can replace the expression
 			bool contains_subquery = expr->HasSubquery();
 			auto uncollated_expr = contains_subquery ? nullptr : expr->Copy();
-			if (ExpressionBinder::PushCollation(context, expr, return_type)) {
+			if (ExpressionBinder::PushCollation(*this, expr, return_type)) {
 				if (contains_subquery) {
 					// bound subqueries cannot be copied, so bind the select-list expression again
 					auto bound_column_count = select_binder.GetBoundColumns().size();

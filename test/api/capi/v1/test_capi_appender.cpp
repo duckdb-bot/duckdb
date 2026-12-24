@@ -813,6 +813,9 @@ TEST_CASE("Test append duckdb_value values in C API", "[capi]") {
 
 	REQUIRE(duckdb_appender_begin_row(appender) == DuckDBSuccess);
 
+	// a null pointer is not appended, and the row goes on
+	REQUIRE(duckdb_append_value(appender, nullptr) == DuckDBError);
+
 	bool boolean = true;
 	auto bool_value = duckdb_create_bool(boolean);
 	REQUIRE(duckdb_append_value(appender, bool_value) == DuckDBSuccess);

@@ -41,10 +41,13 @@ UndoBufferReference UndoBuffer::CreateEntry(UndoFlags type, idx_t len) {
 template <class T>
 void UndoBuffer::IterateEntries(UndoBuffer::IteratorState &state, T &&callback) {
 	// iterate in insertion order: start with the tail
-	state.current = allocator.tail.get();
-	state.started = true;
-	while (state.current) {
-		state.handle = allocator.buffer_manager.Pin(state.current->block);
+	optional_ptr<UndoBufferEntry> next = allocator.tail.get();
+	while (next) {
+		// the state moves to a block once that block is pinned, so that a pin that fails leaves it at the end of the
+		// block before, or not started at all
+		state.handle = allocator.buffer_manager.Pin(next->block);
+		state.current = next;
+		state.started = true;
 		state.start = state.handle.GetDataMutable();
 		state.end = state.start + state.current->position;
 		while (state.start < state.end) {
@@ -56,8 +59,11 @@ void UndoBuffer::IterateEntries(UndoBuffer::IteratorState &state, T &&callback) 
 			callback(type, payload_position);
 			state.start = payload_position + len;
 		}
-		state.current = state.current->prev;
+		next = state.current->prev;
 	}
+	// every block is done
+	state.current = nullptr;
+	state.started = true;
 }
 
 template <class T>

@@ -298,6 +298,21 @@ void EvictionQueue::PurgeIteration(const idx_t purge_size) {
 	}
 }
 
+//! How many exemptions the current thread holds. An integer needs no thread_local destructor.
+static thread_local idx_t memory_limit_exemptions = 0; // NOLINT
+
+MemoryLimitExemption::MemoryLimitExemption() {
+	memory_limit_exemptions++;
+}
+
+MemoryLimitExemption::~MemoryLimitExemption() {
+	memory_limit_exemptions--;
+}
+
+bool MemoryLimitExemption::IsActive() {
+	return memory_limit_exemptions > 0;
+}
+
 BufferPool::BufferPool(BlockAllocator &block_allocator, idx_t maximum_memory, bool track_eviction_timestamps,
                        idx_t allocator_bulk_deallocation_flush_threshold)
     : eviction_queue_sizes({BLOCK_AND_EXTERNAL_FILE_QUEUE_SIZE, MANAGED_BUFFER_QUEUE_SIZE, TINY_BUFFER_QUEUE_SIZE}),

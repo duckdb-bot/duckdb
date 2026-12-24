@@ -110,6 +110,27 @@ SELECT array_extract({'a': 42}::VARIANT, 'a'), ({'a': 42}::VARIANT)['a'], list_e
 ----
 42	42	NULL	NULL
 
+# a constant key or index of any type, also one that does not cast implicitly to BIGINT
+query IIIII
+SELECT array_extract({'a': 42}::VARIANT, 'a'::VARCHAR), list_extract({'a': 42}::VARIANT, 'a' || ''), ({'a': 42}::VARIANT)['a'::VARCHAR], list_element(v, 2::UBIGINT), typeof(array_extract(NULL, 'a'::VARCHAR)) FROM t
+----
+42	42	42	20	VARIANT
+
+statement error
+SELECT array_extract(v, k) FROM t, (VALUES ('a'::VARCHAR)) keys(k)
+----
+must be a constant expression
+
+statement error
+SELECT v[k] FROM t, (VALUES ('a'::VARCHAR)) keys(k)
+----
+must be a constant expression
+
+statement error
+SELECT list_extract(v, 1.5) FROM t
+----
+No function matches the given name and argument types 'variant_extract(VARIANT, DECIMAL(2,1))'
+
 query II
 SELECT list_transform([[1, 2]::VARIANT, [3]::VARIANT], lambda x: list_extract(x, 1)), typeof(list_transform([[1, 2]::VARIANT, [3]::VARIANT], lambda x: list_extract(x, 1)))
 ----

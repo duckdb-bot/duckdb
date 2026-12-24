@@ -143,7 +143,7 @@ static unique_ptr<Expression> BindVariantExtract(FunctionBindExpressionInput &in
 }
 
 static ScalarFunction GetVariantExtractFunction() {
-	ScalarFunction vfun({LogicalType::VARIANT(), LogicalType::BIGINT}, LogicalType::VARIANT(), ListExtractFunction);
+	ScalarFunction vfun({LogicalType::VARIANT(), LogicalType::ANY}, LogicalType::VARIANT(), ListExtractFunction);
 	vfun.GetSignature().GetParameter(0).SetName("list");
 	vfun.GetSignature().GetParameter(1).SetName("index");
 	vfun.SetResolveTypesCallback(VariantExtractResolveTypes);

@@ -79,21 +79,17 @@ public:
 	DUCKDB_API shared_ptr<LogSink> GetLogSink();
 	DUCKDB_API bool CanScan(LoggingTargetTable table);
 
-	DUCKDB_API void SetConfig(DatabaseInstance &db, const LogConfig &config);
-	//! The config together with its sink, to put back with RestoreConfig when a change fails
-	DUCKDB_API pair<LogConfig, shared_ptr<LogSink>> GetConfigAndSink();
-	//! Puts back a config and its sink as GetConfigAndSink returned them
-	DUCKDB_API void RestoreConfig(const LogConfig &config, shared_ptr<LogSink> sink);
+	//! Enables logging with a config, log types and a sink config under one lock, so that no step of it is seen alone
+	DUCKDB_API void EnableLogging(DatabaseInstance &db, const LogConfig &config, vector<string> &log_types,
+	                              case_insensitive_map_t<Value> &sink_config);
+	//! Throws when a switch to the file sink would leave that sink without a path
+	DUCKDB_API void VerifyFileSinkPath(const string &sink_name, const case_insensitive_map_t<Value> &sink_config);
 	DUCKDB_API void SetEnableLogging(bool enable);
 	DUCKDB_API void SetLogMode(LogMode mode);
 	DUCKDB_API void SetLogLevel(LogLevel level);
 	DUCKDB_API void SetEnabledLogTypes(optional_ptr<unordered_set<string>> enabled_log_types);
 	DUCKDB_API void SetDisabledLogTypes(optional_ptr<unordered_set<string>> disabled_log_types);
 	DUCKDB_API void SetLogSink(DatabaseInstance &db, const string &sink_name);
-
-	DUCKDB_API void UpdateLogSinkConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config_value);
-
-	DUCKDB_API void SetEnableStructuredLoggers(vector<string> &enabled_logger_types);
 
 	DUCKDB_API void TruncateLogSink();
 
@@ -120,6 +116,11 @@ protected:
 	void SetLogSinkInternal(DatabaseInstance &db, LogConfig &new_config, const string &sink_name) DUCKDB_REQUIRES(lock);
 
 	optional_ptr<const LogType> LookupLogTypeInternal(const string &type) DUCKDB_REQUIRES(lock);
+	void VerifyFileSinkPathInternal(const string &sink_name, const case_insensitive_map_t<Value> &sink_config)
+	    DUCKDB_REQUIRES(lock);
+	//! Enables the given log types in new_config, with the lowest of their levels
+	void EnableStructuredLoggersInternal(LogConfig &new_config, vector<string> &enabled_logger_types)
+	    DUCKDB_REQUIRES(lock);
 
 	//! The only way to change the config: publishes it to the global logger and to newly created loggers
 	void SetConfigInternal(LogConfig new_config) DUCKDB_REQUIRES(lock);

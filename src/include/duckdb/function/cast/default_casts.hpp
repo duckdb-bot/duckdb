@@ -269,6 +269,8 @@ struct BindCastInput {
 	FunctionStability stability = FunctionStability::CONSISTENT;
 	//! Whether a child cast can throw whatever its types are, which makes the bound cast fallible too
 	bool fallible = false;
+	//! Whether the child casts rename members, see GetCastFunctionInput
+	bool renames_member_spelling = false;
 
 public:
 	DUCKDB_API BoundCastInfo GetCastFunction(const LogicalType &source, const LogicalType &target);

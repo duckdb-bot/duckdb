@@ -2420,6 +2420,42 @@ bool LogicalType::EqualsIncludingCollation(const LogicalType &rhs) const {
 	return !mismatch && index == collations.size();
 }
 
+//! Appends the names of the members of a STRUCT or UNION type as they are spelled
+static void AppendMemberSpelling(const LogicalType &type, vector<string> &names) {
+	if (!type.HasParameters()) {
+		return;
+	}
+	if (type.id() == LogicalTypeId::STRUCT) {
+		for (auto &child : StructType::GetChildTypes(type)) {
+			names.push_back(child.first.IsSet() ? child.first.GetIdentifierName() : string());
+		}
+	} else if (type.id() == LogicalTypeId::UNION) {
+		for (idx_t i = 0; i < UnionType::GetMemberCount(type); i++) {
+			names.push_back(UnionType::GetMemberName(type, i).GetIdentifierName());
+		}
+	}
+}
+
+bool LogicalType::EqualsIncludingMemberSpelling(const LogicalType &rhs) const {
+	if (RefersToSameObject(type_info_, rhs.type_info_)) {
+		return true;
+	}
+	if (*this != rhs) {
+		return false;
+	}
+	vector<string> names;
+	TypeVisitor::Contains(*this, [&](const LogicalType &child) {
+		AppendMemberSpelling(child, names);
+		return false;
+	});
+	vector<string> rhs_names;
+	TypeVisitor::Contains(rhs, [&](const LogicalType &child) {
+		AppendMemberSpelling(child, rhs_names);
+		return false;
+	});
+	return names == rhs_names;
+}
+
 bool LogicalType::operator==(const LogicalType &rhs) const {
 	if (RefersToSameObject(type_info_, rhs.type_info_)) {
 		return true;

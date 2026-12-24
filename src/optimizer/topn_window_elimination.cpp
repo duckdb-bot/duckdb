@@ -165,17 +165,20 @@ LHSColumnInfo GetLHSColumnInfo(const unique_ptr<LogicalOperator> &op, idx_t colu
 //! (strict) cast at the topmost projection. That only reproduces the original value when the projection expression
 //! is a plain column reference, optionally wrapped in a single non-try cast. A value-transforming expression
 //! (e.g. parse_filename(col)) cannot be rebuilt that way. A try cast would be reconstructed as a strict cast
-//! (losing its NULL semantics), and a deeper cast chain would lose its intermediate conversions, so none of those
-//! shapes are eligible for late materialization.
+//! (losing its NULL semantics), a cast that only renames members would not be reconstructed at all, and a deeper
+//! cast chain would lose its intermediate conversions, so none of those shapes are eligible for late materialization.
 bool IsRecreatableByLateMaterialization(const Expression &expr) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 		return true;
 	}
-	if (BoundCastExpression::IsCast(expr) && !BoundCastExpression::IsTryCast(expr.Cast<BoundFunctionExpression>())) {
-		return BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>()).GetExpressionClass() ==
-		       ExpressionClass::BOUND_COLUMN_REF;
+	if (!BoundCastExpression::IsCast(expr)) {
+		return false;
 	}
-	return false;
+	auto &cast = expr.Cast<BoundFunctionExpression>();
+	if (BoundCastExpression::IsTryCast(cast) || BoundCastExpression::OnlyRenamesMembers(cast)) {
+		return false;
+	}
+	return BoundCastExpression::Child(cast).GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
 }
 
 } // namespace

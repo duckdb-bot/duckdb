@@ -219,7 +219,7 @@ static bool NullTypeCast(Vector &source, Vector &result, idx_t count, CastParame
 
 BoundCastInfo DefaultCasts::GetDefaultCastFunction(BindCastInput &input, const LogicalType &source,
                                                    const LogicalType &target) {
-	D_ASSERT(source != target);
+	D_ASSERT(!source.EqualsIncludingMemberSpelling(target));
 
 	if (target.id() == LogicalTypeId::VARIANT) {
 		return ImplicitToVariantCast(input, source, target);

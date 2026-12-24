@@ -2204,7 +2204,9 @@ static bool IsSymbolicLink(const string &path) {
 #endif
 }
 
-vector<OpenFileInfo> LocalFileSystem::FetchFileWithoutGlob(const string &path, Context &context, bool absolute_path) {
+vector<OpenFileInfo>
+LocalFileSystem::FetchFileWithoutGlob(const string &path, Context &context, bool absolute_path,
+                                      const std::function<bool(const string &)> &can_access_location) {
 	vector<OpenFileInfo> result;
 	// a regular file comes with its type, size, modification time and version tag, as from a glob
 	auto add_file = [&](const string &file_path) {
@@ -2218,22 +2220,31 @@ vector<OpenFileInfo> LocalFileSystem::FetchFileWithoutGlob(const string &path, C
 		}
 		result.push_back(std::move(info));
 	};
-	if (FileExists(context, path)) {
-		add_file(path);
-	} else if (IsPipe(context, path)) {
-		result.emplace_back(path);
-	} else if (!absolute_path) {
+	// adds the regular file or the pipe at a location, when the access check allows the location
+	auto add_if_exists = [&](const string &location) {
+		// a location that the check would expand again is skipped, so that the check and the lookup see one path
+		if (can_access_location &&
+		    (FileSystem::ExpandPath(context, location) != location || !can_access_location(location))) {
+			return false;
+		}
+		if (FileExists(context, location)) {
+			add_file(location);
+			return true;
+		}
+		if (IsPipe(context, location)) {
+			result.emplace_back(location);
+			return true;
+		}
+		return false;
+	};
+	if (!add_if_exists(path) && !absolute_path) {
 		Value value;
 		if (context.TryGetCurrentSetting("file_search_path", value)) {
 			auto search_paths_str = value.ToString();
 			vector<std::string> search_paths = StringUtil::Split(search_paths_str, ',');
 			for (const auto &search_path : search_paths) {
-				auto joined_path = JoinPath(search_path, path);
-				if (FileExists(context, joined_path)) {
-					add_file(joined_path);
-				} else if (IsPipe(context, joined_path)) {
-					result.emplace_back(joined_path);
-				}
+				add_if_exists(
+				    JoinPath(can_access_location ? FileSystem::ExpandPath(context, search_path) : search_path, path));
 			}
 		}
 	}
@@ -2305,7 +2316,7 @@ static void GlobFilesInternal(Context &context, LocalFileSystem &fs, const strin
 
 struct LocalGlobResult : public LazyMultiFileList {
 public:
-	LocalGlobResult(LocalFileSystem &fs, const string &path, FileGlobOptions options, Context &context);
+	LocalGlobResult(LocalFileSystem &fs, const string &path, const FileGlobInput &input, Context &context);
 
 protected:
 	bool ExpandNextPath() const override;
@@ -2314,14 +2325,17 @@ private:
 	LocalFileSystem &fs;
 	string path;
 	Context &context;
+	std::function<bool(const string &)> can_access_location;
 	vector<PathSplit> splits;
 	bool absolute_path = false;
 	mutable std::priority_queue<ExpandDirectory> expand_directories;
 	mutable bool finished = false;
 };
 
-LocalGlobResult::LocalGlobResult(LocalFileSystem &fs, const string &path_p, FileGlobOptions options_p, Context &context)
-    : LazyMultiFileList(context), fs(fs), path(FileSystem::ExpandPath(context, path_p)), context(context) {
+LocalGlobResult::LocalGlobResult(LocalFileSystem &fs, const string &path_p, const FileGlobInput &input,
+                                 Context &context)
+    : LazyMultiFileList(context), fs(fs), path(FileSystem::ExpandPath(context, path_p)), context(context),
+      can_access_location(input.can_access_location) {
 	if (path.empty()) {
 		finished = true;
 		return;
@@ -2350,7 +2364,8 @@ LocalGlobResult::LocalGlobResult(LocalFileSystem &fs, const string &path_p, File
 			splits[0].path = home_directory;
 			D_ASSERT(path[0] == '~');
 			if (!FileSystem::HasGlob(path)) {
-				expanded_files = fs.FetchFileWithoutGlob(home_directory + path.substr(1), context, absolute_path);
+				expanded_files = fs.FetchFileWithoutGlob(home_directory + path.substr(1), context, absolute_path,
+				                                         can_access_location);
 				finished = true;
 				return;
 			}
@@ -2359,7 +2374,7 @@ LocalGlobResult::LocalGlobResult(LocalFileSystem &fs, const string &path_p, File
 	// Check if the path has a glob at all
 	if (!FileSystem::HasGlob(path)) {
 		// no glob: return only the file (if it exists or is a pipe)
-		expanded_files = fs.FetchFileWithoutGlob(path, context, absolute_path);
+		expanded_files = fs.FetchFileWithoutGlob(path, context, absolute_path, can_access_location);
 		finished = true;
 		return;
 	}
@@ -2372,14 +2387,27 @@ LocalGlobResult::LocalGlobResult(LocalFileSystem &fs, const string &path_p, File
 	} else {
 		// If file_search_path is set, use those paths as the first glob elements
 		Value value;
+		bool has_search_path = false;
 		if (context.TryGetCurrentSetting("file_search_path", value)) {
 			auto search_paths_str = value.ToString();
 			auto search_paths = StringUtil::Split(search_paths_str, ',');
 			for (const auto &search_path : search_paths) {
-				expand_directories.emplace(search_path, 0);
+				has_search_path = true;
+				if (!can_access_location) {
+					expand_directories.emplace(search_path, 0);
+					continue;
+				}
+				// the root is checked and listed in one form, expanded and normalized (an empty entry lists nothing)
+				auto root = search_path.empty()
+				                ? search_path
+				                : Path::FromString(FileSystem::ExpandPath(context, search_path)).ToString();
+				auto location = fs.JoinPath(root, path);
+				if (FileSystem::ExpandPath(context, location) == location && can_access_location(location)) {
+					expand_directories.emplace(std::move(root), 0);
+				}
 			}
 		}
-		if (expand_directories.empty()) {
+		if (!has_search_path) {
 			expand_directories.emplace(".", 0, true);
 		}
 	}
@@ -2397,7 +2425,7 @@ bool LocalGlobResult::ExpandNextPath() const {
 		if (expanded_files.empty()) {
 			// no result found that matches the glob
 			// last ditch effort: search the path as a string literal
-			expanded_files = fs.FetchFileWithoutGlob(path, context, absolute_path);
+			expanded_files = fs.FetchFileWithoutGlob(path, context, absolute_path, can_access_location);
 		}
 		finished = true;
 		return false;
@@ -2469,7 +2497,7 @@ bool LocalGlobResult::ExpandNextPath() const {
 
 unique_ptr<MultiFileList> LocalFileSystem::GlobFilesExtended(Context &context, const string &path,
                                                              const FileGlobInput &input) {
-	return make_uniq<LocalGlobResult>(*this, path, FileGlobOptions::ALLOW_EMPTY, context);
+	return make_uniq<LocalGlobResult>(*this, path, input, context);
 }
 
 } // namespace duckdb

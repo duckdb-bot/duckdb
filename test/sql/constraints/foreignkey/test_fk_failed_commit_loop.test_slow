@@ -45,3 +45,63 @@ query II
 SELECT (SELECT count(*) FROM c LEFT JOIN p ON (c.pid = p.id) WHERE p.id IS NULL), (SELECT count(*) FROM p);
 ----
 0	1
+
+# the commit of thread 0 fails after it appended all its keys, and its rollback removes the last key at the end
+# the queries of the other threads end at different times, so that some of their inserts start during the rollback
+
+statement ok
+CREATE TABLE p2 (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE c2 (id INTEGER, pid INTEGER REFERENCES p2 (id));
+
+statement ok
+CREATE TABLE q (i INTEGER UNIQUE DEFERRED);
+
+statement ok
+INSERT INTO q VALUES (1);
+
+concurrentloop threadid 0 9
+
+loop i 0 12
+
+onlyif threadid=0
+statement ok
+BEGIN;
+
+onlyif threadid=0
+statement ok
+INSERT INTO q VALUES (1);
+
+onlyif threadid=0
+statement ok
+INSERT INTO p2 SELECT range FROM range(200000);
+
+onlyif threadid=0
+statement error
+COMMIT;
+----
+Failed to commit
+
+loop j 0 12
+
+onlyif threadid>=1
+statement ok
+SELECT count(*) FROM range(500000 * (1 + ({i} * 7 + {j} * 5 + {threadid} * 3) % 11)) t(r) WHERE r % 3 = 0;
+
+onlyif threadid>=1
+statement maybe
+INSERT INTO c2 SELECT {threadid}, 199999;
+----
+Error
+
+endloop
+
+endloop
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM c2 LEFT JOIN p2 ON (c2.pid = p2.id) WHERE p2.id IS NULL), (SELECT count(*) FROM p2);
+----
+0	0

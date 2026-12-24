@@ -567,7 +567,8 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	}
 	if (has_changes) {
 		// a failed commit counts too, other transactions could see the rows that it appended to the indexes
-		last_change_commit = info.commit_id;
+		// its rollback runs outside the transaction lock, so they can also have started after its commit id
+		last_change_commit = current_start_timestamp;
 	}
 	OnCommitCheckpointDecision(checkpoint_decision, transaction);
 

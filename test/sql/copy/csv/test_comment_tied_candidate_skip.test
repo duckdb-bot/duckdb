@@ -1,0 +1,187 @@
+# name: test/sql/copy/csv/test_comment_tied_candidate_skip.test
+# description: A dialect candidate that ties with the best one does not count comment lines as lines to skip
+# group: [csv]
+
+statement ok
+CREATE TABLE data AS SELECT i::DOUBLE AS k, i::VARCHAR || ',x' || i::VARCHAR AS line FROM range(3000) t(i);
+
+# a comment on the first line and the next comment on line 2049
+statement ok
+COPY (
+	SELECT line FROM (SELECT * FROM data UNION ALL SELECT -1.0, '# lead' UNION ALL SELECT 2046.5, '# late') ORDER BY k
+) TO '{TEST_DIR}/comment_late_2049.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), max(column0) FROM read_csv('{TEST_DIR}/comment_late_2049.csv');
+----
+3000	0	2999
+
+query TIT
+SELECT Comment, SkipRows, HasHeader FROM sniff_csv('{TEST_DIR}/comment_late_2049.csv');
+----
+#	0	false
+
+query III
+SELECT count(*), min(column0), max(column0) FROM read_csv('{TEST_DIR}/comment_late_2049.csv', sample_size = -1);
+----
+3000	0	2999
+
+query III
+SELECT count(*), min(column0), max(column0) FROM read_csv('{TEST_DIR}/comment_late_2049.csv', comment = '#');
+----
+3000	0	2999
+
+# the next comment on line 2048
+statement ok
+COPY (
+	SELECT line FROM (SELECT * FROM data UNION ALL SELECT -1.0, '# lead' UNION ALL SELECT 2045.5, '# late') ORDER BY k
+) TO '{TEST_DIR}/comment_late_2048.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), max(column0) FROM read_csv('{TEST_DIR}/comment_late_2048.csv');
+----
+3000	0	2999
+
+# two comments on the first lines
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		SELECT * FROM data UNION ALL SELECT -2.0, '# lead' UNION ALL SELECT -1.0, '# lead two'
+		UNION ALL SELECT 2045.5, '# late'
+	)
+	ORDER BY k
+) TO '{TEST_DIR}/comment_two_late_2049.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), max(column0) FROM read_csv('{TEST_DIR}/comment_two_late_2049.csv');
+----
+3000	0	2999
+
+# a header behind the comment on the first line
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		SELECT * FROM data UNION ALL SELECT -1.0, '# lead' UNION ALL SELECT -0.5, 'id,val'
+		UNION ALL SELECT 2045.5, '# late'
+	)
+	ORDER BY k
+) TO '{TEST_DIR}/comment_header_2049.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/comment_header_2049.csv'));
+----
+id	BIGINT
+val	VARCHAR
+
+query III
+SELECT count(*), min(id), max(id) FROM read_csv('{TEST_DIR}/comment_header_2049.csv');
+----
+3000	0	2999
+
+query III
+SELECT count(*), min(id), max(id) FROM read_csv('{TEST_DIR}/comment_header_2049.csv', header = true);
+----
+3000	0	2999
+
+# a title and a comment on the first lines, the title is the one line to skip
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		SELECT * FROM data UNION ALL SELECT -2.0, 'a title' UNION ALL SELECT -1.0, '# lead'
+		UNION ALL SELECT 2045.5, '# late'
+	)
+	ORDER BY k
+) TO '{TEST_DIR}/comment_title_lead_late_2049.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), max(column0) FROM read_csv('{TEST_DIR}/comment_title_lead_late_2049.csv');
+----
+3000	0	2999
+
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		SELECT * FROM data UNION ALL SELECT -2.0, '# lead' UNION ALL SELECT -1.0, 'a title'
+		UNION ALL SELECT 2045.5, '# late'
+	)
+	ORDER BY k
+) TO '{TEST_DIR}/comment_lead_title_late_2049.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), max(column0) FROM read_csv('{TEST_DIR}/comment_lead_title_late_2049.csv');
+----
+3000	0	2999
+
+# comment lines next to empty lines and a title, the empty lines and the title are the lines to skip
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		SELECT * FROM data UNION ALL SELECT -5.0, '# lead' UNION ALL SELECT -4.0, '' UNION ALL SELECT -3.0, 'a title'
+		UNION ALL SELECT -2.0, '# again' UNION ALL SELECT -1.0, '' UNION ALL SELECT 2046.5, '# late'
+	)
+	ORDER BY k
+) TO '{TEST_DIR}/comment_mixed_late_2049.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TI
+SELECT Comment, SkipRows FROM sniff_csv('{TEST_DIR}/comment_mixed_late_2049.csv');
+----
+#	3
+
+query III
+SELECT count(*), min(column0), max(column0) FROM read_csv('{TEST_DIR}/comment_mixed_late_2049.csv');
+----
+3000	0	2999
+
+# the same lines without the comments
+statement ok
+COPY (
+	SELECT line
+	FROM (SELECT * FROM data UNION ALL SELECT -4.0, '' UNION ALL SELECT -3.0, 'a title' UNION ALL SELECT -1.0, '')
+	ORDER BY k
+) TO '{TEST_DIR}/comment_mixed_none.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), max(column0) FROM read_csv('{TEST_DIR}/comment_mixed_none.csv');
+----
+3000	0	2999
+
+# a first row that is no number takes part in the type detection
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		SELECT * FROM data WHERE k > 0 UNION ALL SELECT 0.0, 'bad,x0' UNION ALL SELECT -1.0, '# lead'
+		UNION ALL SELECT 2046.5, '# late'
+	)
+	ORDER BY k
+) TO '{TEST_DIR}/comment_text_first_row.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TI
+SELECT typeof(column0), count(*) FROM read_csv('{TEST_DIR}/comment_text_first_row.csv', header = false) GROUP BY ALL;
+----
+VARCHAR	3000
+
+# rows with a semicolon
+statement ok
+COPY (
+	SELECT replace(line, ',', ';')
+	FROM (SELECT * FROM data UNION ALL SELECT -1.0, '# lead' UNION ALL SELECT 2046.5, '# late')
+	ORDER BY k
+) TO '{TEST_DIR}/comment_late_2049_semicolon.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), max(column0) FROM read_csv('{TEST_DIR}/comment_late_2049_semicolon.csv');
+----
+3000	0	2999
+
+# two files
+query III
+SELECT count(*), min(column0), max(column0)
+FROM read_csv(['{TEST_DIR}/comment_late_2049.csv', '{TEST_DIR}/comment_two_late_2049.csv']);
+----
+6000	0	2999

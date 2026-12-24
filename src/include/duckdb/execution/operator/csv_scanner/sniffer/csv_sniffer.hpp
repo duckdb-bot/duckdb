@@ -70,6 +70,42 @@ struct HasType {
 	bool timestamp = false;
 };
 
+//! The first line break of a file, which is the line break of a read that is given none
+class CSVFirstLineBreak {
+public:
+	explicit CSVFirstLineBreak(CSVBufferManager &buffer_manager);
+
+	//! Sets the line break of a read that is given none to the first line break of the file, and notes whether the
+	//! read knows its line break, as it does when it was given or when it ends the first record or comment of the
+	//! file for a read with these options
+	void SetNewLine(CSVStateMachineCache &state_machine_cache, CSVStateMachineOptions &state_machine_options,
+	                idx_t max_line_size);
+
+private:
+	//! The line break that ends the first record or comment of the file for a read with these options, which is
+	//! the first line break of the file unless a quoted value or an escape holds it. NOT_SET when the read cannot
+	//! tell it, as the record is invalid, has more than max_line_size bytes or goes on behind the first buffer, or
+	//! as a line break byte is the quote, the escape, the comment or a part of the delimiter of the read
+	NewLineIdentifier OfFirstRecord(CSVStateMachineCache &state_machine_cache,
+	                                const CSVStateMachineOptions &state_machine_options, idx_t max_line_size);
+	//! Reads the first line of the file once
+	void ReadFirstLine();
+	//! The line break that a carriage return in front of this position of the first buffer begins, NOT_SET when
+	//! the next buffer decides it
+	NewLineIdentifier CarriageReturnBefore(idx_t pos) const;
+
+private:
+	CSVBufferManager &buffer_manager;
+	//! The first buffer of the file
+	shared_ptr<CSVBufferHandle> buffer;
+	//! The first line break of the file
+	NewLineIdentifier first_line_break = NewLineIdentifier::NOT_SET;
+	//! The bytes that come before the first line break of the file
+	bool first_line_bytes[256] = {};
+	//! Their number, which is the size of the first buffer when it holds no line break
+	idx_t first_line_size = 0;
+};
+
 //! Sniffer that detects Header, Dialect and Types of CSV Files
 class CSVSniffer {
 public:

@@ -385,9 +385,14 @@ void ShellTableRenderInfo::Truncate(idx_t max_render_width) {
 				                                                max_component_widths[i] - MIN_COMPONENT_SIZE);
 				max_component_widths[i] -= truncate_amount;
 				total_column_length -= truncate_amount;
-				if (total_column_length <= render_width) {
+				if (total_column_length <= max_render_width) {
 					break;
 				}
+			}
+			if (total_column_length > max_render_width) {
+				// the other components are at their minimum size so the name gives up the rest
+				D_ASSERT(max_component_widths[0] > total_column_length - max_render_width);
+				max_component_widths[0] -= total_column_length - max_render_width;
 			}
 		}
 		// truncate all column components that we need to truncate

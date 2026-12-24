@@ -29,6 +29,59 @@ EXECUTE q;
 ----
 <REGEX>:Catalog Error.*
 
+# a macro that is called as a window function, in the select list and in a QUALIFY clause
+statement ok
+CREATE MACRO window_agg(x) AS sum(x);
+
+statement ok
+PREPARE q_window AS SELECT DISTINCT window_agg(i) OVER () FROM range(4) t(i);
+
+statement ok
+PREPARE q_qualify AS
+SELECT i FROM (VALUES (0), (1), (2), (3)) t(i) QUALIFY window_agg(i + $1::INTEGER) OVER () = i + 6 ORDER BY i;
+
+query I
+EXECUTE q_window;
+----
+6
+
+query I
+EXECUTE q_qualify(0);
+----
+0
+
+# the statement over VALUES keeps its plan until the macro changes
+query I
+SELECT result_types IS NULL FROM duckdb_prepared_statements() WHERE name = 'q_qualify';
+----
+false
+
+statement ok
+CREATE OR REPLACE MACRO window_agg(x) AS max(x);
+
+query I
+EXECUTE q_window;
+----
+3
+
+query I
+EXECUTE q_qualify(3);
+----
+0
+
+statement ok
+DROP MACRO window_agg;
+
+statement error
+EXECUTE q_window;
+----
+<REGEX>:Catalog Error.*
+
+statement error
+EXECUTE q_qualify(0);
+----
+<REGEX>:Catalog Error.*
+
 statement ok
 CREATE VIEW v AS SELECT 1 AS a;
 

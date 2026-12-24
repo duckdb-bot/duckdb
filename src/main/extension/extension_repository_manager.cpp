@@ -643,13 +643,24 @@ ExtensionRepositoryManager::ResolveRepositoryFromHost(DatabaseInstance &db, opti
 string ExtensionRepositoryManager::GetRepositoryDirectory(DatabaseInstance &db, FileSystem &fs) {
 	auto directory = Settings::Get<ExtensionRepositoryDirectorySetting>(db);
 	if (directory.empty()) {
-		directory = fs.JoinPath(fs.JoinPath(fs.GetHomeDirectory(), ".duckdb"), "extension_repositories");
+		auto home_directory = fs.GetHomeDirectory();
+		if (home_directory.empty()) {
+			// there is no default directory without a home directory
+			return string();
+		}
+		directory = fs.JoinPath(fs.JoinPath(home_directory, ".duckdb"), "extension_repositories");
 	}
 	return fs.ExpandPath(fs.ConvertSeparators(directory));
 }
 
 string ExtensionRepositoryManager::GetRepositoryPath(DatabaseInstance &db, FileSystem &fs, const string &name) {
-	return fs.JoinPath(GetRepositoryDirectory(db, fs), name + FILE_EXTENSION);
+	auto directory = GetRepositoryDirectory(db, fs);
+	return directory.empty() ? string() : fs.JoinPath(directory, name + FILE_EXTENSION);
+}
+
+//! The path is empty when there is no directory for repositories
+static bool RepositoryFileExists(FileSystem &fs, const string &file_path) {
+	return !file_path.empty() && fs.FileExists(file_path);
 }
 
 //! Wrapper that ensures the mutable yyjson document is freed when an exception is thrown
@@ -814,8 +825,8 @@ ExtensionRepository ExtensionRepositoryManager::CreateRepository(DatabaseInstanc
 	// otherwise, and only OR REPLACE goes on to resolve - keeping the old definition if that fails. Returning what is
 	// stored adds no trust, so it needs no opt-in, and a difference is a difference whatever the access level
 	auto directory = GetRepositoryDirectory(db, fs);
-	auto file_path = fs.JoinPath(directory, name + FILE_EXTENSION);
-	if (fs.FileExists(file_path)) {
+	auto file_path = GetRepositoryPath(db, fs, name);
+	if (RepositoryFileExists(fs, file_path)) {
 		switch (on_conflict) {
 		case OnCreateConflict::ERROR_ON_CONFLICT: {
 			auto stored = ReadRepository(fs, file_path);
@@ -835,6 +846,12 @@ ExtensionRepository ExtensionRepositoryManager::CreateRepository(DatabaseInstanc
 	}
 	// from here on something is added: the opt-in applies
 	CheckCanCreate(db, name, from_host);
+	if (directory.empty()) {
+		throw IOException(
+		    "Can't find the home directory to store the extension repository '%s' in\nSpecify a directory "
+		    "using the extension_repository_directory option at startup.",
+		    name);
+	}
 
 	ExtensionRepository repository(name, requested.path, requested.public_keys);
 	vector<string> public_keys;
@@ -918,7 +935,7 @@ void ExtensionRepositoryManager::DropRepository(DatabaseInstance &db, FileSystem
 		throw NotImplementedException("Extension repository '%s' is built in and cannot be dropped", name);
 	}
 	auto file_path = GetRepositoryPath(db, fs, name);
-	if (!fs.FileExists(file_path)) {
+	if (!RepositoryFileExists(fs, file_path)) {
 		if (on_entry_not_found == OnEntryNotFound::RETURN_NULL) {
 			return;
 		}
@@ -932,7 +949,7 @@ vector<ExtensionRepository> ExtensionRepositoryManager::GetRepositories(Database
 	// repositories that were created earlier can still be installed and loaded
 	vector<ExtensionRepository> result;
 	auto directory = GetRepositoryDirectory(db, fs);
-	if (!fs.DirectoryExists(directory)) {
+	if (directory.empty() || !fs.DirectoryExists(directory)) {
 		return result;
 	}
 	vector<string> files;
@@ -970,7 +987,7 @@ bool ExtensionRepositoryManager::TryGetRepository(DatabaseInstance &db, FileSyst
 		return false;
 	}
 	auto file_path = GetRepositoryPath(db, fs, name);
-	if (!fs.FileExists(file_path)) {
+	if (!RepositoryFileExists(fs, file_path)) {
 		return false;
 	}
 	result = ReadRepository(fs, file_path);

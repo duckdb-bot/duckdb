@@ -49,12 +49,14 @@ constexpr const char *SecretManager::TRANSACTION_STORAGE_NAME;
 void SecretManager::Initialize(DatabaseInstance &db) {
 	lock_guard<mutex> lck(manager_lock);
 
-	// Construct default path
+	// Construct default path, there is none without a home directory
 	auto &fs = FileSystem::GetLocal(db);
 	config.default_secret_path = fs.GetHomeDirectory();
-	vector<string> path_components = {".duckdb", "stored_secrets"};
-	for (auto &path_ele : path_components) {
-		config.default_secret_path = fs.JoinPath(config.default_secret_path, path_ele);
+	if (!config.default_secret_path.empty()) {
+		vector<string> path_components = {".duckdb", "stored_secrets"};
+		for (auto &path_ele : path_components) {
+			config.default_secret_path = fs.JoinPath(config.default_secret_path, path_ele);
+		}
 	}
 	// Use default path if none has been specified by the user configuration
 	if (config.secret_path.empty()) {

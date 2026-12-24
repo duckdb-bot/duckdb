@@ -39,6 +39,15 @@ SELECT quad(i), deep(deep(deep(i))) FROM t ORDER BY i;
 12	192
 16	256
 
+# default and named arguments
+statement ok
+CREATE MACRO multiply_add(x, y := abs(-3)) AS x * y + x + y;
+
+query II
+SELECT multiply_add(abs(-2)), multiply_add(abs(-2), y := abs(-5));
+----
+11	17
+
 # every reference still evaluates its argument
 query I
 SELECT bool_or(diff(random()) <> 0) FROM range(100);
@@ -252,6 +261,32 @@ query I
 SELECT currval('typeof_seq');
 ----
 2
+
+# a WITH clause macro hides the catalog macro of its name from a query, but not from a generated column
+query I
+SELECT count(*) FROM (WITH MACRO six() AS typeof(grow()) SELECT pair(six()));
+----
+4
+
+statement ok
+CREATE MACRO kind() AS 'a';
+
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+CREATE TABLE other.generated(i INTEGER, k VARCHAR AS (kind()));
+
+statement ok
+INSERT INTO other.generated VALUES (1);
+
+statement ok
+CREATE OR REPLACE MACRO kind() AS typeof(grow());
+
+query I
+SELECT count(*) FROM (WITH MACRO kind() AS 'not_used' SELECT pair(k) FROM other.generated);
+----
+6
 
 # MATCH_RECOGNIZE binds CLASSIFIER() by name, before the catalog
 statement ok

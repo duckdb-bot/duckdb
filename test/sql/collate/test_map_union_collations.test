@@ -157,3 +157,22 @@ SELECT i FROM (SELECT DISTINCT ON (u) i, u FROM (VALUES (1, union_value(s := 'A'
 ----
 2
 3
+
+# min and max order maps and unions by their collated contents, on their own and inside a list or a struct
+query IIII
+SELECT max(m), min(m, 2), max([m]), max({'m': m}) FROM (VALUES (MAP {'k': 'b' COLLATE NOCASE}), (MAP {'k': 'A' COLLATE NOCASE}), (MAP {'k': 'C' COLLATE NOCASE})) t(m);
+----
+{k=C}	[{k=A}, {k=b}]	[{k=C}]	{'m': {k=C}}
+
+query IIII
+SELECT max(u), min(u, 2), max([u]), max({'u': u}) FROM (VALUES (union_value(s := 'b' COLLATE NOCASE)), (union_value(s := 'A' COLLATE NOCASE)), (union_value(s := 'C' COLLATE NOCASE))) t(u);
+----
+C	[A, b]	[C]	{'u': C}
+
+# exported states record the collation of these keys
+query III
+SELECT finalize(combine(st, st)), finalize(combine(su, su)), finalize(combine(sa, sa))
+FROM (SELECT max(m) EXPORT_STATE st, max(u) EXPORT_STATE su, arg_max(i, m) EXPORT_STATE sa
+      FROM (VALUES (1, MAP {'k': 'b' COLLATE NOCASE}, union_value(s := 'b' COLLATE NOCASE)), (2, MAP {'k': 'C' COLLATE NOCASE}, union_value(s := 'C' COLLATE NOCASE))) t(i, m, u));
+----
+{k=C}	C	2

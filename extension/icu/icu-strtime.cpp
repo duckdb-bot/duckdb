@@ -1377,20 +1377,14 @@ TimestampTextResult ParseTimestampTzText(std::string_view text, TimestampText &r
 		return TimestampTextResult::ERROR_RANGE;
 	}
 	pos += time_pos;
-	if (!Timestamp::TryFromDatetime(date, time, timestamp)) {
-		return TimestampTextResult::ERROR_RANGE;
-	}
+	int64_t micros = time.micros;
 	if (pos < len) {
 		int32_t hh, mm, ss;
 		if (str[pos] == 'Z') {
 			pos++;
 			result.has_offset = true;
 		} else if (TryParseUTCOffset(str, pos, len, hh, mm, ss)) {
-			const int64_t delta =
-			    hh * Interval::MICROS_PER_HOUR + mm * Interval::MICROS_PER_MINUTE + ss * Interval::MICROS_PER_SEC;
-			if (!TrySubtract(timestamp.micros, delta, timestamp.micros) || !IsFinite(timestamp)) {
-				return TimestampTextResult::ERROR_RANGE;
-			}
+			micros -= hh * Interval::MICROS_PER_HOUR + mm * Interval::MICROS_PER_MINUTE + ss * Interval::MICROS_PER_SEC;
 			result.has_offset = true;
 		} else {
 			// a time zone name
@@ -1406,6 +1400,13 @@ TimestampTextResult ParseTimestampTzText(std::string_view text, TimestampText &r
 		if (!OnlySpaceRemains(str, len, pos)) {
 			return TimestampTextResult::ERROR_FORMAT;
 		}
+	}
+	// whole days are added to the date first, as the local time can lie past the range when the instant does not
+	int64_t whole_days;
+	Timestamp::SplitTime(micros, Interval::MICROS_PER_DAY, whole_days, micros);
+	if (!Timestamp::TryCombineUnits(date.days + whole_days, micros, Interval::MICROS_PER_DAY, timestamp.micros) ||
+	    !IsFinite(timestamp)) {
+		return TimestampTextResult::ERROR_RANGE;
 	}
 	result.micros = timestamp.micros;
 	return TimestampTextResult::SUCCESS;

@@ -1,0 +1,56 @@
+# name: test/sql/timezone/icu_timestamp_range_ends.test
+# description: The ICU casts of text with a UTC offset whose local time lies past the range (duckdblabs/bot-issue-tracker#605)
+# group: [timezone]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+# a local time past the range whose offset gives an instant inside it
+query I
+SELECT epoch_us(TIMESTAMPTZ '294247-01-10 05:00:54.775806+01');
+----
+9223372036854775806
+
+query I
+SELECT epoch_us(TIMESTAMPTZ '290309-12-21 (BC) 18:59:05.224192-01');
+----
+-9223372036854775808
+
+query I
+SELECT TIMETZ '294247-01-10 05:00:54.775806+01';
+----
+04:00:54.775806+00
+
+# the date of the local time can lie past the range too, and an instant outside it is still an error
+query II
+SELECT s, epoch_us(TRY_CAST(s AS TIMESTAMPTZ))
+FROM (VALUES
+	('294247-01-11 03:00:54.775806+23'),
+	('294247-01-10 05:00:54.775807+01'),
+	('294247-01-10 05:00:54.775806+00'),
+	('294247-01-10 04:00:54.775806-01'),
+	('290309-12-20 (BC) 20:59:05.224192-23'),
+	('290309-12-21 (BC) 23:30:00+01'),
+	('290309-12-22 (BC) 00:30:00+01'),
+	('290309-12-21 (BC) 18:59:05.224193-01'),
+	('290309-12-21 (BC) 18:59:05.224191-01'),
+	('290309-12-21 (BC) 19:59:05.224192+01')
+) t(s);
+----
+294247-01-11 03:00:54.775806+23	9223372036854775806
+294247-01-10 05:00:54.775807+01	NULL
+294247-01-10 05:00:54.775806+00	NULL
+294247-01-10 04:00:54.775806-01	NULL
+290309-12-20 (BC) 20:59:05.224192-23	-9223372036854775808
+290309-12-21 (BC) 23:30:00+01	-9223372027800000000
+290309-12-22 (BC) 00:30:00+01	-9223372024200000000
+290309-12-21 (BC) 18:59:05.224193-01	NULL
+290309-12-21 (BC) 18:59:05.224191-01	NULL
+290309-12-21 (BC) 19:59:05.224192+01	NULL
+
+statement error
+SELECT TIMESTAMPTZ '294247-01-10 05:00:54.775806+00';
+----
+<REGEX>:Conversion Error.*timestamp field value out of range.*

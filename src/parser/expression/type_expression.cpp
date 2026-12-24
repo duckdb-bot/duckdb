@@ -103,8 +103,9 @@ string TypeExpression::ToString() const {
 			auto qual = node.qualified_name.QualificationToString();
 			auto &params = node.children;
 
-			// LIST and ARRAY have special syntax
-			if (qual.empty() && type_name == "LIST" && params.size() == 1) {
+			// LIST and ARRAY have special syntax, which reads a type in front of the brackets
+			if (qual.empty() && type_name == "LIST" && params.size() == 1 &&
+			    params[0]->GetExpressionClass() == ExpressionClass::TYPE) {
 				stack.push_back(StackItem {nullptr, "[]"});
 				PushChild(stack, *params[0]);
 			} else if (qual.empty() && type_name == "ARRAY" && params.size() == 2) {

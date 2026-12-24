@@ -925,6 +925,155 @@ SELECT (SELECT 1 ORDER BY 1) AS a HAVING TRY(1 + a) = 2
 ----
 TRY over a subquery with result modifiers is only supported when the subquery is the direct argument of TRY
 
+# TRY is not written over a select item that only binds to a scalar subquery, such as a macro call, so a shape TRY cannot
+# mask falls back to the plain subquery there, whose errors propagate
+statement ok
+CREATE MACRO ordered_div(a) AS (SELECT string_agg((10 // (i - a))::VARCHAR, ',' ORDER BY i) FROM range(2) t(i));
+
+statement ok
+CREATE MACRO window_div(a) AS (SELECT sum(10 // (i - a)) OVER () FROM range(2) t(i) LIMIT 1);
+
+statement ok
+CREATE MACRO volatile_div(a) AS (SELECT 10 // (i - a + (random() * 0)::INTEGER) FROM range(1) t(i));
+
+statement ok
+CREATE MACRO unnest_div(a) AS (SELECT unnest([10 // (i - a)]) FROM range(1) t(i));
+
+statement ok
+CREATE MACRO filter_div(a) AS (SELECT max(10 // (i - a)) FILTER (WHERE i < 1) FROM range(2) t(i));
+
+query I
+SELECT TRY((SELECT ordered_div(-1)))
+----
+10,5
+
+query I
+SELECT TRY((SELECT window_div(-1)))
+----
+15
+
+query I
+SELECT TRY((SELECT volatile_div(-1)))
+----
+10
+
+query I
+SELECT TRY((SELECT unnest_div(-1)))
+----
+10
+
+query I
+SELECT TRY((SELECT filter_div(-1)))
+----
+10
+
+query I
+SELECT TRY((SELECT (SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)) COLLATE NOCASE))
+----
+0,1
+
+query I
+SELECT TRY((SELECT coalesce((SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)))))
+----
+0,1
+
+query I
+SELECT TRY((SELECT (SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM range(2) t(i))::VARCHAR))
+----
+0,1
+
+foreach item ordered_div window_div volatile_div unnest_div filter_div
+
+statement error
+SELECT TRY((SELECT {item}(0)))
+----
+Division by zero
+
+endloop
+
+statement error
+SELECT TRY((SELECT (SELECT string_agg((1 // i)::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)) COLLATE NOCASE))
+----
+Division by zero
+
+statement error
+SELECT TRY((SELECT coalesce((SELECT string_agg((1 // i)::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)))))
+----
+Division by zero
+
+statement error
+SELECT TRY((SELECT (SELECT string_agg((1 // i)::VARCHAR, ',' ORDER BY i) FROM range(2) t(i))::VARCHAR))
+----
+Division by zero
+
+# the same holds below a written item, in a group, and for an item that a star expression expands to
+query II
+SELECT TRY((SELECT (SELECT ordered_div(-1)))), TRY((SELECT ordered_div(-1) GROUP BY 1))
+----
+10,5	10,5
+
+query I
+SELECT TRY((SELECT * REPLACE ((SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)) AS x) FROM (VALUES (0)) v(x)))
+----
+0,1
+
+query I
+SELECT TRY((SELECT (SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)), * EXCLUDE (x) FROM (VALUES (0)) v(x)))
+----
+0,1
+
+# TRY is not written over the item of a subquery that a macro puts under TRY either, also below a CTE
+statement ok
+CREATE MACRO ordered_item_div(a) AS (SELECT (SELECT string_agg((10 // (i - a))::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)));
+
+query I
+SELECT TRY(ordered_item_div(-1))
+----
+10,5
+
+statement error
+SELECT TRY(ordered_item_div(0))
+----
+Division by zero
+
+statement ok
+CREATE MACRO ordered_cte_div(a) AS (WITH c AS MATERIALIZED (SELECT a AS k) SELECT (SELECT string_agg((10 // (i - k))::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)) FROM c);
+
+query I
+SELECT TRY(ordered_cte_div(-1))
+----
+10,5
+
+# a subquery that is the argument of TRY itself, or its written item, still rejects such a shape
+statement error
+SELECT TRY(ordered_div(-1))
+----
+TRY over a subquery with an ordered aggregate is not supported
+
+statement error
+SELECT TRY((SELECT (SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM range(2) t(i))))
+----
+TRY over a subquery with an ordered aggregate is not supported
+
+# such an item in the condition of a MERGE action
+statement ok
+CREATE TABLE merge_target AS SELECT 1 AS k, 0 AS v;
+
+statement ok
+MERGE INTO merge_target USING (VALUES (1)) src(k) ON merge_target.k = src.k
+  WHEN MATCHED AND TRY((SELECT ordered_div(-1))) = '10,5' THEN UPDATE SET v = 1;
+
+query II
+SELECT * FROM merge_target
+----
+1	1
+
+statement error
+MERGE INTO merge_target USING (VALUES (1)) src(k) ON merge_target.k = src.k
+  WHEN MATCHED AND TRY((SELECT ordered_div(0))) IS NULL THEN UPDATE SET v = 2;
+----
+Division by zero
+
 # regression: a dot call in the subquery select list resolves in the subquery scope,
 # exactly as without TRY
 query I

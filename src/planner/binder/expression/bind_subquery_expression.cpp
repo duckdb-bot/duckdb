@@ -1,4 +1,5 @@
 #include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -93,6 +94,14 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 	auto subquery_node = expr.Subquery()->node->Copy();
 	auto bound_node = subquery_binder->BindNode(*subquery_node);
 	inside_try = was_inside_try;
+	if (subquery_binder->IsUnderTry()) {
+		// TRY is written over the item when it is written over this subquery and the item is written as a subquery
+		auto &select_list = expr.Subquery()->node->Cast<SelectNode>().select_list;
+		const bool is_subquery_item =
+		    select_list.size() == 1 && select_list[0]->GetExpressionClass() == ExpressionClass::SUBQUERY;
+		subquery_binder->GetTrySubqueryPlanIndexesMutable().tolerant_item =
+		    !is_subquery_item || (inside_try && !is_try_argument);
+	}
 	subquery_binder->FinishSubqueryBind();
 
 	// check the correlated columns of the subquery for correlated columns with depth > 1

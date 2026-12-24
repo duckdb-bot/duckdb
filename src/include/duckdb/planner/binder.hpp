@@ -128,8 +128,10 @@ struct TrySubqueryPlanIndexes {
 	ProjectionIndex item_group;
 	//! The first() aggregate over a second copy of the subquery, which the item reads when that group is collated
 	ProjectionIndex item_first;
-	//! Whether every shape TRY cannot mask falls back to the plain subquery, set for the subqueries of such a group
+	//! Whether every shape TRY cannot mask falls back to the plain subquery instead of being rejected
 	bool tolerant = false;
+	//! Whether the subquery a select item binds to is tolerant, because TRY is not written over it, as for a macro call
+	bool tolerant_item = false;
 };
 
 //! How TRY reaches a scalar subquery when the subquery is planned

@@ -272,7 +272,7 @@ static optional<LogicalType> LowerTrySubquery(ClientContext &context, Binder &bi
                                               const TrySubqueryPlanIndexes &indexes, TrySubquerySelectItem &item,
                                               TrySubqueryLowering lowering) {
 	// a fallback to the plain subquery would strand the re-raises of nested subqueries that were already planned
-	// with an exposed flag, so such shapes are reported even when a fallback is allowed, but not in a collated group
+	// with an exposed flag, so such shapes are reported even when a fallback is allowed, but not in a tolerant subquery
 	const bool strict = !indexes.tolerant && (lowering != TrySubqueryLowering::TRANSPORT || indexes.nested_transport);
 	const bool expose_error_flag = lowering != TrySubqueryLowering::DIRECT;
 	if (expose_error_flag && item.has_result_modifiers) {
@@ -410,6 +410,8 @@ optional<LogicalType> Binder::PlanTrySubquery(const BoundSubqueryExpression &exp
 	auto &select_projection = *item.projection;
 	auto &item_expr = select_projection.expressions[item.binding.column_index];
 	auto &item_root = select_projection.children[0];
+	// a tolerant item and a collated group accept the shapes TRY cannot mask, also in the subqueries nested in them
+	const bool tolerant = indexes.tolerant || indexes.tolerant_item || indexes.item_first.IsValid();
 	if (indexes.item_group.IsValid()) {
 		// GROUP BY moved a scalar subquery item into this group, which takes the direct lowering like a bare item.
 		// Any other lowering plans the group as it is, since a group is computed outside the maskable positions
@@ -420,8 +422,6 @@ optional<LogicalType> Binder::PlanTrySubquery(const BoundSubqueryExpression &exp
 		}
 		auto group_lowering =
 		    lowering == TrySubqueryLowering::DIRECT ? TrySubqueryLowering::DIRECT : TrySubqueryLowering::NONE;
-		// a collated group accepts the shapes TRY cannot mask, also in the subqueries nested in it
-		const bool tolerant = indexes.tolerant || indexes.item_first.IsValid();
 		auto plan_copy = [&](BoundSubqueryExpression &subquery, unique_ptr<Expression> &expr) {
 			subquery.GetBinder()->GetTrySubqueryPlanIndexesMutable().tolerant = tolerant;
 			expr = PlanSubquery(subquery, aggregate->children[0], group_lowering);
@@ -439,7 +439,7 @@ optional<LogicalType> Binder::PlanTrySubquery(const BoundSubqueryExpression &exp
 		// a select item that is itself a scalar subquery takes the direct lowering as well, which also covers
 		// result modifiers inside it, and leaves nothing for TRY to mask in this node
 		auto &subquery = item_expr->Cast<BoundSubqueryExpression>();
-		subquery.GetBinder()->GetTrySubqueryPlanIndexesMutable().tolerant = indexes.tolerant;
+		subquery.GetBinder()->GetTrySubqueryPlanIndexesMutable().tolerant = tolerant;
 		item_expr = PlanSubquery(subquery, item_root, TrySubqueryLowering::DIRECT);
 	} else {
 		// the nested subqueries transport their error flag to the lowering of this node, if there is one

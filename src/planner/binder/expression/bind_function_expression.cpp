@@ -375,18 +375,31 @@ BindResult ExpressionBinder::BindExpression(const FunctionExpression &function_p
 	}
 }
 
+//! Whether the clause that was asked to bind an aggregate refuses it, or an expression inside it
+static bool ClauseRefuses(const ErrorData &error) {
+	auto &info = error.ExtraInfo();
+	auto subtype = info.find("error_subtype");
+	return subtype != info.end() && subtype->second == "UNSUPPORTED";
+}
+
 BindResult ExpressionBinder::BindAggregateInEnclosingScope(const FunctionExpression &aggregate, idx_t owner,
                                                            idx_t depth) {
-	// a scope that owns the aggregate but fails to bind it is passed over, and the next owner out is tried
+	// a scope that owns the aggregate but fails to bind it is passed over, and the next owner out is tried. The
+	// refusal of a clause is final when its scope binds a name of the aggregate
 	ErrorData bind_error;
 	for (optional_idx scope = owner; scope.IsValid(); scope = ResolveAggregateOwner(aggregate, scope.GetIndex() + 1)) {
 		auto result = DispatchToScope(scope.GetIndex(), aggregate, depth);
 		if (!result.HasError()) {
 			return result;
 		}
+		const auto refused = ClauseRefuses(result.error);
 		if (!bind_error.HasError()) {
 			// report the innermost owner's error: that is the level the arguments actually name
 			bind_error = std::move(result.error);
+		}
+		if (refused && BindsAggregateColumn(aggregate, scope.GetIndex(), depth)) {
+			// the aggregate reads a name of this scope, so no scope further out is asked
+			break;
 		}
 	}
 	return BindResult(std::move(bind_error));

@@ -608,21 +608,21 @@ BindResult MatchRecognizeDefineBinder::BindAggregate(const FunctionExpression &e
                                                      AggregateFunctionCatalogEntry &function, idx_t depth) {
 	const auto function_name = StringUtil::Upper(expr.FunctionName().GetIdentifierName());
 	if (scope != MatchRecognizeScope::CANDIDATE_ROW) {
-		return BindResult(BinderException(expr, "An aggregate reads the rows of the match, so it cannot be part of %s",
-		                                  ScopeName(scope)));
+		return BindResult(BinderException::Unsupported(
+		    expr, StringUtil::Format("An aggregate reads the rows of the match, so it cannot be part of %s",
+		                             ScopeName(scope))));
 	}
 	// what these mean over a set that grows as the match is assembled is not settled here yet
 	if (expr.Distinct() || expr.Filter() || (expr.OrderBy() && !expr.OrderBy()->orders.empty())) {
-		return BindResult(BinderException(
+		return BindResult(BinderException::Unsupported(
 		    expr, "DISTINCT, FILTER and ORDER BY are not supported on an aggregate in a DEFINE condition"));
 	}
 	auto &arguments = expr.GetArguments();
 	if (arguments.size() > 1) {
-		return BindResult(BinderException(
-		    expr,
-		    "An aggregate in a DEFINE condition reads one expression of the match's rows, so %s() is not "
-		    "supported there yet",
-		    function_name));
+		return BindResult(BinderException::Unsupported(
+		    expr, StringUtil::Format("An aggregate in a DEFINE condition reads one expression of the match's rows, "
+		                             "so %s() is not supported there yet",
+		                             function_name)));
 	}
 
 	// A condition is settled while the match is still being assembled, so the only semantics an

@@ -223,7 +223,8 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 	    expr, [&](const ParsedExpression &child) { CollectResolvableColumns(child, lambda_params, result); });
 }
 
-optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start) {
+//! The columns of the arguments, the FILTER and the ORDER BY of an aggregate
+static vector<const_reference<ColumnRefExpression>> CollectAggregateColumns(const FunctionExpression &aggregate) {
 	vector<const_reference<ColumnRefExpression>> columns;
 	vector<identifier_set_t> lambda_params;
 	for (auto &child : aggregate.GetArguments()) {
@@ -237,7 +238,36 @@ optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &a
 			CollectResolvableColumns(*order.expression, lambda_params, columns);
 		}
 	}
+	return columns;
+}
+
+optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start) {
+	auto columns = CollectAggregateColumns(aggregate);
 	return ResolveOwner(columns, start);
+}
+
+bool ExpressionBinder::BindsAggregateColumn(const FunctionExpression &aggregate, idx_t scope, idx_t depth) {
+	for (auto &colref : CollectAggregateColumns(aggregate)) {
+		auto resolution = ResolveColumn(colref.get(), scope);
+		if (!resolution.found || resolution.depth != scope) {
+			continue;
+		}
+		// the scope reaches the name, which it can still fail to bind, as a field that its column does not have
+		auto &owner = ScopeAt(scope);
+		try {
+			auto bound = resolution.qualified ? owner.BindExpression(*resolution.qualified, depth + scope, false)
+			                                  : owner.BindExpression(colref.get(), depth + scope, false);
+			if (!bound.HasError()) {
+				return true;
+			}
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			if (error.Type() != ExceptionType::BINDER) {
+				throw;
+			}
+		}
+	}
+	return false;
 }
 
 optional_idx ExpressionBinder::ResolveExpressionOwner(const ParsedExpression &expr, idx_t start) {

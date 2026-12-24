@@ -67,7 +67,9 @@ BoundStatement Binder::Bind(PragmaStatement &stmt) {
 		                      stmt.info->name.GetIdentifierName());
 	}
 	if (!bound_info->function.function) {
-		throw BinderException("PRAGMA function does not have a function specified");
+		// the statements it stands for only take its place where a statement is expanded
+		throw BinderException("This statement is run as one or more other statements, which is not supported here "
+		                      "(for example inside EXPLAIN)");
 	}
 
 	BoundStatement result;

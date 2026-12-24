@@ -1,0 +1,52 @@
+# name: test/sql/explain/explain_statement_that_runs_as_others.test
+# description: EXPLAIN of a statement that is run as other statements says so
+# group: [explain]
+
+statement ok
+ATTACH ':memory:' AS src
+
+statement ok
+ATTACH ':memory:' AS dd
+
+statement ok
+CREATE TABLE src.t AS SELECT 42 AS x
+
+# the copy without a mode runs as the copy of the schema and the copy of the data
+statement error
+EXPLAIN COPY FROM DATABASE src TO dd
+----
+Binder Error: This statement is run as one or more other statements, which is not supported here (for example inside EXPLAIN)
+
+statement error
+EXPLAIN ANALYZE COPY FROM DATABASE src TO dd
+----
+Binder Error: This statement is run as one or more other statements, which is not supported here (for example inside EXPLAIN)
+
+# a pragma that runs as a query
+statement error
+EXPLAIN PRAGMA show_tables
+----
+Binder Error: This statement is run as one or more other statements, which is not supported here (for example inside EXPLAIN)
+
+statement error
+EXPLAIN PRAGMA database_size
+----
+Binder Error: This statement is run as one or more other statements, which is not supported here (for example inside EXPLAIN)
+
+# each mode of the copy is a statement of its own
+statement ok
+EXPLAIN COPY FROM DATABASE src TO dd (SCHEMA)
+
+# nothing was copied
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'dd'
+----
+0
+
+statement ok
+COPY FROM DATABASE src TO dd
+
+query I
+SELECT x FROM dd.t
+----
+42

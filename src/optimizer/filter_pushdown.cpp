@@ -105,6 +105,9 @@ vector<unique_ptr<Expression>> FilterPushdown::ExtractFiltersSeparatedFromVolati
 	for (auto &filter : filters) {
 		sides.push_back(JoinSide::GetJoinSide(filter->bindings, left_bindings, right_bindings));
 	}
+	// a cross product and an inner join keep every volatile filter above themselves
+	const bool keeps_volatile_filters = join.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
+	                                    join.Cast<LogicalJoin>().join_type == JoinType::INNER;
 	// a filter that can throw is separated when it goes into an input that some volatile filter does not go into
 	bool separated = false;
 	for (idx_t i = 0; i < filters.size() && !separated; i++) {
@@ -112,7 +115,7 @@ vector<unique_ptr<Expression>> FilterPushdown::ExtractFiltersSeparatedFromVolati
 			continue;
 		}
 		for (idx_t k = 0; k < filters.size() && !separated; k++) {
-			separated = k != i && filters[k]->filter->IsVolatile() && sides[k] != sides[i];
+			separated = k != i && filters[k]->filter->IsVolatile() && (keeps_volatile_filters || sides[k] != sides[i]);
 		}
 	}
 	if (!separated) {

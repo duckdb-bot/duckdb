@@ -34,8 +34,14 @@ EXPLAIN SELECT count(*) FROM numbers LEFT JOIN keys ON true WHERE random() < 2 A
 ----
 logical_opt	<REGEX>:.*random\(\) < 2.0.*Any Join.*s != '5'.*
 
-# a volatile filter and a cast that read the same input go into it together
+# a volatile filter and a cast that read the same input go into it together, where the join lets a volatile filter go below
+query II
+EXPLAIN SELECT count(*) FROM numbers LEFT JOIN keys ON true WHERE random() < length(s) AND s::DOUBLE > 4;
+----
+logical_opt	<REGEX>:.*Any Join.*random\(\) < .*CAST\(s AS DOUBLE\) > 4.0.*
+
+# a cross product keeps a volatile filter above itself
 query II
 EXPLAIN SELECT count(*) FROM numbers, keys WHERE random() < length(s) AND s::DOUBLE > 4;
 ----
-logical_opt	<REGEX>:.*Cross Product.*random\(\) < .*CAST\(s AS DOUBLE\) > 4.0.*
+logical_opt	<REGEX>:.*random\(\) < .*CAST\(s AS DOUBLE\) > 4.0.*Cross Product.*

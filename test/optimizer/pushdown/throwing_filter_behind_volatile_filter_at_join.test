@@ -72,6 +72,22 @@ SELECT count(*) FROM bad LEFT JOIN keys ON true WHERE random() < length(keys.k) 
 ----
 0
 
+# a volatile filter that reads the same input as the cast
+query I
+SELECT count(*) FROM bad, keys WHERE random() < length(s) - 5 AND s::DOUBLE > 0;
+----
+0
+
+query I
+SELECT count(*) FROM bad JOIN keys ON bad.s = keys.k WHERE random() < length(bad.s) - 5 AND s::DOUBLE > 0;
+----
+0
+
+query I
+SELECT count(*) FROM bad LEFT JOIN keys ON true WHERE random() < length(s) - 5 AND s::DOUBLE > 0;
+----
+0
+
 # a filter that is volatile and can throw
 query I
 SELECT count(*) FROM bad, keys WHERE random() < 0 AND (random() + s::DOUBLE) > 0;

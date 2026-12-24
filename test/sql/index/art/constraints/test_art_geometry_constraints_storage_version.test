@@ -1,0 +1,418 @@
+# name: test/sql/index/art/constraints/test_art_geometry_constraints_storage_version.test
+# description: Constraint checks over a GEOMETRY key find the stored key at every storage version
+# group: [constraints]
+
+# Below storage version v1.5.0 an index stores a GEOMETRY key in the form of the former spatial extension.
+# Every check has to look for a key in that form, so v1.0.0 and v1.4.0 answer as v1.5.0 does
+foreach i 0 4 5
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_constraints_1_{i}.db' AS geo_1_{i} (STORAGE_VERSION 'v1.{i}.0')
+
+statement ok
+CREATE TABLE geo_1_{i}.p (i INTEGER, q GEOMETRY PRIMARY KEY)
+
+statement ok
+INSERT INTO geo_1_{i}.p VALUES (2, 'POINT(1 2)'), (3, 'POINT(3 4)'), (4, 'LINESTRING(0 0, 1 1)')
+
+statement ok
+CREATE TABLE geo_1_{i}.c (i INTEGER, q GEOMETRY REFERENCES geo_1_{i}.p (q))
+
+# a row whose key is in the referenced table
+statement ok
+INSERT INTO geo_1_{i}.c VALUES (1, 'POINT(1 2)'), (2, NULL)
+
+# a row whose key is not
+statement error
+INSERT INTO geo_1_{i}.c VALUES (3, 'POINT(9 9)')
+----
+<REGEX>:Constraint Error.*does not exist in the referenced table.*
+
+# a referenced row is not deleted and does not change its key
+statement error
+DELETE FROM geo_1_{i}.p WHERE i = 2
+----
+<REGEX>:Constraint Error.*still referenced by a foreign key.*
+
+statement error
+UPDATE geo_1_{i}.p SET q = 'POINT(8 8)' WHERE i = 2
+----
+<REGEX>:Constraint Error.*still referenced by a foreign key.*
+
+statement ok
+DELETE FROM geo_1_{i}.p WHERE i = 4
+
+# a duplicate key is refused by its statement, not by the commit
+statement error
+INSERT INTO geo_1_{i}.p VALUES (9, 'POINT(3 4)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates primary key constraint.*
+
+statement ok
+BEGIN
+
+statement error
+INSERT INTO geo_1_{i}.p VALUES (9, 'POINT(3 4)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates primary key constraint.*
+
+statement ok
+ROLLBACK
+
+statement error
+UPDATE geo_1_{i}.p SET q = 'POINT(1 2)' WHERE i = 3
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates primary key constraint.*
+
+# rows of one transaction are checked against each other
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO geo_1_{i}.p VALUES (5, 'POINT(5 5)')
+
+statement ok
+INSERT INTO geo_1_{i}.c VALUES (5, 'POINT(5 5)')
+
+statement error
+INSERT INTO geo_1_{i}.p VALUES (6, 'POINT(5 5)')
+----
+<REGEX>:Constraint Error.*PRIMARY KEY or UNIQUE constraint violation.*duplicate key.*
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO geo_1_{i}.p VALUES (5, 'POINT(5 5)')
+
+statement ok
+INSERT INTO geo_1_{i}.c VALUES (5, 'POINT(5 5)')
+
+statement ok
+COMMIT
+
+# a key that the transaction deleted is gone for a new referencing row
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM geo_1_{i}.p WHERE i = 3
+
+statement error
+INSERT INTO geo_1_{i}.c VALUES (8, 'POINT(3 4)')
+----
+<REGEX>:Constraint Error.*does not exist in the referenced table.*
+
+statement ok
+ROLLBACK
+
+# a row is deleted and its key inserted again in one transaction
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM geo_1_{i}.p WHERE i = 3
+
+statement ok
+INSERT INTO geo_1_{i}.p VALUES (3, 'POINT(3 4)')
+
+statement ok
+COMMIT
+
+# a key is set to itself
+statement ok
+UPDATE geo_1_{i}.p SET q = 'POINT(3 4)' WHERE i = 3
+
+# a unique index
+statement ok
+CREATE TABLE geo_1_{i}.u (i INTEGER, q GEOMETRY)
+
+statement ok
+INSERT INTO geo_1_{i}.u VALUES (1, NULL), (2, 'POINT(1 2)'), (3, 'POINT(3 4)')
+
+statement ok
+CREATE UNIQUE INDEX idx_u ON geo_1_{i}.u (q)
+
+statement error
+INSERT INTO geo_1_{i}.u VALUES (9, 'POINT(3 4)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+statement error
+UPDATE geo_1_{i}.u SET q = 'POINT(1 2)' WHERE i = 3
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+statement ok
+INSERT INTO geo_1_{i}.u VALUES (9, NULL), (10, 'POINT(7 8)')
+
+# a unique index over an expression
+statement ok
+CREATE TABLE geo_1_{i}.e (i INTEGER, q GEOMETRY)
+
+statement ok
+INSERT INTO geo_1_{i}.e VALUES (1, NULL), (2, 'POINT(1 2)')
+
+statement ok
+CREATE UNIQUE INDEX idx_e ON geo_1_{i}.e ((coalesce(q, 'POINT(0 0)'::GEOMETRY)))
+
+statement error
+INSERT INTO geo_1_{i}.e VALUES (3, 'POINT(1 2)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+statement error
+INSERT INTO geo_1_{i}.e VALUES (4, 'POINT(0 0)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+statement ok
+INSERT INTO geo_1_{i}.e VALUES (5, 'POINT(4 4)')
+
+# a key of two columns
+statement ok
+CREATE TABLE geo_1_{i}.p2 (i INTEGER, q GEOMETRY, PRIMARY KEY (i, q))
+
+statement ok
+INSERT INTO geo_1_{i}.p2 VALUES (2, 'POINT(1 2)'), (3, 'POINT(3 4)')
+
+statement ok
+CREATE TABLE geo_1_{i}.c2 (i INTEGER, q GEOMETRY, FOREIGN KEY (i, q) REFERENCES geo_1_{i}.p2 (i, q))
+
+statement ok
+INSERT INTO geo_1_{i}.c2 VALUES (2, 'POINT(1 2)')
+
+statement error
+INSERT INTO geo_1_{i}.c2 VALUES (2, 'POINT(3 4)')
+----
+<REGEX>:Constraint Error.*does not exist in the referenced table.*
+
+statement error
+INSERT INTO geo_1_{i}.p2 VALUES (3, 'POINT(3 4)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates primary key constraint.*
+
+statement error
+DELETE FROM geo_1_{i}.p2 WHERE i = 2
+----
+<REGEX>:Constraint Error.*still referenced by a foreign key.*
+
+# upserts
+statement ok
+INSERT INTO geo_1_{i}.p VALUES (9, 'POINT(3 4)') ON CONFLICT DO NOTHING
+
+statement ok
+INSERT INTO geo_1_{i}.p VALUES (9, 'POINT(3 4)') ON CONFLICT (q) DO UPDATE SET i = 99
+
+statement ok
+INSERT OR REPLACE INTO geo_1_{i}.p VALUES (77, 'POINT(3 4)')
+
+statement ok
+INSERT OR IGNORE INTO geo_1_{i}.p VALUES (55, 'POINT(3 4)')
+
+query IT
+SELECT i, q FROM geo_1_{i}.p ORDER BY i
+----
+2	POINT (1 2)
+5	POINT (5 5)
+77	POINT (3 4)
+
+query IT
+SELECT i, q FROM geo_1_{i}.c ORDER BY i
+----
+1	POINT (1 2)
+2	NULL
+5	POINT (5 5)
+
+query IT
+SELECT i, q FROM geo_1_{i}.u ORDER BY i
+----
+1	NULL
+2	POINT (1 2)
+3	POINT (3 4)
+9	NULL
+10	POINT (7 8)
+
+# the checks hold for the indexes read back from the file
+statement ok
+CHECKPOINT geo_1_{i}
+
+statement ok
+DETACH geo_1_{i}
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_constraints_1_{i}.db' AS geo_1_{i}
+
+statement ok
+INSERT INTO geo_1_{i}.c VALUES (6, 'POINT(3 4)')
+
+statement error
+INSERT INTO geo_1_{i}.c VALUES (7, 'POINT(9 9)')
+----
+<REGEX>:Constraint Error.*does not exist in the referenced table.*
+
+statement error
+DELETE FROM geo_1_{i}.p WHERE i = 77
+----
+<REGEX>:Constraint Error.*still referenced by a foreign key.*
+
+statement error
+INSERT INTO geo_1_{i}.p VALUES (7, 'POINT(1 2)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates primary key constraint.*
+
+statement error
+INSERT INTO geo_1_{i}.u VALUES (11, 'POINT(7 8)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+statement ok
+DETACH geo_1_{i}
+
+endloop
+
+# An index keeps the form of its keys when the storage version of the database is raised. The copies of the index
+# that a transaction works on take that form too
+foreach version v1.5.0 v2.1.0
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_constraints_raised_{version}.db' AS raised (STORAGE_VERSION 'v1.4.0')
+
+statement ok
+CREATE TABLE raised.p (i INTEGER, q GEOMETRY PRIMARY KEY)
+
+statement ok
+INSERT INTO raised.p VALUES (2, 'POINT(1 2)'), (3, 'POINT(3 4)'), (4, 'POINT(5 6)')
+
+statement ok
+CREATE TABLE raised.c (i INTEGER, q GEOMETRY REFERENCES raised.p (q))
+
+statement ok
+INSERT INTO raised.c VALUES (1, 'POINT(1 2)')
+
+statement ok
+DETACH raised
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_constraints_raised_{version}.db' AS raised (STORAGE_VERSION '{version}')
+
+query I
+SELECT tags['storage_version'] = '{version}+' FROM duckdb_databases() WHERE database_name = 'raised'
+----
+true
+
+# a row is deleted and its key inserted again in one transaction
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM raised.p WHERE i = 3
+
+statement ok
+INSERT INTO raised.p VALUES (30, 'POINT(3 4)')
+
+statement ok
+COMMIT
+
+# a key is set to itself
+statement ok
+UPDATE raised.p SET q = 'POINT(3 4)' WHERE i = 30
+
+statement ok
+INSERT INTO raised.c VALUES (4, 'POINT(5 6)')
+
+statement error
+INSERT INTO raised.c VALUES (5, 'POINT(9 9)')
+----
+<REGEX>:Constraint Error.*does not exist in the referenced table.*
+
+statement error
+DELETE FROM raised.p WHERE i = 4
+----
+<REGEX>:Constraint Error.*still referenced by a foreign key.*
+
+statement error
+INSERT INTO raised.p VALUES (9, 'POINT(3 4)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates primary key constraint.*
+
+# a key that the transaction deleted is gone for a new referencing row
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM raised.p WHERE i = 30
+
+statement error
+INSERT INTO raised.c VALUES (8, 'POINT(3 4)')
+----
+<REGEX>:Constraint Error.*does not exist in the referenced table.*
+
+statement ok
+ROLLBACK
+
+statement ok
+INSERT OR REPLACE INTO raised.p VALUES (31, 'POINT(3 4)')
+
+statement ok
+INSERT INTO raised.p VALUES (30, 'POINT(3 4)') ON CONFLICT (q) DO UPDATE SET i = excluded.i
+
+# a transaction checks its own rows against each other and against the rows of the table
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO raised.p VALUES (7, 'POINT(7 7)')
+
+statement ok
+INSERT INTO raised.c VALUES (7, 'POINT(7 7)')
+
+statement error
+INSERT INTO raised.p VALUES (8, 'POINT(7 7)')
+----
+<REGEX>:Constraint Error.*PRIMARY KEY or UNIQUE constraint violation.*duplicate key.*
+
+statement ok
+ROLLBACK
+
+query I
+SELECT i FROM raised.p WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+30
+
+query IT
+SELECT i, q FROM raised.p ORDER BY i
+----
+2	POINT (1 2)
+4	POINT (5 6)
+30	POINT (3 4)
+
+statement ok
+CHECKPOINT raised
+
+statement ok
+DETACH raised
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_constraints_raised_{version}.db' AS raised
+
+query I
+SELECT i FROM raised.p WHERE q = 'POINT(3 4)'::GEOMETRY
+----
+30
+
+statement error
+DELETE FROM raised.p WHERE i = 2
+----
+<REGEX>:Constraint Error.*still referenced by a foreign key.*
+
+statement ok
+DELETE FROM raised.p WHERE i = 30
+
+statement ok
+DETACH raised
+
+endloop

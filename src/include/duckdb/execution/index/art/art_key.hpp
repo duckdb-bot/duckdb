@@ -96,7 +96,8 @@ class OwnedARTKey {
 public:
 	static constexpr idx_t INLINE_CAPACITY = 64;
 
-	OwnedARTKey(Allocator &allocator, const Value &value, StorageVersion storage_version);
+	OwnedARTKey(Allocator &allocator, const Value &value, StorageVersion storage_version,
+	            bool zero_m_only_range = false);
 	OwnedARTKey(const OwnedARTKey &) = delete;
 	OwnedARTKey &operator=(const OwnedARTKey &) = delete;
 	OwnedARTKey(OwnedARTKey &&) = delete;

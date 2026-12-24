@@ -76,14 +76,15 @@ static ARTKey EncodeFixedSizeKey(ALLOCATE &&allocate, const Value &value) {
 }
 
 template <class ALLOCATE>
-static ARTKey EncodeValueKey(ALLOCATE &&allocate, const Value &value, StorageVersion storage_version) {
+static ARTKey EncodeValueKey(ALLOCATE &&allocate, const Value &value, StorageVersion storage_version,
+                             const bool zero_m_only_range) {
 	D_ASSERT(!value.IsNull());
 	const auto &type = value.type();
 	if (type.id() == LogicalTypeId::GEOMETRY &&
 	    (storage_version == StorageVersion::INVALID || (storage_version < StorageVersion::V1_5_0))) {
 		// Convert to old-style geometry for older storage versions.
 		string buffer;
-		Geometry::ToSpatialGeometry(value.GetValueUnsafe<string_t>(), buffer);
+		Geometry::ToSpatialGeometry(value.GetValueUnsafe<string_t>(), buffer, zero_m_only_range);
 		return EncodeStringKey(allocate, string_t(buffer));
 	}
 
@@ -183,7 +184,8 @@ idx_t ARTKey::GetMismatchPos(const ARTKey &other, const idx_t start) const {
 // OwnedARTKey
 //===--------------------------------------------------------------------===//
 
-OwnedARTKey::OwnedARTKey(Allocator &allocator, const Value &value, StorageVersion storage_version) {
+OwnedARTKey::OwnedARTKey(Allocator &allocator, const Value &value, StorageVersion storage_version,
+                         const bool zero_m_only_range) {
 	key = EncodeValueKey(
 	    [&](idx_t new_len) -> data_ptr_t {
 		    D_ASSERT(!heap_data.IsSet());
@@ -193,7 +195,7 @@ OwnedARTKey::OwnedARTKey(Allocator &allocator, const Value &value, StorageVersio
 		    heap_data = allocator.Allocate(new_len);
 		    return heap_data.get();
 	    },
-	    value, storage_version);
+	    value, storage_version, zero_m_only_range);
 }
 
 } // namespace duckdb

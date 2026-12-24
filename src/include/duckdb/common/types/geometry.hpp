@@ -563,9 +563,13 @@ public:
 	DUCKDB_API static void FromSpatialGeometry(const Vector &source, Vector &target, idx_t count, idx_t result_offset);
 	DUCKDB_API static void FromSpatialGeometry(const string_t &source, string &target);
 
-	DUCKDB_API static void ToSpatialGeometry(const string_t &source, string_t &target, Vector &vector);
-	DUCKDB_API static void ToSpatialGeometry(const Vector &source, Vector &target, idx_t count);
-	DUCKDB_API static void ToSpatialGeometry(const string_t &source, string &target);
+	//! With zero_m_only_range the bounding box of a value with M and without Z holds zeros in place of its M range,
+	//! which is what the former spatial extension stored
+	DUCKDB_API static void ToSpatialGeometry(const string_t &source, string_t &target, Vector &vector,
+	                                         bool zero_m_only_range = false);
+	DUCKDB_API static void ToSpatialGeometry(const Vector &source, Vector &target, idx_t count,
+	                                         bool zero_m_only_range = false);
+	DUCKDB_API static void ToSpatialGeometry(const string_t &source, string &target, bool zero_m_only_range = false);
 };
 
 } // namespace duckdb

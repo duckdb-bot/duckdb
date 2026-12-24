@@ -522,10 +522,14 @@ TEST_CASE("Allowed directories and paths set before the database starts", "[api]
 		REQUIRE(CHECK_COLUMN(result, 0, {42}));
 		REQUIRE_FAIL(con.Query("SELECT * FROM read_csv('" + other_file + "')"));
 		// they cannot be widened or reset once the database runs, also not through its config
-		REQUIRE_FAIL(con.Query("SET allowed_paths = ['" + other_file + "']"));
-		REQUIRE_FAIL(con.Query("RESET allowed_directories"));
-		for (auto &name : {"allowed_paths", "allowed_directories"}) {
+		for (auto &name : {"allowed_directories", "allowed_paths"}) {
+			REQUIRE_FAIL(con.Query(string("SET ") + name + " = ['" + other_file + "']"));
+			REQUIRE_FAIL(con.Query(string("RESET ") + name));
 			REQUIRE_THROWS_WITH(db_config.SetOptionByName(name, Value::LIST({Value(other_file)})),
+			                    Catch::Contains("when enable_external_access is disabled"));
+			auto option = DBConfig::GetOptionByName(name);
+			REQUIRE(option);
+			REQUIRE_THROWS_WITH(db_config.ResetOption(nullptr, *option),
 			                    Catch::Contains("when enable_external_access is disabled"));
 		}
 		REQUIRE_FAIL(con.Query("SELECT * FROM read_csv('" + other_file + "')"));
@@ -573,7 +577,7 @@ TEST_CASE("An allowed path that cannot be sanitized fails the start of the datab
 	}
 }
 
-TEST_CASE("Allowed directories set before the database starts use its home_directory", "[api]") {
+TEST_CASE("Allowed directories and paths set before the database starts use its home_directory", "[api]") {
 	auto home = TestCreatePath("allowed_before_start_home");
 	auto allowed_directory = TestJoinPath(home, "data");
 	TestCreateDirectory(home);
@@ -581,18 +585,22 @@ TEST_CASE("Allowed directories set before the database starts use its home_direc
 	{
 		DuckDB db(nullptr);
 		Connection con(db);
-		for (auto &file : {TestJoinPath(home, "x.csv"), TestJoinPath(allowed_directory, "x.csv")}) {
+		for (auto &file : {TestJoinPath(home, "x.csv"), TestJoinPath(home, "allowed.csv"),
+		                   TestJoinPath(allowed_directory, "x.csv")}) {
 			REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO '" + file + "'"));
 		}
 	}
 	DBConfig config;
 	config.SetOptionByName("allowed_directories", Value::LIST({Value("~/data")}));
+	config.SetOptionByName("allowed_paths", Value::LIST({Value("~/allowed.csv")}));
 	config.SetOptionByName("home_directory", Value(home));
 	config.SetOptionByName("enable_external_access", Value::BOOLEAN(false));
 	DuckDB db(nullptr, &config);
 	Connection con(db);
-	auto result = con.Query("SELECT * FROM read_csv('~/data/x.csv')");
-	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	for (string file : {"~/data/x.csv", "~/allowed.csv"}) {
+		auto result = con.Query("SELECT * FROM read_csv('" + file + "')");
+		REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	}
 	REQUIRE_FAIL(con.Query("SELECT * FROM read_csv('~/x.csv')"));
 }
 

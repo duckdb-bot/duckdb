@@ -30,3 +30,18 @@ ATTACH 'file://{TEMP_DIR_ABSOLUTE}/dummy.csv'
 query I
 FROM dummy.tbl
 ----
+
+statement ok
+DETACH dummy
+
+statement ok
+ATTACH 'file:{TEMP_DIR_ABSOLUTE}/dummy.csv'
+
+query I
+FROM dummy.tbl
+----
+
+statement error
+ATTACH 'file://{TEMP_DIR_ABSOLUTE}/dummy.csv' AS other
+----
+already attached

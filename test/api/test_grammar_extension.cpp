@@ -2107,7 +2107,7 @@ TEST_CASE("Recovery rules name themselves and stay silent on statements that onl
 	REQUIRE(info["recovery_rule"] == "MisplacedWhereAfterGroupBy");
 
 	// IS in COMMENT ON, JOIN TRANSACTION, a keyword meant as an alias, a comma before ON outside of FROM, a stray
-	// INTO, FILTER after a method call, a word written twice, a misspelled keyword, a doubled closing parenthesis, a
+	// INTO, FILTER after a field access, a word written twice, a misspelled keyword, a doubled closing parenthesis, a
 	// closing parenthesis too many in front of a join condition, a WITH clause without a statement in a CTE, an
 	// incomplete NEAREST clause
 	vector<string> not_covered {"SELECT a FROM t WHERE a IN (1, 2))",
@@ -2116,7 +2116,7 @@ TEST_CASE("Recovery rules name themselves and stay silent on statements that onl
 	                            "SELECT a select FROM t",
 	                            "SELECT a FROM t ORDER BY a, b ON",
 	                            "SELECT * INTO FROM t",
-	                            "SELECT (NULL).coalesce(5) FILTER (WHERE true)",
+	                            "SELECT (a).b FILTER (WHERE true) FROM t",
 	                            "CREATE TABLE IF IF NOT EXISTS t3(a INTEGER)",
 	                            "SELECT * FROM t WHERE a = 1 ORDR",
 	                            "SELECT * FROM t JOIN t AS u) ON t.a = u.a",

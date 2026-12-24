@@ -1,0 +1,73 @@
+# name: test/sql/index/create_index_option_negative_zero.test
+# description: A negative zero index option is printed as a number that the option grammar reads
+# group: [index]
+
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+CREATE TABLE source.t (s INTEGER);
+
+statement ok
+INSERT INTO source.t VALUES (7), (8);
+
+statement ok
+CREATE INDEX i ON source.t(s) WITH (o = -0e0);
+
+query I
+SELECT sql FROM duckdb_indexes() WHERE database_name = 'source';
+----
+CREATE INDEX i ON t(s) WITH (o = -0e0 );
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/index_option_negative_zero';
+
+# the exported statement creates the index again, and the zero keeps its sign
+statement ok
+ATTACH ':memory:' AS target;
+
+statement ok
+USE target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/index_option_negative_zero';
+
+query I
+SELECT sql FROM duckdb_indexes() WHERE database_name = 'target';
+----
+CREATE INDEX i ON t(s) WITH (o = -0e0 );
+
+query I
+SELECT s FROM target.t ORDER BY s;
+----
+7
+8
+
+# the statement passes the verification that prints it and parses the text
+statement ok
+SET debug_verify_statement = 'reparse_statement';
+
+statement ok
+CREATE INDEX j ON target.t(s) WITH (o = -0.0e0);
+
+# a decimal zero has no sign to keep
+statement ok
+CREATE INDEX k ON target.t(s) WITH (o = -0.0);
+
+query I
+SELECT sql FROM duckdb_indexes() WHERE database_name = 'target' AND index_name IN ('j', 'k') ORDER BY index_name;
+----
+CREATE INDEX j ON t(s) WITH (o = -0e0 );
+CREATE INDEX k ON t(s) WITH (o = 0.0 );
+
+# the options around it keep their separators, in whatever order the options are printed
+statement ok
+CREATE INDEX m ON target.t(s) WITH (a = -0e0, b = 1, c = -0e0, d);
+
+query I
+SELECT unnest(string_split(regexp_extract(sql, 'WITH \((.*) \)', 1), ', ')) AS opt FROM duckdb_indexes() WHERE database_name = 'target' AND index_name = 'm' ORDER BY opt;
+----
+a = -0e0
+b = 1
+c = -0e0
+d

@@ -217,7 +217,9 @@ unique_ptr<MultiFileList> FileSystem::Glob(const string &path, const FileGlobInp
 		auto &config = context.GetDatabase().config;
 		return !IsRemoteFile(location) && config.CanAccessFile(context, location, FileType::FILE_TYPE_REGULAR);
 	};
-	bool any_allowed = !HasGlob(expanded_path) && can_access_location(expanded_path);
+	// the working directory is not globbed, but it can hold a file or a pipe with the glob characters in its name
+	bool any_allowed = can_access_location(expanded_path) &&
+	                   (!HasGlob(expanded_path) || FileExists(expanded_path) || IsPipe(expanded_path));
 	for (idx_t i = 0; i < search_paths.size() && !any_allowed; i++) {
 		auto location = JoinPath(ExpandPath(search_paths[i]), expanded_path);
 		any_allowed = can_access_location(location);

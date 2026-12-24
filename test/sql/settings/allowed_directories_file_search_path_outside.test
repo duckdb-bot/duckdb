@@ -34,6 +34,19 @@ SELECT * FROM 'data/csv/glob/f_1.csv'
 2	eve	eve@email.com
 3r	bob	NULL
 
+# so is a name that has glob characters in it, after the glob finds nothing to list
+query III
+SELECT * FROM 'data/csv/[avalon]_daily-avg.csv'
+----
+1	2	3
+3	4	5
+4	5	6
+
+statement error
+SELECT * FROM 'data/csv/[avxalon]_daily-avg.csv'
+----
+Cannot access file "data/csv/[avxalon]_daily-avg.csv"
+
 # a name found in the working directory does not look at the search path
 statement ok
 SET file_search_path = 'file://invalid-local-authority/unused'

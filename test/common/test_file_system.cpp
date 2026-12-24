@@ -967,6 +967,23 @@ TEST_CASE("A search path root is listed in the form allowed_directories checked"
 #endif
 }
 
+#ifdef TEST_HAVE_SYMLINK
+TEST_CASE("A pipe with glob characters in its name is found without an allowed search path", "[file_system]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto directory = LocalTestDirectoryPath();
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET allowed_directories = [%s]", SQLString(directory))));
+	REQUIRE_NO_FAIL(con.Query("SET file_search_path = '..'"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_external_access = false"));
+
+	auto path = directory + "/pipe[1].csv";
+	REQUIRE(mkfifo(path.c_str(), 0600) == 0);
+	auto result = con.Query(StringUtil::Format("SELECT file FROM glob(%s)", SQLString(path)));
+	unlink(path.c_str());
+	REQUIRE(CHECK_COLUMN(result, 0, {path}));
+}
+#endif
+
 TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 	auto &fs = TestLocalFileSystem();
 

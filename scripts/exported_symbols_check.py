@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 
@@ -61,6 +62,14 @@ def find_culprits(defined_symbols: list[str], undefined_symbols: list[str]) -> l
     ]
 
 
+# nm prints a C symbol as its name alone and a C++ function with its parameters
+CXX_FUNCTION_WITH_C_API_NAME = re.compile(r'duckdb_\w+(\[abi:\w+\])*\(')
+
+
+def find_cxx_functions_with_c_api_names(defined_symbols: list[str]) -> list[str]:
+    return [symbol for symbol in defined_symbols if CXX_FUNCTION_WITH_C_API_NAME.match(symbol)]
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2 or not os.path.isfile(argv[1]):
         print("Usage: [libduckdb dynamic library file, release build]")
@@ -70,14 +79,19 @@ def main(argv: list[str]) -> int:
     defined_symbols = get_symbols(library, '--defined-only')
     undefined_symbols = get_symbols(library, '--undefined-only')
     culprits = find_culprits(defined_symbols, undefined_symbols)
+    cxx_functions = find_cxx_functions_with_c_api_names(defined_symbols)
 
     if culprits:
         print("Found leaked symbols. Either white-list above or change visibility:")
         for symbol in culprits:
             print(symbol)
-        return 1
 
-    return 0
+    if cxx_functions:
+        print("Found C++ functions with a C API name. Declare them in the C API or give them internal linkage:")
+        for symbol in cxx_functions:
+            print(symbol)
+
+    return 1 if culprits or cxx_functions else 0
 
 
 if __name__ == '__main__':

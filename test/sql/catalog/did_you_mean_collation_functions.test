@@ -1,0 +1,84 @@
+# name: test/sql/catalog/did_you_mean_collation_functions.test
+# description: The functions behind collations and encodings are only suggested to a call that names their schema
+# group: [catalog]
+
+# a call that has the name of a collation is offered a function that is in scope
+statement error
+SELECT nocase('a');
+----
+<REGEX>:.*Did you mean "[a-z_0-9]+"\?.*
+
+statement ok
+CREATE SCHEMA sx;
+
+# a schema without functions is offered a function of another schema, not a collation or an encoding
+statement error
+SELECT sx.nocas('a');
+----
+<REGEX>:.*Did you mean "main\.[a-z_0-9]+"\?.*
+
+statement error
+SELECT sx.latin('a');
+----
+<REGEX>:.*Did you mean "main\.[a-z_0-9]+"\?.*
+
+# a call that names the schema of the collations or of the encodings is told where they are
+statement error
+SELECT collations.nocase('a');
+----
+Did you mean "system.collations.nocase"?
+
+statement error
+SELECT collations.nocas('a');
+----
+Did you mean "system.collations.nocase"?
+
+statement error
+SELECT encodings.latin('a');
+----
+Did you mean "system.encodings.latin-1"?
+
+# a function of a schema of the user is suggested as before, also when the schema has one of those names
+statement ok
+CREATE SCHEMA collations;
+
+statement ok
+CREATE MACRO collations.my_own_function(a) AS a;
+
+statement error
+SELECT my_own_functio(1);
+----
+Did you mean "collations.my_own_function"?
+
+statement ok
+CREATE MACRO sx.nocase(a) AS a;
+
+statement error
+SELECT nocase('a');
+----
+Did you mean "sx.nocase"?
+
+# with their schema in the search path these functions are suggested like the functions of any searched schema
+statement ok
+SET search_path = 'system.collations';
+
+statement error
+SELECT nocas('a');
+----
+Did you mean "nocase"?
+
+statement ok
+SET catalog_error_max_schemas = 0;
+
+statement error
+SELECT nocas('a');
+----
+Did you mean "nocase"?
+
+statement ok
+SET search_path = 'system.encodings';
+
+statement error
+SELECT latin('a');
+----
+Did you mean "latin-1"?

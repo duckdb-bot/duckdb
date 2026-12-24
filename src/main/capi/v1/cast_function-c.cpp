@@ -3,6 +3,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/main/capi/capi_cast_result.hpp"
 #include "duckdb/main/capi/capi_internal.hpp"
 
 namespace duckdb {
@@ -56,6 +57,10 @@ struct CCastFunctionData final : public BoundCastData {
 
 static bool CAPICastFunction(Vector &input, Vector &output, idx_t count, CastParameters &parameters) {
 	PrepareCAPIVector(output);
+	if (parameters.error_message) {
+		// a try cast keeps the rows as the callback leaves them, so the rows it does not write hold zero values
+		CAPICastResult::ZeroInitialize(nullptr, output, count, false);
+	}
 	const auto is_const = input.GetVectorType() == VectorType::CONSTANT_VECTOR;
 	input.Flatten();
 	PrepareCAPIVector(input);

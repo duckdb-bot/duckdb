@@ -228,6 +228,9 @@ void MatchRecognizeRejectNestedStep(const ParsedExpression &inner, const string 
 void MatchRecognizeRejectNavigationInAggregate(const ParsedExpression &argument, const string &function_name);
 //! CLASSIFIER(), with or without a variable in front of it, anywhere in the expression
 bool MatchRecognizeContainsClassifier(const ParsedExpression &expr);
+//! A navigation, CLASSIFIER() and MATCH_NUMBER() are no aggregates, so DISTINCT, FILTER and ORDER BY on one are
+//! refused. Called where such a call is taken by its name, since what is written on it is dropped there
+void MatchRecognizeRejectAggregateModifiers(const ParsedExpression &expr);
 
 //! Whether a name is a pattern variable. The two clauses hold their symbols differently, so which
 //! names are theirs is the caller's to say.

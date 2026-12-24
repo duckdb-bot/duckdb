@@ -308,6 +308,8 @@ unique_ptr<Expression> ExpressionBinder::Bind(const ParsedExpression &expr, opti
 			throw ParameterNotResolvedException();
 		}
 	}
+	// casts are bound without the binder, so a cast that reads a setting such as TimeZone is found here
+	binder.CheckRequiresRebind(*result);
 	if (result_type) {
 		*result_type = result->GetReturnType();
 	}

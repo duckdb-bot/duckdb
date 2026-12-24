@@ -350,8 +350,9 @@ functions:
       function defaults to `FUNCTION_PROPERTY_STABILITY_VOLATILE`. Declaring
       `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` promises that repeated executions with the same bound data
       and input rows return equivalent rows within one query and have no observable side effects, which allows the
-      optimizer to share identical scans. `FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET` makes an alias of a single-column
-      call name its column, as for PostgreSQL's set-returning functions such as `generate_series`.
+      optimizer to share identical scans. A prepared statement that calls such a function is bound again at every
+      execution, so its bind callback can depend on settings. `FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET` makes an alias
+      of a single-column call name its column, as for PostgreSQL's set-returning functions such as `generate_series`.
     parameters:
       function:
         type: table_function

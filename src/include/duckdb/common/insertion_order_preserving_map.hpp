@@ -125,6 +125,17 @@ public:
 		map.push_back(std::move(value));
 	}
 
+	//! Inserts the entry in front of the existing entries
+	void insert_front(const KEY &key, V &&value) { // NOLINT: match stl API
+		if (contains(key)) {
+			return;
+		}
+		for (auto &kv : map_idx) {
+			kv.second++;
+		}
+		map.insert(map.begin(), make_pair(key, std::move(value)));
+		map_idx[key] = 0;
+	}
 	void erase(typename VECTOR_TYPE::iterator it) { // NOLINT: match stl API
 		auto key = it->first;
 		auto idx = map_idx[key];

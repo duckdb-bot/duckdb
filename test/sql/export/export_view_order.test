@@ -2,7 +2,7 @@
 # description: EXPORT DATABASE writes views and macros after the views and macros they read
 # group: [export]
 
-load {TEST_DIR}/export_view_order.db
+load {TEST_DIR}/export_view_order.db readwrite v2.0.0
 
 # what views and macros read is only recorded until the database restarts, a checkpoint keeps the order it gives
 require skip_reload

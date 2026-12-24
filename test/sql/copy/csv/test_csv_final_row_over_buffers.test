@@ -305,32 +305,30 @@ SELECT * FROM read_csv('{DATA_DIR}/csv/final_row_unterminated_quote.csv', header
 ----
 Original Line: "xxxxxxxx
 
-# without strict mode, an open quote in the last row is read as a value
+# with unterminated_quote = 'value', an open quote in the last row is read as a value
 foreach parallel true false
 
 query II
-SELECT count(*), count(b) FROM read_csv('{DATA_DIR}/csv/final_row_open_quote.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode = false, null_padding = true, buffer_size = 40, parallel = {parallel})
+SELECT count(*), count(b) FROM read_csv('{DATA_DIR}/csv/final_row_open_quote.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, unterminated_quote = 'value', null_padding = true, buffer_size = 40, parallel = {parallel})
 ----
 3	2
 
 statement error
-SELECT count(*) FROM read_csv('{DATA_DIR}/csv/final_row_open_quote.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode = false, null_padding = true, buffer_size = 16, parallel = {parallel})
+SELECT count(*) FROM read_csv('{DATA_DIR}/csv/final_row_open_quote.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, unterminated_quote = 'value', null_padding = true, buffer_size = 16, parallel = {parallel})
 ----
 Maximum line size of 16 bytes exceeded
 
 endloop
 
-# with strict mode, the open quote is not read as a value
+# by default, the open quote is not read as a value
+foreach parallel true false
+
 statement error
-SELECT a, b FROM read_csv('{DATA_DIR}/csv/final_row_open_quote.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode = true, null_padding = true, buffer_size = 40)
+SELECT a, b FROM read_csv('{DATA_DIR}/csv/final_row_open_quote.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, null_padding = true, buffer_size = 40, parallel = {parallel})
 ----
 unterminated quote
 
-# FIXME: a single-threaded scan drops this row without an error, it should report the unterminated quote as well
-query I
-SELECT count(*) FILTER (WHERE a LIKE '%x%') FROM read_csv('{DATA_DIR}/csv/final_row_open_quote.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode = true, null_padding = true, buffer_size = 40, parallel = false)
-----
-0
+endloop
 
 # a line of spaces and a comment over a buffer end is a comment
 statement ok
@@ -408,14 +406,14 @@ DROP TABLE reject_scans;
 
 endloop
 
-# read sequentially, an open last quote that fills the last buffer is read as a value outside strict mode
+# read sequentially, an open last quote that fills the last buffer is read as a value with unterminated_quote = 'value'
 statement ok
 COPY (SELECT l FROM (VALUES (0, repeat('a', 15)), (1, '"' || repeat('x', 14))) t(i, l) ORDER BY i) TO '{TEST_DIR}/full_last_buffer.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
 foreach parallel true false
 
 query II
-SELECT count(*), trim(max(a), chr(10)) FROM read_csv('{TEST_DIR}/full_last_buffer.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR'}, encoding = 'latin-1', strict_mode = false, buffer_size = 16, parallel = {parallel})
+SELECT count(*), trim(max(a), chr(10)) FROM read_csv('{TEST_DIR}/full_last_buffer.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR'}, encoding = 'latin-1', unterminated_quote = 'value', buffer_size = 16, parallel = {parallel})
 ----
 1	xxxxxxxxxxxxxx
 

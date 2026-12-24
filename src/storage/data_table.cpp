@@ -1276,7 +1276,7 @@ void DataTable::LocalWALAppend(DuckTableEntry &table, ClientContext &context, Da
                                const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
 	LocalAppendState append_state;
 	auto &storage = table.GetStorage();
-	// the replayed rows were checked when they were first written, also against an index without stored data
+	// the replayed rows were committed before, so they are not refused for an index without stored data
 	storage.InitializeLocalAppendInternal(append_state, table, context, bound_constraints);
 
 	storage.LocalAppend(append_state, table, context, chunk, true);

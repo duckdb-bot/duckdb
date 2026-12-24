@@ -109,6 +109,60 @@ Duplicate key "id: id10, date: 2020-01-11"
 statement ok
 DETACH db113;
 
+# DuckDB 1.1.3 changed the table of a copy of the file and left this WAL: two inserts, an update of an indexed column
+# and one of another column, and two deletes. They are replayed without the index, and a checkpoint can write them
+unzip data/storage/index_without_data_v1_1_3.db.gz {TEST_DIR}/index_without_data_wal.db
+
+unzip data/storage/index_without_data_v1_1_3.db.wal.gz {TEST_DIR}/index_without_data_wal.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/index_without_data_wal.db' AS db113_wal;
+
+statement error
+INSERT INTO db113_wal.test VALUES ('id22', DATE '2020-02-03', 22);
+----
+Cannot modify table "test", because the database file holds no data for its index "idx_id_date"
+
+statement ok
+CHECKPOINT db113_wal;
+
+statement ok
+DETACH db113_wal;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/index_without_data_wal.db.wal');
+----
+0
+
+statement ok
+ATTACH '{TEST_DIR}/index_without_data_wal.db' AS db113_wal;
+
+query II
+SELECT count(*), sum(value) FROM db113_wal.test;
+----
+10	158
+
+query II
+SELECT id, value FROM db113_wal.test WHERE id IN ('id3', 'id4', 'id4b', 'id5', 'id20', 'id21') ORDER BY id;
+----
+id21	21
+id3	100
+id4b	4
+
+statement ok
+DROP INDEX db113_wal.idx_id_date;
+
+statement ok
+CREATE UNIQUE INDEX idx_id_date ON db113_wal.test (id, date);
+
+statement error
+INSERT INTO db113_wal.test VALUES ('id21', DATE '2020-02-02', 22);
+----
+Duplicate key "id: id21, date: 2020-02-02"
+
+statement ok
+DETACH db113_wal;
+
 # a transaction that dropped the index can modify the table before it commits, also with an insert that writes row
 # groups before the commit
 unzip data/storage/index_without_data_v1_1_3.db.gz {TEST_DIR}/index_without_data_transaction.db

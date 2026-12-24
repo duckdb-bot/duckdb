@@ -24,12 +24,18 @@ protected:
 	BindResult BindLambdaReference(const LambdaRefExpression &expr, idx_t depth);
 	BindResult BindColumnReference(const ColumnRefExpression &expr, idx_t depth);
 	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false) override;
+	BindResult BindLambdaFunction(const FunctionExpression &expr, ScalarFunctionCatalogEntry &function,
+	                              idx_t depth) override;
 
 	string UnsupportedAggregateMessage() override;
 
 private:
 	TableCatalogEntry &table;
 	vector<LogicalIndex> &bound_columns;
+	//! The table index of the columns of the table that are bound inside a lambda body
+	TableIndex table_index;
+	//! Whether the next column reference follows the name of the table
+	bool table_qualified = false;
 };
 
 } // namespace duckdb

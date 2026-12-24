@@ -2,14 +2,18 @@
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/table_binding.hpp"
 
 namespace duckdb {
 
 AlterBinder::AlterBinder(Binder &binder, ClientContext &context, TableCatalogEntry &table,
                          vector<LogicalIndex> &bound_columns, LogicalType target_type)
-    : ExpressionBinder(binder, context), table(table), bound_columns(bound_columns) {
+    : ExpressionBinder(binder, context), table(table), bound_columns(bound_columns),
+      table_index(binder.GenerateTableIndex()) {
 	this->target_type = std::move(target_type);
 }
 
@@ -32,27 +36,42 @@ BindResult AlterBinder::BindExpression(const ParsedExpression &expr, idx_t depth
 	}
 }
 
+BindResult AlterBinder::BindLambdaFunction(const FunctionExpression &expr, ScalarFunctionCatalogEntry &function,
+                                           idx_t depth) {
+	auto result = ExpressionBinder::BindLambdaFunction(expr, function, depth);
+	if (!result.HasError() && !lambda_bindings) {
+		// The columns that the outermost lambda captured are read from the table again
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    result.expression, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &child) {
+			    D_ASSERT(column.Binding().table_index == table_index);
+			    child = make_uniq<BoundReferenceExpression>(column.GetAlias(), column.GetReturnType(),
+			                                                column.Binding().column_index.GetIndex());
+		    });
+	}
+	return result;
+}
+
 string AlterBinder::UnsupportedAggregateMessage() {
 	return "aggregate functions are not allowed in alter statement";
 }
 
 BindResult AlterBinder::BindColumnReference(const ColumnRefExpression &col_ref, idx_t depth) {
+	const bool is_table_column = table_qualified;
+	table_qualified = false;
 	if (col_ref.IsQualified()) {
 		// the first name (after the table name) is bound on its own, the remaining names are struct fields:
 		// a field of a lambda parameter is not a captured column
+		// A name after the name of the table is a column of the table, also when a lambda parameter has that name
+		table_qualified = col_ref.ColumnNames()[0] == table.name;
 		return BindQualifiedColumnName(col_ref, table.name);
 	}
 
-	// Try binding as a lambda parameter.
-	auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
-	if (lambda_ref) {
-		return BindLambdaReference(lambda_ref->Cast<LambdaRefExpression>(), depth);
-	}
-
-	if (lambda_bindings && !lambda_bindings->empty()) {
-		// FIXME: the columns are bound as references into the scanned chunk, which a lambda cannot capture
-		throw NotImplementedException(
-		    "Lambda functions that capture a column of the table are currently not supported in alter statement");
+	if (!is_table_column) {
+		// Try binding as a lambda parameter.
+		auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
+		if (lambda_ref) {
+			return BindLambdaReference(lambda_ref->Cast<LambdaRefExpression>(), depth);
+		}
 	}
 
 	auto col_name = col_ref.ColumnNames()[0];
@@ -65,7 +84,13 @@ BindResult AlterBinder::BindColumnReference(const ColumnRefExpression &col_ref, 
 		throw BinderException("Using generated columns in alter statement not supported");
 	}
 	bound_columns.push_back(idx);
-	return BindResult(make_uniq<BoundReferenceExpression>(table.GetColumn(idx).Type(), bound_columns.size() - 1));
+	const auto index = bound_columns.size() - 1;
+	if (lambda_bindings) {
+		// A lambda captures a column reference and reads it from its own input
+		return BindResult(make_uniq<BoundColumnRefExpression>(col_name, table.GetColumn(idx).Type(),
+		                                                      ColumnBinding(table_index, ProjectionIndex(index))));
+	}
+	return BindResult(make_uniq<BoundReferenceExpression>(table.GetColumn(idx).Type(), index));
 }
 
 } // namespace duckdb

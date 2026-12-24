@@ -1,0 +1,318 @@
+# name: test/optimizer/pushdown/volatile_filter_behind_guard.test
+# description: A filter that is volatile or can throw stays behind the comparisons that were written before it
+# group: [pushdown]
+
+statement ok
+CREATE TABLE src AS SELECT i, CASE WHEN i < 50 THEN 'a' ELSE 'b' END AS part FROM range(100) t(i);
+
+statement ok
+CREATE MACRO last_value_of(name) AS (SELECT last_value FROM duckdb_sequences() WHERE sequence_name = name);
+
+# the comparison removes its rows before nextval is called for them
+statement ok
+CREATE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM range(100) t(i) WHERE i >= 50 AND nextval('seq') <= 50;
+----
+50
+
+query I
+SELECT last_value_of('seq');
+----
+50
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM range(100) t(i) WHERE i >= 50 AND nextval('seq') BETWEEN 1 AND 50;
+----
+50
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM range(100) t(i) WHERE i < 50 AND nextval('seq') % 2 = 1;
+----
+25
+
+query I
+SELECT last_value_of('seq');
+----
+50
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM range(100) t(i) WHERE i >= 50 AND nextval('seq') <= i;
+----
+50
+
+query I
+SELECT last_value_of('seq');
+----
+50
+
+# above a LIMIT, a materialized CTE that is read twice, and an aggregate
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM (SELECT i, part FROM src LIMIT 100) WHERE part = 'a' AND nextval('seq') % 2 = 1;
+----
+25
+
+query I
+SELECT last_value_of('seq');
+----
+50
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query II
+WITH x AS MATERIALIZED (SELECT i, part FROM src)
+SELECT (SELECT count(*) FROM x WHERE part = 'a' AND nextval('seq') % 2 = 1), (SELECT count(*) FROM x);
+----
+25	100
+
+query I
+SELECT last_value_of('seq');
+----
+50
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*)
+FROM (SELECT i % 10 AS g, count(*) AS c FROM src GROUP BY ALL HAVING count(*) = 5 AND nextval('seq') > 0);
+----
+0
+
+query I
+SELECT last_value_of('seq');
+----
+NULL
+
+# over a table, where the comparison is no filter of the scan
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM src WHERE abs(i) >= 50 AND nextval('seq') <= 50;
+----
+50
+
+query I
+SELECT last_value_of('seq');
+----
+50
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM src WHERE i + length(part) >= 51 AND nextval('seq') <= 50;
+----
+50
+
+query I
+SELECT last_value_of('seq');
+----
+50
+
+# a sequence that would run out without the comparison, and a cast that would fail
+statement ok
+CREATE SEQUENCE bounded MAXVALUE 50;
+
+query I
+SELECT count(*) FROM range(100) t(i) WHERE i >= 50 AND nextval('bounded') > 0;
+----
+50
+
+query I
+SELECT count(*) FROM range(5) t(i) WHERE i > 100 AND CAST('x' || i AS INTEGER) IS NOT NULL;
+----
+0
+
+# a comparison of the same column behind the call does not join the one in front of it
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM range(100) t(i) WHERE i >= 50 AND nextval('seq') <= 50 AND i <= 60;
+----
+11
+
+query I
+SELECT last_value_of('seq');
+----
+50
+
+# a filter of a subquery runs before the filter of the query around it
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM (SELECT i FROM range(100) t(i) WHERE nextval('seq') <= 50) WHERE i >= 50;
+----
+0
+
+query I
+SELECT last_value_of('seq');
+----
+100
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM (SELECT i FROM range(100) t(i) WHERE i >= 10 AND nextval('seq') <= 50) WHERE i >= 50;
+----
+10
+
+query I
+SELECT last_value_of('seq');
+----
+90
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM (SELECT i FROM range(100) t(i) WHERE i >= 50) WHERE nextval('seq') <= 50;
+----
+50
+
+query I
+SELECT last_value_of('seq');
+----
+50
+
+statement error
+SELECT count(*) FROM (SELECT i FROM range(5) t(i) WHERE CAST('x' || i AS INTEGER) IS NOT NULL) WHERE i > 100;
+----
+<REGEX>:Conversion Error.*Could not convert string 'x0' to INT32.*
+
+# a bound that is inferred from the comparisons behind the call stays behind it
+statement ok
+CREATE TABLE pairs (a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO pairs VALUES (0, 0), (1, 1), (2, 2);
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM (SELECT * FROM pairs LIMIT 3) WHERE a >= 0 AND nextval('seq') <= 2 AND a >= b AND b >= 1;
+----
+1
+
+query I
+SELECT last_value_of('seq');
+----
+3
+
+# a comparison of two columns stays in front of the call when a bound for one of them follows the call
+statement ok
+CREATE TABLE crossed AS
+SELECT i AS a, 9 - i AS b, CASE WHEN i < 2 THEN 'bad' WHEN i < 4 THEN '0' ELSE '1' || i END AS s
+FROM range(10) t(i);
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM (SELECT * FROM crossed LIMIT 10) WHERE b >= a AND nextval('seq') > 0 AND a >= 2;
+----
+3
+
+query I
+SELECT last_value_of('seq');
+----
+5
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*)
+FROM (SELECT * FROM crossed LIMIT 10)
+WHERE a >= 2 AND CAST(s AS INTEGER) >= b AND nextval('seq') <= 2 AND b >= 1;
+----
+2
+
+query I
+SELECT last_value_of('seq');
+----
+6
+
+# a second call that compares the column of the first comparison stays behind the comparison between the calls
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+statement ok
+CREATE SEQUENCE other;
+
+query I
+SELECT count(*) FROM range(10) t(i) WHERE i >= 1 AND nextval('seq') > 0 AND i % 2 = 0 AND i >= nextval('other') + 3;
+----
+2
+
+query II
+SELECT last_value_of('seq'), last_value_of('other');
+----
+9	4
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+statement ok
+CREATE OR REPLACE SEQUENCE other;
+
+query I
+SELECT count(*)
+FROM range(100) t(i)
+WHERE i >= 10 AND nextval('seq') > 0 AND i % 10 >= 5 AND i >= nextval('other') AND i % 10 <= 7;
+----
+27
+
+query II
+SELECT last_value_of('seq'), last_value_of('other');
+----
+90	45
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+statement ok
+CREATE SEQUENCE short MAXVALUE 4;
+
+query I
+SELECT count(*) FROM range(10) t(i) WHERE i >= 1 AND nextval('seq') > 0 AND i % 2 = 0 AND i >= nextval('short');
+----
+4
+
+# a filter that is written before the comparison still sees every row
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(*) FROM range(100) t(i) WHERE nextval('seq') <= 50 AND i >= 50;
+----
+0
+
+query I
+SELECT last_value_of('seq');
+----
+100
+
+statement error
+SELECT count(*) FROM range(5) t(i) WHERE CAST('x' || i AS INTEGER) IS NOT NULL AND i > 100;
+----
+<REGEX>:Conversion Error.*Could not convert string 'x0' to INT32.*

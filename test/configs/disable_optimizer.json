@@ -17,6 +17,12 @@
       ]
     },
     {
+      "reason": "Checks a bound that the optimizer infers from the filters of a subquery and of the query around it.",
+      "paths": [
+        "test/optimizer/pushdown/nested_filter_inferred_bound.test"
+      ]
+    },
+    {
       "reason": "Relies on the optimizer folding a BETWEEN on a constant NULL input before its bounds overflow.",
       "paths": [
         "test/optimizer/between_null_input.test"

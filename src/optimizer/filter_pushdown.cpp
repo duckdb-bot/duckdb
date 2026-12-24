@@ -185,17 +185,27 @@ FilterResult FilterPushdown::AddFilter(unique_ptr<Expression> expr) {
 	return combiner.AddConjuncts(std::move(expr));
 }
 
-void FilterPushdown::GenerateFilters() {
+void FilterPushdown::GenerateFilters(bool keep_generation_order) {
 	if (!filters.empty()) {
 		D_ASSERT(!combiner.HasFilters());
 		return;
 	}
-	combiner.GenerateFilters([&](unique_ptr<Expression> filter) {
+	combiner.GenerateFiltersWithOrder([&](unique_ptr<Expression> filter, idx_t order) {
 		auto f = make_uniq<Filter>();
 		f->filter = std::move(filter);
 		f->ExtractBindings();
+		f->order = order;
 		filters.push_back(std::move(f));
 	});
+	if (!keep_generation_order) {
+		SortFiltersByOrder();
+	}
+}
+
+void FilterPushdown::SortFiltersByOrder() {
+	std::stable_sort(
+	    filters.begin(), filters.end(),
+	    [](const unique_ptr<Filter> &left, const unique_ptr<Filter> &right) { return left->order < right->order; });
 }
 
 unique_ptr<LogicalOperator> FilterPushdown::AddLogicalFilter(unique_ptr<LogicalOperator> op,

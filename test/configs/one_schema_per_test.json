@@ -1,6 +1,6 @@
 {
   "description": "Run with verification enabled (suitable for debug builds).",
-  "on_init": "ATTACH '{TEST_DIR}/unittester_mashup.db' as ____db (STORAGE_VERSION 'v1.4.0'); DROP SCHEMA IF EXISTS ____db.\"{BASE_TEST_NAME}\" CASCADE; CREATE SCHEMA ____db.\"{BASE_TEST_NAME}\";",
+  "on_init": "ATTACH '{TEST_DIR}/unittester_mashup.db' as ____db (STORAGE_VERSION 'latest'); DROP SCHEMA IF EXISTS ____db.\"{BASE_TEST_NAME}\" CASCADE; CREATE SCHEMA ____db.\"{BASE_TEST_NAME}\";",
   "on_new_connection": "USE ____db.\"{BASE_TEST_NAME}\";",
   "on_load": "skip",
   "skip_compiled": "true",
@@ -38,7 +38,64 @@
         "test/fuzzer/sqlsmith/current_schemas_null.test",
         "test/sql/attach/attach_issue_7660.test",
         "test/sql/attach/attach_issue7711.test",
-        "test/sql/attach/attach_table_constraints.test"
+        "test/sql/attach/attach_table_constraints.test",
+        "test/optimizer/filter_pullup_hidden_constraints.test",
+        "test/optimizer/filter_pullup_hidden_expressions.test",
+        "test/optimizer/filter_pullup_key_constraints.test",
+        "test/optimizer/filter_pullup_projected_predicates.test",
+        "test/optimizer/join_to_semi_join_right_semi.test",
+        "test/optimizer/joins/greedy_input_join_order.test",
+        "test/optimizer/partial_aggregate_pushdown.test",
+        "test/optimizer/pushdown/cte_domain_join_filter.test",
+        "test/optimizer/pushdown/filter_projection_map.test",
+        "test/optimizer/pushdown/join_filter_pushdown_right_anti.test",
+        "test/optimizer/recursive_cte_build_cost.test",
+        "test/sql/catalog/nested_schema/drop_nested_schema.test",
+        "test/sql/catalog/nested_schema/nested_export.test",
+        "test/sql/catalog/nested_schema/nested_table.test",
+        "test/sql/catalog/nested_schema/nested_table_columnref.test",
+        "test/sql/catalog/system_functions/system_catalog_unpruned_functions.test",
+        "test/sql/catalog/view/secure_view.test",
+        "test/sql/collate/collated_type_rendering.test",
+        "test/sql/constraints/foreignkey/fk_self_reference_tostring.test",
+        "test/sql/constraints/test_named_column_constraints.test",
+        "test/sql/cte/materialized/cte_runtime_filter_modes.test",
+        "test/sql/cte/materialized/cte_runtime_filter_sibling_dependencies.test",
+        "test/sql/error/test_has_error_expression.test",
+        "test/sql/export/export_exhausted_sequence.test",
+        "test/sql/export/export_legacy_options.test",
+        "test/sql/index/art/create_index_struct_column_named_like_table.test",
+        "test/sql/index/create_index_options.test",
+        "test/sql/join/runtime_filter_nested_build_scheduling.test",
+        "test/sql/join/runtime_filter_scheduling.test",
+        "test/sql/json/scalar/test_json_arrow_chain_precedence.test",
+        "test/sql/optimizer/scalar_aggregate_merge_plan.test",
+        "test/sql/parser/backtick_identifiers.test",
+        "test/sql/sql_export/dml_statements.test",
+        "test/sql/sql_export/write_statements.test",
+        "test/sql/trigger/trigger_returning.test",
+        "test/sql/types/test_quotes.test",
+        "test/optimizer/recursive_cte_cost_alternatives.test_slow",
+        "test/sql/json/test_json_struct_projection_pushdown.test_slow",
+        "test/sql/storage/external_file_cache/external_file_cache_low_mem.test_slow",
+        "test/sql/cte/cte_macro.test",
+        "test/optimizer/cte_consumer_hidden_join_keys_plan.test",
+        "test/optimizer/joins/join_filter_build_side.test",
+        "test/optimizer/joins/join_filter_build_side_parquet.test",
+        "test/optimizer/joins/join_filter_derived_build_side.test",
+        "test/optimizer/pushdown/join_filter_pushdown_compression.test",
+        "test/optimizer/pushdown/join_filter_pushdown_right_preserved.test",
+        "test/sql/collate/collate_subscript_rendering.test",
+        "test/sql/cte/materialized/cte_ancestor_join_filter.test",
+        "test/sql/cte/recursive_cte_join_filter_pushdown.test",
+        "test/sql/parser/overlaps.test",
+        "test/sql/parser/single_quoted_qualified_names.test",
+        "test/sql/parser/test_stacked_result_modifiers.test",
+        "test/sql/peg_parser/parser/index.test",
+        "test/sql/sql_export/collated_keys_plan.test",
+        "test/sql/sql_export/collated_subscript.test",
+        "test/sql/sql_export/empty_column_name_returning.test",
+        "test/sql/tpch/dbgen_search_path_shorthand.test"
       ]
     },
     {
@@ -73,7 +130,14 @@
         "test/sql/table_function/duckdb_columns.test",
         "test/sql/table_function/duckdb_constraints_issue11284.test",
         "test/sql/table_function/test_information_schema_columns.test",
-        "test/sql/table_function/duckdb_constraints_issue12863.test"
+        "test/sql/table_function/duckdb_constraints_issue12863.test",
+        "test/sql/attach/show_schemas.test",
+        "test/sql/storage/read_duckdb/read_duckdb_basic.test",
+        "test/sql/storage/read_duckdb/concurrent_duckdb_read.test_slow",
+        "test/sql/index/art/memory/test_art_non_linear.test_slow",
+        "test/sql/index/art/memory/test_art_varchar.test_slow",
+        "test/sql/index/art/vacuum/test_art_vacuum_integers.test_slow",
+        "test/sql/index/art/vacuum/test_art_vacuum_strings.test_slow"
       ]
     },
     {
@@ -129,24 +193,26 @@
       ]
     },
     {
-      "reason": "Stores definitions that need a newer storage version than this config's v1.4.0 (WITH clause macros, RETURNS types, triggers)",
+      "reason": "Requires noforcestorage, which does not see the database file that this config attaches",
       "paths": [
-        "test/sql/catalog/function/macro_returns_type.test",
-        "test/sql/cte/cte_macro.test",
-        "test/sql/cte/cte_macro_isolation.test"
+        "test/sql/optimizer/false_or_null_segment_pruning.test",
+        "test/sql/optimizer/nested_null_segment_pruning.test",
+        "test/sql/storage/evict_unpinned_without_temp_directory.test"
       ]
     },
     {
-      "reason": "Creates VARIANT columns, which this config's v1.4.0 storage version does not support",
+      "reason": "Measures memory usage, which is different for tables in this config's database file",
       "paths": [
-        "test/optimizer/filter_pushdown/existing_scan_filters.test",
-        "test/sql/unnest/unnest_constant_reference_types.test"
+        "test/sql/delete/in_memory_bulk_delete.test_slow",
+        "test/sql/pragma/profiling/test_custom_profiling_memory_and_temp_dir.test_slow",
+        "test/sql/index/variant_index_size.test"
       ]
     },
     {
       "reason": "Requires in-memory storage: this config attaches a persistent database, whose blocks are evicted instead of running out of memory",
       "paths": [
-        "test/sql/storage/checkpoint/in_memory_checkpoint_out_of_memory.test"
+        "test/sql/storage/checkpoint/in_memory_checkpoint_out_of_memory.test",
+        "test/sql/tpch/dbgen_error.test_slow"
       ]
     }
   ]

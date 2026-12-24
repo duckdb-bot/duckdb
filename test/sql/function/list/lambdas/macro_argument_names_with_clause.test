@@ -79,10 +79,12 @@ WITH MACRO reads_x(v) AS v + x SELECT x FROM v;
 ----
 100
 
+# the macros below that have a WITH clause macro are temporary, since an older storage version cannot store them
+
 # a macro in a WITH clause of the called macro that brings the argument into the lambda
 
 statement ok
-CREATE MACRO through_with(l, n) AS TABLE (
+CREATE TEMP MACRO through_with(l, n) AS TABLE (
 	WITH MACRO plus_n(v) AS v + n, MACRO calls_plus_n(v) AS plus_n(v)
 	SELECT list_transform(l, lambda x: x + plus_n(0)) AS r, list_transform(l, lambda x: calls_plus_n(x)) AS s);
 
@@ -92,7 +94,7 @@ SELECT t.r, t.s FROM c, through_with([1], x) t;
 [101]	[101]
 
 statement ok
-CREATE MACRO through_with_scalar(l, n) AS (
+CREATE TEMP MACRO through_with_scalar(l, n) AS (
 	WITH MACRO plus_n(v) AS v + n SELECT list_transform(l, lambda x: x + plus_n(0)));
 
 query I
@@ -103,7 +105,7 @@ SELECT count(*) FROM c WHERE through_with_scalar([1], x) = [101];
 # one that has the lambda
 
 statement ok
-CREATE MACRO lambda_in_with(l, n) AS TABLE (
+CREATE TEMP MACRO lambda_in_with(l, n) AS TABLE (
 	WITH MACRO add_to(k) AS list_transform(k, lambda x: x + n) SELECT add_to(l) AS r);
 
 query I
@@ -114,7 +116,7 @@ SELECT t.r FROM c, lambda_in_with([1, 2], x) t;
 # one that only has the name as its own parameter
 
 statement ok
-CREATE MACRO own_parameter(l, n) AS TABLE (
+CREATE TEMP MACRO own_parameter(l, n) AS TABLE (
 	WITH MACRO twice(x) AS x * 2 SELECT list_transform(l, lambda x: twice(x) + n) AS r);
 
 query I
@@ -125,7 +127,7 @@ SELECT t.r FROM c, own_parameter([1], x) t;
 # one that reads the parameter, which then keeps its name
 
 statement ok
-CREATE MACRO reads_in_with(l, n) AS TABLE (
+CREATE TEMP MACRO reads_in_with(l, n) AS TABLE (
 	WITH MACRO reads_x(v) AS v + x SELECT list_transform(l, lambda x: x + n + reads_x(0)) AS r);
 
 query II
@@ -136,7 +138,7 @@ SELECT a.r, b.r FROM reads_in_with([1], 100) a, reads_in_with([1], x.hundred()) 
 # so it does in the macro of a WITH clause that has a WITH clause itself
 
 statement ok
-CREATE MACRO reads_deeper(l, n) AS TABLE (
+CREATE TEMP MACRO reads_deeper(l, n) AS TABLE (
 	WITH MACRO outer_with(k) AS TABLE (
 		WITH MACRO reads_x(v) AS v + x SELECT list_transform(k, lambda x: x + n + reads_x(0)) AS r)
 	SELECT r FROM outer_with(l));
@@ -149,7 +151,7 @@ SELECT a.r, b.r FROM reads_deeper([1], 100) a, reads_deeper([1], x.hundred()) b;
 # and when one is called on the parameter
 
 statement ok
-CREATE MACRO called_on(l, n) AS TABLE (
+CREATE TEMP MACRO called_on(l, n) AS TABLE (
 	WITH MACRO twice(v) AS v * 2 SELECT list_transform(l, lambda x: x.twice() + n) AS r);
 
 query II
@@ -165,7 +167,7 @@ statement ok
 CREATE MACRO x.key_name() AS 'k';
 
 statement ok
-CREATE MACRO arrow_argument(l, k) AS TABLE (
+CREATE TEMP MACRO arrow_argument(l, k) AS TABLE (
 	WITH MACRO list_transform(a, b) AS b::INTEGER + a
 	SELECT list_transform(l, x -> k) AS r FROM (SELECT '{"k": 4}'::JSON AS x));
 

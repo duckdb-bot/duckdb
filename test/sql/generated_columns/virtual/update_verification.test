@@ -1,0 +1,336 @@
+# name: test/sql/generated_columns/virtual/update_verification.test
+# description: an UPDATE rejects a value from which a generated column cannot be computed, like an INSERT
+# group: [virtual]
+
+load {TEST_DIR}/generated_column_update_verification.db
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, v VARCHAR, other INTEGER, g INTEGER GENERATED ALWAYS AS (CAST(v AS INTEGER)));
+
+statement ok
+INSERT INTO t VALUES (1, '1', 10), (2, '2', 20);
+
+statement error
+INSERT INTO t VALUES (3, 'bad', 30);
+----
+Constraint Error: Incorrect value for generated column 'g INTEGER AS (CAST(CAST(v AS INTEGER) AS INTEGER))' : Could not convert string 'bad' to INT32
+
+statement error
+UPDATE t SET v = 'bad' WHERE id = 2;
+----
+Constraint Error: Incorrect value for generated column 'g INTEGER AS (CAST(CAST(v AS INTEGER) AS INTEGER))' : Could not convert string 'bad' to INT32
+
+statement error
+MERGE INTO t USING (SELECT 2 AS id) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = 'bad';
+----
+Constraint Error: Incorrect value for generated column
+
+statement error
+INSERT INTO t VALUES (2, '3', 30) ON CONFLICT (id) DO UPDATE SET v = 'bad';
+----
+Constraint Error: Incorrect value for generated column
+
+query IIIII
+SELECT rowid, id, v, other, g FROM t ORDER BY id;
+----
+0	1	1	10	1
+1	2	2	20	2
+
+# other values are still updated in place
+statement ok
+UPDATE t SET v = '7' WHERE id = 2;
+
+statement ok
+UPDATE t SET v = NULL WHERE id = 1;
+
+query IIIII
+SELECT rowid, id, v, other, g FROM t ORDER BY id;
+----
+0	1	NULL	10	NULL
+1	2	7	20	7
+
+# a generated column that is computed from another one
+statement ok
+CREATE TABLE nested (g2 INTEGER GENERATED ALWAYS AS (g1 * 2), v INTEGER, g1 INTEGER GENERATED ALWAYS AS (v + 1), other INTEGER);
+
+statement ok
+INSERT INTO nested VALUES (1, 1);
+
+statement error
+UPDATE nested SET v = 1500000000;
+----
+Constraint Error: Incorrect value for generated column 'g2 INTEGER AS (CAST((g1 * 2) AS INTEGER))' : Overflow in multiplication of INT32 (1500000001 * 2)!
+
+statement error
+UPDATE nested SET v = 1500000000 RETURNING other;
+----
+Constraint Error: Incorrect value for generated column
+
+query IIII
+SELECT * FROM nested;
+----
+4	1	2	1
+
+# the columns that are not updated are read from the table
+statement ok
+CREATE TABLE two (a INTEGER PRIMARY KEY, g INTEGER GENERATED ALWAYS AS (a + b), b INTEGER, l INTEGER[], gl INTEGER GENERATED ALWAYS AS (l[1] + b));
+
+statement ok
+CREATE TABLE two_child (a INTEGER REFERENCES two(a));
+
+statement ok
+INSERT INTO two SELECT i, i, [i, 0] FROM range(5000) r(i);
+
+statement ok
+INSERT INTO two_child SELECT i FROM range(5000) r(i);
+
+restart
+
+# neither the referenced key nor the list is written, so every row keeps its row id
+statement ok
+UPDATE two SET b = b + 1;
+
+query IIII
+SELECT count(*), count(*) FILTER (rowid = a), count(*) FILTER (g = 2 * a + 1), count(*) FILTER (gl = 2 * a + 1) FROM two;
+----
+5000	5000	5000	5000
+
+# only the last row overflows
+statement error
+UPDATE two SET b = 2147483647 - 4998;
+----
+Constraint Error: Incorrect value for generated column 'g INTEGER AS (CAST((a + b) AS INTEGER))' : Overflow in addition of INT32 (4999 + 2147478649)!
+
+statement ok
+UPDATE two SET b = 2147483647 - 4998 WHERE a < 4999;
+
+query III
+SELECT max(g), count(*) FILTER (rowid = a), min(b) FROM two;
+----
+2147483647	5000	5000
+
+# the source is larger than the table, so the join emits the row ids of the table out of order
+statement ok
+CREATE TABLE src AS SELECT i AS a FROM range(10000) r(i) ORDER BY hash(i);
+
+statement ok
+UPDATE two SET b = 2147483647 - src.a FROM src WHERE two.a = src.a;
+
+query II
+SELECT count(*) FILTER (g = 2147483647), count(*) FILTER (rowid = a) FROM two;
+----
+5000	5000
+
+statement error
+UPDATE two SET b = 2147483647 - src.a + (src.a = 1234)::INTEGER FROM src WHERE two.a = src.a;
+----
+Overflow in addition of INT32 (1234 + 2147482414)!
+
+# rows of the same transaction next to committed ones
+statement ok
+CREATE TABLE mixed (a INTEGER, b INTEGER, g INTEGER GENERATED ALWAYS AS (a + b));
+
+statement ok
+INSERT INTO mixed SELECT i, 0 FROM range(0, 20, 2) r(i);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO mixed SELECT i, 0 FROM range(1, 20, 2) r(i);
+
+statement ok
+UPDATE mixed SET b = 2147483647 - s.a FROM (SELECT * FROM range(20) r(a)) s WHERE mixed.a = s.a;
+
+query II
+SELECT count(*), count(*) FILTER (g = 2147483647) FROM mixed;
+----
+20	20
+
+statement error
+UPDATE mixed SET b = 2147483647 - s.a + (s.a = 13)::INTEGER FROM (SELECT * FROM range(20) r(a)) s WHERE mixed.a = s.a;
+----
+Overflow in addition of INT32 (13 + 2147483635)!
+
+statement ok
+ROLLBACK;
+
+# a row that an earlier action of the same MERGE deleted does not shift the values of the other rows
+# (with one thread, as the actions run in parallel otherwise)
+statement ok
+SET threads = 1;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO mixed VALUES (21, 0), (23, 0);
+
+statement ok
+MERGE INTO mixed USING (VALUES (21, 1), (21, 2), (0, 2), (23, 2), (2, 2)) s(a, k) ON mixed.a = s.a
+WHEN MATCHED AND k = 1 THEN DELETE
+WHEN MATCHED THEN UPDATE SET b = 2147483647 - s.a;
+
+query II
+SELECT a, g FROM mixed WHERE b > 0 ORDER BY a;
+----
+0	2147483647
+2	2147483647
+23	2147483647
+
+statement ok
+ROLLBACK;
+
+statement ok
+RESET threads;
+
+# a column that an earlier statement of the same transaction updated
+statement ok
+BEGIN;
+
+statement ok
+UPDATE mixed SET a = 2000000000 WHERE a = 4;
+
+statement error
+UPDATE mixed SET b = 2000000000;
+----
+Overflow in addition of INT32 (2000000000 + 2000000000)!
+
+statement ok
+ROLLBACK;
+
+# every match of a row is checked, whether it is updated in place or deleted and inserted
+statement ok
+CREATE TABLE matches (id INTEGER, v INTEGER, g INTEGER GENERATED ALWAYS AS (id + v));
+
+statement ok
+CREATE TABLE matches_unique (id INTEGER, v INTEGER UNIQUE, g INTEGER GENERATED ALWAYS AS (id + v));
+
+foreach tbl matches matches_unique
+
+statement ok
+INSERT INTO {tbl} VALUES (1, 1), (2, 2);
+
+statement error
+UPDATE {tbl} SET v = s.v FROM (VALUES (1, 2147483647), (2, 3), (1, 4)) s(id, v) WHERE {tbl}.id = s.id;
+----
+Overflow in addition of INT32 (1 + 2147483647)!
+
+statement error
+UPDATE {tbl} SET v = s.v FROM (VALUES (1, 4), (2, 3), (1, 2147483647)) s(id, v) WHERE {tbl}.id = s.id;
+----
+Overflow in addition of INT32 (1 + 2147483647)!
+
+statement ok
+UPDATE {tbl} SET v = s.v FROM (VALUES (1, 4), (2, 3), (1, 4)) s(id, v) WHERE {tbl}.id = s.id;
+
+query III
+SELECT * FROM {tbl} ORDER BY id;
+----
+1	4	5
+2	3	5
+
+endloop
+
+# a generated column that cannot be computed does not matter to an UPDATE of other columns
+statement ok
+CREATE TABLE unrelated (v INTEGER, other INTEGER, g INTEGER GENERATED ALWAYS AS (v + getvariable('shift')::INTEGER));
+
+statement ok
+SET VARIABLE shift = 1;
+
+statement ok
+INSERT INTO unrelated VALUES (1, 1);
+
+statement ok
+SET VARIABLE shift = 2147483647;
+
+statement ok
+UPDATE unrelated SET other = 2;
+
+statement error
+UPDATE unrelated SET v = 2;
+----
+Overflow in addition of INT32 (2 + 2147483647)!
+
+query II
+SELECT v, other FROM unrelated;
+----
+1	2
+
+# an UPDATE takes no value of a sequence that a generated column uses
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+CREATE TABLE with_seq (v INTEGER, g BIGINT GENERATED ALWAYS AS (v + nextval('seq')));
+
+statement ok
+INSERT INTO with_seq VALUES (1);
+
+statement ok
+CREATE TABLE before AS SELECT nextval('seq') AS val;
+
+statement ok
+UPDATE with_seq SET v = 2;
+
+query I
+SELECT nextval('seq') - val FROM before;
+----
+1
+
+# the sequence can be in a database that the UPDATE does not write
+statement ok
+ATTACH ':memory:' AS db2;
+
+statement ok
+CREATE SEQUENCE db2.seq2;
+
+statement ok
+CREATE TABLE with_seq2 (v INTEGER, g BIGINT GENERATED ALWAYS AS (v + nextval('db2.seq2')));
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO with_seq SELECT 1 WHERE false;
+
+statement ok
+UPDATE with_seq2 SET v = 2;
+
+statement ok
+COMMIT;
+
+# the expression can use a macro and a type of the database that the table is in
+statement ok con2
+USE db2;
+
+statement ok con2
+CREATE MACRO parse(x) AS CAST(x AS INTEGER);
+
+statement ok con2
+CREATE TYPE mood AS ENUM ('sad', 'ok');
+
+statement ok con2
+CREATE TABLE tbl (v VARCHAR, m VARCHAR, g INTEGER GENERATED ALWAYS AS (parse(v)), gm mood GENERATED ALWAYS AS (CAST(m AS mood)));
+
+statement ok con2
+INSERT INTO tbl VALUES ('1', 'sad');
+
+statement ok
+UPDATE db2.tbl SET v = '2', m = 'ok';
+
+statement error
+UPDATE db2.tbl SET v = 'bad';
+----
+Could not convert string 'bad' to INT32
+
+statement error
+UPDATE db2.tbl SET m = 'bad';
+----
+Constraint Error: Incorrect value for generated column
+
+query IIII con2
+SELECT * FROM tbl;
+----
+2	ok	2	ok

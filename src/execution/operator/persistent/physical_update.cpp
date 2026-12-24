@@ -139,9 +139,10 @@ public:
 		return *delete_state;
 	}
 
-	TableUpdateState &GetUpdateState(DataTable &table, TableCatalogEntry &tableref, ClientContext &context) {
+	TableUpdateState &GetUpdateState(DataTable &table, DuckTableEntry &tableref, ClientContext &context,
+	                                 const vector<PhysicalIndex> &columns) {
 		if (!update_state) {
-			update_state = table.InitializeUpdate(tableref, context, bound_constraints);
+			update_state = table.InitializeUpdate(tableref, context, bound_constraints, columns);
 		}
 		return *update_state;
 	}
@@ -235,8 +236,8 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	Vector del_row_ids(Vector::Ref(row_ids));
 	if (update_count != update_chunk.size()) {
 		// like an in-place update, check every match, also those that are not written
-		ConstraintState constraint_state(tableref, bound_constraints);
-		table.VerifyUpdateConstraints(constraint_state, context.client, update_chunk, columns);
+		auto &update_state = l_state.GetUpdateState(table, tableref, context.client, columns);
+		table.VerifyUpdateConstraints(update_state, context.client, row_ids, update_chunk, columns);
 		update_chunk.Slice(sel, update_count);
 		del_row_ids.Slice(row_ids, sel, update_count);
 	}
@@ -294,7 +295,7 @@ void PhysicalUpdate::StageUpdates(ExecutionContext &context, GlobalSinkState &gs
 	auto &l_state = lstate.Cast<UpdateLocalState>();
 	if (l_state.staged_count == 0 && RowIdsAreSorted(row_ids, updates.size())) {
 		// already clustered (e.g. updates driven by a scan of the table) - staging would not help
-		auto &update_state = l_state.GetUpdateState(table, tableref, context.client);
+		auto &update_state = l_state.GetUpdateState(table, tableref, context.client, columns);
 		table.Update(update_state, context.client, tableref, row_ids, columns, updates);
 		return;
 	}
@@ -347,7 +348,7 @@ void PhysicalUpdate::FlushStagedUpdates(ExecutionContext &context, GlobalSinkSta
 		vector<LogicalType> update_types(g_state.staged_types.begin(), g_state.staged_types.end() - 1);
 		sorted_updates.InitializeEmpty(update_types);
 	}
-	auto &update_state = l_state.GetUpdateState(table, tableref, context.client);
+	auto &update_state = l_state.GetUpdateState(table, tableref, context.client, columns);
 	while (true) {
 		context.client.InterruptCheck();
 		sorted_chunk.Reset();

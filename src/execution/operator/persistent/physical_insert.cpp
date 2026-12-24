@@ -276,7 +276,7 @@ static idx_t PerformOnConflictAction(InsertLocalState &lstate, InsertGlobalState
 		}
 
 		if (GLOBAL) {
-			auto update_state = data_table.InitializeUpdate(table, context.client, op.bound_constraints);
+			auto update_state = data_table.InitializeUpdate(table, context.client, op.bound_constraints, set_columns);
 			data_table.Update(*update_state, context.client, table, row_ids, set_columns, update_chunk);
 			return update_chunk.size();
 		}

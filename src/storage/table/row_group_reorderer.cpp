@@ -56,6 +56,10 @@ idx_t GetMinimumQualifyingTupleCount(const RowGroupSegmentNodeEntry &entry, cons
 		if (!NumericStats::HasMinMax(stats)) {
 			return 0;
 		}
+		// a min that is not a value only guarantees one qualifying tuple
+		if (!NumericStats::MinIsExact(stats)) {
+			return 1;
+		}
 		if (NumericStats::IsConstant(stats)) {
 			return 1;
 		}
@@ -75,6 +79,9 @@ bool KeyBoundAttained(const RowGroupSegmentNodeEntry &entry, const OrderByStatis
 		// a cut bound is not attained by any row
 		return stat_type == OrderByStatistics::MIN ? BignumStats::MinIsExact(*entry.stats)
 		                                           : BignumStats::MaxIsExact(*entry.stats);
+	}
+	if (entry.stats->GetStatsType() == StatisticsType::NUMERIC_STATS && stat_type == OrderByStatistics::MIN) {
+		return NumericStats::MinIsExact(*entry.stats);
 	}
 	return true;
 }

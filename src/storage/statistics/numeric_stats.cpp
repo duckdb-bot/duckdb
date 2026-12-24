@@ -400,6 +400,27 @@ bool NumericStats::IsConstant(const BaseStatistics &stats) {
 	}
 }
 
+template <class T>
+static bool FloatMinIsExact(const BaseStatistics &stats) {
+	// a NaN did not replace the positive infinity that empty statistics started at before v2.0
+	return !Value::IsNan(NumericStats::GetMaxUnsafe<T>(stats)) ||
+	       NumericStats::GetMinUnsafe<T>(stats) != std::numeric_limits<T>::infinity();
+}
+
+bool NumericStats::MinIsExact(const BaseStatistics &stats) {
+	if (!NumericStats::HasMinMax(stats)) {
+		return false;
+	}
+	switch (stats.GetType().InternalType()) {
+	case PhysicalType::FLOAT:
+		return FloatMinIsExact<float>(stats);
+	case PhysicalType::DOUBLE:
+		return FloatMinIsExact<double>(stats);
+	default:
+		return true;
+	}
+}
+
 void SetNumericValueInternal(const Value &input, const LogicalType &type, NumericValueUnion &val, bool &has_val) {
 	if (input.IsNull()) {
 		has_val = false;

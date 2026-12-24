@@ -52,6 +52,8 @@ struct ValueComparator {
 	virtual ~ValueComparator() = default;
 	virtual bool Compare(Value &lhs, Value &rhs) const = 0;
 	virtual Value GetVal(BaseStatistics &stats) const = 0;
+	//! Whether GetVal returns the min of the stats
+	virtual bool ReadsMin() const = 0;
 };
 
 template <typename StatsType>
@@ -62,6 +64,9 @@ struct MinValueComp : public ValueComparator {
 	Value GetVal(BaseStatistics &stats) const override {
 		return StatsType::Min(stats);
 	}
+	bool ReadsMin() const override {
+		return true;
+	}
 };
 
 template <typename StatsType>
@@ -71,6 +76,9 @@ struct MaxValueComp : public ValueComparator {
 	}
 	Value GetVal(BaseStatistics &stats) const override {
 		return StatsType::Max(stats);
+	}
+	bool ReadsMin() const override {
+		return false;
 	}
 };
 
@@ -146,6 +154,10 @@ bool TryGetValueFromStats(Context &context, const PartitionStatistics &stats, co
 	if (column_stats->GetStatsType() == StatisticsType::NUMERIC_STATS) {
 		if (!NumericStats::HasMinMax(*column_stats)) {
 			// TODO: This also returns if an entire row group is null. In that case, we could skip/compare null
+			return false;
+		}
+		if (comparator.ReadsMin() && !NumericStats::MinIsExact(*column_stats)) {
+			// the min may not be a value
 			return false;
 		}
 	} else if (column_stats->GetStatsType() == StatisticsType::BIGNUM_STATS) {

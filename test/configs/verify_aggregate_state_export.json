@@ -54,6 +54,7 @@
         "test/optimizer/shared_key_domain_plan.test",
         "test/optimizer/sum_rewrite_subtract_grouped.test",
         "test/optimizer/statistics/cte_unique_group_cardinality.test",
+        "test/optimizer/statistics/min_max_nan_infinity_bounds.test",
         "test/optimizer/statistics/join_unique_group_cardinality.test",
         "test/optimizer/statistics/statistics_count_not_null_join_pruning.test",
         "test/optimizer/statistics/statistics_count_not_null_pruning.test",

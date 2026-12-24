@@ -229,6 +229,27 @@ bool AreCommentsAcceptable(const ColumnCountResult &result, idx_t num_cols, cons
 	return valid_comments / detected_comments >= min_majority;
 }
 
+// Returns true if a line that was tagged as a comment line has values in front of its comment
+static bool IsMistaggedRow(const ColumnCount &line) {
+	return line.is_comment && line.number_of_columns > 1;
+}
+
+// Turns the mistagged lines into rows. Returns true if all rows then have the same number of columns and more than one
+static bool UntagRows(ColumnCountResult &lines) {
+	idx_t num_cols = 0;
+	for (idx_t i = 0; i < lines.result_position; i++) {
+		if (lines[i].is_comment && !IsMistaggedRow(lines[i])) {
+			continue;
+		}
+		if (num_cols != 0 && lines[i].number_of_columns != num_cols) {
+			return false;
+		}
+		num_cols = lines[i].number_of_columns;
+		lines[i].is_comment = false;
+	}
+	return num_cols > 1;
+}
+
 void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner, CandidateStats &stats,
                                          vector<unique_ptr<ColumnCountScanner>> &successful_candidates) {
 	// The sniffed_column_counts variable keeps track of the number of columns found for each row
@@ -246,6 +267,9 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		return;
 	}
 	all_fail_max_line_size = false;
+	if (stats.untag_rows && !UntagRows(sniffed_column_counts)) {
+		return;
+	}
 	idx_t consistent_rows = 0;
 	idx_t num_cols = sniffed_column_counts.result_position == 0 ? 1 : sniffed_column_counts[0].number_of_columns;
 	const bool ignore_errors = options.ignore_errors.GetValue();
@@ -281,6 +305,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		}
 		if (sniffed_column_counts[row].is_comment) {
 			comment_rows++;
+			stats.has_mistagged_rows = stats.has_mistagged_rows || IsMistaggedRow(sniffed_column_counts[row]);
 		} else if (sniffed_column_counts[row].last_value_always_empty &&
 		           sniffed_column_counts[row].number_of_columns ==
 		               sniffed_column_counts[header_idx].number_of_columns + 1) {
@@ -422,7 +447,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 						}
 						sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
 					} else if (!options.null_padding.GetValue()) {
-						sniffing_state_machine.dialect_options.skip_rows = dirty_notes;
+						sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
 					}
 					sniffing_state_machine.dialect_options.num_cols = num_cols;
 					lines_sniffed = sniffed_column_counts.result_position;
@@ -635,6 +660,20 @@ void CSVSniffer::DetectDialect() {
 	// Step 2: Analyze all candidates on the first chunk
 	for (auto &state_machine : csv_state_machines) {
 		AnalyzeDialectCandidate(std::move(state_machine), stats, candidates);
+	}
+	if (max_columns_found < 2 && stats.has_mistagged_rows && options.dialect_options.skip_rows.GetValue() == 0) {
+		// No delimiter splits the lines into columns, so we try again with the mistagged lines as rows
+		CandidateStats row_stats;
+		row_stats.untag_rows = true;
+		vector<unique_ptr<ColumnCountScanner>> row_candidates;
+		csv_state_machines.clear();
+		GenerateStateMachineSearchSpace(csv_state_machines, dialect_candidates);
+		for (auto &state_machine : csv_state_machines) {
+			AnalyzeDialectCandidate(std::move(state_machine), row_stats, row_candidates);
+		}
+		if (!row_candidates.empty()) {
+			candidates = std::move(row_candidates);
+		}
 	}
 	// Step 3: Loop over candidates and find if they can still produce good results for the remaining chunks
 	RefineCandidates();

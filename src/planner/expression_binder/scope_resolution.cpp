@@ -142,7 +142,7 @@ void ExpressionBinder::CombineErrors(ErrorData &current, ErrorData new_error) {
 	current = std::move(new_error);
 }
 
-ColumnResolution ExpressionBinder::ResolveColumn(ColumnRefExpression &colref, idx_t start) {
+ColumnResolution ExpressionBinder::ResolveColumn(const ColumnRefExpression &colref, idx_t start) {
 	ColumnResolution result;
 	for (idx_t depth = start; depth < ScopeCount(); depth++) {
 		auto &scope = ScopeAt(depth);
@@ -190,13 +190,13 @@ ColumnResolution ExpressionBinder::ResolveColumn(ColumnRefExpression &colref, id
 class ResolvableColumnCollector {
 public:
 	//! Without a list for the columns inside subqueries, subqueries are skipped
-	ResolvableColumnCollector(Binder &binder, vector<reference<ColumnRefExpression>> &result,
-	                          optional_ptr<vector<reference<ColumnRefExpression>>> subquery_result = nullptr)
+	ResolvableColumnCollector(Binder &binder, vector<const_reference<ColumnRefExpression>> &result,
+	                          optional_ptr<vector<const_reference<ColumnRefExpression>>> subquery_result = nullptr)
 	    : binder(binder), result(result), subquery_result(subquery_result) {
 	}
 
 public:
-	void CollectExpression(ParsedExpression &expr) {
+	void CollectExpression(const ParsedExpression &expr) {
 		if (subquery_depth > 0 && !CanCount(expr)) {
 			subquery_columns_count = false;
 			return;
@@ -214,7 +214,7 @@ public:
 			subquery_depth++;
 			// the operand of IN, ANY or ALL belongs to the query of the subquery expression, and counts with it
 			if (subquery.GetChild()) {
-				CollectExpression(*subquery.GetChildMutable());
+				CollectExpression(*subquery.GetChild());
 			}
 			CollectSubquery(*subquery.Subquery()->node);
 			subquery_depth--;
@@ -241,8 +241,8 @@ public:
 			if (!error_message.empty()) {
 				// the LHS is not a parameter list, so this is the JSON arrow operator: both sides are
 				// ordinary expressions and nothing is bound by the lambda
-				CollectExpression(*lambda.LeftMutable());
-				CollectExpression(*lambda.RightMutable());
+				CollectExpression(lambda.Left());
+				CollectExpression(lambda.Right());
 				return;
 			}
 			lambda_params.emplace_back();
@@ -250,14 +250,15 @@ public:
 				lambda_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
 			}
 			// only the body can reference anything outside the lambda
-			CollectExpression(*lambda.RightMutable());
+			CollectExpression(lambda.Right());
 			lambda_params.pop_back();
 			return;
 		}
 		default:
 			break;
 		}
-		ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { CollectExpression(child); });
+		ParsedExpressionIterator::EnumerateChildren(expr,
+		                                            [&](const ParsedExpression &child) { CollectExpression(child); });
 	}
 
 	//! Whether the columns of the subqueries count
@@ -272,7 +273,7 @@ private:
 	}
 
 	//! Whether an expression of the aggregate outside the subqueries lets the subquery columns count
-	bool CanCountBeside(ParsedExpression &expr) {
+	bool CanCountBeside(const ParsedExpression &expr) {
 		if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 			return !IsValueFunction(expr.Cast<ColumnRefExpression>());
 		}
@@ -280,7 +281,7 @@ private:
 	}
 
 	//! Whether the columns of the expression are all the columns it binds, which a call can hide in a macro body
-	bool CanCount(ParsedExpression &expr) {
+	bool CanCount(const ParsedExpression &expr) {
 		switch (expr.GetExpressionClass()) {
 		case ExpressionClass::COLUMN_REF: {
 			// a qualified name can be a struct field the binder tries before an outer column
@@ -307,7 +308,7 @@ private:
 		}
 	}
 
-	void CollectSubquery(QueryNode &node) {
+	void CollectSubquery(const QueryNode &node) {
 		if (node.type != QueryNodeType::SELECT_NODE || !node.cte_map.map.empty()) {
 			subquery_columns_count = false;
 			return;
@@ -338,27 +339,27 @@ private:
 
 private:
 	Binder &binder;
-	vector<reference<ColumnRefExpression>> &result;
+	vector<const_reference<ColumnRefExpression>> &result;
 	//! The columns inside subqueries, when they are collected
-	optional_ptr<vector<reference<ColumnRefExpression>>> subquery_result;
+	optional_ptr<vector<const_reference<ColumnRefExpression>>> subquery_result;
 	vector<identifier_set_t> lambda_params;
 	//! The number of subqueries around the expression that is being collected
 	idx_t subquery_depth = 0;
 	bool subquery_columns_count = true;
 };
 
-optional_idx ExpressionBinder::ResolveAggregateOwner(FunctionExpression &aggregate, idx_t start) {
-	vector<reference<ColumnRefExpression>> columns;
-	vector<reference<ColumnRefExpression>> subquery_columns;
+optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start) {
+	vector<const_reference<ColumnRefExpression>> columns;
+	vector<const_reference<ColumnRefExpression>> subquery_columns;
 	ResolvableColumnCollector collector(binder, columns, subquery_columns);
-	for (auto &child : aggregate.GetArgumentsMutable()) {
-		collector.CollectExpression(*child.GetExpressionMutable());
+	for (auto &child : aggregate.GetArguments()) {
+		collector.CollectExpression(child.GetExpression());
 	}
 	if (aggregate.Filter()) {
-		collector.CollectExpression(*aggregate.FilterMutable());
+		collector.CollectExpression(*aggregate.Filter());
 	}
 	if (aggregate.OrderBy()) {
-		for (auto &order : aggregate.OrderByMutable()->orders) {
+		for (auto &order : aggregate.OrderBy()->orders) {
 			collector.CollectExpression(*order.expression);
 		}
 	}
@@ -381,15 +382,15 @@ optional_idx ExpressionBinder::ResolveAggregateOwner(FunctionExpression &aggrega
 	return subquery_owner;
 }
 
-optional_idx ExpressionBinder::ResolveExpressionOwner(ParsedExpression &expr, idx_t start) {
-	vector<reference<ColumnRefExpression>> columns;
+optional_idx ExpressionBinder::ResolveExpressionOwner(const ParsedExpression &expr, idx_t start) {
+	vector<const_reference<ColumnRefExpression>> columns;
 	// a group is only matched without subqueries, so the columns inside them are not collected
 	ResolvableColumnCollector collector(binder, columns);
 	collector.CollectExpression(expr);
 	return ResolveOwner(columns, start);
 }
 
-optional_idx ExpressionBinder::ResolveOwner(vector<reference<ColumnRefExpression>> &columns, idx_t start) {
+optional_idx ExpressionBinder::ResolveOwner(vector<const_reference<ColumnRefExpression>> &columns, idx_t start) {
 	auto owner = start;
 	bool found = false;
 	for (auto &colref : columns) {
@@ -407,7 +408,8 @@ optional_idx ExpressionBinder::ResolveOwner(vector<reference<ColumnRefExpression
 	return found ? optional_idx(owner) : optional_idx();
 }
 
-optional_idx ExpressionBinder::ResolveOuterGroup(vector<reference<ParsedExpression>> &expressions, idx_t start) {
+optional_idx ExpressionBinder::ResolveOuterGroup(const vector<const_reference<ParsedExpression>> &expressions,
+                                                 idx_t start) {
 	for (idx_t depth = start; depth < ScopeCount(); depth++) {
 		bool all_match = true;
 		for (auto &expr : expressions) {
@@ -444,7 +446,7 @@ static bool CanMatchGroup(const ParsedExpression &expr) {
 	}
 }
 
-optional_idx ExpressionBinder::ResolveOuterGroupOwner(ParsedExpression &expr) {
+optional_idx ExpressionBinder::ResolveOuterGroupOwner(const ParsedExpression &expr) {
 	if (!CanMatchGroup(expr)) {
 		return optional_idx();
 	}
@@ -470,12 +472,11 @@ optional_idx ExpressionBinder::ResolveOuterGroupOwner(ParsedExpression &expr) {
 	return owner;
 }
 
-BindResult ExpressionBinder::BindGroupInEnclosingScope(unique_ptr<ParsedExpression> &expr_ptr, idx_t owner,
-                                                       idx_t depth) {
-	// the groups are keyed by the qualified form, so bind a qualified copy and leave the original intact
-	auto qualified = expr_ptr->Copy();
+BindResult ExpressionBinder::BindGroupInEnclosingScope(const ParsedExpression &expr, idx_t owner, idx_t depth) {
+	// the groups are keyed by the qualified form, so bind a qualified copy
+	auto qualified = expr.Copy();
 	QualifyColumnNames(ScopeAt(owner).binder, qualified);
-	return DispatchToScope(owner, qualified, depth);
+	return DispatchToScope(owner, *qualified, depth);
 }
 
 } // namespace duckdb

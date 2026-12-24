@@ -135,7 +135,7 @@ SELECT (SELECT SUM((SELECT (SELECT x FROM (VALUES (1)) a(y))))) FROM (VALUES (1)
 
 # other clauses of the subquery can name its select list
 query I
-SELECT (SELECT SUM((SELECT 10 GROUP BY 1 HAVING "0" = 10))) FROM (VALUES (1), (2)) t("0")
+SELECT (SELECT SUM((SELECT 10 AS x GROUP BY 1 HAVING x = 10))) FROM (VALUES (1), (2)) t(x)
 ----
 10
 10

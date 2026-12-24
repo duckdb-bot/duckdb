@@ -1,0 +1,15 @@
+# name: benchmark/micro/cast/try_cast_failed_string.benchmark
+# description: TRY_CAST of strings that are no timestamp, time, decimal or list
+# group: [cast]
+
+name Try Cast Failed String
+group cast
+
+load
+CREATE TABLE bad AS SELECT 'abc' || (i % 10)::VARCHAR AS s FROM range(5000000) t(i);
+
+run
+SELECT count(TRY_CAST(s AS TIMESTAMP)), count(TRY_CAST(s AS TIME)), count(TRY_CAST(s AS DECIMAL(18,3))), count(TRY_CAST(s AS INTEGER[])) FROM bad
+
+result IIII
+0	0	0	0

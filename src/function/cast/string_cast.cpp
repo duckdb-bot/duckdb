@@ -143,9 +143,10 @@ bool VectorStringToList::StringToNestedTypeCastLoop(const string_t *source_data,
 
 		list_data[i].offset = total;
 		if (!VectorStringToList::SplitStringList(source_data[idx], child_data, total, varchar_vector)) {
-			auto error = StringUtil::Format("Type VARCHAR with value '%s' can't be cast to the destination type %s",
-			                                source_data[idx].GetString(), result.GetType().ToString());
-			HandleVectorCastError::Operation<string_t>(error, result_mask, i, vector_cast_data);
+			HandleVectorCastError::OperationLazy<string_t>(result_mask, i, vector_cast_data, [&]() {
+				return StringUtil::Format("Type VARCHAR with value '%s' can't be cast to the destination type %s",
+				                          source_data[idx].GetString(), result.GetType().ToString());
+			});
 		}
 		list_data[i].length = total - list_data[i].offset; // length is the amount of parts coming from this string
 	}
@@ -220,12 +221,13 @@ bool VectorStringToStruct::StringToNestedTypeCastLoop(const string_t *source_dat
 			continue;
 		}
 		if (!VectorStringToStruct::SplitStruct(source_data[idx], child_vectors, i, child_names, child_masks)) {
-			auto error = StringUtil::Format("Type VARCHAR with value '%s' can't be cast to the destination type %s",
-			                                source_data[idx].GetString(), result.GetType().ToString());
 			for (auto &child_mask : child_masks) {
 				child_mask.get().SetInvalid(i); // some values may have already been found and set valid
 			}
-			HandleVectorCastError::Operation<string_t>(error, result_mask, i, vector_cast_data);
+			HandleVectorCastError::OperationLazy<string_t>(result_mask, i, vector_cast_data, [&]() {
+				return StringUtil::Format("Type VARCHAR with value '%s' can't be cast to the destination type %s",
+				                          source_data[idx].GetString(), result.GetType().ToString());
+			});
 			has_null_row = true;
 		}
 	}
@@ -294,10 +296,11 @@ bool VectorStringToMap::StringToNestedTypeCastLoop(const string_t *source_data, 
 		list_data[i].offset = total;
 		if (!VectorStringToMap::SplitStringMap(source_data[idx], child_key_data, child_val_data, total,
 		                                       varchar_key_vector, varchar_val_vector)) {
-			auto error = StringUtil::Format("Type VARCHAR with value '%s' can't be cast to the destination type %s",
-			                                source_data[idx].GetString(), result.GetType().ToString());
 			FlatVector::SetNull(result, i, true);
-			HandleVectorCastError::Operation<string_t>(error, result_mask, i, vector_cast_data);
+			HandleVectorCastError::OperationLazy<string_t>(result_mask, i, vector_cast_data, [&]() {
+				return StringUtil::Format("Type VARCHAR with value '%s' can't be cast to the destination type %s",
+				                          source_data[idx].GetString(), result.GetType().ToString());
+			});
 		}
 		list_data[i].length = total - list_data[i].offset;
 	}
@@ -411,9 +414,10 @@ bool VectorStringToArray::StringToNestedTypeCastLoop(const string_t *source_data
 		}
 
 		if (!VectorStringToList::SplitStringList(source_data[idx], child_data, total, varchar_vector)) {
-			auto error = StringUtil::Format("Type VARCHAR with value '%s' can't be cast to the destination type %s",
-			                                source_data[idx].GetString(), result.GetType().ToString());
-			HandleVectorCastError::Operation<string_t>(error, result_mask, i, vector_cast_data);
+			HandleVectorCastError::OperationLazy<string_t>(result_mask, i, vector_cast_data, [&]() {
+				return StringUtil::Format("Type VARCHAR with value '%s' can't be cast to the destination type %s",
+				                          source_data[idx].GetString(), result.GetType().ToString());
+			});
 		}
 	}
 	D_ASSERT(total == child_count);

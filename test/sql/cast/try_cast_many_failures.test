@@ -1,0 +1,140 @@
+# name: test/sql/cast/try_cast_many_failures.test
+# description: TRY_CAST over many strings that cannot be cast, and the error of the first one in a CAST
+# group: [cast]
+
+statement ok
+CREATE TABLE strings AS SELECT i, CASE i % 4 WHEN 0 THEN '2024-01-01 12:34:56' WHEN 1 THEN 'abc' || i::VARCHAR WHEN 2 THEN '17' ELSE '2024-02-30' END AS s FROM range(20000) t(i);
+
+# every row that cannot be cast is NULL, the others keep their values
+query IIIIIII
+SELECT count(TRY_CAST(s AS TIMESTAMP)), count(TRY_CAST(s AS TIMESTAMPTZ)), count(TRY_CAST(s AS TIMESTAMP_NS)), count(TRY_CAST(s AS DATE)), count(TRY_CAST(s AS TIME)), count(TRY_CAST(s AS INTEGER)), count(TRY_CAST(s AS DOUBLE)) FROM strings;
+----
+5000	5000	5000	5000	5000	5000	5000
+
+query IIIIII
+SELECT count(TRY_CAST(s AS TIMETZ)), count(TRY_CAST(s AS DECIMAL(18,3))), count(TRY_CAST(s AS DECIMAL(38,3))), count(TRY_CAST(s AS BOOLEAN)), count(TRY_CAST(s AS UUID)), count(TRY_CAST(s AS INTERVAL)) FROM strings;
+----
+5000	5000	5000	0	0	5000
+
+query III
+SELECT min(TRY_CAST(s AS TIMESTAMP)), max(TRY_CAST(s AS DATE)), sum(TRY_CAST(s AS INTEGER)) FROM strings;
+----
+2024-01-01 12:34:56	2024-01-01	85000
+
+# a row that fails after other failed rows is still NULL when good rows follow it
+query II
+SELECT i, TRY_CAST(s AS TIMESTAMP) FROM strings WHERE i BETWEEN 2047 AND 2052 ORDER BY i;
+----
+2047	NULL
+2048	2024-01-01 12:34:56
+2049	NULL
+2050	NULL
+2051	NULL
+2052	2024-01-01 12:34:56
+
+# a CAST names the first string that fails
+statement error
+SELECT CAST(s AS TIMESTAMP) FROM strings ORDER BY i;
+----
+<REGEX>:.*Conversion Error.*abc1.*
+
+statement error
+SELECT CAST(s AS DATE) FROM strings WHERE i % 4 = 3 ORDER BY i;
+----
+<REGEX>:.*Conversion Error.*2024-02-30.*
+
+statement error
+SELECT CAST(s AS INTEGER) FROM strings ORDER BY i;
+----
+<REGEX>:.*Conversion Error.*2024-01-01 12:34:56.*
+
+statement error
+SELECT CAST(s AS DECIMAL(18,3)) FROM strings ORDER BY i;
+----
+<REGEX>:.*Conversion Error.*2024-01-01 12:34:56.*DECIMAL\(18,3\).*
+
+statement error
+SELECT CAST(s AS TIMESTAMPTZ) FROM strings ORDER BY i;
+----
+<REGEX>:.*Conversion Error.*abc1.*
+
+statement error
+SELECT CAST(s AS TIMETZ) FROM strings ORDER BY i;
+----
+<REGEX>:.*Conversion Error.*abc1.*
+
+# enums and numbers of any size
+statement ok
+CREATE TYPE mood AS ENUM ('17', 'ok');
+
+query III
+SELECT count(TRY_CAST(s AS mood)), count(TRY_CAST(s AS BIGNUM)), count(TRY_CAST(s AS BIT)) FROM strings;
+----
+5000	5000	0
+
+statement error
+SELECT CAST(s AS mood) FROM strings ORDER BY i;
+----
+<REGEX>:.*Conversion Error.*2024-01-01 12:34:56.*ENUM.*
+
+# strings that are no list, struct or map
+statement ok
+CREATE TABLE nested_strings AS SELECT i, CASE i % 4 WHEN 0 THEN '[1, 2]' WHEN 1 THEN 'abc' || i::VARCHAR WHEN 2 THEN '{''a'': 1}' ELSE '{k=1}' END AS s FROM range(20000) t(i);
+
+query IIII
+SELECT count(TRY_CAST(s AS INTEGER[])), count(TRY_CAST(s AS INTEGER[2])), count(TRY_CAST(s AS STRUCT(a INTEGER))), count(TRY_CAST(s AS MAP(VARCHAR, INTEGER))) FROM nested_strings;
+----
+5000	5000	5000	5000
+
+query III
+SELECT i, TRY_CAST(s AS INTEGER[]), TRY_CAST(s AS STRUCT(a INTEGER)) FROM nested_strings WHERE i BETWEEN 2047 AND 2050 ORDER BY i;
+----
+2047	NULL	NULL
+2048	[1, 2]	NULL
+2049	NULL	NULL
+2050	NULL	{'a': 1}
+
+statement error
+SELECT CAST(s AS INTEGER[]) FROM nested_strings ORDER BY i;
+----
+<REGEX>:.*Conversion Error.*abc1.*INTEGER\[\].*
+
+statement error
+SELECT CAST(s AS STRUCT(a INTEGER)) FROM nested_strings ORDER BY i;
+----
+<REGEX>:.*Conversion Error.*\[1, 2\].*STRUCT.*
+
+statement error
+SELECT CAST(s AS MAP(VARCHAR, INTEGER)) FROM nested_strings ORDER BY i;
+----
+<REGEX>:.*Conversion Error.*\[1, 2\].*MAP.*
+
+# a string that has the right number of elements and something behind them
+query II
+SELECT count(TRY_CAST(s AS INTEGER[2])), count(TRY_CAST(s AS INTEGER[])) FROM (SELECT CASE i % 2 WHEN 0 THEN '[1, 2]' ELSE '[3, 4]tail' || i::VARCHAR END AS s FROM range(20000) t(i));
+----
+10000	10000
+
+# more target types
+query III
+SELECT count(TRY_CAST(s AS TIME_NS)), count(TRY_CAST(s AS DECIMAL(40,3))), count(TRY_CAST(s AS TIMESTAMPTZ_NS)) FROM strings;
+----
+5000	5000	5000
+
+# a caller that collects the error keeps the text of the first failed value
+require json
+
+statement error
+SELECT from_json_strict('["bad_first","bad_second"]', '["DATE"]');
+----
+<REGEX>:.*invalid date field format: "bad_first".*
+
+statement error
+SELECT from_json_strict('["12:00:00","bad_first","bad_second"]', '["TIME"]');
+----
+<REGEX>:.*time field value out of range: "bad_first".*
+
+statement error
+SELECT from_json_strict('["2024-01-01 12:34:56","bad_first","bad_second"]', '["TIMESTAMP"]');
+----
+<REGEX>:.*invalid timestamp field format: "bad_first".*

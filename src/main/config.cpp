@@ -76,10 +76,6 @@ void DBConfig::SetOption(const ConfigurationOption &option, const Value &value) 
 }
 
 void DBConfig::SetOptionByName(const Identifier &name, const Value &value) {
-	if (is_user_config) {
-		// for user config we just set the option in the `user_options`
-		options.user_options[name] = value;
-	}
 	auto option = DBConfig::GetOptionByName(name);
 	if (option) {
 		SetOption(*option, value);
@@ -92,6 +88,9 @@ void DBConfig::SetOptionByName(const Identifier &name, const Value &value) {
 		SetOption(extension_option.setting_index.GetIndex(), std::move(target_value));
 	} else {
 		options.unrecognized_options[name] = value;
+	}
+	if (is_user_config) {
+		options.user_options[name] = value;
 	}
 }
 
@@ -116,14 +115,18 @@ void DBConfig::SetOption(optional_ptr<DatabaseInstance> db, const ConfigurationO
 			info.WarnDeprecated(option.name);
 		}
 		user_settings.SetUserSetting(option.setting_idx.GetIndex(), std::move(input));
-		return;
+	} else {
+		if (!option.set_global) {
+			throw InvalidInputException("Could not set option \"%s\" as a global option", option.name);
+		}
+		std::lock_guard<std::recursive_mutex> guard(config_lock);
+		D_ASSERT(option.reset_global);
+		option.set_global(db.get(), *this, input);
 	}
-	if (!option.set_global) {
-		throw InvalidInputException("Could not set option \"%s\" as a global option", option.name);
+	if (is_user_config) {
+		// the instance cache compares the accepted values, an alias counts as the option itself
+		options.user_options[option.name] = value;
 	}
-	std::lock_guard<std::recursive_mutex> guard(config_lock);
-	D_ASSERT(option.reset_global);
-	option.set_global(db.get(), *this, input);
 }
 
 //! Erases the user options that match the predicate
@@ -593,9 +596,23 @@ optional_idx DBConfig::ParseMemoryLimitSlurm(const string &arg) {
 	return actual_limit;
 }
 
+//! Whether both maps hold the same values, NULL is the same as NULL
+static bool HasSameUserOptions(const identifier_map_t<Value> &left, const identifier_map_t<Value> &right) {
+	if (left.size() != right.size()) {
+		return false;
+	}
+	for (auto &entry : left) {
+		auto other = right.find(entry.first);
+		if (other == right.end() || !Value::NotDistinctFrom(entry.second, other->second)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 // Right now we only really care about access mode when comparing DBConfigs
 bool DBConfigOptions::operator==(const DBConfigOptions &other) const {
-	return other.access_mode == access_mode && other.user_options == user_options &&
+	return other.access_mode == access_mode && HasSameUserOptions(other.user_options, user_options) &&
 	       other.configuration_env == configuration_env;
 }
 
@@ -733,7 +750,7 @@ string DBConfig::SanitizeAllowedPath(Context &context, const string &path_p) con
 	return result;
 }
 
-void DBConfig::AddAllowedConfig(const Identifier &config_name) {
+void DBConfig::AddAllowedConfig(identifier_set_t &allowed_configs, const Identifier &config_name) const {
 	if (config_name.empty()) {
 		throw InvalidInputException("Cannot provide an empty string for allowed_configs");
 	}
@@ -746,19 +763,19 @@ void DBConfig::AddAllowedConfig(const Identifier &config_name) {
 	auto option = GetOptionByName(config_name);
 	if (option) {
 		// Store the canonical name so alias lookups work in CheckLock
-		options.allowed_configs.insert(option->name);
+		allowed_configs.insert(option->name);
 		return;
 	}
 	ExtensionOption extension_option;
 	if (TryGetExtensionOption(config_name, extension_option)) {
-		options.allowed_configs.insert(config_name);
+		allowed_configs.insert(config_name);
 		return;
 	}
 	// Check if the setting belongs to a known extension (even if not yet loaded)
 	auto extension_name = ExtensionHelper::FindExtensionInEntries(config_name, EXTENSION_SETTINGS);
 	if (!extension_name.empty()) {
 		// Accept the setting - the extension may be autoloaded later when the setting is used
-		options.allowed_configs.insert(config_name);
+		allowed_configs.insert(config_name);
 		return;
 	}
 	throw InvalidInputException("Unknown configuration option %s in allowed_configs", config_name);

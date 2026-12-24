@@ -106,3 +106,20 @@ query I
 SELECT 5 > ALL (SELECT x FROM (VALUES (1)) s(x) WHERE x > 100);
 ----
 true
+
+# maps with TIME WITH TIME ZONE keys are normalized to a map with keys of another type, which has no cast back
+
+query III
+SELECT map(['12:00:00+00'::TIMETZ], [1]) > ANY (SELECT map(['11:00:00+00'::TIMETZ], [1])),
+       map(['10:00:00+00'::TIMETZ], [1]) > ALL (SELECT x FROM (VALUES (map(['11:00:00+00'::TIMETZ], [1])), (map(['09:00:00+00'::TIMETZ], [1]))) s(x)),
+       map(['10:00:00+00'::TIMETZ], [1]) >= ANY (SELECT x FROM (VALUES (map(['11:00:00+00'::TIMETZ], [1])), (map(['09:00:00+00'::TIMETZ], [1]))) s(x));
+----
+true	false	true
+
+# maps with collated keys take their extremum under the collation, so 'b' > ALL('A', 'Z') is false under NOCASE
+
+query II
+SELECT map(['b' COLLATE NOCASE], [1]) > ANY (SELECT map(['A' COLLATE NOCASE], [1])),
+       map(['b' COLLATE NOCASE], [1]) > ALL (SELECT x FROM (VALUES (map(['A'], [1])), (map(['Z'], [1]))) s(x));
+----
+true	false

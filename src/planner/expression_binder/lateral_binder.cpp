@@ -80,7 +80,19 @@ static void ReduceColumnDepth(CorrelatedColumns &columns, const CorrelatedColumn
 	}
 }
 
-class ExpressionDepthReducerRecursive : public LogicalOperatorVisitor {
+//! Visits the right side of a join that is still being bound
+class LateralPlanVisitor : public LogicalOperatorVisitor {
+public:
+	void VisitExpression(unique_ptr<Expression> *expression) override {
+		if ((*expression)->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA_REF) {
+			// the parameter of a lambda around this plan is not a column of the plan
+			return;
+		}
+		LogicalOperatorVisitor::VisitExpression(expression);
+	}
+};
+
+class ExpressionDepthReducerRecursive : public LateralPlanVisitor {
 public:
 	explicit ExpressionDepthReducerRecursive(const CorrelatedColumns &correlated) : correlated_columns(correlated) {
 	}
@@ -95,7 +107,7 @@ public:
 		} else if (expr.GetExpressionType() == ExpressionType::SUBQUERY) {
 			ReduceExpressionSubquery(expr.Cast<BoundSubqueryExpression>(), correlated_columns);
 		}
-		LogicalOperatorVisitor::VisitExpression(expression);
+		LateralPlanVisitor::VisitExpression(expression);
 	}
 
 	void VisitOperator(LogicalOperator &op) override {
@@ -120,7 +132,7 @@ private:
 	const CorrelatedColumns &correlated_columns;
 };
 
-class ExpressionDepthReducer : public LogicalOperatorVisitor {
+class ExpressionDepthReducer : public LateralPlanVisitor {
 public:
 	explicit ExpressionDepthReducer(const CorrelatedColumns &correlated) : correlated_columns(correlated) {
 	}

@@ -327,12 +327,12 @@ protected:
 	BindResult BindPositionalReference(const PositionalReferenceExpression &ref, idx_t depth, bool root_expression);
 
 	void TransformCapturedLambdaColumn(unique_ptr<Expression> &original, unique_ptr<Expression> &replacement,
-	                                   BoundLambdaExpression &bound_lambda_expr,
+	                                   BoundLambdaExpression &bound_lambda_expr, idx_t depth,
 	                                   const optional_ptr<bind_lambda_function_t> bind_lambda_function,
 	                                   const optional_ptr<BindLambdaContext> bind_lambda_context,
 	                                   const vector<LogicalType> &function_child_types);
 
-	void CaptureLambdaColumns(BoundLambdaExpression &bound_lambda_expr, unique_ptr<Expression> &expr,
+	void CaptureLambdaColumns(BoundLambdaExpression &bound_lambda_expr, unique_ptr<Expression> &expr, idx_t depth,
 	                          const optional_ptr<bind_lambda_function_t> bind_lambda_function,
 	                          const optional_ptr<BindLambdaContext> bind_lambda_context,
 	                          const vector<LogicalType> &function_child_types);

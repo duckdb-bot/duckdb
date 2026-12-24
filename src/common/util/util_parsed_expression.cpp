@@ -1052,12 +1052,30 @@ bool TypeExpression::Equals(const ParsedExpression &other) const {
 	if (qualified_name != other_p.qualified_name) {
 		return false;
 	}
+	for (idx_t i = 0; i < children.size(); i++) {
+		if (children[i]->GetExpressionClass() != ExpressionClass::TYPE) {
+			continue;
+		}
+		auto &name = children[i]->GetAlias();
+		auto &other_name = other_p.children[i]->GetAlias();
+		if (name.IsSet() != other_name.IsSet()) {
+			return false;
+		}
+		if (name.IsSet() && name.GetIdentifierName() != other_name.GetIdentifierName()) {
+			return false;
+		}
+	}
 	return true;
 }
 
 hash_t TypeExpression::Hash() const {
 	hash_t hash = ParsedExpression::Hash();
 	hash = CombineHash(hash, qualified_name.Hash());
+	for (auto &child : children) {
+		if (child->GetExpressionClass() == ExpressionClass::TYPE) {
+			hash = CombineHash(hash, child->GetAlias().Hash());
+		}
+	}
 	return hash;
 }
 

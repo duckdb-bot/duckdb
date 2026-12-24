@@ -1,5 +1,6 @@
 #include "duckdb/common/hive_partitioning.hpp"
 
+#include "duckdb/common/path.hpp"
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -263,7 +264,15 @@ bool HivePartitioning::IsNull(const string &input) {
 // 	- s3://bucket/var1=value1/bla/bla/var2=value2
 //  - http(s)://domain(:port)/lala/kasdl/var1=value1/?not-a-var=not-a-value
 //  - folder/folder/folder/../var1=value1/etc/.//var2=value2
-std::map<string, string> HivePartitioning::Parse(const string &filename) {
+std::map<string, string> HivePartitioning::Parse(const string &filename_p) {
+	string filename = filename_p;
+	if (StringUtil::Contains(filename, "..")) {
+		// a directory that a local path leaves again with ".." is not a partition of the file
+		const auto path = Path::FromString(filename);
+		if (path.IsLocal()) {
+			filename = path.ToString();
+		}
+	}
 	idx_t partition_start = 0;
 	idx_t equality_sign = 0;
 	bool candidate_partition = true;

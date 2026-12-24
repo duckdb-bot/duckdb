@@ -5,6 +5,7 @@
 #include "duckdb/common/file_buffer.hpp"
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/fstream.hpp"
+#include "duckdb/common/hive_partitioning.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string.hpp"
@@ -950,7 +951,6 @@ TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 	}
 
 #ifndef _WIN32
-	// joining the paths would remove the '..' before the symlink is followed, so these are written out
 	auto absolute_test_dir = fs.JoinPath(FileSystem::GetWorkingDirectory(), test_dir);
 	test_cases.emplace_back(absolute_test_dir + "/nested/to_real/../real_dir/real_file",
 	                        absolute_test_dir + "/real_dir/real_file", "follow a symlink before the parent directory");
@@ -1808,7 +1808,165 @@ TEST_CASE("JoinPath keeps a remote URL's query string at the end of the path", "
 	REQUIRE(fs.JoinPath("/tmp/weird?name", "file.parquet") == "/tmp/weird?name/file.parquet");
 }
 
+TEST_CASE("JoinPath names the same directory as its arguments", "[file_system]") {
+	LocalFileSystem fs;
 #ifndef _WIN32
+	// the OS follows a symlink in front of ".."
+	REQUIRE(fs.JoinPath("link/..", "file") == "link/../file");
+	REQUIRE(fs.JoinPath("dir", "link/../file") == "dir/link/../file");
+	REQUIRE(fs.JoinPath("dir/link", "..") == "dir/link/..");
+	REQUIRE(fs.JoinPath("/link/..//./", "file") == "/link/../file");
+	REQUIRE(fs.JoinPath("file:///link/..", "file") == "file:///link/../file");
+	REQUIRE(fs.JoinPath("file:///link/..?query", "file") == "file:///link/../file?query");
+#endif
+	REQUIRE(fs.JoinPath("..", "file") == "../file");
+	REQUIRE(fs.JoinPath("/..", "file") == "/file");
+	REQUIRE(fs.JoinPath("s3://bucket/dir/..", "file") == "s3://bucket/file");
+	REQUIRE(fs.JoinPath("s3://bucket/dir", "sub/../file") == "s3://bucket/dir/file");
+	// a "~" is the home directory only at the start of a path
+	REQUIRE(fs.JoinPath("~", "file") == "~/file");
+	REQUIRE(fs.JoinPath("", "~/file") == "~/file");
+	REQUIRE(fs.JoinPath(".", "~") == "./~");
+	REQUIRE(fs.JoinPath("./~", "file") == "./~/file");
+	REQUIRE(fs.JoinPath("", "./~/file") == "./~/file");
+	REQUIRE(fs.JoinPath("dir", "~") == "dir/~");
+}
+
+TEST_CASE("Only a local path leaves a hive partition again", "[file_system]") {
+	REQUIRE(HivePartitioning::Parse("d/p=1/../p=2/x.csv").at("p") == "2");
+	// the server gives the ".." of a URL its meaning
+	REQUIRE(HivePartitioning::Parse("https://host/p=1/get?file=../../../x.csv").at("p") == "1");
+}
+
+static void WriteCSV(const string &directory, int value) {
+	TestLocalFileSystem().CreateDirectoriesRecursive(directory);
+	ofstream out(directory + "/x.csv");
+	out << "a\n" << value << "\n";
+}
+
+TEST_CASE("A directory with the name ~ is not the home directory", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	auto base = TestCreatePath("tilde_directory");
+	if (fs.DirectoryExists(base)) {
+		fs.RemoveDirectory(base);
+	}
+	WriteCSV(base + "/~", 42);
+	WriteCSV(base + "/home", 0);
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto working_directory = TestGetCurrentDirectory();
+	TestChangeDirectory(base);
+	vector<unique_ptr<QueryResult>> results;
+	results.push_back(con.Query("SET home_directory = 'home'"));
+	for (auto &path : {"~/*.csv", "./~/x.csv", "./~/*.csv", "?/x.csv", "./~"}) {
+		results.push_back(con.Query(StringUtil::Format("SELECT a FROM read_csv('%s')", path)));
+	}
+	auto set_result = con.Query("SET file_search_path = ','"); // an empty entry is the working directory
+	for (auto &path : {"./~/x.csv", "./~/*.csv", "?/x.csv"}) {
+		results.push_back(con.Query(StringUtil::Format("SELECT a FROM read_csv('%s')", path)));
+	}
+	auto copy_result = con.Query("COPY (SELECT 1 AS i, 1 AS p) TO './~/out' (FORMAT csv, PARTITION_BY p)");
+	TestChangeDirectory(working_directory);
+
+	REQUIRE_NO_FAIL(*results[0]);
+	REQUIRE(CHECK_COLUMN(results[1], 0, {0}));
+	for (idx_t i = 2; i < results.size(); i++) {
+		REQUIRE(CHECK_COLUMN(results[i], 0, {42}));
+	}
+	REQUIRE_NO_FAIL(std::move(set_result));
+	REQUIRE_NO_FAIL(std::move(copy_result));
+	REQUIRE(fs.FileExists(base + "/~/out/p=1/data_0.csv"));
+	fs.RemoveDirectory(base);
+}
+
+#ifndef _WIN32
+TEST_CASE("The parent directory behind a symlink is the one of its target", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	auto base = TestCreatePath("symlink_parent_directory");
+	// the symlinks go first, RemoveDirectory follows them
+	auto clean_up = [&]() {
+		unlink((base + "/current").c_str());
+		unlink((base + "/releases/42/link").c_str());
+		fs.RemoveDirectory(base);
+	};
+	clean_up();
+	fs.CreateDirectoriesRecursive(base + "/releases/42");
+	TestCreateSymlink(base + "/current", "releases/42", true);
+	auto parent = base + "/current/.."; // the directory "releases"
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto check_file = [&](const string &path, const string &filename) {
+		auto result = con.Query(StringUtil::Format("SELECT a, filename FROM read_csv('%s')", path));
+		REQUIRE(CHECK_COLUMN(result, 0, {42}));
+		REQUIRE(CHECK_COLUMN(result, 1, {Value(filename)}));
+	};
+	auto partitioned_copy = [&](const string &directory, const string &options) {
+		return con.Query(StringUtil::Format("COPY (SELECT 1 AS i, 1 AS p) TO '%s' (FORMAT csv, PARTITION_BY p%s)",
+		                                    directory, options));
+	};
+
+	SECTION("read") {
+		WriteCSV(base + "/releases/data", 42);
+		WriteCSV(base + "/data", 0);
+		for (auto &path : {"/data/x.csv", "/data/*.csv", "/d*/x.csv", "/**/x.csv", "/data"}) {
+			check_file(parent + path, parent + "/data/x.csv");
+		}
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET file_search_path = '%s'", parent)));
+		check_file("data/x.csv", parent + "/data/x.csv");
+		check_file("data/*.csv", parent + "/data/x.csv");
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET file_search_path = '%s'", base)));
+		check_file("current/../data/x.csv", parent + "/data/x.csv");
+	}
+	SECTION("write") {
+		WriteCSV(base + "/out/p=1", 0);
+		WriteCSV(base + "/releases/out/p=1", 0);
+		REQUIRE(partitioned_copy(parent + "/out", "")->HasError());
+		REQUIRE_NO_FAIL(partitioned_copy(parent + "/out", ", OVERWRITE"));
+		REQUIRE(fs.FileExists(base + "/out/p=1/x.csv"));
+		REQUIRE(!fs.FileExists(base + "/out/p=1/data_0.csv"));
+		REQUIRE(!fs.FileExists(base + "/releases/out/p=1/x.csv"));
+		REQUIRE(fs.FileExists(base + "/releases/out/p=1/data_0.csv"));
+
+		REQUIRE_NO_FAIL(partitioned_copy(parent + "/new", ""));
+		REQUIRE(fs.FileExists(base + "/releases/new/p=1/data_0.csv"));
+		fs.CreateDirectoriesRecursive(parent + "/recursive/../recursive/directory");
+		REQUIRE(fs.DirectoryExists(base + "/releases/recursive/directory"));
+		LocalFileSystem local_fs;
+		local_fs.CreateDirectoriesRecursive(TestServicesContext(), parent + "/other/../other/directory");
+		REQUIRE(fs.DirectoryExists(base + "/releases/other/directory"));
+
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT 42 AS a"));
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("EXPORT DATABASE '%s/exported'", parent)));
+		REQUIRE(fs.FileExists(base + "/releases/exported/load.sql"));
+		REQUIRE_NO_FAIL(con.Query("DROP TABLE t"));
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("IMPORT DATABASE '%s/exported'", parent)));
+		auto result = con.Query("FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	}
+	SECTION("allowed directories") {
+		WriteCSV(base + "/releases/42", 42);
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET allowed_directories = ['%s/current']", base)));
+		REQUIRE_NO_FAIL(con.Query("SET enable_external_access = false"));
+		check_file(parent + "/42/*.csv", parent + "/42/x.csv");
+		REQUIRE(partitioned_copy(parent + "/out", "")->HasError());
+		REQUIRE(!fs.DirectoryExists(base + "/releases/out"));
+		REQUIRE_NO_FAIL(partitioned_copy(parent + "/42/out", ""));
+		REQUIRE(fs.FileExists(base + "/releases/42/out/p=1/data_0.csv"));
+
+		// "new" is created on the way, only then "new/../link" is found outside of the allowed directory
+		TestCreateSymlink(base + "/releases/42/link", "../..", true);
+		VirtualFileSystem vfs;
+		TestContextFileSystem context_fs(vfs, con.context->GetContext());
+		REQUIRE_THROWS(context_fs.CreateDirectoriesRecursive(base + "/current/new/../link/out"));
+		REQUIRE(!fs.DirectoryExists(base + "/out"));
+		context_fs.CreateDirectoriesRecursive(base + "/current/new/../other/out");
+		REQUIRE(fs.DirectoryExists(base + "/releases/42/other/out"));
+	}
+	clean_up();
+}
+
 TEST_CASE("file_search_path skips inaccessible directories for exact and glob lookups", "[file_system]") {
 	if (geteuid() == 0) {
 		return;

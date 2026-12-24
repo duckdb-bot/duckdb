@@ -146,3 +146,13 @@ select date from read_csv_auto('{DATA_DIR}/csv/hive-partitioning/different_order
 ----
 2012-01-01
 2013-01-01
+
+# a directory that the path leaves again is not a partition of the file
+foreach file test.csv t*.csv
+
+query IIII
+SELECT id, value, part, date FROM read_csv('{DATA_DIR}/csv/hive-partitioning/simple/part=a/../part=b/date=2013-01-01/{file}', hive_partitioning = true) WHERE part = 'b'
+----
+2	value2	b	2013-01-01
+
+endloop

@@ -72,6 +72,23 @@ SELECT line, error_type, csv_line FROM reject_errors;
 ----
 4	UNQUOTED VALUE	"xx"xyz
 
+# the first of three rows with an error ends where the buffer ends, the scanner of that buffer records the row behind it
+statement ok
+COPY (SELECT line FROM (VALUES (1, 'a,b'), (2, '"bc"d,1'), (3, '"de"f,bad'), (4, '"gh"i,2')) t(i, line) ORDER BY i)
+TO '{TEST_DIR}/csv_parallel_error_row_rejects.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/csv_parallel_error_row_rejects.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, store_rejects = true, rejects_table = 'three_rejects', rejects_scan = 'three_rejects_scan', buffer_size = 12);
+----
+
+query IIII
+SELECT line, column_idx, error_type, csv_line FROM three_rejects ORDER BY line, column_idx;
+----
+2	1	UNQUOTED VALUE	"bc"d,1
+3	1	UNQUOTED VALUE	"de"f,bad
+3	2	CAST	"de"f,bad
+4	1	UNQUOTED VALUE	"gh"i,2
+
 # every buffer size puts the ends of the buffers, which are the boundaries here, elsewhere in and around the row
 foreach error_option ignore_errors store_rejects
 

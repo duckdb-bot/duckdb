@@ -1,0 +1,294 @@
+# name: test/sql/storage/bc/test_rewritten_table_function_v1_5.test
+# description: A file in which v1.5 stored a table function call that its parser rewrote can be attached and replayed
+# group: [bc]
+
+# data/storage/rewritten_table_function_v1_5.db.gz was written by DuckDB 1.5.6. The parser of that release rewrites
+# calls such as if, ifnull, try, construct_array and date into other expressions, also where a table function is
+# expected, and the result is stored where the call is not bound when the entry is created. The file holds five
+# views and two macros with such a call in a CTE that is never read, a table macro tmq that binds the call when it
+# is used, and the same table macro with a call that stays a function
+# The file was written under the name rewritten_table_function_v1_5_0.db, which it holds, by these statements
+# CREATE TABLE keep AS SELECT 42 AS x
+# CREATE VIEW tv AS WITH c AS (SELECT * FROM if(true, 1, 2)) SELECT 42 AS a
+# CREATE VIEW tv_ifnull AS WITH c AS (SELECT * FROM ifnull(1, 2)) SELECT 43 AS a
+# CREATE VIEW tv_try AS WITH c AS (SELECT * FROM try(range(3))) SELECT 44 AS a
+# CREATE VIEW tv_array AS WITH c AS (SELECT * FROM construct_array(1, 2)) SELECT 45 AS a
+# CREATE VIEW tv_date AS WITH c AS (SELECT * FROM date('2020-01-01')) SELECT 46 AS a
+# CREATE MACRO tm() AS TABLE WITH c AS (SELECT * FROM if(true, 1, 2)) SELECT 42 AS a
+# CREATE MACRO sm(x) AS (WITH c AS (SELECT * FROM if(true, 1, 2)) SELECT x)
+# CREATE MACRO tmq(t) AS TABLE SELECT * FROM query_table(t), if(true, 1, 2)
+# CREATE MACRO tmr(t) AS TABLE SELECT * FROM query_table(t), range(2) AS r(i)
+# CHECKPOINT
+require vector_size 2048
+
+unzip data/storage/rewritten_table_function_v1_5.db.gz {TEST_DIR}/rewritten_table_function.db
+
+# the file is first attached read-only, as the release wrote it
+statement ok
+ATTACH '{TEST_DIR}/rewritten_table_function.db' AS old (READ_ONLY)
+
+query I
+SELECT x FROM old.keep
+----
+42
+
+query IIIII
+SELECT * FROM old.tv, old.tv_ifnull, old.tv_try, old.tv_array, old.tv_date
+----
+42	43	44	45	46
+
+# the stored definitions keep the expression that the call was rewritten into
+query II
+SELECT view_name, regexp_extract(sql, 'FROM \(?(\w+)', 1) FROM duckdb_views()
+WHERE database_name = 'old' AND NOT internal ORDER BY ALL
+----
+tv	CASE
+tv_array	ARRAY
+tv_date	CAST
+tv_ifnull	COALESCE
+tv_try	TRY
+
+query II
+SELECT function_name, regexp_extract(macro_definition, 'CASE|range') FROM duckdb_functions()
+WHERE database_name = 'old' ORDER BY ALL
+----
+sm	CASE
+tm	CASE
+tmq	CASE
+tmr	range
+
+# COPY FROM DATABASE does not bind the entries, so the new file holds them and is read again
+statement ok
+ATTACH '{TEST_DIR}/rewritten_table_function_copy.db' AS copied
+
+statement ok
+COPY FROM DATABASE old TO copied
+
+statement ok
+DETACH copied
+
+statement ok
+ATTACH '{TEST_DIR}/rewritten_table_function_copy.db' AS copied (READ_ONLY)
+
+query III
+SELECT * FROM copied.keep, copied.tv, copied.tm()
+----
+42	42	42
+
+statement error
+SELECT * FROM copied.tmq('copied.keep')
+----
+Binder Error: Expected a table function call
+
+statement ok
+DETACH copied
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/rewritten_table_function.db' AS old
+
+query I
+SELECT x FROM old.keep
+----
+42
+
+# the entries that never bind the call work as they do in that release
+query IIIII
+SELECT * FROM old.tv, old.tv_ifnull, old.tv_try, old.tv_array, old.tv_date
+----
+42	43	44	45	46
+
+query I
+SELECT * FROM old.tm()
+----
+42
+
+query I
+SELECT old.sm(7)
+----
+7
+
+# the macro that binds the rewritten call is refused where it is used
+statement error
+SELECT * FROM old.tmq('old.keep')
+----
+Binder Error: Expected a table function call
+
+query II
+SELECT * FROM old.tmr('old.keep') ORDER BY ALL
+----
+42	0
+42	1
+
+# the stored entries are written back by a checkpoint and read again
+statement ok
+CREATE TABLE old.unrelated AS SELECT 1 AS a
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/rewritten_table_function.db' AS old
+
+query II
+SELECT * FROM old.tv, old.tm()
+----
+42	42
+
+# the definitions that the checkpoint wrote keep the rewritten expression
+query II
+SELECT view_name, regexp_extract(sql, 'FROM \(?(\w+)', 1) FROM duckdb_views()
+WHERE database_name = 'old' AND NOT internal ORDER BY ALL
+----
+tv	CASE
+tv_array	ARRAY
+tv_date	CAST
+tv_ifnull	COALESCE
+tv_try	TRY
+
+statement error
+SELECT * FROM old.tmq('old.keep')
+----
+Binder Error: Expected a table function call
+
+# the entries are dropped without being bound, the way to make such a file readable for a release that refuses it
+statement ok
+DROP VIEW old.tv
+
+statement ok
+DROP MACRO TABLE old.tmq
+
+query I
+SELECT view_name FROM duckdb_views() WHERE database_name = 'old' AND NOT internal ORDER BY ALL
+----
+tv_array
+tv_date
+tv_ifnull
+tv_try
+
+query I
+SELECT function_name FROM duckdb_functions() WHERE database_name = 'old' ORDER BY ALL
+----
+sm
+tm
+tmr
+
+statement ok
+DETACH old
+
+# data/storage/rewritten_table_function_wal_v1_5.db.gz was checkpointed with the table keep and the row 42. Its WAL
+# holds an INSERT of 1, a view with the rewritten call in a CTE that is never read, an INSERT of 43, the table macro
+# that binds the call, and a table later
+# The two files were written under the name rewritten_table_function_wal_v1_5_0.db by these statements
+# CREATE TABLE keep AS SELECT 42 AS x
+# CHECKPOINT
+# PRAGMA disable_checkpoint_on_shutdown
+# INSERT INTO keep VALUES (1)
+# CREATE VIEW tv AS WITH c AS (SELECT * FROM if(true, 1, 2)) SELECT 42 AS a
+# INSERT INTO keep VALUES (43)
+# CREATE MACRO tmq(t) AS TABLE SELECT * FROM query_table(t), if(true, 1, 2)
+# CREATE TABLE later AS SELECT 1 AS z
+unzip data/storage/rewritten_table_function_wal_v1_5.db.gz {TEST_DIR}/rewritten_table_function_wal.db
+
+unzip data/storage/rewritten_table_function_wal_v1_5.db.wal.gz {TEST_DIR}/rewritten_table_function_wal.db.wal
+
+# a read-only attach replays the log as well
+statement ok
+ATTACH '{TEST_DIR}/rewritten_table_function_wal.db' AS wal (READ_ONLY)
+
+query I
+SELECT x FROM wal.keep ORDER BY x
+----
+1
+42
+43
+
+query II
+SELECT * FROM wal.tv, wal.later
+----
+42	1
+
+statement ok
+DETACH wal
+
+statement ok
+ATTACH '{TEST_DIR}/rewritten_table_function_wal.db' AS wal
+
+query I
+SELECT x FROM wal.keep ORDER BY x
+----
+1
+42
+43
+
+query II
+SELECT * FROM wal.tv, wal.later
+----
+42	1
+
+statement error
+SELECT * FROM wal.tmq('wal.keep')
+----
+Binder Error: Expected a table function call
+
+statement ok
+CHECKPOINT wal
+
+statement ok
+DETACH wal
+
+statement ok
+ATTACH '{TEST_DIR}/rewritten_table_function_wal.db' AS wal
+
+query II
+SELECT count(*), sum(x) FROM wal.keep
+----
+3	86
+
+query II
+SELECT * FROM wal.tv, wal.later
+----
+42	1
+
+statement ok
+DETACH wal
+
+# data/storage/rewritten_table_function_macros_v1_5.db.gz was written by DuckDB 1.5.6 as well. It holds a view with
+# the call unpack, which that release rewrites too, a table macro whose rewritten call takes a parameter of the
+# macro, and a scalar macro that binds the call when it is used
+# The file was written by these statements
+# CREATE TABLE keep AS SELECT 42 AS x
+# CREATE VIEW tv_unpack AS WITH c AS (SELECT * FROM "unpack"(1)) SELECT 47 AS a
+# CREATE MACRO tmx(t, x) AS TABLE SELECT * FROM query_table(t), if(x, 1, 2)
+# CREATE MACRO smq(t) AS (SELECT count(*) FROM query_table(t), if(true, 1, 2))
+# CHECKPOINT
+unzip data/storage/rewritten_table_function_macros_v1_5.db.gz {TEST_DIR}/rewritten_table_function_macros.db
+
+statement ok
+ATTACH '{TEST_DIR}/rewritten_table_function_macros.db' AS more (READ_ONLY)
+
+query I
+SELECT * FROM more.tv_unpack
+----
+47
+
+statement error
+SELECT * FROM more.tmx('more.keep', true)
+----
+Binder Error: Expected a table function call
+
+# the scalar macro raises the error of the binder as well, and the database stays usable
+statement error
+SELECT more.smq('more.keep')
+----
+Binder Error: Expected a table function call
+
+query I
+SELECT x FROM more.keep
+----
+42

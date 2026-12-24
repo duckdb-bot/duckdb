@@ -1,4 +1,6 @@
 #include "duckdb/common/arrow/arrow.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb.hpp"
 #include "duckdb/common/arrow/arrow_wrapper.hpp"
@@ -15,7 +17,6 @@
 #include "utf8proc_wrapper.hpp"
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/common/arrow/schema_metadata.hpp"
-#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 
@@ -332,6 +333,8 @@ bool ArrowTableFunction::ArrowPushdownType(const FunctionData &bind_data, idx_t 
 
 void ArrowTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction arrow("arrow_scan", {}, ArrowScanFunction, ArrowScanBind, ArrowScanInitGlobal, ArrowScanInitLocal);
+	// pulls from an external producer whose streams may be one-shot
+	arrow.stability = FunctionStability::VOLATILE;
 	arrow.cardinality = ArrowScanCardinality;
 	arrow.get_partition_data = ArrowGetPartitionData;
 	arrow.projection_pushdown = true;
@@ -343,6 +346,7 @@ void ArrowTableFunction::RegisterFunction(BuiltinFunctions &set) {
 
 	TableFunction arrow_dumb("arrow_scan_dumb", {}, ArrowScanFunction, ArrowScanBindDumb, ArrowScanInitGlobal,
 	                         ArrowScanInitLocal);
+	arrow_dumb.stability = FunctionStability::VOLATILE;
 	arrow_dumb.cardinality = ArrowScanCardinality;
 	arrow_dumb.get_partition_data = ArrowGetPartitionData;
 	arrow_dumb.projection_pushdown = false;

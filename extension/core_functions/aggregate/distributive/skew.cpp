@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "core_functions/aggregate/distributive_functions.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
@@ -100,6 +101,7 @@ AggregateFunction SkewnessFun::GetFunction() {
 	auto fun = AggregateFunction::UnaryAggregate<SkewState, double, double, SkewnessOperation>(LogicalType::DOUBLE,
 	                                                                                           LogicalType::DOUBLE);
 	fun.GetSignature().GetParameter(0).SetName("x");
+	fun.SetFallible(); // finalize throws when the skewness is not finite
 	return fun;
 }
 

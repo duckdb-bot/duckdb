@@ -1,0 +1,116 @@
+# name: test/sql/types/list/unnest_unsupported_arguments.test
+# description: UNNEST refuses an unsupported argument, also after a supported option
+# group: [list]
+
+statement ok
+CREATE TABLE t AS SELECT [[1, 2], [3]] AS l, 1 AS d;
+
+foreach option recursive:=true max_depth:=2 keep_parent_names:=true
+
+foreach argument max_depth:=d unused:=d unused:=no_such_column d 5 d+1
+
+statement error
+SELECT unnest(l, {option}, {argument}) FROM t;
+----
+UNNEST - unsupported extra argument
+
+endloop
+
+statement error
+SELECT unnest(l, {option}, unused := 5) FROM t;
+----
+Unsupported parameter "unused" for unnest
+
+endloop
+
+# an option can be a parameter of a macro, but the macro cannot be called with a column for it
+
+statement ok
+CREATE MACRO only_depth(list, depth) AS unnest(list, max_depth := depth);
+
+query I
+SELECT only_depth([[1, 2]], 1);
+----
+[1, 2]
+
+query I
+SELECT only_depth([[1, 2]], 2);
+----
+1
+2
+
+statement error
+SELECT only_depth(l, d) FROM t;
+----
+UNNEST - unsupported extra argument
+
+statement ok
+CREATE MACRO recursive_and_depth(list, depth) AS unnest(list, recursive := true, max_depth := depth);
+
+query I
+SELECT recursive_and_depth([[1, 2]], 1);
+----
+[1, 2]
+
+statement error
+SELECT recursive_and_depth(l, d) FROM t;
+----
+UNNEST - unsupported extra argument
+
+statement ok
+CREATE TEMP MACRO typed_option(list, flag BOOLEAN) AS unnest(list, recursive := flag);
+
+query I
+SELECT typed_option([[1, 2]], true);
+----
+1
+2
+
+statement ok
+CREATE MACRO depth_of_a_table(depth) AS TABLE SELECT unnest(l, max_depth := depth + 1) FROM t;
+
+query I
+FROM depth_of_a_table(0);
+----
+[1, 2]
+[3]
+
+query I
+FROM depth_of_a_table(1);
+----
+1
+2
+3
+
+statement ok
+CREATE TEMP MACRO option_of_a_measure(depth INTEGER) AS TABLE
+SELECT v FROM (VALUES (1)) s(i) MATCH_RECOGNIZE (
+	MEASURES unnest([[1, 2]], recursive := true, max_depth := depth) AS v
+	ALL ROWS PER MATCH PATTERN (A) DEFINE A AS true
+);
+
+query I
+FROM option_of_a_measure(1);
+----
+[1, 2]
+
+query I
+FROM option_of_a_measure(2);
+----
+1
+2
+
+# an option of a macro that is not constant is refused when the macro is called
+
+statement ok
+CREATE MACRO column_option(list) AS TABLE SELECT unnest(list, recursive := true, max_depth := d) FROM t;
+
+statement error
+FROM column_option([[1, 2]]);
+----
+UNNEST - unsupported extra argument
+
+statement error
+CREATE MACRO positional_option(list) AS unnest(list, recursive := true, 5);
+----
+UNNEST - unsupported extra argument

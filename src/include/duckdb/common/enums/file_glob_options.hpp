@@ -31,7 +31,7 @@ struct FileGlobInput {
 	FileGlobOptions behavior;
 	bool allow_empty;
 	string extension;
-	//! Set by OpenerFileSystem when file access is restricted, whether a relative path may be looked up in a location
+	//! Set by FileSystem when file access is restricted, whether a relative path may be looked up in a location
 	//! (the path itself, or the path joined with a file_search_path entry). A refused location is not looked at.
 	std::function<bool(const string &location)> can_access_location;
 };

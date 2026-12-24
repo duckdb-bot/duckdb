@@ -41,7 +41,6 @@ class FileSystem;
 class Logger;
 class ClientContext;
 class Context;
-class CompressedFileSystem;
 class MemoryMappedFile;
 struct MMapOptions;
 class MultiFileList;
@@ -144,7 +143,7 @@ public:
 
 	DUCKDB_API virtual bool CanSeek();
 	DUCKDB_API FileWriteMode GetWriteMode();
-	DUCKDB_API bool IsPipe(Context &context);
+	DUCKDB_API virtual bool IsPipe(Context &context);
 	DUCKDB_API bool OnDiskFile();
 	//! Try to obtain a network throughput estimate (Local files return false).
 	DUCKDB_API bool TryGetNetworkThroughput(NetworkThroughputEstimate &result);
@@ -321,11 +320,10 @@ public:
 	//! Used for file systems
 	DUCKDB_API virtual bool TryGetNetworkThroughput(FileHandle &handle, NetworkThroughputEstimate &result);
 
-	DUCKDB_API virtual unique_ptr<FileHandle> OpenCompressedFile(Context &context, unique_ptr<FileHandle> handle,
-	                                                             bool write);
-
 	//! Whether this is a LocalFileSystem instance.
 	DUCKDB_API virtual bool IsLocalFileSystem() const;
+	//! Whether this is a file system registered through the C API.
+	DUCKDB_API virtual bool IsCAPIFileSystem() const;
 
 	//! Return the name of the filesystem. Used for forming diagnosis messages.
 	DUCKDB_API virtual std::string GetName() const = 0;

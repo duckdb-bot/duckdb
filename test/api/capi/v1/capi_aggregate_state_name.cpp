@@ -106,9 +106,10 @@ TEST_CASE("Test that a type with only the name of an aggregate state is no aggre
 	RequireNoExportedState(tester, "SELECT finalize(combine(s, mk_state())) FROM count_state");
 	RequireNoExportedState(tester, "SELECT finalize(combine(mk_state(), s)) FROM count_state");
 
-	// a set operation that takes the type of the client for a state that was exported
-	RequireNoExportedState(tester,
-	                       "SELECT finalize(s) FROM (SELECT mk_state() AS s UNION ALL SELECT s FROM count_state)");
+	// a set operation does not cast a state that was exported to the type of the client
+	result = tester.Query("SELECT finalize(s) FROM (SELECT mk_state() AS s UNION ALL SELECT s FROM count_state)");
+	REQUIRE(result->HasError());
+	REQUIRE(duckdb::StringUtil::Contains(result->ErrorMessage(), "Cannot cast an aggregate state to the state of a"));
 
 	// a second argument without that name gets the error that it got before
 	result = tester.Query("SELECT combine(s, 42::BIGINT) FROM count_state");

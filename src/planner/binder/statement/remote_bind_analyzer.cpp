@@ -257,8 +257,6 @@ unique_ptr<SQLStatement> RemoteBindAnalyzer::PushdownStatement(const SQLStatemen
 	return pushed;
 }
 
-static bool StrippingChangesNames(QueryNode &node, const Identifier &catalog_name);
-
 CatalogPushdownResult RemoteBindAnalyzer::Rewrite(QueryNode &node) {
 	if (!cte_results.empty()) {
 		throw InternalException(
@@ -344,16 +342,10 @@ CatalogPushdownResult RemoteBindAnalyzer::Rewrite(QueryNode &node) {
 	if (result.reference_type == CatalogReferenceType::UNKNOWN_CATALOG_REFERENCE) {
 		// the node stays local, push the subqueries and CTEs that a single remote catalog can run on their own
 		for (auto &entry : remote_subqueries) {
-			auto &subquery_node = entry.first.get().subquery->node;
-			if (!StrippingChangesNames(*subquery_node, entry.second.catalog->GetName())) {
-				PushdownNode(subquery_node, entry.second);
-			}
+			PushdownStandaloneNode(entry.first.get().subquery->node, entry.second);
 		}
 		for (auto &entry : remote_ctes) {
-			auto &cte_node = entry.first.get().query_node;
-			if (!StrippingChangesNames(*cte_node, entry.second.catalog->GetName())) {
-				PushdownNode(cte_node, entry.second);
-			}
+			PushdownStandaloneNode(entry.first.get().query_node, entry.second);
 		}
 	}
 	return result;
@@ -1602,6 +1594,8 @@ void RemoteBindAnalyzer::FinishPushdown(unique_ptr<QueryNode> &node, CatalogPush
 	PushdownNode(node, result);
 }
 
+static bool StrippingChangesNames(QueryNode &node, const Identifier &catalog_name);
+
 static bool StrippingChangesNames(TableRef &ref, const Identifier &catalog_name) {
 	if (ref.type == TableReferenceType::SUBQUERY) {
 		return StrippingChangesNames(*ref.Cast<SubqueryRef>().subquery->node, catalog_name);
@@ -1645,6 +1639,15 @@ static bool StrippingChangesNames(QueryNode &node, const Identifier &catalog_nam
 void RemoteBindAnalyzer::PushdownNode(unique_ptr<QueryNode> &node, CatalogPushdownResult &result) {
 	CatalogNameStripper::Strip(*node, result.catalog->GetName());
 	node = std::move(WrapRemoteRef(CreateRemoteFunctionRef(result, std::move(node)))->node);
+}
+
+void RemoteBindAnalyzer::PushdownStandaloneNode(unique_ptr<QueryNode> &node, CatalogPushdownResult &result) {
+	if (StrippingChangesNames(*node, result.catalog->GetName())) {
+		return;
+	}
+	PushdownNode(node, result);
+	// the plan no longer reads the tables of the node, so a prepared statement would keep the data it first read
+	binder.SetAlwaysRequireRebind();
 }
 
 } // namespace duckdb

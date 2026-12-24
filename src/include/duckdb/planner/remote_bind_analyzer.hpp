@@ -201,6 +201,8 @@ private:
 	void FinishPushdown(unique_ptr<QueryNode> &node, CatalogPushdownResult result);
 	//! Replace the node with a scan of the result of running it in the remote catalog
 	void PushdownNode(unique_ptr<QueryNode> &node, CatalogPushdownResult &result);
+	//! Push a subquery or CTE of a query that stays local, unless that would change the names of its columns
+	void PushdownStandaloneNode(unique_ptr<QueryNode> &node, CatalogPushdownResult &result);
 	unique_ptr<TableRef> CreateRemoteFunctionRef(CatalogPushdownResult &result, unique_ptr<QueryNode> node);
 	bool RefersToLocalTable(const ColumnRefExpression &col_ref) const;
 

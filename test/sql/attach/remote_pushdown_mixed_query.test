@@ -76,6 +76,29 @@ EXPLAIN WITH a AS (SELECT count(*) AS a FROM r.tbl), b AS (SELECT count(*) AS b 
 ----
 physical_plan	<!REGEX>:.*Ungrouped Aggregate.*
 
+# a prepared statement reads the current data of both catalogs at each execution
+statement ok
+PREPARE counts AS SELECT * FROM (SELECT count(*) AS a FROM r.tbl) a, (SELECT count(*) AS b FROM r2.tbl) b;
+
+query II
+EXECUTE counts;
+----
+3	3
+
+statement ok
+INSERT INTO tbl VALUES (3);
+
+query II
+EXECUTE counts;
+----
+4	4
+
+statement ok
+DEALLOCATE counts;
+
+statement ok
+DELETE FROM tbl WHERE id = 3;
+
 # a subquery nested in a local subquery, in UPDATE and INSERT statements
 query II
 SELECT * FROM (SELECT * FROM (SELECT count(*) AS n FROM r.tbl) s1 WHERE n > 0) s2, local_tbl;

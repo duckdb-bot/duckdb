@@ -698,6 +698,15 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	check({"SELECT * FROM (SELECT i::r1.main.BIGINT AS v FROM r1.main.t) x, memory.main.local_tbl",
 	       {"SELECT CAST(i AS main.BIGINT) AS v FROM main.t"},
 	       false});
+	// a prepared statement asks the remotes again for each execution, also when the rest of it reads no table
+	prepared = con.Prepare("WITH c AS (SELECT * FROM s.tbl) SELECT * FROM (SELECT * FROM r1.main.t) t, c");
+	REQUIRE(!prepared->HasError());
+	for (idx_t execution = 0; execution < 2; execution++) {
+		binding_pushed_nodes.clear();
+		result = prepared->Execute();
+		REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+		REQUIRE(binding_pushed_nodes == vector<string> {"SELECT * FROM main.t", "SELECT * FROM tbl"});
+	}
 	REQUIRE_NO_FAIL(con.Query("SET search_path = 'r1.main,r2.main'"));
 	check({"SELECT m(i) AS v FROM t", {"SELECT m(i) AS v FROM t"}, false});
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));

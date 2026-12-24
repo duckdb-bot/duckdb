@@ -1,0 +1,133 @@
+# name: test/sql/parser/count_as_method.test
+# description: count called as a method of a column counts the column
+# group: [parser]
+
+statement ok
+CREATE TABLE tn AS SELECT * FROM (VALUES (1, 0, {'f': 1}), (2, 0, {'f': NULL}), (NULL, 1, NULL), (4, 1, {'f': 4})) t(v, g, s);
+
+# the method counts its column, like the function and the method on a value in parentheses
+query III
+SELECT count(v), (v).count(), v.count() FROM tn;
+----
+3	3	3
+
+query II
+SELECT g, v.count() FROM tn GROUP BY g ORDER BY g;
+----
+0	2
+1	1
+
+query I
+SELECT v.count() FILTER (WHERE g = 0) FROM tn;
+----
+2
+
+# a star, the table of the column, a struct field, a struct column, a quoted name and upper case
+query IIIIII
+SELECT v.count(*), tn.v.count(), s.f.count(), s.count(), "v".count(), v.COUNT() FROM tn;
+----
+3	3	2	3	3	3
+
+query I
+SELECT t.v.count() FROM tn AS t;
+----
+3
+
+# in HAVING and ORDER BY, in a view, in a prepared statement and in a macro
+query II
+SELECT g, v.count() FROM tn GROUP BY ALL HAVING v.count() > 1 ORDER BY v.count();
+----
+0	2
+
+statement ok
+CREATE VIEW counted AS SELECT v.count() AS c FROM tn;
+
+query I
+SELECT * FROM counted;
+----
+3
+
+statement ok
+PREPARE p AS SELECT v.count() FROM tn WHERE g = ?;
+
+query I
+EXECUTE p(0);
+----
+2
+
+statement ok
+CREATE MACRO count_of(x) AS x.count();
+
+query I
+SELECT count_of(v) FROM tn;
+----
+3
+
+# count without an argument still counts the rows, also in main
+query IIII
+SELECT count(), count(*), main.count(), system.main.count() FROM tn;
+----
+4	4	4	4
+
+query I
+SELECT main.count() FROM (SELECT 7 AS main UNION ALL SELECT NULL);
+----
+2
+
+# a macro named count in a schema is called by its name, also next to a macro named count_star
+statement ok
+CREATE SCHEMA sc;
+
+statement ok
+CREATE MACRO sc.count() AS 42;
+
+query II
+SELECT sc.count(), sc."count"();
+----
+42	42
+
+statement ok
+CREATE MACRO sc.count_star() AS 44;
+
+query II
+SELECT sc.count(), sc.count_star();
+----
+42	44
+
+# errors that stay
+statement error
+SELECT v.count(g) FROM tn;
+----
+count(INTEGER, INTEGER)
+
+statement error
+SELECT v.count(DISTINCT) FROM tn;
+----
+DISTINCT requires at least one argument
+
+statement error
+SELECT nope.count() FROM tn;
+----
+Referenced column "nope" not found
+
+statement error
+SELECT v.count_star() FROM tn;
+----
+count_star(INTEGER)
+
+# a macro named count_star is called by that name only
+statement ok
+CREATE SCHEMA only_star;
+
+statement ok
+CREATE MACRO only_star.count_star() AS 44;
+
+query I
+SELECT only_star.count_star();
+----
+44
+
+statement error
+SELECT only_star.count();
+----
+Referenced column "only_star"

@@ -132,7 +132,15 @@ struct ICUTableRange {
 		if (!TrySubtract(end->Get<timestamp_tz_t>().micros, start->Get<timestamp_tz_t>().micros, delta)) {
 			return;
 		}
-		input.SetCardinality(idx_t(delta / increment), false);
+		// a step pointing away from the end produces an empty range
+		if ((delta < 0) != (increment < 0)) {
+			input.SetCardinality(0, false);
+			return;
+		}
+		// the smallest delta divided by a step of -1 overflows int64, so the magnitudes are divided unsigned
+		const auto delta_magnitude = delta < 0 ? uint64_t(0) - uint64_t(delta) : uint64_t(delta);
+		const auto increment_magnitude = increment < 0 ? uint64_t(0) - uint64_t(increment) : uint64_t(increment);
+		input.SetCardinality(delta_magnitude / increment_magnitude, false);
 	}
 
 	static void InitGlobal(cxx::Operator::InitGlobalInput &input) {

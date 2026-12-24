@@ -128,6 +128,10 @@ public:
 	TableBinding(const Identifier &alias, vector<LogicalType> types, vector<Identifier> names,
 	             vector<ColumnIndex> &bound_column_ids, optional_ptr<StandardEntry> entry, TableIndex index,
 	             virtual_column_map_t virtual_columns);
+	//! A table that references see under the given alias, whatever the names of its catalog entry are
+	TableBinding(BindingAlias alias, vector<LogicalType> types, vector<Identifier> names,
+	             vector<ColumnIndex> &bound_column_ids, optional_ptr<StandardEntry> entry, TableIndex index,
+	             virtual_column_map_t virtual_columns);
 
 	//! A reference to the set of bound column ids
 	vector<ColumnIndex> &bound_column_ids;

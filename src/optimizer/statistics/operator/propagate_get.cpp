@@ -402,6 +402,13 @@ StatisticsPropagator::PropagateWholeScanPredicate(LogicalGet &get, const Express
 		    if (!expression.CanThrow()) {
 			    return nullptr;
 		    }
+		    if (expression.GetExpressionType() == ExpressionType::OPERATOR_TRY ||
+		        expression.GetExpressionType() == ExpressionType::OPERATOR_HAS_ERROR) {
+			    // these capture the errors of their child, which a fold of one of its parts would drop
+			    auto captured = expression.Copy();
+			    ExpressionFilter::CopyVerificationStats(expression, *captured);
+			    return captured;
+		    }
 		    auto scalar = expression.Copy();
 		    PropagateExpression(scalar);
 		    if (scalar->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&

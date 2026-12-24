@@ -1222,6 +1222,12 @@
         "name": "info",
         "type": "AlterInfo*",
         "base": "ParseInfo"
+      },
+      {
+        "id": 201,
+        "name": "entry_not_found",
+        "type": "bool",
+        "default": "false"
       }
     ],
     "constructor": [
@@ -1286,6 +1292,12 @@
         "name": "info",
         "type": "DropInfo*",
         "base": "ParseInfo"
+      },
+      {
+        "id": 201,
+        "name": "entry_not_found",
+        "type": "bool",
+        "default": "false"
       }
     ],
     "constructor": [

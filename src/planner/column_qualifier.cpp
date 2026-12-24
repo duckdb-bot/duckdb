@@ -237,10 +237,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 	case ExpressionType::FUNCTION: {
 		// Special-handling for lambdas, which are inside function expressions.
 		auto &function = expr->Cast<FunctionExpression>();
-		optional_ptr<CatalogEntry> function_entry;
-		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
-			function_entry = QualifyFunction(function);
-		}
+		auto function_entry = QualifyFunction(function);
 		// Aggregate arguments use JSON arrows, never lambda parameters.
 		if (function.IsLambdaFunction() &&
 		    (!function_entry || function_entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY)) {
@@ -269,9 +266,33 @@ bool ColumnQualifier::IsActiveLambdaParameter(const Identifier &name) {
 	return LambdaRefExpression::FindMatchingBinding(lambda_bindings, name) != nullptr;
 }
 
+//! Resolves the qualification of UNNEST, which is not in the catalog
+static void ResolveUnnest(const FunctionExpression &function, ColumnQualifier::FunctionQualification &result) {
+	auto receiver_names = function.GetQualifiedName().Path();
+	receiver_names.pop_back();
+	if (receiver_names.empty()) {
+		return;
+	}
+	if (!function.GetArguments().empty()) {
+		auto &name = function.GetArguments()[0].GetName();
+		if (name != "recursive" && name != "max_depth" && name != "keep_parent_names") {
+			// the first argument is the list and not an option, so this is a schema
+			return;
+		}
+	}
+	// "l.unnest()" becomes "unnest(l)"
+	result.rewritten = true;
+	result.name = QualifiedName(function.FunctionName());
+	result.receiver = make_uniq<ColumnRefExpression>(std::move(receiver_names));
+	result.receiver->SetQueryLocation(function.GetQueryLocation());
+}
+
 optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpression &function,
                                                             FunctionQualification &result) {
-	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
+	if (ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+		ResolveUnnest(function, result);
+		return nullptr;
+	}
 	// lookup the function in the catalog
 	QueryErrorContext error_context(function.GetQueryLocation());
 	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function.FunctionName()),

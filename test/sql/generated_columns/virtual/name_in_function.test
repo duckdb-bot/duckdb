@@ -1,0 +1,149 @@
+# name: test/sql/generated_columns/virtual/name_in_function.test
+# description: struct_pack and alias name a generated column in the select list and its clauses as in WHERE
+# group: [virtual]
+
+statement ok
+CREATE TABLE gq (i INTEGER, plus AS (i + 1), typed INTEGER GENERATED ALWAYS AS (i), bare AS (i));
+
+statement ok
+INSERT INTO gq VALUES (1);
+
+# the select list names the member like the WHERE clause does
+query TTTT
+SELECT typeof(struct_pack(typed)), alias(typed), alias(plus), alias(bare) FROM gq
+WHERE typeof(struct_pack(typed)) = 'STRUCT(typed INTEGER)' AND alias(typed) = 'typed' AND alias(plus) = 'plus';
+----
+STRUCT(typed INTEGER)	typed	plus	bare
+
+query II
+SELECT struct_pack(typed).typed, struct_pack(bare).bare FROM gq WHERE struct_pack(typed).typed = 1;
+----
+1	1
+
+statement error
+SELECT struct_pack(typed).i FROM gq;
+----
+<REGEX>:Binder Error:.*Could not find key "i" in struct.*
+
+# a generated column without a name of its own in its expression
+query TT
+SELECT struct_pack(plus), struct_pack(typed, plus) FROM gq WHERE struct_pack(plus).plus = 2;
+----
+{'plus': 2}	{'typed': 1, 'plus': 2}
+
+# over a GROUP BY key, in HAVING, QUALIFY, ORDER BY and an aggregate
+query TT
+SELECT typeof(struct_pack(typed)), alias(typed) FROM gq GROUP BY typed;
+----
+STRUCT(typed INTEGER)	typed
+
+query T
+SELECT typeof(struct_pack(plus)) FROM gq GROUP BY plus HAVING typeof(struct_pack(plus)) = 'STRUCT(plus INTEGER)';
+----
+STRUCT(plus INTEGER)
+
+query T
+SELECT typeof(struct_pack(typed)) FROM gq GROUP BY ALL;
+----
+STRUCT(typed INTEGER)
+
+query T
+SELECT typeof(struct_pack(typed)) FROM gq
+QUALIFY typeof(struct_pack(typed)) = 'STRUCT(typed INTEGER)' AND row_number() OVER () = 1;
+----
+STRUCT(typed INTEGER)
+
+query I
+SELECT i FROM gq ORDER BY struct_pack(typed).typed;
+----
+1
+
+query T
+SELECT list(struct_pack(typed)) FROM gq;
+----
+[{'typed': 1}]
+
+# a dot call names its receiver like the ordinary call does
+query TTTT
+SELECT typed.alias(), bare.alias(), typed.struct_pack(), plus.struct_pack() FROM gq WHERE typed.alias() = 'typed';
+----
+typed	bare	{'typed': 1}	{'plus': 2}
+
+query TT
+SELECT typed.alias(), typed.struct_pack() FROM gq GROUP BY typed;
+----
+typed	{'typed': 1}
+
+# a name that the call gives wins
+query TT
+SELECT struct_pack(k := typed), struct_pack(typed := plus) FROM gq;
+----
+{'k': 1}	{'typed': 2}
+
+# a plain column and a view keep their names
+query TT
+SELECT typeof(struct_pack(i)), alias(i) FROM gq WHERE typeof(struct_pack(i)) = 'STRUCT(i INTEGER)';
+----
+STRUCT(i INTEGER)	i
+
+statement ok
+CREATE VIEW gq_view AS SELECT * FROM gq;
+
+query TTT
+SELECT typeof(struct_pack(typed)), alias(typed), alias(plus) FROM gq_view;
+----
+STRUCT(typed INTEGER)	typed	plus
+
+# functions that do not read the names of their arguments
+query TTIII
+SELECT row(typed, plus), [typed, plus], abs(typed), plus + typed, unnest([plus]) FROM gq;
+----
+(1, 2)	[1, 2]	1	3	2
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT typed, abs(typed), struct_pack(typed) FROM gq);
+----
+typed	INTEGER
+abs(typed)	INTEGER
+struct_pack(typed)	STRUCT(typed INTEGER)
+
+# a generated column that is a constant has its name too
+statement ok
+CREATE TABLE gq_options (i INTEGER, recursive AS (true), max_depth AS (1));
+
+statement ok
+INSERT INTO gq_options VALUES (1);
+
+query TTT
+SELECT alias(recursive), struct_pack(max_depth), max_depth.struct_pack() FROM gq_options
+WHERE alias(recursive) = 'recursive' AND struct_pack(max_depth).max_depth = 1;
+----
+recursive	{'max_depth': 1}	{'max_depth': 1}
+
+# a function that takes options does not read the name of a generated column as the name of one
+statement error
+SELECT unnest([[[1]]], recursive) FROM gq_options;
+----
+<REGEX>:Binder Error:.*UNNEST - unsupported extra argument.*
+
+query T
+SELECT unnest([[[1]]], max_depth := max_depth) FROM gq_options;
+----
+[[1]]
+
+statement ok
+CREATE TABLE gq_types (i INTEGER, s VARCHAR, key AS (get_type(i)), value AS (get_type(s)));
+
+statement ok
+INSERT INTO gq_types VALUES (1, 'x');
+
+query TT
+SELECT make_type('MAP', value, key), make_type('MAP', key := value, value := key) FROM gq_types;
+----
+MAP(VARCHAR, INTEGER)	MAP(VARCHAR, INTEGER)
+
+# and neither through a subquery
+query T
+SELECT (SELECT make_type('MAP', value, key)) FROM gq_types;
+----
+MAP(VARCHAR, INTEGER)

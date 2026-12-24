@@ -121,8 +121,8 @@ struct ExpectedPushdown {
 
 } // namespace
 
-// The expectations below are the statements pushed down before the pushdown moved from an optimizer pre-pass into the
-// binder. Statements that mix remote and local tables must stay local, so nothing is pushed for them
+// The expectations below are the queries pushed down for each statement. A statement that mixes remote and local tables
+// stays local, only the subqueries and CTEs that the remote can run on their own are pushed for it
 static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
     {R"SQL(SELECT * FROM s.tbl)SQL",
      {
@@ -176,7 +176,11 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
      false},
     {R"SQL(SELECT * FROM s.tbl, local_tbl)SQL", {}, false},
     {R"SQL(SELECT * FROM s.tbl a JOIN local_tbl b ON a.i = b.i)SQL", {}, false},
-    {R"SQL(SELECT * FROM (SELECT i FROM s.tbl) t, local_tbl)SQL", {}, false},
+    {R"SQL(SELECT * FROM (SELECT i FROM s.tbl) t, local_tbl)SQL",
+     {
+         R"SQL(SELECT i FROM tbl)SQL",
+     },
+     false},
     {R"SQL(SELECT MAP {1: 2} FROM s.tbl)SQL", {}, false},
     {R"SQL(SELECT * FROM s.tbl WHERE i IN (SELECT i FROM s.tbl2))SQL",
      {
@@ -190,7 +194,11 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
          R"SQL(WITH c AS (SELECT * FROM tbl) SELECT * FROM c)SQL",
      },
      false},
-    {R"SQL(WITH c AS (SELECT * FROM s.tbl) SELECT * FROM c, local_tbl)SQL", {}, false},
+    {R"SQL(WITH c AS (SELECT * FROM s.tbl) SELECT * FROM c, local_tbl)SQL",
+     {
+         R"SQL(SELECT * FROM tbl)SQL",
+     },
+     false},
     {R"SQL(WITH c AS (SELECT * FROM local_tbl) SELECT * FROM c, s.tbl)SQL", {}, false},
     {R"SQL(WITH c AS MATERIALIZED (SELECT * FROM s.tbl) SELECT * FROM c a JOIN c b USING (i))SQL",
      {
@@ -204,7 +212,11 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
      false},
     // without a schema, the pushed reference would bind to a CTE of the same name on the remote
     {R"SQL(WITH tbl AS (SELECT 99 AS i) SELECT i FROM s.tbl)SQL", {}, false},
-    {R"SQL(WITH tbl AS (SELECT * FROM s.tbl WHERE i > 2) SELECT count(*) FROM s.tbl)SQL", {}, false},
+    {R"SQL(WITH tbl AS (SELECT * FROM s.tbl WHERE i > 2) SELECT count(*) FROM s.tbl)SQL",
+     {
+         R"SQL(SELECT * FROM tbl WHERE (i > 2))SQL",
+     },
+     false},
     {R"SQL(WITH tbl AS (SELECT 99 AS i) SELECT (SELECT max(i) FROM s.tbl))SQL", {}, false},
     // a written schema is kept, so the CTE does not capture it
     {R"SQL(WITH tbl AS (SELECT 99 AS i) SELECT i FROM s.main.tbl)SQL",
@@ -229,7 +241,11 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
          R"SQL(SELECT * FROM ((SELECT * FROM tbl) UNION ALL (SELECT * FROM tbl2)) AS t)SQL",
      },
      false},
-    {R"SQL(SELECT * FROM (SELECT * FROM s.tbl EXCEPT SELECT * FROM s.tbl2) t, local_tbl)SQL", {}, false},
+    {R"SQL(SELECT * FROM (SELECT * FROM s.tbl EXCEPT SELECT * FROM s.tbl2) t, local_tbl)SQL",
+     {
+         R"SQL((SELECT * FROM tbl) EXCEPT (SELECT * FROM tbl2))SQL",
+     },
+     false},
     {R"SQL(SELECT i, row_number() OVER (ORDER BY i) FROM s.tbl)SQL",
      {
          R"SQL(SELECT i, row_number() OVER (ORDER BY i) FROM tbl)SQL",
@@ -276,7 +292,9 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
      {},
      false},
     {R"SQL(SELECT (SELECT count(*) FROM local_tbl) AS n FROM (WITH local_tbl AS (SELECT * FROM s.tbl) SELECT * FROM local_tbl) r)SQL",
-     {},
+     {
+         R"SQL(WITH local_tbl AS (SELECT * FROM tbl) SELECT * FROM local_tbl)SQL",
+     },
      false},
     {R"SQL(SELECT (SELECT max(i) FROM s.tbl2 b WHERE b.i <= a.i) FROM s.tbl a)SQL",
      {
@@ -409,7 +427,12 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
      false},
     {R"SQL(SELECT * FROM 'does_not_exist.csv', s.tbl)SQL", {}, true},
     {R"SQL(SELECT * FROM s.tbl a, s.tbl2 b, local_tbl c WHERE a.i = b.i AND b.i = c.i)SQL", {}, false},
-    {R"SQL(SELECT * FROM (SELECT * FROM s.tbl) a JOIN (SELECT * FROM local_tbl) b USING (i))SQL", {}, false},
+    // the single row that answers the pushed subquery has no column "i"
+    {R"SQL(SELECT * FROM (SELECT * FROM s.tbl) a JOIN (SELECT * FROM local_tbl) b USING (i))SQL",
+     {
+         R"SQL(SELECT * FROM tbl)SQL",
+     },
+     true},
     {R"SQL(SELECT * FROM (SELECT * FROM s.tbl) a JOIN (SELECT * FROM s.tbl2) b USING (i))SQL",
      {
          R"SQL(SELECT * FROM ((SELECT * FROM tbl) AS a INNER JOIN (SELECT * FROM tbl2) AS b USING (i)))SQL",
@@ -427,6 +450,61 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
          R"SQL(SELECT nope FROM tbl)SQL",
      },
      false},
+    // the largest subquery or CTE is pushed, also when the remote does not support the query around it
+    {R"SQL(SELECT * FROM (SELECT * FROM (SELECT i FROM s.tbl) a) b, local_tbl)SQL",
+     {
+         R"SQL(SELECT * FROM (SELECT i FROM tbl) AS a)SQL",
+     },
+     false},
+    {R"SQL(SELECT * FROM (SELECT * FROM s.tbl) a, local_tbl, (SELECT * FROM s.tbl2) b)SQL",
+     {
+         R"SQL(SELECT * FROM tbl)SQL",
+         R"SQL(SELECT * FROM tbl2)SQL",
+     },
+     false},
+    {R"SQL(SELECT MAP {1: 2} FROM (SELECT i FROM s.tbl) t)SQL",
+     {
+         R"SQL(SELECT i FROM tbl)SQL",
+     },
+     false},
+    {R"SQL(WITH a AS (SELECT * FROM s.tbl), b AS (SELECT count(*) FROM a) SELECT * FROM b, local_tbl)SQL",
+     {
+         R"SQL(SELECT * FROM tbl)SQL",
+     },
+     false},
+    {R"SQL(INSERT INTO local_tbl SELECT 1 FROM (SELECT * FROM s.tbl) t, local_tbl)SQL",
+     {
+         R"SQL(SELECT * FROM tbl)SQL",
+     },
+     false},
+    {R"SQL(UPDATE local_tbl SET i = 1 FROM (SELECT * FROM s.tbl) t)SQL",
+     {
+         R"SQL(SELECT * FROM tbl)SQL",
+     },
+     false},
+    // a subquery or CTE stays local when it needs the query around it
+    {R"SQL(WITH c AS (SELECT 1 AS x) SELECT * FROM (SELECT count(*) FROM s.tbl, c) t, local_tbl)SQL", {}, false},
+    {R"SQL(SELECT * FROM (VALUES (1)) v(x), LATERAL (SELECT count(*) FROM s.tbl WHERE i = v.x) t, local_tbl)SQL",
+     {},
+     false},
+    {R"SQL(SELECT (SELECT n FROM (SELECT count(*) AS n FROM s.tbl) t) FROM local_tbl)SQL", {}, false},
+    {R"SQL(WITH RECURSIVE r(x) AS (SELECT min(i) FROM s.tbl UNION ALL SELECT x + 1 FROM r WHERE x < 2) SELECT * FROM r, local_tbl)SQL",
+     {},
+     false},
+    {R"SQL(WITH ins AS (INSERT INTO s.tbl VALUES (42) RETURNING i) SELECT * FROM ins, local_tbl)SQL", {}, false},
+    // or when it might need something that only the client has
+    {R"SQL(SELECT * FROM (SELECT random() FROM s.tbl) t, local_tbl)SQL", {}, false},
+    {R"SQL(SELECT * FROM (SELECT i::VARCHAR::local_type FROM s.tbl) t, local_tbl)SQL", {}, false},
+    {R"SQL(SELECT * FROM (SELECT * FROM (VALUES (1)) v(x) JOIN s.tbl NEAREST BY DISTANCE abs(v.x - tbl.i)) t, local_tbl)SQL",
+     {},
+     false},
+    // or when the names of its columns could change
+    {R"SQL(SELECT * FROM (SELECT i FROM s.tbl) t(j), local_tbl)SQL", {}, false},
+    {R"SQL(WITH c(j) AS (SELECT i FROM s.tbl) SELECT * FROM c, local_tbl)SQL", {}, false},
+    {R"SQL(SELECT * FROM (SELECT s.tbl.i + 1 FROM s.tbl) t, local_tbl)SQL", {}, false},
+    {R"SQL(SELECT * FROM (SELECT s.i FROM s.tbl s) t, local_tbl)SQL", {}, false},
+    {R"SQL(SELECT * FROM (SELECT * RENAME (i AS j) FROM s.tbl) t, local_tbl)SQL", {}, false},
+    {R"SQL(SELECT * FROM (SELECT min(COLUMNS(*)) FROM s.tbl) t, local_tbl)SQL", {}, false},
     // DML, DDL and EXPLAIN
     {R"SQL(INSERT INTO s.tbl VALUES (1))SQL",
      {
@@ -497,6 +575,7 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.tbl2 AS SELECT range AS i FROM range(5)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE VIEW local_view AS SELECT * FROM local_tbl"));
 	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s.remote_view AS SELECT * FROM s.tbl"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TYPE local_type AS ENUM ('0', '1', '2', '3', '4')"));
 	REQUIRE_NO_FAIL(con.Query("CREATE MACRO m(x) AS x + 1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE MACRO m2(x) AS (SELECT max(i) FROM s.tbl2) + x"));
 	REQUIRE_NO_FAIL(con.Query("CREATE MACRO mt(n) AS TABLE SELECT range AS x FROM range(n)"));
@@ -573,6 +652,13 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 		result = prepared->Execute(value);
 		REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
 	}
+	// a parameter keeps a subquery with the statement, which has the value
+	binding_pushed_nodes.clear();
+	prepared = con.Prepare("SELECT * FROM (SELECT max(i) + ? FROM s.tbl) t, memory.main.local_tbl LIMIT 1");
+	REQUIRE(!prepared->HasError());
+	result = prepared->Execute(10);
+	REQUIRE(CHECK_COLUMN(result, 0, {14}));
+	REQUIRE(binding_pushed_nodes.empty());
 
 	// a nested schema named like the default schema is not pushed as an unqualified reference
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));

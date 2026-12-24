@@ -19,6 +19,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings/sql.hpp"
 
 #include <functional>
@@ -314,6 +315,66 @@ struct CatalogOwnedBindingGuard {
 };
 
 } // namespace
+
+unique_ptr<ParsedExpression> ExpressionBinder::TryExpandMacroCall(const FunctionExpression &function_p, idx_t nesting,
+                                                                  bool &unsupported) {
+	if (IsUnnestFunction(function_p.FunctionName()) || function_p.Distinct() || function_p.Filter() ||
+	    !function_p.OrderBy()->orders.empty()) {
+		return nullptr;
+	}
+	// BindMacro takes this much of the expression depth for a call and refuses a call beyond the limit
+	const idx_t macro_stack_depth = 3;
+	const idx_t max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(context);
+	if (stack_depth + macro_stack_depth * (nesting + 1) >= max_expression_depth) {
+		return nullptr;
+	}
+	// expanding nested macros can take a long time, allow the query to be interrupted
+	context.FastInterruptCheck();
+	// the call is looked up as binding it looks it up, without the WITH clause macros when the catalog owns it
+	CatalogOwnedBindingGuard catalog_owned_guard(binder, function_p.IsCatalogOwned());
+	unique_ptr<ParsedExpression> result;
+	try {
+		ColumnQualifier qualifier(binder, lambda_bindings);
+		unique_ptr<FunctionExpression> qualified;
+		auto func = qualifier.QualifyFunction(function_p, qualified);
+		if (!func || func->type != CatalogType::MACRO_ENTRY) {
+			return nullptr;
+		}
+		auto &function = qualified ? *qualified : function_p;
+		auto &macro = func->Cast<ScalarMacroCatalogEntry>();
+		if (!function_p.IsCatalogOwned()) {
+			// the query that owns the aggregate binds the call again, with the macros of the WITH clauses it sees
+			QueryErrorContext error_context(function.GetQueryLocation());
+			EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(), error_context);
+			auto scoped_macro = binder.FindScopedMacro(lookup);
+			for (auto &scope : binder.GetEnclosingScopes()) {
+				if (scope.get().binder.FindScopedMacro(lookup) != scoped_macro) {
+					unsupported = true;
+					return nullptr;
+				}
+			}
+		}
+		for (auto &overload : macro.macros) {
+			for (auto &type : overload->types) {
+				if (type.id() != LogicalTypeId::UNKNOWN) {
+					// a typed parameter makes the selection bind the arguments, which leaves traces in the
+					// queries that they name columns of
+					unsupported = true;
+					return nullptr;
+				}
+			}
+		}
+		UnfoldMacroExpression(function, macro, nullptr, 0, result);
+	} catch (const std::exception &) {
+		// no macro takes the arguments, or the call is one that binding it refuses
+		return nullptr;
+	}
+	if (function_p.IsCatalogOwned()) {
+		// the body of a macro called from catalog-owned SQL is catalog-owned too
+		Binder::MarkCatalogOwned(*result);
+	}
+	return result;
+}
 
 BindResult ExpressionBinder::BindExpression(const FunctionExpression &function_p, idx_t depth) {
 	// the call, its arguments and the macro it may expand to are bound without the WITH clause macros

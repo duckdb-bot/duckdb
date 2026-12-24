@@ -1,4 +1,5 @@
 #include "duckdb/function/table/system_catalog_scanner.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/entry_scan_filters.hpp"
@@ -10,9 +11,10 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
-#include "duckdb/optimizer/column_lifetime_analyzer.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <algorithm>
 
@@ -52,45 +54,50 @@ static bool IsIdentityType(const LogicalType &type, bool is_oid) {
 	return type.id() == (is_oid ? LogicalTypeId::BIGINT : LogicalTypeId::VARCHAR);
 }
 
+// whether `name` is the identity column called `column`; a null `column` means the function has no such column
+static bool MatchesIdentityColumn(const Identifier &name, const LogicalType &type, const char *column, bool is_oid) {
+	return column && name == column && IsIdentityType(type, is_oid);
+}
+
 unique_ptr<FunctionData> SystemCatalogScanner::CreateBindData(const vector<Identifier> &names,
                                                               const vector<LogicalType> &return_types,
-                                                              const char *entry_name_column,
-                                                              const char *entry_oid_column) {
+                                                              const SystemCatalogIdentityColumns &columns) {
 	D_ASSERT(names.size() == return_types.size());
 	auto result = make_uniq<SystemCatalogScannerData>();
 	for (idx_t i = 0; i < names.size(); i++) {
 		auto &name = names[i];
 		auto &type = return_types[i];
-		if (name == "database_name" && IsIdentityType(type, false)) {
+		if (MatchesIdentityColumn(name, type, columns.database_name, false)) {
 			result->database_name_idx = i;
-		} else if (name == "database_oid" && IsIdentityType(type, true)) {
+		} else if (MatchesIdentityColumn(name, type, columns.database_oid, true)) {
 			result->database_oid_idx = i;
-		} else if (name == "schema_name" && IsIdentityType(type, false)) {
+		} else if (MatchesIdentityColumn(name, type, columns.schema_name, false)) {
 			result->schema_name_idx = i;
-		} else if (name == "schema_oid" && IsIdentityType(type, true)) {
+		} else if (MatchesIdentityColumn(name, type, columns.schema_oid, true)) {
 			result->schema_oid_idx = i;
-		} else if (entry_name_column && name == entry_name_column && IsIdentityType(type, false)) {
+		} else if (MatchesIdentityColumn(name, type, columns.entry_name, false)) {
 			result->entry_name_idx = i;
-		} else if (entry_oid_column && name == entry_oid_column && IsIdentityType(type, true)) {
+		} else if (MatchesIdentityColumn(name, type, columns.entry_oid, true)) {
 			result->entry_oid_idx = i;
 		}
 	}
 	return std::move(result);
 }
 
-// pushdown_expression: accept an expression only if the single column it references is an identity column.
-static bool PushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr) {
-	if (!get.bind_data) {
+// pushdown_expression: accept an expression only if the single column it references is an identity column and it
+// cannot throw. The scan evaluates the expression on the names of all catalogs, schemas and entries, including ones
+// the function never returns, so one that fails on such a name raises an error that a filter on the rows would not.
+static bool PushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expression) {
+	auto column = get.GetExpressionColumn(expression);
+	if (!get.bind_data || !column.IsValid()) {
+		return false;
+	}
+	if (expression.CanThrow()) {
 		return false;
 	}
 	auto &data = get.bind_data->Cast<SystemCatalogScannerData>();
-	vector<ColumnBinding> bindings;
-	ColumnLifetimeAnalyzer::ExtractColumnBindings(expr, bindings);
-	if (bindings.empty() || bindings[0].table_index != get.table_index) {
-		return false;
-	}
 	auto &column_ids = get.GetColumnIds();
-	auto pos = bindings[0].column_index.GetIndex();
+	auto pos = column.GetIndex();
 	if (pos >= column_ids.size() || !column_ids[pos].HasPrimaryIndex() || column_ids[pos].IsVirtualColumn()) {
 		return false;
 	}
@@ -123,7 +130,7 @@ ScanFilters CollectFilters(TableFunctionInitInput &input, const SystemCatalogSca
 	if (!input.filters) {
 		return result;
 	}
-	for (auto &entry : *input.filters) {
+	for (auto &entry : input.filters->ColumnFilters()) {
 		auto &column = input.column_indexes[entry.GetIndex().GetIndex()];
 		auto column_index = column.GetPrimaryIndex();
 		if (Matches(data.database_name_idx, column_index)) {
@@ -151,6 +158,7 @@ vector<reference<SchemaCatalogEntry>> GetSchemasWithFilters(ClientContext &conte
 
 	vector<reference<SchemaCatalogEntry>> result;
 	auto &db_manager = DatabaseManager::Get(context);
+	auto &meta_transaction = MetaTransaction::Get(context);
 	for (auto &database : db_manager.GetDatabases(context)) {
 		if (database->GetVisibility() == AttachVisibility::HIDDEN) {
 			continue; // same skip as Catalog::GetAllSchemas
@@ -163,6 +171,8 @@ vector<reference<SchemaCatalogEntry>> GetSchemasWithFilters(ClientContext &conte
 			continue;
 		}
 		stats.catalogs_scanned++;
+		// keep the database alive until the end of the transaction, the returned schemas reference it
+		meta_transaction.UseDatabase(database);
 		for (auto &schema : catalog.GetSchemasForScan(context, filters.schema)) {
 			stats.schemas_total++;
 			// the catalog may return schemas the filters reject

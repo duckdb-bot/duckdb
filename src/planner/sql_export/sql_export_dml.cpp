@@ -314,6 +314,11 @@ static LogicalPlanSQLExportResult ExportMergeNode(LogicalMergeInto &op, LogicalP
 					set_info->columns.push_back(op.table.GetColumns().GetColumn(bound_action->columns[i]).Name());
 					set_info->expressions.push_back(std::move(value.GetValue()));
 				}
+				if (set_info->columns.empty()) {
+					// an update without assignments is expressed as DO NOTHING
+					action->action_type = MergeActionType::MERGE_DO_NOTHING;
+					break;
+				}
 				action->update_info = std::move(set_info);
 				break;
 			}
@@ -671,7 +676,7 @@ LogicalPlanSQLExportResult SQLExportDMLHelpers::ExportReturning(LogicalPlanSQLEx
 		}
 		if (output_names && output_names->size() == root.expressions.size()) {
 			expression.GetValue()->SetAlias((*output_names)[i]);
-		} else if (!root.expressions[i]->GetAlias().empty()) {
+		} else if (root.expressions[i]->HasAlias()) {
 			expression.GetValue()->SetAlias(root.expressions[i]->GetAlias());
 		}
 		returning_list.push_back(std::move(expression.GetValue()));

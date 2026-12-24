@@ -110,13 +110,17 @@ unique_ptr<CreateStatement> PEGTransformerFactory::TransformCreateSequenceStmt(
 	if (info->max_value <= info->min_value) {
 		throw ParserException("MINVALUE (%lld) must be less than MAXVALUE (%lld)", info->min_value, info->max_value);
 	}
-	if (info->start_value < info->min_value) {
-		throw ParserException("START value (%lld) cannot be less than MINVALUE (%lld)", info->start_value,
-		                      info->min_value);
-	}
-	if (info->start_value > info->max_value) {
-		throw ParserException("START value (%lld) cannot be greater than MAXVALUE (%lld)", info->start_value,
-		                      info->max_value);
+	// a non cycling sequence can start outside its range, the exhausted state EXPORT DATABASE writes once the counter
+	// has moved past the last value. a cycling sequence wraps and never exhausts, so its range still bounds its START
+	if (info->cycle) {
+		if (info->start_value < info->min_value) {
+			throw ParserException("START value (%lld) cannot be less than MINVALUE (%lld)", info->start_value,
+			                      info->min_value);
+		}
+		if (info->start_value > info->max_value) {
+			throw ParserException("START value (%lld) cannot be greater than MAXVALUE (%lld)", info->start_value,
+			                      info->max_value);
+		}
 	}
 	result->info = std::move(info);
 	return result;
@@ -211,9 +215,15 @@ PEGTransformerFactory::TransformSeqStartWith(PEGTransformer &transformer, const 
 }
 
 pair<string, unique_ptr<SequenceOption>>
-PEGTransformerFactory::TransformSeqOwnedBy(PEGTransformer &transformer, const QualifiedName &qualified_name) {
+PEGTransformerFactory::TransformSeqOwnedBy(PEGTransformer &transformer, const QualifiedName &qualified_owner_name) {
 	// Unused by old transformer
-	return make_pair("owned", make_uniq<QualifiedSequenceOption>(SequenceInfo::SEQ_OWN, qualified_name));
+	return make_pair("owned", make_uniq<QualifiedSequenceOption>(SequenceInfo::SEQ_OWN, qualified_owner_name));
+}
+
+// UnqualifiedOwnerName <- Identifier
+QualifiedName PEGTransformerFactory::TransformUnqualifiedOwnerName(PEGTransformer &transformer,
+                                                                   const Identifier &identifier) {
+	return QualifiedName(identifier);
 }
 
 string PEGTransformerFactory::TransformMinValue(PEGTransformer &transformer) {

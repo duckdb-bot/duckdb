@@ -6,6 +6,7 @@ import sys
 from typing import List
 from conftest import ShellTest
 import os
+import re
 
 lineitem_ddl = 'CREATE TABLE lineitem(l_orderkey BIGINT NOT NULL, l_partkey BIGINT NOT NULL, l_suppkey BIGINT NOT NULL, l_linenumber BIGINT NOT NULL, l_quantity DECIMAL(15,2) NOT NULL, l_extendedprice DECIMAL(15,2) NOT NULL, l_discount DECIMAL(15,2) NOT NULL, l_tax DECIMAL(15,2) NOT NULL, l_returnflag VARCHAR NOT NULL, l_linestatus VARCHAR NOT NULL, l_shipdate DATE NOT NULL, l_commitdate DATE NOT NULL, l_receiptdate DATE NOT NULL, l_shipinstruct VARCHAR NOT NULL, l_shipmode VARCHAR NOT NULL, l_comment VARCHAR NOT NULL);'
 
@@ -74,7 +75,7 @@ def test_deprecated_highlight_constant(shell):
     result.check_stderr(".constant has been split into numeric_constant and string_constant")
     result.check_stderr(".highlight_colors numeric_constant brightred and .highlight_colors string_constant brightred")
 
-def run_in_pty(shell, arguments, term, response=None, no_color=None, extra_env=None):
+def run_in_pty(shell, arguments, term, response=None, no_color=None, extra_env=None, redirect_stdout=False):
     # runs the shell on a pseudo-terminal that either stays silent or answers the background color query
     import pty, select, time
     master, slave = pty.openpty()
@@ -89,7 +90,8 @@ def run_in_pty(shell, arguments, term, response=None, no_color=None, extra_env=N
     if term is not None:
         env['TERM'] = term
     start = time.monotonic()
-    process = subprocess.Popen([shell, '-no-init', *arguments], stdin=slave, stdout=slave, stderr=slave, env=env)
+    stdout = subprocess.DEVNULL if redirect_stdout else slave
+    process = subprocess.Popen([shell, '-no-init', *arguments], stdin=slave, stdout=stdout, stderr=slave, env=env)
     os.close(slave)
     output = b''
     answered = False
@@ -104,6 +106,17 @@ def run_in_pty(shell, arguments, term, response=None, no_color=None, extra_env=N
                 os.write(master, response)
                 answered = True
         process.wait(timeout=5)
+        # the child may exit before its last output is read, drain the terminal until it is closed
+        while time.monotonic() - start < 25:
+            if not select.select([master], [], [], 0.2)[0]:
+                break
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output += chunk
     finally:
         if process.poll() is None:
             process.kill()
@@ -168,6 +181,31 @@ def test_colorfgbg(shell, colorfgbg, error_color):
     assert error_color in output
     assert elapsed < 4
 
+# the fallback of automatic mode uses the mixed palette, whatever palette was set before
+@pytest.mark.skipif(os.name == 'nt', reason="requires a POSIX pseudo-terminal")
+@pytest.mark.parametrize("arguments", [
+    ['-light-mode', '-cmd', '.highlight_mode auto', '-c', 'SELECT missing_column'],
+    ['-dark-mode', '-cmd', '.highlight_mode auto', '-c', 'SELECT missing_column'],
+    ['-light-mode', '-cmd', '.highlight_mode mixed', '-c', 'SELECT missing_column'],
+])
+def test_mixed_fallback_restores_palette(shell, arguments):
+    status, output, _ = run_in_pty(shell, arguments, 'dumb')
+    assert status != 0, output
+    assert b'\x1b]11;?' not in output
+    assert b'\x1b[31m' in output  # mixed-mode error color
+    assert b'\x1b[38;5;124m' not in output  # light-mode error color
+    assert b'\x1b[38;5;203m' not in output  # dark-mode error color
+
+# with stdout redirected there is no detection either, and the messages on the terminal use the mixed palette
+@pytest.mark.skipif(os.name == 'nt', reason="requires a POSIX pseudo-terminal")
+def test_mixed_fallback_with_redirected_stdout(shell):
+    arguments = ['-light-mode', '-cmd', '.highlight_mode auto', '-c', 'SELECT missing_column']
+    status, output, _ = run_in_pty(shell, arguments, 'xterm-256color', redirect_stdout=True)
+    assert status != 0, output
+    assert b'\x1b]11;?' not in output
+    assert b'\x1b[31m' in output  # mixed-mode error color
+    assert b'\x1b[38;5;124m' not in output  # light-mode error color
+
 @pytest.mark.skipif(os.name == 'nt', reason="requires a POSIX pseudo-terminal")
 def test_color_probe_answered_by_terminal(shell):
     response = b'\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62c'
@@ -182,5 +220,119 @@ def test_manual_uses_detected_color_mode(shell):
     status, output, _ = run_in_pty(shell, ['-manual', 'list_contains'], 'xterm-256color', response)
     assert status == 0, output
     assert output.count(b'\x1b]11;?') == 1
+
+def run_interactive_in_pty(shell, arguments, inputs, extra_env=None, no_color=None):
+    # runs the shell on a pseudo-terminal that answers the background color query, feeding each input after a pause
+    import pty, select, time, termios
+    master, slave = pty.openpty()
+    env = ShellTest(shell).get_environment()
+    for key in ('NO_COLOR', 'CI', 'COLORFGBG'):
+        env.pop(key, None)
+    env.update({'TERM': 'xterm-256color', 'COLUMNS': '80', 'ROWS': '24'})
+    env.update(extra_env or {})
+    if no_color is not None:
+        env['NO_COLOR'] = no_color
+    response = b'\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62c'
+    process = subprocess.Popen([shell, '-no-init', *arguments], stdin=slave, stdout=slave, stderr=slave, env=env)
+    os.close(slave)
+    output = b''
+    probes = 0
+    start = time.monotonic()
+    pending = list(inputs)
+    last_activity = time.monotonic()
+    try:
+        while process.poll() is None and time.monotonic() - start < 30:
+            if select.select([master], [], [], 0.05)[0]:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                output += chunk
+                last_activity = time.monotonic()
+                if output.count(b'\x1b]11;?') > probes:
+                    probes = output.count(b'\x1b]11;?')
+                    os.write(master, response)
+            elif pending and time.monotonic() - last_activity > 0.7:
+                os.write(master, pending.pop(0))
+                last_activity = time.monotonic()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        flags = termios.tcgetattr(master)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        os.close(master)
+    return process.returncode, output, flags
+
+def check_terminal_restored(flags):
+    import termios
+    assert flags[3] & termios.ECHO
+    assert flags[3] & termios.ICANON
+    assert flags[1] & termios.OPOST
+
+SGR = re.compile(rb'\x1b\[[0-9;]*m')
+
+# the pseudo-terminal echoes the input, so the tests only look for results that are not part of the input
+@pytest.mark.skipif(os.name == 'nt', reason="requires a POSIX pseudo-terminal")
+@pytest.mark.parametrize("setup,no_color", [
+    (b".highlight on\n", '1'),
+    (b".highlight_mode dark\n.highlight_mode auto\n", None),
+])
+def test_repl_restores_terminal_after_lazy_probe(shell, setup, no_color):
+    # NO_COLOR disables highlighting at startup, so the first probe only happens after the setting changes
+    status, output, flags = run_interactive_in_pty(shell, [], [b".prompt 'D '\n", setup, b"SELECT 40+2;\n", b".quit\n"], no_color=no_color)
+    assert status == 0, output
+    assert b'42' in output.replace(b'40+2', b'')
+    check_terminal_restored(flags)
+
+@pytest.mark.skipif(os.name == 'nt', reason="requires a POSIX pseudo-terminal")
+def test_repl_detects_colors_up_front(shell):
+    status, output, flags = run_interactive_in_pty(shell, [], [b"SELECT 40+2;\n", b".quit\n"])
+    assert status == 0, output
+    assert output.count(b'\x1b]11;?') == 1
+    assert b'42' in output.replace(b'40+2', b'')
+    check_terminal_restored(flags)
+
+@pytest.mark.skipif(os.name == 'nt', reason="requires a POSIX pseudo-terminal")
+@pytest.mark.parametrize("arguments", [[], ['-csv'], ['-cmd', 'SELECT 1;']])
+def test_batch_on_terminal_keeps_pasted_input(shell, arguments):
+    # batch mode reads stdin through stdio - the terminal must never be queried
+    status, output, _ = run_interactive_in_pty(shell, ['-batch', *arguments], [b"SELECT 100+11 AS a;\nSELECT 200+22 AS b;\n", b"\x04"])
+    assert status == 0, output
+    assert output.count(b'\x1b]11;?') == 0
+    assert b'111' in output.replace(b'100+11', b'')
+    assert b'222' in output.replace(b'200+22', b'')
+
+@pytest.mark.skipif(os.name == 'nt', reason="requires a POSIX pseudo-terminal")
+def test_no_color_can_be_overridden_by_highlight_on(shell):
+    status, output, _ = run_interactive_in_pty(shell, ['-batch'], [b".highlight on\nSELECT 100+11 AS a;\nSELECT 200+22 AS b;\n", b"\x04"], no_color='1')
+    assert status == 0, output
+    assert output.count(b'\x1b]11;?') == 0
+    assert b'111' in output.replace(b'100+11', b'')
+    assert b'222' in output.replace(b'200+22', b'')
+    assert SGR.search(output)
+
+# switching between the dark and light palettes leaves no color of the previous palette behind
+@pytest.mark.skipif(os.name == 'nt', reason="requires a POSIX pseudo-terminal")
+@pytest.mark.parametrize("arguments, colors, previous_colors", [
+    # from light to dark the prompt, the database name and the schema name take the dark palette's colors
+    (['-light-mode', '-cmd', '.highlight_mode dark'], [b'\x1b[38;5;208m', b'\x1b[38;5;172m', b'\x1b[38;5;39m'], [b'\x1b[38;5;166m', b'\x1b[38;5;25m']),
+    # dark to light
+    (['-dark-mode', '-cmd', '.highlight_mode light'], [b'\x1b[38;5;166m', b'\x1b[38;5;25m'], [b'\x1b[38;5;208m', b'\x1b[38;5;172m', b'\x1b[38;5;39m']),
+])
+def test_mode_switch_leaves_no_previous_colors(shell, arguments, colors, previous_colors):
+    status, output, flags = run_interactive_in_pty(shell, [*arguments, '-cmd', 'CREATE TABLE tbl(i INTEGER)'], [b".tables\n", b".quit\n"])
+    assert status == 0, output
+    assert output.count(b'\x1b]11;?') == 0
+    assert b'tbl' in output
+    for color in colors:
+        assert color in output
+    for color in previous_colors:
+        assert color not in output
+    check_terminal_restored(flags)
 
 # fmt: on

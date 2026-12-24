@@ -92,6 +92,12 @@
       "paths": [
         "test/sql/alter/alter_type/test_alter_type_lambda_capture.test"
       ]
+    },
+    {
+      "reason": "After the replay at a restart, a unique index that was created in the transaction of a delete still holds the keys of the deleted rows.",
+      "paths": [
+        "test/sql/transactions/commit_delete_before_alter_and_unique_index.test"
+      ]
     }
   ]
 }

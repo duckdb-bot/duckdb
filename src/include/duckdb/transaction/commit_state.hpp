@@ -80,6 +80,8 @@ public:
 	void Verify();
 
 private:
+	//! The version of the table through which the rows of a delete are read for the removal
+	DataTable &GetRemovalTable(DataTable &version_table);
 	void Flush(DataTable &table, row_t *row_numbers, idx_t count);
 
 private:
@@ -89,6 +91,9 @@ private:
 	//! While committing, we remove data from any indexes that was deleted
 	IndexRemovalType removal_type;
 	DataChunk chunk;
+	//! The table storages that the transaction replaced by an ALTER TABLE, read when a delete of such a table is met
+	reference_map_t<DataTable, reference<DataTable>> altered_storages;
+	bool altered_storages_read = false;
 	//! Debug mode only - list of indexes to verify
 	reference_map_t<DataTable, shared_ptr<DataTableInfo>> verify_indexes;
 };

@@ -1,0 +1,98 @@
+# name: test/sql/catalog/function/test_macro_body_sql_value_function.test
+# description: A SQL value function name in the body of a scalar macro is that function, not a column of the caller
+# group: [function]
+
+statement ok
+CREATE TABLE w ("user" VARCHAR, "current_schema" VARCHAR, k INTEGER);
+
+statement ok
+INSERT INTO w VALUES ('abcdefghij', 'klm', 7);
+
+statement ok
+CREATE MACRO who() AS user;
+
+query T
+SELECT who() = current_user() FROM w;
+----
+true
+
+statement ok
+CREATE MACRO where_am_i() AS current_schema;
+
+query T
+SELECT where_am_i() = current_schema() FROM w;
+----
+true
+
+# inside an expression, and as the argument of another macro
+statement ok
+CREATE MACRO shout() AS upper(user) || '!';
+
+query T
+SELECT shout() = upper(current_user()) || '!' FROM w;
+----
+true
+
+statement ok
+CREATE MACRO pass(x) AS x;
+
+statement ok
+CREATE MACRO who_passed() AS pass(user);
+
+query T
+SELECT who_passed() = current_user() FROM w;
+----
+true
+
+# an argument of the caller that names a column of the caller is that column
+query T
+SELECT pass("user") FROM w;
+----
+abcdefghij
+
+query T
+SELECT pass(user) FROM w;
+----
+abcdefghij
+
+# a parameter that is named like a SQL value function is the parameter
+statement ok
+CREATE MACRO echo("user") AS "user";
+
+query I
+SELECT echo(42) FROM w;
+----
+42
+
+# and a lambda parameter of that name is the lambda parameter
+statement ok
+CREATE MACRO doubled(l) AS list_transform(l, lambda "user": "user" * 2);
+
+query T
+SELECT doubled([1, 2]) FROM w;
+----
+[2, 4]
+
+# a name in the body of a lambda is the function too
+statement ok
+CREATE MACRO tagged(l) AS list_transform(l, lambda e: e || user);
+
+query T
+SELECT tagged(['a']) = ['a' || current_user()] FROM w;
+----
+true
+
+# a subquery in the body reads a column of its own FROM clause, and the name behind it is the function again
+statement ok
+CREATE MACRO mixed() AS (SELECT "user" FROM (VALUES ('inner')) t("user")) || '/' || user;
+
+query T
+SELECT mixed() = 'inner/' || current_user() FROM w;
+----
+true
+
+# a query without a column of that name reads the function as before
+query T
+SELECT who() = current_user();
+----
+true

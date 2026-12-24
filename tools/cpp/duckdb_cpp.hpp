@@ -1503,7 +1503,7 @@ public:
 
 	/// Sets any option by name, for options without a dedicated setter above, e.g. `duckdb_api` or `access_mode`.
 	/// Options are applied in the order they are set, after the dedicated setters, so a later value wins. An option
-	/// that needs a running instance (such as `allowed_directories`) makes `Instance` construction throw: write it
+	/// that needs a running instance (such as `enable_logging`) makes `Instance` construction throw: write it
 	/// through `Instance::GetConfig` instead.
 	/// @param name The option's canonical name or one of its aliases.
 	/// @param value The value, in the textual form SQL `SET` accepts.

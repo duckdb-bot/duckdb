@@ -10,6 +10,7 @@
 #include "duckdb/main/user_settings.hpp"
 #include "duckdb/main/generated_setting_info.hpp"
 #include "duckdb/common/types/interval.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 
 #include <set>
 #include <map>
@@ -430,15 +431,6 @@ TEST_CASE("Test allowed options", "[api]") {
 	identifier_map_t<Value> config_dict;
 	string option;
 
-	SECTION("allowed_directories") {
-		config_dict.emplace("allowed_directories", Value::LIST({Value("test")}));
-		option = "allowed_directories";
-	}
-	SECTION("allowed_paths") {
-		config_dict.emplace("allowed_paths", Value::LIST({Value("test")}));
-		option = "allowed_paths";
-	}
-
 	SECTION("enable_logging") {
 		config_dict.emplace("enable_logging", Value::BOOLEAN(false));
 		option = "enable_logging";
@@ -483,6 +475,162 @@ TEST_CASE("Test allowed options", "[api]") {
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT,
 	                                        Catch::Equals(StringUtil::Format(
 	                                            "Cannot change/set %s before the database is started", option))));
+}
+
+TEST_CASE("Allowed directories and paths set before the database starts", "[api]") {
+	auto allowed_directory = TestCreatePath("allowed_before_start");
+	TestCreateDirectory(allowed_directory);
+	auto directory_file = TestJoinPath(allowed_directory, "in_directory.csv");
+	auto allowed_file = TestCreatePath("allowed_before_start.csv");
+	// not in the directory, although its path starts with the one of the directory
+	auto other_file = TestCreatePath("allowed_before_start_other.csv");
+	{
+		DuckDB db(nullptr);
+		Connection con(db);
+		for (auto &file : {directory_file, allowed_file, other_file}) {
+			REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO '" + file + "'"));
+		}
+	}
+
+	// with enable_external_access disabled before and after them, and with a file system given to the config
+	for (idx_t test_case = 0; test_case < 3; test_case++) {
+		DBConfig config;
+		if (test_case == 2) {
+			config.file_system = make_uniq<VirtualFileSystem>();
+		}
+		if (test_case != 1) {
+			config.SetOptionByName("enable_external_access", Value::BOOLEAN(false));
+		}
+		config.SetOptionByName("allowed_directories", Value::LIST({Value(allowed_directory)}));
+		config.SetOptionByName("allowed_paths", Value::LIST({Value(allowed_file)}));
+		if (test_case == 1) {
+			config.SetOptionByName("enable_external_access", Value::BOOLEAN(false));
+		}
+
+		DuckDB db(nullptr, &config);
+		Connection con(db);
+		// the database sanitized them when it started
+		auto &db_config = DBConfig::GetConfig(*db.instance);
+		auto directories = db_config.GetAllowedDirectories();
+		REQUIRE(directories.size() == 1);
+		REQUIRE(StringUtil::EndsWith(directories[0], "/"));
+		REQUIRE(db_config.GetAllowedPaths().size() == 1);
+
+		auto result = con.Query("SELECT * FROM read_csv('" + directory_file + "')");
+		REQUIRE(CHECK_COLUMN(result, 0, {42}));
+		result = con.Query("SELECT * FROM read_csv('" + allowed_file + "')");
+		REQUIRE(CHECK_COLUMN(result, 0, {42}));
+		REQUIRE_FAIL(con.Query("SELECT * FROM read_csv('" + other_file + "')"));
+		// they cannot be widened or reset once the database runs, also not through its config
+		for (auto &name : {"allowed_directories", "allowed_paths"}) {
+			REQUIRE_FAIL(con.Query(string("SET ") + name + " = ['" + other_file + "']"));
+			REQUIRE_FAIL(con.Query(string("RESET ") + name));
+			REQUIRE_THROWS_WITH(db_config.SetOptionByName(name, Value::LIST({Value(other_file)})),
+			                    Catch::Contains("when enable_external_access is disabled"));
+			auto option = DBConfig::GetOptionByName(name);
+			REQUIRE(option);
+			REQUIRE_THROWS_WITH(db_config.ResetOption(nullptr, *option),
+			                    Catch::Contains("when enable_external_access is disabled"));
+		}
+		REQUIRE_FAIL(con.Query("SELECT * FROM read_csv('" + other_file + "')"));
+	}
+}
+
+TEST_CASE("Allowed directories and paths of a caller-owned config", "[api]") {
+	DBConfig config;
+	config.SetOptionByName("enable_external_access", Value::BOOLEAN(false));
+	for (auto &name : {"allowed_directories", "allowed_paths"}) {
+		config.SetOptionByName(name, Value::LIST({Value("some_path")}));
+	}
+	REQUIRE(config.GetAllowedDirectories().size() == 1);
+	REQUIRE(config.GetAllowedPaths().size() == 1);
+	// they can be reset, also after external access is disabled
+	for (auto &name : {"allowed_directories", "allowed_paths"}) {
+		auto option = DBConfig::GetOptionByName(name);
+		REQUIRE(option);
+		REQUIRE_NOTHROW(config.ResetOption(nullptr, *option));
+	}
+	REQUIRE(config.GetAllowedDirectories().empty());
+	REQUIRE(config.GetAllowedPaths().empty());
+
+	// the config of a running database does not take paths that no context sanitizes
+	DuckDB db(nullptr);
+	auto &db_config = DBConfig::GetConfig(*db.instance);
+	for (auto &name : {"allowed_directories", "allowed_paths"}) {
+		REQUIRE_THROWS_WITH(db_config.SetOptionByName(name, Value::LIST({Value("some_path")})),
+		                    Catch::Contains(string("Cannot change/set ") + name));
+	}
+	REQUIRE(db_config.GetAllowedDirectories().empty());
+	REQUIRE(db_config.GetAllowedPaths().empty());
+}
+
+TEST_CASE("An allowed path that cannot be sanitized fails the start of the database", "[api]") {
+	auto database_path = TestCreatePath("invalid_allowed_path.db");
+	DeleteDatabase(database_path);
+	for (auto &name : {"allowed_directories", "allowed_paths"}) {
+		DBConfig config;
+		config.SetOptionByName("enable_external_access", Value::BOOLEAN(false));
+		config.SetOptionByName(name, Value::LIST({Value(TestDirectoryPath()), Value("file://otherhost/tmp/x.csv")}));
+		REQUIRE_THROWS_WITH(DuckDB(database_path, &config), Catch::Contains("only supports localhost authority"));
+		// the database file was not created either
+		REQUIRE_FALSE(TestLocalFileSystem().FileExists(database_path));
+	}
+}
+
+TEST_CASE("Allowed directories and paths set before the database starts use its home_directory", "[api]") {
+	auto home = TestCreatePath("allowed_before_start_home");
+	auto allowed_directory = TestJoinPath(home, "data");
+	TestCreateDirectory(home);
+	TestCreateDirectory(allowed_directory);
+	{
+		DuckDB db(nullptr);
+		Connection con(db);
+		for (auto &file : {TestJoinPath(home, "x.csv"), TestJoinPath(home, "allowed.csv"),
+		                   TestJoinPath(allowed_directory, "x.csv")}) {
+			REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO '" + file + "'"));
+		}
+	}
+	DBConfig config;
+	config.SetOptionByName("allowed_directories", Value::LIST({Value("~/data")}));
+	config.SetOptionByName("allowed_paths", Value::LIST({Value("~/allowed.csv")}));
+	config.SetOptionByName("home_directory", Value(home));
+	config.SetOptionByName("enable_external_access", Value::BOOLEAN(false));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	for (string file : {"~/data/x.csv", "~/allowed.csv"}) {
+		auto result = con.Query("SELECT * FROM read_csv('" + file + "')");
+		REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	}
+	REQUIRE_FAIL(con.Query("SELECT * FROM read_csv('~/x.csv')"));
+}
+
+TEST_CASE("Databases that start with the same config do not share their allowed paths", "[api]") {
+	auto allowed_directory = TestCreatePath("allowed_shared_config");
+	duckdb::vector<string> database_paths {TestCreatePath("allowed_shared_config_1.db"),
+	                                       TestCreatePath("allowed_shared_config_2.db")};
+	DBConfig config;
+	config.SetOptionByName("enable_external_access", Value::BOOLEAN(false));
+	config.SetOptionByName("allowed_directories", Value::LIST({Value(allowed_directory)}));
+	duckdb::vector<duckdb::unique_ptr<DuckDB>> databases;
+	for (auto &path : database_paths) {
+		DeleteDatabase(path);
+		databases.push_back(make_uniq<DuckDB>(path, &config));
+	}
+	// each database allows its own file, and not the one of the other database
+	for (idx_t i = 0; i < databases.size(); i++) {
+		auto &db_config = DBConfig::GetConfig(*databases[i]->instance);
+		auto allowed_paths = StringUtil::Join(db_config.GetAllowedPaths(), "\n");
+		REQUIRE(StringUtil::Contains(allowed_paths, "allowed_shared_config_" + to_string(i + 1) + ".db"));
+		REQUIRE_FALSE(StringUtil::Contains(allowed_paths, "allowed_shared_config_" + to_string(2 - i) + ".db"));
+	}
+	// the config of the caller still holds what was set
+	REQUIRE(config.GetAllowedPaths().empty());
+	REQUIRE(config.GetAllowedDirectories() == duckdb::vector<string> {allowed_directory});
+
+	databases.clear();
+	for (auto &path : database_paths) {
+		DeleteDatabase(path);
+	}
 }
 
 TEST_CASE("Test user_agent", "[api]") {

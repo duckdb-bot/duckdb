@@ -1,0 +1,304 @@
+# name: test/sql/export/export_table_without_files.test
+# description: An export that writes no file for a table without rows can be imported
+# group: [export]
+
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+CREATE TABLE source.numbers AS SELECT range AS i FROM range(3);
+
+statement ok
+CREATE TABLE source.no_numbers (i INTEGER);
+
+# an ordered output is a directory, which stays empty for a table without rows
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_ordered_without_rows' (FORMAT csv, ORDER_BY (i DESC));
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/export_ordered_without_rows/no_numbers.csv/**/*');
+----
+0
+
+# the load script reads the table that has a file and leaves out the one that has none
+query II
+SELECT contains(content, 'COPY numbers FROM'), contains(content, 'no_numbers')
+FROM read_text('{TEST_DIR}/export_ordered_without_rows/load.sql');
+----
+true	false
+
+statement ok
+ATTACH ':memory:' AS ordered_target;
+
+statement ok
+USE ordered_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_ordered_without_rows';
+
+query II
+SELECT count(*), sum(i) FROM ordered_target.numbers;
+----
+3	3
+
+query I
+SELECT count(*) FROM ordered_target.no_numbers;
+----
+0
+
+# without WRITE_EMPTY_FILE a table without rows has no file either
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_without_empty_file' (FORMAT csv, WRITE_EMPTY_FILE false);
+
+query II
+SELECT contains(content, 'COPY numbers FROM'), contains(content, 'no_numbers')
+FROM read_text('{TEST_DIR}/export_without_empty_file/load.sql');
+----
+true	false
+
+statement ok
+ATTACH ':memory:' AS skipped_target;
+
+statement ok
+USE skipped_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_without_empty_file';
+
+query II
+SELECT (SELECT count(*) FROM skipped_target.numbers), (SELECT count(*) FROM skipped_target.no_numbers);
+----
+3	0
+
+# an output per thread is a directory as well, and holds a file with the header for a table without rows
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_per_thread_without_rows' (FORMAT csv, PER_THREAD_OUTPUT);
+
+query II
+SELECT contains(content, 'COPY numbers FROM'), contains(content, 'COPY no_numbers FROM')
+FROM read_text('{TEST_DIR}/export_per_thread_without_rows/load.sql');
+----
+true	true
+
+statement ok
+ATTACH ':memory:' AS per_thread_target;
+
+statement ok
+USE per_thread_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_per_thread_without_rows';
+
+query II
+SELECT (SELECT count(*) FROM per_thread_target.numbers), (SELECT count(*) FROM per_thread_target.no_numbers);
+----
+3	0
+
+# what a copy returns besides its rows does not reach the load script
+foreach return_option RETURN_FILES RETURN_COLUMN_TYPES
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_{return_option}' (FORMAT csv, {return_option});
+
+query II
+SELECT contains(content, 'COPY numbers FROM'), contains(content, 'COPY no_numbers FROM')
+FROM read_text('{TEST_DIR}/export_{return_option}/load.sql');
+----
+true	true
+
+statement ok
+ATTACH ':memory:' AS target_{return_option};
+
+statement ok
+USE target_{return_option};
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_{return_option}';
+
+query II
+SELECT (SELECT sum(i) FROM target_{return_option}.numbers), (SELECT count(*) FROM target_{return_option}.no_numbers);
+----
+3	0
+
+endloop
+
+# a database in which no table has rows exports an empty load script
+statement ok
+ATTACH ':memory:' AS empty_source;
+
+statement ok
+CREATE TABLE empty_source.no_numbers (i INTEGER);
+
+statement ok
+EXPORT DATABASE empty_source TO '{TEST_DIR}/export_ordered_only_without_rows' (FORMAT csv, ORDER_BY (i));
+
+query I
+SELECT size FROM read_text('{TEST_DIR}/export_ordered_only_without_rows/load.sql');
+----
+0
+
+statement ok
+ATTACH ':memory:' AS empty_target;
+
+statement ok
+USE empty_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_ordered_only_without_rows';
+
+query I
+SELECT count(*) FROM empty_target.no_numbers;
+----
+0
+
+# tables are exported by name, not by creation, so the ones without rows stand between and after the others
+statement ok
+ATTACH ':memory:' AS mixed_source;
+
+statement ok
+CREATE TABLE mixed_source.c_numbers AS SELECT range + 10 AS i, range % 3 AS p FROM range(5);
+
+statement ok
+CREATE TABLE mixed_source.b_no_numbers (i BIGINT, p BIGINT);
+
+# a table with a single row is the smallest one that keeps its load statement
+statement ok
+CREATE TABLE mixed_source.a_numbers AS SELECT 7 AS i, 1 AS p;
+
+statement ok
+CREATE TABLE mixed_source.d_no_numbers (i BIGINT, p BIGINT);
+
+statement ok
+EXPORT DATABASE mixed_source TO '{TEST_DIR}/export_mixed_plain' (FORMAT csv);
+
+query I
+SELECT regexp_extract_all(content, 'COPY ([a-z_]+) FROM', 1)
+FROM read_text('{TEST_DIR}/export_mixed_plain/load.sql');
+----
+[a_numbers, b_no_numbers, c_numbers, d_no_numbers]
+
+statement ok
+EXPORT DATABASE mixed_source TO '{TEST_DIR}/export_mixed_ordered' (FORMAT csv, ORDER_BY (i DESC));
+
+statement ok
+EXPORT DATABASE mixed_source TO '{TEST_DIR}/export_mixed_without_empty_file' (FORMAT csv, WRITE_EMPTY_FILE false);
+
+statement ok
+EXPORT DATABASE mixed_source TO '{TEST_DIR}/export_mixed_partitioned'
+(FORMAT csv, PARTITION_BY (p), WRITE_PARTITION_COLUMNS);
+
+# each of these load scripts reads exactly the tables that have rows, and the import brings back every row
+foreach export ordered without_empty_file partitioned
+
+query I
+SELECT regexp_extract_all(content, 'COPY ([a-z_]+) FROM', 1)
+FROM read_text('{TEST_DIR}/export_mixed_{export}/load.sql');
+----
+[a_numbers, c_numbers]
+
+statement ok
+ATTACH ':memory:' AS mixed_{export}_target;
+
+statement ok
+USE mixed_{export}_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_mixed_{export}';
+
+query III
+SELECT count(*), sum(i), sum(p) FROM mixed_{export}_target.a_numbers;
+----
+1	7	1
+
+query III
+SELECT count(*), sum(i), sum(p) FROM mixed_{export}_target.c_numbers;
+----
+5	60	4
+
+query II
+SELECT (SELECT count(*) FROM mixed_{export}_target.b_no_numbers),
+(SELECT count(*) FROM mixed_{export}_target.d_no_numbers);
+----
+0	0
+
+endloop
+
+# a partitioned export of tables that all have no rows has an empty load script as well
+statement ok
+ATTACH ':memory:' AS empty_partitioned_source;
+
+statement ok
+CREATE TABLE empty_partitioned_source.no_numbers (i INTEGER, p INTEGER);
+
+statement ok
+CREATE TABLE empty_partitioned_source.no_other_numbers (i INTEGER, p INTEGER);
+
+statement ok
+EXPORT DATABASE empty_partitioned_source TO '{TEST_DIR}/export_partitioned_only_without_rows'
+(FORMAT csv, PARTITION_BY (p), WRITE_PARTITION_COLUMNS);
+
+query I
+SELECT size FROM read_text('{TEST_DIR}/export_partitioned_only_without_rows/load.sql');
+----
+0
+
+statement ok
+ATTACH ':memory:' AS empty_partitioned_target;
+
+statement ok
+USE empty_partitioned_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_partitioned_only_without_rows';
+
+query II
+SELECT (SELECT count(*) FROM empty_partitioned_target.no_numbers),
+(SELECT count(*) FROM empty_partitioned_target.no_other_numbers);
+----
+0	0
+
+# FIXME: with a return option the load script still reads the table that has no file, and the import fails
+foreach return_option RETURN_FILES RETURN_COLUMN_TYPES
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_ordered_{return_option}' (FORMAT csv, ORDER_BY (i DESC), {return_option});
+
+query I
+SELECT regexp_extract_all(content, 'COPY ([a-z_]+) FROM', 1)
+FROM read_text('{TEST_DIR}/export_ordered_{return_option}/load.sql');
+----
+[no_numbers, numbers]
+
+statement ok
+ATTACH ':memory:' AS ordered_target_{return_option};
+
+statement ok
+USE ordered_target_{return_option};
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/export_ordered_{return_option}';
+----
+<REGEX>:.*No files found that match the pattern.*no_numbers.*
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_without_empty_file_{return_option}'
+(FORMAT csv, WRITE_EMPTY_FILE false, {return_option});
+
+query I
+SELECT regexp_extract_all(content, 'COPY ([a-z_]+) FROM', 1)
+FROM read_text('{TEST_DIR}/export_without_empty_file_{return_option}/load.sql');
+----
+[no_numbers, numbers]
+
+statement ok
+ATTACH ':memory:' AS skipped_target_{return_option};
+
+statement ok
+USE skipped_target_{return_option};
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/export_without_empty_file_{return_option}';
+----
+<REGEX>:.*No files found that match the pattern.*no_numbers.*
+
+endloop

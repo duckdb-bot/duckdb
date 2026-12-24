@@ -364,7 +364,8 @@ static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input
 		       (collation_type != CollationType::EXPLICIT_COLLATIONS &&
 		        !Settings::Get<DefaultCollationSetting>(context).empty());
 	case LogicalTypeId::TUPLE:
-	case LogicalTypeId::STRUCT: {
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::UNION: {
 		for (auto &child_type : StructType::GetChildTypes(input_type)) {
 			if (MinMaxUsesCollation(context, child_type.second, collation_type, true)) {
 				return true;
@@ -373,6 +374,7 @@ static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input
 		return false;
 	}
 	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP:
 		return MinMaxUsesCollation(context, ListType::GetChildType(input_type), collation_type, true);
 	case LogicalTypeId::ARRAY:
 		return MinMaxUsesCollation(context, ArrayType::GetChildType(input_type), collation_type, true);

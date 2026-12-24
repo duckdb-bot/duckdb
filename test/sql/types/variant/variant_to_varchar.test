@@ -29,16 +29,16 @@ SELECT '{"k": [1.5, 2, "z"], "m": [true, 1], "n": {"x y": [[{"q": "c]d"}]]}}'::J
 ----
 {'k': [1.5, 2, z], 'm': [true, 1], 'n': {'x y': [[{'q': 'c]d'}]]}}
 
-# struct names that only differ in case are unified within a list
+# struct names that only differ in case keep their spelling within a list
 query I
 SELECT '[{"a": 1}, {"A": 1}]'::JSON::VARIANT::VARCHAR
 ----
-[{'a': 1}, {'a': 1}]
+[{'a': 1}, {'A': 1}]
 
 query I
 SELECT '[[{"a": 1}], [{"A": 2}]]'::JSON::VARIANT::VARCHAR
 ----
-[[{'a': 1}], [{'a': 2}]]
+[[{'a': 1}], [{'A': 2}]]
 
 query I
 SELECT '[[{"a": 1}], [{"A": [1, "y"]}]]'::JSON::VARIANT::VARCHAR

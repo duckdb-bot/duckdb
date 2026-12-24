@@ -28,11 +28,11 @@ FROM (SELECT '[[{"a": 1}, {"A": 2}], 9]'::JSON::VARIANT AS v);
 ----
 [[{"a":1},{"A":2}],9]	2
 
-# a typed LIST renames the fields to those of its first element, nested or not
+# OBJECTs that spell a key in two cases are no typed LIST, so the text keeps both spellings, nested or not
 query II
 SELECT CAST('[{"a": 1}, {"A": 2}]'::JSON::VARIANT AS VARCHAR), CAST('[[{"a": 1}, {"A": 2}], 9]'::JSON::VARIANT AS VARCHAR);
 ----
-[{'a': 1}, {'a': 2}]	[[{'a': 1}, {'a': 2}], 9]
+[{'a': 1}, {'A': 2}]	[[{'a': 1}, {'A': 2}], 9]
 
 query I
 SELECT CAST('[1, null, "x", {"k": [1, 2.5]}, [true]]'::JSON::VARIANT AS VARCHAR);

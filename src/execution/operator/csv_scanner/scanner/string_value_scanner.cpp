@@ -294,6 +294,13 @@ bool StringValueResult::IsCommentLine() const {
 	return true;
 }
 
+bool StringValueResult::OpenLineOverReadLimit() const {
+	FullLinePosition line;
+	line.begin = current_line_position.end;
+	line.end = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, buffer_size};
+	return line.OverReadLimit(state_machine.options.maximum_line_size.GetValue());
+}
+
 void FullLinePosition::SanitizeError(string &value) {
 	std::vector<char> char_array(value.begin(), value.end());
 	char_array.push_back('\0'); // Null-terminate the character array
@@ -849,12 +856,14 @@ bool LineError::HandleErrors(StringValueResult &result) {
 		Reset();
 		return true;
 	}
-	// Reconstruct CSV Line
+	// Reconstruct CSV Line, only the start of a line over the read limit
+	const auto &line = result.current_line_position;
+	const bool over_read_limit = line.OverReadLimit(result.state_machine.options.maximum_line_size.GetValue());
+	const auto shown_line = over_read_limit ? line.FirstTwoBuffers() : line;
 	for (auto &cur_error : current_errors) {
 		LinesPerBoundary lines_per_batch(result.iterator.GetBoundaryIdx(), result.lines_read);
 		bool first_nl = false;
-		auto borked_line = result.current_line_position.ReconstructCurrentLine(first_nl, result.buffer_handles,
-		                                                                       result.PrintErrorLine());
+		auto borked_line = shown_line.ReconstructCurrentLine(first_nl, result.buffer_handles, result.PrintErrorLine());
 		CSVError csv_error;
 		auto col_idx = cur_error.col_idx;
 		auto &line_pos = cur_error.error_position;
@@ -932,11 +941,14 @@ bool LineError::HandleErrors(StringValueResult &result) {
 				    line_pos.GetGlobalPosition(result.requested_size), type_id, result.path);
 			}
 		} break;
-		case MAXIMUM_LINE_SIZE:
+		case MAXIMUM_LINE_SIZE: {
+			const auto size_read = over_read_limit ? optional_idx(line.Size() - (first_nl ? 1 : 0)) : optional_idx();
 			csv_error = CSVError::LineSizeError(
 			    result.state_machine.options, lines_per_batch, borked_line,
-			    result.current_line_position.begin.GetGlobalPosition(result.requested_size, first_nl), result.path);
+			    result.current_line_position.begin.GetGlobalPosition(result.requested_size, first_nl), result.path,
+			    size_read);
 			break;
+		}
 		case INVALID_STATE:
 			if (result.current_line_position.begin == line_pos) {
 				csv_error = CSVError::InvalidState(
@@ -1967,6 +1979,10 @@ void StringValueScanner::ProcessOverBufferValue() {
 	    !over_buffer_string.empty()) {
 		// the value goes on in the next buffer
 		over_buffer_value = std::move(over_buffer_string);
+		if (result.OpenLineOverReadLimit()) {
+			// the row is an error, so its text is not needed
+			over_buffer_value.resize(1);
+		}
 		over_buffer_value_position = j;
 		return;
 	}
@@ -1987,8 +2003,10 @@ void StringValueScanner::FinishOverBufferValue(const string &over_buffer_string,
 	const bool leading_empty_line = states.EmptyLine();
 	const bool empty_line = leading_empty_line && result.cur_col_id == 0 && !result.comment;
 	bool skip_value = false;
-	if (result.projecting_columns && !leading_empty_line) {
-		if (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id]) {
+	const bool over_read_limit = result.OpenLineOverReadLimit();
+	if ((result.projecting_columns || over_read_limit) && !leading_empty_line) {
+		if (over_read_limit ||
+		    (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id])) {
 			// only count a skipped column if we would have added a value, the text of a comment is not a value
 			if (!states.IsNotSet() && (!result.comment || !over_buffer_string.empty())) {
 				result.cur_col_id++;
@@ -2687,6 +2705,21 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 			}
 			// the row goes on in the buffers after this one, or it starts there behind a \r\n that ends this one
 			while (!row_ended && !result.IsStateCurrent(CSVState::INVALID) && !cur_buffer_handle->is_last_buffer) {
+				if (result.OpenLineOverReadLimit()) {
+					// the line is reported without reading it to its end
+					if (states.IsQuotedCurrent() && !result.allow_unterminated_quotes &&
+					    !result.RecordEndsInsideQuotes()) {
+						// its open quote is reported below
+						result.current_line_position.begin = result.current_line_position.end;
+						result.current_line_position.end = {iterator.pos.buffer_idx, iterator.pos.buffer_pos,
+						                                    result.buffer_size};
+					} else {
+						result.AddRowInternal();
+						lines_read++;
+					}
+					over_buffer_value.clear();
+					break;
+				}
 				const auto lines_before = lines_read;
 				const auto move_result = TryMoveToNextBuffer();
 				if (move_result == MoveBufferResult::NOT_IN_MEMORY) {

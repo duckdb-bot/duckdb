@@ -226,6 +226,58 @@ DROP TABLE reject_scans;
 
 endloop
 
+# a line more than eight times over the maximum line size, a scan range does not read it to its end
+statement ok
+COPY (SELECT CASE WHEN i = 5 THEN repeat('x', 300) ELSE i::VARCHAR END AS c FROM range(10) t(i)) TO '{TEST_DIR}/far_over_line_size.csv' (HEADER);
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/far_over_line_size.csv', header = true, auto_detect = false, columns = {'c': 'VARCHAR'}, buffer_size = 16)
+----
+Maximum line size of 16 bytes exceeded. Actual Size:148 bytes or more.
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/far_over_line_size.csv', header = true, auto_detect = false, columns = {'c': 'VARCHAR'}, buffer_size = 16, parallel = false)
+----
+Maximum line size of 16 bytes exceeded. Actual Size:300 bytes or more.
+
+# the start of the line is recorded
+statement ok
+SELECT count(*) FROM read_csv('{TEST_DIR}/far_over_line_size.csv', header = true, auto_detect = false, columns = {'c': 'VARCHAR'}, buffer_size = 16, parallel = false, store_rejects = true)
+
+query IIII
+SELECT line, byte_position, csv_line, error_message FROM reject_errors
+----
+7	13	xxxxxxxxxxxxxxxxxxxx	Maximum line size of 16 bytes exceeded. Actual Size:300 bytes or more.
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# the same with a quote that never closes
+statement ok
+COPY (SELECT CASE WHEN i = 5 THEN '"' || repeat('x', 300) ELSE i::VARCHAR END AS c FROM range(6) t(i)) TO '{TEST_DIR}/far_over_open_quote.csv' (HEADER, QUOTE '');
+
+foreach parallel true false
+
+query II
+SELECT count(*), sum(c::INTEGER) FROM read_csv('{TEST_DIR}/far_over_line_size.csv', header = true, auto_detect = false, columns = {'c': 'VARCHAR'}, buffer_size = 16, parallel = {parallel}, ignore_errors = true)
+----
+9	40
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/far_over_open_quote.csv', header = true, auto_detect = false, columns = {'c': 'VARCHAR'}, buffer_size = 16, parallel = {parallel})
+----
+<REGEX>:.*CSV Error on Line: 7\nOriginal Line: "x+\nValue with unterminated quote found.*
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/far_over_open_quote.csv', header = true, auto_detect = false, columns = {'c': 'VARCHAR'}, unterminated_quote = 'value', buffer_size = 16, parallel = {parallel})
+----
+Maximum line size of 16 bytes exceeded.
+
+endloop
+
 # blank lines before a long row
 statement ok
 COPY (SELECT l FROM (VALUES (1, 'a,b'), (2, '1,1'), (3, NULL), (4, NULL), (5, NULL), (6, NULL), (7, '2,' || repeat('x', 60)), (8, '3,3')) t(i, l) ORDER BY i) TO '{TEST_DIR}/blank_lines_long_row.csv' (HEADER false, QUOTE '');

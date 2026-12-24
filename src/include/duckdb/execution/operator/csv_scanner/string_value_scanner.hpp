@@ -46,6 +46,20 @@ public:
 		    begin.buffer_pos + 1 >= begin.buffer_size ? begin.buffer_idx + 1 : begin.buffer_idx;
 		return end.buffer_idx > first_buffer_idx + 1;
 	}
+	//! How many times over the maximum line size a line over more than two buffers is read
+	static constexpr idx_t READ_LIMIT_FACTOR = 8;
+	//! Whether the line is over the read limit. It is an error then, so its values are not kept, and a scan range does
+	//! not read it to its end
+	bool OverReadLimit(idx_t maximum_line_size) const {
+		return SpansMoreThanTwoBuffers() && Size() / READ_LIMIT_FACTOR > maximum_line_size;
+	}
+	//! The part of a line over more than two buffers that lies in the first two
+	FullLinePosition FirstTwoBuffers() const {
+		FullLinePosition result;
+		result.begin = begin;
+		result.end = {begin.buffer_idx + 1, begin.buffer_size, begin.buffer_size};
+		return result;
+	}
 	//! Reconstructs the current line to be used in error messages
 	template <class T>
 	string ReconstructCurrentLine(bool &first_char_nl, T &buffer_handles, bool reconstruct_line) const {
@@ -448,6 +462,8 @@ public:
 	static inline bool UnsetComment(StringValueResult &result, idx_t buffer_pos);
 	//! If the line read so far in the current buffer holds only a comment, with nothing but spaces in front of it
 	bool IsCommentLine() const;
+	//! If the line read so far is over the read limit
+	bool OpenLineOverReadLimit() const;
 
 	inline idx_t HandleMultiDelimiter(const idx_t buffer_pos) const;
 

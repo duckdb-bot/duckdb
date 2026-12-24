@@ -1,0 +1,208 @@
+# name: test/sql/alter/struct/add_col_struct_default_cast.test
+# description: The default of a new struct field is cast to the type of the field
+# group: [struct]
+
+statement ok
+CREATE TABLE t (id INTEGER, s STRUCT(a INTEGER, n STRUCT(x INTEGER)), l STRUCT(a INTEGER)[], m MAP(VARCHAR, STRUCT(a INTEGER)))
+
+statement ok
+INSERT INTO t VALUES (1, {'a': 1, 'n': {'x': 1}}, [{'a': 1}], MAP {'k': {'a': 1}}), (2, NULL, NULL, NULL)
+
+# a NULL, literals of another type and an expression
+statement ok
+ALTER TABLE t ADD COLUMN s.c INTEGER DEFAULT NULL
+
+statement ok
+ALTER TABLE t ADD COLUMN s.b BIGINT DEFAULT 5
+
+statement ok
+ALTER TABLE t ADD COLUMN s.dt DATE DEFAULT '2026-01-01'
+
+statement ok
+ALTER TABLE t ADD COLUMN s.d DECIMAL(10,2) DEFAULT 1
+
+statement ok
+ALTER TABLE t ADD COLUMN s.e BIGINT DEFAULT 1 + 1
+
+statement ok
+ALTER TABLE t ADD COLUMN s.v VARCHAR DEFAULT NULL
+
+query II
+SELECT id, s FROM t ORDER BY id
+----
+1	{'a': 1, 'n': {'x': 1}, 'c': NULL, 'b': 5, 'dt': 2026-01-01, 'd': 1.00, 'e': 2, 'v': NULL}
+2	NULL
+
+query I
+SELECT typeof(s) FROM t LIMIT 1
+----
+STRUCT(a INTEGER, n STRUCT(x INTEGER), c INTEGER, b BIGINT, dt DATE, d DECIMAL(10,2), e BIGINT, v VARCHAR)
+
+# a default of the type of the field and a field without a default
+statement ok
+ALTER TABLE t ADD COLUMN s.g BIGINT DEFAULT 5::BIGINT
+
+statement ok
+ALTER TABLE t ADD COLUMN s.w INTEGER
+
+query II
+SELECT s.g, s.w FROM t ORDER BY id
+----
+5	NULL
+NULL	NULL
+
+# nested paths
+statement ok
+ALTER TABLE t ADD COLUMN s.n.c BIGINT DEFAULT 5
+
+statement ok
+ALTER TABLE t ADD COLUMN l.element.c BIGINT DEFAULT 5
+
+statement ok
+ALTER TABLE t ADD COLUMN m.value.c BIGINT DEFAULT 5
+
+query III
+SELECT s.n, l, m FROM t ORDER BY id
+----
+{'x': 1, 'c': 5}	[{'a': 1, 'c': 5}]	{k={'a': 1, 'c': 5}}
+NULL	NULL	NULL
+
+# list and map fields, without list literals that need core_functions when the WAL is replayed
+statement ok
+ALTER TABLE t ADD COLUMN s.l1 INTEGER[] DEFAULT NULL
+
+statement ok
+ALTER TABLE t ADD COLUMN s.l2 BIGINT[] DEFAULT '[1, 2]'
+
+statement ok
+ALTER TABLE t ADD COLUMN s.m1 MAP(VARCHAR, BIGINT) DEFAULT '{k=1}'
+
+query III
+SELECT s.l1, s.l2, s.m1 FROM t ORDER BY id
+----
+NULL	[1, 2]	{k=1}
+NULL	NULL	NULL
+
+# a struct field takes a struct with other member types and without some of the members
+statement ok
+ALTER TABLE t ADD COLUMN s.k STRUCT(x BIGINT, y INTEGER) DEFAULT {'x': 1}
+
+query I
+SELECT s.k FROM t ORDER BY id
+----
+{'x': 1, 'y': NULL}
+NULL
+
+# a default that does not cast is refused with the reason
+statement error
+ALTER TABLE t ADD COLUMN s.h INTEGER DEFAULT 'abc'
+----
+Could not convert string 'abc' to INT32
+
+statement error
+ALTER TABLE t ADD COLUMN s.h DATE DEFAULT 5
+----
+Unimplemented type for cast (INTEGER -> DATE)
+
+statement error
+ALTER TABLE t ADD COLUMN s.h TINYINT DEFAULT 300
+----
+out of range
+
+# a default that is no constant is refused
+statement error
+ALTER TABLE t ADD COLUMN s.h BIGINT DEFAULT id
+----
+Default values must be constants
+
+# the default of a field that exists is not looked at
+statement ok
+ALTER TABLE t ADD COLUMN IF NOT EXISTS s.a INTEGER DEFAULT 'abc'
+
+# a table without rows refuses a default that does not cast as well
+statement ok
+CREATE TABLE e (s STRUCT(a INTEGER))
+
+statement error
+ALTER TABLE e ADD COLUMN s.h INTEGER DEFAULT 'abc'
+----
+Could not convert string 'abc' to INT32
+
+statement error
+ALTER TABLE e ADD COLUMN s.h STRUCT(l INTEGER[]) DEFAULT {'l': {'list': 1}}
+----
+Unimplemented type for cast (STRUCT(list INTEGER) -> INTEGER[])
+
+statement ok
+ALTER TABLE e ADD COLUMN s.b BIGINT DEFAULT 5
+
+# a struct default that has the members of the field in another order stays as written and is not evaluated
+statement ok
+ALTER TABLE e ADD COLUMN s.r STRUCT(x INTEGER, y INTEGER) DEFAULT {'y': 2, 'x': 'abc'::INTEGER}
+
+statement ok
+ALTER TABLE e ADD COLUMN s.o STRUCT(a INTEGER, n STRUCT(x INTEGER, y INTEGER)) DEFAULT {'n': {'y': 2, 'x': 'abc'::INTEGER}, 'a': 1}
+
+# the members of a struct in a list are not found by name, such a default is cast
+statement error
+ALTER TABLE e ADD COLUMN s.q STRUCT(x INTEGER, y INTEGER)[] DEFAULT [{'y': 2, 'x': 'abc'}]
+----
+Could not convert string 'abc' to INT32
+
+query I
+SELECT data_type FROM duckdb_columns() WHERE table_name = 'e'
+----
+STRUCT(a INTEGER, b BIGINT, r STRUCT(x INTEGER, y INTEGER), o STRUCT(a INTEGER, n STRUCT(x INTEGER, y INTEGER)))
+
+# an enum
+statement ok
+CREATE TYPE mood AS ENUM ('a', 'b')
+
+statement ok
+ALTER TABLE t ADD COLUMN s.i mood DEFAULT 'a'
+
+statement error
+ALTER TABLE t ADD COLUMN s.j mood DEFAULT 'nope'
+----
+Could not convert string 'nope' to ENUM
+
+query I
+SELECT s.i FROM t ORDER BY id
+----
+a
+NULL
+
+# the default of the column takes the field with its cast default
+statement ok
+CREATE TABLE d(i INTEGER, s STRUCT(a INTEGER) DEFAULT {'a': 0})
+
+statement ok
+ALTER TABLE d ADD COLUMN s.n BIGINT DEFAULT 5
+
+statement ok
+ALTER TABLE d ADD COLUMN s.z INTEGER DEFAULT NULL
+
+statement ok
+INSERT INTO d(i) VALUES (1)
+
+query II
+SELECT i, s FROM d
+----
+1	{'a': 0, 'n': 5, 'z': NULL}
+
+statement ok
+ALTER TABLE d ADD COLUMN s.r STRUCT(x INTEGER, y INTEGER) DEFAULT {'y': 2, 'x': 1}
+
+statement ok
+INSERT INTO d(i) VALUES (2)
+
+query II
+SELECT i, s FROM d ORDER BY i
+----
+1	{'a': 0, 'n': 5, 'z': NULL, 'r': {'x': 1, 'y': 2}}
+2	{'a': 0, 'n': 5, 'z': NULL, 'r': {'x': 1, 'y': 2}}
+
+query I
+SELECT column_default LIKE '%(r := struct_pack(y := 2, x := 1))%' FROM duckdb_columns() WHERE table_name = 'd' AND column_name = 's'
+----
+true

@@ -199,7 +199,7 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 
 StringValueResult::~StringValueResult() {
 	// We have to insert the lines read by this scanner
-	error_handler.Insert(iterator.GetBoundaryIdx(), lines_read);
+	error_handler.Insert(iterator.GetBoundaryIdx(), lines_read + comment_lines_behind_rows);
 	if (!iterator.done) {
 		// Some operators, like Limit, might cause a future error to incorrectly report the wrong error line
 		// Better to print nothing to print something wrong
@@ -280,6 +280,25 @@ bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos
 	result.cur_col_id = 0;
 	result.chunk_col_id = 0;
 	return done;
+}
+
+bool StringValueResult::IsCommentLine() const {
+	if (!comment || cur_col_id > 0) {
+		return false;
+	}
+	for (idx_t i = last_position.buffer_pos; i < position_before_comment; i++) {
+		if (buffer_ptr[i] != ' ') {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool StringValueResult::OpenLineOverReadLimit() const {
+	FullLinePosition line;
+	line.begin = current_line_position.end;
+	line.end = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, buffer_size};
+	return line.OverReadLimit(state_machine.options.maximum_line_size.GetValue());
 }
 
 void FullLinePosition::SanitizeError(string &value) {
@@ -837,12 +856,14 @@ bool LineError::HandleErrors(StringValueResult &result) {
 		Reset();
 		return true;
 	}
-	// Reconstruct CSV Line
+	// Reconstruct CSV Line, only the start of a line over the read limit
+	const auto &line = result.current_line_position;
+	const bool over_read_limit = line.OverReadLimit(result.state_machine.options.maximum_line_size.GetValue());
+	const auto shown_line = over_read_limit ? line.FirstTwoBuffers() : line;
 	for (auto &cur_error : current_errors) {
 		LinesPerBoundary lines_per_batch(result.iterator.GetBoundaryIdx(), result.lines_read);
 		bool first_nl = false;
-		auto borked_line = result.current_line_position.ReconstructCurrentLine(first_nl, result.buffer_handles,
-		                                                                       result.PrintErrorLine());
+		auto borked_line = shown_line.ReconstructCurrentLine(first_nl, result.buffer_handles, result.PrintErrorLine());
 		CSVError csv_error;
 		auto col_idx = cur_error.col_idx;
 		auto &line_pos = cur_error.error_position;
@@ -920,11 +941,14 @@ bool LineError::HandleErrors(StringValueResult &result) {
 				    line_pos.GetGlobalPosition(result.requested_size), type_id, result.path);
 			}
 		} break;
-		case MAXIMUM_LINE_SIZE:
+		case MAXIMUM_LINE_SIZE: {
+			const auto size_read = over_read_limit ? optional_idx(line.Size() - (first_nl ? 1 : 0)) : optional_idx();
 			csv_error = CSVError::LineSizeError(
 			    result.state_machine.options, lines_per_batch, borked_line,
-			    result.current_line_position.begin.GetGlobalPosition(result.requested_size, first_nl), result.path);
+			    result.current_line_position.begin.GetGlobalPosition(result.requested_size, first_nl), result.path,
+			    size_read);
 			break;
+		}
 		case INVALID_STATE:
 			if (result.current_line_position.begin == line_pos) {
 				csv_error = CSVError::InvalidState(
@@ -1002,13 +1026,21 @@ bool StringValueResult::AddRowInternal() {
 }
 
 bool StringValueResult::AddRowInternal(LinePosition line_end) {
-	idx_t current_line_size = line_end - current_line_position.end;
 	current_line_position.begin = current_line_position.end;
 	current_line_position.end = line_end;
-	if (current_line_size > state_machine.options.maximum_line_size.GetValue()) {
+	const idx_t current_line_size = current_line_position.Size();
+	const bool over_maximum_line_size = current_line_size > state_machine.options.maximum_line_size.GetValue();
+	// the comments and quotes of a line over more than two buffers are not read reliably, so only its size is checked
+	const bool check_values = !over_maximum_line_size || !current_line_position.SpansMoreThanTwoBuffers();
+	// a quote that is open at the end of the file is reported instead of the size
+	const bool open_quote = !check_values && FileEndsInsideQuotes() && current_errors.HasErrorType(UNTERMINATED_QUOTES);
+	if (over_maximum_line_size && !open_quote) {
+		if (!check_values) {
+			current_errors.Reset();
+		}
 		current_errors.Insert(MAXIMUM_LINE_SIZE, 1, chunk_col_id, last_position, current_line_size);
 	}
-	if (!state_machine.options.null_padding.GetValue()) {
+	if (!state_machine.options.null_padding.GetValue() && check_values) {
 		for (idx_t col_idx = cur_col_id; col_idx < number_of_columns; col_idx++) {
 			current_errors.Insert(TOO_FEW_COLUMNS, col_idx - 1, chunk_col_id, last_position);
 		}
@@ -1483,7 +1515,7 @@ void StringValueScanner::Initialize() {
 	result.current_line_position.end = result.current_line_position.begin;
 }
 
-void StringValueScanner::ProcessExtraRow() {
+bool StringValueScanner::ProcessExtraRow() {
 	result.NullPaddingQuotedNewlineCheck();
 	idx_t to_pos = cur_buffer_handle->actual_size;
 	while (iterator.pos.buffer_pos < to_pos) {
@@ -1492,13 +1524,13 @@ void StringValueScanner::ProcessExtraRow() {
 		case CSVState::INVALID:
 			result.InvalidState(result);
 			iterator.pos.buffer_pos++;
-			return;
+			return true;
 		case CSVState::RECORD_SEPARATOR:
 			if (states.states[0] == CSVState::RECORD_SEPARATOR) {
 				result.EmptyLine(result, iterator.pos.buffer_pos);
 				iterator.pos.buffer_pos++;
 				lines_read++;
-				return;
+				return true;
 			} else if (states.states[0] != CSVState::CARRIAGE_RETURN) {
 				if (result.IsCommentSet(result)) {
 					result.UnsetComment(result, iterator.pos.buffer_pos);
@@ -1507,7 +1539,7 @@ void StringValueScanner::ProcessExtraRow() {
 				}
 				iterator.pos.buffer_pos++;
 				lines_read++;
-				return;
+				return true;
 			}
 			// the line feed closes the pair of the carriage return that ended the row
 			iterator.pos.buffer_pos++;
@@ -1516,7 +1548,7 @@ void StringValueScanner::ProcessExtraRow() {
 			    result.line_record_rows) {
 				// the row behind it is the next scanner's when a line feed of its own ends a row, and under line
 				// records the next scanner starts on this pair
-				return;
+				return true;
 			}
 			break;
 		case CSVState::CARRIAGE_RETURN:
@@ -1528,12 +1560,12 @@ void StringValueScanner::ProcessExtraRow() {
 				}
 				iterator.pos.buffer_pos++;
 				lines_read++;
-				return;
+				return true;
 			} else {
 				result.EmptyLine(result, iterator.pos.buffer_pos);
 				iterator.pos.buffer_pos++;
 				lines_read++;
-				return;
+				return true;
 			}
 			break;
 		case CSVState::DELIMITER:
@@ -1599,6 +1631,7 @@ void StringValueScanner::ProcessExtraRow() {
 			break;
 		}
 	}
+	return false;
 }
 
 string_t StringValueScanner::RemoveEscape(const char *str_ptr, idx_t end, char escape, char quote, bool escape_works,
@@ -1745,21 +1778,27 @@ string_t StringValueScanner::ResolveEmbeddedQuotes(const char *str_ptr, idx_t si
 }
 
 void StringValueScanner::ProcessOverBufferValue() {
+	// a value that goes on from the buffers before keeps its state, and the previous buffer was read whole
+	const bool value_goes_on = !over_buffer_value.empty();
 	// a carriage return that ended the previous buffer stays the current state, its line feed may start this one
 	const bool carriage_return_pending = states.IsCarriageReturn();
 	// Process first string
-	if (result.last_position.buffer_pos < previous_buffer_handle->actual_size) {
+	if (!value_goes_on && result.last_position.buffer_pos < previous_buffer_handle->actual_size) {
 		states.Initialize();
 	}
 
-	string over_buffer_string;
+	string over_buffer_string = std::move(over_buffer_value);
+	over_buffer_value.clear();
 	auto previous_buffer = previous_buffer_handle->Ptr();
-	idx_t j = 0;
-	result.quoted = false;
+	idx_t j = value_goes_on ? over_buffer_value_position : 0;
+	if (!value_goes_on) {
+		result.quoted = false;
+	}
 	// a quote inside a field marks its value as escaped without an escape character as well
 	const bool has_escape = result.state_machine.dialect_options.state_machine_options.escape != '\0';
 	const bool doubled_quotes = result.state_machine.dialect_options.state_machine_options.DoubledQuotes();
-	for (idx_t i = result.last_position.buffer_pos; i < previous_buffer_handle->actual_size; i++) {
+	const idx_t start = value_goes_on ? previous_buffer_handle->actual_size : result.last_position.buffer_pos;
+	for (idx_t i = start; i < previous_buffer_handle->actual_size; i++) {
 		state_machine->Transition(states, previous_buffer[i]);
 		if (states.EmptyLine() || states.IsCurrentNewRow()) {
 			continue;
@@ -1936,8 +1975,23 @@ void StringValueScanner::ProcessOverBufferValue() {
 		// the line feed completed the pair of a pending return, which ends the value before the return
 		over_buffer_string.pop_back();
 	}
+	if (iterator.pos.buffer_pos >= cur_buffer_handle->actual_size && !cur_buffer_handle->is_last_buffer &&
+	    !over_buffer_string.empty()) {
+		// the value goes on in the next buffer
+		over_buffer_value = std::move(over_buffer_string);
+		if (result.OpenLineOverReadLimit()) {
+			// the row is an error, so its text is not needed
+			over_buffer_value.resize(1);
+		}
+		over_buffer_value_position = j;
+		return;
+	}
 	const bool file_ended =
 	    cur_buffer_handle->is_last_buffer && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size;
+	FinishOverBufferValue(over_buffer_string, file_ended);
+}
+
+void StringValueScanner::FinishOverBufferValue(const string &over_buffer_string, const bool file_ended) {
 	if (file_ended && result.FileEndsInsideQuotes() && !result.allow_unterminated_quotes &&
 	    !result.RecordEndsInsideQuotes()) {
 		// the file ended inside a quoted value, recorded before the value itself is added, while line records
@@ -1949,8 +2003,10 @@ void StringValueScanner::ProcessOverBufferValue() {
 	const bool leading_empty_line = states.EmptyLine();
 	const bool empty_line = leading_empty_line && result.cur_col_id == 0 && !result.comment;
 	bool skip_value = false;
-	if (result.projecting_columns && !leading_empty_line) {
-		if (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id]) {
+	const bool over_read_limit = result.OpenLineOverReadLimit();
+	if ((result.projecting_columns || over_read_limit) && !leading_empty_line) {
+		if (over_read_limit ||
+		    (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id])) {
 			// only count a skipped column if we would have added a value, the text of a comment is not a value
 			if (!states.IsNotSet() && (!result.comment || !over_buffer_string.empty())) {
 				result.cur_col_id++;
@@ -1987,7 +2043,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 			// remove the extra delimiter bytes before removing escapes, which can change the length of the value
 			if (extra_delimiter_bytes > length) {
 				throw InternalException(
-				    "Value size is lower than the number of extra delimiter bytes in the ProcessOverBufferValue()");
+				    "Value size is lower than the number of extra delimiter bytes in the FinishOverBufferValue()");
 			}
 			length -= extra_delimiter_bytes;
 			removed_extra_delimiter_bytes = true;
@@ -2090,7 +2146,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 			if (!removed_extra_delimiter_bytes) {
 				if (extra_delimiter_bytes > value_size) {
 					throw InternalException(
-					    "Value size is lower than the number of extra delimiter bytes in the ProcessOverBufferValue()");
+					    "Value size is lower than the number of extra delimiter bytes in the FinishOverBufferValue()");
 				}
 				value_size -= extra_delimiter_bytes;
 			}
@@ -2121,7 +2177,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 		lines_read++;
 	}
 
-	if (iterator.pos.buffer_pos >= cur_buffer_handle->actual_size && cur_buffer_handle->is_last_buffer) {
+	if (file_ended) {
 		result.added_last_line = true;
 	}
 	if (states.IsCarriageReturn() &&
@@ -2140,8 +2196,8 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 	if (iterator.pos.buffer_pos < cur_buffer_handle->actual_size) {
 		return MoveBufferResult::NOT_MOVED;
 	}
-	// a value spans at most two buffers, so the buffer before the previous one is never needed again:
-	// release it before pinning the next one, keeping the peak at two pinned buffers per scanner
+	// the part of a value in earlier buffers is kept in over_buffer_value, so the buffer before the previous one is
+	// never needed again. Release it before pinning the next one
 	previous_buffer_handle.reset();
 	const idx_t next_buffer_idx = iterator.pos.buffer_idx + 1;
 	shared_ptr<CSVBufferHandle> next_buffer;
@@ -2155,6 +2211,11 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 	if (next_buffer) {
 		FinishMoveToNextBuffer(std::move(next_buffer));
 		return MoveBufferResult::MOVED;
+	}
+	if (!over_buffer_value.empty()) {
+		// the last value waited for a next buffer and ends with the file
+		FinishOverBufferValue(over_buffer_value, true);
+		over_buffer_value.clear();
 	}
 	previous_buffer_handle = std::move(cur_buffer_handle);
 	cur_buffer_handle.reset();
@@ -2634,12 +2695,44 @@ void StringValueScanner::FinalizeChunkProcess() {
 
 void StringValueScanner::FinishBoundaryScan(const bool moved) {
 	if (cur_buffer_handle) {
-		if (moved && result.cur_col_id > 0) {
-			ProcessExtraRow();
-		} else if (!moved) {
-			ProcessExtraRow();
+		if (!moved || result.cur_col_id > 0 || !over_buffer_value.empty()) {
+			bool row_ended = ProcessExtraRow();
+			if (!row_ended && !moved && result.IsCommentLine() && !cur_buffer_handle->is_last_buffer) {
+				// a comment line holds no row to finish in the next buffer, for this scan it ends with its buffer
+				result.UnsetComment(result, iterator.pos.buffer_pos);
+				result.comment_lines_behind_rows++;
+				row_ended = true;
+			}
+			// the row goes on in the buffers after this one, or it starts there behind a \r\n that ends this one
+			while (!row_ended && !result.IsStateCurrent(CSVState::INVALID) && !cur_buffer_handle->is_last_buffer) {
+				if (result.OpenLineOverReadLimit()) {
+					// the line is reported without reading it to its end
+					if (states.IsQuotedCurrent() && !result.allow_unterminated_quotes &&
+					    !result.RecordEndsInsideQuotes()) {
+						// its open quote is reported below
+						result.current_line_position.begin = result.current_line_position.end;
+						result.current_line_position.end = {iterator.pos.buffer_idx, iterator.pos.buffer_pos,
+						                                    result.buffer_size};
+					} else {
+						result.AddRowInternal();
+						lines_read++;
+					}
+					over_buffer_value.clear();
+					break;
+				}
+				const auto lines_before = lines_read;
+				const auto move_result = TryMoveToNextBuffer();
+				if (move_result == MoveBufferResult::NOT_IN_MEMORY) {
+					suspended = true;
+					return;
+				}
+				// moving to the next buffer can end the row
+				row_ended = move_result != MoveBufferResult::MOVED || lines_read != lines_before || ProcessExtraRow();
+			}
 		}
-		if (cur_buffer_handle->is_last_buffer && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
+		// the loop above releases the buffer when it finds the end of the file
+		if (cur_buffer_handle && cur_buffer_handle->is_last_buffer &&
+		    iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
 			// the last buffer has no next buffer to wait for
 			TryMoveToNextBuffer();
 		}

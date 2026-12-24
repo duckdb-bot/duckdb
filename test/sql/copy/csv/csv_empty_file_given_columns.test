@@ -99,14 +99,14 @@ FROM given_columns;
 1	a
 2	b
 
-# the rows behind a quote that is not closed are not known
+# the rows behind a quote that is not closed are not known when its line has a line break of another kind
 statement ok
-COPY (SELECT E'"open\n1,a\n'::BLOB) TO '{TEST_DIR}/given_open_quote.csv' (FORMAT BLOB);
+COPY (SELECT E'"open\nline\r\n1,a\r\n'::BLOB) TO '{TEST_DIR}/given_open_quote.csv' (FORMAT BLOB);
 
 foreach option parallel=true ignore_errors=true
 
 statement error
-SELECT * FROM read_csv('{TEST_DIR}/given_open_quote.csv', skip = 1, quote = '"', columns = {'x': 'INTEGER', 'y': 'VARCHAR'}, {option});
+SELECT * FROM read_csv('{TEST_DIR}/given_open_quote.csv', skip = 1, quote = '"', new_line = '\r\n', columns = {'x': 'INTEGER', 'y': 'VARCHAR'}, {option});
 ----
 sniffing file
 

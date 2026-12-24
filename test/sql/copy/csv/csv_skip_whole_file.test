@@ -79,19 +79,22 @@ SELECT * FROM read_csv(['{TEST_DIR}/skip_whole_file.csv', '{TEST_DIR}/skip_whole
 1	a
 2	b
 
-# the dialect cannot read the skipped line, so the rows behind it are not known
+# the dialect cannot read the skipped line, which has a line break of another kind, so the rows behind it are not known
+statement ok
+COPY (SELECT E'x,y\r\n1,a\r\n2,b\r\n'::BLOB) TO '{TEST_DIR}/skip_whole_file_crlf.csv' (FORMAT BLOB);
+
 foreach line "open "open"text
 
 statement ok
-COPY (SELECT ('{line}' || E'\n1,a\n2,b')::BLOB) TO '{TEST_DIR}/skip_whole_file_quote.csv' (FORMAT BLOB);
+COPY (SELECT ('{line}' || E'\nline\r\n1,a\r\n2,b')::BLOB) TO '{TEST_DIR}/skip_whole_file_quote.csv' (FORMAT BLOB);
 
 statement error
-SELECT * FROM read_csv('{TEST_DIR}/skip_whole_file_quote.csv', skip = 1, quote = '"');
+SELECT * FROM read_csv('{TEST_DIR}/skip_whole_file_quote.csv', skip = 1, quote = '"', new_line = '\r\n');
 ----
 sniffing file
 
 statement error
-SELECT * FROM read_csv(['{TEST_DIR}/skip_whole_file.csv', '{TEST_DIR}/skip_whole_file_quote.csv'], skip = 1, quote = '"', ignore_errors = true);
+SELECT * FROM read_csv(['{TEST_DIR}/skip_whole_file_crlf.csv', '{TEST_DIR}/skip_whole_file_quote.csv'], skip = 1, quote = '"', new_line = '\r\n', ignore_errors = true);
 ----
 schema mismatch in glob
 
@@ -99,10 +102,10 @@ endloop
 
 # an escape at the end of the file is inside the quotes
 statement ok
-COPY (SELECT E'x\n"a\\x5C'::BLOB) TO '{TEST_DIR}/skip_whole_file_escape.csv' (FORMAT BLOB);
+COPY (SELECT E'x\r\n"a\nb\\x5C'::BLOB) TO '{TEST_DIR}/skip_whole_file_escape.csv' (FORMAT BLOB);
 
 statement error
-SELECT * FROM read_csv('{TEST_DIR}/skip_whole_file_escape.csv', skip = 2, quote = '"', escape = '\');
+SELECT * FROM read_csv('{TEST_DIR}/skip_whole_file_escape.csv', skip = 2, quote = '"', escape = '\', new_line = '\r\n');
 ----
 sniffing file
 

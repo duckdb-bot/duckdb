@@ -124,8 +124,8 @@ unique_ptr<LogicalOperator> TopN::ToSortAndLimit(unique_ptr<LogicalOperator> op)
 shared_ptr<DynamicFilterData> TopN::PushDynamicFilterIntoScans(ClientContext &context, LogicalOperator &child,
                                                                ColumnBinding binding, const LogicalType &type,
                                                                bool nulls_first, ExpressionType comparison_type) {
-	vector<JoinFilterPushdownColumn> columns;
-	JoinFilterPushdownColumn column;
+	vector<JoinFilterPushdownBinding> columns;
+	JoinFilterPushdownBinding column;
 	column.probe_column_index = binding;
 	columns.push_back(std::move(column));
 	vector<PushdownFilterTarget> pushdown_targets;

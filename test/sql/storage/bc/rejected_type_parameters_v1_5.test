@@ -1,0 +1,219 @@
+# name: test/sql/storage/bc/rejected_type_parameters_v1_5.test
+# description: A cast that v1.5 stored with type parameters its type does not accept can be written back in the format of the file
+# group: [bc]
+
+# data/storage/rejected_type_parameters_v1_5.db.gz was written by DuckDB v1.5.6 at storage version v1.5.0 with
+#   ATTACH 'rejected_type_parameters_v1_5.db' AS old (STORAGE_VERSION 'v1.5.0');
+#   CREATE MACRO old.keep_one(x) AS 1;
+#   CREATE TABLE old.log (note VARCHAR);
+#   CREATE VIEW old.w AS SELECT old.keep_one(1::DECIMAL(18.0, 3.0)) AS x;
+#   CREATE VIEW old.w_text AS SELECT old.keep_one(1::DECIMAL('18', '3')) AS x;
+#   CREATE MACRO old.m() AS old.keep_one(1::DECIMAL(18.0, 3.0));
+#   INSERT INTO old.log VALUES ('written by v1.5.6');
+#   CHECKPOINT old;
+# keep_one drops its argument, so the casts of the views w and w_text and of the macro m are stored and never bound
+require exact_vector_size 2048
+
+unzip data/storage/rejected_type_parameters_v1_5.db.gz {TEST_DIR}/rejected_type_parameters_v1_5.db
+
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_v1_5.db' AS old
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'old' ORDER BY view_name
+----
+CREATE VIEW w AS SELECT "old".keep_one(CAST(1 AS DECIMAL(18.0, 3.0))) AS x;
+CREATE VIEW w_text AS SELECT "old".keep_one(CAST(1 AS DECIMAL('18', '3'))) AS x;
+
+# a checkpoint writes the views and the macro back in the v1.5 format
+statement ok
+INSERT INTO old.log VALUES ('written after the reattach')
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_v1_5.db' AS old
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'old' ORDER BY view_name
+----
+CREATE VIEW w AS SELECT "old".keep_one(CAST(1 AS DECIMAL(18.0, 3.0))) AS x;
+CREATE VIEW w_text AS SELECT "old".keep_one(CAST(1 AS DECIMAL('18', '3'))) AS x;
+
+query III
+SELECT w.x, w_text.x, old.main.m() FROM old.w, old.w_text
+----
+1	1	1
+
+query I
+SELECT count(*) FROM old.log
+----
+2
+
+statement ok
+DETACH old
+
+# data/storage/rejected_type_parameters_v1_0.db.gz was written by DuckDB v1.5.6 at storage version v1.0.0 with
+#   ATTACH 'rejected_type_parameters_v1_0.db' AS old (STORAGE_VERSION 'v1.0.0');
+#   CREATE MACRO old.keep_one(x) AS 1;
+#   CREATE TABLE old.log (note VARCHAR);
+#   CREATE VIEW old.w_width AS SELECT old.keep_one(1::DECIMAL(0, 3)) AS x;
+#   CREATE VIEW old.w_text AS SELECT old.keep_one(1::DECIMAL('foo')) AS x;
+#   CREATE VIEW old.w_enum AS SELECT old.keep_one(1::ENUM('a', 'a')) AS x;
+#   INSERT INTO old.log VALUES ('written by v1.5.6');
+#   CHECKPOINT old;
+# this storage version stores such a target as a USER type
+unzip data/storage/rejected_type_parameters_v1_0.db.gz {TEST_DIR}/rejected_type_parameters_v1_0.db
+
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_v1_0.db' AS old
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'old' ORDER BY view_name
+----
+CREATE VIEW w_enum AS SELECT "old".keep_one(CAST(1 AS ENUM('a', 'a'))) AS x;
+CREATE VIEW w_text AS SELECT "old".keep_one(CAST(1 AS DECIMAL('foo'))) AS x;
+CREATE VIEW w_width AS SELECT "old".keep_one(CAST(1 AS DECIMAL(0, 3))) AS x;
+
+statement ok
+INSERT INTO old.log VALUES ('written after the reattach')
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_v1_0.db' AS old
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'old' ORDER BY view_name
+----
+CREATE VIEW w_enum AS SELECT "old".keep_one(CAST(1 AS ENUM('a', 'a'))) AS x;
+CREATE VIEW w_text AS SELECT "old".keep_one(CAST(1 AS DECIMAL('foo'))) AS x;
+CREATE VIEW w_width AS SELECT "old".keep_one(CAST(1 AS DECIMAL(0, 3))) AS x;
+
+query III
+SELECT w_enum.x, w_text.x, w_width.x FROM old.w_enum, old.w_text, old.w_width
+----
+1	1	1
+
+query I
+SELECT count(*) FROM old.log
+----
+2
+
+statement ok
+DETACH old
+
+# the casts are still refused where they are bound
+statement error
+SELECT 1::DECIMAL(18.0, 3.0)
+----
+does not accept type parameters
+
+statement error
+SELECT 1::DECIMAL(0, 3)
+----
+width must be at least 1
+
+# and a statement that would store such a cast in a column default is still refused when it commits
+foreach version v1.0.0 v1.5.0
+
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_new_{version}.db' AS db (STORAGE_VERSION '{version}')
+
+statement ok
+CREATE MACRO db.keep_one(x) AS 1
+
+statement ok
+CREATE TABLE db.t (i INTEGER, n INTEGER)
+
+statement ok
+INSERT INTO db.t VALUES (1, 10)
+
+statement error
+ALTER TABLE db.t ADD COLUMN j INTEGER DEFAULT db.keep_one(1::DECIMAL(18.0, 3.0))
+----
+does not accept type parameters
+
+statement error
+ALTER TABLE db.t ALTER COLUMN n SET DEFAULT db.keep_one(1::DECIMAL(18.0, 3.0))
+----
+does not accept type parameters
+
+# the table is as it was, and the database can be attached again
+statement ok
+INSERT INTO db.t VALUES (2, 20)
+
+statement ok
+CHECKPOINT db
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_new_{version}.db' AS db
+
+query II
+SELECT * FROM db.t ORDER BY i
+----
+1	10
+2	20
+
+statement ok
+DETACH db
+
+endloop
+
+# a type parameter that reads back as a cast is written back as well, where the format of the file holds an expression
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_cast_parameter.db' AS db (STORAGE_VERSION 'v1.5.0')
+
+statement ok
+CREATE MACRO db.keep_one(x) AS 1
+
+statement ok
+CREATE VIEW db.w AS SELECT db.keep_one(1::unknown_type(4e0, 2e0)) AS x
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_cast_parameter.db' AS db
+
+query I
+SELECT regexp_matches(sql, 'unknown_type\(.*4\.0.*2\.0.*\)') FROM duckdb_views() WHERE database_name = 'db'
+----
+true
+
+statement ok
+CREATE TABLE db.unrelated (i INTEGER)
+
+statement ok
+CHECKPOINT db
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/rejected_type_parameters_cast_parameter.db' AS db
+
+# both parameters are still there, whichever way they are spelled
+query I
+SELECT regexp_matches(sql, 'unknown_type\(.*4\.0.*2\.0.*\)') FROM duckdb_views() WHERE database_name = 'db'
+----
+true
+
+query I
+SELECT x FROM db.w
+----
+1
+
+statement ok
+DETACH db

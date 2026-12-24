@@ -1522,12 +1522,14 @@ namespace {
 template <>
 struct EnumStringInfo<ClientInterruptState> {
 	static constexpr const char *NAME = "ClientInterruptState";
-	static constexpr uint32_t COUNT = 3;
+	static constexpr uint32_t COUNT = 5;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(ClientInterruptState::NOT_INTERRUPTED), "NOT_INTERRUPTED" },
 		{ static_cast<uint32_t>(ClientInterruptState::INTERRUPTED), "INTERRUPTED" },
-		{ static_cast<uint32_t>(ClientInterruptState::INTERRUPTS_SUPPRESSED), "INTERRUPTS_SUPPRESSED" }
+		{ static_cast<uint32_t>(ClientInterruptState::INTERRUPTS_SUPPRESSED), "INTERRUPTS_SUPPRESSED" },
+		{ static_cast<uint32_t>(ClientInterruptState::COMMITTING), "COMMITTING" },
+		{ static_cast<uint32_t>(ClientInterruptState::INTERRUPTED_WHILE_COMMITTING), "INTERRUPTED_WHILE_COMMITTING" }
 	};
 	return values;
 	}

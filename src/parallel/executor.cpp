@@ -342,8 +342,7 @@ void Executor::CancelTasks() {
 	// Running tasks only stop at an interrupt check, so the client stays interrupted until they are drained
 	bool interrupted = false;
 	if (!ExecutionIsFinished()) {
-		auto expected = ClientInterruptState::NOT_INTERRUPTED;
-		interrupted = context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED);
+		interrupted = context.TryInterrupt();
 	}
 	// Drain all tasks first — they hold references to pipelines/events/states,
 	// so those must stay alive until all tasks have completed

@@ -86,7 +86,14 @@ struct StatementSignature {
 };
 
 //! Interrupt state for the client context
-enum class ClientInterruptState : uint8_t { NOT_INTERRUPTED, INTERRUPTED, INTERRUPTS_SUPPRESSED };
+enum class ClientInterruptState : uint8_t {
+	NOT_INTERRUPTED,
+	INTERRUPTED,
+	INTERRUPTS_SUPPRESSED,
+	//! A COMMIT has started, which only its own interrupt checks can still stop
+	COMMITTING,
+	INTERRUPTED_WHILE_COMMITTING
+};
 
 //! The ClientContext holds information relevant to the current client session
 //! during execution
@@ -160,6 +167,8 @@ public:
 
 	//! Interrupts the running query. Async-signal-safe: sets a flag and nothing else
 	DUCKDB_API void Interrupt();
+	//! Interrupts the running query and returns whether that changed the interrupt state
+	bool TryInterrupt();
 	DUCKDB_API bool IsInterrupted() const;
 	DUCKDB_API void ClearInterrupt();
 	//! Suppress all further interrupts for the current query, including its max_execution_time deadline (called after
@@ -432,6 +441,12 @@ private:
 	//! Whether this query or, for an internal connection, the base client's query has a deadline
 	bool HasQueryDeadline() const;
 	bool QueryDeadlinePassed() const;
+	//! Whether an interrupt is pending that the thread that waits for the query reports
+	bool InterruptReachesConsumer() const;
+	//! Marks the start of a COMMIT, which a pending interrupt stops
+	void BeginCommit();
+	//! Takes the mark of a COMMIT that failed away again
+	void EndFailedCommit();
 	//! Ends the statement that finished: releases its executor and plan and notifies every registered state, also
 	//! when one of them fails. Returns the first failure
 	ErrorData EndStatementInternal(ClientContextLock &lock, optional_ptr<ErrorData> error);

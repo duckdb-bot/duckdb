@@ -521,8 +521,9 @@ void RegisterOffsetCast(Connection &conn, const LogicalType &temperature, Functi
 
 } // namespace
 
-TEST_CASE("Stable C++API: cast stability decides whether a prepared cast follows a setting", "[cpp_api]") {
+TEST_CASE("Stable C++API: cast stability decides whether a prepared statement keeps its plan", "[cpp_api]") {
 	const auto query = "PREPARE p AS SELECT upper(CAST(CAST(5 AS TEMPERATURE_CELSIUS) AS VARCHAR))";
+	const auto keeps_plan = "SELECT CAST(result_types IS NOT NULL AS VARCHAR) FROM duckdb_prepared_statements()";
 	{
 		// A setting-dependent cast is not folded while preparing
 		auto db = Instance(":memory:");
@@ -531,6 +532,7 @@ TEST_CASE("Stable C++API: cast stability decides whether a prepared cast follows
 		auto temperature = RegisterTemperature(conn);
 		RegisterOffsetCast(conn, temperature, FunctionStability::CONSISTENT_WITHIN_QUERY);
 		conn.Execute(query).Drain();
+		REQUIRE(CollectCastStrings(conn.Execute(keeps_plan)) == std::vector<std::string> {"false"});
 		REQUIRE(CollectCastStrings(conn.Execute("EXECUTE p")) == std::vector<std::string> {"5 DEGREES CELSIUS"});
 		conn.Execute("SET cast_offset = 100").Drain();
 		REQUIRE(CollectCastStrings(conn.Execute("EXECUTE p")) == std::vector<std::string> {"105 DEGREES CELSIUS"});
@@ -543,8 +545,11 @@ TEST_CASE("Stable C++API: cast stability decides whether a prepared cast follows
 		auto temperature = RegisterTemperature(conn);
 		RegisterOffsetCast(conn, temperature, FunctionStability::CONSISTENT);
 		conn.Execute(query).Drain();
-		conn.Execute("SET cast_offset = 100").Drain();
+		REQUIRE(CollectCastStrings(conn.Execute(keeps_plan)) == std::vector<std::string> {"true"});
 		REQUIRE(CollectCastStrings(conn.Execute("EXECUTE p")) == std::vector<std::string> {"5 DEGREES CELSIUS"});
+		// The changed setting binds the statement again, which folds the cast again
+		conn.Execute("SET cast_offset = 100").Drain();
+		REQUIRE(CollectCastStrings(conn.Execute("EXECUTE p")) == std::vector<std::string> {"105 DEGREES CELSIUS"});
 	}
 }
 

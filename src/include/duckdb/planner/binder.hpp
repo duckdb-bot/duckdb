@@ -213,6 +213,16 @@ private:
 	idx_t delim_index;
 };
 
+//! A macro whose body is bound with the arguments of a call
+struct MacroExpansion {
+	//! The position in the expansions of the statement, set when a name of the body carries it
+	optional_idx index;
+	//! The parameters of the macro
+	unique_ptr<DummyBinding> binding;
+	//! The arguments of the call
+	vector<unique_ptr<ParsedExpression>> arguments;
+};
+
 //! GlobalBinderState is state shared over the ENTIRE query, including subqueries, views, etc
 struct GlobalBinderState {
 	//! The count of bound_tables
@@ -231,6 +241,8 @@ struct GlobalBinderState {
 	optional_ptr<BoundParameterMap> parameters;
 	//! The parameters declared by the statement text, as found by the parser
 	identifier_map_t<idx_t> statement_parameters;
+	//! The macros whose bodies have names that a parameter can qualify, with the arguments of their calls
+	vector<shared_ptr<MacroExpansion>> macro_expansions;
 	//! Tables whose triggers have already been expanded in this query (recursion detection)
 	reference_set_t<TableCatalogEntry> trigger_expanded_tables;
 	//! Generated base-UPDATE nodes that must capture the pre-update (OLD) row image (the capture request),
@@ -276,6 +288,8 @@ public:
 	Identifier alias;
 	//! Macro parameter bindings (if any)
 	optional_ptr<DummyBinding> macro_binding;
+	//! The macros whose bodies are bound around this binder, each with how deep the binder is inside the body
+	vector<pair<shared_ptr<MacroExpansion>, idx_t>> macro_bodies;
 	//! The intermediate lambda bindings to bind nested lambdas (if any)
 	optional_ptr<vector<DummyBinding>> lambda_bindings;
 
@@ -402,6 +416,8 @@ public:
 	void InheritScopedMacros(Binder &scope);
 	//! Hide the macros of enclosing WITH clauses from this binder, e.g. when it binds SQL owned by the catalog
 	void HideEnclosingScopedMacros();
+	//! Keeps the expansion of a macro for the statement and returns the index that the names of its body carry
+	idx_t RegisterMacroExpansion(const shared_ptr<MacroExpansion> &expansion);
 	//! Mark the calls of an expression inlined from the catalog, so that they and the macros they expand to do not see
 	//! the macros of WITH clauses
 	static void MarkCatalogOwned(ParsedExpression &expr);
@@ -658,7 +674,8 @@ private:
 	                             unique_ptr<LogicalOperator> child_operator,
 	                             virtual_column_map_t virtual_columns = virtual_column_map_t());
 
-	unique_ptr<QueryNode> BindTableMacro(FunctionExpression &function, TableMacroCatalogEntry &macro_func, idx_t depth);
+	unique_ptr<QueryNode> BindTableMacro(FunctionExpression &function, TableMacroCatalogEntry &macro_func, idx_t depth,
+	                                     shared_ptr<MacroExpansion> &expansion);
 
 	BoundStatement BindCTE(const Identifier &ctename, CommonTableExpressionInfo &info);
 

@@ -36,6 +36,12 @@ public:
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDots(const ColumnRefExpression &col_ref, ErrorData &error);
 	//! Returns a qualified column reference from a column reference
 	unique_ptr<ParsedExpression> QualifyColumnName(const ColumnRefExpression &col_ref, ErrorData &error);
+	//! Whether the reference is a name of a macro body whose qualifier is a parameter or a table with its name
+	static bool IsMacroQualifier(const ColumnRefExpression &col_ref);
+	//! What such a name stands for in this scope, the name as it is written or the parameter with its fields
+	unique_ptr<ParsedExpression> ResolveMacroQualifier(const ColumnRefExpression &col_ref);
+	//! Replaces such names in an expression that is written in this scope, outside of its subqueries
+	void ResolveMacroQualifiers(unique_ptr<ParsedExpression> &expr);
 	//! Enables special-handling of lambda parameters by tracking them in the lambda_params vector
 	void QualifyColumnNamesInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params);
 	//! Recursively qualifies the column references in the (children) of the expression. Passes on the
@@ -73,6 +79,8 @@ private:
 	bool TableBindingExists(const BindingAlias &alias);
 	//! Whether any binding in the current bind context has the given table name (ignoring catalog/schema)
 	bool TableNameExists(const Identifier &table_name);
+	//! Whether the names, or the names in front of a column and its fields, are a table of the current bind context
+	bool NamesTable(const vector<Identifier> &names);
 	//! Whether the name is a lambda parameter of an enclosing lambda (while qualifying or binding its body)
 	bool IsActiveLambdaParameter(const Identifier &name);
 	optional_ptr<CatalogEntry> ResolveFunction(const FunctionExpression &function, FunctionQualification &result);

@@ -1,0 +1,193 @@
+# name: test/sql/constraints/check/check_column_named_like_table.test
+# description: Fields of a struct column with the name of its table in CHECK constraints and ALTER ... USING
+# group: [check]
+
+statement ok
+CREATE TABLE c(c STRUCT(a INT), CHECK (c.a > 0));
+
+statement ok
+INSERT INTO c VALUES ({'a': 1});
+
+statement error
+INSERT INTO c VALUES ({'a': -1});
+----
+CHECK constraint failed
+
+# the stored name is a field of the column for any set of columns
+query I
+SELECT constraint_text FROM duckdb_constraints() WHERE table_name = 'c';
+----
+CHECK((c.c.a > 0))
+
+statement ok
+ALTER TABLE c ADD COLUMN a INT;
+
+statement ok
+INSERT INTO c VALUES ({'a': 1}, -1);
+
+statement error
+INSERT INTO c VALUES ({'a': -1}, 1);
+----
+CHECK constraint failed
+
+statement ok
+CREATE TABLE n(n STRUCT(a STRUCT(b INT)), x INT, CHECK (n.a.b > x));
+
+statement ok
+INSERT INTO n VALUES ({'a': {'b': 2}}, 1);
+
+statement error
+INSERT INTO n VALUES ({'a': {'b': 1}}, 2);
+----
+CHECK constraint failed
+
+# a column of the table comes first, like in a query
+statement ok
+CREATE TABLE d(d STRUCT(a INT), a INT, CHECK (d.a > 0));
+
+statement ok
+INSERT INTO d VALUES ({'a': -1}, 1);
+
+statement error
+INSERT INTO d VALUES ({'a': 1}, -1);
+----
+CHECK constraint failed
+
+query I
+SELECT d.a FROM d;
+----
+1
+
+# a name that a query reads as another column is not taken for a field
+statement error
+CREATE TABLE r(r STRUCT(rowid INT), CHECK (r.rowid > 0));
+----
+Table does not contain column "rowid" referenced in check constraint
+
+statement ok
+ATTACH ':memory:' AS q;
+
+statement ok
+CREATE TABLE q.q(q STRUCT(main STRUCT(q STRUCT(a INT))), a INT, x INT);
+
+statement ok
+INSERT INTO q.q VALUES ({'main': {'q': {'a': 7}}}, 19, 0);
+
+query I
+SELECT q.main.q.a FROM q.q;
+----
+19
+
+statement error
+ALTER TABLE q.q ALTER x TYPE INT USING q.main.q.a;
+----
+Table does not contain column "main" referenced in alter statement
+
+statement ok
+ALTER TABLE q.q ALTER x TYPE INT USING q.q.main.q.a;
+
+query I
+SELECT x FROM q.q;
+----
+7
+
+statement error
+CREATE TABLE e(e STRUCT(a INT), CHECK (e.b > 0));
+----
+Could not find key "b" in struct
+
+statement error
+CREATE TABLE e(x STRUCT(a INT), CHECK (e.b > 0));
+----
+Table does not contain column "b" referenced in check constraint
+
+statement ok
+CREATE TABLE s(s STRUCT(a INT), x INT);
+
+statement ok
+INSERT INTO s VALUES ({'a': 7}, 0);
+
+statement ok
+ALTER TABLE s ALTER x TYPE INT USING s.a + 1;
+
+statement ok
+ALTER TABLE s ALTER s TYPE INT USING s.a;
+
+query II
+FROM s;
+----
+7	8
+
+# the table and the column get other names, and the same name again
+statement ok
+CREATE TABLE t(t STRUCT(a INT), CHECK (t.a > 0));
+
+statement ok
+ALTER TABLE t RENAME TO u;
+
+statement ok
+ALTER TABLE u ADD COLUMN a INT;
+
+statement ok
+ALTER TABLE u RENAME COLUMN t TO v;
+
+statement ok
+ALTER TABLE u RENAME TO v;
+
+statement ok
+INSERT INTO v VALUES ({'a': 1}, -1);
+
+statement error
+INSERT INTO v VALUES ({'a': -1}, 1);
+----
+CHECK constraint failed
+
+# the names are still right after the database is read again, from the log and from the file
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+ATTACH '{TEST_DIR}/check_column_named_like_table.db' AS db;
+
+statement ok
+CREATE TABLE db.c(c STRUCT(a INT), x INT, CHECK (c.a > 0));
+
+statement ok
+INSERT INTO db.c VALUES ({'a': 1}, 0);
+
+statement ok
+ALTER TABLE db.c ALTER x TYPE INT USING c.a + 1;
+
+statement ok
+ALTER TABLE db.c ADD COLUMN a INT;
+
+loop i 0 2
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/check_column_named_like_table.db' AS db;
+
+query III
+FROM db.c;
+----
+{'a': 1}	2	NULL
+
+statement error
+INSERT INTO db.c VALUES ({'a': -1}, 1, 1);
+----
+CHECK constraint failed
+
+query I
+SELECT constraint_text FROM duckdb_constraints() WHERE database_name = 'db';
+----
+CHECK((c.c.a > 0))
+
+statement ok
+CHECKPOINT db;
+
+endloop

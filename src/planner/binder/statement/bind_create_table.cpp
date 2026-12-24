@@ -849,6 +849,12 @@ static bool ReplacesTableWithIndexes(ClientContext &context, SchemaCatalogEntry 
 unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateInfo> info) {
 	auto &base = info->Cast<CreateTableInfo>();
 	auto &schema = BindCreateSchema(base);
+	for (auto &constraint : base.constraints) {
+		if (constraint->type == ConstraintType::CHECK) {
+			ExpressionBinder::QualifyColumnNamedLikeTable(*constraint->Cast<CheckConstraint>().expression,
+			                                              base.GetTableName(), base.columns);
+		}
+	}
 	// FIXME: temporary, until the drops that involve indexes run alongside checkpoints as well
 	if (base.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT && ReplacesTableWithIndexes(context, schema, base)) {
 		GetStatementProperties().RegisterDBModify(schema.ParentCatalog(), context,

@@ -1,0 +1,140 @@
+# name: test/sql/binder/alias_qualification_value_function.test
+# description: A name that is qualified with alias is not read as a SQL value function
+# group: [binder]
+
+statement ok
+CREATE TABLE o AS SELECT 7 AS k, 'abcdefghij' AS v
+
+# without a select alias of that name the reference fails like any other name
+statement error
+SELECT alias.user
+----
+Referenced table "alias" not found
+
+statement error
+SELECT alias.other
+----
+Referenced table "alias" not found
+
+statement error
+SELECT upper(alias.current_user) FROM o
+----
+Referenced table "alias" not found
+
+statement error
+SELECT alias."CURRENT_SCHEMA" FROM o
+----
+Referenced table "alias" not found
+
+# also in the other clauses
+statement error
+SELECT k FROM o WHERE alias.current_user = 'duckdb'
+----
+Referenced table "alias" not found
+
+statement error
+SELECT count(*) FROM o GROUP BY alias.user
+----
+Referenced table "alias" not found
+
+statement error
+SELECT k FROM o ORDER BY alias.user
+----
+Referenced table "alias" not found
+
+statement error
+SELECT DISTINCT ON (alias.user) k FROM o
+----
+Referenced table "alias" not found
+
+statement error
+SELECT k, row_number() OVER () AS r FROM o QUALIFY alias.user = 'duckdb'
+----
+not found in FROM clause and can't find in alias map
+
+statement error
+SELECT count(*) FROM o HAVING alias.user = 'duckdb'
+----
+must appear in the GROUP BY clause
+
+# in subqueries, VALUES, DML, lambdas, macros and views
+statement error
+SELECT (SELECT alias.user) FROM o
+----
+Referenced table "alias" not found
+
+statement error
+SELECT k FROM o WHERE EXISTS (SELECT 1 WHERE alias.user = 'duckdb')
+----
+Referenced table "alias" not found
+
+statement error
+SELECT * FROM (VALUES (alias.user)) t(x)
+----
+Referenced table "alias" not found
+
+statement error
+UPDATE o SET v = alias.user
+----
+Referenced table "alias" not found
+
+statement error
+SELECT list_transform([1], lambda x: alias.user)
+----
+Referenced table "alias" not found
+
+statement error
+CREATE MACRO alias_user() AS alias.user
+----
+Referenced table "alias" not found
+
+statement error
+CREATE VIEW alias_user_view AS SELECT alias.user AS x
+----
+Referenced table "alias" not found
+
+# a select alias of that name is read, also from a subquery
+query II
+SELECT v AS "user", alias.user FROM o
+----
+abcdefghij	abcdefghij
+
+query I
+SELECT v AS "user" FROM o WHERE alias.user = 'abcdefghij'
+----
+abcdefghij
+
+query II
+SELECT 'local' AS "user", row_number() OVER () AS rn QUALIFY alias.user = 'local'
+----
+local	1
+
+query II
+SELECT v AS "user", (SELECT alias.user || 'x') FROM o
+----
+abcdefghij	abcdefghijx
+
+query II
+SELECT v AS other, (SELECT alias.other || 'x') FROM o
+----
+abcdefghij	abcdefghijx
+
+# the bare name is the function
+query II
+SELECT user, upper(current_user) FROM o
+----
+duckdb	DUCKDB
+
+# a table and a macro parameter with the name alias are read
+query I
+SELECT alias.user FROM (SELECT 'col' AS "user") alias
+----
+col
+
+statement ok
+CREATE MACRO alias_field(alias) AS alias.user
+
+query I
+SELECT alias_field({'user': 'field'})
+----
+field

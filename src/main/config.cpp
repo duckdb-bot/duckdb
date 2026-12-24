@@ -766,7 +766,8 @@ void DBConfig::AddAllowedConfig(const Identifier &config_name) {
 
 void DBConfig::AddAllowedDirectory(Context &context, const string &path) {
 	auto allowed_directory = SanitizeAllowedPath(context, path);
-	if (allowed_directory.empty()) {
+	// an empty path is sanitized to the working directory
+	if (path.empty() || allowed_directory.empty()) {
 		throw InvalidInputException("Cannot provide an empty string for allowed_directory");
 	}
 	// ensure the directory ends with a path separator
@@ -805,7 +806,8 @@ void DBConfig::SetAllowedDirectories(Context &context, const vector<string> &pat
 	decltype(options.allowed_directories) new_directories;
 	for (auto &path : paths) {
 		auto allowed_directory = SanitizeAllowedPath(context, path);
-		if (allowed_directory.empty()) {
+		// an empty path is sanitized to the working directory
+		if (path.empty() || allowed_directory.empty()) {
 			throw InvalidInputException("Cannot provide an empty string for allowed_directory");
 		}
 		if (!StringUtil::EndsWith(allowed_directory, "/")) {

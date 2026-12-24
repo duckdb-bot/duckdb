@@ -59,6 +59,9 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 	}
 	result.InternalAddRow();
 	result.last_position = cur_position;
+	// a row that ends behind a delimiter has an empty last value, also at the end of the file
+	result.column_counts[result.result_position].last_value_empty =
+	    result.states.EmptyLastValue() || result.states.IsDelimiter();
 	if (!result.states.EmptyLastValue()) {
 		idx_t col_count_idx = result.result_position;
 		for (idx_t i = 0; i < result.result_position + 1; i++) {

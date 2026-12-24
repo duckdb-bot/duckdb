@@ -266,7 +266,7 @@ void UnpivotResolveTypes(ResolveScalarFunctionTypesInput &input) {
 			auto error = StringUtil::Format("Cannot unpivot columns of types %s and %s - an explicit cast is required",
 			                                child_type.ToString(), arg_type.ToString());
 			throw BinderException(arguments[i]->GetQueryLocation(),
-			                      QueryErrorContext::Format(list_arguments, error, error_index, false));
+			                      QueryErrorContext::Format(list_arguments, error, error_index, 0, false));
 		}
 	}
 	child_type = LogicalType::NormalizeType(child_type);

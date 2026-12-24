@@ -139,6 +139,12 @@ SELECT * FROM monthly_sales
 ----
 an explicit cast is required
 
+# the marker points into the list of the columns, which is not a line of the query
+statement error
+UNPIVOT (SELECT 1 AS a, DATE '2020-01-01' AS b) ON a, b
+----
+<REGEX>:.*an explicit cast is required\n\nFull list: a INTEGER, b DATE\n {22}\^\n
+
 # unpivot over subquery
 query IIIII
 UNPIVOT (SELECT * FROM monthly_sales)

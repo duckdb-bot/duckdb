@@ -110,6 +110,7 @@ private:
 		for (auto &entry : source.read_databases) {
 			target.read_databases.insert(entry);
 		}
+		target.reads_data = target.reads_data || source.reads_data;
 		for (auto &entry : source.modified_databases) {
 			auto inserted = target.modified_databases.insert(entry);
 			if (!inserted.second) {

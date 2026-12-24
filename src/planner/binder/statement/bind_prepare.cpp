@@ -28,6 +28,7 @@ BoundStatement Binder::BindPrepare(const Identifier &name, Planner &prepared_pla
 	for (auto &entry : prepared_planner.properties.read_databases) {
 		properties.read_databases.insert(entry);
 	}
+	properties.reads_data = properties.reads_data || prepared_planner.properties.reads_data;
 	properties.requires_valid_transaction = false;
 	properties.bound_all_parameters = true;
 	properties.parameter_count = 0;

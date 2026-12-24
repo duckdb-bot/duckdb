@@ -1,0 +1,177 @@
+# name: test/optimizer/pushdown/pushdown_window_throwing_partition.test
+# description: An auxiliary window filter that can throw only runs on rows that reach the window
+# group: [pushdown]
+
+statement ok
+CREATE TABLE d AS SELECT * FROM (VALUES ('2020-07-01'), ('2021-01-01'), ('zzz')) t(s);
+
+statement ok
+CREATE TABLE d2 AS SELECT s, 'zzz' AS bad FROM d;
+
+# WHERE removes the row that the cast of the partition expression fails on
+query I
+SELECT s FROM (SELECT s FROM d LIMIT 10) WHERE s <> 'zzz'
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+query I
+SELECT s FROM (SELECT s FROM d LIMIT 10) WHERE strpos(s, 'zzz') = 0
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+query I
+SELECT s FROM (SELECT s FROM d LIMIT 10) WHERE TRY_CAST(s AS DATE) IS NOT NULL
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+query I
+SELECT s FROM (SELECT s FROM d ORDER BY s LIMIT 10) WHERE s <> 'zzz'
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+# the LIMIT is inside a view
+statement ok
+CREATE VIEW d_limited AS SELECT s FROM d LIMIT 10;
+
+query I
+SELECT s FROM d_limited WHERE s <> 'zzz'
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+# the window is in the select list and only the comparison is in QUALIFY
+query II
+SELECT s, row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) AS rn
+FROM (SELECT s FROM d LIMIT 10) WHERE s <> 'zzz'
+QUALIFY s::DATE >= DATE '2020-06-01'
+ORDER BY s;
+----
+2020-07-01	1
+2021-01-01	1
+
+# a materialized CTE that is read twice
+query I
+WITH c AS MATERIALIZED (SELECT s FROM d)
+SELECT s FROM c WHERE s <> 'zzz' AND (SELECT count(*) FROM c) > 0
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+# the guard is a join condition
+query I
+SELECT s FROM d, (VALUES ('zzz')) u(bad) WHERE s <> u.bad
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+# the guard compares two columns of the table
+query I
+SELECT s FROM d2 WHERE s <> bad
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+# the guard is a filter of the table scan
+query I
+SELECT s FROM d WHERE s <> 'zzz'
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+# a guard that can throw itself
+query I
+SELECT s FROM (SELECT s FROM d LIMIT 10) WHERE (CASE WHEN s = 'zzz' THEN '0' ELSE '1' END)::INTEGER > 0
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+# a scan that takes no filters
+statement ok
+COPY d TO '{TEST_DIR}/pushdown_window_throwing_partition.csv' (HEADER);
+
+query I
+SELECT s FROM read_csv('{TEST_DIR}/pushdown_window_throwing_partition.csv', header = true, columns = {'s': 'VARCHAR'})
+WHERE s <> 'zzz'
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+# without a guard the window itself fails on the row
+statement error
+SELECT s FROM d
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+Conversion Error
+
+# the auxiliary filter keeps whole partitions, 2020-01-15 is the first row of its year
+statement ok
+CREATE TABLE dates AS SELECT * FROM (VALUES ('2019-03-03'), ('2020-01-15'), ('2020-07-01'), ('2021-01-01')) t(s);
+
+query I
+SELECT s FROM (SELECT s FROM dates LIMIT 10)
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2021-01-01
+
+query I
+SELECT s FROM (SELECT s FROM dates LIMIT 10) WHERE s <> '2020-01-15'
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1
+ORDER BY s;
+----
+2020-07-01
+2021-01-01
+
+statement ok
+SET explain_output='OPTIMIZED_ONLY'
+
+# the auxiliary filter is still there, behind the filter that guards it
+query II
+EXPLAIN SELECT s FROM (SELECT s FROM d LIMIT 10) WHERE s <> 'zzz'
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1;
+----
+logical_opt	<REGEX>:.*__internal_barrier.*>= 2020.*s != 'zzz'.*
+
+# and it still reaches the scan of a table when nothing below the window removes rows
+query II
+EXPLAIN SELECT s FROM dates
+QUALIFY s::DATE >= DATE '2020-06-01' AND row_number() OVER (PARTITION BY year(s::DATE) ORDER BY s) = 1;
+----
+logical_opt	<REGEX>:.*Filters:.*__internal_barrier.*>= 2020.*
+
+# an auxiliary filter that cannot throw has no barrier and still reaches the scan below a join
+statement ok
+CREATE TABLE stamps AS SELECT s::TIMESTAMP AS ts, year(s::DATE) AS k FROM dates;
+
+query II
+EXPLAIN SELECT ts FROM stamps JOIN (VALUES (2020), (2021)) u(k) USING (k)
+QUALIFY ts >= TIMESTAMP '2020-06-01 00:00:00' AND row_number() OVER (PARTITION BY epoch(ts) ORDER BY k) = 1;
+----
+logical_opt	<REGEX>:.*Join.*Filters:.*epoch\(ts\) >= .*

@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -16,6 +17,7 @@
 #include "duckdb/common/exception/catalog_exception.hpp"
 #include <algorithm>
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/function/scalar/generic_common.hpp"
 
 namespace duckdb {
 Identifier CollationFunctions::GetSchema() {
@@ -205,12 +207,11 @@ static bool PushStructCollation(ClientContext &context, unique_ptr<Expression> &
 	FunctionBinder function_binder(context);
 
 	auto &child_types = StructType::GetChildTypes(sql_type);
-	// check whether any field requires a collation first: binding the field extracts is linear in the number of
-	// fields per field
+	// check whether any field requires a collation first, from the types alone, as binding the field collations twice
+	// would double the work at every level of nesting
 	bool any_field_requires_collation = false;
 	for (auto &child_type : child_types) {
-		unique_ptr<Expression> field_ref = make_uniq<BoundReferenceExpression>(child_type.second, idx_t(0));
-		if (binding.PushCollation(context, field_ref, child_type.second, type)) {
+		if (binding.RequiresCollation(context, child_type.second, type)) {
 			any_field_requires_collation = true;
 			break;
 		}
@@ -407,6 +408,64 @@ optional_ptr<const Expression> CollationBinding::GetCollationSource(ClientContex
 	return nullptr;
 }
 
+//! The layout that an exported aggregate state is compared by, its strings take no collation
+static LogicalType GetComparedLayout(const LogicalType &state_type) {
+	return ReplaceCollatedFields(ExportAggregateFunction::GetStateStorageType(state_type),
+	                             [](const LogicalType &) { return LogicalType::VARCHAR_COLLATION("binary"); });
+}
+
+//! Pushes the collation of its layout into an exported aggregate state. Returns false if the layout requires none.
+static bool PushStateCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,
+                               CollationType type, const CollationBinding &binding) {
+	if (!binding.RequiresCollation(context, sql_type, type)) {
+		return false;
+	}
+	auto layout = GetComparedLayout(sql_type);
+	if (!sql_type.IsNested()) {
+		// a state of a single value holds its result
+		source = ApplyCollationFunction(context, CollationFunctionName(Identifier("finalize")), std::move(source));
+		return binding.PushCollation(context, source, layout, type);
+	}
+	source = BoundCastExpression::AddCastToType(context, std::move(source), layout);
+	if (binding.PushCollation(context, source, layout, type) || !BoundCastExpression::IsCast(*source)) {
+		return true;
+	}
+	// nothing was pushed as list_transform is not available, so the state stays as it was
+	auto state = std::move(BoundCastExpression::ChildMutable(source->Cast<BoundFunctionExpression>()));
+	source = std::move(state);
+	return false;
+}
+
+bool CollationBinding::RequiresCollation(ClientContext &context, const LogicalType &sql_type,
+                                         CollationType type) const {
+	if (!sql_type.HasAlias()) {
+		if (StructType::IsStruct(sql_type)) {
+			for (auto &child_type : StructType::GetChildTypes(sql_type)) {
+				if (RequiresCollation(context, child_type.second, type)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		if (sql_type.id() == LogicalTypeId::LIST) {
+			return RequiresCollation(context, ListType::GetChildType(sql_type), type);
+		}
+		if (sql_type.id() == LogicalTypeId::ARRAY) {
+			return RequiresCollation(context, ArrayType::GetChildType(sql_type), type);
+		}
+	} else if (sql_type.IsAggregateState()) {
+		// the arguments of a stored state keep the type they were recorded with
+		return type != CollationType::EXPLICIT_COLLATIONS &&
+		       RequiresCollation(context, GetComparedLayout(sql_type), type);
+	}
+	for (auto &collation : collations) {
+		if (!collation.get_collation_functions(context, sql_type, type).empty()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool CollationBinding::PushCollation(ClientContext &context, unique_ptr<Expression> &source,
                                      const LogicalType &sql_type, CollationType type) const {
 	// Leave collation of aliased structs, lists and arrays to the registered callbacks.
@@ -420,6 +479,8 @@ bool CollationBinding::PushCollation(ClientContext &context, unique_ptr<Expressi
 		if (sql_type.id() == LogicalTypeId::ARRAY) {
 			return PushNestedCollation(context, source, ArrayType::GetChildType(sql_type), type, *this);
 		}
+	} else if (sql_type.IsAggregateState()) {
+		return PushStateCollation(context, source, sql_type, type, *this);
 	}
 	for (auto &collation : collations) {
 		auto functions = collation.get_collation_functions(context, sql_type, type);

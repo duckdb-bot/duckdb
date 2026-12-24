@@ -188,3 +188,15 @@ TEST_CASE("USING KEY UNION falls back for an aggregate without combine", "[api][
 	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(1));
 	REQUIRE(result->Collection().GetValue(1, 0) == Value::BIGINT(7));
 }
+
+TEST_CASE("Exported states of variant lists have a minimum without core_functions", "[api][aggregate_function]") {
+	DBConfig config;
+	config.options.load_extensions = false;
+	config.SetOptionByName("autoload_known_extensions", false);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	auto result = con.Query("SELECT finalize(min(s))::VARCHAR FROM (SELECT first('[1]'::VARIANT[]) EXPORT_STATE AS s)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().GetValue(0, 0) == Value("[1]"));
+}

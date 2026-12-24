@@ -36,6 +36,7 @@
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/bound_parameter_map.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/planner/bound_query_node.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -445,6 +446,41 @@ void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &i
 	}
 }
 
+//! Bind a default value of a macro, throws if it needs a parameter without a value
+static unique_ptr<Expression> BindMacroDefault(Binder &binder, const ParsedExpression &expr, const Identifier &name) {
+	ConstantBinder constant_binder(binder, binder.context, StringUtil::Format("Default value for parameter %s", name));
+	auto result = constant_binder.Bind(expr);
+	if (result->HasParameter()) {
+		// the statement is bound again when its parameters have values
+		throw ParameterNotResolvedException();
+	}
+	return result;
+}
+
+//! Bind a default value of a macro in a statement without parameters, returns nullptr if it needs one
+static unique_ptr<Expression> TryBindMacroDefault(Binder &binder, const ParsedExpression &expr,
+                                                  const Identifier &name) {
+	auto parameters = binder.GetParameters();
+	if (!parameters) {
+		return BindMacroDefault(binder, expr, name);
+	}
+	// a parameter of the default value must not count as a parameter of the statement
+	auto default_parameters = *parameters;
+	binder.SetParameters(default_parameters);
+	unique_ptr<Expression> result;
+	try {
+		result = BindMacroDefault(binder, expr, name);
+	} catch (const std::exception &ex) {
+		binder.SetParameters(*parameters);
+		if (ErrorData(ex).Type() != ExceptionType::PARAMETER_NOT_RESOLVED) {
+			throw;
+		}
+		return nullptr;
+	}
+	binder.SetParameters(*parameters);
+	return result;
+}
+
 void Binder::BindMacroDefinition(MacroFunction &function, CatalogType macro_type,
                                  identifier_map_t<Value> &default_values) {
 	if (macro_type == CatalogType::MACRO_ENTRY) {
@@ -478,8 +514,14 @@ void Binder::BindMacroDefinition(MacroFunction &function, CatalogType macro_type
 			continue;
 		}
 
-		ConstantBinder binder(*this, context, StringUtil::Format("Default value for parameter %s", param_name));
-		auto bound_default = binder.Bind(*param_expr);
+		// a statement without parameters cannot wait for one, only a call that uses the default value fails
+		auto bound_default = global_binder_state->statement_parameters.empty()
+		                         ? TryBindMacroDefault(*this, *param_expr, param_name)
+		                         : BindMacroDefault(*this, *param_expr, param_name);
+		if (!bound_default) {
+			function.unresolved_defaults.insert(param_name);
+			continue;
+		}
 		if (!bound_default->IsFoldable()) {
 			auto msg = StringUtil::Format("Default value '%s' for parameter %s is not a constant expression.",
 			                              param_expr->ToString(), param_name);
@@ -592,6 +634,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 		identifier_map_t<Value> default_values;
 		BindMacroDefinition(*function, info.type, default_values);
+		D_ASSERT(function->unresolved_defaults.empty());
 
 		if (!info.temporary && attached.HasStorageManager()) {
 			// the parameter, default and return types are written to the catalog, and the stored expressions may cast

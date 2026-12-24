@@ -154,6 +154,8 @@ void ClientContext::StatementVerification(ClientContextLock &lock, unique_ptr<SQ
 		ErrorData error;
 		parser.ParseQuery(statement->ToString());
 		// FIXME: these properties don't round-trip in ToString(), so we overwrite them manually
+		// re-apply the parameters, a statement extracted from a PIVOT has none even when its text shows one
+		parser.statements[0]->named_param_map = statement->named_param_map;
 		if (statement->type == StatementType::UPDATE_STATEMENT) {
 			// re-apply `prioritize_table_when_binding` (which is normally set during transform)
 			parser.statements[0]->Cast<UpdateStatement>().node->prioritize_table_when_binding =

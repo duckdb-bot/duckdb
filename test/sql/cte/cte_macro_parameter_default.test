@@ -1,0 +1,188 @@
+# name: test/sql/cte/cte_macro_parameter_default.test
+# description: Test macros of a WITH clause whose default value is a parameter of a prepared statement
+# group: [cte]
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES ('a'), ('b')) v(a);
+
+# the values of a PIVOT are read before the parameter has one
+statement ok
+PREPARE uncalled AS WITH MACRO m(x := $1) AS x SELECT a, b, m() FROM (PIVOT t ON a);
+
+query III
+EXECUTE uncalled(42);
+----
+1	1	42
+
+query III
+EXECUTE uncalled('text');
+----
+1	1	text
+
+statement ok
+PREPARE uncalled_cast AS WITH MACRO m(x := $1::INTEGER + 1) AS x SELECT a, b, m() FROM (PIVOT t ON a);
+
+query III
+EXECUTE uncalled_cast(41);
+----
+1	1	42
+
+# a default value that reads the parameter twice, after one without a parameter
+statement ok
+PREPARE uncalled_twice AS
+WITH MACRO m(y := 1 + 1, x := $1::INTEGER + $1::INTEGER) AS x - y
+SELECT a, b, m() FROM (PIVOT t ON a);
+
+query III
+EXECUTE uncalled_twice(22);
+----
+1	1	42
+
+# a default value that calls such a macro
+statement ok
+PREPARE uncalled_chain AS
+WITH MACRO f(x := $1) AS x, MACRO g(x := f()) AS x
+SELECT a, b, g() FROM (PIVOT t ON a);
+
+query III
+EXECUTE uncalled_chain(42);
+----
+1	1	42
+
+# a table macro and an overload
+statement ok
+PREPARE uncalled_table AS
+WITH MACRO tm(x := $1) AS TABLE (SELECT x AS v), MACRO o(x) AS x, (x, y := $1) AS x + y
+SELECT a, b, v, o(1, 2) FROM (PIVOT t ON a), tm();
+
+query IIII
+EXECUTE uncalled_table(42);
+----
+1	1	42	3
+
+# the query of the values can call other macros of the clause
+statement ok
+PREPARE called_other AS
+WITH MACRO m(x := $1) AS x, MACRO name(x) AS x || '!'
+SELECT *, m() AS m FROM (PIVOT (SELECT name(a) AS a FROM t) ON a);
+
+query III
+EXECUTE called_other(42);
+----
+1	1	42
+
+# and the macro itself without the default value
+statement ok
+PREPARE called_with_argument AS
+WITH MACRO m(x := $1) AS x
+SELECT *, m() AS m FROM (PIVOT (SELECT m(a) AS a FROM t) ON a);
+
+query III
+EXECUTE called_with_argument(42);
+----
+1	1	42
+
+statement ok
+PREPARE called_with_named_argument AS
+WITH MACRO m(x := $1, y := 'b') AS y
+SELECT *, m() AS m FROM (PIVOT (SELECT m(x := a) AS a FROM t) ON a);
+
+query II
+EXECUTE called_with_named_argument(42);
+----
+2	b
+
+# the values cannot be read when they depend on the parameter
+statement error
+PREPARE called AS WITH MACRO m(x := $1) AS x SELECT * FROM (PIVOT (SELECT m() AS a) ON a);
+----
+Not all parameters were bound
+
+statement error
+PREPARE called AS WITH MACRO m(x := $1::INTEGER) AS x SELECT * FROM (PIVOT (SELECT m() AS a) ON a);
+----
+Not all parameters were bound
+
+# also when a function or an inner macro has the same name
+statement error
+PREPARE called AS WITH MACRO lower(x, y := $1) AS y SELECT * FROM (PIVOT (SELECT lower('A') AS a) ON a);
+----
+Not all parameters were bound
+
+statement error
+PREPARE called AS
+WITH MACRO f(x := $1) AS x, MACRO g(x := f()) AS x
+SELECT * FROM (PIVOT (WITH MACRO f() AS 'inner' SELECT g() AS a) ON a);
+----
+Not all parameters were bound
+
+# a session variable stands in for the parameter when the values are read
+statement ok
+SET VARIABLE val = 'b';
+
+statement ok
+PREPARE called_with_variable AS
+WITH MACRO m(x := $val) AS x
+SELECT *, m() AS m FROM (PIVOT (SELECT m() AS a) ON a);
+
+query II
+EXECUTE called_with_variable;
+----
+1	b
+
+# other errors are reported as before
+statement error
+PREPARE invalid AS WITH MACRO m(x := no_such_function($1)) AS x SELECT a, b FROM (PIVOT t ON a);
+----
+no_such_function does not exist
+
+statement error
+PREPARE invalid AS WITH MACRO m(x := $1, y INTEGER := 'text') AS x SELECT a, b FROM (PIVOT t ON a);
+----
+cannot be implicitly cast to 'INTEGER'
+
+statement error
+PREPARE invalid AS
+WITH MACRO f(x := $1) AS x, MACRO g(x := f()) AS x
+SELECT * FROM (PIVOT (SELECT g(1, 2) AS a) ON a);
+----
+g(x := f())
+
+# without a PIVOT, a default value can cast the parameter
+statement ok
+PREPARE plain AS WITH MACRO m(x := $1::INTEGER) AS x + 1 SELECT m(), $1::VARCHAR || '!';
+
+query II
+EXECUTE plain('41');
+----
+42	41!
+
+statement error
+EXECUTE plain('text');
+----
+Could not convert string 'text' to INT32
+
+# the default value has to be constant when the parameter has a value
+statement ok
+PREPARE volatile_default AS WITH MACRO m(x := $1::INTEGER + random()) AS x SELECT m();
+
+statement error
+EXECUTE volatile_default(42);
+----
+is not a constant expression
+
+# the type of the value selects the overload
+statement ok
+PREPARE overloads AS
+WITH MACRO m(x INTEGER, y := $1) AS 'integer', (x VARCHAR, y := $1) AS 'varchar'
+SELECT m($1);
+
+query I
+EXECUTE overloads(42);
+----
+integer
+
+query I
+EXECUTE overloads('text');
+----
+varchar

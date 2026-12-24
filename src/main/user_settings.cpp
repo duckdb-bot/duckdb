@@ -1,6 +1,7 @@
 #include "duckdb/main/user_settings.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/main/config.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/generated_setting_info.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/string.hpp"
 #include "duckdb/common/types/interval.hpp"
@@ -323,8 +324,10 @@ static CachedGlobalSettings &GetThreadSettingsCache() {
 	if (worker_settings_cache) {
 		return *worker_settings_cache;
 	}
-	// the first use on a thread registers the destructor, which allocates
+	// the first use on a thread registers the destructor, which allocates and releases the cache at thread exit
+	DUCKDB_ALLOW_STATIC_LIFETIME_BEGIN
 	thread_local CachedGlobalSettings current_cache;
+	DUCKDB_ALLOW_STATIC_LIFETIME_END
 	return current_cache;
 #endif
 }

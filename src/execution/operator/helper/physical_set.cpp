@@ -4,7 +4,8 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/catalog.hpp"
+#include "duckdb/main/settings_base.hpp"
 
 namespace duckdb {
 

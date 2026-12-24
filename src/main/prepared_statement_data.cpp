@@ -1,7 +1,6 @@
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/parser/sql_statement.hpp"
 #include "duckdb/catalog/catalog.hpp"
-#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_config.hpp"
@@ -28,6 +27,15 @@ void PreparedStatementData::CheckParameterCount(idx_t parameter_count) {
 	}
 }
 
+static bool HasCatalogIdentity(ClientContext &context, AttachedDatabase &database,
+                               const StatementProperties::CatalogIdentity &catalog_identity) {
+	Transaction::Get(context, database);
+	auto current_catalog_oid = database.GetCatalog().GetOid();
+	auto current_catalog_version = database.GetCatalog().GetCatalogVersion(context);
+
+	return StatementProperties::CatalogIdentity {current_catalog_oid, current_catalog_version} == catalog_identity;
+}
+
 bool CheckCatalogIdentity(ClientContext &context, const Identifier &catalog_name,
                           const StatementProperties::CatalogIdentity catalog_identity) {
 	// some catalogs don't support catalog version, we can't check identity in that case
@@ -38,11 +46,29 @@ bool CheckCatalogIdentity(ClientContext &context, const Identifier &catalog_name
 	if (!database) {
 		throw BinderException("Prepared statement requires database %s but it was not attached", catalog_name);
 	}
-	Transaction::Get(context, *database);
-	auto current_catalog_oid = database->GetCatalog().GetOid();
-	auto current_catalog_version = database->GetCatalog().GetCatalogVersion(context);
+	return HasCatalogIdentity(context, *database, catalog_identity);
+}
 
-	return StatementProperties::CatalogIdentity {current_catalog_oid, current_catalog_version} == catalog_identity;
+//! Whether no catalog the statement read or modified changed since its binding, where a detached one counts as changed
+static bool CatalogsUnchanged(ClientContext &context, const StatementProperties &properties) {
+	auto unchanged = [&](const Identifier &catalog_name, const StatementProperties::CatalogIdentity &identity) {
+		if (!identity.catalog_version.IsValid()) {
+			return false;
+		}
+		auto database = DatabaseManager::Get(context).GetDatabase(context, catalog_name);
+		return database && HasCatalogIdentity(context, *database, identity);
+	};
+	for (auto &it : properties.read_databases) {
+		if (!unchanged(it.first, it.second)) {
+			return false;
+		}
+	}
+	for (auto &it : properties.modified_databases) {
+		if (!unchanged(it.first, it.second.identity)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 //! Returns the value of the parameter, which is stored in "storage" if it comes from a user variable
@@ -84,25 +110,6 @@ static const identifier_map_t<idx_t> &GetExpectedParameters(const PreparedStatem
 	return storage;
 }
 
-//! Whether the two names are written the same, identifiers themselves compare without case
-static bool SameName(const Identifier &left, const Identifier &right) {
-	return left.GetIdentifierName() == right.GetIdentifierName();
-}
-
-//! Whether the two entries of a search path are written the same
-static bool SameSearchPathEntry(const CatalogSearchEntry &left, const CatalogSearchEntry &right) {
-	if (!SameName(left.GetCatalog(), right.GetCatalog()) || !SameName(left.GetSchema(), right.GetSchema()) ||
-	    left.DefaultSchemaPrecedence() != right.DefaultSchemaPrecedence() || left.IsNested() != right.IsNested()) {
-		return false;
-	}
-	if (!left.IsNested()) {
-		return true;
-	}
-	const auto left_schemas = left.GetSchemaPath();
-	const auto right_schemas = right.GetSchemaPath();
-	return std::equal(left_schemas.begin(), left_schemas.end(), right_schemas.begin(), right_schemas.end(), SameName);
-}
-
 void PreparedStatementData::PopulateMissingParameterValues(ClientContext &context,
                                                            identifier_map_t<BoundParameterData> &values) const {
 	identifier_map_t<idx_t> expected_storage;
@@ -131,16 +138,99 @@ bool PreparedStatementData::SettingsChanged(ClientContext &context) const {
 		// a setting with its own setter changed, binding and planning can read any of them
 		return true;
 	}
-	auto &current_search_path = ClientData::Get(context).catalog_search_path->GetSetPaths();
-	if (!std::equal(search_path.begin(), search_path.end(), current_search_path.begin(), current_search_path.end(),
-	                SameSearchPathEntry)) {
-		// names are looked up through another search path than the one the statement was bound under
-		return true;
-	}
 	// the value of a setting differs from the one the statement was bound under
 	auto &current_settings = client_settings.GetSnapshot(config);
 	return settings_snapshot != current_settings &&
 	       (!settings_snapshot || !settings_snapshot->Equals(*current_settings));
+}
+
+bool PreparedStatementData::SearchPathChanged(ClientContext &context) const {
+	return search_path != ClientData::Get(context).catalog_search_path->GetPaths();
+}
+
+//! The type a parameter was bound with, which its value keeps where optimization invalidated the parameter
+static const LogicalType &BoundType(const BoundParameterData &parameter) {
+	return parameter.return_type.id() == LogicalTypeId::INVALID ? parameter.GetValue().type() : parameter.return_type;
+}
+
+static bool ValuesFit(const PreparedStatementData &prepared, ClientContext &context,
+                      const identifier_map_t<BoundParameterData> &values, bool bound_types) {
+	if (!prepared.properties.bound_all_parameters) {
+		// parameters that are not yet bound always require a rebind
+		return false;
+	}
+	if (bound_types && prepared.unbound_statement) {
+		for (auto &entry : prepared.unbound_statement->named_param_map) {
+			if (!prepared.value_map.count(entry.first)) {
+				// the binding dropped this parameter, so it has no type to keep
+				return false;
+			}
+		}
+	}
+	// the values were verified by PopulateMissingParameterValues
+	const bool allow_user_variables = HasNamedParameters(prepared);
+	BoundParameterData variable_storage;
+	for (auto &it : prepared.value_map) {
+		auto &identifier = it.first;
+		const bool can_read_user_variable =
+		    allow_user_variables && PreparedStatement::AllowsUserVariableFallback(identifier);
+		auto &parameter_value =
+		    GetParameterValue(context, values, identifier, can_read_user_variable, variable_storage);
+		auto &type = bound_types ? BoundType(*it.second) : it.second->return_type;
+		if (parameter_value.GetValue().type() != type) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool PreparedStatementData::ParametersFit(ClientContext &context,
+                                          const identifier_map_t<BoundParameterData> &values) const {
+	return ValuesFit(*this, context, values, false);
+}
+
+bool PreparedStatementData::BoundTypesFit(ClientContext &context,
+                                          const identifier_map_t<BoundParameterData> &values) const {
+	return ValuesFit(*this, context, values, true);
+}
+
+bool PreparedStatementData::RunsPlan(ClientContext &context, const identifier_map_t<BoundParameterData> &values) const {
+	return physical_plan && !properties.always_require_rebind && ParametersFit(context, values) &&
+	       CatalogsUnchanged(context, properties);
+}
+
+shared_ptr<const KeptBinding> PreparedStatementData::LastKeptBinding() const {
+	if (!physical_plan) {
+		return kept_binding;
+	}
+	return make_shared_ptr<KeptBinding>(KeptBinding {search_path, properties});
+}
+
+bool PreparedStatementData::KeptPlanUnchanged(ClientContext &context) const {
+	auto kept = LastKeptBinding();
+	return kept && kept->search_path == ClientData::Get(context).catalog_search_path->GetPaths() &&
+	       CatalogsUnchanged(context, kept->properties);
+}
+
+shared_ptr<PreparedStatementData>
+PreparedStatementData::CopyWithoutPlan(vector<CatalogSearchEntry> search_path_p,
+                                       shared_ptr<const KeptBinding> kept_binding_p) const {
+	auto result = make_shared_ptr<PreparedStatementData>(statement_type);
+	result->unbound_statement = unbound_statement->Copy();
+	result->names = names;
+	result->types = types;
+	result->properties = properties;
+	// binds at every execution, without checking the databases of the old binding
+	result->properties.always_require_rebind = true;
+	for (auto &entry : value_map) {
+		// only the types, so the copy does not keep the values of an execution
+		auto &parameter = *entry.second;
+		result->value_map[entry.first] =
+		    make_shared_ptr<BoundParameterData>(Value(BoundType(parameter)), parameter.return_type);
+	}
+	result->search_path = std::move(search_path_p);
+	result->kept_binding = std::move(kept_binding_p);
+	return result;
 }
 
 bool PreparedStatementData::RequireRebind(ClientContext &context,
@@ -150,29 +240,19 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 	if (!unbound_statement) {
 		throw InternalException("Prepared statement without unbound statement");
 	}
-	// the values were verified by PopulateMissingParameterValues
-	const bool allow_user_variables = HasNamedParameters(*this);
 	if (properties.always_require_rebind) {
 		// this statement must always be re-bound
 		return true;
 	}
-	if (!properties.bound_all_parameters) {
-		// parameters not yet bound: query always requires a rebind
+	if (!ParametersFit(context, parameter_values)) {
 		return true;
 	}
 	if (SettingsChanged(context)) {
 		return true;
 	}
-	BoundParameterData variable_storage;
-	for (auto &it : value_map) {
-		auto &identifier = it.first;
-		const bool can_read_user_variable =
-		    allow_user_variables && PreparedStatement::AllowsUserVariableFallback(identifier);
-		auto &parameter_value =
-		    GetParameterValue(context, parameter_values, identifier, can_read_user_variable, variable_storage);
-		if (parameter_value.GetValue().type() != it.second->return_type) {
-			return true;
-		}
+	if (SearchPathChanged(context)) {
+		// unqualified names can resolve to other entries, and the old catalogs may be detached
+		return true;
 	}
 	// Check the catalog versions to ensure all catalog entries we rely on are current
 	for (auto &it : properties.read_databases) {
@@ -226,11 +306,7 @@ bool PreparedStatementData::TryGetType(const Identifier &identifier, LogicalType
 	if (it == value_map.end()) {
 		return false;
 	}
-	if (it->second->return_type.id() != LogicalTypeId::INVALID) {
-		result = it->second->return_type;
-	} else {
-		result = it->second->GetValue().type();
-	}
+	result = BoundType(*it->second);
 	return true;
 }
 

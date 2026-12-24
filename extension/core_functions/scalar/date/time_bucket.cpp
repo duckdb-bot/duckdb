@@ -100,21 +100,26 @@ struct TimeBucket {
 		return (Date::ExtractYear(ts_date) - 1970) * 12 + Date::ExtractMonth(ts_date) - 1;
 	}
 
-	static inline timestamp_t WidthConvertibleToMicrosCommon(int64_t bucket_width_micros, int64_t ts_micros,
-	                                                         int64_t origin_micros) {
-		return BucketMicros(bucket_width_micros, ts_micros, origin_micros % bucket_width_micros);
+	static inline int64_t PositiveRemainder(int64_t value, int64_t width) {
+		auto remainder = value % width;
+		return remainder < 0 ? remainder + width : remainder;
 	}
 
-	// Accept the origin remainder so callers can compute it once per chunk.
-	static inline timestamp_t BucketMicros(int64_t bucket_width_micros, int64_t ts_micros, int64_t origin_remainder) {
-		ts_micros = SubtractOperatorOverflowCheck::Operation<int64_t, int64_t, int64_t>(ts_micros, origin_remainder);
+	static inline timestamp_t WidthConvertibleToMicrosCommon(int64_t bucket_width_micros, int64_t ts_micros,
+	                                                         int64_t origin_micros) {
+		return BucketMicros(bucket_width_micros, ts_micros, PositiveRemainder(origin_micros, bucket_width_micros));
+	}
 
-		int64_t result_micros = (ts_micros / bucket_width_micros) * bucket_width_micros;
-		if (ts_micros < 0 && ts_micros % bucket_width_micros != 0) {
-			result_micros =
-			    SubtractOperatorOverflowCheck::Operation<int64_t, int64_t, int64_t>(result_micros, bucket_width_micros);
+	// Accept the origin remainder so callers can compute it once per chunk. It has to lie in [0, width).
+	static inline timestamp_t BucketMicros(int64_t bucket_width_micros, int64_t ts_micros, int64_t origin_remainder) {
+		// the distance past the start of the bucket, computed from the remainders of the timestamp and the origin
+		// instead of the timestamp minus the origin, which can overflow next to the ends of the range although the
+		// bucket fits. Both remainders lie in [0, width), so their difference cannot overflow either
+		auto remainder = PositiveRemainder(ts_micros, bucket_width_micros) - origin_remainder;
+		if (remainder < 0) {
+			remainder += bucket_width_micros;
 		}
-		result_micros = AddOperatorOverflowCheck::Operation<int64_t, int64_t, int64_t>(result_micros, origin_remainder);
+		auto result_micros = AddOperatorOverflowCheck::Operation<int64_t, int64_t, int64_t>(ts_micros, -remainder);
 		if (!timestamp_t(result_micros).IsFinite()) {
 			throw OutOfRangeException("Overflow in TIME_BUCKET: the result is not a finite TIMESTAMP");
 		}
@@ -126,7 +131,7 @@ struct TimeBucket {
 	static void BucketTimestamps(const Vector &input, Vector &result, const interval_t &bucket_width,
 	                             int64_t origin_micros = DEFAULT_ORIGIN_MICROS) {
 		const int64_t width_micros = Interval::GetMicro(bucket_width);
-		const int64_t origin_remainder = origin_micros % width_micros;
+		const int64_t origin_remainder = PositiveRemainder(origin_micros, width_micros);
 		UnaryExecutor::Execute<timestamp_t, timestamp_t>(input, result, [=](timestamp_t ts) {
 			return ts.IsFinite() ? BucketMicros(width_micros, ts.value, origin_remainder) : ts;
 		});
@@ -136,7 +141,7 @@ struct TimeBucket {
 	static void BucketTimestampsWithOffset(const Vector &input, const Vector &offset_arg, Vector &result,
 	                                       const interval_t &bucket_width) {
 		const int64_t width_micros = Interval::GetMicro(bucket_width);
-		const int64_t origin_remainder = DEFAULT_ORIGIN_MICROS % width_micros;
+		const int64_t origin_remainder = PositiveRemainder(DEFAULT_ORIGIN_MICROS, width_micros);
 		BinaryExecutor::Execute<timestamp_t, interval_t, timestamp_t>(
 		    input, offset_arg, result, [=](timestamp_t ts, interval_t offset) {
 			    if (!ts.IsFinite()) {

@@ -49,6 +49,10 @@ BoundStatement Binder::Bind(SubqueryRef &ref) {
 		// the FROM clause of a generated wrapper belongs to the FROM clause that contains the wrapper
 		binder->from_clause_lateral_scopes = from_clause_lateral_scopes;
 	}
+	if (ref.lateral == SubqueryLateralType::IMPLICIT && from_clause_lateral_scopes > 0) {
+		// without LATERAL an SQL value function is not read as a column of another item of this FROM clause
+		binder->DetachEnclosingScope();
+	}
 	auto subquery = binder->BindNode(*ref.subquery->node);
 	// only subqueries the user wrote without LATERAL are checked, table functions (e.g. unnest) are exempt
 	if (ref.lateral == SubqueryLateralType::IMPLICIT) {

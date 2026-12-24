@@ -93,7 +93,8 @@ BindResult ExpressionBinder::BindExpression(const ColumnRefExpression &col_ref_p
 			}
 
 			auto value_function = GetSQLValueFunction(col_ref_p.GetColumnName());
-			if (value_function) {
+			// the name is an SQL value function unless an enclosing scope has a column of that name
+			if (value_function && !EnclosingScopeHasColumn(col_ref_p)) {
 				return BindExpression(*value_function, depth);
 			}
 		}

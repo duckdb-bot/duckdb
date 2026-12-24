@@ -1,0 +1,351 @@
+# name: test/sql/binder/test_enclosing_column_sql_value_function.test
+# description: A column of an enclosing query wins over the SQL value function of the same name
+# group: [binder]
+
+statement ok
+CREATE TABLE w ("user" VARCHAR, "current_date" DATE, k INTEGER);
+
+statement ok
+INSERT INTO w VALUES ('abcdefghij', DATE '2001-02-03', 7);
+
+statement ok
+CREATE TABLE o (k INTEGER, v VARCHAR);
+
+statement ok
+INSERT INTO o VALUES (7, 'abcdefghij');
+
+# a scalar subquery, quoted, bare and nested
+query TTT
+SELECT "user", (SELECT "user"), (SELECT w."user") FROM w;
+----
+abcdefghij	abcdefghij	abcdefghij
+
+query TT
+SELECT (SELECT user), (SELECT (SELECT user)) FROM w;
+----
+abcdefghij	abcdefghij
+
+query TT
+SELECT (SELECT "current_date"), typeof((SELECT current_date)) FROM w;
+----
+2001-02-03	DATE
+
+query T
+SELECT (SELECT upper(user) || '!') FROM w;
+----
+ABCDEFGHIJ!
+
+# EXISTS, IN and ANY
+query I
+SELECT count(*) FROM w WHERE EXISTS (SELECT 1 FROM o WHERE o.v = "user");
+----
+1
+
+query I
+SELECT count(*) FROM w WHERE NOT EXISTS (SELECT 1 FROM o WHERE o.v = "user");
+----
+0
+
+query I
+SELECT count(*) FROM w WHERE k IN (SELECT o.k FROM o WHERE o.v = "user");
+----
+1
+
+query I
+SELECT count(*) FROM w WHERE k = ANY (SELECT o.k FROM o WHERE o.v = "user");
+----
+1
+
+# a lateral subquery and a table function
+query T
+SELECT x FROM w, LATERAL (SELECT "user" AS x);
+----
+abcdefghij
+
+query I
+SELECT count(*) FROM w, range(length("user")) r(i);
+----
+10
+
+# HAVING, an aggregate, a window function and a CTE inside the subquery
+query I
+SELECT (SELECT max(o.k) FROM o GROUP BY o.k HAVING max(o.v) = "user") FROM w;
+----
+7
+
+query I
+SELECT (SELECT o.k FROM o GROUP BY o.k HAVING "user" = 'abcdefghij') FROM w;
+----
+7
+
+query T
+SELECT (SELECT max(o.v) FROM o WHERE o.v = "user") FROM w;
+----
+abcdefghij
+
+query T
+SELECT (SELECT max("user") OVER ()) FROM w;
+----
+abcdefghij
+
+query T
+SELECT (WITH c AS (SELECT "user" AS x) SELECT x FROM c) FROM w;
+----
+abcdefghij
+
+# a subquery in the HAVING clause of the enclosing query
+query I
+SELECT k FROM w GROUP BY k, "user" HAVING (SELECT "user") = 'abcdefghij';
+----
+7
+
+# a join with USING, a query in between and a select list that has an alias of that name too
+query T
+SELECT (SELECT "user") FROM w w1 JOIN w w2 USING ("user");
+----
+abcdefghij
+
+query T
+SELECT (SELECT (SELECT "user" FROM o o2) FROM o o1) FROM w;
+----
+abcdefghij
+
+query TT
+SELECT "user" AS "user", (SELECT "user") FROM w;
+----
+abcdefghij	abcdefghij
+
+# a table alias of that name is read as a row
+query T
+SELECT (SELECT "user") FROM o AS "user";
+----
+{'k': 7, 'v': abcdefghij}
+
+# a view, a prepared statement and a table macro
+statement ok
+CREATE VIEW v AS SELECT (SELECT "user") AS x FROM w;
+
+query T
+SELECT x FROM v;
+----
+abcdefghij
+
+statement ok
+PREPARE p AS SELECT (SELECT "user") FROM w;
+
+query T
+EXECUTE p;
+----
+abcdefghij
+
+statement ok
+CREATE MACRO m() AS TABLE SELECT (SELECT "user") AS x FROM w;
+
+query T
+SELECT x FROM m();
+----
+abcdefghij
+
+# UPDATE, MERGE and DELETE
+statement ok
+CREATE TABLE u AS SELECT * FROM w;
+
+statement ok
+UPDATE u SET k = (SELECT length("user"));
+
+query I
+SELECT k FROM u;
+----
+10
+
+statement ok
+MERGE INTO u USING o ON u."user" = o.v WHEN MATCHED THEN UPDATE SET k = (SELECT length("user") + 1);
+
+query I
+SELECT k FROM u;
+----
+11
+
+statement ok
+DELETE FROM u WHERE NOT EXISTS (SELECT 1 FROM o WHERE o.v = "user");
+
+query I
+SELECT count(*) FROM u;
+----
+1
+
+# every name of an SQL value function
+foreach name current_catalog current_date current_schema current_role current_time current_timestamp
+
+statement ok
+CREATE OR REPLACE TABLE named ("{name}" VARCHAR);
+
+statement ok
+INSERT INTO named VALUES ('abcdefghij');
+
+query TT
+SELECT (SELECT {name}), (SELECT "{name}") FROM named;
+----
+abcdefghij	abcdefghij
+
+endloop
+
+foreach name current_user localtime localtimestamp session_user user
+
+statement ok
+CREATE OR REPLACE TABLE named ("{name}" VARCHAR);
+
+statement ok
+INSERT INTO named VALUES ('abcdefghij');
+
+query TT
+SELECT (SELECT {name}), (SELECT "{name}") FROM named;
+----
+abcdefghij	abcdefghij
+
+endloop
+
+# the subquery reads the column as the enclosing query does, also where that query cannot read it
+statement error
+SELECT (SELECT "user"), count(*) FROM w;
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT (SELECT "user") FROM w GROUP BY k;
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT (SELECT "user") FROM w w1, w w2;
+----
+Ambiguous reference to column name
+
+query T
+SELECT (SELECT "user") FROM w GROUP BY "user";
+----
+abcdefghij
+
+# without a column of that name in an enclosing query the name is the function
+query II
+SELECT (SELECT current_schema) = current_schema(), (SELECT user) = current_user FROM o;
+----
+true	true
+
+query I
+SELECT count(*) FROM o WHERE EXISTS (SELECT 1 WHERE current_schema = 'main');
+----
+1
+
+query I
+SELECT (SELECT max(o2.k) FROM o o2 GROUP BY o2.k HAVING current_schema = 'main') FROM o;
+----
+7
+
+# an alias that the enclosing select list defines with the subquery or behind it leaves the function
+query T
+SELECT (SELECT current_schema) AS "current_schema" FROM o;
+----
+main
+
+query II
+SELECT (SELECT user) = current_user, 1 AS "user" FROM o;
+----
+true	1
+
+# an alias of a nearer query keeps the name from the columns beyond it
+query I
+SELECT (SELECT (SELECT user) = current_user AS "user") FROM w;
+----
+true
+
+statement ok
+SELECT (SELECT x FROM (SELECT 'alias' AS "user", (SELECT user) AS x)) FROM w w1, w w2;
+
+statement ok
+SELECT (SELECT y FROM (SELECT 'alias' AS "user", (SELECT count(*) FROM o GROUP BY o.k HAVING user = 'alias') AS y))
+FROM w w1, w w2;
+
+# an alias that owns the name is read, also where two tables have a column of that name
+query TT
+SELECT user() AS "user", (SELECT user) FROM w w1, w w2 GROUP BY alias.user;
+----
+duckdb	duckdb
+
+query T
+SELECT (SELECT user() AS "user" HAVING user = user()) FROM w w1, w w2;
+----
+duckdb
+
+# a subquery in FROM without LATERAL does not read the other items of its FROM clause
+query I
+SELECT x = current_user FROM w, (SELECT user AS x) s;
+----
+true
+
+query I
+SELECT x = current_user FROM w JOIN (o JOIN (SELECT (SELECT user) AS x) s ON true) ON true;
+----
+true
+
+query I
+SELECT x = current_user FROM w, (SELECT x FROM o, LATERAL (SELECT user AS x) s2) s1;
+----
+true
+
+statement ok
+SET implicit_lateral_subqueries = 'error';
+
+statement ok
+SELECT (SELECT x FROM w w2, (SELECT user AS x) s) FROM w;
+
+statement ok
+RESET implicit_lateral_subqueries;
+
+# a subquery in FROM without another item beside it reads the enclosing query
+query T
+SELECT (SELECT x FROM (SELECT "user" AS x) s) FROM w;
+----
+abcdefghij
+
+# the body of a table macro does not read the calling query
+statement ok
+CREATE MACRO body_function() AS TABLE SELECT user AS x;
+
+query II
+SELECT x = current_user, (SELECT x = current_user FROM body_function()) FROM w, body_function();
+----
+true	true
+
+# an argument of a macro is read as it is written
+statement ok
+CREATE MACRO exclaim(a) AS a || '!';
+
+query TT
+SELECT (SELECT exclaim("user")), (SELECT list_reverse(["user", 'b'])) FROM w;
+----
+abcdefghij!	[b, abcdefghij]
+
+# a column of the subquery itself wins over the one of the enclosing query
+statement ok
+CREATE TABLE inner_table ("user" VARCHAR);
+
+statement ok
+INSERT INTO inner_table VALUES ('inner');
+
+query T
+SELECT (SELECT "user" FROM inner_table) FROM w;
+----
+inner
+
+# with parentheses the name is the function
+statement ok
+CREATE TABLE s ("current_schema" VARCHAR);
+
+statement ok
+INSERT INTO s VALUES ('abcdefghij');
+
+query TT
+SELECT (SELECT current_schema), (SELECT current_schema()) FROM s;
+----
+abcdefghij	main

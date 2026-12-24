@@ -2527,6 +2527,21 @@ CSVState StringValueScanner::StartStateBehind(const CSVBufferEnd &before_start) 
 	}
 }
 
+bool StringValueScanner::StartsInComment(const CSVBufferEnd &before_start, const bool unquoted_dead_end) const {
+	const auto &options = state_machine->dialect_options.state_machine_options;
+	if (options.comment.GetValue() == '\0') {
+		return false;
+	}
+	const idx_t start = iterator.pos.buffer_pos;
+	// the unquoted search reads over a leading line feed, taken for the end of a comment unless behind a \r or a quote
+	const bool leading_line_feed = before_start.known && before_start.last_byte != '\r' &&
+	                               before_start.last_byte != options.quote.GetValue() &&
+	                               buffer_handle_ptr[start] == '\n';
+	// unlike the search through quotes in SetStart, these two always read the whole range
+	return (unquoted_dead_end || leading_line_feed) && TryRow(CSVState::QUOTED, start, iterator.GetEndPos()).dead_end &&
+	       TryRow(CSVState::ESCAPE, start, iterator.GetEndPos()).dead_end;
+}
+
 void StringValueScanner::SetStart() {
 	start_pos = iterator.GetGlobalCurrentPos();
 	if (iterator.first_one) {
@@ -2546,13 +2561,7 @@ void StringValueScanner::SetStart() {
 	// At this point we have 4 options:
 	// 1. We are at the start of a valid line
 	ValidRowInfo best_row = TryRow(unquoted_start, iterator.pos.buffer_pos, iterator.GetEndPos(), exact_start);
-	// this search reads over a line feed at the start, which can end a comment unless it follows a \r or a quote
-	const auto &options = state_machine->dialect_options.state_machine_options;
-	const bool leading_line_feed = before_start.known && before_start.last_byte != '\r' &&
-	                               before_start.last_byte != options.quote.GetValue() &&
-	                               buffer_handle_ptr[iterator.pos.buffer_pos] == '\n';
-	bool only_comment_left =
-	    options.comment.GetValue() != '\0' && !exact_start && (best_row.dead_end || leading_line_feed);
+	const bool unquoted_dead_end = best_row.dead_end;
 	// 2. We are in the middle of a quoted value, a search from an exact state needs no guess
 	if (state_machine->dialect_options.state_machine_options.quote.GetValue() != '\0' && !exact_start) {
 		idx_t end_pos = iterator.GetEndPos();
@@ -2561,7 +2570,6 @@ void StringValueScanner::SetStart() {
 			end_pos = best_row.end_pos;
 		}
 		auto quoted_row = TryRow(CSVState::QUOTED, iterator.pos.buffer_pos, end_pos);
-		only_comment_left = only_comment_left && quoted_row.dead_end;
 		if (quoted_row.is_valid && (!best_row.is_valid || best_row.last_state_quote)) {
 			best_row = quoted_row;
 		}
@@ -2576,7 +2584,6 @@ void StringValueScanner::SetStart() {
 	if (!best_row.is_valid && !exact_start &&
 	    state_machine->dialect_options.state_machine_options.quote.GetValue() != '\0') {
 		auto escape_row = TryRow(CSVState::ESCAPE, iterator.pos.buffer_pos, iterator.GetEndPos());
-		only_comment_left = only_comment_left && escape_row.dead_end;
 		if (escape_row.is_valid) {
 			best_row = escape_row;
 		} else {
@@ -2585,8 +2592,8 @@ void StringValueScanner::SetStart() {
 			}
 		}
 	}
-	// 4. We are in a comment, which any line break ends, when every other search is a dead end
-	if (only_comment_left) {
+	// 4. We are in a comment
+	if (!exact_start && StartsInComment(before_start, unquoted_dead_end)) {
 		auto comment_row = TryRow(CSVState::COMMENT, iterator.pos.buffer_pos, iterator.GetEndPos());
 		if (comment_row.is_valid) {
 			best_row = comment_row;

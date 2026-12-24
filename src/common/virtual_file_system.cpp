@@ -203,6 +203,11 @@ unique_ptr<FileHandle> VirtualFileSystem::OpenFile(Context &context, const OpenF
 
 	auto registry = file_system_registry.atomic_load();
 	auto &internal_filesystem = FindFileSystem(registry, file.path, context.GetDatabase());
+	auto config = context.TryGetClientConfig();
+	if (config && config->defer_pipes && !flags.OpenForWriting() && internal_filesystem.IsPipe(context, file.path)) {
+		// the bind that the execution uses reads the pipe
+		throw ParameterNotResolvedException();
+	}
 	auto file_handle = internal_filesystem.OpenFile(context, file, flags);
 	if (!file_handle) {
 		return nullptr;

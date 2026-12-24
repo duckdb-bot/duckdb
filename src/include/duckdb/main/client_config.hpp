@@ -57,6 +57,8 @@ struct ClientConfig {
 	//! Replacement scans visible only to this connection, consulted before the database-wide ones in DBConfig.
 	//! Held by pointer so that copying a ClientConfig stays possible; a ReplacementScan owns its data uniquely.
 	vector<shared_ptr<ReplacementScan>> replacement_scans;
+	//! Whether a bind leaves the pipes it reads to a later bind, see ScopedPipeDeferral
+	bool defer_pipes = false;
 
 	//! The maximum memory for query intermediates (sorts, hash tables) per connection (in bytes). Default: Global
 	//! memory limit.
@@ -120,6 +122,23 @@ public:
 	ClientConfig &config;
 	config_modify_func_t set;
 	config_modify_func_t unset;
+};
+
+//! A bind that no execution follows does not open a pipe, which can be read only once. It ends with a
+//! ParameterNotResolvedException instead, as with a parameter of unknown type
+struct ScopedPipeDeferral {
+public:
+	explicit ScopedPipeDeferral(ClientContext &context)
+	    : config(ClientConfig::GetConfig(context)), outer_defer_pipes(config.defer_pipes) {
+		config.defer_pipes = true;
+	}
+	~ScopedPipeDeferral() {
+		config.defer_pipes = outer_defer_pipes;
+	}
+
+private:
+	ClientConfig &config;
+	const bool outer_defer_pipes;
 };
 
 } // namespace duckdb

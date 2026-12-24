@@ -5,6 +5,7 @@
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/main/secret/secret_storage.hpp"
+#include "test_environment.hpp"
 #include "test_helpers.hpp"
 
 #include <sys/stat.h>
@@ -15,6 +16,35 @@
 #endif
 
 using namespace duckdb;
+
+TEST_CASE("A persistent secret needs a home directory or a secret directory", "[secret]") {
+	TestNoHomeDirectoryScope no_home_directory;
+	{
+		DuckDB db(nullptr);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("CREATE SECRET temporary_secret (TYPE http, BEARER_TOKEN 'made_up')"));
+		auto result = con.Query("CREATE PERSISTENT SECRET persistent_secret (TYPE http, BEARER_TOKEN 'made_up')");
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "There is no directory to store the persistent secret"));
+		result = con.Query("SELECT name FROM duckdb_secrets()");
+		REQUIRE(CHECK_COLUMN(result, 0, {"temporary_secret"}));
+	}
+	{
+		// no directory is accessed, so this works without access to any
+		DuckDB db(nullptr);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET enable_external_access = false"));
+		REQUIRE_NO_FAIL(con.Query("FROM duckdb_secrets()"));
+		REQUIRE_NO_FAIL(con.Query("FROM which_secret('http://made.up', 'http')"));
+		REQUIRE_NO_FAIL(con.Query("DROP SECRET IF EXISTS persistent_secret"));
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto secret_directory = TestCreatePath("persistent_secret_without_home");
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET secret_directory = %s", SQLString(secret_directory))));
+	REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET persistent_secret (TYPE http, BEARER_TOKEN 'made_up')"));
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET persistent_secret"));
+}
 
 #ifndef _WIN32
 static void assert_correct_permission(string file) {

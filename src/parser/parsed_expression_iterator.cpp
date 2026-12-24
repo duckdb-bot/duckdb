@@ -415,15 +415,17 @@ void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 }
 
 void ParsedExpressionIterator::EnumerateQueryNodes(QueryNode &node,
-                                                   const std::function<void(QueryNode &node)> &callback) {
+                                                   const std::function<void(QueryNode &node)> &callback,
+                                                   const std::function<void(TableRef &ref)> &ref_callback) {
 	std::function<void(unique_ptr<ParsedExpression> &)> expr_callback = [&](unique_ptr<ParsedExpression> &expr) {
-		EnumerateQueryNodes(*expr, callback);
+		EnumerateQueryNodes(*expr, callback, ref_callback);
 	};
-	QueryExpressionIterator {expr_callback, DefaultRefCallback, true, callback}.Visit(node);
+	QueryExpressionIterator {expr_callback, ref_callback, true, callback}.Visit(node);
 }
 
 void ParsedExpressionIterator::EnumerateQueryNodes(const ParsedExpression &expression,
-                                                   const std::function<void(QueryNode &node)> &callback) {
+                                                   const std::function<void(QueryNode &node)> &callback,
+                                                   const std::function<void(TableRef &ref)> &ref_callback) {
 	// a work list instead of recursion, the expression tree is user data
 	vector<reference<const ParsedExpression>> work;
 	work.emplace_back(expression);
@@ -431,7 +433,7 @@ void ParsedExpressionIterator::EnumerateQueryNodes(const ParsedExpression &expre
 		auto &expr = work.back().get();
 		work.pop_back();
 		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
-			EnumerateQueryNodes(*expr.Cast<SubqueryExpression>().Subquery()->node, callback);
+			EnumerateQueryNodes(*expr.Cast<SubqueryExpression>().Subquery()->node, callback, ref_callback);
 		}
 		EnumerateChildren(expr, [&](const ParsedExpression &child) { work.emplace_back(child); });
 	}

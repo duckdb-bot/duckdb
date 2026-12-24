@@ -1008,7 +1008,7 @@ bool JSONReader::ParseJSON(JSONReaderScanState &scan_state, char *const json_sta
 			if (!options.ignore_errors) {
 				err.code = YYJSON_READ_ERROR_UNEXPECTED_CONTENT;
 				err.msg = "unexpected content after document";
-				err.pos = read_size;
+				err.pos = off;
 				AddParseError(scan_state, scan_state.lines_or_objects_in_buffer, err,
 				              "Try auto-detecting the JSON format");
 				return false;
@@ -1159,10 +1159,10 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 	auto &buffer_offset = scan_state.buffer_offset;
 	auto &buffer_size = scan_state.buffer_size;
 	auto &scan_count = scan_state.scan_count;
-	auto &pending_array_value_size = scan_state.pending_array_value_size;
+	auto &pending_array_delimiter = scan_state.pending_array_delimiter;
 	while (true) {
 		SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
-		if (pending_array_value_size.IsValid()) {
+		if (pending_array_delimiter) {
 			if (buffer_offset == buffer_size && !scan_state.is_last) {
 				break;
 			}
@@ -1172,11 +1172,12 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 				yyjson_read_err err;
 				err.code = YYJSON_READ_ERROR_UNEXPECTED_CHARACTER;
 				err.msg = "unexpected character";
-				err.pos = pending_array_value_size.GetIndex();
+				// the error names the next value, which starts here
+				err.pos = 0;
 				AddParseError(scan_state, scan_state.lines_or_objects_in_buffer, err);
 				return false;
 			}
-			pending_array_value_size = optional_idx();
+			pending_array_delimiter = false;
 			if (delimiter == ']' && skip_feature_collection_prefix) {
 				// Anything after the "features" array is not ours to read.
 				buffer_offset = buffer_size;
@@ -1218,7 +1219,7 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 		buffer_offset += json_size;
 		scan_count++;
 		if (format == JSONFormat::ARRAY) {
-			pending_array_value_size = json_size;
+			pending_array_delimiter = true;
 		}
 	}
 	return true;
@@ -1246,7 +1247,7 @@ bool JSONReader::InitializeScan(JSONReaderScanState &scan_state, JSONFileReadTyp
 	}
 	scan_state.current_reader = this;
 	scan_state.is_first_scan = true;
-	scan_state.pending_array_value_size = optional_idx();
+	scan_state.pending_array_delimiter = false;
 	scan_state.skip_remainder_of_file = false;
 	scan_state.file_read_type = file_read_type;
 	if (file_read_type == JSONFileReadType::SCAN_ENTIRE_FILE) {

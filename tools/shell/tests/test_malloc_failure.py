@@ -221,6 +221,8 @@ def report_run(request, malloc_shim):
     if not shell:
         raise ValueError("Please provide a shell binary path to the tester, using '--shell-binary <path_to_cli>'")
     result = run_with_malloc_budget(shell, malloc_shim, STARTUP_SQL, report=True)
+    if b"ASan runtime does not come first" in result.stderr:
+        pytest.skip("a shared AddressSanitizer runtime refuses to start behind the malloc shim")
     assert result.returncode == 0, result.stderr
     assert b"42" in result.stdout, result.stdout
     match = re.search(rb"failmalloc_total_bytes=(\d+)", result.stderr)

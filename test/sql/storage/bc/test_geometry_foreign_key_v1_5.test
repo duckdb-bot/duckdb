@@ -1,0 +1,96 @@
+# name: test/sql/storage/bc/test_geometry_foreign_key_v1_5.test
+# description: A foreign key over a GEOMETRY column whose index stores the keys in the older form finds its rows
+# group: [bc]
+
+# data/storage/geometry_foreign_key_v2_0_1_v1_5_6_storage_v1_5_0.db.gz is a file at storage version v1.5.0.
+# DuckDB 2.0.1 created it with the referenced table, DuckDB 1.5.6 created the referencing table and DuckDB 2.0.1
+# inserted the referencing rows. The index of p stores its keys as they are. The index of c records the number of
+# release 1.5, which later releases read as a storage version before v1.5.0, so its keys have the older form
+# The file was written by these statements, each engine in a process of its own
+# 2.0.1 CREATE TABLE p (i INTEGER, q GEOMETRY PRIMARY KEY)
+# 2.0.1 INSERT INTO p VALUES (2, 'POINT(1 2)'), (3, 'POINT(3 4)'), (4, 'POINT(5 6)'), (5, 'LINESTRING(0 0, 1 1)')
+# 1.5.6 CREATE TABLE c (i INTEGER, q GEOMETRY REFERENCES p (q))
+# 2.0.1 INSERT INTO c VALUES (1, 'POINT(1 2)'), (2, NULL), (3, 'LINESTRING(0 0, 1 1)')
+require exact_vector_size 2048
+
+unzip data/storage/geometry_foreign_key_v2_0_1_v1_5_6_storage_v1_5_0.db.gz {TEST_DIR}/geometry_foreign_key_v1_5.db
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_foreign_key_v1_5.db' AS mixed
+
+# a referenced row is not deleted and does not change its key
+statement error
+DELETE FROM mixed.p WHERE i = 2
+----
+<REGEX>:Constraint Error.*still referenced by a foreign key.*
+
+statement error
+DELETE FROM mixed.p WHERE i = 5
+----
+<REGEX>:Constraint Error.*still referenced by a foreign key.*
+
+statement error
+UPDATE mixed.p SET q = 'POINT(8 8)' WHERE i = 2
+----
+<REGEX>:Constraint Error.*still referenced by a foreign key.*
+
+# a row that is not referenced is
+statement ok
+DELETE FROM mixed.p WHERE i = 4
+
+# new referencing rows are checked against the referenced table
+statement ok
+INSERT INTO mixed.c VALUES (4, 'POINT(3 4)')
+
+statement error
+INSERT INTO mixed.c VALUES (5, 'POINT(5 6)')
+----
+<REGEX>:Constraint Error.*does not exist in the referenced table.*
+
+statement error
+DELETE FROM mixed.p WHERE i = 3
+----
+<REGEX>:Constraint Error.*still referenced by a foreign key.*
+
+# once the referencing rows are gone the referenced row can go
+statement ok
+DELETE FROM mixed.c WHERE i = 1
+
+statement ok
+DELETE FROM mixed.p WHERE i = 2
+
+query IT
+SELECT i, q FROM mixed.p ORDER BY i
+----
+3	POINT (3 4)
+5	LINESTRING (0 0, 1 1)
+
+query IT
+SELECT i, q FROM mixed.c ORDER BY i
+----
+2	NULL
+3	LINESTRING (0 0, 1 1)
+4	POINT (3 4)
+
+# no referencing row is left without its referenced row
+query I
+SELECT count(*) FROM mixed.c WHERE q IS NOT NULL AND q::VARCHAR NOT IN (SELECT q::VARCHAR FROM mixed.p)
+----
+0
+
+statement ok
+CHECKPOINT mixed
+
+statement ok
+DETACH mixed
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_foreign_key_v1_5.db' AS mixed
+
+statement error
+DELETE FROM mixed.p WHERE i = 3
+----
+<REGEX>:Constraint Error.*still referenced by a foreign key.*
+
+statement ok
+DETACH mixed

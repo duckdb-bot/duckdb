@@ -69,7 +69,7 @@ static MatcherResult MakeEmptyOptionalResult(MatchState &state) {
 		return MatcherResult::Success();
 	}
 	if (state.rule) {
-		return state.AllocateParseResult<OptionalParseResult>();
+		return state.EmptyOptionalResult();
 	}
 	static NoDestructor<OptionalParseResult> shared_empty;
 	return MatcherResult::Success(shared_empty.Get());

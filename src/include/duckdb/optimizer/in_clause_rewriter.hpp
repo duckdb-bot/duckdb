@@ -35,6 +35,11 @@ public:
 	//! capture or the guard
 	void VisitExpression(unique_ptr<Expression> *expression) override;
 	unique_ptr<Expression> VisitReplace(BoundOperatorExpression &expr, unique_ptr<Expression> *expr_ptr) override;
+
+private:
+	//! Rewrites the IN lists of a filter, where the join of a list whose probe can be observed stands on a filter of
+	//! the expressions in front of it
+	void RewriteFilter(LogicalOperator &filter);
 };
 
 } // namespace duckdb

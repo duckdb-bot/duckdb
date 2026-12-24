@@ -156,6 +156,9 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 	const bool accepts_rn = state_machine_options.PairEndsRecord();
 	// the carriage return opens the pair state whenever \r\n ends a record, so its line feed never opens an empty line
 	const bool pair_cr = accepts_rn;
+	// a read that could not confirm its line break ends a record at either one behind a delimiter and behind a blank
+	const bool delimiter_accepts_n = accepts_n || !state_machine_options.confirmed_new_line;
+	const bool delimiter_accepts_r = accepts_r || !state_machine_options.confirmed_new_line;
 	const bool allow_unescaped_quotes = state_machine_options.allow_unescaped_quotes.GetValue();
 	D_ASSERT(state_machine_cache.find(state_machine_options) == state_machine_cache.end());
 	// Initialize transition array with default values to the Standard option
@@ -271,11 +274,13 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 		} else {
 			transition_array[delimiter_first_byte][state] = CSVState::DELIMITER;
 		}
-		transition_array[static_cast<uint8_t>('\n')][state] = CSVState::RECORD_SEPARATOR;
+		transition_array[static_cast<uint8_t>('\n')][state] =
+		    delimiter_accepts_n ? CSVState::RECORD_SEPARATOR : CSVState::INVALID;
 		if (pair_cr) {
 			transition_array[static_cast<uint8_t>('\r')][state] = CSVState::CARRIAGE_RETURN;
 		} else {
-			transition_array[static_cast<uint8_t>('\r')][state] = CSVState::RECORD_SEPARATOR;
+			transition_array[static_cast<uint8_t>('\r')][state] =
+			    delimiter_accepts_r ? CSVState::RECORD_SEPARATOR : CSVState::INVALID;
 		}
 		if (comment != '\0') {
 			transition_array[comment][static_cast<uint8_t>(CSVState::DELIMITER)] = CSVState::COMMENT;
@@ -443,13 +448,13 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 		transition_array[delimiter_first_byte][static_cast<uint8_t>(CSVState::EMPTY_SPACE)] = CSVState::DELIMITER;
 	}
 	transition_array[static_cast<uint8_t>('\n')][static_cast<uint8_t>(CSVState::EMPTY_SPACE)] =
-	    CSVState::RECORD_SEPARATOR;
+	    delimiter_accepts_n ? CSVState::RECORD_SEPARATOR : CSVState::INVALID;
 	if (pair_cr) {
 		transition_array[static_cast<uint8_t>('\r')][static_cast<uint8_t>(CSVState::EMPTY_SPACE)] =
 		    CSVState::CARRIAGE_RETURN;
 	} else {
 		transition_array[static_cast<uint8_t>('\r')][static_cast<uint8_t>(CSVState::EMPTY_SPACE)] =
-		    CSVState::RECORD_SEPARATOR;
+		    delimiter_accepts_r ? CSVState::RECORD_SEPARATOR : CSVState::INVALID;
 	}
 	if (quote != '\0') {
 		transition_array[quote][static_cast<uint8_t>(CSVState::EMPTY_SPACE)] = CSVState::QUOTED;

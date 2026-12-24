@@ -7,6 +7,14 @@
 
 namespace duckdb {
 
+//! Sets the line break of the read of a file that is given none, and notes whether the read knows its line break
+static void SetNewLine(CSVBufferManager &buffer_manager, CSVStateMachineCache &state_machine_cache,
+                       CSVReaderOptions &options) {
+	CSVFirstLineBreak first_line_break(buffer_manager);
+	first_line_break.SetNewLine(state_machine_cache, options.dialect_options.state_machine_options,
+	                            options.maximum_line_size.GetValue());
+}
+
 CSVFileScan::CSVFileScan(ClientContext &context, const OpenFileInfo &file_p, CSVReaderOptions options_p,
                          const MultiFileOptions &file_options, const vector<Identifier> &names,
                          const vector<LogicalType> &types, CSVSchema &file_schema, bool per_file_single_threaded,
@@ -44,9 +52,7 @@ CSVFileScan::CSVFileScan(ClientContext &context, const OpenFileInfo &file_p, CSV
 		// We need to define the number of columns, if the sniffer is not running this must be in the sql_type_list
 		options.dialect_options.num_cols = options.sql_type_list.size();
 	}
-	if (options.dialect_options.state_machine_options.new_line == NewLineIdentifier::NOT_SET) {
-		options.dialect_options.state_machine_options.new_line = CSVSniffer::DetectNewLineDelimiter(*buffer_manager);
-	}
+	SetNewLine(*buffer_manager, state_machine_cache, options);
 	state_machine = make_shared_ptr<CSVStateMachine>(
 	    state_machine_cache.Get(options.dialect_options.state_machine_options), options);
 }
@@ -76,6 +82,10 @@ CSVFileScan::CSVFileScan(ClientContext &context, const OpenFileInfo &file_p, con
 		options.dialect_options.num_cols = options.sql_type_list.size();
 	}
 	// Initialize State Machine
+	if (options.dialect_options.state_machine_options.new_line != NewLineIdentifier::NOT_SET) {
+		// a read without a line break ends a record at either one, as before
+		SetNewLine(*buffer_manager, state_machine_cache, options);
+	}
 	state_machine = make_shared_ptr<CSVStateMachine>(
 	    state_machine_cache.Get(options.dialect_options.state_machine_options), options);
 	SetStart();

@@ -18,7 +18,6 @@
 namespace duckdb {
 class Binder;
 class FilterStatisticsOptimizer;
-class SQLStatement;
 struct MetricsTimer;
 
 //! The columns of a null-safe comparison and an equality of an inner join that a filter was derived from
@@ -44,9 +43,6 @@ public:
 	//! Whether the specific optimizer is disabled
 	bool OptimizerDisabled(OptimizerType type);
 	static bool OptimizerDisabled(ClientContext &context, OptimizerType type);
-
-	//! Pre-binder statement-level optimization pass
-	void OptimizeStatement(unique_ptr<SQLStatement> &statement);
 
 public:
 	ClientContext &context;
@@ -74,6 +70,9 @@ public:
 
 private:
 	unique_ptr<LogicalOperator> plan;
+	//! enable_optimizer and debug_verify_column_bindings as set when this optimizer was created
+	const bool enable_optimizer;
+	const bool verify_column_bindings;
 
 private:
 	unique_ptr<Expression> BindScalarFunction(const Identifier &name, vector<unique_ptr<Expression>> children,

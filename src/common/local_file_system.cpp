@@ -2069,6 +2069,8 @@ bool LocalFileSystem::OnDiskFile(FileHandle &handle) {
 }
 
 string LocalFileSystem::CanonicalizePath(Context &context, const string &input) {
+	// this reports a missing home directory, the path itself is expanded once below
+	FileSystem::ExpandPath(context, input);
 	return CanonicalizePathWithHome(input, FileSystem::GetHomeDirectory(context));
 }
 

@@ -611,8 +611,8 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 		                                     const string &user_repository) -> string {
 			// convert random separators to platform-canonic
 			string local_path = fs.ConvertSeparators(base_path);
-			// expand ~ in extension directory
-			local_path = fs.ExpandPath(local_path);
+			// expand ~ in extension directory, without a home directory nothing is installed there
+			local_path = FileSystem::ExpandPathWithHome(local_path, fs.GetHomeDirectory());
 			auto path_components = PathComponents();
 			for (auto &path_ele : path_components) {
 				local_path = fs.JoinPath(local_path, path_ele);

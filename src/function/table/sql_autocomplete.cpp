@@ -293,7 +293,8 @@ static vector<AutoCompleteCandidate> SuggestFileName(ClientContext &context, str
 	if (search_dir.empty()) {
 		search_dir = is_path_absolute ? "/" : ".";
 	} else {
-		search_dir = fs.ExpandPath(search_dir);
+		// without a home directory there is nothing to suggest for it
+		search_dir = FileSystem::ExpandPathWithHome(search_dir, fs.GetHomeDirectory());
 	}
 	fs.ListFiles(search_dir, [&](const string &fname, bool is_dir) {
 		string suggestion;

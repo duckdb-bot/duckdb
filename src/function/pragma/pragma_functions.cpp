@@ -11,7 +11,9 @@
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/profiling.hpp"
 #include "duckdb/common/encryption_functions.hpp"
 #include "duckdb/logging/log_manager.hpp"
 
@@ -78,7 +80,7 @@ static void PragmaEnableForceParallelism(ClientContext &context, const FunctionP
 
 static void PragmaForceCheckpoint(ClientContext &context, const FunctionParameters &parameters) {
 	DBConfig::GetConfig(context).CheckLock("force_checkpoint");
-	DBConfig::GetConfig(context).options.force_checkpoint = true;
+	Settings::Set<DebugForceCheckpointSetting>(context, SetScope::GLOBAL, Value::BOOLEAN(true));
 }
 
 static void PragmaDisableForceParallelism(ClientContext &context, const FunctionParameters &parameters) {
@@ -96,12 +98,12 @@ static void PragmaDisableObjectCache(ClientContext &context, const FunctionParam
 
 static void PragmaEnableCheckpointOnShutdown(ClientContext &context, const FunctionParameters &parameters) {
 	DBConfig::GetConfig(context).CheckLock("checkpoint_on_shutdown");
-	DBConfig::GetConfig(context).options.checkpoint_on_shutdown = true;
+	Settings::Set<CheckpointOnShutdownSetting>(context, SetScope::GLOBAL, Value::BOOLEAN(true));
 }
 
 static void PragmaDisableCheckpointOnShutdown(ClientContext &context, const FunctionParameters &parameters) {
 	DBConfig::GetConfig(context).CheckLock("checkpoint_on_shutdown");
-	DBConfig::GetConfig(context).options.checkpoint_on_shutdown = false;
+	Settings::Set<CheckpointOnShutdownSetting>(context, SetScope::GLOBAL, Value::BOOLEAN(false));
 }
 
 static string PragmaEnableOptimizer(ClientContext &context, const FunctionParameters &parameters) {

@@ -330,6 +330,76 @@ TEST_CASE("Test optimizer rewrites with registered casts", "[capi]") {
 	REQUIRE(result->Fetch<int64_t>(0, 0) == 2);
 }
 
+// Adds 100 to the values through a slice of the output, and refuses negative values with an error for the row
+static bool AddThroughSlice(duckdb_function_info info, idx_t count, duckdb_vector input, duckdb_vector output) {
+	auto output_type = duckdb_vector_get_column_type(output);
+	const auto is_struct = duckdb_get_type_id(output_type) == DUCKDB_TYPE_STRUCT;
+	duckdb_destroy_logical_type(&output_type);
+	auto values = is_struct ? duckdb_struct_vector_get_child(output, 0) : output;
+
+	auto input_data = static_cast<int32_t *>(duckdb_vector_get_data(input));
+	auto output_data = static_cast<int64_t *>(duckdb_vector_get_data(values));
+	auto reverse = duckdb_create_selection_vector(count);
+	for (idx_t i = 0; i < count; i++) {
+		output_data[i] = input_data[count - i - 1] + 100;
+		duckdb_selection_vector_get_data_ptr(reverse)[i] = sel_t(count - i - 1);
+	}
+	duckdb_slice_vector(output, reverse, count);
+	duckdb_destroy_selection_vector(reverse);
+
+	bool success = true;
+	for (idx_t i = 0; i < count; i++) {
+		if (input_data[i] < 0) {
+			duckdb_cast_function_set_row_error(info, "the registered cast refuses a negative value", i, output);
+			success = false;
+		}
+	}
+	return success;
+}
+
+TEST_CASE("Test a registered cast that slices its output", "[capi]") {
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	auto integer_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	auto bigint_type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	const char *names[] = {"a"};
+	auto struct_type = duckdb_create_struct_type(&bigint_type, names, 1);
+	RegisterCast(tester.connection, integer_type, bigint_type, AddThroughSlice);
+	RegisterCast(tester.connection, integer_type, struct_type, AddThroughSlice);
+	duckdb_destroy_logical_type(&integer_type);
+	duckdb_destroy_logical_type(&bigint_type);
+	duckdb_destroy_logical_type(&struct_type);
+
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE input(value INTEGER)"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO input VALUES (1), (-2), (3)"));
+	for (const string target : {"BIGINT", "STRUCT(a BIGINT)"}) {
+		const string field = target == "BIGINT" ? "" : ".a";
+		result = tester.Query("SELECT TRY_CAST(value AS " + target + ")" + field + " FROM input");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Fetch<int64_t>(0, 0) == 101);
+		REQUIRE(result->IsNull(0, 1));
+		REQUIRE(result->Fetch<int64_t>(0, 2) == 103);
+
+		// the output of a constant is turned into a constant
+		result = tester.Query("SELECT CAST(7 AS " + target + ")" + field);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Fetch<int64_t>(0, 0) == 107);
+	}
+
+	// the cast of a nested value uses the output as its elements
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE nested AS SELECT [7, 5]::INTEGER[2] AS a, [7, 5] AS l"));
+	for (const string source : {"SELECT [7, 5]::INTEGER[2] AS v", "SELECT [7, 5] AS v", "SELECT a AS v FROM nested",
+	                            "SELECT l AS v FROM nested"}) {
+		for (const string target : {"BIGINT[2]", "BIGINT[]"}) {
+			result = tester.Query("SELECT CAST(CAST(v AS " + target + ") AS VARCHAR) FROM (" + source + ")");
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Fetch<string>(0, 0) == "[107, 105]");
+		}
+	}
+}
+
 // Converts INTEGER to BIGINT and refuses negative values with an error for the row
 static bool IntegerToBigintRefuseNegative(duckdb_function_info info, idx_t count, duckdb_vector input,
                                           duckdb_vector output) {

@@ -214,6 +214,9 @@ duckdb_state duckdb_append_default_to_chunk(duckdb_appender appender, duckdb_dat
 	auto data_chunk = reinterpret_cast<duckdb::DataChunk *>(chunk);
 
 	try {
+		if (col < data_chunk->ColumnCount()) {
+			duckdb::FlattenDictionaries(data_chunk->data[col]);
+		}
 		appender_instance->appender->AppendDefault(*data_chunk, col, row);
 	} catch (std::exception &ex) {
 		appender_instance->error_data = ErrorData(ex);

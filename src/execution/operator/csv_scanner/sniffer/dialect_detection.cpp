@@ -667,6 +667,12 @@ void CSVSniffer::DetectDialect() {
 		}
 		error_handler->Error(error, true);
 	}
+	for (auto &candidate : candidates) {
+		if (candidate->GetResult().covers_whole_buffer) {
+			// the file has a line over the limit with this candidate as well
+			return;
+		}
+	}
 	// an error that a dropped candidate met is no error of the file
 	detection_error_handler->RemoveErrorsBehind(errors_before);
 }

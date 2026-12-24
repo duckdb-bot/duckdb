@@ -349,7 +349,7 @@ public:
 
 	//! The context is used to expand "~" using the connection-specific home_directory
 	bool CanAccessFile(Context &context, const string &path, FileType type);
-	void AddAllowedConfig(const Identifier &config_name);
+	void AddAllowedConfig(identifier_set_t &allowed_configs, const Identifier &config_name) const;
 	void AddAllowedDirectory(Context &context, const string &path);
 	void AddAllowedPath(Context &context, const string &path);
 	//! Replace / reset the allowed directories and paths as a whole (under the lock that guards them)

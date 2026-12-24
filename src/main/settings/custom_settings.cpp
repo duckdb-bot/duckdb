@@ -271,11 +271,13 @@ void AllowedConfigsSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, co
 	if (input.IsNull()) {
 		throw InvalidInputException("%s setting cannot be NULL", AllowedConfigsSetting::Name);
 	}
-	config.options.allowed_configs.clear();
+	// a refused name leaves the previous list in place
+	identifier_set_t allowed_configs;
 	auto &list = ListValue::GetChildren(input);
 	for (auto &val : list) {
-		config.AddAllowedConfig(val.GetValue<Identifier>());
+		config.AddAllowedConfig(allowed_configs, val.GetValue<Identifier>());
 	}
+	config.options.allowed_configs = std::move(allowed_configs);
 }
 
 void AllowedConfigsSetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {

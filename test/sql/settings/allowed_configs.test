@@ -28,6 +28,17 @@ Unknown configuration option "not_a_real_setting" in allowed_configs
 statement ok
 SET allowed_configs=['TimeZone']
 
+# a refused name leaves the previous list in place
+statement error
+SET allowed_configs=['threads', 'not_a_real_setting']
+----
+Unknown configuration option "not_a_real_setting" in allowed_configs
+
+query I
+SELECT current_setting('allowed_configs')
+----
+[TimeZone]
+
 statement ok
 SET allowed_configs=['pivot_limit', 'EXPLAIN_output', 'memory_limit']
 

@@ -24,6 +24,72 @@
 
 namespace duckdb {
 
+namespace {
+
+//! Room for the first blocks of the three arenas that a parse has at a time, each twice the initial capacity
+constexpr idx_t PARSER_UNLIMITED_MEMORY = 3 * 2 * PARSER_ARENA_INITIAL_CAPACITY;
+
+struct ParserAllocatorData : public PrivateAllocatorData {
+	ParserAllocatorData(Allocator &unlimited_p, Allocator &limited_p) : unlimited(unlimited_p), limited(limited_p) {
+	}
+
+	Allocator &unlimited;
+	Allocator &limited;
+	//! The bytes that can still be allocated outside the memory limit
+	idx_t unlimited_size = PARSER_UNLIMITED_MEMORY;
+	//! The allocations outside the memory limit
+	vector<data_ptr_t> unlimited_pointers;
+
+	data_ptr_t Allocate(idx_t size) {
+		if (size > unlimited_size) {
+			return limited.AllocateData(size);
+		}
+		unlimited_pointers.reserve(unlimited_pointers.size() + 1);
+		auto pointer = unlimited.AllocateData(size);
+		unlimited_pointers.push_back(pointer);
+		unlimited_size -= size;
+		return pointer;
+	}
+
+	void Free(data_ptr_t pointer, idx_t size) {
+		auto entry = std::find(unlimited_pointers.begin(), unlimited_pointers.end(), pointer);
+		if (entry == unlimited_pointers.end()) {
+			limited.FreeData(pointer, size);
+			return;
+		}
+		unlimited_pointers.erase(entry);
+		unlimited_size += size;
+		unlimited.FreeData(pointer, size);
+	}
+
+	data_ptr_t Reallocate(data_ptr_t pointer, idx_t old_size, idx_t size) {
+		auto result = Allocate(size);
+		memcpy(result, pointer, MinValue(old_size, size));
+		Free(pointer, old_size);
+		return result;
+	}
+};
+
+//! The allocator of a parse. Up to PARSER_UNLIMITED_MEMORY bytes of its allocations at a time are outside the memory
+//! limit, whichever arena asks for them, so that a statement that fits the first blocks of the parser arenas is
+//! parsed under every limit, also the one that raises the limit
+class ParserAllocator : public Allocator {
+public:
+	ParserAllocator(Allocator &unlimited, Allocator &limited)
+	    : Allocator(
+	          [](PrivateAllocatorData *data, idx_t size) { return data->Cast<ParserAllocatorData>().Allocate(size); },
+	          [](PrivateAllocatorData *data, data_ptr_t pointer, idx_t size) {
+		          data->Cast<ParserAllocatorData>().Free(pointer, size);
+	          },
+	          [](PrivateAllocatorData *data, data_ptr_t pointer, idx_t old_size, idx_t size) {
+		          return data->Cast<ParserAllocatorData>().Reallocate(pointer, old_size, size);
+	          },
+	          make_uniq<ParserAllocatorData>(unlimited, limited)) {
+	}
+};
+
+} // namespace
+
 static unique_ptr<SQLStatement> ExtractAndTransformStatement(PEGTransformer &transformer,
                                                              const TokenIterator &token_iterator, ParseResult &stmt_pr,
                                                              optional_idx terminator_offset) {
@@ -60,7 +126,10 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformTopLevelStatement(Token
 	vector<MatcherSuggestion> suggestions;
 	// Parsing is query work too: count its arenas against the database memory
 	// limit instead of letting a complex statement grow the process unchecked.
-	auto &allocator = options.context ? BufferAllocator::Get(*options.context) : Allocator::DefaultAllocator();
+	auto &limited_allocator = options.context ? BufferAllocator::Get(*options.context) : Allocator::DefaultAllocator();
+	auto &unlimited_allocator =
+	    options.context ? Allocator::Get(options.context->GetDatabase()) : Allocator::DefaultAllocator();
+	ParserAllocator allocator(unlimited_allocator, limited_allocator);
 	ParseResultAllocator parse_result_allocator(allocator);
 	idx_t max_token_index = token_iterator.Position();
 	auto match_result = MatcherResult::Failure();

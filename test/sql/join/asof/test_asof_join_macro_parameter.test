@@ -1,0 +1,107 @@
+# name: test/sql/join/asof/test_asof_join_macro_parameter.test
+# description: Macro parameters can be used in join conditions
+# group: [asof]
+
+statement ok
+CREATE TABLE u AS SELECT range::INTEGER AS i FROM range(6);
+
+# a filter on one side
+statement ok
+CREATE TEMP MACRO above(p) AS TABLE SELECT a.i, b.i AS j FROM u a ASOF JOIN u b ON a.i >= b.i AND a.i > p;
+
+query II
+FROM above(3) ORDER BY i;
+----
+4	4
+5	5
+
+statement ok
+CREATE TEMP MACRO typed_above(p INTEGER) AS TABLE SELECT a.i, b.i AS j FROM u a ASOF LEFT JOIN u b ON a.i > b.i AND b.i > p;
+
+query II
+FROM typed_above(3) ORDER BY i;
+----
+0	NULL
+1	NULL
+2	NULL
+3	NULL
+4	NULL
+5	4
+
+# a parameter in the inequality
+statement ok
+CREATE TEMP MACRO shifted(p INTEGER) AS TABLE SELECT a.i, b.i AS j FROM u a ASOF JOIN u b ON a.i - p >= b.i;
+
+query II
+FROM shifted(4) ORDER BY i;
+----
+4	0
+5	1
+
+statement ok
+CREATE TEMP MACRO shifted_count(p INTEGER) AS (SELECT count(*) FROM u a ASOF JOIN u b ON a.i >= b.i + p);
+
+query I
+SELECT shifted_count(4);
+----
+2
+
+# an argument can be a column of either side
+statement ok
+CREATE TEMP MACRO matched(p, q) AS TABLE SELECT a.i, b.i AS j FROM u a ASOF JOIN u b ON p >= q AND a.i = b.i + 1;
+
+query II
+FROM matched(a.i, b.i) ORDER BY i LIMIT 2;
+----
+1	0
+2	1
+
+statement ok
+CREATE TEMP MACRO matched_right(p INTEGER, q INTEGER) AS TABLE SELECT a.i, b.i AS j FROM u a ASOF RIGHT JOIN u b ON a.i > p AND q > 0;
+
+query II
+FROM matched_right(b.i, 1) ORDER BY j LIMIT 2;
+----
+1	0
+2	1
+
+# other joins
+foreach type INNER LEFT RIGHT FULL SEMI ANTI
+
+statement ok
+CREATE OR REPLACE TEMP MACRO joined(p INTEGER) AS TABLE
+SELECT count(*) AS c FROM u a {type} JOIN u b ON a.i = b.i + p AND a.i > p;
+
+query I
+SELECT (FROM joined(1)) = (SELECT count(*) FROM u a {type} JOIN u b ON a.i = b.i + 1 AND a.i > 1);
+----
+true
+
+endloop
+
+statement ok
+CREATE TEMP MACRO only_parameter(p BOOLEAN) AS TABLE SELECT count(*) AS c FROM u a LEFT JOIN u b ON p;
+
+query II
+SELECT (FROM only_parameter(true)), (FROM only_parameter(false));
+----
+36	6
+
+# the inequality is checked when the macro is called, and the rest of the macro when it is created
+statement ok
+CREATE TEMP MACRO two_inequalities(p INTEGER) AS TABLE SELECT a.i FROM u a ASOF JOIN u b ON a.i >= b.i AND a.i + p > b.i;
+
+statement error
+FROM two_inequalities(1);
+----
+Multiple ASOF JOIN inequalities
+
+statement error
+CREATE TEMP MACRO refused(p INTEGER) AS TABLE SELECT missing FROM u a ASOF JOIN u b ON a.i >= p;
+----
+missing
+
+statement error
+CREATE TEMP MACRO refused(p INTEGER) AS TABLE SELECT p FROM u a ASOF JOIN u b ON a.i = b.i;
+----
+Missing ASOF JOIN inequality

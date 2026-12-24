@@ -1173,8 +1173,56 @@ static unique_ptr<Expression> CreateTryErrorRethrow(Binder &binder, unique_ptr<E
 	return BindTryRethrowFunction(binder, TryRethrowFun::Name, std::move(rethrow_children));
 }
 
+void Binder::CheckSubqueryCasts(const BoundSubqueryExpression &subquery) {
+	if (GetStatementProperties().always_require_rebind) {
+		return;
+	}
+	// the planner casts the columns of the subquery to the types that they are compared as
+	auto &child_types = subquery.GetChildTypes();
+	auto &child_targets = subquery.GetChildTargets();
+	for (idx_t child_idx = 0; child_idx < child_types.size(); child_idx++) {
+		auto column = make_uniq<BoundColumnRefExpression>(child_types[child_idx], ColumnBinding());
+		auto cast = BoundCastExpression::AddCastToType(context, std::move(column), child_targets[child_idx]);
+		if (cast->RequiresRebind()) {
+			// such a cast depends on the query that it is bound in
+			SetAlwaysRequireRebind();
+			return;
+		}
+	}
+}
+
+//! Checks the casts of the subqueries that a plan still holds
+class UnplannedSubqueryCastChecker : public LogicalOperatorVisitor {
+public:
+	explicit UnplannedSubqueryCastChecker(Binder &binder) : binder(binder) {
+	}
+
+protected:
+	unique_ptr<Expression> VisitReplace(BoundSubqueryExpression &expr, unique_ptr<Expression> *expr_ptr) override {
+		binder.CheckSubqueryCasts(expr);
+		if (expr.Subquery().plan) {
+			// the plan of the subquery can hold subqueries of its own
+			VisitOperator(*expr.SubqueryMutable().plan);
+		}
+		return nullptr;
+	}
+
+private:
+	Binder &binder;
+};
+
+void Binder::CheckUnplannedSubqueryCasts(LogicalOperator &plan) {
+	if (!global_binder_state->has_subquery_casts || GetStatementProperties().always_require_rebind) {
+		return;
+	}
+	UnplannedSubqueryCastChecker checker(*this);
+	checker.VisitOperator(plan);
+}
+
 unique_ptr<Expression> Binder::PlanSubquery(BoundSubqueryExpression &expr, unique_ptr<LogicalOperator> &root) {
 	D_ASSERT(root);
+	// the subquery stays in the query from here on, so its casts count for the statement
+	CheckSubqueryCasts(expr);
 	// first we translate the QueryNode of the subquery into a logical plan
 	auto subquery_root = std::move(expr.SubqueryMutable().plan);
 	D_ASSERT(subquery_root);

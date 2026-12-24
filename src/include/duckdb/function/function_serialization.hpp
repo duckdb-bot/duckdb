@@ -12,26 +12,35 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 
 namespace duckdb {
 class ClientContext;
 
 class FunctionSerializer {
 private:
+	//! The name a reader looks the function up with: a function that does not say where it lives is a built-in one
+	static QualifiedName ResolveQualifiedName(const QualifiedName &qname) {
+		if (qname.Schema().empty()) {
+			return QualifiedName(qname.Catalog().empty() ? Identifier::SystemCatalog() : qname.Catalog(),
+			                     Identifier::DefaultSchema(), qname.Name());
+		}
+		return qname.Catalog().empty() ? qname.WithCatalog(Identifier::SystemCatalog()) : qname;
+	}
+
 	static QualifiedName DeserializeQualifiedName(Deserializer &deserializer, Identifier name) {
 		auto catalog = deserializer.ReadPropertyWithDefault<Identifier>(505, "catalog_name");
 		auto schema = deserializer.ReadPropertyWithDefault<Identifier>(506, "schema_name");
 		auto qname = deserializer.ReadPropertyWithExplicitDefault<QualifiedName>(507, "qname", QualifiedName());
 		if (!qname.Name().empty()) {
-			if (qname.Schema().empty()) {
-				return QualifiedName(qname.Catalog().empty() ? Identifier::SystemCatalog() : qname.Catalog(),
-				                     Identifier::DefaultSchema(), qname.Name());
-			}
-			return qname.Catalog().empty() ? qname.WithCatalog(Identifier::SystemCatalog()) : qname;
+			return ResolveQualifiedName(qname);
 		}
 		return QualifiedName(catalog.empty() ? Identifier::SystemCatalog() : catalog,
 		                     schema.empty() ? Identifier::DefaultSchema() : schema, std::move(name));
@@ -77,7 +86,7 @@ private:
 
 public:
 	template <class FUNC>
-	static void Serialize(Serializer &serializer, const FUNC &function, optional_ptr<FunctionData> bind_info) {
+	static void Serialize(Serializer &serializer, const FUNC &function, optional_ptr<const FunctionData> bind_info) {
 		D_ASSERT(!function.GetName().empty());
 		if (!serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
 			serializer.WriteProperty(500, "name", function.GetName());
@@ -90,7 +99,9 @@ public:
 		}
 
 		if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
-			serializer.WriteProperty(507, "qname", function.GetQualifiedName());
+			// Written the way it is read back, so that a function serializes to the same bytes before and after a
+			// round trip: a plan and its copy have to compare equal as common subplans
+			serializer.WriteProperty(507, "qname", ResolveQualifiedName(function.GetQualifiedName()));
 		} else {
 			serializer.WritePropertyWithDefault(505, "catalog_name", function.GetCatalogName(), Identifier());
 			serializer.WritePropertyWithDefault(506, "schema_name", function.GetSchemaName(), Identifier());
@@ -158,6 +169,38 @@ public:
 		}
 		serializer.WriteProperty(508, "positional_arguments", function.GetPositionalArgumentCount());
 		serializer.WritePropertyWithDefault(509, "named_arguments", named_arguments);
+	}
+
+	//! Reads the bind data that a plan wrote for a function DuckDB used to build in, and that now binds again on load
+	//! instead (ICU's collations and struct date_part). Returns false for any other function.
+	static bool SkipBuiltInBindData(Deserializer &deserializer, const CatalogEntry &entry,
+	                                const ScalarFunction &function) {
+		auto &signature = function.GetSignature();
+		auto return_id = signature.GetReturnType().id();
+		// a collation writes a blob from the collation schema, the legacy hexadecimal one is named icu_collate_*
+		const auto is_collation =
+		    (return_id == LogicalTypeId::BLOB && entry.ParentSchema().name == CollationFunctions::GetSchema()) ||
+		    (return_id == LogicalTypeId::VARCHAR &&
+		     StringUtil::StartsWith(function.GetName().GetIdentifierName(), "icu_collate_"));
+		if (is_collation && signature.GetParameterCount() == 1 &&
+		    signature.GetParameter(0).GetType().id() == LogicalTypeId::VARCHAR) {
+			deserializer.ReadObject(504, "function_data", [](Deserializer &obj) {
+				obj.ReadProperty<string>(100, "language");
+				obj.ReadProperty<string>(101, "country");
+				obj.ReadPropertyWithDefault<string>(102, "tag");
+			});
+			return true;
+		}
+		if ((function.GetName() == "date_part" || function.GetName() == "datepart") &&
+		    signature.GetParameterCount() == 2 && signature.GetParameter(0).GetType().id() == LogicalTypeId::LIST) {
+			deserializer.ReadObject(504, "function_data", [](Deserializer &obj) {
+				obj.ReadProperty<string>(100, "tz_setting");
+				obj.ReadProperty<string>(101, "cal_setting");
+				obj.ReadProperty<vector<DatePartSpecifier>>(102, "part_codes");
+			});
+			return true;
+		}
+		return false;
 	}
 
 	//! Plans written by versions whose binds erased the arguments they folded into their bind data record the
@@ -354,7 +397,8 @@ public:
 	//! a trailing alias there is a genuine alias, not an argument name.
 	template <class FUNCTION_SET>
 	static void RestoreNamesFromAliases(const FUNCTION_SET &functions, const vector<unique_ptr<Expression>> &children,
-	                                    idx_t &positional_count, vector<Identifier> &named_arguments) {
+	                                    const LogicalType &return_type, idx_t &positional_count,
+	                                    vector<Identifier> &named_arguments) {
 		bool takes_named = false;
 		idx_t standard_count = 0;
 		for (auto &function : functions.functions) {
@@ -368,8 +412,17 @@ public:
 		if (!takes_named || children.size() != positional_count) {
 			return;
 		}
+		// the fields of a v1.x struct_pack are its argument names, also where a rewrite dropped an argument's alias
+		if (standard_count == 0 && return_type.id() == LogicalTypeId::STRUCT &&
+		    StructType::GetChildCount(return_type) == children.size()) {
+			for (idx_t i = 0; i < children.size(); i++) {
+				named_arguments.push_back(StructType::GetChildName(return_type, i));
+			}
+			positional_count = 0;
+			return;
+		}
 		idx_t named_offset = children.size();
-		while (named_offset > standard_count && !children[named_offset - 1]->GetAlias().empty()) {
+		while (named_offset > standard_count && children[named_offset - 1]->HasAlias()) {
 			named_offset--;
 		}
 		for (idx_t i = named_offset; i < children.size(); i++) {
@@ -440,7 +493,7 @@ public:
 			const bool argument_names_serialized = positional_count != 0;
 			positional_count = arguments.size();
 			if (!argument_names_serialized) {
-				RestoreNamesFromAliases(functions, children, positional_count, named_arguments);
+				RestoreNamesFromAliases(functions, children, return_type, positional_count, named_arguments);
 			}
 		}
 
@@ -465,10 +518,15 @@ public:
 			}
 		}
 
-		// Lookup the function (and the correct overload)
-		FunctionBinder binder(context);
+		// Lookup the function (and the correct overload), binding within the decimal width the function was bound in
+		const auto decimal_width_limit = DecimalWidthLimit::FromReturnType(return_type);
+		FunctionBinder binder(context, &decimal_width_limit);
+		// The function was bound before: its arguments hold the collation keys of that bind, and a rewrite may have
+		// changed the collation their types state since. A rebind does not derive collations from them again, and
+		// the expression keeps the serialized return type
 		binder.arguments_collated = true;
-		const auto func_idx = FunctionBinder::SelectFunction(context, functions, {positional_types, keyword_types});
+		const auto func_idx = FunctionBinder::SelectFunction(context, functions, {positional_types, keyword_types},
+		                                                     false, binder.FixedDecimalWidthLimit());
 		optional_idx overload;
 		if (func_idx.IsSuccess()) {
 			overload = func_idx.GetBinding().GetOverloadIndex();
@@ -485,6 +543,14 @@ public:
 		}
 
 		const auto function = functions.GetFunctionByOffset(overload.GetIndex());
+
+		// A plan written while the function was built in holds bind data the function no longer reads: skip it and bind
+		if constexpr (std::is_same_v<FUNC, BoundScalarFunction>) {
+			if (has_serialize && !function->GetDeserializeCallback() &&
+			    SkipBuiltInBindData(deserializer, func_catalog, *function)) {
+				has_serialize = false;
+			}
+		}
 
 		// Does this function support serializing its bound data?
 		if (!has_serialize) {
@@ -503,7 +569,8 @@ public:
 				// arguments it is called with
 				std::decay_t<decltype(functions)> overload(functions.name);
 				overload.AddFunction(function);
-				auto rebind = FunctionBinder::SelectFunction(context, overload, {children, keyword_args}, true);
+				auto rebind = FunctionBinder::SelectFunction(context, overload, {children, keyword_args}, true,
+				                                             binder.FixedDecimalWidthLimit());
 				if (!rebind) {
 					rebind.GetError().Throw();
 				}

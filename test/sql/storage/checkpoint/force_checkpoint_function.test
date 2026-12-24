@@ -1,0 +1,133 @@
+# name: test/sql/storage/checkpoint/force_checkpoint_function.test
+# description: The force_checkpoint function checkpoints the current database, as FORCE CHECKPOINT does
+# group: [checkpoint]
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+foreach db first second
+
+statement ok
+ATTACH '{TEST_DIR}/force_checkpoint_function_{db}.db' AS {db};
+
+statement ok
+CREATE TABLE {db}.t AS SELECT range AS i, 0 AS n FROM range(4);
+
+query I
+SELECT wal_size = '0 bytes' FROM pragma_database_size() WHERE database_name = '{db}';
+----
+false
+
+endloop
+
+statement ok
+USE first;
+
+statement ok
+CALL force_checkpoint();
+
+query I
+SELECT wal_size = '0 bytes' FROM pragma_database_size() WHERE database_name = 'first';
+----
+true
+
+# A prepared call follows the current database.
+statement ok
+PREPARE f AS SELECT * FROM force_checkpoint();
+
+statement ok
+EXECUTE f;
+
+statement ok
+USE second;
+
+statement ok
+EXECUTE f;
+
+query I
+SELECT wal_size = '0 bytes' FROM pragma_database_size() WHERE database_name = 'second';
+----
+true
+
+# The call does not start the transaction of the block on the database.
+statement ok
+BEGIN;
+
+statement ok
+CREATE TEMP TABLE temp_table AS SELECT 42 AS i;
+
+statement ok
+CALL force_checkpoint();
+
+query I
+SELECT count(*) FROM t;
+----
+4
+
+statement error
+CALL force_checkpoint();
+----
+the current transaction has been started for this database
+
+statement ok
+ROLLBACK;
+
+# A statement that uses the database itself cannot wait for others.
+statement error
+SELECT * FROM t, force_checkpoint();
+----
+the current transaction has been started for this database
+
+statement error
+SELECT * FROM force_checkpoint(), t;
+----
+the current transaction has been started for this database
+
+statement error
+INSERT INTO t SELECT 4, 0 FROM force_checkpoint();
+----
+the current transaction has been started for this database
+
+# A macro with this name needs its schema, unless it comes from a WITH clause.
+statement ok
+CREATE MACRO force_checkpoint() AS TABLE SELECT 42 AS i;
+
+query I
+SELECT * FROM second.force_checkpoint();
+----
+42
+
+query I
+SELECT * FROM force_checkpoint();
+----
+
+query I
+WITH MACRO force_checkpoint() AS TABLE SELECT 43 AS i
+SELECT * FROM force_checkpoint();
+----
+43
+
+# The call waits for the updates of other connections.
+concurrentloop i 0 4
+
+loop j 0 20
+
+onlyif i=0
+statement ok
+USE second; CALL force_checkpoint();
+
+skipif i=0
+statement ok
+UPDATE second.t SET n = n + 1 WHERE i = {i};
+
+endloop
+
+endloop
+
+query II
+SELECT i, n FROM second.t ORDER BY i;
+----
+0	0
+1	20
+2	20
+3	20

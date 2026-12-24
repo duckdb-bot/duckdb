@@ -72,3 +72,37 @@ query I
 SELECT count(*) FROM t;
 ----
 130002
+
+# commits that wait for the failed one do not follow it into the WAL, so a restart finds its key once
+statement ok
+CREATE TABLE k (id INTEGER PRIMARY KEY, thread INTEGER);
+
+loop round 0 5
+
+statement ok
+SET debug_checkpoint_abort='after_wal_flush';
+
+concurrentloop threadid 0 16
+
+statement maybe
+INSERT INTO k VALUES ({round}, {threadid});
+----
+
+endloop
+
+statement error
+SELECT count(*) FROM k;
+----
+has been invalidated
+
+restart
+
+statement ok
+SET debug_checkpoint_abort='none';
+
+query I
+SELECT count(*) - {round} FROM k;
+----
+1
+
+endloop

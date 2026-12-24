@@ -71,6 +71,12 @@
         "test/sql/attach/attach_to_external_resource.test",
         "test/sql/attach/external_resource_logging.test"
       ]
+    },
+    {
+      "reason": "An explained statement returns its plan, which a memory limit of 50 KB has no block for",
+      "paths": [
+        "test/sql/parser/peg_memory_limit_recovery.test"
+      ]
     }
   ]
 }

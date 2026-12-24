@@ -73,7 +73,7 @@ unique_ptr<MergeIntoOperator> PlanMergeIntoAction(ClientContext &context, Logica
 		                                          /*capture_old_rows=*/false, /*old_row_columns=*/vector<idx_t>());
 		auto &cast_update = result->op->Cast<PhysicalUpdate>();
 		cast_update.update_is_del_and_insert = action.update_is_del_and_insert;
-		cast_update.returning_only_column_count = action.returning_only_column_count;
+		cast_update.SplitReturningOnlyColumns(action.returning_only_column_count);
 		result->op->children.push_back(action_input);
 		break;
 	}

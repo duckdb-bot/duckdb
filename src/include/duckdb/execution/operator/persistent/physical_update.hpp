@@ -30,13 +30,15 @@ public:
 
 	DuckTableEntry &tableref;
 	DataTable &table;
+	//! The written columns and their new values
 	vector<PhysicalIndex> columns;
 	vector<unique_ptr<Expression>> expressions;
+	//! The columns that an in-place update only reads for the returned rows, and their values
+	vector<PhysicalIndex> returning_only_columns;
+	vector<unique_ptr<Expression>> returning_only_expressions;
 	vector<unique_ptr<Expression>> bound_defaults;
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
 	bool update_is_del_and_insert;
-	//! The number of trailing columns only read for the returned rows, which an in-place update does not write
-	idx_t returning_only_column_count = 0;
 	//! If the returning statement is present, or transition tables are captured, return the whole chunk
 	bool return_chunk;
 	//! If set, also emit the pre-update (OLD) row image after the NEW image
@@ -45,6 +47,9 @@ public:
 	vector<idx_t> old_row_columns;
 
 public:
+	//! Moves the trailing columns that are only read for the returned rows out of the written columns
+	void SplitReturningOnlyColumns(idx_t returning_only_column_count);
+
 	InsertionOrderPreservingMap<string> ParamsToString() const override;
 
 public:

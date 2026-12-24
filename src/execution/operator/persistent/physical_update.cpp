@@ -34,25 +34,32 @@ PhysicalUpdate::PhysicalUpdate(PhysicalPlan &physical_plan, vector<LogicalType> 
       return_chunk(return_chunk), capture_old_rows(capture_old_rows), old_row_columns(std::move(old_row_columns)) {
 }
 
+void PhysicalUpdate::SplitReturningOnlyColumns(idx_t returning_only_column_count) {
+	returning_only_columns.reserve(returning_only_column_count);
+	returning_only_expressions.reserve(returning_only_column_count);
+	for (idx_t i = 0; i < returning_only_column_count; i++) {
+		returning_only_columns.push_back(columns.back());
+		returning_only_expressions.push_back(std::move(expressions.back()));
+		columns.pop_back();
+		expressions.pop_back();
+	}
+}
+
 //===--------------------------------------------------------------------===//
 // Sink
 //===--------------------------------------------------------------------===//
 class UpdateGlobalState : public GlobalSinkState {
 public:
 	explicit UpdateGlobalState(ClientContext &context, const vector<LogicalType> &return_types,
-	                           bool update_is_del_and_insert, const vector<PhysicalIndex> &columns,
-	                           const vector<unique_ptr<Expression>> &expressions, idx_t returning_only_column_count)
+	                           bool update_is_del_and_insert, const vector<unique_ptr<Expression>> &expressions)
 	    : updated_count(0), return_collection(context, return_types) {
 		if (update_is_del_and_insert) {
 			updated_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
 			return;
 		}
-		// the trailing columns only read for RETURNING keep their values, so they are not written
-		auto written_column_count = columns.size() - returning_only_column_count;
-		written_columns.assign(columns.begin(), columns.begin() + NumericCast<int64_t>(written_column_count));
 		// in-place updates are staged (followed by their row ids) and applied sorted by row id
-		for (idx_t i = 0; i < written_column_count; i++) {
-			staged_types.push_back(expressions[i]->GetReturnType());
+		for (auto &expr : expressions) {
+			staged_types.push_back(expr->GetReturnType());
 		}
 		staged_types.push_back(LogicalType::ROW_TYPE);
 		vector<BoundOrderByNode> orders;
@@ -75,9 +82,7 @@ public:
 	atomic<idx_t> updated_count;
 	unique_ptr<RowIdDeduplicator> updated_rows;
 	ColumnDataCollection return_collection;
-	//! The columns an in-place update writes, leaving out those only read for RETURNING
-	vector<PhysicalIndex> written_columns;
-	//! The types of the staged in-place updates: the written columns followed by the row ids
+	//! The types of the staged in-place updates: the updated columns followed by the row ids
 	vector<LogicalType> staged_types;
 	//! Sorts the staged in-place updates of each thread by row id
 	unique_ptr<Sort> staged_sort;
@@ -89,8 +94,7 @@ class UpdateLocalState : public LocalSinkState {
 public:
 	UpdateLocalState(ClientContext &context, DataTable &table, const vector<unique_ptr<Expression>> &expressions,
 	                 const vector<LogicalType> &table_types, const vector<unique_ptr<Expression>> &bound_defaults,
-	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool capture_old_rows,
-	                 idx_t returning_only_column_count)
+	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool capture_old_rows)
 	    : table_types(table_types), bound_constraints(bound_constraints) {
 		// Only DEFAULT columns are computed into the update chunk, all other columns reference the input.
 		auto &allocator = Allocator::Get(context);
@@ -110,13 +114,6 @@ public:
 			default_executor = make_uniq<ExpressionExecutor>(context, bound_defaults);
 		}
 
-		// The written chunk leaves out the trailing columns that are only read for RETURNING.
-		if (returning_only_column_count > 0) {
-			auto written_column_count = update_types.size() - returning_only_column_count;
-			written_chunk.InitializeEmpty(vector<LogicalType>(
-			    update_types.begin(), update_types.begin() + NumericCast<int64_t>(written_column_count)));
-		}
-
 		// The mock chunk only references other vectors.
 		mock_chunk.InitializeEmpty(table_types);
 
@@ -130,7 +127,6 @@ public:
 
 	vector<LogicalType> table_types;
 	DataChunk update_chunk;
-	DataChunk written_chunk;
 	DataChunk mock_chunk;
 	DataChunk combined_chunk;
 	unique_ptr<ExpressionExecutor> default_executor;
@@ -218,26 +214,20 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 			for (idx_t i = 0; i < columns.size(); i++) {
 				mock_chunk.data[columns[i].index].Reference(update_chunk.data[i]);
 			}
-			mock_chunk.CheckCardinality(update_chunk.size());
-		}
-		if (returning_only_column_count == 0) {
-			StageUpdates(context, g_state, l_state, update_chunk, row_ids, input.interrupt_state);
-		} else {
-			// the columns only read for RETURNING keep their values, so they are not written
-			auto &written_chunk = l_state.written_chunk;
-			for (idx_t i = 0; i < written_chunk.ColumnCount(); i++) {
-				written_chunk.data[i].Reference(update_chunk.data[i]);
+			for (idx_t i = 0; i < returning_only_columns.size(); i++) {
+				auto &binding = returning_only_expressions[i]->Cast<BoundReferenceExpression>();
+				mock_chunk.data[returning_only_columns[i].index].Reference(chunk.data[binding.Index()]);
 			}
-			written_chunk.CheckCardinality(update_chunk.size());
-			StageUpdates(context, g_state, l_state, written_chunk, row_ids, input.interrupt_state);
+			mock_chunk.CheckCardinality(chunk.size());
 		}
+		StageUpdates(context, g_state, l_state, update_chunk, row_ids, input.interrupt_state);
 
 		if (return_chunk) {
 			lock_guard<mutex> glock(g_state.lock);
 			if (capture_old_rows) {
 				// In-place update: every input row is affected, so no selection vector is needed.
 				AppendReturnRows(g_state.return_collection, l_state.combined_chunk, mock_chunk, chunk,
-				                 mock_chunk.ColumnCount(), old_row_columns, update_chunk.size(), nullptr);
+				                 mock_chunk.ColumnCount(), old_row_columns, chunk.size(), nullptr);
 			} else {
 				g_state.return_collection.Append(mock_chunk);
 			}
@@ -295,13 +285,12 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 }
 
 unique_ptr<GlobalSinkState> PhysicalUpdate::GetGlobalSinkState(ClientContext &context) const {
-	return make_uniq<UpdateGlobalState>(context, GetTypes(), update_is_del_and_insert, columns, expressions,
-	                                    returning_only_column_count);
+	return make_uniq<UpdateGlobalState>(context, GetTypes(), update_is_del_and_insert, expressions);
 }
 
 unique_ptr<LocalSinkState> PhysicalUpdate::GetLocalSinkState(ExecutionContext &context) const {
 	return make_uniq<UpdateLocalState>(context.client, table, expressions, table.GetTypes(), bound_defaults,
-	                                   bound_constraints, capture_old_rows, returning_only_column_count);
+	                                   bound_constraints, capture_old_rows);
 }
 
 static bool RowIdsAreSorted(Vector &row_ids, idx_t count) {
@@ -321,7 +310,7 @@ void PhysicalUpdate::StageUpdates(ExecutionContext &context, GlobalSinkState &gs
 	if (l_state.staged_count == 0 && RowIdsAreSorted(row_ids, updates.size())) {
 		// already clustered (e.g. updates driven by a scan of the table) - staging would not help
 		auto &update_state = l_state.GetUpdateState(table, tableref, context.client);
-		table.Update(update_state, context.client, tableref, row_ids, g_state.written_columns, updates);
+		table.Update(update_state, context.client, tableref, row_ids, columns, updates);
 		return;
 	}
 	auto &sort = *g_state.staged_sort;
@@ -386,8 +375,7 @@ void PhysicalUpdate::FlushStagedUpdates(ExecutionContext &context, GlobalSinkSta
 				sorted_updates.data[c].Reference(sorted_chunk.data[c]);
 			}
 			sorted_updates.CheckCardinality(sorted_chunk.size());
-			table.Update(update_state, context.client, tableref, sorted_chunk.data.back(), g_state.written_columns,
-			             sorted_updates);
+			table.Update(update_state, context.client, tableref, sorted_chunk.data.back(), columns, sorted_updates);
 		}
 		if (result == SourceResultType::FINISHED) {
 			break;

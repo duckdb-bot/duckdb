@@ -1,0 +1,27 @@
+# name: test/optimizer/date_conversion_rewrites.test
+# description: Comparisons keep date_trunc inside TRY when its DATE to TIMESTAMP conversion can fail (duckdblabs/bot-issue-tracker#696)
+# group: [optimizer]
+
+statement ok
+CREATE TABLE dates(d DATE);
+
+# DATE '500000-01-01' is outside the TIMESTAMP range, so date_trunc fails for it
+statement ok
+INSERT INTO dates VALUES (DATE '500000-01-01'), (DATE '2020-01-01'), (NULL);
+
+query IIII
+SELECT TRY(date_trunc('day', d) = TIMESTAMP '2020-01-01 00:00:00'),
+	TRY(date_trunc('day', d) = TIMESTAMP '2020-01-01 12:00:00'),
+	TRY(date_trunc('hour', d) = TIMESTAMP '2020-01-01 00:30:00'),
+	has_error(date_trunc('day', d) = TIMESTAMP '2020-01-01 00:00:00')
+FROM dates ORDER BY d;
+----
+true	false	false	false
+NULL	NULL	NULL	true
+NULL	NULL	NULL	false
+
+# outside TRY it is still rewritten
+query II
+EXPLAIN SELECT date_trunc('day', d) = TIMESTAMP '2020-01-01 12:00:00' FROM dates;
+----
+physical_plan	<!REGEX>:.*date_trunc.*

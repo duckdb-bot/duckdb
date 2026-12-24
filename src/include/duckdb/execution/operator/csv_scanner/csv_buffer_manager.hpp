@@ -31,9 +31,11 @@ enum class CSVBufferResidency : uint8_t {
 struct CSVBufferEnd {
 	//! The last byte, 0 when there are no bytes
 	char last_byte = '\0';
-	//! The state the bytes leave the state machine in, the state of their last escapes read from an unquoted value
-	//! when not exact
+	//! The state the bytes leave the state machine in, the state of their last escapes or separators read from an
+	//! unquoted value when not exact
 	CSVState state = CSVState::STANDARD;
+	//! Where the last line can end in a comment, the state of its other reading, INVALID when that has an error
+	CSVState other_state = CSVState::NOT_SET;
 	//! Whether the state was read from the scan start, on from an exact end, or without quotes from a line break,
 	//! so that the bytes behind it read on from it
 	bool exact = false;
@@ -152,6 +154,9 @@ protected:
 	void ReadBufferEndsUpTo(idx_t buffer_idx, bool through_inexact);
 	//! The end of a buffer when it was read, after a read in flight
 	bool LookupBufferEnd(idx_t buffer_idx, CSVBufferEnd &buffer_end);
+	//! Set the state behind the separators at the end of the bytes, and the other state of a line with a comment
+	static void ReadSeparators(const char *bytes, idx_t size, const CSVStateMachine &state_machine,
+	                           CSVBufferEnd &buffer_end);
 	//! The range starts inside a buffer
 	idx_t RangeStatesPerBuffer() const;
 	//! The cached buffers

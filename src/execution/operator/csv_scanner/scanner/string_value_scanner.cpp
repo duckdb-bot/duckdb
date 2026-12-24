@@ -2281,6 +2281,18 @@ bool StringValueScanner::FirstValueEndsOnQuote(CSVIterator iterator) const {
 	return false;
 }
 
+bool StringValueScanner::IsBrokenRow(CSVState start_state) const {
+	CSVStates current_state;
+	current_state.Initialize(start_state);
+	for (idx_t pos = iterator.pos.buffer_pos; pos < iterator.GetEndPos() && !current_state.IsInvalid(); pos++) {
+		state_machine_strict->Transition(current_state, buffer_handle_ptr[pos]);
+		if (current_state.IsCurrentNewRow()) {
+			return false;
+		}
+	}
+	return current_state.IsInvalid();
+}
+
 bool StringValueScanner::SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator,
                                         bool &quoted, bool exact) const {
 	CSVStates current_state;
@@ -2478,6 +2490,11 @@ CSVState StringValueScanner::StartStateBehind(const CSVBufferEnd &before_start) 
 			return before_start.state;
 		}
 	}
+	if (!leading_line_feed &&
+	    (before_start.state == CSVState::RECORD_SEPARATOR || before_start.state == CSVState::CARRIAGE_RETURN)) {
+		// a quote behind a line break opens a value
+		return CSVState::RECORD_SEPARATOR;
+	}
 	// the state those bytes leave an unquoted value in
 	CSVState before;
 	switch (before_start.state) {
@@ -2534,9 +2551,14 @@ void StringValueScanner::SetStart() {
 	CSVBufferEnd before_start;
 	if (iterator.pos.buffer_pos < cur_buffer_handle->actual_size && BytesBeforeStart(before_start)) {
 		exact_start = before_start.exact;
+		if (before_start.other_state == CSVState::COMMENT ||
+		    (before_start.other_state != CSVState::NOT_SET && IsBrokenRow(before_start.other_state))) {
+			// the line in front of the start has no reading without the comment
+			before_start.state = CSVState::COMMENT;
+		}
 		unquoted_start = StartStateBehind(before_start);
 	}
-	// At this point we have 3 options:
+	// At this point we have 4 options
 	// 1. We are at the start of a valid line
 	ValidRowInfo best_row = TryRow(unquoted_start, iterator.pos.buffer_pos, iterator.GetEndPos(), exact_start);
 	// 2. We are in the middle of a quoted value, a search from an exact state needs no guess
@@ -2569,6 +2591,15 @@ void StringValueScanner::SetStart() {
 			}
 		}
 	}
+	// 4. We are at a value with an error, its quote is text to the search
+	if (!best_row.is_valid && !exact_start && unquoted_start != CSVState::STANDARD_NEWLINE &&
+	    IsBrokenRow(unquoted_start)) {
+		unquoted_start = CSVState::STANDARD_NEWLINE;
+		auto text_row = TryRow(unquoted_start, iterator.pos.buffer_pos, iterator.GetEndPos());
+		if (text_row.is_valid) {
+			best_row = text_row;
+		}
+	}
 	if (!best_row.is_valid) {
 		bool is_this_the_end =
 		    best_row.start_pos >= cur_buffer_handle->actual_size && cur_buffer_handle->is_last_buffer;
@@ -2590,7 +2621,7 @@ void StringValueScanner::SetStart() {
 		}
 	}
 
-	// 4. We have an error, if we have an error, we let life go on, the scanner will either ignore it
+	// 5. We have an error, if we have an error, we let life go on, the scanner will either ignore it
 	// or throw.
 	result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, result.buffer_size};
 	start_pos = iterator.GetGlobalCurrentPos();

@@ -1,0 +1,122 @@
+# name: test/sql/aggregate/aggregate_state_export/aggregate_state_null.test
+# description: NULL and parameters take the type of the aggregate state beside them
+# group: [aggregate_state_export]
+
+statement ok
+CREATE TEMPORARY TABLE states AS
+SELECT i, min(i) EXPORT_STATE AS lowest, avg(i) EXPORT_STATE AS average, list(i) EXPORT_STATE AS items, string_agg(i::VARCHAR, ',') EXPORT_STATE AS text
+FROM range(3) t(i)
+GROUP BY i;
+
+query IIIII
+SELECT i, finalize(CASE WHEN i > 0 THEN lowest END), finalize(CASE WHEN i > 0 THEN average END),
+	finalize(CASE WHEN i > 0 THEN items END), finalize(CASE WHEN i > 0 THEN text END)
+FROM states
+ORDER BY i;
+----
+0	NULL	NULL	NULL	NULL
+1	1	1.0	[1]	1
+2	2	2.0	[2]	2
+
+query IIIII
+SELECT i, finalize(coalesce(NULL, lowest)), finalize(coalesce(average, NULL)), finalize(if(i = 1, items, NULL)), finalize(nullif(text, text))
+FROM states
+ORDER BY i;
+----
+0	0	0.0	NULL	NULL
+1	1	1.0	[1]	NULL
+2	2	2.0	NULL	NULL
+
+query IIII
+SELECT i, finalize(greatest(lowest, NULL)), lowest < NULL, lowest BETWEEN NULL AND lowest
+FROM states
+ORDER BY i;
+----
+0	0	NULL	NULL
+1	1	NULL	NULL
+2	2	NULL	NULL
+
+query II
+SELECT k, finalize(st) FROM (VALUES (1, (SELECT lowest FROM states WHERE i = 2)), (2, NULL)) t(k, st) ORDER BY k;
+----
+1	2
+2	NULL
+
+query IIII
+SELECT finalize(l[1][1]), l[2][1] IS NULL, finalize(s[1].a), s[2].a IS NULL
+FROM (SELECT [[lowest], [NULL]] AS l, [{'a': lowest}, {'a': NULL}] AS s FROM states WHERE i = 2);
+----
+2	true	2	true
+
+query II
+SELECT finalize(combine_aggr(CASE WHEN i > 0 THEN lowest END)), finalize(combine_aggr(if(i < 2, average, NULL))) FROM states;
+----
+1	0.5
+
+# the type is that of the state, so the result can be stored and combined
+
+statement ok
+UPDATE states SET lowest = CASE WHEN i > 0 THEN lowest END;
+
+statement ok
+INSERT INTO states (i, lowest) SELECT 3, coalesce(NULL, min(i) EXPORT_STATE) FROM range(5, 8) t(i);
+
+query II
+SELECT i, finalize(lowest) FROM states ORDER BY i;
+----
+0	NULL
+1	1
+2	2
+3	5
+
+# parameters
+
+statement ok
+PREPARE state_case AS SELECT i, finalize(CASE WHEN i > 1 THEN lowest ELSE ? END), finalize(if(i > 1, average, ?)) FROM states ORDER BY i;
+
+query III
+EXECUTE state_case(NULL, NULL);
+----
+0	NULL	NULL
+1	NULL	NULL
+2	2	2.0
+3	5	NULL
+
+statement ok
+PREPARE state_coalesce AS SELECT i, finalize(coalesce(lowest, ?)), finalize(ifnull(?, items)), finalize(greatest(text, ?)) FROM states ORDER BY i;
+
+query IIII
+EXECUTE state_coalesce(NULL, NULL, NULL);
+----
+0	NULL	[0]	0
+1	1	[1]	1
+2	2	[2]	2
+3	5	NULL	NULL
+
+statement ok
+PREPARE state_comparison AS SELECT i, lowest < ?, lowest BETWEEN ? AND lowest, lowest IN (?, lowest) FROM states ORDER BY i;
+
+query IIII
+EXECUTE state_comparison(NULL, NULL, NULL);
+----
+0	NULL	NULL	NULL
+1	NULL	NULL	true
+2	NULL	NULL	true
+3	NULL	NULL	true
+
+# a plain value does not become a state, not even a NULL that has a type
+
+statement error
+SELECT finalize(coalesce(lowest, 5)) FROM states;
+----
+Cannot mix values of type AGGREGATE_STATE and INTEGER_LITERAL in COALESCE operator
+
+statement error
+SELECT finalize(CASE WHEN i > 0 THEN lowest ELSE NULL::BIGINT END) FROM states;
+----
+Cannot mix values of type BIGINT and AGGREGATE_STATE in CASE expression
+
+statement error
+EXECUTE state_case(5, NULL);
+----
+Cannot mix values of type INTEGER_LITERAL and AGGREGATE_STATE in CASE expression

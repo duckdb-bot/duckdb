@@ -1,0 +1,91 @@
+# name: test/sql/function/list/lambdas/table_function_lambda_field.test
+# description: A field of a lambda parameter in an argument of a table function and in COLUMNS reads the parameter
+# group: [lambdas]
+
+statement ok
+COPY (SELECT 1 AS v) TO '{TEST_DIR}/lambda_field_right.csv';
+
+# the field of the parameter is the file name
+query I
+SELECT v FROM read_csv(list_transform([{'a': '{TEST_DIR}/lambda_field_right.csv'}], lambda x: x.a));
+----
+1
+
+# a nested field
+query I
+SELECT v FROM read_csv(list_transform([{'a': {'b': '{TEST_DIR}/lambda_field_right.csv'}}], lambda x: x.a.b));
+----
+1
+
+# a field of the parameter of an outer lambda
+query I
+SELECT v
+FROM read_csv(list_transform([{'a': '{TEST_DIR}/lambda_field_right.csv'}], lambda x: list_transform([1], lambda y: x.a)[1]));
+----
+1
+
+# a field that the parameter does not have is an error and not a file name
+statement error
+SELECT v FROM read_csv(list_transform([{'b': 'no_such_file.csv'}], lambda x: x.a));
+----
+<REGEX>:Binder Error.*Could not find key "a" in struct.*
+
+# a COLUMNS expression
+query I
+SELECT COLUMNS(lambda c: list_transform([{'a': true}], lambda x: x.a)[1]) FROM (SELECT 1 AS a);
+----
+1
+
+# a nested field that is compared with the name of the column
+query I
+SELECT COLUMNS(lambda c: list_transform([{'n': {'m': 'b'}}], lambda x: x.n.m = c)[1]) FROM (SELECT 1 AS a, 2 AS b, 3 AS c);
+----
+2
+
+# a column of a table of the query is not a field of a lambda parameter with the name of the table
+statement ok
+CREATE TABLE generated_a (i INTEGER, a BOOLEAN GENERATED ALWAYS AS (true));
+
+statement ok
+INSERT INTO generated_a (i) VALUES (1);
+
+statement error
+SELECT COLUMNS(lambda x: x.a) FROM generated_a x;
+----
+COLUMNS expression can only contain lambda parameters
+
+statement error
+SELECT COLUMNS(lambda x: x.i = 1) FROM generated_a x;
+----
+COLUMNS expression can only contain lambda parameters
+
+# neither is a column of two tables that have the name of the lambda parameter
+statement ok
+CREATE SCHEMA lambda_field_s1;
+
+statement ok
+CREATE SCHEMA lambda_field_s2;
+
+statement ok
+CREATE TABLE lambda_field_s1.x (i INTEGER, j INTEGER);
+
+statement ok
+CREATE TABLE lambda_field_s2.x (i INTEGER, k INTEGER);
+
+statement error
+SELECT COLUMNS(lambda x: x.i = 1) FROM lambda_field_s1.x, lambda_field_s2.x;
+----
+COLUMNS expression can only contain lambda parameters
+
+# a field that neither table has is read from the parameter of the inner lambda
+statement ok
+INSERT INTO lambda_field_s1.x VALUES (1, 2);
+
+statement ok
+INSERT INTO lambda_field_s2.x VALUES (3, 4);
+
+query I
+SELECT COLUMNS(lambda c: list_transform([{'q': c}], lambda x: x.q)[1] = 'j')
+FROM lambda_field_s1.x, lambda_field_s2.x;
+----
+2

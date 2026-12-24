@@ -67,17 +67,17 @@ SELECT i FROM old.t ORDER BY i
 statement error
 CREATE TABLE IF NOT EXISTS old.t2(i INTEGER DEFAULT (1::DECIMAL(50,0))::INTEGER);
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE OR REPLACE TABLE old.t(i INTEGER DEFAULT (1::DECIMAL(50,0))::INTEGER);
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE TABLE old.t3(i INTEGER CHECK ((i::DECIMAL(50,0))::INTEGER > 0));
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 query I
 SELECT i FROM old.t ORDER BY i

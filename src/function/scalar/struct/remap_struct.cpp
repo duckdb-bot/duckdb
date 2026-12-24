@@ -654,6 +654,12 @@ identifier_map_t<RemapEntry> GetRemapEntries(const vector<LogicalType> &types, c
 
 void RemapStructResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	auto &bound_function = input.GetBoundFunction();
+	for (idx_t arg_idx = 2; arg_idx < 4; arg_idx++) {
+		// the result depends on the values of the mapping and of the defaults
+		if (BindFunctionInput::IsUnresolvedArgument(input.GetArgument(arg_idx))) {
+			throw ParameterNotResolvedException();
+		}
+	}
 	auto types = input.GetArgumentTypes();
 	VerifyRemapArgumentTypes(types);
 	auto remap_map = GetRemapEntries(types, input.GetConstant(2), input.GetArgument(3).IsFoldable());

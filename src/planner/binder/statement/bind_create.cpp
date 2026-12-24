@@ -661,6 +661,9 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 		ErrorData error;
 		if (info.type == CatalogType::MACRO_ENTRY) {
 			BoundSelectNode sel_node;
+			// only the parameters of the macro are columns without a table index
+			sel_node.aggregate_index = GenerateTableIndex();
+			sel_node.window_index = GenerateTableIndex();
 			SelectBinder binder(*this, context, sel_node);
 			if (should_create_dependencies) {
 				binder.SetCatalogLookupCallback(binder_callback);

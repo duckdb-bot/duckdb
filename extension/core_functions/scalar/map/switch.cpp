@@ -43,6 +43,9 @@ unique_ptr<FunctionData> SwitchBindReturnType(BindScalarFunctionInput &input) {
 	// the cases are a constant MAP - usually folded to a constant by the function binder already, otherwise a
 	// foldable expression (including the cast to the argument type of the function) that is evaluated here
 	auto &cases = *arguments[map_index];
+	if (BindFunctionInput::IsUnresolvedArgument(cases)) {
+		throw ParameterNotResolvedException();
+	}
 	if (!cases.IsFoldable()) {
 		throw BinderException("SWITCH expected a constant map for the cases");
 	}

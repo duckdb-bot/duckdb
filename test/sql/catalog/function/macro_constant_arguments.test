@@ -1,0 +1,173 @@
+# name: test/sql/catalog/function/macro_constant_arguments.test
+# description: A macro parameter can be an argument that has to be a constant, with and without a type
+# group: [function]
+
+statement ok
+CREATE TABLE t AS SELECT range AS i, range::VARCHAR AS s, '%Y' AS format FROM range(3);
+
+statement ok
+CREATE TEMP MACRO format_date(d DATE, format VARCHAR) AS strftime(d, format);
+
+query I
+SELECT format_date(DATE '2020-01-02', '%Y/%m');
+----
+2020/01
+
+# whether the argument is a constant is checked when the macro is called
+
+statement error
+SELECT format_date(DATE '2020-01-02', format) FROM t;
+----
+must be a constant expression
+
+statement ok
+PREPARE prepared_format AS SELECT format_date(DATE '2020-01-02', ?);
+
+query I
+EXECUTE prepared_format('%d');
+----
+02
+
+statement ok
+CREATE TEMP MACRO nested_format(format VARCHAR) AS format_date(DATE '2020-01-02', format);
+
+query I
+SELECT nested_format('%m');
+----
+01
+
+# aggregates and table macros
+
+statement ok
+CREATE TEMP MACRO aggregates(separator VARCHAR, q DOUBLE, points INTEGER) AS TABLE
+SELECT string_agg(s, separator ORDER BY i), quantile_cont(i, q), len(lttb(i, i, points)) FROM t;
+
+query III
+FROM aggregates('-', 0.5, 2);
+----
+0-1-2	1.0	2
+
+# functions whose result type depends on the argument
+
+statement ok
+CREATE TEMP MACRO field(name VARCHAR) AS struct_extract({'a': 1, 'b': 'x'}, name);
+
+query II
+SELECT field('a') + 1, field('b');
+----
+2	x
+
+statement ok
+CREATE TEMP MACRO decimal_type(width INTEGER) AS make_type('DECIMAL', width, 2);
+
+query I
+SELECT decimal_type(7);
+----
+DECIMAL(7,2)
+
+statement ok
+CREATE TEMP MACRO list_functions(direction VARCHAR, aggregate VARCHAR, n BIGINT) AS
+{'sorted': list_sort([1, 3, 2], direction), 'aggregated': list_aggr([1, 3, 2], aggregate), 'largest': list_aggr([1, 3, 2], 'max', n)};
+
+query I
+SELECT list_functions('DESC', 'sum', 2);
+----
+{'sorted': [3, 2, 1], 'aggregated': 6, 'largest': [3, 2]}
+
+statement ok
+CREATE TEMP MACRO cases(i INTEGER, first_case INTEGER) AS switch(i, MAP {1: first_case, 2: 7}, 8);
+
+query III
+SELECT cases(1, 5), cases(2, 5), cases(3, 5);
+----
+5	7	8
+
+statement ok
+CREATE TEMP MACRO named_groups(pattern VARCHAR) AS
+{'first': regexp_extract('a1b2', pattern, ['letter', 'digit']), 'all': regexp_extract_all('a1b2', pattern, ['letter', 'digit'])};
+
+query I
+SELECT named_groups('([a-z])([0-9])');
+----
+{'first': {'letter': a, 'digit': 1}, 'all': [{'letter': a, 'digit': 1}, {'letter': b, 'digit': 2}]}
+
+statement ok
+CREATE TEMP MACRO remapped(mapping, defaults) AS
+remap_struct({'a': 1}, NULL::STRUCT(x INTEGER, y INTEGER), mapping, defaults);
+
+query I
+SELECT remapped({'x': 'a'}, {'y': 2});
+----
+{'x': 1, 'y': 2}
+
+statement ok
+CREATE TEMP MACRO encoded(encoding) AS encode('a', encoding);
+
+query I
+SELECT encoded('utf-8');
+----
+a
+
+statement ok
+CREATE TEMP MACRO encoded_with_type(encoding VARCHAR) AS encode('a', encoding);
+
+query I
+SELECT encoded_with_type('utf-8');
+----
+a
+
+statement ok
+CREATE TEMP MACRO average(state, aggregate) AS finalize(to_aggregate_state(state, aggregate, ['DOUBLE']));
+
+query I
+SELECT average({'count': 3, 'value': 6}, 'avg');
+----
+2.0
+
+statement ok
+CREATE TEMP MACRO average_with_types(aggregate VARCHAR, argument_type VARCHAR) AS
+finalize(to_aggregate_state({'count': 3, 'value': 6}, aggregate, [argument_type]));
+
+query I
+SELECT average_with_types('avg', 'DOUBLE');
+----
+2.0
+
+# the parameter can be a part of the argument
+
+statement ok
+CREATE TEMP MACRO parts(part, q) AS TABLE
+SELECT strftime(DATE '2020-01-02', coalesce(part, '%Y')), strftime(DATE '2020-01-02', '-%' || part),
+	strftime(DATE '2020-01-02', CASE WHEN part = 'm' THEN '%d' ELSE '%m' END), (SELECT quantile_cont(i, [q, 0.5]) FROM t);
+
+query IIII
+FROM parts('m', 0.25);
+----
+m	-01	02	[0.5, 1.0]
+
+statement ok
+CREATE TEMP MACRO parts_with_type(part VARCHAR, q DOUBLE) AS TABLE
+SELECT strftime(DATE '2020-01-02', coalesce(part, '%Y')), strftime(DATE '2020-01-02', '-%' || part),
+	strftime(DATE '2020-01-02', CASE WHEN part = 'm' THEN '%d' ELSE '%m' END), (SELECT quantile_cont(i, [q, 0.5]) FROM t);
+
+query IIII
+FROM parts_with_type('m', 0.25);
+----
+m	-01	02	[0.5, 1.0]
+
+# an argument without a parameter is still checked when the macro is created
+
+statement error
+CREATE TEMP MACRO column_format(d DATE) AS (SELECT strftime(d, format) FROM t);
+----
+must be a constant expression
+
+statement error
+CREATE TEMP MACRO aggregate_format(d DATE) AS strftime(d, max('%Y'));
+----
+must be a constant expression
+
+statement error
+CREATE TEMP MACRO window_format(d DATE) AS strftime(d, first_value('%Y') OVER ());
+----
+must be a constant expression

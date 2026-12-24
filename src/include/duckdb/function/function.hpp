@@ -763,6 +763,9 @@ public:
 	//! caller wrote for "**kwargs", and an empty name for "*args"
 	DUCKDB_API const Identifier &GetArgumentName(idx_t arg_idx) const;
 
+	//! Whether the value of an argument is not known yet, since it is or contains a parameter of a prepared statement
+	//! or of a macro that is being created
+	DUCKDB_API static bool IsUnresolvedArgument(const Expression &expr);
 	//! Get the constant value of an argument.
 	//! Throws ParameterNotResolvedException if unresolved, and BinderException for non-constant arguments.
 	//! When 'accept_null' is false, also throws if the (constant) value is NULL.

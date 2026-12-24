@@ -211,6 +211,23 @@ public:
 		}
 	}
 
+	//! Such a bind could also change the type of an argument it kept and cast the child to it, as approx_quantile did
+	//! for DECIMAL. The pre-erase list has the type before that cast, and rebinding against it picks the overload for
+	//! that type, so the child goes back without the cast. A cast in the query itself has the pre-erase type already
+	static void RemoveCastsOfErasingBind(const vector<LogicalType> &arguments,
+	                                     vector<unique_ptr<Expression>> &children) {
+		for (idx_t i = 0; i < children.size() && i < arguments.size(); i++) {
+			auto &child = children[i];
+			if (child->GetReturnType() == arguments[i] || !BoundCastExpression::IsCast(*child)) {
+				continue;
+			}
+			auto &cast_child = BoundCastExpression::ChildMutable(child->Cast<BoundFunctionExpression>());
+			if (cast_child->GetReturnType() == arguments[i]) {
+				child = std::move(cast_child);
+			}
+		}
+	}
+
 	//! Selects the overload of a v1.x aggregate whose bind lost the erased arguments, by its leading parameter types
 	template <class FUNCTION_SET>
 	static optional_idx SelectByLeadingArguments(const FUNCTION_SET &functions, vector<LogicalType> &arguments,
@@ -233,23 +250,6 @@ public:
 			}
 		}
 		return optional_idx();
-	}
-
-	//! Such a bind could also change the type of an argument it kept and cast the child to it, as approx_quantile did
-	//! for DECIMAL. The pre-erase list has the type before that cast, and rebinding against it picks the overload for
-	//! that type, so the child goes back without the cast. A cast in the query itself has the pre-erase type already
-	static void RemoveCastsOfErasingBind(const vector<LogicalType> &arguments,
-	                                     vector<unique_ptr<Expression>> &children) {
-		for (idx_t i = 0; i < children.size() && i < arguments.size(); i++) {
-			auto &child = children[i];
-			if (child->GetReturnType() == arguments[i] || !BoundCastExpression::IsCast(*child)) {
-				continue;
-			}
-			auto &cast_child = BoundCastExpression::ChildMutable(child->Cast<BoundFunctionExpression>());
-			if (cast_child->GetReturnType() == arguments[i]) {
-				child = std::move(cast_child);
-			}
-		}
 	}
 
 	//! Splits the argument types a plan recorded into those passed by position and those passed by name

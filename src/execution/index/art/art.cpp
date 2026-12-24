@@ -175,6 +175,25 @@ uint8_t ART::GetAllocatorCount(const ARTSerializationFormat format) {
 	return ALLOCATOR_COUNT;
 }
 
+IndexStorageInfo ART::GetEmptyStorageInfo(const Identifier &name) {
+	const array<idx_t, DEPRECATED_ALLOCATOR_COUNT> segment_sizes = {
+	    PrefixHandle::DEPRECATED_COUNT + PrefixHandle::METADATA_SIZE,
+	    sizeof(Leaf),
+	    sizeof(Node4),
+	    sizeof(Node16),
+	    sizeof(Node48),
+	    sizeof(Node256),
+	};
+	IndexStorageInfo info(name);
+	info.root = NodePtr().Get();
+	for (const auto segment_size : segment_sizes) {
+		FixedSizeAllocatorInfo allocator_info;
+		allocator_info.segment_size = segment_size;
+		info.allocator_infos.push_back(std::move(allocator_info));
+	}
+	return info;
+}
+
 //===--------------------------------------------------------------------===//
 // Initialize Scans
 //===--------------------------------------------------------------------===//

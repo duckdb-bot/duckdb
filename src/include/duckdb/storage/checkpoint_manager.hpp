@@ -25,6 +25,7 @@ class ClientContext;
 class ColumnSegment;
 class DatabaseInstance;
 class Deserializer;
+class DuckIndexEntry;
 class DuckTransaction;
 class DuckTransactionManager;
 class IndexCatalogEntry;
@@ -113,6 +114,8 @@ public:
 
 protected:
 	Catalog &catalog;
+	//! The index entries that found no index storage info of their name, verified once every entry is read
+	vector<reference<DuckIndexEntry>> indexes_without_storage_info;
 
 protected:
 	virtual void LoadCheckpoint(CatalogTransaction transaction, MetadataReader &reader);

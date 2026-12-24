@@ -20,9 +20,10 @@ BufferedIndexReplays::BufferedIndexReplays(BufferedIndexReplays &&other) noexcep
 BufferedIndexReplays &BufferedIndexReplays::operator=(BufferedIndexReplays &&other) noexcept = default;
 
 UnboundIndex::UnboundIndex(unique_ptr<CreateInfo> create_info, IndexStorageInfo storage_info_p,
-                           TableIOManager &table_io_manager, AttachedDatabase &db)
+                           TableIOManager &table_io_manager, AttachedDatabase &db, bool storage_missing)
     : Index(create_info->Cast<CreateIndexInfo>().column_ids, table_io_manager, db), create_info(std::move(create_info)),
-      storage_info(make_shared_ptr<const IndexStorageInfo>(std::move(storage_info_p))) {
+      storage_info(make_shared_ptr<const IndexStorageInfo>(std::move(storage_info_p))),
+      storage_missing(storage_missing) {
 	// Memory safety check.
 	for (idx_t info_idx = 0; info_idx < storage_info->allocator_infos.size(); info_idx++) {
 		auto &info = storage_info->allocator_infos[info_idx];
@@ -67,6 +68,11 @@ IndexCheckpointResult UnboundIndex::Checkpoint(PartialBlockManager &, StorageVer
 		throw InternalException("Cannot checkpoint index %s: it has buffered operations that were not applied",
 		                        GetIndexName());
 	}
+	if (storage_info->name.empty()) {
+		// the file holds nothing for this index: write nothing, so that the next load finds the same
+		D_ASSERT(storage_missing);
+		return {nullptr, nullptr};
+	}
 	return {storage_info, nullptr};
 }
 
@@ -98,6 +104,10 @@ BufferedIndexReplays UnboundIndex::TakeBufferedReplays() {
 }
 
 void UnboundIndex::BufferChunk(DataChunk &table_chunk, Vector &row_ids, const BufferedIndexReplay replay_type) {
+	if (storage_missing) {
+		// the index is never bound, so its replays would never be applied
+		return;
+	}
 	db.GetStorageManager().MarkBufferedIndexReplays();
 	BufferBuildChunk(table_chunk, row_ids, replay_type);
 }

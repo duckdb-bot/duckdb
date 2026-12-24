@@ -30,6 +30,8 @@ public:
 	//! whose stored keys bind to other types here is left unbound instead of refused.
 	void BindIndexes(ClientContext &context, const optional<string> &index_type = {},
 	                 bool skip_mismatched_keys = false);
+	//! Binds all indexes before the table is modified, and throws if one of them can never be bound.
+	void BindIndexesToModify(ClientContext &context);
 
 	//! Whether or not the table is temporary
 	bool IsTemporary() const;
@@ -47,6 +49,12 @@ public:
 	}
 	//! Find and move out an IndexStorageInfo by name from the stored collection.
 	IndexStorageInfo ExtractIndexStorageInfo(const Identifier &name);
+	//! Whether the stored index data holds an entry for the index with this name
+	bool HasIndexStorageInfo(const Identifier &name) const;
+	//! Removes the stored index data that is the root block pointer an index entry of an older file holds itself
+	void RemoveIndexStorageInfo(const BlockPointer &root_block_ptr);
+	//! Throws for an index entry that found no stored index data of its name, if data is left that no index took
+	void VerifyIndexStorageInfosTaken(const Identifier &index_name) const;
 	bool AppendRequiresNewRowGroup(RowGroupCollection &collection, optional_idx checkpoint_id);
 	optional_idx CheckpointRowGroupCount(const CheckpointOptions &options) const;
 	void VerifyIndexBuffers() const;

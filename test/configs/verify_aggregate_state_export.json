@@ -183,6 +183,7 @@
       "paths": [
         "test/sql/aggregate/aggregates/fallible_pivot_default_export.test",
         "test/sql/pivot/pivot_case_insensitive.test",
+        "test/sql/pivot/pivot_timestamptz_in_list.test",
         "test/sql/pivot/pivot_empty_string_value.test",
         "test/sql/pivot/pivot_empty_alias.test",
         "test/sql/pivot/pivot_identical_aggregates_names.test",

@@ -159,15 +159,11 @@ LogicalPlanSQLExportResult LogicalPivot::ToSQL(LogicalPlanSQLExportContext &expo
 		expression->SetAlias(LogicalPlanSQLExportHelpers::FieldIdentifier(group_idx));
 		select->select_list.push_back(std::move(expression));
 	}
-	unordered_set<string> seen_keys;
 	for (idx_t target_idx = 0; target_idx < target_count; target_idx++) {
+		// several targets can have the same key, and each of them gets the aggregates of a row with that key
 		auto &key = info.pivot_values[target_idx * aggregate_count];
-		unique_ptr<ParsedExpression> position = ConstantExpression::FromValue(Value(LogicalType::BIGINT));
-		auto first_target = seen_keys.insert(key).second;
-		if (first_target) {
-			position =
-			    call("list_position", reversed_keys->Copy(), call("encode", ConstantExpression::FromValue(Value(key))));
-		}
+		auto position =
+		    call("list_position", reversed_keys->Copy(), call("encode", ConstantExpression::FromValue(Value(key))));
 		auto index =
 		    call("-", call("+", length->Copy(), ConstantExpression::FromValue(Value::BIGINT(1))), position->Copy());
 		for (idx_t aggregate_idx = 0; aggregate_idx < aggregate_count; aggregate_idx++) {
@@ -177,17 +173,13 @@ LogicalPlanSQLExportResult LogicalPivot::ToSQL(LogicalPlanSQLExportContext &expo
 			         index->Copy());
 			auto fallback = make_uniq<ColumnRefExpression>(LogicalPlanSQLExportHelpers::FieldIdentifier(aggregate_idx),
 			                                               defaults_name);
-			if (!first_target) {
-				expression = std::move(fallback);
-			} else {
-				auto result = make_uniq<CaseExpression>();
-				CaseCheck check;
-				check.when_expr = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NULL, position->Copy());
-				check.then_expr = std::move(fallback);
-				result->CaseChecksMutable().push_back(std::move(check));
-				result->ElseMutable() = std::move(expression);
-				expression = std::move(result);
-			}
+			auto result = make_uniq<CaseExpression>();
+			CaseCheck check;
+			check.when_expr = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NULL, position->Copy());
+			check.then_expr = std::move(fallback);
+			result->CaseChecksMutable().push_back(std::move(check));
+			result->ElseMutable() = std::move(expression);
+			expression = std::move(result);
 			expression->SetAlias(LogicalPlanSQLExportHelpers::FieldIdentifier(select->select_list.size()));
 			select->select_list.push_back(std::move(expression));
 		}

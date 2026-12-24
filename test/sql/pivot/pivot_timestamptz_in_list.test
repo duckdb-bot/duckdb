@@ -1,0 +1,144 @@
+# name: test/sql/pivot/pivot_timestamptz_in_list.test
+# description: PIVOT matches IN values with the text that the session's cast gives the rows, with and without filters
+# group: [pivot]
+
+require icu
+
+statement ok
+SET TimeZone = 'Europe/Amsterdam';
+
+statement ok
+CREATE TABLE events AS SELECT to_timestamp(1767225600 + 3600 * (i % 3)) AS ts, i AS x FROM range(6) t(i);
+
+query TI
+SELECT ts, sum(x) FROM events GROUP BY ts ORDER BY ts;
+----
+2026-01-01 01:00:00+01	3
+2026-01-01 02:00:00+01	5
+2026-01-01 03:00:00+01	7
+
+# more IN values than pivot_filter_threshold use the PIVOT operator
+query III
+SELECT h0, h1, h2
+FROM events PIVOT (sum(x) FOR ts IN (
+	to_timestamp(1767225600) AS h0, to_timestamp(1767229200) AS h1, to_timestamp(1767232800) AS h2,
+	to_timestamp(1) AS e1, to_timestamp(2) AS e2, to_timestamp(3) AS e3, to_timestamp(4) AS e4, to_timestamp(5) AS e5,
+	to_timestamp(6) AS e6, to_timestamp(7) AS e7, to_timestamp(8) AS e8, to_timestamp(9) AS e9, to_timestamp(10) AS e10,
+	to_timestamp(11) AS e11, to_timestamp(12) AS e12, to_timestamp(13) AS e13, to_timestamp(14) AS e14,
+	to_timestamp(15) AS e15, to_timestamp(16) AS e16, to_timestamp(17) AS e17, to_timestamp(18) AS e18));
+----
+3	5	7
+
+# both strategies give the same result
+foreach threshold 20 0
+
+statement ok
+SET pivot_filter_threshold = {threshold};
+
+query III
+SELECT h0, h1, h2
+FROM events PIVOT (sum(x) FOR ts IN (
+	to_timestamp(1767225600) AS h0, to_timestamp(1767229200) AS h1, to_timestamp(1767232800) AS h2));
+----
+3	5	7
+
+query II
+SELECT h0, h1
+FROM events PIVOT (sum(x) FOR ts IN (
+	TIMESTAMPTZ '2026-01-01 00:00:00+00' AS h0, '2026-01-01 02:00:00+01'::TIMESTAMPTZ AS h1));
+----
+3	5
+
+# a text column matches the text of the session, not the text in UTC
+query II
+SELECT session_text, utc_text
+FROM (SELECT '2026-01-01 01:00:00+01' AS s, 1 AS x UNION ALL SELECT '2026-01-01 00:00:00+00', 2)
+PIVOT (sum(x) FOR s IN (to_timestamp(1767225600) AS session_text, '2026-01-01 00:00:00+00' AS utc_text));
+----
+1	2
+
+# two IN values with the same text both get the aggregates of their rows
+query II
+SELECT typed, text
+FROM (SELECT '2026-01-01 01:00:00+01' AS s, 1 AS x)
+PIVOT (sum(x) FOR s IN (to_timestamp(1767225600) AS typed, '2026-01-01 01:00:00+01' AS text));
+----
+1	1
+
+query IIII
+SELECT typed_total, typed_n, text_total, text_n
+FROM events
+PIVOT (sum(x) AS total, count(*) AS n FOR ts IN (
+	to_timestamp(1767225600) AS typed, '2026-01-01 01:00:00+01' AS text));
+----
+3	2	3	2
+
+query II
+SELECT number, text FROM (SELECT 1 AS i, 5 AS x) PIVOT (sum(x) FOR i IN (1 AS number, '1' AS text));
+----
+5	5
+
+# values inside a list and a struct
+query I
+SELECT hit FROM (SELECT [ts] AS l, x FROM events) PIVOT (sum(x) FOR l IN ([to_timestamp(1767225600)] AS hit));
+----
+3
+
+query I
+SELECT hit
+FROM (SELECT {'a': ts} AS s, x FROM events) PIVOT (sum(x) FOR s IN ({'a': to_timestamp(1767225600)} AS hit));
+----
+3
+
+# two pivot columns
+query II
+SELECT first_odd, second_odd
+FROM (SELECT ts, x % 2 AS parity, x FROM events)
+PIVOT (sum(x) FOR ts IN (to_timestamp(1767225600) AS first, to_timestamp(1767229200) AS second) parity IN (1 AS odd));
+----
+3	1
+
+# types whose text does not depend on the session
+query III
+SELECT a, b, c
+FROM (SELECT ts::TIMESTAMP AS t, x FROM events)
+PIVOT (sum(x) FOR t IN (
+	TIMESTAMP '2026-01-01 01:00:00' AS a, TIMESTAMP '2026-01-01 02:00:00' AS b, TIMESTAMP '2026-01-01 03:00:00' AS c));
+----
+3	5	7
+
+endloop
+
+# a prepared PIVOT follows the time zone of its execution
+statement ok
+SET pivot_filter_threshold = 0;
+
+statement ok
+PREPARE hours AS
+SELECT h0, h1, h2
+FROM events PIVOT (sum(x) FOR ts IN (
+	to_timestamp(1767225600) AS h0, to_timestamp(1767229200) AS h1, to_timestamp(1767232800) AS h2));
+
+query III
+EXECUTE hours;
+----
+3	5	7
+
+foreach zone America/New_York Asia/Kolkata UTC
+
+statement ok
+SET TimeZone = '{zone}';
+
+query III
+EXECUTE hours;
+----
+3	5	7
+
+query III
+SELECT h0, h1, h2
+FROM events PIVOT (sum(x) FOR ts IN (
+	to_timestamp(1767225600) AS h0, to_timestamp(1767229200) AS h1, to_timestamp(1767232800) AS h2));
+----
+3	5	7
+
+endloop

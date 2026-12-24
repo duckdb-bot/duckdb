@@ -22,8 +22,8 @@ public:
 	              BoundPivotInfo bound_pivot);
 
 	BoundPivotInfo bound_pivot;
-	//! The map for pivot value -> column index
-	string_map_t<idx_t> pivot_map;
+	//! The map for pivot value -> the first column index of every pivot value with that key
+	string_map_t<vector<idx_t>> pivot_map;
 	//! The empty aggregate values
 	vector<Value> empty_aggregates;
 

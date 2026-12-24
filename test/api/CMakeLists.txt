@@ -58,6 +58,7 @@ set(TEST_API_OBJECTS
     test_instance_cache.cpp
     test_block_registration.cpp
     test_metadata_chain_old_readers.cpp
+    test_metadata_free_list.cpp
     test_storage_extension_alias.cpp
     test_storage_extension_remote_path.cpp
     test_static_database_callback.cpp

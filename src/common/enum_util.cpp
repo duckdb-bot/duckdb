@@ -2575,12 +2575,15 @@ namespace {
 template <>
 struct EnumStringInfo<ExpressionDepthKind> {
 	static constexpr const char *NAME = "ExpressionDepthKind";
-	static constexpr uint32_t COUNT = 3;
+	static constexpr uint32_t COUNT = 6;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(ExpressionDepthKind::NONE), "NONE" },
 		{ static_cast<uint32_t>(ExpressionDepthKind::NESTING), "NESTING" },
-		{ static_cast<uint32_t>(ExpressionDepthKind::CHAIN), "CHAIN" }
+		{ static_cast<uint32_t>(ExpressionDepthKind::CHAIN), "CHAIN" },
+		{ static_cast<uint32_t>(ExpressionDepthKind::QUERY_CHAIN), "QUERY_CHAIN" },
+		{ static_cast<uint32_t>(ExpressionDepthKind::QUERY_LIST), "QUERY_LIST" },
+		{ static_cast<uint32_t>(ExpressionDepthKind::SET_OPERATION_CHAIN), "SET_OPERATION_CHAIN" }
 	};
 	return values;
 	}

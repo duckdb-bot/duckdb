@@ -424,7 +424,23 @@ TEST_CASE("Stable C++API: StartupOptions::Set passes options by name", "[cpp_api
 	REQUIRE_THROWS_AS(Instance(StartupOptions().Set("threads", "not a number")), Exception);
 	REQUIRE_THROWS_AS(Instance(StartupOptions().Set("no_such_option_xyz", "1")), Exception);
 	// Options that need a running instance go through the instance's config instead.
-	REQUIRE_THROWS_AS(Instance(StartupOptions().Set("allowed_directories", "['/tmp']")), Exception);
+	REQUIRE_THROWS_AS(Instance(StartupOptions().Set("enable_logging", "true")), Exception);
+}
+
+TEST_CASE("Stable C++API: StartupOptions restrict the files an instance can access", "[cpp_api]") {
+	using namespace duckdb::cxx;
+
+	auto directory = duckdb::TestCreatePath("cpp_api_allowed_directory");
+	duckdb::TestCreateDirectory(directory);
+	auto restricted = Instance(
+	    ":memory:",
+	    StartupOptions().Set("enable_external_access", "false").Set("allowed_directories", "['" + directory + "']"));
+	auto conn = restricted.Connect();
+	conn.Execute("COPY (SELECT 42 AS i) TO '" + directory + "/x.csv'").Drain();
+	// a path that only starts with the one of the directory is not in it
+	REQUIRE_THROWS_AS(conn.Execute("COPY (SELECT 42 AS i) TO '" + directory + "_other.csv'").Drain(), Exception);
+
+	REQUIRE_THROWS_AS(Instance(StartupOptions().Set("allowed_directories", "['file://otherhost/tmp']")), Exception);
 }
 
 TEST_CASE("Stable C++API: Instance::OpenShared shares one instance per file", "[cpp_api]") {

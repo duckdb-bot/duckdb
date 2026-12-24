@@ -150,6 +150,19 @@ TEST_CASE("Test dates/times/timestamps", "[api]") {
 	REQUIRE(row_count == 1);
 }
 
+TEST_CASE("COMPARE_CSV_COLLECTION compares a result with CSV text", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto result = con.Query("SELECT * FROM (VALUES (1, 'x'), (2, 'y')) t(a, b) ORDER BY a");
+	REQUIRE_NO_FAIL(*result);
+	COMPARE_CSV_COLLECTION(result->Collection(), "a|b\n1|x\n2|y\n", true);
+	// a value that differs is reported
+	REQUIRE(!compare_csv_collection(result->Collection(), "a|b\n1|x\n2|z\n", true).empty());
+	// and so is text that cannot be read as the types of the result
+	auto unreadable = compare_csv_collection(result->Collection(), "a|b\nnot a number|x\n", true);
+	REQUIRE(StringUtil::Contains(unreadable, "Could not parse CSV"));
+}
+
 TEST_CASE("Error in streaming result after initial query", "[api][.]") {
 	DuckDB db(nullptr);
 	Connection con(db);

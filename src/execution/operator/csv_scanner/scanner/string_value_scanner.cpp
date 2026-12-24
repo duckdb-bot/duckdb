@@ -1883,15 +1883,6 @@ void StringValueScanner::ProcessOverBufferValue() {
 					}
 				}
 				state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos]);
-				if (result.IsCommentSet(result) && states.IsState(CSVState::RECORD_SEPARATOR)) {
-					// the line feed ends a comment that reached the buffer end, the row behind it is the next
-					// thread's, which sees that the byte before its line feed is not a carriage return
-					result.UnsetComment(result, iterator.pos.buffer_pos);
-					lines_read++;
-					iterator.pos.buffer_pos++;
-					result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, result.buffer_size};
-					return;
-				}
 				iterator.pos.buffer_pos++;
 			} // Avoid double-counting when \r\r\n line endings split across buffer boundary: first \r triggers AddRow
 			  // in previous buffer, remaining \r\n is here. Check first consumed char is \r (not \n) to avoid
@@ -2291,7 +2282,7 @@ bool StringValueScanner::FirstValueEndsOnQuote(CSVIterator iterator) const {
 }
 
 bool StringValueScanner::SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator,
-                                        bool &quoted, bool &quoted_new_line, bool exact) const {
+                                        bool &quoted, bool &open_end, bool exact) const {
 	CSVStates current_state;
 	current_state.Initialize(initial_state);
 	bool first_column = true;
@@ -2305,9 +2296,6 @@ bool StringValueScanner::SkipUntilState(CSVState initial_state, CSVState until_s
 	skipper.SetBuffer(*cur_buffer_handle);
 	while (current_iterator.pos.buffer_pos < to_pos) {
 		state_machine_strict->Transition(current_state, buffer_handle_ptr[current_iterator.pos.buffer_pos++]);
-		if (current_state.IsState(CSVState::QUOTED_NEW_LINE)) {
-			quoted_new_line = true;
-		}
 		if (lone_carriage_returns && !first_byte && current_state.WasState(CSVState::CARRIAGE_RETURN) &&
 		    !current_state.IsState(CSVState::RECORD_SEPARATOR) && !current_state.IsInvalid()) {
 			// a carriage return of its own ended the row, the byte after it starts the next line
@@ -2321,10 +2309,6 @@ bool StringValueScanner::SkipUntilState(CSVState initial_state, CSVState until_s
 		}
 		if (current_state.IsState(CSVState::QUOTED)) {
 			skipper.SkipToStop(state_machine_strict->transition_array.skip_quoted, to_pos,
-			                   current_iterator.pos.buffer_pos);
-		}
-		if (current_state.IsState(CSVState::COMMENT)) {
-			skipper.SkipToStop(state_machine_strict->transition_array.skip_comment, to_pos,
 			                   current_iterator.pos.buffer_pos);
 		}
 		if ((current_state.IsState(CSVState::DELIMITER) || current_state.IsState(CSVState::CARRIAGE_RETURN) ||
@@ -2346,6 +2330,7 @@ bool StringValueScanner::SkipUntilState(CSVState initial_state, CSVState until_s
 			return false;
 		}
 	}
+	open_end = !current_state.IsQuotedCurrent();
 	// a carriage return as the last byte of the range ends the row where a lone carriage return is one
 	return lone_carriage_returns && !first_byte && current_state.IsState(CSVState::CARRIAGE_RETURN);
 }
@@ -2412,8 +2397,9 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 	current_iterator.SetStart(start_pos);
 	current_iterator.SetEnd(end_pos);
 	bool quoted = false;
-	bool quoted_new_line = false;
-	if (SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted, quoted_new_line, exact)) {
+	bool open_end = false;
+	const bool row_ends = SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted, open_end, exact);
+	if (row_ends) {
 		auto iterator_start = current_iterator;
 		idx_t current_pos = current_iterator.pos.buffer_pos;
 		current_iterator.SetEnd(iterator.GetEndPos());
@@ -2421,14 +2407,15 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 			if (!quoted) {
 				quoted = FirstValueEndsOnQuote(iterator_start);
 			}
-			ValidRowInfo valid_row(true, current_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos,
-			                       quoted);
-			valid_row.quoted_new_line = quoted_new_line;
-			return valid_row;
+			return {true, current_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos, quoted};
 		}
 	}
-	return {false, current_iterator.pos.buffer_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos,
-	        quoted};
+	ValidRowInfo invalid_row(false, current_iterator.pos.buffer_pos, current_iterator.pos.buffer_idx,
+	                         current_iterator.pos.buffer_pos, quoted);
+	// every row fits a full range, but it can go on behind a shorter one or end with the file
+	const bool full_range = end_pos - start_pos >= CSVIterator::BytesPerThread(state_machine->options);
+	invalid_row.dead_end = !row_ends && (full_range || !open_end);
+	return invalid_row;
 }
 
 bool StringValueScanner::BytesBeforeStart(CSVBufferEnd &before_start) const {
@@ -2540,21 +2527,6 @@ CSVState StringValueScanner::StartStateBehind(const CSVBufferEnd &before_start) 
 	}
 }
 
-bool StringValueScanner::LeadingLineFeedBelongsToThreadBefore(const CSVBufferEnd &before_start) const {
-	const auto &transitions = state_machine_strict->transition_array;
-	if (iterator.pos.buffer_pos >= cur_buffer_handle->actual_size ||
-	    transitions[static_cast<uint8_t>('\n')][static_cast<uint8_t>(CSVState::STANDARD)] ==
-	        CSVState::RECORD_SEPARATOR) {
-		return false;
-	}
-	if (before_start.last_byte == '\r') {
-		return true;
-	}
-	return buffer_handle_ptr[iterator.pos.buffer_pos] == '\n' &&
-	       (!before_start.known ||
-	        before_start.last_byte == state_machine->dialect_options.state_machine_options.quote.GetValue());
-}
-
 void StringValueScanner::SetStart() {
 	start_pos = iterator.GetGlobalCurrentPos();
 	if (iterator.first_one) {
@@ -2574,8 +2546,14 @@ void StringValueScanner::SetStart() {
 	// At this point we have 4 options:
 	// 1. We are at the start of a valid line
 	ValidRowInfo best_row = TryRow(unquoted_start, iterator.pos.buffer_pos, iterator.GetEndPos(), exact_start);
+	// this search reads over a line feed at the start, which can end a comment unless it follows a \r or a quote
+	const auto &options = state_machine->dialect_options.state_machine_options;
+	const bool leading_line_feed = before_start.known && before_start.last_byte != '\r' &&
+	                               before_start.last_byte != options.quote.GetValue() &&
+	                               buffer_handle_ptr[iterator.pos.buffer_pos] == '\n';
+	bool only_comment_left =
+	    options.comment.GetValue() != '\0' && !exact_start && (best_row.dead_end || leading_line_feed);
 	// 2. We are in the middle of a quoted value, a search from an exact state needs no guess
-	bool best_row_from_quotes = false;
 	if (state_machine->dialect_options.state_machine_options.quote.GetValue() != '\0' && !exact_start) {
 		idx_t end_pos = iterator.GetEndPos();
 		if (best_row.is_valid && best_row.end_buffer_idx == iterator.pos.buffer_idx) {
@@ -2583,40 +2561,34 @@ void StringValueScanner::SetStart() {
 			end_pos = best_row.end_pos;
 		}
 		auto quoted_row = TryRow(CSVState::QUOTED, iterator.pos.buffer_pos, end_pos);
+		only_comment_left = only_comment_left && quoted_row.dead_end;
 		if (quoted_row.is_valid && (!best_row.is_valid || best_row.last_state_quote)) {
 			best_row = quoted_row;
-			best_row_from_quotes = true;
 		}
 		if (!best_row.is_valid && !quoted_row.is_valid && best_row.start_pos < quoted_row.start_pos) {
 			best_row = quoted_row;
 		}
 		if (quoted_row.is_valid && quoted_row.start_pos < best_row.start_pos) {
 			best_row = quoted_row;
-			best_row_from_quotes = true;
 		}
 	}
 	// 3. We are in an escaped value
 	if (!best_row.is_valid && !exact_start &&
 	    state_machine->dialect_options.state_machine_options.quote.GetValue() != '\0') {
 		auto escape_row = TryRow(CSVState::ESCAPE, iterator.pos.buffer_pos, iterator.GetEndPos());
+		only_comment_left = only_comment_left && escape_row.dead_end;
 		if (escape_row.is_valid) {
 			best_row = escape_row;
-			best_row_from_quotes = true;
 		} else {
 			if (best_row.start_pos < escape_row.start_pos) {
 				best_row = escape_row;
 			}
 		}
 	}
-	// 4. We are in the middle of a comment line, which ends at a line break that need not end a row of the dialect. A
-	// quoted value can hold such a line break too, so a row found through quotes stays, as does a row whose search
-	// passed a quoted line break. A line feed that starts the range can be the thread before's, read with the row
-	// behind it, in which case the comment candidate must not start there
-	if (state_machine->dialect_options.state_machine_options.comment.GetValue() != '\0' && !exact_start &&
-	    !best_row_from_quotes && !LeadingLineFeedBelongsToThreadBefore(before_start)) {
+	// 4. We are in a comment, which any line break ends, when every other search is a dead end
+	if (only_comment_left) {
 		auto comment_row = TryRow(CSVState::COMMENT, iterator.pos.buffer_pos, iterator.GetEndPos());
-		if (comment_row.is_valid &&
-		    (!best_row.is_valid || (comment_row.start_pos < best_row.start_pos && !best_row.quoted_new_line))) {
+		if (comment_row.is_valid) {
 			best_row = comment_row;
 		}
 	}
@@ -2628,9 +2600,7 @@ void StringValueScanner::SetStart() {
 			iterator.done = true;
 		} else {
 			bool mock;
-			bool mock_quoted_new_line;
-			if (!SkipUntilState(unquoted_start, CSVState::RECORD_SEPARATOR, iterator, mock, mock_quoted_new_line,
-			                    exact_start)) {
+			if (!SkipUntilState(unquoted_start, CSVState::RECORD_SEPARATOR, iterator, mock, mock, exact_start)) {
 				iterator.CheckIfDone();
 			}
 		}

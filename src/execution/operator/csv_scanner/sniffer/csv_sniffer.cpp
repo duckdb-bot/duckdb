@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/types/value.hpp"
 
 namespace duckdb {
@@ -78,6 +79,63 @@ void CSVSniffer::SetResultOptions() const {
 	options.dialect_options.rows_until_header = best_candidate->GetStateMachine().dialect_options.rows_until_header;
 }
 
+vector<HeaderValue> CSVSniffer::ReadFirstRow() {
+	auto state_machine =
+	    make_shared_ptr<CSVStateMachine>(options, options.dialect_options.state_machine_options, state_machine_cache);
+	state_machine->dialect_options.skip_rows = options.dialect_options.skip_rows;
+	auto row_error_handler = make_shared_ptr<CSVErrorHandler>(true);
+	const auto start =
+	    BaseScanner::SkipCSVRows(buffer_manager, state_machine, options.dialect_options.skip_rows.GetValue());
+	ColumnCountScanner count_scanner(buffer_manager, state_machine, row_error_handler, 1, start);
+	auto &row_count = count_scanner.GetResult();
+	do {
+		// Comment lines on top are not rows
+		row_count[0].is_comment = false;
+		count_scanner.ParseChunk();
+	} while (row_count.result_position == 1 && row_count[0].is_comment);
+	vector<HeaderValue> first_row;
+	if (row_count.result_position == 0 || row_count[0].empty_lines > 0) {
+		// An empty line on top is skipped like a header
+		return first_row;
+	}
+	idx_t num_cols = row_count[0].number_of_columns;
+	if (options.null_padding.GetValue()) {
+		num_cols = MaxValue<idx_t>(num_cols, set_columns.Size());
+	}
+	state_machine->dialect_options.num_cols = num_cols;
+	const auto scanner = count_scanner.UpgradeToStringValueScanner();
+	auto &chunk = scanner->ParseChunk().ToChunk();
+	if (chunk.size() == 0) {
+		return first_row;
+	}
+	for (auto &column : chunk.data) {
+		const auto values = column.Values<string_t>();
+		const auto entry = values[0];
+		first_row.push_back(entry.IsValid() ? HeaderValue(entry.GetValue()) : HeaderValue());
+	}
+	return first_row;
+}
+
+// If the row has these names in the columns that both have
+static bool HasNames(const vector<HeaderValue> &row, const vector<Identifier> &names) {
+	bool has_name = false;
+	for (idx_t col = 0; col < MinValue(row.size(), names.size()); col++) {
+		if (row[col].is_null) {
+			// A header can be without the name of a column
+			continue;
+		}
+		if (row[col].value != names[col]) {
+			return false;
+		}
+		has_name = true;
+	}
+	return has_name;
+}
+
+bool CSVSniffer::IsKnownHeader(const vector<HeaderValue> &row) const {
+	return HasNames(row, options.header_names) || HasNames(row, options.name_list);
+}
+
 AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	if (set_columns.IsSet()) {
 		// Nothing to see here
@@ -145,11 +203,14 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 		}
 		detected_types.push_back(d_type);
 	}
-	return {detected_types, names, sniffed_column_counts.result_position > 1};
+	AdaptiveSnifferResult result(detected_types, names, sniffed_column_counts.result_position > 1);
+	result.has_header = state_machine->dialect_options.header.GetValue();
+	return result;
 }
 
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 	auto min_sniff_res = MinimalSniff();
+	const auto file_names = min_sniff_res.names;
 	bool run_full = error_handler->AnyErrors() || detection_error_handler->AnyErrors();
 	// Check if we are happy with the result or if we need to do more sniffing
 	if (!error_handler->AnyErrors() && !detection_error_handler->AnyErrors()) {
@@ -157,6 +218,27 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 		if (!set_columns.IsSet()) {
 			string error;
 			run_full = !file_schema.SchemasMatch(error, min_sniff_res, options.file_path, true);
+		}
+	}
+	auto &header = options.dialect_options.header;
+	if (!run_full && !header.IsSetByUser() && header.GetValue()) {
+		// The header was detected in the first file of the list, this file can be without one
+		auto first_row = ReadFirstRow();
+		if (!first_row.empty() && !IsKnownHeader(first_row)) {
+			const auto &skip_rows = options.dialect_options.skip_rows;
+			if (set_columns.IsSet()) {
+				// A row with other columns is not known to be data
+				if (first_row.size() == set_columns.Size() || first_row.size() == set_columns.Size() + 1) {
+					header.Set(DetectHeaderWithSetColumn(buffer_manager->context, first_row, set_columns, options),
+					           false);
+				}
+			} else if (skip_rows.IsSetByUser() && skip_rows.GetValue() > 0) {
+				// The minimal sniff looked at the lines that the user skips
+				run_full = true;
+			} else {
+				// A file that only fits by its types gets the names of the list, and its first row is data
+				header.Set(min_sniff_res.has_header && file_names == min_sniff_res.names, false);
+			}
 		}
 	}
 	if (run_full) {

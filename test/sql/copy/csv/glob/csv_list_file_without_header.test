@@ -1,0 +1,288 @@
+# name: test/sql/copy/csv/glob/csv_list_file_without_header.test
+# description: A later file of a list can be without the header that the first file has
+# group: [glob]
+
+statement ok
+COPY (SELECT E'id,name\n1,Ann\n2,Bob\n'::BLOB) TO '{TEST_DIR}/list_header_1_first.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'3,Cid\n4,Dan\n'::BLOB) TO '{TEST_DIR}/list_header_2_rows.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'5,Eve'::BLOB) TO '{TEST_DIR}/list_header_3_row.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E',Fay\n7,Gus\n'::BLOB) TO '{TEST_DIR}/list_header_4_null.csv' (FORMAT BLOB);
+
+foreach columns names=['id','name'] columns={'id':'INTEGER','name':'VARCHAR'} columns={'x':'INTEGER','y':'VARCHAR'}
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/list_header_*.csv', {columns}) ORDER BY ALL;
+----
+1	Ann
+2	Bob
+3	Cid
+4	Dan
+5	Eve
+7	Gus
+NULL	Fay
+
+# files with and without a header behind each other
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_header_1_first.csv', '{TEST_DIR}/list_header_3_row.csv', '{TEST_DIR}/list_header_1_first.csv', '{TEST_DIR}/list_header_2_rows.csv'], {columns}) ORDER BY ALL;
+----
+1	Ann
+1	Ann
+2	Bob
+2	Bob
+3	Cid
+4	Dan
+5	Eve
+
+endloop
+
+# without names a file of one row fits by its types
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_header_1_first.csv', '{TEST_DIR}/list_header_3_row.csv']) ORDER BY ALL;
+----
+1	Ann
+2	Bob
+5	Eve
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/list_header_1_first.csv', '{TEST_DIR}/list_header_2_rows.csv']);
+----
+Schema mismatch between globbed files
+
+# also when all columns are text
+statement ok
+COPY (SELECT E'first,last\nAnn,Lee\nBob,Ray\n'::BLOB) TO '{TEST_DIR}/list_header_text_1.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'Cid,Fox\n'::BLOB) TO '{TEST_DIR}/list_header_text_2.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'First,Last\n'::BLOB) TO '{TEST_DIR}/list_header_text_3.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/list_header_text_*.csv', skip = 0) ORDER BY ALL;
+----
+Ann	Lee
+Bob	Ray
+Cid	Fox
+
+# the names of the header can be the names that a file without a header gets
+statement ok
+COPY (SELECT E'column0,column1\n1.25,1.5\n2.25,2.5\n'::BLOB) TO '{TEST_DIR}/list_header_generated_1.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'3,3.5\n4,4.5\n5,5.5\n'::BLOB) TO '{TEST_DIR}/list_header_generated_2.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/list_header_generated_*.csv') ORDER BY ALL;
+----
+1.25	1.5
+2.25	2.5
+3.0	3.5
+4.0	4.5
+5.0	5.5
+
+# the names of the first file are a header in every file, also when they are numbers or when one is missing
+statement ok
+COPY (SELECT E'2019,2020\nx,y\n'::BLOB) TO '{TEST_DIR}/list_header_same_1.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'2019,2020\n1,2\n'::BLOB) TO '{TEST_DIR}/list_header_same_2.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E',2020\n3,4\n'::BLOB) TO '{TEST_DIR}/list_header_same_3.csv' (FORMAT BLOB);
+
+foreach columns names=['a','b'] columns={'a':'VARCHAR','b':'VARCHAR'}
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/list_header_same_*.csv', {columns}) ORDER BY ALL;
+----
+1	2
+3	4
+x	y
+
+endloop
+
+# the names that the user gives are a header as well
+statement ok
+COPY (SELECT E'x,y\n1,2\n'::BLOB) TO '{TEST_DIR}/list_header_given_1.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'2019,2020\n3,4\n'::BLOB) TO '{TEST_DIR}/list_header_given_2.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'2019,,\n5,6,\n'::BLOB) TO '{TEST_DIR}/list_header_given_3.csv' (FORMAT BLOB);
+
+foreach columns names=['2019','2020'] columns={'2019':'INTEGER','2020':'INTEGER'}
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/list_header_given_*.csv', {columns}) ORDER BY ALL;
+----
+1	2
+3	4
+5	6
+
+endloop
+
+# the first row can be behind other lines and can have fewer or more values than there are columns
+statement ok
+COPY (SELECT E'# note\n# note\n8,Hal\n9,Ida\n'::BLOB) TO '{TEST_DIR}/list_header_comment.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'8\n9,Ida\n'::BLOB) TO '{TEST_DIR}/list_header_short.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'8,Hal,\n9,Ida,\n'::BLOB) TO '{TEST_DIR}/list_header_long.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT '\xEF\xBB\xBF8,Hal\x0A9,Ida\x0A'::BLOB) TO '{TEST_DIR}/list_header_mark.csv' (FORMAT BLOB);
+
+foreach columns names=['id','name'] columns={'id':'INTEGER','name':'VARCHAR'}
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_header_1_first.csv', '{TEST_DIR}/list_header_comment.csv'], {columns}, comment = '#', maximum_sample_files = 1) ORDER BY ALL;
+----
+1	Ann
+2	Bob
+8	Hal
+9	Ida
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_header_1_first.csv', '{TEST_DIR}/list_header_short.csv'], {columns}, null_padding = true, maximum_sample_files = 1) ORDER BY ALL;
+----
+1	Ann
+2	Bob
+8	NULL
+9	Ida
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_header_1_first.csv', '{TEST_DIR}/list_header_long.csv'], {columns}) ORDER BY ALL;
+----
+1	Ann
+2	Bob
+8	Hal
+9	Ida
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_header_1_first.csv', '{TEST_DIR}/list_header_mark.csv'], {columns}) ORDER BY ALL;
+----
+1	Ann
+2	Bob
+8	Hal
+9	Ida
+
+endloop
+
+# with given columns a row without values is data, and a line with other columns can stand for the header
+statement ok
+COPY (SELECT E',\n8,Hal\n'::BLOB) TO '{TEST_DIR}/list_header_nulls.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'the rows\n9,Ida\n'::BLOB) TO '{TEST_DIR}/list_header_title.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_header_1_first.csv', '{TEST_DIR}/list_header_nulls.csv', '{TEST_DIR}/list_header_title.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, maximum_sample_files = 1) ORDER BY ALL;
+----
+1	Ann
+2	Bob
+8	Hal
+9	Ida
+NULL	NULL
+
+# an empty line on top is skipped like a header
+statement ok
+COPY (SELECT E'id\n1\n2\n'::BLOB) TO '{TEST_DIR}/list_header_empty_1.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'\n3\n'::BLOB) TO '{TEST_DIR}/list_header_empty_2.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'# note\n\n4\n5\n'::BLOB) TO '{TEST_DIR}/list_header_empty_3.csv' (FORMAT BLOB);
+
+foreach columns names=['id'] columns={'id':'INTEGER'}
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/list_header_empty_*.csv', {columns}, comment = '#', maximum_sample_files = 1) ORDER BY ALL;
+----
+1
+2
+3
+4
+5
+
+endloop
+
+query I
+SELECT * FROM read_csv(['{TEST_DIR}/list_header_empty_1.csv', '{TEST_DIR}/list_header_empty_2.csv']) ORDER BY ALL;
+----
+1
+2
+3
+
+# the lines to skip can be the header of a later file or all that it has
+statement ok
+COPY (SELECT E'a title\nid,name\n1,Ann\n2,Bob\n'::BLOB) TO '{TEST_DIR}/list_header_skip_1.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'id,name\n8,Hal\n9,Ida\n'::BLOB) TO '{TEST_DIR}/list_header_skip_2.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'id,name\n'::BLOB) TO '{TEST_DIR}/list_header_skip_3.csv' (FORMAT BLOB);
+
+foreach columns names=['id','name'] columns={'id':'INTEGER','name':'VARCHAR'}
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/list_header_skip_*.csv', {columns}, skip = 1, maximum_sample_files = 1) ORDER BY ALL;
+----
+1	Ann
+2	Bob
+8	Hal
+9	Ida
+
+endloop
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/list_header_skip_*.csv', skip = 1, maximum_sample_files = 1);
+----
+Schema mismatch between globbed files
+
+# a header that the user sets is in every file
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_header_skip_1.csv', '{TEST_DIR}/list_header_skip_2.csv'], skip = 1, header = true, maximum_sample_files = 1) ORDER BY ALL;
+----
+1	Ann
+2	Bob
+9	Ida
+
+statement ok
+COPY (SELECT E'id,name\n\n8,Hal\n9,Ida\n'::BLOB) TO '{TEST_DIR}/list_header_line.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/list_header_skip_1.csv', '{TEST_DIR}/list_header_line.csv'], skip = 1, maximum_sample_files = 1) ORDER BY ALL;
+----
+1	Ann
+2	Bob
+8	Hal
+9	Ida
+
+# the header can be behind the lines to skip
+statement ok
+COPY (SELECT E'x,y\n2019,2020\nu,v\n'::BLOB) TO '{TEST_DIR}/list_header_behind_1.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'x,y\n2019,2020\n1,2\n'::BLOB) TO '{TEST_DIR}/list_header_behind_2.csv' (FORMAT BLOB);
+
+foreach columns names=['2019','2020'] columns={'2019':'VARCHAR','2020':'VARCHAR'}
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/list_header_behind_*.csv', {columns}, skip = 1, maximum_sample_files = 1) ORDER BY ALL;
+----
+1	2
+u	v
+
+endloop

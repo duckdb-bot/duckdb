@@ -1178,6 +1178,10 @@ unique_ptr<Expression> Binder::PlanSubquery(BoundSubqueryExpression &expr, uniqu
 			// TRY masks the value of a scalar subquery only
 			lowering = TrySubqueryLowering::NONE;
 		}
+		if (lowering == TrySubqueryLowering::TRANSPORT) {
+			// the subquery is part of the select item of this node, so it may fall back where that item may
+			subquery_binder.GetTrySubqueryPlanIndexesMutable().tolerant = try_subquery_plan_indexes.tolerant;
+		}
 		auto struct_type = subquery_binder.PlanTrySubquery(expr, *plan, lowering);
 		if (struct_type) {
 			// the flattened result carries the packed value and error flag until the re-raise below unpacks it

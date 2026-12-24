@@ -201,6 +201,18 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 				}
 			}
 		}
+		// a collated group leaves the value of the item to a first() aggregate over a second copy of the subquery
+		auto &bind_state = statement.bind_state;
+		auto group = bind_state.group_map.find(*bind_state.original_expressions[0]);
+		if (group != bind_state.group_map.end() && bind_state.collated_groups.count(group->second)) {
+			auto first_index = bind_state.collated_groups[group->second];
+			auto &value = *statement.aggregates[first_index]->Cast<BoundAggregateExpression>().GetChildren()[0];
+			if (value.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY &&
+			    value.Cast<BoundSubqueryExpression>().CanLowerTry()) {
+				try_indexes.item_group = group->second;
+				try_indexes.item_first = first_index;
+			}
+		}
 	}
 	auto root = std::move(statement.from_table.plan);
 
@@ -241,8 +253,13 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 			}
 		}
 		// now visit all aggregate expressions
-		for (auto &expr : statement.aggregates) {
-			PlanSubqueries(expr, root);
+		auto &item_first = GetTrySubqueryPlanIndexes().item_first;
+		for (idx_t aggr_idx = 0; aggr_idx < statement.aggregates.size(); aggr_idx++) {
+			if (item_first.IsValid() && item_first == ProjectionIndex(aggr_idx)) {
+				// the first() aggregate of that group is planned with the item as well
+				continue;
+			}
+			PlanSubqueries(statement.aggregates[aggr_idx], root);
 		}
 
 		if (!DebugAggregateStateExportVerify(statement, root)) {

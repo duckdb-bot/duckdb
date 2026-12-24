@@ -126,6 +126,10 @@ struct TrySubqueryPlanIndexes {
 	//! The group computing the select item when GROUP BY moved a scalar subquery item into a group, which is planned
 	//! with the item, see PlanTrySubquery
 	ProjectionIndex item_group;
+	//! The first() aggregate over a second copy of the subquery, which the item reads when that group is collated
+	ProjectionIndex item_first;
+	//! Whether every shape TRY cannot mask falls back to the plain subquery, set for the subqueries of such a group
+	bool tolerant = false;
 };
 
 //! How TRY reaches a scalar subquery when the subquery is planned

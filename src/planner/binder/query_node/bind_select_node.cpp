@@ -873,7 +873,9 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 				if (contains_subquery) {
 					// bound subqueries cannot be copied, so bind the select-list expression again
 					auto bound_column_count = select_binder.GetBoundColumns().size();
+					select_binder.SetBindingTrySelectItem(group_by_all_index == 0 && IsUnderTry());
 					uncollated_expr = select_binder.Bind(*bind_state.original_expressions[group_by_all_index]);
+					select_binder.SetBindingTrySelectItem(false);
 					select_binder.TruncateBoundColumns(bound_column_count);
 				}
 				uncollated_first = BindUncollatedFirst(*this, std::move(uncollated_expr));

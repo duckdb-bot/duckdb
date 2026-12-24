@@ -402,7 +402,14 @@ enum class ParameterReading {
 struct ParameterReferences {
 	vector<reference<ColumnRefExpression>> columns;
 	vector<reference<FunctionExpression>> calls;
+	//! The columns in a function that reads the name of its argument
+	vector<reference<ColumnRefExpression>> named_arguments;
 };
+
+//! Whether the function reads the name of a bare argument, as struct_pack(x) does for its field
+static bool ReadsArgumentNames(const FunctionExpression &function) {
+	return function.FunctionName() == "struct_pack" || function.FunctionName() == "alias";
+}
 
 //! Whether the expression holds a reference to a lambda parameter
 static bool HasLambdaReference(const ParsedExpression &expr) {
@@ -512,6 +519,13 @@ static bool FindParameterReferences(ExpressionBinder &expression_binder, const B
 	}
 	case ExpressionClass::FUNCTION: {
 		auto &function = expr.Cast<FunctionExpression>();
+		if (ReadsArgumentNames(function)) {
+			for (auto &argument : function.GetArgumentsMutable()) {
+				if (argument.GetExpression() == ColumnRefExpression(name)) {
+					references.named_arguments.push_back(argument.GetExpressionMutable()->Cast<ColumnRefExpression>());
+				}
+			}
+		}
 		auto qualifier = CallQualifier(function);
 		if (!qualifier || *qualifier != name) {
 			break;
@@ -678,6 +692,9 @@ static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_bi
 	                       !KeepReading(expression_binder, body_macros, references, new_name);
 	     suffix++) {
 		new_name = Identifier("__lambda_" + name.GetIdentifierName() + "_" + to_string(suffix));
+	}
+	for (auto &col_ref : references.named_arguments) {
+		col_ref.get().SetAlias(col_ref.get().GetColumnName());
 	}
 	for (auto &col_ref : references.columns) {
 		col_ref.get().ColumnNamesMutable()[0] = new_name;

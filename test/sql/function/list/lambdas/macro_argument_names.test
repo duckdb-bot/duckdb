@@ -1435,3 +1435,35 @@ SELECT count(*) FROM ch WHERE outer_js(['{"k": 4}'::JSON], x.only_here(-900)) = 
 
 statement ok
 DROP MACRO js_field;
+
+# the new name does not show where a function takes the name of the parameter, for a field or as the result
+
+statement ok
+CREATE MACRO packs(l, n) AS list_transform(l, lambda x: struct_pack(x, m := n));
+
+query I
+SELECT count(*) FROM c WHERE packs([1], x)[1].x = 1 AND packs([1], x)[1].m = 100;
+----
+1
+
+query I
+SELECT list_transform([7], lambda x: packs([1], x));
+----
+[[{'x': 1, 'm': 7}]]
+
+statement ok
+CREATE MACRO packs_again(l, n) AS
+	list_transform(l, lambda x: list_transform([x + 1], lambda X, i: struct_pack(X, i, y := x, m := n)));
+
+query II
+SELECT list_transform([7], lambda x: packs_again([1], x)), list_transform([7], lambda i: packs_again([1], i));
+----
+[[[{'X': 2, 'i': 1, 'y': 2, 'm': 7}]]]	[[[{'X': 2, 'i': 1, 'y': 2, 'm': 7}]]]
+
+statement ok
+CREATE MACRO shows(l, n) AS list_transform(l, lambda x: alias(x) || n);
+
+query I
+SELECT list_transform([7], lambda x: shows([1], x));
+----
+[[x7]]

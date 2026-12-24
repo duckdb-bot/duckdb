@@ -1,0 +1,175 @@
+# name: test/sql/function/list/lambdas/macro_argument_names_with_clause.test
+# description: Names in the arguments of a macro with a lambda, next to the macros of a WITH clause
+# group: [lambdas]
+
+statement ok
+CREATE TABLE c AS SELECT 100 AS x;
+
+statement ok
+CREATE MACRO addn(l, n) AS list_transform(l, lambda x: x + n);
+
+# a call that holds the name x and is the same value wherever it is read
+
+statement ok
+CREATE SCHEMA x;
+
+statement ok
+CREATE MACRO x.hundred() AS 100;
+
+# a macro of the WITH clause that has the lambda
+
+query I
+WITH MACRO addw(l, n) AS list_transform(l, lambda x: x + n)
+SELECT count(*) FROM c WHERE addw([1, 2], x) = [101, 102];
+----
+1
+
+query I
+WITH MACRO taddw(l, n) AS TABLE (SELECT list_transform(l, lambda x: x + n) AS r)
+SELECT t.r FROM c, taddw([1, 2], x) t;
+----
+[101, 102]
+
+# a macro of the WITH clause that only has the name as its own parameter
+
+query I
+WITH MACRO twice(x) AS x * 2
+SELECT count(*) FROM c WHERE addn([1, 2], x) = [101, 102];
+----
+1
+
+query I
+WITH MACRO plus_ten(v) AS v + 10, MACRO method_on(x) AS x.plus_ten()
+SELECT count(*) FROM c WHERE addn([1, 2], x) = [101, 102];
+----
+1
+
+# a macro of the WITH clause that reads the parameter, which then keeps its name
+
+statement ok
+CREATE MACRO calls_reads(l, n) AS list_transform(l, lambda x: x + n + reads_x(0));
+
+query II
+WITH MACRO reads_x(v) AS v + x
+SELECT calls_reads([1], 100), calls_reads([1], x.hundred());
+----
+[102]	[102]
+
+# the new name of the parameter is not one that a macro of the WITH clause reads
+
+statement ok
+CREATE TABLE cand AS SELECT 1000 AS __lambda_x;
+
+statement ok
+CREATE MACRO calls_new(l, n) AS TABLE SELECT list_transform(l, lambda x: x + n + reads_new(0)) AS r FROM cand;
+
+query II
+WITH MACRO reads_new(v) AS v + __lambda_x
+SELECT a.r, b.r FROM calls_new([1], 100) a, calls_new([1], x.hundred()) b;
+----
+[1101]	[1101]
+
+# a view does not see such a macro, so the parameter gets another name there
+
+statement ok
+CREATE VIEW v AS SELECT x FROM c WHERE addn([1, 2], x) = [101, 102];
+
+query I
+WITH MACRO reads_x(v) AS v + x SELECT x FROM v;
+----
+100
+
+# a macro in a WITH clause of the called macro that brings the argument into the lambda
+
+statement ok
+CREATE MACRO through_with(l, n) AS TABLE (
+	WITH MACRO plus_n(v) AS v + n, MACRO calls_plus_n(v) AS plus_n(v)
+	SELECT list_transform(l, lambda x: x + plus_n(0)) AS r, list_transform(l, lambda x: calls_plus_n(x)) AS s);
+
+query II
+SELECT t.r, t.s FROM c, through_with([1], x) t;
+----
+[101]	[101]
+
+statement ok
+CREATE MACRO through_with_scalar(l, n) AS (
+	WITH MACRO plus_n(v) AS v + n SELECT list_transform(l, lambda x: x + plus_n(0)));
+
+query I
+SELECT count(*) FROM c WHERE through_with_scalar([1], x) = [101];
+----
+1
+
+# one that has the lambda
+
+statement ok
+CREATE MACRO lambda_in_with(l, n) AS TABLE (
+	WITH MACRO add_to(k) AS list_transform(k, lambda x: x + n) SELECT add_to(l) AS r);
+
+query I
+SELECT t.r FROM c, lambda_in_with([1, 2], x) t;
+----
+[101, 102]
+
+# one that only has the name as its own parameter
+
+statement ok
+CREATE MACRO own_parameter(l, n) AS TABLE (
+	WITH MACRO twice(x) AS x * 2 SELECT list_transform(l, lambda x: twice(x) + n) AS r);
+
+query I
+SELECT t.r FROM c, own_parameter([1], x) t;
+----
+[102]
+
+# one that reads the parameter, which then keeps its name
+
+statement ok
+CREATE MACRO reads_in_with(l, n) AS TABLE (
+	WITH MACRO reads_x(v) AS v + x SELECT list_transform(l, lambda x: x + n + reads_x(0)) AS r);
+
+query II
+SELECT a.r, b.r FROM reads_in_with([1], 100) a, reads_in_with([1], x.hundred()) b;
+----
+[102]	[102]
+
+# so it does in the macro of a WITH clause that has a WITH clause itself
+
+statement ok
+CREATE MACRO reads_deeper(l, n) AS TABLE (
+	WITH MACRO outer_with(k) AS TABLE (
+		WITH MACRO reads_x(v) AS v + x SELECT list_transform(k, lambda x: x + n + reads_x(0)) AS r)
+	SELECT r FROM outer_with(l));
+
+query II
+SELECT a.r, b.r FROM reads_deeper([1], 100) a, reads_deeper([1], x.hundred()) b;
+----
+[102]	[102]
+
+# and when one is called on the parameter
+
+statement ok
+CREATE MACRO called_on(l, n) AS TABLE (
+	WITH MACRO twice(v) AS v * 2 SELECT list_transform(l, lambda x: x.twice() + n) AS r);
+
+query II
+SELECT a.r, b.r FROM called_on([1], 100) a, called_on([1], x.hundred()) b;
+----
+[102]	[102]
+
+require json
+
+# a macro of a WITH clause with the name of a function that binds lambdas takes an arrow as the JSON operator
+
+statement ok
+CREATE MACRO x.key_name() AS 'k';
+
+statement ok
+CREATE MACRO arrow_argument(l, k) AS TABLE (
+	WITH MACRO list_transform(a, b) AS b::INTEGER + a
+	SELECT list_transform(l, x -> k) AS r FROM (SELECT '{"k": 4}'::JSON AS x));
+
+query II
+SELECT a.r, b.r FROM arrow_argument(100, 'k') a, arrow_argument(100, x.key_name()) b;
+----
+104	104

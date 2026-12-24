@@ -164,3 +164,23 @@ query I
 SELECT count(*) FROM c WHERE json_in_arrow(['{"k": 1}'::JSON], x) = [101];
 ----
 1
+
+# a macro of a WITH clause with the name of a function that binds lambdas takes the arrow as the JSON operator
+
+statement ok
+CREATE MACRO arrow_in_macro(v) AS list_transform(v, x -> 'k');
+
+statement ok
+CREATE MACRO calls_arrow(l, n) AS list_apply(l, lambda x: arrow_in_macro([100]) + n);
+
+statement ok
+CREATE SCHEMA x;
+
+statement ok
+CREATE MACRO x.hundred() AS 100;
+
+query II
+WITH MACRO list_transform(a, b) AS b::INTEGER + a[1]
+SELECT calls_arrow(['{"k": 4}'::JSON], 100), calls_arrow(['{"k": 4}'::JSON], x.hundred());
+----
+[204]	[204]

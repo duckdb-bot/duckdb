@@ -41,6 +41,32 @@ static optional_ptr<const Identifier> CallQualifier(const FunctionExpression &fu
 	return path[0];
 }
 
+static void EnumerateMacroBody(const MacroFunction &macro,
+                               const std::function<void(const ParsedExpression &child)> &callback);
+
+//! Calls back for the expressions of a query and of the macros in its WITH clauses
+static void EnumerateQuery(QueryNode &node, const std::function<void(const ParsedExpression &child)> &callback) {
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	    node, [&](unique_ptr<ParsedExpression> &child) { callback(*child); }, [](TableRef &) {},
+	    [&](QueryNode &child) {
+		    for (auto &with_macro : child.cte_map.macros) {
+			    for (auto &function : with_macro.functions) {
+				    EnumerateMacroBody(*function, callback);
+			    }
+		    }
+	    });
+}
+
+//! Calls back for the expressions in the body of a macro
+static void EnumerateMacroBody(const MacroFunction &macro,
+                               const std::function<void(const ParsedExpression &child)> &callback) {
+	if (macro.type == MacroType::SCALAR_MACRO) {
+		callback(*macro.Cast<ScalarMacroFunction>().expression);
+	} else {
+		EnumerateQuery(*macro.Cast<TableMacroFunction>().query_node, callback);
+	}
+}
+
 //! Collects the names of the column references and the qualifiers of the calls in the expression, also in the
 //! queries of its subqueries
 static void CollectNames(const ParsedExpression &expr, identifier_set_t &names) {
@@ -51,11 +77,9 @@ static void CollectNames(const ParsedExpression &expr, identifier_set_t &names) 
 		return;
 	}
 	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
-		// the expressions of the query are no children of the subquery, and the walk over a query takes one that it
-		// may change
-		auto node = expr.Cast<SubqueryExpression>().Subquery()->node->Copy();
-		ParsedExpressionIterator::EnumerateQueryNodeChildren(
-		    *node, [&](unique_ptr<ParsedExpression> &child) { CollectNames(*child, names); });
+		// the expressions of the query are no children of the subquery
+		EnumerateQuery(*expr.Cast<SubqueryExpression>().Subquery()->node,
+		               [&](const ParsedExpression &child) { CollectNames(child, names); });
 	}
 	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto qualifier = CallQualifier(expr.Cast<FunctionExpression>());
@@ -67,6 +91,46 @@ static void CollectNames(const ParsedExpression &expr, identifier_set_t &names) 
 	                                            [&](const ParsedExpression &child) { CollectNames(child, names); });
 }
 
+//! A definition of a macro and the name of the macro
+struct MacroDefinition {
+	MacroDefinition(const Identifier &name, const MacroFunction &function) : name(name), function(function) {
+	}
+
+	const_reference<Identifier> name;
+	const_reference<MacroFunction> function;
+};
+
+//! The macros in the WITH clauses of a macro body, which a binder only finds once it binds that body
+struct BodyMacros {
+	void Collect(const MacroFunction &macro) {
+		auto collect = [&](QueryNode &node) {
+			for (auto &with_macro : node.cte_map.macros) {
+				names.insert(with_macro.name);
+				for (auto &function : with_macro.functions) {
+					definitions.emplace_back(with_macro.name, *function);
+					EnumerateMacroBody(*function,
+					                   [&](const ParsedExpression &expr) { CollectNames(expr, used_names); });
+					Collect(*function);
+				}
+			}
+		};
+		if (macro.type == MacroType::SCALAR_MACRO) {
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro.Cast<ScalarMacroFunction>().expression, collect);
+		} else {
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro.Cast<TableMacroFunction>().query_node, collect);
+		}
+	}
+
+	bool Define(const Identifier &name) const {
+		return names.find(name) != names.end();
+	}
+
+	identifier_set_t names;
+	vector<MacroDefinition> definitions;
+	//! The names that the bodies of these macros use
+	identifier_set_t used_names;
+};
+
 //! Whether the function binds lambdas, so that an arrow in its arguments is a lambda and cannot be the JSON operator
 static bool BindsLambdas(optional_ptr<CatalogEntry> entry) {
 	if (!entry || entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
@@ -75,12 +139,17 @@ static bool BindsLambdas(optional_ptr<CatalogEntry> entry) {
 	return entry->Cast<ScalarFunctionCatalogEntry>().functions.functions.front()->HasBindLambdaCallback();
 }
 
-//! The scalar macros of every schema of the attached databases, of the system catalog and of the temporary
-//! catalog. Any of them can be expanded in a lambda when it is bound, also by a call that the binder only makes
-//! then, as it does for a name such as current_date
+//! The macros of every schema of the attached databases, of the system catalog and of the temporary catalog, and
+//! those of the WITH clauses around the call and in the body of the called macro. Any of them can be expanded in a
+//! lambda when it is bound, also by a call that the binder only makes then, as it does for a name such as current_date
 struct AttachedMacros {
-	explicit AttachedMacros(ClientContext &context)
-	    : context(context), databases(DatabaseManager::Get(context).GetDatabases(context)) {
+	AttachedMacros(Binder &binder, const BodyMacros &body_macros)
+	    : context(binder.context), databases(DatabaseManager::Get(context).GetDatabases(context)),
+	      with_macros(body_macros.names), macros(body_macros.definitions) {
+		for (auto &with_macro : binder.GetVisibleScopedMacros()) {
+			with_macros.insert(with_macro.get().name);
+			Add(with_macro.get());
+		}
 		for (auto &database : databases) {
 			for (auto &schema : database->GetCatalog().GetSchemas(context)) {
 				schemas.push_back(schema);
@@ -89,15 +158,21 @@ struct AttachedMacros {
 				}
 				schema.get().Scan(context, CatalogType::SCALAR_FUNCTION_ENTRY, [&](CatalogEntry &entry) {
 					if (entry.type == CatalogType::MACRO_ENTRY) {
-						macros.push_back(entry.Cast<ScalarMacroCatalogEntry>());
+						Add(entry.Cast<ScalarMacroCatalogEntry>());
 					}
 				});
 				schema.get().Scan(context, CatalogType::TABLE_FUNCTION_ENTRY, [&](CatalogEntry &entry) {
 					if (entry.type == CatalogType::TABLE_MACRO_ENTRY) {
-						table_macros.push_back(entry.Cast<TableMacroCatalogEntry>());
+						Add(entry.Cast<TableMacroCatalogEntry>());
 					}
 				});
 			}
+		}
+	}
+
+	void Add(const MacroCatalogEntry &entry) {
+		for (auto &function : entry.macros) {
+			macros.emplace_back(entry.name, *function);
 		}
 	}
 
@@ -109,7 +184,7 @@ struct AttachedMacros {
 			return known->second;
 		}
 		bool found = false;
-		bool binds_lambdas = true;
+		bool binds_lambdas = with_macros.find(function_name) == with_macros.end();
 		for (auto &schema : schemas) {
 			auto entry = schema.get().GetEntry(schema.get().GetCatalogTransaction(context),
 			                                   CatalogType::SCALAR_FUNCTION_ENTRY, function_name);
@@ -145,9 +220,9 @@ struct AttachedMacros {
 	vector<reference<SchemaCatalogEntry>> schemas;
 	//! The main schema of the system catalog
 	optional_ptr<SchemaCatalogEntry> builtin_schema;
-	vector<reference<ScalarMacroCatalogEntry>> macros;
-	//! A table macro is expanded in a subquery, which a scalar macro can have below an aggregate
-	vector<reference<TableMacroCatalogEntry>> table_macros;
+	//! The names of the macros of WITH clauses
+	identifier_set_t with_macros;
+	vector<MacroDefinition> macros;
 	identifier_map_t<bool> arrow_is_lambda;
 };
 
@@ -234,9 +309,8 @@ static bool ExpansionCanLoadExtension(AttachedMacros &attached, const ParsedExpr
 	}
 	bool result = false;
 	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
-		auto node = expr.Cast<SubqueryExpression>().Subquery()->node->Copy();
-		ParsedExpressionIterator::EnumerateQueryNodeChildren(*node, [&](unique_ptr<ParsedExpression> &child) {
-			result = result || ExpansionCanLoadExtension(attached, *child);
+		EnumerateQuery(*expr.Cast<SubqueryExpression>().Subquery()->node, [&](const ParsedExpression &child) {
+			result = result || ExpansionCanLoadExtension(attached, child);
 		});
 	}
 	ParsedExpressionIterator::EnumerateChildren(
@@ -264,6 +338,7 @@ static unique_ptr<ParsedExpression> ExpandWithMarkers(ExpressionBinder &expressi
 	auto marker_binding = MacroFunction::CreateDummyBinding(macro, macro_name, markers, named_markers);
 	auto &binder = expression_binder.GetBinder();
 	auto dummy_binder = Binder::CreateBinder(binder.context);
+	dummy_binder->InheritScopedMacros(binder);
 	dummy_binder->macro_binding = marker_binding.get();
 	ExpressionBinder::QualifyColumnNames(*dummy_binder, body);
 	ExpressionBinder marker_binder(binder, binder.context);
@@ -300,23 +375,14 @@ static bool HoldsFreeName(ExpressionBinder &expression_binder, AttachedMacros &a
 static bool MacrosHoldFreeName(ExpressionBinder &expression_binder, AttachedMacros &attached, const Identifier &name,
                                identifier_set_t &used_names) {
 	bool result = false;
-	for (auto &macro_entry : attached.macros) {
-		for (auto &macro : macro_entry.get().macros) {
-			identifier_set_t body_names;
-			CollectNames(*macro->Cast<ScalarMacroFunction>().expression, body_names);
-			used_names.insert(body_names.begin(), body_names.end());
-			// only a body that has the name can hold it after the replacement
-			if (!result && body_names.find(name) != body_names.end()) {
-				result = HoldsFreeName(expression_binder, attached, macro_entry.get().name, *macro, name);
-			}
-		}
-	}
-	for (auto &macro_entry : attached.table_macros) {
-		for (auto &macro : macro_entry.get().macros) {
-			// the walk over a query takes one that it may change
-			auto node = macro->Cast<TableMacroFunction>().query_node->Copy();
-			ParsedExpressionIterator::EnumerateQueryNodeChildren(
-			    *node, [&](unique_ptr<ParsedExpression> &child) { CollectNames(*child, used_names); });
+	for (auto &macro : attached.macros) {
+		auto &function = macro.function.get();
+		identifier_set_t body_names;
+		EnumerateMacroBody(function, [&](const ParsedExpression &expr) { CollectNames(expr, body_names); });
+		used_names.insert(body_names.begin(), body_names.end());
+		// only a body that has the name can hold it after the replacement, and a table macro is expanded in a query
+		if (!result && function.type == MacroType::SCALAR_MACRO && body_names.find(name) != body_names.end()) {
+			result = HoldsFreeName(expression_binder, attached, macro.name, function, name);
 		}
 	}
 	return result;
@@ -391,9 +457,9 @@ static ParameterReading ReadQualifiedReference(ExpressionBinder &expression_bind
 }
 
 //! How the binder reads the qualifier of a call such as x.f() or x.a.f() in a lambda with a parameter x
-static ParameterReading ReadCallQualifier(ExpressionBinder &expression_binder, FunctionExpression &function,
-                                          bool in_subquery) {
-	if (ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+static ParameterReading ReadCallQualifier(ExpressionBinder &expression_binder, const BodyMacros &body_macros,
+                                          FunctionExpression &function, bool in_subquery) {
+	if (ExpressionBinder::IsUnnestFunction(function.FunctionName()) || body_macros.Define(function.FunctionName())) {
 		return ParameterReading::UNDECIDED;
 	}
 	// let the binder qualify a copy of the call with only the parameter in scope
@@ -425,8 +491,9 @@ static ParameterReading ReadCallQualifier(ExpressionBinder &expression_binder, F
 
 //! Collects the references to the parameter with this name in a lambda. A lambda inside that declares the name again
 //! is included, so that the two stay in step. Returns false if the reading of one reference is undecided
-static bool FindParameterReferences(ExpressionBinder &expression_binder, ParsedExpression &expr, const Identifier &name,
-                                    bool in_subquery, ParameterReferences &references) {
+static bool FindParameterReferences(ExpressionBinder &expression_binder, const BodyMacros &body_macros,
+                                    ParsedExpression &expr, const Identifier &name, bool in_subquery,
+                                    ParameterReferences &references) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {
 		auto &col_ref = expr.Cast<ColumnRefExpression>();
@@ -449,7 +516,7 @@ static bool FindParameterReferences(ExpressionBinder &expression_binder, ParsedE
 		if (!qualifier || *qualifier != name) {
 			break;
 		}
-		auto reading = ReadCallQualifier(expression_binder, function, in_subquery);
+		auto reading = ReadCallQualifier(expression_binder, body_macros, function, in_subquery);
 		if (reading == ParameterReading::UNDECIDED) {
 			return false;
 		}
@@ -463,14 +530,15 @@ static bool FindParameterReferences(ExpressionBinder &expression_binder, ParsedE
 	}
 	bool decided = true;
 	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) {
-		decided = FindParameterReferences(expression_binder, child, name, in_subquery, references) && decided;
+		decided =
+		    FindParameterReferences(expression_binder, body_macros, child, name, in_subquery, references) && decided;
 	});
 	return decided;
 }
 
 //! Whether the references are the parameter as well once the parameter has the new name
-static bool KeepReading(ExpressionBinder &expression_binder, ParameterReferences &references,
-                        const Identifier &new_name) {
+static bool KeepReading(ExpressionBinder &expression_binder, const BodyMacros &body_macros,
+                        ParameterReferences &references, const Identifier &new_name) {
 	// a name that the query can read can come into the lambda later, behind a select alias
 	ColumnRefExpression bare(new_name);
 	try {
@@ -502,16 +570,18 @@ static bool KeepReading(ExpressionBinder &expression_binder, ParameterReferences
 		auto path = call.GetQualifiedName().Path();
 		path[0] = new_name;
 		call.SetQualifiedName(QualifiedName::FromPath(std::move(path)));
-		if (ReadCallQualifier(expression_binder, call, false) != ParameterReading::PARAMETER) {
+		if (ReadCallQualifier(expression_binder, body_macros, call, false) != ParameterReading::PARAMETER) {
 			return false;
 		}
 	}
 	return true;
 }
 
-//! Which arguments of the macro call end up in the lambda, found by replacing the parameters in a copy of its body
-static vector<bool> ArgumentsInLambda(ExpressionBinder &expression_binder, LambdaExpression &lambda_expr,
-                                      vector<identifier_set_t> lambda_params, bool in_subquery) {
+//! Which arguments of the macro call end up in the lambda, found by replacing the parameters in a copy of its body.
+//! A macro in a WITH clause of the same body can bring its arguments into the lambda as well
+static vector<bool> ArgumentsInLambda(ExpressionBinder &expression_binder, const BodyMacros &body_macros,
+                                      LambdaExpression &lambda_expr, vector<identifier_set_t> lambda_params,
+                                      bool in_subquery) {
 	// the parameters of the lambda hide macro parameters of the same name
 	string error_message;
 	for (auto &parameter : lambda_expr.ExtractColumnRefExpressions(error_message)) {
@@ -539,17 +609,19 @@ static vector<bool> ArgumentsInLambda(ExpressionBinder &expression_binder, Lambd
 	names.clear();
 	CollectNames(*body, names);
 	vector<bool> result;
-	for (auto &marker : markers) {
-		result.push_back(names.find(marker->Cast<ColumnRefExpression>().GetColumnName()) != names.end());
+	auto &used_names = body_macros.used_names;
+	for (idx_t i = 0; i < marker_count; i++) {
+		result.push_back(names.find(markers[i]->Cast<ColumnRefExpression>().GetColumnName()) != names.end() ||
+		                 used_names.find(marker_binding.GetColumnNames()[i]) != used_names.end());
 	}
 	return result;
 }
 
 //! Gives a lambda parameter of a macro another name if a macro argument that is replaced in the lambda holds the
 //! name, so that the lambda does not capture it. Returns the name the parameter has afterwards
-static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_binder, LambdaExpression &lambda_expr,
-                                                 const Identifier &name, const vector<identifier_set_t> &lambda_params,
-                                                 bool in_subquery) {
+static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_binder, const Identifier &function_name,
+                                                 LambdaExpression &lambda_expr, const Identifier &name,
+                                                 const vector<identifier_set_t> &lambda_params, bool in_subquery) {
 	D_ASSERT(expression_binder.macro_binding && expression_binder.macro_binding->arguments);
 	auto &arguments = *expression_binder.macro_binding->arguments;
 	// the arguments that hold the name
@@ -565,7 +637,15 @@ static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_bi
 	// what is looked up from here on only decides on the name, the statement depends on what the binding finds
 	auto &binder = expression_binder.GetBinder();
 	SilentCatalogLookups silent_lookups(binder);
-	auto in_lambda = ArgumentsInLambda(expression_binder, lambda_expr, lambda_params, in_subquery);
+	BodyMacros body_macros;
+	if (in_subquery) {
+		body_macros.Collect(*expression_binder.macro_binding->macro);
+	}
+	if (body_macros.Define(function_name)) {
+		// the lambda is an argument of a macro, for which an arrow can be the JSON operator
+		return name;
+	}
+	auto in_lambda = ArgumentsInLambda(expression_binder, body_macros, lambda_expr, lambda_params, in_subquery);
 	bool captures = false;
 	for (auto &holder : holders) {
 		captures = captures || in_lambda[holder];
@@ -575,14 +655,16 @@ static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_bi
 	}
 	// a macro that is expanded in the lambda when it is bound can refer to the parameter in a lambda of its own, and
 	// that cannot be renamed. Which macros that will be is only known then, so every macro counts
-	AttachedMacros attached(binder.context);
+	AttachedMacros attached(binder, body_macros);
 	identifier_set_t used_names;
 	if (MacrosHoldFreeName(expression_binder, attached, name, used_names)) {
 		return name;
 	}
 	ParameterReferences references;
-	if (!FindParameterReferences(expression_binder, *lambda_expr.LeftMutable(), name, in_subquery, references) ||
-	    !FindParameterReferences(expression_binder, *lambda_expr.RightMutable(), name, in_subquery, references)) {
+	if (!FindParameterReferences(expression_binder, body_macros, *lambda_expr.LeftMutable(), name, in_subquery,
+	                             references) ||
+	    !FindParameterReferences(expression_binder, body_macros, *lambda_expr.RightMutable(), name, in_subquery,
+	                             references)) {
 		// renaming could change what a reference in the lambda reads, so the parameter keeps its name
 		return name;
 	}
@@ -592,8 +674,8 @@ static Identifier RenameCapturingLambdaParameter(ExpressionBinder &expression_bi
 		CollectNames(*argument, used_names);
 	}
 	Identifier new_name("__lambda_" + name.GetIdentifierName());
-	for (idx_t suffix = 1;
-	     used_names.find(new_name) != used_names.end() || !KeepReading(expression_binder, references, new_name);
+	for (idx_t suffix = 1; used_names.find(new_name) != used_names.end() ||
+	                       !KeepReading(expression_binder, body_macros, references, new_name);
 	     suffix++) {
 		new_name = Identifier("__lambda_" + name.GetIdentifierName() + "_" + to_string(suffix));
 	}
@@ -639,8 +721,8 @@ void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &functi
 			auto parameter_name = column_ref_expr.get().Cast<ColumnRefExpression>().GetName();
 			if (is_lambda) {
 				// a name in a macro argument refers to what it refers to at the macro call, not to this parameter
-				parameter_name =
-				    RenameCapturingLambdaParameter(*this, lambda_expr, parameter_name, lambda_params, in_subquery);
+				parameter_name = RenameCapturingLambdaParameter(*this, function.FunctionName(), lambda_expr,
+				                                                parameter_name, lambda_params, in_subquery);
 			}
 			lambda_params.back().emplace(parameter_name);
 		}

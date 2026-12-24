@@ -2282,7 +2282,7 @@ bool StringValueScanner::FirstValueEndsOnQuote(CSVIterator iterator) const {
 }
 
 bool StringValueScanner::SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator,
-                                        bool &quoted, bool &open_end, bool exact) const {
+                                        bool &quoted, bool exact, optional_ptr<CSVStates> last_states) const {
 	CSVStates current_state;
 	current_state.Initialize(initial_state);
 	bool first_column = true;
@@ -2327,10 +2327,12 @@ bool StringValueScanner::SkipUntilState(CSVState initial_state, CSVState until_s
 		}
 		if (current_state.IsState(CSVState::INVALID) && !exact) {
 			// from an exact state the row itself is broken, the scanner before reads on to its end as well
-			return false;
+			break;
 		}
 	}
-	open_end = !current_state.IsQuotedCurrent();
+	if (last_states) {
+		*last_states = current_state;
+	}
 	// a carriage return as the last byte of the range ends the row where a lone carriage return is one
 	return lone_carriage_returns && !first_byte && current_state.IsState(CSVState::CARRIAGE_RETURN);
 }
@@ -2397,8 +2399,9 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 	current_iterator.SetStart(start_pos);
 	current_iterator.SetEnd(end_pos);
 	bool quoted = false;
-	bool open_end = false;
-	const bool row_ends = SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted, open_end, exact);
+	CSVStates last_states;
+	const bool row_ends =
+	    SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted, exact, last_states);
 	if (row_ends) {
 		auto iterator_start = current_iterator;
 		idx_t current_pos = current_iterator.pos.buffer_pos;
@@ -2415,7 +2418,8 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 	// every row fits a full range, but it can go on behind a shorter one or end with the file
 	const bool ends_with_file = cur_buffer_handle->is_last_buffer && end_pos == cur_buffer_handle->actual_size;
 	const bool full_range = end_pos - start_pos >= CSVIterator::BytesPerThread(state_machine->options);
-	invalid_row.dead_end = !row_ends && (!open_end || (full_range && !ends_with_file));
+	invalid_row.dead_end = !row_ends && (last_states.IsInvalid() || result.EndsInsideQuotes(last_states) ||
+	                                     (full_range && !ends_with_file));
 	return invalid_row;
 }
 
@@ -2538,9 +2542,16 @@ bool StringValueScanner::StartsInComment(const CSVBufferEnd &before_start, const
 	const bool leading_line_feed = before_start.known && before_start.last_byte != '\r' &&
 	                               before_start.last_byte != options.quote.GetValue() &&
 	                               buffer_handle_ptr[start] == '\n';
-	// unlike in SetStart, the end of a row found before does not limit the search through quotes
-	return (unquoted_dead_end || leading_line_feed) && TryRow(CSVState::QUOTED, start, iterator.GetEndPos()).dead_end &&
-	       TryRow(CSVState::ESCAPE, start, iterator.GetEndPos()).dead_end;
+	if (!unquoted_dead_end && !leading_line_feed) {
+		return false;
+	}
+	// unlike in SetStart, the end of a row found before does not limit the searches through quotes
+	const idx_t end = iterator.GetEndPos();
+	if (!TryRow(CSVState::QUOTED, start, end).dead_end || !TryRow(CSVState::ESCAPE, start, end).dead_end) {
+		return false;
+	}
+	// a space at the start can also stand before an opening quote
+	return TryRow(CSVState::RECORD_SEPARATOR, start, end).dead_end;
 }
 
 void StringValueScanner::SetStart() {
@@ -2608,7 +2619,7 @@ void StringValueScanner::SetStart() {
 			iterator.done = true;
 		} else {
 			bool mock;
-			if (!SkipUntilState(unquoted_start, CSVState::RECORD_SEPARATOR, iterator, mock, mock, exact_start)) {
+			if (!SkipUntilState(unquoted_start, CSVState::RECORD_SEPARATOR, iterator, mock, exact_start)) {
 				iterator.CheckIfDone();
 			}
 		}

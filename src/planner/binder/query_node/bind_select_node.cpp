@@ -530,6 +530,106 @@ void Binder::BindWhereStarExpression(unique_ptr<ParsedExpression> &expr) {
 	}
 }
 
+//! Whether the expression has a star that repeats its select item for every column
+static bool HasRepeatingStar(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::STAR) {
+		return true;
+	}
+	if (StarExpression::IsColumnsUnpacked(expr)) {
+		return false;
+	}
+	optional_ptr<const ParsedExpression> filter;
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		filter = expr.Cast<FunctionExpression>().Filter().get();
+	}
+	const bool is_count_star = Binder::IsQualifiedCountStar(expr);
+	bool has_star = false;
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+		// COUNT(tbl.*) is a single call, and a FILTER combines its stars into one condition
+		if (&child == filter.get() || (is_count_star && StarExpression::IsStar(child))) {
+			return;
+		}
+		has_star = has_star || HasRepeatingStar(child);
+	});
+	return has_star;
+}
+
+//! Whether an aggregate has a result for every column when it is ordered by a star
+template <class T>
+static bool IsRepeatedPerColumn(const T &aggregate) {
+	auto &function_name = aggregate.FunctionName();
+	auto &arguments = aggregate.GetArguments();
+	if ((function_name == "mode" && arguments.empty()) ||
+	    ((function_name == "quantile_cont" || function_name == "quantile_disc") && arguments.size() == 1)) {
+		// the column that an ordered-set aggregate is ordered by is its argument
+		return true;
+	}
+	if (Binder::IsQualifiedCountStar(aggregate)) {
+		return false;
+	}
+	for (auto &argument : arguments) {
+		if (HasRepeatingStar(argument.GetExpression())) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Replaces the ORDER BY ALL of an aggregate by all columns
+template <class T>
+static void ExpandOrderByAll(BindContext &bind_context, const T &aggregate, vector<OrderByNode> &orders) {
+	if (orders.size() != 1 || !StarExpression::IsOrderByAll(*orders[0].expression)) {
+		return;
+	}
+	if (IsRepeatedPerColumn(aggregate)) {
+		// every copy of the aggregate is ordered by its own column
+		StarExpression::OrderByAllToColumns(orders);
+		return;
+	}
+	auto order_by_all = std::move(orders[0]);
+	StarExpression star;
+	vector<unique_ptr<ParsedExpression>> columns;
+	bind_context.GenerateAllColumnExpressions(star, columns);
+	orders.clear();
+	for (auto &column : columns) {
+		orders.emplace_back(order_by_all.type, order_by_all.null_order, std::move(column));
+	}
+}
+
+static void ExpandAggregateOrders(BindContext &bind_context, ParsedExpression &expr) {
+	// a star that is left in a nested aggregate repeats the outer one too
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { ExpandAggregateOrders(bind_context, child); });
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr.Cast<FunctionExpression>();
+		if (function.OrderBy()) {
+			ExpandOrderByAll(bind_context, function, function.OrderByMutable()->orders);
+		}
+	} else if (expr.GetExpressionClass() == ExpressionClass::WINDOW) {
+		auto &window = expr.Cast<WindowExpression>();
+		ExpandOrderByAll(bind_context, window, window.ArgOrdersMutable());
+	}
+}
+
+static void ExpandAggregateOrders(BindContext &bind_context, SelectNode &statement) {
+	auto expand = [&](unique_ptr<ParsedExpression> &expr) {
+		ExpandAggregateOrders(bind_context, *expr);
+	};
+	for (auto &select_element : statement.select_list) {
+		expand(select_element);
+	}
+	ParsedExpressionIterator::EnumerateQueryNodeModifiers(statement, expand);
+	if (statement.where_clause) {
+		expand(statement.where_clause);
+	}
+	if (statement.having) {
+		expand(statement.having);
+	}
+	if (statement.qualify) {
+		expand(statement.qualify);
+	}
+}
+
 void Binder::NormalizeFilterStarExpression(ParsedExpression &expr) {
 	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &function = expr.Cast<FunctionExpression>();
@@ -614,8 +714,9 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		    make_uniq<LogicalSample>(std::move(statement.sample), std::move(result.from_table.plan));
 	}
 
-	// do this before column expansion to preserve FILTER semantics,
+	// do this before column expansion, the stars in the ORDER BY and the FILTER of an aggregate do not repeat it,
 	// without normalization the enclosing expression would be duplicated once per column
+	ExpandAggregateOrders(bind_context, statement);
 	NormalizeFilterStarExpressions(statement);
 
 	// visit the select list and expand any "*" statements

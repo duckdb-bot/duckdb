@@ -1,5 +1,6 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -1288,6 +1289,7 @@ vector<unique_ptr<ResultModifier>> PEGTransformerFactory::TransformResultModifie
 	if (order_by_clause) {
 		auto order_modifier = make_uniq<OrderModifier>();
 		order_modifier->orders = std::move(*order_by_clause);
+		StarExpression::OrderByAllToColumns(order_modifier->orders);
 		result.push_back(std::move(order_modifier));
 	}
 	if (limit_by_clause) {
@@ -1885,8 +1887,7 @@ vector<OrderByNode> PEGTransformerFactory::TransformOrderByAll(PEGTransformer &t
                                                                const optional<OrderType> &desc_or_asc,
                                                                const optional<OrderByNullType> &nulls_first_or_last) {
 	vector<OrderByNode> result;
-	auto star_expr = make_uniq<StarExpression>();
-	star_expr->IsColumnsMutable() = true;
+	auto star_expr = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_UNPACK, make_uniq<StarExpression>());
 	result.push_back(OrderByNode(desc_or_asc.value_or(OrderType::ORDER_DEFAULT),
 	                             nulls_first_or_last.value_or(OrderByNullType::ORDER_DEFAULT), std::move(star_expr)));
 	return result;

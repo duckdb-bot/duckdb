@@ -2,6 +2,7 @@
 
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
+#include "duckdb/parser/result_modifier.hpp"
 
 #include "duckdb/common/exception.hpp"
 
@@ -70,6 +71,19 @@ bool StarExpression::IsColumnsUnpacked(const ParsedExpression &a) {
 		return false;
 	}
 	return true;
+}
+
+bool StarExpression::IsOrderByAll(const ParsedExpression &a) {
+	return IsColumnsUnpacked(a) && a.Cast<OperatorExpression>().GetChildren()[0]->Equals(StarExpression());
+}
+
+void StarExpression::OrderByAllToColumns(vector<OrderByNode> &orders) {
+	if (orders.size() != 1 || !IsOrderByAll(*orders[0].expression)) {
+		return;
+	}
+	auto star = std::move(orders[0].expression->Cast<OperatorExpression>().GetChildrenMutable()[0]);
+	star->Cast<StarExpression>().columns = true;
+	orders[0].expression = std::move(star);
 }
 
 unique_ptr<ParsedExpression>

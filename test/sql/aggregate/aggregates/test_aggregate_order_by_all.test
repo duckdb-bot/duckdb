@@ -1,0 +1,136 @@
+# name: test/sql/aggregate/aggregates/test_aggregate_order_by_all.test
+# description: Test that ORDER BY ALL inside an aggregate orders it by all columns of the FROM clause
+# group: [aggregates]
+
+statement ok
+CREATE TABLE t (g INTEGER, c VARCHAR, d INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 'b', 1), (1, 'a', 2), (2, 'x', 3), (2, NULL, 0);
+
+query I
+SELECT string_agg(c, ';' ORDER BY ALL) FROM t;
+----
+a;b;x
+
+query I
+SELECT list(d ORDER BY ALL DESC NULLS FIRST) FROM t;
+----
+[0, 3, 1, 2]
+
+query I
+SELECT (SELECT list(c ORDER BY ALL) FROM t);
+----
+[a, b, x, NULL]
+
+query II
+SELECT g, c.string_agg(';' ORDER BY ALL) FROM t GROUP BY g HAVING first(d ORDER BY ALL) > 0 ORDER BY last(d ORDER BY ALL) DESC;
+----
+1	a;b
+2	x
+
+query II
+SELECT d, list(c ORDER BY ALL) OVER (PARTITION BY g) AS l FROM t QUALIFY first(d ORDER BY ALL) OVER () = 2 ORDER BY d;
+----
+0	[x, NULL]
+1	[a, b]
+2	[a, b]
+3	[x, NULL]
+
+query I
+SELECT list(a.d ORDER BY ALL) FROM t a JOIN t b USING (g, d);
+----
+[2, 1, 3, 0]
+
+# aggregates inside a window function
+query II
+SELECT
+  list(first(d ORDER BY ALL) FILTER (COLUMNS(*) IS NOT NULL) ORDER BY ALL DESC) OVER (),
+  list(d ORDER BY ALL) FILTER (count(t.* ORDER BY ALL) = 1 AND first(d ORDER BY ALL) > 0) OVER ()
+FROM t GROUP BY g, c, d LIMIT 1;
+----
+[3, NULL, 1, 2]	[2, 1, 3]
+
+query I
+SELECT list(count(v.*) ORDER BY ALL) OVER () FROM (VALUES (1, 2), (1, 2), (2, 1)) v(a, b) GROUP BY a, b LIMIT 1;
+----
+[2, 1]
+
+# the FILTER of an aggregate in another FILTER
+query I
+SELECT count(*) FILTER (count(*) FILTER (COLUMNS(*) > 0) > 0) OVER () FROM (VALUES (1, -1), (-1, 1)) v(a, b);
+----
+1
+
+# stars in the arguments that do not repeat the aggregate
+query II
+SELECT string_agg(concat(*COLUMNS(*)), ';' ORDER BY ALL), count(t.* ORDER BY ALL) FROM t;
+----
+1a2;1b1;2x3;20	4
+
+# an aggregate next to one that is repeated for every column
+query III
+SELECT max(COLUMNS(*)) || first(c ORDER BY ALL) FROM t;
+----
+2a	xa	3a
+
+query III
+PIVOT (SELECT 0 AS k, * FROM t) ON g USING string_agg(c, ';' ORDER BY ALL) GROUP BY k;
+----
+0	a;b	x
+
+statement ok
+CREATE VIEW v AS SELECT string_agg(c, ';' ORDER BY ALL) AS s FROM t;
+
+query I
+FROM v;
+----
+a;b;x
+
+query I
+SELECT contains(sql, 'string_agg(c, '';'' ORDER BY ALL)') FROM duckdb_views() WHERE view_name = 'v';
+----
+true
+
+statement error
+SELECT d FROM t WHERE first(d ORDER BY ALL) > 0;
+----
+WHERE clause cannot contain aggregates!
+
+# only UNPACK(*) is the same as ALL
+statement error
+SELECT list(c ORDER BY UNPACK(missing_table.*)) FROM t;
+----
+STAR expression is only allowed as the root element of an expression
+
+statement error
+SELECT list(c ORDER BY UNPACK(* EXCLUDE (g))) FROM t;
+----
+STAR expression is only allowed as the root element of an expression
+
+# aggregates that have a result for every column keep it, each ordered by its own column
+query III
+SELECT list(DISTINCT COLUMNS(*) ORDER BY ALL) FROM t;
+----
+[1, 2]	[a, b, x, NULL]	[0, 1, 2, 3]
+
+query III
+SELECT COLUMNS(*).list(ORDER BY ALL) FROM t;
+----
+[1, 1, 2, 2]	[a, b, x, NULL]	[0, 1, 2, 3]
+
+query III
+SELECT list(c ORDER BY COLUMNS(*), d) FROM t;
+----
+[b, a, NULL, x]	[a, b, x, NULL]	[NULL, b, a, x]
+
+query III
+SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY ALL) FROM t;
+----
+1	b	1
+
+query II
+SELECT list(count(v.* ORDER BY COLUMNS(*)) ORDER BY ALL) OVER ()
+FROM (VALUES (1, 2), (1, 2), (2, 1)) v(a, b) GROUP BY a, b LIMIT 1;
+----
+[2, 1]	[1, 2]

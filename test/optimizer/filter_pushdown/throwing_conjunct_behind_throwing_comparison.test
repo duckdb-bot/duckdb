@@ -1,0 +1,155 @@
+# name: test/optimizer/filter_pushdown/throwing_conjunct_behind_throwing_comparison.test
+# description: A conjunct that can throw stays behind the comparisons that can throw and are written before it
+# group: [filter_pushdown]
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES (1, 'bad'), (2, 'true'), (3, 'true')) v(i, s);
+
+# the comparison is written first and removes the row that cannot be cast
+query I
+SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE i % 2 = 0 AND s::BOOLEAN ORDER BY i;
+----
+2
+
+query I
+SELECT i FROM t WHERE i % 2 = 0 AND s::BOOLEAN ORDER BY i;
+----
+2
+
+query I
+SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE i % 2 BETWEEN 0 AND 0 AND s::BOOLEAN ORDER BY i;
+----
+2
+
+query I
+SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE i % 2 = 0 AND s::BOOLEAN IS NOT NULL ORDER BY i;
+----
+2
+
+# a later comparison on the same expression
+query I
+SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE i % 2 = 0 AND s::BOOLEAN AND i % 2 < 1 ORDER BY i;
+----
+2
+
+query I
+SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE i % 4 > 1 AND s::BOOLEAN AND i % 4 < 3 ORDER BY i;
+----
+2
+
+# the cast is written first
+statement error
+SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE s::BOOLEAN AND i % 2 = 0;
+----
+Conversion Error
+
+# an equality between two expressions is written first
+statement ok
+CREATE TABLE u AS SELECT * FROM (VALUES (2, '0', 'bad'), (3, '3', 'true'), (4, '4', 'true')) v(i, x, s);
+
+query I
+SELECT i FROM (SELECT * FROM u LIMIT 10) WHERE x::INTEGER = i AND s::BOOLEAN ORDER BY i;
+----
+3
+4
+
+# a comparison between two columns keeps its place when a bound on one of them follows
+query I
+SELECT i FROM (SELECT * FROM u LIMIT 10) WHERE x::INTEGER >= i AND s::BOOLEAN AND i > 1 ORDER BY i;
+----
+3
+4
+
+# a comparison of HAVING that can throw is evaluated after the conjuncts of WHERE
+statement ok
+CREATE TABLE h AS SELECT * FROM (VALUES (0, 'bad'), (5, '7'), (5, '7')) v(d, s);
+
+query I
+SELECT s FROM h WHERE (d + 1) IN (6, 7) GROUP BY s HAVING s::INTEGER > 0;
+----
+7
+
+# a comparison of HAVING on an expression that WHERE compares as well stays behind the earlier conjuncts of WHERE
+statement ok
+CREATE TABLE q AS SELECT * FROM (VALUES (1, 'bad', 'false'), (2, '2', 'true')) v(i, x, s);
+
+query I
+SELECT x FROM q WHERE i % 2 = 0 AND x::INTEGER >= 0 AND s::BOOLEAN GROUP BY x HAVING x::INTEGER > 0;
+----
+2
+
+# the conjuncts of HAVING stay behind the comparison of WHERE
+query I
+SELECT x FROM q WHERE i % 2 = 0 GROUP BY x, s HAVING x::INTEGER > 0 AND s::BOOLEAN;
+----
+2
+
+query I
+SELECT s FROM h WHERE (d + 1) IN (6, 7) GROUP BY s HAVING s::INTEGER IN (7, 8);
+----
+7
+
+# a comparison that can throw stays behind a comparison that cannot throw and is written before it
+statement ok
+CREATE TABLE g AS SELECT * FROM (VALUES (1, 'bad', 'true'), (2, '2', 'true')) v(i, x, s);
+
+query I
+SELECT i FROM (SELECT * FROM g LIMIT 10) WHERE i > 1 AND x::INTEGER % 2 = 0 AND s::BOOLEAN;
+----
+2
+
+# two expressions that can throw are equal, and the cast between their first comparisons stays in front of the equality
+statement ok
+CREATE TABLE m AS SELECT * FROM (VALUES (1, '1', 'bad', 'false'), (2, '2', '2', 'true')) v(i, x, y, a);
+
+query I
+SELECT i FROM (SELECT * FROM m LIMIT 10) WHERE x::INTEGER > 0 AND a::BOOLEAN AND y::INTEGER > 0 AND x::INTEGER = y::INTEGER ORDER BY i;
+----
+2
+
+# a volatile conjunct sees the rows that the comparison in front of it keeps, also when a bound on one of its sides follows
+statement ok
+CREATE TABLE c AS SELECT * FROM (VALUES (2, '0'), (3, '3'), (4, '4')) v(i, x);
+
+statement ok
+CREATE SEQUENCE seq;
+
+query I
+SELECT i FROM c WHERE x::INTEGER >= i AND nextval('seq') > 0 AND i > 1 ORDER BY i;
+----
+3
+4
+
+query I
+SELECT currval('seq');
+----
+2
+
+statement ok
+SET explain_output='OPTIMIZED_ONLY'
+
+# the comparison stands in front of the cast, once
+query II
+EXPLAIN SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE i % 2 = 0 AND s::BOOLEAN ORDER BY i;
+----
+logical_opt	<REGEX>:.*\(i % 2\) = 0.*CAST\(s AS BOOLEAN\).*
+
+query II
+EXPLAIN SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE i % 2 = 0 AND s::BOOLEAN ORDER BY i;
+----
+logical_opt	<!REGEX>:.*\(i % 2\) = 0.*\(i % 2\) = 0.*
+
+# four conjuncts keep the order in which they are written
+query II
+EXPLAIN SELECT i FROM (SELECT i, s FROM t LIMIT 10) WHERE i % 2 = 0 AND s::BOOLEAN AND i % 3 = 2 AND s::BOOLEAN IS NOT NULL ORDER BY i;
+----
+logical_opt	<REGEX>:.*\(i % 2\) = 0.*CAST\(s AS BOOLEAN\).*\(i % 3\) = 2.*CAST\(s AS BOOLEAN\) IS NOT NULL.*
+
+# a bound is still derived from the comparison behind one that can throw
+statement ok
+CREATE TABLE w AS SELECT * FROM (VALUES (2, 1, '0'), (3, 6, '3'), (1, 9, '7')) v(i, j, x);
+
+query II
+EXPLAIN SELECT i FROM (SELECT * FROM w LIMIT 10) WHERE x::INTEGER >= i AND j >= i AND i > 2 ORDER BY i;
+----
+logical_opt	<REGEX>:.*j > 2.*

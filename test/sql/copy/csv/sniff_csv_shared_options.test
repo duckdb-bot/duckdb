@@ -1,0 +1,123 @@
+# name: test/sql/copy/csv/sniff_csv_shared_options.test
+# description: sniff_csv uses the options that read_csv shares with other file readers
+# group: [csv]
+
+statement ok
+COPY (SELECT unnest(['a,b', '1,x', '2,y']) AS line) TO '{TEST_DIR}/sniff_shared.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT 1 AS a, 'x' AS b, 7 AS p) TO '{TEST_DIR}/sniff_shared_partitioned' (FORMAT csv, PARTITION_BY (p));
+
+# more names than columns
+statement error
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared.csv', names = ['x', 'y', 'z']);
+----
+Number of expected columns: 3. Actual number of columns 2
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/sniff_shared.csv', names = ['x', 'y', 'z'], union_by_name = true);
+----
+1	x
+2	y
+
+query I
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared.csv', names = ['x', 'y', 'z'], union_by_name = true);
+----
+[{'name': x, 'type': BIGINT}, {'name': y, 'type': VARCHAR}]
+
+query I
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared.csv', names = ['x', 'y', 'z'], hive_partitioning = true);
+----
+[{'name': x, 'type': BIGINT}, {'name': y, 'type': VARCHAR}]
+
+# the surplus name does not become a padded column
+query I
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared.csv', names = ['x', 'y', 'z'], union_by_name = true, null_padding = true);
+----
+[{'name': x, 'type': BIGINT}, {'name': y, 'type': VARCHAR}]
+
+# hive partitions are detected in the path
+query III
+SELECT * FROM read_csv('{TEST_DIR}/sniff_shared_partitioned/p=7/*.csv', names = ['x', 'y', 'z']);
+----
+1	x	7
+
+query I
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared_partitioned/p=7/*.csv', names = ['x', 'y', 'z']);
+----
+[{'name': x, 'type': BIGINT}, {'name': y, 'type': VARCHAR}]
+
+query I
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared_partitioned/p=7/*.csv', names = ['x', 'y', 'z'], hive_types = {'p': 'VARCHAR'});
+----
+[{'name': x, 'type': BIGINT}, {'name': y, 'type': VARCHAR}]
+
+statement error
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared_partitioned/p=7/*.csv', names = ['x', 'y', 'z'], hive_partitioning = false);
+----
+Number of expected columns: 3. Actual number of columns 2
+
+query I
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared_partitioned/p=7/*.csv', names = ['x', 'y', 'z'], types = {'x': 'DOUBLE'}, ignore_errors = true);
+----
+[{'name': x, 'type': DOUBLE}, {'name': y, 'type': VARCHAR}]
+
+# with a schema the partitions are not detected
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/sniff_shared_partitioned/p=7/*.csv', names = ['x', 'y', 'z'],
+	schema = MAP {0: {name: 'x', type: 'BIGINT', default_value: NULL}, 1: {name: 'y', type: 'VARCHAR', default_value: NULL}});
+----
+Number of expected columns: 3. Actual number of columns 2
+
+statement error
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared_partitioned/p=7/*.csv', names = ['x', 'y', 'z'],
+	schema = MAP {0: {name: 'x', type: 'BIGINT', default_value: NULL}, 1: {name: 'y', type: 'VARCHAR', default_value: NULL}});
+----
+Number of expected columns: 3. Actual number of columns 2
+
+query I
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared_partitioned/p=7/*.csv', names = ['x', 'y', 'z'], hive_partitioning = true,
+	schema = MAP {0: {name: 'x', type: 'BIGINT', default_value: NULL}, 1: {name: 'y', type: 'VARCHAR', default_value: NULL}});
+----
+[{'name': x, 'type': BIGINT}, {'name': y, 'type': VARCHAR}]
+
+# the value of a partition is not decoded
+statement ok
+COPY (SELECT 1 AS a, 'x' AS b) TO '{TEST_DIR}/p=%FF' (FORMAT csv, PER_THREAD_OUTPUT);
+
+query I
+SELECT Columns FROM sniff_csv('{TEST_DIR}/p=%FF/*.csv');
+----
+[{'name': a, 'type': BIGINT}, {'name': b, 'type': VARCHAR}]
+
+# contradictory options raise the error of read_csv
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/sniff_shared_partitioned/p=7/*.csv', hive_partitioning = false, hive_types = {'p': 'VARCHAR'});
+----
+cannot disable hive_partitioning when hive_types is enabled
+
+statement error
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared_partitioned/p=7/*.csv', hive_partitioning = false, hive_types = {'p': 'VARCHAR'});
+----
+cannot disable hive_partitioning when hive_types is enabled
+
+# types of columns that are not in the file
+statement error
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared.csv', types = {'zz': 'INTEGER'}, union_by_name = true);
+----
+<REGEX>:Binder Error:.*Columns with names: "zz" do not exist in the CSV File.*
+
+statement error
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared.csv', types = {'zz': 'INTEGER'}, union_by_name = true, ignore_errors = true);
+----
+<REGEX>:Binder Error:.*Columns with names: "zz" do not exist in the CSV File.*
+
+statement error
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared.csv', names = ['x', 'y', 'z'], types = {'x': 'DOUBLE', 'z': 'DATE'}, union_by_name = true);
+----
+<REGEX>:Binder Error:.*Columns with names: "z" do not exist in the CSV File.*
+
+query I
+SELECT Columns FROM sniff_csv('{TEST_DIR}/sniff_shared.csv', names = ['x', 'y', 'z'], types = {'x': 'DOUBLE'}, union_by_name = true);
+----
+[{'name': x, 'type': DOUBLE}, {'name': y, 'type': VARCHAR}]

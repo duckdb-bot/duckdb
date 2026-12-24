@@ -8,7 +8,10 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "duckdb/common/vector_operations/ternary_executor.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "core_functions/scalar/date_functions.hpp"
+
+#include <type_traits>
 
 namespace duckdb {
 
@@ -104,11 +107,15 @@ struct TimeBucket {
 
 	static inline timestamp_t WidthConvertibleToMicrosCommon(int64_t bucket_width_micros, int64_t ts_micros,
 	                                                         int64_t origin_micros) {
+		return BucketMicros(bucket_width_micros, ts_micros, PositiveRemainder(origin_micros, bucket_width_micros));
+	}
+
+	// Accept the origin remainder so callers can compute it once per chunk. It has to lie in [0, width).
+	static inline timestamp_t BucketMicros(int64_t bucket_width_micros, int64_t ts_micros, int64_t origin_remainder) {
 		// the distance past the start of the bucket, computed from the remainders of the timestamp and the origin
 		// instead of the timestamp minus the origin, which can overflow next to the ends of the range although the
 		// bucket fits. Both remainders lie in [0, width), so their difference cannot overflow either
-		auto remainder =
-		    PositiveRemainder(ts_micros, bucket_width_micros) - PositiveRemainder(origin_micros, bucket_width_micros);
+		auto remainder = PositiveRemainder(ts_micros, bucket_width_micros) - origin_remainder;
 		if (remainder < 0) {
 			remainder += bucket_width_micros;
 		}
@@ -118,6 +125,31 @@ struct TimeBucket {
 		}
 
 		return Timestamp::FromEpochMicroSeconds(result_micros);
+	}
+
+	// For a constant width and origin, only the timestamp varies between rows.
+	static void BucketTimestamps(const Vector &input, Vector &result, const interval_t &bucket_width,
+	                             int64_t origin_micros = DEFAULT_ORIGIN_MICROS) {
+		const int64_t width_micros = Interval::GetMicro(bucket_width);
+		const int64_t origin_remainder = PositiveRemainder(origin_micros, width_micros);
+		UnaryExecutor::Execute<timestamp_t, timestamp_t>(input, result, [=](timestamp_t ts) {
+			return ts.IsFinite() ? BucketMicros(width_micros, ts.value, origin_remainder) : ts;
+		});
+	}
+
+	// The offset can vary between rows even when the bucket width is constant.
+	static void BucketTimestampsWithOffset(const Vector &input, const Vector &offset_arg, Vector &result,
+	                                       const interval_t &bucket_width) {
+		const int64_t width_micros = Interval::GetMicro(bucket_width);
+		const int64_t origin_remainder = PositiveRemainder(DEFAULT_ORIGIN_MICROS, width_micros);
+		BinaryExecutor::Execute<timestamp_t, interval_t, timestamp_t>(
+		    input, offset_arg, result, [=](timestamp_t ts, interval_t offset) {
+			    if (!ts.IsFinite()) {
+				    return ts;
+			    }
+			    const timestamp_t shifted = Interval::Add(ts, Interval::Invert(offset));
+			    return Interval::Add(BucketMicros(width_micros, shifted.value, origin_remainder), offset);
+		    });
 	}
 
 	static inline date_t WidthConvertibleToMonthsCommon(int32_t bucket_width_months, int32_t ts_months,
@@ -286,9 +318,13 @@ void TimeBucketFunction(DataChunk &args, ExpressionState &state, Vector &result)
 		TimeBucket::BucketWidthType bucket_width_type = TimeBucket::ClassifyBucketWidth(bucket_width);
 		switch (bucket_width_type) {
 		case TimeBucket::BucketWidthType::CONVERTIBLE_TO_MICROS:
-			BinaryExecutor::Execute<interval_t, T, T>(
-			    bucket_width_arg, ts_arg, result,
-			    TimeBucket::WidthConvertibleToMicrosBinaryOperator::Operation<interval_t, T, T>);
+			if constexpr (std::is_same_v<T, timestamp_t>) {
+				TimeBucket::BucketTimestamps(ts_arg, result, bucket_width);
+			} else {
+				BinaryExecutor::Execute<interval_t, T, T>(
+				    bucket_width_arg, ts_arg, result,
+				    TimeBucket::WidthConvertibleToMicrosBinaryOperator::Operation<interval_t, T, T>);
+			}
 			break;
 		case TimeBucket::BucketWidthType::CONVERTIBLE_TO_MONTHS:
 			BinaryExecutor::Execute<interval_t, T, T>(
@@ -324,9 +360,13 @@ void TimeBucketOffsetFunction(DataChunk &args, ExpressionState &state, Vector &r
 		TimeBucket::BucketWidthType bucket_width_type = TimeBucket::ClassifyBucketWidth(bucket_width);
 		switch (bucket_width_type) {
 		case TimeBucket::BucketWidthType::CONVERTIBLE_TO_MICROS:
-			TernaryExecutor::Execute<interval_t, T, interval_t, T>(
-			    bucket_width_arg, ts_arg, offset_arg, result,
-			    TimeBucket::OffsetWidthConvertibleToMicrosTernaryOperator::Operation<interval_t, T, interval_t, T>);
+			if constexpr (std::is_same_v<T, timestamp_t>) {
+				TimeBucket::BucketTimestampsWithOffset(ts_arg, offset_arg, result, bucket_width);
+			} else {
+				TernaryExecutor::Execute<interval_t, T, interval_t, T>(
+				    bucket_width_arg, ts_arg, offset_arg, result,
+				    TimeBucket::OffsetWidthConvertibleToMicrosTernaryOperator::Operation<interval_t, T, interval_t, T>);
+			}
 			break;
 		case TimeBucket::BucketWidthType::CONVERTIBLE_TO_MONTHS:
 			TernaryExecutor::Execute<interval_t, T, interval_t, T>(
@@ -366,9 +406,14 @@ void TimeBucketOriginFunction(DataChunk &args, ExpressionState &state, Vector &r
 			TimeBucket::BucketWidthType bucket_width_type = TimeBucket::ClassifyBucketWidth(bucket_width);
 			switch (bucket_width_type) {
 			case TimeBucket::BucketWidthType::CONVERTIBLE_TO_MICROS:
-				TernaryExecutor::Execute<interval_t, T, T, T>(
-				    bucket_width_arg, ts_arg, origin_arg, result,
-				    TimeBucket::OriginWidthConvertibleToMicrosTernaryOperator::Operation<interval_t, T, T, T>);
+				if constexpr (std::is_same_v<T, timestamp_t>) {
+					TimeBucket::BucketTimestamps(ts_arg, result, bucket_width,
+					                             ConstantVector::GetData<timestamp_t>(origin_arg)->value);
+				} else {
+					TernaryExecutor::Execute<interval_t, T, T, T>(
+					    bucket_width_arg, ts_arg, origin_arg, result,
+					    TimeBucket::OriginWidthConvertibleToMicrosTernaryOperator::Operation<interval_t, T, T, T>);
+				}
 				break;
 			case TimeBucket::BucketWidthType::CONVERTIBLE_TO_MONTHS:
 				TernaryExecutor::Execute<interval_t, T, T, T>(

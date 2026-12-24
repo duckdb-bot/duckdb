@@ -79,12 +79,12 @@ public:
 	}
 
 	//! Obtains a shared lock to the checkpoint lock
-	unique_ptr<StorageLockKey> SharedCheckpointLock();
+	StorageLockKey SharedCheckpointLock();
 	//! Try to obtain an exclusive checkpoint lock
-	unique_ptr<StorageLockKey> TryGetCheckpointLock();
-	unique_ptr<StorageLockKey> TryUpgradeCheckpointLock(StorageLockKey &lock);
-	unique_ptr<StorageLockKey> SharedVacuumLock();
-	unique_ptr<StorageLockKey> TryGetVacuumLock();
+	StorageLockKey TryGetCheckpointLock();
+	StorageLockKey TryUpgradeCheckpointLock(StorageLockKey &lock);
+	StorageLockKey SharedVacuumLock();
+	StorageLockKey TryGetVacuumLock();
 
 	//! Returns the current version of the catalog (incremented whenever anything changes, not stored between restarts)
 	DUCKDB_API idx_t GetCatalogVersion(Transaction &transaction);
@@ -107,36 +107,29 @@ protected:
 private:
 	//! Generates a new commit timestamp
 	transaction_t GetCommitTimestamp();
-	//! Allocates the cleanup info with the space RemoveTransaction fills when it re-homes a transaction.
-	//! RemoveTransaction is noexcept, so it cannot do this itself: it must not allocate at all. Call this with
-	//! transaction_lock held, before a commit completes, so that a failure to allocate is reported while the
-	//! transaction can still roll back.
-	unique_ptr<DuckCleanupInfo> CreateCleanupInfo();
 	//! Reserves the entries of recently_committed_transactions and cleanup_queue that the given number of active
-	//! transactions can add, so that RemoveTransaction and QueueCleanup never allocate. Caller holds the transaction
-	//! lock
+	//! transactions can add, so that RemoveTransaction and QueueCleanup never allocate them. Caller holds the
+	//! transaction lock
 	void ReserveTransactionSlots(idx_t active_count);
-	//! Makes room in the cleanup info for every committed transaction the sweep can move into it now. When that
-	//! allocation fails the sweep stops at the capacity. Caller holds the transaction lock
-	void ReserveCleanupInfo(DuckCleanupInfo &cleanup_info) noexcept;
-	//! Remove the given transaction from the list of active transactions
-	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction,
-	                                              unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
-	//! Remove the given transaction from the list of active transactions
+	//! Allocates the cleanup info that RemoveTransaction fills after a commit, or returns null if the commit does not
+	//! need one. Call this with transaction_lock held, before the commit completes, so that a failure to allocate is
+	//! reported while the transaction can still roll back.
+	unique_ptr<DuckCleanupInfo> CreateCleanupInfo(DuckTransaction &transaction,
+	                                              const UndoBufferProperties &undo_properties);
+	//! Remove the given transaction from the list of active transactions and return any cleanup work.
+	//! The transaction has ended, so this cannot fail. When memory runs out, the committed transactions that do not fit
+	//! in the cleanup info wait for the next removal.
 	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction,
 	                                              unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
-	//! Recompute lowest_visibility_bound over the active transactions, leaving out `exclude`, and
-	//! return its index among them (their count when absent). Caller holds the transaction lock
-	idx_t UpdateLowestVisibilityBound(optional_ptr<DuckTransaction> exclude) noexcept;
 	//! Move the committed transactions below the cleanup info's lowest visibility bound into it.
-	//! Caller holds the transaction lock; must not allocate (see CreateCleanupInfo)
+	//! Caller holds the transaction lock; must not allocate
 	void SweepCommittedTransactions(DuckCleanupInfo &cleanup_info) noexcept;
 	//! Hand a cleanup to the background cleanup thread, if it has anything to do. Does not allocate, the space in the
 	//! queue was reserved when the transaction started (see ReserveTransactionSlots)
 	void QueueCleanup(unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
 
 	//! Whether or not we can checkpoint
-	CheckpointDecision CanCheckpoint(DuckTransaction &transaction, unique_ptr<StorageLockKey> &checkpoint_lock,
+	CheckpointDecision CanCheckpoint(DuckTransaction &transaction, StorageLockKey &checkpoint_lock,
 	                                 const UndoBufferProperties &properties);
 	//! Get the checkpoint type of an automatic checkpoint
 	CheckpointDecision GetCheckpointType(DuckTransaction &transaction, const UndoBufferProperties &undo_properties);
@@ -179,16 +172,17 @@ private:
 	atomic<idx_t> active_checkpoint;
 	//! Source of checkpoint identities
 	atomic<idx_t> next_checkpoint_id = {0};
+	//! Declared before transaction containers so locks outlive any DuckTransaction holding a StorageLockKey
+	//! The checkpoint lock
+	StorageLock checkpoint_lock;
+	//! The vacuum lock - necessary to start vacuum operations
+	StorageLock vacuum_lock;
 	//! Set of currently running transactions
 	vector<unique_ptr<DuckTransaction>> active_transactions;
 	//! Set of recently committed transactions
 	vector<unique_ptr<DuckTransaction>> recently_committed_transactions;
 	//! The lock used for transaction operations
 	mutex transaction_lock;
-	//! The checkpoint lock
-	StorageLock checkpoint_lock;
-	//! The vacuum lock - necessary to start vacuum operations
-	StorageLock vacuum_lock;
 	//! Lock necessary to start transactions only - used by FORCE CHECKPOINT to prevent new transactions from starting
 	mutex start_transaction_lock;
 

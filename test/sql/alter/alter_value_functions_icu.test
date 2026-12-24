@@ -1,0 +1,32 @@
+# name: test/sql/alter/alter_value_functions_icu.test
+# description: current_date and localtimestamp in the default of a struct field and in a USING clause
+# group: [alter]
+
+require icu
+
+statement ok
+CREATE TABLE t (id INTEGER, s STRUCT(a INTEGER), v VARCHAR)
+
+statement ok
+INSERT INTO t VALUES (1, {'a': 1}, 'x')
+
+# an extension is not loaded when a WAL is replayed, so this is rolled back
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE t ADD COLUMN s.d DATE DEFAULT current_date
+
+statement ok
+ALTER TABLE t ADD COLUMN s.lt TIMESTAMP DEFAULT localtimestamp
+
+statement ok
+ALTER TABLE t ALTER COLUMN v TYPE DATE USING current_date + 1
+
+query III
+SELECT s.d = today(), s.lt IS NOT NULL, v = today() + 1 FROM t
+----
+true	true	true
+
+statement ok
+ROLLBACK

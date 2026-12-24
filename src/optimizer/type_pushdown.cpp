@@ -208,6 +208,10 @@ unique_ptr<Expression> CastCollect::VisitReplace(BoundFunctionExpression &expr, 
 		// Descend into non-cast function children so e.g. fn(col, other) still sees "col"
 		return nullptr;
 	}
+	if (BoundCastExpression::OnlyRenamesMembers(expr)) {
+		// A reader converts a column to another type only, so this cast stays and its column registers a conflict
+		return nullptr;
+	}
 	auto &cast_child = BoundCastExpression::Child(expr);
 	if (cast_child.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
 		// Descend into children so e.g. fn(col, other) still sees "col" and

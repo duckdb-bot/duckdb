@@ -2254,7 +2254,9 @@ bool Value::operator>=(const int64_t &rhs) const {
 
 optional<Value> Value::TryCastAs(CastFunctionSet &set, GetCastFunctionInput &get_input, const LogicalType &target_type,
                                  string *error_message, bool strict) const {
-	if (type_ == target_type) {
+	// a cast that renames members also casts to an equal type that spells a member name in another case
+	const bool renames_members = get_input.renames_member_spelling && !type_.EqualsIncludingMemberSpelling(target_type);
+	if (type_ == target_type && !renames_members) {
 		return Copy();
 	}
 	Vector input(*this, count_t(1));

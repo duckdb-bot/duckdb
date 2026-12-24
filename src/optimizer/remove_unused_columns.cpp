@@ -1986,6 +1986,11 @@ static bool TryGetCastChild(unique_ptr<Expression> &expr, optional_ptr<unique_pt
 	if (BoundCastExpression::IsTryCast(cast) || cast.CanThrow()) {
 		return false;
 	}
+	//! A pushed-down cast is built again from its two types, so a cast that only renames members stays above the
+	//! extract
+	if (BoundCastExpression::OnlyRenamesMembers(cast)) {
+		return false;
+	}
 	child = BoundCastExpression::ChildMutable(cast);
 	return true;
 }

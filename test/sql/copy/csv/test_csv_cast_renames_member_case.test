@@ -1,0 +1,30 @@
+# name: test/sql/copy/csv/test_csv_cast_renames_member_case.test
+# description: A cast that changes only the case of a member name renames the member of a column read from a CSV file
+# group: [csv]
+
+require json
+
+statement ok
+COPY (SELECT [{'a': 9}] AS s, {'l': [{'a': 9}], 'k': 9} AS t)
+TO '{TEST_DIR}/nested_columns.csv' (FORMAT csv, HEADER true);
+
+# the reader takes the type of a cast above one of its columns, a cast between equal types stays above it
+query T
+SELECT to_json(s) FROM (SELECT CAST(s AS STRUCT("A" INT)[]) AS s FROM read_csv('{TEST_DIR}/nested_columns.csv',
+header = true, columns = {'s': 'STRUCT(a INT)[]', 't': 'STRUCT(l STRUCT(a INT)[], k INT)'})) p;
+----
+[{"A":9}]
+
+query T
+SELECT to_json(t) FROM (SELECT CAST(t AS STRUCT(l STRUCT("A" INT)[], "K" INT)) AS t
+FROM read_csv('{TEST_DIR}/nested_columns.csv', header = true,
+columns = {'s': 'STRUCT(a INT)[]', 't': 'STRUCT(l STRUCT(a INT)[], k INT)'})) p;
+----
+{"l":[{"A":9}],"K":9}
+
+# a cast that changes a type is still given to the reader
+query T
+SELECT to_json(s) FROM (SELECT CAST(s AS STRUCT(a BIGINT)[]) AS s FROM read_csv('{TEST_DIR}/nested_columns.csv',
+header = true, columns = {'s': 'STRUCT(a INT)[]', 't': 'STRUCT(l STRUCT(a INT)[], k INT)'})) p;
+----
+[{"a":9}]

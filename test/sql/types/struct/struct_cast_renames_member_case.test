@@ -1,0 +1,267 @@
+# name: test/sql/types/struct/struct_cast_renames_member_case.test
+# description: A cast to a STRUCT type that changes only the case of a member name renames the member
+# group: [struct]
+
+require json
+
+statement ok
+CREATE TABLE docs (id INTEGER);
+
+statement ok
+INSERT INTO docs VALUES (1), (2);
+
+statement ok
+CREATE TABLE st AS
+SELECT {'a': id} AS s, {'a': id, 'b': id + 10} AS s2, {'k': {'a': id}} AS n, union_value(a := id) AS u FROM docs;
+
+# the value, its type and a function that reads the name
+query TTT
+SELECT CAST(s AS STRUCT("A" INT)), typeof(CAST(s AS STRUCT("A" INT))), to_json(CAST(s AS STRUCT("A" INT))) FROM st
+ORDER BY ALL;
+----
+{'A': 1}	STRUCT(A INTEGER)	{"A":1}
+{'A': 2}	STRUCT(A INTEGER)	{"A":2}
+
+# TRY_CAST and the cast operator
+query TT
+SELECT typeof(TRY_CAST(s AS STRUCT("A" INT))), typeof(s::STRUCT("A" INT)) FROM st LIMIT 1;
+----
+STRUCT(A INTEGER)	STRUCT(A INTEGER)
+
+# one of two members
+query T
+SELECT CAST(s2 AS STRUCT("A" INT, b INT)) FROM st ORDER BY ALL;
+----
+{'A': 1, 'b': 11}
+{'A': 2, 'b': 12}
+
+# names below a list, an array, a map and a struct
+query TTTT
+SELECT typeof(CAST([s] AS STRUCT("A" INT)[])), typeof(CAST(array_value(s) AS STRUCT("A" INT)[1])),
+typeof(CAST(MAP {'x': s} AS MAP(VARCHAR, STRUCT("A" INT)))), typeof(CAST(n AS STRUCT(k STRUCT("A" INT))))
+FROM st LIMIT 1;
+----
+STRUCT(A INTEGER)[]	STRUCT(A INTEGER)[1]	MAP(VARCHAR, STRUCT(A INTEGER))	STRUCT(k STRUCT(A INTEGER))
+
+query TT
+SELECT CAST([s] AS STRUCT("A" INT)[]), CAST(n AS STRUCT(k STRUCT("A" INT))) FROM st ORDER BY ALL;
+----
+[{'A': 1}]	{'k': {'A': 1}}
+[{'A': 2}]	{'k': {'A': 2}}
+
+# a function that reads the names below an array, below a map and in a UNION
+query TTT
+SELECT to_json(CAST(array_value(s) AS STRUCT("A" INT)[1])),
+to_json(CAST(MAP {'x': s} AS MAP(VARCHAR, STRUCT("A" INT)))), to_json(CAST(u AS UNION("A" INT))) FROM st ORDER BY ALL;
+----
+[{"A":1}]	{"x":{"A":1}}	{"A":1}
+[{"A":2}]	{"x":{"A":2}}	{"A":2}
+
+# names three levels deep, also below a list
+query TT
+SELECT to_json(CAST({'x': {'y': {'z': id}}} AS STRUCT("X" STRUCT("Y" STRUCT("Z" INT))))),
+to_json(CAST({'x': [{'y': {'z': id}}]} AS STRUCT(x STRUCT(y STRUCT("Z" INT))[]))) FROM docs ORDER BY ALL;
+----
+{"X":{"Y":{"Z":1}}}	{"x":[{"y":{"Z":1}}]}
+{"X":{"Y":{"Z":2}}}	{"x":[{"y":{"Z":2}}]}
+
+# a UNION member
+query TT
+SELECT typeof(CAST(u AS UNION("A" INT))), union_tag(CAST(u AS UNION("A" INT))) FROM st LIMIT 1;
+----
+UNION(A INTEGER)	A
+
+# the name becomes the key of a VARIANT
+query II
+SELECT CAST(CAST(s AS STRUCT("A" INT)) AS VARIANT)."A", CAST(CAST(s AS STRUCT("A" INT)) AS VARIANT).a FROM st
+ORDER BY ALL;
+----
+1	NULL
+2	NULL
+
+# the types of a table, a view and a generated column
+statement ok
+CREATE TABLE c AS SELECT CAST(s AS STRUCT("A" INT)) AS s2 FROM st;
+
+statement ok
+CREATE VIEW vw AS SELECT CAST(s AS STRUCT("A" INT)) AS s FROM st;
+
+statement ok
+CREATE TABLE g (s STRUCT(a INTEGER), x AS (CAST(s AS STRUCT("A" INT))));
+
+statement ok
+INSERT INTO g VALUES ({'a': 1});
+
+query TTT
+SELECT (SELECT typeof(s2) FROM c LIMIT 1), (SELECT typeof(s) FROM vw LIMIT 1), (SELECT typeof(x) FROM g);
+----
+STRUCT(A INTEGER)	STRUCT(A INTEGER)	STRUCT(A INTEGER)
+
+# a generated column with a declared type has the spelling of that type
+statement ok
+CREATE TABLE declared (s STRUCT(a INTEGER), x STRUCT("A" INTEGER) GENERATED ALWAYS AS (s));
+
+statement ok
+INSERT INTO declared VALUES ({'a': 9});
+
+query TT
+SELECT typeof(x), to_json(x) FROM declared;
+----
+STRUCT(A INTEGER)	{"A":9}
+
+# the key of an index is computed without the rename, so that stored keys and new keys agree
+statement ok
+CREATE INDEX declared_idx ON declared ((to_json(x)::VARCHAR));
+
+query II
+SELECT (SELECT count(*) FROM declared WHERE to_json(x)::VARCHAR = '{"A":9}'),
+(SELECT count(*) FROM declared WHERE to_json(s)::VARCHAR = '{"a":9}');
+----
+1	1
+
+statement ok
+UPDATE declared SET s = {'a': 10};
+
+query TT
+SELECT to_json(x), (SELECT count(*) FROM declared WHERE to_json(s)::VARCHAR = '{"a":10}') FROM declared;
+----
+{"A":10}	1
+
+# the key of a unique index over a written cast keeps the name of the column
+statement ok
+CREATE TABLE keyed (s STRUCT(a INT));
+
+statement ok
+INSERT INTO keyed VALUES ({'a': 9});
+
+statement ok
+CREATE UNIQUE INDEX keyed_idx ON keyed ((to_json(CAST(s AS STRUCT("A" INT)))::VARCHAR));
+
+statement error
+INSERT INTO keyed VALUES ({'a': 9});
+----
+<REGEX>:Constraint Error.*\{"a":9\}.*
+
+query T
+SELECT to_json(CAST(s AS STRUCT("A" INT))) FROM keyed;
+----
+{"A":9}
+
+statement ok
+UPDATE keyed SET s = {'a': 10};
+
+statement error
+INSERT INTO keyed VALUES ({'a': 10});
+----
+<REGEX>:Constraint Error.*\{"a":10\}.*
+
+# a cast of a member of a column
+statement ok
+CREATE TABLE members (n STRUCT(x STRUCT(l STRUCT(a INT)[], k INT), q INT));
+
+statement ok
+INSERT INTO members VALUES ({'x': {'l': [{'a': 9}], 'k': 1}, 'q': 1});
+
+query T
+SELECT to_json(CAST(n.x AS STRUCT(l STRUCT("A" INT)[], "K" INT))) FROM members;
+----
+{"l":[{"A":9}],"K":1}
+
+# also behind a subquery and a view, where the member is read below the cast
+query T
+SELECT to_json(CAST(n.x AS STRUCT(l STRUCT("A" INT)[], "K" INT))) FROM (SELECT n FROM members) c;
+----
+{"l":[{"A":9}],"K":1}
+
+query T
+SELECT to_json(CAST(n.x AS STRUCT(l STRUCT(a INT)[], "K" INT))) FROM (SELECT n FROM members) c;
+----
+{"l":[{"a":9}],"K":1}
+
+statement ok
+CREATE VIEW members_view AS SELECT n FROM members;
+
+query T
+SELECT to_json(CAST(n.x.l AS STRUCT("A" INT)[])) FROM members_view;
+----
+[{"A":9}]
+
+# and above a window that keeps one row of each group, whose columns are read again by row id
+statement ok
+CREATE TABLE ranked (g INT, id INT, l STRUCT(a INT)[], s STRUCT(a INT));
+
+statement ok
+INSERT INTO ranked VALUES (1, 1, [{'a': 1}], {'a': 1}), (1, 2, [{'a': 2}], {'a': 2}), (2, 3, [{'a': 3}], {'a': 3}),
+(2, 4, [{'a': 4}], {'a': 4});
+
+query IT
+SELECT id, to_json(l) FROM (SELECT id, l FROM (SELECT g, id, CAST(l AS STRUCT("A" INT)[]) AS l FROM ranked) v
+QUALIFY row_number() OVER (PARTITION BY g ORDER BY id DESC) = 1) q ORDER BY id;
+----
+2	[{"A":2}]
+4	[{"A":4}]
+
+query IT
+SELECT id, to_json(s) FROM (SELECT id, s FROM (SELECT g, id, CAST(s AS STRUCT("A" INT)) AS s FROM ranked) v
+QUALIFY row_number() OVER (PARTITION BY g ORDER BY id DESC) = 1) q ORDER BY id;
+----
+2	{"A":2}
+4	{"A":4}
+
+# the cast is the cast of the STRUCT type, so a member loses a collation that the target does not name
+statement ok
+CREATE TABLE collated (v VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO collated VALUES ('AbC');
+
+query II
+SELECT ({'a': v}::STRUCT(a VARCHAR)).a = 'abc', ({'a': v}::STRUCT("A" VARCHAR))."A" = 'abc' FROM collated;
+----
+true	false
+
+# a constant, and a cast back to the first spelling
+query TT
+SELECT typeof(CAST({'a': 1} AS STRUCT("A" INT))), typeof(CAST(CAST(s AS STRUCT("A" INT)) AS STRUCT(a INT)))
+FROM st LIMIT 1;
+----
+STRUCT(A INTEGER)	STRUCT(a INTEGER)
+
+# a parameter that an inner cast gave a type, and a function that reads the name from a parameter's value
+statement ok
+PREPARE typed AS SELECT typeof(CAST($1::STRUCT(a INT) AS STRUCT("A" INT)));
+
+query T
+EXECUTE typed({'a': 5});
+----
+STRUCT(A INTEGER)
+
+# one parameter in two spellings
+statement ok
+PREPARE two_spellings AS SELECT to_json($1::STRUCT(a INT)), to_json($1::STRUCT("A" INT));
+
+query TT
+EXECUTE two_spellings({'a': 5});
+----
+{"a":5}	{"A":5}
+
+statement ok
+PREPARE read_name AS SELECT to_json($1::STRUCT("A" INT));
+
+query T
+EXECUTE read_name({'a': 5});
+----
+{"A":5}
+
+# a column that spells the member in another case than the inserted value keeps its own spelling
+statement ok
+CREATE TABLE tgt (s STRUCT("A" INTEGER));
+
+statement ok
+INSERT INTO tgt SELECT s FROM st;
+
+query TT
+SELECT s, typeof(s) FROM tgt ORDER BY ALL;
+----
+{'A': 1}	STRUCT(A INTEGER)
+{'A': 2}	STRUCT(A INTEGER)

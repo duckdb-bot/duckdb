@@ -39,6 +39,8 @@ struct GetCastFunctionInput {
 	//! The client context - only present if the cast is bound for a client
 	optional_ptr<ClientContext> client_context;
 	QueryLocation query_location;
+	//! Whether a cast between equal types that spell a member name in another case renames the member
+	bool renames_member_spelling = false;
 
 private:
 	GetCastFunctionInput() = default;

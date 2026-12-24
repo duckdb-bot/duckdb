@@ -85,6 +85,11 @@ bool LambdaExpression::IsLambdaParameter(const vector<identifier_set_t> &lambda_
 }
 
 void LambdaExpression::FinalizeDeserialization(Deserializer &deserializer) {
+	if (syntax_type == LambdaSyntaxType::SINGLE_ARROW_STORAGE) {
+		// storage kept no syntax type, so this can be a lambda that was written with the keyword
+		syntax_type_known = false;
+		return;
+	}
 	if (syntax_type != LambdaSyntaxType::SINGLE_ARROW) {
 		return;
 	}

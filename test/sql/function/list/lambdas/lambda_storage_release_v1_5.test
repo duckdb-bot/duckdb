@@ -1,0 +1,32 @@
+# name: test/sql/function/list/lambdas/lambda_storage_release_v1_5.test
+# description: Lambdas in a file that release 1.5.6 wrote without syntax types bind without the arrow deprecation warning
+# group: [lambdas]
+
+# logging does not survive the forced restarts
+require skip_reload
+
+# data/storage/slice_bounds_v1_5.db.gz was written by DuckDB v1.5.6.
+require vector_size 2048
+
+unzip data/storage/slice_bounds_v1_5.db.gz {TEST_DIR}/lambda_storage_release_v1_5.db
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_storage_release_v1_5.db' AS old (READ_ONLY)
+
+# a warning is an error
+statement ok
+SET enable_logging = true
+
+statement ok
+SET warnings_as_errors = true
+
+# the views v_lambda_python and v_lambda_arrow hold the same lambdas, and the file kept no syntax type for either
+query II
+FROM old.v_lambda_python
+----
+[[2, 3], [5, 6]]	[ab, de]
+
+query II
+FROM old.v_lambda_arrow
+----
+[[2, 3], [5, 6]]	[ab, de]

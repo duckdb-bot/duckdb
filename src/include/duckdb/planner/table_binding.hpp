@@ -172,6 +172,15 @@ public:
 
 	//! Returns a copy of the col_ref parameter as a parsed expression
 	unique_ptr<ParsedExpression> ParamToArg(const ColumnRefExpression &col_ref);
+	//! Whether the expression refers to a parameter
+	bool IsReferencedBy(const ParsedExpression &expr);
+	//! Whether the expression refers to a parameter that is declared without a type
+	bool HasUntypedParameter(const ParsedExpression &expr);
+	//! Whether the expression refers to parameters and to no other columns, so that a call makes it a constant
+	bool IsConstantWithArguments(const ParsedExpression &expr);
+
+private:
+	bool IsParameter(const ColumnRefExpression &col_ref);
 };
 
 //! CANNOT_BE_REFERENCED_RECURSIVE is the binding of a recursive CTE outside its recursive term

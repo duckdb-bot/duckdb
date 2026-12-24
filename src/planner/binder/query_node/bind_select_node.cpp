@@ -159,11 +159,16 @@ vector<unique_ptr<Expression>> Binder::BindOrderTargets(OrderBinder &order_binde
 }
 
 duckdb::unique_ptr<BoundResultModifier> Binder::BindLimitBy(OrderBinder &order_binder, LimitByModifier &limit_by_mod) {
+	auto bind_value = [&](unique_ptr<ParsedExpression> value, bool is_offset) {
+		const bool has_parameter = macro_binding && macro_binding->IsReferencedBy(*value);
+		auto bound_value = BindLimitValue(order_binder, std::move(value), LimitValueType::ROW_COUNT, is_offset);
+		// a parameter has no value before the macro is called, any constant stands for it
+		return has_parameter ? BoundLimitNode::ConstantValue(1) : std::move(bound_value);
+	};
 	auto result = make_uniq<BoundLimitByModifier>();
-	result->limit_val = BindLimitValue(order_binder, std::move(limit_by_mod.limit), LimitValueType::ROW_COUNT, false);
+	result->limit_val = bind_value(std::move(limit_by_mod.limit), false);
 	if (limit_by_mod.offset) {
-		result->offset_val =
-		    BindLimitValue(order_binder, std::move(limit_by_mod.offset), LimitValueType::ROW_COUNT, true);
+		result->offset_val = bind_value(std::move(limit_by_mod.offset), true);
 	}
 	if (result->limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
 	    result->offset_val.Type() == LimitNodeType::EXPRESSION_VALUE) {

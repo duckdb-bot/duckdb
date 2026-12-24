@@ -114,8 +114,12 @@ void WindowExpression::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<Identifier>(201, "schema", qualified_name.Schema());
 	serializer.WritePropertyWithDefault<Identifier>(202, "catalog", qualified_name.Catalog());
 
-	if (!serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
-		// Legacy serialization: the offset and default of lead and lag go into properties 210 and 211 instead
+	// the marker of a legacy call is unknown to release v2.0.0, which reads children as a legacy call instead
+	const bool has_legacy_marker = serializer.ShouldSerialize(StorageVersion::V2_1_0);
+	const bool legacy_children =
+	    !serializer.ShouldSerialize(StorageVersion::V2_0_0) || (is_legacy_function_call && !has_legacy_marker);
+	if (legacy_children) {
+		// Legacy serialization, before v2.0.0 the offset and default of lead and lag go into properties 210 and 211
 		serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(203, "children",
 		                                                                          SerializedChildren(serializer));
 	}
@@ -139,7 +143,7 @@ void WindowExpression::Serialize(Serializer &serializer) const {
 		serializer.WritePropertyWithDefault<bool>(217, "has_ignore_nulls", has_ignore_nulls);
 	}
 
-	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
+	if (!legacy_children) {
 		serializer.WritePropertyWithDefault<vector<FunctionArgument>>(218, "arguments", arguments);
 	}
 
@@ -148,7 +152,7 @@ void WindowExpression::Serialize(Serializer &serializer) const {
 		serializer.WriteProperty<QualifiedName>(219, "qualified_name", qualified_name);
 	}
 
-	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
+	if (has_legacy_marker) {
 		serializer.WritePropertyWithDefault<bool>(220, "is_legacy_function_call", is_legacy_function_call);
 	}
 }

@@ -442,7 +442,12 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		if (!scope.finished) {
 			// a step before the commit threw, so the transaction is neither committed nor rolled back
 			transaction.commit_id = 0;
-			rollback_error = transaction.Rollback();
+			try {
+				rollback_error = transaction.Rollback();
+			} catch (...) {
+				// the rollback failed and could not build its error
+				rollback_threw = true;
+			}
 		} else if (transaction.wal_sync_offset != 0) {
 			// a published commit becomes durable before it leaves the active transactions
 			try {
@@ -453,7 +458,11 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		}
 		// the transaction has ended, so it leaves the active transactions
 		scope.transaction_guard = unique_lock<mutex>(transaction_lock);
-		QueueCleanup(RemoveTransaction(transaction, transaction.ChangesMade()));
+		try {
+			QueueCleanup(RemoveTransaction(transaction, transaction.ChangesMade()));
+		} catch (...) {
+			throw FatalException("Failed to end the transaction of a failed commit. Cannot continue operation.");
+		}
 		bool notify_others = !HasUnsyncedCommits();
 		scope.transaction_guard.unlock();
 		// the commit lock orders the revert of appended rows against checkpoints, the cleanup runs without it

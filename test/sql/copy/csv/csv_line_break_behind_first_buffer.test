@@ -1,0 +1,68 @@
+# name: test/sql/copy/csv/csv_line_break_behind_first_buffer.test
+# description: The line break of a CSV file is detected when the first line does not end in the first buffer
+# group: [csv]
+
+foreach line_break,bytes lf,chr(10) cr,chr(13) crlf,chr(13)||chr(10)
+
+statement ok
+COPY (SELECT concat_ws({bytes}, 'identifier,name', '1,a', '2,b', '3,c', '')::BLOB) TO '{TEST_DIR}/first_line_{line_break}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT concat_ws({bytes}, repeat('-', 40), 'x,y', '1,a', '2,b', '')::BLOB) TO '{TEST_DIR}/skipped_line_{line_break}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT concat_ws({bytes}, '#' || repeat('-', 14), 'x,y', '1,a', '2,b', '')::BLOB) TO '{TEST_DIR}/comment_line_{line_break}.csv' (FORMAT BLOB);
+
+# at 16 bytes the carriage return ends the first buffer
+foreach buffer_size 5 12 16 100
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/first_line_{line_break}.csv', auto_detect = false, header = true, columns = {'identifier': 'BIGINT', 'name': 'VARCHAR'}, buffer_size = {buffer_size});
+----
+1	a
+2	b
+3	c
+
+endloop
+
+# the first line is over the maximum line size
+query II
+SELECT * FROM read_csv('{TEST_DIR}/first_line_{line_break}.csv', auto_detect = false, header = false, columns = {'x': 'VARCHAR', 'y': 'VARCHAR'}, buffer_size = 12, ignore_errors = true);
+----
+1	a
+2	b
+3	c
+
+# the only line break ends the file, and a pair is split between two buffers
+statement ok
+COPY (SELECT ('ab,c' || {bytes})::BLOB) TO '{TEST_DIR}/only_line_{line_break}.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/only_line_{line_break}.csv', auto_detect = false, header = false, columns = {'x': 'VARCHAR', 'y': 'VARCHAR'}, buffer_size = 5);
+----
+ab	c
+
+query I
+SELECT NewLineDelimiter = replace(replace({bytes}, chr(13), '\r'), chr(10), '\n') FROM sniff_csv('{TEST_DIR}/only_line_{line_break}.csv', buffer_size = 5);
+----
+true
+
+# the sniffer skips a line of any size
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skipped_line_{line_break}.csv', skip = 1, buffer_size = 16);
+----
+1	a
+2	b
+
+query I
+SELECT NewLineDelimiter = replace(replace({bytes}, chr(13), '\r'), chr(10), '\n') FROM sniff_csv('{TEST_DIR}/skipped_line_{line_break}.csv', skip = 1, buffer_size = 16);
+----
+true
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_line_{line_break}.csv', comment = '#', buffer_size = 16);
+----
+1	a
+2	b
+
+endloop

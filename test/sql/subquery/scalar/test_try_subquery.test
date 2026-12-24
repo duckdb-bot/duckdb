@@ -1,5 +1,5 @@
 # name: test/sql/subquery/scalar/test_try_subquery.test
-# description: TRY over scalar subqueries binds the subquery normally and lowers TRY onto the bound plan.
+# description: TRY over scalar subqueries binds the subquery normally and pushes TRY into its plan when the subquery is planned.
 # group: [scalar]
 
 # Plain projections get TRY pushed onto the projected expression. Aggregate projections
@@ -350,6 +350,43 @@ SELECT i FROM integers o WHERE TRY((SELECT 10 // (o.i - 2))) IS NULL
 ----
 2
 
+# TRY over a subquery in a join condition is pushed into the subquery when the join is planned
+query II
+SELECT a.x, b.y FROM (VALUES (1)) a(x) JOIN (VALUES (2)) b(y) ON TRY((SELECT 10 // (a.x - 1))) IS NULL
+----
+1	2
+
+query II
+SELECT a.x, b.y FROM (VALUES (1)) a(x) JOIN (VALUES (2)) b(y) ON TRY(b.y + (SELECT 10 // (a.x - 1))) IS NULL
+----
+1	2
+
+query II
+SELECT a.x, b.y FROM (VALUES (1)) a(x) JOIN (VALUES (2)) b(y) ON TRY((SELECT 10 // (a.x - 1))) IS NULL AND TRY((SELECT 10 // (b.y - 2))) IS NULL
+----
+1	2
+
+# a subquery in the condition of an outer join is planned on the side it references, as without TRY
+query II
+SELECT a.x, b.y FROM (VALUES (1), (2)) a(x) LEFT JOIN (VALUES (1)) b(y) ON a.x = b.y AND TRY((SELECT 10 // (a.x - 1))) IS NULL ORDER BY a.x
+----
+1	1
+2	NULL
+
+query II
+SELECT a.x, b.y FROM (VALUES (1), (2)) a(x) FULL JOIN (VALUES (1), (3)) b(y) ON a.x = b.y AND TRY((SELECT 10 // (a.x - 1))) IS NULL ORDER BY a.x NULLS LAST, b.y NULLS LAST
+----
+1	1
+2	NULL
+NULL	3
+
+query II
+SELECT a.x, b.y FROM (VALUES (1), (2)) a(x) FULL JOIN (VALUES (1), (3)) b(y) ON TRY(a.x + b.y + (SELECT 10 // (a.x - 1))) IS NULL ORDER BY a.x NULLS LAST, b.y NULLS LAST
+----
+1	1
+1	3
+2	NULL
+
 # TRY subquery inside an aggregate argument of the outer query
 query I
 SELECT count(TRY((SELECT max(10 // (i2.i - 3)) FROM integers i2))) FROM integers
@@ -596,6 +633,11 @@ SELECT TRY((SELECT DISTINCT ON (i) 10 // i FROM (VALUES (0)) t(i)))
 NULL
 
 query I
+SELECT TRY((SELECT DISTINCT ON (i) 10 // i FROM (VALUES (0), (1)) t(i) ORDER BY i LIMIT 1))
+----
+NULL
+
+query I
 SELECT TRY((SELECT 10 // i FROM (VALUES (0)) t(i) ORDER BY ALL))
 ----
 NULL
@@ -641,6 +683,34 @@ statement error
 SELECT TRY(1 + (WITH c AS MATERIALIZED (SELECT 1 AS i) SELECT i FROM c ORDER BY ALL))
 ----
 TRY over a subquery with result modifiers is only supported when the subquery is the direct argument of TRY
+
+# LIMIT BY filters on a window above the select list, so TRY directly over the subquery masks below it, while the other
+# forms reject it or fall back to the plain subquery like the modifiers above
+query I
+SELECT TRY((SELECT 10 // i FROM (VALUES (0, 1), (5, 1)) t(i, g) ORDER BY i LIMIT 1 BY g))
+----
+NULL
+
+statement error
+SELECT TRY(1 + (SELECT i FROM (VALUES (1, 1)) t(i, g) ORDER BY i LIMIT 1 BY g))
+----
+TRY over a subquery with result modifiers is only supported when the subquery is the direct argument of TRY
+
+query I
+SELECT TRY((SELECT 1 + (SELECT i FROM (VALUES (1, 1), (2, 1)) t(i, g) ORDER BY i LIMIT 1 BY g)))
+----
+2
+
+query I
+SELECT TRY((SELECT (SELECT 10 // i FROM (VALUES (0, 1)) t(i, g) ORDER BY i LIMIT 1 BY g)))
+----
+NULL
+
+# the comparison child of IN is planned as it is, since TRY does not reach it
+query I
+SELECT TRY((SELECT (SELECT i FROM (VALUES (1, 1), (2, 1)) t(i, g) ORDER BY i LIMIT 1 BY g) IN (SELECT 1)))
+----
+true
 
 # modifiers inside a CTE definition belong to a different query level and transport fine
 query I
@@ -719,6 +789,13 @@ statement error
 SELECT TRY((SELECT random()))
 ----
 TRY can not be used in combination with a volatile function
+
+# a volatile expression outside the maskable positions is evaluated once by the subquery plan, which TRY accepts in
+# the direct and in the nested form
+query II
+SELECT TRY((SELECT max(i) FROM integers WHERE random() <= 1)), TRY(1 + (SELECT max(i) FROM integers WHERE random() <= 1))
+----
+3	4
 
 # a star expression is expanded during binding, so TRY lowers onto the expanded select item
 query I
@@ -817,6 +894,186 @@ SELECT TRY((SELECT i FROM integers WHERE div_shift(i) > -100))
 ----
 Division by zero
 
+# a macro that expands to the subquery leaves TRY directly over the bound subquery, which takes the direct lowering
+# and covers result modifiers, while the nested form keeps rejecting them
+statement ok
+CREATE MACRO first_div(a) AS (SELECT 10 // (i - a) FROM integers ORDER BY i LIMIT 1);
+
+query I
+SELECT TRY(first_div(1))
+----
+NULL
+
+query I
+SELECT TRY(first_div(0))
+----
+10
+
+statement error
+SELECT TRY(1 + first_div(1))
+----
+TRY over a subquery with result modifiers is only supported when the subquery is the direct argument of TRY
+
+# an alias expanded in HAVING leaves TRY directly over the bound subquery as well
+query I
+SELECT (SELECT 1 ORDER BY 1) AS a HAVING TRY(a) = 1
+----
+1
+
+statement error
+SELECT (SELECT 1 ORDER BY 1) AS a HAVING TRY(1 + a) = 2
+----
+TRY over a subquery with result modifiers is only supported when the subquery is the direct argument of TRY
+
+# TRY is not written over a select item that only binds to a scalar subquery, such as a macro call, so a shape TRY cannot
+# mask falls back to the plain subquery there, whose errors propagate
+statement ok
+CREATE MACRO ordered_div(a) AS (SELECT string_agg((10 // (i - a))::VARCHAR, ',' ORDER BY i) FROM range(2) t(i));
+
+statement ok
+CREATE MACRO window_div(a) AS (SELECT sum(10 // (i - a)) OVER () FROM range(2) t(i) LIMIT 1);
+
+statement ok
+CREATE MACRO volatile_div(a) AS (SELECT 10 // (i - a + (random() * 0)::INTEGER) FROM range(1) t(i));
+
+statement ok
+CREATE MACRO unnest_div(a) AS (SELECT unnest([10 // (i - a)]) FROM range(1) t(i));
+
+statement ok
+CREATE MACRO filter_div(a) AS (SELECT max(10 // (i - a)) FILTER (WHERE i < 1) FROM range(2) t(i));
+
+query I
+SELECT TRY((SELECT ordered_div(-1)))
+----
+10,5
+
+query I
+SELECT TRY((SELECT window_div(-1)))
+----
+15
+
+query I
+SELECT TRY((SELECT volatile_div(-1)))
+----
+10
+
+query I
+SELECT TRY((SELECT unnest_div(-1)))
+----
+10
+
+query I
+SELECT TRY((SELECT filter_div(-1)))
+----
+10
+
+query I
+SELECT TRY((SELECT (SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)) COLLATE NOCASE))
+----
+0,1
+
+query I
+SELECT TRY((SELECT coalesce((SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)))))
+----
+0,1
+
+query I
+SELECT TRY((SELECT (SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM range(2) t(i))::VARCHAR))
+----
+0,1
+
+foreach item ordered_div window_div volatile_div unnest_div filter_div
+
+statement error
+SELECT TRY((SELECT {item}(0)))
+----
+Division by zero
+
+endloop
+
+statement error
+SELECT TRY((SELECT (SELECT string_agg((1 // i)::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)) COLLATE NOCASE))
+----
+Division by zero
+
+statement error
+SELECT TRY((SELECT coalesce((SELECT string_agg((1 // i)::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)))))
+----
+Division by zero
+
+statement error
+SELECT TRY((SELECT (SELECT string_agg((1 // i)::VARCHAR, ',' ORDER BY i) FROM range(2) t(i))::VARCHAR))
+----
+Division by zero
+
+# the same holds below a written item, in a group, and for an item that a star expression expands to
+query II
+SELECT TRY((SELECT (SELECT ordered_div(-1)))), TRY((SELECT ordered_div(-1) GROUP BY 1))
+----
+10,5	10,5
+
+query I
+SELECT TRY((SELECT * REPLACE ((SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)) AS x) FROM (VALUES (0)) v(x)))
+----
+0,1
+
+query I
+SELECT TRY((SELECT (SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)), * EXCLUDE (x) FROM (VALUES (0)) v(x)))
+----
+0,1
+
+# TRY is not written over the item of a subquery that a macro puts under TRY either, also below a CTE
+statement ok
+CREATE MACRO ordered_item_div(a) AS (SELECT (SELECT string_agg((10 // (i - a))::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)));
+
+query I
+SELECT TRY(ordered_item_div(-1))
+----
+10,5
+
+statement error
+SELECT TRY(ordered_item_div(0))
+----
+Division by zero
+
+statement ok
+CREATE MACRO ordered_cte_div(a) AS (WITH c AS MATERIALIZED (SELECT a AS k) SELECT (SELECT string_agg((10 // (i - k))::VARCHAR, ',' ORDER BY i) FROM range(2) t(i)) FROM c);
+
+query I
+SELECT TRY(ordered_cte_div(-1))
+----
+10,5
+
+# a subquery that is the argument of TRY itself, or its written item, still rejects such a shape
+statement error
+SELECT TRY(ordered_div(-1))
+----
+TRY over a subquery with an ordered aggregate is not supported
+
+statement error
+SELECT TRY((SELECT (SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM range(2) t(i))))
+----
+TRY over a subquery with an ordered aggregate is not supported
+
+# such an item in the condition of a MERGE action
+statement ok
+CREATE TABLE merge_target AS SELECT 1 AS k, 0 AS v;
+
+statement ok
+MERGE INTO merge_target USING (VALUES (1)) src(k) ON merge_target.k = src.k
+  WHEN MATCHED AND TRY((SELECT ordered_div(-1))) = '10,5' THEN UPDATE SET v = 1;
+
+query II
+SELECT * FROM merge_target
+----
+1	1
+
+statement error
+MERGE INTO merge_target USING (VALUES (1)) src(k) ON merge_target.k = src.k
+  WHEN MATCHED AND TRY((SELECT ordered_div(0))) IS NULL THEN UPDATE SET v = 2;
+----
+Division by zero
+
 # regression: a dot call in the subquery select list resolves in the subquery scope,
 # exactly as without TRY
 query I
@@ -850,6 +1107,45 @@ query I
 SELECT TRY((SELECT max(10 // (i - 10)) + max(o.x) FROM (VALUES (10)) q(i))) FROM (VALUES (1), (2)) o(x)
 ----
 NULL
+
+# an aggregate of the outer query in the argument of TRY is computed outside the subquery, where TRY does not reach
+# its errors. The argument of TRY binds as without TRY and accepts it, while a subquery nested deeper in the argument
+# rejects it like TRY(1 + sum(...))
+query I
+SELECT TRY((SELECT sum(o.i))) FROM integers o
+----
+6
+
+statement error
+SELECT TRY((SELECT sum(10 // (o.i - 2)))) FROM integers o
+----
+Division by zero
+
+statement error
+SELECT TRY(1 + (SELECT sum(o.i))) FROM integers o
+----
+aggregates are not allowed inside the TRY expression
+
+statement error
+SELECT TRY(1 + (SELECT sum(10 // (o.i - 2)))) FROM integers o
+----
+aggregates are not allowed inside the TRY expression
+
+statement error
+SELECT HAS_ERROR((SELECT sum(o.i))) FROM integers o
+----
+aggregates are not allowed inside the TRY expression
+
+# the node of the argument binds without TRY, so a subquery nested in its select item accepts the outer aggregate too
+query I
+SELECT TRY((SELECT 1 + (SELECT sum(o.i)))) FROM integers o
+----
+7
+
+statement error
+SELECT TRY(1 + sum(o.i)) FROM integers o
+----
+aggregates are not allowed inside the TRY expression
 
 # regression: literal arguments keep their coercion through overload resolution
 query I
@@ -1016,6 +1312,38 @@ Division by zero
 # errors inside a nested EXISTS predicate propagate
 statement error
 SELECT TRY((SELECT EXISTS(SELECT 1 FROM (VALUES (0)) t(i) WHERE 10 // i > 0)))
+----
+Division by zero
+
+# subqueries in positions TRY does not reach, such as WHERE, HAVING, IN and EXISTS, are bound and planned as they
+# are, in the direct and in the nested form
+query I
+SELECT TRY((SELECT 10 // (i - 1) FROM integers WHERE i IN (SELECT 1 WHERE (SELECT 1) = 1) OR EXISTS (SELECT 1 WHERE (SELECT i) = 0)))
+----
+NULL
+
+query I
+SELECT TRY(1 + (SELECT 10 // (i - 2) FROM integers WHERE i IN (SELECT 2 FROM integers ORDER BY i LIMIT 1 OFFSET 1) AND EXISTS (SELECT DISTINCT ON (i) i FROM integers i2 WHERE i2.i = integers.i)))
+----
+NULL
+
+query I
+SELECT TRY((SELECT max(10 // (i - 3)) FROM integers HAVING max(i) IN (SELECT 3 ORDER BY 1 LIMIT 1)))
+----
+NULL
+
+query I
+SELECT TRY((SELECT 10 // (i - 3) FROM integers WHERE i = (SELECT max(i2.i) FROM integers i2 ORDER BY 1 LIMIT 1) AND i IN (SELECT i3.i FROM integers i3 WHERE (SELECT i3.i) = i)))
+----
+NULL
+
+statement error
+SELECT TRY((SELECT i FROM integers WHERE i IN (SELECT 10 // (i2.i - 3) FROM integers i2)))
+----
+Division by zero
+
+statement error
+SELECT TRY((SELECT i FROM integers WHERE EXISTS (SELECT 1 WHERE (SELECT 10 // (i - 3)) > 0)))
 ----
 Division by zero
 
@@ -1188,17 +1516,296 @@ SELECT TRY((SELECT 1 + (SELECT 1//x UNION ALL SELECT 2 LIMIT 1))) FROM (VALUES (
 ----
 Division by zero
 
-# GROUP BY ALL may turn the item into a group expression, so the item does not transport
-statement error
+# GROUP BY ALL leaves an item without columns of the subquery in the select list, so a nested subquery in it
+# transports its flag, and a bare item takes the direct lowering
+query I
 SELECT TRY((SELECT 1 + (SELECT 1//x) FROM (VALUES (0)) t(y) GROUP BY ALL)) FROM (VALUES (0)) v(x)
 ----
-Division by zero
+NULL
 
-# a bare item under GROUP BY ALL takes the direct lowering, which masks inside the nested plan
 query I
 SELECT TRY((SELECT (SELECT 1//x) FROM (VALUES (0)) t(y) GROUP BY ALL)) FROM (VALUES (0)) v(x)
 ----
 NULL
+
+# an item that GROUP BY ALL turns into a group expression is computed by the grouping, outside the maskable
+# positions, so its error propagates
+statement error
+SELECT TRY((SELECT y + (SELECT 1//x) FROM (VALUES (0)) t(y) GROUP BY ALL)) FROM (VALUES (0)) v(x)
+----
+Division by zero
+
+# a bare subquery item that GROUP BY 1, an alias or GROUP BY ALL moves into a group takes the direct lowering through
+# the group, like the bare item itself
+query I
+SELECT TRY((SELECT (SELECT 'a'::INT) GROUP BY 1))
+----
+NULL
+
+query I
+SELECT TRY((SELECT (SELECT 'a'::INT) AS g GROUP BY g))
+----
+NULL
+
+query II
+SELECT x, TRY((SELECT (SELECT 1 // x) GROUP BY 1)) FROM (VALUES (0), (1)) v(x) ORDER BY x
+----
+0	NULL
+1	1
+
+query I
+SELECT TRY((SELECT (SELECT 1 // y) FROM (VALUES (0)) t(y) GROUP BY ALL))
+----
+NULL
+
+query I
+SELECT TRY((SELECT (SELECT 1 // y) FROM (VALUES (1)) t(y) GROUP BY ALL))
+----
+1
+
+query I
+SELECT TRY((SELECT (SELECT 1 // 0) FROM (VALUES (1)) t(y) GROUP BY 1, y))
+----
+NULL
+
+# the masked group is NULL in both grouping sets, which the cardinality check rejects as without TRY
+statement error
+SELECT TRY((SELECT (SELECT 1 // 0) FROM (VALUES (1)) t(y) GROUP BY GROUPING SETS ((1), ())))
+----
+More than one row returned by a subquery
+
+# a macro expanding to the bare subquery item is a bare item once bound, also in the group
+statement ok
+CREATE MACRO bad_int() AS (SELECT 'bad'::INTEGER);
+
+query I
+SELECT TRY((SELECT bad_int() GROUP BY 1))
+----
+NULL
+
+query I
+SELECT TRY((SELECT bad_int() AS g GROUP BY g))
+----
+NULL
+
+# the group is planned with the item below HAVING and across a materialized CTE
+query I
+SELECT TRY((SELECT (SELECT 1 // 0) GROUP BY 1 HAVING count(*) = 1))
+----
+NULL
+
+query I
+SELECT TRY((WITH c AS MATERIALIZED (SELECT 1 AS k) SELECT (SELECT 1 // 0) FROM c GROUP BY 1))
+----
+NULL
+
+# a DISTINCT above the group deduplicates the select list as an aggregate, which the lowering looks through
+query I
+SELECT TRY((SELECT DISTINCT (SELECT 1 // 0) GROUP BY 1))
+----
+NULL
+
+query I
+SELECT TRY((SELECT DISTINCT (SELECT 10 // i FROM (VALUES (2)) t(i)) GROUP BY 1))
+----
+5
+
+# the nested form plans such a group as it is, since a group is computed outside the maskable positions
+statement error
+SELECT TRY(1 + (SELECT (SELECT 1 // 0) GROUP BY 1))
+----
+Division by zero
+
+statement error
+SELECT HAS_ERROR((SELECT (SELECT 1 // 0) GROUP BY 1))
+----
+Division by zero
+
+query I
+SELECT TRY(1 + (SELECT (SELECT 2) GROUP BY 1))
+----
+3
+
+# a group with a collation holds the collated subquery next to a second copy that gives the item its value, and both
+# take the direct lowering
+foreach collation NOCASE NOCASE.NOACCENT
+
+query I
+SELECT TRY((SELECT (SELECT ('a'::INT)::VARCHAR COLLATE {collation}) GROUP BY 1))
+----
+NULL
+
+query I
+SELECT TRY((SELECT (SELECT ('a'::INT)::VARCHAR COLLATE {collation}) AS c GROUP BY c))
+----
+NULL
+
+query II
+SELECT x, TRY((SELECT (SELECT (10 // x)::VARCHAR COLLATE {collation}) GROUP BY 1)) FROM (VALUES (0), (1)) v(x) ORDER BY x
+----
+0	NULL
+1	10
+
+query II
+SELECT s, TRY((SELECT (SELECT s::INT::VARCHAR COLLATE {collation}) GROUP BY 1)) FROM (VALUES ('a'), ('1')) v(s) ORDER BY s
+----
+1	1
+a	NULL
+
+query I
+SELECT TRY((SELECT (SELECT (1 // y)::VARCHAR COLLATE {collation}) FROM (VALUES (0)) t(y) GROUP BY ALL))
+----
+NULL
+
+# the value keeps its spelling
+query I
+SELECT TRY((SELECT (SELECT ('Äb' || (1 // y)) COLLATE {collation}) FROM (VALUES (1)) t(y) GROUP BY ALL))
+----
+Äb1
+
+query I
+SELECT TRY((SELECT (SELECT 'Äb' COLLATE {collation}) GROUP BY 1))
+----
+Äb
+
+endloop
+
+# other types that are grouped by a comparable form have such groups as well
+query I
+SELECT TRY((SELECT (SELECT ('a'::INT)::VARCHAR::INTERVAL) GROUP BY 1))
+----
+NULL
+
+query I
+SELECT TRY((SELECT (SELECT [('a'::INT)::VARCHAR COLLATE NOCASE]) GROUP BY 1))
+----
+NULL
+
+# the lowering reaches both copies below other groups, HAVING and result modifiers, and over several levels
+query I
+SELECT TRY((SELECT (SELECT ('a'::INT)::VARCHAR COLLATE NOCASE) FROM (VALUES (1)) t(y) GROUP BY y, 1))
+----
+NULL
+
+query I
+SELECT TRY((SELECT (SELECT ('a'::INT)::VARCHAR COLLATE NOCASE) AS c GROUP BY c HAVING c IS NULL AND count(*) = 1))
+----
+NULL
+
+query I
+SELECT TRY((SELECT (SELECT 'Ab' COLLATE NOCASE) AS c GROUP BY c HAVING c = 'aB'))
+----
+Ab
+
+query I
+SELECT TRY((SELECT DISTINCT (SELECT ('a'::INT)::VARCHAR COLLATE NOCASE ORDER BY 1) GROUP BY 1))
+----
+NULL
+
+query I
+SELECT TRY((SELECT (SELECT (SELECT ('a'::INT)::VARCHAR COLLATE NOCASE) GROUP BY 1) GROUP BY 1))
+----
+NULL
+
+# with several grouping sets the item is NULL where the collated group is NULL
+query I
+SELECT TRY((SELECT (SELECT ('a'::INT)::VARCHAR COLLATE NOCASE) AS c GROUP BY GROUPING SETS ((c), ()) HAVING GROUPING(c) = 0))
+----
+NULL
+
+query I
+SELECT TRY((SELECT (SELECT 'Ab' COLLATE NOCASE) AS c GROUP BY GROUPING SETS ((c), ()) HAVING GROUPING(c) = 0))
+----
+Ab
+
+statement error
+SELECT TRY((SELECT (SELECT ('a'::INT)::VARCHAR COLLATE NOCASE) GROUP BY GROUPING SETS ((1), ())))
+----
+More than one row returned by a subquery
+
+# a macro and COLLATE over the subquery are a bare item once bound, also in a group with a collation
+statement ok
+CREATE MACRO bad_nocase() AS (SELECT ('bad'::INTEGER)::VARCHAR COLLATE NOCASE);
+
+query I
+SELECT TRY((SELECT bad_nocase() GROUP BY 1))
+----
+NULL
+
+query I
+SELECT TRY((SELECT (SELECT ('a'::INT)::VARCHAR) COLLATE NOCASE GROUP BY 1))
+----
+NULL
+
+# COLLATE vanishes when it is bound, so the item is the group without a collation
+query I
+SELECT TRY((SELECT (SELECT ('a'::INT)::VARCHAR) COLLATE NOCASE GROUP BY (SELECT ('a'::INT)::VARCHAR)))
+----
+NULL
+
+# the errors of another group propagate
+statement error
+SELECT TRY((SELECT (SELECT 'Ab' COLLATE NOCASE) GROUP BY 1, (SELECT ('a'::INT)::VARCHAR COLLATE NOCASE)))
+----
+Could not convert string 'a' to INT32
+
+# an item that computes over the subquery, and the nested form, leave such a group as it is
+statement error
+SELECT TRY((SELECT upper((SELECT ('a'::INT)::VARCHAR COLLATE NOCASE)) GROUP BY 1))
+----
+Could not convert string 'a' to INT32
+
+statement error
+SELECT TRY((SELECT (SELECT ('a'::INT)::VARCHAR COLLATE NOCASE) GROUP BY 1) || 'x')
+----
+Could not convert string 'a' to INT32
+
+statement error
+SELECT HAS_ERROR((SELECT (SELECT ('a'::INT)::VARCHAR COLLATE NOCASE) GROUP BY 1))
+----
+Could not convert string 'a' to INT32
+
+query II
+SELECT TRY((SELECT (SELECT 'Ab' COLLATE NOCASE) GROUP BY 1) || 'x'), HAS_ERROR((SELECT (SELECT 'Ab' COLLATE NOCASE) GROUP BY 1))
+----
+Abx	false
+
+# a shape TRY cannot mask falls back to the plain subquery in such a group, whose errors propagate
+query IIIII
+SELECT
+    TRY((SELECT (SELECT max(i) || string_agg(i::VARCHAR, ',' ORDER BY i DESC) COLLATE NOCASE FROM range(3) t(i)) GROUP BY 1)),
+    TRY((SELECT (SELECT max(i::VARCHAR) FILTER (WHERE i < 2) COLLATE NOCASE FROM range(3) t(i)) GROUP BY 1)),
+    TRY((SELECT (SELECT (row_number() OVER ())::VARCHAR COLLATE NOCASE) GROUP BY 1)),
+    TRY((SELECT (SELECT unnest(['Ab']) COLLATE NOCASE) GROUP BY 1)),
+    TRY((SELECT (SELECT (random() * 0)::INT::VARCHAR COLLATE NOCASE) GROUP BY 1))
+----
+22,1,0	1	1	Ab	0
+
+statement error
+SELECT TRY((SELECT (SELECT max(1 // i) || string_agg(i::VARCHAR, ',' ORDER BY i DESC) COLLATE NOCASE FROM range(3) t(i)) GROUP BY 1))
+----
+Division by zero
+
+# so does such a shape in a subquery nested deeper in the item, but not below another TRY or HAS_ERROR
+query I
+SELECT TRY((SELECT (SELECT (SELECT 1 + (SELECT 1 // x) ORDER BY 1)::VARCHAR COLLATE NOCASE) GROUP BY 1)) FROM (VALUES (1)) v(x)
+----
+2
+
+statement error
+SELECT TRY((SELECT (SELECT (SELECT 1 + (SELECT 1 // x) ORDER BY 1)::VARCHAR COLLATE NOCASE) GROUP BY 1)) FROM (VALUES (0)) v(x)
+----
+An error was raised in a nested subquery under TRY
+
+statement error
+SELECT TRY((SELECT (SELECT TRY((SELECT random() * 0))::VARCHAR COLLATE NOCASE) GROUP BY 1))
+----
+TRY can not be used in combination with a volatile function
+
+statement error
+SELECT TRY((SELECT (SELECT HAS_ERROR(1 + (SELECT random() * 0))::VARCHAR COLLATE NOCASE) GROUP BY 1))
+----
+TRY can not be used in combination with a volatile function
 
 # the comparison child of IN lands in the join condition of the flattened subquery and does not
 # transport
@@ -1320,6 +1927,75 @@ SELECT TRY((SELECT (SELECT DISTINCT 10 // i FROM (VALUES (1)) t(i))))
 ----
 10
 
+# an alias that expands to a subquery in an enclosing scope is planned as it is, TRY masks nothing inside it
+query I
+SELECT (SELECT 1) AS a WHERE (SELECT TRY(a)) = 1
+----
+1
+
+query I
+SELECT TRY((SELECT (SELECT 1 UNION ALL SELECT 2 LIMIT 1) AS a WHERE (SELECT TRY(a)) = 1))
+----
+1
+
+query I
+SELECT TRY((SELECT (SELECT 1 UNION ALL SELECT 2 LIMIT 1) AS a WHERE (SELECT HAS_ERROR(a)) = false))
+----
+1
+
+statement error
+SELECT (SELECT 1 // 0) AS a WHERE (SELECT TRY(a)) IS NULL
+----
+Division by zero
+
+# an alias that expands to an ordered ANY plans into a computation, which TRY keeps masking
+query I
+SELECT (1 // 0 > ANY (SELECT 1)) AS a WHERE (SELECT TRY(a)) IS NOT NULL
+----
+
+query I
+SELECT (1 > ANY (SELECT 0)) AS a WHERE (SELECT TRY(a))
+----
+true
+
+# the operand of an ordered ANY is part of that computation, so a volatile operand is rejected
+statement error
+SELECT (random() > ANY (SELECT 0)) AS a WHERE (SELECT TRY(a))
+----
+TRY can not be used in combination with a volatile function
+
+statement error
+SELECT (random() > ANY (SELECT 0)) AS a WHERE (SELECT HAS_ERROR(a))
+----
+HAS_ERROR can not be used in combination with a volatile function
+
+# the volatile check of TRY looks into lambda bodies as before, but not into subquery plans
+query II
+SELECT TRY(list_transform(NULL, lambda x: random())), HAS_ERROR(list_transform(NULL, lambda x: random()))
+----
+NULL	false
+
+query I
+SELECT TRY(list_reduce(NULL, lambda a, b: random(), (SELECT 1)))
+----
+NULL
+
+statement error
+SELECT TRY(list_transform((SELECT [1]), lambda x: random()))
+----
+TRY can not be used in combination with a volatile function
+
+# a bare item that is not a plain SELECT is planned as it is, so its errors propagate
+query I
+SELECT TRY((SELECT (SELECT 1 UNION ALL SELECT 2 LIMIT 1)))
+----
+1
+
+statement error
+SELECT TRY((SELECT (SELECT 1 // 0 UNION ALL SELECT 2 LIMIT 1)))
+----
+Division by zero
+
 # the stranding rejection triggers on the tolerant path itself: the intermediate subquery is
 # transported, its deeper subquery has already transported, and the fallback is refused
 statement error
@@ -1381,6 +2057,12 @@ statement error
 SELECT TRY((SELECT CASE WHEN (count(*) = 1) AND ((SELECT 1 // 0) = 1) THEN 1 ELSE 2 END))
 ----
 An error was raised in a nested subquery under TRY
+
+# a simple CASE evaluates the subquery it compares before its first WHEN, so the flag joins the gate
+query I
+SELECT TRY((SELECT CASE (SELECT 1 // 0) WHEN 1 THEN count(*) WHEN 2 THEN 0 END))
+----
+NULL
 
 # the executor skips later function arguments after a constant NULL argument; the gate still fires
 # for a re-raise in such a position, reading the nested subquery error eagerly (the scalar form

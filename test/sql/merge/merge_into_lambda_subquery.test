@@ -1,0 +1,611 @@
+# name: test/sql/merge/merge_into_lambda_subquery.test
+# description: A subquery in a lambda body is rejected in MERGE INTO action conditions and error messages as it is in a plain query, a subquery outside the lambda body keeps working
+# group: [merge]
+
+statement ok
+CREATE TABLE t0(k INTEGER, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO t0 VALUES (1, 10, [{'a': 2}]), (2, 20, [{'a': 3}]), (3, 30, [{'a': 2}, {'a': 5}]), (4, 40, [{'a': 2}]);
+
+statement ok
+CREATE TABLE s(k INTEGER, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO s VALUES (1, 100, [{'a': 5}]), (2, 200, [{'a': 6}]), (3, 300, [{'a': 5}]), (8, 800, [{'a': 5}]), (9, 900, [{'a': 7}]);
+
+statement ok
+CREATE TABLE lookup(k INTEGER, txt VARCHAR);
+
+statement ok
+INSERT INTO lookup VALUES (1, 'bad'), (2, '5'), (3, NULL);
+
+statement ok
+CREATE TABLE t AS SELECT * FROM t0;
+
+# a plain query rejects a subquery in a lambda body
+statement error
+SELECT list_transform(l, lambda x: (SELECT x['a'])) FROM t0;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+# a subquery that is the whole lambda body and reads the lambda parameter, in the condition of a DELETE action
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: (SELECT x['a'])) = [2] THEN DELETE;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: (SELECT x.a)) = [2] THEN DELETE;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# an UPDATE action
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: (SELECT x['a'])) = [2] THEN UPDATE SET v = -1;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# DO NOTHING, with an action after it
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: (SELECT x.a)) = [2] THEN DO NOTHING
+  WHEN MATCHED THEN UPDATE SET v = -1;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# WHEN NOT MATCHED over the list of the source, with an INSERT action
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN NOT MATCHED AND list_transform(s.l, lambda x: (SELECT x['a'])) = [5] THEN INSERT VALUES (s.k, s.v, s.l);
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# WHEN NOT MATCHED BY SOURCE with a DELETE action
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN NOT MATCHED BY SOURCE AND list_transform(t.l, lambda x: (SELECT x['a'])) = [2] THEN DELETE;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# an UPDATE action
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN NOT MATCHED BY SOURCE AND list_transform(t.l, lambda x: (SELECT x.a)) = [2] THEN UPDATE SET v = -1;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# the message of an ERROR action
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED THEN ERROR list_transform(t.l, lambda x: (SELECT x['a']))::VARCHAR;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# IN, = ANY and EXISTS over the lambda parameter
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: x['a'] IN (SELECT 2)) = [true] THEN UPDATE SET v = -1;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: x['a'] = ANY (SELECT 2)) = [true] THEN DELETE;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN NOT MATCHED AND list_transform(s.l, lambda x: EXISTS (SELECT 1 WHERE x['a'] = 5)) = [true]
+    THEN INSERT VALUES (s.k, s.v, s.l);
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED THEN ERROR list_transform(t.l, lambda x: x.a IN (SELECT 2))::VARCHAR;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# in the filter of a list comprehension
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND [x['a'] FOR x IN t.l IF x['a'] IN (SELECT 2)] = [2] THEN UPDATE SET v = -1;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# a subquery that does not read the lambda parameter is rejected as well, as the whole lambda body
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: (SELECT 42)) = [42] THEN UPDATE SET v = -1;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# next to the lambda parameter
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: x['a'] + (SELECT 0)) = [2] THEN DELETE;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# IN over a constant, in the condition of DO NOTHING
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: 2 IN (SELECT 2)) = [true] THEN DO NOTHING
+  WHEN MATCHED THEN UPDATE SET v = -1;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# a column of the source, in the condition of an INSERT action
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN NOT MATCHED AND list_transform(s.l, lambda x: (SELECT s.v)) = [800] THEN INSERT VALUES (s.k, s.v, s.l);
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# EXISTS without a correlation, in WHEN NOT MATCHED BY SOURCE
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN NOT MATCHED BY SOURCE AND list_transform(t.l, lambda x: EXISTS (SELECT 1)) = [true] THEN DELETE;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# a column of the target
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN NOT MATCHED BY SOURCE AND list_transform(t.l, lambda x: (SELECT t.k)) = [4] THEN UPDATE SET v = -1;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# another table
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: (SELECT count(*) FROM t0)) = [4] THEN UPDATE SET v = -1;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# a column of the target compared with IN
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: t.k IN (SELECT 1)) = [true] THEN UPDATE SET v = -1;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# after a nested lambda, in the body of the outer one
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: list_transform([x['a']], lambda y: y + 1)[1] + (SELECT 0)) = [3]
+    THEN UPDATE SET v = -1;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# the message of an ERROR action is rejected when it is bound, not raised with the value of the subquery
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED THEN ERROR list_transform(t.l, lambda x: (SELECT 42))::VARCHAR;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# EXPLAIN is rejected in the same way
+statement error
+EXPLAIN MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: (SELECT x['a'])) = [2] THEN DELETE;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+statement error
+EXPLAIN MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: (SELECT 42)) = [42] THEN DELETE;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40
+
+# a lambda inside the subquery of a TRY is not a subquery in a lambda body, the rows are those of a plain query
+query IIII
+SELECT t0.k, TRY((SELECT list_transform(t0.l, lambda x: x['a'])[1])),
+       TRY(1 + (SELECT list_transform(t0.l, lambda x: x.a + t0.k + s.v)[1])),
+       HAS_ERROR((SELECT list_transform(t0.l, lambda x: (60 * x['a'])::TINYINT)[1]))
+FROM t0 JOIN s ON t0.k = s.k ORDER BY t0.k;
+----
+1	2	104	false
+2	3	206	true
+3	2	306	true
+
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND TRY((SELECT list_transform(t.l, lambda x: x['a'])[1])) = 2 THEN UPDATE SET v = -1;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	-1
+2	20
+3	-1
+4	40
+
+# under a nested TRY, with a field of the parameter next to a column of the target and of the source
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND TRY(1 + (SELECT list_transform(t.l, lambda x: x.a + t.k + s.v)[1])) = 206 THEN UPDATE SET v = -1;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	-1
+3	30
+4	40
+
+# the lambda raises an error for the rows 2 and 3, which TRY masks and HAS_ERROR sees
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND TRY((SELECT list_transform(t.l, lambda x: (60 * x['a'])::TINYINT)[1])) = 120 THEN UPDATE SET v = 1
+  WHEN MATCHED AND HAS_ERROR((SELECT list_transform(t.l, lambda x: (60 * x['a'])::TINYINT)[1])) THEN UPDATE SET v = -1;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	1
+2	-1
+3	-1
+4	40
+
+# a subquery as the list argument of the lambda function stays outside the lambda body
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform((SELECT t.l), lambda x: x['a']) = [2] THEN UPDATE SET v = -1;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	-1
+2	20
+3	30
+4	40
+
+# under a TRY around the lambda function, with a field of the parameter next to a column of the target
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND TRY(list_transform((SELECT t.l), lambda x: x.a + t.k)) = [5] THEN UPDATE SET v = -1;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	-1
+3	30
+4	40
+
+# a subquery as the argument after the lambda
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_reduce([1, 2], lambda acc, x: acc + x, (SELECT t.k)) = 6 THEN UPDATE SET v = -1;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	-1
+4	40
+
+# a subquery next to a lambda, after it in the same condition
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: x['a'])[1] = 2
+    AND (SELECT lk.txt FROM lookup lk WHERE lk.k = t.k) IS NULL THEN UPDATE SET v = -1;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	-1
+4	40
+
+# and in the condition of the action after the one with the lambda
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement ok
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: x['a']) = [2] THEN UPDATE SET v = -1
+  WHEN MATCHED AND t.k IN (SELECT lk.k FROM lookup lk WHERE lk.txt = '5') THEN UPDATE SET v = -2;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	-1
+2	-2
+3	30
+4	40
+
+# both in the message of an ERROR action
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT * FROM t0;
+
+statement error
+MERGE INTO t USING (VALUES (3)) src(k) ON t.k = src.k
+  WHEN MATCHED THEN ERROR concat('fields ', list_transform((SELECT t.l), lambda x: x['a'])::VARCHAR, ' first ',
+    TRY((SELECT list_transform(t.l, lambda x: x['a'])[1]))::VARCHAR);
+----
+fields [2, 5] first 2
+
+# inside a transaction the rejection aborts the transaction under the default invalidation policy, which a test config
+# overrides, as the same lambda in a plain statement does, and the rollback also takes back the change before it
+statement ok
+SET default_transaction_invalidation_policy='ALL_ERRORS_INVALIDATE_TRANSACTION';
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM t WHERE k = 4;
+
+statement error
+MERGE INTO t USING s ON t.k = s.k
+  WHEN MATCHED AND list_transform(t.l, lambda x: (SELECT x['a'])) = [2] THEN DELETE;
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+statement error
+SELECT count(*) FROM t;
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK;
+
+query II
+SELECT k, v FROM t ORDER BY k;
+----
+1	10
+2	20
+3	30
+4	40

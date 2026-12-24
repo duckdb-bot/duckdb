@@ -1,4 +1,5 @@
 #include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -59,40 +60,48 @@ static void ExtractSubqueryChildren(unique_ptr<Expression> &child, vector<unique
 }
 
 BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_t depth) {
-	// consume the one-shot marker BindTrySubquery sets for the subquery it is about to bind
-	const bool try_subquery = bind_try_subquery;
-	bind_try_subquery = false;
-	bool rethrow_try_errors = false;
-	bool tolerant_lowering = false;
+	// the marker names this subquery only, not the subqueries nested in it
+	const bool is_try_argument = binding_try_subquery;
+	binding_try_subquery = false;
 	if (inside_try) {
 		if (expr.GetSubqueryType() != SubqueryType::SCALAR) {
 			throw BinderException("TRY can not be used in combination with EXISTS/IN/ANY/ALL subqueries");
 		}
-		// a scalar subquery nested deeper inside a TRY argument: lower TRY onto it like a direct TRY
-		// subquery, and re-raise captured errors at the use site where the enclosing TRY masks them
-		CheckTrySubqueryNode(expr, expr);
-		rethrow_try_errors = true;
-	} else if (!try_subquery && transport_try_errors && expr.GetSubqueryType() == SubqueryType::SCALAR &&
-	           expr.Subquery()->node->type == QueryNodeType::SELECT_NODE) {
-		// a scalar subquery inside the select item of a TRY subquery: lower it with an exposed error
-		// flag, so the enclosing lowering masks its errors like those of the surrounding expression;
-		// shapes the lowering cannot cover fall back to the plain subquery, whose errors propagate
-		rethrow_try_errors = true;
-		tolerant_lowering = true;
+		if (expr.Subquery()->node->type != QueryNodeType::SELECT_NODE) {
+			throw BinderException(expr, "TRY over a subquery is only supported for plain SELECT subqueries");
+		}
 	}
 	// bind the subquery in its own binder
 	auto subquery_binder = Binder::CreateBinder(context, binder);
 	subquery_binder->SetCanContainNulls(true);
 	subquery_binder->SetInsideSubquery();
-	if (try_subquery || rethrow_try_errors) {
-		// TRY is lowered onto the bound plan of this subquery after binding
-		subquery_binder->SetBindingTrySubquery();
+	if (inside_try || (binding_try_select_item && expr.GetSubqueryType() == SubqueryType::SCALAR &&
+	                   expr.Subquery()->node->type == QueryNodeType::SELECT_NODE)) {
+		// TRY reaches a scalar subquery in its argument or in the select item of a subquery under TRY, and is pushed
+		// into its plan when the subquery is planned, see PlanTrySubquery
+		subquery_binder->SetUnderTry();
 	}
 
 	subquery_binder->BeginSubqueryBind(binder, *this);
+	// the argument of TRY binds as without TRY, so an aggregate it resolves in this scope binds as it does outside
+	// TRY, while a subquery nested deeper in the argument keeps rejecting such an aggregate, whose errors TRY would
+	// not mask
+	const auto was_inside_try = inside_try;
+	if (is_try_argument) {
+		inside_try = false;
+	}
 	// Binder::BindNode rewrites the query node it binds, so bind a copy and leave the subquery intact
 	auto subquery_node = expr.Subquery()->node->Copy();
 	auto bound_node = subquery_binder->BindNode(*subquery_node);
+	inside_try = was_inside_try;
+	if (subquery_binder->IsUnderTry()) {
+		// TRY is written over the item when it is written over this subquery and the item is written as a subquery
+		auto &select_list = expr.Subquery()->node->Cast<SelectNode>().select_list;
+		const bool is_subquery_item =
+		    select_list.size() == 1 && select_list[0]->GetExpressionClass() == ExpressionClass::SUBQUERY;
+		subquery_binder->GetTrySubqueryPlanIndexesMutable().tolerant_item =
+		    !is_subquery_item || (inside_try && !is_try_argument);
+	}
 	subquery_binder->FinishSubqueryBind();
 
 	// check the correlated columns of the subquery for correlated columns with depth > 1
@@ -105,14 +114,10 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 			binder.AddCorrelatedColumn(corr);
 		}
 	}
-	// bind the child expression the subquery is compared against, if any; the child ends up in the
-	// join condition of the flattened subquery, where a transported error flag has no consumer
+	// bind the child expression the subquery is compared against, if any
 	unique_ptr<Expression> bound_child;
 	if (expr.GetChild()) {
-		const auto save_transport_try_errors = transport_try_errors;
-		transport_try_errors = false;
 		auto child_result = Bind(*expr.GetChild(), depth);
-		transport_try_errors = save_transport_try_errors;
 		if (child_result.HasError()) {
 			return child_result;
 		}
@@ -153,21 +158,6 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 	}
 	LogicalType return_type =
 	    expr.GetSubqueryType() == SubqueryType::SCALAR ? bound_node.types[0] : LogicalType(LogicalTypeId::BOOLEAN);
-	if (rethrow_try_errors && bound_node.plan) {
-		// lower TRY onto the plan and expose the error flag in a struct next to the masked value;
-		// the expression keeps the value type, the struct is unpacked again when the subquery is planned
-		auto &indexes = subquery_binder->GetTrySubqueryPlanIndexes();
-		if (!indexes.recorded) {
-			throw InternalException("TRY subquery: no plan indexes were recorded for the top select node");
-		}
-		auto struct_type = LowerTrySubquery(expr, indexes, *bound_node.plan, true, tolerant_lowering);
-		if (struct_type) {
-			bound_node.types[0] = *struct_type;
-		} else {
-			// fall back to the plain subquery, whose errors propagate
-			rethrow_try_errors = false;
-		}
-	}
 	if (return_type.id() == LogicalTypeId::UNKNOWN) {
 		return_type = LogicalType::SQLNULL;
 	}
@@ -223,14 +213,6 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 	result->SubqueryMutable() = std::move(bound_node);
 	result->SubqueryTypeMutable() = expr.GetSubqueryType();
 	result->ComparisonTypeMutable() = expr.GetComparisonType();
-	if (rethrow_try_errors) {
-		result->SetRethrowTryErrors();
-		if (tolerant_lowering) {
-			// record on the enclosing TRY select node that its item carries a re-raise only its own
-			// lowering can consume, so that lowering must not fall back to the plain subquery
-			binder.GetTrySubqueryPlanIndexesMutable().nested_transport = true;
-		}
-	}
 
 	return BindResult(std::move(result));
 }

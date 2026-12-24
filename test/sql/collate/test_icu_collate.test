@@ -151,6 +151,23 @@ SELECT 'Á' COLLATE "ICU_NOACCENT.NOACCENT"
 statement ok
 SELECT 'Á' COLLATE "NOACCENT.ICU_NOACCENT"
 
+# TRY over a subquery reaches its scalar subquery item through a group with an ICU collation
+query I
+SELECT TRY((SELECT (SELECT ('a'::INT)::VARCHAR COLLATE de) GROUP BY 1))
+----
+NULL
+
+query II
+SELECT s, TRY((SELECT (SELECT s::INT::VARCHAR COLLATE "NOCASE.de") AS c GROUP BY c)) FROM (VALUES ('a'), ('1')) v(s) ORDER BY s
+----
+1	1
+a	NULL
+
+query I
+SELECT TRY((SELECT (SELECT 'Göbel' COLLATE de) GROUP BY 1))
+----
+Göbel
+
 # an explicit binary ORDER BY key of an ordered aggregate is kept under an ICU default collation
 statement ok
 SET default_collation = 'de';

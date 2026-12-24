@@ -94,10 +94,21 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(ClientContext &conte
 	return binder->BindConstraints(constraints, table_name, columns);
 }
 
+//! Lets a constraint binder look names up in the schema of the table before the search path of the session
+static void SearchTableSchemaFirst(Binder &constraint_binder, ClientContext &context, const Catalog &catalog,
+                                   const vector<Identifier> &schema_path) {
+	// a search path names its catalogs, and a catalog that is still being attached is not found by its name
+	if (Catalog::GetCatalogEntry(context, catalog.GetName()).get() != &catalog) {
+		return;
+	}
+	constraint_binder.SetSearchPath(catalog, schema_path);
+}
+
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const TableCatalogEntry &table) {
 	// the constraints are owned by the catalog, so they do not see the macros of the statement
 	auto constraint_binder = Binder::CreateBinder(context, this);
 	constraint_binder->HideEnclosingScopedMacros();
+	SearchTableSchemaFirst(*constraint_binder, context, table.ParentCatalog(), table.ParentSchema().GetSchemaPath());
 	return constraint_binder->BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
 }
 
@@ -799,7 +810,10 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		}
 		// the check and default expressions are stored, the reading engine binds them again
 		ResetExtractsEmptyMemberName();
-		bound_constraints = BindNewConstraints(base.constraints, base.GetTableName(), base.columns);
+		// the constraints are bound as every later bind of them is
+		auto constraint_binder = Binder::CreateBinder(context, *this);
+		SearchTableSchemaFirst(*constraint_binder, context, result->schema.catalog, result->schema.GetSchemaPath());
+		bound_constraints = constraint_binder->BindNewConstraints(base.constraints, base.GetTableName(), base.columns);
 		for (auto &constraint : base.constraints) {
 			VerifyConstraintCheckModeStorageVersion(*constraint, catalog, base.temporary);
 		}

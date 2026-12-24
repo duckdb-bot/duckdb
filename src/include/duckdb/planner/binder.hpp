@@ -513,8 +513,8 @@ public:
 	unique_ptr<LogicalOperator> UnionOperators(vector<unique_ptr<LogicalOperator>> nodes, idx_t column_count = 1,
 	                                           TableIndex table_index = TableIndex());
 
-	void SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_path);
-	void SetSearchPath(Catalog &catalog, const Identifier &schema);
+	void SetSearchPath(const Catalog &catalog, const vector<Identifier> &schema_path);
+	void SetSearchPath(const Catalog &catalog, const Identifier &schema);
 
 	void BindDefaultValue(const ColumnDefinition &column, vector<unique_ptr<Expression>> &bound_defaults,
 	                      const string &catalog = "", const vector<Identifier> &schema_path = {});
@@ -805,7 +805,7 @@ private:
 	Identifier BindCatalog(const Identifier &catalog_name);
 	SchemaCatalogEntry &BindCreateSchema(CreateInfo &info);
 
-	vector<CatalogSearchEntry> GetSearchPath(Catalog &catalog, const vector<Identifier> &schema_path,
+	vector<CatalogSearchEntry> GetSearchPath(const Catalog &catalog, const vector<Identifier> &schema_path,
 	                                         bool default_schema_precedence = false);
 
 	BoundStatement BindSelectNode(SelectNode &statement, BoundStatement from_table);

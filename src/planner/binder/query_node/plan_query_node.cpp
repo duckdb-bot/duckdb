@@ -94,9 +94,22 @@ unique_ptr<LogicalOperator> Binder::PlanDistinct(BoundDistinctModifier &distinct
 	auto aggregate_index = GenerateTableIndex();
 	vector<unique_ptr<Expression>> groups;
 	unordered_map<idx_t, idx_t> group_references;
+	const bool ordered = distinct.distinct_type == DistinctType::DISTINCT_ON && order;
+	// a sort key that is no target may pick a row of a group that is not the row that the group stores
+	bool order_may_pick_row = false;
+	if (ordered) {
+		for (auto &order_node : order->orders) {
+			bool is_target = false;
+			for (auto &target : distinct.target_distincts) {
+				is_target = is_target || order_node.expression->Equals(*target);
+			}
+			order_may_pick_row = order_may_pick_row || !is_target;
+		}
+	}
 	for (auto &target : distinct.target_distincts) {
 		ReplaceTableIndex(target, result_index, child_index);
-		if (target->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
+		const bool group_is_the_value = !order_may_pick_row || target->GetReturnType().EqualValuesAreIdentical();
+		if (group_is_the_value && target->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
 			auto &colref = target->Cast<BoundColumnRefExpression>();
 			group_references[colref.Binding().column_index.GetIndexUnsafe()] = groups.size();
 		}
@@ -105,7 +118,7 @@ unique_ptr<LogicalOperator> Binder::PlanDistinct(BoundDistinctModifier &distinct
 	distinct.target_distincts.clear();
 
 	unique_ptr<BoundOrderModifier> first_order;
-	if (distinct.distinct_type == DistinctType::DISTINCT_ON && order) {
+	if (ordered) {
 		first_order = make_uniq<BoundOrderModifier>();
 		first_order->orders.reserve(order->orders.size());
 		for (auto &order_node : order->orders) {

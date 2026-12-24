@@ -426,7 +426,7 @@ void CheckpointReader::LoadCheckpoint(CatalogTransaction transaction, MetadataRe
 	});
 	deserializer.End();
 	deserializer.Unset<Catalog>();
-	// every index entry has taken the index storage info of its name by now
+	// every index entry is read by now, so index storage info that is still there belongs to none of them
 	for (auto &index : indexes_without_storage_info) {
 		index.get().GetDataTableInfo().VerifyIndexStorageInfosTaken(index.get().name);
 	}
@@ -693,6 +693,7 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 
 	// also, we have to read the root_block_pointer, which will not be valid for newer storage versions.
 	// This leads to different code paths in this function.
+	const auto has_root_block_pointer = deserializer.CanDeserializeProperty(101, "root_block_pointer");
 	auto root_block_pointer =
 	    deserializer.ReadPropertyWithExplicitDefault<BlockPointer>(101, "root_block_pointer", BlockPointer());
 
@@ -727,6 +728,10 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 		index_storage_info.root_block_ptr = root_block_pointer;
 		// The table data of these files holds the same root block pointer.
 		table_info->RemoveIndexStorageInfo(root_block_pointer);
+	} else if (has_root_block_pointer) {
+		// Only DuckDB 0.9 writes the pointer into the index entry, and it is invalid for an index without keys.
+		index_storage_info = ART::GetEmptyStorageInfo(index.name);
+		indexes_without_storage_info.push_back(index);
 	} else if (table_info->HasIndexStorageInfo(index.name)) {
 		// Extract the matching index storage info (moves it out of the stored collection).
 		index_storage_info = table_info->ExtractIndexStorageInfo(index.name);

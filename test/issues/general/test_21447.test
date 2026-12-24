@@ -106,6 +106,9 @@ INSERT INTO db113.test VALUES ('id10', DATE '2020-01-11', 12);
 ----
 Duplicate key "id: id10, date: 2020-01-11"
 
+statement ok
+DETACH db113;
+
 # a second index is written and read back beside the index without data, whichever of the two names sorts first
 unzip data/storage/index_without_data_v1_1_3.db.gz {TEST_DIR}/index_without_data_a_value.db
 
@@ -201,31 +204,97 @@ SELECT count(*) FROM duckdb_databases() WHERE database_name = 'corrupt_db';
 ----
 0
 
-# data/storage/index_0-9-1.db was written by DuckDB 0.9.1 with a 64-bit version and a vector size of 2048
+# the files below were written with a 64-bit version and a vector size of 2048
 require 64bit
 
 require vector_size 2048
 
-# DuckDB 0.9 stored the root block pointer of an index in its catalog entry and in the table data, and an invalid
-# pointer in both for an index without keys. index_0-9-1_empty_index.db.gz is index_0-9-1.db with both pointers of
-# idx_2 made invalid. No index data is left over, so the file opens
-unzip data/storage/index_0-9-1_empty_index.db.gz {TEST_DIR}/index_0-9-1_empty_index.db
+# data/storage/index_without_keys_v0_9_2.db.gz was written by DuckDB v0.9.2 with
+# CREATE TABLE no_rows (i INTEGER, j INTEGER);
+# CREATE UNIQUE INDEX idx_no_rows ON no_rows (j);
+# CREATE TABLE null_keys (i INTEGER, j INTEGER);
+# INSERT INTO null_keys VALUES (1, NULL), (2, NULL);
+# CREATE UNIQUE INDEX idx_null_keys ON null_keys (j);
+# CREATE TABLE deleted_rows (i INTEGER, j INTEGER);
+# INSERT INTO deleted_rows VALUES (1, 10), (2, 20);
+# CREATE UNIQUE INDEX idx_deleted_rows ON deleted_rows (j);
+# DELETE FROM deleted_rows;
+# CREATE TABLE mixed (id INTEGER PRIMARY KEY, j INTEGER, k INTEGER);
+# INSERT INTO mixed VALUES (1, NULL, 100), (2, NULL, 200);
+# CREATE UNIQUE INDEX idx_mixed_j ON mixed (j);
+# CREATE UNIQUE INDEX idx_mixed_k ON mixed (k);
+# CHECKPOINT;
+# It stored an invalid root block pointer for the indexes on j, which have no keys. They are empty, so their tables can
+# be modified
+unzip data/storage/index_without_keys_v0_9_2.db.gz {TEST_DIR}/index_without_keys_v0_9_2.db
 
 statement ok
-ATTACH '{TEST_DIR}/index_0-9-1_empty_index.db' AS db091 (READ_ONLY);
+ATTACH '{TEST_DIR}/index_without_keys_v0_9_2.db' AS db092;
 
-query II
-SELECT i, k FROM db091.idx_tbl ORDER BY i;
+# this binds the indexes of mixed. The checkpoint of the DETACH does not bind those of the other tables, and writes them
+# back as empty indexes
+statement ok
+INSERT INTO db092.mixed VALUES (3, 30, 300);
+
+statement ok
+DETACH db092;
+
+statement ok
+ATTACH '{TEST_DIR}/index_without_keys_v0_9_2.db' AS db092;
+
+foreach table no_rows null_keys deleted_rows
+
+statement ok
+INSERT INTO db092.{table} VALUES (10, 10), (20, 20), (30, NULL);
+
+statement error
+INSERT INTO db092.{table} VALUES (40, 20);
 ----
-10	30
-11	31
-110	310
+Duplicate key "j: 20"
+
+query I
+SELECT i FROM db092.{table} WHERE j = 20;
+----
+20
+
+endloop
+
+statement error
+INSERT INTO db092.mixed VALUES (1, 40, 400);
+----
+Duplicate key "id: 1"
+
+statement error
+INSERT INTO db092.mixed VALUES (4, 30, 400);
+----
+Duplicate key "j: 30"
+
+statement error
+INSERT INTO db092.mixed VALUES (4, 40, 200);
+----
+Duplicate key "k: 200"
 
 statement ok
-DETACH db091;
+DETACH db092;
 
-# in index_0-9-1_entry_without_root_pointer.db.gz only the catalog entry of idx_2 lost its pointer. The index data
-# that the table data still points to is left over, so the file is corrupt and is refused
+statement ok
+ATTACH '{TEST_DIR}/index_without_keys_v0_9_2.db' AS db092;
+
+foreach table no_rows null_keys deleted_rows
+
+statement error
+INSERT INTO db092.{table} VALUES (40, 20);
+----
+Duplicate key "j: 20"
+
+endloop
+
+statement ok
+DETACH db092;
+
+# index_0-9-1_entry_without_root_pointer.db.gz is data/storage/index_0-9-1.db, which DuckDB 0.9.1 wrote, with an invalid
+# root block pointer in the catalog entry of idx_2. The index data that the table data still points to is left over, so
+# the file is corrupt and is refused
 unzip data/storage/corrupt/index_0-9-1_entry_without_root_pointer.db.gz {TEST_DIR}/index_0-9-1_entry_without_root_pointer.db
 
 statement error

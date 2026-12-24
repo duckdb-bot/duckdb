@@ -88,6 +88,10 @@ public:
 
 	static IndexType GetARTIndexType();
 
+	//! The storage information of an ART without keys, in the serialization format of v1.0.0, which every storage
+	//! version can hold.
+	static IndexStorageInfo GetEmptyStorageInfo(const Identifier &name);
+
 	//! Root of the tree.
 	NodePtr root_ptr = NodePtr();
 	//! Fixed-size allocators holding the ART nodes.

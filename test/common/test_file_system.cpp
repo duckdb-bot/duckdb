@@ -1846,3 +1846,82 @@ TEST_CASE("file_search_path skips inaccessible directories for exact and glob lo
 	REQUIRE(CHECK_COLUMN(globbed, 0, {42}));
 }
 #endif
+
+//! The names that a glob finds, in the order of their paths
+static string TestGlobNames(Connection &con, const string &pattern) {
+	auto result =
+	    con.Query(StringUtil::Format("SELECT string_agg(parse_filename(rtrim(file, '/\\')), ' ' ORDER BY file) "
+	                                 "FROM glob(%s)",
+	                                 SQLString(pattern)));
+	REQUIRE_NO_FAIL(*result);
+	auto names = result->Collection().GetValue(0, 0);
+	return names.IsNull() ? string() : names.ToString();
+}
+
+TEST_CASE("A glob through a symbolic link only finds files that are allowed", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	auto base = TestMakeAbsolute(TestCreatePath("glob_links"), fs.GetWorkingDirectory());
+	auto allowed = fs.JoinPath(base, "allowed");
+	auto sub = fs.JoinPath(allowed, "sub");
+	auto inner = fs.JoinPath(sub, "inner");
+	auto outside = fs.JoinPath(base, "outside");
+	auto deep = fs.JoinPath(outside, "deep");
+	auto shared = fs.JoinPath(outside, "shared");
+	for (auto &directory : {base, allowed, sub, inner, outside, deep, shared}) {
+		fs.CreateDirectory(directory);
+	}
+	CreateDummyFile(fs.JoinPath(inner, "inner.csv"));
+	CreateDummyFile(fs.JoinPath(outside, "outside.csv"));
+	CreateDummyFile(fs.JoinPath(deep, "deep.csv"));
+	CreateDummyFile(fs.JoinPath(deep, "other.csv"));
+	CreateDummyFile(fs.JoinPath(shared, "shared.csv"));
+	TestCreateSymlink(fs.JoinPath(sub, "to_inner"), inner, true);
+	TestCreateSymlink(fs.JoinPath(sub, "to_outside"), outside, true);
+
+	auto glob_link = [&](Connection &con, const string &first, const string &rest) {
+		return TestGlobNames(con, fs.JoinPath(fs.JoinPath(allowed, first), rest));
+	};
+
+	{
+		DuckDB db(nullptr);
+		Connection con(db);
+		REQUIRE(glob_link(con, "*", "*/*.csv") == "inner.csv inner.csv outside.csv");
+		REQUIRE(glob_link(con, "*", "to_outside/*/*.csv") == "deep.csv other.csv shared.csv");
+
+		REQUIRE_NO_FAIL(
+		    con.Query(StringUtil::Format("SET allowed_directories = [%s, %s]", SQLString(allowed), SQLString(shared))));
+		REQUIRE_NO_FAIL(
+		    con.Query(StringUtil::Format("SET allowed_paths = [%s]", SQLString(fs.JoinPath(deep, "deep.csv")))));
+		REQUIRE_NO_FAIL(con.Query("SET enable_external_access = false"));
+
+		REQUIRE(glob_link(con, "*", "*/*.csv") == "inner.csv inner.csv");
+		REQUIRE(glob_link(con, "*", "to_inner/inner.csv") == "inner.csv");
+		REQUIRE(glob_link(con, "*", "to_outside/*.csv").empty());
+		REQUIRE(glob_link(con, "*", "to_outside/outside.csv").empty());
+		REQUIRE(glob_link(con, "**", "to_outside/*.csv").empty());
+		// one file and one directory behind the link are allowed
+		REQUIRE(glob_link(con, "*", "to_outside/*/*.csv") == "deep.csv shared.csv");
+		REQUIRE(glob_link(con, "*", "to_outside/**") == "deep.csv shared.csv");
+		REQUIRE(glob_link(con, "*", "to_outside/deep/deep.csv") == "deep.csv");
+		REQUIRE(glob_link(con, "*", "to_outside/deep/other.csv").empty());
+		REQUIRE(glob_link(con, "*", "to_outside/deep").empty());
+		REQUIRE(glob_link(con, "*", "to_outside/shared") == "shared");
+		// the links are names in an allowed directory
+		REQUIRE(glob_link(con, "*", "*/") == "inner to_inner to_outside");
+		REQUIRE(glob_link(con, "*", "to_outside/*/") == "shared");
+	}
+
+	// a glob that is allowed itself and starts outside of the allowed directories finds every file
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto pattern = fs.JoinPath(outside, "*/*.csv");
+	auto relative_pattern = fs.JoinPath(fs.GetWorkingDirectory(), "*/*.csv");
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET allowed_directories = [%s]", SQLString(allowed))));
+	REQUIRE_NO_FAIL(
+	    con.Query(StringUtil::Format("SET allowed_paths = [%s, %s]", SQLString(pattern), SQLString(relative_pattern))));
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET file_search_path = %s", SQLString(allowed + "," + outside))));
+	REQUIRE_NO_FAIL(con.Query("SET enable_external_access = false"));
+	REQUIRE(TestGlobNames(con, pattern) == "deep.csv other.csv shared.csv");
+	// an allowed directory in front of it in file_search_path does not change that
+	REQUIRE(TestGlobNames(con, "*/*.csv") == "deep.csv other.csv shared.csv");
+}

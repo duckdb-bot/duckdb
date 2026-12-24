@@ -2259,13 +2259,16 @@ static bool HasMultipleCrawl(const vector<PathSplit> &splits) {
 }
 
 struct ExpandDirectory {
-	ExpandDirectory(string path_p, idx_t split_index, bool is_empty = false)
-	    : path(std::move(path_p)), split_index(split_index), is_empty(is_empty) {
+	ExpandDirectory(string path_p, idx_t split_index, bool is_empty = false, bool in_allowed_directory = false)
+	    : path(std::move(path_p)), split_index(split_index), is_empty(is_empty),
+	      in_allowed_directory(in_allowed_directory) {
 	}
 
 	string path;
 	idx_t split_index;
 	bool is_empty = false;
+	//! Whether the glob came through an allowed directory to get here
+	bool in_allowed_directory = false;
 
 	bool operator<(const ExpandDirectory &other) const {
 		return path > other.path;
@@ -2274,7 +2277,8 @@ struct ExpandDirectory {
 
 static void CrawlDirectoryLevel(Context &context, LocalFileSystem &fs, const string &path,
                                 optional_ptr<vector<OpenFileInfo>> files,
-                                std::priority_queue<ExpandDirectory> &directories, idx_t split_index) {
+                                std::priority_queue<ExpandDirectory> &directories, idx_t split_index,
+                                bool in_allowed_directory) {
 	fs.ListFiles(context, path, [&](OpenFileInfo &info) {
 		info.path = fs.JoinPath(path, info.path);
 		if (IsSymbolicLink(info.path)) {
@@ -2282,7 +2286,7 @@ static void CrawlDirectoryLevel(Context &context, LocalFileSystem &fs, const str
 		}
 		bool is_directory = FileSystem::IsDirectory(info);
 		if (is_directory) {
-			directories.emplace(std::move(info.path), split_index);
+			directories.emplace(std::move(info.path), split_index, false, in_allowed_directory);
 		} else if (files) {
 			files->push_back(std::move(info));
 		}
@@ -2309,6 +2313,12 @@ public:
 
 protected:
 	bool ExpandNextPath() const override;
+
+private:
+	//! Whether a file or a directory is allowed
+	bool CanAccess(const string &path) const;
+	//! Removes the files from this index on that are not allowed
+	void RemoveInaccessibleFiles(idx_t first_file) const;
 
 private:
 	LocalFileSystem &fs;
@@ -2389,6 +2399,16 @@ LocalGlobResult::LocalGlobResult(LocalFileSystem &fs, const string &path_p, File
 	}
 }
 
+bool LocalGlobResult::CanAccess(const string &path) const {
+	return context.GetDatabase().config.CanAccessFile(context, path, FileType::FILE_TYPE_DIR);
+}
+
+void LocalGlobResult::RemoveInaccessibleFiles(idx_t first_file) const {
+	auto new_end = std::remove_if(expanded_files.begin() + NumericCast<int64_t>(first_file), expanded_files.end(),
+	                              [&](const OpenFileInfo &file) { return !CanAccess(file.path); });
+	expanded_files.erase(new_end, expanded_files.end());
+}
+
 bool LocalGlobResult::ExpandNextPath() const {
 	if (finished) {
 		return false;
@@ -2413,6 +2433,8 @@ bool LocalGlobResult::ExpandNextPath() const {
 	bool is_last_component = split_index + 1 == splits.size();
 	auto &next_component = next_split.path;
 	bool has_glob = next_split.has_glob;
+	const bool in_allowed_directory = next_dir.in_allowed_directory || (has_glob && CanAccess(current_path));
+	const idx_t first_new_file = expanded_files.size();
 	// if it's the last chunk we need to find files, otherwise we find directories
 	// not the last chunk: gather a list of all directories that match the glob pattern
 	if (!has_glob) {
@@ -2422,7 +2444,7 @@ bool LocalGlobResult::ExpandNextPath() const {
 				throw InternalException("No glob in only component - but entire split has globs?");
 			}
 			// no path yet - just append
-			expand_directories.emplace(next_component, split_index + 1);
+			expand_directories.emplace(next_component, split_index + 1, false, in_allowed_directory);
 		} else {
 			if (is_last_component) {
 				// last component - we are emitting a result here
@@ -2432,7 +2454,8 @@ bool LocalGlobResult::ExpandNextPath() const {
 				}
 			} else {
 				// not the last component - add the next directory as "to-be-expanded"
-				expand_directories.emplace(fs.JoinPath(current_path, next_component), split_index + 1);
+				expand_directories.emplace(fs.JoinPath(current_path, next_component), split_index + 1, false,
+				                           in_allowed_directory);
 			}
 		}
 	} else {
@@ -2441,13 +2464,15 @@ bool LocalGlobResult::ExpandNextPath() const {
 			if (is_last_component) {
 				// the crawl is the last component - we are looking for files in this directory
 				// any directories we encounter are added to the expand directories
-				CrawlDirectoryLevel(context, fs, current_path, expanded_files, expand_directories, split_index);
+				CrawlDirectoryLevel(context, fs, current_path, expanded_files, expand_directories, split_index,
+				                    in_allowed_directory);
 			} else {
 				// not the last crawl
 				// ** also matches the current directory (i.e. dir/**/file.parquet also matches dir/file.parquet)
-				expand_directories.emplace(current_path, split_index + 1);
+				expand_directories.emplace(current_path, split_index + 1, false, in_allowed_directory);
 				// now crawl the contents of this directory - but don't add any files we find
-				CrawlDirectoryLevel(context, fs, current_path, nullptr, expand_directories, split_index);
+				CrawlDirectoryLevel(context, fs, current_path, nullptr, expand_directories, split_index,
+				                    in_allowed_directory);
 			}
 		} else {
 			// glob this directory according to the next component
@@ -2459,9 +2484,17 @@ bool LocalGlobResult::ExpandNextPath() const {
 				vector<OpenFileInfo> child_directories;
 				GlobFilesInternal(context, fs, current_path, next_component, true, child_directories);
 				for (auto &file : child_directories) {
-					expand_directories.emplace(std::move(file.path), split_index + 1);
+					expand_directories.emplace(std::move(file.path), split_index + 1, false, in_allowed_directory);
 				}
 			}
+		}
+	}
+	if (in_allowed_directory && expanded_files.size() > first_new_file) {
+		// a trailing separator lists the directory itself, which is a name in its parent directory
+		auto directory = next_component.empty() ? Path::FromString(current_path).Parent().ToString() : current_path;
+		if (!CanAccess(directory)) {
+			// a link that the check of the whole path cannot resolve leads out of the allowed directories
+			RemoveInaccessibleFiles(first_new_file);
 		}
 	}
 	return true;

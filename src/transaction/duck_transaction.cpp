@@ -404,8 +404,10 @@ ErrorData DuckTransaction::Rollback() {
 void DuckTransaction::RollbackFailedCommit(AttachedDatabase &db, const ErrorData &commit_error,
                                            unique_ptr<StorageCommitState> &commit_state) {
 	try {
-		storage->Rollback();
-		undo_buffer.Rollback();
+		auto rollback_error = Rollback();
+		if (rollback_error.HasError()) {
+			rollback_error.Throw();
+		}
 		if (commit_state) {
 			// the next commit would make the WAL entries of this one durable
 			commit_state->RevertCommit();

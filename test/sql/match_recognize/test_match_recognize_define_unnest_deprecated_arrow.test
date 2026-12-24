@@ -1,0 +1,32 @@
+# name: test/sql/match_recognize/test_match_recognize_define_unnest_deprecated_arrow.test
+# description: MATCH_RECOGNIZE refuses unnest in a DEFINE condition under a lambda written with the deprecated arrow
+# group: [match_recognize]
+
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
+
+statement ok
+CREATE TABLE s(id INTEGER, v INTEGER, l INTEGER[]);
+
+statement ok
+INSERT INTO s VALUES (1, 10, [1, 2]), (2, 20, [3, 4]), (3, 30, [5, 6]);
+
+# without an unnest the arrow is a lambda
+query I
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+DEFINE B AS list_transform([LAST(A.v)], v -> 'k') IS NOT NULL);
+----
+2
+
+# the arrow can be a lambda or a JSON operator, so the arguments of the function can be bound twice
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+DEFINE B AS list_transform(unnest([[LAST(A.v)]]), v -> 'k') IS NOT NULL);
+----
+<REGEX>:Binder Error: UNNEST not supported here.*
+
+statement error
+FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(*) AS n PATTERN (A B)
+DEFINE B AS list_transform([LAST(unnest([A.v]))], v -> 'k') IS NOT NULL);
+----
+<REGEX>:Binder Error: UNNEST not supported here.*

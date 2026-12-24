@@ -678,6 +678,14 @@ BindResult MatchRecognizeDefineBinder::BindAggregate(const FunctionExpression &e
 	    Identifier("__mr_agg"), return_type, ColumnBinding(supplied.Binding().table_index, ProjectionIndex(slot))));
 }
 
+BindResult MatchRecognizeDefineBinder::BindUnnest(const FunctionExpression &function, idx_t depth,
+                                                  bool root_expression) {
+	// an unnest would run below the matcher and hand it every row once per element
+	// thrown, so that an arrow lambda is not bound again as a JSON operator, whose error can hide this one
+	auto refusal = ExpressionBinder::BindUnnest(function, depth, root_expression);
+	refusal.error.Throw();
+}
+
 string MatchRecognizeDefineBinder::UnsupportedAggregateMessage() {
 	return "A MATCH_RECOGNIZE condition decides one row at a time, so it cannot be an aggregate";
 }

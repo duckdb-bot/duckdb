@@ -415,6 +415,40 @@ bool DataTable::CreateIndexScan(TableScanState &state, DataChunk &result, option
 	return state.table_state.Scan(result, TableScanType::TABLE_SCAN_OMIT_PERMANENTLY_DELETED);
 }
 
+bool DataTable::CreateCustomIndexScan(TableScanState &state, DataChunk &result, IndexEntry &build) {
+	auto &table_state = state.table_state;
+	if (!table_state.Scan(result, TableScanType::TABLE_SCAN_OMIT_PERMANENTLY_DELETED)) {
+		return false;
+	}
+	// a chunk holds rows of one row group
+	auto &row_group = *table_state.GetRowGroup();
+	const auto count = result.size();
+	vector<idx_t> offsets;
+	offsets.reserve(count);
+	for (auto row_id : result.data.back().Values<row_t>()) {
+		offsets.push_back(UnsafeNumericCast<idx_t>(row_id.GetValue()) - row_group.GetRowStart());
+	}
+	// the deletes of the build's own transaction reach the index when it commits
+	TransactionData build_view(MAX_TRANSACTION_ID, VisibilityBound::Through(build.GetLastCommit()));
+	SelectionVector visible_sel(count);
+	const auto visible_count = row_group.GetNode().Fetch(build_view, offsets.data(), count, visible_sel);
+	if (visible_count == count) {
+		return true;
+	}
+	SelectionVector deleted_sel(count);
+	const auto deleted_count = SelectionVector::Inverted(visible_sel, deleted_sel, visible_count, count);
+	DataChunk deleted_rows;
+	deleted_rows.InitializeEmpty(row_groups->GetTypes());
+	auto &column_ids = table_state.GetColumnIds();
+	for (idx_t i = 0; i < column_ids.size() - 1; i++) {
+		deleted_rows.data[column_ids[i].GetPrimaryIndex()].Slice(result.data[i], deleted_sel, deleted_count);
+	}
+	deleted_rows.SetCardinalityUnsafe(deleted_count);
+	Vector deleted_row_ids(result.data.back(), deleted_sel, deleted_count);
+	build.RemoveFromIndex(deleted_rows, deleted_row_ids, IndexRemovalType::MAIN_INDEX, optional_idx());
+	return true;
+}
+
 //===--------------------------------------------------------------------===//
 // Index Methods
 //===--------------------------------------------------------------------===//
@@ -473,7 +507,8 @@ shared_ptr<IndexEntry> DataTable::AddBuildingIndex(ClientContext &context, DuckT
 	unique_lock<mutex> table_lock;
 	auto commit_lock = LockMainTableForIndex(table_lock);
 	return info->indexes.AddBuildingIndex(std::move(placeholder), transaction_manager.GetLastCommit(),
-	                                      transaction.GetTransactionId(), context.transaction.GetActiveQuery());
+	                                      transaction.GetTransactionId(), context.transaction.GetActiveQuery(),
+	                                      row_groups->GetNextRowId());
 }
 
 //! The maximum changed rows merged while holding the commit lock
@@ -484,6 +519,12 @@ static constexpr idx_t INDEX_BUILD_MAX_ROUNDS = 64;
 static constexpr idx_t INDEX_BUILD_MAX_GROWING_ROUNDS = 3;
 
 void DataTable::AddIndex(unique_ptr<Index> index, idx_t index_oid) {
+	auto build = info->indexes.FindBuildingIndex(index_oid);
+	if (build && index->IsBound()) {
+		FinishIndexBuild(*build, unique_ptr_cast<Index, BoundIndex>(std::move(index)), index_oid,
+		                 ConstraintCheckMode::DEFAULT, nullptr);
+		return;
+	}
 	unique_lock<mutex> table_lock;
 	auto commit_lock = LockMainTableForIndex(table_lock);
 	info->indexes.AddIndex(std::move(index), index_oid, ConstraintCheckMode::DEFAULT);
@@ -500,6 +541,12 @@ shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckT
 		auto commit_lock = LockMainTableForIndex(table_lock);
 		return info->indexes.AddIndex(std::move(index), index_oid, check_mode);
 	}
+	FinishIndexBuild(*entry, std::move(index), index_oid, check_mode, context);
+	return entry;
+}
+
+void DataTable::FinishIndexBuild(IndexEntry &entry, unique_ptr<BoundIndex> index, idx_t index_oid,
+                                 ConstraintCheckMode check_mode, optional_ptr<ClientContext> context) {
 	idx_t rounds = 0;
 	idx_t growing_rounds = 0;
 	idx_t previous_changed_rows = 0;
@@ -508,11 +555,11 @@ shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckT
 		unique_lock<mutex> table_lock;
 		auto commit_lock = LockMainTableForIndex(table_lock);
 		// under the commit lock, a commit and its revert always land in the same deltas
-		auto deltas = entry->TakeBuildDeltas();
+		auto deltas = entry.TakeBuildDeltas();
 		if (deltas.changed_rows <= INDEX_BUILD_LOCKED_ROWS) {
 			IndexEntry::MergeBuildDeltas(*index, deltas, row_groups->GetTypes());
-			entry->FinishBuild(std::move(index), index_oid, check_mode);
-			return entry;
+			entry.FinishBuild(std::move(index), index_oid, check_mode);
+			return;
 		}
 		if (rounds > 0) {
 			growing_rounds = deltas.changed_rows > previous_changed_rows ? growing_rounds + 1 : 0;
@@ -526,7 +573,9 @@ shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckT
 		table_lock.unlock();
 		commit_lock.unlock();
 		IndexEntry::MergeBuildDeltas(*index, deltas, row_groups->GetTypes());
-		context.FastInterruptCheck();
+		if (context) {
+			context->FastInterruptCheck();
+		}
 		previous_changed_rows = deltas.changed_rows;
 		rounds++;
 	}

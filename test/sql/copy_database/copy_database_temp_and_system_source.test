@@ -1,0 +1,83 @@
+# name: test/sql/copy_database/copy_database_temp_and_system_source.test
+# description: COPY FROM DATABASE cannot copy from the temporary or the system catalog
+# group: [copy_database]
+
+statement ok
+ATTACH ':memory:' AS src
+
+statement ok
+ATTACH ':memory:' AS dd
+
+statement ok
+CREATE TABLE src.t AS SELECT 42 AS x
+
+statement ok
+CREATE TEMP TABLE tt AS SELECT 1 AS x
+
+statement ok
+CREATE TEMP VIEW tv AS SELECT x FROM tt
+
+statement ok
+CREATE TEMP MACRO tm(a) AS a + 1
+
+# the entries of the temporary catalog are not copied, so the copy is refused
+statement error
+COPY FROM DATABASE temp TO dd
+----
+Binder Error: Cannot copy from the temporary catalog
+
+statement error
+COPY FROM DATABASE temp TO dd (SCHEMA)
+----
+Binder Error: Cannot copy from the temporary catalog
+
+statement error
+COPY FROM DATABASE temp TO dd (DATA)
+----
+Binder Error: Cannot copy from the temporary catalog
+
+statement error
+COPY FROM DATABASE system TO dd
+----
+Binder Error: Cannot copy from the system catalog
+
+statement error
+COPY FROM DATABASE system TO dd (SCHEMA)
+----
+Binder Error: Cannot copy from the system catalog
+
+statement error
+COPY FROM DATABASE system TO dd (DATA)
+----
+Binder Error: Cannot copy from the system catalog
+
+# the checks of the target and of one database on both sides come first
+statement error
+COPY FROM DATABASE temp TO system
+----
+Binder Error: Cannot copy to the system catalog
+
+statement error
+COPY FROM DATABASE temp TO temp
+----
+FROM and TO databases are the same
+
+statement error
+COPY FROM DATABASE system TO system
+----
+FROM and TO databases are the same
+
+# nothing reached the target
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'dd'
+----
+0
+
+# a copy from an attached database still works
+statement ok
+COPY FROM DATABASE src TO dd
+
+query I
+SELECT x FROM dd.t
+----
+42

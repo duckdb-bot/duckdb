@@ -39,7 +39,7 @@ struct CSVBufferEnd {
 	bool exact = false;
 	//! Whether the state settles how the byte behind the bytes reads, bytes of unknown state ending in an escape do not
 	bool known = false;
-	//! Whether a comment can be open behind the bytes, false once their last line is known to have no comment character
+	//! Whether a comment can be open behind the bytes, only false when their last line has no comment character
 	bool comment_possible = true;
 	//! Whether the end was read
 	bool read = false;

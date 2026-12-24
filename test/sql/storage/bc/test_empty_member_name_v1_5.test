@@ -1,0 +1,70 @@
+# name: test/sql/storage/bc/test_empty_member_name_v1_5.test
+# description: A file in which v1.5 stored generated columns of a STRUCT type with an empty member name is attached and checkpointed
+# group: [bc]
+
+# The database is written with a vector size of 2048.
+require vector_size 2048
+
+# data/storage/empty_member_name_v1_5.db.gz was written by DuckDB 1.5.6 at storage version v1.0.0 with:
+#   CREATE TABLE keep AS SELECT 42 AS x;
+#   CREATE TABLE g (v VARCHAR, p AS (regexp_extract(v, '(a)(b)', ['', 'b'])), q AS (regexp_extract(v, '(a)(b)', ['a', ''])));
+#   INSERT INTO g VALUES ('ab');
+#   CHECKPOINT;
+# The type of a generated column is stored as the type of the column and as the target of a cast around its expression.
+# Since v2.0 regexp_extract refuses an empty group name, so p and q themselves can only be computed by v1.5
+unzip data/storage/empty_member_name_v1_5.db.gz {TEST_DIR}/empty_member_name_v1_5.db
+
+statement ok
+ATTACH '{TEST_DIR}/empty_member_name_v1_5.db' AS old (READ_ONLY)
+
+query I
+SELECT x FROM old.keep
+----
+42
+
+query I
+SELECT v FROM old.g
+----
+ab
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/empty_member_name_v1_5.db' AS old
+
+# such a generated column is still refused in a new table
+statement error
+CREATE TABLE old.n (v VARCHAR, p STRUCT("" VARCHAR, b VARCHAR) GENERATED ALWAYS AS (NULL))
+----
+STRUCT columns with an empty first member name are not supported in storage versions prior to v2.0.0
+
+statement error
+CREATE TABLE old.n (v VARCHAR, q STRUCT(a VARCHAR, "" VARCHAR) GENERATED ALWAYS AS (NULL))
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# a checkpoint writes the types back, and the file is attached again
+statement ok
+UPDATE old.g SET v = 'abab'
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/empty_member_name_v1_5.db' AS old
+
+query I
+SELECT v FROM old.g
+----
+abab
+
+query II
+SELECT column_name, data_type FROM duckdb_columns() WHERE database_name = 'old' AND table_name = 'g' ORDER BY column_index
+----
+v	VARCHAR
+p	STRUCT("" VARCHAR, b VARCHAR)
+q	STRUCT(a VARCHAR, "" VARCHAR)

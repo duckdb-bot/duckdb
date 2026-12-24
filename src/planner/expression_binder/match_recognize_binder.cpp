@@ -169,6 +169,27 @@ static bool HasAggregateModifiers(const FunctionExpression &function) {
 	return function.Distinct() || function.Filter() || (function.OrderBy() && !function.OrderBy()->orders.empty());
 }
 
+//! The functions that the clause gives a meaning of its own read one row or the match, not a set of rows
+static void RejectAggregateModifiers(const FunctionExpression &function, const string &function_name) {
+	const auto arguments = function.GetArguments().size();
+	const bool navigation = function_name == "PREV" || function_name == "NEXT" ||
+	                        ((function_name == "FIRST" || function_name == "LAST") && arguments >= 1 && arguments <= 2);
+	const bool of_the_match =
+	    (function_name == "CLASSIFIER" && arguments <= 1) || (function_name == "MATCH_NUMBER" && arguments == 0);
+	if ((navigation || of_the_match) && HasAggregateModifiers(function)) {
+		throw BinderException(function,
+		                      "%s() is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it",
+		                      function_name);
+	}
+}
+
+void MatchRecognizeRejectAggregateModifiers(const ParsedExpression &expr) {
+	if (expr.GetExpressionType() == ExpressionType::FUNCTION) {
+		auto &function = expr.Cast<FunctionExpression>();
+		RejectAggregateModifiers(function, StringUtil::Upper(function.FunctionName().GetIdentifierName()));
+	}
+}
+
 idx_t MatchRecognizeNavigationOffset(Context &context, const string &function_name,
                                      const ParsedExpression &offset_expr) {
 	if (offset_expr.GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
@@ -320,6 +341,7 @@ static void ScopeToVariable(unique_ptr<ParsedExpression> &expr, const MatchRecog
 		return;
 	}
 	if (IsClassifier(*expr) && !expr->Cast<FunctionExpression>().GetArguments().empty()) {
+		MatchRecognizeRejectAggregateModifiers(*expr);
 		// CLASSIFIER(X) reads the rows of X the way X.c does (5.9): the variable scopes it and what is
 		// left is the classifier read off the row reached
 		auto &argument = expr->Cast<FunctionExpression>().GetArguments()[0].GetExpression();
@@ -459,6 +481,7 @@ MatchRecognizeSteppedNavigation MatchRecognizePeelStep(Context &context, unique_
 		auto name = StringUtil::Upper(navigation.FunctionName().GetIdentifierName());
 		if ((name == "FIRST" || name == "LAST") && !navigation.GetArguments().empty() &&
 		    navigation.GetArguments().size() <= 2) {
+			MatchRecognizeRejectAggregateModifiers(navigation);
 			result.navigated = true;
 			result.last = name == "LAST";
 			if (navigation.GetArguments().size() == 2) {
@@ -544,6 +567,7 @@ BindResult MatchRecognizeDefineBinder::BindExpression(const ParsedExpression &ex
 			throw BinderException("FINAL reads the whole match, which a DEFINE condition is still assembling, so "
 			                      "only RUNNING is available there");
 		}
+		RejectAggregateModifiers(function, function_name);
 		if (function_name == "CLASSIFIER" && function.GetArguments().empty()) {
 			OutsideMatch("CLASSIFIER()");
 			// the row being tested is the one this DEFINE decides on, so it classifies as this symbol
@@ -721,6 +745,7 @@ BindResult MatchRecognizeDefineBinder::BindNeighbour(const FunctionExpression &f
 			                      "else of it",
 			                      function_name);
 		}
+		MatchRecognizeRejectAggregateModifiers(*inner);
 		// the classifier of the row a fixed distance from the row navigated to, which the matcher
 		// reads off the attempt under way (5.9); a step naming no variable starts from the row tested
 		const auto distance = arguments.size() == 2
@@ -777,6 +802,7 @@ BindResult MatchRecognizeDefineBinder::BindNavigated(unique_ptr<ParsedExpression
 	}
 	OutsideMatch("Reading a row of the match");
 	if (IsClassifierRead(*inner)) {
+		MatchRecognizeRejectAggregateModifiers(*inner);
 		// nothing to compute below the matcher: the classifier is the matcher's own, supplied in a
 		// field of its own like an aggregate's value
 		const auto slot = inputs.supplied++;
@@ -834,6 +860,7 @@ BindResult MatchRecognizeMeasureBinder::BindExpression(const ParsedExpression &e
 			running = saved;
 			return result;
 		}
+		RejectAggregateModifiers(function, function_name);
 		if (function_name == "CLASSIFIER" && function.GetArguments().empty()) {
 			return BindGenerated(*StateField("classifier"), depth, root_expression);
 		}
@@ -1015,6 +1042,7 @@ BindResult MatchRecognizeMeasureBinder::BindClassifierStep(const FunctionExpress
 		                      "of it",
 		                      function_name);
 	}
+	MatchRecognizeRejectAggregateModifiers(*inner);
 	vector<string> symbol;
 	if (!variable.empty()) {
 		symbol = symbols.find(variable)->second;

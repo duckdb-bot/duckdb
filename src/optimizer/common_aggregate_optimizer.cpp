@@ -6,8 +6,29 @@
 
 namespace duckdb {
 
+void CommonAggregateOptimizer::VisitChildren(LogicalOperator &op) {
+	for (idx_t child_index = 0; child_index < op.children.size(); child_index++) {
+		auto &child = *op.children[child_index];
+		auto projection_map = GetProjectionMap(op, child_index);
+		if (!projection_map || projection_map->empty()) {
+			VisitOperator(child);
+			continue;
+		}
+		auto child_bindings = child.GetColumnBindings();
+		VisitOperator(child);
+		// the map has to select the aggregate that replaces a removed one
+		for (auto &binding : child_bindings) {
+			auto entry = aggregate_map.find(binding);
+			if (entry != aggregate_map.end()) {
+				binding = entry->second;
+			}
+		}
+		RemapProjectionMap(*projection_map, child_bindings, child.GetColumnBindings());
+	}
+}
+
 void CommonAggregateOptimizer::StandardVisitOperator(LogicalOperator &op) {
-	VisitOperatorChildren(op);
+	VisitChildren(op);
 	if (!aggregate_map.empty()) {
 		VisitOperatorExpressions(op);
 	}

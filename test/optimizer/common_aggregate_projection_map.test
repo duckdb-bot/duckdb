@@ -1,0 +1,61 @@
+# name: test/optimizer/common_aggregate_projection_map.test
+# description: Projection maps select the same values after the duplicate aggregates below them are removed
+# group: [optimizer]
+
+# a DOUBLE key is never compressed, a compression would put a projection above the aggregates
+statement ok
+CREATE TABLE tbl AS SELECT (i % 3)::DOUBLE AS g, i AS a, i % 5 AS b FROM range(20) r(i);
+
+statement ok
+CREATE TABLE other AS SELECT range AS x FROM range(60);
+
+statement ok
+SET debug_verify_column_bindings = true;
+
+# count(a) becomes a second count(*) because a has no NULL values
+query II
+SELECT g, k2 FROM (
+    SELECT g, count(*) AS k1, count(a) AS k2, sum(b) AS k3 FROM tbl GROUP BY g
+) WHERE k1 > 1 AND k3 > 9 ORDER BY g;
+----
+0.0	7
+1.0	7
+2.0	6
+
+query III
+SELECT g, k2, k3 FROM (
+    SELECT g, count(*) AS k1, count(a) AS k2, sum(b) AS k3, max(a) AS k4 FROM tbl GROUP BY g
+) WHERE k1 > 1 AND k4 > 1 ORDER BY g;
+----
+0.0	7	13
+1.0	7	15
+2.0	6	12
+
+# both of the equal aggregates are selected
+query IIII
+SELECT g, k1, k2, k3 FROM (
+    SELECT g, count(*) AS k1, count(a) AS k2, sum(b) AS k3, max(a) AS k4 FROM tbl GROUP BY g
+) WHERE k4 > 1 ORDER BY g;
+----
+0.0	7	7	13
+1.0	7	7	15
+2.0	6	6	12
+
+# a join has a map for each side
+query III
+SELECT g, k2, x FROM other JOIN (
+    SELECT g, count(*) AS k1, count(a) AS k2, sum(b) AS k3 FROM tbl GROUP BY g
+) ON k1 = x AND k3 > x ORDER BY g;
+----
+0.0	7	7
+1.0	7	7
+2.0	6	6
+
+query III
+SELECT g, k2, x FROM (
+    SELECT g, count(*) AS k1, count(a) AS k2, sum(b) AS k3 FROM tbl GROUP BY g
+) LEFT JOIN other ON k3 = x AND k1 < x ORDER BY g;
+----
+0.0	7	13
+1.0	7	15
+2.0	6	12

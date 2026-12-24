@@ -73,8 +73,9 @@ private:
 
 struct CryptoMetaData {
 	CryptoMetaData(Allocator &allocator);
+	//! The ordinals only matter, and only have to fit the AAD, for a file with a unique file identifier
 	void Initialize(const std::string &unique_file_identifier_p, int16_t row_group_ordinal = -1,
-	                int16_t column_ordinal = -1, int8_t module = -1, int16_t page_ordinal = -1);
+	                optional_idx column_ordinal = optional_idx(), int8_t module = -1, int16_t page_ordinal = -1);
 	void ClearAdditionalAuthenticatedData();
 	void SetModule(int8_t module_p);
 	bool IsEmpty() const;

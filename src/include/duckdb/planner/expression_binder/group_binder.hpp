@@ -31,6 +31,10 @@ public:
 	//! Returns the earlier group that has the same expression as the group at the given index, if any
 	static ProjectionIndex FindDuplicateGroup(SelectBindState &bind_state, ProjectionIndex index,
 	                                          const ParsedExpression &expr);
+	//! Whether two qualified group terms that are equal as written are shown to read other keys. They are when names
+	//! that differ in case are keys of a VARIANT, a JSON or a MAP value with plain VARCHAR keys, and when all else
+	//! that they spell in another way is a column of a binding or a member of a STRUCT or UNION type
+	static bool ReadsOtherKeys(Binder &binder, const ParsedExpression &earlier, const ParsedExpression &expr);
 	//! Removes the group at the given index and points everything that referred to it at the earlier group
 	static void FoldDuplicateGroup(GroupByNode &groups, SelectBindState &bind_state, ProjectionIndex index,
 	                               ProjectionIndex earlier);

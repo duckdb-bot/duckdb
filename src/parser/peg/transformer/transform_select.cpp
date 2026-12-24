@@ -908,6 +908,11 @@ static GroupingSet VectorToGroupingSet(vector<ProjectionIndex> &indexes) {
 	return result;
 }
 
+//! Whether two equal expressions are also written with the same names, which compare without case
+static bool IsSpelledLike(const ParsedExpression &expression, const ParsedExpression &other) {
+	return expression.ToString() == other.ToString();
+}
+
 void PEGTransformerFactory::AddGroupByExpression(unique_ptr<ParsedExpression> expression, GroupingExpressionMap &map,
                                                  GroupByNode &result, vector<ProjectionIndex> &result_set) {
 	if (expression->GetExpressionType() == ExpressionType::FUNCTION) {
@@ -921,12 +926,15 @@ void PEGTransformerFactory::AddGroupByExpression(unique_ptr<ParsedExpression> ex
 	}
 	auto entry = map.map.find(*expression);
 	ProjectionIndex result_idx;
-	if (entry == map.map.end()) {
-		result_idx = ProjectionIndex(result.group_expressions.size());
-		map.map[*expression] = result_idx;
-		result.group_expressions.push_back(std::move(expression));
-	} else {
+	if (entry != map.map.end() && IsSpelledLike(*expression, *result.group_expressions[entry->second.GetIndex()])) {
 		result_idx = entry->second;
+	} else {
+		// a term that is an earlier term in another case is kept for the binder, as it can read another key
+		result_idx = ProjectionIndex(result.group_expressions.size());
+		if (entry == map.map.end()) {
+			map.map[*expression] = result_idx;
+		}
+		result.group_expressions.push_back(std::move(expression));
 	}
 	result_set.push_back(result_idx);
 }

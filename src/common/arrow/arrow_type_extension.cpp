@@ -1,4 +1,5 @@
 #include "duckdb/common/arrow/arrow_type_extension.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/function/table/arrow/arrow_duck_schema.hpp"
@@ -7,6 +8,7 @@
 #include "duckdb/common/arrow/arrow_converter.hpp"
 #include "duckdb/common/arrow/schema_metadata.hpp"
 #include "duckdb/common/types/vector.hpp"
+#include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/types/geometry_crs.hpp"
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"

@@ -919,6 +919,24 @@ DUCKDB_V2_ERROR duckdb_v2_value_get_child_count(duckdb_v2_value_handle value, id
 	return WithErrorHandler(err, [&]() { *out_count = CompositeChildCount(*Convert(value)); });
 }
 
+DUCKDB_V2_ERROR duckdb_v2_value_variant_to_value(duckdb_v2_value_handle value, duckdb_v2_value_handle *out_value,
+                                                 duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(value);
+	DUCKDB_CHECK_ARG(out_value);
+	*out_value = nullptr;
+	return WithErrorHandler(err, [&]() {
+		auto &v = *Convert(value);
+		if (v.type().id() != duckdb::LogicalTypeId::VARIANT) {
+			throw duckdb::InvalidInputException("duckdb_v2_value_variant_to_value expects a VARIANT value");
+		}
+		if (v.IsNull()) {
+			*out_value = Emit(duckdb::Value());
+			return;
+		}
+		*out_value = Emit(duckdb::VariantValue::GetValue(v));
+	});
+}
+
 DUCKDB_V2_ERROR duckdb_v2_value_get_child(duckdb_v2_value_handle value, idx_t index, duckdb_v2_value_handle *out_child,
                                           duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(value);

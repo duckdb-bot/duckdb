@@ -1,10 +1,14 @@
 #include "catch.hpp"
+#include "duckdb/common/file_system.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/execution/operator/helper/physical_set.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/extension_type_info.hpp"
+#include "duckdb/function/compression_function.hpp"
 #include "duckdb/main/user_settings.hpp"
+#include "duckdb/main/generated_setting_info.hpp"
 #include "duckdb/common/types/interval.hpp"
 
 #include <set>
@@ -13,6 +17,19 @@
 #include <cmath>
 
 using namespace duckdb;
+
+TEST_CASE("Generic setting indexes are unique and in range", "[api][settings]") {
+	std::set<idx_t> indexes;
+	for (const auto &option : DBConfig::GetOptions()) {
+		if (!option.setting_idx.IsValid()) {
+			continue;
+		}
+		auto index = option.setting_idx.GetIndex();
+		INFO(option.name);
+		REQUIRE(index < GeneratedSettingInfo::MaxSettingIndex);
+		REQUIRE(indexes.insert(index).second);
+	}
+}
 
 TEST_CASE("User settings report changes without treating unset values as NULL", "[api][settings]") {
 	UserSettingsMap settings;
@@ -364,7 +381,7 @@ TEST_CASE("Repeated settings still invoke setting callbacks", "[api][settings]")
 
 class FileCleaner {
 public:
-	FileCleaner(LocalFileSystem *fs, string file) : fs(*fs), file(std::move(file)) {
+	FileCleaner(FileSystem *fs, string file) : fs(*fs), file(std::move(file)) {
 	}
 
 	~FileCleaner() {
@@ -374,7 +391,7 @@ public:
 	}
 
 private:
-	LocalFileSystem &fs;
+	FileSystem &fs;
 	string file;
 };
 
@@ -462,14 +479,10 @@ TEST_CASE("Test allowed options", "[api]") {
 		option = "disabled_log_types";
 	}
 
-	try {
-		DBConfig config(config_dict, false);
-	} catch (std::exception &ex) {
-		ErrorData error_data(ex);
-		REQUIRE(error_data.Type() == ExceptionType::INVALID_INPUT);
-		REQUIRE(error_data.RawMessage() ==
-		        StringUtil::Format("Cannot change/set %s before the database is started", option));
-	}
+	REQUIRE_THROWS_MATCHES(DBConfig(config_dict, false), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT,
+	                                        Catch::Equals(StringUtil::Format(
+	                                            "Cannot change/set %s before the database is started", option))));
 }
 
 TEST_CASE("Test user_agent", "[api]") {
@@ -502,14 +515,31 @@ TEST_CASE("Test user_agent", "[api]") {
 
 TEST_CASE("HTTPHeaders preserves repeated field values", "[api]") {
 	HTTPHeaders headers;
-	headers.Insert("Cache-Control", "max-age=600");
+	headers.InsertIfAbsent("Cache-Control", "max-age=600");
 	headers.Append("cache-control", "no-store");
 
 	REQUIRE(headers.GetHeaderValue("CACHE-CONTROL") == "max-age=600");
-	const auto values = headers.GetHeaderValues("Cache-Control");
-	REQUIRE(values.size() == 2);
-	REQUIRE(values[0] == "max-age=600");
-	REQUIRE(values[1] == "no-store");
+	headers.InsertIfAbsent("CACHE-CONTROL", "ignored");
+	REQUIRE(headers.GetHeaderValues("Cache-Control") == vector<string> {"max-age=600", "no-store"});
+
+	headers.Set("CACHE-CONTROL", "private");
+	REQUIRE(headers.GetHeaderValue("cache-control") == "private");
+	REQUIRE(headers.GetHeaderValues("Cache-Control") == vector<string> {"private"});
+
+	headers.Set("X-Empty", "");
+	headers.Append("Cache-Control", "no-cache");
+	case_insensitive_map_t<vector<string>> fields;
+	for (const auto &field : headers) {
+		fields[field.first].push_back(field.second);
+	}
+	REQUIRE(fields.size() == 2);
+	REQUIRE(fields.at("cache-control") == vector<string> {"private", "no-cache"});
+	REQUIRE(fields.at("x-empty") == vector<string> {""});
+
+	headers.RemoveAll("cAcHe-CoNtRoL");
+	REQUIRE_FALSE(headers.HasHeader("Cache-Control"));
+	headers.RemoveAll("Cache-Control");
+	REQUIRE(headers.GetHeaderValue("X-Empty").empty());
 }
 
 TEST_CASE("Test secret_directory configuration", "[api]") {
@@ -532,7 +562,8 @@ TEST_CASE("Test secret_directory configuration", "[api]") {
 }
 
 TEST_CASE("Test secret creation with a custom secret_directory configuration", "[api]") {
-	LocalFileSystem fs;
+	DuckDB fs_db(nullptr);
+	auto &fs = FileSystem::GetLocal(*fs_db.instance);
 	string directory_path = TestDirectoryPath();
 	string my_secret_dir = fs.JoinPath(directory_path, "my_secret_dir");
 	string my_secret_file = fs.JoinPath(my_secret_dir, "my_secret.duckdb_secret");
@@ -558,7 +589,8 @@ TEST_CASE("Test secret creation with a custom secret_directory configuration", "
 }
 
 TEST_CASE("Test secret creation with a custom secret_directory configuration update", "[api]") {
-	LocalFileSystem fs;
+	DuckDB fs_db(nullptr);
+	auto &fs = FileSystem::GetLocal(*fs_db.instance);
 	string directory_path = TestDirectoryPath();
 	string my_secret_dir = fs.JoinPath(directory_path, "my_secret_dir");
 	string new_secret_dir = fs.JoinPath(directory_path, "new_secret_dir");
@@ -592,7 +624,8 @@ TEST_CASE("Test secret creation with a custom secret_directory configuration upd
 }
 
 TEST_CASE("Test secret_directory configuration update after secret creation", "[api]") {
-	LocalFileSystem fs;
+	DuckDB fs_db(nullptr);
+	auto &fs = FileSystem::GetLocal(*fs_db.instance);
 	string directory_path = TestDirectoryPath();
 	string my_secret_dir = fs.JoinPath(directory_path, "my_secret_dir");
 	string my_secret_file = fs.JoinPath(my_secret_dir, "my_secret.duckdb_secret");
@@ -619,6 +652,27 @@ TEST_CASE("Test secret_directory configuration update after secret creation", "[
 	// Try to update the secret directory and expect failure as the secret manager is already initialized
 	auto update_secret_directory = con.Query("SET secret_directory='new_secret_dir';");
 	REQUIRE_FAIL(update_secret_directory);
+}
+
+TEST_CASE("Test disabled_compression_methods in the startup config", "[api][settings]") {
+	DBConfig config;
+	config.SetOptionByName("disabled_compression_methods", "rle");
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	// Check the compression candidates used by the checkpointer.
+	auto has_rle = [&]() {
+		auto &db_config = DBConfig::GetConfig(*db.instance);
+		for (auto &function : db_config.GetCompressionFunctions(PhysicalType::INT32)) {
+			if (function.get().type == CompressionType::COMPRESSION_RLE) {
+				return true;
+			}
+		}
+		return false;
+	};
+	REQUIRE_FALSE(has_rle());
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_compression_methods"));
+	REQUIRE(has_rle());
 }
 
 TEST_CASE("Test warnings_as_errors in the startup config", "[api]") {

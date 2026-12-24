@@ -122,17 +122,37 @@ public:
 	explicit NestedValueInfo(vector<Value> values_p)
 	    : ExtraValueInfo(ExtraValueInfoType::NESTED_VALUE_INFO), values(std::move(values_p)) {
 	}
+	//! The children stay in the row of a vector until they are asked for
+	explicit NestedValueInfo(unique_ptr<Vector> row_p)
+	    : ExtraValueInfo(ExtraValueInfoType::NESTED_VALUE_INFO), row(std::move(row_p)) {
+	}
 
-	const vector<Value> &GetValues() {
+	const vector<Value> &GetValues() const {
+		if (row) {
+			lock_guard<mutex> guard(lock);
+			if (!has_values) {
+				auto value = row->GetValue(0);
+				values = std::move(value.value_info_->Get<NestedValueInfo>().values);
+				has_values = true;
+			}
+		}
 		return values;
+	}
+
+	optional_ptr<const Vector> GetRow() const {
+		return row.get();
 	}
 
 protected:
 	bool EqualsInternal(ExtraValueInfo *other_p) const override {
-		return other_p->Get<NestedValueInfo>().values == values;
+		return other_p->Get<NestedValueInfo>().GetValues() == GetValues();
 	}
 
-	vector<Value> values;
+	//! The children as values, made from the row under the lock when there is one
+	mutable vector<Value> values;
+	const unique_ptr<Vector> row;
+	mutable mutex lock;
+	mutable bool has_values = false;
 };
 //===--------------------------------------------------------------------===//
 // Type Value Info
@@ -876,6 +896,31 @@ void MapKeyCheck(value_set_t &unique_keys, const Value &key) {
 //! Whether a child value has the type its parent expects - ANY accepts values of any type (e.g. in secrets)
 static bool ChildTypeMatches(const Value &child, const LogicalType &expected_type) {
 	return expected_type.id() == LogicalTypeId::ANY || child.type() == expected_type;
+}
+
+Value Value::FromVectorRow(const Vector &vector, idx_t row) {
+	auto &type = vector.GetType();
+	D_ASSERT(type.InternalType() == PhysicalType::LIST || type.InternalType() == PhysicalType::ARRAY ||
+	         type.InternalType() == PhysicalType::STRUCT);
+	auto holder = make_uniq<Vector>(type, 1ULL);
+	SelectionVector sel(1);
+	sel.set_index(0, row);
+	holder->Copy(vector, sel, 1, 0, 0, 1);
+	FlatVector::SetSize(*holder, 1);
+	Value result(type);
+	if (FlatVector::IsNull(*holder, 0)) {
+		return result;
+	}
+	result.is_null = false;
+	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(holder));
+	return result;
+}
+
+optional_ptr<const Vector> Value::GetVectorRow() const {
+	if (is_null || !value_info_ || value_info_->type != ExtraValueInfoType::NESTED_VALUE_INFO) {
+		return nullptr;
+	}
+	return value_info_->Get<NestedValueInfo>().GetRow();
 }
 
 Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLINT

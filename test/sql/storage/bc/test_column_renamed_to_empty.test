@@ -1,0 +1,193 @@
+# name: test/sql/storage/bc/test_column_renamed_to_empty.test
+# description: A column or a STRUCT field that an older release renamed to the empty name is read with that name, from a checkpointed file and from a write-ahead log
+# group: [bc]
+
+# The databases are written with a vector size of 2048.
+require exact_vector_size 2048
+
+# data/storage/column_renamed_to_empty_v1_5_6.db.gz and column_renamed_to_empty_v2_0_1.db.gz were written by
+# DuckDB 1.5.6 and DuckDB 2.0.1 with
+#   CREATE TABLE t AS SELECT 1 AS a, 2 AS b
+#   ALTER TABLE t RENAME COLUMN b TO ''
+#   CREATE TABLE keep AS SELECT 42 AS x
+#   CHECKPOINT
+# Those releases leave an empty name out of the file. This engine reads a name that is not there as the empty name
+
+unzip data/storage/column_renamed_to_empty_v1_5_6.db.gz {TEST_DIR}/column_renamed_to_empty_v1_5_6.db
+
+unzip data/storage/column_renamed_to_empty_v2_0_1.db.gz {TEST_DIR}/column_renamed_to_empty_v2_0_1.db
+
+foreach version v1_5_6 v2_0_1
+
+statement ok
+ATTACH '{TEST_DIR}/column_renamed_to_empty_{version}.db' AS old
+
+query II
+SELECT * FROM old.t
+----
+1	2
+
+query I
+SELECT a FROM old.t
+----
+1
+
+query I
+SELECT "" FROM old.t
+----
+2
+
+query II
+SELECT column_name, length(column_name) FROM duckdb_columns() WHERE database_name = 'old' AND table_name = 't' ORDER BY column_index
+----
+a	1
+(empty)	0
+
+query I
+SELECT x FROM old.keep
+----
+42
+
+statement ok
+INSERT INTO old.t VALUES (3, 4)
+
+statement ok
+UPDATE old.t SET a = a + 10 WHERE "" = 4
+
+statement ok
+DELETE FROM old.t WHERE a = 1
+
+query II
+SELECT * FROM old.t
+----
+13	4
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+# the file as this engine has written it is read again, and the column can be given a name
+statement ok
+ATTACH '{TEST_DIR}/column_renamed_to_empty_{version}.db' AS old
+
+query II
+SELECT a, "" FROM old.t
+----
+13	4
+
+statement ok
+ALTER TABLE old.t RENAME COLUMN "" TO b
+
+query II
+SELECT a, b FROM old.t
+----
+13	4
+
+statement ok
+DETACH old
+
+endloop
+
+# data/storage/column_renamed_to_empty_wal_v1_5_6.db.gz, column_renamed_to_empty_wal_v2_0_1.db.gz and their
+# .db.wal.gz files were written by the same releases with
+#   CREATE TABLE t (a INTEGER, g INTEGER GENERATED ALWAYS AS (a + 1))
+#   INSERT INTO t VALUES (1)
+#   CREATE TABLE keep AS SELECT 42 AS x
+#   CHECKPOINT
+# and, in a second process that ended without a checkpoint, with
+#   ALTER TABLE t RENAME COLUMN a TO ''
+# The rename in the write-ahead log has no new name in it either. Its replay puts that name into the generated column
+
+unzip data/storage/column_renamed_to_empty_wal_v1_5_6.db.gz {TEST_DIR}/column_renamed_to_empty_wal_v1_5_6.db
+
+unzip data/storage/column_renamed_to_empty_wal_v1_5_6.db.wal.gz {TEST_DIR}/column_renamed_to_empty_wal_v1_5_6.db.wal
+
+unzip data/storage/column_renamed_to_empty_wal_v2_0_1.db.gz {TEST_DIR}/column_renamed_to_empty_wal_v2_0_1.db
+
+unzip data/storage/column_renamed_to_empty_wal_v2_0_1.db.wal.gz {TEST_DIR}/column_renamed_to_empty_wal_v2_0_1.db.wal
+
+foreach version v1_5_6 v2_0_1
+
+statement ok
+ATTACH '{TEST_DIR}/column_renamed_to_empty_wal_{version}.db' AS wal
+
+query II
+SELECT "", g FROM wal.t
+----
+1	2
+
+query I
+SELECT column_name FROM duckdb_columns() WHERE database_name = 'wal' AND table_name = 't' ORDER BY column_index
+----
+(empty)
+g
+
+query I
+SELECT x FROM wal.keep
+----
+42
+
+statement ok
+DETACH wal
+
+endloop
+
+# data/storage/field_renamed_to_empty_wal_v1_5_6.db.gz and its write-ahead log were written by DuckDB 1.5.6, which
+# takes the empty name for a field of a STRUCT as well. In one process
+#   CREATE TABLE t (s STRUCT(a INTEGER, b INTEGER))
+#   one row with a = 1 and b = 2
+#   CREATE TABLE n (s STRUCT(a INTEGER, n STRUCT(x INTEGER, y INTEGER)))
+#   one row with a = 1, x = 2 and y = 3
+#   CREATE TABLE l (l STRUCT(a INTEGER, b INTEGER)[])
+#   one row with a list of one element, a = 1 and b = 2
+#   CREATE TABLE keep AS SELECT 42 AS x
+#   CHECKPOINT
+# and in a second process, which ended without a checkpoint
+#   ALTER TABLE t RENAME COLUMN s.b TO ''
+#   ALTER TABLE n RENAME COLUMN s.n.y TO ''
+#   ALTER TABLE l RENAME COLUMN l.element.b TO ''
+# These renames have no new name in the write-ahead log either
+
+unzip data/storage/field_renamed_to_empty_wal_v1_5_6.db.gz {TEST_DIR}/field_renamed_to_empty_wal_v1_5_6.db
+
+unzip data/storage/field_renamed_to_empty_wal_v1_5_6.db.wal.gz {TEST_DIR}/field_renamed_to_empty_wal_v1_5_6.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/field_renamed_to_empty_wal_v1_5_6.db' AS field
+
+query III
+SELECT s.a, s[''], s FROM field.t
+----
+1	2	{'a': 1, '': 2}
+
+query III
+SELECT s.n.x, s.n[''], s FROM field.n
+----
+2	3	{'a': 1, 'n': {'x': 2, '': 3}}
+
+query III
+SELECT l[1].a, l[1][''], l FROM field.l
+----
+1	2	[{'a': 1, '': 2}]
+
+query I
+SELECT x FROM field.keep
+----
+42
+
+# the checkpoint of the detach writes the types with the empty field names, and they are read again
+statement ok
+DETACH field
+
+statement ok
+ATTACH '{TEST_DIR}/field_renamed_to_empty_wal_v1_5_6.db' AS field
+
+query II
+SELECT s.a, s[''] FROM field.t
+----
+1	2
+
+statement ok
+DETACH field

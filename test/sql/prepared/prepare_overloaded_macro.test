@@ -1,0 +1,106 @@
+# name: test/sql/prepared/prepare_overloaded_macro.test
+# description: Untyped parameters passed to macros with typed overloads
+# group: [prepared]
+
+statement ok
+CREATE MACRO m
+	(a INTEGER) AS a + 1,
+	(a VARCHAR) AS a || 'x',
+	(a INTEGER, b) AS a + b,
+	(a, b INTEGER) AS a - b
+
+statement ok
+PREPARE one_argument AS SELECT m($1)
+
+query I
+EXECUTE one_argument(1)
+----
+2
+
+query I
+EXECUTE one_argument('a')
+----
+ax
+
+statement ok
+PREPARE by_name AS SELECT m(a := $1)
+
+query I
+EXECUTE by_name(1)
+----
+2
+
+query I
+EXECUTE by_name('a')
+----
+ax
+
+# the other argument has a type
+statement ok
+PREPARE two_arguments AS SELECT m($1, 40)
+
+query I
+EXECUTE two_arguments(42::DOUBLE)
+----
+2.0
+
+statement error
+EXECUTE two_arguments(42)
+----
+has multiple overloads
+
+# no argument of the call is a parameter
+statement error
+PREPARE typed_arguments AS SELECT m(42, 40), $1
+----
+has multiple overloads
+
+# an argument that cannot be bound by itself is not a parameter
+statement error
+SELECT m(sum(i)) FROM range(3) t(i)
+----
+has multiple overloads
+
+statement ok
+PREPARE nested AS SELECT m(m($1) || 'y')
+
+query I
+EXECUTE nested('a')
+----
+axyx
+
+# table macros
+statement ok
+CREATE MACRO tm
+	(a INTEGER) AS TABLE (SELECT a + 1),
+	(a VARCHAR) AS TABLE (SELECT a || 'x')
+
+statement ok
+PREPARE table_macro AS FROM tm($1)
+
+query I
+EXECUTE table_macro(1)
+----
+2
+
+query I
+EXECUTE table_macro('a')
+----
+ax
+
+# a macro passes its own parameter to the overloaded macro
+statement ok
+CREATE MACRO outer_macro(p) AS m(p)
+
+query II
+SELECT outer_macro(1), outer_macro('a')
+----
+2	ax
+
+statement ok
+CREATE MACRO outer_table_macro(p) AS TABLE FROM tm(p)
+
+query I
+FROM outer_table_macro('a')
+----
+ax

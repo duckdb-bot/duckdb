@@ -1,0 +1,274 @@
+# name: test/sql/match_recognize/test_match_recognize_measure_step_aggregate.test
+# description: PREV() and NEXT() in MEASURES refuse an aggregate in what they read
+# group: [match_recognize]
+
+statement ok
+CREATE TABLE s(id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO s VALUES (1, 10), (2, 20), (3, 30);
+
+statement ok
+CREATE MACRO total(x) AS sum(x);
+
+# a step over a column and an aggregate next to it
+query IIII
+SELECT id, p, n, total FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES PREV(v) AS p, NEXT(v) AS n, sum(v) AS total ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+) ORDER BY id;
+----
+1	NULL	20	10
+2	10	30	30
+3	20	NULL	60
+
+# an aggregate reads the rows of the match and a step reads one row of the input
+foreach step PREV NEXT
+
+foreach operand sum(v) count(*) sum(A.v) v+sum(v) v.sum() total(v) coalesce(sum(v),0) [sum(v)] LAST(sum(v))
+
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}({operand}) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}({operand}) AS p ONE ROW PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+endloop
+
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}(sum(v), 2) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+foreach semantics RUNNING FINAL
+
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}({semantics} sum(v)) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+endloop
+
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}(sum(v) FILTER (WHERE v > 10)) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES list_transform([1], lambda x: x + {step}(sum(v))) AS p ALL ROWS PER MATCH
+    PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+# a FIRST() or LAST() that is only a part of what the step reads is refused as reading a row of the match
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}(1 + LAST(A.v)) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*Reading a row of the match only means something.*so it cannot be part of a window function.*
+
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}(FIRST(v) * 2) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*Reading a row of the match only means something.*so it cannot be part of a window function.*
+
+# inside an aggregate it is the aggregate that is refused
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}(sum(LAST(A.v))) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+# an aggregate over a column of the input belongs to the step also when a subquery is written around it
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}((SELECT sum(v))) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+# an enclosing query with a column of the same name does not take the aggregate over
+statement error
+SELECT (
+    SELECT p FROM s MATCH_RECOGNIZE (
+        ORDER BY id MEASURES {step}((SELECT sum(v))) AS p PATTERN (A+) DEFINE A AS TRUE
+    )
+) FROM (VALUES (100), (200)) o(v);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+statement error
+SELECT (
+    SELECT p FROM s MATCH_RECOGNIZE (
+        ORDER BY id MEASURES {step}(sum(v)) AS p PATTERN (A+) DEFINE A AS TRUE
+    )
+) FROM (VALUES (100), (200)) o(v);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+# without a subquery around it, an aggregate over a column that only an enclosing query has is the step's too
+statement error
+SELECT (
+    SELECT p FROM s MATCH_RECOGNIZE (
+        ORDER BY id MEASURES {step}(sum(z)) AS p PATTERN (A+) DEFINE A AS TRUE
+    )
+) FROM (VALUES (100), (200)) o(z);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+# next to other measures and with a partition
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    PARTITION BY id % 2 ORDER BY id MEASURES v AS w, {step}(sum(v)) AS p, count(*) AS n ALL ROWS PER MATCH
+    PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+# an aggregate in the PARTITION BY or the ORDER BY of the clause stays refused next to a step
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    PARTITION BY sum(v) ORDER BY id MEASURES {step}(v) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of.*
+
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY sum(v) MEASURES {step}(v) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of.*
+
+# a FIRST() or LAST() there stays refused as reading a row of the match
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY LAST(v) MEASURES {step}(v) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*Reading a row of the match only means something while the matcher is assembling a match.*
+
+# without an order these returned one row for a match of three
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (MEASURES {step}(sum(v)) AS p PATTERN (A) DEFINE A AS TRUE);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (MEASURES {step}(count(*)) AS p, count(*) AS n PATTERN (A+) DEFINE A AS TRUE);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (MEASURES {step}(sum(v)) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+# the statement is refused when it is prepared, explained or stored
+statement error
+PREPARE refused AS SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}(sum(v)) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+statement error
+EXPLAIN SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}(sum(v)) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+statement error
+CREATE VIEW refused AS SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES {step}(sum(v)) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+# a DEFINE condition says the same
+statement error
+SELECT * FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES v AS w ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS {step}(sum(v)) IS NULL
+);
+----
+<REGEX>:Binder Error.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+endloop
+
+# the aggregate of a subquery is the subquery's own
+query II
+SELECT id, p FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES PREV((SELECT sum(v) FROM s)) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE
+) ORDER BY id;
+----
+1	NULL
+2	60
+3	60
+
+query II
+SELECT id, p FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES NEXT((SELECT sum(x) FROM (SELECT v AS x))) AS p ALL ROWS PER MATCH
+    PATTERN (A+) DEFINE A AS TRUE
+) ORDER BY id;
+----
+1	20
+2	30
+3	NULL
+
+# it stays the subquery's own when it reads a column of the step's row next to one of its own
+query II
+SELECT id, p FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES PREV((SELECT sum(x + v) FROM (SELECT id AS x FROM s) q)) AS p ALL ROWS PER MATCH
+    PATTERN (A+) DEFINE A AS TRUE
+) ORDER BY id;
+----
+1	NULL
+2	36
+3	66
+
+# inside a subquery, an aggregate over a column that only an enclosing query has is that query's
+query I
+SELECT (
+    SELECT p FROM s MATCH_RECOGNIZE (
+        ORDER BY id MEASURES PREV((SELECT sum(z))) AS p PATTERN (A+) DEFINE A AS TRUE
+    )
+) FROM (VALUES (100), (200)) o(z);
+----
+300
+
+# steps and aggregates next to each other in one measure
+query III
+SELECT id, r, t FROM s MATCH_RECOGNIZE (
+    ORDER BY id MEASURES PREV(v) + sum(v) AS r, sum(v) - NEXT(v, 2) AS t ALL ROWS PER MATCH
+    PATTERN (A+) DEFINE A AS TRUE
+) ORDER BY id;
+----
+1	NULL	-20
+2	40	NULL
+3	80	NULL
+
+# the session is still usable
+query I
+SELECT count(*) FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS TRUE);
+----
+3

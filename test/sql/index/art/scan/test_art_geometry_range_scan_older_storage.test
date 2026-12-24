@@ -1,0 +1,154 @@
+# name: test/sql/index/art/scan/test_art_geometry_range_scan_older_storage.test
+# description: A range filter on an indexed GEOMETRY column of a file below storage version v1.5.0 finds every row
+# group: [scan]
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_range_scan_v140.db' AS old (STORAGE_VERSION 'v1.4.0');
+
+statement ok
+CREATE TABLE old.l (i INTEGER, q GEOMETRY);
+
+statement ok
+CREATE INDEX idx_l ON old.l (q);
+
+statement ok
+INSERT INTO old.l
+SELECT i::INTEGER, ('LINESTRING(' || (i * 0.37) || ' ' || (i % 1000) || ', ' || (i + 1) || ' 5)')::GEOMETRY
+FROM range(2049) r(i);
+
+# one bound
+query I
+SELECT count(*) FROM old.l WHERE q > 'LINESTRING(28.49 77, 78 5)'::GEOMETRY;
+----
+1523
+
+query I
+SELECT count(*) FROM old.l WHERE q >= 'LINESTRING(28.49 77, 78 5)'::GEOMETRY;
+----
+1524
+
+query I
+SELECT count(*) FROM old.l WHERE q < 'LINESTRING(28.49 77, 78 5)'::GEOMETRY;
+----
+525
+
+query I
+SELECT count(*) FROM old.l WHERE q <= 'LINESTRING(28.49 77, 78 5)'::GEOMETRY;
+----
+526
+
+# two bounds
+query I
+SELECT count(*) FROM old.l
+WHERE q >= 'LINESTRING(28.49 77, 78 5)'::GEOMETRY AND q <= 'LINESTRING(28.86 78, 79 5)'::GEOMETRY;
+----
+281
+
+query I
+SELECT count(*) FROM old.l
+WHERE q BETWEEN 'LINESTRING(28.49 77, 78 5)'::GEOMETRY AND 'LINESTRING(28.86 78, 79 5)'::GEOMETRY;
+----
+281
+
+# the table scan answers a range, the index answers an equality
+query II
+EXPLAIN ANALYZE SELECT i FROM old.l WHERE q > 'LINESTRING(28.49 77, 78 5)'::GEOMETRY;
+----
+analyzed_plan	<REGEX>:.*Type: Sequential Scan.*
+
+query II
+EXPLAIN ANALYZE SELECT i FROM old.l WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT i FROM old.l WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY;
+----
+77
+
+# the index of the file as it is loaded again
+statement ok
+DETACH old;
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_range_scan_v140.db' AS old;
+
+query I
+SELECT count(*) FROM old.l WHERE q < 'LINESTRING(28.49 77, 78 5)'::GEOMETRY;
+----
+525
+
+# UPDATE and DELETE
+statement ok
+UPDATE old.l SET i = -i - 1 WHERE q > 'LINESTRING(28.49 77, 78 5)'::GEOMETRY;
+
+query I
+SELECT count(*) FROM old.l WHERE i < 0;
+----
+1523
+
+statement ok
+DELETE FROM old.l WHERE q < 'LINESTRING(28.49 77, 78 5)'::GEOMETRY;
+
+query I
+SELECT count(*) FROM old.l;
+----
+1524
+
+# points too, an empty point and points of other dimensions sort another way in the older keys
+statement ok
+CREATE TABLE old.p (i INTEGER, q GEOMETRY);
+
+statement ok
+CREATE INDEX idx_p ON old.p (q);
+
+statement ok
+INSERT INTO old.p VALUES (1, 'POINT(0 0)'), (2, 'POINT EMPTY'), (3, 'POINT Z(0 0 0)'), (4, 'POINT M(0 0 0)');
+
+query I
+SELECT i FROM old.p WHERE q > 'POINT(0 0)'::GEOMETRY ORDER BY i;
+----
+2
+3
+4
+
+query I
+SELECT i FROM old.p WHERE q < 'POINT Z(0 0 0)'::GEOMETRY ORDER BY i;
+----
+1
+2
+4
+
+query I
+SELECT i FROM old.p WHERE q <= 'POINT EMPTY'::GEOMETRY ORDER BY i;
+----
+1
+2
+
+statement ok
+DETACH old;
+
+# from storage version v1.5.0 the keys sort like the values, and the index answers a range
+statement ok
+ATTACH '{TEST_DIR}/geometry_range_scan_v150.db' AS new (STORAGE_VERSION 'v1.5.0');
+
+statement ok
+CREATE TABLE new.l (i INTEGER, q GEOMETRY);
+
+statement ok
+CREATE INDEX idx_l ON new.l (q);
+
+statement ok
+INSERT INTO new.l
+SELECT i::INTEGER, ('LINESTRING(' || (i * 0.37) || ' ' || (i % 1000) || ', ' || (i + 1) || ' 5)')::GEOMETRY
+FROM range(2049) r(i);
+
+query I
+SELECT count(*) FROM new.l WHERE q < 'LINESTRING(28.49 77, 78 5)'::GEOMETRY;
+----
+525
+
+query II
+EXPLAIN ANALYZE SELECT i FROM new.l WHERE q < 'LINESTRING(28.49 77, 78 5)'::GEOMETRY;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*

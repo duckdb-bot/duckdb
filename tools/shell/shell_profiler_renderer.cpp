@@ -3,7 +3,6 @@
 
 #include "duckdb/common/tree_renderer.hpp"
 #include "duckdb/common/tree_renderer/text_tree_renderer.hpp"
-#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/profiler_extension.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -222,8 +221,7 @@ static string WriteProfileAndOpen(ShellState &state, const string &html) {
 	return path;
 }
 
-//! HTML renderer that pretty-prints the query SQL via duckdb_format_sql. This requires the autocomplete extension (and
-//! a catalog query), so it lives in the CLI rather than in core's HTMLTreeRenderer.
+//! HTML renderer that pretty-prints the query SQL via duckdb_format_sql
 class ShellHTMLTreeRenderer : public duckdb::HTMLTreeRenderer {
 protected:
 	duckdb::string FormatSQL(const duckdb::string &sql) override {
@@ -232,9 +230,8 @@ protected:
 			return sql;
 		}
 		auto &context = *state.conn->context;
-		// only format if the autocomplete extension is already loaded (never autoload)
 		try {
-			if (!context.db || !context.db->ExtensionIsLoaded("autocomplete")) {
+			if (!context.db) {
 				return sql;
 			}
 			duckdb::Connection con(*context.db);
@@ -338,9 +335,7 @@ void RegisterProfilerHighlighting(duckdb::DBConfig &config) {
 	auto profiler_extension = duckdb::make_shared_ptr<duckdb::ProfilerExtension>();
 	profiler_extension->create_renderer =
 	    [](duckdb::ClientContext &context) -> duckdb::unique_ptr<duckdb::TreeRenderer> {
-		auto renderer = duckdb::make_uniq<CLITreeRenderer>();
-		renderer->Configure(duckdb::TreeRenderer::GetRendererSettings(context));
-		return std::move(renderer);
+		return duckdb::make_uniq<CLITreeRenderer>();
 	};
 	duckdb::ProfilerExtension::Register(config, "query_tree", std::move(profiler_extension));
 
@@ -348,9 +343,7 @@ void RegisterProfilerHighlighting(duckdb::DBConfig &config) {
 	auto explain_extension = duckdb::make_shared_ptr<duckdb::ProfilerExtension>();
 	explain_extension->create_renderer =
 	    [](duckdb::ClientContext &context) -> duckdb::unique_ptr<duckdb::TreeRenderer> {
-		auto renderer = duckdb::make_uniq<ShellExplainPrinter>();
-		renderer->Configure(duckdb::TreeRenderer::GetRendererSettings(context));
-		return std::move(renderer);
+		return duckdb::make_uniq<ShellExplainPrinter>();
 	};
 	duckdb::ProfilerExtension::Register(config, "shell_explain_printer", std::move(explain_extension));
 

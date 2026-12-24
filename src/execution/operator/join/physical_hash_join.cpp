@@ -353,10 +353,10 @@ public:
 	      max_partition_count(0), probe_side_requirement(0), scanned_data(false) {
 		hash_table = op.InitializeHashTable(context, initial_radix_bits);
 		// Reserve the initial partition buffers before upstream hash tables are finalized.
-		auto minimum_reservation = MinValue(temporary_memory_state->GetMinimumReservation(),
-		                                    GetBuildSpaceRequirement(context, *hash_table, num_threads));
-		temporary_memory_state->SetMinimumReservation(minimum_reservation);
-		temporary_memory_state->SetRemainingSize(minimum_reservation);
+		initial_minimum_reservation = MinValue(temporary_memory_state->GetMinimumReservation(),
+		                                       GetBuildSpaceRequirement(context, *hash_table, num_threads));
+		temporary_memory_state->SetMinimumReservation(initial_minimum_reservation);
+		temporary_memory_state->SetRemainingSize(initial_minimum_reservation);
 		temporary_memory_state->UpdateReservation(context.GetContext());
 
 		// Multiple build producers can change dictionaries after the layout has been published.
@@ -462,6 +462,8 @@ public:
 		                BufferManager::GetBufferManager(context).GetMaxMemory());
 	}
 
+	//! The minimum reservation of the state before the build is known, the manager's guarantee for it
+	idx_t initial_minimum_reservation;
 	//! Whether we are doing an external + some sizes
 	bool external;
 	idx_t total_size;
@@ -890,6 +892,32 @@ static idx_t GetPartitioningSpaceRequirement(ClientContext &context, const vecto
 	auto num_partitions = RadixPartitioning::NumberOfPartitions(radix_bits);
 
 	return num_threads * num_partitions * size_per_partition;
+}
+
+//! Estimates what the probe side of an external join holds while it is partitioned, which is a whole chunk per thread
+//! in each partition. The threads share the blocks of a partition.
+static idx_t GetProbeChunksSize(const HashJoinGlobalSinkState &sink) {
+	auto &buffer_manager = sink.hash_table->buffer_manager;
+	const auto block_size = buffer_manager.GetBlockSize();
+	bool all_constant;
+	const auto chunk_size = STANDARD_VECTOR_SIZE * GetTupleWidth(sink.probe_types, all_constant);
+	const auto blocks_per_partition = (sink.num_threads * chunk_size + block_size - 1) / block_size;
+	const auto num_partitions = RadixPartitioning::NumberOfPartitions(sink.hash_table->GetRadixBits());
+	return num_partitions * blocks_per_partition * buffer_manager.GetBlockAllocSize();
+}
+
+//! Estimates whether an external join holds less in memory than the in-memory join. It builds its largest partition
+//! whole with a pointer table while the probe side is partitioned. Both together have to be below the whole size, and
+//! another partition has to hold rows.
+static bool ExternalJoinCanSaveMemory(const HashJoinGlobalSinkState &sink) {
+	idx_t build_count = 0;
+	for (auto &local_ht : sink.local_hash_tables) {
+		build_count += local_ht.get().GetSinkCollection().Count();
+	}
+	const auto &ht = *sink.hash_table;
+	const auto max_partition_ht_size =
+	    sink.max_partition_size + ht.PointerTableSize(sink.max_partition_count) + ht.GetRetainedDictionarySize();
+	return sink.max_partition_count < build_count && max_partition_ht_size + GetProbeChunksSize(sink) < sink.total_size;
 }
 
 static idx_t GetBuildSpaceRequirement(ClientContext &context, const JoinHashTable &ht, idx_t num_threads) {
@@ -1393,10 +1421,11 @@ public:
 		sink.probe_side_requirement =
 		    GetPartitioningSpaceRequirement(sink.context, op.types, sink.hash_table->GetRadixBits(), sink.num_threads);
 
-		sink.temporary_memory_state->SetMinimumReservation(
-		    sink.max_partition_size + sink.hash_table->PointerTableSize(sink.max_partition_count) +
-		    sink.probe_side_requirement + sink.hash_table->GetRetainedDictionarySize());
-		sink.temporary_memory_state->SetRemainingSize(sink.total_size);
+		const auto minimum_reservation = sink.max_partition_size +
+		                                 sink.hash_table->PointerTableSize(sink.max_partition_count) +
+		                                 sink.probe_side_requirement + sink.hash_table->GetRetainedDictionarySize();
+		sink.temporary_memory_state->SetMinimumReservation(minimum_reservation);
+		sink.temporary_memory_state->SetRemainingSize(MaxValue(sink.total_size, minimum_reservation));
 		sink.temporary_memory_state->UpdateReservation(executor.context.GetContext());
 
 		FinalizeExternalRuntimeFilters(sink.context, op, sink);
@@ -1415,6 +1444,14 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 	// the filter covers the whole build side once Sink is done
 	ht.SealBloomFilters();
 
+	// The minimum reservation is what an external join needs, its largest partition and the probe side's partition
+	// buffers. A hash table below that gets its whole size whatever the other operators hold, so several such joins
+	// can exceed the memory limit together. Where an external join can save memory, ask with the initial minimum
+	const auto external_minimum_reservation = sink.temporary_memory_state->GetMinimumReservation();
+	if (external_minimum_reservation >= sink.total_size && ExternalJoinCanSaveMemory(sink)) {
+		sink.temporary_memory_state->SetMinimumReservation(
+		    MaxValue(sink.initial_minimum_reservation, sink.temporary_memory_state->GetReservation()));
+	}
 	sink.temporary_memory_state->UpdateReservation(context.GetContext());
 	sink.external = sink.GetMaxInMemoryHTSize() < sink.total_size;
 	if (sink.external) {
@@ -1438,6 +1475,10 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 			sink.external = false;
 		}
 	}
+	if (sink.external) {
+		// back to what the external join needs
+		sink.temporary_memory_state->SetMinimumReservation(external_minimum_reservation);
+	}
 	DUCKDB_LOG(context, PhysicalOperatorLogType, *this, "PhysicalHashJoin", "Finalize",
 	           {{"external", to_string(sink.external)},
 	            {"build_size", to_string(sink.total_size)},
@@ -1450,7 +1491,10 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 		sink.preserve_build_for_reuse = false;
 		sink.total_size = ht.GetTotalSize(sink.local_hash_tables, sink.max_partition_size, sink.max_partition_count,
 		                                  JoinHashTable::LookupSizing::HASH_ONLY);
-		sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(), sink.total_size);
+		// an external join needs its minimum even when the whole hash table is smaller, otherwise the manager grants
+		// only the hash table and its largest partition may not fit next to the probe side's buffers
+		sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
+		    context.GetContext(), MaxValue(sink.total_size, external_minimum_reservation));
 
 		const auto max_partition_ht_size = sink.max_partition_size + ht.PointerTableSize(sink.max_partition_count);
 		const auto very_very_skewed = // No point in repartitioning if it's this skewed
@@ -1688,9 +1732,8 @@ OperatorResultType PhysicalHashJoin::ExecuteInternal(ExecutionContext &context, 
 			state.spill_chunk.Initialize(BufferAllocator::Get(context.client), sink.probe_types,
 			                             vector<bool>(sink.probe_types.size(), false));
 		}
-		if (!sink.probe_spill) {
-			sink.InitializeProbeSpill();
-		}
+		// another thread can be creating the probe spill, so whether it exists is checked under the sink's lock
+		sink.InitializeProbeSpill();
 		state.spill_state = sink.probe_spill->RegisterThread();
 		state.initialized = true;
 	}

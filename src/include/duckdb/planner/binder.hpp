@@ -276,6 +276,8 @@ public:
 	Identifier alias;
 	//! Macro parameter bindings (if any)
 	optional_ptr<DummyBinding> macro_binding;
+	//! Whether columns win over macro parameters with the same name, in the text of other macros
+	bool columns_hide_macro_parameters = false;
 	//! The intermediate lambda bindings to bind nested lambdas (if any)
 	optional_ptr<vector<DummyBinding>> lambda_bindings;
 

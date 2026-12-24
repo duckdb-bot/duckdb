@@ -70,9 +70,11 @@ Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType b
 		inside_subquery = parent->inside_subquery;
 
 		// We have to inherit macro and lambda parameter bindings and from the parent binder, if there is a parent.
-		macro_binding = parent->macro_binding;
 		lambda_bindings = parent->lambda_bindings;
 		if (binder_type != BinderType::VIEW_BINDER) {
+			// the text of a view does not see the parameters of a macro
+			macro_binding = parent->macro_binding;
+			columns_hide_macro_parameters = parent->columns_hide_macro_parameters;
 			// inherit expression binders from parent
 			active_binders = parent->active_binders;
 		}

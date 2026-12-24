@@ -6,8 +6,10 @@
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/emptytableref.hpp"
+#include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
@@ -329,6 +331,12 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 				if (!ref.column_name_alias.empty()) {
 					new_plan->column_name_alias = ref.column_name_alias;
 				}
+				if (macro_binding && new_plan->type == TableReferenceType::SUBQUERY && !HasVisibleScopedMacros()) {
+					// a column in the text of a query wins over a parameter of the macro that is being created
+					ParsedExpressionIterator::EnumerateQueryNodes(
+					    *new_plan->Cast<SubqueryRef>().subquery->node,
+					    [](QueryNode &node) { node.SetMacroParameterConflict(MacroParameterConflict::USE_COLUMN); });
+				}
 				return Bind(*new_plan);
 			}
 		}
@@ -478,8 +486,20 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 		if (!func_catalog.ParentCatalog().IsSystemCatalog()) {
 			GetStatementProperties().RegisterDBRead(func_catalog.ParentCatalog(), context);
 		}
+		bool columns_hide_parameters = false;
+		if (macro_binding) {
+			// a parameter in an argument wins over the columns of this query
+			auto argument_binder = Binder::CreateBinder(context, this);
+			columns_hide_parameters = ExpressionBinder(*argument_binder, context).QualifyMacroParameters(fexpr);
+		}
 		auto query_node = BindTableMacro(fexpr, macro_func, 0);
 		D_ASSERT(query_node);
+		if (columns_hide_parameters) {
+			// a column in the body wins over a parameter of the macro that is being created
+			ParsedExpressionIterator::EnumerateQueryNodes(*query_node, [](QueryNode &node) {
+				node.SetMacroParameterConflict(MacroParameterConflict::USE_COLUMN);
+			});
+		}
 
 		auto binder = Binder::CreateBinder(context, this);
 		binder->SetCanContainNulls(true);

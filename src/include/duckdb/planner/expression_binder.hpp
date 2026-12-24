@@ -158,6 +158,9 @@ public:
 	                               optional_ptr<ColumnAliasBinder> alias_binder = nullptr);
 	static void QualifyColumnNames(ExpressionBinder &binder, unique_ptr<ParsedExpression> &expr);
 	static void QualifyColumnNames(HavingBinder &having_binder, unique_ptr<ParsedExpression> &expr);
+	//! Qualify the parameters of a macro that is being created in the arguments of a call to another macro
+	//! Returns whether a column can win over a parameter in the body of the other macro
+	bool QualifyMacroParameters(FunctionExpression &call);
 
 	//! Create the qualifier that resolves names against this binder's scope, with this binder's hooks
 	virtual unique_ptr<ColumnQualifier> CreateColumnQualifier();
@@ -363,6 +366,8 @@ protected:
 	virtual BindResult BindMacro(const FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
 	                             optional_ptr<const WindowExpression> window = nullptr);
 	void FindAggregateExprs(ParsedExpression &expr, vector<reference<FunctionExpression>> &exprs);
+	//! Returns false if the expression can still name a parameter without its qualifier
+	bool QualifyMacroParameters(unique_ptr<ParsedExpression> &expr, bool in_lambda);
 	//! Unfold a macro call into its body with the arguments substituted, returning the macro member that was used
 	MacroFunction &UnfoldMacroExpression(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                     optional_ptr<const WindowExpression> window, idx_t depth,

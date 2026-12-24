@@ -1,0 +1,326 @@
+# name: test/sql/catalog/function/test_macro_parameter_scope.test
+# description: The body of a macro reads views and macros that use columns with the names of its parameters
+# group: [function]
+
+statement ok
+CREATE TABLE t AS SELECT range::INTEGER AS i, (range * 10)::INTEGER AS w FROM range(5);
+
+# views
+statement ok
+CREATE VIEW filtered AS SELECT w FROM t WHERE i > 1;
+
+statement ok
+CREATE MACRO from_view(i) AS TABLE SELECT w FROM filtered WHERE w > i;
+
+query I
+FROM from_view(20) ORDER BY w;
+----
+30
+40
+
+statement ok
+CREATE MACRO columns_of(table_name) AS TABLE
+SELECT c.column_name FROM information_schema.columns c WHERE c.table_name = table_name;
+
+query I
+SELECT DISTINCT column_name FROM columns_of('t') ORDER BY column_name;
+----
+i
+w
+
+# the parameter has another type than the column that the view passes to a table function
+statement ok
+CREATE VIEW with_range AS SELECT x FROM t, range(i) r(x);
+
+statement ok
+CREATE TEMP MACRO from_lateral_view(i VARCHAR) AS TABLE SELECT x, i AS p FROM with_range WHERE x > 1;
+
+query IT
+FROM from_lateral_view('a') ORDER BY x;
+----
+2	a
+2	a
+3	a
+
+# table macros
+statement ok
+CREATE MACRO above(a) AS TABLE SELECT i, w FROM t WHERE w > a;
+
+statement ok
+CREATE MACRO from_table_macro(i) AS TABLE SELECT w FROM above(i);
+
+query I
+FROM from_table_macro(20) ORDER BY w;
+----
+30
+40
+
+statement ok
+CREATE TEMP MACRO in_subquery(i INTEGER) AS TABLE SELECT (SELECT min(m.w) FROM above(i + 1) m) AS x;
+
+query I
+FROM in_subquery(20);
+----
+30
+
+statement ok
+CREATE TEMP MACRO in_scalar_macro(i INTEGER) AS (SELECT max(m.i) FROM above(i) m);
+
+query I
+SELECT in_scalar_macro(20);
+----
+4
+
+# scalar macros
+statement ok
+CREATE MACRO first_above(a) AS (SELECT min(i) FROM t WHERE w > a);
+
+statement ok
+CREATE TEMP MACRO from_scalar_macro(i INTEGER) AS first_above(i) + i;
+
+query I
+SELECT from_scalar_macro(20);
+----
+23
+
+statement ok
+CREATE TEMP MACRO in_aggregate(i INTEGER) AS (SELECT max(first_above(i) + s.w) FROM (SELECT t.w FROM t) s);
+
+query I
+SELECT in_aggregate(20);
+----
+43
+
+statement ok
+CREATE TEMP MACRO nested(i INTEGER) AS TABLE SELECT first_above(i) AS f, m.w FROM above(first_above(i)) m;
+
+query II
+FROM nested(20) ORDER BY w;
+----
+3	10
+3	20
+3	30
+3	40
+
+# the default value of a later overload
+statement ok
+CREATE MACRO same(x) AS x;
+
+statement ok
+CREATE MACRO overloaded(a) AS a, (a, b, c := same(3)) AS a + b + c;
+
+query II
+SELECT overloaded(10), overloaded(10, 20);
+----
+10	33
+
+statement error
+CREATE MACRO overloaded_default(a) AS a, (a, b := a.abs()) AS a + b;
+----
+Default value for parameter "b" cannot contain column names
+
+# the first reference to a CTE of the macro is in the body of another macro
+statement ok
+CREATE TABLE cte AS SELECT 1 AS x;
+
+statement ok
+CREATE MACRO read_cte() AS TABLE SELECT x FROM cte;
+
+statement ok
+CREATE MACRO max_cte() AS (SELECT max(x) FROM cte);
+
+statement ok
+CREATE TEMP MACRO with_cte(p INTEGER) AS (WITH cte AS (SELECT p AS x) SELECT max(x) FROM read_cte());
+
+statement ok
+CREATE TEMP MACRO with_nested_cte(p INTEGER) AS (WITH cte AS (SELECT p AS x), other AS (SELECT * FROM cte) SELECT max_cte());
+
+query II
+SELECT with_cte(1), with_nested_cte(1);
+----
+1	1
+
+# an alias is bound where it is used, here in the body of another macro
+statement ok
+CREATE TEMP MACRO alias_in_where(p INTEGER) AS TABLE SELECT w, (SELECT p) AS a FROM t WHERE nullif(a, 0) < w;
+
+query II
+FROM alias_in_where(20) ORDER BY w;
+----
+30	20
+40	20
+
+statement ok
+CREATE TEMP MACRO alias_in_having(p INTEGER) AS TABLE
+SELECT i, (SELECT max(t2.w) FROM t t2 WHERE t2.w <= p) AS a FROM t GROUP BY i HAVING fdiv(a, 10) = i;
+
+query II
+FROM alias_in_having(25);
+----
+2	20
+
+statement ok
+CREATE TEMP MACRO alias_in_qualify(p INTEGER) AS TABLE
+SELECT w, (SELECT p) AS a FROM t QUALIFY row_number() OVER (ORDER BY w) = nullif(a, 0);
+
+query II
+FROM alias_in_qualify(2);
+----
+10	2
+
+statement ok
+CREATE TEMP MACRO alias_in_table_macro(p INTEGER) AS TABLE
+SELECT w, (SELECT p) AS a FROM t WHERE (SELECT count(*) FROM above(a)) = 2 AND w > 20;
+
+query II
+FROM alias_in_table_macro(20) ORDER BY w;
+----
+30	20
+40	20
+
+# the text of a query
+statement ok
+CREATE MACRO from_query(i) AS TABLE SELECT w FROM query('SELECT w FROM t WHERE i > 1') WHERE w > i;
+
+query I
+FROM from_query(20) ORDER BY w;
+----
+30
+40
+
+statement ok
+CREATE TEMP MACRO query_with_macro(p INTEGER) AS TABLE
+WITH MACRO plus(a) AS (a + p) SELECT x FROM query('SELECT plus(1) AS x');
+
+query I
+FROM query_with_macro(5);
+----
+6
+
+# the other macro passes the argument on to a macro in its WITH clause
+statement ok
+CREATE TEMP MACRO with_plus(a) AS TABLE WITH MACRO plus(b) AS (b + a) SELECT plus(i) AS x FROM t;
+
+statement ok
+CREATE TEMP MACRO to_with_macro(p) AS TABLE SELECT max(x) AS x FROM with_plus(p);
+
+statement ok
+CREATE TEMP MACRO to_with_macro_in_subquery(i INTEGER) AS (SELECT max(m.x) FROM with_plus(i) m);
+
+query II
+SELECT x, to_with_macro_in_subquery(20) FROM to_with_macro(20);
+----
+24	24
+
+# arguments with other names than parameters
+statement ok
+CREATE TEMP MACRO lambda_argument(i INTEGER) AS first_above(list_max(list_transform([1, 5], lambda e: e + i)));
+
+query I
+SELECT lambda_argument(20);
+----
+3
+
+statement ok
+CREATE TEMP MACRO subquery_argument(i INTEGER, p INTEGER) AS TABLE
+SELECT w FROM above((SELECT max(w) FROM t WHERE w < p) + i);
+
+query I
+FROM subquery_argument(10, 20) ORDER BY w;
+----
+30
+40
+
+statement ok
+CREATE TEMP MACRO table_argument(u INTEGER) AS TABLE
+SELECT (SELECT count(*) FROM above(u.w)) AS n FROM t u WHERE w > u;
+
+query I
+FROM table_argument(20) ORDER BY n;
+----
+0
+1
+
+statement ok
+CREATE TEMP MACRO method_argument(p STRUCT(a INTEGER)) AS TABLE SELECT (SELECT count(*) FROM above(p.a.abs())) AS n;
+
+statement ok
+CREATE TEMP MACRO with_macro(p INTEGER) AS TABLE
+WITH MACRO plus(a) AS (a + p) SELECT first_above(plus(m.w)) AS f FROM above(p) m;
+
+query I
+FROM with_macro(20) ORDER BY f;
+----
+NULL
+NULL
+
+# another macro reads a column of the calling query
+statement ok
+CREATE TABLE u AS SELECT range::INTEGER AS k, (range + 5)::INTEGER AS q FROM range(3);
+
+statement ok
+CREATE MACRO up_to_k(a) AS (SELECT count(*) FROM t WHERE i + a <= k);
+
+statement ok
+CREATE TEMP MACRO scalar_reads_k(k INTEGER) AS TABLE SELECT u.k, up_to_k(1) AS n FROM u WHERE u.q > k;
+
+query II
+FROM scalar_reads_k(5) ORDER BY ALL;
+----
+1	1
+2	2
+
+statement ok
+CREATE MACRO rows_up_to_k(a) AS TABLE SELECT i FROM t WHERE i + a <= k;
+
+statement ok
+CREATE TEMP MACRO table_reads_k(k INTEGER) AS TABLE SELECT u.k, r.i FROM u, rows_up_to_k(1) r WHERE u.q > k;
+
+query II
+FROM table_reads_k(5) ORDER BY ALL;
+----
+1	0
+2	0
+2	1
+
+statement ok
+CREATE TEMP MACRO query_reads_k(k INTEGER) AS TABLE
+SELECT (SELECT max(i) FROM query('SELECT i FROM t WHERE i <= k')) AS n FROM u;
+
+query I
+FROM query_reads_k(7) ORDER BY n;
+----
+0
+1
+2
+
+# an aggregate in another macro belongs to the calling query
+statement ok
+CREATE MACRO sum_with_max(a) AS (SELECT sum(a + (SELECT max(i) FROM t)));
+
+statement ok
+CREATE MACRO same_sum(a) AS (SELECT sum_with_max(a));
+
+statement ok
+CREATE TEMP MACRO outer_aggregate(i INTEGER) AS TABLE SELECT sum_with_max(u.k) AS a, same_sum(u.k) AS b FROM u;
+
+query II
+FROM outer_aggregate(7);
+----
+15	15
+
+# the body itself still cannot use a name for a parameter and a column
+statement error
+CREATE MACRO own_names(i) AS (SELECT max(first_above(i)) FROM t);
+----
+Conflicting column names for column i!
+
+statement error
+CREATE MACRO own_argument(i) AS first_above((SELECT max(w) FROM t WHERE i > 1));
+----
+Conflicting column names for column i!
+
+statement error
+CREATE MACRO own_cte(i) AS (WITH cte AS (SELECT w AS x FROM t WHERE i > 1) SELECT max(x) FROM read_cte());
+----
+Conflicting column names for column i!

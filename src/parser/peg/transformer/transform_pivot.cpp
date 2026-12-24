@@ -217,7 +217,7 @@ private:
 		case TableReferenceType::BASE_TABLE: {
 			auto &table = ref.Cast<BaseTableRef>();
 			auto &name = table.GetQualifiedName();
-			// the AT clause of a table is read, that of a CTE or of the recurring table of a recursive CTE is not
+			// the AT clause of a table is read, the binder refuses that of a CTE or of a recurring table
 			if (!ReadCTE(name, scope) && name.Schema() != "recurring" && table.at_clause) {
 				Push(table.at_clause->ExpressionMutable(), scope);
 			}

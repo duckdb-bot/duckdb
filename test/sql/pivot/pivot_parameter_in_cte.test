@@ -308,23 +308,17 @@ EXECUTE s45(1);
 ----
 2
 
-# the AT clause of a CTE reference is not read, so a parameter in it works
-statement ok
+# the AT clause of a CTE reference is refused as such, with or without a parameter in it
+statement error
 PREPARE s46 AS WITH c AS (SELECT 1 AS a), q AS (FROM c AT (VERSION => $1)) PIVOT q ON a;
-
-query I
-EXECUTE s46(7);
 ----
-1
+AT clause cannot be applied to the CTE "c"
 
-# nor is that of the recurring table that the recursive part of a CTE reads
-statement ok
+# and so is that of the recurring table that the recursive part of a CTE reads
+statement error
 PREPARE s47 AS WITH RECURSIVE q(a) USING KEY (a) AS (SELECT 1 UNION SELECT a FROM recurring.q AT (VERSION => $1) WHERE false) PIVOT q ON a;
-
-query I
-EXECUTE s47(7);
 ----
-1
+AT clause cannot be applied to the CTE "q"
 
 # a parameter in ON CONFLICT, in a RETURNING list, in the FROM of an UPDATE and in the USING of a DELETE
 statement ok

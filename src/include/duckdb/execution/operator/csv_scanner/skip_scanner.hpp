@@ -79,6 +79,8 @@ private:
 
 	//! Moves the scanner to the start position
 	void GoToStart();
+	//! Ends the scan at a row that is neither read nor passed over, the rows behind it are not known
+	void LeaveRowUnread();
 	//! Passes over a row that the dialect cannot read as one line of text. Returns whether the scanner reads on
 	bool PassUnreadableRow();
 

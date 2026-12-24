@@ -109,6 +109,15 @@ void SkipScanner::GoToStart() {
 	result.unreadable_line = optional_idx();
 }
 
+void SkipScanner::LeaveRowUnread() {
+	// The scanner ends as it does behind a row without an end: in an invalid state, behind the last buffer
+	while (cur_buffer_handle) {
+		cur_buffer_handle = buffer_manager->GetBuffer(++iterator.pos.buffer_idx);
+	}
+	states.Initialize(CSVState::INVALID);
+	iterator.done = true;
+}
+
 bool SkipScanner::PassUnreadableRow() {
 	auto &options = state_machine->state_machine_options;
 	if (!result.unreadable_line.IsValid()) {
@@ -130,8 +139,8 @@ bool SkipScanner::PassUnreadableRow() {
 		ParseChunkInternal(result);
 		result.lines_to_read = optional_idx();
 		if (result.unreadable_line.IsValid() || result.line_count != lines_in_front) {
-			// The start of the row was not found, the row stays unread
-			iterator.done = true;
+			// The start of the row was not found
+			LeaveRowUnread();
 			return false;
 		}
 	}
@@ -152,8 +161,8 @@ bool SkipScanner::PassUnreadableRow() {
 				return true;
 			}
 			if (byte == '\n' || byte == '\r') {
-				// A line break that the dialect does not take, the row stays unread
-				iterator.done = true;
+				// A line break that the dialect does not take
+				LeaveRowUnread();
 				return false;
 			}
 			iterator.pos.buffer_pos++;

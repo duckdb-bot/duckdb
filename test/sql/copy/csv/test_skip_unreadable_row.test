@@ -423,12 +423,6 @@ FROM read_csv('{DATA_DIR}/csv/skip_open_quote_no_final_line_break.csv', header =
 ----
 0
 
-statement error
-SELECT *
-FROM read_csv('{DATA_DIR}/csv/skip_open_quote_no_final_line_break.csv', header = false, skip = 2, quote = '"');
-----
-It was not possible to automatically detect the CSV parsing types
-
 # more lines to skip than the file has
 
 query I

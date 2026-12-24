@@ -1,3 +1,5 @@
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -11,6 +13,7 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
+#include "duckdb/storage/statistics/string_stats.hpp"
 
 namespace duckdb {
 
@@ -101,6 +104,12 @@ static void ExecuteStringExtract(Vector &result, const Vector &input_vector, con
 	    [&](string_t input_string, int64_t subscript) { return SubstringUnicode(result, input_string, subscript, 1); });
 }
 
+static void StringExtractFunctionASCII(DataChunk &args, ExpressionState &state, Vector &result) {
+	BinaryExecutor::Execute<string_t, int64_t, string_t>(
+	    args.data[0], args.data[1], result,
+	    [&](string_t input_string, int64_t subscript) { return SubstringASCII(result, input_string, subscript, 1); });
+}
+
 static void ListExtractFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	D_ASSERT(args.ColumnCount() == 2);
 	const auto count = args.size();
@@ -142,13 +151,21 @@ static unique_ptr<FunctionData> StringExtractBind(BindScalarFunctionInput &input
 		return nullptr;
 	}
 	string error;
-	auto index_value = index->DefaultTryCastAs(LogicalType::BIGINT, &error);
+	auto index_value = index->TryCastAs(input.GetClientContext(), LogicalType::BIGINT, &error);
 	if (!index_value) {
 		// the index is a constant that cannot be converted to an integer at all - report that directly
 		throw ConversionException(error);
 	}
 	if (index_value->IsNull() || !SubstringInSupportedRange(BigIntValue::Get(*index_value), 1)) {
 		bound_function.SetFallible();
+	}
+	return nullptr;
+}
+
+//! Characters and bytes coincide in a string without unicode characters, so the extract can slice its bytes
+static unique_ptr<BaseStatistics> StringExtractStats(ClientContext &context, FunctionStatisticsInput &input) {
+	if (!StringStats::CanContainUnicode(input.child_stats[0])) {
+		input.expr.FunctionMutable().SetFunctionCallback(StringExtractFunctionASCII);
 	}
 	return nullptr;
 }
@@ -170,7 +187,7 @@ static unique_ptr<Expression> StringExtractBindExpression(FunctionBindExpression
 }
 
 static ScalarFunction GetStringExtractFunction() {
-	ScalarFunction sfun({}, LogicalType::VARCHAR, ListExtractFunction, StringExtractBind);
+	ScalarFunction sfun({}, LogicalType::VARCHAR, ListExtractFunction, StringExtractBind, StringExtractStats);
 	sfun.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("index", LogicalType::BIGINT);
 	sfun.SetResolveTypesCallback(StringExtractResolveTypes);
 	sfun.SetBindExpressionCallback(StringExtractBindExpression);

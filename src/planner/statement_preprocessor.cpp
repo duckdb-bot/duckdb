@@ -21,10 +21,10 @@ StatementPreprocessor::StatementPreprocessor(ClientContext &context) : context(c
 
 PreprocessedStatement StatementPreprocessor::TryReparsePragma(unique_ptr<SQLStatement> statement) const {
 	// Try reparsing
-	const auto info = statement->Cast<PragmaStatement>().info->Copy();
+	const auto &info = *statement->Cast<PragmaStatement>().info;
 	QueryErrorContext error_context(statement->stmt_location);
 	const auto binder = Binder::CreateBinder(context);
-	const auto bound_info = binder->BindPragma(*info, error_context);
+	const auto bound_info = binder->BindPragma(info, error_context);
 	PreprocessedStatement result;
 	if (bound_info->function.query) {
 		// Needs reparsing

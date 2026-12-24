@@ -61,6 +61,18 @@ protected:
 	TaskExecutor &executor;
 };
 
+//! Told which threads run the tasks of an executor
+class TaskThreadObserver {
+public:
+	virtual ~TaskThreadObserver() = default;
+
+public:
+	//! Called on the thread of a task before anything of the task runs there, the notification of its start included
+	virtual void TaskThreadStarts() = 0;
+	//! Called on that thread after everything of the task, the notification of its stop included
+	virtual void TaskThreadEnds() noexcept = 0;
+};
+
 //! The TaskExecutor is a helper class that enables parallel scheduling and execution of tasks
 class TaskExecutor {
 public:
@@ -82,6 +94,8 @@ public:
 	ErrorData GetError();
 	//! Whether the executor has been cancelled
 	bool IsCancelled() const;
+	//! Tells the observer which threads run the tasks of this executor. Set before a task is scheduled
+	void SetThreadObserver(TaskThreadObserver &observer);
 
 	//! Schedule a new task
 	void ScheduleTask(unique_ptr<BaseExecutorTask> task);
@@ -134,6 +148,7 @@ private:
 	atomic<bool> cancelled {false};
 	optional_ptr<Context> context;
 	optional_ptr<Executor> query_executor DUCKDB_GUARDED_BY(token->producer_lock);
+	optional_ptr<TaskThreadObserver> thread_observer;
 };
 
 } // namespace duckdb

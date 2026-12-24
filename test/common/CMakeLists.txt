@@ -73,6 +73,7 @@ set(TEST_COMMON_VALUES
     test_list_stats.cpp
     test_map_value.cpp
     test_map_value_entries.cpp
+    test_nullify_parent_cast.cpp
     test_string_stats.cpp
     test_logical_type_is_complete.cpp
     test_logical_type_immutable.cpp

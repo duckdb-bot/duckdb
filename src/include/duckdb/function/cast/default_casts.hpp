@@ -63,6 +63,8 @@ struct CastLocalState : public FunctionLocalState {
 	unique_ptr<FunctionLocalState> local_state;
 	//! The states of the child casts - null for a child cast that requires no state
 	vector<unique_ptr<CastLocalState>> child_states;
+	//! The client context the states were initialized with (if any)
+	optional_ptr<ClientContext> context;
 
 	//! Initializes the local state of the cast and (recursively) of its child casts
 	DUCKDB_API static unique_ptr<CastLocalState> Initialize(const BoundCastInfo &cast,

@@ -658,49 +658,65 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 		};
 
 		// bind it to verify the function was defined correctly
-		ErrorData error;
-		if (info.type == CatalogType::MACRO_ENTRY) {
-			BoundSelectNode sel_node;
-			SelectBinder binder(*this, context, sel_node);
-			if (should_create_dependencies) {
-				binder.SetCatalogLookupCallback(binder_callback);
-			}
-
-			// create a copy of the expression because we do not want to alter the original
-			auto expression = function->Cast<ScalarMacroFunction>().expression->Copy();
-			ExpressionBinder::QualifyColumnNames(*this, expression);
-			try {
-				auto bind_result = binder.Bind(*expression, 0, false);
-				if (bind_result.HasError()) {
-					error = std::move(bind_result.error);
-					error.Throw();
+		const auto bind_body = [&](bool parameters_have_fields) {
+			// a macro call in a lambda leaves a pointer to the parameters of the lambda behind
+			lambda_bindings = nullptr;
+			ErrorData error;
+			if (info.type == CatalogType::MACRO_ENTRY) {
+				BoundSelectNode sel_node;
+				SelectBinder binder(*this, context, sel_node);
+				if (should_create_dependencies) {
+					binder.SetCatalogLookupCallback(binder_callback);
 				}
-			} catch (const std::exception &ex) {
-				error = ErrorData(ex);
-			}
-		} else {
-			D_ASSERT(info.type == CatalogType::TABLE_MACRO_ENTRY);
-			auto dummy_binder = CreateBinder(context, this);
-			if (should_create_dependencies) {
-				dummy_binder->SetCatalogLookupCallback(binder_callback);
-			}
 
-			// create a copy of the query node because we do not want to alter the original
-			auto query_node = function->Cast<TableMacroFunction>().query_node->Copy();
-			ParsedExpressionIterator::EnumerateQueryNodeChildren(
-			    *query_node, [&dummy_binder](unique_ptr<ParsedExpression> &child) {
-				    ExpressionBinder::QualifyColumnNames(*dummy_binder, child);
-			    });
-			try {
-				dummy_binder->Bind(*query_node);
-			} catch (const std::exception &ex) {
-				error = ErrorData(ex);
-			}
-		}
+				// create a copy of the expression because we do not want to alter the original
+				auto expression = function->Cast<ScalarMacroFunction>().expression->Copy();
+				ExpressionBinder::QualifyColumnNames(*this, expression);
+				// outside of subqueries a call of a scalar macro reads the fields of parameters as well
+				this_macro_binding->parameters_have_fields = parameters_have_fields;
+				try {
+					auto bind_result = binder.Bind(*expression, 0, false);
+					if (bind_result.HasError()) {
+						error = std::move(bind_result.error);
+						error.Throw();
+					}
+				} catch (const std::exception &ex) {
+					error = ErrorData(ex);
+				}
+			} else {
+				D_ASSERT(info.type == CatalogType::TABLE_MACRO_ENTRY);
+				auto dummy_binder = CreateBinder(context, this);
+				if (should_create_dependencies) {
+					dummy_binder->SetCatalogLookupCallback(binder_callback);
+				}
 
-		// if we cannot resolve parameters we postpone binding until the macro function is used
-		if (error.HasError() && error.Type() != ExceptionType::PARAMETER_NOT_RESOLVED) {
-			error.Throw();
+				// create a copy of the query node because we do not want to alter the original
+				auto query_node = function->Cast<TableMacroFunction>().query_node->Copy();
+				this_macro_binding->parameters_have_fields = parameters_have_fields;
+				ParsedExpressionIterator::EnumerateQueryNodeChildren(
+				    *query_node, [&dummy_binder](unique_ptr<ParsedExpression> &child) {
+					    ExpressionBinder::QualifyColumnNames(*dummy_binder, child);
+				    });
+				try {
+					dummy_binder->Bind(*query_node);
+				} catch (const std::exception &ex) {
+					error = ErrorData(ex);
+				}
+			}
+			// if we cannot resolve parameters we postpone binding until the macro function is used
+			if (error.HasError() && error.Type() == ExceptionType::PARAMETER_NOT_RESOLVED) {
+				return ErrorData();
+			}
+			return error;
+		};
+		const auto previous_dependencies = dependencies;
+		auto error = bind_body(true);
+		if (error.HasError()) {
+			// a call reads "p.a" as a column of a table "p" if there is one, so bind the body in that way too
+			dependencies = previous_dependencies;
+			if (bind_body(false).HasError()) {
+				error.Throw();
+			}
 		}
 	}
 

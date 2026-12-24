@@ -1,0 +1,152 @@
+# name: test/sql/catalog/function/test_macro_parameter_table_name.test
+# description: A parameter of a macro can have a type and the name of a table in the body
+# group: [function]
+
+statement ok
+CREATE TABLE u AS SELECT range::INTEGER AS i, [range::INTEGER, 10] AS l FROM range(6);
+
+statement ok
+CREATE TEMP MACRO above(u INTEGER) AS TABLE SELECT u.i FROM u WHERE u.i > u;
+
+query I
+FROM above(3) ORDER BY i;
+----
+4
+5
+
+statement ok
+CREATE TEMP MACRO aliased(a INTEGER, b VARCHAR := 'x') AS TABLE
+SELECT a.i, b.i AS j, b AS t FROM u a JOIN u b ON a.i = b.i + 1 WHERE a.i > a;
+
+query III
+FROM aliased(3) ORDER BY i;
+----
+4	3	x
+5	4	x
+
+# every clause that can name the column
+statement ok
+CREATE TEMP MACRO clauses(u INTEGER) AS TABLE
+SELECT u.i % 2 AS g, max(u.i.abs()) FILTER (u.i < 5) AS m, list(u.i + u ORDER BY u.i DESC) AS l
+FROM u
+WHERE u.i >= u
+GROUP BY u.i % 2
+HAVING count(u.i) > 0
+ORDER BY min(u.i);
+
+query III
+FROM clauses(2);
+----
+0	4	[6, 4]
+1	3	[7, 5]
+
+# a table of an enclosing query
+statement ok
+CREATE TEMP MACRO unnested(u INTEGER) AS TABLE SELECT x FROM u, unnest(u.l) AS r(x) WHERE x > u;
+
+query II
+SELECT x, count(*) FROM unnested(3) GROUP BY x ORDER BY x;
+----
+4	1
+5	1
+10	6
+
+statement ok
+CREATE TEMP MACRO correlated(u INTEGER) AS TABLE
+SELECT (SELECT u.i + u) AS s, j FROM u, LATERAL (SELECT u.i * 2 AS j) t WHERE EXISTS (SELECT u.i WHERE u.i > u);
+
+query II
+FROM correlated(3) ORDER BY s;
+----
+7	8
+8	10
+
+statement ok
+CREATE TEMP MACRO scalar_macro(u INTEGER) AS (SELECT max((SELECT u.i * 2)) FROM u WHERE u.i < u);
+
+query I
+SELECT scalar_macro(3);
+----
+4
+
+# a schema with the name of a parameter
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE TABLE s.t AS SELECT 7 AS i;
+
+statement ok
+CREATE TEMP MACRO in_schema(s INTEGER) AS TABLE SELECT s.t.i + s AS x FROM s.t;
+
+query I
+FROM in_schema(1);
+----
+8
+
+# a struct without a field of that name, and with a field that has another type
+statement ok
+CREATE TEMP MACRO other_field(u STRUCT(j INTEGER)) AS TABLE SELECT u.i, u AS p FROM u WHERE u.i = 2;
+
+query II
+FROM other_field({'j': 1});
+----
+2	{'j': 1}
+
+statement ok
+CREATE TEMP MACRO same_field(u STRUCT(i VARCHAR)) AS TABLE SELECT u.i + 1 AS x, u AS p FROM u WHERE u.i = 2;
+
+query II
+FROM same_field({'i': 'a'});
+----
+3	{'i': a}
+
+# a struct column with the name of a parameter
+statement ok
+CREATE TABLE structs AS SELECT {'i': range::INTEGER} AS c FROM range(4);
+
+statement ok
+CREATE TEMP MACRO struct_column(c INTEGER) AS TABLE SELECT c.i + (SELECT c) AS x FROM structs WHERE c.i > 1;
+
+query I
+FROM struct_column(10) ORDER BY x;
+----
+12
+13
+
+# macro calls in lambdas, also in another overload
+statement ok
+CREATE TEMP MACRO plus_one(x) AS x + 1;
+
+statement ok
+CREATE TEMP MACRO one_row(x INTEGER) AS TABLE SELECT x AS y;
+
+statement ok
+CREATE TEMP MACRO in_lambda(v INTEGER, u INTEGER) AS
+(SELECT max(y) FROM one_row(v)) + list_sum(list_transform([1, 2], lambda e: plus_one(e))) + (SELECT max((SELECT u.i)) FROM u);
+
+query I
+SELECT in_lambda(100, 1);
+----
+110
+
+statement ok
+CREATE TEMP MACRO overloaded(u INTEGER) AS
+list_sum(list_transform([1, 2], lambda e: plus_one(e))) + (SELECT max((SELECT u.i)) FROM u),
+(u VARCHAR) AS (SELECT max(y) FROM one_row(u::INTEGER));
+
+query II
+SELECT overloaded(1), overloaded('41'::VARCHAR);
+----
+10	41
+
+# a name that only a parameter can have is still checked
+statement error
+CREATE TEMP MACRO no_field(p INTEGER) AS TABLE SELECT p.i FROM u;
+----
+Cannot extract field 'i' from expression "p"
+
+statement error
+CREATE TEMP MACRO no_field(p STRUCT(j INTEGER)) AS TABLE SELECT p.i FROM u;
+----
+Could not find key "i" in struct

@@ -163,6 +163,8 @@ public:
 	vector<unique_ptr<ParsedExpression>> *arguments;
 	//! The name of the dummy binding
 	Identifier dummy_name;
+	//! Whether a name such as "p.a" can be a field of the parameter "p", otherwise it is a column of a table "p"
+	bool parameters_have_fields = true;
 
 public:
 	//! Binding macros

@@ -156,19 +156,19 @@ WITH ins AS (INSERT INTO t VALUES (7) RETURNING a) UNPIVOT (SELECT 1 AS a, 2 AS 
 a	1
 b	2
 
-# a CTE that reads shadows the one that writes, which is not copied then
-query I
+# a CTE of the same name hides the one that writes, but the query that extracts the values keeps both and would run it
+statement error
 WITH ins AS (INSERT INTO t VALUES (7) RETURNING a) SELECT * FROM (WITH ins AS (SELECT 1 AS a) PIVOT ins ON a);
 ----
-1
+cannot be used with a CTE that contains a data-modifying or COPY statement
 
 query I
 SELECT count(*) FROM t
 ----
-7
+6
 
 # a CTE that only reads is copied as before
 query I
 WITH src AS (SELECT a, count(*) AS n FROM t GROUP BY a) PIVOT src ON a USING sum(n);
 ----
-7
+6

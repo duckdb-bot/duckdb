@@ -1,3 +1,5 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/storage/statistics/variant_stats.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -1313,9 +1315,9 @@ static bool TryFromShreddedCast(Vector &variant_vec, Vector &result) {
 	return false;
 }
 
-//! Whether the row is a SQL NULL or a VARIANT null
-static bool IsNullVariant(const VectorIterator<VectorVariantType> &variants, idx_t row) {
-	return variants[row].GetTypeId() == LogicalTypeId::SQLNULL;
+//! Whether the root is a SQL NULL or a VARIANT null
+static bool IsNullVariant(const VariantNode &root) {
+	return root.GetTypeId() == LogicalTypeId::SQLNULL;
 }
 
 //! Writes the element, a VARIANT null as a SQL NULL
@@ -1333,13 +1335,14 @@ static void CopyToVariantList(const VectorIterator<VectorVariantType> &variants,
 	auto writer = FlatVector::Writer<VectorListType<VectorVariantType>>(result, count);
 	idx_t other_idx = 0;
 	for (idx_t row = 0; row < count; row++) {
+		const auto root = variants[row];
 		const bool is_other = other_idx < other_count && other_rows.get_index(other_idx) == row;
 		other_idx += is_other;
-		if (is_other || IsNullVariant(variants, row)) {
+		if (is_other || IsNullVariant(root)) {
 			writer.WriteNull();
 			continue;
 		}
-		auto elements = variants[row].GetArrayChildren();
+		auto elements = root.GetArrayChildren();
 		idx_t element_idx = 0;
 		for (auto &element_writer : writer.WriteList(elements.size())) {
 			WriteVariantElement(element_writer, elements[element_idx++]);
@@ -1355,16 +1358,17 @@ static void CopyToVariantArray(const VectorIterator<VectorVariantType> &variants
 	auto &validity = FlatVector::ValidityMutable(result);
 	idx_t other_idx = 0;
 	for (idx_t row = 0; row < count; row++) {
+		const auto root = variants[row];
 		const bool is_other = other_idx < other_count && other_rows.get_index(other_idx) == row;
 		other_idx += is_other;
-		if (is_other || IsNullVariant(variants, row)) {
+		if (is_other || IsNullVariant(root)) {
 			validity.SetInvalid(row);
 			for (idx_t i = 0; i < array_size; i++) {
 				writer.WriteNull();
 			}
 			continue;
 		}
-		for (auto element : variants[row].GetArrayChildren()) {
+		for (auto element : root.GetArrayChildren()) {
 			WriteVariantElement(writer, element);
 		}
 	}
@@ -1413,10 +1417,10 @@ static bool TryCopyVariantElements(Vector &variant_vec, Vector &result, idx_t co
 	idx_t other_count = 0;
 	bool has_array = false;
 	for (idx_t row = 0; row < count; row++) {
-		if (IsNullVariant(variants, row)) {
+		const auto root = variants[row];
+		if (IsNullVariant(root)) {
 			continue;
 		}
-		auto root = variants[row];
 		if (root.GetTypeId() != LogicalTypeId::LIST ||
 		    (array_size.IsValid() && root.GetArrayChildren().size() != array_size.GetIndex())) {
 			other_rows.set_index(other_count++, row);

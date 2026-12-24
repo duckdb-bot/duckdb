@@ -186,22 +186,22 @@ DROP TABLE main.log;
 
 # the firing statement and the trigger body each read their own schema
 statement ok
-CREATE TABLE s1.copy (v INTEGER);
+CREATE TABLE s1.copied (v INTEGER);
 
 statement ok
 SET schema = 's1';
 
 statement ok
-CREATE TRIGGER copy_after AFTER INSERT ON copy FOR EACH STATEMENT INSERT INTO audit SELECT v + 1000 FROM lookup;
+CREATE TRIGGER copied_after AFTER INSERT ON copied FOR EACH STATEMENT INSERT INTO audit SELECT v + 1000 FROM lookup;
 
 statement ok
 SET schema = 's2';
 
 statement ok
-INSERT INTO s1.copy SELECT v FROM lookup;
+INSERT INTO s1.copied SELECT v FROM lookup;
 
 query II
-SELECT (SELECT list(v) FROM s1.copy), (SELECT max(x) FROM s1.audit);
+SELECT (SELECT list(v) FROM s1.copied), (SELECT max(x) FROM s1.audit);
 ----
 [20]	1010
 

@@ -1034,4 +1034,67 @@ TEST_CASE("ColumnDataCollection selection appends with large list children", "[c
 	}
 }
 
+TEST_CASE("ColumnDataCollection::ResultEquals compares whole rows when the order differs",
+          "[column_data_result_equals]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto compare = [&](const string &left_sql, const string &right_sql, bool ordered) {
+		auto left = con.Query(left_sql);
+		auto right = con.Query(right_sql);
+		REQUIRE_NO_FAIL(*left);
+		REQUIRE_NO_FAIL(*right);
+		string error;
+		auto equal = ColumnDataCollection::ResultEquals(left->Collection(), right->Collection(), error, ordered);
+		// an error message is given exactly when the results differ
+		REQUIRE(equal == error.empty());
+		return equal;
+	};
+	const string rows = "SELECT * FROM (VALUES (1, 10), (2, 20)) t(a, b) ORDER BY a";
+
+	SECTION("The same rows in another order are the same result, unless the order counts") {
+		const string other_order = "SELECT * FROM (VALUES (1, 10), (2, 20)) t(a, b) ORDER BY a DESC";
+		REQUIRE(compare(rows, other_order, false));
+		REQUIRE(!compare(rows, other_order, true));
+	}
+	SECTION("The same values in other rows are another result") {
+		REQUIRE(!compare(rows, "SELECT * FROM (VALUES (1, 20), (2, 10)) t(a, b) ORDER BY a", false));
+	}
+	SECTION("A row counts as often as it occurs") {
+		REQUIRE(!compare("SELECT * FROM (VALUES (1, 10), (1, 20), (2, 10), (2, 20)) t(a, b) ORDER BY a, b",
+		                 "SELECT * FROM (VALUES (1, 10), (1, 10), (2, 20), (2, 20)) t(a, b) ORDER BY a, b", false));
+		// the same holds for rows that are equal without hashing alike
+		REQUIRE(!compare("SELECT * FROM (VALUES (1.0::DOUBLE, 10), (2.0::DOUBLE, 20)) t(a, b) ORDER BY a",
+		                 "SELECT * FROM (VALUES (1.000001::DOUBLE, 10), (1.000002::DOUBLE, 10)) t(a, b) ORDER BY a",
+		                 false));
+	}
+	SECTION("Values that are equal without hashing alike are found") {
+		REQUIRE(compare("SELECT * FROM (VALUES (1.0::DOUBLE), (2.0::DOUBLE)) t(a) ORDER BY a",
+		                "SELECT * FROM (VALUES (1.000001::DOUBLE), (2.000001::DOUBLE)) t(a) ORDER BY a DESC", false));
+		REQUIRE(compare("SELECT * FROM (VALUES (1.0::DOUBLE, 10), (1.000001::DOUBLE, 20)) t(a, b) ORDER BY b",
+		                "SELECT * FROM (VALUES (1.0::DOUBLE, 20), (1.000001::DOUBLE, 10)) t(a, b) ORDER BY b DESC",
+		                false));
+		REQUIRE(!compare("SELECT * FROM (VALUES (1.0::DOUBLE, 10), (1.000001::DOUBLE, 20)) t(a, b) ORDER BY b",
+		                 "SELECT * FROM (VALUES (1.0::DOUBLE, 30), (1.000001::DOUBLE, 10)) t(a, b) ORDER BY b DESC",
+		                 false));
+	}
+	SECTION("Rows of repeated values in another order are the same result") {
+		REQUIRE(compare("SELECT i, i FROM range(3000) t(i) ORDER BY i",
+		                "SELECT i, i FROM range(3000) t(i) ORDER BY i DESC", false));
+		REQUIRE(!compare("SELECT i, i FROM range(3000) t(i) ORDER BY i",
+		                 "SELECT i, i + (i = 0)::BIGINT FROM range(3000) t(i) ORDER BY i DESC", false));
+	}
+	SECTION("Rows that occur many times are counted") {
+		REQUIRE(compare("SELECT i % 2, i % 2 FROM range(20000) t(i) ORDER BY i",
+		                "SELECT i % 2, i % 2 FROM range(20000) t(i) ORDER BY i DESC", false));
+		REQUIRE(!compare("SELECT i % 2, i % 2 FROM range(20000) t(i) ORDER BY i",
+		                 "SELECT (i + (i = 0)::BIGINT) % 2, i % 2 FROM range(20000) t(i) ORDER BY i DESC", false));
+	}
+	SECTION("NULLs are equal to each other and stay in their rows") {
+		REQUIRE(compare("SELECT * FROM (VALUES (1, NULL), (NULL, 2)) t(a, b)",
+		                "SELECT * FROM (VALUES (NULL, 2), (1, NULL)) t(a, b)", false));
+		REQUIRE(!compare("SELECT * FROM (VALUES (1, NULL), (NULL, 2)) t(a, b)",
+		                 "SELECT * FROM (VALUES (NULL, NULL), (1, 2)) t(a, b)", false));
+	}
+}
+
 } // namespace duckdb

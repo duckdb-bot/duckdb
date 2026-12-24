@@ -1,0 +1,41 @@
+# name: test/sql/copy/csv/csv_skip_long_line_of_later_file.test
+# description: A line that is skipped can be longer than the maximum line size in every file of a read
+# group: [csv]
+
+statement ok
+COPY (SELECT (repeat('-', 40) || E'\nx,y\n1,a\n2,b\n')::BLOB) TO '{TEST_DIR}/skip_long_line_1.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT (repeat('=', 50) || E'\nx,y\n3,c\n4,d\n')::BLOB) TO '{TEST_DIR}/skip_long_line_2.csv' (FORMAT BLOB);
+
+foreach size_option max_line_size buffer_size
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_long_line_*.csv', skip = 1, {size_option} = 16);
+----
+1	a
+2	b
+3	c
+4	d
+
+endloop
+
+# every step of a recursive query opens the file again
+query I
+WITH RECURSIVE steps(i, s) AS (
+	SELECT 0, 0
+	UNION ALL
+	SELECT i + 1, (SELECT sum(x) FROM read_csv('{TEST_DIR}/skip_long_line_1.csv', skip = 1, max_line_size = 16)) FROM steps WHERE i < 2
+)
+SELECT list(s ORDER BY i) FROM steps;
+----
+[0, 3, 3]
+
+# a line that is not skipped has to fit
+statement ok
+COPY (SELECT (E'-\nx,y\n5,' || repeat('e', 40) || E'\n')::BLOB) TO '{TEST_DIR}/skip_short_line.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/skip_long_line_1.csv', '{TEST_DIR}/skip_short_line.csv'], skip = 1, max_line_size = 16);
+----
+Maximum line size of 16 bytes exceeded

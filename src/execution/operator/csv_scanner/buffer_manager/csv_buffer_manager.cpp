@@ -93,6 +93,8 @@ void CSVBufferManager::ReadBufferEnds(shared_ptr<CSVStateMachine> state_machine,
 	if (HasPredictableBufferRanges()) {
 		// parts are handed out before the file is read, so the ends cannot be read ahead of the decode; the rules
 		// that need exact ends read such files single threaded instead
+		lock_guard<mutex> parallel_lock(main_mutex);
+		buffer_end_state_machine = std::move(state_machine);
 		return;
 	}
 	{
@@ -315,6 +317,53 @@ void CSVBufferManager::ReadBufferEndsUpTo(idx_t buffer_idx, bool through_inexact
 	}
 }
 
+void CSVBufferManager::ReadSeparators(const char *bytes, const idx_t size, const CSVStateMachine &state_machine,
+                                      CSVBufferEnd &buffer_end) {
+	const auto &options = state_machine.state_machine_options;
+	auto read_from = [&](const idx_t pos, const CSVState state) {
+		CSVStates states;
+		states.Initialize(state);
+		for (idx_t i = pos; i < size && !states.IsInvalid(); i++) {
+			state_machine.Transition(states, bytes[i]);
+		}
+		return states.states[1];
+	};
+	if (options.comment.GetValue() != '\0') {
+		// the separators inside a comment are part of it
+		idx_t line_start = size;
+		while (line_start > 0 && bytes[line_start - 1] != '\n' && bytes[line_start - 1] != '\r') {
+			line_start--;
+		}
+		if (line_start == 0) {
+			return;
+		}
+		// the line starts a row or lies inside a quoted value
+		const auto row_state = read_from(line_start, CSVState::RECORD_SEPARATOR);
+		const auto quoted_state =
+		    options.quote.GetValue() == '\0' ? CSVState::INVALID : read_from(line_start, CSVState::QUOTED);
+		if (row_state == CSVState::COMMENT) {
+			buffer_end.other_state = quoted_state;
+			return;
+		}
+		if (quoted_state == CSVState::COMMENT) {
+			buffer_end.other_state = row_state;
+		}
+	}
+	// back over the separators at the end of the last line, and over the line break before it when it has nothing else
+	const auto &delimiter = options.delimiter.GetValue();
+	idx_t from = size;
+	while (from > 0 && (bytes[from - 1] == ' ' || delimiter.find(bytes[from - 1]) != string::npos)) {
+		from--;
+	}
+	if (from > 0 && bytes[from - 1] == '\n') {
+		from--;
+	}
+	if (from > 0 && bytes[from - 1] == '\r') {
+		from--;
+	}
+	buffer_end.state = read_from(from, CSVState::STANDARD);
+}
+
 CSVBufferEnd CSVBufferManager::ScanBufferEnd(const char *bytes, const idx_t size, const idx_t scan_start,
                                              const CSVStateMachine &state_machine) {
 	vector<CSVState> range_states;
@@ -328,9 +377,10 @@ CSVBufferEnd CSVBufferManager::ScanBufferEnd(const char *bytes, const idx_t size
 	const char escape = options.escape.GetValue();
 	const char quote = options.quote.GetValue();
 	if (!ReadsExactEnds(options)) {
-		// without unquoted escapes the start search needs no more than the last byte
+		// without unquoted escapes the start search needs no more than the separators at the end
 		CSVBufferEnd result;
 		result.last_byte = size > 0 ? bytes[size - 1] : '\0';
+		ReadSeparators(bytes, size, state_machine, result);
 		result.known = true;
 		result.read = true;
 		return result;

@@ -557,6 +557,8 @@ private:
 	void InitializeStrictStateMachine();
 	//! The state the bytes before the range leave the search in, stepping the start behind a line feed they read
 	CSVState StartStateBehind(const CSVBufferEnd &before_start);
+	//! Whether the row behind the start has an error when it is read from the given state
+	bool IsBrokenRow(CSVState start_state) const;
 	//! How the bytes before the start read on, false when that is not known
 	bool BytesBeforeStart(CSVBufferEnd &before_start) const;
 	//! From a given initial state, it skips until we reach the until_state, through a broken row when the initial

@@ -1,0 +1,356 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_range_start_behind_separator.test
+# description: A parallel read finds the next row when a range starts behind a delimiter or line break or inside a comment
+# group: [parallel]
+
+require skip_reload
+
+statement ok
+SET threads = 4
+
+# with the default sizes the second range starts at byte 8387584, between the two bytes of a delimiter
+statement ok
+COPY (
+	SELECT repeat('a', 83) || '||' || CASE i
+		WHEN 0 THEN '"' || repeat('q', 412) || '"'
+		WHEN 16775 THEN '"' || repeat('x', 200) || '||""' || repeat('y', 206) || '"""'
+		ELSE repeat('z', 414) END
+	FROM range(17000) t(i) ORDER BY i
+) TO '{TEST_DIR}/range_start_default.csv' (HEADER false, QUOTE '', DELIMITER '|')
+
+query II
+SELECT count(*), count(*) FILTER (column1 = repeat('x', 200) || '||"' || repeat('y', 206) || '"')
+FROM read_csv('{TEST_DIR}/range_start_default.csv', delim = '||', header = false)
+----
+17000	1
+
+# at a row with a quoted value, the value of the next row starts with a line break
+statement ok
+COPY (
+	SELECT CASE i
+		WHEN 0 THEN '"' || repeat('q', 509) || '"'
+		WHEN 16382 THEN '"' || repeat('x', 508) || ',"'
+		WHEN 16383 THEN E'"\n' || repeat('y', 508) || '"'
+		ELSE repeat('z', 511) END
+	FROM range(17000) t(i) ORDER BY i
+) TO '{TEST_DIR}/range_start_default.csv' (HEADER false, QUOTE '', DELIMITER '|')
+
+query II
+SELECT count(*), count(*) FILTER (column0 = E'\n' || repeat('y', 508))
+FROM read_csv('{TEST_DIR}/range_start_default.csv', header = false)
+----
+17000	1
+
+# inside a comment with a quoted value
+statement ok
+COPY (
+	SELECT CASE i
+		WHEN 0 THEN '"' || repeat('q', 509) || '"'
+		WHEN 16381 THEN '# ' || repeat('x', 1000) || ',"text" and more'
+		ELSE repeat('z', 511) END
+	FROM range(17000) t(i) WHERE i <> 16382 ORDER BY i
+) TO '{TEST_DIR}/range_start_default.csv' (HEADER false, QUOTE '', DELIMITER '|')
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/range_start_default.csv', comment = '#', header = false)
+----
+16998
+
+foreach nl \n \r\n \r
+
+foreach delim , || |~ ,-, ,-,-
+
+# ranges that start at every byte of a delimiter, the value behind it has doubled quotes and a line break
+statement ok
+COPY (SELECT E'0{delim}text 0{nl}1{delim}text 1{nl}"# 2"{delim}"x{delim}""y""{nl}z"{nl}3{delim}text 3{nl}4{delim}text 4{nl}'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+foreach ignore_errors false true
+
+loop size 26 36
+
+query II
+SELECT a, replace(replace(b, '{delim}', '^'), E'{nl}', '|') FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, delim = '{delim}', comment = '#', new_line = '{nl}', buffer_size = {size}, ignore_errors = {ignore_errors}) ORDER BY a
+----
+# 2	x^"y"|z
+0	text 0
+1	text 1
+3	text 3
+4	text 4
+
+endloop
+
+endloop
+
+# ranges that start behind several delimiters at the start of a row
+statement ok
+COPY (SELECT E'0{delim}{delim}text 0{nl}1{delim}{delim}text 1{nl}{delim}{delim}"x{delim}""y"""{nl}3{delim}{delim}text 3{nl}4{delim}{delim}text 4{nl}'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+loop size 22 42
+
+query III
+SELECT a, b, replace(c, '{delim}', '^') FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim = '{delim}', new_line = '{nl}', buffer_size = {size}) ORDER BY a NULLS FIRST
+----
+NULL	NULL	x^"y"
+0	NULL	text 0
+1	NULL	text 1
+3	NULL	text 3
+4	NULL	text 4
+
+endloop
+
+endloop
+
+endloop
+
+# ranges that start at a row with a quoted value, at the last byte of the line break or behind the space in front of it
+foreach nl,start \n,21 \r\n,24 \r,21
+
+foreach spaces,offset 0,-1 0,0 1,0 1,1
+
+statement ok
+COPY (SELECT replace(E'text 0{nl}text 1{nl}text 2{nl}~"line A,"{nl}~"{nl}line B"{nl}text 5{nl}', '~', repeat(' ', {spaces}))::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+# the value is the last one of the file
+statement ok
+COPY (SELECT replace(E'text 0{nl}text 1{nl}text 2{nl}~"line A{nl}line B"{nl}', '~', repeat(' ', {spaces}))::BLOB) TO '{TEST_DIR}/range_start_last.csv' (FORMAT BLOB)
+
+# inside the last value of the file, at a doubled quote behind a line break
+statement ok
+COPY (SELECT replace(E'text 0{nl}text 1{nl}"abc""{nl}~""def{nl}"{nl}', '~', repeat(' ', {spaces}))::BLOB) TO '{TEST_DIR}/range_start_inside.csv' (FORMAT BLOB)
+
+# only a value with text behind its quotes follows
+statement ok
+COPY (SELECT replace(E'text 0{nl}text 1{nl}text 2{nl}~"line A{nl}line B"{nl}"4"y{nl}', '~', repeat(' ', {spaces}))::BLOB) TO '{TEST_DIR}/range_start_error.csv' (FORMAT BLOB)
+
+foreach ignore_errors false true
+
+query I
+SELECT replace(a, E'{nl}', '|') FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR'}, new_line = '{nl}', buffer_size = {start} + {offset}, ignore_errors = {ignore_errors}) ORDER BY ALL
+----
+line A,
+text 0
+text 1
+text 2
+text 5
+|line B
+
+query I
+SELECT replace(a, E'{nl}', '|') FROM read_csv('{TEST_DIR}/range_start_last.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR'}, new_line = '{nl}', buffer_size = {start} + {offset}, ignore_errors = {ignore_errors}) ORDER BY ALL
+----
+line A|line B
+text 0
+text 1
+text 2
+
+query I
+SELECT replace(replace(a, E'{nl}', '|'), ' "', '"') FROM read_csv('{TEST_DIR}/range_start_inside.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR'}, new_line = '{nl}', buffer_size = {start} + {offset}, ignore_errors = {ignore_errors}) ORDER BY ALL
+----
+abc"|"def|
+text 0
+text 1
+
+endloop
+
+query I
+SELECT replace(a, E'{nl}', '|') FROM read_csv('{TEST_DIR}/range_start_error.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR'}, new_line = '{nl}', buffer_size = {start} + {offset}, ignore_errors = true) ORDER BY ALL
+----
+line A|line B
+text 0
+text 1
+text 2
+
+endloop
+
+endloop
+
+# the line break before the range is one of several that end a row
+query I
+SELECT replace(a, E'\r', '|') FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR'}, new_line = ['\r\n', '\r'], buffer_size = 21) ORDER BY ALL
+----
+line A,
+text 0
+text 1
+text 2
+text 5
+|line B
+
+foreach nl \n \r\n \r
+
+# ranges that start inside comments with a quoted value, with an open quote, in front of a line feed or without quotes
+statement ok
+CREATE OR REPLACE TABLE comments AS SELECT E'0||text 0{nl}1||text 1{nl}# number||"text" and more{nl}# number||"text{nl}2||text 2{nl}# number||"text" and||more||"\n3||text 3{nl}# number{nl}4||text 4{nl}'::BLOB AS content
+
+statement ok
+COPY comments TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+statement ok
+COPY comments TO '{TEST_DIR}/range_start.csv.gz' (FORMAT BLOB, COMPRESSION 'gzip')
+
+foreach extension csv csv.gz
+
+foreach ignore_errors false true
+
+loop size 28 120
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/range_start.{extension}', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, delim = '||', comment = '#', new_line = '{nl}', buffer_size = {size}, ignore_errors = {ignore_errors}) ORDER BY a
+----
+0	text 0
+1	text 1
+2	text 2
+3	text 3
+4	text 4
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+foreach nl \n \r\n \r
+
+foreach ignore_errors false true
+
+# ranges that start behind a comment character inside a quoted value
+statement ok
+COPY (SELECT E'0,text 0{nl}1,text 1{nl}"2{nl}2#2","a{nl}b"{nl}3,text 3{nl}4,text 4{nl}'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+loop size 20 60
+
+query II
+SELECT replace(a, E'{nl}', '|'), replace(b, E'{nl}', '|') FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, comment = '#', new_line = '{nl}', buffer_size = {size}, ignore_errors = {ignore_errors}) ORDER BY a
+----
+0	text 0
+1	text 1
+2|2#2	a|b
+3	text 3
+4	text 4
+
+endloop
+
+# ranges that start inside a comment behind a quoted value over several lines
+statement ok
+COPY (SELECT E'0,text 0{nl}1,text 1{nl}2,"a{nl}b"# 2,"3" 4{nl}3,text 3{nl}4,text 4{nl}'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+loop size 20 60
+
+query II
+SELECT a, replace(b, E'{nl}', '|') FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, comment = '#', new_line = '{nl}', buffer_size = 80, max_line_size = {size}, ignore_errors = {ignore_errors}) ORDER BY a
+----
+0	text 0
+1	text 1
+2	a|b
+3	text 3
+4	text 4
+
+endloop
+
+# the line of the comment starts with the closing quote of a value
+statement ok
+COPY (SELECT E'0,text 0{nl}1,text 1{nl}2,"a{nl}"# 2,"3" 4{nl}3,text 3{nl}4,text 4{nl}'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+loop size 20 60
+
+query II
+SELECT a, replace(b, E'{nl}', '|') FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, comment = '#', new_line = '{nl}', buffer_size = 80, max_line_size = {size}, ignore_errors = {ignore_errors}) ORDER BY a
+----
+0	text 0
+1	text 1
+2	a|
+3	text 3
+4	text 4
+
+endloop
+
+# another value lies between them
+statement ok
+COPY (SELECT E'0,text 0{nl}1,text 1{nl}"2{nl}","a,b"# 2,"3" 4{nl}3,text 3{nl}4,text 4{nl}'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+loop size 24 60
+
+query II
+SELECT replace(a, E'{nl}', '|'), b FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, comment = '#', new_line = '{nl}', buffer_size = 80, max_line_size = {size}, ignore_errors = {ignore_errors}) ORDER BY a
+----
+0	text 0
+1	text 1
+2|	a,b
+3	text 3
+4	text 4
+
+endloop
+
+# ranges that start inside a comment of a file without a quote character
+statement ok
+COPY (SELECT E'0,text 0{nl}1,text 1{nl}# 1,2,3{nl}2,text 2{nl}# 1,2,3\n3,text 3{nl}4,text 4{nl}'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+loop size 12 60
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, comment = '#', quote = '', escape = '', new_line = '{nl}', buffer_size = {size}, ignore_errors = {ignore_errors}) ORDER BY a
+----
+0	text 0
+1	text 1
+2	text 2
+3	text 3
+4	text 4
+
+endloop
+
+endloop
+
+endloop
+
+# a range that starts at the last quote of a comment that also reads as the end of a quoted value
+statement ok
+COPY (SELECT E'0,text 0\n1,text 1\n# 2","3\n4,text 4\n'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, comment = '#', new_line = '\n', buffer_size = 23) ORDER BY a
+----
+0	text 0
+1	text 1
+4	text 4
+
+# a comment that starts in front of the bytes that are kept of a compressed buffer
+statement ok
+COPY (SELECT ('0,text 0' || chr(10) || '# ' || repeat('x', 5000) || ',"text' || chr(10) || '1,text 1' || chr(10) || '2,text 2' || chr(10))::BLOB) TO '{TEST_DIR}/range_start.csv.gz' (FORMAT BLOB, COMPRESSION 'gzip')
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/range_start.csv.gz', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, comment = '#', new_line = '\n', buffer_size = 5012) ORDER BY a
+----
+0	text 0
+1	text 1
+2	text 2
+
+# ranges that start in front of a value with text behind its quotes, a row with too many values follows
+statement ok
+COPY (SELECT E'0||text 0\n1||text 1\n2||"text" 2\n3||text||3\n'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, delim = '||', new_line = '\n', buffer_size = 23, store_rejects = true) ORDER BY a
+----
+0
+1
+
+query II
+SELECT line, error_type FROM reject_errors ORDER BY line
+----
+3	UNQUOTED VALUE
+4	TOO MANY COLUMNS
+
+# valid rows follow
+statement ok
+COPY (SELECT E'0||text 0\n1||text 1\n2||"text" 2\n3||text 3\n4||text 4\n'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+loop size 22 30
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, delim = '||', new_line = '\n', buffer_size = {size}, ignore_errors = true) ORDER BY a
+----
+0	text 0
+1	text 1
+3	text 3
+4	text 4
+
+endloop

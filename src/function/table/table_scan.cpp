@@ -1014,6 +1014,10 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 		if (!entry->AddedBefore(transaction.view.visibility_bound)) {
 			continue;
 		}
+		if (entry->GetTableGeneration() > storage.GetGeneration()) {
+			// the index was added on a later version of the table, whose columns are not the columns of this scan
+			continue;
+		}
 		auto index_type = index_types.FindByName(entry->GetIndexType());
 		if (!index_type || !IndexScan::HasScanCallbacks(*index_type)) {
 			continue;

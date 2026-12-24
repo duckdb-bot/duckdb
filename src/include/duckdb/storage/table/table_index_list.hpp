@@ -46,14 +46,16 @@ public:
 	TableIndexIterationHelper<shared_ptr<IndexEntry>> IndexEntries() const;
 	//! Same as IndexEntries(), skipping the entries of indexes that are being built.
 	TableIndexIterationHelper<shared_ptr<IndexEntry>> BuiltIndexEntries() const;
-	//! Adds an index entry to the list of index entries, and returns it.
-	shared_ptr<IndexEntry> AddIndex(unique_ptr<Index> index, idx_t index_oid, ConstraintCheckMode check_mode);
+	//! Adds an index entry to the list of index entries, and returns it. The generation is the one of the table
+	//! version that adds the index, and 0 for an index that is loaded with its table
+	shared_ptr<IndexEntry> AddIndex(unique_ptr<Index> index, idx_t index_oid, ConstraintCheckMode check_mode,
+	                                idx_t table_generation = 0);
 	//! Adds the entry of an index being built (requires the commit lock)
 	shared_ptr<IndexEntry> AddBuildingIndex(const BoundIndex &index_template, transaction_t build_commit,
-	                                        transaction_t build_transaction, idx_t build_query);
+	                                        transaction_t build_transaction, idx_t build_query, idx_t table_generation);
 	//! Adds the entry of an index without deltas that is being built: the placeholder buffers its changes
 	shared_ptr<IndexEntry> AddBuildingIndex(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit,
-	                                        transaction_t build_transaction, idx_t build_query);
+	                                        transaction_t build_transaction, idx_t build_query, idx_t table_generation);
 	//! Returns the entry being built by the query of the transaction, if any
 	shared_ptr<IndexEntry> FindBuildingIndex(transaction_t build_transaction, idx_t build_query) const;
 	//! Removes the entry if it is still being built

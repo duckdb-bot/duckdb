@@ -1,0 +1,52 @@
+# name: test/sql/generated_columns/virtual/column_name_spelling.test
+# description: The name of a generated column in a result is spelled as in the table
+# group: [virtual]
+
+statement ok
+CREATE TABLE t (i INTEGER, "Plain" INTEGER, "Twice" AS (i * 2), "Typed" INTEGER GENERATED ALWAYS AS (i));
+
+statement ok
+INSERT INTO t VALUES (1, 2);
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT plain, twice, typed, t.TWICE FROM t);
+----
+Plain
+Twice
+Typed
+Twice
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT plain, twice, typed FROM t GROUP BY ALL ORDER BY TWICE);
+----
+Plain
+Twice
+Typed
+
+# an alias in the query still wins
+query I
+SELECT column_name FROM (DESCRIBE SELECT plain AS PLAIN, twice AS TWICE FROM t);
+----
+PLAIN
+TWICE
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT b, c FROM t AS x("A", "B", "C"));
+----
+B
+C
+
+# the name is stored in new tables
+statement ok
+CREATE TABLE copied AS SELECT plain, twice FROM t;
+
+query I
+SELECT column_name FROM duckdb_columns() WHERE table_name = 'copied' ORDER BY column_index;
+----
+Plain
+Twice
+
+query I
+SELECT i FROM t WHERE alias(plain) = 'Plain' AND alias(twice) = 'Twice';
+----
+1

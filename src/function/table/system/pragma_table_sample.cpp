@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
@@ -11,6 +12,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <algorithm>
 
@@ -93,9 +95,12 @@ static void DuckDBTableSampleFunction(ClientContext &context, TableFunctionInput
 }
 
 void DuckDBTableSample::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(TableFunction("duckdb_table_sample",
-	                              FunctionSignature().AddPositionalOnly("table_name", LogicalType::VARCHAR),
-	                              DuckDBTableSampleFunction, DuckDBTableSampleBind, DuckDBTableSampleInit));
+	TableFunction table_sample_fun("duckdb_table_sample",
+	                               FunctionSignature().AddPositionalOnly("table_name", LogicalType::VARCHAR),
+	                               DuckDBTableSampleFunction, DuckDBTableSampleBind, DuckDBTableSampleInit);
+	// returns a random sample per execution
+	table_sample_fun.stability = FunctionStability::VOLATILE;
+	set.AddFunction(std::move(table_sample_fun));
 }
 
 } // namespace duckdb

@@ -572,7 +572,7 @@ private:
 	//! If the current row we found is valid
 	bool IsRowValid(CSVIterator &current_iterator) const;
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false) const;
-	//! Whether the start lies in a comment as far as the searches from the other states can tell
+	//! Whether the start lies in a comment, judged by the line before it and the searches from the other states
 	bool StartsInComment(const CSVBufferEnd &before_start, bool unquoted_dead_end) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 

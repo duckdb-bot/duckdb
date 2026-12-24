@@ -2418,8 +2418,9 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 	// every row fits a full range, but it can go on behind a shorter one or end with the file
 	const bool ends_with_file = cur_buffer_handle->is_last_buffer && end_pos == cur_buffer_handle->actual_size;
 	const bool full_range = end_pos - start_pos >= CSVIterator::BytesPerThread(state_machine->options);
-	invalid_row.dead_end = !row_ends && (last_states.IsInvalid() || result.EndsInsideQuotes(last_states) ||
-	                                     (full_range && !ends_with_file));
+	const bool open_quote =
+	    result.EndsInsideQuotes(last_states) && !(ends_with_file && result.allow_unterminated_quotes);
+	invalid_row.dead_end = !row_ends && (last_states.IsInvalid() || open_quote || (full_range && !ends_with_file));
 	return invalid_row;
 }
 
@@ -2534,14 +2535,13 @@ CSVState StringValueScanner::StartStateBehind(const CSVBufferEnd &before_start) 
 
 bool StringValueScanner::StartsInComment(const CSVBufferEnd &before_start, const bool unquoted_dead_end) const {
 	const auto &options = state_machine->dialect_options.state_machine_options;
-	if (options.comment.GetValue() == '\0') {
+	if (options.comment.GetValue() == '\0' || !before_start.comment_possible) {
 		return false;
 	}
 	const idx_t start = iterator.pos.buffer_pos;
-	// the unquoted search reads over a leading line feed, taken for the end of a comment unless behind a \r or a quote
-	const bool leading_line_feed = before_start.known && before_start.last_byte != '\r' &&
-	                               before_start.last_byte != options.quote.GetValue() &&
-	                               buffer_handle_ptr[start] == '\n';
+	// the unquoted search reads over a leading line feed, which can end a comment unless it belongs to a \r\n
+	const bool leading_line_feed =
+	    before_start.known && before_start.last_byte != '\r' && buffer_handle_ptr[start] == '\n';
 	if (!unquoted_dead_end && !leading_line_feed) {
 		return false;
 	}

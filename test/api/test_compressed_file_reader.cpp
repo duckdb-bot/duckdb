@@ -345,6 +345,123 @@ TEST_CASE("CompressedFileReader: input that the buffer manager destroyed is read
 	}
 }
 
+//! Decode a block into buffer, and return its size
+static idx_t DecodeBlock(shared_ptr<CompressedFileReader> reader, idx_t block_idx, shared_ptr<string> buffer) {
+	auto size = make_shared_ptr<idx_t>(0);
+	auto result = RunBounded([reader, buffer, size, block_idx]() {
+		return reader->TryDecode(block_idx, data_ptr_cast(&(*buffer)[0]), nullptr, *size);
+	});
+	INFO("block " << block_idx << ", outcome " << static_cast<int>(result.outcome) << ": " << result.error);
+	REQUIRE(result.outcome == CallOutcome::RETURNED);
+	return *size;
+}
+
+TEST_CASE("CompressedFileReader: a decoded block tells whether the file ends with it", "[api]") {
+	static constexpr idx_t BLOCK_SIZE = 4 * TEST_FRAME_SIZE;
+	// a stream without frames is decoded in order, the frames with known sizes on their own up to a rest
+	for (bool with_frames : {false, true}) {
+		for (idx_t rest : {0, 1}) {
+			INFO("with frames: " << with_frames << ", bytes after two full blocks: " << rest);
+			string data;
+			for (idx_t i = 0; i < 2 * BLOCK_SIZE + rest; i++) {
+				data.push_back(static_cast<char>('a' + i % 23));
+			}
+			DuckDB db(nullptr);
+			Connection con(db);
+			RegisterCodec(db, "test_identity", with_frames, true);
+			con.BeginTransaction();
+			FailingReadFileSystem fs(data, NumericLimits<idx_t>::Maximum());
+			auto reader = make_shared_ptr<CompressedFileReader>(*con.context, fs.Open(), "test_identity", BLOCK_SIZE);
+			auto buffer = make_shared_ptr<string>(BLOCK_SIZE, '\0');
+			// decoding again after a part of the file, and after all of it
+			REQUIRE(DecodeBlock(reader, 0, buffer) == BLOCK_SIZE);
+			const idx_t block_count = 2 + rest;
+			for (idx_t round = 0; round < 2; round++) {
+				reader->Reset();
+				string decoded;
+				for (idx_t block_idx = 0; block_idx < block_count; block_idx++) {
+					const auto size = DecodeBlock(reader, block_idx, buffer);
+					decoded.append(buffer->data(), size);
+					REQUIRE(reader->GetBlockExtent(block_idx).is_last == (block_idx + 1 == block_count));
+				}
+				REQUIRE(decoded == data);
+				REQUIRE(!reader->GetBlockExtent(block_count).exists);
+			}
+		}
+	}
+}
+
+//! An in-memory file whose reads from an offset on wait until they are released
+class HeldReadFileSystem : public FailingReadFileSystem {
+public:
+	HeldReadFileSystem(string data, idx_t hold_from_p)
+	    : FailingReadFileSystem(std::move(data), NumericLimits<idx_t>::Maximum()), hold_from(hold_from_p) {
+	}
+
+	void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override {
+		if (location >= hold_from) {
+			holding = true;
+			while (!released) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		}
+		FailingReadFileSystem::Read(handle, buffer, nr_bytes, location);
+	}
+
+	atomic<bool> holding {false};
+	atomic<bool> released {false};
+
+private:
+	idx_t hold_from;
+};
+
+TEST_CASE("CompressedFileReader: a full block waits for the byte behind it that another thread reads", "[api]") {
+	// the first block is the first chunk of the file, so the byte behind it is in the second one
+	static constexpr idx_t CHUNK_SIZE = 1ULL << 18;
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterCodec(db, "test_identity", false, true);
+	con.BeginTransaction();
+	HeldReadFileSystem fs(string(CHUNK_SIZE, 'x') + string(CHUNK_SIZE, 'y'), CHUNK_SIZE);
+	auto reader = make_shared_ptr<CompressedFileReader>(*con.context, fs.Open(), "test_identity", CHUNK_SIZE);
+	auto io = reader->ScheduleIO(1);
+	REQUIRE(io.size() == 1);
+	const auto tick = std::chrono::milliseconds(1);
+	auto reading = std::async(std::launch::async, [&]() { io[0]->Execute(); });
+	while (!fs.holding && reading.wait_for(tick) != std::future_status::ready) {
+	}
+	// the decode of the first block parks, and goes on when the read of the second chunk wakes it
+	auto buffer = make_shared_ptr<string>(CHUNK_SIZE, '\0');
+	auto size = make_shared_ptr<idx_t>(0);
+	auto parked = make_shared_ptr<atomic<bool>>(false);
+	auto decoding = std::async(std::launch::async, [reader, buffer, size, parked]() {
+		return RunBounded([reader, buffer, size, parked]() {
+			auto signal = make_shared_ptr<InterruptDoneSignalState>();
+			const InterruptState interrupt_state {weak_ptr<InterruptDoneSignalState>(signal)};
+			while (!reader->TryDecode(0, data_ptr_cast(&(*buffer)[0]), &interrupt_state, *size)) {
+				*parked = true;
+				signal->Await();
+			}
+			return true;
+		});
+	});
+	while (!*parked && decoding.wait_for(tick) != std::future_status::ready) {
+	}
+	const bool parked_during_read = *parked;
+	fs.released = true;
+	reading.get();
+	const auto result = decoding.get();
+	INFO("outcome " << static_cast<int>(result.outcome) << ": " << result.error);
+	REQUIRE(parked_during_read);
+	REQUIRE(result.outcome == CallOutcome::RETURNED);
+	REQUIRE(*size == CHUNK_SIZE);
+	REQUIRE(*buffer == string(CHUNK_SIZE, 'x'));
+	REQUIRE(!reader->GetBlockExtent(0).is_last);
+	REQUIRE(DecodeBlock(reader, 1, buffer) == CHUNK_SIZE);
+	REQUIRE(*buffer == string(CHUNK_SIZE, 'y'));
+	REQUIRE(reader->GetBlockExtent(1).is_last);
+}
+
 TEST_CASE("CompressedFileReader: a block of a single zstd frame is decoded without reading the whole frame", "[api]") {
 	static constexpr idx_t BLOCK_SIZE = 1ULL << 20;
 	DuckDB db(nullptr);

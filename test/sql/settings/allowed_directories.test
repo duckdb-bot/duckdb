@@ -18,6 +18,17 @@ SET allowed_directories=['{DATA_DIR}/csv/glob']
 statement ok
 RESET allowed_directories
 
+# an empty string does not stand for the working directory
+statement error
+SET allowed_directories=['']
+----
+Cannot provide an empty string for allowed_directory
+
+statement error
+SET allowed_directories=['{DATA_DIR}/csv/glob', '']
+----
+Cannot provide an empty string for allowed_directory
+
 statement ok
 SET allowed_directories=['{DATA_DIR}/csv/glob', '{DATA_DIR}/csv/glob/1', '{DATA_DIR}/parquet-testing/glob', '{DATA_DIR}/json', '{TEMP_DIR}']
 

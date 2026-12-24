@@ -1,5 +1,5 @@
 # name: test/sql/storage/wal/wal_commit_failure_after_flush.test
-# description: A commit that fails after its WAL flush is fatal and replayed on restart, not reported as failed
+# description: A commit that fails after its WAL flush is fatal, and a restart replays it
 # group: [wal]
 
 require skip_reload
@@ -36,10 +36,10 @@ statement ok
 SET debug_checkpoint_abort='none';
 
 # the restart replays the commit
-query I
-SELECT count(*) FROM t;
+query II
+SELECT count(*), sum(id) FROM t;
 ----
-130000
+130000	8449935000
 
 # the same for a commit without optimistically written row groups
 statement ok

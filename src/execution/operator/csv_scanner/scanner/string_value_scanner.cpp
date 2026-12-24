@@ -2520,6 +2520,41 @@ CSVState StringValueScanner::StartStateBehind(const CSVBufferEnd &before_start) 
 	}
 }
 
+bool StringValueScanner::OnlyFitsQuotedStart(CSVState unquoted_start) const {
+	CSVStates unquoted;
+	CSVStates quoted;
+	unquoted.Initialize(unquoted_start);
+	quoted.Initialize(CSVState::QUOTED);
+	const auto quote = state_machine_strict->dialect_options.state_machine_options.quote.GetValue();
+	// data behind a closing quote or a quote in the middle of an unquoted value does not fit
+	auto fits = [&](const CSVStates &states, const char byte) {
+		return !states.IsInvalid() && !(byte == quote && states.WasStandard() && states.IsState(CSVState::STANDARD));
+	};
+	bool left_quotes = false;
+	bool unquoted_fits = true;
+	for (idx_t pos = iterator.pos.buffer_pos; pos < iterator.GetEndPos(); pos++) {
+		const char byte = buffer_handle_ptr[pos];
+		state_machine_strict->Transition(unquoted, byte);
+		state_machine_strict->Transition(quoted, byte);
+		// the value that the range starts in may also be an unquoted value with quotes in it
+		left_quotes = left_quotes || quoted.IsDelimiter() || quoted.IsCurrentNewRow();
+		if (!left_quotes) {
+			continue;
+		}
+		if (!fits(quoted, byte)) {
+			return false;
+		}
+		if (unquoted_fits) {
+			if (unquoted.IsState(quoted.states[1])) {
+				// the bytes from here on read the same from both start states
+				return false;
+			}
+			unquoted_fits = fits(unquoted, byte);
+		}
+	}
+	return !unquoted_fits;
+}
+
 void StringValueScanner::SetStart() {
 	start_pos = iterator.GetGlobalCurrentPos();
 	if (iterator.first_one) {
@@ -2555,6 +2590,11 @@ void StringValueScanner::SetStart() {
 		}
 		if (quoted_row.is_valid && quoted_row.start_pos < best_row.start_pos) {
 			best_row = quoted_row;
+		}
+		if (quoted_row.is_valid && quoted_row.start_pos > best_row.start_pos && OnlyFitsQuotedStart(unquoted_start)) {
+			// the unquoted search took a closing quote for an opening one
+			best_row = quoted_row;
+			guessed_start = true;
 		}
 	}
 	// 3. We are in an escaped value
@@ -2695,7 +2735,7 @@ void StringValueScanner::ProcessRemainingBuffers() {
 }
 
 ValidatorLine StringValueScanner::GetValidationLine() {
-	return {start_pos, result.iterator.GetGlobalCurrentPos()};
+	return {start_pos, result.iterator.GetGlobalCurrentPos(), guessed_start};
 }
 
 } // namespace duckdb

@@ -567,11 +567,15 @@ private:
 	bool IsRowValid(CSVIterator &current_iterator) const;
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
+	//! Whether the quotes in the range only fit a start inside a quoted value and not the given start state
+	bool OnlyFitsQuotedStart(CSVState unquoted_start) const;
 
 	StringValueResult result;
 	vector<LogicalType> types;
 	//! True Position where this scanner started scanning(i.e., after figuring out where the first line starts)
 	idx_t start_pos;
+	//! Whether the quotes in the range picked the start
+	bool guessed_start = false;
 	//! Pointer to the previous buffer handle, necessary for over-buffer values
 	shared_ptr<CSVBufferHandle> previous_buffer_handle;
 	//! Strict state machine is basically a state machine with rfc 4180 set to true, used to figure out a new line.

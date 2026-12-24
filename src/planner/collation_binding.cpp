@@ -137,7 +137,13 @@ static vector<CollationFunctionName> GetBitStringCollationFunctions(ClientContex
 	if (sql_type.id() != LogicalTypeId::BIT) {
 		return vector<CollationFunctionName>();
 	}
-	return {CollationFunctionName(Identifier("bitstring_byte_comparable"))};
+	vector<CollationFunctionName> functions;
+	if (sql_type.IsAggregateState()) {
+		// an exported aggregate state with this layout is compared by the value it holds
+		functions.emplace_back(Identifier("finalize"));
+	}
+	functions.emplace_back(Identifier("bitstring_byte_comparable"));
+	return functions;
 }
 
 static vector<CollationFunctionName> GetIntervalCollationFunctions(ClientContext &, const LogicalType &sql_type,
@@ -145,7 +151,13 @@ static vector<CollationFunctionName> GetIntervalCollationFunctions(ClientContext
 	if (sql_type.id() != LogicalTypeId::INTERVAL) {
 		return vector<CollationFunctionName>();
 	}
-	return {CollationFunctionName(Identifier("normalized_interval"))};
+	vector<CollationFunctionName> functions;
+	if (sql_type.IsAggregateState()) {
+		// an exported aggregate state with this layout is compared by the value it holds
+		functions.emplace_back(Identifier("finalize"));
+	}
+	functions.emplace_back(Identifier("normalized_interval"));
+	return functions;
 }
 
 static vector<CollationFunctionName> GetVariantCollationFunctions(ClientContext &, const LogicalType &sql_type,

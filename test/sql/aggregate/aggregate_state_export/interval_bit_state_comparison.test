@@ -1,0 +1,184 @@
+# name: test/sql/aggregate/aggregate_state_export/interval_bit_state_comparison.test
+# description: Exported states of min, max over INTERVAL and bit_or, bit_and, bit_xor over BIT compare like their values
+# group: [aggregate_state_export]
+
+statement ok
+CREATE TEMP TABLE src (k INTEGER, iv INTERVAL, b BIT);
+
+# 1 month, 30 days and 720 hours are equal intervals, and so are 31 days and 1 month 1 day
+statement ok
+INSERT INTO src VALUES (1, INTERVAL 45 DAY, '101'), (2, INTERVAL 1 MONTH, '0110'), (3, INTERVAL 30 DAY, '011'),
+(4, INTERVAL 31 DAY, '11'), (5, INTERVAL '1 month 1 day', '1'), (6, INTERVAL 720 HOUR, '011'), (7, NULL, NULL);
+
+statement ok
+CREATE TEMP TABLE states AS SELECT k AS grp, min(iv) EXPORT_STATE AS lo, max(iv) EXPORT_STATE AS hi,
+bit_or(b) EXPORT_STATE AS bits, bit_and(b) EXPORT_STATE AS band, bit_xor(b) EXPORT_STATE AS bxor
+FROM src GROUP BY ALL;
+
+# the states sort like the intervals they hold
+query IT
+SELECT grp, finalize(lo) FROM states ORDER BY lo NULLS LAST, grp;
+----
+2	1 month
+3	30 days
+6	720:00:00
+4	31 days
+5	1 month 1 day
+1	45 days
+7	NULL
+
+query I
+SELECT grp FROM states ORDER BY hi DESC NULLS LAST, grp LIMIT 2;
+----
+1
+4
+
+query II
+SELECT grp, rank() OVER (ORDER BY lo NULLS LAST) FROM states ORDER BY grp;
+----
+1	6
+2	1
+3	1
+4	4
+5	4
+6	1
+7	7
+
+# equal intervals are one state for DISTINCT, GROUP BY, UNION and joins
+query I
+SELECT count(*) FROM (SELECT DISTINCT lo FROM states);
+----
+4
+
+query II
+SELECT count(*), min(grp) FROM states GROUP BY lo ORDER BY ALL;
+----
+1	1
+1	7
+2	4
+3	2
+
+query I
+SELECT count(*) FROM (SELECT lo FROM states UNION SELECT lo FROM states WHERE grp > 2);
+----
+4
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT * FROM states);
+----
+7
+
+query I
+SELECT count(*) FROM states a JOIN states b ON a.lo = b.lo;
+----
+14
+
+query I
+SELECT count(*) FROM states a JOIN states b USING (lo);
+----
+14
+
+query I
+SELECT count(*) FROM states WHERE lo IN (SELECT lo FROM states WHERE grp = 3);
+----
+3
+
+# a comparison gives the same answer whichever join runs it
+query I
+SELECT count(*) FROM states a, states b WHERE a.lo < b.lo;
+----
+11
+
+query I
+SELECT count(*) FROM states a, states b WHERE a.lo <= b.lo;
+----
+25
+
+query I
+SELECT count(*) FROM states a, states b WHERE a.lo < b.lo AND a.grp > b.grp;
+----
+7
+
+statement ok
+SET nested_loop_join_threshold = 0;
+
+statement ok
+SET merge_join_threshold = 0;
+
+query I
+SELECT count(*) FROM states a, states b WHERE a.lo < b.lo AND a.grp > b.grp;
+----
+7
+
+statement ok
+RESET nested_loop_join_threshold;
+
+statement ok
+RESET merge_join_threshold;
+
+# an aggregate over the states
+query TT
+SELECT finalize(max(lo)), finalize(min(hi) FILTER (grp IN (1, 4))) FROM states;
+----
+45 days	31 days
+
+# the states of the BIT aggregates
+query IT
+SELECT grp, finalize(bits) FROM states ORDER BY bits NULLS LAST, grp;
+----
+3	011
+6	011
+2	0110
+5	1
+1	101
+4	11
+7	NULL
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT bits FROM states);
+----
+6
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT band, bxor FROM states);
+----
+6
+
+query I
+SELECT count(*) FROM states a JOIN states b ON a.bits = b.bits;
+----
+8
+
+query I
+SELECT count(*) FROM states a, states b WHERE a.bxor < b.bxor;
+----
+14
+
+# a BIT value that is not stored inline
+statement ok
+CREATE TEMP TABLE wide AS SELECT k, bit_or(b) EXPORT_STATE AS bits
+FROM (VALUES (1, repeat('10', 64)::BIT), (2, repeat('01', 64)::BIT), (3, repeat('10', 64)::BIT)) t(k, b) GROUP BY k;
+
+query I
+SELECT k FROM wide ORDER BY bits, k;
+----
+2
+1
+3
+
+query II
+SELECT count(*), (SELECT count(*) FROM wide a JOIN wide b ON a.bits = b.bits) FROM (SELECT DISTINCT bits FROM wide);
+----
+2	5
+
+# states in a list
+query T
+SELECT list_transform(list_sort(list(lo)), lambda s: finalize(s)) FROM states WHERE grp IN (1, 2, 4);
+----
+[1 month, 31 days, 45 days]
+
+query TT
+SELECT finalize(list_max(list(lo))), finalize(list_min(list(lo))) FROM states WHERE grp IN (1, 2, 4);
+----
+45 days	1 month
+

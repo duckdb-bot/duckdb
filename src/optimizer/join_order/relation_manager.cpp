@@ -40,6 +40,10 @@ const join_column_sources_t &RelationManager::GetColumnSources() const {
 	return column_sources;
 }
 
+const shared_group_domains_t &RelationManager::GetSharedGroupDomains() const {
+	return shared_group_domains;
+}
+
 static bool OperatorNeedsRelation(LogicalOperatorType op_type);
 static bool OperatorIsNonReorderable(const LogicalOperator &op);
 
@@ -144,6 +148,79 @@ void RelationManager::PrepareUniqueKeys(SingleJoinRelation &relation, RelationPr
 			if (unique_keys.size() == RelationProperties::MAX_UNIQUE_SETS) {
 				break;
 			}
+		}
+	}
+}
+
+void RelationManager::PrepareSharedGroupDomains(const JoinPredicateModel &model,
+                                                optional_ptr<RelationStatsExtractor> extractor) {
+	idx_t reader_count = 0;
+	for (auto &relation : relations) {
+		if (relation->op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			reader_count++;
+		}
+	}
+	if (reader_count < 2) {
+		return;
+	}
+	reference_map_t<JoinRelationSet, vector<idx_t>> pair_predicates;
+	for (auto &entry : model.GetPredicates()) {
+		auto &predicate = entry.get();
+		if (!predicate.CanBuildEqualityClosure() || predicate.GetSet().count != 2) {
+			continue;
+		}
+		auto &comparison = predicate.GetFilter().filter->Cast<BoundFunctionExpression>();
+		if (BoundComparisonExpression::Left(comparison).GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    BoundComparisonExpression::Right(comparison).GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			continue;
+		}
+		auto left = predicate.GetEqualityBinding(true);
+		auto right = predicate.GetEqualityBinding(false);
+		if (left.column_index != right.column_index || left.table_index == right.table_index) {
+			continue;
+		}
+		auto &lhs = relations[left.table_index.index]->op;
+		auto &rhs = relations[right.table_index.index]->op;
+		if (lhs.type == LogicalOperatorType::LOGICAL_CTE_REF && rhs.type == LogicalOperatorType::LOGICAL_CTE_REF &&
+		    lhs.Cast<LogicalCTERef>().cte_index == rhs.Cast<LogicalCTERef>().cte_index) {
+			pair_predicates[predicate.GetSet()].push_back(predicate.GetIndex());
+		}
+	}
+	unique_ptr<RelationStatsExtractor> local;
+	reference_map_t<LogicalOperator, map<vector<idx_t>, optional<CardinalityValue>>> producer_domains;
+	for (auto &entry : pair_predicates) {
+		if (entry.second.size() < 2) {
+			continue;
+		}
+		vector<idx_t> columns;
+		for (auto index : entry.second) {
+			columns.push_back(model.GetPredicates()[index].get().GetEqualityBinding(true).column_index.GetIndex());
+		}
+		std::sort(columns.begin(), columns.end());
+		columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
+		if (columns.size() < 2) {
+			continue;
+		}
+		auto &left = *relations[entry.first.get().relations[0].index];
+		auto &right = *relations[entry.first.get().relations[1].index];
+		if (!extractor) {
+			local = make_uniq<RelationStatsExtractor>(context, source_stats,
+			                                          [&](TableIndex index) { return cte_scope->Find(index); });
+			extractor = *local;
+		}
+		auto &ref = left.op.Cast<LogicalCTERef>();
+		auto definition = extractor->GetCTEDefinition(ref);
+		if (!definition || definition != extractor->GetCTEDefinition(right.op.Cast<LogicalCTERef>())) {
+			continue;
+		}
+		auto cached = producer_domains[*definition].emplace(columns, optional<CardinalityValue>());
+		auto &count = cached.first->second;
+		if (cached.second) {
+			count = extractor->EstimatePreservedGroupDomain(left.op, columns);
+		}
+		if (count && !count->IsZero()) {
+			shared_group_domains.emplace(entry.first,
+			                             SharedGroupDomain {std::move(columns), std::move(entry.second), *count});
 		}
 	}
 }
@@ -708,7 +785,6 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		// e.g. suppose we have (left LEFT OUTER JOIN right WHERE right IS NOT NULL), the join can generate
 		// new NULL values in the right side, so pushing this condition through the join leads to incorrect results
 		// for this reason, we just start a new JoinOptimizer pass in each of the children of the join
-		// stats.cardinality will be initiated to highest cardinality of the children.
 		vector<RelationStats> children_stats;
 		for (idx_t child_index = 0; child_index < op->children.size(); child_index++) {
 			auto stats = RelationStats();
@@ -883,9 +959,11 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
 		RelationStats lhs_stats;
-		// optimize the lhs child and copy the stats
-		auto lhs_optimizer = optimizer.CreateChildOptimizer();
-		OptimizeChild(lhs_optimizer, *op, 0, &lhs_stats);
+		{
+			// Release the producer's optimizer before recursing into the CTE consumer.
+			auto lhs_optimizer = optimizer.CreateChildOptimizer();
+			OptimizeChild(lhs_optimizer, *op, 0, &lhs_stats);
+		}
 		// optimize the rhs child
 		auto rhs_optimizer = optimizer.CreateChildOptimizer();
 		auto table_index = op->Cast<LogicalCTE>().table_index;
@@ -1013,7 +1091,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 			for (auto &column : dj_stats.columns) {
 				column.semi_anti_join_domain_evidence.Invalidate();
 				if (delim_join.join_type == JoinType::OUTER) {
-					column.base_stats = nullptr;
+					column.MarkNullExtended();
 				}
 			}
 		}
@@ -1179,10 +1257,11 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 		    ColumnBinding(join.mark_index, ProjectionIndex(0)),
 		    ColumnBinding(TableIndex(rhs.index), ProjectionIndex(relations[rhs.index]->stats.columns.size())));
 	}
-	expression_set_t filter_set;
-	// two equal volatile filters are two evaluations, so neither is a duplicate of the other
-	auto is_new_filter = [&](const Expression &expr) {
-		return expr.IsVolatile() || filter_set.insert(expr).second;
+	expression_map_t<idx_t> filter_set;
+	// Two equal volatile filters are two evaluations, so neither is a duplicate of the other.
+	auto get_filter_index = [&](const Expression &expr) {
+		auto index = filters_and_bindings.size();
+		return expr.IsVolatile() ? index : filter_set.emplace(expr, index).first->second;
 	};
 	auto normalize_conditions = [&](LogicalComparisonJoin &join, const column_binding_set_t &semantic_left_bindings,
 	                                const column_binding_set_t &semantic_right_bindings) {
@@ -1351,7 +1430,9 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 						is_residual = true;
 					}
 
-					if (is_new_filter(*expr)) {
+					auto filter_index = get_filter_index(*expr);
+					result.inner_predicate_occurrences[f_op].push_back(filter_index);
+					if (filter_index == filters_and_bindings.size()) {
 						unordered_set<RelationIndex> bindings;
 						ExtractBindings(*expr, bindings);
 						auto &set = set_manager.GetJoinRelation(bindings);
@@ -1386,8 +1467,9 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 					continue;
 				}
 				// Keep original ownership separate from normalized, deduplicated statistics predicates.
-				result.extracted_filter_expressions.insert(*expression);
-				if (is_new_filter(*copy)) {
+				auto filter_index = get_filter_index(*copy);
+				result.extracted_filter_expressions.emplace(*expression, filter_index);
+				if (filter_index == filters_and_bindings.size()) {
 					auto &set = set_manager.GetJoinRelation(bindings);
 					auto filter_info = make_uniq<FilterInfo>(std::move(copy), set, filters_and_bindings.size());
 					filter_info->from_logical_filter = true;

@@ -137,6 +137,7 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 		auto macro = make_uniq<FunctionExpression>(window.GetQualifiedName(), std::move(arguments),
 		                                           window.Filter() ? window.Filter()->Copy() : nullptr, nullptr,
 		                                           window.Distinct());
+		macro->SetQueryLocation(window.GetQueryLocation());
 		return BindMacro(*macro, entry->Cast<ScalarMacroCatalogEntry>(), depth, window);
 	}
 	unique_ptr<Expression> presence;

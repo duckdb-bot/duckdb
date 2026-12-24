@@ -14,6 +14,7 @@
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "test_environment.hpp"
 #include "test_helpers.hpp"
 #if (!defined(_WIN32) && !defined(WIN32))
 #define TEST_HAVE_SYMLINK
@@ -1806,6 +1807,29 @@ TEST_CASE("JoinPath keeps a remote URL's query string at the end of the path", "
 	REQUIRE(fs.JoinPath("s3://bucket/dir", "file.parquet") == "s3://bucket/dir/file.parquet");
 	// A '?' in a plain (non-URL) path is a literal character, not a query delimiter.
 	REQUIRE(fs.JoinPath("/tmp/weird?name", "file.parquet") == "/tmp/weird?name/file.parquet");
+}
+
+TEST_CASE("A path in the home directory is an error without a home directory", "[file_system]") {
+	TestNoHomeDirectoryScope no_home_directory;
+	DuckDB db(nullptr);
+	Connection con(db);
+	for (auto query : {"SELECT * FROM read_csv('~/name.csv')", "SELECT * FROM glob('~/*')", "SELECT * FROM glob('~')",
+	                   "SET allowed_directories = ['~']", "ATTACH '~/no_such_directory/name.db' (READ_ONLY)"}) {
+		auto result = con.Query(query);
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "Can't find the home directory for the path"));
+	}
+	// these look into the home directory without being asked to
+	REQUIRE_NO_FAIL(con.Query("FROM duckdb_extensions()"));
+	REQUIRE_NO_FAIL(con.Query("FROM sql_auto_complete('SELECT * FROM ''~/')"));
+
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET home_directory = %s", SQLString(TestDirectoryPath()))));
+	REQUIRE_NO_FAIL(con.Query("SELECT * FROM glob('~/*')"));
+
+	// the home directory is put into a path once, also when it starts with ~/ itself
+	REQUIRE_NO_FAIL(con.Query("SET home_directory = '~/home'"));
+	auto &fs = FileSystem::GetFileSystem(*con.context);
+	REQUIRE(fs.CanonicalizePath("~/name.db") == fs.CanonicalizePath("./~/home/name.db"));
 }
 
 #ifndef _WIN32

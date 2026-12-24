@@ -114,7 +114,7 @@ statement ok
 COPY (SELECT line FROM (VALUES (0, 'x'), (1, '1'), (2, '"abc')) t(i, line) ORDER BY i) TO '{TEST_DIR}/casts_then_unterminated_quote.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
 query I
-SELECT * FROM read_csv('{TEST_DIR}/casts_then_unterminated_quote.csv', auto_detect = false, header = false, columns = {'a': 'INTEGER[]'}, strict_mode = true, store_rejects = true, rejects_table = 'rejects_quote', rejects_scan = 'scan_quote');
+SELECT * FROM read_csv('{TEST_DIR}/casts_then_unterminated_quote.csv', auto_detect = false, header = false, columns = {'a': 'INTEGER[]'}, store_rejects = true, rejects_table = 'rejects_quote', rejects_scan = 'scan_quote');
 ----
 
 query IT
@@ -131,7 +131,7 @@ COPY (SELECT line FROM (SELECT -1 AS i, 'a,b' AS line UNION ALL SELECT i, '11111
 foreach parallel false true
 
 query II
-SELECT count(a), count(b) FROM read_csv('{TEST_DIR}/bad_row_with_unterminated_quote.csv', auto_detect = false, header = true, columns = {'a': 'UUID', 'b': 'VARCHAR'}, strict_mode = true, parallel = {parallel}, store_rejects = true, rejects_table = 'rejects_end_{parallel}', rejects_scan = 'scan_end_{parallel}');
+SELECT count(a), count(b) FROM read_csv('{TEST_DIR}/bad_row_with_unterminated_quote.csv', auto_detect = false, header = true, columns = {'a': 'UUID', 'b': 'VARCHAR'}, parallel = {parallel}, store_rejects = true, rejects_table = 'rejects_end_{parallel}', rejects_scan = 'scan_end_{parallel}');
 ----
 2048	2048
 
@@ -167,7 +167,7 @@ statement ok
 COPY (SELECT line FROM (SELECT 0 AS i, 'a,b' AS line UNION ALL SELECT 1, '11111111-2222-3333-4444-555555555555,' || repeat('y', 18) UNION ALL SELECT 2, 'bad,"' || repeat('x', 70) || '"' UNION ALL SELECT 3 + i, '11111111-2222-3333-4444-555555555555,ok' FROM range(4) t(i)) ORDER BY i) TO '{TEST_DIR}/quoted_value_across_ranges.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
 query I
-SELECT count(a) FROM read_csv('{TEST_DIR}/quoted_value_across_ranges.csv', auto_detect = false, header = true, columns = {'a': 'UUID', 'b': 'VARCHAR'}, buffer_size = 128, max_line_size = 80, strict_mode = true, store_rejects = true, rejects_table = 'rejects_ranges', rejects_scan = 'scan_ranges');
+SELECT count(a) FROM read_csv('{TEST_DIR}/quoted_value_across_ranges.csv', auto_detect = false, header = true, columns = {'a': 'UUID', 'b': 'VARCHAR'}, buffer_size = 128, max_line_size = 80, store_rejects = true, rejects_table = 'rejects_ranges', rejects_scan = 'scan_ranges');
 ----
 5
 

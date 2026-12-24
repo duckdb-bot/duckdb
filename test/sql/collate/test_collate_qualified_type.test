@@ -1,0 +1,69 @@
+# name: test/sql/collate/test_collate_qualified_type.test
+# description: Test COLLATE on a column whose type name is qualified
+# group: [collate]
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE TYPE s.varchar AS INTEGER;
+
+statement ok
+CREATE TYPE s.text AS INTEGER;
+
+# a user type with the name of a built-in type is not VARCHAR
+statement error
+CREATE TABLE tbl(v s.varchar COLLATE nocase);
+----
+<REGEX>:.*Type "varchar" does not take any type parameters.*LINE 1.*
+
+statement error
+CREATE TABLE tbl(v s.text COLLATE nocase);
+----
+Type "text" does not take any type parameters
+
+statement error
+CREATE TABLE tbl(v s.varchar(10) COLLATE nocase);
+----
+Type "varchar" does not take any type parameters
+
+# the schema has to exist and have the type
+statement error
+CREATE TABLE tbl(v missing.varchar COLLATE nocase);
+----
+does not exist
+
+statement error
+CREATE TABLE tbl(v s.string COLLATE nocase);
+----
+does not exist
+
+# qualified names of the built-in type work
+statement ok
+CREATE TABLE tbl(a main.varchar COLLATE nocase, b system.main.text COLLATE noaccent, c varchar(10) COLLATE nocase);
+
+query I
+SELECT data_type FROM duckdb_columns() WHERE table_name = 'tbl' ORDER BY column_name;
+----
+VARCHAR('nocase')
+VARCHAR('noaccent')
+VARCHAR('nocase')
+
+# ALTER TABLE
+statement error
+ALTER TABLE tbl ADD COLUMN d s.varchar COLLATE nocase;
+----
+Type "varchar" does not take any type parameters
+
+statement error
+ALTER TABLE tbl ALTER COLUMN a TYPE s.varchar COLLATE nocase;
+----
+Type "varchar" does not take any type parameters
+
+statement ok
+ALTER TABLE tbl ALTER COLUMN b TYPE main.varchar COLLATE nocase;
+
+query I
+SELECT data_type FROM duckdb_columns() WHERE table_name = 'tbl' AND column_name = 'b';
+----
+VARCHAR('nocase')

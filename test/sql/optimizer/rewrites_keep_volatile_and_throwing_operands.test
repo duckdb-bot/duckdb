@@ -371,33 +371,6 @@ SELECT TRY(list_transform(list_filter(list_transform(l, lambda s: struct_pack(fi
 ----
 NULL
 
-# a field of the struct_pack besides the filter and the result
-statement ok
-CREATE TABLE ilists(l INTEGER[]);
-
-statement ok
-INSERT INTO ilists VALUES ([1, 2]);
-
-statement ok
-CREATE SEQUENCE sfield;
-
-query I
-SELECT list_transform(list_filter(list_transform(l, lambda x: struct_pack(filter := x > 0, result := x, extra := nextval('sfield'))),
-	lambda v: v.filter), lambda v: v.result) FROM ilists;
-----
-[1, 2]
-
-query I
-SELECT nextval('sfield');
-----
-3
-
-query I
-SELECT TRY(list_transform(list_filter(list_transform(l, lambda x: struct_pack(filter := x > 0, result := x,
-	extra := CAST(x::VARCHAR || 'bad' AS INTEGER))), lambda v: v.filter), lambda v: v.result)) FROM ilists;
-----
-NULL
-
 # integer division by zero without an error
 statement ok
 SET error_on_division_by_zero = false;

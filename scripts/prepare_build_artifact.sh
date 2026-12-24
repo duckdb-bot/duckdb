@@ -59,10 +59,13 @@ if [[ -z "$cli_path" ]]; then
 	echo "No DuckDB CLI executable found in $BUILD_DIR" >&2
 	exit 1
 fi
-if [[ -f "$BUILD_DIR/test/block_allocator_fault_injection" ]]; then
-	copy_file "$BUILD_DIR/test/block_allocator_fault_injection" "test/block_allocator_fault_injection"
-	chmod 755 "$ARTIFACT_DIR/test/block_allocator_fault_injection"
-fi
+# Executables that test cases of the test bundle start.
+for probe_name in block_allocator_fault_injection block_registration_fault_injection; do
+	if [[ -f "$BUILD_DIR/test/$probe_name" ]]; then
+		copy_file "$BUILD_DIR/test/$probe_name" "test/$probe_name"
+		chmod 755 "$ARTIFACT_DIR/test/$probe_name"
+	fi
+done
 
 runner_path=""
 for runner_name in run run.py run.bat unittest unittest.py unittest.bat; do

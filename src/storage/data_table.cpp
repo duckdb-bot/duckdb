@@ -66,7 +66,7 @@ void DataTableInfo::BindIndexes(ClientContext &context, const optional<string> &
 
 void DataTableInfo::BindIndexesToModify(ClientContext &context) {
 	BindIndexes(context);
-	indexes.ThrowIfStorageMissing(*this);
+	indexes.ThrowIfStorageMissing(context, *this);
 }
 
 bool DataTableInfo::IsTemporary() const {
@@ -1178,7 +1178,7 @@ void DataTable::VerifyMainTable(const string &operation) const {
 
 void DataTable::InitializeLocalAppend(LocalAppendState &state, DuckTableEntry &table, ClientContext &context,
                                       const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
-	info->GetIndexes().ThrowIfStorageMissing(*info);
+	info->GetIndexes().ThrowIfStorageMissing(context, *info);
 	InitializeLocalAppendInternal(state, table, context, bound_constraints);
 }
 
@@ -1267,7 +1267,7 @@ OptimisticDataWriter &DataTable::GetOptimisticWriter(ClientContext &context) {
 }
 
 void DataTable::LocalMerge(ClientContext &context, DuckTableEntry &table_entry, OptimisticWriteCollection &collection) {
-	info->GetIndexes().ThrowIfStorageMissing(*info);
+	info->GetIndexes().ThrowIfStorageMissing(context, *info);
 	auto &local_storage = LocalStorage::Get(context, db);
 	local_storage.LocalMerge(context.GetContext(), *this, table_entry, collection);
 }

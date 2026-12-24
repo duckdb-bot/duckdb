@@ -1,5 +1,5 @@
 # name: test/issues/general/test_21447.test
-# description: A database file with an index entry but no index data opens, reads, and refuses changes until the index is created again
+# description: A database file with an index entry but no index data opens, reads, and refuses changes until the index is dropped
 # group: [general]
 
 # written by DuckDB 1.1.3, whose COPY FROM DATABASE wrote the entry of the unique index idx_id_date but not its data
@@ -108,6 +108,118 @@ Duplicate key "id: id10, date: 2020-01-11"
 
 statement ok
 DETACH db113;
+
+# a transaction that dropped the index can modify the table before it commits, also with an insert that writes row
+# groups before the commit
+unzip data/storage/index_without_data_v1_1_3.db.gz {TEST_DIR}/index_without_data_transaction.db
+
+statement ok
+ATTACH '{TEST_DIR}/index_without_data_transaction.db' AS db113_tx;
+
+foreach rows 1 200000
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+DROP INDEX db113_tx.idx_id_date;
+
+# for another transaction, the index is still there
+statement error con2
+INSERT INTO db113_tx.test VALUES ('id10', DATE '2020-01-11', 10);
+----
+Cannot modify table "test"
+
+statement ok con1
+CREATE UNIQUE INDEX idx_id_date ON db113_tx.test (id, date);
+
+statement ok con1
+INSERT INTO db113_tx.test SELECT 'new' || i, DATE '2021-01-01', 0 FROM range({rows}) t(i);
+
+statement ok con1
+UPDATE db113_tx.test SET id = 'id4b' WHERE id = 'id4';
+
+statement ok con1
+DELETE FROM db113_tx.test WHERE id = 'id5';
+
+query II con1
+SELECT count(*) - {rows}, sum(value) FROM db113_tx.test;
+----
+9	40
+
+statement ok con1
+ROLLBACK;
+
+query II
+SELECT count(*), sum(value) FROM db113_tx.test;
+----
+10	45
+
+statement error
+INSERT INTO db113_tx.test VALUES ('id10', DATE '2020-01-11', 10);
+----
+Cannot modify table "test"
+
+endloop
+
+# another change of the catalog entry does not drop the index
+statement ok con1
+BEGIN;
+
+statement ok con1
+COMMENT ON INDEX db113_tx.idx_id_date IS 'no data';
+
+statement error con1
+INSERT INTO db113_tx.test VALUES ('id10', DATE '2020-01-11', 10);
+----
+Cannot modify table "test"
+
+statement ok con1
+ROLLBACK;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+DROP INDEX db113_tx.idx_id_date;
+
+statement ok con1
+INSERT INTO db113_tx.test VALUES ('id11', DATE '2020-01-12', 11);
+
+statement ok con1
+CREATE UNIQUE INDEX idx_id_date ON db113_tx.test (id, date);
+
+statement ok con1
+INSERT INTO db113_tx.test SELECT 'new' || i, DATE '2021-01-01', 0 FROM range(200000) t(i);
+
+statement ok con1
+COMMIT;
+
+statement ok con2
+INSERT INTO db113_tx.test VALUES ('id10', DATE '2020-01-11', 10);
+
+statement ok
+DETACH db113_tx;
+
+statement ok
+ATTACH '{TEST_DIR}/index_without_data_transaction.db' AS db113_tx;
+
+query II
+SELECT count(*), sum(value) FROM db113_tx.test;
+----
+200012	66
+
+foreach id id1 id10 id11 new199999
+
+statement error
+INSERT INTO db113_tx.test SELECT id, date, value FROM db113_tx.test WHERE id = '{id}';
+----
+violates unique constraint
+
+endloop
+
+statement ok
+DETACH db113_tx;
 
 # a second index is written and read back beside the index without data, whichever of the two names sorts first
 unzip data/storage/index_without_data_v1_1_3.db.gz {TEST_DIR}/index_without_data_a_value.db

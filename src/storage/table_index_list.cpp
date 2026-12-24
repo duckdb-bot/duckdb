@@ -8,6 +8,7 @@
 #include "duckdb/storage/checkpoint/table_index_writer.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/common/types/constraint_conflict_info.hpp"
@@ -313,9 +314,11 @@ bool TableIndexList::HasUniqueIndexes() const {
 void TableIndexList::VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
                                          optional_ptr<ConflictManager> manager) const {
 	annotated_shared_lock lock(index_entries_lock);
+	// An index without data has nothing to verify: a transaction that modifies its table has dropped it.
 	if (!manager) {
 		for (const auto &entry : index_entries) {
-			if (!entry->IsUnique() || entry->IsDeferred() || entry->GetIndexType() != ART::TYPE_NAME) {
+			if (!entry->IsUnique() || entry->IsDeferred() || entry->IsStorageMissing() ||
+			    entry->GetIndexType() != ART::TYPE_NAME) {
 				continue;
 			}
 			auto delete_entry = delete_indexes ? delete_indexes->FindEntry(*entry) : nullptr;
@@ -329,7 +332,7 @@ void TableIndexList::VerifyUniqueIndexes(optional_ptr<const TableIndexList> dele
 	for (const auto &entry : index_entries) {
 		auto index_info = entry->GetStorageInfo();
 		if (!index_info.is_unique || index_info.check_mode == ConstraintCheckMode::DEFERRED ||
-		    entry->GetIndexType() != ART::TYPE_NAME ||
+		    entry->IsStorageMissing() || entry->GetIndexType() != ART::TYPE_NAME ||
 		    !conflict_info.ConflictTargetMatches(index_info.is_unique, index_info.column_set)) {
 			continue;
 		}
@@ -348,8 +351,8 @@ void TableIndexList::VerifyUniqueIndexes(optional_ptr<const TableIndexList> dele
 	// Scan the other indexes and throw if there are any conflicts.
 	manager->SetMode(ConflictManagerMode::THROW);
 	for (const auto &entry : index_entries) {
-		if (!entry->IsUnique() || entry->IsDeferred() || entry->GetIndexType() != ART::TYPE_NAME ||
-		    manager->IndexMatches(entry)) {
+		if (!entry->IsUnique() || entry->IsDeferred() || entry->IsStorageMissing() ||
+		    entry->GetIndexType() != ART::TYPE_NAME || manager->IndexMatches(entry)) {
 			continue;
 		}
 		auto delete_entry = delete_indexes ? delete_indexes->FindEntry(*entry) : nullptr;
@@ -561,15 +564,31 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 	}
 }
 
-void TableIndexList::ThrowIfStorageMissing(DataTableInfo &table_info) const {
-	annotated_shared_lock lock(index_entries_lock);
-	for (auto &entry : index_entries) {
-		if (entry->IsStorageMissing()) {
-			throw InvalidInputException("Cannot modify table %s, because the database file holds no data for its "
-			                            "index %s. Drop the index and create it again before the table can be "
-			                            "modified.",
-			                            table_info.GetTableName(), entry->GetName());
+void TableIndexList::ThrowIfStorageMissing(ClientContext &context, DataTableInfo &table_info) const {
+	vector<pair<Identifier, idx_t>> indexes_without_data;
+	{
+		annotated_shared_lock lock(index_entries_lock);
+		for (auto &entry : index_entries) {
+			if (entry->IsStorageMissing()) {
+				indexes_without_data.emplace_back(entry->GetName(), entry->GetIndexOid());
+			}
 		}
+	}
+	if (indexes_without_data.empty()) {
+		return;
+	}
+	auto &catalog = table_info.GetDB().GetCatalog();
+	auto transaction = catalog.GetCatalogTransaction(context);
+	auto schema = catalog.GetSchema(transaction, table_info.GetSchemaPath(), OnEntryNotFound::THROW_EXCEPTION);
+	for (auto &[index_name, index_oid] : indexes_without_data) {
+		auto catalog_entry = schema->GetEntry(transaction, CatalogType::INDEX_ENTRY, index_name);
+		if (!catalog_entry || catalog_entry->oid != index_oid) {
+			// the transaction dropped this index, which leaves the list when the transaction commits
+			continue;
+		}
+		throw InvalidInputException("Cannot modify table %s, because the database file holds no data for its index "
+		                            "%s. Drop the index and create it again before the table can be modified.",
+		                            table_info.GetTableName(), index_name);
 	}
 }
 
@@ -664,6 +683,7 @@ vector<unordered_set<column_t>> TableIndexList::GetConflictTargetColumns(const C
 	for (const auto &entry : index_entries) {
 		auto index_info = entry->GetStorageInfo();
 		if (!index_info.is_unique || index_info.check_mode == ConstraintCheckMode::DEFERRED ||
+		    entry->IsStorageMissing() ||
 		    !conflict_info.ConflictTargetMatches(index_info.is_unique, index_info.column_set)) {
 			continue;
 		}

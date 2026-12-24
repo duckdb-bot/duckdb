@@ -64,7 +64,12 @@ Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType b
     : context(context), bind_context(*this), parent(std::move(parent_p)), binder_type(binder_type),
       global_binder_state(parent ? parent->global_binder_state : make_shared_ptr<GlobalBinderState>()),
       entry_retriever(context), depth(parent ? parent->GetBinderDepth() : 1) {
-	IncreaseDepth();
+	if (parent) {
+		IncreaseDepth();
+	} else {
+		// every statement has this binder, also the one that raises the limit again, so it is not checked
+		depth++;
+	}
 	if (parent) {
 		entry_retriever.Inherit(parent->entry_retriever);
 		inside_subquery = parent->inside_subquery;

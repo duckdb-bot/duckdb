@@ -1,4 +1,5 @@
 #include "duckdb/parser/statement/set_statement.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_set.hpp"
 #include "duckdb/planner/operator/logical_reset.hpp"
@@ -18,12 +19,21 @@ BoundStatement Binder::Bind(SetVariableStatement &stmt) {
 	Value value;
 	unique_ptr<LogicalOperator> op;
 	if (stmt.scope != SetScope::VARIABLE) {
-		ConstantBinder default_binder(*this, context, "SET value");
-		auto bound_value = default_binder.Bind(*stmt.value);
-		if (bound_value->HasParameter()) {
-			throw NotImplementedException("SET statements cannot have parameters");
+		bool is_literal = false;
+		if (stmt.value->GetExpressionClass() == ExpressionClass::CONSTANT) {
+			// a literal needs no binder, so that it can be set under every expression depth limit
+			value = stmt.value->Cast<ConstantExpression>().GetLiteral().ToValue();
+			// the binder checks the width of a decimal literal
+			is_literal = value.type().id() != LogicalTypeId::DECIMAL;
 		}
-		value = ExpressionExecutor::EvaluateScalar(context, *bound_value, true);
+		if (!is_literal) {
+			ConstantBinder default_binder(*this, context, "SET value");
+			auto bound_value = default_binder.Bind(*stmt.value);
+			if (bound_value->HasParameter()) {
+				throw NotImplementedException("SET statements cannot have parameters");
+			}
+			value = ExpressionExecutor::EvaluateScalar(context, *bound_value, true);
+		}
 	} else {
 		auto select_node = make_uniq<SelectNode>();
 		select_node->select_list.push_back(std::move(stmt.value));

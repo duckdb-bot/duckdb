@@ -1255,6 +1255,16 @@ void LogQueryPathSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 }
 
 //===----------------------------------------------------------------------===//
+// Max Expression Depth
+//===----------------------------------------------------------------------===//
+void MaxExpressionDepthSetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	// a limit of 0 refuses the constant of the SET that raises the limit again while it is parsed
+	if (!input.IsNull() && input.GetValue<uint64_t>() == 0) {
+		throw InvalidInputException("max_expression_depth must be at least 1");
+	}
+}
+
+//===----------------------------------------------------------------------===//
 // Max Memory
 //===----------------------------------------------------------------------===//
 Value MaxMemorySetting::GetDefaultValue(const DBConfig &config) {

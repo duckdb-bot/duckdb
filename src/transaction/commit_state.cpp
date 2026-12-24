@@ -25,6 +25,7 @@
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/main/attached_database.hpp"
 
@@ -292,20 +293,39 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 	}
 }
 
-static void VerifyTableNotModified(DuckTableEntry &table, transaction_t transaction_id) {
+static void VerifyTableNotModified(DuckTableEntry &table, transaction_t transaction_id, bool written_to_log = true) {
 	if (!table.HasParent()) {
 		return;
 	}
 	// CatalogSet::Undo runs outside transaction_lock and can unlink and destroy the parent under catalog_lock.
 	D_ASSERT(table.set);
 	lock_guard<mutex> read_lock(table.set->GetCatalogLock());
+	auto &storage = table.GetStorage();
 	if (table.HasParent() && table.Parent().timestamp != transaction_id) {
-		auto &storage = table.GetStorage();
 		auto table_name = storage.GetTableName();
 		auto table_modification = storage.TableModification();
 		throw TransactionException("Attempting to modify table %s but another transaction has %s this table",
 		                           table_name, table_modification);
 	}
+	if (storage.IsMainTable() || !written_to_log) {
+		return;
+	}
+	// the transaction replaced the storage of the table after it changed these rows, which releases before v2.0.0
+	// refuse to commit, so it is kept out of the write-ahead log of a database that they may open
+	auto &attached = table.ParentCatalog().GetAttached();
+	if (!attached.HasStorageManager()) {
+		return;
+	}
+	auto &storage_manager = attached.GetStorageManager();
+	// a transaction that is already in the log replays regardless of the version in the file header
+	if (!storage_manager.IsLoaded() || storage_manager.GetStorageVersion() >= StorageVersion::V2_0_0) {
+		return;
+	}
+	string msg = "Changing rows of a table and altering it afterwards in one transaction is only supported for "
+	             "storage versions v2.0.0 and higher (table %s).\n";
+	msg += "Commit the changes before the ALTER TABLE, use an in-memory database, or ATTACH with (STORAGE_VERSION "
+	       "'v2.0.0')";
+	throw TransactionException(msg, storage.GetTableName());
 }
 
 void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commit_info) {
@@ -414,7 +434,8 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 	case UndoFlags::UPDATE_TUPLE: {
 		// update:
 		auto info = reinterpret_cast<UpdateInfo *>(data);
-		VerifyTableNotModified(*info->table, transaction.GetTransactionId());
+		// an entry without updates was replaced by a larger one and is not written to the log
+		VerifyTableNotModified(*info->table, transaction.GetTransactionId(), info->N > 0);
 		info->version_number = commit_id;
 		break;
 	}

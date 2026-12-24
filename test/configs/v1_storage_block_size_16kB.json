@@ -93,6 +93,16 @@
       ]
     },
     {
+      "reason": "Changing rows and altering the table afterwards in one transaction requires v2.0.0 storage.",
+      "paths": [
+        "test/sql/alter/add_pk/add_constraint_local_changes.test",
+        "test/sql/alter/alter_col/test_not_null_in_tran.test",
+        "test/sql/alter/alter_col/test_set_not_null_after_delete.test",
+        "test/sql/constraints/foreignkey/test_fk_add_pk_local_changes.test",
+        "test/sql/transactions/test_alter_preserves_delete_indexes.test"
+      ]
+    },
+    {
       "reason": "CREATE SECURE VIEW requires v2.0.0 storage.",
       "paths": [
         "test/sql/catalog/view/secure_view.test",

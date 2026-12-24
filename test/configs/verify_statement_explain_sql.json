@@ -17,6 +17,12 @@
       ]
     },
     {
+      "reason": "The post-bind hook of the test extension adds a column to the EXPLAIN that the verification runs",
+      "paths": [
+        "test/sql/extensions/planner_extension_execute.test"
+      ]
+    },
+    {
       "reason": "The generated SQL changes the query pipelines whose tasks the fixture counts",
       "paths": [
         "test/sql/json/table/json_table_in_out_threads.test"

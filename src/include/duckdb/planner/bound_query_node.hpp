@@ -29,6 +29,15 @@ public:
 
 public:
 	virtual TableIndex GetRootIndex() = 0;
+	//! Whether the plan has a LIMIT BY, which adds a row number behind the columns of the result
+	bool HasLimitBy() const {
+		for (auto &modifier : modifiers) {
+			if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+				return true;
+			}
+		}
+		return false;
+	}
 };
 
 } // namespace duckdb

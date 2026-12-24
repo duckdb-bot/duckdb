@@ -111,7 +111,12 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSetOperationNode &node) {
 	default:
 		throw InternalException("Unsupported logical operator type for set-operation");
 	}
-	return VisitQueryNode(node, std::move(root));
+	root = VisitQueryNode(node, std::move(root));
+	if (node.HasLimitBy()) {
+		// only the columns of the result, without the row number of the LIMIT BY
+		root = LogicalProjection::CreateIdentity(GenerateTableIndex(), std::move(root));
+	}
+	return root;
 }
 
 } // namespace duckdb

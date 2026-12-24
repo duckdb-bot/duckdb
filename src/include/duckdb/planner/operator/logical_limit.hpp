@@ -42,6 +42,7 @@ public:
 
 	//! Applies a constant LIMIT and OFFSET to the rows of every partition instead of to all rows of the child: a
 	//! filter on a row number that follows the given order
+	//! Callers select columns by their binding, the optimizer can clear the projection map that drops the row number
 	static unique_ptr<LogicalOperator> CreatePartitionedLimit(Binder &binder, const BoundLimitNode &limit_val,
 	                                                          const BoundLimitNode &offset_val,
 	                                                          vector<unique_ptr<Expression>> partitions,

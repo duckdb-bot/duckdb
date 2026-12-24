@@ -104,6 +104,10 @@ public:
 	               idx_t base_row, const WrittenRows &written);
 	void PushSequenceUsage(SequenceCatalogEntry &entry, const SequenceData &data);
 	void PushAppend(DuckTableEntry &table_entry, idx_t row_start, idx_t row_count);
+	//! The commit of this transaction appends to the collection from start_row on, see FinishPendingAppends
+	void StartPendingAppend(shared_ptr<RowGroupCollection> collection, idx_t start_row);
+	//! The commit has ended, so other transactions may read up to the end of the collections again
+	void FinishPendingAppends();
 	UndoBufferReference CreateUpdateInfo(DuckTableEntry &table_entry, idx_t type_size, idx_t capacity,
 	                                     idx_t value_capacity, idx_t row_group_start);
 
@@ -135,6 +139,8 @@ private:
 	mutex deleted_tables_lock;
 	//! The tables the transaction deleted committed rows from
 	reference_set_t<DataTableInfo> deleted_tables;
+	//! The collections that the commit in progress appends to
+	vector<shared_ptr<RowGroupCollection>> pending_appends;
 	//! Guards checkpoint_lock and vacuum_lock (statements of the transaction can run concurrently)
 	mutex lock_keys_lock;
 	//! Lock that prevents checkpoints from starting

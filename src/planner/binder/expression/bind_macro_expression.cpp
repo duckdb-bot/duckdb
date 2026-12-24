@@ -21,6 +21,23 @@
 
 namespace duckdb {
 
+namespace {
+
+//! Sets ExpressionBinder::macro_body_names_are_functions while it lives
+struct MacroBodyNamesScope {
+	MacroBodyNamesScope(bool &flag_p, bool value) : flag(flag_p), previous(flag_p) {
+		flag = value;
+	}
+	~MacroBodyNamesScope() {
+		flag = previous;
+	}
+
+	bool &flag;
+	const bool previous;
+};
+
+} // namespace
+
 void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &function,
                                                       vector<identifier_set_t> &lambda_params) {
 	for (auto &child : function.GetArgumentsMutable()) {
@@ -80,6 +97,13 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 		if (bind_macro_parameter) {
 			D_ASSERT(macro_binding->HasMatchingBinding(col_ref.GetColumnName()));
 			expr = macro_binding->ParamToArg(col_ref);
+		} else if (macro_body_names_are_functions && !col_ref.IsQualified()) {
+			auto value_function = GetSQLValueFunction(col_ref.GetColumnName());
+			if (value_function) {
+				value_function->SetAlias(expr->GetAlias());
+				value_function->SetQueryLocation(expr->GetQueryLocation());
+				expr = std::move(value_function);
+			}
 		}
 		return;
 	}
@@ -97,6 +121,8 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 	}
 	case ExpressionClass::SUBQUERY: {
 		auto &sq = (expr->Cast<SubqueryExpression>()).Subquery();
+		// a bare name in a subquery can be a column of its FROM clause
+		MacroBodyNamesScope scope(macro_body_names_are_functions, false);
 		ReplaceMacroParameters(*sq->node, lambda_params);
 		break;
 	}
@@ -230,6 +256,7 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 		dummy_binder->macro_binding = new_macro_binding.get();
 		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
 		vector<identifier_set_t> lambda_params;
+		MacroBodyNamesScope scope(macro_body_names_are_functions, true);
 		ReplaceMacroParameters(macro_body, lambda_params);
 	}
 	if (!aggregate_exprs.empty()) {

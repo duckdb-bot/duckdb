@@ -1,5 +1,5 @@
 # name: test/sql/storage/checkpoint/in_memory_checkpoint_out_of_memory.test
-# description: An in-memory checkpoint that runs out of memory reports the error instead of crashing
+# description: An in-memory checkpoint that needs more memory than the limit goes over it instead of crashing or losing the data
 # group: [checkpoint]
 
 require skip_reload
@@ -37,8 +37,11 @@ SELECT count(*) FROM t
 ----
 260000
 
-# under memory pressure either a block or a buffer allocation fails first
-statement error
+# a failed checkpoint would invalidate the database, and an in-memory database would lose its data
+statement ok
 CHECKPOINT
+
+query III
+SELECT count(*), sum(id), min(length(s)) FROM t
 ----
-<REGEX>:.*(could not allocate block of size 256|failed to allocate data).*
+260000	2599870000	132

@@ -146,6 +146,8 @@ TEST_CASE("Generate specific serialized plans", "[.][serialization]") {
 
 TEST_CASE("Test specific serialized plans", "[.][serialization]") {
 	DuckDB db;
+	// with one thread, a plan and its statement return their rows in the same order without an ORDER BY too
+	REQUIRE_NO_FAIL(Connection(db).Query("SET threads=1"));
 
 	auto &fs = db.GetFileSystem();
 	auto dir_location = get_full_file_name("cases");

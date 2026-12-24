@@ -67,6 +67,10 @@ IndexCheckpointResult UnboundIndex::Checkpoint(PartialBlockManager &, StorageVer
 		throw InternalException("Cannot checkpoint index %s: it has buffered operations that were not applied",
 		                        GetIndexName());
 	}
+	if (storage_info->root_block_ptr.IsValid()) {
+		throw InternalException("Cannot checkpoint index %s: its data is in the format of an older storage version",
+		                        GetIndexName());
+	}
 	return {storage_info, nullptr};
 }
 
@@ -98,7 +102,7 @@ BufferedIndexReplays UnboundIndex::TakeBufferedReplays() {
 }
 
 void UnboundIndex::BufferChunk(DataChunk &table_chunk, Vector &row_ids, const BufferedIndexReplay replay_type) {
-	db.GetStorageManager().MarkBufferedIndexReplays();
+	db.GetStorageManager().MarkIndexesToBindForCheckpoint();
 	BufferBuildChunk(table_chunk, row_ids, replay_type);
 }
 

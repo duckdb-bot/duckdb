@@ -85,8 +85,8 @@ public:
 	bool HasWAL() const;
 	void AddWALSize(idx_t size);
 	void SetWALSize(idx_t size);
-	void MarkBufferedIndexReplays();
-	bool HasBufferedIndexReplays() const;
+	void MarkIndexesToBindForCheckpoint();
+	bool HasIndexesToBindForCheckpoint() const;
 	//! Gets the number of WAL entries since last checkpoint
 	idx_t GetWALEntriesCount() const;
 	void ResetWALEntriesCount();
@@ -246,8 +246,9 @@ protected:
 	//! WAL.
 	atomic<idx_t> wal_size;
 	atomic<idx_t> wal_entries_count;
-	//! Set when an unbound index buffers an operation. Cleared by BindIndexesForCheckpoint once none remain.
-	atomic<bool> buffered_index_replays {false};
+	//! Set when an unbound index buffers an operation or has the storage of an older file.
+	//! Cleared by BindIndexesForCheckpoint once none remain.
+	atomic<bool> indexes_to_bind_for_checkpoint {false};
 	//! Storage options passed in through configuration
 	StorageOptions storage_options;
 	//! Header prefetched during file-type detection, consumed by LoadDatabase. Empty unless a DuckDB file via ATTACH.
@@ -296,7 +297,7 @@ protected:
 	                                                    optional_ptr<ClientContext> checkpoint_context);
 
 private:
-	//! Returns false if the checkpoint must be skipped to keep buffered index replays.
+	//! Returns false if the checkpoint must be skipped to keep buffered index replays or old index storage.
 	bool BindIndexesForCheckpoint(optional_ptr<ClientContext> checkpoint_context, bool explicit_checkpoint);
 };
 } // namespace duckdb

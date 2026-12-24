@@ -197,10 +197,10 @@ bool DuckTransaction::ShouldWriteToWAL(AttachedDatabase &db) {
 		return false;
 	}
 	auto &storage_manager = db.GetStorageManager();
-	if (db.GetRecoveryMode() == RecoveryMode::NO_WAL_WRITES && !storage_manager.HasBufferedIndexReplays()) {
+	if (db.GetRecoveryMode() == RecoveryMode::NO_WAL_WRITES && !storage_manager.HasIndexesToBindForCheckpoint()) {
 		// WAL writes are explicitly disabled
-		// we must still write the WAL if an unbound index has buffered replays, as the checkpoint of a DETACH or
-		// shutdown may be skipped, and the WAL is then the only place that holds this commit
+		// we must still write the WAL if an unbound index has buffered replays or old storage, as the checkpoint of a
+		// DETACH or shutdown may be skipped, and the WAL is then the only place that holds this commit
 		return false;
 	}
 	if (!storage_manager.HasWAL()) {

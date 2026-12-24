@@ -58,6 +58,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "mbedtls_wrapper.hpp"
@@ -228,12 +229,12 @@ void StorageManager::SetWALSize(idx_t size) {
 	wal_size = size;
 }
 
-void StorageManager::MarkBufferedIndexReplays() {
-	buffered_index_replays = true;
+void StorageManager::MarkIndexesToBindForCheckpoint() {
+	indexes_to_bind_for_checkpoint = true;
 }
 
-bool StorageManager::HasBufferedIndexReplays() const {
-	return buffered_index_replays;
+bool StorageManager::HasIndexesToBindForCheckpoint() const {
+	return indexes_to_bind_for_checkpoint;
 }
 
 idx_t StorageManager::GetWALEntriesCount() const {
@@ -1171,6 +1172,13 @@ void SingleFileStorageManager::LoadDatabase(Context &context) {
 	}
 
 	load_complete = true;
+
+	if (!read_only && indexes_to_bind_for_checkpoint &&
+	    block_manager->Cast<SingleFileBlockManager>().StorageVersionRaised()) {
+		// only a checkpoint writes the later version, and the one of the close has no connection to bind these with
+		auto connection = Connection::CreateInternal(db.GetDatabase());
+		BindIndexesForCheckpoint(connection.context.get(), false);
+	}
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1387,31 +1395,41 @@ static ErrorData TryBindIndexes(DataTableInfo &info, ClientContext &context) {
 	return ErrorData();
 }
 
-static bool HasBufferedReplays(const vector<shared_ptr<DataTable>> &tables) {
+static bool MustBindBeforeCheckpoint(const vector<shared_ptr<DataTable>> &tables) {
 	for (auto &table : tables) {
-		if (table->GetDataTableInfo()->GetIndexes().HasBufferedReplays()) {
+		if (table->GetDataTableInfo()->GetIndexes().MustBindBeforeCheckpoint()) {
 			return true;
 		}
 	}
 	return false;
 }
 
+//! The qualified name of the first unbound index of the table with the storage of an older file, or an empty string
+static string GetIndexWithOldStorage(AttachedDatabase &db, DataTableInfo &info) {
+	for (auto entry : info.GetIndexes().IndexEntries()) {
+		if (entry->HasOldStorage()) {
+			return QualifiedName::FromCatalogSchema(db.GetName(), info.GetSchemaPath(), entry->GetName()).ToString();
+		}
+	}
+	return string();
+}
+
 bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientContext> checkpoint_context,
                                                         bool explicit_checkpoint) {
 	// Explicit checkpoints also bind indexes without buffered replays, so that their tables can be vacuumed.
-	if (!buffered_index_replays && !explicit_checkpoint) {
+	if (!indexes_to_bind_for_checkpoint && !explicit_checkpoint) {
 		return true;
 	}
 	auto tables = GetTablesWithUnboundIndexes(db);
 	if (tables.empty()) {
-		buffered_index_replays = false;
+		indexes_to_bind_for_checkpoint = false;
 		return true;
 	}
 
 	// Shutdown and DETACH do not bind.
 	if (!checkpoint_context) {
-		buffered_index_replays = HasBufferedReplays(tables);
-		return !buffered_index_replays;
+		indexes_to_bind_for_checkpoint = MustBindBeforeCheckpoint(tables);
+		return !indexes_to_bind_for_checkpoint;
 	}
 
 	auto checkpoint_sleep_ms = Settings::Get<DebugCheckpointSleepMsSetting>(db.GetDatabase());
@@ -1423,20 +1441,26 @@ bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientConte
 	auto &transaction = checkpoint_context->transaction;
 	transaction.BeginTransaction();
 	transaction.SetReadOnly();
+	// a database that is still being attached cannot be found by its name yet
+	auto attached_db = db.shared_from_this();
+	MetaTransaction::Get(*checkpoint_context).UseDatabase(attached_db);
 
 	// Indexes with buffered replays must be bound, otherwise the checkpoint would lose these operations.
+	// So must indexes with the storage of an older file, otherwise the checkpoint would lose their data.
 	ErrorData failure;
 	string failed_table;
+	string failed_index;
 	for (auto &table : tables) {
 		auto &info = *table->GetDataTableInfo();
-		if (!explicit_checkpoint && !info.GetIndexes().HasBufferedReplays()) {
+		if (!explicit_checkpoint && !info.GetIndexes().MustBindBeforeCheckpoint()) {
 			continue;
 		}
 		auto error = TryBindIndexes(info, *checkpoint_context);
-		// A failed bind only matters if it leaves buffered replays behind.
-		if (error.HasError() && info.GetIndexes().HasBufferedReplays()) {
+		// A failed bind only matters if it leaves buffered replays or old storage behind.
+		if (error.HasError() && info.GetIndexes().MustBindBeforeCheckpoint()) {
 			failure = std::move(error);
 			failed_table = info.GetTableName().GetIdentifierName();
+			failed_index = GetIndexWithOldStorage(db, info);
 			break;
 		}
 	}
@@ -1446,6 +1470,11 @@ bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientConte
 	if (failure.HasError()) {
 		auto message = StringUtil::Format("an index on table \"%s\" has buffered operations and cannot be bound: %s",
 		                                  failed_table, failure.RawMessage());
+		if (!failed_index.empty()) {
+			message = StringUtil::Format("index %s is stored in the format of an older version and cannot be bound, "
+			                             "DROP INDEX %s to checkpoint without it: %s",
+			                             failed_index, failed_index, failure.RawMessage());
+		}
 		if (explicit_checkpoint) {
 			throw Exception(failure.Type(), "Cannot CHECKPOINT: " + message);
 		}
@@ -1454,7 +1483,7 @@ bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientConte
 		                   db.GetName(), message);
 		return false;
 	}
-	buffered_index_replays = false;
+	indexes_to_bind_for_checkpoint = false;
 	return true;
 }
 

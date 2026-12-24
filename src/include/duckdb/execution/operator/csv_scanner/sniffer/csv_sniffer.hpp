@@ -141,10 +141,13 @@ private:
 	//! ------------------------------------------------------//
 	//! First phase of auto detection: detect CSV dialect (i.e. delimiter, quote rules, etc)
 	void DetectDialect();
+	//! Finds the candidates with the first line break of the file, or with use_record_line_break among the dialects
+	//! whose first record ends with another one, because the first line break of the file is a part of a quoted value
+	void FindDialectCandidates(const DialectCandidates &dialect_candidates, bool use_record_line_break);
 	//! Functions called in the main DetectDialect(); function
 	//! 1. Generates the search space candidates for the state machines
 	void GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountScanner>> &column_count_scanners,
-	                                     const DialectCandidates &dialect_candidates);
+	                                     const DialectCandidates &dialect_candidates, bool use_record_line_break);
 
 	//! 2. Analyzes if a dialect candidate is a good candidate to be considered, if so, it adds it to the candidates
 	void AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner>, CandidateStats &stats,

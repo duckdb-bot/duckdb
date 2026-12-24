@@ -489,7 +489,7 @@ void CSVSniffer::DetectTypes() {
 			auto &col_type_candidates = info_sql_types_candidates[col];
 			// check the number of varchar columns
 			const auto &col_type = col_type_candidates.back();
-			if (col_type == LogicalType::VARCHAR) {
+			if (col_type.id() == LogicalTypeId::VARCHAR) {
 				varchar_cols++;
 			}
 		}

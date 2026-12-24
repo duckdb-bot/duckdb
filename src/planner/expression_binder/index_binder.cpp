@@ -40,11 +40,7 @@ namespace {
 //! version, since the stored keys keep their types.
 StorageVersion IndexKeyStorageVersion(AttachedDatabase &db, optional_ptr<const IndexStorageInfo> storage_info) {
 	if (storage_info && storage_info->IsValid()) {
-		auto entry = storage_info->options.find("storage_version");
-		if (entry == storage_info->options.end()) {
-			return StorageVersion::INVALID;
-		}
-		return static_cast<StorageVersion>(entry->second.GetValue<uint64_t>());
+		return storage_info->GetStorageVersion();
 	}
 	return db.GetStorageManager().GetStorageVersion();
 }

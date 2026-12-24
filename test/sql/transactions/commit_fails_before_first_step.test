@@ -1,0 +1,147 @@
+# name: test/sql/transactions/commit_fails_before_first_step.test
+# description: A COMMIT that fails before its first commit step rolls the transaction back
+# group: [transactions]
+
+require no_alternative_verify
+
+require skip_reload
+
+require no_force_storage
+
+require block_size 262144
+
+require vector_size 2048
+
+load {TEST_DIR}/commit_fails_before_first_step.db
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE s AS SELECT range AS i FROM range(2000000);
+
+statement ok
+CREATE TABLE small AS SELECT 1 AS v;
+
+statement ok
+CHECKPOINT;
+
+statement ok
+BEGIN;
+
+# an update keeps checkpoints out until its transaction has ended
+statement ok
+UPDATE small SET v = v + 1;
+
+statement ok
+DELETE FROM s WHERE i % 2 = 0;
+
+# the commit reads the undo buffer first, and this limit leaves no room for one more block of it
+statement ok
+SET memory_limit = '400KB';
+
+statement error
+COMMIT;
+----
+failed to pin block
+
+statement ok
+SET memory_limit = '1GB';
+
+# the transaction is rolled back, so its rows have their old state and the next transaction can change them
+query II
+SELECT count(*), (SELECT v FROM small) FROM s;
+----
+2000000	1
+
+# a later commit gives the checkpoint at shutdown something to write
+statement ok
+CREATE TABLE other AS SELECT 42 AS x;
+
+restart
+
+# global settings survive a restart in the test runner
+statement ok
+RESET memory_limit;
+
+# the file has the new table and not the update that was rolled back
+query III
+SELECT count(*), (SELECT v FROM small), (SELECT x FROM other) FROM s;
+----
+2000000	1	42
+
+# a commit that fails the same way leaves no transaction behind in its session
+statement ok
+BEGIN;
+
+statement ok
+UPDATE small SET v = v + 1;
+
+statement ok
+DELETE FROM s WHERE i % 2 = 0;
+
+statement ok
+SET memory_limit = '400KB';
+
+statement error
+COMMIT;
+----
+failed to pin block
+
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+UPDATE small SET v = v + 10;
+
+statement ok
+DELETE FROM s WHERE i = 0;
+
+statement ok
+CHECKPOINT;
+
+query II
+SELECT count(*), (SELECT v FROM small) FROM s;
+----
+1999999	11
+
+restart
+
+# global settings survive a restart in the test runner
+statement ok
+RESET memory_limit;
+
+query II
+SELECT count(*), (SELECT v FROM small) FROM s;
+----
+1999999	11
+
+# a commit whose rollback does not fit in the limit either is fatal, and the file keeps the committed rows
+statement ok
+BEGIN;
+
+statement ok
+UPDATE s SET i = i + 1;
+
+statement ok
+SET memory_limit = '400KB';
+
+statement error
+COMMIT;
+----
+Failed to rollback transaction
+
+statement error
+SELECT count(*) FROM s;
+----
+<REGEX>:.*invalidated.*
+
+restart
+
+statement ok
+RESET memory_limit;
+
+query II
+SELECT count(*), sum(i) FROM s;
+----
+1999999	1999999000000

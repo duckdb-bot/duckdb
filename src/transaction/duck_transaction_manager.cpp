@@ -422,9 +422,75 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// The commit is no work of the query that issued it, so its task executors stay off that query's driver
 	Executor::TaskScope no_query_task(nullptr);
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	CommitScope scope;
+	try {
+		return CommitTransactionInternal(context, transaction, scope);
+	} catch (...) {
+		if (scope.removed) {
+			throw;
+		}
+		// the rollback and the sync below run outside the transaction lock, as they do in a commit that does not throw
+		if (scope.transaction_guard.owns_lock()) {
+			scope.transaction_guard.unlock();
+		}
+		ErrorData rollback_error;
+		// a rollback that threw partway has reverted some entries already and must not run again
+		bool rollback_threw = scope.rollback_started && !scope.finished;
+		if (rollback_threw) {
+			scope.finished = true;
+		}
+		if (!scope.finished) {
+			// a step before the commit threw, so the transaction is neither committed nor rolled back
+			transaction.commit_id = 0;
+			try {
+				rollback_error = transaction.Rollback();
+			} catch (...) {
+				// the rollback failed and could not build its error
+				rollback_threw = true;
+			}
+		} else if (transaction.wal_sync_offset != 0) {
+			// a published commit becomes durable before it leaves the active transactions
+			try {
+				db.GetStorageManager().GetWAL()->SyncUpTo(transaction.wal_sync_offset);
+			} catch (std::exception &ex) {
+				db.Invalidate("syncing the WAL after a commit failed", ErrorData(ex).RawMessage());
+			}
+		}
+		// the transaction has ended, so it leaves the active transactions
+		scope.transaction_guard = unique_lock<mutex>(transaction_lock);
+		try {
+			QueueCleanup(RemoveTransaction(transaction, transaction.ChangesMade()));
+		} catch (...) {
+			throw FatalException("Failed to end the transaction of a failed commit. Cannot continue operation.");
+		}
+		bool notify_others = !HasUnsyncedCommits();
+		scope.transaction_guard.unlock();
+		// the commit lock orders the revert of appended rows against checkpoints, the cleanup runs without it
+		if (scope.commit_guard.owns_lock()) {
+			scope.commit_guard.unlock();
+		}
+		if (notify_others) {
+			durability_cv.notify_all();
+		}
+		CleanupTransactions();
+		DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
+		if (rollback_threw) {
+			throw FatalException("Failed to rollback transaction. Cannot continue operation.");
+		}
+		if (rollback_error.HasError()) {
+			throw FatalException("Failed to rollback transaction. Cannot continue operation.\nError: %s",
+			                     rollback_error.Message());
+		}
+		throw;
+	}
+}
+
+ErrorData DuckTransactionManager::CommitTransactionInternal(ClientContext &context, DuckTransaction &transaction,
+                                                            CommitScope &scope) {
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
 	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db);
-	unique_lock<mutex> t_lock(transaction_lock);
+	auto &t_lock = scope.transaction_guard;
+	t_lock = unique_lock<mutex>(transaction_lock);
 	if (!db.IsSystem() && !db.IsTemporary()) {
 		if (transaction.ChangesMade()) {
 			if (transaction.IsReadOnly()) {
@@ -439,7 +505,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	auto undo_properties = transaction.GetUndoProperties();
 	auto checkpoint_decision = CanCheckpoint(transaction, lock, undo_properties);
 	// orders this commit's append and commit or revert against checkpoints; read-only transactions commit without it
-	unique_lock<mutex> held_commit_lock;
+	auto &held_commit_lock = scope.commit_guard;
 	unique_ptr<StorageCommitState> commit_state;
 	optional_ptr<WriteAheadLog> commit_wal;
 	bool skip_wal_write_due_to_checkpoint = false;
@@ -518,6 +584,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			info.active_transactions = ActiveTransactionState::NO_OTHER_TRANSACTIONS;
 		}
 		error = transaction.Commit(db, info, std::move(commit_state));
+		scope.finished = !error.HasError();
 	}
 
 	if (error.HasError()) {
@@ -533,7 +600,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 
 		// Roll back outside transaction_lock. If acquired, held_commit_lock still serializes storage/index reverts.
 		t_lock.unlock();
+		scope.rollback_started = true;
 		auto rollback_error = transaction.Rollback();
+		scope.finished = true;
 		if (rollback_error.HasError()) {
 			throw FatalException(
 			    "Failed to rollback transaction. Cannot continue operation.\nOriginal Error: %s\nRollback Error: %s",
@@ -576,7 +645,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	if (!commit_wal) {
 		// Remove the transaction from the list of active transactions and gather cleanup information.
 		// A commit that needs a WAL sync stays active until the sync below has completed.
-		QueueCleanup(RemoveTransaction(transaction, store_transaction));
+		auto cleanup_info = RemoveTransaction(transaction, store_transaction);
+		scope.removed = true;
+		QueueCleanup(std::move(cleanup_info));
 	}
 
 	// We do not need to hold the transaction lock during cleanup of transactions,
@@ -616,7 +687,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 				}
 			}
 		}
-		QueueCleanup(RemoveTransaction(transaction, store_transaction));
+		auto cleanup_info = RemoveTransaction(transaction, store_transaction);
+		scope.removed = true;
+		QueueCleanup(std::move(cleanup_info));
 		bool notify_others = !HasUnsyncedCommits();
 		t_lock.unlock();
 		if (notify_others) {

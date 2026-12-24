@@ -73,6 +73,10 @@ FileCompressionType CompressedStreamFileHandle::GetFileCompressionType() {
 	return compression;
 }
 
+bool CompressedStreamFileHandle::IsPipe(Context &context_p) {
+	return child_handle && child_handle->IsPipe(context_p);
+}
+
 void CompressedStreamFileHandle::ResetRead() {
 	D_ASSERT(!write);
 	decompressor->StartStream();

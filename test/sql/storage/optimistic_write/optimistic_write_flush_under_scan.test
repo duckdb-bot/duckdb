@@ -1,0 +1,173 @@
+# name: test/sql/storage/optimistic_write/optimistic_write_flush_under_scan.test
+# description: A self-referencing INSERT does not flush partial blocks of the optimistic writer that its scan of the transaction-local rows still reads
+# group: [optimistic_write]
+
+require skip_reload
+
+load {TEST_DIR}/optimistic_write_flush_under_scan.db
+
+# one thread, so the scan and the append share the pipeline
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE test (a INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO test SELECT CASE WHEN i % 2 = 0 THEN NULL ELSE i END FROM range(1000000) t(i);
+
+statement ok
+INSERT INTO test SELECT * FROM test;
+
+query III
+SELECT count(*), count(a), sum(a) FROM test;
+----
+2000000	1000000	500000000000
+
+statement ok
+COMMIT;
+
+query III
+SELECT count(*), count(a), sum(a) FROM test;
+----
+2000000	1000000	500000000000
+
+restart
+
+query III
+SELECT count(*), count(a), sum(a) FROM test;
+----
+2000000	1000000	500000000000
+
+# RETURNING takes the serial path with several threads too
+statement ok
+SET threads = 4;
+
+statement ok
+CREATE TABLE test2 (a INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO test2 SELECT i % 2 FROM range(1000000) t(i);
+
+statement ok
+INSERT INTO test2 SELECT * FROM test2 RETURNING NULL;
+
+query II
+SELECT count(*), sum(a) FROM test2;
+----
+2000000	1000000
+
+statement ok
+COMMIT;
+
+restart
+
+query II
+SELECT count(*), sum(a) FROM test2;
+----
+2000000	1000000
+
+# with the insertion order preserved, several threads take the batch insert, whose threads finish while others scan
+statement ok
+SET threads = 16;
+
+statement ok
+SET preserve_insertion_order = true;
+
+statement ok
+CREATE TABLE test3 (a INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO test3 SELECT i % 2 FROM range(5000000) t(i);
+
+statement ok
+INSERT INTO test3 SELECT * FROM test3;
+
+query III
+SELECT count(*), count(a), sum(a) FROM test3;
+----
+10000000	10000000	5000000
+
+statement ok
+COMMIT;
+
+query III
+SELECT count(*), count(a), sum(a) FROM test3;
+----
+10000000	10000000	5000000
+
+# the copy follows the original rows in their order
+query I
+SELECT count(*) FROM test3 WHERE a <> rowid % 2;
+----
+0
+
+restart
+
+query III
+SELECT count(*), count(a), sum(a) FROM test3;
+----
+10000000	10000000	5000000
+
+query I
+SELECT count(*) FROM test3 WHERE a <> rowid % 2;
+----
+0
+
+# with the default block size each row group has a small second segment in a partial block, which a scan only pins late
+statement ok
+SET threads = 8;
+
+statement ok
+SET preserve_insertion_order = true;
+
+statement ok
+CREATE TABLE test4 (a BIGINT);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO test4 SELECT (i * 7919) % 2000000 FROM range(4546560) t(i);
+
+statement ok
+INSERT INTO test4 SELECT * FROM test4;
+
+query III
+SELECT count(*), count(a), sum(a) FROM test4;
+----
+9093120	9093120	9093026069760
+
+statement ok
+COMMIT;
+
+query III
+SELECT count(*), count(a), sum(a) FROM test4;
+----
+9093120	9093120	9093026069760
+
+query I
+SELECT count(*) FROM test4 WHERE a <> ((rowid % 4546560) * 7919) % 2000000;
+----
+0
+
+restart
+
+query III
+SELECT count(*), count(a), sum(a) FROM test4;
+----
+9093120	9093120	9093026069760
+
+query I
+SELECT count(*) FROM test4 WHERE a <> ((rowid % 4546560) * 7919) % 2000000;
+----
+0

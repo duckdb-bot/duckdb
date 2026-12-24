@@ -1,0 +1,165 @@
+# name: test/sql/pivot/pivot_in_names_in_macros.test
+# description: A bare name in a PIVOT IN entry is a value in a macro as outside, also in a tuple with a constant
+# group: [pivot]
+
+statement ok
+CREATE TABLE t4 AS SELECT 'a' AS k, 1 AS n, 42 AS v;
+
+statement ok
+CREATE TABLE t5 AS SELECT 'a' AS k, 42 AS v;
+
+statement ok
+CREATE TABLE t6 AS SELECT 'a' AS k, 'b' AS k2, 42 AS v;
+
+# outside a macro the name a in the tuple is the value 'a'
+query I
+SELECT a_1 FROM t4 PIVOT (sum(v) FOR (k, n) IN ((a, 1)));
+----
+42
+
+# a parameter of the same name does not take its place
+statement ok
+CREATE MACRO in_list(a) AS (SELECT * FROM t4 PIVOT (sum(v) FOR (k, n) IN ((a, 1))));
+
+query II
+SELECT in_list('ignored'), in_list('a');
+----
+42	42
+
+statement ok
+CREATE MACRO in_list_table(a) AS TABLE SELECT * FROM t4 PIVOT (sum(v) FOR (k, n) IN ((a, 1)));
+
+query I
+SELECT a_1 FROM in_list_table('ignored');
+----
+42
+
+# as for an entry that is a single name or a tuple of names
+statement ok
+CREATE MACRO single_name(a) AS (SELECT * FROM t5 PIVOT (sum(v) FOR k IN (a)));
+
+statement ok
+CREATE MACRO names_only(a) AS (SELECT * FROM t6 PIVOT (sum(v) FOR (k, k2) IN ((a, b))));
+
+query II
+SELECT single_name('ignored'), names_only('ignored');
+----
+42	42
+
+# an expression next to the name in a tuple takes its parameter (temporary, older storage versions cannot store it)
+statement ok
+CREATE TEMP MACRO name_and_expression(tbl, a, b) AS TABLE
+	SELECT * FROM query_table(tbl) PIVOT (sum(v) FOR (k, n) IN ((a, b + 0)));
+
+query I
+SELECT a_1 FROM name_and_expression('t4', 'ignored', 1);
+----
+42
+
+query I
+SELECT a_2 FROM name_and_expression('t4', 'ignored', 2);
+----
+NULL
+
+# an expression over a name is not a value and is refused as before
+statement error
+CREATE MACRO in_expression(a) AS (SELECT * FROM t4 PIVOT (sum(v) FOR (k, n) IN ((lower(a), 1))));
+----
+<REGEX>:Binder Error.*PIVOT IN list cannot contain column names.*
+
+# the expression that is pivoted on takes the parameter
+statement ok
+CREATE MACRO on_expression(a) AS (SELECT * FROM t4 PIVOT (sum(v) FOR (k || a, n) IN ((ax, 1))));
+
+query II
+SELECT on_expression('x'), on_expression('y');
+----
+42	NULL
+
+# a qualified name in a tuple is refused as before
+statement error
+SELECT * FROM t4 PIVOT (sum(v) FOR (k, n) IN ((t4.k, 1)));
+----
+<REGEX>:Parser Error.*PIVOT IN list cannot contain qualified column references.*
+
+# the macro means the same before and after it is read from a file below storage version v1.5.0
+statement ok
+ATTACH '{TEST_DIR}/pivot_in_names_old_storage.db' AS old_storage (STORAGE_VERSION 'v1.4.0');
+
+statement ok
+CREATE TABLE old_storage.t4 AS SELECT 'a' AS k, 1 AS n, 42 AS v;
+
+statement ok
+CREATE MACRO old_storage.main.in_list(a) AS (
+	SELECT * FROM old_storage.t4 PIVOT (sum(v) FOR (k, n) IN ((a, 1))));
+
+query I
+SELECT old_storage.main.in_list('ignored');
+----
+42
+
+statement ok
+DETACH old_storage;
+
+statement ok
+ATTACH '{TEST_DIR}/pivot_in_names_old_storage.db' AS old_storage;
+
+query I
+SELECT old_storage.main.in_list('ignored');
+----
+42
+
+# and a macro that is stored with its tuple
+statement ok
+ATTACH '{TEST_DIR}/pivot_in_names_storage.db' AS new_storage;
+
+statement ok
+CREATE TABLE new_storage.t4 AS SELECT 'a' AS k, 1 AS n, 42 AS v;
+
+statement ok
+CREATE MACRO new_storage.main.in_list(a) AS (
+	SELECT * FROM new_storage.t4 PIVOT (sum(v) FOR (k, n) IN ((a, 1))));
+
+statement ok
+CREATE MACRO new_storage.main.in_list_table(a) AS TABLE
+	SELECT * FROM new_storage.t4 PIVOT (sum(v) FOR (k, n) IN ((a, 1)));
+
+statement ok
+DETACH new_storage;
+
+statement ok
+ATTACH '{TEST_DIR}/pivot_in_names_storage.db' AS new_storage;
+
+query I
+SELECT new_storage.main.in_list('ignored');
+----
+42
+
+query I
+SELECT a_1 FROM new_storage.main.in_list_table('ignored');
+----
+42
+
+statement ok
+DETACH new_storage;
+
+# a filter on the tuple is still part of the stored query
+statement ok
+ATTACH '{TEST_DIR}/pivot_in_names_v2_storage.db' AS v2_storage (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE v2_storage.t4 AS SELECT 'a' AS k, 1 AS n, 42 AS v;
+
+statement error
+CREATE VIEW v2_storage.main.filter_limit AS
+SELECT * FROM v2_storage.t4 PIVOT (
+	sum(v) FOR (k, n) IN ("row"(a, 1) FILTER (WHERE (SELECT true FROM range(1) LIMIT 1 BY range))));
+----
+<REGEX>:.*LIMIT BY clauses in stored queries are not supported in storage versions prior to v2.1.0.*
+
+statement error
+CREATE VIEW v2_storage.main.order_limit AS
+SELECT * FROM v2_storage.t4 PIVOT (
+	sum(v) FOR (k, n) IN ("row"(a, 1 ORDER BY (SELECT true FROM range(1) LIMIT 1 BY range))));
+----
+<REGEX>:.*LIMIT BY clauses in stored queries are not supported in storage versions prior to v2.1.0.*

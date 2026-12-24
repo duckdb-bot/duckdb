@@ -94,7 +94,34 @@ struct QueryExpressionIterator {
 
 	void Visit(TableRef &ref);
 	void Visit(QueryNode &node);
+	void VisitPivotEntry(unique_ptr<ParsedExpression> &expr);
 };
+
+//! A bare name in a PIVOT IN entry is a value and not a column, also inside a tuple, so it is not visited
+void QueryExpressionIterator::VisitPivotEntry(unique_ptr<ParsedExpression> &expr) {
+	if (expr->GetExpressionType() == ExpressionType::COLUMN_REF && !expr->Cast<ColumnRefExpression>().IsQualified()) {
+		return;
+	}
+	if (expr->GetExpressionType() == ExpressionType::FUNCTION) {
+		auto &function = expr->Cast<FunctionExpression>();
+		if (function.FunctionName() == "row") {
+			// only the arguments of the tuple are values, a filter and an ordering are visited as usual
+			if (function.FilterMutable()) {
+				expr_callback(function.FilterMutable());
+			}
+			if (function.OrderByMutable()) {
+				for (auto &order : function.OrderByMutable()->orders) {
+					expr_callback(order.expression);
+				}
+			}
+			for (auto &child : function.GetArgumentsMutable()) {
+				VisitPivotEntry(child.GetExpressionMutable());
+			}
+			return;
+		}
+	}
+	expr_callback(expr);
+}
 
 void QueryExpressionIterator::Visit(TableRef &ref) {
 	switch (ref.type) {
@@ -133,7 +160,12 @@ void QueryExpressionIterator::Visit(TableRef &ref) {
 				expr_callback(expr);
 			}
 			for (auto &entry : pivot.entries) {
-				if (entry.expr) {
+				if (!entry.expr) {
+					continue;
+				}
+				if (pivot.unpivot_names.empty()) {
+					VisitPivotEntry(entry.expr);
+				} else {
 					expr_callback(entry.expr);
 				}
 			}

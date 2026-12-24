@@ -73,7 +73,7 @@ statement ok
 CREATE OR REPLACE TEMP TABLE long_loaded AS SELECT * FROM long_states WITH NO DATA;
 
 statement ok
-COPY long_loaded FROM '{TEST_DIR}/unquoted_string_states.csv' (FORMAT csv, header false, escape '\', strict_mode false, buffer_size 100, parallel {parallel});
+COPY long_loaded FROM '{TEST_DIR}/unquoted_string_states.csv' (FORMAT csv, header false, escape '\', escape_mode 'anywhere', buffer_size 100, parallel {parallel});
 
 query I
 SELECT count(*) FROM long_states JOIN long_loaded USING (g) WHERE finalize(long_states.max_s) = finalize(long_loaded.max_s);

@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -53,6 +54,12 @@ public:
 
 	bool FileExists(Context &context, const string &path) override {
 		return LocalFileSystem::FileExists(context, MapPath(path));
+	}
+
+	optional<FileMetadata> GetStatsIfExists(Context &context, const OpenFileInfo &file) override {
+		auto mapped_file = file;
+		mapped_file.path = MapPath(file.path);
+		return LocalFileSystem::GetStatsIfExists(context, mapped_file);
 	}
 
 	vector<OpenFileInfo> Glob(Context &context, const string &path) override {

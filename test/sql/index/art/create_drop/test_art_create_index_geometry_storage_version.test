@@ -1,0 +1,444 @@
+# name: test/sql/index/art/create_drop/test_art_create_index_geometry_storage_version.test
+# description: An index built over existing GEOMETRY rows holds every row at every storage version
+# group: [create_drop]
+
+# Below storage version v1.5.0 an index stores a GEOMETRY key in the form of the former spatial extension.
+# Those keys do not have the order of the values, so the index is not built from sorted values there
+foreach version v1.0.0 v1.2.0 v1.4.0 v1.5.0 v2.1.0
+
+statement ok
+ATTACH '{TEST_DIR}/create_index_geometry_{version}.db' AS geo (STORAGE_VERSION '{version}')
+
+# more rows than one vector holds
+statement ok
+CREATE TABLE geo.lines AS SELECT i::INTEGER AS i, ('LINESTRING(' || (i * 0.37) || ' ' || (i % 1000) || ', ' || (i + 1) || ' 5)')::GEOMETRY AS q FROM range(5000) r(i)
+
+statement ok
+CREATE INDEX idx_lines ON geo.lines (q)
+
+query I
+SELECT i FROM geo.lines WHERE q = 'LINESTRING(0 0, 1 5)'::GEOMETRY
+----
+0
+
+query I
+SELECT i FROM geo.lines WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+77
+
+query I
+SELECT i FROM geo.lines WHERE q = 'LINESTRING(1849.63 999, 5000 5)'::GEOMETRY
+----
+4999
+
+query I
+SELECT count(*) FROM geo.lines WHERE q = 'LINESTRING(28.49 78, 78 5)'::GEOMETRY
+----
+0
+
+# a delete has to find the key of each of its rows in the index
+statement ok
+DELETE FROM geo.lines WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+
+query I
+SELECT count(*) FROM geo.lines
+----
+4999
+
+statement ok
+DELETE FROM geo.lines WHERE i % 2 = 0
+
+query I
+SELECT count(*) FROM geo.lines WHERE q = 'LINESTRING(0 0, 1 5)'::GEOMETRY
+----
+0
+
+query I
+SELECT count(*) FROM geo.lines WHERE q = 'LINESTRING(28.86 78, 79 5)'::GEOMETRY
+----
+0
+
+query I
+SELECT i FROM geo.lines WHERE q = 'LINESTRING(29.23 79, 80 5)'::GEOMETRY
+----
+79
+
+statement ok
+UPDATE geo.lines SET q = 'LINESTRING(1 1, 2 2)' WHERE i = 79
+
+query I
+SELECT i FROM geo.lines WHERE q = 'LINESTRING(1 1, 2 2)'::GEOMETRY
+----
+79
+
+statement ok
+DELETE FROM geo.lines
+
+query I
+SELECT count(*) FROM geo.lines WHERE q = 'LINESTRING(1849.63 999, 5000 5)'::GEOMETRY
+----
+0
+
+# other kinds of values, empty values and NULL
+statement ok
+CREATE TABLE geo.kinds (i INTEGER, q GEOMETRY)
+
+statement ok
+INSERT INTO geo.kinds SELECT i, CASE i % 7 WHEN 0 THEN 'POINT(' || i || ' ' || (i * 0.5) || ')' WHEN 1 THEN 'LINESTRING(' || (i * 0.37) || ' 1, 2 ' || i || ')' WHEN 2 THEN 'POLYGON((0 0, ' || i || ' 0, ' || i || ' ' || (i * 0.25) || ', 0 0))' WHEN 3 THEN 'MULTIPOINT(' || i || ' 1, 2 ' || (i * 0.75) || ')' WHEN 4 THEN 'MULTILINESTRING((0 0, ' || i || ' 1), (2 2, 3 ' || (i * 0.5) || '))' WHEN 5 THEN 'GEOMETRYCOLLECTION(POINT(' || i || ' 1), LINESTRING(0 0, ' || i || ' 3))' ELSE NULL END FROM range(3500) r(i)
+
+statement ok
+INSERT INTO geo.kinds VALUES (-1, 'POINT EMPTY'), (-2, 'LINESTRING EMPTY'), (-3, 'POINT Z (1 2 3)'), (-4, 'GEOMETRYCOLLECTION EMPTY')
+
+statement ok
+CREATE INDEX idx_kinds ON geo.kinds (q)
+
+query I
+SELECT i FROM geo.kinds WHERE q = 'POINT(7 3.5)'::GEOMETRY
+----
+7
+
+query I
+SELECT i FROM geo.kinds WHERE q = 'LINESTRING(2.96 1, 2 8)'::GEOMETRY
+----
+8
+
+query I
+SELECT i FROM geo.kinds WHERE q = 'POLYGON((0 0, 9 0, 9 2.25, 0 0))'::GEOMETRY
+----
+9
+
+query I
+SELECT i FROM geo.kinds WHERE q = 'MULTIPOINT(10 1, 2 7.5)'::GEOMETRY
+----
+10
+
+query I
+SELECT i FROM geo.kinds WHERE q = 'MULTILINESTRING((0 0, 11 1), (2 2, 3 5.5))'::GEOMETRY
+----
+11
+
+query I
+SELECT i FROM geo.kinds WHERE q = 'GEOMETRYCOLLECTION(POINT(12 1), LINESTRING(0 0, 12 3))'::GEOMETRY
+----
+12
+
+query I
+SELECT i FROM geo.kinds WHERE q = 'POINT EMPTY'::GEOMETRY
+----
+-1
+
+query I
+SELECT i FROM geo.kinds WHERE q = 'LINESTRING EMPTY'::GEOMETRY
+----
+-2
+
+query I
+SELECT i FROM geo.kinds WHERE q = 'POINT Z (1 2 3)'::GEOMETRY
+----
+-3
+
+query I
+SELECT i FROM geo.kinds WHERE q = 'GEOMETRYCOLLECTION EMPTY'::GEOMETRY
+----
+-4
+
+statement ok
+DELETE FROM geo.kinds WHERE i % 2 = 1
+
+query I
+SELECT i FROM geo.kinds WHERE q = 'MULTIPOINT(10 1, 2 7.5)'::GEOMETRY
+----
+10
+
+statement ok
+DELETE FROM geo.kinds
+
+# a unique index refuses duplicates among the existing rows and of a later row
+statement ok
+CREATE TABLE geo.u AS SELECT i::INTEGER AS i, ('LINESTRING(' || (i * 0.37) || ' ' || (i % 1000) || ', ' || (i + 1) || ' 5)')::GEOMETRY AS q FROM range(3000) r(i)
+
+statement ok
+INSERT INTO geo.u VALUES (-1, 'LINESTRING(28.49 77, 78 5)')
+
+statement error
+CREATE UNIQUE INDEX idx_u ON geo.u (q)
+----
+<REGEX>:Constraint Error.*Data contains duplicates on indexed column.*
+
+statement ok
+DELETE FROM geo.u WHERE i = -1
+
+statement ok
+CREATE UNIQUE INDEX idx_u ON geo.u (q)
+
+statement error
+INSERT INTO geo.u VALUES (-1, 'LINESTRING(28.49 77, 78 5)')
+----
+<REGEX>:.*uplicate key.*LINESTRING \(28.49 77, 78 5\).*
+
+query I
+SELECT i FROM geo.u WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+77
+
+# a primary key that is added to a table with rows
+statement ok
+CREATE TABLE geo.pk AS SELECT i::INTEGER AS i, ('LINESTRING(' || (i * 0.37) || ' ' || (i % 1000) || ', ' || (i + 1) || ' 5)')::GEOMETRY AS q FROM range(3000) r(i)
+
+statement ok
+ALTER TABLE geo.pk ADD PRIMARY KEY (q)
+
+statement error
+INSERT INTO geo.pk VALUES (-1, 'LINESTRING(28.49 77, 78 5)')
+----
+<REGEX>:.*uplicate key.*LINESTRING \(28.49 77, 78 5\).*
+
+query I
+SELECT i FROM geo.pk WHERE q = 'LINESTRING(1109.63 999, 3000 5)'::GEOMETRY
+----
+2999
+
+statement ok
+DELETE FROM geo.pk WHERE i < 1500
+
+# indexes of two columns, an index over an expression and an index created in a transaction
+statement ok
+CREATE TABLE geo.more AS SELECT i::INTEGER AS i, ('LINESTRING(' || (i * 0.37) || ' ' || (i % 1000) || ', ' || (i + 1) || ' 5)')::GEOMETRY AS q FROM range(3000) r(i)
+
+statement ok
+CREATE INDEX idx_more_qi ON geo.more (q, i)
+
+statement ok
+CREATE INDEX idx_more_iq ON geo.more (i, q)
+
+# the first column of this key has many rows per value, so the order of its keys depends on the GEOMETRY column
+statement ok
+CREATE INDEX idx_more_group_q ON geo.more ((i % 7), q)
+
+statement ok
+CREATE INDEX idx_more_expr ON geo.more ((coalesce(q, 'POINT(0 0)'::GEOMETRY)))
+
+statement ok
+BEGIN
+
+statement ok
+CREATE INDEX idx_more_q ON geo.more (q)
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM geo.more WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+77
+
+statement ok
+DELETE FROM geo.more WHERE i % 3 = 0
+
+statement ok
+UPDATE geo.more SET q = 'LINESTRING(5 5, 6 6)' WHERE i = 77
+
+query I
+SELECT i FROM geo.more WHERE q = 'LINESTRING(5 5, 6 6)'::GEOMETRY
+----
+77
+
+# a unique constraint that is added to a table with rows and NULLs, which a primary key refuses
+statement ok
+CREATE TABLE geo.au AS SELECT i::INTEGER AS i, ('LINESTRING(' || (i * 0.37) || ' ' || (i % 1000) || ', ' || (i + 1) || ' 5)')::GEOMETRY AS q FROM range(3000) r(i)
+
+statement ok
+INSERT INTO geo.au VALUES (-1, NULL), (-2, NULL)
+
+statement error
+ALTER TABLE geo.au ADD PRIMARY KEY (q)
+----
+<REGEX>:Constraint Error.*NOT NULL constraint failed.*
+
+statement ok
+ALTER TABLE geo.au ADD UNIQUE (q)
+
+query I
+SELECT i FROM geo.au WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+77
+
+statement error
+INSERT INTO geo.au VALUES (-3, 'LINESTRING(28.49 77, 78 5)')
+----
+<REGEX>:.*uplicate key.*LINESTRING \(28.49 77, 78 5\).*
+
+statement ok
+INSERT INTO geo.au VALUES (-4, NULL)
+
+query I
+SELECT count(*) FROM geo.au
+----
+3003
+
+# a plain index holds every row of a value that occurs three times
+statement ok
+CREATE TABLE geo.dups AS SELECT i::INTEGER AS i, ('LINESTRING(' || ((i % 2000) * 0.37) || ' ' || (i % 1000) || ', ' || ((i % 2000) + 1) || ' 5)')::GEOMETRY AS q FROM range(6000) r(i)
+
+statement ok
+CREATE INDEX idx_dups ON geo.dups (q)
+
+query III
+SELECT count(*), min(i), max(i) FROM geo.dups WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+3	77	4077
+
+statement ok
+DELETE FROM geo.dups WHERE i = 2077
+
+query III
+SELECT count(*), min(i), max(i) FROM geo.dups WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+2	77	4077
+
+# an index created in a transaction that inserted rows holds the rows of before and the rows of the transaction
+statement ok
+CREATE TABLE geo.txn AS SELECT i::INTEGER AS i, ('LINESTRING(' || (i * 0.37) || ' ' || (i % 1000) || ', ' || (i + 1) || ' 5)')::GEOMETRY AS q FROM range(3000) r(i)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO geo.txn SELECT i::INTEGER AS i, ('LINESTRING(' || (i * 0.37) || ' ' || (i % 1000) || ', ' || (i + 1) || ' 5)')::GEOMETRY AS q FROM range(3000, 6000) r(i)
+
+statement ok
+CREATE INDEX idx_txn ON geo.txn (q)
+
+query I
+SELECT i FROM geo.txn WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+77
+
+query I
+SELECT i FROM geo.txn WHERE q = 'LINESTRING(1480 0, 4001 5)'::GEOMETRY
+----
+4000
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM geo.txn WHERE q = 'LINESTRING(1480 0, 4001 5)'::GEOMETRY
+----
+4000
+
+# the indexes hold their rows after they are read back from the file
+statement ok
+CHECKPOINT geo
+
+statement ok
+DETACH geo
+
+statement ok
+ATTACH '{TEST_DIR}/create_index_geometry_{version}.db' AS geo
+
+query I
+SELECT i FROM geo.u WHERE q = 'LINESTRING(1109.63 999, 3000 5)'::GEOMETRY
+----
+2999
+
+query I
+SELECT i FROM geo.pk WHERE q = 'LINESTRING(1109.63 999, 3000 5)'::GEOMETRY
+----
+2999
+
+query I
+SELECT i FROM geo.more WHERE q = 'LINESTRING(5 5, 6 6)'::GEOMETRY
+----
+77
+
+query I
+SELECT i FROM geo.au WHERE q = 'LINESTRING(1109.63 999, 3000 5)'::GEOMETRY
+----
+2999
+
+query III
+SELECT count(*), min(i), max(i) FROM geo.dups WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+2	77	4077
+
+query I
+SELECT i FROM geo.txn WHERE q = 'LINESTRING(28.49 77, 78 5)'::GEOMETRY
+----
+77
+
+statement error
+INSERT INTO geo.u VALUES (-1, 'LINESTRING(28.49 77, 78 5)')
+----
+<REGEX>:.*uplicate key.*LINESTRING \(28.49 77, 78 5\).*
+
+statement ok
+DELETE FROM geo.u
+
+statement ok
+DELETE FROM geo.pk
+
+statement ok
+DELETE FROM geo.more
+
+statement ok
+DELETE FROM geo.au
+
+statement ok
+DELETE FROM geo.dups
+
+statement ok
+DELETE FROM geo.txn
+
+statement ok
+DETACH geo
+
+endloop
+
+# Only an index with GEOMETRY keys in the older form is built without the sort
+statement ok
+ATTACH '{TEST_DIR}/create_index_geometry_plan_old.db' AS plan_old (STORAGE_VERSION 'v1.4.0')
+
+statement ok
+ATTACH '{TEST_DIR}/create_index_geometry_plan_new.db' AS plan_new (STORAGE_VERSION 'v1.5.0')
+
+statement ok
+CREATE TABLE plan_old.t (i INTEGER, q GEOMETRY, s VARCHAR)
+
+statement ok
+CREATE TABLE plan_new.t (i INTEGER, q GEOMETRY, s VARCHAR)
+
+query II
+EXPLAIN CREATE INDEX idx ON plan_old.t (q)
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+query II
+EXPLAIN CREATE INDEX idx ON plan_old.t (i, q)
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx ON plan_old.t ((coalesce(q, 'POINT(0 0)'::GEOMETRY)))
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+query II
+EXPLAIN CREATE INDEX idx ON plan_old.t (s)
+----
+physical_plan	<REGEX>:.*Order By.*
+
+query II
+EXPLAIN CREATE INDEX idx ON plan_old.t (i, s)
+----
+physical_plan	<REGEX>:.*Order By.*
+
+query II
+EXPLAIN CREATE INDEX idx ON plan_new.t (q)
+----
+physical_plan	<REGEX>:.*Order By.*
+
+query II
+EXPLAIN CREATE INDEX idx ON plan_new.t (i, q)
+----
+physical_plan	<REGEX>:.*Order By.*

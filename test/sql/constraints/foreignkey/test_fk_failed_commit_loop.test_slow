@@ -47,7 +47,7 @@ SELECT (SELECT count(*) FROM c LEFT JOIN p ON (c.pid = p.id) WHERE p.id IS NULL)
 0	1
 
 # the commit of thread 0 fails after it appended all its keys, and its rollback removes the last key at the end
-# the queries of the other threads end at different times, so that some of their inserts start during the rollback
+# the other threads insert again and again meanwhile, so that some of their inserts start during the rollback
 
 statement ok
 CREATE TABLE p2 (id INTEGER PRIMARY KEY);
@@ -83,11 +83,10 @@ COMMIT;
 ----
 Failed to commit
 
-loop j 0 12
+loop j 0 20
 
 onlyif threadid>=1
-statement ok
-SELECT count(*) FROM range(500000 * (1 + ({i} * 7 + {j} * 5 + {threadid} * 3) % 11)) t(r) WHERE r % 3 = 0;
+sleep 10 milliseconds
 
 onlyif threadid>=1
 statement maybe

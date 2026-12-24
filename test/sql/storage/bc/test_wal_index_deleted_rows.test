@@ -1,0 +1,75 @@
+# name: test/sql/storage/bc/test_wal_index_deleted_rows.test
+# description: Logs of older releases in which a transaction deletes rows and creates a unique index: the replayed index has the remaining rows, whether its data in the log still holds the deleted rows or not
+# group: [bc]
+
+# The databases are written with a vector size of 2048.
+require exact_vector_size 2048
+
+# data/storage/wal_index_deleted_rows_v1_4_4.db.gz and its .db.wal.gz were written by DuckDB 1.4.4, and
+# data/storage/wal_index_deleted_rows_v2_0_1.db.gz and its .db.wal.gz by DuckDB 2.0.1. Each database has the tables
+# a and b with the columns k INTEGER PRIMARY KEY and v BIGINT and the rows (i, i) for i from 0 to 99, and was
+# checkpointed with them. Its write-ahead log holds two transactions. The first deletes the rows of a with
+# v % 50 = 0 and then creates the unique index a_v on a(v). The second creates the unique index b_v on b(v) and then
+# deletes the rows of b with v % 50 = 0. The index data that 1.4.4 logged for a_v is without the two rows that its
+# transaction deleted before, the index data of the three other indexes still holds them
+
+unzip data/storage/wal_index_deleted_rows_v1_4_4.db.gz {TEST_DIR}/wal_index_deleted_rows_v1_4_4.db
+
+unzip data/storage/wal_index_deleted_rows_v1_4_4.db.wal.gz {TEST_DIR}/wal_index_deleted_rows_v1_4_4.db.wal
+
+unzip data/storage/wal_index_deleted_rows_v2_0_1.db.gz {TEST_DIR}/wal_index_deleted_rows_v2_0_1.db
+
+unzip data/storage/wal_index_deleted_rows_v2_0_1.db.wal.gz {TEST_DIR}/wal_index_deleted_rows_v2_0_1.db.wal
+
+foreach version v1_4_4 v2_0_1
+
+statement ok
+ATTACH '{TEST_DIR}/wal_index_deleted_rows_{version}.db' AS old
+
+foreach tbl a b
+
+query I
+SELECT count(*) FROM old.{tbl}
+----
+98
+
+statement ok
+INSERT INTO old.{tbl} VALUES (1000, 0)
+
+statement error
+INSERT INTO old.{tbl} VALUES (1001, 1)
+----
+Duplicate key "v: 1" violates unique constraint
+
+endloop
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/wal_index_deleted_rows_{version}.db' AS old
+
+foreach tbl a b
+
+statement ok
+INSERT INTO old.{tbl} VALUES (1002, 50)
+
+statement error
+INSERT INTO old.{tbl} VALUES (1003, 0)
+----
+Duplicate key "v: 0" violates unique constraint
+
+query I
+SELECT count(*) FROM old.{tbl}
+----
+100
+
+endloop
+
+statement ok
+DETACH old
+
+endloop

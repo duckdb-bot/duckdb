@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/execution/index/index_lock.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/settings/storage.hpp"
@@ -16,6 +17,39 @@ constexpr const char *TEST_INDEX_TYPE = "TEST_EXTENSION_INDEX";
 void RegisterTestIndexType(DuckDB &db) {
 	auto index_type = ART::GetARTIndexType();
 	index_type.name = TEST_INDEX_TYPE;
+	DBConfig::GetConfig(*db.instance).GetIndexTypes().RegisterIndexType(index_type);
+}
+
+constexpr const char *DELETE_ONLY_INDEX_TYPE = "DELETE_ONLY_INDEX";
+
+//! Models an index type provided by an extension that implements Delete, but not TryDelete.
+class DeleteOnlyIndex : public ART {
+public:
+	using ART::ART;
+
+	static unique_ptr<BoundIndex> Create(CreateIndexInput &input) {
+		return make_uniq<DeleteOnlyIndex>(input.name, input.constraint_type, input.column_ids, input.table_io_manager,
+		                                  input.unbound_expressions, input.db, nullptr, input.storage_info);
+	}
+
+	idx_t TryDelete(IndexLock &l, DataChunk &entries, Vector &row_ids, optional_ptr<SelectionVector> deleted_sel,
+	                optional_ptr<SelectionVector> non_deleted_sel) override {
+		l.AssertHeld(*this);
+		return BoundIndex::TryDelete(l, entries, row_ids, deleted_sel, non_deleted_sel);
+	}
+	void Delete(IndexLock &l, DataChunk &entries, Vector &row_ids) override {
+		l.AssertHeld(*this);
+		ART::TryDelete(l, entries, row_ids, nullptr, nullptr);
+	}
+	bool SupportsDeltaIndexes() const override {
+		return false;
+	}
+};
+
+void RegisterDeleteOnlyIndexType(DuckDB &db) {
+	auto index_type = ART::GetARTIndexType();
+	index_type.name = DELETE_ONLY_INDEX_TYPE;
+	index_type.create_instance = DeleteOnlyIndex::Create;
 	DBConfig::GetConfig(*db.instance).GetIndexTypes().RegisterIndexType(index_type);
 }
 
@@ -96,6 +130,39 @@ TEST_CASE("Checkpoint buffered replays of an index type that is not loaded", "[s
 		// The unique index kept the rows that were only in the WAL.
 		REQUIRE(con.Query("INSERT INTO ext VALUES (50)")->HasError());
 		REQUIRE_NO_FAIL(con.Query("DELETE FROM ext"));
+	}
+
+	DeleteDatabase(database_path);
+}
+
+TEST_CASE("Replay deletes into an index type without TryDelete", "[storage][wal]") {
+	auto config = GetTestConfig();
+	config->options.checkpoint_wal_size = idx_t(-1);
+	config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
+
+	auto database_path = TestCreatePath("replay_deletes_without_try_delete");
+	DeleteDatabase(database_path);
+
+	{
+		DuckDB db(database_path, config.get());
+		RegisterDeleteOnlyIndexType(db);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE ext AS SELECT i AS k FROM range(100) r(i)"));
+		REQUIRE_NO_FAIL(con.Query("BEGIN"));
+		REQUIRE_NO_FAIL(con.Query("DELETE FROM ext WHERE k < 10"));
+		REQUIRE_NO_FAIL(
+		    con.Query(StringUtil::Format("CREATE UNIQUE INDEX ext_idx ON ext USING %s (k)", DELETE_ONLY_INDEX_TYPE)));
+		REQUIRE_NO_FAIL(con.Query("DELETE FROM ext WHERE k >= 90"));
+		REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	}
+
+	{
+		// The replay buffers the deletes on both sides of the index, and binding the index applies them.
+		DuckDB db(database_path, config.get());
+		RegisterDeleteOnlyIndexType(db);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO ext VALUES (5), (95)"));
+		REQUIRE(con.Query("INSERT INTO ext VALUES (50)")->HasError());
 	}
 
 	DeleteDatabase(database_path);

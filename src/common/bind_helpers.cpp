@@ -5,6 +5,8 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/parser/expression/parameter_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
@@ -186,6 +188,22 @@ vector<BoundOrderByNode> ParseOrderByColumns(Binder &binder, const vector<Value>
 	}
 	const auto order_by_clause = StringUtil::Join(order_by_strings, ", ");
 	auto parsed_orders = Parser(binder.context).ParseOrderList(order_by_clause);
+	if (binder.GetBindingMode() == BindingMode::PREPARE) {
+		// a parameter that only appears inside a string is invisible to the prepared statement and never gets a value
+		for (auto &parsed_order : parsed_orders) {
+			ParsedExpressionIterator::VisitExpression<ParameterExpression>(
+			    *parsed_order.expression, [&](const ParameterExpression &parameter) {
+				    if (!binder.StatementHasParameter(parameter.Identifier())) {
+					    throw BinderException("Prepared statement parameter \"$%s\" only appears inside a string of "
+					                          "the %s option: write the terms in parentheses instead of a string, "
+					                          "so that the statement declares it, "
+					                          "or use getvariable() to read a variable",
+					                          parameter.Identifier().GetIdentifierName(),
+					                          StringUtil::Upper(option_name.GetIdentifierName()));
+				    }
+			    });
+		}
+	}
 
 	// Bind
 	auto &config = DBConfig::GetConfig(binder.context);

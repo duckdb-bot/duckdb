@@ -398,6 +398,17 @@ TEST_CASE("Arrow scan of FIXED_SIZE_LIST(run-end encoded) with NULL rows over va
 	    "SELECT * FROM (VALUES (NULL::TINYINT[2]), ([NULL, NULL]::TINYINT[2]), ([5, 5]::TINYINT[2]))"));
 }
 
+TEST_CASE("Arrow scan of STRUCT(run-end encoded) with NULL rows over values", "[arrow]") {
+	// the child holds 10, NULL and 30, and the first row, over the value 10, is NULL
+	arrow_run_end_encoded_test::RunEndColumn child({1, 2, 3}, {10, 0, 30}, {1});
+	arrow_run_end_encoded_test::FixedSizeListColumn col(child, 1, 3, 0, {0});
+	// a struct with one field has the same buffers as a fixed-size list with one element
+	col.schema.format = "+s";
+	REQUIRE(
+	    arrow_run_end_encoded_test::QueryMatches(col.schema, col.array, "SELECT a IS NULL, a.item FROM arrow_view",
+	                                             "SELECT * FROM (VALUES (true, NULL), (false, NULL), (false, 30))"));
+}
+
 TEST_CASE("Arrow scan of LIST(run-end encoded) with only empty lists", "[arrow]") {
 	arrow_run_end_encoded_test::RunEndColumn child({2}, {7}, {});
 	arrow_run_end_encoded_test::ListColumn col(child, {0, 0, 0});

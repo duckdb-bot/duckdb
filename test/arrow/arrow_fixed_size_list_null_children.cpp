@@ -1,4 +1,4 @@
-// Arrow scans of a NULL FIXED_SIZE_LIST row over a LIST or FIXED_SIZE_LIST child that has its own NULL bitmap.
+// Arrow scans of a NULL FIXED_SIZE_LIST or STRUCT row over a child that has its own NULL bitmap.
 
 #include "catch.hpp"
 
@@ -57,8 +57,8 @@ struct StringColumn {
 	ArrowArray array {};
 };
 
-// LIST (format "+l", given offsets) or FIXED_SIZE_LIST (format "+w:<n>") column over child, starting at row offset,
-// NULL for the given rows (counted from the start of the buffers).
+// LIST (with the given offsets), FIXED_SIZE_LIST or STRUCT column of the given format over child, starting at row
+// offset, NULL for the given rows (counted from the start of the buffers).
 struct NestedColumn {
 	template <class CHILD>
 	NestedColumn(CHILD &child, const string &format_p, int64_t length, const std::vector<idx_t> &null_rows,
@@ -179,4 +179,18 @@ TEST_CASE("Arrow scan of a NULL FIXED_SIZE_LIST row at an array offset", "[arrow
 	REQUIRE(arrow_fixed_size_list_null_children_test::QueryMatches(
 	    outer.schema, outer.array, "SELECT a::TINYINT[2][2]::VARCHAR FROM arrow_view",
 	    "SELECT * FROM (VALUES (NULL), ('[[5, 5], NULL]')) t(a)"));
+}
+
+TEST_CASE("Arrow scan of a NULL STRUCT row over fixed-size binary values with NULLs", "[arrow]") {
+	arrow_fixed_size_list_null_children_test::StringColumn values({"a", "b", "c"});
+	auto validity = arrow_fixed_size_list_null_children_test::NullBitmap(3, {1});
+	values.schema.format = "w:1";
+	values.array.null_count = 1;
+	values.array.n_buffers = 2;
+	values.buffers[0] = validity.data();
+	values.buffers[1] = values.data.data();
+	arrow_fixed_size_list_null_children_test::NestedColumn column(values, "+s", 3, {0});
+	REQUIRE(arrow_fixed_size_list_null_children_test::QueryMatches(
+	    column.schema, column.array, "SELECT a IS NULL, a.item FROM arrow_view",
+	    "SELECT * FROM (VALUES (true, NULL), (false, NULL), (false, 'c'::BLOB))"));
 }

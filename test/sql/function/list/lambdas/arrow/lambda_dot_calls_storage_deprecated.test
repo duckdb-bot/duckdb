@@ -1,0 +1,153 @@
+# name: test/sql/function/list/lambdas/arrow/lambda_dot_calls_storage_deprecated.test
+# description: A method call on the parameter of an arrow lambda reads the parameter, not a column with its name
+# group: [arrow]
+
+# the attached database does not survive the forced restarts
+require skip_reload
+
+# storage before v1.3.0 keeps no syntax type, so these lambdas come back as arrows
+statement ok
+ATTACH '{TEST_DIR}/lambda_dot_calls_v1_0.db' AS old (STORAGE_VERSION 'v1.0.0');
+
+statement ok
+CREATE TABLE old.t AS SELECT 100 AS x, [-1, -2] AS l, 7 AS i, 1000 AS acc;
+
+statement ok
+CREATE VIEW old.v_abs AS SELECT list_transform(l, lambda x: x.abs()) AS r FROM old.t;
+
+statement ok
+CREATE VIEW old.v_chain AS SELECT list_transform(l, lambda x: x.abs().sqrt()) AS r FROM old.t;
+
+statement ok
+CREATE VIEW old.v_filter AS SELECT list_filter(l, lambda x: x.abs() > 1) AS r FROM old.t;
+
+statement ok
+CREATE VIEW old.v_reduce AS SELECT list_reduce(l, lambda acc, x: acc + x.abs()) AS r FROM old.t;
+
+statement ok
+CREATE VIEW old.v_index AS SELECT list_transform(l, lambda x, i: x.abs() + i) AS r FROM old.t;
+
+statement ok
+CREATE VIEW old.v_nested AS
+SELECT list_transform(l, lambda x: list_transform([x], lambda i: i.abs() + x.abs())) AS r FROM old.t;
+
+statement ok
+CREATE VIEW old.v_greatest AS SELECT list_transform(l, lambda x: x.greatest(0)) AS r FROM old.t;
+
+statement ok
+CREATE VIEW old.v_method AS SELECT l.list_transform(lambda x: x.abs()) AS r FROM old.t;
+
+statement ok
+CREATE VIEW old.v_comprehension AS SELECT [x.abs() for x in l] AS r FROM old.t;
+
+statement ok
+CREATE VIEW old.v_where AS SELECT x AS r FROM old.t WHERE list_transform(l, lambda x: x.abs()) = [1, 2];
+
+statement ok
+CREATE MACRO old.m_subquery() AS (SELECT list_transform(l, lambda x: x.abs()) FROM old.t);
+
+statement ok
+CREATE MACRO old.m_table() AS TABLE SELECT list_transform(l, lambda x: x.abs()) AS r FROM old.t;
+
+# a macro passes on a lambda whose body calls a function that binds lambdas
+statement ok
+CREATE MACRO old.apply(v, f) AS list_transform(v, f);
+
+statement ok
+CREATE VIEW old.v_forward_nested AS
+SELECT old.apply([l], lambda a: a.list_transform(lambda i: i.abs())) AS r FROM old.t;
+
+statement ok
+DETACH old;
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_dot_calls_v1_0.db' AS old;
+
+query I
+SELECT r FROM old.v_abs;
+----
+[1, 2]
+
+query I
+SELECT r FROM old.v_chain;
+----
+[1.0, 1.4142135623730951]
+
+query I
+SELECT r FROM old.v_filter;
+----
+[-2]
+
+query I
+SELECT r FROM old.v_reduce;
+----
+1
+
+query I
+SELECT r FROM old.v_index;
+----
+[2, 4]
+
+query I
+SELECT r FROM old.v_nested;
+----
+[[2], [4]]
+
+query I
+SELECT r FROM old.v_greatest;
+----
+[0, 0]
+
+query I
+SELECT r FROM old.v_method;
+----
+[1, 2]
+
+query I
+SELECT r FROM old.v_comprehension;
+----
+[1, 2]
+
+query I
+SELECT r FROM old.v_where;
+----
+100
+
+query I
+SELECT old.m_subquery();
+----
+[1, 2]
+
+query I
+SELECT r FROM old.m_table();
+----
+[1, 2]
+
+query I
+SELECT r FROM old.v_forward_nested;
+----
+[[1, 2]]
+
+# an arrow that is written reads its parameter in the same way, as it does in WHERE
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
+
+query I
+SELECT list_transform(l, x -> x.abs()) FROM old.t;
+----
+[1, 2]
+
+query I
+SELECT list_reduce(l, (acc, x) -> acc + x.abs(), 0) FROM old.t;
+----
+3
+
+query I
+SELECT old.apply([l], a -> a.list_transform(i -> i.abs())) FROM old.t;
+----
+[[1, 2]]
+
+query I
+SELECT x FROM old.t WHERE list_transform(l, x -> x.abs()) = [1, 2];
+----
+100

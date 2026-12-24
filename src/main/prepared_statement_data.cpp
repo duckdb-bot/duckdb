@@ -179,9 +179,13 @@ bool PreparedStatementData::BoundTypesFit(ClientContext &context,
 	return ValuesFit(*this, context, values, true);
 }
 
+bool PreparedStatementData::KeepsPlanFor(ClientContext &context,
+                                         const identifier_map_t<BoundParameterData> &values) const {
+	return physical_plan && !properties.always_require_rebind && ParametersFit(context, values);
+}
+
 bool PreparedStatementData::RunsPlan(ClientContext &context, const identifier_map_t<BoundParameterData> &values) const {
-	return physical_plan && !properties.always_require_rebind && ParametersFit(context, values) &&
-	       CatalogsUnchanged(context, properties);
+	return KeepsPlanFor(context, values) && CatalogsUnchanged(context, properties);
 }
 
 shared_ptr<const KeptBinding> PreparedStatementData::LastKeptBinding() const {

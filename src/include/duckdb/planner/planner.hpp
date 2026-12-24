@@ -69,7 +69,9 @@ private:
 	void PlanBoundStatement(const LogicalOperator &statement_root, bool decorrelate);
 	void CreateExecutePlan(ExecuteStatement &statement);
 	shared_ptr<PreparedStatementData> PrepareSQLStatement(unique_ptr<SQLStatement> statement);
-	unique_ptr<PreparedStatementReplacement> PrepareAgain(const Identifier &name, PreparedExecution &execution);
+	//! Prepares the statement of an execution again, with new_types its parameters get their types as in a new PREPARE
+	unique_ptr<PreparedStatementReplacement> PrepareAgain(const Identifier &name, PreparedExecution &execution,
+	                                                      bool new_types);
 };
 
 //! How the replacement of a prepared statement gets its plan

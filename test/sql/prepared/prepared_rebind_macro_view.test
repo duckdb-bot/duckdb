@@ -313,7 +313,7 @@ EXECUTE q_pa('year');
 ----
 1011.5
 
-# a catalog change since the PREPARE makes the statement bind with its values on the new path too
+# after a catalog change since the PREPARE the statement is prepared again with its slots on the new path too
 statement ok
 CREATE SCHEMA d1_cat;
 
@@ -335,7 +335,7 @@ SET schema = 'd1_cat_other';
 query T
 EXECUTE q_cat('year');
 ----
-1012
+1012.5
 
 # back on a path where the statement kept a plan, a binding that now binds again at every execution is not prepared again
 statement ok
@@ -441,7 +441,7 @@ SELECT 'db2', i FROM db2.main.path_ins UNION ALL SELECT 'db3', i FROM db3.main.p
 db2	2
 db3	1
 
-# prepared DML binds with its values on the new path after a change of the database it writes to, as main binds it then
+# prepared DML is prepared again with its slots on the new path after a change of the database it writes to
 statement ok
 PREPARE q_ins_part AS INSERT INTO path_ins SELECT date_part($1::VARCHAR, DATE '2023-01-01') // 2;
 
@@ -458,4 +458,4 @@ query I
 SELECT i FROM db3.main.path_ins ORDER BY ALL;
 ----
 1
-1011
+1012

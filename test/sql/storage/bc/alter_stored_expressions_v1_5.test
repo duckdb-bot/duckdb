@@ -114,17 +114,19 @@ ALTER TABLE old.checked ADD COLUMN k INTEGER DEFAULT 5
 statement ok
 ALTER TABLE old.checked DROP COLUMN n
 
-# a rename rewrites the column in the stored CHECK
-statement ok
+# a rename rewrites the stored CHECK, which is then checked like one of CREATE TABLE
+statement error
 ALTER TABLE old.checked RENAME COLUMN i TO j
+----
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 statement error
-INSERT INTO old.checked (j) VALUES (2000)
+INSERT INTO old.checked (i) VALUES (2000)
 ----
 CHECK constraint failed
 
 statement ok
-INSERT INTO old.checked (j) VALUES (3)
+INSERT INTO old.checked (i) VALUES (3)
 
 # the rewritten generated expression is checked like one of CREATE TABLE, and its cast binds only with a connection
 statement error
@@ -142,7 +144,7 @@ SELECT i, g FROM old.generated ORDER BY i
 statement error
 ALTER TABLE old.defaults ADD COLUMN bad VARCHAR DEFAULT CAST(1 AS DECIMAL(50,4))
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 # FIXME: main answers this with an INTERNAL error since duckdb/duckdb#30015 (duckdblabs/bot-issue-tracker#1437), the record waits for its repair
 mode skip
@@ -157,7 +159,7 @@ mode unskip
 statement error
 ALTER TABLE old.defaults ADD COLUMN s.w VARCHAR DEFAULT CAST(1 AS DECIMAL(50,4))::VARCHAR
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 statement error
 ALTER TABLE old.generated ADD COLUMN bad GEOMETRY('OGC:CRS84') DEFAULT CAST('POINT(1 1)' AS GEOMETRY('OGC:CRS84'))
@@ -237,7 +239,7 @@ g	VARCHAR	'none'	NULL
 query I
 SELECT sql FROM duckdb_tables() WHERE database_name = 'old' AND table_name IN ('checked', 'generated') ORDER BY table_name
 ----
-CREATE TABLE checked(j INTEGER, k INTEGER DEFAULT(5), CHECK((j < (1000 + "old".keep_one(CAST(1 AS DECIMAL(50, 4)))))));
+CREATE TABLE checked(i INTEGER, k INTEGER DEFAULT(5), CHECK((i < (1000 + "old".keep_one(CAST(1 AS DECIMAL(50, 4)))))));
 CREATE TABLE "generated"(j INTEGER, n INTEGER);
 
 # the struct default that the field statements rewrote still applies after the replay
@@ -260,7 +262,7 @@ INSERT INTO old.defaults (i, m) VALUES (5, 51)
 Duplicate key
 
 query II
-SELECT j, k FROM old.checked ORDER BY j
+SELECT i, k FROM old.checked ORDER BY i
 ----
 1	5
 3	5
@@ -322,7 +324,7 @@ Binder Error: Cannot create GEOMETRY type with coordinate system without a conne
 statement error
 ALTER TABLE old.t ALTER COLUMN n SET DEFAULT old.keep_one(1::DECIMAL(50, 4))
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 statement error
 ALTER TABLE old.t ADD COLUMN IF NOT EXISTS q2 GEOMETRY('OGC:CRS84') DEFAULT CAST('POINT(2 2)' AS GEOMETRY('OGC:CRS84'))

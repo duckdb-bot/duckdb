@@ -15,24 +15,24 @@ INSERT INTO old.t (i) VALUES (0);
 statement error
 ALTER TABLE old.t ALTER COLUMN v SET DEFAULT CAST(1 AS DECIMAL(50,4));
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 statement error
 ALTER TABLE old.t ADD COLUMN w VARCHAR DEFAULT CAST(1 AS DECIMAL(50,4));
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 # the default of the new field is written into the rewritten default of the struct column
 statement error
 ALTER TABLE old.t ADD COLUMN s.y VARCHAR DEFAULT CAST(1 AS DECIMAL(50,4))::VARCHAR;
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 # a struct column without a default stores no field default, but the statement is written to the write ahead log
 statement error
 ALTER TABLE old.t ADD COLUMN p.b VARCHAR DEFAULT CAST(1 AS DECIMAL(50,4))::VARCHAR;
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 # the refused statements leave the table as it was, so it stays writable
 statement ok

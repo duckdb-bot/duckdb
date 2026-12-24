@@ -16,6 +16,7 @@
 #include "duckdb/storage/index.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/storage/storage_lock.hpp"
+#include "duckdb/execution/index/removal_load_state.hpp"
 
 #include <functional>
 #include <memory>
@@ -154,6 +155,9 @@ public:
 	//! A removal made by a commit passes its commit id.
 	void RemoveFromIndex(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
 	                     optional_idx active_checkpoint, transaction_t commit_id = 0);
+	//! Loads what RemoveFromIndex reads of the physical index for these rows. Changes nothing, so it can fail.
+	void LoadForRemoval(DataChunk &chunk, Vector &row_ids, optional_idx active_checkpoint,
+	                    RemovalLoadState &load_state);
 	//! Returns whether the physical index enforces a unique constraint.
 	bool IsUnique() const;
 	//! Returns whether the constraint enforced by the physical index is only checked when committing.
@@ -196,6 +200,8 @@ public:
 	IndexInfo GetStorageInfo() const;
 	//! Returns the in-memory size of the physical index, or zero if it is unbound.
 	idx_t GetInMemorySize() const;
+	//! Returns the size of the part of the physical index that is on disk and not in memory, or zero if it is unbound.
+	idx_t GetNotLoadedSize(NotLoadedMeasure measure) const;
 	//! Persist the index through the index writer and optionally returns a shadow index.
 	IndexCheckpointResult Checkpoint(TableIndexWriter &writer);
 	//! Install a shadow index in place of the current live index.

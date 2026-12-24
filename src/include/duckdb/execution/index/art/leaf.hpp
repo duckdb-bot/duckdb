@@ -54,6 +54,8 @@ public:
 public:
 	//! Frees the linked list of leaves.
 	static void DeprecatedFree(ART &art, NodePtr &node_ptr);
+	//! Deprecated. Loads the leaf chain without changing it.
+	static void DeprecatedLoad(const ART &art, const NodePtr &node_ptr);
 	//! Fills the row_ids vector with the row IDs of this linked list of leaves.
 	//! Never pushes more than max_count row IDs.
 	static bool DeprecatedGetRowIds(const ART &art, const NodePtr &node_ptr, set<row_t> &row_ids,

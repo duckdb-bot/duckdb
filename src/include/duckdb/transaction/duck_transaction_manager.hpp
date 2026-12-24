@@ -20,15 +20,12 @@ class DuckTransactionManager;
 class DuckTransaction;
 struct UndoBufferProperties;
 
-//! CleanupInfo collects transactions awaiting cleanup.
+//! A transaction awaiting cleanup.
 //! This ensures we can clean up after releasing the transaction lock.
 struct DuckCleanupInfo {
-	//! All transactions in a cleanup info share the same lowest_visibility_bound.
+	//! The lowest visibility bound when the transaction was queued
 	VisibilityBound lowest_visibility_bound;
-	vector<unique_ptr<DuckTransaction>> transactions;
-
-	void Cleanup();
-	bool ScheduleCleanup() noexcept;
+	unique_ptr<DuckTransaction> transaction;
 };
 
 //! The Transaction Manager is responsible for creating and managing
@@ -107,26 +104,17 @@ protected:
 private:
 	//! Generates a new commit timestamp
 	transaction_t GetCommitTimestamp();
-	//! Reserves the entries of recently_committed_transactions and cleanup_queue that the given number of active
-	//! transactions can add, so that RemoveTransaction and QueueCleanup never allocate them. Caller holds the
-	//! transaction lock
+	//! Reserve the space that RemoveTransaction needs for the given number of active transactions.
+	//! Caller holds the transaction lock
 	void ReserveTransactionSlots(idx_t active_count);
-	//! Allocates the cleanup info that RemoveTransaction fills after a commit, or returns null if the commit does not
-	//! need one. Call this with transaction_lock held, before the commit completes, so that a failure to allocate is
-	//! reported while the transaction can still roll back.
-	unique_ptr<DuckCleanupInfo> CreateCleanupInfo(DuckTransaction &transaction,
-	                                              const UndoBufferProperties &undo_properties);
-	//! Remove the given transaction from the list of active transactions and return any cleanup work.
-	//! The transaction has ended, so this cannot fail. When memory runs out, the committed transactions that do not fit
-	//! in the cleanup info wait for the next removal.
-	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction,
-	                                              unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
-	//! Move the committed transactions below the cleanup info's lowest visibility bound into it.
-	//! Caller holds the transaction lock; must not allocate
-	void SweepCommittedTransactions(DuckCleanupInfo &cleanup_info) noexcept;
-	//! Hand a cleanup to the background cleanup thread, if it has anything to do. Does not allocate, the space in the
-	//! queue was reserved when the transaction started (see ReserveTransactionSlots)
-	void QueueCleanup(unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
+	//! Remove the given transaction from the list of active transactions and queue any cleanup work.
+	//! The transaction has ended, so this cannot fail, and only uses the space reserved when transactions started.
+	void RemoveTransaction(DuckTransaction &transaction, bool store_transaction) noexcept;
+	//! Queue the committed transactions below the lowest visibility bound for cleanup.
+	//! Caller holds the transaction lock and the cleanup queue lock
+	void SweepCommittedTransactions() noexcept;
+	//! Queue a transaction for cleanup. Caller holds the transaction lock and the cleanup queue lock
+	void QueueCleanup(unique_ptr<DuckTransaction> transaction) noexcept;
 
 	//! Whether or not we can checkpoint
 	CheckpointDecision CanCheckpoint(DuckTransaction &transaction, StorageLockKey &checkpoint_lock,
@@ -203,9 +191,8 @@ private:
 	//! Cleanups have to happen in-order.
 	//! E.g., if one transaction drops a table, and another creates a table,
 	//! inverting the cleanup order can result in catalog errors.
-	//! A vector with a head index rather than a queue, so that the space a cleanup takes can be reserved when its
-	//! transaction starts (see ReserveTransactionSlots). The entries before the head are done
-	vector<unique_ptr<DuckCleanupInfo>> cleanup_queue;
+	//! A vector and not a queue, since only a vector can reserve space. The entries before the head are done.
+	vector<DuckCleanupInfo> cleanup_queue;
 	idx_t cleanup_queue_head = 0;
 
 protected:

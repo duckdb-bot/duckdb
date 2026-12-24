@@ -38,19 +38,6 @@ static ErrorData BuildAutocheckpointError(AttachedDatabase &db, const std::excep
 	return ErrorData(original.Type(), msg);
 }
 
-void DuckCleanupInfo::Cleanup() {
-	for (auto &transaction : transactions) {
-		if (transaction->awaiting_cleanup) {
-			transaction->Cleanup(lowest_visibility_bound);
-			transaction->awaiting_cleanup = false;
-		}
-	}
-}
-
-bool DuckCleanupInfo::ScheduleCleanup() noexcept {
-	return !transactions.empty();
-}
-
 DuckTransactionManager::DuckTransactionManager(AttachedDatabase &db) : TransactionManager(db) {
 	// the first timestamp a real transaction can draw: one past the bootstrap stamp, which is also
 	// the bound the system transaction reads at
@@ -111,7 +98,7 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 	auto transaction = make_uniq<DuckTransaction>(*this, context, start_time, view, catalog_version);
 	auto &transaction_ref = *transaction;
 
-	// the lists this transaction joins when it ends get their room now, since its removal cannot fail
+	// the removal of a transaction cannot fail, so reserve the space that it needs now
 	ReserveTransactionSlots(active_transactions.size() + 1);
 	// store it in the set of active transactions
 	active_transactions.push_back(std::move(transaction));
@@ -157,7 +144,7 @@ void DuckTransactionManager::GetStartTimes(transaction_t &next_start, transactio
 	lowest_active_start = LowestActiveStart();
 	// a cleanup that has not run counts as a transaction older than all others: it comes before any reuse
 	lock_guard<mutex> q_lock(cleanup_queue_lock);
-	if (cleanup_queue_head < cleanup_queue.size()) {
+	if (!cleanup_queue.empty()) {
 		lowest_active_start = 0;
 	}
 }
@@ -394,30 +381,41 @@ void DuckTransactionManager::CleanupTransactions() {
 	// read before the cleanups run: every cleanup that this start time allows is queued by now
 	transaction_t lowest_start = lowest_remaining_start;
 	while (true) {
-		DuckCleanupInfo *top_cleanup_info = nullptr;
+		// not a reference to the entry, which moves when a transaction starts and the queue grows
+		optional_ptr<DuckTransaction> top_transaction;
+		VisibilityBound top_visibility_bound;
 		{
 			lock_guard<mutex> q_lock(cleanup_queue_lock);
-			if (cleanup_queue_head == cleanup_queue.size()) {
-				// all transactions have been cleaned up - done, the vector keeps its capacity for the next cleanups
-				cleanup_queue.clear();
-				cleanup_queue_head = 0;
+			if (cleanup_queue.empty()) {
+				// all transactions have been cleaned up - done
 				break;
 			}
-			top_cleanup_info = cleanup_queue[cleanup_queue_head].get();
+			auto &top_cleanup_info = cleanup_queue[cleanup_queue_head];
+			top_transaction = top_cleanup_info.transaction.get();
+			top_visibility_bound = top_cleanup_info.lowest_visibility_bound;
 		}
 		try {
-			top_cleanup_info->Cleanup();
+			if (top_transaction->awaiting_cleanup) {
+				top_transaction->Cleanup(top_visibility_bound);
+				top_transaction->awaiting_cleanup = false;
+			}
 		} catch (FatalException &) {
 			throw;
 		} catch (std::exception &) {
 			return;
 		}
-		// destroyed after the lock is released, since transactions wait for the lock when they start
-		unique_ptr<DuckCleanupInfo> finished_cleanup_info;
+		// destroyed outside the lock, which every transaction takes when it starts and when it ends
+		unique_ptr<DuckTransaction> finished_transaction;
 		{
 			lock_guard<mutex> q_lock(cleanup_queue_lock);
-			finished_cleanup_info = std::move(cleanup_queue[cleanup_queue_head]);
+			finished_transaction = std::move(cleanup_queue[cleanup_queue_head].transaction);
 			cleanup_queue_head++;
+			if (cleanup_queue_head * 2 >= cleanup_queue.size()) {
+				// remove the entries that are done, which keeps the reserved space
+				cleanup_queue.erase(cleanup_queue.begin(),
+				                    cleanup_queue.begin() + static_cast<int64_t>(cleanup_queue_head));
+				cleanup_queue_head = 0;
+			}
 		}
 	}
 	// after the cleanups, so that none of them reads a reused block, and outside the lock: it can trim the file
@@ -513,17 +511,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			storage_manager.AddWALSize(undo_properties.estimated_size);
 		}
 	}
-	// Once the commit is complete nothing can fail it any more, and a transaction that stays active blocks checkpoints
-	// and the cleanup of old versions. Allocate what its removal needs now, while a failure still rolls it back
-	unique_ptr<DuckCleanupInfo> cleanup_info;
-	if (!error.HasError()) {
-		try {
-			cleanup_info = CreateCleanupInfo(transaction, undo_properties);
-		} catch (std::exception &ex) {
-			error = ErrorData(ex);
-		}
-	}
-
 	// obtain a commit id for the transaction
 	CommitInfo info;
 	info.commit_id = GetCommitTimestamp();
@@ -551,16 +538,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 
 		// Roll back outside transaction_lock. If acquired, held_commit_lock still serializes storage/index reverts.
 		t_lock.unlock();
-		if (commit_state) {
-			// the commit failed before the storage commit state reached transaction.Commit, while the cleanup info
-			// was allocated, and the entries it wrote to the WAL must go before the commit lock is released. An
-			// error of the revert itself is dropped in favor of the original one
-			try {
-				commit_state->RevertCommit();
-			} catch (std::exception &) { // NOLINT
-			}
-			commit_state.reset();
-		}
 		auto rollback_error = transaction.Rollback();
 		if (rollback_error.HasError()) {
 			throw FatalException(
@@ -602,13 +579,13 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	                         undo_properties.has_catalog_changes || error.HasError();
 
 	if (!commit_wal) {
-		// Remove the transaction from the list of active transactions and gather cleanup information.
+		// Remove the transaction from the list of active transactions and queue its cleanup.
 		// A commit that needs a WAL sync stays active until the sync below has completed.
-		QueueCleanup(RemoveTransaction(transaction, store_transaction, std::move(cleanup_info)));
+		RemoveTransaction(transaction, store_transaction);
 	}
 
 	// We do not need to hold the transaction lock during cleanup of transactions,
-	// as they (1) have been removed, or (2) enter cleanup_info.
+	// as they (1) have been removed, or (2) enter cleanup_queue.
 	t_lock.unlock();
 	// if we have skipped the WAL write due to checkpoint, we keep the commit lock while checkpointing
 	// this prevents any concurrent transactions from happening during this time
@@ -644,7 +621,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 				}
 			}
 		}
-		QueueCleanup(RemoveTransaction(transaction, store_transaction, std::move(cleanup_info)));
+		RemoveTransaction(transaction, store_transaction);
 		bool notify_others = !HasUnsyncedCommits();
 		t_lock.unlock();
 		if (notify_others) {
@@ -705,9 +682,9 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &t
 	ErrorData error = transaction.Rollback();
 
 	{
-		// Remove the transaction from the list of active transactions and gather cleanup information.
+		// Remove the transaction from the list of active transactions and queue its cleanup.
 		lock_guard<mutex> t_lock(transaction_lock);
-		QueueCleanup(RemoveTransaction(transaction, transaction.ChangesMade(), nullptr));
+		RemoveTransaction(transaction, transaction.ChangesMade());
 	}
 
 	CleanupTransactions();
@@ -730,49 +707,15 @@ static void ReserveAtLeast(vector<T> &entries, idx_t needed) {
 }
 
 void DuckTransactionManager::ReserveTransactionSlots(idx_t active_count) {
-	// every active transaction can add one entry to recently_committed_transactions when it commits, and one cleanup
-	// to the queue when it is removed
-	ReserveAtLeast(recently_committed_transactions, recently_committed_transactions.size() + active_count);
+	// an active transaction can become a recently committed one, and both kinds end up in the cleanup queue
+	auto transaction_count = recently_committed_transactions.size() + active_count;
+	ReserveAtLeast(recently_committed_transactions, transaction_count);
 	lock_guard<mutex> q_lock(cleanup_queue_lock);
-	ReserveAtLeast(cleanup_queue, cleanup_queue.size() + active_count);
+	ReserveAtLeast(cleanup_queue, cleanup_queue.size() + transaction_count);
 }
 
-unique_ptr<DuckCleanupInfo> DuckTransactionManager::CreateCleanupInfo(DuckTransaction &transaction,
-                                                                      const UndoBufferProperties &undo_properties) {
-	if (!transaction.ChangesMade()) {
-		return nullptr;
-	}
-	idx_t cleanup_count = 1;
-	if (!HasOtherTransactions(transaction)) {
-		// no snapshot needs an old version any more, so all committed transactions are cleaned up with this one
-		cleanup_count += recently_committed_transactions.size();
-	} else if (undo_properties.has_updates || undo_properties.has_catalog_changes) {
-		// the transaction moves to recently_committed_transactions, which has room for it
-		return nullptr;
-	}
-	auto cleanup_info = make_uniq<DuckCleanupInfo>();
-	cleanup_info->transactions.reserve(cleanup_count);
-	return cleanup_info;
-}
-
-static idx_t CountSweepableTransactions(const vector<unique_ptr<DuckTransaction>> &recently_committed_transactions,
-                                        VisibilityBound bound) noexcept {
-	if (recently_committed_transactions.empty() || recently_committed_transactions.front()->commit_id >= bound) {
-		return 0;
-	}
-	if (recently_committed_transactions.back()->commit_id < bound) {
-		return recently_committed_transactions.size();
-	}
-	auto it = std::lower_bound(
-	    recently_committed_transactions.begin(), recently_committed_transactions.end(), bound,
-	    [](const unique_ptr<DuckTransaction> &entry, VisibilityBound b) { return entry->commit_id < b; });
-	return static_cast<idx_t>(it - recently_committed_transactions.begin());
-}
-
-unique_ptr<DuckCleanupInfo>
-DuckTransactionManager::RemoveTransaction(DuckTransaction &transaction, bool store_transaction,
-                                          unique_ptr<DuckCleanupInfo> cleanup_info) noexcept {
-	// Compute the new lowest visibility bound and exact cleanup size before allocating or mutating anything.
+void DuckTransactionManager::RemoveTransaction(DuckTransaction &transaction, bool store_transaction) noexcept {
+	// Find the transaction in the active transactions and compute the lowest visibility bound without it.
 	idx_t t_index = active_transactions.size();
 	auto new_lowest_visibility_bound = VisibilityBound::AllCommitted();
 	for (idx_t i = 0; i < active_transactions.size(); i++) {
@@ -784,37 +727,12 @@ DuckTransactionManager::RemoveTransaction(DuckTransaction &transaction, bool sto
 		    VisibilityBound::Min(new_lowest_visibility_bound, active_transactions[i]->view.visibility_bound);
 	}
 	D_ASSERT(t_index != active_transactions.size());
-
-	bool store_committed = store_transaction && transaction.commit_id != 0;
-	idx_t cleanup_count = CountSweepableTransactions(recently_committed_transactions, new_lowest_visibility_bound);
-	if (store_committed) {
-		if (transaction.commit_id < new_lowest_visibility_bound) {
-			cleanup_count++;
-		}
-	} else if (store_transaction || transaction.ChangesMade()) {
-		cleanup_count++;
-	}
-
-	if (cleanup_count > 0) {
-		// A commit has room for its own transaction already (see CreateCleanupInfo). Make room for the others as well.
-		try {
-			if (!cleanup_info) {
-				cleanup_info = make_uniq<DuckCleanupInfo>();
-			}
-			cleanup_info->transactions.reserve(cleanup_count);
-		} catch (std::exception &) { // NOLINT
-			// The transaction has ended and leaves the list anyway. What does not fit waits for the next removal.
-		}
-	}
-	const bool has_room =
-	    cleanup_count == 0 || (cleanup_info && cleanup_info->transactions.capacity() >= cleanup_count);
-
-	// Nothing below this point may allocate: all required capacity has been reserved above.
 	lowest_visibility_bound = new_lowest_visibility_bound;
 
 	// Decide if we need to store the transaction, or if we can schedule it for cleanup.
 	auto current_transaction = std::move(active_transactions[t_index]);
-	if (store_committed) {
+	lock_guard<mutex> q_lock(cleanup_queue_lock);
+	if (store_transaction && transaction.commit_id != 0) {
 		// The transaction was committed and made changes we need to keep around.
 		// Add it to recently_committed_transactions, which is ordered on commit_id.
 		// Commits that awaited a WAL sync leave the active set in the order their threads wake up, so
@@ -832,32 +750,25 @@ DuckTransactionManager::RemoveTransaction(DuckTransaction &transaction, bool sto
 			recently_committed_transactions.insert(position, std::move(current_transaction));
 		}
 	} else if (store_transaction) {
-		// The transaction was aborted. It needs no cleanup, so without room it is destroyed right here.
-		if (has_room) {
-			cleanup_info->transactions.push_back(std::move(current_transaction));
-		}
+		// The transaction was aborted.
+		QueueCleanup(std::move(current_transaction));
 	} else if (transaction.ChangesMade()) {
 		// We do not need to store the transaction, directly schedule it for cleanup.
-		D_ASSERT(cleanup_info && cleanup_info->transactions.size() < cleanup_info->transactions.capacity());
 		current_transaction->awaiting_cleanup = true;
-		cleanup_info->transactions.push_back(std::move(current_transaction));
+		QueueCleanup(std::move(current_transaction));
 	}
 
 	// Remove the transaction from the list of active transactions.
 	active_transactions.unsafe_erase_at(t_index);
 
-	// Move the committed transactions that no snapshot can still see to the cleanup info.
-	if (cleanup_info) {
-		cleanup_info->lowest_visibility_bound = new_lowest_visibility_bound;
-		SweepCommittedTransactions(*cleanup_info);
-	}
-	D_ASSERT(!has_room || recently_committed_transactions.empty() ||
-	         recently_committed_transactions.front()->commit_id >= new_lowest_visibility_bound);
+	// Queue the committed transactions that no snapshot can still see.
+	SweepCommittedTransactions();
 
-	return cleanup_info;
+	// under the transaction lock, and only after the cleanup that this start time allows is queued
+	lowest_remaining_start = LowestActiveStart();
 }
 
-void DuckTransactionManager::SweepCommittedTransactions(DuckCleanupInfo &cleanup_info) noexcept {
+void DuckTransactionManager::SweepCommittedTransactions() noexcept {
 #ifdef DEBUG
 	// the early break below relies on this order
 	for (idx_t k = 1; k < recently_committed_transactions.size(); k++) {
@@ -867,19 +778,15 @@ void DuckTransactionManager::SweepCommittedTransactions(DuckCleanupInfo &cleanup
 	idx_t i = 0;
 	for (; i < recently_committed_transactions.size(); i++) {
 		D_ASSERT(recently_committed_transactions[i]);
-		if (recently_committed_transactions[i]->commit_id >= cleanup_info.lowest_visibility_bound) {
+		if (recently_committed_transactions[i]->commit_id >= LowestVisibilityBound()) {
 			// recently_committed_transactions is ordered on commit_id.
 			// Thus, if the current commit_id is greater than
 			// lowest_visibility_bound, any subsequent commit IDs are also greater.
 			break;
 		}
 
-		if (cleanup_info.transactions.size() == cleanup_info.transactions.capacity()) {
-			// Memory ran out while RemoveTransaction made room. The rest waits for the next removal.
-			break;
-		}
 		recently_committed_transactions[i]->awaiting_cleanup = true;
-		cleanup_info.transactions.push_back(std::move(recently_committed_transactions[i]));
+		QueueCleanup(std::move(recently_committed_transactions[i]));
 	}
 
 	if (i > 0) {
@@ -890,15 +797,9 @@ void DuckTransactionManager::SweepCommittedTransactions(DuckCleanupInfo &cleanup
 	}
 }
 
-void DuckTransactionManager::QueueCleanup(unique_ptr<DuckCleanupInfo> cleanup_info) noexcept {
-	if (cleanup_info && cleanup_info->ScheduleCleanup()) {
-		lock_guard<mutex> q_lock(cleanup_queue_lock);
-		// reserved when the transaction started (see ReserveTransactionSlots), so this does not allocate
-		D_ASSERT(cleanup_queue.capacity() > cleanup_queue.size());
-		cleanup_queue.push_back(std::move(cleanup_info));
-	}
-	// under the transaction lock, and only after the cleanup that this start time allows is queued
-	lowest_remaining_start = LowestActiveStart();
+void DuckTransactionManager::QueueCleanup(unique_ptr<DuckTransaction> transaction) noexcept {
+	D_ASSERT(cleanup_queue.size() < cleanup_queue.capacity());
+	cleanup_queue.push_back(DuckCleanupInfo {lowest_visibility_bound, std::move(transaction)});
 }
 
 idx_t DuckTransactionManager::GetCatalogVersion(Transaction &transaction_p) {

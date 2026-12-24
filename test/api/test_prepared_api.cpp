@@ -680,6 +680,94 @@ TEST_CASE("API-prepared COPY FROM DATABASE copies tables created after the prepa
 	REQUIRE(CHECK_COLUMN(result, 0, {"t"}));
 }
 
+// Prepares a DROP TRIGGER while t is the table of dba.main, changes what the name t means and executes
+static void RequireTriggersAfterPreparedDrop(const string &drop_trigger, const string &search_path,
+                                             const duckdb::vector<string> &changes,
+                                             const duckdb::vector<Value> &tables_with_trigger) {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS dba"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS dbb"));
+	// a database without a table t
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS dbc"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA dba.s2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE dba.main.log (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE dbb.main.log (i INTEGER)"));
+	for (auto &table : {"dba.main.t", "dba.s2.t", "dbb.main.t"}) {
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("CREATE TABLE %s (i INTEGER)", table)));
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TRIGGER tr AFTER INSERT ON dba.main.t INSERT INTO dba.main.log VALUES (1)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TRIGGER tr AFTER INSERT ON dba.s2.t INSERT INTO dba.main.log VALUES (2)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TRIGGER tr AFTER INSERT ON dbb.main.t INSERT INTO dbb.main.log VALUES (3)"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = '" + search_path + "'"));
+
+	auto prepared = con.Prepare(drop_trigger);
+	REQUIRE(!prepared->HasError());
+	for (auto &change : changes) {
+		REQUIRE_NO_FAIL(con.Query(change));
+	}
+	REQUIRE_NO_FAIL(prepared->Execute());
+
+	auto result = con.Query("SELECT database_name || '.' || schema_name || '.' || table_name AS name "
+	                        "FROM duckdb_triggers() ORDER BY name");
+	REQUIRE(CHECK_COLUMN(result, 0, tables_with_trigger));
+}
+
+TEST_CASE("A prepared DROP TRIGGER drops the trigger of the table it was prepared for", "[api]") {
+	for (auto &drop_trigger : {"DROP TRIGGER tr ON t", "DROP TRIGGER IF EXISTS tr ON t"}) {
+		INFO(drop_trigger);
+		// the search path is the same, so the statement keeps its plan and its table
+		SECTION(string(drop_trigger) + " after a temporary table took the name") {
+			RequireTriggersAfterPreparedDrop(
+			    drop_trigger, "dba",
+			    {"CREATE TEMP TABLE t (i INTEGER)", "CREATE TEMP TABLE temp_log (i INTEGER)",
+			     "CREATE TRIGGER tr AFTER INSERT ON temp.main.t INSERT INTO temp_log VALUES (4)"},
+			    {"dba.s2.t", "dbb.main.t", "temp.main.t"});
+		}
+		SECTION(string(drop_trigger) + " after a table earlier on the search path took the name") {
+			RequireTriggersAfterPreparedDrop(
+			    drop_trigger, "dbc,dba",
+			    {"CREATE TABLE dbc.main.t (i INTEGER)", "CREATE TABLE dbc.main.log (i INTEGER)",
+			     "CREATE TRIGGER tr AFTER INSERT ON dbc.main.t INSERT INTO dbc.main.log VALUES (4)"},
+			    {"dba.s2.t", "dbb.main.t", "dbc.main.t"});
+		}
+		// the search path is another one, so the statement is prepared again for the table that has the name now
+		SECTION(string(drop_trigger) + " after the search path changed") {
+			RequireTriggersAfterPreparedDrop(drop_trigger, "dba", {"SET search_path = 's2,main'"},
+			                                 {"dba.main.t", "dbb.main.t"});
+		}
+		SECTION(string(drop_trigger) + " after the default database changed") {
+			RequireTriggersAfterPreparedDrop(drop_trigger, "dba", {"USE dbb"}, {"dba.main.t", "dba.s2.t"});
+		}
+	}
+}
+
+TEST_CASE("A prepared DROP TRIGGER on the default table of a database drops the trigger of that table", "[api]") {
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+
+	// the name of the database means its default table, and another table has that name
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS dbd (DEFAULT_TABLE 'target')"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE dbd.main.log (i INTEGER)"));
+	for (auto &table : {"dbd.main.target", "dbd.main.dbd"}) {
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("CREATE TABLE %s (i INTEGER)", table)));
+		REQUIRE_NO_FAIL(con.Query(
+		    StringUtil::Format("CREATE TRIGGER tr AFTER INSERT ON %s INSERT INTO dbd.main.log VALUES (1)", table)));
+	}
+
+	auto prepared = con.Prepare("DROP TRIGGER tr ON dbd");
+	REQUIRE(!prepared->HasError());
+	// the name is ambiguous from here on
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE dbd (i INTEGER)"));
+	REQUIRE_NO_FAIL(prepared->Execute());
+
+	auto result = con.Query("SELECT table_name FROM duckdb_triggers() ORDER BY table_name");
+	REQUIRE(CHECK_COLUMN(result, 0, {"dbd"}));
+}
+
 TEST_CASE("Prepared PRAGMA show_tables follows schema changes", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

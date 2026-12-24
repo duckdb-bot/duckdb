@@ -73,6 +73,11 @@ public:
 		return this;
 	}
 
+	//! Returns the dependencies between the generated columns and the columns they are computed from
+	const ColumnDependencyManager &GetColumnDependencyManager() const {
+		return column_dependency_manager;
+	}
+
 	//! Returns the virtual columns for this table
 	virtual_column_map_t GetVirtualColumns() const override;
 

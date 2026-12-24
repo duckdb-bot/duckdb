@@ -758,6 +758,7 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	Vector local_row_ids(row_identifiers, local_sel, local_count);
 	local_row_ids.Flatten();
 	ColumnFetchState local_fetch_state(state.context);
+	local_fetch_state.fetch_type = state.fetch_type;
 	local_storage.FetchChunk(*this, local_row_ids, local_count, column_ids, local_chunk, local_fetch_state);
 	D_ASSERT(local_chunk.size() <= local_count);
 
@@ -1697,11 +1698,42 @@ static bool CreateMockChunk(TableCatalogEntry &table, const vector<PhysicalIndex
 	return true;
 }
 
-void DataTable::VerifyUpdateConstraints(ConstraintState &state, ClientContext &context, DataChunk &chunk,
-                                        const vector<PhysicalIndex> &column_ids) {
-	auto &table = state.table;
+void DataTable::VerifyUpdatedGeneratedColumns(TableUpdateState &state, ClientContext &context, Vector &row_ids,
+                                              DataChunk &chunk, const vector<PhysicalIndex> &column_ids) {
+	if (state.generated_columns.empty()) {
+		return;
+	}
+	auto &table = state.constraint_state->table;
+	auto types = table.GetTypes();
+	DataChunk mock_chunk;
+	CreateMockChunk(types, column_ids, chunk, mock_chunk);
+
+	ColumnFetchState fetch_state(context);
+	if (!state.fetch_columns.empty()) {
+		// rows that the statement deleted are fetched as well, so that the fetched rows line up with the updated ones
+		fetch_state.fetch_type = FetchType::FORCE_FETCH;
+		auto &fetch_chunk = state.fetch_chunk;
+		fetch_chunk.Reset();
+		row_ids.Flatten();
+		Fetch(DuckTransaction::Get(context, db), fetch_chunk, state.fetch_columns, row_ids, chunk.size(), fetch_state);
+		D_ASSERT(fetch_chunk.size() == chunk.size());
+		for (idx_t i = 0; i < state.fetch_columns.size(); i++) {
+			mock_chunk.data[state.fetch_columns[i].GetPrimaryIndex()].Reference(fetch_chunk.data[i]);
+		}
+	}
+	for (auto &generated_column : state.generated_columns) {
+		VerifyGeneratedExpressionSuccess(context, table, mock_chunk, *generated_column.expression,
+		                                 generated_column.index.index);
+	}
+}
+
+void DataTable::VerifyUpdateConstraints(TableUpdateState &state, ClientContext &context, Vector &row_ids,
+                                        DataChunk &chunk, const vector<PhysicalIndex> &column_ids) {
+	VerifyUpdatedGeneratedColumns(state, context, row_ids, chunk, column_ids);
+
+	auto &table = state.constraint_state->table;
 	auto &constraints = table.GetConstraints();
-	auto &bound_constraints = state.bound_constraints;
+	auto &bound_constraints = state.constraint_state->bound_constraints;
 	for (idx_t constr_idx = 0; constr_idx < bound_constraints.size(); constr_idx++) {
 		auto &base_constraint = constraints[constr_idx];
 		auto &constraint = bound_constraints[constr_idx];
@@ -1739,12 +1771,58 @@ void DataTable::VerifyUpdateConstraints(ConstraintState &state, ClientContext &c
 	}
 }
 
-unique_ptr<TableUpdateState> DataTable::InitializeUpdate(TableCatalogEntry &table, ClientContext &context,
-                                                         const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
+//! Binds the generated columns that are computed, directly or through other generated columns, from an updated column
+static void BindUpdatedGeneratedColumns(TableUpdateState &state, ClientContext &context, DuckTableEntry &table,
+                                        const vector<PhysicalIndex> &column_ids) {
+	auto &columns = table.GetColumns();
+	auto &dependencies = table.GetColumnDependencyManager();
+	physical_index_set_t available_columns(column_ids.begin(), column_ids.end());
+	vector<LogicalType> fetch_types;
+	for (auto &col : columns.Logical()) {
+		if (!col.Generated()) {
+			continue;
+		}
+		auto is_updated = std::any_of(column_ids.begin(), column_ids.end(), [&](const PhysicalIndex &column_id) {
+			return dependencies.IsDependencyOf(col.Logical(), columns.PhysicalToLogical(column_id));
+		});
+		if (!is_updated) {
+			continue;
+		}
+		auto binder = Binder::CreateBinder(context);
+		binder->SetSearchPath(table.catalog, table.schema.GetSchemaPath());
+		physical_index_set_t bound_columns;
+		CheckBinder generated_check_binder(*binder, context, table.name, columns, bound_columns);
+		generated_check_binder.target_type = col.Type();
+		auto expression = generated_check_binder.Bind(col.GeneratedExpression());
+		if (!expression->CanThrow()) {
+			// the column can be computed from every value
+			continue;
+		}
+		if (!binder->GetStatementProperties().IsReadOnly()) {
+			// an expression that writes a sequence is only computed when the column is read
+			continue;
+		}
+		for (auto &column_id : bound_columns) {
+			if (available_columns.insert(column_id).second) {
+				state.fetch_columns.emplace_back(column_id.index);
+				fetch_types.push_back(columns.GetColumn(column_id).Type());
+			}
+		}
+		state.generated_columns.emplace_back(col.Logical(), std::move(expression));
+	}
+	if (!fetch_types.empty()) {
+		state.fetch_chunk.Initialize(context, fetch_types);
+	}
+}
+
+unique_ptr<TableUpdateState> DataTable::InitializeUpdate(DuckTableEntry &table, ClientContext &context,
+                                                         const vector<unique_ptr<BoundConstraint>> &bound_constraints,
+                                                         const vector<PhysicalIndex> &column_ids) {
 	// Bind all indexes.
 	info->BindIndexes(context);
 	auto result = make_uniq<TableUpdateState>();
 	result->constraint_state = InitializeConstraintState(table, bound_constraints);
+	BindUpdatedGeneratedColumns(*result, context, table, column_ids);
 	return result;
 }
 
@@ -1776,7 +1854,7 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 	VerifyMainTable("update");
 
 	// first verify that no constraints are violated
-	VerifyUpdateConstraints(*state.constraint_state, context, updates, column_ids);
+	VerifyUpdateConstraints(state, context, row_ids, updates, column_ids);
 	// An update of indexed columns is planned as a delete and an insert, so an index on an updated column was created
 	// after the statement was planned. An update in place would not reach it, so the update fails. The check repeats
 	// after the update for an index whose build began meanwhile, as its scan may have missed the new values. A new

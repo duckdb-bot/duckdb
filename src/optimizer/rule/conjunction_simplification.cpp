@@ -32,6 +32,19 @@ unique_ptr<Expression> ConjunctionSimplificationRule::RemoveExpression(BoundConj
 	return nullptr;
 }
 
+//! Whether a volatile child stands in front of the constant, whose evaluation replacing the conjunction would drop
+static bool HasVolatileChildBefore(const BoundConjunctionExpression &conj, const Expression &constant_expr) {
+	for (auto &child : conj.GetChildren()) {
+		if (child.get() == &constant_expr) {
+			break;
+		}
+		if (child->IsVolatile()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! Replacing a conjunction with a constant drops its other children
 static bool CanReplaceWithConstant(const BoundConjunctionExpression &conjunction, const ExpressionRewriter &rewriter) {
 	for (auto &child : conjunction.GetChildren()) {
@@ -67,6 +80,9 @@ unique_ptr<Expression> ConjunctionSimplificationRule::Apply(LogicalOperator &op,
 	}
 	if (conjunction.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		if (!BooleanValue::Get(constant_value)) {
+			if (HasVolatileChildBefore(conjunction, constant_expr)) {
+				return nullptr;
+			}
 			// FALSE in AND, result of expression is false
 			if (!CanReplaceWithConstant(conjunction, rewriter)) {
 				return nullptr;
@@ -82,6 +98,9 @@ unique_ptr<Expression> ConjunctionSimplificationRule::Apply(LogicalOperator &op,
 			// FALSE in OR, remove the expression from the set
 			return RemoveExpression(conjunction, constant_expr);
 		} else {
+			if (HasVolatileChildBefore(conjunction, constant_expr)) {
+				return nullptr;
+			}
 			// TRUE in OR, result of expression is true
 			if (!CanReplaceWithConstant(conjunction, rewriter)) {
 				return nullptr;

@@ -1,0 +1,16 @@
+# name: benchmark/micro/functions/fallible_function_dictionary.benchmark
+# description: A function that can fail over a dictionary-compressed column with eight distinct strings
+# group: [functions]
+
+name Fallible Function Over Dictionary Vectors
+group functions
+storage persistent
+
+load
+CREATE TABLE t AS SELECT ['alpha beta', 'gamma delta', 'epsilon zeta', 'eta theta', 'iota kappa', 'lambda mu', 'nu xi', 'omicron pi'][1 + (i % 8)] AS s FROM range(20000000) r(i);
+
+run
+SELECT sum(length(translate(s, 'a', 'b'))), sum(length(lpad(s, 20, '.'))) FROM t
+
+result II
+190000000	400000000

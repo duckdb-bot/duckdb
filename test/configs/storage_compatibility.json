@@ -75,6 +75,12 @@
       ]
     },
     {
+      "reason": "The scan of the compatibility run yields no dictionary vectors, which the test asserts.",
+      "paths": [
+        "test/sql/function/generic/fallible_function_dictionary.test"
+      ]
+    },
+    {
       "reason": "Time (NS) not supported (new type).",
       "paths": [
         "test/sql/copy/parquet/bloom_filter_fallback_types.test",

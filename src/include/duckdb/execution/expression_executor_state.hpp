@@ -93,6 +93,12 @@ private:
 	buffer_ptr<DictionaryEntry> output_dictionary;
 	//! ID of the input dictionary Vector
 	string current_input_dictionary_id;
+	//! Whether the expression can throw, in which case an error for an entry of the dictionary is not an error yet
+	bool can_throw = false;
+	//! ID of the last input dictionary for which the expression threw
+	string failed_input_dictionary_id;
+	//! Whether the dictionary states were reset, in which case the next execution that could use one does without
+	bool executes_anew = false;
 };
 
 struct ExpressionExecutorState {

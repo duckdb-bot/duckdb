@@ -23,6 +23,17 @@ struct AbsOperator {
 	}
 };
 
+// The minimum has no absolute value, it is negated in the unsigned type so that it maps to itself
+template <>
+inline int32_t AbsOperator::Operation(int32_t input) {
+	return input < 0 ? static_cast<int32_t>(0U - static_cast<uint32_t>(input)) : input;
+}
+
+template <>
+inline int64_t AbsOperator::Operation(int64_t input) {
+	return input < 0 ? static_cast<int64_t>(0ULL - static_cast<uint64_t>(input)) : input;
+}
+
 template <>
 inline float AbsOperator::Operation(float input) {
 	return std::fabs(input);

@@ -119,6 +119,9 @@ protected:
 	//! Evicts blocks to fit memory_delta, or throws "<error_prefix> of size <memory_delta> (<used>/<max> used)"
 	TempBufferPoolReservation EvictBlocksOrThrow(Context &context, MemoryTag tag, idx_t memory_delta,
 	                                             unique_ptr<FileBuffer> *buffer, const char *error_prefix);
+	//! The same for a thread that holds a MemoryLimitExemption, which goes over the limit when no room can be made
+	TempBufferPoolReservation EvictBlocksOrExceedLimit(Context &context, MemoryTag tag, idx_t memory_delta,
+	                                                   unique_ptr<FileBuffer> *buffer);
 
 	//! Register an in-memory buffer of arbitrary size, as long as it is >= BLOCK_SIZE. can_destroy signifies whether or
 	//! not the buffer can be destroyed instead of evicted,

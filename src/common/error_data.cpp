@@ -26,11 +26,21 @@ ErrorData::ErrorData(ExceptionType type, const string &message)
 	final_message = ConstructFinalMessage();
 }
 
+//! Whether the message is the JSON that an Exception writes, whose entries are then in info
+static bool ParseExceptionJSON(const string &message, unordered_map<string, string> &info) {
+	if (message.empty() || message[0] != '{') {
+		return false;
+	}
+	info = StringUtil::ParseJSONMap(message, true);
+	return info.find("exception_type") != info.end();
+}
+
 ErrorData::ErrorData(const string &message)
     : initialized(true), type(ExceptionType::INVALID), raw_message(string()), final_message(string()) {
 	// parse the constructed JSON
-	if (message.empty() || message[0] != '{') {
-		// Not a JSON-formatted message.
+	unordered_map<string, string> info;
+	if (!ParseExceptionJSON(message, info)) {
+		// Not the JSON of an Exception.
 		// Use the message as a raw Exception message and leave the type as uninitialized.
 		if (message == std::bad_alloc().what()) {
 			type = ExceptionType::OUT_OF_MEMORY;
@@ -43,7 +53,6 @@ ErrorData::ErrorData(const string &message)
 	}
 
 	// JSON-formatted message.
-	auto info = StringUtil::ParseJSONMap(message);
 	for (auto &entry : info) {
 		if (entry.first == "exception_type") {
 			type = Exception::StringToExceptionType(entry.second);
@@ -132,8 +141,9 @@ bool ErrorData::operator==(const ErrorData &other) const {
 }
 
 void ErrorData::ConvertErrorToJSON() {
-	if (!raw_message.empty() && raw_message[0] == '{') {
-		// empty or already JSON
+	unordered_map<string, string> info;
+	if (ParseExceptionJSON(raw_message, info)) {
+		// already JSON
 		return;
 	}
 	raw_message = StringUtil::ExceptionToJSONMap(type, raw_message, extra_info);

@@ -8,7 +8,7 @@
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/execution.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/storage_info.hpp"
 

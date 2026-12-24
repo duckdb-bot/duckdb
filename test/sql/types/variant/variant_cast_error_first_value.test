@@ -1,0 +1,70 @@
+# name: test/sql/types/variant/variant_cast_error_first_value.test
+# description: A failed cast from VARIANT names the first value that fails, its source column and the cast
+# group: [variant]
+
+# the first failing value of several rows, with the source column
+
+statement error
+SELECT CAST(v AS BIGINT) FROM (VALUES ('p'::VARIANT), ('q'::VARIANT), ('3'::VARIANT)) t(v);
+----
+Can't convert VARIANT(VARCHAR) value 'p' to 'BIGINT' when casting from source column
+
+statement error
+SELECT CAST(v AS BIGINT) FROM (VALUES ('3'::VARIANT), ('p'::VARIANT), ('q'::VARIANT)) t(v);
+----
+Can't convert VARIANT(VARCHAR) value 'p' to 'BIGINT' when casting from source column
+
+statement error
+SELECT CAST(v AS TINYINT) FROM (VALUES (300::VARIANT), (400::VARIANT)) t(v);
+----
+Can't convert VARIANT(INT32) value '300' to 'TINYINT' when casting from source column
+
+# a decimal that does not fit, before another one and after a value that fails
+
+statement error
+SELECT CAST(v AS DECIMAL(2,0))
+FROM (VALUES (123::DECIMAL(3,0)::VARIANT), (456::DECIMAL(3,0)::VARIANT)) t(v);
+----
+Can't convert VARIANT(DECIMAL) value '123' to 'DECIMAL(2,0)' when casting from source column
+
+statement error
+SELECT CAST(v AS DECIMAL(2,0))
+FROM (VALUES ('p'::VARIANT), (3::DECIMAL(3,0)::VARIANT)) t(v);
+----
+Can't convert VARIANT(VARCHAR) value 'p' to 'DECIMAL(2,0)' when casting from source column
+
+# the first failing element of an array and of a list
+
+statement error
+SELECT CAST(c AS BIGINT[2]) FROM (VALUES (CAST(['p', 'q'] AS VARIANT[2]))) t(c);
+----
+Can't convert VARIANT(VARCHAR) value 'p' to 'BIGINT'
+
+statement error
+SELECT CAST(['p', 'q']::VARIANT AS BIGINT[]);
+----
+Can't convert VARIANT(VARCHAR) value 'p' to 'BIGINT[]'
+
+# a field of a document
+
+statement error
+SELECT CAST(v AS STRUCT(a BIGINT)) FROM (VALUES ({'a': 'p'}::VARIANT), ({'a': 'q'}::VARIANT)) t(v);
+----
+Can't convert VARIANT(VARCHAR) value 'p' to 'STRUCT(a BIGINT)' when casting from source column
+
+# the error points at the cast
+
+statement error
+SELECT CAST(v AS BIGINT) FROM (VALUES ('p'::VARIANT)) t(v)
+----
+LINE 1: SELECT CAST(v AS BIGINT) FROM (VALUES ('p'::VARIANT)) t(v)
+               ^^^^^^^^^^^^^^^^^
+
+# TRY_CAST still gives NULL for the rows that fail
+
+query I
+SELECT TRY_CAST(v AS BIGINT) FROM (VALUES ('p'::VARIANT), ('q'::VARIANT), ('3'::VARIANT)) t(v);
+----
+NULL
+NULL
+3

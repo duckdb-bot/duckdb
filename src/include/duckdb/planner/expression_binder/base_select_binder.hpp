@@ -60,7 +60,9 @@ protected:
 	//! The row-presence marker of the input aggregated over the groups of the node
 	unique_ptr<Expression> BindGroupedRowPresence(LogicalOperator &input);
 
-	ProjectionIndex TryBindGroup(const ParsedExpression &expr);
+	//! Finds the group that an expression refers to. A member of a column can have another spelling than in the
+	//! group, unless match_members is false.
+	ProjectionIndex TryBindGroup(const ParsedExpression &expr, bool match_members = true);
 	ProjectionIndex FindGroup(const ParsedExpression &expr);
 	bool MatchesGroup(const ParsedExpression &expr) override;
 	bool MatchesGroupWithoutSubquery(const ParsedExpression &expr) override;

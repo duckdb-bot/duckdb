@@ -540,7 +540,8 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ColumnRefE
 	if (!having_binder) {
 		return qualified_colref;
 	}
-	auto group_index = having_binder->TryBindGroup(*qualified_colref);
+	// a select alias comes before a group that is spelled in another way
+	auto group_index = having_binder->TryBindGroup(*qualified_colref, false);
 	if (group_index.IsValid()) {
 		return qualified_colref;
 	}

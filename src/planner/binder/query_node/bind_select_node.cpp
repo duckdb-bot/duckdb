@@ -637,6 +637,10 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			result.names[i] = expr->GetAlias();
 		}
 		bind_state.projection_map[*expr] = i;
+		if (statement.aggregate_handling == AggregateHandling::FORCE_AGGREGATES) {
+			// the select list is the GROUP BY list, so ORDER BY can only read a member through it
+			bind_state.RegisterMemberProjection(bind_context, *expr, i);
+		}
 		bind_state.original_expressions.push_back(expr->Copy());
 	}
 	result.column_count = statement.select_list.size();
@@ -746,6 +750,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			result.groups.group_expressions.push_back(std::move(bound_expr));
 		}
 		SetCanContainNulls(prev_can_contain_nulls);
+		bind_state.RegisterMemberGroups(bind_context, statement.groups, result.groups);
 	}
 	result.groups.grouping_sets = std::move(statement.groups.grouping_sets);
 
@@ -895,6 +900,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	for (auto &entry : group_by_all_groups) {
 		auto group_copy = bind_state.original_expressions[entry.first]->Copy();
 		bind_state.group_map[*group_copy] = entry.second;
+		bind_state.RegisterMemberGroup(bind_context, *group_copy, entry.second);
 		if (group_copy->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
 			bind_state.has_compound_groups = true;
 		}

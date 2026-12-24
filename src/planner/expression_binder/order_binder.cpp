@@ -134,6 +134,23 @@ unique_ptr<Expression> OrderBinder::BindConstant(const ParsedExpression &expr) {
 	return std::move(result);
 }
 
+optional_idx OrderBinder::FindMemberProjection(const ParsedExpression &expr) const {
+	optional_idx result;
+	for (auto &projections : bind_state.member_projections) {
+		// the types of one query say nothing about the columns of another one
+		auto key = projections.first.get().NormalizeMember(expr);
+		auto entry = key ? projections.second.find(*key) : projections.second.end();
+		if (entry == projections.second.end()) {
+			continue;
+		}
+		if (entry->second == DConstants::INVALID_INDEX || (result.IsValid() && result.GetIndex() != entry->second)) {
+			return optional_idx();
+		}
+		result = entry->second;
+	}
+	return result;
+}
+
 optional_idx OrderBinder::FindProjection(unique_ptr<ParsedExpression> &expr) {
 	// first bind the table names of this entry
 	for (auto &binder : binders) {
@@ -207,6 +224,9 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 	// general case
 	// first check if the ORDER BY clause already points to an entry in the projection list
 	auto index = FindProjection(expr);
+	if (!index.IsValid()) {
+		index = FindMemberProjection(*expr);
+	}
 	if (index.IsValid()) {
 		// there is a matching entry in the projection list
 		// just point to that entry

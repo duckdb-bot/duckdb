@@ -1708,12 +1708,12 @@ void DataTable::VerifyUpdatedGeneratedColumns(TableUpdateState &state, ClientCon
 	DataChunk mock_chunk;
 	CreateMockChunk(types, column_ids, chunk, mock_chunk);
 
-	DataChunk fetch_chunk;
 	ColumnFetchState fetch_state(context);
 	if (!state.fetch_columns.empty()) {
 		// rows that the statement deleted are fetched as well, so that the fetched rows line up with the updated ones
 		fetch_state.fetch_type = FetchType::FORCE_FETCH;
-		fetch_chunk.Initialize(Allocator::Get(context), state.fetch_types);
+		auto &fetch_chunk = state.fetch_chunk;
+		fetch_chunk.Reset();
 		row_ids.Flatten();
 		Fetch(DuckTransaction::Get(context, db), fetch_chunk, state.fetch_columns, row_ids, chunk.size(), fetch_state);
 		D_ASSERT(fetch_chunk.size() == chunk.size());
@@ -1777,6 +1777,7 @@ static void BindUpdatedGeneratedColumns(TableUpdateState &state, ClientContext &
 	auto &columns = table.GetColumns();
 	auto &dependencies = table.GetColumnDependencyManager();
 	physical_index_set_t available_columns(column_ids.begin(), column_ids.end());
+	vector<LogicalType> fetch_types;
 	for (auto &col : columns.Logical()) {
 		if (!col.Generated()) {
 			continue;
@@ -1804,10 +1805,13 @@ static void BindUpdatedGeneratedColumns(TableUpdateState &state, ClientContext &
 		for (auto &column_id : bound_columns) {
 			if (available_columns.insert(column_id).second) {
 				state.fetch_columns.emplace_back(column_id.index);
-				state.fetch_types.push_back(columns.GetColumn(column_id).Type());
+				fetch_types.push_back(columns.GetColumn(column_id).Type());
 			}
 		}
 		state.generated_columns.emplace_back(col.Logical(), std::move(expression));
+	}
+	if (!fetch_types.empty()) {
+		state.fetch_chunk.Initialize(context, fetch_types);
 	}
 }
 

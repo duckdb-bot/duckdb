@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/storage/storage_index.hpp"
 #include "duckdb/storage/table/append_state.hpp"
@@ -32,7 +33,7 @@ struct TableUpdateState {
 	vector<UpdatedGeneratedColumn> generated_columns;
 	//! The columns they are computed from that are not updated, which are fetched from the table
 	vector<StorageIndex> fetch_columns;
-	vector<LogicalType> fetch_types;
+	DataChunk fetch_chunk;
 };
 
 } // namespace duckdb

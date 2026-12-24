@@ -472,6 +472,12 @@ BindResult ExpressionBinder::BindFunction(const FunctionExpression &function, Sc
 	return BindResult(std::move(result));
 }
 
+idx_t ExpressionBinder::LambdaArgumentIndex(const ScalarFunctionCatalogEntry &function) {
+	// list lambda functions use the existing (list, lambda) shape; invoke is the only lambda
+	// function that accepts the lambda expression as the first argument.
+	return function.name == "invoke" ? 0 : 1;
+}
+
 BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &function, ScalarFunctionCatalogEntry &func,
                                                 idx_t depth) {
 	// get the callback function for the lambda parameter types
@@ -483,9 +489,7 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 
 	auto &args = function.GetArguments();
 
-	// list lambda functions use the existing (list, lambda) shape; invoke is the only lambda
-	// function that accepts the lambda expression as the first argument.
-	const idx_t lambda_expr_idx = func.name == "invoke" ? 0 : 1;
+	const idx_t lambda_expr_idx = LambdaArgumentIndex(func);
 	if (args.size() <= lambda_expr_idx ||
 	    args[lambda_expr_idx].GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
 		return BindResult("This scalar function requires a lambda expression!");

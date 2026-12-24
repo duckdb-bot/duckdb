@@ -464,7 +464,7 @@ struct ValidRowInfo {
 	idx_t end_buffer_idx;
 	idx_t end_pos;
 	bool last_state_quote = false;
-	//! Whether no row of a valid file reads like this, so that the search started in the wrong state
+	//! Whether the search met no row end where a valid file has one, a sign that it started in the wrong state
 	bool dead_end = false;
 };
 //! Our dialect scanner basically goes over the CSV and actually parses the values to a DuckDB vector of string_t
@@ -562,13 +562,13 @@ private:
 	//! How the bytes before the start read on, false when that is not known
 	bool BytesBeforeStart(CSVBufferEnd &before_start) const;
 	//! From a given initial state, it skips until we reach the until_state, through a broken row when the initial
-	//! state is exact, and tells whether it ended outside quotes instead
+	//! state is exact. When the range ends first, open_end tells whether that is outside quotes
 	bool SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator, bool &quoted,
 	                    bool &open_end, bool exact = false) const;
 	//! If the current row we found is valid
 	bool IsRowValid(CSVIterator &current_iterator) const;
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false) const;
-	//! Whether the start can only lie in a comment, because the search from every other state is a dead end
+	//! Whether the start lies in a comment as far as the searches from the other states can tell
 	bool StartsInComment(const CSVBufferEnd &before_start, bool unquoted_dead_end) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 

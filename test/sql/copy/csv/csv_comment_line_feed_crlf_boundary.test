@@ -183,6 +183,12 @@ endloop
 
 endloop
 
+# the last row fills the last buffer and is too long for it, no line inside its quotes takes its place
+query II
+SELECT count(*), list(a ORDER BY a) FROM read_csv('{TEST_DIR}/comment_lf_boundary_last_row.csv', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = 12, ignore_errors = true);
+----
+1	[xx]
+
 # the last range of a buffer is shorter than the quoted row that starts before it and ends in the next buffer
 statement ok
 COPY (SELECT 'a,b' || chr(13) || chr(10) || repeat('1,1' || chr(13) || chr(10), 8) || '10,1' || chr(13) || chr(10) || '"x' || chr(10) || 'bzx' || chr(10) || 'az",5' || chr(13)) TO '{TEST_DIR}/comment_lf_boundary_cut_row.csv' (HEADER false, QUOTE '', DELIM '|');

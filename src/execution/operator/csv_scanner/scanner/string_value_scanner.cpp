@@ -2413,8 +2413,9 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 	ValidRowInfo invalid_row(false, current_iterator.pos.buffer_pos, current_iterator.pos.buffer_idx,
 	                         current_iterator.pos.buffer_pos, quoted);
 	// every row fits a full range, but it can go on behind a shorter one or end with the file
+	const bool ends_with_file = cur_buffer_handle->is_last_buffer && end_pos == cur_buffer_handle->actual_size;
 	const bool full_range = end_pos - start_pos >= CSVIterator::BytesPerThread(state_machine->options);
-	invalid_row.dead_end = !row_ends && (full_range || !open_end);
+	invalid_row.dead_end = !row_ends && (!open_end || (full_range && !ends_with_file));
 	return invalid_row;
 }
 
@@ -2537,7 +2538,7 @@ bool StringValueScanner::StartsInComment(const CSVBufferEnd &before_start, const
 	const bool leading_line_feed = before_start.known && before_start.last_byte != '\r' &&
 	                               before_start.last_byte != options.quote.GetValue() &&
 	                               buffer_handle_ptr[start] == '\n';
-	// unlike the search through quotes in SetStart, these two always read the whole range
+	// unlike in SetStart, the end of a row found before does not limit the search through quotes
 	return (unquoted_dead_end || leading_line_feed) && TryRow(CSVState::QUOTED, start, iterator.GetEndPos()).dead_end &&
 	       TryRow(CSVState::ESCAPE, start, iterator.GetEndPos()).dead_end;
 }

@@ -160,9 +160,13 @@ bool CSVSniffer::DetectHeaderWithSetColumn(ClientContext &context, vector<Header
 	}
 
 	// Let's do a match-aroo
+	bool has_name = false;
+	bool misses_name = false;
 	for (idx_t i = 0; i < set_columns.Size(); i++) {
 		if (best_header_row[i].IsNull()) {
-			return false;
+			// A header can be without the name of a column
+			misses_name = true;
+			continue;
 		}
 		if (best_header_row[i].value != (*set_columns.names)[i]) {
 			error << "Header mismatch at position: " << i << "\n";
@@ -172,6 +176,10 @@ bool CSVSniffer::DetectHeaderWithSetColumn(ClientContext &context, vector<Header
 			has_header = false;
 			break;
 		}
+		has_name = true;
+	}
+	if (misses_name) {
+		return has_header && has_name;
 	}
 
 	if (!has_header) {
@@ -305,6 +313,11 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 
 		// get header names from CSV
 		for (idx_t col = 0; col < best_header_row.size(); col++) {
+			if (best_header_row[col].IsNull() && col < set_columns.Size()) {
+				// A column without a name in the header keeps its given name
+				detected_names.push_back((*set_columns.names)[col]);
+				continue;
+			}
 			string &col_name = best_header_row[col].value;
 
 			// generate name if field is empty

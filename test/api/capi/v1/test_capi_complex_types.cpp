@@ -818,9 +818,16 @@ TEST_CASE("Array type construction") {
 	auto get_child_type = duckdb_array_type_child_type(array_type);
 	REQUIRE(duckdb_get_type_id(get_child_type) == DUCKDB_TYPE_INTEGER);
 	duckdb_destroy_logical_type(&get_child_type);
+	duckdb_destroy_logical_type(&array_type);
+
+	// the size is between 1 and 100000, as in SQL
+	array_type = duckdb_create_array_type(child_type, 100000);
+	REQUIRE(duckdb_array_type_array_size(array_type) == 100000);
+	duckdb_destroy_logical_type(&array_type);
+	REQUIRE(!duckdb_create_array_type(child_type, 0));
+	REQUIRE(!duckdb_create_array_type(child_type, 100001));
 
 	duckdb_destroy_logical_type(&child_type);
-	duckdb_destroy_logical_type(&array_type);
 }
 
 TEST_CASE("Array value construction") {
@@ -836,6 +843,14 @@ TEST_CASE("Array value construction") {
 
 	auto array_value = duckdb_create_array_value(child_type, values.data(), values.size());
 	REQUIRE(array_value);
+
+	// the number of values has the same bounds as the size of the type
+	REQUIRE(!duckdb_create_array_value(child_type, values.data(), 0));
+	duckdb::vector<duckdb_value> many(100001, values[0]);
+	auto large_value = duckdb_create_array_value(child_type, many.data(), 100000);
+	REQUIRE(large_value);
+	duckdb_destroy_value(&large_value);
+	REQUIRE(!duckdb_create_array_value(child_type, many.data(), 100001));
 
 	duckdb_destroy_logical_type(&child_type);
 	for (auto &val : values) {

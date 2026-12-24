@@ -243,6 +243,10 @@ unique_ptr<ArrowType> ArrowType::GetTypeFromFormat(ClientContext &context, Arrow
 		}
 		std::string parameters = format.substr(3);
 		auto fixed_size = NumericCast<idx_t>(std::stoi(parameters));
+		if (fixed_size == 0) {
+			// an ARRAY has at least one element
+			return CreateListType(context, *schema.children[0], ArrowVariableSizeType::FIXED_SIZE, false);
+		}
 		auto child_type = GetArrowLogicalType(context, *schema.children[0]);
 
 		auto array_type = LogicalType::ARRAY(child_type->GetDuckType(), fixed_size);

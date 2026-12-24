@@ -25,7 +25,8 @@ void ArrayColumnWriter::WriteArrayState(ListColumnWriterState &state, idx_t arra
                                         idx_t define_value, const bool is_empty) {
 	state.definition_levels.push_back(define_value);
 	state.repetition_levels.push_back(first_repeat_level);
-	state.is_empty.push_back(is_empty);
+	// an array of size 0 is written as an empty list
+	state.is_empty.push_back(is_empty || array_size == 0);
 
 	if (is_empty) {
 		return;
@@ -63,7 +64,8 @@ void ArrayColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterState *p
 		} else if (validity.RowIsValid(vector_index)) {
 			state.num_values++;
 			// push the repetition levels
-			WriteArrayState(state, array_size, first_repeat_level, PARQUET_DEFINE_VALID);
+			WriteArrayState(state, array_size, first_repeat_level,
+			                array_size == 0 ? MaxDefine() : PARQUET_DEFINE_VALID);
 		} else {
 			//! Produce a null
 			state.own_null_count++;

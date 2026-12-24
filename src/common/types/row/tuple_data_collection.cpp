@@ -436,9 +436,10 @@ static inline void ToUnifiedFormatInternal(TupleDataVectorFormat &format, const 
 
 		// How many list_entry_t's do we need to cover the whole child array?
 		// Make sure we round up so its all covered
+		// Arrays of size 0 have no child array
 		auto child_array_total_size = ArrayVector::GetTotalSize(vector);
-		auto list_entry_t_count =
-		    MaxValue((child_array_total_size + array_size) / array_size, format.unified.validity.Capacity());
+		auto array_count = array_size == 0 ? vector.size() : (child_array_total_size + array_size) / array_size;
+		auto list_entry_t_count = MaxValue(array_count, format.unified.validity.Capacity());
 
 		// Create list entries!
 		format.array_list_entries = make_unsafe_uniq_array<list_entry_t>(list_entry_t_count);

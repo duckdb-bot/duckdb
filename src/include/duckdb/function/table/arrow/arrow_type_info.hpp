@@ -127,6 +127,7 @@ public:
 
 public:
 	static unique_ptr<ArrowListInfo> ListView(shared_ptr<ArrowType> child, ArrowVariableSizeType size);
+	//! A list of FIXED_SIZE is a fixed-size list of size 0
 	static unique_ptr<ArrowListInfo> List(shared_ptr<ArrowType> child, ArrowVariableSizeType size);
 	~ArrowListInfo() override;
 

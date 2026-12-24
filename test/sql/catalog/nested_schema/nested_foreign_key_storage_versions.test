@@ -1,0 +1,81 @@
+# name: test/sql/catalog/nested_schema/nested_foreign_key_storage_versions.test
+# description: Foreign keys of nested schemas keep the path of the referenced table across a reattach
+# group: [nested_schema]
+
+# storage version v2.0.0 does not store the path, later versions do
+foreach storage_version v2.0.0 v2.1.0
+
+statement ok
+ATTACH '{TEST_DIR}/nested_foreign_key_{storage_version}.db' AS db (STORAGE_VERSION '{storage_version}');
+
+statement ok
+CREATE SCHEMA db.a;
+
+statement ok
+CREATE SCHEMA db.a.b;
+
+statement ok
+CREATE SCHEMA db.s;
+
+statement ok
+CREATE TABLE db.a.b.pk(id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE db.a.b.fk(id INTEGER REFERENCES db.a.b.pk(id));
+
+statement ok
+CREATE TABLE db.a.b.self(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES db.a.b.self(id));
+
+statement ok
+CREATE TABLE db.s.pk(id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE db.s.fk(id INTEGER REFERENCES db.s.pk(id));
+
+statement ok
+CREATE TABLE db.pk(id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE db.fk(id INTEGER REFERENCES db.pk(id));
+
+statement ok
+INSERT INTO db.a.b.pk VALUES (1);
+
+statement ok
+INSERT INTO db.a.b.fk VALUES (1);
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/nested_foreign_key_{storage_version}.db' AS db;
+
+query III
+SELECT schema_name, table_name, constraint_text FROM duckdb_constraints()
+WHERE database_name = 'db' AND constraint_type = 'FOREIGN KEY' ORDER BY ALL;
+----
+b	fk	FOREIGN KEY (id) REFERENCES a.b.pk(id)
+b	self	FOREIGN KEY (parent) REFERENCES a.b.self(id)
+main	fk	FOREIGN KEY (id) REFERENCES pk(id)
+s	fk	FOREIGN KEY (id) REFERENCES s.pk(id)
+
+statement error
+INSERT INTO db.a.b.fk VALUES (2);
+----
+Violates foreign key constraint
+
+statement ok
+INSERT INTO db.a.b.self VALUES (1, NULL);
+
+statement ok
+INSERT INTO db.a.b.self VALUES (2, 1);
+
+statement error
+INSERT INTO db.a.b.self VALUES (3, 4);
+----
+Violates foreign key constraint
+
+statement ok
+DETACH db
+
+endloop

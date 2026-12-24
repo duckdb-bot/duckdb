@@ -88,8 +88,7 @@
         "id": 207,
         "name": "referenced_table",
         "type": "QualifiedName",
-        "version": "v2.0.0",
-        "serialize_condition": "referenced_table.Path().size() > 2",
+        "version": "v2.1.0",
         "deserialize_default": "QualifiedName()"
       }
     ]

@@ -364,6 +364,7 @@ public:
 	//! Allows a database file and its WAL files, so a database can be opened while external access is disabled.
 	//! Only possible through API calls, not SQL calls.
 	void AddAllowedDatabasePath(Context &context, const string &database_path);
+	//! A caller-owned configuration returns the paths as they were written, that of a database the sanitized ones
 	vector<string> GetAllowedDirectories() const;
 	vector<string> GetAllowedPaths() const;
 	string SanitizeAllowedPath(Context &context, const string &path) const;

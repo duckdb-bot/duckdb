@@ -305,7 +305,12 @@ void AllowedDirectoriesSetting::SetGlobal(DatabaseInstance *db, DBConfig &config
 	for (auto &val : ListValue::GetChildren(input)) {
 		directories.push_back(val.GetValue<string>());
 	}
-	config.SetAllowedDirectories(db->GetContext(), directories);
+	if (config.IsUserConfig()) {
+		// sanitizing needs a context, so the database that starts with this config does it
+		config.options.allowed_directories = set<string>(directories.begin(), directories.end());
+		return;
+	}
+	config.SetAllowedDirectories(GetDB<AllowedDirectoriesSetting>(db).GetContext(), directories);
 }
 
 void AllowedDirectoriesSetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {
@@ -339,7 +344,12 @@ void AllowedPathsSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, cons
 	for (auto &val : ListValue::GetChildren(input)) {
 		paths.push_back(val.GetValue<string>());
 	}
-	config.SetAllowedPaths(db->GetContext(), paths);
+	if (config.IsUserConfig()) {
+		// sanitizing needs a context, so the database that starts with this config does it
+		config.options.allowed_paths = unordered_set<string>(paths.begin(), paths.end());
+		return;
+	}
+	config.SetAllowedPaths(GetDB<AllowedPathsSetting>(db).GetContext(), paths);
 }
 
 void AllowedPathsSetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {

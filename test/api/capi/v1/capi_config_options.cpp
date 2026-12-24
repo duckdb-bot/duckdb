@@ -1,5 +1,4 @@
 #include "capi_tester.hpp"
-#include "duckdb/common/local_file_system.hpp"
 
 using namespace duckdb;
 
@@ -129,9 +128,8 @@ TEST_CASE("duckdb_set_config sets allowed_directories and allowed_paths before t
 	{
 		duckdb::DuckDB db(nullptr);
 		duckdb::Connection con(db);
-		duckdb::LocalFileSystem fs;
-		fs.CreateDirectory(allowed_directory, nullptr);
-		REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO '" + fs.JoinPath(allowed_directory, "x.csv") + "'"));
+		TestCreateDirectory(allowed_directory);
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO '" + TestJoinPath(allowed_directory, "x.csv") + "'"));
 		REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO '" + allowed_file + "'"));
 		REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO '" + other_file + "'"));
 	}
@@ -140,14 +138,17 @@ TEST_CASE("duckdb_set_config sets allowed_directories and allowed_paths before t
 	REQUIRE(duckdb_create_config(&config) == DuckDBSuccess);
 	auto directories = "['" + allowed_directory + "']";
 	auto paths = "['" + allowed_file + "']";
-	REQUIRE(duckdb_set_config(config, "allowed_directories", directories.c_str()) == DuckDBSuccess);
+	REQUIRE(duckdb_set_config(config, "allowed_directories", "['file://otherhost/tmp/example']") == DuckDBSuccess);
 	REQUIRE(duckdb_set_config(config, "allowed_paths", paths.c_str()) == DuckDBSuccess);
 	REQUIRE(duckdb_set_config(config, "enable_external_access", "false") == DuckDBSuccess);
-	// a path that cannot be sanitized is refused when it is set
-	REQUIRE(duckdb_set_config(config, "allowed_directories", "['file://otherhost/tmp/example']") == DuckDBError);
-	REQUIRE(duckdb_set_config(config, "allowed_directories", directories.c_str()) == DuckDBSuccess);
 	duckdb_database db;
 	char *error = nullptr;
+	// a path that cannot be sanitized fails the start
+	REQUIRE(duckdb_open_ext(nullptr, &db, config, &error) == DuckDBError);
+	REQUIRE_THAT(error, Catch::Contains("only supports localhost authority"));
+	duckdb_free(error);
+	error = nullptr;
+	REQUIRE(duckdb_set_config(config, "allowed_directories", directories.c_str()) == DuckDBSuccess);
 	REQUIRE(duckdb_open_ext(nullptr, &db, config, &error) == DuckDBSuccess);
 	duckdb_destroy_config(&config);
 	duckdb_connection con;

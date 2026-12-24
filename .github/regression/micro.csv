@@ -85,3 +85,7 @@ benchmark/micro/map/set_variable_map_constant.benchmark
 benchmark/micro/lambdas/list_transform_substring_capture.benchmark
 benchmark/micro/lambdas/list_transform_subscript_capture.benchmark
 benchmark/micro/storage/metadata_reuse_checkpoint.benchmark
+benchmark/micro/list/wide_list_limit.benchmark
+benchmark/micro/list/short_list_filter.benchmark
+benchmark/micro/list/short_list_scan.benchmark
+benchmark/micro/list/short_list_sparse_filter.benchmark

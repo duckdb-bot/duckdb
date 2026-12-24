@@ -81,3 +81,30 @@ query II
 SELECT try_strptime('-11759221-01-01 UTC', '%Y-%m-%d %Z'), strptime('-43-03-15 UTC', '%Y-%m-%d %Z')
 ----
 NULL	0044-03-15 (BC) 00:00:00+00
+
+query II
+SELECT strptime('12345-06-01 UTC', '%Y-%m-%d %Z'), strptime('2024 UTC', '%Y %Z')
+----
+12345-06-01 00:00:00+00	2024-01-01 00:00:00+00
+
+query II
+SELECT ts, strptime(strftime(ts, '%Y-%m-%d %H:%M:%S %Z'), '%Y-%m-%d %H:%M:%S %Z') FROM (VALUES (TIMESTAMPTZ '0044-03-15 (BC) 01:02:03+00'), (TIMESTAMPTZ '12345-06-01 01:02:03+00')) t(ts) ORDER BY ts
+----
+0044-03-15 (BC) 01:02:03+00	0044-03-15 (BC) 01:02:03+00
+12345-06-01 01:02:03+00	12345-06-01 01:02:03+00
+
+query IIII
+SELECT try_strptime('9999999-001 UTC', '%Y-%j %Z'), try_strptime('-9999999-01 UTC', '%Y-%W %Z'), try_strptime('5881580-365 UTC', '%Y-%j %Z'), try_strptime('-5877641-01 UTC', '%Y-%U %Z')
+----
+NULL	NULL	NULL	NULL
+
+# ICU has a parser of its own for every format, so the results without a time zone are the ones from above
+query IIII
+SELECT strptime('-43-03-15', '%Y-%m-%d'), strptime('12345', '%Y'), strptime('20240115', '%Y%m%d'), strptime('20241', '%Y1')
+----
+0044-03-15 (BC) 00:00:00	12345-01-01 00:00:00	2024-01-15 00:00:00	2024-01-01 00:00:00
+
+query IIII
+SELECT try_strptime('-', '%Y-%m-%d'), try_strptime('1234567890-01-01', '%Y-%m-%d'), try_strptime('-5877642-01-01', '%Y-%m-%d'), try_strptime('5881581-01-01', '%Y-%m-%d')
+----
+NULL	NULL	NULL	NULL

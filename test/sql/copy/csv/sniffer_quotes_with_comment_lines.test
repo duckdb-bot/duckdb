@@ -383,6 +383,24 @@ SELECT id, name FROM read_csv('{TEST_DIR}/comment_notes_quoted_header.csv') ORDE
 2	c d
 3	e f
 
+# apostrophes in the text of two lines quote no line break when the values with double quotes read every line as a row
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		VALUES (1, '# a note'), (2, '1,"a b",''tis the season'), (3, '2,"c d",x'), (4, '3,"e f",the dogs'''), (5, '4,"g h",y')
+	) t(i, line)
+	ORDER BY i
+) TO '{TEST_DIR}/comment_quotes_and_apostrophes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/comment_quotes_and_apostrophes.csv', header = false) ORDER BY column0;
+----
+1	a b	'tis the season
+2	c d	x
+3	e f	the dogs'
+4	g h	y
+
 # a comment line in front of the first row alone is a line to skip
 statement ok
 COPY (

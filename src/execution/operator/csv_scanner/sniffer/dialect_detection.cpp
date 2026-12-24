@@ -374,11 +374,13 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 
 	// A comment character the user gave marks real comments, so they do not make a quoted candidate less likely
 	const bool comment_set_by_user = options.dialect_options.state_machine_options.comment.IsSetByUser();
-	// Neither do comments that the best candidate so far reads as comments too
+	// Neither do comments that the best candidate so far reads as comments too. When that one reads quoted values as
+	// well, it only makes room for a candidate that does not read fewer rows
 	const bool comment_of_best_candidate =
 	    !successful_candidates.empty() &&
 	    successful_candidates.front()->GetStateMachine().state_machine_options.comment ==
-	        sniffed_column_counts.state_machine.state_machine_options.comment;
+	        sniffed_column_counts.state_machine.state_machine_options.comment &&
+	    (!successful_candidates.front()->ever_quoted || consistent_rows >= stats.best_consistent_rows);
 
 	// For our columns to match, we either don't have them manually set, or they match in value with the sniffed value
 	const bool columns_match_set =

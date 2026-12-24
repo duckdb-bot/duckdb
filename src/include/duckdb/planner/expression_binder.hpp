@@ -23,6 +23,7 @@
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/common/enums/collation_type.hpp"
+#include "duckdb/common/reference_map.hpp"
 
 namespace duckdb {
 
@@ -90,6 +91,23 @@ struct BindResult {
 	unique_ptr<Expression> expression;
 	ErrorData error;
 };
+
+//! A macro parameter reference that was replaced by a copy of its argument
+struct MacroParameterReference {
+	const_reference<ParsedExpression> replacement;
+	idx_t argument_index;
+};
+
+//! An argument that a macro reads several times, bound once for all its references when it is pure
+struct MacroArgumentBinding {
+	//! The argument bound for its first reference, when it is pure
+	unique_ptr<Expression> bound;
+	//! The references not bound yet, including any that binding discards
+	idx_t unbound_references = 0;
+};
+
+//! The replaced references of a macro body to the arguments that it reads several times
+using macro_argument_references_t = reference_map_t<const ParsedExpression, reference<MacroArgumentBinding>>;
 
 class ExpressionBinder {
 	friend class StackChecker<ExpressionBinder>;
@@ -251,8 +269,10 @@ public:
 	virtual BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false);
 
 	//! FIXME: Generalise this for extensibility.
-	//! Recursively replaces macro parameters with the provided input parameters.
-	void ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params);
+	//! Recursively replaces macro parameters with the provided input parameters, and collects the replacements outside
+	//! lambdas and subqueries of the macro when given a list.
+	void ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params,
+	                            optional_ptr<vector<MacroParameterReference>> references = nullptr);
 	//! Replaces macro parameters in a query node, including the bodies of the macros of its WITH clauses
 	void ReplaceMacroParameters(QueryNode &node, vector<identifier_set_t> &lambda_params);
 	//! Enables special-handling of lambda parameters during macro replacement by tracking them in the lambda_params
@@ -363,10 +383,20 @@ protected:
 	virtual BindResult BindMacro(const FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
 	                             optional_ptr<const WindowExpression> window = nullptr);
 	void FindAggregateExprs(ParsedExpression &expr, vector<reference<FunctionExpression>> &exprs);
-	//! Unfold a macro call into its body with the arguments substituted, returning the macro member that was used
+	//! Unfold a macro call into its body with the arguments substituted, returning the macro member that was used.
+	//! Registers the references to the arguments that may be bound once.
 	MacroFunction &UnfoldMacroExpression(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                     optional_ptr<const WindowExpression> window, idx_t depth,
-	                                     unique_ptr<ParsedExpression> &result);
+	                                     unique_ptr<ParsedExpression> &result,
+	                                     vector<MacroArgumentBinding> &argument_bindings);
+
+	//! Whether a macro argument that IsPureMacroArgument accepts binds to the same expression wherever this binder
+	//! binds it, so that it can be bound once for all references to its parameter
+	virtual bool CanBindMacroArgumentsOnce() const;
+	//! Whether the argument is made of constants, casts, operators, CASE and scalar functions, or pure macros of these
+	bool IsPureMacroArgument(const ParsedExpression &expr, const identifier_set_t &parameter_names, idx_t depth);
+	//! Whether the macro has one overload, no defaults, and a pure body that uses every parameter
+	bool IsPureMacro(CatalogEntry &macro, idx_t depth);
 
 	virtual string UnsupportedAggregateMessage();
 	virtual string UnsupportedWindowMessage();
@@ -384,6 +414,10 @@ protected:
 	bool bind_try_subquery = false;
 	//! Set while binding the select item of a TRY subquery, see SetTransportTryErrors
 	bool transport_try_errors = false;
+	//! The references not bound yet of the macro body that is being bound
+	macro_argument_references_t macro_argument_references;
+	//! Whether a macro is pure, by IsPureMacro
+	reference_map_t<CatalogEntry, bool> pure_macros;
 
 	BindResult TryBindLambdaOrJson(const FunctionExpression &function, idx_t depth, CatalogEntry &func,
 	                               const LambdaSyntaxType syntax_type);

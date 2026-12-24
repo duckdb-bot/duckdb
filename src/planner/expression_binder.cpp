@@ -9,6 +9,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/main/client_config.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings/sql.hpp"
 #include "duckdb/common/string_util.hpp"
 
@@ -314,13 +315,54 @@ unique_ptr<Expression> ExpressionBinder::Bind(const ParsedExpression &expr, opti
 	return result;
 }
 
+//! Whether the bound expression reads nothing from where it was bound (no column, parameter, subquery or lambda)
+static bool IsContextFree(const Expression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::BOUND_CONSTANT:
+	case ExpressionClass::BOUND_FUNCTION:
+	case ExpressionClass::BOUND_CASE:
+	case ExpressionClass::BOUND_OPERATOR:
+	case ExpressionClass::BOUND_CONJUNCTION:
+		break;
+	default:
+		return false;
+	}
+	bool result = true;
+	ExpressionIterator::EnumerateChildren(expr,
+	                                      [&](const Expression &child) { result = result && IsContextFree(child); });
+	return result;
+}
+
 BindResult ExpressionBinder::Bind(const ParsedExpression &expr, idx_t depth, bool root_expression,
                                   const Identifier &alias_p) {
 	auto query_location = expr.GetQueryLocation();
 	auto &alias = alias_p.IsSet() ? alias_p : expr.GetAlias();
+	optional_ptr<MacroArgumentBinding> macro_argument;
+	auto reference = macro_argument_references.find(expr);
+	if (reference != macro_argument_references.end()) {
+		// a macro parameter that was replaced by its argument
+		macro_argument = reference->second.get();
+		macro_argument_references.erase(reference);
+		macro_argument->unbound_references--;
+		if (macro_argument->bound) {
+			// a call that is not folded, like random(), doubles in size with every macro around it
+			context.InterruptCheck();
+			auto bound = macro_argument->bound->Copy();
+			bound->SetQueryLocation(query_location);
+			if (alias.IsSet()) {
+				bound->SetAlias(alias);
+			}
+			return BindResult(std::move(bound));
+		}
+	}
 	BindResult result = BindExpression(expr, depth, root_expression);
 	if (result.HasError()) {
 		return result;
+	}
+	// checked once the argument is bound, so that the check looks up only what binding looked up
+	if (macro_argument && macro_argument->unbound_references > 0 && IsContextFree(*result.expression) &&
+	    IsPureMacroArgument(expr, identifier_set_t(), 0)) {
+		macro_argument->bound = result.expression->Copy();
 	}
 	// carry the location and alias of the parsed node over to the bound expression
 	result.expression->SetQueryLocation(query_location);

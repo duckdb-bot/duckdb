@@ -1,0 +1,65 @@
+# name: test/sql/copy/csv/closing_quote_text_over_buffers.test
+# description: A closing quote that is followed by text is removed from a value that crosses a buffer end
+# group: [csv]
+
+statement ok
+COPY (SELECT '"bc"d' AS a) TO '{TEST_DIR}/closing_quote_text.csv' (HEADER, QUOTE '');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('x', '"bc"d'), ('"ef"g', 'y'), ('"h""i"j', '"k"')) t(a, b))
+TO '{TEST_DIR}/closing_quote_text_columns.csv' (HEADER, QUOTE '');
+
+# within one buffer the quote is removed
+query I
+SELECT a NOT LIKE '%"%'
+FROM read_csv('{TEST_DIR}/closing_quote_text.csv', auto_detect = false, header = true, columns = {'a': 'VARCHAR'},
+	quote = '"', escape = '"', unescaped_quote = 'ignore');
+----
+true
+
+# every buffer end inside the value gives the value of one buffer
+loop buffer_size 5 12
+
+foreach parallel true false
+
+query I
+SELECT small.a = whole.a
+FROM read_csv('{TEST_DIR}/closing_quote_text.csv', auto_detect = false, header = true, columns = {'a': 'VARCHAR'},
+	quote = '"', escape = '"', unescaped_quote = 'ignore', buffer_size = {buffer_size}, parallel = {parallel}) small,
+	read_csv('{TEST_DIR}/closing_quote_text.csv', auto_detect = false, header = true, columns = {'a': 'VARCHAR'},
+	quote = '"', escape = '"', unescaped_quote = 'ignore') whole;
+----
+true
+
+endloop
+
+endloop
+
+# several columns and rows, with a doubled quote inside the quoted part
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/closing_quote_text_columns.csv', auto_detect = false, header = true,
+	columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, quote = '"', escape = '"', unescaped_quote = 'ignore')
+WHERE a = 'x' AND b NOT LIKE '%"%';
+----
+1
+
+loop buffer_size 13 40
+
+foreach parallel true false
+
+query I
+SELECT
+	(SELECT list(t ORDER BY t)
+	 FROM read_csv('{TEST_DIR}/closing_quote_text_columns.csv', auto_detect = false, header = true,
+		columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, quote = '"', escape = '"', unescaped_quote = 'ignore',
+		buffer_size = {buffer_size}, parallel = {parallel}) t) =
+	(SELECT list(t ORDER BY t)
+	 FROM read_csv('{TEST_DIR}/closing_quote_text_columns.csv', auto_detect = false, header = true,
+		columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, quote = '"', escape = '"', unescaped_quote = 'ignore') t);
+----
+true
+
+endloop
+
+endloop

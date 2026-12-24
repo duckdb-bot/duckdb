@@ -74,6 +74,25 @@ SELECT column0, replace(column1, chr(10), ' '), column2 FROM read_csv('{TEST_DIR
 3	z	4
 
 statement ok
+COPY (SELECT * FROM (VALUES ('1,''x'), ('y'',2'), ('3,''p,"b"'), ('4,q'',4'))) TO '{TEST_DIR}/apostrophes_first.csv' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\t')
+
+query III
+SELECT column0, replace(column1, chr(10), ' '), column2 FROM read_csv('{TEST_DIR}/apostrophes_first.csv', header = false)
+----
+1	x y	2
+3	p,"b" 4,q	4
+
+# the comment at the end leaves the apostrophe candidate with a comment character as the only one that reads all rows
+statement ok
+COPY (SELECT * FROM (VALUES ('1,''x'), ('y'',2'), ('3,''p,b'), ('4,q'',4'), ('#,''note,b'))) TO '{TEST_DIR}/apostrophes_last_comment.csv' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\t')
+
+query III
+SELECT column0, replace(column1, chr(10), ' '), column2 FROM read_csv('{TEST_DIR}/apostrophes_last_comment.csv', header = false)
+----
+1	x y	2
+3	p,b 4,q	4
+
+statement ok
 COPY (SELECT * FROM (VALUES ('a,b,c'), ('1,''x'), ('y'',2'), ('3,z,4'))) TO '{TEST_DIR}/apostrophes_padded.csv' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\t')
 
 query III
@@ -117,6 +136,30 @@ COPY (SELECT i || ',' || CASE WHEN i = 1 THEN '''starts' WHEN i = 2051 THEN 'end
 
 query II
 SELECT count(*), sum(column2) FROM read_csv('{TEST_DIR}/apostrophes_long.csv', sample_size = -1)
+----
+2046	6288381
+
+# comment lines on top of the file do not make another candidate skip or join the rows behind them
+foreach notes 1 2 3
+
+statement ok
+COPY (SELECT line FROM (SELECT 0 AS i, '# a note' AS line FROM range({notes}) UNION ALL FROM (VALUES (1, '1,"a b",''tis the season'), (2, '2,"c d",the dogs'''), (3, '3,"e f",30'))) ORDER BY i) TO '{TEST_DIR}/apostrophes_notes_{notes}.csv' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\t')
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/apostrophes_notes_{notes}.csv')
+----
+1	a b	'tis the season
+2	c d	the dogs'
+3	e f	30
+
+endloop
+
+# the apostrophe candidate with a comment character waits for another quote as well
+statement ok
+COPY (SELECT line FROM (SELECT 0 AS i, '# a note' AS line UNION ALL SELECT i, i || ',' || CASE WHEN i = 1 THEN '''starts' WHEN i = 2051 THEN 'ends''' WHEN i = 4096 THEN '''x,y''' ELSE 'plain' END || ',' || i FROM range(1, 4097) t(i)) ORDER BY i) TO '{TEST_DIR}/apostrophes_long_note.csv' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\t')
+
+query II
+SELECT count(*), sum(column2) FROM read_csv('{TEST_DIR}/apostrophes_long_note.csv', sample_size = -1)
 ----
 2046	6288381
 

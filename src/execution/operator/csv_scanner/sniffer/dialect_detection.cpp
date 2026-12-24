@@ -236,8 +236,7 @@ static bool HasComments(const ColumnCountScanner &scanner) {
 //! Whether the candidate reads apostrophes as quotes around new lines, which is more likely an apostrophe at the start
 //! of one value and another at the end of a later one
 static bool QuotesApostrophesAcrossLines(const ColumnCountScanner &scanner) {
-	return scanner.ever_quoted_new_line && scanner.GetStateMachine().state_machine_options.quote.GetValue() == '\'' &&
-	       !HasComments(scanner);
+	return scanner.ever_quoted_new_line && scanner.GetStateMachine().state_machine_options.quote.GetValue() == '\'';
 }
 
 //! Whether the candidate can read the lines that apostrophes join as rows, without comments that could hide some
@@ -261,14 +260,26 @@ static void DropApostrophesAcrossLines(vector<unique_ptr<ColumnCountScanner>> &c
 	if (options.null_padding.GetValue() || options.ignore_errors.GetValue() || set_columns.IsSet()) {
 		return;
 	}
-	// the other candidate must not have skipped an empty line, which the apostrophes can keep in a value
-	bool reads_all_lines = false;
+	// the rows that the candidates skip at the start of the file. With a comment character they do not say where the
+	// first row is, so a candidate with one is dropped along with the one without it
+	optional_idx skipped_by_apostrophes;
+	optional_idx skipped_by_other_quote;
 	for (auto &candidate : candidates) {
-		if (CanReadApostrophesAsRows(*candidate) && candidate->GetResult().empty_lines == 0) {
-			reads_all_lines = true;
+		const auto skip_rows = candidate->GetStateMachine().dialect_options.skip_rows.GetValue();
+		if (QuotesApostrophesAcrossLines(*candidate) && !HasComments(*candidate)) {
+			if (!skipped_by_apostrophes.IsValid() || skip_rows < skipped_by_apostrophes.GetIndex()) {
+				skipped_by_apostrophes = skip_rows;
+			}
+		} else if (CanReadApostrophesAsRows(*candidate) && candidate->GetResult().empty_lines == 0) {
+			// an empty line that the other candidate skips can be in a value between the apostrophes
+			if (!skipped_by_other_quote.IsValid() || skip_rows < skipped_by_other_quote.GetIndex()) {
+				skipped_by_other_quote = skip_rows;
+			}
 		}
 	}
-	if (!reads_all_lines) {
+	if (!skipped_by_apostrophes.IsValid() || !skipped_by_other_quote.IsValid() ||
+	    skipped_by_other_quote.GetIndex() > skipped_by_apostrophes.GetIndex()) {
+		// no other candidate reads all rows
 		return;
 	}
 	vector<unique_ptr<ColumnCountScanner>> remaining_candidates;
@@ -571,7 +582,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			}
 			sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
 		} else if (!options.null_padding.GetValue()) {
-			sniffing_state_machine.dialect_options.skip_rows = dirty_notes;
+			sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
 		}
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
 		lines_sniffed = sniffed_column_counts.result_position;

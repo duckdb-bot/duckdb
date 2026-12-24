@@ -71,6 +71,12 @@
         "test/sql/attach/attach_to_external_resource.test",
         "test/sql/attach/external_resource_logging.test"
       ]
+    },
+    {
+      "reason": "The plan of an explained statement has two operators, which a max_expression_depth of 1 refuses",
+      "paths": [
+        "test/sql/settings/max_expression_depth_reset.test"
+      ]
     }
   ]
 }

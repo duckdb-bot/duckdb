@@ -1,0 +1,121 @@
+# name: test/sql/settings/max_expression_depth_reset.test
+# description: Under every max_expression_depth that is accepted the limit can be raised and reset
+# group: [settings]
+
+# a limit of 0 refuses the value of a SET while it is parsed, so it is not accepted
+statement error
+SET max_expression_depth = 0;
+----
+max_expression_depth must be at least 1
+
+statement error
+SET GLOBAL max_expression_depth = 0;
+----
+max_expression_depth must be at least 1
+
+# under the lowest limit a statement with an expression is refused
+statement ok
+SET max_expression_depth = 1;
+
+statement error
+SELECT 42;
+----
+Max expression depth limit of 1 exceeded
+
+# the statement that the error names raises the limit
+statement ok
+SET max_expression_depth = 1000;
+
+query I
+SELECT 42;
+----
+42
+
+# RESET takes the limit back
+statement ok
+SET max_expression_depth = 1;
+
+statement ok
+RESET max_expression_depth;
+
+query I
+SELECT current_setting('max_expression_depth');
+----
+1000
+
+# also under the limits that are too low to bind the value of a SET
+loop depth 2 7
+
+statement ok
+SET max_expression_depth = {depth};
+
+statement ok
+SET max_expression_depth = 1000;
+
+statement ok
+SET max_expression_depth = {depth};
+
+statement ok
+RESET max_expression_depth;
+
+endloop
+
+query I
+SELECT 43;
+----
+43
+
+# a global limit of 1 is taken back by another connection, which is under that limit too
+statement ok con1
+SELECT 42;
+
+statement ok con2
+SELECT 42;
+
+statement ok con1
+SET GLOBAL max_expression_depth = 1;
+
+statement error con2
+SELECT 42;
+----
+Max expression depth limit of 1 exceeded
+
+statement ok con2
+RESET GLOBAL max_expression_depth;
+
+query I con1
+SELECT 42;
+----
+42
+
+statement ok con1
+SET GLOBAL max_expression_depth = 1;
+
+statement ok con2
+SET GLOBAL max_expression_depth = 1000;
+
+query I con1
+SELECT 42;
+----
+42
+
+statement ok con1
+RESET GLOBAL max_expression_depth;
+
+# a decimal literal is still bound, which checks its width
+statement ok
+SET max_decimal_width = 38;
+
+statement error
+SET file_search_path = 1234567890123456789012345678901234567890.1;
+----
+Decimal literal of 41 digits exceeds
+
+statement ok
+SET file_search_path = 12345678901234567890123456789012345678901;
+
+statement ok
+RESET file_search_path;
+
+statement ok
+RESET max_decimal_width;

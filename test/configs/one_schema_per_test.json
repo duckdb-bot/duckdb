@@ -77,7 +77,25 @@
         "test/sql/types/test_quotes.test",
         "test/optimizer/recursive_cte_cost_alternatives.test_slow",
         "test/sql/json/test_json_struct_projection_pushdown.test_slow",
-        "test/sql/storage/external_file_cache/external_file_cache_low_mem.test_slow"
+        "test/sql/storage/external_file_cache/external_file_cache_low_mem.test_slow",
+        "test/sql/cte/cte_macro.test",
+        "test/optimizer/cte_consumer_hidden_join_keys_plan.test",
+        "test/optimizer/joins/join_filter_build_side.test",
+        "test/optimizer/joins/join_filter_build_side_parquet.test",
+        "test/optimizer/joins/join_filter_derived_build_side.test",
+        "test/optimizer/pushdown/join_filter_pushdown_compression.test",
+        "test/optimizer/pushdown/join_filter_pushdown_right_preserved.test",
+        "test/sql/collate/collate_subscript_rendering.test",
+        "test/sql/cte/materialized/cte_ancestor_join_filter.test",
+        "test/sql/cte/recursive_cte_join_filter_pushdown.test",
+        "test/sql/parser/overlaps.test",
+        "test/sql/parser/single_quoted_qualified_names.test",
+        "test/sql/parser/test_stacked_result_modifiers.test",
+        "test/sql/peg_parser/parser/index.test",
+        "test/sql/sql_export/collated_keys_plan.test",
+        "test/sql/sql_export/collated_subscript.test",
+        "test/sql/sql_export/empty_column_name_returning.test",
+        "test/sql/tpch/dbgen_search_path_shorthand.test"
       ]
     },
     {
@@ -186,7 +204,15 @@
       "reason": "Measures memory usage, which is different for tables in this config's database file",
       "paths": [
         "test/sql/delete/in_memory_bulk_delete.test_slow",
-        "test/sql/pragma/profiling/test_custom_profiling_memory_and_temp_dir.test_slow"
+        "test/sql/pragma/profiling/test_custom_profiling_memory_and_temp_dir.test_slow",
+        "test/sql/index/variant_index_size.test"
+      ]
+    },
+    {
+      "reason": "Requires in-memory storage: this config attaches a persistent database, whose blocks are evicted instead of running out of memory",
+      "paths": [
+        "test/sql/storage/checkpoint/in_memory_checkpoint_out_of_memory.test",
+        "test/sql/tpch/dbgen_error.test_slow"
       ]
     }
   ]

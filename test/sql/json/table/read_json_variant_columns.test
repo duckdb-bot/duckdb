@@ -1,0 +1,61 @@
+# name: test/sql/json/table/read_json_variant_columns.test
+# description: read_json reads a column whose given type is VARIANT or has a VARIANT member
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT '{"a": [1, {"b": 2}], "n": 5}' AS line UNION ALL SELECT '{"a": "text", "n": null}') TO '{TEST_DIR}/read_json_variant_columns.json' (FORMAT csv, HEADER false, QUOTE '');
+
+query IIII
+SELECT a, variant_typeof(a), n, variant_typeof(n) FROM read_json('{TEST_DIR}/read_json_variant_columns.json', columns = {a: 'VARIANT', n: 'VARIANT'}) ORDER BY 2;
+----
+[1, {'b': 2}]	ARRAY(2)	5	UINT64
+text	VARCHAR	NULL	VARIANT_NULL
+
+statement ok
+COPY (SELECT '{"a": [1, {"b": 2}], "n": 5}' AS line) TO '{TEST_DIR}/read_json_variant_list_column.json' (FORMAT csv, HEADER false, QUOTE '');
+
+query III
+SELECT a, variant_typeof(a[2]), n FROM read_json('{TEST_DIR}/read_json_variant_list_column.json', columns = {a: 'VARIANT[]', n: 'INTEGER'});
+----
+[1, {'b': 2}]	OBJECT(b)	5
+
+# a value that cannot be read into another column is an error with its line, and leaves the VARIANT values when it is ignored
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": [1], "n": 1}'), ('{"a": "text", "n": "bad"}'), ('{"n": 3}'), ('{"a": null, "n": 4}')) t(line)) TO '{TEST_DIR}/read_json_variant_rows.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+SELECT a, n FROM read_json('{TEST_DIR}/read_json_variant_rows.json', columns = {a: 'VARIANT', n: 'INTEGER'});
+----
+<REGEX>:.*in line 2: Failed to cast value to numerical.*
+
+query III
+SELECT a, variant_typeof(a), n FROM read_json('{TEST_DIR}/read_json_variant_rows.json', columns = {a: 'VARIANT', n: 'INTEGER'}, ignore_errors = true) ORDER BY n NULLS LAST;
+----
+[1]	ARRAY(1)	1
+NULL	VARIANT_NULL	3
+NULL	VARIANT_NULL	4
+text	VARCHAR	NULL
+
+# a VARIANT member of a STRUCT column that is read alone
+statement ok
+COPY (SELECT * FROM (VALUES ('{"s": {"a": [1], "n": 2}}'), ('{"s": {"n": 3}}')) t(line)) TO '{TEST_DIR}/read_json_variant_struct_member.json' (FORMAT csv, HEADER false, QUOTE '');
+
+query II
+SELECT s.a, variant_typeof(s.a) FROM read_json('{TEST_DIR}/read_json_variant_struct_member.json', columns = {s: 'STRUCT(a VARIANT, n INTEGER)'}) ORDER BY 2;
+----
+[1]	ARRAY(1)
+NULL	VARIANT_NULL
+
+# COPY reads a file into columns of these types
+statement ok
+CREATE TEMPORARY TABLE variant_columns (a VARIANT[], n VARIANT);
+
+statement ok
+COPY variant_columns FROM '{TEST_DIR}/read_json_variant_list_column.json' (FORMAT json);
+
+query IIII
+SELECT a, variant_typeof(a[2]), n, variant_typeof(n) FROM variant_columns;
+----
+[1, {'b': 2}]	OBJECT(b)	5	UINT64

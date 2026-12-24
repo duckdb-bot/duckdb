@@ -46,6 +46,8 @@ public:
 	idx_t buffer_start;
 	//! The start of the line copied in from the previous buffer, set once it is copied
 	atomic<idx_t> remainder_start;
+	//! The offset of the copy in that line, as leading whitespace is not copied
+	idx_t line_offset = 0;
 };
 
 struct JSONFileHandle {
@@ -182,12 +184,16 @@ struct JSONReaderScanState {
 	idx_t scan_count = 0;
 	JSONString units[STANDARD_VECTOR_SIZE];
 	yyjson_val *values[STANDARD_VECTOR_SIZE];
+	//! The line or object of each value within the buffer
+	idx_t lines_or_objects[STANDARD_VECTOR_SIZE];
 	optional_ptr<JSONBufferHandle> current_buffer_handle;
 	//! Current buffer read info
 	optional_ptr<JSONReader> current_reader;
 	char *buffer_ptr = nullptr;
 	idx_t buffer_size = 0;
 	idx_t buffer_offset = 0;
+	//! The offset of the next document in its line, if the file is newline-delimited
+	idx_t line_offset = 0;
 	idx_t prev_buffer_remainder = 0;
 	idx_t prev_buffer_offset = 0;
 	idx_t lines_or_objects_in_buffer = 0;

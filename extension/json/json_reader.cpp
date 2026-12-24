@@ -509,7 +509,7 @@ void JSONReader::AddParseError(JSONReaderScanState &scan_state, idx_t line_or_ob
                                const string &extra) {
 	string unit = options.format == JSONFormat::NEWLINE_DELIMITED ? "line" : "record/value";
 	auto error_msg = StringUtil::Format("Malformed JSON in file \"%s\", at byte %llu in %s {line}: %s. %s",
-	                                    GetFileName(), err.pos + 1, unit, err.msg, extra);
+	                                    GetFileName(), scan_state.line_offset + err.pos + 1, unit, err.msg, extra);
 	lock_guard<mutex> guard(lock);
 	AddError(scan_state.current_buffer_handle->buffer_index, line_or_object_in_buf, error_msg);
 	ThrowErrorsIfPossible();
@@ -521,7 +521,8 @@ void JSONReader::AddParseError(JSONReaderScanState &scan_state, idx_t line_or_ob
 void JSONReader::AddTransformError(JSONReaderScanState &scan_state, idx_t object_index, const string &error_message) {
 	D_ASSERT(scan_state.current_buffer_handle);
 	D_ASSERT(object_index != DConstants::INVALID_INDEX);
-	auto line_or_object_in_buffer = scan_state.lines_or_objects_in_buffer - scan_state.scan_count + object_index;
+	// the index of a value in a list can be larger than the number of documents
+	auto line_or_object_in_buffer = scan_state.lines_or_objects[MinValue(object_index, scan_state.scan_count - 1)];
 	string unit = options.format == JSONFormat::NEWLINE_DELIMITED ? "line" : "record/value";
 	auto error_msg =
 	    StringUtil::Format("JSON transform error in file \"%s\", in %s {line}: %s", GetFileName(), unit, error_message);
@@ -638,6 +639,22 @@ static inline void SkipWhitespace(const char *buffer_ptr, idx_t &buffer_offset, 
 	for (; buffer_offset != buffer_size; buffer_offset++) {
 		if (!StringUtil::CharacterIsSpace(buffer_ptr[buffer_offset])) {
 			break;
+		}
+	}
+}
+
+//! Skips the whitespace before a document of a newline-delimited file, and keeps track of its line
+static inline void SkipLines(JSONReaderScanState &scan_state) {
+	for (; scan_state.buffer_offset != scan_state.buffer_size; scan_state.buffer_offset++) {
+		const auto c = scan_state.buffer_ptr[scan_state.buffer_offset];
+		if (!StringUtil::CharacterIsSpace(c)) {
+			break;
+		}
+		if (c == '\n') {
+			scan_state.lines_or_objects_in_buffer++;
+			scan_state.line_offset = 0;
+		} else {
+			scan_state.line_offset++;
 		}
 	}
 }
@@ -1017,7 +1034,11 @@ bool JSONReader::ParseJSON(JSONReaderScanState &scan_state, char *const json_sta
 		}
 	}
 
-	scan_state.lines_or_objects_in_buffer++;
+	scan_state.lines_or_objects[scan_state.scan_count] = scan_state.lines_or_objects_in_buffer;
+	if (GetFormat() != JSONFormat::NEWLINE_DELIMITED) {
+		// SkipLines counts the lines
+		scan_state.lines_or_objects_in_buffer++;
+	}
 	if (!doc) {
 		scan_state.values[scan_state.scan_count] = nullptr;
 		return true;
@@ -1118,6 +1139,7 @@ bool JSONReader::CopyRemainderFromPreviousBuffer(JSONReaderScanState &scan_state
 	// the first buffer of a file that is only a byte order mark holds nothing past it
 	const char *prev_newline = prev_buffer_size == 0 ? nullptr : PreviousNewline(prev_buffer_ptr, prev_buffer_size);
 	idx_t prev_object_offset;
+	idx_t line_offset = 0;
 	if (prev_newline && *prev_newline == '\n') {
 		prev_object_offset = NumericCast<idx_t>(prev_newline - prev_buffer_data) + 1;
 	} else {
@@ -1128,8 +1150,11 @@ bool JSONReader::CopyRemainderFromPreviousBuffer(JSONReaderScanState &scan_state
 			}
 			context.InterruptCheck();
 		}
+		line_offset = previous_buffer_handle->line_offset;
 	}
+	const auto prev_whitespace_offset = prev_object_offset;
 	SkipWhitespace(prev_buffer_data, prev_object_offset, previous_buffer_handle->buffer_size);
+	scan_state.line_offset = line_offset + prev_object_offset - prev_whitespace_offset;
 	auto prev_object_start = prev_buffer_data + prev_object_offset;
 	auto prev_object_size = previous_buffer_handle->buffer_size - prev_object_offset;
 
@@ -1161,6 +1186,9 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 	auto &scan_count = scan_state.scan_count;
 	auto &pending_array_value_size = scan_state.pending_array_value_size;
 	while (true) {
+		if (format == JSONFormat::NEWLINE_DELIMITED) {
+			SkipLines(scan_state);
+		}
 		SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
 		if (pending_array_value_size.IsValid()) {
 			if (buffer_offset == buffer_size && !scan_state.is_last) {
@@ -1248,6 +1276,7 @@ bool JSONReader::InitializeScan(JSONReaderScanState &scan_state, JSONFileReadTyp
 	scan_state.is_first_scan = true;
 	scan_state.pending_array_value_size = optional_idx();
 	scan_state.skip_remainder_of_file = false;
+	scan_state.line_offset = 0;
 	scan_state.file_read_type = file_read_type;
 	if (file_read_type == JSONFileReadType::SCAN_ENTIRE_FILE) {
 		// when initializing a single-file scan we don't need to read anything yet
@@ -1380,9 +1409,11 @@ void JSONReader::FinalizeBufferInternal(JSONReaderScanState &scan_state, Allocat
 		// if we are not scanning the entire file - copy the remainder of the previous buffer into this buffer
 		// we don't need to do this for the first buffer
 		// we do this after inserting the buffer in the map to ensure we can still read in parallel
+		scan_state.line_offset = 0;
 		if (scan_state.buffer_index.GetIndex() != 0) {
 			CopyRemainderFromPreviousBuffer(scan_state);
 		}
+		scan_state.current_buffer_handle->line_offset = scan_state.line_offset;
 		scan_state.current_buffer_handle->remainder_start = scan_state.buffer_offset;
 	}
 

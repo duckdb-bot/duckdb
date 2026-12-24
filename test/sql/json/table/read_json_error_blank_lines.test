@@ -1,0 +1,57 @@
+# name: test/sql/json/table/read_json_error_blank_lines.test
+# description: Errors of newline-delimited JSON count blank lines and leading whitespace
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT ('{"a":1}' || chr(10) || chr(13) || chr(10) || '  ' || chr(10) || '{"a":x}' || chr(10))::BLOB)
+TO '{TEST_DIR}/malformed.jsonl' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT ('{"a":1}' || chr(10) || ' ' || chr(9) || '{"a":x}' || chr(10))::BLOB)
+TO '{TEST_DIR}/indented.jsonl' (FORMAT BLOB);
+
+# a string with an escaped line break is still on one line
+statement ok
+COPY (SELECT encode(repeat('{"b":"x\ny"}' || chr(10) || chr(10), 3000) || '{"a":"text"}' || chr(10) || chr(10) || '{"a":1}'))
+TO '{TEST_DIR}/cast_error.jsonl' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT ('{"a":1}' || chr(10) || '     ')::BLOB) TO '{TEST_DIR}/ends_with_spaces.jsonl' (FORMAT BLOB);
+
+# one thread reads each file as a whole, more threads read parts of it
+foreach threads 1 4
+
+statement ok
+SET threads = {threads};
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/malformed.jsonl', format = 'newline_delimited', columns = {a: 'INTEGER'});
+----
+at byte 6 in line 4: unexpected character
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/indented.jsonl', format = 'newline_delimited', columns = {a: 'INTEGER'});
+----
+at byte 8 in line 2: unexpected character
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/cast_error.jsonl', format = 'newline_delimited', columns = {a: 'INTEGER', b: 'VARCHAR'});
+----
+in line 6001: Failed to cast value to numerical
+
+# every file has its own lines
+statement error
+SELECT * FROM read_json(['{TEST_DIR}/ends_with_spaces.jsonl', '{TEST_DIR}/indented.jsonl'], format = 'newline_delimited',
+                        columns = {a: 'INTEGER'});
+----
+at byte 8 in line 2: unexpected character
+
+# the other formats count records
+statement error
+SELECT * FROM read_json('{TEST_DIR}/malformed.jsonl', format = 'unstructured', columns = {a: 'INTEGER'});
+----
+at byte 6 in record/value 2: unexpected character
+
+endloop

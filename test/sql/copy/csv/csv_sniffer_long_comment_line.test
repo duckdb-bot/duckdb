@@ -1,0 +1,43 @@
+# name: test/sql/copy/csv/csv_sniffer_long_comment_line.test
+# description: The CSV sniffer accepts a comment line over the maximum line size, as the scan does
+# group: [csv]
+
+require skip_reload
+
+# a comment line behind the first 2048 lines
+statement ok
+COPY (SELECT CASE i WHEN 3000 THEN '# ' || repeat('k', 30) ELSE 'abc,' || i END FROM range(5000) t(i) ORDER BY i) TO '{TEST_DIR}/long_comment_line_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT count(*), sum(column1) FROM read_csv('{TEST_DIR}/long_comment_line_later.csv', max_line_size = 20, comment = '#');
+----
+4999	12494500
+
+# the dialect and the header are those of the other lines
+statement ok
+COPY (SELECT unnest(['# ' || repeat('k', 30), '', 'name;id', '"a;b";1 # k', '# ' || repeat('k', 30), 'c;2'])) TO '{TEST_DIR}/long_comment_lines.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query IIIII
+SELECT Delimiter, Quote, SkipRows, HasHeader, Columns FROM sniff_csv('{TEST_DIR}/long_comment_lines.csv', max_line_size = 20, comment = '#');
+----
+;	"	1	true	[{'name': name, 'type': VARCHAR}, {'name': id, 'type': BIGINT}]
+
+# a comment line can span any number of buffers
+loop buffer_size 20 64
+
+query II
+FROM read_csv('{TEST_DIR}/long_comment_lines.csv', max_line_size = 20, buffer_size = {buffer_size}, comment = '#', parallel = false);
+----
+a;b	1
+c	2
+
+endloop
+
+# a comment behind a value counts for the size of its row
+statement ok
+COPY (SELECT unnest(['name;id', 'a;1', 'b;2 # ' || repeat('k', 30)])) TO '{TEST_DIR}/long_comment_row.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM sniff_csv('{TEST_DIR}/long_comment_row.csv', max_line_size = 20, comment = '#');
+----
+Maximum line size of 20 bytes exceeded

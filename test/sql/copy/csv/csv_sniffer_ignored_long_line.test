@@ -1,0 +1,180 @@
+# name: test/sql/copy/csv/csv_sniffer_ignored_long_line.test
+# description: With ignored errors the CSV sniffer drops lines over the maximum line size, as the scan does
+# group: [csv]
+
+require skip_reload
+
+# the third line is over the default limit
+statement ok
+COPY (SELECT encode('name,id' || chr(10) || 'a,1' || chr(10) || repeat('z', 2000000) || ',2' || chr(10) || 'c,3' || chr(10))) TO '{TEST_DIR}/ignored_long_line.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/ignored_long_line.csv', ignore_errors = true);
+----
+a	1
+c	3
+
+query II
+FROM read_csv('{TEST_DIR}/ignored_long_line.csv', store_rejects = true);
+----
+a	1
+c	3
+
+query II
+SELECT line, error_type FROM reject_errors;
+----
+3	LINE SIZE OVER MAXIMUM
+
+# a line behind the first 2048 lines, all candidates for the quote are left there
+statement ok
+COPY (SELECT CASE i WHEN 3000 THEN repeat('z', 30) ELSE 'abc' END AS a, i AS b FROM range(5000) t(i) ORDER BY i) TO '{TEST_DIR}/ignored_long_line_later.csv' (HEADER);
+
+query II
+SELECT count(*), sum(b) FROM read_csv('{TEST_DIR}/ignored_long_line_later.csv', max_line_size = 20, ignore_errors = true);
+----
+4999	12494500
+
+# the dialect, the header and the types are those of the other lines
+statement ok
+COPY (SELECT unnest(['name;id', '"a;b";1', repeat('z', 30), 'c;2', repeat('z', 30) || ';3', '"d";4'])) TO '{TEST_DIR}/ignored_long_lines.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query IIIII
+SELECT Delimiter, Quote, SkipRows, HasHeader, Columns FROM sniff_csv('{TEST_DIR}/ignored_long_lines.csv', max_line_size = 20, ignore_errors = true);
+----
+;	"	0	true	[{'name': name, 'type': VARCHAR}, {'name': id, 'type': BIGINT}]
+
+statement ok
+CREATE TEMP TABLE loaded (name VARCHAR, id BIGINT);
+
+statement ok
+COPY loaded FROM '{TEST_DIR}/ignored_long_lines.csv' (MAX_LINE_SIZE 20, IGNORE_ERRORS);
+
+query II
+FROM loaded;
+----
+a;b	1
+c	2
+d	4
+
+statement error
+FROM sniff_csv('{TEST_DIR}/ignored_long_lines.csv', max_line_size = 20);
+----
+Maximum line size of 20 bytes exceeded
+
+# a line that ends in the next buffer is dropped, the scan does not read a line over three buffers
+loop buffer_size 32 64
+
+query II
+FROM read_csv('{TEST_DIR}/ignored_long_lines.csv', max_line_size = 20, buffer_size = {buffer_size}, ignore_errors = true, parallel = false);
+----
+a;b	1
+c	2
+d	4
+
+endloop
+
+statement error
+FROM read_csv('{TEST_DIR}/ignored_long_lines.csv', max_line_size = 20, buffer_size = 22, ignore_errors = true);
+----
+Maximum line size of 20 bytes exceeded
+
+# the first line is dropped, the line behind it is a row and not the header
+statement ok
+COPY (SELECT unnest([repeat('z', 30) || ';8', '', 'abc;x', 'd;1', repeat('z', 30) || ';9', 'e;2'])) TO '{TEST_DIR}/ignored_first_line.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach option header=false header=true skip=0 null_padding=true all_varchar=true
+
+query II
+FROM read_csv('{TEST_DIR}/ignored_first_line.csv', {option}, max_line_size = 20, ignore_errors = true);
+----
+abc	x
+d	1
+e	2
+
+endloop
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/ignored_first_line.csv', max_line_size = 20, store_rejects = true);
+----
+abc	x
+d	1
+e	2
+
+query II
+SELECT line, error_type FROM reject_errors ORDER BY line;
+----
+1	LINE SIZE OVER MAXIMUM
+5	LINE SIZE OVER MAXIMUM
+
+# the scan keeps a first line of the maximum line size, so it is the header
+statement ok
+COPY (SELECT unnest(['name;' || repeat('i', 15), 'a;1', 'b;2'])) TO '{TEST_DIR}/ignored_limit_header.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+SELECT HasHeader FROM sniff_csv('{TEST_DIR}/ignored_limit_header.csv', max_line_size = 20, ignore_errors = true);
+----
+true
+
+# a comment line can have any size, a row with a comment cannot
+statement ok
+COPY (SELECT unnest(['# ' || repeat('k', 30), '', 'id', '1', '2 # ' || repeat('k', 30), '3'])) TO '{TEST_DIR}/ignored_long_comment.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+SELECT id FROM read_csv('{TEST_DIR}/ignored_long_comment.csv', max_line_size = 20, comment = '#', ignore_errors = true);
+----
+1
+3
+
+statement ok
+COPY (SELECT unnest([line, 'a;1', line, line, 'b;2']) FROM (SELECT 'x;9;8 # ' || repeat('k', 30) AS line)) TO '{TEST_DIR}/ignored_first_comment.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/ignored_first_comment.csv', max_line_size = 20, comment = '#', ignore_errors = true);
+----
+a	1
+b	2
+
+# the later file of a list has the line
+statement ok
+COPY (SELECT unnest(['name;id', '"x";8', 'y;9'])) TO '{TEST_DIR}/ignored_long_lines_0.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT name, id FROM read_csv(['{TEST_DIR}/ignored_long_lines_0.csv', '{TEST_DIR}/ignored_long_lines.csv'], max_line_size = 20, ignore_errors = true) ORDER BY id;
+----
+a;b	1
+c	2
+d	4
+x	8
+y	9
+
+# a compressed file is read from its start again
+statement ok
+COPY (SELECT CASE i WHEN 3 THEN repeat('z', 60) ELSE 'abc' END AS a, i AS b FROM range(1000) t(i) ORDER BY i) TO '{TEST_DIR}/ignored_long_line.csv.gz' (HEADER);
+
+query II
+SELECT count(*), sum(b) FROM read_csv('{TEST_DIR}/ignored_long_line.csv.gz', max_line_size = 40, buffer_size = 100, ignore_errors = true, parallel = false);
+----
+999	499497
+
+# without another row there are no columns to find
+statement ok
+COPY (SELECT repeat('z', 30)) TO '{TEST_DIR}/ignored_only_line.csv' (HEADER false);
+
+statement error
+FROM read_csv('{TEST_DIR}/ignored_only_line.csv', max_line_size = 20, ignore_errors = true);
+----
+Maximum line size of 20 bytes exceeded
+
+statement ok
+COPY (SELECT unnest([repeat('z', 30), '# k'])) TO '{TEST_DIR}/ignored_only_row.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/ignored_only_row.csv', max_line_size = 20, comment = '#', ignore_errors = true);
+----
+Maximum line size of 20 bytes exceeded

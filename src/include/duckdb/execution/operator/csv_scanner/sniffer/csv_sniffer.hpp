@@ -141,6 +141,8 @@ private:
 	//! ------------------------------------------------------//
 	//! First phase of auto detection: detect CSV dialect (i.e. delimiter, quote rules, etc)
 	void DetectDialect();
+	//! Finds the candidates that read the sample, with drop_long_lines without the lines over the maximum line size
+	void FindDialectCandidates(const DialectCandidates &dialect_candidates, bool drop_long_lines);
 	//! Functions called in the main DetectDialect(); function
 	//! 1. Generates the search space candidates for the state machines
 	void GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountScanner>> &column_count_scanners,

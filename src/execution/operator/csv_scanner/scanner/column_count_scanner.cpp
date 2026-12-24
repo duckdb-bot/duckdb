@@ -40,10 +40,24 @@ idx_t ColumnCountResult::GetMostFrequentColumnCount() const {
 	return column_count;
 }
 
+bool ColumnCountResult::IsFull() const {
+	return result_position + dropped_lines >= result_size;
+}
+
 bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 	const LinePosition cur_position(result.cur_buffer_idx, buffer_pos + 1, result.current_buffer_size);
-	if (cur_position - result.last_position > result.state_machine.options.maximum_line_size.GetValue() &&
-	    buffer_pos != NumericLimits<idx_t>::Maximum()) {
+	// a comment line has no maximum size, as in the scan
+	const bool is_long_line =
+	    !result.cur_line_starts_as_comment &&
+	    cur_position - result.last_position > result.state_machine.options.maximum_line_size.GetValue() &&
+	    buffer_pos != NumericLimits<idx_t>::Maximum();
+	if (is_long_line && result.drop_long_lines) {
+		result.dropped_lines++;
+		result.current_column_count = 0;
+		result.last_position = cur_position;
+		return result.IsFull();
+	}
+	if (is_long_line) {
 		LinesPerBoundary lines_per_batch;
 		FullLinePosition current_line_position;
 		current_line_position.begin = result.last_position;
@@ -69,7 +83,7 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 		}
 	}
 	result.result_position++;
-	if (result.result_position >= result.result_size) {
+	if (result.IsFull()) {
 		// We sniffed enough rows
 		return true;
 	}
@@ -87,11 +101,15 @@ void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) 
 bool ColumnCountResult::UnsetComment(ColumnCountResult &result, idx_t buffer_pos) {
 	// If we are unsetting a comment, it means this row started with a comment char.
 	// We add the row but tag it as a comment
+	const idx_t row = result.result_position;
 	bool done = result.AddRow(result, buffer_pos);
-	if (result.cur_line_starts_as_comment) {
-		result.column_counts[result.result_position - 1].is_comment = true;
-	} else {
-		result.column_counts[result.result_position - 1].is_mid_comment = true;
+	if (result.result_position > row) {
+		// the line was not dropped
+		if (result.cur_line_starts_as_comment) {
+			result.column_counts[row].is_comment = true;
+		} else {
+			result.column_counts[row].is_mid_comment = true;
+		}
 	}
 	result.comment = false;
 	result.cur_line_starts_as_comment = false;
@@ -104,7 +122,10 @@ void ColumnCountResult::InvalidState(ColumnCountResult &result) {
 }
 
 bool ColumnCountResult::EmptyLine(ColumnCountResult &result, idx_t buffer_pos) {
-	result.empty_lines++;
+	if (result.dropped_lines == 0) {
+		// the scan starts at the first line that is dropped, so the lines behind it are not skipped
+		result.empty_lines++;
+	}
 	// the next line starts behind the empty line, the empty lines before a row are not part of its size
 	result.last_position = {result.cur_buffer_idx, buffer_pos + 1, result.current_buffer_size};
 	return false;
@@ -145,6 +166,7 @@ unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner()
 
 ColumnCountResult &ColumnCountScanner::ParseChunk() {
 	result.result_position = 0;
+	result.dropped_lines = 0;
 	column_count = 1;
 	if (cur_buffer_handle) {
 		result.current_buffer_size = cur_buffer_handle->actual_size;
@@ -162,12 +184,12 @@ void ColumnCountScanner::Initialize() {
 }
 
 void ColumnCountScanner::FinalizeChunkProcess() {
-	if (result.result_position == result.result_size || result.error) {
+	if (result.IsFull() || result.error) {
 		// We are done
 		return;
 	}
 	// We run until we have a full chunk, or we are done scanning
-	while (!FinishedFile() && result.result_position < result.result_size && !result.error) {
+	while (!FinishedFile() && !result.IsFull() && !result.error) {
 		if (iterator.pos.buffer_pos == cur_buffer_handle->actual_size) {
 			// Move to next buffer
 			cur_buffer_handle = buffer_manager->GetBuffer(++iterator.pos.buffer_idx);
@@ -202,7 +224,13 @@ void ColumnCountScanner::FinalizeChunkProcess() {
 				// Do a quick check that the line is still sane
 				const LinePosition cur_position(result.cur_buffer_idx, 0, result.current_buffer_size);
 				LinesPerBoundary lines_per_batch;
-				if (cur_position - result.last_position > result.state_machine.options.maximum_line_size.GetValue()) {
+				bool is_long_line =
+				    cur_position - result.last_position > result.state_machine.options.maximum_line_size.GetValue();
+				if (result.drop_long_lines) {
+					// the scan reads a dropped line over two buffers at most
+					is_long_line = result.cur_buffer_idx > result.last_position.buffer_idx + 1;
+				}
+				if (is_long_line && !result.cur_line_starts_as_comment) {
 					FullLinePosition current_line_position;
 					current_line_position.begin = result.last_position;
 					current_line_position.end = cur_position;

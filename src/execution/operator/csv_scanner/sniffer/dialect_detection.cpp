@@ -323,6 +323,10 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			padding_count++;
 		}
 	}
+	if (sniffed_column_counts.dropped_lines > 0 && comment_rows == sniffed_column_counts.result_position) {
+		// All rows are over the maximum line size, so there is no row to find the columns with
+		return;
+	}
 
 	if (sniffed_column_counts.state_machine.options.dialect_options.skip_rows.IsSetByUser()) {
 		sniffed_column_counts.state_machine.dialect_options.rows_until_header +=
@@ -624,25 +628,37 @@ NewLineIdentifier CSVSniffer::DetectNewLineDelimiter(CSVBufferManager &buffer_ma
 // 2. Generate a state machine for each dialect
 // 3. Analyze the first chunk of the file and find the best dialect candidates
 // 4. Analyze the remaining chunks of the file and find the best dialect candidate
-void CSVSniffer::DetectDialect() {
+void CSVSniffer::FindDialectCandidates(const DialectCandidates &dialect_candidates, const bool drop_long_lines) {
 	// Variables for Dialect Detection
-	DialectCandidates dialect_candidates(options.dialect_options.state_machine_options);
 	CandidateStats stats;
+	max_columns_found = 0;
 	// Vector of CSV State Machines
 	vector<unique_ptr<ColumnCountScanner>> csv_state_machines;
 	// Step 1: Generate state machines
 	GenerateStateMachineSearchSpace(csv_state_machines, dialect_candidates);
 	// Step 2: Analyze all candidates on the first chunk
 	for (auto &state_machine : csv_state_machines) {
+		state_machine->GetResult().drop_long_lines = drop_long_lines;
 		AnalyzeDialectCandidate(std::move(state_machine), stats, candidates);
 	}
 	// Step 3: Loop over candidates and find if they can still produce good results for the remaining chunks
 	RefineCandidates();
+}
+
+void CSVSniffer::DetectDialect() {
+	DialectCandidates dialect_candidates(options.dialect_options.state_machine_options);
+	FindDialectCandidates(dialect_candidates, false);
+	const bool all_over_max_line_size = all_fail_max_line_size;
+	if (candidates.empty() && options.ignore_errors.GetValue() &&
+	    detection_error_handler->HasError(MAXIMUM_LINE_SIZE)) {
+		// Without a line over the maximum line size there may be a candidate, and the scan drops such a line
+		FindDialectCandidates(dialect_candidates, true);
+	}
 
 	// if no dialect candidate was found, we throw an exception
 	if (candidates.empty()) {
 		CSVError error;
-		if (all_fail_max_line_size) {
+		if (all_over_max_line_size) {
 			error = line_error;
 		} else {
 			error = CSVError::SniffingError(options, dialect_candidates.Print(), max_columns_found_error, set_columns,

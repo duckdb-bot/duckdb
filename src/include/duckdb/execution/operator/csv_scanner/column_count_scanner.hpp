@@ -45,6 +45,10 @@ public:
 	idx_t current_column_count = 0;
 	bool error = false;
 	idx_t result_position = 0;
+	//! If a line over the maximum line size is dropped, as a scan that ignores errors does, instead of an error
+	bool drop_long_lines = false;
+	//! Number of lines dropped in this chunk
+	idx_t dropped_lines = 0;
 
 	idx_t cur_buffer_idx = 0;
 	idx_t current_buffer_size = 0;
@@ -72,6 +76,8 @@ public:
 	idx_t GetMostFrequentColumnCount() const;
 
 	inline void InternalAddRow();
+	//! If this chunk has all the lines it can have
+	bool IsFull() const;
 };
 
 //! Scanner that goes over the CSV and figures out how many columns each row has. Used for dialect sniffing

@@ -6,6 +6,9 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/filter/table_filter_function_helpers.hpp"
 
@@ -69,6 +72,9 @@ FilterPropagateResult DynamicFilterData::CheckStatistics(const BaseStatistics &s
 	case PhysicalType::VARCHAR:
 		if (stats.GetStatsType() == StatisticsType::STRING_STATS) {
 			return StringStats::CheckZonemap(stats, comparison_type, array_ptr<const Value>(constant));
+		}
+		if (stats.GetStatsType() == StatisticsType::BIGNUM_STATS) {
+			return BignumStats::CheckZonemap(stats, comparison_type, array_ptr<const Value>(constant));
 		}
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	default:

@@ -1,3 +1,4 @@
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -70,7 +71,7 @@ public:
 		auto &context = auto_detect_state.context;
 		auto &files = auto_detect_state.files;
 		auto &json_data = auto_detect_state.json_data;
-		auto json_reader = make_shared_ptr<JSONReader>(context, json_data.options, files[file_idx].path);
+		auto json_reader = make_shared_ptr<JSONReader>(context, json_data.options, files[file_idx]);
 		if (auto_detect_state.sampled_readers[file_idx]) {
 			throw InternalException("Reader for file %llu was already created", file_idx);
 		}
@@ -89,7 +90,7 @@ public:
 		reader.Initialize(global_allocator, buffer_capacity);
 		reader.InitializeScan(scan_state, JSONFileReadType::SCAN_ENTIRE_FILE);
 
-		auto file_size = reader.GetFileHandle().GetHandle().GetFileSize();
+		auto file_size = reader.GetFileHandle().StoredFileSize();
 		while (remaining != 0) {
 			allocator.Reset();
 			auto buffer_offset_before = scan_state.buffer_offset;
@@ -119,6 +120,8 @@ public:
 			node.RefineCandidateTypes(scan_state.values, next, string_vector, allocator,
 			                          auto_detect_state.date_format_map, user_specified_timestamp_format);
 		}
+		// release the current buffer, otherwise the sampled reader keeps it alive after the bind
+		scan_state.ClearBufferHandle();
 		auto_detect_state.total_file_size += file_size;
 		auto_detect_state.bytes_scanned += total_read_size;
 		auto_detect_state.tuples_scanned += total_tuple_count;
@@ -243,7 +246,7 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 	MutableDateFormatMap date_format_map(*json_data.date_format_map);
 	auto &options = json_data.options;
 	auto node = make_uniq<JSONStructureNode>(options.case_insensitive_keys);
-	auto file_count = MinValue<idx_t>(options.maximum_sample_files, files.size());
+	idx_t file_count = files.size();
 	sampled_readers.resize(files.empty() ? 0 : files.size());
 
 	AutoDetectState auto_detect_state(context, json_data, files, sampled_readers, date_format_map);

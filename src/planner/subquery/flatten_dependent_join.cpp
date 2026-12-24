@@ -3,14 +3,12 @@
 #include "duckdb/planner/subquery/delim_join_cte_rewriter.hpp"
 #include "duckdb/planner/subquery/column_binding_layout.hpp"
 
-#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/exception/parser_exception.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/function_binder.hpp"
-#include "duckdb/function/window/rows_functions.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -148,6 +146,29 @@ FlattenDependentJoins::SubtreeAccess FlattenDependentJoins::GetSubtreeAccess(Log
 bool FlattenDependentJoins::RequiresDomain(LogicalOperator &op) const {
 	auto access = GetSubtreeAccess(op);
 	return access.correlated || (!perform_delim && access.volatile_expression);
+}
+
+bool FlattenDependentJoins::JoinOperandRequiresDomain(LogicalOperator &op, idx_t side) const {
+	// condition operands keep their computation at the join for evaluation-timing reasons,
+	// so a volatile operand is invisible to RequiresDomain on the owning child subtree; it
+	// still pins that child to the domain under the same rule as a volatile child expression
+	if (perform_delim) {
+		return false;
+	}
+	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op.type != LogicalOperatorType::LOGICAL_ASOF_JOIN) {
+		return false;
+	}
+	auto &join = op.Cast<LogicalComparisonJoin>();
+	for (auto &cond : join.conditions) {
+		if (!cond.IsComparison()) {
+			continue;
+		}
+		auto &operand = side == 0 ? cond.GetLHS() : cond.GetRHS();
+		if (operand.IsVolatile()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 optional_ptr<const ColumnBinding> FlattenDependentJoins::GetCorrelatedBase(const ColumnBinding &binding) const {
@@ -354,9 +375,6 @@ FlattenDependentJoins::DecorrelateSubtreeInternal(unique_ptr<LogicalOperator> &p
 				output.right_payload.erase(right_entry);
 			}
 		}
-		auto left_child_requires_domain = RequiresDomain(*plan->children[0]);
-		auto requires_full_rhs_decorrelation = left_child_requires_domain || op.join_type != JoinType::SINGLE;
-
 		// Phase 1: prepare the left side in the current flattener context.
 		auto outer_state = PrepareDependentJoinLeft(plan, propagate_null_values, std::move(state));
 		// Phase 2: push the active correlated state through the right subtree in a child flattener.
@@ -369,13 +387,13 @@ FlattenDependentJoins::DecorrelateSubtreeInternal(unique_ptr<LogicalOperator> &p
 			if (!child_flatten.RequiresDomain(*cte_ref.children[0])) {
 				detached_cte = std::move(plan->children[1]);
 				plan->children[1] = std::move(detached_cte->children[1]);
-				if (requires_full_rhs_decorrelation) {
-					auto result = DecorrelateSubtree(plan, propagate_null_values, std::move(outer_state.bindings));
-					result.replacement_graph.Merge(outer_state.replacement_graph);
-					detached_cte->children[1] = std::move(plan);
-					plan = std::move(detached_cte);
-					return result;
-				}
+				// the definition is outside this join's domain, but may contain dependent joins of its own
+				auto old_definition_bindings = detached_cte->children[0]->GetColumnBindings();
+				auto definition_state = DecorrelateIndependentSubtree(detached_cte->children[0]);
+				ColumnBindingRewrite::ApplyToChild(detached_cte, 0, std::move(old_definition_bindings),
+				                                   definition_state.replacement_graph);
+				// the domain probe above cached access entries for definition operators this replaced
+				child_flatten.InvalidateAccessCache();
 			}
 		}
 
@@ -410,25 +428,6 @@ FlattenDependentJoins::DecorrelateSubtreeInternal(unique_ptr<LogicalOperator> &p
 		RewriteCorrelatedBindings(*plan, result.bindings);
 	}
 	return result;
-}
-
-// General-purpose Row Number Window Builder
-static unique_ptr<LogicalWindow> CreateRowNumberWindow(Binder &binder, unique_ptr<LogicalOperator> child,
-                                                       TableIndex table_index,
-                                                       vector<unique_ptr<Expression>> partitions = {},
-                                                       vector<BoundOrderByNode> orders = {}) {
-	auto window = make_uniq<LogicalWindow>(table_index);
-
-	auto row_number = GetBuiltinWindowFunction(binder.context, RowNumberFun::Name, {})->Bind(binder.context);
-	row_number->PartitionsMutable() = std::move(partitions);
-	row_number->OrderByMutable() = std::move(orders);
-	row_number->WindowStartMutable() = WindowBoundary::UNBOUNDED_PRECEDING;
-	row_number->WindowEndMutable() = WindowBoundary::CURRENT_ROW_ROWS;
-	row_number->SetAlias("limit_rownum");
-
-	window->expressions.push_back(std::move(row_number));
-	window->AddChild(std::move(child));
-	return window;
 }
 
 FlattenDependentJoins::UnnestingState FlattenDependentJoins::PrepareDependentJoinLeft(unique_ptr<LogicalOperator> &plan,
@@ -467,7 +466,8 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PrepareDependentJoi
 		// if we are not performing a delim join, we push a row_number() OVER() window operator on the LHS
 		// and perform all duplicate elimination on that row number instead
 		const auto &op_col = op.correlated_columns[op.correlated_columns.GetDelimIndex()];
-		op.children[0] = CreateRowNumberWindow(binder, std::move(op.children[0]), op_col.binding.table_index);
+		op.children[0] =
+		    LogicalWindow::CreateRowNumberWindow(binder, std::move(op.children[0]), op_col.binding.table_index);
 	}
 	return result;
 }
@@ -548,8 +548,21 @@ vector<optional_idx> FlattenDependentJoins::GetCTERefCorrelatedPositions(const L
 void FlattenDependentJoins::AddCTERefJoinConditions(LogicalComparisonJoin &join, const LogicalCTERef &cteref,
                                                     const vector<optional_idx> &positions,
                                                     const vector<ColumnBinding> &state) const {
+	optional_idx identity;
+	auto cte_entry = binder.recursive_ctes.find(cteref.cte_index);
+	if (cte_entry != binder.recursive_ctes.end()) {
+		auto &columns = cte_entry->second->Cast<LogicalCTE>().correlated_columns;
+		auto delim_index = columns.GetDelimIndex();
+		if (delim_index < columns.size()) {
+			auto index = GetCorrelatedIndex(columns[delim_index].binding);
+			if (index.IsValid() && positions[index.GetIndex()].IsValid()) {
+				identity = index;
+			}
+		}
+	}
 	for (idx_t i = 0; i < positions.size(); i++) {
-		if (!positions[i].IsValid()) {
+		// The CTE's row identity determines all its correlation payloads.
+		if (!positions[i].IsValid() || (identity.IsValid() && i != identity.GetIndex())) {
 			continue;
 		}
 		JoinCondition cond(make_uniq<BoundColumnRefExpression>(
@@ -637,11 +650,44 @@ FlattenDependentJoins::AttachDelimToIndependentJoinLeft(unique_ptr<LogicalOperat
 	return result;
 }
 
+void FlattenDependentJoins::MaterializeCorrelatedAggregateRewrites(LogicalDependentJoin &op,
+                                                                   UnnestingState &outer_state) {
+	bool requires_materialization = false;
+	for (auto &col : op.correlated_columns) {
+		if (replacement_map.find(col.binding) != replacement_map.end()) {
+			requires_materialization = true;
+			break;
+		}
+	}
+	if (!requires_materialization) {
+		return;
+	}
+	// A correlation key only obtains its empty-group value through the deferred aggregate rewrite, but delim join
+	// keys must stay plain columns. Materialize the left output in a projection so the key references a column
+	// whose projection expression receives the rewrite instead.
+	auto old_left_bindings = op.children[0]->GetColumnBindings();
+	auto projection_index = binder.GenerateTableIndex();
+	op.children[0] = LogicalProjection::CreateIdentity(projection_index, std::move(op.children[0]));
+
+	BindingReplacementGraph replacements;
+	for (idx_t i = 0; i < old_left_bindings.size(); i++) {
+		replacements.Add(old_left_bindings[i], ColumnBinding(projection_index, ProjectionIndex(i)));
+	}
+	// The projection preserves the left layout, so positional projection maps remain valid. Only the join's own
+	// bindings move: the projection input keeps the original bindings so the deferred rewrite still finds them.
+	ColumnBindingRewrite::ApplyToOperatorBindings(op, replacements);
+	for (auto &binding : outer_state.bindings) {
+		binding = replacements.Resolve(binding);
+	}
+	outer_state.replacement_graph.Merge(replacements);
+}
+
 FlattenDependentJoins::UnnestingState FlattenDependentJoins::FinalizeDependentJoin(unique_ptr<LogicalOperator> &plan,
                                                                                    UnnestingState outer_state,
                                                                                    const UnnestingState &right_state,
                                                                                    DependentJoinOutput output) {
 	auto &op = plan->Cast<LogicalDependentJoin>();
+	MaterializeCorrelatedAggregateRewrites(op, outer_state);
 	RewriteCorrelatedBindings(op, outer_state.bindings);
 
 	vector<unique_ptr<Expression>> duplicate_eliminated_columns;
@@ -850,24 +896,27 @@ ExpressionCanThrowOnNullInput(ClientContext &context, const Expression &expr,
 	return can_throw;
 }
 
+//! Whether every expression of the operator is NULL for an input row whose columns are all NULL, without side effects.
+//! Such an expression is not volatile, NULL when the columns of the child are, and unable to throw on that input
+static bool ExpressionsBecomeNull(ClientContext &context, LogicalOperator &op) {
+	auto child_output = op.children[0]->GetColumnBindings();
+	column_binding_set_t child_bindings(child_output.begin(), child_output.end());
+	auto column_becomes_null = [&](const BoundColumnRefExpression &column) {
+		return column.Depth() == 0 && child_bindings.find(column.Binding()) != child_bindings.end();
+	};
+	for (auto &expr : op.expressions) {
+		if (expr->IsVolatile() || !ExpressionBecomesNull(*expr, column_becomes_null) ||
+		    ExpressionCanThrowOnNullInput(context, *expr, column_becomes_null)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownProjection(unique_ptr<LogicalOperator> &plan,
                                                                                 bool propagate_null_values,
                                                                                 vector<ColumnBinding> state) {
-	if (propagate_null_values) {
-		auto child_output = plan->children[0]->GetColumnBindings();
-		column_binding_set_t child_bindings(child_output.begin(), child_output.end());
-		auto column_becomes_null = [&](const BoundColumnRefExpression &column) {
-			return column.Depth() == 0 && child_bindings.find(column.Binding()) != child_bindings.end();
-		};
-		for (auto &expr : plan->expressions) {
-			if (expr->IsVolatile() || !ExpressionBecomesNull(*expr, column_becomes_null) ||
-			    ExpressionCanThrowOnNullInput(binder.context, *expr, column_becomes_null)) {
-				propagate_null_values = false;
-				break;
-			}
-		}
-	}
-
+	propagate_null_values = propagate_null_values && ExpressionsBecomeNull(binder.context, *plan);
 	propagate_null_values &= plan->children[0]->type != LogicalOperatorType::LOGICAL_DEPENDENT_JOIN;
 	auto result = PushDownChild(plan, propagate_null_values, std::move(state));
 	AppendCorrelatedColumns(plan->expressions, result.bindings, true);
@@ -1127,11 +1176,9 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownFullOuterJo
 		expressions.push_back(make_uniq<BoundColumnRefExpression>(join_types[position], binding));
 	}
 	for (idx_t i = 0; i < correlated_columns.size(); i++) {
-		auto coalesce =
-		    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, correlated_columns[i].type);
-		coalesce->GetChildrenMutable().push_back(
-		    make_uniq<BoundColumnRefExpression>(correlated_columns[i].type, left_state.bindings[i]));
-		coalesce->GetChildrenMutable().push_back(
+		auto coalesce = make_uniq<BoundOperatorExpression>(
+		    ExpressionType::OPERATOR_COALESCE, correlated_columns[i].type,
+		    make_uniq<BoundColumnRefExpression>(correlated_columns[i].type, left_state.bindings[i]),
 		    make_uniq<BoundColumnRefExpression>(correlated_columns[i].type, right_state.bindings[i]));
 		expressions.push_back(std::move(coalesce));
 	}
@@ -1155,11 +1202,16 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownJoin(unique
                                                                           vector<ColumnBinding> state) {
 	auto join_type = plan->Cast<LogicalJoin>().join_type;
 	D_ASSERT(plan->children.size() == 2);
-	bool left_requires_domain = RequiresDomain(*plan->children[0]);
-	bool right_requires_domain = RequiresDomain(*plan->children[1]);
+	bool left_requires_domain = RequiresDomain(*plan->children[0]) || JoinOperandRequiresDomain(*plan, 0);
+	bool right_requires_domain = RequiresDomain(*plan->children[1]) || JoinOperandRequiresDomain(*plan, 1);
+
+	// An ASOF join selects at most one match per left row from its entire right input. If the right input
+	// varies per domain, the left input must carry the domain too, so the selection partitions per domain.
+	bool selects_over_right = plan->type == LogicalOperatorType::LOGICAL_ASOF_JOIN;
 
 	bool can_push_left_only = !right_requires_domain && (join_type == JoinType::INNER || join_type == JoinType::LEFT);
-	bool can_push_right_only = !left_requires_domain && (join_type == JoinType::INNER || join_type == JoinType::RIGHT);
+	bool can_push_right_only =
+	    !left_requires_domain && !selects_over_right && (join_type == JoinType::INNER || join_type == JoinType::RIGHT);
 
 	if (can_push_left_only) {
 		return PushDownSingleCorrelatedChild(plan, propagate_null_values, std::move(state), true);
@@ -1217,6 +1269,9 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownJoin(unique
 			auto left_state = PushDownChild(plan, propagate_null_values, right_state.bindings, false, 0);
 
 			auto &comparison_join = plan->Cast<LogicalComparisonJoin>();
+			AppendStateToProjectionMap(comparison_join.left_projection_map,
+			                           ColumnBindingLayout(plan->children[0]->GetColumnBindings()),
+			                           left_state.bindings);
 			auto conditions = std::move(comparison_join.conditions);
 			comparison_join.conditions.clear();
 			AddCorrelatedJoinConditions(comparison_join, left_state.bindings, right_state.bindings);
@@ -1232,6 +1287,8 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownJoin(unique
 		}
 
 		auto left_state = PushDownChild(plan, propagate_null_values, state, false);
+		AppendStateToProjectionMap(plan->Cast<LogicalJoin>().left_projection_map,
+		                           ColumnBindingLayout(plan->children[0]->GetColumnBindings()), left_state.bindings);
 		auto old_right_bindings = plan->children[1]->GetColumnBindings();
 		auto independent_state = DecorrelateIndependentSubtree(plan->children[1]);
 		ColumnBindingRewrite::ApplyToChild(plan, 1, std::move(old_right_bindings), independent_state.replacement_graph);
@@ -1300,10 +1357,6 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownLimit(uniqu
 	if (order_by) {
 		ColumnBindingRewrite::ApplyToOperatorBindings(*order_by, result.replacement_graph);
 	}
-	auto child = std::move(plan->children[0]);
-	auto child_column_count = child->GetColumnBindings().size();
-
-	auto window_index = binder.GenerateTableIndex();
 	vector<unique_ptr<Expression>> partitions;
 	auto delim_key_count = perform_delim ? correlated_columns.size() : 1;
 	for (idx_t i = 0; i < delim_key_count; i++) {
@@ -1312,44 +1365,10 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownLimit(uniqu
 		    make_uniq<BoundColumnRefExpression>(col.name, col.type, result.bindings[GetDelimKeyIndex(i)]));
 	}
 
-	auto window = CreateRowNumberWindow(binder, std::move(child), window_index, std::move(partitions),
-	                                    order_by ? std::move(order_by->orders) : vector<BoundOrderByNode>());
-
-	auto filter = make_uniq<LogicalFilter>();
-	auto row_num_ref = make_uniq<BoundColumnRefExpression>("limit_rownum", LogicalType::BIGINT,
-	                                                       ColumnBinding(window_index, ProjectionIndex(0)));
-	unique_ptr<Expression> condition = nullptr;
-
-	if (limit.limit_val.Type() == LimitNodeType::CONSTANT_VALUE) {
-		auto limit_val = limit.limit_val.GetConstantValue();
-		if (limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE &&
-		    !TryAddOperator::Operation(limit_val, limit.offset_val.GetConstantValue(), limit_val)) {
-			limit_val = NumericLimits<idx_t>::Maximum();
-		}
-		limit_val = MinValue<idx_t>(limit_val, idx_t(NumericLimits<int64_t>::Maximum()));
-		auto upper_bound = make_uniq<BoundConstantExpression>(int64_t(limit_val));
-		condition = BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHANOREQUALTO, row_num_ref->Copy(),
-		                                              std::move(upper_bound));
-	}
-
-	if (limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE) {
-		auto lower_bound = make_uniq<BoundConstantExpression>(int64_t(limit.offset_val.GetConstantValue()));
-		auto lower_comp = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, row_num_ref->Copy(),
-		                                                    std::move(lower_bound));
-
-		// Stitch together with AND if both bounds exist
-		condition = condition ? make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND,
-		                                                              std::move(lower_comp), std::move(condition))
-		                      : std::move(lower_comp);
-	}
-
-	filter->expressions.push_back(std::move(condition));
-	filter->children.push_back(std::move(window));
-	for (idx_t i = 0; i < child_column_count; i++) {
-		filter->projection_map.emplace_back(i);
-	}
-
-	plan = std::move(filter);
+	// the LIMIT applies to the rows of every value of the correlated columns
+	plan = LogicalLimit::CreatePartitionedLimit(binder, limit.limit_val, limit.offset_val, std::move(partitions),
+	                                            order_by ? std::move(order_by->orders) : vector<BoundOrderByNode>(),
+	                                            std::move(plan->children[0]));
 	return result;
 }
 
@@ -1405,16 +1424,16 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownSetOperatio
 	}
 #endif
 	result.bindings = CreateContiguousState(ColumnBinding(setop.table_index, ProjectionIndex(setop.column_count)));
+	if (setop.comparison_types.size() == setop.column_count) {
+		for (auto &correlated_column : correlated_columns) {
+			setop.comparison_types.push_back(correlated_column.type);
+		}
+	}
 	setop.column_count += correlated_columns.size();
-	return result;
-}
-
-FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownDistinct(unique_ptr<LogicalOperator> &plan,
-                                                                              bool propagate_null_values,
-                                                                              vector<ColumnBinding> state) {
-	auto result = PushDownChild(plan, propagate_null_values, std::move(state), false);
-	auto &distinct = plan->Cast<LogicalDistinct>();
-	AppendCorrelatedColumns(distinct.distinct_targets, result.bindings, false);
+	if (setop.type != LogicalOperatorType::LOGICAL_UNION) {
+		// EXCEPT / INTERSECT now run per value of the correlated columns, which they compare as they are
+		setop.correlated_column_count += correlated_columns.size();
+	}
 	return result;
 }
 
@@ -1635,6 +1654,9 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 		return PushDownChild(plan, propagate_null_values, std::move(state));
 	}
 	case LogicalOperatorType::LOGICAL_UNNEST: {
+		// a NULL list unnests to no row, but any other list emits rows for an all-NULL input row, and a row that
+		// is not all-NULL (e.g. [coalesce(sum(x), 0)]) or more than one row is not "no row" to the operators above
+		propagate_null_values = propagate_null_values && ExpressionsBecomeNull(binder.context, *plan);
 		return PushDownChild(plan, propagate_null_values, std::move(state));
 	}
 	case LogicalOperatorType::LOGICAL_PROJECTION: {
@@ -1666,9 +1688,6 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 	case LogicalOperatorType::LOGICAL_INTERSECT:
 	case LogicalOperatorType::LOGICAL_UNION: {
 		return PushDownSetOperation(plan, std::move(state));
-	}
-	case LogicalOperatorType::LOGICAL_DISTINCT: {
-		return PushDownDistinct(plan, propagate_null_values, std::move(state));
 	}
 	case LogicalOperatorType::LOGICAL_EXPRESSION_GET: {
 		// emits its expression rows once per child row

@@ -18,10 +18,10 @@ namespace duckdb {
 class ParsedExpression;
 
 struct DecimalTypeInfo : public LogicalTypeInfo {
-	DecimalTypeInfo(uint8_t width_p, uint8_t scale_p);
+	DecimalTypeInfo(uint32_t width_p, uint32_t scale_p);
 
-	uint8_t width;
-	uint8_t scale;
+	uint32_t width;
+	uint32_t scale;
 
 public:
 	void Serialize(Serializer &serializer) const override;
@@ -30,6 +30,7 @@ public:
 
 protected:
 	bool EqualsInternal(const LogicalTypeInfo *other_p) const override;
+	hash_t HashInternal() const override;
 
 private:
 	DecimalTypeInfo();
@@ -64,6 +65,7 @@ public:
 
 protected:
 	bool EqualsInternal(const LogicalTypeInfo *other_p) const override;
+	hash_t HashInternal() const override;
 
 private:
 	ListTypeInfo();
@@ -81,6 +83,7 @@ public:
 
 protected:
 	bool EqualsInternal(const LogicalTypeInfo *other_p) const override;
+	hash_t HashInternal() const override;
 
 private:
 	StructTypeInfo();
@@ -128,6 +131,7 @@ public:
 protected:
 	// Equalities are only used in enums with different catalog entries
 	bool EqualsInternal(const LogicalTypeInfo *other_p) const override;
+	hash_t HashInternal() const override;
 
 	Vector values_insert_order;
 
@@ -148,6 +152,7 @@ public:
 
 protected:
 	bool EqualsInternal(const LogicalTypeInfo *other_p) const override;
+	hash_t HashInternal() const override;
 };
 
 struct AnyTypeInfo : public LogicalTypeInfo {

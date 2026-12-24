@@ -18,7 +18,6 @@
 #include "duckdb/function/scalar/nested_functions.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
-#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 
@@ -35,17 +34,13 @@ static unique_ptr<Expression> BindStructExtract(ClientContext &context, vector<u
 static unique_ptr<Expression> CreateBoundStructExtract(ClientContext &context, unique_ptr<Expression> expr,
                                                        const LogicalType &child_type, const vector<string> &key_path,
                                                        bool keep_parent_names) {
-	vector<unique_ptr<Expression>> arguments;
+	auto arguments = vector<unique_ptr<Expression>>::WithCapacity(2);
 	arguments.push_back(std::move(expr));
 	arguments.push_back(make_uniq<BoundConstantExpression>(Value(key_path.back())));
 	auto result = BindStructExtract(context, std::move(arguments), child_type);
 
 	if (keep_parent_names) {
-		auto alias = StringUtil::Join(key_path, ".");
-		if (!alias.empty() && alias[0] == '.') {
-			alias = alias.substr(1);
-		}
-		result->SetAlias(Identifier(alias));
+		result->SetAlias(Identifier(StringUtil::Join(key_path, ".")));
 	} else {
 		result->SetAlias(Identifier(key_path[0]));
 	}
@@ -54,7 +49,7 @@ static unique_ptr<Expression> CreateBoundStructExtract(ClientContext &context, u
 
 static unique_ptr<Expression> CreateBoundStructExtractIndex(ClientContext &context, unique_ptr<Expression> expr,
                                                             const LogicalType &child_type, idx_t key) {
-	vector<unique_ptr<Expression>> arguments;
+	auto arguments = vector<unique_ptr<Expression>>::WithCapacity(2);
 	arguments.push_back(std::move(expr));
 	arguments.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(int64_t(key))));
 	auto result = BindStructExtract(context, std::move(arguments), child_type);
@@ -121,7 +116,7 @@ public:
 	      struct_sources(struct_sources) {
 	}
 
-	BindResult Bind(FunctionExpression &function, idx_t depth, bool root_expression);
+	BindResult Bind(const FunctionExpression &function, idx_t depth, bool root_expression);
 
 private:
 	ExpressionBinder &expression_binder;
@@ -134,7 +129,7 @@ private:
 	optional_ptr<BoundUnnestMap> struct_sources;
 };
 
-BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool root_expression) {
+BindResult UnnestBinder::Bind(const FunctionExpression &function, idx_t depth, bool root_expression) {
 	// bind the children of the function expression
 	if (depth > 0) {
 		return BindResult(BinderException(function, "UNNEST() for correlated expressions is not supported yet"));
@@ -152,7 +147,7 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 
 	idx_t max_depth = 1;
 	bool keep_parent_names = false;
-	auto &args = function.GetArgumentsMutable();
+	auto &args = function.GetArguments();
 
 	if (args.size() != 1) {
 		bool supported_argument = false;
@@ -163,8 +158,9 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 			if (!args[i].GetExpression().IsScalar()) {
 				break;
 			}
-			auto alias = args[i].GetExpression().GetAlias();
-			auto const_child = expression_binder.BindChild(args[i].GetExpressionMutable(), depth, error);
+			const bool is_named = args[i].HasName() || args[i].GetExpression().HasAlias();
+			auto alias = args[i].HasName() ? args[i].GetName() : args[i].GetExpression().GetAlias();
+			auto const_child = expression_binder.BindChild(args[i].GetExpression(), depth, error);
 			if (error.HasError()) {
 				return BindResult(std::move(error));
 			}
@@ -187,7 +183,7 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 				}
 			} else if (alias == "keep_parent_names") {
 				keep_parent_names = value.GetValue<bool>();
-			} else if (!alias.empty()) {
+			} else if (is_named) {
 				throw BinderException("Unsupported parameter %s for unnest", alias);
 			} else {
 				break;
@@ -202,7 +198,7 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 	}
 	auto outer_unnest_level = unnest_level;
 	UnnestLevelGuard unnest_level_guard(unnest_level);
-	auto child = expression_binder.BindChild(args[0].GetExpressionMutable(), depth, error);
+	auto child = expression_binder.BindChild(args[0].GetExpression(), depth, error);
 	if (error.HasError()) {
 		return BindResult(std::move(error));
 	}
@@ -296,7 +292,7 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 
 		auto result = make_uniq<BoundUnnestExpression>(return_type);
 		result->ChildMutable() = std::move(unnest_expr);
-		Identifier alias = function.GetAlias().empty() ? Identifier(result->ToString()) : function.GetAlias();
+		Identifier alias = !function.HasAlias() ? Identifier(result->ToString()) : function.GetAlias();
 
 		auto current_level = outer_unnest_level + list_unnests - current_depth - 1;
 		TableIndex unnest_table_index;
@@ -329,8 +325,8 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 							// During recursive expansion, not all expressions are BoundFunctionExpression
 							bool named_parent = expr->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION ||
 							                    (struct_source_named && expr.get() == struct_source.get());
-							if (keep_parent_names && named_parent) {
-								current_key_path.emplace_back(expr->GetAlias());
+							if (keep_parent_names && named_parent && expr->HasAlias()) {
+								current_key_path.emplace_back(expr->GetAlias().GetIdentifierName());
 							}
 							current_key_path.emplace_back(entry.first);
 							new_expressions.push_back(CreateBoundStructExtract(context, expr->Copy(), entry.second,
@@ -353,7 +349,7 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 	return BindResult(std::move(unnest_expr));
 }
 
-BindResult SelectBinder::BindUnnest(FunctionExpression &function, idx_t depth, bool root_expression) {
+BindResult SelectBinder::BindUnnest(const FunctionExpression &function, idx_t depth, bool root_expression) {
 	if (inside_window || inside_aggregate || inside_try) {
 		return BindResult(BinderException(function, UnsupportedUnnestMessage()));
 	}
@@ -363,7 +359,7 @@ BindResult SelectBinder::BindUnnest(FunctionExpression &function, idx_t depth, b
 	return unnest_binder.Bind(function, depth, root_expression);
 }
 
-BindResult GroupBinder::BindUnnest(FunctionExpression &function, idx_t depth, bool root_expression) {
+BindResult GroupBinder::BindUnnest(const FunctionExpression &function, idx_t depth, bool root_expression) {
 	if (inside_try) {
 		return BindResult(BinderException(function, UnsupportedUnnestMessage()));
 	}

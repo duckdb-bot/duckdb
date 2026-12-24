@@ -19,6 +19,15 @@ SELECT d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d((SELECT 1))))))))))))))))
 ----
 Query exceeded maximum execution time
 
+# an argument that is not folded is copied for every reference, so this expansion takes 2^20 copies
+statement error
+CREATE VIEW v AS SELECT d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(random()))))))))))))))))))));
+----
+Query exceeded maximum execution time
+
+statement ok
+SET max_execution_time=30000
+
 # an argument without columns, parameters or subqueries is bound once for all references
 query I
 SELECT d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(pi()::INTEGER))))))))))))))))))))))));

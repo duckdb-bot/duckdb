@@ -344,6 +344,8 @@ BindResult ExpressionBinder::Bind(const ParsedExpression &expr, idx_t depth, boo
 		macro_argument_references.erase(reference);
 		macro_argument->unbound_references--;
 		if (macro_argument->bound) {
+			// a call that is not folded, like random(), doubles in size with every macro around it
+			context.InterruptCheck();
 			auto bound = macro_argument->bound->Copy();
 			bound->SetQueryLocation(query_location);
 			if (alias.IsSet()) {

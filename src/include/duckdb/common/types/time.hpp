@@ -14,6 +14,14 @@
 
 namespace duckdb {
 
+//! The digits of the fraction of a temporal string that lie beyond the precision it is parsed with
+struct FractionExcess {
+	//! Whether they round the value up at that precision, half to even
+	bool rounds_up = false;
+	//! Whether one of them is not zero
+	bool nonzero = false;
+};
+
 //! The Time class is a static class that holds helper functions for the Time
 //! type.
 class Time {
@@ -27,10 +35,10 @@ public:
 	DUCKDB_API static bool TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &result,
 	                                        bool &has_offset, bool strict = false,
 	                                        optional_ptr<int32_t> nanos = nullptr);
-	// No hour limit
+	// No hour limit. With excess, the fraction is cut at the precision and the caller rounds
 	DUCKDB_API static bool TryConvertInterval(const char *buf, idx_t len, idx_t &pos, dtime_t &result,
 	                                          bool strict = false, optional_ptr<int32_t> nanos = nullptr,
-	                                          bool negative = false);
+	                                          bool negative = false, optional_ptr<FractionExcess> excess = nullptr);
 
 	//! Convert a time object to a string in the format "hh:mm:ss"
 	DUCKDB_API static string ToString(dtime_t time);
@@ -57,7 +65,8 @@ public:
 
 private:
 	static bool TryConvertInternal(const char *buf, idx_t len, idx_t &pos, dtime_t &result, bool strict,
-	                               optional_ptr<int32_t> nanos = nullptr, bool negative = false);
+	                               optional_ptr<int32_t> nanos = nullptr, bool negative = false,
+	                               optional_ptr<FractionExcess> excess = nullptr);
 };
 
 } // namespace duckdb

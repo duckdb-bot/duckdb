@@ -48,7 +48,7 @@ static bool TryParseOffsetSuffix(const char *buf, idx_t len, idx_t &pos, int32_t
 // ISO 8601
 
 bool Time::TryConvertInternal(const char *buf, idx_t len, idx_t &pos, dtime_t &result, bool strict,
-                              optional_ptr<int32_t> nanos, bool negative) {
+                              optional_ptr<int32_t> nanos, bool negative, optional_ptr<FractionExcess> excess) {
 	int64_t hour = -1;
 	int32_t min = -1, sec = -1, micros = -1;
 	pos = 0;
@@ -155,7 +155,11 @@ bool Time::TryConvertInternal(const char *buf, idx_t len, idx_t &pos, dtime_t &r
 			}
 		}
 		// round half to even, so that a tie does not always round up
-		if (round_digit >= 5 && (round_digit > 5 || round_nonzero || micros % 2 != 0)) {
+		const bool rounds_up = round_digit >= 5 && (round_digit > 5 || round_nonzero || micros % 2 != 0);
+		if (excess) {
+			excess->rounds_up = rounds_up;
+			excess->nonzero = round_digit > 0 || round_nonzero;
+		} else if (rounds_up) {
 			micros++;
 		}
 		if (nanos) {
@@ -185,25 +189,41 @@ bool Time::TryConvertInternal(const char *buf, idx_t len, idx_t &pos, dtime_t &r
 }
 
 bool Time::TryConvertInterval(const char *buf, idx_t len, idx_t &pos, dtime_t &result, bool strict,
-                              optional_ptr<int32_t> nanos, bool negative) {
-	return Time::TryConvertInternal(buf, len, pos, result, strict, nanos, negative);
+                              optional_ptr<int32_t> nanos, bool negative, optional_ptr<FractionExcess> excess) {
+	return Time::TryConvertInternal(buf, len, pos, result, strict, nanos, negative, excess);
+}
+
+//! The time of a text that starts with a date. The fraction is rounded on the time and not on the timestamp, so that
+//! it carries to 24:00:00 as it does for a text without a date
+static bool TryConvertTimestampTime(const char *buf, idx_t len, bool use_offset, dtime_t &result,
+                                    optional_ptr<int32_t> nanos) {
+	timestamp_t timestamp;
+	FractionExcess excess;
+	if (Timestamp::TryConvertTimestamp(buf, len, timestamp, use_offset, nanos, false, &excess) !=
+	        TimestampCastResult::SUCCESS ||
+	    !timestamp.IsFinite()) {
+		return false;
+	}
+	result = Timestamp::GetTime(timestamp);
+	if (!excess.rounds_up) {
+		return true;
+	}
+	if (nanos && *nanos + 1 < Interval::NANOS_PER_MICRO) {
+		++*nanos;
+		return true;
+	}
+	if (nanos) {
+		*nanos = 0;
+	}
+	result.value++;
+	return true;
 }
 
 bool Time::TryConvertTime(const char *buf, idx_t len, idx_t &pos, dtime_t &result, bool strict,
                           optional_ptr<int32_t> nanos) {
 	if (!Time::TryConvertInternal(buf, len, pos, result, strict, nanos)) {
-		if (!strict) {
-			// last chance, check if we can parse as timestamp
-			timestamp_t timestamp;
-			if (Timestamp::TryConvertTimestamp(buf, len, timestamp, false, nanos) == TimestampCastResult::SUCCESS) {
-				if (!timestamp.IsFinite()) {
-					return false;
-				}
-				result = Timestamp::GetTime(timestamp);
-				return true;
-			}
-		}
-		return false;
+		// last chance, check if we can parse as timestamp
+		return !strict && TryConvertTimestampTime(buf, len, false, result, nanos);
 	}
 	// a TIME drops a UTC offset, as the TIMESTAMP cast does; a strict parse has already rejected one
 	int32_t offset;
@@ -219,18 +239,12 @@ bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &
 	dtime_t time_part;
 	has_offset = false;
 	if (!Time::TryConvertInternal(buf, len, pos, time_part, false, nanos)) {
-		if (!strict) {
-			// last chance, check if we can parse as timestamp
-			timestamp_t timestamp;
-			if (Timestamp::TryConvertTimestamp(buf, len, timestamp, true, nanos) == TimestampCastResult::SUCCESS) {
-				if (!timestamp.IsFinite()) {
-					return false;
-				}
-				result = dtime_tz_t(Timestamp::GetTime(timestamp), 0);
-				return true;
-			}
+		// last chance, check if we can parse as timestamp
+		if (strict || !TryConvertTimestampTime(buf, len, true, time_part, nanos)) {
+			return false;
 		}
-		return false;
+		result = dtime_tz_t(time_part, 0);
+		return true;
 	}
 
 	//	Interval parsing accepts larger hour counts, but we must limit ourselves to <= 24:00:00

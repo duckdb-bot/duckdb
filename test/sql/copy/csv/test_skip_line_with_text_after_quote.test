@@ -1,0 +1,450 @@
+# name: test/sql/copy/csv/test_skip_line_with_text_after_quote.test
+# description: A skipped line that the dialect cannot read is passed over like any other line
+# group: [csv]
+
+# the lines are written as they are
+statement ok
+CREATE MACRO csv_lines(lines) AS TABLE
+SELECT line FROM (SELECT unnest(lines) AS line, generate_subscripts(lines, 1) AS line_number) ORDER BY line_number;
+
+statement ok
+COPY (FROM csv_lines(['"Report" of 2026', 'abc,1', 'abc,2', 'abc,3', '"x y",4', 'abc,5']))
+TO '{TEST_DIR}/skip_text_after_quote.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+# a skipped line with text after a closing quote
+query II
+SELECT column0, column1
+FROM read_csv('{TEST_DIR}/skip_text_after_quote.csv', header = false, skip = 1) ORDER BY column1;
+----
+abc	1
+abc	2
+abc	3
+x y	4
+abc	5
+
+query III
+SELECT Delimiter, Quote, SkipRows FROM sniff_csv('{TEST_DIR}/skip_text_after_quote.csv', header = false, skip = 1);
+----
+,	"	1
+
+# with ignored errors, with a given dialect and in COPY
+query II
+SELECT count(*), max(column1)
+FROM read_csv('{TEST_DIR}/skip_text_after_quote.csv', header = false, skip = 1, ignore_errors = true);
+----
+5	5
+
+query II
+SELECT count(*), max(n)
+FROM read_csv('{TEST_DIR}/skip_text_after_quote.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+----
+5	5
+
+statement ok
+CREATE TABLE skip_copy(s VARCHAR, n BIGINT);
+
+statement ok
+COPY skip_copy FROM '{TEST_DIR}/skip_text_after_quote.csv'
+(HEADER false, SKIP 1, AUTO_DETECT false, DELIM ',', QUOTE '"');
+
+query II
+SELECT count(*), max(n) FROM skip_copy;
+----
+5	5
+
+# a header line that the given dialect cannot read
+statement ok
+COPY (FROM csv_lines(['"id" x,name', '1,abc', '2,abd']))
+TO '{TEST_DIR}/skip_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT n, s
+FROM read_csv('{TEST_DIR}/skip_header.csv', header = true, auto_detect = false,
+	columns = {'n': 'BIGINT', 's': 'VARCHAR'}, delim = ',', quote = '"') ORDER BY n;
+----
+1	abc
+2	abd
+
+# the rows of the first buffer are read when the file has more than one buffer
+statement ok
+COPY (
+	SELECT CASE WHEN i = 0 THEN '"Report" of 2026' ELSE 'r' || i || ',' || i END AS line
+	FROM range(3000) t(i) ORDER BY i
+) TO '{TEST_DIR}/skip_two_buffers.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(n), max(n)
+FROM read_csv('{TEST_DIR}/skip_two_buffers.csv', header = false, skip = 1, buffer_size = 8192, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+----
+2999	1	2999
+
+# the line is passed over as text across the end of a buffer, a quote behind the refused text opens nothing
+foreach filler 8189 8190 8180
+
+statement ok
+COPY (
+	FROM csv_lines(['"' || repeat('x', {filler}) || '"X and more text,"open', 'r1,1', 'r2,2', '"x y",3', 'r4,4'])
+) TO '{TEST_DIR}/skip_buffer_end_{filler}.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_buffer_end_{filler}.csv', header = false, skip = 1, buffer_size = 8192,
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY n;
+----
+r1	1
+r2	2
+x y	3
+r4	4
+
+endloop
+
+# a quoted value over two lines that lies across the end of a buffer is one row behind a line that was passed over
+statement ok
+COPY (
+	FROM csv_lines(['"x" y', '"' || repeat('x', 8190), 'more"', 'r1,1', 'r2,2', '"x y",3', 'r4,4'])
+) TO '{TEST_DIR}/skip_then_quoted_line_break.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_then_quoted_line_break.csv', header = false, skip = 2, buffer_size = 8192,
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY n;
+----
+r1	1
+r2	2
+x y	3
+r4	4
+
+# other lines that the quote cannot read, alone and among other skipped lines
+foreach title 1 2 3 4
+
+statement ok
+COPY (
+	FROM csv_lines([
+		(['"x" y', 'note, "see" below', '"Report" of, "2026', '"a ""b"" c" d'])[{title}], 'abc,1', '"x y",2', 'abc,3'
+	])
+) TO '{TEST_DIR}/skip_title_{title}.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/skip_title_{title}.csv', header = false, skip = 1) ORDER BY column1;
+----
+abc	1
+x y	2
+abc	3
+
+endloop
+
+statement ok
+COPY (FROM csv_lines(['one', 'two', '"Report" of 2026', 'four', '"five" 5', 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_five.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/skip_five.csv', header = false, skip = 5) ORDER BY column1;
+----
+abc	1
+x y	2
+abc	3
+
+# an apostrophe as the quote
+statement ok
+COPY (FROM csv_lines(['''Report'' of 2026', 'abc,1', '''x y'',2', 'abc,3']))
+TO '{TEST_DIR}/skip_apostrophe.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/skip_apostrophe.csv', header = false, skip = 1) ORDER BY column1;
+----
+abc	1
+x y	2
+abc	3
+
+# a line that the given quote can read is skipped as before, a quoted value over two lines is one row
+statement ok
+COPY (FROM csv_lines(['"Report', 'of 2026"', 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_quoted_line_break.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_quoted_line_break.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY n;
+----
+abc	1
+x y	2
+abc	3
+
+# a line with text after a closing quote behind a quoted value over two lines
+statement ok
+COPY (FROM csv_lines(['"Report', 'of 2026"', '"x" y', 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_behind_quoted_line_break.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_behind_quoted_line_break.csv', header = false, skip = 2, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY n;
+----
+abc	1
+x y	2
+abc	3
+
+# a line break that the given new line does not take is not passed over, in front of the refused text or behind it
+statement ok
+COPY (SELECT 'title' || chr(10) || 'abc,1' || chr(13) || chr(10) || 'abc,2' || chr(13) AS line)
+TO '{TEST_DIR}/skip_other_line_break.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/skip_other_line_break.csv', header = false, skip = 1, new_line = '\r\n');
+----
+The CSV Parser state machine reached an invalid state
+
+statement ok
+COPY (
+	SELECT '"bad" text' || chr(10) || 'r1,1' || chr(13) || chr(10) || '"x y",2' || chr(13) || chr(10) || 'r3,3' || chr(13)
+	AS line
+) TO '{TEST_DIR}/skip_line_feed_behind.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_line_feed_behind.csv', header = false, skip = 1, new_line = '\r\n', delim = ',',
+	quote = '"');
+----
+It was not possible to automatically detect the CSV parsing types
+
+statement ok
+COPY (SELECT '"bad" text' || chr(13) || 'more' || chr(10) || 'abc,1' || chr(10) || '"x y",2' AS line)
+TO '{TEST_DIR}/skip_carriage_return_behind.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_carriage_return_behind.csv', header = false, skip = 1, new_line = '\n', delim = ',',
+	quote = '"');
+----
+It was not possible to automatically detect the CSV parsing types
+
+statement ok
+COPY (SELECT 'title' || chr(13) || 'more' || chr(10) || 'abc,1' || chr(10) || '"x y",2' AS line)
+TO '{TEST_DIR}/skip_carriage_return.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/skip_carriage_return.csv', header = false, skip = 1, new_line = '\n');
+----
+The CSV Parser state machine reached an invalid state
+
+# a skipped row with a line break inside a quoted value and text after it is not passed over
+statement ok
+COPY (FROM csv_lines(['"open', 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_open_quote.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/skip_open_quote.csv', header = false, skip = 1);
+----
+It was not possible to automatically detect the CSV parsing types
+
+# an escape that is not the quote, the rows behind the skipped line keep their escaped quotes
+statement ok
+COPY (FROM csv_lines(['"Report" of 2026', 'abc,1', '"x \"y\"",2', 'abc,3']))
+TO '{TEST_DIR}/skip_backslash_escape.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv('{TEST_DIR}/skip_backslash_escape.csv', header = false, skip = 1) ORDER BY column1;
+----
+abc	1
+x "y"	2
+abc	3
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_backslash_escape.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = '\') ORDER BY n;
+----
+abc	1
+x "y"	2
+abc	3
+
+# a header line behind the skipped line names the columns
+statement ok
+COPY (FROM csv_lines(['"Report" of 2026', 's,n', 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_then_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n FROM read_csv('{TEST_DIR}/skip_then_header.csv', header = true, skip = 1) ORDER BY n;
+----
+abc	1
+x y	2
+abc	3
+
+# a comment line is not a line to skip, behind a line that the quote cannot read as behind one that it can read
+foreach title 1 2
+
+statement ok
+COPY (FROM csv_lines([(['"Report" of 2026', 'Report of 2026'])[{title}], '# note', 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_comment_{title}.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_comment_{title}.csv', header = false, skip = 1, comment = '#', auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY n;
+----
+abc	1
+x y	2
+abc	3
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_comment_{title}.csv', header = false, skip = 2, comment = '#', auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY n;
+----
+x y	2
+abc	3
+
+endloop
+
+# a skipped line is not checked against the maximum line size
+statement ok
+COPY (FROM csv_lines(['"Report" of 2026' || repeat(' and more text', 6), 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_long_line.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv('{TEST_DIR}/skip_long_line.csv', header = false, skip = 1, max_line_size = 40) ORDER BY column1;
+----
+abc	1
+x y	2
+abc	3
+
+# the new line is detected on the skipped line, a row that ends in another line break is refused as behind any line
+statement ok
+COPY (SELECT '"x" y' || chr(13) || chr(10) || 'abc,1' || chr(10) || '"x y",2' || chr(10) || 'abc,3' AS line)
+TO '{TEST_DIR}/skip_detected_new_line.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_detected_new_line.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+----
+The CSV Parser state machine reached an invalid state
+
+# a list of files, the first line of each file is skipped
+statement ok
+COPY (FROM csv_lines(['plain title', 'abc,6', 'abc,7']))
+TO '{TEST_DIR}/skip_plain_title.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT parse_filename(filename), count(*)
+FROM read_csv(['{TEST_DIR}/skip_plain_title.csv', '{TEST_DIR}/skip_text_after_quote.csv'], header = false, skip = 1,
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', filename = true)
+GROUP BY ALL ORDER BY ALL;
+----
+skip_plain_title.csv	2
+skip_text_after_quote.csv	5
+
+# the line is passed over as text across several buffers that hold no line break
+statement ok
+COPY (
+	FROM csv_lines(['"x" y and a tail of text that is longer than two buffers,"q', 'r1,1', 'r2,2', '"x y",3', 'r4,4'])
+) TO '{TEST_DIR}/skip_several_buffers.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_several_buffers.csv', header = false, skip = 1, buffer_size = 16, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"') ORDER BY n;
+----
+r1	1
+r2	2
+x y	3
+r4	4
+
+# a line break behind an escape character is inside the quoted value, such a line is not passed over
+# the rows behind it come back all or not at all
+statement ok
+COPY (FROM csv_lines(['"note\', '"x y",1', 'abc,2', 'abc,3']))
+TO '{TEST_DIR}/skip_escaped_line_break.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) IN (0, 3)
+FROM read_csv('{TEST_DIR}/skip_escaped_line_break.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = '\');
+----
+true
+
+statement error
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_escaped_line_break.csv', header = false, skip = 1, quote = '"', escape = '\');
+----
+It was not possible to automatically detect the CSV parsing types
+
+query I
+SELECT count(*) IN (0, 3)
+FROM read_csv('{TEST_DIR}/skip_escaped_line_break.csv', header = false, skip = 1, quote = '"', escape = '\',
+	ignore_errors = true);
+----
+true
+
+query I
+SELECT count(*) IN (0, 3)
+FROM read_csv('{TEST_DIR}/skip_escaped_line_break.csv', header = true, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = '\');
+----
+true
+
+statement ok
+CREATE TABLE skip_escaped_copy(s VARCHAR, n BIGINT);
+
+statement ok
+COPY skip_escaped_copy FROM '{TEST_DIR}/skip_escaped_line_break.csv'
+(HEADER false, SKIP 1, AUTO_DETECT false, DELIM ',', QUOTE '"', ESCAPE '\');
+
+query I
+SELECT count(*) IN (0, 3) FROM skip_escaped_copy;
+----
+true
+
+# the quoted value goes on in a second line that ends in text
+statement ok
+COPY (FROM csv_lines(['"exported \', 'on 2026" by x', 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_escaped_two_lines.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) IN (0, 3)
+FROM read_csv('{TEST_DIR}/skip_escaped_two_lines.csv', header = false, skip = 2, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = '\');
+----
+true
+
+# the escape character is the last byte of a buffer and the line break the first byte of the next buffer
+statement ok
+COPY (FROM csv_lines(['"' || repeat('x', 14) || '\', '"x y",1', 'abc,2']))
+TO '{TEST_DIR}/skip_escape_at_buffer_end.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) IN (0, 2)
+FROM read_csv('{TEST_DIR}/skip_escape_at_buffer_end.csv', header = false, skip = 1, buffer_size = 16,
+	auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = '\');
+----
+true
+
+# an escape character that is itself a line break
+statement ok
+COPY (FROM csv_lines(['"note', 'x "y" z,1', 'abc,2', 'abc,3']))
+TO '{TEST_DIR}/skip_line_break_as_escape.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) IN (0, 3)
+FROM read_csv('{TEST_DIR}/skip_line_break_as_escape.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = chr(10), new_line = '\n');
+----
+true
+
+# an escaped quote is no line break, a line with text after its closing quote is passed over
+statement ok
+COPY (FROM csv_lines(['"a \"b\" c" d', 'abc,1', '"x y",2', 'abc,3']))
+TO '{TEST_DIR}/skip_escaped_quotes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT s, n
+FROM read_csv('{TEST_DIR}/skip_escaped_quotes.csv', header = false, skip = 1, auto_detect = false,
+	columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', escape = '\') ORDER BY n;
+----
+abc	1
+x y	2
+abc	3

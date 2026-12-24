@@ -49,6 +49,7 @@ set(TEST_COMMON_ENCODING
     test_deflate.cpp
     test_hyperlog.cpp
     test_hugeint_constexpr.cpp
+    test_hugeint_long_double.cpp
     test_numeric_utils.cpp
     test_swar.cpp
     test_aggregate_hll.cpp)

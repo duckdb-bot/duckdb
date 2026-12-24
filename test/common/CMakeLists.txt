@@ -102,7 +102,8 @@ set(TEST_COMMON_STRINGS
     test_strftime.cpp
     test_string_util.cpp
     test_substring_oob.cpp
-    test_utf8_codepoint_oob.cpp)
+    test_utf8_codepoint_oob.cpp
+    test_utf8_render_width.cpp)
 set_source_files_properties(${TEST_COMMON_STRINGS} PROPERTIES UNITY_GROUP
                                                               strings)
 

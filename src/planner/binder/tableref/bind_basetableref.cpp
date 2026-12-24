@@ -122,7 +122,7 @@ unique_ptr<BoundAtClause> Binder::BindAtClause(optional_ptr<AtClause> at_clause)
 	return make_uniq<BoundAtClause>(at_clause->Unit(), std::move(val));
 }
 
-vector<CatalogSearchEntry> Binder::GetSearchPath(Catalog &catalog, const vector<Identifier> &schema_path,
+vector<CatalogSearchEntry> Binder::GetSearchPath(const Catalog &catalog, const vector<Identifier> &schema_path,
                                                  bool default_schema_precedence) {
 	vector<CatalogSearchEntry> view_search_path;
 	auto &catalog_name = catalog.GetName();
@@ -138,11 +138,11 @@ vector<CatalogSearchEntry> Binder::GetSearchPath(Catalog &catalog, const vector<
 	return view_search_path;
 }
 
-void Binder::SetSearchPath(Catalog &catalog, const Identifier &schema) {
+void Binder::SetSearchPath(const Catalog &catalog, const Identifier &schema) {
 	SetSearchPath(catalog, vector<Identifier> {schema});
 }
 
-void Binder::SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_path) {
+void Binder::SetSearchPath(const Catalog &catalog, const vector<Identifier> &schema_path) {
 	auto search_path = GetSearchPath(catalog, schema_path);
 	entry_retriever.SetSearchPath(std::move(search_path));
 }

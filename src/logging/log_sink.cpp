@@ -240,19 +240,39 @@ void CSVLogSink::FlushChunk(LoggingTargetTable table, DataChunk &chunk) {
 }
 
 void BufferingLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) {
+	// the options of the buffers are read before one of them is applied, so that a refused one changes none of them
+	optional<idx_t> new_buffer_limit;
+	optional<bool> new_only_flush_on_full_buffer;
 	for (const auto &it : config) {
 		if (StringUtil::CIEquals(it.first, "buffer_size")) {
-			buffer_limit = it.second.GetValue<uint64_t>();
-			ResetAllBuffers();
+			new_buffer_limit = it.second.GetValue<uint64_t>();
 		} else if (StringUtil::CIEquals(it.first, "only_flush_on_full_buffer")) {
 			// This is a debug option used during testing. It disables the manual
-			only_flush_on_full_buffer = it.second.GetValue<bool>();
+			new_only_flush_on_full_buffer = it.second.GetValue<bool>();
 		} else if (StringUtil::CIEquals(it.first, "normalize")) {
 			throw InternalException("'normalize' setting should be handled in child class");
 		} else {
 			throw InvalidInputException("Unrecognized log sink config option for sink: '%s': '%s'", GetSinkName(),
 			                            it.first);
 		}
+	}
+	if (new_buffer_limit.has_value()) {
+		// the buffers are replaced, so the entries they hold go to the storage first
+		bool has_buffered_entries = false;
+		for (auto &buffer : buffers) {
+			has_buffered_entries |= buffer.second->size() > 0;
+		}
+		if (has_buffered_entries) {
+			FlushAllInternal();
+		}
+		buffer_limit = new_buffer_limit.value();
+		// the contexts that were written stay in the storage, so they stay registered
+		auto written_contexts = std::move(registered_contexts);
+		ResetAllBuffers();
+		registered_contexts = std::move(written_contexts);
+	}
+	if (new_only_flush_on_full_buffer.has_value()) {
+		only_flush_on_full_buffer = new_only_flush_on_full_buffer.value();
 	}
 }
 
@@ -580,8 +600,9 @@ InMemoryLogSink::InMemoryLogSink(DatabaseInstance &db_p) : BufferingLogSink(db_p
 	    make_uniq<ColumnDataCollection>(Allocator::DefaultAllocator(), GetSchema(LoggingTargetTable::LOG_CONTEXTS));
 }
 
-void InMemoryLogSink::ResetAllBuffers() {
-	BufferingLogSink::ResetAllBuffers();
+void InMemoryLogSink::Truncate() {
+	unique_lock<mutex> lck(lock);
+	ResetAllBuffers();
 
 	for (const auto &buffer : log_sink_buffers) {
 		buffer.second->Reset();
@@ -743,10 +764,9 @@ void BufferingLogSink::FlushInternal(LoggingTargetTable table) {
 }
 
 void BufferingLogSink::WriteLoggingContext(const RegisteredLoggingContext &context) {
-	registered_contexts.insert(context.context_id);
-
 	// If we don't normalize the contexts they are written out on every log entry
 	if (!normalize_contexts) {
+		registered_contexts.insert(context.context_id);
 		return;
 	}
 
@@ -759,6 +779,8 @@ void BufferingLogSink::WriteLoggingContext(const RegisteredLoggingContext &conte
 	}
 
 	WriteLoggingContextsToChunk(*log_contexts_buffer, context, col);
+	// registered once its row is written, so that a write that fails leaves it to the next entry
+	registered_contexts.insert(context.context_id);
 }
 
 bool InMemoryLogSink::CanScan(LoggingTargetTable table) {

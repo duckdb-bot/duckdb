@@ -341,14 +341,14 @@ public:
 	bool Scan(LogSinkScanState &state, DataChunk &result) const override;
 	void InitializeScan(LogSinkScanState &state) const override;
 	optional_idx GetScanRowCount(LoggingTargetTable table) const override;
+	//! Empties the stored entries and contexts together with the buffers
+	void Truncate() override;
 
 protected:
 	/// Implement BufferingLogSink interface
 
 	//! Flushes a chunk to the corresponding ColumnDataCollection
 	void FlushChunk(LoggingTargetTable table, DataChunk &chunk) override;
-	//! Resets the all ColumnDataCollection's
-	void ResetAllBuffers() override;
 
 private:
 	//! Helper function to get the buffer

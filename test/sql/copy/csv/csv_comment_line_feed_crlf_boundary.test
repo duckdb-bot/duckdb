@@ -1,5 +1,5 @@
 # name: test/sql/copy/csv/csv_comment_line_feed_crlf_boundary.test
-# description: A comment ending in a line feed in a \r\n file reads the same wherever a buffer ends inside or next to it
+# description: A comment reads the same wherever a buffer ends inside or next to it, also one that ends in a line feed in a \r\n file
 # group: [csv]
 
 # a,b\r\n 1,2\r\n #comment\n 3,4\r\n 5,6\r\n, 29 bytes, the comment holds bytes 10 to 18
@@ -58,7 +58,24 @@ endloop
 
 endloop
 
-# the same comment in a \r file
+# a comment that ends in a quote
+statement ok
+COPY (SELECT 'a,b' || chr(13) || chr(10) || '1,2' || chr(13) || chr(10) || '#comment"' || chr(10) || '3,4' || chr(13) || chr(10) || '5,6' || chr(13)) TO '{TEST_DIR}/comment_lf_boundary_end_quote.csv' (HEADER false, QUOTE '', DELIM '|');
+
+foreach parallel true false
+
+loop buffer_size 10 31
+
+query II
+SELECT count(*), list(a ORDER BY a) FROM read_csv('{TEST_DIR}/comment_lf_boundary_end_quote.csv', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size = {buffer_size}, parallel = {parallel});
+----
+3	[1, 3, 5]
+
+endloop
+
+endloop
+
+# the first of these comments in a \r file
 statement ok
 COPY (SELECT 'a,b' || chr(13) || '1,2' || chr(13) || '#comment' || chr(10) || '3,4' || chr(13) || '5,6') TO '{TEST_DIR}/comment_lf_boundary_cr.csv' (HEADER false, QUOTE '', DELIM '|', NEW_LINE '\r');
 
@@ -127,8 +144,11 @@ endloop
 endloop
 
 # a quoted value holding a bare line feed and a \r\n is not a comment, the thread that starts inside it takes no line of it for a row
+# the reader does not know the line before a buffer of a compressed file, so there only the searches tell
+foreach extension csv csv.gz
+
 statement ok
-COPY (SELECT 'a,b' || chr(13) || chr(10) || 'xxxxxxxx,2' || chr(13) || chr(10) || '"a' || chr(10) || '3,4' || chr(13) || chr(10) || 'z",5' || chr(13) || chr(10) || '6,7' || chr(13)) TO '{TEST_DIR}/comment_lf_boundary_quoted_field.csv' (HEADER false, QUOTE '', DELIM '|');
+COPY (SELECT 'a,b' || chr(13) || chr(10) || 'xxxxxxxx,2' || chr(13) || chr(10) || '"a' || chr(10) || '3,4' || chr(13) || chr(10) || 'z",5' || chr(13) || chr(10) || '6,7' || chr(13)) TO '{TEST_DIR}/comment_lf_boundary_quoted_field.{extension}' (HEADER false, QUOTE '', DELIM '|');
 
 foreach parallel true false
 
@@ -137,7 +157,7 @@ foreach errors ignore_errors=false ignore_errors=true store_rejects=true
 loop buffer_size 17 19
 
 query III
-SELECT count(*), list(b ORDER BY b), sum(length(a)) FROM read_csv('{TEST_DIR}/comment_lf_boundary_quoted_field.csv', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, buffer_size = {buffer_size}, parallel = {parallel}, {errors});
+SELECT count(*), list(b ORDER BY b), sum(length(a)) FROM read_csv('{TEST_DIR}/comment_lf_boundary_quoted_field.{extension}', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, buffer_size = {buffer_size}, parallel = {parallel}, {errors});
 ----
 3	[2, 5, 7]	17
 
@@ -146,9 +166,11 @@ endloop
 loop buffer_size 24 41
 
 query III
-SELECT count(*), list(b ORDER BY b), sum(length(a)) FROM read_csv('{TEST_DIR}/comment_lf_boundary_quoted_field.csv', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, buffer_size = {buffer_size}, parallel = {parallel}, {errors});
+SELECT count(*), list(b ORDER BY b), sum(length(a)) FROM read_csv('{TEST_DIR}/comment_lf_boundary_quoted_field.{extension}', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, buffer_size = {buffer_size}, parallel = {parallel}, {errors});
 ----
 3	[2, 5, 7]	17
+
+endloop
 
 endloop
 
@@ -167,15 +189,17 @@ SELECT count(*), list(b ORDER BY b), sum(length(a)) FROM read_csv('{TEST_DIR}/co
 mode unskip
 
 # the last row holds a whole line inside its quotes and ends with the file, the thread that starts in it has no row
+foreach extension csv csv.gz
+
 statement ok
-COPY (SELECT encode('a,b' || chr(13) || chr(10) || 'xx,11' || chr(13) || chr(10) || 'z,"a' || chr(10) || '1,2' || chr(13) || chr(10) || 'b"')) TO '{TEST_DIR}/comment_lf_boundary_last_row.csv' (FORMAT BLOB);
+COPY (SELECT encode('a,b' || chr(13) || chr(10) || 'xx,11' || chr(13) || chr(10) || 'z,"a' || chr(10) || '1,2' || chr(13) || chr(10) || 'b"')) TO '{TEST_DIR}/comment_lf_boundary_last_row.{extension}' (FORMAT BLOB);
 
 foreach parallel true false
 
 loop buffer_size 14 25
 
 query II
-SELECT count(*), list(a ORDER BY a) FROM read_csv('{TEST_DIR}/comment_lf_boundary_last_row.csv', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = {buffer_size}, parallel = {parallel});
+SELECT count(*), list(a ORDER BY a) FROM read_csv('{TEST_DIR}/comment_lf_boundary_last_row.{extension}', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = {buffer_size}, parallel = {parallel});
 ----
 2	[xx, z]
 
@@ -183,7 +207,9 @@ endloop
 
 endloop
 
-# the last row fills the last buffer and is too long for it, no line inside its quotes takes its place
+endloop
+
+# without a line break the last row is too long for the buffer it fills, no line inside its quotes takes its place
 query II
 SELECT count(*), list(a ORDER BY a) FROM read_csv('{TEST_DIR}/comment_lf_boundary_last_row.csv', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = 12, ignore_errors = true);
 ----
@@ -199,6 +225,86 @@ query II
 SELECT count(*), sum(b) FROM read_csv('{TEST_DIR}/comment_lf_boundary_cut_row.csv', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, buffer_size = 64, max_line_size = {line_size});
 ----
 10	14
+
+endloop
+
+# a space may stand before an opening quote, the thread that starts at the space takes no line of the value for a row
+foreach extension csv csv.gz
+
+statement ok
+COPY (SELECT 'a,b' || chr(13) || chr(10) || repeat('x', 14) || ',2' || chr(13) || chr(10) || ' "x,""y' || chr(10) || '1,2' || chr(13) || chr(10) || 'z",5' || chr(13)) TO '{TEST_DIR}/comment_lf_boundary_space_quote.{extension}' (HEADER false, QUOTE '', DELIM '|');
+
+foreach parallel true false
+
+loop buffer_size 19 30
+
+query II
+SELECT count(*), list(b ORDER BY b) FROM read_csv('{TEST_DIR}/comment_lf_boundary_space_quote.{extension}', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, buffer_size = {buffer_size}, parallel = {parallel});
+----
+2	[2, 5]
+
+endloop
+
+endloop
+
+endloop
+
+# a thread that starts behind the first of three escapes is inside quotes as well
+foreach extension csv csv.gz
+
+statement ok
+COPY (SELECT 'a,b' || chr(13) || chr(10) || repeat('x', 14) || ',2' || chr(13) || chr(10) || '"x\\\"y' || chr(10) || '1,2' || chr(13) || chr(10) || 'z",5' || chr(13)) TO '{TEST_DIR}/comment_lf_boundary_escapes.{extension}' (HEADER false, QUOTE '', ESCAPE '', DELIM '|');
+
+foreach parallel true false
+
+loop buffer_size 19 29
+
+query II
+SELECT count(*), list(b ORDER BY b) FROM read_csv('{TEST_DIR}/comment_lf_boundary_escapes.{extension}', auto_detect = false, delim = ',', quote = '"', escape = '\', escape_mode = 'quoted', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, buffer_size = {buffer_size}, parallel = {parallel});
+----
+2	[2, 5]
+
+endloop
+
+endloop
+
+endloop
+
+# where a quote may stay open the file can end inside a quoted value
+foreach extension csv csv.gz
+
+statement ok
+COPY (SELECT encode('a,b' || chr(13) || chr(10) || repeat('x', 14) || ',2' || chr(13) || chr(10) || '5,"abc' || chr(10) || '1,2' || chr(13) || chr(10) || 'xyz')) TO '{TEST_DIR}/comment_lf_boundary_open_quote.{extension}' (FORMAT BLOB);
+
+foreach parallel true false
+
+loop buffer_size 18 39
+
+query II
+SELECT count(*), sum(length(b)) FROM read_csv('{TEST_DIR}/comment_lf_boundary_open_quote.{extension}', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, unterminated_quote = 'value', buffer_size = {buffer_size}, parallel = {parallel});
+----
+2	13
+
+endloop
+
+endloop
+
+endloop
+
+# a thread can start inside a delimiter of two bytes
+statement ok
+COPY (SELECT 'a||b' || chr(13) || chr(10) || repeat('x', 14) || '||2' || chr(13) || chr(10) || '5||"x||""y' || chr(10) || '1||2' || chr(13) || chr(10) || 'z"' || chr(13)) TO '{TEST_DIR}/comment_lf_boundary_delimiter.csv' (HEADER false, QUOTE '', DELIM '|');
+
+foreach parallel true false
+
+loop buffer_size 23 47
+
+query II
+SELECT count(*), sum(length(b)) FROM read_csv('{TEST_DIR}/comment_lf_boundary_delimiter.csv', auto_detect = false, delim = '||', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = {buffer_size}, parallel = {parallel});
+----
+2	14
+
+endloop
 
 endloop
 
@@ -506,3 +612,55 @@ query II
 SELECT count(*), list(b ORDER BY b) FROM read_csv('{TEST_DIR}/comment_lf_boundary_long_quoted.csv', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, buffer_size = 32, ignore_errors = true);
 ----
 3	[2, 5, 7]
+
+# the file ends in an escape, which the search through quotes reads as the start of an escaped byte
+statement ok
+COPY (SELECT encode('a,b' || chr(13) || chr(10) || '1,2' || chr(13) || chr(10) || '#comment' || chr(10) || '3,x\')) TO '{TEST_DIR}/comment_lf_boundary_escape.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+loop buffer_size 10 24
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/comment_lf_boundary_escape.csv', auto_detect = false, delim = ',', quote = '"', escape = '\', escape_mode = 'quoted', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size = {buffer_size}, parallel = {parallel}) ORDER BY ALL;
+----
+1	2
+3	x\
+
+endloop
+
+endloop
+
+# a comment longer than the buffer
+statement ok
+COPY (SELECT 'a,b' || chr(13) || chr(10) || '1,2' || chr(13) || chr(10) || '#a comment that is long' || chr(10) || '3,4' || chr(13) || chr(10) || '5,6' || chr(13)) TO '{TEST_DIR}/comment_lf_boundary_long_comment.csv' (HEADER false, QUOTE '', DELIM '|');
+
+foreach parallel true false
+
+loop buffer_size 16 45
+
+query II
+SELECT count(*), list(a ORDER BY a) FROM read_csv('{TEST_DIR}/comment_lf_boundary_long_comment.csv', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\r\n', comment = '#', header = true, columns = {'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size = {buffer_size}, parallel = {parallel});
+----
+3	[1, 3, 5]
+
+endloop
+
+endloop
+
+# text behind a quoted value and a quote that never closes, in the comments of a \n file
+statement ok
+COPY (SELECT unnest(['a,b', '1,2', '3,4', '5,6', '7,8', '9,10', '# id,"name" and text', '11,12', '13,14', '# id,"name', '15,16', '17,18'])) TO '{TEST_DIR}/comment_lf_boundary_quoted_comment.csv' (HEADER false, QUOTE '', DELIM '|');
+
+foreach parallel true false
+
+loop buffer_size 22 85
+
+query II
+SELECT count(*), sum(b) FROM read_csv('{TEST_DIR}/comment_lf_boundary_quoted_comment.csv', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\n', comment = '#', header = true, columns = {'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size = {buffer_size}, parallel = {parallel});
+----
+9	90
+
+endloop
+
+endloop

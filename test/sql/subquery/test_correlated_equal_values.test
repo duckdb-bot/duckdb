@@ -151,6 +151,57 @@ EXPLAIN SELECT (SELECT count(*) FROM inn i1 JOIN inn i2 ON i1.k = i2.k AND i1.y 
 ----
 physical_plan	<!REGEX>:.*delim_index.*
 
+# a cast to an integer gives equal values the same result as well
+query TI
+SELECT x::VARCHAR AS a, (SELECT count(*) FROM inn WHERE inn.k = w.x::INTEGER + 1) AS b FROM w GROUP BY ALL ORDER BY ALL;
+----
+-0.0	1
+0.0	1
+
+query TT
+SELECT x::VARCHAR AS a, (SELECT x::HUGEINT::VARCHAR) AS b FROM w GROUP BY ALL ORDER BY ALL;
+----
+-0.0	0
+0.0	0
+
+query II
+EXPLAIN SELECT (SELECT count(*) FROM inn WHERE inn.k = w.x::INTEGER) FROM w;
+----
+physical_plan	<!REGEX>:.*delim_index.*
+
+query II
+EXPLAIN SELECT (SELECT TRY_CAST(x AS HUGEINT)::VARCHAR) FROM w;
+----
+physical_plan	<!REGEX>:.*delim_index.*
+
+# and so does a comparison with a value of the other floating point type
+statement ok
+CREATE TABLE fl AS SELECT x::FLOAT AS x FROM w;
+
+query TI
+SELECT x::VARCHAR AS a, (SELECT count(*) FROM inn WHERE inn.y = fl.x) AS b FROM fl GROUP BY ALL ORDER BY ALL;
+----
+-0.0	2
+0.0	2
+
+query II
+EXPLAIN SELECT (SELECT count(*) FROM inn WHERE inn.y = fl.x) FROM fl;
+----
+physical_plan	<!REGEX>:.*delim_index.*
+
+# a cast of an expression over the column can still tell equal values apart, and so can a cast to a DOUBLE that is not compared
+query TT
+SELECT x::VARCHAR AS a, (SELECT TRY_CAST(atan2(0, x) AS INTEGER)::VARCHAR) AS b FROM w GROUP BY ALL ORDER BY ALL;
+----
+-0.0	3
+0.0	0
+
+query TT
+SELECT x::VARCHAR AS a, (SELECT x::DOUBLE::VARCHAR) AS b FROM fl GROUP BY ALL ORDER BY ALL;
+----
+-0.0	-0.0
+0.0	0.0
+
 # interval comparisons compare the normalized value, so equal intervals keep sharing one result
 statement ok
 CREATE TABLE iv AS SELECT * FROM (VALUES (INTERVAL '1 month'), (INTERVAL '30 days')) t(i);

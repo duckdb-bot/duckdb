@@ -487,9 +487,23 @@ static bool PerformDelimOnType(const LogicalType &type) {
 	return true;
 }
 
-//! Whether the operand of a comparison is a column, as is or with the collation that comparisons push for its type
+//! Whether the expression is a built-in cast of a floating point column. A registered cast can tell 0.0 and -0.0 apart
+static bool IsFloatingColumnCast(ClientContext &context, const Expression &expr) {
+	if (!BoundCastExpression::IsCast(expr)) {
+		return false;
+	}
+	auto &child = BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>());
+	return child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF && child.GetReturnType().IsFloating() &&
+	       !CastFunctionSet::Get(context).CanOverrideDefaultCast(child.GetReturnType(), expr.GetReturnType());
+}
+
+//! Whether the operand of a comparison is a column, as is, as the other floating point type or with the collation that
+//! comparisons push for its type
 static bool IsComparedColumn(ClientContext &context, const Expression &operand) {
 	if (operand.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		return true;
+	}
+	if (IsFloatingColumnCast(context, operand) && operand.GetReturnType().IsFloating()) {
 		return true;
 	}
 	if (operand.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
@@ -510,6 +524,10 @@ static bool UsedBeyondComparison(ClientContext &context, const LogicalOperator &
 static bool UsedBeyondComparison(ClientContext &context, const Expression &expr, const column_binding_set_t &columns) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 		return columns.find(expr.Cast<BoundColumnRefExpression>().Binding()) != columns.end();
+	}
+	if (IsFloatingColumnCast(context, expr) && expr.GetReturnType().IsIntegral()) {
+		// 0.0 and -0.0 are the same integer
+		return false;
 	}
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY) {
 		// a subquery that is planned later, e.g. in the condition of an outer join
@@ -540,8 +558,8 @@ static bool UsedBeyondComparison(ClientContext &context, const LogicalOperator &
 	return used;
 }
 
-//! Whether outer rows with equal correlated values can share one result of the subquery. Comparisons give equal
-//! values the same result, other expressions can tell values apart that are equal but not identical
+//! Whether outer rows with equal correlated values can share one result of the subquery. Comparisons and casts to an
+//! integer give equal values the same result, other expressions can tell values apart that are equal but not identical
 static bool CanShareSubqueryResult(ClientContext &context, const CorrelatedColumns &correlated_columns,
                                    const LogicalOperator &dependent_plan) {
 	if (HasVolatileExpressionsIgnoringError(dependent_plan)) {

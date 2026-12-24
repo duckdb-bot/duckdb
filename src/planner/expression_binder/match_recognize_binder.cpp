@@ -18,6 +18,8 @@
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_subquery_expression.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/table_binding.hpp"
 
@@ -426,11 +428,15 @@ static bool ContainsNavigation(const ParsedExpression &expr) {
 
 //! An aggregate reads the rows of the match and a navigation reads one of them, so one inside the
 //! other has no reading (ISO/IEC 19075-5 5.5, 5.6)
+static void ThrowNavigationInAggregate(const string &function_name) {
+	throw BinderException("%s() aggregates the rows of the match, so a row pattern navigation cannot be nested "
+	                      "inside it",
+	                      StringUtil::Upper(function_name));
+}
+
 void MatchRecognizeRejectNavigationInAggregate(const ParsedExpression &argument, const string &function_name) {
 	if (ContainsNavigation(argument)) {
-		throw BinderException("%s() aggregates the rows of the match, so a row pattern navigation cannot be nested "
-		                      "inside it",
-		                      StringUtil::Upper(function_name));
+		ThrowNavigationInAggregate(function_name);
 	}
 }
 
@@ -814,9 +820,10 @@ MatchRecognizeMeasureBinder::MatchRecognizeMeasureBinder(Binder &binder, ClientC
                                                          string state_p, const MatchRecognizeConfig &config_p,
                                                          const case_insensitive_map_t<vector<string>> &symbols_p,
                                                          const case_insensitive_map_t<string> &universal_p,
-                                                         bool all_rows)
+                                                         const column_binding_set_t &steps_p, bool all_rows)
     : SelectBinder(binder, context, node), state(std::move(state_p)), config(config_p), symbols(symbols_p),
-      universal(universal_p), one_row(!all_rows), running(all_rows) {
+      universal(universal_p), steps(steps_p), over_match_mark(GenerateInternalName("__mr_over_match_")),
+      one_row(!all_rows), running(all_rows) {
 }
 
 BindResult MatchRecognizeMeasureBinder::BindExpression(const ParsedExpression &expr, idx_t depth,
@@ -907,6 +914,28 @@ BindResult MatchRecognizeMeasureBinder::BindAggregate(const FunctionExpression &
 	return BindOverMatch(expr, depth);
 }
 
+bool MatchRecognizeMeasureBinder::ReadsStep(const Expression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		return steps.count(expr.Cast<BoundColumnRefExpression>().Binding()) > 0;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY) {
+		// a subquery reads the columns of this query that it is correlated to
+		for (auto &correlated : expr.Cast<BoundSubqueryExpression>().GetBinder()->correlated_columns) {
+			if (steps.count(correlated.binding)) {
+				return true;
+			}
+		}
+	}
+	bool found = false;
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { found = found || ReadsStep(child); });
+	return found;
+}
+
+//! Whether a bound window is an aggregate over the rows of the match, which BindOverMatch has marked
+static bool IsOverMatch(const BoundWindowExpression &window, const Identifier &mark) {
+	return window.AggregateFunction() && !window.Partitions().empty() && window.Partitions().back()->GetAlias() == mark;
+}
+
 BindResult MatchRecognizeMeasureBinder::BindOverMatch(const FunctionExpression &aggregate, idx_t depth) {
 	// the aggregate is taken apart into the window over the match, so that is done on a copy
 	auto copy = aggregate.Copy();
@@ -975,12 +1004,40 @@ BindResult MatchRecognizeMeasureBinder::BindOverMatch(const FunctionExpression &
 		window->FilterMutable() = std::move(in_match);
 	}
 	ScopeToMatch(context, state, *window, config, running);
+	// tells the windows that are made of this one from any other, also where a macro copies it onto its aggregate
+	window->PartitionsMutable().back()->SetAlias(over_match_mark);
 
 	// the frame above already restricts the rows, so the values are not masked as well
 	const auto saved = scoped;
 	scoped = true;
+	const auto first_window = node.windows.size();
 	auto result = BindWindowExpression(*window, depth);
 	scoped = saved;
+	if (result.HasError()) {
+		return result;
+	}
+	for (idx_t i = first_window; i < node.windows.size(); i++) {
+		auto &bound = node.windows[i]->Cast<BoundWindowExpression>();
+		if (!IsOverMatch(bound, over_match_mark)) {
+			continue;
+		}
+		// the mark is of no use in the plan
+		bound.PartitionsMutable().back()->ClearAlias();
+		if (steps.empty()) {
+			continue;
+		}
+		// a PREV or NEXT that names no variable is a column by now, which no aggregate over the match may read
+		bool reads_step = bound.Filter() && ReadsStep(*bound.Filter());
+		for (auto &child : bound.GetChildren()) {
+			reads_step = reads_step || ReadsStep(*child);
+		}
+		for (auto &order : bound.ArgOrders()) {
+			reads_step = reads_step || ReadsStep(*order.expression);
+		}
+		if (reads_step) {
+			ThrowNavigationInAggregate(bound.AggregateFunction()->GetName().GetIdentifierName());
+		}
+	}
 	return result;
 }
 

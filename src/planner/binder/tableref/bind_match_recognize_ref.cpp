@@ -1031,11 +1031,13 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 		HoistMeasureNavigation(context.GetContext(), expr, *window_template, measure_symbols, input_refs.universal,
 		                       measure_navigation, names);
 	}
+	case_insensitive_set_t measure_steps;
 	if (!measure_navigation.empty()) {
 		SelectBinder navigation_binder(*define_binder, context, define_node);
 		for (auto &expr : measure_navigation) {
 			auto column = expr->GetAlias().GetIdentifierName();
 			inputs.ProjectAs(navigation_binder.Bind(*expr), column);
+			measure_steps.insert(column);
 		}
 	}
 
@@ -1104,10 +1106,15 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 
 	// the DEFINE columns are an implementation detail, so they do not reach the output
 	const case_insensitive_set_t hidden(hidden_columns.begin(), hidden_columns.end());
+	// the columns that hold the PREV and NEXT steps of the measures, which no aggregate over the match may read
+	column_binding_set_t measure_step_bindings;
 	for (auto &binding : measures_binder->bind_context.GetBindingsList()) {
 		auto &column_names = binding->GetColumnNames();
 		auto &column_types = binding->GetColumnTypes();
 		for (idx_t i = 0; i < column_names.size(); i++) {
+			if (measure_steps.count(column_names[i].GetIdentifierName())) {
+				measure_step_bindings.insert(ColumnBinding(binding->GetIndex(), ProjectionIndex(i)));
+			}
 			if (hidden.count(column_names[i].GetIdentifierName())) {
 				continue;
 			}
@@ -1132,7 +1139,7 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	{
 		MatchRecognizeMeasureBinder measure_expression_binder(*measures_binder, context, measures, state_column,
 		                                                      *ref.config, measure_symbols, input_refs.universal,
-		                                                      all_rows);
+		                                                      measure_step_bindings, all_rows);
 		for (auto &expr : ref.config->measures_expression_list) {
 			D_ASSERT(expr->HasAlias());
 			measure_names.aliases.push_back(expr->GetAlias());

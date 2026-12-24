@@ -1,0 +1,335 @@
+# name: test/sql/match_recognize/test_match_recognize_step_in_aggregate.test
+# description: An aggregate in MEASURES refuses a PREV or NEXT that names no pattern variable
+# group: [match_recognize]
+
+statement ok
+CREATE TABLE s (id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO s VALUES (1, 10), (2, 20), (3, 30);
+
+statement ok
+CREATE MACRO total(x) AS sum(x);
+
+# a step that names a variable is refused inside an aggregate
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES sum(PREV(A.v)) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+# and so is a step that names none
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES sum(PREV(v)) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES sum(NEXT(v)) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+statement error
+SELECT p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES count(PREV(v)) AS p ONE ROW PER MATCH
+PATTERN (A+) DEFINE A AS true);
+----
+<REGEX>:Binder Error:.*COUNT\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES max(v - PREV(v)) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*MAX\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+# an offset, a later argument, the ORDER BY and the FILTER of the aggregate
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES sum(PREV(v, 2)) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES arg_max(v, NEXT(v)) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*ARG_MAX\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES list(v ORDER BY PREV(v) DESC) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*LIST\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES sum(v) FILTER (WHERE NEXT(v) > 20) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+# FINAL in front of the aggregate, a macro and a lambda
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES FINAL sum(PREV(v)) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES total(PREV(v)) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id
+MEASURES sum(list_sum(list_transform([1], lambda x: x + PREV(v)))) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+# an earlier measure that is such a step, also through another measure
+statement error
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p, sum(p) AS q ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+statement error
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES NEXT(v) AS p, p + 1 AS p2, max(p2) AS q ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*MAX\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+# a step beside an aggregate, a window function over a step and an aggregate over an earlier measure are accepted
+query IIIIII
+SELECT id, a, b, c, d, e FROM s MATCH_RECOGNIZE (ORDER BY id
+MEASURES sum(v) + PREV(v) AS a, sum(PREV(v)) OVER () AS b, sum(v) FILTER (WHERE v > 10) AS c, NEXT(v) AS d,
+v + 1 AS w, sum(w) AS e ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	NULL	30	NULL	20	11
+2	40	30	20	30	32
+3	80	30	50	NULL	63
+
+# an input column with the name of an earlier measure is the one that an aggregate reads
+query II
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS v, sum(v) AS q ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	10
+2	30
+3	60
+
+# a lambda parameter with the name of a generated column is no step, also in a macro and around an aggregate
+statement ok
+CREATE MACRO ones() AS sum(list_sum(list_transform([1], lambda __mr_win: 1)));
+
+statement ok
+CREATE MACRO sum_in_lambda(x) AS list_sum(list_transform([1], lambda __mr_win: sum(x)));
+
+query II
+SELECT id, d FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p, sum_in_lambda(v) AS d
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	10
+2	30
+3	60
+
+query IIIII
+SELECT id, a, b, c, d FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p,
+sum(list_sum(list_transform([1], lambda __mr_win: 1))) AS a,
+sum(list_sum(list_transform([1], lambda __mr_win: __mr_win + 1))) AS b, ones() AS c, sum_in_lambda(v) AS d
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	1	2	1	10
+2	2	4	2	30
+3	3	6	3	60
+
+# a step measure that an aggregate reads with a variable in front
+statement error
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p, sum(A.p) AS q ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+# a macro with an aggregate refuses a step only where the aggregate reads it
+statement ok
+CREATE MACRO sum_plus(x, y) AS sum(x) + y;
+
+statement ok
+CREATE MACRO sum_and_window(x, y) AS sum(x) + sum(y) OVER ();
+
+query IIII
+SELECT id, a, b, c FROM s MATCH_RECOGNIZE (ORDER BY id
+MEASURES PREV(v) AS p, sum_plus(DISTINCT v, p) AS a, sum_plus(v, PREV(v)) AS b, sum_and_window(DISTINCT v, p) AS c
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	NULL	NULL	40
+2	40	40	60
+3	80	80	90
+
+statement error
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES sum_plus(PREV(v), 1) AS q ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+statement error
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES sum_plus(DISTINCT PREV(v), 1) AS q ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+statement error
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p, sum_and_window(DISTINCT p, v) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+# a macro that drops its aggregate leaves a window function over a step alone
+statement ok
+CREATE MACRO ignored(x) AS 0;
+
+statement ok
+CREATE MACRO window_only(x, y) AS ignored(sum(x)) + sum(y) OVER ();
+
+query II
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p, window_only(DISTINCT v, p) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	30
+2	30
+3	30
+
+# a macro that uses its aggregate twice refuses the step
+statement ok
+CREATE MACRO twice(x) AS x + x;
+
+statement ok
+CREATE MACRO total_twice(x) AS twice(sum(x));
+
+statement error
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES total_twice(DISTINCT PREV(v)) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+query II
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES total_twice(DISTINCT v) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	20
+2	60
+3	120
+
+# a macro with the name of a navigation and no argument is an ordinary call in a FILTER
+query II
+WITH MACRO last() AS true
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p, sum(v) FILTER (WHERE last()) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	10
+2	30
+3	60
+
+# count(*) that is a macro with a window function over a step, and the count behind a macro named count_star
+query II
+WITH MACRO count(x) AS sum(1) + sum(p) OVER ()
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p, count(*) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	31
+2	32
+3	33
+
+statement error
+WITH MACRO count_star() AS sum(1)
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p, count(*) FILTER (WHERE p > 0) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*COUNT\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+# a subquery inside the aggregate that reads a step measure
+statement error
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p, sum((SELECT p)) AS q ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+query II
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES sum((SELECT v + 1)) AS q ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	11
+2	32
+3	63
+
+# an aggregate that reads a step is refused also when a macro in its argument drops an aggregate of its own
+statement ok
+CREATE MACRO erased(x) AS ignored(sum(x));
+
+statement error
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES sum(PREV(v) + erased(DISTINCT v)) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*
+
+query II
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES sum(v + erased(DISTINCT v)) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	10
+2	30
+3	60
+
+# a window function that a macro partitions by the number of the match may read a step, however that is written
+query II
+WITH MACRO by_number(x) AS sum(x) OVER (PARTITION BY MATCH_NUMBER())
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p, by_number(p) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	30
+2	30
+3	30
+
+query II
+WITH MACRO by_state(x) AS sum(x) OVER (PARTITION BY struct_extract(__pattern_window, 'match_number'))
+SELECT id, q FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p, by_state(p) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	30
+2	30
+3	30
+
+# and so may one that a macro partitions by a collated column, beside the aggregate or after the aggregate is dropped
+statement ok
+CREATE TABLE collated (id INTEGER, v INTEGER, __mr_over_match VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO collated VALUES (1, 10, 'a'), (2, 20, 'A'), (3, 30, 'a');
+
+query III
+WITH MACRO sum_and_part(x, y) AS sum(x) + sum(y) OVER (PARTITION BY __mr_over_match)
+SELECT id, a, b FROM collated MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p,
+sum_and_part(DISTINCT v, p) AS a, sum(DISTINCT v) + sum(p) OVER (PARTITION BY __mr_over_match) AS b
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	40	40
+2	60	60
+3	90	90
+
+query II
+WITH MACRO part_only(x, y) AS ignored(sum(x)) + sum(y) OVER (PARTITION BY __mr_over_match)
+SELECT id, q FROM collated MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p, part_only(DISTINCT v, p) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	30
+2	30
+3	30
+
+statement error
+WITH MACRO sum_and_part(x, y) AS sum(x) + sum(y) OVER (PARTITION BY __mr_over_match)
+SELECT id, q FROM collated MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) AS p, sum_and_part(DISTINCT p, v) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*SUM\(\) aggregates the rows of the match, so a row pattern navigation cannot be nested.*

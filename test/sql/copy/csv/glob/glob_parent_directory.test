@@ -1,0 +1,26 @@
+# name: test/sql/copy/csv/glob/glob_parent_directory.test
+# description: Test globs with a parent directory behind a wildcard
+# group: [glob]
+
+# Windows removes a directory and the ".." behind it from the path
+require notwindows
+
+# every directory that matches the wildcard gives one result
+query I
+SELECT parse_path(file)[-4:] FROM glob('{DATA_DIR}/csv/glob/a*/../f_1.csv') t(file) ORDER BY file;
+----
+[glob, a1, .., f_1.csv]
+[glob, a2, .., f_1.csv]
+[glob, a3, .., f_1.csv]
+
+query I
+SELECT parse_path(file)[-3:] FROM glob('{DATA_DIR}/csv/glob/a*/..') t(file) ORDER BY file;
+----
+[glob, a1, ..]
+[glob, a2, ..]
+[glob, a3, ..]
+
+query I
+SELECT count(*) FROM glob('{DATA_DIR}/csv/glob/f*/../f_1.csv');
+----
+0

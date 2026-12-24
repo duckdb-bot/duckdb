@@ -12,28 +12,29 @@ static inline bool IsPathSeparator(char c) {
 }
 
 // Appends "normal" segments, ignores ".", and consumes trailing segment via "..", popping "<segment>/.."
-static void MaybeAppendSegment(vector<string> &segments, string::const_iterator begin, string::const_iterator end) {
+static void MaybeAppendSegment(vector<string> &segments, string::const_iterator begin, string::const_iterator end,
+                               bool keep_parents) {
 	if (end == begin || (end == begin + 1 && *begin == '.')) {
 		return;
 	}
 	const string segment(begin, end);
-	if (segment == ".." && !segments.empty() && segments.back() != "..") {
+	if (segment == ".." && !keep_parents && !segments.empty() && segments.back() != "..") {
 		segments.pop_back();
 	} else {
 		segments.push_back(segment);
 	}
 }
 
-static void SegmentAndNormalizePath(string::const_iterator begin, string::const_iterator end,
-                                    vector<string> &segments) {
+static void SegmentAndNormalizePath(string::const_iterator begin, string::const_iterator end, vector<string> &segments,
+                                    bool keep_parents) {
 	auto prev_pos = begin;
 	for (auto pos = prev_pos; pos != end; pos++) {
 		if (IsPathSeparator(*pos)) {
-			MaybeAppendSegment(segments, prev_pos, pos);
+			MaybeAppendSegment(segments, prev_pos, pos, keep_parents);
 			prev_pos = pos + 1;
 		}
 	}
-	MaybeAppendSegment(segments, prev_pos, end);
+	MaybeAppendSegment(segments, prev_pos, end, keep_parents);
 }
 
 // ---------------------------------------------------------------------------
@@ -41,7 +42,17 @@ static void SegmentAndNormalizePath(string::const_iterator begin, string::const_
 // ---------------------------------------------------------------------------
 
 Path Path::FromString(const string &raw) {
+	return Parse(raw, false);
+}
+
+Path Path::FromFilePath(const string &raw) {
+	return Parse(raw, true);
+}
+
+Path Path::Parse(const string &raw, bool is_file_path) {
 	Path parsed;
+	parsed.is_file_path = is_file_path;
+	parsed.keep_tilde = is_file_path && !raw.empty() && raw[0] != '~';
 #if defined(_WIN32)
 	const auto first_slash_pos = raw.find_first_of(R"(/\)");
 #else
@@ -80,6 +91,9 @@ Path Path::FromString(const string &raw) {
 
 string Path::ToString() const {
 	string result = scheme + authority + anchor;
+	if (keep_tilde && result.empty() && !segments.empty() && segments[0][0] == '~') {
+		result = string(".") + separator;
+	}
 	for (size_t i = 0; i < segments.size(); i++) {
 		if (i) {
 			result += separator;
@@ -151,11 +165,12 @@ Path Path::Join(const Path &rhs) const {
 	                         std::equal(lhs.segments.begin(), lhs.segments.end(), rhs.segments.begin()));
 #endif
 	if (!rhs.IsAbsolute() && !rhs.HasDrive()) {
+		lhs.keep_tilde |= lhs.segments.empty() && rhs.keep_tilde;
 		lhs.segments.insert(lhs.segments.end(), rhs.segments.begin(), rhs.segments.end());
 		vector<string> result;
 		result.reserve(lhs.segments.size());
 		for (auto &seg : lhs.segments) {
-			if (seg == ".." && !result.empty() && result.back() != "..") {
+			if (seg == ".." && !KeepsParents() && !result.empty() && result.back() != "..") {
 				result.pop_back();
 			} else {
 				result.push_back(std::move(seg));
@@ -178,7 +193,7 @@ Path Path::Join(const Path &rhs) const {
 }
 
 Path Path::Join(const string &rhs) const {
-	return Join(Path::FromString(rhs));
+	return Join(Parse(rhs, is_file_path));
 }
 
 // NOTE: instead of chopping off segments, apply '..'; this guards against traps with odd paths (leading ..,
@@ -194,9 +209,26 @@ Path Path::Parent(int n) const {
 	return Join(dots);
 }
 
+Path Path::WithoutLastSegment() const {
+	Path result = *this;
+	if (!result.segments.empty()) {
+		result.segments.pop_back();
+	}
+	result.has_trailing_separator = false;
+	return result;
+}
+
 // ---------------------------------------------------------------------------
 // Private methods (order matches path.hpp)
 // ---------------------------------------------------------------------------
+
+bool Path::KeepsParents() const {
+#if defined(_WIN32)
+	return false; // Windows removes "a/.." by its text as well
+#else
+	return is_file_path && IsLocal();
+#endif
+}
 
 void Path::NormalizeSegments(const string &raw, size_t path_offset) {
 	// normalize URI schemes to lowercase; UNC prefixes (\\, \\?, \\?\UNC\) are not URI schemes
@@ -222,7 +254,8 @@ void Path::NormalizeSegments(const string &raw, size_t path_offset) {
 
 	vector<string> raw_segs;
 	D_ASSERT(path_offset <= raw.size());
-	SegmentAndNormalizePath(raw.begin() + static_cast<string::difference_type>(path_offset), raw.end(), raw_segs);
+	SegmentAndNormalizePath(raw.begin() + static_cast<string::difference_type>(path_offset), raw.end(), raw_segs,
+	                        KeepsParents());
 	segments.clear();
 	for (auto &seg : raw_segs) {
 		if (IsAbsolute() && segments.empty() && seg == "..") {

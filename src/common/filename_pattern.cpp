@@ -1,4 +1,5 @@
 #include "duckdb/common/filename_pattern.hpp"
+#include "duckdb/common/path.hpp"
 #include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
@@ -116,7 +117,8 @@ string FilenamePattern::CreateFilename(FileSystem &fs, const string &path, const
 			throw InternalException("Unsupported type for Filename Pattern");
 		}
 	}
-	return fs.JoinPath(path, result + "." + extension);
+	// a ".." of the pattern or of the extension removes a part of the name, not a directory
+	return fs.JoinPath(path, Path::Normalize(result + "." + extension));
 }
 
 bool FilenamePattern::HasUUID() const {

@@ -2327,7 +2327,7 @@ LocalGlobResult::LocalGlobResult(LocalFileSystem &fs, const string &path_p, File
 		return;
 	}
 	// Split path into base (= scheme+authority+anchor) + individual segments.
-	auto parsed = Path::FromString(path);
+	auto parsed = Path::FromFilePath(path);
 	string base = parsed.GetBase();
 	if (!base.empty()) {
 		splits.emplace_back(fs, base);
@@ -2341,20 +2341,6 @@ LocalGlobResult::LocalGlobResult(LocalFileSystem &fs, const string &path_p, File
 	// non-final.
 	if (parsed.HasTrailingSeparator()) {
 		splits.emplace_back(fs, string());
-	}
-	if (!splits.empty() && splits[0].path == "~") {
-		// starts with home directory
-		auto home_directory = FileSystem::GetHomeDirectory(context);
-		if (!home_directory.empty()) {
-			absolute_path = true;
-			splits[0].path = home_directory;
-			D_ASSERT(path[0] == '~');
-			if (!FileSystem::HasGlob(path)) {
-				expanded_files = fs.FetchFileWithoutGlob(home_directory + path.substr(1), context, absolute_path);
-				finished = true;
-				return;
-			}
-		}
 	}
 	// Check if the path has a glob at all
 	if (!FileSystem::HasGlob(path)) {
@@ -2376,11 +2362,13 @@ LocalGlobResult::LocalGlobResult(LocalFileSystem &fs, const string &path_p, File
 			auto search_paths_str = value.ToString();
 			auto search_paths = StringUtil::Split(search_paths_str, ',');
 			for (const auto &search_path : search_paths) {
-				expand_directories.emplace(search_path, 0);
+				// an empty entry is the working directory
+				expand_directories.emplace(search_path.empty() ? "." : search_path, 0);
 			}
 		}
 		if (expand_directories.empty()) {
-			expand_directories.emplace(".", 0, true);
+			// a drive without a root (Windows) is where the path starts, it cannot be joined
+			expand_directories.emplace(".", 0, parsed.HasDrive());
 		}
 	}
 

@@ -50,6 +50,8 @@ class Path {
 public:
 	// Primary Constructor
 	static Path FromString(const string &raw);
+	// Names the same file as the text, "a/.." stays where "a" can be a symlink and "./~" is not the home directory
+	static Path FromFilePath(const string &raw);
 
 	string ToString() const;
 
@@ -130,6 +132,9 @@ public:
 
 	Path Parent(int n = 1) const;
 
+	// the path in front of the last segment, also when that is ".."
+	Path WithoutLastSegment() const;
+
 	// public convenience - string-to-string normalize
 	static string Normalize(const string &input) {
 		return FromString(input).ToString();
@@ -146,7 +151,11 @@ private:
 	char separator = '/';
 	bool has_trailing_separator = false;
 	bool is_absolute = false;
+	bool is_file_path = false;
+	bool keep_tilde = false; // a "~" in front is a name, ToString() writes it as "./~"
 
+	static Path Parse(const string &raw, bool is_file_path);
+	bool KeepsParents() const;
 	void NormalizeSegments(const string &raw, size_t path_offset);
 
 	static size_t ParseURIScheme(const string &input, Path &parsed);

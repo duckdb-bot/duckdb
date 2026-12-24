@@ -69,6 +69,13 @@ void RangeBind_(TableFunction::BindInput &input) {
 	input.SetBindData<RangeBind>(RangeBind {count});
 }
 
+// Takes the count from the option `cpp_range_rows` instead of an argument.
+void OptionRangeBind_(TableFunction::BindInput &input) {
+	const auto count = input.GetContext().GetConfig().GetOption("cpp_range_rows").value.Get<int64_t>();
+	input.AddResultColumn("i", input.GetContext().GetFactory().ParseType("BIGINT"));
+	input.SetBindData<RangeBind>(RangeBind {count});
+}
+
 void RangeInitGlobal(TableFunction::InitGlobalInput &input) {
 	input.SetGlobalState<RangeGlobal>(RangeGlobal {0});
 }
@@ -1276,4 +1283,26 @@ TEST_CASE("Stable C++API: table function stability lets identical scans be share
 	                        "__common_subplan_"));
 	REQUIRE(CollectBigints(conn.Execute("SELECT count(*) FROM (SELECT * FROM cpp_stable_range(3) INTERSECT ALL "
 	                                    "SELECT * FROM cpp_stable_range(3))")) == std::vector<int64_t> {3});
+}
+
+TEST_CASE("Stable C++API: a prepared statement binds a table function that is consistent within a query again",
+          "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	auto option = CustomOption::Create(factory);
+	option.SetName("cpp_range_rows")
+	    .SetType(factory.ParseType("BIGINT"))
+	    .SetDefaultValue(Value::Create(factory, int64_t {1}));
+	conn.Register(option);
+
+	auto function = TableFunction::Create(factory);
+	function.SetName("cpp_option_range").SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+	function.SetBindCallback(OptionRangeBind_).SetInitGlobalCallback(RangeInitGlobal).SetExecCallback(RangeExec);
+	conn.Register(function);
+
+	conn.Execute("PREPARE option_range AS SELECT i FROM cpp_option_range()").Drain();
+	REQUIRE(CollectBigints(conn.Execute("EXECUTE option_range")) == std::vector<int64_t> {0});
+	conn.Execute("SET cpp_range_rows = 3").Drain();
+	REQUIRE(CollectBigints(conn.Execute("EXECUTE option_range")) == std::vector<int64_t> {0, 1, 2});
 }

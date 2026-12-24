@@ -20518,7 +20518,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_get_signature(duckdb_v2_ta
  * that is not valid for table functions, or a value that does not belong to `key` results in an error. A table function
  * defaults to `FUNCTION_PROPERTY_STABILITY_VOLATILE`. Declaring `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY`
  * promises that repeated executions with the same bound data and input rows return equivalent rows within one query and
- * have no observable side effects, which allows the optimizer to share identical scans.
+ * have no observable side effects, which allows the optimizer to share identical scans. A prepared statement that calls
+ * such a function is bound again at every execution, so its bind callback can depend on settings.
  * `FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET` makes an alias of a single-column call name its column, as for PostgreSQL's
  * set-returning functions such as `generate_series`.
  *

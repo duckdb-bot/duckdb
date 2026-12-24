@@ -5266,7 +5266,8 @@ public:
 	/// Sets the function's name, as SQL will call it.
 	auto SetName(const std::string &name) & -> TableFunction &;
 	/// How stable the function's results are within and across queries. Defaults to `VOLATILE`; declare
-	/// `CONSISTENT_WITHIN_QUERY` to let the optimizer share identical scans.
+	/// `CONSISTENT_WITHIN_QUERY` to let the optimizer share identical scans. A prepared statement that calls such a
+	/// function is bound again at every execution, so the bind callback can depend on settings.
 	auto SetStability(FunctionStability value) & -> TableFunction &;
 	/// How the function's rows are named in a query. Defaults to `TABLE`.
 	auto SetReturnType(TableFunctionReturnType value) & -> TableFunction &;

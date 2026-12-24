@@ -1,0 +1,165 @@
+# name: test/sql/types/struct/struct_star_empty_member_name.test
+# description: A star over a STRUCT with an empty member name is refused, its column would have an empty name
+# group: [struct]
+
+statement error
+SELECT s.* FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand "s\.\*" because the struct has a member with an empty name, read it with struct_extract\(s, ''\) or unnest\(s\) instead.*
+
+# the member is read by its key or with unnest
+query II
+SELECT struct_extract(s, ''), s.b FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+1	10
+
+query II
+SELECT unnest(s) FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+1	10
+
+# a column whose name needs quotes
+statement error
+SELECT "my s".* FROM (SELECT {'': 1, 'b': 10} AS "my s") q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*read it with struct_extract\("my s", ''\) or unnest\("my s"\) instead.*
+
+# modifiers that leave the member in the star do not help
+statement error
+SELECT s.* EXCLUDE (b) FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+statement error
+SELECT s.* RENAME (b AS c) FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+statement error
+SELECT COLUMNS(s.*) + 1 FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+# the star in a subquery that reads the struct from outside
+statement error
+SELECT * FROM (SELECT {'': 1, 'b': 10} AS s) q, LATERAL (SELECT s.*) x;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+statement error
+SELECT (SELECT s.*) FROM (SELECT {'': 1} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+# no table or view gets a column with an empty name
+statement error
+CREATE TABLE star_table AS SELECT s.* FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+statement error
+CREATE TEMPORARY VIEW star_view AS SELECT s.* FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+# a column list that names every column does not help
+statement error
+CREATE TABLE star_table (a, b) AS SELECT s.* FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+query I
+SELECT count(*) FROM duckdb_columns() WHERE column_name = '';
+----
+0
+
+# a view that is bound when it is read is created and refused at the read
+statement ok
+CREATE TEMPORARY VIEW deferred_star_view WITH (DEFER_BINDING) AS SELECT s.* FROM (SELECT {'': 1, 'b': 10} AS s) q;
+
+statement error
+SELECT * FROM deferred_star_view;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+statement ok
+DROP VIEW deferred_star_view;
+
+# a struct whose members all have names is expanded as before, also next to one that is not
+query II
+SELECT s.* FROM (SELECT {'a': 1, 'b': 10} AS s, {'': 2} AS r) q;
+----
+1	10
+
+# so is a member that is a struct with an empty member name
+query IT
+SELECT s.* FROM (SELECT {'a': 1, 'b': {'': 5}} AS s) q;
+----
+1	{'': 5}
+
+# and a star over the table does not look into its structs
+query T
+SELECT * FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+{'': 1, 'b': 10}
+
+# a qualified count does not expand the struct
+query I
+SELECT count(s.*) FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+1
+
+# no statement verification below, an empty name is printed as "" and a star takes no parameter as its pattern
+statement ok
+SET debug_verify_statement='none';
+
+# a star that excludes the member is expanded as before
+query I
+SELECT s.* EXCLUDE ('') FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+10
+
+query I
+SELECT COLUMNS(s.* EXCLUDE ('')) FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+10
+
+query I
+SELECT s.* EXCLUDE ('') REPLACE (s.b + 1 AS b) FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+11
+
+query I
+SELECT c FROM (SELECT s.* EXCLUDE ('') RENAME (b AS c) FROM (SELECT {'': 1, 'b': 10} AS s) q) r;
+----
+10
+
+query TI
+SELECT * FROM (SELECT {'': 1, 'b': 10} AS s) q, LATERAL (SELECT s.* EXCLUDE ('')) x;
+----
+{'': 1, 'b': 10}	10
+
+query I
+SELECT (SELECT s.* EXCLUDE ('')) FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+10
+
+statement ok
+CREATE TABLE excluded_star_table AS SELECT s.* EXCLUDE ('') FROM (SELECT {'': 1, 'b': 10} AS s) q;
+
+query IT
+SELECT count(*), min(column_name) FROM duckdb_columns() WHERE table_name = 'excluded_star_table';
+----
+1	b
+
+# renaming the member does not help either
+statement error
+SELECT s.* RENAME ('' AS a) FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*
+
+# nor does a pattern that keeps only the members with a name
+statement error
+SELECT s.* SIMILAR TO 'b' FROM (SELECT {'': 1, 'b': 10} AS s) q;
+----
+<REGEX>:.*Binder Error: Cannot expand.*member with an empty name.*

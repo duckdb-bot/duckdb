@@ -13,30 +13,15 @@
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
-#include "duckdb/planner/binder.hpp"
-#include "duckdb/planner/constraints/bound_check_constraint.hpp"
 #include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
-
-struct ConstraintEntry {
-	ConstraintEntry(ClientContext &context, TableCatalogEntry &table) : table(table) {
-		if (!table.IsDuckTable()) {
-			return;
-		}
-		auto binder = Binder::CreateBinder(context);
-		bound_constraints = binder->BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
-	}
-
-	TableCatalogEntry &table;
-	vector<unique_ptr<BoundConstraint>> bound_constraints;
-};
 
 struct DuckDBConstraintsData : public GlobalTableFunctionState {
 	DuckDBConstraintsData() : offset(0), constraint_offset(0), unique_constraint_offset(0) {
 	}
 
-	vector<ConstraintEntry> entries;
+	vector<reference<TableCatalogEntry>> entries;
 	idx_t offset;
 	idx_t constraint_offset;
 	idx_t unique_constraint_offset;
@@ -115,7 +100,7 @@ unique_ptr<GlobalTableFunctionState> DuckDBConstraintsInit(ClientContext &contex
 
 		sort(entries.begin(), entries.end(), [&](CatalogEntry &x, CatalogEntry &y) { return (x.name < y.name); });
 		for (auto &entry : entries) {
-			result->entries.emplace_back(context, entry.get().Cast<TableCatalogEntry>());
+			result->entries.push_back(entry.get().Cast<TableCatalogEntry>());
 		}
 	};
 
@@ -249,9 +234,7 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 	auto &constraint_check_mode = output.data[15];
 
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &entry = data.entries[data.offset];
-
-		auto &table = entry.table;
+		auto &table = data.entries[data.offset].get();
 		auto &constraints = table.GetConstraints();
 		for (; data.constraint_offset < constraints.size() && count < STANDARD_VECTOR_SIZE; data.constraint_offset++) {
 			auto &constraint = constraints[data.constraint_offset];

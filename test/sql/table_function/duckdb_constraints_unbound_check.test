@@ -1,0 +1,66 @@
+# name: test/sql/table_function/duckdb_constraints_unbound_check.test
+# description: duckdb_constraints lists every table when the CHECK of one table no longer binds
+# group: [table_function]
+
+statement ok
+ATTACH ':memory:' AS funcs;
+
+statement ok
+CREATE MACRO funcs.m(x) AS x + 1;
+
+statement ok
+CREATE TABLE ub (i INTEGER, CHECK (funcs.m(i) > 0));
+
+statement ok
+CREATE TABLE other_table (j INTEGER, CHECK (j > 0));
+
+statement ok
+DROP MACRO funcs.m;
+
+# the constraints of another table, with a filter and without
+query TT
+SELECT table_name, constraint_text FROM duckdb_constraints() WHERE table_name = 'other_table';
+----
+other_table	CHECK((j > 0))
+
+query TTT
+SELECT table_name, constraint_text, constraint_column_names FROM duckdb_constraints() ORDER BY ALL;
+----
+other_table	CHECK((j > 0))	[j]
+ub	CHECK((funcs.m(i) > 0))	[i]
+
+# the views over the function
+query I
+SELECT count(*) FROM information_schema.table_constraints WHERE table_name IN ('ub', 'other_table');
+----
+2
+
+query I
+SELECT count(*) FROM information_schema.check_constraints;
+----
+2
+
+# the table itself still refuses rows, since its CHECK cannot be evaluated
+statement error
+INSERT INTO ub VALUES (1);
+----
+<REGEX>:Catalog Error:.*Scalar Function with name m does not exist.*
+
+# a CHECK over a macro of a database that is detached, as the only CHECK that does not bind
+statement ok
+DROP TABLE ub;
+
+statement ok
+CREATE MACRO funcs.m2(x) AS x + 1;
+
+statement ok
+CREATE TABLE ub2 (i INTEGER, CHECK (funcs.m2(i) > 0));
+
+statement ok
+DETACH funcs;
+
+query TT
+SELECT table_name, constraint_text FROM duckdb_constraints() ORDER BY ALL;
+----
+other_table	CHECK((j > 0))
+ub2	CHECK((funcs.m2(i) > 0))

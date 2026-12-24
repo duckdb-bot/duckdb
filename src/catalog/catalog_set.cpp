@@ -6,6 +6,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
@@ -15,6 +16,7 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/catalog/catalog_entry/dependency/dependency_entry.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
@@ -144,10 +146,21 @@ static bool IsDependencyEntry(CatalogEntry &entry) {
 	return entry.type == CatalogType::DEPENDENCY_ENTRY;
 }
 
+//! What to do about an entry with an empty name that a database file or its write-ahead log holds
+static string StoredEmptyNameHint(Catalog &catalog) {
+	auto &attached = catalog.GetAttached();
+	if (!attached.HasStorageManager() || attached.GetStorageManager().IsLoaded()) {
+		return string();
+	}
+	return ".\nThe database holds this entry from an older version of DuckDB. Open it with that version and rename "
+	       "the entry, or copy the other tables into a new database there";
+}
+
 void CatalogSet::CheckCatalogEntryInvariants(CatalogEntry &value, const Identifier &name) {
 	if (name.empty()) {
 		// only columns can have an empty name
-		throw CatalogException("Empty %s name not supported", CatalogTypeToString(value.type));
+		throw CatalogException("Empty %s name not supported%s", CatalogTypeToString(value.type),
+		                       StoredEmptyNameHint(catalog));
 	}
 	if (value.internal && !catalog.IsSystemCatalog() && name != DEFAULT_SCHEMA) {
 		throw InternalException("Attempting to create internal entry %s in non-system catalog - internal entries "
@@ -298,7 +311,8 @@ bool CatalogSet::RenameEntryInternal(CatalogTransaction transaction, CatalogEntr
 	auto &context = *transaction.context;
 	if (new_name.empty()) {
 		old.UndoAlter(context, alter_info);
-		throw CatalogException("Empty %s name not supported", CatalogTypeToString(old.type));
+		throw CatalogException("Empty %s name not supported%s", CatalogTypeToString(old.type),
+		                       StoredEmptyNameHint(catalog));
 	}
 	auto entry_value = map.GetEntry(new_name);
 	if (entry_value) {

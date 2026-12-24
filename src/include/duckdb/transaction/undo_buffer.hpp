@@ -56,6 +56,8 @@ public:
 
 	//! Cleanup the undo buffer
 	void Cleanup(VisibilityBound lowest_visibility_bound);
+	//! Verify again that no row references the deleted rows, other transactions may have committed since the deletes
+	void VerifyDeletedForeignKeys(Context &context);
 	//! Commit the changes made in the UndoBuffer: should be called on commit
 	void WriteToWAL(WriteAheadLog &wal, optional_ptr<StorageCommitState> commit_state);
 	//! Iterate the undo buffer and commit each entry. Deferred drop side effects accumulate in

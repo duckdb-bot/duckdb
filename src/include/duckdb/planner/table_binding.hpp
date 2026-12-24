@@ -25,6 +25,7 @@ class BoundQueryNode;
 class ColumnRefExpression;
 class SubqueryRef;
 class LogicalGet;
+class MacroFunction;
 class TableCatalogEntry;
 class TableFunctionCatalogEntry;
 class StandardEntry;
@@ -161,6 +162,8 @@ public:
 
 	//! Arguments (for macros)
 	vector<unique_ptr<ParsedExpression>> *arguments;
+	//! The definition that is expanded (for macros)
+	optional_ptr<const MacroFunction> macro;
 	//! The name of the dummy binding
 	Identifier dummy_name;
 

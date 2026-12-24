@@ -193,6 +193,18 @@ false
 true
 false
 
+# in a scan filter too, whose parts are folded one by one when one of them folds
+query I
+SELECT x FROM bad WHERE x > 100 OR TRY((CASE WHEN CAST(s AS INTEGER) > 0 THEN x ELSE x END) > 0) ORDER BY x;
+----
+1
+3
+
+query I
+SELECT x FROM bad WHERE x > 100 OR has_error((CASE WHEN CAST(s AS INTEGER) > 0 THEN x ELSE x END) > 0);
+----
+2
+
 # TRY over a scalar subquery with an aggregate is planned with HAS_ERROR probes over the aggregate inputs
 query I
 SELECT TRY((SELECT count(true OR CAST(s AS INTEGER) > 0) FROM bad));

@@ -223,7 +223,8 @@ public:
 			}
 			auto &cast_child = BoundCastExpression::ChildMutable(child->Cast<BoundFunctionExpression>());
 			if (cast_child->GetReturnType() == arguments[i]) {
-				child = std::move(cast_child);
+				auto argument = std::move(cast_child);
+				child = std::move(argument);
 			}
 		}
 	}

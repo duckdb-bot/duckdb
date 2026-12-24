@@ -1,0 +1,72 @@
+# name: test/sql/function/string/test_maximum_string_size.test
+# description: Test string functions with a result larger than the maximum string size
+# group: [string]
+
+# the result repeats the separator 10000 times, its size is checked before it is allocated
+statement error
+SELECT length(concat_ws(s, range(10001))) FROM (SELECT repeat('x', 430000 + i) AS s FROM range(1) t(i));
+----
+<REGEX>:.*Out of Range Error.*maximum supported string size.*
+
+# the database is still usable
+query I
+SELECT 42;
+----
+42
+
+# constant arguments are folded while planning
+statement error
+SELECT length(concat_ws(repeat('x', 430000), range(10001)));
+----
+<REGEX>:.*Out of Range Error.*maximum supported string size.*
+
+# TRY turns the error into NULL
+query II
+SELECT TRY(length(concat_ws(s, range(10001)))), has_error(concat_ws(s, range(10001))) FROM (SELECT repeat('x', 430000 + i) AS s FROM range(1) t(i));
+----
+NULL	true
+
+require parquet
+
+# one thread reads both row groups
+statement ok
+SET threads = 1;
+
+# one value fails, it is the last entry of both dictionaries in the second row group, and the larger one takes two vectors
+statement ok
+COPY (SELECT i, CASE WHEN i = 7000 THEN repeat('x', 8600000) ELSE 'a' END AS few, CASE WHEN i = 7000 THEN repeat('x', 8600000) ELSE 'a' || (i % 2500) END AS many FROM range(8000) t(i)) TO '{TEST_DIR}/maximum_string_size.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 4096, DICTIONARY_SIZE_LIMIT 3000);
+
+query III
+SELECT path_in_schema, encodings, count(*) FROM parquet_metadata('{TEST_DIR}/maximum_string_size.parquet') WHERE path_in_schema <> 'i' GROUP BY ALL ORDER BY ALL;
+----
+few	PLAIN_DICTIONARY	2
+many	PLAIN_DICTIONARY	2
+
+# the value that fails is not read
+query II
+SELECT sum(length(concat_ws(few, range(501)))), sum(length(concat_ws(many, range(501)))) FROM read_parquet('{TEST_DIR}/maximum_string_size.parquet') WHERE i <> 7000;
+----
+15142107	29170107
+
+statement error
+SELECT sum(length(concat_ws(few, range(501)))) FROM read_parquet('{TEST_DIR}/maximum_string_size.parquet');
+----
+<REGEX>:.*Out of Range Error.*maximum supported string size.*
+
+statement error
+SELECT sum(length(concat_ws(many, range(501)))) FROM read_parquet('{TEST_DIR}/maximum_string_size.parquet');
+----
+<REGEX>:.*Out of Range Error.*maximum supported string size.*
+
+query III
+SELECT has_error(concat_ws(few, range(501))) AS fails, count(*), count(TRY(concat_ws(few, range(501)))) FROM read_parquet('{TEST_DIR}/maximum_string_size.parquet') WHERE i BETWEEN 6990 AND 7010 GROUP BY fails ORDER BY fails;
+----
+false	20	20
+true	1	0
+
+# lambdas are executed by their own executor
+query III
+SELECT has_error(invoke(lambda x: concat_ws(x, range(501)), few)) AS fails, count(TRY(invoke(lambda x: concat_ws(x, range(501)), few))), count(TRY(list_transform([1], lambda x: concat_ws(few, range(501))))) FROM read_parquet('{TEST_DIR}/maximum_string_size.parquet') WHERE i BETWEEN 6990 AND 7010 GROUP BY fails ORDER BY fails;
+----
+false	20	20
+true	0	0

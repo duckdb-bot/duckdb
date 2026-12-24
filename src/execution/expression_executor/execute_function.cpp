@@ -76,6 +76,9 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 
 	if (!output_dictionary || current_input_dictionary_id != input_dictionary_id) {
 		// We haven't seen this dictionary before
+		if (failed_input_dictionary_id == input_dictionary_id) {
+			return false; // The expression throws for an entry of this dictionary
+		}
 		for (idx_t col_idx = 0; col_idx < args.ColumnCount(); col_idx++) {
 			if (col_idx == input_col_idx.GetIndex()) {
 				continue;
@@ -110,19 +113,31 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 			}
 		}
 
-		// Loop over the dictionary, executing at most STANDARD_VECTOR_SIZE at a time
-		for (idx_t offset = 0; offset < input_dictionary_size; offset += STANDARD_VECTOR_SIZE) {
-			const auto count = MinValue<idx_t>(input_dictionary_size - offset, STANDARD_VECTOR_SIZE);
+		try {
+			// Loop over the dictionary, executing at most STANDARD_VECTOR_SIZE at a time
+			for (idx_t offset = 0; offset < input_dictionary_size; offset += STANDARD_VECTOR_SIZE) {
+				const auto count = MinValue<idx_t>(input_dictionary_size - offset, STANDARD_VECTOR_SIZE);
 
-			// Offset the input dictionary
-			Vector offset_input(DictionaryVector::Child(unary_input), offset, offset + count);
-			input_chunk.data[input_col_idx.GetIndex()].Reference(offset_input);
-			input_chunk.SetChildCardinality(count);
+				// Offset the input dictionary
+				Vector offset_input(DictionaryVector::Child(unary_input), offset, offset + count);
+				input_chunk.data[input_col_idx.GetIndex()].Reference(offset_input);
+				input_chunk.SetChildCardinality(count);
 
-			// Execute, storing the result in an intermediate vector, and copying it to the output dictionary
-			Vector output_intermediate(result.GetType());
-			expr.Function().Execute(input_chunk, state, output_intermediate);
-			VectorOperations::Copy(output_intermediate, new_dictionary->data, count, 0, offset);
+				// Execute, storing the result in an intermediate vector, and copying it to the output dictionary
+				Vector output_intermediate(result.GetType());
+				expr.Function().Execute(input_chunk, state, output_intermediate);
+				VectorOperations::Copy(output_intermediate, new_dictionary->data, count, 0, offset);
+			}
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			if (!Exception::IsExecutionError(error.Type())) {
+				throw;
+			}
+			// The entry that throws may belong to no row of the chunk, so the rows decide whether this is an error
+			failed_input_dictionary_id = input_dictionary_id;
+			// The other arguments were given the size of the dictionary, the rows need them at their own size
+			args.SetChildCardinality(args.size());
+			return false;
 		}
 
 		output_dictionary = std::move(new_dictionary);

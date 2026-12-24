@@ -1,0 +1,104 @@
+# name: test/sql/multi_file/multi_file_filter_query_parquet_scan.test
+# description: A scan of several files returns when the filter queries of its files scan Parquet files
+# group: [multi_file]
+
+require parquet
+
+statement ok
+SET VARIABLE strategy = current_setting('debug_physical_table_scan_execution_strategy');
+
+statement ok
+COPY (SELECT range AS i FROM range(2)) TO '{TEST_DIR}/filter_query_scan_data.parquet';
+
+statement ok
+COPY (SELECT 0::BIGINT AS pos) TO '{TEST_DIR}/filter_query_scan_rows.parquet';
+
+statement ok
+COPY (SELECT 1::BIGINT AS pos) TO '{TEST_DIR}/filter_query_scan_more_rows.parquet';
+
+# the filter query keeps the second row of the file
+statement ok
+SET VARIABLE one_file = {
+	'filename': '{TEST_DIR}/filter_query_scan_data.parquet',
+	'filter_query': 'SELECT pos + 1, NULL::BIGINT, NULL::BIT ' ||
+		'FROM read_parquet(''{TEST_DIR}/filter_query_scan_rows.parquet'')'
+};
+
+statement ok
+SET VARIABLE two_files = {
+	'filename': '{TEST_DIR}/filter_query_scan_data.parquet',
+	'filter_query': 'SELECT pos + 1, NULL::BIGINT, NULL::BIT FROM read_parquet([' ||
+		'''{TEST_DIR}/filter_query_scan_rows.parquet'', ''{TEST_DIR}/filter_query_scan_more_rows.parquet''])'
+};
+
+# the file that this filter query scans has a filter query of its own
+statement ok
+SET VARIABLE nested = {
+	'filename': '{TEST_DIR}/filter_query_scan_data.parquet',
+	'filter_query': $$SELECT pos + 1, NULL::BIGINT, NULL::BIT
+		FROM read_parquet([{'filename': '{TEST_DIR}/filter_query_scan_rows.parquet',
+			'filter_query': 'SELECT 0::BIGINT, NULL::BIGINT, NULL::BIT'}])$$
+};
+
+foreach threads 1 4
+
+foreach async_threads 1 2
+
+statement ok
+SET threads = {threads};
+
+statement ok
+SET async_threads = {async_threads};
+
+# more files than there are async threads to open them
+foreach entry one_file two_files nested
+
+query I
+SELECT count(*)
+FROM read_parquet([
+	getvariable('{entry}'), getvariable('{entry}'), getvariable('{entry}'), getvariable('{entry}'),
+	getvariable('{entry}'), getvariable('{entry}'), getvariable('{entry}'), getvariable('{entry}')]);
+----
+8
+
+endloop
+
+query II
+SELECT i, count(*)
+FROM read_parquet([
+	getvariable('one_file'), getvariable('two_files'), getvariable('nested'), getvariable('one_file'),
+	getvariable('two_files'), getvariable('nested')])
+GROUP BY i;
+----
+1	6
+
+endloop
+
+endloop
+
+# a filter query over a file with many row groups
+statement ok
+COPY (SELECT range AS i FROM range(200000)) TO '{TEST_DIR}/filter_query_scan_large.parquet';
+
+statement ok
+COPY (SELECT (range * 2)::BIGINT AS pos FROM range(100000))
+TO '{TEST_DIR}/filter_query_scan_large_rows.parquet' (ROW_GROUP_SIZE 5000);
+
+statement ok
+SET VARIABLE large = {
+	'filename': '{TEST_DIR}/filter_query_scan_large.parquet',
+	'filter_query': 'SELECT pos, pos + 1, NULL::BIT ' ||
+		'FROM read_parquet(''{TEST_DIR}/filter_query_scan_large_rows.parquet'')'
+};
+
+query III
+SELECT count(*), min(i), max(i)
+FROM read_parquet([getvariable('large'), getvariable('large'), getvariable('large'), getvariable('large')]);
+----
+400000	0	199998
+
+# the session of the caller keeps its settings
+query I
+SELECT current_setting('debug_physical_table_scan_execution_strategy') = getvariable('strategy');
+----
+true

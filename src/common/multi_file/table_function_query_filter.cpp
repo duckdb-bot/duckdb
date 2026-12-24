@@ -4,18 +4,21 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
 #include "duckdb/common/bit_utils.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/execution/physical_table_scan_enum.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/prepared_statement.hpp"
 #include "duckdb/main/query_result_stream.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 
@@ -77,6 +80,9 @@ void TableFunctionQueryFilter::ReadFilterQuery(ClientContext &context, const str
 	// resolve names as the caller does (USE, SET schema, SET search_path), unqualified entries included
 	auto &caller_paths = ClientData::Get(context).catalog_search_path->GetSetPaths();
 	ClientData::Get(inner).catalog_search_path = make_uniq<CatalogSearchPath>(inner, caller_paths);
+	// the file open that waits for this query can hold an async thread, so its scans never park on that pool
+	Settings::Set<DebugPhysicalTableScanExecutionStrategySetting>(
+	    inner, SetScope::SESSION, Value(EnumUtil::ToString(PhysicalTableScanExecutionStrategy::SYNCHRONOUS)));
 	ErrorData error;
 	try {
 		auto statements = connection.ExtractStatements(query);

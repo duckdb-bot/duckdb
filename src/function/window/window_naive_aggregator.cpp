@@ -147,7 +147,8 @@ WindowNaiveLocalState::~WindowNaiveLocalState() {
 	// only members may be touched here: the aggregator may already be destroyed
 	// (rescheduling recursive CTE iterations replaces the sink state before the old source state)
 	if (live_count && aggr.function.HasStateDestructorCallback()) {
-		AggregateFinalizeInputData aggr_input_data(aggr, allocator);
+		// plain input data, because the finalize input data would set up a finalize state, which can throw
+		AggregateInputData aggr_input_data(aggr, allocator);
 		aggr.function.GetStateDestructorCallback()(statef, aggr_input_data, live_count);
 	}
 }

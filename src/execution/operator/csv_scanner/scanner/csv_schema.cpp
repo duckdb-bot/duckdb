@@ -54,18 +54,32 @@ bool CSVSchema::CanWeCastIt(LogicalTypeId source, LogicalTypeId destination) {
 	}
 }
 
-void CSVSchema::MergeSchemas(CSVSchema &other, bool null_padding) {
+void CSVSchema::MergeSchemas(CSVSchema &other, bool null_padding, bool types_by_position) {
 	// TODO: We could also merge names, maybe by giving preference to non-generated names?
 	const array<LogicalType, 6> candidates_by_specificity = {LogicalType::BOOLEAN, LogicalType::BIGINT,
 	                                                         LogicalType::HUGEINT, LogicalType::BIGNUM,
 	                                                         LogicalType::DOUBLE,  LogicalType::VARCHAR};
-	for (idx_t i = 0; i < columns.size() && i < other.columns.size(); i++) {
+	// the types merge by name when the other schema has every column of this one under the same name, as
+	// SchemasMatch then matches the file by name, and by position in every other case
+	bool by_name = !types_by_position;
+	for (idx_t i = 0; by_name && i < columns.size(); i++) {
+		auto entry = other.name_idx_map.find(columns[i].name);
+		// the map finds a name whatever its case, SchemasMatch does not
+		by_name = entry != other.name_idx_map.end() &&
+		          other.columns[entry->second].name.GetIdentifierName() == columns[i].name.GetIdentifierName();
+	}
+	for (idx_t i = 0; i < columns.size(); i++) {
+		const auto other_idx = by_name ? other.name_idx_map.find(columns[i].name)->second : i;
+		if (other_idx >= other.columns.size()) {
+			continue;
+		}
+		auto &other_column = other.columns[other_idx];
 		auto this_type = columns[i].type.id();
-		auto other_type = other.columns[i].type.id();
-		if (columns[i].type != other.columns[i].type) {
+		auto other_type = other_column.type.id();
+		if (columns[i].type != other_column.type) {
 			if (CanWeCastIt(this_type, other_type)) {
 				// If we can cast this to other, this becomes other
-				columns[i].type = other.columns[i].type;
+				columns[i].type = other_column.type;
 			} else if (!CanWeCastIt(other_type, this_type)) {
 				// If we can't cast this to other or other to this, we see which parent they can be both cast to
 				for (const auto &type : candidates_by_specificity) {

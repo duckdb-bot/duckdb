@@ -75,7 +75,8 @@ CSVSchema CSVSchemaDiscovery::SchemaDiscovery(ClientContext &context, shared_ptr
 			best_schema = schema;
 		} else if (schema.GetRowsRead() != 0) {
 			// We might have conflicting-schemas, we must merge them
-			best_schema.MergeSchemas(schema, options.null_padding.GetValue());
+			const bool types_by_position = !options.sql_type_list.empty() && options.sql_types_per_column.empty();
+			best_schema.MergeSchemas(schema, options.null_padding.GetValue(), types_by_position);
 		}
 	}
 

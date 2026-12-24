@@ -1,0 +1,108 @@
+# name: test/sql/match_recognize/test_match_recognize_macro_parameters.test
+# description: A macro parameter can have the name of a pattern variable
+# group: [match_recognize]
+
+statement ok
+CREATE TABLE t AS SELECT range::INTEGER AS i FROM range(6);
+
+statement ok
+CREATE TEMP MACRO rows_from(a) AS TABLE
+SELECT * FROM t MATCH_RECOGNIZE (
+	ORDER BY i MEASURES first(A.i) AS f, count(*) AS c
+	PATTERN (A+)
+	DEFINE A AS A.i >= a
+);
+
+query II
+FROM rows_from(2);
+----
+2	4
+
+query II
+SELECT r.* FROM (VALUES (4), (5)) v(x), rows_from(v.x) r ORDER BY ALL;
+----
+4	2
+5	1
+
+statement ok
+PREPARE p AS FROM rows_from($1);
+
+query II
+EXECUTE p(1);
+----
+1	5
+
+statement ok
+CREATE TEMP MACRO typed_rows_from(a INTEGER) AS TABLE
+SELECT * FROM t MATCH_RECOGNIZE (ORDER BY i MEASURES count(*) AS c PATTERN (A+) DEFINE A AS i >= a);
+
+query I
+FROM typed_rows_from(2);
+----
+4
+
+statement ok
+CREATE TEMP MACRO first_from(a) AS (
+	SELECT f FROM t MATCH_RECOGNIZE (ORDER BY i MEASURES first(A.i) AS f PATTERN (A+) DEFINE A AS A.i >= a)
+);
+
+query II
+SELECT first_from(2), first_from(3);
+----
+2	3
+
+query I
+WITH MACRO rows_with(a) AS TABLE (
+	SELECT * FROM t MATCH_RECOGNIZE (ORDER BY i MEASURES count(*) AS c PATTERN (A+) DEFINE A AS i >= a)
+)
+FROM rows_with(2);
+----
+4
+
+# a variable without a condition, and the parameter outside of the clause
+statement ok
+CREATE TEMP MACRO last_above(b) AS TABLE
+SELECT * FROM t MATCH_RECOGNIZE (ORDER BY i MEASURES last(B.i) AS x PATTERN (A B) DEFINE A AS true) WHERE x > b;
+
+query I
+FROM last_above(1) ORDER BY x;
+----
+3
+5
+
+# every part of a pattern
+statement ok
+CREATE TEMP MACRO parts(a, b, c, d, e) AS TABLE
+SELECT * FROM t MATCH_RECOGNIZE (
+	ORDER BY i MEASURES classifier() AS v
+	ALL ROWS PER MATCH
+	PATTERN (^ A{1,2}? (B | C)* {- D -}? PERMUTE(E)? $)
+	DEFINE A AS i >= a, B AS i > b, C AS i < c, D AS i = d, E AS i = e
+);
+
+query II
+SELECT i, v FROM parts(0, 3, 4, 7, 7) ORDER BY i;
+----
+0	A
+1	C
+2	C
+3	C
+4	B
+5	B
+
+statement ok
+CREATE TEMP MACRO pairs(a, b, s) AS TABLE
+SELECT * FROM t MATCH_RECOGNIZE (
+	ORDER BY i MEASURES last(S.i) AS x
+	AFTER MATCH SKIP TO LAST B
+	PATTERN (A B)
+	SUBSET S = (A, B)
+	DEFINE A AS i >= a, B AS i > b
+)
+WHERE x <> s;
+
+query I
+FROM pairs(1, 2, 4) ORDER BY x;
+----
+3
+5

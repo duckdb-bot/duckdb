@@ -95,7 +95,7 @@ public:
 	void Cleanup(VisibilityBound lowest_visibility_bound);
 
 	bool ChangesMade();
-	UndoBufferProperties GetUndoProperties();
+	UndoBufferProperties GetUndoProperties(ClientContext &context);
 	//! Whether the transaction deleted committed rows of the table (or of another version of it, see ALTER)
 	bool DeletedFrom(DataTable &table);
 

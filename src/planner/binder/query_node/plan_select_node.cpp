@@ -1,6 +1,6 @@
-#include "duckdb/common/algorithm.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -141,63 +141,39 @@ bool Binder::DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_
 	return true;
 }
 
-//! Replaces bindings in the groups and aggregates of a select node. A subquery in a lambda body is planned before
-//! the lambda refuses it and can hold the parameters of the lambda, whose bindings are no columns of the plan.
-class VolatileGroupBindingReplacer : public ColumnBindingReplacer {
-public:
-	void VisitExpression(unique_ptr<Expression> *expression) override {
-		vector<reference<unique_ptr<Expression>>> pending {*expression};
-		while (!pending.empty()) {
-			auto &current = pending.back().get();
-			pending.pop_back();
-			if (current->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA_REF) {
-				continue;
-			}
-			if (VisitExpressionReplacement(&current)) {
-				continue;
-			}
-			ExpressionIterator::EnumerateChildren(*current,
-			                                      [&](unique_ptr<Expression> &child) { pending.push_back(child); });
-		}
-	}
-};
-
 unique_ptr<LogicalOperator> Binder::PlanVolatileGroups(BoundSelectNode &statement, unique_ptr<LogicalOperator> root) {
-	// the projection computes the volatile groups and passes every column of its child through
+	// the projection computes the volatile groups and passes through the columns that the groups and aggregates read
 	auto expressions = std::move(statement.volatile_groups);
 	for (auto &expr : expressions) {
 		PlanSubqueries(expr, root);
 	}
-	root->ResolveOperatorTypes();
 	auto child_bindings = root->GetColumnBindings();
-	vector<ColumnBinding> pass_through_bindings;
-	for (idx_t i = 0; i < child_bindings.size(); i++) {
-		pass_through_bindings.emplace_back(statement.volatile_group_index, ProjectionIndex(expressions.size()));
-		expressions.push_back(make_uniq<BoundColumnRefExpression>(root->types[i], child_bindings[i]));
-	}
-	VolatileGroupBindingReplacer replacer;
-	replacer.AddReplacements(child_bindings, pass_through_bindings);
-	// the presence column of a qualified COUNT is planned last, so its reserved binding passes through as well
-	vector<ColumnBinding> reserved_presence;
+	column_binding_set_t child_columns(child_bindings.begin(), child_bindings.end());
 	for (auto &entry : statement.row_presence) {
-		if (entry.first.get().type != LogicalOperatorType::LOGICAL_PROJECTION) {
-			reserved_presence.push_back(entry.second);
-		}
+		// the presence column of a qualified COUNT is planned last, at the binding that is reserved for it
+		child_columns.insert(entry.second);
 	}
-	// every reservation has a table index of its own, which gives the columns an order the map does not have
-	std::sort(reserved_presence.begin(), reserved_presence.end(),
-	          [](const ColumnBinding &lhs, const ColumnBinding &rhs) { return lhs.table_index < rhs.table_index; });
-	for (auto &presence : reserved_presence) {
-		auto column = ColumnBinding::PushExpression(
-		    expressions, make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, presence));
-		replacer.replacement_bindings.emplace_back(presence, ColumnBinding(statement.volatile_group_index, column));
-	}
-	replacer.BuildIndex();
+	column_binding_map_t<ProjectionIndex> passed_columns;
+	auto read_projection = [&](unique_ptr<Expression> &expr) {
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    expr, [&](BoundColumnRefExpression &colref, unique_ptr<Expression> &slot) {
+			    if (child_columns.find(colref.Binding()) == child_columns.end()) {
+				    // a volatile group or a column of an outer query
+				    return;
+			    }
+			    auto entry = passed_columns.find(colref.Binding());
+			    if (entry == passed_columns.end()) {
+				    auto column = ColumnBinding::PushExpression(expressions, colref.Copy());
+				    entry = passed_columns.emplace(colref.Binding(), column).first;
+			    }
+			    slot = colref.WithBinding(ColumnBinding(statement.volatile_group_index, entry->second));
+		    });
+	};
 	for (auto &group : statement.groups.group_expressions) {
-		replacer.VisitExpression(&group);
+		read_projection(group);
 	}
 	for (auto &aggregate : statement.aggregates) {
-		replacer.VisitExpression(&aggregate);
+		read_projection(aggregate);
 	}
 	auto projection = make_uniq<LogicalProjection>(statement.volatile_group_index, std::move(expressions));
 	projection->AddChild(std::move(root));

@@ -333,3 +333,25 @@ SELECT CASE nextval('seq15') + i * 0 WHEN -1 THEN 'A' WHEN -2 THEN 'B' ELSE 'a' 
 a
 a
 a
+
+# a correlated subquery without a FROM clause has no input column, also when unused columns are not removed
+statement ok
+SET disabled_optimizers = 'unused_columns';
+
+query I
+SELECT (SELECT s || CASE WHEN random() >= 0 THEN '' END AS k GROUP BY k) FROM outer_rows;
+----
+A
+
+query I
+SELECT (SELECT s || (SELECT max(x) FROM inner_rows) || CASE WHEN random() >= 0 THEN '' END AS k GROUP BY k) FROM outer_rows;
+----
+Ainner
+
+query I
+SELECT (SELECT s || CASE WHEN random() >= 0 THEN '' END AS k GROUP BY k HAVING max((SELECT max(x) FROM inner_rows)) = 'inner') FROM outer_rows;
+----
+A
+
+statement ok
+RESET disabled_optimizers;

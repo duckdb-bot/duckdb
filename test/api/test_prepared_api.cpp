@@ -7,6 +7,7 @@
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
+#include "duckdb/main/settings/profiling.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -782,6 +783,46 @@ TEST_CASE("Planner extension hooks run for EXECUTE", "[api]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE(execute_pre_binds == 1);
 	REQUIRE(post_binds == 2);
+}
+
+struct ExplainBindCount : public PlannerExtensionInfo {
+	atomic<idx_t> binds {0};
+};
+
+static void ShowAllPlansAfterBind(PlannerExtensionInput &input, BoundStatement &statement) {
+	if (!statement.plan || statement.plan->type != LogicalOperatorType::LOGICAL_EXPLAIN) {
+		return;
+	}
+	static_cast<ExplainBindCount &>(*input.info).binds++;
+	Settings::Set<ExplainOutputSetting>(input.context, SetScope::SESSION, Value("ALL"));
+}
+
+TEST_CASE("EXPLAIN shows the plans that were selected when it was bound", "[api]") {
+	DBConfig config;
+	PlannerExtension extension;
+	auto count = make_shared_ptr<ExplainBindCount>();
+	extension.post_bind_function = ShowAllPlansAfterBind;
+	extension.planner_info = count;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	// the setting changes between the bind and the physical plan of the EXPLAIN
+	REQUIRE_NO_FAIL(con.Query("SET explain_output = 'physical_only'"));
+	auto result = con.Query("EXPLAIN SELECT 42");
+	REQUIRE(count->binds == 1);
+	REQUIRE(CHECK_COLUMN(result, 0, {"physical_plan"}));
+	REQUIRE(result->RowCount() == 1);
+	REQUIRE(!result->Collection().GetValue(1, 0).ToString().empty());
+
+	// the next EXPLAIN is bound under the new value
+	result = con.Query("EXPLAIN SELECT 42");
+	REQUIRE(count->binds == 2);
+	REQUIRE(CHECK_COLUMN(result, 0, {"logical_plan", "logical_opt", "physical_plan"}));
+	REQUIRE(result->RowCount() == 3);
+	for (idx_t row = 0; row < 3; row++) {
+		REQUIRE(!result->Collection().GetValue(1, row).ToString().empty());
+	}
 }
 
 class RetryOnceState : public ClientContextState {

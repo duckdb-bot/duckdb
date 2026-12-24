@@ -4,6 +4,8 @@
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/planner/operator/logical_explain.hpp"
 #include "duckdb/common/tree_renderer.hpp"
+#include "duckdb/common/enums/output_type.hpp"
+#include "duckdb/main/settings/profiling.hpp"
 
 namespace duckdb {
 
@@ -34,16 +36,19 @@ BoundStatement Binder::Bind(ExplainStatement &stmt) {
 
 	// bind the underlying statement
 	auto plan = Bind(*stmt.stmt);
+	// the setting is read once, so that the plans rendered here and by the physical planner are the ones shown
+	const auto explain_output = Settings::Get<ExplainOutputSetting>(context);
 	// render the unoptimized logical plan, but only when it will be shown: a plain EXPLAIN in a multi-plan format.
 	// (it is unused for EXPLAIN ANALYZE, and single-plan formats like FORMAT WEB render only the final plan)
 	string logical_plan_unopt;
-	if (stmt.explain_type == ExplainType::EXPLAIN_STANDARD) {
+	if (stmt.explain_type == ExplainType::EXPLAIN_STANDARD && explain_output == ExplainOutputType::ALL) {
 		auto renderer = TreeRenderer::CreateRenderer(context, stmt.format);
 		if (!renderer || !renderer->RendersSinglePlan()) {
 			logical_plan_unopt = plan.plan->ToString(context, stmt.format);
 		}
 	}
 	auto explain = make_uniq<LogicalExplain>(std::move(plan.plan), stmt.explain_type, stmt.format);
+	explain->explain_output = explain_output;
 	explain->logical_plan_unopt = std::move(logical_plan_unopt);
 	if (stmt.explain_type == ExplainType::EXPLAIN_SQL) {
 		explain->sql_output_names = std::move(plan.names);

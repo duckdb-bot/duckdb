@@ -36,14 +36,30 @@ struct ExplainSpan {
 	ExplainSpan(string text_p, TreeRenderType type_p) : text(std::move(text_p)), type(type_p) {
 		width = RenderLength(text);
 	}
+	//! A span of spaces, which lines are indented and padded with
+	static ExplainSpan Blank(idx_t width) {
+		ExplainSpan result(string(), TreeRenderType::LAYOUT);
+		result.blank = true;
+		result.SetBlankWidth(width);
+		return result;
+	}
 	void SetText(string text_p) {
 		text = std::move(text_p);
 		width = RenderLength(text);
+		blank = false;
+	}
+	//! Changes the number of spaces of a blank span
+	void SetBlankWidth(idx_t new_width) {
+		D_ASSERT(blank);
+		text.resize(new_width, ' ');
+		width = new_width;
 	}
 	string text;
 	TreeRenderType type;
 	//! The render width of the text, measured once, as lines are measured many times while a plan is laid out
 	idx_t width;
+	//! Whether the span is made of spaces by construction, so that its width needs no measuring
+	bool blank = false;
 };
 
 using ExplainLine = vector<ExplainSpan>;
@@ -69,20 +85,20 @@ static void OffsetLine(ExplainLine &line, idx_t offset) {
 	if (offset == 0) {
 		return;
 	}
-	line.insert(line.begin(), ExplainSpan(string(offset, ' '), TreeRenderType::LAYOUT));
-}
-
-static void PadLine(ExplainLine &line, idx_t width) {
-	idx_t current_width = LineWidth(line);
-	if (current_width >= width) {
+	if (!line.empty() && line.front().blank) {
+		line.front().SetBlankWidth(line.front().width + offset);
 		return;
 	}
-	line.emplace_back(string(width - current_width, ' '), TreeRenderType::LAYOUT);
+	line.insert(line.begin(), ExplainSpan::Blank(offset));
 }
 
 static idx_t LeadingSpaces(const ExplainLine &line) {
 	idx_t count = 0;
 	for (auto &span : line) {
+		if (span.blank) {
+			count += span.width;
+			continue;
+		}
 		for (char c : span.text) {
 			if (c != ' ') {
 				return count;
@@ -94,13 +110,30 @@ static idx_t LeadingSpaces(const ExplainLine &line) {
 }
 
 //! Append `src` to `dst` so that the first non-space character of `src` lands at render column `content_col`.
-static void AppendAt(ExplainLine &dst, const ExplainLine &src, idx_t content_col) {
-	PadLine(dst, content_col);
+//! The spans of `src` are moved, and its indentation is reused, so that a line costs the same at every level of a plan
+static void AppendAt(ExplainLine &dst, ExplainLine &src, idx_t content_col) {
+	idx_t dst_width = LineWidth(dst);
+	idx_t padding = content_col > dst_width ? content_col - dst_width : 0;
 	idx_t to_skip = LeadingSpaces(src);
 	idx_t skipped = 0;
+	bool padded = padding == 0;
 	for (auto &span : src) {
+		if (skipped < to_skip && span.blank) {
+			// the indentation of src becomes the padding in front of its content
+			skipped += span.width;
+			if (!padded) {
+				span.SetBlankWidth(padding);
+				dst.push_back(std::move(span));
+				padded = true;
+			}
+			continue;
+		}
+		if (!padded) {
+			dst.push_back(ExplainSpan::Blank(padding));
+			padded = true;
+		}
 		if (skipped >= to_skip) {
-			dst.push_back(span);
+			dst.push_back(std::move(span));
 			continue;
 		}
 		idx_t i = 0;
@@ -109,10 +142,12 @@ static void AppendAt(ExplainLine &dst, const ExplainLine &src, idx_t content_col
 			skipped++;
 		}
 		if (i < span.text.size()) {
-			ExplainSpan trimmed = span;
-			trimmed.SetText(span.text.substr(i));
-			dst.push_back(std::move(trimmed));
+			span.SetText(span.text.substr(i));
+			dst.push_back(std::move(span));
 		}
+	}
+	if (!padded) {
+		dst.push_back(ExplainSpan::Blank(padding));
 	}
 }
 

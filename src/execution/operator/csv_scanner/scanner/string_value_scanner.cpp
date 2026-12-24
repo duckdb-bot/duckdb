@@ -2173,6 +2173,11 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 			                               result.buffer_size};
 			result.AddRowInternal(line_end);
 			lines_read++;
+		} else if (result.cur_col_id > 0 && result.IsStateCurrent(CSVState::INVALID)) {
+			// the row stays open in an invalid state, so its errors need its position
+			result.current_line_position.begin = result.current_line_position.end;
+			result.current_line_position.end = {iterator.pos.buffer_idx, previous_buffer_handle->actual_size,
+			                                    result.buffer_size};
 		}
 		result.cur_col_id = 0;
 		result.chunk_col_id = 0;
@@ -2197,7 +2202,9 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 			const auto chunk_col_id_before = result.chunk_col_id;
 			if (result.current_errors.HandleErrors(result)) {
 				result.InvalidateUnwrittenColumns(chunk_col_id_before);
+				result.StoreLinePosition();
 				result.number_of_rows++;
+				lines_read++;
 			}
 		}
 	} else {
@@ -2633,6 +2640,7 @@ void StringValueScanner::FinalizeChunkProcess() {
 }
 
 void StringValueScanner::FinishBoundaryScan(const bool moved) {
+	const idx_t lines_read_before = lines_read;
 	if (cur_buffer_handle) {
 		if (moved && result.cur_col_id > 0) {
 			ProcessExtraRow();
@@ -2657,11 +2665,16 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 			                             result.last_position);
 		}
 	}
-	// the errors all belong to the row being finished, so this appends at most one row
+	// the errors all belong to the row being finished, so this appends at most one row, which counts as a line
 	const auto chunk_col_id_before = result.chunk_col_id;
 	if (result.current_errors.HandleErrors(result)) {
 		result.InvalidateUnwrittenColumns(chunk_col_id_before);
+		result.StoreLinePosition();
 		result.number_of_rows++;
+		if (lines_read == lines_read_before) {
+			// the line break of the row was not read above, so nothing has counted its line yet
+			lines_read++;
+		}
 	}
 	if (!iterator.done) {
 		if (iterator.pos.buffer_pos >= iterator.GetEndPos() || iterator.pos.buffer_idx > iterator.GetBufferIdx() ||

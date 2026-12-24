@@ -38,7 +38,7 @@ struct CurrentSettingFun {
 struct LeastFun {
 	static constexpr const char *Name = "least";
 	static constexpr const char *Parameters = "arg1,...";
-	static constexpr const char *Description = "Returns the smallest value. For strings lexicographical ordering is used. Note that uppercase characters are considered “smaller” than lowercase characters, and collations are not supported.";
+	static constexpr const char *Description = "Returns the smallest value. For strings lexicographical ordering is used. Note that uppercase characters are considered “smaller” than lowercase characters, unless the strings have a collation that orders them differently.";
 	static constexpr const char *Example = "least(42, 84)\002least('abc', 'bcd', 'cde', 'EFG')";
 	static constexpr const char *Categories = "string,numeric,date,timestamp,aggregate";
 
@@ -48,7 +48,7 @@ struct LeastFun {
 struct GreatestFun {
 	static constexpr const char *Name = "greatest";
 	static constexpr const char *Parameters = "arg1,...";
-	static constexpr const char *Description = "Returns the largest value. For strings lexicographical ordering is used. Note that lowercase characters are considered “larger” than uppercase characters and collations are not supported.";
+	static constexpr const char *Description = "Returns the largest value. For strings lexicographical ordering is used. Note that lowercase characters are considered “larger” than uppercase characters, unless the strings have a collation that orders them differently.";
 	static constexpr const char *Example = "greatest(42, 84)\002greatest('abc', 'bcd', 'cde', 'EFG')";
 	static constexpr const char *Categories = "string,numeric,date,timestamp,aggregate";
 

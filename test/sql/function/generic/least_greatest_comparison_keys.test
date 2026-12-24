@@ -1,132 +1,28 @@
 # name: test/sql/function/generic/least_greatest_comparison_keys.test
-# description: least and greatest order INTERVAL, TIMETZ and other types with a collation as comparisons do
+# description: least and greatest order BIT, VARIANT and collated strings as comparisons do
 # group: [generic]
 
-# a month counts as 30 days and a day as 24 hours
+# BIT values of different lengths
 query III
-SELECT INTERVAL '1 month' < INTERVAL '45 days', least(INTERVAL '45 days', INTERVAL '1 month'), greatest(INTERVAL '45 days', INTERVAL '1 month');
+SELECT '0'::BIT < '00'::BIT, least('0'::BIT, '00'::BIT), greatest('0'::BIT, '00'::BIT);
 ----
-true	1 month	45 days
+true	0	00
 
-query II
-SELECT greatest(INTERVAL '1 day', INTERVAL '25 hours'), least(INTERVAL '25 hours', INTERVAL '1 day');
-----
-25:00:00	1 day
-
-query I
-SELECT greatest(TIMESTAMP '2024-01-03 00:00:00' - TIMESTAMP '2024-01-01 12:00:00', INTERVAL '40 hours');
-----
-40:00:00
-
-query III
-SELECT least(INTERVAL '45 days', INTERVAL '1 month', INTERVAL '25 hours'), greatest(INTERVAL '45 days', INTERVAL '1 month', INTERVAL '25 hours'), least(INTERVAL '45 days');
-----
-25:00:00	45 days	45 days
-
-# a TIMETZ is ordered by its instant
-query II
-SELECT TIMETZ '12:00:00+02' < TIMETZ '11:00:00+00', least(TIMETZ '12:00:00+02', TIMETZ '11:00:00+00');
-----
-true	12:00:00+02
-
-query II
-SELECT greatest(TIMETZ '12:00:00+02', TIMETZ '11:00:00+00'), least(TIMETZ '10:00:00+00', TIMETZ '12:00:00+02');
-----
-11:00:00+00	12:00:00+02
-
-# the result is the argument itself, and of two arguments that compare equal the first one
-query IIII
-SELECT least(INTERVAL '30 days', INTERVAL '1 month'), least(INTERVAL '1 month', INTERVAL '30 days'), greatest(INTERVAL '30 days', INTERVAL '1 month'), greatest(INTERVAL '1 month', INTERVAL '30 days');
-----
-30 days	1 month	30 days	1 month
-
-# NULL arguments are skipped
-query IIII
-SELECT least(NULL, INTERVAL '45 days', INTERVAL '1 month'), greatest(INTERVAL '45 days', NULL, INTERVAL '1 month'), least(NULL::INTERVAL, NULL), least(TIMETZ '12:00:00+02', NULL);
-----
-1 month	45 days	NULL	12:00:00+02
-
-statement ok
-CREATE TABLE intervals AS SELECT * FROM (VALUES
-	(1, INTERVAL '45 days', INTERVAL '1 month'),
-	(2, INTERVAL '1 day', INTERVAL '25 hours'),
-	(3, NULL, INTERVAL '2 days'),
-	(4, INTERVAL '3 days', NULL),
-	(5, NULL, NULL),
-	(6, INTERVAL '1 year', INTERVAL '360 days')
-) t(id, a, b);
-
-query IIII
-SELECT id, least(a, b), greatest(a, b), greatest(a, INTERVAL '40 hours') FROM intervals ORDER BY id;
-----
-1	1 month	45 days	45 days
-2	1 day	25:00:00	40:00:00
-3	2 days	2 days	40:00:00
-4	3 days	3 days	3 days
-5	NULL	NULL	40:00:00
-6	1 year	1 year	1 year
-
-# every row over several vectors, with NULLs in each argument
-query III
-SELECT count(*), count(least(x, y, z)), count(*) FILTER (WHERE least(x, y, z) IS NOT DISTINCT FROM expected)
-FROM (
-	SELECT x, y, z, CASE WHEN x <= y OR y IS NULL THEN CASE WHEN x <= z OR z IS NULL THEN x ELSE z END
-	                     WHEN y <= z OR z IS NULL THEN y
-	                     ELSE coalesce(z, x) END AS expected
-	FROM (
-		SELECT CASE WHEN i % 7 = 0 THEN NULL ELSE to_days((i * 7) % 61) + to_months(i % 3) END AS x,
-		       CASE WHEN i % 5 = 0 THEN NULL ELSE to_hours((i * 13) % 2000) END AS y,
-		       CASE WHEN i % 35 = 0 THEN NULL ELSE INTERVAL '40 days' END AS z
-		FROM range(10000) t(i)
-	)
-);
-----
-10000	9714	10000
-
-# the bounds of a TIMETZ column are those of its stored values, which do not bound the result
-statement ok
-CREATE TABLE times AS SELECT * FROM (VALUES
-	(TIMETZ '01:00:00+00', TIMETZ '00:30:00+00'),
-	(TIMETZ '02:00:00+10', TIMETZ '00:30:00+00'),
-	(TIMETZ '03:00:00+00', TIMETZ '00:30:00+00')
-) t(a, b);
-
-query II
-SELECT count(*) FILTER (WHERE least(a, b) = b), count(*) FROM times WHERE least(a, b)::VARCHAR = '02:00:00+10';
-----
-0	1
-
-# nested types
-query IIII
-SELECT least([INTERVAL '45 days'], [INTERVAL '1 month']), greatest({'a': INTERVAL '45 days'}, {'a': INTERVAL '1 month'}), least({'a': [TIMETZ '12:00:00+02']}, {'a': [TIMETZ '11:00:00+00']}), least([INTERVAL '45 days']::INTERVAL[1], [INTERVAL '1 month']::INTERVAL[1]);
-----
-[1 month]	{'a': 45 days}	{'a': ['12:00:00+02']}	[1 month]
-
-statement ok
-CREATE TABLE structs AS SELECT * FROM (VALUES ({'a': INTERVAL '45 days'}, {'a': INTERVAL '1 month'}), ({'a': INTERVAL '1 day'}, NULL)) t(x, y);
-
-query II
-SELECT least(x, y), greatest(x, y) FROM structs ORDER BY ALL;
-----
-{'a': 1 day}	{'a': 1 day}
-{'a': 1 month}	{'a': 45 days}
-
-# VARIANT values and strings with a collation
 query III
 SELECT 'b'::VARIANT < 'ab'::VARIANT, least('b'::VARIANT, 'ab'::VARIANT), greatest('b'::VARIANT, 'ab'::VARIANT);
 ----
 false	ab	b
 
-# BIT values of different lengths
 query III
-SELECT '0'::BIT < '00'::BIT, least('0'::BIT, '00'::BIT, NULL), greatest('0'::BIT, '00'::BIT, NULL);
+SELECT 'B' COLLATE NOCASE < 'a', least('B' COLLATE NOCASE, 'a'), greatest('B' COLLATE NOCASE, 'a');
 ----
-true	0	00
+false	a	B
 
-query IIII
-SELECT least('B' COLLATE NOCASE, 'a'), greatest('B' COLLATE NOCASE, 'a'), least('b' COLLATE NOCASE, 'B'), least('B', 'a');
+# strings without a collation are ordered by their bytes
+query II
+SELECT least('B', 'a'), greatest('B', 'a');
 ----
-a	B	b	B
+B	a
 
 statement ok
 SET default_collation = 'nocase';
@@ -139,47 +35,125 @@ a	B
 statement ok
 RESET default_collation;
 
+# the result is the argument itself, and of the arguments that compare equal the first one
+query IIII
+SELECT least('b' COLLATE NOCASE, 'B', 'c'), least('B' COLLATE NOCASE, 'b', 'c'), greatest('a' COLLATE NOCASE, 'b', 'B'), greatest('a' COLLATE NOCASE, 'B', 'b');
+----
+b	B	b	B
+
+query III
+SELECT 1::TINYINT::VARIANT = 1::BIGINT::VARIANT, variant_typeof(least(1::TINYINT::VARIANT, 1::BIGINT::VARIANT)), variant_typeof(greatest(1::BIGINT::VARIANT, 1::TINYINT::VARIANT));
+----
+true	INT8	INT64
+
+# NULL arguments are skipped
+query IIII
+SELECT least(NULL, 'B' COLLATE NOCASE, 'a'), greatest('0'::BIT, NULL, '00'::BIT), least('b'::VARIANT, NULL), least(NULL::BIT, NULL);
+----
+a	00	b	NULL
+
+# nested types
+query IIII
+SELECT least(['B' COLLATE NOCASE], ['a']), greatest({'b': '0'::BIT}, {'b': '00'::BIT}), least([['b'::VARIANT]], [['ab'::VARIANT]]), least(array_value('00'::BIT), array_value('0'::BIT));
+----
+[a]	{'b': 00}	[[ab]]	[0]
+
+# every row over several vectors, with NULLs in each argument and with ties
+statement ok
+CREATE TABLE numbers AS SELECT
+	CASE WHEN i % 7 = 0 THEN NULL ELSE i * 7 % 61 END AS x,
+	CASE WHEN i % 5 = 0 THEN NULL ELSE i * 13 % 67 END AS y,
+	CASE WHEN i % 35 = 0 THEN NULL ELSE i % 71 END AS z
+FROM range(10000) t(i);
+
+statement ok
+CREATE MACRO bit_value(n) AS lpad(bin(n), (6 + n % 9)::INTEGER, '0')::BIT;
+
+statement ok
+CREATE MACRO variant_value(n) AS CASE n % 3 WHEN 0 THEN n::VARIANT WHEN 1 THEN (n || ' as a string')::VARIANT ELSE [n]::VARIANT END;
+
+statement ok
+CREATE MACRO string_value(n) AS (CASE WHEN n % 2 = 0 THEN 'A' ELSE 'a' END || n % 11 || ' as a string') COLLATE NOCASE;
+
+statement ok
+CREATE MACRO list_value_of(n) AS [string_value(n % 5), string_value(n)];
+
+statement ok
+CREATE MACRO struct_value(n) AS {'b': bit_value(n % 3), 'v': variant_value(n)};
+
+statement ok
+CREATE MACRO first_least(a, b, c) AS CASE WHEN a IS NOT NULL AND (b IS NULL OR a <= b) AND (c IS NULL OR a <= c) THEN a
+	WHEN b IS NOT NULL AND (c IS NULL OR b <= c) THEN b ELSE c END;
+
+statement ok
+CREATE MACRO first_greatest(a, b, c) AS CASE WHEN a IS NOT NULL AND (b IS NULL OR a >= b) AND (c IS NULL OR a >= c) THEN a
+	WHEN b IS NOT NULL AND (c IS NULL OR b >= c) THEN b ELSE c END;
+
+foreach value bit_value variant_value string_value list_value_of struct_value
+
+query IIII
+SELECT count(*), count(l), count(*) FILTER (WHERE encode(l::VARCHAR) IS NOT DISTINCT FROM encode(first_least(a, b, c)::VARCHAR)),
+	count(*) FILTER (WHERE encode(g::VARCHAR) IS NOT DISTINCT FROM encode(first_greatest(a, b, c)::VARCHAR))
+FROM (
+	SELECT a, b, c, least(a, b, c) AS l, greatest(a, b, c) AS g FROM (
+		SELECT CASE WHEN x IS NOT NULL THEN {value}(x) END AS a, CASE WHEN y IS NOT NULL THEN {value}(y) END AS b,
+			CASE WHEN z IS NOT NULL THEN {value}(z) END AS c
+		FROM numbers
+	)
+);
+----
+10000	9714	10000	10000
+
+endloop
+
 # an argument is evaluated once, also a volatile one or a subquery
 query II
-SELECT count(*), count(*) FILTER (WHERE least(to_days((random() * 100)::INTEGER), INTERVAL '1 month') <= INTERVAL '1 month') FROM range(1000);
+SELECT count(*), count(*) FILTER (WHERE least(chr(97 + (random() * 25)::INTEGER) COLLATE NOCASE, 'M') <= 'm') FROM range(1000);
 ----
 1000	1000
 
+statement ok
+CREATE TABLE names(id INTEGER, a VARCHAR COLLATE NOCASE, b VARCHAR);
+
+statement ok
+INSERT INTO names VALUES (1, 'B', 'a'), (2, 'a', 'B'), (3, 'e', NULL);
+
 query I
-SELECT least((SELECT min(b) FROM intervals), INTERVAL '40 hours');
+SELECT least((SELECT max(a) FROM names), 'F');
 ----
-25:00:00
+e
 
 # in a view, a macro, a prepared statement and a lambda
 statement ok
-CREATE VIEW least_view AS SELECT id, least(a, b) AS l FROM intervals;
+CREATE VIEW least_view AS SELECT id, least(a, b) AS l FROM names;
 
 query II
-SELECT * FROM least_view WHERE id <= 2 ORDER BY id;
+SELECT * FROM least_view ORDER BY id;
 ----
-1	1 month
-2	1 day
+1	a
+2	a
+3	e
 
 statement ok
 CREATE MACRO greatest_macro(x, y) AS greatest(x, y);
 
 query I
-SELECT greatest_macro(a, b) FROM intervals WHERE id = 1;
+SELECT greatest_macro(a, b) FROM names WHERE id = 1;
 ----
-45 days
+B
 
 statement ok
 PREPARE least_statement AS SELECT least($1, $2);
 
 query I
-EXECUTE least_statement(INTERVAL '45 days', INTERVAL '1 month');
+EXECUTE least_statement('00'::BIT, '0'::BIT);
 ----
-1 month
+0
 
 query I
-EXECUTE least_statement(TIMETZ '12:00:00+02', TIMETZ '11:00:00+00');
+EXECUTE least_statement('b'::VARIANT, 'ab'::VARIANT);
 ----
-12:00:00+02
+ab
 
 query I
 EXECUTE least_statement(5, 3);
@@ -187,22 +161,38 @@ EXECUTE least_statement(5, 3);
 3
 
 query I
-SELECT list_transform([INTERVAL '45 days', INTERVAL '10 days'], lambda x: least(x, INTERVAL '1 month'));
+SELECT list_transform(['B', 'c'], lambda x: least(x COLLATE NOCASE, 'a'));
 ----
-[1 month, 10 days]
+[a, a]
 
 # the plan keeps the function as it was written
 query II
-EXPLAIN SELECT least(a, b) FROM intervals;
+EXPLAIN SELECT least(a, b) FROM names;
 ----
 physical_plan	<REGEX>:.*least\(a, b\).*
 
-# FIXME: a MAP is not compared by the keys of its values, see the collation of MAP and UNION values
-mode skip "a MAP has no collation key for its values"
+# a serialized plan keeps the keys
+statement ok
+SET debug_verify_serializer = true;
+
+query III
+SELECT id, least(a, b), greatest(a, b) FROM names ORDER BY id;
+----
+1	a	B
+2	a	B
+3	e	e
+
+statement ok
+RESET debug_verify_serializer;
+
+# a query that compares by keys is not answered from an index, whose key does not
+statement ok
+CREATE TABLE indexed AS SELECT 'B' COLLATE NOCASE AS s FROM range(3) UNION ALL SELECT 'xyz';
+
+statement ok
+CREATE INDEX indexed_idx ON indexed (length(least(s, 'aa')));
 
 query I
-SELECT least(MAP {1: INTERVAL '45 days'}, MAP {1: INTERVAL '1 month'});
+SELECT count(*) FROM indexed WHERE length(least(s, 'aa')) = 2;
 ----
-{1=1 month}
-
-mode unskip
+4

@@ -51,6 +51,11 @@ BindResult HavingBinder::BindColumnRef(const ParsedExpression &expr_p, idx_t dep
 	}
 
 	if (aggregate_handling != AggregateHandling::FORCE_AGGREGATES) {
+		if (binder.macro_binding && binder.macro_binding->HasMatchingBinding(column_name) &&
+		    (!col_ref.IsQualified() || col_ref.ColumnNames()[0] == binder.macro_binding->GetAlias())) {
+			// whether a parameter of a macro has to be grouped is only known at the call
+			return duckdb::BaseSelectBinder::BindColumnRef(col_ref, depth, root_expression);
+		}
 		// the name is not a group of this query, but it may belong to an enclosing one
 		ErrorData local_error(
 		    ExceptionType::BINDER,

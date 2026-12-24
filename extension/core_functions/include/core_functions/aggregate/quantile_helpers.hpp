@@ -65,6 +65,8 @@ struct QuantileBindData : public FunctionData {
 	vector<QuantileValue> quantiles;
 	vector<idx_t> order;
 	bool desc;
+	//! The type of the collation key, set when the quantile orders by one, and not serialized
+	LogicalType collation_key_type;
 };
 
 } // namespace duckdb

@@ -11,6 +11,12 @@
       ]
     },
     {
+      "reason": "DISTINCT takes values that are equal under a collation as one only in the multi stage aggregate rewrite of the optimizer.",
+      "paths": [
+        "test/sql/aggregate/aggregates/test_quantile_disc_collation_distinct.test"
+      ]
+    },
+    {
       "reason": "Checks scan filters and join plans produced by constant propagation.",
       "paths": [
         "test/optimizer/pushdown/pushdown_constant_row_plan.test"

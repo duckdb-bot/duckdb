@@ -436,17 +436,18 @@ inline Value QuantileParameterValue(const QuantileBindData &bind_data, const Log
 	return Value::LIST(child_type, std::move(quantiles));
 }
 
-template <class STATE, class STATE_FIELD = StateListType<StateInputType<0>>>
+//! ELEMENT_INDEX is the argument whose values the state buffers, the collation key where the quantile has one
+template <class STATE, class STATE_FIELD = StateListType<StateInputType<0>>, idx_t ELEMENT_INDEX = 0>
 AggregateStateLayout QuantileStateLayout(AggregateLayoutInput &input) {
 	auto &function = input.function;
 	AggregateStateLayout layout;
-	layout.type = LogicalType::LIST(function.GetArguments()[0]);
+	layout.type = LogicalType::LIST(function.GetArguments()[ELEMENT_INDEX]);
 	layout.total_state_size = AlignValue<idx_t>(sizeof(STATE));
 	layout.field = BuildStateField<STATE_FIELD>();
 	// NULL inputs are never buffered, so the finalize assumes all values are valid
 	layout.field.reject_null_elements = true;
 	AggregateStateField::PopulateListFunctions(layout.type, layout.field);
-	if (function.GetArguments().size() == 2) {
+	if (function.GetArguments().size() == (ELEMENT_INDEX == 0 ? 2 : 3)) {
 		// the quantile parameter must be a constant at bind time (BindQuantile folds it into the bind data) -
 		// record its value so that re-binding the exported state can supply it
 		// median and mad have no parameter argument (their binds create the quantile themselves) and skip this

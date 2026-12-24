@@ -15,6 +15,7 @@
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 
@@ -264,6 +265,18 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	// reorder tables because of foreign key constraint
 	ReorderTableEntries(tables);
 	VerifyExportedTables(context, tables);
+
+	// the type of an aggregate state has no SQL text that the import could read
+	for (auto &t : tables) {
+		auto &table = t.get().Cast<TableCatalogEntry>();
+		for (auto &column : table.GetColumns().Logical()) {
+			if (TypeVisitor::Contains(column.Type(), [](const LogicalType &type) { return type.IsAggregateState(); })) {
+				throw BinderException("Failed to export database: column %s of table %s has the type %s, which "
+				                      "cannot be written in SQL",
+				                      column.Name(), table.name, column.Type().ToString());
+			}
+		}
+	}
 
 	// check for self-referencing foreign keys, which cannot be exported currently, until ALTER TABLE constraints
 	// is supported, and we can export additional ALTER TABLEs for the self-references.

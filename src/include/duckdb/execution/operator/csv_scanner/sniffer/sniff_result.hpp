@@ -22,6 +22,16 @@ struct SnifferResult {
 	vector<LogicalType> return_types;
 	//! Column Names that were detected
 	vector<Identifier> names;
+	//! Number of columns that only VARCHAR was detected for, even if the user gave them another type
+	idx_t varchar_columns = 0;
+
+	//! If the sniffer prefers these columns to those of another delimiter
+	bool HasBetterColumns(const SnifferResult &other) const {
+		if (return_types.size() != other.return_types.size()) {
+			return return_types.size() > other.return_types.size();
+		}
+		return varchar_columns < other.varchar_columns;
+	}
 };
 
 struct AdaptiveSnifferResult : SnifferResult {
@@ -29,6 +39,8 @@ struct AdaptiveSnifferResult : SnifferResult {
 	    : SnifferResult(std::move(return_types_p), std::move(names_p)), more_than_one_row(more_than_one_row_p) {
 	}
 	bool more_than_one_row;
+	//! If the file has comment lines, which the minimal sniffer counts as rows
+	bool has_comments = false;
 	SnifferResult ToSnifferResult() {
 		return {return_types, names};
 	}

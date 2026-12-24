@@ -1,0 +1,369 @@
+# name: test/sql/copy/csv/test_comment_lines_tied_candidates.test
+# description: Comment lines in front of the rows do not drop the dialect candidates that tie with the best one
+# group: [csv]
+
+# rows that split at the semicolon and at the comma behind a comment line, with the comment character given
+statement ok
+COPY (SELECT unnest(['# comment', '0;Doe, John', '1;Doe, John', '2;Doe, John']) AS line)
+TO '{TEST_DIR}/comment_top.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TTITT
+SELECT Delimiter, Comment, SkipRows, HasHeader, Columns
+FROM sniff_csv('{TEST_DIR}/comment_top.csv', comment = '#');
+----
+;	#	0	false	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': VARCHAR}]
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/comment_top.csv', comment = '#') ORDER BY ALL;
+----
+0	Doe, John
+1	Doe, John
+2	Doe, John
+
+# the same rows without the comment line
+statement ok
+COPY (SELECT unnest(['0;Doe, John', '1;Doe, John', '2;Doe, John']) AS line)
+TO '{TEST_DIR}/comment_none.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TTITT
+SELECT Delimiter, Comment, SkipRows, HasHeader, Columns
+FROM sniff_csv('{TEST_DIR}/comment_none.csv', comment = '#');
+----
+;	#	0	false	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': VARCHAR}]
+
+# two comment lines
+statement ok
+COPY (SELECT unnest(['# comment', '# another', '0;Doe, John', '1;Doe, John', '2;Doe, John']) AS line)
+TO '{TEST_DIR}/comment_top_two.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/comment_top_two.csv', comment = '#') ORDER BY ALL;
+----
+0	Doe, John
+1	Doe, John
+2	Doe, John
+
+# a header behind the comment line
+statement ok
+COPY (SELECT unnest(['# comment', 'id;last, first', '1;Doe, John', '2;Doe, John']) AS line)
+TO '{TEST_DIR}/comment_top_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT id, "last, first" FROM read_csv('{TEST_DIR}/comment_top_header.csv', comment = '#') ORDER BY ALL;
+----
+1	Doe, John
+2	Doe, John
+
+# names given by the user
+query IT
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_top.csv', comment = '#', names = ['id', 'name']) ORDER BY ALL;
+----
+0	Doe, John
+1	Doe, John
+2	Doe, John
+
+# rows that split at three delimiters
+statement ok
+COPY (SELECT unnest(['# comment', '0;a,b|c', '1;a,b|c', '2;a,b|c']) AS line)
+TO '{TEST_DIR}/comment_top_three.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/comment_top_three.csv', comment = '#') ORDER BY ALL;
+----
+0	a,b|c
+1	a,b|c
+2	a,b|c
+
+# a comment line behind the first row
+statement ok
+COPY (SELECT unnest(['0;Doe, John', '# comment', '1;Doe, John', '2;Doe, John']) AS line)
+TO '{TEST_DIR}/comment_second.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/comment_second.csv', comment = '#') ORDER BY ALL;
+----
+0	Doe, John
+1	Doe, John
+2	Doe, John
+
+# the first row is skipped, the comment line is then the first line
+query TTITT
+SELECT Delimiter, Comment, SkipRows, HasHeader, Columns FROM sniff_csv('{TEST_DIR}/comment_second.csv', skip = 1);
+----
+;	#	1	false	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': VARCHAR}]
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/comment_second.csv', skip = 1) ORDER BY ALL;
+----
+1	Doe, John
+2	Doe, John
+
+# a skipped title in front of the comment line, with the comment character given
+statement ok
+COPY (SELECT unnest(['a title', '# comment', '0;Doe, John', '1;Doe, John', '2;Doe, John']) AS line)
+TO '{TEST_DIR}/comment_behind_title.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/comment_behind_title.csv', skip = 1, comment = '#') ORDER BY ALL;
+----
+0	Doe, John
+1	Doe, John
+2	Doe, John
+
+# a line that only the best candidate reads as a row still drops the tied candidate
+statement ok
+COPY (SELECT unnest(['# comment', 'a,b', '0;Doe, John', '1;Doe, John', '2;Doe, John']) AS line)
+TO '{TEST_DIR}/comment_then_comma_line.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT Delimiter, Comment FROM sniff_csv('{TEST_DIR}/comment_then_comma_line.csv', comment = '#');
+----
+,	#
+
+# the same file with the comment character detected, the line is the header
+query TT
+SELECT a, b FROM read_csv('{TEST_DIR}/comment_then_comma_line.csv') ORDER BY ALL;
+----
+0;Doe	 John
+1;Doe	 John
+2;Doe	 John
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_then_comma_line.csv', header = true);
+----
+3
+
+statement ok
+COPY (SELECT unnest(['a title', '# comment', 'a,b', '0;Doe, John', '1;Doe, John', '2;Doe, John']) AS line)
+TO '{TEST_DIR}/comment_then_comma_line_behind_title.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT Delimiter, Comment
+FROM sniff_csv('{TEST_DIR}/comment_then_comma_line_behind_title.csv', skip = 1, comment = '#');
+----
+,	#
+
+# the same when rows are padded, the given skip is no count of the lines in front of the tied candidate
+query TT
+SELECT a, b
+FROM read_csv('{TEST_DIR}/comment_then_comma_line_behind_title.csv', skip = 1, null_padding = true) ORDER BY ALL;
+----
+0;Doe	 John
+1;Doe	 John
+2;Doe	 John
+
+# a candidate that has seen quoted values is not kept, a later candidate with another quote replaces the best one
+statement ok
+COPY (SELECT unnest(['# lead', '0;' || chr(39) || 'x,"a;b",c' || chr(39), '1;' || chr(39) || 'x,y' || chr(39)]) AS line)
+TO '{TEST_DIR}/comment_two_quotes.csv' (HEADER false, DELIM '~', QUOTE '', ESCAPE '');
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/comment_two_quotes.csv', skip = 0, null_padding = true) ORDER BY ALL;
+----
+0	x,"a;b",c
+1	x,y
+
+# next to a best candidate with quoted values no other candidate is kept, the quotes stay out of the values
+statement ok
+COPY (SELECT unnest(['# lead', '"Smith, John",x;7', '"Doe, Jane",y;8']) AS line)
+TO '{TEST_DIR}/comment_quoted_best.csv' (HEADER false, DELIM '~', QUOTE '', ESCAPE '');
+
+query TT
+SELECT * FROM read_csv('{TEST_DIR}/comment_quoted_best.csv', comment = '#', header = false) ORDER BY ALL;
+----
+Doe, Jane	y;8
+Smith, John	x;7
+
+# the type detection picks the delimiter by the types it detects
+statement ok
+COPY (SELECT unnest(['# comment', 'a,b;c', 'x,y;2', 'z,w;3']) AS line)
+TO '{TEST_DIR}/comment_described_columns.csv' (HEADER false, DELIM '~', QUOTE '', ESCAPE '');
+
+query TI
+SELECT "a,b", c FROM read_csv('{TEST_DIR}/comment_described_columns.csv', comment = '#') ORDER BY ALL;
+----
+x,y	2
+z,w	3
+
+# a column that the reader adds does not describe the file
+query TI
+SELECT "a,b", c
+FROM read_csv('{TEST_DIR}/comment_described_columns.csv', comment = '#', filename = true) ORDER BY ALL;
+----
+x,y	2
+z,w	3
+
+# with options that describe the columns of the file the first delimiter stays
+query TT
+SELECT a, "b;c"
+FROM read_csv('{TEST_DIR}/comment_described_columns.csv', comment = '#', types = {'a': 'VARCHAR'}) ORDER BY ALL;
+----
+x	y;2
+z	w;3
+
+query TT
+SELECT a, "b;c"
+FROM read_csv('{TEST_DIR}/comment_described_columns.csv', comment = '#', force_not_null = ['a']) ORDER BY ALL;
+----
+x	y;2
+z	w;3
+
+query TT
+SELECT *
+FROM read_csv('{TEST_DIR}/comment_described_columns.csv', comment = '#', schema = map {
+	'a': {name: 'left_value', type: 'VARCHAR', default_value: 'missing'},
+	'b;c': {name: 'right_value', type: 'VARCHAR', default_value: 'missing'}
+}) ORDER BY ALL;
+----
+x	y;2
+z	w;3
+
+query TT
+SELECT a, "b;c"
+FROM read_csv('{TEST_DIR}/comment_described_columns.csv', comment = '#',
+	column_statistics = map {'a': map {'min': 'x', 'max': 'z', 'null_count': '0'}}) ORDER BY ALL;
+----
+x	y;2
+z	w;3
+
+# sniff_csv keeps the first delimiter with the same options
+query T
+SELECT Delimiter
+FROM sniff_csv('{TEST_DIR}/comment_described_columns.csv', comment = '#', types = {'a': 'VARCHAR'})
+UNION ALL
+SELECT Delimiter
+FROM sniff_csv('{TEST_DIR}/comment_described_columns.csv', comment = '#', force_not_null = ['a'])
+UNION ALL
+SELECT Delimiter
+FROM sniff_csv('{TEST_DIR}/comment_described_columns.csv', comment = '#', schema = map {
+	'a': {name: 'left_value', type: 'VARCHAR', default_value: 'missing'},
+	'b;c': {name: 'right_value', type: 'VARCHAR', default_value: 'missing'}
+})
+UNION ALL
+SELECT Delimiter
+FROM sniff_csv('{TEST_DIR}/comment_described_columns.csv', comment = '#',
+	column_statistics = map {'a': map {'min': 'x', 'max': 'z', 'null_count': '0'}});
+----
+,
+,
+,
+,
+
+# sniff_csv checks the names of the types itself, also with an option that combines files
+statement error
+SELECT * FROM sniff_csv('{TEST_DIR}/comment_described_columns.csv', types = {'other': 'BIGINT'}, union_by_name = true);
+----
+do not exist in the CSV File
+
+# a null string cannot have the delimiter in it, the quote and the escape cannot be the delimiter
+query TT
+SELECT a, "b;c"
+FROM read_csv('{TEST_DIR}/comment_described_columns.csv', comment = '#', nullstr = 'y;2') ORDER BY ALL;
+----
+x	NULL
+z	w;3
+
+foreach option quote escape
+
+query TT
+SELECT a, "b;c"
+FROM read_csv('{TEST_DIR}/comment_described_columns.csv', comment = '#', {option} = ';') ORDER BY ALL;
+----
+x	y;2
+z	w;3
+
+endloop
+
+# the columns of the files of a list have to match
+statement ok
+COPY (SELECT unnest(['# comment', 'a,b;c', 'x,y;v', 'z,w;u']) AS line)
+TO '{TEST_DIR}/comment_described_by_others.csv' (HEADER false, DELIM '~', QUOTE '', ESCAPE '');
+
+query TT
+SELECT a, "b;c"
+FROM read_csv(['{TEST_DIR}/comment_described_by_others.csv', '{TEST_DIR}/comment_described_columns.csv'], comment = '#')
+ORDER BY ALL;
+----
+x	y;2
+x	y;v
+z	w;3
+z	w;u
+
+# types given by position
+statement ok
+COPY (SELECT unnest(['# comment', 'left;label,id,other;right', '2;A,1,B;3', '4;C,2,D;5']) AS line)
+TO '{TEST_DIR}/comment_described_positions.csv' (HEADER false, DELIM '~', QUOTE '', ESCAPE '');
+
+query TIT
+SELECT *
+FROM read_csv('{TEST_DIR}/comment_described_positions.csv', comment = '#', types = ['VARCHAR', 'BIGINT', 'VARCHAR'])
+ORDER BY ALL;
+----
+2;A	1	B;3
+4;C	2	D;5
+
+# a title and a comment in front of the rows and a comment on line 2049, the title is the one line to skip
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		SELECT i::DOUBLE AS k, i::VARCHAR || ',x' || i::VARCHAR AS line FROM range(3000) t(i)
+		UNION ALL SELECT -2.0, 'a title' UNION ALL SELECT -1.0, '# lead' UNION ALL SELECT 2045.5, '# late'
+	)
+	ORDER BY k
+) TO '{TEST_DIR}/comment_title_lead_late_2049.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), max(column0) FROM read_csv('{TEST_DIR}/comment_title_lead_late_2049.csv');
+----
+3000	0	2999
+
+# files of more than 2048 lines, whose candidates are refined, keep the rows that the reader takes
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		SELECT i::DOUBLE AS k, i::VARCHAR || ',x' || i::VARCHAR || ',' AS line FROM range(2048) t(i)
+		UNION ALL SELECT -2.0, '# lead' UNION ALL SELECT -1.0, 'a,b'
+	)
+	ORDER BY k
+) TO '{TEST_DIR}/comment_last_value_empty.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(a), max(a) FROM read_csv('{TEST_DIR}/comment_last_value_empty.csv', comment = '#');
+----
+2048	0	2047
+
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		SELECT i::DOUBLE AS k, i::VARCHAR || ',x' || i::VARCHAR || CASE WHEN i = 2500 THEN ',NA' ELSE '' END AS line
+		FROM range(3000) t(i)
+		UNION ALL SELECT -1.0, '# lead'
+	)
+	ORDER BY k
+) TO '{TEST_DIR}/comment_null_value_more.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), max(column0)
+FROM read_csv('{TEST_DIR}/comment_null_value_more.csv', comment = '#', nullstr = 'NA');
+----
+3000	0	2999
+
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		SELECT i::DOUBLE AS k, i::VARCHAR || ',x' || i::VARCHAR || CASE WHEN i = 2500 THEN ',more' ELSE '' END AS line
+		FROM range(3000) t(i)
+		UNION ALL SELECT -1.0, '# lead'
+	)
+	ORDER BY k
+) TO '{TEST_DIR}/comment_value_more.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), max(column0)
+FROM read_csv('{TEST_DIR}/comment_value_more.csv', comment = '#', column_count_mismatch = 'truncate');
+----
+3000	0	2999

@@ -482,6 +482,11 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
          R"SQL(SELECT * FROM tbl)SQL",
      },
      false},
+    {R"SQL(SELECT * FROM (SELECT * FROM s.tbl AT (TIMESTAMP => TIMESTAMP '2024-01-01')) t, local_tbl)SQL",
+     {
+         R"SQL(SELECT * FROM tbl AT (TIMESTAMP => CAST('2024-01-01' AS TIMESTAMP)))SQL",
+     },
+     false},
     // a subquery or CTE stays local when it needs the query around it
     {R"SQL(WITH c AS (SELECT 1 AS x) SELECT * FROM (SELECT count(*) FROM s.tbl, c) t, local_tbl)SQL", {}, false},
     {R"SQL(SELECT * FROM (VALUES (1)) v(x), LATERAL (SELECT count(*) FROM s.tbl WHERE i = v.x) t, local_tbl)SQL",
@@ -498,6 +503,7 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
     {R"SQL(SELECT * FROM (SELECT * FROM (VALUES (1)) v(x) JOIN s.tbl NEAREST BY DISTANCE abs(v.x - tbl.i)) t, local_tbl)SQL",
      {},
      false},
+    {R"SQL(SELECT * FROM (SELECT * FROM s.tbl AT (VERSION => m(1))) t, local_tbl)SQL", {}, true},
     // or when the names of its columns could change
     {R"SQL(SELECT * FROM (SELECT i FROM s.tbl) t(j), local_tbl)SQL", {}, false},
     {R"SQL(WITH c(j) AS (SELECT i FROM s.tbl) SELECT * FROM c, local_tbl)SQL", {}, false},

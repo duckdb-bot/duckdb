@@ -1155,6 +1155,9 @@ CatalogPushdownResult RemoteBindAnalyzer::Rewrite(BaseTableRef &ref) {
 			TrackLocalTable(ref);
 			return CatalogPushdownResult::Unknown();
 		}
+		if (ref.at_clause) {
+			CheckAtClause(*ref.at_clause->Expression());
+		}
 		return CatalogPushdownResult::RemoteReference(*remote_catalog);
 	}
 	// a local table always blocks pushdown of any query that contains it - returning UNKNOWN (not NO_CATALOG)
@@ -1316,6 +1319,17 @@ void RemoteBindAnalyzer::CheckCastType(const TypeExpression &type_expr) {
 		if (child->GetExpressionClass() == ExpressionClass::TYPE) {
 			CheckCastType(child->Cast<TypeExpression>());
 		}
+	}
+}
+
+void RemoteBindAnalyzer::CheckAtClause(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::CAST) {
+		auto &cast_expr = expr.Cast<CastExpression>();
+		CheckCastType(cast_expr.TargetType());
+		CheckAtClause(cast_expr.Child());
+	} else if (expr.GetExpressionClass() != ExpressionClass::CONSTANT) {
+		// the AT clause is pushed as written, so it might need a parameter or a macro of the client
+		MarkStaysWithParent();
 	}
 }
 

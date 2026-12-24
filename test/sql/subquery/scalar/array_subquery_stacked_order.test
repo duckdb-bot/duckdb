@@ -1,0 +1,166 @@
+# name: test/sql/subquery/scalar/array_subquery_stacked_order.test
+# description: ARRAY(subquery) follows the last ORDER BY of its subquery when that sorts on the returned column
+# group: [scalar]
+
+statement ok
+CREATE TABLE t (i INTEGER);
+
+statement ok
+INSERT INTO t VALUES (0), (1), (2);
+
+query T
+SELECT ARRAY((SELECT i FROM t ORDER BY i) ORDER BY i DESC);
+----
+[2, 1, 0]
+
+query I
+SELECT ARRAY((SELECT i FROM t ORDER BY i) ORDER BY i DESC)[1];
+----
+2
+
+# with a LIMIT on both levels, and with an OFFSET inside
+query T
+SELECT ARRAY((SELECT i FROM t ORDER BY i LIMIT 3) ORDER BY i DESC LIMIT 2);
+----
+[2, 1]
+
+query T
+SELECT ARRAY((SELECT i FROM t ORDER BY i OFFSET 1) ORDER BY i DESC);
+----
+[2, 1]
+
+# positions and the order of NULL
+query T
+SELECT ARRAY((SELECT i FROM t ORDER BY 1) ORDER BY 1 DESC);
+----
+[2, 1, 0]
+
+query T
+SELECT ARRAY((SELECT i FROM (VALUES (1), (NULL), (3), (2)) v(i) ORDER BY i NULLS FIRST) ORDER BY i DESC NULLS LAST);
+----
+[3, 2, 1, NULL]
+
+# a set operation
+query T
+SELECT ARRAY((SELECT i FROM t UNION ALL SELECT i + 10 FROM t ORDER BY i LIMIT 4) ORDER BY i DESC LIMIT 2);
+----
+[10, 2]
+
+# three levels
+query TTT
+SELECT ARRAY(((SELECT i FROM t ORDER BY i) ORDER BY i DESC) ORDER BY i DESC),
+       ARRAY(((SELECT i FROM t ORDER BY i DESC) ORDER BY i) ORDER BY i),
+       ARRAY(((SELECT i FROM t ORDER BY i DESC) ORDER BY i) ORDER BY i DESC);
+----
+[2, 1, 0]	[0, 1, 2]	[2, 1, 0]
+
+# a view and a correlated subquery
+statement ok
+CREATE VIEW arrays AS SELECT ARRAY((SELECT i FROM t ORDER BY i) ORDER BY i DESC) AS a;
+
+query T
+SELECT a FROM arrays;
+----
+[2, 1, 0]
+
+query IT
+SELECT o.i, ARRAY((SELECT t.i FROM t WHERE t.i <= o.i ORDER BY t.i) ORDER BY t.i DESC) FROM t o ORDER BY o.i;
+----
+0	[0]
+1	[1, 0]
+2	[2, 1, 0]
+
+# one ORDER BY is followed wherever it stands
+query TTT
+SELECT ARRAY((SELECT i FROM t) ORDER BY i DESC), ARRAY((SELECT i FROM t ORDER BY i DESC LIMIT 2)),
+       ARRAY((SELECT i FROM t ORDER BY i DESC) LIMIT 2);
+----
+[2, 1, 0]	[2, 1]	[2, 1]
+
+# the returned column as an expression, and a DISTINCT subquery
+statement ok
+CREATE TABLE pairs (i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO pairs VALUES (1, 1), (1, 5), (2, 7);
+
+query TT
+SELECT ARRAY((SELECT i + j FROM pairs ORDER BY 1) ORDER BY i + j DESC),
+       ARRAY((SELECT i + j AS total FROM pairs ORDER BY j DESC) ORDER BY i + j);
+----
+[9, 6, 2]	[2, 6, 9]
+
+query TTT
+SELECT ARRAY((SELECT DISTINCT i FROM pairs ORDER BY i) ORDER BY i DESC),
+       ARRAY((SELECT DISTINCT i FROM pairs ORDER BY i) ORDER BY 1 DESC),
+       ARRAY((SELECT DISTINCT i FROM pairs ORDER BY j) ORDER BY i DESC);
+----
+[2, 1]	[2, 1]	[2, 1]
+
+# a set operation follows a last ORDER BY on the name of its column
+query TT
+SELECT ARRAY((SELECT i FROM pairs UNION ALL SELECT j FROM pairs ORDER BY i) ORDER BY i DESC),
+       ARRAY((SELECT i AS x FROM pairs UNION ALL SELECT j FROM pairs ORDER BY 1) ORDER BY x DESC);
+----
+[7, 5, 2, 1, 1, 1]	[7, 5, 2, 1, 1, 1]
+
+# every key of the last ORDER BY keeps its direction and its place for NULL
+statement ok
+CREATE TABLE gaps (i INTEGER);
+
+statement ok
+INSERT INTO gaps VALUES (1), (NULL), (2);
+
+query TT
+SELECT ARRAY((SELECT i FROM gaps ORDER BY i) ORDER BY i DESC NULLS LAST, 1),
+       ARRAY((SELECT i FROM gaps ORDER BY i) ORDER BY 1 DESC NULLS FIRST, i);
+----
+[2, 1, NULL]	[NULL, 2, 1]
+
+# a position counts the columns of a star, and the returned expression is not computed again for the sort
+query TT
+SELECT ARRAY((SELECT * FROM pairs ORDER BY 1) ORDER BY 2 DESC),
+       ARRAY((SELECT * FROM (SELECT i FROM t) ORDER BY 1) ORDER BY 1 DESC);
+----
+[2, 1, 1]	[2, 1, 0]
+
+statement ok
+CREATE TABLE many AS SELECT range AS i FROM range(100);
+
+query I
+SELECT a = list_reverse_sort(a)
+FROM (SELECT ARRAY((SELECT random() FROM many ORDER BY 1) ORDER BY random() DESC) AS a);
+----
+true
+
+# a last ORDER BY on anything else is not followed, the first one then gives the order
+query TTT
+SELECT ARRAY((SELECT -i AS i FROM t ORDER BY 1) ORDER BY i),
+       ARRAY((SELECT (SELECT i) AS k FROM t ORDER BY 1) ORDER BY k),
+       ARRAY((SELECT -i AS i FROM t ORDER BY 1) ORDER BY alias.i);
+----
+[-2, -1, 0]	[0, 1, 2]	[-2, -1, 0]
+
+query T
+SELECT ARRAY((SELECT -i AS i FROM t UNION ALL SELECT -3 ORDER BY i) ORDER BY -i);
+----
+[-3, -2, -1, 0]
+
+query TT
+SELECT ARRAY((SELECT DISTINCT i FROM pairs ORDER BY i) ORDER BY j),
+       ARRAY((SELECT -i AS i FROM pairs GROUP BY ALL ORDER BY i) ORDER BY sum(i));
+----
+[1, 2]	[-1, -2]
+
+# one such key is enough, and a star or an unnest does not name the returned column
+query TTT
+SELECT ARRAY((SELECT i FROM t ORDER BY i) ORDER BY i DESC, -i),
+       ARRAY((SELECT * FROM (SELECT i FROM t) ORDER BY i) ORDER BY i DESC),
+       ARRAY((SELECT unnest([i]) AS i FROM t UNION ALL SELECT 5 ORDER BY i) ORDER BY i DESC);
+----
+[0, 1, 2]	[0, 1, 2]	[0, 1, 2, 5]
+
+statement error
+SELECT ARRAY((SELECT i FROM pairs GROUP BY ALL ORDER BY i) ORDER BY j);
+----
+<REGEX>:Binder Error:.*column "j" must appear in the GROUP BY clause.*

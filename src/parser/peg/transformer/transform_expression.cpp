@@ -564,21 +564,28 @@ static bool IsPositionAfterFirstColumn(const ParsedExpression &expr) {
 	}
 }
 
-// a position in an ARRAY subquery is a column of the subquery, not a sort key that is pushed into its select list
-static void CheckArraySubqueryPositions(const SelectNode &select) {
-	auto &column = *select.select_list[0];
+// whether the entry of a select list is known to be one column before it is bound
+static bool IsOneColumn(const ParsedExpression &column) {
 	bool has_star = false;
 	ParsedExpressionIterator::VisitExpression<StarExpression>(column, [&](const StarExpression &) { has_star = true; });
 	if (has_star) {
 		// the number of columns is only known after binding
-		return;
+		return false;
 	}
 	if (column.GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &function_name = column.Cast<FunctionExpression>().FunctionName();
 		if (function_name == "unnest" || function_name == "unlist") {
 			// an UNNEST of a struct expands to several columns
-			return;
+			return false;
 		}
+	}
+	return true;
+}
+
+// a position in an ARRAY subquery is a column of the subquery, not a sort key that is pushed into its select list
+static void CheckArraySubqueryPositions(const SelectNode &select) {
+	if (!IsOneColumn(*select.select_list[0])) {
+		return;
 	}
 	auto check_position = [](const ParsedExpression &expr) {
 		if (IsPositionAfterFirstColumn(expr)) {
@@ -606,6 +613,46 @@ static void CheckArraySubqueryPositions(const SelectNode &select) {
 			break;
 		}
 	}
+}
+
+// the name of the column that a subquery returns when it is known before binding, empty otherwise
+static Identifier ArraySubqueryColumnName(const QueryNode &node) {
+	if (node.type == QueryNodeType::SET_OPERATION_NODE) {
+		auto &children = node.Cast<SetOperationNode>().children;
+		return children.empty() ? Identifier() : ArraySubqueryColumnName(*children[0]);
+	}
+	if (node.type != QueryNodeType::SELECT_NODE || node.Cast<SelectNode>().select_list.size() != 1) {
+		return Identifier();
+	}
+	auto &column = *node.Cast<SelectNode>().select_list[0];
+	if (!IsOneColumn(column)) {
+		return Identifier();
+	}
+	if (column.HasAlias()) {
+		return column.GetAlias();
+	}
+	if (column.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		return column.Cast<ColumnRefExpression>().GetColumnName();
+	}
+	return Identifier();
+}
+
+// whether a sort key of an ARRAY subquery is the column that the subquery returns
+static bool IsReturnedColumn(const ParsedExpression &key, const QueryNode &node, optional_ptr<SelectNode> sub_select) {
+	if (key.GetExpressionClass() == ExpressionClass::CONSTANT) {
+		// a position
+		int64_t position;
+		return key.Cast<ConstantExpression>().GetLiteral().TryGetInt64(position);
+	}
+	if (sub_select) {
+		// the same expression as the select list entry
+		auto &column = *sub_select->select_list[0];
+		return IsOneColumn(column) && key.Equals(column);
+	}
+	// above a set operation, the name of its column
+	auto column_name = ArraySubqueryColumnName(node);
+	return key.GetExpressionClass() == ExpressionClass::COLUMN_REF && column_name.IsSet() &&
+	       key.Cast<ColumnRefExpression>().GetColumnName() == column_name;
 }
 
 unique_ptr<ParsedExpression>
@@ -640,12 +687,28 @@ PEGTransformerFactory::TransformArrayParensSelect(PEGTransformer &transformer,
 	vector<unique_ptr<ParsedExpression>> children;
 	children.push_back(std::move(array_agg_child));
 	auto aggr = make_uniq<FunctionExpression>("array_agg", std::move(children));
-	// push ORDER BY modifiers into the array_agg
-	for (auto &modifier : subquery_expr->SubqueryMutable()->node->modifiers) {
+	// push an ORDER BY into the array_agg. The rows follow the last one, which is taken when every key of it is the
+	// column that the subquery returns. Any other last ORDER BY leaves the first one, whose keys go into the subquery
+	auto &subquery_node = *subquery_expr->SubqueryMutable()->node;
+	optional_ptr<OrderModifier> first_order;
+	optional_ptr<OrderModifier> last_order;
+	for (auto &modifier : subquery_node.modifiers) {
 		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
-			aggr->OrderByMutable() = unique_ptr_cast<ResultModifier, OrderModifier>(modifier->Copy());
-			break;
+			last_order = modifier->Cast<OrderModifier>();
+			if (!first_order) {
+				first_order = last_order;
+			}
 		}
+	}
+	bool follows_last_order = first_order.get() != last_order.get();
+	if (follows_last_order) {
+		for (auto &order : last_order->orders) {
+			follows_last_order = follows_last_order && IsReturnedColumn(*order.expression, subquery_node, sub_select);
+		}
+	}
+	if (first_order) {
+		auto &order = follows_last_order ? *last_order : *first_order;
+		aggr->OrderByMutable() = unique_ptr_cast<ResultModifier, OrderModifier>(order.Copy());
 	}
 	// transform constants (e.g. ORDER BY 1) into positional references (ORDER BY #1)
 	idx_t array_idx = 0;
@@ -658,6 +721,9 @@ PEGTransformerFactory::TransformArrayParensSelect(PEGTransformer &transformer,
 					idx_t positional_index = order_index < 0 ? NumericLimits<idx_t>::Maximum() : idx_t(order_index);
 					order.expression = make_uniq<PositionalReferenceExpression>(positional_index);
 				}
+			} else if (follows_last_order && sub_select) {
+				// the returned column is read where it is
+				order.expression = make_uniq<PositionalReferenceExpression>(1ULL);
 			} else if (sub_select) {
 				// if we have a SELECT we can push the ORDER BY clause into the SELECT list and reference it
 				auto alias = "__array_internal_idx_" + to_string(++array_idx);

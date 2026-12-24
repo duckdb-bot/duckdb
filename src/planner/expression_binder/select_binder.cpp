@@ -25,8 +25,8 @@ SelectBinder::SelectBinder(Binder &binder, ClientContext &context, BoundSelectNo
     : BaseSelectBinder(binder, context, node) {
 }
 
-bool SelectBinder::TryResolveAliasReference(ColumnRefExpression &colref, idx_t depth, bool root_expression,
-                                            BindResult &result, unique_ptr<ParsedExpression> &expr_ptr) {
+bool SelectBinder::TryResolveAliasReference(const ColumnRefExpression &colref, idx_t depth, bool root_expression,
+                                            BindResult &result) {
 	// must be a qualified alias.<name>
 	if (!ExpressionBinder::IsPotentialAlias(colref)) {
 		return false;
@@ -58,22 +58,22 @@ bool SelectBinder::TryResolveAliasReference(ColumnRefExpression &colref, idx_t d
 	}
 	BinderValueScope<optional_idx> item_scope(bound_again_item, alias_index);
 	auto copied_unbound = node.bind_state.BindAlias(alias_index);
-	result = BindExpression(copied_unbound, depth, false);
+	result = BindExpression(*copied_unbound, depth, false);
 	return true;
 }
 
-unique_ptr<Expression> SelectBinder::BindSelectItem(idx_t item_index, unique_ptr<ParsedExpression> &expr) {
+unique_ptr<Expression> SelectBinder::BindSelectItem(idx_t item_index, const ParsedExpression &expr) {
 	BinderValueScope<optional_idx> item_scope(bound_again_item, item_index);
 	return Bind(expr);
 }
 
-BindResult SelectBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
+BindResult SelectBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	// what a subquery sends here stays an expression of the subquery where it is bound at depth 0
 	BinderValueScope<bool> subquery_scope(binds_for_subquery, binds_for_subquery || depth > 0);
-	return BaseSelectBinder::BindExpression(expr_ptr, depth, root_expression);
+	return BaseSelectBinder::BindExpression(expr, depth, root_expression);
 }
 
-bool SelectBinder::ReadsValueFunctionOfOwnAlias(ColumnRefExpression &colref) {
+bool SelectBinder::ReadsValueFunctionOfOwnAlias(const ColumnRefExpression &colref) {
 	auto entry = node.bind_state.alias_map.find(colref.GetColumnName());
 	if (colref.IsQualified() || entry == node.bind_state.alias_map.end()) {
 		return false;

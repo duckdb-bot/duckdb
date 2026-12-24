@@ -17,19 +17,18 @@ class SelectBinder : public BaseSelectBinder {
 public:
 	SelectBinder(Binder &binder, ClientContext &context, BoundSelectNode &node);
 
-	bool TryResolveAliasReference(ColumnRefExpression &colref, idx_t depth, bool root_expression, BindResult &result,
-	                              unique_ptr<ParsedExpression> &expr_ptr) override;
+	bool TryResolveAliasReference(const ColumnRefExpression &colref, idx_t depth, bool root_expression,
+	                              BindResult &result) override;
 	//! Binds the expression of a select item again, after the select list
-	unique_ptr<Expression> BindSelectItem(idx_t item_index, unique_ptr<ParsedExpression> &expr);
+	unique_ptr<Expression> BindSelectItem(idx_t item_index, const ParsedExpression &expr);
 
 protected:
 	void ThrowIfUnnestInLambda(const ColumnBinding &column_binding) override;
-	BindResult BindUnnest(FunctionExpression &function, idx_t depth, bool root_expression) override;
-	BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth,
-	                          bool root_expression = false) override;
+	BindResult BindUnnest(const FunctionExpression &function, idx_t depth, bool root_expression) override;
+	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false) override;
 
 	//! Whether the name is a SQL value function in a select item that has this name as its alias
-	bool ReadsValueFunctionOfOwnAlias(ColumnRefExpression &colref);
+	bool ReadsValueFunctionOfOwnAlias(const ColumnRefExpression &colref);
 
 protected:
 	idx_t unnest_level = 0;

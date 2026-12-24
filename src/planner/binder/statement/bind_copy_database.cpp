@@ -33,6 +33,11 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 	catalog_entry_vector_t catalog_entries;
 	catalog_entries = PhysicalExport::GetNaiveExportOrder(context, from_database);
 	VerifyExportedTables(context, catalog_entries);
+	// create every entry after the entries it depends on, as EXPORT DATABASE writes them
+	auto dependency_manager = from_database.GetDependencyManager();
+	if (dependency_manager) {
+		dependency_manager->ReorderEntries(catalog_entries, context);
+	}
 
 	auto info = make_uniq<CopyDatabaseInfo>(target_database_name);
 	auto &target_catalog = Catalog::GetCatalog(context, target_database_name);
@@ -58,8 +63,8 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 					vector<LogicalType> types;
 					vector<Identifier> names;
 					BindView(context, *view_info.query, from_database.GetName(),
-					         create_info->GetQualifiedName().SchemaPath(), nullptr, view_info.aliases, types, names,
-					         storage_manager);
+					         create_info->GetQualifiedName().SchemaPath(), nullptr, DependencyDependentFlags(),
+					         view_info.aliases, types, names, storage_manager);
 				}
 			} else if (create_info->type == CatalogType::INDEX_ENTRY) {
 				auto &index_info = create_info->Cast<CreateIndexInfo>();

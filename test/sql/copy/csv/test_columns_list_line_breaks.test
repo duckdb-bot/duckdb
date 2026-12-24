@@ -1,0 +1,296 @@
+# name: test/sql/copy/csv/test_columns_list_line_breaks.test
+# description: Every file of a list is read with its own line breaks when the columns are given
+# group: [csv]
+
+# the same rows with each of the three line breaks, with and without a header
+foreach name,new_line n,'\n' rn,'\r\n' r,'\r'
+
+statement ok
+COPY (SELECT replace('a,b|1,x|2,y|', '|', E{new_line})::BLOB) TO '{TEST_DIR}/header_{name}_1.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT replace('a,b|3,z|4,w|', '|', E{new_line})::BLOB) TO '{TEST_DIR}/header_{name}_2.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT replace('1,x|2,y|', '|', E{new_line})::BLOB) TO '{TEST_DIR}/rows_{name}_1.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT replace('3,z|4,w|', '|', E{new_line})::BLOB) TO '{TEST_DIR}/rows_{name}_2.csv' (FORMAT BLOB);
+
+endloop
+
+foreach first n rn r
+
+foreach second n rn r
+
+foreach file header rows
+
+query IT
+FROM read_csv(['{TEST_DIR}/{file}_{first}_1.csv', '{TEST_DIR}/{file}_{second}_2.csv'],
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'})
+ORDER BY a;
+----
+1	x
+2	y
+3	z
+4	w
+
+query IT
+FROM read_csv(['{TEST_DIR}/{file}_{first}_1.csv', '{TEST_DIR}/{file}_{second}_2.csv'],
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, header = ('{file}' = 'header'), ignore_errors = true)
+ORDER BY a;
+----
+1	x
+2	y
+3	z
+4	w
+
+endloop
+
+endloop
+
+endloop
+
+# a file with a single row
+foreach name,new_line n,'\n' rn,'\r\n' r,'\r'
+
+statement ok
+COPY (SELECT replace('5,v|', '|', E{new_line})::BLOB) TO '{TEST_DIR}/one_row_{name}.csv' (FORMAT BLOB);
+
+foreach first n rn r
+
+query IT
+FROM read_csv(['{TEST_DIR}/rows_{first}_1.csv', '{TEST_DIR}/one_row_{name}.csv'],
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'})
+ORDER BY a;
+----
+1	x
+2	y
+5	v
+
+endloop
+
+endloop
+
+# comment lines and empty lines in front of the rows
+foreach name,new_line n,'\n' rn,'\r\n' r,'\r'
+
+statement ok
+COPY (SELECT replace('# c|# c|a,b|5,v|', '|', E{new_line})::BLOB) TO '{TEST_DIR}/comments_{name}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT replace('||5,v|', '|', E{new_line})::BLOB) TO '{TEST_DIR}/empty_lines_{name}.csv' (FORMAT BLOB);
+
+foreach first n rn r
+
+query IT
+FROM read_csv(['{TEST_DIR}/header_{first}_1.csv', '{TEST_DIR}/comments_{name}.csv'],
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, comment = '#', maximum_sample_files = 1)
+ORDER BY a;
+----
+1	x
+2	y
+5	v
+
+query IT
+FROM read_csv(['{TEST_DIR}/rows_{first}_1.csv', '{TEST_DIR}/empty_lines_{name}.csv'],
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'})
+ORDER BY a;
+----
+1	x
+2	y
+5	v
+
+endloop
+
+endloop
+
+# the first file has no line break at all
+statement ok
+COPY (SELECT 'a,b'::BLOB) TO '{TEST_DIR}/only_header.csv' (FORMAT BLOB);
+
+query IT
+FROM read_csv(['{TEST_DIR}/only_header.csv', '{TEST_DIR}/header_rn_2.csv'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'})
+ORDER BY a;
+----
+3	z
+4	w
+
+# a line break inside quotes is not the one of the file, also when it is the one of the first file
+foreach name,new_line,other n,'\n','\r' rn,'\r\n','\n' r,'\r','\n'
+
+statement ok
+COPY (SELECT replace(E'6,''u\n\ru''|7,t|', '|', E{new_line})::BLOB) TO '{TEST_DIR}/quoted_{name}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT replace(replace('6,u\x5C~\x5C|v|7,t|', '~', E{other}), '|', E{new_line})::BLOB)
+TO '{TEST_DIR}/escaped_{name}.csv' (FORMAT BLOB);
+
+foreach first n rn r
+
+query IT
+SELECT a, replace(replace(b, chr(10), '<n>'), chr(13), '<r>')
+FROM read_csv(['{TEST_DIR}/rows_{first}_1.csv', '{TEST_DIR}/quoted_{name}.csv'],
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, quote = '''', maximum_sample_files = 1)
+ORDER BY a;
+----
+1	x
+2	y
+6	u<n><r>u
+7	t
+
+# neither is an escaped line break
+query IT
+SELECT a, replace(b, E{other} || E{new_line}, '|')
+FROM read_csv(['{TEST_DIR}/rows_{first}_1.csv', '{TEST_DIR}/escaped_{name}.csv'],
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, quote = '"', escape = '\', escape_mode = 'anywhere',
+	maximum_sample_files = 1)
+ORDER BY a;
+----
+1	x
+2	y
+6	u|v
+7	t
+
+endloop
+
+endloop
+
+# with null_at_line_end a line break inside quotes ends the row when it is the one of the file, any other one is data
+foreach name,new_line,other n,'\n','\r' rn,'\r\n','\n' r,'\r','\n'
+
+statement ok
+COPY (SELECT replace(replace('6,"u|7,"~t"|', '~', E{other}), '|', E{new_line})::BLOB)
+TO '{TEST_DIR}/open_quote_{name}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT replace(replace('6,"~u"|7,t|', '~', E{other}), '|', E{new_line})::BLOB)
+TO '{TEST_DIR}/other_line_break_{name}.csv' (FORMAT BLOB);
+
+query IT
+SELECT a, replace(b, E{other}, '~')
+FROM read_csv(['{TEST_DIR}/rows_{name}_1.csv', '{TEST_DIR}/open_quote_{name}.csv'],
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, quote = '"', unterminated_quote = 'null_at_line_end',
+	maximum_sample_files = 1)
+ORDER BY a;
+----
+1	x
+2	y
+6	NULL
+7	~t
+
+query IT
+SELECT a, replace(b, E{other}, '~')
+FROM read_csv(['{TEST_DIR}/rows_{name}_1.csv', '{TEST_DIR}/other_line_break_{name}.csv'],
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, quote = '"', unterminated_quote = 'null_at_line_end',
+	maximum_sample_files = 1)
+ORDER BY a;
+----
+1	x
+2	y
+6	~u
+7	t
+
+foreach first n rn r
+
+query IT
+FROM read_csv(['{TEST_DIR}/rows_{first}_1.csv', '{TEST_DIR}/rows_{name}_2.csv'],
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, quote = '"', unterminated_quote = 'null_at_line_end')
+ORDER BY a;
+----
+1	x
+2	y
+3	z
+4	w
+
+endloop
+
+endloop
+
+# a byte order mark in front of a quoted value
+statement ok
+COPY (SELECT '\xEF\xBB\xBF"6\x0A",u\x0D\x0A7,t\x0D\x0A'::BLOB) TO '{TEST_DIR}/byte_order_mark.csv' (FORMAT BLOB);
+
+foreach first n rn r
+
+query IT
+FROM read_csv(['{TEST_DIR}/rows_{first}_1.csv', '{TEST_DIR}/byte_order_mark.csv'],
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, quote = '"', maximum_sample_files = 1)
+ORDER BY a;
+----
+1	x
+2	y
+6	u
+7	t
+
+endloop
+
+# a file that mixes line breaks is an error, its rows do not go missing
+statement ok
+COPY (SELECT E'a,b\n3,z\r\n4,w\r\n'::BLOB) TO '{TEST_DIR}/mixed.csv' (FORMAT BLOB);
+
+foreach first n rn r
+
+statement error
+FROM read_csv(['{TEST_DIR}/header_{first}_1.csv', '{TEST_DIR}/mixed.csv'],
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, maximum_sample_files = 1);
+----
+reached an invalid state
+
+endloop
+
+# the line break of a file counts as detected and not as set by the user
+statement ok
+COPY (SELECT E'a,b\r\n3,z\r\nbad,w\r\n'::BLOB) TO '{TEST_DIR}/bad_value.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv(['{TEST_DIR}/header_n_1.csv', '{TEST_DIR}/bad_value.csv'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'});
+----
+new_line = \r\n (Auto-Detected)
+
+# a title that does not end in the first buffer, the rows are read with the line breaks of the first file
+statement ok
+COPY (SELECT E't\r\n1,x\r\n2,y\r\n'::BLOB) TO '{TEST_DIR}/short_title.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'a longer title\r\n3,z\r\n4,w\r\n'::BLOB) TO '{TEST_DIR}/long_title.csv' (FORMAT BLOB);
+
+query IT
+FROM read_csv(['{TEST_DIR}/short_title.csv', '{TEST_DIR}/long_title.csv'],
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, skip = 1,
+	buffer_size = 12, max_line_size = 12, maximum_sample_files = 1)
+ORDER BY a;
+----
+1	x
+2	y
+3	z
+4	w
+
+# compressed files and small buffers, the first one ends between the carriage return and the line feed of the header
+statement ok
+CREATE TABLE long AS
+SELECT replace('aaaaa,bbbbb|' || string_agg(i || ',v' || i || '|', '' ORDER BY i), '|', E'\r\n')::BLOB AS content
+FROM range(3, 3000) t(i);
+
+statement ok
+COPY long TO '{TEST_DIR}/long.csv' (FORMAT BLOB);
+
+statement ok
+COPY long TO '{TEST_DIR}/long.csv.gz' (FORMAT BLOB, COMPRESSION 'gzip');
+
+foreach file long.csv long.csv.gz
+
+query III
+SELECT count(*), sum(a), max(b)
+FROM read_csv(['{TEST_DIR}/header_n_1.csv', '{TEST_DIR}/{file}'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'});
+----
+2999	4498500	y
+
+query III
+SELECT count(*), sum(a), max(b)
+FROM read_csv(['{TEST_DIR}/header_n_1.csv', '{TEST_DIR}/{file}'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'},
+	buffer_size = 12, max_line_size = 12, maximum_sample_files = 1);
+----
+2999	4498500	y
+
+endloop

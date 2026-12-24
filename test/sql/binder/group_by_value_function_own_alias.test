@@ -114,16 +114,21 @@ SELECT current_user AS current_user, count(*) AS c FROM t GROUP BY 1, current_us
 ----
 aliases cannot be used as part of an expression in the GROUP BY
 
-# also when that expression equals the item, in front of the position of the item or behind it
 statement error
-SELECT current_user || 'x' AS current_user FROM t GROUP BY current_user || 'x', 1
+SELECT current_user || 'x' AS current_user FROM t GROUP BY current_user || 'x'
 ----
 aliases cannot be used as part of an expression in the GROUP BY
 
-statement error
+# an expression that equals the item is the same group as the item, in front of its position or behind it
+query I
+SELECT current_user || 'x' AS current_user FROM t GROUP BY current_user || 'x', 1
+----
+duckdbx
+
+query I
 SELECT current_user || 'x' AS current_user FROM t GROUP BY 1, current_user || 'x'
 ----
-aliases cannot be used as part of an expression in the GROUP BY
+duckdbx
 
 # the alias of another item is not read, before or behind the item or twice in the list
 statement error

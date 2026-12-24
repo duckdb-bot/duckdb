@@ -33,8 +33,8 @@ public:
 	DUCKDB_API static bool IsSQLType(LogicalTypeId id);
 	//! Whether the complete type can be written as a SQL type expression
 	DUCKDB_API static bool CanRepresent(const LogicalType &type);
-	//! Whether the type contains a STRUCT with an empty member name, which has no SQL type spelling
-	DUCKDB_API static bool HasEmptyStructMemberName(const LogicalType &type);
+	//! Whether the type contains a STRUCT or UNION with an empty member name
+	DUCKDB_API static bool HasEmptyMemberName(const LogicalType &type);
 	//! Whether FromLogicalType leaves out an empty STRUCT member name of the type, which only a type alias spells
 	DUCKDB_API static bool OmitsStructMemberName(const LogicalType &type);
 

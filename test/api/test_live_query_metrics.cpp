@@ -117,7 +117,7 @@ TEST_CASE("Test a statement that fails before it is planned replaces the profile
 	Connection reader(db);
 	REQUIRE_NO_FAIL(con.Query("PRAGMA enable_profiling = 'json'"));
 	REQUIRE_NO_FAIL(con.Query("PRAGMA profiling_output = '" + path + "'"));
-	REQUIRE_NO_FAIL(con.Query("SELECT count(DISTINCT range) AS previous_query FROM range(1000000)"));
+	REQUIRE_NO_FAIL(con.Query("SELECT count(DISTINCT md5(range::VARCHAR)) AS previous_query FROM range(100000)"));
 	auto memory_before = LiveMetric(con, MetricSystemTotalMemoryAllocated::Name);
 	REQUIRE(memory_before > 0);
 

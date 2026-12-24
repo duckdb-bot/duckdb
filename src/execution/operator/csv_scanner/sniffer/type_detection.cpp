@@ -467,14 +467,17 @@ void CSVSniffer::DetectTypes() {
 		auto candidate = candidate_cc->UpgradeToStringValueScanner();
 		SetUserDefinedDateTimeFormat(*candidate->state_machine);
 		// Parse chunk and read csv with info-candidate
-		auto &data_chunk = candidate->ParseChunk().ToChunk();
+		auto &parse_result = candidate->ParseChunk();
+		auto &data_chunk = parse_result.ToChunk();
+		// A first line that is dropped for its size is in the place of the header, so the first row is no header
+		const bool can_have_header = !parse_result.starts_with_long_line;
 		if (candidate->error_handler->AnyErrors() && !candidate->error_handler->HasError(MAXIMUM_LINE_SIZE) &&
 		    !candidate->state_machine->options.ignore_errors.GetValue()) {
 			continue;
 		}
 		idx_t start_idx_detection = 0;
 		idx_t chunk_size = data_chunk.size();
-		if (chunk_size > 1 &&
+		if (chunk_size > 1 && can_have_header &&
 		    (!options.dialect_options.header.IsSetByUser() ||
 		     (options.dialect_options.header.IsSetByUser() && options.dialect_options.header.GetValue()))) {
 			// This means we have more than one row, hence we can use the first row to detect if we have a header
@@ -517,6 +520,8 @@ void CSVSniffer::DetectTypes() {
 			}
 			if (chunk_size > 0) {
 				single_row_file = chunk_size == 1;
+			}
+			if (chunk_size > 0 && can_have_header) {
 				for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {
 					auto &cur_vector = data_chunk.data[col_idx];
 					auto vector_data = FlatVector::GetData<string_t>(cur_vector);

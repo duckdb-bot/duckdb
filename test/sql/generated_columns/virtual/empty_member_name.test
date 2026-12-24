@@ -1,0 +1,131 @@
+# name: test/sql/generated_columns/virtual/empty_member_name.test
+# description: A generated column whose type has an empty STRUCT member name is refused when the table is created
+# group: [virtual]
+
+statement ok
+CREATE TABLE src (i INTEGER);
+
+statement ok
+INSERT INTO src VALUES (1), (2);
+
+# the expression works in a query
+query I
+SELECT {'': i} FROM src ORDER BY i;
+----
+{'': 1}
+{'': 2}
+
+statement error
+CREATE TABLE gm (i INTEGER, g AS ({'': i}));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type STRUCT\("" INTEGER\) has an empty STRUCT member name.*
+
+statement error
+CREATE TABLE gm (i INTEGER, g GENERATED ALWAYS AS ({'': i}) VIRTUAL);
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type STRUCT\("" INTEGER\) has an empty STRUCT member name.*
+
+# a constant, a mix of names, and nested types
+statement error
+CREATE TABLE gm (i INTEGER, g AS ({'': 42}));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type STRUCT\("" INTEGER\) has an empty STRUCT member name.*
+
+statement error
+CREATE TABLE gm (i INTEGER, g AS ({'': i, 'a': 'x'}));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type STRUCT\("" INTEGER, a VARCHAR\) has an empty STRUCT member name.*
+
+statement error
+CREATE TABLE gm (i INTEGER, g AS ([{'': i}]));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type STRUCT\("" INTEGER\)\[\] has an empty STRUCT member name.*
+
+statement error
+CREATE TABLE gm (i INTEGER, g AS ({'a': {'': i}}));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type STRUCT\(a STRUCT\("" INTEGER\)\) has an empty STRUCT member name.*
+
+statement error
+CREATE TABLE gm (i INTEGER, g AS (MAP {i: {'': i}}));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type MAP\(INTEGER, STRUCT\("" INTEGER\)\) has an empty STRUCT member name.*
+
+# through another generated column
+statement error
+CREATE TABLE gm (i INTEGER, g AS (i + 1), h AS ({'': g}));
+----
+<REGEX>:Binder Error: Failed to bind generated column "h" because its type STRUCT\("" INTEGER\) has an empty STRUCT member name.*
+
+statement error
+CREATE TEMP TABLE gm (i INTEGER, g AS ({'': i}));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type STRUCT\("" INTEGER\) has an empty STRUCT member name.*
+
+# no table was created
+query I
+SELECT count(*) FROM duckdb_tables() WHERE table_name = 'gm';
+----
+0
+
+# a generated column of another type still uses the member, and named members and tuples are generated as before
+statement ok
+CREATE TEMP TABLE gm (
+	i INTEGER,
+	member AS (struct_extract({'': i}, '')),
+	text AS (CAST({'': i} AS VARCHAR)),
+	named AS ({'a': i}),
+	tuple AS ((i, i))
+);
+
+statement ok
+INSERT INTO gm SELECT i FROM src;
+
+query IIIII
+SELECT * FROM gm ORDER BY i;
+----
+1	1	{'': 1}	{'a': 1}	(1, 1)
+2	2	{'': 2}	{'a': 2}	(2, 2)
+
+query IIII
+SELECT typeof(member), typeof(text), typeof(named), typeof(tuple) FROM gm LIMIT 1;
+----
+INTEGER	VARCHAR	STRUCT(a INTEGER)	TUPLE(INTEGER, INTEGER)
+
+# a tuple, a union, an array and a map key that hold the struct
+statement error
+CREATE TABLE nested (i INTEGER, g AS ((i, {'': i})));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type TUPLE\(INTEGER, STRUCT\("" INTEGER\)\) has an empty STRUCT member name.*
+
+statement error
+CREATE TABLE nested (i INTEGER, g AS (union_value(u := {'': i})));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type UNION\(u STRUCT\("" INTEGER\)\) has an empty STRUCT member name.*
+
+statement error
+CREATE TABLE nested (i INTEGER, g AS (array_value({'': i})));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type STRUCT\("" INTEGER\)\[1\] has an empty STRUCT member name.*
+
+statement error
+CREATE TABLE nested (i INTEGER, g AS (MAP {{'': i}: i}));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type MAP\(STRUCT\("" INTEGER\), INTEGER\) has an empty STRUCT member name.*
+
+# the definition is bound before the table is looked up, so IF NOT EXISTS fails too and OR REPLACE keeps the old table
+statement error
+CREATE TABLE IF NOT EXISTS src (i INTEGER, g AS ({'': i}));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type STRUCT\("" INTEGER\) has an empty STRUCT member name.*
+
+statement error
+CREATE OR REPLACE TABLE src (i INTEGER, g AS ({'': i}));
+----
+<REGEX>:Binder Error: Failed to bind generated column "g" because its type STRUCT\("" INTEGER\) has an empty STRUCT member name.*
+
+query I
+SELECT i FROM src ORDER BY i;
+----
+1
+2

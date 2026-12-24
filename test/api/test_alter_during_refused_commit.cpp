@@ -247,7 +247,7 @@ TEST_CASE("A table takes writes again after a stale alteration is rolled back", 
 	// without an index, the writes to the old version conflict as well
 	REQUIRE_THAT(ErrorOf(committer, "INSERT INTO t VALUES (-1, -1)"), Catch::Contains(ALTERED_BY_OTHER));
 	REQUIRE_THAT(ErrorOf(committer, "UPDATE t SET v = v + 1"), Catch::Contains(ALTERED_BY_OTHER));
-	REQUIRE_THAT(ErrorOf(committer, "DELETE FROM t"), Catch::Contains("another transaction has altered this table"));
+	REQUIRE_THAT(ErrorOf(committer, "DELETE FROM t"), Catch::Contains(ALTERED_BY_OTHER));
 	REQUIRE_THAT(ErrorOf(committer, "CREATE INDEX tk ON t(k)"), Catch::Contains("has been altered"));
 	state.CheckRows({1}, {5});
 

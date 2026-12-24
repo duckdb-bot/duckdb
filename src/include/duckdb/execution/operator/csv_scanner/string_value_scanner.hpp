@@ -352,10 +352,14 @@ public:
 	}
 	//! Whether the file ended inside an open quote, also one the embedded quote toggle opened with its last byte
 	inline bool FileEndsInsideQuotes() const {
-		// an escape that is the last byte of the file was read inside quotes as well
-		return states.IsQuotedCurrent() || states.IsState(CSVState::ESCAPE) ||
-		       states.IsState(CSVState::ESCAPE_NO_FIELD) ||
-		       (embedded_quote_fields && states.IsState(CSVState::FIELD_QUOTE));
+		return EndsInsideQuotes(states);
+	}
+	//! Whether bytes that end in these states end inside an open quote
+	inline bool EndsInsideQuotes(const CSVStates &last_states) const {
+		// an escape that is the last byte was read inside quotes as well
+		return last_states.IsQuotedCurrent() || last_states.IsState(CSVState::ESCAPE) ||
+		       last_states.IsState(CSVState::ESCAPE_NO_FIELD) ||
+		       (embedded_quote_fields && last_states.IsState(CSVState::FIELD_QUOTE));
 	}
 	//! Reads the field a record end inside an open quote left in progress as NULL
 	void AddUnterminatedQuoteNull();
@@ -464,6 +468,8 @@ struct ValidRowInfo {
 	idx_t end_buffer_idx;
 	idx_t end_pos;
 	bool last_state_quote = false;
+	//! Whether the search found no row end although one was expected, a sign that it started in the wrong state
+	bool dead_end = false;
 };
 //! Our dialect scanner basically goes over the CSV and actually parses the values to a DuckDB vector of string_t
 class StringValueScanner : public BaseScanner {
@@ -560,12 +566,14 @@ private:
 	//! How the bytes before the start read on, false when that is not known
 	bool BytesBeforeStart(CSVBufferEnd &before_start) const;
 	//! From a given initial state, it skips until we reach the until_state, through a broken row when the initial
-	//! state is exact
+	//! state is exact. A search that does not reach it writes the states it ends in to last_states
 	bool SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator, bool &quoted,
-	                    bool exact = false) const;
+	                    bool exact = false, optional_ptr<CSVStates> last_states = nullptr) const;
 	//! If the current row we found is valid
 	bool IsRowValid(CSVIterator &current_iterator) const;
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false) const;
+	//! Whether the start lies in a comment, judged by the line before it and the searches from the other states
+	bool StartsInComment(const CSVBufferEnd &before_start, bool unquoted_dead_end) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 
 	StringValueResult result;

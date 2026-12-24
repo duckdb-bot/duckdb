@@ -1,0 +1,33 @@
+# name: test/sql/export/export_temp_and_system_database.test
+# description: EXPORT DATABASE refuses the temporary and the system catalog
+# group: [export]
+
+statement ok
+CREATE TEMP TABLE tt AS SELECT 42 AS i
+
+statement error
+EXPORT DATABASE temp TO '{TEST_DIR}/export_named_temp'
+----
+Cannot export the temporary catalog
+
+statement error
+EXPORT DATABASE system TO '{TEST_DIR}/export_named_system'
+----
+Cannot export the system catalog
+
+# nothing is written
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/export_named_temp/*')
+----
+0
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/export_named_system/*')
+----
+0
+
+# a database that does not exist has its own error
+statement error
+EXPORT DATABASE nosuch TO '{TEST_DIR}/export_named_nosuch'
+----
+Catalog "nosuch" does not exist

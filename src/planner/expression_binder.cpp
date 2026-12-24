@@ -5,6 +5,7 @@
 #include "duckdb/parser/expression/list.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -97,7 +98,9 @@ BindResult ExpressionBinder::BindExpression(const ParsedExpression &expr, idx_t 
 		auto &function = expr.Cast<FunctionExpression>();
 		if (IsUnnestFunction(function.FunctionName())) {
 			// special case, not in catalog
-			return BindUnnest(function, depth, root_expression);
+			unique_ptr<FunctionExpression> qualified;
+			ColumnQualifier(binder, lambda_bindings).QualifyFunction(function, qualified);
+			return BindUnnest(qualified ? *qualified : function, depth, root_expression);
 		}
 		if (function.FunctionName() == MATCH_RECOGNIZE_RUNNING_MARKER ||
 		    function.FunctionName() == MATCH_RECOGNIZE_FINAL_MARKER) {

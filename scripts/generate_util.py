@@ -276,6 +276,26 @@ def generate_subclass_equals(entry):
     if class_name == 'FunctionExpression':
         # a call inlined from the catalog binds differently from the same call in the query
         lines.extend(['\tif (catalog_owned != other_p.catalog_owned) {', '\t\treturn false;', '\t}'])
+    if class_name == 'TypeExpression':
+        # the alias of a child that is a type names a member of a STRUCT or a UNION, and is read as it is spelled.
+        # The alias of a constant is the label of a parameter, as the collation of a VARCHAR, which can be left out
+        lines.extend(
+            [
+                '\tfor (idx_t i = 0; i < children.size(); i++) {',
+                '\t\tif (children[i]->GetExpressionClass() != ExpressionClass::TYPE) {',
+                '\t\t\tcontinue;',
+                '\t\t}',
+                '\t\tauto &name = children[i]->GetAlias();',
+                '\t\tauto &other_name = other_p.children[i]->GetAlias();',
+                '\t\tif (name.IsSet() != other_name.IsSet()) {',
+                '\t\t\treturn false;',
+                '\t\t}',
+                '\t\tif (name.IsSet() && name.GetIdentifierName() != other_name.GetIdentifierName()) {',
+                '\t\t\treturn false;',
+                '\t\t}',
+                '\t}',
+            ]
+        )
     lines.append('\treturn true;')
     lines.append('}')
     return lines
@@ -514,6 +534,17 @@ def generate_subclass_hash(entry):
     extra = []
     for member in hashable:
         extra.extend(generate_member_hash(member))
+    if class_name == 'TypeExpression':
+        # the names of the members, which Equals compares
+        extra.extend(
+            [
+                '\tfor (auto &child : children) {',
+                '\t\tif (child->GetExpressionClass() == ExpressionClass::TYPE) {',
+                '\t\t\thash = CombineHash(hash, child->GetAlias().Hash());',
+                '\t\t}',
+                '\t}',
+            ]
+        )
 
     if not extra:
         return []

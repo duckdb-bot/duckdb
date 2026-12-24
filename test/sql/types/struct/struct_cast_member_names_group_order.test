@@ -1,0 +1,173 @@
+# name: test/sql/types/struct/struct_cast_member_names_group_order.test
+# description: Casts to STRUCT or UNION types that differ in their member names are separate group and order keys
+# group: [struct]
+
+statement ok
+CREATE TABLE st (id INTEGER, s STRUCT(a INTEGER, b INTEGER));
+
+statement ok
+INSERT INTO st VALUES (1, {'a': 1, 'b': 2}), (2, {'a': 1, 'b': 1}), (3, {'a': 3, 'b': 2});
+
+# two casts as group keys
+query TTI
+SELECT CAST(s AS STRUCT(a INT)) AS x, CAST(s AS STRUCT(b INT)) AS y, count(*) AS n FROM st
+GROUP BY CAST(s AS STRUCT(a INT)), CAST(s AS STRUCT(b INT)) ORDER BY ALL;
+----
+{'a': 1}	{'b': 1}	1
+{'a': 1}	{'b': 2}	1
+{'a': 3}	{'b': 2}	1
+
+query I
+SELECT count(*) FROM (SELECT 1 FROM st GROUP BY ROLLUP (CAST(s AS STRUCT(a INT)), CAST(s AS STRUCT(b INT))));
+----
+6
+
+query I
+SELECT count(*) FROM (SELECT 1 FROM st GROUP BY CUBE (CAST(s AS STRUCT(a INT)), CAST(s AS STRUCT(b INT))));
+----
+8
+
+# ORDER BY and DISTINCT ON read their own cast, not the one of the select list
+query IT
+SELECT id, CAST(s AS STRUCT(a INT)) AS x FROM st ORDER BY CAST(s AS STRUCT(b INT)), id;
+----
+2	{'a': 1}
+1	{'a': 1}
+3	{'a': 3}
+
+query IT
+SELECT DISTINCT ON (CAST(s AS STRUCT(b INT))) id, CAST(s AS STRUCT(a INT)) AS x FROM st
+ORDER BY CAST(s AS STRUCT(b INT)), id;
+----
+2	{'a': 1}
+1	{'a': 1}
+
+# a cast in the select list or in HAVING is not the group key of another cast
+statement error
+SELECT CAST(s AS STRUCT(b INT)) AS y, count(*) AS n FROM st GROUP BY CAST(s AS STRUCT(a INT));
+----
+<REGEX>:Binder Error:.*column "s" must appear in the GROUP BY clause.*
+
+statement error
+SELECT CAST(s AS STRUCT(a INT)) AS x, count(*) AS n FROM st GROUP BY CAST(s AS STRUCT(a INT))
+HAVING CAST(s AS STRUCT(b INT)) = {'b': 1};
+----
+<REGEX>:Binder Error:.*column "s" must appear in the GROUP BY clause.*
+
+# the same cast is the group key, however the member name and its type are written
+query TI
+SELECT CAST(s AS STRUCT("a" INT)) AS x, count(*) AS n FROM st GROUP BY CAST(s AS STRUCT(a INTEGER)) ORDER BY ALL;
+----
+{'a': 1}	2
+{'a': 3}	1
+
+query TI
+SELECT CAST(s AS STRUCT(a INT)) AS x, count(*) AS n FROM st GROUP BY CAST(s AS STRUCT(a INT))
+HAVING CAST(s AS STRUCT(a INT)) = {'a': 3};
+----
+{'a': 3}	1
+
+# UNION member names and names below a list, an array, a map and a struct
+query TTI
+SELECT union_tag(CAST(id AS UNION(a INT))) AS tag_x, union_tag(CAST(id AS UNION(b INT))) AS tag_y, count(*) AS n
+FROM st GROUP BY CAST(id AS UNION(a INT)), CAST(id AS UNION(b INT)) ORDER BY ALL;
+----
+a	b	1
+a	b	1
+a	b	1
+
+query TTI
+SELECT CAST([s] AS STRUCT(a INT)[]) AS x, CAST([s] AS STRUCT(b INT)[]) AS y, count(*) AS n FROM st
+GROUP BY CAST([s] AS STRUCT(a INT)[]), CAST([s] AS STRUCT(b INT)[]) ORDER BY ALL;
+----
+[{'a': 1}]	[{'b': 1}]	1
+[{'a': 1}]	[{'b': 2}]	1
+[{'a': 3}]	[{'b': 2}]	1
+
+query TTI
+SELECT CAST([s] AS STRUCT(a INT)[1]) AS x, CAST([s] AS STRUCT(b INT)[1]) AS y, count(*) AS n FROM st
+GROUP BY CAST([s] AS STRUCT(a INT)[1]), CAST([s] AS STRUCT(b INT)[1]) ORDER BY ALL;
+----
+[{'a': 1}]	[{'b': 1}]	1
+[{'a': 1}]	[{'b': 2}]	1
+[{'a': 3}]	[{'b': 2}]	1
+
+query TTI
+SELECT CAST(MAP {'k': s} AS MAP(VARCHAR, STRUCT(a INT))) AS x, CAST(MAP {'k': s} AS MAP(VARCHAR, STRUCT(b INT))) AS y,
+count(*) AS n FROM st
+GROUP BY CAST(MAP {'k': s} AS MAP(VARCHAR, STRUCT(a INT))), CAST(MAP {'k': s} AS MAP(VARCHAR, STRUCT(b INT)))
+ORDER BY ALL;
+----
+{k={'a': 1}}	{k={'b': 1}}	1
+{k={'a': 1}}	{k={'b': 2}}	1
+{k={'a': 3}}	{k={'b': 2}}	1
+
+query TTI
+SELECT CAST({'s': s} AS STRUCT(s STRUCT(a INT))) AS x, CAST({'s': s} AS STRUCT(s STRUCT(b INT))) AS y, count(*) AS n
+FROM st GROUP BY CAST({'s': s} AS STRUCT(s STRUCT(a INT))), CAST({'s': s} AS STRUCT(s STRUCT(b INT))) ORDER BY ALL;
+----
+{'s': {'a': 1}}	{'s': {'b': 1}}	1
+{'s': {'a': 1}}	{'s': {'b': 2}}	1
+{'s': {'a': 3}}	{'s': {'b': 2}}	1
+
+# TRY_CAST and the :: form
+query TTI
+SELECT TRY_CAST(s AS STRUCT(a INT)) AS x, s::STRUCT(b INT) AS y, count(*) AS n FROM st
+GROUP BY TRY_CAST(s AS STRUCT(a INT)), TRY_CAST(s AS STRUCT(b INT)), s::STRUCT(a INT), s::STRUCT(b INT) ORDER BY ALL;
+----
+{'a': 1}	{'b': 1}	1
+{'a': 1}	{'b': 2}	1
+{'a': 3}	{'b': 2}	1
+
+# a view keeps both group keys
+statement ok
+CREATE VIEW w AS SELECT CAST(s AS STRUCT(a INT)) AS x, CAST(s AS STRUCT(b INT)) AS y, count(*) AS n FROM st
+GROUP BY CAST(s AS STRUCT(a INT)), CAST(s AS STRUCT(b INT));
+
+query TTI
+SELECT * FROM w ORDER BY ALL;
+----
+{'a': 1}	{'b': 1}	1
+{'a': 1}	{'b': 2}	1
+{'a': 3}	{'b': 2}	1
+
+# generated columns as group keys
+statement ok
+CREATE TABLE g (id INTEGER, s STRUCT(a INTEGER, b INTEGER), x AS (CAST(s AS STRUCT(a INT))),
+y AS (CAST(s AS STRUCT(b INT))));
+
+statement ok
+INSERT INTO g SELECT id, s FROM st;
+
+query TTI
+SELECT x, y, count(*) AS n FROM g GROUP BY x, y ORDER BY ALL;
+----
+{'a': 1}	{'b': 1}	1
+{'a': 1}	{'b': 2}	1
+{'a': 3}	{'b': 2}	1
+
+# a member name that is spelled in another case names another cast
+statement error
+SELECT CAST(s AS STRUCT(a INT)) AS x, count(*) AS n FROM st GROUP BY CAST(s AS STRUCT("A" INT));
+----
+<REGEX>:Binder Error:.*column "s" must appear in the GROUP BY clause.*
+
+statement ok
+CREATE VIEW w_case AS SELECT count(*) AS n FROM st GROUP BY CAST(s AS STRUCT(a INT)), CAST(s AS STRUCT("A" INT));
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE view_name = 'w_case' AND sql LIKE '%STRUCT(a INTEGER)), CAST(%';
+----
+1
+
+# the label of a parameter that is no member, as the collation of a VARCHAR, can be left out
+statement ok
+CREATE TABLE c (s VARCHAR COLLATE nocase, g AS (s));
+
+statement ok
+INSERT INTO c (s) VALUES ('a'), ('a');
+
+query TI
+SELECT CAST(s AS VARCHAR('nocase')), count(*) FROM c GROUP BY g;
+----
+a	2

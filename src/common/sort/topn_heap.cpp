@@ -1,4 +1,6 @@
 #include "duckdb/common/sorting/topn_heap.hpp"
+#include "duckdb/execution/execution_context.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -373,7 +375,8 @@ void TopNHeap::AddSmallHeap(DataChunk &input, const Vector &sort_keys_vec) {
 
 	bool any_added = false;
 	auto sort_key_values = FlatVector::GetData<string_t>(sort_keys_vec);
-	for (idx_t r = 0; r < input.size(); r++) {
+	const auto row_count = input.size();
+	for (idx_t r = 0; r < row_count; r++) {
 		auto &sort_key = sort_key_values[r];
 		if (!EntryShouldBeAdded(sort_key)) {
 			continue;
@@ -392,6 +395,7 @@ void TopNHeap::AddSmallHeap(DataChunk &input, const Vector &sort_keys_vec) {
 
 	// for all matching entries we need to copy over the corresponding payload values
 	idx_t match_count = 0;
+	const auto base_index = heap_data.size();
 	for (auto &entry : heap) {
 		if (entry.index < BASE_INDEX) {
 			continue;
@@ -401,7 +405,7 @@ void TopNHeap::AddSmallHeap(DataChunk &input, const Vector &sort_keys_vec) {
 		entry.sort_key = sort_key_heap.AddBlob(entry.sort_key);
 		// to finalize the addition of this entry we need to move over the payload data
 		matching_sel.set_index(match_count, entry.index - BASE_INDEX);
-		entry.index = heap_data.size() + match_count;
+		entry.index = base_index + match_count;
 		match_count++;
 	}
 
@@ -413,7 +417,8 @@ void TopNHeap::AddLargeHeap(DataChunk &input, const Vector &sort_keys_vec) {
 	auto sort_key_values = FlatVector::GetData<string_t>(sort_keys_vec);
 	idx_t base_index = heap_data.size();
 	idx_t match_count = 0;
-	for (idx_t r = 0; r < input.size(); r++) {
+	const auto row_count = input.size();
+	for (idx_t r = 0; r < row_count; r++) {
 		auto &sort_key = sort_key_values[r];
 		if (!EntryShouldBeAdded(sort_key)) {
 			continue;

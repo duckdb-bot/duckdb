@@ -1,0 +1,129 @@
+# name: test/sql/constraints/check/check_value_functions.test
+# description: Value functions without parentheses in CHECK constraints
+# group: [check]
+
+statement ok
+CREATE TABLE c (v VARCHAR DEFAULT current_user CHECK (v = current_user), w VARCHAR CHECK (w <> session_user))
+
+statement ok
+INSERT INTO c (w) VALUES ('someone')
+
+statement error
+INSERT INTO c VALUES ('nobody', 'someone')
+----
+CHECK constraint failed
+
+statement error
+INSERT INTO c (w) VALUES ('duckdb')
+----
+CHECK constraint failed
+
+# the constraint is stored with the call of the function, so that what reads it finds columns only
+query II
+SELECT constraint_text, constraint_column_names FROM duckdb_constraints() WHERE table_name = 'c' ORDER BY ALL
+----
+CHECK((v = current_user()))	[v]
+CHECK((w != session_user()))	[w]
+
+# a column of the table with the name of a value function is the column
+statement ok
+CREATE TABLE cc ("current_user" VARCHAR, v VARCHAR CHECK (v = current_user))
+
+statement ok
+INSERT INTO cc VALUES ('a', 'a')
+
+statement error
+INSERT INTO cc VALUES ('a', 'duckdb')
+----
+CHECK constraint failed
+
+# a qualified name is no value function, and a name that is neither has the error of a missing column
+statement error
+CREATE TABLE cq (v VARCHAR CHECK (v = cq.current_user))
+----
+Table does not contain column "current_user" referenced in check constraint
+
+statement error
+CREATE TABLE cq (v VARCHAR CHECK (v = current_user.name))
+----
+Table does not contain column "current_user" referenced in check constraint
+
+statement error
+CREATE TABLE cq (v VARCHAR CHECK (v = nosuchname))
+----
+Table does not contain column "nosuchname" referenced in check constraint
+
+# the receiver of a dot call is no plain name, there the function needs its parentheses
+statement error
+CREATE TABLE cd (v VARCHAR CHECK (current_user.lower() = v))
+----
+Table does not contain column "current_user" referenced in check constraint
+
+# a lambda keeps a parameter with the name of a value function, rolled back as list functions are in core_functions
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE cl (i INTEGER CHECK (list_transform([1], lambda current_user: 1) = [1]))
+
+statement ok
+INSERT INTO cl VALUES (1)
+
+statement ok
+ROLLBACK
+
+# the table name in front of a column still works next to a value function
+statement ok
+CREATE TABLE cq (v VARCHAR CHECK (cq.v <> current_user))
+
+statement error
+INSERT INTO cq VALUES ('duckdb')
+----
+CHECK constraint failed
+
+# an argument that a macro drops is never bound, it is stored as the call too and the catalog functions keep working
+statement ok
+CREATE MACRO discard(x) AS true
+
+statement ok
+CREATE TABLE cm (v VARCHAR CHECK (discard(current_user)))
+
+statement ok
+INSERT INTO cm VALUES ('a')
+
+query II
+SELECT constraint_text, constraint_column_names FROM duckdb_constraints() WHERE table_name = 'cm'
+----
+CHECK("discard"(current_user()))	[]
+
+# the operand and the alternatives of a simple CASE take a value function too
+statement ok
+CREATE TABLE cs (v VARCHAR CHECK (CASE current_user WHEN v THEN false WHEN 'x' THEN false ELSE true END),
+w VARCHAR CHECK (CASE w WHEN session_user THEN false WHEN 'y' THEN false ELSE true END))
+
+statement ok
+INSERT INTO cs VALUES ('a', 'b')
+
+statement error
+INSERT INTO cs VALUES ('duckdb', 'b')
+----
+CHECK constraint failed
+
+statement error
+INSERT INTO cs VALUES ('a', 'duckdb')
+----
+CHECK constraint failed
+
+# an aggregate over a value function has the error of the aggregate
+statement error
+CREATE TABLE ca (v VARCHAR CHECK (max(current_user) > v))
+----
+aggregate functions are not allowed in check constraints
+
+require json
+
+# the JSON arrow is parsed as a lambda, so the function needs its parentheses under it
+statement error
+CREATE TABLE cj (j JSON CHECK ((j -> current_user) IS NOT NULL))
+----
+Table does not contain column "current_user" referenced in check constraint

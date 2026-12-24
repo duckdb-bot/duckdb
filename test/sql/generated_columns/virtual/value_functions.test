@@ -1,0 +1,65 @@
+# name: test/sql/generated_columns/virtual/value_functions.test
+# description: Value functions without parentheses in generated columns
+# group: [virtual]
+
+statement ok
+CREATE TABLE g (v VARCHAR, u AS (current_user), w VARCHAR AS (v || session_user), b AS (v = current_user))
+
+statement ok
+INSERT INTO g VALUES ('x'), ('duckdb')
+
+query IIII
+SELECT v, u, w, b FROM g ORDER BY v
+----
+duckdb	duckdb	duckdbduckdb	true
+x	duckdb	xduckdb	false
+
+query II
+SELECT t.u, t.w FROM g AS t WHERE t.b
+----
+duckdb	duckdbduckdb
+
+# the expression is stored with the call of the function, as every name in it is read as a column later
+query II
+SELECT column_name, column_default FROM duckdb_columns() WHERE table_name = 'g' AND column_name <> 'v' ORDER BY column_index
+----
+u	CAST(current_user() AS VARCHAR)
+w	CAST((v || session_user()) AS VARCHAR)
+b	CAST((v = current_user()) AS BOOLEAN)
+
+# a column added later with the name of the function does not change the generated column
+statement ok
+ALTER TABLE g ADD COLUMN "session_user" VARCHAR DEFAULT 'later'
+
+query II
+SELECT v, w FROM g ORDER BY v
+----
+duckdb	duckdbduckdb
+x	xduckdb
+
+statement ok
+ALTER TABLE g RENAME COLUMN v TO r
+
+query II
+SELECT r, w FROM g ORDER BY r
+----
+duckdb	duckdbduckdb
+x	xduckdb
+
+# a column of the table with the name of a value function is the column
+statement ok
+CREATE TABLE gc ("current_user" VARCHAR, u AS (current_user))
+
+statement ok
+INSERT INTO gc VALUES ('me')
+
+query I
+SELECT u FROM gc
+----
+me
+
+# a name that is neither a column nor a value function
+statement error
+CREATE TABLE gn (v VARCHAR, n AS (v = nosuchname))
+----
+Column "nosuchname" referenced by generated column does not exist

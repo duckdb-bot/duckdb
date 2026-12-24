@@ -95,7 +95,7 @@ string CreateIndexInfo::ToString() const {
 			}
 			result += SQLIdentifier(opt.first);
 			if (!opt.second.IsNull()) {
-				result += " = " + opt.second.ToSQLString();
+				result += " = " + RenderOptionValue(opt.second);
 			}
 			i++;
 		}

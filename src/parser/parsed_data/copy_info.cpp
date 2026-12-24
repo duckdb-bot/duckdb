@@ -100,11 +100,11 @@ string CopyInfo::CopyOptionsToString() const {
 			// just providing the name already sets it to true
 			stringified.push_back(option);
 		} else if (values.size() == 1) {
-			stringified.push_back(option + values[0].ToSQLString());
+			stringified.push_back(option + RenderOptionValue(values[0]));
 		} else {
 			vector<string> sub_values;
 			for (auto &val : values) {
-				sub_values.push_back(val.ToSQLString());
+				sub_values.push_back(RenderOptionValue(val));
 			}
 			stringified.push_back(option + "( " + StringUtil::Join(sub_values, ", ") + " )");
 		}

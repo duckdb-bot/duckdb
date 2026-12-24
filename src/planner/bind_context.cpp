@@ -307,8 +307,9 @@ ErrorData BindContext::TableNotFoundError(const BindingAlias &alias) const {
 	auto main_alias = GetCandidateAlias(alias, alias);
 	string candidate_str =
 	    StringUtil::CandidatesMessage(StringUtil::TopNJaroWinkler(candidates, main_alias), "Candidate tables");
-	return ErrorData(ExceptionType::BINDER,
-	                 StringUtil::Format("Referenced table \"%s\" not found!%s", main_alias, candidate_str));
+	return ErrorData(
+	    BinderException(Exception::InitializeExtraInfo("TABLE_NOT_FOUND", QueryLocation()),
+	                    StringUtil::Format("Referenced table \"%s\" not found!%s", main_alias, candidate_str)));
 }
 
 static bool ValidateLookupAlias(const BindingAlias &alias, ErrorData &out_error) {

@@ -56,22 +56,20 @@ ConstantBinder::ConstantBinder(Binder &binder, ClientContext &context, string cl
     : ExpressionBinder(binder, context), clause(std::move(clause)) {
 }
 
-BindResult ConstantBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
-	auto &expr = *expr_ptr;
+BindResult ConstantBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {
 		auto &colref = expr.Cast<ColumnRefExpression>();
 		if (!colref.IsQualified()) {
 			auto value_function = GetSQLValueFunction(colref.GetColumnName());
 			if (value_function) {
-				expr_ptr = std::move(value_function);
-				return BindExpression(expr_ptr, depth, root_expression);
+				return BindExpression(*value_function, depth, root_expression);
 			}
 			// a parameter of an enclosing lambda is no column, unless the name comes from the argument of a macro
 			if (macro_argument_names.find(colref.GetColumnName()) == macro_argument_names.end()) {
 				auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, colref.GetColumnName());
 				if (lambda_ref) {
-					return BindExpression(lambda_ref, depth, root_expression);
+					return BindExpression(*lambda_ref, depth, root_expression);
 				}
 			}
 		}
@@ -86,12 +84,12 @@ BindResult ConstantBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr
 	case ExpressionClass::WINDOW:
 		return BindUnsupportedExpression(expr, depth, clause + " cannot contain window functions!");
 	default:
-		return ExpressionBinder::BindExpression(expr_ptr, depth);
+		return ExpressionBinder::BindExpression(expr, depth);
 	}
 }
 
-BindResult ConstantBinder::BindMacro(FunctionExpression &function, ScalarMacroCatalogEntry &macro, idx_t depth,
-                                     unique_ptr<ParsedExpression> &expr) {
+BindResult ConstantBinder::BindMacro(const FunctionExpression &function, ScalarMacroCatalogEntry &macro, idx_t depth,
+                                     optional_ptr<const WindowExpression> window) {
 	// the names of the enclosing macro calls come back when this call has been bound
 	struct EnclosingNames {
 		explicit EnclosingNames(identifier_set_t &names_p) : names(names_p), enclosing(names_p) {
@@ -114,7 +112,7 @@ BindResult ConstantBinder::BindMacro(FunctionExpression &function, ScalarMacroCa
 			}
 		}
 	}
-	return ExpressionBinder::BindMacro(function, macro, depth, expr);
+	return ExpressionBinder::BindMacro(function, macro, depth, window);
 }
 
 string ConstantBinder::UnsupportedAggregateMessage() {

@@ -21,9 +21,9 @@ public:
 	string clause;
 
 protected:
-	BindResult BindExpression(unique_ptr<ParsedExpression> &expr, idx_t depth, bool root_expression = false) override;
-	BindResult BindMacro(FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
-	                     unique_ptr<ParsedExpression> &expr_ptr) override;
+	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false) override;
+	BindResult BindMacro(const FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
+	                     optional_ptr<const WindowExpression> window) override;
 
 	string UnsupportedAggregateMessage() override;
 

@@ -1,0 +1,80 @@
+# name: test/sql/storage/bc/test_empty_entry_names_v2_0.test
+# description: A database of v2.0.1 with a catalog entry of the empty name is refused, and the error says what to do
+# group: [bc]
+
+# The databases are written with a vector size of 2048.
+require vector_size 2048
+
+# The files were written by DuckDB v2.0.1, which takes a string literal as a name. Each has a table keep and one
+# entry of the empty name, the first a sequence (CREATE SEQUENCE '') and the second a table (ALTER TABLE r RENAME
+# TO ''). The third has that ALTER in its write-ahead log only
+
+unzip data/storage/empty_name_sequence_v2_0_1.db.gz {TEST_DIR}/empty_name_sequence_v2_0_1.db
+
+unzip data/storage/empty_name_table_v2_0_1.db.gz {TEST_DIR}/empty_name_table_v2_0_1.db
+
+unzip data/storage/empty_name_wal_v2_0_1.db.gz {TEST_DIR}/empty_name_wal_v2_0_1.db
+
+unzip data/storage/empty_name_wal_v2_0_1.db.wal.gz {TEST_DIR}/empty_name_wal_v2_0_1.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/empty_name_sequence_v2_0_1.db' AS old (READ_ONLY)
+----
+Empty Sequence name not supported
+
+statement error
+ATTACH '{TEST_DIR}/empty_name_sequence_v2_0_1.db' AS old (READ_ONLY)
+----
+The database holds this entry from an older version of DuckDB
+
+statement error
+ATTACH '{TEST_DIR}/empty_name_sequence_v2_0_1.db' AS old (READ_ONLY)
+----
+Open it with that version and rename the entry, or copy the other tables into a new database there
+
+statement error
+ATTACH '{TEST_DIR}/empty_name_table_v2_0_1.db' AS old (READ_ONLY)
+----
+Empty Table name not supported
+
+statement error
+ATTACH '{TEST_DIR}/empty_name_table_v2_0_1.db' AS old (READ_ONLY)
+----
+The database holds this entry from an older version of DuckDB
+
+statement error
+ATTACH '{TEST_DIR}/empty_name_table_v2_0_1.db' AS old (READ_ONLY)
+----
+Open it with that version and rename the entry, or copy the other tables into a new database there
+
+# the same for an entry that is renamed in the write-ahead log
+statement error
+ATTACH '{TEST_DIR}/empty_name_wal_v2_0_1.db' AS old
+----
+Empty Table name not supported
+
+statement error
+ATTACH '{TEST_DIR}/empty_name_wal_v2_0_1.db' AS old
+----
+The database holds this entry from an older version of DuckDB
+
+statement error
+ATTACH '{TEST_DIR}/empty_name_wal_v2_0_1.db' AS old
+----
+Open it with that version and rename the entry, or copy the other tables into a new database there
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'old'
+----
+0
+
+# a new entry of the empty name is refused as before, without that advice
+statement error
+CREATE SEQUENCE ""
+----
+Empty Sequence name not supported
+
+statement error
+CREATE SEQUENCE ""
+----
+<!REGEX>:[\s\S]*older version of DuckDB[\s\S]*

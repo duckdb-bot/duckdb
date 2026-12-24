@@ -1,0 +1,37 @@
+# name: test/sql/export/parquet/export_parquet_partitioned.test
+# description: A Parquet export with PARTITION_BY writes the partition columns into its files and can be imported
+# group: [parquet]
+
+require parquet
+
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+CREATE TABLE source.numbers AS SELECT range AS i, range % 2 AS p, 'v' || range AS s FROM range(4);
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_parquet_partitioned' (FORMAT parquet, PARTITION_BY (p));
+
+query III
+SELECT * FROM read_parquet('{TEST_DIR}/export_parquet_partitioned/numbers.parquet/p=1/*.parquet', hive_partitioning = false) ORDER BY ALL;
+----
+1	1	v1
+3	1	v3
+
+statement ok
+ATTACH ':memory:' AS target;
+
+statement ok
+USE target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_parquet_partitioned';
+
+query III
+SELECT * FROM target.numbers ORDER BY ALL;
+----
+0	0	v0
+1	1	v1
+2	0	v2
+3	1	v3

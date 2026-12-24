@@ -1,0 +1,103 @@
+# name: test/sql/export/import_expanding_statements.test
+# description: IMPORT DATABASE of a schema with statements that run as several statements
+# group: [export]
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/import_expanding_statements'
+
+statement ok
+COPY (
+	SELECT unnest([
+		'CREATE TABLE t (a VARCHAR);',
+		'INSERT INTO t VALUES (''x''), (''y'');',
+		'ALTER TABLE t ADD COLUMN b DOUBLE DEFAULT random();',
+		'ALTER TABLE t ADD COLUMN c INTEGER NOT NULL DEFAULT 42;',
+		'CREATE TABLE p AS PIVOT t ON a USING sum(c) GROUP BY c;'
+	])
+) TO '{TEST_DIR}/import_expanding_statements/schema.sql' (FORMAT csv, HEADER false, QUOTE '')
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/import_expanding_statements'
+
+query IIII
+SELECT a, b BETWEEN 0 AND 1, c, count(*) OVER () FROM t ORDER BY a
+----
+x	true	42	2
+y	true	42	2
+
+query III
+FROM p
+----
+42	42	42
+
+query II
+SELECT column_name, column_default FROM duckdb_columns() WHERE table_name = 't' ORDER BY column_index
+----
+a	NULL
+b	random()
+c	42
+
+# a statement that fails rolls back the whole import
+statement ok
+COPY (
+	SELECT unnest([
+		'CREATE TABLE u (a INTEGER);',
+		'INSERT INTO u VALUES (1);',
+		'ALTER TABLE u ADD COLUMN b INTEGER DEFAULT CAST(''x'' || random() AS INTEGER);'
+	])
+) TO '{TEST_DIR}/import_expanding_statements/schema.sql' (FORMAT csv, HEADER false, QUOTE '')
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/import_expanding_statements'
+----
+Conversion Error
+
+statement error
+FROM u
+----
+does not exist
+
+# the statements of the file run in the transaction of the user
+statement ok
+COPY (
+	SELECT unnest([
+		'CREATE TABLE u (a INTEGER);',
+		'INSERT INTO u VALUES (1);',
+		'ALTER TABLE u ADD COLUMN b INTEGER DEFAULT missing_function();'
+	])
+) TO '{TEST_DIR}/import_expanding_statements/schema.sql' (FORMAT csv, HEADER false, QUOTE '')
+
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO t (a) VALUES ('z')
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/import_expanding_statements'
+----
+missing_function
+
+statement error
+SELECT 42
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM t
+----
+2
+
+statement error
+FROM u
+----
+does not exist
+
+statement ok
+RESET default_transaction_invalidation_policy

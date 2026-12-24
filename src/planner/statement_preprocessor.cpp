@@ -31,7 +31,19 @@ vector<unique_ptr<SQLStatement>> StatementPreprocessor::TryReparsePragma(unique_
 		const auto query_to_reparse = bound_info->function.query(context, parameters);
 		Parser parser(context);
 		parser.ParseQuery(query_to_reparse);
-		return std::move(parser.statements);
+		vector<unique_ptr<SQLStatement>> result;
+		for (auto &parsed : parser.statements) {
+			if (parsed->type != StatementType::MULTI_STATEMENT) {
+				result.push_back(std::move(parsed));
+				continue;
+			}
+			// this statement runs as several statements itself
+			auto expanded = ExpandStatement(std::move(parsed));
+			for (auto &part : expanded.statements) {
+				result.push_back(std::move(part));
+			}
+		}
+		return result;
 	}
 	vector<unique_ptr<SQLStatement>> res;
 	res.push_back(std::move(statement));

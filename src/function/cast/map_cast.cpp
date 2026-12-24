@@ -26,7 +26,7 @@ static bool MapToVarcharCast(Vector &source, Vector &result, idx_t count, CastPa
 	FlatVector::SetSize(varchar_map, count);
 
 	// since map's physical type is a list, the ListCast can be utilized
-	ListCast::ListToListCast(source, varchar_map, count, parameters);
+	const bool all_converted = ListCast::ListToListCast(source, varchar_map, count, parameters);
 
 	varchar_map.Flatten();
 	auto &validity = FlatVector::ValidityMutable(varchar_map);
@@ -51,6 +51,8 @@ static bool MapToVarcharCast(Vector &source, Vector &result, idx_t count, CastPa
 
 	auto &key_vec = MapVector::GetKeys(source);
 	auto &value_vec = MapVector::GetValues(source);
+	auto source_maps = source.Values<list_entry_t>();
+	auto source_keys = key_vec.Validity();
 
 	auto key_is_nested = key_vec.GetType().IsNested();
 	auto value_is_nested = value_vec.GetType().IsNested();
@@ -82,6 +84,7 @@ static bool MapToVarcharCast(Vector &source, Vector &result, idx_t count, CastPa
 			value_needs_quotes = make_unsafe_uniq_array_uninitialized<bool>(list.length);
 			needs_quotes_length = list.length;
 		}
+		bool key_failed = false;
 		for (idx_t list_idx = 0; list_idx < list.length; list_idx++) {
 			if (list_idx > 0) {
 				string_length += SEP_LENGTH;
@@ -94,6 +97,10 @@ static bool MapToVarcharCast(Vector &source, Vector &result, idx_t count, CastPa
 				continue;
 			}
 			if (!key_validity.RowIsValid(idx)) {
+				if (source_keys.IsValid(source_maps[i].GetValue().offset + list_idx)) {
+					key_failed = true;
+					break;
+				}
 				// throw InternalException("Error in map: key validity invalid?!");
 				string_length += INVALID_LENGTH;
 				continue;
@@ -105,6 +112,11 @@ static bool MapToVarcharCast(Vector &source, Vector &result, idx_t count, CastPa
 			} else {
 				string_length += NULL_LENGTH;
 			}
+		}
+		if (key_failed) {
+			// a map with a key that failed to cast becomes NULL, as in a cast to another map
+			result_data.WriteNull();
+			continue;
 		}
 		auto &result_str = result_data.WriteEmptyString(string_length);
 		auto dataptr = result_str.GetDataWriteable();
@@ -145,7 +157,7 @@ static bool MapToVarcharCast(Vector &source, Vector &result, idx_t count, CastPa
 	if (constant) {
 		result.SetVectorType(VectorType::CONSTANT_VECTOR);
 	}
-	return true;
+	return all_converted;
 }
 
 static bool MapToMapCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {

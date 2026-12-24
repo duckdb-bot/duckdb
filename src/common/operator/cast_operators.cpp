@@ -1424,14 +1424,6 @@ template <>
 duckdb::string_t CastFromTimestampNS::Operation(duckdb::timestamp_ns_t input, StringHeap &heap) {
 	return StringCast::Operation<timestamp_ns_t>(input, heap);
 }
-template <>
-duckdb::string_t CastFromTimestampMS::Operation(duckdb::timestamp_ms_t input, StringHeap &heap) {
-	return StringCast::Operation<timestamp_t>(Cast::Operation<timestamp_ms_t, timestamp_t>(input), heap);
-}
-template <>
-duckdb::string_t CastFromTimestampSec::Operation(duckdb::timestamp_sec_t input, StringHeap &heap) {
-	return StringCast::Operation<timestamp_t>(Cast::Operation<timestamp_sec_t, timestamp_t>(input), heap);
-}
 
 template <>
 timestamp_ms_t Cast::Operation(timestamp_t input) {

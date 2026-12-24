@@ -86,8 +86,12 @@ string ConvertToString::Operation(timestamp_ns_t input) {
 }
 template <>
 string ConvertToString::Operation(timestamp_ms_t input) {
-	StringHeap heap;
-	return CastFromTimestampMS::Operation(input, heap).GetString();
+	timestamp_t timestamp;
+	if (!TryCast::Operation(input, timestamp)) {
+		// outside of the range of TIMESTAMP
+		return StandardStringCast(input.value);
+	}
+	return StandardStringCast(timestamp);
 }
 template <>
 string ConvertToString::Operation(timestamp_tz_t input) {

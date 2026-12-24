@@ -101,7 +101,7 @@ struct ArgMinMaxState {
 //! value is typed - exported with the return type and the second argument type of the bound function respectively.
 template <OrderType ORDER, class B>
 struct ArgMinMaxVectorState : ArgMinMaxState<string_t, B> {
-	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateSortKey<StateReturnType, ORDER>>,
+	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateSortKey<StateReturnType, ORDER, true>>,
 	                                                     OptionalStateType<StateTypedValue<B, StateInputType<1>>>>>;
 };
 
@@ -109,7 +109,7 @@ struct ArgMinMaxVectorState : ArgMinMaxState<string_t, B> {
 //! sort keys.
 template <OrderType ORDER>
 struct ArgMinMaxSortKeyState : ArgMinMaxState<string_t, string_t> {
-	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateSortKey<StateReturnType, ORDER>>,
+	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateSortKey<StateReturnType, ORDER, true>>,
 	                                                     OptionalStateType<StateSortKey<StateInputType<1>, ORDER>>>>;
 };
 
@@ -345,7 +345,7 @@ struct VectorArgMinMaxBase : ArgMinMaxBase<COMPARATOR> {
 		// slice with a selection vector and generate sort keys
 		SelectionVector sel(assign_sel, assign_count);
 		Vector sliced_input(arg, sel, assign_count);
-		CreateSortKeyHelpers::CreateSortKey(sliced_input, modifiers, sort_key);
+		CreateSortKeyHelpers::CreateValueKey(sliced_input, modifiers, sort_key);
 		auto sort_key_data = FlatVector::GetData<string_t>(sort_key);
 
 		// now assign sort keys
@@ -425,8 +425,6 @@ AggregateFunction GetGenericArgMinMaxFunction(const ArgMinMaxNullHandling null_h
 	function.SetStatisticsCallback(AggregateFunction::PropagateInputValueStats);
 	function.GetProperties().SetProperty(BoundAggregateExpression::NON_NULL_SELECTOR_DOMAIN_PROPERTY,
 	                                     Value::BOOLEAN(true));
-	function.GetProperties().SetProperty(BoundAggregateExpression::ARG_STORED_AS_SORT_KEY_PROPERTY,
-	                                     Value::BOOLEAN(true));
 	return function;
 }
 
@@ -444,8 +442,6 @@ AggregateFunction GetVectorArgMinMaxFunctionInternal(const LogicalType &by_type,
 	AggregateFunction::WireStructStateType<STATE>(function);
 	function.SetStatisticsCallback(AggregateFunction::PropagateInputValueStats);
 	function.GetProperties().SetProperty(BoundAggregateExpression::NON_NULL_SELECTOR_DOMAIN_PROPERTY,
-	                                     Value::BOOLEAN(true));
-	function.GetProperties().SetProperty(BoundAggregateExpression::ARG_STORED_AS_SORT_KEY_PROPERTY,
 	                                     Value::BOOLEAN(true));
 	return function;
 #else
@@ -806,18 +802,11 @@ void ArgMinMaxNUpdate(Vector inputs[], AggregateInputData &aggr_input, idx_t inp
 //------------------------------------------------------------------------------
 // Bind
 //------------------------------------------------------------------------------
-template <class VAL_TYPE>
-void SetArgStorageProperty(BoundAggregateFunction &function) {
-	function.GetProperties().SetProperty(BoundAggregateExpression::ARG_STORED_AS_SORT_KEY_PROPERTY,
-	                                     Value::BOOLEAN(std::is_same<VAL_TYPE, MinMaxFallbackValue>::value));
-}
-
 template <class VAL_TYPE, class ARG_TYPE, class COMPARATOR>
 void SpecializeArgMinMaxNFunction(BoundAggregateFunction &function) {
 	using STATE = ArgMinMaxNState<VAL_TYPE, ARG_TYPE, COMPARATOR>;
 	using OP = MinMaxNOperation;
 
-	SetArgStorageProperty<VAL_TYPE>(function);
 	function.SetStateSizeCallback(AggregateFunction::StateSize<STATE>);
 	function.SetStateInitCallback(AggregateFunction::StateInitialize<STATE, OP, AggregateDestructorType::LEGACY>);
 	function.SetStateCombineCallback(AggregateFunction::StateCombine<STATE, OP>);
@@ -891,7 +880,7 @@ void SpecializeArgMinMaxNFunction(PhysicalType val_type, PhysicalType arg_type, 
 		break;
 #endif
 	default:
-		SpecializeArgMinMaxNFunction<MinMaxFallbackValue, COMPARATOR>(arg_type, function);
+		SpecializeArgMinMaxNFunction<MinMaxStoredValue, COMPARATOR>(arg_type, function);
 		break;
 	}
 }
@@ -901,7 +890,6 @@ void SpecializeArgMinMaxNullNFunction(BoundAggregateFunction &function) {
 	using STATE = ArgMinMaxNState<VAL_TYPE, ARG_TYPE, COMPARATOR>;
 	using OP = MinMaxNOperation;
 
-	SetArgStorageProperty<VAL_TYPE>(function);
 	function.SetStateSizeCallback(AggregateFunction::StateSize<STATE>);
 	function.SetStateInitCallback(AggregateFunction::StateInitialize<STATE, OP, AggregateDestructorType::LEGACY>);
 	function.SetStateCombineCallback(AggregateFunction::StateCombine<STATE, OP>);
@@ -955,7 +943,7 @@ void SpecializeArgMinMaxNullNFunction(PhysicalType val_type, PhysicalType arg_ty
 	switch (val_type) {
 #if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
 	case PhysicalType::VARCHAR:
-		SpecializeArgMinMaxNullNFunction<MinMaxFallbackValue, NULLS_LAST, COMPARATOR>(arg_type, function);
+		SpecializeArgMinMaxNullNFunction<MinMaxStoredValue, NULLS_LAST, COMPARATOR>(arg_type, function);
 		break;
 	// Width-erase fixed-size payloads (4/8/16B) to avoid 2D template bloat
 	case PhysicalType::INT32:
@@ -978,7 +966,7 @@ void SpecializeArgMinMaxNullNFunction(PhysicalType val_type, PhysicalType arg_ty
 		break;
 #endif
 	default:
-		SpecializeArgMinMaxNullNFunction<MinMaxFallbackValue, NULLS_LAST, COMPARATOR>(arg_type, function);
+		SpecializeArgMinMaxNullNFunction<MinMaxStoredValue, NULLS_LAST, COMPARATOR>(arg_type, function);
 		break;
 	}
 }

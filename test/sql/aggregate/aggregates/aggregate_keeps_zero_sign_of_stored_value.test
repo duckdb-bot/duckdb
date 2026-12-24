@@ -1,0 +1,219 @@
+# name: test/sql/aggregate/aggregates/aggregate_keeps_zero_sign_of_stored_value.test
+# description: Aggregates that return one of their input values keep the sign of a zero and of a NaN in it
+# group: [aggregates]
+
+statement ok
+CREATE TABLE t (g INTEGER, i INTEGER, f FLOAT, d DOUBLE);
+
+statement ok
+INSERT INTO t VALUES
+	(1, 1, -0.0::FLOAT, -0.0::DOUBLE), (1, 2, 1.5, 1.5), (2, 1, 0.0, 0.0), (2, 2, -0.0::FLOAT, -0.0::DOUBLE);
+
+# arg_min and arg_max over a FLOAT, and over a DOUBLE with a FLOAT key
+query ITTT
+SELECT g, arg_min(f, i)::VARCHAR, arg_max(f, -i)::VARCHAR, arg_min(d, i::FLOAT)::VARCHAR FROM t GROUP BY g ORDER BY g;
+----
+1	-0.0	-0.0	-0.0
+2	0.0	0.0	0.0
+
+query ITT
+SELECT g, arg_max(f, i)::VARCHAR, arg_min(f, -i)::VARCHAR FROM t GROUP BY g ORDER BY g;
+----
+1	1.5	1.5
+2	-0.0	-0.0
+
+# over nested values
+query ITTTT
+SELECT
+	g,
+	arg_min([d], i)::VARCHAR,
+	arg_min({'a': f}, i)::VARCHAR,
+	arg_max(map([1], [d]), -i)::VARCHAR,
+	arg_min([d]::DOUBLE[1], i)::VARCHAR
+FROM t
+GROUP BY g
+ORDER BY g;
+----
+1	[-0.0]	{'a': -0.0}	{1=-0.0}	[-0.0]
+2	[0.0]	{'a': 0.0}	{1=0.0}	[0.0]
+
+# the variants that return NULL values, and the variants with a count
+query ITTTTT
+SELECT
+	g,
+	arg_min_null(f, i)::VARCHAR,
+	arg_max_null(f, -i)::VARCHAR,
+	arg_min(f, i, 2)::VARCHAR,
+	arg_min([d], i, 2)::VARCHAR,
+	arg_max({'a': d}, -i, 1)::VARCHAR
+FROM t
+GROUP BY g
+ORDER BY g;
+----
+1	-0.0	-0.0	[-0.0, 1.5]	[[-0.0], [1.5]]	[{'a': -0.0}]
+2	0.0	0.0	[0.0, -0.0]	[[0.0], [-0.0]]	[{'a': 0.0}]
+
+# first and last with an ORDER BY, which are planned as arg_min and arg_max
+query ITTTT
+SELECT
+	g,
+	first(f ORDER BY i)::VARCHAR,
+	last(f ORDER BY i DESC)::VARCHAR,
+	first([d] ORDER BY i)::VARCHAR,
+	last({'a': d} ORDER BY i DESC)::VARCHAR
+FROM t
+GROUP BY g
+ORDER BY g;
+----
+1	-0.0	-0.0	[-0.0]	{'a': -0.0}
+2	0.0	0.0	[0.0]	{'a': 0.0}
+
+# first, last and any_value over nested values
+query TTTTT
+SELECT
+	first([d])::VARCHAR,
+	any_value({'a': d})::VARCHAR,
+	last([f])::VARCHAR,
+	first(map([1], [d]))::VARCHAR,
+	arbitrary([d]::DOUBLE[1])::VARCHAR
+FROM t
+WHERE g = 1 AND i = 1;
+----
+[-0.0]	{'a': -0.0}	[-0.0]	{1=-0.0}	[-0.0]
+
+# NULL elements beside the zero, and a group that holds both zeros
+query TTT
+SELECT
+	first([d, NULL])::VARCHAR,
+	arg_min({'a': f, 'b': NULL::INTEGER}, i)::VARCHAR,
+	any_value([[d], NULL])::VARCHAR
+FROM t
+WHERE g = 1 AND i = 1;
+----
+[-0.0, NULL]	{'a': -0.0, 'b': NULL}	[[-0.0], NULL]
+
+query TTTT
+SELECT first([d])::VARCHAR, last([d])::VARCHAR, first({'a': f})::VARCHAR, last({'a': f})::VARCHAR FROM t WHERE g = 2;
+----
+[0.0]	[-0.0]	{'a': 0.0}	{'a': -0.0}
+
+# the sign of a NaN
+query TTTT
+SELECT arg_min(f, i)::VARCHAR, first([d])::VARCHAR, arg_min([f], i)::VARCHAR, first(f ORDER BY i)::VARCHAR
+FROM (SELECT '-nan'::FLOAT AS f, '-nan'::DOUBLE AS d, 1 AS i);
+----
+-nan	[-nan]	[-nan]	-nan
+
+query TT
+SELECT arg_min(f, i)::VARCHAR, first([d])::VARCHAR FROM (SELECT 'nan'::FLOAT AS f, 'nan'::DOUBLE AS d, 1 AS i);
+----
+nan	[nan]
+
+# every other value comes back as it was stored, through keys in both directions
+statement ok
+CREATE TABLE edges AS
+SELECT row_number() OVER () AS g, v::DOUBLE AS d, v::FLOAT AS f
+FROM (
+	VALUES ('inf'), ('-inf'), ('nan'), ('-nan'), ('0.0'), ('-0.0'), ('3.4e38'), ('-3.4e38'), ('1e-45'), ('-1e-45')
+) t(v);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE a = t AND b = t AND c = lt AND e = lt AND h = t)
+FROM (
+	SELECT
+		g,
+		first(d)::VARCHAR AS t,
+		'[' || first(d)::VARCHAR || ']' AS lt,
+		arg_min(d, g::FLOAT)::VARCHAR AS a,
+		arg_max(d, g::FLOAT)::VARCHAR AS b,
+		arg_min([d], g)::VARCHAR AS c,
+		arg_max([d], g)::VARCHAR AS e,
+		any_value({'a': d}).a::VARCHAR AS h
+	FROM edges
+	GROUP BY g
+);
+----
+10	10
+
+query II
+SELECT count(*), count(*) FILTER (WHERE a = t AND b = t AND c = t)
+FROM (
+	SELECT g, first(f)::VARCHAR AS t, arg_min(f, g)::VARCHAR AS a, arg_max(f, g)::VARCHAR AS b, last([f])[1]::VARCHAR AS c
+	FROM edges
+	GROUP BY g
+);
+----
+10	10
+
+# UNION and VARIANT values
+query TT
+SELECT first(union_value(a := d))::VARCHAR, arg_min(d::VARIANT, i)::VARCHAR FROM t WHERE g = 1 AND i = 1;
+----
+-0.0	-0.0
+
+# the columns of a DISTINCT ON that are no key
+query ITTT
+SELECT g, f::VARCHAR, d::VARCHAR, s::VARCHAR
+FROM (SELECT DISTINCT ON (g) g, f, d, {'a': d} AS s FROM t ORDER BY g, i)
+ORDER BY g;
+----
+1	-0.0	-0.0	{'a': -0.0}
+2	0.0	0.0	{'a': 0.0}
+
+# a scalar subquery that is planned as first
+query T
+SELECT (SELECT [y] FROM (SELECT d AS y FROM t WHERE g = 1 AND i = 1))::VARCHAR;
+----
+[-0.0]
+
+# an aggregate over a window
+query IIT
+SELECT g, i, arg_min(f, i) OVER (PARTITION BY g)::VARCHAR FROM t ORDER BY g, i;
+----
+1	1	-0.0
+1	2	-0.0
+2	1	0.0
+2	2	0.0
+
+# a state that is exported and read again
+query ITTT
+SELECT g, finalize(s1)::VARCHAR, finalize(s2)::VARCHAR, finalize(s3)::VARCHAR
+FROM (
+	SELECT
+		g,
+		first([d]) EXPORT_STATE AS s1,
+		arg_min(f, i) EXPORT_STATE AS s2,
+		arg_min({'a': d}, i, 2) EXPORT_STATE AS s3
+	FROM t
+	GROUP BY g
+)
+ORDER BY g;
+----
+1	[-0.0]	-0.0	[{'a': -0.0}, {'a': 1.5}]
+2	[0.0]	0.0	[{'a': 0.0}, {'a': -0.0}]
+
+# states that are combined
+query TTT
+SELECT finalize(combine_aggr(s1))::VARCHAR, finalize(combine_aggr(s2))::VARCHAR, finalize(combine_aggr(s3))::VARCHAR
+FROM (
+	SELECT
+		first([d]) EXPORT_STATE AS s1,
+		arg_max({'a': f}, i) EXPORT_STATE AS s2,
+		arg_min([d], i, 2) EXPORT_STATE AS s3
+	FROM t
+	WHERE signbit(d)
+	GROUP BY g
+);
+----
+[-0.0]	{'a': -0.0}	[[-0.0], [-0.0]]
+
+# the two zeros are still one value where values are compared
+query II
+SELECT count(DISTINCT [d]), count(*) FROM t WHERE d = 0;
+----
+1	3
+
+query IIII
+SELECT arg_min(g, f), arg_max(g, f), arg_min(g, [d]), arg_max(g, [d]) FROM t WHERE d = 0;
+----
+1	1	1	1

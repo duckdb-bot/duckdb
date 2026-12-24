@@ -283,6 +283,8 @@ public:
 	idx_t AllocationSize() const;
 	//! The allocated bytes of selected columns of the current chunk
 	idx_t AllocationSize(const vector<column_t> &column_ids) const;
+	//! The bytes of the blocks that a scan of the current chunk pins
+	idx_t PinnedSize() const;
 
 private:
 	const ColumnDataCollection &collection;

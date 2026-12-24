@@ -13,6 +13,7 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/helper.hpp"
+#include "duckdb/common/types/column/column_data_collection_segment.hpp"
 #include "duckdb/common/types/row/tuple_data_iterator.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -1518,6 +1519,86 @@ TEST_CASE("Failed aggregate repartition leaves partially copied states owned by 
 	}
 	REQUIRE(counts->destructor_visits.load() == counts->initialized.load());
 	REQUIRE(counts->destroyed.load() == counts->initialized.load());
+}
+
+//! Sinks one row per group, exports the states in batches and publishes them at radix width zero.
+static ColumnDataCollection &PublishExportedStates(RadixSinkFixture &fixture, idx_t group_count, idx_t state_width,
+                                                   idx_t batch_size) {
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	auto &context = *fixture.con.context;
+	global.temporary_memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(), 256 * 1024 * 1024);
+	fixture.SetPayload(Value(string(state_width, 'p')));
+	local.local_sink_capacity = global.config.sink_capacity;
+	local.ht = fixture.radix->CreateHT(context, global.config.sink_capacity, 0);
+	for (idx_t offset = 0; offset < group_count; offset += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(offset, group_count);
+		fixture.Sink();
+	}
+	auto &plan = *global.spill_plan;
+	auto exported = make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(context), plan.exported_types);
+	{
+		auto data = local.ht->AcquireData();
+		REQUIRE(data.size() == 1);
+		auto &rows = data.front().data->Rows();
+		AggregateStateExporter exporter(context, plan, rows, MinValue<idx_t>(batch_size, STANDARD_VECTOR_SIZE));
+		exporter.Export(rows, *exported);
+		local.ht->ReleaseAggregateAllocator();
+	}
+	REQUIRE(exported->Count() == group_count);
+	auto &result = *exported;
+	auto &bucket = local.contribution->exported[0];
+	bucket.resize(1);
+	bucket[0].push_back(std::move(exported));
+	global.contributions.push_back(std::move(local.contribution));
+	fixture.locals[0].reset();
+	return result;
+}
+
+static idx_t PublishedExportedCount(RadixHTGlobalSinkState &global, idx_t bits) {
+	idx_t count = 0;
+	for (auto &input : global.contributions) {
+		for (auto &partition : input->exported[bits]) {
+			for (auto &data : partition) {
+				count += data->Count();
+			}
+		}
+	}
+	return count;
+}
+
+TEST_CASE("Exported aggregate repartition fills its children without the source chunk pinned", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1);
+	const idx_t group_count = 4 * STANDARD_VECTOR_SIZE;
+	const idx_t state_width = 4096;
+	PublishExportedStates(fixture, group_count, state_width, 3);
+	auto &global = fixture.Global();
+	// A chunk, its copy and one child chunk fit, a second pinned chunk does not.
+	REQUIRE_NO_FAIL(fixture.con.Query("SET memory_limit='29MiB'"));
+	global.Repartition(1);
+	REQUIRE(PublishedExportedCount(global, 1) == group_count);
+	REQUIRE_NO_FAIL(fixture.con.Query("SET memory_limit='512MB'"));
+	const Value expected(string(state_width, 'p'));
+	REQUIRE(fixture.ScanGroupCount(expected) == group_count);
+}
+
+TEST_CASE("Exported aggregate repartition reserves the blocks that a chunk pins", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("1GB", true, LogicalType::VARCHAR, 1);
+	const auto block_size = BufferManager::GetBufferManager(*fixture.con.context).GetBlockSize();
+	const idx_t group_count = STANDARD_VECTOR_SIZE;
+	// A batch of eight states is larger than half a block, so every batch starts a new block.
+	auto &exported = PublishExportedStates(fixture, group_count, block_size / 16 + 512, 8);
+	idx_t held = 0;
+	for (auto &segment : exported.GetSegments()) {
+		for (idx_t i = 0; i < segment->ChunkCount(); i++) {
+			const auto pinned = segment->chunk_data[i].block_ids.size() * block_size;
+			held = MaxValue(held, pinned + segment->GetChunkAllocationSize(i));
+		}
+	}
+	auto &global = fixture.Global();
+	global.Repartition(1);
+	REQUIRE(global.temporary_memory_state->GetMinimumReservation() >= held);
+	REQUIRE(PublishedExportedCount(global, 1) == group_count);
 }
 
 TEST_CASE("Adaptive growth preserves rows under memory pressure", "[radix_ht_sink]") {

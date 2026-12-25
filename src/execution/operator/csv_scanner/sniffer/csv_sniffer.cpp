@@ -100,7 +100,7 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	}
 	if (sniffed_column_counts[0].empty_lines != options.GetSkipRows()) {
 		// the scan starts at another line than this look, which skips no lines but blank ones
-		return {{}, {}, false};
+		return {{}, {}, sniffed_column_counts.result_position > 1};
 	}
 
 	// for one column a blank line is a row, unless it is skipped
@@ -211,7 +211,11 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 		if (!set_columns.IsSet()) {
 			string error;
 			if (!file_schema.SchemasMatch(error, full_sniffer, options.file_path, false)) {
-				if (HasNoRecords(file_schema)) {
+				// one row without a header only has to have the types of the scan, as in the minimal sniff
+				const bool one_row_fits = !min_sniff_res.more_than_one_row && DataRowsSniffed() == 1 &&
+				                          !options.dialect_options.header.GetValue() &&
+				                          full_sniffer.return_types == file_schema.GetTypes();
+				if (one_row_fits || HasNoRecords(file_schema)) {
 					return SnifferResult(file_schema.GetTypes(), StringsToIdentifiers(file_schema.GetNames()));
 				}
 				if (!file_options.AnySet() && !options.ignore_errors.GetValue()) {

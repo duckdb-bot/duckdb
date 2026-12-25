@@ -337,6 +337,58 @@ SELECT * FROM read_csv(['{TEST_DIR}/{first}.csv', '{TEST_DIR}/{second}.csv']) OR
 
 endloop
 
+# also when it has one row and no header, then it only has to have the types
+statement ok
+COPY (SELECT E'x\n1\n2\n'::BLOB) TO '{TEST_DIR}/skip_numbers.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'\n3\n'::BLOB) TO '{TEST_DIR}/skip_blank_one_number.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'\n3,gamma\n'::BLOB) TO '{TEST_DIR}/skip_blank_one_row.csv' (FORMAT BLOB);
+
+foreach sampled 1 2
+
+query I
+SELECT * FROM read_csv(
+	['{TEST_DIR}/skip_numbers.csv', '{TEST_DIR}/skip_blank_one_number.csv'],
+	maximum_sample_files = {sampled}
+) ORDER BY ALL;
+----
+1
+2
+3
+
+query IT
+SELECT * FROM read_csv(
+	['{TEST_DIR}/skip_number_and_text.csv', '{TEST_DIR}/skip_blank_one_row.csv'],
+	maximum_sample_files = {sampled}
+) ORDER BY ALL;
+----
+1	alpha
+2	beta
+3	gamma
+
+endloop
+
+# with another type its value would be rounded
+statement ok
+COPY (SELECT E'\n1.5\n'::BLOB) TO '{TEST_DIR}/skip_blank_one_decimal.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv(['{TEST_DIR}/skip_numbers.csv', '{TEST_DIR}/skip_blank_one_decimal.csv'], maximum_sample_files = 1);
+----
+Schema mismatch between globbed files
+
+# and a line that the reader skips on its own to find the columns is a second line of the file
+statement ok
+COPY (SELECT E'\n5\n6,gamma\n'::BLOB) TO '{TEST_DIR}/skip_blank_two_widths.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv(['{TEST_DIR}/skip_number_and_text.csv', '{TEST_DIR}/skip_blank_two_widths.csv']);
+----
+Schema mismatch between globbed files
+
 # files that begin with the same blank line still have the types of the first file, also behind the sampled rows
 statement ok
 COPY (SELECT (E'\nx,y\n' || repeat(E'3,9\n', 2048) || E'4.0,9\n')::BLOB)

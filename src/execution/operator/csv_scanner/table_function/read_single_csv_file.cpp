@@ -281,6 +281,10 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 	}
 	optional_ptr<const ReadSingleCSVFileData> first_file;
 	CSVSchema best_schema;
+	// the schema that the files select by their line counts, see CSVSchema::SetStartSchema
+	CSVSchema start_schema;
+	bool start_counts_lines = false;
+	bool same_selection = true;
 	for (auto &bind_data : input.bind_data) {
 		auto &csv_data = bind_data.get().Cast<ReadSingleCSVFileData>();
 		if (csv_data.csv_schema.Empty()) {
@@ -295,6 +299,14 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 		if (!first_file) {
 			first_file = csv_data;
 		}
+		// the start schema is replaced while its line count is skip plus header, and merges the files that differ
+		if (start_schema.Empty() || !start_counts_lines) {
+			start_schema = schema;
+			start_counts_lines = schema.LineCountDiffers();
+		} else if (schema.LineCountDiffers()) {
+			start_schema.MergeSchemas(schema, first_file->options.null_padding.GetValue());
+		}
+		same_selection = same_selection && schema.LineCountDiffers() == (schema.GetRowsRead() != 0);
 		if (best_schema.Empty() || best_schema.GetRowsRead() == 0) {
 			// a schema is better than no schema, and any schema beats one without data rows
 			best_schema = schema;
@@ -305,9 +317,18 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 	if (!first_file) {
 		return nullptr;
 	}
+	if (best_schema.GetRowsRead() == 0) {
+		// no sampled file has a data row, so the scan takes the columns that the line counts select
+		best_schema = start_schema;
+		same_selection = true;
+	}
 	if (best_schema.Empty()) {
 		throw InvalidInputException("No columns found in CSV files. Provide the columns option or ensure at least one "
 		                            "file contains a header or data row.");
+	}
+	if (!same_selection) {
+		start_schema.ReplaceNullWithVarchar();
+		best_schema.SetStartSchema(std::move(start_schema));
 	}
 	best_schema.ReplaceNullWithVarchar();
 	names = StringsToIdentifiers(best_schema.GetNames());

@@ -148,6 +148,21 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	return {detected_types, names, sniffed_column_counts.result_position > 1};
 }
 
+bool CSVSniffer::ReadsNoRow(idx_t column_count) const {
+	// the width decides what a blank line is, so the file is read once more as the scan would read it
+	auto state_machine = make_shared_ptr<CSVStateMachine>(
+	    state_machine_cache.Get(options.dialect_options.state_machine_options), options);
+	state_machine->dialect_options.num_cols = column_count;
+	const idx_t rows_to_skip = options.GetSkipRows() + state_machine->dialect_options.header.GetValue();
+	auto start = BaseScanner::SkipCSVRows(buffer_manager, state_machine, rows_to_skip);
+	if (start.done) {
+		return true;
+	}
+	StringValueScanner scanner(0U, buffer_manager, state_machine, make_shared_ptr<CSVErrorHandler>(true), nullptr, true,
+	                           start);
+	return scanner.ParseChunk().number_of_rows == 0;
+}
+
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 	auto min_sniff_res = MinimalSniff();
 	bool run_full = error_handler->AnyErrors() || detection_error_handler->AnyErrors();
@@ -156,17 +171,24 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 		// If we got no errors, we also run full if schemas do not match.
 		if (!set_columns.IsSet()) {
 			string error;
-			run_full = !file_schema.SchemasMatch(error, min_sniff_res, options.file_path, true);
+			// a file that does not match the start schema is sniffed in full as well
+			const bool matches_start = file_schema.MatchesStartSchema(min_sniff_res, options.file_path);
+			run_full = !file_schema.SchemasMatch(error, min_sniff_res, options.file_path, true) || !matches_start;
 		}
 	}
 	if (run_full) {
 		// We run full sniffer
 		auto full_sniffer = SniffCSV();
-		if (!set_columns.IsSet() && !file_options.AnySet()) {
+		if (!set_columns.IsSet()) {
 			string error;
-			if (!file_schema.SchemasMatch(error, full_sniffer, options.file_path, false) &&
-			    !options.ignore_errors.GetValue()) {
-				throw InvalidInputException(error);
+			if (!file_schema.SchemasMatch(error, full_sniffer, options.file_path, false)) {
+				if (SniffedNoRecords() && ReadsNoRow(file_schema.GetColumnCount())) {
+					// a file without any record takes the columns of the scan when it gives no row with them either
+					return SnifferResult(file_schema.GetTypes(), StringsToIdentifiers(file_schema.GetNames()));
+				}
+				if (!file_options.AnySet() && !options.ignore_errors.GetValue()) {
+					throw InvalidInputException(error);
+				}
 			}
 		}
 		return full_sniffer;

@@ -1,0 +1,534 @@
+# name: test/sql/copy/csv/test_skip_several_files.test
+# description: The types of several CSV files come from every file that has rows, also when lines are skipped
+# group: [csv]
+
+statement ok
+COPY (SELECT E'note\nx\n1.5\n'::BLOB) TO '{TEST_DIR}/skip_one_row.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'note\nx\n1\n2\n'::BLOB) TO '{TEST_DIR}/skip_two_rows.csv' (FORMAT BLOB);
+
+# a file with as many rows as skipped lines has rows
+query RT
+SELECT x, typeof(x) FROM read_csv(['{TEST_DIR}/skip_one_row.csv', '{TEST_DIR}/skip_two_rows.csv'], skip = 1)
+ORDER BY x;
+----
+1.0	DOUBLE
+1.5	DOUBLE
+2.0	DOUBLE
+
+query RT
+SELECT x, typeof(x) FROM read_csv(['{TEST_DIR}/skip_two_rows.csv', '{TEST_DIR}/skip_one_row.csv'], skip = 1)
+ORDER BY x;
+----
+1.0	DOUBLE
+1.5	DOUBLE
+2.0	DOUBLE
+
+# also when the files are read with their names or with errors ignored, where no value may be rounded
+query R
+SELECT x FROM read_csv(['{TEST_DIR}/skip_one_row.csv', '{TEST_DIR}/skip_two_rows.csv'], skip = 1, filename = true)
+ORDER BY x;
+----
+1.0
+1.5
+2.0
+
+query R
+SELECT x
+FROM read_csv(['{TEST_DIR}/skip_one_row.csv', '{TEST_DIR}/skip_two_rows.csv'], skip = 1, ignore_errors = true)
+ORDER BY x;
+----
+1.0
+1.5
+2.0
+
+# two skipped lines and two rows
+statement ok
+COPY (SELECT E'note\nnote\nx\n1.5\n2.5\n'::BLOB) TO '{TEST_DIR}/skip_two_lines_two_rows.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'note\nnote\nx\n1\n2\n3\n'::BLOB) TO '{TEST_DIR}/skip_two_lines_three_rows.csv' (FORMAT BLOB);
+
+query RT
+SELECT x, typeof(x)
+FROM read_csv(['{TEST_DIR}/skip_two_lines_two_rows.csv', '{TEST_DIR}/skip_two_lines_three_rows.csv'], skip = 2)
+ORDER BY x;
+----
+1.0	DOUBLE
+1.5	DOUBLE
+2.0	DOUBLE
+2.5	DOUBLE
+3.0	DOUBLE
+
+# a file without rows behind its skipped lines and its header has no say, neither in the types nor in the columns
+statement ok
+COPY (SELECT E'note\nx,y\n'::BLOB) TO '{TEST_DIR}/skip_no_rows.csv' (FORMAT BLOB);
+
+query IT
+SELECT x, typeof(x) FROM read_csv(['{TEST_DIR}/skip_no_rows.csv', '{TEST_DIR}/skip_two_rows.csv'], skip = 1)
+ORDER BY x;
+----
+1	BIGINT
+2	BIGINT
+
+query I
+SELECT column_name
+FROM (DESCRIBE FROM read_csv(['{TEST_DIR}/skip_no_rows.csv', '{TEST_DIR}/skip_two_rows.csv'], skip = 1));
+----
+x
+
+# nor has a file whose only line behind its header is a comment, or a row that is ignored
+statement ok
+COPY (SELECT E'note\nx,y\n#comment\n'::BLOB) TO '{TEST_DIR}/skip_only_comment.csv' (FORMAT BLOB);
+
+query I
+SELECT *
+FROM read_csv(['{TEST_DIR}/skip_only_comment.csv', '{TEST_DIR}/skip_two_rows.csv'],
+	skip = 1, header = true, comment = '#')
+ORDER BY ALL;
+----
+1
+2
+
+statement ok
+COPY (SELECT E'x,y\n1,2,3\n'::BLOB) TO '{TEST_DIR}/skip_only_bad_row.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'x\n1\n2\n'::BLOB) TO '{TEST_DIR}/skip_plain.csv' (FORMAT BLOB);
+
+query I
+SELECT * FROM read_csv(['{TEST_DIR}/skip_only_bad_row.csv', '{TEST_DIR}/skip_plain.csv'], ignore_errors = true)
+ORDER BY ALL;
+----
+1
+2
+
+# a file without a header whose only record is ignored has no rows
+statement ok
+COPY (SELECT 'note\x0A\xFF,9\x0A'::BLOB) TO '{TEST_DIR}/skip_only_ignored_record.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'note\n1\n2\n'::BLOB) TO '{TEST_DIR}/skip_note_two_rows.csv' (FORMAT BLOB);
+
+query I
+SELECT *
+FROM read_csv(
+	['{TEST_DIR}/skip_only_ignored_record.csv', '{TEST_DIR}/skip_note_two_rows.csv'],
+	skip = 1, header = false, delim = ',', ignore_errors = true
+)
+ORDER BY ALL;
+----
+1
+2
+
+query TT
+SELECT column_name, column_type
+FROM (
+	DESCRIBE FROM read_csv(
+		['{TEST_DIR}/skip_note_two_rows.csv', '{TEST_DIR}/skip_only_ignored_record.csv'],
+		skip = 1, header = false, delim = ',', ignore_errors = true, null_padding = true
+	)
+);
+----
+column0	BIGINT
+
+# blank lines that the reader skips on its own in front of the header take no row away
+statement ok
+COPY (SELECT E'\n\nx\n1.5\n'::BLOB) TO '{TEST_DIR}/skip_blank_lines_one_row.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'\n\nx\n1\n2\n'::BLOB) TO '{TEST_DIR}/skip_blank_lines_two_rows.csv' (FORMAT BLOB);
+
+query RT
+SELECT x, typeof(x)
+FROM read_csv(['{TEST_DIR}/skip_blank_lines_one_row.csv', '{TEST_DIR}/skip_blank_lines_two_rows.csv'])
+ORDER BY x;
+----
+1.0	DOUBLE
+1.5	DOUBLE
+2.0	DOUBLE
+
+query R
+SELECT x
+FROM read_csv(['{TEST_DIR}/skip_blank_lines_one_row.csv', '{TEST_DIR}/skip_blank_lines_two_rows.csv'], filename = true)
+ORDER BY x;
+----
+1.0
+1.5
+2.0
+
+# a file of only a comment has no rows, so the other file has its two columns
+statement ok
+COPY (SELECT E'#comment\n'::BLOB) TO '{TEST_DIR}/skip_comment_only.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'1,9\n2,8\n'::BLOB) TO '{TEST_DIR}/skip_two_columns.csv' (FORMAT BLOB);
+
+query II
+SELECT *
+FROM read_csv(
+	['{TEST_DIR}/skip_comment_only.csv', '{TEST_DIR}/skip_two_columns.csv'],
+	header = false, delim = ',', comment = '#'
+)
+ORDER BY ALL;
+----
+1	9
+2	8
+
+query II
+SELECT *
+FROM read_csv(
+	['{TEST_DIR}/skip_two_columns.csv', '{TEST_DIR}/skip_comment_only.csv'],
+	header = false, delim = ',', comment = '#'
+)
+ORDER BY ALL;
+----
+1	9
+2	8
+
+query II
+SELECT count(*), sum(column1)
+FROM read_csv(
+	['{TEST_DIR}/skip_comment_only.csv', '{TEST_DIR}/skip_two_columns.csv'],
+	header = false, delim = ',', comment = '#', filename = true
+);
+----
+2	17
+
+# a file whose only record is dropped keeps the columns it is read with, so the record stays dropped
+statement ok
+COPY (SELECT E'x,y\n1,9\n2,8\n'::BLOB) TO '{TEST_DIR}/skip_named_two_columns.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'x\n99,7\n'::BLOB) TO '{TEST_DIR}/skip_overwide_record.csv' (FORMAT BLOB);
+
+query I
+SELECT x
+FROM read_csv(
+	['{TEST_DIR}/skip_named_two_columns.csv', '{TEST_DIR}/skip_overwide_record.csv'],
+	header = true, delim = ',', ignore_errors = true
+)
+ORDER BY x;
+----
+1
+2
+
+query I
+SELECT x
+FROM read_csv(
+	['{TEST_DIR}/skip_overwide_record.csv', '{TEST_DIR}/skip_named_two_columns.csv'],
+	header = true, delim = ',', ignore_errors = true
+)
+ORDER BY x;
+----
+1
+2
+
+# and a file whose first line is dropped keeps the row behind it
+statement ok
+COPY (SELECT '\xFF,9,3\x0A99,7,6\x0A'::BLOB) TO '{TEST_DIR}/skip_invalid_first_line.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*)
+FROM read_csv(
+	['{TEST_DIR}/skip_named_two_columns.csv', '{TEST_DIR}/skip_invalid_first_line.csv'],
+	header = true, delim = ',', ignore_errors = true
+);
+----
+3
+
+query TI
+SELECT parse_filename(filename), count(*)
+FROM read_csv(
+	['{TEST_DIR}/skip_named_two_columns.csv', '{TEST_DIR}/skip_invalid_first_line.csv'],
+	header = true, delim = ',', ignore_errors = true, filename = true
+)
+GROUP BY ALL
+ORDER BY ALL;
+----
+skip_invalid_first_line.csv	1
+skip_named_two_columns.csv	2
+
+# a blank line behind a header is a row only for a file with one column, so this file keeps its two columns
+statement ok
+COPY (SELECT E'a,b\n\n'::BLOB) TO '{TEST_DIR}/skip_header_and_blank.csv' (FORMAT BLOB);
+
+query TI
+SELECT parse_filename(filename), count(*)
+FROM read_csv(
+	['{TEST_DIR}/skip_plain.csv', '{TEST_DIR}/skip_header_and_blank.csv'],
+	header = true, delim = ',', ignore_errors = true, filename = true
+)
+GROUP BY ALL
+ORDER BY ALL;
+----
+skip_plain.csv	2
+
+query I
+SELECT count(*)
+FROM read_csv(
+	['{TEST_DIR}/skip_header_and_blank.csv', '{TEST_DIR}/skip_plain.csv'],
+	header = true, delim = ',', ignore_errors = true
+);
+----
+2
+
+# the blank line that the reader skips in front of a header is not skipped in the other file
+statement ok
+COPY (SELECT E'\na,b\n'::BLOB) TO '{TEST_DIR}/skip_blank_and_header.csv' (FORMAT BLOB);
+
+query I
+SELECT x
+FROM read_csv(
+	['{TEST_DIR}/skip_blank_and_header.csv', '{TEST_DIR}/skip_plain.csv'],
+	header = true, delim = ',', ignore_errors = true, names = ['x']
+)
+ORDER BY x;
+----
+1
+2
+
+query I
+SELECT x
+FROM read_csv(
+	['{TEST_DIR}/skip_plain.csv', '{TEST_DIR}/skip_blank_and_header.csv'],
+	header = true, delim = ',', ignore_errors = true, names = ['x']
+)
+ORDER BY x;
+----
+1
+2
+
+query I
+SELECT x FROM read_csv(['{TEST_DIR}/skip_blank_and_header.csv', '{TEST_DIR}/skip_plain.csv']) ORDER BY x;
+----
+1
+2
+
+# a header alone in front leaves a later file to the quick look at its first rows
+statement ok
+COPY (SELECT E'x,y\n'::BLOB) TO '{TEST_DIR}/skip_header_alone.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'x,y\n1,alpha\n2,beta\n'::BLOB) TO '{TEST_DIR}/skip_number_and_text.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT (E'x,y\n' || repeat(E'3,9\n', 2048) || E'4.0,9\n')::BLOB)
+TO '{TEST_DIR}/skip_late_decimal.csv' (FORMAT BLOB);
+
+query III
+SELECT count(*), sum(x), max(x)
+FROM read_csv(
+	['{TEST_DIR}/skip_header_alone.csv', '{TEST_DIR}/skip_number_and_text.csv', '{TEST_DIR}/skip_late_decimal.csv'],
+	header = true, delim = ',', maximum_sample_files = 2
+);
+----
+2051	6151	4
+
+query III
+SELECT count(*), sum(x), max(x)
+FROM read_csv(
+	['{TEST_DIR}/skip_number_and_text.csv', '{TEST_DIR}/skip_header_alone.csv', '{TEST_DIR}/skip_late_decimal.csv'],
+	header = true, delim = ',', maximum_sample_files = 2
+);
+----
+2051	6151	4
+
+# files that all begin with the blank line and the header of the first file start where it starts
+statement ok
+COPY (SELECT E'\nx,y\n'::BLOB) TO '{TEST_DIR}/skip_blank_header_alone.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'\nx,y\n1,alpha\n2,beta\n'::BLOB) TO '{TEST_DIR}/skip_blank_number_and_text.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT (E'\nx,y\n' || repeat(E'3,9\n', 2048) || E'4.0,9\n')::BLOB)
+TO '{TEST_DIR}/skip_blank_late_decimal.csv' (FORMAT BLOB);
+
+query III
+SELECT count(*), sum(x), max(x)
+FROM read_csv(
+	[
+		'{TEST_DIR}/skip_blank_header_alone.csv',
+		'{TEST_DIR}/skip_blank_number_and_text.csv',
+		'{TEST_DIR}/skip_blank_late_decimal.csv'
+	],
+	header = true, delim = ',', maximum_sample_files = 2
+);
+----
+2051	6151	4
+
+query III
+SELECT count(*), sum(x), max(x)
+FROM read_csv(
+	[
+		'{TEST_DIR}/skip_blank_number_and_text.csv',
+		'{TEST_DIR}/skip_blank_header_alone.csv',
+		'{TEST_DIR}/skip_blank_late_decimal.csv'
+	],
+	header = true, delim = ',', maximum_sample_files = 2
+);
+----
+2051	6151	4
+
+# a later file with another header and one blank line behind it has one row, a NULL
+statement ok
+COPY (SELECT E'\nx\n'::BLOB) TO '{TEST_DIR}/skip_blank_one_header.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'\nx\nfoo\nbar\n'::BLOB) TO '{TEST_DIR}/skip_blank_two_texts.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'\na\n\n'::BLOB) TO '{TEST_DIR}/skip_blank_other_header.csv' (FORMAT BLOB);
+
+query IIT
+SELECT count(*), count(x), list(x ORDER BY x NULLS LAST)
+FROM read_csv(
+	[
+		'{TEST_DIR}/skip_blank_one_header.csv',
+		'{TEST_DIR}/skip_blank_two_texts.csv',
+		'{TEST_DIR}/skip_blank_other_header.csv'
+	],
+	header = true, delim = ',', maximum_sample_files = 2
+);
+----
+3	2	[bar, foo, NULL]
+
+query IIT
+SELECT count(*), count(x), list(x ORDER BY x NULLS LAST)
+FROM read_csv(
+	[
+		'{TEST_DIR}/skip_blank_two_texts.csv',
+		'{TEST_DIR}/skip_blank_one_header.csv',
+		'{TEST_DIR}/skip_blank_other_header.csv'
+	],
+	header = true, delim = ',', maximum_sample_files = 2
+);
+----
+3	2	[bar, foo, NULL]
+
+# a note above the header of every file is skipped in each, whatever columns the first file has
+statement ok
+COPY (SELECT E'note\nx,y\n'::BLOB) TO '{TEST_DIR}/skip_note_wide_header.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'note\nx\nfoo\nbar\n'::BLOB) TO '{TEST_DIR}/skip_note_two_texts.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'note\nx\n\n'::BLOB) TO '{TEST_DIR}/skip_note_one_null.csv' (FORMAT BLOB);
+
+query IT
+SELECT count(*), list(x ORDER BY x)
+FROM read_csv(
+	['{TEST_DIR}/skip_note_wide_header.csv', '{TEST_DIR}/skip_note_two_texts.csv'],
+	header = true, delim = ',', names = ['x']
+);
+----
+2	[bar, foo]
+
+query IIT
+SELECT count(*), count(x), list(x ORDER BY x NULLS LAST)
+FROM read_csv(
+	[
+		'{TEST_DIR}/skip_note_wide_header.csv',
+		'{TEST_DIR}/skip_note_two_texts.csv',
+		'{TEST_DIR}/skip_note_one_null.csv'
+	],
+	header = true, delim = ',', names = ['x']
+);
+----
+3	2	[bar, foo, NULL]
+
+# a file with rows is read from its own start when a file without rows before it has other columns behind a blank line
+statement ok
+COPY (SELECT E'x\nfoo\nbar\n'::BLOB) TO '{TEST_DIR}/skip_two_texts.csv' (FORMAT BLOB);
+
+query IT
+SELECT count(*), list(x ORDER BY x)
+FROM read_csv(
+	[
+		'{TEST_DIR}/skip_note_wide_header.csv',
+		'{TEST_DIR}/skip_blank_header_alone.csv',
+		'{TEST_DIR}/skip_two_texts.csv'
+	],
+	header = true, delim = ',', filename = true
+);
+----
+2	[bar, foo]
+
+# a blank line behind a header of two columns is no row of one column
+statement ok
+COPY (SELECT E'#comment\nx,y\n\n'::BLOB) TO '{TEST_DIR}/skip_comment_header_blank.csv' (FORMAT BLOB);
+
+query IIIT
+SELECT count(*), count(x), count(DISTINCT filename), list(x ORDER BY x NULLS LAST)
+FROM read_csv(
+	['{TEST_DIR}/skip_comment_header_blank.csv', '{TEST_DIR}/skip_two_texts.csv'],
+	header = true, delim = ',', comment = '#', names = ['x'], ignore_errors = true, filename = true
+);
+----
+2	2	1	[bar, foo]
+
+# a file that the skipped lines use up has no rows
+statement ok
+COPY (SELECT E'note\n'::BLOB) TO '{TEST_DIR}/skip_only_note.csv' (FORMAT BLOB);
+
+query IT
+SELECT x, typeof(x) FROM read_csv(['{TEST_DIR}/skip_only_note.csv', '{TEST_DIR}/skip_two_rows.csv'], skip = 1)
+ORDER BY x;
+----
+1	BIGINT
+2	BIGINT
+
+# an empty file has no rows either
+statement ok
+COPY (SELECT ''::BLOB) TO '{TEST_DIR}/skip_empty.csv' (FORMAT BLOB);
+
+query IT
+SELECT x, typeof(x) FROM read_csv(['{TEST_DIR}/skip_empty.csv', '{TEST_DIR}/skip_two_rows.csv'], skip = 1)
+ORDER BY x;
+----
+1	BIGINT
+2	BIGINT
+
+query IT
+SELECT x, typeof(x) FROM read_csv(['{TEST_DIR}/skip_empty.csv', '{TEST_DIR}/skip_plain.csv'], header = true)
+ORDER BY x;
+----
+1	BIGINT
+2	BIGINT
+
+# an empty file behind a file without rows keeps the columns of that file
+query I
+SELECT count(*)
+FROM read_csv(['{TEST_DIR}/skip_blank_header_alone.csv', '{TEST_DIR}/skip_empty.csv'], header = true, delim = ',');
+----
+0
+
+# the rows of a file behind the sampled files are then read with those columns
+query IT
+SELECT count(*), list(y ORDER BY y)
+FROM read_csv(
+	[
+		'{TEST_DIR}/skip_blank_header_alone.csv',
+		'{TEST_DIR}/skip_empty.csv',
+		'{TEST_DIR}/skip_blank_number_and_text.csv'
+	],
+	header = true, delim = ',', maximum_sample_files = 2
+);
+----
+2	[alpha, beta]
+
+# files without rows are read with the columns of the file that has more lines than its header
+statement ok
+COPY (SELECT E'x\n'::BLOB) TO '{TEST_DIR}/skip_one_header.csv' (FORMAT BLOB);
+
+query IT
+SELECT count(*), list(t)
+FROM read_csv(
+	['{TEST_DIR}/skip_note_wide_header.csv', '{TEST_DIR}/skip_one_header.csv'],
+	header = true, delim = ',', comment = '#', ignore_errors = true
+) t;
+----
+0	NULL

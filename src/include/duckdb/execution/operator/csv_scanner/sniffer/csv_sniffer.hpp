@@ -109,6 +109,13 @@ public:
 
 	bool EmptyOrOnlyHeader() const;
 
+	//! The number of data rows in the first chunk that the chosen dialect read, without the header and ignored rows
+	idx_t DataRowsSniffed() const;
+	//! Whether the file has no record behind its header, neither one that was read nor one that was removed
+	bool SniffedNoRecords() const;
+	//! Whether the file gives no row when it is parsed with a number of columns, the width the scan would use
+	bool ReadsNoRow(idx_t column_count) const;
+
 private:
 	//! If all our candidates failed due to lines being bigger than the max line size.
 	bool all_fail_max_line_size = true;
@@ -217,6 +224,10 @@ private:
 	vector<Identifier> names;
 	//! If the file only has a header
 	bool single_row_file = false;
+	//! The number of rows in the first chunk that the best candidate read, the header is one of them
+	idx_t best_candidate_rows = 0;
+	//! The number of rows that the best candidate removed from that chunk for an error
+	idx_t best_candidate_removed_rows = 0;
 
 	//! ------------------------------------------------------//
 	//! ------------------ Type Replacement ----------------- //

@@ -67,6 +67,25 @@ struct CSVSchema {
 	//! Replace any SQLNull types with Varchar
 	void ReplaceNullWithVarchar();
 
+	//! Says whether the sniffer counted another number of lines in the file than it skips plus its header
+	void SetLineCountDiffers(bool line_count_differs_p) {
+		line_count_differs = line_count_differs_p;
+	}
+
+	//! Whether the sniffer counted another number of lines in the file than it skips plus its header. It counts
+	//! notes and comments and no blank lines, so a file without data rows can differ and a file with them need not.
+	bool LineCountDiffers() const {
+		return line_count_differs;
+	}
+
+	//! Sets the schema that the files select by their line counts. The scan sets it when a file counts for only one
+	//! of the two selections. A file takes the options of the first file when its first lines match both schemas,
+	//! and is sniffed in full otherwise.
+	void SetStartSchema(CSVSchema start_schema);
+
+	//! Whether what the minimal sniffer found in a file matches the start schema, true without one
+	bool MatchesStartSchema(const AdaptiveSnifferResult &sniffer_result, const string &cur_file_path) const;
+
 private:
 	//! If a type can be cast to another
 	static bool CanWeCastIt(LogicalTypeId source, LogicalTypeId destination);
@@ -75,5 +94,7 @@ private:
 	string file_path;
 	idx_t rows_read = 0;
 	bool empty = false;
+	bool line_count_differs = false;
+	shared_ptr<const CSVSchema> start_schema;
 };
 } // namespace duckdb

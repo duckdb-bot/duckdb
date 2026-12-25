@@ -294,13 +294,15 @@ void ProjectionPullup::CanPullThrough(column_binding_map_t<unique_ptr<Expression
 }
 
 void ProjectionPullup::Optimize(Optimizer &optimizer, unique_ptr<LogicalOperator> &op) {
-	OptimizeSubtree(optimizer, op, op);
+	// the result of the plan is read by position
+	OptimizeSubtree(optimizer, op, op, true);
 }
 
 void ProjectionPullup::OptimizeSubtree(Optimizer &optimizer, unique_ptr<LogicalOperator> &root,
-                                       unique_ptr<LogicalOperator> &op) {
+                                       unique_ptr<LogicalOperator> &op, bool read_by_position) {
 	BindingReplacementGraph pending;
 	ProjectionPullup next(optimizer, root, pending);
+	next.read_by_position = read_by_position;
 	next.VisitOperator(op);
 	next.FlushReplacements();
 }
@@ -312,6 +314,23 @@ void ProjectionPullup::FlushReplacements() {
 	CorrelatedColumnBindingReplacer replacer(replacements);
 	replacer.VisitOperator(*root);
 	replacements = BindingReplacementGraph();
+}
+
+//! Whether the children of an operator that starts a new scope have to keep the layout of their columns
+static bool ChildrenAreReadByPosition(const LogicalOperator &op, bool read_by_position) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+	case LogicalOperatorType::LOGICAL_DELETE:
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
+		// these read their child through bindings and set columns of their own
+		return false;
+	case LogicalOperatorType::LOGICAL_GET:
+		// a table function takes the columns of its input by position
+		return true;
+	default:
+		// the other operators keep the requirement that they inherit
+		return read_by_position;
+	}
 }
 
 void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
@@ -381,6 +400,13 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 	}
 	case LogicalOperatorType::LOGICAL_PROJECTION: {
 		auto &proj = op->Cast<LogicalProjection>();
+		if (read_by_position) {
+			// The projection sets the columns that are read by position, also through the filters and joins above
+			// it. It stays, and what is below it is read through its bindings.
+			ProjectionPullup next(optimizer, root, replacements);
+			next.VisitOperator(proj.children[0]);
+			return;
+		}
 		auto proj_bindings = proj.GetColumnBindings();
 		// Check if all expressions are simple column refs
 		// Cannot pull this projection up safely if any expression is not a column ref
@@ -447,6 +473,7 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 
 	// Start a fresh pullup scope for the children, sharing pending binding replacements.
 	ProjectionPullup next(optimizer, root, replacements);
+	next.read_by_position = ChildrenAreReadByPosition(*op, read_by_position);
 	next.VisitOperatorChildren(*op);
 	ColumnBindingRewrite::ApplyToOperatorBindings(*op, replacements);
 	if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&

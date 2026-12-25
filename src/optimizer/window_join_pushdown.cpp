@@ -3,7 +3,6 @@
 #include "duckdb/common/enums/join_type.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
-#include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/optimizer/apply_functional_dependencies.hpp"
@@ -83,7 +82,7 @@ bool WindowJoinPushdown::CanOptimize(const LogicalOperator &op) {
 		if (refs.empty()) {
 			return false;
 		}
-		if (!BaseSelectBinder::IsFunctionallyDependent(b, refs)) {
+		if (!ApplyFunctionalDependencies::IsEqualForEqualKeys(b, refs)) {
 			return false;
 		}
 	}

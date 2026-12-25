@@ -155,6 +155,9 @@ protected:
 	//! Switches between using false = use LoggingTargetTable::ALL_LOGS, true = use LoggingTargetTable::LOG_ENTRIES +
 	//! LoggingTargetTable::CONTEXTS
 	bool normalize_contexts = true;
+	//! Added to the id of every context that the sink stores. A sink that appends to storage that holds contexts
+	//! already keeps the ids of its contexts apart from theirs with it.
+	idx_t context_id_offset = 0;
 
 private:
 	//! Resets the log buffers

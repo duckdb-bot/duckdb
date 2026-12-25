@@ -393,6 +393,50 @@ void FileLogSink::Initialize(LoggingTargetTable table) {
 	}
 }
 
+//! The first context id behind the ids that a file of log contexts holds, 0 without such a file
+static idx_t FirstFreeContextId(DatabaseInstance &db, const string &path) {
+	auto &fs = db.GetFileSystem();
+	if (!fs.FileExists(path)) {
+		return 0;
+	}
+	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DISABLE_LOGGING);
+	idx_t first_free_id = 0;
+	// a row starts with its context id, the header starts with no digit
+	bool reads_id = true;
+	bool has_digit = false;
+	idx_t context_id = 0;
+	vector<char> buffer(4096);
+	while (true) {
+		const auto bytes_read = handle->Read(buffer.data(), buffer.size());
+		if (bytes_read <= 0) {
+			break;
+		}
+		for (idx_t i = 0; i < NumericCast<idx_t>(bytes_read); i++) {
+			const auto c = buffer[i];
+			if (reads_id && StringUtil::CharacterIsDigit(c)) {
+				context_id = context_id * 10 + NumericCast<idx_t>(c - '0');
+				has_digit = true;
+				continue;
+			}
+			if (reads_id && has_digit) {
+				first_free_id = MaxValue<idx_t>(first_free_id, context_id + 1);
+			}
+			reads_id = c == '\n' || c == '\r';
+			has_digit = false;
+			context_id = 0;
+		}
+	}
+	if (reads_id && has_digit) {
+		first_free_id = MaxValue<idx_t>(first_free_id, context_id + 1);
+	}
+	return first_free_id;
+}
+
+//! The path of the file of log contexts under a base path
+static string LogContextsPath(DatabaseInstance &db, const string &base_path) {
+	return FileSystem::GetFileSystem(db).JoinPath(base_path, "duckdb_log_contexts.csv");
+}
+
 void FileLogSink::SetPaths(const string &base_path) {
 	for (auto &it : tables) {
 		it.second.path.clear();
@@ -400,7 +444,7 @@ void FileLogSink::SetPaths(const string &base_path) {
 
 	auto &fs = FileSystem::GetFileSystem(db);
 	if (normalize_contexts) {
-		tables[LoggingTargetTable::LOG_CONTEXTS].path = fs.JoinPath(base_path, "duckdb_log_contexts.csv");
+		tables[LoggingTargetTable::LOG_CONTEXTS].path = LogContextsPath(db, base_path);
 		tables[LoggingTargetTable::LOG_ENTRIES].path = fs.JoinPath(base_path, "duckdb_log_entries.csv");
 	} else {
 		if (StringUtil::EndsWith(base_path, ".csv")) {
@@ -461,6 +505,17 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 
 	const bool normalize_changed = normalize_contexts != normalize_contexts_new_value;
 	require_reinitializing_files |= new_path != base_path || normalize_changed;
+
+	// The entries that the files hold already refer to the contexts that the files hold. The contexts of this
+	// sink are written behind them, so they get ids behind theirs. The ids are read before the sink changes, so
+	// that a failed read leaves the sink as it was.
+	idx_t new_context_id_offset = context_id_offset;
+	if (require_reinitializing_files) {
+		new_context_id_offset = 0;
+		if (normalize_contexts_new_value) {
+			new_context_id_offset = FirstFreeContextId(db, LogContextsPath(db, new_path));
+		}
+	}
 	normalize_contexts = normalize_contexts_new_value;
 
 	// Reset the buffers to ensure they have the correct schema
@@ -478,6 +533,8 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 		base_path = new_path;
 		SetPaths(new_path);
 	}
+
+	context_id_offset = new_context_id_offset;
 
 	for (const auto &it : to_remove) {
 		config_copy.erase(it);
@@ -606,11 +663,12 @@ InMemoryLogSink::~InMemoryLogSink() {
 BufferingLogSink::~BufferingLogSink() {
 }
 
-static void WriteLoggingContextsToChunk(DataChunk &chunk, const RegisteredLoggingContext &context, idx_t &col) {
+static void WriteLoggingContextsToChunk(DataChunk &chunk, const RegisteredLoggingContext &context, idx_t &col,
+                                        idx_t context_id_offset) {
 	auto size = chunk.size();
 
 	auto context_id_data = FlatVector::GetDataMutable<idx_t>(chunk.data[col++]);
-	context_id_data[size] = context.context_id;
+	context_id_data[size] = context.context_id + context_id_offset;
 
 	auto context_scope_data = FlatVector::GetDataMutable<string_t>(chunk.data[col]);
 	context_scope_data[size] = StringVector::AddString(chunk.data[col++], EnumUtil::ToString(context.context.scope));
@@ -666,9 +724,9 @@ void BufferingLogSink::WriteLogEntry(timestamp_t timestamp, LogLevel level, cons
 
 	if (normalize_contexts) {
 		auto context_id_data = FlatVector::GetDataMutable<idx_t>(log_entries_buffer->data[col++]);
-		context_id_data[size] = context.context_id;
+		context_id_data[size] = context.context_id + context_id_offset;
 	} else {
-		WriteLoggingContextsToChunk(*log_entries_buffer, context, col);
+		WriteLoggingContextsToChunk(*log_entries_buffer, context, col, context_id_offset);
 	}
 
 	auto timestamp_data = FlatVector::GetDataMutable<timestamp_t>(log_entries_buffer->data[col++]);
@@ -762,7 +820,7 @@ void BufferingLogSink::WriteLoggingContext(const RegisteredLoggingContext &conte
 		FlushInternal(LoggingTargetTable::LOG_CONTEXTS);
 	}
 
-	WriteLoggingContextsToChunk(*log_contexts_buffer, context, col);
+	WriteLoggingContextsToChunk(*log_contexts_buffer, context, col, context_id_offset);
 }
 
 bool InMemoryLogSink::CanScan(LoggingTargetTable table) {

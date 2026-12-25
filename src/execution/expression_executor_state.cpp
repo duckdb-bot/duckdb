@@ -3,13 +3,19 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/storage/standard_buffer_manager.hpp"
 
 namespace duckdb {
 
 void ExpressionState::AddChild(const Expression &child_expr) {
-	types.push_back(child_expr.GetReturnType());
+	if (child_expr.GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
+		// a lambda has no value of its own, its slot holds the captures
+		types.push_back(child_expr.Cast<BoundLambdaExpression>().GetCaptureType());
+	} else {
+		types.push_back(child_expr.GetReturnType());
+	}
 	auto child_state = ExpressionExecutor::InitializeState(child_expr, root);
 	child_states.push_back(std::move(child_state));
 
@@ -23,7 +29,7 @@ void ExpressionState::Finalize() {
 	if (types.empty()) {
 		return;
 	}
-	auto &allocator = HasContext() ? BufferAllocator::Get(GetContext()) : GetAllocator();
+	auto &allocator = BufferAllocator::Get(GetContext());
 	intermediate_chunk.Initialize(allocator, types, initialize);
 }
 
@@ -31,19 +37,24 @@ Allocator &ExpressionState::GetAllocator() {
 	return root.executor->GetAllocator();
 }
 
-bool ExpressionState::HasContext() {
-	return root.executor->HasContext();
-}
-
-ClientContext &ExpressionState::GetContext() {
-	if (!HasContext()) {
-		throw BinderException("Cannot use %s in this context",
-		                      (expr.Cast<BoundFunctionExpression>()).Function().GetName());
-	}
+Context &ExpressionState::GetContext() {
 	return root.executor->GetContext();
 }
 
-ExpressionState::ExpressionState(const Expression &expr, ExpressionExecutorState &root) : expr(expr), root(root) {
+bool ExpressionState::HasClientContext() {
+	return root.executor->HasClientContext();
+}
+
+ClientContext &ExpressionState::GetClientContext() {
+	if (!HasClientContext()) {
+		throw BinderException("Cannot use %s in this context",
+		                      (expr.Cast<BoundFunctionExpression>()).Function().GetName());
+	}
+	return root.executor->GetClientContext();
+}
+
+ExpressionState::ExpressionState(const Expression &expr, ExpressionExecutorState &root)
+    : expr(expr), root(root), is_foldable(expr.IsFoldable()) {
 }
 
 ExpressionExecutorState::ExpressionExecutorState() {

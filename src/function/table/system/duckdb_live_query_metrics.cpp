@@ -1,7 +1,9 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/main/connection_manager.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -61,8 +63,11 @@ static void DuckDBLiveQueryMetricsFunction(ClientContext &context, TableFunction
 }
 
 void DuckDBLiveQueryMetricsFun::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(TableFunction("duckdb_live_query_metrics", {}, DuckDBLiveQueryMetricsFunction,
-	                              DuckDBLiveQueryMetricsBind, DuckDBLiveQueryMetricsInit));
+	TableFunction live_metrics_fun("duckdb_live_query_metrics", {}, DuckDBLiveQueryMetricsFunction,
+	                               DuckDBLiveQueryMetricsBind, DuckDBLiveQueryMetricsInit);
+	// reads live metrics of the executing queries
+	live_metrics_fun.stability = FunctionStability::VOLATILE;
+	set.AddFunction(std::move(live_metrics_fun));
 }
 
 } // namespace duckdb

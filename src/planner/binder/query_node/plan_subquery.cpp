@@ -113,11 +113,22 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	auto &compare_type = expr.GetChildTargets()[0];
 	vector<unique_ptr<Expression>> min_max_children;
 	auto min_max_child = bound_colref->Copy();
+	unique_ptr<Expression> extremum_filter;
+	bool skips_null_rows = false;
 	if (child_type != compare_type && (child_type.id() == LogicalTypeId::ENUM || compare_type.IsNested())) {
 		// a cast of a nested value or an ENUM does not keep the order of the column, so the rows are cast below the
 		// aggregate. The cast also types the column as the comparison does, which the collation of a nested type
 		// requires, as it is pushed field by field
 		min_max_child = BoundCastExpression::AddCastToType(binder.context, std::move(min_max_child), compare_type);
+		if (compare_type.id() == LogicalTypeId::UNION && !expr.GetChildrenMutable()[0]->IsVolatile()) {
+			// the cast of a NULL of a member type to a UNION is a value with a NULL member, which the aggregate
+			// would not skip. X is compared with such a row below, which would evaluate a volatile X once more
+			auto is_not_null =
+			    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN);
+			is_not_null->GetChildrenMutable().push_back(bound_colref->Copy());
+			extremum_filter = std::move(is_not_null);
+			skips_null_rows = true;
+		}
 	}
 	// The comparison may carry a collation the subquery column does not, and the extremum has to be taken
 	// under that collation, so it is pushed here. BIT and VARIANT are the exception: min/max pushes its own
@@ -139,8 +150,8 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	// a key holds its collation already, so binding the aggregate must not add the default collation to it, nor to
 	// the VARCHAR fields of a nested key
 	function_binder.arguments_collated = extremum_is_key;
-	auto extremum_aggr = function_binder.BindAggregateFunction(extremum_fun, std::move(min_max_children), nullptr,
-	                                                           AggregateType::NON_DISTINCT);
+	auto extremum_aggr = function_binder.BindAggregateFunction(extremum_fun, std::move(min_max_children),
+	                                                           std::move(extremum_filter), AggregateType::NON_DISTINCT);
 	function_binder.arguments_collated = false;
 	auto extremum_type = extremum_aggr->GetReturnType();
 	aggregate_list.push_back(std::move(extremum_aggr));
@@ -181,18 +192,31 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	// 5. ELSE FALSE
 	unique_ptr<Expression> current_else = false_val->Copy();
 
-	// 4. WHEN count_star > count_child THEN NULL
-	unique_ptr<Expression> count_star_gt_count_child = BoundComparisonExpression::Create(
-	    ExpressionType::COMPARE_GREATERTHAN, count_star_ref->Copy(), count_child_ref->Copy());
-	current_else =
-	    make_uniq<BoundCaseExpression>(std::move(count_star_gt_count_child), null_val->Copy(), std::move(current_else));
-
-	// 3. WHEN X > MIN(Y) THEN TRUE, both sides under the collation of the compared type
+	// X under the collation of the compared type
 	auto x_cast = BoundCastExpression::AddCastToType(binder.context, x_expr.Copy(), compare_type);
 	ExpressionBinder::PushCollation(binder.context, x_cast, compare_type);
 	if (extremum_is_key) {
 		StateBinaryCollation(*x_cast);
 	}
+
+	// 4. WHEN count_star > count_child THEN what the comparison with a NULL row gives, which is NULL
+	unique_ptr<Expression> null_row_result = null_val->Copy();
+	if (skips_null_rows) {
+		// unless that row is a NULL of a member type, which is a UNION value of that member that X is compared with
+		auto null_row = BoundCastExpression::AddCastToType(
+		    binder.context, make_uniq<BoundConstantExpression>(Value(child_type)), compare_type);
+		ExpressionBinder::PushCollation(binder.context, null_row, compare_type);
+		if (extremum_is_key) {
+			StateBinaryCollation(*null_row);
+		}
+		null_row_result = BoundComparisonExpression::Create(cmp_type, x_cast->Copy(), std::move(null_row));
+	}
+	unique_ptr<Expression> count_star_gt_count_child = BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_GREATERTHAN, count_star_ref->Copy(), count_child_ref->Copy());
+	current_else = make_uniq<BoundCaseExpression>(std::move(count_star_gt_count_child), std::move(null_row_result),
+	                                              std::move(current_else));
+
+	// 3. WHEN X > MIN(Y) THEN TRUE, both sides under the collation of the compared type
 	unique_ptr<Expression> extremum = std::move(extremum_ref);
 	if (!extremum_is_key) {
 		extremum = BoundCastExpression::AddCastToType(binder.context, std::move(extremum), compare_type);

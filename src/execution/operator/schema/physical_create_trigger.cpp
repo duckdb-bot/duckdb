@@ -8,8 +8,8 @@ SourceResultType PhysicalCreateTrigger::GetDataInternal(ExecutionContext &contex
                                                         OperatorSourceInput &input) const {
 	auto &catalog = Catalog::GetCatalog(context.client, info->GetQualifiedName().Catalog());
 	// The trigger inherits the catalog/schema of its base table, so reuse them to look up the table. The base table
-	// reference preserves the name exactly as written, which may be a two-part `catalog.table` reference that would
-	// otherwise be misread as `schema.table` here.
+	// reference keeps the name as written unless the binder found a table of another name, and may be a two-part
+	// `catalog.table` reference that would otherwise be misread as `schema.table` here.
 	auto &table = Catalog::GetEntry<TableCatalogEntry>(
 	    context.client, info->GetQualifiedName().WithName(info->base_table->GetQualifiedName().Name()));
 	auto transaction = catalog.GetCatalogTransaction(context.client);

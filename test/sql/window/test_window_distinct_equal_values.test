@@ -135,6 +135,22 @@ ORDER BY id;
 4	[NULL, a]	1	[NULL, a, b]
 5	[NULL, a, b]	2	[NULL, a]
 
+# two arguments are compared as a pair
+query III
+SELECT id, len(arg_min(DISTINCT x COLLATE NOCASE, y, 9) OVER (ORDER BY id)),
+	len(arg_min(DISTINCT x COLLATE NOCASE, y, 9) OVER (
+		ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW
+	))
+FROM (VALUES
+	(1, 'a', INTERVAL '1 month'), (2, 'A', INTERVAL '30 days'), (3, 'a', INTERVAL '2 days'), (4, 'b', INTERVAL '30 days')
+) t(id, x, y)
+ORDER BY id;
+----
+1	1	3
+2	1	3
+3	2	2
+4	3	2
+
 # an argument is computed once for a row, also when a key compares it
 statement ok
 CREATE SEQUENCE distinct_calls;
@@ -267,6 +283,16 @@ FROM nulls
 WINDOW running AS (ROWS UNBOUNDED PRECEDING);
 ----
 physical_plan	<REGEX>:.*STREAMING_WINDOW.*list\(DISTINCT x.*string_agg\(DISTINCT x.*
+
+query IT
+SELECT id, list(DISTINCT x) OVER (ROWS UNBOUNDED PRECEDING) FROM intervals ORDER BY id;
+----
+1	[1 month]
+2	[1 month]
+3	[1 month, 2 days]
+4	[1 month, 2 days]
+5	[1 month, 2 days, 45 days]
+6	[1 month, 2 days, 45 days]
 
 query ITITTI
 SELECT id, list(DISTINCT x) OVER running, count(DISTINCT x) OVER running, string_agg(DISTINCT x, ',') OVER running,

@@ -12,6 +12,7 @@
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/common/extension_type_info.hpp"
+#include "duckdb/common/types/type_manager.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -925,6 +926,27 @@ LogicalType ParseSignatureType(ClientContext &context, const Value &arg, const D
 	throw BinderException("to_aggregate_state: the signature must be a list of types");
 }
 
+// writes the user types that the strings of the signature name in full, returns whether there are any
+bool QualifySignature(ClientContext &context, Binder &binder, Value &signature) {
+	if (ListType::GetChildType(signature.type()).id() != LogicalTypeId::VARCHAR) {
+		return false;
+	}
+	bool found = false;
+	auto types = ListValue::GetChildren(signature);
+	for (auto &type : types) {
+		if (type.IsNull() || StringUtil::CIEquals(StringValue::Get(type), "ANY")) {
+			continue;
+		}
+		auto name = StringValue::Get(type);
+		if (TypeManager::Get(context).QualifyUserTypes(name, context, binder)) {
+			type = Value(std::move(name));
+			found = true;
+		}
+	}
+	signature = Value::LIST(LogicalType::VARCHAR, std::move(types));
+	return found;
+}
+
 // parses the optional fourth argument of to_aggregate_state: the constant values for arguments that must be bound to
 // a specific constant rather than a NULL value of the argument type (e.g. string_agg's separator). It is supplied as
 // a LIST with one entry per argument (i.e. the same length as the signature): NULL for arguments that are not bound to
@@ -1021,6 +1043,12 @@ unique_ptr<FunctionData> BindToAggregateState(INPUT &input) {
 	auto signature_val = input.GetNonNullConstant(2);
 	if (signature_val.type().id() != LogicalTypeId::LIST) {
 		throw BinderException("to_aggregate_state: the signature must be a list of types");
+	}
+	if (input.HasBinder() && QualifySignature(context, input.GetBinder(), signature_val)) {
+		if constexpr (std::is_same_v<INPUT, BindScalarFunctionInput>) {
+			// plans are compared, serialized and exported with the arguments, so these have to identify the types
+			arguments[2] = make_uniq<BoundConstantExpression>(signature_val);
+		}
 	}
 	// the signature lists all of the argument types in order, bound within the width limit of the bind
 	const auto decimal_width_limit = input.GetDecimalWidthLimit();

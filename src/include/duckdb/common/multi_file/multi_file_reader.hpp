@@ -153,6 +153,9 @@ public:
 	DUCKDB_API static bool IsOption(const Identifier &key);
 	//! Throw if both "maximum_sample_files" and its deprecated alias "files_to_sniff" are given
 	DUCKDB_API static void VerifySampleFilesOptions(const named_argument_map_t &named_parameters);
+	//! Write the user types that the options of a reader name in full, see TypeManager::QualifyUserTypes. Scans are
+	//! compared, serialized and exported with their parameters, so these have to identify the types.
+	DUCKDB_API static void QualifyTypeOptions(ClientContext &context, TableFunctionBindInput &input);
 	//! Perform filter pushdown into the MultiFileList. Returns a new MultiFileList if filters were pushed down
 	DUCKDB_API virtual unique_ptr<MultiFileList> ComplexFilterPushdown(ClientContext &context, MultiFileList &files,
 	                                                                   const MultiFileOptions &options,

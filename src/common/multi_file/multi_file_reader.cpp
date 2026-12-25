@@ -12,6 +12,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
 #include "duckdb/common/types.hpp"
+#include "duckdb/common/types/type_manager.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -561,6 +562,60 @@ bool MultiFileReader::IsOption(const Identifier &key) {
 void MultiFileReader::VerifySampleFilesOptions(const named_argument_map_t &named_parameters) {
 	if (named_parameters.contains("maximum_sample_files") && named_parameters.contains("files_to_sniff")) {
 		throw BinderException("Cannot set both 'maximum_sample_files' and its deprecated alias 'files_to_sniff'");
+	}
+}
+
+static Value QualifyTypeOption(ClientContext &context, Binder &binder, const Value &value, bool is_schema) {
+	if (value.IsNull()) {
+		return value;
+	}
+	auto &type = value.type();
+	switch (type.id()) {
+	case LogicalTypeId::VARCHAR: {
+		if (type.IsJSONType()) {
+			// a qualified name is not valid JSON
+			return value;
+		}
+		auto type_name = StringValue::Get(value);
+		auto has_user_type = TypeManager::Get(context).QualifyUserTypes(type_name, context, binder);
+		return has_user_type ? Value(std::move(type_name)) : value;
+	}
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP: {
+		auto children = ListValue::GetChildren(value);
+		for (auto &child : children) {
+			child = QualifyTypeOption(context, binder, child, is_schema);
+		}
+		auto &child_type = ListType::GetChildType(type);
+		return type.id() == LogicalTypeId::MAP ? Value::MAP(child_type, std::move(children))
+		                                       : Value::LIST(child_type, std::move(children));
+	}
+	case LogicalTypeId::STRUCT: {
+		auto children = StructValue::GetChildren(value);
+		for (idx_t i = 0; i < children.size(); i++) {
+			auto &name = StructType::GetChildName(type, i);
+			// the entries of a schema hold names and default values too
+			if (!is_schema || name == "value" || name == "type" || name == "children") {
+				children[i] = QualifyTypeOption(context, binder, children[i], is_schema);
+			}
+		}
+		return Value::STRUCT(type, std::move(children));
+	}
+	default:
+		return value;
+	}
+}
+
+void MultiFileReader::QualifyTypeOptions(ClientContext &context, TableFunctionBindInput &input) {
+	static constexpr const char *const TYPE_OPTIONS[] = {
+	    "columns", "types", "dtypes", "column_types", "auto_type_candidates", "hive_types", "bound_schema", "schema"};
+	if (!input.binder) {
+		return;
+	}
+	for (auto &kv : input.named_parameters) {
+		if (StaticStringSet(TYPE_OPTIONS).Contains(kv.first)) {
+			kv.second = QualifyTypeOption(context, *input.binder, kv.second, kv.first == "schema");
+		}
 	}
 }
 

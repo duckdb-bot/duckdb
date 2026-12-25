@@ -1,8 +1,12 @@
 #include "duckdb/common/types/type_manager.hpp"
 
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/parser/expression/type_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/main/config.hpp"
@@ -106,6 +110,44 @@ static LogicalType ParseLogicalTypeInternal(const string &type_str, ClientContex
 	return type;
 }
 
+static bool QualifyUserTypes(ParsedExpression &expr, ClientContext &context, Binder &binder) {
+	bool found = false;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { found = QualifyUserTypes(child, context, binder) || found; });
+	if (expr.GetExpressionClass() != ExpressionClass::TYPE) {
+		return found;
+	}
+	auto &type_expr = expr.Cast<TypeExpression>();
+	auto &retriever = binder.EntryRetriever();
+	EntryLookupInfo lookup(CatalogType::TYPE_ENTRY, Binder::BindTableName(retriever, type_expr.GetQualifiedName()));
+	auto entry = retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
+	if (!entry || entry->internal) {
+		return found;
+	}
+	Binder::RegisterEntryRead(binder, context, *entry);
+	type_expr.SetQualifiedName(entry->ParentSchema().GetQualifiedName(entry->name));
+	return true;
+}
+
+static bool QualifyUserTypesInternal(string &type_str, ClientContext &context, Binder &binder) {
+	LogicalType type;
+	try {
+		type = TransformStringToUnboundType(type_str, context);
+	} catch (const InvalidInputException &) {
+		// binding the string reports the error
+		return false;
+	}
+	if (!type.IsUnbound()) {
+		return false;
+	}
+	auto type_expr = UnboundType::GetTypeExpression(type)->Copy();
+	if (!QualifyUserTypes(*type_expr, context, binder)) {
+		return false;
+	}
+	type_str = type_expr->ToString();
+	return true;
+}
+
 LogicalType TypeManager::ParseLogicalType(const string &type_str, ClientContext &context,
                                           optional_ptr<const DecimalWidthLimit> decimal_width_limit) const {
 	return parse_function(type_str, context, decimal_width_limit);
@@ -119,6 +161,10 @@ LogicalType TypeManager::ParseLogicalType(const string &type_str) const {
 	return type;
 }
 
+bool TypeManager::QualifyUserTypes(string &type_str, ClientContext &context, Binder &binder) const {
+	return qualify_function(type_str, context, binder);
+}
+
 TypeManager &TypeManager::Get(DatabaseInstance &db) {
 	return DBConfig::GetConfig(db).GetTypeManager();
 }
@@ -130,6 +176,7 @@ TypeManager &TypeManager::Get(ClientContext &context) {
 TypeManager::TypeManager(DBConfig &config_p) {
 	cast_functions = make_uniq<CastFunctionSet>(config_p);
 	parse_function = ParseLogicalTypeInternal;
+	qualify_function = QualifyUserTypesInternal;
 }
 
 TypeManager::~TypeManager() {

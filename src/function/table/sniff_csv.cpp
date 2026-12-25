@@ -65,6 +65,7 @@ static unique_ptr<FunctionData> CSVSniffBind(ClientContext &context, TableFuncti
 		input.named_parameters.erase(it);
 	}
 	MultiFileOptions file_options;
+	MultiFileReader::QualifyTypeOptions(context, input);
 	result->options.FromNamedParameters(input.named_parameters, context, file_options);
 	result->options.Verify(file_options);
 

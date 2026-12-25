@@ -142,6 +142,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileBind(ClientContext &context, Ta
 	auto &file_input = TableFunctionFileBindInput::Get(input);
 	auto result = make_uniq<ReadSingleCSVFileData>();
 	auto &options = result->options;
+	MultiFileReader::QualifyTypeOptions(context, input);
 	for (auto &kv : input.named_parameters) {
 		options.ParseOption(context, kv.first, kv.second);
 	}

@@ -97,6 +97,7 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 			options.name_list.emplace_back("json");
 		}
 	}
+	MultiFileReader::QualifyTypeOptions(context, input);
 	for (auto &kv : input.named_parameters) {
 		if (JSONScan::ParseOption(context, kv.first, kv.second, options)) {
 			continue;

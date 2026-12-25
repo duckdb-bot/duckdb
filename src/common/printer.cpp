@@ -26,7 +26,7 @@ void Printer::RawPrint(OutputStream stream, const string &str) {
 		return;
 	}
 #endif
-	fprintf(stream == OutputStream::STREAM_STDERR ? stderr : stdout, "%s", str.c_str());
+	fwrite(str.data(), 1, str.size(), stream == OutputStream::STREAM_STDERR ? stderr : stdout);
 #endif
 }
 

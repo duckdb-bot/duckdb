@@ -11,11 +11,10 @@
 namespace duckdb {
 
 void Logger::WriteLog(const char *log_type, LogLevel log_level, const string &message) {
-	WriteLog(log_type, log_level, message.c_str());
+	WriteLogInternal(log_type, log_level, message);
 }
 void Logger::WriteLog(const char *log_type, LogLevel log_level, const string_t &message) {
-	string copied_string = message.GetString();
-	WriteLog(log_type, log_level, copied_string.c_str());
+	WriteLogInternal(log_type, log_level, message.GetString());
 }
 
 void Logger::WriteLog(const char *log_type, LogLevel log_level, const char *message) {
@@ -69,7 +68,7 @@ bool ThreadSafeLogger::ShouldLog(const char *log_type, LogLevel log_level) {
 	return true;
 }
 
-void ThreadSafeLogger::WriteLogInternal(const char *log_type, LogLevel log_level, const char *log_message) {
+void ThreadSafeLogger::WriteLogInternal(const char *log_type, LogLevel log_level, const string &log_message) {
 	manager.WriteLogEntry(Timestamp::GetCurrentTimestamp(), log_type, log_level, log_message, context);
 }
 
@@ -92,7 +91,7 @@ bool ThreadLocalLogger::ShouldLog(const char *log_type, LogLevel log_level) {
 	throw NotImplementedException("ThreadLocalLogger::ShouldLog");
 }
 
-void ThreadLocalLogger::WriteLogInternal(const char *log_type, LogLevel log_level, const char *log_message) {
+void ThreadLocalLogger::WriteLogInternal(const char *log_type, LogLevel log_level, const string &log_message) {
 	throw NotImplementedException("ThreadLocalLogger::WriteLogInternal");
 }
 
@@ -121,7 +120,7 @@ void MutableLogger::UpdateConfig(const LogConfig &new_config) {
 	mode = config.mode;
 }
 
-void MutableLogger::WriteLogInternal(const char *log_type, LogLevel log_level, const char *log_message) {
+void MutableLogger::WriteLogInternal(const char *log_type, LogLevel log_level, const string &log_message) {
 	manager.WriteLogEntry(Timestamp::GetCurrentTimestamp(), log_type, log_level, log_message, context);
 }
 

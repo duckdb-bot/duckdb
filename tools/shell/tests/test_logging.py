@@ -58,6 +58,17 @@ def test_logging_shell_pretty_multiline(shell):
     assert any(ln.startswith("INFO:QueryLog") and ln.endswith("SELECT 1, 2;") for ln in lines)
 
 
+def test_logging_zero_byte(shell):
+    test = (
+        ShellTest(shell)
+        .statement("CALL enable_logging('', storage='stdout')")
+        .statement("SELECT write_log('before' || chr(0) || 'after', scope := 'database') AS w")
+    )
+    result = test.run()
+    newline = "\r\n" if os.name == "nt" else "\n"
+    result.check_stdout(f"INFO\tbefore\0after{newline}")
+
+
 def test_logging_warning_dedup(shell):
     # Repeated identical WARNINGs are de-duplicated: printed only once.
     test = (

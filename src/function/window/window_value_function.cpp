@@ -29,13 +29,13 @@ class WindowValueGlobalState : public WindowExecutorGlobalState {
 public:
 	using WindowCollectionPtr = unique_ptr<WindowCollection>;
 	WindowValueGlobalState(ClientContext &client, const WindowExecutor &executor, const idx_t payload_count,
-	                       const ValidityMask &partition_mask, const ValidityMask &order_mask,
-	                       const bool unique_value_tree = false)
+	                       const ValidityMask &partition_mask, const ValidityMask &order_mask)
 	    : WindowExecutorGlobalState(client, executor, payload_count, partition_mask, order_mask),
 	      value_idx(executor.child_idx[0]) {
 		if (!executor.arg_order_idx.empty()) {
+			//	Rows that tie on the argument order keep the order of the partition
 			value_tree = make_uniq<WindowIndexTree>(client, executor.wexpr.ArgOrders(), executor.arg_order_idx,
-			                                        payload_count, unique_value_tree);
+			                                        payload_count, true);
 		}
 	}
 
@@ -303,7 +303,7 @@ public:
 	WindowLeadLagGlobalState(ClientContext &client, const WindowExecutor &executor, const idx_t payload_count,
 	                         const ValidityMask &partition_mask, const ValidityMask &order_mask)
 	    // The value tree must share the row tree's total ordering
-	    : WindowValueGlobalState(client, executor, payload_count, partition_mask, order_mask, true) {
+	    : WindowValueGlobalState(client, executor, payload_count, partition_mask, order_mask) {
 		if (value_tree) {
 			use_framing = true;
 

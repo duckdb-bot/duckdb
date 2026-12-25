@@ -325,12 +325,20 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	}
 	// the function exists in the system catalog - turn this into a dot call
 	ErrorData error;
-	unique_ptr<ColumnRefExpression> colref;
-	if (qualified_name.Catalog().empty()) {
-		colref = make_uniq<ColumnRefExpression>(qualified_name.Schema());
-	} else {
-		colref = make_uniq<ColumnRefExpression>(qualified_name.Schema(), qualified_name.Catalog());
+	vector<Identifier> receiver_names;
+	if (!qualified_name.Catalog().empty()) {
+		receiver_names.push_back(qualified_name.Catalog());
 	}
+	if (binder.IsBindingIndexKey()) {
+		// the keys of a stored index are computed from the first and the last part
+		receiver_names.push_back(qualified_name.Schema());
+	} else {
+		// every part in front of the function is a part of the column, e.g. "t.s.f" in "t.s.f.lower()"
+		for (auto &schema : qualified_name.SchemaPath()) {
+			receiver_names.push_back(schema);
+		}
+	}
+	auto colref = make_uniq<ColumnRefExpression>(std::move(receiver_names));
 	auto new_colref = QualifyColumnName(*colref, error);
 	if (!new_colref) {
 		new_colref = std::move(colref);

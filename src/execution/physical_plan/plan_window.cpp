@@ -306,6 +306,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 	vector<Columns> partitioned_columns;
 	for (idx_t expr_idx = 0; expr_idx < op.expressions.size(); expr_idx++) {
 		auto &wexpr = op.expressions[expr_idx]->Cast<BoundWindowExpression>();
+		//	All operators compare the arguments of DISTINCT by the same keys
+		wexpr.BindDistinctKeys(context);
 		vector<column_t> partition_vec;
 		Columns partition_columns;
 		if (HasDegenerateFrame(context, wexpr, uccs, bindings)) {

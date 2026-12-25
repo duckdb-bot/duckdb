@@ -8,6 +8,8 @@
 #include "duckdb/function/function_serialization.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 
 namespace duckdb {
 
@@ -223,7 +225,27 @@ unique_ptr<Expression> BoundWindowExpression::Copy() const {
 			new_window->expr_stats.push_back(nullptr);
 		}
 	}
+	for (auto &key : distinct_keys) {
+		new_window->distinct_keys.push_back(key->Copy());
+	}
 	return std::move(new_window);
+}
+
+void BoundWindowExpression::BindDistinctKeys(ClientContext &context) {
+	distinct_keys.clear();
+	if (!aggregate || !distinct) {
+		return;
+	}
+	// the binder has already replaced the arguments of functions like count by their keys
+	const bool push_keys = aggregate->GetCollationHandling() != FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS;
+	for (idx_t key_idx = 0; key_idx < 2 * children.size(); key_idx++) {
+		auto &arg_type = children[key_idx % children.size()]->GetReturnType();
+		unique_ptr<Expression> key = make_uniq<BoundReferenceExpression>(arg_type, key_idx);
+		if (push_keys) {
+			ExpressionBinder::PushCollation(context, key, arg_type);
+		}
+		distinct_keys.push_back(std::move(key));
+	}
 }
 
 vector<unique_ptr<Expression>> BoundWindowExpression::SerializedChildren(Serializer &serializer) const {

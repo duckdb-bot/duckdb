@@ -22,16 +22,19 @@ WindowNaiveAggregator::WindowNaiveAggregator(const WindowAggregateExecutor &exec
 	for (const auto &order : wexpr.ArgOrders()) {
 		arg_order_idx.emplace_back(shared.RegisterCollection(order.expression, false));
 	}
-	if (!arg_types.empty()) {
+	if (wexpr.Distinct() && !arg_types.empty()) {
+		//	DISTINCT compares the arguments by their keys
+		auto &keys = wexpr.DistinctKeys();
 		vector<unique_ptr<Expression>> arg_equals;
+		vector<unique_ptr<Expression>> arg_keys;
 		for (idx_t arg_idx = 0; arg_idx < arg_types.size(); arg_idx++) {
-			auto &arg_type = arg_types[arg_idx];
-			arg_equals.push_back(
-			    BoundComparisonExpression::CreateOnColumns(client, ExpressionType::COMPARE_NOT_DISTINCT_FROM, arg_type,
-			                                               arg_idx, arg_type, arg_types.size() + arg_idx));
+			arg_equals.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_NOT_DISTINCT_FROM,
+			                                                       keys[arg_idx]->Copy(),
+			                                                       keys[arg_types.size() + arg_idx]->Copy()));
+			arg_keys.push_back(keys[arg_idx]->Copy());
 		}
 		args_equal = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(arg_equals));
-		args_hash = BoundHashExpression::CreateOnColumns(client, arg_types);
+		args_hash = BoundHashExpression::Create(std::move(arg_keys));
 	}
 }
 

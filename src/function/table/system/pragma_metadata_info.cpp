@@ -11,16 +11,18 @@
 namespace duckdb {
 
 struct PragmaMetadataFunctionData : public TableFunctionData {
-	explicit PragmaMetadataFunctionData() {
+	explicit PragmaMetadataFunctionData(Identifier db_name_p) : db_name(std::move(db_name_p)) {
 	}
 
-	vector<MetadataBlockInfo> metadata_info;
+	//! The database whose metadata blocks are read when the scan starts
+	Identifier db_name;
 };
 
 struct PragmaMetadataOperatorData : public GlobalTableFunctionState {
 	PragmaMetadataOperatorData() : offset(0) {
 	}
 
+	vector<MetadataBlockInfo> metadata_info;
 	idx_t offset;
 };
 
@@ -51,17 +53,17 @@ static unique_ptr<FunctionData> PragmaMetadataInfoBind(ClientContext &context, T
 	if (catalog.GetAttached().IsSystem() || catalog.GetAttached().IsTemporary()) {
 		throw BinderException("Database \"%s\" does not have storage", db_name.GetIdentifierName());
 	}
-	auto result = make_uniq<PragmaMetadataFunctionData>();
-	result->metadata_info = catalog.GetMetadataInfo(context);
-	return std::move(result);
+	return make_uniq<PragmaMetadataFunctionData>(std::move(db_name));
 }
 
 unique_ptr<GlobalTableFunctionState> PragmaMetadataInfoInit(ClientContext &context, TableFunctionInitInput &input) {
-	return make_uniq<PragmaMetadataOperatorData>();
+	auto &bind_data = input.bind_data->Cast<PragmaMetadataFunctionData>();
+	auto result = make_uniq<PragmaMetadataOperatorData>();
+	result->metadata_info = Catalog::GetCatalog(context, bind_data.db_name).GetMetadataInfo(context);
+	return std::move(result);
 }
 
 static void PragmaMetadataInfoFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &bind_data = data_p.bind_data->Cast<PragmaMetadataFunctionData>();
 	auto &data = data_p.global_state->Cast<PragmaMetadataOperatorData>();
 	idx_t count = 0;
 
@@ -74,8 +76,8 @@ static void PragmaMetadataInfoFunction(ClientContext &context, TableFunctionInpu
 	// free_list
 	auto &free_list = output.data[3];
 
-	while (data.offset < bind_data.metadata_info.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &entry = bind_data.metadata_info[data.offset++];
+	while (data.offset < data.metadata_info.size() && count < STANDARD_VECTOR_SIZE) {
+		auto &entry = data.metadata_info[data.offset++];
 
 		block_id.Append(Value::BIGINT(entry.block_id));
 		total_blocks.Append(Value::BIGINT(NumericCast<int64_t>(entry.total_blocks)));

@@ -1,0 +1,119 @@
+# name: test/sql/prepared/prepared_current_state_table_functions.test
+# description: A prepared pragma_metadata_info or sql_auto_complete returns the state at its execution
+# group: [prepared]
+
+load {TEST_DIR}/prepared_current_state_table_functions.db
+
+statement ok
+CREATE TABLE small AS SELECT i FROM range(10) r(i);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+PREPARE metadata AS SELECT count(*), sum(free_blocks) FROM pragma_metadata_info();
+
+statement ok
+CREATE TEMPORARY TABLE before AS SELECT count(*) AS blocks, sum(free_blocks) AS free FROM pragma_metadata_info();
+
+statement ok
+CREATE TABLE large AS SELECT i, i::VARCHAR AS s FROM range(1000000) r(i);
+
+statement ok
+CHECKPOINT;
+
+# the checkpoint of the larger table changed the metadata blocks
+query I
+SELECT (count(*), sum(free_blocks)) IS DISTINCT FROM (SELECT (blocks, free) FROM before) FROM pragma_metadata_info();
+----
+true
+
+query II nosort metadata_after
+SELECT count(*), sum(free_blocks) FROM pragma_metadata_info();
+
+query II nosort metadata_after
+EXECUTE metadata;
+
+# and after the next change
+statement ok
+DROP TABLE large;
+
+statement ok
+CHECKPOINT;
+
+query II nosort metadata_after_drop
+SELECT count(*), sum(free_blocks) FROM pragma_metadata_info();
+
+query II nosort metadata_after_drop
+EXECUTE metadata;
+
+# a database that is named is looked up when the statement runs
+statement ok
+ATTACH '{TEST_DIR}/prepared_current_state_table_functions_other.db' AS other;
+
+statement ok
+CREATE TABLE other.t AS SELECT i FROM range(10) r(i);
+
+statement ok
+CHECKPOINT other;
+
+statement ok
+PREPARE other_metadata AS SELECT * FROM pragma_metadata_info('other');
+
+statement ok
+EXECUTE other_metadata;
+
+statement ok
+CREATE TEMPORARY TABLE first_file AS SELECT * FROM pragma_metadata_info('other');
+
+statement ok
+DETACH other;
+
+statement error
+EXECUTE other_metadata;
+----
+<REGEX>:.*Catalog "other" does not exist.*
+
+# another file under the same name
+statement ok
+ATTACH '{TEST_DIR}/prepared_current_state_table_functions_replacement.db' AS other;
+
+statement ok
+CREATE TABLE other.t AS SELECT i, i::VARCHAR AS s FROM range(1000000) r(i);
+
+statement ok
+CHECKPOINT other;
+
+query I
+SELECT count(*) > 0 FROM (SELECT * FROM pragma_metadata_info('other') EXCEPT SELECT * FROM first_file);
+----
+true
+
+query IIII nosort other_metadata_after
+SELECT * FROM pragma_metadata_info('other');
+
+query IIII nosort other_metadata_after
+EXECUTE other_metadata;
+
+# suggestions follow the catalog
+statement ok
+PREPARE complete AS SELECT suggestion FROM sql_auto_complete('SELECT * FROM zebra') LIMIT 1;
+
+statement ok
+CREATE TABLE zebra_stripes (i INTEGER);
+
+query T
+EXECUTE complete;
+----
+zebra_stripes
+
+statement ok
+DROP TABLE zebra_stripes;
+
+statement ok
+CREATE TABLE zebra_crossing (i INTEGER);
+
+query T
+EXECUTE complete;
+----
+zebra_crossing

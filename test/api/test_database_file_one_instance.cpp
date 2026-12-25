@@ -3,6 +3,10 @@
 #include "duckdb/main/db_instance_cache.hpp"
 
 #include <thread>
+#ifndef _WIN32
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 using namespace duckdb;
 
@@ -142,3 +146,48 @@ TEST_CASE("Database instances attach a file of another type at the same time", "
 	INFO((errors.empty() ? string() : errors[0]));
 	REQUIRE(errors.empty());
 }
+
+// forking from a process with threads hangs under the thread sanitizer
+#if !defined(_WIN32) && !defined(DUCKDB_THREAD_SANITIZER)
+TEST_CASE("A forked process opens a file that its parent closed", "[api]") {
+	auto path = TestCreatePath("one_instance_fork.db");
+	DBConfig config;
+	// no worker threads, as a forked process does not get them
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DBConfig read_only;
+	read_only.options.access_mode = AccessMode::READ_ONLY;
+	auto db = make_uniq<DuckDB>(path, &config);
+	int closed[2];
+	REQUIRE(pipe(closed) == 0);
+	auto pid = fork();
+	if (pid == 0) {
+		// 1 when the file does not open, 2 when a second instance of this process opens it as well
+		int result = 1;
+		char message;
+		if (read(closed[0], &message, 1) == 1) {
+			try {
+				DuckDB child_db(path, &config);
+				result = 2;
+				// the end of the inherited instance does not release the file that this process opened
+				db.reset();
+				DuckDB second_db(path, &read_only);
+			} catch (std::exception &ex) {
+				if (result == 2 && StringUtil::Contains(ex.what(), OPEN_CONFLICT)) {
+					result = 0;
+				}
+			}
+		}
+		_exit(result);
+	}
+	db.reset();
+	REQUIRE(pid > 0);
+	REQUIRE(write(closed[1], "c", 1) == 1);
+	int status = 0;
+	REQUIRE(waitpid(pid, &status, 0) == pid);
+	close(closed[0]);
+	close(closed[1]);
+	REQUIRE(WIFEXITED(status));
+	REQUIRE(WEXITSTATUS(status) == 0);
+}
+#endif

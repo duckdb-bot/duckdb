@@ -1,6 +1,7 @@
 #include "duckdb/main/database_file_path_manager.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/process_util.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -169,7 +170,13 @@ shared_ptr<DatabaseFileRegistry> DatabaseFileRegistry::Get() {
 bool DatabaseFileRegistry::TryRegister(DatabaseManager &manager, const string &path, const Identifier &name,
                                        AccessMode access_mode) {
 	bool writes = access_mode != AccessMode::READ_ONLY;
+	auto current_process_id = ProcessUtil::CurrentProcessId();
 	lock_guard<mutex> guard(files_lock);
+	if (process_id != current_process_id) {
+		// a forked child does not hold the file locks of its parent
+		files.clear();
+		process_id = current_process_id;
+	}
 	auto &file = files[path];
 	bool opened_elsewhere = false;
 	for (auto &open : file.opens) {
@@ -207,12 +214,16 @@ void DatabaseFileRegistry::Unregister(DatabaseManager &manager, const string &pa
 	if (entry == files.end()) {
 		return;
 	}
+	auto &opens = entry->second.opens;
+	auto open = opens.find(manager);
+	if (open == opens.end()) {
+		// opened by the parent of this process
+		return;
+	}
 	if (access_mode != AccessMode::READ_ONLY) {
 		entry->second.writer_count--;
 	}
-	auto &opens = entry->second.opens;
-	auto open = opens.find(manager);
-	if (open != opens.end() && --open->second == 0) {
+	if (--open->second == 0) {
 		opens.erase(open);
 	}
 	if (opens.empty()) {

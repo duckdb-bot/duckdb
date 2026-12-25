@@ -93,6 +93,8 @@ private:
 	};
 
 	mutex files_lock;
+	//! The process that the opens belong to, a forked child inherits them without the file locks of its parent
+	int64_t process_id = 0;
 	//! Compared with case, as the volume of a path may be case sensitive
 	unordered_map<string, OpenFile> files;
 };

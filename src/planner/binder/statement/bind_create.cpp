@@ -8,6 +8,7 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -284,6 +285,38 @@ QualifiedName Binder::BindTableName(CatalogEntryRetriever &retriever, const Qual
 QualifiedName Binder::BindTableName(const QualifiedName &name) {
 	CatalogEntryRetriever retriever(context);
 	return BindTableName(retriever, name);
+}
+
+CatalogEntry &Binder::BindTableOrViewParameter(ClientContext &context, TableFunctionBindInput &input) {
+	QualifiedName name;
+	string error;
+	if (!QualifiedName::TryParse(input.inputs[0].GetValue<string>(), name, error)) {
+		throw ParserException(error);
+	}
+	optional_ptr<CatalogEntry> entry;
+	if (input.binder) {
+		// the binder of a view looks into the database and schema of the view first
+		auto &retriever = input.binder->EntryRetriever();
+		EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, BindTableName(retriever, name));
+		entry = Catalog::GetEntry(retriever, lookup, OnEntryNotFound::RETURN_NULL);
+	}
+	if (!entry) {
+		// the search path of a view can miss a table that the session finds
+		CatalogEntryRetriever retriever(context);
+		entry = Catalog::GetEntry(context, CatalogType::TABLE_ENTRY, BindTableName(retriever, name));
+	}
+	RegisterEntryRead(input.binder, context, *entry);
+	// plans are compared, serialized and exported with the parameters, so these have to identify the entry
+	input.inputs[0] = Value(entry->ParentSchema().GetQualifiedName(entry->name).ToString());
+	return *entry;
+}
+
+TableCatalogEntry &Binder::BindTableParameter(ClientContext &context, TableFunctionBindInput &input) {
+	auto &entry = BindTableOrViewParameter(context, input);
+	if (entry.type != CatalogType::TABLE_ENTRY) {
+		throw CatalogException("%s is not an table", entry.name.GetIdentifierName());
+	}
+	return entry.Cast<TableCatalogEntry>();
 }
 
 void Binder::RegisterEntryRead(optional_ptr<Binder> binder, ClientContext &context, CatalogEntry &entry) {

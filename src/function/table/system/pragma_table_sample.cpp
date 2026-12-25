@@ -1,10 +1,8 @@
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 
-#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
-#include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
@@ -35,26 +33,13 @@ struct DuckDBTableSampleOperatorData : public GlobalTableFunctionState {
 static unique_ptr<FunctionData> DuckDBTableSampleBind(ClientContext &context, TableFunctionBindInput &input,
                                                       vector<LogicalType> &return_types, vector<Identifier> &names) {
 	// look up the table name in the catalog
-	QualifiedName qname;
-	string error;
-	if (!QualifiedName::TryParse(input.inputs[0].GetValue<string>(), qname, error)) {
-		throw ParserException(error);
-	}
-	CatalogEntryRetriever retriever(context);
-	qname = Binder::BindTableName(retriever, qname);
-
-	auto &entry = Catalog::GetEntry<TableCatalogEntry>(context, qname);
-	if (entry.type != CatalogType::TABLE_ENTRY) {
-		throw NotImplementedException("Invalid Catalog type passed to table_sample()");
-	}
-	auto &table_entry = entry.Cast<TableCatalogEntry>();
+	auto &table_entry = Binder::BindTableParameter(context, input);
 	for (auto &col : table_entry.GetColumns().Physical()) {
 		return_types.push_back(col.Type());
 		names.push_back(col.Name());
 	}
 
-	Binder::RegisterEntryRead(input.binder, context, entry);
-	return make_uniq<DuckDBTableSampleFunctionData>(entry);
+	return make_uniq<DuckDBTableSampleFunctionData>(table_entry);
 }
 
 unique_ptr<GlobalTableFunctionState> DuckDBTableSampleInit(ClientContext &context, TableFunctionInitInput &input) {

@@ -346,8 +346,13 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	}
 	// turn the qualification into the column the function is called on, as x.lower() is lower(x)
 	auto &path = qualified_name.Path();
-	unique_ptr<ParsedExpression> column =
-	    make_uniq<ColumnRefExpression>(vector<Identifier>(path.begin(), path.end() - 1));
+	vector<Identifier> column_names(path.begin(), path.end() - 1);
+	if (column_names.size() > 2 && binder.IsBindingIndexKey() &&
+	    !ParserFunctionRewrite::Rewrites(function.FunctionName())) {
+		// index keys, stored and new, come from the first and the last part, except for the names the parser rewrites
+		column_names.erase(column_names.begin() + 1, column_names.end() - 1);
+	}
+	unique_ptr<ParsedExpression> column = make_uniq<ColumnRefExpression>(std::move(column_names));
 	auto &colref = column->Cast<ColumnRefExpression>();
 	// a lambda parameter, which can only be the first component of the name, is left for the lambda to bind. An arrow
 	// parameter counts here too, the schema interpretation of the qualifier has been tried above

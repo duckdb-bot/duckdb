@@ -1,0 +1,115 @@
+# name: test/sql/index/art/index_method_call_receiver.test
+# description: The keys of an index on a method call are computed from the first and the last part of its receiver
+# group: [art]
+
+load {TEST_DIR}/index_method_call_receiver.db
+
+statement ok
+CREATE MACRO inner_field(x) AS x.g.h.lower();
+
+statement ok
+CREATE MACRO inner_field_twice(x) AS inner_field(x) || inner_field(x);
+
+statement ok
+CREATE TABLE t (id INTEGER, h VARCHAR, st STRUCT(h VARCHAR, g STRUCT(h VARCHAR)), name VARCHAR AS (st.g.h.lower()));
+
+# the stored keys of existing indexes come from the first and the last part, so the keys of a new index do too
+foreach key st.g.h.lower() inner_field(st) inner_field_twice(st) name
+
+statement ok
+INSERT INTO t (id, st) VALUES (1, {'h': 'OUTER', 'g': {'h': 'INNER'}}), (2, {'h': 'SECOND', 'g': {'h': 'INNER'}});
+
+statement ok
+CREATE UNIQUE INDEX i ON t (({key}));
+
+statement ok
+INSERT INTO t (id, st) VALUES (3, {'h': 'THIRD', 'g': {'h': 'INNER'}});
+
+restart
+
+statement error
+INSERT INTO t (id, st) VALUES (4, {'h': 'second', 'g': {'h': 'FOURTH'}});
+----
+<REGEX>:Constraint Error:.*violates unique constraint.*
+
+statement ok
+UPDATE t SET st = {'h': 'NEW', 'g': {'h': 'INNER'}} WHERE id = 1;
+
+statement ok
+DELETE FROM t;
+
+statement ok
+DROP INDEX i;
+
+endloop
+
+# with the table in front these parts name the column h of the table
+statement ok
+INSERT INTO t (id, h, st) VALUES
+	(1, 'COLUMN', {'h': 'OUTER', 'g': {'h': 'INNER'}}),
+	(2, 'OTHER', {'h': 'OUTER', 'g': {'h': 'INNER'}});
+
+statement ok
+CREATE UNIQUE INDEX i ON t ((t.st.g.h.lower()));
+
+statement error
+INSERT INTO t (id, h, st) VALUES (3, 'column', {'h': 'THIRD', 'g': {'h': 'THIRD'}});
+----
+<REGEX>:Constraint Error:.*violates unique constraint.*
+
+statement ok
+DELETE FROM t;
+
+statement ok
+DROP INDEX i;
+
+# a column in parentheses and the names that the parser rewrites keep every part
+foreach key (st.g.h).lower() st.g.h.ifnull('z') st.g.h.coalesce('z') st.g.h.try()
+
+statement ok
+INSERT INTO t (id, st) VALUES (1, {'h': 'OUTER', 'g': {'h': 'INNER'}}), (2, {'h': 'OUTER', 'g': {'h': 'SECOND'}});
+
+statement ok
+CREATE UNIQUE INDEX i ON t (({key}));
+
+restart
+
+statement error
+INSERT INTO t (id, st) VALUES (3, {'h': 'THIRD', 'g': {'h': 'INNER'}});
+----
+<REGEX>:Constraint Error:.*violates unique constraint.*
+
+statement ok
+DELETE FROM t;
+
+statement ok
+DROP INDEX i;
+
+endloop
+
+# a query scans the index for the field its keys come from, and not for the field that the key names
+statement ok
+CREATE INDEX i ON t ((st.g.h.lower()));
+
+statement ok
+INSERT INTO t (id, st) VALUES (1, {'h': 'OUTER', 'g': {'h': 'INNER'}}), (2, {'h': 'INNER', 'g': {'h': 'SECOND'}});
+
+query II
+EXPLAIN ANALYZE SELECT id, st FROM t WHERE st.h.lower() = 'inner';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT id, st FROM t WHERE st.h.lower() = 'inner';
+----
+2	{'h': INNER, 'g': {'h': SECOND}}
+
+query II
+EXPLAIN ANALYZE SELECT id, st FROM t WHERE st.g.h.lower() = 'inner';
+----
+analyzed_plan	<REGEX>:.*Type: Sequential Scan.*
+
+query II
+SELECT id, st FROM t WHERE st.g.h.lower() = 'inner';
+----
+1	{'h': OUTER, 'g': {'h': INNER}}

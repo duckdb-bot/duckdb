@@ -1,3 +1,7 @@
+#include "duckdb/function/aggregate_state.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
+#include "duckdb/storage/statistics/list_stats.hpp"
 #include "duckdb/main/context.hpp"
 #include "core_functions/aggregate/nested_functions.hpp"
 #include "core_functions/scalar/list_functions.hpp"
@@ -63,7 +67,7 @@ struct ListAggregatesBindData : public FunctionData {
 		return result;
 	}
 
-	static void SerializeFunction(Serializer &serializer, const optional_ptr<FunctionData> bind_data_p,
+	static void SerializeFunction(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
 	                              const BoundScalarFunction &function) {
 		const ListAggregatesBindData *bind_data = nullptr;
 		if (bind_data_p) {
@@ -92,7 +96,7 @@ ListAggregatesBindData::~ListAggregatesBindData() {
 }
 
 struct ListAggregatesLocalState : public FunctionLocalState {
-	ListAggregatesLocalState(Context &context, optional_ptr<FunctionData> bind_data)
+	ListAggregatesLocalState(Context &context, optional_ptr<const FunctionData> bind_data)
 	    : arena_allocator(BufferAllocator::Get(context)) {
 		if (!bind_data) {
 			return;
@@ -123,7 +127,7 @@ struct ListAggregatesLocalState : public FunctionLocalState {
 };
 
 unique_ptr<FunctionLocalState> ListAggregatesInitLocalState(ExpressionState &state, const BoundFunctionExpression &expr,
-                                                            FunctionData *bind_data) {
+                                                            optional_ptr<const FunctionData> bind_data) {
 	return make_uniq<ListAggregatesLocalState>(state.GetContext(), bind_data);
 }
 
@@ -773,11 +777,23 @@ ScalarFunction ListAggregateFun::GetFunction() {
 	return result;
 }
 
+//! The distinct non-NULL elements of a list are at most as many as its elements
+static unique_ptr<BaseStatistics> ListDistinctStats(ClientContext &context, FunctionStatisticsInput &input) {
+	auto &list_stats = input.child_stats[0];
+	if (list_stats.GetStatsType() != StatisticsType::LIST_STATS || list_stats.GetType() != input.expr.GetReturnType()) {
+		return nullptr;
+	}
+	auto result = list_stats.Copy();
+	ListStats::SetLengthBounds(result, 0, ListStats::MaxListLength(list_stats));
+	return result.ToUnique();
+}
+
 ScalarFunction ListDistinctFun::GetFunction() {
 	ScalarFunction fun({}, LogicalType::LIST(LogicalType::TEMPLATE("T")), ListDistinctFunction,
 	                   ListAggregatesBind<false>, nullptr, ListAggregatesInitLocalState);
 	fun.GetSignature().AddParameter("list", LogicalType::LIST(LogicalType::TEMPLATE("T")));
 	fun.SetResolveTypesCallback(ListAggregatesResolveTypes<false>);
+	fun.SetStatisticsCallback(ListDistinctStats);
 	return fun;
 }
 

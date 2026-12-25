@@ -9,6 +9,24 @@
 
 namespace duckdb {
 
+bool ApplyFunctionalDependencies::IsEqualForEqualKeys(const unique_ptr<Expression> &expr,
+                                                      const vector<reference<Expression>> &keys) {
+	if (expr->IsVolatile()) {
+		return false;
+	}
+	//	Any function of a key is equal for equal keys only when equal values of the key are identical
+	vector<reference<Expression>> identical_keys;
+	for (auto &key : keys) {
+		if (expr->Equals(key.get())) {
+			return true;
+		}
+		if (key.get().GetReturnType().EqualValuesAreIdentical()) {
+			identical_keys.emplace_back(key);
+		}
+	}
+	return BaseSelectBinder::IsFunctionallyDependent(expr, identical_keys);
+}
+
 void ApplyFunctionalDependencies::VisitLogicalOrder(LogicalOrder &order) {
 	result = properties.GetUniqueSets(*order.children[0]);
 	VisitOrderBys(order.orders);
@@ -24,7 +42,7 @@ void ApplyFunctionalDependencies::VisitOrderBys(vector<BoundOrderByNode> &orders
 	refs.emplace_back(*orders[0].expression);
 	for (idx_t i = 1; i < orders.size();) {
 		auto &expr = orders[i].expression;
-		if (BaseSelectBinder::IsFunctionallyDependent(expr, refs)) {
+		if (IsEqualForEqualKeys(expr, refs)) {
 			orders.erase(orders.begin() + NumericCast<int64_t>(i));
 			continue;
 		}
@@ -70,7 +88,7 @@ void ApplyFunctionalDependencies::VisitPartitioning(vector<unique_ptr<Expression
 				refs.emplace_back(*partitions[j]);
 			}
 		}
-		if (BaseSelectBinder::IsFunctionallyDependent(partitions[i], refs)) {
+		if (IsEqualForEqualKeys(partitions[i], refs)) {
 			partitions.erase(partitions.begin() + NumericCast<int64_t>(i));
 		} else {
 			++i;
@@ -156,7 +174,7 @@ void ApplyFunctionalDependencies::VisitWindowExpression(BoundWindowExpression &w
 		for (auto &arg : partition_bys) {
 			refs.emplace_back(*arg);
 		}
-		if (BaseSelectBinder::IsFunctionallyDependent(order_bys[0].expression, refs)) {
+		if (IsEqualForEqualKeys(order_bys[0].expression, refs)) {
 			order_bys.clear();
 		}
 	}

@@ -30,6 +30,10 @@ public:
 		return properties.GetUniqueSets(op);
 	}
 
+	//! Whether the expression is equal for all rows with equal keys. BaseSelectBinder::IsFunctionallyDependent also
+	//! accepts a function that tells equal keys apart, as signbit does with 0.0 and -0.0
+	static bool IsEqualForEqualKeys(const unique_ptr<Expression> &expr, const vector<reference<Expression>> &keys);
+
 	void VisitOperator(LogicalOperator &op) override;
 	void VisitExpression(unique_ptr<Expression> *expression) override;
 

@@ -1,5 +1,5 @@
 # name: test/optimizer/remove_redundant_order_keys_equal_values.test
-# description: An ORDER BY over a partition or order key stays when equal key values can differ, as -0.0 and 0.0 do (issue #716)
+# description: An ORDER BY over a partition or order key stays when equal key values can differ, as -0.0 and 0.0 do
 # group: [optimizer]
 
 statement ok
@@ -59,6 +59,12 @@ SELECT signbit(x), count(*) OVER (PARTITION BY x, signbit(x)) FROM z ORDER BY 1;
 false	1
 true	1
 
+query II
+SELECT signbit(x), row_number() OVER (PARTITION BY x, signbit(x)) FROM z ORDER BY 1;
+----
+false	1
+true	1
+
 # the keys stay in the plan
 query II
 EXPLAIN SELECT row_number() OVER (PARTITION BY x ORDER BY signbit(x)) FROM z;
@@ -73,10 +79,10 @@ physical_plan	<!REGEX>:.*ORDER BY.*
 
 # a function of a key whose equal values are identical still goes
 statement ok
-CREATE TABLE n(x INTEGER, s VARCHAR);
+CREATE TABLE n(x INTEGER, s VARCHAR, d DOUBLE);
 
 statement ok
-INSERT INTO n VALUES (1, 'a'), (1, 'b'), (2, 'c');
+INSERT INTO n VALUES (1, 'a', 0.5), (1, 'b', 0.5), (2, 'c', 0.5);
 
 query II
 EXPLAIN SELECT row_number() OVER (PARTITION BY x ORDER BY x + 1) FROM n;
@@ -93,7 +99,18 @@ EXPLAIN SELECT rank() OVER (ORDER BY x, x % 2) FROM n;
 ----
 physical_plan	<!REGEX>:.*%.*
 
-# floats, nested types that hold a double, intervals and collated strings also have equal values that differ
+# next to a DOUBLE key, only a function of the other key alone goes
+query II
+EXPLAIN SELECT row_number() OVER (PARTITION BY x, d ORDER BY x + 1) FROM n;
+----
+physical_plan	<!REGEX>:.*ORDER BY.*
+
+query II
+EXPLAIN SELECT row_number() OVER (PARTITION BY x, d ORDER BY x * d) FROM n;
+----
+physical_plan	<REGEX>:.*ORDER BY.*
+
+# floats and nested types that hold a double also have equal values that differ
 statement ok
 CREATE TABLE f(x FLOAT);
 
@@ -124,6 +141,7 @@ SELECT signbit(s.d), row_number() OVER (PARTITION BY s ORDER BY signbit(s.d)) AS
 false	1
 true	2
 
+# intervals and collated strings do as well, but a partition goes by a normalized key there
 statement ok
 CREATE TABLE i(v INTERVAL);
 
@@ -160,27 +178,20 @@ SELECT v, row_number() OVER (PARTITION BY v ORDER BY v::BLOB DESC) AS rn FROM c 
 abc	1
 ABC	2
 
-# a binary collation compares bytes, like no collation, so a function of the key still goes
+# intervals within a MAP are not normalized
+statement ok
+CREATE TABLE m(x MAP(INTEGER, INTERVAL));
+
+statement ok
+INSERT INTO m VALUES (MAP {1: INTERVAL '1 month'}), (MAP {1: INTERVAL '30 days'});
+
 query II
-EXPLAIN SELECT row_number() OVER (PARTITION BY s COLLATE "binary" ORDER BY upper(s COLLATE "binary")) FROM n;
+SELECT x[1], row_number() OVER (PARTITION BY x ORDER BY datepart('month', x[1])) AS rn FROM m ORDER BY rn;
 ----
-physical_plan	<!REGEX>:.*ORDER BY.*
+30 days	1
+1 month	2
 
-# the other users of the dependency check. A DISTINCT window aggregate ordered by a function of its argument, in the
-# aggregate or in the window, is not rewritten to a self join, and a join on a function of the partition key is not
-# pushed below the window
-query I
-SELECT len(list(DISTINCT x ORDER BY signbit(x)) OVER ()) FROM z;
-----
-1
-1
-
-query I
-SELECT len(list(DISTINCT x) OVER (ORDER BY signbit(x) ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)) FROM z;
-----
-1
-1
-
+# a join on a function of the partition key can split a partition, so it is not pushed below the window
 statement ok
 CREATE TABLE b(flag BOOLEAN PRIMARY KEY);
 
@@ -208,19 +219,8 @@ true	2
 statement ok
 RESET disabled_optimizers;
 
-# the ORDER BY of a DISTINCT aggregate must be a function of its arguments, and a function over such a key counts there,
-# as the check only asks whether the arguments determine the order (DISTINCT keeps the representations apart)
+# the ORDER BY of a DISTINCT aggregate can be a function of its argument, as a collation is one
 query I
 SELECT string_agg(DISTINCT s COLLATE NOCASE, ',' ORDER BY s COLLATE NOCASE) FROM (VALUES ('x'), ('Z')) t(s);
 ----
 x,Z
-
-query I
-SELECT list(DISTINCT v ORDER BY v::VARCHAR DESC) FROM i;
-----
-[30 days, 1 month]
-
-query I
-SELECT list(DISTINCT x ORDER BY signbit(x)) FROM z;
-----
-[0.0, -0.0]

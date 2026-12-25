@@ -230,17 +230,38 @@ static void RemoveExpandedFile(const string &expanded_path) {
 	}
 }
 
+//! The id of this process for flags that ask for an open file description lock, and 0 otherwise
+static int64_t OpenFileLockOwner(FileOpenFlags flags) {
+	return flags.LockOpenFile() && flags.Lock() != FileLockType::NO_LOCK ? ProcessUtil::CurrentProcessId() : 0;
+}
+
+//! Closes a file and releases its open file description lock, which a forked child would keep with its copy of the
+//! descriptor. A child that closes its copy leaves the lock to the process that owns it.
+static void CloseLockedFile(int fd, int64_t lock_owner) {
+#ifdef F_OFD_SETLK
+	if (lock_owner != 0 && lock_owner == ProcessUtil::CurrentProcessId()) {
+		struct flock fl;
+		memset(&fl, 0, sizeof fl);
+		fl.l_type = F_UNLCK;
+		fl.l_whence = SEEK_SET;
+		fcntl(fd, F_OFD_SETLK, &fl);
+	}
+#endif
+	close(fd);
+}
+
 struct UnixFileHandle : public FileHandle {
 public:
 	UnixFileHandle(BaseFileSystem &file_system, string path, int fd, FileOpenFlags flags,
 	               optional_ptr<DatabaseInstance> db)
-	    : FileHandle(file_system, std::move(path), flags), fd(fd), db(db) {
+	    : FileHandle(file_system, std::move(path), flags), fd(fd), lock_owner(OpenFileLockOwner(flags)), db(db) {
 	}
 	~UnixFileHandle() override {
 		UnixFileHandle::Close();
 	}
 
 	int fd;
+	int64_t lock_owner;
 	optional_ptr<DatabaseInstance> db;
 
 	// Kept for logging purposes
@@ -249,7 +270,7 @@ public:
 public:
 	void Close() override {
 		if (fd != -1) {
-			close(fd);
+			CloseLockedFile(fd, lock_owner);
 			fd = -1;
 			DUCKDB_LOG_FILE_SYSTEM_CLOSE((*this));
 		}
@@ -1007,11 +1028,12 @@ public:
 
 private:
 	int fd;
+	int64_t lock_owner;
 };
 
 UnixMemoryMappedFile::UnixMemoryMappedFile(string path_p, FileOpenFlags flags_p, int fd_p, data_ptr_t data_p,
                                            idx_t size_p)
-    : MemoryMappedFile(std::move(path_p), flags_p, data_p, size_p), fd(fd_p) {
+    : MemoryMappedFile(std::move(path_p), flags_p, data_p, size_p), fd(fd_p), lock_owner(OpenFileLockOwner(flags_p)) {
 }
 
 UnixMemoryMappedFile::~UnixMemoryMappedFile() {
@@ -1050,7 +1072,7 @@ void UnixMemoryMappedFile::Close() {
 		size = 0;
 	}
 	if (fd != -1) {
-		close(fd);
+		CloseLockedFile(fd, lock_owner);
 		fd = -1;
 	}
 }

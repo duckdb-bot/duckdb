@@ -250,4 +250,44 @@ TEST_CASE("Test that a process started from DuckDB does not keep the database lo
 		}
 	}
 }
+
+TEST_CASE("Test that a forked process does not keep the database of its parent locked", "[persistence]") {
+	string dbdir = TestCreatePath("forklocktest");
+	DeleteDatabase(dbdir);
+	auto config = SingleThreadConfig();
+	{ DuckDB db(dbdir, config.get()); }
+	for (auto mmap : {false, true}) {
+		for (auto read_only : {false, true}) {
+			auto db = OpenDatabase(dbdir, read_only, mmap);
+			// this process has copies of the instance and of its descriptor until it is killed
+			pid_t pid = fork();
+			if (pid == 0) {
+				while (true) {
+					pause();
+				}
+			}
+			REQUIRE(pid > 0);
+			db.reset();
+			auto result = OpenInChildProcess(dbdir);
+			int status = 0;
+			auto still_running = waitpid(pid, &status, WNOHANG) == 0;
+			kill(pid, SIGKILL);
+			waitpid(pid, &status, 0);
+			REQUIRE(still_running);
+			REQUIRE(result == 1);
+
+			// a forked process that closes its copy does not release the lock of its parent
+			db = OpenDatabase(dbdir, read_only, mmap);
+			pid = fork();
+			if (pid == 0) {
+				db.reset();
+				_exit(0);
+			}
+			REQUIRE(pid > 0);
+			REQUIRE(waitpid(pid, &status, 0) == pid);
+			REQUIRE(WIFEXITED(status));
+			REQUIRE(OpenInChildProcess(dbdir) == 0);
+		}
+	}
+}
 #endif

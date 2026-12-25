@@ -283,7 +283,6 @@ PhysicalWindow::PhysicalWindow(PhysicalPlan &physical_plan, ClientContext &conte
 		auto &expr = select_list[i];
 		D_ASSERT(expr->GetExpressionClass() == ExpressionClass::BOUND_WINDOW);
 		auto &bound_window = expr->Cast<BoundWindowExpression>();
-		bound_window.BindDistinctKeys(context);
 		if (bound_window.Partitions().empty() && bound_window.OrderBy().empty()) {
 			is_order_dependent = true;
 		}

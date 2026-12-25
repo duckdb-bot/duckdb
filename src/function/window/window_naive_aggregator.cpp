@@ -24,12 +24,14 @@ WindowNaiveAggregator::WindowNaiveAggregator(const WindowAggregateExecutor &exec
 	}
 	if (wexpr.Distinct() && !arg_types.empty()) {
 		//	DISTINCT compares the arguments by their keys
+		auto &keys = wexpr.DistinctKeys();
 		vector<unique_ptr<Expression>> arg_equals;
 		vector<unique_ptr<Expression>> arg_keys;
 		for (idx_t arg_idx = 0; arg_idx < arg_types.size(); arg_idx++) {
 			arg_equals.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_NOT_DISTINCT_FROM,
-			                                                       DistinctKey(arg_idx), DistinctKey(arg_idx, true)));
-			arg_keys.push_back(DistinctKey(arg_idx));
+			                                                       keys[arg_idx]->Copy(),
+			                                                       keys[arg_types.size() + arg_idx]->Copy()));
+			arg_keys.push_back(keys[arg_idx]->Copy());
 		}
 		args_equal = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(arg_equals));
 		args_hash = BoundHashExpression::Create(std::move(arg_keys));

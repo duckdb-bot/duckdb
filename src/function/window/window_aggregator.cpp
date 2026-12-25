@@ -28,12 +28,6 @@ WindowAggregator::WindowAggregator(const BoundWindowExpression &wexpr, WindowSha
 WindowAggregator::~WindowAggregator() {
 }
 
-unique_ptr<Expression> WindowAggregator::DistinctKey(idx_t arg_idx, bool other_row) const {
-	auto &keys = wexpr.DistinctKeys();
-	D_ASSERT(keys.size() == 2 * arg_types.size());
-	return keys[arg_idx + (other_row ? arg_types.size() : 0)]->Copy();
-}
-
 WindowAggregatorGlobalState::WindowAggregatorGlobalState(ClientContext &client, const WindowAggregator &aggregator_p,
                                                          idx_t group_count)
     : client(client), allocator(BufferAllocator::Get(client)), aggregator(aggregator_p), aggr(aggregator.wexpr),

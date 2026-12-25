@@ -118,11 +118,6 @@ public:
 	const WindowExcludeMode exclude_mode;
 	//! Partition collection column indices
 	vector<column_t> child_idx;
-
-protected:
-	//! What DISTINCT compares an argument by, as it was bound with the plan. The key reads the arguments of a row,
-	//! or the arguments of another row behind them.
-	unique_ptr<Expression> DistinctKey(idx_t arg_idx, bool other_row = false) const;
 };
 
 class WindowAggregatorGlobalState : public GlobalSinkState {

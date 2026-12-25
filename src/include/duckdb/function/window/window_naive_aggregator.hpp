@@ -29,10 +29,9 @@ public:
 
 	//! The parent executor
 	const WindowAggregateExecutor &executor;
-	//! Whether DISTINCT takes the arguments of two rows for the same, over [left arguments..., right arguments...]
-	//! (can be nullptr)
+	//! Whether two rows have the same DISTINCT keys, over [left arguments..., right arguments...] (can be nullptr)
 	unique_ptr<Expression> args_equal;
-	//! The hash of what DISTINCT compares the arguments by, over the arguments
+	//! The hash of the DISTINCT keys, over the arguments
 	unique_ptr<Expression> args_hash;
 	//! The column indices of any ORDER BY argument expressions
 	vector<column_t> arg_order_idx;

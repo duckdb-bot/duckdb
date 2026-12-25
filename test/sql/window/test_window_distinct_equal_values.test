@@ -2,7 +2,7 @@
 # description: A DISTINCT window aggregate takes values that compare equal once, whatever is stored for them
 # group: [window]
 
-# A prepared statement is executed again after a setting has changed.
+# A prepared statement and a temporary table do not survive a restart.
 require skip_reload
 
 statement ok
@@ -254,6 +254,79 @@ SELECT DISTINCT len(list(DISTINCT x) OVER ()) FROM variants;
 statement ok
 RESET disabled_optimizers;
 
+# without PARTITION BY and ORDER BY, the rows are aggregated as they pass through the window
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output = 'PHYSICAL_ONLY';
+
+query TT
+EXPLAIN SELECT list(DISTINCT x) OVER running, string_agg(DISTINCT x, ',') OVER running
+FROM nulls
+WINDOW running AS (ROWS UNBOUNDED PRECEDING);
+----
+physical_plan	<REGEX>:.*STREAMING_WINDOW.*list\(DISTINCT x.*string_agg\(DISTINCT x.*
+
+query ITITTI
+SELECT id, list(DISTINCT x) OVER running, count(DISTINCT x) OVER running, string_agg(DISTINCT x, ',') OVER running,
+	list(DISTINCT x) FILTER (id > 1) OVER running, count(DISTINCT x) FILTER (id > 1) OVER running
+FROM nulls
+WINDOW running AS (ROWS UNBOUNDED PRECEDING)
+ORDER BY id;
+----
+1	[NULL]	0	NULL	NULL	0
+2	[NULL, a]	1	a	[a]	1
+3	[NULL, a]	1	a	[a, NULL]	1
+4	[NULL, a]	1	a	[a, NULL]	1
+5	[NULL, a, b]	2	a,b	[a, NULL, b]	2
+
+statement ok
+INSERT INTO variants VALUES (5, NULL);
+
+query ITITI
+SELECT id,
+	list_transform(list(DISTINCT x) OVER running, lambda v: variant_typeof(v)), count(DISTINCT x) OVER running,
+	list_transform(list(DISTINCT x) FILTER (id > 1) OVER running, lambda v: variant_typeof(v)),
+	count(DISTINCT x) FILTER (id > 1) OVER running
+FROM variants
+WINDOW running AS (ROWS UNBOUNDED PRECEDING)
+ORDER BY id;
+----
+1	[INT64]	1	NULL	0
+2	[INT64]	1	[INT8]	1
+3	[INT64, INT32]	2	[INT8, INT32]	2
+4	[INT64, INT32]	2	[INT8, INT32]	2
+5	[INT64, INT32, VARIANT_NULL]	2	[INT8, INT32, VARIANT_NULL]	2
+
+# a FILTER that some rows of each vector pass
+query IIT
+SELECT count(*), bool_and(len(l) = n), arg_max(l, id)
+FROM (
+	SELECT id, list(DISTINCT x) FILTER (id % 3 = 0) OVER running AS l,
+		count(DISTINCT x) FILTER (id % 3 = 0) OVER running AS n
+	FROM (SELECT id, (['a', 'A'][id % 2 + 1] || id // 700) COLLATE NOCASE AS x FROM range(5000) t(id))
+	WINDOW running AS (ROWS UNBOUNDED PRECEDING)
+);
+----
+5000	true	[a0, a1, A2, a3, a4, A5, a6, a7]
+
+statement ok
+CREATE SEQUENCE streaming_calls;
+
+query T
+SELECT list(DISTINCT ['a', 'A', 'b'][nextval('streaming_calls')] COLLATE NOCASE) OVER (ROWS UNBOUNDED PRECEDING)
+FROM range(3);
+----
+[a]
+[a]
+[a, b]
+
+query I
+SELECT currval('streaming_calls');
+----
+3
+
 # zeros of both signs stay one value
 query II
 SELECT id, len(list(DISTINCT x) OVER (ORDER BY id))
@@ -264,33 +337,27 @@ ORDER BY id;
 2	1
 3	2
 
-# a prepared statement compares as it was planned, a statement planned after the setting changed by the setting
+# all aggregates of one execution compare alike, also when the setting has changed since the statement was prepared
 statement ok
 PREPARE distinct_lists AS
-SELECT id, list(DISTINCT x) OVER (ORDER BY id), count(DISTINCT x) OVER (ORDER BY id),
-	list(DISTINCT x) OVER (
-		ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW
-	),
-	list(DISTINCT x) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW)
+SELECT id,
+	len(list(DISTINCT x) OVER (ORDER BY id)) = count(DISTINCT x) OVER (ORDER BY id),
+	len(list(DISTINCT x) OVER excluded) = count(DISTINCT x) OVER excluded,
+	list(DISTINCT x) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) = [x],
+	len(list(DISTINCT x) OVER (ROWS UNBOUNDED PRECEDING)) = count(DISTINCT x) OVER (ROWS UNBOUNDED PRECEDING)
 FROM (VALUES (1, 'a'), (2, 'A'), (3, 'b')) t(id, x)
+WINDOW excluded AS (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW)
 ORDER BY id;
-
-query ITITT
-EXECUTE distinct_lists;
-----
-1	[a]	1	[A, b]	[a]
-2	[a, A]	2	[a, b]	[A]
-3	[a, A, b]	3	[a, A]	[b]
 
 statement ok
 SET default_collation='nocase';
 
-query ITITT
+query IIIII
 EXECUTE distinct_lists;
 ----
-1	[a]	1	[A, b]	[a]
-2	[a, A]	2	[a, b]	[A]
-3	[a, A, b]	3	[a, A]	[b]
+1	true	true	true	true
+2	true	true	true	true
+3	true	true	true	true
 
 query ITITT
 SELECT id, list(DISTINCT x) OVER (ORDER BY id), count(DISTINCT x) OVER (ORDER BY id),

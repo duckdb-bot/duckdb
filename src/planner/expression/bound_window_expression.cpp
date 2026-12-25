@@ -236,7 +236,7 @@ void BoundWindowExpression::BindDistinctKeys(ClientContext &context) {
 	if (!aggregate || !distinct) {
 		return;
 	}
-	// a function that takes the keys of DISTINCT as its arguments, as count does, is compared by its arguments
+	// the binder has already replaced the arguments of functions like count by their keys
 	const bool push_keys = aggregate->GetCollationHandling() != FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS;
 	for (idx_t key_idx = 0; key_idx < 2 * children.size(); key_idx++) {
 		auto &arg_type = children[key_idx % children.size()]->GetReturnType();

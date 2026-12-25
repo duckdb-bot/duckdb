@@ -142,15 +142,11 @@ public:
 	vector<BoundOrderByNode> &ArgOrdersMutable() {
 		return arg_orders;
 	}
-	//! What DISTINCT compares the arguments of the aggregate by, two keys for each argument. The first keys read
-	//! the arguments of a row at the positions of the arguments, the second keys read the arguments of another row
-	//! behind them. Empty until BindDistinctKeys.
+	//! What DISTINCT compares the arguments by, over [arguments...] and then over those of another row behind them
 	const vector<unique_ptr<Expression>> &DistinctKeys() const {
 		return distinct_keys;
 	}
-	//! Binds the keys of DISTINCT when the physical plan is made, so that every execution of the plan compares the
-	//! arguments as the plan was made. Equal values of a type with a collation, of a VARIANT or of an INTERVAL can
-	//! differ in what is stored. An argument that needs no key is compared by itself.
+	//! Binds the keys of DISTINCT with the physical plan, so that all aggregates of an execution compare alike
 	DUCKDB_API void BindDistinctKeys(ClientContext &context);
 	const vector<unique_ptr<BaseStatistics>> &PartitionsStats() const {
 		return partitions_stats;

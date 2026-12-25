@@ -1747,6 +1747,22 @@ string_t StringValueScanner::ResolveEmbeddedQuotes(const char *str_ptr, idx_t si
 void StringValueScanner::ProcessOverBufferValue() {
 	// a carriage return that ended the previous buffer stays the current state, its line feed may start this one
 	const bool carriage_return_pending = states.IsCarriageReturn();
+	// the value in front of a comment that began in the previous buffer is added when the comment ends
+	const bool comment_in_previous_buffer = result.comment;
+	// that value keeps the quotes it was read with, which the pass over the two buffers below would replace
+	const bool quoted_before_comment = result.quoted;
+	const bool unquoted_before_comment = result.unquoted;
+	const bool escaped_before_comment = result.escaped;
+	const idx_t quoted_position_before_comment = result.quoted_position;
+	auto end_comment = [&]() {
+		if (comment_in_previous_buffer) {
+			result.quoted = quoted_before_comment;
+			result.unquoted = unquoted_before_comment;
+			result.escaped = escaped_before_comment;
+			result.quoted_position = quoted_position_before_comment;
+		}
+		result.UnsetComment(result, iterator.pos.buffer_pos);
+	};
 	// Process first string
 	if (result.last_position.buffer_pos < previous_buffer_handle->actual_size) {
 		states.Initialize();
@@ -2106,18 +2122,22 @@ void StringValueScanner::ProcessOverBufferValue() {
 
 	const auto &delimiter_tail = result.state_machine.dialect_options.state_machine_options.delimiter.GetValue();
 	const idx_t tail_extra_bytes = states.IsDelimiter() && !delimiter_tail.empty() ? delimiter_tail.size() - 1 : 0;
-	// an empty line has no field to count
-	if (result.embedded_quote_fields && !empty_line) {
+	// an empty line has no field to count, and neither has a comment that began in the previous buffer
+	if (result.embedded_quote_fields && !empty_line && !comment_in_previous_buffer) {
 		result.UpdateUnitsBeforeField(over_buffer_string.c_str(), over_buffer_string.size() >= tail_extra_bytes
 		                                                              ? over_buffer_string.size() - tail_extra_bytes
 		                                                              : 0);
 	}
 	if (states.NewRow() && !states.IsNotSet()) {
 		if (result.IsCommentSet(result)) {
-			result.UnsetComment(result, iterator.pos.buffer_pos);
+			end_comment();
 		} else if (!empty_line) {
 			result.AddRowInternal();
 		}
+		lines_read++;
+	} else if (file_ended && comment_in_previous_buffer) {
+		// the file ends inside the comment, which ends the row in front of it as a line break does
+		end_comment();
 		lines_read++;
 	}
 

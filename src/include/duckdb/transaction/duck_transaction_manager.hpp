@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/transaction/transaction_manager.hpp"
+#include "duckdb/transaction/undo_buffer.hpp"
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/common/enums/checkpoint_type.hpp"
 #include "duckdb/common/queue.hpp"
@@ -32,6 +33,14 @@ struct DuckCleanupInfo {
 	bool ScheduleCleanup() noexcept;
 };
 
+//! A commit whose local storage is appended ahead of the commits of other databases
+struct DuckPreparedCommit : public PreparedCommit {
+	//! Held from the append until the transaction has committed or rolled back
+	unique_lock<mutex> commit_lock;
+	//! The properties of the transaction before the append
+	UndoBufferProperties undo_properties;
+};
+
 //! The Transaction Manager is responsible for creating and managing
 //! transactions
 class DuckTransactionManager : public TransactionManager {
@@ -48,6 +57,9 @@ public:
 	ErrorData CommitTransaction(ClientContext &context, Transaction &transaction) override;
 	//! Rollback the given transaction
 	void RollbackTransaction(ClientContext &context, Transaction &transaction) override;
+	//! Appends and verifies the local storage of a transaction of the temp catalog under its commit lock
+	ErrorData PrepareCommit(ClientContext &context, Transaction &transaction,
+	                        shared_ptr<PreparedCommit> &prepared) override;
 
 	void Checkpoint(ClientContext &context, bool force = false) override;
 

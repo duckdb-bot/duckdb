@@ -171,6 +171,16 @@ UndoBufferProperties DuckTransaction::GetUndoProperties() {
 	return properties;
 }
 
+shared_ptr<DuckPreparedCommit> DuckTransaction::TakePreparedCommit() {
+	auto prepared = prepared_commit.lock();
+	prepared_commit.reset();
+	return prepared;
+}
+
+void DuckTransaction::SetPreparedCommit(const shared_ptr<DuckPreparedCommit> &prepared) {
+	prepared_commit = prepared;
+}
+
 bool DuckTransaction::AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties) {
 	if (is_checkpoint_transaction) {
 		return false;

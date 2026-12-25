@@ -23,6 +23,7 @@ class DuckTableEntry;
 class RowGroupCollection;
 class RowVersionManager;
 class DuckTransactionManager;
+struct DuckPreparedCommit;
 class StorageCommitState;
 struct UndoBufferProperties;
 struct WrittenRows;
@@ -96,6 +97,9 @@ public:
 
 	bool ChangesMade();
 	UndoBufferProperties GetUndoProperties();
+	//! The commit that DuckTransactionManager::PrepareCommit began for this transaction, if it is still held
+	shared_ptr<DuckPreparedCommit> TakePreparedCommit();
+	void SetPreparedCommit(const shared_ptr<DuckPreparedCommit> &prepared);
 	//! Whether the transaction deleted committed rows of the table (or of another version of it, see ALTER)
 	bool DeletedFrom(DataTable &table);
 
@@ -131,6 +135,8 @@ private:
 	UndoBuffer undo_buffer;
 	//! The set of uncommitted appends for the transaction
 	unique_ptr<LocalStorage> storage;
+	//! The prepared commit, which the caller of PrepareCommit owns
+	weak_ptr<DuckPreparedCommit> prepared_commit;
 	//! Guards deleted_tables against the concurrent deletes of connections sharing the transaction
 	mutex deleted_tables_lock;
 	//! The tables the transaction deleted committed rows from

@@ -1,0 +1,191 @@
+# name: test/sql/transactions/failed_commit_temp_catalog.test
+# description: A COMMIT that fails in the temp catalog also undoes what the transaction did in the database
+# group: [transactions]
+
+statement ok
+CREATE TABLE durable (i INTEGER);
+
+statement ok
+CREATE TEMPORARY TABLE staging (i INTEGER PRIMARY KEY DEFERRED);
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO durable VALUES (42);
+
+# the duplicate key is found when the transaction commits
+statement ok
+INSERT INTO staging VALUES (1), (1);
+
+statement error
+COMMIT
+----
+Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "1"
+
+query II
+SELECT (SELECT count(*) FROM durable), (SELECT count(*) FROM staging);
+----
+0	0
+
+# both tables take rows afterwards
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO durable VALUES (43);
+
+statement ok
+INSERT INTO staging VALUES (1), (2);
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT sum(i) FROM durable), (SELECT sum(i) FROM staging);
+----
+43	3
+
+# a commit of the database that fails takes back the rows that the temp table already holds for it
+statement ok
+CREATE TABLE keyed (i INTEGER PRIMARY KEY);
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO keyed VALUES (1);
+
+statement ok
+INSERT INTO staging VALUES (7);
+
+statement ok con2
+INSERT INTO keyed VALUES (1);
+
+statement error
+COMMIT
+----
+Failed to commit
+
+query II
+SELECT (SELECT count(*) FROM keyed), (SELECT sum(i) FROM staging);
+----
+1	3
+
+statement ok
+INSERT INTO staging VALUES (7);
+
+query I
+SELECT sum(i) FROM staging;
+----
+10
+
+# a commit of the temp catalog that checkpoints beside a row of the database, with its commit lock given back and kept
+statement ok
+CREATE TEMPORARY TABLE bulk (i BIGINT);
+
+statement ok
+SET checkpoint_threshold = '1KB';
+
+foreach skip_wal_threshold 1099511627776 1024
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = {skip_wal_threshold};
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO durable VALUES (45);
+
+statement ok
+INSERT INTO bulk SELECT i FROM range(10000) t(i);
+
+statement ok
+COMMIT
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM durable WHERE i = 45), (SELECT count(*) FROM bulk);
+----
+2	20000
+
+# a key of a temp table that another transaction takes while a shared transaction is open
+statement ok
+CREATE TEMPORARY TABLE shared_staging (i INTEGER PRIMARY KEY);
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO durable VALUES (44);
+
+statement ok
+INSERT INTO shared_staging VALUES (1);
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+statement ok con2
+JOIN TRANSACTION '{txid}'
+
+# the transaction stays open in the connection that joined it
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO shared_staging VALUES (1);
+
+statement error con2
+COMMIT
+----
+PRIMARY KEY or UNIQUE constraint violation
+
+query II
+SELECT (SELECT count(*) FROM durable WHERE i = 44), (SELECT count(*) FROM shared_staging);
+----
+0	1
+
+# a shared transaction writes to two temp tables of its creator, and the connection that joined commits last
+statement ok
+CREATE TEMPORARY TABLE first_staging (i INTEGER PRIMARY KEY DEFERRED);
+
+statement ok
+CREATE TEMPORARY TABLE second_staging (i INTEGER PRIMARY KEY DEFERRED);
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO first_staging VALUES (1);
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+statement ok con2
+JOIN TRANSACTION '{txid}'
+
+statement ok con2
+INSERT INTO second_staging VALUES (2), (2);
+
+statement ok con2
+INSERT INTO durable VALUES (46);
+
+statement ok
+COMMIT
+
+statement error con2
+COMMIT
+----
+PRIMARY KEY or UNIQUE constraint violation
+
+query III
+SELECT (SELECT count(*) FROM durable WHERE i = 46), (SELECT count(*) FROM first_staging),
+       (SELECT count(*) FROM second_staging);
+----
+0	0	0

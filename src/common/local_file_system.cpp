@@ -230,17 +230,38 @@ static void RemoveExpandedFile(const string &expanded_path) {
 	}
 }
 
+//! The id of this process for flags that ask for an open file description lock, and 0 otherwise
+static int64_t OpenFileLockOwner(FileOpenFlags flags) {
+	return flags.LockOpenFile() && flags.Lock() != FileLockType::NO_LOCK ? ProcessUtil::CurrentProcessId() : 0;
+}
+
+//! Closes a file and releases its open file description lock, which a forked child would keep with its copy of the
+//! descriptor. A child that closes its copy leaves the lock to the process that owns it.
+static void CloseLockedFile(int fd, int64_t lock_owner) {
+#ifdef F_OFD_SETLK
+	if (lock_owner != 0 && lock_owner == ProcessUtil::CurrentProcessId()) {
+		struct flock fl;
+		memset(&fl, 0, sizeof fl);
+		fl.l_type = F_UNLCK;
+		fl.l_whence = SEEK_SET;
+		fcntl(fd, F_OFD_SETLK, &fl);
+	}
+#endif
+	close(fd);
+}
+
 struct UnixFileHandle : public FileHandle {
 public:
 	UnixFileHandle(BaseFileSystem &file_system, string path, int fd, FileOpenFlags flags,
 	               optional_ptr<DatabaseInstance> db)
-	    : FileHandle(file_system, std::move(path), flags), fd(fd), db(db) {
+	    : FileHandle(file_system, std::move(path), flags), fd(fd), lock_owner(OpenFileLockOwner(flags)), db(db) {
 	}
 	~UnixFileHandle() override {
 		UnixFileHandle::Close();
 	}
 
 	int fd;
+	int64_t lock_owner;
 	optional_ptr<DatabaseInstance> db;
 
 	// Kept for logging purposes
@@ -249,7 +270,7 @@ public:
 public:
 	void Close() override {
 		if (fd != -1) {
-			close(fd);
+			CloseLockedFile(fd, lock_owner);
 			fd = -1;
 			DUCKDB_LOG_FILE_SYSTEM_CLOSE((*this));
 		}
@@ -318,6 +339,21 @@ static FileMetadata StatsInternal(int fd, const string &path) {
 	return StatsFromStruct(s);
 }
 
+//! Runs a fcntl lock command, with an open file description lock for FILE_FLAGS_LOCK_OPEN_FILE where the system has
+//! them. Closing another descriptor of the file releases a process-associated lock, but not such a lock.
+static int FileLockCommand(int fd, int command, struct flock &fl, FileOpenFlags flags) {
+#ifdef F_OFD_SETLK
+	if (flags.LockOpenFile()) {
+		int rc = fcntl(fd, command == F_SETLK ? F_OFD_SETLK : F_OFD_GETLK, &fl);
+		if (rc != -1 || errno != EINVAL) {
+			return rc;
+		}
+		// the kernel has no open file description locks
+	}
+#endif
+	return fcntl(fd, command, &fl);
+}
+
 // Apply a fcntl advisory lock per flags.Lock(); throws (and closes fd) on failure. Shared
 // by OpenFile and MemoryMapFile.
 static void TryAcquireFileLock(BaseFileSystem &fs, int fd, const string &path, FileOpenFlags flags) {
@@ -335,7 +371,7 @@ static void TryAcquireFileLock(BaseFileSystem &fs, int fd, const string &path, F
 	fl.l_whence = SEEK_SET;
 	fl.l_start = 0;
 	fl.l_len = 0;
-	int rc = fcntl(fd, F_SETLK, &fl);
+	int rc = FileLockCommand(fd, F_SETLK, fl, flags);
 	int retained_errno = errno;
 	bool has_error = rc == -1;
 	string extended_error;
@@ -354,11 +390,14 @@ static void TryAcquireFileLock(BaseFileSystem &fs, int fd, const string &path, F
 	}
 	if (extended_error.empty()) {
 		// who is holding the lock?
-		rc = fcntl(fd, F_GETLK, &fl);
+		rc = FileLockCommand(fd, F_GETLK, fl, flags);
 		if (rc == -1) {
 			extended_error = strerror(errno);
 		} else if (fl.l_pid == ProcessUtil::CurrentProcessId()) {
 			extended_error = "Lock is already held in current process, likely another DuckDB instance";
+		} else if (fl.l_pid == -1) {
+			// an open file description lock has no owning process
+			extended_error = "Lock is held by another DuckDB instance, in this or another process";
 		} else {
 			auto process = ProcessUtil::GetProcessDescription(fl.l_pid);
 			if (!process.empty()) {
@@ -368,7 +407,8 @@ static void TryAcquireFileLock(BaseFileSystem &fs, int fd, const string &path, F
 		if (flags.Lock() == FileLockType::WRITE_LOCK) {
 			// could we get a read lock?
 			fl.l_type = F_RDLCK;
-			rc = fcntl(fd, F_SETLK, &fl);
+			fl.l_pid = 0;
+			rc = FileLockCommand(fd, F_SETLK, fl, flags);
 			if (rc != -1) {
 				extended_error += ". However, you would be able to open this database in read-only mode, e.g. by "
 				                  "using the -readonly parameter in the CLI";
@@ -420,10 +460,13 @@ unique_ptr<FileHandle> LocalFileSystem::OpenFile(Context &context, const string 
 	} else {
 		throw InternalException("READ, WRITE or both should be specified when opening a file");
 	}
+	if (open_write || flags.LockOpenFile()) {
+		// an exec'd process would keep the descriptor, and with it an open file description lock
+		open_flags |= O_CLOEXEC;
+	}
 	if (open_write) {
 		// need Read or Write
 		D_ASSERT(flags.OpenForWriting());
-		open_flags |= O_CLOEXEC;
 		if (flags.CreateFileIfNotExists() || flags.OverwriteExistingFile()) {
 			open_flags |= O_CREAT;
 		}
@@ -985,11 +1028,12 @@ public:
 
 private:
 	int fd;
+	int64_t lock_owner;
 };
 
 UnixMemoryMappedFile::UnixMemoryMappedFile(string path_p, FileOpenFlags flags_p, int fd_p, data_ptr_t data_p,
                                            idx_t size_p)
-    : MemoryMappedFile(std::move(path_p), flags_p, data_p, size_p), fd(fd_p) {
+    : MemoryMappedFile(std::move(path_p), flags_p, data_p, size_p), fd(fd_p), lock_owner(OpenFileLockOwner(flags_p)) {
 }
 
 UnixMemoryMappedFile::~UnixMemoryMappedFile() {
@@ -1028,7 +1072,7 @@ void UnixMemoryMappedFile::Close() {
 		size = 0;
 	}
 	if (fd != -1) {
-		close(fd);
+		CloseLockedFile(fd, lock_owner);
 		fd = -1;
 	}
 }
@@ -1050,6 +1094,9 @@ unique_ptr<MemoryMappedFile> LocalFileSystem::MemoryMapFile(Context &context, co
 	}
 	if (open_write && flags.CreateFileIfNotExists()) {
 		open_flags |= O_CREAT;
+	}
+	if (flags.LockOpenFile()) {
+		open_flags |= O_CLOEXEC;
 	}
 
 	int fd = open(path.c_str(), open_flags, 0666);

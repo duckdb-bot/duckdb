@@ -261,3 +261,18 @@ query I
 SELECT stats(time_bucket(INTERVAL '1 hour', c)) FROM recent_tz_ns LIMIT 1
 ----
 {'has_no_null': true, 'has_null': false, 'max': '2000-01-01 00:00:00+00', 'min': '1970-01-01 00:00:00+00'}
+
+# a TIMESTAMPTZ column that starts at -infinity keeps its bounds
+statement ok
+CREATE TABLE valid_from(c TIMESTAMPTZ);
+
+statement ok
+INSERT INTO valid_from VALUES ('-infinity'), ('2000-01-01 12:00:00+00');
+
+query IIII
+SELECT stats(time_bucket(INTERVAL '1 day', c)), stats(time_bucket(INTERVAL '1 day', c, INTERVAL '1 hour')),
+       stats(time_bucket(INTERVAL '1 day', c, TIMESTAMPTZ '2000-01-01 06:00:00+00')),
+       stats(time_bucket(INTERVAL '1 day', c, 'Europe/Berlin'))
+FROM valid_from LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': '2000-01-01 00:00:00+00', 'min': -infinity}	{'has_no_null': true, 'has_null': false, 'max': '2000-01-01 01:00:00+00', 'min': -infinity}	{'has_no_null': true, 'has_null': false, 'max': '2000-01-01 06:00:00+00', 'min': -infinity}	{'has_no_null': true, 'has_null': false, 'max': '1999-12-31 23:00:00+00', 'min': -infinity}

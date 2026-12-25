@@ -264,8 +264,10 @@ struct ICUTimeBucket : public ICUDateFunc {
 			function.SetBindCallback(Bind).SetInitCallback(InitCalendarCache).SetExecCallback(exec);
 			function.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);
 			function.SetArgumentMonotonicity(1, cxx::FunctionMonotonicity::NON_DECREASING);
-			// -infinity stays itself, and the smallest finite TIMESTAMPTZ_NS sorts below it
-			function.SetStatsCallback(PropagateFiniteMonotoneBounds);
+			if constexpr (std::is_same<TB, timestamp_tz_ns_t>::value) {
+				// the smallest finite value sorts below -infinity, but its TIMESTAMPTZ bucket sorts above it
+				function.SetStatsCallback(PropagateFiniteMonotoneBounds);
+			}
 			reg.extension.Register(function);
 		};
 		add({{"bucket_width", "INTERVAL"}, {"timestamp", type}}, ICUTimeBucketFunction<TB>);

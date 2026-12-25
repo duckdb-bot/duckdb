@@ -10,7 +10,6 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
-#include "duckdb/parser/parser_function_rewrite.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -252,33 +251,29 @@ BindResult ExpressionBinder::TryBindLambdaOrJson(const FunctionExpression &funct
 	                  json_bind_result.error.RawMessage());
 }
 
-optional_ptr<CatalogEntry> ExpressionBinder::BindFunction(const FunctionExpression &function_p,
-                                                          unique_ptr<FunctionExpression> &qualified) {
+CatalogEntry &ExpressionBinder::BindFunction(const FunctionExpression &function_p,
+                                             unique_ptr<FunctionExpression> &qualified) {
 	QueryErrorContext error_context(function_p.GetQueryLocation());
 
 	ColumnQualifier qualifier(binder, lambda_bindings);
 	auto func = qualifier.QualifyFunction(function_p, qualified);
-	if (func) {
-		return func;
-	}
 	auto &function = qualified ? *qualified : function_p;
-	if (ParserFunctionRewrite::RewritesCall(function)) {
-		// a name the parser rewrites into a syntax node, which the caller binds instead
-		return nullptr;
+	if (!func) {
+		auto bound_name = Binder::BindTableName(binder.EntryRetriever(), function.GetQualifiedName());
+		// function was not found - check if we this is a table function (to throw a more helpful error message)
+		EntryLookupInfo table_function_lookup(CatalogType::TABLE_FUNCTION_ENTRY, bound_name, error_context);
+		auto table_func = GetCatalogEntry(table_function_lookup, OnEntryNotFound::RETURN_NULL);
+		if (table_func) {
+			throw BinderException(function,
+			                      "Function %s is a table function but it was used as a scalar function. This "
+			                      "function has to be called in a FROM clause (similar to a table).",
+			                      function.FunctionName());
+		}
+		// not a table function - rebind to throw an error
+		EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, bound_name, error_context);
+		func = GetCatalogEntry(function_lookup, OnEntryNotFound::THROW_EXCEPTION);
 	}
-	auto bound_name = Binder::BindTableName(binder.EntryRetriever(), function.GetQualifiedName());
-	// function was not found - check if we this is a table function (to throw a more helpful error message)
-	EntryLookupInfo table_function_lookup(CatalogType::TABLE_FUNCTION_ENTRY, bound_name, error_context);
-	auto table_func = GetCatalogEntry(table_function_lookup, OnEntryNotFound::RETURN_NULL);
-	if (table_func) {
-		throw BinderException(function,
-		                      "Function %s is a table function but it was used as a scalar function. This "
-		                      "function has to be called in a FROM clause (similar to a table).",
-		                      function.FunctionName());
-	}
-	// not a table function - rebind to throw an error
-	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, bound_name, error_context);
-	return GetCatalogEntry(function_lookup, OnEntryNotFound::THROW_EXCEPTION);
+	return *func;
 }
 
 //! Bind a call that resolved to the built-in has_error as the HAS_ERROR operator over its argument.
@@ -324,17 +319,7 @@ BindResult ExpressionBinder::BindExpression(const FunctionExpression &function_p
 	CatalogOwnedBindingGuard catalog_owned_guard(binder, function_p.IsCatalogOwned());
 	// the call is bound in the form it resolves to, e.g. the dot-call "x.lower()" as "lower(x)"
 	unique_ptr<FunctionExpression> qualified;
-	auto func_entry = BindFunction(function_p, qualified);
-	if (!func_entry) {
-		// x.ifnull(y) reaches the binder as a call in schema x. Without such a function in the catalog, x is the
-		// column the function is called on, made its first argument by BindFunction, and the parser's rewrite applies
-		if (!qualified) {
-			qualified = unique_ptr_cast<ParsedExpression, FunctionExpression>(function_p.Copy());
-		}
-		auto rewritten = ParserFunctionRewrite::RewriteMethodCall(*qualified);
-		return BindExpression(*rewritten, depth);
-	}
-	auto &func = *func_entry;
+	auto &func = BindFunction(function_p, qualified);
 	auto &function = qualified ? *qualified : function_p;
 
 	switch (func.type) {

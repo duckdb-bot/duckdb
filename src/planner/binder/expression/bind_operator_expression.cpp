@@ -117,14 +117,14 @@ BindResult ExpressionBinder::BindOperatorAsFunction(const ParsedExpression &op, 
 	FunctionExpression lookup(function_name, vector<unique_ptr<ParsedExpression>>());
 	lookup.SetQueryLocation(op.GetQueryLocation());
 	unique_ptr<FunctionExpression> qualified;
-	auto func = BindFunction(lookup, qualified);
-	if (!func || func->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+	auto &func = BindFunction(lookup, qualified);
+	if (func.type != CatalogType::SCALAR_FUNCTION_ENTRY) {
 		throw BinderException(op, "%s is not a scalar function", function_name.Name().GetIdentifierName());
 	}
 
 	ErrorData error;
 	FunctionBinder function_binder(binder);
-	auto result = function_binder.BindScalarFunction(func->Cast<ScalarFunctionCatalogEntry>(), std::move(children),
+	auto result = function_binder.BindScalarFunction(func.Cast<ScalarFunctionCatalogEntry>(), std::move(children),
 	                                                 error, false, &binder);
 	if (!result) {
 		error.AddQueryLocation(op);
@@ -220,8 +220,7 @@ BindResult ExpressionBinder::BindOperator(const ParsedExpression &op, Expression
 	string function_name;
 	switch (operator_type) {
 	case ExpressionType::OPERATOR_UNPACK:
-		// an UNPACK of a star is resolved when the stars are expanded, so this one wraps something else
-		return BindResult("UNPACK can only be used in combination with a STAR (*) expression or COLUMNS expression");
+		return BindResult("UNPACK not allowed here, should have been resolved earlier");
 	case ExpressionType::ARRAY_EXTRACT: {
 		auto &b_exp = *children[0];
 		const auto &b_exp_type = b_exp.GetReturnType();

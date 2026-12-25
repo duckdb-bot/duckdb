@@ -38,7 +38,42 @@ vector<unique_ptr<SQLStatement>> StatementPreprocessor::TryReparsePragma(unique_
 	return res;
 }
 
+//! Whether the catalog has a function or a scalar macro of this name
+static bool FunctionExists(ClientContext &context, const QualifiedName &name) {
+	CatalogEntryRetriever retriever(context);
+	try {
+		EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, Binder::BindTableName(retriever, name));
+		return retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL) != nullptr;
+	} catch (const BinderException &) {
+		// the qualification is the name of a schema and of a database
+		return false;
+	}
+}
+
+unique_ptr<SQLStatement> StatementPreprocessor::CheckDotCalls(unique_ptr<SQLStatement> statement) const {
+	bool misread = false;
+	vector<QualifiedName> functions;
+	for (auto &call : statement->dot_calls) {
+		const bool is_function = FunctionExists(context, call.name);
+		misread |= is_function != call.is_function;
+		if (is_function && std::find(functions.begin(), functions.end(), call.name) == functions.end()) {
+			functions.push_back(call.name);
+		}
+	}
+	statement->dot_calls.clear();
+	if (!misread) {
+		return statement;
+	}
+	auto options = context.GetParserOptions();
+	options.dot_call_functions = functions;
+	Parser parser(options);
+	parser.ParseQuery(statement->query);
+	D_ASSERT(parser.statements.size() == 1);
+	return std::move(parser.statements[0]);
+}
+
 PreprocessedStatement StatementPreprocessor::ExpandStatement(unique_ptr<SQLStatement> statement) const {
+	statement = CheckDotCalls(std::move(statement));
 	PreprocessedStatement result;
 	switch (statement->type) {
 	case StatementType::MULTI_STATEMENT: {
@@ -68,10 +103,11 @@ PreprocessedStatement StatementPreprocessor::ExpandStatement(unique_ptr<SQLState
 
 PreprocessedStatement StatementPreprocessor::PreprocessStatement(ClientContextLock &lock,
                                                                  unique_ptr<SQLStatement> statement) {
-	if (statement->type != StatementType::PRAGMA_STATEMENT && statement->type != StatementType::MULTI_STATEMENT) {
+	if (statement->type != StatementType::PRAGMA_STATEMENT && statement->type != StatementType::MULTI_STATEMENT &&
+	    statement->dot_calls.empty()) {
 		return ExpandStatement(std::move(statement));
 	}
-	// Only PRAGMA and multi-statements touch the catalog and need a transaction
+	// Only PRAGMA, multi-statements and dot calls touch the catalog and need a transaction
 	PreprocessedStatement result;
 	context.RunFunctionInTransactionInternal(lock, [&] { result = ExpandStatement(std::move(statement)); });
 	return result;

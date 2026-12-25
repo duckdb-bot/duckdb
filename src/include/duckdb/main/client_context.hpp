@@ -338,6 +338,7 @@ private:
 
 	friend class Parser;
 	friend class ParseIterator;
+	friend class StatementPreprocessor;
 	ParserOptions GetParserOptions();
 
 	//! Runs a transaction statement without going through the local query processing pipeline.

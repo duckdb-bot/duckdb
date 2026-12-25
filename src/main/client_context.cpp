@@ -776,6 +776,8 @@ unique_ptr<PreparedStatement> ClientContext::Prepare(const string &query) {
 unique_ptr<QueryResult> ClientContext::SubmitStatementInternal(ClientContextLock &lock,
                                                                unique_ptr<SQLStatement> statement,
                                                                const QueryParameters &parameters) {
+	// one of the statements that a pragma expands into can call what the ones before it created
+	statement = StatementPreprocessor(*this).CheckDotCalls(std::move(statement));
 	// prepare the query for execution
 	if (!statement->named_param_map.empty() && parameters.statement_args) {
 		PreparedStatement::VerifyParameters(*parameters.statement_args, statement->named_param_map, this);

@@ -13,6 +13,7 @@
 #include "duckdb/common/enums/identifier_case_mode.hpp"
 #include "duckdb/common/enums/regex_match_operator_semantics.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/vector.hpp"
 
 namespace duckdb {
 class ClientContext;
@@ -20,6 +21,7 @@ class Context;
 class ExtensionCallbackManager;
 class ParserExtension;
 struct CompiledGrammar;
+struct QualifiedName;
 
 struct ParserOptions {
 private:
@@ -44,6 +46,8 @@ public:
 	bool match_only = false;
 	//! The services the statement is parsed for (not set when parsing without a context)
 	optional_ptr<Context> context;
+	//! The dot calls that are functions in the catalog (not set when the catalog was not asked)
+	optional_ptr<const vector<QualifiedName>> dot_call_functions;
 };
 
 } // namespace duckdb

@@ -1,0 +1,188 @@
+# name: test/sql/parser/parser_rewrites_schema_function.test
+# description: a schema-qualified call of a name that the parser rewrites, as s.ifnull(x), is the function of that schema when it exists (duckdblabs/bot-issue-tracker#757)
+# group: [parser]
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE MACRO s.coalesce(a, b) AS a + b + 100;
+
+statement ok
+CREATE MACRO s.ifnull(a, b := 10) AS a + b + 200;
+
+statement ok
+CREATE MACRO s.date(x) AS 'macro ' || x;
+
+statement ok
+CREATE MACRO s.try(x) AS x + 300;
+
+statement ok
+CREATE MACRO s.construct_array(a, b) AS a * b;
+
+statement ok
+CREATE MACRO s.unpack(x) AS x + 400;
+
+query IIIIII
+SELECT s.coalesce(1, 2), s.ifnull(3, 4), s.date('2020-01-01'), s.try(1), s.construct_array(2, 3), s.unpack(1);
+----
+103	207	macro 2020-01-01	301	6	401
+
+query IIII
+SELECT S."COALESCE"(1, 2), s.ifnull(1), s.ifnull(1, b := 2), s.ifnull(a := 1);
+----
+103	211	203	211
+
+statement error
+SELECT s.coalesce(DISTINCT 1, 2);
+----
+is a Macro Function
+
+# the function also wins over a column, an alias and a lambda parameter of the schema's name
+query III
+SELECT s.coalesce(1, 2), s.ifnull(3), list_transform([5], lambda s: s.coalesce(1, 2)) FROM (SELECT 7 AS s);
+----
+103	213	[103]
+
+# beside a call on a column
+query II
+SELECT s.coalesce(p.ifnull(1), 2), p.coalesce(s.coalesce(1, 2)) FROM (SELECT NULL::INTEGER AS p);
+----
+103	103
+
+# a schema without the function leaves the qualification to be a column
+statement ok
+CREATE SCHEMA other;
+
+query I
+SELECT other.coalesce(1, 2) FROM (SELECT 7 AS other);
+----
+7
+
+statement error
+SELECT other.ifnull(1, 2);
+----
+Wrong number of arguments to IFNULL.
+
+# and so does one that has a table macro of the name
+statement ok
+CREATE MACRO other.coalesce(a, b) AS TABLE SELECT a + b AS r;
+
+query II
+SELECT other.coalesce(1, 2), r FROM (SELECT 7 AS other), other.coalesce(3, 4);
+----
+7	7
+
+# the text of a query function
+query II
+SELECT * FROM query('SELECT s.coalesce(1, 2), p.ifnull(3) FROM (SELECT NULL AS p)');
+----
+103	3
+
+# a script can call what it creates
+query I
+CREATE MACRO other.construct_array(a, b) AS a * b; SELECT other.construct_array(2, 3);
+----
+6
+
+# a database is a qualification as well, unless a schema has its name
+statement ok
+ATTACH ':memory:' AS db;
+
+statement ok
+CREATE MACRO db.main.coalesce(a, b) AS a - b;
+
+query II
+SELECT db.coalesce(1, 2), db.main.coalesce(1, 2);
+----
+-1	-1
+
+statement ok
+CREATE SCHEMA db;
+
+query I
+SELECT db.coalesce(1, 2) FROM (SELECT 7 AS db);
+----
+7
+
+statement ok
+DETACH db;
+
+# statements that expand into several
+statement ok
+CREATE TABLE t(a INTEGER, c VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, 'x'), (2, 'y');
+
+query II
+PIVOT t ON c USING max(s.coalesce(a, 1));
+----
+102	103
+
+statement ok
+ALTER TABLE t ADD COLUMN d INTEGER DEFAULT (s.coalesce(1, 2));
+
+# a prepared statement and the definitions that are stored
+statement ok
+PREPARE q AS SELECT s.coalesce(a, ?::INTEGER) FROM t ORDER BY ALL;
+
+query I
+EXECUTE q(10);
+----
+111
+112
+
+statement ok
+DEALLOCATE q;
+
+statement ok
+CREATE VIEW v AS SELECT s.coalesce(a, d) AS r FROM t;
+
+statement ok
+CREATE MACRO m(x) AS s.coalesce(x, 1);
+
+statement ok
+CREATE TABLE g(a INTEGER, b INTEGER AS (s.coalesce(a, 1)), CHECK (s.ifnull(a) < 300));
+
+statement ok
+INSERT INTO g VALUES (4);
+
+statement error
+INSERT INTO g VALUES (400);
+----
+CHECK constraint failed
+
+# an import creates the macros before it reads what calls them
+statement ok
+EXPORT DATABASE '{TEST_DIR}/schema_function_export';
+
+statement ok
+DROP VIEW v;
+
+statement ok
+DROP TABLE t;
+
+statement ok
+DROP TABLE g;
+
+statement ok
+DROP SCHEMA s CASCADE;
+
+statement ok
+DROP SCHEMA other CASCADE;
+
+statement ok
+DROP SCHEMA db CASCADE;
+
+statement ok
+DROP MACRO m;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/schema_function_export';
+
+query III
+SELECT r, m(1), b FROM v, g ORDER BY r;
+----
+204	102	105
+205	102	105

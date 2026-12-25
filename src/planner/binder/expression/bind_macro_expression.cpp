@@ -228,8 +228,6 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 		// a method call in the body may name a WITH clause macro
 		dummy_binder->InheritScopedMacros(binder);
 		dummy_binder->macro_binding = new_macro_binding.get();
-		// the body of a macro in the key of an index is read as the key is
-		dummy_binder->SetBindingIndexKey(binder.IsBindingIndexKey());
 		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
 		vector<identifier_set_t> lambda_params;
 		ReplaceMacroParameters(macro_body, lambda_params);

@@ -348,9 +348,7 @@ protected:
 	BindResult BindUnsupportedExpression(const ParsedExpression &expr, idx_t depth, const string &message);
 
 	//! Look up the function a call refers to. A call that resolves to a different form is returned in `qualified`.
-	//! Returns nullptr for a name the parser rewrites into a syntax node once no catalog function of the name matches
-	optional_ptr<CatalogEntry> BindFunction(const FunctionExpression &function,
-	                                        unique_ptr<FunctionExpression> &qualified);
+	CatalogEntry &BindFunction(const FunctionExpression &function, unique_ptr<FunctionExpression> &qualified);
 
 protected:
 	virtual BindResult BindGroupingFunction(const OperatorExpression &op, idx_t depth);

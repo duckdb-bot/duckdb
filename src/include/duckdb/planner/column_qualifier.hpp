@@ -44,14 +44,11 @@ public:
 	                        const bool within_function_expression = false);
 
 	//! Look up the function a call refers to. A call that resolves to a different form than it is written in, e.g. the
-	//! dot-call "x.lower()" that is "lower(x)", is returned in that form in `qualified`, also when the catalog has no
-	//! entry for it, as for "x.ifnull(y)" that is "ifnull(x, y)"
+	//! dot-call "x.lower()" that is "lower(x)", is returned in that form in `qualified`
 	optional_ptr<CatalogEntry> QualifyFunction(const FunctionExpression &function,
 	                                           unique_ptr<FunctionExpression> &qualified);
-	//! Look up the function a call refers to, rewriting the call in place into the form it resolves to. A receiver
-	//! that is one of the lambda parameters in scope is left for the lambda to bind
-	optional_ptr<CatalogEntry> QualifyFunction(FunctionExpression &function,
-	                                           const vector<identifier_set_t> &lambda_params);
+	//! Look up the function a call refers to, rewriting the call in place into the form it resolves to
+	optional_ptr<CatalogEntry> QualifyFunction(FunctionExpression &function);
 
 	//! How a call is rewritten into the form it resolves to
 	struct FunctionQualification {
@@ -78,9 +75,7 @@ private:
 	bool TableNameExists(const Identifier &table_name);
 	//! Whether the name is a lambda parameter of an enclosing lambda (while qualifying or binding its body)
 	bool IsActiveLambdaParameter(const Identifier &name);
-	optional_ptr<CatalogEntry> ResolveFunction(const FunctionExpression &function,
-	                                           const vector<identifier_set_t> &lambda_params,
-	                                           FunctionQualification &result);
+	optional_ptr<CatalogEntry> ResolveFunction(const FunctionExpression &function, FunctionQualification &result);
 
 	unique_ptr<ParsedExpression> QualifyColumnNameInternal(const ColumnRefExpression &col_ref, ErrorData &error);
 };

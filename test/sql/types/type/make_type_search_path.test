@@ -1,0 +1,130 @@
+# name: test/sql/types/type/make_type_search_path.test
+# description: make_type finds the user types of the view or table that calls it
+# group: [type]
+
+# the checks depend on the attached databases and on the current schema
+require skip_reload
+
+statement ok
+ATTACH ':memory:' AS view_db
+
+statement ok
+ATTACH ':memory:' AS session_db
+
+statement ok
+CREATE SCHEMA view_db.s
+
+statement ok
+CREATE TYPE view_db.mood AS ENUM ('view_db')
+
+statement ok
+CREATE TYPE view_db.s.mood AS ENUM ('s')
+
+statement ok
+CREATE TYPE view_db.only_in_view_db AS ENUM ('only')
+
+statement ok
+CREATE TYPE session_db.mood AS ENUM ('session_db')
+
+statement ok
+CREATE SCHEMA session_db.session_schema
+
+statement ok
+CREATE TYPE session_db.session_schema.only_in_session_db AS ENUM ('only')
+
+statement ok
+USE view_db
+
+statement ok
+CREATE VIEW v AS SELECT make_type('mood') AS made, get_type(NULL::mood) AS written
+
+statement ok
+CREATE VIEW nested AS SELECT make_type('LIST', make_type('mood')) AS made, get_type(NULL::mood[]) AS written
+
+statement ok
+CREATE VIEW only_in_view_db AS SELECT make_type('only_in_view_db') AS made, get_type(NULL::only_in_view_db) AS written
+
+statement ok
+CREATE VIEW s.v AS SELECT make_type('mood') AS made, get_type(NULL::mood) AS written
+
+statement ok
+CREATE VIEW s.with_database AS SELECT make_type('view_db.only_in_view_db') AS made
+
+statement ok
+CREATE TABLE defaults (i INTEGER, made VARCHAR DEFAULT make_type('mood')::VARCHAR, only_made VARCHAR DEFAULT make_type('only_in_view_db')::VARCHAR)
+
+# in this session mood is another type
+statement ok
+USE session_db
+
+query II
+FROM view_db.v
+----
+ENUM('view_db')	ENUM('view_db')
+
+query II
+FROM view_db.nested
+----
+ENUM('view_db')[]	ENUM('view_db')[]
+
+query II
+FROM view_db.only_in_view_db
+----
+ENUM('only')	ENUM('only')
+
+query II
+FROM view_db.s.v
+----
+ENUM('s')	ENUM('s')
+
+query II
+SELECT make_type('mood'), (SELECT made FROM view_db.v)
+----
+ENUM('session_db')	ENUM('view_db')
+
+# names that only the search path of the session finds
+query I
+FROM view_db.s.with_database
+----
+ENUM('only')
+
+statement ok
+CREATE VIEW view_db.of_session AS SELECT make_type('session_schema.only_in_session_db') AS made
+
+query I
+FROM view_db.of_session
+----
+ENUM('only')
+
+statement ok
+INSERT INTO view_db.defaults (i) VALUES (1)
+
+query III
+FROM view_db.defaults
+----
+1	ENUM('view_db')	ENUM('only')
+
+statement error
+DROP TYPE view_db.only_in_view_db
+----
+Dependency Error: Cannot drop entry "only_in_view_db" because there are entries that depend on it.
+
+# a prepared statement notices that the type is another one
+statement ok
+PREPARE made AS SELECT make_type('mood')
+
+query I
+EXECUTE made
+----
+ENUM('session_db')
+
+statement ok
+DROP TYPE session_db.mood
+
+statement ok
+CREATE TYPE session_db.mood AS ENUM ('replaced')
+
+query I
+EXECUTE made
+----
+ENUM('replaced')

@@ -99,8 +99,8 @@ BindResult ExpressionBinder::BindExpression(const ParsedExpression &expr, idx_t 
 			// special case, not in catalog
 			return BindUnnest(function, depth, root_expression);
 		}
-		if (function.FunctionName() == MATCH_RECOGNIZE_RUNNING_MARKER ||
-		    function.FunctionName() == MATCH_RECOGNIZE_FINAL_MARKER) {
+		if (IsMatchRecognizeMarker(function, MATCH_RECOGNIZE_RUNNING_MARKER) ||
+		    IsMatchRecognizeMarker(function, MATCH_RECOGNIZE_FINAL_MARKER)) {
 			// RUNNING and FINAL say how much of a match the call below them reads, and only the
 			// MEASURES binder knows what a match is
 			return BindResult(BinderException::Unsupported(

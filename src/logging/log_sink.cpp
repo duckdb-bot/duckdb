@@ -225,15 +225,20 @@ CSVWriterOptions &CSVLogSink::GetCSVWriterOptions() {
 void CSVLogSink::FlushChunk(LoggingTargetTable table, DataChunk &chunk) {
 	BeforeFlush(table, chunk);
 
-	// Execute the cast
-	ExecuteCast(table, chunk);
+	try {
+		// Execute the cast
+		ExecuteCast(table, chunk);
 
-	// Write the chunk to the CSVWriter
-	writers[table]->WriteChunk(*cast_buffers[table]);
-	writers[table]->Flush();
+		// Write the chunk to the CSVWriter
+		writers[table]->WriteChunk(*cast_buffers[table]);
+		writers[table]->Flush();
 
-	// Call child class to implement any post flushing behaviour (e.g. calling sync)
-	AfterFlush(table, chunk);
+		// Call child class to implement any post flushing behaviour (e.g. calling sync)
+		AfterFlush(table, chunk);
+	} catch (...) {
+		AfterFailedFlush(table);
+		throw;
+	}
 
 	// Reset the cast buffer
 	cast_buffers[table]->Reset();
@@ -309,22 +314,11 @@ void FileLogSink::InitializeFile(DatabaseInstance &db, LoggingTargetTable table)
 	// Configure writer
 	auto csv_writer = make_uniq<CSVWriter>(*file_writer, column_names, false);
 	SetWriterConfigs(*csv_writer, column_names);
-	bool should_write_header = file_writer->handle->GetFileSize() == 0;
-
-	// We write the header only if the file was empty: when appending to the file we don't
-	csv_writer->options.dialect_options.header = {should_write_header, true};
-
-	// Initialize the writer, this writes out the header if required
-	csv_writer->Initialize();
-
-	// Needed to ensure we correctly start with a newline
-	csv_writer->SetWrittenAnything(true);
 
 	RegisterWriter(table, std::move(csv_writer));
 
-	// Ensures that the file is fully initialized when this function returns
-	file_writer->Sync();
-
+	// We write the header only if the file was empty: when appending to the file we don't
+	table_writer.write_header = file_writer->handle->GetFileSize() == 0;
 	table_writer.initialized = true;
 }
 
@@ -358,28 +352,45 @@ void FileLogSink::Truncate() {
 	// Reset buffers
 	ResetAllBuffers();
 
-	for (const auto &it : tables) {
-		auto &file_writer = it.second.file_writer;
-		if (!file_writer) {
+	for (auto &it : tables) {
+		auto &table_writer = it.second;
+		if (!table_writer.file_writer) {
 			continue;
 		}
-		// Truncate the file writer
-		file_writer->Truncate(0);
-		auto &writer = GetWriter(it.first);
-		// Reset writer and header option, then re-initialize
-		writer.Reset(nullptr);
-		writer.options.dialect_options.header = CSVOption<bool>(true);
-		writer.Initialize(true);
+		// Truncate the file writer, the next flush writes the header again
+		table_writer.file_writer->Truncate(0);
+		table_writer.write_header = true;
 	}
 }
 
 void FileLogSink::BeforeFlush(LoggingTargetTable table, DataChunk &) {
 	// Lazily initialize the files
 	Initialize(table);
+
+	auto &table_writer = tables[table];
+	auto &writer = GetWriter(table);
+	table_writer.flushed_size = table_writer.file_writer->GetFileSize();
+	// Needed to ensure we correctly start with a newline
+	writer.SetWrittenAnything(!table_writer.write_header);
+	if (table_writer.write_header) {
+		writer.Initialize(true);
+	}
 }
 
 void FileLogSink::AfterFlush(LoggingTargetTable table, DataChunk &) {
-	tables[table].file_writer->Sync();
+	auto &table_writer = tables[table];
+	table_writer.file_writer->Sync();
+	table_writer.write_header = false;
+}
+
+void FileLogSink::AfterFailedFlush(LoggingTargetTable table) {
+	auto &table_writer = tables[table];
+	GetWriter(table).Reset(nullptr);
+	// The error of the flush is the one to report
+	try {
+		table_writer.file_writer->Truncate(table_writer.flushed_size);
+	} catch (...) { // NOLINT
+	}
 }
 
 void FileLogSink::Initialize(LoggingTargetTable table) {
@@ -651,10 +662,11 @@ void BufferingLogSink::WriteLogEntry(timestamp_t timestamp, LogLevel level, cons
 	auto &log_entries_buffer =
 	    normalize_contexts ? buffers[LoggingTargetTable::LOG_ENTRIES] : buffers[LoggingTargetTable::ALL_LOGS];
 
-	auto size = log_entries_buffer->size();
-	if (size >= buffer_limit && buffer_limit != 0) {
-		throw InternalException("Log buffer limit exceeded: code should have flushed before");
+	if (log_entries_buffer->size() >= MaxValue<idx_t>(buffer_limit, 1)) {
+		// The buffer is still full when the last flush failed
+		FlushLogEntries();
 	}
+	auto size = log_entries_buffer->size();
 
 	if (registered_contexts.find(context.context_id) == registered_contexts.end()) {
 		WriteLoggingContext(context);
@@ -687,17 +699,21 @@ void BufferingLogSink::WriteLogEntry(timestamp_t timestamp, LogLevel level, cons
 	log_entries_buffer->SetChildCardinality(size + 1);
 
 	if (size + 1 >= buffer_limit) {
-		if (normalize_contexts) {
-			// Flush all entries
-			FlushInternal(LoggingTargetTable::LOG_ENTRIES);
-			// Flush contexts if required
-			if (flush_contexts_on_next_entry_flush) {
-				FlushInternal(LoggingTargetTable::LOG_CONTEXTS);
-				flush_contexts_on_next_entry_flush = false;
-			}
-		} else {
-			FlushInternal(LoggingTargetTable::ALL_LOGS);
+		FlushLogEntries();
+	}
+}
+
+void BufferingLogSink::FlushLogEntries() {
+	if (normalize_contexts) {
+		// Flush all entries
+		FlushInternal(LoggingTargetTable::LOG_ENTRIES);
+		// Flush contexts if required
+		if (flush_contexts_on_next_entry_flush) {
+			FlushInternal(LoggingTargetTable::LOG_CONTEXTS);
+			flush_contexts_on_next_entry_flush = false;
 		}
+	} else {
+		FlushInternal(LoggingTargetTable::ALL_LOGS);
 	}
 }
 
@@ -747,10 +763,9 @@ void BufferingLogSink::FlushInternal(LoggingTargetTable table) {
 }
 
 void BufferingLogSink::WriteLoggingContext(const RegisteredLoggingContext &context) {
-	registered_contexts.insert(context.context_id);
-
 	// If we don't normalize the contexts they are written out on every log entry
 	if (!normalize_contexts) {
+		registered_contexts.insert(context.context_id);
 		return;
 	}
 
@@ -758,10 +773,12 @@ void BufferingLogSink::WriteLoggingContext(const RegisteredLoggingContext &conte
 
 	auto &log_contexts_buffer = buffers[LoggingTargetTable::LOG_CONTEXTS];
 
-	if (log_contexts_buffer->size() + 1 > buffer_limit) {
+	if (log_contexts_buffer->size() >= MaxValue<idx_t>(buffer_limit, 1)) {
 		FlushInternal(LoggingTargetTable::LOG_CONTEXTS);
 	}
 
+	// registered after the flush, so that a flush that fails leaves the context to the next entry
+	registered_contexts.insert(context.context_id);
 	WriteLoggingContextsToChunk(*log_contexts_buffer, context, col);
 }
 

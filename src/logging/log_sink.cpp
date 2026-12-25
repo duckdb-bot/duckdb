@@ -777,9 +777,9 @@ void BufferingLogSink::WriteLoggingContext(const RegisteredLoggingContext &conte
 		FlushInternal(LoggingTargetTable::LOG_CONTEXTS);
 	}
 
-	// registered after the flush, so that a flush that fails leaves the context to the next entry
-	registered_contexts.insert(context.context_id);
 	WriteLoggingContextsToChunk(*log_contexts_buffer, context, col);
+	// registered once its row is written, so that a write that fails leaves it to the next entry
+	registered_contexts.insert(context.context_id);
 }
 
 bool InMemoryLogSink::CanScan(LoggingTargetTable table) {

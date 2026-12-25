@@ -1,0 +1,38 @@
+# name: test/extension/autoloading_compression_functions.test
+# description: Autoload Parquet for its functions in the system schema compression
+# group: [extension]
+
+require parquet
+
+# Keep the explicit unloaded state until the function is looked up.
+require skip_reload
+
+restart no_extension_load
+
+query I
+SELECT loaded FROM duckdb_extensions() WHERE extension_name='parquet';
+----
+false
+
+statement ok
+SET autoinstall_known_extensions=false;
+
+statement ok
+SET autoload_known_extensions=true;
+
+# a schema and a macro of the user with these names do not hide the function
+statement ok
+CREATE SCHEMA compression;
+
+statement ok
+CREATE MACRO snappy_compress(a, b) AS 'macro';
+
+query I
+SELECT hex(system.compression.snappy_compress('abc'::BLOB));
+----
+0308616263
+
+query I
+SELECT loaded FROM duckdb_extensions() WHERE extension_name='parquet';
+----
+true

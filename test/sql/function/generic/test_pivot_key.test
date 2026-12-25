@@ -1,0 +1,52 @@
+# name: test/sql/function/generic/test_pivot_key.test
+# description: Test __internal_pivot_key(), the value that PIVOT groups its pivot values by
+# group: [generic]
+
+# a type whose values and texts are one to one keeps its value
+query IIIIII
+SELECT typeof(__internal_pivot_key(42)), typeof(__internal_pivot_key('text')),
+	typeof(__internal_pivot_key(DATE '2020-01-01')), typeof(__internal_pivot_key(1.5::DECIMAL(4, 1))),
+	typeof(__internal_pivot_key([1, 2])), typeof(__internal_pivot_key(NULL));
+----
+INTEGER	VARCHAR	DATE	DECIMAL(4,1)	INTEGER[]	"NULL"
+
+query II
+SELECT __internal_pivot_key(i), i FROM range(3) r(i) ORDER BY i;
+----
+0	0
+1	1
+2	2
+
+# these types give their text, also inside another type
+query IIIIII
+SELECT typeof(__internal_pivot_key(INTERVAL '1 month')), typeof(__internal_pivot_key(0.5::DOUBLE)),
+	typeof(__internal_pivot_key(0.5::FLOAT)), typeof(__internal_pivot_key(1::VARIANT)),
+	typeof(__internal_pivot_key(union_value(n := 1))), typeof(__internal_pivot_key([{'i': INTERVAL '1 month'}]));
+----
+VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR
+
+query II
+SELECT typeof(__internal_pivot_key('POINT EMPTY'::GEOMETRY)),
+	typeof(__internal_pivot_key('POINT EMPTY'::GEOMETRY::GEOGRAPHY));
+----
+VARCHAR	VARCHAR
+
+query III
+SELECT __internal_pivot_key(INTERVAL '1 month'), __internal_pivot_key(INTERVAL '30 days'),
+	__internal_pivot_key(-0.0::DOUBLE);
+----
+1 month	30 days	-0.0
+
+# a parameter gets its type when the statement runs
+statement ok
+PREPARE key_of AS SELECT typeof(__internal_pivot_key($1));
+
+query I
+EXECUTE key_of(42);
+----
+INTEGER
+
+query I
+EXECUTE key_of(INTERVAL '1 month');
+----
+VARCHAR

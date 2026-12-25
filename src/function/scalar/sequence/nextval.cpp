@@ -14,6 +14,8 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 
 namespace duckdb {
 
@@ -152,6 +154,21 @@ unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundScalarFunc
 	return make_uniq<NextvalBindData>(sequence);
 }
 
+//! Writes the call with the full name of the sequence that it was bound to. The name as it was written is looked up
+//! from the database and the schema of the statement that holds the written call, which can be other ones.
+unique_ptr<ParsedExpression> NextValUnbind(FunctionUnbindInput &input) {
+	auto &expression = input.expression;
+	if (input.children.empty()) {
+		return nullptr;
+	}
+	if (expression.BindInfo()) {
+		auto &info = expression.BindInfo()->Cast<NextvalBindData>();
+		input.children[0] = ConstantExpression::FromValue(Value(info.create_info->GetQualifiedName().ToString()));
+	}
+	return make_uniq<FunctionExpression>(expression.Function().GetDefinition()->GetQualifiedName(),
+	                                     std::move(input.children));
+}
+
 void NextValModifiedDatabases(ClientContext &context, FunctionModifiedDatabasesInput &input) {
 	if (!input.bind_data) {
 		return;
@@ -179,6 +196,7 @@ ScalarFunction NextvalFun::GetFunction() {
 	next_val.SetBindCallback(NextValBind);
 	next_val.SetSerializeCallback(Serialize);
 	next_val.SetDeserializeCallback(Deserialize);
+	next_val.SetUnbindCallback(NextValUnbind);
 	next_val.SetModifiedDatabasesCallback(NextValModifiedDatabases);
 	next_val.SetInitStateCallback(NextValLocalFunction);
 	next_val.SetVolatile();
@@ -194,6 +212,7 @@ ScalarFunction CurrvalFun::GetFunction() {
 	curr_val.SetBindCallback(NextValBind);
 	curr_val.SetSerializeCallback(Serialize);
 	curr_val.SetDeserializeCallback(Deserialize);
+	curr_val.SetUnbindCallback(NextValUnbind);
 	curr_val.SetModifiedDatabasesCallback(CurrValReadDatabases);
 	curr_val.SetInitStateCallback(NextValLocalFunction);
 	curr_val.SetVolatile();
@@ -209,6 +228,7 @@ ScalarFunctionSet SetvalFun::GetFunctions() {
 	set_val.SetBindCallback(NextValBind);
 	set_val.SetSerializeCallback(Serialize);
 	set_val.SetDeserializeCallback(Deserialize);
+	set_val.SetUnbindCallback(NextValUnbind);
 	set_val.SetModifiedDatabasesCallback(NextValModifiedDatabases);
 	set_val.SetInitStateCallback(NextValLocalFunction);
 	set_val.SetVolatile();

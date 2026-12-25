@@ -1,0 +1,129 @@
+# name: test/sql/sql_export/sequence_names.test
+# description: The SQL of a plan writes a sequence function with the full name of the sequence its call was bound to
+# group: [sql_export]
+
+# The checks depend on the attached databases and on the current schema across statements.
+require skip_reload
+
+statement ok
+ATTACH ':memory:' AS seq_db1
+
+statement ok
+ATTACH ':memory:' AS seq_db2
+
+statement ok
+CREATE SCHEMA seq_db1.s1
+
+statement ok
+CREATE SCHEMA seq_db2.s2
+
+statement ok
+USE seq_db1.s1
+
+statement ok
+CREATE SEQUENCE q START 100
+
+statement ok
+CREATE SEQUENCE "my seq" START 300
+
+statement ok
+CREATE VIEW v AS SELECT nextval('q') AS n
+
+statement ok
+CREATE VIEW quoted AS SELECT nextval('"my seq"') AS n
+
+statement ok
+CREATE VIEW cur AS SELECT currval('q') AS n
+
+statement ok
+CREATE VIEW moved AS SELECT setval('q', 200) AS n
+
+statement ok
+CREATE VIEW moved_back AS SELECT setval('q', 300, false) AS n
+
+statement ok
+CREATE TABLE t (i INTEGER, n BIGINT DEFAULT nextval('q'))
+
+# another database and schema, with a sequence of the same name
+statement ok
+USE seq_db2.s2
+
+statement ok
+CREATE SEQUENCE q
+
+query TT
+EXPLAIN (SQL) FROM seq_db1.s1.v
+----
+sql	<REGEX>:(?s).*nextval\('seq_db1\.s1\.q'\).*
+
+query TT
+EXPLAIN (SQL) FROM seq_db1.s1.quoted
+----
+sql	<REGEX>:(?s).*nextval\('seq_db1\.s1\."my seq"'\).*
+
+query TT
+EXPLAIN (SQL) INSERT INTO seq_db1.s1.t (i) VALUES (1)
+----
+sql	<REGEX>:(?s).*nextval\('seq_db1\.s1\.q'\).*
+
+# a name that is found in the current schema or written in full is written in full
+query TT
+EXPLAIN (SQL) SELECT nextval('q'), setval('s2.q', 100, false), currval('seq_db2.s2.q')
+----
+sql	<REGEX>:(?s).*nextval\('seq_db2\.s2\.q'\).*setval\(\s*'seq_db2\.s2\.q',.*currval\('seq_db2\.s2\.q'\).*
+
+# without a sequence there is no name to write
+query TT
+EXPLAIN (SQL) SELECT nextval(NULL)
+----
+sql	<REGEX>:(?s).*CAST\(NULL AS BIGINT\) AS "nextval\(NULL\)".*
+
+# the written SQL runs in place of each SELECT statement from here on
+statement ok
+SET debug_verify_statement='explain_sql_strict'
+
+query I
+FROM seq_db1.s1.v
+----
+100
+
+query I
+FROM seq_db1.s1.quoted
+----
+300
+
+query II
+WITH inserted AS (INSERT INTO seq_db1.s1.t (i) VALUES (1) RETURNING i, n) SELECT * FROM inserted
+----
+1	101
+
+query I
+FROM seq_db1.s1.cur
+----
+101
+
+query I
+FROM seq_db1.s1.moved
+----
+200
+
+query I
+FROM seq_db1.s1.v
+----
+201
+
+query I
+FROM seq_db1.s1.moved_back
+----
+300
+
+query I
+FROM seq_db1.s1.v
+----
+300
+
+# the sequence of the same name in the current schema was not used
+query I
+SELECT nextval('q')
+----
+1

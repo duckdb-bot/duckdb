@@ -1644,8 +1644,68 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 	vector.Verify();
 }
 
+bool ArrowToDuckDBConversion::RecordBatchColumnHasRows(const ArrowArray &batch, const ArrowArray &array) {
+	// a batch is a slice of its columns, which begins at its offset and can end before they do
+	if (batch.offset < 0 || batch.length < 0 || array.length < batch.offset) {
+		return false;
+	}
+	return array.length - batch.offset >= batch.length;
+}
+
+ValidityMask ArrowToDuckDBConversion::RecordBatchValidity(ArrowArray &batch, idx_t chunk_offset, idx_t size) {
+	ValidityMask validity(size);
+	// a batch without buffers has no bitmap, and one with a negative offset is refused with its columns
+	if (batch.buffers && batch.offset >= 0) {
+		GetValidityMask(validity, batch, chunk_offset, size, 0);
+	}
+	return validity;
+}
+
+void ArrowToDuckDBConversion::RecordBatchColumnToDuckDB(Vector &vector, ArrowArray &batch, ArrowArray &array,
+                                                        idx_t chunk_offset, ArrowArrayScanState &array_state,
+                                                        idx_t size, const ArrowType &arrow_type,
+                                                        ValidityMask &batch_validity) {
+	const auto batch_offset = NumericCast<uint64_t>(batch.offset);
+	// a row that the batch marks as NULL is NULL in every column
+	auto parent_mask = batch_validity.CanHaveNull() ? &batch_validity : nullptr;
+	auto apply_batch_mask = [&]() {
+		if (!parent_mask || vector.GetVectorType() != VectorType::FLAT_VECTOR) {
+			return;
+		}
+		auto &validity = FlatVector::Validity(vector);
+		for (idx_t i = 0; i < size; i++) {
+			if (!parent_mask->RowIsValid(i) && validity.RowIsValid(i)) {
+				FlatVector::SetNull(vector, i, true);
+			}
+		}
+	};
+	switch (arrow_type.GetPhysicalType()) {
+	case ArrowArrayPhysicalType::DICTIONARY_ENCODED:
+		ColumnArrowToDuckDBDictionary(vector, array, chunk_offset, array_state, size, arrow_type, -1, parent_mask,
+		                              batch_offset);
+		break;
+	case ArrowArrayPhysicalType::RUN_END_ENCODED:
+		ColumnArrowToDuckDBRunEndEncoded(vector, array, chunk_offset, array_state, size, arrow_type, -1, parent_mask,
+		                                 batch_offset);
+		break;
+	case ArrowArrayPhysicalType::DEFAULT:
+		SetValidityMask(vector, array, chunk_offset, size, batch.offset, -1);
+		// nested columns hand the NULLs of the batch on to their children
+		apply_batch_mask();
+		ColumnArrowToDuckDB(vector, array, chunk_offset, array_state, size, arrow_type, -1, parent_mask, batch_offset);
+		break;
+	default:
+		throw NotImplementedException("ArrowArrayPhysicalType not recognized");
+	}
+	// a conversion can set the validity again from the buffers of the column
+	apply_batch_mask();
+}
+
 void ArrowTableFunction::ArrowToDuckDB(ArrowScanLocalState &scan_state, const arrow_column_map_t &arrow_convert_data,
                                        DataChunk &output, bool arrow_scan_is_projected, idx_t rowid_column_index) {
+	auto &parent_array = scan_state.chunk->arrow_array;
+	auto batch_validity =
+	    ArrowToDuckDBConversion::RecordBatchValidity(parent_array, scan_state.chunk_offset, output.size());
 	for (idx_t idx = 0; idx < output.ColumnCount(); idx++) {
 		auto col_idx = scan_state.column_ids.empty() ? idx : scan_state.column_ids[idx];
 
@@ -1671,13 +1731,12 @@ void ArrowTableFunction::ArrowToDuckDB(ArrowScanLocalState &scan_state, const ar
 			}
 		}
 
-		auto &parent_array = scan_state.chunk->arrow_array;
 		auto &array = *scan_state.chunk->arrow_array.children[arrow_array_idx];
 		if (!array.release) {
 			throw InvalidInputException("arrow_scan: released array passed");
 		}
-		if (array.length != scan_state.chunk->arrow_array.length) {
-			throw InvalidInputException("arrow_scan: array length mismatch");
+		if (!ArrowToDuckDBConversion::RecordBatchColumnHasRows(parent_array, array)) {
+			throw InvalidInputException("arrow_scan: array is shorter than the offset and length of its record batch");
 		}
 
 		D_ASSERT(arrow_convert_data.find(col_idx) != arrow_convert_data.end());
@@ -1688,26 +1747,9 @@ void ArrowTableFunction::ArrowToDuckDB(ArrowScanLocalState &scan_state, const ar
 		if (!array_state.owned_data) {
 			array_state.owned_data = scan_state.chunk;
 		}
-		auto array_physical_type = arrow_type.GetPhysicalType();
-
-		switch (array_physical_type) {
-		case ArrowArrayPhysicalType::DICTIONARY_ENCODED:
-			ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(output.data[idx], array, scan_state.chunk_offset,
-			                                                       array_state, output.size(), arrow_type);
-			break;
-		case ArrowArrayPhysicalType::RUN_END_ENCODED:
-			ArrowToDuckDBConversion::ColumnArrowToDuckDBRunEndEncoded(output.data[idx], array, scan_state.chunk_offset,
-			                                                          array_state, output.size(), arrow_type);
-			break;
-		case ArrowArrayPhysicalType::DEFAULT:
-			ArrowToDuckDBConversion::SetValidityMask(output.data[idx], array, scan_state.chunk_offset, output.size(),
-			                                         parent_array.offset, -1);
-			ArrowToDuckDBConversion::ColumnArrowToDuckDB(output.data[idx], array, scan_state.chunk_offset, array_state,
-			                                             output.size(), arrow_type);
-			break;
-		default:
-			throw NotImplementedException("ArrowArrayPhysicalType not recognized");
-		}
+		ArrowToDuckDBConversion::RecordBatchColumnToDuckDB(output.data[idx], parent_array, array,
+		                                                   scan_state.chunk_offset, array_state, output.size(),
+		                                                   arrow_type, batch_validity);
 		FlatVector::SetSize(output.data[idx], count_t(output.size()));
 	}
 }

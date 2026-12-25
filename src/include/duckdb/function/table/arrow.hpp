@@ -195,6 +195,15 @@ struct ArrowToDuckDBConversion {
 	                                          ArrowArrayScanState &array_state, idx_t size, const ArrowType &arrow_type,
 	                                          int64_t nested_offset = -1, const ValidityMask *parent_mask = nullptr,
 	                                          uint64_t parent_offset = 0);
+
+	//! The validity of the rows of a chunk in the bitmap of their record batch
+	static ValidityMask RecordBatchValidity(ArrowArray &batch, idx_t chunk_offset, idx_t size);
+	//! Converts a column of a record batch, whose offset and validity hold for each of its columns
+	static void RecordBatchColumnToDuckDB(Vector &vector, ArrowArray &batch, ArrowArray &array, idx_t chunk_offset,
+	                                      ArrowArrayScanState &array_state, idx_t size, const ArrowType &arrow_type,
+	                                      ValidityMask &batch_validity);
+	//! Whether a column has every row that its record batch refers to
+	static bool RecordBatchColumnHasRows(const ArrowArray &batch, const ArrowArray &array);
 };
 
 struct ArrowTableFunction {

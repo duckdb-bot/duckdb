@@ -1180,11 +1180,11 @@ TEST_CASE("Test C-API Arrow array shape validation", "[capi][arrow]") {
 		duckdb_destroy_error_data(&err);
 	}
 
-	SECTION("child length does not match the array length") {
-		child_array.length = 5;
+	SECTION("child shorter than the array's offset and length") {
 		ArrowArray *arrays[] = {&child_array};
 		ArrowArray array = {};
 		array.length = 1;
+		array.offset = 1;
 		array.n_children = 1;
 		array.children = arrays;
 		array.release = ReleaseUnalignedArray;
@@ -1192,6 +1192,7 @@ TEST_CASE("Test C-API Arrow array shape validation", "[capi][arrow]") {
 		duckdb_data_chunk chunk = nullptr;
 		auto err = duckdb_data_chunk_from_arrow(tester.connection, &array, converted, &chunk);
 		REQUIRE(err != nullptr);
+		REQUIRE_THAT(string(duckdb_error_data_message(err)), Catch::Contains("shorter than"));
 		duckdb_destroy_error_data(&err);
 	}
 
@@ -1208,6 +1209,113 @@ TEST_CASE("Test C-API Arrow array shape validation", "[capi][arrow]") {
 		auto vector = duckdb_data_chunk_get_vector(chunk, 0);
 		REQUIRE(static_cast<int32_t *>(duckdb_vector_get_data(vector))[0] == 42);
 		duckdb_destroy_data_chunk(&chunk);
+	}
+
+	duckdb_destroy_arrow_converted_schema(&converted);
+}
+
+// A record batch is a struct array, so its validity bitmap and its offset hold for every column
+TEST_CASE("Test C-API Arrow record batch with a validity bitmap and an offset", "[capi][arrow]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	ArrowSchema child_schema = {};
+	child_schema.format = "i";
+	child_schema.name = "a";
+	child_schema.flags = 2;
+	child_schema.release = ReleaseUnalignedSchema;
+	ArrowSchema *children[] = {&child_schema};
+	ArrowSchema schema = {};
+	schema.format = "+s";
+	schema.n_children = 1;
+	schema.children = children;
+	schema.release = ReleaseUnalignedSchema;
+
+	duckdb_arrow_converted_schema converted = nullptr;
+	REQUIRE(duckdb_schema_from_arrow(tester.connection, &schema, &converted) == nullptr);
+
+	int32_t data[5] = {1, 2, 3, 4, 5};
+	// the third value of the column is NULL
+	uint8_t column_validity = 0x1B;
+	const void *child_buffers[] = {nullptr, data};
+	ArrowArray child_array = {};
+	child_array.length = 5;
+	child_array.n_buffers = 2;
+	child_array.buffers = child_buffers;
+	child_array.release = ReleaseUnalignedArray;
+	ArrowArray *arrays[] = {&child_array};
+
+	// the second row of the batch is NULL
+	uint8_t batch_validity = 0x1D;
+	const void *batch_buffers[] = {&batch_validity};
+	const void *no_batch_buffers[] = {nullptr};
+	ArrowArray array = {};
+	array.length = 5;
+	array.n_buffers = 1;
+	array.buffers = no_batch_buffers;
+	array.n_children = 1;
+	array.children = arrays;
+	array.release = ReleaseUnalignedArray;
+
+	// reads the chunk as text, a NULL as "NULL"
+	auto read_rows = [&]() {
+		duckdb_data_chunk chunk = nullptr;
+		string rows;
+		auto err = duckdb_data_chunk_from_arrow(tester.connection, &array, converted, &chunk);
+		if (err) {
+			rows = duckdb_error_data_message(err);
+			duckdb_destroy_error_data(&err);
+			return rows;
+		}
+		auto vector = duckdb_data_chunk_get_vector(chunk, 0);
+		auto validity = duckdb_vector_get_validity(vector);
+		auto values = static_cast<int32_t *>(duckdb_vector_get_data(vector));
+		for (idx_t i = 0; i < duckdb_data_chunk_get_size(chunk); i++) {
+			rows += i == 0 ? "" : " ";
+			rows += validity && !duckdb_validity_row_is_valid(validity, i) ? "NULL" : to_string(values[i]);
+		}
+		duckdb_destroy_data_chunk(&chunk);
+		return rows;
+	};
+
+	SECTION("the batch marks a row as NULL") {
+		array.null_count = 1;
+		array.buffers = batch_buffers;
+		REQUIRE(read_rows() == "1 NULL 3 4 5");
+	}
+	SECTION("the batch ends before its column") {
+		array.length = 3;
+		REQUIRE(read_rows() == "1 2 3");
+	}
+	SECTION("the batch begins at an offset") {
+		array.offset = 1;
+		array.length = 3;
+		REQUIRE(read_rows() == "2 3 4");
+	}
+	SECTION("the batch begins at an offset and marks a row as NULL") {
+		array.offset = 1;
+		array.length = 3;
+		array.null_count = 1;
+		array.buffers = batch_buffers;
+		REQUIRE(read_rows() == "NULL 3 4");
+	}
+	SECTION("the batch begins at an offset in a column with a NULL of its own") {
+		child_buffers[0] = &column_validity;
+		child_array.null_count = 1;
+		array.offset = 1;
+		array.length = 4;
+		REQUIRE(read_rows() == "2 NULL 4 5");
+	}
+	SECTION("the column and the batch each mark a row as NULL") {
+		child_buffers[0] = &column_validity;
+		child_array.null_count = 1;
+		array.null_count = 1;
+		array.buffers = batch_buffers;
+		REQUIRE(read_rows() == "1 NULL NULL 4 5");
+	}
+	SECTION("the column ends before the batch that begins at an offset") {
+		array.offset = 1;
+		REQUIRE_THAT(read_rows(), Catch::Contains("Arrow array child is shorter than the array's offset and length"));
 	}
 
 	duckdb_destroy_arrow_converted_schema(&converted);

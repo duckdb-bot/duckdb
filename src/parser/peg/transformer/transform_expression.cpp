@@ -377,7 +377,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 	}
 
 	// x.ifnull(y) parses as a call in schema x. The rewrites are not catalog functions, so for them a qualification
-	// other than main is the column the function is called on, as in (x).ifnull(y)
+	// other than main is the column the function is called on, as in (x).ifnull(y), unless schema x has that function
 	const auto &path = qualified_function.Path();
 	const bool call_on_column = path.size() > 1 &&
 	                            GetParserFunctionRewrite(lowercase_name) != ParserFunctionRewrite::NONE &&

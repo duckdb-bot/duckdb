@@ -32,7 +32,7 @@ public:
 	PreprocessedStatement PreprocessStatement(ClientContextLock &lock, unique_ptr<SQLStatement> statement);
 	//! Expands one user statement, for a caller that already runs inside a transaction
 	PreprocessedStatement ExpandStatement(unique_ptr<SQLStatement> statement) const;
-	//! Checks the dot calls of a statement against the catalog and parses its text again when one was misread
+	//! Looks up the dot calls of a statement inside a transaction and parses its text again when one was misread
 	unique_ptr<SQLStatement> CheckDotCalls(unique_ptr<SQLStatement> statement) const;
 
 private:

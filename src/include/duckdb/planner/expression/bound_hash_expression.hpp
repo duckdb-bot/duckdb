@@ -23,6 +23,8 @@ struct BoundHashExpression {
 	                                              const vector<idx_t> &column_ids);
 	//! Create "hash(#0, #1, ...)" over all input columns of the given types
 	static unique_ptr<Expression> CreateOnColumns(ClientContext &context, const vector<LogicalType> &types);
+	//! Create "hash(children[0], children[1], ...)" over expressions of the input columns, without collations
+	static unique_ptr<Expression> Create(vector<unique_ptr<Expression>> children);
 	//! Execute the hash expression expr_idx of the executor over the input into a flat or constant vector
 	static void Execute(ExpressionExecutor &executor, DataChunk &input, Vector &hashes, idx_t expr_idx = 0);
 };

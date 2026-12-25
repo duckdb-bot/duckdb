@@ -35,6 +35,10 @@ bool WindowDistinctAggregator::CanAggregate(const BoundWindowExpression &wexpr) 
 WindowDistinctAggregator::WindowDistinctAggregator(const BoundWindowExpression &wexpr, WindowSharedExpressions &shared,
                                                    ClientContext &context)
     : WindowAggregator(wexpr, shared), context(context) {
+	for (idx_t arg_idx = 0; arg_idx < arg_types.size(); arg_idx++) {
+		distinct_keys.push_back(DistinctKey(arg_idx));
+		distinct_types.push_back(distinct_keys.back()->GetReturnType());
+	}
 }
 
 class WindowDistinctAggregatorLocalState;
@@ -79,6 +83,8 @@ public:
 
 	bool TryPrepareNextStage(WindowDistinctAggregatorLocalState &lstate);
 
+	//! The aggregator, with what DISTINCT compares the arguments by
+	const WindowDistinctAggregator &distinct_aggregator;
 	//! The tree allocators.
 	//! We need to hold onto them for the tree lifetime,
 	//! not the lifetime of the local state that constructed part of the tree
@@ -94,12 +100,12 @@ public:
 	//! Tasks completed successfully
 	mutable atomic<idx_t> tasks_completed;
 
-	//! The aggregate arguments + partition index
+	//! The keys of the aggregate arguments + partition index
 	vector<LogicalType> sort_types;
 
 	//! Sorting operations
 	vector<idx_t> sort_cols;
-	//! DISTINCT FROM comparison of the aggregate arguments
+	//! DISTINCT FROM comparison of the keys of the aggregate arguments
 	unique_ptr<Expression> key_distinct_from;
 	unique_ptr<Sort> sort;
 	unique_ptr<GlobalSinkState> global_sink;
@@ -122,17 +128,19 @@ public:
 WindowDistinctAggregatorGlobalState::WindowDistinctAggregatorGlobalState(ClientContext &client,
                                                                          const WindowDistinctAggregator &aggregator,
                                                                          idx_t group_count)
-    : WindowAggregatorGlobalState(client, aggregator, group_count), stage(WindowDistinctSortStage::INIT),
-      tasks_assigned(0), tasks_completed(0), zipped_tree(BufferAllocator::Get(client)),
-      merge_sort_tree(BufferAllocator::Get(client), *this, group_count), levels_flat_native(client, aggr) {
+    : WindowAggregatorGlobalState(client, aggregator, group_count), distinct_aggregator(aggregator),
+      stage(WindowDistinctSortStage::INIT), tasks_assigned(0), tasks_completed(0),
+      zipped_tree(BufferAllocator::Get(client)), merge_sort_tree(BufferAllocator::Get(client), *this, group_count),
+      levels_flat_native(client, aggr) {
 	//	1:	functionComputePrevIdcs(𝑖𝑛)
 	//	2:		sorted ← []
 	//	We sort the aggregate arguments and use the partition index as a tie-breaker.
+	//	The arguments are sorted by what DISTINCT compares them by
 	//	TODO: Use a hash table?
-	sort_types = aggregator.arg_types;
+	sort_types = aggregator.distinct_types;
 	sort_types.emplace_back(LogicalType::UBIGINT);
 
-	//	All expressions will be precomputed for sharing, so we just need to reference the arguments
+	//	The sort reads the keys that Sink computes, so we just need to reference them
 	vector<BoundOrderByNode> orders;
 	for (const auto &type : sort_types) {
 		auto expr = make_uniq<BoundReferenceExpression>(type, orders.size());
@@ -140,7 +148,7 @@ WindowDistinctAggregatorGlobalState::WindowDistinctAggregatorGlobalState(ClientC
 		sort_cols.emplace_back(sort_cols.size());
 	}
 
-	auto key_type = WindowCollectionChunkScanner::PrefixStructType(sort_types, aggregator.arg_types.size());
+	auto key_type = WindowCollectionChunkScanner::PrefixStructType(sort_types, aggregator.distinct_types.size());
 	key_distinct_from = BoundComparisonExpression::CreateOnColumns(client, ExpressionType::COMPARE_DISTINCT_FROM,
 	                                                               key_type, 0, key_type, 1);
 
@@ -224,6 +232,10 @@ protected:
 	const WindowDistinctAggregatorGlobalState &gdstate;
 	//! The sort input chunk
 	DataChunk sort_chunk;
+	//! The arguments of the rows that are sunk
+	DataChunk arg_chunk;
+	//! Computes the sort keys from the arguments
+	ExpressionExecutor key_executor;
 	//! Reused result state container for the window functions
 	WindowAggregateStates statef;
 	//! A vector of pointers to "state", used for buffering intermediate aggregates
@@ -239,11 +251,15 @@ protected:
 WindowDistinctAggregatorLocalState::WindowDistinctAggregatorLocalState(
     ExecutionContext &context, const WindowDistinctAggregatorGlobalState &gdstate)
     : WindowAggregatorLocalState(context), update_v(LogicalType::POINTER), source_v(LogicalType::POINTER),
-      target_v(LogicalType::POINTER), gdstate(gdstate), statef(context.client, gdstate.aggr),
-      statep(LogicalType::POINTER), statel(LogicalType::POINTER), flush_count(0) {
+      target_v(LogicalType::POINTER), gdstate(gdstate), key_executor(context.client),
+      statef(context.client, gdstate.aggr), statep(LogicalType::POINTER), statel(LogicalType::POINTER), flush_count(0) {
 	InitSubFrames(frames, gdstate.aggregator.exclude_mode);
 
 	sort_chunk.Initialize(context.client, gdstate.sort_types);
+	arg_chunk.InitializeEmpty(gdstate.aggregator.arg_types);
+	for (auto &key : gdstate.distinct_aggregator.distinct_keys) {
+		key_executor.AddExpression(*key);
+	}
 
 	gdstate.locals++;
 }
@@ -276,9 +292,11 @@ void WindowDistinctAggregatorLocalState::Sink(ExecutionContext &context, DataChu
 
 	// Our arguments are being fully materialised,
 	// but we also need them as sort keys.
-	auto &child_idx = gdstate.aggregator.child_idx;
-	for (column_t c = 0; c < child_idx.size(); ++c) {
-		sort_chunk.data[c].Reference(coll_chunk.data[child_idx[c]]);
+	// The keys are computed from the materialised arguments, which computes an argument once for a row
+	arg_chunk.ReferenceColumns(coll_chunk, gdstate.aggregator.child_idx);
+	key_executor.SetChunk(arg_chunk);
+	for (column_t c = 0; c < arg_chunk.ColumnCount(); ++c) {
+		key_executor.ExecuteExpression(c, sort_chunk.data[c]);
 	}
 
 	//	Apply FILTER clause, if any

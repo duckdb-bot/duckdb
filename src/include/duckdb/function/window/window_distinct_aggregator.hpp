@@ -34,6 +34,10 @@ public:
 
 	//! Context for sorting
 	ClientContext &context;
+	//! What DISTINCT compares each argument by, over the arguments
+	vector<unique_ptr<Expression>> distinct_keys;
+	//! The types of these keys
+	vector<LogicalType> distinct_types;
 };
 
 } // namespace duckdb

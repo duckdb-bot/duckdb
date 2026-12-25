@@ -122,7 +122,85 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, ColumnDefinition
 	local_storage.AddColumn(context, parent, *this, new_column, default_executor);
 
 	// this table replaces the previous table, hence the parent is no longer the root DataTable
-	parent.version = DataTableVersion::ALTERED;
+	ClaimParent(parent);
+}
+
+DataTable::~DataTable() {
+	AbandonParent();
+}
+
+void DataTable::UpdateVersion() {
+	// a reverted append refuses the commit of a replacement that was built before it, and of no other
+	const bool marked = reverted && (unclaimed_version != DataTableVersion::DROPPED || reverted_at > dropped_at) &&
+	                    (unclaimed_version != DataTableVersion::ALTERED || reverted_at > replaced_at);
+	// a pending table closes this one when it was built behind the mark, or behind the DROP of a dropped table
+	idx_t since = 0;
+	if (marked) {
+		since = reverted_at;
+	} else if (unclaimed_version == DataTableVersion::DROPPED) {
+		since = dropped_at;
+	}
+	for (auto &claim : pending_alterations) {
+		if (claim > since) {
+			version = DataTableVersion::ALTERED;
+			return;
+		}
+	}
+	version = marked ? DataTableVersion::MAIN_TABLE : unclaimed_version;
+}
+
+void DataTable::RemovePendingAlteration(idx_t sequence) {
+	for (idx_t i = 0; i < pending_alterations.size(); i++) {
+		if (pending_alterations[i] == sequence) {
+			pending_alterations.erase_at(i);
+			return;
+		}
+	}
+}
+
+void DataTable::ClaimParent(DataTable &parent) {
+	lock_guard<mutex> guard(parent.alteration_lock);
+	claim_sequence = ++parent.alteration_sequence;
+	parent.pending_alterations.push_back(claim_sequence);
+	claimed_parent = parent.shared_from_this();
+	parent.UpdateVersion();
+}
+
+void DataTable::AbandonParent() {
+	auto parent = claimed_parent.lock();
+	claimed_parent.reset();
+	if (!parent) {
+		return;
+	}
+	lock_guard<mutex> guard(parent->alteration_lock);
+	parent->RemovePendingAlteration(claim_sequence);
+	parent->UpdateVersion();
+}
+
+void DataTable::ReplaceParent() {
+	auto parent = claimed_parent.lock();
+	claimed_parent.reset();
+	if (!parent) {
+		return;
+	}
+	lock_guard<mutex> guard(parent->alteration_lock);
+	parent->RemovePendingAlteration(claim_sequence);
+	parent->unclaimed_version = DataTableVersion::ALTERED;
+	parent->replaced_at = claim_sequence;
+	parent->UpdateVersion();
+}
+
+void DataTable::SetAsMainTable() {
+	lock_guard<mutex> guard(alteration_lock);
+	unclaimed_version = DataTableVersion::MAIN_TABLE;
+	UpdateVersion();
+}
+
+void DataTable::SetAsDropped() {
+	lock_guard<mutex> guard(alteration_lock);
+	unclaimed_version = DataTableVersion::DROPPED;
+	dropped_at = ++alteration_sequence;
+	UpdateVersion();
 }
 
 void DataTable::VerifyDefaultMaterialization(ClientContext &context) const {
@@ -186,7 +264,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_co
 	local_storage.DropColumn(context, parent, *this, removed_column);
 
 	// this table replaces the previous table, hence the parent is no longer the root DataTable
-	parent.version = DataTableVersion::ALTERED;
+	ClaimParent(parent);
 }
 
 DataTable::DataTable(ClientContext &context, DataTable &parent, BoundConstraint &constraint,
@@ -222,7 +300,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, BoundConstraint 
 		}
 	}
 	local_storage.MoveStorage(context, parent, *this);
-	parent.version = DataTableVersion::ALTERED;
+	ClaimParent(parent);
 }
 
 DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_idx, const LogicalType &target_type,
@@ -256,8 +334,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
 	// the column that had its type changed will have the new statistics computed during conversion
 	// mark the parent altered before reading, so a concurrent modification conflicts instead of
 	// being dropped by the rewrite
-	auto previous_version = parent.version.load();
-	parent.version = DataTableVersion::ALTERED;
+	ClaimParent(parent);
 	try {
 		// read at the commits seen so far, not at this transaction's older snapshot
 		auto &transaction_manager = DuckTransactionManager::Get(db);
@@ -275,7 +352,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
 		}
 	} catch (...) {
 		// nothing reached the catalog, so no undo entry will restore the parent
-		parent.version = previous_version;
+		AbandonParent();
 		throw;
 	}
 }
@@ -1440,10 +1517,15 @@ void DataTable::RevertAppend(idx_t start_row, idx_t count) {
 	info->indexes.VerifyBuffers();
 #endif
 
-	if (!IsMainTable()) {
-		//! The table was altered by another transaction since we staged our commit, revert it
-		//! Causing the commit of the other transaction to fail
-		version = DataTableVersion::MAIN_TABLE;
+	{
+		lock_guard<mutex> guard(alteration_lock);
+		if (!IsMainTable()) {
+			//! The table was altered by another transaction since we staged our commit, revert it
+			//! Causing the commit of the other transaction to fail
+			reverted = true;
+			reverted_at = ++alteration_sequence;
+			UpdateVersion();
+		}
 	}
 	// revert the data table append
 	RevertAppendInternal(start_row);

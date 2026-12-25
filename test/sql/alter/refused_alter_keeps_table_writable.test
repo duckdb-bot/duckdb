@@ -1,0 +1,446 @@
+# name: test/sql/alter/refused_alter_keeps_table_writable.test
+# description: An ALTER TABLE that is refused for a conflict leaves the table open for writes
+# group: [alter]
+
+# a rename of a column is open while a column is added
+statement ok
+CREATE TABLE t1 (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t1 VALUES (1, 5), (2, 6);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE t1 RENAME COLUMN v TO vv
+
+statement error con2
+ALTER TABLE t1 ADD COLUMN x INTEGER
+----
+write-write conflict
+
+statement ok con1
+INSERT INTO t1 VALUES (3, 7)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+UPDATE t1 SET vv = 0 WHERE k = 1
+
+statement ok con2
+DELETE FROM t1 WHERE k = 2
+
+statement ok con2
+CREATE INDEX i1 ON t1 (k)
+
+query II
+SELECT * FROM t1 ORDER BY k
+----
+1	0
+3	7
+
+# the same for a column that is dropped
+statement ok
+CREATE TABLE t2 (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t2 VALUES (1, 5), (2, 6);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE t2 RENAME COLUMN v TO vv
+
+statement error con2
+ALTER TABLE t2 DROP COLUMN k
+----
+write-write conflict
+
+statement ok con1
+INSERT INTO t2 VALUES (3, 7)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+UPDATE t2 SET vv = 0 WHERE k = 1
+
+statement ok con2
+DELETE FROM t2 WHERE k = 2
+
+statement ok con2
+CREATE INDEX i2 ON t2 (k)
+
+query II
+SELECT * FROM t2 ORDER BY k
+----
+1	0
+3	7
+
+# for a column that changes its type
+statement ok
+CREATE TABLE t3 (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t3 VALUES (1, 5), (2, 6);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE t3 RENAME COLUMN v TO vv
+
+statement error con2
+ALTER TABLE t3 ALTER COLUMN k TYPE BIGINT
+----
+write-write conflict
+
+statement ok con1
+INSERT INTO t3 VALUES (3, 7)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+UPDATE t3 SET vv = 0 WHERE k = 1
+
+statement ok con2
+DELETE FROM t3 WHERE k = 2
+
+statement ok con2
+CREATE INDEX i3 ON t3 (k)
+
+query II
+SELECT * FROM t3 ORDER BY k
+----
+1	0
+3	7
+
+# for a column that becomes NOT NULL
+statement ok
+CREATE TABLE t4 (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t4 VALUES (1, 5), (2, 6);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE t4 RENAME COLUMN v TO vv
+
+statement error con2
+ALTER TABLE t4 ALTER COLUMN k SET NOT NULL
+----
+write-write conflict
+
+statement ok con1
+INSERT INTO t4 VALUES (3, 7)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+UPDATE t4 SET vv = 0 WHERE k = 1
+
+statement ok con2
+DELETE FROM t4 WHERE k = 2
+
+statement ok con2
+CREATE INDEX i4 ON t4 (k)
+
+query II
+SELECT * FROM t4 ORDER BY k
+----
+1	0
+3	7
+
+# and for a primary key that is added
+statement ok
+CREATE TABLE t5 (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t5 VALUES (1, 5), (2, 6);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE t5 RENAME COLUMN v TO vv
+
+statement error con2
+ALTER TABLE t5 ADD PRIMARY KEY (k)
+----
+write-write conflict
+
+statement ok con1
+INSERT INTO t5 VALUES (3, 7)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+UPDATE t5 SET vv = 0 WHERE k = 1
+
+statement ok con2
+DELETE FROM t5 WHERE k = 2
+
+statement ok con2
+CREATE INDEX i5 ON t5 (k)
+
+query II
+SELECT * FROM t5 ORDER BY k
+----
+1	0
+3	7
+
+# a rename of the table is open while a column is added
+statement ok
+CREATE TABLE t6 (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t6 VALUES (1, 5), (2, 6);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE t6 RENAME TO t6_renamed
+
+statement error con2
+ALTER TABLE t6 ADD COLUMN x INTEGER
+----
+write-write conflict
+
+statement ok con1
+INSERT INTO t6_renamed VALUES (3, 7)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+UPDATE t6_renamed SET v = 0 WHERE k = 1
+
+statement ok con2
+DELETE FROM t6_renamed WHERE k = 2
+
+statement ok con2
+CREATE INDEX i6 ON t6_renamed (k)
+
+query II
+SELECT * FROM t6_renamed ORDER BY k
+----
+1	0
+3	7
+
+# a new default is open while a column is added
+statement ok
+CREATE TABLE t7 (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t7 VALUES (1, 5), (2, 6);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE t7 ALTER COLUMN v SET DEFAULT 1
+
+statement error con2
+ALTER TABLE t7 ADD COLUMN x INTEGER
+----
+write-write conflict
+
+statement ok con1
+INSERT INTO t7 VALUES (3, 7)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+UPDATE t7 SET v = 0 WHERE k = 1
+
+statement ok con2
+DELETE FROM t7 WHERE k = 2
+
+statement ok con2
+CREATE INDEX i7 ON t7 (k)
+
+query II
+SELECT * FROM t7 ORDER BY k
+----
+1	0
+3	7
+
+# a comment is open while a column is added
+statement ok
+CREATE TABLE t8 (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t8 VALUES (1, 5), (2, 6);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+COMMENT ON TABLE t8 IS 'c'
+
+statement error con2
+ALTER TABLE t8 ADD COLUMN x INTEGER
+----
+write-write conflict
+
+statement ok con1
+INSERT INTO t8 VALUES (3, 7)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+UPDATE t8 SET v = 0 WHERE k = 1
+
+statement ok con2
+DELETE FROM t8 WHERE k = 2
+
+statement ok con2
+CREATE INDEX i8 ON t8 (k)
+
+query II
+SELECT * FROM t8 ORDER BY k
+----
+1	0
+3	7
+
+# the rename is rolled back in the end
+statement ok
+CREATE TABLE t9 (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t9 VALUES (1, 5), (2, 6);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE t9 RENAME COLUMN v TO vv
+
+statement error con2
+ALTER TABLE t9 ADD COLUMN x INTEGER
+----
+write-write conflict
+
+statement ok con1
+ROLLBACK
+
+statement ok con1
+INSERT INTO t9 VALUES (3, 7)
+
+statement ok con2
+UPDATE t9 SET v = 0 WHERE k = 1
+
+statement ok con2
+DELETE FROM t9 WHERE k = 2
+
+statement ok con2
+CREATE INDEX i9 ON t9 (k)
+
+query II
+SELECT * FROM t9 ORDER BY k
+----
+1	0
+3	7
+
+# the other change is committed after the transaction of the refused ALTER has started
+statement ok
+CREATE TABLE t10 (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t10 VALUES (1, 5), (2, 6);
+
+statement ok con2
+BEGIN
+
+statement ok con2
+SELECT * FROM t10
+
+statement ok con1
+ALTER TABLE t10 RENAME COLUMN v TO vv
+
+statement error con2
+ALTER TABLE t10 ADD COLUMN x INTEGER
+----
+write-write conflict
+
+statement ok con2
+ROLLBACK
+
+statement ok con1
+INSERT INTO t10 VALUES (3, 7)
+
+statement ok con2
+UPDATE t10 SET vv = 0 WHERE k = 1
+
+statement ok con2
+DELETE FROM t10 WHERE k = 2
+
+query II
+SELECT * FROM t10 ORDER BY k
+----
+1	0
+3	7
+
+# an ALTER that goes through afterwards still replaces the table
+statement ok con2
+ALTER TABLE t10 ADD COLUMN x INTEGER
+
+statement ok con1
+INSERT INTO t10 VALUES (4, 8, 9)
+
+query III
+SELECT * FROM t10 ORDER BY k
+----
+1	0	NULL
+3	7	NULL
+4	8	9
+
+# an ALTER that is refused beside one that is open leaves the table closed until that one ends
+statement ok
+CREATE TABLE t11 (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t11 VALUES (1, 5), (2, 6);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE t11 ADD COLUMN x INTEGER
+
+statement error con2
+ALTER TABLE t11 DROP COLUMN v
+----
+write-write conflict
+
+statement error con2
+INSERT INTO t11 VALUES (3, 7)
+----
+has been altered
+
+statement ok con1
+INSERT INTO t11 VALUES (3, 7, 8)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+UPDATE t11 SET v = 0 WHERE k = 1
+
+query III
+SELECT * FROM t11 ORDER BY k
+----
+1	0	NULL
+2	6	NULL
+3	7	8

@@ -1,0 +1,91 @@
+# name: test/optimizer/date_trunc_bound_out_of_range.test
+# description: A comparison with date_trunc keeps its call when a bound does not fit the type of the column
+# group: [optimizer]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+# the last and the first nanoseconds of the type, with what they truncate to beside them
+# a temporary table, a TIMESTAMPTZ_NS column cannot be stored at every storage version
+statement ok
+CREATE TEMPORARY TABLE ends AS
+SELECT
+	c,
+	date_trunc('second', c) AS by_second,
+	date_trunc('millisecond', c) AS by_millisecond,
+	date_trunc('microsecond', c) AS by_microsecond
+FROM (VALUES
+	(make_timestamp_ns(9223372036854775806)::TIMESTAMPTZ_NS),
+	('infinity'),
+	(make_timestamp_ns(-9223372036854775807 - 1)::TIMESTAMPTZ_NS),
+	(make_timestamp_ns(-9223372036854775000)::TIMESTAMPTZ_NS),
+	('2000-01-01 00:00:00+00'),
+	(NULL)
+) r(c);
+
+# the second behind the last one does not fit into nanoseconds
+query I
+SELECT count(*) FROM ends WHERE date_trunc('second', c) = TIMESTAMPTZ '2262-04-11 23:47:16+00';
+----
+1
+
+query TT
+SELECT c, date_trunc('second', c) = TIMESTAMPTZ '2262-04-11 23:47:16+00'
+FROM ends
+WHERE c > TIMESTAMPTZ '2100-01-01 00:00:00+00'
+ORDER BY c;
+----
+2262-04-11 23:47:16.854775806+00	true
+infinity	false
+
+# a constant past the end of the type
+query I
+SELECT count(*) FROM ends WHERE date_trunc('second', c) < TIMESTAMPTZ '3000-01-01 00:00:00+00';
+----
+4
+
+# every comparison gives what it gives for the stored truncation
+foreach part second millisecond microsecond
+
+foreach bound 2262-04-11T23:47:16 2262-04-11T23:47:16.854775 3000-01-01 1677-09-21T00:12:43 1000-01-01 2000-01-01
+
+foreach comparison = <> < <= > >=
+
+query I
+SELECT count(*)
+FROM ends
+WHERE (date_trunc('{part}', c) {comparison} TIMESTAMPTZ '{bound}')
+	IS DISTINCT FROM (by_{part} {comparison} TIMESTAMPTZ '{bound}');
+----
+0
+
+# with the constant on the left
+query I
+SELECT count(*)
+FROM ends
+WHERE (TIMESTAMPTZ '{bound}' {comparison} date_trunc('{part}', c))
+	IS DISTINCT FROM (TIMESTAMPTZ '{bound}' {comparison} by_{part});
+----
+0
+
+endloop
+
+query II
+SELECT
+	count(*) FILTER (
+		(date_trunc('{part}', c) IS DISTINCT FROM TIMESTAMPTZ '{bound}')
+		IS DISTINCT FROM (by_{part} IS DISTINCT FROM TIMESTAMPTZ '{bound}')
+	),
+	count(*) FILTER (
+		(date_trunc('{part}', c) IS NOT DISTINCT FROM TIMESTAMPTZ '{bound}')
+		IS DISTINCT FROM (by_{part} IS NOT DISTINCT FROM TIMESTAMPTZ '{bound}')
+	)
+FROM ends;
+----
+0	0
+
+endloop
+
+endloop

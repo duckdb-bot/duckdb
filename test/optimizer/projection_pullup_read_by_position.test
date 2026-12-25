@@ -1,0 +1,73 @@
+# name: test/optimizer/projection_pullup_read_by_position.test
+# description: A projection stays below a filter when its columns are read by position
+# group: [optimizer]
+
+statement ok
+CREATE TABLE t AS SELECT i::DOUBLE AS a, (i * 10)::DOUBLE AS b FROM range(5) r(i);
+
+# without the filter pushdown, the filter that the pullup takes out of the set operation stays at the root
+statement ok
+SET disabled_optimizers = 'filter_pushdown';
+
+query RR
+SELECT b, a FROM t WHERE a > 2 EXCEPT ALL SELECT b, a FROM t WHERE b > 30;
+----
+30.0	3.0
+
+query RR
+SELECT b, a FROM t WHERE a > 2 INTERSECT ALL SELECT b, a FROM t WHERE b > 30;
+----
+40.0	4.0
+
+# also below an ORDER BY and a LIMIT
+query RR
+SELECT b, a FROM t WHERE a > 1 EXCEPT ALL SELECT b, a FROM t WHERE b > 30 ORDER BY b DESC LIMIT 1;
+----
+30.0	3.0
+
+# and as the source of a new table
+statement ok
+CREATE TABLE stored AS SELECT b, a FROM t WHERE a > 2 EXCEPT ALL SELECT b, a FROM t WHERE b > 30;
+
+query RR
+SELECT b, a FROM stored;
+----
+30.0	3.0
+
+# a table function reads the columns of its input by position as well
+query TRR
+SELECT * FROM summary((SELECT b, a FROM t WHERE a > 2 EXCEPT ALL SELECT b, a FROM t WHERE b > 30));
+----
+[30.0, 3.0]	30.0	3.0
+
+query IRR
+SELECT count(*), min(b), min(a)
+FROM summary((SELECT b, a FROM t WHERE a > 2 INTERSECT ALL SELECT b, a FROM t WHERE b > 30));
+----
+1	40.0	4.0
+
+statement ok
+SET disabled_optimizers = '';
+
+# a DELETE reads its input through bindings, so a derived table joins the deleted rows before its own join
+statement ok
+CREATE TABLE fact AS SELECT i % 100 AS k, i AS v FROM range(4000) r(i);
+
+statement ok
+CREATE TABLE dim AS SELECT i % 100 AS k FROM range(4000) r(i);
+
+statement ok
+CREATE TABLE victim AS SELECT * FROM (VALUES (0::BIGINT), (72::BIGINT)) v(k);
+
+query II
+EXPLAIN DELETE FROM victim USING (SELECT f.k, f.v FROM fact f JOIN dim d ON f.k = d.k) s WHERE victim.k = s.k % 73;
+----
+physical_plan	<REGEX>:.*k = k.*\(k % 73\) = k.*
+
+statement ok
+DELETE FROM victim USING (SELECT f.k, f.v FROM fact f JOIN dim d ON f.k = d.k) s WHERE victim.k = s.k % 73;
+
+query I
+SELECT count(*) FROM victim;
+----
+0

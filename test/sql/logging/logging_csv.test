@@ -200,4 +200,4 @@ SELECT 1;
 query I
 SELECT message FROM read_csv('{TEMP_DIR}/logging_csv_log_delim.csv', delim=';');
 ----
-SELECT 1
+SELECT 1;

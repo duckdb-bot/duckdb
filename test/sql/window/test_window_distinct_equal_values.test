@@ -300,16 +300,17 @@ ORDER BY id;
 5	[INT64, INT32, VARIANT_NULL]	2	[INT8, INT32, VARIANT_NULL]	2
 
 # a FILTER that some rows of each vector pass
-query IIT
-SELECT count(*), bool_and(len(l) = n), arg_max(l, id)
+query IIIT
+SELECT count(*), bool_and(len(l) = n), bool_and(list_sort(l)::VARCHAR = list_sort(sorted)::VARCHAR), arg_max(l, id)
 FROM (
 	SELECT id, list(DISTINCT x) FILTER (id % 3 = 0) OVER running AS l,
-		count(DISTINCT x) FILTER (id % 3 = 0) OVER running AS n
+		count(DISTINCT x) FILTER (id % 3 = 0) OVER running AS n,
+		list(DISTINCT x) FILTER (id % 3 = 0) OVER (ORDER BY id) AS sorted
 	FROM (SELECT id, (['a', 'A'][id % 2 + 1] || id // 700) COLLATE NOCASE AS x FROM range(5000) t(id))
 	WINDOW running AS (ROWS UNBOUNDED PRECEDING)
 );
 ----
-5000	true	[a0, a1, A2, a3, a4, A5, a6, a7]
+5000	true	true	[a0, a1, A2, a3, a4, A5, a6, a7]
 
 statement ok
 CREATE SEQUENCE streaming_calls;

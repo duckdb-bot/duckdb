@@ -50,17 +50,20 @@ struct SQLTokenizeData : public GlobalTableFunctionState {
 };
 
 struct SQLAutoCompleteFunctionData : public TableFunctionData {
-	explicit SQLAutoCompleteFunctionData(vector<AutoCompleteSuggestion> suggestions_p)
-	    : suggestions(std::move(suggestions_p)) {
+	SQLAutoCompleteFunctionData(string sql_p, AutoCompleteParameters parameters_p)
+	    : sql(std::move(sql_p)), parameters(parameters_p) {
 	}
 
-	vector<AutoCompleteSuggestion> suggestions;
+	//! The text to complete and the limits of the suggestions, which are computed when the scan starts
+	string sql;
+	AutoCompleteParameters parameters;
 };
 
 struct SQLAutoCompleteData : public GlobalTableFunctionState {
 	SQLAutoCompleteData() : offset(0) {
 	}
 
+	vector<AutoCompleteSuggestion> suggestions;
 	idx_t offset;
 };
 
@@ -361,11 +364,10 @@ private:
 	ClientContext &context;
 };
 
-static duckdb::unique_ptr<SQLAutoCompleteFunctionData> GenerateSuggestions(ClientContext &context, const string &sql,
-                                                                           AutoCompleteParameters &parameters) {
+static vector<AutoCompleteSuggestion> GenerateSuggestions(ClientContext &context, const string &sql,
+                                                          AutoCompleteParameters parameters) {
 	ClientContextCatalogProvider provider(context);
-	auto result = GenerateAutoCompleteSuggestions(provider, sql, parameters);
-	return make_uniq<SQLAutoCompleteFunctionData>(std::move(result));
+	return GenerateAutoCompleteSuggestions(provider, sql, parameters);
 }
 
 static duckdb::unique_ptr<FunctionData> SQLAutoCompleteBind(ClientContext &context, TableFunctionBindInput &input,
@@ -405,17 +407,19 @@ static duckdb::unique_ptr<FunctionData> SQLAutoCompleteBind(ClientContext &conte
 	names.emplace_back("extra_char");
 	return_types.emplace_back(LogicalType::VARCHAR);
 
-	return GenerateSuggestions(context, StringValue::Get(input.inputs[0]), parameters);
+	return make_uniq<SQLAutoCompleteFunctionData>(StringValue::Get(input.inputs[0]), parameters);
 }
 
 unique_ptr<GlobalTableFunctionState> SQLAutoCompleteInit(ClientContext &context, TableFunctionInitInput &input) {
-	return make_uniq<SQLAutoCompleteData>();
+	auto &bind_data = input.bind_data->Cast<SQLAutoCompleteFunctionData>();
+	auto result = make_uniq<SQLAutoCompleteData>();
+	result->suggestions = GenerateSuggestions(context, bind_data.sql, bind_data.parameters);
+	return std::move(result);
 }
 
 void SQLAutoCompleteFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &bind_data = data_p.bind_data->Cast<SQLAutoCompleteFunctionData>();
 	auto &data = data_p.global_state->Cast<SQLAutoCompleteData>();
-	if (data.offset >= bind_data.suggestions.size()) {
+	if (data.offset >= data.suggestions.size()) {
 		// finished returning values
 		return;
 	}
@@ -434,8 +438,8 @@ void SQLAutoCompleteFunction(ClientContext &context, TableFunctionInput &data_p,
 	// extra_char, VARCHAR
 	auto &extra_char = output.data[4];
 
-	while (data.offset < bind_data.suggestions.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &entry = bind_data.suggestions[data.offset++];
+	while (data.offset < data.suggestions.size() && count < STANDARD_VECTOR_SIZE) {
+		auto &entry = data.suggestions[data.offset++];
 
 		suggestion.Append(Value(entry.text));
 		suggestion_start.Append(Value::INTEGER(NumericCast<int32_t>(entry.pos)));
@@ -664,7 +668,7 @@ void BuiltinFunctions::RegisterAutocompleteFunctions() {
 		    .Add("max_file_suggestion_count", LogicalType::UBIGINT)
 		    .Add("max_exact_suggestion_count", LogicalType::UBIGINT);
 	});
-	// the bind captures a filesystem and catalog suggestion snapshot that the call arguments do not identify
+	// the suggestions follow the filesystem and the catalog at the start of the scan, not the call arguments alone
 	auto_complete_fun.stability = FunctionStability::VOLATILE;
 	AddFunction(auto_complete_fun);
 

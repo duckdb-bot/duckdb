@@ -6,6 +6,8 @@
 #include "duckdb/common/sorting/sort.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/execution/aggregate_hashtable.hpp"
+#include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/common/types/list_segment.hpp"
 #include "duckdb/function/aggregate/list_aggregate.hpp"
 #include "duckdb/function/aggregate_function.hpp"
@@ -21,6 +23,8 @@
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/collation_binding.hpp"
+#include "duckdb/planner/expression_binder/base_select_binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/main/settings/optimizer.hpp"
 
 namespace duckdb {
@@ -104,7 +108,7 @@ struct SortedAggregateBindData : public FunctionData {
 		} else {
 			buffered_types = MapSortedColumns(children, order_bys, nullptr, order_spec);
 		}
-		const idx_t argument_count = children.size();
+		argument_count = children.size();
 		// the arguments are the leading buffered columns (referencing their input slot); appended sort keys follow
 		buffered_cols.resize(buffered_types.size());
 		for (idx_t i = 0; i < argument_count; i++) {
@@ -137,9 +141,9 @@ struct SortedAggregateBindData : public FunctionData {
 	//! argument count fully describe the layout, no original expressions are needed.
 	SortedAggregateBindData(ClientContext &context, const BoundAggregateFunction &inner_function,
 	                        unique_ptr<FunctionData> inner_bind_info, const LogicalType &buffer_struct,
-	                        const vector<SortedAggregateStateOrder> &order_spec, idx_t argument_count)
+	                        const vector<SortedAggregateStateOrder> &order_spec, idx_t argument_count_p)
 	    : context(context), function(inner_function), bind_info(std::move(inner_bind_info)),
-	      threshold(Settings::Get<OrderedAggregateThresholdSetting>(context)) {
+	      argument_count(argument_count_p), threshold(Settings::Get<OrderedAggregateThresholdSetting>(context)) {
 		for (auto &child : StructType::GetChildTypes(buffer_struct)) {
 			buffered_cols.emplace_back(buffered_cols.size());
 			buffered_types.emplace_back(child.second);
@@ -171,12 +175,42 @@ struct SortedAggregateBindData : public FunctionData {
 		sort = make_shared_ptr<Sort>(context, orders, sort_types, scan_cols);
 	}
 
+	//! Makes the finalize keep one row of the rows of a group that only the given ORDER BY keys tell apart. The rows
+	//! are then compared on the arguments and on the other appended keys, which the sort returns as well. A key that
+	//! is an argument is compared anyway, so only a given key with a column of its own asks for this.
+	void DropRowsOfDependentKeys(const vector<bool> &dependent_keys) {
+		D_ASSERT(dependent_keys.size() + 1 == orders.size());
+		vector<column_t> other_key_cols;
+		bool has_dependent_key_col = false;
+		for (idx_t o = 0; o < dependent_keys.size(); o++) {
+			const auto sort_col = orders[o + 1].expression->Cast<BoundReferenceExpression>().Index();
+			if (sort_col <= argument_count) {
+				continue;
+			}
+			if (dependent_keys[o]) {
+				has_dependent_key_col = true;
+			} else if (std::find(other_key_cols.begin(), other_key_cols.end(), sort_col) == other_key_cols.end()) {
+				other_key_cols.emplace_back(sort_col);
+			}
+		}
+		if (!has_dependent_key_col) {
+			return;
+		}
+		for (auto sort_col : other_key_cols) {
+			scan_cols.emplace_back(sort_col);
+			scan_types.emplace_back(sort_types[sort_col]);
+		}
+		drop_repeated_arguments = true;
+		sort = make_shared_ptr<Sort>(context, orders, sort_types, scan_cols);
+	}
+
 	SortedAggregateBindData(const SortedAggregateBindData &other)
 	    : FunctionData(other), context(other.context), function(other.function), sort_types(other.sort_types),
 	      scan_cols(other.scan_cols), scan_types(other.scan_types), sort(other.sort),
 	      buffered_cols(other.buffered_cols), buffered_types(other.buffered_types),
 	      buffered_struct_type(other.buffered_struct_type), buffered_funcs(other.buffered_funcs),
-	      sorted_on_args(other.sorted_on_args), threshold(other.threshold) {
+	      sorted_on_args(other.sorted_on_args), argument_count(other.argument_count),
+	      drop_repeated_arguments(other.drop_repeated_arguments), threshold(other.threshold) {
 		if (other.bind_info) {
 			bind_info = other.bind_info->Copy();
 		}
@@ -209,7 +243,7 @@ struct SortedAggregateBindData : public FunctionData {
 				return false;
 			}
 		}
-		return true;
+		return drop_repeated_arguments == other.drop_repeated_arguments && scan_cols == other.scan_cols;
 	}
 
 	ClientContext &context;
@@ -237,6 +271,10 @@ struct SortedAggregateBindData : public FunctionData {
 	ListSegmentFunctions buffered_funcs;
 	//! Can we just use the inputs for sorting?
 	bool sorted_on_args = true;
+	//! The number of arguments of the inner aggregate, the leading scanned columns
+	idx_t argument_count = 0;
+	//! Whether the rows of a group that are equal in every scanned column are passed to the inner aggregate once
+	bool drop_repeated_arguments = false;
 
 	//! The sort flush threshold
 	const idx_t threshold;
@@ -263,6 +301,13 @@ struct SortedAggregateFinalizeState : FunctionLocalState {
 		scanned.Initialize(buffer_allocator, order_bind.scan_types);
 		sliced.Initialize(buffer_allocator, order_bind.scan_types);
 		prefixed.Initialize(buffer_allocator, order_bind.sort_types);
+		if (order_bind.drop_repeated_arguments) {
+			// the rows are told apart by their group number and the scanned columns
+			vector<LogicalType> seen_types {LogicalType::USMALLINT};
+			seen_types.insert(seen_types.end(), order_bind.scan_types.begin(), order_bind.scan_types.end());
+			seen_rows.Initialize(buffer_allocator, seen_types);
+			unseen_sel.Initialize();
+		}
 
 		//	The local state of the inner aggregate's finalize is kept alive across finalize calls as well
 		const auto &callbacks = order_bind.function.GetCallbacks();
@@ -289,6 +334,14 @@ struct SortedAggregateFinalizeState : FunctionLocalState {
 	DataChunk sliced;
 	//! The sink chunk holding the buffered rows prefixed with the group number
 	DataChunk prefixed;
+	//! The rows of the groups that were passed to the inner aggregate, to pass repeated rows only once
+	unique_ptr<GroupedAggregateHashTable> seen;
+	//! The chunk for looking up the sliced rows of a group, prefixed with the group number
+	DataChunk seen_rows;
+	//! The sliced rows that were not seen before
+	SelectionVector unseen_sel;
+	//! The addresses of the looked up rows, which are not used
+	Vector seen_addresses {LogicalType::POINTER};
 	//! The state of the inner aggregate
 	vector<data_t> agg_state;
 	//! A vector pointing to the inner aggregate state
@@ -398,6 +451,32 @@ struct SortedAggregateFunction {
 		state.linked_list = LinkedList();
 	}
 
+	//! Reduces the sliced rows of a group to the rows that the group has not passed on yet, and returns their count
+	static idx_t KeepUnseenRows(SortedAggregateFinalizeState &finalize_state, const idx_t group_number,
+	                            const idx_t input_count) {
+		auto &sliced = finalize_state.sliced;
+		auto &seen_rows = finalize_state.seen_rows;
+		seen_rows.Reset();
+		auto group_numbers = FlatVector::Writer<uint16_t>(seen_rows.data[0], input_count);
+		for (idx_t i = 0; i < input_count; ++i) {
+			group_numbers.WriteValue(UnsafeNumericCast<uint16_t>(group_number));
+		}
+		for (column_t col_idx = 0; col_idx < sliced.ColumnCount(); ++col_idx) {
+			seen_rows.data[col_idx + 1].Reference(sliced.data[col_idx]);
+		}
+		auto &unseen_sel = finalize_state.unseen_sel;
+		const auto unseen_count =
+		    finalize_state.seen->FindOrCreateGroups(seen_rows, finalize_state.seen_addresses, unseen_sel);
+		if (unseen_count < input_count) {
+			// the new rows are found in the order of the lookup, the inner aggregate gets them in the order of the sort
+			unseen_sel.Sort(unseen_count);
+			for (column_t col_idx = 0; col_idx < sliced.ColumnCount(); ++col_idx) {
+				sliced.data[col_idx].Slice(unseen_sel, unseen_count);
+			}
+		}
+		return unseen_count;
+	}
+
 	static void FinalizeGroups(Vector &states, AggregateFinalizeInputData &finalize_input_data,
 	                           ArenaAllocator &inner_allocator, Vector &result, idx_t count, const idx_t offset) {
 		auto &order_bind = finalize_input_data.bind_data->Cast<SortedAggregateBindData>();
@@ -417,6 +496,7 @@ struct SortedAggregateFunction {
 		// State variables
 		auto &aggr = order_bind.function;
 		auto bind_info = order_bind.bind_info.get();
+		const auto argument_count = order_bind.argument_count;
 		AggregateFinalizeInputData aggr_bind_info(aggr, bind_info, inner_allocator,
 		                                          finalize_state.inner_local_state.get());
 
@@ -463,6 +543,13 @@ struct SortedAggregateFunction {
 		vector<idx_t> state_unprocessed(count, 0);
 		for (idx_t i = 0; i < count; ++i) {
 			state_unprocessed[i] = sdata[i].GetValueUnsafe()->linked_list.total_capacity;
+		}
+
+		if (order_bind.drop_repeated_arguments) {
+			// the group numbers start again with every call
+			finalize_state.seen = make_uniq<GroupedAggregateHashTable>(
+			    client, BufferManager::GetBufferManager(client).GetBufferAllocator(),
+			    finalize_state.seen_rows.GetTypes());
 		}
 
 		auto &sort = order_bind.sort;
@@ -529,18 +616,23 @@ struct SortedAggregateFunction {
 					for (column_t col_idx = 0; col_idx < scanned.ColumnCount(); ++col_idx) {
 						sliced.data[col_idx].Slice(scanned.data[col_idx], consumed, consumed + input_count);
 					}
+					auto update_count = input_count;
+					if (order_bind.drop_repeated_arguments) {
+						update_count = KeepUnseenRows(finalize_state, sorted, input_count);
+					}
 
-					if (cluster_update) {
+					if (!update_count) {
+						// every row of the slice was passed on before
+					} else if (cluster_update) {
 						ClusteredAggr clustered;
-						clustered.SetSingleRun(agg_state.data(), sliced.size());
+						clustered.SetSingleRun(agg_state.data(), update_count);
 						aggr_bind_info.clustered = &clustered;
-						cluster_update(sliced.data.data(), aggr_bind_info, sliced.data.size(), clustered,
-						               sliced.size());
+						cluster_update(sliced.data.data(), aggr_bind_info, argument_count, clustered, update_count);
 						aggr_bind_info.clustered = nullptr;
 					} else {
 						// We are only updating a constant state
 						agg_state_vec.SetVectorType(VectorType::CONSTANT_VECTOR);
-						update(sliced.data.data(), aggr_bind_info, sliced.data.size(), agg_state_vec, sliced.size());
+						update(sliced.data.data(), aggr_bind_info, argument_count, agg_state_vec, update_count);
 					}
 
 					consumed += input_count;
@@ -568,6 +660,8 @@ struct SortedAggregateFunction {
 			// Finalize a single value at the next offset
 			finalize_inner_state(sorted + offset);
 		}
+		// the rows that were passed on are of no use to the next call
+		finalize_state.seen.reset();
 
 		result.Verify();
 	}
@@ -670,9 +764,87 @@ FunctionBinder::BindSortedAggregateState(ClientContext &context, const BoundAggr
 	return make_pair(std::move(result_function), std::move(bind_data));
 }
 
+//! Replaces the references to the columns of a projection by the expressions that compute them
+static void ReplaceProjectionReferences(unique_ptr<Expression> &expr, const PhysicalProjection &projection) {
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_REF) {
+		expr = projection.select_list[expr->Cast<BoundReferenceExpression>().Index()]->Copy();
+		return;
+	}
+	ExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<Expression> &child) { ReplaceProjectionReferences(child, projection); });
+}
+
+//! The number of nodes of an expression
+static idx_t CountExpressionNodes(const Expression &expr) {
+	idx_t count = 1;
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { count += CountExpressionNodes(child); });
+	return count;
+}
+
+//! Which ORDER BY keys of an aggregate are computed from its arguments. A key is asked as the aggregate reads it
+//! first, where the columns hold values whatever computed them. An optimizer can have moved a key or a part of it
+//! into a projection below the aggregate, so a key that is not found yet is asked again behind each projection.
+static vector<bool> FindDependentKeys(const BoundAggregateExpression &expr,
+                                      optional_ptr<const PhysicalOperator> input) {
+	vector<unique_ptr<Expression>> arguments;
+	for (auto &child : expr.GetChildren()) {
+		arguments.push_back(child->Copy());
+	}
+	vector<unique_ptr<Expression>> keys;
+	vector<idx_t> open_keys;
+	for (auto &order : expr.GetOrderBys()->orders) {
+		if (!order.expression->IsFoldable()) {
+			// a constant tells no rows apart
+			open_keys.push_back(keys.size());
+		}
+		keys.push_back(order.expression->Copy());
+	}
+	vector<bool> dependent_keys(keys.size(), false);
+	// A projection that uses a column more than once makes the expressions grow, so their size ends the look through
+	static constexpr idx_t MAXIMUM_NODE_COUNT = 1000;
+	while (true) {
+		vector<reference<Expression>> argument_refs;
+		for (auto &argument : arguments) {
+			argument_refs.push_back(*argument);
+		}
+		vector<idx_t> keys_left;
+		for (auto key_idx : open_keys) {
+			if (BaseSelectBinder::IsFunctionallyDependent(keys[key_idx], argument_refs)) {
+				dependent_keys[key_idx] = true;
+			} else {
+				keys_left.push_back(key_idx);
+			}
+		}
+		open_keys = std::move(keys_left);
+		if (open_keys.empty() || !input || input->type != PhysicalOperatorType::PROJECTION) {
+			break;
+		}
+		idx_t node_count = 0;
+		for (auto &argument : arguments) {
+			node_count += CountExpressionNodes(*argument);
+		}
+		for (auto key_idx : open_keys) {
+			node_count += CountExpressionNodes(*keys[key_idx]);
+		}
+		if (node_count > MAXIMUM_NODE_COUNT) {
+			break;
+		}
+		auto &projection = input->Cast<PhysicalProjection>();
+		for (auto &argument : arguments) {
+			ReplaceProjectionReferences(argument, projection);
+		}
+		for (auto key_idx : open_keys) {
+			ReplaceProjectionReferences(keys[key_idx], projection);
+		}
+		input = &projection.children[0].get();
+	}
+	return dependent_keys;
+}
+
 void FunctionBinder::BindSortedAggregate(ClientContext &context, BoundAggregateExpression &expr,
                                          const vector<unique_ptr<Expression>> &groups,
-                                         optional_ptr<vector<GroupingSet>> grouping_sets) {
+                                         optional_ptr<vector<GroupingSet>> grouping_sets,
+                                         optional_ptr<const PhysicalOperator> input) {
 	if (!expr.GetOrderBys() || expr.GetOrderBys()->orders.empty() || expr.GetChildren().empty()) {
 		// not a sorted aggregate: return
 		return;
@@ -717,6 +889,22 @@ void FunctionBinder::BindSortedAggregate(ClientContext &context, BoundAggregateE
 	}
 
 	auto sorted_bind = make_uniq<SortedAggregateBindData>(context, expr, state_export ? &export_layout : nullptr);
+
+	if (expr.IsDistinct() && !sorted_bind->sorted_on_args) {
+		// DISTINCT tells the rows apart by the arguments and the keys. A key that is computed from the arguments
+		// must not do that, and it can when equal arguments differ, so such rows are passed on once.
+		bool equal_arguments_can_differ = false;
+		for (auto &child : children) {
+			equal_arguments_can_differ =
+			    equal_arguments_can_differ || !child->GetReturnType().EqualValuesAreIdentical();
+		}
+		if (equal_arguments_can_differ) {
+			auto dependent_keys = FindDependentKeys(expr, input);
+			if (std::find(dependent_keys.begin(), dependent_keys.end(), true) != dependent_keys.end()) {
+				sorted_bind->DropRowsOfDependentKeys(dependent_keys);
+			}
+		}
+	}
 
 	if (!sorted_bind->sorted_on_args) {
 		// The arguments are the children plus the sort columns.

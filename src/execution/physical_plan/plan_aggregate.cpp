@@ -345,7 +345,7 @@ PhysicalOperator &PhysicalPlanGenerator::ExtractAggregateExpressions(PhysicalOpe
 		auto &bound_aggr = aggr->Cast<BoundAggregateExpression>();
 		if (bound_aggr.GetOrderBys()) {
 			// sorted aggregate!
-			FunctionBinder::BindSortedAggregate(context, bound_aggr, groups, grouping_sets);
+			FunctionBinder::BindSortedAggregate(context, bound_aggr, groups, grouping_sets, &child);
 		}
 	}
 	for (auto &group : groups) {

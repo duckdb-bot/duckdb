@@ -197,6 +197,12 @@
         "test/sql/collate/collate_rebound_function.test",
         "test/optimizer/partitioned_execution_collated_filter.test"
       ]
+    },
+    {
+      "reason": "The generated SQL orders a DISTINCT aggregate by a column that the common subexpression optimizer computed below it, which the binder refuses because the column is not written as a function of the argument",
+      "paths": [
+        "test/sql/aggregate/distinct/distinct_order_by_equal_values_native.test"
+      ]
     }
   ]
 }

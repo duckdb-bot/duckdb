@@ -1,0 +1,117 @@
+# name: test/sql/aggregate/distinct/distinct_order_by_equal_values.test
+# description: A DISTINCT aggregate returns one of the values that compare equal, whatever its ORDER BY key shows
+# group: [distinct]
+
+statement ok
+CREATE TABLE zeros AS
+SELECT i % 3 AS g, CASE WHEN i % 2 = 0 THEN '0.0'::DOUBLE ELSE '-0.0'::DOUBLE END AS x, i FROM range(12) t(i);
+
+statement ok
+CREATE TABLE intervals (x INTERVAL);
+
+statement ok
+INSERT INTO intervals VALUES (INTERVAL '1 month'), (INTERVAL '30 days'), (INTERVAL '2 months'), (INTERVAL '60 days');
+
+statement ok
+CREATE TABLE strings (x VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO strings VALUES ('a'), ('A'), ('b');
+
+# the key shows the sign of a zero
+query II
+SELECT len(list(DISTINCT x ORDER BY signbit(x))), count(DISTINCT x) FROM zeros;
+----
+1	1
+
+query III
+SELECT g, len(list(DISTINCT x ORDER BY signbit(x) DESC)), count(DISTINCT x) FROM zeros GROUP BY g ORDER BY g;
+----
+0	1	1
+1	1	1
+2	1	1
+
+# the key shows the months of an interval
+query II
+SELECT len(list(DISTINCT x ORDER BY datepart('month', x))), count(DISTINCT x) FROM intervals;
+----
+2	2
+
+query I
+SELECT list_sort(list_transform(l, lambda v: v > INTERVAL '1 month'))
+FROM (SELECT list(DISTINCT x ORDER BY datepart('month', x), datepart('day', x)) AS l FROM intervals);
+----
+[false, true]
+
+# the key shows the case of a string that is compared without it
+query I
+SELECT len(list(DISTINCT x ORDER BY x::BLOB)) = len(list(DISTINCT x)) FROM strings;
+----
+true
+
+# the key shows the type of a number in a VARIANT
+query I
+SELECT len(list(DISTINCT x ORDER BY variant_typeof(x))) = len(list(DISTINCT x))
+FROM (VALUES (1::BIGINT::VARIANT), (1::TINYINT::VARIANT), (2::BIGINT::VARIANT)) t(x);
+----
+true
+
+# beside another key, a filter and other aggregates
+query IIII
+SELECT len(list(DISTINCT x ORDER BY signbit(x), x) FILTER (WHERE g < 2)), count(DISTINCT x), sum(i),
+	len(list(DISTINCT x ORDER BY -x, signbit(x) DESC))
+FROM zeros;
+----
+1	1	66	1
+
+# a key that is no function of the argument as the aggregate takes it stays, beside one that is
+query III
+SELECT regr_count(DISTINCT u, y ORDER BY u, signbit(y)), regr_count(DISTINCT u, y ORDER BY u, y),
+	regr_count(DISTINCT u, y ORDER BY signbit(y))
+FROM (VALUES
+	(9007199254740992::BIGINT, '0.0'::DOUBLE),
+	(9007199254740992::BIGINT, '-0.0'::DOUBLE),
+	(9007199254740993::BIGINT, '0.0'::DOUBLE),
+	(9007199254740993::BIGINT, '-0.0'::DOUBLE),
+	(9007199254740996::BIGINT, 4.0::DOUBLE)
+) t(u, y);
+----
+3	3	2
+
+# more values than one vector holds, in the order of their keys
+statement ok
+CREATE TABLE many AS
+SELECT i % 2 AS g, CASE WHEN (i // 2500) % 2 = 0 THEN (i % 2500)::DOUBLE ELSE -((i % 2500)::DOUBLE) END AS x
+FROM range(10000) t(i);
+
+query II
+SELECT len(l),
+	list_transform(l, lambda v: (signbit(v), -abs(v))) = list_sort(list_transform(l, lambda v: (signbit(v), -abs(v))))
+FROM (SELECT list(DISTINCT x ORDER BY signbit(x), abs(x) DESC) AS l FROM many);
+----
+4999	true
+
+query III
+SELECT g, len(l),
+	list_transform(l, lambda v: (signbit(v), -abs(v))) = list_sort(list_transform(l, lambda v: (signbit(v), -abs(v))))
+FROM (SELECT g, list(DISTINCT x ORDER BY signbit(x), abs(x) DESC) AS l FROM many GROUP BY g)
+ORDER BY g;
+----
+0	2499	true
+1	2500	true
+
+# as a window over the whole table
+query I
+SELECT DISTINCT len(list(DISTINCT x ORDER BY signbit(x)) OVER ()) FROM zeros;
+----
+1
+
+# a key that is no function of the argument still tells rows apart
+query I
+SELECT string_agg(DISTINCT u, ',' ORDER BY u)
+FROM (VALUES
+	(union_value(a := '1')::UNION(a VARCHAR, b INTEGER)),
+	(union_value(b := 1)::UNION(a VARCHAR, b INTEGER))
+) t(u);
+----
+1,1

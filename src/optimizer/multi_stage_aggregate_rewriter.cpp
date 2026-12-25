@@ -13,6 +13,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -91,7 +92,7 @@ static bool ArgumentsEqualIncludingCollation(const BoundAggregateExpression &lhs
 	return true;
 }
 
-//! ORDER BY expressions that are not arguments become extra deduplication keys of the distinct branch.
+//! ORDER BY expressions that are not arguments, which the distinct branch groups by or carries with FIRST.
 static vector<unique_ptr<Expression>> GetOrderExpressions(const BoundAggregateExpression &aggregate) {
 	vector<unique_ptr<Expression>> result;
 	if (!aggregate.GetOrderBys()) {
@@ -124,8 +125,9 @@ static bool OrderExpressionsEqual(const vector<unique_ptr<Expression>> &lhs,
 
 static unique_ptr<BoundAggregateExpression>
 CreateFinalAggregate(const LogicalAggregate &aggr, const BoundAggregateExpression &source,
-                     const DistinctAggregateSet &set, TableIndex input_table, idx_t order_column_offset,
-                     const vector<ColumnBinding> &value_columns, optional_idx filter_column_offset = optional_idx()) {
+                     const DistinctAggregateSet &set, TableIndex input_table,
+                     const vector<ColumnBinding> &order_columns, const vector<ColumnBinding> &value_columns,
+                     optional_idx filter_column_offset = optional_idx()) {
 	auto result = unique_ptr_cast<Expression, BoundAggregateExpression>(source.Copy());
 	result->GetAggregateTypeMutable() = AggregateType::NON_DISTINCT;
 	result->GetChildrenMutable().clear();
@@ -146,7 +148,7 @@ CreateFinalAggregate(const LogicalAggregate &aggr, const BoundAggregateExpressio
 			} else {
 				order_idx = FindExpression(set.order_expressions, *order.expression);
 				D_ASSERT(order_idx.IsValid());
-				order_binding = ColumnBinding(input_table, ProjectionIndex(order_column_offset + order_idx.GetIndex()));
+				order_binding = order_columns[order_idx.GetIndex()];
 			}
 			result->GetOrderBysMutable()->orders.emplace_back(
 			    order.type, order.null_order,
@@ -225,7 +227,31 @@ static BranchResult CreateDistinctBranch(Optimizer &optimizer, LogicalAggregate 
 		value_columns.push_back(value_binding);
 		distinct_groups.push_back(AggregateRewriteHelper::CopyAndRebind(*key, input_replacements));
 	}
+	// An ORDER BY key that is computed from the arguments is no deduplication key when equal arguments can differ,
+	// as it would tell them apart. FIRST carries it like the representative.
+	vector<reference<Expression>> argument_refs;
+	bool equal_arguments_can_differ = false;
+	for (idx_t child_idx = 0; child_idx < source_aggregate.GetChildren().size(); child_idx++) {
+		auto &child = source_aggregate.GetChildren()[child_idx];
+		argument_refs.push_back(*child);
+		if (!Expression::Equals(*child, *set.keys[child_idx]) || !child->GetReturnType().EqualValuesAreIdentical()) {
+			equal_arguments_can_differ = true;
+		}
+	}
+	vector<ColumnBinding> order_columns;
+	order_columns.reserve(set.order_expressions.size());
 	for (auto &order_expr : set.order_expressions) {
+		if (equal_arguments_can_differ && BaseSelectBinder::IsFunctionallyDependent(order_expr, argument_refs)) {
+			vector<unique_ptr<Expression>> first_children;
+			first_children.push_back(AggregateRewriteHelper::CopyAndRebind(*order_expr, input_replacements));
+			auto first_aggregate =
+			    function_binder.BindAggregateFunction(FirstFunctionGetter::GetFunction(order_expr->GetReturnType()),
+			                                          std::move(first_children), nullptr, AggregateType::NON_DISTINCT);
+			order_columns.emplace_back(distinct_aggregate_index, ProjectionIndex(distinct_aggregates.size()));
+			distinct_aggregates.push_back(std::move(first_aggregate));
+			continue;
+		}
+		order_columns.emplace_back(distinct_group_index, ProjectionIndex(distinct_groups.size()));
 		distinct_groups.push_back(AggregateRewriteHelper::CopyAndRebind(*order_expr, input_replacements));
 	}
 	optional_idx filter_column_offset;
@@ -250,10 +276,9 @@ static BranchResult CreateDistinctBranch(Optimizer &optimizer, LogicalAggregate 
 
 	vector<unique_ptr<Expression>> final_aggregates;
 	final_aggregates.reserve(set.aggregate_indices.size());
-	const auto order_column_offset = group_count + source_aggregate.GetChildren().size();
 	for (auto aggregate_idx : set.aggregate_indices) {
 		auto &aggregate = aggr.expressions[aggregate_idx]->Cast<BoundAggregateExpression>();
-		final_aggregates.push_back(CreateFinalAggregate(aggr, aggregate, set, distinct_group_index, order_column_offset,
+		final_aggregates.push_back(CreateFinalAggregate(aggr, aggregate, set, distinct_group_index, order_columns,
 		                                                value_columns, filter_column_offset));
 	}
 

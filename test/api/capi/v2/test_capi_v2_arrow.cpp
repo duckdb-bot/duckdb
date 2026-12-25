@@ -219,6 +219,149 @@ void RegisterArrowRoundtrip(EnvFixture &fx) {
 	duckdb_v2_logical_type_destroy(&any);
 }
 
+// The function arrow_roundtrip_hidden(x, hide, consume) sends x through a record batch whose own validity
+// bitmap marks the rows null where hide is true. The importer copies the rows when consume is false and
+// takes the batch over when it is true.
+
+// A record batch around an exported array, released together with its bitmap.
+struct HiddenRowsBatch {
+	ArrowArray exported {};
+	std::vector<uint8_t> validity;
+	const void *buffers[1] = {nullptr};
+};
+
+void HiddenRowsBatchRelease(ArrowArray *array) {
+	auto *batch = static_cast<HiddenRowsBatch *>(array->private_data);
+	if (batch->exported.release) {
+		batch->exported.release(&batch->exported);
+	}
+	delete batch;
+	array->release = nullptr;
+}
+
+void ArrowRtHiddenExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle context,
+                       duckdb_v2_error_info_handle *err) {
+	duckdb_v2_factory_handle factory = nullptr;
+	duckdb_v2_context_get_factory(context, &factory, nullptr);
+	void *bind_data = nullptr;
+	duckdb_v2_vector_handle arg = nullptr;
+	duckdb_v2_vector_handle hide = nullptr;
+	duckdb_v2_vector_handle consume = nullptr;
+	duckdb_v2_vector_handle result = nullptr;
+	duckdb_v2_vector_view hide_view {};
+	duckdb_v2_vector_view consume_view {};
+	idx_t count = 0;
+	if (duckdb_v2_scalar_function_exec_get_bind_data(info, &bind_data, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_arg(info, 0, &arg, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_arg(info, 1, &hide, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_arg(info, 2, &consume, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vector_get_view(hide, &hide_view, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vector_get_view(consume, &consume_view, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_result(info, &result, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_row_count(info, &count, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	auto &rt = *static_cast<ArrowRoundtrip *>(bind_data);
+
+	// Wrap the argument vector in a one-column chunk, which is what the exporter takes.
+	duckdb_v2_logical_type_handle arg_type = nullptr;
+	if (duckdb_v2_vector_get_logical_type(arg, &arg_type, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	duckdb_v2_data_chunk_handle input = nullptr;
+	auto rc = duckdb_v2_data_chunk_create(factory, &arg_type, 1, &input, err);
+	duckdb_v2_logical_type_destroy(&arg_type);
+	if (rc != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	duckdb_v2_vector_handle input_vector = nullptr;
+	auto borrowed = input;
+	if (duckdb_v2_data_chunk_get_vector(input, 0, &input_vector, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vector_reference(input_vector, arg, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vector_set_size(input_vector, count, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_arrow_exporter_append(rt.exporter, &borrowed, false, true, err) != DUCKDB_V2_ERROR_NONE) {
+		duckdb_v2_data_chunk_destroy(&input);
+		return;
+	}
+	duckdb_v2_data_chunk_destroy(&input);
+	auto *batch = new HiddenRowsBatch();
+	if (duckdb_v2_arrow_exporter_next_array(rt.exporter, &batch->exported, err) != DUCKDB_V2_ERROR_NONE ||
+	    !batch->exported.release) {
+		delete batch;
+		return;
+	}
+	// A clear bit hides the row.
+	batch->validity.assign(count / 8 + 1, 0xFF);
+	auto hidden = reinterpret_cast<const bool *>(hide_view.data);
+	for (idx_t i = 0; i < count; i++) {
+		auto idx = SelAt(hide_view.sel, i);
+		if (RowValid(hide_view, idx) && hidden[idx]) {
+			batch->validity[i / 8] &= static_cast<uint8_t>(~(1U << (i % 8)));
+		}
+	}
+	batch->buffers[0] = batch->validity.data();
+	ArrowArray record_batch {};
+	record_batch.length = batch->exported.length;
+	record_batch.null_count = -1;
+	record_batch.n_buffers = 1;
+	record_batch.buffers = batch->buffers;
+	record_batch.n_children = batch->exported.n_children;
+	record_batch.children = batch->exported.children;
+	record_batch.private_data = batch;
+	record_batch.release = HiddenRowsBatchRelease;
+
+	auto take_over = reinterpret_cast<const bool *>(consume_view.data)[SelAt(consume_view.sel, 0)];
+	duckdb_v2_data_chunk_handle imported = nullptr;
+	duckdb_v2_data_chunk_handle drained = nullptr;
+	rc = duckdb_v2_arrow_importer_append(rt.importer, &record_batch, take_over, true, err);
+	if (rc == DUCKDB_V2_ERROR_NONE) {
+		rc = duckdb_v2_arrow_importer_next_chunk(rt.importer, &imported, err);
+	}
+	if (rc == DUCKDB_V2_ERROR_NONE) {
+		// The second call finds the batch read and lets go of it.
+		rc = duckdb_v2_arrow_importer_next_chunk(rt.importer, &drained, err);
+	}
+	if (record_batch.release) {
+		// The importer copied the rows, or refused the batch.
+		record_batch.release(&record_batch);
+	}
+	duckdb_v2_vector_handle imported_vector = nullptr;
+	if (rc == DUCKDB_V2_ERROR_NONE && imported &&
+	    duckdb_v2_data_chunk_get_vector(imported, 0, &imported_vector, err) == DUCKDB_V2_ERROR_NONE) {
+		duckdb_v2_vector_reference(result, imported_vector, err);
+	}
+	duckdb_v2_data_chunk_destroy(&imported);
+	duckdb_v2_data_chunk_destroy(&drained);
+}
+
+void RegisterArrowRoundtripHidden(EnvFixture &fx) {
+	duckdb_v2_scalar_function_handle function = nullptr;
+	REQUIRE(duckdb_v2_scalar_function_create(fx.factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	std::string_view name = "arrow_roundtrip_hidden";
+	REQUIRE(duckdb_v2_scalar_function_set_name(function, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+
+	auto any = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_ANY);
+	auto boolean = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_BOOLEAN);
+	duckdb_v2_function_signature_handle sig = nullptr;
+	REQUIRE(duckdb_v2_scalar_function_get_signature(function, &sig, nullptr) == DUCKDB_V2_ERROR_NONE);
+	const std::string_view parameters[3] = {"x", "hide", "consume"};
+	for (idx_t i = 0; i < 3; i++) {
+		REQUIRE(duckdb_v2_function_signature_add_parameter(
+		            sig, parameters[i].data(), parameters[i].size(), i == 0 ? any : boolean, nullptr,
+		            DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD, nullptr) == DUCKDB_V2_ERROR_NONE);
+	}
+	REQUIRE(duckdb_v2_function_signature_set_return_type(sig, any, nullptr) == DUCKDB_V2_ERROR_NONE);
+
+	REQUIRE(duckdb_v2_scalar_function_set_resolve_types_callback(function, ArrowRtResolveTypes, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_bind_callback(function, ArrowRtBind, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_exec_callback(function, ArrowRtHiddenExec, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&function);
+	duckdb_v2_logical_type_destroy(&any);
+	duckdb_v2_logical_type_destroy(&boolean);
+}
+
 // ---------------------------------------------------------------------------
 // arrow_roundtrip_range(n): emits n rows of (i BIGINT, s VARCHAR) where
 // i = row index and s = 'r' || i, every chunk having gone through the round-trip
@@ -600,10 +743,12 @@ void RunArrowProbe(duckdb_v2_connection_handle conn, std::string_view sql) {
 
 struct TopLevelValidityObserved {
 	std::vector<int64_t> values;
+	std::vector<std::string> dict_values;
 	std::vector<bool> valid;
 	std::vector<bool> dict_valid;
 	DUCKDB_V2_ERROR append_rc = DUCKDB_V2_ERROR_NONE;
 	DUCKDB_V2_ERROR missing_bitmap_rc = DUCKDB_V2_ERROR_NONE;
+	DUCKDB_V2_ERROR short_columns_rc = DUCKDB_V2_ERROR_NONE;
 };
 TopLevelValidityObserved arrow_toplevel_validity_observed;
 
@@ -614,16 +759,22 @@ void ArrowTopLevelValidityReleaseArray(ArrowArray *array) {
 // Exports a BIGINT column and a dictionary-encoded ENUM column of 16 rows, then hands the importer a
 // wrapper around the exporter's own top-level array carrying a validity bitmap that marks rows 1, 2
 // and 9 null. The exporter never sets buffers[0] on the top-level array, but the Arrow C Data
-// Interface spec allows a producer of the top-level struct array to do so.
+// Interface spec allows a producer of the top-level struct array to do so. The wrapper begins at the
+// row that the argument gives, as a slice of a struct array does.
 void ArrowTopLevelValidityExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle context,
                                duckdb_v2_error_info_handle *err) {
 	duckdb_v2_factory_handle factory = nullptr;
 	duckdb_v2_context_get_factory(context, &factory, nullptr);
 	arrow_toplevel_validity_observed = {};
 	duckdb_v2_vector_handle result = nullptr;
-	if (duckdb_v2_scalar_function_exec_get_result(info, &result, err) != DUCKDB_V2_ERROR_NONE) {
+	duckdb_v2_vector_handle arg = nullptr;
+	duckdb_v2_vector_view arg_view {};
+	if (duckdb_v2_scalar_function_exec_get_result(info, &result, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_arg(info, 0, &arg, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vector_get_view(arg, &arg_view, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
+	const auto batch_offset = reinterpret_cast<const int32_t *>(arg_view.data)[SelAt(arg_view.sel, 0)];
 	auto bigint = ArrowTypeInCallback(context, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT, err);
 	duckdb_v2_logical_type_handle mood = nullptr;
 	std::string_view text_str = "mood";
@@ -684,9 +835,9 @@ void ArrowTopLevelValidityExec(duckdb_v2_scalar_function_exec_info_handle info, 
 	uint8_t mask[2] = {0xF9, 0xFD};
 	const void *wrapped_buffers[1] = {mask};
 	ArrowArray wrapped_array {};
-	wrapped_array.length = real_array.length;
+	wrapped_array.length = real_array.length - batch_offset;
 	wrapped_array.null_count = 3;
-	wrapped_array.offset = 0;
+	wrapped_array.offset = batch_offset;
 	wrapped_array.n_buffers = 1;
 	wrapped_array.n_children = real_array.n_children;
 	wrapped_array.buffers = wrapped_buffers;
@@ -706,12 +857,20 @@ void ArrowTopLevelValidityExec(duckdb_v2_scalar_function_exec_info_handle info, 
 			    duckdb_v2_data_chunk_get_vector(imported, 1, &out_m, err) == DUCKDB_V2_ERROR_NONE &&
 			    duckdb_v2_vector_get_view(out_v, &view, err) == DUCKDB_V2_ERROR_NONE &&
 			    duckdb_v2_vector_get_view(out_m, &dict_view, err) == DUCKDB_V2_ERROR_NONE) {
-				for (idx_t i = 0; i < rows; i++) {
+				// The rows that came out, which the test compares with the rows of the wrapper.
+				idx_t imported_rows = 0;
+				duckdb_v2_data_chunk_get_size(imported, &imported_rows, err);
+				for (idx_t i = 0; i < imported_rows; i++) {
 					auto idx = SelAt(view.sel, i);
+					auto dict_idx = SelAt(dict_view.sel, i);
 					arrow_toplevel_validity_observed.values.push_back(
 					    reinterpret_cast<const int64_t *>(view.data)[idx]);
+					// the dictionary column comes back as VARCHAR
+					auto dict_valid = RowValid(dict_view, dict_idx);
+					const auto &mood_text = reinterpret_cast<const duckdb::string_t *>(dict_view.data)[dict_idx];
+					arrow_toplevel_validity_observed.dict_values.push_back(dict_valid ? mood_text.GetString() : "");
 					arrow_toplevel_validity_observed.valid.push_back(RowValid(view, idx));
-					arrow_toplevel_validity_observed.dict_valid.push_back(RowValid(dict_view, SelAt(dict_view.sel, i)));
+					arrow_toplevel_validity_observed.dict_valid.push_back(dict_valid);
 				}
 			}
 			duckdb_v2_data_chunk_destroy(&imported);
@@ -728,6 +887,11 @@ void ArrowTopLevelValidityExec(duckdb_v2_scalar_function_exec_info_handle info, 
 	no_bitmap.release = ArrowTopLevelValidityReleaseArray;
 	arrow_toplevel_validity_observed.missing_bitmap_rc =
 	    duckdb_v2_arrow_importer_append(rt->importer, &no_bitmap, false, true, nullptr);
+	// A record batch that reaches past the end of its columns is refused in the same way.
+	ArrowArray short_columns = wrapped_array;
+	short_columns.offset = wrapped_array.offset + 1;
+	arrow_toplevel_validity_observed.short_columns_rc =
+	    duckdb_v2_arrow_importer_append(rt->importer, &short_columns, false, true, nullptr);
 
 	real_array.release(&real_array);
 
@@ -995,19 +1159,81 @@ TEST_CASE("V2 arrow: a top-level struct array's own validity bitmap is honored",
 	EnvFixture fx;
 	ExecSQL(fx.conn, "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')");
 	RegisterArrowProbe(fx, "arrow_toplevel_validity_probe", ArrowTopLevelValidityExec);
-	RunArrowProbe(fx.conn, "SELECT arrow_toplevel_validity_probe(1)");
 
-	REQUIRE(arrow_toplevel_validity_observed.append_rc == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(arrow_toplevel_validity_observed.valid.size() == 16);
-	REQUIRE(arrow_toplevel_validity_observed.dict_valid.size() == 16);
-	// Rows 1, 2 and 9 were marked null in the wrapper's own validity buffer; the rest were not.
-	for (idx_t i = 0; i < 16; i++) {
-		bool expect_null = (i == 1 || i == 2 || i == 9);
-		INFO("row " << i << " value " << arrow_toplevel_validity_observed.values[i]);
-		REQUIRE(arrow_toplevel_validity_observed.valid[i] == !expect_null);
-		REQUIRE(arrow_toplevel_validity_observed.dict_valid[i] == !expect_null);
+	SECTION("the wrapper is the whole record batch") {
+		RunArrowProbe(fx.conn, "SELECT arrow_toplevel_validity_probe(0)");
+
+		REQUIRE(arrow_toplevel_validity_observed.append_rc == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(arrow_toplevel_validity_observed.valid.size() == 16);
+		REQUIRE(arrow_toplevel_validity_observed.dict_valid.size() == 16);
+		// Rows 1, 2 and 9 were marked null in the wrapper's own validity buffer; the rest were not.
+		for (idx_t i = 0; i < 16; i++) {
+			bool expect_null = (i == 1 || i == 2 || i == 9);
+			INFO("row " << i << " value " << arrow_toplevel_validity_observed.values[i]);
+			REQUIRE(arrow_toplevel_validity_observed.valid[i] == !expect_null);
+			REQUIRE(arrow_toplevel_validity_observed.dict_valid[i] == !expect_null);
+		}
+		REQUIRE(arrow_toplevel_validity_observed.missing_bitmap_rc == DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(arrow_toplevel_validity_observed.short_columns_rc == DUCKDB_V2_ERROR_INPUT_INVALID);
 	}
-	REQUIRE(arrow_toplevel_validity_observed.missing_bitmap_rc == DUCKDB_V2_ERROR_INPUT_INVALID);
+	SECTION("the wrapper begins at the second row") {
+		// It has the 15 rows from there on, with the same three rows null.
+		RunArrowProbe(fx.conn, "SELECT arrow_toplevel_validity_probe(1)");
+		REQUIRE(arrow_toplevel_validity_observed.append_rc == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(arrow_toplevel_validity_observed.valid.size() == 15);
+		REQUIRE(arrow_toplevel_validity_observed.dict_valid.size() == 15);
+		const std::string moods[3] = {"sad", "ok", "happy"};
+		for (idx_t i = 0; i < 15; i++) {
+			auto row = i + 1;
+			bool expect_null = (row == 1 || row == 2 || row == 9);
+			INFO("row " << row);
+			REQUIRE(arrow_toplevel_validity_observed.valid[i] == !expect_null);
+			REQUIRE(arrow_toplevel_validity_observed.dict_valid[i] == !expect_null);
+			if (!expect_null) {
+				REQUIRE(arrow_toplevel_validity_observed.values[i] == static_cast<int64_t>(row));
+				REQUIRE(arrow_toplevel_validity_observed.dict_values[i] == moods[row % 3]);
+			}
+		}
+		REQUIRE(arrow_toplevel_validity_observed.short_columns_rc == DUCKDB_V2_ERROR_INPUT_INVALID);
+	}
+}
+
+TEST_CASE("V2 arrow: a row that the record batch marks null is null in a column of any type", "[capi_v2][arrow]") {
+	EnvFixture fx;
+	RegisterArrowRoundtripHidden(fx);
+	const std::string number_or_text = "CASE WHEN i % 2 = 0 THEN i::UNION(n BIGINT, s VARCHAR) "
+	                                   "ELSE ('u' || i)::UNION(n BIGINT, s VARCHAR) END";
+	const std::vector<std::string> columns = {"i",
+	                                          "CASE WHEN i % 5 = 0 THEN NULL ELSE 's' || i END",
+	                                          "[i, i + 1]",
+	                                          "{'a': i, 'b': 'w' || i}",
+	                                          "map([i], ['m' || i])",
+	                                          "[i, i + 1]::BIGINT[2]",
+	                                          number_or_text};
+	// The importer copies the rows of a batch that it borrows and refers to those of a batch that it takes over.
+	for (auto consume : {"false", "true"}) {
+		for (auto &column : columns) {
+			// Every third row is hidden by the batch, over 3,000 rows in two vectors.
+			auto query = "SELECT bool_and(CASE WHEN hide THEN r IS NULL ELSE r IS NOT DISTINCT FROM x END) "
+			             "FROM (SELECT hide, x, arrow_roundtrip_hidden(x, hide, " +
+			             std::string(consume) + ") AS r FROM (SELECT i % 3 = 1 AS hide, " + column +
+			             " AS x FROM range(3000) t(i)))";
+			INFO(query);
+			REQUIRE(ArrowQueryBool(fx.conn, query));
+		}
+		// The fields of a struct are null with their row.
+		auto fields = "SELECT bool_and(s.a IS NULL AND s.b IS NULL) FROM (SELECT arrow_roundtrip_hidden("
+		              "{'a': i, 'b': 'w' || i}, true, " +
+		              std::string(consume) + ") AS s FROM range(100) t(i))";
+		INFO(fields);
+		REQUIRE(ArrowQueryBool(fx.conn, fields));
+		// So are the tag and the members of a union.
+		auto members = "SELECT bool_and(union_tag(u) IS NULL AND u.n IS NULL AND u.s IS NULL) FROM (SELECT "
+		               "arrow_roundtrip_hidden(" +
+		               number_or_text + ", true, " + std::string(consume) + ") AS u FROM range(100) t(i))";
+		INFO(members);
+		REQUIRE(ArrowQueryBool(fx.conn, members));
+	}
 }
 
 TEST_CASE("V2 arrow: the exporter accepts input without draining first", "[capi_v2][arrow]") {

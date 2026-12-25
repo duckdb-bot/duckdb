@@ -1,0 +1,130 @@
+# name: test/sql/logging/logging_file_reused_directory.test
+# description: Log files that are written to again return each entry once
+# group: [logging]
+
+# load the DB from disk
+load {TEMP_DIR}/logging_file_reused_directory.db
+
+statement ok
+CALL enable_logging('', storage = 'file', storage_path = '{TEMP_DIR}/logging_reused_first');
+
+statement ok
+SELECT write_log('path before', scope := 'database');
+
+# another directory, and back to the first one
+statement ok
+CALL enable_logging('', storage_path = '{TEMP_DIR}/logging_reused_second');
+
+statement ok
+SELECT write_log('other path', scope := 'database');
+
+statement ok
+CALL enable_logging('', storage_path = '{TEMP_DIR}/logging_reused_first');
+
+statement ok
+SELECT write_log('path after', scope := 'database');
+
+query TI
+SELECT message, count(*) FROM duckdb_logs WHERE message LIKE 'path %' GROUP BY message ORDER BY message;
+----
+path after	1
+path before	1
+
+# every context of the directory has an id of its own
+query II
+SELECT count(*), count(DISTINCT context_id) FROM duckdb_log_contexts();
+----
+2	2
+
+# the storage in memory, and back to the directory
+statement ok
+CALL enable_logging('', storage = 'memory');
+
+statement ok
+CALL enable_logging('', storage = 'file', storage_path = '{TEMP_DIR}/logging_reused_first');
+
+statement ok
+SELECT write_log('path again', scope := 'database');
+
+statement ok
+SELECT write_log('path of a connection', scope := 'connection');
+
+query TI
+SELECT message, count(*) FROM duckdb_logs WHERE message LIKE 'path %' GROUP BY message ORDER BY message;
+----
+path after	1
+path again	1
+path before	1
+path of a connection	1
+
+statement ok
+CALL disable_logging();
+
+# another session numbers its contexts from zero again
+restart
+
+statement ok
+CALL enable_logging('', storage = 'file', storage_path = '{TEMP_DIR}/logging_reused_first');
+
+statement ok
+SELECT write_log('path in the next session', scope := 'database');
+
+statement ok
+SELECT write_log('path of the next connection', scope := 'connection');
+
+# the entries of both sessions keep the contexts that they were written with
+query TTI
+SELECT message, scope, count(*) FROM duckdb_logs WHERE message LIKE 'path %' GROUP BY ALL ORDER BY ALL;
+----
+path after	DATABASE	1
+path again	DATABASE	1
+path before	DATABASE	1
+path in the next session	DATABASE	1
+path of a connection	CONNECTION	1
+path of the next connection	CONNECTION	1
+
+query II
+SELECT count(*), count(DISTINCT l.context_id)
+FROM duckdb_logs() l JOIN duckdb_log_contexts() c ON l.context_id = c.context_id
+WHERE message LIKE 'path %';
+----
+6	6
+
+# one file for entries and contexts, and back to the two files
+statement ok
+CALL enable_logging('', storage_normalize = false);
+
+statement ok
+SELECT write_log('path in one file', scope := 'database');
+
+statement ok
+CALL enable_logging('', storage_normalize = true);
+
+statement ok
+SELECT write_log('path in two files', scope := 'database');
+
+query TI
+SELECT message, count(*) FROM duckdb_logs WHERE message LIKE 'path %' GROUP BY message ORDER BY message;
+----
+path after	1
+path again	1
+path before	1
+path in the next session	1
+path in two files	1
+path of a connection	1
+path of the next connection	1
+
+# truncated files take their next entries once as well
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+SELECT write_log('path after truncate', scope := 'database');
+
+query TI
+SELECT message, count(*) FROM duckdb_logs WHERE message LIKE 'path %' GROUP BY message ORDER BY message;
+----
+path after truncate	1
+
+statement ok
+CALL disable_logging();

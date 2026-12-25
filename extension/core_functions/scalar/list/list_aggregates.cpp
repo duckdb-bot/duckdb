@@ -16,6 +16,7 @@
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/nested_functions.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -694,6 +695,30 @@ void ListAggregatesResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	}
 }
 
+//! Whether the elements are compared by their comparison keys. An index key and a function that is bound outside of a
+//! query are bound as they were without them, so that the keys of an index that exists do not change
+bool ComparesByKeys(BindScalarFunctionInput &input) {
+	return input.HasBinder() && !input.GetBinder().IsBindingIndexKey();
+}
+
+//! Keeps the comparison key in a plan, which is bound again outside of a query
+void SerializeComparisonKey(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
+                            const BoundScalarFunction &) {
+	serializer.WriteProperty(100, "key_expr", bind_data->Cast<ListAggregatesBindData>().key_expr);
+}
+
+unique_ptr<FunctionData> DeserializeComparisonKey(Deserializer &deserializer, BoundScalarFunction &bound_function) {
+	auto key_expr = deserializer.ReadProperty<unique_ptr<Expression>>(100, "key_expr");
+	bound_function.SetReturnType(deserializer.Get<const LogicalType &>());
+	bound_function.SetSerializeCallback(SerializeComparisonKey);
+
+	auto &child_type = ListType::GetChildType(bound_function.GetArguments()[0]);
+	FunctionBinder function_binder(deserializer.Get<ClientContext &>());
+	auto bound_aggr_function = BindListAggregate<false>(function_binder, child_type, "histogram", {});
+	return make_uniq<ListAggregatesBindData>(bound_function.GetReturnType(), std::move(bound_aggr_function),
+	                                         std::move(key_expr));
+}
+
 template <bool IS_AGGR = false>
 unique_ptr<FunctionData> ListAggregatesBind(BindScalarFunctionInput &input) {
 	auto &context = input.GetClientContext();
@@ -742,9 +767,11 @@ unique_ptr<FunctionData> ListAggregatesBind(BindScalarFunctionInput &input) {
 
 	// list_distinct and list_unique compare the elements as DISTINCT does, by the collation of their type
 	unique_ptr<Expression> key_expr;
-	if (!IS_AGGR) {
+	if (!IS_AGGR && ComparesByKeys(input)) {
 		key_expr = make_uniq<BoundReferenceExpression>(child_type, idx_t(0));
-		if (!ExpressionBinder::PushCollation(context, key_expr, child_type)) {
+		if (ExpressionBinder::PushCollation(context, key_expr, child_type)) {
+			bound_function.SetSerializeCallback(SerializeComparisonKey);
+		} else {
 			key_expr.reset();
 		}
 	}
@@ -794,6 +821,7 @@ ScalarFunction ListDistinctFun::GetFunction() {
 	fun.GetSignature().AddParameter("list", LogicalType::LIST(LogicalType::TEMPLATE("T")));
 	fun.SetResolveTypesCallback(ListAggregatesResolveTypes<false>);
 	fun.SetStatisticsCallback(ListDistinctStats);
+	fun.SetDeserializeCallback(DeserializeComparisonKey);
 	return fun;
 }
 
@@ -802,6 +830,7 @@ ScalarFunction ListUniqueFun::GetFunction() {
 	                   ListAggregatesInitLocalState);
 	fun.GetSignature().AddParameter("list", LogicalType::LIST(LogicalType::ANY));
 	fun.SetResolveTypesCallback(ListAggregatesResolveTypes<false>);
+	fun.SetDeserializeCallback(DeserializeComparisonKey);
 	return fun;
 }
 

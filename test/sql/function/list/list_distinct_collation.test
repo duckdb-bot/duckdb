@@ -163,6 +163,39 @@ FROM (SELECT unnest([[], l]) AS v FROM (SELECT list(('Key_' || (j % 17)::VARCHAR
 ----
 1700	1700
 
+# a copy of a plan compares by keys too, also one that is serialized, and lists without a key (p) stay as they are
+statement ok
+CREATE TABLE equal_elements AS SELECT ['A' COLLATE NOCASE, 'a'] AS s, [INTERVAL '1 month', INTERVAL '30 days'] AS i,
+	[1::TINYINT::VARIANT, 1::BIGINT::VARIANT] AS v, [['A' COLLATE NOCASE], ['a']] AS n,
+	[{'i': INTERVAL '1 month', 'v': 1::TINYINT::VARIANT}, {'i': INTERVAL '30 days', 'v': 1::BIGINT::VARIANT}] AS r,
+	['A', 'a', 'a'] AS p
+
+foreach verify false true
+
+statement ok
+SET debug_verify_serializer = {verify}
+
+query IIIIII
+WITH counts AS NOT MATERIALIZED (
+	SELECT list_unique(s) + list_unique(i) + list_unique(v) + list_unique(n) + list_unique(r) AS u,
+	       len(list_distinct(s)) + len(list_distinct(i)) + len(list_distinct(v)) + len(list_distinct(n)) + len(list_distinct(r)) AS d,
+	       list_unique(p) + len(list_distinct(p)) AS p
+	FROM equal_elements
+)
+SELECT a.u, a.d, a.p, b.u, b.d, b.p FROM counts a, counts b
+----
+5	5	4	5	5	4
+
+query II
+SELECT list_distinct(s), list_distinct(i) FROM equal_elements WHERE list_unique(s) = 1
+----
+[A]	[1 month]
+
+endloop
+
+statement ok
+RESET debug_verify_serializer
+
 # the default collation applies, as it does for DISTINCT
 statement ok
 SET default_collation = 'nocase'

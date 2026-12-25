@@ -49,6 +49,11 @@ public:
 	                                           unique_ptr<FunctionExpression> &qualified);
 	//! Look up the function a call refers to, rewriting the call in place into the form it resolves to
 	optional_ptr<CatalogEntry> QualifyFunction(FunctionExpression &function);
+	//! The column that a call with a qualifier such as "x.lower()" is called on if it is a dot-call, as it is written
+	static unique_ptr<ColumnRefExpression> WrittenReceiver(const QualifiedName &name);
+	//! Whether binding the call would call its function on its qualifier. The call may never be bound, so this
+	//! loads no extension, records no dependency and reports no name that cannot be looked up
+	bool IsDotCall(const FunctionExpression &function);
 
 	//! How a call is rewritten into the form it resolves to
 	struct FunctionQualification {
@@ -75,7 +80,17 @@ private:
 	bool TableNameExists(const Identifier &table_name);
 	//! Whether the name is a lambda parameter of an enclosing lambda (while qualifying or binding its body)
 	bool IsActiveLambdaParameter(const Identifier &name);
-	optional_ptr<CatalogEntry> ResolveFunction(const FunctionExpression &function, FunctionQualification &result);
+	//! How a function is looked up
+	enum class FunctionLookup {
+		//! As the call is bound
+		BIND,
+		//! Without loading an extension, recording a dependency or resolving the receiver
+		PEEK
+	};
+	optional_ptr<CatalogEntry> ResolveFunction(const FunctionExpression &function, FunctionQualification &result,
+	                                           FunctionLookup lookup = FunctionLookup::BIND);
+	//! Whether the lookup finds the function, which only a lookup that binds returns
+	bool FindFunction(const EntryLookupInfo &lookup_info, FunctionLookup lookup, optional_ptr<CatalogEntry> &func);
 
 	unique_ptr<ParsedExpression> QualifyColumnNameInternal(const ColumnRefExpression &col_ref, ErrorData &error);
 };

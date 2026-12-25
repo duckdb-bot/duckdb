@@ -879,37 +879,42 @@ static bool CompareCatalogTypes(CatalogType type_a, CatalogType type_b) {
 	return false;
 }
 
-bool Catalog::AutoLoadExtensionByCatalogEntry(DatabaseInstance &db, CatalogType type, const Identifier &entry_name) {
-	if (Settings::Get<AutoloadKnownExtensionsSetting>(db)) {
-		string extension_name;
-		if (IsAutoloadableFunction(type)) {
-			auto lookup_result = ExtensionHelper::FindExtensionInFunctionEntries(entry_name, EXTENSION_FUNCTIONS);
-			if (lookup_result.empty()) {
-				return false;
-			}
-			for (auto &function : lookup_result) {
-				auto function_type = function.second;
-				// FIXME: what if there are two functions with the same name, from different extensions?
-				if (CompareCatalogTypes(type, function_type)) {
-					extension_name = function.first;
-					break;
-				}
-			}
-		} else if (type == CatalogType::COPY_FUNCTION_ENTRY) {
-			extension_name = ExtensionHelper::FindExtensionInEntries(entry_name, EXTENSION_COPY_FUNCTIONS);
-		} else if (type == CatalogType::TYPE_ENTRY) {
-			extension_name = ExtensionHelper::FindExtensionInEntries(entry_name, EXTENSION_TYPES);
-		} else if (type == CatalogType::COLLATION_ENTRY) {
-			extension_name = ExtensionHelper::FindExtensionInEntries(entry_name, EXTENSION_COLLATIONS);
-		}
-
-		if (!extension_name.empty() && ExtensionHelper::CanAutoloadExtension(db, extension_name)) {
-			ExtensionHelper::AutoLoadExtension(db, extension_name);
-			return true;
-		}
+//! The extension that is loaded for a missing entry, if there is one and it may be loaded
+static string FindAutoLoadExtension(DatabaseInstance &db, CatalogType type, const Identifier &entry_name) {
+	string extension_name;
+	if (!Settings::Get<AutoloadKnownExtensionsSetting>(db)) {
+		return extension_name;
 	}
+	if (IsAutoloadableFunction(type)) {
+		auto lookup_result = ExtensionHelper::FindExtensionInFunctionEntries(entry_name, EXTENSION_FUNCTIONS);
+		for (auto &function : lookup_result) {
+			auto function_type = function.second;
+			// FIXME: what if there are two functions with the same name, from different extensions?
+			if (CompareCatalogTypes(type, function_type)) {
+				extension_name = function.first;
+				break;
+			}
+		}
+	} else if (type == CatalogType::COPY_FUNCTION_ENTRY) {
+		extension_name = ExtensionHelper::FindExtensionInEntries(entry_name, EXTENSION_COPY_FUNCTIONS);
+	} else if (type == CatalogType::TYPE_ENTRY) {
+		extension_name = ExtensionHelper::FindExtensionInEntries(entry_name, EXTENSION_TYPES);
+	} else if (type == CatalogType::COLLATION_ENTRY) {
+		extension_name = ExtensionHelper::FindExtensionInEntries(entry_name, EXTENSION_COLLATIONS);
+	}
+	if (!ExtensionHelper::CanAutoloadExtension(db, extension_name)) {
+		extension_name.clear();
+	}
+	return extension_name;
+}
 
-	return false;
+bool Catalog::AutoLoadExtensionByCatalogEntry(DatabaseInstance &db, CatalogType type, const Identifier &entry_name) {
+	auto extension_name = FindAutoLoadExtension(db, type, entry_name);
+	if (extension_name.empty()) {
+		return false;
+	}
+	ExtensionHelper::AutoLoadExtension(db, extension_name);
+	return true;
 }
 
 CatalogException Catalog::UnrecognizedConfigurationError(ClientContext &context, const Identifier &name) {
@@ -1405,6 +1410,35 @@ optional_ptr<CatalogEntry> Catalog::GetEntry(CatalogEntryRetriever &retriever, c
 		return nullptr;
 	}
 	return result.entry.get();
+}
+
+bool Catalog::CanGetEntry(CatalogEntryRetriever &retriever, const EntryLookupInfo &lookup_info) {
+	if (TryLookupEntryAcrossCatalogs(retriever, lookup_info, OnEntryNotFound::RETURN_NULL).Found()) {
+		return true;
+	}
+	auto &db = *retriever.GetContext().db;
+	auto extension_name = FindAutoLoadExtension(db, lookup_info.GetCatalogType(), lookup_info.GetEntryIdentifier());
+	if (extension_name.empty() || db.ExtensionIsLoaded(extension_name)) {
+		return false;
+	}
+	if (lookup_info.GetQualifiedName().Path().size() > 3) {
+		// a nested schema path names no schema of the system catalog
+		return false;
+	}
+	// an extension registers its entries in the default schema of the system catalog
+	bool looks_there = false;
+	auto entries =
+	    GetCatalogEntries(retriever, lookup_info.GetCatalog(), lookup_info.GetSchema(), lookup_info.GetCatalogType());
+	for (auto &entry : entries) {
+		if (!IsInvalidCatalog(entry.GetCatalog()) && !GetCatalogEntry(retriever, entry.GetCatalog())) {
+			// the lookup finds nothing when one of its catalogs is not attached
+			return false;
+		}
+		if (entry.GetCatalog() == SYSTEM_CATALOG && entry.GetSchema() == DEFAULT_SCHEMA) {
+			looks_there = true;
+		}
+	}
+	return looks_there;
 }
 
 optional_ptr<CatalogEntry> Catalog::GetEntry(ClientContext &context, const EntryLookupInfo &lookup_info,

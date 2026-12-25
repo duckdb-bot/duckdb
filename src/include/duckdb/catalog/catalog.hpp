@@ -312,6 +312,9 @@ public:
 	//! exist behavior depends on OnEntryNotFound
 	DUCKDB_API static optional_ptr<CatalogEntry>
 	GetEntry(CatalogEntryRetriever &retriever, const EntryLookupInfo &lookup_info, OnEntryNotFound if_not_found);
+	//! Whether GetEntry finds the entry, also when it first has to load the extension that registers it. Loads no
+	//! extension itself and takes that load to succeed
+	DUCKDB_API static bool CanGetEntry(CatalogEntryRetriever &retriever, const EntryLookupInfo &lookup_info);
 	DUCKDB_API static optional_ptr<CatalogEntry> GetEntry(ClientContext &context, const EntryLookupInfo &lookup_info,
 	                                                      OnEntryNotFound if_not_found);
 	DUCKDB_API static CatalogEntry &GetEntry(ClientContext &context, const EntryLookupInfo &lookup_info);

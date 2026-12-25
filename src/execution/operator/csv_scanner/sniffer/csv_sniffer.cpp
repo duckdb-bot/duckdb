@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/types/value.hpp"
 
@@ -97,6 +98,13 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 		// The file is an empty file, we just return
 		return {{}, {}, false};
 	}
+	if (sniffed_column_counts[0].empty_lines != options.GetSkipRows()) {
+		// the scan starts at another line than this look, which skips no lines but blank ones
+		return {{}, {}, false};
+	}
+
+	// for one column a blank line is a row, unless it is skipped
+	state_machine->dialect_options.skip_rows = options.dialect_options.skip_rows;
 
 	state_machine->dialect_options.num_cols = sniffed_column_counts[0].number_of_columns;
 	options.dialect_options.num_cols = sniffed_column_counts[0].number_of_columns;
@@ -148,19 +156,42 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	return {detected_types, names, sniffed_column_counts.result_position > 1};
 }
 
-bool CSVSniffer::ReadsNoRow(idx_t column_count) const {
-	// the width decides what a blank line is, so the file is read once more as the scan would read it
+bool CSVSniffer::HeaderIsCertain(const CSVSchema &file_schema) const {
+	const auto &header = options.dialect_options.header;
+	if (!header.GetValue() || header.IsSetByUser()) {
+		return header.GetValue();
+	}
+	const auto names = file_schema.GetNames();
+	for (auto &value : best_header_row) {
+		// the name of a NULL is a generated one
+		if (value.is_null || std::find(names.begin(), names.end(), value.value) == names.end()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool CSVSniffer::HasNoRecords(const CSVSchema &file_schema) const {
+	if (DataRowsSniffed() != 0) {
+		return false;
+	}
 	auto state_machine = make_shared_ptr<CSVStateMachine>(
 	    state_machine_cache.Get(options.dialect_options.state_machine_options), options);
-	state_machine->dialect_options.num_cols = column_count;
-	const idx_t rows_to_skip = options.GetSkipRows() + state_machine->dialect_options.header.GetValue();
-	auto start = BaseScanner::SkipCSVRows(buffer_manager, state_machine, rows_to_skip);
-	if (start.done) {
-		return true;
+	// read the file with the columns of the scan, where a blank line is a row only for one column
+	auto &num_cols = state_machine->dialect_options.num_cols;
+	num_cols = file_schema.GetColumnCount();
+	idx_t rows_to_skip = options.GetSkipRows();
+	if (HeaderIsCertain(file_schema)) {
+		rows_to_skip++;
+	} else {
+		// a blank line is no record that was taken for the header
+		num_cols = MaxValue<idx_t>(num_cols, 2);
 	}
 	StringValueScanner scanner(0U, buffer_manager, state_machine, make_shared_ptr<CSVErrorHandler>(true), nullptr, true,
-	                           start);
-	return scanner.ParseChunk().number_of_rows == 0;
+	                           BaseScanner::SkipCSVRows(buffer_manager, state_machine, rows_to_skip));
+	auto &result = scanner.ParseChunk();
+	// a line that does not fit the columns is removed, and can be a record all the same
+	return result.number_of_rows == 0 && result.removed_rows == 0;
 }
 
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
@@ -171,9 +202,7 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 		// If we got no errors, we also run full if schemas do not match.
 		if (!set_columns.IsSet()) {
 			string error;
-			// a file that does not match the start schema is sniffed in full as well
-			const bool matches_start = file_schema.MatchesStartSchema(min_sniff_res, options.file_path);
-			run_full = !file_schema.SchemasMatch(error, min_sniff_res, options.file_path, true) || !matches_start;
+			run_full = !file_schema.SchemasMatch(error, min_sniff_res, options.file_path, true);
 		}
 	}
 	if (run_full) {
@@ -182,8 +211,7 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 		if (!set_columns.IsSet()) {
 			string error;
 			if (!file_schema.SchemasMatch(error, full_sniffer, options.file_path, false)) {
-				if (SniffedNoRecords() && ReadsNoRow(file_schema.GetColumnCount())) {
-					// a file without any record takes the columns of the scan when it gives no row with them either
+				if (HasNoRecords(file_schema)) {
 					return SnifferResult(file_schema.GetTypes(), StringsToIdentifiers(file_schema.GetNames()));
 				}
 				if (!file_options.AnySet() && !options.ignore_errors.GetValue()) {

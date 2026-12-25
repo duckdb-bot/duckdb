@@ -310,6 +310,7 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 			// generate name if field is empty
 			if (EmptyHeader(col_name, best_header_row[col].is_null, options.normalize_names)) {
 				col_name = GenerateColumnName(dialect_options.num_cols, col);
+				best_header_row[col].is_null = true;
 			}
 
 			// normalize names or at least trim whitespace

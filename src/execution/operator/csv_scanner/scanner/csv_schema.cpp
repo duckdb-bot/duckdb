@@ -154,20 +154,6 @@ idx_t CSVSchema::GetRowsRead() const {
 	return rows_read;
 }
 
-void CSVSchema::SetStartSchema(CSVSchema start_schema_p) {
-	start_schema = make_shared_ptr<CSVSchema>(std::move(start_schema_p));
-}
-
-bool CSVSchema::MatchesStartSchema(const AdaptiveSnifferResult &sniffer_result, const string &cur_file_path) const {
-	if (!start_schema) {
-		return true;
-	}
-	// the match can replace the names of the result that it is given
-	auto result = sniffer_result;
-	string error;
-	return start_schema->SchemasMatch(error, result, cur_file_path, true);
-}
-
 bool CSVSchema::SchemasMatch(string &error_message, SnifferResult &sniffer_result, const string &cur_file_path,
                              bool is_minimal_sniffer) const {
 	D_ASSERT(sniffer_result.names.size() == sniffer_result.return_types.size());

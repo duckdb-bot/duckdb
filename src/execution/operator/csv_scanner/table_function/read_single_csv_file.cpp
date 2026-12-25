@@ -281,10 +281,6 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 	}
 	optional_ptr<const ReadSingleCSVFileData> first_file;
 	CSVSchema best_schema;
-	// the schema that the files select by their line counts, see CSVSchema::SetStartSchema
-	CSVSchema start_schema;
-	bool start_counts_lines = false;
-	bool same_selection = true;
 	for (auto &bind_data : input.bind_data) {
 		auto &csv_data = bind_data.get().Cast<ReadSingleCSVFileData>();
 		if (csv_data.csv_schema.Empty()) {
@@ -299,36 +295,24 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 		if (!first_file) {
 			first_file = csv_data;
 		}
-		// the start schema is replaced while its line count is skip plus header, and merges the files that differ
-		if (start_schema.Empty() || !start_counts_lines) {
-			start_schema = schema;
-			start_counts_lines = schema.LineCountDiffers();
-		} else if (schema.LineCountDiffers()) {
-			start_schema.MergeSchemas(schema, first_file->options.null_padding.GetValue());
-		}
-		same_selection = same_selection && schema.LineCountDiffers() == (schema.GetRowsRead() != 0);
-		if (best_schema.Empty() || best_schema.GetRowsRead() == 0) {
+		const bool has_rows = schema.GetRowsRead() != 0;
+		if (best_schema.Empty() || (best_schema.GetRowsRead() == 0 && (has_rows || !best_schema.LineCountDiffers()))) {
+			if (has_rows && !first_file->csv_schema.IsEmptyFile()) {
+				// the options of a file without rows are a guess, those of an empty file are the defaults
+				first_file = csv_data;
+			}
 			// a schema is better than no schema, and any schema beats one without data rows
 			best_schema = schema;
-		} else if (schema.GetRowsRead() != 0) {
+		} else if (has_rows) {
 			best_schema.MergeSchemas(schema, first_file->options.null_padding.GetValue());
 		}
 	}
 	if (!first_file) {
 		return nullptr;
 	}
-	if (best_schema.GetRowsRead() == 0) {
-		// no sampled file has a data row, so the scan takes the columns that the line counts select
-		best_schema = start_schema;
-		same_selection = true;
-	}
 	if (best_schema.Empty()) {
 		throw InvalidInputException("No columns found in CSV files. Provide the columns option or ensure at least one "
 		                            "file contains a header or data row.");
-	}
-	if (!same_selection) {
-		start_schema.ReplaceNullWithVarchar();
-		best_schema.SetStartSchema(std::move(start_schema));
 	}
 	best_schema.ReplaceNullWithVarchar();
 	names = StringsToIdentifiers(best_schema.GetNames());
@@ -336,12 +320,12 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 	VerifyForceNotNull(first_file->options, names);
 
 	auto result = make_uniq<ReadSingleCSVFileData>();
-	// the options that were sniffed on the first file are the starting point for every file of the scan. The
+	// the options that were sniffed on the first file with rows are the starting point for every file of the scan. The
 	// columns are not set on them - they are carried by the CSV schema, which each file is reconciled with
 	result->options = first_file->options;
 	result->options.dialect_options.num_cols = names.size();
-	// the buffer manager of the first file is kept, like the multi-file sniffer does - it tells the scan whether
-	// the files can be read ahead, and the first file does not need to be opened again
+	// the buffer manager of that file is kept, like the multi-file sniffer does - it tells the scan whether
+	// the files can be read ahead, and that file does not need to be opened again
 	result->buffer_manager = first_file->buffer_manager;
 	result->csv_schema = best_schema;
 	result->csv_names = names;

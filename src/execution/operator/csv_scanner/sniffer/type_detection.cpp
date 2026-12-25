@@ -108,14 +108,13 @@ bool CSVSniffer::EmptyOrOnlyHeader() const {
 }
 
 idx_t CSVSniffer::DataRowsSniffed() const {
-	// the first row of the chunk is the header of a file that has one
+	if (lines_sniffed == 0 &&
+	    BaseScanner::SkipCSVRows(buffer_manager, best_candidate->state_machine, options.GetSkipRows()).done) {
+		// the skipped lines use up the file, and the candidate read them instead
+		return 0;
+	}
 	const idx_t header_rows = best_candidate->state_machine->dialect_options.header.GetValue() ? 1 : 0;
 	return best_candidate_rows > header_rows ? best_candidate_rows - header_rows : 0;
-}
-
-bool CSVSniffer::SniffedNoRecords() const {
-	// a record that was removed for an error is a record, read with other columns it can be a row
-	return DataRowsSniffed() == 0 && best_candidate_removed_rows == 0;
 }
 
 bool CSVSniffer::CanYouCastBignum(const char *value_ptr, idx_t value_size) {
@@ -478,8 +477,7 @@ void CSVSniffer::DetectTypes() {
 		auto candidate = candidate_cc->UpgradeToStringValueScanner();
 		SetUserDefinedDateTimeFormat(*candidate->state_machine);
 		// Parse chunk and read csv with info-candidate
-		auto &parse_result = candidate->ParseChunk();
-		auto &data_chunk = parse_result.ToChunk();
+		auto &data_chunk = candidate->ParseChunk().ToChunk();
 		if (candidate->error_handler->AnyErrors() && !candidate->error_handler->HasError(MAXIMUM_LINE_SIZE) &&
 		    !candidate->state_machine->options.ignore_errors.GetValue()) {
 			continue;
@@ -528,7 +526,6 @@ void CSVSniffer::DetectTypes() {
 				best_format_candidates[format_candidate.first] = format_candidate.second.format;
 			}
 			best_candidate_rows = chunk_size;
-			best_candidate_removed_rows = parse_result.removed_rows;
 			if (chunk_size > 0) {
 				single_row_file = chunk_size == 1;
 				for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {

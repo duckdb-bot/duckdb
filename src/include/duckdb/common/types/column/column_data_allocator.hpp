@@ -71,6 +71,10 @@ public:
 	idx_t BlockCount() const {
 		return blocks.size();
 	}
+	//! The size in bytes of a buffer-managed block
+	idx_t BlockSize(uint32_t block_id) const {
+		return blocks[block_id].capacity;
+	}
 	idx_t SizeInBytes() const {
 		idx_t total_size = 0;
 		for (const auto &block : blocks) {

@@ -305,6 +305,8 @@ public:
 	idx_t GetChunkAllocationSize(idx_t chunk_index) const;
 	//! Get the allocation size of selected columns of the chunk
 	idx_t GetChunkAllocationSize(idx_t chunk_index, const vector<column_t> &column_ids) const;
+	//! Get the size of the blocks that a scan of the chunk pins
+	idx_t GetChunkPinnedSize(idx_t chunk_index) const;
 
 	void FetchChunk(idx_t chunk_idx, DataChunk &result);
 	void FetchChunk(idx_t chunk_idx, DataChunk &result, const vector<column_t> &column_ids);

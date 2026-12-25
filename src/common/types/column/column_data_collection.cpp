@@ -2152,6 +2152,10 @@ idx_t ColumnDataChunkCursor::AllocationSize(const vector<column_t> &column_ids) 
 	return collection.GetSegments()[position.segment_index]->GetChunkAllocationSize(position.chunk_index, column_ids);
 }
 
+idx_t ColumnDataChunkCursor::PinnedSize() const {
+	return collection.GetSegments()[position.segment_index]->GetChunkPinnedSize(position.chunk_index);
+}
+
 ColumnDataRowCollection ColumnDataCollection::GetRows() const {
 	return ColumnDataRowCollection(*this);
 }

@@ -128,18 +128,20 @@ vector<unique_ptr<AggregateData>> AggregateData::Repartition(ClientContext &cont
 
 struct AggregateRepartitionWork {
 public:
-	//! Largest input chunk that one task must hold while copying.
+	//! Largest input chunk that one task must hold while copying, with its copy.
 	idx_t MaximumChunkSize() const {
 		idx_t size = 0;
 		if (native) {
 			TupleDataChunkCursor cursor(native->Rows());
 			while (cursor.Next()) {
-				size = MaxValue(size, cursor.HeapSize() + cursor.Count() * native->Rows().GetLayout().GetRowWidth());
+				const auto chunk_size = cursor.HeapSize() + cursor.Count() * native->Rows().GetLayout().GetRowWidth();
+				size = MaxValue(size, 2 * chunk_size);
 			}
 		} else {
 			ColumnDataChunkCursor cursor(*exported);
 			while (cursor.Next()) {
-				size = MaxValue(size, cursor.AllocationSize());
+				// A scan pins whole blocks, and the string heap of the copy grows by doubling.
+				size = MaxValue(size, cursor.PinnedSize() + 2 * cursor.AllocationSize());
 			}
 		}
 		return size;
@@ -168,6 +170,8 @@ static vector<unique_ptr<ColumnDataCollection>> SplitExportedData(ClientContext 
 	AggregatePartitionSelection selection(old_bits, new_bits);
 	while (source.Scan(state, chunk)) {
 		context.FastInterruptCheck();
+		// The scan copied the chunk, so the children are filled without the blocks of the source pinned.
+		state.current_chunk_state.handles.clear();
 		selection.Build(chunk.data[hash_column], chunk.size(), partition_index);
 		for (idx_t child = 0; child < fanout; child++) {
 			const auto count = selection.Count(child);
@@ -308,7 +312,7 @@ void RadixHTGlobalSinkState::Repartition(idx_t target_bits) {
 		const auto task_bytes = [&](idx_t bits) {
 			// Source pins and copied vectors, child row/heap buffers, and private append/selection buffers.
 			const auto fanout = RadixPartitioning::NumberOfPartitions(bits);
-			return 2 * maximum_chunk + (2 + 2 * fanout) * block_alloc_size + (1 + fanout) * vector_state_size;
+			return maximum_chunk + (2 + 2 * fanout) * block_alloc_size + (1 + fanout) * vector_state_size;
 		};
 		const auto desired_workers =
 		    rows < idx_t(8) * STANDARD_VECTOR_SIZE ? 1 : MinValue<idx_t>(work.size(), number_of_threads);

@@ -1,0 +1,49 @@
+# name: test/sql/aggregate/distinct/distinct_order_by_equal_values_native.test
+# description: A DISTINCT aggregate that an aggregate operator deduplicates returns one of the values that compare equal
+# group: [distinct]
+
+statement ok
+CREATE TABLE zeros AS
+SELECT i % 3 AS g, CASE WHEN i % 2 = 0 THEN '0.0'::DOUBLE ELSE '-0.0'::DOUBLE END AS x, i FROM range(12) t(i);
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+SET disabled_optimizers='distinct_aggregate_rewrite';
+
+# two aggregates share a key, which is then computed below the aggregate
+query II
+SELECT len(list(DISTINCT x ORDER BY signbit(x))), len(list(DISTINCT x ORDER BY signbit(x) DESC)) FROM zeros;
+----
+1	1
+
+# the argument is a column that the query below computes with a function that returns another value at every call
+query II
+SELECT len(list(DISTINCT x ORDER BY signbit(x))), count(DISTINCT x)
+FROM (SELECT CASE WHEN nextval('seq') % 2 = 0 THEN '0.0'::DOUBLE ELSE '-0.0'::DOUBLE END AS x FROM range(2)) t;
+----
+1	1
+
+query II
+SELECT len(list(DISTINCT x ORDER BY signbit(x))), len(list(DISTINCT x ORDER BY signbit(x) DESC))
+FROM (SELECT CASE WHEN nextval('seq') % 2 = 0 THEN '0.0'::DOUBLE ELSE '-0.0'::DOUBLE END AS x FROM range(2)) t;
+----
+1	1
+
+statement ok
+SET disabled_optimizers='grouping_sets';
+
+query III
+SELECT g, len(list(DISTINCT x ORDER BY signbit(x))), len(list(DISTINCT x ORDER BY signbit(x) DESC))
+FROM zeros
+GROUP BY ROLLUP (g)
+ORDER BY g;
+----
+0	1	1
+1	1	1
+2	1	1
+NULL	1	1
+
+statement ok
+RESET disabled_optimizers;

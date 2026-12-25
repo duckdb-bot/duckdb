@@ -24,6 +24,7 @@ namespace duckdb {
 class AggregateFunctionCatalogEntry;
 
 class WindowFunctionCatalogEntry;
+class PhysicalOperator;
 struct BoundPragmaInfo;
 
 //! One ORDER BY key of an exported ordered aggregate state: the buffered struct column it sorts on and the modifiers.
@@ -516,9 +517,11 @@ public:
 	                      ErrorData &error, unique_ptr<Expression> filter = nullptr,
 	                      AggregateType aggr_type = AggregateType::NON_DISTINCT);
 
+	//! The operator that computes the input of the aggregate tells which ORDER BY keys are computed from the arguments
 	DUCKDB_API static void BindSortedAggregate(ClientContext &context, BoundAggregateExpression &expr,
 	                                           const vector<unique_ptr<Expression>> &groups,
-	                                           optional_ptr<vector<GroupingSet>> grouping_sets);
+	                                           optional_ptr<vector<GroupingSet>> grouping_sets,
+	                                           optional_ptr<const PhysicalOperator> input = nullptr);
 	DUCKDB_API static void BindSortedAggregate(ClientContext &context, BoundWindowExpression &expr);
 
 	//! Computes the exported buffer layout of an ordered aggregate: the struct of buffered columns (arguments first,

@@ -183,6 +183,9 @@ void WindowNaiveLocalState::Finalize(ExecutionContext &context, WindowAggregator
 			order.expression = make_uniq<BoundReferenceExpression>(type, orders.size());
 			orders.emplace_back(std::move(order));
 		}
+		//	Rows that tie on these keys keep the order of the frame, which the row numbers hold
+		orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+		                    make_uniq<BoundReferenceExpression>(input_types.back(), input_types.size() - 1));
 
 		//	We only want the row numbers
 		vector<idx_t> projection_map(1, input_types.size() - 1);
@@ -344,9 +347,10 @@ void WindowNaiveLocalState::Evaluate(ExecutionContext &context, const WindowAggr
 			OperatorSourceInput source {*global_source, *local_source, interrupt};
 			orderby_scan.Reset();
 			for (; SourceResultType::FINISHED != sort->GetData(context, orderby_scan, source); orderby_scan.Reset()) {
-				orderby_row = FlatVector::GetDataMutable<idx_t>(orderby_scan.data[0]);
+				//	The row numbers are a sort key, which the sort decodes into a vector of any kind
+				const auto sorted_rows = orderby_scan.data[0].Values<idx_t>();
 				for (idx_t i = 0; i < orderby_scan.size(); ++i) {
-					const auto f = orderby_row[i];
+					const auto f = sorted_rows[i].GetValueUnsafe();
 					//	Seek to the current position
 					if (!cursor->RowIsVisible(f)) {
 						//	We need to flush when we cross a chunk boundary

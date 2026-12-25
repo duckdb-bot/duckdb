@@ -761,6 +761,40 @@ void FunctionBinder::BindSortedAggregate(ClientContext &context, BoundWindowExpr
 		// not a sorted aggregate: return
 		return;
 	}
+	// Rows that tie on the keys of the aggregate keep the order of the window. Their order cannot show when every
+	// argument is one of the keys and its equal values are identical, as the rows that tie are then the same.
+	bool ties_are_identical = true;
+	for (auto &child : expr.GetChildren()) {
+		if (child->IsFoldable()) {
+			continue;
+		}
+		bool is_key = false;
+		for (auto &arg_order : expr.ArgOrders()) {
+			if (arg_order.expression->Equals(*child)) {
+				is_key = true;
+				break;
+			}
+		}
+		if (!is_key || !child->GetReturnType().EqualValuesAreIdentical()) {
+			ties_are_identical = false;
+			break;
+		}
+	}
+	for (auto &order : expr.OrderBy()) {
+		if (ties_are_identical) {
+			break;
+		}
+		bool is_argument_key = false;
+		for (auto &arg_order : expr.ArgOrders()) {
+			if (arg_order.expression->Equals(*order.expression)) {
+				is_argument_key = true;
+				break;
+			}
+		}
+		if (!is_argument_key) {
+			expr.ArgOrdersMutable().emplace_back(order.type, order.null_order, order.expression->Copy());
+		}
+	}
 	// Remove unnecessary ORDER BY clauses and return if nothing remains
 	if (Settings::Get<EnableOptimizerSetting>(context)) {
 		if (BoundOrderModifier::Simplify(expr.ArgOrdersMutable(), expr.PartitionsMutable(), nullptr)) {

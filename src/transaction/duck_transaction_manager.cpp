@@ -418,10 +418,34 @@ void DuckTransactionManager::CleanupTransactions() {
 	ReuseFreedBlocks(lowest_start);
 }
 
+ErrorData DuckTransactionManager::PrepareCommit(ClientContext &context, Transaction &transaction_p,
+                                                shared_ptr<PreparedCommit> &prepared_p) {
+	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	// The temp catalog commits beside a database, and has no log that would have to be written first
+	if (!db.IsTemporary() || !transaction.ChangesMade()) {
+		return ErrorData();
+	}
+	Executor::TaskScope no_query_task(nullptr);
+	auto prepared = make_shared_ptr<DuckPreparedCommit>();
+	prepared->undo_properties = transaction.GetUndoProperties();
+	prepared->commit_lock = db.GetStorageManager().GetCommitLock();
+	transaction.SetPreparedCommit(prepared);
+	prepared_p = prepared;
+	auto error = db.InvalidationError("commit");
+	if (error.HasError()) {
+		return error;
+	}
+	// a key that is checked at commit or that another transaction has taken fails here
+	unique_ptr<StorageCommitState> commit_state;
+	return transaction.AppendLocalStorage(context, db, commit_state);
+}
+
 ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Transaction &transaction_p) {
 	// The commit is no work of the query that issued it, so its task executors stay off that query's driver
 	Executor::TaskScope no_query_task(nullptr);
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	// the local storage of a prepared commit is appended already, under the commit lock that it holds
+	auto prepared = transaction.TakePreparedCommit();
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
 	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db);
 	unique_lock<mutex> t_lock(transaction_lock);
@@ -436,10 +460,13 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 
 	// check if we can checkpoint
 	StorageLockKey lock;
-	auto undo_properties = transaction.GetUndoProperties();
+	auto undo_properties = prepared ? prepared->undo_properties : transaction.GetUndoProperties();
 	auto checkpoint_decision = CanCheckpoint(transaction, lock, undo_properties);
 	// orders this commit's append and commit or revert against checkpoints; read-only transactions commit without it
 	unique_lock<mutex> held_commit_lock;
+	if (prepared) {
+		held_commit_lock = std::move(prepared->commit_lock);
+	}
 	unique_ptr<StorageCommitState> commit_state;
 	optional_ptr<WriteAheadLog> commit_wal;
 	bool skip_wal_write_due_to_checkpoint = false;
@@ -466,12 +493,14 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		// the appended rows stay invisible until the commit below
 		// note: if we are checkpointing, we have already made certain decisions (e.g. the CheckpointType)
 		t_lock.unlock();
-		// grab the commit lock and hold it until the entire commit is finished
-		held_commit_lock = db.GetStorageManager().GetCommitLock();
+		if (!held_commit_lock.owns_lock()) {
+			// grab the commit lock and hold it until the entire commit is finished
+			held_commit_lock = db.GetStorageManager().GetCommitLock();
+		}
 		// a commit that failed while we waited for the commit lock may have invalidated the database
 		error = db.InvalidationError("commit");
 
-		if (!error.HasError()) {
+		if (!error.HasError() && !prepared) {
 			error = transaction.AppendLocalStorage(context, db, commit_state);
 			if (!error.HasError() && should_write_to_wal && !skip_wal_write_due_to_checkpoint) {
 				// Commit the changes to the WAL.
@@ -672,9 +701,19 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &t
 
 	DUCKDB_LOG(db.GetDatabase(), TransactionLogType, db, "Rollback", transaction.GetTransactionId());
 
+	// a prepared commit appended the local storage, and its commit lock orders the revert against other commits
+	unique_lock<mutex> prepared_commit_lock;
+	auto prepared = transaction.TakePreparedCommit();
+	if (prepared) {
+		prepared_commit_lock = std::move(prepared->commit_lock);
+	}
+
 	// Roll back outside transaction_lock so concurrent transactions are not stalled; writers touching unreverted
 	// rows or catalog entries may still see normal optimistic write-write conflicts until rollback finishes.
 	ErrorData error = transaction.Rollback();
+	if (prepared_commit_lock.owns_lock()) {
+		prepared_commit_lock.unlock();
+	}
 
 	{
 		// Remove the transaction from the list of active transactions and gather cleanup information.

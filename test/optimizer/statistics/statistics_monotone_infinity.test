@@ -217,3 +217,47 @@ SELECT count(date_diff('day', '2000-01-01 00:00:00+00'::TIMESTAMPTZ_NS, c)),
 FROM timestamps_tz_ns
 ----
 2	2
+
+# time_bucket keeps -infinity, which lies above the smallest finite value and below its bucket
+query IIII
+SELECT (SELECT count(*) FROM timestamps_tz_ns WHERE time_bucket(INTERVAL '1 second', c) = TIMESTAMPTZ '-infinity'),
+       (SELECT count(*) FROM timestamps_tz_ns
+        WHERE time_bucket(INTERVAL '1 second', c, INTERVAL '1 minute') = TIMESTAMPTZ '-infinity'),
+       (SELECT count(*) FROM timestamps_tz_ns
+        WHERE time_bucket(INTERVAL '1 second', c, TIMESTAMPTZ '2000-01-01 00:00:00+00') = TIMESTAMPTZ '-infinity'),
+       (SELECT count(*) FROM timestamps_tz_ns
+        WHERE time_bucket(INTERVAL '1 second', c, 'Europe/Berlin') = TIMESTAMPTZ '-infinity')
+----
+1	1	1	1
+
+query II
+SELECT (SELECT count(*) FROM timestamps_tz_ns WHERE time_bucket(INTERVAL '1 month', c) = TIMESTAMPTZ '-infinity'),
+       (SELECT count(*) FROM timestamps_tz_ns
+        WHERE time_bucket(INTERVAL '1 second', c) < TIMESTAMPTZ '1000-01-01 00:00:00+00')
+----
+1	1
+
+# the smallest finite value alone, whose statistics end at -infinity
+statement ok
+CREATE TABLE smallest_tz_ns(c TIMESTAMPTZ_NS);
+
+statement ok
+INSERT INTO smallest_tz_ns VALUES ('1677-09-21 00:12:43.145224192+00');
+
+query II
+SELECT time_bucket(INTERVAL '1 second', c), time_bucket(INTERVAL '1 second', c) = TIMESTAMPTZ '-infinity'
+FROM smallest_tz_ns
+----
+1677-09-21 00:12:43+00	false
+
+# a range that cannot hold -infinity keeps its bounds
+statement ok
+CREATE TABLE recent_tz_ns(c TIMESTAMPTZ_NS);
+
+statement ok
+INSERT INTO recent_tz_ns VALUES ('1970-01-01 00:00:00+00'), ('2000-01-01 00:00:00+00');
+
+query I
+SELECT stats(time_bucket(INTERVAL '1 hour', c)) FROM recent_tz_ns LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': '2000-01-01 00:00:00+00', 'min': '1970-01-01 00:00:00+00'}

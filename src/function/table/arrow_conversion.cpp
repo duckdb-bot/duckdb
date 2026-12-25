@@ -458,6 +458,37 @@ static void DirectConversion(Vector &vector, ArrowArray &array, idx_t chunk_offs
 	SetVectorData(vector, data_ptr, size);
 }
 
+//! The days of an Arrow date64 value, which counts milliseconds
+static date_t DateFromMilliseconds(int64_t milliseconds) {
+	int32_t days;
+	if (!TryCast::Operation(milliseconds / (Interval::MICROS_PER_DAY / Interval::MICROS_PER_MSEC), days)) {
+		throw ConversionException("Invalid DATE value %d in Arrow array - the day of a date64 value is out of range",
+		                          milliseconds);
+	}
+	return date_t(days);
+}
+
+static void DateMillisecondsConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset, int64_t nested_offset,
+                                       int64_t parent_offset, idx_t size) {
+	auto tgt_writer = FlatVector::Writer<date_t>(vector, size);
+	auto &validity_mask = FlatVector::ValidityMutable(vector);
+	ArrowAlignedBufferData<int64_t> src_ptr(
+	    array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset), size);
+	if (validity_mask.CannotHaveNull()) {
+		for (idx_t row = 0; row < size; row++) {
+			tgt_writer.WriteValue(DateFromMilliseconds(src_ptr[row]));
+		}
+	} else {
+		for (idx_t row = 0; row < size; row++) {
+			if (!validity_mask.RowIsValid(row)) {
+				tgt_writer.WriteNull();
+				continue;
+			}
+			tgt_writer.WriteValue(DateFromMilliseconds(src_ptr[row]));
+		}
+	}
+}
+
 template <class T>
 static void TimeConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset, int64_t nested_offset,
                            int64_t parent_offset, idx_t size, int64_t conversion) {
@@ -1068,15 +1099,8 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &ar
 			break;
 		}
 		case ArrowDateTimeType::MILLISECONDS: {
-			//! convert date from nanoseconds to days
-			ArrowAlignedBufferData<uint64_t> src_ptr(
-			    array, 1, GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset),
-			    size);
-			auto tgt_ptr = FlatVector::GetDataMutable<date_t>(vector);
-			for (idx_t row = 0; row < size; row++) {
-				tgt_ptr[row] = date_t(UnsafeNumericCast<int32_t>(static_cast<int64_t>(src_ptr[row]) /
-				                                                 static_cast<int64_t>(1000 * 60 * 60 * 24)));
-			}
+			DateMillisecondsConversion(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
+			                           size);
 			break;
 		}
 		default:

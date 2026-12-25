@@ -74,7 +74,7 @@ public:
 	template <typename... ARGS>
 	void WriteLog(const char *log_type, LogLevel log_level, const char *format_string, const ARGS &...params) {
 		auto formatted_string = StringUtil::Format(format_string, params...);
-		WriteLog(log_type, log_level, formatted_string.c_str());
+		WriteLog(log_type, log_level, formatted_string);
 	}
 
 	DUCKDB_API virtual void Flush() = 0;
@@ -104,7 +104,7 @@ public:
 	DUCKDB_API virtual const LogConfig &GetConfig() const = 0;
 
 protected:
-	virtual void WriteLogInternal(const char *log_type, LogLevel log_level, const char *message) = 0;
+	virtual void WriteLogInternal(const char *log_type, LogLevel log_level, const string &message) = 0;
 
 protected:
 	LogManager &manager;
@@ -117,7 +117,7 @@ public:
 
 	// Main Logger API
 	bool ShouldLog(const char *log_type, LogLevel log_level) override;
-	void WriteLogInternal(const char *log_type, LogLevel log_level, const char *message) override;
+	void WriteLogInternal(const char *log_type, LogLevel log_level, const string &message) override;
 
 	void Flush() override;
 	bool IsThreadSafe() override {
@@ -141,7 +141,7 @@ public:
 
 	// Main Logger API
 	bool ShouldLog(const char *log_type, LogLevel log_level) override;
-	void WriteLogInternal(const char *log_type, LogLevel log_level, const char *message) override;
+	void WriteLogInternal(const char *log_type, LogLevel log_level, const string &message) override;
 	void Flush() override;
 
 	bool IsThreadSafe() override {
@@ -164,7 +164,7 @@ public:
 
 	// Main Logger API
 	bool ShouldLog(const char *log_type, LogLevel log_level) override;
-	void WriteLogInternal(const char *log_type, LogLevel log_level, const char *message) override;
+	void WriteLogInternal(const char *log_type, LogLevel log_level, const string &message) override;
 
 	void Flush() override;
 	bool IsThreadSafe() override {
@@ -197,7 +197,7 @@ public:
 	bool ShouldLog(const char *log_type, LogLevel log_level) override {
 		return false;
 	}
-	void WriteLogInternal(const char *log_type, LogLevel log_level, const char *message) override {};
+	void WriteLogInternal(const char *log_type, LogLevel log_level, const string &message) override {};
 	void Flush() override {
 	}
 	bool IsThreadSafe() override {

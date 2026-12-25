@@ -36,6 +36,13 @@ TEST_CASE("V2 logging: instance and connection entries carry their scope", "[cap
 	REQUIRE(CountLogs(fx.conn,
 	                  "message = 'v2 connection log' AND scope = 'CONNECTION' AND connection_id IS NOT NULL") == 1);
 
+	// A zero byte does not end the message.
+	std::string_view zero_byte_message("v2 zero\0byte", 12);
+	REQUIRE(duckdb_v2_instance_log(fx.instance, DUCKDB_V2_LOG_LEVEL_INFO, type.data(), type.size(),
+	                               zero_byte_message.data(), zero_byte_message.size(),
+	                               nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(CountLogs(fx.conn, "message = 'v2 zero' || chr(0) || 'byte'") == 1);
+
 	// Below the threshold is dropped without error.
 	std::string_view trace_message = "v2 trace log";
 	REQUIRE(duckdb_v2_connection_log(fx.conn, DUCKDB_V2_LOG_LEVEL_TRACE, type.data(), type.size(), trace_message.data(),

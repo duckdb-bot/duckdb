@@ -292,6 +292,19 @@ TEST_CASE("Test pluggable log sink", "[logging][.]") {
 	REQUIRE(my_log_sink->log_store.find("HELLO, BRO") != my_log_sink->log_store.end());
 }
 
+TEST_CASE("Test logging messages with a zero byte", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging('QueryLog')"));
+
+	const string query("SELECT 'before\0after'", 21);
+	REQUIRE_NO_FAIL(con.Query(query));
+	// the same message from a format string
+	Logger::Get(*db.instance).WriteLog(QueryLogType::NAME, QueryLogType::LEVEL, "%s", query);
+	auto result = con.Query("SELECT scope FROM duckdb_logs WHERE message = $1 ORDER BY scope", Value(query));
+	REQUIRE(CHECK_COLUMN(result, 0, {"CONNECTION", "DATABASE"}));
+}
+
 TEST_CASE("Test log sink registration names", "[logging]") {
 	DuckDB db(nullptr);
 	Connection con(db);

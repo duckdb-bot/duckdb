@@ -153,8 +153,8 @@ RegisteredLoggingContext LogManager::RegisterLoggingContextInternal(const Loggin
 	return {context_id, context};
 }
 
-void LogManager::WriteLogEntry(timestamp_t timestamp, const char *log_type, LogLevel log_level, const char *log_message,
-                               const RegisteredLoggingContext &context) {
+void LogManager::WriteLogEntry(timestamp_t timestamp, const char *log_type, LogLevel log_level,
+                               const string &log_message, const RegisteredLoggingContext &context) {
 	if (log_level == LogLevel::LOG_WARNING && Settings::Get<WarningsAsErrorsSetting>(db_instance)) {
 		throw InvalidInputException(log_message);
 	} else {

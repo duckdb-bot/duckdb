@@ -16,6 +16,7 @@
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
 #include "duckdb/common/operator/string_cast.hpp"
+#include "duckdb/execution/operator/csv_scanner/scanner_boundary.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/common/printer.hpp"
 
@@ -164,7 +165,9 @@ void CSVLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map
 		auto key = StringUtil::Lower(it.first);
 		if (key == "delim") {
 			changed_writer_settings = true;
-			reader_options->dialect_options.state_machine_options.delimiter = CSVOption<string>(it.second.ToString());
+			// A tab can be written as \t, like in the CSV functions
+			auto delimiter = StringUtil::Replace(it.second.ToString(), "\\t", "\t");
+			reader_options->dialect_options.state_machine_options.delimiter = CSVOption<string>(delimiter, true);
 			to_remove.push_back(it.first);
 		}
 	}
@@ -206,6 +209,9 @@ void CSVLogSink::ResetCastChunk() {
 }
 
 void CSVLogSink::SetWriterConfigs(CSVWriter &writer, vector<Identifier> column_names) {
+	// The values that need quotes depend on the delimiter, which can have changed
+	writer_options->requires_quotes = CSVWriterOptions(*reader_options).requires_quotes;
+
 	writer.options = *reader_options;
 	writer.writer_options = *writer_options;
 
@@ -489,8 +495,20 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 unique_ptr<TableRef> FileLogSink::BindReplaceInternal(ClientContext &context, TableFunctionBindInput &input,
                                                       const string &path, const string &select_clause,
                                                       const string &csv_columns) {
+	auto &options = GetCSVReaderOptions();
+	// The format of the CSV writer, which quotes an empty string but not a NULL
+	string csv_options =
+	    StringUtil::Format("columns={%s}, quote='\"', escape='\"', allow_quoted_nulls=false", csv_columns);
+	auto &delimiter = options.dialect_options.state_machine_options.delimiter;
+	if (delimiter.IsSetByUser()) {
+		// Only the usual delimiters are detected
+		csv_options += StringUtil::Format(", delim=%s", SQLString(delimiter.GetValue()));
+	}
+	// Without larger buffers a line can be as long as the part of a buffer that one thread reads
+	csv_options += StringUtil::Format(", max_line_size=%d, buffer_size=%d", CSVIterator::BytesPerThread(options),
+	                                  options.buffer_size_option.GetValue());
 	string sub_query_string =
-	    StringUtil::Format("%s FROM read_csv_auto(%s, columns={%s})", select_clause, SQLString(path), csv_columns);
+	    StringUtil::Format("%s FROM read_csv_auto(%s, %s)", select_clause, SQLString(path), csv_options);
 
 	Parser parser(context);
 	parser.ParseQuery(sub_query_string);

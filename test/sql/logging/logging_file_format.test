@@ -1,0 +1,86 @@
+# name: test/sql/logging/logging_file_format.test
+# description: A file log returns the entries as they were logged, with every delimiter
+# group: [logging]
+
+require noforcestorage
+
+foreach path directory single_file.csv
+
+foreach name,delim semicolon,; pipe,| tab,\t caret,^ hash,# two_pipes,||
+
+statement ok
+CALL enable_logging('', storage='file', storage_config={'path': '{TEST_DIR}/{name}_{path}', 'delim': '{delim}'})
+
+statement ok
+SELECT write_log('plain', scope := 'database')
+
+statement ok
+SELECT write_log(replace('x{delim}y', '\t', chr(9)), scope := 'database')
+
+statement ok
+SELECT write_log('a, "b"', scope := 'database')
+
+query II
+SELECT replace(replace(message, chr(9), '\t'), '{delim}', ' delimiter '), scope FROM duckdb_logs ORDER BY timestamp
+----
+plain	DATABASE
+x delimiter y	DATABASE
+a, "b"	DATABASE
+
+endloop
+
+endloop
+
+# without a delimiter in the options the one of an existing file is detected
+restart
+
+statement ok
+CALL enable_logging('', storage='file', storage_config={'path': '{TEST_DIR}/semicolon_directory'})
+
+query I
+SELECT message FROM duckdb_logs ORDER BY timestamp
+----
+plain
+x;y
+a, "b"
+
+# an entry with quotes behind the part of the file that is sampled
+foreach path,type long_log,'' long_http_log,'HTTP'
+
+statement ok
+CALL enable_logging({type}, storage='file', storage_config={'path': '{TEST_DIR}/{path}', 'buffer_size': 30000})
+
+statement ok
+SELECT write_log('plain', log_type := {type}, scope := 'database') FROM range(21000)
+
+statement ok
+SELECT write_log('"b"', log_type := {type}, scope := 'database')
+
+query II
+SELECT message, count(*) FROM duckdb_logs GROUP BY message ORDER BY ALL
+----
+"b"	1
+plain	21000
+
+endloop
+
+# an empty type and an empty message are not NULL
+statement ok
+CALL enable_logging('', storage='file', storage_config={'path': '{TEST_DIR}/empty_message'})
+
+statement ok
+SELECT write_log('', scope := 'database')
+
+query III
+SELECT type = '', message = '', connection_id IS NULL FROM duckdb_logs
+----
+true	true	true
+
+# an entry can be longer than the lines that read_csv accepts by default
+statement ok
+SELECT write_log(repeat('x', 3_000_000), scope := 'database')
+
+query II
+SELECT count(*), max(length(message)) FROM duckdb_logs
+----
+2	3000000

@@ -1,0 +1,188 @@
+# name: test/sql/pivot/pivot_text_of_values.test
+# description: The rows of a pivot value are the rows with its text at any pivot_filter_threshold
+# group: [pivot]
+
+statement ok
+CREATE TABLE repeated AS SELECT * FROM (VALUES
+	(union_value(n := 1)::UNION(n INTEGER, s VARCHAR), 'a', 2),
+	(union_value(s := '1')::UNION(n INTEGER, s VARCHAR), 'a', 7),
+	(union_value(n := 2)::UNION(n INTEGER, s VARCHAR), 'a', 100),
+	(union_value(s := '1')::UNION(n INTEGER, s VARCHAR), 'b', 30)
+) r(k, g, x);
+
+# a temporary table, a VARIANT column cannot be stored at every storage version
+statement ok
+CREATE TEMPORARY TABLE variants AS SELECT * FROM (VALUES
+	(1::VARIANT, 'a', 2),
+	('1'::VARIANT, 'a', 7),
+	(2::VARIANT, 'a', 100),
+	('1'::VARIANT, 'b', 30)
+) r(k, g, x);
+
+statement ok
+CREATE TABLE intervals AS SELECT * FROM (VALUES (INTERVAL '1 month', 2), (INTERVAL '30 days', 7)) r(k, x);
+
+statement ok
+CREATE TABLE zeros AS SELECT * FROM (VALUES (0.0::DOUBLE, 0.0::FLOAT, 2), (-0.0::DOUBLE, -0.0::FLOAT, 7)) r(d, f, x);
+
+# two empty points whose coordinates are different NaN values
+statement ok
+CREATE TEMPORARY TABLE points AS SELECT * FROM (VALUES
+	(from_hex('0101000000000000000000F87F000000000000F87F')::GEOMETRY, 2),
+	(from_hex('0101000000010000000000F87F010000000000F87F')::GEOMETRY, 7)
+) r(k, x);
+
+statement ok
+CREATE MACRO one_key() AS TABLE SELECT 1 AS k;
+
+# with a filter for each value, and with one group for each value
+foreach threshold 20 0
+
+statement ok
+SET pivot_filter_threshold = {threshold};
+
+query IIIII
+SELECT * FROM repeated PIVOT (sum(x) AS total, count(*) AS n FOR k IN ('1' AS one, '2' AS two)) ORDER BY g;
+----
+a	9	2	100	1
+b	30	1	NULL	0
+
+query IIIII
+SELECT * FROM variants PIVOT (sum(x) AS total, count(*) AS n FOR k IN ('1' AS one, '2' AS two)) ORDER BY g;
+----
+a	9	2	100	1
+b	30	1	NULL	0
+
+# aggregates that cannot be put together from the aggregates of the two values
+query IRT
+SELECT *
+FROM repeated PIVOT (avg(x) AS average, string_agg(x::VARCHAR, ',' ORDER BY x) AS list FOR k IN ('1' AS one))
+ORDER BY g;
+----
+a	4.5	2,7
+b	30.0	30
+
+# a list of such values, two pivot columns, and a pivot column with another name
+query III
+SELECT * FROM (SELECT [k] AS k, g, x FROM repeated) PIVOT (sum(x) AS total, count(*) AS n FOR k IN ('[1]' AS one))
+ORDER BY g;
+----
+a	9	2
+b	30	1
+
+query II
+SELECT * FROM repeated PIVOT (sum(x) AS total FOR (k, g) IN (('1', 'a') AS one_a, ('1', 'b') AS one_b));
+----
+9	30
+
+query II
+SELECT * FROM (SELECT k AS kk, g, x FROM repeated) PIVOT (sum(x) AS total FOR kk IN ('1' AS one)) ORDER BY g;
+----
+a	9
+b	30
+
+# the pivot statement finds the values itself
+query III
+PIVOT repeated ON k USING sum(x) GROUP BY g ORDER BY g;
+----
+a	9	100
+b	30	NULL
+
+# a NULL is a pivot value of its own
+query II
+SELECT *
+FROM (SELECT k, x FROM repeated UNION ALL SELECT NULL, 5) PIVOT (sum(x) AS total FOR k IN (NULL AS none, '1' AS one));
+----
+5	39
+
+query II
+SELECT * FROM points PIVOT (sum(x) AS total, count(*) AS n FOR k IN ('POINT EMPTY' AS empty));
+----
+9	2
+
+query II
+SELECT *
+FROM (SELECT k::GEOGRAPHY AS k, x FROM points) PIVOT (sum(x) AS total, count(*) AS n FOR k IN ('POINT EMPTY' AS empty));
+----
+9	2
+
+# a star in the pivot expression is left to the select list, here over a table macro, whose name changes with each bind
+query I
+SELECT * FROM one_key() PIVOT (count(k) FOR COLUMNS('k') IN ('1' AS hit));
+----
+1
+
+# and a star that names several columns, behind and in front of a plain pivot expression
+query II
+SELECT *
+FROM (SELECT 1 AS k, 1 AS x FROM range(2)) PIVOT (sum(x), count(k) FOR (COLUMNS('k|x'), k + 0) IN (('1', '1') AS hit));
+----
+2	2
+
+query I
+SELECT * FROM (SELECT 1 AS j, 1 AS k) PIVOT (count(j) FOR (k, COLUMNS('j|k')) IN (('1', '1') AS hit));
+----
+1
+
+# an expression has the rule of its type
+query II
+SELECT * FROM repeated PIVOT (sum(x) AS total FOR (k::VARIANT) IN ('1' AS one)) ORDER BY g;
+----
+a	9
+b	30
+
+query III
+SELECT * FROM (SELECT g, x FROM repeated) PIVOT (sum(x) AS total FOR (x % 2) IN ('0' AS even, '1' AS odd)) ORDER BY g;
+----
+a	102	7
+b	30	NULL
+
+# values that are equal and have different texts are two pivot values
+query IIII
+SELECT * FROM intervals PIVOT (sum(x) AS total, count(*) AS n FOR k IN ('1 month' AS month, '30 days' AS days));
+----
+2	1	7	1
+
+query IIII
+SELECT *
+FROM (SELECT d, x FROM zeros) PIVOT (sum(x) AS total, count(*) AS n FOR d IN ('0.0' AS positive, '-0.0' AS negative));
+----
+2	1	7	1
+
+query IIII
+SELECT *
+FROM (SELECT f, x FROM zeros) PIVOT (sum(x) AS total, count(*) AS n FOR f IN ('0.0' AS positive, '-0.0' AS negative));
+----
+2	1	7	1
+
+query II
+SELECT *
+FROM (SELECT {'i': k} AS k, x FROM intervals)
+PIVOT (sum(x) AS total FOR k IN ('{''i'': 1 month}' AS month, '{''i'': 30 days}' AS days));
+----
+2	7
+
+query II
+SELECT "1 month", "30 days" FROM (PIVOT intervals ON k USING sum(x));
+----
+2	7
+
+query II
+SELECT "0.0", "-0.0" FROM (PIVOT (SELECT d, x FROM zeros) ON d USING sum(x));
+----
+2	7
+
+endloop
+
+# more values than the default threshold
+statement ok
+RESET pivot_filter_threshold;
+
+query II
+SELECT one_total, one_n
+FROM repeated PIVOT (sum(x) AS total, count(*) AS n FOR k IN ('1' AS one, 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8',
+	'v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16', 'v17', 'v18', 'v19', 'v20', 'v21'))
+ORDER BY g;
+----
+9	2
+30	1

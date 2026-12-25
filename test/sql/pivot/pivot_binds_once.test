@@ -1,0 +1,56 @@
+# name: test/sql/pivot/pivot_binds_once.test
+# description: A PIVOT binds its pivot expression once, also when it groups by the pivot values
+# group: [pivot]
+
+statement ok
+SET pivot_filter_threshold = 0;
+
+# what the binding of a subquery in the pivot expression does happens once
+statement ok
+CREATE SEQUENCE bound_once;
+
+query II
+SELECT *
+FROM (VALUES (42)) r(x)
+PIVOT (sum(x) FOR (SELECT count(*) FROM range(nextval('bound_once'))) IN ('1' AS first, '2' AS second));
+----
+42	NULL
+
+query I
+SELECT currval('bound_once');
+----
+1
+
+# and a prepared statement with a parameter in it is not bound again when it runs
+statement ok
+CREATE SEQUENCE prepared_once;
+
+statement ok
+BEGIN;
+
+statement ok
+PREPARE pivot_parameter AS
+SELECT * FROM range(nextval('prepared_once')) r(x) PIVOT (sum(x) FOR ($1::INTEGER) IN ('1' AS hit));
+
+query I
+EXECUTE pivot_parameter(1);
+----
+1
+
+query I
+SELECT currval('prepared_once');
+----
+2
+
+query I
+EXECUTE pivot_parameter(1);
+----
+1
+
+query I
+SELECT currval('prepared_once');
+----
+2
+
+statement ok
+COMMIT;

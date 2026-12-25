@@ -25,6 +25,7 @@
 #include "duckdb/parser/statement/merge_into_statement.hpp"
 #include "duckdb/parser/statement/prepare_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/planner/expression_binder/match_recognize_binder.hpp"
 
 namespace duckdb {
 
@@ -40,10 +41,10 @@ struct PreparedStatementVerification {
 
 //! The offset of a MATCH_RECOGNIZE navigation (FIRST, LAST, PREV or NEXT), which must stay a constant
 static optional_ptr<unique_ptr<ParsedExpression>> MatchRecognizeNavigationOffset(FunctionExpression &function) {
-	if (function.GetArguments().size() != 2 || function.GetQualifiedName().Path().size() > 1) {
+	if (function.GetArguments().size() != 2) {
 		return nullptr;
 	}
-	auto name = StringUtil::Upper(function.FunctionName().GetIdentifierName());
+	auto name = MatchRecognizeBuiltinName(function);
 	if (name != "FIRST" && name != "LAST" && name != "PREV" && name != "NEXT") {
 		return nullptr;
 	}

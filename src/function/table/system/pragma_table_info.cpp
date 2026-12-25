@@ -1,10 +1,8 @@
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 
-#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
-#include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
@@ -169,17 +167,8 @@ static unique_ptr<FunctionData> PragmaTableInfoBind(ClientContext &context, Tabl
 		PragmaShowHelper::GetSchema(return_types, names);
 	}
 
-	QualifiedName qname;
-	string error;
-	if (!QualifiedName::TryParse(input.inputs[0].GetValue<string>(), qname, error)) {
-		throw ParserException(error);
-	}
-
 	// look up the table name in the catalog
-	CatalogEntryRetriever retriever(context);
-	qname = Binder::BindTableName(retriever, qname);
-	auto &entry = Catalog::GetEntry(context, CatalogType::TABLE_ENTRY, qname);
-	Binder::RegisterEntryRead(input.binder, context, entry);
+	auto &entry = Binder::BindTableOrViewParameter(context, input);
 	if (entry.type != CatalogType::TABLE_ENTRY || !entry.Cast<TableCatalogEntry>().IsDuckTable()) {
 		// views are rebound during execution, and non-native tables are not fixed by the catalog snapshot
 		input.table_function.stability = FunctionStability::VOLATILE;

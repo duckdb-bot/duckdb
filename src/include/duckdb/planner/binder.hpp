@@ -97,6 +97,7 @@ struct CopyInfo;
 struct CopyOption;
 struct BoundSetOpChild;
 struct BoundCTEData;
+struct TableFunctionBindInput;
 enum class CopyToType : uint8_t;
 template <class T, class INDEX_TYPE>
 class IndexVector;
@@ -356,6 +357,11 @@ public:
 	//! Register a read of the catalog owning the entry - required when bind data holds a reference to the entry,
 	//! so that cached prepared statement plans are invalidated when the catalog changes
 	static void RegisterEntryRead(optional_ptr<Binder> binder, ClientContext &context, CatalogEntry &entry);
+	//! Look up the table or view that the first parameter of a table function names. In a view, the names are looked up
+	//! as in its FROM clause. The parameter is replaced by the full name of the entry.
+	static CatalogEntry &BindTableOrViewParameter(ClientContext &context, TableFunctionBindInput &input);
+	//! Look up the first parameter of a table function that accepts tables but no views
+	static TableCatalogEntry &BindTableParameter(ClientContext &context, TableFunctionBindInput &input);
 	QualifiedName BindTableName(const QualifiedName &name);
 	//! Resolve the (possibly nested) name of a CREATE SCHEMA statement into a canonical [catalog, parents..., schema]
 	void BindCreateSchema(CreateSchemaInfo &info);

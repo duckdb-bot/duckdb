@@ -2,6 +2,7 @@
 #include "duckdb_cpp.hpp"
 #include "duckdb_v2.h"
 #include "test_cpp_api.hpp"
+#include "test_helpers.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -407,7 +408,7 @@ TEST_CASE("Stable C++API: table function virtual columns", "[cpp_api]") {
 	auto conn = db.Connect();
 	auto &factory = conn.GetFactory();
 
-	const auto directory = std::filesystem::temp_directory_path() / "cpp_api_virtual_columns";
+	const auto directory = std::filesystem::path(duckdb::LocalTestDirectoryPath()) / "cpp_api_virtual_columns";
 	std::filesystem::create_directories(directory);
 	const auto first = (directory / "a.lines").string();
 	const auto second = (directory / "b.lines").string();
@@ -457,7 +458,7 @@ TEST_CASE("Stable C++API: a multi-file function opens local files with what the 
 	auto conn = db.Connect();
 	auto &factory = conn.GetFactory();
 
-	const auto directory = std::filesystem::temp_directory_path() / "cpp_api_multi_file_set_values";
+	const auto directory = std::filesystem::path(duckdb::LocalTestDirectoryPath()) / "cpp_api_multi_file_set_values";
 	std::filesystem::create_directories(directory);
 	// Binary, so that Windows writes no CRLF: the file system hands over the bytes as they are.
 	std::ofstream((directory / "a.lines").string(), std::ios::binary) << "x is a long line\ny is a long line\n";
@@ -533,7 +534,7 @@ TEST_CASE("Stable C++API: filter pushdown sees the index of a virtual column", "
 	auto conn = db.Connect();
 	auto &factory = conn.GetFactory();
 
-	const auto directory = std::filesystem::temp_directory_path() / "cpp_api_virtual_column_filters";
+	const auto directory = std::filesystem::path(duckdb::LocalTestDirectoryPath()) / "cpp_api_virtual_column_filters";
 	std::filesystem::create_directories(directory);
 	const auto file = (directory / "a.lines").string();
 	std::ofstream(file) << "x is a long line\ny is a long line\nz is a long line\n";
@@ -624,7 +625,7 @@ TEST_CASE("Stable C++API: filters of a multi-file scan apply to the values in th
 	auto conn = db.Connect();
 	auto &factory = conn.GetFactory();
 
-	const auto directory = std::filesystem::temp_directory_path() / "cpp_api_multi_file_filter_types";
+	const auto directory = std::filesystem::path(duckdb::LocalTestDirectoryPath()) / "cpp_api_multi_file_filter_types";
 	std::filesystem::create_directories(directory);
 	const auto first = (directory / "a.numbers").string();
 	const auto second = (directory / "b.numbers").string();
@@ -686,7 +687,7 @@ TEST_CASE("Stable C++API: multi-file function uses the stats callback of its tab
 	auto conn = db.Connect();
 	auto &factory = conn.GetFactory();
 
-	const auto directory = std::filesystem::temp_directory_path() / "cpp_api_multi_file_stats";
+	const auto directory = std::filesystem::path(duckdb::LocalTestDirectoryPath()) / "cpp_api_multi_file_stats";
 	std::filesystem::create_directories(directory);
 	const auto first = (directory / "a.lines").string();
 	const auto second = (directory / "b.lines").string();

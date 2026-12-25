@@ -88,6 +88,10 @@ bool BaseSelectBinder::MatchesGroup(const ParsedExpression &expr) {
 }
 
 bool BaseSelectBinder::MatchesGroupWithoutSubquery(const ParsedExpression &expr) {
+	// finding the group looks up all functions of the expression, also in macro arguments that are never read
+	if (!node.bind_state.GroupsCallFunctionsOf(expr)) {
+		return false;
+	}
 	auto group_index = FindGroup(expr);
 	auto &groups = node.groups.group_expressions;
 	if (!group_index.IsValid() || group_index.GetIndex() >= groups.size()) {

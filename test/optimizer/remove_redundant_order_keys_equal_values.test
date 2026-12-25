@@ -124,10 +124,10 @@ false	1
 true	2
 
 statement ok
-CREATE TABLE l(x DOUBLE[], s STRUCT(d DOUBLE));
+CREATE TABLE l(x DOUBLE[], s STRUCT(d DOUBLE), m MAP(INTEGER, DOUBLE));
 
 statement ok
-INSERT INTO l VALUES ([-0.0::DOUBLE], {'d': -0.0::DOUBLE}), ([0.0::DOUBLE], {'d': 0.0::DOUBLE});
+INSERT INTO l VALUES ([-0.0::DOUBLE], {'d': -0.0::DOUBLE}, MAP {1: -0.0::DOUBLE}), ([0.0::DOUBLE], {'d': 0.0::DOUBLE}, MAP {1: 0.0::DOUBLE});
 
 query II
 SELECT signbit(x[1]), row_number() OVER (PARTITION BY x ORDER BY signbit(x[1])) AS rn FROM l ORDER BY rn;
@@ -137,6 +137,12 @@ true	2
 
 query II
 SELECT signbit(s.d), row_number() OVER (PARTITION BY s ORDER BY signbit(s.d)) AS rn FROM l ORDER BY rn;
+----
+false	1
+true	2
+
+query II
+SELECT signbit(m[1]), row_number() OVER (PARTITION BY m ORDER BY signbit(m[1])) AS rn FROM l ORDER BY rn;
 ----
 false	1
 true	2
@@ -178,19 +184,6 @@ SELECT v, row_number() OVER (PARTITION BY v ORDER BY v::BLOB DESC) AS rn FROM c 
 abc	1
 ABC	2
 
-# intervals within a MAP are not normalized
-statement ok
-CREATE TABLE m(x MAP(INTEGER, INTERVAL));
-
-statement ok
-INSERT INTO m VALUES (MAP {1: INTERVAL '1 month'}), (MAP {1: INTERVAL '30 days'});
-
-query II
-SELECT x[1], row_number() OVER (PARTITION BY x ORDER BY datepart('month', x[1])) AS rn FROM m ORDER BY rn;
-----
-30 days	1
-1 month	2
-
 # a join on a function of the partition key can split a partition, so it is not pushed below the window
 statement ok
 CREATE TABLE b(flag BOOLEAN PRIMARY KEY);
@@ -218,6 +211,23 @@ true	2
 
 statement ok
 RESET disabled_optimizers;
+
+# a join on the key itself or on a function of an integer key is still pushed below the window
+statement ok
+CREATE TABLE k(i INTEGER PRIMARY KEY, d DOUBLE UNIQUE);
+
+statement ok
+INSERT INTO k VALUES (2, 0.0), (3, 0.5);
+
+query II
+EXPLAIN SELECT * FROM (SELECT d, row_number() OVER (PARTITION BY d) FROM n) w SEMI JOIN k ON w.d = k.d;
+----
+physical_plan	<REGEX>:.*Window.*Join.*
+
+query II
+EXPLAIN SELECT * FROM (SELECT x, row_number() OVER (PARTITION BY x) FROM n) w SEMI JOIN k ON w.x + 1 = k.i;
+----
+physical_plan	<REGEX>:.*Window.*Join.*
 
 # the ORDER BY of a DISTINCT aggregate can be a function of its argument, as a collation is one
 query I

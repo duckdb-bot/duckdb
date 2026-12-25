@@ -14,7 +14,7 @@ bool ApplyFunctionalDependencies::IsEqualForEqualKeys(const unique_ptr<Expressio
 	if (expr->IsVolatile()) {
 		return false;
 	}
-	//	Any function of a key is equal for equal keys only when equal values of the key are identical
+	//	A function can tell equal values of a key apart unless they are identical
 	vector<reference<Expression>> identical_keys;
 	for (auto &key : keys) {
 		if (expr->Equals(key.get())) {

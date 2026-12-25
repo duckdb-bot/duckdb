@@ -1,0 +1,151 @@
+# name: test/sql/types/variant/variant_object_to_map_cast.test
+# description: A VARIANT object casts to a MAP of its members
+# group: [variant]
+
+query IT
+SELECT i, CAST(v AS MAP(VARCHAR, INTEGER))
+FROM (VALUES (1, {'a': 1}::VARIANT), (2, {'b': 2, 'c': 3}::VARIANT)) t(i, v)
+ORDER BY i;
+----
+1	{a=1}
+2	{b=2, c=3}
+
+query IT
+SELECT i, TRY_CAST(v AS MAP(VARCHAR, INTEGER))
+FROM (VALUES (1, {'a': 1}::VARIANT), (2, {'b': 2, 'c': 3}::VARIANT)) t(i, v)
+ORDER BY i;
+----
+1	{a=1}
+2	{b=2, c=3}
+
+# objects with different members in one list, and nested in each other
+query T
+SELECT CAST([{'a': 1}::VARIANT, {'b': 2}::VARIANT]::VARIANT AS MAP(VARCHAR, INTEGER)[]);
+----
+[{a=1}, {b=2}]
+
+query T
+SELECT CAST({'a': {'b': 1}}::VARIANT AS MAP(VARCHAR, MAP(VARCHAR, INTEGER)));
+----
+{a={b=1}}
+
+# the member names are cast to the key type, and a member can be NULL
+query TT
+SELECT
+	CAST({'1': 'a', '2': 'b'}::VARIANT AS MAP(INTEGER, VARCHAR)),
+	CAST({'a': 1, 'b': NULL}::VARIANT AS MAP(VARCHAR, INTEGER));
+----
+{1=a, 2=b}	{a=1, b=NULL}
+
+# an object is a MAP of its members also when they are named key and value
+query TT
+SELECT
+	CAST({'key': 'a', 'value': 1}::VARIANT AS MAP(VARCHAR, VARCHAR)),
+	CAST([{'key': 'a', 'value': 1}]::VARIANT AS MAP(VARCHAR, INTEGER));
+----
+{key=a, value=1}	{a=1}
+
+# objects, MAPs and values that are neither in one column, with a member and a row that do not convert
+query IT
+SELECT i, TRY_CAST(v AS MAP(VARCHAR, INTEGER))
+FROM (VALUES
+	(1, {'a': 'x'}::VARIANT),
+	(2, {'a': 7}::VARIANT),
+	(3, MAP {'m': 3}::VARIANT),
+	(4, [1, 2]::VARIANT),
+	(5, NULL::VARIANT),
+	(6, 5::VARIANT)
+) t(i, v)
+ORDER BY i;
+----
+1	NULL
+2	{a=7}
+3	{m=3}
+4	NULL
+5	NULL
+6	NULL
+
+statement error
+SELECT CAST({'a': 'x'}::VARIANT AS MAP(VARCHAR, INTEGER));
+----
+<REGEX>:.*Conversion Error.*Can't convert VARIANT\(OBJECT\) value.*
+
+statement error
+SELECT CAST({'x': 'a'}::VARIANT AS MAP(INTEGER, VARCHAR));
+----
+<REGEX>:.*Conversion Error.*Can't convert VARIANT\(OBJECT\) value.*
+
+# more rows than one vector holds
+query II
+SELECT count(*), count(m) FROM (SELECT TRY_CAST({'k': i}::VARIANT AS MAP(VARCHAR, TINYINT)) AS m FROM range(3000) t(i));
+----
+3000	128
+
+# member names that become the same key fail their row and no other
+query IT
+SELECT i, TRY_CAST(v AS MAP(INTEGER, INTEGER))
+FROM (VALUES (1, MAP {2: 30}::VARIANT), (2, {'1': 10, '01': 20}::VARIANT), (3, MAP {3: 40}::VARIANT)) t(i, v)
+ORDER BY i;
+----
+1	{2=30}
+2	NULL
+3	{3=40}
+
+statement error
+SELECT CAST({'1': 10, '01': 20}::VARIANT AS MAP(INTEGER, INTEGER));
+----
+<REGEX>:.*Map keys must be unique.*
+
+# the message is about a row that fails, not about an object that casts
+statement error
+SELECT CAST(v AS MAP(VARCHAR, INTEGER)) FROM (VALUES ({'a': 1}::VARIANT), (99::VARIANT)) t(v);
+----
+<REGEX>:.*Conversion Error.*Can't convert VARIANT\(INT32\) value '99'.*
+
+statement error
+SELECT CAST({'a': {'wrong': 1}}::VARIANT AS MAP(VARCHAR, STRUCT(required INTEGER)));
+----
+<REGEX>:.*at least one matching member.*
+
+# an object inside a TUPLE, which no cast of the enclosing value reaches
+query TT
+SELECT
+	CAST([[{'a': 1}]]::VARIANT AS TUPLE(MAP(VARCHAR, INTEGER))[]),
+	TRY_CAST([[{'a': 1}]]::VARIANT AS TUPLE(MAP(VARCHAR, INTEGER))[]);
+----
+[({a=1},)]	[({a=1},)]
+
+query T
+SELECT CAST([{'m': {'a': 1}, 't': [2]}]::VARIANT AS STRUCT(m MAP(VARCHAR, INTEGER), t TUPLE(INTEGER))[]);
+----
+[{'m': {a=1}, 't': (2,)}]
+
+# member names that become the same key inside another value
+query TT
+SELECT
+	TRY_CAST([{'1': 10, '01': 20}]::VARIANT AS MAP(INTEGER, INTEGER)[]),
+	TRY_CAST({'wrap': {'1': 10, '01': 20}}::VARIANT AS STRUCT(wrap MAP(INTEGER, INTEGER)));
+----
+NULL	NULL
+
+# the message is about the list that fails, not about the list of an object that casts
+statement error
+SELECT CAST(v AS MAP(INTEGER, INTEGER)[])
+FROM (VALUES ([{'2': 30}]::VARIANT), ([{'1': 10, '01': 20}]::VARIANT)) t(v);
+----
+<REGEX>:.*Map keys must be unique.*
+
+statement error
+SELECT CAST(v AS MAP(VARCHAR, INTEGER)[]) FROM (VALUES ([{'a': 1}]::VARIANT), ([5]::VARIANT)) t(v);
+----
+<REGEX>:.*Can't convert VARIANT\(ARRAY\) value '\[5\]'.*
+
+require json
+
+# an object whose only member has an empty name
+query TT
+SELECT
+	CAST('{"":1}'::JSON::VARIANT AS MAP(VARCHAR, INTEGER)),
+	TRY_CAST('[{"":1},{"a":2}]'::JSON::VARIANT AS MAP(VARCHAR, INTEGER)[]);
+----
+{''=1}	[{''=1}, {a=2}]

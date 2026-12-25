@@ -10,6 +10,8 @@
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/local_file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/function/table_function_input.hpp"
 
 #include <thread>
@@ -308,6 +310,145 @@ TEST_CASE("Test log sink registration names", "[logging]") {
 	auto result = con.Query("SELECT name FROM duckdb_log_sink_types() WHERE extension_name IS NULL ORDER BY name");
 	REQUIRE(CHECK_COLUMN(result, 0, {"file", "memory", "mycustomstorage", "stdout"}));
 	REQUIRE_NO_FAIL(con.Query("set logging_sink='MyCustomStorage';"));
+}
+
+//! Fails the writes or the syncs of the log files with fail_name in their path
+class FailingLogFileSystem : public LocalFileSystem {
+public:
+	string fail_name;
+	bool fail_sync = false;
+	//! The bytes that still fit on the disk in a write that fails
+	int64_t space_left = 0;
+	//! Files have no size, like a named pipe
+	bool is_pipe = false;
+
+	int64_t Write(FileHandle &handle, void *buffer, int64_t nr_bytes) override {
+		if (!fail_sync && Fails(handle)) {
+			LocalFileSystem::Write(handle, buffer, MinValue<int64_t>(space_left, nr_bytes));
+			throw IOException("Could not write file \"%s\": No space left on device", handle.GetPath());
+		}
+		return LocalFileSystem::Write(handle, buffer, nr_bytes);
+	}
+
+	void FileSync(FileHandle &handle) override {
+		if (fail_sync && Fails(handle)) {
+			throw IOException("Could not fsync file \"%s\": No space left on device", handle.GetPath());
+		}
+		LocalFileSystem::FileSync(handle);
+	}
+
+	int64_t GetFileSize(FileHandle &handle) override {
+		return is_pipe ? 0 : LocalFileSystem::GetFileSize(handle);
+	}
+
+private:
+	bool Fails(FileHandle &handle) const {
+		return !fail_name.empty() && StringUtil::Contains(handle.GetPath(), fail_name);
+	}
+};
+
+TEST_CASE("Test file log sink with flushes that fail", "[logging]") {
+	const auto disk_full = Catch::Matchers::Contains("No space left on device");
+	idx_t test_number = 0;
+	// a directory holds a file for the entries and one for their contexts, a csv file holds both
+	for (string path_suffix : {"", ".csv"}) {
+		for (idx_t buffer_size : {0, 1, 2048}) {
+			for (int64_t space_left : {0, 10, -1}) {
+				auto file_system = make_uniq<FailingLogFileSystem>();
+				auto &log_fs = *file_system;
+				log_fs.space_left = space_left;
+				log_fs.fail_sync = space_left < 0;
+				DBConfig config;
+				config.file_system = make_uniq<VirtualFileSystem>(std::move(file_system));
+				DuckDB db(nullptr, &config);
+				Connection con(db);
+				auto &log_manager = db.instance->GetLogManager();
+				auto path = TestCreatePath("failed_log_flush_" + to_string(test_number++) + path_suffix);
+				REQUIRE_NO_FAIL(con.Query("CALL enable_logging('', storage='file', storage_config={'path': '" + path +
+				                          "', 'buffer_size': " + to_string(buffer_size) + "})"));
+
+				auto log = [&](const string &message) {
+					DUCKDB_LOG_INFO(*db.instance, message);
+					log_manager.Flush();
+				};
+				// a long message does not fit in the buffer of the file
+				const string padding(10000, 'x');
+				log_fs.fail_name = "failed_log_flush";
+				REQUIRE_THROWS_WITH(log("1"), disk_full);
+				REQUIRE_THROWS_WITH(log_manager.Flush(), disk_full);
+				log_fs.fail_name = "";
+				log("2");
+				log_fs.fail_name = "failed_log_flush";
+				REQUIRE_THROWS_WITH(log("3" + padding), disk_full);
+				REQUIRE_THROWS_WITH(log("not stored when the buffer is full"), disk_full);
+				log_fs.fail_name = "";
+				log("4");
+				auto result = con.Query("SELECT left(message, 1), count(*), max(length(message)) FROM duckdb_logs "
+				                        "WHERE message NOT LIKE 'not%' GROUP BY ALL ORDER BY ALL");
+				REQUIRE(CHECK_COLUMN(result, 0, {"1", "2", "3", "4"}));
+				REQUIRE(CHECK_COLUMN(result, 1, {1, 1, 1, 1}));
+				REQUIRE(CHECK_COLUMN(result, 2, {1, 1, 10001, 1}));
+				result = con.Query("SELECT count(*) FROM duckdb_logs WHERE message LIKE 'not%'");
+				REQUIRE(CHECK_COLUMN(result, 0, {buffer_size > 1 ? 1 : 0}));
+				// every file still starts with its header
+				result = con.Query("SELECT bool_and(content LIKE 'context_id,%') FROM read_text('" + path +
+				                   (path_suffix.empty() ? "/*.csv" : "") + "')");
+				REQUIRE(CHECK_COLUMN(result, 0, {true}));
+
+				// the entries that were not written are truncated as well
+				log_fs.fail_name = "failed_log_flush";
+				REQUIRE_THROWS_WITH(log("5" + padding), disk_full);
+				log_manager.TruncateLogSink();
+				REQUIRE_THROWS_WITH(log("6"), disk_full);
+				log_fs.fail_name = "";
+				log("7");
+				result = con.Query("SELECT message, count(*) FROM duckdb_logs GROUP BY ALL ORDER BY ALL");
+				REQUIRE(CHECK_COLUMN(result, 0, {"6", "7"}));
+				REQUIRE(CHECK_COLUMN(result, 1, {1, 1}));
+			}
+		}
+	}
+}
+
+TEST_CASE("Test file log sink with contexts that cannot be written", "[logging]") {
+	const auto disk_full = Catch::Matchers::Contains("No space left on device");
+	auto file_system = make_uniq<FailingLogFileSystem>();
+	auto &log_fs = *file_system;
+	DBConfig config;
+	config.file_system = make_uniq<VirtualFileSystem>(std::move(file_system));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging('', storage='file', storage_config={'path': '" +
+	                          TestCreatePath("failed_log_context") + "', 'buffer_size': 1})"));
+
+	auto first = log_manager.CreateLogger(LoggingContext(LogContextScope::CONNECTION));
+	auto second = log_manager.CreateLogger(LoggingContext(LogContextScope::THREAD));
+	log_fs.fail_name = "duckdb_log_contexts";
+	REQUIRE_THROWS_WITH(first->WriteLog("", LogLevel::LOG_INFO, "first"), disk_full);
+	REQUIRE_THROWS_WITH(second->WriteLog("", LogLevel::LOG_INFO, "not stored"), disk_full);
+	log_fs.fail_name = "";
+	second->WriteLog("", LogLevel::LOG_INFO, "second");
+	auto result = con.Query("SELECT message, scope FROM duckdb_logs ORDER BY ALL");
+	REQUIRE(CHECK_COLUMN(result, 0, {"first", "second"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"CONNECTION", "THREAD"}));
+}
+
+TEST_CASE("Test file log sink with a file that has no size", "[logging]") {
+	auto file_system = make_uniq<FailingLogFileSystem>();
+	auto &log_fs = *file_system;
+	DBConfig config;
+	config.file_system = make_uniq<VirtualFileSystem>(std::move(file_system));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	log_fs.is_pipe = true;
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging('', storage='file', storage_config={'path': '" +
+	                          TestCreatePath("log_without_size.csv") + "'})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('first', scope := 'database')"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('second', scope := 'database')"));
+	log_fs.is_pipe = false;
+	auto result = con.Query("SELECT message FROM duckdb_logs ORDER BY ALL");
+	REQUIRE(CHECK_COLUMN(result, 0, {"first", "second"}));
 }
 
 static bool ContainsMessage(const unordered_set<string> &messages, const string &needle) {

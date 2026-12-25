@@ -1,0 +1,280 @@
+# name: test/sql/generated_columns/virtual/positional_argument_is_no_option.test
+# description: A generated column passed by position is no named argument of a function that takes options
+# group: [virtual]
+
+statement ok
+CREATE TABLE type_params (
+	i INTEGER,
+	s VARCHAR,
+	key AS (get_type(i)),
+	value AS (get_type(s)),
+	n AS (length(typeof(i)))
+);
+
+statement ok
+INSERT INTO type_params VALUES (1, 'x');
+
+# the select list reads the arguments by position
+query TT
+SELECT make_type('MAP', value, key), make_type('DECIMAL', n) FROM type_params;
+----
+MAP(VARCHAR, INTEGER)	DECIMAL(7,0)
+
+# and so does WHERE
+query I
+SELECT count(*) FROM type_params
+WHERE make_type('MAP', value, key) = make_type('MAP', make_type('VARCHAR'), make_type('INTEGER'));
+----
+1
+
+query I
+SELECT count(*) FROM type_params
+WHERE make_type('MAP', value, key) = make_type('MAP', make_type('INTEGER'), make_type('VARCHAR'));
+----
+0
+
+query I
+SELECT count(*) FROM type_params WHERE make_type('DECIMAL', n) = make_type('DECIMAL', 7);
+----
+1
+
+query I
+SELECT count(*) FROM type_params WHERE make_type('DECIMAL', type_params.n) = make_type('DECIMAL', 7);
+----
+1
+
+# a name that the call gives is the name of the argument
+query I
+SELECT count(*) FROM type_params
+WHERE make_type('MAP', value := value, key := key) = make_type('MAP', make_type('INTEGER'), make_type('VARCHAR'));
+----
+1
+
+query I
+SELECT count(*) FROM type_params
+WHERE make_type('MAP', value => value, key => key) = make_type('MAP', make_type('INTEGER'), make_type('VARCHAR'));
+----
+1
+
+statement error
+SELECT count(*) FROM type_params WHERE make_type('DECIMAL', n := n) = make_type('DECIMAL', 7);
+----
+<REGEX>:Binder Error:.*does not accept type parameters \(n := BIGINT\).*
+
+# a join condition
+query I
+SELECT count(*)
+FROM type_params a
+JOIN type_params b
+	ON make_type('MAP', a.value, b.key) = make_type('MAP', make_type('VARCHAR'), make_type('INTEGER'));
+----
+1
+
+# a subquery that reads the column of its enclosing query
+query I
+SELECT (SELECT count(*) FROM range(1) WHERE make_type('DECIMAL', n) = make_type('DECIMAL', 7)) FROM type_params;
+----
+1
+
+# a macro that passes its parameter on by position
+statement ok
+CREATE MACRO decimal_of(width) AS make_type('DECIMAL', width);
+
+query TI
+SELECT decimal_of(n), (SELECT count(*) FROM type_params WHERE decimal_of(n) = make_type('DECIMAL', 7))
+FROM type_params;
+----
+DECIMAL(7,0)	1
+
+# the conditions of UPDATE and DELETE, and RETURNING
+query IT
+UPDATE type_params SET s = 'y'
+WHERE make_type('DECIMAL', n) = make_type('DECIMAL', 7)
+RETURNING i, make_type('MAP', value, key);
+----
+1	MAP(VARCHAR, INTEGER)
+
+statement ok
+DELETE FROM type_params WHERE make_type('DECIMAL', n) = make_type('DECIMAL', 9);
+
+query IT
+SELECT i, s FROM type_params;
+----
+1	y
+
+# a generated column that reads another one has no name for an option either
+statement ok
+CREATE TABLE chained (
+	i INTEGER,
+	s VARCHAR,
+	n AS (length(typeof(i))),
+	width AS (n),
+	key AS (get_type(i)),
+	value AS (get_type(s)),
+	a AS (value),
+	b AS (key),
+	deep AS (width)
+);
+
+statement ok
+INSERT INTO chained VALUES (1, 'x');
+
+query TTT
+SELECT make_type('DECIMAL', width), make_type('MAP', a, b), make_type('DECIMAL', deep) FROM chained;
+----
+DECIMAL(7,0)	MAP(VARCHAR, INTEGER)	DECIMAL(7,0)
+
+query I
+SELECT count(*) FROM chained
+WHERE make_type('DECIMAL', width) = make_type('DECIMAL', 7)
+	AND make_type('MAP', a, b) = make_type('MAP', make_type('VARCHAR'), make_type('INTEGER'))
+	AND make_type('DECIMAL', deep) = make_type('DECIMAL', 7);
+----
+1
+
+query I
+SELECT (SELECT count(*) FROM range(1) WHERE make_type('DECIMAL', width) = make_type('DECIMAL', 7)) FROM chained;
+----
+1
+
+# nor has one behind a cast without effect, a positional reference, a macro that returns it or an unpacked COLUMNS
+statement ok
+CREATE MACRO passthrough(x) AS x;
+
+query TTTT
+SELECT
+	make_type('DECIMAL', n::BIGINT),
+	make_type('DECIMAL', #3),
+	make_type('DECIMAL', passthrough(n)),
+	make_type('DECIMAL', *COLUMNS('^n$'))
+FROM chained;
+----
+DECIMAL(7,0)	DECIMAL(7,0)	DECIMAL(7,0)	DECIMAL(7,0)
+
+query I
+SELECT count(*) FROM chained
+WHERE make_type('DECIMAL', n::BIGINT) = make_type('DECIMAL', 7)
+	AND make_type('DECIMAL', #3) = make_type('DECIMAL', 7)
+	AND make_type('DECIMAL', passthrough(n)) = make_type('DECIMAL', 7)
+	AND make_type('DECIMAL', *COLUMNS('^n$')) = make_type('DECIMAL', 7);
+----
+1
+
+# nor has the alias of a select item that is such a reference
+query I
+SELECT #3 AS w FROM chained WHERE make_type('DECIMAL', w) = make_type('DECIMAL', 7);
+----
+7
+
+# functions that put the name of an argument into their result name the column
+query I
+SELECT count(*) FROM type_params
+WHERE typeof(struct_pack(n)) = 'STRUCT(n BIGINT)' AND alias(n) = 'n' AND struct_pack(n).n = 7;
+----
+1
+
+query I
+SELECT count(*) FROM chained
+WHERE typeof(struct_pack(width)) = 'STRUCT(width BIGINT)' AND alias(width) = 'width'
+	AND typeof(struct_pack(n::BIGINT)) = 'STRUCT(n BIGINT)' AND alias(#3) = 'n';
+----
+1
+
+require json
+
+statement ok
+CREATE TABLE json_options (i INTEGER, flag AS (true), skip_null AS (flag), format AS (true), skip_null2 AS (skip_null));
+
+statement ok
+INSERT INTO json_options VALUES (1);
+
+# an option of json_serialize_sql and json_serialize_plan has to be named by the call
+statement error
+SELECT count(*) FROM json_options WHERE json_serialize_sql('SELECT 1', skip_null) IS NOT NULL;
+----
+<REGEX>:Binder Error:.*json_serialize_sql: Unknown argument.*
+
+statement error
+SELECT count(*) FROM json_options WHERE json_serialize_plan('SELECT 1', format) IS NOT NULL;
+----
+<REGEX>:Binder Error:.*json_serialize_plan: Unknown argument.*
+
+statement error
+SELECT json_serialize_sql('SELECT 1', skip_null2) FROM json_options;
+----
+<REGEX>:Binder Error:.*json_serialize_sql: Unknown argument.*
+
+statement error
+SELECT count(*) FROM json_options WHERE json_serialize_sql('SELECT 1', skip_null2) IS NOT NULL;
+----
+<REGEX>:Binder Error:.*json_serialize_sql: Unknown argument.*
+
+statement error
+SELECT count(*) FROM json_options WHERE json_serialize_sql('SELECT 1', skip_null::BOOLEAN) IS NOT NULL;
+----
+<REGEX>:Binder Error:.*json_serialize_sql: Unknown argument.*
+
+statement error
+SELECT count(*) FROM json_options WHERE json_serialize_sql('SELECT 1', #3) IS NOT NULL;
+----
+<REGEX>:Binder Error:.*json_serialize_sql: Unknown argument.*
+
+statement error
+SELECT count(*) FROM json_options WHERE json_serialize_sql('SELECT 1', passthrough(skip_null)) IS NOT NULL;
+----
+<REGEX>:Binder Error:.*json_serialize_sql: Unknown argument.*
+
+query I
+SELECT count(*) FROM json_options
+WHERE json_serialize_sql('SELECT 1', skip_null := skip_null2) = json_serialize_sql('SELECT 1', skip_null := true)
+	AND json_serialize_sql('SELECT 1', skip_null := skip_null) <> json_serialize_sql('SELECT 1');
+----
+1
+
+# an argument that is a call of alias() returns the name it has as a column
+statement ok
+CREATE TABLE named_calls (i INTEGER, statement_text AS (alias(i)));
+
+statement ok
+INSERT INTO named_calls VALUES (1);
+
+query I
+SELECT count(*) FROM named_calls WHERE json_serialize_sql(statement_text) = json_serialize_sql('statement_text');
+----
+1
+
+# a constant with a call of alias() in it keeps the name of its column too
+statement ok
+CREATE TABLE constant_calls (
+	i INTEGER,
+	constant_text AS (alias(1)),
+	skip_null AS (CASE WHEN true THEN alias(1) = '1' ELSE false END)
+);
+
+statement ok
+INSERT INTO constant_calls VALUES (1);
+
+query I
+SELECT count(*) FROM constant_calls WHERE json_serialize_sql(constant_text) = json_serialize_sql('constant_text');
+----
+1
+
+# so the function reads it as the option of that name
+query I
+SELECT count(*) FROM constant_calls
+WHERE json_serialize_sql('SELECT 1', skip_null) = json_serialize_sql('SELECT 1', skip_null := true);
+----
+1
+
+# also when the call is in the body of a lambda, in a table that takes no rows
+statement ok
+CREATE MACRO lambda_flag(v) AS invoke(lambda x: alias(x) = 'x', v);
+
+statement ok
+CREATE TABLE lambda_calls (i INTEGER, format AS (lambda_flag(1)));
+
+query I
+SELECT count(*) FROM lambda_calls
+WHERE json_serialize_sql('SELECT 1', format) = json_serialize_sql('SELECT 1', format := true);
+----
+0

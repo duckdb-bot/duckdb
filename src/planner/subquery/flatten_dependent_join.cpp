@@ -1492,6 +1492,23 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownGet(unique_
 	auto old_child_bindings = plan->children[0]->GetColumnBindings();
 	auto result = PushDownCorrelatedNode(plan->children[0], true, std::move(state));
 	ColumnBindingRewrite::ApplyToChild(plan, 0, std::move(old_child_bindings), result.replacement_graph);
+	if (plan->children[0]->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+		// The function reads the columns of its child by position, its input and behind it the correlated
+		// columns. A projection keeps these columns when an operator below it hands on another column later, as
+		// the filter of a correlated LIMIT does with its row number once its projection map is cleared.
+		auto flattened_bindings = plan->children[0]->GetColumnBindings();
+		auto projection_index = binder.GenerateTableIndex();
+		plan->children[0] = LogicalProjection::CreateIdentity(projection_index, std::move(plan->children[0]));
+		BindingReplacementGraph replacements;
+		for (idx_t i = 0; i < flattened_bindings.size(); i++) {
+			replacements.Add(flattened_bindings[i], ColumnBinding(projection_index, ProjectionIndex(i)));
+		}
+		ColumnBindingRewrite::ApplyToOperatorBindings(*plan, replacements);
+		for (auto &binding : result.bindings) {
+			binding = replacements.Resolve(binding);
+		}
+		result.replacement_graph.Merge(replacements);
+	}
 	// find position of each correlated binding in the child's output
 	auto child_bindings = plan->children[0]->GetColumnBindings();
 	for (idx_t i = 0; i < correlated_columns.size(); i++) {

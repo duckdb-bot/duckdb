@@ -1,0 +1,109 @@
+# name: test/sql/subquery/lateral/lateral_table_function_correlated_limit.test
+# description: A table function over a correlated LIMIT gets only the columns that its subquery selects
+# group: [lateral]
+
+statement ok
+CREATE TABLE t (id INTEGER, val INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 10), (1, 11), (2, 20), (2, 21);
+
+statement ok
+CREATE TABLE t2 (id INTEGER, val INTEGER);
+
+statement ok
+INSERT INTO t2 VALUES (1, 100), (2, 200);
+
+query ITII
+SELECT t2.id, l.*
+FROM t2, LATERAL (SELECT * FROM summary((SELECT id, val FROM t WHERE t.id = t2.id ORDER BY val LIMIT 1 OFFSET 1))) l
+ORDER BY ALL;
+----
+1	[1, 11]	1	11
+2	[2, 21]	2	21
+
+# a filter that the statistics remove sends the plan through the pruning of unused columns once more
+query ITII
+SELECT t2.id, l.*
+FROM t2, LATERAL (SELECT * FROM summary((SELECT id, val FROM t WHERE t.id = t2.id ORDER BY val LIMIT 1 OFFSET 1))) l
+WHERE t2.val >= 0
+ORDER BY ALL;
+----
+1	[1, 11]	1	11
+2	[2, 21]	2	21
+
+query ITII
+SELECT t2.id, l.*
+FROM t2, LATERAL (SELECT * FROM summary((SELECT id, val FROM t WHERE t.id = t2.id ORDER BY val OFFSET 1))) l
+WHERE t2.val IS NOT NULL
+ORDER BY ALL;
+----
+1	[1, 11]	1	11
+2	[2, 21]	2	21
+
+query ITII
+SELECT t2.id, l.*
+FROM t2, LATERAL (SELECT * FROM summary((SELECT id, val FROM t WHERE t.id = t2.id ORDER BY val LIMIT 1000000))) l
+WHERE t2.val >= 0
+ORDER BY ALL;
+----
+1	[1, 10]	1	10
+1	[1, 11]	1	11
+2	[2, 20]	2	20
+2	[2, 21]	2	21
+
+# the function directly in the FROM clause
+query ITII
+SELECT t2.id, l.*
+FROM t2, summary((SELECT id, val FROM t WHERE t.id = t2.id ORDER BY val LIMIT 1 OFFSET 1)) l
+WHERE t2.val >= 0
+ORDER BY ALL;
+----
+1	[1, 11]	1	11
+2	[2, 21]	2	21
+
+# two correlated columns, also selected more than once and with NULL keys
+statement ok
+CREATE TABLE items (id INTEGER, k VARCHAR, v INTEGER);
+
+statement ok
+INSERT INTO items VALUES
+	(1, 'a', 10), (1, 'a', 11), (1, 'b', 12), (1, 'b', 13), (2, 'a', 20), (2, 'a', 21), (NULL, 'a', 30), (NULL, 'a', 31);
+
+statement ok
+CREATE TABLE lookups (id INTEGER, k VARCHAR, pad INTEGER);
+
+statement ok
+INSERT INTO lookups VALUES (1, 'a', 100), (1, 'b', 100), (2, 'a', 200), (NULL, 'a', 300), (9, 'z', 900);
+
+query ITTIIT
+SELECT lookups.id, lookups.k, s.*
+FROM lookups, summary((
+	SELECT id, v, k
+	FROM items
+	WHERE items.id IS NOT DISTINCT FROM lookups.id AND items.k IS NOT DISTINCT FROM lookups.k
+	ORDER BY v LIMIT 1 OFFSET 1
+)) s
+WHERE lookups.pad >= 0
+ORDER BY ALL;
+----
+1	a	[1, 11, a]	1	11	a
+1	b	[1, 13, b]	1	13	b
+2	a	[2, 21, a]	2	21	a
+NULL	a	[NULL, 31, a]	NULL	31	a
+
+query ITTTIIII
+SELECT lookups.id, lookups.k, s.*
+FROM lookups, summary((
+	SELECT lookups.k AS a, lookups.id AS b, items.v, lookups.id AS c, items.v AS d
+	FROM items
+	WHERE items.id IS NOT DISTINCT FROM lookups.id AND items.k IS NOT DISTINCT FROM lookups.k
+	ORDER BY v LIMIT 1 OFFSET 1
+)) s
+WHERE lookups.pad >= 0
+ORDER BY ALL;
+----
+1	a	[a, 1, 11, 1, 11]	a	1	11	1	11
+1	b	[b, 1, 13, 1, 13]	b	1	13	1	13
+2	a	[a, 2, 21, 2, 21]	a	2	21	2	21
+NULL	a	[a, NULL, 31, NULL, 31]	a	NULL	31	NULL	31

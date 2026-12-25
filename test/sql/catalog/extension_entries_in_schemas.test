@@ -1,0 +1,77 @@
+# name: test/sql/catalog/extension_entries_in_schemas.test
+# description: A name in a schema or database that cannot hold the entries of an extension does not load the extension
+# group: [catalog]
+
+require skip_reload
+
+require no_extension_autoloading "EXPECTED: This tests what happens when the extension is not there"
+
+statement ok
+SET autoload_known_extensions = true
+
+statement ok
+SET autoinstall_known_extensions = false
+
+statement ok
+SET extension_directories = ['{TEST_DIR}/no_extensions']
+
+statement ok
+CREATE SCHEMA s
+
+statement ok
+ATTACH ':memory:' AS other_db
+
+foreach name s.inet other_db.inet other_db.main.inet temp.inet
+
+statement ok
+DROP TYPE IF EXISTS {name}
+
+statement error
+DROP TYPE {name}
+----
+Catalog Error: Type with name inet does not exist!
+
+statement error
+SELECT NULL::{name}
+----
+Catalog Error: Type with name inet does not exist!
+
+endloop
+
+foreach schema s other_db other_db.main temp
+
+statement error
+FROM {schema}.ui_is_started()
+----
+Catalog Error: Table Function with name ui_is_started does not exist!
+
+endloop
+
+statement error
+SELECT s.st_point(1, 2)
+----
+Catalog Error: Scalar Function with name st_point does not exist!
+
+statement error
+SELECT other_db.abs(-1)
+----
+Catalog Error: Scalar Function with name abs does not exist!
+
+query I
+SELECT extension_name FROM duckdb_extensions() WHERE loaded AND extension_name IN ('inet', 'spatial', 'ui')
+----
+
+# an extension can have an entry in a schema of the system database and in a schema that is not there yet
+foreach name ui_is_started main.ui_is_started system.ui_is_started system.main.ui_is_started new_schema.ui_is_started system.new_schema.ui_is_started
+
+statement error
+FROM {name}()
+----
+Extension "ui" is an existing extension.
+
+endloop
+
+statement error
+SELECT main.st_point(1, 2)
+----
+Catalog Error: Scalar Function with name "st_point" is not in the catalog, but it exists in the spatial extension.

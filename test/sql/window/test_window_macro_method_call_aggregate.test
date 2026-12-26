@@ -52,6 +52,10 @@ SELECT * FROM dot_max_view ORDER BY v;
 2	2
 3	3
 
+# older releases cannot read this view
+statement ok
+DROP VIEW dot_max_view;
+
 # with a further argument
 statement ok
 CREATE MACRO dot_arg(x, y) AS x.arg_max(y);

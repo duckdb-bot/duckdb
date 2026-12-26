@@ -291,6 +291,10 @@ SELECT count(DISTINCT id), count(*) FROM unmatched_once;
 ----
 3	4
 
+# older releases cannot read MATCH_RECOGNIZE
+statement ok
+DROP VIEW unmatched_once;
+
 statement ok
 PREPARE unmatched_for AS FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES unnest(l) AS m
 ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A) DEFINE A AS id = ?) SELECT id, m ORDER BY ALL;

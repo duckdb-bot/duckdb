@@ -1,0 +1,50 @@
+# name: test/sql/window/window_distinct_arg_min_max.test
+# description: DISTINCT does not change the row that arg_min and arg_max return in a window
+# group: [window]
+
+# all keys are equal, so the first row of the frame is returned
+foreach function arg_min arg_max arg_min_null arg_max_null arg_min_nulls_last arg_max_nulls_last
+
+foreach value i i%5 i::VARCHAR i::DECIMAL(9,2) [i]
+
+foreach key 1 1::DECIMAL(4,1) 'x' [1]
+
+query I
+SELECT count(*)
+FROM (
+	SELECT {function}(DISTINCT {value}, {key}) OVER w AS with_distinct, first_value({value}) OVER w AS first_in_frame
+	FROM range(1, 129) t(i)
+	WINDOW w AS (ORDER BY i ROWS BETWEEN 32 PRECEDING AND CURRENT ROW)
+)
+WHERE with_distinct IS DISTINCT FROM first_in_frame
+----
+0
+
+endloop
+
+endloop
+
+endloop
+
+# min and max over a collated column are computed by arg_min and arg_max
+query II
+SELECT count(*) FILTER (WHERE encode(a) <> encode(b)), count(*) FILTER (WHERE encode(c) <> encode(d))
+FROM (
+	SELECT min(DISTINCT s COLLATE NOCASE) OVER w AS a, min(s COLLATE NOCASE) OVER w AS b,
+		max(DISTINCT s COLLATE NOCASE) OVER w AS c, max(s COLLATE NOCASE) OVER w AS d
+	FROM (SELECT i, CASE WHEN i % 2 = 0 THEN 'a' ELSE 'A' END || CASE WHEN i % 7 = 0 THEN 'x' ELSE '' END AS s FROM range(1, 129) t(i))
+	WINDOW w AS (ORDER BY i ROWS BETWEEN 32 PRECEDING AND CURRENT ROW)
+)
+----
+0	0
+
+# DISTINCT changes the result when several rows are returned
+query II
+SELECT min(len(r)), max(len(r))
+FROM (
+	SELECT i, arg_min(DISTINCT i % 2, 1, 3) OVER (ORDER BY i ROWS BETWEEN 32 PRECEDING AND CURRENT ROW) AS r
+	FROM range(1, 129) t(i)
+)
+WHERE i > 1
+----
+2	2

@@ -423,6 +423,7 @@ AggregateFunction GetGenericArgMinMaxFunction(const ArgMinMaxNullHandling null_h
 	function.GetSignature().AddParameter("arg", LogicalType::ANY).AddParameter("val", LogicalType::ANY);
 	AggregateFunction::WireStructStateType<STATE>(function);
 	function.SetStatisticsCallback(AggregateFunction::PropagateInputValueStats);
+	function.GetProperties().SetProperty(BoundAggregateExpression::SELECTS_FIRST_ROW_PROPERTY, Value::BOOLEAN(true));
 	function.GetProperties().SetProperty(BoundAggregateExpression::NON_NULL_SELECTOR_DOMAIN_PROPERTY,
 	                                     Value::BOOLEAN(true));
 	function.GetProperties().SetProperty(BoundAggregateExpression::ARG_STORED_AS_SORT_KEY_PROPERTY,
@@ -443,6 +444,7 @@ AggregateFunction GetVectorArgMinMaxFunctionInternal(const LogicalType &by_type,
 	function.GetSignature().AddParameter("arg", type).AddParameter("val", by_type);
 	AggregateFunction::WireStructStateType<STATE>(function);
 	function.SetStatisticsCallback(AggregateFunction::PropagateInputValueStats);
+	function.GetProperties().SetProperty(BoundAggregateExpression::SELECTS_FIRST_ROW_PROPERTY, Value::BOOLEAN(true));
 	function.GetProperties().SetProperty(BoundAggregateExpression::NON_NULL_SELECTOR_DOMAIN_PROPERTY,
 	                                     Value::BOOLEAN(true));
 	function.GetProperties().SetProperty(BoundAggregateExpression::ARG_STORED_AS_SORT_KEY_PROPERTY,
@@ -508,6 +510,7 @@ AggregateFunction GetArgMinMaxFunctionInternal(const LogicalType &by_type, const
 	function.GetSignature().GetParameter(1).SetName("val");
 	function.SetBindCallback(GetBindFunction<OP>(null_handling));
 	function.SetStatisticsCallback(AggregateFunction::PropagateInputValueStats);
+	function.GetProperties().SetProperty(BoundAggregateExpression::SELECTS_FIRST_ROW_PROPERTY, Value::BOOLEAN(true));
 	function.GetProperties().SetProperty(BoundAggregateExpression::NON_NULL_SELECTOR_DOMAIN_PROPERTY,
 	                                     Value::BOOLEAN(true));
 #else

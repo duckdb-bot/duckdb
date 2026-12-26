@@ -14,6 +14,11 @@
 
 namespace duckdb {
 
+//! Whether two names are spelled the same, where a name that is not set has no spelling
+static bool SameSpelling(const Identifier &left, const Identifier &right) {
+	return left.IsSet() && right.IsSet() && left.GetIdentifierName() == right.GetIdentifierName();
+}
+
 StructCastFieldMapping StructBoundCastData::GetFieldMapping(const LogicalType &source, const LogicalType &target) {
 	StructCastFieldMapping result;
 	auto &source_children = StructType::GetChildTypes(source);
@@ -47,16 +52,28 @@ StructCastFieldMapping StructBoundCastData::GetFieldMapping(const LogicalType &s
 		target_children_map[name] = i;
 	}
 
-	vector<bool> target_matched(target_children.size(), false);
+	// The position that each target has in the mapping, once a source child is paired with it
+	vector<optional_idx> target_pair(target_children.size());
 	for (idx_t i = 0; i < source_children.size(); i++) {
 		auto target_child = target_children_map.find(source_children[i].first);
-		if (target_child == target_children_map.end() || target_matched[target_child->second]) {
-			// Skip source children without a target, and duplicate source names beyond the first match
+		if (target_child == target_children_map.end()) {
+			// Skip source children without a target
 			continue;
 		}
-		target_matched[target_child->second] = true;
-		result.source_indexes.push_back(i);
-		result.target_indexes.push_back(target_child->second);
+		auto &pair = target_pair[target_child->second];
+		if (!pair.IsValid()) {
+			pair = result.source_indexes.size();
+			result.source_indexes.push_back(i);
+			result.target_indexes.push_back(target_child->second);
+			continue;
+		}
+		// A source child with the spelling of the target takes the place of an earlier one that only has its name
+		auto &target_name = target_children[target_child->second].first;
+		auto &paired_source = result.source_indexes[pair.GetIndex()];
+		if (SameSpelling(source_children[i].first, target_name) &&
+		    !SameSpelling(source_children[paired_source].first, target_name)) {
+			paired_source = i;
+		}
 	}
 
 	if (result.source_indexes.empty()) {
@@ -67,7 +84,7 @@ StructCastFieldMapping StructBoundCastData::GetFieldMapping(const LogicalType &s
 	// The remaining target children have no match in the source struct.
 	// Thus, they become NULL.
 	for (idx_t i = 0; i < target_children.size(); i++) {
-		if (!target_matched[i]) {
+		if (!target_pair[i].IsValid()) {
 			result.target_null_indexes.push_back(i);
 		}
 	}

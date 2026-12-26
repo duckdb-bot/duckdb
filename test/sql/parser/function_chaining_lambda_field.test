@@ -96,6 +96,10 @@ SELECT k FROM field_call_view ORDER BY k;
 1
 3
 
+# older releases cannot read this view
+statement ok
+DROP VIEW field_call_view;
+
 # the SET and WHERE clauses of an UPDATE and the WHERE clause of a DELETE
 query I
 UPDATE struct_lists SET l = list_transform(l, lambda x: {'a': x.a.identity_macro() + 100}) WHERE k = 2;

@@ -421,6 +421,12 @@
     "class": "ChangeOwnershipInfo",
     "base": "AlterInfo",
     "enum": "CHANGE_OWNERSHIP",
+    "finalize_deserialization": [
+      "if (owner.Path().empty()) {",
+      "\towner = QualifiedName(Identifier(), std::move(owner_schema), std::move(owner_name));",
+      "}",
+      "result->owner = std::move(owner);"
+    ],
     "members": [
       {
         "id": 300,
@@ -430,12 +436,25 @@
       {
         "id": 301,
         "name": "owner_schema",
-        "type": "Identifier"
+        "type": "Identifier",
+        "serialize_property": "owner.Schema()",
+        "deserialize_skip_assign": true
       },
       {
         "id": 302,
         "name": "owner_name",
-        "type": "Identifier"
+        "type": "Identifier",
+        "serialize_property": "owner.Name()",
+        "deserialize_skip_assign": true
+      },
+      {
+        "id": 303,
+        "name": "owner",
+        "type": "QualifiedName",
+        "version": "v2.1.0",
+        "serialize_condition": "owner.Path().size() > 3",
+        "deserialize_default": "QualifiedName()",
+        "deserialize_skip_assign": true
       }
     ]
   },

@@ -10,14 +10,19 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 // ChangeOwnershipInfo
 //===--------------------------------------------------------------------===//
+ChangeOwnershipInfo::ChangeOwnershipInfo(CatalogType entry_catalog_type, QualifiedName entry_name,
+                                         QualifiedName owner_p, OnEntryNotFound if_not_found)
+    : AlterInfo(AlterType::CHANGE_OWNERSHIP, std::move(entry_name), if_not_found),
+      entry_catalog_type(entry_catalog_type), owner(std::move(owner_p)) {
+}
+
 ChangeOwnershipInfo::ChangeOwnershipInfo(CatalogType entry_catalog_type, Identifier entry_catalog_p,
                                          Identifier entry_schema_p, Identifier entry_name_p, Identifier owner_schema_p,
                                          Identifier owner_name_p, OnEntryNotFound if_not_found)
-    : AlterInfo(AlterType::CHANGE_OWNERSHIP,
-                QualifiedName(std::move(entry_catalog_p), std::move(entry_schema_p), std::move(entry_name_p)),
-                if_not_found),
-      entry_catalog_type(entry_catalog_type), owner_schema(std::move(owner_schema_p)),
-      owner_name(std::move(owner_name_p)) {
+    : ChangeOwnershipInfo(entry_catalog_type,
+                          QualifiedName(std::move(entry_catalog_p), std::move(entry_schema_p), std::move(entry_name_p)),
+                          QualifiedName(Identifier(), std::move(owner_schema_p), std::move(owner_name_p)),
+                          if_not_found) {
 }
 
 ChangeOwnershipInfo::ChangeOwnershipInfo() : AlterInfo(AlterType::CHANGE_OWNERSHIP) {
@@ -28,9 +33,7 @@ CatalogType ChangeOwnershipInfo::GetCatalogType() const {
 }
 
 unique_ptr<AlterInfo> ChangeOwnershipInfo::Copy() const {
-	return make_uniq_base<AlterInfo, ChangeOwnershipInfo>(entry_catalog_type, GetQualifiedName().Catalog(),
-	                                                      GetQualifiedName().Schema(), GetQualifiedName().Name(),
-	                                                      owner_schema, owner_name, if_not_found);
+	return make_uniq_base<AlterInfo, ChangeOwnershipInfo>(entry_catalog_type, GetQualifiedName(), owner, if_not_found);
 }
 
 string ChangeOwnershipInfo::ToString() const {
@@ -44,8 +47,8 @@ string ChangeOwnershipInfo::ToString() const {
 	}
 	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
 	result += " OWNED BY ";
-	result += QualifiedName(GetQualifiedName().Catalog(), owner_schema, owner_name)
-	              .ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	// the owner keeps its default schema, a bare owner is looked up in the current schema first
+	result += owner.ToString();
 	result += ";";
 	return result;
 }

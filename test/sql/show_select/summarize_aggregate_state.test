@@ -34,3 +34,7 @@ query IIIIIIIIIIII
 SUMMARIZE SELECT finalize(int_state) AS int_value FROM states
 ----
 int_value	INTEGER	0	2	3	1.0	1.0	0	1	2	3	0.0
+
+# older releases cannot read this view
+statement ok
+DROP VIEW states

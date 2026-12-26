@@ -65,6 +65,13 @@ depends on macro function
 statement ok
 SET enable_view_dependencies = false
 
+# older releases cannot read these views
+statement ok
+DROP VIEW s.v
+
+statement ok
+DROP VIEW s.dep
+
 # the aggregates still see only the columns of the CTE, while its anchor may reference an outer column
 statement error
 SELECT * FROM (VALUES (7)) o(outer_col), LATERAL (WITH RECURSIVE r(k, v) USING KEY (k, max(v + outer_col) AS v) AS (VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2) SELECT * FROM r) t

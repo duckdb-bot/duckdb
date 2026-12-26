@@ -34,6 +34,17 @@ PhysicalUpdate::PhysicalUpdate(PhysicalPlan &physical_plan, vector<LogicalType> 
       return_chunk(return_chunk), capture_old_rows(capture_old_rows), old_row_columns(std::move(old_row_columns)) {
 }
 
+void PhysicalUpdate::SplitReturningOnlyColumns(idx_t returning_only_column_count) {
+	returning_only_columns.reserve(returning_only_column_count);
+	returning_only_expressions.reserve(returning_only_column_count);
+	for (idx_t i = 0; i < returning_only_column_count; i++) {
+		returning_only_columns.push_back(columns.back());
+		returning_only_expressions.push_back(std::move(expressions.back()));
+		columns.pop_back();
+		expressions.pop_back();
+	}
+}
+
 //===--------------------------------------------------------------------===//
 // Sink
 //===--------------------------------------------------------------------===//
@@ -203,7 +214,11 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 			for (idx_t i = 0; i < columns.size(); i++) {
 				mock_chunk.data[columns[i].index].Reference(update_chunk.data[i]);
 			}
-			mock_chunk.CheckCardinality(update_chunk.size());
+			for (idx_t i = 0; i < returning_only_columns.size(); i++) {
+				auto &binding = returning_only_expressions[i]->Cast<BoundReferenceExpression>();
+				mock_chunk.data[returning_only_columns[i].index].Reference(chunk.data[binding.Index()]);
+			}
+			mock_chunk.CheckCardinality(chunk.size());
 		}
 		StageUpdates(context, g_state, l_state, update_chunk, row_ids, input.interrupt_state);
 
@@ -212,7 +227,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 			if (capture_old_rows) {
 				// In-place update: every input row is affected, so no selection vector is needed.
 				AppendReturnRows(g_state.return_collection, l_state.combined_chunk, mock_chunk, chunk,
-				                 mock_chunk.ColumnCount(), old_row_columns, update_chunk.size(), nullptr);
+				                 mock_chunk.ColumnCount(), old_row_columns, chunk.size(), nullptr);
 			} else {
 				g_state.return_collection.Append(mock_chunk);
 			}

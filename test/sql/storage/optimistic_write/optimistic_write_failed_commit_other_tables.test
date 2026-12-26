@@ -1,0 +1,172 @@
+# name: test/sql/storage/optimistic_write/optimistic_write_failed_commit_other_tables.test
+# description: A commit that fails on one table frees the blocks that were written for its other tables
+# group: [optimistic_write]
+
+require skip_reload
+
+load {TEST_DIR}/optimistic_write_failed_commit_other_tables.db
+
+statement ok
+SET GLOBAL debug_verify_blocks = true;
+
+foreach t t1 t2 t3 t4 t5 t6
+
+statement ok
+CREATE TABLE {t} (i BIGINT, h UBIGINT);
+
+endloop
+
+statement ok
+CREATE TABLE small_keys (i BIGINT PRIMARY KEY);
+
+statement ok
+CREATE TABLE sizes (used_blocks BIGINT, total_blocks BIGINT);
+
+statement ok
+CHECKPOINT;
+
+# the commit fails on the small table, in front of or behind the large ones
+loop r 0 5
+
+statement ok con1
+BEGIN;
+
+foreach t t1 t2 t3 t4 t5 t6
+
+statement ok con1
+INSERT INTO {t} SELECT i, hash(i) FROM range(130000) t(i);
+
+endloop
+
+statement ok con1
+INSERT INTO small_keys VALUES ({r});
+
+statement ok con2
+INSERT INTO small_keys VALUES ({r});
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*PRIMARY KEY or UNIQUE constraint violation.*
+
+# the size of the file behind the first failed commit is the measure for the ones that follow
+statement ok
+INSERT INTO sizes SELECT used_blocks, total_blocks FROM pragma_database_size() WHERE {r} = 0;
+
+endloop
+
+statement ok
+CHECKPOINT;
+
+query I
+SELECT now.used_blocks <= first.used_blocks + 10 AND now.total_blocks <= first.total_blocks + 10
+FROM pragma_database_size() now, sizes first;
+----
+true
+
+query II
+SELECT (SELECT count(*) FROM t1) + (SELECT count(*) FROM t6), (SELECT count(*) FROM small_keys);
+----
+0	5
+
+# two large inserts that both fail on a key, the commit fails on the first and never reaches the second
+statement ok
+CREATE TABLE keys_a (i BIGINT PRIMARY KEY, h UBIGINT);
+
+statement ok
+CREATE TABLE keys_b (i BIGINT PRIMARY KEY, h UBIGINT);
+
+statement ok
+DELETE FROM sizes;
+
+loop r 0 5
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO keys_a SELECT i + {r} * 1000000, hash(i) FROM range(130000) t(i);
+
+statement ok con1
+INSERT INTO keys_b SELECT i + {r} * 1000000, hash(i) FROM range(130000) t(i);
+
+statement ok con2
+INSERT INTO keys_a VALUES ({r} * 1000000 + 129999, 0);
+
+statement ok con2
+INSERT INTO keys_b VALUES ({r} * 1000000 + 129999, 0);
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*PRIMARY KEY or UNIQUE constraint violation.*
+
+statement ok
+INSERT INTO sizes SELECT used_blocks, total_blocks FROM pragma_database_size() WHERE {r} = 0;
+
+endloop
+
+statement ok
+CHECKPOINT;
+
+query I
+SELECT now.used_blocks <= first.used_blocks + 10 AND now.total_blocks <= first.total_blocks + 10
+FROM pragma_database_size() now, sizes first;
+----
+true
+
+# a table that the other connection alters before the commit refuses the insert
+statement ok
+CREATE TABLE altered (i BIGINT, h UBIGINT);
+
+statement ok
+DELETE FROM sizes;
+
+loop r 0 5
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO altered (i, h) SELECT i, hash(i) FROM range(130000) t(i);
+
+statement ok con2
+ALTER TABLE altered ADD COLUMN c{r} INTEGER;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement ok
+INSERT INTO sizes SELECT used_blocks, total_blocks FROM pragma_database_size() WHERE {r} = 0;
+
+endloop
+
+statement ok
+CHECKPOINT;
+
+query I
+SELECT now.used_blocks <= first.used_blocks + 10 AND now.total_blocks <= first.total_blocks + 10
+FROM pragma_database_size() now, sizes first;
+----
+true
+
+# the tables take rows as before
+statement ok
+INSERT INTO t1 SELECT i, hash(i) FROM range(130000) t(i);
+
+statement ok
+INSERT INTO keys_b SELECT i + 9000000, hash(i) FROM range(130000) t(i);
+
+statement ok
+INSERT INTO altered (i, h) SELECT i, hash(i) FROM range(130000) t(i);
+
+statement ok
+CHECKPOINT;
+
+query IIII
+SELECT (SELECT count(*) FROM t1), (SELECT count(*) FROM keys_a), (SELECT count(*) FROM keys_b), count(*)
+FROM altered;
+----
+130000	5	130005	130000

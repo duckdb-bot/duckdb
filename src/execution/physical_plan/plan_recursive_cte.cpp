@@ -55,11 +55,14 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalRecursiveCTE &op) {
 		cast_cte.distinct_types = op.types;
 		if (!op.union_all) {
 			// rows that a plain UNION takes for equal are one row here, so columns are compared in normalized form
+			// the operator has the types of its first SELECT, the internal types hold the collations of the CTE
+			D_ASSERT(op.internal_types.size() == op.types.size());
 			vector<unique_ptr<Expression>> normalizers;
 			bool has_normalizers = false;
 			for (idx_t i = 0; i < op.types.size(); i++) {
 				unique_ptr<Expression> normalizer = make_uniq<BoundReferenceExpression>(op.types[i], i);
-				if (i < own_column_count && ExpressionBinder::PushCollation(context, normalizer, op.types[i])) {
+				if (i < own_column_count &&
+				    ExpressionBinder::PushCollation(context, normalizer, op.internal_types[i])) {
 					has_normalizers = true;
 				}
 				normalizers.push_back(std::move(normalizer));

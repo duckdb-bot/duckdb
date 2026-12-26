@@ -88,6 +88,34 @@ WITH RECURSIVE r AS (SELECT array_value(x, NULL) AS a FROM s UNION SELECT a FROM
 ----
 2
 
+# a first step of several SELECTs has the collation that they have together, not the one of its first SELECT
+query II
+SELECT
+	(SELECT count(*) FROM (SELECT 'a' COLLATE NOCASE UNION SELECT 'A' COLLATE NOACCENT)),
+	(WITH RECURSIVE r AS (
+		(SELECT 'a' COLLATE NOCASE AS x UNION ALL SELECT 'A' COLLATE NOACCENT) UNION SELECT x FROM r
+	) SELECT count(*) FROM r);
+----
+2	2
+
+query II
+SELECT
+	(SELECT count(*) FROM (SELECT 'A' UNION SELECT 'a' COLLATE NOCASE)),
+	(WITH RECURSIVE r AS (
+		(SELECT 'A' AS x UNION ALL SELECT 'a' COLLATE NOCASE) UNION SELECT x FROM r
+	) SELECT count(*) FROM r);
+----
+1	1
+
+query II
+SELECT
+	(SELECT count(*) FROM (SELECT {'k': 'a' COLLATE NOCASE} UNION SELECT {'k': 'A' COLLATE NOACCENT})),
+	(WITH RECURSIVE r AS (
+		(SELECT {'k': 'a' COLLATE NOCASE} AS x UNION ALL SELECT {'k': 'A' COLLATE NOACCENT}) UNION SELECT x FROM r
+	) SELECT count(*) FROM r);
+----
+2	2
+
 # values of another type that a plain UNION takes for equal
 statement ok
 CREATE TEMPORARY TABLE variants AS

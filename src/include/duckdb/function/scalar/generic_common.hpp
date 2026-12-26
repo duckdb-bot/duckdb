@@ -48,6 +48,9 @@ struct ExportAggregateFunction {
 	//! function
 	static unique_ptr<AggregateStateSerializer>
 	TryGetCombinedStateSerializer(const BoundAggregateFunction &function, optional_ptr<const FunctionData> bind_data);
+	//! Whether the function is a combine_aggr over the states of an aggregate that depends on the order of its input
+	static bool CombinesOrderDependentStates(const BoundAggregateFunction &function,
+	                                         optional_ptr<const FunctionData> bind_data);
 };
 
 } // namespace duckdb

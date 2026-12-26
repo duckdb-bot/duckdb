@@ -4,6 +4,7 @@
 #include "duckdb/function/window/window_distinct_aggregator.hpp"
 #include "duckdb/common/sorting/sort.hpp"
 #include "duckdb/execution/merge_sort_tree.hpp"
+#include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/function/window/window_aggregate_states.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -26,6 +27,10 @@ bool WindowDistinctAggregator::CanAggregate(const BoundWindowExpression &wexpr) 
 
 	auto &aggr = *wexpr.AggregateFunction();
 	if (!aggr.CanAggregate() || aggr.CanWindow() || (aggr.IsHolistic() && !aggr.AllowsWindowTrees())) {
+		return false;
+	}
+	// the tree does not combine states in the order of the frame, which those of an order dependent aggregate need
+	if (ExportAggregateFunction::CombinesOrderDependentStates(aggr, wexpr.BindInfo().get())) {
 		return false;
 	}
 

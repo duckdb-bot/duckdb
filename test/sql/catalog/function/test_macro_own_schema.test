@@ -9,8 +9,9 @@ ATTACH ':memory:' AS mem;
 statement ok
 USE mem;
 
+# the default storage version, since one before v1.5.0 cannot store a PIVOT with a macro call in its IN list
 statement ok
-ATTACH '{TEST_DIR}/macro_own_schema.db' AS db;
+ATTACH '{TEST_DIR}/macro_own_schema.db' AS db (STORAGE_VERSION 'v2.0.0');
 
 statement ok
 CREATE MACRO db.foo() AS TABLE SELECT 'db.foo' AS text;

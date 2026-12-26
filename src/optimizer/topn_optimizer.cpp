@@ -63,12 +63,12 @@ bool TopN::CanOptimize(LogicalOperator &op, optional_ptr<ClientContext> context)
 shared_ptr<DynamicFilterData> TopN::PushDynamicFilterIntoScans(ClientContext &context, LogicalOperator &child,
                                                                ColumnBinding binding, const LogicalType &type,
                                                                bool nulls_first, ExpressionType comparison_type) {
-	vector<JoinFilterPushdownColumn> columns;
-	JoinFilterPushdownColumn column;
+	vector<JoinFilterPushdownBinding> columns;
+	JoinFilterPushdownBinding column;
 	column.probe_column_index = binding;
-	columns.emplace_back(column);
+	columns.push_back(std::move(column));
 	vector<PushdownFilterTarget> pushdown_targets;
-	JoinFilterPushdownOptimizer::GetPushdownFilterTargets(child, std::move(columns), pushdown_targets);
+	JoinFilterPushdownOptimizer::GetPushdownFilterTargets(child, columns, pushdown_targets);
 	if (pushdown_targets.empty()) {
 		// no pushdown targets
 		return nullptr;

@@ -35,6 +35,10 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalRecursiveCTE &op) {
 
 	auto &left = CreatePlanRecursive(*op.children[0]);
 
+	// the correlated columns at the end are compared as they are, like in the join with the outer query
+	D_ASSERT(op.correlated_column_count <= op.types.size());
+	const idx_t own_column_count = op.types.size() - op.correlated_column_count;
+
 	// If the logical operator has no key targets, then we create a normal recursive CTE operator.
 	if (op.key_targets.empty()) {
 		auto recurring_table = make_shared_ptr<ColumnDataCollection>(context, op.types);
@@ -49,6 +53,25 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalRecursiveCTE &op) {
 		cast_cte.ref_recurring = op.ref_recurring;
 		cast_cte.recurring_table = recurring_table;
 		cast_cte.distinct_types = op.types;
+		if (!op.union_all) {
+			// rows that a plain UNION takes for equal are one row here, so columns are compared in normalized form
+			vector<unique_ptr<Expression>> normalizers;
+			bool has_normalizers = false;
+			for (idx_t i = 0; i < op.types.size(); i++) {
+				unique_ptr<Expression> normalizer = make_uniq<BoundReferenceExpression>(op.types[i], i);
+				if (i < own_column_count && ExpressionBinder::PushCollation(context, normalizer, op.types[i])) {
+					has_normalizers = true;
+				}
+				normalizers.push_back(std::move(normalizer));
+			}
+			if (has_normalizers) {
+				cast_cte.distinct_types.clear();
+				for (auto &normalizer : normalizers) {
+					cast_cte.distinct_types.push_back(normalizer->GetReturnType());
+				}
+				cast_cte.key_normalizers = std::move(normalizers);
+			}
+		}
 		cast_cte.working_table = working_table;
 		cast_cte.non_repeatable_operators = non_repeatable_operators;
 		return cte;
@@ -100,6 +123,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalRecursiveCTE &op) {
 	for (idx_t key_idx = 0; key_idx < distinct_types.size(); key_idx++) {
 		unique_ptr<Expression> normalizer = make_uniq<BoundReferenceExpression>(distinct_types[key_idx], key_idx);
 		const auto requires_normalization =
+		    distinct_idx[key_idx] < own_column_count &&
 		    ExpressionBinder::PushCollation(context, normalizer, distinct_types[key_idx]);
 		has_key_normalizers = has_key_normalizers || requires_normalization;
 		key_requires_normalization.push_back(requires_normalization);

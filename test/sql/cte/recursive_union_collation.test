@@ -1,0 +1,247 @@
+# name: test/sql/cte/recursive_union_collation.test
+# description: UNION in a recursive CTE removes rows that are equal under the collation of a column
+# group: [cte]
+
+statement ok
+CREATE TABLE s (x VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO s VALUES ('a'), ('A'), ('b');
+
+# as a plain UNION does
+query I
+SELECT count(*) FROM (SELECT x FROM s UNION SELECT x FROM s);
+----
+2
+
+query I
+WITH RECURSIVE r AS (SELECT x FROM s UNION SELECT x FROM r) SELECT count(*) FROM r;
+----
+2
+
+# the recursion does not go on from a row that is equal to one it has seen
+statement ok
+CREATE TABLE edge (src VARCHAR COLLATE NOCASE, dst VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO edge VALUES ('a', 'B'), ('b', 'C'), ('c', 'A');
+
+query I
+WITH RECURSIVE walk AS (
+	SELECT 'a' COLLATE NOCASE AS node
+	UNION
+	SELECT dst FROM walk JOIN edge ON src = node
+)
+SELECT node FROM walk ORDER BY node COLLATE "C";
+----
+B
+C
+a
+
+# the first of the rows that are equal is the one that is returned, and NULL is one row
+query I
+WITH RECURSIVE r AS (SELECT * FROM (VALUES ('Q' COLLATE NOCASE), ('q')) v(x) UNION SELECT x FROM r) SELECT x FROM r;
+----
+Q
+
+query II
+WITH RECURSIVE r AS (
+	SELECT * FROM (VALUES ('a' COLLATE NOCASE), ('A'), (NULL), (''), (NULL)) v(x)
+	UNION
+	SELECT x FROM r
+)
+SELECT count(*), count(x) FROM r;
+----
+3	2
+
+# a column without a collation still tells rows apart
+query II
+WITH RECURSIVE r AS (
+	SELECT x, 1 AS n FROM s
+	UNION
+	SELECT upper(x), n + 1 FROM r WHERE n < 3
+)
+SELECT n, count(*) FROM r GROUP BY n ORDER BY n;
+----
+1	2
+2	2
+3	2
+
+# other collations, and a collation inside a nested type
+query I
+WITH RECURSIVE r AS (SELECT 'a' COLLATE NOACCENT AS x UNION SELECT 'á' FROM r) SELECT count(*) FROM r;
+----
+1
+
+query I
+WITH RECURSIVE r AS (SELECT {'k': x} AS st FROM s UNION SELECT st FROM r) SELECT count(*) FROM r;
+----
+2
+
+query I
+WITH RECURSIVE r AS (SELECT [x] AS l FROM s UNION SELECT l FROM r) SELECT count(*) FROM r;
+----
+2
+
+query I
+WITH RECURSIVE r AS (SELECT array_value(x, NULL) AS a FROM s UNION SELECT a FROM r) SELECT count(*) FROM r;
+----
+2
+
+# values of another type that a plain UNION takes for equal
+statement ok
+CREATE TEMPORARY TABLE variants AS
+SELECT * FROM (VALUES (1::TINYINT::VARIANT), (1::BIGINT::VARIANT), (2::BIGINT::VARIANT)) t(v);
+
+query II
+SELECT
+	(SELECT count(*) FROM (SELECT v FROM variants UNION SELECT v FROM variants)),
+	(WITH RECURSIVE r AS (SELECT v FROM variants UNION SELECT v FROM r) SELECT count(*) FROM r);
+----
+2	2
+
+# the outer columns of a correlated subquery are compared as they are, so each outer row has its own recursion
+query II
+SELECT x, (
+	WITH RECURSIVE r AS (SELECT 1 AS n UNION SELECT n + 1 FROM r WHERE n < 3 AND s.x IS NOT NULL)
+	SELECT count(*) FROM r
+)
+FROM s ORDER BY x COLLATE "C";
+----
+A	3
+a	3
+b	3
+
+query I
+SELECT x FROM s WHERE EXISTS (
+	WITH RECURSIVE r AS (SELECT 1 AS n UNION SELECT n + 1 FROM r WHERE n < 3 AND s.x IS NOT NULL)
+	SELECT * FROM r WHERE n = 3
+)
+ORDER BY x COLLATE "C";
+----
+A
+a
+b
+
+query I
+SELECT 3 IN (
+	WITH RECURSIVE r AS (SELECT 1 AS n UNION SELECT n + 1 FROM r WHERE n < 3 AND v IS NOT NULL)
+	SELECT n FROM r
+)
+FROM variants;
+----
+true
+true
+true
+
+# the outer columns of both levels
+query I
+SELECT count(*) FROM s, LATERAL (
+	SELECT n FROM s AS t, LATERAL (
+		WITH RECURSIVE r AS (
+			SELECT 1 AS n UNION SELECT n + 1 FROM r WHERE n < 3 AND s.x IS NOT NULL AND t.x IS NOT NULL
+		)
+		SELECT n FROM r
+	)
+);
+----
+27
+
+# a plan that is copied
+query II
+WITH steps AS NOT MATERIALIZED (
+	SELECT x, (
+		WITH RECURSIVE r AS (SELECT 1 AS n UNION SELECT n + 1 FROM r WHERE n < 3 AND s.x IS NOT NULL)
+		SELECT count(*) FROM r
+	) AS n
+	FROM s
+)
+SELECT count(*), sum(n) FROM (SELECT n FROM steps UNION ALL SELECT n FROM steps WHERE x = 'a');
+----
+5	15
+
+# the recursion's own column with the same value is compared under the collation
+query II
+SELECT x, (WITH RECURSIVE r AS (SELECT s.x AS y UNION SELECT upper(y) FROM r) SELECT count(*) FROM r)
+FROM s ORDER BY x COLLATE "C";
+----
+A	1
+a	1
+b	1
+
+# UNION ALL keeps every row
+query I
+WITH RECURSIVE r AS (SELECT x, 1 AS n FROM s UNION ALL SELECT x, n + 1 FROM r WHERE n < 2) SELECT count(*) FROM r;
+----
+6
+
+# many rows, so that several threads look for the rows they have seen
+statement ok
+CREATE TABLE big AS
+SELECT (CASE WHEN i % 2 = 0 THEN 'k' ELSE 'K' END || (i // 2))::VARCHAR COLLATE NOCASE AS x
+FROM range(200000) t(i);
+
+query I
+WITH RECURSIVE r AS (SELECT x FROM big UNION SELECT x FROM r) SELECT count(*) FROM r;
+----
+100000
+
+# a first row, then many, so that the rows seen so far move into the tables of the threads
+query II
+WITH RECURSIVE r AS (
+	SELECT 'k0' COLLATE NOCASE AS x, 0 AS n
+	UNION
+	SELECT big.x, least(n + 1, 2) FROM (SELECT n FROM r WHERE n < 2 AND x = 'K0') seed, big
+)
+SELECT n, count(*) FROM r GROUP BY n ORDER BY n;
+----
+0	1
+1	100000
+2	100000
+
+# the same with arrays, whose keys have another type than the rows
+query IIIT
+WITH RECURSIVE r AS (
+	SELECT array_value('k0' COLLATE NOCASE, NULL) AS a, 0 AS n
+	UNION
+	SELECT array_value(big.x, NULL), least(n + 1, 2) FROM (SELECT n FROM r WHERE n < 2 AND a[1] = 'K0') seed, big
+)
+SELECT n, count(*), count(DISTINCT lower(a[1])), bool_and(a[2] IS NULL) FROM r GROUP BY n ORDER BY n;
+----
+0	1	1	true
+1	100000	100000	true
+2	100000	100000	true
+
+# many outer rows, and outer rows with many rows each
+query II
+SELECT n, count(*) FROM (
+	SELECT (
+		WITH RECURSIVE r AS (SELECT 1 AS n UNION SELECT n + 1 FROM r WHERE n < 3 AND big.x IS NOT NULL)
+		SELECT count(*) FROM r
+	) AS n
+	FROM big
+)
+GROUP BY n;
+----
+3	200000
+
+query II
+SELECT x, (
+	WITH RECURSIVE r AS (
+		SELECT 'k0' COLLATE NOCASE AS y, 0 AS n
+		UNION
+		SELECT big.x, least(n + 1, 2) FROM (SELECT n FROM r WHERE n < 2 AND y = 'K0' AND s.x IS NOT NULL) seed, big
+	)
+	SELECT count(*) FROM r
+)
+FROM s ORDER BY x COLLATE "C";
+----
+A	200001
+a	200001
+b	200001
+
+# without a collation rows are compared as before
+query I
+WITH RECURSIVE r AS (SELECT 'x' AS plain UNION SELECT 'X' FROM r) SELECT count(*) FROM r;
+----
+2

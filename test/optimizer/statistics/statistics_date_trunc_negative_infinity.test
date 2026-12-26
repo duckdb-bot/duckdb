@@ -1,0 +1,32 @@
+# name: test/optimizer/statistics/statistics_date_trunc_negative_infinity.test
+# description: The statistics of date_trunc include -infinity when the column holds it
+# group: [statistics]
+
+# -infinity is the smallest value of the column and stays itself
+statement ok
+CREATE TABLE ts (c TIMESTAMP);
+
+statement ok
+INSERT INTO ts VALUES ('-infinity'), ('2000-01-01 00:00:00.5'), ('2000-01-24 03:33:19.25');
+
+query II
+SELECT s.min, s.max FROM (SELECT stats(date_trunc('second', c)) s FROM ts LIMIT 1);
+----
+-infinity	2000-01-24 03:33:19
+
+# the smallest finite timestamp sorts below -infinity, its millennium does not
+statement ok
+CREATE TABLE ts_low (c TIMESTAMP);
+
+statement ok
+INSERT INTO ts_low VALUES (make_timestamp(-9223372036854775807 - 1)), ('-infinity'), ('1970-01-01 00:00:00.5');
+
+query II
+SELECT s.min, s.max FROM (SELECT stats(date_trunc('millennium', c)) s FROM ts_low LIMIT 1);
+----
+-infinity	1000-01-01 00:00:00
+
+query I
+SELECT min(date_trunc('millennium', c)) FROM ts_low;
+----
+-infinity

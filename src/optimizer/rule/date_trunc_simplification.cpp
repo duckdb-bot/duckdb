@@ -155,6 +155,14 @@ unique_ptr<Expression> DateTruncSimplificationRule::Apply(LogicalOperator &op, v
 
 	// date_trunc preserves temporal infinities, so only remove the function call.
 	if (IsInfinity(rhs.GetValue())) {
+		const bool is_equality = rhs_comparison_type == ExpressionType::COMPARE_EQUAL ||
+		                         rhs_comparison_type == ExpressionType::COMPARE_NOTEQUAL ||
+		                         rhs_comparison_type == ExpressionType::COMPARE_DISTINCT_FROM ||
+		                         rhs_comparison_type == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+		if (!is_equality && rhs.GetValue() == Value::NegativeInfinity(rhs.GetValue().type())) {
+			// the smallest finite value sorts below -infinity and its truncation does not, so the order needs the call
+			return nullptr;
+		}
 		ReplaceDateTruncWithColumn(column_side, constant_side, column_part, return_type);
 		changes_made = true;
 		return nullptr;

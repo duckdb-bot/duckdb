@@ -332,8 +332,10 @@ LogicalPlanVerificationIssue BoundExpressionSQLExportState::InvalidBinding(const
 BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportFunction(const BoundFunctionExpression &expression,
                                                                              const LogicalPlanVerificationPath &path) {
 	switch (expression.GetExpressionType()) {
-	case ExpressionType::BOUND_FUNCTION:
-		return ExportScalarFunction(expression, path);
+	case ExpressionType::BOUND_FUNCTION: {
+		auto stated = StateArguments(expression);
+		return ExportScalarFunction(stated ? *stated : expression, path);
+	}
 	case ExpressionType::OPERATOR_CAST:
 		return ExportCast(expression, path);
 	case ExpressionType::COMPARE_EQUAL:

@@ -555,6 +555,52 @@ TEST_CASE("Bound expression SQL export preserves qualified operator function ide
 	connection.Rollback();
 }
 
+TEST_CASE("Bound expression SQL export keeps the arguments of a call that binding would collate",
+          "[sql_export][bound_expression_sql_export]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	const auto nocase = LogicalType::VARCHAR_COLLATION("nocase");
+	const ColumnBinding binding(TableIndex(1), ProjectionIndex(0));
+	auto context = ResolveBinding(binding, {Identifier("v")}, nocase);
+	context.client_context = connection.context.get();
+	BoundExpressionSQLExportContext unresolved;
+	unresolved.client_context = connection.context.get();
+	unique_ptr<Expression> call;
+	const vector<LogicalType> needle_types {LogicalType::VARCHAR, LogicalType::VARCHAR_COLLATION("C")};
+	for (auto &needle_type : needle_types) {
+		CAPTURE(needle_type.ToString());
+		vector<unique_ptr<Expression>> arguments;
+		arguments.push_back(make_uniq<BoundColumnRefExpression>(nocase, binding));
+		arguments.push_back(Constant(Value("A").WithType(needle_type)));
+		// the call reads the column as it is, as a call that the optimizer builds
+		FunctionBinder function_binder(*connection.context);
+		function_binder.arguments_collated = true;
+		call = function_binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier("contains"),
+		                                          std::move(arguments));
+		RequireRoundTrip(connection, *call, context, " FROM (VALUES ('a' COLLATE nocase), ('A'), ('b')) t(v)",
+		                 "contains(v COLLATE C, 'A')");
+		REQUIRE(BoundExpressionSQLExporter::Export(*call, unresolved).HasError());
+	}
+	connection.Rollback();
+	// no collation can be looked up outside of a transaction
+	REQUIRE(BoundExpressionSQLExporter::Export(*call, context).IsSuccess());
+}
+
+TEST_CASE("SQL export keeps the result type of a call that applies collations and returns a string", "[sql_export]") {
+	DuckDB db;
+	ExtensionLoader loader(*db.instance, "sql_export_same_word");
+	ScalarFunction same_word("same_word", {LogicalType::VARCHAR}, LogicalType::VARCHAR, ScalarFunction::NopFunction);
+	same_word.SetCollationHandling(FunctionCollationHandling::PUSH_COMBINABLE_COLLATIONS);
+	loader.RegisterFunction(std::move(same_word));
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("SET default_collation = 'NOCASE'"));
+	REQUIRE_NO_FAIL(connection.Query("SET debug_verify_statement = 'explain_sql_strict'"));
+	auto result = connection.Query("SELECT concat(same_word(v), w COLLATE NOCASE) FROM (VALUES ('A', 'B'), "
+	                               "('x', 'Y')) t(v, w) ORDER BY ALL");
+	REQUIRE(CHECK_COLUMN(result, 0, {"aB", "xY"}));
+}
+
 TEST_CASE("SQL export recovers calls from supported binary compatibility targets",
           "[sql_export][bound_expression_sql_export][serialization]") {
 	DuckDB db;

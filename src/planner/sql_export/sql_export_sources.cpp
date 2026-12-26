@@ -7,6 +7,8 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/type_visitor.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings/sql.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -26,6 +28,7 @@
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
+#include "duckdb/planner/sql_export/bound_expression_sql_exporter_internal.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 
@@ -192,6 +195,11 @@ public:
 	void Restate(Expression &expr) {
 		RestateColumnReference(expr);
 		ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { Restate(child); });
+		RestateOperands(expr);
+	}
+
+	//! Restates the operands of this expression only
+	void RestateOperands(Expression &expr) {
 		const auto combination = GetOperandCollations(expr);
 		if (combination == OperandCollations::IGNORED) {
 			return;
@@ -204,7 +212,7 @@ public:
 		ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) {
 			if (Combines(child, propagates)) {
 				stated.Add(child.GetReturnType());
-				if (child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				if (bindings.resolve_binding && child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 					auto resolved = bindings.resolve_binding(child.Cast<BoundColumnRefExpression>().Binding());
 					if (resolved && resolved->type.id() == LogicalTypeId::VARCHAR && !resolved->type.HasAlias()) {
 						columns.Add(resolved->type);
@@ -364,6 +372,22 @@ private:
 	ClientContext &context;
 	const BoundExpressionSQLExportContext &bindings;
 };
+
+unique_ptr<BoundFunctionExpression>
+BoundExpressionSQLExportState::StateArguments(const BoundFunctionExpression &call) const {
+	auto client = context.client_context;
+	if (!client || !client->transaction.HasActiveTransaction() ||
+	    call.Function().GetCollationHandling() != FunctionCollationHandling::PUSH_COMBINABLE_COLLATIONS) {
+		return nullptr;
+	}
+	if (TypeVisitor::Contains(call.GetReturnType(), LogicalTypeId::VARCHAR)) {
+		// the strings it returns would take the stated collation
+		return nullptr;
+	}
+	auto stated = unique_ptr_cast<Expression, BoundFunctionExpression>(call.Copy());
+	ScanFilterCollation(*client, context).RestateOperands(*stated);
+	return stated;
+}
 
 LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportContext &export_context,
                                                        const LogicalPlanVerificationPath &path,

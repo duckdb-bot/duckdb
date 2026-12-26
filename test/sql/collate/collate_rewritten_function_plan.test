@@ -1,0 +1,47 @@
+# name: test/sql/collate/collate_rewritten_function_plan.test
+# description: Plan coverage for collate_rewritten_function.test: the rewrites happen, and their operands hold one collation key at most
+# group: [collate]
+
+statement ok
+CREATE TABLE words(k INTEGER, p VARCHAR, w VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO words SELECT k, s, s FROM (VALUES (1, 'ab'), (2, 'Ab'), (3, 'áb'), (4, 'xA'), (5, 'B'), (6, NULL)) t(k, s);
+
+query II
+EXPLAIN SELECT left(w, 1) COLLATE "C" = 'a' FROM words;
+----
+physical_plan	<REGEX>:.*prefix\(w, 'a'\).*
+
+query II
+EXPLAIN SELECT k FROM words WHERE w LIKE 'A%';
+----
+physical_plan	<REGEX>:.*prefix\(nocase\(w\), 'a'\).*
+
+query II
+EXPLAIN SELECT k FROM words WHERE instr(w, 'A') = 1;
+----
+physical_plan	<REGEX>:.*prefix\(nocase\(w\), 'a'\).*
+
+statement ok
+SET default_collation = 'NOCASE';
+
+query II
+EXPLAIN SELECT k FROM words WHERE p LIKE '%A';
+----
+physical_plan	<REGEX>:.*suffix\(nocase\(p\), 'a'\).*
+
+query II
+EXPLAIN SELECT k FROM words WHERE regexp_matches(p, 'A');
+----
+physical_plan	<REGEX>:.*contains\(p, 'A'\).*
+
+query II
+EXPLAIN SELECT k FROM words WHERE regexp_matches(p, 'A$');
+----
+physical_plan	<REGEX>:.*suffix\(p, 'A'\).*
+
+query II
+EXPLAIN SELECT k FROM words WHERE regexp_matches(p, '^a.$', 's');
+----
+physical_plan	<REGEX>:.*~~.*\(p, 'a_'\).*

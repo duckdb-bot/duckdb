@@ -100,6 +100,75 @@ SELECT
 ----
 2	2
 
+# the outer columns of a correlated subquery are compared as they are, so each outer row has its own recursion
+query II
+SELECT x, (
+	WITH RECURSIVE r AS (SELECT 1 AS n UNION SELECT n + 1 FROM r WHERE n < 3 AND s.x IS NOT NULL)
+	SELECT count(*) FROM r
+)
+FROM s ORDER BY x COLLATE "C";
+----
+A	3
+a	3
+b	3
+
+query I
+SELECT x FROM s WHERE EXISTS (
+	WITH RECURSIVE r AS (SELECT 1 AS n UNION SELECT n + 1 FROM r WHERE n < 3 AND s.x IS NOT NULL)
+	SELECT * FROM r WHERE n = 3
+)
+ORDER BY x COLLATE "C";
+----
+A
+a
+b
+
+query I
+SELECT 3 IN (
+	WITH RECURSIVE r AS (SELECT 1 AS n UNION SELECT n + 1 FROM r WHERE n < 3 AND v IS NOT NULL)
+	SELECT n FROM r
+)
+FROM variants;
+----
+true
+true
+true
+
+# the outer columns of both levels
+query I
+SELECT count(*) FROM s, LATERAL (
+	SELECT n FROM s AS t, LATERAL (
+		WITH RECURSIVE r AS (
+			SELECT 1 AS n UNION SELECT n + 1 FROM r WHERE n < 3 AND s.x IS NOT NULL AND t.x IS NOT NULL
+		)
+		SELECT n FROM r
+	)
+);
+----
+27
+
+# a plan that is copied
+query II
+WITH steps AS NOT MATERIALIZED (
+	SELECT x, (
+		WITH RECURSIVE r AS (SELECT 1 AS n UNION SELECT n + 1 FROM r WHERE n < 3 AND s.x IS NOT NULL)
+		SELECT count(*) FROM r
+	) AS n
+	FROM s
+)
+SELECT count(*), sum(n) FROM (SELECT n FROM steps UNION ALL SELECT n FROM steps WHERE x = 'a');
+----
+5	15
+
+# the recursion's own column with the same value is compared under the collation
+query II
+SELECT x, (WITH RECURSIVE r AS (SELECT s.x AS y UNION SELECT upper(y) FROM r) SELECT count(*) FROM r)
+FROM s ORDER BY x COLLATE "C";
+----
+A	1
+a	1
+b	1
+
 # UNION ALL keeps every row
 query I
 WITH RECURSIVE r AS (SELECT x, 1 AS n FROM s UNION ALL SELECT x, n + 1 FROM r WHERE n < 2) SELECT count(*) FROM r;
@@ -142,6 +211,34 @@ SELECT n, count(*), count(DISTINCT lower(a[1])), bool_and(a[2] IS NULL) FROM r G
 0	1	1	true
 1	100000	100000	true
 2	100000	100000	true
+
+# many outer rows, and outer rows with many rows each
+query II
+SELECT n, count(*) FROM (
+	SELECT (
+		WITH RECURSIVE r AS (SELECT 1 AS n UNION SELECT n + 1 FROM r WHERE n < 3 AND big.x IS NOT NULL)
+		SELECT count(*) FROM r
+	) AS n
+	FROM big
+)
+GROUP BY n;
+----
+3	200000
+
+query II
+SELECT x, (
+	WITH RECURSIVE r AS (
+		SELECT 'k0' COLLATE NOCASE AS y, 0 AS n
+		UNION
+		SELECT big.x, least(n + 1, 2) FROM (SELECT n FROM r WHERE n < 2 AND y = 'K0' AND s.x IS NOT NULL) seed, big
+	)
+	SELECT count(*) FROM r
+)
+FROM s ORDER BY x COLLATE "C";
+----
+A	200001
+a	200001
+b	200001
 
 # without a collation rows are compared as before
 query I

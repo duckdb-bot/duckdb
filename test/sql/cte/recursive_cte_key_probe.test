@@ -224,6 +224,56 @@ SELECT k, v FROM t;
 ----
 a	1
 
+# The outer value of a correlated subquery is looked up as it is, the key itself in normalized form.
+query II
+EXPLAIN SELECT x, (
+	WITH RECURSIVE t(k, v) USING KEY (k) AS (
+		SELECT 'k' COLLATE nocase, 0 WHERE o.x IS NOT NULL
+		UNION ALL
+		SELECT upper(n.k), r.v + 1
+		FROM t n JOIN recurring.t r USING (k)
+		WHERE n.v < 3
+	)
+	SELECT v FROM t
+)
+FROM (VALUES ('a' COLLATE nocase), ('A'), ('b')) o(x);
+----
+physical_plan	<REGEX>:.*RECURSIVE_KEY_JOIN.*
+
+query II
+SELECT x, (
+	WITH RECURSIVE t(k, v) USING KEY (k) AS (
+		SELECT 'k' COLLATE nocase, 0 WHERE o.x IS NOT NULL
+		UNION ALL
+		SELECT upper(n.k), r.v + 1
+		FROM t n JOIN recurring.t r USING (k)
+		WHERE n.v < 3
+	)
+	SELECT v FROM t
+)
+FROM (VALUES ('a' COLLATE nocase), ('A'), ('b')) o(x) ORDER BY x COLLATE "C";
+----
+A	3
+a	3
+b	3
+
+# A comparison with the outer value under its collation is no lookup.
+query II
+SELECT x, (
+	WITH RECURSIVE t(k, v) USING KEY (k, max(v)) AS (
+		SELECT 1, 0
+		UNION
+		SELECT n.k, 1
+		FROM recurring.t r JOIN (VALUES (1, 'A' COLLATE nocase), (2, 'a'), (3, 'B')) n(k, y) ON n.y = o.x
+	)
+	SELECT string_agg(k || ':' || v, ' ' ORDER BY k) FROM t
+)
+FROM (VALUES ('a' COLLATE nocase), ('A'), ('b')) o(x) ORDER BY x COLLATE "C";
+----
+A	1:1 2:1
+a	1:1 2:1
+b	1:0 3:1
+
 # Missing lookups are filtered without inserting new hash-table groups.
 query II rowsort
 WITH RECURSIVE t(k, v) USING KEY (k) AS (

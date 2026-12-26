@@ -24,6 +24,10 @@ SELECT column_name FROM (DESCRIBE s.v)
 ----
 a
 
+# older releases cannot read this view
+statement ok
+DROP VIEW s.v
+
 # outside the view the session's search path applies
 query I
 SELECT * FROM (PIVOT (SELECT 'b' AS k, 7 AS v) ON k IN keys USING sum(v))

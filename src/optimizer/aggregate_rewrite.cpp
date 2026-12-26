@@ -6,6 +6,7 @@
 #include "duckdb/optimizer/aggregate_filter_extractor.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -79,6 +80,23 @@ static unique_ptr<BoundAggregateExpression> BindMinAggregate(ClientContext &cont
 	return function_binder.BindAggregateFunction(function, std::move(children));
 }
 
+//! The value that comes first by the sort key, or the first one that arrives when there is no sort key
+static unique_ptr<BoundAggregateExpression> BindFirstAggregate(ClientContext &context, unique_ptr<Expression> child,
+                                                               unique_ptr<Expression> sort_key) {
+	vector<unique_ptr<Expression>> children;
+	children.push_back(std::move(child));
+	vector<LogicalType> types {children[0]->GetReturnType()};
+	Identifier name(FirstFun::Name);
+	if (sort_key) {
+		name = Identifier("arg_min_null");
+		types.push_back(sort_key->GetReturnType());
+		children.push_back(std::move(sort_key));
+	}
+	FunctionBinder function_binder(context);
+	return function_binder.BindAggregateFunction(GetBuiltinAggregateFunction(context, name, types),
+	                                             std::move(children));
+}
+
 static unique_ptr<Expression> CreateAggregateSortKey(ClientContext &context, const BoundOrderModifier &order_bys) {
 	vector<unique_ptr<Expression>> sort_children;
 	for (auto &order : order_bys.orders) {
@@ -105,7 +123,12 @@ unique_ptr<AggregateRewritePlan> FrequencyAggregateRewrite::Create(AggregateRewr
 	for (auto &group : op.groups) {
 		frequency_groups.push_back(group->Copy());
 	}
-	frequency_groups.push_back(input.aggregate.GetChildren()[0]->Copy());
+	// values that are equal under the collation of their type are one value, as in a GROUP BY
+	auto &value_type = input.aggregate.GetChildren()[0]->GetReturnType();
+	auto value_key = input.aggregate.GetChildren()[0]->Copy();
+	const auto collated = ExpressionBinder::PushCollation(input.context, value_key, value_type);
+	const auto key_type = value_key->GetReturnType();
+	frequency_groups.push_back(std::move(value_key));
 
 	optional_idx filter_column;
 	if (input.aggregate.GetFilter()) {
@@ -122,11 +145,23 @@ unique_ptr<AggregateRewritePlan> FrequencyAggregateRewrite::Create(AggregateRewr
 		frequency_aggregates.push_back(function_binder.BindAggregateFunction(count_star, {}));
 	}
 
+	unique_ptr<Expression> sort_key;
+	if (retain_order && input.aggregate.GetOrderBys()) {
+		sort_key = CreateAggregateSortKey(input.context, *input.aggregate.GetOrderBys());
+	}
+
+	optional_idx representative_column;
+	if (collated) {
+		// the first value of a key stands for the values that are equal to it, in the order of the aggregate
+		representative_column = frequency_aggregates.size();
+		frequency_aggregates.push_back(BindFirstAggregate(input.context, input.aggregate.GetChildren()[0]->Copy(),
+		                                                  sort_key ? sort_key->Copy() : nullptr));
+	}
+
 	optional_idx order_column;
 	LogicalType order_type = LogicalType::SQLNULL;
-	if (retain_order && input.aggregate.GetOrderBys()) {
+	if (sort_key) {
 		order_column = frequency_aggregates.size();
-		auto sort_key = CreateAggregateSortKey(input.context, *input.aggregate.GetOrderBys());
 		auto min_sort_key = BindMinAggregate(input.context, std::move(sort_key));
 		order_type = min_sort_key->GetReturnType();
 		frequency_aggregates.push_back(std::move(min_sort_key));
@@ -145,9 +180,15 @@ unique_ptr<AggregateRewritePlan> FrequencyAggregateRewrite::Create(AggregateRewr
 		    op.groups[group_idx]->GetReturnType(), ColumnBinding(frequency_group_index, ProjectionIndex(group_idx))));
 	}
 
-	auto value =
-	    make_uniq<BoundColumnRefExpression>(input.aggregate.GetChildren()[0]->GetReturnType(),
-	                                        ColumnBinding(frequency_group_index, ProjectionIndex(group_count)));
+	auto key = make_uniq<BoundColumnRefExpression>(key_type,
+	                                               ColumnBinding(frequency_group_index, ProjectionIndex(group_count)));
+	unique_ptr<Expression> value;
+	if (representative_column.IsValid()) {
+		value = make_uniq<BoundColumnRefExpression>(
+		    value_type, ColumnBinding(frequency_aggregate_index, ProjectionIndex(representative_column.GetIndex())));
+	} else {
+		value = key->Copy();
+	}
 	unique_ptr<Expression> frequency;
 	if (count_column.IsValid()) {
 		frequency = make_uniq<BoundColumnRefExpression>(
@@ -163,7 +204,7 @@ unique_ptr<AggregateRewritePlan> FrequencyAggregateRewrite::Create(AggregateRewr
 	}
 	if (ignore_nulls) {
 		auto not_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN,
-		                                                   value->Copy());
+		                                                   std::move(key));
 		if (filter) {
 			filter = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(filter),
 			                                               std::move(not_null));

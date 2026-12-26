@@ -1,0 +1,121 @@
+# name: test/sql/aggregate/aggregates/test_frequency_aggregates_collation.test
+# description: mode, histogram and entropy count values that are equal under a collation as one value
+# group: [aggregates]
+
+statement ok
+CREATE TABLE strings (x VARCHAR COLLATE NOCASE, g INTEGER);
+
+statement ok
+INSERT INTO strings VALUES
+	('a', 1), ('A', 1), ('a', 1), ('A', 1), ('b', 1), ('b', 1), ('b', 1), ('C', 2), ('c', 2), ('d', 2);
+
+# the values that GROUP BY counts
+query TI
+SELECT lower(x), count(*) FROM strings WHERE g = 1 GROUP BY x ORDER BY 2 DESC;
+----
+a	4
+b	3
+
+query TTR
+SELECT mode(x), histogram(x), round(entropy(x), 4) FROM strings WHERE g = 1;
+----
+a	{a=4, b=3}	0.9852
+
+query ITTR
+SELECT g, mode(x), histogram(x), round(entropy(x), 4) FROM strings GROUP BY g ORDER BY g;
+----
+1	a	{a=4, b=3}	0.9852
+2	C	{C=2, d=1}	0.9183
+
+query ITTR
+SELECT g, mode(x), histogram(x), round(entropy(x), 4) FROM strings GROUP BY ROLLUP (g) ORDER BY g NULLS LAST;
+----
+1	a	{a=4, b=3}	0.9852
+2	C	{C=2, d=1}	0.9183
+NULL	a	{a=4, b=3, C=2, d=1}	1.8464
+
+# with a filter, and with each value counted once
+query TTR
+SELECT mode(x) FILTER (WHERE g = 2), histogram(DISTINCT x), round(entropy(DISTINCT x), 4) FROM strings;
+----
+C	{a=1, b=1, C=1, d=1}	2.0
+
+query I
+SELECT g FROM strings GROUP BY g HAVING mode(x) = 'A' ORDER BY g;
+----
+1
+
+# the order inside mode decides which of the equal values it returns
+statement ok
+CREATE TABLE ordered_strings (x VARCHAR COLLATE NOCASE, ord INTEGER);
+
+statement ok
+INSERT INTO ordered_strings VALUES ('b', 1), ('a', 2), ('A', 3), ('B', 4);
+
+query TT
+SELECT mode(x ORDER BY ord), mode(x ORDER BY ord DESC) FROM ordered_strings;
+----
+b	B
+
+query TT
+SELECT mode(x ORDER BY ord) FILTER (WHERE ord > 1), mode(x ORDER BY ord DESC) FILTER (WHERE ord < 4)
+FROM (SELECT * FROM ordered_strings ORDER BY ord DESC OFFSET 0) reversed;
+----
+a	A
+
+# a collation that the query gives, and a column without one
+statement ok
+CREATE TABLE plain_strings (y VARCHAR);
+
+statement ok
+INSERT INTO plain_strings VALUES ('q'), ('Q'), ('Q'), ('r');
+
+query TTR
+SELECT mode(y COLLATE NOCASE), histogram(y COLLATE NOCASE), round(entropy(y COLLATE NOCASE), 4) FROM plain_strings;
+----
+q	{q=3, r=1}	0.8113
+
+query TTR
+SELECT mode(y), histogram(y), round(entropy(y), 4) FROM plain_strings;
+----
+Q	{Q=2, q=1, r=1}	1.5
+
+query TTR
+SELECT mode(z), histogram(z), round(entropy(z), 4)
+FROM (SELECT y COLLATE NOACCENT AS z FROM (VALUES ('e'), ('é'), ('é'), ('f'), ('f')) v(y));
+----
+e	{e=3, f=2}	0.971
+
+# the collation of a string inside a nested type
+query TTR
+SELECT mode([x]), histogram({'k': x}), round(entropy([{'k': x}]), 4) FROM strings WHERE g = 1;
+----
+[a]	{{'k': a}=4, {'k': b}=3}	0.9852
+
+# values of another type that GROUP BY takes for equal
+statement ok
+CREATE TEMPORARY TABLE variants AS
+SELECT * FROM (VALUES (1::TINYINT::VARIANT), (1::BIGINT::VARIANT), (2::BIGINT::VARIANT)) t(v);
+
+query TTR
+SELECT mode(v), histogram(v), round(entropy(v), 4) FROM variants;
+----
+1	{1=2, 2=1}	0.9183
+
+# many rows in many groups
+query ITIR
+SELECT g, lower(mode(x)), cardinality(histogram(x)), round(entropy(x), 4)
+FROM (
+	SELECT
+		i % 4 AS g,
+		(CASE WHEN i % 3 = 0 THEN 'K' ELSE 'k' END || CASE WHEN i % 10 < 3 THEN 7 ELSE i % 50 END)::VARCHAR
+		COLLATE NOCASE AS x
+	FROM range(200000) t(i)
+) big
+GROUP BY g
+ORDER BY g;
+----
+0	k7	16	3.3151
+1	k7	20	4.0235
+2	k7	16	3.3151
+3	k7	20	4.0235

@@ -1,0 +1,82 @@
+# name: test/sql/types/variant/try_cast_variant_member_count.test
+# description: TRY_CAST of a VARIANT object to a STRUCT or TUPLE with another number of members returns NULL
+# group: [variant]
+
+# an object without keys beside objects that convert
+query II
+SELECT count(*), count(TRY_CAST(v AS STRUCT(m INTEGER)))
+FROM (SELECT CASE WHEN i = 7 THEN {}::VARIANT ELSE {'m': i}::VARIANT END AS v FROM range(100) t(i));
+----
+100	99
+
+query I
+SELECT TRY_CAST({}::VARIANT AS STRUCT(m INTEGER));
+----
+NULL
+
+query I
+SELECT TRY(CAST({}::VARIANT AS STRUCT(m INTEGER)));
+----
+NULL
+
+# as an object with other keys does
+query I
+SELECT TRY_CAST({'x': 1}::VARIANT AS STRUCT(m INTEGER));
+----
+NULL
+
+# the rows of a table
+statement ok
+CREATE TEMPORARY TABLE objects AS
+SELECT
+	i,
+	CASE i % 4 WHEN 1 THEN {}::VARIANT WHEN 2 THEN {'x': 5}::VARIANT WHEN 3 THEN NULL ELSE {'m': i}::VARIANT END AS v
+FROM range(5000) t(i);
+
+query IIII
+SELECT count(*), count(v), count(TRY_CAST(v AS STRUCT(m INTEGER))), sum((TRY_CAST(v AS STRUCT(m INTEGER))).m)
+FROM objects;
+----
+5000	3750	1250	3122500
+
+query III
+SELECT
+	count(TRY_CAST(v AS STRUCT(m INTEGER, n INTEGER))),
+	count(TRY_CAST(v AS STRUCT(x INTEGER))),
+	count(TRY_CAST(v AS TUPLE(INTEGER)))
+FROM objects;
+----
+1250	1250	2500
+
+# an object with more members than the TUPLE has
+query I
+SELECT TRY_CAST({'a': 1, 'b': 2}::VARIANT AS TUPLE(INTEGER));
+----
+NULL
+
+query I
+SELECT TRY_CAST({'a': 1, 'b': 2}::VARIANT AS TUPLE(INTEGER, INTEGER));
+----
+(1, 2)
+
+# inside a struct, a list or a map the value that holds the object is NULL
+query I
+SELECT TRY_CAST({'o': {}}::VARIANT AS STRUCT(o STRUCT(m INTEGER)));
+----
+NULL
+
+query I
+SELECT TRY_CAST([{}::VARIANT, {'m': 1}::VARIANT]::VARIANT AS STRUCT(m INTEGER)[]);
+----
+NULL
+
+query I
+SELECT TRY_CAST(MAP {'k': {}}::VARIANT AS MAP(VARCHAR, STRUCT(m INTEGER)));
+----
+NULL
+
+# a cast without TRY names the key that is missing
+statement error
+SELECT CAST({}::VARIANT AS STRUCT(m INTEGER));
+----
+<REGEX>:Conversion Error.*is missing key 'm'.*

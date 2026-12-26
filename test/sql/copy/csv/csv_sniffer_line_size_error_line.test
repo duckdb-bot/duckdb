@@ -111,7 +111,7 @@ statement ok
 COPY (SELECT * FROM (VALUES ('0,0'), ('0,0'), ('1,2'), ('5,666666666666666666'), ('3,4')) t(line)) TO '{TEST_DIR}/sniffer_long_row_second_file.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
 statement error
-SELECT count(*) FROM read_csv(['{TEST_DIR}/sniffer_long_row_first_file.csv', '{TEST_DIR}/sniffer_long_row_second_file.csv'], skip = 2, header = false, max_line_size = 10, files_to_sniff = 1);
+SELECT count(*) FROM read_csv(['{TEST_DIR}/sniffer_long_row_first_file.csv', '{TEST_DIR}/sniffer_long_row_second_file.csv'], skip = 2, header = false, max_line_size = 10, maximum_sample_files = 1);
 ----
 CSV Error on Line: 4
 Original Line: 5,666666666666666666

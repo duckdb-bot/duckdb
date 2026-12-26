@@ -107,6 +107,40 @@ SELECT CAST({'a': {'wrong': 1}}::VARIANT AS MAP(VARCHAR, STRUCT(required INTEGER
 ----
 <REGEX>:.*at least one matching member.*
 
+# a member with another number of fields than the value type
+query T
+SELECT TRY_CAST({'a': {'x': 1, 'y': 2}}::VARIANT AS MAP(VARCHAR, TUPLE(INTEGER)));
+----
+NULL
+
+# a list of entries names the key or the value that does not cast
+statement error
+SELECT CAST([{'key': '1', 'value': 1}, {'key': 'q', 'value': 2}]::VARIANT AS MAP(INTEGER, INTEGER));
+----
+Can't convert VARIANT(VARCHAR) value 'q'
+
+statement error
+SELECT CAST(v AS MAP(INTEGER, INTEGER))
+FROM (VALUES ([{'key': '1', 'value': 1}]::VARIANT), (NULL::VARIANT), ([{'key': '2', 'value': 'x'}]::VARIANT)) t(v);
+----
+Can't convert VARIANT(VARCHAR) value 'x'
+
+statement error
+SELECT CAST({'m': MAP {'q': 1}}::VARIANT AS STRUCT(m MAP(INTEGER, INTEGER)));
+----
+Can't convert VARIANT(VARCHAR) value 'q'
+
+statement error
+SELECT CAST([MAP {'q': 1}]::VARIANT AS MAP(INTEGER, INTEGER)[]);
+----
+Can't convert VARIANT(VARCHAR) value 'q'
+
+# the list is named when it is behind an object that casts
+statement error
+SELECT CAST(v AS MAP(INTEGER, INTEGER)) FROM (VALUES ({'1': 1}::VARIANT), ([{'key': 'q', 'value': 1}]::VARIANT)) t(v);
+----
+Can't convert VARIANT(ARRAY) value
+
 # an object inside a TUPLE, which no cast of the enclosing value reaches
 query TT
 SELECT

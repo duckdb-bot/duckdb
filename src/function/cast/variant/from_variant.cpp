@@ -204,6 +204,19 @@ struct VariantDecimalConversion {
 	}
 };
 
+//! The error of a value that does not cast, with the text of the value if it has one
+static string GetConversionError(FromVariantConversionData &conversion_data, const Value &value, idx_t row_index,
+                                 uint32_t values_index) {
+	auto type_id = conversion_data.variant.GetTypeId(row_index, values_index);
+	auto error = StringUtil::Format("Can't convert VARIANT(%s) value", EnumUtil::ToString(type_id));
+	try {
+		return error + StringUtil::Format(" '%s'", value.ToString());
+	} catch (const std::exception &) {
+		// not every value casts to VARCHAR, e.g. a STRUCT with names that only differ in case does not
+		return error;
+	}
+}
+
 //! Casts a single value by converting it to a Value first
 static bool CastVariantValue(FromVariantConversionData &conversion_data, Vector &result, idx_t result_index,
                              idx_t row_index, uint32_t values_index) {
@@ -212,9 +225,7 @@ static bool CastVariantValue(FromVariantConversionData &conversion_data, Vector 
 	auto cast_value = conversion_data.TryCastAs(value, target_type);
 	const bool success = cast_value.has_value();
 	if (!success) {
-		auto type_id = conversion_data.variant.GetTypeId(row_index, values_index);
-		conversion_data.error =
-		    StringUtil::Format("Can't convert VARIANT(%s) value '%s'", EnumUtil::ToString(type_id), value.ToString());
+		conversion_data.error = GetConversionError(conversion_data, value, row_index, values_index);
 		cast_value = Value(target_type);
 	}
 	result.SetValue(result_index, *cast_value);
@@ -684,6 +695,11 @@ static bool ConvertVariantToList(FromVariantConversionData &conversion_data, Vec
 	const auto collection_result = VariantUtils::CollectNestedData(conversion_data.variant, VariantLogicalType::ARRAY,
 	                                                               sel, count, row, offset, child_data, validity);
 	if (!collection_result.success) {
+		if (result.GetType().id() == LogicalTypeId::MAP) {
+			// an OBJECT casts to a MAP too, so the fallback reports the first row that does not cast
+			conversion_data.error.clear();
+			return false;
+		}
 		conversion_data.error =
 		    StringUtil::Format("Expected to find VARIANT(ARRAY), found VARIANT(%s) instead, can't convert",
 		                       EnumUtil::ToString(collection_result.wrong_type));
@@ -1017,22 +1033,18 @@ static bool VerifyConvertedMaps(FromVariantConversionData &conversion_data, Vect
 }
 
 //! A VARIANT holds a MAP as a list of {key, value} structs - cast it to the entries of the target MAP
-//! An OBJECT is cast by its members. A failure that has a message of its own leaves it in error
+//! An OBJECT is cast by its members
 static optional<Value> TryCastVariantValueToMap(FromVariantConversionData &conversion_data, const Value &value,
-                                                const LogicalType &target_type, string &error) {
+                                                const LogicalType &target_type) {
 	const auto value_type = value.type().id();
 	if (value_type == LogicalTypeId::STRUCT || value_type == LogicalTypeId::MAP) {
 		// an OBJECT arrives as a STRUCT, or as a MAP when its only member has an empty name
-		optional<Value> map_value;
 		try {
-			map_value = conversion_data.TryCastAs(value, target_type);
-		} catch (const InvalidInputException &ex) {
-			// names that become the same key
-			error = ErrorData(ex).RawMessage();
-		} catch (const BinderException &ex) {
-			error = ErrorData(ex).RawMessage();
+			return conversion_data.TryCastAs(value, target_type);
+		} catch (const TypeMismatchException &) {
+			// a member can be a STRUCT with another number of fields than the value type
+			return optional<Value>();
 		}
-		return map_value;
 	}
 	auto entry_type = ListType::GetChildType(target_type);
 	auto entries = conversion_data.TryCastAs(value, LogicalType::LIST(entry_type));
@@ -1046,7 +1058,9 @@ static optional<Value> TryCastVariantValueToMap(FromVariantConversionData &conve
 	for (auto &child : children) {
 		if (child.IsNull()) {
 			// a NULL entry has no key
-			error = "Map keys can not be NULL.";
+			if (conversion_data.error.empty()) {
+				conversion_data.error = "Map keys can not be NULL.";
+			}
 			return optional<Value>();
 		}
 	}
@@ -1054,7 +1068,9 @@ static optional<Value> TryCastVariantValueToMap(FromVariantConversionData &conve
 		return Value::MAP(entry_type, children);
 	} catch (const InvalidInputException &ex) {
 		// the entries do not form a valid map (e.g. duplicate keys)
-		error = ErrorData(ex).RawMessage();
+		if (conversion_data.error.empty()) {
+			conversion_data.error = ErrorData(ex).RawMessage();
+		}
 		return optional<Value>();
 	}
 }
@@ -1114,36 +1130,34 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 		// This may throw bind-time exceptions for incompatible type combinations
 		// In those cases, we should fail gracefully
 		bool all_valid = true;
-		const bool to_map = target_type.id() == LogicalTypeId::MAP;
-		// a MAP takes the message of its first row that fails, since the one of the list conversion can name a row
-		// that casts
-		string map_error;
-		auto &fallback_error = to_map ? map_error : error;
+		// the first row that fails gives the error, unless the attempt above did
+		auto set_failed = [&](idx_t i, const std::exception &ex) {
+			if (error.empty()) {
+				error = ErrorData(ex).RawMessage();
+			}
+			FlatVector::SetNull(result, offset + i, true);
+			all_valid = false;
+		};
 		for (idx_t i = 0; i < count; i++) {
 			auto row_index = row.IsValid() ? row.GetIndex() : i;
 
 			//! Get the index into 'values'
 			uint32_t value_index = sel[i];
-			if (to_map && list_element &&
+			if (list_element && target_type.id() == LogicalTypeId::MAP &&
 			    conversion_data.variant.GetTypeId(row_index, value_index) == VariantLogicalType::OBJECT) {
-				// an OBJECT element is left without a message to the cast of the list, which casts elements of one
-				// type together
+				// left without an error to the cast of the list, which casts elements of one type together
 				FlatVector::SetNull(result, offset + i, true);
 				all_valid = false;
 				continue;
 			}
 			auto value = VariantUtils::ConvertVariantToValue(conversion_data.variant, row_index, value_index);
 			try {
-				string row_error;
-				auto cast_value = to_map ? TryCastVariantValueToMap(conversion_data, value, target_type, row_error)
-				                         : conversion_data.TryCastAs(value, target_type);
+				auto cast_value = target_type.id() == LogicalTypeId::MAP
+				                      ? TryCastVariantValueToMap(conversion_data, value, target_type)
+				                      : conversion_data.TryCastAs(value, target_type);
 				if (!cast_value) {
-					if (fallback_error.empty()) {
-						auto type_id = conversion_data.variant.GetTypeId(row_index, value_index);
-						fallback_error = row_error.empty()
-						                     ? StringUtil::Format("Can't convert VARIANT(%s) value '%s'",
-						                                          EnumUtil::ToString(type_id), value.ToString())
-						                     : row_error;
+					if (error.empty()) {
+						error = GetConversionError(conversion_data, value, row_index, value_index);
 					}
 					cast_value = Value(target_type);
 					all_valid = false;
@@ -1152,29 +1166,19 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 			} catch (const BinderException &ex) {
 				// Bind-time exceptions (e.g., incompatible struct layouts) should be treated as conversion failures
 				// Set the value to NULL and mark as failed
-				if (fallback_error.empty()) {
-					fallback_error = ErrorData(ex).RawMessage();
-				}
-				FlatVector::SetNull(result, offset + i, true);
-				all_valid = false;
+				set_failed(i, ex);
 			} catch (const ConversionException &ex) {
 				// strict casts of the converted value (e.g. VARCHAR to an ARRAY of a different size) can throw
-				if (fallback_error.empty()) {
-					fallback_error = ErrorData(ex).RawMessage();
-				}
-				FlatVector::SetNull(result, offset + i, true);
-				all_valid = false;
+				set_failed(i, ex);
 			} catch (const InvalidInputException &ex) {
-				// the cast of the converted value built a value that is not valid, such as a MAP with a key twice
-				if (fallback_error.empty()) {
-					fallback_error = ErrorData(ex).RawMessage();
-				}
-				FlatVector::SetNull(result, offset + i, true);
-				all_valid = false;
+				// the converted value can be invalid, e.g. a MAP with a key twice
+				set_failed(i, ex);
+			} catch (const NotImplementedException &ex) {
+				// a STRUCT with names that only differ in case does not cast to VARCHAR
+				set_failed(i, ex);
 			}
 		}
-		if (to_map) {
-			error = map_error;
+		if (target_type.id() == LogicalTypeId::MAP) {
 			all_valid = VerifyConvertedMaps(conversion_data, result, offset, count) && all_valid;
 		}
 		return all_valid;

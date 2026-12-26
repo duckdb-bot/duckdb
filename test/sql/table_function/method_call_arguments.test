@@ -149,6 +149,10 @@ SELECT * FROM v WHERE a = 2 ORDER BY ALL;
 2	1
 2	2
 
+# older releases cannot read this view
+statement ok
+DROP VIEW v;
+
 # a SQL value function in front of the method call
 query II
 SELECT a, i FROM u, range(current_timestamp.epoch_ms() % 1 + p.len()) r(i) ORDER BY ALL;

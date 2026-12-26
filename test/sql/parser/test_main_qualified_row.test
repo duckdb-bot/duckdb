@@ -43,28 +43,37 @@ a_b	2	3
 
 endloop
 
-# a file of an older storage version stores the values of the tuple
-statement ok
-ATTACH '{TEST_DIR}/main_qualified_row.db' AS old_storage_db (STORAGE_VERSION 'v1.0.0');
+# a stored view keeps the tuple, up to v1.4.0 as its values and from v1.5.0 on as main."row"(1, 2)
+foreach version v1.0.0 v1.5.0
 
 statement ok
-CREATE VIEW old_storage_db.pivoted AS
+ATTACH '{TEST_DIR}/main_qualified_row_{version}.db' AS stored_db (STORAGE_VERSION '{version}');
+
+statement ok
+CREATE VIEW stored_db.pivoted AS
 SELECT * FROM (SELECT 1 AS a, 2 AS b, 3 AS c) PIVOT (sum(c) FOR (a, b) IN (main."row"(1, 2), main."row"(2, 1)));
 
 statement ok
-DETACH old_storage_db;
+DETACH stored_db;
 
 statement ok
-ATTACH '{TEST_DIR}/main_qualified_row.db' AS old_storage_db;
+ATTACH '{TEST_DIR}/main_qualified_row_{version}.db' AS stored_db;
 
 query II
-SELECT "1_2", "2_1" FROM old_storage_db.pivoted;
+SELECT "1_2", "2_1" FROM stored_db.pivoted;
 ----
 3	NULL
 
+statement ok
+DETACH stored_db;
+
+endloop
+
+foreach schema main system.main
+
 # the window functions take EXCLUDE into account
 query III
-SELECT c, main.first(c) OVER others AS f, main.last(c) OVER others AS l
+SELECT c, {schema}.first(c) OVER others AS f, {schema}.last(c) OVER others AS l
 FROM t
 WINDOW others AS (ORDER BY c ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW)
 ORDER BY c;
@@ -76,8 +85,10 @@ ORDER BY c;
 
 # and they can ignore NULL values
 query II
-SELECT DISTINCT main.first(nullif(c, 0) IGNORE NULLS) OVER whole AS f, main.last(nullif(c, 3) IGNORE NULLS) OVER whole AS l
+SELECT DISTINCT {schema}.first(nullif(c, 0) IGNORE NULLS) OVER whole AS f, {schema}.last(nullif(c, 3) IGNORE NULLS) OVER whole AS l
 FROM t
 WINDOW whole AS (ORDER BY c ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING);
 ----
 1	2
+
+endloop

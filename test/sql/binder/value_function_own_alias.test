@@ -161,6 +161,10 @@ SELECT * FROM own_alias_view
 ----
 duckdb	duckdbx
 
+# older releases cannot read this view
+statement ok
+DROP VIEW own_alias_view
+
 # measures of MATCH_RECOGNIZE, which are NULL for an empty match like any other measure
 query II
 FROM (VALUES (1), (2)) t(x) MATCH_RECOGNIZE (

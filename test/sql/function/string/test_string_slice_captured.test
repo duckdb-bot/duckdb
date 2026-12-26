@@ -16,7 +16,7 @@ CREATE TABLE strs AS SELECT * FROM (VALUES
 query III
 SELECT id, len(l), bool_and(e)
 FROM (SELECT id, list_transform(range(0, length(s) // 100 + 1), lambda i: s[i * 100 + 1 : i * 100 + 100] IS NOT DISTINCT FROM substring(s, i * 100 + 1, 100)) AS l FROM strs),
-	(SELECT unnest(l) AS e)
+	LATERAL (SELECT unnest(l) AS e)
 GROUP BY ALL ORDER BY id;
 ----
 1	1001	true

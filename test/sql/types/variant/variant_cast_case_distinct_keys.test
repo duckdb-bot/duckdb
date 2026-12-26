@@ -47,6 +47,10 @@ SELECT CAST(v AS MAP(INTEGER, INTEGER)) FROM docs WHERE i = 2;
 ----
 Conversion Error: Can't convert VARIANT(OBJECT) value
 
+# older releases cannot read VARIANT
+statement ok
+DROP VIEW docs;
+
 # inside another value
 query IIII
 SELECT

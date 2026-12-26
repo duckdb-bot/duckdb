@@ -33,6 +33,7 @@
 #include "duckdb/parser/expression/parameter_expression.hpp"
 #include "duckdb/parser/tableref/expressionlistref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/statement_preprocessor.hpp"
 
 namespace duckdb {
 
@@ -490,6 +491,12 @@ unique_ptr<SQLStatement> BaseAppender::ParseStatement(ClientContext &context, un
 	// Must be a single statement.
 	if (parser.statements.size() != 1) {
 		throw InvalidInputException("Expected exactly one query for appending data.");
+	}
+	auto &statement = parser.statements[0];
+	if (!statement->dot_calls.empty()) {
+		// The text does not have the CTE that is added below, so it can only be parsed again here.
+		context.RunFunctionInTransaction(
+		    [&]() { statement = StatementPreprocessor(context).CheckDotCalls(std::move(statement)); });
 	}
 
 	// Create the CTE for the appender.

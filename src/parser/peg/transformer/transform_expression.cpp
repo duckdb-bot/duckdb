@@ -185,6 +185,33 @@ static unique_ptr<ParsedExpression> TransformMethodCall(unique_ptr<ParsedExpress
 	return rewritten;
 }
 
+//! Whether x.ifnull(y) is a function of schema x, and not a call on column x
+static bool IsSchemaFunction(PEGTransformer &transformer, const FunctionExpression &call) {
+	auto &name = call.GetQualifiedName();
+	if (auto functions = transformer.options.dot_call_functions) {
+		return std::find(functions->begin(), functions->end(), name) != functions->end();
+	}
+	// the catalog was not asked - read what the rewrite takes as a call on the column, and all else as a function
+	auto &arguments = call.GetArguments();
+	bool is_function = call.Distinct() || call.Filter() || !call.OrderBy()->orders.empty();
+	for (auto &argument : arguments) {
+		is_function |= argument.HasName();
+	}
+	switch (GetParserFunctionRewrite(name.Name().GetIdentifierName())) {
+	case ParserFunctionRewrite::COALESCE:
+	case ParserFunctionRewrite::CONSTRUCT_ARRAY:
+		break;
+	case ParserFunctionRewrite::IFNULL:
+		is_function |= arguments.size() != 1;
+		break;
+	default:
+		is_function |= !arguments.empty();
+		break;
+	}
+	transformer.dot_calls.push_back({name, is_function});
+	return is_function;
+}
+
 unique_ptr<ParsedExpression>
 PEGTransformerFactory::TransformBaseExpression(PEGTransformer &transformer,
                                                unique_ptr<ParsedExpression> single_expression,
@@ -350,7 +377,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 	}
 
 	// x.ifnull(y) parses as a call in schema x. The rewrites are not catalog functions, so for them a qualification
-	// other than main is the column the function is called on, as in (x).ifnull(y)
+	// other than main is the column the function is called on, as in (x).ifnull(y), unless schema x has that function
 	const auto &path = qualified_function.Path();
 	const bool call_on_column = path.size() > 1 &&
 	                            GetParserFunctionRewrite(lowercase_name) != ParserFunctionRewrite::NONE &&
@@ -387,7 +414,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 	auto result = make_uniq<FunctionExpression>(qualified_function.WithName(Identifier(lowercase_name)),
 	                                            std::move(function_children), std::move(filter_expr),
 	                                            std::move(order_modifier), distinct, false, export_clause);
-	if (call_on_column) {
+	if (call_on_column && !IsSchemaFunction(transformer, *result)) {
 		vector<Identifier> column_name(path.begin(), path.end() - 1);
 		return TransformMethodCall(make_uniq<ColumnRefExpression>(std::move(column_name)), std::move(result));
 	}

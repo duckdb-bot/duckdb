@@ -14,8 +14,15 @@
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/named_parameter_map.hpp"
 #include "duckdb/common/query_location.hpp"
+#include "duckdb/parser/qualified_name.hpp"
 
 namespace duckdb {
+
+//! How the parser read x.ifnull(y): as a function of schema x, or as a call on column x
+struct DotCall {
+	QualifiedName name;
+	bool is_function;
+};
 
 //! SQLStatement is the base class of any type of SQL statement.
 class SQLStatement {
@@ -38,6 +45,8 @@ public:
 	bool has_anonymous_parameters = false;
 	//! The query text that corresponds to this SQL statement
 	string query;
+	//! The dot calls to check against the catalog (when one was misread, the query text is parsed again)
+	vector<DotCall> dot_calls;
 
 protected:
 	SQLStatement(const SQLStatement &other) = default;

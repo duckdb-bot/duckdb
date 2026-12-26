@@ -23,7 +23,7 @@ struct PreprocessedStatement {
 	vector<unique_ptr<SQLStatement>> statements;
 };
 
-//! Expands a parsed user statement: reparses pragmas and unpacks multi-statements
+//! Expands a parsed user statement: checks its dot calls, reparses pragmas and unpacks multi-statements
 class StatementPreprocessor {
 public:
 	explicit StatementPreprocessor(ClientContext &context);
@@ -32,6 +32,8 @@ public:
 	PreprocessedStatement PreprocessStatement(ClientContextLock &lock, unique_ptr<SQLStatement> statement);
 	//! Expands one user statement, for a caller that already runs inside a transaction
 	PreprocessedStatement ExpandStatement(unique_ptr<SQLStatement> statement) const;
+	//! Looks up the dot calls of a statement inside a transaction and parses its text again when one was misread
+	unique_ptr<SQLStatement> CheckDotCalls(unique_ptr<SQLStatement> statement) const;
 
 private:
 	ClientContext &context;

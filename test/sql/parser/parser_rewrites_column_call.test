@@ -1,0 +1,140 @@
+# name: test/sql/parser/parser_rewrites_column_call.test
+# description: a name that the parser rewrites, called on a column as in col.ifnull(x), takes the column in every statement (duckdblabs/bot-issue-tracker#562)
+# group: [parser]
+
+statement ok
+CREATE TABLE t(a INTEGER, p VARCHAR, c VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, 'ab', 'x'), (1, NULL, 'y'), (2, 'cd', 'x');
+
+# a pivot
+query III
+PIVOT t ON c USING max(p.ifnull('n')) ORDER BY ALL;
+----
+1	ab	n
+2	cd	NULL
+
+query IIII
+PIVOT t ON p.ifnull('n') USING count(*) GROUP BY a ORDER BY ALL;
+----
+1	1	0	1
+2	0	1	0
+
+# an aggregate and a grouped expression of the outer query
+query I
+SELECT (SELECT 'hit' WHERE max(t.p.ifnull('n')) <> '') FROM t;
+----
+hit
+
+query I
+SELECT (SELECT 'hit' WHERE t.p.ifnull('n') || '!' <> 'ab!') FROM t GROUP BY t.p.ifnull('n') || '!' ORDER BY ALL;
+----
+hit
+hit
+NULL
+
+query II
+SELECT a, (SELECT count(*) FROM (VALUES ('ab'), (NULL), ('zz')) i(p) WHERE a || p.ifnull('n') = '1ab') FROM t GROUP BY a, a || p.ifnull('n') ORDER BY ALL;
+----
+1	1
+1	1
+2	0
+
+# a conflicting row
+statement ok
+CREATE TABLE k(id INTEGER PRIMARY KEY, p VARCHAR);
+
+statement ok
+INSERT INTO k VALUES (1, NULL);
+
+query II
+INSERT INTO k VALUES (1, 'new') ON CONFLICT (id) DO UPDATE SET p = p.ifnull('n') || '!' WHERE p.coalesce('old') = 'old' RETURNING id, p;
+----
+1	n!
+
+# a column named like a database or a schema
+statement ok
+ATTACH ':memory:' AS sales;
+
+query III
+SELECT sales.ifnull('n'), temp.ifnull('n'), pg_catalog.date() FROM (SELECT 'k' AS sales, 'l' AS temp, '2020-01-01' AS pg_catalog);
+----
+k	l	2020-01-01
+
+statement ok
+CREATE SCHEMA sales;
+
+query I
+SELECT sales.ifnull('n') FROM (SELECT 'k' AS sales);
+----
+k
+
+statement ok
+DETACH sales;
+
+# the parameter of a macro
+statement ok
+CREATE MACRO max_or(x) AS (SELECT max(p.ifnull(x)) FROM t WHERE x.ifnull('n') IS NOT NULL);
+
+statement ok
+CREATE MACRO row_or(x) AS TABLE SELECT p.ifnull(x) AS r, x.ifnull('n') AS n FROM t;
+
+query III
+SELECT max_or('z'), r, n FROM row_or(NULL) ORDER BY ALL;
+----
+z	ab	n
+z	cd	n
+z	NULL	n
+
+# the column that a generated column and a constraint read
+statement ok
+CREATE TABLE g(p VARCHAR, z INTEGER, q VARCHAR AS (p.ifnull('n')), CHECK (p.ifnull('n') <> 'bad'));
+
+statement ok
+ALTER TABLE g RENAME p TO r;
+
+statement ok
+INSERT INTO g VALUES (NULL, 1);
+
+query III
+FROM g;
+----
+NULL	1	n
+
+statement error
+INSERT INTO g VALUES ('bad', 1);
+----
+CHECK constraint failed
+
+statement error
+ALTER TABLE g DROP r;
+----
+column is a dependency of 1 or more generated column(s)
+
+# the name of a result column and the text of a definition
+query I
+SELECT column_name FROM (DESCRIBE SELECT p.ifnull(c), t.p.try() FROM t);
+----
+COALESCE(p, c)
+TRY(t.p)
+
+statement ok
+CREATE VIEW v AS SELECT p.ifnull('n') AS r FROM t;
+
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'v';
+----
+CREATE VIEW v AS SELECT COALESCE(p, 'n') AS r FROM t;
+
+# a table macro of such a name inside a table macro
+statement ok
+CREATE MACRO sales.ifnull(x) AS TABLE SELECT x AS r;
+
+statement ok
+CREATE MACRO nested(x) AS TABLE FROM sales.ifnull(x);
+
+query I
+FROM nested(4);
+----
+4

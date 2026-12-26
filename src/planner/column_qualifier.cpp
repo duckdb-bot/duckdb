@@ -323,6 +323,14 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 		// we could not find the function - bail
 		return nullptr;
 	}
+	auto &path = qualified_name.Path();
+	if (IsActiveLambdaParameter(path[0])) {
+		// leave the field of a parameter as an unqualified column reference - the lambda binding resolves it
+		result.rewritten = true;
+		result.name = QualifiedName(qualified_name.Name());
+		result.receiver = make_uniq<ColumnRefExpression>(vector<Identifier>(path.begin(), path.end() - 1));
+		return func;
+	}
 	// the function exists in the system catalog - turn this into a dot call
 	ErrorData error;
 	unique_ptr<ColumnRefExpression> colref;

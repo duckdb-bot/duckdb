@@ -100,6 +100,9 @@ void PreparedStatementVerification::ConvertConstants(unique_ptr<ParsedExpression
 //! issued - the rewrite is an internal detail, so errors and logging must keep reporting the original query
 static void ReplaceStatement(unique_ptr<SQLStatement> &statement, unique_ptr<SQLStatement> replacement) {
 	replacement->query = statement->query;
+	// one of several statements that a pragma expands into is only checked when it starts
+	replacement->dot_calls.insert(replacement->dot_calls.end(), statement->dot_calls.begin(),
+	                              statement->dot_calls.end());
 	statement = std::move(replacement);
 }
 

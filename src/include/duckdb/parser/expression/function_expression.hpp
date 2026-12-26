@@ -114,7 +114,7 @@ public:
 	const Identifier &FunctionName() const {
 		return qualified_name.Name();
 	}
-	//! Whether the call is a tuple as in (a, b) or ROW(a, b), and no function named row of a user schema
+	//! Whether the call is a tuple as in (a, b), ROW(a, b) or main.row(a, b), and no function row of another schema
 	bool IsRowConstructor() const {
 		return FunctionName() == "row" && qualified_name.CanBeBuiltin();
 	}

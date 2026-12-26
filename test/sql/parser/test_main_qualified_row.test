@@ -36,12 +36,31 @@ SELECT "1_1", "0_1" FROM t PIVOT (sum(c) FOR (a, b) IN ({row}(1, 1), {row}(0, 1)
 3	2
 
 # UNPIVOT puts both columns into one row
-query III
+query TII
 SELECT n, v, w FROM (SELECT 2 AS a, 3 AS b) UNPIVOT ((v, w) FOR n IN ({row}(a, b)));
 ----
 a_b	2	3
 
 endloop
+
+# a file of an older storage version stores the values of the tuple
+statement ok
+ATTACH '{TEST_DIR}/main_qualified_row.db' AS old_storage_db (STORAGE_VERSION 'v1.0.0');
+
+statement ok
+CREATE VIEW old_storage_db.pivoted AS
+SELECT * FROM (SELECT 1 AS a, 2 AS b, 3 AS c) PIVOT (sum(c) FOR (a, b) IN (main."row"(1, 2), main."row"(2, 1)));
+
+statement ok
+DETACH old_storage_db;
+
+statement ok
+ATTACH '{TEST_DIR}/main_qualified_row.db' AS old_storage_db;
+
+query II
+SELECT "1_2", "2_1" FROM old_storage_db.pivoted;
+----
+3	NULL
 
 # the window functions take EXCLUDE into account
 query III

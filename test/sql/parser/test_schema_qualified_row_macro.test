@@ -163,6 +163,15 @@ SELECT * FROM t PIVOT (count(*) FOR a IN (sc.row(0, 1))) ORDER BY b;
 0	1
 1	1
 
+# older storage versions hold only values in this list, so the call is refused and not stored as a tuple
+statement ok
+ATTACH '{TEST_DIR}/schema_qualified_row_macro.db' AS old_storage_db (STORAGE_VERSION 'v1.0.0');
+
+statement error
+CREATE VIEW old_storage_db.pivoted AS SELECT * FROM (SELECT 1 AS a) PIVOT (count(*) FOR a IN (row_macro_db.sc.row(0, 1)));
+----
+Cannot serialize non-constant expression
+
 # UNPIVOT takes the value of the macro
 query TI
 UNPIVOT (SELECT 2 AS a) ON sc.row(a) INTO NAME n VALUE v;

@@ -174,6 +174,10 @@ SELECT count(*) FROM stored JOIN v USING (x) WHERE stored.r = [11, 21] AND v.r =
 ----
 3
 
+# older releases cannot read this view
+statement ok
+DROP VIEW v;
+
 statement ok
 PREPARE p AS SELECT i AS x, list_transform([10, ?], lambda x: x + 1) FROM t GROUP BY x ORDER BY 1;
 

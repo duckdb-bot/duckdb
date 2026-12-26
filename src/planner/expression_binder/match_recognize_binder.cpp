@@ -17,7 +17,10 @@
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/table_binding.hpp"
 
@@ -905,6 +908,29 @@ BindResult MatchRecognizeMeasureBinder::BindExpression(const ParsedExpression &e
 BindResult MatchRecognizeMeasureBinder::BindAggregate(const FunctionExpression &expr,
                                                       AggregateFunctionCatalogEntry &function, idx_t depth) {
 	return BindOverMatch(expr, depth);
+}
+
+unique_ptr<Expression> MatchRecognizeMeasureBinder::BindUnnestedList(unique_ptr<Expression> list) {
+	if (config.rows_per_match != MatchRecognizeRows::MATCH_RECOGNIZE_ROWS_ALL_UNMATCHED) {
+		return list;
+	}
+	if (list->GetReturnType().id() == LogicalTypeId::SQLNULL) {
+		// a NULL is unnested like a list
+		list = BoundCastExpression::AddCastToType(context, std::move(list), LogicalType::LIST(LogicalType::SQLNULL));
+	}
+	D_ASSERT(list->GetReturnType().id() == LogicalTypeId::LIST);
+	// a row in no match reports itself once, however many elements the list has there
+	auto in_no_match = BindGenerated(
+	    OperatorExpression(ExpressionType::OPERATOR_IS_NULL, make_uniq<ColumnRefExpression>(Identifier(state))), 0,
+	    false);
+	if (in_no_match.HasError()) {
+		in_no_match.error.Throw();
+	}
+	auto &element_type = ListType::GetChildType(list->GetReturnType());
+	auto one_null = BoundCastExpression::AddCastToType(
+	    context, make_uniq<BoundConstantExpression>(Value::LIST(element_type, {Value(element_type)})),
+	    list->GetReturnType());
+	return make_uniq<BoundCaseExpression>(std::move(in_no_match.expression), std::move(one_null), std::move(list));
 }
 
 BindResult MatchRecognizeMeasureBinder::BindOverMatch(const FunctionExpression &aggregate, idx_t depth) {

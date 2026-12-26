@@ -1,0 +1,107 @@
+# name: test/sql/order/order_by_struct_member_case.test
+# description: Test that ORDER BY finds a STRUCT or UNION member of the select list in every spelling
+# group: [order]
+
+statement ok
+CREATE TABLE t AS
+SELECT i AS id, {'a': i % 2, 'Inner': {'b': -i}} AS s, union_value(n := i % 2) AS u, MAP {'a': i, 'A': -i} AS m
+FROM range(4) r(i);
+
+query I
+SELECT s.a FROM t UNION SELECT 7 ORDER BY s."A" DESC;
+----
+7
+1
+0
+
+query I
+SELECT 7 UNION SELECT s."A" FROM t ORDER BY s.a DESC;
+----
+7
+1
+0
+
+query I
+SELECT s.inner.b FROM t EXCEPT SELECT 0 ORDER BY s."Inner"."B";
+----
+-3
+-2
+-1
+
+query II
+SELECT id, s.a AS a FROM t UNION ALL BY NAME SELECT 7 AS a, -1 AS id ORDER BY s."A" DESC, id DESC LIMIT 2;
+----
+-1	7
+3	1
+
+query I
+SELECT s.a FROM t UNION ALL SELECT 7 ORDER BY s."A" LIMIT 1 BY s."A";
+----
+0
+1
+7
+
+query I
+SELECT u.n FROM t UNION SELECT 7 ORDER BY u."N" DESC;
+----
+7
+1
+0
+
+query II
+SELECT s.a, count(*) FROM t GROUP BY ALL ORDER BY s."A" DESC;
+----
+1	2
+0	2
+
+# in parentheses and as a subscript
+statement ok
+CREATE VIEW parentheses AS SELECT (s).a AS a, count(*) AS n FROM t GROUP BY ALL ORDER BY (s)."A" DESC;
+
+statement ok
+CREATE VIEW subscripts AS SELECT s['a'] AS a, count(*) AS n FROM t GROUP BY ALL ORDER BY s['A'] DESC;
+
+foreach view parentheses subscripts
+
+query II
+FROM {view};
+----
+1	2
+0	2
+
+# older releases cannot read this view
+statement ok
+DROP VIEW {view};
+
+endloop
+
+# the exact spelling comes first
+query II
+SELECT s.a, s."A" FROM t UNION SELECT 7, -8 ORDER BY s."A" LIMIT 1;
+----
+7	-8
+
+# other expressions read the columns of the result
+statement ok
+CREATE VIEW result_column AS
+SELECT t.s.a + 0 AS x, {'a': -id} AS s FROM t UNION ALL SELECT 7, {'a': -7} ORDER BY s."A" + 0 LIMIT 1;
+
+query II
+FROM result_column;
+----
+7	{'a': -7}
+
+# older releases cannot read this view
+statement ok
+DROP VIEW result_column;
+
+# the keys of a MAP differ in case, also when the same name is a STRUCT in another child
+statement error
+SELECT m.a FROM t UNION SELECT 7 ORDER BY m."A";
+----
+Could not ORDER BY column
+
+statement error
+SELECT t.m.a FROM (FROM t) t UNION SELECT 7 FROM (SELECT {'a': 0} AS m) t ORDER BY t.m."A";
+----
+Could not ORDER BY column

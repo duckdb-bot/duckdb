@@ -25,17 +25,19 @@ public:
 	explicit SetOpAliasGatherer(SelectBindState &bind_state_p) : bind_state(bind_state_p) {
 	}
 
-	void GatherAliases(BoundStatement &stmt, const vector<idx_t> &reorder_idx);
+	void GatherAliases(BoundStatement &stmt, Binder &binder, const vector<idx_t> &reorder_idx);
 	void GatherSetOpAliases(SetOperationType setop_type, const vector<Identifier> &names,
-	                        vector<BoundStatement> &bound_children, const vector<idx_t> &reorder_idx);
+	                        vector<BoundStatement> &bound_children, vector<shared_ptr<Binder>> &child_binders,
+	                        const vector<idx_t> &reorder_idx);
 
 private:
 	SelectBindState &bind_state;
 };
 
-void SetOpAliasGatherer::GatherAliases(BoundStatement &stmt, const vector<idx_t> &reorder_idx) {
+void SetOpAliasGatherer::GatherAliases(BoundStatement &stmt, Binder &binder, const vector<idx_t> &reorder_idx) {
 	if (stmt.extra_info.setop_type != SetOperationType::NONE) {
-		GatherSetOpAliases(stmt.extra_info.setop_type, stmt.names, stmt.extra_info.bound_children, reorder_idx);
+		GatherSetOpAliases(stmt.extra_info.setop_type, stmt.names, stmt.extra_info.bound_children,
+		                   stmt.extra_info.child_binders, reorder_idx);
 		return;
 	}
 
@@ -74,11 +76,15 @@ void SetOpAliasGatherer::GatherAliases(BoundStatement &stmt, const vector<idx_t>
 			// not in there yet, just place it in there
 			bind_state.projection_map[*expr] = index;
 		}
+		bind_state.RegisterMemberProjection(binder.bind_context, *expr, index);
 	}
 }
 
 void SetOpAliasGatherer::GatherSetOpAliases(SetOperationType setop_type, const vector<Identifier> &stmt_names,
-                                            vector<BoundStatement> &bound_children, const vector<idx_t> &reorder_idx) {
+                                            vector<BoundStatement> &bound_children,
+                                            vector<shared_ptr<Binder>> &child_binders,
+                                            const vector<idx_t> &reorder_idx) {
+	D_ASSERT(child_binders.size() == bound_children.size());
 	// create new reorder index
 	if (setop_type == SetOperationType::UNION_BY_NAME) {
 		auto &setop_names = stmt_names;
@@ -89,7 +95,8 @@ void SetOpAliasGatherer::GatherSetOpAliases(SetOperationType setop_type, const v
 		}
 
 		// use new reorder index
-		for (auto &child : bound_children) {
+		for (idx_t child_idx = 0; child_idx < bound_children.size(); child_idx++) {
+			auto &child = bound_children[child_idx];
 			auto &child_names = child.names;
 			auto new_reorder_idx = vector<idx_t>::WithCapacity(child_names.size());
 			for (idx_t col_idx = 0; col_idx < child_names.size(); col_idx++) {
@@ -100,23 +107,22 @@ void SetOpAliasGatherer::GatherSetOpAliases(SetOperationType setop_type, const v
 				}
 				new_reorder_idx.push_back(entry->second);
 			}
-			GatherAliases(child, new_reorder_idx);
+			GatherAliases(child, *child_binders[child_idx], new_reorder_idx);
 		}
 	} else {
-		for (auto &child : bound_children) {
-			GatherAliases(child, reorder_idx);
+		for (idx_t child_idx = 0; child_idx < bound_children.size(); child_idx++) {
+			GatherAliases(bound_children[child_idx], *child_binders[child_idx], reorder_idx);
 		}
 	}
 }
 
-static void GatherAliases(BoundSetOperationNode &root, vector<BoundStatement> &child_statements,
-                          SelectBindState &bind_state) {
+static void GatherAliases(BoundSetOperationNode &root, SelectBindState &bind_state) {
 	SetOpAliasGatherer gatherer(bind_state);
 	auto reorder_idx = vector<idx_t>::WithCapacity(root.names.size());
 	for (idx_t i = 0; i < root.names.size(); i++) {
 		reorder_idx.push_back(i);
 	}
-	gatherer.GatherSetOpAliases(root.setop_type, root.names, child_statements, reorder_idx);
+	gatherer.GatherSetOpAliases(root.setop_type, root.names, root.bound_children, root.child_binders, reorder_idx);
 }
 
 void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
@@ -460,7 +466,7 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		// handle the ORDER BY/DISTINCT clauses
 		vector<reference<Binder>> binders;
 		GatherSetOpBinders(result.bound_children, result.child_binders, binders);
-		GatherAliases(result, result.bound_children, bind_state);
+		GatherAliases(result, bind_state);
 
 		// now we perform the actual resolution of the ORDER BY/DISTINCT expressions
 		OrderBinder order_binder(binders, bind_state);

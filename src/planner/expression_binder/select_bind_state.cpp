@@ -1,6 +1,8 @@
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
+#include "duckdb/planner/bind_context.hpp"
+#include "duckdb/planner/query_node/bound_select_node.hpp"
 
 namespace duckdb {
 
@@ -89,6 +91,56 @@ ProjectionIndex SelectBindState::GetFinalIndex(idx_t index) const {
 		return ProjectionIndex(index);
 	}
 	return expanded_column_indices[index];
+}
+
+bool SelectBindState::RegisterMemberGroup(BindContext &bind_context, const ParsedExpression &group,
+                                          ProjectionIndex index) {
+	auto key = bind_context.NormalizeMember(group);
+	if (!key || !member_groups.emplace(*key, index).second) {
+		return false;
+	}
+	unbound_groups.push_back(std::move(key));
+	return true;
+}
+
+static void EraseMembers(BindContext &bind_context, const ParsedExpression &expr,
+                         parsed_expression_map_t<ProjectionIndex> &member_groups) {
+	auto key = bind_context.NormalizeMember(expr);
+	if (key) {
+		member_groups.erase(*key);
+	}
+	for (auto &child : expr.Children()) {
+		EraseMembers(bind_context, child, member_groups);
+	}
+}
+
+void SelectBindState::RegisterMemberGroups(BindContext &bind_context, const GroupByNode &parsed,
+                                           const BoundGroupByNode &bound) {
+	vector<idx_t> other_groups;
+	for (idx_t i = 0; i < parsed.group_expressions.size(); i++) {
+		if (!RegisterMemberGroup(bind_context, *parsed.group_expressions[i], ProjectionIndex(i)) &&
+		    (parsed.grouping_sets.size() > 1 || bound.group_expressions[i]->IsVolatile())) {
+			other_groups.push_back(i);
+		}
+	}
+	// the value of these groups can differ from one that is computed from the groups of the members they read
+	for (auto &i : other_groups) {
+		EraseMembers(bind_context, *parsed.group_expressions[i], member_groups);
+	}
+}
+
+void SelectBindState::RegisterMemberProjection(BindContext &bind_context, const ParsedExpression &expr, idx_t index) {
+	auto key = bind_context.NormalizeMember(expr);
+	if (!key) {
+		return;
+	}
+	auto entry = member_projections[bind_context].emplace(*key, index);
+	if (entry.second) {
+		member_projection_keys.push_back(std::move(key));
+	} else if (entry.first->second != index) {
+		// the same member is in more than one column
+		entry.first->second = DConstants::INVALID_INDEX;
+	}
 }
 
 } // namespace duckdb

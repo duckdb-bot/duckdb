@@ -1,0 +1,203 @@
+# name: test/sql/aggregate/group/group_by_struct_member_case.test
+# description: Test that a STRUCT or UNION member matches its group in every spelling
+# group: [group]
+
+statement ok
+CREATE TABLE t AS
+SELECT i AS id, {'a': i % 2, 'Inner': {'b': i % 2}} AS s, union_value(n := i % 2) AS u, MAP {'a': i % 2, 'A': i} AS m
+FROM range(5) r(i);
+
+query II
+SELECT s."A", count(*) FROM t GROUP BY s.a HAVING s."A" >= 0 ORDER BY s."A";
+----
+0	3
+1	2
+
+query II
+SELECT s.a, count(*) FROM t GROUP BY ALL HAVING s."A" >= 0 ORDER BY ALL;
+----
+0	3
+1	2
+
+query III
+SELECT s."A" + 1, CASE s."A" WHEN 1 THEN 'one' ELSE 'zero' END, count(*) FROM t GROUP BY s.a ORDER BY ALL;
+----
+1	zero	3
+2	one	2
+
+query II
+SELECT t.s.inner."B", count(*) FROM t GROUP BY s."Inner".b ORDER BY ALL;
+----
+0	3
+1	2
+
+query II
+SELECT s."INNER"."B", count(*) FROM t GROUP BY s.inner ORDER BY ALL;
+----
+0	3
+1	2
+
+query II
+SELECT u."N", count(*) FROM t GROUP BY u.n ORDER BY ALL;
+----
+0	3
+1	2
+
+# a UNION member without a name is not the tag of the UNION
+query II
+SELECT u.""."A", count(*) FROM (SELECT union_value("" := s) AS u FROM t) GROUP BY u."".a ORDER BY ALL;
+----
+0	3
+1	2
+
+query II
+SELECT list_transform([10], lambda x: x + s."A"), count(*) FROM t GROUP BY s.a ORDER BY ALL;
+----
+[10]	3
+[11]	2
+
+# in parentheses, as a subscript, from a join and in a macro
+statement ok
+CREATE VIEW parentheses AS SELECT (s)."A" AS a, count(*) AS n FROM t GROUP BY (s).a;
+
+statement ok
+CREATE VIEW subscripts AS SELECT s['INNER']['B'] AS a, count(*) AS n FROM t GROUP BY s['Inner']['b'];
+
+statement ok
+CREATE VIEW joined AS SELECT s."A" AS a, count(*) AS n FROM t JOIN t AS t2 USING (id, s) GROUP BY s.a;
+
+statement ok
+CREATE MACRO read_a(x) AS x."A";
+
+statement ok
+CREATE VIEW macros AS SELECT read_a(s) AS a, count(*) AS n FROM t GROUP BY s.a;
+
+foreach view parentheses subscripts joined macros
+
+query II
+FROM {view} ORDER BY ALL;
+----
+0	3
+1	2
+
+# older releases cannot read this view
+statement ok
+DROP VIEW {view};
+
+endloop
+
+# both spellings are one group key
+query III
+SELECT s.a, s."A", count(*) FROM t GROUP BY s.a, s."A" ORDER BY ALL;
+----
+0	0	3
+1	1	2
+
+query III
+SELECT s."A", GROUPING(s."A"), count(*) FROM t GROUP BY ROLLUP (s.a) ORDER BY ALL;
+----
+0	0	3
+1	0	2
+NULL	1	5
+
+# the member is the group key and not read from the column, which is a key too
+query II
+SELECT s."A", count(*) FROM (SELECT {'a': 1} AS s) GROUP BY ROLLUP (s, s.a) ORDER BY ALL;
+----
+1	1
+NULL	1
+NULL	1
+
+query III
+SELECT s."A", s.inner.b + 1, count(*) FROM t GROUP BY ROLLUP (s.a, s.inner.b + 1) ORDER BY ALL;
+----
+0	1	3
+0	NULL	3
+1	2	2
+1	NULL	2
+NULL	NULL	5
+
+# the value of another key that reads the member can differ from the one computed from the member
+statement error
+SELECT s."A" + 1, count(*) FROM t GROUP BY ROLLUP (s.a, s.a + 1);
+----
+column "s" must appear in the GROUP BY clause
+
+statement error
+SELECT s."A" + random(), count(*) FROM t GROUP BY s.a, s.a + random();
+----
+column "s" must appear in the GROUP BY clause
+
+query I
+SELECT s.a FROM t GROUP BY s.a QUALIFY row_number() OVER (ORDER BY s."A" DESC) = 1;
+----
+1
+
+query I
+SELECT (SELECT s."A" + 10) FROM t GROUP BY s.a ORDER BY ALL;
+----
+10
+11
+
+# the result keeps the spelling of the query
+query I
+SELECT column_name FROM (DESCRIBE SELECT s."A" FROM t GROUP BY s.a);
+----
+A
+
+# the keys of a MAP differ in case
+statement error
+SELECT m."A" FROM t GROUP BY m.a;
+----
+column "m" must appear in the GROUP BY clause
+
+# a lambda parameter can have the name of an alias, of an outer column or of an outer table
+query I
+SELECT k FROM (
+  SELECT s AS x, x['a'] AS k, m FROM t GROUP BY ALL HAVING list_transform([m], lambda x: x['A']) = [3]
+);
+----
+1
+
+query I
+SELECT (SELECT list_transform([{'a': 7}], lambda s: s['A']) FROM range(1) GROUP BY s['a']) FROM t WHERE id = 1;
+----
+[7]
+
+query I
+SELECT (SELECT list_transform([{'s': {'a': 7}}], lambda o: o.s['A']) FROM range(1) GROUP BY o.s['a'])
+FROM t AS o WHERE id = 1;
+----
+[7]
+
+query I
+SELECT (SELECT list_transform([7], lambda x: x + t.s['A']) FROM t WHERE id = 3 GROUP BY t.s, x + t.s['a'])
+FROM (SELECT 1 AS x);
+----
+[8]
+
+# a pattern variable can have the name of an outer table
+query I
+SELECT (
+  SELECT k FROM t MATCH_RECOGNIZE (ORDER BY id MEASURES p.s['A'] AS k ONE ROW PER MATCH PATTERN (p+) DEFINE p AS true)
+) FROM t AS p GROUP BY p.s['a'];
+----
+0
+0
+
+# alias.s is the select alias s and alias.a the select alias a
+query II
+SELECT {'a': 5} AS s, count(*) FROM t AS alias GROUP BY alias.s.a HAVING alias.s."A" = 5 ORDER BY ALL;
+----
+{'a': 5}	2
+{'a': 5}	3
+
+query II
+SELECT 5 AS a, count(*) FROM (SELECT {'a': 1} AS alias) GROUP BY alias.a HAVING alias."A" = 5;
+----
+5	1
+
+query II
+WITH MACRO member() AS s SELECT m AS s, count(*) FROM t WHERE id = 3 GROUP BY m, member()['a'] HAVING member()['A'] = 3;
+----
+{a=1, A=3}	1

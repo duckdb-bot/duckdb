@@ -5,6 +5,7 @@
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/positional_reference_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
@@ -489,6 +490,67 @@ BindResult BindContext::BindColumn(const ColumnRefExpression &colref, idx_t dept
 		return BindResult(std::move(error));
 	}
 	return binding->Bind(colref, depth);
+}
+
+static optional_ptr<const LogicalType> TryGetColumnType(BindContext &bind_context, const ColumnRefExpression &colref) {
+	if (ExpressionBinder::IsPotentialAlias(colref)) {
+		// the same name can be a select alias or a lambda parameter elsewhere in the query
+		return nullptr;
+	}
+	auto table_alias = GetBindingAlias(colref);
+	optional_ptr<const LogicalType> result;
+	for (auto &binding : bind_context.GetBindingsList()) {
+		column_t column_index;
+		if (!binding->GetBindingAlias().Matches(table_alias) ||
+		    !binding->TryGetBindingIndex(colref.GetColumnName(), column_index)) {
+			continue;
+		}
+		auto &types = binding->GetColumnTypes();
+		if (result || column_index >= types.size()) {
+			return nullptr;
+		}
+		result = &types[column_index];
+	}
+	return result;
+}
+
+// spells a member of a column as in the type of the column, and returns the type of the member
+static optional_ptr<const LogicalType> NormalizeMemberNames(BindContext &bind_context, ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		return TryGetColumnType(bind_context, expr.Cast<ColumnRefExpression>());
+	}
+	if (expr.GetExpressionType() != ExpressionType::STRUCT_EXTRACT &&
+	    expr.GetExpressionType() != ExpressionType::ARRAY_EXTRACT) {
+		return nullptr;
+	}
+	auto &children = expr.Cast<OperatorExpression>().GetChildrenMutable();
+	auto type = NormalizeMemberNames(bind_context, *children[0]);
+	if (!type || (type->id() != LogicalTypeId::STRUCT && type->id() != LogicalTypeId::UNION) ||
+	    children[1]->GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return nullptr;
+	}
+	auto &literal = children[1]->Cast<ConstantExpression>().GetLiteral();
+	if (literal.kind != LiteralKind::STRING) {
+		return nullptr;
+	}
+	Identifier name(literal.text);
+	auto &members = StructType::GetChildTypes(*type);
+	// the first child of a UNION is its tag
+	for (idx_t i = type->id() == LogicalTypeId::UNION ? 1 : 0; i < members.size(); i++) {
+		if (members[i].first == name) {
+			children[1] = ConstantExpression::String(members[i].first.GetIdentifierName());
+			return &members[i].second;
+		}
+	}
+	return nullptr;
+}
+
+unique_ptr<ParsedExpression> BindContext::NormalizeMember(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::OPERATOR) {
+		return nullptr;
+	}
+	auto result = expr.Copy();
+	return NormalizeMemberNames(*this, *result) ? std::move(result) : nullptr;
 }
 
 string BindContext::BindColumn(const PositionalReferenceExpression &ref, Identifier &table_name,

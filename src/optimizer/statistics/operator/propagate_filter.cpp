@@ -349,7 +349,9 @@ FilterPropagateResult StatisticsPropagator::HandleFilter(unique_ptr<Expression> 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilter &filter,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	// first propagate to the child
+	const auto effects_before_child = subtrees_with_effect;
 	node_stats = PropagateStatistics(filter.children[0]);
+	const bool child_kept_effect = subtrees_with_effect != effects_before_child;
 	if (filter.children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
 		ReplaceWithEmptyResult(node_ptr);
 		return make_uniq<NodeStatistics>(0U, 0U);
@@ -372,6 +374,8 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 	VerificationStatsGuard narrowing_guard(attach_verification_stats);
 	for (idx_t i = 0; i < filter.expressions.size(); i++) {
 		auto &condition = filter.expressions[i];
+		// the propagation folds a condition that passes no row, and a filter that has to stay needs it unfolded
+		auto original_condition = condition->Copy();
 		auto prune_result = HandleFilter(condition);
 		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
 			// filter is always true; it is useless to execute it
@@ -390,6 +394,11 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 			}
 		} else if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 		           prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+			if (RemovalHasEffect(*filter.children[0], child_kept_effect)) {
+				// the input still runs for its effects, so the filter stays with this condition as it was
+				condition = std::move(original_condition);
+				return make_uniq<NodeStatistics>(0U, 0U);
+			}
 			// filter is always false or null; this entire filter should be replaced by an empty result block
 			ReplaceWithEmptyResult(node_ptr);
 			return make_uniq<NodeStatistics>(0U, 0U);

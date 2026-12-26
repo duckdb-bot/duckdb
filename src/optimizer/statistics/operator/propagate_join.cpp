@@ -17,6 +17,26 @@
 
 namespace duckdb {
 
+bool StatisticsPropagator::NeverMatchingJoinHasEffect(LogicalJoin &join, bool left_kept_effect,
+                                                      bool right_kept_effect) {
+	// the inputs that HandleJoinNeverMatches takes out of the plan
+	switch (join.join_type) {
+	case JoinType::RIGHT_SEMI:
+	case JoinType::SEMI:
+	case JoinType::INNER:
+		return RemovalHasEffect(*join.children[0], left_kept_effect) ||
+		       RemovalHasEffect(*join.children[1], right_kept_effect);
+	case JoinType::RIGHT_ANTI:
+	case JoinType::RIGHT:
+		return RemovalHasEffect(*join.children[0], left_kept_effect);
+	case JoinType::ANTI:
+	case JoinType::LEFT:
+		return RemovalHasEffect(*join.children[1], right_kept_effect);
+	default:
+		return false;
+	}
+}
+
 bool StatisticsPropagator::HandleJoinNeverMatches(LogicalJoin &join, unique_ptr<LogicalOperator> &node_ptr) {
 	switch (join.join_type) {
 	case JoinType::RIGHT_SEMI:
@@ -136,7 +156,22 @@ static optional_ptr<const Expression> GetFilterColumn(ClientContext &context, co
 	return column;
 }
 
-void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, unique_ptr<LogicalOperator> &node_ptr) {
+void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, unique_ptr<LogicalOperator> &node_ptr,
+                                               bool left_kept_effect, bool right_kept_effect) {
+	// the propagation folds a condition that matches no pair, and a join that has to stay needs it unfolded
+	vector<JoinCondition> original_conditions;
+	for (auto &condition : join.conditions) {
+		original_conditions.push_back(condition.Copy());
+	}
+	// returns true when the conditions of a join that matches no pair need no further propagation
+	auto handle_never_matches = [&]() {
+		if (NeverMatchingJoinHasEffect(join, left_kept_effect, right_kept_effect)) {
+			// the inputs still run for their effects, so the join stays as it was and matches none of their rows
+			join.conditions = std::move(original_conditions);
+			return true;
+		}
+		return HandleJoinNeverMatches(join, node_ptr);
+	};
 	// every condition is evaluated over the candidate pairs of the join inputs, so the verification statistics of
 	// the condition expressions are derived from the input statistics before any condition narrows them
 	for (auto &condition : join.conditions) {
@@ -158,7 +193,7 @@ void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, uniq
 			case FilterPropagateResult::FILTER_ALWAYS_FALSE:
 			case FilterPropagateResult::FILTER_FALSE_OR_NULL:
 				// a residual predicate that never passes: none of the join conditions matter
-				if (HandleJoinNeverMatches(join, node_ptr)) {
+				if (handle_never_matches()) {
 					return;
 				}
 				break;
@@ -182,7 +217,7 @@ void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, uniq
 		                      (HasNoValidValue(stats_left.get()) || HasNoValidValue(stats_right.get())) &&
 		                      IsRemovable(condition.GetLHS()) && IsRemovable(condition.GetRHS());
 		if (all_null && !(stats_left && stats_right)) {
-			if (HandleJoinNeverMatches(join, node_ptr)) {
+			if (handle_never_matches()) {
 				return;
 			}
 		}
@@ -202,7 +237,7 @@ void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, uniq
 			case FilterPropagateResult::FILTER_FALSE_OR_NULL:
 			case FilterPropagateResult::FILTER_ALWAYS_FALSE:
 				// filter is always false or null, none of the join conditions matter
-				if (HandleJoinNeverMatches(join, node_ptr)) {
+				if (handle_never_matches()) {
 					return;
 				}
 				break;
@@ -306,9 +341,12 @@ void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, uniq
 	}
 }
 
-void StatisticsPropagator::PropagateStatistics(LogicalAnyJoin &join, unique_ptr<LogicalOperator> &node_ptr) {
+void StatisticsPropagator::PropagateStatistics(LogicalAnyJoin &join, unique_ptr<LogicalOperator> &node_ptr,
+                                               bool left_kept_effect, bool right_kept_effect) {
 	// propagate the expression into the join condition
 	// note that a condition that is TRUE_OR_NULL does not always match: a NULL condition rejects the pair
+	// the propagation folds a condition that matches no pair, and a join that has to stay needs it unfolded
+	auto original_condition = join.condition->Copy();
 	PropagateExpression(join.condition);
 	// the condition is evaluated over candidate pairs that repeat rows of either side and hold NULLs,
 	// so its verification statistics carry neither additive totals nor the absence of NULLs
@@ -319,6 +357,11 @@ void StatisticsPropagator::PropagateStatistics(LogicalAnyJoin &join, unique_ptr<
 		break;
 	case FilterPropagateResult::FILTER_ALWAYS_FALSE:
 	case FilterPropagateResult::FILTER_FALSE_OR_NULL:
+		if (NeverMatchingJoinHasEffect(join, left_kept_effect, right_kept_effect)) {
+			// the inputs still run for their effects, so the join stays as it was and matches none of their rows
+			join.condition = std::move(original_condition);
+			break;
+		}
 		HandleJoinNeverMatches(join, node_ptr);
 		break;
 	default:
@@ -354,8 +397,12 @@ void StatisticsPropagator::MultiplyCardinalities(unique_ptr<NodeStatistics> &sta
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalJoin &join,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	// first propagate through the children of the join
+	const auto effects_before_left = subtrees_with_effect;
 	auto left_stats = PropagateStatistics(join.children[0]);
+	const auto effects_before_right = subtrees_with_effect;
 	auto right_stats = PropagateStatistics(join.children[1]);
+	const bool left_kept_effect = effects_before_right != effects_before_left;
+	const bool right_kept_effect = subtrees_with_effect != effects_before_right;
 	switch (join.join_type) {
 	case JoinType::SEMI:
 	case JoinType::ANTI:
@@ -424,10 +471,10 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalJoin
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
-		PropagateStatistics(join.Cast<LogicalComparisonJoin>(), node_ptr);
+		PropagateStatistics(join.Cast<LogicalComparisonJoin>(), node_ptr, left_kept_effect, right_kept_effect);
 		break;
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
-		PropagateStatistics(join.Cast<LogicalAnyJoin>(), node_ptr);
+		PropagateStatistics(join.Cast<LogicalAnyJoin>(), node_ptr, left_kept_effect, right_kept_effect);
 		break;
 	default:
 		break;

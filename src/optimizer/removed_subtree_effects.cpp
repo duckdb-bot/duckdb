@@ -7,7 +7,8 @@
 
 namespace duckdb {
 
-RemovedSubtreeEffects::RemovedSubtreeEffects(LogicalOperator &plan) {
+RemovedSubtreeEffects::RemovedSubtreeEffects(LogicalOperator &plan, bool volatile_scans_have_effect_p)
+    : volatile_scans_have_effect(volatile_scans_have_effect_p) {
 	CollectDefinitions(plan);
 }
 
@@ -52,10 +53,19 @@ bool RemovedSubtreeEffects::HasEffect(LogicalOperator &subtree) {
 	case LogicalOperatorType::LOGICAL_MERGE_INTO:
 		return true;
 	case LogicalOperatorType::LOGICAL_GET:
-		if (subtree.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
+		if (volatile_scans_have_effect &&
+		    subtree.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
 			return true;
 		}
 		break;
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {
+		auto cte_index = subtree.Cast<LogicalCTE>().table_index;
+		if (subtree.children.size() == 2 && materialized_ctes.find(cte_index) != materialized_ctes.end()) {
+			// the definition is answered once, for the operator and for every reference to it
+			return DefinitionHasEffect(cte_index) || HasEffect(*subtree.children[1]);
+		}
+		break;
+	}
 	case LogicalOperatorType::LOGICAL_CTE_REF: {
 		auto cte_index = subtree.Cast<LogicalCTERef>().cte_index;
 		if (recursive_ctes.find(cte_index) == recursive_ctes.end() && DefinitionHasEffect(cte_index)) {

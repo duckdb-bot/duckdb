@@ -221,3 +221,29 @@ query TT
 SELECT DISTINCT alias(i) AS "", alias(i) FROM g;
 ----
 (empty)	i
+
+# the keys of an index are stored, so they keep the name that other versions compute for them
+statement ok
+CREATE TABLE index_keys (i INTEGER, c VARCHAR GENERATED ALWAYS AS (alias(i)));
+
+statement ok
+CREATE UNIQUE INDEX index_keys_c ON index_keys (c);
+
+statement ok
+INSERT INTO index_keys VALUES (1);
+
+statement error
+INSERT INTO index_keys VALUES (2);
+----
+Duplicate key "c: c" violates unique constraint
+
+# a filter does not look for the name of a query in these keys
+query IT
+SELECT i, c FROM index_keys WHERE c = 'i';
+----
+1	i
+
+query I
+SELECT count(*) FROM index_keys WHERE c = 'c';
+----
+0

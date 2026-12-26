@@ -3,6 +3,7 @@
 #include "core_functions/scalar/generic_functions.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -17,7 +18,8 @@ struct AliasBindData final : public FunctionData {
 	}
 
 	Identifier alias;
-	//! Whether the call returns the alias whatever alias the bound call has, which a plan before v2.1.0 does not
+	//! Whether the call returns the alias whatever alias the bound call has, which a plan before v2.1.0 and the key of
+	//! an index do not
 	bool fixed;
 
 	//! The alias that the bound call returns
@@ -36,6 +38,10 @@ struct AliasBindData final : public FunctionData {
 };
 
 unique_ptr<FunctionData> AliasBind(BindScalarFunctionInput &input) {
+	if (input.HasBinder() && input.GetBinder().IsBindingIndexKey()) {
+		// the keys of an index are stored, so they keep the name that other versions compute for them
+		return make_uniq<AliasBindData>(input.GetArguments()[0]->GetName());
+	}
 	// the alias written on the call, which can be empty, and else the name of the argument
 	auto call_alias = input.GetCallAlias();
 	if (call_alias) {

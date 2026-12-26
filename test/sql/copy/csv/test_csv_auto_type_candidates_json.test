@@ -97,7 +97,7 @@ statement ok
 COPY (SELECT * FROM (VALUES ('true'), ('false')) t(line)) TO '{TEST_DIR}/candidates_all_boolean.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
 
 statement error
-SELECT column0 FROM read_csv(['{TEST_DIR}/candidates_all_boolean.csv', '{TEST_DIR}/candidates_boolean.csv'], header = false, auto_type_candidates = ['JSON', 'BOOLEAN'], files_to_sniff = 1);
+SELECT column0 FROM read_csv(['{TEST_DIR}/candidates_all_boolean.csv', '{TEST_DIR}/candidates_boolean.csv'], header = false, auto_type_candidates = ['JSON', 'BOOLEAN'], maximum_sample_files = 1);
 ----
 <REGEX>:Invalid Input Error.*Schema mismatch between globbed files.*BOOLEAN But has type: JSON.*
 

@@ -2,6 +2,13 @@
 # description: Prepared external resource calls check enable_external_access when they run, not only when they are bound
 # group: [attach]
 
+# resource types are registered in memory, so a restart between the statements would lose them
+require skip_reload
+
+# a deleter runs on a connection of its own, so its names include their database
+statement ok
+ATTACH ':memory:' AS mocks;
+
 # a mock resource type whose callbacks count their calls in sequences
 statement ok
 CREATE SEQUENCE create_calls;
@@ -10,7 +17,7 @@ statement ok
 CREATE SEQUENCE status_calls;
 
 statement ok
-CREATE SEQUENCE destroy_calls;
+CREATE SEQUENCE mocks.destroy_calls;
 
 statement ok
 CREATE MACRO mock_create(p) AS TABLE SELECT MAP {'id': nextval('create_calls')::VARCHAR} AS handle;
@@ -19,10 +26,10 @@ statement ok
 CREATE MACRO mock_status(h) AS TABLE SELECT CASE WHEN nextval('status_calls') > 0 THEN 'ready' END AS state, MAP {'uri': ':memory:', 'attached_db_type': 'duckdb'} AS result;
 
 statement ok
-CREATE MACRO mock_destroy(h) AS TABLE SELECT nextval('destroy_calls') AS status;
+CREATE MACRO mocks.mock_destroy(h) AS TABLE SELECT nextval('mocks.destroy_calls') AS status;
 
 statement ok
-CALL register_external_resource_type('mock@local', kind := 'catalog', create_function := 'mock_create', status_function := 'mock_status', destroy_function := 'mock_destroy');
+CALL register_external_resource_type('mock@local', kind := 'catalog', create_function := 'mock_create', status_function := 'mock_status', destroy_function := 'mocks.mock_destroy');
 
 # the calls are prepared, and run once, while external access is allowed
 statement ok
@@ -32,7 +39,7 @@ statement ok
 PREPARE adopt_later AS SELECT uri FROM create_external_resource('mock@local', handle := MAP {'id': 'x'});
 
 statement ok
-PREPARE destroy_later AS SELECT * FROM destroy_external_resource('mock_destroy', MAP {'id': 'x'});
+PREPARE destroy_later AS SELECT * FROM destroy_external_resource('mocks.mock_destroy', MAP {'id': 'x'});
 
 query I
 EXECUTE create_later;
@@ -51,7 +58,7 @@ true
 
 # a second type whose destroy callback delegates to destroy_external_resource
 statement ok
-CREATE MACRO delegating_destroy(h) AS TABLE SELECT * FROM destroy_external_resource('mock_destroy', h);
+CREATE MACRO delegating_destroy(h) AS TABLE SELECT * FROM destroy_external_resource('mocks.mock_destroy', h);
 
 statement ok
 CALL register_external_resource_type('delegating@local', kind := 'catalog', create_function := 'mock_create', status_function := 'mock_status', destroy_function := 'delegating_destroy');

@@ -163,6 +163,30 @@ SELECT * FROM t PIVOT (count(*) FOR a IN (sc.row(0, 1))) ORDER BY b;
 0	1
 1	1
 
+# a column name in the call is no value of the list
+statement error
+SELECT * FROM t PIVOT (count(*) FOR a IN (sc.row(b)));
+----
+PIVOT IN list cannot contain column names
+
+# the value of the macro is no tuple of columns
+statement error
+SELECT * FROM t PIVOT (count(*) FOR sc.row(a, b) IN ((0, 1)));
+----
+inconsistent amount of rows
+
+# a macro can return a tuple for several columns
+statement ok
+CREATE SCHEMA swapped;
+
+statement ok
+CREATE MACRO swapped.row(a, b) AS (b, a);
+
+query I
+SELECT "(1, 0)" FROM t PIVOT (count(*) FOR (a, b) IN (swapped.row(0, 1)));
+----
+1
+
 # older storage versions hold only values in this list, so the call is refused and not stored as a tuple
 statement ok
 ATTACH '{TEST_DIR}/schema_qualified_row_macro.db' AS old_storage_db (STORAGE_VERSION 'v1.0.0');

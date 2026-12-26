@@ -65,7 +65,7 @@ static unique_ptr<Expression> ReplaceProjectionBindings(LogicalProjection &proj,
 		    D_ASSERT(colref.Depth() == 0);
 		    // replace the binding with a copy to the expression at the referenced index
 		    auto &proj_expr = proj.GetExpression(colref.Binding());
-		    auto copy = proj_expr.Copy();
+		    auto copy = Expression::PreserveCollation(colref.GetReturnType(), proj_expr.Copy());
 		    if (colref.HasAlias()) {
 			    copy->SetAlias(colref.GetAlias());
 		    }

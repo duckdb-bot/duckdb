@@ -1,0 +1,92 @@
+# name: test/sql/sql_export/column_collation_rewrites.test
+# description: A column keeps the collation that the query states for it when a rewrite replaces the column
+# group: [sql_export]
+
+statement ok
+CREATE TABLE words(id INTEGER, w VARCHAR COLLATE NOCASE, p VARCHAR);
+
+statement ok
+INSERT INTO words VALUES (1, 'a', 'B'), (2, 'A', 'a'), (3, 'b', 'c'), (4, 'B', 'b'), (5, NULL, NULL);
+
+statement ok
+CREATE TABLE other(k INTEGER, n INTEGER, z VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO other VALUES (1, 1, 'b'), (2, 2, 'B'), (3, 1, 'A'), (4, 4, 'a');
+
+statement ok
+CREATE TEMPORARY SECURE VIEW secured AS SELECT id, w, w || 'x' AS v FROM words WHERE id < 5;
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+# a join with an OR of equalities becomes a union of joins
+foreach join INNER LEFT RIGHT FULL
+
+query III
+SELECT min(w COLLATE "C"), min(p COLLATE NOCASE), arg_min(id, w COLLATE "C") FROM words {join} JOIN other ON id = k OR id = n;
+----
+A	a	2
+
+endloop
+
+query II
+SELECT DISTINCT id, contains(w COLLATE "C", 'A') FROM words JOIN other ON id = k OR id = n ORDER BY id;
+----
+1	false
+2	true
+3	false
+4	false
+
+# a correlated subquery becomes a join
+query II
+SELECT id, x FROM words, LATERAL (SELECT contains(w COLLATE "C", 'B') AS x) ORDER BY id;
+----
+1	false
+2	false
+3	false
+4	true
+5	NULL
+
+query I
+SELECT id FROM words WHERE EXISTS (SELECT 1 FROM other WHERE k = id AND contains(w COLLATE "C", 'B')) ORDER BY id;
+----
+4
+
+query I
+SELECT count(*) FILTER (contains(v COLLATE "C", 'B')) FROM words, LATERAL (SELECT max(z) AS v FROM other WHERE k = id);
+----
+1
+
+# a filter moves below a projection
+query IT
+SELECT id, v FROM (SELECT id, unnest([w, 'A']) AS v FROM words) WHERE suffix(v COLLATE "C", 'B') ORDER BY id;
+----
+4	B
+
+query I
+SELECT sum(c) FROM (SELECT id, w, count(*) AS c FROM words GROUP BY id, w) WHERE contains(w COLLATE "C", 'B');
+----
+1
+
+# the filter of a secure view reads the columns of its source
+query I
+SELECT id FROM secured WHERE contains(w COLLATE "C", 'B');
+----
+4
+
+query I
+SELECT count(*) FROM secured WHERE contains(v COLLATE "C", 'B');
+----
+1
+
+# only the rows of the result are read in full
+query ITT
+SELECT * FROM words ORDER BY contains(w COLLATE "C", 'B') DESC, id LIMIT 2;
+----
+4	B	b
+1	a	B
+
+endloop

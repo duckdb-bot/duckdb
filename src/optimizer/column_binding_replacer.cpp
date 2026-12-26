@@ -271,7 +271,8 @@ unique_ptr<Expression> ColumnBindingReplacer::VisitReplace(BoundColumnRefExpress
 		D_ASSERT(replacement_bindings.empty());
 		auto replacement = replacement_graph->ResolveReplacement(expr.Binding());
 		if (replacement.replace_type) {
-			return expr.WithBinding(replacement.new_binding, replacement.new_type);
+			return Expression::PreserveCollation(expr.GetReturnType(),
+			                                     expr.WithBinding(replacement.new_binding, replacement.new_type));
 		}
 		if (replacement.new_binding == expr.Binding()) {
 			return nullptr;
@@ -284,7 +285,8 @@ unique_ptr<Expression> ColumnBindingReplacer::VisitReplace(BoundColumnRefExpress
 			return nullptr;
 		}
 		if (replacement->replace_type) {
-			return expr.WithBinding(replacement->new_binding, replacement->new_type);
+			return Expression::PreserveCollation(expr.GetReturnType(),
+			                                     expr.WithBinding(replacement->new_binding, replacement->new_type));
 		}
 		return expr.WithBinding(replacement->new_binding);
 	}
@@ -306,7 +308,7 @@ unique_ptr<Expression> ColumnBindingReplacer::VisitReplace(BoundColumnRefExpress
 		return nullptr;
 	}
 	if (new_type) {
-		return expr.WithBinding(binding, *new_type);
+		return Expression::PreserveCollation(expr.GetReturnType(), expr.WithBinding(binding, *new_type));
 	}
 	return expr.WithBinding(binding);
 }

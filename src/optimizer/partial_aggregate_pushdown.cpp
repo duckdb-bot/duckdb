@@ -1235,7 +1235,8 @@ static void DEInlineProjection(unique_ptr<Expression> &expr, const LogicalProjec
 	if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 		auto &ref = expr->Cast<BoundColumnRefExpression>();
 		if (ref.Binding().table_index == proj.table_index) {
-			expr = proj.expressions[ref.Binding().column_index.GetIndex()]->Copy();
+			auto &projected = proj.expressions[ref.Binding().column_index.GetIndex()];
+			expr = Expression::PreserveCollation(ref.GetReturnType(), projected->Copy());
 			return;
 		}
 	}

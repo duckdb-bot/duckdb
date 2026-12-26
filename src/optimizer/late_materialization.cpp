@@ -156,7 +156,8 @@ unique_ptr<Expression> LateMaterialization::GetExpression(LogicalOperator &op, P
 void LateMaterialization::ReplaceExpressionReferences(LogicalOperator &next_op, unique_ptr<Expression> &root_expr) {
 	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
 	    root_expr, [&](BoundColumnRefExpression &bound_column_ref, unique_ptr<Expression> &expr) {
-		    expr = GetExpression(next_op, bound_column_ref.Binding().column_index);
+		    auto replacement = GetExpression(next_op, bound_column_ref.Binding().column_index);
+		    expr = Expression::PreserveCollation(bound_column_ref.GetReturnType(), std::move(replacement));
 	    });
 }
 

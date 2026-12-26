@@ -27,7 +27,8 @@ static unique_ptr<Expression> ReplaceGroupBindings(LogicalAggregate &aggr, uniqu
 	    root_expr, [&](BoundColumnRefExpression &colref, unique_ptr<Expression> &expr) {
 		    D_ASSERT(colref.Depth() == 0);
 		    // replace the binding with a copy to the expression at the referenced index
-		    expr = aggr.GetExpression(colref.Binding()).Copy();
+		    auto &group = aggr.GetExpression(colref.Binding());
+		    expr = Expression::PreserveCollation(colref.GetReturnType(), group.Copy());
 	    });
 	return root_expr;
 }

@@ -16,7 +16,7 @@ static bool RetainSecureViewFilter(unique_ptr<Expression> &expression, const Log
 		}
 		for (idx_t i = 0; i < view.output_bindings.size(); i++) {
 			if (column.Binding() == view.output_bindings[i]) {
-				expression = view.output_expressions[i]->Copy();
+				expression = Expression::PreserveCollation(column.GetReturnType(), view.output_expressions[i]->Copy());
 				return true;
 			}
 		}

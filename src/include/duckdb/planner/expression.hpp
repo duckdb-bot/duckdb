@@ -39,6 +39,8 @@ public:
 
 	//! Preserve the SQL result type when replacing an expression with an equivalent value.
 	static unique_ptr<Expression> PreserveReturnType(const LogicalType &type, unique_ptr<Expression> replacement);
+	//! Preserve the collation of a replaced column reference, unless the types differ in more than the collation
+	static unique_ptr<Expression> PreserveCollation(const LogicalType &type, unique_ptr<Expression> replacement);
 
 	const unique_ptr<BaseStatistics> &GetVerificationStats() const {
 		return verification_stats;

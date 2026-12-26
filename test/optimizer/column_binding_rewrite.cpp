@@ -1,5 +1,7 @@
 #include "catch.hpp"
+#include "test_helpers.hpp"
 
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -363,6 +365,56 @@ TEST_CASE("Indexed column binding replacer matches sequential application", "[op
 	binding = binding_a;
 	chaining.Replace(binding);
 	REQUIRE(binding == binding_c);
+}
+
+TEST_CASE("Column binding replacement keeps the collation of a reference", "[optimizer][bindings]") {
+	auto old_binding = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+	auto new_binding = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+	auto reference_type = LogicalType::VARCHAR_COLLATION("C");
+	auto column_type = LogicalType::VARCHAR_COLLATION("nocase");
+	auto named_type = column_type.WithAlias("word");
+
+	for (auto &new_type : {column_type, named_type}) {
+		// a type that differs in more than the collation replaces the type of the reference
+		auto &expected_type = new_type == reference_type ? reference_type : new_type;
+		ReplacementBinding replacement(old_binding, new_binding, new_type);
+
+		BindingReplacementGraph graph;
+		graph.Add(replacement);
+		ColumnBindingReplacer graph_replacer(graph);
+		ColumnBindingReplacer indexed_replacer;
+		indexed_replacer.replacement_bindings.push_back(replacement);
+		indexed_replacer.BuildIndex();
+		ColumnBindingReplacer sequential_replacer;
+		sequential_replacer.replacement_bindings.push_back(replacement);
+
+		for (auto replacer : {&graph_replacer, &indexed_replacer, &sequential_replacer}) {
+			unique_ptr<Expression> expression = make_uniq<BoundColumnRefExpression>(reference_type, old_binding);
+			replacer->VisitExpression(&expression);
+			REQUIRE(expression->Cast<BoundColumnRefExpression>().Binding() == new_binding);
+			REQUIRE(expression->GetReturnType().EqualsIncludingCollation(expected_type));
+		}
+	}
+}
+
+TEST_CASE("Rewrites replace a reference with a collation over a column of a registered type", "[optimizer][bindings]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	ExtensionLoader loader(*db.instance, "word_type");
+	loader.RegisterType("word", LogicalType(LogicalType::VARCHAR).WithAlias("word"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE words(id INTEGER, w word)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO words VALUES (1, 'b'), (2, 'B')"));
+
+	// a filter moves below a projection
+	auto result =
+	    con.Query("SELECT id FROM (SELECT id, unnest([w]) AS v FROM words) WHERE contains(v COLLATE \"C\", 'B')");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	// a filter moves below an aggregate
+	result = con.Query("SELECT max(id) FROM words GROUP BY w HAVING contains(w COLLATE \"C\", 'B')");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	// a correlated subquery becomes a join
+	result = con.Query("SELECT x FROM words, LATERAL (SELECT contains(w COLLATE \"C\", 'B') AS x) ORDER BY id");
+	REQUIRE(CHECK_COLUMN(result, 0, {false, true}));
 }
 
 class RecordingColumnBindingReplacer : public ColumnBindingReplacer {

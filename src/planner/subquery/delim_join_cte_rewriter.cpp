@@ -836,7 +836,7 @@ public:
 		}
 		for (idx_t idx = 0; idx < bindings.size(); idx++) {
 			if (expr.Binding() == bindings[idx]) {
-				return expressions[idx]->Copy();
+				return Expression::PreserveCollation(expr.GetReturnType(), expressions[idx]->Copy());
 			}
 		}
 		return nullptr;

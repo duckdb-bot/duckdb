@@ -214,15 +214,15 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 	auto macro_body = macro_def.expression->Copy();
 	// Select the aggregate from the original body. Qualification can move its owning slot.
 	vector<reference<FunctionExpression>> aggregate_exprs;
-	if (window) {
-		FindAggregateExprs(*macro_body, aggregate_exprs);
-		if (aggregate_exprs.size() != 1) {
-			throw BinderException("Window function macro bodies must contain exactly one aggregate function");
+	binder.QualifyMacroBody(macro_func, *macro_body, [&]() {
+		if (window) {
+			FindAggregateExprs(*macro_body, aggregate_exprs);
+			if (aggregate_exprs.size() != 1) {
+				throw BinderException("Window function macro bodies must contain exactly one aggregate function");
+			}
 		}
-	}
 
-	// Substitute before attaching the window so its clauses retain the caller's scope.
-	{
+		// Substitute before attaching the window so its clauses retain the caller's scope.
 		macro_binding = new_macro_binding.get();
 		auto dummy_binder = Binder::CreateBinder(context);
 		// a method call in the body may name a WITH clause macro
@@ -231,7 +231,7 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
 		vector<identifier_set_t> lambda_params;
 		ReplaceMacroParameters(macro_body, lambda_params);
-	}
+	});
 	if (!aggregate_exprs.empty()) {
 		auto window_copy = window->Copy();
 		if (!ApplyWindowToMacroAggregate(macro_body, aggregate_exprs[0], window_copy)) {

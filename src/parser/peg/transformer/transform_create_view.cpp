@@ -42,6 +42,10 @@ unique_ptr<QueryNode> PEGTransformerFactory::ToRecursiveCTE(unique_ptr<QueryNode
 	if (owned_set_node->children.size() == 2) {
 		recursive_node->left = std::move(owned_set_node->children[0]);
 		recursive_node->right = std::move(owned_set_node->children[1]);
+		if (recursive_node->GetLeadingSelects()) {
+			// a LIMIT without a value marks a UNION in parentheses, which is combined before the last SELECT
+			recursive_node->left->modifiers.push_back(make_uniq<LimitModifier>());
+		}
 	} else {
 		// N-ary flattened node: split into binary (left = all but last, right = last)
 		// This matches the left-recursive binary tree structure from the grammar

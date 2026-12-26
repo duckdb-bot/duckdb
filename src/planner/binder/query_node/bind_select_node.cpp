@@ -284,9 +284,13 @@ void Binder::PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, B
 			}
 			break;
 		}
-		case ResultModifierType::LIMIT_MODIFIER:
-			bound_modifier = BindLimit(order_binder, mod->Cast<LimitModifier>());
+		case ResultModifierType::LIMIT_MODIFIER: {
+			auto &limit = mod->Cast<LimitModifier>();
+			if (limit.limit || limit.offset) {
+				bound_modifier = BindLimit(order_binder, limit);
+			}
 			break;
+		}
 		case ResultModifierType::LIMIT_BY_MODIFIER:
 			// the rows that are kept for a group are the first ones according to the ORDER BY
 			if (result.modifiers.empty() || result.modifiers.back()->type != ResultModifierType::ORDER_MODIFIER) {

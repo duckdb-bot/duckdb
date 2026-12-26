@@ -1122,6 +1122,10 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 				// Set the value to NULL and mark as failed
 				FlatVector::SetNull(result, offset + i, true);
 				all_valid = false;
+			} catch (const TypeMismatchException &) {
+				// so is a struct with another number of members, such as an object without keys
+				FlatVector::SetNull(result, offset + i, true);
+				all_valid = false;
 			} catch (const ConversionException &ex) {
 				// strict casts of the converted value (e.g. VARCHAR to an ARRAY of a different size) can throw
 				if (error.empty()) {

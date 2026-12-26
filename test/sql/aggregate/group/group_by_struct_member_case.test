@@ -80,6 +80,10 @@ FROM {view} ORDER BY ALL;
 0	3
 1	2
 
+# older releases cannot read this view
+statement ok
+DROP VIEW {view};
+
 endloop
 
 # both spellings are one group key

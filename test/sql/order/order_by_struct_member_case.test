@@ -69,6 +69,10 @@ FROM {view};
 1	2
 0	2
 
+# older releases cannot read this view
+statement ok
+DROP VIEW {view};
+
 endloop
 
 # the exact spelling comes first
@@ -86,6 +90,10 @@ query II
 FROM result_column;
 ----
 7	{'a': -7}
+
+# older releases cannot read this view
+statement ok
+DROP VIEW result_column;
 
 # the keys of a MAP differ in case, also when the same name is a STRUCT in another child
 statement error

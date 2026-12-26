@@ -1,0 +1,92 @@
+# name: test/sql/catalog/function/query_table_schema.test
+# description: query_table reads the table of the schema that its argument names
+# group: [function]
+
+statement ok
+ATTACH ':memory:' AS query_table_db;
+
+statement ok
+CREATE SCHEMA query_table_db.s;
+
+statement ok
+CREATE TABLE query_table_db.main.t AS SELECT 'main.t' AS i_am;
+
+statement ok
+CREATE TABLE query_table_db.s.t AS SELECT 's.t' AS i_am;
+
+statement ok
+CREATE TABLE query_table_db.s.only_s AS SELECT 's.only_s' AS i_am;
+
+statement ok
+USE query_table_db.s;
+
+# the name with its schema reads the table that the same name in FROM reads
+query T
+FROM main.t;
+----
+main.t
+
+query T
+FROM query_table('main.t');
+----
+main.t
+
+query T
+FROM query_table(['main.t', 's.t']);
+----
+main.t
+s.t
+
+query T
+FROM query_table('query_table_db.main.t');
+----
+main.t
+
+# a name without a schema is searched for
+query T
+FROM query_table('t');
+----
+s.t
+
+# a table of the current schema is not found under the name of another schema
+statement error
+FROM query_table('main.only_s');
+----
+<REGEX>:Catalog Error.*only_s does not exist.*
+
+# in a table macro and in a view
+statement ok
+CREATE MACRO pick(n) AS TABLE FROM query_table(n);
+
+query T
+FROM pick('main.t');
+----
+main.t
+
+statement ok
+CREATE VIEW v AS FROM query_table('main.t');
+
+query T
+FROM v;
+----
+main.t
+
+statement ok
+USE query_table_db.main;
+
+query T
+FROM query_table_db.s.v;
+----
+main.t
+
+# a file whose name starts with the name of the default schema
+statement ok
+COPY (SELECT 'main.csv' AS i_am) TO '{TEMP_DIR}/main.csv';
+
+statement ok
+SET file_search_path = '{TEMP_DIR}';
+
+query T
+FROM query_table('main.csv');
+----
+main.csv

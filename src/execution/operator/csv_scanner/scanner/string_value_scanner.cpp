@@ -2254,6 +2254,7 @@ void StringValueResult::RemoveLastLine() {
 	chunk_col_id = 0;
 	// decrement row counter
 	number_of_rows--;
+	removed_rows++;
 }
 bool StringValueResult::PrintErrorLine() const {
 	// To print a lint, result size must be different, than one (i.e., this is a SetStart() trying to figure out new

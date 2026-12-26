@@ -231,6 +231,8 @@ public:
 	//! Internal Data Chunk used for flushing
 	DataChunk parse_chunk;
 	int64_t number_of_rows = 0;
+	//! The number of rows that this scanner removed for an error
+	idx_t removed_rows = 0;
 	idx_t cur_col_id = 0;
 	bool figure_out_new_line = false;
 	//! Information to properly handle errors

@@ -107,6 +107,16 @@ bool CSVSniffer::EmptyOrOnlyHeader() const {
 	return (single_row_file && best_candidate->state_machine->dialect_options.header.GetValue()) || lines_sniffed == 0;
 }
 
+idx_t CSVSniffer::DataRowsSniffed() const {
+	if (lines_sniffed == 0 &&
+	    BaseScanner::SkipCSVRows(buffer_manager, best_candidate->state_machine, options.GetSkipRows()).done) {
+		// the skipped lines use up the file, and the candidate read them instead
+		return 0;
+	}
+	const idx_t header_rows = best_candidate->state_machine->dialect_options.header.GetValue() ? 1 : 0;
+	return best_candidate_rows > header_rows ? best_candidate_rows - header_rows : 0;
+}
+
 bool CSVSniffer::CanYouCastBignum(const char *value_ptr, idx_t value_size) {
 	while (value_size > 0 && StringUtil::CharacterIsSpace(*value_ptr)) {
 		value_ptr++;
@@ -515,6 +525,7 @@ void CSVSniffer::DetectTypes() {
 			for (auto &format_candidate : format_candidates) {
 				best_format_candidates[format_candidate.first] = format_candidate.second.format;
 			}
+			best_candidate_rows = chunk_size;
 			if (chunk_size > 0) {
 				single_row_file = chunk_size == 1;
 				for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {

@@ -86,6 +86,8 @@ struct CSVReaderOptions {
 	                                            LogicalType::HUGEINT,   LogicalType::BIGINT, LogicalType::TIMESTAMP_TZ,
 	                                            LogicalType::TIMESTAMP, LogicalType::DATE,   LogicalType::TIME,
 	                                            LogicalType::BOOLEAN,   LogicalType::SQLNULL};
+	//! The names in the header that the sniffer found, as they are written in the file
+	vector<Identifier> header_names;
 	//! In case the sniffer found a mismatch error from user defined types or dialect
 	string sniffer_user_mismatch_error;
 	//! In case the sniffer found a mismatch error from user defined types or dialect

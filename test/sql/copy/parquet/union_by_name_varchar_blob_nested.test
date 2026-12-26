@@ -279,3 +279,11 @@ query II
 SELECT s.l IS NOT DISTINCT FROM [encode('a\x41'), NULL, encode('')], s.m = MAP {encode('café'): encode('a\x41')} FROM schema_containers;
 ----
 true	true
+
+# older releases cannot read these views
+foreach view schema_text_first schema_bytes_first schema_deep schema_containers
+
+statement ok
+DROP VIEW {view};
+
+endloop

@@ -46,8 +46,7 @@ static LogicalType StructureStringToTypeArray(yyjson_val *arr, ClientContext &co
 	if (yyjson_arr_size(arr) != 1) {
 		throw BinderException("Too many values in array of JSON structure");
 	}
-	return LogicalType::LIST(
-	    StructureStringToType(yyjson_arr_get_first(arr), context, decimal_width_limit, depth + 1));
+	return LogicalType::LIST(StructureStringToType(yyjson_arr_get_first(arr), context, decimal_width_limit, depth + 1));
 }
 
 static LogicalType StructureToTypeObject(yyjson_val *obj, ClientContext &context,

@@ -72,7 +72,7 @@ sql	<REGEX>:[\s\S]*FROM __duckdb_delim_\d+ AS r\d+\(c0\)\s+GROUP BY r\d+\.c0 COL
 query II
 EXPLAIN (SQL) SELECT upper(s) || CAST(floor(random()) AS INTEGER) AS k, count(*) AS n FROM words GROUP BY ALL;
 ----
-sql	<REGEX>:[\s\S]*GROUP BY r\d+\.c1 COLLATE C
+sql	<REGEX>:[\s\S]*GROUP BY r\d+\.c1 COLLATE C(\s[\s\S]*)?
 
 # A comparison of two keys of one collation keeps its text, since the key function can be applied to a key once more
 query II

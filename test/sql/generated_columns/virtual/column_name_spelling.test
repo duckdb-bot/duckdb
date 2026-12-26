@@ -75,3 +75,10 @@ whole	STRUCT(i INTEGER, Plain INTEGER, TWICE INTEGER, Typed INTEGER)
 
 statement ok
 ROLLBACK
+
+# older releases cannot read these views
+statement ok
+DROP VIEW v;
+
+statement ok
+DROP VIEW nested_v;

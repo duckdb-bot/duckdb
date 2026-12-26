@@ -37,6 +37,10 @@ SELECT * FROM generated_name;
 ----
 1	2	3
 
+# 1.4.3 gives the third column another name and cannot read the view
+statement ok
+DROP VIEW generated_name;
+
 # a list with fewer names than the query has columns keeps the first columns
 statement ok
 CREATE RECURSIVE VIEW fewer_names (a, a) AS SELECT 1, 2, 3;

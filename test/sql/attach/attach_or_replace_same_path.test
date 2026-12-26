@@ -2,6 +2,9 @@
 # description: ATTACH OR REPLACE with the file the database already has attached is an error (duckdblabs/bot-issue-tracker#540)
 # group: [attach]
 
+# the test compares database ids, and a restart between the statements would hand out the same ids again
+require skip_reload
+
 statement ok
 ATTACH '{TEST_DIR}/or_replace_same_path.db' AS db1 (DEFAULT_TABLE 't');
 

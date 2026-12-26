@@ -29,6 +29,12 @@ EXPLAIN SELECT CAST(id AS VARCHAR) FROM schema_scan();
 ----
 physical_plan	<REGEX>:.*CAST.*
 
+# also a cast between integer types, which the reader takes without a custom schema
+query II
+EXPLAIN SELECT CAST(id AS BIGINT) FROM schema_scan();
+----
+physical_plan	<REGEX>:.*CAST.*
+
 query I
 SELECT CAST(id AS VARCHAR) FROM schema_scan() ORDER BY 1;
 ----
@@ -59,13 +65,13 @@ FROM schema_scan();
 
 # without a custom schema the cast is still pushed into the reader
 query II
-EXPLAIN SELECT CAST(id AS VARCHAR) FROM read_csv('{TEST_DIR}/type_pushdown_schema.csv', header = false,
+EXPLAIN SELECT CAST(id AS BIGINT) FROM read_csv('{TEST_DIR}/type_pushdown_schema.csv', header = false,
     auto_detect = false, columns = {'id': 'INTEGER', 's': 'VARCHAR'});
 ----
 physical_plan	<!REGEX>:.*CAST.*
 
 query I
-SELECT CAST(id AS VARCHAR) FROM read_csv('{TEST_DIR}/type_pushdown_schema.csv', header = false,
+SELECT CAST(id AS BIGINT) FROM read_csv('{TEST_DIR}/type_pushdown_schema.csv', header = false,
     auto_detect = false, columns = {'id': 'INTEGER', 's': 'VARCHAR'}) ORDER BY 1;
 ----
 1

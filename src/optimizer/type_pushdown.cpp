@@ -220,6 +220,9 @@ unique_ptr<Expression> CastCollect::VisitReplace(BoundFunctionExpression &expr, 
 		return nullptr;
 	}
 	auto &col_to_cast = binding->analysis.col_to_expr;
+	if (!BoundCastExpression::IsExpectedTypeCast(expr)) {
+		binding->analysis.value_cast_columns.insert(binding->column_index);
+	}
 
 	if (auto it = col_to_cast.find(binding->column_index); it == col_to_cast.end()) {
 		// Only a top-level projection cast starts a candidate.

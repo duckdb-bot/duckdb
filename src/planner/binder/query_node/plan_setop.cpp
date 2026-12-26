@@ -39,6 +39,7 @@ unique_ptr<LogicalOperator> Binder::CastLogicalOperatorToTypes(const vector<Logi
 				auto cur_alias = node->expressions[i]->GetAlias();
 				node->expressions[i] =
 				    BoundCastExpression::AddCastToType(context, std::move(node->expressions[i]), target_types[i]);
+				BoundCastExpression::SetExpectedTypeCast(*node->expressions[i]);
 				node->expressions[i]->SetAlias(std::move(cur_alias));
 			}
 		}
@@ -61,6 +62,7 @@ unique_ptr<LogicalOperator> Binder::CastLogicalOperatorToTypes(const vector<Logi
 			if (source_types[i] != target_types[i]) {
 				// add a cast only if the source and target types are not equivalent
 				result = BoundCastExpression::AddCastToType(context, std::move(result), target_types[i]);
+				BoundCastExpression::SetExpectedTypeCast(*result);
 			}
 			select_list.push_back(std::move(result));
 		}

@@ -5,6 +5,8 @@
 #include "duckdb/common/types/decimal.hpp"
 #include "core_functions/scalar/generic_functions.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
+#include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/smaller_binary.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
@@ -12,6 +14,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/function/create_sort_key.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
@@ -182,17 +185,17 @@ void LeastGreatestFunction(DataChunk &args, ExpressionState &state, Vector &resu
 }
 
 template <class OP>
-struct NestedComparison;
+struct KeyComparison;
 
 template <>
-struct NestedComparison<LessThan> {
+struct KeyComparison<LessThan> {
 	static idx_t Select(Vector &left, Vector &right, idx_t count, SelectionVector &true_sel) {
 		return VectorOperations::LessThan(left, right, nullptr, count, &true_sel, nullptr);
 	}
 };
 
 template <>
-struct NestedComparison<GreaterThan> {
+struct KeyComparison<GreaterThan> {
 	static idx_t Select(Vector &left, Vector &right, idx_t count, SelectionVector &true_sel) {
 		return VectorOperations::GreaterThan(left, right, nullptr, count, &true_sel, nullptr);
 	}
@@ -205,15 +208,44 @@ static bool SortKeyOrderDiffers(const LogicalType &type) {
 	});
 }
 
+//! The keys that a function bound in a query compares its arguments by, each over a reference to its argument
+struct LeastGreatestKeyData : public FunctionData {
+	explicit LeastGreatestKeyData(vector<unique_ptr<Expression>> keys_p) : keys(std::move(keys_p)) {
+	}
+
+	vector<unique_ptr<Expression>> keys;
+
+public:
+	unique_ptr<FunctionData> Copy() const override {
+		vector<unique_ptr<Expression>> copied_keys;
+		for (auto &key : keys) {
+			copied_keys.push_back(key->Copy());
+		}
+		return make_uniq<LeastGreatestKeyData>(std::move(copied_keys));
+	}
+
+	bool Equals(const FunctionData &other_p) const override {
+		return Expression::ListEquals(keys, other_p.Cast<LeastGreatestKeyData>().keys);
+	}
+};
+
 //! The keys the comparison operators compare, the arguments with their collations pushed (a TIMETZ by its instant)
-struct LeastGreatestNestedState : public FunctionLocalState {
-	LeastGreatestNestedState(ClientContext &context, const BoundFunctionExpression &expr) : executor(context) {
+struct LeastGreatestKeyState : public FunctionLocalState {
+	LeastGreatestKeyState(ExpressionState &state, const BoundFunctionExpression &expr,
+	                      optional_ptr<const FunctionData> bind_data)
+	    : executor(state.GetContext()) {
 		auto &children = expr.GetChildren();
 		vector<LogicalType> key_types;
 		for (idx_t i = 0; i < children.size(); i++) {
-			auto &type = children[i]->GetReturnType();
-			unique_ptr<Expression> key = make_uniq<BoundReferenceExpression>(type, i);
-			collated = ExpressionBinder::PushCollation(context, key, type) || collated;
+			unique_ptr<Expression> key;
+			if (bind_data) {
+				key = bind_data->Cast<LeastGreatestKeyData>().keys[i]->Copy();
+				collated = true;
+			} else {
+				auto &type = children[i]->GetReturnType();
+				key = make_uniq<BoundReferenceExpression>(type, i);
+				collated = ExpressionBinder::PushCollation(state.GetClientContext(), key, type) || collated;
+			}
 			key_types.push_back(key->GetReturnType());
 			keys.push_back(std::move(key));
 		}
@@ -223,7 +255,7 @@ struct LeastGreatestNestedState : public FunctionLocalState {
 		for (auto &key : keys) {
 			executor.AddExpression(*key);
 		}
-		key_chunk.Initialize(Allocator::Get(context), key_types);
+		key_chunk.Initialize(state.GetAllocator(), key_types);
 	}
 
 	//! Whether a collation was pushed, as otherwise the arguments are their own keys
@@ -233,19 +265,20 @@ struct LeastGreatestNestedState : public FunctionLocalState {
 	DataChunk key_chunk;
 };
 
-unique_ptr<FunctionLocalState> LeastGreatestNestedInit(ExpressionState &state, const BoundFunctionExpression &expr,
-                                                       optional_ptr<const FunctionData> bind_data) {
-	return make_uniq<LeastGreatestNestedState>(state.GetClientContext(), expr);
+unique_ptr<FunctionLocalState> LeastGreatestKeyInit(ExpressionState &state, const BoundFunctionExpression &expr,
+                                                    optional_ptr<const FunctionData> bind_data) {
+	return make_uniq<LeastGreatestKeyState>(state, expr, bind_data);
 }
 
-//! least / greatest over a nested type that sort keys order differently, comparing the arguments as the operators do
+//! least / greatest over a type whose values are not ordered as they are stored, comparing the arguments as the
+//! operators do
 template <class OP>
-void LeastGreatestNestedFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+void LeastGreatestKeyFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	if (args.ColumnCount() == 1) {
 		result.Reference(args.data[0]);
 		return;
 	}
-	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<LeastGreatestNestedState>();
+	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<LeastGreatestKeyState>();
 	reference<DataChunk> keys(args);
 	if (lstate.collated) {
 		lstate.key_chunk.Reset();
@@ -318,7 +351,7 @@ void LeastGreatestNestedFunction(DataChunk &args, ExpressionState &state, Vector
 		Vector current_keys(stacked_key_values, current, candidate_count);
 		current_keys.Flatten();
 		// better holds positions in candidates
-		auto better_count = NestedComparison<OP>::Select(candidate_keys, current_keys, candidate_count, better);
+		auto better_count = KeyComparison<OP>::Select(candidate_keys, current_keys, candidate_count, better);
 		for (idx_t j = 0; j < better_count; j++) {
 			auto i = candidates.get_index(better.get_index(j));
 			pick.set_index(i, c * count + i);
@@ -480,8 +513,8 @@ void LeastGreatestResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		break;
 	default:
 		if (SortKeyOrderDiffers(child_type)) {
-			bound_function.SetFunctionCallback(LeastGreatestNestedFunction<OP>);
-			bound_function.SetInitStateCallback(LeastGreatestNestedInit);
+			bound_function.SetFunctionCallback(LeastGreatestKeyFunction<OP>);
+			bound_function.SetInitStateCallback(LeastGreatestKeyInit);
 			break;
 		}
 		// fallback with sort keys
@@ -500,12 +533,62 @@ void LeastGreatestResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	bound_function.SetReturnType(child_type);
 }
 
+void LeastGreatestSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
+                            const BoundScalarFunction &) {
+	serializer.WriteProperty(100, "keys", bind_data->Cast<LeastGreatestKeyData>().keys);
+}
+
+//! Compares the arguments by the keys in the bind data
+template <class LEAST_GREATER_OP>
+void CompareByKeys(BoundScalarFunction &bound_function) {
+	bound_function.SetFunctionCallback(LeastGreatestKeyFunction<typename LEAST_GREATER_OP::OP>);
+	bound_function.SetInitStateCallback(LeastGreatestKeyInit);
+	// the bounds of the arguments do not follow the order of the keys
+	bound_function.SetStatisticsCallback(nullptr);
+	// a plan keeps the keys, as it is bound again outside of a query
+	bound_function.SetSerializeCallback(LeastGreatestSerialize);
+}
+
+template <class LEAST_GREATER_OP>
+unique_ptr<FunctionData> LeastGreatestDeserialize(Deserializer &deserializer, BoundScalarFunction &bound_function) {
+	auto keys = deserializer.ReadProperty<vector<unique_ptr<Expression>>>(100, "keys");
+	CompareByKeys<LEAST_GREATER_OP>(bound_function);
+	return make_uniq<LeastGreatestKeyData>(std::move(keys));
+}
+
+//! Compares a type with a collation (BIT, VARIANT or a collated VARCHAR) by the keys of the comparison operators
+template <class LEAST_GREATER_OP>
+unique_ptr<FunctionData> LeastGreatestBind(BindScalarFunctionInput &input) {
+	auto &bound_function = input.GetBoundFunction();
+	auto &type = bound_function.GetReturnType();
+	const auto argument_count = input.GetArguments().size();
+	if (argument_count == 1 || SortKeyOrderDiffers(type)) {
+		return nullptr;
+	}
+	if (!input.HasBinder() || input.GetBinder().IsBindingIndexKey()) {
+		// index keys and functions bound outside of a query compare the stored values, so existing indexes stay valid
+		return nullptr;
+	}
+	vector<unique_ptr<Expression>> keys;
+	for (idx_t i = 0; i < argument_count; i++) {
+		unique_ptr<Expression> key = make_uniq<BoundReferenceExpression>(type, i);
+		if (!ExpressionBinder::PushCollation(input.GetClientContext(), key, type)) {
+			return nullptr;
+		}
+		keys.push_back(std::move(key));
+	}
+	CompareByKeys<LEAST_GREATER_OP>(bound_function);
+	return make_uniq<LeastGreatestKeyData>(std::move(keys));
+}
+
 template <class OP>
 ScalarFunction GetLeastGreatestFunction() {
 	ScalarFunction fun({{"arg1", LogicalType::ANY}}, LogicalType::ANY, nullptr, nullptr,
 	                   PropagateLeastGreatestStats<OP>, nullptr, LogicalType::ANY, FunctionStability::CONSISTENT,
 	                   FunctionNullHandling::SPECIAL_HANDLING);
 	fun.SetResolveTypesCallback(LeastGreatestResolveTypes<OP>);
+	fun.SetBindCallback(LeastGreatestBind<OP>);
+	fun.SetDeserializeCallback(LeastGreatestDeserialize<OP>);
 	return fun;
 }
 

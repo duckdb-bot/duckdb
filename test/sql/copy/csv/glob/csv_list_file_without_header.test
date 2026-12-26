@@ -253,22 +253,40 @@ Schema mismatch between globbed files
 
 # a header that the user sets is in every file
 query II
-SELECT * FROM read_csv(['{TEST_DIR}/list_header_skip_1.csv', '{TEST_DIR}/list_header_skip_2.csv'], skip = 1, header = true, maximum_sample_files = 1) ORDER BY ALL;
+SELECT * FROM read_csv(
+	['{TEST_DIR}/list_header_skip_1.csv', '{TEST_DIR}/list_header_skip_2.csv'],
+	columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, skip = 1, header = true, maximum_sample_files = 1
+) ORDER BY ALL;
 ----
 1	Ann
 2	Bob
 9	Ida
 
+# a blank line can follow the lines to skip
 statement ok
 COPY (SELECT E'id,name\n\n8,Hal\n9,Ida\n'::BLOB) TO '{TEST_DIR}/list_header_line.csv' (FORMAT BLOB);
 
 query II
-SELECT * FROM read_csv(['{TEST_DIR}/list_header_skip_1.csv', '{TEST_DIR}/list_header_line.csv'], skip = 1, maximum_sample_files = 1) ORDER BY ALL;
+SELECT * FROM read_csv(
+	['{TEST_DIR}/list_header_skip_1.csv', '{TEST_DIR}/list_header_line.csv'],
+	columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, skip = 1, maximum_sample_files = 1
+) ORDER BY ALL;
 ----
 1	Ann
 2	Bob
 8	Hal
 9	Ida
+
+# the names are found behind the lines to skip
+query II
+SELECT id, name FROM read_csv(
+	['{TEST_DIR}/list_header_skip_1.csv', '{TEST_DIR}/list_header_skip_1.csv'], skip = 1, maximum_sample_files = 1
+) ORDER BY ALL;
+----
+1	Ann
+1	Ann
+2	Bob
+2	Bob
 
 # the header can be behind the lines to skip
 statement ok

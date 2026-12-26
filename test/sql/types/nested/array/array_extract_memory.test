@@ -2,6 +2,9 @@
 # description: Extracting an element of a fixed-size array reserves no buffer for the cast to a list
 # group: [array]
 
+# vector verification keeps copies of the arrays for each reader
+require no_vector_verification
+
 statement ok
 CREATE TABLE src_wide AS SELECT (i + 1)::INTEGER AS id, list_prepend((i + 1)::DOUBLE, range(3071)::DOUBLE[])::DOUBLE[3072] AS a FROM range(2048) t(i);
 

@@ -34,12 +34,13 @@ EXECUTE checkpoint_named;
 statement ok con2
 DETACH mydb;
 
+# when statement verification explains it first, the error names the catalog
 foreach stmt checkpoint_named force_checkpoint_named checkpoint_default force_checkpoint_default
 
 statement error
 EXECUTE {stmt};
 ----
-Database "mydb" not found
+<REGEX>:.*(Database "mydb" not found|Catalog "mydb" does not exist).*
 
 endloop
 

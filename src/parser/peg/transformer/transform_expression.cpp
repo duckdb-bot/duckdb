@@ -2492,6 +2492,7 @@ unique_ptr<WindowExpression> PEGTransformerFactory::TransformWindowFrameContents
 	}
 	if (order_by_clause) {
 		result->OrderByMutable() = std::move(*order_by_clause);
+		StarExpression::OrderByAllToColumns(result->OrderByMutable());
 		for (auto &order : result->OrderByMutable()) {
 			if (order.expression->GetExpressionType() == ExpressionType::STAR) {
 				auto &star = order.expression->Cast<StarExpression>();

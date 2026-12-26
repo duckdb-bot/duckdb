@@ -45,6 +45,24 @@ void StatisticsPropagator::ReplaceWithEmptyResult(unique_ptr<LogicalOperator> &n
 	node->ResolveOperatorTypesFromChildren();
 }
 
+bool StatisticsPropagator::RemovalHasEffect(LogicalOperator &subtree, bool kept_effect) {
+	if (kept_effect) {
+		// a check inside the subtree found an effect while it was propagated, which saves the walk
+		return true;
+	}
+	if (!removed_subtree_effects) {
+		// a scan that statistics prove empty is removed too, so the scan of a volatile function is no effect here
+		const bool volatile_scans_have_effect = false;
+		// built once, as a CTE outlives its references and no operator gains an effect during the propagation
+		removed_subtree_effects = make_uniq<RemovedSubtreeEffects>(*root, volatile_scans_have_effect);
+	}
+	if (!removed_subtree_effects->HasEffect(subtree)) {
+		return false;
+	}
+	subtrees_with_effect++;
+	return true;
+}
+
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateChildren(LogicalOperator &node,
                                                                    unique_ptr<LogicalOperator> &node_ptr) {
 	for (idx_t child_idx = 0; child_idx < node.children.size(); child_idx++) {

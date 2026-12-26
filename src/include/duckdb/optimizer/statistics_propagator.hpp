@@ -14,6 +14,7 @@
 #include "duckdb/common/table_index.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unordered_map.hpp"
+#include "duckdb/optimizer/removed_subtree_effects.hpp"
 #include "duckdb/planner/bound_tokens.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/logical_tokens.hpp"
@@ -120,8 +121,10 @@ private:
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalPositionalJoin &op, unique_ptr<LogicalOperator> &node_ptr);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalProjection &op, unique_ptr<LogicalOperator> &node_ptr);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalSecureView &op, unique_ptr<LogicalOperator> &node_ptr);
-	void PropagateStatistics(LogicalComparisonJoin &op, unique_ptr<LogicalOperator> &node_ptr);
-	void PropagateStatistics(LogicalAnyJoin &op, unique_ptr<LogicalOperator> &node_ptr);
+	void PropagateStatistics(LogicalComparisonJoin &op, unique_ptr<LogicalOperator> &node_ptr, bool left_kept_effect,
+	                         bool right_kept_effect);
+	void PropagateStatistics(LogicalAnyJoin &op, unique_ptr<LogicalOperator> &node_ptr, bool left_kept_effect,
+	                         bool right_kept_effect);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalSetOperation &op, unique_ptr<LogicalOperator> &node_ptr);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalAggregate &op, unique_ptr<LogicalOperator> &node_ptr,
 	                                               optional_idx &input_max_cardinality);
@@ -165,6 +168,8 @@ private:
 	FilterPropagateResult HandleFilter(unique_ptr<Expression> &condition);
 	//! Rewrite a join whose condition can never match; returns true if the operator was replaced
 	bool HandleJoinNeverMatches(LogicalJoin &join, unique_ptr<LogicalOperator> &node_ptr);
+	//! Whether the rewrite of a join whose condition can never match takes an input with an effect out of the plan
+	bool NeverMatchingJoinHasEffect(LogicalJoin &join, bool left_kept_effect, bool right_kept_effect);
 	//! Rewrite a join whose condition always matches; returns true if the operator was replaced
 	bool HandleJoinAlwaysMatches(LogicalJoin &join, unique_ptr<LogicalOperator> &node_ptr);
 
@@ -224,6 +229,8 @@ private:
 	//! Try to execute aggregates using only the statistics, resolving any replacement subtree before returning.
 	void TryExecuteAggregates(LogicalAggregate &op, unique_ptr<LogicalOperator> &node_ptr);
 	void ReplaceWithEmptyResult(unique_ptr<LogicalOperator> &node);
+	//! Whether taking the subtree out of the plan skips an effect, which a check in its propagation may have found
+	bool RemovalHasEffect(LogicalOperator &subtree, bool kept_effect);
 
 	//! Whether an expression can be removed from the plan without an observable effect
 	static bool IsRemovable(const Expression &expr);
@@ -251,6 +258,10 @@ private:
 	unordered_map<TableIndex, CTEStatistics> cte_stats_map;
 	//! Definitions visible to property inference while propagating a materialized CTE's consumer.
 	optional_ptr<const CTEDefinitionScope> cte_scope;
+	//! The effects of the plan, collected when the first subtree is about to be taken out of it
+	unique_ptr<RemovedSubtreeEffects> removed_subtree_effects;
+	//! How many checks found an effect, read around the propagation of an input to learn of one inside it
+	idx_t subtrees_with_effect = 0;
 	//! Whether any expression, filter or join condition was removed, leaving columns that may now be unused
 	bool removed_expressions = false;
 	//! The statistics of each lambda body reference index, only set within PropagateLambdaStatistics

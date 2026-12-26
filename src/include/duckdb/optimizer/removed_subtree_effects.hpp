@@ -16,8 +16,8 @@ namespace duckdb {
 //! Effects skipped when a subtree or its rows are removed, including materialized CTE producer effects.
 class RemovedSubtreeEffects {
 public:
-	//! Registers the CTEs that are defined in the plan.
-	explicit RemovedSubtreeEffects(LogicalOperator &plan);
+	//! Registers the CTEs that are defined in the plan. A caller that removes scans anyway can leave them out.
+	explicit RemovedSubtreeEffects(LogicalOperator &plan, bool volatile_scans_have_effect = true);
 
 	bool HasEffect(LogicalOperator &subtree);
 
@@ -28,6 +28,8 @@ private:
 	unordered_map<TableIndex, reference<LogicalOperator>> materialized_ctes;
 	unordered_set<TableIndex> recursive_ctes;
 	unordered_map<TableIndex, bool> definition_has_effect;
+	//! Whether the scan of a volatile table function is an effect
+	bool volatile_scans_have_effect;
 };
 
 } // namespace duckdb

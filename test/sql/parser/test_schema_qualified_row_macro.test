@@ -1,0 +1,270 @@
+# name: test/sql/parser/test_schema_qualified_row_macro.test
+# description: A macro named row, first or last in a user schema is called, and is no tuple or window function
+# group: [parser]
+
+statement ok
+CREATE SCHEMA sc;
+
+statement ok
+CREATE MACRO sc.row(a) AS a + 100, (a, b) AS a + b;
+
+statement ok
+CREATE TABLE t AS SELECT range % 2 AS a, range // 2 AS b FROM range(4);
+
+# GROUP BY groups by the value of the macro
+query II
+SELECT sc.row(a, b) AS s, count(*) AS n FROM t GROUP BY sc.row(a, b) ORDER BY ALL;
+----
+0	1
+1	2
+2	1
+
+query II
+SELECT sc.row(a, b) AS s, count(*) AS n FROM t GROUP BY GROUPING SETS ((sc.row(a, b)), ()) ORDER BY ALL;
+----
+0	1
+1	2
+2	1
+NULL	4
+
+# a view keeps the call
+statement ok
+CREATE VIEW grouped AS SELECT sc.row(a, b) AS s, count(*) AS n FROM t GROUP BY sc.row(a, b);
+
+query II
+SELECT * FROM grouped ORDER BY ALL;
+----
+0	1
+1	2
+2	1
+
+# the stored text of the view has the call in its GROUP BY as well
+query I
+SELECT sql LIKE '%GROUP BY sc.%row%(a, b)%' FROM duckdb_views() WHERE view_name = 'grouped';
+----
+true
+
+# with a database in front of the schema
+statement ok
+ATTACH ':memory:' AS row_macro_db;
+
+statement ok
+CREATE SCHEMA row_macro_db.sc;
+
+statement ok
+CREATE MACRO row_macro_db.sc.row(a, b) AS a + b;
+
+query II
+SELECT row_macro_db.sc.row(a, b) AS s, count(*) AS n FROM t GROUP BY row_macro_db.sc.row(a, b) ORDER BY ALL;
+----
+0	1
+1	2
+2	1
+
+# with a database in front of the default schema
+statement ok
+CREATE MACRO row_macro_db.main.row(a, b) AS a + b;
+
+query II
+SELECT row_macro_db.main.row(a, b) AS s, count(*) AS n FROM t GROUP BY row_macro_db.main.row(a, b) ORDER BY ALL;
+----
+0	1
+1	2
+2	1
+
+# a tuple still gives one group for each pair
+query III
+SELECT a, b, count(*) AS n FROM t GROUP BY (a, b) ORDER BY ALL;
+----
+0	0	1
+0	1	1
+1	0	1
+1	1	1
+
+query III
+SELECT a, b, count(*) AS n FROM t GROUP BY ROW(a, b) ORDER BY ALL;
+----
+0	0	1
+0	1	1
+1	0	1
+1	1	1
+
+query III
+SELECT a, b, count(*) AS n FROM t GROUP BY system.main.row(a, b) ORDER BY ALL;
+----
+0	0	1
+0	1	1
+1	0	1
+1	1	1
+
+# UPDATE assigns the value of the macro
+statement ok
+CREATE TABLE u(x INTEGER, y INTEGER);
+
+statement ok
+INSERT INTO u VALUES (0, 0);
+
+statement ok
+UPDATE u SET (x, y) = sc.row(10, 20);
+
+query II
+SELECT * FROM u;
+----
+30	30
+
+statement ok
+UPDATE u SET (x, y) = row_macro_db.sc.row(1, 2);
+
+query II
+SELECT * FROM u;
+----
+3	3
+
+# a tuple still assigns one value to each column
+statement ok
+UPDATE u SET (x, y) = (1, 2);
+
+query II
+SELECT * FROM u;
+----
+1	2
+
+statement ok
+UPDATE u SET (x, y) = ROW(3, 4);
+
+query II
+SELECT * FROM u;
+----
+3	4
+
+statement ok
+UPDATE u SET (x, y) = system.main.row(5, 6);
+
+query II
+SELECT * FROM u;
+----
+5	6
+
+statement error
+UPDATE u SET (x, y) = (1, 2, 3);
+----
+expected 2 values, got 3
+
+# the value of the macro is one entry of a PIVOT IN list
+query II
+SELECT * FROM (PIVOT t ON a IN (sc.row(0, 1)) USING count(*)) ORDER BY b;
+----
+0	1
+1	1
+
+query II
+SELECT * FROM t PIVOT (count(*) FOR a IN (sc.row(0, 1))) ORDER BY b;
+----
+0	1
+1	1
+
+# a column name in the call is no value of the list
+statement error
+SELECT * FROM t PIVOT (count(*) FOR a IN (sc.row(b)));
+----
+PIVOT IN list cannot contain column names
+
+# the value of the macro is no tuple of columns
+statement error
+SELECT * FROM t PIVOT (count(*) FOR sc.row(a, b) IN ((0, 1)));
+----
+inconsistent amount of rows
+
+# a macro can return a tuple for several columns
+statement ok
+CREATE SCHEMA swapped;
+
+statement ok
+CREATE MACRO swapped.row(a, b) AS (b, a);
+
+query I
+SELECT "(1, 0)" FROM t PIVOT (count(*) FOR (a, b) IN (swapped.row(0, 1)));
+----
+1
+
+# older storage versions hold only values in this list, so the call is refused and not stored as a tuple
+statement ok
+ATTACH '{TEST_DIR}/schema_qualified_row_macro.db' AS old_storage_db (STORAGE_VERSION 'v1.0.0');
+
+statement error
+CREATE VIEW old_storage_db.pivoted AS SELECT * FROM (SELECT 1 AS a) PIVOT (count(*) FOR a IN (row_macro_db.sc.row(0, 1)));
+----
+Cannot serialize non-constant expression
+
+# from v1.5.0 on the list stores the call
+statement ok
+ATTACH '{TEST_DIR}/schema_qualified_row_macro_v1_5.db' AS new_storage_db (STORAGE_VERSION 'v1.5.0');
+
+statement ok
+CREATE SCHEMA new_storage_db.sc;
+
+statement ok
+CREATE MACRO new_storage_db.sc.row(a, b) AS a + b;
+
+statement ok
+CREATE VIEW new_storage_db.pivoted AS SELECT * FROM (SELECT 1 AS a) PIVOT (count(*) FOR a IN (new_storage_db.sc.row(0, 1)));
+
+statement ok
+DETACH new_storage_db;
+
+statement ok
+ATTACH '{TEST_DIR}/schema_qualified_row_macro_v1_5.db' AS new_storage_db;
+
+query I
+SELECT "1" FROM new_storage_db.pivoted;
+----
+1
+
+# UNPIVOT takes the value of the macro
+query TI
+UNPIVOT (SELECT 2 AS a) ON sc.row(a) INTO NAME n VALUE v;
+----
+a	102
+
+query TI
+SELECT n, v FROM (SELECT 2 AS a) UNPIVOT (v FOR n IN (sc.row(a)));
+----
+a	102
+
+# a tuple still names the columns of an UNPIVOT
+query TII
+UNPIVOT (SELECT 2 AS a, 3 AS b) ON (a, b) INTO NAME n VALUE v1, v2;
+----
+a_b	2	3
+
+# a macro named first or last is called in a window
+statement ok
+CREATE MACRO sc.first(x) AS sum(x);
+
+statement ok
+CREATE MACRO sc.last(x) AS sum(x);
+
+query II
+SELECT DISTINCT sc.first(a) OVER () AS f, sc.last(a) OVER () AS l FROM t;
+----
+2	2
+
+statement ok
+CREATE MACRO row_macro_db.main.last(x) AS sum(x);
+
+query I
+SELECT DISTINCT row_macro_db.main.last(a) OVER () AS l FROM t;
+----
+2
+
+# the window functions keep their names
+query III
+SELECT b, first(a) OVER (PARTITION BY b ORDER BY a DESC) AS f, system.main.last(a) OVER whole AS l
+FROM t
+WINDOW whole AS (PARTITION BY b ORDER BY a ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+ORDER BY b, a;
+----
+0	1	1
+0	1	1
+1	1	1
+1	1	1

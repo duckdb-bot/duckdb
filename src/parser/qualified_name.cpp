@@ -102,6 +102,20 @@ hash_t QualifiedName::Hash() const {
 	return result;
 }
 
+bool QualifiedName::CanBeBuiltin() const {
+	switch (path.size()) {
+	case 1:
+		return true;
+	case 2:
+		// v1.x stores the tuple (a, b) as main.row(a, b)
+		return path[0] == DEFAULT_SCHEMA || path[0] == SYSTEM_CATALOG;
+	case 3:
+		return path[0] == SYSTEM_CATALOG && path[1] == DEFAULT_SCHEMA;
+	default:
+		return false;
+	}
+}
+
 bool QualifiedName::operator==(const QualifiedName &rhs) const {
 	// compare the full path - the qualification can be deeper than [catalog, schema]
 	if (path.size() != rhs.path.size()) {

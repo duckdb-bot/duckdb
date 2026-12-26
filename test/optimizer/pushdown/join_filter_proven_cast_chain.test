@@ -41,8 +41,7 @@ CALL disable_logging();
 
 # The proof must not leave a narrowing/widening round trip in the filter.
 query II
-SELECT count(*) = CASE WHEN current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer')
-                      THEN 0 ELSE 2 END,
+SELECT count(*) = CASE WHEN current_setting('debug_disable_optimizer') THEN 0 ELSE 2 END,
        coalesce(bool_and(info.input_expression = '#0'), count(*) = 0)
 FROM duckdb_logs_parsed('PhysicalOperator')
 WHERE class='PhysicalHashJoin' AND event='PublishRuntimeFilter' AND info.kind='PREFIX_RANGE';

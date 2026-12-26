@@ -1270,6 +1270,32 @@ TEST_CASE("VALUES preserves replacement dummy cardinality", "[sql_export][logica
 	connection.Rollback();
 }
 
+// The SQL test runner has core_functions in every database, so a database without it is only reached here.
+TEST_CASE("Collated keys are exported to SQL without the core_functions extension",
+          "[sql_export][logical_plan_sql_export]") {
+	DBConfig config;
+	config.options.load_extensions = false;
+	config.SetOptionByName("autoload_known_extensions", false);
+	config.SetOptionByName("autoinstall_known_extensions", false);
+	config.SetOptionByName("default_collation", "nocase");
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE strings(k INTEGER, s VARCHAR)"));
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO strings VALUES (1, 'a'), (2, 'A'), (3, 'b')"));
+	REQUIRE_NO_FAIL(connection.Query("SET debug_verify_statement='explain_sql_strict'"));
+
+	auto result = connection.Query("SELECT min(k), count(*) FROM strings GROUP BY s ORDER BY s");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 3}));
+	REQUIRE(CHECK_COLUMN(result, 1, {2, 1}));
+	result = connection.Query("SELECT count(DISTINCT s), count(DISTINCT k) FROM strings");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE(CHECK_COLUMN(result, 1, {3}));
+	result = connection.Query("SELECT k, (SELECT s || i FROM range(1) r(i)) FROM strings ORDER BY k");
+	REQUIRE(CHECK_COLUMN(result, 1, {"a0", "A0", "b0"}));
+
+	REQUIRE_FALSE(db.instance->ExtensionIsLoaded("core_functions"));
+}
+
 // A default collation given when a database is opened is not resolved until a statement collates under it, so a
 // session can hold one that does not bind. SET default_collation resolves the name: no SQL statement reaches that
 // state, and a restart in the SQL test runner opens the database without the option.
@@ -1307,11 +1333,11 @@ TEST_CASE("Scan filter SQL export does not bind a default collation that the ses
 		REQUIRE_NO_FAIL(*text);
 		REQUIRE_THAT(text->Collection().GetValue(1, 0).ToString(),
 		             Catch::Contains("(r0.column1 COLLATE C = CAST('A' COLLATE C AS VARCHAR))"));
-		// The byte range retains C on the column, so its plain constant is combined under C rather than the default.
+		// The byte range retains C on the column, and its plain constant is stated under C rather than the default.
 		text = connection.Query("EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE \"C\" LIKE 'a%'");
 		REQUIRE_NO_FAIL(*text);
 		REQUIRE_THAT(text->Collection().GetValue(1, 0).ToString(),
-		             Catch::Contains("(r0.column1 COLLATE C >= CAST('a' AS VARCHAR))"));
+		             Catch::Contains("(r0.column1 COLLATE C >= CAST('a' AS VARCHAR) COLLATE C)"));
 
 		REQUIRE_NO_FAIL(connection.Query("SET debug_verify_statement='explain_sql_strict'"));
 		auto result = connection.Query("SELECT k FROM strings WHERE s COLLATE \"C\" = 'A'");

@@ -1,0 +1,241 @@
+# name: test/sql/subquery/scalar/method_call_owner.test
+# description: A method call on a column decides the query of an aggregate or a group as the function call does
+# group: [scalar]
+
+statement ok
+CREATE TABLE t (a INTEGER, p VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, 'Ab'), (2, NULL), (3, 'Cd');
+
+statement ok
+CREATE TABLE i (p VARCHAR);
+
+statement ok
+INSERT INTO i VALUES ('AB'), ('Zz');
+
+# an aggregate over a method call on a column of the enclosing query belongs to that query
+query I
+SELECT (SELECT 'hit' WHERE max(o.p.lower()) = 'cd') FROM t o;
+----
+hit
+
+query I
+SELECT (SELECT 'hit' WHERE max(p.lower()) = 'cd') FROM t;
+----
+hit
+
+# two queries up, and with a second method call on the result of the first
+query I
+SELECT (SELECT (SELECT 'hit' WHERE max(o.p.lower()) = 'cd')) FROM t o;
+----
+hit
+
+query I
+SELECT (SELECT 'hit' WHERE max(o.p.lower().upper()) = 'CD') FROM t o;
+----
+hit
+
+# the method call is the only column in the ORDER BY of the aggregate
+query I
+SELECT (SELECT 'hit' WHERE string_agg('x', ',' ORDER BY o.p.lower()) = 'x,x,x') FROM t o;
+----
+hit
+
+# a column of the subquery in the method call keeps the aggregate in the subquery
+query II
+SELECT a, (SELECT max(p.lower()) FROM i) FROM t ORDER BY a;
+----
+1	zz
+2	zz
+3	zz
+
+query I
+SELECT (SELECT (SELECT v FROM (VALUES (max(p.lower() || a))) s(v)) FROM i LIMIT 1) AS r FROM t ORDER BY r;
+----
+zz1
+zz2
+zz3
+
+# a method call that is a group of the enclosing query
+query I
+SELECT (SELECT 'hit' WHERE o.p.lower() = 'ab') FROM t o GROUP BY o.p.lower() ORDER BY ALL;
+----
+hit
+NULL
+NULL
+
+query I
+SELECT (SELECT count(*) FROM i i1 JOIN i i2 ON o.p.lower() = 'ab') FROM t o GROUP BY o.p.lower() ORDER BY ALL;
+----
+0
+0
+4
+
+query II
+SELECT a, (SELECT count(*) FROM i WHERE i.p.lower() = t.p.lower()) FROM t GROUP BY a, t.p.lower() ORDER BY a;
+----
+1	1
+2	0
+3	0
+
+# a column of the subquery in the method call keeps the expression out of the groups of the enclosing query
+query II
+SELECT a, (SELECT count(*) FROM i WHERE a || p.lower() = '1ab') FROM t GROUP BY a, a || p.lower() ORDER BY a;
+----
+1	1
+2	0
+3	0
+
+# a method call on a field of a struct column
+statement ok
+CREATE TABLE s (st STRUCT(f VARCHAR));
+
+statement ok
+INSERT INTO s VALUES ({'f': 'Ab'}), ({'f': 'Cd'});
+
+query I
+SELECT (SELECT 'hit' WHERE max(st.f.lower()) = 'cd') FROM s;
+----
+hit
+
+# the parameter of a lambda is no column, also when a table of the subquery has a column of its name
+statement ok
+CREATE TABLE lists (l INTEGER[]);
+
+statement ok
+INSERT INTO lists VALUES ([1, -2]), ([-3]);
+
+statement ok
+CREATE TABLE x_values (x INTEGER);
+
+statement ok
+INSERT INTO x_values VALUES (10), (20);
+
+query I
+SELECT (SELECT sum(list_sum(list_transform(o.l, lambda x: x.abs()))) FROM x_values LIMIT 1) FROM lists o;
+----
+6
+
+# a call in a schema is no method call on the column of that name
+statement ok
+CREATE SCHEMA a;
+
+statement ok
+CREATE MACRO a.twice(v) AS v || v;
+
+query I
+SELECT (SELECT max(a.twice('x')) FROM i) FROM t;
+----
+xx
+xx
+xx
+
+# the method call is the only column in the FILTER of the aggregate
+query I
+SELECT (SELECT 'hit' WHERE count(*) FILTER (WHERE o.p.lower() = 'cd') = 1) FROM t o;
+----
+hit
+
+# a call that a macro throws away is never bound, so a name that is a schema and a database raises no error
+statement ok
+CREATE SCHEMA clash;
+
+statement ok
+ATTACH ':memory:' AS clash;
+
+statement ok
+CREATE MACRO discard(v) AS 1;
+
+query I
+SELECT (SELECT 1 WHERE discard(clash.lower('X')) = 1) FROM (VALUES (1)) v(a) GROUP BY a + 1;
+----
+1
+
+query I
+SELECT (SELECT 1 WHERE max(o.a + discard(clash.lower('X'))) = 2) FROM (VALUES (1)) o(a);
+----
+1
+
+# also when a column of the enclosing query has that name
+query I
+SELECT (SELECT 1 WHERE discard(clash.lower('X')) = 1) FROM (VALUES (1)) v(clash) GROUP BY clash + 1;
+----
+1
+
+# and a view does not depend on the function of such a call
+statement ok
+SET enable_view_dependencies = true;
+
+statement ok
+CREATE SCHEMA aux;
+
+statement ok
+CREATE MACRO aux.unused() AS 123;
+
+statement ok
+CREATE VIEW unused_call AS
+SELECT (SELECT 1 WHERE discard(aux.unused()) = 1) AS n FROM (VALUES (1)) v(a) GROUP BY a + 1;
+
+statement ok
+CREATE VIEW unused_call_beside_column AS
+SELECT (SELECT 1 WHERE discard(aux.unused()) = 1) AS n FROM (VALUES (1)) v(aux) GROUP BY aux + 1;
+
+statement ok
+DROP MACRO aux.unused;
+
+query II
+SELECT * FROM unused_call, unused_call_beside_column;
+----
+1	1
+
+# the parameter of a lambda that has the name of a schema and of a database
+statement ok
+CREATE SCHEMA x;
+
+statement ok
+ATTACH ':memory:' AS x;
+
+query I
+SELECT (SELECT 1 WHERE list_sum(list_transform([1, -2], lambda x: x.abs())) = 3) FROM (VALUES (1)) v(a) GROUP BY a + 1;
+----
+1
+
+query I
+SELECT (SELECT 1 WHERE sum(list_sum(list_transform([1, -2], lambda x: x.abs())) + o.a) = 4) FROM (VALUES (1)) o(a);
+----
+1
+
+# a call in a schema is no method call, also when two columns of the enclosing query have the name of the schema
+query I
+SELECT (SELECT 1 WHERE main.abs(-1) = 1) FROM (VALUES (1)) l(main), (VALUES (2)) r(main) GROUP BY l.main + r.main;
+----
+1
+
+query I
+SELECT (SELECT 1 WHERE max(o.v + main.abs(-1)) = 2) FROM (VALUES (1, 10)) o(v, main), (VALUES (20)) r(main);
+----
+1
+
+# a method call on such a column is reported as the function call is
+statement error
+SELECT (SELECT 1 WHERE max(o.v + a.abs()) = 2) FROM (VALUES (1, 10)) o(v, a), (VALUES (20)) r(a);
+----
+<REGEX>:Binder Error:.*Ambiguous reference to column name "a".*
+
+statement error
+SELECT (SELECT 1 WHERE max(o.v + abs(a)) = 2) FROM (VALUES (1, 10)) o(v, a), (VALUES (20)) r(a);
+----
+<REGEX>:Binder Error:.*Ambiguous reference to column name "a".*
+
+# no extension is loaded for a call that a macro throws away
+statement ok
+SET autoinstall_known_extensions = false;
+
+statement ok
+SET autoload_known_extensions = true;
+
+query I
+SELECT (SELECT 1 WHERE max(o.a + discard(a.html_escape('x'))) = 2) FROM (VALUES (1)) o(a);
+----
+1

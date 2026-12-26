@@ -23,3 +23,54 @@ statement error
 SELECT * FROM query_table(NULL);
 ----
 Binder Error: Cannot use NULL as function argument
+
+# a CTE of a WITH RECURSIVE list that does not read itself combines a NULL with the type of the other side
+query II
+WITH RECURSIVE c(a) AS (SELECT true UNION ALL SELECT NULL) SELECT a, typeof(a) FROM c ORDER BY a NULLS FIRST;
+----
+NULL	BOOLEAN
+true	BOOLEAN
+
+query II
+WITH RECURSIVE c(a) AS (SELECT NULL UNION ALL SELECT true) SELECT a, typeof(a) FROM c ORDER BY a NULLS FIRST;
+----
+NULL	BOOLEAN
+true	BOOLEAN
+
+query II
+WITH RECURSIVE c(a) AS (SELECT [NULL] UNION ALL SELECT [true]) SELECT a, typeof(a) FROM c ORDER BY a;
+----
+[true]	BOOLEAN[]
+[NULL]	BOOLEAN[]
+
+# a CTE that reads itself turns a NULL of its first SELECT into INTEGER
+query III
+WITH RECURSIVE c(i, b) AS (SELECT 1, NULL UNION ALL SELECT i + 1, b FROM c WHERE i < 3)
+SELECT i, b, typeof(b) FROM c ORDER BY i;
+----
+1	NULL	INTEGER
+2	NULL	INTEGER
+3	NULL	INTEGER
+
+query III
+WITH RECURSIVE c(i, b) AS (SELECT 1, true UNION ALL SELECT i + 1, NULL FROM c WHERE i < 3)
+SELECT i, b, typeof(b) FROM c ORDER BY i;
+----
+1	true	BOOLEAN
+2	NULL	BOOLEAN
+3	NULL	BOOLEAN
+
+# without a read of itself and with a NULL on both sides, the NULL type stays inside the query only
+query II
+WITH RECURSIVE c(a) AS (SELECT NULL UNION ALL SELECT NULL) SELECT a, typeof(a) FROM c;
+----
+NULL	"NULL"
+NULL	"NULL"
+
+statement ok
+CREATE TABLE from_nulls AS WITH RECURSIVE c(a) AS (SELECT NULL UNION ALL SELECT NULL) SELECT a FROM c;
+
+query I
+SELECT DISTINCT typeof(a) FROM from_nulls;
+----
+INTEGER

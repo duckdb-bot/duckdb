@@ -7,6 +7,7 @@
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/bound_result_modifier.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
@@ -35,12 +36,22 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	auto setop_index = GenerateTableIndex();
 
 	auto left_binder = Binder::CreateBinder(context, this);
+	// both sides keep a NULL type, as the sides of a set operation do
+	const bool exchange_null_types = !left_binder->CanContainNulls();
+	left_binder->SetCanContainNulls(true);
 	auto left = left_binder->BindNode(*statement.left);
 
 	BoundStatement result;
-	// the result types of the CTE are the types of the LHS
+	// a CTE that reads itself takes the types of the LHS
 	result.types = left.types;
-	vector<LogicalType> internal_types = left.types;
+	if (exchange_null_types) {
+		for (auto &type : result.types) {
+			if (ExpressionBinder::ContainsNullType(type)) {
+				type = ExpressionBinder::ExchangeNullType(type);
+			}
+		}
+	}
+	vector<LogicalType> internal_types = result.types;
 	vector<unique_ptr<Expression>> key_targets, payload_aggregates;
 
 	// names are picked from the LHS, unless aliases are explicitly specified
@@ -233,6 +244,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	}
 
 	auto right_binder = Binder::CreateBinder(context, this);
+	right_binder->SetCanContainNulls(true);
 
 	// Add bindings of left side to temporary CTE bindings context
 	BindingAlias cte_alias(statement.ctename);
@@ -268,21 +280,46 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	auto left_node = std::move(left.plan);
 	auto right_node = std::move(right.plan);
 
-	// for both the left and right sides, cast them to the same types
-	left_node = CastLogicalOperatorToTypes(left.types, internal_types, std::move(left_node));
-	right_node = CastLogicalOperatorToTypes(right.types, internal_types, std::move(right_node));
-
 	auto recurring_binding = right_binder->GetCTEBinding(BindingAlias("recurring", ctename));
 	bool ref_recurring = recurring_binding && recurring_binding->IsReferenced();
 
 	// Check if there is a reference to the recursive or recurring table, if not create a set operator.
 	auto cte_binding = right_binder->GetCTEBinding(BindingAlias(ctename));
 	bool ref_cte = cte_binding && cte_binding->IsReferenced();
+	if (!ref_cte && !ref_recurring && !is_using_key) {
+		// no side reads the CTE, so the types are those of both sides, as for a UNION outside a CTE
+		for (idx_t column_idx = 0; column_idx < internal_types.size(); column_idx++) {
+			auto type = LogicalType::ForceMaxLogicalType(context, left.types[column_idx], right.types[column_idx]);
+			if (!CanContainNulls() && ExpressionBinder::ContainsNullType(type)) {
+				type = ExpressionBinder::ExchangeNullType(type);
+			}
+			internal_types[column_idx] = std::move(type);
+		}
+		result.types = internal_types;
+	}
+
+	// for both the left and right sides, cast them to the same types
+	left_node = CastLogicalOperatorToTypes(left.types, internal_types, std::move(left_node));
+	right_node = CastLogicalOperatorToTypes(right.types, internal_types, std::move(right_node));
+
 	if (!ref_cte && !ref_recurring) {
-		auto root = make_uniq<LogicalSetOperation>(setop_index, internal_types.size(), std::move(left_node),
-		                                           std::move(right_node), LogicalOperatorType::LOGICAL_UNION,
-		                                           is_using_key || union_all);
+		unique_ptr<LogicalOperator> root =
+		    make_uniq<LogicalSetOperation>(setop_index, internal_types.size(), std::move(left_node),
+		                                   std::move(right_node), LogicalOperatorType::LOGICAL_UNION, true);
 		if (!is_using_key) {
+			if (!union_all) {
+				// equal rows are taken out under the collations of the columns, as for a UNION outside a CTE
+				BoundDistinctModifier distinct;
+				distinct.distinct_type = DistinctType::DISTINCT;
+				for (idx_t column_idx = 0; column_idx < internal_types.size(); column_idx++) {
+					unique_ptr<Expression> target =
+					    make_uniq<BoundColumnRefExpression>(result.names[column_idx], internal_types[column_idx],
+					                                        ColumnBinding(setop_index, ProjectionIndex(column_idx)));
+					ExpressionBinder::PushCollation(context, target, internal_types[column_idx]);
+					distinct.target_distincts.push_back(std::move(target));
+				}
+				root = PlanDistinct(distinct, nullptr, std::move(root));
+			}
 			result.plan = std::move(root);
 			return result;
 		}

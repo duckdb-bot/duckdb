@@ -1,0 +1,128 @@
+# name: test/sql/cte/recursive_list_union_collation.test
+# description: A UNION in a WITH RECURSIVE list whose CTE does not read itself compares rows under their collation
+# group: [cte]
+
+statement ok
+CREATE TABLE s (x VARCHAR COLLATE NOCASE, n INTEGER);
+
+statement ok
+INSERT INTO s VALUES ('a', 1), ('A', 1), ('b', 2), (NULL, 3), (NULL, 3);
+
+# the UNION outside a CTE and in a list without RECURSIVE
+query I
+SELECT count(*) FROM (SELECT x FROM s UNION SELECT x FROM s);
+----
+3
+
+query I
+WITH names AS (SELECT x FROM s UNION SELECT x FROM s) SELECT count(*) FROM names;
+----
+3
+
+# the same UNION in a list with RECURSIVE
+query I
+WITH RECURSIVE names AS (SELECT x FROM s UNION SELECT x FROM s) SELECT count(*) FROM names;
+----
+3
+
+query I
+WITH RECURSIVE names AS (SELECT x FROM s UNION SELECT x FROM s) SELECT lower(x) FROM names ORDER BY ALL;
+----
+a
+b
+NULL
+
+# beside a CTE that reads itself
+query II
+WITH RECURSIVE counter(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM counter WHERE i < 3),
+    names AS (SELECT x FROM s UNION SELECT x FROM s)
+SELECT count(*), (SELECT max(i) FROM counter) FROM names;
+----
+3	3
+
+# several columns, of which one has the collation
+query II
+WITH RECURSIVE pairs AS (SELECT x, n FROM s UNION SELECT x, n FROM s)
+SELECT lower(x), n FROM pairs ORDER BY ALL;
+----
+a	1
+b	2
+NULL	3
+
+# UNION ALL keeps every row
+query I
+WITH RECURSIVE names AS (SELECT x FROM s UNION ALL SELECT x FROM s) SELECT count(*) FROM names;
+----
+10
+
+# a column without a collation
+query I
+WITH RECURSIVE numbers AS (SELECT n FROM s UNION SELECT n + 1 FROM s) SELECT n FROM numbers ORDER BY n;
+----
+1
+2
+3
+4
+
+# the CTE is read twice
+query I
+WITH RECURSIVE names AS (SELECT x FROM s UNION SELECT x FROM s)
+SELECT count(*) FROM names a JOIN names b ON a.x = b.x;
+----
+2
+
+# a collation given in the query, on the first SELECT and on the second
+query I
+WITH RECURSIVE names AS (SELECT 'a' COLLATE NOCASE AS x UNION SELECT 'A') SELECT count(*) FROM names;
+----
+1
+
+query I
+WITH RECURSIVE names AS (SELECT 'a' AS x UNION SELECT 'A' COLLATE NOCASE) SELECT count(*) FROM names;
+----
+1
+
+# of two collations that differ the UNION takes that of the second SELECT, as outside a CTE
+query I
+SELECT count(*) FROM (SELECT 'a' COLLATE NOCASE AS x UNION SELECT 'A' COLLATE NOACCENT);
+----
+2
+
+query I
+WITH RECURSIVE names AS (SELECT 'a' COLLATE NOCASE AS x UNION SELECT 'A' COLLATE NOACCENT) SELECT count(*) FROM names;
+----
+2
+
+query I
+WITH RECURSIVE names AS (SELECT 'a' COLLATE NOACCENT AS x UNION SELECT 'A' COLLATE NOCASE) SELECT count(*) FROM names;
+----
+1
+
+# VARIANT values that are equal with another stored type
+query I
+WITH RECURSIVE numbers AS (SELECT 1::TINYINT::VARIANT AS v UNION SELECT 1::BIGINT::VARIANT)
+SELECT count(*) FROM numbers;
+----
+1
+
+# the default collation
+statement ok
+SET default_collation = 'NOCASE';
+
+query I
+WITH RECURSIVE names AS (SELECT 'a' AS x UNION SELECT 'A') SELECT count(*) FROM names;
+----
+1
+
+statement ok
+RESET default_collation;
+
+# a view keeps the UNION
+statement ok
+CREATE VIEW distinct_names AS
+WITH RECURSIVE names AS (SELECT x FROM s UNION SELECT x FROM s) SELECT count(*) AS c FROM names;
+
+query I
+SELECT c FROM distinct_names;
+----
+3

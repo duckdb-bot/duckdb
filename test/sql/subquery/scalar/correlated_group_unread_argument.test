@@ -62,6 +62,10 @@ FROM v;
 ----
 1
 
+# older releases cannot read this view
+statement ok
+DROP VIEW v;
+
 # an expression that is a group is still found in another spelling
 query I
 SELECT (SELECT 1 WHERE LOWER(l.a) = 'x') FROM t l GROUP BY lower(l.a);

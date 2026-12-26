@@ -8,6 +8,7 @@
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
@@ -18,6 +19,7 @@
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/main/settings/sql.hpp"
 
@@ -392,6 +394,80 @@ BindResult ExpressionBinder::BindAggregateInEnclosingScope(const FunctionExpress
 	return BindResult(std::move(bind_error));
 }
 
+//! Whether a function reads the names of its arguments only to take them for the names of options
+static bool ReadsArgumentNamesAsOptions(const ScalarFunctionCatalogEntry &function) {
+	bool reads_names = false;
+	auto &functions = function.functions;
+	for (idx_t i = 0; i < functions.GetOverloadCount(); i++) {
+		auto &overload = functions.GetOverload(i);
+		auto properties = overload.GetFunctionProperties();
+		if (!properties) {
+			continue;
+		}
+		if (properties->GetCaptureArgumentAliases()) {
+			return false;
+		}
+		if (!properties->RequiresExpressionNames()) {
+			continue;
+		}
+		// a parameter that can be left out or repeated can take a name for an option
+		bool takes_options = overload.GetSignature().IsVariadic();
+		for (auto &parameter : overload.GetSignature().GetParameters()) {
+			takes_options = takes_options || parameter.HasDefaultValue();
+		}
+		if (!takes_options) {
+			// the name of the argument is part of the result
+			return false;
+		}
+		reads_names = true;
+	}
+	return reads_names;
+}
+
+//! Whether a call inside an expression can read a name, as alias() reads the name of its own call
+static bool ReadsExpressionNames(const Expression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		auto &function = expr.Cast<BoundFunctionExpression>();
+		auto &definition = function.Function().GetDefinition();
+		if (definition && definition->GetProperties().RequiresExpressionNames()) {
+			return true;
+		}
+		// the body of a lambda is not a child of its function
+		if (function.Function().HasBindLambdaCallback() && function.BindInfo()) {
+			auto body = function.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
+			if (body && ReadsExpressionNames(*body)) {
+				return true;
+			}
+		}
+	}
+	bool reads_names = false;
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { reads_names = reads_names || ReadsExpressionNames(child); });
+	return reads_names;
+}
+
+unique_ptr<Expression> ExpressionBinder::BindFunctionArgument(const ParsedExpression &expr, const Identifier &name,
+                                                              const ScalarFunctionCatalogEntry &function, idx_t depth,
+                                                              ErrorData &error) {
+	auto result = BindChild(expr, depth, error, name);
+	if (!result || name.IsSet() || !result->HasAlias()) {
+		return result;
+	}
+	// the keys of an index are stored, so they keep the meaning they were computed with
+	if (binder.IsBindingIndexKey()) {
+		return result;
+	}
+	// only a constant can be the value of an option, and its name comes from the expression, e.g. a generated column
+	if (!result->IsFoldable() || !ReadsArgumentNamesAsOptions(function)) {
+		return result;
+	}
+	// the name stays where the value can depend on it
+	if (!ReadsExpressionNames(*result)) {
+		result->ClearAlias();
+	}
+	return result;
+}
+
 BindResult ExpressionBinder::BindFunction(const FunctionExpression &function, ScalarFunctionCatalogEntry &func,
                                           idx_t depth) {
 	// a legacy call that does not bind positionally is bound again with its names
@@ -414,7 +490,7 @@ BindResult ExpressionBinder::BindFunction(const FunctionExpression &function, Sc
 		// and pass them all positionally. We do alias them by their name though, so that alias-capturing functions
 		// (e.g. struct_pack) still work and so that re-serializing to the old format can match arguments by name.
 		auto &arg = function.GetArguments()[i];
-		bound_children.push_back(BindChild(arg.GetExpression(), depth, error, arg.GetName()));
+		bound_children.push_back(BindFunctionArgument(arg.GetExpression(), arg.GetName(), func, depth, error));
 	}
 
 	if (error.HasError()) {
@@ -448,7 +524,7 @@ BindResult ExpressionBinder::BindFunction(const FunctionExpression &function, Sc
 		auto named_arguments =
 		    vector<pair<Identifier, unique_ptr<Expression>>>::WithCapacity(function.GetArguments().size());
 		for (auto &arg : function.GetArguments()) {
-			auto bound_arg = BindChild(arg.GetExpression(), depth, named_error, arg.GetName());
+			auto bound_arg = BindFunctionArgument(arg.GetExpression(), arg.GetName(), func, depth, named_error);
 			if (named_error.HasError()) {
 				break;
 			}

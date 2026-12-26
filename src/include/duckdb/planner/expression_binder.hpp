@@ -239,6 +239,10 @@ public:
 	//! Bind an optional child expression, returning null for a null child
 	[[nodiscard]] unique_ptr<Expression> BindChild(optional_ptr<const ParsedExpression> expr, idx_t depth,
 	                                               ErrorData &error);
+	//! Bind an argument of a scalar function call that has the given name, or none, as BindChild does
+	[[nodiscard]] unique_ptr<Expression> BindFunctionArgument(const ParsedExpression &expr, const Identifier &name,
+	                                                          const ScalarFunctionCatalogEntry &function, idx_t depth,
+	                                                          ErrorData &error);
 	static void ExtractCorrelatedExpressions(Binder &binder, Expression &expr);
 
 	static bool ContainsNullType(const LogicalType &type);

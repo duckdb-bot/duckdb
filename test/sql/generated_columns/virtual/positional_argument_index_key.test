@@ -1,0 +1,131 @@
+# name: test/sql/generated_columns/virtual/positional_argument_index_key.test
+# description: The keys of an index keep the names of generated columns that are passed by position
+# group: [virtual]
+
+load {TEST_DIR}/positional_argument_index_key.db
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+# the keys of existing databases are computed with the names, which makes INTEGER the key type of the map
+statement ok
+CREATE TABLE map_keys (i INTEGER, s VARCHAR, value AS (get_type(s)), key AS (get_type(i)));
+
+statement ok
+INSERT INTO map_keys SELECT range, 'x' || range FROM range(2000);
+
+statement ok
+CREATE UNIQUE INDEX map_index ON map_keys ((make_type('MAP', value, key)::VARCHAR || i::VARCHAR));
+
+statement error
+INSERT INTO map_keys VALUES (7, 'duplicate');
+----
+MAP(INTEGER, VARCHAR)7
+
+# a STRUCT has no member without a name
+statement ok
+CREATE TABLE struct_keys (i INTEGER, value AS (get_type(i)));
+
+statement ok
+INSERT INTO struct_keys SELECT range FROM range(2000);
+
+statement ok
+CREATE UNIQUE INDEX struct_index ON struct_keys ((make_type('STRUCT', value)::VARCHAR || i::VARCHAR));
+
+statement error
+INSERT INTO struct_keys VALUES (7);
+----
+STRUCT("value" INTEGER)7
+
+statement ok
+CHECKPOINT;
+
+# the restart replays these changes from the write-ahead log
+foreach table map_keys struct_keys
+
+statement ok
+INSERT INTO {table} (i) SELECT range FROM range(2000, 3000);
+
+statement ok
+DELETE FROM {table} WHERE i IN (5, 2999);
+
+endloop
+
+restart
+
+# the stored keys belong to the rows
+foreach table map_keys struct_keys
+
+statement error
+INSERT INTO {table} (i) VALUES (7);
+----
+Duplicate key
+
+statement ok
+DELETE FROM {table} WHERE i IN (3, 2500);
+
+statement ok
+UPDATE {table} SET i = 5000 WHERE i = 4;
+
+statement ok
+INSERT INTO {table} (i) VALUES (3);
+
+endloop
+
+statement ok
+CHECKPOINT;
+
+foreach table map_keys struct_keys
+
+statement ok
+DELETE FROM {table} WHERE i IN (3, 5000);
+
+query II
+SELECT count(*), sum(i) FROM {table};
+----
+2995	4492989
+
+endloop
+
+# a scan can use an index over a single column of the table
+statement ok
+CREATE TABLE scanned (i INTEGER, value AS (get_type(i::VARCHAR)), key AS (get_type(i)));
+
+statement ok
+INSERT INTO scanned SELECT range FROM range(100);
+
+query I nosort named_type
+SELECT i FROM scanned WHERE make_type('MAP', value, key)::VARCHAR || i::VARCHAR = 'MAP(INTEGER, VARCHAR)7';
+----
+
+query I nosort positional_type
+SELECT i FROM scanned WHERE make_type('MAP', value, key)::VARCHAR || i::VARCHAR = 'MAP(VARCHAR, INTEGER)7';
+----
+
+statement ok
+CREATE INDEX scanned_index ON scanned ((make_type('MAP', value, key)::VARCHAR || i::VARCHAR));
+
+# the index does not change the rows of a query that passes the columns by position
+query I nosort named_type
+SELECT i FROM scanned WHERE make_type('MAP', value, key)::VARCHAR || i::VARCHAR = 'MAP(INTEGER, VARCHAR)7';
+----
+
+query I nosort positional_type
+SELECT i FROM scanned WHERE make_type('MAP', value, key)::VARCHAR || i::VARCHAR = 'MAP(VARCHAR, INTEGER)7';
+----
+
+# a query that names the arguments reads the index
+query II
+EXPLAIN ANALYZE SELECT i FROM scanned
+WHERE make_type('MAP', value := value, key := key)::VARCHAR || i::VARCHAR = 'MAP(INTEGER, VARCHAR)7';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT i FROM scanned
+WHERE make_type('MAP', value := value, key := key)::VARCHAR || i::VARCHAR = 'MAP(INTEGER, VARCHAR)7';
+----
+7

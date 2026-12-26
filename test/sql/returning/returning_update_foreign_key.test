@@ -70,15 +70,28 @@ INSERT	4	40
 UPDATE	1	101
 
 # an UPDATE trigger reads the whole row as well, also when it does not return it
+# (TEMP tables, as a stored trigger needs storage version v2.0.0)
 statement ok
-CREATE TABLE audit (id INTEGER, old_value INTEGER, new_value INTEGER, old_tags VARCHAR[], new_tags VARCHAR[]);
+CREATE TEMP TABLE audited (id INTEGER PRIMARY KEY, value INTEGER, tags VARCHAR[]);
 
 statement ok
-CREATE TRIGGER parent_audit AFTER UPDATE ON parent REFERENCING OLD TABLE AS o NEW TABLE AS n FOR EACH STATEMENT
+CREATE TEMP TABLE audited_child (id INTEGER REFERENCES audited(id));
+
+statement ok
+CREATE TEMP TABLE audit (id INTEGER, old_value INTEGER, new_value INTEGER, old_tags VARCHAR[], new_tags VARCHAR[]);
+
+statement ok
+INSERT INTO audited VALUES (1, 101, ['a']), (2, 0, ['b']);
+
+statement ok
+INSERT INTO audited_child VALUES (1), (2);
+
+statement ok
+CREATE TRIGGER audited_update AFTER UPDATE ON audited REFERENCING OLD TABLE AS o NEW TABLE AS n FOR EACH STATEMENT
 INSERT INTO audit SELECT n.id, o.value, n.value, o.tags, n.tags FROM o JOIN n ON o.id = n.id;
 
 statement ok
-UPDATE parent SET value = value + 1 WHERE id <= 2;
+UPDATE audited SET value = value + 1 WHERE id <= 2;
 
 query IIIII rowsort
 SELECT * FROM audit;
@@ -87,7 +100,16 @@ SELECT * FROM audit;
 2	0	1	[b]	[b]
 
 statement ok
-DROP TRIGGER parent_audit ON parent;
+DROP TRIGGER audited_update ON audited;
+
+statement ok
+DROP TABLE audited_child;
+
+statement ok
+DROP TABLE audited;
+
+statement ok
+DROP TABLE audit;
 
 # two UPDATE actions that match the same row write only the columns they set
 statement ok

@@ -1,0 +1,103 @@
+# name: test/sql/storage/legacy_function_call_json_options.test
+# description: Views and macros of v1.x storage keep the options of json_serialize_sql and json_serialize_plan
+# group: [storage]
+
+require json
+
+# v1.x storage keeps function calls in the v1.x format, so the view and the macro read back as legacy calls
+statement ok
+ATTACH '{TEST_DIR}/legacy_function_call_json_options.db' AS old (STORAGE_VERSION 'v1.5.0');
+
+statement ok
+CREATE VIEW old.v AS
+SELECT
+	json_serialize_sql('SELECT 1', skip_default := true) AS skip_default,
+	json_serialize_sql('SELECT 1', format := true, skip_null := true) AS format_skip_null,
+	json_serialize_sql('SELECT 1', skip_null := true) AS skip_null,
+	json_serialize_sql('SELECT 1', skip_empty := true, skip_null := true, skip_default := true, format := true) AS four,
+	json_serialize_plan('SELECT 1', format := true) AS plan_format,
+	json_serialize_plan('SELECT 1', optimize := true, skip_default := true) AS plan_optimize;
+
+statement ok
+CREATE MACRO old.formatted_plan() AS json_serialize_plan('SELECT 1', format := true);
+
+# calls on a column that differ only in their option
+statement ok
+CREATE TABLE old.statements AS SELECT 'SELECT ' || range AS s FROM range(3);
+
+statement ok
+CREATE VIEW old.per_row AS
+SELECT
+	s,
+	json_serialize_sql(s, format := true) AS sql_format,
+	json_serialize_sql(s, skip_default := true) AS sql_skip_default,
+	json_serialize_plan(s, format := true) AS plan_format,
+	json_serialize_plan(s, skip_default := true) AS plan_skip_default
+FROM old.statements;
+
+statement ok
+DETACH old;
+
+statement ok
+ATTACH '{TEST_DIR}/legacy_function_call_json_options.db' AS old;
+
+# every stored call returns what the same call returns when it is written in the query
+query IIIIII
+SELECT
+	skip_default = json_serialize_sql('SELECT 1', skip_default := true),
+	format_skip_null = json_serialize_sql('SELECT 1', format := true, skip_null := true),
+	skip_null = json_serialize_sql('SELECT 1', skip_null := true),
+	four = json_serialize_sql('SELECT 1', skip_empty := true, skip_null := true, skip_default := true, format := true),
+	plan_format = json_serialize_plan('SELECT 1', format := true),
+	plan_optimize = json_serialize_plan('SELECT 1', optimize := true, skip_default := true)
+FROM old.v;
+----
+true	true	true	true	true	true
+
+# and not what the call without options returns
+query III
+SELECT
+	skip_default = json_serialize_sql('SELECT 1'),
+	plan_format = json_serialize_plan('SELECT 1'),
+	old.formatted_plan() = json_serialize_plan('SELECT 1', format := true)
+FROM old.v;
+----
+false	false	true
+
+# two stored calls with different options are two calls
+query IIII
+SELECT
+	bool_and(sql_format = json_serialize_sql(s, format := true)),
+	bool_and(sql_skip_default = json_serialize_sql(s, skip_default := true)),
+	bool_and(plan_format = json_serialize_plan(s, format := true)),
+	bool_and(plan_skip_default = json_serialize_plan(s, skip_default := true))
+FROM old.per_row;
+----
+true	true	true	true
+
+query II
+SELECT bool_or(sql_format = sql_skip_default), bool_or(plan_format = plan_skip_default) FROM old.per_row;
+----
+false	false
+
+# a call of v1.x can name an option twice, and its last value counts
+statement ok
+SET storage_compatibility_version = 'v1.5.0';
+
+query IIII
+SELECT *
+FROM json_execute_serialized_sql(json_serialize_sql($$
+	SELECT
+		contains(json_serialize_sql('SELECT 1', format := true, format := false), chr(10)),
+		contains(json_serialize_sql('SELECT 1', format := false, format := true), chr(10)),
+		contains(
+			json_serialize_sql('SELECT 1', format := false, skip_null := true, skip_empty := true, format := true),
+			chr(10)
+		),
+		contains(
+			json_serialize_plan('SELECT 1', format := false, skip_null := true, skip_empty := true, format := true),
+			chr(10)
+		)
+$$));
+----
+false	true	true	true

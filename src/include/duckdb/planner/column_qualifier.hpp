@@ -39,9 +39,10 @@ public:
 	//! Enables special-handling of lambda parameters by tracking them in the lambda_params vector
 	void QualifyColumnNamesInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params);
 	//! Recursively qualifies the column references in the (children) of the expression. Passes on the
-	//! within_function_expression state from outer expressions, or sets it
+	//! within_function_expression state from outer expressions, or sets it. keeps_argument_names says whether
+	//! the direct parent function puts the name of an argument into its result
 	void QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params,
-	                        const bool within_function_expression = false);
+	                        const bool within_function_expression = false, const bool keeps_argument_names = false);
 
 	//! Look up the function a call refers to. A call that resolves to a different form than it is written in, e.g. the
 	//! dot-call "x.lower()" that is "lower(x)", is returned in that form in `qualified`

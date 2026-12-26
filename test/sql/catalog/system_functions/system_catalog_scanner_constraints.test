@@ -23,8 +23,9 @@ CREATE SCHEMA {db}.s2;
 statement ok
 CREATE SCHEMA {db}.s1.child;
 
+# the check comes after the columns, as it does in a printed CREATE TABLE
 statement ok
-CREATE TABLE {db}.s1.t1(i INTEGER PRIMARY KEY, j INTEGER CHECK (j > 0), k INTEGER NOT NULL);
+CREATE TABLE {db}.s1.t1(i INTEGER PRIMARY KEY, j INTEGER, k INTEGER NOT NULL, CHECK (j > 0));
 
 statement ok
 CREATE TABLE {db}.s1.t2(x INTEGER UNIQUE, y INTEGER REFERENCES {db}.s1.t1(i));
@@ -141,14 +142,14 @@ query IIII
 SELECT database_name, table_name, constraint_index, constraint_type FROM duckdb_constraints() WHERE schema_name = 's1' ORDER BY ALL;
 ----
 db1	t1	0	PRIMARY KEY
-db1	t1	1	CHECK
-db1	t1	2	NOT NULL
+db1	t1	1	NOT NULL
+db1	t1	2	CHECK
 db1	t1	3	NOT NULL
 db1	t2	0	UNIQUE
 db1	t2	1	FOREIGN KEY
 db2	t1	0	PRIMARY KEY
-db2	t1	1	CHECK
-db2	t1	2	NOT NULL
+db2	t1	1	NOT NULL
+db2	t1	2	CHECK
 db2	t1	3	NOT NULL
 db2	t2	0	UNIQUE
 db2	t2	1	FOREIGN KEY

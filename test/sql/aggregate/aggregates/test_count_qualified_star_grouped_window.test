@@ -138,6 +138,10 @@ SELECT * FROM grouped ORDER BY x NULLS LAST;
 1	1
 NULL	1
 
+# older releases cannot read this view
+statement ok
+DROP VIEW grouped;
+
 statement ok
 PREPARE p AS SELECT b.x, count(b.*) OVER () FROM a LEFT JOIN b ON a.i = b.x WHERE a.i < ? GROUP BY b.x ORDER BY b.x NULLS LAST;
 

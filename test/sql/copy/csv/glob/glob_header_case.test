@@ -96,7 +96,7 @@ abh	6
 
 # every file is sniffed, and the header is given
 query TI
-SELECT s, n FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_part_2.csv'], files_to_sniff = -1) ORDER BY ALL;
+SELECT s, n FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_part_2.csv'], maximum_sample_files = -1) ORDER BY ALL;
 ----
 abc	1
 abd	2
@@ -139,14 +139,14 @@ x y	8
 
 # and its header, when it only has a header
 query IT
-SELECT column0, column1 FROM read_csv(['{TEST_DIR}/hc_no_header.csv', '{TEST_DIR}/hc_header_only.csv'], filename = true, files_to_sniff = 1) ORDER BY ALL;
+SELECT column0, column1 FROM read_csv(['{TEST_DIR}/hc_no_header.csv', '{TEST_DIR}/hc_header_only.csv'], filename = true, maximum_sample_files = 1) ORDER BY ALL;
 ----
 1	x
 2	y
 
 # a given name that a later file then has in both cases keeps the column of its spelling
 query I
-SELECT * FROM read_csv(['{TEST_DIR}/hc_one_column.csv', '{TEST_DIR}/hc_two_columns.csv'], names = ['B'], files_to_sniff = 1, header = true) ORDER BY ALL;
+SELECT * FROM read_csv(['{TEST_DIR}/hc_one_column.csv', '{TEST_DIR}/hc_two_columns.csv'], names = ['B'], maximum_sample_files = 1, header = true) ORDER BY ALL;
 ----
 1
 2
@@ -161,6 +161,6 @@ SELECT * FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_other_name.cs
 
 # the type of a column that matches in another case is still checked
 statement error
-SELECT * FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_other_type.csv'], files_to_sniff = 1, header = true);
+SELECT * FROM read_csv(['{TEST_DIR}/hc_part_1.csv', '{TEST_DIR}/hc_other_type.csv'], maximum_sample_files = 1, header = true);
 ----
 Column with name: "n" is expected to have type: BIGINT But has type: VARCHAR

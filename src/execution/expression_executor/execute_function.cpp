@@ -1,11 +1,32 @@
 #include "duckdb/common/enums/debug_verification_mode.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
+
+static bool HasVerificationStats(const Expression &expr) {
+	if (expr.GetVerificationStats()) {
+		return true;
+	}
+	bool result = false;
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { result = result || HasVerificationStats(child); });
+	return result;
+}
+
+//! Whether the lambda body that a function executes checks statistics
+static bool LambdaHasVerificationStats(const BoundFunctionExpression &expr) {
+	if (!expr.Function().HasBindLambdaCallback()) {
+		return false;
+	}
+	auto body = expr.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
+	return body && HasVerificationStats(*body);
+}
 
 ExecuteFunctionState::ExecuteFunctionState(const Expression &expr, ExpressionExecutorState &root)
     : ExpressionState(expr, root) {
@@ -27,6 +48,9 @@ ExecuteFunctionState::ExecuteFunctionState(const Expression &expr, ExpressionExe
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto &bound_function = expr.Cast<BoundFunctionExpression>();
+		if (LambdaHasVerificationStats(bound_function)) {
+			break; // Verification statistics describe the rows, not the unused entries of a dictionary
+		}
 		auto &children = bound_function.GetChildren();
 		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
 			auto &child = *children[child_idx];

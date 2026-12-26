@@ -147,3 +147,25 @@ query I
 SELECT sum(CAST(s AS INTEGER)) FROM t WHERE s IN ('12', '7');
 ----
 475000
+
+# a lambda body runs on the dictionary as well, its statistics describe the selected rows only
+statement ok
+SET debug_verify_stats = true;
+
+query I
+SELECT sum(invoke(lambda x: x::INTEGER, s)) FROM t WHERE s = '12';
+----
+300000
+
+query I
+SELECT DISTINCT list_transform([s], lambda x: x || '!') FROM t WHERE s = '12';
+----
+[12!]
+
+query I
+SELECT DISTINCT invoke(lambda x: list_transform(['a'], lambda y: y || x), s) FROM t WHERE s = '12';
+----
+[a12]
+
+statement ok
+RESET debug_verify_stats;

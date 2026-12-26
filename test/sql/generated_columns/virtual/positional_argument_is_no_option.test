@@ -61,6 +61,23 @@ SELECT count(*) FROM type_params WHERE make_type('DECIMAL', n := n) = make_type(
 ----
 <REGEX>:Binder Error:.*does not accept type parameters \(n := BIGINT\).*
 
+# the members of a STRUCT get their names only from the call
+statement error
+SELECT make_type('STRUCT', value) FROM type_params;
+----
+<REGEX>:Binder Error:.*does not accept type parameters \(TYPE\).*
+
+statement error
+SELECT count(*) FROM type_params WHERE make_type('STRUCT', value) IS NOT NULL;
+----
+<REGEX>:Binder Error:.*does not accept type parameters \(TYPE\).*
+
+query I
+SELECT count(*) FROM type_params
+WHERE make_type('STRUCT', value := value) = make_type('STRUCT', value := make_type('VARCHAR'));
+----
+1
+
 # a join condition
 query I
 SELECT count(*)
@@ -266,15 +283,18 @@ WHERE json_serialize_sql('SELECT 1', skip_null) = json_serialize_sql('SELECT 1',
 ----
 1
 
-# also when the call is in the body of a lambda, in a table that takes no rows
+# also when the call is in the body of a lambda
 statement ok
-CREATE MACRO lambda_flag(v) AS invoke(lambda x: alias(x) = 'x', v);
+CREATE MACRO lambda_flag(v) AS invoke(lambda x: alias(5) = '5', v);
 
 statement ok
-CREATE TABLE lambda_calls (i INTEGER, format AS (lambda_flag(1)));
+CREATE TABLE lambda_calls (i INTEGER, skip_null AS (lambda_flag(1)));
+
+statement ok
+INSERT INTO lambda_calls VALUES (1);
 
 query I
 SELECT count(*) FROM lambda_calls
-WHERE json_serialize_sql('SELECT 1', format) = json_serialize_sql('SELECT 1', format := true);
+WHERE json_serialize_sql('SELECT 1', skip_null) = json_serialize_sql('SELECT 1', skip_null := true);
 ----
-0
+1

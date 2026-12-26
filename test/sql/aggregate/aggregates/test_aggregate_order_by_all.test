@@ -92,6 +92,10 @@ SELECT contains(sql, 'string_agg(c, '';'' ORDER BY ALL)') FROM duckdb_views() WH
 ----
 true
 
+# older releases cannot read this view
+statement ok
+DROP VIEW v;
+
 statement error
 SELECT d FROM t WHERE first(d ORDER BY ALL) > 0;
 ----

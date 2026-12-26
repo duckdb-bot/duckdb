@@ -17,6 +17,12 @@ INSERT INTO other VALUES (1, 'A'), (2, 'a'), (3, 'b'), (4, NULL);
 statement ok
 CREATE TABLE nested AS SELECT id, {'s': w} AS r, {'s': p} AS q FROM words;
 
+statement ok
+CREATE TABLE binary_words(id INTEGER, p VARCHAR, b VARCHAR COLLATE "binary", x VARCHAR COLLATE "POSIX", low VARCHAR COLLATE c);
+
+statement ok
+INSERT INTO binary_words SELECT id, p, p, p, p FROM words;
+
 foreach mode none explain_sql_strict
 
 statement ok
@@ -237,8 +243,60 @@ SELECT id, (SELECT max(q.s || i) FROM range(1) t(i)) FROM nested ORDER BY id;
 5	B0
 6	a0
 
+# a column that names a binary collation is stated together with the other side
+query I
+SELECT id FROM binary_words WHERE b = p ORDER BY id;
+----
+1
+2
+3
+5
+6
+
+# a name in lower case does not combine with C either
+query I
+SELECT id FROM binary_words WHERE low = p ORDER BY id;
+----
+1
+2
+3
+5
+6
+
+query II
+SELECT l.id, r.id FROM binary_words l JOIN binary_words r ON l.p = r.b AND l.id < r.id ORDER BY ALL;
+----
+1	6
+
+query IT
+SELECT id, x BETWEEN 'A' AND p FROM binary_words ORDER BY id;
+----
+1	true
+2	true
+3	true
+4	NULL
+5	true
+6	true
+
+query IT
+SELECT id, [b] = ['a'] FROM binary_words ORDER BY id;
+----
+1	true
+2	false
+3	false
+4	false
+5	false
+6	true
+
 statement ok
 RESET default_collation;
+
+query I
+SELECT id FROM words WHERE w IN (SELECT b FROM binary_words WHERE id < 3) ORDER BY id;
+----
+1
+2
+6
 
 endloop
 

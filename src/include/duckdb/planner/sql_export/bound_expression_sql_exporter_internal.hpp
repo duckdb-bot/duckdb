@@ -65,6 +65,17 @@ public:
 	                                                    unique_ptr<ParsedExpression> key,
 	                                                    const LogicalPlanVerificationPath &path);
 
+	//! KeyExpression for an operand that is compared with a key that binding would collate. An operand that names
+	//! another binary collation than C is stated as well, because binding combines two operands only under one name.
+	static BoundExpressionSQLExportResult OperandExpression(optional_ptr<ClientContext> context,
+	                                                        const LogicalType &type,
+	                                                        unique_ptr<ParsedExpression> operand,
+	                                                        const LogicalPlanVerificationPath &path);
+
+	//! States a key under the binary collation
+	static BoundExpressionSQLExportResult BinaryKeyExpression(const LogicalType &type, unique_ptr<ParsedExpression> key,
+	                                                          const LogicalPlanVerificationPath &path);
+
 	//! Gives the output column of a key that KeyExpression states its type back
 	static BoundExpressionSQLExportResult RestoreKeyType(optional_ptr<ClientContext> context, const LogicalType &type,
 	                                                     unique_ptr<ParsedExpression> key,

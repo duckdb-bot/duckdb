@@ -156,6 +156,26 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::KeyExpression(opti
 	if (!IsCollatedKey(context, type)) {
 		return BoundExpressionSQLExportResult::Success(std::move(key));
 	}
+	return BinaryKeyExpression(type, std::move(key), path);
+}
+
+BoundExpressionSQLExportResult
+BoundExpressionSQLExportState::OperandExpression(optional_ptr<ClientContext> context, const LogicalType &type,
+                                                 unique_ptr<ParsedExpression> operand,
+                                                 const LogicalPlanVerificationPath &path) {
+	const bool names_other_collation = TypeVisitor::Contains(type, [](const LogicalType &child) {
+		auto collation = child.id() == LogicalTypeId::VARCHAR ? StringType::GetCollation(child) : string();
+		return !collation.empty() && collation != "C";
+	});
+	if (!IsCollatedKey(context, type) && !names_other_collation) {
+		return BoundExpressionSQLExportResult::Success(std::move(operand));
+	}
+	return BinaryKeyExpression(type, std::move(operand), path);
+}
+
+BoundExpressionSQLExportResult
+BoundExpressionSQLExportState::BinaryKeyExpression(const LogicalType &type, unique_ptr<ParsedExpression> key,
+                                                   const LogicalPlanVerificationPath &path) {
 	if (type.id() == LogicalTypeId::VARCHAR) {
 		return BoundExpressionSQLExportResult::Success(SQLExportHelpers::OrderExpression(type, std::move(key)));
 	}
@@ -208,14 +228,16 @@ BoundExpressionSQLExportState::CompareByValue(const BoundExpressionSQLExportCont
                                               const Expression &left, unique_ptr<ParsedExpression> lhs,
                                               const Expression &right, unique_ptr<ParsedExpression> rhs,
                                               const LogicalPlanVerificationPath &path) {
-	if (!AreKeysOfOneCollation(left, right)) {
-		auto left_key =
-		    KeyExpression(context.client_context, SemanticExpressionType(left, context), std::move(lhs), path);
+	auto &client_context = context.client_context;
+	const auto left_type = SemanticExpressionType(left, context);
+	const auto right_type = SemanticExpressionType(right, context);
+	if (!AreKeysOfOneCollation(left, right) &&
+	    (IsCollatedKey(client_context, left_type) || IsCollatedKey(client_context, right_type))) {
+		auto left_key = OperandExpression(client_context, left_type, std::move(lhs), path);
 		if (left_key.HasError()) {
 			return left_key;
 		}
-		auto right_key =
-		    KeyExpression(context.client_context, SemanticExpressionType(right, context), std::move(rhs), path);
+		auto right_key = OperandExpression(client_context, right_type, std::move(rhs), path);
 		if (right_key.HasError()) {
 			return right_key;
 		}
@@ -564,9 +586,14 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportBetween(cons
 	// the plan compares the operands by value, as in CompareByValue
 	auto &operands = expression.GetChildren();
 	if (!AreKeysOfOneCollation(*operands[0], *operands[1]) || !AreKeysOfOneCollation(*operands[0], *operands[2])) {
-		for (idx_t i = 0; i < children.size(); i++) {
-			auto key = KeyExpression(context.client_context, SemanticExpressionType(*operands[i], context),
-			                         std::move(children[i]), path);
+		vector<LogicalType> types;
+		bool collated = false;
+		for (auto &operand : operands) {
+			types.push_back(SemanticExpressionType(*operand, context));
+			collated = collated || IsCollatedKey(context.client_context, types.back());
+		}
+		for (idx_t i = 0; collated && i < children.size(); i++) {
+			auto key = OperandExpression(context.client_context, types[i], std::move(children[i]), path);
 			if (key.HasError()) {
 				return key;
 			}

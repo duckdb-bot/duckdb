@@ -212,7 +212,7 @@ static string GetConversionError(FromVariantConversionData &conversion_data, con
 	try {
 		return error + StringUtil::Format(" '%s'", value.ToString());
 	} catch (const std::exception &) {
-		// best effort, since the text can throw, e.g. of a STRUCT with names that only differ in case
+		// best effort, since the text can throw, e.g. of a TIMESTAMP_S that is out of range
 		return error;
 	}
 }
@@ -1178,7 +1178,7 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 				// the converted value can be invalid, e.g. a MAP with a key twice
 				set_failed(i, ex);
 			} catch (const NotImplementedException &ex) {
-				// a STRUCT with names that only differ in case does not cast to VARCHAR
+				// not every value casts, e.g. a STRUCT can have names that only differ in case
 				set_failed(i, ex);
 			}
 		}

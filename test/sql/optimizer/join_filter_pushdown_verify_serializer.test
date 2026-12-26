@@ -129,8 +129,9 @@ WHERE json_extract_string(j.value, '$.extra_info.Table') LIKE '%.main.pc';
 statement ok
 CREATE TABLE ps AS SELECT i AS k FROM range(300000) t(i);
 
+# TEMP, as older storage versions have no columns of this type
 statement ok
-CREATE TABLE bs AS SELECT min(i) EXPORT_STATE AS s FROM range(10, 20) t(i) GROUP BY i;
+CREATE TEMP TABLE bs AS SELECT min(i) EXPORT_STATE AS s FROM range(10, 20) t(i) GROUP BY i;
 
 statement ok
 CHECKPOINT;

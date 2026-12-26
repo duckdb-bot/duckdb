@@ -90,7 +90,10 @@ public:
 	const vector<unique_ptr<Binding>> &GetBindingsList() {
 		return bindings_list;
 	}
-	vector<BindingAlias> GetBindingAliases();
+	//! The bindings of this context, which stay the same objects when they are added to another context
+	vector<reference<Binding>> GetBindings();
+	//! The USING columns of this context with their sets, which stay the same objects as well
+	vector<pair<Identifier, reference<UsingColumnSet>>> GetUsingBindings();
 
 	void GetTypesAndNames(vector<Identifier> &result_names, vector<LogicalType> &result_types);
 
@@ -162,7 +165,8 @@ public:
 	//! Add all the bindings from a BindContext to this BindContext. The other BindContext is destroyed in the process.
 	void AddContext(BindContext other);
 	//! For semi and anti joins we remove the binding context of the right table after binding the condition.
-	void RemoveContext(const vector<BindingAlias> &aliases);
+	void RemoveContext(const vector<reference<Binding>> &bindings,
+	                   const vector<pair<Identifier, reference<UsingColumnSet>>> &using_bindings);
 
 	//! Gets a binding of the specified name. Returns a nullptr and sets the out_error if the binding could not be
 	//! found.

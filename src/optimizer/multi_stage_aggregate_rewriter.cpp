@@ -25,8 +25,24 @@ namespace duckdb {
 
 MultiStageAggregateRewriter::MultiStageAggregateRewriter(
     Optimizer &optimizer_p, AggregateRewritePolicy policy_p, bool rewrite_distinct_p,
-    optional_ptr<const column_binding_map_t<unique_ptr<BaseStatistics>>> statistics_p)
-    : optimizer(optimizer_p), policy(policy_p), rewrite_distinct(rewrite_distinct_p), statistics(statistics_p) {
+    optional_ptr<const column_binding_map_t<unique_ptr<BaseStatistics>>> statistics_p, bool rewrite_distinct_keys_p)
+    : optimizer(optimizer_p), policy(policy_p), rewrite_distinct(rewrite_distinct_p), statistics(statistics_p),
+      rewrite_distinct_keys(rewrite_distinct_keys_p) {
+}
+
+bool MultiStageAggregateRewriter::RequiresDistinctKeys(ClientContext &context,
+                                                       const BoundAggregateExpression &aggregate) {
+	if (!aggregate.IsDistinct() ||
+	    aggregate.Function().GetCollationHandling() == FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS) {
+		return false;
+	}
+	for (auto &child : aggregate.GetChildren()) {
+		auto key = child->Copy();
+		if (ExpressionBinder::PushCollation(context, key, key->GetReturnType())) {
+			return true;
+		}
+	}
+	return false;
 }
 
 namespace {
@@ -707,8 +723,25 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 		}
 	}
 
+	// without the rewrite of every DISTINCT aggregate, those that require keys still take their operator along
+	bool rewrite_distinct_aggregates = rewrite_distinct;
+	// an aggregate with a rewrite of its own keeps it then
+	const bool keep_own_rewrites = !rewrite_distinct && rewrite_distinct_keys;
+	if (keep_own_rewrites) {
+		for (auto &expr : aggr.expressions) {
+			if (expr->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
+				continue;
+			}
+			auto &aggregate = expr->Cast<BoundAggregateExpression>();
+			if (RequiresDistinctKeys(optimizer.GetContext(), aggregate) && !ShouldRewrite(aggregate, aggr)) {
+				rewrite_distinct_aggregates = true;
+				break;
+			}
+		}
+	}
+
 	bool has_rewrite = false;
-	bool can_keep_native_mixed = rewrite_distinct && aggr.groups.empty();
+	bool can_keep_native_mixed = rewrite_distinct_aggregates && aggr.groups.empty();
 	bool has_order_sensitive_regular = false;
 	vector<bool> rewrite_candidates(aggr.expressions.size(), false);
 	for (idx_t aggregate_idx = 0; aggregate_idx < aggr.expressions.size(); aggregate_idx++) {
@@ -720,7 +753,8 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 		if (aggregate.GetOrderBys() || aggregate.StateExportMode() == AggregateStateExportMode::STATE_EXPORT) {
 			can_keep_native_mixed = false;
 		}
-		if (rewrite_distinct && aggregate.IsDistinct()) {
+		if (rewrite_distinct_aggregates && aggregate.IsDistinct() &&
+		    !(keep_own_rewrites && ShouldRewrite(aggregate, aggr))) {
 			// The native path needs comparison keys already bound to every DISTINCT aggregate.
 			// Other aggregates may need the rewrite to deduplicate keys and retain representative values.
 			if (aggregate.Function().GetCollationHandling() != FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS) {
@@ -771,7 +805,7 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 			}
 			continue;
 		}
-		if (!rewrite_distinct || !aggregate.IsDistinct()) {
+		if (!rewrite_distinct_aggregates || !aggregate.IsDistinct()) {
 			regular_aggregates.push_back(aggregate_idx);
 			continue;
 		}

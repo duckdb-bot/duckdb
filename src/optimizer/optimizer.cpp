@@ -306,7 +306,7 @@ void Optimizer::RunBuiltInOptimizers() {
 		grouping_sets_optimizer.VisitOperator(plan);
 	});
 
-	// Optional aggregate recipes own their optimizer strategy; DISTINCT remains controlled by its dedicated setting.
+	// Optional aggregate recipes own their optimizer strategy, and the optional DISTINCT rewrite its dedicated setting.
 	MultiStageAggregateRewriter aggregate_rewriter(*this, AggregateRewritePolicy::UNCONDITIONAL,
 	                                               !OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE));
 	aggregate_rewriter.VisitOperator(plan);
@@ -638,18 +638,23 @@ void Optimizer::RunBuiltInOptimizers() {
 	});
 }
 
-unique_ptr<LogicalOperator> Optimizer::LowerMandatoryAggregateRewrites(unique_ptr<LogicalOperator> plan_p) {
+unique_ptr<LogicalOperator> Optimizer::LowerMandatoryAggregateRewrites(unique_ptr<LogicalOperator> plan_p,
+                                                                       bool optimizer_follows) {
 	Verify(*plan_p);
-	GroupingSetsOptimizer grouping_sets_optimizer(*this, true);
+	// the keys of a DISTINCT aggregate come from two later passes, which a setting can disable
+	const bool distinct_follows = optimizer_follows && !OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
+	const bool grouping_sets_follow = optimizer_follows && !OptimizerDisabled(OptimizerType::GROUPING_SETS);
+	GroupingSetsOptimizer grouping_sets_optimizer(*this, true, !distinct_follows || !grouping_sets_follow);
 	grouping_sets_optimizer.VisitOperator(plan_p);
-	MultiStageAggregateRewriter aggregate_rewriter(*this, AggregateRewritePolicy::MANDATORY);
+	MultiStageAggregateRewriter aggregate_rewriter(*this, AggregateRewritePolicy::MANDATORY, false, nullptr,
+	                                               !distinct_follows);
 	aggregate_rewriter.VisitOperator(plan_p);
 	Verify(*plan_p);
 	return plan_p;
 }
 
 unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan_p) {
-	plan_p = LowerMandatoryAggregateRewrites(std::move(plan_p));
+	plan_p = LowerMandatoryAggregateRewrites(std::move(plan_p), true);
 	if (!enable_optimizer) {
 		CTEFilterDependency::Clear(*plan_p);
 		return plan_p;

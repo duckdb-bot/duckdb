@@ -19,7 +19,8 @@ class Optimizer;
 //! use one branch per grouping set over a shared materialized input.
 class GroupingSetsOptimizer : public LogicalOperatorVisitor {
 public:
-	explicit GroupingSetsOptimizer(Optimizer &optimizer, bool mandatory_aggregate_lowering = false);
+	explicit GroupingSetsOptimizer(Optimizer &optimizer, bool mandatory_aggregate_lowering = false,
+	                               bool lower_distinct_keys = false);
 
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
 
@@ -31,6 +32,8 @@ private:
 private:
 	Optimizer &optimizer;
 	bool mandatory_aggregate_lowering;
+	//! The mandatory lowering also expands the grouping sets of a DISTINCT aggregate that requires keys
+	bool lower_distinct_keys;
 	column_binding_map_t<ColumnBinding> replacement_map;
 };
 } // namespace duckdb

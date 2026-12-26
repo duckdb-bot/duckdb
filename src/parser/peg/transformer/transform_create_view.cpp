@@ -1,5 +1,6 @@
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/positional_reference_expression.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/parser/query_node/set_operation_node.hpp"
@@ -70,8 +71,18 @@ void PEGTransformerFactory::WrapRecursiveView(unique_ptr<CreateViewInfo> &info, 
 
 	outer_select->cte_map.map.insert(info->GetViewName(), std::move(cte_info));
 
+	// a name that is listed more than once names several columns, which only their positions tell apart
+	identifier_set_t names;
+	bool repeated_name = false;
 	for (const auto &column : info->aliases) {
-		outer_select->select_list.push_back(make_uniq<ColumnRefExpression>(column));
+		repeated_name = !names.insert(column).second || repeated_name;
+	}
+	for (idx_t column_idx = 0; column_idx < info->aliases.size(); column_idx++) {
+		if (repeated_name) {
+			outer_select->select_list.push_back(make_uniq<PositionalReferenceExpression>(column_idx + 1));
+		} else {
+			outer_select->select_list.push_back(make_uniq<ColumnRefExpression>(info->aliases[column_idx]));
+		}
 	}
 
 	auto table_description = TableDescription(

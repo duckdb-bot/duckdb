@@ -37,7 +37,9 @@ public:
 		return make_uniq<JsonSerializeBindData>(skip_if_null, skip_if_empty, skip_if_default, format);
 	}
 	bool Equals(const FunctionData &other_p) const override {
-		return true;
+		auto &other = other_p.Cast<JsonSerializeBindData>();
+		return skip_if_null == other.skip_if_null && skip_if_empty == other.skip_if_empty &&
+		       skip_if_default == other.skip_if_default && format == other.format;
 	}
 };
 
@@ -58,9 +60,17 @@ static unique_ptr<FunctionData> JsonSerializeBind(BindScalarFunctionInput &input
 	bool skip_if_default = false;
 	bool format = false;
 
+	// a call read from old storage is bound by position, so an option that it names can sit in the place of another
+	identifier_set_t named_out_of_place;
 	for (idx_t i = 1; i < arguments.size(); i++) {
 		auto &arg = arguments[i];
 		auto &alias = arg->GetAlias();
+		if (alias != input.GetArgumentName(i)) {
+			named_out_of_place.insert(alias);
+		} else if (named_out_of_place.count(alias) && !BooleanValue::Get(input.GetConstant(i))) {
+			// the call names this option elsewhere, so a false in its place is taken for the default of the binder
+			continue;
+		}
 		if (alias == "skip_null") {
 			if (arg->GetReturnType().id() != LogicalTypeId::BOOLEAN) {
 				throw BinderException("json_serialize_sql: 'skip_null' argument must be a boolean");

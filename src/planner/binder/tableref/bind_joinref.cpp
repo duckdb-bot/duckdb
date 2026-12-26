@@ -98,6 +98,7 @@ static void SetPrimaryBinding(UsingColumnSet &set, JoinType join_type, const Bin
 	case JoinType::INNER:
 	case JoinType::SEMI:
 	case JoinType::ANTI:
+	case JoinType::MARK:
 		set.primary_binding = left_binding;
 		break;
 	case JoinType::RIGHT:
@@ -321,6 +322,9 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 		throw InternalException("NEAREST BY should have been rewritten by BindNearestJoin");
 	}
 	extra_using_columns = RemoveDuplicateUsingColumns(extra_using_columns);
+	const bool hides_right =
+	    result->type == JoinType::SEMI || result->type == JoinType::ANTI || result->type == JoinType::MARK;
+	const bool hides_left = result->type == JoinType::RIGHT_SEMI || result->type == JoinType::RIGHT_ANTI;
 
 	if (!extra_using_columns.empty()) {
 		auto left_using_bindings = vector<optional_ptr<UsingColumnSet>>::WithCapacity(extra_using_columns.size());
@@ -362,8 +366,13 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 			extra_conditions.push_back(
 			    AddCondition(context, left_binder, right_binder, left_binding, right_binding, using_column, type));
 
-			AddUsingBindings(*set, left_using_binding, left_binding);
-			AddUsingBindings(*set, right_using_binding, right_binding);
+			// a side that the join hides is no part of the USING column that is visible behind the join
+			if (!hides_left) {
+				AddUsingBindings(*set, left_using_binding, left_binding);
+			}
+			if (!hides_right) {
+				AddUsingBindings(*set, right_using_binding, right_binding);
+			}
 			SetPrimaryBinding(*set, result->type, left_binding, right_binding);
 			bind_context.TransferUsingBinding(left_binder.bind_context, left_using_binding, *set, using_column);
 			bind_context.TransferUsingBinding(right_binder.bind_context, right_using_binding, *set, using_column);
@@ -383,8 +392,10 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 			binding->SetNullExtended(*result->left.plan);
 		}
 	}
-	auto right_bindings = right_binder.bind_context.GetBindingAliases();
-	auto left_bindings = left_binder.bind_context.GetBindingAliases();
+	auto right_bindings = right_binder.bind_context.GetBindings();
+	auto left_bindings = left_binder.bind_context.GetBindings();
+	auto right_using_columns = right_binder.bind_context.GetUsingBindings();
+	auto left_using_columns = left_binder.bind_context.GetUsingBindings();
 	bind_context.AddContext(std::move(left_binder.bind_context));
 	bind_context.AddContext(std::move(right_binder.bind_context));
 	if (ref.condition) {
@@ -419,8 +430,8 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 		}
 	}
 
-	if (result->type == JoinType::SEMI || result->type == JoinType::ANTI || result->type == JoinType::MARK) {
-		bind_context.RemoveContext(right_bindings);
+	if (hides_right) {
+		bind_context.RemoveContext(right_bindings, right_using_columns);
 		if (result->type == JoinType::MARK) {
 			auto mark_join_idx = GenerateTableIndex();
 			string mark_join_alias = "__internal_mark_join_ref" + to_string(mark_join_idx.index);
@@ -429,8 +440,8 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 			result->mark_index = mark_join_idx;
 		}
 	}
-	if (result->type == JoinType::RIGHT_SEMI || result->type == JoinType::RIGHT_ANTI) {
-		bind_context.RemoveContext(left_bindings);
+	if (hides_left) {
+		bind_context.RemoveContext(left_bindings, left_using_columns);
 	}
 
 	BoundStatement result_stmt;

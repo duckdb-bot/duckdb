@@ -780,7 +780,9 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 		vector<unique_ptr<Expression>> keys;
 		for (auto &child : aggregate.GetChildren()) {
 			auto key = child->Copy();
-			if (aggregate.Function().GetCollationHandling() != FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS) {
+			// a constant is the same in every row, so it needs no key
+			if (!child->IsFoldable() &&
+			    aggregate.Function().GetCollationHandling() != FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS) {
 				ExpressionBinder::PushCollation(optimizer.GetContext(), key, key->GetReturnType());
 			}
 			keys.push_back(std::move(key));

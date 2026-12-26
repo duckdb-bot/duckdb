@@ -205,3 +205,19 @@ statement error
 INSERT INTO checked VALUES ({'h': 'INNER', 'g': {'h': 'OUTER'}});
 ----
 <REGEX>:Constraint Error:.*CHECK constraint failed.*
+
+# older releases cannot read a stored method call on a nested field
+statement ok
+DROP VIEW v;
+
+statement ok
+DROP TABLE gen;
+
+statement ok
+DROP INDEX indexed_method;
+
+statement ok
+DROP MACRO inner_field CASCADE;
+
+statement ok
+DROP TABLE checked;

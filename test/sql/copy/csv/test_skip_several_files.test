@@ -428,6 +428,78 @@ SELECT * FROM read_csv(['{TEST_DIR}/skip_two_lines_three_rows.csv', '{TEST_DIR}/
 
 endloop
 
+# with names from the user, a line like the header of the first file is a header, also above numbers
+statement ok
+COPY (SELECT E'note\n2019\nu\nv\n'::BLOB) TO '{TEST_DIR}/skip_year_above_text.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'note\n2019\n1\n2\n'::BLOB) TO '{TEST_DIR}/skip_year_above_numbers.csv' (FORMAT BLOB);
+
+# another line is a row when it has the type of the rows
+statement ok
+COPY (SELECT E'note\n7\n8\n'::BLOB) TO '{TEST_DIR}/skip_numbers_without_header.csv' (FORMAT BLOB);
+
+foreach sampled 1 2
+
+foreach name 2019 other
+
+query I
+SELECT * FROM read_csv(
+	['{TEST_DIR}/skip_year_above_text.csv', '{TEST_DIR}/skip_year_above_numbers.csv'],
+	skip = 1, names = ['{name}'], maximum_sample_files = {sampled}
+) ORDER BY ALL;
+----
+1
+2
+u
+v
+
+query I
+SELECT * FROM read_csv(
+	['{TEST_DIR}/skip_year_above_text.csv', '{TEST_DIR}/skip_numbers_without_header.csv'],
+	skip = 1, names = ['{name}'], maximum_sample_files = {sampled}
+) ORDER BY ALL;
+----
+7
+8
+u
+v
+
+endloop
+
+endloop
+
+# the header to compare with is the one of the first file, also behind a file with another header
+statement ok
+COPY (SELECT E'note\nyear\n5\n'::BLOB) TO '{TEST_DIR}/skip_other_header.csv' (FORMAT BLOB);
+
+query I
+SELECT * FROM read_csv(
+	['{TEST_DIR}/skip_year_above_text.csv', '{TEST_DIR}/skip_other_header.csv', '{TEST_DIR}/skip_year_above_numbers.csv'],
+	skip = 1, names = ['other'], maximum_sample_files = 1
+) ORDER BY ALL;
+----
+1
+2
+5
+u
+v
+
+# also when it is the only line of a file, here behind a file that begins with a blank line
+statement ok
+COPY (SELECT E'\n2019,2020\nu,v\n'::BLOB) TO '{TEST_DIR}/skip_blank_years_above_text.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'2019,2020\n'::BLOB) TO '{TEST_DIR}/skip_only_years.csv' (FORMAT BLOB);
+
+query TT
+SELECT * FROM read_csv(
+	['{TEST_DIR}/skip_blank_years_above_text.csv', '{TEST_DIR}/skip_only_years.csv'],
+	names = ['a', 'b'], maximum_sample_files = 1
+);
+----
+u	v
+
 # an empty file has no rows either
 statement ok
 COPY (SELECT ''::BLOB) TO '{TEST_DIR}/skip_empty.csv' (FORMAT BLOB);

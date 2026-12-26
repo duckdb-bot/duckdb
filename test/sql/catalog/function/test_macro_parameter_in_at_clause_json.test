@@ -31,3 +31,13 @@ statement error
 SELECT * FROM at_json_length('{"a": {"b": [1, 2, 3]}}');
 ----
 Catalog type does not support time travel
+
+# older releases cannot read an AT clause
+statement ok
+DROP MACRO TABLE at_json;
+
+statement ok
+DROP MACRO count_at_json;
+
+statement ok
+DROP MACRO TABLE at_json_length;

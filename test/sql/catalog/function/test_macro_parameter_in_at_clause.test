@@ -31,13 +31,17 @@ SELECT * FROM at_default();
 ----
 Catalog type does not support time travel
 
+# TEMP, as older storage versions have no typed parameters
 statement ok
-CREATE MACRO at_typed(v INTEGER) AS TABLE SELECT * FROM at_table AT (VERSION => v);
+CREATE TEMP MACRO at_typed(v INTEGER) AS TABLE SELECT * FROM at_table AT (VERSION => v);
 
 statement error
 SELECT * FROM at_typed(7);
 ----
 Catalog type does not support time travel
+
+statement ok
+DROP MACRO TABLE at_typed;
 
 # an expression over the parameter, a scalar macro and a clause in a subquery
 statement ok
@@ -211,3 +215,18 @@ statement error
 CREATE MACRO count_at_bad_overload(v) AS (SELECT count(*) FROM at_table AT (VERSION => v)), (v, w) AS (SELECT count(*) FROM no_such_table);
 ----
 Table with name no_such_table does not exist
+
+# older releases cannot read an AT clause
+foreach macro at_version at_default at_days_after at_in_subquery at_field at_in_lambda at_mixed at_after_lambda
+
+statement ok
+DROP MACRO TABLE {macro};
+
+endloop
+
+foreach macro count_at count_at_field count_at_user count_at_overloads
+
+statement ok
+DROP MACRO {macro};
+
+endloop

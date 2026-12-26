@@ -96,6 +96,10 @@ SELECT * FROM grouped_own_alias
 ----
 DUCKDB	3
 
+# older releases cannot read this view
+statement ok
+DROP VIEW grouped_own_alias
+
 # a column of that name is read first
 query II
 SELECT current_user AS current_user, count(*) AS c FROM (VALUES ('e1'), ('e2'), ('e2')) e(current_user) GROUP BY 1 ORDER BY 1

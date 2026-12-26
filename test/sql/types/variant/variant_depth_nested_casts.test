@@ -67,3 +67,10 @@ SELECT d FROM t ORDER BY d;
 ----
 126
 127
+
+# older releases cannot read VARIANT
+statement ok
+DROP VIEW t;
+
+statement ok
+DROP MACRO deeper;

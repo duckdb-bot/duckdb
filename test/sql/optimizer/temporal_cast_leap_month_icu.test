@@ -110,6 +110,10 @@ SELECT count(*) FROM nanos WHERE x::TIMESTAMP_MS = TIMESTAMP_MS '2023-03-02 00:0
 ----
 1
 
+# older releases cannot read TIMESTAMPTZ_NS
+statement ok
+DROP TABLE nanos;
+
 # the Gregorian calendar keeps the pushed filter
 statement ok
 SET Calendar = 'gregorian';

@@ -140,6 +140,10 @@ SELECT * FROM user_types;
 ----
 2
 
+# older releases cannot read this view
+statement ok
+DROP VIEW user_types;
+
 query I
 SELECT count(*) FROM pg_type WHERE typname IN ('int4', 'varchar');
 ----

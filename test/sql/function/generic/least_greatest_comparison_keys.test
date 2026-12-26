@@ -106,6 +106,10 @@ FROM (
 
 endloop
 
+# older releases cannot read VARIANT
+statement ok
+DROP MACRO variant_value;
+
 # an argument is evaluated once, also a volatile one or a subquery
 query II
 SELECT count(*), count(*) FILTER (WHERE least(chr(97 + (random() * 25)::INTEGER) COLLATE NOCASE, 'M') <= 'm') FROM range(1000);

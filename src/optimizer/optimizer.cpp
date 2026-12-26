@@ -307,20 +307,23 @@ void Optimizer::RunBuiltInOptimizers() {
 	});
 
 	// Optional aggregate recipes own their optimizer strategy; DISTINCT remains controlled by its dedicated setting.
-	MultiStageAggregateRewriter aggregate_rewriter(*this, AggregateRewritePolicy::UNCONDITIONAL,
-	                                               !OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE));
-	aggregate_rewriter.VisitOperator(plan);
+	const auto rewrite_aggregates = [&]() {
+		MultiStageAggregateRewriter aggregate_rewriter(*this, AggregateRewritePolicy::UNCONDITIONAL,
+		                                               !OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE));
+		aggregate_rewriter.VisitOperator(plan);
 
-	if (aggregate_rewriter.HasNewFilters()) {
-		// Branching exposes filters shared by all aggregates in each branch.
-		RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
-		             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
-		RunOptimizer(OptimizerType::CTE_FILTER_PUSHER, [&]() {
-			CTEJoinFilterPusher cte_join_filter_pusher(*this);
-			cte_join_filter_pusher.Optimize(*plan);
-		});
-		CTEFilterDependency::Clear(*plan);
-	}
+		if (aggregate_rewriter.HasNewFilters()) {
+			// Branching exposes filters shared by all aggregates in each branch.
+			RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
+			             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
+			RunOptimizer(OptimizerType::CTE_FILTER_PUSHER, [&]() {
+				CTEJoinFilterPusher cte_join_filter_pusher(*this);
+				cte_join_filter_pusher.Optimize(*plan);
+			});
+			CTEFilterDependency::Clear(*plan);
+		}
+	};
+	rewrite_aggregates();
 
 	RunOptimizer(OptimizerType::DISJUNCTIVE_JOIN_REWRITER, [&]() {
 		DisjunctiveJoinRewriter disjunctive_join_rewriter(binder);
@@ -355,10 +358,16 @@ void Optimizer::RunBuiltInOptimizers() {
 	}
 
 	// Replaces some window computations with self-joins
+	bool self_join_created_distinct = false;
 	RunOptimizer(OptimizerType::WINDOW_SELF_JOIN, [&]() {
 		WindowSelfJoinOptimizer window_self_join_optimizer(*this);
 		plan = window_self_join_optimizer.Optimize(std::move(plan));
+		self_join_created_distinct = window_self_join_optimizer.CreatedDistinctAggregate();
 	});
+	if (self_join_created_distinct) {
+		// the DISTINCT aggregate of a self join is new, so the rewrite of the aggregates has not seen it
+		rewrite_aggregates();
+	}
 
 	// IN-clause rewriting and delim elimination can expose more filtered markers.
 	RunOptimizer(OptimizerType::MARK_JOIN_SIMPLIFIER, [&]() {

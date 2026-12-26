@@ -1,0 +1,174 @@
+# name: test/sql/window/test_window_distinct_self_join.test
+# description: DISTINCT window aggregates over the whole partition keep one of the values that are equal
+# group: [window]
+
+statement ok
+CREATE TABLE s (id INTEGER, p INTEGER, x VARCHAR COLLATE NOCASE, y INTEGER);
+
+statement ok
+INSERT INTO s VALUES (1, 1, 'a', 10), (2, 1, 'A', 20), (3, 1, 'b', 30), (4, 2, 'C', 40), (5, 2, 'c', 50),
+       (6, 2, NULL, 60), (7, NULL, 'd', 70), (8, NULL, 'D', 80);
+
+# the plain aggregates, joined by hand
+query III
+SELECT id, l, n
+FROM s JOIN (SELECT p, len(list(DISTINCT x)) AS l, count(DISTINCT x) AS n FROM s GROUP BY p) g
+     ON s.p IS NOT DISTINCT FROM g.p
+ORDER BY id;
+----
+1	2	2
+2	2	2
+3	2	2
+4	2	1
+5	2	1
+6	2	1
+7	1	1
+8	1	1
+
+# the window over the whole partition returns the same
+query IIII
+SELECT id, len(list(DISTINCT x) OVER (PARTITION BY p)) AS l,
+       lower(string_agg(DISTINCT x, ',' ORDER BY x) OVER (PARTITION BY p)) AS joined,
+       count(DISTINCT x) OVER (PARTITION BY p) AS n
+FROM s
+ORDER BY id;
+----
+1	2	a,b	2
+2	2	a,b	2
+3	2	a,b	2
+4	2	c	1
+5	2	c	1
+6	2	c	1
+7	1	d	1
+8	1	d	1
+
+query I
+SELECT DISTINCT list_sort(list_transform(list(DISTINCT x) OVER (PARTITION BY p), lambda e: lower(e))) AS l
+FROM s
+ORDER BY l;
+----
+[a, b]
+[c, NULL]
+[d]
+
+# no partition
+query II
+SELECT DISTINCT len(list(DISTINCT x) OVER ()) AS l, count(DISTINCT x) OVER () AS n FROM s;
+----
+5	4
+
+# a filter of the aggregate
+query III
+SELECT id, len(list(DISTINCT x) FILTER (WHERE y > 10) OVER (PARTITION BY p)) AS l,
+       count(DISTINCT x) FILTER (WHERE y > 10) OVER (PARTITION BY p) AS n
+FROM s
+ORDER BY id;
+----
+1	2	2
+2	2	2
+3	2	2
+4	2	1
+5	2	1
+6	2	1
+7	1	1
+8	1	1
+
+# different filters on the aggregates of a window without a partition
+query IIII
+SELECT DISTINCT len(list(DISTINCT x) FILTER (WHERE y < 35) OVER ()) AS low,
+       len(list(DISTINCT x) FILTER (WHERE y > 35) OVER ()) AS high,
+       sum(y) FILTER (WHERE y < 35) OVER () AS total, count(*) OVER () AS n
+FROM s;
+----
+2	3	60	8
+
+# aggregates without DISTINCT beside it
+query IIIII
+SELECT id, sum(y) OVER (PARTITION BY p) AS total, len(list(x) OVER (PARTITION BY p)) AS all_values,
+       len(list(DISTINCT x) OVER (PARTITION BY p)) AS l, sum(DISTINCT y) OVER (PARTITION BY p) AS distinct_total
+FROM s
+ORDER BY id;
+----
+1	60	3	2	60
+2	60	3	2	60
+3	60	3	2	60
+4	150	3	2	150
+5	150	3	2	150
+6	150	3	2	150
+7	150	2	1	150
+8	150	2	1	150
+
+# a prepared statement with a parameter below the window
+statement ok
+PREPARE filtered AS
+SELECT id, len(list(DISTINCT x) OVER (PARTITION BY p)) AS l FROM s WHERE y > ?::INTEGER ORDER BY id;
+
+query II
+EXECUTE filtered(15);
+----
+2	2
+3	2
+4	2
+5	2
+6	2
+7	1
+8	1
+
+query II
+EXECUTE filtered(25);
+----
+3	1
+4	2
+5	2
+6	2
+7	1
+8	1
+
+# nested values with a collation
+statement ok
+CREATE TABLE nested AS SELECT id, p, [x, 'Z' COLLATE NOCASE] AS l, {'a': x} AS st FROM s WHERE p = 1;
+
+query III
+SELECT id, len(list(DISTINCT l) OVER (PARTITION BY p)) AS lists, len(list(DISTINCT st) OVER (PARTITION BY p)) AS structs
+FROM nested
+ORDER BY id;
+----
+1	2	2
+2	2	2
+3	2	2
+
+# VARIANT values that are equal and stored differently
+statement ok
+CREATE TEMPORARY TABLE v (id INTEGER, p INTEGER, x VARIANT);
+
+statement ok
+INSERT INTO v VALUES (1, 1, 1::BIGINT::VARIANT), (2, 1, 1::TINYINT::VARIANT), (3, 1, 2::VARIANT),
+       (4, 2, 'a'::VARIANT), (5, 2, NULL);
+
+query III
+SELECT id, len(list(DISTINCT x) OVER (PARTITION BY p)) AS l, count(DISTINCT x) OVER (PARTITION BY p) AS n
+FROM v
+ORDER BY id;
+----
+1	2	2
+2	2	2
+3	2	2
+4	2	1
+5	2	1
+
+query II
+SELECT DISTINCT len(list(DISTINCT x) OVER ()) AS l, count(DISTINCT x) OVER () AS n FROM v;
+----
+4	3
+
+# many rows in many partitions, each of which holds both spellings of its seven values
+statement ok
+CREATE TABLE big AS
+SELECT i AS id, i % 100 AS p, (CASE WHEN (i // 100) % 2 = 0 THEN 'v' ELSE 'V' END || (i % 7)) COLLATE NOCASE AS x
+FROM range(20000) t(i);
+
+query IIII
+SELECT min(l), max(l), count(*), sum(n)
+FROM (SELECT len(list(DISTINCT x) OVER (PARTITION BY p)) AS l, count(DISTINCT x) OVER (PARTITION BY p) AS n FROM big);
+----
+7	7	20000	140000

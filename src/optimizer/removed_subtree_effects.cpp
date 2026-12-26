@@ -42,15 +42,10 @@ bool RemovedSubtreeEffects::HasEffect(LogicalOperator &subtree) {
 	bool is_volatile = false;
 	LogicalOperatorVisitor::EnumerateExpressions(
 	    subtree, [&](const unique_ptr<Expression> *expr) { is_volatile |= (*expr)->IsVolatile(); });
-	if (is_volatile) {
+	if (is_volatile || subtree.HasLocalSideEffects()) {
 		return true;
 	}
 	switch (subtree.type) {
-	case LogicalOperatorType::LOGICAL_INSERT:
-	case LogicalOperatorType::LOGICAL_DELETE:
-	case LogicalOperatorType::LOGICAL_UPDATE:
-	case LogicalOperatorType::LOGICAL_MERGE_INTO:
-		return true;
 	case LogicalOperatorType::LOGICAL_GET:
 		if (subtree.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
 			return true;

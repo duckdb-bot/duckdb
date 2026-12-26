@@ -3,6 +3,7 @@
 #include "duckdb/common/enums/logical_operator_type.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/optimizer/cte_inlining.hpp"
 #include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
@@ -148,6 +149,10 @@ void JoinElimination::OptimizeOperator(unique_ptr<LogicalOperator> &op_ptr, bool
 unique_ptr<LogicalOperator> JoinElimination::Optimize(unique_ptr<LogicalOperator> op) {
 	effects = make_shared_ptr<RemovedSubtreeEffects>(*op);
 	OptimizeOperator(op, false);
+	if (RemovedJoin()) {
+		// a CTE that only the removed joins read is not needed any more
+		CTEInlining::RemoveUnread(op);
+	}
 	return op;
 }
 

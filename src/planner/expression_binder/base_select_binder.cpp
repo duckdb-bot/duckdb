@@ -100,6 +100,7 @@ ProjectionIndex BaseSelectBinder::TryBindGroup(const ParsedExpression &expr) {
 	if (inside_aggregate) {
 		return ProjectionIndex();
 	}
+	ProjectionIndex group_index;
 	// first check the group alias map, if expr is a ColumnRefExpression
 	auto &alias_map = node.bind_state.group_alias_map;
 	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
@@ -108,38 +109,47 @@ ProjectionIndex BaseSelectBinder::TryBindGroup(const ParsedExpression &expr) {
 			auto alias_entry = alias_map.find(colref.ColumnNames()[0]);
 			if (alias_entry != alias_map.end()) {
 				// found entry!
-				return alias_entry->second;
+				group_index = alias_entry->second;
 			}
 		}
 	}
-	// no alias reference found
-	// check the list of group columns for a match
 	auto &group_map = node.bind_state.group_map;
-	auto entry = group_map.find(expr);
-	if (entry != group_map.end()) {
-		return entry->second;
+	if (!group_index.IsValid()) {
+		// no alias reference found
+		// check the list of group columns for a match
+		auto entry = group_map.find(expr);
+		if (entry != group_map.end()) {
+			group_index = entry->second;
+		}
 	}
 #ifdef DEBUG
-	for (auto map_entry : group_map) {
-		D_ASSERT(!map_entry.first.get().Equals(expr));
-		D_ASSERT(!expr.Equals(map_entry.first.get()));
+	if (!group_index.IsValid()) {
+		for (auto map_entry : group_map) {
+			D_ASSERT(!map_entry.first.get().Equals(expr));
+			D_ASSERT(!expr.Equals(map_entry.first.get()));
+		}
 	}
 #endif
 	auto &case_groups = node.bind_state.searched_case_groups;
-	if (!case_groups.empty()) {
+	if (!group_index.IsValid() && !case_groups.empty()) {
 		auto key = SelectBindState::SearchedCaseGroupKey(expr);
 		if (key) {
 			auto exact = group_map.find(*key);
 			if (exact != group_map.end() && IsRepeatableGroup(node, exact->second)) {
-				return exact->second;
-			}
-			auto alternate = case_groups.find(*key);
-			if (alternate != case_groups.end()) {
-				return alternate->second;
+				group_index = exact->second;
+			} else {
+				auto alternate = case_groups.find(*key);
+				if (alternate != case_groups.end()) {
+					group_index = alternate->second;
+				}
 			}
 		}
 	}
-	return ProjectionIndex();
+	if (group_index.IsValid() && ReadsLambdaParameter(expr)) {
+		// a group is bound outside of every lambda, so an expression that reads a lambda parameter is not one
+		return ProjectionIndex();
+	}
+	return group_index;
 }
 
 BindResult BaseSelectBinder::BindColumnRef(const ParsedExpression &expr, idx_t depth, bool root_expression) {
@@ -159,10 +169,14 @@ BindResult BaseSelectBinder::BindGroupingFunction(const OperatorExpression &op, 
 		}
 	} else {
 		for (auto &child : op.GetChildren()) {
-			// the groups are keyed by the qualified form, so qualify against this scope before matching
 			auto qualified = child->Copy();
-			ExpressionBinder::QualifyColumnNames(binder, qualified);
-			auto idx = TryBindGroup(*qualified);
+			ProjectionIndex idx;
+			// the qualification does not know the lambda parameters and takes one for a column of the same name
+			if (!ReadsLambdaParameter(*child)) {
+				// the groups are keyed by the qualified form, so qualify against this scope before matching
+				ExpressionBinder::QualifyColumnNames(binder, qualified);
+				idx = TryBindGroup(*qualified);
+			}
 			if (!idx.IsValid()) {
 				return BindResult(
 				    BinderException(op, "GROUPING child %s must be a grouping column", qualified->GetName()));

@@ -5,6 +5,9 @@
 require noforcestorage
 
 statement ok
+USE memory.main;
+
+statement ok
 CREATE SCHEMA s1;
 
 statement ok

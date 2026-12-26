@@ -61,6 +61,17 @@ SELECT row_macro_db.sc.row(a, b) AS s, count(*) AS n FROM t GROUP BY row_macro_d
 1	2
 2	1
 
+# with a database in front of the default schema
+statement ok
+CREATE MACRO row_macro_db.main.row(a, b) AS a + b;
+
+query II
+SELECT row_macro_db.main.row(a, b) AS s, count(*) AS n FROM t GROUP BY row_macro_db.main.row(a, b) ORDER BY ALL;
+----
+0	1
+1	2
+2	1
+
 # a tuple still gives one group for each pair
 query III
 SELECT a, b, count(*) AS n FROM t GROUP BY (a, b) ORDER BY ALL;

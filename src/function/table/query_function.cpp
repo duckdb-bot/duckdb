@@ -68,7 +68,8 @@ static string TableReference(const string &input) {
 	if (!QualifiedName::TryParse(input, qname, error)) {
 		throw ParserException(error);
 	}
-	return qname.ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	// every component that the argument names is kept, a schema that is left out would be searched for again
+	return qname.ToString();
 }
 
 static string UnionTablesQuery(TableFunctionBindInput &input) {

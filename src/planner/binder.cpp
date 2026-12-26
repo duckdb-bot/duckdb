@@ -646,6 +646,8 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	auto names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
 
 	auto binder = Binder::CreateBinder(context);
+	// look up names as the statement does
+	binder->entry_retriever.Inherit(entry_retriever);
 	binder->InheritScopedMacros(*this);
 
 	auto bound_columns = vector<ColumnIndex>::WithCapacity(table.GetColumns().PhysicalColumnCount());

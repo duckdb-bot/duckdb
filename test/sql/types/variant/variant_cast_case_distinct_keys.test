@@ -5,7 +5,7 @@
 require json
 
 statement ok
-CREATE TABLE docs AS
+CREATE VIEW docs AS
 SELECT i, j::JSON::VARIANT AS v
 FROM (VALUES (1, '42'), (2, '{"a": 1, "A": 2}'), (3, '{"a": 1, "b": 2}')) t(i, j);
 

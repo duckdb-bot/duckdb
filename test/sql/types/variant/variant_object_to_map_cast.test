@@ -29,6 +29,14 @@ SELECT CAST({'a': {'b': 1}}::VARIANT AS MAP(VARCHAR, MAP(VARCHAR, INTEGER)));
 ----
 {a={b=1}}
 
+# elements of a fixed-size array, and an object beside a MAP
+query TT
+SELECT
+	CAST([{'a': 1}::VARIANT, {'b': 2}::VARIANT]::VARIANT AS MAP(VARCHAR, INTEGER)[2]),
+	CAST([{'a': 1}::VARIANT, MAP {'b': 2}::VARIANT]::VARIANT AS MAP(VARCHAR, INTEGER)[]);
+----
+[{a=1}, {b=2}]	[{a=1}, {b=2}]
+
 # the member names are cast to the key type, and a member can be NULL
 query TT
 SELECT
@@ -155,6 +163,18 @@ SELECT CAST([{'m': {'a': 1}, 't': [2]}]::VARIANT AS STRUCT(m MAP(VARCHAR, INTEGE
 [{'m': {a=1}, 't': (2,)}]
 
 # a member of a NULL entry has no value
+query IT
+SELECT i, TRY_CAST(v AS STRUCT(m MAP(VARCHAR, INTEGER))[])
+FROM (VALUES
+	(1, [{'m': {'a': 1}}, NULL]::VARIANT),
+	(2, [NULL, {'m': {'b': 'x'}}]::VARIANT),
+	(3, [NULL, {'m': {'c': 3}}, NULL]::VARIANT)) t(i, v)
+ORDER BY i;
+----
+1	[{'m': {a=1}}, NULL]
+2	NULL
+3	[NULL, {'m': {c=3}}, NULL]
+
 query TTT
 SELECT
 	CAST([{'m': {'a': 1}}, NULL]::VARIANT AS STRUCT(m MAP(VARCHAR, INTEGER))[]),

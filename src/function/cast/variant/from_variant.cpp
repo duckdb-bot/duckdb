@@ -212,7 +212,7 @@ static string GetConversionError(FromVariantConversionData &conversion_data, con
 	try {
 		return error + StringUtil::Format(" '%s'", value.ToString());
 	} catch (const std::exception &) {
-		// not every value casts to VARCHAR, e.g. a STRUCT with names that only differ in case does not
+		// best effort, since the text can throw, e.g. of a STRUCT with names that only differ in case
 		return error;
 	}
 }
@@ -1140,7 +1140,7 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 		};
 		for (idx_t i = 0; i < count; i++) {
 			if (FlatVector::IsNull(result, offset + i)) {
-				// a member of a NULL entry has no value to read
+				// only a row without a value is NULL already, such as a member of a NULL entry
 				continue;
 			}
 			auto row_index = row.IsValid() ? row.GetIndex() : i;
@@ -1149,7 +1149,7 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 			uint32_t value_index = sel[i];
 			if (list_element && target_type.id() == LogicalTypeId::MAP &&
 			    conversion_data.variant.GetTypeId(row_index, value_index) == VariantLogicalType::OBJECT) {
-				// left without an error to the cast of the list, which casts elements of one type together
+				// the cast of the whole list converts an OBJECT element, faster than a cast per element
 				FlatVector::SetNull(result, offset + i, true);
 				all_valid = false;
 				continue;

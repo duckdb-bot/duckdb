@@ -887,7 +887,7 @@ BindResult MatchRecognizeMeasureBinder::BindExpression(const ParsedExpression &e
 			    running);
 			return BindGenerated(*scoped_value, depth, root_expression);
 		}
-		if (ClaimsAlias(colref)) {
+		if (ClaimsAlias(colref) && !ReadsValueFunctionOfOwnAlias(colref)) {
 			// A measure may name an earlier measure, but a column of the input takes precedence, and
 			// which of the two this is only shows once it is bound. Binding a column ref twice is free.
 			auto bound = SelectBinder::BindExpression(expr, depth, root_expression);

@@ -1,0 +1,147 @@
+# name: test/sql/export/export_csv_union_variant.test
+# description: EXPORT DATABASE as CSV fails for a UNION or VARIANT value that IMPORT DATABASE would read back as another
+# group: [export]
+
+require parquet
+
+statement ok
+ATTACH ':memory:' AS exported;
+
+statement ok
+USE exported;
+
+# values in the member that takes text are exported and come back the same
+statement ok
+CREATE TABLE text_member (id INTEGER, u UNION(num INTEGER, str VARCHAR), l UNION(num INTEGER, str VARCHAR)[]);
+
+statement ok
+INSERT INTO text_member VALUES (1, 'duck', ['a, b'::UNION(num INTEGER, str VARCHAR)]), (2, '42', []), (3, 'x', NULL);
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_csv_union_text' (FORMAT csv);
+
+statement ok
+DROP TABLE text_member;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_csv_union_text';
+
+query ITTT
+SELECT id, u, union_tag(u), l FROM text_member ORDER BY id;
+----
+1	duck	str	['a, b']
+2	42	str	[]
+3	x	str	NULL
+
+statement ok
+DROP TABLE text_member;
+
+# a value in another member would come back in the member that takes text
+statement ok
+CREATE TABLE number_member (u UNION(num INTEGER, str VARCHAR));
+
+statement ok
+INSERT INTO number_member VALUES ('duck'), (42);
+
+statement error
+EXPORT DATABASE '{TEST_DIR}/export_csv_union_number' (FORMAT csv);
+----
+Cannot export the column "u" of the table "number_member" as CSV
+
+# a COPY of the table writes the text as before
+statement ok
+COPY number_member TO '{TEST_DIR}/export_csv_union_number.csv' (FORMAT csv);
+
+# Parquet keeps the member
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_parquet_union_number' (FORMAT parquet);
+
+statement ok
+DROP TABLE number_member;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_parquet_union_number';
+
+query TT
+SELECT u, union_tag(u) FROM number_member ORDER BY ALL;
+----
+42	num
+duck	str
+
+statement ok
+DROP TABLE number_member;
+
+# a UNION that is NULL would come back as a member that holds NULL
+statement ok
+CREATE TABLE null_union (u UNION(num INTEGER, str VARCHAR));
+
+statement ok
+INSERT INTO null_union VALUES (NULL);
+
+statement error
+EXPORT DATABASE '{TEST_DIR}/export_csv_union_null' (FORMAT csv);
+----
+is not read back the same from its text
+
+statement ok
+DROP TABLE null_union;
+
+# without a member that takes text the import would fail
+statement ok
+CREATE TABLE no_text_member (u UNION(i INTEGER, f FLOAT));
+
+statement ok
+INSERT INTO no_text_member VALUES (1);
+
+statement error
+EXPORT DATABASE '{TEST_DIR}/export_csv_union_no_text' (FORMAT csv);
+----
+is not read back the same from its text
+
+statement ok
+DROP TABLE no_text_member;
+
+# a UNION inside a list or a struct
+statement ok
+CREATE TABLE nested_union (l UNION(num INTEGER, str VARCHAR)[], s STRUCT(a UNION(num INTEGER, str VARCHAR)));
+
+statement ok
+INSERT INTO nested_union VALUES (['duck'::UNION(num INTEGER, str VARCHAR)], {'a': 42::UNION(num INTEGER, str VARCHAR)});
+
+statement error
+EXPORT DATABASE '{TEST_DIR}/export_csv_union_nested' (FORMAT csv);
+----
+Cannot export the column "s" of the table "nested_union" as CSV
+
+statement ok
+DROP TABLE nested_union;
+
+# a VARIANT comes back as text, which is the same for a string only
+statement ok
+CREATE TABLE variant_text (x VARIANT);
+
+statement ok
+INSERT INTO variant_text VALUES ('duck'::VARIANT), (NULL);
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_csv_variant_text' (FORMAT csv);
+
+statement ok
+DROP TABLE variant_text;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_csv_variant_text';
+
+query TT
+SELECT x, variant_typeof(x) FROM variant_text ORDER BY ALL;
+----
+duck	VARCHAR
+NULL	VARIANT_NULL
+
+statement ok
+INSERT INTO variant_text VALUES (42::VARIANT);
+
+statement error
+EXPORT DATABASE '{TEST_DIR}/export_csv_variant_number' (FORMAT csv);
+----
+Cannot export the column "x" of the table "variant_text" as CSV

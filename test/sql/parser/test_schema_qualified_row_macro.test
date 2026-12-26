@@ -196,6 +196,30 @@ CREATE VIEW old_storage_db.pivoted AS SELECT * FROM (SELECT 1 AS a) PIVOT (count
 ----
 Cannot serialize non-constant expression
 
+# from v1.5.0 on the list stores the call
+statement ok
+ATTACH '{TEST_DIR}/schema_qualified_row_macro_v1_5.db' AS new_storage_db (STORAGE_VERSION 'v1.5.0');
+
+statement ok
+CREATE SCHEMA new_storage_db.sc;
+
+statement ok
+CREATE MACRO new_storage_db.sc.row(a, b) AS a + b;
+
+statement ok
+CREATE VIEW new_storage_db.pivoted AS SELECT * FROM (SELECT 1 AS a) PIVOT (count(*) FOR a IN (new_storage_db.sc.row(0, 1)));
+
+statement ok
+DETACH new_storage_db;
+
+statement ok
+ATTACH '{TEST_DIR}/schema_qualified_row_macro_v1_5.db' AS new_storage_db;
+
+query I
+SELECT "1" FROM new_storage_db.pivoted;
+----
+1
+
 # UNPIVOT takes the value of the macro
 query TI
 UNPIVOT (SELECT 2 AS a) ON sc.row(a) INTO NAME n VALUE v;
@@ -224,6 +248,14 @@ query II
 SELECT DISTINCT sc.first(a) OVER () AS f, sc.last(a) OVER () AS l FROM t;
 ----
 2	2
+
+statement ok
+CREATE MACRO row_macro_db.main.last(x) AS sum(x);
+
+query I
+SELECT DISTINCT row_macro_db.main.last(a) OVER () AS l FROM t;
+----
+2
 
 # the window functions keep their names
 query III

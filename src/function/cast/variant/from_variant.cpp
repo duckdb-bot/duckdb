@@ -1139,6 +1139,10 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 			all_valid = false;
 		};
 		for (idx_t i = 0; i < count; i++) {
+			if (FlatVector::IsNull(result, offset + i)) {
+				// a member of a NULL entry has no value to read
+				continue;
+			}
 			auto row_index = row.IsValid() ? row.GetIndex() : i;
 
 			//! Get the index into 'values'

@@ -154,6 +154,15 @@ SELECT CAST([{'m': {'a': 1}, 't': [2]}]::VARIANT AS STRUCT(m MAP(VARCHAR, INTEGE
 ----
 [{'m': {a=1}, 't': (2,)}]
 
+# a member of a NULL entry has no value
+query TTT
+SELECT
+	CAST([{'m': {'a': 1}}, NULL]::VARIANT AS STRUCT(m MAP(VARCHAR, INTEGER))[]),
+	CAST([[{'a': 1}], NULL]::VARIANT AS TUPLE(MAP(VARCHAR, INTEGER))[]),
+	TRY_CAST([{'m': 1}, NULL]::VARIANT AS STRUCT(m STRUCT(a INTEGER))[]);
+----
+[{'m': {a=1}}, NULL]	[({a=1},), NULL]	NULL
+
 # member names that become the same key inside another value
 query TT
 SELECT

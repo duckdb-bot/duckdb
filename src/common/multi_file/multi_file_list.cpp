@@ -170,6 +170,10 @@ MultiFileCount MultiFileList::GetFileCount(idx_t min_exact_count) const {
 	return MultiFileCount(GetTotalFileCount());
 }
 
+bool MultiFileList::ExpandStep() const {
+	return false;
+}
+
 bool MultiFileList::Scan(MultiFileListScanData &iterator, OpenFileInfo &result_file) const {
 	D_ASSERT(iterator.current_file_idx != DConstants::INVALID_INDEX);
 	if (iterator.scan_type == MultiFileListScanType::FETCH_IF_AVAILABLE &&
@@ -328,6 +332,12 @@ MultiFileCount LazyMultiFileList::GetFileCount(idx_t min_exact_count) const {
 	}
 	auto type = all_files_expanded ? FileExpansionType::ALL_FILES_EXPANDED : FileExpansionType::NOT_ALL_FILES_KNOWN;
 	return MultiFileCount(expanded_files.size(), type);
+}
+
+bool LazyMultiFileList::ExpandStep() const {
+	lock_guard<mutex> lck(lock);
+	ExpandNextPathInternal();
+	return true;
 }
 
 FileExpandResult LazyMultiFileList::GetExpandResult() const {

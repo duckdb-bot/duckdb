@@ -316,6 +316,15 @@ optional_idx ExpressionBinder::ResolveOuterGroupOwner(const ParsedExpression &ex
 	if (!any_compound_groups) {
 		return optional_idx();
 	}
+	try {
+		return FindOuterGroupOwner(expr);
+	} catch (const BinderException &) {
+		// an ambiguous column is in no group, and binding the expression reports it if it is read
+		return optional_idx();
+	}
+}
+
+optional_idx ExpressionBinder::FindOuterGroupOwner(const ParsedExpression &expr) {
 	// the expression only refers to a group of the scope that owns all of its columns, so that e.g. a
 	// column of an inner scope that shadows the grouped one keeps the expression in the inner scope
 	auto owner = ResolveExpressionOwner(expr, 0);

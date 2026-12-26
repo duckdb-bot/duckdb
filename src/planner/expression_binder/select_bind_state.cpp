@@ -1,8 +1,36 @@
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
 
 namespace duckdb {
+
+static void CollectFunctionNames(const ParsedExpression &expr, identifier_set_t &result) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		result.insert(expr.Cast<FunctionExpression>().FunctionName());
+	}
+	for (auto &child : expr.Children()) {
+		CollectFunctionNames(child, result);
+	}
+}
+
+void SelectBindState::RegisterCompoundGroup(const ParsedExpression &group) {
+	has_compound_groups = true;
+	CollectFunctionNames(group, group_functions);
+}
+
+bool SelectBindState::GroupsCallFunctionsOf(const ParsedExpression &expr) const {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION &&
+	    group_functions.find(expr.Cast<FunctionExpression>().FunctionName()) == group_functions.end()) {
+		return false;
+	}
+	for (auto &child : expr.Children()) {
+		if (!GroupsCallFunctionsOf(child)) {
+			return false;
+		}
+	}
+	return true;
+}
 
 static bool ContainsCase(const ParsedExpression &expr) {
 	if (expr.GetExpressionClass() == ExpressionClass::CASE) {

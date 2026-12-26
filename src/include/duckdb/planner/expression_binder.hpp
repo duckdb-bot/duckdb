@@ -205,6 +205,8 @@ public:
 	optional_idx ResolveOwner(vector<const_reference<ColumnRefExpression>> &columns, idx_t start);
 	//! The enclosing scope that owns all of the expression's columns and groups by the expression, if any
 	optional_idx ResolveOuterGroupOwner(const ParsedExpression &expr);
+	//! Look up the names of the expression to find that scope, which throws if a name is ambiguous
+	optional_idx FindOuterGroupOwner(const ParsedExpression &expr);
 	//! Bind an expression as a reference to the group of the enclosing scope `owner`
 	BindResult BindGroupInEnclosingScope(const ParsedExpression &expr, idx_t owner, idx_t depth);
 	//! The innermost scope at or beyond `start` whose groups all of the expressions match

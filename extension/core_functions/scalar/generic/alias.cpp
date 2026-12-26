@@ -13,39 +13,57 @@ namespace duckdb {
 
 namespace {
 struct AliasBindData final : public FunctionData {
-	explicit AliasBindData(Identifier alias_p) : alias(std::move(alias_p)) {
+	explicit AliasBindData(Identifier alias_p, bool fixed_p = false) : alias(std::move(alias_p)), fixed(fixed_p) {
 	}
 
 	Identifier alias;
+	//! Whether the call returns the alias whatever alias the bound call has, which a plan before v2.1.0 does not
+	bool fixed;
+
+	//! The alias that the bound call returns
+	const Identifier &GetResult(const Expression &call) const {
+		return !fixed && call.HasAlias() ? call.GetAlias() : alias;
+	}
 
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<AliasBindData>(alias);
+		return make_uniq<AliasBindData>(alias, fixed);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<AliasBindData>();
-		return alias == other.alias;
+		return alias == other.alias && fixed == other.fixed;
 	}
 };
 
 unique_ptr<FunctionData> AliasBind(BindScalarFunctionInput &input) {
-	return make_uniq<AliasBindData>(input.GetArguments()[0]->GetName());
+	// the alias written on the call, which can be empty, and else the name of the argument
+	auto call_alias = input.GetCallAlias();
+	if (call_alias) {
+		return make_uniq<AliasBindData>(*call_alias, true);
+	}
+	return make_uniq<AliasBindData>(input.GetArguments()[0]->GetName(), true);
 }
 
 void AliasSerialize(Serializer &serializer, const optional_ptr<const FunctionData> data, const BoundScalarFunction &) {
-	serializer.WriteProperty(100, "alias", data->Cast<AliasBindData>().alias);
+	auto &bind_data = data->Cast<AliasBindData>();
+	serializer.WriteProperty(100, "alias", bind_data.alias);
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault(101, "fixed", bind_data.fixed, false);
+	}
 }
 
 unique_ptr<FunctionData> AliasDeserialize(Deserializer &deserializer, BoundScalarFunction &) {
-	return make_uniq<AliasBindData>(deserializer.ReadProperty<Identifier>(100, "alias"));
+	auto alias = deserializer.ReadProperty<Identifier>(100, "alias");
+	auto fixed = deserializer.ReadPropertyWithExplicitDefault<bool>(101, "fixed", false);
+	return make_uniq<AliasBindData>(std::move(alias), fixed);
 }
 unique_ptr<ParsedExpression> AliasUnbind(FunctionUnbindInput &input) {
 	auto &expression = input.expression;
 	if (input.children.size() != 1 || (!expression.HasAlias() && !expression.BindInfo())) {
 		return nullptr;
 	}
-	auto value =
-	    Value(!expression.HasAlias() ? expression.BindInfo()->Cast<AliasBindData>().alias : expression.GetAlias());
+	auto bind_info = expression.BindInfo();
+	auto value = Value(bind_info ? bind_info->Cast<AliasBindData>().GetResult(expression) : expression.GetAlias());
 	auto call = make_uniq<FunctionExpression>(expression.Function().GetDefinition()->GetQualifiedName(),
 	                                          std::move(input.children));
 	auto result = make_uniq<CaseExpression>();
@@ -60,7 +78,7 @@ unique_ptr<ParsedExpression> AliasUnbind(FunctionUnbindInput &input) {
 static void AliasFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind_data = func_expr.BindInfo()->Cast<AliasBindData>();
-	Value v(!state.expr.HasAlias() ? bind_data.alias : state.expr.GetAlias());
+	Value v(bind_data.GetResult(state.expr));
 	result.Reference(v, count_t(args.size()));
 }
 

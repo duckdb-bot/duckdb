@@ -1552,7 +1552,7 @@ FunctionBinder::ResolveScalarFunction(const FunctionBinding &binding, vector<uni
 		}
 	}
 	if (bound_function.HasBindCallback()) {
-		BindScalarFunctionInput input(context, bound_function, arguments, binder, decimal_width_limit);
+		BindScalarFunctionInput input(context, bound_function, arguments, binder, decimal_width_limit, call_alias);
 		bind_info = bound_function.GetBindCallback()(input);
 		VerifyArgumentCount(bound_function, arguments.size());
 		VerifyBindArgumentTypes(bound_function, arguments);

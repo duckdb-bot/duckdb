@@ -1,0 +1,223 @@
+# name: test/sql/function/generic/test_alias_result_alias.test
+# description: A call of alias() returns its own alias or the name of its argument, whatever the bound call is named
+# group: [generic]
+
+statement ok
+CREATE TABLE g (i INTEGER);
+
+statement ok
+INSERT INTO g VALUES (1), (2);
+
+query TT
+SELECT DISTINCT alias(i) AS a, alias(i) FROM g;
+----
+a	i
+
+query TT
+SELECT DISTINCT alias(i), alias(i) AS a FROM g;
+----
+i	a
+
+query TT
+SELECT DISTINCT alias(i) AS a, alias(i) AS b FROM g;
+----
+a	b
+
+query TTT
+SELECT DISTINCT alias(i) AS a, alias(i) AS b, alias(i) AS a2 FROM g;
+----
+a	b	a2
+
+# through a subquery
+query TT
+SELECT DISTINCT b, a FROM (SELECT alias(i) AS a, alias(i) AS b FROM g);
+----
+b	a
+
+# calls inside another expression have no alias of their own
+query TT
+SELECT DISTINCT alias(i) || '!' AS a, alias(i) || '?' AS b FROM g;
+----
+i!	i?
+
+# beside a call with another argument
+query TTT
+SELECT DISTINCT alias(i) AS a, alias(i + 1) AS b, alias(i + 1) FROM g;
+----
+a	b	(i + 1)
+
+# a prepared statement
+statement ok
+PREPARE two_aliases AS SELECT DISTINCT alias(i) AS a, alias(i) AS b FROM g;
+
+query TT
+EXECUTE two_aliases;
+----
+a	b
+
+# the same alias twice
+query TT
+SELECT DISTINCT alias(i) AS a, alias(i) AS a FROM g;
+----
+a	a
+
+# a reference to a select item returns what the item returns
+query TT
+SELECT DISTINCT alias(i) AS a, a FROM g;
+----
+a	a
+
+# also under another name, inside another expression and as a named argument
+query TTTTT
+SELECT DISTINCT alias(i) AS a, a AS b, a || '!' AS c, upper(a) AS d, struct_pack(k := a) AS e FROM g;
+----
+a	a	a!	A	{'k': a}
+
+# a reference to a reference
+query TTT
+SELECT DISTINCT alias(i) AS a, a AS a2, a2 AS a3 FROM g;
+----
+a	a	a
+
+# a reference inside an expression that the optimizer replaces by the reference
+query TTTT
+SELECT DISTINCT alias(i) AS a, struct_pack(k := a).k AS b, CASE WHEN true THEN a ELSE NULL END AS c,
+       {'k': a}['k'] AS d
+FROM g;
+----
+a	a	a	a
+
+query TT
+SELECT DISTINCT alias(i) AS a, unnest(struct_pack(k := a)) FROM g;
+----
+a	a
+
+# an alias above an expression around the call is not the alias of the call, the name of a named argument is
+query TTTT
+SELECT DISTINCT CASE WHEN true THEN alias(i) ELSE NULL END AS b, alias(i)::VARCHAR AS c,
+       struct_pack(x := alias(i)) AS s, struct_pack(k := alias(i)).k AS d
+FROM g;
+----
+i	i	{'x': x}	k
+
+# a cast with an alias beside a call without one, and the same through a macro
+query TT
+SELECT DISTINCT alias(i)::VARCHAR AS c, alias(i) FROM g;
+----
+i	i
+
+statement ok
+CREATE MACRO name_of(x) AS alias(x);
+
+query TT
+SELECT DISTINCT name_of(i) AS a, name_of(i) FROM g;
+----
+i	i
+
+# an argument that is passed by name has that name
+query TT
+SELECT DISTINCT alias(expr := i), alias(expr := i) AS q FROM g;
+----
+expr	q
+
+# the named argument of a DISTINCT aggregate and its ORDER BY expression return the same name
+query T
+SELECT list(DISTINCT arg := alias(arg) ORDER BY alias(arg)) FROM (SELECT i AS arg FROM g);
+----
+[arg]
+
+# and here they return different names
+statement error
+SELECT list(DISTINCT arg := alias(i) ORDER BY alias(i)) FROM g;
+----
+ORDER BY expressions must appear in the argument list
+
+# a reference in a subquery of the select list
+query TT
+SELECT DISTINCT alias(i) AS a, (SELECT a) FROM g;
+----
+a	a
+
+# references in WHERE, HAVING and QUALIFY
+query T
+SELECT DISTINCT alias(i) AS a FROM g WHERE a = 'a';
+----
+a
+
+query T
+SELECT alias(i) AS a FROM g GROUP BY ALL HAVING a = 'a';
+----
+a
+
+query TI
+SELECT alias(i) AS a, row_number() OVER (ORDER BY i) AS rn FROM g QUALIFY a = 'a' ORDER BY rn;
+----
+a	1
+a	2
+
+# a filter that is pushed below the projection with the call
+query T
+SELECT DISTINCT v FROM (SELECT alias(i) AS a FROM g) q(v) WHERE v = 'a';
+----
+a
+
+query TT
+SELECT DISTINCT * FROM (SELECT alias(i) AS a, a AS b FROM g) t WHERE b = 'a';
+----
+a	a
+
+query T
+SELECT DISTINCT v FROM (SELECT alias(i) FROM g) q(v) WHERE v = 'i';
+----
+i
+
+# two filters in one statement that differ in the alias of the call only
+query II
+SELECT first_count.n, second_count.n
+FROM (SELECT count(*) AS n FROM (SELECT alias(i) AS a FROM g) q(v) WHERE v = 'a') first_count,
+     (SELECT count(*) AS n FROM (SELECT alias(i) AS b FROM g) q(v) WHERE v = 'a') second_count;
+----
+2	0
+
+query II
+SELECT first_count.n, second_count.n
+FROM (SELECT count(*) AS n FROM (SELECT alias(i) AS a FROM g) WHERE a = 'a') first_count,
+     (SELECT count(*) AS n FROM (SELECT alias(i) AS b FROM g) WHERE b = 'a') second_count;
+----
+2	0
+
+# measures of MATCH_RECOGNIZE, references to them and calls in its conditions
+query TTTT
+SELECT DISTINCT a, b, c, d
+FROM g MATCH_RECOGNIZE (
+    MEASURES alias(i) AS a, a AS b, CASE WHEN true THEN a END AS c, FIRST(a) AS d
+    PATTERN (Z)
+    DEFINE Z AS true
+);
+----
+a	a	a	a
+
+query I
+SELECT count(*)
+FROM g MATCH_RECOGNIZE (
+    MEASURES 1 AS m
+    PATTERN (Z)
+    DEFINE Z AS FIRST(alias(i)) = FIRST(alias(i)) AND min(alias(i)) = max(alias(i))
+);
+----
+2
+
+# a view keeps the references
+statement ok
+CREATE VIEW alias_references AS SELECT alias(i) AS a, a AS b, a || '!' AS c FROM g;
+
+query TTT
+SELECT DISTINCT * FROM alias_references;
+----
+a	a	a!
+
+# an alias that is empty differs from no alias
+query TT
+SELECT DISTINCT alias(i) AS "", alias(i) FROM g;
+----
+(empty)	i

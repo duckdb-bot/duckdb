@@ -403,6 +403,8 @@ public:
 	//! hold their collation keys already, so no collation is derived from the argument types again. The bind
 	//! callback of an aggregate applies the collations its argument types state, but not the default collation
 	bool arguments_collated = false;
+	//! The alias written on the scalar function call to bind, if it has one. It is handed to the bind callback
+	optional_ptr<const Identifier> call_alias;
 
 public:
 	//! Overload selection: the cheapest overload of a function set that a call with the given arguments binds to.

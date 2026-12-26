@@ -1458,7 +1458,7 @@ namespace {
 template <>
 struct EnumStringInfo<CheckpointAbort> {
 	static constexpr const char *NAME = "CheckpointAbort";
-	static constexpr uint32_t COUNT = 10;
+	static constexpr uint32_t COUNT = 11;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(CheckpointAbort::NO_ABORT), "NONE" },
@@ -1470,7 +1470,8 @@ struct EnumStringInfo<CheckpointAbort> {
 		{ static_cast<uint32_t>(CheckpointAbort::DEBUG_ABORT_BEFORE_DELETING_CHECKPOINT_WAL), "BEFORE_DELETING_CHECKPOINT_WAL" },
 		{ static_cast<uint32_t>(CheckpointAbort::DEBUG_ABORT_BEFORE_HEADER_NON_FATAL), "BEFORE_HEADER_NON_FATAL" },
 		{ static_cast<uint32_t>(CheckpointAbort::DEBUG_ABORT_IN_MEMORY_CHECKPOINT), "IN_MEMORY_CHECKPOINT" },
-		{ static_cast<uint32_t>(CheckpointAbort::DEBUG_ABORT_BEFORE_WAL_FLUSH), "BEFORE_WAL_FLUSH" }
+		{ static_cast<uint32_t>(CheckpointAbort::DEBUG_ABORT_BEFORE_WAL_FLUSH), "BEFORE_WAL_FLUSH" },
+		{ static_cast<uint32_t>(CheckpointAbort::DEBUG_ABORT_AFTER_WAL_FLUSH), "AFTER_WAL_FLUSH" }
 	};
 	return values;
 	}

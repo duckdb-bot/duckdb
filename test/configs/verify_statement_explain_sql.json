@@ -80,6 +80,12 @@
       ]
     },
     {
+      "reason": "The configuration runs a statement on every new connection, which fails for the connections that open after the fixture has invalidated the database",
+      "paths": [
+        "test/sql/storage/wal/wal_commit_failure_after_flush.test"
+      ]
+    },
+    {
       "reason": "The extension injects an internal rowid_filter without a SQL catalog entry; it has no rebindable SQL representation",
       "paths": [
         "test/extension/test_extensible_filter.test"

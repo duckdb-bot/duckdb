@@ -2,5 +2,13 @@
   "description": "Exercise approximate join enumeration without exact join ordering.",
   "on_init": "SET approximate_join_order_threshold=0;",
   "on_new_connection": "SET approximate_join_order_threshold=0;",
-  "skip_compiled": true
+  "skip_compiled": true,
+  "skip_tests": [
+    {
+      "reason": "The configuration runs a statement on every new connection, which fails for the connections that open after the fixture has invalidated the database",
+      "paths": [
+        "test/sql/storage/wal/wal_commit_failure_after_flush.test"
+      ]
+    }
+  ]
 }

@@ -1196,11 +1196,16 @@ public:
 	void RevertCommit() override;
 	// Make the commit persistent
 	idx_t FlushCommit(transaction_t commit_id, bool sync_now) override;
+	bool IsFlushed() const override;
 
 	void AddRowGroupData(DataTable &table, idx_t start_index, idx_t count,
 	                     unique_ptr<PersistentCollectionData> row_group_data) override;
 	optional_ptr<PersistentCollectionData> GetRowGroupData(DataTable &table, idx_t start_index, idx_t &count) override;
 	bool HasRowGroupData() override;
+
+private:
+	//! The blocks of the optimistically written row groups
+	vector<block_id_t> GetOptimisticallyWrittenBlockIds() const;
 
 private:
 	StorageManager &storage;
@@ -1245,22 +1250,37 @@ void SingleFileStorageCommitState::RevertCommit() {
 		wal.Truncate(initial_wal_size);
 	}
 	auto &block_manager = storage.GetBlockManager();
+	for (auto &block_id : GetOptimisticallyWrittenBlockIds()) {
+		block_manager.MarkBlockAsModified(block_id);
+	}
+	state = WALCommitState::TRUNCATED;
+}
+
+vector<block_id_t> SingleFileStorageCommitState::GetOptimisticallyWrittenBlockIds() const {
+	vector<block_id_t> block_ids;
 	for (auto &entry : optimistically_written_data) {
 		for (auto &rg_entry : entry.second) {
 			if (rg_entry.second.row_group_data) {
-				for (auto &block_id : rg_entry.second.row_group_data->GetBlockIds()) {
-					block_manager.MarkBlockAsModified(block_id);
-				}
+				auto row_group_block_ids = rg_entry.second.row_group_data->GetBlockIds();
+				block_ids.insert(block_ids.end(), row_group_block_ids.begin(), row_group_block_ids.end());
 			}
 		}
 	}
-	state = WALCommitState::TRUNCATED;
+	return block_ids;
+}
+
+bool SingleFileStorageCommitState::IsFlushed() const {
+	// a commit that skips the WAL gets to FLUSHED as well, but a restart cannot replay it
+	return state == WALCommitState::FLUSHED && wal.GetTotalWritten() > initial_written;
 }
 
 idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sync_now) {
 	if (state != WALCommitState::IN_PROGRESS) {
 		return 0;
 	}
+
+	// collected before the flush, since nothing after it may fail
+	auto committed_block_ids = GetOptimisticallyWrittenBlockIds();
 
 	idx_t wal_sync_offset = 0;
 	if (wal.GetTotalWritten() > initial_written) {
@@ -1279,18 +1299,16 @@ idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sy
 			// only the marker is written here: the sync happens once the locks are released
 			wal_sync_offset = wal.FlushMarker();
 		}
+		if (abort_mode == CheckpointAbort::DEBUG_ABORT_AFTER_WAL_FLUSH) {
+			state = WALCommitState::FLUSHED;
+			throw IOException("Simulated failure after WAL_FLUSH write");
+		}
 	}
 	state = WALCommitState::FLUSHED;
 	// checkpoints whose bound is past the commit include the blocks of its optimistically written row groups
 	auto &block_manager = storage.GetBlockManager();
-	for (auto &entry : optimistically_written_data) {
-		for (auto &rg_entry : entry.second) {
-			if (rg_entry.second.row_group_data) {
-				for (auto &block_id : rg_entry.second.row_group_data->GetBlockIds()) {
-					block_manager.MarkBlockAsCommitted(block_id, commit_id);
-				}
-			}
-		}
+	for (auto &block_id : committed_block_ids) {
+		block_manager.MarkBlockAsCommitted(block_id, commit_id);
 	}
 	return wal_sync_offset;
 }

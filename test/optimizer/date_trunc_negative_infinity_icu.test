@@ -65,3 +65,7 @@ SELECT
 1	0	2	3
 
 endloop
+
+# older releases cannot read TIMESTAMPTZ_NS
+statement ok
+DROP TABLE tz_ns;

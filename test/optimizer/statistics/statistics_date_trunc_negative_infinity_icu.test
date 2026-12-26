@@ -35,3 +35,7 @@ query I
 SELECT min(date_trunc('second', c)) FROM tz_ns;
 ----
 -infinity
+
+# older releases cannot read TIMESTAMPTZ_NS
+statement ok
+DROP TABLE tz_ns;

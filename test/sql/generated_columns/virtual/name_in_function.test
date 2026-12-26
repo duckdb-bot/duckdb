@@ -147,3 +147,7 @@ query T
 SELECT (SELECT make_type('MAP', value, key)) FROM gq_types;
 ----
 MAP(VARCHAR, INTEGER)
+
+# older releases cannot read a column of type TYPE
+statement ok
+DROP TABLE gq_types;

@@ -124,6 +124,10 @@ SELECT * FROM vw ORDER BY v;
 2	2
 3	3
 
+# older releases cannot read this view
+statement ok
+DROP VIEW vw;
+
 statement ok
 PREPARE p AS SELECT DISTINCT v.max() OVER () + ? FROM tv;
 

@@ -321,7 +321,9 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 		}
 		//	We map first/last OVER() to first_value/last_value.
 		//	Not sure the semantics match, but we are stuck with it.
-		if (lowercase_name == "first" || lowercase_name == "last") {
+		//	A qualified call with a FILTER or DISTINCT names the aggregate, since the window functions take neither.
+		const bool is_aggregate_call = (filter_expr || distinct) && qualified_function.Path().size() > 1;
+		if (!is_aggregate_call && (lowercase_name == "first" || lowercase_name == "last")) {
 			lowercase_name += "_value";
 		}
 

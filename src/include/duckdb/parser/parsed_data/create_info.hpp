@@ -80,12 +80,15 @@ public:
 	void SetCatalog(Identifier catalog) {
 		qualified_name = qualified_name.WithCatalog(std::move(catalog));
 	}
-	//! Renders the qualified name for ToString - the catalog is omitted for temporary entries and the default schema is
-	//! hidden
+	//! Renders the qualified name for ToString as it is. A temporary entry leaves out its catalog and the default
+	//! schema.
 	DUCKDB_API string QualifiedNameToString() const;
-	//! Drop the catalog component from the qualified name, keeping the (possibly nested) schema path. Use this before
-	//! rendering an entry that lives in a catalog: its catalog is implied by where the statement is run.
+	//! Drop the catalog component from the qualified name, keeping the (possibly nested) schema path. Use this for a
+	//! statement that runs where its catalog is implied.
 	DUCKDB_API void StripCatalogQualification();
+	//! Strip what the SQL of a catalog entry leaves out, which is the catalog and the default schema of its own name
+	//! and a default schema that stands alone in a foreign key. Use this before rendering an entry of a catalog.
+	DUCKDB_API void StripImpliedQualification();
 
 public:
 	void Serialize(Serializer &serializer) const override;

@@ -33,6 +33,8 @@ public:
 	DUCKDB_API string ToString() const override;
 
 	DUCKDB_API unique_ptr<Constraint> Copy() const override;
+	//! Strip the default schema that the SQL of a catalog entry leaves out of the referenced table
+	DUCKDB_API void StripImpliedQualification();
 
 	DUCKDB_API void Serialize(Serializer &serializer) const override;
 	DUCKDB_API static unique_ptr<Constraint> Deserialize(Deserializer &deserializer);

@@ -220,7 +220,7 @@ string TableCatalogEntry::ColumnNamesToSQL(const ColumnList &columns) {
 
 string TableCatalogEntry::ToSQL() const {
 	auto create_info = GetInfo();
-	create_info->StripCatalogQualification();
+	create_info->StripImpliedQualification();
 	return create_info->ToString();
 }
 

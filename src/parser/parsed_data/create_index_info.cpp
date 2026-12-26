@@ -77,7 +77,7 @@ string CreateIndexInfo::ToString() const {
 	if (temporary) {
 		table_name.StripCatalog();
 	}
-	result += table_name.ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += table_name.ToString();
 	if (index_type != "ART") {
 		result += " USING ";
 		result += SQLIdentifier(index_type);

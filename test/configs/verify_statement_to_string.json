@@ -13,13 +13,6 @@
       ]
     },
     {
-      "reason": "main schema qualification is not stringified, which breaks when it's not on the search path",
-      "paths": [
-        "test/sql/catalog/test_set_search_path.test",
-        "test/sql/catalog/test_set_schema.test"
-      ]
-    },
-    {
       "reason": "Literal types not preserved in ToString",
       "paths": [
         "test/sql/types/hugeint/test_hugeint_conversion.test",

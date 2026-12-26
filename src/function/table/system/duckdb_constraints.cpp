@@ -302,7 +302,14 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 			}
 			constraint_index.Append(Value::BIGINT(NumericCast<int64_t>(data.unique_constraint_offset++)));
 			constraint_type_vec.Append(Value(constraint_type));
-			constraint_text.Append(Value(constraint->ToString()));
+			if (constraint->type == ConstraintType::FOREIGN_KEY) {
+				// shown as in the SQL of its table, without the default schema
+				auto foreign_key = constraint->Copy();
+				foreign_key->Cast<ForeignKeyConstraint>().StripImpliedQualification();
+				constraint_text.Append(Value(foreign_key->ToString()));
+			} else {
+				constraint_text.Append(Value(constraint->ToString()));
+			}
 
 			Value expression_text;
 			if (constraint->type == ConstraintType::CHECK) {

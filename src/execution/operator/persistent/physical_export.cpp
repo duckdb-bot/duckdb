@@ -35,8 +35,8 @@ static void WriteCatalogEntries(stringstream &ss, catalog_entry_vector_t &entrie
 		}
 		auto create_info = entry.get().GetInfo();
 		try {
-			// the catalog is implied by the database the export is imported into - keep only the schema path
-			create_info->StripCatalogQualification();
+			// the import implies the catalog and the default schema, so both are left out
+			create_info->StripImpliedQualification();
 			auto to_string = create_info->ToString();
 			ss << to_string;
 		} catch (const NotImplementedException &) {

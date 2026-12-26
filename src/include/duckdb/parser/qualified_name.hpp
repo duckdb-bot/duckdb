@@ -127,6 +127,8 @@ struct QualifiedName {
 			path.erase(path.begin());
 		}
 	}
+	//! Drop the default schema when it is the only qualification
+	void StripDefaultSchema();
 	//! Return a copy of this name qualified with the given catalog, replacing the catalog component it already has.
 	//! An empty catalog strips the catalog qualification.
 	QualifiedName WithCatalog(Identifier catalog) const {

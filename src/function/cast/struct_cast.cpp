@@ -376,11 +376,8 @@ BoundCastInfo DefaultCasts::StructCastSwitch(BindCastInput &input, const Logical
 	case LogicalTypeId::VARCHAR: {
 		// bind a cast in which we convert all child entries to VARCHAR entries
 		auto &struct_children = StructType::GetChildTypes(source);
-		child_list_t<LogicalType> varchar_children;
-		for (auto &child_entry : struct_children) {
-			varchar_children.push_back(make_pair(child_entry.first, LogicalType::VARCHAR));
-		}
-		auto varchar_type = LogicalType::STRUCT(varchar_children);
+		// a TUPLE casts the members by position, as their names can differ only in case
+		auto varchar_type = LogicalType::TUPLE(vector<LogicalType>(struct_children.size(), LogicalType::VARCHAR));
 		auto result = StructBoundCastData::BindStructToStructCast(input, source, varchar_type, StructToVarcharCast);
 		auto &struct_cast_data = result.GetCastData()->Cast<StructBoundCastData>();
 		for (idx_t i = 0; i < result.ChildCastCount(); i++) {

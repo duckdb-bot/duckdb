@@ -1,0 +1,56 @@
+# name: test/sql/storage/slice_bound_list_value_macro.test
+# description: A view in an older storage version keeps a slice bound that calls a macro named list_value of a schema
+# group: [storage]
+
+statement ok
+ATTACH '{TEST_DIR}/slice_bound_list_value_macro.db' AS slices (STORAGE_VERSION 'v1.4.0');
+
+statement ok
+CREATE SCHEMA slices.ss;
+
+statement ok
+CREATE MACRO slices.ss.list_value() AS 2;
+
+statement ok
+CREATE VIEW slices.macro_bound AS SELECT [1, 2, 3][slices.ss.list_value():] AS v;
+
+statement ok
+CREATE VIEW slices.upper_macro_bound AS SELECT [1, 2, 3][:slices.ss.list_value()] AS v;
+
+# bounds that are left out
+statement ok
+CREATE VIEW slices.no_lower_bound AS SELECT [1, 2, 3][:2] AS v;
+
+statement ok
+CREATE VIEW slices.no_upper_bound AS SELECT [1, 2, 3][2:] AS v;
+
+statement ok
+CREATE VIEW slices.no_bound AS SELECT [1, 2, 3][:] AS v;
+
+# the built-in function under its full name is such a bound too
+statement ok
+CREATE VIEW slices.builtin_bound AS SELECT [1, 2, 3][system.main.list_value():] AS v;
+
+query IIIIII
+SELECT (SELECT v FROM slices.macro_bound), (SELECT v FROM slices.upper_macro_bound),
+       (SELECT v FROM slices.no_lower_bound), (SELECT v FROM slices.no_upper_bound),
+       (SELECT v FROM slices.no_bound), (SELECT v FROM slices.builtin_bound);
+----
+[2, 3]	[1, 2]	[1, 2]	[2, 3]	[1, 2, 3]	[1, 2, 3]
+
+statement ok
+CHECKPOINT slices;
+
+statement ok
+DETACH slices;
+
+statement ok
+ATTACH '{TEST_DIR}/slice_bound_list_value_macro.db' AS slices;
+
+# the views return the same after the database is opened again
+query IIIIII
+SELECT (SELECT v FROM slices.macro_bound), (SELECT v FROM slices.upper_macro_bound),
+       (SELECT v FROM slices.no_lower_bound), (SELECT v FROM slices.no_upper_bound),
+       (SELECT v FROM slices.no_bound), (SELECT v FROM slices.builtin_bound);
+----
+[2, 3]	[1, 2]	[1, 2]	[2, 3]	[1, 2, 3]	[1, 2, 3]

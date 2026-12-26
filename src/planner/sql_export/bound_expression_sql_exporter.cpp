@@ -199,6 +199,7 @@ BoundExpressionSQLExportResult
 BoundExpressionSQLExportState::ReplaceCollation(const LogicalType &type, unique_ptr<ParsedExpression> expression,
                                                 const LogicalPlanVerificationPath &path) {
 	if (type.id() != LogicalTypeId::VARCHAR) {
+		// cast_to_type keeps the values and takes the collations of its witness, also where that has none
 		return CastToConstructedType(type, std::move(expression), path);
 	}
 	if (type.HasAlias()) {
@@ -425,15 +426,7 @@ BoundExpressionSQLExportState::ExportColumnRef(const BoundColumnRefExpression &e
 		return result;
 	}
 	if (!expression.GetReturnType().EqualsIncludingCollation(resolved->type)) {
-		if (expression.GetReturnType().id() != LogicalTypeId::VARCHAR) {
-			// cast_to_type keeps the values and takes the collations of its witness, also where that has none
-			return CastToConstructedType(expression.GetReturnType(), std::move(result.GetValue()), path);
-		}
-		if (StringType::GetCollation(expression.GetReturnType()).empty()) {
-			return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(
-			    path, "column_collation_reset", "Clearing an input collation requires a SQL representation")});
-		}
-		return BoundExpressionSQLExportState::PreserveCollation(expression.GetReturnType(), std::move(result), path);
+		return ReplaceCollation(expression.GetReturnType(), std::move(result.GetValue()), path);
 	}
 	return result;
 }

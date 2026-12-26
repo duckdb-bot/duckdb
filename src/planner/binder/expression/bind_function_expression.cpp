@@ -453,6 +453,10 @@ unique_ptr<Expression> ExpressionBinder::BindFunctionArgument(const ParsedExpres
 	if (!result || name.IsSet() || !result->HasAlias()) {
 		return result;
 	}
+	// the keys of an index are stored, so they keep the meaning they were computed with
+	if (binder.IsBindingIndexKey()) {
+		return result;
+	}
 	// only a constant can be the value of an option, and its name comes from the expression, e.g. a generated column
 	if (!result->IsFoldable() || !ReadsArgumentNamesAsOptions(function)) {
 		return result;

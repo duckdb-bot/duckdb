@@ -30,7 +30,11 @@ public:
 	QualifiedName referenced_table;
 
 public:
+	//! Renders the constraint without a default schema that is the only qualification of the referenced table, because
+	//! the binder writes it into every reference. Extensions pass this text on, and SQLite refuses a schema here.
 	DUCKDB_API string ToString() const override;
+	//! Renders the constraint of a statement: DEFAULT keeps the referenced table as the statement names it
+	DUCKDB_API string ToString(QualifiedNameToStringMode mode) const;
 
 	DUCKDB_API unique_ptr<Constraint> Copy() const override;
 	//! Strip the default schema that the SQL of a catalog entry leaves out of the referenced table

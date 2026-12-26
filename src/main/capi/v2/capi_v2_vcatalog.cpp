@@ -1032,13 +1032,6 @@ public:
 				    UniqueConstraint(std::move(names), unique.IsPrimaryKey(), unique.check_mode).ToString());
 				break;
 			}
-			case ConstraintType::FOREIGN_KEY: {
-				// Written as in the SQL of a catalog entry, without the default schema
-				auto foreign_key = constraint->Copy();
-				foreign_key->Cast<ForeignKeyConstraint>().StripImpliedQualification();
-				constraints.push_back(foreign_key->ToString());
-				break;
-			}
 			default:
 				constraints.push_back(constraint->ToString());
 				break;

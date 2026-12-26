@@ -3,6 +3,7 @@
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/parser/constraint.hpp"
+#include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 
 namespace duckdb {
@@ -629,7 +630,10 @@ string AddConstraintInfo::ToString() const {
 	}
 	result += GetQualifiedName().ToString();
 	result += " ADD ";
-	result += constraint->ToString();
+	// a foreign key keeps the name that the statement references
+	result += constraint->type == ConstraintType::FOREIGN_KEY
+	              ? constraint->Cast<ForeignKeyConstraint>().ToString(QualifiedNameToStringMode::DEFAULT)
+	              : constraint->ToString();
 	result += ";";
 	return result;
 }

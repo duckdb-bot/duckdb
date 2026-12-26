@@ -102,6 +102,10 @@ hash_t QualifiedName::Hash() const {
 	return result;
 }
 
+bool QualifiedName::CanBeBuiltin() const {
+	return path.size() == 1 || (path.size() == 3 && path[0] == SYSTEM_CATALOG && path[1] == DEFAULT_SCHEMA);
+}
+
 bool QualifiedName::operator==(const QualifiedName &rhs) const {
 	// compare the full path - the qualification can be deeper than [catalog, schema]
 	if (path.size() != rhs.path.size()) {

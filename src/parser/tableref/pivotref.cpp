@@ -154,7 +154,7 @@ static bool TryFoldForBackwardsCompatibility(const unique_ptr<ParsedExpression> 
 	}
 	case ExpressionType::FUNCTION: {
 		auto &function = expr->Cast<FunctionExpression>();
-		if (function.FunctionName() != "row") {
+		if (!function.IsRowConstructor()) {
 			return false;
 		}
 		for (auto &child : function.GetArgumentsMutable()) {

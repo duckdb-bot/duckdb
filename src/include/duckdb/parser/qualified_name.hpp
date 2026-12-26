@@ -103,6 +103,8 @@ struct QualifiedName {
 	const vector<Identifier> &Path() const {
 		return path;
 	}
+	//! Whether the name can mean a function that the parser knows by name, as it has no qualification or system.main
+	bool CanBeBuiltin() const;
 
 	//! Return a copy of this name with the name replaced, keeping the (possibly nested) catalog/schema qualification
 	QualifiedName WithName(Identifier name) const {

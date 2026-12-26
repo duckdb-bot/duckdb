@@ -321,7 +321,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 		}
 		//	We map first/last OVER() to first_value/last_value.
 		//	Not sure the semantics match, but we are stuck with it.
-		if (lowercase_name == "first" || lowercase_name == "last") {
+		if ((lowercase_name == "first" || lowercase_name == "last") && qualified_function.CanBeBuiltin()) {
 			lowercase_name += "_value";
 		}
 

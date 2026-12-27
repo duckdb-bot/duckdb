@@ -25,6 +25,7 @@
 #include "duckdb/storage/checkpoint/checkpoint_options.hpp"
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/execution/executor.hpp"
 
 namespace duckdb {
@@ -315,8 +316,15 @@ void DuckTransactionManager::Checkpoint(ClientContext &context, bool force) {
 		lock_guard<mutex> start_lock(start_transaction_lock);
 		// wait until any active transactions are finished
 		while (!lock) {
-			context.FastInterruptCheck();
+			// the attempts are a millisecond apart, so each one reads the clock for the query deadline
+			context.InterruptCheck();
 			lock = checkpoint_lock.TryGetExclusiveLock();
+#ifndef DUCKDB_NO_THREADS
+			if (!lock) {
+				// the transactions end on other threads, so sleep between the attempts
+				ThreadUtil::SleepMs(1);
+			}
+#endif
 		}
 	}
 	CheckpointOptions options;

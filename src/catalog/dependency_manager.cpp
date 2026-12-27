@@ -751,12 +751,7 @@ void DependencyManager::ReorderEntries(catalog_entry_vector_t &entries, Visibili
 
 void DependencyManager::ReorderEntry(CatalogTransaction transaction, CatalogEntry &entry, catalog_entry_set_t &visited,
                                      catalog_entry_vector_t &order, bool allow_internal) {
-	auto catalog_entry_p = LookupEntry(transaction, entry);
-	if (!catalog_entry_p) {
-		// A weak dependency on an entry that does not exist
-		return;
-	}
-	auto &catalog_entry = *catalog_entry_p;
+	auto &catalog_entry = *LookupEntry(transaction, entry);
 	if (visited.count(catalog_entry) || (!allow_internal && catalog_entry.internal)) {
 		// Already seen and ordered appropriately
 		return;
@@ -768,7 +763,13 @@ void DependencyManager::ReorderEntry(CatalogTransaction transaction, CatalogEntr
 	catalog_entry_vector_t dependents;
 	// a weak dependency on a table can find a view with that name, whose own dependencies count
 	auto info = GetLookupProperties(catalog_entry);
-	ScanSubjects(transaction, info, [&](DependencyEntry &dep) { dependents.push_back(dep); });
+	ScanSubjects(transaction, info, [&](DependencyEntry &dep) {
+		if (dep.Dependent().flags.IsWeak() && !LookupEntry(transaction, dep)) {
+			// a weak dependency on an entry that does not exist
+			return;
+		}
+		dependents.push_back(dep);
+	});
 	for (auto &dep : dependents) {
 		ReorderEntry(transaction, dep, visited, order, allow_internal);
 	}

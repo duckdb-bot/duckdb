@@ -85,8 +85,9 @@ shared_ptr<DuckDB> DBInstanceCache::GetInstanceInternal(const string &database, 
 	// cache entry exists - check if the actual database still exists
 	if (!db_instance) {
 		if (creation_failed) {
-			// on_create threw and the entry left the cache, a connection made by the callback may keep its instance
-			// alive for any length of time, so the caller looks again instead of waiting for the entry to expire
+			// on_create threw and its call takes the entry out of the cache, a connection made by the callback may keep
+			// the instance alive for any length of time, so the caller looks again instead of waiting for the entry to
+			// expire
 			return nullptr;
 		}
 		// if the instance does not exist, but the cache entry still exists, the instance is being shut down
@@ -139,7 +140,7 @@ shared_ptr<DuckDB> DBInstanceCache::CreateInstanceInternal(const string &databas
 		shared_ptr<DatabaseCacheEntry> cache_entry = make_shared_ptr<DatabaseCacheEntry>();
 		config.db_cache_entry = cache_entry;
 		// Create the new instance after unlocking to avoid new ddb creation requests to be blocked
-		lock_guard<mutex> create_db_lock(cache_entry->update_database_mutex);
+		unique_lock<mutex> create_db_lock(cache_entry->update_database_mutex);
 		db_instances[cache_key] = cache_entry;
 		db_instances_lock.unlock();
 		try {
@@ -154,17 +155,19 @@ shared_ptr<DuckDB> DBInstanceCache::CreateInstanceInternal(const string &databas
 			try {
 				on_create(*db_instance);
 			} catch (...) {
+				cache_entry->creation_failed = true;
+				config.db_cache_entry.reset();
+				db_instance.reset();
+				// the entry was locked while the cache was, so it is unlocked before the cache is locked again
+				create_db_lock.unlock();
 				// a connection made by on_create can keep the instance, and with it this entry, alive after the
 				// failure, so the entry is taken out of the cache now rather than waited for
-				cache_entry->creation_failed = true;
 				db_instances_lock.lock();
 				auto current_entry = db_instances.find(cache_key);
 				if (current_entry != db_instances.end() && current_entry->second.lock() == cache_entry) {
 					db_instances.erase(current_entry);
 				}
 				db_instances_lock.unlock();
-				config.db_cache_entry.reset();
-				db_instance.reset();
 				throw;
 			}
 		}

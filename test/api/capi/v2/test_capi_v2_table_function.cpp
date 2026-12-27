@@ -1,4 +1,5 @@
 #include "test_capi_v2.hpp"
+#include "test_exception_matcher.hpp"
 
 #include <string>
 #include <vector>
@@ -1503,6 +1504,17 @@ TEST_CASE("V2 table: a scan is not copied when the function does not claim its f
 	REQUIRE(QueryI64(fx.conn, "SELECT max(n) FROM (SELECT count(*) OVER () AS n FROM claim_limited() WHERE i < 10)") ==
 	        12);
 	REQUIRE(claim_init_global_count == 1);
+
+	// A copy of the plan itself reports the function.
+	auto &con = *reinterpret_cast<duckdb::Connection *>(fx.conn);
+	claim_calls_left = 1;
+	con.BeginTransaction();
+	auto plan = duckdb::TestExtractPlan(con, "SELECT i FROM claim_limited() WHERE i < 10");
+	REQUIRE_THROWS_MATCHES(
+	    plan->Copy(*con.context), std::exception,
+	    duckdb::ExceptionMatches(duckdb::ExceptionType::NOT_IMPLEMENTED,
+	                             Catch::Contains("table function \"claim_limited\": it does not accept")));
+	con.Rollback();
 }
 
 TEST_CASE("V2 table: a copied scan claims filters on columns it no longer reads", "[capi_v2][table_function]") {

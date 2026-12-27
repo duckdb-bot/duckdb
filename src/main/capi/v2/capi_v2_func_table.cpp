@@ -671,7 +671,7 @@ static auto CV2TableCopyPushdown(ClientContext &context, const LogicalGet &sourc
 		CV2TableFilterPushdown(context, copy, copy.bind_data.get(), offered.filters);
 		if (!offered.filters.empty()) {
 			throw NotImplementedException(
-			    "Cannot copy a scan of table function \"%s\": it does not accept its filters again",
+			    "Cannot copy a scan of table function %s: it does not accept its filters again",
 			    copy.function.GetName());
 		}
 	}

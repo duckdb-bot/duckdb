@@ -1060,16 +1060,17 @@ void ProjExecCb(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_context_h
 	global.position += rows;
 }
 
-// The declared column of every predicate that AcceptAllPushdownCb accepted.
+// The declared column of every predicate that AcceptPushdownCb accepted, and how many more it accepts.
 std::vector<idx_t> accepted_columns;
+idx_t accepts_left = 0;
 
-void AcceptAllPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle info, duckdb_v2_context_handle,
-                         duckdb_v2_error_info_handle *err) {
+void AcceptPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle info, duckdb_v2_context_handle,
+                      duckdb_v2_error_info_handle *err) {
 	idx_t count = 0;
 	if (duckdb_v2_table_function_filter_pushdown_get_filter_count(info, &count, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
-	for (idx_t i = 0; i < count; i++) {
+	for (idx_t i = 0; i < count && accepts_left > 0; i++) {
 		duckdb_v2_expression_handle filter = nullptr;
 		duckdb_v2_expression_handle left = nullptr;
 		idx_t column = 0;
@@ -1083,6 +1084,7 @@ void AcceptAllPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle in
 			return;
 		}
 		accepted_columns.push_back(declared);
+		accepts_left--;
 	}
 }
 
@@ -1514,16 +1516,26 @@ TEST_CASE("V2 table: a scan is not copied when the function does not claim its f
 	    plan->Copy(*con.context), std::exception,
 	    duckdb::ExceptionMatches(duckdb::ExceptionType::NOT_IMPLEMENTED,
 	                             Catch::Contains("table function \"claim_limited\": it does not accept")));
+
+	// Claiming one of the two filters of a call is not enough.
+	RegisterProj(fx.conn, "proj_limited", true, AcceptPushdownCb);
+	accepts_left = 3;
+	plan = duckdb::TestExtractPlan(con, "SELECT z FROM proj_limited() WHERE x < 2 AND y < 102");
+	REQUIRE_THROWS_MATCHES(
+	    plan->Copy(*con.context), std::exception,
+	    duckdb::ExceptionMatches(duckdb::ExceptionType::NOT_IMPLEMENTED,
+	                             Catch::Contains("table function \"proj_limited\": it does not accept")));
 	con.Rollback();
 }
 
 TEST_CASE("V2 table: a copied scan claims filters on columns it no longer reads", "[capi_v2][table_function]") {
 	EnvFixture fx;
-	RegisterProj(fx.conn, "proj_claim", true, AcceptAllPushdownCb);
+	RegisterProj(fx.conn, "proj_claim", true, AcceptPushdownCb);
 	auto &con = *reinterpret_cast<duckdb::Connection *>(fx.conn);
 
 	// Only the claimed filter needs y, so the optimized scan reads z alone.
 	accepted_columns.clear();
+	accepts_left = 2;
 	con.BeginTransaction();
 	auto plan = duckdb::TestExtractPlan(con, "SELECT z FROM proj_claim() WHERE y < 102");
 	auto copy = plan->Copy(*con.context);

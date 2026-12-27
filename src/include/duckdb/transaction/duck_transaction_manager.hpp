@@ -123,6 +123,11 @@ private:
 	//! Get the checkpoint type of an automatic checkpoint
 	CheckpointDecision GetCheckpointType(DuckTransaction &transaction, const UndoBufferProperties &undo_properties);
 
+	//! Prevents new transactions from starting for as long as it lives
+	struct TransactionStartPause;
+	//! Waits until new transactions can start and returns the lock to start one. Throws if the query is interrupted
+	unique_lock<mutex> LockTransactionStart(const Context &context);
+
 	bool HasOtherTransactions(DuckTransaction &transaction);
 	void CleanupTransactions();
 	//! Lets the block manager reuse the blocks that checkpoints freed before every active transaction started
@@ -172,8 +177,12 @@ private:
 	vector<unique_ptr<DuckTransaction>> recently_committed_transactions;
 	//! The lock used for transaction operations
 	mutex transaction_lock;
-	//! Lock necessary to start transactions only - used by FORCE CHECKPOINT to prevent new transactions from starting
+	//! Lock necessary to start transactions only
 	mutex start_transaction_lock;
+	//! Whether a waiting FORCE CHECKPOINT prevents new transactions from starting
+	bool transaction_starts_paused = false;
+	//! Signalled (under start_transaction_lock) when new transactions can start again
+	std::condition_variable transaction_starts_resumed;
 
 	//! Every commit before this bound is durable; it only ever advances. A transaction stays in
 	//! active_transactions until its commit is durable, so new snapshots are bounded below commits

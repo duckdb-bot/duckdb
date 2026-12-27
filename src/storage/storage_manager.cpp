@@ -1419,7 +1419,7 @@ bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientConte
 		ThreadUtil::SleepMs(checkpoint_sleep_ms);
 	}
 
-	// Read-only: a concurrent FORCE CHECKPOINT holds start_transaction_lock while waiting for this checkpoint.
+	// Read-only: a concurrent FORCE CHECKPOINT that waits for this checkpoint blocks other transactions.
 	auto &transaction = checkpoint_context->transaction;
 	transaction.BeginTransaction();
 	transaction.SetReadOnly();

@@ -82,11 +82,35 @@ DuckTransactionManager &DuckTransactionManager::Get(AttachedDatabase &db) {
 	return reinterpret_cast<DuckTransactionManager &>(transaction_manager);
 }
 
+struct DuckTransactionManager::TransactionStartPause {
+	TransactionStartPause(DuckTransactionManager &manager_p, const Context &context) : manager(manager_p) {
+		auto start_lock = manager.LockTransactionStart(context);
+		manager.transaction_starts_paused = true;
+	}
+	~TransactionStartPause() {
+		lock_guard<mutex> start_lock(manager.start_transaction_lock);
+		manager.transaction_starts_paused = false;
+		manager.transaction_starts_resumed.notify_all();
+	}
+
+	DuckTransactionManager &manager;
+};
+
+unique_lock<mutex> DuckTransactionManager::LockTransactionStart(const Context &context) {
+	unique_lock<mutex> start_lock(start_transaction_lock);
+	while (transaction_starts_paused) {
+		context.InterruptCheck();
+		// an interrupt does not signal, so look for one every few milliseconds
+		transaction_starts_resumed.wait_for(start_lock, std::chrono::milliseconds(10));
+	}
+	return start_lock;
+}
+
 Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTransaction &meta_transaction) {
 	// obtain the transaction lock during this function
-	unique_lock<mutex> start_lock(start_transaction_lock, std::defer_lock);
+	unique_lock<mutex> start_lock;
 	if (!meta_transaction.IsReadOnly()) {
-		start_lock.lock();
+		start_lock = LockTransactionStart(context);
 	}
 	lock_guard<mutex> lock(transaction_lock);
 	if (current_start_timestamp >= TRANSACTION_ID_START) { // LCOV_EXCL_START
@@ -311,8 +335,8 @@ void DuckTransactionManager::Checkpoint(ClientContext &context, bool force) {
 
 	} else {
 		// force checkpoint - wait to get an exclusive lock
-		// grab the start_transaction_lock to prevent new transactions from starting
-		lock_guard<mutex> start_lock(start_transaction_lock);
+		// prevent new transactions from starting
+		TransactionStartPause start_pause(*this, context.GetContext());
 		// wait until any active transactions are finished
 		while (!lock) {
 			context.FastInterruptCheck();

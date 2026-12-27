@@ -17,6 +17,7 @@
 #include "duckdb/storage/metadata/metadata_manager.hpp"
 #include "duckdb/storage/storage_info.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <fstream>
 #include <thread>
@@ -1222,6 +1223,65 @@ TEST_CASE("Test internal connections follow the interrupts of their base client"
 		REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(30));
 	}
 }
+
+// without threads the checkpoint cannot wait next to other statements
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("Test statements that wait for a FORCE CHECKPOINT can be interrupted and timed out", "[api]") {
+	DuckDB db(nullptr);
+	Connection writer(db);
+	Connection checkpointer(db);
+	Connection con(db);
+	// one worker thread runs the checkpoint
+	REQUIRE_NO_FAIL(con.Query("SET threads = 2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT 1 AS i"));
+	// the checkpoint waits for this transaction and keeps others from starting
+	REQUIRE_NO_FAIL(writer.Query("BEGIN"));
+	REQUIRE_NO_FAIL(writer.Query("UPDATE t SET i = 2"));
+	// statements that cannot be ended wait until the checkpoint fails at this limit
+	REQUIRE_NO_FAIL(checkpointer.Query("SET max_execution_time = 10000"));
+	auto checkpoint = checkpointer.Submit("FORCE CHECKPOINT");
+	REQUIRE(!checkpoint->HasError());
+
+	// the table can be read until the checkpoint has started to wait
+	REQUIRE_NO_FAIL(con.Query("SET max_execution_time = 50"));
+	auto result = con.Query("SELECT i FROM t");
+	for (idx_t i = 0; i < 10000 && !result->HasError(); i++) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		result = con.Query("SELECT i FROM t");
+	}
+	REQUIRE(result->HasError());
+	REQUIRE_THAT(result->GetError(), Catch::Contains("Query exceeded maximum execution time"));
+	// a second checkpoint waits for the first one
+	result = con.Query("FORCE CHECKPOINT");
+	REQUIRE(result->HasError());
+	REQUIRE_THAT(result->GetError(), Catch::Contains("Query exceeded maximum execution time"));
+
+	REQUIRE_NO_FAIL(con.Query("SET max_execution_time = 0"));
+	for (auto query : {"SELECT i FROM t", "FORCE CHECKPOINT"}) {
+		std::atomic<bool> finished(false);
+		// a query that starts forgets an earlier interrupt, so repeat it until the query has ended
+		std::thread interrupter([&]() {
+			while (!finished) {
+				con.Interrupt();
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		});
+		result = con.Query(query);
+		finished = true;
+		interrupter.join();
+		REQUIRE(result->HasError());
+		REQUIRE_THAT(result->GetError(), Catch::Contains("Interrupted!"));
+	}
+
+	// the checkpoint is still waiting, and once it is interrupted transactions can start again
+	checkpointer.Interrupt();
+	checkpoint->Complete();
+	REQUIRE(checkpoint->HasError());
+	REQUIRE_THAT(checkpoint->GetError(), Catch::Contains("Interrupted!"));
+	result = con.Query("SELECT i FROM t");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}
+#endif
 
 TEST_CASE("Test ExtractStatements error location", "[api]") {
 	DuckDB db(nullptr);

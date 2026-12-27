@@ -127,13 +127,17 @@ struct FailingState : public ClientContextState {
 //! States on one connection, in the order in which their hooks run
 vector<shared_ptr<FailingState>> RegisterFailingStates(Connection &con, idx_t count) {
 	auto &registry = con.context->GetContext().GetRegisteredState();
+	vector<shared_ptr<FailingState>> inserted;
 	for (idx_t i = 0; i < count; i++) {
-		registry.Insert("failing_state_" + to_string(i), make_shared_ptr<FailingState>());
+		inserted.push_back(make_shared_ptr<FailingState>());
+		registry.Insert("failing_state_" + to_string(i), inserted.back());
 	}
 	vector<shared_ptr<FailingState>> states;
-	for (auto &state : registry.States()) {
-		if (dynamic_cast<FailingState *>(state.get())) {
-			states.push_back(shared_ptr_cast<ClientContextState, FailingState>(state));
+	for (auto &registered : registry.States()) {
+		for (auto &state : inserted) {
+			if (registered.get() == state.get()) {
+				states.push_back(state);
+			}
 		}
 	}
 	return states;

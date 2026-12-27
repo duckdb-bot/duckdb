@@ -409,7 +409,10 @@ void LogicalGet::PushdownComplexFilter(ClientContext &context, vector<unique_ptr
 			}
 		}
 	}
-	if (!retained && (!consumed.empty() || extra_info.total_files.IsValid())) {
+	if (consumed.empty() && !extra_info.total_files.IsValid()) {
+		return;
+	}
+	if (!retained) {
 		retained.emplace();
 	}
 	for (auto &filter : consumed) {

@@ -13,6 +13,7 @@
 
 namespace duckdb {
 class BoundColumnRefExpression;
+class LogicalOperator;
 class WindowExpression;
 
 class BoundSelectNode;

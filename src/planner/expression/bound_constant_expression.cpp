@@ -61,12 +61,12 @@ static bool SameRepresentation(const Value &left, const Value &right) {
 	case PhysicalType::FLOAT: {
 		auto left_float = left.GetValueUnsafe<float>();
 		auto right_float = right.GetValueUnsafe<float>();
-		return memcmp(&left_float, &right_float, sizeof(float)) == 0;
+		return Load<uint32_t>(const_data_ptr_cast(&left_float)) == Load<uint32_t>(const_data_ptr_cast(&right_float));
 	}
 	case PhysicalType::DOUBLE: {
 		auto left_double = left.GetValueUnsafe<double>();
 		auto right_double = right.GetValueUnsafe<double>();
-		return memcmp(&left_double, &right_double, sizeof(double)) == 0;
+		return Load<uint64_t>(const_data_ptr_cast(&left_double)) == Load<uint64_t>(const_data_ptr_cast(&right_double));
 	}
 	case PhysicalType::LIST:
 		return SameChildren(ListValue::GetChildren(left), ListValue::GetChildren(right));

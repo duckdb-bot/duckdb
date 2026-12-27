@@ -311,7 +311,7 @@ void ColumnWriter::HandleDefineLevels(ColumnWriterState &state, ColumnWriterStat
 
 //! Creates the writer of a column without children
 static unique_ptr<ColumnWriter> CreateLeafWriter(ParquetWriter &writer, ParquetColumnSchema schema,
-                                                 vector<Identifier> path_in_schema, const LogicalType &type) {
+                                                 const vector<Identifier> &path_in_schema, const LogicalType &type) {
 	const bool parquet_write_timestamp_as_int96 = writer.WriteTimestampAsInt96();
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN:
@@ -504,7 +504,7 @@ static bool OpenWriterFrame(ParquetWriter &writer, vector<Identifier> path_in_sc
 		if (field_id && field_id->set) {
 			schema.field_id = field_id->field_id;
 		}
-		result = CreateLeafWriter(writer, std::move(schema), std::move(path_in_schema), type);
+		result = CreateLeafWriter(writer, std::move(schema), path_in_schema, type);
 		return false;
 	}
 

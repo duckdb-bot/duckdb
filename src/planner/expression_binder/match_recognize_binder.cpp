@@ -682,7 +682,7 @@ BindResult MatchRecognizeDefineBinder::BindUnnest(const FunctionExpression &func
                                                   bool root_expression) {
 	// an unnest would run below the matcher and hand it every row once per element
 	// thrown, so that an arrow lambda is not bound again as a JSON operator, whose error can hide this one
-	auto refusal = ExpressionBinder::BindUnnest(function, depth, root_expression);
+	auto refusal = BindUnsupportedExpression(function, depth, UnsupportedUnnestMessage());
 	refusal.error.Throw();
 }
 

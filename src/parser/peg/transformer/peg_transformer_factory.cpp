@@ -27,7 +27,7 @@ namespace duckdb {
 namespace {
 
 //! Room for the first blocks of the three arenas that a parse has at a time, each twice the initial capacity
-constexpr idx_t PARSER_UNLIMITED_MEMORY = 3 * 2 * PARSER_ARENA_INITIAL_CAPACITY;
+constexpr idx_t PARSER_UNLIMITED_MEMORY = PARSER_ARENA_INITIAL_CAPACITY * 2 * 3;
 
 struct ParserAllocatorData : public PrivateAllocatorData {
 	ParserAllocatorData(Allocator &unlimited_p, Allocator &limited_p) : unlimited(unlimited_p), limited(limited_p) {

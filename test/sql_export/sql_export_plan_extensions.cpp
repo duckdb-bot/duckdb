@@ -1,9 +1,15 @@
 #include "logical_plan_sql_export_test_helpers.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/main/config.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_default_expression.hpp"
 #include "duckdb/planner/operator/logical_explain.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
 
 namespace logical_plan_sql_export_test {
 
@@ -165,6 +171,89 @@ TEST_CASE("Logical plan SQL export isolates extension column names and scope mod
 		REQUIRE(result->Equals(*direct, false));
 		if (string(sql).find("WITH") != string::npos) {
 			REQUIRE(exported.GetValue().query->Cast<SelectNode>().from_table->type == TableReferenceType::SUBQUERY);
+		}
+	}
+}
+
+//! A scan of the first numbers, and an optimizer rule that moves a LIMIT into it
+struct FirstNumbers : public TableFunctionData {
+	idx_t count = 100;
+
+	unique_ptr<FunctionData> Copy() const override {
+		auto result = make_uniq<FirstNumbers>();
+		result->count = count;
+		return std::move(result);
+	}
+	bool Equals(const FunctionData &other) const override {
+		return count == other.Cast<FirstNumbers>().count;
+	}
+
+	struct State : public GlobalTableFunctionState {
+		idx_t position = 0;
+	};
+
+	static unique_ptr<FunctionData> Bind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
+	                                     vector<Identifier> &names) {
+		types = {LogicalType::BIGINT};
+		names = {"i"};
+		return make_uniq<FirstNumbers>();
+	}
+
+	static unique_ptr<GlobalTableFunctionState> Init(ClientContext &, TableFunctionInitInput &) {
+		return make_uniq<State>();
+	}
+
+	static void Scan(ClientContext &, TableFunctionInput &input, DataChunk &output) {
+		auto &position = input.global_state->Cast<State>().position;
+		const auto count =
+		    MinValue<idx_t>(input.bind_data->Cast<FirstNumbers>().count - position, STANDARD_VECTOR_SIZE);
+		output.data[0].Sequence(NumericCast<int64_t>(position), 1, count);
+		output.SetChildCardinality(count);
+		position += count;
+	}
+
+	static void MoveLimit(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
+		for (auto &child : plan->children) {
+			MoveLimit(input, child);
+		}
+		if (plan->type != LogicalOperatorType::LOGICAL_LIMIT) {
+			return;
+		}
+		auto scan = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET);
+		scan->Cast<LogicalGet>().bind_data.write().Cast<FirstNumbers>().count =
+		    plan->Cast<LogicalLimit>().limit_val.GetConstantValue();
+		plan = std::move(plan->children[0]);
+	}
+};
+
+TEST_CASE("EXPLAIN (SQL) keeps a limit that an optimizer extension moves into a scan",
+          "[sql_export][logical_plan_sql_export]") {
+	for (bool pre_optimize : {false, true}) {
+		CAPTURE(pre_optimize);
+		DuckDB db;
+		Connection connection(db);
+		ExtensionLoader loader(*db.instance, "sql_export_first_numbers");
+		loader.RegisterFunction(
+		    TableFunction("first_numbers", {}, FirstNumbers::Scan, FirstNumbers::Bind, FirstNumbers::Init));
+		OptimizerExtension extension;
+		(pre_optimize ? extension.pre_optimize_function : extension.optimize_function) = FirstNumbers::MoveLimit;
+		OptimizerExtension::Register(DBConfig::GetConfig(*connection.context), std::move(extension));
+
+		const string sql = "SELECT i FROM first_numbers() LIMIT 3";
+		auto plan = connection.Query("EXPLAIN " + sql);
+		REQUIRE_NO_FAIL(*plan);
+		REQUIRE_FALSE(StringUtil::Contains(plan->ToString(), "Limit"));
+		REQUIRE(connection.Query(sql)->RowCount() == 3);
+
+		auto prepared = connection.Prepare("EXPLAIN (SQL) " + sql);
+		REQUIRE_FALSE(prepared->HasError());
+		for (bool prepare : {false, true}) {
+			CAPTURE(prepare);
+			auto explained = prepare ? prepared->Execute() : connection.Query("EXPLAIN (SQL) " + sql);
+			REQUIRE_NO_FAIL(*explained);
+			auto result = connection.Query(explained->Collection().GetValue(1, 0).GetValue<string>());
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->RowCount() == 3);
 		}
 	}
 }

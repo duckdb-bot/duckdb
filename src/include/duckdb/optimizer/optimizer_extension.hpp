@@ -32,6 +32,9 @@ struct OptimizerExtensionInput {
 typedef void (*optimize_function_t)(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan);
 typedef void (*pre_optimize_function_t)(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan);
 
+//! The optimizer rules of an extension.
+//! EXPLAIN (SQL) prints the plan without them, they run when the printed query runs.
+//! An extension operator in the bound plan needs its own ToSQL to be printed
 class OptimizerExtension {
 public:
 	//! The optimize function of the optimizer extension.

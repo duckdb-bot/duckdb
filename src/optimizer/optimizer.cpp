@@ -63,6 +63,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/operator/logical_explain.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/main/settings/debug.hpp"
@@ -648,6 +649,15 @@ unique_ptr<LogicalOperator> Optimizer::LowerMandatoryAggregateRewrites(unique_pt
 	return plan_p;
 }
 
+//! Whether EXPLAIN (SQL) prints the plan
+static bool IsPrintedAsSQL(const LogicalOperator &plan) {
+	if (plan.type == LogicalOperatorType::LOGICAL_PREPARE) {
+		return !plan.children.empty() && IsPrintedAsSQL(*plan.children[0]);
+	}
+	return plan.type == LogicalOperatorType::LOGICAL_EXPLAIN &&
+	       plan.Cast<LogicalExplain>().explain_type == ExplainType::EXPLAIN_SQL;
+}
+
 unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan_p) {
 	plan_p = LowerMandatoryAggregateRewrites(std::move(plan_p));
 	if (!enable_optimizer) {
@@ -657,11 +667,13 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 	Verify(*plan_p);
 
 	this->plan = std::move(plan_p);
+	// a rule of an extension can move a part of the query into a scan, where the SQL export does not see it
+	const bool use_extensions = !IsPrintedAsSQL(*plan);
 
 	for (auto &pre_optimizer_extension : OptimizerExtension::Iterate(context)) {
 		RunOptimizer(OptimizerType::EXTENSION, [&]() {
 			OptimizerExtensionInput input {GetContext(), *this, pre_optimizer_extension.optimizer_info.get()};
-			if (pre_optimizer_extension.pre_optimize_function) {
+			if (use_extensions && pre_optimizer_extension.pre_optimize_function) {
 				CTEFilterDependency::Clear(*plan);
 				pre_optimizer_extension.pre_optimize_function(input, plan);
 			}
@@ -673,7 +685,7 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 	for (auto &optimizer_extension : OptimizerExtension::Iterate(context)) {
 		RunOptimizer(OptimizerType::EXTENSION, [&]() {
 			OptimizerExtensionInput input {GetContext(), *this, optimizer_extension.optimizer_info.get()};
-			if (optimizer_extension.optimize_function) {
+			if (use_extensions && optimizer_extension.optimize_function) {
 				optimizer_extension.optimize_function(input, plan);
 			}
 		});

@@ -46,15 +46,16 @@ void *operator new(std::size_t size, const std::nothrow_t &) noexcept {
 	}
 }
 
-void operator delete(void *pointer) noexcept {
+// These are not inlined: GCC warns that std::free does not match operator new where it inlines only the operator delete
+__attribute__((noinline)) void operator delete(void *pointer) noexcept {
 	std::free(pointer);
 }
 
-void operator delete(void *pointer, std::size_t) noexcept {
+__attribute__((noinline)) void operator delete(void *pointer, std::size_t) noexcept {
 	std::free(pointer);
 }
 
-void operator delete(void *pointer, const std::nothrow_t &) noexcept {
+__attribute__((noinline)) void operator delete(void *pointer, const std::nothrow_t &) noexcept {
 	std::free(pointer);
 }
 

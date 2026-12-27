@@ -57,9 +57,9 @@ TEST_CASE("An older version of a table hands out the indexes of its own version"
 	// a row of the older version is checked against the primary key alone
 	DataChunk chunk;
 	chunk.Initialize(Allocator::Get(context), storage.GetTypes());
-	chunk.SetValue(0, 0, Value::INTEGER(1000));
-	chunk.SetValue(1, 0, Value::BIGINT(6));
-	chunk.SetCardinality(1);
+	chunk.data[0].Append(Value::INTEGER(1000));
+	chunk.data[1].Append(Value::BIGINT(6));
+	chunk.CheckCardinality(1);
 	auto binder = Binder::CreateBinder(context);
 	auto bound_constraints = binder->BindConstraints(table);
 	auto constraint_state = storage.InitializeConstraintState(table, bound_constraints);

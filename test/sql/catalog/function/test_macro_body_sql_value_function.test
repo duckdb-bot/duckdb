@@ -96,3 +96,37 @@ query T
 SELECT who() = current_user();
 ----
 true
+
+# a CHECK constraint and a generated column read the function too
+statement ok
+CREATE TABLE checked (v VARCHAR CHECK (v <> who()));
+
+statement error
+INSERT INTO checked SELECT current_user();
+----
+CHECK constraint failed
+
+statement ok
+INSERT INTO checked VALUES ('someone else');
+
+query T
+SELECT v FROM checked;
+----
+someone else
+
+statement ok
+CREATE TABLE generated (v VARCHAR, is_me BOOLEAN AS (v = who()));
+
+statement ok
+INSERT INTO generated SELECT current_user();
+
+query TT
+SELECT v = current_user(), is_me FROM generated;
+----
+true	true
+
+statement ok
+DROP TABLE checked;
+
+statement ok
+DROP TABLE generated;

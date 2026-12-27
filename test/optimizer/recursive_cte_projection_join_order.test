@@ -163,3 +163,47 @@ JOIN (SELECT * FROM frontier) w ON true
 JOIN nodes n ON w.i + d.delta = n.i AND w.h <= n.h + 1;
 ----
 physical_plan	<REGEX>:.*(NESTED_LOOP_JOIN|HASH_JOIN).*
+
+# A LIMIT over the recursive input keeps the restriction, so the range conditions stay above the equality join.
+query II
+WITH RECURSIVE r(v) AS (
+    SELECT 500
+    UNION
+    SELECT lo.k + 1
+    FROM range(1000) lo(k)
+    JOIN range(1000) hi(k) ON lo.k = hi.k
+    JOIN (SELECT v FROM r ORDER BY v LIMIT 10) l ON l.v >= lo.k AND l.v <= hi.k
+    WHERE lo.k < 510
+)
+SELECT count(*), max(v) FROM r;
+----
+11	510
+
+query TT
+EXPLAIN (FORMAT JSON) WITH RECURSIVE r(v) AS (
+    SELECT 500
+    UNION
+    SELECT lo.k + 1
+    FROM range(1000) lo(k)
+    JOIN range(1000) hi(k) ON lo.k = hi.k
+    JOIN (SELECT v FROM r ORDER BY v LIMIT 10) l ON l.v >= lo.k AND l.v <= hi.k
+    WHERE lo.k < 510
+)
+SELECT count(*), max(v) FROM r;
+----
+physical_plan	<REGEX>:.*"Conditions": "k = k".*
+
+# An equality join with the limited input is still reordered, so the two ranges are not joined first.
+query TT
+EXPLAIN (FORMAT JSON) WITH RECURSIVE r(v) AS (
+    SELECT 500
+    UNION
+    SELECT lo.k + 1
+    FROM range(1000) lo(k)
+    JOIN range(1000) hi(k) ON lo.k = hi.k
+    JOIN (SELECT v FROM r ORDER BY v LIMIT 10) l ON l.v = lo.k
+    WHERE lo.k < 510
+)
+SELECT count(*), max(v) FROM r;
+----
+physical_plan	<!REGEX>:.*"Conditions": "k = k".*

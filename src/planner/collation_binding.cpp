@@ -334,10 +334,12 @@ static bool PushMapCollation(ClientContext &context, unique_ptr<Expression> &sou
 		return false;
 	}
 
+	arguments.clear();
 	arguments.push_back(lambda_parameter_expr->Copy());
 	arguments.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(2)));
 	auto value =
 	    function_binder.BindScalarFunction(Identifier::DefaultSchema(), "struct_extract_at", std::move(arguments));
+	arguments.clear();
 	arguments.push_back(std::move(key));
 	arguments.push_back(std::move(value));
 	auto entry = function_binder.BindScalarFunction(Identifier::DefaultSchema(), "row", std::move(arguments));
@@ -347,17 +349,20 @@ static bool PushMapCollation(ClientContext &context, unique_ptr<Expression> &sou
 
 	auto source_alias = source->GetAlias();
 	ErrorData error;
+	arguments.clear();
 	arguments.push_back(std::move(source));
 	auto entries = function_binder.BindScalarFunction(*map_entries, std::move(arguments), error);
 	if (!entries) {
 		error.Throw();
 	}
+	arguments.clear();
 	arguments.push_back(std::move(entries));
 	arguments.push_back(std::move(lambda));
 	auto normalized = function_binder.BindScalarFunction(*list_transform, std::move(arguments), error);
 	if (!normalized) {
 		error.Throw();
 	}
+	arguments.clear();
 	arguments.push_back(std::move(normalized));
 	source = function_binder.BindScalarFunction(*map_from_entries, std::move(arguments), error);
 	if (!source) {

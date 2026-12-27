@@ -573,7 +573,7 @@ struct QuantileCollatedWindow {
 		while (inputs.Scan(scan, keys)) {
 			sort_keys.Reset();
 			CreateSortKeyHelpers::CreateSortKeyWithValidity(keys.data[0], sort_keys.data[0], modifiers, keys.size());
-			sort_keys.SetCardinality(keys.size());
+			sort_keys.SetChildCardinality(keys.size());
 			state.sort_keys->Append(sort_keys);
 		}
 		WithSortKeys(partition, *state.sort_keys, [&](const WindowPartitionInput &key_partition) {

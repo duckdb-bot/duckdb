@@ -157,7 +157,8 @@ typedef vector<column_t> (*table_function_get_row_id_columns)(ClientContext &con
                                                               optional_ptr<const FunctionData> bind_data);
 
 //! Called on the copy of a scan that was bound again: takes over what pushdown stored in the bind data of the source
-typedef void (*table_function_copy_pushdown_t)(const LogicalGet &source, LogicalGet &copy);
+//! Throws a NotImplementedException if the copy cannot take it over
+typedef void (*table_function_copy_pushdown_t)(ClientContext &context, const LogicalGet &source, LogicalGet &copy);
 
 typedef void (*table_function_set_scan_order)(unique_ptr<RowGroupOrderOptions> order_options,
                                               cow_ptr<FunctionData> &bind_data);

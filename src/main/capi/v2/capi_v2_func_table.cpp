@@ -21,6 +21,21 @@ namespace duckdb::capiv2 {
 
 class CV2TableFunctionInfo;
 
+//! The filters that one call of the filter pushdown callback accepted, with the columns of the scan at that time
+struct CV2AcceptedFilters {
+	vector<unique_ptr<Expression>> filters;
+	vector<ColumnIndex> column_ids;
+
+	auto Copy() const -> CV2AcceptedFilters {
+		CV2AcceptedFilters copy;
+		for (auto &filter : filters) {
+			copy.filters.push_back(filter->Copy());
+		}
+		copy.column_ids = column_ids;
+		return copy;
+	}
+};
+
 //! The bind data of a bound call site: what the data source it scans with needs, and what is only known to the call.
 //! It also carries a borrowed pointer back to the function info, which the registered function owns and which outlives
 //! every call site bound against it.
@@ -41,8 +56,8 @@ public:
 	//! For a function with an operator: whether the operator receives its input from a child of the plan, rather than
 	//! once from the constant arguments of the call
 	bool streaming_input = false;
-	//! Whether the filter pushdown callback accepted filters, which then live only in the bind data
-	bool accepted_filters = false;
+	//! What the filter pushdown callback accepted, call by call: these filters then live only in the bind data
+	vector<CV2AcceptedFilters> accepted_filters;
 
 	auto Copy() const -> unique_ptr<FunctionData> override {
 		auto copy = make_uniq<CV2TableFunctionData>();
@@ -54,7 +69,9 @@ public:
 		copy->cardinality_set = cardinality_set;
 		copy->column_names = column_names;
 		copy->streaming_input = streaming_input;
-		copy->accepted_filters = accepted_filters;
+		for (auto &accepted : accepted_filters) {
+			copy->accepted_filters.push_back(accepted.Copy());
+		}
 		return std::move(copy);
 	}
 	auto Equals(const FunctionData &other) const -> bool override {
@@ -62,7 +79,7 @@ public:
 	}
 	//! A function of the C API is bound from its call only, unless it scans a catalog table or took over filters
 	auto IsIdentifiedByCall() const -> bool override {
-		return !accepted_filters && !table;
+		return accepted_filters.empty() && !table;
 	}
 };
 
@@ -624,16 +641,41 @@ static auto CV2TableFilterPushdown(ClientContext &context, LogicalGet &get,
 		err.ThrowAsException();
 	}
 
+	// nothing else applies these filters from here on, so a copy of the scan needs them again
+	CV2AcceptedFilters accepted;
+	for (idx_t i = 0; i < args.out_handled.size(); i++) {
+		if (args.out_handled[i]) {
+			accepted.filters.push_back((*args.in_filters)[i]->Copy());
+		}
+	}
+	if (!accepted.filters.empty()) {
+		accepted.column_ids = get.GetColumnIds();
+		get.bind_data.write().Cast<CV2TableFunctionData>().accepted_filters.push_back(std::move(accepted));
+	}
+
 	vector<unique_ptr<Expression>> remaining;
 	for (idx_t i = 0; i < filters.size(); i++) {
 		if (!args.out_handled[i]) {
 			remaining.push_back(std::move(filters[i]));
 		}
 	}
-	if (remaining.size() < filters.size()) {
-		get.bind_data.write().Cast<CV2TableFunctionData>().accepted_filters = true;
-	}
 	filters = std::move(remaining);
+}
+
+//! The copy was bound again and knows none of the filters the source accepted: offer them to it in the same way
+static auto CV2TableCopyPushdown(ClientContext &context, const LogicalGet &source, LogicalGet &copy) -> void {
+	auto column_ids = copy.GetColumnIds();
+	for (auto &accepted : source.bind_data->Cast<CV2TableFunctionData>().accepted_filters) {
+		auto offered = accepted.Copy();
+		copy.SetColumnIds(std::move(offered.column_ids));
+		CV2TableFilterPushdown(context, copy, copy.bind_data.get(), offered.filters);
+		if (!offered.filters.empty()) {
+			throw NotImplementedException(
+			    "Cannot copy a scan of table function \"%s\": it does not accept its filters again",
+			    copy.function.GetName());
+		}
+	}
+	copy.SetColumnIds(std::move(column_ids));
 }
 
 //! Runs at plan time and must be deterministic: the optimizer may call it for a plan shape it later discards.
@@ -789,6 +831,7 @@ private:
 		}
 		if (info.scan.filter_pushdown_cb) {
 			function.pushdown_complex_filter = CV2TableFilterPushdown;
+			function.copy_pushdown = CV2TableCopyPushdown;
 		}
 		if (info.partitioning_cb) {
 			function.get_partition_info = CV2TableGetPartitionInfo;

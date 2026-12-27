@@ -354,13 +354,15 @@ static DependencyDependentFlags GetReadDependencyFlags(bool tracked) {
 	return DependencyDependentFlags().SetWeak();
 }
 
-//! Weak dependencies only order entries, which needs what a query reads but not what the views it reads read
-static void SetReadDependencyCallback(CatalogEntryRetriever &retriever, catalog_entry_callback_t callback,
+//! Weak dependencies only order entries, which needs what a query reads but not what the views it reads read. Only a
+//! dependency manager knows them, so the entries of other catalogs do not get any
+static void SetReadDependencyCallback(Catalog &catalog, CatalogEntryRetriever &retriever,
+                                      catalog_entry_callback_t callback,
                                       const DependencyDependentFlags &dependency_flags) {
-	if (dependency_flags.IsWeak()) {
-		retriever.SetDirectReadCallback(std::move(callback));
-	} else {
+	if (!dependency_flags.IsWeak()) {
 		retriever.SetCallback(std::move(callback));
+	} else if (catalog.GetDependencyManager()) {
+		retriever.SetDirectReadCallback(std::move(callback));
 	}
 }
 
@@ -380,7 +382,7 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 			}
 			dependencies->AddDependency(entry, dependency_flags);
 		};
-		SetReadDependencyCallback(view_binder->entry_retriever, std::move(callback), dependency_flags);
+		SetReadDependencyCallback(catalog, view_binder->entry_retriever, std::move(callback), dependency_flags);
 	}
 	view_binder->SetCanContainNulls(true);
 
@@ -679,7 +681,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 		if (info.type == CatalogType::MACRO_ENTRY) {
 			BoundSelectNode sel_node;
 			SelectBinder binder(*this, context, sel_node);
-			SetReadDependencyCallback(entry_retriever, binder_callback, dependency_flags);
+			SetReadDependencyCallback(catalog, entry_retriever, binder_callback, dependency_flags);
 
 			// create a copy of the expression because we do not want to alter the original
 			auto expression = function->Cast<ScalarMacroFunction>().expression->Copy();
@@ -696,7 +698,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 		} else {
 			D_ASSERT(info.type == CatalogType::TABLE_MACRO_ENTRY);
 			auto dummy_binder = CreateBinder(context, this);
-			SetReadDependencyCallback(dummy_binder->entry_retriever, binder_callback, dependency_flags);
+			SetReadDependencyCallback(catalog, dummy_binder->entry_retriever, binder_callback, dependency_flags);
 
 			// create a copy of the query node because we do not want to alter the original
 			auto query_node = function->Cast<TableMacroFunction>().query_node->Copy();

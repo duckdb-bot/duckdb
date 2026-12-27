@@ -211,12 +211,12 @@ static bool IsSameConstant(const Value &left, const Value &right) {
 	case LogicalTypeId::FLOAT: {
 		auto left_float = FloatValue::Get(left);
 		auto right_float = FloatValue::Get(right);
-		return memcmp(&left_float, &right_float, sizeof(float)) == 0;
+		return Load<uint32_t>(const_data_ptr_cast(&left_float)) == Load<uint32_t>(const_data_ptr_cast(&right_float));
 	}
 	case LogicalTypeId::DOUBLE: {
 		auto left_double = DoubleValue::Get(left);
 		auto right_double = DoubleValue::Get(right);
-		return memcmp(&left_double, &right_double, sizeof(double)) == 0;
+		return Load<uint64_t>(const_data_ptr_cast(&left_double)) == Load<uint64_t>(const_data_ptr_cast(&right_double));
 	}
 	default:
 		return false;

@@ -40,6 +40,11 @@ const ParsedExpression &ColumnDefinition::DefaultValue() const {
 	return *expression;
 }
 
+ParsedExpression &ColumnDefinition::DefaultValueMutable() {
+	D_ASSERT(HasDefaultValue());
+	return *expression;
+}
+
 bool ColumnDefinition::HasDefaultValue() const {
 	if (Generated()) {
 		return false;
@@ -226,6 +231,10 @@ void ColumnDefinition::ChangeGeneratedExpressionType(const LogicalType &type) {
 const ParsedExpression &ColumnDefinition::GeneratedExpression() const {
 	D_ASSERT(Generated());
 	return *expression;
+}
+
+bool ColumnDefinition::HasGeneratedExpression() const {
+	return expression != nullptr;
 }
 
 ParsedExpression &ColumnDefinition::GeneratedExpressionMutable() {

@@ -21,7 +21,20 @@
     {
       "reason": "Binding the explained statement evaluates its table function arguments a second time",
       "paths": [
-        "test/issues/general/test_26175_bind_once.test"
+        "test/issues/general/test_26175_bind_once.test",
+        "test/sql/prepared/prepared_search_path_bind_once.test"
+      ]
+    },
+    {
+      "reason": "Planning the explained statement draws a second sample seed, which moves the seeded sequence on",
+      "paths": [
+        "test/sql/function/numeric/setseed_pinned_values.test"
+      ]
+    },
+    {
+      "reason": "Stores renderer settings that do not fit the active renderer, so the verification EXPLAIN fails",
+      "paths": [
+        "test/sql/settings/profiling_renderer_settings_invalid.test"
       ]
     },
     {

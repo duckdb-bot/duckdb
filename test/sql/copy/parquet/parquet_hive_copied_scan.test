@@ -35,3 +35,17 @@ EXPLAIN WITH c AS (FROM pruned_scan() UNION ALL FROM pruned_scan() UNION ALL FRO
 SELECT sum(a), count(*) FROM (FROM c UNION ALL FROM c UNION ALL FROM c UNION ALL FROM c LIMIT 100);
 ----
 physical_plan	<!REGEX>:[\s\S]*CTE[\s\S]*
+
+# a copy of a copy: c is inlined into the body of d, and d after it
+# both are inlined because of their LIMIT, which the union hides until filter pushdown finds its other side empty
+query II
+WITH d AS (WITH c AS (FROM pruned_scan()) FROM ((FROM c UNION ALL FROM c LIMIT 100) UNION ALL FROM empty_scan()))
+SELECT sum(a), count(*) FROM ((FROM d UNION ALL FROM d LIMIT 100) UNION ALL FROM empty_scan());
+----
+40	4
+
+query II
+EXPLAIN WITH d AS (WITH c AS (FROM pruned_scan()) FROM ((FROM c UNION ALL FROM c LIMIT 100) UNION ALL FROM empty_scan()))
+SELECT sum(a), count(*) FROM ((FROM d UNION ALL FROM d LIMIT 100) UNION ALL FROM empty_scan());
+----
+physical_plan	<!REGEX>:[\s\S]*CTE[\s\S]*

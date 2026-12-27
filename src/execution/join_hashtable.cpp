@@ -2479,6 +2479,8 @@ idx_t JoinHashTable::AdvancePointers(Vector &pointers, SelectionVector &out_sel,
 }
 
 void ScanStructure::AdvancePointers(const SelectionVector &sel, idx_t sel_count) {
+	// a chain can be long, so every step along it checks for an interrupt
+	ht.context.FastInterruptCheck();
 	count = ht.AdvancePointers(pointers, sel_vector, sel, sel_count);
 }
 

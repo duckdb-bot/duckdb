@@ -922,7 +922,8 @@ void PipelineExecutor::InitializeChunk(DataChunk &chunk) {
 }
 
 void PipelineExecutor::StartOperator(PhysicalOperator &op) {
-	context.client.FastInterruptCheck();
+	// a single call of an operator can take long, so this check reads the clock every time
+	context.client.InterruptCheck();
 	context.thread.profiler.StartOperator(&op);
 }
 

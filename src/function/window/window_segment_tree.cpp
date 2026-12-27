@@ -1,6 +1,7 @@
 #include "duckdb/function/window/window_segment_tree.hpp"
 
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/function/window/window_aggregate_states.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 
@@ -175,11 +176,12 @@ static idx_t LevelsToBuild(const FrameStats &stats, idx_t fanout, idx_t max_leve
 		return 0;
 	}
 	const hugeint_t width = hugeint_t(last) - hugeint_t(first) + 1;
+	const auto level_fanout = Hugeint::Convert(fanout);
 	idx_t levels = 0;
-	hugeint_t node_width = fanout;
+	auto node_width = level_fanout;
 	while (levels < max_levels && node_width <= width) {
 		++levels;
-		node_width *= fanout;
+		node_width *= level_fanout;
 	}
 	return levels;
 }

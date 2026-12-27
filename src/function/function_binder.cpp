@@ -1329,7 +1329,7 @@ static string ExtractCollation(const vector<unique_ptr<Expression>> &children) {
 }
 
 //! Returns the element type of (nested) LIST and ARRAY types, or the type itself
-static const LogicalType &GetElementType(const LogicalType &type) {
+static LogicalType GetElementType(const LogicalType &type) {
 	if (type.HasAlias()) {
 		return type;
 	}
@@ -1355,7 +1355,7 @@ static bool ComparisonKeysApply(ClientContext &context, const BoundSimpleFunctio
 	auto &argument_types = bound_function.GetArguments();
 	for (idx_t i = 0; i < children.size(); i++) {
 		auto &target_type = argument_types[i].IsComplete() ? argument_types[i] : children[i]->GetReturnType();
-		auto &element_type = GetElementType(target_type);
+		const auto element_type = GetElementType(target_type);
 		if (element_type == target_type) {
 			continue;
 		}

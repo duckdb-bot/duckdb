@@ -137,7 +137,7 @@ void DuckTransaction::PushAppend(DuckTableEntry &table_entry, idx_t start_row, i
 	append_info->count = row_count;
 }
 
-void DuckTransaction::StartPendingAppend(shared_ptr<RowGroupCollection> collection, idx_t start_row) {
+void DuckTransaction::StartPendingAppend(const shared_ptr<RowGroupCollection> &collection, idx_t start_row) {
 	// registered first, so that the end of the commit finds every collection that was marked
 	pending_appends.push_back(collection);
 	collection->StartPendingAppend(start_row);

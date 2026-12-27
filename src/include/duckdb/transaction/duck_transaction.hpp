@@ -105,7 +105,7 @@ public:
 	void PushSequenceUsage(SequenceCatalogEntry &entry, const SequenceData &data);
 	void PushAppend(DuckTableEntry &table_entry, idx_t row_start, idx_t row_count);
 	//! The commit of this transaction appends to the collection from start_row on, see FinishPendingAppends
-	void StartPendingAppend(shared_ptr<RowGroupCollection> collection, idx_t start_row);
+	void StartPendingAppend(const shared_ptr<RowGroupCollection> &collection, idx_t start_row);
 	//! The commit has ended, so other transactions may read up to the end of the collections again
 	void FinishPendingAppends();
 	UndoBufferReference CreateUpdateInfo(DuckTableEntry &table_entry, idx_t type_size, idx_t capacity,

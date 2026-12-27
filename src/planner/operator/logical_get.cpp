@@ -478,6 +478,11 @@ void LogicalGet::Serialize(Serializer &serializer) const {
 	if (bind_info) {
 		throw NotImplementedException("Cannot serialize a table function with process-local bind input");
 	}
+	if (!function.bind && !function.HasSerializationCallbacks()) {
+		// a catalog can create a scan of its table without a function call that binds it again
+		throw NotImplementedException("Cannot serialize table function %s, it has neither bind nor (de)serialize",
+		                              function.GetName());
+	}
 	LogicalOperator::Serialize(serializer);
 	serializer.WriteProperty(200, "table_index", table_index);
 	serializer.WriteProperty(201, "returned_types", returned_types);

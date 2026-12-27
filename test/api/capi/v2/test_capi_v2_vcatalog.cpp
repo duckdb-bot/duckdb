@@ -84,6 +84,8 @@ struct VCatRecorder {
 	bool resolve_in_any_schema = false;
 	//! Build the tables without a scan function
 	bool no_scan_functions = false;
+	//! The name of the scan function, or empty for the default one
+	std::string scan_function_name;
 	idx_t scan_binds = 0;
 	idx_t scan_bind_data_destroyed = 0;
 	bool fail_scan_bind = false;
@@ -752,13 +754,15 @@ DUCKDB_V2_ERROR SetScanExec(duckdb_v2_factory_handle factory, duckdb_v2_table_fu
 }
 
 // The function the tables of "main" are scanned with.
-duckdb_v2_table_function_handle MakeScanFunction(duckdb_v2_factory_handle factory, duckdb_v2_error_info_handle *err) {
+duckdb_v2_table_function_handle MakeScanFunction(duckdb_v2_factory_handle factory, std::string_view name,
+                                                 duckdb_v2_error_info_handle *err) {
 	duckdb_v2_table_function_handle function = nullptr;
 	if (duckdb_v2_table_function_create(factory, &function, err) != DUCKDB_V2_ERROR_NONE) {
 		return nullptr;
 	}
 	if (SetScanExec(factory, function, true, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_table_function_set_projection_pushdown(function, true, err) != DUCKDB_V2_ERROR_NONE) {
+	    duckdb_v2_table_function_set_projection_pushdown(function, true, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_table_function_set_name(function, name.data(), name.size(), err) != DUCKDB_V2_ERROR_NONE) {
 		duckdb_v2_table_function_destroy(&function);
 	}
 	return function;
@@ -987,7 +991,7 @@ bool EnsureTables(duckdb_v2_vcatalog_database_handle database, duckdb_v2_context
 	if (duckdb_v2_context_get_factory(context, &factory, err) != DUCKDB_V2_ERROR_NONE) {
 		return false;
 	}
-	auto scan_function = MakeScanFunction(factory, err);
+	auto scan_function = MakeScanFunction(factory, state.recorder->scan_function_name, err);
 	if (!scan_function) {
 		return false;
 	}
@@ -2026,6 +2030,22 @@ TEST_CASE("V2 vcatalog: tables are scanned with their scan function", "[capi_v2]
 	REQUIRE(recorder.contexts_seen);
 	// The bind data of a scan is destroyed with its statement
 	REQUIRE(recorder.scan_bind_data_destroyed == recorder.scan_binds);
+}
+
+TEST_CASE("V2 vcatalog: a CTE over a table can be read more than once", "[capi_v2][vcatalog]") {
+	// A function with the name of the scan is not read in place of the table
+	for (std::string_view scan_function_name : {"", "duckdb_settings"}) {
+		VCatalogFixture vfx;
+		vfx.recorder.scan_function_name = scan_function_name;
+		auto conn = vfx.fx.conn;
+		REQUIRE(RunSql(conn, "ATTACH 'p' AS v (TYPE vtest)") == DUCKDB_V2_ERROR_NONE);
+
+		REQUIRE(CountRows(conn, "WITH c AS NOT MATERIALIZED (SELECT name FROM v.main.t1) "
+		                        "SELECT a.name, b.name FROM c AS a, c AS b") == 9);
+		// Dropping the empty input of the outer UNION makes the CTE worth inlining
+		REQUIRE(CountRows(conn, "WITH c AS (SELECT name FROM v.main.t1) SELECT name FROM (FROM c UNION ALL "
+		                        "FROM c LIMIT 10) UNION ALL SELECT 'x' WHERE false") == 6);
+	}
 }
 
 TEST_CASE("V2 vcatalog: an error the scan bind callback reports fails the statement", "[capi_v2][vcatalog]") {

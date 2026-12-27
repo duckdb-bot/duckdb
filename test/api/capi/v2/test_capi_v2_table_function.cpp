@@ -1348,6 +1348,22 @@ TEST_CASE("V2 table: claimed filters are no longer applied by the engine", "[cap
 	REQUIRE(QueryI64(fx.conn, "SELECT count(*) FROM claim_probe(100) WHERE i > 90") == 9);
 }
 
+TEST_CASE("V2 table: the exported SQL keeps claimed filters", "[capi_v2][table_function][sql_export]") {
+	EnvFixture fx;
+	RegisterClaim(fx, "claim_export", ClaimPushdownCb);
+
+	for (std::string sql :
+	     {"SELECT i FROM claim_export(100) WHERE i < 10", "SELECT count(*) FROM claim_export(100) WHERE i < 10",
+	      "SELECT i FROM claim_export(100) WHERE i < 10 AND i % 2 = 0"}) {
+		std::string exported;
+		ForEachCell(fx.conn, "EXPLAIN (SQL) " + sql, [&](const duckdb_v2_vector_view &view, idx_t row) {
+			exported = Convert(static_cast<const duckdb_v2_bytes *>(view.data)[row]);
+		});
+		INFO(exported);
+		REQUIRE(QueryCells(fx.conn, exported) == QueryCells(fx.conn, sql));
+	}
+}
+
 TEST_CASE("V2 table: no-argument scans are shared unless they claimed filters", "[capi_v2][table_function]") {
 	EnvFixture fx;
 	RegisterClaim(fx, "claim_noarg", ClaimPushdownCb, false);

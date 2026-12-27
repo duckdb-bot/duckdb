@@ -234,6 +234,31 @@ TEST_CASE("Common subplans follow the declared table function stability", "[opti
 	REQUIRE(StringUtil::Contains(GetExplainPlan(con, repeatable_query), "__common_subplan_"));
 }
 
+TEST_CASE("Common subplans share the scans that consumed the same filters", "[optimizer][common_subplan]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	TableFunction function("filter_consumer", {}, NonSerializableFunction, RepeatabilityBind, NonSerializableInit);
+	function.pushdown_complex_filter = [](ClientContext &, LogicalGet &, optional_ptr<const FunctionData>,
+	                                      vector<unique_ptr<Expression>> &filters) {
+		filters.clear();
+	};
+	function.serialize = [](Serializer &, const optional_ptr<const FunctionData>, const BoundTableFunction &) {
+	};
+	function.deserialize = [](Deserializer &, BoundTableFunction &) -> unique_ptr<FunctionData> {
+		return make_uniq<TableFunctionData>();
+	};
+	ExtensionInfo extension_info {};
+	ExtensionActiveLoad load_info {*db.instance, extension_info, "test_extension", ""};
+	ExtensionLoader loader {load_info};
+	loader.RegisterFunction(function);
+	REQUIRE_NO_FAIL(con.Query("SET explain_output='optimized_only'"));
+
+	const string even = "SELECT count(*) FROM filter_consumer() WHERE i % 2 = 0";
+	const string third = "SELECT count(*) FROM filter_consumer() WHERE i % 3 = 0";
+	REQUIRE(StringUtil::Contains(GetExplainPlan(con, even + " UNION ALL " + even), "__common_subplan_"));
+	REQUIRE(!StringUtil::Contains(GetExplainPlan(con, even + " UNION ALL " + third), "__common_subplan_"));
+}
+
 // SQL cannot register a statement-cache-supporting, default-stable scan whose separate binds capture
 // different fixed rows. Keep the zero-positional-argument identity guard contract here.
 TEST_CASE("Common subplans require positional parameters to identify repeatable scans", "[optimizer][common_subplan]") {

@@ -12,6 +12,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serialized_table_filters.hpp"
+#include "duckdb/parser/expression_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
@@ -353,6 +354,67 @@ unique_ptr<ExpressionFilter> LogicalGet::BindPushdownExpression(ClientContext &c
 
 bool LogicalGet::CanReorderFilters() const {
 	return table_filters.CanReorder();
+}
+
+//! Binds a filter to the columns of the source, which do not move when the projection of the scan changes.
+//! A column that is not a plain source column keeps its binding, which the SQL export does not resolve.
+static unique_ptr<Expression> BindToSourceColumns(const LogicalGet &get, unique_ptr<Expression> filter) {
+	ExpressionIterator::EnumerateExpression(filter, [](Expression &child) {
+		// scans with the same filters are equal wherever the query states the filters
+		child.SetQueryLocation(QueryLocation());
+	});
+	auto &column_ids = get.GetColumnIds();
+	return ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+	    std::move(filter), [&](const BoundColumnRefExpression &column) -> unique_ptr<Expression> {
+		    auto binding = column.Binding();
+		    if (column.Depth() != 0 || binding.table_index != get.table_index ||
+		        binding.column_index.GetIndex() >= column_ids.size()) {
+			    return nullptr;
+		    }
+		    auto &index = column_ids[binding.column_index.GetIndex()];
+		    if (index.IsVirtualColumn() || index.IsPushdownExtract() || index.HasType()) {
+			    return nullptr;
+		    }
+		    return column.WithBinding(ColumnBinding(TableIndex(ExtraOperatorInfo::FILE_FILTER_TABLE_INDEX),
+		                                            ProjectionIndex(index.GetPrimaryIndex())));
+	    });
+}
+
+void LogicalGet::PushdownComplexFilter(ClientContext &context, vector<unique_ptr<Expression>> &filters) {
+	auto &retained = extra_info.file_filter_expressions;
+	// a scan that skipped files by unknown filters cannot list its filters anymore
+	const bool has_unknown_filters = extra_info.total_files.IsValid() && !retained;
+	vector<unique_ptr<Expression>> offered;
+	offered.reserve(filters.size());
+	for (auto &filter : filters) {
+		offered.push_back(filter->Copy());
+	}
+	function.pushdown_complex_filter(context, *this, bind_data.get(), filters);
+	if (has_unknown_filters) {
+		return;
+	}
+
+	vector<unique_ptr<Expression>> consumed;
+	if (!Expression::ListEquals(offered, filters)) {
+		expression_map_t<idx_t> remaining;
+		for (auto &filter : filters) {
+			remaining[*filter]++;
+		}
+		for (auto &filter : offered) {
+			auto entry = remaining.find(*filter);
+			if (entry != remaining.end() && entry->second > 0) {
+				entry->second--;
+			} else {
+				consumed.push_back(BindToSourceColumns(*this, std::move(filter)));
+			}
+		}
+	}
+	if (!retained && (!consumed.empty() || extra_info.total_files.IsValid())) {
+		retained.emplace();
+	}
+	for (auto &filter : consumed) {
+		retained->push_back(std::move(filter));
+	}
 }
 
 column_t LogicalGet::GetAnyColumn() const {

@@ -271,6 +271,134 @@ TEST_CASE("Logical plan SQL export retains consumed file predicates",
 	TestDeleteDirectory(directory);
 }
 
+//! Returns the numbers below a limit. It consumes filters of the form number < constant, which lower the limit, and
+//! the first volatile filter, which it ignores.
+struct LimitedNumbers {
+	struct BindData : public TableFunctionData {
+		int64_t limit = 100;
+
+		unique_ptr<FunctionData> Copy() const override {
+			auto result = make_uniq<BindData>();
+			result->limit = limit;
+			return std::move(result);
+		}
+		bool Equals(const FunctionData &other) const override {
+			return limit == other.Cast<BindData>().limit;
+		}
+	};
+
+	struct GlobalState : public GlobalTableFunctionState {
+		vector<column_t> column_ids;
+		int64_t position = 0;
+	};
+
+	static unique_ptr<FunctionData> Bind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
+	                                     vector<Identifier> &names) {
+		types = {LogicalType::BIGINT, LogicalType::BIGINT};
+		names = {"negative", "i"};
+		return make_uniq<BindData>();
+	}
+
+	static virtual_column_map_t GetVirtualColumns(ClientContext &, optional_ptr<FunctionData>) {
+		return {{COLUMN_IDENTIFIER_ROW_ID, TableColumn("rowid", LogicalType::BIGINT)}};
+	}
+
+	static unique_ptr<GlobalTableFunctionState> Init(ClientContext &, TableFunctionInitInput &input) {
+		auto result = make_uniq<GlobalState>();
+		result->column_ids = input.column_ids;
+		return std::move(result);
+	}
+
+	static void Scan(ClientContext &, TableFunctionInput &input, DataChunk &output) {
+		auto &state = input.global_state->Cast<GlobalState>();
+		const auto limit = input.bind_data->Cast<BindData>().limit;
+		const auto count = NumericCast<idx_t>(MinValue<int64_t>(limit - state.position, STANDARD_VECTOR_SIZE));
+		for (idx_t col = 0; col < output.ColumnCount(); col++) {
+			auto writer = FlatVector::Writer<int64_t>(output.data[col], count);
+			for (idx_t row = 0; row < count; row++) {
+				const auto value = state.position + NumericCast<int64_t>(row);
+				writer.WriteValue(state.column_ids[col] == 0 ? -value : value);
+			}
+		}
+		output.SetChildCardinality(count);
+		state.position += NumericCast<int64_t>(count);
+	}
+
+	static void PushdownFilters(ClientContext &, LogicalGet &get, optional_ptr<const FunctionData>,
+	                            vector<unique_ptr<Expression>> &filters) {
+		auto &limit = get.bind_data.write().Cast<BindData>().limit;
+		vector<unique_ptr<Expression>> remaining;
+		bool ignored_volatile = false;
+		for (auto &filter : filters) {
+			if (filter->IsVolatile() && !ignored_volatile) {
+				ignored_volatile = true;
+				continue;
+			}
+			if (filter->GetExpressionType() == ExpressionType::COMPARE_LESSTHAN) {
+				auto &comparison = filter->Cast<BoundFunctionExpression>();
+				auto &number = BoundComparisonExpression::Left(comparison);
+				auto &bound = BoundComparisonExpression::Right(comparison);
+				if (number.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+				    get.GetColumnIndex(number.Cast<BoundColumnRefExpression>().Binding()).GetPrimaryIndex() != 0 &&
+				    bound.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+					limit = MinValue(limit, bound.Cast<BoundConstantExpression>().GetValue().GetValue<int64_t>());
+					continue;
+				}
+			}
+			remaining.push_back(std::move(filter));
+		}
+		filters = std::move(remaining);
+	}
+
+	static void Register(DatabaseInstance &db) {
+		TableFunction function("limited_numbers", {}, Scan, Bind, Init);
+		function.projection_pushdown = true;
+		function.pushdown_complex_filter = PushdownFilters;
+		function.get_virtual_columns = GetVirtualColumns;
+		ExtensionLoader loader(db, "sql_export_limited_numbers");
+		loader.RegisterFunction(function);
+	}
+};
+
+TEST_CASE("Logical plan SQL export retains filters that a table function consumed",
+          "[sql_export][logical_plan_sql_export][table_source_sql]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	LimitedNumbers::Register(*db.instance);
+	connection.BeginTransaction();
+	for (string sql :
+	     {"SELECT i FROM limited_numbers() WHERE i < 10", "SELECT negative FROM limited_numbers() WHERE i < 10",
+	      "SELECT count(*) FROM limited_numbers() WHERE i < 10",
+	      "SELECT i FROM limited_numbers() WHERE i < 10 AND i % 2 = 0"}) {
+		CAPTURE(sql);
+		auto native = connection.Query(sql);
+		REQUIRE_NO_FAIL(*native);
+		auto plan = OptimizeLogicalPlanExportQuery(connection, sql);
+		for (bool copy : {false, true}) {
+			CAPTURE(copy);
+			if (copy) {
+				plan = plan->Copy(*connection.context);
+				plan->ResolveOperatorTypes();
+			}
+			auto exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
+			REQUIRE(exported.IsSuccess());
+			auto generated = connection.Query(exported.GetValue().query->ToString());
+			REQUIRE_NO_FAIL(*generated);
+			REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*native, false));
+		}
+	}
+	// a consumed filter cannot be exported when it reads a virtual column or is volatile
+	for (string condition : {"rowid < 10", "random() < 2", "random() < 2 AND random() < 2"}) {
+		CAPTURE(condition);
+		auto plan = OptimizeLogicalPlanExportQuery(connection, "SELECT i FROM limited_numbers() WHERE " + condition);
+		auto get = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET);
+		REQUIRE(get);
+		RequirePlanExportIssue(LogicalPlanSQLExporter::Export(*connection.context, *get),
+		                       LogicalPlanVerificationIssueCode::UNSUPPORTED_SOURCE);
+	}
+	connection.Rollback();
+}
+
 TEST_CASE("Logical plan SQL export renders the retained table AT clause",
           "[sql_export][logical_plan_sql_export][table_source_sql]") {
 	DuckDB db(nullptr);

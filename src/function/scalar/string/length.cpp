@@ -377,7 +377,7 @@ bool ResolveVariantLength(ResolveScalarFunctionTypesInput &input, scalar_functio
 	}
 	auto &bound_function = input.GetBoundFunction();
 	bound_function.GetArguments()[0] = argument.GetReturnType();
-	bound_function.SetFunctionCallback(variant_function);
+	bound_function.SetFunctionCallback(std::move(variant_function));
 	bound_function.SetFallible();
 	return true;
 }

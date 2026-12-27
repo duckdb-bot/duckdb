@@ -1,6 +1,7 @@
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/main/client_context.hpp"
 
 namespace duckdb {
 
@@ -92,17 +93,23 @@ bool StorageLock::TryLockSharedFast() {
 
 void StorageLock::lock_shared() {
 	if (!TryLockSharedFast()) {
-		LockSharedSlow();
+		LockSharedSlow(nullptr);
 	}
 }
 
-void StorageLock::LockSharedSlow() {
+void StorageLock::LockSharedSlow(optional_ptr<const ClientContext> context) {
 	annotated_unique_lock<annotated_mutex> guard(state_lock);
 	// wait for the writers registered before us (they drain and run first), but not for later ones
 	auto target = writer_tickets;
-	if (writer_active || writers_done < target) {
+	while (writer_active || writers_done < target) {
+		if (context) {
+			context->InterruptCheck();
+		}
 		waiters++;
-		while (writer_active || writers_done < target) {
+		if (context) {
+			// an interrupt does not signal, so look for one every few milliseconds
+			state_cv.wait_for(guard, std::chrono::milliseconds(10));
+		} else {
 			state_cv.wait(guard);
 		}
 		waiters--;
@@ -153,8 +160,10 @@ StorageLockKey StorageLock::TryGetExclusiveLock() DUCKDB_NO_THREAD_SAFETY_ANALYS
 	return StorageLockKey(*this, StorageLockType::EXCLUSIVE);
 }
 
-StorageLockKey StorageLock::GetSharedLock() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
-	lock_shared();
+StorageLockKey StorageLock::GetSharedLock(optional_ptr<const ClientContext> context) DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+	if (!TryLockSharedFast()) {
+		LockSharedSlow(context);
+	}
 	return StorageLockKey(*this, StorageLockType::SHARED);
 }
 

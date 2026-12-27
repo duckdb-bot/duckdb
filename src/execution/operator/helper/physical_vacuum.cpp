@@ -102,7 +102,7 @@ SinkFinalizeType PhysicalVacuum::Finalize(Pipeline &pipeline, Event &event, Clie
 
 	auto tbl = table;
 	// Scan tasks have released their local state; only the live mutations need checkpoint exclusion.
-	auto checkpoint_lock = DuckTransaction::Get(context, tbl->ParentCatalog()).GetCheckpointLockForStatement();
+	auto checkpoint_lock = DuckTransaction::Get(context, tbl->ParentCatalog()).GetCheckpointLockForStatement(context);
 	for (idx_t col_idx = 0; col_idx < sink.column_distinct_stats.size(); col_idx++) {
 		tbl->GetStorage().SetDistinct(column_id_map.at(col_idx), std::move(sink.column_distinct_stats[col_idx]));
 	}

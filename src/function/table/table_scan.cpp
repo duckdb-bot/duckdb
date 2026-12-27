@@ -999,7 +999,7 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	const bool indexed_vacuum_may_move_rowids = attached.GetVacuumRebuildIndexThreshold() > 0 ||
 	                                            StorageCompatibility::FromDatabase(attached).CanPersistRowIdGaps();
 	if (indexed_vacuum_may_move_rowids) {
-		vacuum_lock = DuckTransactionManager::Get(attached).SharedVacuumLock();
+		vacuum_lock = DuckTransactionManager::Get(attached).SharedVacuumLock(context);
 	}
 
 	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());

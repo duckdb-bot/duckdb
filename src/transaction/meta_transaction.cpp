@@ -311,7 +311,7 @@ void MetaTransaction::ModifyDatabase(ClientContext &context, AttachedDatabase &d
 	if (transaction.IsReadOnly()) {
 		transaction.SetReadWrite();
 	}
-	transaction.SetModifications(modification);
+	transaction.SetModifications(context, modification);
 	if (db.IsSystem() || db.IsTemporary()) {
 		// we can always modify the system and temp databases
 		return;

@@ -79,12 +79,13 @@ public:
 		return true;
 	}
 
-	//! Obtains a shared lock to the checkpoint lock
-	StorageLockKey SharedCheckpointLock();
+	//! Obtains a shared lock to the checkpoint lock, which waits for a running checkpoint.
+	//! If a context is given, the wait throws when its query is interrupted
+	StorageLockKey SharedCheckpointLock(optional_ptr<const ClientContext> context = nullptr);
 	//! Try to obtain an exclusive checkpoint lock
 	StorageLockKey TryGetCheckpointLock();
 	StorageLockKey TryUpgradeCheckpointLock(StorageLockKey &lock);
-	StorageLockKey SharedVacuumLock();
+	StorageLockKey SharedVacuumLock(optional_ptr<const ClientContext> context = nullptr);
 	StorageLockKey TryGetVacuumLock();
 
 	//! Returns the current version of the catalog (incremented whenever anything changes, not stored between restarts)

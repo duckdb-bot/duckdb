@@ -18,6 +18,7 @@
 #include <condition_variable>
 
 namespace duckdb {
+class ClientContext;
 class StorageLock;
 
 enum class StorageLockType { SHARED = 0, EXCLUSIVE = 1 };
@@ -90,8 +91,8 @@ public:
 
 	//! Get an exclusive lock
 	StorageLockKey GetExclusiveLock();
-	//! Get a shared lock
-	StorageLockKey GetSharedLock();
+	//! Get a shared lock. If a context is given, waiting for the lock throws when its query is interrupted
+	StorageLockKey GetSharedLock(optional_ptr<const ClientContext> context = nullptr);
 	//! Try to get an exclusive lock - if we cannot get it immediately we return an empty key
 	StorageLockKey TryGetExclusiveLock();
 	//! This is a special method that only exists for checkpointing
@@ -106,7 +107,7 @@ private:
 	static constexpr uint64_t READER_MASK = ~WRITER_BIT;
 
 	bool TryLockSharedFast();
-	void LockSharedSlow();
+	void LockSharedSlow(optional_ptr<const ClientContext> context);
 	void UnlockSharedSlow();
 
 	//! Bit 0 is set while any writer is active or waiting (writer_tickets != writers_done); bits 1..63 hold read_count

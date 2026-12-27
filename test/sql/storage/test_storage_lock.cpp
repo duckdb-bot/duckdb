@@ -1,9 +1,15 @@
 #include "catch.hpp"
+#include "duckdb.hpp"
 #include "test_exception_matcher.hpp"
+#include "test_helpers.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/storage/storage_lock.hpp"
+#include "duckdb/transaction/duck_transaction_manager.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <future>
 #include <thread>
 #include <vector>
@@ -227,4 +233,76 @@ TEST_CASE("StorageLock waiting writer drains multiple readers", "[storage]") {
 	r2.Reset();
 	writer.join();
 	REQUIRE(writer_acquired.load(std::memory_order_acquire));
+}
+
+TEST_CASE("Statements that wait for a running checkpoint can be interrupted and timed out", "[storage]") {
+	DuckDB db(nullptr);
+	Connection interrupted(db);
+	Connection limited(db);
+	Connection patient(db);
+	REQUIRE_NO_FAIL(limited.Query("SET max_execution_time = 50"));
+	REQUIRE_NO_FAIL(patient.Query("CREATE TABLE t AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(patient.Query("CREATE TABLE k(i INTEGER PRIMARY KEY)"));
+	REQUIRE_NO_FAIL(patient.Query("INSERT INTO k VALUES (5), (6)"));
+
+	// hold the locks that a checkpoint holds while it runs
+	auto attached = DatabaseManager::Get(*patient.context).GetDatabase(Identifier("memory"));
+	auto &manager = DuckTransactionManager::Get(*attached);
+	auto checkpoint_lock = manager.TryGetCheckpointLock();
+	auto vacuum_lock = manager.TryGetVacuumLock();
+	REQUIRE(checkpoint_lock);
+	REQUIRE(vacuum_lock);
+
+	// nothing ends this statement, so it waits for the locks
+	std::atomic<bool> inserted(false);
+	std::thread insert([&]() {
+		patient.Query("INSERT INTO t VALUES (4)");
+		inserted = true;
+	});
+
+	const vector<string> queries = {
+	    "UPDATE t SET i = 2",          "INSERT INTO t VALUES (3)", "ANALYZE t",
+	    "SELECT i FROM k WHERE i = 5", "PRAGMA database_size",     "FROM pragma_metadata_info()"};
+	vector<string> errors;
+	for (bool interrupt : {true, false}) {
+		auto &con = interrupt ? interrupted : limited;
+		for (auto &query : queries) {
+			std::atomic<bool> finished(false);
+			std::thread watcher([&]() {
+				for (idx_t i = 0; i < 10000 && !finished; i++) {
+					// the query needs time to reach the locks, and it forgets an interrupt that comes before it starts
+					if (interrupt && i >= 50) {
+						con.Interrupt();
+					}
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
+				if (!finished) {
+					// nothing ended the query, so let it have the locks
+					checkpoint_lock.Reset();
+					vacuum_lock.Reset();
+				}
+			});
+			auto result = con.Query(query);
+			finished = true;
+			watcher.join();
+			errors.push_back(result->HasError() ? result->GetError() : "no error");
+		}
+	}
+	const bool locks_held = checkpoint_lock && vacuum_lock && !inserted;
+	checkpoint_lock.Reset();
+	vacuum_lock.Reset();
+	insert.join();
+	REQUIRE(locks_held);
+	for (idx_t i = 0; i < errors.size(); i++) {
+		INFO(queries[i % queries.size()]);
+		REQUIRE_THAT(errors[i],
+		             Catch::Contains(i < queries.size() ? "Interrupted!" : "Query exceeded maximum execution time"));
+	}
+
+	// all of them run now
+	for (auto &query : queries) {
+		REQUIRE_NO_FAIL(patient.Query(query));
+	}
+	auto result = patient.Query("SELECT i FROM t ORDER BY i");
+	REQUIRE(CHECK_COLUMN(result, 0, {2, 2, 3}));
 }

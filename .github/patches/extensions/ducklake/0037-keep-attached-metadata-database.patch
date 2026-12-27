@@ -1,0 +1,36 @@
+diff --git a/src/storage/ducklake_initializer.cpp b/src/storage/ducklake_initializer.cpp
+index e765cf194..d9aa2e323 100644
+--- a/src/storage/ducklake_initializer.cpp
++++ b/src/storage/ducklake_initializer.cpp
+@@ -282,8 +282,13 @@ void DuckLakeInitializer::CheckMetadataCatalogName(DuckLakeTransaction &transact
+ 
+ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
+ 	CheckMetadataCatalogName(transaction);
+-	const string attach_query =
+-	    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
++	// DuckDB does not replace a database with the file it has open, so an attached metadata database is used as it is
++	bool reuse = false;
++	if (auto attached = DatabaseManager::Get(context).GetDatabase(catalog.MetadataDatabaseName())) {
++		reuse = attached->GetCatalog().IsDuckCatalog() && IsMetadataDatabase(transaction, *attached);
++	}
++	const string attach_query = string(reuse ? "ATTACH IF NOT EXISTS" : "ATTACH OR REPLACE") +
++	                            " {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
+ 	auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
+ 	result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() + "\" at path + \"" +
+ 	                     catalog.MetadataPath() + "\"");
+diff --git a/test/sql/branches/branch_attach_replace_statements.test b/test/sql/branches/branch_attach_replace_statements.test
+index 0f3ef55ff..92c2c0a86 100644
+--- a/test/sql/branches/branch_attach_replace_statements.test
++++ b/test/sql/branches/branch_attach_replace_statements.test
+@@ -54,8 +54,10 @@ ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (BRANCH 'dev
+ statement ok
+ CALL disable_logging()
+ 
++# the metadata database stays attached, so its ATTACH names IF NOT EXISTS where the one behind a DETACH names OR REPLACE
+ statement ok
+-SET VARIABLE replaced = (SELECT list(query ORDER BY query) FROM duckdb_logs_parsed('DuckLakeMetadata'))
++SET VARIABLE replaced = (SELECT list(query ORDER BY query) FROM (
++    SELECT replace(query, 'ATTACH IF NOT EXISTS', 'ATTACH OR REPLACE') AS query FROM duckdb_logs_parsed('DuckLakeMetadata')))
+ 
+ statement ok
+ DETACH lake

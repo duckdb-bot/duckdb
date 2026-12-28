@@ -81,6 +81,8 @@ public:
 	optional_ptr<PhysicalMergeActionSource> source;
 	//! Projection that emits the RETURNING data of this action - set up by the PhysicalMergeInto
 	optional_ptr<PhysicalOperator> returning_projection;
+	//! Whether this action runs after the DELETE actions, because the rows it appends can reuse keys of deleted rows
+	bool after_deletes = false;
 };
 
 //! Plans the source that feeds the operators of the given merge action, together with a projection for the
@@ -151,6 +153,8 @@ public:
 private:
 	//! Set up the operators that the given action pushes data into
 	void PlanAction(PhysicalPlan &physical_plan, MergeActionCondition condition, MergeIntoOperator &action);
+	//! The actions that have an operator, in the order in which they run when they depend on each other
+	vector<idx_t> GetRunOrder() const;
 	idx_t GetIndex(MergeActionCondition condition) const;
 	void ComputeMatches(MergeIntoLocalState &local_state, DataChunk &chunk) const;
 

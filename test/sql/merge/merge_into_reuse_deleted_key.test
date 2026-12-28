@@ -1,0 +1,113 @@
+# name: test/sql/merge/merge_into_reuse_deleted_key.test
+# description: MERGE INTO that deletes rows and gives their unique keys to other rows
+# group: [merge]
+
+# an INSERT takes the key of a deleted row
+statement ok
+CREATE TABLE t(id INTEGER PRIMARY KEY, version INTEGER)
+
+statement ok
+INSERT INTO t VALUES (1, 1)
+
+query I
+MERGE INTO t USING (VALUES (1, 2), (2, 2)) s(id, version) ON t.id = s.id AND t.version = s.version
+WHEN NOT MATCHED BY SOURCE THEN DELETE
+WHEN NOT MATCHED THEN INSERT
+----
+3
+
+query II
+FROM t ORDER BY id
+----
+1	2
+2	2
+
+# keys that stay in the table are still duplicates
+statement error
+MERGE INTO t USING (VALUES (1, 3), (2, 3)) s(id, version) ON t.id = s.id AND t.version = s.version
+WHEN NOT MATCHED BY SOURCE AND t.id = 1 THEN DELETE
+WHEN NOT MATCHED THEN INSERT
+----
+Duplicate key "id: 2"
+
+query II
+FROM t ORDER BY id
+----
+1	2
+2	2
+
+# an UPDATE takes the key of a deleted row
+statement ok
+CREATE TABLE users(id INTEGER PRIMARY KEY, email VARCHAR UNIQUE)
+
+statement ok
+INSERT INTO users VALUES (1, 'a'), (2, 'b')
+
+query I
+MERGE INTO users USING (VALUES (1, 'b')) s(id, email) ON users.id = s.id
+WHEN MATCHED THEN UPDATE SET email = s.email
+WHEN NOT MATCHED BY SOURCE THEN DELETE
+----
+2
+
+query II
+FROM users
+----
+1	b
+
+# an UPDATE and an INSERT take the keys of rows that two DELETE actions remove
+statement ok
+CREATE TABLE items(id INTEGER PRIMARY KEY, slot INTEGER, value INTEGER)
+
+statement ok
+CREATE UNIQUE INDEX items_slot ON items(slot)
+
+statement ok
+INSERT INTO items SELECT i, i, 0 FROM range(4000) t(i)
+
+query I
+MERGE INTO items USING (SELECT i AS id FROM range(1000, 5000) t(i)) s ON items.id = s.id
+WHEN MATCHED AND items.id >= 3000 THEN DELETE
+WHEN MATCHED AND items.id < 2000 THEN UPDATE SET slot = items.slot - 1000
+WHEN MATCHED THEN UPDATE SET value = 1
+WHEN NOT MATCHED BY SOURCE THEN DELETE
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.id - 1000, 2)
+----
+5000
+
+query IIIII
+SELECT value, count(*), min(id), min(slot), max(slot) FROM items GROUP BY value ORDER BY value
+----
+0	1000	1000	0	999
+1	1000	2000	2000	2999
+2	1000	4000	3000	3999
+
+# RETURNING, with a row that the same transaction inserted
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO t VALUES (3, 1)
+
+query TII rowsort
+MERGE INTO t USING (VALUES (1, 5), (2, 5), (3, 5)) s(id, version) ON t.id = s.id AND t.version = s.version
+WHEN NOT MATCHED BY SOURCE THEN DELETE
+WHEN NOT MATCHED THEN INSERT
+RETURNING merge_action, id, version
+----
+DELETE	1	2
+DELETE	2	2
+DELETE	3	1
+INSERT	1	5
+INSERT	2	5
+INSERT	3	5
+
+statement ok
+COMMIT
+
+query II
+FROM t ORDER BY id
+----
+1	5
+2	5
+3	5

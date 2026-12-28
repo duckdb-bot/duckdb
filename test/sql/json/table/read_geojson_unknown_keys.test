@@ -1,0 +1,129 @@
+# name: test/sql/json/table/read_geojson_unknown_keys.test
+# description: Reading GeoJSON reports properties and members that the sample does not have
+# group: [table]
+
+require json
+
+# The property "late" comes after the 20480 sampled Features
+statement ok
+COPY (SELECT '{"type":"Feature","geometry":null,"properties":{"a":' || i ||
+             CASE WHEN i = 25000 THEN ',"late":"here"' ELSE '' END || '}}'
+      FROM range(30000) t(i))
+TO '{TEST_DIR}/late_property.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+FROM read_json('{TEST_DIR}/late_property.geojsonl')
+----
+<REGEX>:.*in line 25001: Object \{"a":25000,"late":"here"\} has unknown key "late".*
+
+# Plain JSON gives the same error
+statement error
+FROM read_json('{TEST_DIR}/late_property.geojsonl', geojson = false)
+----
+<REGEX>:.*in line 25001: Object \{"a":25000,"late":"here"\} has unknown key "late".*
+
+query II
+SELECT count(*), any_value(late) FROM read_json('{TEST_DIR}/late_property.geojsonl', sample_size = -1)
+----
+30000	here
+
+# Not an error when not all columns are read, when errors are ignored or when the columns are given
+query II
+SELECT count(*), max(a) FROM read_json('{TEST_DIR}/late_property.geojsonl')
+----
+30000	29999
+
+query I
+SELECT max(a) FROM (SELECT a FROM read_json('{TEST_DIR}/late_property.geojsonl'))
+----
+29999
+
+query II
+SELECT count(geometry), max(a) FROM read_json('{TEST_DIR}/late_property.geojsonl', ignore_errors = true)
+----
+0	29999
+
+statement ok
+CREATE TABLE target(geometry GEOMETRY, a BIGINT)
+
+statement ok
+COPY target FROM '{TEST_DIR}/late_property.geojsonl' (FORMAT json)
+
+query III
+SELECT count(*), count(geometry), max(a) FROM target
+----
+30000	0	29999
+
+# In a FeatureCollection
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[
+{"type":"Feature","id":1,"geometry":null,"properties":{"a":1}},
+{"type":"Feature","id":2,"geometry":null,"properties":{"a":2,"late":"here"}}]}')
+TO '{TEST_DIR}/late_property.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+FROM read_json('{TEST_DIR}/late_property.geojson', sample_size = 1)
+----
+<REGEX>:.*Object \{"a":2,"late":"here"\} has unknown key "late".*
+
+query III
+SELECT id, a, late FROM read_json('{TEST_DIR}/late_property.geojson') ORDER BY id
+----
+1	1	NULL
+2	2	here
+
+# Members of the Feature
+foreach member id bbox title
+
+statement ok
+COPY (SELECT unnest(['{"type":"Feature","geometry":null,"properties":{"a":1}}',
+                     '{"type":"Feature","{member}":[1],"geometry":null,"properties":{"a":2}}']))
+TO '{TEST_DIR}/late_{member}.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+FROM read_json('{TEST_DIR}/late_{member}.geojsonl', sample_size = 1)
+----
+<REGEX>:.*in line 2: Object .* has unknown key "(id|bbox|title)".*
+
+endloop
+
+# The member "type" is not a column but part of the format, in any case
+statement ok
+COPY (SELECT unnest(['{"type":"Feature","geometry":null,"properties":{"a":1}}',
+                     '{"Type":"Feature","geometry":null,"properties":{"a":2}}']))
+TO '{TEST_DIR}/member_type.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+query II
+FROM read_json('{TEST_DIR}/member_type.geojsonl', sample_size = 1)
+----
+NULL	1
+NULL	2
+
+# A property of that name is one like the others
+statement ok
+COPY (SELECT unnest(['{"type":"Feature","geometry":null,"properties":{"a":1}}',
+                     '{"type":"Feature","geometry":null,"properties":{"a":2,"type":"road"}}']))
+TO '{TEST_DIR}/property_type.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+FROM read_json('{TEST_DIR}/property_type.geojsonl', sample_size = 1)
+----
+<REGEX>:.*in line 2: Object \{"a":2,"type":"road"\} has unknown key "type".*
+
+# A property with the name of a member does not make the member known
+statement ok
+COPY (SELECT unnest(['{"type":"Feature","geometry":null,"properties":{"id":1}}',
+                     '{"type":"Feature","id":3,"geometry":null,"properties":{"id":2}}']))
+TO '{TEST_DIR}/property_id.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+FROM read_json('{TEST_DIR}/property_id.geojsonl', sample_size = 1)
+----
+<REGEX>:.*in line 2: Object \{"type":"Feature","id":3.* has unknown key "id".*
+
+# Properties that are read as one value keep every key
+query II
+FROM read_json('{TEST_DIR}/property_type.geojsonl', sample_size = 1, maximum_depth = 1)
+----
+NULL	{"a":1}
+NULL	{"a":2,"type":"road"}

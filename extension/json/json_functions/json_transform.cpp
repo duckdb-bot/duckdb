@@ -542,12 +542,16 @@ static bool TransformToString(yyjson_val *vals[], yyjson_alc *alc, Vector &resul
 template <class KEY_MAP>
 static bool AssignObjectValues(yyjson_val *objects[], yyjson_alc *alc, const idx_t count, const vector<string> &names,
                                vector<yyjson_val **> &nested_vals, JSONTransformOptions &options,
-                               bool error_unknown_key) {
+                               bool error_unknown_key, const case_insensitive_set_t &known_keys) {
 	const idx_t column_count = names.size();
 	// Build hash map from key to column index so we don't have to linearly search using the key
 	KEY_MAP key_map;
 	for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {
 		key_map.insert({{names[col_idx].c_str(), names[col_idx].length()}, col_idx});
+	}
+	// Known keys without a column are in the map too, so that only one in another letter case needs a second lookup
+	for (auto &known_key : known_keys) {
+		key_map.insert({{known_key.c_str(), known_key.length()}, DConstants::INVALID_INDEX});
 	}
 
 	idx_t found_key_count;
@@ -590,6 +594,9 @@ static bool AssignObjectValues(yyjson_val *objects[], yyjson_alc *alc, const idx
 			auto it = key_map.find({key_ptr, key_len});
 			if (it != key_map.end()) {
 				const auto &col_idx = it->second;
+				if (col_idx == DConstants::INVALID_INDEX) {
+					continue;
+				}
 				if (found_keys[col_idx]) {
 					if (success && options.error_duplicate_key) {
 						options.error_message =
@@ -603,7 +610,8 @@ static bool AssignObjectValues(yyjson_val *objects[], yyjson_alc *alc, const idx
 					found_keys[col_idx] = true;
 					found_key_count++;
 				}
-			} else if (success && error_unknown_key && options.error_unknown_key) {
+			} else if (success && error_unknown_key && options.error_unknown_key &&
+			           known_keys.find(string(key_ptr, key_len)) == known_keys.end()) {
 				options.error_message =
 				    StringUtil::Format("Object %s has unknown key \"%s\"", JSONCommon::ValToString(objects[i], 50),
 				                       string(key_ptr, key_len));
@@ -637,7 +645,8 @@ static bool AssignObjectValues(yyjson_val *objects[], yyjson_alc *alc, const idx
 bool JSONTransform::TransformObject(yyjson_val *objects[], yyjson_alc *alc, const idx_t count,
                                     const vector<string> &names, const vector<Vector *> &result_vectors,
                                     JSONTransformOptions &options,
-                                    optional_ptr<const vector<ColumnIndex>> column_indices, bool error_unknown_key) {
+                                    optional_ptr<const vector<ColumnIndex>> column_indices, bool error_unknown_key,
+                                    const case_insensitive_set_t &known_keys) {
 	if (column_indices && column_indices->empty()) {
 		column_indices = nullptr;
 	}
@@ -654,9 +663,9 @@ bool JSONTransform::TransformObject(yyjson_val *objects[], yyjson_alc *alc, cons
 
 	bool success = options.key_match == JSONKeyMatch::CASE_INSENSITIVE
 	                   ? AssignObjectValues<json_key_ci_map_t<idx_t>>(objects, alc, count, names, nested_vals, options,
-	                                                                  error_unknown_key)
+	                                                                  error_unknown_key, known_keys)
 	                   : AssignObjectValues<json_key_map_t<idx_t>>(objects, alc, count, names, nested_vals, options,
-	                                                               error_unknown_key);
+	                                                               error_unknown_key, known_keys);
 
 	for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {
 		auto child_column_index = column_indices ? &(*column_indices)[col_idx] : nullptr;

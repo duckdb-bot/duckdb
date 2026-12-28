@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
@@ -76,9 +77,11 @@ struct TryParseTimeStamp {
 struct JSONTransform {
 	static bool Transform(yyjson_val *vals[], yyjson_alc *alc, Vector &result, const idx_t count,
 	                      JSONTransformOptions &options, optional_ptr<const ColumnIndex> column_index);
+	//! If error_unknown_key is set, a key that is neither in names nor, in any letter case, in known_keys is an error
 	static bool TransformObject(yyjson_val *objects[], yyjson_alc *alc, const idx_t count, const vector<string> &names,
 	                            const vector<Vector *> &result_vectors, JSONTransformOptions &options,
-	                            optional_ptr<const vector<ColumnIndex>> column_indices, bool error_unknown_key);
+	                            optional_ptr<const vector<ColumnIndex>> column_indices, bool error_unknown_key,
+	                            const case_insensitive_set_t &known_keys = {});
 	static bool GetStringVector(yyjson_val *vals[], const idx_t count, const LogicalType &target, Vector &string_vector,
 	                            JSONTransformOptions &options);
 };

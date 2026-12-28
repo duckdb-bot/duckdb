@@ -466,11 +466,13 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 		}
 	}
 
-	// "type", "properties" and "bbox" are consumed by the unnesting, so unknown keys are expected in both groups
 	bool success = true;
 	if (!feature_names.empty()) {
+		// Members are detected in any letter case, and the ones that every Feature has are known without a column too
+		case_insensitive_set_t known_members(feature_names.begin(), feature_names.end());
+		known_members.insert({"type", "geometry", "properties"});
 		success = JSONTransform::TransformObject(values, alc, count, feature_names, feature_vectors, transform_options,
-		                                         feature_indices, false);
+		                                         feature_indices, true, known_members);
 	}
 	if (success && !property_names.empty()) {
 		vector<yyjson_val *> property_values(count);
@@ -479,7 +481,7 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 			property_values[i] = val && unsafe_yyjson_is_obj(val) ? yyjson_obj_get(val, "properties") : nullptr;
 		}
 		success = JSONTransform::TransformObject(property_values.data(), alc, count, property_names, property_vectors,
-		                                         transform_options, property_indices, false);
+		                                         transform_options, property_indices, true);
 	}
 	return success;
 }

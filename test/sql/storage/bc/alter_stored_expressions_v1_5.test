@@ -114,21 +114,24 @@ ALTER TABLE old.checked ADD COLUMN k INTEGER DEFAULT 5
 statement ok
 ALTER TABLE old.checked DROP COLUMN n
 
-# a rename rewrites the stored CHECK, which is then checked like one of CREATE TABLE
+# a rename adds no cast to the stored CHECK that reads the column, only an empty name is refused
 statement error
-ALTER TABLE old.checked RENAME COLUMN i TO j
+ALTER TABLE old.checked RENAME COLUMN i TO ""
 ----
-DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+ALTER TABLE old.checked RENAME COLUMN i TO j
 
 statement error
-INSERT INTO old.checked (i) VALUES (2000)
+INSERT INTO old.checked (j) VALUES (2000)
 ----
 CHECK constraint failed
 
 statement ok
-INSERT INTO old.checked (i) VALUES (3)
+INSERT INTO old.checked (j) VALUES (3)
 
-# a rename rewrites the stored generated expression as well, its cast to a coordinate system is not refused
+# the same for a stored generated expression
 statement ok
 ALTER TABLE old.generated RENAME COLUMN i TO j
 
@@ -228,7 +231,7 @@ g	VARCHAR	'none'	NULL
 query I
 SELECT sql FROM duckdb_tables() WHERE database_name = 'old' AND table_name IN ('checked', 'generated') ORDER BY table_name
 ----
-CREATE TABLE checked(i INTEGER, k INTEGER DEFAULT(5), CHECK((i < (1000 + "old".keep_one(CAST(1 AS DECIMAL(50, 4)))))));
+CREATE TABLE checked(j INTEGER, k INTEGER DEFAULT(5), CHECK((j < (1000 + "old".keep_one(CAST(1 AS DECIMAL(50, 4)))))));
 CREATE TABLE "generated"(j INTEGER, n INTEGER);
 
 # the struct default that the field statements rewrote still applies after the replay
@@ -251,7 +254,7 @@ INSERT INTO old.defaults (i, m) VALUES (5, 51)
 Duplicate key
 
 query II
-SELECT i, k FROM old.checked ORDER BY i
+SELECT j, k FROM old.checked ORDER BY j
 ----
 1	5
 3	5

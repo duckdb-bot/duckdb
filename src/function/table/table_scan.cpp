@@ -797,8 +797,9 @@ public:
 	}
 
 	double TableScanProgress(ClientContext &context, const FunctionData *bind_data_p) const override {
+		const auto scan_rows = state.scan_state.total_rows;
 		// The table is empty or smaller than the standard vector size.
-		if (total_rows == 0) {
+		if (scan_rows == 0) {
 			return 100;
 		}
 
@@ -809,7 +810,7 @@ public:
 		}
 		done_rows += state.scan_state.skipped_rows.load();
 		done_rows += state.local_state.skipped_rows.load();
-		auto percentage = 100 * (static_cast<double>(done_rows) / static_cast<double>(total_rows));
+		auto percentage = 100 * (static_cast<double>(done_rows) / static_cast<double>(scan_rows));
 		if (percentage > 100) {
 			// If the last chunk has fewer elements than STANDARD_VECTOR_SIZE, and if our percentage is over 100,
 			// then we finished this table.

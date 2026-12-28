@@ -378,7 +378,12 @@ bool RowGroupCollection::InitializeScanInRowGroup(ClientContext &context, Collec
 void RowGroupCollection::InitializeParallelScan(ParallelCollectionScanState &state) {
 	state.collection = this;
 	state.row_groups = GetRowGroups();
-	state.max_row = state.row_groups->GetBaseRowId() + GetReadableRowEnd();
+	const auto table_rows = total_rows.load();
+	const auto next_row = next_row_id.load();
+	const auto row_end = MinValue<idx_t>(next_row, GetReadableRowEnd());
+	state.max_row = state.row_groups->GetBaseRowId() + row_end;
+	// the rows from the end to the next row id belong to a commit in progress, the scan does not read them
+	state.total_rows = table_rows - MinValue<idx_t>(table_rows, next_row - row_end);
 	state.AssignRowGroup(state.GetRootSegment(*state.row_groups));
 	state.vector_index = 0;
 	state.batch_index = 0;

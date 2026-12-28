@@ -558,6 +558,8 @@ struct ParallelCollectionScanState {
 	optional_ptr<SegmentNode<RowGroup>> current_row_group;
 	idx_t vector_index;
 	idx_t max_row;
+	//! The number of rows before max_row, which the progress of the scan is measured against
+	idx_t total_rows = 0;
 	idx_t batch_index;
 	//! Rows of assignments that were skipped entirely (e.g. by zonemaps) without being handed out
 	atomic<idx_t> skipped_rows;

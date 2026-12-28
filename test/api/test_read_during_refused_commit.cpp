@@ -39,7 +39,8 @@ using namespace duckdb;
 
 // A commit appends its rows to the tables before it is final, and takes them out again when it is refused. These
 // tests start a read while a commit stands behind its append, and let the read go on once the commit has ended.
-// One adds a constraint there instead, which has to hold for the rows of the commit, and the last two build an index
+// One adds a constraint there instead, which has to hold for the rows of the commit, two build an index, and the last
+// one checks that the progress of a read is complete at its end
 namespace {
 
 //! Parks one call until it is released
@@ -641,6 +642,43 @@ TEST_CASE("An index built during a commit holds its rows when the commit succeed
 
 TEST_CASE("An index built during a commit does not hold its rows when the commit is refused", "[api][transactions]") {
 	BuildIndexDuringCommit("index_build_during_refused_commit.db", true);
+}
+
+TEST_CASE("The progress of a read that starts during a commit reaches 100%", "[api][transactions]") {
+	GatedDatabase gated("read_progress_during_commit.db");
+	Connection committer(*gated.db), writer(*gated.db), reader(*gated.db), watcher(*gated.db);
+	REQUIRE_NO_FAIL(watcher.Query("CREATE TABLE t (k INTEGER, v INTEGER)"));
+	REQUIRE_NO_FAIL(watcher.Query("INSERT INTO t SELECT i, i FROM range(" + to_string(COMMITTED_ROWS) + ") s(i)"));
+	REQUIRE_NO_FAIL(watcher.Query("CREATE TABLE u (a INTEGER)"));
+	REQUIRE_NO_FAIL(watcher.Query("INSERT INTO u VALUES (1)"));
+	REQUIRE_NO_FAIL(committer.Query("BEGIN"));
+	REQUIRE_NO_FAIL(
+	    committer.Query("INSERT INTO t SELECT -i, -i FROM range(1, " + to_string(COMMIT_ROWS + 1) + ") s(i)"));
+	// a transaction that has written, so the commit does not checkpoint in place of its WAL write
+	REQUIRE_NO_FAIL(writer.Query("BEGIN"));
+	REQUIRE_NO_FAIL(writer.Query("UPDATE u SET a = a + 1"));
+	// from here on a read of this connection fails when its progress ends below 100%
+	REQUIRE_NO_FAIL(reader.Query("SET debug_verify_progress='error'"));
+
+	gated.wal->ParkWrite(1);
+	duckdb::unique_ptr<QueryResult> commit_result;
+	std::thread commit_thread([&]() { commit_result = committer.Query("COMMIT"); });
+	auto commit_parked = gated.wal->gate.WaitUntilParked();
+	// a scan by row groups, one that orders them, and one that hands out single vectors
+	auto scanned = reader.Query("SELECT count(*), sum(k) FROM t");
+	auto ordered = reader.Query("SELECT k FROM t ORDER BY k DESC LIMIT 1");
+	auto pragma = reader.Query("PRAGMA verify_parallelism");
+	auto scanned_vectors = reader.Query("SELECT count(*), sum(k) FROM t");
+	gated.wal->gate.Release();
+	commit_thread.join();
+
+	REQUIRE(commit_parked);
+	REQUIRE_NO_FAIL(*commit_result);
+	REQUIRE(RowText(*scanned) == CommittedSums());
+	REQUIRE(RowText(*ordered) == to_string(COMMITTED_ROWS - 1));
+	REQUIRE_NO_FAIL(*pragma);
+	REQUIRE(RowText(*scanned_vectors) == CommittedSums());
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
 }
 
 #endif

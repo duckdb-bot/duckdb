@@ -14,6 +14,7 @@
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/storage/data_table.hpp"
 
 namespace duckdb {
 

@@ -29,8 +29,9 @@ statement ok
 UPDATE s SET i = i + 1
 
 # the rollback needs two blocks at once, the undo block it walks and the block of the update it takes back
+# the count of used memory can be off by 32 KB per CPU, so the limit is far enough below two blocks
 statement ok
-SET memory_limit = '512KB'
+SET memory_limit = '400KB'
 
 statement ok
 ROLLBACK
@@ -54,7 +55,7 @@ statement ok
 UPDATE s SET i = i + 1
 
 statement ok
-SET memory_limit = '512KB'
+SET memory_limit = '400KB'
 
 statement error
 COMMIT
@@ -100,7 +101,7 @@ statement ok
 UPDATE mem.s SET i = i + 1
 
 statement ok
-SET memory_limit = '512KB'
+SET memory_limit = '400KB'
 
 statement ok
 ROLLBACK

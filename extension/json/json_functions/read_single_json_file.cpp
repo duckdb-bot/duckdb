@@ -91,6 +91,7 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 		options.format = scan_info.format;
 		options.record_type = scan_info.record_type;
 		options.auto_detect = scan_info.auto_detect;
+		options.geojson = scan_info.geojson;
 		if (scan_info.type == JSONScanType::READ_JSON_OBJECTS) {
 			// read_json_objects always emits a single JSON column called "json"
 			options.sql_type_list.push_back(LogicalType::JSON());

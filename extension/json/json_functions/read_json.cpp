@@ -234,21 +234,41 @@ static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_erro
 	}
 }
 
+//! The sampled values under a key, as the inferred type no longer has the keys of objects that became a MAP
+static optional_ptr<const JSONStructureNode> FindSampledKey(const JSONStructureNode &node, const string &key) {
+	for (const auto &description : node.descriptions) {
+		const auto entry = description.key_map.find(JSONKey {key.c_str(), key.size()});
+		if (entry != description.key_map.end()) {
+			return description.children[entry->second];
+		}
+	}
+	return nullptr;
+}
+
 //! COPY ... FROM takes its columns from the target table, so their names decide what is read from the Feature
 //! itself and what is looked up in its properties. Only members the Features actually have are bound to the
 //! Feature, so that e.g. a column named "id" reads an "id" property when there is no Feature-level id - which is
-//! where auto-detection would have found it too.
-static void BindGeoJSONFeatureColumns(const LogicalType &type, const vector<Identifier> &names,
-                                      vector<JSONFeatureColumn> &feature_columns) {
-	case_insensitive_set_t feature_members;
-	for (const auto &child : StructType::GetChildTypes(type)) {
-		if (child.first == "geometry" || child.first == "id" || child.first == "bbox") {
-			feature_members.insert(child.first.GetIdentifierName());
-		}
-	}
+//! where auto-detection would have found it too. A column named "properties" reads all of them, unless one of them
+//! has that name.
+static void BindGeoJSONFeatureColumns(const JSONStructureNode &node, const LogicalType &type,
+                                      const vector<Identifier> &names, vector<JSONFeatureColumn> &feature_columns) {
+	const auto properties = FindSampledKey(node, "properties");
 	for (const auto &name : names) {
-		const auto from_properties = feature_members.find(name.GetIdentifierName()) == feature_members.end();
-		feature_columns.push_back(JSONFeatureColumn {from_properties, name.GetIdentifierName()});
+		const auto &key = name.GetIdentifierName();
+		JSONFeatureColumn column {false, key};
+		if (type.id() == LogicalTypeId::GEOMETRY) {
+			// There is no Feature around the geometry, so it is the value itself
+			if (names.size() == 1 || name == "geometry") {
+				column.key = nullopt;
+			}
+		} else if (name == "geometry" || name == "id" || name == "bbox") {
+			column.from_properties = !FindSampledKey(node, key);
+		} else if (name == "properties") {
+			column.from_properties = properties && FindSampledKey(*properties, key);
+		} else {
+			column.from_properties = true;
+		}
+		feature_columns.push_back(std::move(column));
 	}
 }
 
@@ -313,10 +333,13 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 	}
 
 	// Auto-detect record type
-	if (options.record_type == JSONRecordType::AUTO_DETECT) {
-		if (options.geojson.value_or(false) && IsGeoJSONFeatureType(type)) {
+	// Records that are read into given columns stay records, unless the structure shows that they are GeoJSON
+	const auto given_records = options.record_type == JSONRecordType::RECORDS && !names.empty();
+	if (options.record_type == JSONRecordType::AUTO_DETECT || given_records) {
+		if (options.geojson.value_or(false) &&
+		    (IsGeoJSONFeatureType(type) || (given_records && type.id() == LogicalTypeId::GEOMETRY))) {
 			options.record_type = JSONRecordType::FEATURES;
-		} else if (type.id() == LogicalTypeId::STRUCT) {
+		} else if (given_records || type.id() == LogicalTypeId::STRUCT) {
 			options.record_type = JSONRecordType::RECORDS;
 		} else {
 			options.record_type = JSONRecordType::VALUES;
@@ -328,7 +351,7 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 			UnnestGeoJSONFeature(type, options.ignore_errors, return_types, names, feature_columns);
 		} else {
 			// COPY - we already have names/types, but we still need to know where each of them is read from
-			BindGeoJSONFeatureColumns(type, names, feature_columns);
+			BindGeoJSONFeatureColumns(node, type, names, feature_columns);
 		}
 		return;
 	}

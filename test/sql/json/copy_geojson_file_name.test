@@ -1,0 +1,162 @@
+# name: test/sql/json/copy_geojson_file_name.test
+# description: Test COPY ... FROM ... (FORMAT GEOJSON) with file names that do not end in .geojson
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE places (id INTEGER, name VARCHAR, geometry GEOMETRY);
+
+statement ok
+INSERT INTO places VALUES (1, 'alpha', 'POINT (1 2)'), (2, 'beta', 'LINESTRING (0 0, 1 1)'), (3, NULL, NULL);
+
+# The format says that the file holds GeoJSON, both for a FeatureCollection and for one Feature per line
+foreach format geojson geojsonl
+
+foreach extension json tmp geojson geojsonl json.gz geojson.gz geojsonl.gz
+
+statement ok
+COPY places TO '{TEST_DIR}/{format}_places.{extension}' (FORMAT {format});
+
+statement ok
+CREATE OR REPLACE TABLE places_copy AS FROM places LIMIT 0;
+
+query I
+COPY places_copy FROM '{TEST_DIR}/{format}_places.{extension}' (FORMAT {format});
+----
+3
+
+query III
+FROM places_copy ORDER BY id;
+----
+1	alpha	POINT (1 2)
+2	beta	LINESTRING (0 0, 1 1)
+3	NULL	NULL
+
+endloop
+
+# The name of a compressed file says the same as the name of the file in it
+foreach extension geojson geojsonl geojson.gz geojsonl.gz
+
+statement ok
+CREATE OR REPLACE TABLE places_copy AS FROM places LIMIT 0;
+
+query I
+COPY places_copy FROM '{TEST_DIR}/{format}_places.{extension}';
+----
+3
+
+query III
+FROM places_copy ORDER BY id;
+----
+1	alpha	POINT (1 2)
+2	beta	LINESTRING (0 0, 1 1)
+3	NULL	NULL
+
+query III
+SELECT id, name, geometry FROM '{TEST_DIR}/{format}_places.{extension}' ORDER BY id;
+----
+1	alpha	POINT (1 2)
+2	beta	LINESTRING (0 0, 1 1)
+3	NULL	NULL
+
+query I
+SELECT DISTINCT json->>'type' FROM read_json_objects('{TEST_DIR}/{format}_places.{extension}');
+----
+Feature
+
+endloop
+
+endloop
+
+# Both formats read what the other one writes
+statement ok
+CREATE OR REPLACE TABLE places_copy AS FROM places LIMIT 0;
+
+statement ok
+COPY places_copy FROM '{TEST_DIR}/geojson_places.json' (FORMAT GEOJSONL);
+
+statement ok
+COPY places_copy FROM '{TEST_DIR}/geojsonl_places.json' (FORMAT GEOJSON);
+
+query III
+FROM places_copy ORDER BY ALL;
+----
+1	alpha	POINT (1 2)
+1	alpha	POINT (1 2)
+2	beta	LINESTRING (0 0, 1 1)
+2	beta	LINESTRING (0 0, 1 1)
+3	NULL	NULL
+3	NULL	NULL
+
+# Several files at once
+statement ok
+TRUNCATE places_copy;
+
+query I
+COPY places_copy FROM '{TEST_DIR}/geojson*_places.tmp' (FORMAT GEOJSON);
+----
+6
+
+query III
+SELECT DISTINCT * FROM places_copy ORDER BY id;
+----
+1	alpha	POINT (1 2)
+2	beta	LINESTRING (0 0, 1 1)
+3	NULL	NULL
+
+# Partitions that are written with another extension
+statement ok
+COPY places TO '{TEST_DIR}/geojson_partitions' (FORMAT GEOJSON, PARTITION_BY (name), WRITE_PARTITION_COLUMNS true, FILE_EXTENSION 'part');
+
+statement ok
+TRUNCATE places_copy;
+
+query I
+COPY places_copy FROM '{TEST_DIR}/geojson_partitions/*/*.part' (FORMAT GEOJSON);
+----
+3
+
+query III
+FROM places_copy ORDER BY id;
+----
+1	alpha	POINT (1 2)
+2	beta	LINESTRING (0 0, 1 1)
+3	NULL	NULL
+
+# The option takes precedence over the format
+statement ok
+CREATE TABLE raw_collection (type VARCHAR, features JSON);
+
+statement ok
+COPY raw_collection FROM '{TEST_DIR}/geojson_places.json' (FORMAT GEOJSON, GEOJSON false);
+
+query II
+SELECT type, json_array_length(features) FROM raw_collection;
+----
+FeatureCollection	3
+
+# FORMAT JSON still reads the document as it is
+statement ok
+COPY raw_collection FROM '{TEST_DIR}/geojson_places.json' (FORMAT JSON);
+
+query II
+SELECT type, json_array_length(features) FROM raw_collection;
+----
+FeatureCollection	3
+FeatureCollection	3
+
+# Records that are not Features are read as records
+statement ok
+COPY (SELECT 1 AS id, 'plain' AS name, {'type': 'Point', 'coordinates': [5, 6]} AS geometry) TO '{TEST_DIR}/geojson_records.json' (FORMAT JSON);
+
+statement ok
+TRUNCATE places_copy;
+
+statement ok
+COPY places_copy FROM '{TEST_DIR}/geojson_records.json' (FORMAT GEOJSON);
+
+query III
+FROM places_copy;
+----
+1	plain	POINT (5 6)

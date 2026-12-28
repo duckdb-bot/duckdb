@@ -444,6 +444,23 @@ void JSONScan::DeduplicateColumnNames(vector<Identifier> &names) {
 	}
 }
 
+//! The "properties" member of a Feature, found the way the scan matches every other key
+static yyjson_val *GetGeoJSONProperties(yyjson_val *feature, const JSONKeyMatch key_match) {
+	if (key_match == JSONKeyMatch::EXACT) {
+		return yyjson_obj_get(feature, "properties");
+	}
+	size_t idx, max;
+	yyjson_val *key, *val;
+	const std::string_view properties("properties");
+	yyjson_obj_foreach(feature, idx, max, key, val) {
+		const std::string_view name(unsafe_yyjson_get_str(key), unsafe_yyjson_get_len(key));
+		if (name.size() == properties.size() && StringUtil::CIEquals(name, properties)) {
+			return val;
+		}
+	}
+	return nullptr;
+}
+
 //! GeoJSON Features are read as two groups of columns: those taken from the Feature itself, and those taken from
 //! its "properties" object
 static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, const idx_t count,
@@ -476,7 +493,8 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 		vector<yyjson_val *> property_values(count);
 		for (idx_t i = 0; i < count; i++) {
 			auto &val = values[i];
-			property_values[i] = val && unsafe_yyjson_is_obj(val) ? yyjson_obj_get(val, "properties") : nullptr;
+			property_values[i] =
+			    val && unsafe_yyjson_is_obj(val) ? GetGeoJSONProperties(val, transform_options.key_match) : nullptr;
 		}
 		success = JSONTransform::TransformObject(property_values.data(), alc, count, property_names, property_vectors,
 		                                         transform_options, property_indices, false);

@@ -50,6 +50,7 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 	if (retention == Retention::RETAINED_AT_SUBMISSION) {
 		active_query->retention = ResultLifetime::RETAINED;
 	}
+	transaction.SetEnteredByStatement(false);
 	if (transaction.IsAutoCommit() && !transaction.HasActiveTransaction()) {
 		try {
 			transaction.BeginTransaction();
@@ -162,6 +163,9 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 				} else {
 					transaction.Rollback(previous_error);
 				}
+			} else if (transaction.IsEnteredByStatement() && previous_error) {
+				// a BEGIN or JOIN TRANSACTION that reports an error leaves no transaction open
+				transaction.Rollback(previous_error);
 			} else if (invalidate_transaction) {
 				D_ASSERT(!success);
 				if (transaction.GetAutoRollback()) {

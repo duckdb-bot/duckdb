@@ -1,3 +1,4 @@
+#include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
@@ -8,6 +9,9 @@
 #include "duckdb/main/extension_manager.hpp"
 #include "duckdb/main/query_result.hpp"
 #include "duckdb/parallel/task_notifier.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/storage_extension.hpp"
+#include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/function/table_function_input.hpp"
 
@@ -622,6 +626,17 @@ TEST_CASE("A failing StatementEnd ends the query on every state", "[api]") {
 		REQUIRE_NO_FAIL(conn.Query("ROLLBACK"));
 	}
 
+	SECTION("A BEGIN leaves no transaction open") {
+		test.failures_left = 1;
+		unique_ptr<QueryResult> result;
+		REQUIRE_NOTHROW(result = conn.Query("BEGIN"));
+		REQUIRE(result->HasError());
+		REQUIRE_THAT(result->GetError(), Contains(test.FirstError()));
+		test.RequireEndedOnce();
+		REQUIRE(conn.IsAutoCommit());
+		REQUIRE_NO_FAIL(conn.Query("SELECT 42"));
+	}
+
 	SECTION("The error is processed like the error of a statement") {
 		REQUIRE_NO_FAIL(conn.Query("SET errors_as_json = true"));
 		test.failures_left = 1;
@@ -648,6 +663,156 @@ TEST_CASE("A failing StatementEnd ends the query on every state", "[api]") {
 		REQUIRE_NO_FAIL(conn.Query("SELECT 42"));
 	}
 }
+
+namespace {
+
+//! Interrupts the query of a connection once the connection is in an explicit transaction
+struct InterruptingState : ClientContextState {
+	void OnTaskStop(Context &context) override {
+		auto client = context.TryGetClientContext();
+		if (client && !client->transaction.IsAutoCommit()) {
+			client->Interrupt();
+		}
+	}
+};
+
+struct RefusingStorageInfo : StorageExtensionInfo {
+	atomic<bool> refuse {false};
+};
+
+//! Fails to start a transaction while the test asks for it
+class RefusingTransactionManager : public DuckTransactionManager {
+public:
+	RefusingTransactionManager(AttachedDatabase &db, RefusingStorageInfo &info_p)
+	    : DuckTransactionManager(db), info(info_p) {
+	}
+
+	Transaction &StartTransaction(Context &context, MetaTransaction &meta_transaction) override {
+		if (info.refuse) {
+			throw IOException("the database starts no transaction");
+		}
+		return DuckTransactionManager::StartTransaction(context, meta_transaction);
+	}
+
+private:
+	RefusingStorageInfo &info;
+};
+
+struct RefusingStorageExtension : StorageExtension {
+	explicit RefusingStorageExtension(shared_ptr<RefusingStorageInfo> info) {
+		storage_info = std::move(info);
+		attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &, AttachedDatabase &db, const string &,
+		            AttachInfo &, AttachOptions &) -> unique_ptr<Catalog> {
+			return make_uniq_base<Catalog, DuckCatalog>(db);
+		};
+		create_transaction_manager = [](optional_ptr<StorageExtensionInfo> info, AttachedDatabase &db,
+		                                Catalog &) -> unique_ptr<TransactionManager> {
+			return make_uniq<RefusingTransactionManager>(db, static_cast<RefusingStorageInfo &>(*info));
+		};
+	}
+};
+
+} // namespace
+
+TEST_CASE("A BEGIN or JOIN TRANSACTION that reports an error leaves no transaction open", "[api]") {
+	DBConfig config;
+	auto storage = make_shared_ptr<RefusingStorageInfo>();
+	StorageExtension::Register(config, "refusing", make_shared_ptr<RefusingStorageExtension>(storage));
+	DuckDB db(nullptr, &config);
+	Connection conn(db);
+	REQUIRE_NO_FAIL(conn.Query("SET threads = 1"));
+	REQUIRE_NO_FAIL(conn.Query("CREATE TABLE t(i INT)"));
+
+	SECTION("The query is interrupted after it entered the transaction") {
+		auto &states = conn.context->GetContext().GetRegisteredState();
+		SECTION("BEGIN") {
+			states.Insert("interrupting", make_shared_ptr<InterruptingState>());
+			auto result = conn.Query("BEGIN");
+			REQUIRE(result->HasError());
+			REQUIRE_THAT(result->GetError(), Contains("Interrupted!"));
+		}
+		SECTION("JOIN TRANSACTION") {
+			Connection owner(db);
+			REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+			REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (0)"));
+			auto share_id = owner.Query("SELECT share_transaction()")->Collection().GetValue(0, 0).ToString();
+			states.Insert("interrupting", make_shared_ptr<InterruptingState>());
+			auto result = conn.Query("JOIN TRANSACTION '" + share_id + "'");
+			REQUIRE(result->HasError());
+			REQUIRE_THAT(result->GetError(), Contains("Interrupted!"));
+			// it leaves the transaction like a connection that rolls back
+			REQUIRE_NO_FAIL(owner.Query("SELECT 42"));
+			auto commit = owner.Query("COMMIT");
+			REQUIRE(commit->HasError());
+			REQUIRE_THAT(commit->GetError(), Contains("a connection sharing the transaction rolled it back"));
+		}
+		states.Remove("interrupting");
+	}
+
+	SECTION("A database fails to start its transaction") {
+		REQUIRE_NO_FAIL(conn.Query("ATTACH ':memory:' AS other (TYPE refusing)"));
+		REQUIRE_NO_FAIL(conn.Query("SET immediate_transaction_mode = true"));
+		storage->refuse = true;
+		SECTION("In a query") {
+			auto result = conn.Query("BEGIN");
+			REQUIRE(result->HasError());
+			REQUIRE_THAT(result->GetError(), Contains("the database starts no transaction"));
+		}
+		SECTION("In BeginTransaction") {
+			REQUIRE_THROWS_WITH(conn.BeginTransaction(), Contains("the database starts no transaction"));
+		}
+		storage->refuse = false;
+	}
+
+	// the connection is back in auto-commit mode, so other connections see what it writes
+	REQUIRE(conn.IsAutoCommit());
+	REQUIRE(!conn.context->transaction.HasActiveTransaction());
+	REQUIRE_NO_FAIL(conn.Query("INSERT INTO t VALUES (1)"));
+	Connection reader(db);
+	auto count = reader.Query("SELECT count(*) FROM t");
+	REQUIRE(CHECK_COLUMN(count, 0, {1}));
+
+	// and the next BEGIN works
+	REQUIRE_NO_FAIL(conn.Query("BEGIN"));
+	REQUIRE_NO_FAIL(conn.Query("INSERT INTO t VALUES (2)"));
+	REQUIRE_NO_FAIL(conn.Query("COMMIT"));
+	count = reader.Query("SELECT count(*) FROM t");
+	REQUIRE(CHECK_COLUMN(count, 0, {2}));
+}
+
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("A failed statement keeps the transaction that the caller entered while it was pending", "[api]") {
+	DuckDB db(nullptr);
+	Connection conn(db);
+	REQUIRE_NO_FAIL(conn.Query("SET threads = 1"));
+	REQUIRE_NO_FAIL(conn.Query("CREATE TABLE t AS SELECT 'no number' AS s"));
+	auto &states = conn.context->GetContext().GetRegisteredState();
+
+	const vector<string> statements {"SELECT s::INT FROM t", "COMMIT", "ROLLBACK", "JOIN TRANSACTION 'unknown'",
+	                                 "BEGIN"};
+	for (auto &sql : statements) {
+		// lets the BEGIN fail once it entered its transaction
+		states.Insert("interrupting", make_shared_ptr<InterruptingState>());
+		auto pending = conn.Submit(sql);
+		REQUIRE_NO_FAIL(*pending);
+		// the statement runs here and reports its error in Complete
+		TaskScheduler::GetScheduler(*db.instance).ExecuteTasks(100);
+		REQUIRE(conn.context->ExecutionIsFinished());
+		conn.SetAutoCommit(false);
+		pending->Complete();
+		REQUIRE(pending->HasError());
+		states.Remove("interrupting");
+
+		// the transaction is aborted and stays open until the caller rolls it back
+		REQUIRE(!conn.IsAutoCommit());
+		auto insert = conn.Query("INSERT INTO t VALUES ('a')");
+		REQUIRE(insert->HasError());
+		REQUIRE_THAT(insert->GetError(), Contains("Current transaction is aborted"));
+		REQUIRE_NO_FAIL(conn.Query("ROLLBACK"));
+		REQUIRE(conn.IsAutoCommit());
+	}
+}
+#endif
 
 TEST_CASE("Destroying a connection whose StatementEnd keeps failing does not terminate", "[api]") {
 	DuckDB db(nullptr);

@@ -1,0 +1,64 @@
+# name: test/sql/trigger/trigger_update_from_repeated_rows.test
+# description: The transition tables of an UPDATE whose source returns a row more than once hold that row once
+# group: [trigger]
+
+require noforcestorage
+
+statement ok
+CREATE TABLE plain(id INTEGER, a INTEGER);
+
+statement ok
+INSERT INTO plain VALUES (0, 0), (1, 1);
+
+statement ok
+CREATE TABLE src(id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO src VALUES (0, 10), (0, 20), (0, 30), (1, 40);
+
+statement ok
+CREATE TABLE totals(total BIGINT);
+
+statement ok
+INSERT INTO totals SELECT sum(a) FROM plain;
+
+statement ok
+CREATE TABLE seen(kind VARCHAR, id INTEGER, a INTEGER);
+
+# keeps the sum of the table up to date from the rows that changed
+statement ok
+CREATE TRIGGER keep_total AFTER UPDATE ON plain
+REFERENCING NEW TABLE AS new_rows OLD TABLE AS old_rows
+FOR EACH STATEMENT
+UPDATE totals SET total = total + (SELECT sum(a) FROM new_rows) - (SELECT sum(a) FROM old_rows);
+
+statement ok
+CREATE TRIGGER log_rows AFTER UPDATE ON plain
+REFERENCING NEW TABLE AS new_rows OLD TABLE AS old_rows
+FOR EACH STATEMENT
+INSERT INTO seen SELECT 'new', id, a FROM new_rows UNION ALL SELECT 'old', id, a FROM old_rows;
+
+# three source rows match row 0
+statement ok
+UPDATE plain SET a = v FROM src WHERE plain.id = src.id;
+
+query I
+SELECT total = (SELECT sum(a) FROM plain) FROM totals;
+----
+true
+
+# one new and one old row for every row of the table, and the new rows are the rows of the table
+query III
+SELECT kind, count(*), count(*) FILTER (WHERE kind = 'old' OR seen.a = plain.a)
+FROM seen JOIN plain USING (id)
+GROUP BY kind
+ORDER BY kind;
+----
+new	2	2
+old	2	2
+
+query II
+SELECT id, a FROM seen WHERE kind = 'old' ORDER BY id;
+----
+0	0
+1	1

@@ -133,7 +133,8 @@
       "paths": [
         "test/sql/catalog/function/macro_returns_type.test",
         "test/sql/cte/cte_macro.test",
-        "test/sql/cte/cte_macro_isolation.test"
+        "test/sql/cte/cte_macro_isolation.test",
+        "test/sql/trigger/trigger_update_from_repeated_rows.test"
       ]
     },
     {

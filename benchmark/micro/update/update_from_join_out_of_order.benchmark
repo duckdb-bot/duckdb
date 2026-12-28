@@ -1,0 +1,15 @@
+# name: benchmark/micro/update/update_from_join_out_of_order.benchmark
+# description: UPDATE ... FROM that writes every row of a table once, with the row ids out of order
+# group: [update]
+
+load
+CREATE TABLE t AS SELECT range AS id, 0::BIGINT AS a FROM range(10000000);
+CREATE TABLE out_of_order AS SELECT (range * 7919) % 20000000 AS id, range % 1000 + 1 AS v FROM range(20000000);
+
+run
+UPDATE t SET a = out_of_order.v FROM out_of_order WHERE t.id = out_of_order.id;
+
+result_query I
+SELECT count(*) FROM t JOIN out_of_order USING (id) WHERE t.a = out_of_order.v
+----
+10000000

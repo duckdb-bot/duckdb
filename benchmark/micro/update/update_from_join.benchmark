@@ -1,0 +1,15 @@
+# name: benchmark/micro/update/update_from_join.benchmark
+# description: UPDATE ... FROM that writes every row of a table once, with the row ids in order
+# group: [update]
+
+load
+CREATE TABLE t AS SELECT range AS id, 0::BIGINT AS a FROM range(10000000);
+CREATE TABLE in_order AS SELECT range AS id, range % 1000 + 1 AS v FROM range(10000000);
+
+run
+UPDATE t SET a = in_order.v FROM in_order WHERE t.id = in_order.id;
+
+result_query I
+SELECT count(*) FROM t JOIN in_order USING (id) WHERE t.a = in_order.v
+----
+10000000

@@ -35,6 +35,8 @@ public:
 	vector<unique_ptr<Expression>> bound_defaults;
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
 	bool update_is_del_and_insert;
+	//! Whether a row can reach the update more than once, as with a join in its source. Each row is then written once.
+	bool source_can_repeat_rows = true;
 	//! If the returning statement is present, or transition tables are captured, return the whole chunk
 	bool return_chunk;
 	//! If set, also emit the pre-update (OLD) row image after the NEW image
@@ -78,6 +80,12 @@ public:
 	static constexpr idx_t STAGED_UPDATE_MAX_MEMORY = 64ULL << 20ULL;
 
 private:
+	//! Keeps the rows that no thread has written yet, when the source of the update can return a row more than once
+	idx_t SelectUnwrittenRows(ExecutionContext &context, GlobalSinkState &gstate, LocalSinkState &lstate,
+	                          DataChunk &updates, Vector &row_ids) const;
+	//! Writes the updates to the table
+	void ApplyUpdates(ExecutionContext &context, GlobalSinkState &gstate, LocalSinkState &lstate, DataChunk &updates,
+	                  Vector &row_ids) const;
 	void StageUpdates(ExecutionContext &context, GlobalSinkState &gstate, LocalSinkState &lstate, DataChunk &updates,
 	                  Vector &row_ids, InterruptState &interrupt_state) const;
 	void FlushStagedUpdates(ExecutionContext &context, GlobalSinkState &gstate, LocalSinkState &lstate,

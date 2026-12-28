@@ -9,6 +9,7 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/concurrent_row_id_set.hpp"
 #include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/thread_context.hpp"
@@ -19,6 +20,7 @@
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table/update_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/transaction/local_storage.hpp"
 
 namespace duckdb {
 
@@ -39,12 +41,17 @@ PhysicalUpdate::PhysicalUpdate(PhysicalPlan &physical_plan, vector<LogicalType> 
 //===--------------------------------------------------------------------===//
 class UpdateGlobalState : public GlobalSinkState {
 public:
-	explicit UpdateGlobalState(ClientContext &context, const vector<LogicalType> &return_types,
-	                           bool update_is_del_and_insert, const vector<unique_ptr<Expression>> &expressions)
+	explicit UpdateGlobalState(ClientContext &context, const vector<LogicalType> &return_types, DataTable &table,
+	                           bool update_is_del_and_insert, bool source_can_repeat_rows,
+	                           const vector<unique_ptr<Expression>> &expressions)
 	    : updated_count(0), return_collection(context, return_types) {
 		if (update_is_del_and_insert) {
 			updated_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
 			return;
+		}
+		if (source_can_repeat_rows) {
+			auto local_row_count = LocalStorage::Get(context, table.db).AddedRows(table);
+			written_rows = make_uniq<ConcurrentRowIdSet>(context, table.GetTotalRows(), local_row_count);
 		}
 		// in-place updates are staged (followed by their row ids) and applied sorted by row id
 		for (auto &expr : expressions) {
@@ -70,6 +77,8 @@ public:
 	mutex lock;
 	atomic<idx_t> updated_count;
 	unique_ptr<RowIdDeduplicator> updated_rows;
+	//! The rows an in-place update has written, when its source can return a row more than once
+	unique_ptr<ConcurrentRowIdSet> written_rows;
 	ColumnDataCollection return_collection;
 	//! The types of the staged in-place updates: the updated columns followed by the row ids
 	vector<LogicalType> staged_types;
@@ -122,6 +131,11 @@ public:
 	unique_ptr<TableDeleteState> delete_state;
 	unique_ptr<TableUpdateState> update_state;
 	const vector<unique_ptr<BoundConstraint>> &bound_constraints;
+	//! The rows of a chunk that an in-place update writes, when its source can return a row more than once
+	SelectionVector written_sel;
+	//! The other rows of that chunk, whose constraints are checked without writing them
+	SelectionVector dropped_sel;
+	DataChunk dropped_rows;
 	//! The sort of the in-place updates this thread staged since its last flush
 	unique_ptr<GlobalSinkState> staged_sort_gstate;
 	unique_ptr<LocalSinkState> staged_sort_lstate;
@@ -149,8 +163,8 @@ public:
 
 // Append one return-chunk row set: the NEW image (already arranged in table order) followed by the OLD image,
 // sourced from the captured OLD columns of the input chunk. old_row_columns[c] is the input-chunk index of the
-// c-th physical column's captured OLD value. When a selection vector is given (del+insert dedup), it is applied
-// to the OLD columns so their cardinality matches the NEW image.
+// c-th physical column's captured OLD value. When a selection vector is given (the rows that are written), it is
+// applied to the OLD columns so their cardinality matches the NEW image.
 static void AppendReturnRows(ColumnDataCollection &collection, DataChunk &combined, DataChunk &new_image,
                              DataChunk &input, idx_t new_col_count, const vector<idx_t> &old_row_columns, idx_t count,
                              optional_ptr<const SelectionVector> sel) {
@@ -197,27 +211,36 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 
 	// Regular in-place update.
 	if (!update_is_del_and_insert) {
+		idx_t update_count = update_chunk.size();
+		Vector update_row_ids(Vector::Ref(row_ids));
 		if (return_chunk) {
+			// the returned rows are built here, so the rows that are written are selected before they are staged
+			update_count = SelectUnwrittenRows(context, g_state, l_state, update_chunk, update_row_ids);
+			if (update_count == 0) {
+				return SinkResultType::NEED_MORE_INPUT;
+			}
 			// (re)reference all output columns first, then validate + set the cardinality. mock_chunk is not reset
 			// here, but with return_chunk the update projects every table column, so all columns are referenced.
 			for (idx_t i = 0; i < columns.size(); i++) {
 				mock_chunk.data[columns[i].index].Reference(update_chunk.data[i]);
 			}
-			mock_chunk.CheckCardinality(update_chunk.size());
+			mock_chunk.CheckCardinality(update_count);
 		}
-		StageUpdates(context, g_state, l_state, update_chunk, row_ids, input.interrupt_state);
+		StageUpdates(context, g_state, l_state, update_chunk, update_row_ids, input.interrupt_state);
 
 		if (return_chunk) {
 			lock_guard<mutex> glock(g_state.lock);
 			if (capture_old_rows) {
-				// In-place update: every input row is affected, so no selection vector is needed.
+				// The selection of the rows that are written lines the OLD columns up with the NEW image.
+				const bool sliced = update_count != chunk.size();
 				AppendReturnRows(g_state.return_collection, l_state.combined_chunk, mock_chunk, chunk,
-				                 mock_chunk.ColumnCount(), old_row_columns, update_chunk.size(), nullptr);
+				                 mock_chunk.ColumnCount(), old_row_columns, update_count,
+				                 sliced ? &l_state.written_sel : nullptr);
 			} else {
 				g_state.return_collection.Append(mock_chunk);
 			}
+			g_state.updated_count += update_count;
 		}
-		g_state.updated_count += chunk.size();
 		return SinkResultType::NEED_MORE_INPUT;
 	}
 
@@ -265,12 +288,13 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 		}
 	}
 
-	g_state.updated_count += chunk.size();
+	g_state.updated_count += update_count;
 	return SinkResultType::NEED_MORE_INPUT;
 }
 
 unique_ptr<GlobalSinkState> PhysicalUpdate::GetGlobalSinkState(ClientContext &context) const {
-	return make_uniq<UpdateGlobalState>(context, GetTypes(), update_is_del_and_insert, expressions);
+	return make_uniq<UpdateGlobalState>(context, GetTypes(), table, update_is_del_and_insert, source_can_repeat_rows,
+	                                    expressions);
 }
 
 unique_ptr<LocalSinkState> PhysicalUpdate::GetLocalSinkState(ExecutionContext &context) const {
@@ -288,14 +312,60 @@ static bool RowIdsAreSorted(Vector &row_ids, idx_t count) {
 	return true;
 }
 
+idx_t PhysicalUpdate::SelectUnwrittenRows(ExecutionContext &context, GlobalSinkState &gstate, LocalSinkState &lstate,
+                                          DataChunk &updates, Vector &row_ids) const {
+	auto &g_state = gstate.Cast<UpdateGlobalState>();
+	auto &l_state = lstate.Cast<UpdateLocalState>();
+	const auto count = updates.size();
+	if (!g_state.written_rows) {
+		return count;
+	}
+	auto &sel = l_state.written_sel;
+	if (!sel.IsSet()) {
+		sel.Initialize(STANDARD_VECTOR_SIZE);
+	}
+	const auto unwritten_count = g_state.written_rows->Register(row_ids, count, sel);
+	if (unwritten_count != count) {
+		// every match is checked once, the rows that are written when they are written and the others here
+		auto &dropped_sel = l_state.dropped_sel;
+		auto &dropped_rows = l_state.dropped_rows;
+		if (!dropped_sel.IsSet()) {
+			dropped_sel.Initialize(STANDARD_VECTOR_SIZE);
+			dropped_rows.InitializeEmpty(updates.GetTypes());
+		}
+		const auto dropped_count = SelectionVector::Inverted(sel, dropped_sel, unwritten_count, count);
+		dropped_rows.Slice(updates, dropped_sel, dropped_count);
+		ConstraintState constraint_state(tableref, bound_constraints);
+		table.VerifyUpdateConstraints(constraint_state, context.client, dropped_rows, columns);
+		updates.Slice(sel, unwritten_count);
+		row_ids.Slice(sel, unwritten_count);
+	}
+	return unwritten_count;
+}
+
+void PhysicalUpdate::ApplyUpdates(ExecutionContext &context, GlobalSinkState &gstate, LocalSinkState &lstate,
+                                  DataChunk &updates, Vector &row_ids) const {
+	auto &g_state = gstate.Cast<UpdateGlobalState>();
+	auto &l_state = lstate.Cast<UpdateLocalState>();
+	if (!return_chunk) {
+		// an update that returns no rows selects and counts the rows it writes here, in the order of their row ids
+		const auto count = SelectUnwrittenRows(context, gstate, lstate, updates, row_ids);
+		g_state.updated_count += count;
+		if (count == 0) {
+			return;
+		}
+	}
+	auto &update_state = l_state.GetUpdateState(table, tableref, context.client);
+	table.Update(update_state, context.client, tableref, row_ids, columns, updates);
+}
+
 void PhysicalUpdate::StageUpdates(ExecutionContext &context, GlobalSinkState &gstate, LocalSinkState &lstate,
                                   DataChunk &updates, Vector &row_ids, InterruptState &interrupt_state) const {
 	auto &g_state = gstate.Cast<UpdateGlobalState>();
 	auto &l_state = lstate.Cast<UpdateLocalState>();
 	if (l_state.staged_count == 0 && RowIdsAreSorted(row_ids, updates.size())) {
 		// already clustered (e.g. updates driven by a scan of the table) - staging would not help
-		auto &update_state = l_state.GetUpdateState(table, tableref, context.client);
-		table.Update(update_state, context.client, tableref, row_ids, columns, updates);
+		ApplyUpdates(context, gstate, lstate, updates, row_ids);
 		return;
 	}
 	auto &sort = *g_state.staged_sort;
@@ -347,7 +417,6 @@ void PhysicalUpdate::FlushStagedUpdates(ExecutionContext &context, GlobalSinkSta
 		vector<LogicalType> update_types(g_state.staged_types.begin(), g_state.staged_types.end() - 1);
 		sorted_updates.InitializeEmpty(update_types);
 	}
-	auto &update_state = l_state.GetUpdateState(table, tableref, context.client);
 	while (true) {
 		context.client.InterruptCheck();
 		sorted_chunk.Reset();
@@ -360,7 +429,7 @@ void PhysicalUpdate::FlushStagedUpdates(ExecutionContext &context, GlobalSinkSta
 				sorted_updates.data[c].Reference(sorted_chunk.data[c]);
 			}
 			sorted_updates.CheckCardinality(sorted_chunk.size());
-			table.Update(update_state, context.client, tableref, sorted_chunk.data.back(), columns, sorted_updates);
+			ApplyUpdates(context, gstate, lstate, sorted_updates, sorted_chunk.data.back());
 		}
 		if (result == SourceResultType::FINISHED) {
 			break;

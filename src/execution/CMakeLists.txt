@@ -11,6 +11,7 @@ add_library_unity(
   OBJECT
   adaptive_filter.cpp
   column_binding_resolver.cpp
+  concurrent_row_id_set.cpp
   expression_executor.cpp
   expression_executor_state.cpp
   ie_join_union.cpp

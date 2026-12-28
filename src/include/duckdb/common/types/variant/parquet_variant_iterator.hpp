@@ -15,7 +15,7 @@
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/helper.hpp"
-#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 #include "duckdb/common/types/variant/variant_binary_decoder.hpp"
 
 namespace duckdb {
@@ -111,7 +111,12 @@ public:
 		return kind == Kind::MISSING;
 	}
 
-	DUCKDB_API VariantLogicalType GetTypeId() const;
+	//! The logical type of the value (see VariantDefaultType for OBJECT/ARRAY values)
+	DUCKDB_API LogicalType GetType() const;
+	//! The logical type id of the value (SQLNULL for NULL, STRUCT for an OBJECT, LIST for an ARRAY)
+	DUCKDB_API LogicalTypeId GetTypeId() const;
+	//! Returns the payload of a BOOLEAN value
+	DUCKDB_API bool GetBool() const;
 	//! Returns the fixed-width primitive payload (loaded / re-encoded as T)
 	template <class T>
 	T GetData() const;
@@ -123,6 +128,11 @@ public:
 	DUCKDB_API ParquetArrayIterator GetArrayChildren() const;
 
 private:
+	friend struct VariantNodeStorageAccess;
+
+	//! The storage-level type of the value
+	VariantLogicalType GetVariantType() const;
+
 	explicit ParquetVariantNode(Kind kind) : kind(kind) {
 	}
 

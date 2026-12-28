@@ -79,6 +79,14 @@ struct JSONTransform {
 	static bool TransformObject(yyjson_val *objects[], yyjson_alc *alc, const idx_t count, const vector<string> &names,
 	                            const vector<Vector *> &result_vectors, JSONTransformOptions &options,
 	                            optional_ptr<const vector<ColumnIndex>> column_indices, bool error_unknown_key);
+	//! The two steps of TransformObject, for a caller that replaces values between them. The first step gets the
+	//! values of each name, one per object, and the second step turns them into columns
+	static bool GetObjectValues(yyjson_val *objects[], yyjson_alc *alc, const idx_t count, const vector<string> &names,
+	                            vector<yyjson_val **> &values, JSONTransformOptions &options, bool error_unknown_key);
+	//! An error of the first step is only raised here, so success takes what the first step returned
+	static bool TransformObjectValues(const vector<yyjson_val **> &values, yyjson_alc *alc, const idx_t count,
+	                                  const vector<Vector *> &result_vectors, JSONTransformOptions &options,
+	                                  optional_ptr<const vector<ColumnIndex>> column_indices, bool success);
 	static bool GetStringVector(yyjson_val *vals[], const idx_t count, const LogicalType &target, Vector &string_vector,
 	                            JSONTransformOptions &options);
 };

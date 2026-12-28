@@ -1,0 +1,378 @@
+# name: test/sql/json/table/read_geojson_foreign_members.test
+# description: Read GeoJSON Features that have other members, or stand between geometries, into given columns
+# group: [table]
+
+require json
+
+# A Feature may have members that GeoJSON does not define, and given columns still read its properties
+statement ok
+COPY (
+	SELECT unnest([
+		'{"type":"Feature","id":1,"geometry":{"type":"Point","coordinates":[1,2]},' ||
+		'"properties":{"name":"alpha","title":"first"}}',
+		'{"type":"Feature","id":2,"geometry":{"type":"Point","coordinates":[3,4]},' ||
+		'"properties":{"name":"beta","title":"second"},"title":"outside","stac_version":"1.0.0"}',
+		'{"type":"Feature","id":3,"geometry":null,"properties":{"name":"gamma","title":"third"}}'
+	])
+) TO '{TEMP_DIR}/foreign_members.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+CREATE TABLE places (id INTEGER, geometry GEOMETRY, name VARCHAR);
+
+statement ok
+COPY places FROM '{TEMP_DIR}/foreign_members.geojsonl';
+
+query ITT
+SELECT id, ST_AsText(geometry), name FROM places ORDER BY id;
+----
+1	POINT (1 2)	alpha
+2	POINT (3 4)	beta
+3	NULL	gamma
+
+# The same for the Features of a FeatureCollection
+statement ok
+COPY (
+	SELECT '{"type":"FeatureCollection","name":"sample","features":[' ||
+	       '{"type":"Feature","id":1,"geometry":{"type":"Point","coordinates":[1,2]},' ||
+	       '"properties":{"name":"alpha"},"title":"outside"},' ||
+	       '{"type":"Feature","id":2,"geometry":null,"properties":{"name":"beta"}}]}'
+) TO '{TEMP_DIR}/foreign_members.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+CREATE TABLE collected (id INTEGER, geometry GEOMETRY, name VARCHAR);
+
+statement ok
+COPY collected FROM '{TEMP_DIR}/foreign_members.geojson';
+
+query ITT
+SELECT id, ST_AsText(geometry), name FROM collected ORDER BY id;
+----
+1	POINT (1 2)	alpha
+2	NULL	beta
+
+# A property comes before such a member of the same name, and the member is read when no property has its name
+query ITTT
+SELECT id, name, title, stac_version
+FROM read_json('{TEMP_DIR}/foreign_members.geojsonl',
+               columns = {id: 'INTEGER', name: 'VARCHAR', title: 'VARCHAR', stac_version: 'VARCHAR'})
+ORDER BY id;
+----
+1	alpha	first	NULL
+2	beta	second	1.0.0
+3	gamma	third	NULL
+
+# The sample decides between the two for the whole file
+statement ok
+COPY (
+	SELECT unnest([
+		'{"type":"Feature","geometry":null,"properties":{"name":"alpha"},"title":"outside"}',
+		'{"type":"Feature","geometry":null,"properties":{"name":"beta","title":"inside"}}'
+	])
+) TO '{TEMP_DIR}/late_property.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT name, title
+FROM read_json('{TEMP_DIR}/late_property.geojsonl', columns = {name: 'VARCHAR', title: 'VARCHAR'})
+ORDER BY name;
+----
+alpha	NULL
+beta	inside
+
+query TT
+SELECT name, title
+FROM read_json('{TEMP_DIR}/late_property.geojsonl', columns = {name: 'VARCHAR', title: 'VARCHAR'},
+               format = 'newline_delimited', sample_size = 1)
+ORDER BY name;
+----
+alpha	outside
+beta	NULL
+
+# A column named "properties" reads all of them, and "type" reads a property and never the type of the Feature
+query ITT
+SELECT id, properties, type
+FROM read_json('{TEMP_DIR}/foreign_members.geojsonl',
+               columns = {id: 'INTEGER', properties: 'JSON', type: 'VARCHAR'})
+ORDER BY id;
+----
+1	{"name":"alpha","title":"first"}	NULL
+2	{"name":"beta","title":"second"}	NULL
+3	{"name":"gamma","title":"third"}	NULL
+
+# That is no different for Features without other members
+query ITT
+SELECT id, properties, name
+FROM read_json('data/json/geojson/features.geojsonl',
+               columns = {id: 'INTEGER', properties: 'JSON', name: 'VARCHAR'})
+ORDER BY id;
+----
+1	{"name":"alpha"}	alpha
+2	{"name":"beta"}	beta
+3	{"name":"gamma"}	gamma
+
+# Unless a property has that name
+statement ok
+COPY (
+	SELECT '{"type":"Feature","geometry":null,"properties":{"properties":"inner","type":"town"},"title":"outside"}'
+) TO '{TEMP_DIR}/inner_properties.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TTT
+SELECT properties, type, title
+FROM read_json('{TEMP_DIR}/inner_properties.geojsonl',
+               columns = {properties: 'VARCHAR', type: 'VARCHAR', title: 'VARCHAR'});
+----
+inner	town	outside
+
+# Properties with the members of a geometry are sampled as a geometry, and their names decide like any other
+statement ok
+COPY (
+	SELECT '{"type":"Feature","geometry":null,"properties":{"type":"Point","coordinates":[0,0],"properties":7}}'
+) TO '{TEMP_DIR}/geometry_properties.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT properties FROM read_json('{TEMP_DIR}/geometry_properties.geojsonl', columns = {properties: 'INTEGER'});
+----
+7
+
+statement ok
+CREATE TABLE inner_property (properties INTEGER);
+
+statement ok
+COPY inner_property FROM '{TEMP_DIR}/geometry_properties.geojsonl';
+
+query I
+SELECT properties FROM inner_property;
+----
+7
+
+statement ok
+COPY (
+	SELECT '{"type":"Feature","geometry":null,"title":"outside",' ||
+	       '"properties":{"type":"Point","coordinates":[1,2],"properties":"inner","name":"inside"}}'
+) TO '{TEMP_DIR}/geometry_properties_member.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT properties, name
+FROM read_json('{TEMP_DIR}/geometry_properties_member.geojsonl',
+               columns = {properties: 'VARCHAR', name: 'VARCHAR'});
+----
+inner	inside
+
+# Such properties without a member of the name leave the column to the Feature
+statement ok
+COPY (
+	SELECT '{"type":"Feature","geometry":null,"properties":{"type":"Point","coordinates":[0,0]},"title":"outside"}'
+) TO '{TEMP_DIR}/geometry_properties_only.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT title, properties
+FROM read_json('{TEMP_DIR}/geometry_properties_only.geojsonl', columns = {title: 'VARCHAR', properties: 'JSON'});
+----
+outside	{"type":"Point","coordinates":[0,0]}
+
+# Also next to properties of the usual kind
+statement ok
+COPY (
+	SELECT unnest([
+		'{"type":"Feature","geometry":null,"properties":{"name":"ordinary"},"id":1,"title":"first"}',
+		'{"type":"Feature","geometry":null,"id":2,"title":"second",' ||
+		'"properties":{"type":"Point","coordinates":[0,0],"name":"geometric"}}'
+	])
+) TO '{TEMP_DIR}/partly_geometry_properties.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query ITTT
+SELECT id, title, name, properties
+FROM read_json('{TEMP_DIR}/partly_geometry_properties.geojsonl',
+               columns = {id: 'INTEGER', title: 'VARCHAR', name: 'VARCHAR', properties: 'JSON'})
+ORDER BY id;
+----
+1	first	ordinary	{"name":"ordinary"}
+2	second	geometric	{"type":"Point","coordinates":[0,0],"name":"geometric"}
+
+# A geometry between the Features is read as a row that has only this geometry
+statement ok
+COPY (
+	SELECT unnest([
+		'{"type":"Feature","id":1,"geometry":{"type":"Point","coordinates":[1,2]},"properties":{"name":"alpha"}}',
+		'{"type":"Point","coordinates":[3,4]}',
+		'{"type":"Feature","id":3,"geometry":{"type":"LineString","coordinates":[[0,0],[1,1]]},' ||
+		'"properties":{"name":"gamma"},"title":"outside"}',
+		'{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[7,8]}]}'
+	])
+) TO '{TEMP_DIR}/features_and_geometries.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+CREATE TABLE mixed (id INTEGER, geometry GEOMETRY, name VARCHAR);
+
+statement ok
+COPY mixed FROM '{TEMP_DIR}/features_and_geometries.geojsonl';
+
+query ITT
+SELECT id, ST_AsText(geometry), name FROM mixed ORDER BY ST_AsText(geometry);
+----
+NULL	GEOMETRYCOLLECTION (POINT (7 8))	NULL
+3	LINESTRING (0 0, 1 1)	gamma
+1	POINT (1 2)	alpha
+NULL	POINT (3 4)	NULL
+
+# Also when the file starts with a geometry
+statement ok
+COPY (
+	SELECT unnest([
+		'{"type":"Point","coordinates":[3,4]}',
+		'{"type":"Feature","geometry":null,"properties":{"name":"alpha"},"title":"outside"}'
+	])
+) TO '{TEMP_DIR}/geometry_first.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT ST_AsText(geometry), name
+FROM read_json('{TEMP_DIR}/geometry_first.geojsonl', columns = {geometry: 'GEOMETRY', name: 'VARCHAR'})
+ORDER BY name;
+----
+NULL	alpha
+POINT (3 4)	NULL
+
+# And when the geometries only come after the sample that detected the columns
+query TIT
+SELECT ST_AsText(geometry), id, name
+FROM read_json('{TEMP_DIR}/features_and_geometries.geojsonl', format = 'newline_delimited', sample_size = 1)
+ORDER BY ST_AsText(geometry);
+----
+GEOMETRYCOLLECTION (POINT (7 8))	NULL	NULL
+LINESTRING (0 0, 1 1)	3	gamma
+POINT (1 2)	1	alpha
+POINT (3 4)	NULL	NULL
+
+# The members that such a geometry has of its own are not those of a Feature
+statement ok
+COPY (
+	SELECT unnest([
+		'{"type":"Feature","id":1,"bbox":[0,0,1,1],"geometry":{"type":"Point","coordinates":[1,2]},' ||
+		'"properties":{"name":"alpha"}}',
+		'{"type":"Point","coordinates":[3,4],"id":99,"bbox":[3,4,3,4],' ||
+		'"properties":{"name":"inside"},"title":"outside"}',
+		'{"type":"Point","coordinates":[5,6],"geometry":null}',
+		'{"type":"Point","coordinates":[7,8],"geometry":{"type":"Point","coordinates":[70,80]}}'
+	])
+) TO '{TEMP_DIR}/geometries_with_members.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TITTT
+SELECT ST_AsText(geometry), id, bbox, name, title
+FROM read_json('{TEMP_DIR}/geometries_with_members.geojsonl',
+               columns = {geometry: 'GEOMETRY', id: 'INTEGER', bbox: 'INTEGER[]', name: 'VARCHAR', title: 'VARCHAR'})
+ORDER BY ST_AsText(geometry);
+----
+POINT (1 2)	1	[0, 0, 1, 1]	alpha	NULL
+POINT (3 4)	NULL	NULL	NULL	NULL
+POINT (5 6)	NULL	NULL	NULL	NULL
+POINT (7 8)	NULL	NULL	NULL	NULL
+
+# Nor do they count as properties of the Features of the file
+statement ok
+COPY (
+	SELECT unnest([
+		'{"type":"Feature","geometry":null,"properties":{"name":"alpha"},"title":"outside"}',
+		'{"type":"Point","coordinates":[3,4],"properties":{"type":"Point","coordinates":[0,0],"title":"inside"}}'
+	])
+) TO '{TEMP_DIR}/geometry_with_properties.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT name, title
+FROM read_json('{TEMP_DIR}/geometry_with_properties.geojsonl', columns = {name: 'VARCHAR', title: 'VARCHAR'})
+ORDER BY name;
+----
+alpha	outside
+NULL	NULL
+
+# Also when no column reads the geometry
+query IT
+SELECT id, name
+FROM read_json('{TEMP_DIR}/geometries_with_members.geojsonl', columns = {id: 'INTEGER', name: 'VARCHAR'})
+ORDER BY id;
+----
+1	alpha
+NULL	NULL
+NULL	NULL
+NULL	NULL
+
+# The geometry is found the way the members of a Feature are, so with exact keys this column reads nothing
+query II
+SELECT count(*), count("GEOMETRY")
+FROM read_json('{TEMP_DIR}/features_and_geometries.geojsonl',
+               columns = {id: 'INTEGER', "GEOMETRY": 'GEOMETRY'});
+----
+4	0
+
+# And it reads every geometry when the case of a key does not matter
+query IT
+SELECT id, ST_AsText(shape)
+FROM (
+	SELECT id, "GEOMETRY" AS shape
+	FROM read_json('{TEMP_DIR}/features_and_geometries.geojsonl',
+	               columns = {id: 'INTEGER', "GEOMETRY": 'GEOMETRY'}, case_insensitive_keys = true)
+)
+ORDER BY ST_AsText(shape);
+----
+NULL	GEOMETRYCOLLECTION (POINT (7 8))
+3	LINESTRING (0 0, 1 1)
+1	POINT (1 2)
+NULL	POINT (3 4)
+
+# Objects whose geometry is no GeoJSON geometry are no Features, so their own members are read
+statement ok
+COPY (
+	SELECT '{"type":"place","geometry":"POINT (1 2)","properties":{"name":"inside"},"name":"outside"}'
+) TO '{TEMP_DIR}/text_geometry.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TTT
+SELECT type, ST_AsText(geometry), name
+FROM read_json('{TEMP_DIR}/text_geometry.geojsonl',
+               columns = {type: 'VARCHAR', geometry: 'GEOMETRY', name: 'VARCHAR'});
+----
+place	POINT (1 2)	outside
+
+# The same when the properties are no object
+statement ok
+COPY (
+	SELECT '{"type":"place","geometry":null,"properties":7,"name":"outside"}'
+) TO '{TEMP_DIR}/number_properties.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TIT
+SELECT type, properties, name
+FROM read_json('{TEMP_DIR}/number_properties.geojsonl',
+               columns = {type: 'VARCHAR', properties: 'INTEGER', name: 'VARCHAR'});
+----
+place	7	outside
+
+# When the type is no string
+statement ok
+COPY (
+	SELECT '{"type":42,"geometry":null,"properties":{"name":"inside"},"name":"outside"}'
+) TO '{TEMP_DIR}/number_type.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT type, name
+FROM read_json('{TEMP_DIR}/number_type.geojsonl', columns = {type: 'INTEGER', name: 'VARCHAR'});
+----
+42	outside
+
+# When the type is null
+statement ok
+COPY (
+	SELECT '{"type":null,"geometry":null,"properties":{"name":"inside"},"name":"outside"}'
+) TO '{TEMP_DIR}/null_type.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query T
+SELECT name FROM read_json('{TEMP_DIR}/null_type.geojsonl', columns = {name: 'VARCHAR'});
+----
+outside
+
+# And when the objects have no type
+statement ok
+COPY (
+	SELECT '{"geometry":null,"properties":{"name":"inside"},"name":"outside"}'
+) TO '{TEMP_DIR}/no_type.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query T
+SELECT name FROM read_json('{TEMP_DIR}/no_type.geojsonl', columns = {name: 'VARCHAR'});
+----
+outside

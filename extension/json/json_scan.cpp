@@ -11,6 +11,7 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "json_geojson.hpp"
 #include "json_schema_inference.hpp"
 #include "json_transform.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
@@ -444,6 +445,15 @@ void JSONScan::DeduplicateColumnNames(vector<Identifier> &names) {
 	}
 }
 
+//! Whether a value that is read as a Feature is a geometry without a Feature around it. Nearly every value is a
+//! Feature, which its type settles without a look at the names of the geometries
+static bool IsBareGeoJSONGeometry(yyjson_val *val) {
+	if (!val || !unsafe_yyjson_is_obj(val) || yyjson_equals_str(yyjson_obj_get(val, "type"), "Feature")) {
+		return false;
+	}
+	return JSONGeometry::IsGeoJSONGeometry(val);
+}
+
 //! GeoJSON Features are read as two groups of columns: those taken from the Feature itself, and those taken from
 //! its "properties" object
 static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, const idx_t count,
@@ -456,9 +466,15 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 	vector<string> feature_names, property_names;
 	vector<Vector *> feature_vectors, property_vectors;
 	vector<ColumnIndex> feature_indices, property_indices;
+	optional_idx geometry_column;
 	for (idx_t i = 0; i < gstate.feature_columns.size(); i++) {
 		const auto &feature_column = gstate.feature_columns[i];
 		const auto from_properties = feature_column.from_properties;
+		if (!from_properties && (transform_options.key_match == JSONKeyMatch::CASE_INSENSITIVE
+		                             ? StringUtil::CIEquals(feature_column.key, "geometry")
+		                             : feature_column.key == "geometry")) {
+			geometry_column = feature_names.size();
+		}
 		(from_properties ? property_names : feature_names).push_back(feature_column.key);
 		(from_properties ? property_vectors : feature_vectors).push_back(result_vectors[i]);
 		if (!gstate.column_indices.empty()) {
@@ -466,16 +482,39 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 		}
 	}
 
+	// A geometry between the Features is a row with only this geometry, whatever members it has of its own, so it
+	// is taken out of the values that are read as Features
+	vector<yyjson_val *> features_only;
+	for (idx_t i = 0; i < count; i++) {
+		if (!IsBareGeoJSONGeometry(values[i])) {
+			continue;
+		}
+		if (features_only.empty()) {
+			features_only.assign(values, values + count);
+		}
+		features_only[i] = nullptr;
+	}
+	const auto has_geometries = !features_only.empty();
+	const auto features = has_geometries ? features_only.data() : values;
+
 	// "type", "properties" and "bbox" are consumed by the unnesting, so unknown keys are expected in both groups
 	bool success = true;
 	if (!feature_names.empty()) {
-		success = JSONTransform::TransformObject(values, alc, count, feature_names, feature_vectors, transform_options,
-		                                         feature_indices, false);
+		vector<yyjson_val **> feature_values;
+		success = JSONTransform::GetObjectValues(features, alc, count, feature_names, feature_values, transform_options,
+		                                         false);
+		for (idx_t i = 0; has_geometries && geometry_column.IsValid() && i < count; i++) {
+			if (values[i] && !features[i]) {
+				feature_values[geometry_column.GetIndex()][i] = values[i];
+			}
+		}
+		success = JSONTransform::TransformObjectValues(feature_values, alc, count, feature_vectors, transform_options,
+		                                               feature_indices, success);
 	}
 	if (success && !property_names.empty()) {
 		vector<yyjson_val *> property_values(count);
 		for (idx_t i = 0; i < count; i++) {
-			auto &val = values[i];
+			auto &val = features[i];
 			property_values[i] = val && unsafe_yyjson_is_obj(val) ? yyjson_obj_get(val, "properties") : nullptr;
 		}
 		success = JSONTransform::TransformObject(property_values.data(), alc, count, property_names, property_vectors,

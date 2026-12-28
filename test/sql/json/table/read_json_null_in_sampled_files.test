@@ -1,0 +1,110 @@
+# name: test/sql/json/table/read_json_null_in_sampled_files.test
+# description: A key that is NULL in all sampled files keeps the values of the files that are not sampled
+# group: [table]
+
+require json
+
+# By default 32 files are sampled, only the last of these 33 files has a value for "note"
+statement ok
+COPY (SELECT i AS id, CASE WHEN i = 133 THEN 'kept' END AS note, i AS part FROM range(101, 134) t(i))
+TO '{TEST_DIR}/null_note' (FORMAT json, PARTITION_BY (part));
+
+query III
+SELECT id, typeof(note), note FROM '{TEST_DIR}/null_note/*/*.json' WHERE id > 131 ORDER BY id;
+----
+132	VARCHAR	NULL
+133	VARCHAR	kept
+
+statement ok
+CREATE TABLE notes AS FROM '{TEST_DIR}/null_note/*/*.json';
+
+query II
+SELECT count(*), max(note) FROM notes;
+----
+33	kept
+
+statement ok
+COPY (SELECT '{"id":1,"k":null,"s":{"a":null},"l":[null]}')
+TO '{TEST_DIR}/null_keys.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT '{"id":2,"k":{"x":[1]},"s":{"a":7},"l":["y",8]}')
+TO '{TEST_DIR}/value_keys.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+# One of two files is sampled, then two of three
+query IIII
+FROM read_json(['{TEST_DIR}/null_keys.json', '{TEST_DIR}/value_keys.json'], maximum_sample_files = 1);
+----
+1	NULL	{'a': NULL}	[NULL]
+2	{"x":[1]}	{'a': 7}	[y, 8]
+
+query IIII
+FROM read_json(['{TEST_DIR}/null_keys.json', '{TEST_DIR}/null_keys.json', '{TEST_DIR}/value_keys.json'],
+               maximum_sample_files = 2);
+----
+1	NULL	{'a': NULL}	[NULL]
+1	NULL	{'a': NULL}	[NULL]
+2	{"x":[1]}	{'a': 7}	[y, 8]
+
+# The types that another sampled file gives are kept
+query IIII
+SELECT typeof(k), typeof(s), typeof(l), k
+FROM read_json(['{TEST_DIR}/null_keys.json', '{TEST_DIR}/value_keys.json', '{TEST_DIR}/null_keys.json'],
+               maximum_sample_files = 2);
+----
+STRUCT(x BIGINT[])	STRUCT(a BIGINT)	JSON[]	NULL
+STRUCT(x BIGINT[])	STRUCT(a BIGINT)	JSON[]	{'x': [1]}
+STRUCT(x BIGINT[])	STRUCT(a BIGINT)	JSON[]	NULL
+
+query II
+SELECT DISTINCT typeof(json), json.id IS NULL
+FROM read_json(['{TEST_DIR}/null_keys.json', '{TEST_DIR}/value_keys.json'], maximum_sample_files = 1, records = false);
+----
+STRUCT(id BIGINT, k VARCHAR, s STRUCT(a VARCHAR), l VARCHAR[])	false
+
+# Values of a MAP
+statement ok
+COPY (SELECT '{"m":{"a":null,"b":null}}')
+TO '{TEST_DIR}/null_map.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT '{"m":{"a":9,"c":{"d":2}}}')
+TO '{TEST_DIR}/value_map.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+query II
+SELECT typeof(m), m
+FROM read_json(['{TEST_DIR}/null_map.json', '{TEST_DIR}/value_map.json'], maximum_sample_files = 1,
+               map_inference_threshold = 2);
+----
+MAP(VARCHAR, VARCHAR)	{a=NULL, b=NULL}
+MAP(VARCHAR, VARCHAR)	{a=9, c='{"d":2}'}
+
+# A key that is NULL in all files has the type "NULL" when all of them are sampled
+foreach option maximum_sample_files=2 maximum_sample_files=-1 union_by_name=true
+
+query I
+SELECT DISTINCT typeof(k) FROM read_json(['{TEST_DIR}/null_keys.json', '{TEST_DIR}/null_keys.json'], {option});
+----
+"NULL"
+
+endloop
+
+query I
+SELECT typeof(k) FROM read_json('{TEST_DIR}/null_keys.json', maximum_sample_files = 1);
+----
+"NULL"
+
+# Properties of GeoJSON
+statement ok
+COPY (SELECT '{"type":"Feature","geometry":null,"properties":{"name":null}}')
+TO '{TEST_DIR}/null_name.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT '{"type":"Feature","geometry":null,"properties":{"name":"river"}}')
+TO '{TEST_DIR}/value_name.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+query II
+FROM read_json(['{TEST_DIR}/null_name.geojson', '{TEST_DIR}/value_name.geojson'], maximum_sample_files = 1);
+----
+NULL	NULL
+NULL	river

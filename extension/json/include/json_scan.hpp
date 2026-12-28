@@ -66,7 +66,7 @@ public:
 	bool record_type_auto_detected = false;
 	//! The detected structure - only set when "keep_structure" is set and the schema was auto-detected
 	unique_ptr<JSONStructureNode> structure;
-	//! Whether scanning stopped at sample_size before the end of the input
+	//! Whether scanning stopped at sample_size before the end of the input, or the scan has files that are not sampled
 	bool sample_truncated = false;
 };
 

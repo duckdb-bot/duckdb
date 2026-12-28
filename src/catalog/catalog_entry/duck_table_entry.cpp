@@ -444,6 +444,19 @@ void DuckTableEntry::UndoAlter(ClientContext &context, AlterInfo &info) {
 	}
 }
 
+//! Casts the default of a column to the type of the column
+static unique_ptr<ParsedExpression> CastColumnDefault(const LogicalType &type,
+                                                      unique_ptr<ParsedExpression> default_value) {
+	if (!TypeVisitor::Contains(type, [](const LogicalType &child) { return child.IsAggregateState(); })) {
+		return make_uniq<CastExpression>(type, std::move(default_value));
+	}
+	// an exported aggregate state has no type name, only a value of its type can stand for it
+	vector<unique_ptr<ParsedExpression>> children;
+	children.push_back(std::move(default_value));
+	children.push_back(ConstantExpression::FromValue(Value(type)));
+	return make_uniq<FunctionExpression>(QualifiedName("system", "main", "cast_to_type"), std::move(children));
+}
+
 static void RenameExpression(ParsedExpression &root_expr, RenameColumnInfo &info, const Identifier &table_name) {
 	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(root_expr, [&](ColumnRefExpression &colref) {
 		auto column_idx = ColumnNameIndex(colref, table_name);
@@ -1284,7 +1297,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 			if ((alter_table_type == AlterTableType::RENAME_FIELD || alter_table_type == AlterTableType::ADD_FIELD) &&
 			    copy.HasDefaultValue()) {
 				// the stored default is not cast yet, the mapping is for the old type of the column
-				auto old_default = make_uniq<CastExpression>(col.Type(), copy.DefaultValue().Copy());
+				auto old_default = CastColumnDefault(col.Type(), copy.DefaultValue().Copy());
 				copy.SetDefaultValue(RemapStructDefault(std::move(old_default), info.target_type, info));
 			}
 		}

@@ -39,7 +39,8 @@ static LogicalType StoredCastTarget(const TypeExpression &cast_type, bool keep_u
 		return UnboundType::TryDefaultBind(cast_type);
 	}
 	try {
-		return UnboundType::TryDefaultBind(cast_type);
+		// these versions cannot store GEOGRAPHY, a release without that type stored the name of a user type here
+		return UnboundType::TryDefaultBind(cast_type, LogicalTypeId::GEOGRAPHY);
 	} catch (const std::exception &ex) {
 		auto error_type = ErrorData(ex).Type();
 		if (Exception::InvalidatesDatabase(error_type) || error_type == ExceptionType::INTERNAL ||

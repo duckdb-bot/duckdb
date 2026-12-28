@@ -44,7 +44,7 @@ bool ConflictManager::IsConflict(LookupResultType type) {
 }
 
 void ConflictManager::AddRowId(const idx_t index_in_chunk, const row_t row_id) {
-	// Only ON CONFLICT DO NOTHING can have multiple conflict targets,
+	// ON CONFLICT DO NOTHING and UPDATE can have multiple conflict targets,
 	// which can cause multiple row IDs per index_in_chunk.
 	// We ignore later row IDs, as we don't need them.
 	auto &data = GetConflictData(FIRST);
@@ -56,7 +56,11 @@ void ConflictManager::AddRowId(const idx_t index_in_chunk, const row_t row_id) {
 void ConflictManager::AddSecondRowId(const idx_t index_in_chunk, const row_t row_id) {
 	D_ASSERT(HasConflicts());
 	D_ASSERT(conflict_data[FIRST].validity.RowIsValid(index_in_chunk));
-	GetConflictData(SECOND).Insert(index_in_chunk, row_id);
+	// Several indexes can have a second row ID for the same row, we only keep the first one.
+	auto &data = GetConflictData(SECOND);
+	if (!data.validity.RowIsValid(index_in_chunk)) {
+		data.Insert(index_in_chunk, row_id);
+	}
 }
 
 bool ConflictManager::AddHitInternal(const idx_t index_in_chunk, const row_t row_id, const bool second) {

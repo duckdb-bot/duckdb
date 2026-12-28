@@ -111,6 +111,10 @@ public:
 		}
 		return conflict_data[FIRST].count;
 	}
+	//! Returns true, if the row at this index in the chunk has a conflict.
+	bool RowHasConflict(const idx_t index_in_chunk) const {
+		return HasConflicts() && conflict_data[FIRST].validity.RowIsValid(index_in_chunk);
+	}
 	//! Returns a reference to the row IDs.
 	//! Must be called after Finalize[Global|Local].
 	Vector &GetRowIds() {

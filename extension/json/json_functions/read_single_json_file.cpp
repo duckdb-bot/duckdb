@@ -3,6 +3,7 @@
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "json_functions.hpp"
 #include "json_scan.hpp"
 #include "json_schema_inference.hpp"
@@ -13,6 +14,8 @@ namespace duckdb {
 //! Bind data of read_single_json_file - the regular JSON scan data plus the single file that is read
 struct ReadSingleJSONFileData : public JSONScanData {
 	OpenFileInfo file;
+	//! The paths of the sampled files that the schema of the scan was combined from, empty if it is unified by name
+	unordered_set<string> sampled_files;
 
 	//! The schema is read from the file during binding
 	bool SupportStatementCache() const override {
@@ -117,7 +120,7 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 		result->file = TableFunctionFileBindInput::GetFile(input);
 		result->options.record_type = source.options.record_type;
 		result->options.geojson = source.options.geojson;
-		result->options.auto_detect = false;
+		result->options.auto_detect = source.options.auto_detect;
 		result->options.name_list = *file_input.expected_names;
 		result->options.sql_type_list = *file_input.expected_types;
 		result->key_names = source.key_names;
@@ -125,6 +128,10 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 		// the date/timestamp formats that auto-detection settled on are part of how the scan is read
 		result->date_format_map = make_uniq<DateFormatMap>(*source.date_format_map);
 		JSONScan::FinalizeBind(*result, result->options.name_list);
+		if (source.sampled_files.find(result->file.path) == source.sampled_files.end()) {
+			// files that were not sampled or that are unified by name can have keys that are not in the schema
+			result->transform_options.error_unknown_key = false;
+		}
 		names = result->options.name_list;
 		return_types = result->options.sql_type_list;
 		return std::move(result);
@@ -294,8 +301,13 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	JSONScan::DeduplicateColumnNames(names);
 	result->options.name_list = names;
 	result->options.sql_type_list = return_types;
-	result->options.auto_detect = false;
 	JSONScan::FinalizeBind(*result, names);
+	if (!input.union_by_name) {
+		// a key behind the sampled records of these files is an error, as it is when a file is read alone
+		for (auto &bind_data : input.bind_data) {
+			result->sampled_files.insert(bind_data.get().Cast<ReadSingleJSONFileData>().file.path);
+		}
+	}
 	return std::move(result);
 }
 

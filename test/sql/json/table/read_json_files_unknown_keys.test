@@ -1,0 +1,90 @@
+# name: test/sql/json/table/read_json_files_unknown_keys.test
+# description: Reading several JSON files reports a key that first appears behind the sampled records of a file
+# group: [table]
+
+require json
+
+# By default 20480 records of a file are sampled, only the last of these 30000 has the key "late"
+statement ok
+COPY (SELECT CASE WHEN i < 29999 THEN '{"a":1}' ELSE '{"a":1,"late":"x"}' END FROM range(30000) t(i)) TO '{TEST_DIR}/late_keys_1.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT 1 AS a) TO '{TEST_DIR}/late_keys_2.json';
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/late_keys_*.json');
+----
+<REGEX>:.*in line 30000: Object \{"a":1,"late":"x"\} has unknown key "late".*Try increasing 'sample_size'.*
+
+query II
+SELECT count(a), max(late) FROM read_json('{TEST_DIR}/late_keys_*.json', sample_size=-1);
+----
+30001	x
+
+statement ok
+COPY (SELECT i AS a, [{'p': i}] AS l FROM range(3) t(i)) TO '{TEST_DIR}/plain_keys.json';
+
+statement ok
+COPY (SELECT unnest(['{"a":10,"l":[{"p":1}]}', '{"a":11,"l":[{"p":2}]}', '{"a":12,"l":[{"p":3}],"late":"x"}'])) TO '{TEST_DIR}/late_key.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT unnest(['{"a":10,"l":[{"p":1}]}', '{"a":11,"l":[{"p":2}]}', '{"a":12,"l":[{"p":3},{"p":4,"late":"x"}]}'])) TO '{TEST_DIR}/late_member.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+foreach file late_key late_member
+
+statement error
+SELECT * FROM read_json(['{TEST_DIR}/plain_keys.json', '{TEST_DIR}/{file}.json'], sample_size=2);
+----
+has unknown key "late"
+
+statement error
+SELECT * FROM read_json(['{TEST_DIR}/{file}.json', '{TEST_DIR}/plain_keys.json'], sample_size=2);
+----
+has unknown key "late"
+
+# Only the first two files are sampled, a file that is not sampled can have other keys
+statement error
+SELECT * FROM read_json(['{TEST_DIR}/plain_keys.json', '{TEST_DIR}/{file}.json', '{TEST_DIR}/plain_keys.json'], sample_size=2, maximum_sample_files=2);
+----
+has unknown key "late"
+
+query II
+SELECT sum(a), count(l) FROM read_json(['{TEST_DIR}/plain_keys.json', '{TEST_DIR}/plain_keys.json', '{TEST_DIR}/{file}.json'], sample_size=2, maximum_sample_files=2);
+----
+39	9
+
+query II
+SELECT sum(a), count(l) FROM read_json(['{TEST_DIR}/plain_keys.json', '{TEST_DIR}/plain_keys.json', '{TEST_DIR}/{file}.json'], sample_size=2, maximum_sample_files=2, filename=true) WHERE filename LIKE '%late_%';
+----
+33	3
+
+# These options, given columns and a query of fewer columns accept other keys, as for a file that is read alone
+foreach option union_by_name=true ignore_errors=true
+
+query II
+SELECT sum(a), count(l) FROM read_json(['{TEST_DIR}/plain_keys.json', '{TEST_DIR}/{file}.json'], sample_size=2, {option});
+----
+36	6
+
+endloop
+
+query II
+SELECT sum(a), count(l) FROM read_json(['{TEST_DIR}/plain_keys.json', '{TEST_DIR}/{file}.json'], columns={a: 'BIGINT', l: 'STRUCT(p BIGINT)[]'});
+----
+36	6
+
+query I
+SELECT sum(a) FROM read_json(['{TEST_DIR}/plain_keys.json', '{TEST_DIR}/{file}.json'], sample_size=2);
+----
+36
+
+endloop
+
+# A value that does not fit the type of the sample gives the same advice in every file
+statement ok
+COPY (SELECT 'text' AS a, [{'p': 1}] AS l) TO '{TEST_DIR}/late_type.json';
+
+statement error
+SELECT * FROM read_json(['{TEST_DIR}/plain_keys.json', '{TEST_DIR}/late_type.json'], maximum_sample_files=1);
+----
+<REGEX>:.*Failed to cast value to numerical: "text".*Try increasing 'sample_size'.*

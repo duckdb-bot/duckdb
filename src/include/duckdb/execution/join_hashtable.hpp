@@ -415,10 +415,15 @@ public:
 	}
 	idx_t SizeInBytes() const {
 		idx_t size = data_collection ? data_collection->SizeInBytes() : 0;
-		if (mark_join_info.uncorrelated_condition_rows) {
-			size += mark_join_info.uncorrelated_condition_rows->SizeInBytes();
+		return size + UncorrelatedMarkJoinSize();
+	}
+	//! The size of the RHS condition rows that an uncorrelated MARK join keeps for its NULL refinement
+	idx_t UncorrelatedMarkJoinSize() const {
+		auto &info = mark_join_info;
+		if (!info.uncorrelated_condition_rows) {
+			return 0;
 		}
-		return size;
+		return info.uncorrelated_condition_rows->SizeInBytes() + info.uncorrelated_null_rows->SizeInBytes();
 	}
 
 	PartitionedTupleData &GetSinkCollection() {
@@ -536,10 +541,10 @@ public:
 		DataChunk correlated_payload;
 		//! Result chunk used for aggregating into correlated_counts
 		DataChunk result_chunk;
-		//! Whether an RHS condition can produce UNKNOWN during equality comparison
-		bool uncorrelated_has_null = false;
-		//! All RHS condition rows, used only for uncorrelated row equality NULL refinement
+		//! The RHS condition rows without a NULL, used only for uncorrelated row equality NULL refinement
 		unique_ptr<ColumnDataCollection> uncorrelated_condition_rows;
+		//! The RHS condition rows with a NULL, the only rows that can be UNKNOWN for a probe row without a NULL
+		unique_ptr<ColumnDataCollection> uncorrelated_null_rows;
 	} mark_join_info;
 
 private:
@@ -561,6 +566,8 @@ private:
 	void MarkMatchedRows(Vector &pointers, const SelectionVector &sel, idx_t count) const;
 	//! Mark every build row in the selected equality groups.
 	void MarkMatchedChains(Vector &pointers, const SelectionVector &sel, idx_t count) const;
+	//! Keep the RHS condition rows of an uncorrelated MARK join, those with a NULL apart from the others
+	void AppendUncorrelatedConditionRows(DataChunk &keys);
 
 	void InitializeScanStructure(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state,
 	                             optional_ptr<const SelectionVector> &current_sel);

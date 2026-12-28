@@ -1,0 +1,18 @@
+# name: benchmark/micro/join/mark_join_in_nested_build_keys.benchmark
+# description: Multi-column IN whose right side has list keys inside a UNION and whose probe row finds its match
+# group: [join]
+
+name Mark Join IN Nested Build Keys
+group join
+
+load
+CREATE TABLE rhs AS
+SELECT CASE WHEN i = 0 THEN NULL ELSE i END AS id, union_value(l := range(64)) AS u
+FROM range(200000) t(i);
+CREATE TABLE lhs AS SELECT 1::BIGINT AS id, union_value(l := range(64)) AS u;
+
+run
+SELECT (id, u) IN (SELECT id, u FROM rhs) FROM lhs;
+
+result I
+true

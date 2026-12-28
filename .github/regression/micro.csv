@@ -86,3 +86,6 @@ benchmark/micro/map/set_variable_map_constant.benchmark
 benchmark/micro/lambdas/list_transform_substring_capture.benchmark
 benchmark/micro/lambdas/list_transform_subscript_capture.benchmark
 benchmark/micro/storage/metadata_reuse_checkpoint.benchmark
+benchmark/micro/join/mark_join_not_in_null_row.benchmark
+benchmark/micro/join/mark_join_in_nested_build_keys.benchmark
+benchmark/micro/join/mark_join_in_sparse_null_probes.benchmark

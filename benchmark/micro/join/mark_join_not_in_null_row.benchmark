@@ -1,0 +1,17 @@
+# name: benchmark/micro/join/mark_join_not_in_null_row.benchmark
+# description: Multi-column NOT IN whose right side has one row with a NULL and whose probe rows find no match
+# group: [join]
+
+name Mark Join NOT IN Null Row
+group join
+
+load
+CREATE TABLE lhs AS SELECT i AS a, i AS b FROM range(10000000) t(i);
+CREATE TABLE rhs AS SELECT i + 10000000 AS a, i AS b FROM range(2000) t(i);
+INSERT INTO rhs VALUES (NULL, -1);
+
+run
+SELECT count(*) FROM lhs WHERE (a, b) NOT IN (SELECT a, b FROM rhs);
+
+result I
+10000000

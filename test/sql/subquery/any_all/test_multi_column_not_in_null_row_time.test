@@ -1,0 +1,26 @@
+# name: test/sql/subquery/any_all/test_multi_column_not_in_null_row_time.test
+# description: One right row with a NULL does not make a multi-column NOT IN compare every pair of rows
+# group: [any_all]
+
+statement ok
+CREATE TABLE lhs AS SELECT i AS a, i AS b FROM range(500000) t(i);
+
+statement ok
+CREATE TABLE rhs AS SELECT i + 500000 AS a, i AS b FROM range(500000) t(i);
+
+statement ok
+INSERT INTO rhs VALUES (NULL, -1);
+
+# comparing every pair of rows takes minutes, far beyond this limit
+statement ok
+SET max_execution_time = 10000;
+
+query I
+SELECT count(*) FROM lhs WHERE (a, b) NOT IN (SELECT a, b FROM rhs);
+----
+500000
+
+query II
+SELECT x, count(*) FROM (SELECT (a, b) IN (SELECT a, b FROM rhs) AS x FROM lhs) GROUP BY x ORDER BY x;
+----
+false	500000

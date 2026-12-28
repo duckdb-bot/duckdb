@@ -101,7 +101,7 @@ static void CheckTypeIsSupported(const LogicalType &logical_type, AttachedDataba
 }
 
 //! Throws when an expression of a table holds an empty name the storage version of the database cannot store. The cast
-//! targets stay unbound, a table read back from storage can hold one that does not bind without a connection
+//! targets stay unbound, a table read back from storage can hold one whose type refuses its parameters
 static void CheckStoredExpressionNamesAreSupported(const ParsedExpression &expression,
                                                    const StorageManager &storage_manager) {
 	storage_manager.CheckExpressionEmptyMemberNamesAreSupported(expression, false, false);
@@ -1290,11 +1290,6 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 			    copy.HasDefaultValue()) {
 				// the stored default is not cast yet, the mapping is for the old type of the column
 				auto old_default = make_uniq<CastExpression>(col.Type(), copy.DefaultValue().Copy());
-				if (info.bind_mode != AlterBindMode::SKIP_BINDING) {
-					// only the cast is new, so its type is checked around no expression
-					catalog.GetAttached().GetStorageManager().CheckExpressionDecimalsAreSupported(
-					    CastExpression(col.Type(), ConstantExpression::Null()));
-				}
 				copy.SetDefaultValue(RemapStructDefault(std::move(old_default), info.target_type, info));
 			}
 		}

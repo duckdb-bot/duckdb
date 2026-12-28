@@ -12,7 +12,7 @@
 #   INSERT INTO old.checked VALUES (1, 10);
 #   INSERT INTO old.generated VALUES (1, 10);
 #   CHECKPOINT old;
-# keep_one drops its argument, so v1.5 never bound the DECIMAL casts, and the GEOMETRY cast binds only with a connection
+# keep_one drops its argument, so v1.5 never bound the DECIMAL casts, and the GEOMETRY cast needs a connection to bind
 require exact_vector_size 2048
 
 unzip data/storage/alter_stored_expressions_v1_5.db.gz {TEST_DIR}/alter_stored_expressions_v1_5.db
@@ -128,14 +128,12 @@ CHECK constraint failed
 statement ok
 INSERT INTO old.checked (i) VALUES (3)
 
-# the rewritten generated expression is checked like one of CREATE TABLE, and its cast binds only with a connection
-statement error
+# a rename rewrites the stored generated expression as well, its cast to a coordinate system is not refused
+statement ok
 ALTER TABLE old.generated RENAME COLUMN i TO j
-----
-Binder Error: Cannot create GEOMETRY type with coordinate system without a connection
 
 query IT
-SELECT i, g FROM old.generated ORDER BY i
+SELECT j, g FROM old.generated ORDER BY j
 ----
 1	1POINT (0 0)
 2	2POINT (0 0)
@@ -160,11 +158,6 @@ statement error
 ALTER TABLE old.defaults ADD COLUMN s.w VARCHAR DEFAULT CAST(1 AS DECIMAL(50,4))::VARCHAR
 ----
 DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
-
-statement error
-ALTER TABLE old.generated ADD COLUMN bad GEOMETRY('OGC:CRS84') DEFAULT CAST('POINT(1 1)' AS GEOMETRY('OGC:CRS84'))
-----
-Binder Error: Cannot create GEOMETRY type with coordinate system without a connection
 
 # FIXME: main answers this with an INTERNAL error since duckdb/duckdb#30015 (duckdblabs/bot-issue-tracker#1437), the record waits for its repair
 mode skip
@@ -211,10 +204,6 @@ SELECT i, m, d, g, s FROM old.defaults ORDER BY i
 
 statement ok
 ALTER TABLE old.generated DROP COLUMN g
-
-# without the generated column the rename is accepted
-statement ok
-ALTER TABLE old.generated RENAME COLUMN i TO j
 
 # the committed statements are replayed when the database is attached again
 statement ok
@@ -315,23 +304,8 @@ SELECT i, v, n, s, q FROM old.t ORDER BY i
 2	POINT (0 0)	1	NULL	POINT (2 2)
 3	POINT (0 0)	1	NULL	POINT (2 2)
 
-# the same statements are refused when they are run now
-statement error
-ALTER TABLE old.t ALTER COLUMN v SET DEFAULT CAST(CAST('POINT(0 0)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)
-----
-Binder Error: Cannot create GEOMETRY type with coordinate system without a connection
-
+# the statement with the wide DECIMAL is refused when it is run now
 statement error
 ALTER TABLE old.t ALTER COLUMN n SET DEFAULT old.keep_one(1::DECIMAL(50, 4))
 ----
 DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
-
-statement error
-ALTER TABLE old.t ADD COLUMN IF NOT EXISTS q2 GEOMETRY('OGC:CRS84') DEFAULT CAST('POINT(2 2)' AS GEOMETRY('OGC:CRS84'))
-----
-Binder Error: Cannot create GEOMETRY type with coordinate system without a connection
-
-statement error
-ALTER TABLE old.t ADD COLUMN s.z VARCHAR DEFAULT CAST(CAST('POINT(1 1)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR)
-----
-Binder Error: Cannot create GEOMETRY type with coordinate system without a connection

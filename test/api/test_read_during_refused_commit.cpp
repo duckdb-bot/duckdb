@@ -620,9 +620,20 @@ TEST_CASE("A new NOT NULL constraint is verified against the rows of a commit in
 	std::thread commit_thread([&]() { commit_result = committer.Query("COMMIT"); });
 	auto commit_parked = gated.wal->gate.WaitUntilParked();
 	// the commit goes on to succeed, so the constraint has to hold for its rows
-	auto alter_result = alterer.Query("ALTER TABLE t ALTER COLUMN v SET NOT NULL");
+	atomic<bool> altered {false};
+	duckdb::unique_ptr<QueryResult> alter_result;
+	std::thread alter_thread([&]() {
+		alter_result = alterer.Query("ALTER TABLE t ALTER COLUMN v SET NOT NULL");
+		altered = true;
+	});
+	// an alteration that waits for the commit ends only after it
+	const auto moment = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+	while (!altered && std::chrono::steady_clock::now() < moment) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
 	gated.wal->gate.Release();
 	commit_thread.join();
+	alter_thread.join();
 
 	REQUIRE(commit_parked);
 	REQUIRE(alter_result->HasError());

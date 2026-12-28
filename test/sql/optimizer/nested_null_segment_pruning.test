@@ -1,5 +1,5 @@
 # name: test/sql/optimizer/nested_null_segment_pruning.test
-# description: Segment pruning for direct NULL checks on nested, flat and geometry columns
+# description: Segment pruning for direct NULL checks on nested, flat and geometry columns, and in every row group
 # group: [optimizer]
 
 require json
@@ -120,3 +120,50 @@ SELECT query.total_rows_scanned BETWEEN 1 AND 135167
 FROM '{TEST_DIR}/geo_validity_profile.json'
 ----
 true
+
+# One thread scans two row groups with the same state. Both begin with 49152 rows without a match, which the scan skips
+# after a look at the statistics of the first segments.
+statement ok
+SET threads = 1
+
+statement ok
+CREATE TABLE null_groups AS
+SELECT if(i % 122880 < 49152, NULL, i) AS i
+FROM range(245760) t(i)
+
+# A comparison does the same.
+statement ok
+SET initial_column_segment_size = 262144
+
+statement ok
+CREATE TABLE value_groups AS
+SELECT if(i % 122880 < 49152, 0, 5)::BIGINT AS i
+FROM range(245760) t(i)
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET profiling_output = '{TEST_DIR}/null_groups_profile.json'
+
+query I
+SELECT count(*) FROM null_groups WHERE i IS NOT NULL
+----
+147456
+
+statement ok
+SET profiling_output = '{TEST_DIR}/value_groups_profile.json'
+
+query I
+SELECT count(*) FROM value_groups WHERE i = 5
+----
+147456
+
+statement ok
+PRAGMA disable_profiling
+
+query II
+SELECT (SELECT query.total_rows_scanned FROM '{TEST_DIR}/null_groups_profile.json'),
+       (SELECT query.total_rows_scanned FROM '{TEST_DIR}/value_groups_profile.json')
+----
+155648	184320

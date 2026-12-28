@@ -16,7 +16,7 @@ CREATE VIEW db.v AS SELECT 'POINT(0 1)'::GEOMETRY('OGC:CRS84') AS g;
 statement error
 CREATE VIEW db.v_geography AS SELECT 'POINT(1 2)'::GEOGRAPHY('OGC:CRS84') AS h;
 ----
-The GEOGRAPHY type cannot be written to a storage version older than
+GEOGRAPHY columns are not supported in storage versions prior to v2.1.0
 
 statement ok
 CREATE MACRO db.m(x) AS x::GEOMETRY('OGC:CRS84');

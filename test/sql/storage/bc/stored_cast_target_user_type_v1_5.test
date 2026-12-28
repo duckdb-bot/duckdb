@@ -1,0 +1,59 @@
+# name: test/sql/storage/bc/stored_cast_target_user_type_v1_5.test
+# description: A stored cast to a user type that a release without the GEOGRAPHY type named geography does not keep its file from being attached
+# group: [bc]
+
+# data/storage/user_type_geography_v1_5.db.gz was written by DuckDB v1.5.6 at storage version v1.5.0 with
+#   ATTACH 'user_type_geography_v1_5.db' AS old (STORAGE_VERSION 'v1.5.0');
+#   USE old;
+#   CREATE TYPE geography AS VARCHAR;
+#   CREATE TABLE t (i INTEGER, g VARCHAR DEFAULT CAST(CAST('a' AS geography) AS VARCHAR));
+#   INSERT INTO t (i) VALUES (1);
+#   CREATE VIEW v AS SELECT CAST('a' AS geography) AS x;
+#   CREATE VIEW v_nested AS SELECT CAST(NULL AS STRUCT(i INTEGER, g geography)[]) AS x;
+#   CREATE MACRO m(x) AS CAST(x AS geography);
+#   CREATE TABLE checked (i INTEGER, g VARCHAR, CHECK (CAST(CAST(g AS geography) AS VARCHAR) <> 'b'));
+#   CREATE TABLE generated (i INTEGER, g VARCHAR GENERATED ALWAYS AS (CAST(CAST(CAST(i AS VARCHAR) AS geography) AS VARCHAR)));
+#   CREATE VIEW w AS SELECT 42 AS x;
+#   CHECKPOINT old;
+require exact_vector_size 2048
+
+unzip data/storage/user_type_geography_v1_5.db.gz {TEST_DIR}/stored_cast_target_user_type_v1_5.db
+
+statement ok
+ATTACH '{TEST_DIR}/stored_cast_target_user_type_v1_5.db' AS old (READ_ONLY)
+
+query IT
+SELECT i, g FROM old.t
+----
+1	a
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/stored_cast_target_user_type_v1_5.db' AS old
+
+# a rename adds no cast to a CHECK or a generated column of the file
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE old.checked RENAME COLUMN g TO h
+
+statement ok
+ALTER TABLE old.generated RENAME COLUMN i TO j
+
+query I
+SELECT sql FROM duckdb_tables() WHERE database_name = 'old' AND table_name IN ('checked', 'generated') ORDER BY table_name
+----
+CREATE TABLE checked(i INTEGER, h VARCHAR, CHECK((CAST(CAST(h AS geography) AS VARCHAR) != 'b')));
+CREATE TABLE "generated"(j INTEGER, g VARCHAR GENERATED ALWAYS AS(CAST(CAST(CAST(j AS VARCHAR) AS geography) AS VARCHAR)));
+
+statement ok
+ROLLBACK
+
+# a new cast to that name is refused
+statement error
+CREATE VIEW old.v2 AS SELECT CAST(NULL AS geography) AS x
+----
+GEOGRAPHY columns are not supported in storage versions prior to v2.1.0

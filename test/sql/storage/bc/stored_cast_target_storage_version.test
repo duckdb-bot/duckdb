@@ -32,6 +32,22 @@ CREATE TABLE old.c1(v VARCHAR CHECK (TRY_CAST(v AS GEOGRAPHY) IS NOT NULL))
 ----
 GEOGRAPHY columns are not supported in storage versions prior to v2.1.0
 
+# with a coordinate system, also inside a nested type
+statement error
+CREATE TABLE old.d3(i INTEGER DEFAULT (NULL::GEOGRAPHY('OGC:CRS84') IS NULL)::INTEGER)
+----
+GEOGRAPHY columns are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE TABLE old.c2(v VARCHAR CHECK (TRY_CAST(v AS geography('OGC:CRS84')) IS NOT NULL))
+----
+GEOGRAPHY columns are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.v3 AS SELECT NULL::STRUCT(i INTEGER, g GEOGRAPHY('OGC:CRS84')[]) IS NULL AS x
+----
+GEOGRAPHY columns are not supported in storage versions prior to v2.1.0
+
 # a view and macros
 statement error
 CREATE VIEW old.v1 AS SELECT NULL::GEOGRAPHY IS NULL AS x
@@ -74,7 +90,7 @@ statement ok
 ATTACH '{TEST_DIR}/stored_cast_target_v2_0.db' AS newer (STORAGE_VERSION 'v2.0.0');
 
 statement ok
-CREATE TABLE newer.d1(i INTEGER DEFAULT (NULL::GEOGRAPHY IS NULL)::INTEGER, j INTEGER)
+CREATE TABLE newer.d1(i INTEGER DEFAULT (NULL::GEOGRAPHY('OGC:CRS84') IS NULL AND NULL::GEOGRAPHY IS NULL)::INTEGER, j INTEGER)
 
 statement ok
 INSERT INTO newer.d1 (j) VALUES (1)

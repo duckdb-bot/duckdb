@@ -53,11 +53,18 @@ SettingInfo PEGTransformerFactory::TransformSetSetting(PEGTransformer &transform
 	return result;
 }
 
-// SetStatement <- 'SET' SetAssignmentOrTimeZone
+// SetKeywordStatement <- 'SET' SetAssignmentOrTimeZone
 unique_ptr<SQLStatement>
-PEGTransformerFactory::TransformSetStatement(PEGTransformer &transformer,
-                                             unique_ptr<SetStatement> set_assignment_or_time_zone) {
+PEGTransformerFactory::TransformSetKeywordStatement(PEGTransformer &transformer,
+                                                    unique_ptr<SetStatement> set_assignment_or_time_zone) {
 	return std::move(set_assignment_or_time_zone);
+}
+
+// VariableAssignment <- '$' Identifier ':=' Expression
+unique_ptr<SQLStatement> PEGTransformerFactory::TransformVariableAssignment(PEGTransformer &transformer,
+                                                                            const Identifier &identifier,
+                                                                            unique_ptr<ParsedExpression> expression) {
+	return make_uniq<SetVariableStatement>(identifier, std::move(expression), SetScope::VARIABLE);
 }
 
 // SetSchema <- SettingScope? 'SCHEMA' StringLiteral
@@ -143,11 +150,17 @@ PEGTransformerFactory::TransformStandardAssignment(PEGTransformer &transformer,
 	                                       set_variable_or_setting.scope);
 }
 
-// VariableList <- List(Expression)
+// VariableList <- List(VariableValue)
 vector<unique_ptr<ParsedExpression>>
 PEGTransformerFactory::TransformVariableList(PEGTransformer &transformer,
                                              vector<unique_ptr<ParsedExpression>> expression) {
 	return expression;
+}
+
+// VariableOn <- 'ON'
+// ON is a reserved keyword, so unlike OFF it doesn't parse as an identifier.
+unique_ptr<ParsedExpression> PEGTransformerFactory::TransformVariableOn(PEGTransformer &transformer) {
+	return ConstantExpression::String("on");
 }
 
 // VariableScope <- 'VARIABLE'

@@ -8,9 +8,10 @@
 
 #pragma once
 
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
-#include "duckdb/function/function_set.hpp"
-#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/function/built_in_functions.hpp"
@@ -66,7 +67,7 @@ struct VariableReturnBindData : public FunctionData {
 		auto &other = other_p.Cast<VariableReturnBindData>();
 		return stype == other.stype;
 	}
-	static void Serialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+	static void Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
 	                      const BoundScalarFunction &function) {
 		auto &info = bind_data->Cast<VariableReturnBindData>();
 		serializer.WriteProperty(100, "variable_return_type", info.stype);

@@ -9,8 +9,9 @@
 #pragma once
 
 #include "duckdb/common/types/list_segment.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
-#include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/function/aggregate_function_input.hpp"
 
 namespace duckdb {
 
@@ -159,7 +160,7 @@ void ListCombineFunction(Vector &states_vector, Vector &combined, AggregateInput
 			}
 			const auto signed_multiplicity = multiplicity_data[multiplicity_idx];
 			if (signed_multiplicity < 0) {
-				throw InvalidInputException("combine_aggr multiplicity must be non-negative");
+				InvalidInputException::Throw("combine_aggr multiplicity must be non-negative");
 			}
 			multiplicity = static_cast<idx_t>(signed_multiplicity);
 		}

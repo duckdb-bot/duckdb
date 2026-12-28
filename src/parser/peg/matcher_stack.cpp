@@ -1,4 +1,6 @@
 #include "duckdb/parser/peg/matcher_stack.hpp"
+#include "duckdb/common/bit_utils.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/parser/peg/matcher/list_matcher.hpp"
 #include "duckdb/parser/peg/matcher/choice_matcher.hpp"
 #include "duckdb/parser/peg/matcher/optional_matcher.hpp"
@@ -30,8 +32,74 @@ struct MatchStackFrame : public MatchProcess {
 	MatchState &state;
 	ArenaAllocator::Position mark;
 	PackratMatchState packrat;
+	//! The frame that waits for this one's result
+	optional_ptr<MatchStackFrame> parent;
 };
 namespace {
+
+//! What the driver does after stepping a list frame
+enum class ListStep : uint8_t {
+	//! a child to match is in `next`
+	DISPATCH_CHILD,
+	//! the frame switched to another list (a choice region entered or resumed): step it again
+	RESUME,
+	//! the leading choice produced the first child result: continue with the children
+	CHILDREN,
+	//! every child of the current member matched
+	MEMBER_MATCHED,
+	//! `completed` holds the list's result
+	COMPLETE
+};
+
+//! Whether the state is at the autocomplete cursor, which plain parsing never reaches
+template <MatchDriver DRIVER>
+static bool AtAutocompleteCursor(const MatchState &state) {
+	if (DRIVER == MatchDriver::PARSE) {
+		return false;
+	}
+	auto current = state.token_iterator.Current();
+	return current && current->type == TokenType::END_OF_INPUT_AUTOCOMPLETE;
+}
+
+template <MatchDriver DRIVER>
+static bool BuildsParseResult(const MatchState &state) {
+	return DRIVER == MatchDriver::PARSE || state.BuildParseResult();
+}
+
+template <MatchDriver DRIVER>
+static idx_t FindChoiceChild(const ChoiceMatcher &matcher, MatchState &state, idx_t index, bool single_child) {
+	if (!single_child && BuildsParseResult<DRIVER>(state)) {
+		while (index < matcher.matchers.size()) {
+			auto &child = matcher.matchers[index].get();
+			if (!child.IsStructural() || child.first_set.MightMatch(state)) {
+				break;
+			}
+			index++;
+		}
+	}
+	return index;
+}
+
+//! An optional that matched nothing carries no rule, name or position, so every anonymous optional shares one
+//! immutable result; an optional with a rule of its own still gets a result naming that rule
+static MatcherResult MakeEmptyOptionalResult(MatchState &state) {
+	if (!state.BuildParseResult()) {
+		return MatcherResult::Success();
+	}
+	if (state.rule) {
+		return state.AllocateParseResult<OptionalParseResult>();
+	}
+	static NoDestructor<OptionalParseResult> shared_empty;
+	return MatcherResult::Success(shared_empty.Get());
+}
+
+static MatcherResult MakeChoiceResult(MatchState &state, const MatcherResult &child, idx_t index,
+                                      optional_idx start_offset) {
+	if (!child.HasParseResult()) {
+		return MatcherResult::Success();
+	}
+	return state.AllocateParseResult<ChoiceParseResult>(*child.GetParseResult(), index, start_offset);
+}
 
 class ListMatchFrame final : public MatchStackFrame {
 public:
@@ -43,38 +111,197 @@ public:
 		optional_ptr<PendingList> parent;
 	};
 
+	struct PendingChoice {
+		PendingChoice(const ListMatcher &matcher, optional_ptr<PendingList> lists, optional_ptr<PendingChoice> parent,
+		              idx_t index, bool single, ArenaAllocator::Position mark)
+		    : matcher(matcher), lists(lists), parent(parent), index(index), single(single), mark(mark) {
+		}
+
+		const ListMatcher &matcher;
+		optional_ptr<PendingList> lists;
+		optional_ptr<PendingChoice> parent;
+		idx_t index;
+		bool single;
+		ArenaAllocator::Position mark;
+	};
+
 public:
 	ListMatchFrame(const ListMatcher &matcher_p, MatchState &state_p, ArenaAllocator::Position mark = {},
 	               const PackratMatchState &packrat = {})
 	    : MatchStackFrame(MatcherType::LIST, {matcher_p, state_p}, mark, packrat), matcher(matcher_p),
-	      list_state(state_p), results(state_p.context.process_allocator) {
-		saved_suggestion_size = matcher_p.suppress_suggestions ? list_state.context.suggestions.size() : 0;
+	      list_state(state_p) {
+		saved_suggestion_size = SuppressSuggestions(matcher_p) ? list_state.context.suggestions.size() : 0;
 		auto current = list_state.token_iterator.Current();
 		if (current) {
 			start_offset = optional_idx(current->offset);
 		}
-		if (state.BuildParseResult() && (!current || current->type != TokenType::END_OF_INPUT_AUTOCOMPLETE)) {
-			while (auto child = matcher.get().GetChainChild()) {
-				if (!child->first_set.MightMatch(list_state)) {
+	}
+
+public:
+	template <MatchDriver DRIVER>
+	void InitializeListChain(bool allow_empty_prefix) {
+		// most lists start no chain
+		if (matcher.get().HasChainLink()) {
+			DescendListChain<DRIVER>(allow_empty_prefix);
+		}
+	}
+
+	template <MatchDriver DRIVER>
+	void DescendListChain(bool allow_empty_prefix) {
+		if (BuildsParseResult<DRIVER>(state) && !AtAutocompleteCursor<DRIVER>(list_state)) {
+			while (true) {
+				auto chain = matcher.get().GetPreparedChain();
+				if (chain && matcher.get().GetPreparedChainIndex() + 1 < chain->lists.size() &&
+				    (!chain->has_optional_prefix ||
+				     (allow_empty_prefix && !chain->prefix_first_set.MightMatch(list_state)))) {
+					// the dispatched list's lookahead covers its chain members, which fail on entry otherwise
+					pending = state.context.process_allocator.Make<PendingList>(matcher.get(), pending);
+					matcher = chain->lists.back().get();
+					continue;
+				}
+
+				auto child = matcher.get().GetChainChild();
+				if (child && matcher.get().GetChainChildIndex() != 0 &&
+				    (!allow_empty_prefix ||
+				     matcher.get().matchers[0].get().Cast<OptionalMatcher>().GetChildMatcher().first_set.MightMatch(
+				         list_state))) {
+					break;
+				}
+				if (!child) {
 					break;
 				}
 				pending = state.context.process_allocator.Make<PendingList>(matcher.get(), pending);
 				matcher = *child;
 			}
 		}
-		ReserveResults();
 	}
 
-public:
-	bool CanCollapseEmptyTail() {
-		if (!state.BuildParseResult() || !FindCollapsibleResult()) {
+	bool HasPendingParent() const {
+		return pending || choice_regions;
+	}
+
+	template <MatchDriver DRIVER>
+	void EnterChoiceList(const ListMatcher &child) {
+		D_ASSERT(first_choice && !child.IsPackratMemoized() && !child.suppress_suggestions);
+		D_ASSERT(child_index == 0 && result_count == 0 && !results);
+		D_ASSERT(list_state.token_iterator.Position() == state.token_iterator.Position());
+		auto &arena = state.context.process_allocator;
+		auto mark = arena.GetPosition();
+		choice_regions =
+		    arena.Make<PendingChoice>(matcher.get(), pending, choice_regions, choice_index, single_choice, mark);
+		matcher = child;
+		pending = nullptr;
+		first_choice = nullptr;
+		awaiting_child = false;
+		ForgetSuggestions<DRIVER>();
+		list_state.rule = child.GetRule();
+		InitializeListChain<DRIVER>(true);
+		InitializeFirstChoice<DRIVER>();
+	}
+
+	template <MatchDriver DRIVER>
+	void ResumeChoiceList() {
+		D_ASSERT(choice_regions);
+		// All ancestors entered before consuming their first child, so they share the frame's entry cursor.
+		auto region = *choice_regions;
+		matcher = region.matcher;
+		pending = region.lists;
+		choice_regions = region.parent;
+		first_choice = matcher.get().GetFirstChoice();
+		choice_index = region.index;
+		single_choice = region.single;
+		results = nullptr;
+		result_count = 0;
+		child_index = 0;
+		awaiting_child = true;
+		ForgetSuggestions<DRIVER>();
+		state.context.process_allocator.Rewind(region.mark);
+	}
+
+	template <MatchDriver DRIVER>
+	void InitializeFirstChoice() {
+		auto choice = matcher.get().GetFirstChoice();
+		if (!choice || !BuildsParseResult<DRIVER>(state) || AtAutocompleteCursor<DRIVER>(list_state)) {
+			return;
+		}
+		first_choice = choice;
+		list_state.rule = choice->GetRule();
+		auto selected = choice->SelectChild(list_state);
+		single_choice = selected.IsValid();
+		choice_index = single_choice ? selected.GetIndex() : 0;
+	}
+
+	//! Only a choice whose rule is sure to collapse into the alternative's result may skip building the choice result,
+	//! because the rule's transform needs it otherwise
+	bool CollapsesIntoAlternative(const MatcherResult &alternative_result) const {
+		auto &current_matcher = matcher.get();
+		return current_matcher.IsCollapsible() && current_matcher.matchers.size() == 1 &&
+		       alternative_result.HasParseResult() && CanCollapseInto(*alternative_result.GetParseResult());
+	}
+
+	static bool IsEmptyOptional(ParseResult &result) {
+		return result.type == ParseResultType::OPTIONAL && !result.Cast<OptionalParseResult>().HasResult();
+	}
+
+	//! Whether a collapsible rule can collapse into a child's result: only when the result is transformed by a rule of
+	//! its own and carries a value
+	static bool CanCollapseInto(ParseResult &result) {
+		return result.GetRule() && !IsEmptyOptional(result);
+	}
+
+	//! Return the first child directly when either a whole prepared group or this list has no remaining value.
+	template <MatchDriver DRIVER>
+	bool TryCollapseEmptyTail(ParseResult &first_result) {
+		if (!matcher.get().IsCollapsible() || !BuildsParseResult<DRIVER>(state) || !CanCollapseInto(first_result)) {
 			return false;
 		}
-		auto current = list_state.token_iterator.Current();
-		if (current && current->type == TokenType::END_OF_INPUT_AUTOCOMPLETE) {
+		if (AtAutocompleteCursor<DRIVER>(list_state)) {
 			return false;
 		}
-		for (idx_t i = child_index; i < matcher.get().matchers.size(); i++) {
+
+		// only the chain child's result can stand in for the rule: a present prefix's result never does
+		if (matcher.get().GetChainChild() && child_index != matcher.get().GetChainChildIndex()) {
+			return false;
+		}
+		if (child_index != 0) {
+			// Resuming a final child after its known-empty optional prefix. No prefix result was materialized.
+			D_ASSERT(result_count == 0);
+			return child_index + 1 == matcher.get().matchers.size();
+		}
+		auto chain = matcher.get().GetPreparedChain();
+		if (chain && pending && pending->matcher.GetPreparedChain() == chain) {
+			auto root_index = pending->matcher.GetPreparedChainIndex();
+			auto member_index = matcher.get().GetPreparedChainIndex();
+			D_ASSERT(member_index > root_index);
+			// the first member from the root on that collapses along with this list
+			auto collapse_index = member_index;
+			if (chain->has_tail_dispatch) {
+				uint64_t tail_members = 0;
+				if (auto current = list_state.token_iterator.Current()) {
+					auto literal_id =
+					    list_state.token_iterator.CurrentLiteralInfo(*chain->tail_first_set.table).LiteralId();
+					tail_members = chain->TailMembers(current->token_class, literal_id);
+				}
+				// the members from the root up to this list whose tail might match here
+				tail_members &= (~uint64_t(0) << root_index) & (~uint64_t(0) >> (63 - member_index));
+				collapse_index = tail_members ? 64 - CountZeros<uint64_t>::Leading(tail_members) : root_index;
+			} else if (chain->tail_first_set.IsEmpty() || !chain->tail_first_set.MightMatch(list_state)) {
+				collapse_index = root_index;
+			}
+			if (collapse_index < member_index) {
+				// the members between that one and this list collapse along with it
+				matcher = chain->lists[collapse_index];
+				if (collapse_index == root_index) {
+					pending = pending->parent;
+				}
+				ForgetSuggestions<DRIVER>();
+				return true;
+			}
+		}
+		if (matcher.get().matchers.size() == 1) {
+			return true;
+		}
+		for (idx_t i = 1; i < matcher.get().matchers.size(); i++) {
 			auto &child = matcher.get().matchers[i].get();
 			if (child.Type() != MatcherType::OPTIONAL || !child.IsStructural() ||
 			    child.Cast<OptionalMatcher>().GetChildMatcher().first_set.MightMatch(list_state)) {
@@ -84,39 +311,208 @@ public:
 		return true;
 	}
 
-	void ReserveResults() {
-		if (state.BuildParseResult()) {
-			results.reserve(matcher.get().matchers.size());
+	//! Steps the leading choice: its alternative's result becomes the first child result
+	template <MatchDriver DRIVER>
+	ListStep StepFirstChoice(optional<MatcherResult> &child_result, optional<MatchInput> &next,
+	                         MatcherResult &completed) {
+		if (child_result) {
+			awaiting_child = false;
+			// Restore the choice's entry state after destroying the alternative's private state.
+			ForgetSuggestions<DRIVER>();
+			list_state.rule = first_choice->GetRule();
+			if (child_result->IsSuccess()) {
+				// a collapsible rule that is only this choice hands out the alternative's result, which StepMember
+				// then collapses into, so no choice result is built for it
+				if (!CollapsesIntoAlternative(*child_result)) {
+					child_result = MakeChoiceResult(list_state, *child_result, choice_index, start_offset);
+				}
+				first_choice = nullptr;
+				return ListStep::CHILDREN;
+			}
+			if (single_choice) {
+				DiscardSuggestions<DRIVER>();
+				completed = MatcherResult::Failure();
+				return ListStep::COMPLETE;
+			}
+			choice_index++;
+			list_state.token_iterator.SetPosition(state.token_iterator);
+			child_result.reset();
+		}
+		choice_index = FindChoiceChild<DRIVER>(*first_choice, list_state, choice_index, single_choice);
+		if (choice_index >= first_choice->matchers.size()) {
+			DiscardSuggestions<DRIVER>();
+			completed = MatcherResult::Failure();
+			return ListStep::COMPLETE;
+		}
+		auto &alternative = first_choice->matchers[choice_index].get();
+		if (DRIVER != MatchDriver::SINGLE_STEP && alternative.IsStructural() &&
+		    alternative.Type() == MatcherType::LIST && !alternative.IsPackratMemoized() &&
+		    !alternative.Cast<ListMatcher>().suppress_suggestions &&
+		    (!single_choice || alternative.first_set.MightMatch(list_state))) {
+			EnterChoiceList<DRIVER>(alternative.Cast<ListMatcher>());
+			child_result.reset();
+			return ListStep::RESUME;
+		}
+		awaiting_child = true;
+		next.emplace(MatchInput {alternative, list_state});
+		return ListStep::DISPATCH_CHILD;
+	}
+
+	//! Dispatches the next child of the current member; at the autocomplete cursor the member ends instead
+	template <MatchDriver DRIVER>
+	ListStep StepNextChild(optional<MatchInput> &next, MatcherResult &completed) {
+		auto &current_matcher = matcher.get();
+		while (child_index < current_matcher.matchers.size()) {
+			auto &child_matcher = current_matcher.matchers[child_index].get();
+			if (!AtAutocompleteCursor<DRIVER>(list_state)) {
+				awaiting_child = true;
+				next.emplace(MatchInput {child_matcher, list_state});
+				return ListStep::DISPATCH_CHILD;
+			}
+			if (SuppressSuggestions(current_matcher)) {
+				DiscardSuggestions<DRIVER>();
+				completed = MatcherResult::Failure();
+				return ListStep::COMPLETE;
+			}
+			if (child_matcher.AddSuggestion(list_state) == SuggestionType::OPTIONAL) {
+				child_index++;
+				continue;
+			}
+			if (!HasPendingParent()) {
+				state.token_iterator.SetPosition(list_state.token_iterator);
+			}
+			completed = MatcherResult::Failure();
+			return ListStep::COMPLETE;
+		}
+		return ListStep::MEMBER_MATCHED;
+	}
+
+	//! Steps the children of the current member once: dispatches a child or completes the member
+	template <MatchDriver DRIVER>
+	ListStep StepMember(optional<MatcherResult> &child_result, optional<MatchInput> &next, MatcherResult &completed) {
+		// a collapsed group tail moves the frame to the group's root first
+		auto &member_matcher = matcher.get();
+		auto collapsed_tail = child_result && child_result->IsSuccess() && child_result->HasParseResult() &&
+		                      result_count == 0 && TryCollapseEmptyTail<DRIVER>(*child_result->GetParseResult());
+		if (collapsed_tail) {
+			D_ASSERT(result_count == 0);
+			awaiting_child = false;
+			if (!HasPendingParent()) {
+				state.token_iterator.SetPosition(list_state.token_iterator);
+			}
+			DiscardSuggestions<DRIVER>();
+			MarkCollapsed(*child_result->GetParseResult(), member_matcher);
+			completed = *child_result;
+			return ListStep::MEMBER_MATCHED;
+		}
+		if (child_result) {
+			awaiting_child = false;
+			if (!child_result->IsSuccess()) {
+				DiscardSuggestions<DRIVER>();
+				completed = MatcherResult::Failure();
+				return ListStep::COMPLETE;
+			}
+			if (child_result->HasParseResult()) {
+				AppendResult(*child_result->GetParseResult());
+			}
+			child_index++;
+		}
+		auto step = StepNextChild<DRIVER>(next, completed);
+		if (step != ListStep::MEMBER_MATCHED) {
+			return step;
+		}
+		if (!HasPendingParent()) {
+			state.token_iterator.SetPosition(list_state.token_iterator);
+		}
+		completed = CompleteList<DRIVER>();
+		return ListStep::MEMBER_MATCHED;
+	}
+
+	//! A member completed: continue with the next member up, or with the group's root
+	template <MatchDriver DRIVER>
+	void ContinueWithPendingMember() {
+		auto &current_matcher = matcher.get();
+		list_state.rule = current_matcher.GetRule();
+		ForgetSuggestions<DRIVER>();
+		auto chain = current_matcher.GetPreparedChain();
+		if (chain && pending->matcher.GetPreparedChain() == chain) {
+			D_ASSERT(current_matcher.GetPreparedChainIndex() > pending->matcher.GetPreparedChainIndex());
+			matcher = chain->lists[current_matcher.GetPreparedChainIndex() - 1];
+		} else {
+			matcher = pending->matcher;
+		}
+		if (&matcher.get() == &pending->matcher) {
+			pending = pending->parent;
+		}
+		// Completed inner lists retain their spans; ancestors need independent storage.
+		results = nullptr;
+		result_count = 0;
+		child_index = matcher.get().GetChainChildIndex();
+	}
+
+	//! Steps the children of the current member and feeds completed members to their pending ancestors
+	template <MatchDriver DRIVER>
+	ListStep StepChildren(optional<MatcherResult> &child_result, optional<MatchInput> &next, MatcherResult &completed) {
+		while (true) {
+			auto step = StepMember<DRIVER>(child_result, next, completed);
+			if (step != ListStep::MEMBER_MATCHED) {
+				return step;
+			}
+			if (!pending) {
+				return ListStep::COMPLETE;
+			}
+			ContinueWithPendingMember<DRIVER>();
+			child_result = completed;
 		}
 	}
 
+	void AppendResult(ParseResult &result) {
+		if (!results) {
+			results = state.context.allocator.AllocateChildren(matcher.get().matchers.size()).data();
+		}
+		D_ASSERT(result_count < matcher.get().matchers.size());
+		new (results.get() + result_count) reference<ParseResult>(result);
+		result_count++;
+	}
+
+	template <MatchDriver DRIVER>
 	MatcherResult CompleteList() {
 		auto &current_matcher = matcher.get();
-		DiscardSuggestions();
+		DiscardSuggestions<DRIVER>();
 		if (current_matcher.IsCollapsible()) {
 			auto collapsible = FindCollapsibleResult();
 			if (collapsible) {
-				collapsible->collapsed = true;
+				MarkCollapsed(*collapsible, current_matcher);
 				return MatcherResult::Success(collapsible);
 			}
 		}
-		auto &result_state = pending ? list_state : state;
-		if (pending) {
+		auto &result_state = HasPendingParent() ? list_state : state;
+		if (HasPendingParent()) {
 			result_state.rule = current_matcher.GetRule();
 		}
 		auto named_matcher = current_matcher.HasName() ? &current_matcher : nullptr;
-		return result_state.AllocateParseResult<ListParseResult>(state.context.allocator.MakeChildren(results),
-		                                                         named_matcher, start_offset);
+		if (!results) {
+			results = state.context.allocator.AllocateChildren(0).data();
+		}
+		return result_state.AllocateParseResult<ListParseResult>(
+		    unsafe_array_ptr<reference<ParseResult>>(results.get(), result_count), named_matcher, start_offset);
+	}
+
+	static void MarkCollapsed(ParseResult &result, const ListMatcher &collapsed_rule) {
+		result.collapsed = true;
+		auto rule = collapsed_rule.GetRule();
+		if (rule && rule->expression_depth == ExpressionDepthKind::NESTING) {
+			result.collapsed_expression_depth = true;
+		}
 	}
 
 	//! The child that can stand in for this rule's own result, or nullptr when the rule has to build one
 	optional_ptr<ParseResult> FindCollapsibleResult() const {
 		optional_ptr<ParseResult> collapsible;
-		for (auto &child : results) {
-			auto &child_result = child.get();
+		for (idx_t i = 0; i < result_count; i++) {
+			auto &child_result = results.get()[i].get();
 			// an optional that matched nothing carries no value, so it does not stop the rule from collapsing
-			if (child_result.type == ParseResultType::OPTIONAL &&
-			    !child_result.Cast<OptionalParseResult>().HasResult()) {
+			if (IsEmptyOptional(child_result)) {
 				continue;
 			}
 
@@ -128,9 +524,7 @@ public:
 			collapsible = child_result;
 		}
 
-		// only results that carry a rule of their own are collapsible into this one, since the result is
-		// transformed by that rule
-		if (collapsible && !collapsible->GetRule()) {
+		if (collapsible && !CanCollapseInto(*collapsible)) {
 			return nullptr;
 		}
 
@@ -138,8 +532,25 @@ public:
 		return collapsible;
 	}
 
+	//! Rule-level suppression is ignored when suggestions are collected for a memoizable walk
+	bool SuppressSuggestions(const ListMatcher &list_matcher) const {
+		return list_matcher.suppress_suggestions && !list_state.context.memoizable_suggestions;
+	}
+
+	//! The list state starts to match another list, which can repeat the suggestions of the one before
+	template <MatchDriver DRIVER>
+	void ForgetSuggestions() {
+		if (DRIVER != MatchDriver::PARSE) {
+			list_state.added_suggestions.reset();
+		}
+	}
+
+	template <MatchDriver DRIVER>
 	void DiscardSuggestions() {
-		if (!matcher.get().suppress_suggestions) {
+		if (DRIVER == MatchDriver::PARSE || !SuppressSuggestions(matcher.get())) {
+			return;
+		}
+		if (list_state.context.suggestions.size() <= saved_suggestion_size) {
 			return;
 		}
 		list_state.context.suggestions.erase(list_state.context.suggestions.begin() +
@@ -150,11 +561,19 @@ public:
 public:
 	reference<const ListMatcher> matcher;
 	MatchState list_state;
-	arena_vector<reference<ParseResult>> results;
+	//! Borrowed storage in the result arena, with at most one slot per grammar element.
+	optional_ptr<reference<ParseResult>> results;
+	idx_t result_count = 0;
 	//! First-child ancestors share this cursor until their tails are reached.
 	optional_ptr<PendingList> pending;
+	//! Ordered-choice ancestors retain alternatives, but need no second cursor or result buffer.
+	optional_ptr<PendingChoice> choice_regions;
 	idx_t child_index = 0;
 	idx_t saved_suggestion_size = 0;
+	//! Before the first child commits, a prepared choice uses this list's speculative cursor.
+	optional_ptr<const ChoiceMatcher> first_choice;
+	idx_t choice_index = 0;
+	bool single_choice = false;
 	optional_idx start_offset;
 	bool awaiting_child = false;
 };
@@ -201,17 +620,40 @@ class RepeatMatchFrame final : public MatchStackFrame {
 public:
 	RepeatMatchFrame(const RepeatMatcher &matcher_p, MatchState &state_p, ArenaAllocator::Position mark = {},
 	                 const PackratMatchState &packrat = {})
-	    : MatchStackFrame(MatcherType::REPEAT, {matcher_p, state_p}, mark, packrat), matcher(matcher_p),
-	      repeat_state(state_p), results(state_p.context.process_allocator) {
+	    : RepeatMatchFrame(matcher_p, matcher_p, state_p, mark, packrat, false) {
+	}
+	//! A repetition inside an optional (zero or more) runs as one frame and produces the optional's result
+	RepeatMatchFrame(const OptionalMatcher &optional, const RepeatMatcher &matcher_p, MatchState &state_p,
+	                 ArenaAllocator::Position mark, const PackratMatchState &packrat)
+	    : RepeatMatchFrame(optional, matcher_p, state_p, mark, packrat, true) {
+	}
+
+private:
+	RepeatMatchFrame(const Matcher &input_matcher, const RepeatMatcher &matcher_p, MatchState &state_p,
+	                 ArenaAllocator::Position mark, const PackratMatchState &packrat, bool optional_wrapper_p)
+	    : MatchStackFrame(MatcherType::REPEAT, {input_matcher, state_p}, mark, packrat), matcher(matcher_p),
+	      repeat_state(state_p), results(state_p.context.process_allocator), optional_wrapper(optional_wrapper_p) {
 		if (auto current = repeat_state.token_iterator.Current()) {
 			start_offset = optional_idx(current->offset);
 		}
 	}
 
 public:
+	//! The result of one or more repetitions
 	MatcherResult CreateResult() {
-		return state.AllocateParseResult<RepeatParseResult>(state.context.allocator.MakeChildren(results),
-		                                                    start_offset);
+		auto repeat =
+		    state.AllocateParseResult<RepeatParseResult>(state.context.allocator.MakeChildren(results), start_offset);
+		if (!optional_wrapper) {
+			return repeat;
+		}
+		if (!repeat.HasParseResult()) {
+			return MatcherResult::Success();
+		}
+		return state.AllocateParseResult<OptionalParseResult>(repeat.GetParseResult(), start_offset);
+	}
+	//! The result when the first repetition does not match
+	MatcherResult NoMatch() {
+		return optional_wrapper ? MakeEmptyOptionalResult(state) : MatcherResult::Failure();
 	}
 
 public:
@@ -221,6 +663,8 @@ public:
 	bool matched_once = false;
 	optional_idx start_offset;
 	bool awaiting_child = false;
+	//! the frame stands for the optional around the repetition
+	bool optional_wrapper;
 };
 struct OpaqueMatchFrame final : MatchStackFrame {
 	OpaqueMatchFrame(MatchInput input, ArenaAllocator::Position mark, const PackratMatchState &packrat)
@@ -281,6 +725,7 @@ MatcherResult MatchStack::ExecuteAtomicMatcher(MatchInput input) {
 	return result;
 }
 
+template <MatchDriver DRIVER>
 optional<MatcherResult> MatchStack::PushFrame(MatchInput input) {
 	input.state.rule = input.matcher.GetRule();
 	PackratMatchState packrat;
@@ -292,58 +737,67 @@ optional<MatcherResult> MatchStack::PushFrame(MatchInput input) {
 	}
 	auto &arena = input.state.context.process_allocator;
 	auto mark = arena.GetPosition();
-	arena_ptr<MatchStackFrame> owned;
-	try {
-		auto kind = input.matcher.IsStructural() ? input.matcher.Type() : MatcherType::CUSTOM;
-		switch (kind) {
-		case MatcherType::LIST:
-			owned = arena_ptr<MatchStackFrame>(
-			    arena.Make<ListMatchFrame>(input.matcher.Cast<ListMatcher>(), input.state, mark, packrat));
-			break;
-
-		case MatcherType::CHOICE:
-			owned = arena_ptr<MatchStackFrame>(
-			    arena.Make<ChoiceMatchFrame>(input.matcher.Cast<ChoiceMatcher>(), input.state, mark, packrat));
-			break;
-
-		case MatcherType::OPTIONAL:
-			owned = arena_ptr<MatchStackFrame>(
-			    arena.Make<OptionalMatchFrame>(input.matcher.Cast<OptionalMatcher>(), input.state, mark, packrat));
-			break;
-
-		case MatcherType::REPEAT:
-			owned = arena_ptr<MatchStackFrame>(
-			    arena.Make<RepeatMatchFrame>(input.matcher.Cast<RepeatMatcher>(), input.state, mark, packrat));
-			break;
-		default:
-			owned = arena_ptr<MatchStackFrame>(arena.Make<OpaqueMatchFrame>(input, mark, packrat));
-			break;
-		}
-		frames.push_back(std::move(owned));
-	} catch (...) {
-		owned.reset();
-		arena.Rewind(mark);
-		throw;
+	arena_ptr<MatchStackFrame> frame;
+	auto kind = input.matcher.IsStructural() ? input.matcher.Type() : MatcherType::CUSTOM;
+	switch (kind) {
+	case MatcherType::LIST: {
+		frame = arena_ptr<MatchStackFrame>(
+		    arena.Make<ListMatchFrame>(input.matcher.Cast<ListMatcher>(), input.state, mark, packrat));
+		auto &list_frame = static_cast<ListMatchFrame &>(*frame);
+		list_frame.InitializeListChain<DRIVER>(true);
+		list_frame.InitializeFirstChoice<DRIVER>();
+		break;
 	}
+
+	case MatcherType::CHOICE:
+		frame = arena_ptr<MatchStackFrame>(
+		    arena.Make<ChoiceMatchFrame>(input.matcher.Cast<ChoiceMatcher>(), input.state, mark, packrat));
+		break;
+
+	case MatcherType::OPTIONAL: {
+		auto &optional = input.matcher.Cast<OptionalMatcher>();
+		auto &child = optional.GetChildMatcher();
+		if (child.IsStructural() && child.Type() == MatcherType::REPEAT && !child.IsPackratMemoized() &&
+		    !child.GetRule() && !optional.GetRule()) {
+			frame = arena_ptr<MatchStackFrame>(
+			    arena.Make<RepeatMatchFrame>(optional, child.Cast<RepeatMatcher>(), input.state, mark, packrat));
+		} else {
+			frame = arena_ptr<MatchStackFrame>(arena.Make<OptionalMatchFrame>(optional, input.state, mark, packrat));
+		}
+		break;
+	}
+
+	case MatcherType::REPEAT:
+		frame = arena_ptr<MatchStackFrame>(
+		    arena.Make<RepeatMatchFrame>(input.matcher.Cast<RepeatMatcher>(), input.state, mark, packrat));
+		break;
+	default:
+		frame = arena_ptr<MatchStackFrame>(arena.Make<OpaqueMatchFrame>(input, mark, packrat));
+		break;
+	}
+	frame->parent = top;
+	top = frame.release();
 	return nullopt;
 }
 
 void MatchStack::DestroyTopFrame() {
-	D_ASSERT(!frames.empty());
-	auto &frame = *frames.back();
-	auto &arena = frame.state.context.process_allocator;
-	auto mark = frame.mark;
-	frames.pop_back();
+	D_ASSERT(top);
+	arena_ptr<MatchStackFrame> frame(top.get());
+	auto &arena = frame->state.context.process_allocator;
+	auto mark = frame->mark;
+	top = frame->parent;
+	frame.reset();
 	arena.Rewind(mark);
 }
 
 // Full execution and the public single-step process interface share every state transition.
-// Full execution and the public single-step process interface share every state transition.
 // Each frame kind sets `has_child` and either `next` (a child to match) or `completed` (its result).
-template <bool SINGLE_STEP>
+template <MatchDriver DRIVER>
 MatchStep MatchStack::ExecuteInternal(optional_ptr<MatchStack> stack, MatchStackFrame &initial_frame,
                                       optional<MatcherResult> child_result) {
 	reference<MatchStackFrame> current_frame(initial_frame);
+	// the next child was covered by a lookahead test of its parent already
+	bool child_checked = false;
 	while (true) {
 		auto &frame = current_frame.get();
 		optional<MatchInput> next;
@@ -353,70 +807,20 @@ MatchStep MatchStack::ExecuteInternal(optional_ptr<MatchStack> stack, MatchStack
 		case MatcherType::LIST: {
 			auto &f = static_cast<ListMatchFrame &>(frame);
 			D_ASSERT(f.awaiting_child == child_result.has_value());
-			// Loops while completed inner lists feed the pending ancestors of a list chain.
-			bool list_done = false;
-			while (!list_done) {
-				if (child_result) {
-					f.awaiting_child = false;
-					if (!child_result->IsSuccess()) {
-						f.DiscardSuggestions();
-						break;
-					}
-					if (child_result->HasParseResult()) {
-						f.results.emplace_back(*child_result->GetParseResult());
-					}
-					f.child_index++;
+			auto step = ListStep::RESUME;
+			while (step == ListStep::RESUME) {
+				step = f.first_choice ? f.StepFirstChoice<DRIVER>(child_result, next, completed) : ListStep::CHILDREN;
+				if (step == ListStep::CHILDREN) {
+					step = f.StepChildren<DRIVER>(child_result, next, completed);
 				}
-				auto &current_matcher = f.matcher.get();
-				if (f.child_index == 1 && f.child_index < current_matcher.matchers.size() &&
-				    current_matcher.IsCollapsible() && f.CanCollapseEmptyTail()) {
-					f.child_index = current_matcher.matchers.size();
+				if (step == ListStep::COMPLETE && f.choice_regions) {
+					// the alternative of a leading choice completed: the list continues with the choice's result
+					f.ResumeChoiceList<DRIVER>();
+					child_result = completed;
+					step = ListStep::RESUME;
 				}
-				while (f.child_index < current_matcher.matchers.size()) {
-					auto &child_matcher = current_matcher.matchers[f.child_index].get();
-					auto current = f.list_state.token_iterator.Current();
-					bool at_autocomplete_cursor = current && current->type == TokenType::END_OF_INPUT_AUTOCOMPLETE;
-					if (!at_autocomplete_cursor) {
-						f.awaiting_child = true;
-						next.emplace(MatchInput {child_matcher, f.list_state});
-						has_child = true;
-						break;
-					}
-					if (current_matcher.suppress_suggestions) {
-						f.DiscardSuggestions();
-						list_done = true;
-						break;
-					}
-					if (child_matcher.AddSuggestion(f.list_state) == SuggestionType::OPTIONAL) {
-						f.child_index++;
-						continue;
-					}
-					if (!f.pending) {
-						f.state.token_iterator.SetPosition(f.list_state.token_iterator);
-					}
-					list_done = true;
-					break;
-				}
-				if (has_child || list_done) {
-					break;
-				}
-				if (!f.pending) {
-					f.state.token_iterator.SetPosition(f.list_state.token_iterator);
-				}
-				auto result = f.CompleteList();
-				if (!f.pending) {
-					completed = result;
-					break;
-				}
-				f.list_state.rule = current_matcher.GetRule();
-				f.list_state.added_suggestions.reset();
-				f.matcher = f.pending->matcher;
-				f.pending = f.pending->parent;
-				f.results.clear();
-				f.ReserveResults();
-				f.child_index = 0;
-				child_result = result;
 			}
+			has_child = step == ListStep::DISPATCH_CHILD;
 			break;
 		}
 		case MatcherType::CHOICE: {
@@ -429,12 +833,7 @@ MatchStep MatchStack::ExecuteInternal(optional_ptr<MatchStack> stack, MatchStack
 				}
 				if (child_result->IsSuccess()) {
 					f.state.token_iterator.SetPosition(f.child_state->token_iterator);
-					if (child_result->HasParseResult()) {
-						completed = f.state.AllocateParseResult<ChoiceParseResult>(*child_result->GetParseResult(),
-						                                                           f.child_index, f.start_offset);
-					} else {
-						completed = MatcherResult::Success();
-					}
+					completed = MakeChoiceResult(f.state, *child_result, f.child_index, f.start_offset);
 					break;
 				}
 				if (f.single_child) {
@@ -443,15 +842,7 @@ MatchStep MatchStack::ExecuteInternal(optional_ptr<MatchStack> stack, MatchStack
 				f.child_index++;
 				f.child_state.reset();
 			}
-			if (!f.single_child && f.state.BuildParseResult()) {
-				while (f.child_index < f.matcher.matchers.size()) {
-					auto &child = f.matcher.matchers[f.child_index].get();
-					if (!child.IsStructural() || child.first_set.MightMatch(f.state)) {
-						break;
-					}
-					f.child_index++;
-				}
-			}
+			f.child_index = FindChoiceChild<DRIVER>(f.matcher, f.state, f.child_index, f.single_child);
 			if (f.child_index >= f.matcher.matchers.size()) {
 				break;
 			}
@@ -468,11 +859,13 @@ MatchStep MatchStack::ExecuteInternal(optional_ptr<MatchStack> stack, MatchStack
 				f.awaiting_child = true;
 				next.emplace(MatchInput {f.matcher.GetChildMatcher(), f.child_state});
 				has_child = true;
+				// the optional's fast-empty test already tested the child's FIRST set
+				child_checked = true;
 				break;
 			}
 			f.awaiting_child = false;
 			if (!child_result->IsSuccess()) {
-				completed = f.state.AllocateParseResult<OptionalParseResult>();
+				completed = MakeEmptyOptionalResult(f.state);
 				break;
 			}
 			f.state.token_iterator.SetPosition(f.child_state.token_iterator);
@@ -490,9 +883,7 @@ MatchStep MatchStack::ExecuteInternal(optional_ptr<MatchStack> stack, MatchStack
 			if (child_result) {
 				f.awaiting_child = false;
 				if (!child_result->IsSuccess()) {
-					if (f.matched_once) {
-						completed = f.CreateResult();
-					}
+					completed = f.matched_once ? f.CreateResult() : f.NoMatch();
 					break;
 				}
 				f.matched_once = true;
@@ -500,8 +891,7 @@ MatchStep MatchStack::ExecuteInternal(optional_ptr<MatchStack> stack, MatchStack
 					f.results.emplace_back(*child_result->GetParseResult());
 				}
 				f.state.token_iterator.SetPosition(f.repeat_state.token_iterator);
-				auto current = f.repeat_state.token_iterator.Current();
-				if (current && current->type == TokenType::END_OF_INPUT_AUTOCOMPLETE) {
+				if (AtAutocompleteCursor<DRIVER>(f.repeat_state)) {
 					f.matcher.GetChildMatcher().AddSuggestion(f.state);
 					completed = f.CreateResult();
 					break;
@@ -510,6 +900,8 @@ MatchStep MatchStack::ExecuteInternal(optional_ptr<MatchStack> stack, MatchStack
 			f.awaiting_child = true;
 			next.emplace(MatchInput {f.matcher.GetChildMatcher(), f.repeat_state});
 			has_child = true;
+			// the repetition's own test covers the first iteration
+			child_checked = !f.matched_once;
 			break;
 		}
 		default: {
@@ -524,20 +916,23 @@ MatchStep MatchStack::ExecuteInternal(optional_ptr<MatchStack> stack, MatchStack
 			break;
 		}
 		}
-		if (has_child) {
-			if (SINGLE_STEP) {
+		D_ASSERT(!has_child || next);
+		if (has_child && next) {
+			if (DRIVER == MatchDriver::SINGLE_STEP) {
 				return MatchStep::Child(*next);
 			}
 			auto &child = *next;
+			auto checked = child_checked;
+			child_checked = false;
 			if (!child.matcher.IsStructural() && child.matcher.IsAtomic()) {
 				child_result = stack->ExecuteAtomicMatcher(child);
 				continue;
 			}
-			if (child.state.BuildParseResult()) {
+			if (BuildsParseResult<DRIVER>(child.state) && !checked) {
 				if (child.matcher.Type() == MatcherType::OPTIONAL && child.matcher.IsStructural() &&
 				    !child.matcher.Cast<OptionalMatcher>().GetChildMatcher().first_set.MightMatch(child.state)) {
 					child.state.rule = child.matcher.GetRule();
-					child_result = child.state.AllocateParseResult<OptionalParseResult>();
+					child_result = MakeEmptyOptionalResult(child.state);
 					continue;
 				}
 				if (!child.matcher.first_set.MightMatch(child.state)) {
@@ -546,26 +941,26 @@ MatchStep MatchStack::ExecuteInternal(optional_ptr<MatchStack> stack, MatchStack
 				}
 			}
 			// PushFrame returns the cached result when the packrat cache already holds it
-			child_result = stack->PushFrame(child);
-			current_frame = *stack->frames.back();
+			child_result = stack->PushFrame<DRIVER>(child);
+			current_frame = *stack->top;
 			continue;
 		}
-		if (SINGLE_STEP) {
+		if (DRIVER == MatchDriver::SINGLE_STEP) {
 			return MatchStep::Complete(completed);
 		}
 		frame.packrat.StoreResult(frame.input_matcher, frame.state, completed);
 		stack->DestroyTopFrame();
-		if (stack->frames.empty()) {
+		if (!stack->top) {
 			return MatchStep::Complete(completed);
 		}
 		child_result = completed;
-		current_frame = *stack->frames.back();
+		current_frame = *stack->top;
 	}
 }
 
 MatchStep MatchStackFrame::Resume(optional<MatcherResult> child_result) {
 	// Extensions can drive a built-in process one step at a time through the same implementation.
-	return MatchStack::ExecuteInternal<true>(nullptr, *this, child_result);
+	return MatchStack::ExecuteInternal<MatchDriver::SINGLE_STEP>(nullptr, *this, child_result);
 }
 
 MatchStack::MatchStack() {
@@ -577,31 +972,44 @@ MatchStack::~MatchStack() {
 
 void MatchStack::Clear() {
 	// Child processes can reference state owned by their parents.
-	while (!frames.empty()) {
+	while (top) {
 		DestroyTopFrame();
 	}
 }
 
 MatcherResult MatchStack::Execute(MatchInput input) {
-	D_ASSERT(frames.empty());
+	D_ASSERT(!top);
 	if (input.matcher.IsAtomic()) {
 		return ExecuteAtomicMatcher(input);
 	}
-	frames.reserve(INITIAL_FRAME_CAPACITY);
-	auto immediate = PushFrame(input);
-	if (immediate) {
-		return *immediate;
+	if (input.state.BuildParseResult() && !input.state.token_iterator.EndsAtAutocompleteCursor()) {
+		return ExecuteFrames<MatchDriver::PARSE>(input);
 	}
+	return ExecuteFrames<MatchDriver::AUTOCOMPLETE>(input);
+}
+
+template <MatchDriver DRIVER>
+MatcherResult MatchStack::ExecuteFrames(MatchInput input) {
+	auto &arena = input.state.context.process_allocator;
+	auto mark = arena.GetPosition();
 	try {
-		return ExecuteInternal<false>(this, *frames.back(), nullopt).GetResult();
+		auto immediate = PushFrame<DRIVER>(input);
+		if (immediate) {
+			return *immediate;
+		}
+		return ExecuteInternal<DRIVER>(this, *top, nullopt).GetResult();
 	} catch (...) {
 		Clear();
+		// a frame that failed before it was linked still takes space
+		arena.Rewind(mark);
 		throw;
 	}
 }
 
 arena_ptr<MatchProcess> ListMatcher::StartMatch(MatchState &state) const {
-	return state.Make<ListMatchFrame>(*this, state);
+	auto process = state.Make<ListMatchFrame>(*this, state);
+	static_cast<ListMatchFrame &>(*process).InitializeListChain<MatchDriver::SINGLE_STEP>(false);
+	return process;
 }
 
 arena_ptr<MatchProcess> ChoiceMatcher::StartMatch(MatchState &state) const {

@@ -150,6 +150,8 @@ struct TimestampText {
 	bool rounds_up = false;
 	//! Whether the text gave a UTC offset, which `micros` has applied, or was a special value
 	bool has_offset = false;
+	//! That offset in microseconds, east positive
+	int64_t offset = 0;
 	//! The time zone name that follows the time, empty when none. Points into the parsed text.
 	std::string_view tz_name;
 };

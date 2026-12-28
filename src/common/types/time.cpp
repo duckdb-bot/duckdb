@@ -216,6 +216,14 @@ static bool TryConvertTimestampTime(const char *buf, idx_t len, bool use_offset,
 		*nanos = 0;
 	}
 	result.value++;
+	timestamp_t written;
+	if (use_offset && result.value == Interval::MICROS_PER_DAY &&
+	    Timestamp::TryConvertTimestamp(buf, len, written, false, nullptr, false, &excess) ==
+	        TimestampCastResult::SUCCESS &&
+	    Timestamp::GetTime(written) != Timestamp::GetTime(timestamp)) {
+		// the day ends at UTC, but not at the offset of the text
+		result.value = 0;
+	}
 	return true;
 }
 

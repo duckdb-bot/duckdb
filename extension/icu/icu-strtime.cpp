@@ -1430,6 +1430,7 @@ TimestampTextResult ParseTimestampTzText(std::string_view text, TimestampText &r
 				return TimestampTextResult::ERROR_RANGE;
 			}
 			result.has_offset = true;
+			result.offset = delta;
 		} else {
 			// a time zone name
 			if (str[pos++] != ' ') {
@@ -1490,6 +1491,10 @@ bool ParseTimeTzText(std::string_view text, int64_t &micros, int32_t &offset, bo
 		has_offset = timestamp.has_offset || !timestamp.tz_name.empty();
 		// the fraction is rounded on the time, so that it carries to 24:00:00 as it does without a date
 		micros = Timestamp::GetTime(instant).micros + (timestamp.rounds_up ? 1 : 0);
+		if (micros == Interval::MICROS_PER_DAY && timestamp.offset != 0) {
+			// the day ends at UTC, but not at the offset of the text
+			micros = 0;
+		}
 		return true;
 	}
 	// the hours may be those of an interval, but a time is at most 24:00:00

@@ -9,7 +9,7 @@
 #pragma once
 
 #include "parquet_reader.hpp"
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/table_function_set.hpp"
 
 namespace duckdb {
 
@@ -41,6 +41,11 @@ public:
 class ParquetFullMetadataFunction : public TableFunction {
 public:
 	ParquetFullMetadataFunction();
+};
+
+class ParquetPageIndexFunction : public TableFunction {
+public:
+	ParquetPageIndexFunction();
 };
 
 } // namespace duckdb

@@ -1,15 +1,23 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "json_functions.hpp"
 #include "json_scan.hpp"
 #include "json_schema_inference.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
 //! Bind data of read_single_json_file - the regular JSON scan data plus the single file that is read
 struct ReadSingleJSONFileData : public JSONScanData {
 	OpenFileInfo file;
+
+	//! The schema is read from the file during binding
+	bool SupportStatementCache() const override {
+		return false;
+	}
 
 	//! Hand over the reader that detected the schema during the bind, if it has not been claimed yet
 	shared_ptr<JSONReader> TakeBindReader() const {
@@ -39,6 +47,7 @@ public:
 		} else {
 			reader = make_shared_ptr<JSONReader>(context, json_data.options, json_data.file);
 		}
+		reader->scanning = true;
 	}
 
 public:
@@ -233,6 +242,7 @@ static void ReadSingleJSONFileFunction(ClientContext &context, TableFunctionInpu
 		default:
 			throw InternalException("Unsupported scan type for read_single_json_file");
 		}
+		reader.CountBytesScanned();
 		if (output.size() != 0) {
 			return;
 		}
@@ -252,12 +262,14 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	}
 	auto &first_file = input.bind_data[0].get().Cast<ReadSingleJSONFileData>();
 	JSONStructureNode merged(first_file.options.case_insensitive_keys);
+	bool any_sample_truncated = false;
 	for (auto &bind_data : input.bind_data) {
 		auto &json_data = bind_data.get().Cast<ReadSingleJSONFileData>();
 		if (!json_data.structure) {
 			// the schema of this file was not auto-detected - fall back to combining the types
 			return nullptr;
 		}
+		any_sample_truncated = any_sample_truncated || json_data.sample_truncated;
 		JSONStructure::MergeNodes(merged, *json_data.structure);
 	}
 	// the result describes how every file of the scan is read - it is the bind the auto-detection would have
@@ -273,7 +285,8 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	// the merged structure describes the schema of the scan by itself
 	return_types.clear();
 	names.clear();
-	JSONScan::StructureToColumns(context, result->options, merged, result->feature_columns, return_types, names);
+	JSONScan::StructureToColumns(context, result->options, merged, result->feature_columns, return_types, names,
+	                             any_sample_truncated);
 
 	// the JSON reader looks columns up by their exact key, so the keys are kept before the column names that are
 	// duplicates for us (e.g. "id" and "Id") are renamed
@@ -303,6 +316,17 @@ static unique_ptr<NodeStatistics> ReadSingleJSONFileCardinality(ClientContext &c
 	return make_uniq<NodeStatistics>(per_file_cardinality);
 }
 
+//! The bytes scanned are drained, so each is reported once - the profiler sums what every thread reports
+static void ReadSingleJSONFileGetMetrics(TableFunctionGetMetricsInput &input) {
+	if (!input.global_state) {
+		return;
+	}
+	auto &gstate = input.global_state->Cast<ReadSingleJSONFileGlobalState>();
+	if (gstate.reader) {
+		input.operator_metrics.bytes_scanned += gstate.reader->bytes_scanned_unreported.exchange(0);
+	}
+}
+
 TableFunction JSONFunctions::GetReadSingleJSONFileTableFunction(shared_ptr<JSONScanInfo> function_info) {
 	const auto scan_type = function_info->type;
 	TableFunction table_function(
@@ -316,6 +340,7 @@ TableFunction JSONFunctions::GetReadSingleJSONFileTableFunction(shared_ptr<JSONS
 	}
 	table_function.table_scan_progress = ReadSingleJSONFileProgress;
 	table_function.cardinality = ReadSingleJSONFileCardinality;
+	table_function.get_metrics = ReadSingleJSONFileGetMetrics;
 	table_function.function_info = std::move(function_info);
 	return table_function;
 }
@@ -332,8 +357,10 @@ TableFunction JSONFunctions::GetJSONTableFunction(Identifier name, shared_ptr<JS
 	settings.combine_schema = ReadSingleJSONFileCombineSchema;
 	settings.claim_batch = ReadSingleJSONFileClaimBatch;
 	settings.finish_batch = ReadSingleJSONFileFinishBatch;
-	return TableFunctionMultiFileWrapper::CreateFunction(std::move(single_file_function), std::move(name),
-	                                                     std::move(settings));
+	settings.reports_bytes_scanned = true;
+	auto result = TableFunctionMultiFileWrapper::CreateFunction(std::move(single_file_function), std::move(name),
+	                                                            std::move(settings));
+	return result;
 }
 
 static TableFunctionSet CreateJSONFunctionSet(Identifier name, shared_ptr<JSONScanInfo> function_info) {

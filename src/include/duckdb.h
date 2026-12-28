@@ -285,6 +285,9 @@ typedef enum DUCKDB_TYPE {
 
 	//! duckdb_timestamp (nanoseconds)
 	DUCKDB_TYPE_TIMESTAMP_TZ_NS = 42,
+
+	//! GEOGRAPHY type, WKB blob with spherical edges
+	DUCKDB_TYPE_GEOGRAPHY = 43,
 } DUCKDB_TYPE;
 
 /*!
@@ -733,7 +736,9 @@ struct duckdb_uhugeint {
 };
 
 /*!
- * DECIMAL is composed of a width and a scale. Value is stored in a HUGEINT.
+ * DECIMAL is composed of a width and a scale. Value is stored in a HUGEINT. Decimals wider than 38 digits store their
+ * value as BIGNUM; a duckdb_decimal can only carry those whose width fits in the uint8_t and whose value fits in 128
+ * bits, the exact value is available through the VARCHAR conversions.
  *
  * history:
  * - stable: v0.3.3
@@ -1608,6 +1613,8 @@ DUCKDB_C_API duckdb_date_struct duckdb_from_date(duckdb_date date);
 /*!
  * Re-compose a `duckdb_date` from year, month and date (`duckdb_date_struct`).
  *
+ * If the year, month and day do not form a valid date the result will be 0.
+ *
  * history:
  * - stable: v0.2.9
  *
@@ -1701,6 +1708,8 @@ DUCKDB_C_API duckdb_timestamp_struct duckdb_from_timestamp(duckdb_timestamp ts);
 #if DUCKDB_API_VERSION_AT_LEAST(0, 2, 9)
 /*!
  * Re-compose a `duckdb_timestamp` from a duckdb_timestamp_struct.
+ *
+ * If the date is not valid or the timestamp is out of range the result will be 0.
  *
  * history:
  * - stable: v0.2.9
@@ -5199,12 +5208,13 @@ DUCKDB_C_API duckdb_logical_type duckdb_create_list_type(duckdb_logical_type typ
 #if DUCKDB_API_VERSION_AT_LEAST(0, 10, 1)
 /*!
  * Creates an ARRAY type from its child type. The return type must be destroyed with `duckdb_destroy_logical_type`.
+ * Returns nullptr if `array_size` is 0 or greater than 100000.
  *
  * history:
  * - stable: v0.10.1
  *
  * @param type The child type of the array.
- * @param array_size The number of elements in the array.
+ * @param array_size The number of elements in the array, between 1 and 100000.
  * @return duckdb_logical_type
  */
 DUCKDB_C_API duckdb_logical_type duckdb_create_array_type(duckdb_logical_type type, idx_t array_size);
@@ -5278,6 +5288,8 @@ DUCKDB_C_API duckdb_logical_type duckdb_create_enum_type(const char **member_nam
  * Creates a DECIMAL type with the specified width and scale. The resulting type should be destroyed with
  * `duckdb_destroy_logical_type`.
  *
+ * The uint8_t parameters reach widths up to 255; widths above 38 create wide decimals stored as BIGNUM.
+ *
  * history:
  * - stable: v0.3.3
  *
@@ -5305,6 +5317,9 @@ DUCKDB_C_API duckdb_type duckdb_get_type_id(duckdb_logical_type type);
 /*!
  * Retrieves the width of a decimal type.
  *
+ * The uint8_t reaches widths up to 255; a wider decimal reports 0, its values are best read through their VARCHAR
+ * conversion.
+ *
  * history:
  * - stable: v0.3.3
  *
@@ -5318,6 +5333,8 @@ DUCKDB_C_API uint8_t duckdb_decimal_width(duckdb_logical_type type);
 /*!
  * Retrieves the scale of a decimal type.
  *
+ * Reports 0 for a decimal whose width does not fit in a uint8_t, like `duckdb_decimal_width`.
+ *
  * history:
  * - stable: v0.3.3
  *
@@ -5330,6 +5347,9 @@ DUCKDB_C_API uint8_t duckdb_decimal_scale(duckdb_logical_type type);
 #if DUCKDB_API_VERSION_AT_LEAST(0, 3, 3)
 /*!
  * Retrieves the internal storage type of a decimal type.
+ *
+ * Decimals of up to 38 digits are stored as SMALLINT, INTEGER, BIGINT or HUGEINT. Wider decimals store their unscaled
+ * value as BIGNUM, which is what their vectors hold.
  *
  * history:
  * - stable: v0.3.3
@@ -5575,13 +5595,13 @@ DUCKDB_C_API duckdb_state duckdb_register_logical_type(duckdb_connection con, du
 
 #if DUCKDB_API_VERSION_AT_LEAST(1, 5, 6)
 /*!
- * Gets the CRS (Coordinate Reference System) of a GEOMETRY type. Result must be freed with `duckdb_free`.
+ * Gets the CRS (Coordinate Reference System) of a GEOMETRY or GEOGRAPHY type. Result must be freed with `duckdb_free`.
  *
  * history:
  * - unstable: v1.5.2
  * - stable: v1.5.6
  *
- * @param type The GEOMETRY type.
+ * @param type The GEOMETRY or GEOGRAPHY type.
  * @return char*
  */
 DUCKDB_C_API char *duckdb_geometry_type_get_crs(duckdb_logical_type type);
@@ -8666,7 +8686,8 @@ DUCKDB_C_API duckdb_value duckdb_create_bignum(duckdb_bignum input);
 
 #if DUCKDB_API_VERSION_AT_LEAST(1, 2, 0)
 /*!
- * Creates a DECIMAL value from a duckdb_decimal
+ * Creates a DECIMAL value from a duckdb_decimal. The uint8_t fields of a duckdb_decimal reach widths up to 255 digits;
+ * widths above 38 create a wide decimal whose unscaled value is the 128-bit value of the duckdb_decimal.
  *
  * history:
  * - stable: v1.2.0
@@ -9046,7 +9067,8 @@ DUCKDB_C_API duckdb_bignum duckdb_get_bignum(duckdb_value val);
 
 #if DUCKDB_API_VERSION_AT_LEAST(1, 2, 0)
 /*!
- * Returns the duckdb_decimal value of the given value.
+ * Returns the duckdb_decimal value of the given value. A decimal wider than 38 digits is only representable when its
+ * unscaled value fits in 128 bits; use `duckdb_get_varchar` for the exact value otherwise.
  *
  * history:
  * - stable: v1.2.0
@@ -9327,14 +9349,14 @@ DUCKDB_C_API duckdb_value duckdb_create_list_value(duckdb_logical_type type, duc
 #if DUCKDB_API_VERSION_AT_LEAST(0, 10, 1)
 /*!
  * Creates an array value from a child (element) type and an array of values of length `value_count`. Must be destroyed
- * with `duckdb_destroy_value`.
+ * with `duckdb_destroy_value`. Returns nullptr if `value_count` is 0 or greater than 100000.
  *
  * history:
  * - stable: v0.10.1
  *
  * @param type The type of the array
  * @param values The values for the array
- * @param value_count The number of values in the array
+ * @param value_count The number of values in the array, between 1 and 100000
  * @return duckdb_value
  */
 DUCKDB_C_API duckdb_value duckdb_create_array_value(duckdb_logical_type type, duckdb_value *values, idx_t value_count);
@@ -9832,6 +9854,10 @@ DUCKDB_C_API char *duckdb_value_varchar(duckdb_result *result, idx_t col, idx_t 
 /*!
  * **DEPRECATION NOTICE**: This method is scheduled for removal in a future release.
  *
+ * The returned string is truncated at the first embedded null byte. To preserve embedded null bytes, fetch data with
+ * `duckdb_fetch_chunk` and use `duckdb_string_t_length` and `duckdb_string_t_data` on the values in the VARCHAR vector
+ * returned by `duckdb_vector_get_data`.
+ *
  * history:
  * - stable: v0.6.0
  * - deprecated: v1.0.0
@@ -9863,6 +9889,10 @@ DUCKDB_C_API char *duckdb_value_varchar_internal(duckdb_result *result, idx_t co
 #if DUCKDB_API_VERSION_AT_LEAST(0, 6, 0) && (DUCKDB_API_VERSION_BELOW(1, 0, 0) || DUCKDB_API_ALLOW_DEPRECATED)
 /*!
  * **DEPRECATION NOTICE**: This method is scheduled for removal in a future release.
+ *
+ * The returned string is truncated at the first embedded null byte. To preserve embedded null bytes, fetch data with
+ * `duckdb_fetch_chunk` and use `duckdb_string_t_length` and `duckdb_string_t_data` on the values in the VARCHAR vector
+ * returned by `duckdb_vector_get_data`.
  *
  * history:
  * - stable: v0.6.0

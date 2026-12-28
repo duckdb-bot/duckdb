@@ -59,7 +59,7 @@ public:
 
 public:
 	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const duckdb_parquet::ColumnChunkList &columns,
-	                    TProtocol &protocol_p) override;
+	                    TProtocol &protocol_p, ParquetPageDecompressor &decompressor_p) override;
 
 	idx_t Read(ColumnReaderInput &input, Vector &result) override;
 	unique_ptr<BaseStatistics> Stats(idx_t row_group_idx_p, const duckdb_parquet::ColumnChunkList &columns) override;
@@ -83,6 +83,11 @@ public:
 	void RegisterPrefetch(ThriftFileTransport &transport, bool allow_merge) override {
 		for (auto &child_reader : child_readers) {
 			child_reader->RegisterPrefetch(transport, allow_merge);
+		}
+	}
+	void InitializePageIndex(const ParquetRowGroupPageIndex &page_index) override {
+		for (auto &child_reader : child_readers) {
+			child_reader->InitializePageIndex(page_index);
 		}
 	}
 

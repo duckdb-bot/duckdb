@@ -28,7 +28,7 @@ public:
 	ColumnReader &GetChildReader(idx_t child_idx);
 
 	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const duckdb_parquet::ColumnChunkList &columns,
-	                    TProtocol &protocol_p) override;
+	                    TProtocol &protocol_p, ParquetPageDecompressor &decompressor_p) override;
 
 	idx_t Read(ColumnReaderInput &input, Vector &result) override;
 
@@ -36,6 +36,7 @@ public:
 	idx_t GroupRowsAvailable() override;
 	void GatherColumnChunks(unordered_set<idx_t> &column_chunks) override;
 	void RegisterPrefetch(ThriftFileTransport &transport, bool allow_merge) override;
+	void InitializePageIndex(const ParquetRowGroupPageIndex &page_index) override;
 };
 
 } // namespace duckdb

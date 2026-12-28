@@ -59,11 +59,9 @@ public:
 	optional_idx max_threads;
 	optional_idx estimated_cardinality_per_file;
 
-	//! Whether the detected JSON structure is kept around, so that the schemas of multiple files can be combined
-	//! into one later on - see JSONScan::CombineStructures
+	//! Whether the detected JSON structure is kept instead of being turned into columns, because the scan takes its
+	//! columns from the combined structure of the files it samples
 	bool keep_structure = false;
-	//! Whether "record_type" was auto-detected rather than specified by the user
-	bool record_type_auto_detected = false;
 	//! The detected structure - only set when "keep_structure" is set and the schema was auto-detected
 	unique_ptr<JSONStructureNode> structure;
 	//! Whether scanning stopped at sample_size before the end of the input

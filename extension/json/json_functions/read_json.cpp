@@ -363,14 +363,14 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 void JSONScan::AutoDetect(ClientContext &context, JSONScanData &json_data, const vector<OpenFileInfo> &files,
                           vector<shared_ptr<JSONReader>> &sampled_readers, vector<LogicalType> &return_types,
                           vector<Identifier> &names) {
-	json_data.record_type_auto_detected = json_data.options.record_type == JSONRecordType::AUTO_DETECT;
 	auto node = DetectStructure(context, json_data, files, sampled_readers);
+	if (json_data.keep_structure) {
+		// only the combined structure tells what the columns are and whether the values are records
+		json_data.structure = std::move(node);
+		return;
+	}
 	StructureToColumns(context, json_data.options, *node, json_data.feature_columns, return_types, names,
 	                   json_data.sample_truncated);
-	if (json_data.keep_structure) {
-		// keep the structure around so it can be combined with the structures of other files later on
-		json_data.structure = std::move(node);
-	}
 }
 
 } // namespace duckdb

@@ -137,9 +137,12 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 	}
 	result->file = TableFunctionFileBindInput::GetFile(input);
 
-	// keep the detected structure around - it is used to combine the schema of this file with that of other files
-	// when this function is wrapped into a multi-file function. This is only needed when the columns are not known
-	result->keep_structure = options.name_list.empty();
+	if (options.name_list.empty() && file_input.schema_only) {
+		// the multi-file scan combines the schemas of these files, see MultiFileReader::BindReader
+		auto &file_options = *file_input.multi_file_options;
+		result->keep_structure =
+		    file_options.union_by_name || (file_input.multi_file_scan && file_options.maximum_sample_files > 1);
+	}
 
 	SimpleMultiFileList file_list(vector<OpenFileInfo> {result->file});
 	vector<shared_ptr<JSONReader>> sampled_readers;
@@ -276,10 +279,6 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	// produced if it had run over all of the sampled files at once
 	auto result = make_uniq<ReadSingleJSONFileData>();
 	result->options = first_file.options;
-	if (first_file.record_type_auto_detected) {
-		// the record type is re-detected on the combined structure
-		result->options.record_type = JSONRecordType::AUTO_DETECT;
-	}
 	// the date/timestamp formats that were settled on while detecting the structure are carried over
 	result->date_format_map = make_uniq<DateFormatMap>(*first_file.date_format_map);
 	// the merged structure describes the schema of the scan by itself

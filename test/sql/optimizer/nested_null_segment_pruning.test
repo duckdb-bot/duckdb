@@ -1,5 +1,5 @@
 # name: test/sql/optimizer/nested_null_segment_pruning.test
-# description: Segment pruning for direct NULL checks on nested and geometry columns
+# description: Segment pruning for direct NULL checks on nested, flat and geometry columns
 # group: [optimizer]
 
 require json
@@ -7,6 +7,10 @@ require json
 require no_force_storage
 
 require vector_size 2048
+
+# The number of scanned rows depends on the size of the segments.
+statement ok
+SET initial_column_segment_size = 2048
 
 statement ok
 CREATE TABLE nested_nulls AS
@@ -51,6 +55,33 @@ SELECT query.total_rows_scanned
 FROM '{TEST_DIR}/nested_null_profile.json'
 ----
 54944
+
+# The all-NULL validity segments of this column start inside its data segments.
+statement ok
+CREATE TABLE flat_nulls AS
+SELECT if(i < 45056, i % 100, NULL)::TINYINT AS b
+FROM range(122880) t(i)
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET profiling_output = '{TEST_DIR}/flat_null_profile.json'
+
+query I
+SELECT count(*) FROM flat_nulls WHERE b IS NOT NULL
+----
+45056
+
+statement ok
+PRAGMA disable_profiling
+
+# The scan reads the segments with values and one vector of the first all-NULL segment.
+query I
+SELECT query.total_rows_scanned
+FROM '{TEST_DIR}/flat_null_profile.json'
+----
+47104
 
 # Put all-NULL validity segments and a non-NULL tail in the same shredded geometry row group.
 statement ok

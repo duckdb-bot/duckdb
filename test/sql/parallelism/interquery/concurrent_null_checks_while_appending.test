@@ -1,0 +1,39 @@
+# name: test/sql/parallelism/interquery/concurrent_null_checks_while_appending.test
+# description: Scan with null checks while another connection appends enough rows to fill several validity segments
+# group: [interquery]
+
+# the first segments are small, so the appends fill more of them
+statement ok
+SET initial_column_segment_size = 8
+
+statement ok
+CREATE TABLE t AS SELECT if(i % 2 = 0, i, NULL) AS i FROM range(1000) r(i)
+
+concurrentloop threadid 0 5
+
+loop k 0 20
+
+onlyif threadid=0
+statement ok
+INSERT INTO t SELECT if(i % 2 = 0, i, NULL) FROM range(20000) r(i)
+
+skipif threadid=0
+query I
+SELECT count(*) % 500 FROM t WHERE i IS NULL
+----
+0
+
+skipif threadid=0
+query I
+SELECT count(*) % 500 FROM t WHERE i IS NOT NULL
+----
+0
+
+endloop
+
+endloop
+
+query II
+SELECT count(*), count(i) FROM t
+----
+401000	200500

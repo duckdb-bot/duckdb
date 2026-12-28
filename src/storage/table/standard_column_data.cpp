@@ -36,6 +36,15 @@ ScanVectorType StandardColumnData::GetVectorScanType(ColumnScanState &state, idx
 	return validity->GetVectorScanType(state.child_states[0], scan_count, result);
 }
 
+FilterPropagateResult StandardColumnData::CheckZonemap(ColumnScanState &state, const ScanFilter &filter,
+                                                       optional_idx &checked_end) {
+	if (IsDirectNullCheckFilter(filter.filter)) {
+		// the validity column judges null checks, its own lock guards the statistics of its segments
+		return CheckValidityZonemap(state, filter, checked_end, *validity);
+	}
+	return ColumnData::CheckZonemap(state, filter, checked_end);
+}
+
 void StandardColumnData::InitializePrefetch(PrefetchState &prefetch_state, ColumnScanState &scan_state, idx_t start_row,
                                             idx_t end_row) {
 	ColumnData::InitializePrefetch(prefetch_state, scan_state, start_row, end_row);

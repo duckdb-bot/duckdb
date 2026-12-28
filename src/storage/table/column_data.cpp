@@ -522,13 +522,9 @@ FilterPropagateResult ColumnData::CheckZonemap(ColumnScanState &state, const Sca
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::CheckZonemap");
 	bool is_dynamic = ExpressionFilter::ContainsInternalFunction(*expr_filter.expr, DynamicFilterScalarFun::NAME);
 	state.segment_checked = !is_dynamic;
-	auto &checked_segment =
-	    IsDirectNullCheckFilter(filter.filter) && !state.child_states.empty() && state.child_states[0].current
-	        ? *state.child_states[0].current
-	        : *state.current;
 	// segment rows are relative to the row group
-	checked_end = checked_segment.GetRowStart() + checked_segment.GetNode().count;
-	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), checked_segment, expr_filter);
+	checked_end = state.current->GetRowStart() + state.current->GetNode().count;
+	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), *state.current, expr_filter);
 }
 
 FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,

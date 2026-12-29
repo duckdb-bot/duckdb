@@ -545,3 +545,60 @@ SELECT * FROM read_csv('{TEST_DIR}/missing_column_comment_eof.csv', header = tru
 endloop
 
 endloop
+
+# a header whose last name is a space before a comment is the line that is skipped, no row behind it is lost
+statement ok
+COPY (SELECT l FROM (VALUES (1, 'a,b, # the columns'), (2, '# line'), (3, '1,x,'), (4, '2,y, # none'), (5, '3,z,w')) t(i, l) ORDER BY i) TO '{TEST_DIR}/header_comment.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT l FROM (VALUES (1, 'Report'), (2, 'a,b, # the columns'), (3, '1,x,'), (4, '2,y, # none'), (5, '3,z,w')) t(i, l) ORDER BY i) TO '{TEST_DIR}/title_header_comment.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT l FROM (VALUES (1, 'a, # the key'), (2, '1,x,5'), (3, '2,y,6')) t(i, l) ORDER BY i) TO '{TEST_DIR}/narrow_header_comment.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT l FROM (VALUES (1, 'one,line,too,wide, # x'), (2, 'a,b, # the columns'), (3, '1,x,5'), (4, '2,y,6')) t(i, l) ORDER BY i) TO '{TEST_DIR}/wide_title_header_comment.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+foreach parallel false true
+
+query III
+SELECT a, b, replace(column2, ' ', '_') FROM read_csv('{TEST_DIR}/header_comment.csv', comment = '#', parallel = {parallel}) ORDER BY a;
+----
+1	x	NULL
+2	y	_
+3	z	w
+
+query III
+SELECT a, b, replace(column2, ' ', '_') FROM read_csv('{TEST_DIR}/title_header_comment.csv', comment = '#', skip = 1, parallel = {parallel}) ORDER BY a;
+----
+1	x	NULL
+2	y	_
+3	z	w
+
+# with null_padding a header with fewer names than columns is skipped in the same way
+query III
+SELECT a, column1, column2 FROM read_csv('{TEST_DIR}/narrow_header_comment.csv', comment = '#', null_padding = true, parallel = {parallel}) ORDER BY a;
+----
+1	x	5
+2	y	6
+
+# a line with more values than columns is not the header
+query III
+SELECT * FROM read_csv('{TEST_DIR}/wide_title_header_comment.csv', header = true, auto_detect = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, comment = '#', null_padding = true, parallel = {parallel}) ORDER BY a;
+----
+1	x	5
+2	y	6
+
+# the header is 19 bytes long with its line feed
+loop buffer_size 19 41
+
+query III
+SELECT a, b, replace(c, ' ', '_') FROM read_csv('{TEST_DIR}/header_comment.csv', header = true, auto_detect = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'VARCHAR'}, comment = '#', buffer_size = {buffer_size}, parallel = {parallel}) ORDER BY a;
+----
+1	x	NULL
+2	y	_
+3	z	w
+
+endloop
+
+endloop

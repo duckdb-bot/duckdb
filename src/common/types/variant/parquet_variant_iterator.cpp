@@ -332,11 +332,12 @@ void ShreddedGroupView::Build(Vector &group) {
 			throw InvalidInputException("Variant group can only contain 'value'/'typed_value', not: %s", name);
 		}
 	}
-	if (!value_vec) {
-		throw InvalidInputException("Required column 'value' not found in Variant group");
+	if (!value_vec && !typed_vec) {
+		throw InvalidInputException("Variant group must contain at least one of 'value'/'typed_value'");
 	}
-
-	value = make_uniq<VectorIterator<string_t>>(*value_vec);
+	if (value_vec) {
+		value = make_uniq<VectorIterator<string_t>>(*value_vec);
+	}
 
 	if (!typed_vec) {
 		has_typed_value = false;
@@ -372,6 +373,17 @@ void ShreddedGroupView::Build(Vector &group) {
 		typed_vec->ToUnifiedFormat(leaf_format);
 		break;
 	}
+}
+
+optional_ptr<const string_t> ShreddedGroupView::GetBinaryValue(idx_t row) const {
+	if (!value) {
+		return nullptr;
+	}
+	auto entry = (*value)[row];
+	if (!entry.IsValid()) {
+		return nullptr;
+	}
+	return &entry.GetValue();
 }
 
 //===--------------------------------------------------------------------===//
@@ -419,11 +431,9 @@ ParquetVariantNode ParquetVariantIterator::ResolveGroup(const ShreddedGroupView 
 				//! (Partially) shredded object - the binary 'value', if present, holds the leftover fields
 				const_data_ptr_t overlay = nullptr;
 				const_data_ptr_t overlay_end = nullptr;
-				auto value_entry = (*view.value)[index];
-				if (value_entry.IsValid()) {
-					auto &overlay_blob = value_entry.GetValueUnsafe();
-					auto overlay_data = const_data_ptr_cast(overlay_blob.GetData());
-					overlay_end = overlay_data + overlay_blob.GetSize();
+				if (auto blob = view.GetBinaryValue(index)) {
+					auto overlay_data = const_data_ptr_cast(blob->GetData());
+					overlay_end = overlay_data + blob->GetSize();
 					CheckBinaryRead(overlay_data, 1, overlay_end);
 					if (VariantValueMetadata::FromHeaderByte(overlay_data[0]).basic_type != VariantBasicType::OBJECT) {
 						throw InvalidInputException(
@@ -439,11 +449,9 @@ ParquetVariantNode ParquetVariantIterator::ResolveGroup(const ShreddedGroupView 
 	}
 
 	//! No (valid) shredded value - fall back to the binary 'value'
-	auto value_entry = (*view.value)[index];
-	if (value_entry.IsValid()) {
-		auto &value_blob = value_entry.GetValueUnsafe();
-		auto data = const_data_ptr_cast(value_blob.GetData());
-		auto end = data + value_blob.GetSize();
+	if (auto blob = view.GetBinaryValue(index)) {
+		auto data = const_data_ptr_cast(blob->GetData());
+		auto end = data + blob->GetSize();
 		CheckBinaryRead(data, 1, end);
 		if (view.has_typed_value && view.kind == ParquetGroupKind::OBJECT &&
 		    VariantValueMetadata::FromHeaderByte(data[0]).basic_type == VariantBasicType::OBJECT) {
@@ -475,7 +483,24 @@ ParquetVariantNode ParquetVariantIterator::BinaryRoot() const {
 //===--------------------------------------------------------------------===//
 // ParquetVariantNode
 //===--------------------------------------------------------------------===//
-VariantLogicalType ParquetVariantNode::GetTypeId() const {
+LogicalTypeId ParquetVariantNode::GetTypeId() const {
+	return VariantTypeToLogicalTypeId(GetVariantType());
+}
+
+LogicalType ParquetVariantNode::GetType() const {
+	auto type_id = GetTypeId();
+	if (type_id == LogicalTypeId::DECIMAL) {
+		auto properties = GetDecimalProperties();
+		return LogicalType::DECIMAL(properties.width, properties.scale);
+	}
+	return VariantDefaultType(type_id);
+}
+
+bool ParquetVariantNode::GetBool() const {
+	return GetVariantType() == VariantLogicalType::BOOL_TRUE;
+}
+
+VariantLogicalType ParquetVariantNode::GetVariantType() const {
 	switch (kind) {
 	case Kind::NULL_VALUE:
 		return VariantLogicalType::VARIANT_NULL;
@@ -633,8 +658,13 @@ ParquetArrayIterator ParquetVariantNode::GetArrayChildren() const {
 // ParquetObjectIterator
 //===--------------------------------------------------------------------===//
 void ParquetObjectIterator::Finalize() {
-	std::sort(ordered_entries.begin(), ordered_entries.end(),
-	          [](const ParquetObjectEntry &a, const ParquetObjectEntry &b) { return a.key < b.key; });
+	// the fields of a Parquet variant object are stored sorted by key, so this is usually a no-op
+	auto key_less = [](const ParquetObjectEntry &a, const ParquetObjectEntry &b) {
+		return a.key < b.key;
+	};
+	if (!std::is_sorted(ordered_entries.begin(), ordered_entries.end(), key_less)) {
+		std::sort(ordered_entries.begin(), ordered_entries.end(), key_less);
+	}
 	// the keys of a Variant object have to be unique
 	for (idx_t i = 1; i < ordered_entries.size(); i++) {
 		if (ordered_entries[i].key == ordered_entries[i - 1].key) {

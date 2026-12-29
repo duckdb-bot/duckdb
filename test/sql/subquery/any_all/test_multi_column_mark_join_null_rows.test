@@ -2,6 +2,9 @@
 # description: Multi-column IN compares a probe row without a NULL only with the right rows that have a NULL
 # group: [any_all]
 
+# the comparison of every pair of rows takes minutes with small vectors
+require vector_size 2048
+
 statement ok
 CREATE TABLE lhs AS
 SELECT i AS id,

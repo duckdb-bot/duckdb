@@ -66,7 +66,7 @@ struct FAvgFun {
 	static constexpr const char *Name = "favg";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Calculates the average using a more accurate floating point summation (Kahan Sum)";
-	static constexpr const char *Example = "favg(A)";
+	static constexpr const char *Example = "favg(c_acctbal)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -76,7 +76,7 @@ struct StandardErrorOfTheMeanFun {
 	static constexpr const char *Name = "sem";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the standard error of the mean";
-	static constexpr const char *Example = "";
+	static constexpr const char *Example = "sem(c_acctbal)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -112,7 +112,7 @@ struct VarPopFun {
 	static constexpr const char *Name = "var_pop";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the population variance.";
-	static constexpr const char *Example = "";
+	static constexpr const char *Example = "var_pop(c_acctbal)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();

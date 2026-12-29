@@ -1,0 +1,192 @@
+# name: test/sql/optimizer/temporal_cast_pushdown_limits.test
+# description: Filters on casts of TIMESTAMP_S and TIMESTAMP_MS columns at the limits of the TIMESTAMP range
+# group: [optimizer]
+
+statement ok
+SET explain_output = 'physical_only';
+
+# The first midnight and the last second of the range of TIMESTAMP, next to the infinite values
+foreach type TIMESTAMP_S TIMESTAMP_MS
+
+statement ok
+CREATE OR REPLACE TABLE limits AS
+SELECT id, col::{type} AS col
+FROM (VALUES
+	(1, '-infinity'),
+	(2, '290309-12-22 (BC) 00:00:00'),
+	(3, '2000-01-01 12:00:00'),
+	(4, '294247-01-10 04:00:54'),
+	(5, 'infinity'),
+	(6, NULL)
+) t(id, col);
+
+# An infinite bound is pushed into the scan without a margin
+query II
+EXPLAIN SELECT id FROM limits WHERE CAST(col AS DATE) <= DATE '-infinity';
+----
+physical_plan	<REGEX>:.*optional: \(col <= '-infinity'::TIMESTAMP_M?S\).*
+
+query II
+EXPLAIN SELECT id FROM limits WHERE DATE 'infinity' <= CAST(col AS DATE);
+----
+physical_plan	<REGEX>:.*optional: \(col >= 'infinity'::TIMESTAMP_M?S\).*
+
+query II
+EXPLAIN SELECT id FROM limits WHERE CAST(col AS DATE) = DATE 'infinity';
+----
+physical_plan	<REGEX>:.*optional: \(col >= 'infinity'::TIMESTAMP_M?S\).*
+
+# A bound that leaves the range with its margin is not pushed
+query II
+EXPLAIN SELECT id FROM limits WHERE CAST(col AS DATE) <= DATE '294247-01-10';
+----
+physical_plan	<!REGEX>:.*optional.*
+
+query II
+EXPLAIN SELECT id FROM limits WHERE CAST(col AS DATE) >= DATE '290309-12-22 (BC)';
+----
+physical_plan	<!REGEX>:.*optional.*
+
+# The neighbours of these days keep their bounds
+query II
+EXPLAIN SELECT id FROM limits WHERE CAST(col AS DATE) <= DATE '294247-01-09';
+----
+physical_plan	<REGEX>:.*optional: \(col <= '294247-01-10 00:00:00'::TIMESTAMP_M?S\).*
+
+query II
+EXPLAIN SELECT id FROM limits WHERE CAST(col AS DATE) >= DATE '290309-12-23 (BC)';
+----
+physical_plan	<REGEX>:.*optional: \(col >= '290309-12-22 \(BC\) 00:00:00'::TIMESTAMP_M?S\).*
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) <= DATE '-infinity' ORDER BY id;
+----
+1
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) < DATE '-infinity' ORDER BY id;
+----
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) = DATE '-infinity' ORDER BY id;
+----
+1
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) > DATE '-infinity' ORDER BY id;
+----
+2
+3
+4
+5
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) >= DATE '-infinity' ORDER BY id;
+----
+1
+2
+3
+4
+5
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) >= DATE 'infinity' ORDER BY id;
+----
+5
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) > DATE 'infinity' ORDER BY id;
+----
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) = DATE 'infinity' ORDER BY id;
+----
+5
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) < DATE 'infinity' ORDER BY id;
+----
+1
+2
+3
+4
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) BETWEEN DATE '-infinity' AND DATE 'infinity' ORDER BY id;
+----
+1
+2
+3
+4
+5
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) <= DATE '294247-01-10' ORDER BY id;
+----
+1
+2
+3
+4
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) = DATE '294247-01-10' ORDER BY id;
+----
+4
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) >= DATE '290309-12-22 (BC)' ORDER BY id;
+----
+2
+3
+4
+5
+
+query I
+SELECT id FROM limits WHERE CAST(col AS DATE) = DATE '290309-12-22 (BC)' ORDER BY id;
+----
+2
+
+endloop
+
+# The bounds of a cast from TIMESTAMP_MS to TIMESTAMP_S have a margin of one second
+query II
+EXPLAIN SELECT id FROM limits WHERE CAST(col AS TIMESTAMP_S) <= TIMESTAMP_S '-infinity';
+----
+physical_plan	<REGEX>:.*optional: \(col <= '-infinity'::TIMESTAMP_MS\).*
+
+query II
+EXPLAIN SELECT id FROM limits WHERE CAST(col AS TIMESTAMP_S) >= TIMESTAMP_S 'infinity';
+----
+physical_plan	<REGEX>:.*optional: \(col >= 'infinity'::TIMESTAMP_MS\).*
+
+query II
+EXPLAIN SELECT id FROM limits WHERE CAST(col AS TIMESTAMP_S) <= TIMESTAMP_S '294247-01-10 04:00:54';
+----
+physical_plan	<!REGEX>:.*optional.*
+
+query I
+SELECT id FROM limits WHERE CAST(col AS TIMESTAMP_S) >= TIMESTAMP_S '294247-01-10 04:00:54' ORDER BY id;
+----
+4
+5
+
+query I
+SELECT id FROM limits WHERE CAST(col AS TIMESTAMP_S) <= TIMESTAMP_S '-infinity' ORDER BY id;
+----
+1
+
+# Row groups that have only the infinite values are read
+statement ok
+CREATE TABLE row_groups AS
+SELECT CASE WHEN i < 122880 THEN '-infinity' WHEN i < 245760 THEN '2000-01-01' ELSE 'infinity' END::TIMESTAMP_MS AS col
+FROM range(368640) t(i);
+
+query III
+SELECT count(*), min(col), max(col) FROM row_groups WHERE CAST(col AS DATE) <= DATE '-infinity';
+----
+122880	-infinity	-infinity
+
+query III
+SELECT count(*), min(col), max(col) FROM row_groups WHERE CAST(col AS DATE) >= DATE 'infinity';
+----
+122880	infinity	infinity

@@ -71,7 +71,7 @@ statement ok
 COPY (SELECT json_object('a', i, 'key_' || i, i, 'b', 'v' || i) FROM range(300) t(i)) TO '{TEST_DIR}/many_keys.geojsonl' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
 
 query I
-SELECT typeof(json)[:3] FROM read_json('{TEST_DIR}/many_keys.geojsonl', geojson=false) LIMIT 1;
+SELECT typeof(json)[:3] FROM read_json('{TEST_DIR}/many_keys.geojsonl', geojson=false, sample_size=-1) LIMIT 1;
 ----
 MAP
 

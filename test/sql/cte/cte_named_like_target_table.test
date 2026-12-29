@@ -1,0 +1,99 @@
+# name: test/sql/cte/cte_named_like_target_table.test
+# description: A CTE does not hide the table that a statement modifies
+# group: [cte]
+
+statement ok
+CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 10), (2, 20);
+
+# the target is the table, every other reference reads the CTE
+query II
+WITH t AS (SELECT 1 AS id, 11 AS n) UPDATE t SET n = s.n FROM t AS s WHERE t.id = s.id RETURNING *;
+----
+1	11
+
+query II
+WITH t AS (SELECT 1 AS id, 12 AS n) UPDATE t SET n = (SELECT n FROM t) WHERE id IN (SELECT id FROM t) RETURNING *;
+----
+1	12
+
+query III rowsort
+WITH t AS (FROM (VALUES (1, 13), (3, 30)) v(id, n)) MERGE INTO t USING t AS s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET n = s.n WHEN NOT MATCHED THEN INSERT
+RETURNING merge_action, id, n;
+----
+INSERT	3	30
+UPDATE	1	13
+
+query II
+WITH t AS (SELECT 1 AS id, 14 AS n) INSERT INTO t SELECT * FROM t ON CONFLICT (id) DO UPDATE SET n = EXCLUDED.n RETURNING *;
+----
+1	14
+
+query II
+WITH t AS (SELECT 1 AS id, 15 AS n) INSERT OR REPLACE INTO t SELECT * FROM t RETURNING *;
+----
+1	15
+
+query II
+WITH t AS (SELECT 1 AS id, 16 AS n) INSERT INTO t SELECT * FROM t ON CONFLICT DO NOTHING RETURNING *;
+----
+
+query II
+WITH t AS (SELECT 3 AS id) DELETE FROM t WHERE id IN (SELECT id FROM t) RETURNING *;
+----
+3	30
+
+query II
+WITH t AS (SELECT 1 AS id) DELETE FROM t USING t AS s WHERE t.id = s.id + 1 RETURNING t.*;
+----
+2	20
+
+# in a data-modifying CTE
+query II
+WITH t AS (SELECT 1 AS id), u AS (UPDATE t SET n = 17 WHERE id IN (SELECT id FROM t) RETURNING *) SELECT u.* FROM u, t;
+----
+1	17
+
+# the name of a CTE alone is not a target
+statement error
+WITH missing AS (SELECT 1 AS n) UPDATE missing SET n = 2;
+----
+Table with name missing does not exist
+
+statement ok
+CREATE VIEW v AS SELECT * FROM t;
+
+statement error
+WITH v AS (SELECT 1 AS n) DELETE FROM v;
+----
+Can only delete from base table
+
+# with a trigger on the table, triggers need a newer storage version than the default database can have
+statement ok
+ATTACH ':memory:' AS newest (STORAGE_VERSION 'latest');
+
+statement ok
+USE newest;
+
+statement ok
+CREATE TABLE t(id INTEGER, n INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 10), (2, 20);
+
+statement ok
+CREATE TABLE log(id INTEGER, n INTEGER);
+
+statement ok
+CREATE TRIGGER tr AFTER UPDATE ON t REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT INSERT INTO log SELECT * FROM new_rows;
+
+statement ok
+WITH t AS (SELECT 1 AS id, 18 AS n) UPDATE t SET n = s.n FROM t AS s WHERE t.id = s.id;
+
+query II
+SELECT * FROM log;
+----
+1	18

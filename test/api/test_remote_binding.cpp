@@ -212,6 +212,13 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
          R"SQL(WITH tbl AS (SELECT 99 AS i) SELECT i FROM main.tbl)SQL",
      },
      false},
+    // the target of a statement is a local table, also when a remote CTE has its name
+    {R"SQL(WITH local_tbl AS (SELECT * FROM s.tbl) INSERT INTO local_tbl SELECT * FROM local_tbl)SQL", {}, false},
+    {R"SQL(WITH local_tbl AS (SELECT * FROM s.tbl) UPDATE local_tbl SET i = 5)SQL", {}, false},
+    {R"SQL(WITH local_tbl AS (SELECT * FROM s.tbl) DELETE FROM local_tbl)SQL", {}, false},
+    {R"SQL(WITH local_tbl AS (SELECT * FROM s.tbl) MERGE INTO local_tbl USING local_tbl c ON (local_tbl.i = c.i) WHEN MATCHED THEN DELETE)SQL",
+     {},
+     false},
     {R"SQL(SELECT * FROM s.tbl UNION ALL SELECT * FROM s.tbl2)SQL",
      {
          R"SQL((SELECT * FROM tbl) UNION ALL (SELECT * FROM tbl2))SQL",
@@ -479,6 +486,9 @@ static const vector<ExpectedPushdown> EXPECTED_UNQUALIFIED_PUSHDOWN = {
          R"SQL(SELECT * FROM (tbl AS a INNER JOIN tbl2 AS b USING (i)))SQL",
      },
      false},
+    // the remote could take the CTE for the target
+    {R"SQL(WITH tbl AS (SELECT * FROM tbl2) INSERT INTO tbl SELECT * FROM tbl)SQL", {}, false},
+    {R"SQL(WITH tbl AS (SELECT * FROM tbl2) UPDATE tbl SET i = 5)SQL", {}, false},
     {R"SQL(SELECT * FROM tbl, local_tbl)SQL", {}, true},
 };
 

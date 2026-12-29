@@ -1777,22 +1777,23 @@ struct VariantSQLStringConverter : public ValueConverter {
 	                          idx_t depth) {
 		auto items = VariantVisitor<VariantSQLStringConverter>::VisitObjectItems(variant, row, nested_data, depth,
 		                                                                         VariantIterationOrder::LEXICOGRAPHIC);
-		bool has_empty_key = false;
+		// a struct literal cannot have an empty key, nor two keys that differ only in case
+		bool needs_aggregate = false;
+		identifier_set_t names;
 		for (auto &item : items) {
-			has_empty_key |= item.first.GetIdentifierName().empty();
+			needs_aggregate |= item.first.empty() || !names.insert(item.first).second;
 		}
 		string result;
 		for (idx_t i = 0; i < items.size(); i++) {
 			auto &key = items[i].first.GetIdentifierName();
 			result += i == 0 ? "" : ", ";
-			if (has_empty_key) {
+			if (needs_aggregate) {
 				result += StringUtil::Format("(%d, %s, %s)", i, Value(key).ToSQLString(), ChildSQL(items[i].second));
 			} else {
 				result += "'" + StringUtil::Replace(key, "'", "''") + "': " + ChildSQL(items[i].second);
 			}
 		}
-		if (has_empty_key) {
-			// a struct literal cannot have an empty key
+		if (needs_aggregate) {
 			return Result("(SELECT system.main.variant_group_object(k, v ORDER BY i) FROM (VALUES " + result +
 			              ") t(i, k, v))");
 		}

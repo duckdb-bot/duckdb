@@ -117,19 +117,22 @@ TEST_CASE("Value::ToSQLString round-trips typed VARIANT payloads", "[api][value_
 	                                 "{'it''s': 7::SMALLINT, 'nested': ['x',NULL]}",
 	                                 "{'slash\\key': {'🦆': 12.34::DECIMAL(9,2)}}",
 	                                 "{'items': [1::SMALLINT::VARIANT, {'key': 'value'}::VARIANT]}"};
-	// objects with an empty key, which no struct literal can write
-	duckdb::vector<string> empty_key_payloads {
+	// objects with an empty key or with keys that differ only in case, which no struct literal can write
+	duckdb::vector<string> aggregate_payloads {
 	    "(SELECT variant_group_object(k, v) FROM (VALUES ('', 1::SMALLINT::VARIANT)) t(k, v))",
 	    "(SELECT variant_group_object(k, v) FROM (VALUES ('', 1::SMALLINT::VARIANT), ('a', 'x'::VARIANT), ('b', "
 	    "NULL::VARIANT)) t(k, v))",
 	    "{'a': (SELECT variant_group_object(k, v) FROM (VALUES ('', [2::TINYINT]::VARIANT)) t(k, v))}",
 	    "[(SELECT variant_group_object(k, v) FROM (VALUES ('', 'it''s'::VARIANT)) t(k, v)), NULL::VARIANT]",
 	    "(SELECT variant_group_object(k, v) FROM (VALUES ('', (SELECT variant_group_object(k, v) FROM (VALUES ('', "
-	    "3::VARIANT)) t(k, v)))) t(k, v))"};
-	payloads.insert(payloads.end(), empty_key_payloads.begin(), empty_key_payloads.end());
+	    "3::VARIANT)) t(k, v)))) t(k, v))",
+	    "(SELECT variant_group_object(k, v) FROM (VALUES ('a', 1::SMALLINT::VARIANT), ('A', 'x'::VARIANT)) t(k, v))",
+	    "[{'n': (SELECT variant_group_object(k, v) FROM (VALUES ('b', NULL::VARIANT), ('Key', 2::VARIANT), ('kEY', "
+	    "[3::TINYINT]::VARIANT)) t(k, v))}]"};
+	payloads.insert(payloads.end(), aggregate_payloads.begin(), aggregate_payloads.end());
 	// the values under an empty key keep their types, also when a macro shadows the aggregate that builds the object
-	auto flat = EvalScalar(con, "(" + empty_key_payloads[0] + ")::VARIANT").ToSQLString();
-	auto nested = EvalScalar(con, "(" + empty_key_payloads[2] + ")::VARIANT").ToSQLString();
+	auto flat = EvalScalar(con, "(" + aggregate_payloads[0] + ")::VARIANT").ToSQLString();
+	auto nested = EvalScalar(con, "(" + aggregate_payloads[2] + ")::VARIANT").ToSQLString();
 	REQUIRE_NO_FAIL(con.Query("CREATE MACRO variant_group_object(k, v) AS NULL::VARIANT"));
 	REQUIRE(EvalScalar(con, "variant_typeof(variant_extract(" + flat + ", ''))") == Value("INT16"));
 	REQUIRE(EvalScalar(con, "variant_typeof(variant_extract(variant_extract(variant_extract(" + nested +
@@ -179,7 +182,7 @@ TEST_CASE("Value::ToSQLString round-trips JSON-derived supported VARIANT objects
 		WARN("JSON extension required for empty VARIANT key coverage");
 		return;
 	}
-	for (auto json : {"{}", "{\"a\":1}", "{\"outer\":{\"x\":2}}", "{\"\\u0000\":1}"}) {
+	for (auto json : {"{}", "{\"a\":1}", "{\"outer\":{\"x\":2}}", "{\"\\u0000\":1}", "{\"a\":1,\"A\":2}"}) {
 		auto original = "'" + string(json) + "'::JSON::VARIANT";
 		auto rendered = EvalScalar(con, original).ToSQLString();
 		REQUIRE(EvalScalar(con, "(" + original + ") IS NOT DISTINCT FROM (" + rendered + ")") == Value::BOOLEAN(true));

@@ -108,10 +108,13 @@ TEST_CASE("A missing entry error leaves out the suggestions of a database that f
 		result = con.Query("SELECT * FROM nonexistent");
 		REQUIRE(result->HasError());
 		REQUIRE(result->GetErrorType() == ExceptionType::INTERRUPT);
+#ifndef DUCKDB_CRASH_ON_ASSERT
+		// an InternalException aborts the process when DUCKDB_CRASH_ON_ASSERT is set
 		unreadable_error = ExceptionType::INTERNAL;
 		result = con.Query("SELECT * FROM nonexistent");
 		REQUIRE(result->HasError());
 		REQUIRE(result->GetErrorType() == ExceptionType::INTERNAL);
+#endif
 		unreadable_error = ExceptionType::INVALID;
 
 		// once it can be read, it gives its suggestions again

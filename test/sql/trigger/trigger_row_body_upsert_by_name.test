@@ -14,22 +14,22 @@ CREATE TABLE upserted (k INTEGER PRIMARY KEY, a INTEGER, b INTEGER DEFAULT 7);
 statement error
 CREATE TRIGGER origin_upsert AFTER INSERT ON origin FOR EACH ROW INSERT INTO upserted BY NAME (SELECT NEW.k AS k) ON CONFLICT DO NOTHING;
 ----
-must reference at least one NEW or OLD column
+INSERT ... ON CONFLICT trigger bodies in FOR EACH ROW triggers are not yet supported
 
 statement error
 CREATE TRIGGER origin_upsert AFTER INSERT ON origin FOR EACH ROW INSERT INTO upserted BY NAME (SELECT NEW.k AS k) ON CONFLICT DO UPDATE SET b = EXCLUDED.b;
 ----
-must reference at least one NEW or OLD column
+INSERT ... ON CONFLICT trigger bodies in FOR EACH ROW triggers are not yet supported
 
 statement error
 CREATE TRIGGER origin_upsert AFTER INSERT ON origin FOR EACH ROW INSERT INTO upserted BY NAME (SELECT NEW.k AS a) ON CONFLICT DO NOTHING;
 ----
-must reference at least one NEW or OLD column
+INSERT ... ON CONFLICT trigger bodies in FOR EACH ROW triggers are not yet supported
 
 statement error
 CREATE TRIGGER origin_upsert AFTER INSERT ON origin FOR EACH ROW INSERT OR REPLACE INTO upserted BY NAME (SELECT NEW.k AS k);
 ----
-must reference at least one NEW or OLD column
+INSERT ... ON CONFLICT trigger bodies in FOR EACH ROW triggers are not yet supported
 
 statement ok
 INSERT INTO origin VALUES (1);

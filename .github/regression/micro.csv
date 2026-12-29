@@ -62,6 +62,9 @@ benchmark/micro/insert/bulk_insert_commit_in_memory.benchmark
 benchmark/micro/optimizer/right_semi_distinct_filter.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_build_side.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_csv_dimension.benchmark
+benchmark/micro/optimizer/topn_without_estimate.benchmark
+benchmark/micro/optimizer/topn_large_limit.benchmark
+benchmark/micro/optimizer/topn_group_by_without_estimate.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_join_sequence.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_repeated_keys.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_sparse_keys.benchmark
@@ -71,6 +74,7 @@ benchmark/micro/json/lateral_json_each.benchmark
 benchmark/micro/pushdown/rowid_in_list.benchmark
 benchmark/micro/list/unnest_repeated_long_string.benchmark
 benchmark/micro/list/unnest_constant_range.benchmark
+benchmark/micro/list/unnest_constant_varchar_range.benchmark
 benchmark/micro/string/substring_grapheme_negative_offset.benchmark
 benchmark/micro/pushdown/multi_key_join_filter.benchmark
 benchmark/micro/pushdown/multi_key_join_filter_covered.benchmark
@@ -85,6 +89,4 @@ benchmark/micro/map/set_variable_map_constant.benchmark
 benchmark/micro/lambdas/list_transform_substring_capture.benchmark
 benchmark/micro/lambdas/list_transform_subscript_capture.benchmark
 benchmark/micro/storage/metadata_reuse_checkpoint.benchmark
-benchmark/micro/optimizer/topn_without_estimate.benchmark
-benchmark/micro/optimizer/topn_large_limit.benchmark
-benchmark/micro/optimizer/topn_group_by_without_estimate.benchmark
+InMemoryCoreFunctionStartup

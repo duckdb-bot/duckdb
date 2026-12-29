@@ -1,0 +1,79 @@
+# name: test/sql/storage/read_duckdb/read_duckdb_aggregate_states.test
+# description: read_duckdb refuses to read the aggregate state of one file as the state of a different aggregate
+# group: [read_duckdb]
+
+statement ok
+ATTACH '{TEST_DIR}/rd_states_first.db' AS rd (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE rd.t AS
+SELECT 1 AS id, a, m, k, {'w': 10, 'v': a} AS n
+FROM (
+	SELECT avg(1.1::DECIMAL(2,1)) EXPORT_STATE AS a, min({'x': 1}) EXPORT_STATE AS m, arg_max('a', 1) EXPORT_STATE AS k
+);
+
+statement ok
+DETACH rd;
+
+# Each state has the fields of the one in the first file, but belongs to a different aggregate
+statement ok
+ATTACH '{TEST_DIR}/rd_states_other.db' AS rd (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE rd.t AS
+SELECT 2 AS id, a, m, k, {'w': 20, 'v': a} AS n
+FROM (
+	SELECT avg(2.25::DECIMAL(4,2)) EXPORT_STATE AS a, max({'x': 5}) EXPORT_STATE AS m, arg_min('b', 2) EXPORT_STATE AS k
+);
+
+statement ok
+DETACH rd;
+
+# The same aggregates as in the first file, the collation gives k another type whose states still combine
+statement ok
+ATTACH '{TEST_DIR}/rd_states_same.db' AS rd (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE rd.t AS
+SELECT 3 AS id, a, m, k, {'v': a, 'w': 30} AS n
+FROM (
+	SELECT avg(3.3::DECIMAL(2,1)) EXPORT_STATE AS a, min({'x': 0}) EXPORT_STATE AS m,
+	       arg_max('c' COLLATE NOCASE, 3) EXPORT_STATE AS k
+);
+
+statement ok
+DETACH rd;
+
+foreach union_by_name true false
+
+foreach one,two first,other other,first
+
+foreach result finalize(a) finalize(m) finalize(k) finalize(n.v) n finalize(combine_aggr(a))
+
+statement error
+SELECT {result}
+FROM read_duckdb(['{TEST_DIR}/rd_states_{one}.db', '{TEST_DIR}/rd_states_{two}.db'], union_by_name = {union_by_name});
+----
+Cannot cast an aggregate state to the state of a different aggregate
+
+endloop
+
+endloop
+
+# The states of the same aggregate are combined, also from structs with another order of the fields
+query IIII
+SELECT finalize(combine_aggr(a)), finalize(combine_aggr(m)), finalize(combine_aggr(k)), finalize(combine_aggr(n.v))
+FROM read_duckdb(['{TEST_DIR}/rd_states_first.db', '{TEST_DIR}/rd_states_same.db'], union_by_name = {union_by_name});
+----
+2.2	{'x': 0}	c	2.2
+
+query II
+SELECT id, n
+FROM read_duckdb(['{TEST_DIR}/rd_states_first.db', '{TEST_DIR}/rd_states_same.db'], union_by_name = {union_by_name})
+WHERE a IS NOT NULL AND n.v IS NOT NULL
+ORDER BY id;
+----
+1	{'w': 10, 'v': {'count': 1, 'value': 11}}
+3	{'w': 30, 'v': {'count': 1, 'value': 33}}
+
+endloop

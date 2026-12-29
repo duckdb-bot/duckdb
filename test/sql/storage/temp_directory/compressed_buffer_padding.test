@@ -1,0 +1,45 @@
+# name: test/sql/storage/temp_directory/compressed_buffer_padding.test
+# description: The bytes behind a compressed buffer in a temporary file are zero
+# group: [temp_directory]
+
+# too slow with tiny vectors
+require vector_size 2048
+
+statement ok
+SET temp_directory='{TEST_DIR}/compressed_buffer_padding'
+
+statement ok
+SET threads=1
+
+statement ok
+SET memory_limit='16MB'
+
+statement ok
+CREATE TEMP TABLE big AS SELECT i, i % 7 AS j FROM range(2000000) t(i)
+
+statement ok
+SET memory_limit='4GB'
+
+# files with compressed buffers have the size of one buffer in their name
+# a buffer holds the length of the compressed data in 8 bytes, the compressed data, and the padding
+# the lowest bytes of the length come first, and 4 of them are enough
+query II
+WITH files AS (
+    SELECT hex(content) AS content, size, regexp_extract(filename, 'storage_S(\d+)K', 1)::BIGINT * 1024 AS buffer_size
+    FROM read_blob('{TEST_DIR}/compressed_buffer_padding/*storage_S*K*.tmp')
+), buffers AS (
+    SELECT content[2 * i * buffer_size + 1 : 2 * (i + 1) * buffer_size] AS buffer
+    FROM files, range(size // buffer_size) t(i)
+), lengths AS (
+    SELECT buffer, ('0x' || buffer[7:8] || buffer[5:6] || buffer[3:4] || buffer[1:2])::BIGINT AS compressed_size
+    FROM buffers
+)
+SELECT count(*) > 0, count(*) FILTER (ltrim(buffer[2 * (8 + compressed_size) + 1 :], '0') <> '')
+FROM lengths
+----
+true	0
+
+query III
+SELECT count(*), sum(i), sum(j) FROM big
+----
+2000000	1999999000000	5999995

@@ -619,7 +619,10 @@ TemporaryFileManager::CompressBuffer(TemporaryFileCompressionAdaptivity &compres
 		return {TemporaryBufferSize::DEFAULT, level}; // Use default size if compression ratio is bad
 	}
 
-	return {RoundUpSizeToTemporaryBufferSize(compressed_size), level};
+	const auto buffer_size = RoundUpSizeToTemporaryBufferSize(compressed_size);
+	// the file stores the whole buffer, so clear the bytes behind the compressed data
+	memset(compressed_ptr + compressed_size, 0, TemporaryBufferSizeToSize(buffer_size) - compressed_size);
+	return {buffer_size, level};
 }
 
 bool TemporaryFileManager::HasTemporaryBuffer(block_id_t block_id) {

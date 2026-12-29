@@ -4,6 +4,9 @@
 
 require skip_reload
 
+# the millions of rows take minutes with small vectors
+require vector_size 2048
+
 load {TEST_DIR}/optimistic_write_flush_under_scan.db
 
 # one thread, so the scan and the append share the pipeline

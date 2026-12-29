@@ -127,6 +127,8 @@ public:
 	                                 idx_t row_group_idx_p, const duckdb_parquet::ColumnChunkList &columns) const;
 	void ValidateColumnMetadata(const duckdb_parquet::ColumnChunk &column, int64_t row_group_num_rows,
 	                            bool validate_row_count, const char *file_name = nullptr) const;
+	//! Validates the null count of the statistics of the column chunk that this schema reads its values from
+	void ValidateNullCount(const duckdb_parquet::ColumnChunk &column, const char *file_name = nullptr) const;
 
 public:
 	optional_idx GetChildIndexByName(const string &name) const;
@@ -155,6 +157,8 @@ public:
 	duckdb_parquet::FieldRepetitionType::type repetition_type = duckdb_parquet::FieldRepetitionType::OPTIONAL;
 	//! Whether the column can be recognized as a GEOMETRY type
 	bool allow_geometry = false;
+	//! Whether the column's LogicalType annotation is set but has no member this reader recognizes
+	bool unrecognized_logical_type = false;
 };
 
 } // namespace duckdb

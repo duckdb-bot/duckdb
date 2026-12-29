@@ -1,5 +1,6 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/common/types/hash.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 
@@ -10,13 +11,14 @@ BoundConstantExpression::BoundConstantExpression(Value value_p)
       value(std::move(value_p)) {
 }
 
-void BoundConstantExpression::SetValue(Value value_p) {
-	return_type = value_p.type();
-	value = std::move(value_p);
+BoundConstantExpression::BoundConstantExpression(Value value_p, Identifier alias_p, QueryLocation location)
+    : BoundConstantExpression(std::move(value_p)) {
+	alias = std::move(alias_p);
+	query_location = location;
 }
 
-Value BoundConstantExpression::TakeValue() {
-	return std::move(value);
+unique_ptr<Expression> BoundConstantExpression::WithValue(Value new_value) const {
+	return make_uniq<BoundConstantExpression>(std::move(new_value), alias, query_location);
 }
 
 void BoundConstantExpression::SetReturnType(LogicalType type) {
@@ -29,9 +31,37 @@ string BoundConstantExpression::ToString() const {
 	return value.ToSQLString();
 }
 
+//! Two constants are the same expression if their values have the same representation. VARIANT values compare by
+//! meaning - 1::TINYINT and 1::INTEGER are equal - but as constants they are different: variant_typeof tells them
+//! apart, and they hash differently. Vectors compare a VARIANT as the STRUCT it is stored as. INTERVALs that are
+//! only not distinct after normalization (e.g. INTERVAL 1 MONTH vs INTERVAL 30 DAY) can have different effects in
+//! expressions - DATE '2008-05-17' + INTERVAL 1 MONTH is 2008-06-17, but + INTERVAL 30 DAY is 2008-06-16 - so
+//! they compare by their raw (months, days, micros) fields, not by normalized equality, including when nested inside
+//! STRUCT, LIST, ARRAY, MAP, or UNION values. FLOATs and DOUBLEs compare by their bits, since 0.0 and -0.0 are equal
+//! but functions such as atan2 tell them apart.
 static bool SameRepresentation(const Value &left, const Value &right);
 
-static bool SameChildren(const vector<Value> &left, const vector<Value> &right) {
+//! Whether values of the type can be equal although their representations differ
+static bool HasEqualRepresentations(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::INTERVAL:
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE:
+		return true;
+	default:
+		return false;
+	}
+}
+
+template <class T, class BITS>
+static bool SameBits(const Value &left, const Value &right) {
+	static_assert(sizeof(T) == sizeof(BITS), "SameBits needs an integer of the size of the value");
+	auto left_value = left.GetValueUnsafe<T>();
+	auto right_value = right.GetValueUnsafe<T>();
+	return Load<BITS>(const_data_ptr_cast(&left_value)) == Load<BITS>(const_data_ptr_cast(&right_value));
+}
+
+static bool SameRepresentationChildren(const vector<Value> &left, const vector<Value> &right) {
 	if (left.size() != right.size()) {
 		return false;
 	}
@@ -43,37 +73,39 @@ static bool SameChildren(const vector<Value> &left, const vector<Value> &right) 
 	return true;
 }
 
-//! Two constants are the same expression only if their values have the same representation, not just compare equal
 static bool SameRepresentation(const Value &left, const Value &right) {
+	D_ASSERT(left.type() == right.type());
 	if (left.IsNull() || right.IsNull()) {
-		return left.IsNull() && right.IsNull();
+		return left.IsNull() == right.IsNull();
 	}
-	if (left.type().id() == LogicalTypeId::VARIANT) {
-		// values compare a VARIANT by meaning, vectors compare the STRUCT it is stored as
+	const auto &type = left.type();
+	if (type.id() == LogicalTypeId::INTERVAL) {
+		return left.GetValueUnsafe<interval_t>().SameFields(right.GetValueUnsafe<interval_t>());
+	}
+	if (type.id() == LogicalTypeId::FLOAT) {
+		return SameBits<float, uint32_t>(left, right);
+	}
+	if (type.id() == LogicalTypeId::DOUBLE) {
+		return SameBits<double, uint64_t>(left, right);
+	}
+	if (!type.IsNested()) {
+		return !ValueOperations::DistinctFrom(left, right);
+	}
+	if (!TypeVisitor::Contains(type, HasEqualRepresentations)) {
+		if (!TypeVisitor::Contains(type, LogicalTypeId::VARIANT)) {
+			return !ValueOperations::DistinctFrom(left, right);
+		}
 		Vector left_vector(left, count_t(1));
 		Vector right_vector(right, count_t(1));
 		return VectorOperations::NotDistinctFrom(left_vector, right_vector, nullptr, 1, nullptr, nullptr) == 1;
 	}
-	switch (left.type().InternalType()) {
-	case PhysicalType::INTERVAL:
-		// INTERVAL 1 MONTH and INTERVAL 30 DAY are equal after normalization but add differently
-		return left.GetValueUnsafe<interval_t>().SameFields(right.GetValueUnsafe<interval_t>());
-	case PhysicalType::FLOAT: {
-		auto left_float = left.GetValueUnsafe<float>();
-		auto right_float = right.GetValueUnsafe<float>();
-		return Load<uint32_t>(const_data_ptr_cast(&left_float)) == Load<uint32_t>(const_data_ptr_cast(&right_float));
-	}
-	case PhysicalType::DOUBLE: {
-		auto left_double = left.GetValueUnsafe<double>();
-		auto right_double = right.GetValueUnsafe<double>();
-		return Load<uint64_t>(const_data_ptr_cast(&left_double)) == Load<uint64_t>(const_data_ptr_cast(&right_double));
-	}
-	case PhysicalType::LIST:
-		return SameChildren(ListValue::GetChildren(left), ListValue::GetChildren(right));
-	case PhysicalType::ARRAY:
-		return SameChildren(ArrayValue::GetChildren(left), ArrayValue::GetChildren(right));
+	switch (type.InternalType()) {
 	case PhysicalType::STRUCT:
-		return SameChildren(StructValue::GetChildren(left), StructValue::GetChildren(right));
+		return SameRepresentationChildren(StructValue::GetChildren(left), StructValue::GetChildren(right));
+	case PhysicalType::LIST:
+		return SameRepresentationChildren(ListValue::GetChildren(left), ListValue::GetChildren(right));
+	case PhysicalType::ARRAY:
+		return SameRepresentationChildren(ArrayValue::GetChildren(left), ArrayValue::GetChildren(right));
 	default:
 		return !ValueOperations::DistinctFrom(left, right);
 	}

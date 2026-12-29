@@ -1,7 +1,8 @@
 #include "duckdb/logging/log_type.hpp"
+#include "duckdb/common/base_file_system.hpp"
+#include "duckdb/common/static_string_table.hpp"
 
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/file_opener.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/main/profiler/profiling_utils.hpp"
 #include "duckdb/execution/physical_operator.hpp"
@@ -25,6 +26,7 @@ constexpr LogLevel AdaptiveFilterLogType::LEVEL;
 constexpr LogLevel ParquetPrefetchLogType::LEVEL;
 constexpr LogLevel AsyncTaskScheduleLogType::LEVEL;
 constexpr LogLevel ReadAheadBudgetLogType::LEVEL;
+constexpr LogLevel ExternalFileCacheLogType::LEVEL;
 constexpr LogLevel ProgressVerificationLogType::LEVEL;
 
 //===--------------------------------------------------------------------===//
@@ -62,10 +64,10 @@ LogicalType FileSystemLogType::GetLogType() {
 //===--------------------------------------------------------------------===//
 // HTTPLogType
 //===--------------------------------------------------------------------===//
-static const case_insensitive_set_t &HTTPRequestHeaderAllowList() {
+static StaticStringSet HTTPRequestHeaderAllowList() {
 	//! For extra info, the advise from OpenTelemetry:
 	//! https://opentelemetry.io/docs/specs/semconv/registry/attributes/http/#http-request-header
-	static const case_insensitive_set_t allow_list = {
+	static constexpr const char *const ALLOW_LIST[] = {
 	    // HTTP semantics (https://www.rfc-editor.org/rfc/rfc9110.html).
 	    "accept",              // Accepted media types and parameters.
 	    "accept-charset",      // Accepted character sets.
@@ -133,11 +135,11 @@ static const case_insensitive_set_t &HTTPRequestHeaderAllowList() {
 	    // AWS JSON protocol (https://smithy.io/2.0/aws/protocols/aws-json-1_1-protocol.html), e.g. AWS Glue.
 	    "x-amz-target", // Service and operation name, e.g. AWSGlue.GetTable.
 	};
-	return allow_list;
+	return StaticStringSet(ALLOW_LIST);
 }
 
-static const case_insensitive_set_t &HTTPResponseHeaderAllowList() {
-	static const case_insensitive_set_t allow_list = {
+static StaticStringSet HTTPResponseHeaderAllowList() {
+	static constexpr const char *const ALLOW_LIST[] = {
 	    // HTTP semantics (https://www.rfc-editor.org/rfc/rfc9110.html).
 	    "accept",           // Accepted media types and parameters.
 	    "accept-encoding",  // Accepted content codings.
@@ -186,7 +188,7 @@ static const case_insensitive_set_t &HTTPResponseHeaderAllowList() {
 	    // "x-amz-server-side-encryption-customer-key-md5", // Fingerprints the customer encryption key.
 	    // "x-amz-version-id", // Identifies an object version.
 	};
-	return allow_list;
+	return StaticStringSet(ALLOW_LIST);
 }
 
 HTTPLogType::HTTPLogType() : LogType(NAME, LEVEL, GetLogType()) {
@@ -216,13 +218,18 @@ LogicalType HTTPLogType::GetLogType() {
 	return LogicalType::STRUCT(child_list);
 }
 
-static Value CreateHTTPHeadersValue(const HTTPHeaders &headers, const case_insensitive_set_t &allow_list,
+static Value CreateHTTPHeadersValue(const HTTPHeaders &headers, const StaticStringSet &allow_list,
                                     bool redact_http_logs) {
 	vector<Value> keys;
 	vector<Value> values;
+	case_insensitive_set_t seen;
 	for (const auto &header : headers) {
+		const bool first_occurrence = seen.insert(header.first).second;
+		if (!first_occurrence) {
+			continue;
+		}
 		keys.emplace_back(header.first);
-		const bool allow_value = !redact_http_logs || allow_list.find(header.first) != allow_list.end();
+		const bool allow_value = !redact_http_logs || allow_list.ContainsCaseInsensitive(header.first);
 		values.emplace_back(allow_value ? header.second : HTTPLogType::REDACTED_VALUE);
 	}
 	return Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, keys, values);
@@ -280,22 +287,16 @@ string HTTPLogType::ConstructLogMessage(BaseRequest &request, optional_ptr<HTTPR
 	    {"type", Value(EnumUtil::ToString(request.type))},
 	    {"url", Value(BuildLogURL(request, redact_http_logs))},
 	    {"headers", CreateHTTPHeadersValue(request.headers, HTTPRequestHeaderAllowList(), redact_http_logs)},
-	    {"start_time", request.have_request_timing ? Value::TIMESTAMP(request.request_system_start) : Value()},
-	    {"duration_ms",
-	     request.have_request_timing
-	         ? Value::BIGINT(TimePoint::ElapsedMillis(request.request_monotonic_start, request.request_monotonic_end))
-	         : Value()},
-	    {"duration_us",
-	     request.have_request_timing
-	         ? Value::BIGINT(TimePoint::ElapsedMicros(request.request_monotonic_start, request.request_monotonic_end))
-	         : Value()},
+	    {"start_time", request.metrics.start_time ? Value::TIMESTAMP(*request.metrics.start_time) : Value()},
+	    {"duration_ms", request.metrics.duration_us ? Value::BIGINT(*request.metrics.duration_us / 1000) : Value()},
+	    {"duration_us", request.metrics.duration_us ? Value::BIGINT(*request.metrics.duration_us) : Value()},
 	    {"request_body_length", request.request_body_length ? Value::UBIGINT(request.request_body_length) : Value()}};
 	auto request_value = Value::STRUCT(request_child_list);
 	Value response_value;
 	if (response) {
 		child_list_t<Value> response_child_list = {
 		    {"status", Value(HTTPStatusToLogString(response->status))},
-		    {"reason", Value(response->reason.empty() ? response->GetRequestError() : response->reason)},
+		    {"reason", Value(response->GetDiagnostic())},
 		    {"headers", CreateHTTPHeadersValue(response->headers, HTTPResponseHeaderAllowList(), redact_http_logs)},
 		};
 		response_value = Value::STRUCT(response_child_list);
@@ -585,6 +586,32 @@ string ReadAheadBudgetLogType::ConstructLogMessage(idx_t pending_bytes, idx_t bu
 	    {"pending_bytes", Value::UBIGINT(pending_bytes)},
 	    {"budget_bytes", Value::UBIGINT(budget_bytes)},
 	    {"active_jobs", Value::UBIGINT(active_jobs)},
+	};
+	return Value::STRUCT(std::move(child_list)).ToString();
+}
+
+//===--------------------------------------------------------------------===//
+// ExternalFileCacheLogType
+//===--------------------------------------------------------------------===//
+ExternalFileCacheLogType::ExternalFileCacheLogType() : LogType(NAME, LEVEL, GetLogType()) {
+}
+
+LogicalType ExternalFileCacheLogType::GetLogType() {
+	child_list_t<LogicalType> child_list = {
+	    {"path", LogicalType::VARCHAR},
+	    {"event", LogicalType::VARCHAR},
+	    {"bytes", LogicalType::BIGINT},
+	    {"pos", LogicalType::BIGINT},
+	};
+	return LogicalType::STRUCT(child_list);
+}
+
+string ExternalFileCacheLogType::ConstructLogMessage(const string &path, const char *event, idx_t bytes, idx_t pos) {
+	child_list_t<Value> child_list = {
+	    {"path", Value(path)},
+	    {"event", Value(event)},
+	    {"bytes", Value::BIGINT(NumericCast<int64_t>(bytes))},
+	    {"pos", Value::BIGINT(NumericCast<int64_t>(pos))},
 	};
 	return Value::STRUCT(std::move(child_list)).ToString();
 }

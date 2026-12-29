@@ -1,7 +1,7 @@
 #include "duckdb/optimizer/statistics_propagator.hpp"
 
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/list.hpp"
@@ -19,6 +19,7 @@
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_positional_join.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_unnest.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
@@ -32,8 +33,16 @@ StatisticsPropagator::StatisticsPropagator(Optimizer &optimizer_p, unique_ptr<Lo
 	root->ResolveOperatorTypes();
 }
 
+unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpressionStatistics(
+    unique_ptr<Expression> &expr, column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics) {
+	statistics_map = std::move(column_statistics);
+	return PropagateExpression(expr);
+}
+
 void StatisticsPropagator::ReplaceWithEmptyResult(unique_ptr<LogicalOperator> &node) {
 	node = make_uniq<LogicalEmptyResult>(std::move(node));
+	// A parent may retain this replacement as an already propagated child.
+	node->ResolveOperatorTypesFromChildren();
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateChildren(LogicalOperator &node,
@@ -55,21 +64,25 @@ void StatisticsPropagator::ResetAdditiveStatistics(const vector<ColumnBinding> &
 	}
 }
 
-void StatisticsPropagator::ResetAdditiveVerificationStats(Expression &expr) {
+void StatisticsPropagator::RelaxJoinConditionVerificationStats(Expression &expr) {
 	auto &stats = expr.GetVerificationStats();
 	if (stats) {
 		stats->ResetAdditiveStatistics();
+		// the candidate pairs still hold the NULLs that the comparison rejects
+		stats->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
 	}
-	ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { ResetAdditiveVerificationStats(child); });
+	ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { RelaxJoinConditionVerificationStats(child); });
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOperator &node,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	propagation_path.emplace_back(node_ptr);
+	optional_ptr<LogicalOperator> original_node(node);
 	unique_ptr<NodeStatistics> result;
+	optional_idx input_max_cardinality;
 	switch (node.type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-		result = PropagateStatistics(node.Cast<LogicalAggregate>(), node_ptr);
+		result = PropagateStatistics(node.Cast<LogicalAggregate>(), node_ptr, input_max_cardinality);
 		break;
 	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
 		result = PropagateStatistics(node.Cast<LogicalCopyToFile>(), node_ptr);
@@ -120,19 +133,20 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 		result = PropagateStatistics(node.Cast<LogicalWindow>(), node_ptr);
 		break;
 	case LogicalOperatorType::LOGICAL_UNNEST:
-		result = PropagateChildren(node, node_ptr);
-		// unnest emits its input row once per unnested entry
-		ResetAdditiveStatistics(node.children[0]->GetColumnBindings());
+		result = PropagateStatistics(node.Cast<LogicalUnnest>(), node_ptr);
 		break;
 	default:
 		result = PropagateChildren(node, node_ptr);
 	}
 
-	if (mode == StatisticsPropagationMode::FULL &&
+	// Children have been propagated; only this operator's output types need refreshing.
+	node_ptr->ResolveOperatorTypesFromChildren();
+	// A child that replaced this operator (e.g., below a removed LIMIT) went through Compress in its own call
+	if (original_node == node_ptr && mode == StatisticsPropagationMode::FULL &&
 	    !optimizer.OptimizerDisabled(OptimizerType::COMPRESSED_MATERIALIZATION)) {
 		// compress data based on statistics for materializing operators
 		CompressedMaterialization compressed_materialization(optimizer, *root, propagation_path, statistics_map);
-		compressed_materialization.Compress(node_ptr);
+		compressed_materialization.Compress(node_ptr, input_max_cardinality);
 	}
 
 	propagation_path.pop_back();
@@ -140,7 +154,12 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(unique_ptr<LogicalOperator> &node_ptr) {
-	return PropagateStatistics(*node_ptr, node_ptr);
+	auto result = PropagateStatistics(*node_ptr, node_ptr);
+	if (propagation_path.empty() && Settings::Get<DebugVerifyColumnBindingsSetting>(context)) {
+		// Check our bottom-up invariant before the ordinary plan verifier can repair stale types.
+		node_ptr->VerifyOperatorTypes();
+	}
+	return result;
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalCopyToFile &op,
@@ -174,7 +193,7 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalCopy
 			column_stats[i] = entry->second.get();
 		}
 	}
-	CopyToPropagateStatsInput input {context, *op.bind_data, column_stats};
+	CopyToPropagateStatsInput input {context, op.bind_data, column_stats};
 	op.function.copy_to_propagate_statistics(input);
 	return stats;
 }
@@ -196,6 +215,10 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(Expression 
 		return PropagateExpression(expr.Cast<BoundColumnRefExpression>(), expr_ptr);
 	case ExpressionClass::BOUND_OPERATOR:
 		return PropagateExpression(expr.Cast<BoundOperatorExpression>(), expr_ptr);
+	case ExpressionClass::BOUND_REF:
+		return PropagateExpression(expr.Cast<BoundReferenceExpression>(), expr_ptr);
+	case ExpressionClass::BOUND_LAMBDA:
+		return PropagateExpression(expr.Cast<BoundLambdaExpression>(), expr_ptr);
 	default:
 		break;
 	}

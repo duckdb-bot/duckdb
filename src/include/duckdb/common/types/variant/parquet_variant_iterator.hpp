@@ -15,20 +15,21 @@
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/helper.hpp"
-#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 #include "duckdb/common/types/variant/variant_binary_decoder.hpp"
 
 namespace duckdb {
 
 struct VariantBuilder;
 
-//! A "group" in the Parquet shredded VARIANT layout: STRUCT(value BLOB, [typed_value <T>]).
+//! A "group" in the Parquet shredded VARIANT layout: STRUCT([value BLOB], [typed_value <T>]),
+//! where at least one of the two (optional) children is present.
 //! The recursive view builds the (type-specific) VectorIterators of the group tree once, so each layer
 //! can be navigated by index during the (per-row) single-pass conversion.
 enum class ParquetGroupKind : uint8_t { LEAF, OBJECT, ARRAY };
 
 struct ShreddedGroupView {
-	//! 'value' (the binary-encoded fallback / overlay)
+	//! 'value' (the binary-encoded fallback / overlay) - null when the group omits the column
 	unique_ptr<VectorIterator<string_t>> value;
 
 	//! Whether the group has a 'typed_value' (a shredded representation)
@@ -53,6 +54,9 @@ struct ShreddedGroupView {
 
 	//! Build the view recursively from a group Vector
 	DUCKDB_API void Build(Vector &group);
+
+	//! The binary 'value' at 'row' - nullptr when the column is omitted or the entry is NULL
+	DUCKDB_API optional_ptr<const string_t> GetBinaryValue(idx_t row) const;
 };
 
 class ParquetVariantIterator;
@@ -111,16 +115,28 @@ public:
 		return kind == Kind::MISSING;
 	}
 
-	DUCKDB_API VariantLogicalType GetTypeId() const;
+	//! The logical type of the value (see VariantDefaultType for OBJECT/ARRAY values)
+	DUCKDB_API LogicalType GetType() const;
+	//! The logical type id of the value (SQLNULL for NULL, STRUCT for an OBJECT, LIST for an ARRAY)
+	DUCKDB_API LogicalTypeId GetTypeId() const;
+	//! Returns the payload of a BOOLEAN value
+	DUCKDB_API bool GetBool() const;
 	//! Returns the fixed-width primitive payload (loaded / re-encoded as T)
 	template <class T>
 	T GetData() const;
 	DUCKDB_API string_t GetString() const;
+	//! Parquet VARIANT decimals have at most 38 digits: there is no BIGNUM blob to return
+	DUCKDB_API string_t GetWideDecimal() const;
 	DUCKDB_API VariantDecimalProperties GetDecimalProperties() const;
 	DUCKDB_API ParquetObjectIterator GetObjectChildren(VariantIterationOrder order) const;
 	DUCKDB_API ParquetArrayIterator GetArrayChildren() const;
 
 private:
+	friend struct VariantNodeStorageAccess;
+
+	//! The storage-level type of the value
+	VariantLogicalType GetVariantType() const;
+
 	explicit ParquetVariantNode(Kind kind) : kind(kind) {
 	}
 

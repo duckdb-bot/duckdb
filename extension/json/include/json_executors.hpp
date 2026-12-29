@@ -8,6 +8,9 @@
 
 #pragma once
 
+#include "duckdb/common/vector_operations/binary_executor.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
@@ -103,7 +106,7 @@ public:
 				casted_paths = make_uniq<Vector>(Vector::Ref(args.data[1]));
 			} else {
 				casted_paths = make_uniq<Vector>(LogicalTypeId::VARCHAR);
-				VectorOperations::DefaultCast(args.data[1], *casted_paths, args.size(), true);
+				VectorOperations::Cast(state.GetContext(), args.data[1], *casted_paths, args.size(), true);
 			}
 			BinaryExecutor::Execute<string_t, string_t, T>(
 			    inputs, *casted_paths, result, args.size(), [&](string_t input, string_t path) -> optional<T> {

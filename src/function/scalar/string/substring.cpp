@@ -1,3 +1,7 @@
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector_operations/binary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/exception.hpp"
@@ -334,14 +338,14 @@ unique_ptr<FunctionData> SubstringBind(BindScalarFunctionInput &input) {
 	if (!offset || offset->IsNull()) {
 		return nullptr;
 	}
-	auto offset_value = offset->DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
+	auto offset_value = offset->CastAs(input.GetClientContext(), LogicalType::BIGINT).GetValue<int64_t>();
 	int64_t length_value = NumericLimits<uint32_t>::Maximum();
 	if (input.GetArguments().size() == 3) {
 		auto length = input.TryGetConstant(2);
 		if (!length || length->IsNull()) {
 			return nullptr;
 		}
-		length_value = length->DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
+		length_value = length->CastAs(input.GetClientContext(), LogicalType::BIGINT).GetValue<int64_t>();
 	}
 	if (SubstringInSupportedRange(offset_value, length_value)) {
 		input.GetBoundFunction().SetErrorMode(FunctionErrors::CANNOT_ERROR);

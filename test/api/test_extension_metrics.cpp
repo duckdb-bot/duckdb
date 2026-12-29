@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_input.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -6,6 +7,7 @@
 #include "duckdb/main/profiler/metrics_manager.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/main/settings/profiling.hpp"
 
 using namespace duckdb;
 
@@ -25,7 +27,7 @@ static void SetUpParallelScan(Connection &con, const string &profile_name) {
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers AS SELECT range AS i FROM range(" + to_string(ROW_COUNT) + ")"));
 	REQUIRE_NO_FAIL(con.Query("SET threads = 8"));
 	con.EnableProfiling();
-	ClientConfig::GetConfig(*con.context).profiler_save_location = TestCreatePath(profile_name);
+	Settings::Set<ProfilingOutputSetting>(*con.context, SetScope::SESSION, Value(TestCreatePath(profile_name)));
 }
 
 // The value of the metric `key` in the profile of the last query, or NULL when it is not there.
@@ -177,7 +179,8 @@ TEST_CASE("A metric can be set while the query binds", "[api]") {
 	REQUIRE(!metrics_manager.IsRegisteredMetric("optimizer.window_join_pushdown"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers AS SELECT range AS i FROM range(10)"));
 	con.EnableProfiling();
-	ClientConfig::GetConfig(*con.context).profiler_save_location = TestCreatePath("test_set_metric_output.txt");
+	Settings::Set<ProfilingOutputSetting>(*con.context, SetScope::SESSION,
+	                                      Value(TestCreatePath("test_set_metric_output.txt")));
 
 	REQUIRE_NO_FAIL(con.Query("SELECT max(set_metric_while_binding(i)) FROM numbers"));
 	REQUIRE(tracked_while_binding);

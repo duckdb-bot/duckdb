@@ -3,6 +3,7 @@
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "json_functions.hpp"
 #include "json_scan.hpp"
 #include "json_schema_inference.hpp"
@@ -13,6 +14,8 @@ namespace duckdb {
 //! Bind data of read_single_json_file - the regular JSON scan data plus the single file that is read
 struct ReadSingleJSONFileData : public JSONScanData {
 	OpenFileInfo file;
+	//! The files that were sampled as GeoJSON, in a scan of records that has no column for the key "features"
+	unordered_set<string> geojson_files;
 
 	//! The schema is read from the file during binding
 	bool SupportStatementCache() const override {
@@ -116,7 +119,9 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 		auto &source = file_input.expected_bind_data->Cast<ReadSingleJSONFileData>();
 		result->file = TableFunctionFileBindInput::GetFile(input);
 		result->options.record_type = source.options.record_type;
-		result->options.geojson = source.options.geojson;
+		// the whole scan is read as GeoJSON, or this file is one of those that are read as GeoJSON on their own
+		result->options.geojson = source.options.geojson.value_or(false) ||
+		                          source.geojson_files.find(result->file.path) != source.geojson_files.end();
 		result->options.auto_detect = false;
 		result->options.name_list = *file_input.expected_names;
 		result->options.sql_type_list = *file_input.expected_types;
@@ -251,6 +256,20 @@ static void ReadSingleJSONFileFunction(ClientContext &context, TableFunctionInpu
 	}
 }
 
+//! Whether the scan reads records and none of its keys is "features". Such a scan has no column that could take the
+//! Features of a FeatureCollection that is read as an object
+static bool ReadsRecordsWithoutFeaturesKey(const JSONScanData &json_data) {
+	if (json_data.options.record_type != JSONRecordType::RECORDS) {
+		return false;
+	}
+	for (auto &key : json_data.key_names) {
+		if (json_data.options.case_insensitive_keys ? StringUtil::CIEquals(key, "features") : key == "features") {
+			return false;
+		}
+	}
+	return true;
+}
+
 //! Combine the schemas of several JSON files by merging the structures that were detected for them - this gives the
 //! same schema as running the auto-detection over all of the files at once
 static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &context,
@@ -263,6 +282,7 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	auto &first_file = input.bind_data[0].get().Cast<ReadSingleJSONFileData>();
 	JSONStructureNode merged(first_file.options.case_insensitive_keys);
 	bool any_sample_truncated = false;
+	unordered_set<string> geojson_files;
 	for (auto &bind_data : input.bind_data) {
 		auto &json_data = bind_data.get().Cast<ReadSingleJSONFileData>();
 		if (!json_data.structure) {
@@ -271,6 +291,9 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 		}
 		any_sample_truncated = any_sample_truncated || json_data.sample_truncated;
 		JSONStructure::MergeNodes(merged, *json_data.structure);
+		if (json_data.options.geojson.value_or(false)) {
+			geojson_files.insert(json_data.file.path);
+		}
 	}
 	// the result describes how every file of the scan is read - it is the bind the auto-detection would have
 	// produced if it had run over all of the sampled files at once
@@ -291,6 +314,10 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	// the JSON reader looks columns up by their exact key, so the keys are kept before the column names that are
 	// duplicates for us (e.g. "id" and "Id") are renamed
 	result->key_names = IdentifiersToStrings(names);
+	if (ReadsRecordsWithoutFeaturesKey(*result)) {
+		// only then are the files that were sampled as GeoJSON read as GeoJSON on their own
+		result->geojson_files = std::move(geojson_files);
+	}
 	JSONScan::DeduplicateColumnNames(names);
 	result->options.name_list = names;
 	result->options.sql_type_list = return_types;

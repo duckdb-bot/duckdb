@@ -1198,9 +1198,15 @@ struct GeneratedDomainReplacement {
 				}
 				auto &base_expression =
 				    FindDomainOutput(condition.GetLHS(), domain).IsValid() ? condition.GetRHS() : condition.GetLHS();
-				auto null_check = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL,
-				                                                     LogicalType::BOOLEAN, base_expression.Copy());
-				filters.push_back(std::move(null_check));
+				if (condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+				    NotNullValueCanCompareAsNull(base_expression.GetReturnType())) {
+					// such a value has no equal in the join that is removed, and it is not equal to itself
+					filters.push_back(BoundComparisonExpression::Create(
+					    ExpressionType::COMPARE_EQUAL, base_expression.Copy(), base_expression.Copy()));
+				} else {
+					filters.push_back(make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL,
+					                                                     LogicalType::BOOLEAN, base_expression.Copy()));
+				}
 			}
 			return !domain.has_projection;
 		}
@@ -1557,7 +1563,8 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 				// DISTINCT FROM changes regular inequality semantics when the MARK probe key can be NULL.
 				if (delim_join.join_type == JoinType::MARK &&
 				    original_join_comparison == ExpressionType::COMPARE_NOTEQUAL) {
-					if (!nullability.IsNotNull(*delim_join.children[0], delim_condition.GetLHS())) {
+					if (NotNullValueCanCompareAsNull(delim_condition.GetLHS().GetReturnType()) ||
+					    !nullability.IsNotNull(*delim_join.children[0], delim_condition.GetLHS())) {
 						return false;
 					}
 				}

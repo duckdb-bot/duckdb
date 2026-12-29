@@ -2,6 +2,7 @@
 
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
@@ -232,9 +233,15 @@ bool Deliminator::RemoveJoinWithDelimGet(LogicalComparisonJoin &delim_join, cons
 		// Do NOT add for DISTINCT FROM variants, as they handle NULL correctly
 		if (cond.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM &&
 		    cond.GetComparisonType() != ExpressionType::COMPARE_DISTINCT_FROM) {
-			auto is_not_null_expr = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL,
-			                                                           LogicalType::BOOLEAN, other_side.Copy());
-			filter_expressions.push_back(std::move(is_not_null_expr));
+			if (cond.GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+			    NotNullValueCanCompareAsNull(other_side.GetReturnType())) {
+				// such a value has no equal in the join that is removed, and it is not equal to itself
+				filter_expressions.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+				                                                               other_side.Copy(), other_side.Copy()));
+			} else {
+				filter_expressions.push_back(make_uniq<BoundOperatorExpression>(
+				    ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN, other_side.Copy()));
+			}
 		}
 	}
 
@@ -369,7 +376,8 @@ bool Deliminator::RemoveInequalityJoinWithDelimGet(LogicalComparisonJoin &delim_
 				auto original_join_comparison = join_condition.GetComparisonType(); // Save original for later check
 				if (delim_join.join_type == JoinType::MARK &&
 				    original_join_comparison == ExpressionType::COMPARE_NOTEQUAL) {
-					if (!nullability.IsNotNull(*delim_join.children[0], delim_condition.GetLHS())) {
+					if (NotNullValueCanCompareAsNull(delim_condition.GetLHS().GetReturnType()) ||
+					    !nullability.IsNotNull(*delim_join.children[0], delim_condition.GetLHS())) {
 						return false;
 					}
 				}

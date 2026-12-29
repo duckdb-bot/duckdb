@@ -41,6 +41,39 @@ CREATE TABLE lateral_nested(a STRUCT(x INTEGER, y INTEGER), k INTEGER);
 statement ok
 INSERT INTO lateral_nested VALUES ({'x': 1, 'y': 2}, 1), ({'x': NULL, 'y': 1}, 2), (NULL, 3), ({'x': 5, 'y': 5}, 4);
 
+statement ok
+CREATE TABLE union_outer(id INTEGER, k UNION(n INTEGER), x INTEGER);
+
+statement ok
+INSERT INTO union_outer VALUES
+	(1, union_value(n := NULL::INTEGER), 1), (2, union_value(n := 5), 1), (3, union_value(n := 6), 1), (4, NULL, 1);
+
+statement ok
+CREATE TABLE union_inner(k UNION(n INTEGER), x INTEGER);
+
+statement ok
+INSERT INTO union_inner VALUES
+	(union_value(n := NULL::INTEGER), 1), (union_value(n := NULL::INTEGER), 2), (union_value(n := 5), 1),
+	(union_value(n := 5), 2), (NULL, 2);
+
+statement ok
+CREATE TABLE union_outer_not_null(id INTEGER, k UNION(n INTEGER) NOT NULL, x INTEGER);
+
+statement ok
+INSERT INTO union_outer_not_null SELECT * FROM union_outer WHERE k IS NOT NULL;
+
+statement ok
+CREATE TABLE union_tags_outer(id INTEGER, k UNION(a INTEGER, b INTEGER), x INTEGER);
+
+statement ok
+INSERT INTO union_tags_outer VALUES (1, union_value(a := 5), 1), (2, union_value(b := NULL::INTEGER), 1), (3, NULL, 1);
+
+statement ok
+CREATE TABLE union_tags_inner(k UNION(a INTEGER, b INTEGER), x INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO union_tags_inner VALUES (union_value(b := NULL::INTEGER), 1, 7);
+
 foreach cte_mode true false
 
 statement ok
@@ -264,5 +297,116 @@ SELECT k, b FROM lateral_nested, LATERAL (SELECT lateral_nested.a) t2(b) WHERE b
 1	{'x': 1, 'y': 2}
 2	{'x': NULL, 'y': 1}
 4	{'x': 5, 'y': 5}
+
+# A UNION whose member is NULL is not NULL, yet it is equal to nothing, so it finds no partner.
+query IT
+SELECT id, EXISTS (SELECT 1 FROM union_inner i WHERE o.k = i.k AND o.x <> i.x) FROM union_outer o ORDER BY id;
+----
+1	false
+2	true
+3	false
+4	false
+
+query I
+SELECT id FROM union_outer o
+WHERE EXISTS (SELECT 1 FROM union_inner i WHERE o.k = i.k AND o.x <> i.x)
+ORDER BY id;
+----
+2
+
+query I
+SELECT id FROM union_outer o
+WHERE NOT EXISTS (SELECT 1 FROM union_inner i WHERE o.k = i.k AND o.x <> i.x)
+ORDER BY id;
+----
+1
+3
+4
+
+query IT
+SELECT id, EXISTS (SELECT 1 FROM union_inner i WHERE o.k = i.k AND o.x IS DISTINCT FROM i.x)
+FROM union_outer o ORDER BY id;
+----
+1	false
+2	true
+3	false
+4	false
+
+query IT
+SELECT id, EXISTS (SELECT 1 FROM union_inner i WHERE o.k = i.k) FROM union_outer o ORDER BY id;
+----
+1	false
+2	true
+3	false
+4	false
+
+query IT
+SELECT id, o.x = ANY (SELECT i.x - 1 FROM union_inner i WHERE o.k = i.k) FROM union_outer o ORDER BY id;
+----
+1	false
+2	true
+3	false
+4	false
+
+# The join is still removed, and the rows that can be equal to a key are those that are equal to themselves.
+query II
+EXPLAIN SELECT id, EXISTS (SELECT 1 FROM union_inner i WHERE o.k = i.k AND o.x <> i.x) FROM union_outer o;
+----
+logical_opt	<REGEX>:.*Join Type: MARK.*k IS NOT DISTINCT FROM k.*k = k.*
+
+query II
+EXPLAIN SELECT id, EXISTS (SELECT 1 FROM union_inner i WHERE o.k = i.k AND o.x <> i.x) FROM union_outer o;
+----
+logical_opt	<!REGEX>:.*Join Type: INNER.*
+
+# Such a value is not unequal to a value under its own tag either, also in a column that cannot be NULL.
+query IT
+SELECT id, EXISTS (SELECT 1 FROM union_inner i WHERE o.x = i.x AND o.k <> i.k)
+FROM union_outer_not_null o ORDER BY id;
+----
+1	false
+2	false
+3	true
+
+query I
+SELECT id FROM union_outer_not_null o
+WHERE NOT EXISTS (SELECT 1 FROM union_inner i WHERE o.x = i.x AND o.k <> i.k)
+ORDER BY id;
+----
+1
+2
+
+# Null-safe equality still finds it.
+query IT
+SELECT id, EXISTS (SELECT 1 FROM union_inner i WHERE o.k IS NOT DISTINCT FROM i.k AND o.x <> i.x)
+FROM union_outer o ORDER BY id;
+----
+1	true
+2	true
+3	false
+4	true
+
+# It is unequal to a value under another tag, so the row stays where the join that is removed compared with <>.
+query II
+SELECT id, (SELECT i.v FROM union_tags_inner i WHERE o.x = i.x AND o.k <> i.k) FROM union_tags_outer o ORDER BY id;
+----
+1	7
+2	NULL
+3	NULL
+
+query IT
+SELECT id, EXISTS (SELECT 1 FROM union_tags_inner i WHERE o.x = i.x AND o.k <> i.k)
+FROM union_tags_outer o ORDER BY id;
+----
+1	true
+2	false
+3	false
+
+query I
+SELECT id FROM union_tags_outer o
+WHERE EXISTS (SELECT 1 FROM union_tags_inner i WHERE o.x = i.x AND o.k <> i.k)
+ORDER BY id;
+----
+1
 
 endloop

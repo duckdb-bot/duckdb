@@ -473,9 +473,11 @@ public:
 	vector<column_t> non_equality_predicate_columns;
 	//! Data column layout
 	shared_ptr<TupleDataLayout> layout_ptr;
-	//! Matches the equal condition rows during the build phase of the hash join to prevent
-	//! duplicates in a list because of hash-collisions
+	//! Matches the keys of probe rows against the build rows of a list with the equality conditions of the join
 	RowMatcher row_matcher_build;
+	//! Matches the keys of two build rows when a row is inserted. A key that the conditions never match, such as a
+	//! UNION with a NULL member, matches itself here, so that the rows with that key share one list
+	RowMatcher row_matcher_insert;
 	//! Efficiently matches the non-equi rows during the probing phase, only there if non_equality_predicates is not
 	//! empty
 	unique_ptr<RowMatcher> row_matcher_probe;

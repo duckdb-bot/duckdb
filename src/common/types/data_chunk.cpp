@@ -13,6 +13,7 @@
 #include "duckdb/common/types/sel_cache.hpp"
 #include "duckdb/common/types/vector_cache.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/enums/debug_verification_mode.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/execution_context.hpp"
@@ -341,10 +342,8 @@ void DataChunk::Serialize(Serializer &serializer, bool compressed_serialization)
 	serializer.WriteList(102, "columns", column_count, [&](Serializer::List &list, idx_t i) {
 		list.WriteObject([&](Serializer &object) {
 			// Reference the vector to avoid potentially mutating it during serialization
-			Vector serialized_vector(data[i].GetType());
-			if (data[i].GetBufferRef()) {
-				serialized_vector.Reference(data[i]);
-			}
+			auto serialized_vector =
+			    data[i].GetBufferRef() ? Vector::Ref(data[i]) : Vector(data[i].GetType(), idx_t(0));
 			serialized_vector.Serialize(object, compressed_serialization);
 		});
 	});

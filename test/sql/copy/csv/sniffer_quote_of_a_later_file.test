@@ -2,6 +2,8 @@
 # description: A file of a multi file read gets a quote of its own when the first file has none
 # group: [csv]
 
+# sample_size = 1 reads the first chunk of 2048 lines with every vector size
+
 # the lines are written as they are
 statement ok
 CREATE MACRO csv_lines(lines) AS TABLE
@@ -158,18 +160,6 @@ FROM read_csv('{TEST_DIR}/later_quote_many_*.csv', maximum_sample_files = 10);
 ----
 24	1	0
 
-# the last line that the check of a later file reads
-
-statement ok
-COPY (SELECT CASE WHEN i = 2047 THEN '"x y",15' ELSE 'abk,16' END AS line FROM range(2060) t(i) ORDER BY i)
-TO '{TEST_DIR}/later_quote_line_2048.csv' (HEADER false, QUOTE '', ESCAPE '');
-
-query II
-SELECT column0, column1
-FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_line_2048.csv']) WHERE column1 = 15;
-----
-x y	15
-
 # with a header in every file
 
 statement ok
@@ -222,7 +212,7 @@ x y	4
 # a compressed file that is read in several buffers
 
 statement ok
-COPY (SELECT CASE WHEN i = 10 THEN '"x y",4' ELSE 'abe,3' END AS line FROM range(5000) t(i) ORDER BY i)
+COPY (SELECT CASE WHEN i = 1 THEN '"x y",4' ELSE 'abe,3' END AS line FROM range(5000) t(i) ORDER BY i)
 TO '{TEST_DIR}/later_quote_buffers.csv.gz' (HEADER false, QUOTE '', ESCAPE '');
 
 query III
@@ -353,7 +343,7 @@ TO '{TEST_DIR}/later_quote_both.csv' (HEADER false, QUOTE '', ESCAPE '');
 query II
 SELECT column0, column1
 FROM read_csv(['{TEST_DIR}/later_quote_scan_apostrophe.csv', '{TEST_DIR}/later_quote_both.csv'],
-              maximum_sample_files = 1, sample_size = 2048)
+              maximum_sample_files = 1, sample_size = 1)
 WHERE column1 IN (35, 37, 38) ORDER BY column1;
 ----
 q r	35
@@ -506,27 +496,27 @@ COPY (SELECT CASE i WHEN 0 THEN '"x y",44' WHEN 2048 THEN '"say \"hi\"",46' ELSE
 TO '{TEST_DIR}/later_quote_late_escape.csv' (HEADER false, QUOTE '', ESCAPE '');
 
 statement error
-SELECT count(*) FROM read_csv('{TEST_DIR}/later_quote_late_escape.csv', sample_size = 2048);
+SELECT count(*) FROM read_csv('{TEST_DIR}/later_quote_late_escape.csv', sample_size = 1);
 ----
 Value with unterminated quote found
 
 statement error
 SELECT count(*)
 FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_late_escape.csv'],
-              maximum_sample_files = 1, sample_size = 2048);
+              maximum_sample_files = 1, sample_size = 1);
 ----
 Value with unterminated quote found
 
 query II
 SELECT count(*), count(*) FILTER (column1 = 46)
-FROM read_csv('{TEST_DIR}/later_quote_late_escape.csv', sample_size = 2048, ignore_errors = true);
+FROM read_csv('{TEST_DIR}/later_quote_late_escape.csv', sample_size = 1, ignore_errors = true);
 ----
 2048	0
 
 query II
 SELECT count(*), count(*) FILTER (column1 = 46)
 FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_late_escape.csv'],
-              maximum_sample_files = 1, sample_size = 2048, ignore_errors = true);
+              maximum_sample_files = 1, sample_size = 1, ignore_errors = true);
 ----
 2050	0
 
@@ -629,14 +619,14 @@ TO '{TEST_DIR}/later_quote_open_quote.csv' (HEADER false, QUOTE '', ESCAPE '');
 
 query II
 SELECT count(*), max(column1)
-FROM read_csv('{TEST_DIR}/later_quote_open_quote.csv', sample_size = 2048, ignore_errors = true);
+FROM read_csv('{TEST_DIR}/later_quote_open_quote.csv', sample_size = 1, ignore_errors = true);
 ----
 2048	2047
 
 query II
 SELECT count(*), max(column1)
 FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_open_quote.csv'],
-              maximum_sample_files = 1, sample_size = 2048, ignore_errors = true);
+              maximum_sample_files = 1, sample_size = 1, ignore_errors = true);
 ----
 2050	2047
 
@@ -648,7 +638,7 @@ foreach unterminated_quote value null_at_line_end
 query III
 SELECT count(*), max(column1), count(*) FILTER (column0 IN ('"x y"', '"abz'))
 FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_open_quote.csv'],
-              maximum_sample_files = 1, sample_size = 2048, unterminated_quote = '{unterminated_quote}');
+              maximum_sample_files = 1, sample_size = 1, unterminated_quote = '{unterminated_quote}');
 ----
 2062	2059	2
 
@@ -789,3 +779,17 @@ ORDER BY ALL;
 true	JSON
 
 mode unskip
+
+# the last line that the check of a later file reads
+
+require vector_size 2048
+
+statement ok
+COPY (SELECT CASE WHEN i = 2047 THEN '"x y",15' ELSE 'abk,16' END AS line FROM range(2060) t(i) ORDER BY i)
+TO '{TEST_DIR}/later_quote_line_2048.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1
+FROM read_csv(['{TEST_DIR}/later_quote_plain.csv', '{TEST_DIR}/later_quote_line_2048.csv']) WHERE column1 = 15;
+----
+x y	15

@@ -515,8 +515,9 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 		vector<yyjson_val *> property_values(count);
 		for (idx_t i = 0; i < count; i++) {
 			auto &val = features[i];
+			// a value that is neither an object nor null is an error, also when no column reads the Feature itself
 			property_values[i] =
-			    val && unsafe_yyjson_is_obj(val) ? JSONGeometry::GetProperties(val, case_insensitive_keys) : nullptr;
+			    val && unsafe_yyjson_is_obj(val) ? JSONGeometry::GetProperties(val, case_insensitive_keys) : val;
 		}
 		success = JSONTransform::TransformObject(property_values.data(), alc, count, property_names, property_vectors,
 		                                         transform_options, property_indices, false);

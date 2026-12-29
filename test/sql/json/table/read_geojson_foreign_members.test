@@ -381,6 +381,39 @@ NULL	GEOMETRYCOLLECTION (POINT (7 8))
 1	POINT (1 2)
 NULL	POINT (3 4)
 
+# A value behind the sample that is neither an object nor null is an error, also when only properties are read
+foreach member ,"id":1 ,"title":"outside"
+
+statement ok
+COPY (
+	SELECT unnest([
+		'{"type":"Feature","geometry":null,"properties":{"name":"alpha"}{member}}',
+		'null',
+		'5',
+		'{"type":"Feature","geometry":null,"properties":{"name":"gamma"}}'
+	])
+) TO '{TEMP_DIR}/number_between.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT name
+FROM read_json('{TEMP_DIR}/number_between.geojsonl', columns = {name: 'VARCHAR'},
+               format = 'newline_delimited', sample_size = 1);
+----
+in line 3: Expected OBJECT, but got UBIGINT: 5
+
+query T
+SELECT name
+FROM read_json('{TEMP_DIR}/number_between.geojsonl', columns = {name: 'VARCHAR'},
+               format = 'newline_delimited', sample_size = 1, ignore_errors = true)
+ORDER BY name;
+----
+alpha
+gamma
+NULL
+NULL
+
+endloop
+
 # Objects whose geometry is no GeoJSON geometry are no Features, so their own members are read
 statement ok
 COPY (

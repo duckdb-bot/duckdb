@@ -34,6 +34,10 @@ SELECT a_1 FROM in_list_table('ignored');
 ----
 42
 
+# above the threshold a single name still conflicts with the parameter
+statement ok
+SET pivot_filter_threshold=100;
+
 # as for an entry that is a single name or a tuple of names
 statement ok
 CREATE MACRO single_name(a) AS (SELECT * FROM t5 PIVOT (sum(v) FOR k IN (a)));

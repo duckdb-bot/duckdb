@@ -1,0 +1,154 @@
+# name: test/sql/upsert/upsert_name_resolution.test
+# description: Names in ON CONFLICT DO UPDATE resolve as in UPDATE, and a column without a table is the one of the target
+# group: [upsert]
+
+statement ok
+CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER, l INTEGER[][], s STRUCT(a INTEGER, b STRUCT(c INTEGER)), v VARCHAR, ts TIMESTAMPTZ);
+
+statement ok
+INSERT INTO t VALUES (1, 100, [[1, 2], [3]], {'a': 5, 'b': {'c': 6}}, 'old', TIMESTAMPTZ '2000-01-01 00:00:00+00');
+
+# a lambda function inside of a lambda
+query I
+INSERT INTO t(id, n, l) VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x: list_transform(x, lambda y: y + n + EXCLUDED.n))
+RETURNING l;
+----
+[[310, 320], [330]]
+
+query I
+INSERT INTO t(id, n, l) VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x: [e + n FOR e IN x IF e > 10])
+RETURNING l;
+----
+[[120], [130]]
+
+query I
+INSERT INTO t(id, n, l) VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET v = 'inner condition'
+WHERE list_transform(l, lambda x: list_transform(x, lambda y: y + n)) = [[220], [230]]
+RETURNING v;
+----
+inner condition
+
+# a parameter hides the column with its name only in its lambda
+query II
+INSERT INTO t(id, n, l) VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x: list_transform(x, lambda n: n + 1)) || [[n]]
+RETURNING n, l;
+----
+100	[[11, 21], [31], [100]]
+
+# a column as the whole body of a lambda
+query I
+INSERT INTO t(id, n, l) VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x: list_transform(x, lambda y: n))
+RETURNING l;
+----
+[[100, 100], [100]]
+
+query I
+INSERT INTO t(id, n) VALUES (1, 200)
+ON CONFLICT (id) DO UPDATE SET v = list_transform([1], lambda x: n)::VARCHAR
+WHERE list_transform([1], lambda x: n) = [100]
+RETURNING v;
+----
+[100]
+
+# keywords that stand for a value
+query I
+INSERT INTO t(id, n) VALUES (1, 200)
+ON CONFLICT (id) DO UPDATE SET v = concat(current_schema, list_transform([1], lambda x: current_schema)[1]) WHERE ts < current_timestamp
+RETURNING v = concat(current_schema, current_schema);
+----
+true
+
+# whole rows
+query I
+INSERT INTO t(id, n) VALUES (1, 200) ON CONFLICT (id) DO UPDATE SET v = (excluded).n + (t).n RETURNING v;
+----
+300
+
+query I
+INSERT INTO t AS a (id, n) VALUES (1, 200) ON CONFLICT (id) DO UPDATE SET v = (excluded).n + (a).n + 1 RETURNING v;
+----
+301
+
+# fields of a struct
+query I
+INSERT INTO t(id, n, s) VALUES (1, 200, {'a': 50, 'b': {'c': 60}})
+ON CONFLICT (id) DO UPDATE SET v = concat(s.a, ' ', s.b.c, ' ', EXCLUDED.s.a, ' ', list_transform([1], lambda x: x + s.a)::VARCHAR)
+WHERE s.a = 5
+RETURNING v;
+----
+5 6 50 [6]
+
+statement ok
+PREPARE field AS INSERT INTO t(id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET v = s.b.c + $2 RETURNING v;
+
+query I
+EXECUTE field(1, 1000);
+----
+1006
+
+# the table keeps its own columns when a lambda parameter has its name
+query I
+INSERT INTO t(id, n) VALUES (1, 200)
+ON CONFLICT (id) DO UPDATE SET v = list_transform([7], lambda t: t + n)::VARCHAR
+RETURNING v;
+----
+[107]
+
+# columns with the names of a keyword, of EXCLUDED and of the table
+statement ok
+CREATE TABLE named(id INTEGER PRIMARY KEY, "current_schema" INTEGER, excluded INTEGER, named INTEGER);
+
+statement ok
+INSERT INTO named VALUES (1, 5, 6, 7);
+
+query IIII
+INSERT INTO named VALUES (1, 50, 60, 70)
+ON CONFLICT (id) DO UPDATE SET current_schema = current_schema + 1, excluded = excluded + 2, named = named + 3
+RETURNING *;
+----
+1	6	8	10
+
+# a conflict key is the one of the table, also when the new key is another value
+statement ok
+CREATE TABLE keys(k VARCHAR COLLATE NOCASE PRIMARY KEY, g VARCHAR AS (k || '!'), v VARCHAR);
+
+statement ok
+INSERT INTO keys VALUES ('abc', 'old');
+
+query II
+INSERT INTO keys VALUES ('ABC', 'new')
+ON CONFLICT (k) DO UPDATE SET v = concat(k, EXCLUDED.k, g, list_transform([1], lambda x: k)::VARCHAR) WHERE k::VARCHAR = 'abc'
+RETURNING k, v;
+----
+abc	abcABCabc![abc]
+
+query I
+INSERT INTO keys VALUES ('ABC', 'new') ON CONFLICT DO UPDATE SET v = (rowid IS NOT NULL)::VARCHAR RETURNING v;
+----
+true
+
+# errors
+statement error
+INSERT INTO t(id) VALUES (1) ON CONFLICT (id) DO UPDATE SET n = missing;
+----
+Referenced column "missing" not found in FROM clause
+
+statement error
+INSERT INTO t(id) VALUES (1) ON CONFLICT (id) DO UPDATE SET n = 1 WHERE list_transform([1], lambda x: missing) = [1];
+----
+Referenced column "missing" not found in FROM clause
+
+statement error
+INSERT INTO t(id) VALUES (1) ON CONFLICT (id) DO UPDATE SET n = 1 + (SELECT 1);
+----
+DO UPDATE SET clause cannot contain a subquery
+
+statement error
+INSERT INTO t(id) VALUES (1) ON CONFLICT (id) DO UPDATE SET n = 1 WHERE list_transform([1], lambda x: x + (SELECT 1)) = [1];
+----
+DO UPDATE SET clause cannot contain a subquery

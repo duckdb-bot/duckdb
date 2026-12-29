@@ -151,6 +151,19 @@ SELECT x, list_transform([1], x -> x) FROM tbl_qualified;
 ----
 42	[1]
 
+statement ok
+CREATE TABLE tbl_upsert(id INTEGER PRIMARY KEY, x INTEGER, l INTEGER[][]);
+
+statement ok
+INSERT INTO tbl_upsert VALUES (1, 10, []);
+
+query I
+INSERT INTO tbl_upsert VALUES (1, 20, [[1, 2]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, y -> list_transform(y, z -> x + z)) || list_transform([[7]], x -> x)
+RETURNING l;
+----
+[[11, 12], [7]]
+
 statement error
 SELECT list_transform([1,2,3], sqrt(xxx.z) -> xxx.z + 1) AS l ;
 ----

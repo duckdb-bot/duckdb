@@ -10,6 +10,7 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
@@ -186,6 +187,8 @@ struct CTEBindState {
 	QueryNode &cte_def;
 	const vector<Identifier> &aliases;
 	idx_t active_binder_count;
+	//! The tables whose triggers are being expanded at the definition of the CTE
+	reference_set_t<TableCatalogEntry> trigger_expanded_tables;
 	shared_ptr<Binder> query_binder;
 	BoundStatement query;
 	vector<Identifier> names;

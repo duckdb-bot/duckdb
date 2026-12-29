@@ -382,6 +382,10 @@ void Binder::RestoreScopes(const vector<reference<ExpressionBinder>> &scopes) {
 	}
 }
 
+reference_set_t<TableCatalogEntry> &Binder::GetTriggerExpandedTables() {
+	return global_binder_state->trigger_expanded_tables;
+}
+
 void Binder::AddUsingBindingSet(unique_ptr<UsingColumnSet> set) {
 	global_binder_state->using_column_sets.push_back(std::move(set));
 }

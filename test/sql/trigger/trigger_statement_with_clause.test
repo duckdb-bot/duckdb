@@ -1,0 +1,284 @@
+# name: test/sql/trigger/trigger_statement_with_clause.test
+# description: The WITH clause of a statement that fires triggers is bound once, at the level of the statement
+# group: [trigger]
+
+require noforcestorage
+
+statement ok
+CREATE TABLE batches (id INTEGER);
+
+statement ok
+CREATE TABLE orders (id INTEGER);
+
+statement ok
+CREATE TABLE audit (event VARCHAR, id INTEGER);
+
+statement ok
+CREATE TRIGGER trg_before BEFORE INSERT ON orders FOR EACH STATEMENT
+    INSERT INTO audit VALUES ('before', NULL);
+
+statement ok
+CREATE TRIGGER trg_insert AFTER INSERT ON orders REFERENCING NEW TABLE AS new_orders FOR EACH STATEMENT
+    INSERT INTO audit SELECT 'insert', id FROM new_orders;
+
+statement ok
+CREATE TRIGGER trg_update AFTER UPDATE ON orders REFERENCING NEW TABLE AS new_orders FOR EACH STATEMENT
+    INSERT INTO audit SELECT 'update', id FROM new_orders;
+
+statement ok
+CREATE TRIGGER trg_delete AFTER DELETE ON orders REFERENCING OLD TABLE AS old_orders FOR EACH STATEMENT
+    INSERT INTO audit SELECT 'delete', id FROM old_orders;
+
+# the statement reads the rows of the CTE
+statement ok
+WITH b AS (INSERT INTO batches VALUES (1), (2) RETURNING id) INSERT INTO orders SELECT id FROM b;
+
+query I rowsort
+WITH b AS (INSERT INTO batches VALUES (3) RETURNING id)
+INSERT INTO orders SELECT id FROM b UNION ALL SELECT id + 1 FROM b RETURNING id * 10;
+----
+30
+40
+
+statement ok
+WITH b AS (DELETE FROM batches WHERE id = 1 RETURNING id) UPDATE orders SET id = orders.id + 100 FROM b WHERE orders.id = b.id;
+
+statement ok
+WITH b AS (UPDATE batches SET id = 4 WHERE id = 3 RETURNING id) DELETE FROM orders USING b WHERE orders.id = b.id;
+
+# the CTE runs without a reference as well
+statement ok
+WITH b AS (INSERT INTO batches VALUES (5)) INSERT INTO orders VALUES (5);
+
+query I
+SELECT id FROM batches ORDER BY id;
+----
+2
+4
+5
+
+query I
+SELECT id FROM orders ORDER BY id;
+----
+2
+3
+5
+101
+
+query TI
+SELECT event, id FROM audit ORDER BY ALL;
+----
+before	NULL
+before	NULL
+before	NULL
+delete	4
+insert	1
+insert	2
+insert	3
+insert	4
+insert	5
+update	101
+
+# a CTE that modifies the same table fires the triggers too
+statement ok
+TRUNCATE audit;
+
+query I
+WITH b AS (INSERT INTO orders VALUES (10) RETURNING id), o AS (INSERT INTO orders SELECT id + 1 FROM b RETURNING id)
+SELECT id FROM o;
+----
+11
+
+statement ok
+WITH b AS (INSERT INTO orders VALUES (20) RETURNING id) INSERT INTO orders SELECT id + 1 FROM b;
+
+query TI
+SELECT event, id FROM audit ORDER BY ALL;
+----
+before	NULL
+before	NULL
+before	NULL
+before	NULL
+insert	10
+insert	11
+insert	20
+insert	21
+
+# with ON CONFLICT
+statement ok
+CREATE TABLE unique_orders (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TRIGGER trg_unique AFTER INSERT ON unique_orders REFERENCING NEW TABLE AS new_orders FOR EACH STATEMENT
+    INSERT INTO audit SELECT 'unique', id FROM new_orders;
+
+statement ok
+INSERT INTO unique_orders VALUES (1);
+
+query I
+WITH b AS (INSERT INTO batches VALUES (1), (2) RETURNING id)
+INSERT INTO unique_orders SELECT id FROM b ON CONFLICT DO NOTHING RETURNING id;
+----
+2
+
+query I
+SELECT id FROM audit WHERE event = 'unique' ORDER BY id;
+----
+1
+2
+
+# a CTE with the name of the table that it reads
+statement ok
+CREATE TABLE incoming AS FROM (VALUES (31), (32)) t(id);
+
+query I rowsort
+WITH incoming AS (SELECT id + 100 AS id FROM incoming) INSERT INTO orders SELECT id FROM incoming RETURNING id;
+----
+131
+132
+
+query I rowsort
+WITH incoming AS (SELECT id + 100 AS id FROM incoming) UPDATE orders SET id = orders.id + 1000 FROM incoming WHERE orders.id = incoming.id RETURNING orders.id;
+----
+1131
+1132
+
+query I rowsort
+WITH incoming AS (SELECT id + 1100 AS id FROM incoming) DELETE FROM orders WHERE id IN (SELECT id FROM incoming) RETURNING id;
+----
+1131
+1132
+
+# BEFORE triggers run before the WITH clause of the statement
+statement ok
+CREATE TABLE stock (id INTEGER);
+
+statement ok
+INSERT INTO stock VALUES (1);
+
+statement ok
+CREATE TABLE sales (id INTEGER);
+
+statement ok
+CREATE TRIGGER trg_first BEFORE INSERT ON sales FOR EACH STATEMENT UPDATE stock SET id = id + 1;
+
+statement ok
+CREATE TRIGGER trg_second BEFORE INSERT ON sales FOR EACH STATEMENT UPDATE stock SET id = id * 10;
+
+query I
+WITH s AS MATERIALIZED (SELECT id FROM stock) INSERT INTO sales SELECT id FROM s RETURNING id;
+----
+20
+
+query I
+WITH s AS (UPDATE stock SET id = id + 5 RETURNING id) INSERT INTO sales SELECT id FROM s RETURNING id;
+----
+215
+
+# a statement with BEFORE triggers returns the rows of its RETURNING clause, others return a count
+statement ok
+PREPARE returns_count AS WITH s AS (SELECT id FROM stock) INSERT INTO sales SELECT id FROM s;
+
+statement ok
+PREPARE returns_rows AS WITH s AS (SELECT id FROM stock) INSERT INTO sales SELECT id FROM s RETURNING id;
+
+query TI
+SELECT name, coalesce(result_types, []) = ['BIGINT'] FROM duckdb_prepared_statements() WHERE name LIKE 'returns%' ORDER BY name;
+----
+returns_count	true
+returns_rows	false
+
+query I
+EXECUTE returns_rows;
+----
+2160
+
+# the bodies of BEFORE triggers do not see the macros of the WITH clause
+statement ok
+CREATE TRIGGER trg_third BEFORE INSERT ON sales FOR EACH STATEMENT UPDATE stock SET id = abs(id);
+
+query I
+WITH MACRO abs(x) AS -1 INSERT INTO sales SELECT id FROM stock RETURNING id;
+----
+21610
+
+# tables whose BEFORE triggers fire each other, such triggers can only be created at the same time
+statement ok
+CREATE TABLE ping (id INTEGER);
+
+statement ok
+CREATE TABLE pong (id INTEGER);
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+CREATE TRIGGER trg_ping BEFORE INSERT ON ping FOR EACH STATEMENT INSERT INTO pong VALUES (10);
+
+statement ok con1
+CREATE TRIGGER trg_ping_again BEFORE INSERT ON ping FOR EACH STATEMENT INSERT INTO pong VALUES (30);
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+CREATE TRIGGER trg_pong BEFORE INSERT ON pong FOR EACH STATEMENT INSERT INTO ping VALUES (20);
+
+statement ok con1
+COMMIT;
+
+statement ok con2
+COMMIT;
+
+statement ok
+INSERT INTO ping VALUES (1);
+
+query TI
+SELECT 'ping', id FROM ping UNION ALL SELECT 'pong', id FROM pong ORDER BY ALL;
+----
+ping	1
+ping	20
+ping	20
+pong	10
+pong	30
+
+# FOR EACH ROW triggers
+statement ok
+CREATE TABLE items (id INTEGER);
+
+statement ok
+CREATE TRIGGER trg_row AFTER INSERT ON items FOR EACH ROW INSERT INTO audit SELECT 'row', NEW.id;
+
+statement ok
+TRUNCATE audit;
+
+statement ok
+WITH b AS (INSERT INTO batches VALUES (6), (7) RETURNING id) INSERT INTO items SELECT id FROM b;
+
+statement ok
+WITH incoming AS (SELECT id + 100 AS id FROM incoming) INSERT INTO items SELECT id FROM incoming;
+
+query TI
+SELECT event, id FROM audit ORDER BY ALL;
+----
+row	6
+row	7
+row	131
+row	132
+
+statement error
+WITH b AS (INSERT INTO items VALUES (8) RETURNING id) INSERT INTO items SELECT id FROM b;
+----
+RETURNING is not yet supported on tables with FOR EACH ROW triggers
+
+# COPY
+statement ok
+TRUNCATE audit;
+
+statement ok
+WITH c AS (COPY (SELECT 1) TO '{TEST_DIR}/trigger_statement_with_clause.csv') INSERT INTO orders VALUES (40);
+
+query I
+SELECT id FROM audit WHERE event = 'insert';
+----
+40

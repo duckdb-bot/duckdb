@@ -87,6 +87,70 @@ ORDER BY name;
 alpha	outside
 beta	NULL
 
+# A property has the name of a column only when its key matches it, so another letter case leaves it to the member
+statement ok
+COPY (
+	SELECT '{"type":"Feature","geometry":null,"properties":{"Name":"inside"},"name":"outside"}'
+) TO '{TEMP_DIR}/property_letter_case.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query T
+SELECT name FROM read_json('{TEMP_DIR}/property_letter_case.geojsonl', columns = {name: 'VARCHAR'});
+----
+outside
+
+query T
+SELECT "Name" FROM read_json('{TEMP_DIR}/property_letter_case.geojsonl', columns = {"Name": 'VARCHAR'});
+----
+inside
+
+query T
+SELECT name
+FROM read_json('{TEMP_DIR}/property_letter_case.geojsonl', columns = {name: 'VARCHAR'}, case_insensitive_keys = true);
+----
+inside
+
+# The members of the Feature are found the same way, so with exact keys these objects are read as they are
+statement ok
+COPY (
+	SELECT unnest([
+		'{"type":"Feature","geometry":null,"Properties":{"name":"inside"},"name":"outside","Type":"Town"}',
+		'{"type":"Feature","geometry":null,"Properties":{"name":"within"},"name":"without","Type":"City"}'
+	])
+) TO '{TEMP_DIR}/member_letter_case.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT name, "Type"
+FROM read_json('{TEMP_DIR}/member_letter_case.geojsonl', columns = {name: 'VARCHAR', "Type": 'VARCHAR'})
+ORDER BY name;
+----
+outside	Town
+without	City
+
+query T
+SELECT name
+FROM read_json('{TEMP_DIR}/member_letter_case.geojsonl', columns = {name: 'VARCHAR'}, case_insensitive_keys = true)
+ORDER BY name;
+----
+inside
+within
+
+statement ok
+COPY (
+	SELECT '{"Type":"Feature","geometry":null,"properties":{"name":"inside"},"name":"outside"}'
+) TO '{TEMP_DIR}/type_letter_case.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT name, "Type"
+FROM read_json('{TEMP_DIR}/type_letter_case.geojsonl', columns = {name: 'VARCHAR', "Type": 'VARCHAR'});
+----
+outside	Feature
+
+query T
+SELECT name
+FROM read_json('{TEMP_DIR}/type_letter_case.geojsonl', columns = {name: 'VARCHAR'}, case_insensitive_keys = true);
+----
+inside
+
 # A column named "properties" reads all of them, and "type" reads a property and never the type of the Feature
 query ITT
 SELECT id, properties, type

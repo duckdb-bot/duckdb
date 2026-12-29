@@ -467,12 +467,12 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 	vector<Vector *> feature_vectors, property_vectors;
 	vector<ColumnIndex> feature_indices, property_indices;
 	optional_idx geometry_column;
+	const auto case_insensitive_keys = transform_options.key_match == JSONKeyMatch::CASE_INSENSITIVE;
 	for (idx_t i = 0; i < gstate.feature_columns.size(); i++) {
 		const auto &feature_column = gstate.feature_columns[i];
 		const auto from_properties = feature_column.from_properties;
-		if (!from_properties && (transform_options.key_match == JSONKeyMatch::CASE_INSENSITIVE
-		                             ? StringUtil::CIEquals(feature_column.key, "geometry")
-		                             : feature_column.key == "geometry")) {
+		if (!from_properties && (case_insensitive_keys ? StringUtil::CIEquals(feature_column.key, "geometry")
+		                                               : feature_column.key == "geometry")) {
 			geometry_column = feature_names.size();
 		}
 		(from_properties ? property_names : feature_names).push_back(feature_column.key);
@@ -515,7 +515,8 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 		vector<yyjson_val *> property_values(count);
 		for (idx_t i = 0; i < count; i++) {
 			auto &val = features[i];
-			property_values[i] = val && unsafe_yyjson_is_obj(val) ? yyjson_obj_get(val, "properties") : nullptr;
+			property_values[i] =
+			    val && unsafe_yyjson_is_obj(val) ? JSONGeometry::GetProperties(val, case_insensitive_keys) : nullptr;
 		}
 		success = JSONTransform::TransformObject(property_values.data(), alc, count, property_names, property_vectors,
 		                                         transform_options, property_indices, false);

@@ -26,6 +26,8 @@ struct JSONGeometry {
 	//! Whether val looks like a GeoJSON geometry fragment. Strict: "type" must be a string holding one of
 	//! the seven GeoJSON geometry names, with a matching "coordinates" (or "geometries") array.
 	static bool IsGeoJSONGeometry(yyjson_val *val);
+	//! The "properties" member of a Feature, found the way the scan matches every other key
+	static yyjson_val *GetProperties(yyjson_val *feature, bool case_insensitive_keys);
 };
 
 } // namespace duckdb

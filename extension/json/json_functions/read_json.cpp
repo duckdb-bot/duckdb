@@ -43,9 +43,9 @@ static inline LogicalType RemoveDuplicateStructKeys(const LogicalType &type, con
 
 //! The properties of a Feature can have the members of a geometry and are then sampled as one, which has no
 //! members. Given columns are bound by the names of the properties, so those are kept with that geometry
-static void KeepGeoJSONPropertyNames(yyjson_val *feature, JSONStructureNode &node) {
+static void KeepGeoJSONPropertyNames(yyjson_val *feature, JSONStructureNode &node, const bool case_insensitive_keys) {
 	const auto member = "properties";
-	const auto properties = yyjson_obj_get(feature, member);
+	const auto properties = JSONGeometry::GetProperties(feature, case_insensitive_keys);
 	if (!JSONGeometry::IsGeoJSONGeometry(properties) || JSONGeometry::IsGeoJSONGeometry(feature)) {
 		return;
 	}
@@ -136,7 +136,7 @@ public:
 				if (val) {
 					JSONStructure::ExtractStructure(val, node, true, geojson);
 					if (geojson && !options.name_list.empty()) {
-						KeepGeoJSONPropertyNames(val, node);
+						KeepGeoJSONPropertyNames(val, node, options.case_insensitive_keys);
 					}
 				}
 			}
@@ -261,6 +261,17 @@ static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_erro
 	}
 }
 
+//! The sampled values under a key, which is found the way the scan matches keys
+static optional_ptr<const JSONStructureNode> FindSampledKey(const JSONStructureNode &node, const string &key) {
+	for (const auto &description : node.descriptions) {
+		const auto entry = description.key_map.find(JSONKey {key.c_str(), key.size()});
+		if (entry != description.key_map.end()) {
+			return description.children[entry->second];
+		}
+	}
+	return nullptr;
+}
+
 //! Whether every sampled value of an object member is null or of one of these kinds
 static bool MemberHasType(const JSONStructureNode &member, const vector<LogicalTypeId> &types) {
 	for (const auto &description : member.descriptions) {
@@ -278,28 +289,17 @@ static bool MemberHasType(const JSONStructureNode &member, const vector<LogicalT
 //! the properties an object. An object with the members of a geometry is sampled as one, also when it is the
 //! properties of a Feature, which then keep their names (KeepGeoJSONPropertyNames).
 static bool HasGeoJSONFeatures(const JSONStructureNode &node) {
-	bool has_type = false;
-	bool has_geometry = false;
-	bool has_properties = false;
 	for (const auto &description : node.descriptions) {
-		if (description.type == LogicalTypeId::GEOMETRY) {
-			continue;
-		}
-		if (description.type != LogicalTypeId::STRUCT) {
+		if (description.type != LogicalTypeId::GEOMETRY && description.type != LogicalTypeId::STRUCT) {
 			return false;
 		}
-		for (const auto &member : description.children) {
-			const Identifier name(*member.key);
-			if (name == "type") {
-				has_type = member.descriptions.size() == 1 && member.descriptions[0].type == LogicalTypeId::VARCHAR;
-			} else if (name == "geometry") {
-				has_geometry = MemberHasType(member, {LogicalTypeId::GEOMETRY});
-			} else if (name == "properties") {
-				has_properties = MemberHasType(member, {LogicalTypeId::STRUCT, LogicalTypeId::GEOMETRY});
-			}
-		}
 	}
-	return has_type && has_geometry && has_properties;
+	const auto type = FindSampledKey(node, "type");
+	const auto geometry = FindSampledKey(node, "geometry");
+	const auto properties = FindSampledKey(node, "properties");
+	return type && type->descriptions.size() == 1 && type->descriptions[0].type == LogicalTypeId::VARCHAR && geometry &&
+	       MemberHasType(*geometry, {LogicalTypeId::GEOMETRY}) && properties &&
+	       MemberHasType(*properties, {LogicalTypeId::STRUCT, LogicalTypeId::GEOMETRY});
 }
 
 //! COPY ... FROM takes its columns from the target table, so their names decide what is read from the Feature
@@ -309,37 +309,16 @@ static bool HasGeoJSONFeatures(const JSONStructureNode &node) {
 //! A member that GeoJSON does not define is bound to the Feature only when no property has its name. That holds
 //! for "properties" as well, so that this column reads all of them. The "type" of a Feature is never a column.
 static void BindGeoJSONFeatureColumns(const JSONStructureNode &node, const vector<Identifier> &names,
-                                      vector<JSONFeatureColumn> &feature_columns) {
-	case_insensitive_set_t feature_members;
-	case_insensitive_set_t property_names;
-	for (const auto &description : node.descriptions) {
-		if (description.type != LogicalTypeId::STRUCT) {
-			continue;
-		}
-		for (const auto &member : description.children) {
-			const Identifier name(*member.key);
-			if (name == "type") {
-				continue;
-			}
-			feature_members.insert(*member.key);
-			if (name != "properties") {
-				continue;
-			}
-			for (const auto &properties : member.descriptions) {
-				if (properties.type != LogicalTypeId::STRUCT && properties.type != LogicalTypeId::GEOMETRY) {
-					continue;
-				}
-				for (const auto &property : properties.children) {
-					property_names.insert(*property.key);
-				}
-			}
-		}
-	}
+                                      const bool case_insensitive_keys, vector<JSONFeatureColumn> &feature_columns) {
+	const auto properties = FindSampledKey(node, "properties");
 	for (const auto &name : names) {
 		const auto &key = name.GetIdentifierName();
-		auto from_properties = feature_members.find(key) == feature_members.end();
-		if (!from_properties && name != "geometry" && name != "id" && name != "bbox") {
-			from_properties = property_names.find(key) != property_names.end();
+		const auto is_member = [&](const char *member) {
+			return case_insensitive_keys ? name == member : key == member;
+		};
+		auto from_properties = is_member("type") || !FindSampledKey(node, key);
+		if (!from_properties && !is_member("geometry") && !is_member("id") && !is_member("bbox")) {
+			from_properties = properties && FindSampledKey(*properties, key);
 		}
 		feature_columns.push_back(JSONFeatureColumn {from_properties, key});
 	}
@@ -422,7 +401,7 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 			UnnestGeoJSONFeature(type, options.ignore_errors, return_types, names, feature_columns);
 		} else {
 			// COPY - we already have names/types, but we still need to know where each of them is read from
-			BindGeoJSONFeatureColumns(node, names, feature_columns);
+			BindGeoJSONFeatureColumns(node, names, options.case_insensitive_keys, feature_columns);
 		}
 		return;
 	}

@@ -328,6 +328,13 @@ void ListColumnData::Skip(ColumnScanState &state, idx_t count) {
 	// skip inside the validity segment
 	validity->Skip(state.child_states[0], count);
 
+	// the last vector can hold fewer rows, and another transaction may append the rows past them right now
+	const auto max_entry = GetMaxEntry();
+	if (state.offset_in_column >= max_entry) {
+		return;
+	}
+	count = MinValue<idx_t>(count, max_entry - state.offset_in_column);
+
 	// we need to read the list entries/offsets to figure out how much to skip
 	// note that we only need to read the first and last entry
 	// however, let's just read all "count" entries for now

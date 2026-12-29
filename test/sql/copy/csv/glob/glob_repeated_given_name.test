@@ -1,0 +1,54 @@
+# name: test/sql/copy/csv/glob/glob_repeated_given_name.test
+# description: A given name that a later file has once more is the first column with that name
+# group: [glob]
+
+statement ok
+COPY (SELECT unnest(['a;c', '1;10', '2;20']) AS line) TO '{TEST_DIR}/repeated_name_main.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['a;b;c', '3;x;30', '4;y;40']) AS line) TO '{TEST_DIR}/repeated_name_later.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['a,b,c', 'x,3,30', 'y,4,40']) AS line) TO '{TEST_DIR}/repeated_name_other_type.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+# the given name replaces the name a, so the later file has two columns b
+query II
+SELECT b, c FROM read_csv(['{TEST_DIR}/repeated_name_main.csv', '{TEST_DIR}/repeated_name_later.csv'], names = ['b'], maximum_sample_files = 1, header = true) ORDER BY ALL;
+----
+1	10
+2	20
+3	30
+4	40
+
+query II
+SELECT b, c FROM read_csv(['{TEST_DIR}/repeated_name_main.csv', '{TEST_DIR}/repeated_name_later.csv'], names = ['b'], maximum_sample_files = 1, header = true, filename = true) ORDER BY ALL;
+----
+1	10
+2	20
+3	30
+4	40
+
+# the type of the first one is checked
+statement error
+SELECT b, c FROM read_csv(['{TEST_DIR}/repeated_name_main.csv', '{TEST_DIR}/repeated_name_other_type.csv'], names = ['b'], maximum_sample_files = 1, header = true);
+----
+Column with name: "b" is expected to have type: BIGINT But has type: VARCHAR
+
+# the later file keeps its own date format
+statement ok
+COPY (SELECT unnest(['a;c', '01/31/2020;10', '02/28/2020;20']) AS line) TO '{TEST_DIR}/repeated_name_dates_main.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['a;b;c', '03/04/2020;x;30', '30/04/2020;y;40']) AS line) TO '{TEST_DIR}/repeated_name_dates_later.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+foreach option maximum_sample_files=1 filename=true
+
+query II
+SELECT b, c FROM read_csv(['{TEST_DIR}/repeated_name_dates_main.csv', '{TEST_DIR}/repeated_name_dates_later.csv'], names = ['b'], header = true, {option}) ORDER BY ALL;
+----
+2020-01-31	10
+2020-02-28	20
+2020-04-03	30
+2020-04-30	40
+
+endloop

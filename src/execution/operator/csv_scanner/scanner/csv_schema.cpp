@@ -164,9 +164,13 @@ bool CSVSchema::SchemasMatch(string &error_message, SnifferResult &sniffer_resul
 
 	for (idx_t i = 0; i < sniffer_result.names.size(); i++) {
 		// Populate our little schema
-		current_schema[sniffer_result.names[i].GetIdentifierName()] = {sniffer_result.return_types[i], i};
-		if (!is_minimal_sniffer) {
-			current_schema_any_case.emplace(sniffer_result.names[i], TypeIdxPair(sniffer_result.return_types[i], i));
+		const TypeIdxPair column(sniffer_result.return_types[i], i);
+		if (is_minimal_sniffer) {
+			current_schema[sniffer_result.names[i].GetIdentifierName()] = column;
+		} else {
+			// of several columns with the same name, the first one is read
+			current_schema.emplace(sniffer_result.names[i].GetIdentifierName(), column);
+			current_schema_any_case.emplace(sniffer_result.names[i], column);
 		}
 	}
 	if (is_minimal_sniffer) {

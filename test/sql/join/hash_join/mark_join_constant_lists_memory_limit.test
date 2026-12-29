@@ -7,6 +7,9 @@ require vector_size 2048
 
 require skip_reload
 
+# forced async sinks let all four builds hold their memory at once, as with many threads
+require-env-not FORCE_ASYNC_SINK_SOURCE
+
 load {TEST_DIR}/mark_join_constant_lists_memory_limit.db
 
 statement ok

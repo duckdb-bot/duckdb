@@ -56,6 +56,7 @@ benchmark/micro/aggregate/max_double.benchmark
 benchmark/micro/pushdown/view_filter_below_delim_join.benchmark
 benchmark/micro/string/lpad.benchmark
 benchmark/micro/table_function/lateral_generate_series.benchmark
+benchmark/micro/table_function/glob_many_directories.benchmark
 benchmark/micro/insert/bulk_insert_commit_batch.benchmark
 benchmark/micro/insert/bulk_insert_commit_parallel.benchmark
 benchmark/micro/insert/bulk_insert_commit_in_memory.benchmark
@@ -86,4 +87,4 @@ benchmark/micro/map/set_variable_map_constant.benchmark
 benchmark/micro/lambdas/list_transform_substring_capture.benchmark
 benchmark/micro/lambdas/list_transform_subscript_capture.benchmark
 benchmark/micro/storage/metadata_reuse_checkpoint.benchmark
-benchmark/micro/table_function/glob_many_directories.benchmark
+InMemoryCoreFunctionStartup

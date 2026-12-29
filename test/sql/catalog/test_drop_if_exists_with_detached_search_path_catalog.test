@@ -1,0 +1,127 @@
+# name: test/sql/catalog/test_drop_if_exists_with_detached_search_path_catalog.test
+# description: DROP and ALTER with IF EXISTS find their entry when the search path has a database that is no longer attached
+# group: [catalog]
+
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+ATTACH ':memory:' AS db3;
+
+# the entries are in the default database db1, or in db3 behind the detached database db2
+foreach db db1 db3
+
+statement ok
+ATTACH ':memory:' AS db2;
+
+statement ok
+USE db1;
+
+statement ok
+CREATE TABLE {db}.main.t AS SELECT 2 AS i;
+
+statement ok
+CREATE TABLE {db}.main.t2 AS SELECT 2 AS i;
+
+statement ok
+CREATE INDEX ix ON {db}.main.t2 (i);
+
+statement ok
+CREATE VIEW {db}.main.v AS SELECT 1 AS a;
+
+statement ok
+CREATE SEQUENCE {db}.main.sq;
+
+statement ok
+CREATE TYPE {db}.main.ty AS ENUM ('a');
+
+statement ok
+CREATE MACRO {db}.main.mc(x) AS x + 1;
+
+statement ok
+CREATE MACRO {db}.main.tm() AS TABLE SELECT 1 AS a;
+
+statement ok
+CREATE TEMP TABLE tt AS SELECT 2 AS i;
+
+statement ok
+SET search_path = 'db1,db2,db3';
+
+statement ok
+DETACH db2;
+
+# an added key gets its index, also in a transaction that wrote before
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO {db}.main.t2 VALUES (3);
+
+statement ok
+ALTER TABLE IF EXISTS t ADD PRIMARY KEY (i);
+
+statement ok
+COMMIT;
+
+statement error
+INSERT INTO {db}.main.t VALUES (2);
+----
+violates primary key constraint
+
+statement ok
+ALTER TABLE IF EXISTS t ADD COLUMN j INTEGER DEFAULT 5;
+
+statement ok
+ALTER TABLE IF EXISTS tt ADD COLUMN k INTEGER DEFAULT 6;
+
+statement ok
+ALTER VIEW IF EXISTS v RENAME TO v2;
+
+statement ok
+DROP INDEX IF EXISTS ix;
+
+query IIIII
+SELECT t.i, j, k, a, (SELECT count(*) FROM duckdb_indexes() WHERE index_name = 'ix')
+FROM {db}.main.t, temp.main.tt, {db}.main.v2;
+----
+2	5	6	1	0
+
+statement ok
+DROP TABLE IF EXISTS t;
+
+statement ok
+DROP TABLE IF EXISTS tt;
+
+statement ok
+DROP TABLE IF EXISTS main.t2;
+
+statement ok
+DROP VIEW IF EXISTS v2;
+
+statement ok
+DROP SEQUENCE IF EXISTS sq;
+
+statement ok
+DROP TYPE IF EXISTS ty;
+
+statement ok
+DROP MACRO IF EXISTS mc;
+
+statement ok
+DROP MACRO TABLE IF EXISTS tm;
+
+# nothing is left
+statement ok
+USE db1;
+
+query IIIIII
+SELECT (SELECT count(*) FROM duckdb_tables()),
+       (SELECT count(*) FROM duckdb_indexes()),
+       (SELECT count(*) FROM duckdb_views() WHERE NOT internal),
+       (SELECT count(*) FROM duckdb_sequences()),
+       (SELECT count(*) FROM duckdb_types() WHERE NOT internal),
+       (SELECT count(*) FROM duckdb_functions() WHERE NOT internal);
+----
+0	0	0	0	0	0
+
+endloop

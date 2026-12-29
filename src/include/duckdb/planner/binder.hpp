@@ -240,7 +240,8 @@ struct GlobalBinderState {
 	//! table order, under which the captured OLD image is exposed via SQL aliases. Only populated for capture
 	//! requests presented through a CTE; a consumer that reads the OLD image directly leaves it absent.
 	reference_map_t<QueryNode, vector<Identifier>> trigger_old_capture_cte_names;
-	//! Query nodes owned by the catalog (e.g. trigger bodies) that do not see the macros of the enclosing WITH clauses
+	//! Query nodes owned by the catalog (e.g. trigger bodies) that do not see the macros and CTEs of the enclosing
+	//! WITH clauses
 	reference_set_t<QueryNode> scoped_macro_barriers;
 	//! Set during CREATE TRIGGER body validation to detect self-recursive writes
 	optional_ptr<TableCatalogEntry> trigger_creation_table;
@@ -400,7 +401,7 @@ public:
 	bool HasVisibleScopedMacros();
 	//! Let a binder without a parent see the macros visible to the given binder
 	void InheritScopedMacros(Binder &scope);
-	//! Hide the macros of enclosing WITH clauses from this binder, e.g. when it binds SQL owned by the catalog
+	//! Hide the macros and CTEs of enclosing WITH clauses from this binder, e.g. when it binds SQL owned by the catalog
 	void HideEnclosingScopedMacros();
 	//! Mark the calls of an expression inlined from the catalog, so that they and the macros they expand to do not see
 	//! the macros of WITH clauses
@@ -552,7 +553,7 @@ private:
 	vector<unique_ptr<MacroCatalogEntry>> scoped_macros;
 	//! The binder whose visible scoped macros a binder without a parent sees
 	optional_ptr<Binder> scoped_macro_scope;
-	//! Whether the macros of the WITH clauses enclosing this binder are hidden from it
+	//! Whether the macros and CTEs of the WITH clauses enclosing this binder are hidden from it
 	bool hide_enclosing_scoped_macros = false;
 	//! How many calls owned by the catalog this binder is binding, no WITH clause macro is visible while non-zero
 	idx_t catalog_owned_binding_depth = 0;

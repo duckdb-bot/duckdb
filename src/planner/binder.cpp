@@ -204,10 +204,11 @@ BoundStatement Binder::Bind(TableRef &ref) {
 optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 	reference<Binder> current_binder(*this);
 	optional_ptr<CTEBinding> result;
+	bool only_trigger_generated = false;
 	while (true) {
 		auto &current = current_binder.get();
 		auto entry = current.bind_context.GetCTEBinding(name);
-		if (entry) {
+		if (entry && (!only_trigger_generated || entry->IsTriggerGenerated())) {
 			// we only directly return the CTE if it can be referenced
 			// if it cannot be referenced (circular reference) we keep going up the stack
 			// to look for a CTE that can be referenced
@@ -218,6 +219,10 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 		}
 		if (!current.parent || current.binder_type != BinderType::REGULAR_BINDER) {
 			break;
+		}
+		if (current.hide_enclosing_scoped_macros) {
+			// a trigger body still reads its transition tables from the CTE of the changed rows
+			only_trigger_generated = true;
 		}
 		current_binder = *current.parent;
 	}

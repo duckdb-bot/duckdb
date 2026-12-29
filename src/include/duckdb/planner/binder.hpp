@@ -564,6 +564,8 @@ private:
 	unique_ptr<SQLStatement> remote_statement;
 	//! Unnamed subquery index
 	idx_t unnamed_subquery_index = 1;
+	//! Index of the table macros without an alias
+	idx_t unnamed_query_index = 1;
 	//! The number of innermost enclosing scopes that are lateral scopes of the FROM clause being bound
 	idx_t from_clause_lateral_scopes = 0;
 	//! Binder depth

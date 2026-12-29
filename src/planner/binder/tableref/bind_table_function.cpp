@@ -496,9 +496,9 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 		}
 
 		auto bind_index = query.plan->GetRootIndex();
-		// string alias;
+		// PIVOT and UNPIVOT bind their source twice, both binds have to give it the same name
 		string alias =
-		    (ref.alias.empty() ? "unnamed_query" + to_string(bind_index.index) : ref.alias.GetIdentifierName());
+		    (ref.alias.empty() ? "unnamed_query" + to_string(unnamed_query_index++) : ref.alias.GetIdentifierName());
 
 		// remember ref here is TableFunctionRef and NOT base class
 		bind_context.AddSubquery(bind_index, Identifier(alias), ref, query);

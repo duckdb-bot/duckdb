@@ -139,32 +139,41 @@ void ReplacePivotAggregateExpression(ClientContext &context, unique_ptr<ParsedEx
 	TemplatedHandlePivotAggregate<ReplacePivotAggregateOperator>(context, expr, replacement_expr);
 }
 
+//! Reference a column of the pivot source by its table, as a bare name can also be the parameter of a macro
+static unique_ptr<ParsedExpression> ReferencePivotSourceColumn(Binder &source_binder, const Identifier &column_name) {
+	auto result = make_uniq<ColumnRefExpression>(column_name);
+	auto &source = source_binder.bind_context;
+	if (source.GetUsingBinding(column_name)) {
+		// the bare name of a USING column is found before a parameter
+		return std::move(result);
+	}
+	auto binding = source.GetMatchingBinding(column_name, *result);
+	if (binding) {
+		result = make_uniq<ColumnRefExpression>(column_name, binding->GetBindingAlias());
+	}
+	return std::move(result);
+}
+
 static unique_ptr<SelectNode> ConstructInitialGrouping(PivotRef &ref, vector<unique_ptr<ParsedExpression>> all_columns,
                                                        const identifier_set_t &handled_columns) {
 	auto subquery = make_uniq<SelectNode>();
 	subquery->from_table = std::move(ref.source);
-	if (ref.groups.empty()) {
-		// if rows are not specified any columns that are not pivoted/aggregated on are added to the GROUP BY clause
-		for (auto &entry : all_columns) {
+	for (auto &entry : all_columns) {
+		if (ref.groups.empty()) {
+			// if rows are not specified any columns that are pivoted/aggregated on are left out of the GROUP BY clause
 			auto column_entry = Binder::GetResolvedColumnExpression(*entry);
 			if (!column_entry) {
 				throw InternalException("Unexpected child of pivot source - not a ColumnRef");
 			}
 			auto &columnref = column_entry->Cast<ColumnRefExpression>();
-			if (handled_columns.find(columnref.GetColumnName()) == handled_columns.end()) {
-				// not handled - add to grouping set
-				subquery->groups.group_expressions.push_back(
-				    ConstantExpression::Integer(NumericCast<int64_t>(subquery->select_list.size() + 1)));
-				subquery->select_list.push_back(make_uniq<ColumnRefExpression>(columnref.GetColumnName()));
+			if (handled_columns.find(columnref.GetColumnName()) != handled_columns.end()) {
+				continue;
 			}
 		}
-	} else {
-		// if rows are specified only the columns mentioned in rows are added as groups
-		for (auto &row : ref.groups) {
-			subquery->groups.group_expressions.push_back(
-			    ConstantExpression::Integer(NumericCast<int64_t>(subquery->select_list.size() + 1)));
-			subquery->select_list.push_back(make_uniq<ColumnRefExpression>(row));
-		}
+		// group by the column itself, as another column or a macro parameter can have its name
+		subquery->groups.group_expressions.push_back(
+		    ConstantExpression::Integer(NumericCast<int64_t>(subquery->select_list.size() + 1)));
+		subquery->select_list.push_back(std::move(entry));
 	}
 	return subquery;
 }
@@ -238,9 +247,7 @@ static unique_ptr<SelectNode> PivotInitialAggregate(ClientContext &context, Pivo
 	idx_t group_count = 0;
 	for (auto &expr : subquery_stage1->select_list) {
 		bind_state.group_names.push_back(expr->GetName());
-		if (!expr->HasAlias()) {
-			expr->SetAlias(Identifier("__internal_pivot_group" + std::to_string(++group_count)));
-		}
+		expr->SetAlias(Identifier("__internal_pivot_group" + std::to_string(++group_count)));
 		bind_state.internal_group_names.emplace_back(expr->GetAlias());
 	}
 	// group by all of the pivot values
@@ -375,9 +382,10 @@ static unique_ptr<SelectNode> PivotListAggregate(PivotBindState &bind_state, Piv
 	return subquery_stage2;
 }
 
-void ReplacePivotColumnRef(ParsedExpression &root_expr, const Identifier &name) {
-	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(
-	    root_expr, [&](ColumnRefExpression &colref) { colref.ColumnNamesMutable()[0] = name; });
+void ReplacePivotColumnRef(ParsedExpression &root_expr, const Identifier &table_name, const Identifier &name) {
+	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(root_expr, [&](ColumnRefExpression &colref) {
+		colref.ColumnNamesMutable() = {table_name, name};
+	});
 }
 
 static unique_ptr<SelectNode> PivotFinalOperator(PivotBindState &bind_state, PivotRef &ref,
@@ -394,10 +402,8 @@ static unique_ptr<SelectNode> PivotFinalOperator(PivotBindState &bind_state, Piv
 	bound_pivot->bound_group_names = std::move(bind_state.group_names);
 	bound_pivot->bound_aggregate_names = std::move(bind_state.aggregate_names);
 	bound_pivot->source = std::move(subquery_ref);
+	bound_pivot->alias = "__internal_pivot";
 
-	for (auto &group_name : bound_pivot->bound_group_names) {
-		final_pivot_operator->select_list.push_back(make_uniq<ColumnRefExpression>(group_name));
-	}
 	// gather aggregate names - these are deduplicated together with the group names, as they are all output columns
 	vector<Identifier> aggregate_names = bound_pivot->bound_group_names;
 	const auto group_count = aggregate_names.size();
@@ -410,6 +416,10 @@ static unique_ptr<SelectNode> PivotFinalOperator(PivotBindState &bind_state, Piv
 		}
 	}
 	QueryResult::DeduplicateColumns(aggregate_names);
+	for (idx_t group_idx = 0; group_idx < group_count; group_idx++) {
+		final_pivot_operator->select_list.push_back(
+		    make_uniq<ColumnRefExpression>(aggregate_names[group_idx], bound_pivot->alias));
+	}
 	aggregate_names.erase(aggregate_names.begin(), aggregate_names.begin() + NumericCast<int64_t>(group_count));
 
 	idx_t aggr_name_idx = 0;
@@ -418,7 +428,7 @@ static unique_ptr<SelectNode> PivotFinalOperator(PivotBindState &bind_state, Piv
 			auto aggr = ref.aggregates[aggr_idx]->Copy();
 			auto &pivot_aggr_name = aggregate_names[aggr_name_idx++];
 			// replace column ref with name
-			ReplacePivotColumnRef(*aggr, pivot_aggr_name);
+			ReplacePivotColumnRef(*aggr, bound_pivot->alias, pivot_aggr_name);
 			aggr->SetAlias(pivot_aggr_name);
 
 			final_pivot_operator->select_list.push_back(std::move(aggr));
@@ -791,6 +801,9 @@ struct UnpivotEntry {
 
 void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry,
                                    vector<UnpivotEntry> &unpivot_entries) {
+	// an entry of strings names columns and never the parameters of a macro
+	const bool names_are_strings = !entry.expr || entry.expr->IsScalar();
+
 	// Try to bind the entry expression as values - but only when it is composed purely of column
 	// references and constants (a column list). Entries that contain other expressions are
 	// unpivoted as expressions instead of being folded into column names.
@@ -813,8 +826,12 @@ void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry
 		UnpivotEntry unpivot_entry;
 		unpivot_entry.alias = entry.alias;
 		for (auto &val : entry.values) {
-			auto column_name = val.ToString();
-			unpivot_entry.expressions.push_back(make_uniq<ColumnRefExpression>(Identifier(column_name)));
+			Identifier column_name(val.ToString());
+			if (names_are_strings) {
+				unpivot_entry.expressions.push_back(ReferencePivotSourceColumn(child_binder, column_name));
+			} else {
+				unpivot_entry.expressions.push_back(make_uniq<ColumnRefExpression>(std::move(column_name)));
+			}
 		}
 		unpivot_entries.push_back(std::move(unpivot_entry));
 		return;
@@ -1000,7 +1017,8 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 	auto sub_select = make_uniq<SelectStatement>();
 	sub_select->node = std::move(select_node);
 	auto subquery = make_uniq<SubqueryRef>(std::move(sub_select));
-	subquery->alias = "unpivot";
+	const Identifier subquery_alias("unpivot");
+	subquery->alias = subquery_alias;
 
 	result_node->from_table = std::move(subquery);
 
@@ -1010,11 +1028,11 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 
 	// construct the final UNNEST calls which generate the final unpivot result
 	for (idx_t i = 0; i < column_count; i++) {
-		auto select_col = make_uniq<ColumnRefExpression>(std::move(select_names[i]));
+		auto select_col = make_uniq<ColumnRefExpression>(std::move(select_names[i]), subquery_alias);
 		result_node->select_list.push_back(std::move(select_col));
 	}
 
-	auto unpivot_name_list = make_uniq<ColumnRefExpression>(std::move(select_names[column_count]));
+	auto unpivot_name_list = make_uniq<ColumnRefExpression>(std::move(select_names[column_count]), subquery_alias);
 	vector<unique_ptr<ParsedExpression>> unnest_name_children;
 	unnest_name_children.push_back(std::move(unpivot_name_list));
 	auto unnest_name_expr = make_uniq<FunctionExpression>("unnest", std::move(unnest_name_children));
@@ -1029,7 +1047,7 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 	for (idx_t i = 0; i < unnest_count; i++) {
 		auto unpivot_internal_name = std::move(select_names[column_count + 1 + i]);
 
-		auto unpivot_list_ref = make_uniq<ColumnRefExpression>(std::move(unpivot_internal_name));
+		auto unpivot_list_ref = make_uniq<ColumnRefExpression>(std::move(unpivot_internal_name), subquery_alias);
 		vector<unique_ptr<ParsedExpression>> unnest_val_children;
 		unnest_val_children.push_back(std::move(unpivot_list_ref));
 		auto unnest_val_expr = make_uniq<FunctionExpression>("unnest", std::move(unnest_val_children));
@@ -1049,9 +1067,10 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 
 	// if we are running with EXCLUDE NULLS we need to add an IS NOT NULL filter on the unnested columns,
 	// and then restore the final column names in an outer projection
+	const Identifier unnested_alias("unpivot_unnested");
 	auto filtered_node = make_uniq<SelectNode>();
 	for (auto &passthrough_name : passthrough_names) {
-		filtered_node->select_list.push_back(make_uniq<ColumnRefExpression>(passthrough_name));
+		filtered_node->select_list.push_back(make_uniq<ColumnRefExpression>(passthrough_name, unnested_alias));
 	}
 	auto name_ref = make_uniq<ColumnRefExpression>(internal_name_alias);
 	name_ref->SetAlias(unpivot.unpivot_names[0]);
@@ -1073,7 +1092,7 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 	auto inner_select = make_uniq<SelectStatement>();
 	inner_select->node = std::move(result_node);
 	auto inner_ref = make_uniq<SubqueryRef>(std::move(inner_select));
-	inner_ref->alias = "unpivot_unnested";
+	inner_ref->alias = unnested_alias;
 	filtered_node->from_table = std::move(inner_ref);
 	return filtered_node;
 }
@@ -1105,6 +1124,13 @@ BoundStatement Binder::Bind(PivotRef &ref) {
 	unique_ptr<SelectNode> select_node;
 	unique_ptr<ParsedExpression> where_clause;
 	if (!ref.aggregates.empty()) {
+		if (!ref.groups.empty()) {
+			// if rows are specified only the columns mentioned in rows are added as groups
+			all_columns.clear();
+			for (auto &row : ref.groups) {
+				all_columns.push_back(ReferencePivotSourceColumn(*star_binder, row));
+			}
+		}
 		select_node = BindPivot(ref, std::move(all_columns));
 	} else {
 		select_node = BindUnpivot(*star_binder, ref, std::move(all_columns), where_clause);

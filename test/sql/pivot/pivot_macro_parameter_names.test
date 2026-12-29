@@ -1,0 +1,173 @@
+# name: test/sql/pivot/pivot_macro_parameter_names.test
+# description: The parameters of a macro can have the names of columns that PIVOT and UNPIVOT return
+# group: [pivot]
+
+statement ok
+CREATE TABLE sales AS SELECT * FROM (VALUES ('north', 2025, 1), ('north', 2026, 2), ('south', 2025, 3)) t(region, year, amount);
+
+statement ok
+CREATE TABLE managers AS SELECT * FROM (VALUES ('north', 'ann'), ('west', 'bob')) t(region, manager);
+
+statement ok
+CREATE TABLE months AS SELECT * FROM (VALUES ('north', 1, NULL), ('south', 3, 4)) t(region, jan, feb);
+
+foreach threshold 0 20
+
+statement ok
+SET pivot_filter_threshold = {threshold};
+
+# a column that is grouped by because nothing else uses it
+statement ok
+CREATE OR REPLACE MACRO region_totals(region) AS TABLE
+SELECT * FROM (FROM sales PIVOT (sum(amount) FOR year IN (2025, 2026))) p WHERE p.region = region;
+
+query TII
+FROM region_totals('north');
+----
+north	1	2
+
+query TII
+FROM region_totals('south');
+----
+south	3	NULL
+
+# the parameter in the source of the PIVOT
+statement ok
+CREATE OR REPLACE MACRO other_regions(region) AS TABLE
+FROM (FROM sales s WHERE s.region <> region) PIVOT (sum(amount) FOR year IN (2025, 2026));
+
+query TII
+FROM other_regions('north');
+----
+south	3	NULL
+
+# an explicit group
+statement ok
+CREATE OR REPLACE MACRO explicit_group(region) AS TABLE
+FROM sales PIVOT (sum(amount) FOR year IN (2025, 2026) GROUP BY region);
+
+query TII rowsort
+FROM explicit_group('north');
+----
+north	1	2
+south	3	NULL
+
+# the PIVOT statement
+statement ok
+CREATE OR REPLACE MACRO statement_groups(region) AS TABLE
+PIVOT sales ON year IN (2025, 2026) USING sum(amount) AS total, count(*) AS n;
+
+query TIIII rowsort
+FROM statement_groups('north');
+----
+north	1	1	2	1
+south	3	1	NULL	0
+
+# a parameter in the aggregate next to one that is named like a group
+statement ok
+CREATE OR REPLACE MACRO scaled(factor, region) AS TABLE
+FROM sales PIVOT (sum(amount * factor) FOR year IN (2025, 2026));
+
+query TII rowsort
+FROM scaled(10, 'north');
+----
+north	10	20
+south	30	NULL
+
+# a scalar macro
+statement ok
+CREATE OR REPLACE MACRO best_total(region) AS (
+	SELECT max(p."2025") FROM (FROM sales PIVOT (sum(amount) FOR year IN (2025, 2026))) p
+);
+
+query I
+SELECT best_total('north');
+----
+3
+
+# columns that a join merges
+statement ok
+CREATE OR REPLACE MACRO managed(region, manager) AS TABLE
+FROM (sales FULL JOIN managers USING (region)) PIVOT (sum(amount) FOR year IN (2025, 2026));
+
+query TTII rowsort
+FROM managed('north', 'ann');
+----
+north	ann	1	2
+south	NULL	3	NULL
+west	bob	NULL	NULL
+
+# the names of the pivoted columns
+statement ok
+CREATE OR REPLACE MACRO by_region(north, "south") AS TABLE
+FROM sales PIVOT (sum(amount) FOR region IN ('north', 'south'));
+
+query III rowsort
+FROM by_region(1, 2);
+----
+2025	1	3
+2026	2	NULL
+
+statement ok
+CREATE OR REPLACE MACRO by_region_with_names("north_total", "north_n") AS TABLE
+FROM sales PIVOT (coalesce(sum(amount), 0) AS total, count(*) AS n FOR region IN ('north', 'south'));
+
+query IIIII rowsort
+FROM by_region_with_names(1, 2);
+----
+2025	1	1	3	1
+2026	2	1	0	0
+
+endloop
+
+# UNPIVOT returns the columns that it does not unpivot
+foreach nulls INCLUDE EXCLUDE
+
+statement ok
+CREATE OR REPLACE MACRO region_months(region) AS TABLE
+SELECT * FROM (FROM months UNPIVOT {nulls} NULLS (amount FOR month IN (jan, feb))) u WHERE u.region = region;
+
+query TTI rowsort
+FROM region_months('south');
+----
+south	feb	4
+south	jan	3
+
+statement ok
+CREATE OR REPLACE MACRO first_amount(region) AS (
+	SELECT min(amount) FROM months UNPIVOT {nulls} NULLS (amount FOR month IN (jan, feb))
+);
+
+query I
+SELECT first_amount('south');
+----
+1
+
+endloop
+
+# names of unpivoted columns that are given as strings
+statement ok
+CREATE MACRO months_by_string(jan) AS TABLE
+FROM months UNPIVOT (amount FOR month IN ('jan', 'feb'));
+
+query TTI rowsort
+FROM months_by_string('north');
+----
+north	jan	1
+south	feb	4
+south	jan	3
+
+# a name that a scalar macro uses itself can still be the column and the parameter
+statement error
+CREATE MACRO ambiguous_pivot(amount) AS (
+	SELECT count(*) FROM (FROM sales PIVOT (sum(amount) FOR year IN (2025, 2026)))
+);
+----
+Conflicting column names for column amount
+
+statement error
+CREATE MACRO ambiguous_unpivot(jan) AS (
+	SELECT count(*) FROM months UNPIVOT (amount FOR month IN (jan, feb))
+);
+----
+Conflicting column names for column jan

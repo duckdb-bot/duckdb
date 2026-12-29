@@ -227,9 +227,9 @@ TEST_CASE("Test that the checksum detects two zeroed equal words in a WAL entry"
 	{
 		DuckDB db(storage_database, config.get());
 		Connection con(db);
-		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (v BIGINT)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (v VARCHAR)"));
 		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
-		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT 42 + range % 1 FROM range(1000)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (repeat('a', 1000))"));
 	}
 
 	// after an unframed header, the WAL entries are stored as [size][checksum][payload]
@@ -257,7 +257,7 @@ TEST_CASE("Test that the checksum detects two zeroed equal words in a WAL entry"
 		}
 	}
 	REQUIRE(largest_payload_size > 0);
-	// the largest entry holds the inserted values
+	// the largest entry holds the inserted string
 	REQUIRE(ZeroTwoEqualWords(contents.data.get() + largest_payload, largest_payload_size));
 	WriteChecksumTestFile(contents);
 

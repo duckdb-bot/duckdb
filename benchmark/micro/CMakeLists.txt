@@ -10,6 +10,7 @@ add_library(
   database_open.cpp
   in.cpp
   parser.cpp
+  startup.cpp
   storage.cpp
   string_serialize.cpp)
 

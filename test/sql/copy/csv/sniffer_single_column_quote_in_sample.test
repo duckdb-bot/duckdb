@@ -2,6 +2,9 @@
 # description: The sniffer finds the quote and escape of a single column file in the whole sample
 # group: [csv]
 
+# the lines are counted in chunks of 2048
+require vector_size 2048
+
 # the lines are written as they are, a line holds 'abc' unless it is the given one
 statement ok
 CREATE MACRO single_column_lines(line_count, special_line, special) AS TABLE

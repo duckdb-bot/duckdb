@@ -43,6 +43,19 @@ CREATE VIEW old.v AS WITH c AS (SELECT (1::DECIMAL(39,0))::INTEGER AS n) SELECT 
 ----
 DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
+# also in the USING KEY clause of a CTE, which does not have to be recursive
+statement error
+CREATE VIEW old.v AS WITH RECURSIVE r(k, v) USING KEY (k, max((v::DECIMAL(39,0))::INTEGER) AS v) AS (
+	SELECT 1, 1 UNION ALL SELECT k + 1, v FROM r WHERE k < 2
+) SELECT k FROM r;
+----
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.v AS WITH c(n) USING KEY (n::DECIMAL(39,0)) AS (SELECT 1) SELECT n FROM c;
+----
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
+
 statement error
 CREATE VIEW old.v AS SELECT 1 AS n UNION ALL SELECT (1::DECIMAL(39,0))::INTEGER;
 ----

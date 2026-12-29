@@ -476,7 +476,7 @@ void StorageManager::CheckQueryDecimalsAreSupported(QueryNode &node) const {
 	if (GetStorageVersion() >= StorageVersion::V2_0_0) {
 		return;
 	}
-	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 	    node, [&](unique_ptr<ParsedExpression> &child) { CheckExpressionDecimalsAreSupported(*child); });
 }
 

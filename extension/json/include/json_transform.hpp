@@ -81,6 +81,10 @@ struct JSONTransform {
 	                            optional_ptr<const vector<ColumnIndex>> column_indices, bool error_unknown_key);
 	static bool GetStringVector(yyjson_val *vals[], const idx_t count, const LogicalType &target, Vector &string_vector,
 	                            JSONTransformOptions &options);
+	//! Tries the types at the leaves of a nesting of STRUCT, LIST and MAP types, each on the values that the nesting
+	//! leads to, and clears the flag of a leaf that does not read all of them. The flags are in the order of the leaves
+	static void TryLeafTypes(yyjson_val *vals[], yyjson_alc *alc, const idx_t count, const LogicalType &type,
+	                         const JSONTransformOptions &options, vector<bool> &reads);
 };
 
 } // namespace duckdb

@@ -1,0 +1,602 @@
+# name: test/sql/json/table/read_geojson_mixed_collections.test
+# description: A list that mixes FeatureCollections named as JSON and as GeoJSON keeps the values of every file
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"p":1}}]}')
+TO '{TEMP_DIR}/mix_a.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","id":7,"geometry":{"type":"Point","coordinates":[3,4]},"properties":{"p":2,"q":3}}]}')
+TO '{TEMP_DIR}/mix_b.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT content FROM read_text('{TEMP_DIR}/mix_a.json'))
+TO '{TEMP_DIR}/mix_a.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT content FROM read_text('{TEMP_DIR}/mix_b.json'))
+TO '{TEMP_DIR}/mix_b.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+# The first file is read as an object, so the second one is too, and its Features keep what the first ones lack
+query III
+SELECT f.id, f.properties.p, f.properties.q
+FROM (SELECT unnest(features) AS f FROM read_json(['{TEMP_DIR}/mix_a.json', '{TEMP_DIR}/mix_b.geojson']))
+ORDER BY f.properties.p;
+----
+NULL	1	NULL
+7	2	3
+
+# The first file is read as GeoJSON, so the second one is too
+query IIII
+SELECT id, ST_AsText(geometry), properties.p, properties.q
+FROM read_json(['{TEMP_DIR}/mix_a.geojson', '{TEMP_DIR}/mix_b.json'])
+ORDER BY properties.p;
+----
+NULL	POINT (1 2)	1	NULL
+7	POINT (3 4)	2	3
+
+# The columns are those that the files gave before, and the Feature id where it was missing
+query I
+SELECT column_name FROM (DESCRIBE FROM read_json(['{TEMP_DIR}/mix_a.json', '{TEMP_DIR}/mix_b.geojson']));
+----
+type
+features
+id
+geometry
+properties
+
+query I
+SELECT column_name FROM (DESCRIBE FROM read_json(['{TEMP_DIR}/mix_a.geojson', '{TEMP_DIR}/mix_b.json']));
+----
+type
+geometry
+properties
+features
+id
+
+# With the larger file first nothing was lost, and nothing changes
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM read_json(['{TEMP_DIR}/mix_b.geojson', '{TEMP_DIR}/mix_a.json']));
+----
+type	VARCHAR
+id	BIGINT
+geometry	GEOMETRY
+properties	STRUCT(p BIGINT, q BIGINT)
+features	STRUCT("type" VARCHAR, geometry STRUCT("type" VARCHAR, coordinates BIGINT[]), properties STRUCT(p BIGINT))[]
+
+query III
+SELECT id, properties.p, properties.q
+FROM read_json(['{TEMP_DIR}/mix_b.geojson', '{TEMP_DIR}/mix_a.json'])
+ORDER BY properties.p;
+----
+NULL	1	NULL
+7	2	3
+
+query I
+SELECT column_name FROM (DESCRIBE FROM read_json(['{TEMP_DIR}/mix_b.json', '{TEMP_DIR}/mix_a.geojson']));
+----
+type
+features
+geometry
+properties
+
+# After a file of records without the key features, a GeoJSON file gives its Features and no second sample is taken
+statement ok
+COPY (SELECT '{"a":1}') TO '{TEMP_DIR}/mix_records.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column_name FROM (DESCRIBE FROM read_json(['{TEMP_DIR}/mix_records.json', '{TEMP_DIR}/mix_b.geojson']));
+----
+a
+type
+id
+geometry
+properties
+
+# A column that takes any value, because the first file shows none for it, keeps taking any value
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[]}')
+TO '{TEMP_DIR}/mix_e.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_b.geojson']))
+WHERE column_name = 'features';
+----
+features	JSON[]
+
+query II
+SELECT features[1]->>'$.id', features[1]->>'$.properties.q'
+FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_b.geojson'])
+WHERE len(features) = 1;
+----
+7	3
+
+# So does a column that is text because the sample of the first file ended before its first value
+statement ok
+COPY (SELECT * FROM (VALUES ('{"type":"FeatureCollection","features":[],"extra":null}'),
+                            ('{"type":"FeatureCollection","features":[],"extra":null}'),
+                            ('{"type":"FeatureCollection","features":[],"extra":{"z":2}}')) t(c))
+TO '{TEMP_DIR}/mix_t.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[],"extra":{"k":1}}')
+TO '{TEMP_DIR}/mix_u.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT extra, typeof(extra)
+FROM read_json(['{TEMP_DIR}/mix_t.json', '{TEMP_DIR}/mix_u.geojson'], sample_size = 2)
+ORDER BY ALL;
+----
+{"k":1}	VARCHAR
+{"z":2}	VARCHAR
+NULL	VARCHAR
+NULL	VARCHAR
+
+# With the whole file sampled the column is a STRUCT, which gets the member of the second file
+query II
+SELECT extra.z, extra.k
+FROM read_json(['{TEMP_DIR}/mix_t.json', '{TEMP_DIR}/mix_u.geojson'])
+ORDER BY ALL;
+----
+2	NULL
+NULL	1
+NULL	NULL
+NULL	NULL
+
+# Several files that are sampled the other way
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[5,6]},"properties":{"p":3,"r":"x"}}]}')
+TO '{TEMP_DIR}/mix_c.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT f.id, f.properties.p, f.properties.q, f.properties.r
+FROM (SELECT unnest(features) AS f
+      FROM read_json(['{TEMP_DIR}/mix_a.json', '{TEMP_DIR}/mix_b.geojson', '{TEMP_DIR}/mix_c.geojson']))
+ORDER BY f.properties.p;
+----
+NULL	1	NULL	NULL
+7	2	3	NULL
+NULL	3	NULL	x
+
+statement ok
+COPY (SELECT content FROM read_text('{TEMP_DIR}/mix_c.geojson'))
+TO '{TEMP_DIR}/mix_c.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT id, properties.p, properties.q, properties.r
+FROM read_json(['{TEMP_DIR}/mix_a.geojson', '{TEMP_DIR}/mix_b.json', '{TEMP_DIR}/mix_c.json'])
+ORDER BY properties.p;
+----
+NULL	1	NULL	NULL
+7	2	3	NULL
+NULL	3	NULL	x
+
+# With union_by_name every file is sampled
+query III
+SELECT f.id, f.properties.p, f.properties.q
+FROM (SELECT unnest(features) AS f
+      FROM read_json(['{TEMP_DIR}/mix_a.json', '{TEMP_DIR}/mix_b.geojson'], union_by_name = true))
+ORDER BY f.properties.p;
+----
+NULL	1	NULL
+7	2	3
+
+# A property whose type differs between the files is read as JSON
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[7,8]},"properties":{"p":"four"}}]}')
+TO '{TEMP_DIR}/mix_d.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT f.properties.p, typeof(f.properties.p)
+FROM (SELECT unnest(features) AS f FROM read_json(['{TEMP_DIR}/mix_a.json', '{TEMP_DIR}/mix_d.geojson']))
+ORDER BY f.geometry.coordinates[1];
+----
+1	JSON
+"four"	JSON
+
+# A MAP of the first file keeps its open keys, so a key that no sample saw is still read
+statement ok
+COPY (SELECT * FROM (VALUES ('{"type":"FeatureCollection","features":[],"extra":{}}'),
+                            ('{"type":"FeatureCollection","features":[],"extra":{"unseen":9}}')) t(c))
+TO '{TEMP_DIR}/mix_map.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[],"extra":{"x":1,"X":2}}')
+TO '{TEMP_DIR}/mix_map.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT extra::VARCHAR, typeof(extra)
+FROM read_json(['{TEMP_DIR}/mix_map.json', '{TEMP_DIR}/mix_map.geojson'], sample_size = 1)
+ORDER BY cardinality(extra);
+----
+{}	MAP(VARCHAR, JSON)
+{unseen=9}	MAP(VARCHAR, JSON)
+{x=1, X=2}	MAP(VARCHAR, JSON)
+
+# A column that is text because its first value came after the sample reads the other file's value as text
+statement ok
+COPY (SELECT * FROM (VALUES ('{"type":"FeatureCollection","features":[],"extra":null}'),
+                            ('{"type":"FeatureCollection","features":[],"extra":3}')) t(c))
+TO '{TEMP_DIR}/mix_scalar.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[],"extra":true}')
+TO '{TEMP_DIR}/mix_scalar.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT extra, typeof(extra)
+FROM read_json(['{TEMP_DIR}/mix_scalar.json', '{TEMP_DIR}/mix_scalar.geojson'], sample_size = 1)
+ORDER BY extra;
+----
+3	VARCHAR
+true	VARCHAR
+NULL	VARCHAR
+
+# A number keeps the type of the first file where that takes the numbers of the other one, and is JSON where not
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[],"extra":{"w":1.5,"n":1}}')
+TO '{TEMP_DIR}/mix_number.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[],"extra":{"w":2,"n":2.5}}')
+TO '{TEMP_DIR}/mix_number.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT extra.w, typeof(extra.w), extra.n, typeof(extra.n)
+FROM read_json(['{TEMP_DIR}/mix_number.json', '{TEMP_DIR}/mix_number.geojson'])
+ORDER BY extra.w;
+----
+1.5	DOUBLE	1	JSON
+2.0	DOUBLE	2.5	JSON
+
+# A member that only the other file has becomes a column, as JSON where no STRUCT can hold its keys
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[],"other":{"x":1,"X":2}}')
+TO '{TEMP_DIR}/mix_other.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT other, typeof(other)
+FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_other.geojson'])
+ORDER BY other IS NULL;
+----
+{"x":1,"X":2}	JSON
+NULL	JSON
+
+# The second sample does not count as more records, so the layout of the record stays
+query I
+SELECT column_name
+FROM (DESCRIBE FROM read_json(['{TEMP_DIR}/mix_b.json', '{TEMP_DIR}/mix_a.geojson'],
+                              field_appearance_threshold = 0.6));
+----
+type
+features
+geometry
+properties
+
+query I
+SELECT count(*)
+FROM read_json(['{TEMP_DIR}/mix_b.json', '{TEMP_DIR}/mix_a.geojson'],
+               field_appearance_threshold = 0.6, records = true);
+----
+2
+
+# A list that is read as values keeps the values of every file as well
+query II
+SELECT f.id, f.properties.q
+FROM (SELECT unnest(json.features) AS f
+      FROM read_json(['{TEMP_DIR}/mix_a.json', '{TEMP_DIR}/mix_b.geojson'], records = false))
+ORDER BY f.properties.p;
+----
+NULL	NULL
+7	3
+
+query II
+SELECT json.id, json.properties.q
+FROM read_json(['{TEMP_DIR}/mix_a.geojson', '{TEMP_DIR}/mix_b.json'], records = false)
+ORDER BY json.properties.p;
+----
+NULL	NULL
+7	3
+
+# A type of numbers that reads the numbers of the scan stays, also where a Feature of the other reading gave it
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[],"extra":1}')
+TO '{TEMP_DIR}/mix_ghost.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"p":1},"extra":1.5}],' ||
+             '"extra":2}')
+TO '{TEMP_DIR}/mix_ghost.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT extra, typeof(extra)
+FROM read_json(['{TEMP_DIR}/mix_ghost.json', '{TEMP_DIR}/mix_ghost.geojson'])
+ORDER BY extra;
+----
+1.0	DOUBLE
+2.0	DOUBLE
+
+query I
+SELECT sum(extra) FROM read_json(['{TEMP_DIR}/mix_ghost.json', '{TEMP_DIR}/mix_ghost.geojson']);
+----
+3.0
+
+# A key that differs from a field in case only is not read, since a STRUCT has one field of a name
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"x":1}}]}')
+TO '{TEMP_DIR}/mix_case.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"X":2,"q":3}}]}')
+TO '{TEMP_DIR}/mix_case.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT f.properties::VARCHAR
+FROM (SELECT unnest(features) AS f FROM read_json(['{TEMP_DIR}/mix_case.json', '{TEMP_DIR}/mix_case.geojson']))
+ORDER BY f.properties.x NULLS LAST;
+----
+{'x': 1, 'q': NULL}
+{'x': NULL, 'q': 3}
+
+# A value that is no object among the records does not keep the records from getting their members
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"p":2,"q":3}},42]}')
+TO '{TEMP_DIR}/mix_scalar_row.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT properties.p, properties.q
+FROM read_json(['{TEMP_DIR}/mix_a.geojson', '{TEMP_DIR}/mix_scalar_row.json'], ignore_errors = true)
+ORDER BY properties.p NULLS LAST;
+----
+1	NULL
+2	3
+NULL	NULL
+
+# A type that is parsed from text or from a geometry stays where it reads the values of the scan
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"p":1},' ||
+             '"extra":"2020-01-01T12:34:56Z"}],"geometry":{"type":"Point","coordinates":[3,4]},"extra":"infinity"}')
+TO '{TEMP_DIR}/mix_parsed.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT ST_AsText(geometry), typeof(extra), isinf(extra)
+FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_parsed.geojson'])
+ORDER BY geometry IS NULL;
+----
+POINT (3 4)	TIMESTAMP WITH TIME ZONE	true
+NULL	TIMESTAMP WITH TIME ZONE	NULL
+
+query II
+SELECT ST_AsText(json.geometry), isinf(json.extra)
+FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_parsed.geojson'], records = false)
+ORDER BY json.geometry IS NULL;
+----
+POINT (3 4)	true
+NULL	NULL
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"p":1}}],' ||
+             '"geometry":"POINT (3 4)"}')
+TO '{TEMP_DIR}/mix_wkt.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT ST_AsText(geometry)
+FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_wkt.geojson'])
+ORDER BY geometry IS NULL;
+----
+POINT (3 4)
+NULL
+
+# Where such a type rejects a value the place is JSON, and another place of the same file keeps its type
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"p":1},' ||
+             '"extra":{"g":{"type":"Point","coordinates":[1,2]},"t":"2020-01-01T12:34:56Z","d":"2020-01-01"}}],' ||
+             '"geometry":{"ordinary":3},' ||
+             '"extra":{"g":{"type":"Point","coordinates":[3,4]},"t":"some text","d":"2021-02-03 00:00:00"}}')
+TO '{TEMP_DIR}/mix_rejected.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IIIII
+SELECT geometry, ST_AsText(extra.g), extra.t, extra.d, typeof(extra)
+FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_rejected.geojson'])
+ORDER BY extra IS NULL;
+----
+{"ordinary":3}	POINT (3 4)	"some text"	"2021-02-03 00:00:00"	STRUCT(g GEOMETRY, t JSON, d JSON)
+NULL	NULL	NULL	NULL	STRUCT(g GEOMETRY, t JSON, d JSON)
+
+# The properties of the Features keep such a type in the same way, however the first file is read
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},' ||
+             '"properties":{"t":"2020-01-01T12:34:56Z","u":"2020-01-01T12:34:56Z"}}]}')
+TO '{TEMP_DIR}/mix_time_a.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[3,4]},' ||
+             '"properties":{"t":"infinity","u":"some text"}}]}')
+TO '{TEMP_DIR}/mix_time_b.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT content FROM read_text('{TEMP_DIR}/mix_time_a.json'))
+TO '{TEMP_DIR}/mix_time_a.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT content FROM read_text('{TEMP_DIR}/mix_time_b.json'))
+TO '{TEMP_DIR}/mix_time_b.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT isinf(f.properties.t), typeof(f.properties.t), f.properties.u, typeof(f.properties.u)
+FROM (SELECT unnest(features) AS f
+      FROM read_json(['{TEMP_DIR}/mix_time_a.json', '{TEMP_DIR}/mix_time_b.geojson']))
+ORDER BY f.geometry.coordinates[1];
+----
+false	TIMESTAMP WITH TIME ZONE	"2020-01-01T12:34:56Z"	JSON
+true	TIMESTAMP WITH TIME ZONE	"some text"	JSON
+
+query IIII
+SELECT isinf(properties.t), typeof(properties.t), properties.u, typeof(properties.u)
+FROM read_json(['{TEMP_DIR}/mix_time_a.geojson', '{TEMP_DIR}/mix_time_b.json'])
+ORDER BY isinf(properties.t);
+----
+false	TIMESTAMP WITH TIME ZONE	"2020-01-01T12:34:56Z"	JSON
+true	TIMESTAMP WITH TIME ZONE	"some text"	JSON
+
+# One Feature whose value the type rejects is enough, wherever it stands among the Features
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[3,4]},"properties":{"t":"infinity"}},' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[5,6]},"properties":{"t":"some text"}}]}')
+TO '{TEMP_DIR}/mix_time_c.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT f.properties.t, typeof(f.properties.t)
+FROM (SELECT unnest(features) AS f
+      FROM read_json(['{TEMP_DIR}/mix_time_a.json', '{TEMP_DIR}/mix_time_c.geojson']))
+ORDER BY f.geometry.coordinates[1];
+----
+"2020-01-01T12:34:56Z"	JSON
+"infinity"	JSON
+"some text"	JSON
+
+# The values of a MAP keep such a type as well
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[],' ||
+             '"extra":{"a":"2020-01-01T12:34:56Z","b":"2020-01-02T12:34:56Z"}}')
+TO '{TEMP_DIR}/mix_time_map.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[],"extra":{"c":"infinity"}}')
+TO '{TEMP_DIR}/mix_time_map.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT typeof(extra), isinf(map_values(extra)[1])
+FROM read_json(['{TEMP_DIR}/mix_time_map.json', '{TEMP_DIR}/mix_time_map.geojson'], map_inference_threshold = 2)
+ORDER BY cardinality(extra);
+----
+MAP(VARCHAR, TIMESTAMP WITH TIME ZONE)	true
+MAP(VARCHAR, TIMESTAMP WITH TIME ZONE)	false
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[],"extra":{"c":"infinity","d":"some text"}}')
+TO '{TEMP_DIR}/mix_text_map.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT typeof(extra), extra::VARCHAR
+FROM read_json(['{TEMP_DIR}/mix_time_map.json', '{TEMP_DIR}/mix_text_map.geojson'], map_inference_threshold = 2)
+ORDER BY extra::VARCHAR;
+----
+MAP(VARCHAR, JSON)	{a='"2020-01-01T12:34:56Z"', b='"2020-01-02T12:34:56Z"'}
+MAP(VARCHAR, JSON)	{c='"infinity"', d='"some text"'}
+
+# With several files that are sampled again, one value that the type rejects is enough
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[],"extra":{"t":"infinity"}}')
+TO '{TEMP_DIR}/mix_accepted.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT extra.t, typeof(extra.t)
+FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_rejected.geojson', '{TEMP_DIR}/mix_accepted.geojson'])
+ORDER BY extra IS NULL, extra.g IS NULL;
+----
+"some text"	JSON
+"infinity"	JSON
+NULL	JSON
+
+# Keys that are matched without regard to case are found for this as well
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"p":1},' ||
+             '"extra":"2020-01-01T12:34:56Z"}],"EXTRA":"some text"}')
+TO '{TEMP_DIR}/mix_upper.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT extra, typeof(extra)
+FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_upper.geojson'], case_insensitive_keys = true)
+ORDER BY extra IS NULL;
+----
+"some text"	JSON
+NULL	JSON
+
+# A value that is no object among the records does not change what such a type reads
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"n":"1"}}]}')
+TO '{TEMP_DIR}/mix_text_a.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":"POINT (3 4)","properties":{"n":"2"}},42]}')
+TO '{TEMP_DIR}/mix_text_row.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT ST_AsText(geometry), typeof(geometry)
+FROM read_json(['{TEMP_DIR}/mix_text_a.geojson', '{TEMP_DIR}/mix_text_row.json'], ignore_errors = true)
+ORDER BY ST_AsText(geometry) NULLS LAST;
+----
+POINT (1 2)	GEOMETRY
+POINT (3 4)	GEOMETRY
+NULL	GEOMETRY
+
+# Text that the first file gave a type of numbers keeps that type where the detection of the other file gave none
+query II
+SELECT properties.n, typeof(properties.n)
+FROM read_json(['{TEMP_DIR}/mix_text_a.geojson', '{TEMP_DIR}/mix_text_row.json'],
+               ignore_errors = true, convert_strings_to_integers = true)
+ORDER BY properties.n NULLS LAST;
+----
+1	BIGINT
+2	BIGINT
+NULL	BIGINT
+
+# A UUID that rejects a value becomes JSON, and a TIME that reads the time of a timestamp stays
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"p":1},' ||
+             '"extra":{"u":"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11","m":"12:34:56"}}],' ||
+             '"extra":{"u":"some text","m":"2021-02-03 23:59:58"}}')
+TO '{TEMP_DIR}/mix_uuid.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT extra.u, extra.m, typeof(extra)
+FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_uuid.geojson'])
+ORDER BY extra IS NULL;
+----
+"some text"	23:59:58	STRUCT(u JSON, m TIME)
+NULL	NULL	STRUCT(u JSON, m TIME)
+
+# A value that the type rejects counts wherever it stands in the sample, and not when it comes after the sample
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[],"extra":"' ||
+             CASE WHEN i = 2048 THEN 'some text' ELSE 'infinity' END || '"}'
+      FROM range(2049) t(i))
+TO '{TEMP_DIR}/mix_many.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT typeof(extra), count(extra)
+FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_parsed.geojson', '{TEMP_DIR}/mix_many.geojson'])
+GROUP BY ALL;
+----
+JSON	2050
+
+statement error
+SELECT typeof(extra), count(extra)
+FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_parsed.geojson', '{TEMP_DIR}/mix_many.geojson'],
+               sample_size = 2048)
+GROUP BY ALL;
+----
+some text

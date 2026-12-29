@@ -1,4 +1,7 @@
 #include "duckdb/main/context.hpp"
+#include "duckdb/common/types/interval.hpp"
+#include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 
 #include "duckdb/common/checksum.hpp"
@@ -14,16 +17,19 @@
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/storage.hpp"
 #include "duckdb/logging/file_system_logger.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <queue>
 #include <sys/stat.h>
 #include <type_traits>
 
@@ -628,23 +634,23 @@ bool LocalFileSystem::Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_
 }
 
 int64_t LocalFileSystem::GetFileSize(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_size;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.path).file_size;
 }
 
 timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.last_modification_time;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.path).last_modification_time;
 }
 
 FileType LocalFileSystem::GetFileType(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_type;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.path).file_type;
 }
 
 FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
 	int fd = handle.Cast<UnixFileHandle>().fd;
-	auto file_metadata = StatsInternal(fd, handle.GetPath());
+	auto file_metadata = StatsInternal(fd, handle.path);
 	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
 	return file_metadata;
 }
@@ -952,8 +958,19 @@ bool LocalFileSystem::IsPathAbsolute(const string &path) {
 }
 
 string LocalFileSystem::MakePathAbsolute(const string &path_p, const string &home_directory) {
-	auto parsed = Path::FromString(FileSystem::ExpandPathWithHome(path_p, home_directory));
-	return (parsed.IsAbsolute() ? parsed : Path::FromString(FileSystem::GetWorkingDirectory()).Join(parsed)).ToString();
+	auto path = FileSystem::ExpandPathWithHome(path_p, home_directory);
+	// the '..' are left to the OS, after a symlink 'link/..' is the parent of its target. A URI is absolute as well
+	if (Path::FromString(path).IsAbsolute()) {
+		return path;
+	}
+	auto working_directory = FileSystem::GetWorkingDirectory();
+	if (path.empty()) {
+		return working_directory;
+	}
+	if (StringUtil::EndsWith(working_directory, "/")) {
+		return working_directory + path;
+	}
+	return working_directory + "/" + path;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1368,7 +1385,12 @@ unique_ptr<FileHandle> LocalFileSystem::OpenFile(Context &context, const string 
 			extended_error = "\n" + extended_error;
 		}
 		auto abs_path = WindowsUtil::UnicodeToUTF8(unicode_path.c_str());
-		throw IOException("Cannot open file \"%s\": %s%s", abs_path, error, extended_error);
+		unordered_map<string, string> extra_info;
+		if (last_error == ERROR_FILE_NOT_FOUND || last_error == ERROR_PATH_NOT_FOUND) {
+			// what the POSIX open reports for a missing path, so callers can tell it from other failures
+			extra_info["errno"] = std::to_string(ENOENT);
+		}
+		throw IOException(extra_info, "Cannot open file \"%s\": %s%s", abs_path, error, extended_error);
 	}
 	auto handle = make_uniq<WindowsFileHandle>(*this, path.c_str(), hFile, flags, &context.GetDatabase());
 	if (flags.OpenForAppending()) {
@@ -1490,13 +1512,13 @@ bool LocalFileSystem::Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_
 }
 
 int64_t LocalFileSystem::GetFileSize(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_size;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.path).file_size;
 }
 
 timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.last_modification_time;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.path).last_modification_time;
 }
 
 void LocalFileSystem::Truncate(FileHandle &handle, int64_t new_size) {
@@ -1745,13 +1767,13 @@ void LocalFileSystem::MoveFile(Context &context, const string &source, const str
 }
 
 FileType LocalFileSystem::GetFileType(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_type;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.path).file_type;
 }
 
 FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
-	auto file_metadata = StatsInternal(hFile, handle.GetPath());
+	auto file_metadata = StatsInternal(hFile, handle.path);
 	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
 	return file_metadata;
 }

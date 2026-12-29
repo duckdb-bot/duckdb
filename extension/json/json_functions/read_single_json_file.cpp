@@ -135,6 +135,14 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 		options.name_list = *file_input.expected_names;
 		options.sql_type_list = *file_input.expected_types;
 	}
+	if (file_input.multi_file_options && options.name_list.empty()) {
+		// the scan maps the columns of this file onto a given schema by name, so these are the keys to read
+		for (auto &column : file_input.multi_file_options->schema) {
+			if (column.identifier.IsNull() || column.identifier.type().id() == LogicalTypeId::VARCHAR) {
+				options.schema_keys.push_back(column.GetIdentifierName());
+			}
+		}
+	}
 	result->file = TableFunctionFileBindInput::GetFile(input);
 
 	// keep the detected structure around - it is used to combine the schema of this file with that of other files
@@ -172,7 +180,7 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleJSONFileInitGlobal(ClientC
 			gstate.feature_columns.push_back(json_data.feature_columns[col_id]);
 		}
 	}
-	if (gstate.names.size() < json_data.key_names.size()) {
+	if (gstate.names.size() < json_data.key_names.size() || json_data.skips_sampled_keys) {
 		// if we don't need all columns present in the file we don't error on unseen columns
 		gstate.transform_options.error_unknown_key = false;
 	}
@@ -285,8 +293,8 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	// the merged structure describes the schema of the scan by itself
 	return_types.clear();
 	names.clear();
-	JSONScan::StructureToColumns(context, result->options, merged, result->feature_columns, return_types, names,
-	                             any_sample_truncated);
+	result->skips_sampled_keys = JSONScan::StructureToColumns(context, result->options, merged, result->feature_columns,
+	                                                          return_types, names, any_sample_truncated);
 
 	// the JSON reader looks columns up by their exact key, so the keys are kept before the column names that are
 	// duplicates for us (e.g. "id" and "Id") are renamed

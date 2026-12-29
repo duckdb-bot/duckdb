@@ -301,7 +301,30 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 	return node;
 }
 
-void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
+//! The sampled keys that a given schema asks for, when the sample has objects and nothing else but nulls. The type of
+//! such a sample is not always a STRUCT, as objects with many different keys become a MAP
+static vector<reference<const JSONStructureNode>> GetSchemaKeys(const JSONReaderOptions &options,
+                                                                const JSONStructureNode &node) {
+	vector<reference<const JSONStructureNode>> result;
+	if (options.schema_keys.empty() || node.descriptions.size() != 1 ||
+	    node.descriptions[0].type != LogicalTypeId::STRUCT) {
+		return result;
+	}
+	const case_insensitive_set_t schema_keys(options.schema_keys.begin(), options.schema_keys.end());
+	if (schema_keys.count("json")) {
+		// this schema reads the objects whole, from the one column that they have as values
+		return result;
+	}
+	case_insensitive_set_t found;
+	for (auto &key : node.descriptions[0].children) {
+		if (schema_keys.count(*key.key) && found.insert(*key.key).second) {
+			result.push_back(key);
+		}
+	}
+	return result;
+}
+
+bool JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
                                   vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &return_types,
                                   vector<Identifier> &names, bool sample_truncated) {
 	// Convert structure to logical type
@@ -312,11 +335,17 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 		type = ExpressionBinder::ExchangeType(type, LogicalTypeId::SQLNULL, LogicalType::VARCHAR);
 	}
 
+	// Objects that did not become a STRUCT are read as records all the same when a schema asks for some of their keys
+	vector<reference<const JSONStructureNode>> schema_keys;
+	if (names.empty() && type.id() != LogicalTypeId::STRUCT) {
+		schema_keys = GetSchemaKeys(options, node);
+	}
+
 	// Auto-detect record type
 	if (options.record_type == JSONRecordType::AUTO_DETECT) {
 		if (options.geojson.value_or(false) && IsGeoJSONFeatureType(type)) {
 			options.record_type = JSONRecordType::FEATURES;
-		} else if (type.id() == LogicalTypeId::STRUCT) {
+		} else if (type.id() == LogicalTypeId::STRUCT || !schema_keys.empty()) {
 			options.record_type = JSONRecordType::RECORDS;
 		} else {
 			options.record_type = JSONRecordType::VALUES;
@@ -330,12 +359,12 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 			// COPY - we already have names/types, but we still need to know where each of them is read from
 			BindGeoJSONFeatureColumns(type, names, feature_columns);
 		}
-		return;
+		return false;
 	}
 
 	if (!names.empty()) {
 		// COPY - we already have names/types
-		return;
+		return false;
 	}
 
 	// Auto-detect columns
@@ -348,6 +377,18 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 				return_types.emplace_back(RemoveDuplicateStructKeys(child_type.second, options.ignore_errors));
 				names.emplace_back(child_type.first);
 			}
+		} else if (!schema_keys.empty()) {
+			for (auto &key : schema_keys) {
+				auto key_type = JSONStructure::StructureToType(context, key.get(), options.max_depth,
+				                                               options.field_appearance_threshold,
+				                                               options.map_inference_threshold, 1);
+				if (sample_truncated) {
+					key_type = ExpressionBinder::ExchangeType(key_type, LogicalTypeId::SQLNULL, LogicalType::VARCHAR);
+				}
+				return_types.emplace_back(RemoveDuplicateStructKeys(key_type, options.ignore_errors));
+				names.emplace_back(*key.get().key);
+			}
+			return schema_keys.size() < node.descriptions[0].children.size();
 		} else {
 			throw BinderException("json_read expected records, but got non-record JSON instead."
 			                      "\n Try setting records='auto' or records='false'.");
@@ -358,6 +399,7 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 		// Newline-delimited bare geometries produce a single GEOMETRY column, which "json" would be a poor name for
 		names.emplace_back(type.id() == LogicalTypeId::GEOMETRY ? "geometry" : "json");
 	}
+	return false;
 }
 
 void JSONScan::AutoDetect(ClientContext &context, JSONScanData &json_data, const vector<OpenFileInfo> &files,
@@ -365,8 +407,8 @@ void JSONScan::AutoDetect(ClientContext &context, JSONScanData &json_data, const
                           vector<Identifier> &names) {
 	json_data.record_type_auto_detected = json_data.options.record_type == JSONRecordType::AUTO_DETECT;
 	auto node = DetectStructure(context, json_data, files, sampled_readers);
-	StructureToColumns(context, json_data.options, *node, json_data.feature_columns, return_types, names,
-	                   json_data.sample_truncated);
+	json_data.skips_sampled_keys = StructureToColumns(context, json_data.options, *node, json_data.feature_columns,
+	                                                  return_types, names, json_data.sample_truncated);
 	if (json_data.keep_structure) {
 		// keep the structure around so it can be combined with the structures of other files later on
 		json_data.structure = std::move(node);

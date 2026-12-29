@@ -482,6 +482,10 @@ EXECUTE unnest_struct;
 statement ok
 SET TimeZone = 'UTC';
 
+# above the threshold the values are compared as text in UTC
+statement ok
+SET pivot_filter_threshold=100;
+
 statement ok
 PREPARE pivot_value AS SELECT hit FROM (SELECT '2026-01-01 00:00:00+00' AS s, 1 AS x) PIVOT (sum(x) FOR s IN (to_timestamp(1767225600) AS hit));
 

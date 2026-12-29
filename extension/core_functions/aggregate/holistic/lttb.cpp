@@ -1,3 +1,7 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "core_functions/aggregate/holistic_functions.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
@@ -382,7 +386,7 @@ auto LTTBStateLayout(AggregateLayoutInput &input) -> AggregateStateLayout {
 	auto &function = input.function;
 	using ST = LTTBState::STATE_TYPE;
 	AggregateStateLayout layout;
-	if (function.GetReturnType().IsAggregateState()) {
+	if (function.ReturnsExportedState()) {
 		// The function has been modified for state export, its return type IS the state type already
 		layout.type = function.GetReturnType();
 	} else {

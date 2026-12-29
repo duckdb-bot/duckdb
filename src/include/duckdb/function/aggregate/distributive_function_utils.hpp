@@ -8,7 +8,8 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/aggregate_state.hpp"
+#include "duckdb/function/aggregate_function_set.hpp"
 
 namespace duckdb {
 
@@ -96,6 +97,8 @@ struct EmptyValAggregate : public ClusteredStateCopy {
 struct CountFunctionBase {
 	static AggregateFunction GetFunction();
 };
+
+bool IsFirstLastOrAnyValue(const BoundAggregateFunction &function);
 
 struct FirstFunctionGetter {
 	static AggregateFunction GetFunction(const LogicalType &type);

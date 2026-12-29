@@ -1,7 +1,7 @@
 #include "duckdb/function/window/window_collection.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/function/window/window_merge_sort_tree.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 
@@ -232,7 +232,7 @@ void WindowMergeSortTreeLocalState::Finalize(ExecutionContext &context, Interrup
 	while (window_tree.build_stage.load() != WindowMergeSortStage::FINISHED) {
 		//	A failed task never completes its stage, so the waiting threads
 		//	leave through the interrupt that the executor raises for the failure
-		context.client.InterruptCheck();
+		context.client.FastInterruptCheck();
 		if (window_tree.TryPrepareSortStage(*this)) {
 			ExecuteSortTask(context, interrupt);
 		} else {

@@ -67,6 +67,8 @@ public:
 	MultiFileLocalColumnIds<MultiFileLocalColumnId> column_ids;
 	//! The types the columns must be read as, when they differ from the types this file has
 	unordered_map<column_t, LogicalType> cast_map;
+	//! The types of the sampled files for the columns of this file that have a type which does not match them
+	unordered_map<column_t, LogicalTypeId> mismatched_types;
 	//! Buffer Manager for the CSV File
 	shared_ptr<CSVBufferManager> buffer_manager;
 	//! State Machine for this file

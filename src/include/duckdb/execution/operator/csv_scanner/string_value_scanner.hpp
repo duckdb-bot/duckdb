@@ -182,6 +182,8 @@ struct ParseTypeInfo {
 	bool validate_utf8;
 	LogicalTypeId type_id;
 	PhysicalType internal_type;
+	//! The type that the sampled files have for the column when the type in this file does not match it
+	LogicalTypeId sampled_type = LogicalTypeId::INVALID;
 	uint32_t scale;
 	uint32_t width;
 };
@@ -328,6 +330,8 @@ public:
 	//! Whether the carriage return the iterator is on opens a \r\n pair, assumed when it ends its buffer
 	bool CarriageReturnPair() const;
 	inline bool AddRowInternal();
+	//! Whether the type holds the fraction, the date, the time and the offset of a value, or cannot read it at all
+	bool HoldsWholeValue(LogicalTypeId type, const char *value_ptr, idx_t size) const;
 	//! Finishes the row that ends at line_end: handles its errors, pads missing columns and stores its position
 	bool AddRowInternal(LinePosition line_end);
 	//! The bookkeeping of a value that is not projected

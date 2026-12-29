@@ -8,8 +8,9 @@
 
 #pragma once
 
-#include "duckdb/function/scalar_function.hpp"
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
+#include "duckdb/function/function_set_base.hpp"
 #include "duckdb/function/built_in_functions.hpp"
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/common/owning_string_map.hpp"
@@ -161,6 +162,8 @@ struct VariantUtils {
 	//! Throws a DataCorruptionException unless 'size' bytes are available in a blob of 'blob_size' starting at
 	//! 'offset'; shared by every call site that decodes a byte_offset/varint-length pair out of a VARIANT blob
 	DUCKDB_API static void Available(idx_t blob_size, idx_t offset, idx_t size);
+	//! Throws a DataCorruptionException unless the (width, scale) stored in front of a DECIMAL value is a DECIMAL type
+	DUCKDB_API static void VerifyDecimalType(uint32_t width, uint32_t scale);
 	DUCKDB_API static bool IsNestedType(const UnifiedVariantVectorData &variant, idx_t row, uint32_t value_index);
 	DUCKDB_API static VariantDecimalData DecodeDecimalData(const UnifiedVariantVectorData &variant, idx_t row,
 	                                                       uint32_t value_index);

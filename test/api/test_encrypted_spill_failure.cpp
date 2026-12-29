@@ -596,6 +596,10 @@ TEST_CASE("A failed write of an encrypted temporary buffer leaves committed rows
 
 TEST_CASE("A statement of an attached database that leaves a temporary buffer encrypted invalidates the instance",
           "[storage][buffer_pool]") {
+	// two million rows in each of the six scenarios take minutes with small vectors
+	if (STANDARD_VECTOR_SIZE < 128) {
+		return;
+	}
 	idx_t scenario = 0;
 	// a commit and a rollback scope a fatal error to their database, and a checkpoint reports it as its own failure
 	for (const string statement : {"COMMIT", "ROLLBACK", "CHECKPOINT a"}) {

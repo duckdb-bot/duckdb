@@ -65,12 +65,13 @@ TEST_CASE("TableFunctionMultiFileList lists the files a table function produces"
 		parameters["full_file_info"] = Value::BOOLEAN(true);
 		TableFunctionMultiFileList files(context, Identifier("glob"), {Value(fs.JoinPath(dir, "*/*.csv"))},
 		                                 std::move(parameters));
-		// the first file needs the first batch only, and the later steps list at least 2, 4 and 8 files
+		// the first file needs the first batch only, and the later steps list at least 2, 4 and 8 files where a vector
+		// holds that many
 		auto known = files.GetFileCount(1).count;
 		REQUIRE(known < 20);
 		for (idx_t minimum = 2; minimum <= 8; minimum *= 2) {
 			auto next = files.GetFileCount(known + 1).count;
-			REQUIRE(next - known >= minimum);
+			REQUIRE(next - known >= MinValue<idx_t>(minimum, STANDARD_VECTOR_SIZE));
 			known = next;
 		}
 		REQUIRE(files.GetTotalFileCount() == 20);

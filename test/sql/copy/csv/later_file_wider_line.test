@@ -159,21 +159,6 @@ SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_text_val
 ----
 Could not convert string "x" to 'BIGINT'
 
-# when values behind the last column are ignored the rows in front of a quoted line with more values come back as well
-statement ok
-COPY (SELECT unnest(['abe;3', 'abf;4', '"ab;g";5;9']) AS line) TO '{TEST_DIR}/wider_quoted_line.csv'
-(HEADER false, QUOTE '', ESCAPE '');
-
-query II
-SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_quoted_line.csv'], column_count_mismatch = 'truncate')
-ORDER BY ALL;
-----
-ab;g	5
-abc	1
-abd	2
-abe	3
-abf	4
-
 # rows with one value more than the scan has columns, in front of a line with two more
 statement ok
 COPY (SELECT unnest(['abe;3;9', 'abf;4;9', 'abg;5;9;9']) AS line) TO '{TEST_DIR}/wider_twice.csv'
@@ -308,3 +293,21 @@ abd	y
 abe	3
 abf	4
 abg	5
+
+# the quotes of a later file are found in its first chunk
+require vector_size 2048
+
+# when values behind the last column are ignored the rows in front of a quoted line with more values come back as well
+statement ok
+COPY (SELECT unnest(['abe;3', 'abf;4', '"ab;g";5;9']) AS line) TO '{TEST_DIR}/wider_quoted_line.csv'
+(HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT * FROM read_csv(['{TEST_DIR}/wider_part1.csv', '{TEST_DIR}/wider_quoted_line.csv'], column_count_mismatch = 'truncate')
+ORDER BY ALL;
+----
+ab;g	5
+abc	1
+abd	2
+abe	3
+abf	4

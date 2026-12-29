@@ -913,7 +913,7 @@ bool JSONReader::SkipToNextFeature(JSONReaderScanState &scan_state) {
 	auto &buffer_size = scan_state.buffer_size;
 	auto &part = scan_state.collection_part;
 	// every character of the type can be written as an escape of six characters
-	static constexpr idx_t MAXIMUM_TYPE_SIZE = 17 * 6;
+	static constexpr idx_t MAXIMUM_TYPE_SIZE = idx_t(17) * 6;
 	while (part != FeatureCollectionPart::FEATURES) {
 		if (part == FeatureCollectionPart::FEATURES_START) {
 			SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);

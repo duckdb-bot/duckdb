@@ -52,6 +52,36 @@ SELECT finalize(combine(list(k ORDER BY j ASC NULLS LAST) EXPORT_STATE, list(k O
 ----
 Cannot COMBINE aggregate states of "list" that hold different types: STRUCT(v0 INTEGER, v1 INTEGER)[] <> STRUCT(v0 INTEGER, v1 VARCHAR)[]
 
+# states inside of a state are named by their aggregates
+statement ok
+CREATE TEMP TABLE states AS SELECT min(k) EXPORT_STATE AS a, max(k) EXPORT_STATE AS b FROM docs;
+
+statement error
+SELECT combine(list(1 ORDER BY a ASC NULLS LAST) EXPORT_STATE, list(1 ORDER BY b ASC NULLS LAST) EXPORT_STATE) FROM states;
+----
+Cannot COMBINE aggregate states of "list" that hold different types: STRUCT(v0 INTEGER, v1 min(INTEGER))[] <> STRUCT(v0 INTEGER, v1 max(INTEGER))[]
+
+statement error
+SELECT combine(first(a) EXPORT_STATE, first(b) EXPORT_STATE) FROM states;
+----
+Cannot COMBINE aggregate states of "first" that were created with different parameters: ['min(INTEGER)'] <> ['max(INTEGER)']
+
+statement error
+SELECT combine(first({'s': [a]}) EXPORT_STATE, first({'s': [b]}) EXPORT_STATE) FROM states;
+----
+Cannot COMBINE aggregate states of "first" that were created with different parameters: ['STRUCT(s min(INTEGER)[])'] <> ['STRUCT(s max(INTEGER)[])']
+
+statement error
+SELECT combine(first(a) EXPORT_STATE, last(a) EXPORT_STATE) FROM states;
+----
+Cannot COMBINE aggregate states from different functions, first(min(INTEGER)) <> last(min(INTEGER))
+
+statement error
+SELECT combine(first(a) EXPORT_STATE, first(b) EXPORT_STATE)
+FROM (SELECT first(a) EXPORT_STATE AS a, first(b) EXPORT_STATE AS b FROM states);
+----
+Cannot COMBINE aggregate states of "first" that were created with different parameters: ['first(min(INTEGER))'] <> ['first(max(INTEGER))']
+
 # two aggregates
 statement error
 SELECT finalize(combine(min(k) EXPORT_STATE, max(k) EXPORT_STATE)) FROM docs;

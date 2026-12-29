@@ -620,11 +620,46 @@ unique_ptr<ExportAggregateBindData> BindAggregateStateInternal(FunctionBinder &f
 	return make_uniq<ExportAggregateBindData>(std::move(wrapper), std::move(reconstructed.second), state_size);
 }
 
+string StateSignature(const LogicalType &type);
+
+// the type with the signature as the name of each aggregate state in it
+LogicalType NameStates(const LogicalType &type) {
+	auto name_state = [](const LogicalType &child) {
+		return child.IsAggregateState() && child.HasExtensionInfo() ? child.WithAlias(StateSignature(child)) : child;
+	};
+	// a type with a name is printed as that name, whatever is inside of it
+	auto has_name = [](const LogicalType &child) {
+		return child.HasAlias();
+	};
+	return TypeVisitor::VisitReplace(type, name_state, has_name);
+}
+
+// the parameters of an aggregate with the signature as the name of each aggregate state in them
+Value NameStates(const Value &value) {
+	if (value.IsNull()) {
+		return value;
+	}
+	auto &type = value.type();
+	if (type.id() == LogicalTypeId::TYPE) {
+		return Value::TYPE(NameStates(TypeValue::GetType(value)));
+	}
+	if (type.id() != LogicalTypeId::LIST && type.id() != LogicalTypeId::STRUCT) {
+		return value;
+	}
+	const bool is_list = type.id() == LogicalTypeId::LIST;
+	vector<Value> children;
+	for (auto &child : is_list ? ListValue::GetChildren(value) : StructValue::GetChildren(value)) {
+		children.push_back(NameStates(child));
+	}
+	return is_list ? Value::LIST(ListType::GetChildType(type), std::move(children))
+	               : Value::STRUCT(type, std::move(children));
+}
+
 // the aggregate that a state was exported from, with its parameters and its order
 string StateSignature(const LogicalType &type) {
 	auto info = type.GetExtensionInfo();
 	if (!type.IsAggregateState() || !info) {
-		return type.ToString();
+		return NameStates(type).ToString();
 	}
 	auto &properties = info->properties;
 	auto name = properties.find("function_name");
@@ -634,7 +669,7 @@ string StateSignature(const LogicalType &type) {
 	if (parameters != properties.end() && !parameters->second.IsNull() &&
 	    parameters->second.type().id() == LogicalTypeId::LIST) {
 		for (auto &parameter : ListValue::GetChildren(parameters->second)) {
-			parameter_names.push_back(parameter.ToString());
+			parameter_names.push_back(NameStates(parameter).ToString());
 		}
 	}
 	auto result = (name == properties.end() ? "?" : name->second.ToString()) + "(";
@@ -663,11 +698,12 @@ string StateSignature(const LogicalType &type) {
 			auto right_params = right_props.find("parameters");
 			if (left_params == left_props.end() || right_params == right_props.end() ||
 			    left_params->second != right_params->second) {
-				throw BinderException("Cannot COMBINE aggregate states of \"%s\" that were created with different "
-				                      "parameters: %s <> %s",
-				                      StringValue::Get(left_name->second),
-				                      left_params == left_props.end() ? "?" : left_params->second.ToString(),
-				                      right_params == right_props.end() ? "?" : right_params->second.ToString());
+				throw BinderException(
+				    "Cannot COMBINE aggregate states of \"%s\" that were created with different "
+				    "parameters: %s <> %s",
+				    StringValue::Get(left_name->second),
+				    left_params == left_props.end() ? "?" : NameStates(left_params->second).ToString(),
+				    right_params == right_props.end() ? "?" : NameStates(right_params->second).ToString());
 			}
 			// states with the same parameters differ in their order, or in the types of what they hold
 			auto left_orders = left_props.find("order_bys");
@@ -683,8 +719,8 @@ string StateSignature(const LogicalType &type) {
 			}
 			throw BinderException("Cannot COMBINE aggregate states of \"%s\" that hold different types: %s <> %s",
 			                      StringValue::Get(left_name->second),
-			                      left_type.WithAlias("").WithExtensionInfo(nullptr).ToString(),
-			                      right_type.WithAlias("").WithExtensionInfo(nullptr).ToString());
+			                      NameStates(left_type.WithAlias("").WithExtensionInfo(nullptr)).ToString(),
+			                      NameStates(right_type.WithAlias("").WithExtensionInfo(nullptr)).ToString());
 		}
 	}
 	throw BinderException("Cannot COMBINE aggregate states from different functions, %s <> %s",

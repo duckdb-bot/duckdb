@@ -135,6 +135,30 @@ TEST_CASE("Test Custom Type Registration", "[capi]") {
 	REQUIRE(result->Fetch<string>(0, 0) == "NUMBER");
 }
 
+TEST_CASE("Test that the errors of combine keep the names of registered types", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	// two types that are lists of the same aggregate state
+	auto state = tester.Query("SELECT min(1) EXPORT_STATE");
+	REQUIRE_NO_FAIL(*state);
+	auto state_type = duckdb_column_logical_type(&state->InternalResult(), 0);
+	for (auto name : {"ALPHA", "BETA"}) {
+		auto type = duckdb_create_list_type(state_type);
+		duckdb_logical_type_set_alias(type, name);
+		REQUIRE(duckdb_register_logical_type(tester.connection, type, nullptr) == DuckDBSuccess);
+		duckdb_destroy_logical_type(&type);
+	}
+	duckdb_destroy_logical_type(&state_type);
+
+	auto result = tester.Query("SELECT combine(first(NULL::ALPHA) EXPORT_STATE, first(NULL::BETA) EXPORT_STATE)");
+	REQUIRE_FAIL(result);
+	REQUIRE_THAT(result->ErrorMessage(), Catch::Matchers::Contains("different parameters: [ALPHA] <> [BETA]"));
+	result = tester.Query("SELECT combine(first(NULL::ALPHA) EXPORT_STATE, last(NULL::ALPHA) EXPORT_STATE)");
+	REQUIRE_FAIL(result);
+	REQUIRE_THAT(result->ErrorMessage(), Catch::Matchers::Contains("first(ALPHA) <> last(ALPHA)"));
+}
+
 TEST_CASE("Test Custom Type Function", "[capi]") {
 	CAPITester tester;
 	duckdb::unique_ptr<CAPIResult> result;

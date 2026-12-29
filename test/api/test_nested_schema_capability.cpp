@@ -42,6 +42,31 @@ TEST_CASE("A nested search path entry is looked up in an invalidated database", 
 	REQUIRE(CatalogSearchEntry::ListToString(search_path.GetSetPaths()) == "m2.main");
 }
 
+TEST_CASE("A nested search path entry that does not exist does not select a database", "[api][nested_schema]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS m2"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS d"));
+	REQUIRE_NO_FAIL(con.Query("USE d"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA outer_s"));
+
+	auto &search_path = *ClientData::Get(*con.context).catalog_search_path;
+	// the last part is the name of a database, but the entry names a schema below outer_s
+	auto entry = CatalogSearchEntry::FromSchemaPath(Identifier(), {Identifier("outer_s"), Identifier("m2")});
+	con.BeginTransaction();
+	REQUIRE_THROWS_WITH(search_path.Set(entry, CatalogSetPathType::SET_SCHEMA),
+	                    Catch::Contains("No catalog + schema named"));
+	con.Rollback();
+	REQUIRE(CatalogSearchEntry::ListToString(search_path.GetSetPaths()) == "d.main");
+
+	// the entry selects the schema once that exists
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA outer_s.m2"));
+	con.BeginTransaction();
+	search_path.Set(entry, CatalogSetPathType::SET_SCHEMA);
+	con.Rollback();
+	REQUIRE(CatalogSearchEntry::ListToString(search_path.GetSetPaths()) == "d.outer_s.m2");
+}
+
 namespace {
 
 //! Simulate an extension that silently discards parent schema names.

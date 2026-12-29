@@ -226,7 +226,7 @@ void CatalogSearchPath::Set(vector<CatalogSearchEntry> new_paths, CatalogSetPath
 			continue;
 		}
 		// only schema supplied - check if this is a catalog instead
-		if (path.GetCatalog().empty()) {
+		if (path.GetCatalog().empty() && !path.IsNested()) {
 			auto catalog = Catalog::GetCatalogEntry(context, path.GetSchema());
 			if (catalog) {
 				auto default_schema = catalog->GetDefaultSchema();

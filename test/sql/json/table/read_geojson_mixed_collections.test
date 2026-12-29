@@ -588,7 +588,8 @@ TO '{TEMP_DIR}/mix_many.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '')
 
 query II
 SELECT typeof(extra), count(extra)
-FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_parsed.geojson', '{TEMP_DIR}/mix_many.geojson'])
+FROM read_json(['{TEMP_DIR}/mix_e.json', '{TEMP_DIR}/mix_parsed.geojson', '{TEMP_DIR}/mix_many.geojson'],
+               sample_size = 2049)
 GROUP BY ALL;
 ----
 JSON	2050

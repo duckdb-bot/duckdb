@@ -73,6 +73,25 @@ SELECT (x::FLOAT * -0.0::FLOAT)::VARCHAR, (x::FLOAT * 0.0::FLOAT)::VARCHAR FROM 
 ----
 -0.0	0.0
 
+# filters whose constants differ only in the sign of zero or of NaN neither contradict nor imply each other
+statement ok
+CREATE TABLE k AS SELECT -1::DOUBLE AS k;
+
+query I
+SELECT count(*) FROM k WHERE atan2(0.0::DOUBLE, k) > 3 AND atan2(-0.0::DOUBLE, k) < -3;
+----
+1
+
+query I
+SELECT count(*) FROM k WHERE atan2(0.0::DOUBLE, k) > 3 AND atan2(-0.0::DOUBLE, k) > 3;
+----
+0
+
+query I
+SELECT count(*) FROM k WHERE signbit(greatest(k, 'nan'::DOUBLE)) = false AND signbit(greatest(k, -'nan'::DOUBLE)) = true;
+----
+1
+
 require icu
 
 statement ok

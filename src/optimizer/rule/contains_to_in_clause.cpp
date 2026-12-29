@@ -30,6 +30,9 @@ unique_ptr<Expression> ContainsToInClauseRule::Apply(LogicalOperator &op, vector
 
 	// Null list: result is always NULL regardless of the probe value.
 	if (list_val.IsNull()) {
+		if (!rewriter.CanDropExpression(*probe_arg)) {
+			return nullptr;
+		}
 		changes_made = true;
 		return make_uniq<BoundConstantExpression>(Value(LogicalType::BOOLEAN));
 	}
@@ -57,6 +60,10 @@ unique_ptr<Expression> ContainsToInClauseRule::Apply(LogicalOperator &op, vector
 			}
 			changes_made = true;
 			return make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+		}
+		// ConstantOrNull drops a probe of the untyped NULL type
+		if (probe_arg->GetReturnType().id() == LogicalTypeId::SQLNULL && !rewriter.CanDropExpression(*probe_arg)) {
+			return nullptr;
 		}
 		changes_made = true;
 		return ExpressionRewriter::ConstantOrNull(GetContext(), probe_arg->Copy(), Value::BOOLEAN(false));

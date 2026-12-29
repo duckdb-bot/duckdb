@@ -449,6 +449,36 @@ NULL
 NULL
 NULL
 
+# list_contains over a NULL list, and over a list of NULLs with an operand of the untyped NULL type
+statement ok
+CREATE SEQUENCE scontains;
+
+query II
+SELECT list_contains(NULL::BIGINT[], nextval('scontains')),
+	list_contains([NULL], CASE WHEN nextval('scontains') > 0 THEN NULL END) FROM v;
+----
+NULL	NULL
+NULL	NULL
+NULL	NULL
+
+query I
+SELECT nextval('scontains');
+----
+7
+
+query II
+SELECT has_error(list_contains(NULL::INTEGER[], CAST(x::VARCHAR || 'bad' AS INTEGER))),
+	has_error(list_contains([NULL], CASE WHEN CAST(x::VARCHAR || 'bad' AS INTEGER) > 0 THEN NULL END)) FROM v;
+----
+true	true
+true	true
+true	true
+
+query II
+EXPLAIN SELECT list_contains(NULL::INTEGER[], x), list_contains([NULL], CASE WHEN x > 1 THEN NULL END) FROM v;
+----
+physical_plan	<!REGEX>:.*contains.*
+
 # operands that can be dropped are still dropped
 query II
 EXPLAIN SELECT x > NULL, struct_extract(struct_pack(a := x, b := x + 1), 'a') FROM v;

@@ -268,6 +268,13 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction tr
 			return nullptr;
 		}
 	}
+	if (info.type == CatalogType::MACRO_ENTRY || info.type == CatalogType::TABLE_MACRO_ENTRY) {
+		CheckMatchRecognizeIsSupported(transaction, info, info.GetFunctionName());
+	}
+	return AddEntry(transaction, CreateFunctionEntry(info), info.on_conflict);
+}
+
+unique_ptr<StandardEntry> DuckSchemaEntry::CreateFunctionEntry(CreateFunctionInfo &info) {
 	unique_ptr<StandardEntry> function;
 	switch (info.type) {
 	case CatalogType::SCALAR_FUNCTION_ENTRY:
@@ -282,7 +289,6 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction tr
 	case CatalogType::TABLE_MACRO_ENTRY:
 		LegacyCase::Normalize(catalog, info);
 		CheckStoredQueryIsSupported(catalog, info);
-		CheckMatchRecognizeIsSupported(transaction, info, info.GetFunctionName());
 		function = MacroCatalogEntry::Create(catalog, *this, info.Cast<CreateMacroInfo>());
 		break;
 	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
@@ -301,7 +307,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction tr
 		throw InternalException("Unknown function type \"%s\"", CatalogTypeToString(info.type));
 	}
 	function->internal = info.internal;
-	return AddEntry(transaction, std::move(function), info.on_conflict);
+	return function;
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::AddEntry(CatalogTransaction transaction, unique_ptr<StandardEntry> entry,

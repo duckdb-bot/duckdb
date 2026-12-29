@@ -301,6 +301,12 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 	return node;
 }
 
+//! Whether the sample has objects and nothing else but nulls. The type of such a sample is not always a STRUCT, as
+//! objects with many different keys become a MAP and objects at the depth limit become JSON
+static bool HasOnlyObjects(const JSONStructureNode &node) {
+	return node.descriptions.size() == 1 && node.descriptions[0].type == LogicalTypeId::STRUCT;
+}
+
 void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
                                   vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &return_types,
                                   vector<Identifier> &names, bool sample_truncated) {
@@ -316,7 +322,8 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 	if (options.record_type == JSONRecordType::AUTO_DETECT) {
 		if (options.geojson.value_or(false) && IsGeoJSONFeatureType(type)) {
 			options.record_type = JSONRecordType::FEATURES;
-		} else if (type.id() == LogicalTypeId::STRUCT) {
+		} else if (type.id() == LogicalTypeId::STRUCT || (!names.empty() && HasOnlyObjects(node))) {
+			// A given column is a key of the objects, whatever type the objects were given as a whole
 			options.record_type = JSONRecordType::RECORDS;
 		} else {
 			options.record_type = JSONRecordType::VALUES;

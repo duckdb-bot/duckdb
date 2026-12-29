@@ -1,0 +1,107 @@
+# name: test/sql/json/table/read_json_one_column_objects.test
+# description: One given column is a key of the objects of a file, whatever type the objects are detected as
+# group: [table]
+
+require json
+
+# 300 objects with one key in common and one key of their own, which are detected as a MAP
+statement ok
+COPY (
+	SELECT '{"a":' || i || ',"key_' || i || '":' || i || '}' FROM range(300) t(i)
+) TO '{TEMP_DIR}/wide.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEMP_DIR}/wide.json'));
+----
+json	MAP(VARCHAR, BIGINT)
+
+# The given column reads its key and not the whole object
+query III
+SELECT count(*), min(a), max(a) FROM read_json('{TEMP_DIR}/wide.json', columns = {a: 'VARCHAR'});
+----
+300	0	99
+
+query III
+SELECT count(*), sum(a), max(a) FROM read_json('{TEMP_DIR}/wide.json', columns = {a: 'INTEGER'});
+----
+300	44850	299
+
+query III
+SELECT count(*), sum(a), max(a) FROM read_ndjson('{TEMP_DIR}/wide.json', columns = {a: 'INTEGER'});
+----
+300	44850	299
+
+# A key that only one object has
+query II
+SELECT count(*), sum(key_7) FROM read_json('{TEMP_DIR}/wide.json', columns = {key_7: 'INTEGER'});
+----
+300	7
+
+# The same for an array of such objects
+statement ok
+COPY (
+	SELECT '[' || string_agg('{"a":' || i || ',"key_' || i || '":' || i || '}', ',' ORDER BY i) || ']'
+	FROM range(300) t(i)
+) TO '{TEMP_DIR}/wide_array.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(a) FROM read_json('{TEMP_DIR}/wide_array.json', columns = {a: 'INTEGER'});
+----
+300	44850
+
+# And for objects that the depth limit leaves as JSON
+query II
+SELECT count(*), sum(a) FROM read_json('{TEMP_DIR}/wide.json', columns = {a: 'INTEGER'}, maximum_depth = 0);
+----
+300	44850
+
+# A null before or between the objects is a row without a value
+statement ok
+COPY (
+	SELECT unnest(['null', '{"a":1}', 'null', '{"a":2,"b":3}'])
+) TO '{TEMP_DIR}/nulls.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), count(a), sum(a)
+FROM read_json('{TEMP_DIR}/nulls.json', columns = {a: 'INTEGER'}, format = 'newline_delimited', maximum_depth = 0);
+----
+4	2	3
+
+# A value after the sample that is no object fails as it does after a sample of ordinary records
+statement ok
+COPY (
+	SELECT string_agg('{"a":' || i || ',"key_' || i || '":' || i || '}', chr(10) ORDER BY i) || chr(10) || '[1,2]'
+	FROM range(300) t(i)
+) TO '{TEMP_DIR}/late_array.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT sum(a) FROM read_json('{TEMP_DIR}/late_array.json', columns = {a: 'INTEGER'},
+                             format = 'newline_delimited', sample_size = 300);
+----
+Expected OBJECT, but got ARRAY
+
+query II
+SELECT count(*), count(a)
+FROM read_json('{TEMP_DIR}/late_array.json', columns = {a: 'INTEGER'}, format = 'newline_delimited',
+               sample_size = 300, ignore_errors = true);
+----
+301	300
+
+# records = false still reads each object as one value
+query II
+SELECT count(*), min(a) FROM read_json('{TEMP_DIR}/wide.json', columns = {a: 'VARCHAR'}, records = false);
+----
+300	{"a":0,"key_0":0}
+
+# Values that are no objects fill the one column as before, also between objects
+statement ok
+COPY (
+	SELECT unnest(['{"a":3}', '[1,2]', '4'])
+) TO '{TEMP_DIR}/values.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query T
+SELECT a FROM read_json('{TEMP_DIR}/values.json', columns = {a: 'VARCHAR'}, format = 'newline_delimited');
+----
+{"a":3}
+[1,2]
+4

@@ -7,6 +7,10 @@ require icu
 statement ok
 SET TimeZone = 'UTC';
 
+# above the threshold a PIVOT compares its values as text in UTC
+statement ok
+SET pivot_filter_threshold = 100;
+
 statement ok
 CREATE TABLE instants (ts TIMESTAMPTZ);
 

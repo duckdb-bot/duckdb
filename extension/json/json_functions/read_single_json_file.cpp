@@ -394,9 +394,9 @@ static LogicalType ExtendType(ReadStructure &read, const LogicalType &type, cons
 			auto child =
 			    ExtendType(read, ListType::GetChildType(type), description.children[0], depth + 1, parsed_child);
 			if (parsed_child.id() != LogicalTypeId::INVALID) {
-				parsed_types = LogicalType::LIST(std::move(parsed_child));
+				parsed_types = LogicalType::LIST(parsed_child);
 			}
-			return LogicalType::LIST(std::move(child));
+			return LogicalType::LIST(child);
 		}
 		if (description.type == LogicalTypeId::STRUCT && type.id() == LogicalTypeId::MAP) {
 			auto values = JSONStructureNode::EmptyLike(node);

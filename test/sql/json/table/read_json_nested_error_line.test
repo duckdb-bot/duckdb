@@ -56,7 +56,7 @@ statement ok
 COPY (SELECT * FROM (VALUES ('{"u": "not_list"}'), ('{"u": ["\\q"]}')) t(line)) TO '{TEST_DIR}/error_line_blob_list.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
 
 statement ok
-COPY (SELECT * FROM (VALUES ('{"u": ["ok", "ok"]}'), ('{"u": ["\\q", "ok"]}'), ('{"u": "not_array"}')) t(line)) TO '{TEST_DIR}/error_line_blob_array.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+COPY (SELECT * FROM (VALUES ('{"u": ["ok", "ok"]}'), ('{"u": ["ok", "ok"]}'), ('{"u": ["\\q", "ok"]}'), ('{"u": "not_array"}')) t(line)) TO '{TEST_DIR}/error_line_blob_array.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
 
 statement ok
 COPY (SELECT * FROM (VALUES ('{"u": "not_map"}'), ('{"u": {"k": "\\q"}}')) t(line)) TO '{TEST_DIR}/error_line_blob_map.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
@@ -162,7 +162,7 @@ in line 1: Expected ARRAY, but got VARCHAR: "not_list"
 statement error
 SELECT * FROM read_json('{TEST_DIR}/error_line_blob_array.json', columns := {u: 'BLOB[2]'})
 ----
-in line 3: Expected ARRAY, but got VARCHAR: "not_array"
+in line 4: Expected ARRAY, but got VARCHAR: "not_array"
 
 statement error
 SELECT * FROM read_json('{TEST_DIR}/error_line_blob_map.json', columns := {u: 'MAP(VARCHAR, BLOB)'})

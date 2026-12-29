@@ -13,23 +13,25 @@
 namespace duckdb {
 
 static string PragmaTableInfo(ClientContext &context, const FunctionParameters &parameters) {
-	return StringUtil::Format("SELECT * FROM pragma_table_info(%s);", SQLString(parameters.values[0].ToString()));
+	return StringUtil::Format("SELECT * FROM system.main.pragma_table_info(%s);",
+	                          SQLString(parameters.values[0].ToString()));
 }
 
 string PragmaShowTables(const string &filter) {
-	auto where_clause = "WHERE " + filter;
+	// The table functions are read and not the views over them, whose queries call functions by a plain name
+	auto where_clause = "WHERE NOT internal AND (" + filter + ")";
 
 	// clang-format off
 	string query = R"EOF(
 	with "tables" as
 	(
 		SELECT table_name as "name"
-		FROM duckdb_tables
+		FROM system.main.duckdb_tables()
 		)EOF" + where_clause + R"EOF(
 	), "views" as
 	(
 		SELECT view_name as "name"
-		FROM duckdb_views
+		FROM system.main.duckdb_views()
 		)EOF" + where_clause + R"EOF(
 	), db_objects as
 	(
@@ -55,12 +57,13 @@ string PragmaShowTablesExpanded() {
 		t.database_name AS database,
 		t.schema_name AS schema,
 		t.table_name AS name,
-		LIST(c.column_name order by c.column_index) AS column_names,
-		LIST(c.data_type order by c.column_index) AS column_types,
-		FIRST(t.temporary) AS temporary,
-	FROM duckdb_tables t
-	JOIN duckdb_columns c
+		system.main.list(c.column_name order by c.column_index) AS column_names,
+		system.main.list(c.data_type order by c.column_index) AS column_types,
+		system.main.first(t.temporary) AS temporary,
+	FROM system.main.duckdb_tables() t
+	JOIN system.main.duckdb_columns() c
 	USING (table_oid)
+	WHERE NOT t.internal AND NOT c.internal
 	GROUP BY database, schema, name, t.table_oid
 
 	UNION ALL
@@ -69,12 +72,13 @@ string PragmaShowTablesExpanded() {
 		v.database_name AS database,
 		v.schema_name AS schema,
 		v.view_name AS name,
-		LIST(c.column_name order by c.column_index) AS column_names,
-		LIST(c.data_type order by c.column_index) AS column_types,
-		FIRST(v.temporary) AS temporary,
-	FROM duckdb_views v
-	JOIN duckdb_columns c
+		system.main.list(c.column_name order by c.column_index) AS column_names,
+		system.main.list(c.data_type order by c.column_index) AS column_types,
+		system.main.first(v.temporary) AS temporary,
+	FROM system.main.duckdb_views() v
+	JOIN system.main.duckdb_columns() c
 	ON (v.view_oid=c.table_oid)
+	WHERE NOT v.internal AND NOT c.internal
 	GROUP BY database, schema, name, v.view_oid
 
 	ORDER BY database, schema, name
@@ -86,7 +90,7 @@ static string PragmaShowTablesExpanded(ClientContext &context, const FunctionPar
 }
 
 string PragmaShowDatabases() {
-	return "SELECT database_name FROM duckdb_databases() WHERE NOT internal ORDER BY database_name;";
+	return "SELECT database_name FROM system.main.duckdb_databases() WHERE NOT internal ORDER BY database_name;";
 }
 
 static string PragmaShowDatabases(ClientContext &context, const FunctionParameters &parameters) {
@@ -94,27 +98,28 @@ static string PragmaShowDatabases(ClientContext &context, const FunctionParamete
 }
 
 string PragmaShowVariables() {
-	return "SELECT * FROM duckdb_variables() ORDER BY name";
+	return "SELECT * FROM system.main.duckdb_variables() ORDER BY name";
 }
 
 static string PragmaDatabaseList(ClientContext &context, const FunctionParameters &parameters) {
-	return "SELECT * FROM pragma_database_list;";
+	return "SELECT database_oid AS seq, database_name AS name, path AS file FROM system.main.duckdb_databases() "
+	       "WHERE NOT internal ORDER BY 1;";
 }
 
 static string PragmaCollations(ClientContext &context, const FunctionParameters &parameters) {
-	return "SELECT * FROM pragma_collations() ORDER BY 1;";
+	return "SELECT * FROM system.main.pragma_collations() ORDER BY 1;";
 }
 
 static string PragmaFunctionsQuery(ClientContext &context, const FunctionParameters &parameters) {
-	return "SELECT function_name AS name, upper(function_type) AS type, parameter_types AS parameters, varargs, "
-	       "return_type, has_side_effects AS side_effects"
-	       " FROM duckdb_functions()"
+	return "SELECT function_name AS name, system.main.upper(function_type) AS type, parameter_types AS parameters, "
+	       "varargs, return_type, has_side_effects AS side_effects"
+	       " FROM system.main.duckdb_functions()"
 	       " WHERE function_type IN ('scalar', 'aggregate')"
 	       " ORDER BY 1;";
 }
 
 string PragmaShow(const string &table_name) {
-	return StringUtil::Format("SELECT * FROM pragma_show(%s);", SQLString(table_name));
+	return StringUtil::Format("SELECT * FROM system.main.pragma_show(%s);", SQLString(table_name));
 }
 
 static string PragmaShow(ClientContext &context, const FunctionParameters &parameters) {
@@ -122,16 +127,16 @@ static string PragmaShow(ClientContext &context, const FunctionParameters &param
 }
 
 static string PragmaVersion(ClientContext &context, const FunctionParameters &parameters) {
-	return "SELECT * FROM pragma_version();";
+	return "SELECT * FROM system.main.pragma_version();";
 }
 
 static string PragmaExtensionVersions(ClientContext &context, const FunctionParameters &parameters) {
-	return "select extension_name, extension_version, install_mode, installed_from from duckdb_extensions() where "
-	       "installed";
+	return "select extension_name, extension_version, install_mode, installed_from from "
+	       "system.main.duckdb_extensions() where installed";
 }
 
 static string PragmaPlatform(ClientContext &context, const FunctionParameters &parameters) {
-	return "SELECT * FROM pragma_platform();";
+	return "SELECT * FROM system.main.pragma_platform();";
 }
 
 static string PragmaImportDatabase(ClientContext &context, const FunctionParameters &parameters) {
@@ -182,19 +187,20 @@ static string PragmaCopyDatabase(ClientContext &context, const FunctionParameter
 }
 
 static string PragmaDatabaseSize(ClientContext &context, const FunctionParameters &parameters) {
-	return "SELECT * FROM pragma_database_size();";
+	return "SELECT * FROM system.main.pragma_database_size();";
 }
 
 static string PragmaStorageInfo(ClientContext &context, const FunctionParameters &parameters) {
-	return StringUtil::Format("SELECT * FROM pragma_storage_info(%s);", SQLString(parameters.values[0].ToString()));
+	return StringUtil::Format("SELECT * FROM system.main.pragma_storage_info(%s);",
+	                          SQLString(parameters.values[0].ToString()));
 }
 
 static string PragmaMetadataInfo(ClientContext &context, const FunctionParameters &parameters) {
-	return "SELECT * FROM pragma_metadata_info();";
+	return "SELECT * FROM system.main.pragma_metadata_info();";
 }
 
 static string PragmaUserAgent(ClientContext &context, const FunctionParameters &parameters) {
-	return "SELECT * FROM pragma_user_agent()";
+	return "SELECT * FROM system.main.pragma_user_agent()";
 }
 
 void PragmaQueries::RegisterFunction(BuiltinFunctions &set) {

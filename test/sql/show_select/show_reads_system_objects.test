@@ -1,0 +1,294 @@
+# name: test/sql/show_select/show_reads_system_objects.test
+# description: SHOW and PRAGMA statements read the system objects they query, not a user's objects of those names
+# group: [show_select]
+
+statement ok
+CREATE TABLE sales (region VARCHAR, amount INTEGER);
+
+statement ok
+ATTACH ':memory:' AS shop_db;
+
+# Tables that are saved copies of the views that SHOW reads
+statement ok
+CREATE TABLE duckdb_tables AS FROM duckdb_tables;
+
+statement ok
+CREATE TABLE duckdb_views AS FROM duckdb_views;
+
+statement ok
+CREATE TABLE duckdb_columns AS FROM duckdb_columns;
+
+statement ok
+CREATE TABLE shops (city VARCHAR);
+
+statement ok
+CREATE TABLE shop_db.items (i INTEGER);
+
+query I
+SHOW TABLES;
+----
+duckdb_columns
+duckdb_tables
+duckdb_views
+sales
+shops
+
+query II
+SELECT name, column_names FROM (SHOW ALL TABLES) WHERE name IN ('sales', 'shops', 'items') ORDER BY name;
+----
+items	[i]
+sales	[region, amount]
+shops	[city]
+
+query I
+SHOW TABLES FROM shop_db;
+----
+items
+
+statement ok
+DROP TABLE duckdb_tables;
+
+statement ok
+DROP TABLE duckdb_views;
+
+statement ok
+DROP TABLE duckdb_columns;
+
+# A CTE with the name of such a view
+query I
+WITH duckdb_tables AS (SELECT * FROM duckdb_tables() WHERE table_name <> 'sales')
+SELECT name FROM (SHOW TABLES) ORDER BY name;
+----
+sales
+shops
+
+# Macros with the names of the functions that the statements call
+statement ok
+CREATE MACRO list(x) AS error('a macro of the user was called');
+
+statement ok
+CREATE MACRO first(x) AS error('a macro of the user was called');
+
+statement ok
+CREATE MACRO lower(x) AS error('a macro of the user was called');
+
+statement ok
+CREATE MACRO upper(x) AS error('a macro of the user was called');
+
+query II
+SELECT name, column_names FROM (SHOW ALL TABLES) WHERE name IN ('sales', 'shops', 'items') ORDER BY name;
+----
+items	[i]
+sales	[region, amount]
+shops	[city]
+
+query I
+SHOW TABLES FROM shop_db;
+----
+items
+
+statement ok
+PRAGMA functions;
+
+# Table macros with the names of the table functions
+foreach name duckdb_tables duckdb_views duckdb_columns duckdb_databases duckdb_schemas duckdb_variables
+
+statement ok
+CREATE MACRO {name}() AS TABLE SELECT error('a macro of the user was called') AS x;
+
+endloop
+
+foreach name duckdb_functions duckdb_extensions
+
+statement ok
+CREATE MACRO {name}() AS TABLE SELECT error('a macro of the user was called') AS x;
+
+endloop
+
+foreach name pragma_collations pragma_version pragma_platform pragma_metadata_info pragma_database_size
+
+statement ok
+CREATE MACRO {name}() AS TABLE SELECT error('a macro of the user was called') AS x;
+
+endloop
+
+foreach name pragma_user_agent duckdb_external_resources duckdb_external_resource_types
+
+statement ok
+CREATE MACRO {name}() AS TABLE SELECT error('a macro of the user was called') AS x;
+
+endloop
+
+foreach name pragma_table_info pragma_storage_info pragma_show
+
+statement ok
+CREATE MACRO {name}(t) AS TABLE SELECT error('a macro of the user was called') AS x;
+
+endloop
+
+# The queries of the user still get them
+statement error
+SELECT * FROM duckdb_databases();
+----
+a macro of the user was called
+
+query I
+SHOW TABLES;
+----
+sales
+shops
+
+query II
+SELECT name, column_names FROM (SHOW ALL TABLES) WHERE name IN ('sales', 'shops', 'items') ORDER BY name;
+----
+items	[i]
+sales	[region, amount]
+shops	[city]
+
+query I
+SELECT database_name FROM (SHOW DATABASES) WHERE database_name = 'shop_db';
+----
+shop_db
+
+statement ok
+SET VARIABLE shop_variable = 1;
+
+query I
+SELECT name FROM (SHOW VARIABLES);
+----
+shop_variable
+
+query I
+SELECT count(*) > 0 FROM (SHOW SCHEMAS);
+----
+true
+
+query I
+SELECT column_name FROM (DESCRIBE sales);
+----
+region
+amount
+
+foreach statement databases schemas variables
+
+statement ok
+SHOW {statement};
+
+endloop
+
+statement ok
+SHOW EXTERNAL RESOURCES;
+
+statement ok
+SHOW EXTERNAL RESOURCE TYPES;
+
+# With ALL the function replaces itself by a query that reads the registry
+query I
+SELECT count(*) FROM (SHOW ALL EXTERNAL RESOURCES);
+----
+0
+
+foreach pragma show_tables show_tables_expanded show_databases collations version platform metadata_info
+
+statement ok
+PRAGMA {pragma};
+
+endloop
+
+foreach pragma database_size user_agent functions
+
+statement ok
+PRAGMA {pragma};
+
+endloop
+
+statement ok
+PRAGMA extension_versions;
+
+statement ok
+PRAGMA table_info('sales');
+
+statement ok
+PRAGMA storage_info('sales');
+
+# A view with the name of the view that a pragma reads
+statement ok
+CREATE VIEW pragma_database_list AS SELECT error('a view of the user was read') AS x;
+
+statement ok
+PRAGMA database_list;
+
+# The parameters of a macro have nothing to do with the columns that the statements read
+statement ok
+CREATE MACRO count_tables(name, table_name, database_name, internal) AS (SELECT count(*) FROM (SHOW TABLES));
+
+# two tables and the view
+query I
+SELECT count_tables(1, 2, 3, 4);
+----
+3
+
+statement ok
+CREATE MACRO count_databases(database_name, internal) AS (SELECT count(*) FROM (SHOW DATABASES));
+
+query I
+SELECT count_databases(1, 2) > 0;
+----
+true
+
+statement ok
+CREATE MACRO count_resources(name, type, managed, handle) AS (SELECT count(*) FROM (SHOW ALL EXTERNAL RESOURCES));
+
+query I
+SELECT count_resources(1, 2, 3, 4);
+----
+0
+
+# DESCRIBE still finds a CTE
+query I
+WITH described AS (SELECT 42 AS answer) SELECT column_name FROM (DESCRIBE described);
+----
+answer
+
+# A database of the search path that another connection detached is an error where the search path is read
+statement ok con1
+ATTACH ':memory:' AS gone_db;
+
+statement ok con1
+USE gone_db;
+
+statement ok con2
+DETACH gone_db;
+
+statement error con1
+SHOW TABLES;
+----
+Binder Error: Catalog "gone_db" does not exist!
+
+query I con1
+SELECT database_name FROM (SHOW DATABASES) WHERE database_name = 'shop_db';
+----
+shop_db
+
+query I con1
+SHOW TABLES FROM shop_db;
+----
+items
+
+# SHOW with the name of a table describes it and warns, also when a macro has the name of the function it calls
+statement ok
+DROP MACRO TABLE pragma_show;
+
+statement ok
+CREATE MACRO pragma_show() AS TABLE SELECT 1 AS x;
+
+statement ok
+SET enable_logging = true;
+
+statement ok
+SET warnings_as_errors = true;
+
+statement error
+SHOW sales;
+----
+<REGEX>:.*"SHOW sales" resolved to a table.*

@@ -63,9 +63,8 @@ static void AddNamedArgument(vector<FunctionArgument> &children, const string &n
 	children.emplace_back(Identifier(name), std::move(value));
 }
 
-// SHOW [ALL] EXTERNAL RESOURCES [WITH TYPE t] is the query
-// `SELECT * FROM duckdb_external_resources(discover := <all>, type := t)`, so it can be used wherever a query can,
-// such as a subquery.
+// SHOW [ALL] EXTERNAL RESOURCES [WITH TYPE t] is a query over the system function duckdb_external_resources,
+// so it can be used wherever a query can, such as a subquery.
 unique_ptr<QueryNode>
 PEGTransformerFactory::TransformShowExternalResources(PEGTransformer &transformer, const ShowType &show_rule,
                                                       const bool &has_result,
@@ -79,7 +78,9 @@ PEGTransformerFactory::TransformShowExternalResources(PEGTransformer &transforme
 		AddNamedArgument(children, "type", std::move(type));
 	}
 	auto table_function = make_uniq<TableFunctionRef>();
-	table_function->function = make_uniq<FunctionExpression>("duckdb_external_resources", std::move(children));
+	table_function->function = make_uniq<FunctionExpression>(
+	    QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(), "duckdb_external_resources"),
+	    std::move(children));
 
 	auto select_node = make_uniq<SelectNode>();
 	select_node->select_list.push_back(make_uniq<StarExpression>());
@@ -87,12 +88,13 @@ PEGTransformerFactory::TransformShowExternalResources(PEGTransformer &transforme
 	return std::move(select_node);
 }
 
-// SHOW EXTERNAL RESOURCE TYPES -> SELECT * FROM duckdb_external_resource_types()
+// SHOW EXTERNAL RESOURCE TYPES is a query over the system function duckdb_external_resource_types
 unique_ptr<QueryNode> PEGTransformerFactory::TransformShowExternalResourceTypes(PEGTransformer &transformer,
                                                                                 const ShowType &show_rule) {
 	auto table_function = make_uniq<TableFunctionRef>();
-	table_function->function =
-	    make_uniq<FunctionExpression>("duckdb_external_resource_types", vector<FunctionArgument>());
+	table_function->function = make_uniq<FunctionExpression>(
+	    QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(), "duckdb_external_resource_types"),
+	    vector<FunctionArgument>());
 
 	auto select_node = make_uniq<SelectNode>();
 	select_node->select_list.push_back(make_uniq<StarExpression>());

@@ -715,6 +715,8 @@ private:
 	//! Warns or throws when a subquery written without LATERAL references an earlier item of its FROM clause
 	void CheckImplicitLateralSubquery(const SubqueryRef &ref, const Binder &subquery_binder);
 	BoundStatement Bind(SubqueryRef &ref);
+	//! Bind a subquery with the binder that the caller made for it
+	BoundStatement BindSubquery(SubqueryRef &ref, shared_ptr<Binder> binder);
 	BoundStatement Bind(TableFunctionRef &ref);
 	BoundStatement Bind(EmptyTableRef &ref);
 	BoundStatement Bind(ExpressionListRef &ref);

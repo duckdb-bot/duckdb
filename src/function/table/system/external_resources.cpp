@@ -60,9 +60,9 @@ static bool MatchesType(const string &type, const string &type_name) {
 //! The registry scan restricted to `type`, as SQL.
 static string RegistryScan(const string &type) {
 	if (type.empty()) {
-		return "duckdb_external_resources()";
+		return "system.main.duckdb_external_resources()";
 	}
-	return "duckdb_external_resources(type := " + Value(type).ToSQLString() + ")";
+	return "system.main.duckdb_external_resources(type := " + Value(type).ToSQLString() + ")";
 }
 
 static bool RegistryHasType(ClientContext &context, const string &type) {
@@ -80,9 +80,10 @@ static unique_ptr<TableRef> ExternalResourcesBindReplace(ClientContext &context,
 		return nullptr; // the registry scan below
 	}
 	vector<string> branches;
-	branches.push_back("SELECT name, type, managed, NULL::VARCHAR AS state, NULL::VARCHAR AS reference, uri, "
-	                   "attached_db_type, handle FROM " +
-	                   RegistryScan(params.type));
+	// The columns are named through the alias so that no parameter of a macro takes their place
+	branches.push_back("SELECT registry.name, registry.type, registry.managed, NULL::VARCHAR AS state, "
+	                   "NULL::VARCHAR AS reference, registry.uri, registry.attached_db_type, registry.handle FROM " +
+	                   RegistryScan(params.type) + " AS registry");
 	if (!params.type.empty()) {
 		// An unknown type autoloads the extension known to provide it, like an unknown function does
 		ExternalResourceTypeRegistry::LookupOrAutoload(DatabaseInstance::GetDatabase(context), params.type);
@@ -107,12 +108,15 @@ static unique_ptr<TableRef> ExternalResourcesBindReplace(ClientContext &context,
 		// handle. The callback's rows are aliased with its name, so a binder error about a missing column names it.
 		auto type_literal = Value(type.name).ToSQLString();
 		auto alias = KeywordHelper::WriteQuotedAndEscaped(type.list_function, '"');
+		// This alias starts with a word of its own, so it is neither the callback's nor that of a macro's parameters
+		auto registry = KeywordHelper::WriteQuotedAndEscaped("registry of " + type.list_function, '"');
 		branches.push_back(StringUtil::Format(
 		    "SELECT %s.name::VARCHAR AS name, %s AS type, false AS managed, %s.state::VARCHAR AS state, "
 		    "%s.reference::VARCHAR AS reference, NULL::VARCHAR AS uri, NULL::VARCHAR AS attached_db_type, "
 		    "%s.handle::MAP(VARCHAR, VARCHAR) AS handle FROM %s(MAP {}::MAP(VARCHAR, VARCHAR)) AS %s "
-		    "ANTI JOIN %s AS registry ON %s.handle = registry.handle",
-		    alias, type_literal, alias, alias, alias, callback, alias, RegistryScan(type.name), alias));
+		    "ANTI JOIN %s AS %s ON %s.handle = %s.handle",
+		    alias, type_literal, alias, alias, alias, callback, alias, RegistryScan(type.name), registry, alias,
+		    registry));
 	}
 	// A type nothing provides but the registry knows (its extension is not loaded, or it was registered as an
 	// opaque type) has nothing to discover, like a type without a list callback. A type neither knows is most

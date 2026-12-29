@@ -42,22 +42,23 @@ void Binder::CheckImplicitLateralSubquery(const SubqueryRef &ref, const Binder &
 }
 
 BoundStatement Binder::Bind(SubqueryRef &ref) {
-	return BindSubquery(ref, Binder::CreateBinder(context, this));
+	auto binder = Binder::CreateBinder(context, this);
+	return BindSubquery(ref, *binder);
 }
 
-BoundStatement Binder::BindSubquery(SubqueryRef &ref, shared_ptr<Binder> binder) {
-	binder->SetCanContainNulls(true);
-	binder->SetInsideSubquery();
+BoundStatement Binder::BindSubquery(SubqueryRef &ref, Binder &binder) {
+	binder.SetCanContainNulls(true);
+	binder.SetInsideSubquery();
 	if (ref.lateral == SubqueryLateralType::FROM_CLAUSE_WRAPPER) {
 		// the FROM clause of a generated wrapper belongs to the FROM clause that contains the wrapper
-		binder->from_clause_lateral_scopes = from_clause_lateral_scopes;
+		binder.from_clause_lateral_scopes = from_clause_lateral_scopes;
 	}
-	auto subquery = binder->BindNode(*ref.subquery->node);
+	auto subquery = binder.BindNode(*ref.subquery->node);
 	// only subqueries the user wrote without LATERAL are checked, table functions (e.g. unnest) are exempt
 	if (ref.lateral == SubqueryLateralType::IMPLICIT) {
-		CheckImplicitLateralSubquery(ref, *binder);
+		CheckImplicitLateralSubquery(ref, binder);
 	}
-	binder->alias = ref.alias.empty() ? "unnamed_subquery" : ref.alias;
+	binder.alias = ref.alias.empty() ? "unnamed_subquery" : ref.alias;
 	auto bind_index = subquery.plan->GetRootIndex();
 	Identifier subquery_alias;
 	if (ref.alias.empty()) {
@@ -69,9 +70,9 @@ BoundStatement Binder::BindSubquery(SubqueryRef &ref, shared_ptr<Binder> binder)
 	} else {
 		subquery_alias = ref.alias;
 	}
-	binder->is_outside_flattened = is_outside_flattened;
+	binder.is_outside_flattened = is_outside_flattened;
 	bind_context.AddSubquery(bind_index, subquery_alias, ref, subquery);
-	MoveCorrelatedExpressions(*binder);
+	MoveCorrelatedExpressions(binder);
 
 	return subquery;
 }

@@ -279,7 +279,7 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 	// The columns that this query reads are no parameters of a macro whose body holds the statement
 	auto show_binder = Binder::CreateBinder(context, this);
 	show_binder->macro_binding = nullptr;
-	return BindSubquery(subquery, std::move(show_binder));
+	return BindSubquery(subquery, *show_binder);
 }
 
 bool Binder::TryBindShowSetting(ShowRef &ref, BoundStatement &result) {

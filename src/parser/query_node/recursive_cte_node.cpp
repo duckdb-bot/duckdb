@@ -32,6 +32,16 @@ bool RecursiveCTENode::Equals(const QueryNode *other_p) const {
 		return false;
 	}
 
+	if (macro_arguments.size() != other.macro_arguments.size()) {
+		return false;
+	}
+	for (auto &argument : macro_arguments) {
+		auto entry = other.macro_arguments.find(argument.first);
+		if (entry == other.macro_arguments.end() || !argument.second->Equals(*entry->second)) {
+			return false;
+		}
+	}
+
 	if (!left->Equals(other.left.get())) {
 		return false;
 	}
@@ -52,6 +62,7 @@ unique_ptr<QueryNode> RecursiveCTENode::Copy() const {
 	for (auto &key : key_targets) {
 		result->key_targets.push_back(key->Copy());
 	}
+	result->macro_arguments = macro_arguments;
 
 	this->CopyProperties(*result);
 	return std::move(result);

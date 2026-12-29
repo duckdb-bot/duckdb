@@ -171,7 +171,7 @@ public:
 	BindResult Bind(const LambdaRefExpression &lambda_ref, idx_t depth);
 
 	//! Returns a copy of the col_ref parameter as a parsed expression
-	unique_ptr<ParsedExpression> ParamToArg(const ColumnRefExpression &col_ref);
+	virtual unique_ptr<ParsedExpression> ParamToArg(const ColumnRefExpression &col_ref);
 };
 
 //! CANNOT_BE_REFERENCED_RECURSIVE is the binding of a recursive CTE outside its recursive term

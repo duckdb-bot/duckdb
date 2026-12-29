@@ -32,6 +32,9 @@ public:
 	vector<Identifier> aliases;
 	//! targets for key variants
 	vector<unique_ptr<ParsedExpression>> key_targets;
+	//! The arguments of the macro parameters that key_targets names, never serialized and shared by the copies.
+	//! The binder replaces the parameters in key_targets, where the columns of the CTE hide them.
+	identifier_tree_t<shared_ptr<ParsedExpression>> macro_arguments;
 
 public:
 	//! Convert the query node to a string

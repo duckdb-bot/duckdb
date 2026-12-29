@@ -1,4 +1,5 @@
 #include "duckdb/common/multi_file/multi_file_column_mapper.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/function/cast/bound_cast_data.hpp"
@@ -652,6 +653,16 @@ static bool MapChildIndexesToLocal(ColumnIndex &index, const LogicalType &global
 	return true;
 }
 
+//! Whether a schema gives nested fields identifiers or defaults, which a cast of the column would not apply
+static bool HasExplicitFields(const MultiFileColumnDefinition &column) {
+	for (auto &child : column.children) {
+		if (!child.identifier.IsNull() || child.default_expression || HasExplicitFields(child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static ColumnMapResult MapColumnToLocal(ClientContext &context, const MultiFileColumnDefinition &global_column,
                                         const ColumnIndex &global_index,
                                         const vector<MultiFileColumnDefinition> &local_columns,
@@ -677,11 +688,16 @@ static ColumnMapResult MapColumnToLocal(ClientContext &context, const MultiFileC
 	}
 	auto mapping_idx = is_root ? top_level_index : local_idx;
 	auto mapping = make_uniq<MultiFileIndexMapping>(mapping_idx);
-	if (global_column.children.empty() || !local_column.type.IsNested()) {
+	// the fields of a tuple have no names, so they are mapped by position with a cast of the whole column
+	const bool cast_tuple = !global_index.IsPushdownExtract() && global_column.type != local_column.type &&
+	                        (TypeVisitor::Contains(global_column.type, LogicalTypeId::TUPLE) ||
+	                         TypeVisitor::Contains(local_column.type, LogicalTypeId::TUPLE)) &&
+	                        !HasExplicitFields(global_column);
+	if (global_column.children.empty() || !local_column.type.IsNested() || cast_tuple) {
 		// Map directly when no child remapping is needed or the source requires a scalar cast.
 		result.column_map = Value(local_column.name);
 		result.column_index = make_uniq<ColumnIndex>(global_index.RemapRootIndex(local_idx.GetIndex()));
-		if (global_column.children.empty() && !global_index.IsPushdownExtract()) {
+		if (cast_tuple || (global_column.children.empty() && !global_index.IsPushdownExtract())) {
 			if (!MapChildIndexesToLocal(*result.column_index, global_column.type, local_column.type)) {
 				// The file has none of the projected fields, so they are NULL in every row.
 				ColumnMapResult null_result;

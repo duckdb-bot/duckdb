@@ -1,0 +1,107 @@
+# name: test/sql/storage/read_duckdb/read_duckdb_tuple.test
+# description: Files that differ in the type of a column with a tuple are read like a UNION ALL of their tables
+# group: [read_duckdb]
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_tuple_1.db' AS a (STORAGE_VERSION 'latest');
+
+statement ok
+CREATE TABLE a.t AS SELECT 1 AS id, {'a': 1, 'b': 2} AS s, {'k': {'a': 1, 'b': 2}, 'x': 5} AS n, {'l': [{'a': 1, 'b': 2}]} AS l;
+
+statement ok
+DETACH a;
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_tuple_2.db' AS a (STORAGE_VERSION 'latest');
+
+statement ok
+CREATE TABLE a.t AS SELECT 2 AS id, row(3, 4) AS s, {'x': 50, 'k': row(3, 4)} AS n, {'l': [row(3, 4), NULL]} AS l;
+
+statement ok
+DETACH a;
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_tuple_3.db' AS a (STORAGE_VERSION 'latest');
+
+statement ok
+CREATE TABLE a.t AS SELECT 3 AS id, row(5::BIGINT, NULL::INTEGER) AS s, {'k': row(5::BIGINT, 6), 'y': 7} AS n, NULL::STRUCT(l TUPLE(BIGINT, INTEGER)[]) AS l;
+
+statement ok
+DETACH a;
+
+# the fields of a tuple are taken by position, in every order of the files
+foreach files 1,2,3 1,3,2 2,1,3 2,3,1 3,1,2 3,2,1
+
+statement ok
+CREATE OR REPLACE VIEW v AS FROM read_duckdb(list_transform([{files}], lambda i: '{TEST_DIR}/read_duckdb_tuple_' || i || '.db'), union_by_name = true);
+
+query TTTT
+SELECT typeof(s), s, l, n.k FROM v ORDER BY id;
+----
+STRUCT(a BIGINT, b INTEGER)	{'a': 1, 'b': 2}	{'l': [{'a': 1, 'b': 2}]}	{'a': 1, 'b': 2}
+STRUCT(a BIGINT, b INTEGER)	{'a': 3, 'b': 4}	{'l': [{'a': 3, 'b': 4}, NULL]}	{'a': 3, 'b': 4}
+STRUCT(a BIGINT, b INTEGER)	{'a': 5, 'b': NULL}	NULL	{'a': 5, 'b': 6}
+
+query IIIII
+SELECT s.b, n.k.a, n.k.b, n.x, n.y FROM v ORDER BY id;
+----
+2	1	2	5	NULL
+4	3	4	50	NULL
+NULL	5	6	NULL	7
+
+query I
+SELECT id FROM v WHERE n.k.b > 2 AND s.a < 5;
+----
+2
+
+query I
+SELECT id FROM v WHERE s.b IS NULL OR n.x = 5 ORDER BY id;
+----
+1
+3
+
+query I
+SELECT id FROM v WHERE s = {'a': 3, 'b': 4};
+----
+2
+
+endloop
+
+# without union_by_name the first file decides the type
+query TTT
+SELECT s, n, l FROM read_duckdb(['{TEST_DIR}/read_duckdb_tuple_1.db', '{TEST_DIR}/read_duckdb_tuple_2.db']) ORDER BY id;
+----
+{'a': 1, 'b': 2}	{'k': {'a': 1, 'b': 2}, 'x': 5}	{'l': [{'a': 1, 'b': 2}]}
+{'a': 3, 'b': 4}	{'k': {'a': 3, 'b': 4}, 'x': 50}	{'l': [{'a': 3, 'b': 4}, NULL]}
+
+query TTT
+SELECT s, n, l FROM read_duckdb(['{TEST_DIR}/read_duckdb_tuple_2.db', '{TEST_DIR}/read_duckdb_tuple_1.db']) ORDER BY id;
+----
+(1, 2)	{'x': 5, 'k': (1, 2)}	{'l': [(1, 2)]}
+(3, 4)	{'x': 50, 'k': (3, 4)}	{'l': [(3, 4), NULL]}
+
+# a tuple with another number of fields has no positions for all of them
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_tuple_4.db' AS a (STORAGE_VERSION 'latest');
+
+statement ok
+CREATE TABLE a.t AS SELECT 4 AS id, row(1, 2, 3) AS s;
+
+statement ok
+DETACH a;
+
+statement error
+SELECT s FROM read_duckdb(['{TEST_DIR}/read_duckdb_tuple_1.db', '{TEST_DIR}/read_duckdb_tuple_4.db']);
+----
+Cannot cast STRUCTs of different size
+
+# a cast does not know the renamed fields and the defaults of an explicit schema
+statement error
+SELECT n FROM read_duckdb('{TEST_DIR}/read_duckdb_tuple_1.db', schema = MAP {
+	'n': {name: 'n', type: 'STRUCT(k TUPLE(INTEGER, INTEGER), y INTEGER)', default_value: NULL, children: MAP {
+		'k': {name: 'k', type: 'TUPLE(INTEGER, INTEGER)', default_value: NULL},
+		'x': {name: 'y', type: 'INTEGER', default_value: 99}
+	}}
+});
+----
+TUPLE(INTEGER, INTEGER)

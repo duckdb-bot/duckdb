@@ -446,7 +446,7 @@ COPY (
 
 query II
 SELECT column_name, column_type FROM (DESCRIBE FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|',
-    sample_size = 2048));
+    sample_size = 1));
 ----
 n	BIGINT
 day	DATE
@@ -456,7 +456,7 @@ CREATE TABLE type_pushdown_late(n DECIMAL(18,3), day TIMESTAMP);
 
 statement ok
 INSERT INTO type_pushdown_late SELECT * FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|',
-    sample_size = 2048);
+    sample_size = 1);
 
 query II
 SELECT sum(n), max(day) FROM type_pushdown_late;
@@ -477,7 +477,7 @@ CREATE OR REPLACE TABLE type_pushdown_late_integer(n {type});
 
 statement ok
 INSERT INTO type_pushdown_late_integer SELECT * FROM read_csv('{TEST_DIR}/type_pushdown_late_integer.csv',
-    sample_size = 2048);
+    sample_size = 1);
 
 query I
 SELECT max(n) FROM type_pushdown_late_integer;
@@ -488,7 +488,7 @@ endloop
 
 # the cast that a set operation adds is pushed as well, the file is read with the common type of its branches
 query II
-EXPLAIN SELECT n, day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+EXPLAIN SELECT n, day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 1)
 UNION ALL
 SELECT n, day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|',
     types = {'n': 'DOUBLE', 'day': 'TIMESTAMP'});
@@ -497,14 +497,14 @@ physical_plan	<!REGEX>:.*PROJECTION.*
 
 query II
 SELECT sum(n), max(day) FROM (
-	SELECT n, day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+	SELECT n, day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 1)
 	UNION ALL SELECT 0.25::DOUBLE, TIMESTAMP '2000-01-01 00:00:00'
 );
 ----
 4498510.75	2024-01-31 10:00:00
 
 query I
-SELECT n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+SELECT n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 1)
 EXCEPT SELECT i::DOUBLE FROM range(3000) t(i);
 ----
 10.5
@@ -512,7 +512,7 @@ EXCEPT SELECT i::DOUBLE FROM range(3000) t(i);
 # with a branch of text the column is read as text, also when the result goes into a table
 query III
 SELECT count(*), max(n), count(*) FILTER (WHERE n = '10.5') FROM (
-	SELECT n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+	SELECT n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 1)
 	UNION ALL SELECT 'text'
 );
 ----
@@ -523,7 +523,7 @@ CREATE TABLE type_pushdown_union(n VARCHAR);
 
 statement ok
 INSERT INTO type_pushdown_union
-SELECT n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048) UNION ALL SELECT 'text';
+SELECT n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 1) UNION ALL SELECT 'text';
 
 query I
 SELECT n FROM type_pushdown_union WHERE n NOT SIMILAR TO '[0-9]+' ORDER BY n;
@@ -596,7 +596,7 @@ SELECT * FROM type_pushdown_sink ORDER BY i;
 # a later integer beyond the detected BIGINT fails in the reader, main and 2.0.x return 1.2345678901234567e+19
 statement error
 SELECT max(n) FROM (
-	SELECT n::DOUBLE AS n FROM read_csv('{TEST_DIR}/type_pushdown_late_integer.csv', sample_size = 2048)
+	SELECT n::DOUBLE AS n FROM read_csv('{TEST_DIR}/type_pushdown_late_integer.csv', sample_size = 1)
 );
 ----
 Could not convert string "12345678901234567890" to 'BIGINT'
@@ -611,7 +611,7 @@ SELECT amount::DECIMAL(38,2) FROM read_csv('{TEST_DIR}/type_pushdown_digits.csv'
 # a later 10.5 is read into the detected BIGINT as 11, main and 2.0.x return 10.5 and 11.0
 query I
 SELECT n FROM (
-	SELECT n::DOUBLE AS n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+	SELECT n::DOUBLE AS n FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 1)
 ) ORDER BY n LIMIT 2 OFFSET 10;
 ----
 11.0
@@ -620,7 +620,7 @@ SELECT n FROM (
 # a later time of day is not read into the detected DATE, main and 2.0.x return 2024-01-31 10:00:00
 query I
 SELECT max(day) FROM (
-	SELECT day::TIMESTAMP AS day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+	SELECT day::TIMESTAMP AS day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 1)
 );
 ----
 2024-01-31 00:00:00
@@ -628,7 +628,7 @@ SELECT max(day) FROM (
 # in a set operation only day is read as the common type, main and 2.0.x return 10.5 with this time of day
 query II
 SELECT n, day FROM (
-	SELECT n::DOUBLE AS n, day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 2048)
+	SELECT n::DOUBLE AS n, day FROM read_csv('{TEST_DIR}/type_pushdown_late.csv', delim = '|', sample_size = 1)
 	UNION ALL SELECT 0.25::DOUBLE, TIMESTAMP '2000-01-01 00:00:00'
 ) ORDER BY day DESC, n DESC LIMIT 1;
 ----

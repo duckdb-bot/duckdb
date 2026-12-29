@@ -21,7 +21,7 @@ struct PragmaInfo;
 //! The statements one user statement expands into
 struct PreprocessedStatement {
 	vector<unique_ptr<SQLStatement>> statements;
-	//! Whether the expansion read a setting or a variable, so it holds for this execution only
+	//! Whether the expansion can depend on a setting or a variable, so it holds for this execution only
 	bool requires_rebind = false;
 };
 

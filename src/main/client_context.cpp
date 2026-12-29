@@ -628,8 +628,8 @@ unique_ptr<PreparedStatement> ClientContext::PrepareInternal(ClientContextLock &
 		return make_uniq<PreparedStatement>(shared_from_this(), std::move(statement));
 	}
 	// Only a pragma or a multi-statement can expand, and only one that does not expand into exactly one statement, or
-	// whose expansion read a setting or a variable, keeps the statement as written, to expand it again at each
-	// execution
+	// whose expansion can depend on a setting or a variable, keeps the statement as written, to expand it again at
+	// each execution
 	unique_ptr<SQLStatement> written_statement;
 	if (statement->type == StatementType::PRAGMA_STATEMENT || statement->type == StatementType::MULTI_STATEMENT) {
 		written_statement = statement->Copy();

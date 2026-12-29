@@ -43,8 +43,8 @@ struct PreparedStatementInfo {
 
 //! A handle to a prepared statement that lives in the client context. The statement itself is prepared through
 //! `PREPARE <name> AS ...` and executed through `EXECUTE <name>(...)` - this class only holds the name.
-//! A statement that expands into several, one whose expansion read a setting or a variable, or one prepared while
-//! CONNECT-ed, is not prepared in the client context, and each execution submits it anew.
+//! A statement that expands into several, one whose expansion can depend on a setting or a variable, or one prepared
+//! while CONNECT-ed, is not prepared in the client context, and each execution submits it anew.
 class PreparedStatement {
 public:
 	//! Create a handle to the prepared statement with the given name in the client context

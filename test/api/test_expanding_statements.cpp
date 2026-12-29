@@ -378,6 +378,34 @@ TEST_CASE("A prepared PRAGMA whose argument reads a variable expands again at ea
 	REQUIRE(StringUtil::Contains(result->GetError(), "does not exist"));
 }
 
+TEST_CASE("A prepared PRAGMA whose argument is an expression expands again at each execution",
+          "[api][expanding_statements]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(x INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE b(y INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("SET default_collation = 'nocase'"));
+
+	// The comparison reads the default collation and calls no function that reports it
+	const string pragma = "PRAGMA table_info(CASE WHEN 'k' = 'K' THEN 'a' ELSE 'b' END)";
+	auto prepared = con.Prepare(pragma);
+	REQUIRE(!prepared->HasError());
+	REQUIRE(prepared->SubmitsAsWritten());
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 1, {"x"}));
+
+	REQUIRE_NO_FAIL(con.Query("SET default_collation = ''"));
+	result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 1, {"y"}));
+	result = con.Query(pragma);
+	REQUIRE(CHECK_COLUMN(result, 1, {"y"}));
+
+	auto signature = con.context->BindStatement(ParseOne(con, pragma));
+	REQUIRE(signature.properties.always_require_rebind);
+}
+
 TEST_CASE("A statement that preprocesses into nothing finishes empty", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);

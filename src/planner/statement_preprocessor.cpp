@@ -19,6 +19,21 @@ namespace duckdb {
 StatementPreprocessor::StatementPreprocessor(ClientContext &context) : context(context) {
 }
 
+//! Whether an argument of the pragma is written as an expression instead of a constant
+static bool HasExpressionArgument(const PragmaInfo &info) {
+	for (auto &parameter : info.parameters) {
+		if (parameter->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+			return true;
+		}
+	}
+	for (auto &entry : info.named_parameters) {
+		if (entry.second->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+			return true;
+		}
+	}
+	return false;
+}
+
 PreprocessedStatement StatementPreprocessor::TryReparsePragma(unique_ptr<SQLStatement> statement) const {
 	// Try reparsing
 	const auto &info = *statement->Cast<PragmaStatement>().info;
@@ -33,9 +48,9 @@ PreprocessedStatement StatementPreprocessor::TryReparsePragma(unique_ptr<SQLStat
 		Parser parser(context);
 		parser.ParseQuery(query_to_reparse);
 		result.statements = std::move(parser.statements);
-		// The generated query holds the arguments as the constants they folded to, so a dependency of their binding
-		// on a setting or a variable is the dependency of the whole expansion
-		result.requires_rebind = binder->GetStatementProperties().always_require_rebind;
+		// The generated query holds the arguments as the constants they folded to. An expression can read a setting or
+		// a variable, also through a cast or a collation that the binder does not report
+		result.requires_rebind = HasExpressionArgument(info);
 		return result;
 	}
 	result.statements.push_back(std::move(statement));

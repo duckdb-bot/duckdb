@@ -1362,6 +1362,8 @@ public:
 };
 
 TEST_CASE("Every state ends a query when an end error is internal or the log fails", "[api][query_result]") {
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	// an InternalException aborts the process when DUCKDB_CRASH_ON_ASSERT is set
 	// a fatal and an internal end error in both orders, and an internal one alone
 	for (idx_t test_case = 0; test_case < 3; test_case++) {
 		DuckDB db(nullptr);
@@ -1405,6 +1407,7 @@ TEST_CASE("Every state ends a query when an end error is internal or the log fai
 		REQUIRE(invalidated->HasError());
 		REQUIRE(StringUtil::Contains(invalidated->GetError(), "database has been invalidated"));
 	}
+#endif
 
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1431,6 +1434,10 @@ TEST_CASE("Every state ends a query when an end error is internal or the log fai
 }
 
 TEST_CASE("An internal error of the profiler at the end of a query invalidates the database", "[api][query_result]") {
+#ifdef DUCKDB_CRASH_ON_ASSERT
+	// InternalException aborts instead of throwing in crash-on-assert builds
+	return;
+#endif
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto state = make_shared_ptr<CountingQueryState>();
@@ -1470,6 +1477,10 @@ public:
 };
 
 TEST_CASE("An internal error of the profiler after a parse error invalidates the database", "[api][query_result]") {
+#ifdef DUCKDB_CRASH_ON_ASSERT
+	// InternalException aborts instead of throwing in crash-on-assert builds
+	return;
+#endif
 	DuckDB db(nullptr);
 	Connection con(db);
 	VirtualFileSystem::Get(*con.context).RegisterSubSystem(make_uniq<FailingProfileFileSystem>());

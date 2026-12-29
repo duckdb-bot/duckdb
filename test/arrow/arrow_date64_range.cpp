@@ -20,8 +20,12 @@ unique_ptr<QueryResult> ScanDates(Connection &con, const string &query, void (*c
 	ArrowConverter::ToArrowSchema(&schema, rows->GetTypes(), IdentifiersToStrings(rows->GetNames()), options);
 	REQUIRE(string(schema.children[0]->format) == "l");
 	schema.children[0]->format = "tdm";
-	ArrowArray array {};
-	ArrowConverter::ToArrowArray(*rows->Fetch(), &array, options, {});
+	// one array for all chunks
+	ArrowAppender appender(rows->GetTypes(), rows->RowCount(), options, {});
+	while (auto chunk = rows->Fetch()) {
+		appender.Append(*chunk, 0, chunk->size(), chunk->size());
+	}
+	ArrowArray array = appender.Finalize();
 	if (change) {
 		change(*array.children[0]);
 	}

@@ -2,6 +2,8 @@
 # description: Values after the sample that the sniffer rejects for a sniffed type are read as for a type given by the user
 # group: [csv]
 
+# sample_size = 1 reads the first chunk of 2048 lines with every vector size
+
 statement ok
 COPY (SELECT CASE WHEN i < 2048 THEN '1' ELSE '1.5' END AS c0 FROM range(2049) t(i)) TO '{TEST_DIR}/past_sample_decimal.csv' (HEADER, QUOTE '');
 
@@ -21,32 +23,32 @@ statement ok
 COPY (SELECT CASE WHEN i < 2048 THEN 'true' ELSE '1' END AS c0 FROM range(2049) t(i)) TO '{TEST_DIR}/past_sample_boolean.csv' (HEADER, QUOTE '');
 
 query II
-SELECT typeof(c0), max(c0) FROM read_csv('{TEST_DIR}/past_sample_decimal.csv', sample_size = 2048) GROUP BY ALL
+SELECT typeof(c0), max(c0) FROM read_csv('{TEST_DIR}/past_sample_decimal.csv', sample_size = 1) GROUP BY ALL
 ----
 BIGINT	2
 
 query I
-SELECT max(c0) FROM read_csv('{TEST_DIR}/past_sample_zero.csv', sample_size = 2048)
+SELECT max(c0) FROM read_csv('{TEST_DIR}/past_sample_zero.csv', sample_size = 1)
 ----
 7
 
 query I
-SELECT max(c0) FROM read_csv('{TEST_DIR}/past_sample_underscore.csv', sample_size = 2048)
+SELECT max(c0) FROM read_csv('{TEST_DIR}/past_sample_underscore.csv', sample_size = 1)
 ----
 1000
 
 query II
-SELECT typeof(c0), max(c0) FROM read_csv('{TEST_DIR}/past_sample_date.csv', sample_size = 2048) GROUP BY ALL
+SELECT typeof(c0), max(c0) FROM read_csv('{TEST_DIR}/past_sample_date.csv', sample_size = 1) GROUP BY ALL
 ----
 DATE	2020-06-15
 
 query I
-SELECT max(c0) FROM read_csv('{TEST_DIR}/past_sample_double.csv', sample_size = 2048)
+SELECT max(c0) FROM read_csv('{TEST_DIR}/past_sample_double.csv', sample_size = 1)
 ----
 2.5
 
 query II
-SELECT typeof(c0), count(*) FILTER (WHERE c0) FROM read_csv('{TEST_DIR}/past_sample_boolean.csv', sample_size = 2048) GROUP BY ALL
+SELECT typeof(c0), count(*) FILTER (WHERE c0) FROM read_csv('{TEST_DIR}/past_sample_boolean.csv', sample_size = 1) GROUP BY ALL
 ----
 BOOLEAN	2049
 
@@ -55,7 +57,7 @@ statement ok
 COPY (SELECT CASE WHEN i < 2048 THEN '1' ELSE 'abc' END AS c0 FROM range(2049) t(i)) TO '{TEST_DIR}/past_sample_text.csv' (HEADER, QUOTE '');
 
 statement error
-SELECT * FROM read_csv('{TEST_DIR}/past_sample_text.csv', sample_size = 2048)
+SELECT * FROM read_csv('{TEST_DIR}/past_sample_text.csv', sample_size = 1)
 ----
 <REGEX>:.*Could not convert string "abc" to 'BIGINT'.*sample_size=-1.*
 
@@ -64,12 +66,12 @@ statement ok
 COPY (SELECT CASE WHEN i < 2048 THEN '1' WHEN i = 2048 THEN '1.5' ELSE 'abc' END AS c0 FROM range(2050) t(i)) TO '{TEST_DIR}/past_sample_decimal_text.csv' (HEADER, QUOTE '');
 
 statement error
-SELECT * FROM read_csv('{TEST_DIR}/past_sample_decimal_text.csv', sample_size = 2048)
+SELECT * FROM read_csv('{TEST_DIR}/past_sample_decimal_text.csv', sample_size = 1)
 ----
 Could not convert string "abc" to 'BIGINT'
 
 query II
-SELECT count(*), max(c0) FROM read_csv('{TEST_DIR}/past_sample_decimal_text.csv', sample_size = 2048, ignore_errors = true)
+SELECT count(*), max(c0) FROM read_csv('{TEST_DIR}/past_sample_decimal_text.csv', sample_size = 1, ignore_errors = true)
 ----
 2049	2
 
@@ -77,7 +79,7 @@ statement ok
 COPY (SELECT CASE WHEN i < 2048 THEN '1' WHEN i = 2048 THEN 'abc' ELSE '1.5' END AS c0 FROM range(2050) t(i)) TO '{TEST_DIR}/past_sample_text_decimal.csv' (HEADER, QUOTE '');
 
 query II
-SELECT count(*), max(c0) FROM read_csv('{TEST_DIR}/past_sample_text_decimal.csv', sample_size = 2048, ignore_errors = true)
+SELECT count(*), max(c0) FROM read_csv('{TEST_DIR}/past_sample_text_decimal.csv', sample_size = 1, ignore_errors = true)
 ----
 2049	2
 
@@ -86,7 +88,7 @@ statement ok
 COPY (SELECT CASE WHEN i < 2048 THEN '"1,000"' ELSE '"2,000.4"' END AS a, 'x' AS b FROM range(2049) t(i)) TO '{TEST_DIR}/past_sample_thousands.csv' (HEADER, QUOTE '');
 
 query IIII
-SELECT typeof(a), sum(a), max(a), count(b) FROM read_csv('{TEST_DIR}/past_sample_thousands.csv', thousands = ',', sample_size = 2048) GROUP BY ALL
+SELECT typeof(a), sum(a), max(a), count(b) FROM read_csv('{TEST_DIR}/past_sample_thousands.csv', thousands = ',', sample_size = 1) GROUP BY ALL
 ----
 BIGINT	2050000	2000	2049
 
@@ -98,13 +100,13 @@ DOUBLE	1.5
 
 # ignore_errors keeps the values that CAST accepts
 query II
-SELECT count(*), max(c0) FROM read_csv('{TEST_DIR}/past_sample_decimal.csv', sample_size = 2048, ignore_errors = true)
+SELECT count(*), max(c0) FROM read_csv('{TEST_DIR}/past_sample_decimal.csv', sample_size = 1, ignore_errors = true)
 ----
 2049	2
 
 # types given by the user are cast as CAST does
 query I
-SELECT max(c0) FROM read_csv('{TEST_DIR}/past_sample_decimal.csv', sample_size = 2048, types = {'c0': 'BIGINT'})
+SELECT max(c0) FROM read_csv('{TEST_DIR}/past_sample_decimal.csv', sample_size = 1, types = {'c0': 'BIGINT'})
 ----
 2
 
@@ -114,7 +116,7 @@ SELECT max(c0) FROM read_csv('{TEST_DIR}/past_sample_decimal.csv', columns = {'c
 2
 
 query I
-SELECT max(c0) FROM read_csv('{TEST_DIR}/past_sample_date.csv', sample_size = 2048, types = {'c0': 'DATE'})
+SELECT max(c0) FROM read_csv('{TEST_DIR}/past_sample_date.csv', sample_size = 1, types = {'c0': 'DATE'})
 ----
 2020-06-15
 
@@ -122,7 +124,7 @@ statement ok
 CREATE TABLE t (c0 BIGINT);
 
 statement ok
-COPY t FROM '{TEST_DIR}/past_sample_decimal.csv' (SAMPLE_SIZE 2048);
+COPY t FROM '{TEST_DIR}/past_sample_decimal.csv' (SAMPLE_SIZE 1);
 
 query I
 SELECT max(c0) FROM t
@@ -131,7 +133,7 @@ SELECT max(c0) FROM t
 
 # other sniffed types
 query I
-SELECT max(c0) FROM read_csv('{TEST_DIR}/past_sample_decimal.csv', sample_size = 2048, auto_type_candidates = ['INTEGER', 'VARCHAR'])
+SELECT max(c0) FROM read_csv('{TEST_DIR}/past_sample_decimal.csv', sample_size = 1, auto_type_candidates = ['INTEGER', 'VARCHAR'])
 ----
 2
 
@@ -139,12 +141,12 @@ statement ok
 COPY (SELECT CASE WHEN i < 2048 THEN '99999999999999999999' ELSE '1.5' END AS c0 FROM range(2049) t(i)) TO '{TEST_DIR}/past_sample_hugeint.csv' (HEADER, QUOTE '');
 
 query II
-SELECT typeof(c0), min(c0) FROM read_csv('{TEST_DIR}/past_sample_hugeint.csv', sample_size = 2048) GROUP BY ALL
+SELECT typeof(c0), min(c0) FROM read_csv('{TEST_DIR}/past_sample_hugeint.csv', sample_size = 1) GROUP BY ALL
 ----
 HUGEINT	2
 
 query II
-SELECT typeof(c0), max(c0) FROM read_csv('{TEST_DIR}/past_sample_double.csv', sample_size = 2048, auto_type_candidates = ['FLOAT', 'VARCHAR']) GROUP BY ALL
+SELECT typeof(c0), max(c0) FROM read_csv('{TEST_DIR}/past_sample_double.csv', sample_size = 1, auto_type_candidates = ['FLOAT', 'VARCHAR']) GROUP BY ALL
 ----
 FLOAT	2.5
 
@@ -152,7 +154,7 @@ statement ok
 COPY (SELECT CASE WHEN i < 2048 THEN '10:00:00' ELSE '10:00:00+02' END AS c0 FROM range(2049) t(i)) TO '{TEST_DIR}/past_sample_time.csv' (HEADER, QUOTE '');
 
 query II
-SELECT typeof(c0), count(DISTINCT c0) FROM read_csv('{TEST_DIR}/past_sample_time.csv', sample_size = 2048) GROUP BY ALL
+SELECT typeof(c0), count(DISTINCT c0) FROM read_csv('{TEST_DIR}/past_sample_time.csv', sample_size = 1) GROUP BY ALL
 ----
 TIME	1
 
@@ -161,12 +163,12 @@ statement ok
 COPY (SELECT CASE WHEN i < 2048 THEN '1' || repeat('0', 40) ELSE '1.5' END AS n FROM range(2049) t(i)) TO '{TEST_DIR}/past_sample_bignum.csv' (HEADER, QUOTE '');
 
 query III
-SELECT typeof(n), min(n), count(n) FROM read_csv('{TEST_DIR}/past_sample_bignum.csv', sample_size = 2048) GROUP BY ALL
+SELECT typeof(n), min(n), count(n) FROM read_csv('{TEST_DIR}/past_sample_bignum.csv', sample_size = 1) GROUP BY ALL
 ----
 BIGNUM	2	2049
 
 query II
-SELECT min(n), count(n) FROM read_csv('{TEST_DIR}/past_sample_bignum.csv', sample_size = 2048, types = {'n': 'BIGNUM'})
+SELECT min(n), count(n) FROM read_csv('{TEST_DIR}/past_sample_bignum.csv', sample_size = 1, types = {'n': 'BIGNUM'})
 ----
 2	2049
 
@@ -180,7 +182,7 @@ SELECT typeof(d), max(d) FROM read_csv('{TEST_DIR}/past_sample_comma.csv', delim
 VARCHAR	1,5
 
 query II
-SELECT typeof(d), max(d) FROM read_csv('{TEST_DIR}/past_sample_comma.csv', delim = ';', decimal_separator = ',', sample_size = 2048) GROUP BY ALL
+SELECT typeof(d), max(d) FROM read_csv('{TEST_DIR}/past_sample_comma.csv', delim = ';', decimal_separator = ',', sample_size = 1) GROUP BY ALL
 ----
 DOUBLE	2.5
 
@@ -198,7 +200,7 @@ COPY (SELECT CASE WHEN i < 2048 THEN '2020-01-01 10:00:00' ELSE '2020-01-01 10:0
 
 # a TIMESTAMP value with an offset after the sample is cast as CAST does
 query III
-SELECT typeof(ts), count(*), list(DISTINCT ts) FROM read_csv('{TEST_DIR}/past_sample_timestamp_offset.csv', sample_size = 2048) GROUP BY ALL
+SELECT typeof(ts), count(*), list(DISTINCT ts) FROM read_csv('{TEST_DIR}/past_sample_timestamp_offset.csv', sample_size = 1) GROUP BY ALL
 ----
 TIMESTAMP	2049	['2020-01-01 10:00:00']
 
@@ -215,6 +217,6 @@ statement ok
 COPY (SELECT CASE WHEN i = 5 THEN '1.5' WHEN i < 2048 THEN '1' ELSE '0x10' END AS c0 FROM range(2049) t(i)) TO '{TEST_DIR}/tinyint_hex_past_sample.csv' (HEADER, QUOTE '');
 
 query II
-SELECT typeof(c0), max(c0) FROM read_csv('{TEST_DIR}/tinyint_hex_past_sample.csv', sample_size = 2048, auto_type_candidates = ['TINYINT', 'DOUBLE']) GROUP BY ALL
+SELECT typeof(c0), max(c0) FROM read_csv('{TEST_DIR}/tinyint_hex_past_sample.csv', sample_size = 1, auto_type_candidates = ['TINYINT', 'DOUBLE']) GROUP BY ALL
 ----
 TINYINT	16

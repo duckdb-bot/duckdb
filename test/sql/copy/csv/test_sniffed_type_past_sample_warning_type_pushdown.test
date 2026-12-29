@@ -2,6 +2,8 @@
 # description: A column that type pushdown reads with the type of a cast in the query gives no sniffed type warning
 # group: [csv]
 
+# sample_size = 1 reads the first chunk of 2048 lines with every vector size
+
 # the logging settings do not survive a restart between statements
 require skip_reload
 
@@ -20,11 +22,11 @@ COPY (SELECT CASE WHEN i < 2048 THEN '1' ELSE '1.5' END AS b, CASE WHEN i < 2048
 
 # no warning for a column that a cast in the query sets the type of, when the files order their columns differently
 query I
-SELECT b::HUGEINT AS v FROM read_csv(['{TEST_DIR}/columns_ab.csv', '{TEST_DIR}/columns_ba.csv'], types = {'a': 'BIGINT'}, sample_size = 2048, union_by_name = true) ORDER BY v DESC LIMIT 1
+SELECT b::HUGEINT AS v FROM read_csv(['{TEST_DIR}/columns_ab.csv', '{TEST_DIR}/columns_ba.csv'], types = {'a': 'BIGINT'}, sample_size = 1, union_by_name = true) ORDER BY v DESC LIMIT 1
 ----
 2
 
 statement error
-SELECT a, b::HUGEINT FROM read_csv(['{TEST_DIR}/columns_ab.csv', '{TEST_DIR}/columns_ba.csv'], sample_size = 2048, union_by_name = true)
+SELECT a, b::HUGEINT FROM read_csv(['{TEST_DIR}/columns_ab.csv', '{TEST_DIR}/columns_ba.csv'], sample_size = 1, union_by_name = true)
 ----
 <REGEX>:.*Column "a" of CSV file ".*columns_ba\.csv".*

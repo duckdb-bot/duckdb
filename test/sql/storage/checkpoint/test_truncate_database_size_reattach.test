@@ -2,33 +2,48 @@
 # description: A database that is opened again reports the size that its file has after a checkpoint truncated it
 # group: [checkpoint]
 
+# without the compaction only changed metadata moves, so the tables below decide where the file ends
+statement ok
+SET metadata_compaction = false;
+
 statement ok
 ATTACH '{TEST_DIR}/truncate_database_size.db' AS d;
 
 statement ok
 CREATE TABLE d.keep AS SELECT 1 AS x;
 
-statement ok
-CHECKPOINT d;
+loop i 0 2
 
 statement ok
-CREATE TABLE d.big AS SELECT hash(range) AS h FROM range(500000);
-
-statement ok
-CHECKPOINT d;
-
-statement ok
-DROP TABLE d.big;
+CREATE TABLE d.big{i} AS SELECT md5(range::VARCHAR) AS h FROM range(100000);
 
 statement ok
 CHECKPOINT d;
 
-# the checkpoint truncated the blocks of the dropped table (12288 bytes are the file headers)
-query I
-SELECT size = (SELECT total_blocks * block_size + 12288 FROM pragma_database_size() WHERE database_name = 'd')
+endloop
+
+# the blocks of d.big0 are free when d.big1 is dropped, and they take the metadata of that checkpoint
+statement ok
+DROP TABLE d.big0;
+
+statement ok
+CHECKPOINT d;
+
+statement ok
+SET VARIABLE file_size = (SELECT size FROM read_blob('{TEST_DIR}/truncate_database_size.db'));
+
+statement ok
+DROP TABLE d.big1;
+
+statement ok
+CHECKPOINT d;
+
+# the checkpoint truncated the file (12288 bytes are the file headers)
+query II
+SELECT size < getvariable('file_size'), size = (SELECT total_blocks * block_size + 12288 FROM pragma_database_size() WHERE database_name = 'd')
 FROM read_blob('{TEST_DIR}/truncate_database_size.db');
 ----
-true
+true	true
 
 statement ok
 DETACH d;
@@ -48,7 +63,7 @@ SELECT free_blocks < total_blocks FROM pragma_database_size() WHERE database_nam
 ----
 true
 
-# the file grows again, and a database that is opened read only reports its new size
+# a database with more rows that is opened read only reports the size of its file
 statement ok
 CREATE TABLE d.t AS SELECT range AS i FROM range(100000);
 
@@ -80,12 +95,22 @@ SELECT (SELECT x FROM d.keep), count(*), sum(i) FROM d.t;
 statement ok
 DETACH d;
 
-# a checkpoint that stops before it truncates leaves its free blocks in the file, and they stay counted
+# a checkpoint that stops before it truncates leaves free blocks at the end of the file, and they stay counted
 statement ok
 ATTACH '{TEST_DIR}/truncate_database_size.db' AS d;
 
+loop i 0 2
+
 statement ok
-CREATE TABLE d.big AS SELECT hash(range) AS h FROM range(500000);
+CREATE TABLE d.big{i} AS SELECT md5(range::VARCHAR) AS h FROM range(100000);
+
+statement ok
+CHECKPOINT d;
+
+endloop
+
+statement ok
+DROP TABLE d.big0;
 
 statement ok
 CHECKPOINT d;
@@ -97,7 +122,10 @@ statement ok
 SET debug_checkpoint_abort='before_truncate';
 
 statement ok
-DROP TABLE d.big;
+SET VARIABLE file_size = (SELECT size FROM read_blob('{TEST_DIR}/truncate_database_size.db'));
+
+statement ok
+DROP TABLE d.big1;
 
 statement error
 CHECKPOINT d;
@@ -113,11 +141,11 @@ DETACH d;
 statement ok
 ATTACH '{TEST_DIR}/truncate_database_size.db' AS d;
 
-query I
-SELECT size = (SELECT total_blocks * block_size + 12288 FROM pragma_database_size() WHERE database_name = 'd')
+query II
+SELECT size >= getvariable('file_size'), size = (SELECT total_blocks * block_size + 12288 FROM pragma_database_size() WHERE database_name = 'd')
 FROM read_blob('{TEST_DIR}/truncate_database_size.db');
 ----
-true
+true	true
 
 query I
 SELECT free_blocks > 2 FROM pragma_database_size() WHERE database_name = 'd';
@@ -129,12 +157,18 @@ SELECT (SELECT x FROM d.keep), count(*), sum(i) FROM d.t;
 ----
 1	100000	4999950000
 
-# the next checkpoint truncates the free blocks at the end of the file, if there are any
+# the next checkpoint truncates the free blocks at the end
 statement ok
 CREATE TABLE d.other AS SELECT 2 AS y;
 
 statement ok
 CHECKPOINT d;
+
+query II
+SELECT size < getvariable('file_size'), size = (SELECT total_blocks * block_size + 12288 FROM pragma_database_size() WHERE database_name = 'd')
+FROM read_blob('{TEST_DIR}/truncate_database_size.db');
+----
+true	true
 
 statement ok
 DETACH d;
@@ -173,6 +207,37 @@ DROP TABLE d.logged;
 
 statement ok
 CHECKPOINT d;
+
+loop i 0 2
+
+statement ok
+CREATE TABLE d.big{i} AS SELECT md5(range::VARCHAR) AS h FROM range(100000);
+
+statement ok
+CHECKPOINT d;
+
+endloop
+
+statement ok
+DROP TABLE d.big0;
+
+statement ok
+CHECKPOINT d;
+
+statement ok
+SET VARIABLE file_size = (SELECT size FROM read_blob('{TEST_DIR}/truncate_database_size.db'));
+
+statement ok
+DROP TABLE d.big1;
+
+statement ok
+CHECKPOINT d;
+
+query II
+SELECT size < getvariable('file_size'), size = (SELECT total_blocks * block_size + 12288 FROM pragma_database_size() WHERE database_name = 'd')
+FROM read_blob('{TEST_DIR}/truncate_database_size.db');
+----
+true	true
 
 statement ok
 DETACH d;

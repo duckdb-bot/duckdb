@@ -1,0 +1,50 @@
+# name: test/sql/storage/memory/in_memory_manual_checkpoint_after_automatic.test
+# description: A manual checkpoint compresses an in-memory database that an automatic checkpoint only vacuumed
+# group: [memory]
+
+statement ok
+SET checkpoint_threshold = '1MB'
+
+statement ok
+ATTACH ':memory:' AS plain
+
+# less than a row group and several row groups, the commit of each passes the threshold
+foreach rows 100000 1000000
+
+statement ok
+CREATE TABLE plain.t AS SELECT (range % 10)::BIGINT AS i, (range % 7)::BIGINT AS j FROM range({rows})
+
+statement ok
+CHECKPOINT plain
+
+query I
+SELECT count(*) FROM pragma_storage_info('plain.t') WHERE compression = 'Uncompressed'
+----
+0
+
+query III
+SELECT count(*) = {rows}, sum(i) = 4.5 * {rows}, max(j) FROM plain.t
+----
+true	true	6
+
+# rows that arrive after it are compressed by the next one
+statement ok
+INSERT INTO plain.t SELECT range % 10, range % 7 FROM range({rows})
+
+statement ok
+FORCE CHECKPOINT plain
+
+query I
+SELECT count(*) FROM pragma_storage_info('plain.t') WHERE compression = 'Uncompressed'
+----
+0
+
+query III
+SELECT count(*) = 2 * {rows}, sum(i) = 9 * {rows}, max(j) FROM plain.t
+----
+true	true	6
+
+statement ok
+DROP TABLE plain.t
+
+endloop

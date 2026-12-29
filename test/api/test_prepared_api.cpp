@@ -1284,6 +1284,71 @@ TEST_CASE("An EXECUTE after a search path change checks the depth of the stateme
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
 }
 
+TEST_CASE("Preparing a statement that binds a view or a trigger leaves its functions to the execution", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET enable_logging = true"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER PRIMARY KEY)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE watched(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE inserted(i BIGINT)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE s"));
+	const string use_sequence = "SELECT * FROM range(nextval('s'))";
+	const string use_log = "SELECT * FROM range(write_log('executed', return_value := 1))";
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW unbound_sequence WITH (defer_binding = true) AS " + use_sequence));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW unbound_log WITH (defer_binding = true) AS " + use_log));
+
+	struct BindingStatement {
+		string use_sequence;
+		string use_log;
+		//! How often two executions bind the view or the trigger
+		int64_t bindings;
+		//! Whether the result type is known without them
+		bool has_metadata;
+	};
+	const string create_view = "CREATE OR REPLACE VIEW v AS ";
+	const string create_trigger = "CREATE OR REPLACE TRIGGER tr AFTER INSERT ON watched INSERT INTO inserted ";
+	const vector<BindingStatement> statements = {{create_view + use_sequence, create_view + use_log, 2, false},
+	                                             {create_trigger + use_sequence, create_trigger + use_log, 2, false},
+	                                             {"COMMENT ON COLUMN unbound_sequence.range IS 'text'",
+	                                              "COMMENT ON COLUMN unbound_log.range IS 'text'", 1, true}};
+
+	const string count_values = "SELECT coalesce(max(last_value), 0) FROM duckdb_sequences()";
+	const string count_messages = "SELECT count(*) FROM duckdb_logs WHERE message = 'executed'";
+	int64_t bindings = 0;
+	// SQL cannot prepare these statements, the API can
+	for (auto &statement : statements) {
+		INFO(statement.use_sequence);
+		auto prepared = con.Prepare(statement.use_sequence);
+		REQUIRE(!prepared->HasError());
+		REQUIRE(prepared->MetadataAvailable() == statement.has_metadata);
+
+		// also in an aborted transaction
+		REQUIRE_NO_FAIL(con.Query("BEGIN"));
+		REQUIRE_FAIL(con.Query("INSERT INTO t VALUES (1)"));
+		auto prepared_in_aborted = con.Prepare(statement.use_log);
+		REQUIRE(!prepared_in_aborted->HasError());
+		auto refused = prepared_in_aborted->Execute();
+		REQUIRE_THAT(refused->GetError(), Catch::Matchers::Contains("Current transaction is aborted"));
+		REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+		auto result = con.Query(count_values);
+		REQUIRE(CHECK_COLUMN(result, 0, {bindings}));
+		result = con.Query(count_messages);
+		REQUIRE(CHECK_COLUMN(result, 0, {bindings}));
+
+		for (idx_t i = 0; i < 2; i++) {
+			REQUIRE_NO_FAIL(prepared->Execute());
+			REQUIRE_NO_FAIL(prepared_in_aborted->Execute());
+		}
+		bindings += statement.bindings;
+		result = con.Query(count_values);
+		REQUIRE(CHECK_COLUMN(result, 0, {bindings}));
+		result = con.Query(count_messages);
+		REQUIRE(CHECK_COLUMN(result, 0, {bindings}));
+	}
+}
+
 TEST_CASE("Test PhysicalExpressionScan chunk sizing with VALUES", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -148,7 +148,12 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 		if (entry && info.catalog_entry_type == CatalogType::VIEW_ENTRY) {
 			// when running SET COLUMN on a VIEW - ensure the view is bound
 			auto &view = entry->Cast<ViewCatalogEntry>();
-			view.BindView(context);
+			if (IsPrepareOnly() && !view.GetColumnInfo()) {
+				// binding the view can run functions with side effects, so EXECUTE binds it with the statement
+				SetAlwaysRequireRebind();
+			} else {
+				view.BindView(context);
+			}
 		}
 	} else {
 		// For any other ALTER, we retrieve the catalog entry directly, trying each type the alter accepts

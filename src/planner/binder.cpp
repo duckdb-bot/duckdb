@@ -41,6 +41,8 @@
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/error_manager.hpp"
+#include "duckdb/main/valid_checker.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
@@ -505,9 +507,14 @@ static void RegisterModifiedDatabases(ClientContext &context, const Expression &
 Value Binder::FoldExpression(const Expression &expr) {
 	StatementProperties properties;
 	RegisterModifiedDatabases(context, expr, properties);
-	if (!properties.modified_databases.empty() && IsPrepareOnly()) {
+	// a statement in an aborted transaction is refused, so its functions with side effects do not run
+	const bool is_refused = expr.IsVolatile() && ValidChecker::IsInvalidated(MetaTransaction::Get(context));
+	if (IsPrepareOnly() && (is_refused || !properties.modified_databases.empty())) {
 		// PREPARE does not run the statement, so the expression is evaluated when EXECUTE binds it again
 		throw ParameterNotResolvedException();
+	}
+	if (is_refused) {
+		throw ErrorManager::InvalidatedTransaction(context);
 	}
 	// refuse a write to a read-only database or in a read-only transaction before the expression makes it
 	for (auto &entry : properties.modified_databases) {

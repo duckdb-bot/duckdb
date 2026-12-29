@@ -10,6 +10,7 @@ add_library(
   in.cpp
   list_literal.cpp
   parser.cpp
+  startup.cpp
   storage.cpp
   string_serialize.cpp)
 

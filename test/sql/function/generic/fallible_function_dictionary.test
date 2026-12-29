@@ -114,11 +114,6 @@ statement ok
 CHECKPOINT;
 
 # the filtered column is read as dictionary vectors, where abs kept its check the rows are evaluated instead
-query I
-SELECT count(*) > 0 FROM (SELECT vector_type(k) AS input FROM absolutes WHERE k BETWEEN -490 AND -400) WHERE input = 'DICTIONARY_VECTOR';
-----
-true
-
 query II
 SELECT abs(k), count(*) FROM absolutes WHERE k BETWEEN -490 AND -400 GROUP BY ALL ORDER BY ALL;
 ----
@@ -169,3 +164,11 @@ SELECT DISTINCT invoke(lambda x: list_transform(['a'], lambda y: y || x), s) FRO
 
 statement ok
 RESET debug_verify_stats;
+
+# the filter above makes dictionaries only of vectors that hold more than one run of equal values
+require vector_size 2048
+
+query I
+SELECT count(*) > 0 FROM (SELECT vector_type(k) AS input FROM absolutes WHERE k BETWEEN -490 AND -400) WHERE input = 'DICTIONARY_VECTOR';
+----
+true

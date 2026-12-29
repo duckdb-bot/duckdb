@@ -292,3 +292,35 @@ statement error
 SHOW sales;
 ----
 <REGEX>:.*"SHOW sales" resolved to a table.*
+
+# An older release that opens the file would read these objects instead of its own
+foreach name duckdb_tables duckdb_views duckdb_columns duckdb_databases duckdb_schemas duckdb_variables
+
+statement ok
+DROP MACRO TABLE {name};
+
+endloop
+
+foreach name duckdb_functions duckdb_extensions duckdb_external_resources duckdb_external_resource_types
+
+statement ok
+DROP MACRO TABLE {name};
+
+endloop
+
+foreach name collations version platform metadata_info database_size user_agent table_info storage_info show
+
+statement ok
+DROP MACRO TABLE pragma_{name};
+
+endloop
+
+foreach name list first lower upper
+
+statement ok
+DROP MACRO {name};
+
+endloop
+
+statement ok
+DROP VIEW pragma_database_list;

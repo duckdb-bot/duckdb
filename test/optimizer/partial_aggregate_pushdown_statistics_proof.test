@@ -103,3 +103,39 @@ SELECT g, sum(coalesce(CASE WHEN CAST(v AS INTEGER) > 0 THEN NULL::BIGINT END, d
 
 statement ok
 RESET disabled_optimizers
+
+# A secure view that hides rows keeps their statistics to itself, so they prove nothing about an argument above it.
+# The v1 storage format has no secure views, so they are in memory.
+statement ok
+ATTACH ':memory:' AS views;
+
+statement ok
+CREATE SECURE VIEW views.some_facts AS SELECT * FROM fact WHERE id <> 4;
+
+query III
+SELECT a, b, sum(coalesce(CASE WHEN CAST(v AS INTEGER) > 0 THEN NULL::BIGINT END, fact.id)) FROM views.some_facts fact JOIN dim ON fact.id = dim.id GROUP BY a, b ORDER BY a DESC, b LIMIT 3
+----
+4	0	37800
+4	1	33900
+4	2	30900
+
+query II
+EXPLAIN SELECT a, b, sum(coalesce(CASE WHEN CAST(v AS INTEGER) > 0 THEN NULL::BIGINT END, fact.id)) FROM views.some_facts fact JOIN dim ON fact.id = dim.id GROUP BY a, b
+----
+physical_plan	<!REGEX>:.*combine_aggr.*
+
+# A view that returns every row passes them on.
+statement ok
+CREATE SECURE VIEW views.all_facts AS SELECT * FROM fact;
+
+query III
+SELECT a, b, sum(coalesce(CASE WHEN CAST(v AS INTEGER) > 0 THEN NULL::BIGINT END, fact.id)) FROM views.all_facts fact JOIN dim ON fact.id = dim.id GROUP BY a, b ORDER BY a DESC, b LIMIT 3
+----
+4	0	37800
+4	1	34300
+4	2	30900
+
+query II
+EXPLAIN SELECT a, b, sum(coalesce(CASE WHEN CAST(v AS INTEGER) > 0 THEN NULL::BIGINT END, fact.id)) FROM views.all_facts fact JOIN dim ON fact.id = dim.id GROUP BY a, b
+----
+physical_plan	<REGEX>:.*combine_aggr.*

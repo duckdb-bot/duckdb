@@ -23,6 +23,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
@@ -136,6 +137,10 @@ static bool OwnsTableIndex(const LogicalOperator &op, TableIndex table_index) {
 static unique_ptr<BaseStatistics> GetBaseColumnStatistics(ClientContext &context, LogicalOperator &op,
                                                           ColumnBinding binding,
                                                           optional_ptr<const CTEWriteTargets> write_targets = nullptr) {
+	if (op.type == LogicalOperatorType::LOGICAL_SECURE_VIEW && !op.Cast<LogicalSecureView>().propagate_statistics) {
+		// the statistics also describe the rows that the view hides
+		return nullptr;
+	}
 	if (!OwnsTableIndex(op, binding.table_index)) {
 		for (auto &child : op.children) {
 			auto stats = GetBaseColumnStatistics(context, *child, binding, write_targets);

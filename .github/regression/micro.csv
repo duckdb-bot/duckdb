@@ -65,6 +65,7 @@ benchmark/micro/optimizer/one_sided_distinct_count_csv_dimension.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_join_sequence.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_repeated_keys.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_sparse_keys.benchmark
+benchmark/micro/join/hashjoin_union_null_members.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_parquet_dimension.benchmark
 benchmark/micro/order/order_external_after_early_finish.benchmark
 benchmark/micro/json/lateral_json_each.benchmark
@@ -86,4 +87,4 @@ benchmark/micro/map/set_variable_map_constant.benchmark
 benchmark/micro/lambdas/list_transform_substring_capture.benchmark
 benchmark/micro/lambdas/list_transform_subscript_capture.benchmark
 benchmark/micro/storage/metadata_reuse_checkpoint.benchmark
-benchmark/micro/join/hashjoin_union_null_members.benchmark
+InMemoryCoreFunctionStartup

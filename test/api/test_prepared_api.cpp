@@ -621,6 +621,33 @@ TEST_CASE("Test prepared statements that require rebind", "[api]") {
 	REQUIRE_NO_FAIL(prepared->Execute());
 }
 
+TEST_CASE("A prepared DROP or ALTER with IF EXISTS finds a temporary table that was created after it", "[api]") {
+	DuckDB db(nullptr);
+	Connection con1(db);
+	Connection con2(db);
+	REQUIRE_NO_FAIL(con2.Query("ATTACH ':memory:' AS db2"));
+	REQUIRE_NO_FAIL(con2.Query("USE db2"));
+	SECTION("The default database is attached") {
+	}
+	SECTION("The default database was detached") {
+		REQUIRE_NO_FAIL(con2.Query("DETACH memory"));
+	}
+
+	auto alter = con1.Prepare("ALTER TABLE IF EXISTS t ADD COLUMN j INTEGER DEFAULT 8");
+	auto drop = con1.Prepare("DROP TABLE IF EXISTS t");
+	REQUIRE_NO_FAIL(alter->Execute());
+	REQUIRE_NO_FAIL(drop->Execute());
+	for (idx_t i = 0; i < 2; i++) {
+		REQUIRE_NO_FAIL(con1.Query("CREATE TEMP TABLE t AS SELECT 7 AS i"));
+		REQUIRE_NO_FAIL(alter->Execute());
+		auto result = con1.Query("SELECT i, j FROM temp.t");
+		REQUIRE(CHECK_COLUMN(result, 0, {7}));
+		REQUIRE(CHECK_COLUMN(result, 1, {8}));
+		REQUIRE_NO_FAIL(drop->Execute());
+	}
+	REQUIRE_FAIL(con1.Query("SELECT i FROM temp.t"));
+}
+
 TEST_CASE("EXECUTE sees inserts after an API-prepared PREPARE", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

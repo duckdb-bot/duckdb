@@ -177,6 +177,8 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 	auto &properties = GetStatementProperties();
 	properties.return_type = StatementReturnType::NOTHING;
 	if (!entry) {
+		// a prepared statement looks again when it runs
+		properties.always_require_rebind = true;
 		// Bind types in this binder
 		BindAlterTypes(*this, stmt);
 

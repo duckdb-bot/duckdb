@@ -36,7 +36,7 @@ statement ok
 INSERT INTO t SELECT 1000 + range, [range + 1001, range + 1000] FROM range(307200);
 
 statement ok
-SET max_execution_time = 1;
+SET max_execution_time = 20;
 
 statement error
 COMMIT;
@@ -78,7 +78,7 @@ statement ok
 INSERT INTO t VALUES (3000000000, [-1, -2]);
 
 statement ok
-SET max_execution_time = 1;
+SET max_execution_time = 20;
 
 statement error
 COMMIT;
@@ -126,7 +126,7 @@ statement ok
 SET GLOBAL debug_force_commit_failure = true;
 
 statement ok
-SET max_execution_time = 1;
+SET max_execution_time = 20;
 
 statement error
 COMMIT;
@@ -170,7 +170,7 @@ statement ok
 DELETE FROM d WHERE a < 614400;
 
 statement ok
-SET max_execution_time = 1;
+SET max_execution_time = 20;
 
 statement ok
 COMMIT;

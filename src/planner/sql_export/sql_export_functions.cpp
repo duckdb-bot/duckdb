@@ -1,7 +1,9 @@
 #include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/planner/sql_export/bound_expression_sql_exporter_internal.hpp"
+#include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
+#include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/planner/bound_expression_sql_exporter.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
 #include "duckdb/planner/collation_binding.hpp"
@@ -9,6 +11,7 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -288,6 +291,30 @@ KeySQL GetKeySQL(optional_ptr<ClientContext> context, const BoundAggregateExpres
 	return KeySQL {nullptr, string()};
 }
 
+//! The binder takes an ORDER BY key for the first argument that equals it. This rewrites the input at `child_idx` until
+//! it equals none of the first `argument_count` arguments.
+void DistinguishFromArguments(vector<unique_ptr<ParsedExpression>> &children, idx_t child_idx, idx_t argument_count) {
+	auto &child = children[child_idx];
+	auto equals_argument = [&]() {
+		for (idx_t i = 0; i < argument_count; i++) {
+			if (children[i]->Equals(*child)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	const auto input = child->Copy();
+	// the binder refuses a literal as a key
+	for (idx_t count = 2; child->GetExpressionClass() == ExpressionClass::CONSTANT || equals_argument(); count++) {
+		// COALESCE of only one input keeps its value and type
+		vector<unique_ptr<ParsedExpression>> operands;
+		for (idx_t i = 0; i < count; i++) {
+			operands.push_back(input->Copy());
+		}
+		child = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_COALESCE, std::move(operands));
+	}
+}
+
 } // namespace
 
 BoundAggregateSQLExportResult
@@ -320,6 +347,14 @@ BoundExpressionSQLExportState::BuildAggregateCall(const BoundAggregateExpression
 	                                         definition->GetProperties().RequiresExpressionNames())) {
 		return BoundAggregateSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFunction(
 		    path, std::move(identity), "The bound aggregate requires argument aliases that are not retained")});
+	}
+	// the type of an exported state records for each ORDER BY key which column it is, the arguments are the first ones
+	const auto argument_count = expression.GetChildren().size();
+	vector<SortedAggregateStateOrder> state_orders;
+	if (expression.StateExportMode() == AggregateStateExportMode::STATE_EXPORT && argument_count > 0 &&
+	    expression.GetOrderBys() && !expression.GetOrderBys()->orders.empty()) {
+		ExportAggregateFunction::GetSortedStateOrders(expression.GetReturnType(), state_orders);
+		D_ASSERT(state_orders.size() == expression.GetOrderBys()->orders.size());
 	}
 	// the inputs that are collated keys are written as the key before the push with COLLATE around it
 	vector<KeySQL> keys;
@@ -354,7 +389,26 @@ BoundExpressionSQLExportState::BuildAggregateCall(const BoundAggregateExpression
 	if (!issues.empty()) {
 		return BoundAggregateSQLExportResult::Failure(std::move(issues));
 	}
-	for (idx_t i = 0; i < expression.GetChildren().size(); i++) {
+	// the binder has to find the recorded columns again, also when the optimizer has made other inputs equal
+	for (idx_t argument_idx = 0; argument_idx < argument_count; argument_idx++) {
+		const bool is_key =
+		    std::any_of(state_orders.begin(), state_orders.end(),
+		                [&](const SortedAggregateStateOrder &order) { return order.column == argument_idx; });
+		if (is_key) {
+			DistinguishFromArguments(children, argument_idx, argument_idx);
+		}
+	}
+	const auto first_key = children.size() - state_orders.size();
+	for (idx_t order_idx = 0; order_idx < state_orders.size(); order_idx++) {
+		const auto column = state_orders[order_idx].column;
+		if (column < argument_count) {
+			// the optimizer can have changed only one of the two
+			children[first_key + order_idx] = children[column]->Copy();
+		} else {
+			DistinguishFromArguments(children, first_key + order_idx, argument_count);
+		}
+	}
+	for (idx_t i = 0; i < argument_count; i++) {
 		keys[i].WrapCollation(children[i]);
 	}
 	unique_ptr<FunctionExpression> result;
@@ -395,10 +449,10 @@ BoundExpressionSQLExportState::BuildAggregateCall(const BoundAggregateExpression
 		for (idx_t order_idx = 0; order_idx < expression.GetOrderBys()->orders.size(); order_idx++) {
 			auto &order = expression.GetOrderBys()->orders[order_idx];
 			auto &child = children[child_index++];
-			if (SQLExportHelpers::IsConstantOrderKey(*order.expression, *child)) {
+			if (state_orders.empty() && SQLExportHelpers::IsConstantOrderKey(*order.expression, *child)) {
 				continue;
 			}
-			auto &key = keys[expression.GetChildren().size() + order_idx];
+			auto &key = keys[argument_count + order_idx];
 			if (key.collation.empty()) {
 				child = SQLExportHelpers::OrderExpression(order.expression->GetReturnType(), std::move(child));
 			} else {

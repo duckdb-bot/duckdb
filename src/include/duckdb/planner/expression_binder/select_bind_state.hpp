@@ -46,6 +46,8 @@ public:
 	void SetExpressionHasSubquery(idx_t index);
 
 	bool AliasHasSubquery(idx_t index) const;
+	//! Whether another expression has read the alias
+	bool AliasIsReferenced(idx_t index) const;
 
 	void AddExpandedColumn(idx_t expand_count);
 	void AddRegularColumn();

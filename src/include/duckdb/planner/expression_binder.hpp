@@ -37,6 +37,7 @@ class ScalarFunctionCatalogEntry;
 class AggregateFunctionCatalogEntry;
 class WindowFunctionCatalogEntry;
 class ScalarMacroCatalogEntry;
+class ScalarMacroFunction;
 class MacroFunction;
 class CatalogEntry;
 class SimpleFunction;
@@ -283,6 +284,8 @@ private:
 	idx_t stack_depth = DConstants::INVALID_INDEX;
 
 	void InitializeStackCheck();
+
+protected:
 	StackChecker<ExpressionBinder> StackCheck(const ParsedExpression &expr, idx_t extra_stack = 1);
 	//! Whether the expression reads a lambda parameter, apart from the names that lambdas inside it declare
 	bool ReadsLambdaParameter(const ParsedExpression &expr, vector<identifier_set_t> &declared_params);
@@ -367,6 +370,12 @@ protected:
 	//! Bind a macro call. A window function call of the macro is given as the window it is called over.
 	virtual BindResult BindMacro(const FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
 	                             optional_ptr<const WindowExpression> window = nullptr);
+	//! The body of a macro member with the arguments substituted
+	unique_ptr<ParsedExpression> SubstituteMacroArguments(
+	    ScalarMacroCatalogEntry &macro_func, const ScalarMacroFunction &macro_def,
+	    vector<unique_ptr<ParsedExpression>> &positional_arguments,
+	    InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> &named_arguments,
+	    optional_ptr<const WindowExpression> window = nullptr);
 	void FindAggregateExprs(ParsedExpression &expr, vector<reference<FunctionExpression>> &exprs);
 	//! Unfold a macro call into its body with the arguments substituted, returning the macro member that was used
 	MacroFunction &UnfoldMacroExpression(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,

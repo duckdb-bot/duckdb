@@ -183,10 +183,16 @@ SELECT count(st.*) OVER (), count(*) FROM l LEFT JOIN (SELECT * FROM r) t ON l.i
 ----
 column "st.*" must appear in the GROUP BY clause
 
-statement error
+query III
 SELECT l.id, st, count(st.*) OVER () FROM l LEFT JOIN (SELECT * FROM r) t ON l.id = t.id GROUP BY ALL ORDER BY ALL
 ----
-Cannot group on a window clause
+10	NULL	4
+20	{'x': 1, 'y': 2}	4
+30	NULL	4
+40	{'x': NULL, 'y': NULL}	4
+40	NULL	4
+70	NULL	4
+80	NULL	4
 
 # lateral LEFT join, ASOF LEFT join, a recursive CTE, a view and a table whose row id is hidden by a column
 query II

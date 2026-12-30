@@ -46,3 +46,10 @@ SELECT i, r FROM grouped_json(-2) ORDER BY i;
 1	[3,1]
 2	[2]
 3	[3]
+
+# GROUP BY ALL does not group by the alias of a window on the left of an arrow
+query TTI
+SELECT g, json_group_array(g) OVER (ORDER BY g) AS w, json_array_length(w -> '$') FROM t GROUP BY ALL ORDER BY g;
+----
+1	[1]	1
+2	[1,2]	2

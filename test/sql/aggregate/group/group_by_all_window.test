@@ -131,56 +131,464 @@ SELECT g, sum(v) FROM t GROUP BY ALL ORDER BY rank() OVER (ORDER BY sum(v) DESC)
 2	15
 1	12
 
-# a window over a non-aggregated column cannot be a group
-statement error
-SELECT g, sum(v) AS s, lag(sum(v)) OVER (ORDER BY g) FROM t GROUP BY ALL;
+# a window is no group and reads the groups of the other entries
+query III
+SELECT g, sum(v) AS s, lag(sum(v)) OVER (ORDER BY g) FROM t GROUP BY ALL ORDER BY g;
 ----
-Cannot mix aggregates with non-aggregated columns
+0	18	NULL
+1	12	18
+2	15	12
 
+query II
+SELECT g, rank() OVER (ORDER BY g) FROM t GROUP BY ALL ORDER BY g;
+----
+0	1
+1	2
+2	3
+
+query II
+SELECT g, row_number() OVER (PARTITION BY g) FROM t GROUP BY ALL ORDER BY g;
+----
+0	1
+1	1
+2	1
+
+query II
+SELECT g, rank() OVER w FROM t GROUP BY ALL WINDOW w AS (PARTITION BY g) ORDER BY g;
+----
+0	1
+1	1
+2	1
+
+query II
+SELECT g, sum(sum(v)) FILTER (WHERE g > 0) OVER () FROM t GROUP BY ALL ORDER BY g;
+----
+0	27
+1	27
+2	27
+
+# the entries of the groups can stand behind the window and can be expressions with an alias
+query III
+SELECT rank() OVER (ORDER BY g DESC), g, count(*) FROM t GROUP BY ALL ORDER BY g;
+----
+3	0	4
+2	1	3
+1	2	3
+
+query III
+SELECT g + 1 AS h, rank() OVER (ORDER BY g + 1 DESC), max(h) OVER () FROM t GROUP BY ALL ORDER BY h;
+----
+1	3	3
+2	2	3
+3	1	3
+
+query III
+SELECT s COLLATE NOCASE AS c, count(*), rank() OVER (ORDER BY s COLLATE NOCASE DESC)
+FROM (VALUES ('a'), ('b'), ('a')) r(s) GROUP BY ALL ORDER BY c;
+----
+a	2	2
+b	1	1
+
+# windows nested in expressions with groups
+query II
+SELECT g, rank() OVER (ORDER BY g) + 1 FROM t GROUP BY ALL ORDER BY g;
+----
+0	2
+1	3
+2	4
+
+query II
+SELECT g, CASE WHEN g > 0 THEN rank() OVER (ORDER BY sum(v)) END FROM t GROUP BY ALL ORDER BY g;
+----
+0	NULL
+1	1
+2	2
+
+query II
+SELECT g, rank() OVER (ORDER BY (SELECT max(x) FROM range(5) r(x) WHERE x <= g) DESC) FROM t GROUP BY ALL ORDER BY g;
+----
+0	3
+1	2
+2	1
+
+# a window behind an alias or a macro
+query III
+SELECT g, count(*) OVER () AS w, w + g FROM t GROUP BY ALL ORDER BY g;
+----
+0	3	3
+1	3	4
+2	3	5
+
+query III
+SELECT g, rank() OVER (ORDER BY g DESC) AS w, w * 10 FROM t GROUP BY ALL ORDER BY g;
+----
+0	3	30
+1	2	20
+2	1	10
+
+query III
+SELECT g, rank() OVER (ORDER BY g DESC) AS w, alias.w * 10 FROM t GROUP BY ALL ORDER BY g;
+----
+0	3	30
+1	2	20
+2	1	10
+
+statement ok
+CREATE MACRO ranked(x) AS rank() OVER (ORDER BY x DESC);
+
+statement ok
+CREATE MACRO plus_one(w) AS w + 1;
+
+statement ok
+CREATE MACRO rank_or_text(x BIGINT) AS rank() OVER (ORDER BY x), (x VARCHAR) AS upper(x);
+
+query II
+SELECT g, ranked(g) FROM t GROUP BY ALL ORDER BY g;
+----
+0	3
+1	2
+2	1
+
+query II
+SELECT g, plus_one(rank() OVER (ORDER BY g)) FROM t GROUP BY ALL ORDER BY g;
+----
+0	2
+1	3
+2	4
+
+# a parameter hides the column with its name
+statement ok
+CREATE MACRO field_plus_one(w) AS w.a + 1;
+
+statement ok
+CREATE MACRO magnitude(w) AS w.abs();
+
+query III
+SELECT w, field_plus_one({'a': rank() OVER (ORDER BY w)}), magnitude(-rank() OVER (ORDER BY w))
+FROM (VALUES (5), (7)) r(w) GROUP BY ALL ORDER BY w;
+----
+5	2	1
+7	3	2
+
+# named arguments and a number of arguments that only one overload takes
+statement ok
+CREATE MACRO scaled(x, shift := 0, factor := 1) AS x * factor;
+
+statement ok
+CREATE MACRO rank_plus(x) AS rank() OVER (ORDER BY x), (x, y) AS rank() OVER (ORDER BY x) + y;
+
+query IIII
+SELECT g, scaled(g, factor := rank() OVER (ORDER BY g)), rank_plus(g), rank_plus(g, 1) FROM t GROUP BY ALL ORDER BY g;
+----
+0	0	1	2
+1	2	2	3
+2	6	3	4
+
+# a macro calls a macro of the query
+statement ok
+CREATE MACRO plus_two(x) AS plus_one(x) + 1;
+
+query II
+WITH MACRO plus_one(x) AS rank() OVER (ORDER BY x DESC) SELECT g, plus_two(g) FROM t GROUP BY ALL ORDER BY g;
+----
+0	4
+1	3
+2	2
+
+query II
+WITH MACRO current_date() AS count(*) OVER () SELECT g, current_date + g FROM t GROUP BY ALL ORDER BY g;
+----
+0	3
+1	4
+2	5
+
+# a view calls macros of its database
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok con1
+USE other;
+
+statement ok con1
+CREATE MACRO other_rank(x) AS rank() OVER (ORDER BY x);
+
+statement ok con1
+CREATE MACRO other_rank_plus_one(x) AS other_rank(x) + 1;
+
+statement ok con1
+CREATE VIEW ranks AS SELECT g, other_rank_plus_one(g) AS r FROM (VALUES (4), (6), (6)) r(g) GROUP BY ALL;
+
+query II
+SELECT * FROM other.ranks ORDER BY g;
+----
+4	2
+6	3
+
+# names that are not the alias of a window, although an entry with a window has this alias
+query II
+SELECT count(*) OVER () AS w, plus_one(g) FROM t GROUP BY ALL ORDER BY ALL;
+----
+3	1
+3	2
+3	3
+
+query II
+SELECT count(*) OVER () AS w, list_transform([g], lambda w: w + 1) FROM t GROUP BY ALL ORDER BY ALL;
+----
+3	[1]
+3	[2]
+3	[3]
+
+query II
+SELECT count(*) OVER () AS g, alias.g FROM t AS alias GROUP BY ALL ORDER BY ALL;
+----
+3	0
+3	1
+3	2
+
+query III
+SELECT count(*) OVER () AS w, g AS w, w + v // 5 FROM t GROUP BY ALL ORDER BY ALL;
+----
+6	0	0
+6	0	1
+6	1	1
+6	1	2
+6	2	2
+6	2	3
+
+query II
+SELECT sub.* FROM (VALUES (10)) w(w), LATERAL (SELECT count(*) OVER () AS w, w.w + r.g FROM t r GROUP BY ALL) sub ORDER BY ALL;
+----
+3	10
+3	11
+3	12
+
+# a lambda parameter is no group, although an entry with its name is one
+query III
+SELECT g AS x, x AS h, list_transform([count(*) OVER (), rank() OVER (ORDER BY g)], lambda x: x + 1) FROM t GROUP BY ALL ORDER BY h;
+----
+0	0	[4, 2]
+1	1	[4, 3]
+2	2	[4, 4]
+
+# an alias hides a column of the enclosing query
+query III
+SELECT sub.* FROM (VALUES (10)) o(w), LATERAL (SELECT g, count(*) OVER () AS w, w + g FROM t GROUP BY ALL) sub ORDER BY ALL;
+----
+0	3	3
+1	3	4
+2	3	5
+
+# a method call on a lambda parameter is no call of a macro in the schema with its name
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE MACRO s.abs() AS count(*) OVER ();
+
+statement ok
+CREATE MACRO magnitudes(x) AS list_transform([x], lambda s: s.abs());
+
+query II
+SELECT magnitudes(-g), count(*) FROM t GROUP BY ALL ORDER BY ALL;
+----
+[0]	4
+[1]	3
+[2]	3
+
+# a generated column is computed without the macros of the query
+statement ok
+CREATE TABLE gen (a INTEGER, b INTEGER GENERATED ALWAYS AS (plus_one(a)));
+
+statement ok
+INSERT INTO gen VALUES (1), (1), (2);
+
+query II
+WITH MACRO plus_one(x) AS rank() OVER (ORDER BY x) SELECT b, count(*) FROM gen GROUP BY ALL ORDER BY ALL;
+----
+2	2
+3	1
+
+# a window without columns makes no groups
+query I
+SELECT count(*) OVER () FROM t GROUP BY ALL ORDER BY v LIMIT 1;
+----
+10
+
+# an overload without a window and one with a window
+query I
+SELECT rank_or_text(g::VARCHAR) FROM t GROUP BY ALL ORDER BY ALL;
+----
+0
+1
+2
 
 statement error
-SELECT g, rank() OVER (ORDER BY g) FROM t GROUP BY ALL;
+SELECT g, rank_or_text(g) FROM t GROUP BY ALL;
 ----
 Cannot group on a window clause
 
+# an entry with a window is evaluated as often as with a written group
+statement ok
+SET enable_logging = true;
+
+statement ok
+SET disabled_optimizers = 'unused_columns';
+
+query II
+SELECT g, sum(sum((SELECT write_log('own ALL', return_value := 1) + x))) OVER (ORDER BY g)
+FROM (VALUES (1, 4)) r(g, x) GROUP BY ALL
+UNION ALL
+SELECT g, sum(sum((SELECT write_log('own g', return_value := 1) + x))) OVER (ORDER BY g)
+FROM (VALUES (1, 4)) r(g, x) GROUP BY g;
+----
+1	5
+1	5
+
+query II
+SELECT
+	(SELECT w FROM (
+		SELECT g, sum(o.x + (SELECT write_log('outer ALL', return_value := 1))) + rank() OVER (ORDER BY g) AS w
+		FROM (VALUES (1)) r(g) GROUP BY ALL)),
+	(SELECT w FROM (
+		SELECT g, sum(o.x + (SELECT write_log('outer g', return_value := 1))) + rank() OVER (ORDER BY g) AS w
+		FROM (VALUES (1)) r(g) GROUP BY g))
+FROM (VALUES (0)) o(x);
+----
+2	2
+
+query II
+SELECT g, rank() OVER (ORDER BY g) + (SELECT count(*) FROM range(write_log('argument ALL', return_value := 1)))
+FROM (VALUES (1)) r(g) GROUP BY ALL
+UNION ALL
+SELECT g, rank() OVER (ORDER BY g) + (SELECT count(*) FROM range(write_log('argument g', return_value := 1)))
+FROM (VALUES (1)) r(g) GROUP BY g;
+----
+1	2
+1	2
+
+query II
+SELECT part, (SELECT count(*) FROM duckdb_logs WHERE message = part || ' ALL') = (SELECT count(*) FROM duckdb_logs WHERE message = part || ' g')
+FROM (VALUES ('own'), ('outer'), ('argument')) parts(part) ORDER BY part;
+----
+argument	true
+outer	true
+own	true
+
+statement ok
+RESET disabled_optimizers;
+
+# HAVING filters the groups before the window
+query III
+SELECT g, sum(v), rank() OVER (ORDER BY g) FROM t GROUP BY ALL HAVING sum(v) > 12 ORDER BY g;
+----
+0	18	1
+2	15	2
+
+# a column that only a window entry has is no group
 statement error
 SELECT g, sum(v) OVER () FROM t GROUP BY ALL;
 ----
-Cannot group on a window clause
+column "v" must appear in the GROUP BY clause
 
-statement error
-SELECT g, row_number() OVER (PARTITION BY g) FROM t GROUP BY ALL;
-----
-Cannot group on a window clause
-
-# nesting the window in another expression does not hide the column
-statement error
-SELECT g, rank() OVER (ORDER BY g) + 1 FROM t GROUP BY ALL;
-----
-Cannot group on a window clause
-
-statement error
-SELECT g, rank() OVER w FROM t GROUP BY ALL WINDOW w AS (PARTITION BY g);
-----
-Cannot group on a window clause
-
-statement error
-SELECT g, CASE WHEN g > 0 THEN rank() OVER (ORDER BY sum(v)) END FROM t GROUP BY ALL;
-----
-Cannot mix aggregates with non-aggregated columns
-
-# a column in a window FILTER or frame bound is a non-aggregated column
 statement error
 SELECT g, count(*) FILTER (WHERE v > 2) OVER () FROM t GROUP BY ALL;
 ----
-Cannot group on a window clause
-
-statement error
-SELECT g, sum(sum(v)) FILTER (WHERE g > 0) OVER () FROM t GROUP BY ALL;
-----
-Cannot mix aggregates with non-aggregated columns
+column "v" must appear in the GROUP BY clause
 
 statement error
 SELECT g, sum(sum(v)) OVER (ORDER BY sum(v) ROWS BETWEEN v PRECEDING AND CURRENT ROW) FROM t GROUP BY ALL;
 ----
+column "v" must appear in the GROUP BY clause
+
+statement error
+SELECT g, rank() OVER (ORDER BY g) + v FROM t GROUP BY ALL;
+----
+column "v" must appear in the GROUP BY clause
+
+statement error
+SELECT g, ranked(v) FROM t GROUP BY ALL;
+----
+column "v" must appear in the GROUP BY clause
+
+statement error
+SELECT rank() OVER (ORDER BY g) FROM t GROUP BY ALL;
+----
+column "g" must appear in the GROUP BY clause
+
+# an entry can only use the aliases before it
+statement error
+SELECT rank() OVER (ORDER BY g) + h, g + 1 AS h FROM t GROUP BY ALL;
+----
+cannot be referenced before it is defined
+
+statement error
+SELECT g, random() + rank() OVER (ORDER BY g) AS r, r + 1 FROM t GROUP BY ALL;
+----
+the expression has side effects
+
+statement error
+SELECT g, (SELECT 1) + rank() OVER (ORDER BY g) AS r, r + 1 FROM t GROUP BY ALL;
+----
+the expression has a subquery
+
+# the same in the clauses whose expressions are bound before the entries with a window
+query II
+SELECT g, (SELECT 1) + count(*) OVER () AS r FROM t GROUP BY ALL ORDER BY r, g;
+----
+0	4
+1	4
+2	4
+
+statement error
+SELECT g, (SELECT 1) + count(*) OVER () AS r FROM t GROUP BY ALL ORDER BY r + 1;
+----
+the expression has a subquery
+
+statement error
+SELECT DISTINCT ON (r + 1) g, (SELECT 1) + count(*) OVER () AS r FROM t GROUP BY ALL;
+----
+the expression has a subquery
+
+statement error
+SELECT g, (SELECT 1) + count(*) OVER () AS r FROM t GROUP BY ALL ORDER BY g LIMIT 1 BY r + 1;
+----
+the expression has a subquery
+
+statement error
+SELECT g, unnest([1, 2]) + rank() OVER (ORDER BY g) FROM t GROUP BY ALL;
+----
+Cannot group on an UNNEST or UNLIST clause
+
+statement error
+SELECT g, unnest({'a': rank() OVER (ORDER BY g)}) FROM t GROUP BY ALL;
+----
+UNNEST of struct cannot be combined with GROUP BY ALL
+
+# an entry without a window cannot have both an aggregate and a column
+statement error
+SELECT g, sum(v) + g FROM t GROUP BY ALL;
+----
 Cannot mix aggregates with non-aggregated columns
+
+# a view does not depend on other overloads or on an argument that the macro ignores
+statement ok
+CREATE MACRO ranked_or_text(x VARCHAR) AS upper(x), (x BIGINT) AS ranked(x);
+
+statement ok
+CREATE MACRO ignored(x) AS 42;
+
+statement ok
+CREATE MACRO double_rank(x) AS 2 * ranked(x);
+
+statement ok
+SET enable_view_dependencies = true;
+
+statement ok
+CREATE VIEW text_view AS SELECT ranked_or_text(g::VARCHAR), ignored(double_rank(g)) FROM t GROUP BY ALL;
+
+statement ok
+RESET enable_view_dependencies;
+
+statement ok
+DROP MACRO ranked;

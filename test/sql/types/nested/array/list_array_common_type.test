@@ -30,6 +30,15 @@ SELECT [[[1, 2]], array_value(array_value(3))], typeof([[[1, 2]], array_value(ar
 ----
 [[[1, 2]], [[3]]]	INTEGER[][][]
 
+# also when only the element type of the list takes the values of both
+statement ok
+CREATE TYPE mood AS ENUM ('a', 'b');
+
+query II
+SELECT [[1::VARIANT], array_value('a'::mood)], typeof([[1::VARIANT], array_value('a'::mood)]);
+----
+[[1], [a]]	VARIANT[][]
+
 statement ok
 CREATE TABLE t(l INTEGER[], a INTEGER[1]);
 

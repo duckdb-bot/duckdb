@@ -1084,3 +1084,16 @@ SELECT count(*), sum(a) FROM read_csv('{TEST_DIR}/sequential_three_buffers.csv',
 16388	134275078
 
 endloop
+
+# a compressed file shows its end only at the next read, also behind an open last row that fills its buffer
+statement ok
+COPY (SELECT CASE WHEN i < 5 THEN i || ',a' ELSE '5,"xxxxxxxxxxxx' END FROM range(1, 6) t(i) ORDER BY i) TO '{TEST_DIR}/open_final_row.csv.gz' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach parallel true false
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/open_final_row.csv.gz', header = false, buffer_size = 16, auto_detect = false, columns = {'a': 'BIGINT', 'b': 'VARCHAR'}, unterminated_quote = 'value', parallel = {parallel})
+----
+Maximum line size of 16 bytes exceeded
+
+endloop

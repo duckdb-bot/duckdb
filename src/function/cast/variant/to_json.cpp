@@ -1,4 +1,5 @@
 #include "yyjson.hpp"
+#include "duckdb/common/types/date.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/time.hpp"
@@ -161,8 +162,8 @@ struct JSONConverterBase {
 		return yyjson_mut_rawncpy(doc, val_str.c_str(), val_str.size());
 	}
 
-	static yyjson_mut_val *VisitDefault(VariantLogicalType type_id, const_data_ptr_t, yyjson_mut_doc *) {
-		throw InternalException("VariantLogicalType(%s) not handled", EnumUtil::ToString(type_id));
+	static yyjson_mut_val *VisitDefault(const LogicalType &type, const_data_ptr_t, yyjson_mut_doc *) {
+		throw InternalException("VariantLogicalType(%s) not handled", type.ToString());
 	}
 };
 
@@ -180,7 +181,8 @@ struct JSONConverter : JSONConverterBase {
 	static yyjson_mut_val *VisitObject(const UnifiedVariantVectorData &variant, idx_t row,
 	                                   const VariantNestedData &nested_data, idx_t depth, yyjson_mut_doc *doc) {
 		auto obj = yyjson_mut_obj(doc);
-		auto object_items = VariantVisitor<JSONConverter>::VisitObjectItems(variant, row, nested_data, depth, doc);
+		auto object_items = VariantVisitor<JSONConverter>::VisitObjectItems(variant, row, nested_data, depth,
+		                                                                    VariantIterationOrder::LEXICOGRAPHIC, doc);
 		for (auto &entry : object_items) {
 			yyjson_mut_obj_put(obj, yyjson_mut_strncpy(doc, entry.first.c_str(), entry.first.size()), entry.second);
 		}

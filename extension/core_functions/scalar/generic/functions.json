@@ -14,14 +14,6 @@
         "type": "scalar_function"
     },
     {
-        "name": "hash",
-        "parameters": "value",
-        "description": "Returns a `UBIGINT` with the hash of the `value`. Note that this is not a cryptographic hash.",
-        "example": "hash('\uD83E\uDD86')",
-        "categories": ["string"],
-        "type": "scalar_function"
-    },
-    {
         "name": "least",
         "parameters": "arg1,...",
         "description": "Returns the smallest value. For strings lexicographical ordering is used. Note that uppercase characters are considered “smaller” than lowercase characters, and collations are not supported.",
@@ -136,7 +128,7 @@
         "name": "is_histogram_other_bin",
         "parameters": "val",
         "description": "Whether or not the provided value is the histogram \"other\" bin (used for values not belonging to any provided bin)",
-        "example": "is_histogram_other_bin(v)",
+        "example": "is_histogram_other_bin(2147483647)",
         "type": "scalar_function"
     },
     {

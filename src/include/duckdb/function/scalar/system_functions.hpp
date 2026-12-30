@@ -11,7 +11,8 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
 
 namespace duckdb {
 
@@ -75,6 +76,16 @@ struct CurrentTransactionId {
 	static ScalarFunction GetFunction();
 };
 
+struct ShareTransaction {
+	static constexpr const char *Name = "share_transaction";
+	static constexpr const char *Parameters = "";
+	static constexpr const char *Description = "Share the current transaction so that other connections can join it using JOIN TRANSACTION";
+	static constexpr const char *Example = "share_transaction()";
+	static constexpr const char *Categories = "";
+
+	static ScalarFunction GetFunction();
+};
+
 struct CurrentQueryId {
 	static constexpr const char *Name = "current_query_id";
 	static constexpr const char *Parameters = "";
@@ -85,11 +96,21 @@ struct CurrentQueryId {
 	static ScalarFunction GetFunction();
 };
 
+struct ExtensionRepositoryUrl {
+	static constexpr const char *Name = "extension_repository_url";
+	static constexpr const char *Parameters = "host";
+	static constexpr const char *Description = "Returns the extension repository url that the given host publishes in its well-known metadata file, i.e., where CREATE EXTENSION REPOSITORY <host> would install and load extensions from. Reads the host's metadata file over https and nothing else: no repository is created and no key is trusted";
+	static constexpr const char *Example = "extension_repository_url('duckdb.org')";
+	static constexpr const char *Categories = "";
+
+	static ScalarFunction GetFunction();
+};
+
 struct ParseLogMessage {
 	static constexpr const char *Name = "parse_duckdb_log_message";
 	static constexpr const char *Parameters = "type,message";
 	static constexpr const char *Description = "Parse the message into the expected logical type";
-	static constexpr const char *Example = "parse_duckdb_log_message('FileSystem', log_message)";
+	static constexpr const char *Example = "parse_duckdb_log_message('FileSystem', '{\"fs\":\"LocalFileSystem\",\"path\":\"data.csv\",\"op\":\"OPEN\"}')";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();

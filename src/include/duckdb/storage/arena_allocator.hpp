@@ -69,13 +69,22 @@ public:
 	DUCKDB_API explicit ArenaAllocator(Allocator &allocator, idx_t initial_capacity = ARENA_ALLOCATOR_INITIAL_CAPACITY);
 	DUCKDB_API ~ArenaAllocator();
 
-	data_ptr_t Allocate(idx_t len) {
+	//! Ensures at least `len` contiguous bytes are available at the head without advancing the cursor.
+	data_ptr_t Reserve(idx_t len) {
 		D_ASSERT(!head || head->current_position <= head->maximum_size);
-		if (!head || head->current_position + len > head->maximum_size) {
+		if (DUCKDB_UNLIKELY(!head || head->current_position + len > head->maximum_size)) {
 			AllocateNewBlock(len);
 		}
 		D_ASSERT(head->current_position + len <= head->maximum_size);
-		auto result = head->data.get() + head->current_position;
+		return head->data.get() + head->current_position;
+	}
+	//! Advances the head cursor by `len` bytes after writing into a Reserve()d buffer.
+	void AdvanceHead(idx_t len) {
+		D_ASSERT(head && head->current_position + len <= head->maximum_size);
+		head->current_position += len;
+	}
+	data_ptr_t Allocate(idx_t len) {
+		auto result = Reserve(len);
 		head->current_position += len;
 		return result;
 	}
@@ -155,18 +164,18 @@ public:
 	}
 
 	template <class T, class... ARGS>
-	T *Make(ARGS &&... args) {
+	T *Make(ARGS &&...args) {
 		auto mem = AllocateAligned(sizeof(T));
 		return new (mem) T(std::forward<ARGS>(args)...);
 	}
 
 	template <class T, class... ARGS>
-	arena_ptr<T> MakePtr(ARGS &&... args) {
+	arena_ptr<T> MakePtr(ARGS &&...args) {
 		return arena_ptr<T>(Make<T>(std::forward<ARGS>(args)...));
 	}
 
 	template <class T, class... ARGS>
-	unsafe_arena_ptr<T> MakeUnsafePtr(ARGS &&... args) {
+	unsafe_arena_ptr<T> MakeUnsafePtr(ARGS &&...args) {
 		return unsafe_arena_ptr<T>(Make<T>(std::forward<ARGS>(args)...));
 	}
 

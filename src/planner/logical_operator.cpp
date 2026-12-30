@@ -1,5 +1,7 @@
 #include "duckdb/planner/logical_operator.hpp"
 
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/planner/cte_write_targets.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 
 #include "duckdb/original/std/sstream.hpp"
@@ -93,7 +95,7 @@ InsertionOrderPreservingMap<string> LogicalOperator::ParamsToString() const {
 	return result;
 }
 
-bool LogicalOperator::HasSideEffects() const {
+bool LogicalOperator::HasLocalSideEffects() const {
 	switch (type) {
 	case LogicalOperatorType::LOGICAL_INSERT:
 	case LogicalOperatorType::LOGICAL_UPDATE:
@@ -102,7 +104,13 @@ bool LogicalOperator::HasSideEffects() const {
 	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
 		return true;
 	default:
-		break;
+		return false;
+	}
+}
+
+bool LogicalOperator::HasSideEffects() const {
+	if (HasLocalSideEffects()) {
+		return true;
 	}
 	for (auto &child : children) {
 		if (child && child->HasSideEffects()) {
@@ -110,6 +118,66 @@ bool LogicalOperator::HasSideEffects() const {
 		}
 	}
 	return false;
+}
+
+static optional_ptr<TableCatalogEntry> GetDMLTarget(const LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_INSERT:
+		return op.Cast<LogicalInsert>().table;
+	case LogicalOperatorType::LOGICAL_UPDATE:
+		return op.Cast<LogicalUpdate>().table;
+	case LogicalOperatorType::LOGICAL_DELETE:
+		return op.Cast<LogicalDelete>().table;
+	case LogicalOperatorType::LOGICAL_MERGE_INTO:
+		return op.Cast<LogicalMergeInto>().table;
+	default:
+		return nullptr;
+	}
+}
+
+// The callback returns true to stop at the first relevant operator.
+template <class FUNC>
+static bool VisitCTEBodies(const LogicalOperator &op, bool in_body, const FUNC &visit) {
+	if (in_body && visit(op)) {
+		return true;
+	}
+	const bool is_cte = op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+	                    op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+	for (idx_t i = 0; i < op.children.size(); i++) {
+		if (VisitCTEBodies(*op.children[i], in_body || (is_cte && i == 0), visit)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// A top-level DML statement is not flagged. COPY TO does not invalidate table statistics.
+bool LogicalOperator::CTEContainsDML() const {
+	return VisitCTEBodies(*this, false, [](const LogicalOperator &op) { return GetDMLTarget(op) != nullptr; });
+}
+
+CTEWriteTargets::CTEWriteTargets(const LogicalOperator &root) {
+	unknown_target = VisitCTEBodies(root, false, [&](const LogicalOperator &op) {
+		auto target = GetDMLTarget(op);
+		if (target) {
+			if (!target->IsDuckTable()) {
+				return true;
+			}
+			tables.insert(*target);
+		}
+		return op.type == LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR;
+	});
+}
+
+bool CTEWriteTargets::CanUseStatistics(const LogicalGet &get) const {
+	if (unknown_target) {
+		return false;
+	}
+	if (tables.empty()) {
+		return true;
+	}
+	auto table = get.GetTable();
+	return table && table->IsDuckTable() && !tables.count(*table);
 }
 
 bool LogicalOperator::HasVolatileExpressions() const {
@@ -136,9 +204,36 @@ void LogicalOperator::ResolveOperatorTypes() {
 	for (auto &child : children) {
 		child->ResolveOperatorTypes();
 	}
+	ResolveOperatorTypesFromChildren();
+}
+
+void LogicalOperator::ResolveOperatorTypesFromChildren() {
+	types.clear();
 	// now resolve the types for this operator
 	ResolveTypes();
-	D_ASSERT(types.size() == GetColumnBindings().size());
+}
+
+void LogicalOperator::VerifyOperatorTypes() {
+	for (auto &child : children) {
+		child->VerifyOperatorTypes();
+	}
+	auto original_types = std::move(types);
+	types.clear();
+	try {
+		ResolveTypes();
+		D_ASSERT(types.size() == GetColumnBindings().size());
+		bool types_match = types.size() == original_types.size();
+		for (idx_t i = 0; types_match && i < types.size(); i++) {
+			types_match = types[i].EqualsIncludingCollation(original_types[i]);
+		}
+		if (!types_match) {
+			throw InternalException("Stale output types in logical operator %s", GetName());
+		}
+	} catch (...) {
+		types = std::move(original_types);
+		throw;
+	}
+	types = std::move(original_types);
 }
 
 vector<ColumnBinding> LogicalOperator::GenerateColumnBindings(TableIndex table_idx, idx_t column_count) {
@@ -213,7 +308,8 @@ void LogicalOperator::Verify(ClientContext &context) {
 				D_ASSERT(!expr_equal);
 			}
 		}
-		D_ASSERT(!str.empty());
+		// only an expression aliased as "" may render as the empty string
+		D_ASSERT(!str.empty() || (expressions[expr_idx]->HasAlias() && expressions[expr_idx]->GetAlias().empty()));
 
 		// verify that serialization + deserialization round-trips correctly
 		if (expressions[expr_idx]->HasParameter()) {
@@ -280,6 +376,19 @@ vector<TableIndex> LogicalOperator::GetTableIndex() const {
 	return vector<TableIndex> {};
 }
 
+static void CopyPushdown(const LogicalOperator &source, LogicalOperator &copy) {
+	if (source.type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = copy.Cast<LogicalGet>();
+		if (get.function.copy_pushdown && !get.function.HasSerializationCallbacks()) {
+			get.function.copy_pushdown(source.Cast<LogicalGet>(), get);
+		}
+	}
+	D_ASSERT(source.children.size() == copy.children.size());
+	for (idx_t child_idx = 0; child_idx < source.children.size(); child_idx++) {
+		CopyPushdown(*source.children[child_idx], *copy.children[child_idx]);
+	}
+}
+
 unique_ptr<LogicalOperator> LogicalOperator::Copy(ClientContext &context) const {
 	MemoryStream stream(Allocator::Get(context));
 	SerializationOptions options;
@@ -298,6 +407,8 @@ unique_ptr<LogicalOperator> LogicalOperator::Copy(ClientContext &context) const 
 	stream.Rewind();
 	bound_parameter_map_t parameters;
 	auto op_copy = BinaryDeserializer::Deserialize<LogicalOperator>(stream, context, parameters);
+	// a scan without serialize callbacks was bound again from its arguments, not restored by its deserialize
+	CopyPushdown(*this, *op_copy);
 	return op_copy;
 }
 

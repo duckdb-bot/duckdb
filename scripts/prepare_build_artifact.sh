@@ -59,11 +59,10 @@ if [[ -z "$cli_path" ]]; then
 	echo "No DuckDB CLI executable found in $BUILD_DIR" >&2
 	exit 1
 fi
-# Executables that test cases of the test bundle start.
-for probe_name in block_allocator_fault_injection freed_block_reuse_fault_injection; do
-	if [[ -f "$BUILD_DIR/test/$probe_name" ]]; then
-		copy_file "$BUILD_DIR/test/$probe_name" "test/$probe_name"
-		chmod 755 "$ARTIFACT_DIR/test/$probe_name"
+for probe in block_allocator_fault_injection scheduler_thread_creation freed_block_reuse_fault_injection; do
+	if [[ -f "$BUILD_DIR/test/$probe" ]]; then
+		copy_file "$BUILD_DIR/test/$probe" "test/$probe"
+		chmod 755 "$ARTIFACT_DIR/test/$probe"
 	fi
 done
 

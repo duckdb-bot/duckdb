@@ -12,6 +12,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/event.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
 
@@ -551,7 +552,14 @@ bool AsOfHashGroup::TryPrepareNextStage() {
 		break;
 	case AsOfJoinSourceStage::GET:
 		if (gotten >= stage_tasks[size_t(stage)]) {
-			stage = AsOfJoinSourceStage::LEFT;
+			//	A group without left rows has no LEFT tasks that could complete the stage, so skip it
+			if (stage_tasks[size_t(AsOfJoinSourceStage::LEFT)]) {
+				stage = AsOfJoinSourceStage::LEFT;
+			} else if (stage_tasks[size_t(AsOfJoinSourceStage::RIGHT)]) {
+				stage = AsOfJoinSourceStage::RIGHT;
+			} else {
+				stage = AsOfJoinSourceStage::DONE;
+			}
 			return true;
 		}
 		break;
@@ -1777,6 +1785,10 @@ void PhysicalAsOfJoin::BuildPipelines(Pipeline &current, MetaPipeline &meta_pipe
 	if (meta_pipeline.HasRecursiveCTE()) {
 		throw NotImplementedException("AsOf joins are not supported in recursive CTEs yet");
 	}
+
+	op_state.reset();
+	sink_state.reset();
+	child = 1;
 
 	// becomes a source after both children fully sink their data
 	meta_pipeline.GetState().SetPipelineSource(current, *this);

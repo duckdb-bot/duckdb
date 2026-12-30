@@ -56,6 +56,10 @@ public:
 		return candidate_formats.find(type) != candidate_formats.end();
 	}
 
+public:
+	//! Whether the cast from text reads a sample of the timestamp format of the user, it then also reads other text
+	bool cast_reads_timestamp_format = false;
+
 private:
 	type_id_map_t<vector<StrpTimeFormat>> candidate_formats;
 };

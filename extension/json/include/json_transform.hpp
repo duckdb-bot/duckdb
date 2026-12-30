@@ -45,6 +45,8 @@ public:
 	bool numbers_as_raw = false;
 	//! Date format used for parsing (can be NULL)
 	optional_ptr<const DateFormatMap> date_format_map = nullptr;
+	//! Client that reads the JSON, its time zone applies to timestamps with a format of the user (can be NULL)
+	optional_ptr<ClientContext> context = nullptr;
 	//! String to store errors in
 	string error_message;
 	//! Index of the object where the error occurred

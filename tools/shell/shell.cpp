@@ -1207,33 +1207,6 @@ vector<string> ShellState::TableColumnList(const char *zTab) {
 	return result;
 }
 
-/*
-** Lookup the schema for a table using the information schema.
-*/
-static string getTableSchema(duckdb::Connection &con, const char *zTable) {
-	string zSchema;
-	auto zSql = StringUtil::Format("SELECT table_schema FROM information_schema.tables "
-	                               "WHERE table_name = %s AND table_type='BASE TABLE' "
-	                               "ORDER BY (table_schema='main') DESC LIMIT 1",
-	                               SQLString(zTable));
-
-	auto query_result = con.Query(zSql);
-	if (query_result->HasError()) {
-		return zSchema;
-	}
-	for (auto &row : *query_result) {
-		zSchema = row.GetValue<string>(0);
-	}
-	return zSchema;
-}
-
-/*
-** Build a qualified name: schema.table
-*/
-static string buildQualifiedName(const char *zSchema, const char *zTable) {
-	return StringUtil::Format("%s.%s", SQLIdentifier(zSchema), SQLIdentifier(zTable));
-}
-
 void ShellState::AddError() {
 	nErr++;
 }
@@ -1259,19 +1232,19 @@ void ShellState::RunSchemaDumpQuery(const string &zQuery) {
 			string sSelect;
 			string sTable;
 
-			auto zSchema = getTableSchema(con, zTable.c_str());
-			auto zQualifiedName = buildQualifiedName(zSchema.c_str(), zTable.c_str());
+			auto zDatabase = row.GetValue<string>(3);
+			auto schema_path = row.GetBaseValue(4);
+			for (auto &schema : duckdb::ListValue::GetChildren(schema_path)) {
+				sTable += SQLIdentifier(schema.GetValue<string>()) + ".";
+			}
+			sTable += SQLIdentifier(zTable);
+			// the INSERT leaves out the database, because the dump can be loaded into any database
+			auto zQualifiedName = SQLIdentifier(zDatabase) + "." + sTable;
 
 			auto table_columns = TableColumnList(zQualifiedName.c_str());
 			if (table_columns.empty()) {
 				AddError();
 				break;
-			}
-
-			if (!zSchema.empty()) {
-				sTable += zQualifiedName;
-			} else {
-				sTable += StringUtil::Format("%s", SQLIdentifier(zTable));
 			}
 
 			/* Build an appropriate SELECT statement */

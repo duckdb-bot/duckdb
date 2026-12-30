@@ -241,18 +241,18 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 		del_row_ids.Slice(row_ids, sel, update_count);
 	}
 
-	// the delete fetches the keys of the deleted rows for the delete indexes
-	auto &delete_state = l_state.GetDeleteState(table, tableref, context.client);
-	if (table.Delete(delete_state, context.client, tableref, del_row_ids, update_count) != update_count) {
-		throw TransactionException("Conflict on update!");
-	}
-
 	// Arrange the columns in the standard table order, then validate + set the cardinality from the referenced
 	// columns. The del+insert path projects every table column (it re-inserts the full row), so all are referenced.
 	for (idx_t i = 0; i < columns.size(); i++) {
 		mock_chunk.data[columns[i].index].Reference(update_chunk.data[i]);
 	}
 	mock_chunk.CheckCardinality(update_count);
+	// the delete fetches the keys of the deleted rows for the delete indexes
+	auto &delete_state = l_state.GetDeleteState(table, tableref, context.client);
+	if (table.Delete(delete_state, context.client, tableref, del_row_ids, update_count, nullptr, &mock_chunk) !=
+	    update_count) {
+		throw TransactionException("Conflict on update!");
+	}
 
 	table.LocalAppend(tableref, context.client, mock_chunk, bound_constraints);
 	if (return_chunk) {

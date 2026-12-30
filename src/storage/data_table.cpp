@@ -1029,10 +1029,47 @@ void DataTable::VerifyAppendForeignKeyConstraint(optional_ptr<LocalTableStorage>
 	VerifyForeignKeyConstraint(storage, bound_foreign_key, context, chunk, VerifyExistenceType::APPEND_FK);
 }
 
+//! Selects the rows with another key than the rows that replace them
+static idx_t SelectChangedKeys(const vector<PhysicalIndex> &keys, const DataChunk &old_rows, const DataChunk &new_rows,
+                               const idx_t offset, SelectionVector &changed) {
+	const auto count = old_rows.size();
+	vector<bool> has_changed(count, false);
+	SelectionVector distinct(count);
+	for (auto &key : keys) {
+		const Vector new_values(new_rows.data[key.index], offset, offset + count);
+		const auto distinct_count =
+		    VectorOperations::DistinctFrom(old_rows.data[key.index], new_values, nullptr, count, &distinct, nullptr);
+		for (idx_t i = 0; i < distinct_count; i++) {
+			has_changed[distinct.get_index(i)] = true;
+		}
+	}
+	idx_t changed_count = 0;
+	for (idx_t row = 0; row < count; row++) {
+		if (has_changed[row]) {
+			changed.set_index(changed_count++, row);
+		}
+	}
+	return changed_count;
+}
+
 void DataTable::VerifyDeleteForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
                                                  const BoundForeignKeyConstraint &bound_foreign_key,
-                                                 ClientContext &context, DataChunk &chunk) {
-	VerifyForeignKeyConstraint(storage, bound_foreign_key, context, chunk, VerifyExistenceType::DELETE_FK);
+                                                 ClientContext &context, DataChunk &chunk,
+                                                 optional_ptr<DataChunk> new_rows, idx_t offset) {
+	if (!new_rows) {
+		VerifyForeignKeyConstraint(storage, bound_foreign_key, context, chunk, VerifyExistenceType::DELETE_FK);
+		return;
+	}
+	// a key that an UPDATE does not change stays in the table
+	SelectionVector changed(chunk.size());
+	const auto changed_count = SelectChangedKeys(bound_foreign_key.info.pk_keys, chunk, *new_rows, offset, changed);
+	if (changed_count == 0) {
+		return;
+	}
+	DataChunk changed_rows;
+	changed_rows.InitializeEmpty(chunk.GetTypes());
+	changed_rows.Slice(chunk, changed, changed_count);
+	VerifyForeignKeyConstraint(storage, bound_foreign_key, context, changed_rows, VerifyExistenceType::DELETE_FK);
 }
 
 void DataTable::VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,
@@ -1483,7 +1520,8 @@ static bool TableHasDeleteConstraints(TableCatalogEntry &table) {
 }
 
 void DataTable::VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
-                                        ClientContext &context, DataChunk &chunk) {
+                                        ClientContext &context, DataChunk &chunk, optional_ptr<DataChunk> new_rows,
+                                        idx_t offset) {
 	for (auto &constraint : state.constraint_state->bound_constraints) {
 		switch (constraint->type) {
 		case ConstraintType::NOT_NULL:
@@ -1493,7 +1531,7 @@ void DataTable::VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage,
 		case ConstraintType::FOREIGN_KEY: {
 			auto &bound_foreign_key = constraint->Cast<BoundForeignKeyConstraint>();
 			if (bound_foreign_key.info.IsDeleteConstraint()) {
-				VerifyDeleteForeignKeyConstraint(storage, bound_foreign_key, context, chunk);
+				VerifyDeleteForeignKeyConstraint(storage, bound_foreign_key, context, chunk, new_rows, offset);
 			}
 			break;
 		}
@@ -1588,8 +1626,10 @@ void DataTable::AppendToDeleteIndexes(TableDeleteState &state, ClientContext &co
 }
 
 idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTableEntry &table_entry,
-                        Vector &row_identifiers, idx_t count, optional_ptr<DataChunk> delete_chunk) {
+                        Vector &row_identifiers, idx_t count, optional_ptr<DataChunk> delete_chunk,
+                        optional_ptr<DataChunk> new_rows) {
 	D_ASSERT(row_identifiers.GetType().InternalType() == ROW_TYPE);
+	D_ASSERT(!new_rows || new_rows->size() == count);
 	if (count == 0) {
 		return 0;
 	}
@@ -1627,7 +1667,7 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 				ColumnFetchState fetch_state(context);
 				local_storage.FetchChunk(*this, offset_ids, current_count, state.col_ids, state.verify_chunk,
 				                         fetch_state);
-				VerifyDeleteConstraints(storage, state, context, state.verify_chunk);
+				VerifyDeleteConstraints(storage, state, context, state.verify_chunk, new_rows, current_offset);
 			}
 			delete_count += local_storage.Delete(context.GetContext(), *this, table_entry, offset_ids, current_count);
 			continue;
@@ -1638,7 +1678,7 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 			// Verify any delete constraints.
 			ColumnFetchState fetch_state(context);
 			Fetch(transaction, state.verify_chunk, state.col_ids, offset_ids, current_count, fetch_state);
-			VerifyDeleteConstraints(storage, state, context, state.verify_chunk);
+			VerifyDeleteConstraints(storage, state, context, state.verify_chunk, new_rows, current_offset);
 		}
 		// The keys enter the delete indexes and the rows are deleted under one lock. A new index of another connection
 		// that shares the transaction either collects the deleted rows or gets the keys from this delete. An ALTER

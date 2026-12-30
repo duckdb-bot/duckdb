@@ -269,8 +269,8 @@ public:
 	}
 
 private:
-	//! Initializes a scan of the rows before the row id offset row_end
-	void InitializeScanUntil(Context &context, CollectionScanState &state, idx_t row_end);
+	//! Initializes a scan whose row groups and max_row are set
+	void InitializeScanUntilMaxRow(Context &context, CollectionScanState &state);
 	//! The rowid offset behind the rows that a fetch by row id may read, or INVALID_INDEX for no bound
 	idx_t GetFetchableRowEnd() const;
 	optional_idx NextParallelScanAtomic(ClientContext &context, ParallelCollectionScanState &state,
@@ -281,7 +281,12 @@ private:
 	optional_ptr<SegmentNode<RowGroup>> NextUpdateRowGroup(RowGroupSegmentTree &row_groups, row_t *ids, idx_t &pos,
 	                                                       idx_t count) const;
 
-	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups);
+	//! Returns the row groups and sets max_row to the end of their rows, as a checkpoint can replace both at any time
+	shared_ptr<RowGroupSegmentTree> GetRowGroups(idx_t &max_row) const;
+	//! The same, and sets row_count to the number of rows of the table that a scan reads
+	shared_ptr<RowGroupSegmentTree> GetRowGroups(idx_t &max_row, idx_t &row_count) const;
+	//! Replaces the row groups and their counters in one step, so that no scan mixes old and new ones
+	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups, idx_t new_total_rows, idx_t new_next_row_id);
 
 private:
 	//! BlockManager

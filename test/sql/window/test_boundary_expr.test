@@ -180,6 +180,68 @@ FROM (VALUES (1, NULL::INTEGER)) AS src(id, off);
 ----
 Invalid Input Error: Window ROWS FOLLOWING expression cannot be NULL
 
+# dynamic GROUPS frame start with NULL PRECEDING
+statement error
+SELECT COUNT(*) OVER (
+  ORDER BY id GROUPS BETWEEN off PRECEDING AND CURRENT ROW
+)
+FROM (VALUES (1, NULL::INTEGER)) AS src(id, off);
+----
+Invalid Input Error: Window GROUPS PRECEDING expression cannot be NULL
+
+# dynamic GROUPS frame start with NULL FOLLOWING
+statement error
+SELECT COUNT(*) OVER (
+  ORDER BY id GROUPS BETWEEN off FOLLOWING AND UNBOUNDED FOLLOWING
+)
+FROM (VALUES (1, NULL::INTEGER)) AS src(id, off);
+----
+Invalid Input Error: Window GROUPS FOLLOWING expression cannot be NULL
+
+# dynamic GROUPS frame end with NULL PRECEDING
+statement error
+SELECT COUNT(*) OVER (
+  ORDER BY id GROUPS BETWEEN UNBOUNDED PRECEDING AND off PRECEDING
+)
+FROM (VALUES (1, NULL::INTEGER)) AS src(id, off);
+----
+Invalid Input Error: Window GROUPS PRECEDING expression cannot be NULL
+
+# dynamic GROUPS frame end with NULL FOLLOWING
+statement error
+SELECT COUNT(*) OVER (
+  ORDER BY id GROUPS BETWEEN CURRENT ROW AND off FOLLOWING
+)
+FROM (VALUES (1, NULL::INTEGER)) AS src(id, off);
+----
+Invalid Input Error: Window GROUPS FOLLOWING expression cannot be NULL
+
+# one NULL among the offsets
+statement error
+SELECT COUNT(*) OVER (
+  ORDER BY id GROUPS BETWEEN off PRECEDING AND CURRENT ROW
+)
+FROM (VALUES (1, 1), (2, NULL), (3, 0)) AS src(id, off);
+----
+Invalid Input Error: Window GROUPS PRECEDING expression cannot be NULL
+
+# constant NULL offsets
+statement error
+SELECT COUNT(*) OVER (
+  ORDER BY id GROUPS BETWEEN NULL PRECEDING AND CURRENT ROW
+)
+FROM range(3) AS src(id);
+----
+Invalid Input Error: Window GROUPS PRECEDING expression cannot be NULL
+
+statement error
+SELECT COUNT(*) OVER (
+  ORDER BY id GROUPS BETWEEN CURRENT ROW AND NULL::BIGINT FOLLOWING
+)
+FROM range(3) AS src(id);
+----
+Invalid Input Error: Window GROUPS FOLLOWING expression cannot be NULL
+
 # Issue #24560: Clamp overflows to the partition end
 query III
 SELECT 

@@ -94,40 +94,43 @@ SELECT * FROM parent ORDER BY id;
 
 # RETURNING and transition tables read the key, so that an UPDATE of another column deletes and inserts its rows
 statement ok
-CREATE TABLE returned_parent (id INTEGER PRIMARY KEY, value INTEGER);
+ATTACH ':memory:' AS newest (STORAGE_VERSION 'latest');
 
 statement ok
-CREATE TABLE returned_child (returned_id INTEGER REFERENCES returned_parent(id));
+CREATE TABLE newest.returned_parent (id INTEGER PRIMARY KEY, value INTEGER);
 
 statement ok
-INSERT INTO returned_parent VALUES (1, 10), (2, 20);
+CREATE TABLE newest.returned_child (returned_id INTEGER REFERENCES returned_parent(id));
 
 statement ok
-INSERT INTO returned_child VALUES (1);
+INSERT INTO newest.returned_parent VALUES (1, 10), (2, 20);
+
+statement ok
+INSERT INTO newest.returned_child VALUES (1);
 
 query II
-UPDATE returned_parent SET value = value + 1 RETURNING id, value;
+UPDATE newest.returned_parent SET value = value + 1 RETURNING id, value;
 ----
 1	11
 2	21
 
 statement error
-UPDATE returned_parent SET id = 3 WHERE id = 1 RETURNING id;
+UPDATE newest.returned_parent SET id = 3 WHERE id = 1 RETURNING id;
 ----
 key "returned_id: 1" is still referenced by a foreign key
 
 statement ok
-CREATE TABLE changed_values (id INTEGER, old_value INTEGER, new_value INTEGER);
+CREATE TABLE newest.changed_values (id INTEGER, old_value INTEGER, new_value INTEGER);
 
 statement ok
-CREATE TRIGGER returned_parent_update AFTER UPDATE ON returned_parent REFERENCING OLD TABLE AS o NEW TABLE AS n
-FOR EACH STATEMENT INSERT INTO changed_values SELECT id, o.value, n.value FROM o JOIN n USING (id);
+CREATE TRIGGER returned_parent_update AFTER UPDATE ON newest.returned_parent REFERENCING OLD TABLE AS o NEW TABLE AS n
+FOR EACH STATEMENT INSERT INTO newest.changed_values SELECT id, o.value, n.value FROM o JOIN n USING (id);
 
 statement ok
-UPDATE returned_parent SET value = 12 WHERE id = 1;
+UPDATE newest.returned_parent SET value = 12 WHERE id = 1;
 
 query III
-SELECT * FROM changed_values;
+SELECT * FROM newest.changed_values;
 ----
 1	11	12
 

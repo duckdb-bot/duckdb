@@ -514,19 +514,25 @@ static optional_ptr<const LogicalType> TryGetColumnType(BindContext &bind_contex
 	return result;
 }
 
+// whether the expression names a column or a member of one
+// the field of a lambda parameter does not, and it cannot be copied
+static bool IsMemberOfColumn(const ParsedExpression &expr) {
+	if (expr.GetExpressionType() != ExpressionType::STRUCT_EXTRACT &&
+	    expr.GetExpressionType() != ExpressionType::ARRAY_EXTRACT) {
+		return expr.GetExpressionClass() == ExpressionClass::COLUMN_REF;
+	}
+	auto &children = expr.Cast<OperatorExpression>().GetChildren();
+	return children[1]->GetExpressionClass() == ExpressionClass::CONSTANT && IsMemberOfColumn(*children[0]);
+}
+
 // spells a member of a column as in the type of the column, and returns the type of the member
 static optional_ptr<const LogicalType> NormalizeMemberNames(BindContext &bind_context, ParsedExpression &expr) {
 	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 		return TryGetColumnType(bind_context, expr.Cast<ColumnRefExpression>());
 	}
-	if (expr.GetExpressionType() != ExpressionType::STRUCT_EXTRACT &&
-	    expr.GetExpressionType() != ExpressionType::ARRAY_EXTRACT) {
-		return nullptr;
-	}
 	auto &children = expr.Cast<OperatorExpression>().GetChildrenMutable();
 	auto type = NormalizeMemberNames(bind_context, *children[0]);
-	if (!type || (type->id() != LogicalTypeId::STRUCT && type->id() != LogicalTypeId::UNION) ||
-	    children[1]->GetExpressionClass() != ExpressionClass::CONSTANT) {
+	if (!type || (type->id() != LogicalTypeId::STRUCT && type->id() != LogicalTypeId::UNION)) {
 		return nullptr;
 	}
 	auto &literal = children[1]->Cast<ConstantExpression>().GetLiteral();
@@ -546,7 +552,7 @@ static optional_ptr<const LogicalType> NormalizeMemberNames(BindContext &bind_co
 }
 
 unique_ptr<ParsedExpression> BindContext::NormalizeMember(const ParsedExpression &expr) {
-	if (expr.GetExpressionClass() != ExpressionClass::OPERATOR) {
+	if (expr.GetExpressionClass() != ExpressionClass::OPERATOR || !IsMemberOfColumn(expr)) {
 		return nullptr;
 	}
 	auto result = expr.Copy();

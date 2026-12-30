@@ -56,6 +56,15 @@ SELECT list_transform([10], lambda x: x + s."A"), count(*) FROM t GROUP BY s.a O
 [10]	3
 [11]	2
 
+# the field of a lambda parameter is not a member of a column
+query III
+SELECT list_transform([{'a': 10}], lambda x: x."A"),
+       list_transform([{'b': {'c': 20}}], lambda x: x.b.c + s."A"), count(*)
+FROM t GROUP BY s.a ORDER BY ALL;
+----
+[10]	[20]	3
+[10]	[21]	2
+
 # in parentheses, as a subscript, from a join and in a macro
 statement ok
 CREATE VIEW parentheses AS SELECT (s)."A" AS a, count(*) AS n FROM t GROUP BY (s).a;

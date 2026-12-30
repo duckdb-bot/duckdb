@@ -75,6 +75,8 @@ struct TableFunctionFileInitInput {
 	//! Only set for functions that declare "supports_cast_map" - the function converts to these types while reading,
 	//! rather than having the conversion applied to its output
 	optional_ptr<const unordered_map<column_t, LogicalType>> cast_map;
+	//! (Optional) The columns that are read as the type that the query converts them to, not as the type of the files
+	optional_ptr<const identifier_set_t> query_cast_columns;
 	//! (Optional) The index each of the filters has in the scan - a function that keeps state per filter across the
 	//! files of a scan (like an adaptive filter order) identifies them by these
 	optional_ptr<const vector<MultiFileGlobalIndex>> filter_global_indices;
@@ -167,6 +169,8 @@ public:
 	shared_ptr<FunctionData> schema_bind_data;
 	//! Whether the scan reads several files
 	bool multi_file_scan = false;
+	//! The columns that are read as the type that the query converts them to
+	identifier_set_t query_cast_columns;
 };
 
 //! Bind data of a multi-file function that wraps a single-file table function
@@ -323,6 +327,8 @@ public:
 	//! The operator and file list of the scan this file is read for
 	optional_ptr<const PhysicalOperator> scan_op;
 	optional_ptr<const MultiFileList> scan_file_list;
+	//! The columns of the scan that are read as the type that the query converts them to
+	optional_ptr<const identifier_set_t> scan_query_cast_columns;
 
 public:
 	//! The state of the wrapped function for this file, if it has been initialized

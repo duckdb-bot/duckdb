@@ -346,6 +346,9 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleCSVFileInitGlobal(ClientCo
 	// this file was sniffed during binding, so its dialect and columns are known
 	auto options = csv_data.options;
 	options.auto_detect = false;
+	if (file_input.query_cast_columns) {
+		options.query_cast_columns = *file_input.query_cast_columns;
+	}
 	MultiFileOptions file_options;
 	CSVSchema no_schema;
 	result->file_scan = make_shared_ptr<CSVFileScan>(

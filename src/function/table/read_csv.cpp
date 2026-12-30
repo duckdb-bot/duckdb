@@ -205,6 +205,7 @@ static bool PushdownProjectionExpressionMultiFile(ClientContext &context,
 	if (idx < data.options.expected_types.size()) {
 		data.options.expected_types[idx] = input.expr.Cast<BoundFunctionExpression>().GetReturnType();
 	}
+	data.options.query_cast_columns.insert(bind_data.columns[idx].name);
 	return true;
 }
 

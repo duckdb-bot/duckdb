@@ -121,3 +121,57 @@ statement error
 SELECT count(column0) FROM read_csv('{TEST_DIR}/csv_error_message_type_late.csv', header = false, sample_size = 1);
 ----
 This type was auto-detected from the CSV file.
+
+# a type that the query asks for was not auto-detected
+statement error
+SELECT column0::INTEGER FROM read_csv('{TEST_DIR}/csv_error_message_type_given.csv', header = false);
+----
+This type comes from the query, e.g., from a cast or from the table that it inserts into.
+
+statement error
+INSERT INTO given_type SELECT * FROM read_csv('{TEST_DIR}/csv_error_message_type_given.csv', header = false);
+----
+This type comes from the query, e.g., from a cast or from the table that it inserts into.
+
+# also when the column has a type that was given
+statement error
+SELECT x::BIGINT FROM read_csv('{TEST_DIR}/csv_error_message_type_given.csv', header = false, columns = {'x': 'INTEGER'});
+----
+This type comes from the query, e.g., from a cast or from the table that it inserts into.
+Possible solutions:
+* Read this column as VARCHAR and use TRY_CAST in the query to get NULL for the values that cannot be converted
+
+query I
+SELECT TRY_CAST(x AS BIGINT) FROM read_csv('{TEST_DIR}/csv_error_message_type_given.csv', header = false, columns = {'x': 'VARCHAR'});
+----
+1
+NULL
+2
+
+# in every file of the scan
+statement ok
+COPY (SELECT 1.5) TO '{TEST_DIR}/csv_error_message_type_first.csv' (HEADER false);
+
+foreach union_by_name false true
+
+statement error
+SELECT column0::DOUBLE FROM read_csv(['{TEST_DIR}/csv_error_message_type_first.csv', '{TEST_DIR}/csv_error_message_type_given.csv'], header = false, union_by_name = {union_by_name});
+----
+This type comes from the query, e.g., from a cast or from the table that it inserts into.
+
+# the files of a scan can give a column its type together
+statement error
+SELECT count(column0) FROM read_csv(['{TEST_DIR}/csv_error_message_type_first.csv', '{TEST_DIR}/csv_error_message_type_late.csv'], header = false, sample_size = 1, union_by_name = {union_by_name});
+----
+This type was auto-detected from the CSV file.
+
+endloop
+
+# another column of the same query keeps its type
+statement ok
+COPY (SELECT i, CASE WHEN i = 2500 THEN 'nope' ELSE i::VARCHAR END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/csv_error_message_type_two.csv' (HEADER false);
+
+statement error
+SELECT max(i), max(j) FROM (SELECT column0::VARCHAR AS i, column1 AS j FROM read_csv('{TEST_DIR}/csv_error_message_type_two.csv', header = false, sample_size = 1));
+----
+This type was auto-detected from the CSV file.

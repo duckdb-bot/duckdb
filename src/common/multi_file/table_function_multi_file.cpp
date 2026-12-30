@@ -28,6 +28,8 @@ public:
 	//! The operator and file list of the scan
 	optional_ptr<const PhysicalOperator> op;
 	const MultiFileList &file_list;
+	//! The columns that are read as the type that the query converts them to
+	optional_ptr<const identifier_set_t> query_cast_columns;
 	//! What the wrapped function has reported for the files of this scan - collected whenever a file may have
 	//! counted more, so that a reader can be released without losing what it counted.
 	//! "scanned" is handed over and cleared on every report - the profiler sums what each thread reports, so a
@@ -289,6 +291,7 @@ TableFunctionInitInput TableFunctionFileReader::GetInitInput(TableFunctionFileIn
 	if (!cast_map.empty()) {
 		file_input.cast_map = cast_map;
 	}
+	file_input.query_cast_columns = scan_query_cast_columns;
 	input.multi_file_input = file_input;
 	return input;
 }
@@ -307,6 +310,7 @@ void TableFunctionFileReader::SetScanState(GlobalTableFunctionState &gstate) {
 	auto &scan_state = gstate.Cast<TableFunctionMultiFileGlobalState>();
 	scan_op = scan_state.op;
 	scan_file_list = scan_state.file_list;
+	scan_query_cast_columns = scan_state.query_cast_columns;
 }
 
 void TableFunctionFileReader::InitializeFunctionState(ClientContext &context) {
@@ -674,10 +678,13 @@ void TableFunctionMultiFileWrapper::BindReader(ClientContext &context, vector<Lo
 }
 
 unique_ptr<GlobalTableFunctionState>
-TableFunctionMultiFileWrapper::InitializeGlobalState(ClientContext &, MultiFileBindData &,
+TableFunctionMultiFileWrapper::InitializeGlobalState(ClientContext &, MultiFileBindData &bind_data,
                                                      MultiFileGlobalState &global_state) {
 	auto result = make_uniq<TableFunctionMultiFileGlobalState>(global_state.file_list);
 	result->op = global_state.op;
+	if (bind_data.bind_data) {
+		result->query_cast_columns = bind_data.bind_data->Cast<TableFunctionMultiFileData>().options.query_cast_columns;
+	}
 	return std::move(result);
 }
 

@@ -7,6 +7,7 @@
 #include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/storage/table/row_group_segment_tree.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/transaction/transaction_data.hpp"
 #include "test_helpers.hpp"
 
 #include <thread>
@@ -93,6 +94,50 @@ TEST_CASE("Test that a scan which starts during a checkpoint reads row groups up
 			mixed_ranges += !(range == after);
 		}
 		REQUIRE(mixed_ranges == 0);
+	}
+}
+
+TEST_CASE("Test that the statistics of a table count every row during a checkpoint", "[storage]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS FROM range(100) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+
+	con.BeginTransaction();
+	auto collection =
+	    Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"))
+	        .GetStorage()
+	        .GetRowGroupCollection();
+	con.Commit();
+
+	const TransactionData committed_rows(0, VisibilityBound::AllCommitted());
+	for (idx_t round = 0; round < 300; round++) {
+		REQUIRE_NO_FAIL(con.Query("DELETE FROM t WHERE rowid < 60"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t FROM range(60)"));
+
+		idx_t wrong_counts = 0;
+		atomic<bool> started {false};
+		atomic<bool> finished {false};
+		std::thread reader([&]() {
+			do {
+				// a count(*) without a filter is the sum of these counts
+				idx_t count = 0;
+				for (auto &partition : collection->GetPartitionStats(committed_rows)) {
+					count += partition.count;
+				}
+				wrong_counts += count != 100;
+				started = true;
+			} while (!finished);
+		});
+		while (!started) {
+			std::this_thread::yield();
+		}
+		auto result = con.Query("CHECKPOINT");
+		finished = true;
+		reader.join();
+
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(wrong_counts == 0);
 	}
 }
 #endif

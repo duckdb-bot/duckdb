@@ -2489,9 +2489,9 @@ void RowGroupCollection::CommitDropTable() {
 //===--------------------------------------------------------------------===//
 vector<PartitionStatistics> RowGroupCollection::GetPartitionStats(TransactionData transaction) const {
 	vector<PartitionStatistics> result;
-	auto row_groups = GetRowGroups();
 	// the statistics cover the rows that a scan reads
-	const idx_t row_end = row_groups->GetBaseRowId() + GetReadableRowEnd();
+	idx_t row_end;
+	auto row_groups = GetRowGroups(row_end);
 	for (auto &entry : row_groups->SegmentNodes()) {
 		const auto row_start = entry.GetRowStart();
 		const idx_t max_count = row_start < row_end ? row_end - row_start : 0;

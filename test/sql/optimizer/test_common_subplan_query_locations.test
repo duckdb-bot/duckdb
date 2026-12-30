@@ -90,6 +90,9 @@ EXPLAIN SELECT (SELECT count(*) FROM random_matches), (SELECT count(*) FROM rand
 ----
 physical_plan	<!REGEX>:.*__common_subplan.*
 
+statement ok
+DROP VIEW random_matches;
+
 # a CTE is evaluated once for all of its references
 query II
 WITH matches AS (

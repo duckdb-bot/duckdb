@@ -80,6 +80,9 @@ SELECT id, missing_key(1) FROM s
 LINE 1: SELECT id, missing_key(1) FROM s
                    ^^^^^^^^^^^^^^
 
+statement ok
+DROP MACRO missing_key
+
 # a lambda in the body
 statement error
 SELECT id, in_lambda(st) FROM s

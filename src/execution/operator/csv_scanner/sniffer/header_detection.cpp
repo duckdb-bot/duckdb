@@ -221,6 +221,31 @@ bool EmptyHeader(const string &col_name, bool is_null, bool normalize) {
 	return true;
 }
 
+bool CSVSniffer::FirstRowIsHeader(ClientContext &context, vector<HeaderValue> &first_row,
+                                  const DialectOptions &dialect_options,
+                                  unordered_map<idx_t, vector<LogicalType>> &sql_types_candidates_per_column_idx,
+                                  const CSVReaderOptions &options) {
+	bool first_row_consistent = true;
+	bool all_varchar = true;
+	bool first_row_nulls = true;
+	for (idx_t col = 0; col < first_row.size(); col++) {
+		if (!first_row[col].IsNull()) {
+			first_row_nulls = false;
+		}
+		// try cast to sql_type of column
+		const auto &sql_type = sql_types_candidates_per_column_idx[col].back();
+		if (sql_type != LogicalType::VARCHAR) {
+			all_varchar = false;
+			if (!CanYouCastIt(context, first_row[col].value, sql_type, dialect_options, first_row[col].IsNull(),
+			                  options.decimal_separator[0], options.thousands_separator)) {
+				first_row_consistent = false;
+			}
+		}
+	}
+	// Our header is only false if types are not all varchar, and rows are consistent
+	return all_varchar || first_row_nulls || !first_row_consistent;
+}
+
 vector<Identifier> CSVSniffer::DetectHeaderInternal(
     ClientContext &context, vector<HeaderValue> &best_header_row, CSVStateMachine &state_machine,
     const SetColumns &set_columns, unordered_map<idx_t, vector<LogicalType>> &best_sql_types_candidates_per_column_idx,
@@ -263,30 +288,8 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 	if (set_columns.IsSet()) {
 		has_header = DetectHeaderWithSetColumn(context, best_header_row, set_columns, options);
 	} else {
-		bool first_row_consistent = true;
-		bool all_varchar = true;
-		bool first_row_nulls = true;
-		for (idx_t col = 0; col < best_header_row.size(); col++) {
-			if (!best_header_row[col].IsNull()) {
-				first_row_nulls = false;
-			}
-			// try cast to sql_type of column
-			const auto &sql_type = best_sql_types_candidates_per_column_idx[col].back();
-			if (sql_type != LogicalType::VARCHAR) {
-				all_varchar = false;
-				if (!CanYouCastIt(context, best_header_row[col].value, sql_type, dialect_options,
-				                  best_header_row[col].IsNull(), options.decimal_separator[0],
-				                  options.thousands_separator)) {
-					first_row_consistent = false;
-				}
-			}
-		}
-		// Our header is only false if types are not all varchar, and rows are consistent
-		if (all_varchar || first_row_nulls) {
-			has_header = true;
-		} else {
-			has_header = !first_row_consistent;
-		}
+		has_header = FirstRowIsHeader(context, best_header_row, dialect_options,
+		                              best_sql_types_candidates_per_column_idx, options);
 	}
 
 	if (options.dialect_options.header.IsSetByUser()) {

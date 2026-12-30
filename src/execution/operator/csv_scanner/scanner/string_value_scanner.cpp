@@ -475,6 +475,11 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 		auto &target = static_cast<timestamp_t *>(vector_ptr[chunk_col_id])[number_of_rows];
 		if (!timestamp_format.Empty()) {
 			success = timestamp_format.TryParseTimestamp(value_ptr, size, target);
+			if (!success && parse_types[chunk_col_id].type_id == LogicalTypeId::TIMESTAMP_TZ &&
+			    !state_machine.options.dialect_options.date_format.at(LogicalTypeId::TIMESTAMP).IsSetByUser()) {
+				// the sniffer found this format for the TIMESTAMP columns only
+				success = Timestamp::TryConvertTimestamp(value_ptr, size, target, true) == TimestampCastResult::SUCCESS;
+			}
 		} else if (!CSVValueParser::TryTimestamp(value_ptr, size, target)) {
 			const bool use_offset = (parse_types[chunk_col_id].type_id == LogicalTypeId::TIMESTAMP_TZ);
 			success =

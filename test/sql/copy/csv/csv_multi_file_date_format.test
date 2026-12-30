@@ -2,6 +2,9 @@
 # description: A later CSV file of a list is read with its own date and timestamp formats
 # group: [csv]
 
+# The format of a later file is looked for in its first vector of rows
+require vector_size 2048
+
 statement ok
 COPY (SELECT unnest(['d,x', '01/31/2020,1', '02/28/2020,2']) AS line)
 TO '{TEMP_DIR}/dates_mdy.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');

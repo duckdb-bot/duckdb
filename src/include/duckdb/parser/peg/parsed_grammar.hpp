@@ -40,10 +40,19 @@ enum class ExpressionDepthKind : uint8_t {
 	NESTING,
 	//! one level per repeated element: the rule's repetitions nest its result, like operator chains
 	CHAIN,
-	//! as CHAIN, for repetitions that nest query nodes or table references, like chains of INTERSECT and of joins.
-	//! This kind and the two below count towards a depth of their own, next to the depth of the expressions. Their
-	//! rules nest left deep, and their transforms take the first operand and then every repetition as one child
-	//! each, in that order, so that an operand counts the levels from its own on
+	//! as CHAIN, for rules that nest left deep. Their transforms take the first operand and then every repetition as
+	//! one child each, in that order, so that an operand counts the levels from its own on. The elements after the
+	//! first of the CHAIN_PART rules in it count as well
+	LEFT_DEEP_CHAIN,
+	//! as LEFT_DEEP_CHAIN, for one operand and a CHAIN_PART rule with all operators in front of it or behind it, like
+	//! NOT and casts. The operand does not count the first of them, because the parentheses that let it nest count
+	//! already
+	UNARY_CHAIN,
+	//! no level, or one below a UNARY_CHAIN: the rule holds links of the chain above it, which is of one of the two
+	//! kinds above. Without such a chain it counts as a CHAIN
+	CHAIN_PART,
+	//! as LEFT_DEEP_CHAIN, for repetitions that nest query nodes or table references, like chains of INTERSECT and of
+	//! joins. This kind and the two below count towards a depth of their own, next to the depth of the expressions
 	QUERY_CHAIN,
 	//! one level per element after the first of the rule's comma separated list, like the tables of a FROM clause
 	QUERY_LIST,
@@ -100,7 +109,9 @@ public:
 	DUCKDB_API void SetTransformProcess(const string &rule_name, grammar_transform_process_function_t transform_process,
 	                                    bool collapsible = false, bool suppress_suggestions = false);
 	//! Declares how transforming the rule nests the resulting expression, so that max_expression_depth can be enforced
-	//! while transforming: the depth of the expression trees is bounded by the levels of the rules on the stack
+	//! while transforming: the depth of the expression trees is bounded by the levels of the rules on the stack.
+	//! LEFT_DEEP_CHAIN, UNARY_CHAIN and CHAIN_PART rules rely on each other, so changing one of them in any way makes
+	//! all LEFT_DEEP_CHAIN rules a CHAIN and all UNARY_CHAIN rules NONE
 	DUCKDB_API void SetExpressionDepth(const string &rule_name, ExpressionDepthKind kind);
 	DUCKDB_API void AddTerminalRuleOverride(const string &rule_name, terminal_rule_matcher_factory_t matcher_factory);
 
@@ -116,7 +127,9 @@ private:
 	void InsertChoice(const string &rule_name, const string &choice, const grammar_cursor_function_t &find_cursor,
 	                  bool prepend);
 	void RegisterStrings(PEGRule &rule);
+	//! The rule to change, see SetExpressionDepth for what a change of it does to other rules
 	ParsedGrammarRule &GetMutableRule(const string &rule_name);
+	void CountFullChains();
 	static ParsedGrammarRule ParseSingleRule(const string &rule_definition);
 	static void AddTerminalRuleOverride(terminal_rule_overrides_t &overrides, const string &rule_name,
 	                                    unique_ptr<Matcher> matcher);

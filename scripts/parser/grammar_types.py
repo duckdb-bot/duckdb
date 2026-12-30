@@ -122,6 +122,9 @@ def load_grammar_types(types_file):
             "collapsible_rules",
             "expression_depth_nesting_rules",
             "expression_depth_chain_rules",
+            "expression_depth_left_deep_chain_rules",
+            "expression_depth_unary_chain_rules",
+            "expression_depth_chain_part_rules",
             "expression_depth_query_chain_rules",
             "expression_depth_query_list_rules",
             "expression_depth_set_operation_chain_rules",
@@ -240,6 +243,9 @@ def load_expression_depth_rules(types_file, known_rules=None):
     return [
         ("NESTING", load_rule_name_list(types_file, "expression_depth_nesting_rules", known_rules)),
         ("CHAIN", load_rule_name_list(types_file, "expression_depth_chain_rules", known_rules)),
+        ("LEFT_DEEP_CHAIN", load_rule_name_list(types_file, "expression_depth_left_deep_chain_rules", known_rules)),
+        ("UNARY_CHAIN", load_rule_name_list(types_file, "expression_depth_unary_chain_rules", known_rules)),
+        ("CHAIN_PART", load_rule_name_list(types_file, "expression_depth_chain_part_rules", known_rules)),
         ("QUERY_CHAIN", load_rule_name_list(types_file, "expression_depth_query_chain_rules", known_rules)),
         ("QUERY_LIST", load_rule_name_list(types_file, "expression_depth_query_list_rules", known_rules)),
         (

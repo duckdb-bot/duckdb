@@ -66,7 +66,28 @@ ParsedGrammarRule &ParsedGrammar::GetMutableRule(const string &rule_name) {
 	if (entry == rules.end()) {
 		throw InvalidInputException("Grammar rule '%s' does not exist", rule_name);
 	}
+	switch (entry->second->expression_depth) {
+	case ExpressionDepthKind::LEFT_DEEP_CHAIN:
+	case ExpressionDepthKind::UNARY_CHAIN:
+	case ExpressionDepthKind::CHAIN_PART:
+		// the changed rule can nest the operands of a chain in another way
+		CountFullChains();
+		break;
+	default:
+		break;
+	}
 	return *entry->second;
+}
+
+void ParsedGrammar::CountFullChains() {
+	for (auto &entry : rules) {
+		auto &expression_depth = entry.second->expression_depth;
+		if (expression_depth == ExpressionDepthKind::LEFT_DEEP_CHAIN) {
+			expression_depth = ExpressionDepthKind::CHAIN;
+		} else if (expression_depth == ExpressionDepthKind::UNARY_CHAIN) {
+			expression_depth = ExpressionDepthKind::NONE;
+		}
+	}
 }
 
 ParsedGrammarRule ParsedGrammar::ParseSingleRule(const string &rule_definition) {
@@ -210,13 +231,10 @@ void ParsedGrammar::RemoveChoice(const string &rule_name, const grammar_cursor_f
 
 void ParsedGrammar::ReplaceRule(const string &rule_definition, grammar_transform_process_function_t transform_process) {
 	auto rule = ParseSingleRule(rule_definition);
-	auto entry = rules.find(rule.name);
-	if (entry == rules.end()) {
-		throw InvalidInputException("Grammar rule '%s' does not exist", rule.name);
-	}
+	auto &replaced_rule = GetMutableRule(rule.name);
 	RegisterStrings(rule.recipe);
 	rule.transform_process = std::move(transform_process);
-	entry->second = make_uniq<ParsedGrammarRule>(std::move(rule));
+	replaced_rule = std::move(rule);
 }
 
 void ParsedGrammar::SetTransformProcess(const string &rule_name, grammar_transform_process_function_t transform_process,

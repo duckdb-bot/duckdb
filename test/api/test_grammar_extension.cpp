@@ -5142,6 +5142,172 @@ TEST_CASE("Parser options retain their compiled grammar", "[api][grammar_extensi
 	REQUIRE_THROWS(base_parser.ParseQuery("ANSWER"));
 }
 
+class ChangedGrammar final : public GrammarExtension {
+public:
+	explicit ChangedGrammar(vector<GrammarChange> changes_p)
+	    : GrammarExtension("changed_grammar", "ChangedGrammar"), changes(std::move(changes_p)) {
+	}
+
+	vector<GrammarChange> GetChanges() const override {
+		return changes;
+	}
+
+private:
+	vector<GrammarChange> changes;
+};
+
+class UnchangedDialect final : public DialectExtension {
+public:
+	UnchangedDialect() : DialectExtension("unchanged") {
+	}
+};
+
+//! Has chains of its own with the operators in a group
+class CastRowDialect final : public DialectExtension {
+public:
+	CastRowDialect() : DialectExtension("cast_row") {
+	}
+
+	void ApplyGrammarChanges(GrammarChangesInput &input) override {
+		auto &grammar = input.parsed_grammar;
+		grammar.AddRule("CastRow <- 'CAST_ROW' ('THEN' CastOperator+)?", StartConstantSevenTransform);
+		grammar.SetExpressionDepth("CastRow", ExpressionDepthKind::CHAIN);
+		grammar.PrependChoice("SingleExpression", "CastRow");
+		grammar.AddRule("CastListRow <- 'CAST_LIST_ROW' ('THEN' IndirectionList)*", StartConstantSevenTransform);
+		grammar.SetExpressionDepth("CastListRow", ExpressionDepthKind::LEFT_DEEP_CHAIN);
+		grammar.PrependChoice("SingleExpression", "CastListRow");
+		grammar.AddRule("CastParensRow <- 'CAST_PARENS_ROW' Parens(List(IndirectionList))",
+		                StartConstantSevenTransform);
+		grammar.SetExpressionDepth("CastParensRow", ExpressionDepthKind::LEFT_DEEP_CHAIN);
+		grammar.PrependChoice("SingleExpression", "CastParensRow");
+	}
+};
+
+static void ParseWithDepthLimit(const string &sql, idx_t max_expression_depth, shared_ptr<CompiledGrammar> grammar) {
+	auto options = ParserOptions::Builtin();
+	options.max_expression_depth = max_expression_depth;
+	options.compiled_grammar = std::move(grammar);
+	Parser parser(options);
+	parser.ParseQuery(sql);
+}
+
+TEST_CASE("An operand counts the levels of its operator chain that are above it", "[api][grammar_extension]") {
+	// the smallest limit for each expression, of which (((1))) needs four levels itself
+	const vector<std::pair<string, idx_t>> expressions = {
+	    {"(((1))) + 1 + 1 + 1", 7},
+	    {"1 + (((1))) + 1 + 1", 7},
+	    {"1 + 1 + (((1))) + 1", 6},
+	    {"1 + 1 + 1 + (((1)))", 5},
+	    {"(((1))) * 1 * 1", 6},
+	    {"1 * 1 * (((1)))", 5},
+	    {"(((1))) ** 1 ** 1", 6},
+	    {"1 ** 1 ** (((1)))", 5},
+	    {"(((1))) | 1 | 1", 6},
+	    {"1 | 1 | (((1)))", 5},
+	    {"(((1))) || 1 || 1", 6},
+	    {"1 || 1 || (((1)))", 5},
+	    {"(((x))) COLLATE a COLLATE b", 6},
+	    {"x COLLATE a COLLATE (((b)))", 5},
+	    {"(((x))) AT TIME ZONE 'a' AT TIME ZONE 'b'", 6},
+	    {"x AT TIME ZONE 'a' AT TIME ZONE ((('b')))", 5},
+	    {"(((1))) IN (1) IN (1)", 6},
+	    {"1 IN (1) IN ((((1))))", 5},
+	    {"(((1))) IN (1)::INT::INT", 7},
+	    {"1 IN ((((1))))::INT::INT", 7},
+	    {"1 IN (1)::INT::INT IN ((((1))))", 5},
+	    {"1 IN (1) LIKE (((1)))", 4},
+	    {"NOT NOT NOT (((1)))", 6},
+	    {"1 = NOT NOT NOT (((1)))", 7},
+	    {"(((1))) IS NULL IS NULL IS NULL", 6},
+	    {"(((1))) IS NULL IS NULL = 1", 6},
+	    {"1 IS NULL IS NULL = (((1)))", 5},
+	    {"1 IS NULL = (((1))) IS NULL", 6},
+	    {"(((1)))::INT::INT::INT", 6},
+	    {"(((x)))[1][2][3]", 6},
+	    {"x[(((1)))][2][3]", 7},
+	    {"x[1][(((2)))][3]", 6},
+	    {"x[1][2][(((3)))]", 5},
+	    {"(((x))) -> 1 -> 2 -> 3", 7},
+	    {"x -> (((1))) -> 2 -> 3", 7},
+	    {"x -> 1 -> (((2))) -> 3", 6},
+	    {"x -> 1 -> 2 -> (((3)))", 5},
+	    {"(((x))) || 1 || 2 -> 3 -> 4", 8},
+	    {"x || 1 || (((2))) -> 3 -> 4", 7},
+	    {"x || 1 || 2 -> (((3))) -> 4", 6},
+	    {"x || 1 || 2 -> 3 -> (((4)))", 5},
+	    {"x -> 1 -> 2 || (((3)))", 6},
+	    {"(((x))) IS NULL -> 1 -> 2", 6},
+	    {"x IS NULL -> (((1))) -> 2", 6},
+	    {"x IS NULL -> 1 -> (((2)))", 5},
+	    {"x IS NULL || 1 -> 2 -> (((3)))", 5},
+	    {"x IS NULL || (((1))) -> 2 -> 3", 7},
+	};
+	DuckDB db(nullptr);
+	Connection con(db);
+	UnchangedDialect dialect;
+	for (auto &grammar : {CompiledGrammar::DefaultGrammar(), dialect.GetCompiledGrammar(*con.context)}) {
+		for (auto &expression : expressions) {
+			INFO(expression.first);
+			auto sql = "SELECT " + expression.first;
+			REQUIRE_NOTHROW(ParseWithDepthLimit(sql, expression.second, grammar));
+			REQUIRE_THROWS_WITH(ParseWithDepthLimit(sql, expression.second - 1, grammar),
+			                    Catch::Contains("Max expression depth limit"));
+		}
+	}
+}
+
+TEST_CASE("An operand counts all levels of its left-deep chain when an extension changes a chain rule",
+          "[api][grammar_extension]") {
+	auto additions = "SELECT 1" + StringUtil::Repeat(" + 1", 59) + " + (1" + StringUtil::Repeat(" + 1", 59) + ")";
+	auto slices = "SELECT x" + StringUtil::Repeat("[1]", 59) + "[1" + StringUtil::Repeat(" + 1", 59) + "]";
+	auto arrows = "SELECT x" + StringUtil::Repeat(" -> 1", 59) + " -> (1" + StringUtil::Repeat(" + 1", 59) + ")";
+	// the arrows behind the operand in parentheses are above it
+	auto too_deep = "SELECT x" + StringUtil::Repeat(" || x", 59) + " -> (1" + StringUtil::Repeat(" + 1", 39) + ")" +
+	                StringUtil::Repeat(" -> 1", 60);
+	auto limit_error = Catch::Contains("Max expression depth limit of 100 exceeded");
+
+	auto original = CompiledGrammar::DefaultGrammar();
+	for (auto &sql : {additions, slices, arrows}) {
+		REQUIRE_NOTHROW(ParseWithDepthLimit(sql, 100, original));
+	}
+	REQUIRE_THROWS_WITH(ParseWithDepthLimit(too_deep, 100, original), limit_error);
+
+	auto set_again = [&](const string &rule_name) {
+		return GrammarChange::SetTransformProcess(rule_name, original->GetRule(rule_name)->transform_process);
+	};
+	vector<vector<GrammarChange>> changes;
+	for (auto &rule_name :
+	     {"AdditiveExpression", "BaseExpression", "IndirectionList", "InfixOtherOperatorExpression",
+	      "OtherOperatorTail", "SingleArrowTail", "SingleArrowBody", "ArrowChainBody", "ArrowChainTail",
+	      "DoubleArrowTail", "ArrowFullBody", "IsCastTail", "IsTestTail", "IsDistinctTail", "IsComparisonTail"}) {
+		changes.push_back({set_again(rule_name)});
+	}
+	changes.push_back({GrammarChange::ReplaceRule("SingleArrowTail <- '->' SingleArrowBody",
+	                                              original->GetRule("SingleArrowTail")->transform_process)});
+	changes.push_back({GrammarChange::AddRule("NeverTail <- 'NEVER' 'TAIL'", StartConstantSevenTransform),
+	                   GrammarChange::AddChoice("OtherOperatorTail", "NeverTail")});
+	for (auto &change : changes) {
+		INFO(change.back().TypeName() + " " + change.back().RuleName() + " " + change.back().Definition());
+		ChangedGrammar extension(change);
+		auto grammar = CompiledGrammar::Create({extension});
+		for (auto &sql : {additions, slices, arrows, too_deep}) {
+			REQUIRE_THROWS_WITH(ParseWithDepthLimit(sql, 100, grammar), limit_error);
+			REQUIRE_NOTHROW(ParseWithDepthLimit(sql, 121, grammar));
+		}
+	}
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	CastRowDialect dialect;
+	auto casts = StringUtil::Repeat("::INTEGER", 150);
+	for (auto &cast_row : {"SELECT CAST_ROW THEN" + casts, "SELECT CAST_LIST_ROW THEN" + casts,
+	                       "SELECT CAST_PARENS_ROW (" + casts + ")"}) {
+		INFO(cast_row.substr(0, 30));
+		REQUIRE_THROWS_WITH(ParseWithDepthLimit(cast_row, 100, dialect.GetCompiledGrammar(*con.context)), limit_error);
+		REQUIRE_NOTHROW(ParseWithDepthLimit(cast_row, 153, dialect.GetCompiledGrammar(*con.context)));
+	}
+}
+
 TEST_CASE("Runtime grammar rules get IDs past the built-in range", "[api][grammar_extension]") {
 	DuckDB db(nullptr);
 	RegisterGrammarExtensionTestSyntax(*db.instance);

@@ -219,11 +219,11 @@ add at runtime receive IDs past `PEGRuleId::BUILTIN_COUNT` in the compiled gramm
 - `overrides` lists rules with a unique return type.
 - `excluded_rules` lists syntax-only rules that are skipped when generating processes.
 - `matcher_rule_overrides` lists the special tokens handled by dedicated matchers (see above).
-- `packrat_memoized_rules`, `collapsible_rules` and the `expression_depth_*_rules` lists (nesting, chain, query
-  chain, query list and set operation chain) configure the matcher and transformer: which rules are memoized,
-  which transforms return their operand unchanged when the rest of the rule matched nothing, and which rules count
-  towards `max_expression_depth`. A choice whose generated transform hands back the transformed alternative
-  unchanged is collapsible without being listed.
+- `packrat_memoized_rules`, `collapsible_rules` and the `expression_depth_*_rules` lists (nesting, chain, left-deep
+  chain, unary chain, chain part, query chain, query list and set operation chain) configure the matcher and
+  transformer: which rules are memoized, which transforms return their operand unchanged when the rest of the rule
+  matched nothing, and which rules count towards `max_expression_depth`. A choice whose generated transform hands back
+  the transformed alternative unchanged is collapsible without being listed.
 
 `scripts/parser/transformer_trampoline.yml` drives the per-rule process generation. Rules not listed there get a
 generated process. Listed rules are either `excluded`, `forward` (delegate to a single child), or `manual` /
@@ -857,6 +857,10 @@ A `GrammarExtension` (`grammar_extension.hpp`) is a named, composable set of `Gr
 
 Choices can reference built-in rules, so `GrammarChange::AddChoice("UnreservedKeyword", "'ANSWER'")` adds a keyword and
 `GrammarChange::PrependChoice("SelectAtom", "PipeSelectAtom")` hooks a new statement form into `SELECT`.
+
+The rules in the lists for left-deep chains, unary chains and chain parts of `grammar_types.yml` rely on each other. When
+one of them changes, an operand of a left-deep chain counts all its links towards `max_expression_depth` again, and not
+only the links above it. The operand of a unary chain counts none of the operators then.
 
 Register the extension with `GrammarExtension::Register(db, make_shared_ptr<MyGrammarExtension>())`, usually from the
 extension's load function. Registered extensions are listed by `duckdb_grammar_extensions()` and are inactive by

@@ -292,7 +292,7 @@ SELECT * FROM read_csv('{TEST_DIR}/given_types_one_value.csv', header = false, t
 ----
 Could not convert string "0;Doe" to 'BIGINT'
 
-# types given by name follow the names of the header and are not compared
+# the first delimiter stays when it gives the column of a type given by name
 statement ok
 COPY (SELECT CASE WHEN i = 0 THEN 'a;b,c' ELSE i::VARCHAR || ';y,2' END AS line FROM range(4) t(i) ORDER BY i)
 TO '{TEST_DIR}/given_types_by_name.csv' (HEADER false, QUOTE '', ESCAPE '');

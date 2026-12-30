@@ -64,6 +64,19 @@ struct DialectCandidates {
 	vector<QuoteEscapeCombination> quote_escape_candidates;
 };
 
+//! How well the columns of a candidate match the types given by the user, a later value is a better match
+enum class GivenTypesMatch { MISSING_COLUMN, WRONG_VALUES, FITS };
+
+struct CandidateMatch {
+	explicit CandidateMatch(GivenTypesMatch match) : expected(match), possible(match) {
+	}
+
+	//! The match with the header that the first chunk has
+	GivenTypesMatch expected;
+	//! The best match that the rest of the file can lead to
+	GivenTypesMatch possible;
+};
+
 //! Struct used to know if we have a date or timestamp type already identified in this CSV File
 struct HasType {
 	bool date = false;
@@ -179,10 +192,21 @@ private:
 	//! Sniffs the types from a data chunk
 	void SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machine,
 	                unordered_map<idx_t, vector<LogicalType>> &info_sql_types_candidates, idx_t start_idx_detection);
+	//! Whether the user gave types for the names of columns, without giving all columns
+	bool TypesAreGivenByName() const;
 	//! Whether the types given by the user are compared with the values of the candidates
 	bool ComparesGivenTypes() const;
-	//! Whether the values of a chunk behind a possible header can be cast to the types given by the user
-	bool FitsGivenTypes(DataChunk &data_chunk, CSVStateMachine &state_machine, idx_t start_idx_detection) const;
+	//! Whether the values of a chunk behind a possible header can be cast to the types of their columns
+	bool FitsTypes(DataChunk &data_chunk, CSVStateMachine &state_machine, const vector<LogicalType> &given_types,
+	               idx_t start_idx_detection) const;
+	//! Compares the names and values of a candidate with the types that the user gave by name
+	GivenTypesMatch MatchNamedTypes(DataChunk &data_chunk, CSVStateMachine &candidate, vector<HeaderValue> first_row,
+	                                unordered_map<idx_t, vector<LogicalType>> detected_types,
+	                                CSVReaderOptions header_options) const;
+	//! Compares the columns of a candidate with the types given by the user
+	CandidateMatch MatchGivenTypes(DataChunk &data_chunk, CSVStateMachine &candidate, bool finished_file,
+	                               const unordered_map<idx_t, vector<LogicalType>> &detected_types,
+	                               idx_t start_idx_detection) const;
 
 	//! Variables for Type Detection
 	//! Format Candidates for Date and Timestamp Types

@@ -10,6 +10,7 @@
 
 #include "duckdb/execution/operator/csv_scanner/csv_state_machine.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/execution/operator/csv_scanner/column_count_scanner.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_schema.hpp"
 #include "duckdb/execution/operator/csv_scanner/header_value.hpp"
@@ -91,7 +92,9 @@ public:
 	//! data types. It does this considering a priorly set CSV schema. If there is a mismatch of the schema it runs the
 	//! full on blazing all guns sniffer, if that still fails it tells the user to union_by_name.
 	//! It returns the projection order.
-	SnifferResult AdaptiveSniff(const CSVSchema &file_schema);
+	//! The scan names and types are the columns as the scan reads them, where a cast can have replaced a type
+	SnifferResult AdaptiveSniff(const CSVSchema &file_schema, const vector<Identifier> &scan_names,
+	                            const vector<LogicalType> &scan_types);
 
 	//! Function that sniffs up to STANDARD_VECTOR_SIZE rows to detect a header and data types
 	AdaptiveSnifferResult MinimalSniff();
@@ -135,6 +138,8 @@ private:
 	idx_t lines_sniffed;
 	//! Sets the result options
 	void SetResultOptions() const;
+	//! Whether a date or timestamp format reads every value of the given columns in the rows that the sniffer sampled
+	bool FormatReadsSample(const set<idx_t> &columns, LogicalTypeId type_id, const StrpTimeFormat &format);
 
 	//! ------------------------------------------------------//
 	//! ----------------- Dialect Detection ----------------- //

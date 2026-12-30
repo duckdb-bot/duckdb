@@ -282,13 +282,40 @@ void MacroFunction::SetCallLocation(ParsedExpression &expr, const QueryLocation 
 		SetCallLocation(expr.Cast<CastExpression>().TargetTypeMutable(), location);
 	}
 	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
-		auto &subquery = expr.Cast<SubqueryExpression>();
-		ParsedExpressionIterator::EnumerateQueryNodeChildren(
-		    *subquery.Subquery()->node, [&](unique_ptr<ParsedExpression> &child) { SetCallLocation(*child, location); },
-		    [&](TableRef &ref) { ref.query_location = location; });
+		SetCallLocation(*expr.Cast<SubqueryExpression>().Subquery()->node, location);
 	}
 	ParsedExpressionIterator::EnumerateChildren(expr,
 	                                            [&](ParsedExpression &child) { SetCallLocation(child, location); });
+}
+
+static void SetTypeLocation(LogicalType &type, const QueryLocation &location) {
+	if (type.id() != LogicalTypeId::UNBOUND) {
+		return;
+	}
+	// the stored definition shares the expression of the type
+	auto type_expr = UnboundType::GetTypeExpression(type)->Copy();
+	MacroFunction::SetCallLocation(*type_expr, location);
+	type = LogicalType::UNBOUND(std::move(type_expr));
+}
+
+void MacroFunction::SetCallLocation(QueryNode &node, const QueryLocation &location) {
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node, [&](unique_ptr<ParsedExpression> &child) { SetCallLocation(*child, location); },
+	    [&](TableRef &ref) { ref.query_location = location; },
+	    [&](QueryNode &child) {
+		    // the defaults and types of the macros in a WITH clause are bound before the macros are called
+		    for (auto &macro : child.cte_map.macros) {
+			    for (auto &function : macro.functions) {
+				    for (auto &parameter : function->default_parameters) {
+					    SetCallLocation(*parameter.second, location);
+				    }
+				    for (auto &type : function->types) {
+					    SetTypeLocation(type, location);
+				    }
+				    SetTypeLocation(function->return_type, location);
+			    }
+		    }
+	    });
 }
 
 unique_ptr<DummyBinding> MacroFunction::CreateDummyBinding(

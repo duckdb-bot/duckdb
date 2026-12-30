@@ -1,0 +1,153 @@
+# name: test/sql/error/error_location_stored_query.test
+# description: An error in the query of a view or table macro is marked at the view or macro
+# group: [error]
+
+statement ok
+CREATE TABLE s (id INTEGER, c VARCHAR);
+
+statement ok
+INSERT INTO s VALUES (1, 'abc');
+
+statement ok
+CREATE VIEW v AS SELECT CAST(c AS INTEGER) AS r FROM s;
+
+statement ok
+CREATE VIEW outer_view AS SELECT * FROM v;
+
+statement ok
+CREATE MACRO cast_c(x) AS TABLE SELECT CAST(c AS INTEGER) AS r FROM s WHERE id = x;
+
+statement ok
+CREATE VIEW far AS SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, CAST(c AS INTEGER) FROM s;
+
+# an error at run time
+statement error
+SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM v
+----
+LINE 1: SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM v
+                                                 ^
+
+statement error
+SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM outer_view AS o
+----
+LINE 1: SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM outer_view AS o
+                                                 ^^^^^^^^^^^^^^^
+
+statement error
+SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM cast_c(1)
+----
+LINE 1: SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM cast_c(1)
+                                                 ^^^^^^^^^
+
+# the query of the view is longer than the statement
+statement error
+SELECT * FROM far
+----
+LINE 1: SELECT * FROM far
+                      ^^^
+
+# the reference that fails is marked
+statement error
+(SELECT r FROM cast_c(0)) UNION ALL (SELECT r FROM cast_c(1))
+----
+LINE 1: (SELECT r FROM cast_c(0)) UNION ALL (SELECT r FROM cast_c(1))
+                                                           ^^^^^^^^^
+
+# an argument keeps its own place
+statement error
+SELECT r FROM cast_c(CAST('def' || random() AS INTEGER))
+----
+LINE 1: SELECT r FROM cast_c(CAST('def' || random() AS INTEGER))
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+statement error
+SELECT r FROM cast_c((SELECT CAST('def' || random() AS INTEGER)))
+----
+LINE 1: SELECT r FROM cast_c((SELECT CAST('def' || random() AS INTEGER)))
+                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+# the default value of a parameter has no place in the statement
+statement ok
+CREATE MACRO cast_default(x := 'def') AS TABLE SELECT CAST(x AS INTEGER) AS r FROM s;
+
+statement error
+SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM cast_default()
+----
+LINE 1: SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM cast_default()
+                                                 ^^^^^^^^^^^^^^
+
+# an error of the binder, after a table of the view has changed
+statement ok
+CREATE TABLE changed (a INTEGER, b INTEGER);
+
+statement ok
+CREATE VIEW reads_b AS SELECT a, b + 1 AS r FROM changed;
+
+statement ok
+CREATE MACRO call_reads_b() AS TABLE SELECT * FROM reads_b;
+
+statement ok
+ALTER TABLE changed DROP b;
+
+statement error
+SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM reads_b
+----
+LINE 1: SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM reads_b
+                                                 ^^^^^^^
+
+statement error
+SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM call_reads_b()
+----
+LINE 1: SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM call_reads_b()
+                                                 ^^^^^^^^^^^^^^
+
+# a function that binds the view knows no place for the error
+statement error
+SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9 FROM pragma_table_info('reads_b')
+----
+<!REGEX>:(?s).*LINE 1.*
+
+statement error
+SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9 FROM pragma_table_info('reads_b')
+----
+Referenced column "b" not found
+
+# default values and types are bound before the macro of a WITH clause is called
+statement ok
+CREATE MACRO one() AS 1;
+
+statement ok
+CREATE TYPE mood AS ENUM ('happy');
+
+statement ok
+CREATE TEMP VIEW with_default AS WITH MACRO f(x := one()) AS x SELECT f() AS r;
+
+statement ok
+CREATE TEMP VIEW with_type AS WITH MACRO f(x mood) AS x SELECT f(NULL) AS r;
+
+statement ok
+CREATE TEMP VIEW with_returns AS WITH MACRO f() RETURNS mood AS NULL SELECT f() AS r;
+
+statement ok
+DROP MACRO one;
+
+statement ok
+DROP TYPE mood;
+
+statement error
+SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM with_default
+----
+LINE 1: SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM with_default
+                                                 ^^^^^^^^^^^^
+
+statement error
+SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM with_type
+----
+LINE 1: SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM with_type
+                                                 ^^^^^^^^^
+
+statement error
+SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM with_returns
+----
+LINE 1: SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, r FROM with_returns
+                                                 ^^^^^^^^^^^^

@@ -70,6 +70,16 @@ SELECT id, in_subquery(st) FROM s
 LINE 1: SELECT id, in_subquery(st) FROM s
                    ^^^^^^^^^^^^^^^
 
+# a key of a recursive CTE in the body
+statement ok
+CREATE MACRO missing_key(x) AS (WITH RECURSIVE r(k, v) USING KEY (nope) AS (SELECT 1, x UNION SELECT k, v FROM r WHERE false) SELECT v FROM r)
+
+statement error
+SELECT id, missing_key(1) FROM s
+----
+LINE 1: SELECT id, missing_key(1) FROM s
+                   ^^^^^^^^^^^^^^
+
 # a lambda in the body
 statement error
 SELECT id, in_lambda(st) FROM s

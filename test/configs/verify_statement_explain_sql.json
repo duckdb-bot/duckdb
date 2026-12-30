@@ -111,6 +111,12 @@
       ]
     },
     {
+      "reason": "Reconstructed SQL has no reference to the view or table macro that the expected error carets are under",
+      "paths": [
+        "test/sql/error/error_location_stored_query.test"
+      ]
+    },
+    {
       "reason": "The internal EXPLAIN exceeds the 300 KiB limit; the fixture deliberately distinguishes SELECT from EXPLAIN allocations",
       "paths": [
         "test/issues/internal/test_5457.test"

@@ -7,6 +7,7 @@
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_data/comment_on_column_info.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -182,7 +183,10 @@ void ViewCatalogEntry::BindView(ClientContext &context, BindViewAction action) {
 	bind_thread = ThreadUtil::GetThreadId();
 	try {
 		auto columns = make_shared_ptr<ViewColumnInfo>();
-		Binder::BindView(context, GetQuery(), ParentCatalog().GetName(), ParentSchema().GetSchemaPath(), nullptr,
+		// an error in the stored query has no place in the running statement
+		auto stored_query = unique_ptr_cast<SQLStatement, SelectStatement>(GetQuery().Copy());
+		MacroFunction::SetCallLocation(*stored_query->node, QueryLocation());
+		Binder::BindView(context, *stored_query, ParentCatalog().GetName(), ParentSchema().GetSchemaPath(), nullptr,
 		                 aliases, columns->types, columns->names);
 		view_columns.atomic_store(columns);
 	} catch (...) {

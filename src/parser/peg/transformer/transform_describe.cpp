@@ -132,6 +132,7 @@ static unique_ptr<ShowRef> BuildShowByName(ShowType show_type, optional<Describe
 	// Bareword "SHOW name" is settings-first: name the table so the binder tries a setting, then (deprecated) falls
 	// back to describing a table with this name.
 	showref->SetTableName(target.table_ref->Table());
+	showref->query_location = target.table_ref->query_location;
 	return showref;
 }
 
@@ -178,11 +179,13 @@ unique_ptr<QueryNode> PEGTransformerFactory::TransformDescribeByName(PEGTransfor
 }
 
 DescribeTarget PEGTransformerFactory::TransformShowSettingName(PEGTransformer &transformer,
-                                                               const Identifier &setting_name) {
+                                                               const Identifier &setting_name,
+                                                               optional_idx query_location) {
 	// A bare "SHOW name" - the name is an unqualified relation/setting; BuildShowRef tries it as a setting first.
 	DescribeTarget result;
 	auto table_ref = make_uniq<BaseTableRef>();
 	table_ref->SetTable(setting_name);
+	table_ref->query_location = query_location;
 	result.table_ref = std::move(table_ref);
 	return result;
 }

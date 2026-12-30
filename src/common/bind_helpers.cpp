@@ -4,7 +4,9 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
@@ -185,11 +187,20 @@ vector<BoundOrderByNode> ParseOrderByColumns(Binder &binder, const vector<Value>
 		order_by_strings.push_back(value.ToString());
 	}
 	const auto order_by_clause = StringUtil::Join(order_by_strings, ", ");
-	auto parsed_orders = Parser(binder.context).ParseOrderList(order_by_clause);
+	vector<OrderByNode> parsed_orders;
+	try {
+		parsed_orders = Parser(binder.context).ParseOrderList(order_by_clause);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		error.ClearQueryLocation();
+		error.Throw();
+	}
 
 	// Bind
 	auto &config = DBConfig::GetConfig(binder.context);
 	for (auto &parsed_order : parsed_orders) {
+		// the offsets are those of the text of the option, not of the statement that runs
+		MacroFunction::SetCallLocation(*parsed_order.expression, QueryLocation());
 		parsed_order.type = config.ResolveOrder(binder.context, parsed_order.type);
 		parsed_order.null_order = config.ResolveNullOrder(binder.context, parsed_order.type, parsed_order.null_order);
 	}

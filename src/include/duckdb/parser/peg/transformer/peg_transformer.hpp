@@ -3396,7 +3396,8 @@ public:
 	                                                     optional<DescribeTarget> describe_target);
 	static DescribeTarget TransformShowDeprecatedQualifiedTableName(PEGTransformer &transformer,
 	                                                                unique_ptr<BaseTableRef> qualified_table_name);
-	static DescribeTarget TransformShowSettingName(PEGTransformer &transformer, const Identifier &setting_name);
+	static DescribeTarget TransformShowSettingName(PEGTransformer &transformer, const Identifier &setting_name,
+	                                               optional_idx query_location);
 	static DescribeTarget TransformDescribeBaseTableName(PEGTransformer &transformer,
 	                                                     unique_ptr<BaseTableRef> base_table_name);
 	static DescribeTarget TransformDescribeStringLiteral(PEGTransformer &transformer, const string &string_literal);

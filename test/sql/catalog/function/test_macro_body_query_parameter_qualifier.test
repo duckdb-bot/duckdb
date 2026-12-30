@@ -376,6 +376,121 @@ SELECT * FROM tgroup_schema(99);
 -6	-6
 6	6
 
+# an argument repeats a subquery of the body that has a table with the name of a parameter
+statement ok
+CREATE MACRO tgroup_cte(r, q) AS TABLE
+SELECT q AS argument, (WITH r(v) AS (SELECT 10) SELECT i + r.v FROM r) AS subquery
+FROM range(2) t(i)
+GROUP BY q;
+
+query II
+SELECT * FROM tgroup_cte(6, (WITH r(v) AS (SELECT 10) SELECT i + r.v FROM r)) ORDER BY ALL;
+----
+10	10
+11	11
+
+statement ok
+CREATE MACRO tgroup_subquery_method(r, q) AS TABLE
+SELECT q AS argument, (SELECT i + r.v.abs() FROM (VALUES (-10)) r(v)) AS subquery
+FROM range(2) t(i)
+GROUP BY q;
+
+query II
+SELECT * FROM tgroup_subquery_method(6, (SELECT i + r.v.abs() FROM (VALUES (-10)) r(v))) ORDER BY ALL;
+----
+10	10
+11	11
+
+statement ok
+CREATE MACRO tgroup_outer_table(r, q) AS TABLE
+SELECT q AS argument, (SELECT r.v + 10) AS subquery
+FROM range(2) r(v)
+GROUP BY q;
+
+query II
+SELECT * FROM tgroup_outer_table(6, (SELECT r.v + 10)) ORDER BY ALL;
+----
+10	10
+11	11
+
+# the same in a join condition, and in a table function that reads the table to its left
+statement ok
+CREATE MACRO tgroup_join(r, q) AS TABLE
+SELECT q AS argument, (SELECT max(i + r.v) FROM (VALUES (2)) r(v) JOIN (VALUES (3)) s(v) ON r.v <> s.v) AS subquery
+FROM range(2) t(i)
+GROUP BY q;
+
+query II
+SELECT * FROM tgroup_join(6, (SELECT max(i + r.v) FROM (VALUES (2)) r(v) JOIN (VALUES (3)) s(v) ON r.v <> s.v)) ORDER BY ALL;
+----
+2	2
+3	3
+
+statement ok
+CREATE MACRO tgroup_lateral(r, q) AS TABLE
+SELECT q AS argument, (SELECT max(i + u) FROM (VALUES (2)) r(v), range(r.v) s(u)) AS subquery
+FROM range(2) t(i)
+GROUP BY q;
+
+query II
+SELECT * FROM tgroup_lateral(6, (SELECT max(i + u) FROM (VALUES (2)) r(v), range(r.v) s(u))) ORDER BY ALL;
+----
+1	1
+2	2
+
+statement ok
+CREATE TEMP MACRO tgroup_nearest(r, q) AS TABLE
+SELECT q AS argument, (SELECT max(i + r.v) FROM (VALUES (3)) s(v) JOIN (VALUES (2), (9)) r(v) NEAREST BY DISTANCE abs(r.v - s.v)) AS subquery
+FROM range(2) t(i)
+GROUP BY q;
+
+query II
+SELECT * FROM tgroup_nearest(6, (SELECT max(i + r.v) FROM (VALUES (3)) s(v) JOIN (VALUES (2), (9)) r(v) NEAREST BY DISTANCE abs(r.v - s.v))) ORDER BY ALL;
+----
+2	2
+3	3
+
+# a table function without an alias is a table with its name
+statement ok
+CREATE MACRO tgroup_function(range, q) AS TABLE
+SELECT q AS argument, (SELECT max(i + range.range) FROM range(2)) AS subquery
+FROM range(2) t(i)
+GROUP BY q;
+
+query II
+SELECT * FROM tgroup_function(6, (SELECT max(i + range.range) FROM range(2))) ORDER BY ALL;
+----
+1	1
+2	2
+
+# a table does not see the tables to its right
+statement ok
+CREATE MACRO tleft(x) AS TABLE SELECT s.p, x.v FROM (SELECT x.v AS p) s JOIN (VALUES (1)) x(v) ON s.p <> x.v;
+
+query II
+SELECT * FROM tleft({'v': 7});
+----
+7	1
+
+# the select list does not see the right side of a semi join, and LIMIT sees no table
+statement ok
+CREATE MACRO tsemi(x) AS TABLE
+SELECT x.v AS r FROM (VALUES (1)) l(id) SEMI JOIN (VALUES (1)) x(id) ON l.id = x.id;
+
+query I
+SELECT * FROM tsemi({'v': 5});
+----
+5
+
+statement ok
+CREATE MACRO tlimit(x) AS TABLE SELECT x.v AS r FROM range(5) x(v) ORDER BY x.v LIMIT x.n;
+
+query I
+SELECT * FROM tlimit({'n': 2});
+----
+0
+1
+
 # a WITH clause macro in a part of the body that is not used is not looked at
 query I
 WITH MACRO tunused(x) AS TABLE

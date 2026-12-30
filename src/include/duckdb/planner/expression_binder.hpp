@@ -280,10 +280,11 @@ public:
 	}
 
 private:
-	//! Whether a qualifier in a query of a macro body names a parameter of the macro
-	bool IsParameterQualifier(const Identifier &name, const vector<identifier_set_t> &lambda_params);
+	//! Whether the qualifier of a name or call in a query of a macro body can be a parameter of the macro
+	bool IsParameterQualifier(const ParsedExpression &expr, const Identifier &name,
+	                          const vector<identifier_set_t> &lambda_params);
 
-	//! The table functions and pattern clauses of the query of a macro body, set while its parameters are replaced
+	//! What is known of the tables in the query of a macro body, set while its parameters are replaced
 	optional_ptr<MacroBodyScope> macro_body_scope;
 	//! Current stack depth
 	idx_t stack_depth = DConstants::INVALID_INDEX;

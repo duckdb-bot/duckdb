@@ -19,6 +19,10 @@
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/joinref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/table_binding.hpp"
@@ -27,8 +31,14 @@ namespace duckdb {
 
 //! What the pass that replaces the parameters has to know about the queries of a macro body
 struct MacroBodyScope {
-	//! The calls of table functions, whose qualifier is never a parameter
-	reference_set_t<const ParsedExpression> table_functions;
+	explicit MacroBodyScope(DummyBinding &parameters) : parameters(parameters) {
+	}
+
+	//! The parameters of the macro
+	DummyBinding &parameters;
+	//! The names and calls whose qualifier is never a parameter, but a table in the FROM clause of their query or the
+	//! schema of a table function
+	reference_set_t<const ParsedExpression> not_parameters;
 	//! The names of a pattern and of a pivot are read by their own binders
 	bool has_pattern_or_pivot = false;
 };
@@ -43,17 +53,132 @@ static void CollectMacroBodyScope(ParsedExpression &expr, MacroBodyScope &scope)
 	                                            [&](ParsedExpression &child) { CollectMacroBodyScope(child, scope); });
 }
 
+//! Collects the names and calls that one of the tables qualifies, also in subqueries
+static void CollectTableNames(ParsedExpression &expr, const identifier_set_t &tables, MacroBodyScope &scope) {
+	auto collect = [&](const vector<Identifier> &names) {
+		if (names.size() > 1 && tables.count(names[0])) {
+			scope.not_parameters.insert(expr);
+		}
+	};
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		collect(expr.Cast<ColumnRefExpression>().ColumnNames());
+	} else if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		collect(expr.Cast<FunctionExpression>().GetQualifiedName().Path());
+	} else if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+		    *expr.Cast<SubqueryExpression>().Subquery()->node,
+		    [&](unique_ptr<ParsedExpression> &child) { CollectTableNames(*child, tables, scope); });
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { CollectTableNames(child, tables, scope); });
+}
+
+//! The name of a table reference that is not a join, empty when only its binder knows it
+static Identifier GetTableName(TableRef &ref) {
+	if (!ref.alias.empty()) {
+		return ref.alias;
+	}
+	if (ref.type == TableReferenceType::BASE_TABLE) {
+		return ref.Cast<BaseTableRef>().Table();
+	}
+	if (ref.type == TableReferenceType::TABLE_FUNCTION) {
+		auto &function = *ref.Cast<TableFunctionRef>().function;
+		if (function.GetExpressionType() == ExpressionType::FUNCTION) {
+			return function.Cast<FunctionExpression>().FunctionName();
+		}
+	}
+	return Identifier();
+}
+
+//! Collects the names in a FROM clause that a table qualifies, and returns its tables that have the name of a parameter
+static identifier_set_t CollectFromClause(TableRef &ref, MacroBodyScope &scope) {
+	identifier_set_t tables;
+	if (ref.type == TableReferenceType::JOIN) {
+		auto &join = ref.Cast<JoinRef>();
+		tables = CollectFromClause(*join.left, scope);
+		if (!tables.empty()) {
+			// the right side can read the left side
+			ParsedExpressionIterator::EnumerateTableRefChildren(
+			    *join.right, [&](unique_ptr<ParsedExpression> &child) { CollectTableNames(*child, tables, scope); });
+		}
+		auto both_sides = CollectFromClause(*join.right, scope);
+		both_sides.insert(tables.begin(), tables.end());
+		if (join.condition && !both_sides.empty()) {
+			CollectTableNames(*join.condition, both_sides, scope);
+		}
+		if (join.ranking_expression && !both_sides.empty()) {
+			CollectTableNames(*join.ranking_expression, both_sides, scope);
+		}
+		if (join.type != JoinType::SEMI && join.type != JoinType::ANTI) {
+			// the query cannot name the right side of a semi or anti join
+			tables = std::move(both_sides);
+		}
+		if (join.alias.empty()) {
+			return tables;
+		}
+		tables.clear();
+	}
+	auto name = GetTableName(ref);
+	if (scope.parameters.HasMatchingBinding(name)) {
+		tables.insert(name);
+	}
+	return tables;
+}
+
+static void CollectTableNames(SelectNode &node, MacroBodyScope &scope) {
+	if (!node.from_table) {
+		return;
+	}
+	auto tables = CollectFromClause(*node.from_table, scope);
+	if (tables.empty()) {
+		return;
+	}
+	auto collect = [&](unique_ptr<ParsedExpression> &expr) {
+		if (expr) {
+			CollectTableNames(*expr, tables, scope);
+		}
+	};
+	for (auto &expr : node.select_list) {
+		collect(expr);
+	}
+	for (auto &expr : node.groups.group_expressions) {
+		collect(expr);
+	}
+	collect(node.where_clause);
+	collect(node.having);
+	collect(node.qualify);
+	for (auto &modifier : node.modifiers) {
+		// the tables are not visible in LIMIT and OFFSET
+		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+			for (auto &order : modifier->Cast<OrderModifier>().orders) {
+				collect(order.expression);
+			}
+		} else if (modifier->type == ResultModifierType::DISTINCT_MODIFIER) {
+			for (auto &target : modifier->Cast<DistinctModifier>().distinct_on_targets) {
+				collect(target);
+			}
+		} else if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+			for (auto &target : modifier->Cast<LimitByModifier>().targets) {
+				collect(target);
+			}
+		}
+	}
+}
+
 static void CollectMacroBodyScope(QueryNode &node, MacroBodyScope &scope) {
 	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 	    node, [&](unique_ptr<ParsedExpression> &child) { CollectMacroBodyScope(*child, scope); },
 	    [&](TableRef &ref) {
 		    if (ref.type == TableReferenceType::TABLE_FUNCTION) {
-			    scope.table_functions.insert(*ref.Cast<TableFunctionRef>().function);
+			    scope.not_parameters.insert(*ref.Cast<TableFunctionRef>().function);
 		    } else if (ref.type == TableReferenceType::MATCH_RECOGNIZE || ref.type == TableReferenceType::PIVOT) {
 			    scope.has_pattern_or_pivot = true;
 		    }
 	    },
 	    [&](QueryNode &child) {
+		    if (child.type == QueryNodeType::SELECT_NODE) {
+			    CollectTableNames(child.Cast<SelectNode>(), scope);
+		    }
 		    for (auto &macro : child.cte_map.macros) {
 			    for (auto &function : macro.functions) {
 				    if (function->type == MacroType::SCALAR_MACRO) {
@@ -66,9 +191,13 @@ static void CollectMacroBodyScope(QueryNode &node, MacroBodyScope &scope) {
 	    });
 }
 
-bool ExpressionBinder::IsParameterQualifier(const Identifier &name, const vector<identifier_set_t> &lambda_params) {
+bool ExpressionBinder::IsParameterQualifier(const ParsedExpression &expr, const Identifier &name,
+                                            const vector<identifier_set_t> &lambda_params) {
 	// only in a query of the body, where a table can have the name of the parameter
 	if (!macro_body_scope || macro_body_scope->has_pattern_or_pivot || !macro_expansion) {
+		return false;
+	}
+	if (macro_body_scope->not_parameters.count(expr)) {
 		return false;
 	}
 	if (LambdaExpression::IsLambdaParameter(lambda_params, name)) {
@@ -132,7 +261,7 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 			auto &names = col_ref.ColumnNames();
 			if (names[names.size() - 2].StartsWith(DummyBinding::DUMMY_NAME)) {
 				bind_macro_parameter = true;
-			} else if (IsParameterQualifier(names[0], lambda_params)) {
+			} else if (IsParameterQualifier(*expr, names[0], lambda_params)) {
 				// a field of the parameter, unless a table of the body has its name, which its binder knows
 				col_ref.SetMacroExpansion(binder.RegisterMacroExpansion(macro_expansion));
 				return;
@@ -151,8 +280,8 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 		auto &function = expr->Cast<FunctionExpression>();
 		auto &path = function.GetQualifiedName().Path();
 		// the binder reads a receiver of one or two parts, so a longer one stays what it is
-		if ((path.size() == 2 || path.size() == 3) && IsParameterQualifier(path[0], lambda_params) &&
-		    !macro_body_scope->table_functions.count(*expr) && !IsUnnestFunction(function.FunctionName())) {
+		if ((path.size() == 2 || path.size() == 3) && IsParameterQualifier(*expr, path[0], lambda_params) &&
+		    !IsUnnestFunction(function.FunctionName())) {
 			// a method call on the parameter, if the binder of the body finds no function with the qualified name
 			function.SetMacroExpansion(binder.RegisterMacroExpansion(macro_expansion));
 		}
@@ -192,7 +321,7 @@ struct MacroBodyScopeGuard {
 
 void ExpressionBinder::ReplaceMacroParameters(QueryNode &node, vector<identifier_set_t> &lambda_params) {
 	// the names are marked in the outermost query of the body and in the queries below it
-	MacroBodyScope scope;
+	MacroBodyScope scope(*macro_binding);
 	unique_ptr<MacroBodyScopeGuard> guard;
 	if (!macro_body_scope) {
 		CollectMacroBodyScope(node, scope);

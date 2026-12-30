@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
+#include "duckdb/catalog/stored_lambda_rewriter.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/table/system_catalog_scanner.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -87,6 +88,7 @@ void DuckDBViewsFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 	// start returning values
 	// either fill up the chunk or return all the remaining columns
 	idx_t count = 0;
+	StoredLambdaRewriter lambda_rewriter(context);
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
 		auto &entry = data.entries[data.offset++].get();
 
@@ -150,10 +152,19 @@ void DuckDBViewsFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 				col_vector.Append(column_count);
 				break;
 			}
-			case 11:
+			case 11: {
 				// sql, LogicalType::VARCHAR
-				col_vector.Append(Value(view.ToSQL()));
+				if (!view.ParentCatalog().IsDuckCatalog()) {
+					// the views of other catalogs can print themselves without a parsed query
+					col_vector.Append(Value(view.ToSQL()));
+					break;
+				}
+				auto info = view.GetInfo();
+				lambda_rewriter.Rewrite(*info);
+				info->StripCatalogQualification();
+				col_vector.Append(Value(info->ToString()));
 				break;
+			}
 			case 12: {
 				// is_bound, LogicalType::BOOLEAN
 				auto columns = view.GetColumnInfo();

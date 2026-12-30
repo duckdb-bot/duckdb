@@ -1,0 +1,59 @@
+# name: test/sql/table_function/stored_lambda_definitions.test
+# description: Printed views and macros keep the keyword of lambdas from storage before v1.3.0
+# group: [table_function]
+
+require json
+
+statement ok
+ATTACH '{TEST_DIR}/stored_lambda_definitions.db' AS stored (STORAGE_VERSION 'v1.0.0');
+
+statement ok
+CREATE VIEW stored.v AS SELECT list_transform([1, 2], lambda e: e + 1) AS r;
+
+statement ok
+CREATE VIEW stored.json_arrow AS SELECT list_transform(['{"k": 7}'::JSON], lambda e: e -> 'k') AS r;
+
+statement ok
+CREATE MACRO stored.add_one(l) AS list_transform(l, lambda e: e + 1), (l, m) AS l || m;
+
+statement ok
+CREATE MACRO stored.add_one_table(l) AS TABLE SELECT unnest(list_transform(l, lambda e: e + 1)) AS r;
+
+statement ok
+DETACH stored;
+
+statement ok
+ATTACH '{TEST_DIR}/stored_lambda_definitions.db' AS stored;
+
+query II
+SELECT view_name, sql FROM duckdb_views() WHERE database_name = 'stored' ORDER BY ALL;
+----
+json_arrow	CREATE VIEW json_arrow AS SELECT list_transform(list_value(CAST('{"k": 7}' AS "JSON")), (lambda e: (e -> 'k'))) AS r;
+v	CREATE VIEW v AS SELECT list_transform(list_value(1, 2), (lambda e: (e + 1))) AS r;
+
+query II
+SELECT function_name, macro_definition FROM duckdb_functions() WHERE database_name = 'stored' ORDER BY ALL;
+----
+add_one	(l || m)
+add_one	list_transform(l, (lambda e: (e + 1)))
+add_one_table	SELECT unnest(list_transform(l, (lambda e: (e + 1)))) AS r
+
+query I
+SELECT view_definition FROM information_schema.views WHERE table_catalog = 'stored' AND table_name = 'v';
+----
+CREATE VIEW v AS SELECT list_transform(list_value(1, 2), (lambda e: (e + 1))) AS r;
+
+# a macro of this name can use the arrow in another way
+statement ok
+CREATE MACRO list_transform(l, e) AS 'not a lambda';
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'stored' AND view_name = 'v';
+----
+CREATE VIEW v AS SELECT list_transform(list_value(1, 2), (e -> (e + 1))) AS r;
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE database_name = 'stored' AND macro_definition LIKE '%list%' ORDER BY ALL;
+----
+SELECT unnest(list_transform(l, (e -> (e + 1)))) AS r
+list_transform(l, (e -> (e + 1)))

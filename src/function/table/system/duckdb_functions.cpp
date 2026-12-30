@@ -15,6 +15,7 @@
 #include "duckdb/catalog/catalog_entry/pragma_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
+#include "duckdb/catalog/stored_lambda_rewriter.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/types.hpp"
@@ -207,7 +208,7 @@ struct ScalarFunctionExtractor {
 		return VariadicTypeValue(entry.functions.GetFunctionByOffset(offset)->GetSignature());
 	}
 
-	static Value GetMacroDefinition(ScalarFunctionCatalogEntry &entry, idx_t offset) {
+	static Value GetMacroDefinition(ClientContext &context, ScalarFunctionCatalogEntry &entry, idx_t offset) {
 		return Value();
 	}
 
@@ -270,7 +271,7 @@ struct WindowFunctionExtractor {
 		return Value();
 	}
 
-	static Value GetMacroDefinition(WindowFunctionCatalogEntry &entry, idx_t offset) {
+	static Value GetMacroDefinition(ClientContext &context, WindowFunctionCatalogEntry &entry, idx_t offset) {
 		return Value();
 	}
 
@@ -332,7 +333,7 @@ struct AggregateFunctionExtractor {
 		return VariadicTypeValue(entry.functions.GetFunctionByOffset(offset)->GetSignature());
 	}
 
-	static Value GetMacroDefinition(AggregateFunctionCatalogEntry &entry, idx_t offset) {
+	static Value GetMacroDefinition(ClientContext &context, AggregateFunctionCatalogEntry &entry, idx_t offset) {
 		return Value();
 	}
 
@@ -397,11 +398,12 @@ struct MacroExtractor {
 		return Value();
 	}
 
-	static Value GetMacroDefinition(ScalarMacroCatalogEntry &entry, idx_t offset) {
+	static Value GetMacroDefinition(ClientContext &context, ScalarMacroCatalogEntry &entry, idx_t offset) {
 		auto &macro_entry = *entry.macros[offset];
 		D_ASSERT(macro_entry.type == MacroType::SCALAR_MACRO);
-		auto &func = macro_entry.Cast<ScalarMacroFunction>();
-		return func.expression->ToString();
+		auto expression = macro_entry.Cast<ScalarMacroFunction>().expression->Copy();
+		StoredLambdaRewriter(context).Rewrite(*expression);
+		return expression->ToString();
 	}
 
 	static Value IsVolatile(ScalarMacroCatalogEntry &entry, idx_t offset) {
@@ -460,11 +462,12 @@ struct TableMacroExtractor {
 		return Value();
 	}
 
-	static Value GetMacroDefinition(TableMacroCatalogEntry &entry, idx_t offset) {
+	static Value GetMacroDefinition(ClientContext &context, TableMacroCatalogEntry &entry, idx_t offset) {
 		auto &macro_entry = *entry.macros[offset];
 		if (macro_entry.type == MacroType::TABLE_MACRO) {
-			auto &func = macro_entry.Cast<TableMacroFunction>();
-			return func.query_node->ToString();
+			auto query_node = macro_entry.Cast<TableMacroFunction>().query_node->Copy();
+			StoredLambdaRewriter(context).Rewrite(*query_node);
+			return query_node->ToString();
 		}
 		return Value();
 	}
@@ -543,7 +546,7 @@ struct TableFunctionExtractor {
 		return args ? Value(args->GetType().ToString()) : Value();
 	}
 
-	static Value GetMacroDefinition(TableFunctionCatalogEntry &entry, idx_t offset) {
+	static Value GetMacroDefinition(ClientContext &context, TableFunctionCatalogEntry &entry, idx_t offset) {
 		return Value();
 	}
 
@@ -611,7 +614,7 @@ struct PragmaFunctionExtractor {
 		return args ? Value(args->GetType().ToString()) : Value();
 	}
 
-	static Value GetMacroDefinition(PragmaFunctionCatalogEntry &entry, idx_t offset) {
+	static Value GetMacroDefinition(ClientContext &context, PragmaFunctionCatalogEntry &entry, idx_t offset) {
 		return Value();
 	}
 
@@ -654,7 +657,7 @@ struct CopyFunctionExtractor {
 		return Value();
 	}
 
-	static Value GetMacroDefinition(CopyFunctionCatalogEntry &entry, idx_t offset) {
+	static Value GetMacroDefinition(ClientContext &context, CopyFunctionCatalogEntry &entry, idx_t offset) {
 		return Value();
 	}
 
@@ -764,7 +767,7 @@ static Value GetAliasOf(StandardEntry &entry) {
 }
 
 template <class T, class OP>
-bool ExtractFunctionData(CatalogEntry &entry, idx_t function_idx, DataChunk &output) {
+bool ExtractFunctionData(ClientContext &context, CatalogEntry &entry, idx_t function_idx, DataChunk &output) {
 	auto &function = entry.Cast<T>();
 	vector<LogicalType> parameter_types_vector = OP::GetParameterLogicalTypes(function, function_idx);
 	Value parameter_types_value = OP::GetParameterTypes(function, function_idx);
@@ -814,7 +817,7 @@ bool ExtractFunctionData(CatalogEntry &entry, idx_t function_idx, DataChunk &out
 	output.data[col++].Append(OP::GetVarArgs(function, function_idx));
 
 	// macro_definition, LogicalType::VARCHAR
-	output.data[col++].Append(OP::GetMacroDefinition(function, function_idx));
+	output.data[col++].Append(OP::GetMacroDefinition(context, function, function_idx));
 
 	// has_side_effects, LogicalType::BOOLEAN
 	output.data[col++].Append(OP::IsVolatile(function, function_idx));
@@ -866,35 +869,35 @@ void DuckDBFunctionsFunction(ClientContext &context, TableFunctionInput &data_p,
 		switch (entry.type) {
 		case CatalogType::SCALAR_FUNCTION_ENTRY:
 			finished = ExtractFunctionData<ScalarFunctionCatalogEntry, ScalarFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			    context, entry, data.offset_in_entry, output);
 			break;
 		case CatalogType::AGGREGATE_FUNCTION_ENTRY:
 			finished = ExtractFunctionData<AggregateFunctionCatalogEntry, AggregateFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			    context, entry, data.offset_in_entry, output);
 			break;
 		case CatalogType::TABLE_MACRO_ENTRY:
-			finished =
-			    ExtractFunctionData<TableMacroCatalogEntry, TableMacroExtractor>(entry, data.offset_in_entry, output);
+			finished = ExtractFunctionData<TableMacroCatalogEntry, TableMacroExtractor>(context, entry,
+			                                                                            data.offset_in_entry, output);
 			break;
 		case CatalogType::MACRO_ENTRY:
-			finished =
-			    ExtractFunctionData<ScalarMacroCatalogEntry, MacroExtractor>(entry, data.offset_in_entry, output);
+			finished = ExtractFunctionData<ScalarMacroCatalogEntry, MacroExtractor>(context, entry,
+			                                                                        data.offset_in_entry, output);
 			break;
 		case CatalogType::TABLE_FUNCTION_ENTRY:
 			finished = ExtractFunctionData<TableFunctionCatalogEntry, TableFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			    context, entry, data.offset_in_entry, output);
 			break;
 		case CatalogType::PRAGMA_FUNCTION_ENTRY:
 			finished = ExtractFunctionData<PragmaFunctionCatalogEntry, PragmaFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			    context, entry, data.offset_in_entry, output);
 			break;
 		case CatalogType::WINDOW_FUNCTION_ENTRY:
 			finished = ExtractFunctionData<WindowFunctionCatalogEntry, WindowFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			    context, entry, data.offset_in_entry, output);
 			break;
 		case CatalogType::COPY_FUNCTION_ENTRY:
-			finished = ExtractFunctionData<CopyFunctionCatalogEntry, CopyFunctionExtractor>(entry, data.offset_in_entry,
-			                                                                                output);
+			finished = ExtractFunctionData<CopyFunctionCatalogEntry, CopyFunctionExtractor>(
+			    context, entry, data.offset_in_entry, output);
 			break;
 		default:
 			throw InternalException("FIXME: unrecognized function type in duckdb_functions");

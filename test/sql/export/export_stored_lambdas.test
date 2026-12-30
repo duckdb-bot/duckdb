@@ -1,0 +1,223 @@
+# name: test/sql/export/export_stored_lambdas.test
+# description: EXPORT DATABASE writes the lambdas that older storage reads back as arrows with the lambda keyword
+# group: [export]
+
+require json
+
+statement ok
+ATTACH ':memory:' AS other_database;
+
+statement ok
+ATTACH ':memory:' AS third_database;
+
+statement ok
+ATTACH '{TEST_DIR}/export_stored_lambdas.db' AS stored (STORAGE_VERSION 'v1.0.0');
+
+statement ok
+USE stored;
+
+statement ok
+CREATE TABLE tbl AS SELECT [1, 2] AS l, '{"k": [7, 8]}'::JSON AS j;
+
+statement ok
+CREATE MACRO add_one(l) AS list_transform(l, lambda e: e + 1);
+
+statement ok
+CREATE MACRO add_one_table(l) AS TABLE SELECT list_transform(l, lambda e: e + 1) AS r;
+
+statement ok
+CREATE VIEW functions AS SELECT
+	list_transform(l, lambda e, i: e + i) AS a,
+	main.list_filter(l, lambda "an element": "an element" > 1) AS b,
+	system.list_reduce(l, lambda e, f: e + f, 10) AS c,
+	l.list_transform(lambda e: [e].list_transform(lambda f: e + f)) AS d,
+	tbl.l.array_transform(lambda e: e + 1) AS e,
+	[e + 1 FOR e IN l IF e > 1] AS f,
+	invoke(lambda e: e + 1, 5) AS g
+FROM tbl;
+
+statement ok
+CREATE VIEW queries AS
+WITH c AS (SELECT list_transform(l, lambda e: e + 1) AS r FROM tbl)
+SELECT r, (SELECT list_transform(r, lambda e: e + 1) FROM c) AS s, t
+FROM c, unnest(list_transform([5], lambda e: e + 1)) u(t)
+WHERE len(list_filter(r, lambda e: e > 2)) = 1;
+
+# macros with the names of functions that take a lambda
+statement ok
+CREATE SCHEMA other_schema;
+
+statement ok
+CREATE MACRO other_schema.array_apply(j) AS j::VARCHAR, (l, j) AS j::VARCHAR || l, (l, m, j) AS j::VARCHAR || l || m;
+
+statement ok
+CREATE MACRO array_transform(l, j) AS TABLE SELECT j::VARCHAR || l AS r;
+
+statement ok
+CREATE MACRO reduce(l, j) AS j::VARCHAR || l;
+
+statement ok
+CREATE MACRO other_database.array_reduce(j) AS j::VARCHAR;
+
+statement ok
+CREATE MACRO third_database.apply(l, j) AS j::VARCHAR || l;
+
+statement ok
+CREATE TEMP MACRO array_filter(l, j) AS j::VARCHAR || l;
+
+# arrows of JSON values
+statement ok
+CREATE VIEW json_arrows AS SELECT
+	j -> 'k' AS a,
+	json_extract_string(j -> 'k', '$[0]') AS b,
+	list_transform([j], lambda e: e -> 'k') AS c,
+	other_schema.array_apply(j -> 'k') AS d,
+	stored.other_schema.array_apply('e', j -> 'k') AS e,
+	(SELECT r FROM array_transform('f', j -> 'k')) AS f,
+	other_database.array_reduce(j -> 'k') AS g,
+	array_filter('h', j -> 'k') AS h,
+	concat('i', j -> 'k') AS i,
+	(SELECT max(j -> 'k') FROM tbl) AS j,
+	third_database.apply('k', j -> 'k') AS k
+FROM tbl;
+
+# a view uses the macros of its own schema and database, also in the macros that it calls and when a lambda parameter has
+# the name of another schema
+statement ok
+CREATE MACRO calls_macro(x) AS (x + 1) || (SELECT array_apply('d', j -> 'k') FROM stored.main.tbl);
+
+statement ok
+CREATE VIEW other_schema.json_arrows AS SELECT
+	array_apply('a', j -> 'k') AS a,
+	reduce('b', j -> 'k') AS b,
+	list_apply(['c'], lambda main: main.array_apply('d', j -> 'k')) AS c,
+	calls_macro(1) AS d
+FROM stored.main.tbl;
+
+# only a view of another database can use this macro
+statement ok
+CREATE MACRO calls_other_macro(x) AS (x + 1) || (SELECT apply('e', j -> 'k') FROM stored.main.tbl);
+
+statement ok
+CREATE VIEW third_database.calls_other_macro AS SELECT stored.calls_other_macro(1) AS r;
+
+# calls of these macros fail, but the import has to create them
+statement ok
+CREATE MACRO arrow_beside_lambda(j) AS list_transform(j -> 'k', lambda e: e);
+
+statement ok
+CREATE MACRO invalid_parameter(x, j) AS (x + 1) || list_transform(j, (j -> 'k') -> 'l');
+
+statement ok
+USE other_database;
+
+statement ok
+DETACH stored;
+
+statement ok
+ATTACH '{TEST_DIR}/export_stored_lambdas.db' AS stored;
+
+statement ok
+EXPORT DATABASE stored TO '{TEST_DIR}/export_stored_lambdas' (FORMAT CSV);
+
+statement ok
+DETACH stored;
+
+statement ok
+ATTACH ':memory:' AS stored;
+
+statement ok
+USE stored;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_stored_lambdas';
+
+query II
+SELECT add_one([1, 2]), (SELECT r FROM add_one_table([3, 4]));
+----
+[2, 3]	[4, 5]
+
+query IIIIIII
+SELECT * FROM functions;
+----
+[2, 4]	[2]	13	[[2], [4]]	[2, 3]	[3]	6
+
+query III
+SELECT * FROM queries;
+----
+[2, 3]	[3, 4]	6
+
+query IIIIIIIIIII
+SELECT * FROM json_arrows;
+----
+[7,8]	7	[[7,8]]	[7,8]	[7,8]e	[7,8]f	[7,8]	[7,8]h	i[7,8]	[7,8]	[7,8]k
+
+query IIII
+SELECT * FROM other_schema.json_arrows;
+----
+[7,8]a	[7,8]b	['[7,8]cd']	2[7,8]d
+
+query I
+SELECT * FROM third_database.calls_other_macro;
+----
+2[7,8]e
+
+statement ok
+USE other_database;
+
+# arrows that were written as arrows
+statement ok
+ATTACH '{TEST_DIR}/export_stored_arrows.db' AS arrows (STORAGE_VERSION 'v1.4.0');
+
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
+
+statement ok
+CREATE VIEW arrows.v AS SELECT list_transform([1, 2], (e, i) -> e + i) AS r;
+
+statement ok
+ATTACH ':memory:' AS new_arrows (STORAGE_VERSION 'latest');
+
+statement ok
+CREATE VIEW new_arrows.v AS SELECT list_transform([1, 2], (e, i) -> e + i) AS r;
+
+statement ok
+RESET lambda_syntax;
+
+# newer storage knows that this is an arrow, which stays as it was written
+statement ok
+USE new_arrows;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_new_arrows' (FORMAT CSV);
+
+query I
+SELECT contains(content, '->') FROM read_text('{TEST_DIR}/export_new_arrows/schema.sql');
+----
+true
+
+statement ok
+DETACH arrows;
+
+statement ok
+ATTACH '{TEST_DIR}/export_stored_arrows.db' AS arrows;
+
+statement ok
+USE arrows;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_stored_arrows' (FORMAT CSV);
+
+statement ok
+ATTACH ':memory:' AS imported;
+
+statement ok
+USE imported;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_stored_arrows';
+
+query I
+SELECT * FROM v;
+----
+[2, 4]

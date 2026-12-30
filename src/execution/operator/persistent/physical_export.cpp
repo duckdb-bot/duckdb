@@ -1,13 +1,27 @@
 #include "duckdb/execution/operator/persistent/physical_export.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/function/table_macro_function.hpp"
+#include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parallel/pipeline.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
+#include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
@@ -28,12 +42,145 @@ PhysicalExport::PhysicalExport(PhysicalPlan &physical_plan, vector<LogicalType> 
       function(std::move(function)), info(std::move(info)), exported_tables(std::move(exported_tables)) {
 }
 
-static void WriteCatalogEntries(stringstream &ss, catalog_entry_vector_t &entries) {
+namespace {
+
+//! Storage before v2.0.0 reads lambdas back as arrows, which new SQL only accepts as the JSON operator
+class StoredLambdaRewriter {
+public:
+	explicit StoredLambdaRewriter(ClientContext &context) : context(context), retriever(context) {
+	}
+
+	//! Gives the lambdas of a view or macro their keyword back, other entries cannot have lambdas
+	void Rewrite(CreateInfo &info) {
+		if (info.type == CatalogType::VIEW_ENTRY) {
+			Rewrite(*info.Cast<CreateViewInfo>().query->node);
+		} else if (info.type == CatalogType::MACRO_ENTRY || info.type == CatalogType::TABLE_MACRO_ENTRY) {
+			for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
+				if (macro->type == MacroType::TABLE_MACRO) {
+					Rewrite(*macro->Cast<TableMacroFunction>().query_node);
+				} else {
+					Rewrite(*macro->Cast<ScalarMacroFunction>().expression);
+				}
+			}
+		}
+	}
+
+private:
+	void Rewrite(QueryNode &query) {
+		reference_set_t<ParsedExpression> table_calls;
+		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+		    query, [](unique_ptr<ParsedExpression> &) {},
+		    [&](TableRef &ref) {
+			    if (ref.type == TableReferenceType::TABLE_FUNCTION) {
+				    table_calls.insert(*ref.Cast<TableFunctionRef>().function);
+			    }
+		    },
+		    [](QueryNode &) {});
+		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(query, [&](unique_ptr<ParsedExpression> &expr) {
+			Rewrite(*expr, table_calls.find(*expr) != table_calls.end());
+		});
+	}
+
+	void Rewrite(ParsedExpression &expr, bool is_table_call = false) {
+		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			Rewrite(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node);
+		} else if (expr.GetExpressionClass() == ExpressionClass::FUNCTION && !is_table_call) {
+			// no table function takes a lambda
+			RewriteArguments(expr.Cast<FunctionExpression>());
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { Rewrite(child); });
+	}
+
+	//! Turns the arrow that the called function binds as a lambda into a keyword lambda
+	void RewriteArguments(FunctionExpression &call) {
+		for (idx_t i = 0; i < call.GetArguments().size(); i++) {
+			auto &argument = *call.GetArgumentsMutable()[i].GetExpressionMutable();
+			if (argument.GetExpressionClass() != ExpressionClass::LAMBDA) {
+				continue;
+			}
+			auto &lambda = argument.Cast<LambdaExpression>();
+			if (lambda.GetLambdaSyntaxType() != LambdaSyntaxType::SINGLE_ARROW_STORAGE) {
+				continue;
+			}
+			string error_message;
+			lambda.ExtractColumnRefExpressions(error_message);
+			if (error_message.empty() && TakesLambda(call.GetQualifiedName(), i)) {
+				lambda.GetLambdaSyntaxTypeMutable() = LambdaSyntaxType::LAMBDA_KEYWORD;
+			}
+		}
+	}
+
+	//! Whether a call of this name binds the argument as a lambda. The arguments of a macro stay arrows, because only
+	//! the expanded macro shows how it uses them.
+	bool TakesLambda(const QualifiedName &name, idx_t argument_idx) {
+		const QualifiedName function_name(name.Name());
+		auto function = Catalog::GetSystemCatalog(context)
+		                    .LookupEntry(retriever, LookupInfo(function_name), OnEntryNotFound::RETURN_NULL)
+		                    .entry;
+		if (!function || function->type != CatalogType::SCALAR_FUNCTION_ENTRY ||
+		    !function->Cast<ScalarFunctionCatalogEntry>().functions.functions.front()->HasBindLambdaCallback()) {
+			return false;
+		}
+		if (HasMacro(function_name) || Lookup(function_name) != function) {
+			return false;
+		}
+		if (!name.Schema().empty()) {
+			auto entry = Lookup(name);
+			if (!entry && name.Catalog().empty()) {
+				// a lone qualifier that is no schema can be a database
+				entry = Lookup(QualifiedName(name.Schema(), Identifier(), name.Name()));
+			}
+			if (!entry) {
+				// a method call has its first argument as the qualifier
+				argument_idx++;
+			} else if (entry != function) {
+				return false;
+			}
+		}
+		// the list functions take the list before the lambda
+		return argument_idx == (function->name == "invoke" ? 0 : 1);
+	}
+
+	//! Whether any schema has a macro of this name. In the body of a macro it can hide the function, because the
+	//! calling view decides where the names are looked up, and that can be a view of another database.
+	bool HasMacro(const QualifiedName &name) {
+		for (auto &database : DatabaseManager::Get(context).GetDatabases(context)) {
+			auto &catalog = database->GetCatalog();
+			if (!catalog.IsDuckCatalog() || catalog.IsSystemCatalog()) {
+				continue;
+			}
+			auto transaction = catalog.GetCatalogTransaction(context);
+			for (auto &schema : catalog.GetSchemas(context)) {
+				if (schema.get().LookupEntry(transaction, LookupInfo(name))) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	static EntryLookupInfo LookupInfo(const QualifiedName &name) {
+		return EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, name);
+	}
+
+	optional_ptr<CatalogEntry> Lookup(const QualifiedName &name) {
+		return retriever.GetEntry(LookupInfo(name), OnEntryNotFound::RETURN_NULL);
+	}
+
+	ClientContext &context;
+	CatalogEntryRetriever retriever;
+};
+
+} // namespace
+
+static void WriteCatalogEntries(ClientContext &context, stringstream &ss, catalog_entry_vector_t &entries) {
+	StoredLambdaRewriter lambda_rewriter(context);
 	for (auto &entry : entries) {
 		if (entry.get().internal) {
 			continue;
 		}
 		auto create_info = entry.get().GetInfo();
+		lambda_rewriter.Rewrite(*create_info);
 		try {
 			// the catalog is implied by the database the export is imported into - keep only the schema path
 			create_info->StripCatalogQualification();
@@ -231,7 +378,7 @@ SourceResultType PhysicalExport::GetDataInternal(ExecutionContext &context, Data
 
 	// write the schema.sql file
 	stringstream ss;
-	WriteCatalogEntries(ss, catalog_entries);
+	WriteCatalogEntries(ccontext, ss, catalog_entries);
 	WriteStringStreamToFile(fs, ss, fs.JoinPath(info->file_path, "schema.sql"));
 
 	// write the load.sql file

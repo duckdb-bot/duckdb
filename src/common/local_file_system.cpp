@@ -1,4 +1,6 @@
 #include "duckdb/main/context.hpp"
+#include "duckdb/common/types/interval.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 
@@ -237,7 +239,7 @@ static int64_t OpenFileLockOwner(FileOpenFlags flags) {
 
 //! Closes a file and releases its open file description lock, which a forked child would keep with its copy of the
 //! descriptor. A child that closes its copy leaves the lock to the process that owns it.
-static void CloseLockedFile(int fd, int64_t lock_owner) {
+static int CloseLockedFile(int fd, int64_t lock_owner) {
 #ifdef F_OFD_SETLK
 	if (lock_owner != 0 && lock_owner == ProcessUtil::CurrentProcessId()) {
 		struct flock fl;
@@ -247,7 +249,7 @@ static void CloseLockedFile(int fd, int64_t lock_owner) {
 		fcntl(fd, F_OFD_SETLK, &fl);
 	}
 #endif
-	close(fd);
+	return close(fd) == -1 ? errno : 0;
 }
 
 struct UnixFileHandle : public FileHandle {
@@ -257,7 +259,7 @@ public:
 	    : FileHandle(file_system, std::move(path), flags), fd(fd), lock_owner(OpenFileLockOwner(flags)), db(db) {
 	}
 	~UnixFileHandle() override {
-		UnixFileHandle::Close();
+		CloseDescriptor();
 	}
 
 	int fd;
@@ -269,12 +271,24 @@ public:
 
 public:
 	void Close() override {
-		if (fd != -1) {
-			CloseLockedFile(fd, lock_owner);
-			fd = -1;
-			DUCKDB_LOG_FILE_SYSTEM_CLOSE((*this));
+		auto error = CloseDescriptor();
+		if (error != 0 && flags.OpenForWriting()) {
+			throw IOException({{"errno", std::to_string(error)}}, "Could not close file \"%s\": %s", path,
+			                  strerror(error));
 		}
 	};
+
+private:
+	//! Returns the errno of a failed close, or 0
+	int CloseDescriptor() {
+		if (fd == -1) {
+			return 0;
+		}
+		auto error = CloseLockedFile(fd, lock_owner);
+		fd = -1;
+		DUCKDB_LOG_FILE_SYSTEM_CLOSE((*this));
+		return error;
+	}
 };
 
 static void CloseFileAndAppendError(int fd, string &extended_error) {
@@ -675,23 +689,23 @@ bool LocalFileSystem::Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_
 }
 
 int64_t LocalFileSystem::GetFileSize(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_size;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.path).file_size;
 }
 
 timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.last_modification_time;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.path).last_modification_time;
 }
 
 FileType LocalFileSystem::GetFileType(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_type;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.path).file_type;
 }
 
 FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
 	int fd = handle.Cast<UnixFileHandle>().fd;
-	auto file_metadata = StatsInternal(fd, handle.GetPath());
+	auto file_metadata = StatsInternal(fd, handle.path);
 	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
 	return file_metadata;
 }
@@ -1557,13 +1571,13 @@ bool LocalFileSystem::Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_
 }
 
 int64_t LocalFileSystem::GetFileSize(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_size;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.path).file_size;
 }
 
 timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.last_modification_time;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.path).last_modification_time;
 }
 
 void LocalFileSystem::Truncate(FileHandle &handle, int64_t new_size) {
@@ -1812,13 +1826,13 @@ void LocalFileSystem::MoveFile(Context &context, const string &source, const str
 }
 
 FileType LocalFileSystem::GetFileType(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_type;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.path).file_type;
 }
 
 FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
-	auto file_metadata = StatsInternal(hFile, handle.GetPath());
+	auto file_metadata = StatsInternal(hFile, handle.path);
 	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
 	return file_metadata;
 }
@@ -2093,7 +2107,11 @@ unique_ptr<MemoryMappedFile> LocalFileSystem::MemoryMapFile(Context &context, co
 void LocalFileSystem::AbortFileWrite(FileHandle &handle) {
 	auto remove_path = handle.GetFlags().ExclusiveCreate();
 	auto path = handle.GetPath();
-	handle.Close();
+	// the write is aborted, so a failed close is ignored
+	try {
+		handle.Close();
+	} catch (...) { // NOLINT
+	}
 	if (remove_path) {
 		RemoveExpandedFile(path);
 	}

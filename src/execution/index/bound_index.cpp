@@ -175,6 +175,9 @@ unique_ptr<Expression> BoundIndex::BindExpression(unique_ptr<Expression> root_ex
 		    expr = make_uniq<BoundReferenceExpression>(expr->GetReturnType(),
 		                                               column_ids[bound_colref.Binding().column_index]);
 	    });
+	// the keys are computed for other statements than the one that created the index
+	ExpressionIterator::EnumerateExpression(root_expr,
+	                                        [](Expression &child) { child.SetQueryLocation(QueryLocation()); });
 	return root_expr;
 }
 

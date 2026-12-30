@@ -288,13 +288,13 @@ void MacroFunction::SetCallLocation(ParsedExpression &expr, const QueryLocation 
 	                                            [&](ParsedExpression &child) { SetCallLocation(child, location); });
 }
 
-static void SetTypeLocation(LogicalType &type, const QueryLocation &location) {
+void MacroFunction::SetCallLocation(LogicalType &type, const QueryLocation &location) {
 	if (type.id() != LogicalTypeId::UNBOUND) {
 		return;
 	}
 	// the stored definition shares the expression of the type
 	auto type_expr = UnboundType::GetTypeExpression(type)->Copy();
-	MacroFunction::SetCallLocation(*type_expr, location);
+	SetCallLocation(*type_expr, location);
 	type = LogicalType::UNBOUND(std::move(type_expr));
 }
 
@@ -310,9 +310,9 @@ void MacroFunction::SetCallLocation(QueryNode &node, const QueryLocation &locati
 					    SetCallLocation(*parameter.second, location);
 				    }
 				    for (auto &type : function->types) {
-					    SetTypeLocation(type, location);
+					    SetCallLocation(type, location);
 				    }
-				    SetTypeLocation(function->return_type, location);
+				    SetCallLocation(function->return_type, location);
 			    }
 		    }
 	    });

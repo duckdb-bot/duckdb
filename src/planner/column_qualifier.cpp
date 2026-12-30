@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog_entry.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -537,6 +538,8 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ColumnRefE
 		}
 		return nullptr;
 	}
+	// the expression of a generated column is marked at the reference to the column
+	MacroFunction::SetCallLocation(*qualified_colref, colref.GetQueryLocation());
 	if (!having_binder) {
 		return qualified_colref;
 	}

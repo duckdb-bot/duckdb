@@ -2,12 +2,15 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_macro_catalog_entry.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/function/macro_function.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/emptytableref.hpp"
+#include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
@@ -323,6 +326,9 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 		if (table_function.bind_replace) {
 			auto new_plan = table_function.bind_replace(context, bind_input);
 			if (new_plan) {
+				if (new_plan->type == TableReferenceType::SUBQUERY && !Settings::Get<ErrorsAsJSONSetting>(context)) {
+					MacroFunction::SetCallLocation(*new_plan->Cast<SubqueryRef>().subquery->node, ref.query_location);
+				}
 				if (!ref.alias.empty()) {
 					new_plan->alias = ref.alias;
 				}
@@ -572,6 +578,10 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 		                                std::move(input_table_types), std::move(input_table_names), &subquery.plan);
 	} catch (std::exception &ex) {
 		error = ErrorData(ex);
+		if (!Settings::Get<ErrorsAsJSONSetting>(context)) {
+			// a location in the query that the function runs is only reported as JSON
+			error.ClearQueryLocation();
+		}
 		// if the error does not already contain a query location, add one
 		if (error.ExtraInfo().count("position") == 0) {
 			error.AddQueryLocation(ref);

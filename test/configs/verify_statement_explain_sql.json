@@ -117,6 +117,13 @@
       ]
     },
     {
+      "reason": "Reconstructed SQL has no reference to the generated column or the inner query that the expected error carets are under",
+      "paths": [
+        "test/sql/error/error_location_inner_text.test",
+        "test/sql/error/error_location_stored_expression.test"
+      ]
+    },
+    {
       "reason": "The internal EXPLAIN exceeds the 300 KiB limit; the fixture deliberately distinguishes SELECT from EXPLAIN allocations",
       "paths": [
         "test/issues/internal/test_5457.test"

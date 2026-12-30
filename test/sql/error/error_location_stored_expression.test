@@ -1,0 +1,185 @@
+# name: test/sql/error/error_location_stored_expression.test
+# description: An error in an expression of a table is marked at its reference in the statement, or not at all
+# group: [error]
+
+# a statement does not refer to the default value of a column
+statement ok
+CREATE TABLE d(v INTEGER DEFAULT CAST(concat('abc', 'd') AS INTEGER), id INTEGER PRIMARY KEY)
+
+statement ok
+INSERT INTO d VALUES (1, 1)
+
+statement error
+INSERT INTO d(id) SELECT 2 WHERE 'this text is not' <> 'the default value'
+----
+<REGEX>:Conversion Error[^\n]*\n
+
+statement error
+INSERT INTO d VALUES (DEFAULT, 2) RETURNING 'this text is not' <> 'the default value'
+----
+<REGEX>:Conversion Error[^\n]*\n
+
+statement error
+INSERT INTO d(id) VALUES (1) ON CONFLICT (id) DO UPDATE SET v = 2 WHERE 'this text is not' <> 'the default value'
+----
+<REGEX>:Conversion Error[^\n]*\n
+
+statement error
+UPDATE d SET v = DEFAULT WHERE 'this text is not' <> 'the default value'
+----
+<REGEX>:Conversion Error[^\n]*\n
+
+statement error
+MERGE INTO d USING (SELECT 1 AS id WHERE 'this text is not' <> 'the default value') s USING (id) WHEN MATCHED THEN UPDATE SET v = DEFAULT
+----
+<REGEX>:Conversion Error[^\n]*\n
+
+statement error
+MERGE INTO d USING (SELECT 2 AS id WHERE 'this text is not' <> 'the default value') s USING (id) WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id)
+----
+<REGEX>:Conversion Error[^\n]*\n
+
+statement error
+MERGE INTO d USING (SELECT 2 AS id WHERE 'this text is not' <> 'the default value') s USING (id) WHEN NOT MATCHED THEN INSERT VALUES (DEFAULT, s.id)
+----
+<REGEX>:Conversion Error[^\n]*\n
+
+# the default value is written in this statement
+statement error
+CREATE TABLE d2(v INTEGER DEFAULT unknown_function())
+----
+LINE 1: CREATE TABLE d2(v INTEGER DEFAULT unknown_function())
+                                          ^^^^^^^^^^^^^^^^^^
+
+# a generated column is marked where the statement reads it
+statement ok
+SET VARIABLE factor = '1'
+
+statement ok
+CREATE TABLE g(a INTEGER, b INTEGER AS (a * CAST(getvariable('factor') AS INTEGER)))
+
+statement ok
+INSERT INTO g VALUES (1)
+
+statement ok
+SET VARIABLE factor = 'abc'
+
+statement error
+SELECT a, b FROM g WHERE 'this text is not' <> 'the generated column'
+----
+LINE 1: SELECT a, b FROM g WHERE 'this text is not' <> 'the generated column'
+                  ^
+
+statement error
+SELECT a FROM g WHERE (('this text' <> 'the column') AND (g.b > 0))
+----
+LINE 1: SELECT a FROM g WHERE (('this text' <> 'the column') AND (g.b > 0))
+                                                                  ^^^
+
+statement error
+SELECT 'not the generated column' FROM g GROUP BY b
+----
+LINE 1: SELECT 'not the generated column' FROM g GROUP BY b
+                                                          ^
+
+# a constraint or a generated column that no longer binds when a row is written
+statement ok
+SET VARIABLE number = 1
+
+statement ok
+CREATE TABLE c(v INTEGER, CHECK ((abs(getvariable('number')) + v) > 0))
+
+statement ok
+CREATE TABLE g2(c INTEGER AS (b + 1), a INTEGER, b INTEGER AS (abs(getvariable('number')) + a))
+
+statement ok
+INSERT INTO c VALUES (1)
+
+statement ok
+SET VARIABLE number = 'abc'
+
+statement error
+INSERT INTO c SELECT 1 WHERE 'this text is not' <> 'the constraint'
+----
+<REGEX>:Binder Error: Could not choose a best candidate function.*equally well\s*
+
+statement error
+UPDATE c SET v = 2 WHERE 'this text is not' <> 'the constraint'
+----
+<REGEX>:Binder Error: Could not choose a best candidate function.*equally well\s*
+
+statement error
+SELECT 'this text is not', 'the constraint' FROM duckdb_constraints()
+----
+<REGEX>:Binder Error: Could not choose a best candidate function.*equally well\s*
+
+statement error
+INSERT INTO g2 SELECT 1 WHERE 'this text is not the generated column' <> 'this text is not either'
+----
+<REGEX>:Binder Error: Could not choose a best candidate function.*equally well\s*
+
+# the constraint is written in this statement
+statement error
+CREATE TABLE c2(v INTEGER, CHECK((unknown_function(v) > 0)))
+----
+LINE 1: CREATE TABLE c2(v INTEGER, CHECK((unknown_function(v) > 0)))
+                                          ^^^^^^^^^^^^^^^^^^^
+
+# a statement does not refer to the key of an index
+statement ok
+CREATE TABLE k(v VARCHAR)
+
+statement ok
+CREATE UNIQUE INDEX k_index ON k((CAST(v AS INTEGER)))
+
+statement error
+INSERT INTO k SELECT 'abc' WHERE 'this text is not' <> 'the key of the index'
+----
+<REGEX>:Conversion Error[^\n]*\n
+
+statement ok
+INSERT INTO k VALUES ('1')
+
+statement error
+UPDATE k SET v = 'abc' WHERE 'this text is not' <> 'the key of the index'
+----
+<REGEX>:Conversion Error[^\n]*\n
+
+# the key is written in this statement
+statement ok
+CREATE TABLE k2 AS SELECT 'abc' AS v
+
+statement error
+CREATE UNIQUE INDEX k2_index ON k2((CAST(v AS INTEGER)))
+----
+LINE 1: CREATE UNIQUE INDEX k2_index ON k2((CAST(v AS INTEGER)))
+                                            ^^^^^^^^^^^^^^^^^^
+
+# the offsets are stored in the file
+statement ok
+ATTACH '{TEST_DIR}/error_location_stored_expression.db' AS stored
+
+statement ok
+CREATE TABLE stored.t(v VARCHAR, d INTEGER DEFAULT CAST(concat('abc', 'd') AS INTEGER))
+
+statement ok
+CREATE UNIQUE INDEX t_index ON stored.t((CAST(v AS INTEGER)))
+
+statement ok
+INSERT INTO stored.t VALUES ('1', 1)
+
+statement ok
+DETACH stored
+
+statement ok
+ATTACH '{TEST_DIR}/error_location_stored_expression.db' AS stored
+
+statement error
+INSERT INTO stored.t VALUES ('abc', 1), ('def', 2), ('this text is not', 3), ('the key of the index', 4)
+----
+<REGEX>:Conversion Error[^\n]*\n
+
+statement error
+INSERT INTO stored.t(v) VALUES ('2'), ('3'), ('4'), ('5'), ('6'), ('7'), ('8'), ('9'), ('10'), ('11')
+----
+<REGEX>:Conversion Error[^\n]*\n

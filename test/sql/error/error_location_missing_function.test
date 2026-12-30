@@ -1,0 +1,40 @@
+# name: test/sql/error/error_location_missing_function.test
+# description: An error in a stored expression whose extension is not loaded does not mark unrelated text
+# group: [error]
+
+require notmingw
+
+require skip_reload
+
+require allow_unsigned_extensions
+
+load {TEST_DIR}/error_location_missing_function.db
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension'
+
+statement ok
+CREATE TABLE keys(id INTEGER)
+
+statement ok
+CREATE UNIQUE INDEX id_index ON keys((test_named_inspect(id)))
+
+statement ok
+CREATE TABLE defaults(id INTEGER, v VARCHAR DEFAULT test_named_inspect(1))
+
+statement ok
+CREATE TABLE checks(id INTEGER CHECK (test_named_inspect(id) <> 'a'))
+
+statement ok
+CREATE TABLE generated(id INTEGER, v VARCHAR AS (test_named_inspect(id)))
+
+restart
+
+foreach table keys defaults checks generated
+
+statement error
+INSERT INTO {table}(id) SELECT 1 WHERE 'this text is not in' <> 'the stored expression' AND 'this text' <> 'is not either'
+----
+<REGEX>:Catalog Error: Scalar Function with name test_named_inspect does not exist!\n(Did you mean [^\n]*\n)?
+
+endloop

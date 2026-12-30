@@ -66,6 +66,8 @@ public:
 	static void SetCallLocation(ParsedExpression &expr, const QueryLocation &location);
 	//! The same for a stored query, such as the body of a table macro or the query of a view
 	static void SetCallLocation(QueryNode &node, const QueryLocation &location);
+	//! The same for a type that is not bound yet, whose expression can be shared
+	static void SetCallLocation(LogicalType &type, const QueryLocation &location);
 
 	static unique_ptr<DummyBinding>
 	CreateDummyBinding(const MacroFunction &macro_def, const Identifier &name,

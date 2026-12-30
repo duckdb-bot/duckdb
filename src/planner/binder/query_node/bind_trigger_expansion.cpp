@@ -6,6 +6,7 @@
 #include "duckdb/common/enums/trigger_type.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/uuid.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -212,6 +213,7 @@ static unique_ptr<CommonTableExpressionInfo> MakeUpdateOldAliasCTE(const TableCa
 		if (column.Generated()) {
 			auto expr = column.GeneratedExpression().Copy();
 			InlineGeneratedColumnRefs(expr, table);
+			MacroFunction::SetCallLocation(*expr, QueryLocation());
 			expr->SetAlias(column.Name());
 			outer->select_list.push_back(std::move(expr));
 		} else {
@@ -324,6 +326,13 @@ static vector<pair<column_t, Identifier>> ReferencedVirtualColumns(vector<unique
 	return result;
 }
 
+//! Copy the body of a trigger, whose offsets are those of the statement that created it
+static unique_ptr<QueryNode> CopyTriggerBody(const TriggerCatalogEntry &trigger) {
+	auto body = trigger.trigger_action->Copy();
+	MacroFunction::SetCallLocation(*body, QueryLocation());
+	return body;
+}
+
 static void AddAfterTriggerCTEs(SelectNode &outer, const vector<const_reference<TriggerCatalogEntry>> &after_triggers,
                                 const Identifier &base_cte_name, const string &uuid_suffix,
                                 const identifier_set_t &injected_names, const TableCatalogEntry &table,
@@ -338,7 +347,7 @@ static void AddAfterTriggerCTEs(SelectNode &outer, const vector<const_reference<
 		Identifier body_cte_name(string(TRIGGER_BODY_CTE_PREFIX) + to_string(i + 1) + "_" + uuid_suffix);
 
 		auto trig_cte = make_uniq<CommonTableExpressionInfo>();
-		trig_cte->query_node = trigger.trigger_action->Copy();
+		trig_cte->query_node = CopyTriggerBody(trigger);
 		trig_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
 		trig_cte->is_trigger_generated = true;
 
@@ -384,7 +393,7 @@ static unique_ptr<SelectNode> BuildTriggerChain(const QueryNode &node, const Tab
 	for (idx_t i = 0; i < before_triggers.size(); i++) {
 		Identifier body_cte_name(string(TRIGGER_BEFORE_BODY_CTE_PREFIX) + to_string(i + 1) + "_" + uuid_suffix);
 		auto trig_cte = make_uniq<CommonTableExpressionInfo>();
-		trig_cte->query_node = before_triggers[i].get().trigger_action->Copy();
+		trig_cte->query_node = CopyTriggerBody(before_triggers[i]);
 		trig_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
 		trig_cte->is_trigger_generated = true;
 		outer->cte_map.map[body_cte_name] = std::move(trig_cte);
@@ -693,7 +702,7 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 		auto child_binder = Binder::CreateBinder(context, this);
 		// the trigger body is owned by the catalog, so it does not see the macros of the triggering statement
 		child_binder->HideEnclosingScopedMacros();
-		auto body_copy = trigger.trigger_action->Copy();
+		auto body_copy = CopyTriggerBody(trigger);
 		auto bound_body = child_binder->Bind(*body_copy);
 
 		CorrelatedColumns corr_cols = std::move(child_binder->correlated_columns);

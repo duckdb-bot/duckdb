@@ -1059,7 +1059,15 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 			}
 			D_ASSERT(col.Type().id() != LogicalTypeId::ANY);
 			generated_check_binder.target_type = col.Type();
-			auto bound_expression = generated_check_binder.Bind(col.GeneratedExpression());
+			unique_ptr<Expression> bound_expression;
+			try {
+				bound_expression = generated_check_binder.Bind(col.GeneratedExpression());
+			} catch (std::exception &ex) {
+				// the offsets are those of the statement that created the table
+				ErrorData error(ex);
+				error.ClearQueryLocation();
+				error.Throw();
+			}
 			VerifyGeneratedExpressionSuccess(context, table, chunk, *bound_expression, col.Oid());
 		}
 	}

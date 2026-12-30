@@ -198,4 +198,9 @@ void ErrorData::AddQueryLocation(const TableRef &ref) {
 	AddQueryLocation(ref.query_location);
 }
 
+void ErrorData::ClearQueryLocation() {
+	extra_info.erase("position");
+	extra_info.erase("location");
+}
+
 } // namespace duckdb

@@ -26,18 +26,7 @@ SELECT CAST(v AS INTEGER[]) FROM (VALUES ('[1]'::VARIANT), (['x']::VARIANT)) t(v
 ----
 Can't convert VARIANT(VARCHAR) value 'x' to 'INTEGER[]'
 
-# the object that converts is not the one that fails
-statement error
-SELECT CAST(v AS STRUCT(a MAP(VARCHAR, INTEGER))) FROM (VALUES ('{"a": {k=1}}'::VARIANT), ({'a': MAP {'k': 1}}::VARIANT), ({'b': 2}::VARIANT)) t(v);
-----
-VARIANT(OBJECT(b)) is missing key 'a' to 'STRUCT(a MAP(VARCHAR, INTEGER))'
-
 # the value '1' converts, the keys do not
-statement error
-SELECT CAST(v AS STRUCT(a MAP(VARCHAR, INTEGER))) FROM (VALUES ('{"a": {k=1}}'::VARIANT), ({'a': MAP {'k': '1'}}::VARIANT), ({'a': [{'key': NULL, 'value': 1}]}::VARIANT)) t(v);
-----
-Map keys can not be NULL. to 'STRUCT(a MAP(VARCHAR, INTEGER))'
-
 statement error
 SELECT CAST([MAP {'k': '1'}::VARIANT, [{'key': 'k', 'value': 1}, {'key': 'k', 'value': 2}]::VARIANT]::VARIANT AS MAP(VARCHAR, INTEGER)[]);
 ----
@@ -80,3 +69,18 @@ statement error
 SELECT CAST(v AS STRUCT(m STRUCT(a INTEGER), n INTEGER)) FROM (VALUES ({'m': '{"a": 1}', 'n': 1}::VARIANT), ({'m': {'b': 1}, 'n': 1}::VARIANT)) t(v);
 ----
 VARIANT(OBJECT(b)) is missing key 'a' to 'STRUCT(m STRUCT(a INTEGER), n INTEGER)'
+
+# the three rows of each statement have to be in one vector
+require vector_size 2048
+
+# the object that converts is not the one that fails
+statement error
+SELECT CAST(v AS STRUCT(a MAP(VARCHAR, INTEGER))) FROM (VALUES ('{"a": {k=1}}'::VARIANT), ({'a': MAP {'k': 1}}::VARIANT), ({'b': 2}::VARIANT)) t(v);
+----
+VARIANT(OBJECT(b)) is missing key 'a' to 'STRUCT(a MAP(VARCHAR, INTEGER))'
+
+# the value '1' converts, the keys do not
+statement error
+SELECT CAST(v AS STRUCT(a MAP(VARCHAR, INTEGER))) FROM (VALUES ('{"a": {k=1}}'::VARIANT), ({'a': MAP {'k': '1'}}::VARIANT), ({'a': [{'key': NULL, 'value': 1}]}::VARIANT)) t(v);
+----
+Map keys can not be NULL. to 'STRUCT(a MAP(VARCHAR, INTEGER))'

@@ -165,10 +165,10 @@ class PackageReleaseArtifactTest(unittest.TestCase):
             (source / "duckdb").write_bytes(b"duckdb")
             (source / "test" / "unittest").write_bytes(b"unittest")
             (source / "test" / "run").write_text("# runner\n", encoding="utf-8")
-            probe_names = ["block_allocator_fault_injection", "block_list_fault_injection"]
-            for probe_name in probe_names:
-                probe = source / "test" / probe_name
-                probe.write_bytes(probe_name.encode())
+            probes = ("block_allocator_fault_injection", "scheduler_thread_creation", "block_list_fault_injection")
+            for name in probes:
+                probe = source / "test" / name
+                probe.write_bytes(name.encode("utf-8"))
                 probe.chmod(0o644)
 
             archive_path = root / "release-artifact.tar.gz"
@@ -181,9 +181,9 @@ class PackageReleaseArtifactTest(unittest.TestCase):
             )
 
             with tarfile.open(archive_path, mode="r:gz") as archive:
-                for probe_name in probe_names:
-                    member = archive.getmember(f"release/test/{probe_name}")
-                    self.assertEqual(archive.extractfile(member).read(), probe_name.encode())
+                for name in probes:
+                    member = archive.getmember(f"release/test/{name}")
+                    self.assertEqual(archive.extractfile(member).read(), name.encode("utf-8"))
                     self.assertTrue(member.mode & stat.S_IXUSR)
 
     def test_release_artifact_normalizes_windows_layout(self):

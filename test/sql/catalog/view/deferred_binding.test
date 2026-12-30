@@ -20,3 +20,49 @@ query I
 FROM v1
 ----
 42
+
+# the option is part of the definition until the view is bound
+statement ok
+ATTACH '{TEST_DIR}/deferred_binding.db' AS stored;
+
+statement ok
+CREATE VIEW stored.v2(k) WITH (DEFER_BINDING) AS SELECT i FROM later;
+
+statement ok
+DETACH stored;
+
+statement ok
+ATTACH '{TEST_DIR}/deferred_binding.db' AS stored;
+
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'v2';
+----
+CREATE VIEW v2 (k) WITH (DEFER_BINDING) AS SELECT i FROM later;
+
+statement ok
+EXPORT DATABASE stored TO '{TEST_DIR}/deferred_binding_export';
+
+statement ok
+ATTACH ':memory:' AS imported;
+
+statement ok
+USE imported;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/deferred_binding_export';
+
+statement ok
+CREATE TABLE later(i INTEGER);
+
+statement ok
+INSERT INTO later VALUES (42);
+
+query I
+FROM v2;
+----
+42
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE internal AND contains(sql, 'DEFER_BINDING');
+----
+0

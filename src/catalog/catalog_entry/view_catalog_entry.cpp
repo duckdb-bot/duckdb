@@ -80,6 +80,10 @@ unique_ptr<CreateInfo> ViewCatalogEntry::GetInfo() const {
 		result->names = view_columns->names;
 		result->types = view_columns->types;
 	}
+	if (!view_columns && !internal && catalog.IsDuckCatalog()) {
+		// a view of another catalog can be unbound without this option
+		result->binding_mode = CreateViewBindingMode::SKIP_BINDING;
+	}
 	result->temporary = temporary;
 	result->dependencies = dependencies;
 	result->comment = comment;

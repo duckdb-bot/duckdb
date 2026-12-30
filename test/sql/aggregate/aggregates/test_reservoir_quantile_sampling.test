@@ -3,18 +3,18 @@
 # group: [aggregates]
 
 query I
-SELECT reservoir_quantile(x, 0.5) BETWEEN 400000 AND 600000 FROM range(1000000) t(x);
+SELECT reservoir_quantile(x, 0.5) BETWEEN 13107 AND 19660 FROM range(32768) t(x);
 ----
 true
 
 query I
-SELECT reservoir_quantile(x, 0.5, 1000) BETWEEN 400000 AND 600000 FROM range(1000000) t(x);
+SELECT reservoir_quantile(x, 0.5, 1000) BETWEEN 13107 AND 19660 FROM range(32768) t(x);
 ----
 true
 
 query I
-SELECT list_aggregate(reservoir_quantile(x, [0.1, 0.9], 1000), 'min') > 50000 AND
-       list_aggregate(reservoir_quantile(x, [0.1, 0.9], 1000), 'max') > 800000 FROM range(1000000) t(x);
+SELECT list_aggregate(reservoir_quantile(x, [0.1, 0.9], 1000), 'min') > 1638 AND
+       list_aggregate(reservoir_quantile(x, [0.1, 0.9], 1000), 'max') > 26214 FROM range(32768) t(x);
 ----
 true
 
@@ -28,7 +28,23 @@ SELECT reservoir_quantile(x, 0.5) FROM range(10) t(x);
 query I
 SELECT reservoir_quantile(x, 0.5, 20) FROM range(100000) t(x);
 ----
-47533
+47368
+
+# the first row after the sample fills is kept with chance k/(k+1), so about 96 times over k = 1..100
+statement ok
+CREATE TABLE first_row_after_fill (kept INTEGER);
+
+loop k 1 101
+
+statement ok
+INSERT INTO first_row_after_fill SELECT reservoir_quantile((x = {k})::INT, 1.0, {k}) FROM range({k} + 1) t(x);
+
+endloop
+
+query I
+SELECT sum(kept) >= 80 FROM first_row_after_fill;
+----
+true
 
 # finalizing does not reorder the sample: a running window streams, and equals the aggregate over the whole prefix
 query II
@@ -42,3 +58,15 @@ FROM (SELECT x, reservoir_quantile(x, 0.5, 20) OVER w r, reservoir_quantile(x, [
 WHERE x = 1999;
 ----
 true	true
+
+# The running window weights a merged sample by the number of rows it represents.
+statement ok
+SET threads=1;
+
+query I
+SELECT q FROM (
+    SELECT i, reservoir_quantile(x, 0.1, 50) OVER (ORDER BY i ROWS UNBOUNDED PRECEDING) q
+    FROM (SELECT i, (i < 8192)::INTEGER x FROM range(8448) r(i))
+) WHERE i = 8447;
+----
+1

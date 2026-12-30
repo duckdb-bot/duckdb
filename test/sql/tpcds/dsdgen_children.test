@@ -1,0 +1,34 @@
+# name: test/sql/tpcds/dsdgen_children.test
+# description: dsdgen generates one of several parts of the data with children and step
+# group: [tpcds]
+
+require tpcds
+
+statement error
+CALL dsdgen(sf=0.01, children=2);
+----
+Step must be defined when children are defined
+
+statement error
+CALL dsdgen(sf=0.01, children=0, step=0);
+----
+children must be at least 1
+
+statement error
+CALL dsdgen(sf=0.01, children=-1, step=0);
+----
+<REGEX>:.*-1 can't be cast.*out of range.*
+
+statement error
+CALL dsdgen(sf=0.01, children=2, step=NULL);
+----
+Cannot use NULL as function argument
+
+# a step past the last one creates and generates nothing
+statement ok
+CALL dsdgen(sf=0.01, children=3, step=3, suffix='_3');
+
+statement error
+SELECT count(*) FROM call_center_3
+----
+<REGEX>:.*Table with name call_center_3 does not exist.*

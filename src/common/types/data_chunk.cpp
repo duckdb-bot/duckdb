@@ -13,6 +13,7 @@
 #include "duckdb/common/types/sel_cache.hpp"
 #include "duckdb/common/types/vector_cache.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/enums/debug_verification_mode.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/execution_context.hpp"
@@ -34,6 +35,7 @@ DataChunk::~DataChunk() {
 
 void DataChunk::InitializeEmpty(const vector<LogicalType> &types) {
 	D_ASSERT(data.empty());
+	data.reserve(types.size());
 	for (idx_t i = 0; i < types.size(); i++) {
 		data.emplace_back(types[i], nullptr);
 	}
@@ -44,8 +46,7 @@ void DataChunk::Initialize(ClientContext &context, const vector<LogicalType> &ty
 }
 
 void DataChunk::Initialize(Allocator &allocator, const vector<LogicalType> &types, idx_t capacity_p) {
-	auto initialize = vector<bool>(types.size(), true);
-	Initialize(allocator, types, initialize, capacity_p);
+	InitializeInternal(allocator, types, nullptr, capacity_p);
 }
 
 void DataChunk::Initialize(ClientContext &context, const vector<LogicalType> &types, const vector<bool> &initialize,
@@ -54,9 +55,16 @@ void DataChunk::Initialize(ClientContext &context, const vector<LogicalType> &ty
 }
 
 void DataChunk::Initialize(Allocator &allocator, const vector<LogicalType> &types, const vector<bool> &initialize,
-                           idx_t capacity) {
-	D_ASSERT(types.size() == initialize.size());
+                           idx_t capacity_p) {
+	InitializeInternal(allocator, types, initialize, capacity_p);
+}
+
+void DataChunk::InitializeInternal(Allocator &allocator, const vector<LogicalType> &types,
+                                   optional_ptr<const vector<bool>> initialize, idx_t capacity) {
+	D_ASSERT(!initialize || types.size() == initialize->size());
 	D_ASSERT(data.empty());
+	data.reserve(types.size());
+	vector_caches.reserve(types.size());
 
 	for (idx_t i = 0; i < types.size(); i++) {
 		// We copy the type here so we don't create another reference to the same LogicalTypeInfo
@@ -65,7 +73,7 @@ void DataChunk::Initialize(Allocator &allocator, const vector<LogicalType> &type
 		// Note that for nested types, there will still be contention on the atomic(s) one level down,
 		// because this is a shallow copy (only copies LogicalTypeInfo to depth=1)
 		auto copied_type = types[i].Copy();
-		if (!initialize[i]) {
+		if (initialize && !(*initialize)[i]) {
 			data.emplace_back(copied_type, nullptr);
 			vector_caches.emplace_back();
 			continue;
@@ -209,7 +217,7 @@ void DataChunk::Copy(DataChunk &other, idx_t offset) const {
 		VectorOperations::Copy(data[i], other.data[i], size(), offset, 0);
 		FlatVector::SetSize(other.data[i], target_count);
 	}
-	other.count = optional_idx();
+	other.count = ColumnCount() == 0 ? optional_idx(target_count) : optional_idx();
 }
 
 void DataChunk::Copy(DataChunk &other, const SelectionVector &sel, const idx_t source_count, const idx_t offset) const {
@@ -223,7 +231,7 @@ void DataChunk::Copy(DataChunk &other, const SelectionVector &sel, const idx_t s
 		VectorOperations::Copy(data[i], other.data[i], sel, source_count, offset, 0);
 		FlatVector::SetSize(other.data[i], target_count);
 	}
-	other.count = optional_idx();
+	other.count = ColumnCount() == 0 ? optional_idx(target_count) : optional_idx();
 }
 
 void DataChunk::Split(DataChunk &other, idx_t split_idx) {
@@ -338,10 +346,8 @@ void DataChunk::Serialize(Serializer &serializer, bool compressed_serialization)
 	serializer.WriteList(102, "columns", column_count, [&](Serializer::List &list, idx_t i) {
 		list.WriteObject([&](Serializer &object) {
 			// Reference the vector to avoid potentially mutating it during serialization
-			Vector serialized_vector(data[i].GetType());
-			if (data[i].GetBufferRef()) {
-				serialized_vector.Reference(data[i]);
-			}
+			auto serialized_vector =
+			    data[i].GetBufferRef() ? Vector::Ref(data[i]) : Vector(data[i].GetType(), idx_t(0));
 			serialized_vector.Serialize(object, compressed_serialization);
 		});
 	});

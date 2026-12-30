@@ -1,0 +1,310 @@
+# name: test/sql/export/export_stored_macro_lambdas.test
+# description: EXPORT DATABASE writes the lambdas that a view of older storage passes to a macro with the lambda keyword
+# group: [export]
+
+require json
+
+statement ok
+ATTACH ':memory:' AS other_database;
+
+statement ok
+ATTACH '{TEST_DIR}/export_stored_macro_lambdas.db' AS stored (STORAGE_VERSION 'v1.0.0');
+
+statement ok
+USE stored;
+
+statement ok
+CREATE TABLE tbl AS SELECT [1, 2] AS l, [3, 4] AS main, '{"k": [7, 8]}'::JSON AS j;
+
+# macros that pass a lambda on, the export writes the macros in alphabetical order
+statement ok
+CREATE MACRO apply_lambda(l, f) AS list_transform(l, f), (l, n, f) AS list_transform(l, f)[n];
+
+statement ok
+CREATE MACRO pass_to_macro(l, f, g := NULL) AS (SELECT stored.apply_lambda(l, f)) || list_filter(l, lambda x: len(list_filter([x], f)) = 1);
+
+statement ok
+CREATE MACRO apply_lambda_table(l, f) AS TABLE SELECT list_transform(l, f) AS r FROM (SELECT 1 AS f) t WHERE t.f = 1;
+
+statement ok
+CREATE MACRO pass_to_table_macro(l, f, n := NULL) AS TABLE FROM stored.apply_lambda_table(l, f);
+
+statement ok
+CREATE MACRO overloads(l, f) AS list_transform(l, f), (l, f, n) AS f::VARCHAR || l || n;
+
+statement ok
+CREATE MACRO pass_to_overloads(l, f) AS stored.main.overloads(l, f);
+
+statement ok
+CREATE MACRO with_lambda(l) AS apply_lambda(l, lambda e: e + 1);
+
+statement ok
+CREATE VIEW lambdas AS SELECT
+	apply_lambda([1, 2], lambda e: e + 1) AS a,
+	stored.apply_lambda(l, 2, lambda e: e + 1) AS b,
+	stored.main.apply_lambda(l, lambda e: e + 1) || main.apply_lambda(l, lambda e: e) AS c,
+	l.apply_lambda(lambda e: e + 1) AS d,
+	tbl.l.apply_lambda(1, lambda e: e + 1) AS e,
+	apply_lambda(l, f := lambda e: e + 1) AS f,
+	pass_to_macro(l, lambda e: e > 1) AS g,
+	(SELECT r FROM main.pass_to_table_macro(l, lambda e: e + 1)) AS h,
+	(SELECT r FROM stored.apply_lambda_table(l := [3], f := lambda e: e + 1)) AS i,
+	with_lambda(l) AS j,
+	list_transform([l], lambda e: apply_lambda(e, lambda f: f + 1)) AS k,
+	overloads(l, lambda e: e + 1) AS l,
+	pass_to_overloads(l, lambda e: e + 1) AS m
+FROM tbl;
+
+# a macro can pass the lambda on to a macro with the same name in another database
+statement ok
+CREATE MACRO other_database.apply_lambda(l, f) AS stored.apply_lambda(l, f);
+
+# many ways lead from the first of these macros to the last one
+statement ok
+CREATE SCHEMA other_database.many_calls;
+
+foreach macro m1 m2 m3 m4 m5 m6 m7 m8 m9
+
+statement ok
+CREATE MACRO other_database.many_calls.{macro}(l, f) AS list_transform(l, f);
+
+endloop
+
+foreach macro,called apply_lambda,m1 m1,m2 m2,m3 m3,m4 m4,m5 m5,m6 m6,m7 m7,m8 m8,m9
+
+statement ok
+CREATE OR REPLACE MACRO other_database.many_calls.{macro}(l, f) AS {
+	'a': other_database.many_calls.{called}(l, f), 'b': other_database.many_calls.{called}(l, f),
+	'c': other_database.many_calls.{called}(l, f), 'd': other_database.many_calls.{called}(l, f),
+	'e': other_database.many_calls.{called}(l, f), 'f': other_database.many_calls.{called}(l, f),
+	'g': other_database.many_calls.{called}(l, f), 'h': other_database.many_calls.{called}(l, f)
+};
+
+endloop
+
+# only the first of these macros takes a call that names the parameters l and f
+statement ok
+CREATE MACRO other_parameters(l, f) AS list_transform(l, f), (f) AS f::VARCHAR;
+
+statement ok
+CREATE MACRO missing_parameter(l, f) AS list_transform(l, f), (l, n, f := NULL) AS f::VARCHAR || l || n;
+
+statement ok
+CREATE MACRO two_or_three(l, f) AS f::VARCHAR || l, (a, l, f) AS a || list_transform(l, f);
+
+# names of columns and tables can be those of schemas and databases, and named arguments can be in another order
+statement ok
+CREATE VIEW names AS SELECT
+	tbl.main.overloads(lambda e: e + 1) AS a,
+	(SELECT other_database.l.apply_lambda(1, lambda e: e + 1) FROM tbl AS other_database) AS b,
+	apply_lambda(f := lambda e: e + 1, l := tbl.l) AS c,
+	other_parameters(l := tbl.l, f := lambda e: e + 2) AS d,
+	missing_parameter(l := tbl.l, f := lambda e: e + 3) AS e,
+	l.two_or_three([5], lambda e: e + 1) AS f
+FROM tbl;
+
+# macros that use the parameter as a value, or not at all
+statement ok
+CREATE MACRO ignores(l, f) AS l;
+
+statement ok
+CREATE MACRO uses_value(l, f) AS f::VARCHAR || l;
+
+statement ok
+CREATE MACRO value_in_macro(l, f) AS uses_value(l, f);
+
+statement ok
+CREATE MACRO uses_value_table(l, f) AS TABLE SELECT f::VARCHAR || l AS r;
+
+# a view uses the macro of its own schema
+statement ok
+CREATE SCHEMA other_schema;
+
+statement ok
+CREATE MACRO other_schema.other_use(l, f) AS f::VARCHAR || l;
+
+statement ok
+CREATE MACRO other_use(l, f) AS list_transform(l, f);
+
+# only views of the other schema find this macro
+statement ok
+CREATE MACRO other_schema.concat(l, f) AS list_transform(l, f);
+
+# these macros define a macro of their own with the name of another one
+statement ok
+CREATE MACRO other_database.local_macro(l, f) AS (
+	WITH MACRO apply_lambda(a, x) AS x::VARCHAR || a SELECT apply_lambda(l, f)
+);
+
+statement ok
+CREATE MACRO other_database.local_macro_table(l, f) AS TABLE
+	SELECT (WITH MACRO apply_lambda(a, x) AS x::VARCHAR || a SELECT apply_lambda(l, f)) AS r;
+
+# the arguments of these macros find their own macro as well
+statement ok
+CREATE MACRO other_database.with_local_macro(expr) AS (WITH MACRO list_or_text(l, f) AS f::VARCHAR || l SELECT expr);
+
+statement ok
+CREATE MACRO other_database.table_with_local_macro(expr) AS TABLE
+	WITH MACRO list_or_text(l, f) AS f::VARCHAR || l SELECT expr AS r;
+
+statement ok
+CREATE MACRO list_or_text(l, f) AS list_transform(l, f);
+
+statement ok
+CREATE MACRO pass_to_local_macro(l, f) AS other_database.with_local_macro(list_or_text(l, f));
+
+statement ok
+CREATE VIEW local_macro AS SELECT other_database.local_macro('a', j -> 'k') AS a FROM tbl;
+
+statement ok
+CREATE VIEW local_macro_table AS SELECT (SELECT r FROM other_database.local_macro_table('b', j -> 'k')) AS b FROM tbl;
+
+statement ok
+CREATE VIEW argument_with_local_macro AS SELECT other_database.with_local_macro(list_or_text('c', j -> 'k')) AS c FROM tbl;
+
+statement ok
+CREATE VIEW table_with_local_macro AS SELECT (SELECT r FROM other_database.table_with_local_macro(list_or_text('d', j -> 'k'))) AS d FROM tbl;
+
+statement ok
+CREATE VIEW pass_to_local_macro AS SELECT pass_to_local_macro('e', j -> 'k') AS e FROM tbl;
+
+statement ok
+CREATE VIEW json_arrows AS SELECT
+	ignores('a', j -> 'k') AS a,
+	uses_value('b', j -> 'k') AS b,
+	value_in_macro('c', j -> 'k') AS c,
+	(SELECT r FROM uses_value_table('d', j -> 'k')) AS d,
+	other_schema.other_use('e', j -> 'k') AS e,
+	overloads('f', j -> 'k', 'g') AS f,
+	concat('h', j -> 'k') AS h
+FROM tbl;
+
+# the lambda parameter is the first argument of the called macro, not its schema
+statement ok
+CREATE MACRO other_schema.argument_or_schema(l, f) AS list_transform(l, f), (l, f, n) AS f::VARCHAR || l || n;
+
+statement ok
+CREATE MACRO other_schema.parameter_hides_schema(l, f) AS
+	list_transform(['m'], lambda other_schema: other_schema.argument_or_schema(l, f))[1];
+
+statement ok
+CREATE VIEW other_schema.json_arrow AS SELECT
+	other_use('i', j -> 'k') AS i,
+	parameter_hides_schema('l', j -> 'k') AS l
+FROM stored.main.tbl;
+
+# these arrows are a lambda and a value
+statement ok
+CREATE MACRO lambda_and_value_use(l, f) AS list_transform(l, f)::VARCHAR || f;
+
+statement ok
+CREATE MACRO lambda_and_method_call(l, f) AS list_transform(l, f)::VARCHAR || f.json_type();
+
+statement ok
+CREATE MACRO lambda_and_field(l, f) AS list_transform(l, f)::VARCHAR || f.k;
+
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
+
+statement ok
+CREATE VIEW lambda_and_value AS SELECT lambda_and_value_use([5], j -> 'k') AS a, lambda_and_method_call([5], j -> 'k') AS b, lambda_and_field([5], j -> 'k') AS c FROM tbl;
+
+statement ok
+RESET lambda_syntax;
+
+# this macro calls itself, so that the view does not work any more
+statement ok
+CREATE MACRO calls_itself(l, f) AS l;
+
+statement ok
+CREATE VIEW recursive_macro AS SELECT calls_itself(l, lambda e: e) AS r FROM tbl;
+
+statement ok
+CREATE OR REPLACE MACRO calls_itself(l, f) AS calls_itself(l, f);
+
+statement ok
+USE other_database;
+
+# this macro is called with the path of its schema, which looks like a table and a column
+statement ok
+CREATE SCHEMA outer_schema;
+
+statement ok
+CREATE SCHEMA outer_schema.inner_schema;
+
+statement ok
+CREATE MACRO outer_schema.inner_schema.takes_value(l, f) AS f::VARCHAR || l, (a, l, f) AS list_transform(l, f);
+
+statement ok
+CREATE TEMP MACRO call_in_schema(l, f) AS outer_schema.inner_schema.takes_value(l, f);
+
+statement ok
+CREATE VIEW stored.schema_path AS SELECT call_in_schema('a', j -> 'k') AS r FROM stored.tbl;
+
+statement ok
+DETACH stored;
+
+statement ok
+ATTACH '{TEST_DIR}/export_stored_macro_lambdas.db' AS stored;
+
+# an import into another database would refuse these views and the last macro
+query I
+SELECT sql FROM duckdb_views() WHERE view_name IN ('lambda_and_value', 'recursive_macro', 'schema_path') ORDER BY view_name;
+----
+CREATE VIEW lambda_and_value AS SELECT lambda_and_value_use(list_value(5), (j -> 'k')) AS a, lambda_and_method_call(list_value(5), (j -> 'k')) AS b, lambda_and_field(list_value(5), (j -> 'k')) AS c FROM tbl;
+CREATE VIEW recursive_macro AS SELECT calls_itself(l, (lambda e: e)) AS r FROM tbl;
+CREATE VIEW schema_path AS SELECT call_in_schema('a', (j -> 'k')) AS r FROM tbl;
+
+statement ok
+DROP VIEW stored.lambda_and_value;
+
+statement ok
+DROP VIEW stored.recursive_macro;
+
+statement ok
+DROP VIEW stored.schema_path;
+
+statement ok
+DROP MACRO stored.calls_itself;
+
+statement ok
+EXPORT DATABASE stored TO '{TEST_DIR}/export_stored_macro_lambdas' (FORMAT CSV);
+
+statement ok
+DETACH stored;
+
+statement ok
+ATTACH ':memory:' AS stored;
+
+statement ok
+USE stored;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_stored_macro_lambdas';
+
+query IIIIIIIIIIIII
+SELECT * FROM lambdas;
+----
+[2, 3]	3	[2, 3, 1, 2]	[2, 3]	2	[2, 3]	[0, 1, 2]	[2, 3]	[4]	[2, 3]	[[2, 3]]	[2, 3]	[2, 3]
+
+query IIIIII
+SELECT * FROM names;
+----
+[4, 5]	2	[2, 3]	[3, 4]	[4, 5]	[1, 2, 6]
+
+query IIIIIIIII
+SELECT * FROM json_arrows, other_schema.json_arrow;
+----
+a	[7,8]b	[7,8]c	[7,8]d	[7,8]e	[7,8]fg	h[7,8]	[7,8]i	lm[7,8]
+
+query IIIII
+SELECT * FROM local_macro, local_macro_table, argument_with_local_macro, table_with_local_macro, pass_to_local_macro;
+----
+[7,8]a	[7,8]b	[7,8]c	[7,8]d	[7,8]e
+
+# the arrow that no macro uses is not a lambda
+query I
+SELECT contains(sql, 'ignores(''a'', (j -> ''k''))') FROM duckdb_views() WHERE view_name = 'json_arrows';
+----
+true

@@ -10,10 +10,13 @@
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
 #include "duckdb/common/operator/double_cast_operator.hpp"
 #include "duckdb/common/operator/integer_cast_operator.hpp"
+#include "duckdb/common/operator/string_cast.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_casting.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_file_scanner.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_value_parser.hpp"
@@ -67,6 +70,68 @@ static idx_t FinalTerminatorSize(const char *value_ptr, const idx_t size, const 
 //! The size of a quoted value the end of the file left open, without the record terminator that ended the file
 static idx_t OpenQuotedValueSize(const char *value_ptr, const idx_t size, const CSVStateMachine &state_machine) {
 	return size - FinalTerminatorSize(value_ptr, size, state_machine);
+}
+
+//! Whether a cast from text would read the values of this format in another way or not at all
+static bool NeedsFormat(const StrpTimeFormat &format) {
+	auto specifier = StringUtil::Replace(format.format_specifier, "/", "-");
+	specifier = StringUtil::Replace(specifier, "T", " ");
+	if (specifier == "%Y-%m-%d" || specifier == "%Y-%m-%d %H:%M:%S" || specifier == "%Y-%m-%d %H:%M:%S.%f") {
+		return false;
+	}
+	// a timestamp would lose a time zone or nanoseconds of the text
+	specifier = StringUtil::Upper(specifier);
+	return !StringUtil::Contains(specifier, "Z") && !StringUtil::Contains(specifier, "%N");
+}
+
+//! Returns DATE or TIMESTAMP when the values of a column that is cast have the format of this type, otherwise INVALID
+static LogicalTypeId GetFormatType(const LogicalType &type, const LogicalType &type_in_file,
+                                   const CSVReaderOptions &options, bool icu_loaded) {
+	const bool is_time =
+	    type.id() == LogicalTypeId::TIME || type.id() == LogicalTypeId::TIME_NS || type.id() == LogicalTypeId::TIME_TZ;
+	if (!type.IsTemporal() || type.id() == type_in_file.id() || (is_time && type_in_file.id() == LogicalTypeId::DATE)) {
+		return LogicalTypeId::INVALID;
+	}
+	auto &formats = options.dialect_options.date_format;
+	const auto in_file = formats.find(type_in_file.id());
+	const bool has_own_format = in_file != formats.end() && !in_file->second.GetValue().Empty();
+	// timestamps with a time zone share the format of the timestamps
+	const auto in_scan = formats.find(type.id() == LogicalTypeId::TIMESTAMP_TZ ? LogicalTypeId::TIMESTAMP : type.id());
+	if (!StringValueScanner::CanDirectlyCast(type, icu_loaded) || in_scan == formats.end() ||
+	    in_scan->second.GetValue().Empty()) {
+		// the text is cast without a format
+		return has_own_format && NeedsFormat(in_file->second.GetValue()) ? in_file->first : LogicalTypeId::INVALID;
+	}
+	// a format that the user gives for the type of the scan is for all values
+	const bool given_in_file = in_file != formats.end() && in_file->second.IsSetByUser();
+	if (in_scan->second.IsSetByUser() && !given_in_file) {
+		return LogicalTypeId::INVALID;
+	}
+	return has_own_format ? in_file->first : in_scan->first;
+}
+
+//! Whether a value starts with a year of four digits, which can be negative
+static bool StartsWithYear(const string_t &value) {
+	const auto value_ptr = value.GetData();
+	const auto size = value.GetSize();
+	idx_t begin = 0;
+	while (begin < size && (StringUtil::CharacterIsSpace(value_ptr[begin]) || value_ptr[begin] == '-')) {
+		begin++;
+	}
+	idx_t digits = 0;
+	while (digits < 4 && begin + digits < size && StringUtil::CharacterIsDigit(value_ptr[begin + digits])) {
+		digits++;
+	}
+	return digits == 4;
+}
+
+//! Reads a timestamp without a format, only the session knows the time zone that an offset has to be converted to
+static bool TryReadTimestamp(const string_t &value, timestamp_t &result) {
+	bool has_offset = false;
+	string_t time_zone(nullptr, 0);
+	return Timestamp::TryConvertTimestampTZ(value.GetData(), value.GetSize(), result, false, has_offset, time_zone) ==
+	           TimestampCastResult::SUCCESS &&
+	       !has_offset && time_zone.Empty();
 }
 
 StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_machine,
@@ -128,11 +193,16 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 			if (type.IsJSONType()) {
 				type = LogicalType::VARCHAR;
 			}
-			if (StringValueScanner::CanDirectlyCast(type, icu_loaded)) {
+			const auto &type_in_file = csv_file_scan->GetTypes()[csv_file_scan->projection_ids[i].first];
+			const auto format_type = GetFormatType(type, type_in_file, state_machine.options, icu_loaded);
+			const bool has_format = format_type != LogicalTypeId::INVALID;
+			if (!has_format && StringValueScanner::CanDirectlyCast(type, icu_loaded)) {
 				parse_types[i] = ParseTypeInfo(type, true);
 				logical_types.emplace_back(type);
 			} else {
-				parse_types[i] = ParseTypeInfo(varchar_type, type.id() == LogicalTypeId::VARCHAR || type.IsNested());
+				parse_types[i] =
+				    ParseTypeInfo(varchar_type, has_format || type.id() == LogicalTypeId::VARCHAR || type.IsNested());
+				parse_types[i].format_type = format_type;
 				logical_types.emplace_back(LogicalType::VARCHAR);
 			}
 		}
@@ -1283,6 +1353,46 @@ void StringValueScanner::ResumeParse() {
 	}
 }
 
+unique_ptr<Vector> StringValueResult::GetTextForCast(idx_t column) {
+	const auto format_type = parse_types[column].format_type;
+	if (format_type == LogicalTypeId::INVALID) {
+		return nullptr;
+	}
+	const auto &type_in_file = csv_file_scan->GetTypes()[csv_file_scan->projection_ids[column].first];
+	const auto type_id = csv_file_scan->file_types[column].id();
+	const bool has_time_zone = type_id == LogicalTypeId::TIMESTAMP_TZ || type_id == LogicalTypeId::TIMESTAMP_TZ_NS ||
+	                           type_id == LogicalTypeId::TIME_TZ;
+	const bool has_nanoseconds = type_id == LogicalTypeId::TIMESTAMP_NS || type_id == LogicalTypeId::TIME_NS;
+	const bool casts_text = has_time_zone || !type_in_file.IsTemporal();
+
+	auto text = make_uniq<Vector>(LogicalType::VARCHAR, parse_chunk.size());
+	auto writer = FlatVector::Writer<string_t>(*text, parse_chunk.size());
+	for (auto entry : parse_chunk.data[column].Values<string_t>()) {
+		if (!entry.IsValid()) {
+			writer.WriteNull();
+			continue;
+		}
+		const auto value = entry.GetValue();
+		date_t date;
+		timestamp_t timestamp;
+		const bool fits = format_type == LogicalTypeId::DATE
+		                      ? date_format.TryParseDate(value.GetData(), value.GetSize(), date) &&
+		                            TryCast::Operation(date, timestamp)
+		                      : timestamp_format.TryParseTimestamp(value.GetData(), value.GetSize(), timestamp);
+		if (fits) {
+			writer.WriteStringRef(StringCast::Operation(timestamp, writer.GetHeap()));
+		} else if (!StartsWithYear(value) || (!casts_text && !TryReadTimestamp(value, timestamp))) {
+			// the cast of an empty text fails
+			writer.WriteEmptyString(0);
+		} else if (casts_text || has_nanoseconds) {
+			writer.WriteStringRef(value);
+		} else {
+			writer.WriteStringRef(StringCast::Operation(timestamp, writer.GetHeap()));
+		}
+	}
+	return text;
+}
+
 void StringValueScanner::Flush(DataChunk &insert_chunk) {
 	bool continue_processing;
 	do {
@@ -1330,8 +1440,9 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 			} else {
 				string error_message;
 				idx_t line_error = 0;
-				if (VectorOperations::TryCast(buffer_manager->context, parse_vector, result_vector, parse_chunk.size(),
-				                              &error_message, false, true)) {
+				auto text = result.GetTextForCast(i);
+				if (VectorOperations::TryCast(buffer_manager->context, text ? *text : parse_vector, result_vector,
+				                              parse_chunk.size(), &error_message, false, true)) {
 					continue;
 				}
 				// An error happened, to propagate it we need to figure out the exact line where the casting failed.

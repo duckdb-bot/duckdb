@@ -1,0 +1,390 @@
+# name: test/sql/copy/csv/test_date_format_casts.test
+# description: The CSV reader reads dates and timestamps that are cast with the format of their own column
+# group: [csv]
+
+# without the optimizer the reader does not get the casts
+statement ok
+SET debug_disable_optimizer = false
+
+statement ok
+COPY (SELECT * FROM (VALUES ('31/01/2024', '31/01/2024 10:00:00'), ('28/02/2023', '28/02/2023 23:59:59')) t(d, ts)) TO '{TEST_DIR}/day_first.csv'
+
+query II
+SELECT DateFormat, TimestampFormat FROM sniff_csv('{TEST_DIR}/day_first.csv')
+----
+%d/%m/%Y	%d/%m/%Y %H:%M:%S
+
+# the reader finds a format with a year of two digits
+statement ok
+COPY (SELECT * FROM (VALUES ('31/12/20', '31/12/20 10:00:00'), ('01/02/03', '01/02/03 23:59:59')) t(d, ts)) TO '{TEST_DIR}/two_digits.csv'
+
+query II
+SELECT DateFormat, TimestampFormat FROM sniff_csv('{TEST_DIR}/two_digits.csv')
+----
+%y/%m/%d	%y/%m/%d %H:%M:%S
+
+foreach file day_first two_digits
+
+statement ok
+CREATE OR REPLACE TABLE staged AS SELECT * FROM '{TEST_DIR}/{file}.csv'
+
+foreach type DATE TIMESTAMP TIMESTAMPTZ TIMESTAMP_S TIMESTAMP_MS TIMESTAMP_NS
+
+foreach column d ts
+
+query I
+SELECT count(*) FROM ((SELECT {column}::{type} FROM staged) EXCEPT ALL (SELECT {column}::{type} FROM '{TEST_DIR}/{file}.csv'))
+----
+0
+
+endloop
+
+endloop
+
+endloop
+
+foreach type TIME TIME_NS
+
+statement ok
+CREATE OR REPLACE TABLE times(t {type})
+
+statement ok
+INSERT INTO times SELECT ts FROM '{TEST_DIR}/day_first.csv'
+
+query I
+FROM times
+----
+10:00:00
+23:59:59
+
+# a date has no time
+statement error
+INSERT INTO times SELECT d FROM '{TEST_DIR}/day_first.csv'
+----
+Could not convert string "31/01/2024" to 'TIME
+
+endloop
+
+# a file without timestamps has no format for them
+statement ok
+COPY (SELECT d FROM read_csv('{TEST_DIR}/two_digits.csv', all_varchar = true)) TO '{TEST_DIR}/dates.csv'
+
+statement ok
+CREATE TABLE timestamps(d TIMESTAMP)
+
+statement ok
+INSERT INTO timestamps FROM '{TEST_DIR}/dates.csv'
+
+query I
+FROM timestamps
+----
+2031-12-20 00:00:00
+2001-02-03 00:00:00
+
+# text keeps the characters of the file
+statement ok
+CREATE TABLE texts(d VARCHAR)
+
+statement ok
+INSERT INTO texts SELECT d FROM '{TEST_DIR}/day_first.csv'
+
+query I
+FROM texts
+----
+31/01/2024
+28/02/2023
+
+# the user can give the formats
+query I
+SELECT d::TIMESTAMP FROM read_csv('{TEST_DIR}/day_first.csv', dateformat = '%d/%m/%Y', timestampformat = '%d/%m/%Y %H:%M:%S')
+----
+2024-01-31 00:00:00
+2023-02-28 00:00:00
+
+statement error
+INSERT INTO timestamps SELECT d FROM read_csv('{TEST_DIR}/day_first.csv', timestampformat = '%d/%m/%Y %H:%M:%S')
+----
+Could not convert string "31/01/2024" to 'TIMESTAMP'
+
+# a date has no time, also when its format has one
+query I
+SELECT ts::TIMESTAMP FROM read_csv('{TEST_DIR}/day_first.csv', types = {'ts': 'DATE'}, dateformat = '%d/%m/%Y %H:%M:%S')
+----
+2024-01-31 00:00:00
+2023-02-28 00:00:00
+
+statement ok
+COPY (SELECT * FROM (VALUES ('2020-05-01', '2020-05-01 10:00:00'), ('2020-06-02', '2020-06-02 11:00:00')) t(d, ts)) TO '{TEST_DIR}/day_second.csv'
+
+query I
+SELECT d::TIMESTAMP FROM read_csv('{TEST_DIR}/day_second.csv', dateformat = '%Y-%d-%m')
+----
+2020-01-05 00:00:00
+2020-02-06 00:00:00
+
+# nanoseconds are not lost, with and without the format of the values
+statement ok
+COPY (SELECT '2020-01-05 10:00:00.123456789' AS ts) TO '{TEST_DIR}/nanoseconds.csv'
+
+foreach type TIMESTAMP_NS TIME_NS
+
+statement ok
+CREATE OR REPLACE TABLE nanoseconds(ts {type})
+
+statement ok
+INSERT INTO nanoseconds FROM read_csv('{TEST_DIR}/nanoseconds.csv', header = true, timestampformat = '%Y-%m-%d %H:%M:%S.%n')
+
+statement ok
+INSERT INTO nanoseconds FROM read_csv('{TEST_DIR}/nanoseconds.csv', header = true, types = {'ts': 'TIMESTAMP'}, timestampformat = '%d/%m/%Y')
+
+query I
+SELECT right(ts::VARCHAR, 18) FROM nanoseconds
+----
+10:00:00.123456789
+10:00:00.123456789
+
+endloop
+
+# a column without a format of its own does not get the format of another column
+statement ok
+COPY (SELECT * FROM (VALUES ('31/12/2020', '2020-01-05'), ('30/12/2020', '2020-01-06')) t(d, v)) TO '{TEST_DIR}/iso.csv'
+
+query III
+SELECT Columns[1].type, Columns[2].type, DateFormat FROM sniff_csv('{TEST_DIR}/iso.csv')
+----
+DATE	TIMESTAMP	%d/%m/%Y
+
+query I
+SELECT v::DATE FROM '{TEST_DIR}/iso.csv'
+----
+2020-01-05
+2020-01-06
+
+foreach ignore_errors true false
+
+statement ok
+CREATE OR REPLACE TABLE dates(d DATE, v DATE)
+
+statement ok
+INSERT INTO dates FROM read_csv('{TEST_DIR}/iso.csv', ignore_errors = {ignore_errors})
+
+query II
+FROM dates
+----
+2020-12-31	2020-01-05
+2020-12-30	2020-01-06
+
+endloop
+
+# a format that the user gives is for all dates
+statement error
+INSERT INTO dates FROM read_csv('{TEST_DIR}/iso.csv', dateformat = '%d/%m/%Y')
+----
+Could not convert string "2020-01-05" to 'DATE'
+
+# a column of text can have dates in the format of the other column, and dates that start with the year
+statement ok
+COPY (SELECT * FROM (VALUES ('31/12/99', '24/04/29'), ('30/12/99', 'none'), ('29/12/99', ' 2020-01-07 24:00:00'), ('28/12/99', '99/12/05'), ('27/12/99', '-0044-03-15')) t(d, v)) TO '{TEST_DIR}/text.csv'
+
+query III
+SELECT Columns[1].type, Columns[2].type, DateFormat FROM sniff_csv('{TEST_DIR}/text.csv')
+----
+DATE	VARCHAR	%d/%m/%y
+
+query I
+SELECT v::DATE FROM read_csv('{TEST_DIR}/text.csv', ignore_errors = true)
+----
+2029-04-24
+2020-01-07
+0045-03-15 (BC)
+
+# the same for timestamps
+statement ok
+COPY (SELECT * FROM (VALUES ('31/12/2020 10:00:00', '2020-01-05', '2020-01-05 10:00:00+02'), ('30/12/2020 11:00:00', 'infinity', 'none')) t(ts, v, z)) TO '{TEST_DIR}/timestamps.csv'
+
+query IIII
+SELECT Columns[1].type, Columns[2].type, Columns[3].type, TimestampFormat FROM sniff_csv('{TEST_DIR}/timestamps.csv')
+----
+TIMESTAMP	DATE	VARCHAR	%d/%m/%Y %H:%M:%S
+
+query I
+SELECT v::TIMESTAMP FROM '{TEST_DIR}/timestamps.csv'
+----
+2020-01-05 00:00:00
+infinity
+
+statement ok
+CREATE OR REPLACE TABLE timestamps(ts TIMESTAMP, v TIMESTAMP, z TIMESTAMPTZ)
+
+statement ok
+INSERT INTO timestamps FROM read_csv('{TEST_DIR}/timestamps.csv', ignore_errors = true)
+
+query III
+FROM timestamps
+----
+2020-12-31 10:00:00	2020-01-05 00:00:00	2020-01-05 08:00:00+00
+
+# a time behind the values that the reader looked at is read as in a file without another format
+foreach separator - /
+
+statement ok
+COPY (SELECT '31/12/2020 10:00:00' AS ts, replace('2020-01-05', '-', '{separator}') || CASE WHEN i < 2900 THEN '' WHEN i < 2950 THEN ' 11:00:00' ELSE ' 24:00:00' END AS v FROM range(3000) t(i)) TO '{TEST_DIR}/late_times.csv'
+
+statement ok
+COPY (SELECT v FROM read_csv('{TEST_DIR}/late_times.csv', all_varchar = true)) TO '{TEST_DIR}/only_late_times.csv'
+
+foreach file late_times only_late_times
+
+query I
+SELECT type FROM (SELECT unnest(Columns, recursive := true) FROM sniff_csv('{TEST_DIR}/{file}.csv', sample_size = 1)) WHERE name = 'v'
+----
+DATE
+
+statement ok
+CREATE OR REPLACE TABLE timestamps(v TIMESTAMP)
+
+statement ok
+INSERT INTO timestamps SELECT v FROM read_csv('{TEST_DIR}/{file}.csv', sample_size = 1)
+
+query II
+SELECT v, count(*) FROM timestamps GROUP BY v ORDER BY v
+----
+2020-01-05 00:00:00	2900
+2020-01-05 11:00:00	50
+2020-01-06 00:00:00	50
+
+endloop
+
+endloop
+
+# a column can have its own format in some lines and start with the year in others
+statement ok
+COPY (SELECT CASE WHEN i < 2900 THEN '31/12/2020' WHEN i < 2950 THEN '2020-01-05' WHEN i < 3000 THEN '2020-01-05 11:00:00' ELSE '99/12/05' END AS d FROM range(3010) t(i)) TO '{TEST_DIR}/mixed.csv'
+
+query II
+SELECT Columns[1].type, DateFormat FROM sniff_csv('{TEST_DIR}/mixed.csv', sample_size = 1)
+----
+DATE	%d/%m/%Y
+
+statement ok
+CREATE TABLE mixed(d TIMESTAMP)
+
+statement ok
+INSERT INTO mixed FROM read_csv('{TEST_DIR}/mixed.csv', sample_size = 1, ignore_errors = true)
+
+query II
+SELECT d, count(*) FROM mixed GROUP BY d ORDER BY d
+----
+2020-01-05 00:00:00	50
+2020-01-05 11:00:00	50
+2020-12-31 00:00:00	2900
+
+# without a cast all values need the format
+statement error
+FROM read_csv('{TEST_DIR}/mixed.csv', sample_size = 1)
+----
+Could not convert string "2020-01-05" to 'DATE'
+
+# a column that is given its type does not need to have the format of another column
+statement ok
+COPY (SELECT * FROM (VALUES ('31/12/2020 10:00:00', '2020-01-05'), ('30/12/2020 11:00:00', '2020-01-06 12:00:00')) t(ts, v)) TO '{TEST_DIR}/given.csv'
+
+statement ok
+CREATE TABLE given(ts TIMESTAMP, v TIMESTAMP_NS)
+
+statement ok
+INSERT INTO given FROM read_csv('{TEST_DIR}/given.csv', types = {'v': 'TIMESTAMP'})
+
+query II
+FROM given
+----
+2020-12-31 10:00:00	2020-01-05 00:00:00
+2020-12-30 11:00:00	2020-01-06 12:00:00
+
+# a timestamp can end the day, and an offset needs the time zone of the session
+statement ok
+COPY (SELECT * FROM (VALUES ('31/12/2020', '2020-01-05 24:00:00', '2020-01-05 00:30:00+02'), ('30/12/2020', '2020-01-06 23:59:59.9999999', '2020-01-06 00:30:00+02')) t(d, v, z)) TO '{TEST_DIR}/end_of_day.csv'
+
+query II
+SELECT Columns[2].type, Columns[3].type FROM sniff_csv('{TEST_DIR}/end_of_day.csv')
+----
+TIMESTAMP	TIMESTAMP WITH TIME ZONE
+
+query I
+SELECT v::DATE FROM '{TEST_DIR}/end_of_day.csv'
+----
+2020-01-06
+2020-01-07
+
+statement error
+INSERT INTO dates SELECT v, z FROM '{TEST_DIR}/end_of_day.csv'
+----
+Could not convert string "2020-01-05 00:30:00+02" to 'DATE'
+
+# a column with a time zone does not share the format, unless it is given this type
+statement ok
+COPY (SELECT * FROM (VALUES ('31/12/2020 10:00:00', '2020-01-05 10:00:00', '29/12/2020 10:00:00'), ('30/12/2020 11:00:00', '2020-01-06 11:00:00', '28/12/2020 11:00:00')) t(ts, z, given)) TO '{TEST_DIR}/zones.csv'
+
+query I
+SELECT Columns[2].type FROM sniff_csv('{TEST_DIR}/zones.csv')
+----
+TIMESTAMP WITH TIME ZONE
+
+statement ok
+CREATE OR REPLACE TABLE timestamps(ts TIMESTAMP, z TIMESTAMP, given TIMESTAMPTZ)
+
+statement ok
+INSERT INTO timestamps FROM read_csv('{TEST_DIR}/zones.csv', types = {'given': 'TIMESTAMPTZ'})
+
+query III
+FROM timestamps
+----
+2020-12-31 10:00:00	2020-01-05 10:00:00	2020-12-29 10:00:00+00
+2020-12-30 11:00:00	2020-01-06 11:00:00	2020-12-28 11:00:00+00
+
+query I
+SELECT given::TIMESTAMP FROM read_csv('{TEST_DIR}/zones.csv', types = {'given': 'TIMESTAMPTZ'})
+----
+2020-12-29 10:00:00
+2020-12-28 11:00:00
+
+# every file of a list has the types of the first file
+statement ok
+COPY (SELECT * FROM (VALUES ('31/12/20', 1), ('01/02/03', 2)) t(d, part)) TO '{TEST_DIR}/parts' (PARTITION_BY part)
+
+query I
+SELECT d::TIMESTAMP FROM read_csv('{TEST_DIR}/parts/*/*.csv', auto_detect = false, header = true, columns = {'d': 'DATE'}, dateformat = '%y/%m/%d', maximum_sample_files = 1, hive_partitioning = false) ORDER BY ALL
+----
+2001-02-03 00:00:00
+2031-12-20 00:00:00
+
+# a cast from text does not read dots
+statement ok
+COPY (SELECT ts, ts::DATE AS d FROM '{TEST_DIR}/zones.csv') TO '{TEST_DIR}/dots.csv' (TIMESTAMPFORMAT '%d/%m/%Y %H:%M:%S', DATEFORMAT '%Y.%m.%d')
+
+query I
+SELECT d::TIMESTAMP FROM '{TEST_DIR}/dots.csv'
+----
+2020-12-31 00:00:00
+2020-12-30 00:00:00
+
+# the dates and the timestamps have a format of their own
+statement ok
+COPY (SELECT * FROM (VALUES ('31/12/99', '31/12/2020 10:00:00'), ('24/04/29', '30/12/2020 11:00:00')) t(d, ts)) TO '{TEST_DIR}/two_formats.csv'
+
+query II
+SELECT DateFormat, TimestampFormat FROM sniff_csv('{TEST_DIR}/two_formats.csv')
+----
+%d/%m/%y	%d/%m/%Y %H:%M:%S
+
+statement ok
+CREATE TABLE two_formats(d TIMESTAMP, ts TIMESTAMP)
+
+statement ok
+INSERT INTO two_formats FROM '{TEST_DIR}/two_formats.csv'
+
+query II
+FROM two_formats
+----
+1999-12-31 00:00:00	2020-12-31 10:00:00
+2029-04-24 00:00:00	2020-12-30 11:00:00

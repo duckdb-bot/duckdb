@@ -133,8 +133,8 @@ void ExpressionBinder::CombineErrors(ErrorData &current, ErrorData new_error) {
 
 	// override the error with the new one
 	// FIXME: the outermost scope searched always wins here, which can bury a more specific error from
-	// the scope the reference was actually written in - e.g. HAVING's "must appear in the GROUP BY
-	// clause" is replaced by an enclosing scope's "table not found". Preserving the innermost error
+	// the scope the reference was actually written in - e.g. a table's "does not have a column named"
+	// is replaced by an enclosing scope's "table not found". Preserving the innermost error
 	// unless the outer one is strictly more specific would read better, but it changes many existing
 	// error messages, so it is left as is here.
 	current = std::move(new_error);

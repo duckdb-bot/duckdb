@@ -117,7 +117,7 @@ BindResult ExpressionBinder::BindExpression(const ColumnRefExpression &col_ref_p
 		// which does not bind.
 		// An enclosing scope may still read it as a column, as in `z.z` where this scope has a column `z` and `z` is
 		// also a table alias further out.
-		return BindInEnclosingScope(col_ref_p, depth, std::move(result.error));
+		return BindInEnclosingScope(col_ref_p, depth, std::move(result.error), true);
 	}
 
 	// the above QualifyColumnName returned an individual column reference

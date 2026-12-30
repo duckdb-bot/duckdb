@@ -147,7 +147,7 @@ BindResult ExpressionBinder::DispatchToScope(idx_t scope, const ParsedExpression
 }
 
 BindResult ExpressionBinder::BindInEnclosingScope(const ColumnRefExpression &col_ref, idx_t depth,
-                                                  ErrorData local_error) {
+                                                  ErrorData local_error, bool is_refused) {
 	auto bind_error = std::move(local_error);
 	// the index of a scope is a depth, so a scope pushed or popped while the search is running would
 	// shift every index underneath it
@@ -157,8 +157,10 @@ BindResult ExpressionBinder::BindInEnclosingScope(const ColumnRefExpression &col
 		D_ASSERT(ScopeCount() == initial_scope_count);
 		auto resolution = ResolveColumn(col_ref, scope);
 		if (!resolution.found) {
-			// no scope reaches the name: report it against every scope that was searched
-			CombineErrors(bind_error, std::move(resolution.error));
+			if (!is_refused) {
+				// no scope reaches the name: report it against every scope that was searched
+				CombineErrors(bind_error, std::move(resolution.error));
+			}
 			break;
 		}
 		// bind the qualified form the scope produced, so that it is recognised by that scope, e.g. a reference to one
@@ -171,6 +173,7 @@ BindResult ExpressionBinder::BindInEnclosingScope(const ColumnRefExpression &col
 		// the scope reaches the name but cannot bind it, e.g. a column shadowing a table alias, so the scopes outside
 		// it still get their turn
 		CombineErrors(bind_error, std::move(result.error));
+		is_refused = true;
 		scope = resolution.depth + 1;
 	}
 	bind_error.AddQueryLocation(col_ref);

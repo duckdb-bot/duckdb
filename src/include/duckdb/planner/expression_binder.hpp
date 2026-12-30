@@ -219,7 +219,10 @@ public:
 
 	//! Bind a column that does not resolve in this scope against the innermost enclosing scope that does.
 	//! A scope that resolves the name but cannot bind it is passed over, and the search continues outward.
-	BindResult BindInEnclosingScope(const ColumnRefExpression &col_ref, idx_t depth, ErrorData local_error);
+	//! `is_refused` says that this scope has the name but cannot bind it. The error of a scope that has the name is
+	//! kept when no scope further out has it.
+	BindResult BindInEnclosingScope(const ColumnRefExpression &col_ref, idx_t depth, ErrorData local_error,
+	                                bool is_refused = false);
 
 	//! Bind an aggregate owned by an enclosing scope, starting at the given scope. Ownership follows from
 	//! column resolutions, which are only a lower bound, so a scope that owns the aggregate but cannot

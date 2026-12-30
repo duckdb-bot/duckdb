@@ -109,14 +109,75 @@ UPDATE c SET v = 2 WHERE 'this text is not' <> 'the constraint'
 <REGEX>:Binder Error: Could not choose a best candidate function.*equally well\s*
 
 statement error
-SELECT 'this text is not', 'the constraint' FROM duckdb_constraints()
+INSERT INTO g2 SELECT 1 WHERE 'this text is not the generated column' <> 'this text is not either'
+----
+<REGEX>:Binder Error: Could not choose a best candidate function.*equally well\s*
+
+# ALTER TABLE binds every stored expression of the table again
+statement ok
+SET VARIABLE number = 1
+
+statement ok
+CREATE TABLE a(v INTEGER DEFAULT abs(getvariable('number')), w INTEGER)
+
+statement ok
+CREATE TABLE a2(v INTEGER, w INTEGER, x INTEGER AS (abs(getvariable('number')) + v))
+
+statement ok
+CREATE TABLE p(v INTEGER PRIMARY KEY, CHECK ((abs(getvariable('number')) + v) > 0))
+
+statement ok
+CREATE TABLE a_table_whose_name_is_not_the_text_of_the_constraint_of_the_other_table(v INTEGER REFERENCES p(v))
+
+statement ok
+ATTACH ':memory:' AS source_db
+
+statement ok
+CREATE TABLE source_db.t(v INTEGER DEFAULT abs(getvariable('number')))
+
+statement ok
+ATTACH ':memory:' AS a_database_whose_name_is_not_the_text_of_the_default_value
+
+statement ok
+SET VARIABLE number = 'abc'
+
+statement error
+ALTER TABLE a RENAME COLUMN w TO this_name_is_not_the_text_of_the_default_value
 ----
 <REGEX>:Binder Error: Could not choose a best candidate function.*equally well\s*
 
 statement error
-INSERT INTO g2 SELECT 1 WHERE 'this text is not the generated column' <> 'this text is not either'
+ALTER TABLE a ALTER COLUMN w SET DEFAULT ('this text is not' <> 'the default value of the other column')
 ----
 <REGEX>:Binder Error: Could not choose a best candidate function.*equally well\s*
+
+statement error
+ALTER TABLE a2 RENAME COLUMN w TO this_name_is_not_the_text_of_the_generated_column
+----
+<REGEX>:Binder Error: Could not choose a best candidate function.*equally well\s*
+
+statement error
+ALTER TABLE c ADD COLUMN this_name_is_not_the_text_of_the_constraint_of_the_table INTEGER
+----
+<REGEX>:Binder Error: Could not choose a best candidate function.*equally well\s*
+
+# the constraint is one of the table that the foreign key refers to
+statement error
+DROP TABLE a_table_whose_name_is_not_the_text_of_the_constraint_of_the_other_table
+----
+<REGEX>:Binder Error: Could not choose a best candidate function.*equally well\s*
+
+statement error
+COPY FROM DATABASE source_db TO a_database_whose_name_is_not_the_text_of_the_default_value
+----
+<REGEX>:Binder Error: Could not choose a best candidate function.*equally well\s*
+
+# the default value is written in this statement
+statement error
+ALTER TABLE d ALTER COLUMN v SET DEFAULT unknown_function()
+----
+LINE 1: ALTER TABLE d ALTER COLUMN v SET DEFAULT unknown_function()
+                                                 ^^^^^^^^^^^^^^^^^^
 
 # the constraint is written in this statement
 statement error
@@ -155,7 +216,7 @@ CREATE UNIQUE INDEX k2_index ON k2((CAST(v AS INTEGER)))
 LINE 1: CREATE UNIQUE INDEX k2_index ON k2((CAST(v AS INTEGER)))
                                             ^^^^^^^^^^^^^^^^^^
 
-# the offsets are stored in the file
+# the definitions are read from the file, which holds the offsets of the key
 statement ok
 ATTACH '{TEST_DIR}/error_location_stored_expression.db' AS stored
 

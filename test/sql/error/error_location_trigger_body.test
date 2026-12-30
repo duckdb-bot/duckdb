@@ -29,12 +29,12 @@ DELETE FROM s WHERE 'this text is not in' <> 'the body of the trigger' AND 'this
 ----
 <REGEX>:Conversion Error[^\n]*\n
 
-# the old rows of an update hold a generated column
+# the old rows of an update hold a generated column, which fails for the old row only
 statement ok
 SET VARIABLE factor = '1'
 
 statement ok
-CREATE TABLE g(a INTEGER, b INTEGER AS (a * CAST(getvariable('factor') AS INTEGER)))
+CREATE TABLE g(a INTEGER, b INTEGER AS (CASE WHEN a = 1 THEN CAST(getvariable('factor') AS INTEGER) ELSE a END))
 
 statement ok
 INSERT INTO g VALUES (1)

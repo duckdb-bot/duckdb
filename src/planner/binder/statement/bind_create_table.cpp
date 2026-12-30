@@ -105,15 +105,8 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const TableCatalogEn
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_ptr<Constraint>> &constraints,
                                                             const Identifier &table_name, const ColumnList &columns) {
 	auto bound_constraints = vector<unique_ptr<BoundConstraint>>::WithCapacity(constraints.size());
-	try {
-		for (const auto &constr : constraints) {
-			bound_constraints.push_back(BindConstraint(*constr, table_name, columns));
-		}
-	} catch (std::exception &ex) {
-		// the offsets are those of the statement that created the table
-		ErrorData error(ex);
-		error.ClearQueryLocation();
-		error.Throw();
+	for (const auto &constr : constraints) {
+		bound_constraints.push_back(BindConstraint(*constr, table_name, columns));
 	}
 	return bound_constraints;
 }
@@ -121,10 +114,7 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_
 vector<unique_ptr<BoundConstraint>> Binder::BindNewConstraints(vector<unique_ptr<Constraint>> &constraints,
                                                                const Identifier &table_name,
                                                                const ColumnList &columns) {
-	auto bound_constraints = vector<unique_ptr<BoundConstraint>>::WithCapacity(constraints.size());
-	for (const auto &constr : constraints) {
-		bound_constraints.push_back(BindConstraint(*constr, table_name, columns));
-	}
+	auto bound_constraints = BindConstraints(constraints, table_name, columns);
 
 	// Handle PK and NOT NULL constraints.
 	bool has_primary_key = false;

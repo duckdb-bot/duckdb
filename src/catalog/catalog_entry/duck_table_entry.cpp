@@ -9,6 +9,7 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -129,11 +130,29 @@ virtual_column_map_t DuckTableEntry::GetVirtualColumns() const {
 	return virtual_columns;
 }
 
+//! Remove the offsets of the statement that wrote the expressions, later statements bind them again
+static void ClearQueryLocations(ColumnList &columns, vector<unique_ptr<Constraint>> &constraints) {
+	for (idx_t i = 0; i < columns.LogicalColumnCount(); i++) {
+		auto &column = columns.GetColumnMutable(LogicalIndex(i));
+		if (column.Generated()) {
+			MacroFunction::SetCallLocation(column.GeneratedExpressionMutable(), QueryLocation());
+		} else if (column.HasDefaultValue()) {
+			MacroFunction::SetCallLocation(column.DefaultValueMutable(), QueryLocation());
+		}
+	}
+	for (auto &constraint : constraints) {
+		if (constraint->type == ConstraintType::CHECK) {
+			MacroFunction::SetCallLocation(*constraint->Cast<CheckConstraint>().expression, QueryLocation());
+		}
+	}
+}
+
 DuckTableEntry::DuckTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, BoundCreateTableInfo &info,
                                shared_ptr<DataTable> inherited_storage, shared_ptr<CatalogSet> inherited_triggers)
     : TableCatalogEntry(catalog, schema, info.Base()), columns(std::move(info.Base().columns)),
       storage(std::move(inherited_storage)), triggers(std::move(inherited_triggers)),
       column_dependency_manager(std::move(info.column_dependency_manager)) {
+	ClearQueryLocations(columns, constraints);
 	if (!triggers) {
 		triggers = make_shared_ptr<CatalogSet>(catalog);
 	}

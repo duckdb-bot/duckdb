@@ -33,7 +33,7 @@ DETACH a;
 foreach files 1,2,3 1,3,2 2,1,3 2,3,1 3,1,2 3,2,1
 
 statement ok
-CREATE OR REPLACE VIEW v AS FROM read_duckdb(list_transform([{files}], lambda i: '{TEST_DIR}/read_duckdb_tuple_' || i || '.db'), union_by_name = true);
+CREATE OR REPLACE TEMP VIEW v AS FROM read_duckdb(list_transform([{files}], lambda i: '{TEST_DIR}/read_duckdb_tuple_' || i || '.db'), union_by_name = true);
 
 query TTTT
 SELECT typeof(s), s, l, n.k FROM v ORDER BY id;

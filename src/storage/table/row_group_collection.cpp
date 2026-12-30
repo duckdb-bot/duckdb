@@ -223,9 +223,19 @@ shared_ptr<RowGroupSegmentTree> RowGroupCollection::GetRowGroups() const {
 	return owned_row_groups;
 }
 
-void RowGroupCollection::SetRowGroups(shared_ptr<RowGroupSegmentTree> new_row_groups) {
+shared_ptr<RowGroupSegmentTree> RowGroupCollection::GetRowGroups(idx_t &max_row) const {
+	lock_guard<mutex> guard(row_group_pointer_lock);
+	max_row = owned_row_groups->GetBaseRowId() + next_row_id.load();
+	return owned_row_groups;
+}
+
+void RowGroupCollection::SetRowGroups(shared_ptr<RowGroupSegmentTree> new_row_groups, idx_t new_total_rows,
+                                      idx_t new_next_row_id) {
+	D_ASSERT(new_next_row_id >= new_total_rows);
 	lock_guard<mutex> guard(row_group_pointer_lock);
 	owned_row_groups = std::move(new_row_groups);
+	total_rows = new_total_rows;
+	next_row_id = new_next_row_id;
 }
 
 //===--------------------------------------------------------------------===//
@@ -340,9 +350,8 @@ void RowGroupCollection::Verify() {
 void RowGroupCollection::InitializeScan(Context &context, CollectionScanState &state,
                                         const vector<StorageIndex> &column_ids,
                                         optional_ptr<TableFilterSet> table_filters) {
-	state.row_groups = GetRowGroups();
+	state.row_groups = GetRowGroups(state.max_row);
 	auto row_group = state.GetRootSegment();
-	state.max_row = state.row_groups->GetBaseRowId() + next_row_id.load();
 	state.Initialize(context, GetTypes());
 	while (row_group && !row_group->GetNode().InitializeScan(state, *row_group)) {
 		row_group = state.GetNextRowGroup(*row_group);
@@ -367,10 +376,9 @@ bool RowGroupCollection::InitializeScanInRowGroup(ClientContext &context, Collec
 
 void RowGroupCollection::InitializeParallelScan(ParallelCollectionScanState &state) {
 	state.collection = this;
-	state.row_groups = GetRowGroups();
+	state.row_groups = GetRowGroups(state.max_row);
 	state.AssignRowGroup(state.GetRootSegment(*state.row_groups));
 	state.vector_index = 0;
-	state.max_row = state.row_groups->GetBaseRowId() + next_row_id.load();
 	state.batch_index = 0;
 	state.skipped_rows = 0;
 	state.claim_index.store(0, std::memory_order_relaxed);
@@ -995,10 +1003,7 @@ void RowGroupCollection::RevertAppendInternal(idx_t new_end_idx) {
 		// the reverted append created a row group, so the row group that is last again might not take appends
 		SetRowGroupAppendMode(RowGroupAppendMode::SUGGEST_NEW);
 	}
-	SetRowGroups(std::move(reverted_row_groups));
-	total_rows = new_total_rows;
-	next_row_id = new_end_idx - row_groups->GetBaseRowId();
-	D_ASSERT(next_row_id.load() >= total_rows.load());
+	SetRowGroups(std::move(reverted_row_groups), new_total_rows, new_end_idx - row_groups->GetBaseRowId());
 }
 
 void RowGroupCollection::RevertFailedAppend(TableAppendState &state) {
@@ -2355,10 +2360,7 @@ void RowGroupCollection::InstallCheckpoint(CollectionCheckpointResult result, Ta
 			}
 		}
 	}
-	total_rows = result.total_rows;
-	next_row_id = result.next_row_id;
-	D_ASSERT(next_row_id.load() >= total_rows.load());
-	SetRowGroups(std::move(new_row_groups));
+	SetRowGroups(std::move(new_row_groups), result.total_rows, result.next_row_id);
 	Verify();
 }
 

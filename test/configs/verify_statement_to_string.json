@@ -51,6 +51,7 @@
     {
       "reason": "Error carets point into the printed statement, which starts at another position than the typed one",
       "paths": [
+        "test/sql/error/error_location_execute.test",
         "test/sql/error/error_location_generated_statements.test",
         "test/sql/error/error_location_multiple_statements.test"
       ]

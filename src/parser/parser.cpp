@@ -8,8 +8,10 @@
 #include "duckdb/parser/token_iterator.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
+#include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/parser/statement/extension_statement.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
+#include "duckdb/parser/statement/prepare_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/peg/matcher.hpp"
 #include "duckdb/parser/peg/parser_packrat.hpp"
@@ -175,6 +177,17 @@ void Parser::ParseQuery(const string &query_p) {
 	}
 }
 
+//! The EXECUTE that runs a prepared statement has a text of its own, so the statement keeps the text of the PREPARE
+static void SetPreparedQuerySource(SQLStatement &statement, const string &query, const QuerySource &query_source) {
+	if (statement.type == StatementType::EXPLAIN_STATEMENT) {
+		SetPreparedQuerySource(*statement.Cast<ExplainStatement>().stmt, query, query_source);
+	} else if (statement.type == StatementType::PREPARE_STATEMENT) {
+		auto &prepared = *statement.Cast<PrepareStatement>().statement;
+		prepared.query_source = query_source;
+		prepared.query_source.text = query;
+	}
+}
+
 void Parser::SetStatementQuery(SQLStatement &statement, string query, const QuerySource &query_source) {
 	statement.query = std::move(query);
 	statement.query_source = query_source;
@@ -187,10 +200,13 @@ void Parser::SetStatementQuery(SQLStatement &statement, string query, const Quer
 		for (auto &part : statement.Cast<MultiStatement>().statements) {
 			part->query_source = query_source;
 			part->query_source.text = statement.query;
+			SetPreparedQuerySource(*part, statement.query, query_source);
 		}
 	} else if (statement.type == StatementType::EXTENSION_STATEMENT) {
 		// a parser extension gets its tokens without offsets, its locations count from the start of its own text
 		statement.query_source.offset = 0;
+	} else {
+		SetPreparedQuerySource(statement, statement.query, query_source);
 	}
 }
 

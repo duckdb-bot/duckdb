@@ -327,6 +327,8 @@ public:
 	//! Process an error for display to the user
 	DUCKDB_API void ProcessError(ErrorData &error, const string &query,
 	                             const QuerySource &query_source = QuerySource()) const;
+	//! Mark later errors of the statement that is being planned in another text than its own
+	void SetActiveQuerySource(const QuerySource &query_source);
 	//! Invalidates the active transaction (or for fatal errors the database) when the current invalidation policy says
 	//! this error type should
 	DUCKDB_API void ApplyInvalidationPolicy(const ErrorData &error);

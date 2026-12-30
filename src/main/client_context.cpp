@@ -263,6 +263,13 @@ void ClientContext::ProcessError(ErrorData &error, const string &query, const Qu
 	}
 }
 
+void ClientContext::SetActiveQuerySource(const QuerySource &query_source) {
+	// a planned statement keeps its source when another one is bound beside its open result
+	if (active_query && !active_query->prepared) {
+		active_query->query_source = query_source;
+	}
+}
+
 void ClientContext::ProcessActiveQueryError(ErrorData &error) const {
 	D_ASSERT(active_query);
 	ProcessError(error, active_query->query, active_query->query_source);
@@ -505,6 +512,7 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatement(ClientC
 			return AcceptPlannedStatement(planned);
 		}
 		// an extension wants to do a rebind - do it once
+		SetActiveQuerySource(statement->query_source);
 	}
 
 	auto planned = CreatePreparedStatementInternal(lock, std::move(statement), parameters);

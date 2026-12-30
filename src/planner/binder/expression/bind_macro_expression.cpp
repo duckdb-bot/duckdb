@@ -114,8 +114,7 @@ namespace {
 //! Keeps the arguments of macro parameters in a recursive CTE instead of replacing the parameters
 struct KeptMacroArguments : public DummyBinding {
 	KeptMacroArguments(DummyBinding &macro_binding, RecursiveCTENode &cte)
-	    : DummyBinding(macro_binding.GetColumnTypes(), macro_binding.GetColumnNames(), string()),
-	      macro_binding(macro_binding), cte(cte) {
+	    : DummyBinding(macro_binding), macro_binding(macro_binding), cte(cte) {
 	}
 
 	unique_ptr<ParsedExpression> ParamToArg(const ColumnRefExpression &col_ref) override {

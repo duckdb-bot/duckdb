@@ -135,6 +135,11 @@ static vector<unique_ptr<Expression>> CreateCastExpressions(const WriteCSVData &
 		bool is_timestamp = type.id() == LogicalTypeId::TIMESTAMP || type.id() == LogicalTypeId::TIMESTAMP_TZ;
 		unique_ptr<Expression> expr;
 		if ((has_dateformat && type.id() == LogicalTypeId::DATE) || (has_timestampformat && is_timestamp)) {
+			if (options.write_timestamps_in_utc && type.id() == LogicalTypeId::TIMESTAMP_TZ) {
+				// strftime formats a TIMESTAMPTZ in the session time zone, but the same value as TIMESTAMP in UTC
+				column = BoundCastExpression::Create(std::move(column), LogicalType::TIMESTAMP,
+				                                     BoundCastInfo(DefaultCasts::ReinterpretCast));
+			}
 			// strftime(<name>, 'format')
 			auto &format =
 			    type.id() == LogicalTypeId::DATE ? formats[LogicalTypeId::DATE] : formats[LogicalTypeId::TIMESTAMP];

@@ -19,3 +19,77 @@ query I
 select * from read_csv('{TEST_DIR}/timestamp-format.csv', all_varchar=true)
 ----
 2024-04-15 08:07:49.561-07
+
+# the Z of the ISO format stands for UTC, the second and the third value have the same local time
+statement ok
+CREATE TABLE written AS SELECT unnest([
+	TIMESTAMPTZ '2024-04-15 08:07:49.561-07',
+	'2024-11-03 01:30:00-07',
+	'2024-11-03 01:30:00-08',
+	'infinity',
+	'-infinity',
+	NULL
+]) AS z;
+
+statement ok
+COPY written TO '{TEST_DIR}/timestamp-iso.csv' (timestampformat 'iso');
+
+query I
+select * from read_csv('{TEST_DIR}/timestamp-iso.csv', all_varchar=true)
+----
+2024-04-15T15:07:49.561000Z
+2024-11-03T08:30:00.000000Z
+2024-11-03T09:30:00.000000Z
+infinity
+-infinity
+NULL
+
+statement ok
+CREATE TABLE copied AS FROM written LIMIT 0;
+
+statement ok
+COPY copied FROM '{TEST_DIR}/timestamp-iso.csv';
+
+query I
+FROM copied
+----
+2024-04-15 08:07:49.561-07
+2024-11-03 01:30:00-07
+2024-11-03 01:30:00-08
+infinity
+-infinity
+NULL
+
+# the same format without the name is in the time zone of the session
+statement ok
+COPY (FROM written LIMIT 1) TO '{TEST_DIR}/timestamp-format.csv' (timestampformat '%Y-%m-%dT%H:%M:%S.%fZ');
+
+query I
+select * from read_csv('{TEST_DIR}/timestamp-format.csv', all_varchar=true)
+----
+2024-04-15T08:07:49.561000Z
+
+# auto keeps the format of the other option, and of two formats only one is used
+foreach first,second iso,auto auto,iso iso,%Y-%m-%dT%H:%M:%S.%f %Y-%m-%dT%H:%M:%S.%f,iso
+
+statement ok
+COPY (FROM written LIMIT 1) TO '{TEST_DIR}/timestamp-iso.csv' (timestampformat '{first}', timestamp_format '{second}');
+
+query I
+select * from read_csv('{TEST_DIR}/timestamp-iso.csv', columns={'z': 'TIMESTAMPTZ'})
+----
+2024-04-15 08:07:49.561-07
+
+endloop
+
+# the ISO format does not use the calendar of the session
+statement ok
+SET Calendar = 'islamic-civil';
+
+statement ok
+COPY (FROM written LIMIT 1) TO '{TEST_DIR}/timestamp-iso.csv' (timestampformat 'iso');
+
+query I
+select * from read_csv('{TEST_DIR}/timestamp-iso.csv', all_varchar=true)
+----
+2024-04-15T15:07:49.561000Z

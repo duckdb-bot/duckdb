@@ -158,6 +158,8 @@ struct CSVReaderOptions {
 
 	//! The date format to use for writing (if any is specified)
 	map<LogicalTypeId, Value> write_date_format = {{LogicalTypeId::DATE, Value()}, {LogicalTypeId::TIMESTAMP, Value()}};
+	//! Whether to write a TIMESTAMPTZ in UTC and not in the session time zone, because the "iso" format ends in Z
+	bool write_timestamps_in_utc = false;
 	//! Whether  a type format is specified
 	map<LogicalTypeId, bool> has_format = {{LogicalTypeId::DATE, false}, {LogicalTypeId::TIMESTAMP, false}};
 	//! If this reader is a multifile reader

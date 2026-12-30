@@ -447,6 +447,9 @@ void CSVReaderOptions::SetWriteOption(Context &context, const Identifier &loptio
 		string format = ParseString(value, loption);
 		if (StringUtil::CIEquals(format, "iso")) {
 			format = "%Y-%m-%dT%H:%M:%S.%fZ";
+			write_timestamps_in_utc = true;
+		} else if (!StringUtil::CIEquals(format, "auto")) {
+			write_timestamps_in_utc = false;
 		}
 		SetDateFormat(LogicalTypeId::TIMESTAMP, format, false);
 		SetDateFormat(LogicalTypeId::TIMESTAMP_TZ, format, false);

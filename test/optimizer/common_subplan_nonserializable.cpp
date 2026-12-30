@@ -4,6 +4,7 @@
 #include "duckdb.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
@@ -191,6 +192,29 @@ TEST_CASE("Catalog-backed scans honor their declared stability", "[optimizer]") 
 		                              make_uniq<ExpressionFilter>(std::move(predicate->expressions[0])));
 	}
 	REQUIRE_FALSE(LogicalSubtreeIsRepeatable(*plan));
+}
+
+// No aggregate of DuckDB itself is volatile
+TEST_CASE("MATCH_RECOGNIZE with a volatile aggregate is neither copied nor shared", "[optimizer][common_subplan]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto volatile_count = CountStarFun::GetFunction();
+	volatile_count.SetName("volatile_count");
+	volatile_count.SetStability(FunctionStability::VOLATILE);
+	ExtensionInfo extension_info {};
+	ExtensionActiveLoad load_info {*db.instance, extension_info, "test_extension", ""};
+	ExtensionLoader loader {load_info};
+	loader.RegisterFunction(volatile_count);
+	REQUIRE_NO_FAIL(con.Query("SET explain_output='optimized_only'"));
+
+	const string matches = "SELECT start FROM range(9) t(i) MATCH_RECOGNIZE (ORDER BY i MEASURES first(A.i) AS start "
+	                       "PATTERN (A+) DEFINE A AS volatile_count() < 3) CROSS JOIN range(2)";
+	const string references = "SELECT * FROM m a JOIN m b USING (start) LIMIT 1";
+	// both references of a CTE read the matches of one evaluation
+	REQUIRE(StringUtil::Contains(GetExplainPlan(con, "WITH m AS (" + matches + ") " + references), "CTE"));
+	// each reference of a view can find other matches
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW m AS " + matches));
+	REQUIRE(!StringUtil::Contains(GetExplainPlan(con, references), "__common_subplan_"));
 }
 
 // SQL cannot register the stability declaration or make an opaque scan return a different value

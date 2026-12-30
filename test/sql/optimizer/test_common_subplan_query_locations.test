@@ -1,0 +1,132 @@
+# name: test/sql/optimizer/test_common_subplan_query_locations.test
+# description: Equal subplans are computed once, wherever their expressions stand in the query
+# group: [optimizer]
+
+statement ok
+CREATE TABLE tbl AS SELECT range AS i, range % 1000 AS g, [range, range + 1] AS l FROM range(10000);
+
+statement ok
+CREATE VIEW v AS SELECT g, sum(list_sum(list_transform(l, lambda x: x + 1))) AS s FROM tbl GROUP BY g;
+
+statement ok
+CREATE VIEW view_with_same_query AS SELECT g, sum(list_sum(list_transform(l, lambda x: x + 1))) AS s FROM tbl GROUP BY g;
+
+statement ok
+CREATE MACRO m(y) AS TABLE SELECT g, sum(list_sum(list_transform(l, lambda x: x + 1))) AS s FROM tbl WHERE g = y GROUP BY g;
+
+statement ok
+CREATE MACRO sum_plus_one(l) AS list_sum(list_transform(l, lambda x: x + 1));
+
+query II
+EXPLAIN SELECT a.s, b.s
+FROM (SELECT g, sum(list_sum(list_transform(l, lambda x: x + 1))) AS s FROM tbl GROUP BY g) a
+JOIN (SELECT g, sum(list_sum(list_transform(l, lambda x: x + 1))) AS s FROM tbl GROUP BY g) b USING (g);
+----
+physical_plan	<REGEX>:.*__common_subplan.*CTE Scan.*CTE Scan.*
+
+query II
+EXPLAIN SELECT a.s, b.s FROM v a JOIN view_with_same_query b USING (g);
+----
+physical_plan	<REGEX>:.*__common_subplan.*CTE Scan.*CTE Scan.*
+
+query II
+EXPLAIN SELECT a.s, b.s FROM m(5) a JOIN m(2 + 3) b USING (g);
+----
+physical_plan	<REGEX>:.*__common_subplan.*CTE Scan.*CTE Scan.*
+
+query II
+SELECT a.s, b.s FROM m(5) a JOIN m(2 + 3) b USING (g);
+----
+90130	90130
+
+# the calls stand in two scopes
+query II
+EXPLAIN SELECT (SELECT max(s) FROM tbl t, m(t.g)), (SELECT min(s) FROM tbl t, m(t.g));
+----
+physical_plan	<REGEX>:.*__common_subplan.*CTE Scan.*CTE Scan.*
+
+query II
+EXPLAIN SELECT a.s, b.s
+FROM (SELECT g, sum(sum_plus_one(l)) AS s FROM tbl GROUP BY g) a
+JOIN (SELECT g, sum(sum_plus_one(l)) AS s FROM tbl GROUP BY g) b USING (g);
+----
+physical_plan	<REGEX>:.*__common_subplan.*CTE Scan.*CTE Scan.*
+
+query II
+EXPLAIN SELECT a.c, b.c
+FROM (SELECT g, sum(c) AS c FROM tbl MATCH_RECOGNIZE (PARTITION BY g ORDER BY i MEASURES count(*) AS c PATTERN (up+) DEFINE up AS i > 5) GROUP BY g) a
+JOIN (SELECT g, sum(c) AS c FROM tbl MATCH_RECOGNIZE (PARTITION BY g ORDER BY i MEASURES count(*) AS c PATTERN (up+) DEFINE up AS i > 5) GROUP BY g) b USING (g);
+----
+physical_plan	<REGEX>:.*__common_subplan.*CTE Scan.*CTE Scan.*
+
+# another constant is another plan
+query II
+EXPLAIN SELECT a.s, b.s
+FROM (SELECT g, sum(list_sum(list_transform(l, lambda x: x + 1))) AS s FROM tbl GROUP BY g) a
+JOIN (SELECT g, sum(list_sum(list_transform(l, lambda x: x + 2))) AS s FROM tbl GROUP BY g) b USING (g);
+----
+physical_plan	<!REGEX>:.*__common_subplan.*
+
+# a volatile lambda or condition is evaluated for each of the subqueries
+query II
+EXPLAIN SELECT a.s, b.s
+FROM (SELECT g, sum(list_sum(list_transform(l, lambda x: x + 1 + random()))) AS s FROM tbl GROUP BY g) a
+JOIN (SELECT g, sum(list_sum(list_transform(l, lambda x: x + 1 + random()))) AS s FROM tbl GROUP BY g) b USING (g);
+----
+physical_plan	<!REGEX>:.*__common_subplan.*
+
+query II
+EXPLAIN SELECT a.c, b.c
+FROM (SELECT g, sum(c) AS c FROM tbl MATCH_RECOGNIZE (PARTITION BY g ORDER BY i MEASURES count(*) AS c PATTERN (up+) DEFINE up AS random() > 0.5) GROUP BY g) a
+JOIN (SELECT g, sum(c) AS c FROM tbl MATCH_RECOGNIZE (PARTITION BY g ORDER BY i MEASURES count(*) AS c PATTERN (up+) DEFINE up AS random() > 0.5) GROUP BY g) b USING (g);
+----
+physical_plan	<!REGEX>:.*__common_subplan.*
+
+statement ok
+CREATE VIEW random_matches AS SELECT * FROM tbl MATCH_RECOGNIZE (PARTITION BY g ORDER BY i MEASURES count(*) AS c PATTERN (up+) DEFINE up AS random() > 0.5);
+
+query II
+EXPLAIN SELECT (SELECT count(*) FROM random_matches), (SELECT count(*) FROM random_matches);
+----
+physical_plan	<!REGEX>:.*__common_subplan.*
+
+# a CTE is evaluated once for all of its references
+query II
+WITH matches AS (
+	SELECT start, c
+	FROM tbl MATCH_RECOGNIZE (ORDER BY i MEASURES first(up.i) AS start, count(*) AS c PATTERN (up+) DEFINE up AS random() > 0.5)
+	CROSS JOIN range(2)
+)
+SELECT count(*) > 0, bool_and(left_count = right_count)
+FROM (SELECT a.c AS left_count, b.c AS right_count FROM matches a JOIN matches b USING (start) LIMIT 5000);
+----
+true	true
+
+# error() is volatile as well, but it does not keep a CTE from being inlined
+query II
+EXPLAIN WITH c AS (SELECT i FROM (SELECT i, first_value(error('argument')) OVER () FROM tbl) CROSS JOIN range(2))
+SELECT a.i FROM c a JOIN c b USING (i) LIMIT 5;
+----
+physical_plan	<!REGEX>:.*CTE.*
+
+# nor does it keep the filters of the references out of the CTE
+query II
+EXPLAIN WITH matches AS (
+	SELECT start, g
+	FROM tbl MATCH_RECOGNIZE (PARTITION BY g ORDER BY i MEASURES first(up.i) AS start PATTERN (up+) DEFINE up AS CASE WHEN g > 5 THEN error('condition') ELSE true END)
+)
+SELECT a.start FROM matches a JOIN matches b USING (start) WHERE a.g = 1 AND b.g = 2;
+----
+physical_plan	<REGEX>:.*Seq Scan.*g >= 1.*g <= 2.*
+
+# a plan that was read back is still volatile
+statement ok
+SET debug_verify_serializer = true;
+
+query I
+SELECT count(*) > 0
+FROM (SELECT g, sum(c) AS c FROM tbl MATCH_RECOGNIZE (PARTITION BY g ORDER BY i MEASURES count(*) AS c PATTERN (up+) DEFINE up AS random() > 0.5) GROUP BY g) a
+JOIN (SELECT g, sum(c) AS c FROM tbl MATCH_RECOGNIZE (PARTITION BY g ORDER BY i MEASURES count(*) AS c PATTERN (up+) DEFINE up AS random() > 0.5) GROUP BY g) b USING (g)
+WHERE a.c <> b.c;
+----
+true

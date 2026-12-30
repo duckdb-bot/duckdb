@@ -13,6 +13,7 @@
 #include "duckdb/planner/logical_operator_deep_copy.hpp"
 #include "duckdb/planner/operator/logical_prepare.hpp"
 
+#include "duckdb/function/match_recognize.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
 
 namespace duckdb {
@@ -291,6 +292,17 @@ void PreventInlining::VisitExpression(unique_ptr<Expression> *expression) {
 		if (expr->IsVolatile()) {
 			prevent_inlining = true;
 			return;
+		}
+	}
+	auto match_data = MatchRecognizeFunctionData::TryGet(*expr);
+	if (match_data) {
+		// the conditions of MATCH_RECOGNIZE and their aggregates are no children of its window
+		for (auto &condition : match_data->conditions) {
+			auto condition_copy = condition->Copy();
+			VisitExpression(&condition_copy);
+		}
+		for (auto &aggregate : match_data->aggregates) {
+			prevent_inlining |= aggregate.expression->IsVolatile();
 		}
 	}
 	VisitExpressionChildren(**expression);

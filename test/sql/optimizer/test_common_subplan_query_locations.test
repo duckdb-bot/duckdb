@@ -83,15 +83,12 @@ JOIN (SELECT g, sum(c) AS c FROM tbl MATCH_RECOGNIZE (PARTITION BY g ORDER BY i 
 physical_plan	<!REGEX>:.*__common_subplan.*
 
 statement ok
-CREATE VIEW random_matches AS SELECT * FROM tbl MATCH_RECOGNIZE (PARTITION BY g ORDER BY i MEASURES count(*) AS c PATTERN (up+) DEFINE up AS random() > 0.5);
+CREATE TEMP VIEW random_matches AS SELECT * FROM tbl MATCH_RECOGNIZE (PARTITION BY g ORDER BY i MEASURES count(*) AS c PATTERN (up+) DEFINE up AS random() > 0.5);
 
 query II
 EXPLAIN SELECT (SELECT count(*) FROM random_matches), (SELECT count(*) FROM random_matches);
 ----
 physical_plan	<!REGEX>:.*__common_subplan.*
-
-statement ok
-DROP VIEW random_matches;
 
 # a CTE is evaluated once for all of its references
 query II

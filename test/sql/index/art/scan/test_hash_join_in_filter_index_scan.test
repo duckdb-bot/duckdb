@@ -2,9 +2,12 @@
 # description: Test using an index scan for IN filter pushdown via hash joins.
 # group: [scan]
 
-set variable sf 0.01
+statement ok
+CREATE TABLE orders AS SELECT 4 * i AS o_orderkey FROM range(16384) t(i);
 
-include test/sql/tpch/tpch_setup.test_template
+# debug builds compress the join keys regardless of cardinality, which casts the probe key out of the index
+statement ok
+SET disabled_optimizers = 'compressed_materialization';
 
 statement ok
 CREATE TABLE random_orders AS (
@@ -17,11 +20,11 @@ CREATE TABLE random_orders AS (
 	LIMIT 3)
 	UNION
 	(SELECT o_orderkey FROM orders
-	OFFSET (SELECT COUNT(*) FROM orders) / 2 + 100000
+	OFFSET (SELECT COUNT(*) FROM orders) / 2 + 4096
 	LIMIT 3));
 
 statement ok
-CREATE TABLE orders_shuffled AS FROM orders ORDER BY random();
+CREATE TABLE orders_shuffled AS FROM orders ORDER BY hash(o_orderkey);
 
 query II
 EXPLAIN ANALYZE

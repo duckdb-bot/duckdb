@@ -1,4 +1,7 @@
 #include "duckdb/main/context.hpp"
+#include "duckdb/common/types/interval.hpp"
+#include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 
 #include "duckdb/common/checksum.hpp"
@@ -14,16 +17,19 @@
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/storage.hpp"
 #include "duckdb/logging/file_system_logger.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <queue>
 #include <sys/stat.h>
 #include <type_traits>
 
@@ -230,10 +236,10 @@ struct UnixFileHandle : public FileHandle {
 public:
 	UnixFileHandle(BaseFileSystem &file_system, string path, int fd, FileOpenFlags flags,
 	               optional_ptr<DatabaseInstance> db)
-	    : FileHandle(file_system, std::move(path), std::move(flags)), fd(fd), db(db) {
+	    : FileHandle(file_system, std::move(path), flags), fd(fd), db(db) {
 	}
 	~UnixFileHandle() override {
-		UnixFileHandle::Close();
+		CloseDescriptor();
 	}
 
 	int fd;
@@ -244,12 +250,24 @@ public:
 
 public:
 	void Close() override {
-		if (fd != -1) {
-			close(fd);
-			fd = -1;
-			DUCKDB_LOG_FILE_SYSTEM_CLOSE((*this));
+		auto error = CloseDescriptor();
+		if (error != 0 && flags.OpenForWriting()) {
+			throw IOException({{"errno", std::to_string(error)}}, "Could not close file \"%s\": %s", path,
+			                  strerror(error));
 		}
 	};
+
+private:
+	//! Returns the errno of a failed close, or 0
+	int CloseDescriptor() {
+		if (fd == -1) {
+			return 0;
+		}
+		auto error = close(fd) == -1 ? errno : 0;
+		fd = -1;
+		DUCKDB_LOG_FILE_SYSTEM_CLOSE((*this));
+		return error;
+	}
 };
 
 static void CloseFileAndAppendError(int fd, string &extended_error) {
@@ -628,23 +646,23 @@ bool LocalFileSystem::Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_
 }
 
 int64_t LocalFileSystem::GetFileSize(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_size;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.path).file_size;
 }
 
 timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.last_modification_time;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.path).last_modification_time;
 }
 
 FileType LocalFileSystem::GetFileType(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_type;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.path).file_type;
 }
 
 FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
 	int fd = handle.Cast<UnixFileHandle>().fd;
-	auto file_metadata = StatsInternal(fd, handle.GetPath());
+	auto file_metadata = StatsInternal(fd, handle.path);
 	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
 	return file_metadata;
 }
@@ -952,8 +970,19 @@ bool LocalFileSystem::IsPathAbsolute(const string &path) {
 }
 
 string LocalFileSystem::MakePathAbsolute(const string &path_p, const string &home_directory) {
-	auto parsed = Path::FromString(FileSystem::ExpandPathWithHome(path_p, home_directory));
-	return (parsed.IsAbsolute() ? parsed : Path::FromString(FileSystem::GetWorkingDirectory()).Join(parsed)).ToString();
+	auto path = FileSystem::ExpandPathWithHome(path_p, home_directory);
+	// the '..' are left to the OS, after a symlink 'link/..' is the parent of its target. A URI is absolute as well
+	if (Path::FromString(path).IsAbsolute()) {
+		return path;
+	}
+	auto working_directory = FileSystem::GetWorkingDirectory();
+	if (path.empty()) {
+		return working_directory;
+	}
+	if (StringUtil::EndsWith(working_directory, "/")) {
+		return working_directory + path;
+	}
+	return working_directory + "/" + path;
 }
 
 //===----------------------------------------------------------------------===//
@@ -974,7 +1003,7 @@ private:
 
 UnixMemoryMappedFile::UnixMemoryMappedFile(string path_p, FileOpenFlags flags_p, int fd_p, data_ptr_t data_p,
                                            idx_t size_p)
-    : MemoryMappedFile(std::move(path_p), std::move(flags_p), data_p, size_p), fd(fd_p) {
+    : MemoryMappedFile(std::move(path_p), flags_p, data_p, size_p), fd(fd_p) {
 }
 
 UnixMemoryMappedFile::~UnixMemoryMappedFile() {
@@ -1368,7 +1397,12 @@ unique_ptr<FileHandle> LocalFileSystem::OpenFile(Context &context, const string 
 			extended_error = "\n" + extended_error;
 		}
 		auto abs_path = WindowsUtil::UnicodeToUTF8(unicode_path.c_str());
-		throw IOException("Cannot open file \"%s\": %s%s", abs_path, error, extended_error);
+		unordered_map<string, string> extra_info;
+		if (last_error == ERROR_FILE_NOT_FOUND || last_error == ERROR_PATH_NOT_FOUND) {
+			// what the POSIX open reports for a missing path, so callers can tell it from other failures
+			extra_info["errno"] = std::to_string(ENOENT);
+		}
+		throw IOException(extra_info, "Cannot open file \"%s\": %s%s", abs_path, error, extended_error);
 	}
 	auto handle = make_uniq<WindowsFileHandle>(*this, path.c_str(), hFile, flags, &context.GetDatabase());
 	if (flags.OpenForAppending()) {
@@ -1490,23 +1524,24 @@ bool LocalFileSystem::Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_
 }
 
 int64_t LocalFileSystem::GetFileSize(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_size;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.path).file_size;
 }
 
 timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.last_modification_time;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.path).last_modification_time;
 }
 
 void LocalFileSystem::Truncate(FileHandle &handle, int64_t new_size) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
-	// seek to the location
-	SetFilePointer(handle, new_size);
-	// now set the end of file position
-	if (!SetEndOfFile(hFile)) {
+	// truncate by explicit size: SetFilePointer + SetEndOfFile would cut at the handle's file pointer,
+	// which is shared per handle and moved by concurrent reads
+	FILE_END_OF_FILE_INFO file_size_info;
+	file_size_info.EndOfFile.QuadPart = new_size;
+	if (!SetFileInformationByHandle(hFile, FileEndOfFileInfo, &file_size_info, sizeof(file_size_info))) {
 		auto error = LocalFileSystem::GetLastErrorAsString();
-		throw IOException("Failure in SetEndOfFile call on file \"%s\": %s", handle.path, error);
+		throw IOException("Failure in SetFileInformationByHandle call on file \"%s\": %s", handle.path, error);
 	}
 }
 
@@ -1744,13 +1779,13 @@ void LocalFileSystem::MoveFile(Context &context, const string &source, const str
 }
 
 FileType LocalFileSystem::GetFileType(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_type;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.path).file_type;
 }
 
 FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
-	auto file_metadata = StatsInternal(hFile, handle.GetPath());
+	auto file_metadata = StatsInternal(hFile, handle.path);
 	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
 	return file_metadata;
 }
@@ -2025,7 +2060,11 @@ unique_ptr<MemoryMappedFile> LocalFileSystem::MemoryMapFile(Context &context, co
 void LocalFileSystem::AbortFileWrite(FileHandle &handle) {
 	auto remove_path = handle.GetFlags().ExclusiveCreate();
 	auto path = handle.GetPath();
-	handle.Close();
+	// the write is aborted, so a failed close is ignored
+	try {
+		handle.Close();
+	} catch (...) { // NOLINT
+	}
 	if (remove_path) {
 		RemoveExpandedFile(path);
 	}

@@ -6,6 +6,7 @@
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
 
@@ -280,7 +281,10 @@ TupleDataAllocator::BuildChunkPart(TupleDataSegment &segment, TupleDataPinState 
                                    TupleDataChunkState &chunk_state, const idx_t append_offset,
                                    const idx_t append_count, TupleDataChunk &chunk) {
 	D_ASSERT(append_count != 0);
-	auto result_ptr = stl_allocator->MakeUnsafePtr<TupleDataChunkPart>(chunk.lock.get());
+	auto result_ptr = std::move(segment.spare_chunk_part);
+	if (!result_ptr) {
+		result_ptr = stl_allocator->MakeUnsafePtr<TupleDataChunkPart>(chunk.lock.get());
+	}
 	auto &result = *result_ptr;
 	const auto block_size = buffer_manager.GetBlockSize();
 

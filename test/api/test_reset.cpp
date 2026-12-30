@@ -1,9 +1,11 @@
 #include "catch.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/enums/lambda_syntax.hpp"
 #include "duckdb/common/enums/allow_parser_override.hpp"
 #include "duckdb/common/enums/dialect_compatibility_mode.hpp"
 #include "duckdb/common/enums/table_function_identifier_conversion.hpp"
 #include "duckdb/common/enums/show_behavior.hpp"
+#include "duckdb/common/enums/implicit_lateral_subqueries.hpp"
 #include "duckdb/parser/peg/dialect_extension.hpp"
 #include "test_helpers.hpp"
 
@@ -77,6 +79,7 @@ OptionValueSet GetValueForOption(const string &name, const LogicalType &type) {
 	    {"allow_parser_override_extension", {EnumUtil::ToString(AllowParserOverride::FALLBACK_OVERRIDE)}},
 	    {"profiling_coverage", {EnumUtil::ToString(ProfilingCoverage::ALL)}},
 	    {"show_behavior", {EnumUtil::ToString(ShowBehaviorType::TABLE)}},
+	    {"implicit_lateral_subqueries", {EnumUtil::ToString(ImplicitLateralSubqueries::ERROR)}},
 	    {"autoload_known_extensions", {false}},
 	    {"autoinstall_known_extensions", {false}},
 	    {"enable_block_allocator", {!DBConfigOptions().enable_block_allocator}},
@@ -95,6 +98,7 @@ OptionValueSet GetValueForOption(const string &name, const LogicalType &type) {
 	    {"max_memory", {"4.0 GiB"}},
 	    {"max_temp_directory_size", {"10.0 GiB"}},
 	    {"merge_join_threshold", {73}},
+	    {"metadata_compaction", {false}},
 	    {"nested_loop_join_threshold", {73}},
 	    {"memory_limit", {"4.0 GiB"}},
 	    {"storage_compatibility_version", {"v0.10.0"}},
@@ -250,12 +254,9 @@ void RequireValueEqual(const string &option_name, const Value &left, const Value
 }
 
 Value GetValueForSetting(Connection &con, const string &name, const LogicalType &type) {
-	string new_value;
-	auto result = con.Query(StringUtil::Format("SELECT value FROM duckdb_settings() WHERE name = %s", SQLString(name)));
-	for (auto &row : *result) {
-		new_value = row.GetValue<string>(0);
-	}
-	return Value(new_value).CastAs(*con.context, type);
+	Value value;
+	REQUIRE(bool(con.context->TryGetCurrentSetting(Identifier(name), value)));
+	return value.CastAs(*con.context, type);
 }
 
 //! New options should be added to the value_map in GetValueForOption

@@ -1900,6 +1900,9 @@ void StringValueScanner::ProcessOverBufferValue() {
 		if (states.IsQuoted()) {
 			result.SetQuoted(result, j);
 		}
+		if (states.IsUnquoted()) {
+			result.SetUnquoted(result);
+		}
 		if (states.IsComment()) {
 			result.SetComment(result, j);
 		}

@@ -991,9 +991,11 @@ unique_ptr<QueryResult> ClientContext::Query(unique_ptr<SQLStatement> statement,
 	} catch (std::exception &ex) {
 		return ErrorResult<QueryResult>(ErrorData(ex), statement->query);
 	}
+	const bool is_routed = is_connected && !IsConnectControlStatement(statement->type);
 	auto result = SubmitInternal(*lock, std::move(statement), parameters, true, Retention::RETAINED_AT_SUBMISSION);
 	if (result->HasError()) {
-		if (transaction.HasActiveTransaction() && transaction.GetAutoRollback()) {
+		// a routed statement that is part of the local transaction rolls it back when its query ends
+		if (!is_routed && transaction.HasActiveTransaction() && transaction.GetAutoRollback()) {
 			transaction.Rollback(result->GetErrorObject());
 		}
 		return result;
@@ -1082,13 +1084,15 @@ unique_ptr<QueryResult> ClientContext::QueryInternal(ClientContextLock &lock, co
 		if (statement) {
 			// Every statement completes before the call returns, so none of them leaves a producer parked for the
 			// consumer's choice
+			const bool is_routed = is_connected && !IsConnectControlStatement(statement->type);
 			auto current_result =
 			    SubmitInternal(lock, std::move(statement), query_parameters, true, Retention::RETAINED_AT_SUBMISSION);
 			if (!current_result->HasError()) {
 				current_result = CompleteInternal(lock, std::move(current_result));
 			}
 			if (current_result->HasError()) {
-				if (transaction.HasActiveTransaction() && transaction.GetAutoRollback()) {
+				// a routed statement that is part of the local transaction rolls it back when its query ends
+				if (!is_routed && transaction.HasActiveTransaction() && transaction.GetAutoRollback()) {
 					transaction.Rollback(current_result->GetErrorObject());
 				}
 				// Reset the interrupted flag, this was set by the task that found the error
@@ -1392,9 +1396,6 @@ void ClientContext::RunTransactionStatement(const TransactionInfo &info) {
 		QueryParameters parameters;
 		auto result = RunStatementInternal(*lock, std::move(statement), parameters);
 		if (result->HasError()) {
-			if (transaction.HasActiveTransaction() && transaction.GetAutoRollback()) {
-				transaction.Rollback(result->GetErrorObject());
-			}
 			ClearInterrupt();
 			result->ThrowError();
 		}

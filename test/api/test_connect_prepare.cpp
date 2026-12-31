@@ -4,10 +4,12 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/arrow/arrow.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/grammar_change.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
@@ -23,6 +25,8 @@ namespace {
 
 //! The SQL of every statement routed to the connected database
 vector<string> routed_queries;
+//! Whether the connected database answers every statement with an error when it runs
+bool routed_queries_fail = false;
 
 //! A catalog that can be CONNECT-ed to, and answers every routed statement with its SQL and the catalog name
 class RoutingCatalog : public DuckCatalog {
@@ -43,6 +47,11 @@ public:
 		}
 		routed_queries.push_back(sql);
 		auto node = make_uniq<SelectNode>();
+		if (routed_queries_fail) {
+			vector<unique_ptr<ParsedExpression>> arguments;
+			arguments.push_back(ConstantExpression::String("the connected database failed"));
+			node->select_list.push_back(make_uniq<FunctionExpression>(Identifier("error"), std::move(arguments)));
+		}
 		node->select_list.push_back(ConstantExpression::String(sql));
 		node->select_list.push_back(ConstantExpression::String(GetName().GetIdentifierName()));
 		node->from_table = make_uniq<EmptyTableRef>();
@@ -89,6 +98,13 @@ public:
 		changes.push_back(GrammarChange::AddRule("FrobnicateStatement <- 'FROBNICATE'"));
 		changes.push_back(GrammarChange::PrependChoice("Statement", "FrobnicateStatement"));
 		return changes;
+	}
+};
+
+//! Rejects every query of its connection
+struct RejectingState : ClientContextState {
+	void QueryBegin(ClientContext &) override {
+		throw IOException("the state rejects the query");
 	}
 };
 
@@ -163,6 +179,54 @@ TEST_CASE("duckdb_arrow_scan fails while CONNECT-ed", "[api][connect][capi][arro
 	REQUIRE_NO_FAIL(con.Query("DISCONNECT"));
 	auto result = con.Query("SELECT count(*) FROM duckdb_views() WHERE view_name = 'arrow_input'");
 	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+}
+
+TEST_CASE("An error while CONNECT-ed keeps a local transaction with automatic rollback", "[api][connect]") {
+	DBConfig config;
+	StorageExtension::Register(config, "connect_routing_test", make_shared_ptr<RoutingStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'routed' AS remote (TYPE connect_routing_test)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE remote.r (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (i INTEGER)"));
+	con.BeginTransaction();
+	con.context->transaction.SetAutoRollback(true);
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1)"));
+
+	SECTION("The statement is not part of the local transaction") {
+		REQUIRE_NO_FAIL(con.Query("CONNECT remote"));
+		REQUIRE_FAIL(con.Query("UNREACHABLE"));
+		REQUIRE_FAIL(con.Query(std::move(con.ExtractStatements("UNREACHABLE")[0])));
+		// these are routed and fail when they run
+		routed_queries_fail = true;
+		REQUIRE_FAIL(con.Query("SELECT 42"));
+		REQUIRE_THROWS(con.Commit());
+		routed_queries_fail = false;
+
+		REQUIRE_NO_FAIL(con.Query("DISCONNECT"));
+		REQUIRE_NO_FAIL(con.Query("COMMIT"));
+		auto result = con.Query("SELECT i FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	}
+	SECTION("The local transaction uses the connected database") {
+		REQUIRE_NO_FAIL(con.Query("FROM remote.r"));
+		REQUIRE_NO_FAIL(con.Query("CONNECT remote"));
+		routed_queries_fail = true;
+		REQUIRE_FAIL(con.Query("SELECT 42"));
+		routed_queries_fail = false;
+		REQUIRE(!con.context->transaction.HasActiveTransaction());
+	}
+	SECTION("DISCONNECT is a statement of the local transaction") {
+		REQUIRE_NO_FAIL(con.Query("CONNECT remote"));
+		con.context->GetContext().GetRegisteredState().Insert("rejecting", make_shared_ptr<RejectingState>());
+		REQUIRE_FAIL(con.Query("DISCONNECT"));
+		REQUIRE(!con.context->transaction.HasActiveTransaction());
+	}
+	SECTION("A local statement") {
+		REQUIRE_FAIL(con.Query("SELECT error('the local statement failed')"));
+		REQUIRE(!con.context->transaction.HasActiveTransaction());
+	}
 }
 
 TEST_CASE("Prepare statements while CONNECT-ed", "[api][connect]") {

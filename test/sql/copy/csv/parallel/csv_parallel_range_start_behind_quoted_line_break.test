@@ -1,0 +1,136 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_range_start_behind_quoted_line_break.test
+# description: A parallel read finds the next row from inside a quoted value that ends with a line break
+# group: [parallel]
+
+require skip_reload
+
+statement ok
+SET threads = 4
+
+# with the default sizes the second range starts at byte 8387584, inside the text of row 20968
+statement ok
+COPY (
+	SELECT CASE i
+		WHEN 20968 THEN '"' || repeat('x', 396) || E'\n"'
+		WHEN 20969 THEN E'"\n' || repeat('y', 396) || '"'
+		ELSE '"' || repeat('z', 397) || '"' END
+	FROM range(22000) t(i) ORDER BY i
+) TO '{TEST_DIR}/range_start_default.csv' (HEADER false, QUOTE '', DELIMITER '|')
+
+query III
+SELECT count(*), count(*) FILTER (column0 = repeat('x', 396) || E'\n'), count(*) FILTER (column0 = E'\n' || repeat('y', 396))
+FROM read_csv('{TEST_DIR}/range_start_default.csv', header = false)
+----
+22000	1	1
+
+foreach nl \n \r\n \r
+
+# a range starts in the last line of the value of row 2 and the value of row 3 starts with the delimiter
+statement ok
+COPY (SELECT E'0,text 0{nl}1,text 1{nl}2,"line A{nl}"{nl}3,",line B"{nl}4,text 4{nl}5,text 5{nl}'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+foreach ignore_errors false true
+
+loop size 23 28
+
+query II
+SELECT a, replace(b, E'{nl}', '|') FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, new_line = '{nl}', buffer_size = {size}, ignore_errors = {ignore_errors}) ORDER BY a
+----
+0	text 0
+1	text 1
+2	line A|
+3	,line B
+4	text 4
+5	text 5
+
+endloop
+
+endloop
+
+# the next value starts with a line break, quotes inside it are doubled
+foreach value,text line_B,line_B ""line_B"","line_B"
+
+statement ok
+COPY (SELECT E'text 0{nl}text 1{nl}"line A{nl}"{nl}"{nl}{value}"{nl}text 4{nl}text 5{nl}'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+loop size 19 22
+
+query I
+SELECT replace(replace(a, E'{nl}', '|'), '{text}', 'text 3') FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR'}, new_line = '{nl}', buffer_size = {size}) ORDER BY ALL
+----
+line A|
+text 0
+text 1
+text 4
+text 5
+|text 3
+
+endloop
+
+endloop
+
+# ranges that start in front of a quoted value over several lines, an unquoted value behind it holds a quote
+statement ok
+COPY (SELECT E'text 0{nl}text 1{nl}text 2{nl}text 3{nl}"{nl}line A{nl}"{nl}15" screen{nl}text 5{nl}text 6{nl}'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+loop size 26 28
+
+query I
+SELECT replace(a, E'{nl}', '|') FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR'}, new_line = '{nl}', buffer_size = {size}) ORDER BY ALL
+----
+15" screen
+text 0
+text 1
+text 2
+text 3
+text 5
+text 6
+|line A|
+
+endloop
+
+statement ok
+COPY (SELECT E'0,text 0{nl}1,text 1{nl}2,text 2{nl}3,",{nl}3,line A{nl}3,line B"{nl}4,15"{nl}5,text 5{nl}6,text 6{nl}'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+loop size 25 27
+
+query II
+SELECT a, replace(b, E'{nl}', '|') FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, new_line = '{nl}', buffer_size = {size}) ORDER BY ALL
+----
+0	text 0
+1	text 1
+2	text 2
+3	,|3,line A|3,line B
+4	15"
+5	text 5
+6	text 6
+
+endloop
+
+# a quote inside an unquoted value fits neither start of the range here, the read fails
+statement ok
+COPY (SELECT E'0,text 0{nl}1,text 1{nl}2,"line A{nl}"{nl}3,",line B"{nl}4,15"{nl}5,text 5{nl}6,text 6{nl}'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+loop size 26 28
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, new_line = '{nl}', buffer_size = {size})
+----
+does not support a full read
+
+endloop
+
+# here it only fits the wrong start, the read fails as well
+statement ok
+COPY (SELECT E'text 0{nl}text 1{nl}text 2{nl}text 3{nl}"{nl}line A{nl}"{nl}15"{nl}text 5{nl}text 6{nl}'::BLOB) TO '{TEST_DIR}/range_start.csv' (FORMAT BLOB)
+
+loop size 25 28
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/range_start.csv', header = false, auto_detect = false, columns = {'a': 'VARCHAR'}, new_line = '{nl}', buffer_size = {size})
+----
+does not support a full read
+
+endloop
+
+endloop

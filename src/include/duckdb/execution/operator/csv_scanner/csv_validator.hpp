@@ -17,10 +17,13 @@ namespace duckdb {
 
 //! Information used to validate
 struct ValidatorLine {
-	ValidatorLine(idx_t start_pos_p, idx_t end_pos_p) : start_pos(start_pos_p), end_pos(end_pos_p) {
+	ValidatorLine(idx_t start_pos_p, idx_t end_pos_p, bool guessed_start_p)
+	    : start_pos(start_pos_p), end_pos(end_pos_p), guessed_start(guessed_start_p) {
 	}
 	const idx_t start_pos;
 	const idx_t end_pos;
+	//! Whether the quotes behind the start picked it, a wrong pick lies two bytes or more behind the right start
+	const bool guessed_start;
 };
 
 struct ThreadLines {
@@ -34,7 +37,7 @@ struct ThreadLines {
 
 private:
 	map<idx_t, ValidatorLine> thread_lines;
-	//! We allow up to 2 bytes of error margin (basically \r\n)
+	//! We allow up to 2 bytes of error margin (basically \r\n) behind the end of the scanner before
 	static constexpr idx_t error_margin = 2;
 };
 

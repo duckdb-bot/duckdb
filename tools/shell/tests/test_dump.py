@@ -49,6 +49,42 @@ def test_dump_mixed(shell):
     result = test.run()
     result.check_stdout('CREATE TABLE a(d DATE, k FLOAT, t TIMESTAMP);')
 
+@pytest.mark.parametrize("option,error", [
+    ("--newlines --bogus", 'Unknown option "--bogus" on ".dump"'),
+    ("--newlines", "Current transaction is aborted"),
+])
+def test_failed_dump_keeps_settings(shell, option, error):
+    test = (
+        ShellTest(shell)
+        .statement("CREATE TABLE lines AS SELECT 'a' || chr(10) || 'b' AS s")
+        .statement(".mode insert lines")
+        .statement(".echo on")
+        .statement("BEGIN")
+        .statement("SELECT error('stop')")
+        .statement(f".dump {option}")
+        .statement("ROLLBACK")
+        .statement("FROM lines")
+    )
+    result = test.run()
+    result.check_stderr(error)
+    assert "FROM lines;\nINSERT INTO lines(s) VALUES(concat('a', chr(10), 'b'));" in result.stdout
+
+def test_failed_dump_exit_code(shell, tmp_path):
+    database = str(tmp_path / "large_note.db")
+    test = ShellTest(shell, [database]).statement("CREATE TABLE notes AS SELECT repeat('x', 20000000) AS note")
+    assert test.run().status_code == 0
+
+    test = (
+        ShellTest(shell, ["-bail", database])
+        .statement("SET memory_limit = '10MB'")
+        .statement(".dump")
+        .statement("SELECT 'next statement'")
+    )
+    result = test.run()
+    assert result.status_code == 1
+    result.check_stderr("Out of Memory Error")
+    assert result.stdout.endswith("ROLLBACK; -- due to errors")
+
 def test_dump_blobs(shell):
     test = (
         ShellTest(shell)

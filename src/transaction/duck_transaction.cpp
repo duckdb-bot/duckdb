@@ -320,6 +320,17 @@ ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
 		error_data = ErrorData(ex);
 	}
 
+	if (commit_state && commit_state->IsFlushed()) {
+		// the WAL holds the commit and a restart replays it, so the revert below cannot undo it
+		if (!Exception::InvalidatesDatabase(error_data.Type()) && error_data.Type() != ExceptionType::INTERNAL) {
+			error_data = ErrorData(FatalException(
+			    "Commit could not be completed after it was written to the WAL. Restart the database to replay it: %s",
+			    error_data.RawMessage()));
+		}
+		// commits and checkpoints that wait for the commit lock must not run on the reverted state
+		db.Invalidate("a commit failed after it was written to the WAL", error_data.RawMessage());
+	}
+
 	try {
 		undo_buffer.RevertCommit(iterator_state, GetTransactionId());
 		if (!db.IsSystem() && !db.IsTemporary() &&

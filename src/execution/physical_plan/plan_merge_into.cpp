@@ -14,6 +14,7 @@
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/storage/data_table.hpp"
 
 namespace duckdb {
 
@@ -132,6 +133,23 @@ unique_ptr<MergeIntoOperator> PlanMergeIntoAction(ClientContext &context, Logica
 	return result;
 }
 
+static bool HasDeleteAction(const LogicalMergeInto &op) {
+	for (auto &entry : op.actions) {
+		for (auto &action : entry.second) {
+			if (action->action_type == MergeActionType::MERGE_DELETE) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+//! An UPDATE that deletes a row and inserts it again appends rows, like an INSERT
+static bool AppendsRows(const BoundMergeIntoAction &action) {
+	return action.action_type == MergeActionType::MERGE_INSERT ||
+	       (action.action_type == MergeActionType::MERGE_UPDATE && action.update_is_del_and_insert);
+}
+
 PhysicalOperator &DuckCatalog::PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner,
                                              LogicalMergeInto &op, PhysicalOperator &plan) {
 	map<MergeActionCondition, vector<unique_ptr<MergeIntoOperator>>> actions;
@@ -139,16 +157,16 @@ PhysicalOperator &DuckCatalog::PlanMergeInto(ClientContext &context, PhysicalPla
 	// plan the merge into clauses
 	// FIXME: disable parallelism when we have multiple INSERTs because they do not work nicely together currently
 	idx_t append_count = 0;
+	const bool deletes_free_keys = HasDeleteAction(op) && op.table.GetStorage().HasUniqueIndexes();
 	for (auto &entry : op.actions) {
 		vector<unique_ptr<MergeIntoOperator>> planned_actions;
 		for (auto &action : entry.second) {
-			if (action->action_type == MergeActionType::MERGE_INSERT) {
-				append_count++;
-			}
-			if (action->action_type == MergeActionType::MERGE_UPDATE && action->update_is_del_and_insert) {
+			const bool appends = AppendsRows(*action);
+			if (appends) {
 				append_count++;
 			}
 			planned_actions.push_back(PlanMergeIntoAction(context, op, planner, plan, entry.first, *action));
+			planned_actions.back()->after_deletes = appends && deletes_free_keys;
 		}
 		actions.emplace(entry.first, std::move(planned_actions));
 	}

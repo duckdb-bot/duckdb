@@ -598,6 +598,18 @@ SourceResultType PhysicalMergeInto::GetDataInternal(ExecutionContext &context, D
 //===--------------------------------------------------------------------===//
 // Pipeline Construction
 //===--------------------------------------------------------------------===//
+vector<idx_t> PhysicalMergeInto::GetRunOrder() const {
+	vector<idx_t> run_order;
+	for (auto after_deletes : {false, true}) {
+		for (idx_t i = 0; i < actions.size(); i++) {
+			if (actions[i]->op && actions[i]->after_deletes == after_deletes) {
+				run_order.push_back(i);
+			}
+		}
+	}
+	return run_order;
+}
+
 void PhysicalMergeInto::BuildPipelines(Pipeline &current, MetaPipeline &meta_pipeline) {
 	op_state.reset();
 	sink_state.reset();
@@ -610,13 +622,12 @@ void PhysicalMergeInto::BuildPipelines(Pipeline &current, MetaPipeline &meta_pip
 	// the merge into blocks if the pipeline of an action cannot keep up. if the actions must run one after the other
 	// only the first action can stream: the rows of the other actions are buffered (spilling to disk if required) so
 	// that the merge into can always finish pushing them
-	bool first_action = true;
-	for (auto &action : actions) {
-		if (!action->source) {
-			continue;
-		}
-		auto buffer_mode = serialize_actions && !first_action ? PipelineBroadcastExchangeBufferMode::BUFFER_ALL
-		                                                      : PipelineBroadcastExchangeBufferMode::THROTTLE_PRODUCER;
+	const auto run_order = GetRunOrder();
+	for (auto action_idx : run_order) {
+		auto &action = actions[action_idx];
+		const bool waits = action->after_deletes || (serialize_actions && action_idx != run_order[0]);
+		auto buffer_mode = waits ? PipelineBroadcastExchangeBufferMode::BUFFER_ALL
+		                         : PipelineBroadcastExchangeBufferMode::THROTTLE_PRODUCER;
 		auto exchange = make_shared_ptr<PipelineBroadcastExchange>(
 		    context, action->source->types, PipelineBroadcastExchangeCompletionMode::RUN_TO_COMPLETION,
 		    OrderPreservationType::NO_ORDER, /*use_batch_index=*/false, buffer_mode);
@@ -625,7 +636,6 @@ void PhysicalMergeInto::BuildPipelines(Pipeline &current, MetaPipeline &meta_pip
 		exchange->SelectBufferedConsumer(action->source->consumer_idx, PipelineBroadcastExchangeScanMode::CHUNK);
 		exchange->SetLogOperator(*action->source);
 		action->source->exchange = std::move(exchange);
-		first_action = false;
 	}
 
 	// build the pipelines that push data into the merge into
@@ -649,9 +659,10 @@ void PhysicalMergeInto::BuildPipelines(Pipeline &current, MetaPipeline &meta_pip
 	// build the pipelines of the actions - these consume the data that the merge into pushes into their queue, and
 	// run concurrently with the pipelines that feed the merge into
 	idx_t action_idx = 0;
-	optional_ptr<shared_ptr<Pipeline>> previous_action_pipeline;
+	vector<shared_ptr<Pipeline>> action_pipelines;
 	for (auto &action : actions) {
 		if (!action->op) {
+			action_pipelines.emplace_back();
 			continue;
 		}
 		action->op->op_state.reset();
@@ -659,11 +670,7 @@ void PhysicalMergeInto::BuildPipelines(Pipeline &current, MetaPipeline &meta_pip
 		auto &action_meta_pipeline = meta_pipeline.CreateChildMetaPipeline(current, *action->op);
 		action_meta_pipeline.Build(action->op->children[0].get());
 		auto &action_pipeline = action_meta_pipeline.GetBasePipeline();
-		if (serialize_actions && previous_action_pipeline) {
-			// the operators of the actions cannot append to the table concurrently - chain the pipelines
-			action_pipeline->AddDependency(*previous_action_pipeline);
-		}
-		previous_action_pipeline = action_pipeline;
+		action_pipelines.push_back(action_pipeline);
 
 		if (!result_pipelines.empty()) {
 			// emit the RETURNING data of this action - the action operator is the source of the result pipeline
@@ -676,6 +683,20 @@ void PhysicalMergeInto::BuildPipelines(Pipeline &current, MetaPipeline &meta_pip
 			}
 		}
 		action_idx++;
+	}
+
+	for (idx_t i = 1; i < run_order.size(); i++) {
+		auto &action_pipeline = action_pipelines[run_order[i]];
+		if (serialize_actions) {
+			// the operators of the actions cannot append to the table concurrently - chain the pipelines
+			action_pipeline->AddDependency(action_pipelines[run_order[i - 1]]);
+		} else if (actions[run_order[i]]->after_deletes) {
+			for (idx_t j = 0; j < i; j++) {
+				if (actions[run_order[j]]->action_type == MergeActionType::MERGE_DELETE) {
+					action_pipeline->AddDependency(action_pipelines[run_order[j]]);
+				}
+			}
+		}
 	}
 }
 

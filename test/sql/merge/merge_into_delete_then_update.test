@@ -173,20 +173,20 @@ SELECT count(*), sum(a) FROM t
 ----
 10	0
 
-# a DELETE and a delete+insert UPDATE (PK column) of the same row conflict when the delete runs first
-# (if UPDATE runs first, it already removed the old row, so DELETE skips it and the updated row remains)
-statement ok
-BEGIN
-
-statement maybe
+# a DELETE and a delete+insert UPDATE (PK column) of the same row conflict, because the delete runs first
+statement error
 MERGE INTO pk USING src ON pk.id = src.id
 WHEN MATCHED AND src.k = 1 THEN DELETE
 WHEN MATCHED THEN UPDATE SET id = 100;
 ----
 Conflict on update
 
-statement ok
-ROLLBACK
+statement error
+MERGE INTO pk USING src ON pk.id = src.id
+WHEN MATCHED AND src.k = 1 THEN UPDATE SET id = 100
+WHEN MATCHED THEN DELETE;
+----
+Conflict on update
 
 query III
 SELECT count(*), max(id), sum(a) FROM pk

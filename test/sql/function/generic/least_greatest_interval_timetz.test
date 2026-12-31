@@ -230,7 +230,7 @@ SELECT least(TIME '12:00:00', TIME '11:00:00'), greatest(TIMESTAMPTZ '2020-01-01
 ----
 11:00:00	true	-5	b	A	2020-01-01
 
-# collations are not pushed onto the arguments (the functions' description): binary order
+# strings with a collation are ordered by it
 query II
 SELECT least('b' COLLATE NOCASE, 'A'), greatest('b' COLLATE NOCASE, 'A')
 ----

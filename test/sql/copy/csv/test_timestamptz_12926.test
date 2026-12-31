@@ -18,10 +18,20 @@ FROM read_csv('{DATA_DIR}/csv/timestamp_tz.csv', dtypes = ['TIMESTAMPTZ'], times
 statement ok
 CREATE TABLE test (column0 timestamptz);
 
-statement error
+# the format that the reader finds for the dates holds for the cast to the type of the table too
+statement ok
 INSERT INTO test SELECT * FROM '{DATA_DIR}/csv/timestamp_tz.csv';
+
+query I
+FROM test
 ----
-Could not convert string "1/1/2020" to 'TIMESTAMP WITH TIME ZONE'
+2020-01-01 00:00:00+00
+2020-01-01 00:00:00+00
+2020-01-01 00:00:00+00
+1995-07-05 00:00:00+00
+
+statement ok
+TRUNCATE test
 
 statement ok
 INSERT INTO test SELECT * FROM  read_csv('{DATA_DIR}/csv/timestamp_tz.csv', dtypes = ['TIMESTAMPTZ'], timestampformat = '%d/%m/%Y');

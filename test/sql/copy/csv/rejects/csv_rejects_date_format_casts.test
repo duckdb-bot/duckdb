@@ -1,0 +1,49 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_date_format_casts.test
+# description: Lines with a wrong date are rejected or ignored when the dates are cast
+# group: [rejects]
+
+require skip_reload
+
+# without the optimizer the reader does not get the casts
+statement ok
+SET debug_disable_optimizer = false
+
+# the last scan range starts in the line before the wrong date
+statement ok
+COPY (SELECT CASE i WHEN 6 THEN 'wrong' ELSE '31/12/2020' END AS d, i FROM range(9) t(i)) TO '{TEST_DIR}/rejects.csv' (HEADER false)
+
+foreach type TIMESTAMP TIMESTAMP_S
+
+statement ok
+CREATE OR REPLACE TABLE dates(d {type})
+
+statement ok
+INSERT INTO dates SELECT d FROM read_csv('{TEST_DIR}/rejects.csv', auto_detect = false, columns = {'d': 'DATE', 'i': 'INTEGER'}, dateformat = '%d/%m/%Y', buffer_size = 70, store_rejects = true)
+
+query II
+SELECT d, count(*) FROM dates GROUP BY d
+----
+2020-12-31 00:00:00	8
+
+query III
+SELECT line, column_name, csv_line FROM reject_errors
+----
+7	d	wrong,6
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+endloop
+
+# a line with a byte that is not UTF-8 is ignored
+statement ok
+COPY (SELECT 'd\x0A31/01/2024\x0A\xFF8/02/2023\x0A27/02/2023\x0A'::BLOB) TO '{TEST_DIR}/bytes.csv' (FORMAT BLOB)
+
+query I
+SELECT d::TIMESTAMP FROM read_csv('{TEST_DIR}/bytes.csv', types = {'d': 'DATE'}, dateformat = '%d/%m/%Y', ignore_errors = true)
+----
+2024-01-31 00:00:00
+2023-02-27 00:00:00

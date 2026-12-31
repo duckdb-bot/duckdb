@@ -58,6 +58,13 @@ LINE 1: SELECT 1, show_macro()
 statement ok
 RESET show_behavior
 
+# older releases read SHOW of a setting differently, so its view and macro do not stay in the database
+statement ok
+DROP VIEW show_view
+
+statement ok
+DROP MACRO show_macro
+
 # ORDER_BY marks nothing
 statement error
 COPY tbl TO '{TEST_DIR}/show_order_by.csv' (FORMAT csv, ORDER_BY (p + no_such_column))

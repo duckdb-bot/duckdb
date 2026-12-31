@@ -1,0 +1,99 @@
+# name: test/sql/json/table/read_json_multiple_files_records.test
+# description: read_json detects the columns of several files, and whether they hold records, from these files together
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT 1 AS a) TO '{TEST_DIR}/records_1.json' (FORMAT json)
+
+statement ok
+COPY (SELECT 2 AS a, 'x' AS b) TO '{TEST_DIR}/records_2.json' (FORMAT json)
+
+statement ok
+COPY (SELECT '{}') TO '{TEST_DIR}/empty_object.json' (FORMAT csv, HEADER false, QUOTE '')
+
+statement ok
+COPY (SELECT 'null') TO '{TEST_DIR}/only_null.json' (FORMAT csv, HEADER false, QUOTE '')
+
+statement ok
+COPY (SELECT 42) TO '{TEST_DIR}/number.json' (FORMAT csv, HEADER false)
+
+# A file without keys can stand anywhere in a list of records
+foreach file {DATA_DIR}/json/empty.ndjson {DATA_DIR}/json/empty_array.json {TEST_DIR}/empty_object.json {TEST_DIR}/only_null.json
+
+query IT
+SELECT a, b FROM read_json(['{file}', '{TEST_DIR}/records_1.json', '{TEST_DIR}/records_2.json'], records = true) WHERE a IS NOT NULL ORDER BY a
+----
+1	NULL
+2	x
+
+query IT
+SELECT a, b FROM read_json(['{TEST_DIR}/records_1.json', '{file}', '{TEST_DIR}/records_2.json'], records = true, union_by_name = true) WHERE a IS NOT NULL ORDER BY a
+----
+1	NULL
+2	x
+
+# The same file is no list of records on its own
+statement error
+SELECT * FROM read_json(['{file}', '{file}'], records = true)
+----
+json_read expected records
+
+statement error
+SELECT * FROM read_json('{file}', records = true, union_by_name = true)
+----
+json_read expected records
+
+# Only the first file is sampled here
+statement error
+SELECT * FROM read_json(['{file}', '{TEST_DIR}/records_1.json'], records = true, maximum_sample_files = 1)
+----
+json_read expected records
+
+endloop
+
+# An empty object and a null are rows without values, an empty file has no rows
+query IT
+SELECT a, b FROM read_ndjson(['{TEST_DIR}/records_1.json', '{TEST_DIR}/empty_object.json', '{DATA_DIR}/json/empty.ndjson', '{TEST_DIR}/only_null.json', '{TEST_DIR}/records_2.json'], records = true) ORDER BY ALL NULLS LAST
+----
+1	NULL
+2	x
+NULL	NULL
+NULL	NULL
+
+# A value that is not a record is still an error
+statement error
+SELECT * FROM read_json(['{TEST_DIR}/records_1.json', '{TEST_DIR}/number.json'], records = true)
+----
+json_read expected records
+
+# The objects of the first file alone would be read as a MAP
+statement ok
+COPY (SELECT unnest(['{"a":3}', '{"b":"y"}'])) TO '{TEST_DIR}/sparse.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '')
+
+query IT
+SELECT a, b FROM read_json(['{TEST_DIR}/sparse.json', '{TEST_DIR}/records_2.json', '{TEST_DIR}/records_2.json'], records = true, field_appearance_threshold = 0.6) ORDER BY ALL NULLS LAST
+----
+2	x
+2	x
+3	NULL
+NULL	y
+
+# Keys that differ only in case do not matter in a column that is read as JSON
+statement ok
+COPY (SELECT '{"c":{"k":1,"K":2}}') TO '{TEST_DIR}/case_keys.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '')
+
+statement ok
+COPY (SELECT 5 AS c) TO '{TEST_DIR}/case_number.json' (FORMAT json)
+
+query T
+SELECT c FROM read_json(['{TEST_DIR}/case_keys.json', '{TEST_DIR}/case_number.json']) ORDER BY c::VARCHAR
+----
+5
+{"k":1,"K":2}
+
+statement error
+SELECT c FROM read_json('{TEST_DIR}/case_keys.json')
+----
+Duplicate name "K" in struct auto-detected in JSON

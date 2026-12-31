@@ -465,6 +465,7 @@ static bool OperatorIsNonReorderable(const LogicalOperator &op) {
 	case LogicalOperatorType::LOGICAL_UNION:
 	case LogicalOperatorType::LOGICAL_EXCEPT:
 	case LogicalOperatorType::LOGICAL_INTERSECT:
+	case LogicalOperatorType::LOGICAL_LIMIT:
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	// DML operators have side effects and must never be reordered away or passed through (a correlated
@@ -597,7 +598,7 @@ static bool JoinIsReorderable(LogicalOperator &op, bool has_throwing_predicate) 
 static bool IsProjectedRecursiveCTERef(const LogicalOperator &op, const JoinOrderOptimizer &optimizer) {
 	optional_ptr<const LogicalOperator> source = op;
 	while (source->children.size() == 1) {
-		if (OperatorIsNonReorderable(*source) ||
+		if ((OperatorIsNonReorderable(*source) && source->type != LogicalOperatorType::LOGICAL_LIMIT) ||
 		    (OperatorNeedsRelation(source->type) && source->type != LogicalOperatorType::LOGICAL_PROJECTION)) {
 			return false;
 		}
@@ -802,7 +803,11 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 			return false;
 		}
 		op->SetEstimatedCardinality(combined_stats->GetCardinalityForPlan());
-		return AddRelation(input_op, parent, std::move(*combined_stats));
+		if (!AddRelation(input_op, parent, std::move(*combined_stats))) {
+			return false;
+		}
+		// A LIMIT must preserve the recursive reference's join-order restriction.
+		return !IsProjectedRecursiveCTERef(*op, optimizer) || RecursiveCTERefCanReorder(parent);
 	}
 
 	switch (op->type) {

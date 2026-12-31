@@ -1,0 +1,102 @@
+# name: test/optimizer/joins/semi_join_always_matches_join_order.test
+# description: The LIMIT 1 of a semi join that always matches stays above the join on its right side
+# group: [joins]
+
+statement ok
+SET debug_verify_column_bindings=true
+
+statement ok
+CREATE TABLE a AS SELECT range AS x FROM range(3);
+
+statement ok
+CREATE TABLE b AS SELECT range AS y FROM range(4);
+
+statement ok
+CREATE TABLE c AS SELECT range AS z FROM range(5);
+
+statement ok
+CREATE TABLE d AS SELECT range + 10 AS w FROM range(5);
+
+# a filter over two tables starts statistics propagation before the join order
+query I
+SELECT x FROM a LEFT JOIN b ON x = b.y SEMI JOIN (b b2 JOIN c ON b2.y = z) ON z > 1
+WHERE x + coalesce(b.y, 0) >= 0 ORDER BY x;
+----
+0
+1
+2
+
+query I
+SELECT x FROM a LEFT JOIN b ON x = b.y SEMI JOIN (b b2 JOIN c ON b2.y = z) ON x > 0
+WHERE x + coalesce(b.y, 0) >= 0 ORDER BY x;
+----
+1
+2
+
+query I
+SELECT count(*) FROM a LEFT JOIN b ON x = b.y SEMI JOIN (b b2 CROSS JOIN c) ON true
+WHERE x + coalesce(b.y, 0) >= 0;
+----
+3
+
+# the join condition is always true according to the statistics
+query I
+SELECT x FROM a LEFT JOIN b ON x = b.y SEMI JOIN (b b2 JOIN d ON b2.y + 10 = w) ON x < w
+WHERE x + coalesce(b.y, 0) >= 0 ORDER BY x;
+----
+0
+1
+2
+
+query I
+SELECT x FROM a LEFT JOIN b ON x = b.y SEMI JOIN (b b2 JOIN c ON b2.y = z JOIN a a2 ON a2.x = z) ON z > 0
+WHERE x + coalesce(b.y, 0) >= 0 ORDER BY x;
+----
+0
+1
+2
+
+query I
+SELECT x FROM a LEFT JOIN b ON x = b.y SEMI JOIN (b b2 SEMI JOIN (b b3 JOIN c ON b3.y = z) ON z > 1) ON b2.y > 0
+WHERE x + coalesce(b.y, 0) >= 0 ORDER BY x;
+----
+0
+1
+2
+
+# the filter is in another part of the query
+query II
+SELECT (SELECT count(*) FROM a SEMI JOIN (b CROSS JOIN c) ON z > 2), count(*)
+FROM a LEFT JOIN b ON x = y WHERE x + coalesce(y, 0) >= 0;
+----
+3	3
+
+statement ok
+CREATE TABLE t(i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 1), (2, 1);
+
+query I
+SELECT a.i FROM t a SEMI JOIN (t b CROSS JOIN t c) ON true LEFT JOIN t d ON d.i = a.i
+WHERE d.i IS NOT DISTINCT FROM a.i ORDER BY ALL;
+----
+1
+2
+
+# the first row of the right side does not pass its filter
+query I
+SELECT a.i FROM t a SEMI JOIN t b ON b.i > b.j LEFT JOIN t d ON d.i = a.i
+WHERE d.i IS NOT DISTINCT FROM a.i ORDER BY ALL;
+----
+1
+2
+
+statement ok
+SET explain_output='optimized_only'
+
+query II
+EXPLAIN (FORMAT JSON) SELECT x FROM a LEFT JOIN b ON x = b.y SEMI JOIN (b b2 JOIN c ON b2.y = z) ON z > 1
+WHERE x + coalesce(b.y, 0) >= 0;
+----
+logical_opt	<REGEX>:.*CROSS_PRODUCT.*LIMIT.*

@@ -1260,6 +1260,10 @@ FilterPushdownResult FilterCombiner::TryPushdownTemporalCastFilter(TableFilterSe
 	if (constant_value.IsNull()) {
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
+	// Casts need not preserve order for constants below -infinity
+	if (constant_value.type() == target_type && constant_value < Value::NegativeInfinity(target_type)) {
+		return FilterPushdownResult::NO_PUSHDOWN;
+	}
 	auto cast_result = constant_value.TryCastAs(context, source_type, &error_msg);
 	if (!cast_result) {
 		return FilterPushdownResult::NO_PUSHDOWN;

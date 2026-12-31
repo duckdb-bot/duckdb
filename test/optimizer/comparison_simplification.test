@@ -328,3 +328,126 @@ query I
 SELECT id FROM date_infinity_test WHERE d = TIMESTAMP '-infinity' ORDER BY id;
 ----
 1
+
+# The smallest TIMESTAMP is stored below -infinity, so no DATE is before it, not even the DATE -infinity
+query I
+SELECT make_timestamp(-9223372036854775807 - 1) < TIMESTAMP '-infinity';
+----
+true
+
+query I
+SELECT id FROM date_infinity_test WHERE d < make_timestamp(-9223372036854775807 - 1) ORDER BY id;
+----
+
+query I
+SELECT id FROM date_infinity_test WHERE d <= make_timestamp(-9223372036854775807 - 1) ORDER BY id;
+----
+
+query I
+SELECT id FROM date_infinity_test WHERE d >= make_timestamp(-9223372036854775807 - 1) ORDER BY id;
+----
+1
+2
+3
+
+query I
+SELECT id FROM date_infinity_test WHERE d > make_timestamp(-9223372036854775807 - 1) ORDER BY id;
+----
+1
+2
+3
+
+query I
+SELECT id FROM date_infinity_test WHERE make_timestamp(-9223372036854775807 - 1) > d ORDER BY id;
+----
+
+query I
+SELECT id FROM date_infinity_test WHERE make_timestamp(-9223372036854775807 - 1) >= d ORDER BY id;
+----
+
+query I
+SELECT id FROM date_infinity_test WHERE make_timestamp(-9223372036854775807 - 1) <= d ORDER BY id;
+----
+1
+2
+3
+
+query I
+SELECT id FROM date_infinity_test WHERE make_timestamp(-9223372036854775807 - 1) < d ORDER BY id;
+----
+1
+2
+3
+
+query I
+SELECT id FROM date_infinity_test WHERE d = make_timestamp(-9223372036854775807 - 1) ORDER BY id;
+----
+
+query I
+SELECT id FROM date_infinity_test WHERE d <> make_timestamp(-9223372036854775807 - 1) ORDER BY id;
+----
+1
+2
+3
+
+# The next TIMESTAMP is the first one after -infinity
+query I
+SELECT id FROM date_infinity_test WHERE d < make_timestamp(-9223372036854775806) ORDER BY id;
+----
+1
+
+query I
+SELECT id FROM date_infinity_test WHERE d >= make_timestamp(-9223372036854775806) ORDER BY id;
+----
+2
+3
+
+# No bound on the column keeps a table whose only value is -infinity
+statement ok
+CREATE TABLE date_minus_infinity_test (d DATE);
+
+statement ok
+INSERT INTO date_minus_infinity_test VALUES (DATE '-infinity');
+
+query I
+SELECT d FROM date_minus_infinity_test WHERE d >= make_timestamp(-9223372036854775807 - 1);
+----
+-infinity
+
+query I
+SELECT d FROM date_minus_infinity_test WHERE make_timestamp(-9223372036854775807 - 1) < d;
+----
+-infinity
+
+query I
+SELECT d FROM date_minus_infinity_test
+WHERE d BETWEEN make_timestamp(-9223372036854775807 - 1) AND TIMESTAMP 'infinity';
+----
+-infinity
+
+query I
+SELECT d FROM date_minus_infinity_test WHERE d < make_timestamp(-9223372036854775807 - 1);
+----
+
+# The other TIMESTAMP types have a value below their -infinity as well
+query I
+SELECT d FROM date_minus_infinity_test WHERE d >= make_timestamp_ns(-9223372036854775807 - 1);
+----
+-infinity
+
+query I
+SELECT d FROM date_minus_infinity_test WHERE d >= make_timestamp(-9223372036854775807 - 1)::TIMESTAMPTZ;
+----
+-infinity
+
+# A row group whose only value is -infinity is read
+statement ok
+CREATE TABLE date_row_groups_test AS
+SELECT CASE WHEN i < 122880 THEN DATE '-infinity' ELSE DATE '2000-01-01' END AS d FROM range(245760) t(i);
+
+query II
+SELECT d, count(*) FROM date_row_groups_test
+WHERE d >= make_timestamp(-9223372036854775807 - 1) GROUP BY d ORDER BY d;
+----
+-infinity	122880
+2000-01-01	122880

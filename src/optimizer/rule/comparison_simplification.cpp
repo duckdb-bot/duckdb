@@ -51,6 +51,11 @@ static bool DateTimestampComparisonIsInvertible(ClientContext &context, BoundFun
 		break;
 	}
 
+	// The TIMESTAMP that is stored below -infinity is before every DATE, also before the DATE -infinity
+	if (timestamp < timestamp_t::ninfinity()) {
+		return false;
+	}
+
 	// The examples describe the column-left form; column-right comparisons invert the day bump.
 	bool add_one_day;
 	switch (op) {

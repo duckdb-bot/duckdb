@@ -242,6 +242,8 @@ public:
 	vector<FullLinePosition> line_positions_per_row;
 	bool added_last_line = false;
 	bool quoted_new_line = false;
+	//! If a line over the maximum line size comes before the first row of this chunk
+	bool starts_with_long_line = false;
 
 	//! If we are trying a row or not when figuring out the next row to start from.
 	bool try_row = false;

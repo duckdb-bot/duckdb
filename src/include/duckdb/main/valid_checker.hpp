@@ -38,6 +38,8 @@ public:
 	}
 	//! Invalidate the instance after a fatal error, unless an attached database already handled it (ScopeFatalError)
 	DUCKDB_API static void Invalidate(DatabaseInstance &db, const ErrorData &error);
+	//! Invalidate the instance if the exception is a fatal or internal error, never throws
+	DUCKDB_API static void InvalidateOnFatalError(DatabaseInstance &db, const std::exception &ex);
 	template <class T>
 	static void Invalidate(T &o, string error) {
 		Get(o).Invalidate(std::move(error));

@@ -4,13 +4,13 @@
 
 #include "shell_thread_stack_size.hpp"
 
-#include <cerrno>
 #include <cstring>
 #include <limits>
 #include <thread>
 
 #if defined(__linux__)
 #include <features.h>
+#include <limits.h>
 #include <pthread.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -55,113 +55,60 @@ static string PthreadError(const char *function, int error) {
 	return string(function) + " failed: " + std::strerror(error);
 }
 
-enum class ThreadStackProbeResult : uint8_t { SUCCESS, TOO_SMALL, ERROR };
-
-// glibc's fixed Linux minimum excludes the binary-specific static TLS overhead.
+// glibc's minimum without static TLS on x86_64, PTHREAD_STACK_MIN is larger on others such as arm64.
 static constexpr size_t GLIBC_PTHREAD_STACK_MIN = 16384;
+// The room that glibc requires next to the static TLS on most architectures.
+static constexpr size_t GLIBC_MINIMAL_REST_STACK = 2048;
+// Stack for code that runs before the probe such as sanitizer hooks, a default stack can be as small as glibc allows.
+static constexpr size_t PROBE_STACK_RESERVE = 16384;
 
-static void *MinimumThreadStackProbe(void *) {
+static void *ThreadStackProbe(void *frame) {
+	*static_cast<uintptr_t *>(frame) = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
 	return nullptr;
 }
 
-// Extra stack below each probe stack (with a guard page below it) for thread startup code such as sanitizer hooks.
-// The probe only measures glibc's per-thread overhead; worker threads get the requested size on top of it.
-static constexpr size_t PROBE_STACK_RESERVE = 16384;
-
-static ThreadStackProbeResult TryThreadStackSize(size_t stack_size, size_t page_size, string &error) {
+//! Measures how much of its stack a thread has in use when its function starts, nearly all of it static TLS
+static int GetUsedThreadStackSize(void *stack, size_t stack_size, size_t &used_size) {
 	pthread_attr_t attributes;
 	auto result = pthread_attr_init(&attributes);
 	if (result != 0) {
-		error = PthreadError("pthread_attr_init", result);
-		return ThreadStackProbeResult::ERROR;
+		return result;
 	}
-
-	auto guard_and_reserve_size = page_size + PROBE_STACK_RESERVE;
-	if (stack_size > std::numeric_limits<size_t>::max() - guard_and_reserve_size) {
-		pthread_attr_destroy(&attributes);
-		error = "Failed to map a " + to_string(stack_size) + " byte probe stack";
-		return ThreadStackProbeResult::ERROR;
-	}
-	auto mapping_size = guard_and_reserve_size + stack_size;
-	auto mapping = mmap(nullptr, mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
-	if (mapping == MAP_FAILED) {
-		pthread_attr_destroy(&attributes);
-		error = "Failed to map a " + to_string(stack_size) + " byte probe stack";
-		return ThreadStackProbeResult::ERROR;
-	}
-	if (mprotect(mapping, page_size, PROT_NONE) != 0) {
-		error = PthreadError("mprotect", errno);
-		pthread_attr_destroy(&attributes);
-		munmap(mapping, mapping_size);
-		return ThreadStackProbeResult::ERROR;
-	}
-
-	auto stack = static_cast<char *>(mapping) + guard_and_reserve_size;
-	result = pthread_attr_setstack(&attributes, stack, stack_size);
-	if (result != 0) {
-		pthread_attr_destroy(&attributes);
-		munmap(mapping, mapping_size);
-		if (result == EINVAL) {
-			return ThreadStackProbeResult::TOO_SMALL;
-		}
-		error = PthreadError("pthread_attr_setstack", result);
-		return ThreadStackProbeResult::ERROR;
-	}
-
 	pthread_t probe;
-	result = pthread_create(&probe, &attributes, MinimumThreadStackProbe, nullptr);
-	auto destroy_result = pthread_attr_destroy(&attributes);
-	if (result != 0) {
-		munmap(mapping, mapping_size);
-		if (result == EINVAL) {
-			return ThreadStackProbeResult::TOO_SMALL;
-		}
-		error = PthreadError("pthread_create", result);
-		return ThreadStackProbeResult::ERROR;
+	uintptr_t frame = 0;
+	result = pthread_attr_setstack(&attributes, stack, stack_size);
+	if (result == 0) {
+		result = pthread_create(&probe, &attributes, ThreadStackProbe, &frame);
 	}
-	auto join_result = pthread_join(probe, nullptr);
-	munmap(mapping, mapping_size);
-	if (join_result != 0) {
-		error = PthreadError("pthread_join", join_result);
-		return ThreadStackProbeResult::ERROR;
+	if (result == 0) {
+		result = pthread_join(probe, nullptr);
 	}
-	if (destroy_result != 0) {
-		error = PthreadError("pthread_attr_destroy", destroy_result);
-		return ThreadStackProbeResult::ERROR;
-	}
-	return ThreadStackProbeResult::SUCCESS;
+	pthread_attr_destroy(&attributes);
+	used_size = reinterpret_cast<uintptr_t>(stack) + stack_size - frame;
+	return result;
 }
 
 static bool GetMinimumThreadStackSize(size_t default_stack_size, size_t page_size, size_t &minimum_stack_size,
                                       string &error) {
-	auto lower_page = (GLIBC_PTHREAD_STACK_MIN + page_size - 1) / page_size;
-	auto upper_page = default_stack_size / page_size;
-	if (upper_page < lower_page) {
-		error = "Default pthread stack size is below the glibc minimum";
+	auto probe_stack_size = default_stack_size + PROBE_STACK_RESERVE;
+	// The stack is mapped here, glibc would cache a stack of its own and give it to a later thread.
+	void *stack = MAP_FAILED;
+	if (probe_stack_size > default_stack_size) {
+		stack = mmap(nullptr, probe_stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+	}
+	if (stack == MAP_FAILED) {
+		error = "Failed to map a " + to_string(default_stack_size) + " byte probe stack";
 		return false;
 	}
-	auto default_probe_result = TryThreadStackSize(upper_page * page_size, page_size, error);
-	if (default_probe_result != ThreadStackProbeResult::SUCCESS) {
-		if (default_probe_result == ThreadStackProbeResult::TOO_SMALL) {
-			error = "Unable to create a thread with the default pthread stack size";
-		} else {
-			error = "Unable to create a thread with the default pthread stack size: " + error;
-		}
+	size_t used_size = 0;
+	auto result = GetUsedThreadStackSize(stack, probe_stack_size, used_size);
+	munmap(stack, probe_stack_size);
+	if (result != 0) {
+		error = PthreadError("creating a thread with the default pthread stack size", result);
 		return false;
 	}
-
-	while (lower_page < upper_page) {
-		auto middle_page = lower_page + (upper_page - lower_page) / 2;
-		auto probe_result = TryThreadStackSize(middle_page * page_size, page_size, error);
-		if (probe_result == ThreadStackProbeResult::SUCCESS) {
-			upper_page = middle_page;
-		} else if (probe_result == ThreadStackProbeResult::TOO_SMALL) {
-			lower_page = middle_page + 1;
-		} else {
-			return false;
-		}
-	}
-	minimum_stack_size = lower_page * page_size;
+	auto minimum_pages = (used_size + GLIBC_MINIMAL_REST_STACK + page_size - 1) / page_size;
+	minimum_stack_size = MaxValue<size_t>(minimum_pages * page_size, PTHREAD_STACK_MIN);
 	return true;
 }
 

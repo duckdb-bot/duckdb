@@ -74,6 +74,39 @@ select '1900'::date
 ----
 ^
 
+# text that is no geometry, the byte that fails is marked in a plain literal
+statement error
+SELECT 'POINT(1 nope)'::GEOMETRY
+----
+LINE 1: SELECT 'POINT(1 nope)'::GEOMETRY
+                        ^
+
+# the text ends too early
+statement error
+SELECT 'POINT(1 2'::GEOMETRY
+----
+LINE 1: SELECT 'POINT(1 2'::GEOMETRY
+                         ^
+
+# a literal with a prefix, dollar quotes or an escaped quote is marked as a whole
+statement error
+SELECT E'POINT(1 nope)'::GEOMETRY
+----
+LINE 1: SELECT E'POINT(1 nope)'::GEOMETRY
+               ^^^^^^^^^^^^^^^^
+
+statement error
+SELECT $$POINT(1 nope)$$::GEOMETRY
+----
+LINE 1: SELECT $$POINT(1 nope)$$::GEOMETRY
+               ^^^^^^^^^^^^^^^^^
+
+statement error
+SELECT 'POINT(1 no''pe)'::GEOMETRY
+----
+LINE 1: SELECT 'POINT(1 no''pe)'::GEOMETRY
+               ^^^^^^^^^^^^^^^^^
+
 statement error
 select 42::utinyint + 'hello'
 ----

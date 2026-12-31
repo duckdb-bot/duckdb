@@ -70,9 +70,9 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 		if (col_ref.IsQualified()) {
 			// the table qualifier is the component directly before the column name
 			auto &names = col_ref.ColumnNames();
-			if (names[names.size() - 2].StartsWith(DummyBinding::DUMMY_NAME)) {
-				bind_macro_parameter = true;
-			}
+			// an argument can name a parameter of another macro
+			bind_macro_parameter = names[names.size() - 2] == macro_binding->GetAlias() &&
+			                       macro_binding->HasMatchingBinding(col_ref.GetColumnName());
 		} else {
 			bind_macro_parameter = macro_binding->HasMatchingBinding(col_ref.GetColumnName());
 		}
@@ -242,15 +242,87 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 	return macro_def;
 }
 
+bool ExpressionBinder::QualifyMacroParameters(FunctionExpression &call) {
+	if (binder.columns_hide_macro_parameters) {
+		// the arguments are the text of another macro already
+		return true;
+	}
+	if (!binder.macro_binding || binder.HasVisibleScopedMacros()) {
+		// the text of a macro in a WITH clause can name the parameters too
+		return false;
+	}
+	bool all_qualified = true;
+	for (auto &argument : call.GetArgumentsMutable()) {
+		auto &expr = argument.GetExpressionMutable();
+		all_qualified = QualifyMacroParameters(expr, false) && all_qualified;
+		// the queries in an argument stay the text of the macro that is being created
+		ParsedExpressionIterator::EnumerateQueryNodes(
+		    *expr, [](QueryNode &node) { node.SetMacroParameterConflict(MacroParameterConflict::THROW); });
+	}
+	return all_qualified;
+}
+
+bool ExpressionBinder::QualifyMacroParameters(unique_ptr<ParsedExpression> &expr, bool in_lambda) {
+	switch (expr->GetExpressionClass()) {
+	case ExpressionClass::COLUMN_REF: {
+		auto &col_ref = expr->Cast<ColumnRefExpression>();
+		auto &name = col_ref.ColumnNames()[0];
+		if (!binder.macro_binding->HasMatchingBinding(name)) {
+			return true;
+		}
+		if (in_lambda || col_ref.IsQualified() || LambdaRefExpression::FindMatchingBinding(lambda_bindings, name) ||
+		    !binder.bind_context.GetMatchingBindings(name).empty()) {
+			// the name can also be a table, a column or the parameter of a lambda
+			return false;
+		}
+		auto parameter = binder.bind_context.CreateColumnReference(*binder.macro_binding, name);
+		parameter->SetAlias(expr->GetAlias());
+		parameter->SetQueryLocation(expr->GetQueryLocation());
+		expr = std::move(parameter);
+		return true;
+	}
+	case ExpressionClass::FUNCTION: {
+		// "p.abs()" is a call on the parameter
+		auto &path = expr->Cast<FunctionExpression>().GetQualifiedName().Path();
+		if (path.size() > 1 && binder.macro_binding->HasMatchingBinding(path[0])) {
+			return false;
+		}
+		break;
+	}
+	case ExpressionClass::LAMBDA:
+		in_lambda = true;
+		break;
+	default:
+		break;
+	}
+	bool all_qualified = true;
+	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
+		all_qualified = QualifyMacroParameters(child, in_lambda) && all_qualified;
+	});
+	return all_qualified;
+}
+
 BindResult ExpressionBinder::BindMacro(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
                                        idx_t depth, optional_ptr<const WindowExpression> window) {
 	auto stack_checker = StackCheck(function, 3);
 	// expanding nested macros can take a long time, allow the query to be interrupted
 	context.FastInterruptCheck();
 
+	unique_ptr<FunctionExpression> qualified;
+	bool columns_hide_parameters = false;
+	if (binder.macro_binding && !window) {
+		qualified = unique_ptr_cast<ParsedExpression, FunctionExpression>(function.Copy());
+		columns_hide_parameters = QualifyMacroParameters(*qualified);
+	}
+
 	// unfold the macro expression
 	unique_ptr<ParsedExpression> expr;
-	auto &member = UnfoldMacroExpression(function, macro_func, window, depth, expr);
+	auto &member = UnfoldMacroExpression(qualified ? *qualified : function, macro_func, window, depth, expr);
+	if (columns_hide_parameters) {
+		// a column in the body wins over a parameter of the macro that is being created
+		ParsedExpressionIterator::EnumerateQueryNodes(
+		    *expr, [](QueryNode &node) { node.SetMacroParameterConflict(MacroParameterConflict::USE_COLUMN); });
+	}
 	if (function.IsCatalogOwned()) {
 		// the body of a macro called from catalog-owned SQL is catalog-owned too
 		Binder::MarkCatalogOwned(*expr);

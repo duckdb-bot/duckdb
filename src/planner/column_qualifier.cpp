@@ -170,10 +170,11 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 	// throw an error if a macro parameter name conflicts with a column name
 	auto is_macro_column = false;
 	if (binder.macro_binding && binder.macro_binding->HasMatchingBinding(column_name)) {
-		is_macro_column = true;
-		if (table_binding) {
+		if (table_binding && !binder.columns_hide_macro_parameters) {
 			throw BinderException(expr, "Conflicting column names for column " + column_name + "!");
 		}
+		// a column wins in the text of another macro
+		is_macro_column = !table_binding;
 	}
 
 	// bind as a macro column

@@ -60,6 +60,9 @@ public:
 	static CommonTableExpressionMap Deserialize(Deserializer &deserializer);
 };
 
+//! What to do when a column and a parameter of the macro that is being created have the same name
+enum class MacroParameterConflict : uint8_t { INHERIT, THROW, USE_COLUMN };
+
 class QueryNode {
 public:
 	explicit QueryNode(QueryNodeType type) : type(type) {
@@ -73,8 +76,17 @@ public:
 	vector<unique_ptr<ResultModifier>> modifiers;
 	//! CTEs (used by SelectNode and SetOperationNode)
 	CommonTableExpressionMap cte_map;
+	//! Set by the binder for the queries in the bodies and arguments of macro calls, others inherit it
+	MacroParameterConflict macro_parameter_conflict = MacroParameterConflict::INHERIT;
 
 public:
+	//! Set what to do with a conflict, unless that is set already
+	void SetMacroParameterConflict(MacroParameterConflict conflict) {
+		if (macro_parameter_conflict == MacroParameterConflict::INHERIT) {
+			macro_parameter_conflict = conflict;
+		}
+	}
+
 	//! Convert the query node to a string
 	virtual string ToString() const = 0;
 

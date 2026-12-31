@@ -505,6 +505,11 @@ bool AggregateReuseOptimizer::TryReuseMaterializedAggregate(unique_ptr<LogicalOp
 			return false;
 		}
 		auto &bound_aggregate = expression->Cast<BoundAggregateExpression>();
+		if (bound_aggregate.StateExportMode() == AggregateStateExportMode::STATE_EXPORT &&
+		    bound_aggregate.GetOrderBys()) {
+			// The exported state of an ordered aggregate holds every row, also the repeated ones
+			return false;
+		}
 		if (!bound_aggregate.IsDistinct() &&
 		    bound_aggregate.Function().GetDistinctDependent() != AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT) {
 			return false;

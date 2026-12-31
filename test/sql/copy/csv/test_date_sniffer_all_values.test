@@ -1,0 +1,185 @@
+# name: test/sql/copy/csv/test_date_sniffer_all_values.test
+# description: The CSV sniffer reads a column as dates only with a format that fits all of its values
+# group: [csv]
+
+# with the year first these are days that February does not have
+statement ok
+COPY (FROM (VALUES ('13/02/31'), (NULL), ('14/02/31'), ('01/02/29')) t(d)) TO '{TEST_DIR}/day_first.csv';
+
+query I
+FROM read_csv('{TEST_DIR}/day_first.csv');
+----
+2031-02-13
+NULL
+2031-02-14
+2029-02-01
+
+query II
+SELECT Columns, DateFormat FROM sniff_csv('{TEST_DIR}/day_first.csv');
+----
+[{'name': d, 'type': DATE}]	%d/%m/%y
+
+# the first row is data when it is a date as well
+statement ok
+COPY (FROM (VALUES ('13/02/31', 'a'), ('14/02/31', 'b')) t(d, s)) TO '{TEST_DIR}/no_header.csv' (HEADER false);
+
+query II
+FROM read_csv('{TEST_DIR}/no_header.csv');
+----
+2031-02-13	a
+2031-02-14	b
+
+statement ok
+COPY (FROM (VALUES ('13/02/31 10:11:12'), ('14/02/31 10:11:12')) t(ts)) TO '{TEST_DIR}/timestamps.csv';
+
+query I
+FROM read_csv('{TEST_DIR}/timestamps.csv');
+----
+2031-02-13 10:11:12
+2031-02-14 10:11:12
+
+query I
+SELECT TimestampFormat FROM sniff_csv('{TEST_DIR}/timestamps.csv');
+----
+%d/%m/%y %H:%M:%S
+
+# the second row rules out that the day is first
+statement ok
+COPY (FROM (VALUES ('01/02/31'), ('01/13/31')) t(d)) TO '{TEST_DIR}/month_first.csv';
+
+query I
+FROM read_csv('{TEST_DIR}/month_first.csv');
+----
+2031-01-02
+2031-01-13
+
+# the order of the columns does not matter
+foreach columns d,e e,d
+
+statement ok
+COPY (SELECT {columns} FROM (VALUES ('13/02/31', '01/02/05'), ('14/02/31', '03/04/05')) t(d, e)) TO '{TEST_DIR}/two_columns.csv';
+
+query II
+SELECT d, e FROM read_csv('{TEST_DIR}/two_columns.csv', delim = ',', quote = '"', escape = '"', comment = '');
+----
+2031-02-13	2005-02-01
+2031-02-14	2005-04-03
+
+endloop
+
+# the format of the later columns reads the first one as well
+statement ok
+COPY (FROM (VALUES ('20/02/30', '13/02/32', '1/2/3'), ('21/02/29', '14/02/33', '4/5/6')) t(d, e, f)) TO '{TEST_DIR}/later_columns.csv';
+
+query III
+FROM read_csv('{TEST_DIR}/later_columns.csv', delim = ',', quote = '"', escape = '"', comment = '');
+----
+2030-02-20	2032-02-13	2003-02-01
+2029-02-21	2033-02-14	2006-05-04
+
+# numbers of versions are no dates and do not change the format of the dates next to them
+foreach columns d,version version,d
+
+statement ok
+COPY (SELECT {columns} FROM (VALUES ('1.2.20', '2.13.2'), ('3.2.20', '4.13.2')) t(d, version)) TO '{TEST_DIR}/versions.csv';
+
+query II
+SELECT d, version FROM read_csv('{TEST_DIR}/versions.csv', delim = ',', quote = '"', escape = '"', comment = '');
+----
+2020-02-01	2.13.2
+2020-02-03	4.13.2
+
+endloop
+
+# no format reads all values
+statement ok
+COPY (FROM (VALUES ('13/02/31'), ('30/02/31')) t(d)) TO '{TEST_DIR}/no_format.csv';
+
+query I
+FROM read_csv('{TEST_DIR}/no_format.csv');
+----
+13/02/31
+30/02/31
+
+# the last value fits another format than the first ones
+foreach values ('01/02/2020'),('13/02/2020'),('02/28/2020') ('2020-01-01'),('2020-01-02'),('2020/01/03')
+
+statement ok
+COPY (FROM (VALUES {values}) t(d)) TO '{TEST_DIR}/two_formats.csv';
+
+query II
+SELECT count(*), count(*) FILTER (typeof(d) = 'VARCHAR') FROM read_csv('{TEST_DIR}/two_formats.csv');
+----
+3	3
+
+endloop
+
+statement ok
+COPY (FROM (VALUES ('45/01/05 10:11:12'), ('31/12/99 10:11:12')) t(ts)) TO '{TEST_DIR}/two_timestamp_formats.csv';
+
+query I
+FROM read_csv('{TEST_DIR}/two_timestamp_formats.csv');
+----
+45/01/05 10:11:12
+31/12/99 10:11:12
+
+# the first row is data when it is a date in one of the formats, or NULL
+statement ok
+COPY (FROM (VALUES ('28/02/2020'), ('01/02/2020'), ('13/02/2020'), ('02/28/2020')) t(d)) TO '{TEST_DIR}/two_formats_no_header.csv' (HEADER false);
+
+foreach option ignore_errors all_varchar null_padding
+
+query I
+FROM read_csv('{TEST_DIR}/two_formats_no_header.csv', {option} = true);
+----
+28/02/2020
+01/02/2020
+13/02/2020
+02/28/2020
+
+endloop
+
+foreach first_date NULL 'infinity'
+
+statement ok
+COPY (FROM (VALUES ('a', {first_date}), ('b', '01/02/2020'), ('c', '13/02/2020'), ('d', '02/28/2020')) t(s, d)) TO '{TEST_DIR}/first_date_no_header.csv' (HEADER false);
+
+query II
+SELECT string_agg(s, '' ORDER BY s), count(*) FILTER (d LIKE '%/02/2020') FROM read_csv('{TEST_DIR}/first_date_no_header.csv', names = ['s', 'd']);
+----
+abcd	2
+
+endloop
+
+# such a column does not keep the dates next to it from another format
+foreach columns two_formats,d d,two_formats
+
+statement ok
+COPY (SELECT {columns} FROM (VALUES ('45/01/05', '02/28/20'), ('31/12/99', '01/31/20')) t(two_formats, d)) TO '{TEST_DIR}/next_to_two_formats.csv';
+
+query II
+SELECT two_formats, d FROM read_csv('{TEST_DIR}/next_to_two_formats.csv', delim = ',', quote = '"', escape = '"', comment = '');
+----
+45/01/05	2020-02-28
+31/12/99	2020-01-31
+
+endloop
+
+# a value far below can rule out the format as well
+statement ok
+COPY (SELECT CASE WHEN i = 5000 THEN '30/02/31' ELSE '13/02/31' END AS d FROM range(6000) t(i)) TO '{TEST_DIR}/late_value.csv';
+
+query II
+SELECT typeof(d), count(*) FROM read_csv('{TEST_DIR}/late_value.csv') GROUP BY ALL;
+----
+VARCHAR	6000
+
+# the files of a list could get different formats
+query I
+SELECT DISTINCT d FROM read_csv(['{TEST_DIR}/day_first.csv', '{TEST_DIR}/no_format.csv']) ORDER BY d;
+----
+01/02/29
+13/02/31
+14/02/31
+30/02/31
+NULL

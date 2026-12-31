@@ -21,6 +21,8 @@ struct HeaderValue {
 		return is_null;
 	}
 	bool is_null = false;
+	//! Whether it is one of the dates of a column that is text because no format reads them all
+	bool is_date = false;
 	string value;
 };
 } // namespace duckdb

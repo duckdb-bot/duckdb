@@ -187,29 +187,12 @@ static bool PushdownProjectionExpression(ClientContext &context, const TableFunc
 	return true;
 }
 
-//! The same, for the multi-file wrapper around read_single_csv_file - every file is bound against the schema of the
-//! scan, so the pushed-down type has to be applied there too. That way the CSV reader converts to it itself, and
-//! "ignore_errors" applies to the conversions that fail
-static bool PushdownProjectionExpressionMultiFile(ClientContext &context,
-                                                  const TableFunctionProjectionExpressionInput &input) {
-	if (!PushdownProjectionExpression(context, input)) {
-		return false;
-	}
-	auto &bind_data = input.get.bind_data.write().Cast<MultiFileBindData>();
-	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
-	const idx_t idx = input.get.GetColumnIds()[input.column_index].GetPrimaryIndex();
-	if (idx < data.options.expected_types.size()) {
-		data.options.expected_types[idx] = input.expr.Cast<BoundFunctionExpression>().GetReturnType();
-	}
-	return true;
-}
-
 TableFunction ReadCSVTableFunction::GetFunction() {
 	// the multi-file CSV reader is the single-file CSV reader wrapped into a multi-file function
 	auto read_csv = ReadCSVTableFunction::GetMultiFileFunction("read_csv");
 	read_csv.serialize = CSVReaderSerialize;
 	read_csv.deserialize = CSVReaderDeserialize;
-	read_csv.projection_expression_pushdown = PushdownProjectionExpressionMultiFile;
+	read_csv.projection_expression_pushdown = PushdownProjectionExpression;
 	return read_csv;
 }
 

@@ -184,6 +184,8 @@ struct ParseTypeInfo {
 	PhysicalType internal_type;
 	uint32_t scale;
 	uint32_t width;
+	//! DATE or TIMESTAMP when the values of a column that is cast have the format of this type
+	LogicalTypeId format_type = LogicalTypeId::INVALID;
 };
 
 class StringValueResult : public ScannerResult {
@@ -440,6 +442,8 @@ public:
 	inline idx_t HandleMultiDelimiter(const idx_t buffer_pos) const;
 
 	DataChunk &ToChunk();
+	//! The values of a column with a format, written as text that its cast reads
+	unique_ptr<Vector> GetTextForCast(idx_t column);
 	//! Resets the state of the result
 	void Reset();
 

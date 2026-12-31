@@ -70,6 +70,16 @@ struct HasType {
 	bool timestamp = false;
 };
 
+//! The date and timestamp formats that the sniffer moved on from after the type detection, until the sample confirms it
+struct FormatMoves {
+	//! The formats that the type detection had settled, by their type
+	map<LogicalTypeId, string> previous_formats;
+	//! The type candidates that the columns of these types and the columns of the moves have with those formats
+	unordered_map<idx_t, vector<LogicalType>> previous_candidates;
+	//! The columns that the new format of such a type reads in every chunk so far, by that type
+	map<LogicalTypeId, unordered_set<idx_t>> read_columns;
+};
+
 //! Sniffer that detects Header, Dialect and Types of CSV Files
 class CSVSniffer {
 public:
@@ -174,9 +184,18 @@ private:
 	//! Functions that performs detection for date and timestamp formats
 	void DetectDateAndTimeStampFormats(CSVStateMachine &candidate, const LogicalType &sql_type, const string &separator,
 	                                   const string_t &dummy_val);
-	//! Sniffs the types from a data chunk
-	void SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machine,
-	                unordered_map<idx_t, vector<LogicalType>> &info_sql_types_candidates, idx_t start_idx_detection);
+	//! Sniffs the types from a data chunk, and returns the columns with dates that the format of their type left unread
+	map<LogicalTypeId, vector<idx_t>> SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machine,
+	                                             unordered_map<idx_t, vector<LogicalType>> &info_sql_types_candidates,
+	                                             idx_t start_idx_detection);
+	//! Makes a column text when one of its dates moved the format on to one that does not read all of them
+	void RemoveMixedDateColumns(DataChunk &data_chunk, CSVStateMachine &candidate, idx_t start_idx_detection);
+	//! Moves on to the formats that read such columns in full and every column of their type, and returns the moves
+	FormatMoves
+	NarrowDateAndTimeStampFormats(DataChunk &data_chunk, CSVStateMachine &candidate,
+	                              unordered_map<idx_t, vector<LogicalType>> &sql_types_candidates_per_column_idx,
+	                              const map<LogicalTypeId, vector<idx_t>> &unread_columns,
+	                              vector<HeaderValue> &first_row, idx_t start_idx_detection);
 
 	//! Variables for Type Detection
 	//! Format Candidates for Date and Timestamp Types
@@ -193,11 +212,21 @@ private:
 	//! Variable used for sniffing date and timestamp
 	map<LogicalTypeId, DateTimestampSniffing> format_candidates;
 	map<LogicalTypeId, DateTimestampSniffing> original_format_candidates;
+	//! What the best candidate moved on from, for the refinement to confirm
+	FormatMoves format_moves;
 
 	//! ------------------------------------------------------//
 	//! ------------------ Type Refinement ------------------ //
 	//! ------------------------------------------------------//
 	void RefineTypes();
+	//! Refines the type candidates of a column with a chunk
+	void RefineColumnTypes(Vector &parse_chunk_col, idx_t size, vector<LogicalType> &col_type_candidates) const;
+	//! Keeps the columns that the new format of a moved type reads in a later chunk as well
+	void RefineReadColumns(DataChunk &parse_chunk);
+	//! Exchanges the formats of the best candidate with the ones that its moves replaced
+	void SwapFormatMoves();
+	//! Takes the format moves back unless the sample keeps the columns of the replaced formats and the first row
+	void ConfirmFormatMoves();
 	bool TryCastVector(Vector &parse_chunk_col, idx_t size, const LogicalType &sql_type) const;
 	vector<LogicalType> detected_types;
 	//! If when finding a SQLNULL type in type detection we default it to varchar
@@ -208,6 +237,11 @@ private:
 	void DetectHeader();
 	static bool DetectHeaderWithSetColumn(ClientContext &context, vector<HeaderValue> &best_header_row,
 	                                      const SetColumns &set_columns, CSVReaderOptions &options);
+	//! Whether the types of the columns make the first row a header
+	static bool FirstRowIsHeader(ClientContext &context, vector<HeaderValue> &first_row,
+	                             const DialectOptions &dialect_options,
+	                             unordered_map<idx_t, vector<LogicalType>> &sql_types_candidates_per_column_idx,
+	                             const CSVReaderOptions &options);
 	static vector<Identifier>
 	DetectHeaderInternal(ClientContext &context, vector<HeaderValue> &best_header_row, CSVStateMachine &state_machine,
 	                     const SetColumns &set_columns,

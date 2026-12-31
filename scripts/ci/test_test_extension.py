@@ -243,7 +243,7 @@ class TestExtensionIntegrationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
 
-    def run_selected(self, test_ids):
+    def run_selected(self, test_ids, extra_flags=()):
         flags = [
             "--temp-dir-root",
             str(self.temp_root),
@@ -251,6 +251,7 @@ class TestExtensionIntegrationTest(unittest.TestCase):
             "integration",
             "--temp-dir-run-id",
             "on",
+            *extra_flags,
         ]
         sql = (
             "SELECT * FROM run_tests("
@@ -549,6 +550,21 @@ class TestExtensionIntegrationTest(unittest.TestCase):
         self.assertTrue(rows_by_id[failed_id]["failures"])
         for row in rows:
             self.assertEqual(row["partial_skip_reasons"], [])
+
+    def test_startup_queries_run_once_for_a_concurrent_loop_connection(self):
+        # every run of the startup queries on a connection adds one to its counter
+        count_runs = "SET VARIABLE startup_runs = coalesce(getvariable('startup_runs'), 0) + 1;"
+        config = self.root / "startup_queries.json"
+        config.write_text(json.dumps({"on_new_connection": count_runs}))
+        # the counter is read twice, since the startup queries must not run again between two statements
+        check_runs = "query I\nSELECT getvariable('startup_runs')\n----\n1\n\n"
+        test_id = self.create_test(
+            "concurrent_loop_startup_queries.test",
+            "concurrentloop threadid 0 2\n\n" + check_runs + check_runs + "endloop\n",
+        )
+        database = self.run_selected([test_id], ["--test-config", str(config)])
+        rows = self.query("SELECT test_id, status FROM test_results;", database)
+        self.assertEqual(rows, [{"test_id": test_id, "status": "passed"}])
 
     def test_bundle_discovery_does_not_load_fixture_extensions(self):
         extension_root = Path(self.binary).parent / "test" / "extension"

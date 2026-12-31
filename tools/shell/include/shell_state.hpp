@@ -181,6 +181,9 @@ public:
 	int lineno = 0;                           /* Line number of last line read from in */
 	FILE *in = nullptr;                       /* Read commands from this stream */
 	FILE *out = nullptr;                      /* Write results here */
+	int stdout_errno = 0;                     /* The errno of a failed write to stdout, 0 if there was none */
+	int outfile_errno = 0;                    /* The same for the file or the command that out writes to */
+	idx_t output_error_count = 0;             /* Number of times that output could not be written */
 	int nErr = 0;                             /* Number of errors seen */
 	RenderMode mode = RenderMode::LINE;       /* An output mode setting */
 	RenderMode modePrior = RenderMode::LINE;  /* Saved mode */
@@ -340,6 +343,8 @@ public:
 
 	void Initialize();
 	void Destroy();
+	//! Closes the database and then the output, and writes the text that stdout still holds
+	void Close();
 	void PushOutputMode();
 	void PopOutputMode();
 	void OutputCSV(const char *z, int bSep);
@@ -377,6 +382,8 @@ public:
 	void Print(duckdb::string_t str);
 	void Print(const char *str);
 	void Print(const string &str);
+	//! Writes the buffered text of stdout or of the output file, prints and counts an error when text was lost
+	void FlushOutput(FILE *file);
 	template <typename... ARGS>
 	void PrintF(PrintOutput stream, const string &str, ARGS... params) {
 		Print(stream, StringUtil::Format(str, params...));

@@ -1516,6 +1516,15 @@ public:
 	}
 };
 
+//! Whether the value can be written as a number, SQL has no literals for NaN, infinity and negative zero
+static bool IsNumberLiteral(const duckdb::LogicalType &type, const duckdb::string_t &value) {
+	if (!type.IsNumeric()) {
+		return false;
+	}
+	const auto number = value.GetString();
+	return StringUtil::CharacterIsDigit(number.back()) && number != "-0.0";
+}
+
 class ModeQuoteRenderer : public RowRenderer {
 public:
 	explicit ModeQuoteRenderer(ShellState &state) : RowRenderer(state) {
@@ -1543,7 +1552,7 @@ public:
 			if (i > 0) {
 				out.Print(col_sep);
 			}
-			if (types[i].IsNumeric() || is_null[i] || types[i].id() == duckdb::LogicalTypeId::BOOLEAN) {
+			if (is_null[i] || types[i].id() == duckdb::LogicalTypeId::BOOLEAN || IsNumberLiteral(types[i], data[i])) {
 				out.Print(data[i]);
 			} else {
 				out.OutputQuotedString(data[i].GetString());
@@ -1739,7 +1748,7 @@ public:
 			buffer.Print(i > 0 ? "," : " VALUES(");
 			if (is_null[i]) {
 				buffer.Print("NULL");
-			} else if (types[i].IsNumeric()) {
+			} else if (IsNumberLiteral(types[i], data[i])) {
 				buffer.Print(data[i]);
 			} else if (state.ShellHasFlag(ShellFlags::SHFLG_Newlines)) {
 				buffer.OutputQuotedString(data[i].GetString());

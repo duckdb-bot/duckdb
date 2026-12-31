@@ -490,9 +490,9 @@ OperatorResultType PhysicalNestedLoopJoin::ExecuteInternal(ExecutionContext &con
 	}
 }
 
-static void ResolveSimpleJoinPredicate(const vector<JoinCondition> &conditions, DataChunk &input,
-                                       PhysicalNestedLoopJoinState &state, NestedLoopJoinGlobalState &gstate,
-                                       bool found_match[]) {
+static void ResolveSimpleJoinPredicate(ClientContext &context, const vector<JoinCondition> &conditions,
+                                       DataChunk &input, PhysicalNestedLoopJoinState &state,
+                                       NestedLoopJoinGlobalState &gstate, bool found_match[]) {
 	D_ASSERT(conditions.size() == 1);
 	gstate.right_condition_data.InitializeScan(state.condition_scan_state);
 	gstate.right_payload_data.InitializeScan(state.payload_scan_state);
@@ -504,10 +504,13 @@ static void ResolveSimpleJoinPredicate(const vector<JoinCondition> &conditions, 
 		    state.right_condition.size() != state.right_payload.size()) {
 			throw InternalException("Nested loop join: payload and conditions are unaligned!?");
 		}
+		context.InterruptCheck();
 		for (idx_t left_row = 0; left_row < input.size(); left_row++) {
 			if (found_match[left_row]) {
 				continue;
 			}
+			// a slow predicate can take long for a single pair of chunks
+			context.FastInterruptCheck();
 			ConstantVector::Reference(comparison_input.data[0], count_t(state.right_condition.size()),
 			                          state.left_condition.data[0], left_row, state.left_condition.size());
 			comparison_input.data[1].Reference(state.right_condition.data[0]);
@@ -552,10 +555,10 @@ void PhysicalNestedLoopJoin::ResolveSimpleJoin(ExecutionContext &context, DataCh
 
 	if (predicate) {
 		D_ASSERT(join_type == JoinType::SEMI || join_type == JoinType::ANTI);
-		ResolveSimpleJoinPredicate(conditions, input, state, gstate, found_match);
+		ResolveSimpleJoinPredicate(context.client, conditions, input, state, gstate, found_match);
 	} else {
-		NestedLoopJoinMark::Perform(state.left_condition, gstate.right_condition_data, found_match, conditions,
-		                            track_unknown ? optional_ptr<bool>(found_unknown) : nullptr);
+		NestedLoopJoinMark::Perform(context.client, state.left_condition, gstate.right_condition_data, found_match,
+		                            conditions, track_unknown ? optional_ptr<bool>(found_unknown) : nullptr);
 	}
 	switch (join_type) {
 	case JoinType::MARK:
@@ -596,8 +599,8 @@ void PhysicalNestedLoopJoin::ResolveRightSemiJoin(ExecutionContext &context, Dat
 		const auto count = state.right_condition.size();
 		const auto base = state.condition_scan_state.current_row_index;
 		memset(found_match, 0, sizeof(bool) * count);
-		NestedLoopJoinMark::Perform(state.right_condition.data[0], state.left_condition.data[0], count, input.size(),
-		                            found_match, comparison);
+		NestedLoopJoinMark::Perform(context.client, state.right_condition.data[0], state.left_condition.data[0], count,
+		                            input.size(), found_match, comparison);
 		idx_t match_count = 0;
 		for (idx_t i = 0; i < count; i++) {
 			if (found_match[i]) {
@@ -621,6 +624,8 @@ OperatorResultType PhysicalNestedLoopJoin::ResolveComplexJoin(ExecutionContext &
 
 	idx_t match_count;
 	do {
+		// without a match one call goes over the whole right side
+		context.client.InterruptCheck();
 		// Keep a complete single-chunk RHS pinned instead of rescanning it for every input chunk.
 		const auto rhs_scan_mode = state.right_condition.size() == gstate.right_condition_data.Count()
 		                               ? RHSScanMode::REUSE

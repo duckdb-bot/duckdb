@@ -7,6 +7,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/mark_join_row_comparison.hpp"
 #include "duckdb/execution/nested_loop_join.hpp"
+#include "duckdb/main/client_context.hpp"
 
 namespace duckdb {
 
@@ -40,14 +41,16 @@ static void TemplatedMarkJoin(const Vector &left, const Vector &right, idx_t lco
 	}
 }
 
-static void MarkJoinNested(const Vector &left, const Vector &right, idx_t lcount, idx_t rcount, bool found_match[],
-                           ExpressionType comparison_type, optional_ptr<bool> found_unknown) {
+//! Nested keys compare slowly, so every left row checks for an interrupt
+static void MarkJoinNested(ClientContext &context, const Vector &left, const Vector &right, idx_t lcount, idx_t rcount,
+                           bool found_match[], ExpressionType comparison_type, optional_ptr<bool> found_unknown) {
 	if (left.GetType().id() == LogicalTypeId::TUPLE &&
 	    (comparison_type == ExpressionType::COMPARE_EQUAL || comparison_type == ExpressionType::COMPARE_NOTEQUAL)) {
 		for (idx_t left_row = 0; left_row < lcount; left_row++) {
 			if (found_match[left_row]) {
 				continue;
 			}
+			context.FastInterruptCheck();
 			bool equality_is_false[STANDARD_VECTOR_SIZE] = {false};
 			bool equality_is_unknown[STANDARD_VECTOR_SIZE] = {false};
 			MarkJoinRowComparison::CompareEquality(left, left_row, lcount, right, rcount, equality_is_false,
@@ -73,6 +76,7 @@ static void MarkJoinNested(const Vector &left, const Vector &right, idx_t lcount
 		if (found_match[i]) {
 			continue;
 		}
+		context.FastInterruptCheck();
 		ConstantVector::Reference(left_reference, count_t(rcount), left, i, lcount);
 		idx_t count;
 		ValidityMask null_mask(rcount);
@@ -152,14 +156,15 @@ static void MarkJoinSwitch(const Vector &left, const Vector &right, idx_t lcount
 	}
 }
 
-static void MarkJoinComparisonSwitch(const Vector &left, const Vector &right, idx_t lcount, idx_t rcount,
-                                     bool found_match[], ExpressionType comparison_type,
+static void MarkJoinComparisonSwitch(ClientContext &context, const Vector &left, const Vector &right, idx_t lcount,
+                                     idx_t rcount, bool found_match[], ExpressionType comparison_type,
                                      optional_ptr<bool> found_unknown) {
+	context.InterruptCheck();
 	switch (left.GetType().InternalType()) {
 	case PhysicalType::STRUCT:
 	case PhysicalType::LIST:
 	case PhysicalType::ARRAY:
-		return MarkJoinNested(left, right, lcount, rcount, found_match, comparison_type, found_unknown);
+		return MarkJoinNested(context, left, right, lcount, rcount, found_match, comparison_type, found_unknown);
 	default:
 		break;
 	}
@@ -184,8 +189,9 @@ static void MarkJoinComparisonSwitch(const Vector &left, const Vector &right, id
 	}
 }
 
-void NestedLoopJoinMark::Perform(DataChunk &left, ColumnDataCollection &right, bool found_match[],
-                                 const vector<JoinCondition> &conditions, optional_ptr<bool> found_unknown) {
+void NestedLoopJoinMark::Perform(ClientContext &context, DataChunk &left, ColumnDataCollection &right,
+                                 bool found_match[], const vector<JoinCondition> &conditions,
+                                 optional_ptr<bool> found_unknown) {
 	D_ASSERT(conditions.size() == 1);
 	// initialize a new temporary selection vector for the left chunk
 	// loop over all chunks in the RHS
@@ -196,14 +202,14 @@ void NestedLoopJoinMark::Perform(DataChunk &left, ColumnDataCollection &right, b
 	right.InitializeScanChunk(scan_chunk);
 
 	while (right.Scan(scan_state, scan_chunk)) {
-		MarkJoinComparisonSwitch(left.data[0], scan_chunk.data[0], left.size(), scan_chunk.size(), found_match,
+		MarkJoinComparisonSwitch(context, left.data[0], scan_chunk.data[0], left.size(), scan_chunk.size(), found_match,
 		                         conditions[0].GetComparisonType(), found_unknown);
 	}
 }
 
-void NestedLoopJoinMark::Perform(const Vector &left, const Vector &right, idx_t left_count, idx_t right_count,
-                                 bool found_match[], ExpressionType comparison) {
-	MarkJoinComparisonSwitch(left, right, left_count, right_count, found_match, comparison, nullptr);
+void NestedLoopJoinMark::Perform(ClientContext &context, const Vector &left, const Vector &right, idx_t left_count,
+                                 idx_t right_count, bool found_match[], ExpressionType comparison) {
+	MarkJoinComparisonSwitch(context, left, right, left_count, right_count, found_match, comparison, nullptr);
 }
 
 } // namespace duckdb

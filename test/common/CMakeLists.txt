@@ -116,6 +116,7 @@ set(TEST_COMMON_EXECUTION
     test_managed_async_task_queue.cpp
     test_hashed_sort.cpp
     test_expression_executor.cpp
+    test_nested_loop_join.cpp
     test_scalar_executor.cpp
     test_time_point.cpp
     test_test_runner.cpp

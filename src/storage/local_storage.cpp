@@ -810,8 +810,10 @@ void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &
 			// disk (temporary / in-memory / read-only, e.g. WAL replay of a read-only attach) -
 			// there are no optimistically written blocks to manage, and merging avoids re-appending
 			// row by row.
-			// first flush any outstanding blocks
-			storage.FlushBlocks(context);
+			// first flush any outstanding blocks, which the flush before the commit locks has done for a bulk append
+			if (!flushed_bulk_append_blocks || !storage.IsBulkAppend()) {
+				storage.FlushBlocks(context);
+			}
 			// Append to the indexes.
 			error = storage.AppendToIndexes(transaction, append_state);
 			if (!error.HasError()) {
@@ -874,6 +876,8 @@ void LocalStorage::FlushBulkAppendBlocksAndSync(Context &context, AttachedDataba
 		db.GetStorageManager().GetBlockManager().FileSync();
 		synced_flushed_blocks = true;
 	}
+	// what is not written by now is not written under the commit lock, where nothing syncs it
+	flushed_bulk_append_blocks = true;
 }
 
 void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> commit_state) {

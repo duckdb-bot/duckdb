@@ -327,6 +327,8 @@ private:
 	//! Also holds the new-index lock of every table, see LockNewIndexShared and LockNewIndexExclusive for its order
 	LocalTableManager table_manager;
 	bool synced_flushed_blocks = false;
+	//! Whether the blocks of the bulk appends were flushed before the commit took its locks
+	bool flushed_bulk_append_blocks = false;
 
 private:
 	//! Takes the locks of the storage of the table that an ALTER replaces. Throws if other statements use it. Without

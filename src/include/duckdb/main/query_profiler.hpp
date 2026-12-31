@@ -102,7 +102,10 @@ public:
 	DUCKDB_API void Start(const string &query);
 	DUCKDB_API void Reset();
 	DUCKDB_API void StartQuery(const string &query, bool is_explain_analyze = false, bool start_at_optimizer = false);
-	DUCKDB_API void EndQuery();
+	//! Ends the query, whose profile tells whether it failed when it has no plan
+	DUCKDB_API void EndQuery(bool failed = false);
+	//! Drops the profile of a query that was started and runs nothing
+	DUCKDB_API void DiscardQuery();
 	//! Let the next StartQuery reset the live counters, also when the previous call never ended its query.
 	DUCKDB_API void ResetQueryStart();
 	//! Finalize query metrics for output; safe to call multiple times.
@@ -229,6 +232,8 @@ private:
 	atomic<bool> running;
 	//! Whether StartQuery was called for the current query; only the first call resets the live counters
 	bool query_started;
+	//! Whether the last query that ended has failed
+	bool query_failed;
 	//! The lock used for accessing the global query profiler or flushing information to it from a thread
 	mutable std::mutex lock;
 

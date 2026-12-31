@@ -1,0 +1,46 @@
+# name: test/sql/profiling/test_empty_query_profile.test
+# description: The profile of a query that runs no statement is empty and names no error
+# group: [profiling]
+
+require json
+
+# the import of this export runs no statement
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_without_entries';
+
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/empty_query_profile.json';
+
+statement ok
+SELECT 42;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_without_entries';
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT prof.result FROM read_json('{TEST_DIR}/empty_query_profile.json') prof;
+----
+empty
+
+# a query that fails before it has a plan is still an error
+statement ok
+SET enable_profiling = 'json';
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/no_such_export';
+----
+no_such_export
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT prof.result FROM read_json('{TEST_DIR}/empty_query_profile.json') prof;
+----
+error

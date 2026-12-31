@@ -181,7 +181,7 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 		error = ErrorData("Unhandled exception!");
 	} // LCOV_EXCL_STOP
 
-	EndQueryProfiling(error);
+	EndQueryProfiling(error, !success || error.HasError());
 
 	// Refresh the logger
 	context->GetLogger().Flush();
@@ -205,10 +205,10 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 	return error;
 }
 
-void ClientContext::EndQueryProfiling(ErrorData &error) {
+void ClientContext::EndQueryProfiling(ErrorData &error, bool failed) {
 	// this also runs while a connection with an open result is destroyed, so it must not throw
 	try {
-		QueryProfiler::Get(*context).EndQuery();
+		QueryProfiler::Get(*context).EndQuery(failed);
 	} catch (std::exception &ex) {
 		if (!error.HasError()) {
 			error = ErrorData(ex);

@@ -181,6 +181,57 @@ TEST_CASE("Calls that run no statement do not count idle time in the next query"
 	CheckNonExecutingProfilerCalls(true);
 }
 
+TEST_CASE("A profile without a plan names an error only when the call failed", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.EnableProfiling();
+	ClientConfig::GetConfig(*con.context).profiler_print_format = "no_output";
+
+	auto check_profile = [&](const string &expected) {
+		auto profile = con.GetProfilingInformation(ProfilerPrintFormat::JSON());
+		INFO(profile);
+		REQUIRE(StringUtil::Contains(profile, "\"result\": \"" + expected + "\""));
+	};
+
+	REQUIRE_NO_FAIL(con.Query("-- only a comment"));
+	check_profile("empty");
+	REQUIRE_FAIL(con.Query("SELEC 42"));
+	check_profile("error");
+	// a statement whose operators need no profile
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (i INTEGER)"));
+	check_profile("empty");
+	REQUIRE_FAIL(con.Query("CREATE TABLE t (i INTEGER)"));
+	check_profile("error");
+	REQUIRE(!con.Prepare("SELECT 42")->HasError());
+	check_profile("empty");
+	REQUIRE(con.Prepare("SELECT * FROM no_such_table")->HasError());
+	check_profile("error");
+	// the call fails because its profile cannot be written
+	REQUIRE_NO_FAIL(con.Query("SET enable_profiling = 'json'"));
+	auto profile_path = TestJoinPath(TestCreatePath("no_such_directory"), "profile.json");
+	REQUIRE_NO_FAIL(con.Query("SET profiling_output = '" + profile_path + "'"));
+	REQUIRE_FAIL(con.Query("-- only a comment"));
+	check_profile("error");
+}
+
+TEST_CASE("A refused query does not end the profile of the open result", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.EnableProfiling();
+	ClientConfig::GetConfig(*con.context).profiler_print_format = "no_output";
+	// the query waits for its consumer
+	REQUIRE_NO_FAIL(con.Query("SET streaming_buffer_size = '10KB'"));
+
+	auto stream = OpenStream(con, "SELECT i FROM range(100000) t(i)");
+	REQUIRE(stream->Fetch());
+	REQUIRE_FAIL(con.Query("SELECT 42"));
+	REQUIRE_NO_FAIL(*DrainStream(*stream));
+
+	auto profile = con.GetProfilingInformation(ProfilerPrintFormat::JSON());
+	INFO(profile);
+	REQUIRE(StringUtil::Contains(profile, "\"total_intermediate_rows\": 100000"));
+}
+
 TEST_CASE("Test latency when interrupting query", "[api]") {
 	// FIXME
 	// duckdb::unique_ptr<QueryResult> result;

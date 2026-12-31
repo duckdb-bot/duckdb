@@ -77,7 +77,7 @@ QueryProfileResult &QueryProfileResult::AppendList() {
 }
 
 QueryProfiler::QueryProfiler(ClientContext &context_p)
-    : context(context_p), running(false), query_started(false), query_requires_profiling(false),
+    : context(context_p), running(false), query_started(false), query_failed(false), query_requires_profiling(false),
       is_explain_analyze(false), metrics_finalized(false) {
 }
 
@@ -139,6 +139,7 @@ void QueryProfiler::Reset() {
 	metrics.reset();
 	tracked_metric_patterns.reset();
 	running = false;
+	query_failed = false;
 	query_metrics.Reset();
 	result_tree.reset();
 	metrics_finalized = false;
@@ -238,9 +239,20 @@ void QueryProfiler::StartExplainAnalyze() {
 	is_explain_analyze = true;
 }
 
-void QueryProfiler::EndQuery() {
+void QueryProfiler::DiscardQuery() {
+	lock_guard<std::mutex> guard(lock);
+	query_started = false;
+	if (running) {
+		Reset();
+		is_explain_analyze = false;
+	}
+}
+
+void QueryProfiler::EndQuery(bool failed) {
 	unique_lock<std::mutex> guard(lock);
 	query_started = false;
+	// a query without operators that need a profile is no longer running here
+	query_failed = failed && IsEnabled();
 	if (!running) {
 		return;
 	}
@@ -271,8 +283,15 @@ void QueryProfiler::EndQuery() {
 	if (emit_output) {
 		auto save_location = GetSaveLocation();
 		if (!save_location.empty()) {
-			string tree = ToString();
-			WriteToFile(save_location.c_str(), tree);
+			try {
+				string tree = ToString();
+				WriteToFile(save_location.c_str(), tree);
+			} catch (...) {
+				// the call fails with this error
+				guard.lock();
+				query_failed = true;
+				throw;
+			}
 		} else if (has_plan) {
 			// print directly through the renderer's print sink, the blank line that separates consecutive profiles
 			// included: a pluggable renderer (ProfilerExtension) whose sink keeps the output elsewhere prints nothing
@@ -998,7 +1017,7 @@ static LegacyCumulative LegacyOperatorToResultTree(const GatheredMetrics &info, 
 unique_ptr<QueryProfileResult> QueryProfiler::ToLegacyResultTree() const {
 	auto result = make_uniq<QueryProfileResult>();
 	if (!root) {
-		result->AddValue("result", Value(query_metrics.query_sql.empty() ? "empty" : "error"));
+		result->AddValue("result", Value(query_failed ? "error" : "empty"));
 		return result;
 	}
 
@@ -1061,7 +1080,7 @@ unique_ptr<QueryProfileResult> QueryProfiler::ToResultTree() const {
 	}
 	auto result = make_uniq<QueryProfileResult>();
 	if (!root) {
-		result->AddValue("result", Value(query_metrics.query_sql.empty() ? "empty" : "error"));
+		result->AddValue("result", Value(query_failed ? "error" : "empty"));
 		return result;
 	}
 	metrics->MetricsToProfileResult(*result);

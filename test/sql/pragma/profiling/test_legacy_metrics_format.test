@@ -52,6 +52,30 @@ true
 statement ok
 SELECT children[1].operator_type, children[1].operator_timing FROM metrics_output;
 
+# The profile of a query that runs no statement is empty and names no error.
+statement ok
+ATTACH ':memory:' AS without_entries;
+
+statement ok
+EXPORT DATABASE without_entries TO '{TEST_DIR}/legacy_format_export' (FORMAT csv);
+
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/profiling_output.json';
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/legacy_format_export';
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT prof.result FROM read_json('{TEST_DIR}/profiling_output.json') prof;
+----
+empty
+
 # Test that switching back to non-legacy format works.
 
 statement ok

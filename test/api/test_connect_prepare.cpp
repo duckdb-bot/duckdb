@@ -5,6 +5,7 @@
 #include "duckdb/common/arrow/arrow.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/query_profiler.hpp"
 #include "duckdb/parser/grammar_change.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -279,6 +280,81 @@ TEST_CASE("Prepare statements while CONNECT-ed", "[api][connect]") {
 	REQUIRE(StringUtil::Contains(result->GetError(), "has been detached"));
 	REQUIRE(routed_queries.size() == 9);
 	REQUIRE_NO_FAIL(con.Query("DISCONNECT"));
+}
+
+TEST_CASE("Calls that run no statement while CONNECT-ed end their profile", "[api][connect]") {
+	auto path = TestCreatePath("connected_call_profile.json");
+	DBConfig config;
+	StorageExtension::Register(config, "connect_routing_test", make_shared_ptr<RoutingStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	Connection reader(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'routed' AS remote (TYPE connect_routing_test)"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_profiling = 'json'"));
+	REQUIRE_NO_FAIL(con.Query("SET profiling_output = '" + path + "'"));
+	REQUIRE_NO_FAIL(con.Query("CONNECT remote"));
+	auto unreachable = con.Prepare("UNREACHABLE");
+	REQUIRE(!unreachable->HasError());
+	REQUIRE_NO_FAIL(con.Query("SELECT 'previous query'"));
+
+	auto check_saved_profile = [&](const string &expected) {
+		auto profile = reader.Query("SELECT content FROM read_text('" + path + "')");
+		REQUIRE_NO_FAIL(*profile);
+		auto content = profile->Collection().GetValue(0, 0).ToString();
+		INFO(content);
+		REQUIRE(StringUtil::Contains(content, expected));
+	};
+
+	SECTION("Prepare") {
+		REQUIRE(!con.Prepare("SELECT 42")->HasError());
+		// nothing was run, so the saved profile stays that of the last query
+		REQUIRE(QueryProfiler::Get(*con.context).GetQuerySQL().empty());
+		check_saved_profile("previous query");
+	}
+	SECTION("Submit(string)") {
+		REQUIRE_FAIL(con.Submit("UNREACHABLE"));
+		check_saved_profile("\"result\": \"error\"");
+	}
+	SECTION("Query(statement)") {
+		REQUIRE_FAIL(con.Query(std::move(con.ExtractStatements("UNREACHABLE")[0])));
+		check_saved_profile("\"result\": \"error\"");
+	}
+	SECTION("Execute") {
+		REQUIRE_FAIL(unreachable->Execute());
+		check_saved_profile("\"result\": \"error\"");
+	}
+	SECTION("Execute with parameter values") {
+		vector<Value> values {Value::INTEGER(1)};
+		REQUIRE_FAIL(unreachable->Execute(values));
+		check_saved_profile("\"result\": \"error\"");
+	}
+	SECTION("the connected database is detached") {
+		REQUIRE_NO_FAIL(reader.Query("DETACH remote"));
+		REQUIRE_FAIL(con.Submit("SELECT 42"));
+		check_saved_profile("\"result\": \"error\"");
+	}
+}
+
+TEST_CASE("Preparing EXPLAIN ANALYZE while CONNECT-ed keeps the profile of the next query", "[api][connect]") {
+	auto path = TestCreatePath("after_connected_explain_profile.json");
+	DBConfig config;
+	StorageExtension::Register(config, "connect_builtin_grammar_test",
+	                           make_shared_ptr<BuiltinGrammarRoutingStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'routed' AS remote (TYPE connect_builtin_grammar_test)"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_profiling = 'json'"));
+	REQUIRE_NO_FAIL(con.Query("SET profiling_output = '" + path + "'"));
+	REQUIRE_NO_FAIL(con.Query("CONNECT remote"));
+	REQUIRE(!con.Prepare("EXPLAIN ANALYZE SELECT 42")->HasError());
+	REQUIRE_NO_FAIL(con.Query("SELECT 'next query'"));
+
+	Connection reader(db);
+	auto profile = reader.Query("SELECT content FROM read_text('" + path + "')");
+	REQUIRE_NO_FAIL(*profile);
+	auto content = profile->Collection().GetValue(0, 0).ToString();
+	INFO(content);
+	REQUIRE(StringUtil::Contains(content, "next query"));
 }
 
 TEST_CASE("A syntax error names no grammar extension while CONNECT-ed", "[api][connect][grammar_extension]") {

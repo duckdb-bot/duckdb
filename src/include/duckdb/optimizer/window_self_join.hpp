@@ -22,6 +22,8 @@ public:
 	explicit WindowSelfJoinOptimizer(Optimizer &optimizer);
 
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);
+	//! Whether Optimize replaced a window by a join with a new DISTINCT aggregate
+	bool CreatedDistinctAggregate() const;
 
 private:
 	bool CanOptimize(const BoundWindowExpression &w_expr, const BoundWindowExpression &w_expr0) const;
@@ -30,6 +32,7 @@ private:
 	Optimizer &optimizer;
 	//! The parameters of the enclosing PREPARE, which copied parameter expressions must keep pointing to
 	optional_ptr<bound_parameter_map_t> parameter_data;
+	bool created_distinct_aggregate = false;
 };
 
 } // namespace duckdb

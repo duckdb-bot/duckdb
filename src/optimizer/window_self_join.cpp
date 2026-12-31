@@ -145,6 +145,10 @@ unique_ptr<LogicalOperator> WindowSelfJoinOptimizer::Optimize(unique_ptr<Logical
 	return op;
 }
 
+bool WindowSelfJoinOptimizer::CreatedDistinctAggregate() const {
+	return created_distinct_aggregate;
+}
+
 bool WindowSelfJoinOptimizer::CanOptimize(const BoundWindowExpression &w_expr,
                                           const BoundWindowExpression &w_expr0) const {
 	if (w_expr.GetExpressionType() != ExpressionType::WINDOW_AGGREGATE) {
@@ -288,6 +292,7 @@ unique_ptr<LogicalOperator> WindowSelfJoinOptimizer::OptimizeInternal(unique_ptr
 		for (auto &expr : window.expressions) {
 			auto &w_expr = expr->Cast<BoundWindowExpression>();
 			aggregates.emplace_back(TranslateAggregate(optimizer.GetContext(), w_expr));
+			created_distinct_aggregate |= w_expr.Distinct();
 		}
 
 		// args: group_index, aggregate_index, ...

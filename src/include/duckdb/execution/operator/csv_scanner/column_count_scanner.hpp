@@ -48,6 +48,9 @@ public:
 
 	idx_t cur_buffer_idx = 0;
 	idx_t current_buffer_size = 0;
+	//! Whether a row covers a whole buffer: it is over the maximum line size, but its size is measured without that
+	//! buffer
+	bool covers_whole_buffer = false;
 	//! How many rows fit a given column count
 	map<idx_t, idx_t> rows_per_column_count;
 	CSVErrorHandler &error_handler;

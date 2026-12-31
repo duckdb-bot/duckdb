@@ -57,6 +57,9 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 		result.error_handler.Error(error);
 		result.error = true;
 	}
+	if (result.cur_buffer_idx > result.last_position.buffer_idx + 1) {
+		result.covers_whole_buffer = true;
+	}
 	result.InternalAddRow();
 	result.last_position = cur_position;
 	if (!result.states.EmptyLastValue()) {

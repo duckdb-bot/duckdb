@@ -1,0 +1,209 @@
+# name: test/sql/copy/csv/sniffer_candidates_read_whole_sample.test
+# description: Dialect candidates read the whole sample, and an error of a dropped candidate is no error of the file
+# group: [csv]
+
+# the double quote reads the lines 2050 to 10000 as one row and finishes the file early
+# the apostrophe would be chosen for line 2049, but it has no closing quote for line 8000
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN '''a''''b'',1' WHEN 2049 THEN 'x,"opening' WHEN 7999 THEN '''unclosed,1' WHEN 9999 THEN 'closing"' ELSE 'abc,1' END AS line FROM range(10000) t(i) ORDER BY i) TO '{TEST_DIR}/sniffer_finished_candidate.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_finished_candidate.csv', header = false);
+----
+2050
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_finished_candidate.csv', header = false, sample_size = -1);
+----
+2050
+
+query TT
+SELECT Quote, Escape FROM sniff_csv('{TEST_DIR}/sniffer_finished_candidate.csv', header = false);
+----
+"	"
+
+# with ignore_errors the candidates are not checked against the rest of the sample and the apostrophe is chosen
+# the scan then skips the lines 8000 to 10000 as one row whose quote never closes
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_finished_candidate.csv', header = false, ignore_errors = true);
+----
+7999
+
+# a sample of one chunk ends before the quotes
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_finished_candidate.csv', header = false, sample_size = 1);
+----
+Expected Number of Columns: 2 Found: 1
+
+# the apostrophe reads the lines 2050 to 30000 as one value and finishes the file early
+# the double quote would be chosen, but it has no closing quote for line 8000
+statement ok
+COPY (SELECT CASE WHEN i = 2050 THEN '''tis the season,2050' WHEN i = 8000 THEN '"broken 8000,8000' WHEN i = 30000 THEN 'the boys'',30000' WHEN i <= 2048 THEN 'abc,1' ELSE '"name ' || i || '",' || i END AS line FROM range(1, 30001) t(i) ORDER BY i) TO '{TEST_DIR}/sniffer_rejected_row.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_rejected_row.csv', header = false);
+----
+2050
+
+# with an error option the double quote is chosen, and the scan rejects the lines 8000 and 8001 as one row
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_rejected_row.csv', header = false, store_rejects = true, rejects_table = 'sniffer_rejects', rejects_scan = 'sniffer_reject_scans');
+----
+29998
+
+query I
+SELECT line FROM sniffer_rejects;
+----
+8000
+
+statement ok
+DROP TABLE sniffer_rejects;
+
+statement ok
+DROP TABLE sniffer_reject_scans;
+
+query TT
+SELECT Quote, Escape FROM sniff_csv('{TEST_DIR}/sniffer_rejected_row.csv', header = false, ignore_errors = true);
+----
+"	"
+
+# read by one thread, the scan with ignore_errors skips that row as well
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_rejected_row.csv', header = false, ignore_errors = true, parallel = false);
+----
+29998
+
+# the apostrophe reads the rest of the sample without an error and has an escaped quote in line 8000
+# what it quotes after the round that finds the double quote finished does not make it preferred
+statement ok
+COPY (SELECT CASE i WHEN 2049 THEN 'x,"opening' WHEN 7999 THEN '''a''''b'',1' WHEN 20480 THEN '''unclosed,1' WHEN 20499 THEN 'abc,closing"' ELSE 'abc,1' END AS line FROM range(20500) t(i) ORDER BY i) TO '{TEST_DIR}/sniffer_later_escape.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_later_escape.csv', header = false);
+----
+2050
+
+query TT
+SELECT Quote, Escape FROM sniff_csv('{TEST_DIR}/sniffer_later_escape.csv', header = false);
+----
+"	"
+
+# the apostrophe finishes the file early, the double quote has its only quoted value in line 6145
+# a quoted value in a chunk that is read after that round does not make the double quote preferred either
+statement ok
+COPY (SELECT CASE i WHEN 2049 THEN 'x,''opening' WHEN 6144 THEN '"abc",1' WHEN 6145 THEN 'abc,closing''' ELSE 'abc,1' END AS line FROM range(6146) t(i) ORDER BY i) TO '{TEST_DIR}/sniffer_later_quote.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_later_quote.csv', header = false);
+----
+2050
+
+query TT
+SELECT Quote, Escape FROM sniff_csv('{TEST_DIR}/sniffer_later_quote.csv', header = false);
+----
+'	'
+
+# the scan accepts the delimiter at the end of line 8000, so the apostrophe is not dropped for the column count there
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN '''a''''b'',1' WHEN 2049 THEN '"opening,1' WHEN 7999 THEN 'abc,1,' WHEN 9999 THEN 'closing",1' ELSE 'abc,1' END AS line FROM range(10000) t(i) ORDER BY i) TO '{TEST_DIR}/sniffer_trailing_delimiter.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_trailing_delimiter.csv', header = false);
+----
+10000
+
+query TT
+SELECT Quote, Escape FROM sniff_csv('{TEST_DIR}/sniffer_trailing_delimiter.csv', header = false);
+----
+'	'
+
+# with the double quote the value of the lines 2050 to 10000 would cross the buffers of this read
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_trailing_delimiter.csv', header = false, buffer_size = 50000);
+----
+10000
+
+# the same for an empty quoted value behind the last column
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN '''a''''b'',1' WHEN 2049 THEN '"opening,1' WHEN 7999 THEN 'abc,1,''''' WHEN 9999 THEN 'closing",1' ELSE 'abc,1' END AS line FROM range(10000) t(i) ORDER BY i) TO '{TEST_DIR}/sniffer_empty_quoted_value.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_empty_quoted_value.csv', header = false);
+----
+10000
+
+# the double quote candidate meets a line over the limit behind the first chunk and is dropped
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN '"open,1' WHEN 3999 THEN 'close",1' ELSE 'abc,1' END AS line FROM range(5000) t(i) ORDER BY i) TO '{TEST_DIR}/sniffer_dropped_quote_two_columns.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_dropped_quote_two_columns.csv', header = false, max_line_size = 1000);
+----
+5000
+
+query TT
+SELECT Delimiter, Quote FROM sniff_csv('{TEST_DIR}/sniffer_dropped_quote_two_columns.csv', header = false, max_line_size = 1000);
+----
+,	(empty)
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_dropped_quote_two_columns.csv', header = false, max_line_size = 1000, sample_size = -1);
+----
+5000
+
+# without the limit the quote reads the lines 2049 to 4000 as one row
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_dropped_quote_two_columns.csv', header = false);
+----
+3049
+
+# the same in the first chunk of a file with one column
+statement ok
+COPY (SELECT CASE i WHEN 4 THEN '"open' WHEN 1999 THEN 'close"' ELSE 'abc' END AS line FROM range(5000) t(i) ORDER BY i) TO '{TEST_DIR}/sniffer_dropped_quote_one_column.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_dropped_quote_one_column.csv', header = false, max_line_size = 1000);
+----
+5000
+
+# and for a file that is read together with another one
+statement ok
+COPY (SELECT 'abc,' || i AS line FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/sniffer_dropped_quote_plain.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv(['{TEST_DIR}/sniffer_dropped_quote_plain.csv', '{TEST_DIR}/sniffer_dropped_quote_two_columns.csv'], header = false, max_line_size = 1000);
+----
+8000
+
+# a quote that never closes is over the limit where its row continues into the next buffer
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN '"open,1' ELSE 'abc,1' END AS line FROM range(5000) t(i) ORDER BY i) TO '{TEST_DIR}/sniffer_dropped_quote_never_closed.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_dropped_quote_never_closed.csv', header = false, max_line_size = 1000, buffer_size = 5000);
+----
+5000
+
+# a line over the limit that every candidate meets is still the error
+statement ok
+COPY (SELECT CASE i WHEN 3 THEN repeat('z', 5000) || ',1' ELSE 'abc,1' END AS line FROM range(100) t(i) ORDER BY i) TO '{TEST_DIR}/sniffer_long_line.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_long_line.csv', header = false, max_line_size = 1000);
+----
+Maximum line size of 1000 bytes exceeded
+
+# the double quote finishes the file two chunks before the other candidates
+# the apostrophe reads on and joins three lines behind line 13000 to a row over the limit
+statement ok
+COPY (SELECT CASE WHEN i = 2048 THEN 'x,"o' WHEN i = 6549 THEN 'y,c"' WHEN i = 12999 THEN '''' || repeat('z', 7000) || ',1' WHEN i = 13000 THEN repeat('z', 7000) || ',1' WHEN i = 13001 THEN repeat('z', 7000) || ''',1' ELSE 'a,1' END AS line FROM range(14000) t(i) ORDER BY i) TO '{TEST_DIR}/sniffer_candidate_reads_on.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_candidate_reads_on.csv', header = false, max_line_size = 20000);
+----
+9499
+
+query TT
+SELECT Delimiter, Quote FROM sniff_csv('{TEST_DIR}/sniffer_candidate_reads_on.csv', header = false, max_line_size = 20000);
+----
+,	"

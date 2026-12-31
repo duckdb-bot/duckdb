@@ -156,6 +156,9 @@ private:
 	optional<BoundExpressionSQLExportResult>
 	TryExportCompressedMaterialization(const BoundFunctionExpression &expression,
 	                                   const LogicalPlanVerificationPath &path);
+	//! The call with its string arguments under a collation that applies no function, so that binding it again does
+	//! not collate them once more. Null for a call that keeps its arguments as they are.
+	unique_ptr<BoundFunctionExpression> StateArguments(const BoundFunctionExpression &call) const;
 	BoundExpressionSQLExportResult ExportScalarFunction(const BoundFunctionExpression &expression,
 	                                                    const LogicalPlanVerificationPath &path);
 	BoundAggregateSQLExportResult BuildAggregateCall(const BoundAggregateExpression &expression,

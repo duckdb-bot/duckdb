@@ -1,0 +1,83 @@
+# name: test/sql/sql_export/rewritten_call_collation.test
+# description: The exported SQL does not collate the arguments of a call once more
+# group: [sql_export]
+
+statement ok
+CREATE TABLE words(id INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO words VALUES (1, 'a'), (2, 'A'), (3, 'b'), (4, 'xA'), (5, 'Ax'), (6, 'xa'), (7, NULL);
+
+statement ok
+SET default_collation = 'NOCASE';
+
+# the calls are rewritten in both modes
+statement ok
+SET debug_disable_optimizer = false;
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement = '{mode}';
+
+# the optimizer turns these into contains, prefix, suffix and LIKE, which apply collations
+query IIIII nosort patterns
+SELECT id, regexp_matches(s, 'A'), regexp_matches(s, '^A'), regexp_matches(s, 'A$'), regexp_matches(s, '^x.*A$', 's')
+FROM words ORDER BY id;
+
+query II nosort groups
+SELECT regexp_matches(s, 'A') AS k, count(*) FILTER (WHERE regexp_matches(s, '^A')) FROM words GROUP BY k ORDER BY k;
+
+query I nosort order
+SELECT id FROM words ORDER BY regexp_matches(s, 'A$'), id;
+
+# calls that the binder made
+query IIIII
+SELECT id, contains(s COLLATE "C", 'A'), contains(s, 'A'), list_contains([s COLLATE NOCASE], 'A'), hash(s, [s]) = hash('A', ['A'])
+FROM words ORDER BY id;
+----
+1	false	true	true	true
+2	true	true	true	true
+3	false	false	false	false
+4	true	true	false	false
+5	true	true	false	false
+6	false	true	false	false
+7	NULL	NULL	false	false
+
+endloop
+
+statement ok
+RESET debug_verify_statement;
+
+query II
+EXPLAIN (SQL) SELECT regexp_matches(s, 'A') FROM words;
+----
+sql	<REGEX>:(?s).*contains\(.* COLLATE "binary",\s.* COLLATE "binary".*
+
+query II
+EXPLAIN (SQL) SELECT contains(s COLLATE "C", 'A') FROM words;
+----
+sql	<!REGEX>:(?s).*COLLATE "binary".*
+
+statement ok
+RESET default_collation;
+
+require json
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement = '{mode}';
+
+query II
+SELECT id, hash('1'::JSON, s COLLATE NOCASE) = hash('1'::JSON, 'a') FROM words ORDER BY id;
+----
+1	true
+2	true
+3	false
+4	false
+5	false
+6	false
+7	false
+
+endloop

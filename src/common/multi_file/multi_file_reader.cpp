@@ -1141,6 +1141,7 @@ MultiFileReaderBindData MultiFileReader::BindReader(ClientContext &context, vect
 	if (file_options.maximum_sample_files > 1) {
 		return BindSampledReader(context, return_types, names, files, result, options, file_options);
 	}
+	file_options.sampled_all_files = files.GetExpandResult() != FileExpandResult::MULTIPLE_FILES;
 	auto bind_data = BindFirstReader(context, return_types, names, files, result, options, file_options);
 	ReadFilesForStatistics(context, files, result, options, file_options);
 	return bind_data;
@@ -1203,10 +1204,10 @@ MultiFileReaderBindData MultiFileReader::BindSampledReader(ClientContext &contex
 	MultiFileListScanData file_scan;
 	files.InitializeScan(file_scan);
 	OpenFileInfo file;
-	bool sampled_all_files = true;
+	file_options.sampled_all_files = true;
 	while (files.Scan(file_scan, file)) {
 		if (sampled_files.size() >= file_options.maximum_sample_files) {
-			sampled_all_files = false;
+			file_options.sampled_all_files = false;
 			break;
 		}
 		sampled_files.push_back(std::move(file));
@@ -1224,7 +1225,7 @@ MultiFileReaderBindData MultiFileReader::BindSampledReader(ClientContext &contex
 	names = union_col_names;
 	return_types = union_col_types;
 
-	if (sampled_all_files) {
+	if (file_options.sampled_all_files) {
 		// we have opened every file - keep the readers around so they do not need to be opened again
 		std::move(sampled_readers.begin(), sampled_readers.end(), std::back_inserter(result.union_readers));
 		result.Initialize(context, *result.union_readers[0]);

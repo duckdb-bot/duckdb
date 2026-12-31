@@ -141,6 +141,9 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 	// when this function is wrapped into a multi-file function. This is only needed when the columns are not known
 	result->keep_structure = options.name_list.empty();
 
+	// the files that are not sampled can have values for the keys that are NULL in all sampled files
+	result->sample_truncated = file_input.multi_file_options && !file_input.multi_file_options->sampled_all_files;
+
 	SimpleMultiFileList file_list(vector<OpenFileInfo> {result->file});
 	vector<shared_ptr<JSONReader>> sampled_readers;
 	JSONScan::BindSchema(context, *result, file_list, sampled_readers, return_types, names);

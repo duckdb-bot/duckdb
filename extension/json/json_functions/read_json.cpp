@@ -286,7 +286,7 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 	for (auto &task_node : task_nodes) {
 		JSONStructure::MergeNodes(*node, task_node);
 	}
-	json_data.sample_truncated = auto_detect_state.sample_truncated;
+	json_data.sample_truncated = json_data.sample_truncated || auto_detect_state.sample_truncated;
 
 	// set the max threads/estimated per-file cardinality
 	if (auto_detect_state.files_scanned > 0 && auto_detect_state.tuples_scanned > 0) {

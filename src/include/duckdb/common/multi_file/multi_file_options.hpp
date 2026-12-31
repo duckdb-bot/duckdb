@@ -37,6 +37,9 @@ struct MultiFileOptions {
 	//! to be missing columns of the combined schema, the way they are with union_by_name. This is how the schemas of
 	//! sampled files are combined unless the reader combines them itself
 	bool sampled_schema_is_union = true;
+	//! Whether the schema is determined from every file of the scan, set before the first file is opened for it.
+	//! Not serialized
+	bool sampled_all_files = true;
 	MultiFileColumnMappingMode mapping = MultiFileColumnMappingMode::BY_NAME;
 	//! (Optional) The schema of the scan, given by the "schema" option. Every file is mapped onto it - by field id
 	//! when its columns are identified by INTEGER, by name otherwise - instead of the schema being read from the files

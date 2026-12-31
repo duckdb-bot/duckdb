@@ -1,0 +1,120 @@
+# name: test/sql/types/nested/list_array_null_child_combination.test
+# description: Combining a LIST and an ARRAY whose MAP or UNION elements hold an untyped NULL
+# group: [nested]
+
+query II
+SELECT r, typeof(r) FROM (SELECT [[map(['k'], [1])], array_value(map(['k'], [NULL]))] AS r);
+----
+[[{k=1}], [{k=NULL}]]	MAP(VARCHAR, INTEGER)[][]
+
+query I
+SELECT [array_value(map(['k'], [NULL])), [map(['k'], [1])]];
+----
+[[{k=NULL}], [{k=1}]]
+
+query II
+SELECT r, typeof(r) FROM (SELECT [[union_value(a := 1)], array_value(union_value(a := NULL))] AS r);
+----
+[[1], [NULL]]	UNION(a INTEGER)[][]
+
+query I
+SELECT [array_value(union_value(a := NULL)), [union_value(a := 1)]];
+----
+[[NULL], [1]]
+
+# the shapes that already combined
+query I
+SELECT [[map(['k'], [1])], [map(['k'], [NULL])]];
+----
+[[{k=1}], [{k=NULL}]]
+
+query I
+SELECT [array_value(map(['k'], [1])), array_value(map(['k'], [NULL]))];
+----
+[[{k=1}], [{k=NULL}]]
+
+query I
+SELECT [[{'a': 1}], array_value({'a': NULL})];
+----
+[[{'a': 1}], [{'a': NULL}]]
+
+query I
+SELECT [[1], array_value(NULL)];
+----
+[[1], [NULL]]
+
+# a wider child of the LIST is kept instead of narrowed to the child of the ARRAY
+query II
+SELECT r, typeof(r) FROM (SELECT [[map(['k'], [5000000000])], array_value(map(['k'], [2]))] AS r);
+----
+[[{k=5000000000}], [{k=2}]]	MAP(VARCHAR, BIGINT)[][]
+
+query II
+SELECT r, typeof(r) FROM (SELECT [[union_value(a := 5000000000)], array_value(union_value(a := 2))] AS r);
+----
+[[5000000000], [2]]	UNION(a BIGINT)[][]
+
+# the cost of a MAP cast follows its key and value
+query III
+SELECT can_cast_implicitly(map([1], [1]), NULL::MAP(INTEGER, BIGINT)),
+       can_cast_implicitly(map([1], [1]), NULL::MAP(DATE, INTEGER)),
+       can_cast_implicitly(map([1], [1]), NULL::MAP(INTEGER, DATE));
+----
+true	false	false
+
+# a UNION casts implicitly when one of its members does, so not when its only member has no implicit cast
+query III
+SELECT can_cast_implicitly(union_value(a := 1), NULL::UNION(a BIGINT)),
+       can_cast_implicitly(union_value(a := 1)::UNION(a INTEGER, b INTEGER), NULL::UNION(a INTEGER, b DATE)),
+       can_cast_implicitly(union_value(a := 1), NULL::UNION(a DATE));
+----
+true	true	false
+
+# a typed MAP overload still wins over an untyped one, also when its children need a cast
+statement ok
+CREATE MACRO which(x) AS 'any', (x MAP(VARCHAR, INTEGER)) AS 'map';
+
+query II
+SELECT which(map(['k'], [1])), which(map(['k'], [1::SMALLINT]));
+----
+map	map
+
+query I
+SELECT which(42);
+----
+any
+
+# maps and unions whose children cannot be cast do not combine
+statement error
+SELECT [[map(['k'], [1])], array_value(map(['k'], [DATE '2000-01-01']))];
+----
+No function matches the given name and argument types
+
+statement error
+SELECT [[union_value(a := 1)], array_value(union_value(a := DATE '2000-01-01'))];
+----
+No function matches the given name and argument types
+
+# the promotion that already worked, a UNION with a member that casts implicitly is cast into a member of the target
+query II
+SELECT union_tag(r), union_extract(union_extract(r, 'w'), 'a') + 1
+FROM (SELECT CAST(union_value(a := '1')::UNION(a VARCHAR, b INTEGER) AS UNION(w UNION(a INTEGER, b INTEGER))) AS r);
+----
+w	2
+
+# a MAP whose value, or a UNION whose only member, needs an explicit cast is not promoted, as for a STRUCT or a LIST
+statement error
+SELECT CAST(map(['k'], ['1']) AS UNION(m MAP(VARCHAR, INTEGER)));
+----
+can't be implicitly cast to any of the union member types
+
+statement error
+SELECT CAST(union_value(a := '1') AS UNION(w UNION(a INTEGER)));
+----
+is not present in target union
+
+# also not when a member nested one level deeper could hold it, since the cast pairs the members by name
+statement error
+SELECT CAST(union_value(a := '1') AS UNION(w UNION(a INTEGER, c UNION(a VARCHAR))));
+----
+is not present in target union

@@ -169,7 +169,8 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 
 	// throw an error if a macro parameter name conflicts with a column name
 	auto is_macro_column = false;
-	if (binder.macro_binding && binder.macro_binding->HasMatchingBinding(column_name)) {
+	if (binder.macro_binding && binder.macro_binding->HasMatchingBinding(column_name) &&
+	    (binder.macro_binding->parameters_have_fields || !expr.Cast<ColumnRefExpression>().IsQualified())) {
 		is_macro_column = true;
 		if (table_binding) {
 			throw BinderException(expr, "Conflicting column names for column " + column_name + "!");

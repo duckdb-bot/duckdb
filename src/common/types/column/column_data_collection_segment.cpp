@@ -641,6 +641,14 @@ idx_t ColumnDataCollectionSegment::GetChunkAllocationSize(const idx_t chunk_idx,
 	return result;
 }
 
+idx_t ColumnDataCollectionSegment::GetChunkPinnedSize(const idx_t chunk_idx) const {
+	idx_t result = 0;
+	for (const auto &block_id : chunk_data[chunk_idx].block_ids) {
+		result += allocator->BlockSize(block_id);
+	}
+	return result;
+}
+
 void ColumnDataCollectionSegment::FetchChunk(idx_t chunk_idx, DataChunk &result) {
 	vector<column_t> column_ids;
 	column_ids.reserve(types.size());

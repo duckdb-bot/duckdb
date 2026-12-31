@@ -372,11 +372,49 @@ public:
 	}
 };
 
+static arena_ptr<TransformResultValue> FinalizeBareSelectStatement(PEGTransformer &transformer,
+                                                                   ParseResult &parse_result) {
+	auto &list = parse_result.Cast<ListParseResult>();
+	auto statement = transformer.Transform<unique_ptr<SelectStatement>>(list.GetChild(1));
+	return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(statement));
+}
+
+static arena_ptr<TransformProcess> StartBareSelectStatementTransform(PEGTransformer &transformer,
+                                                                     ParseResult &parse_result) {
+	return transformer.MakeProcess<FinalizeTransformProcess>(transformer, parse_result, FinalizeBareSelectStatement);
+}
+
+//! Statements that hold a select rule of the host grammar with no select statement around it
+class BareSelectGrammarChange final : public GrammarExtension {
+public:
+	BareSelectGrammarChange()
+	    : GrammarExtension("bare_select_syntax", "Add statements that hold a select rule without a select statement") {
+	}
+
+	vector<GrammarChange> GetChanges() const override {
+		vector<GrammarChange> changes;
+		changes.push_back(GrammarChange::AddChoice("UnreservedKeyword", "'BARE_SELECT'"));
+		changes.push_back(GrammarChange::AddChoice("UnreservedKeyword", "'BARE_PARENS'"));
+		changes.push_back(GrammarChange::AddChoice("UnreservedKeyword", "'BARE_CHAIN'"));
+		changes.push_back(GrammarChange::AddRule("BareSelectStatement <- 'BARE_SELECT' SimpleSelect",
+		                                         StartBareSelectStatementTransform));
+		changes.push_back(GrammarChange::AddRule("BareParensStatement <- 'BARE_PARENS' SelectParens",
+		                                         StartBareSelectStatementTransform));
+		changes.push_back(GrammarChange::AddRule("BareChainStatement <- 'BARE_CHAIN' SelectSetOpChain",
+		                                         StartBareSelectStatementTransform));
+		changes.push_back(GrammarChange::PrependChoice("Statement", "BareSelectStatement"));
+		changes.push_back(GrammarChange::PrependChoice("Statement", "BareParensStatement"));
+		changes.push_back(GrammarChange::PrependChoice("Statement", "BareChainStatement"));
+		return changes;
+	}
+};
+
 extern "C" {
 
 DUCKDB_CPP_EXTENSION_ENTRY(loadable_grammar_extension_demo, loader) {
 	GrammarExtension::Register(loader.GetDatabaseInstance(), make_shared_ptr<PipeSQLGrammarChange>());
 	GrammarExtension::Register(loader.GetDatabaseInstance(), make_shared_ptr<WrappedTransformNodesChange>());
 	GrammarExtension::Register(loader.GetDatabaseInstance(), make_shared_ptr<BlockSQLGrammarChange>());
+	GrammarExtension::Register(loader.GetDatabaseInstance(), make_shared_ptr<BareSelectGrammarChange>());
 }
 }

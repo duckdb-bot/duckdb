@@ -497,6 +497,7 @@ hash_t CastExpression::Hash() const {
 
 unique_ptr<ParsedExpression> CastExpression::Copy() const {
 	auto copy = duckdb::unique_ptr<CastExpression>(new CastExpression());
+	copy->column_name = column_name;
 	copy->child = child ? child->Copy() : nullptr;
 	copy->cast_type = cast_type ? unique_ptr_cast<ParsedExpression, TypeExpression>(cast_type->Copy()) : nullptr;
 	copy->try_cast = try_cast;

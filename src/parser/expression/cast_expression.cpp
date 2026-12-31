@@ -27,6 +27,10 @@ void CastExpression::SetTargetType(unique_ptr<TypeExpression> target) {
 	cast_type = std::move(target);
 }
 
+Identifier CastExpression::GetName() const {
+	return HasAlias() || !column_name.IsSet() ? ParsedExpression::GetName() : column_name;
+}
+
 string CastExpression::ToString() const {
 	return ToString<CastExpression, ParsedExpression>(*this);
 }

@@ -1,0 +1,22 @@
+# name: test/sql/generated_columns/virtual/name_not_read_as_json_option.test
+# description: json_serialize_sql does not read the name of a generated column as the name of an option
+# group: [virtual]
+
+require json
+
+statement ok
+CREATE TABLE gq_json (i INTEGER, skip_null AS (typeof(i) = 'INTEGER'));
+
+statement ok
+INSERT INTO gq_json VALUES (1);
+
+statement error
+SELECT json_serialize_sql('SELECT 1', skip_null) FROM gq_json;
+----
+<REGEX>:Binder Error:.*json_serialize_sql: Unknown argument.*
+
+query I
+SELECT json_serialize_sql('SELECT 1', skip_null := skip_null) = json_serialize_sql('SELECT 1', skip_null := true)
+FROM gq_json;
+----
+true

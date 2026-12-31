@@ -49,7 +49,16 @@ public:
 	bool IsTryCast() const {
 		return try_cast;
 	}
+	//! Says that the cast is the expression of a generated column with this name
+	void SetColumnName(Identifier name) {
+		column_name = std::move(name);
+	}
+	const Identifier &GetColumnName() const {
+		return column_name;
+	}
 
+	//! The alias, or else the name of the generated column that the cast is the expression of
+	Identifier GetName() const override;
 	string ToString() const override;
 
 	bool Equals(const ParsedExpression &other) const override;
@@ -74,6 +83,8 @@ private:
 	unique_ptr<TypeExpression> cast_type;
 	//! Whether or not this is a try_cast expression
 	bool try_cast;
+	//! Set by the binder and not serialized. An alias would name a parameter when the cast is a function argument
+	Identifier column_name;
 
 private:
 	CastExpression();

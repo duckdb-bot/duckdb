@@ -27,6 +27,11 @@ BindResult ExpressionBinder::BindExpression(const CastExpression &expr, idx_t de
 		// otherwise add a cast to the target type
 		child = BoundCastExpression::AddCastToType(context, std::move(child), target_type);
 	}
+	// a generated column has its name in the result like any other column
+	// the keys of an index are stored, so they keep the names they were computed with
+	if (expr.GetColumnName().IsSet() && !binder.IsBindingIndexKey()) {
+		child->SetAlias(expr.GetColumnName());
+	}
 	return BindResult(std::move(child));
 }
 } // namespace duckdb

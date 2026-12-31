@@ -365,6 +365,11 @@ void AttachedDatabase::Initialize(optional_ptr<ClientContext> context) {
 	}
 	if (storage) {
 		storage->Initialize(Context::GetOrDatabase(context, db));
+		if (recovery_mode == RecoveryMode::NO_WAL_WRITES && storage->HasBufferedIndexReplays()) {
+			// The closing checkpoint is skipped while an unbound index has buffered replays, so the commits of
+			// this session need the WAL
+			recovery_mode = RecoveryMode::DEFAULT;
+		}
 	}
 }
 

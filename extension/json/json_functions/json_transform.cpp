@@ -1235,6 +1235,83 @@ bool JSONTransform::Transform(yyjson_val *vals[], yyjson_alc *alc, Vector &resul
 	}
 }
 
+//! Tries the leaf types of a nesting on the values, from the leaf with the given index on
+static void TryLeafTypesInternal(yyjson_val *vals[], yyjson_alc *alc, const idx_t count, const LogicalType &type,
+                                 const JSONTransformOptions &options, vector<bool> &reads, idx_t &leaf) {
+	size_t idx, max;
+	yyjson_val *key, *val;
+	switch (type.id()) {
+	case LogicalTypeId::STRUCT: {
+		// the members of every object are found in one pass over its keys, and a value that is no object has none
+		auto &child_types = StructType::GetChildTypes(type);
+		vector<string> names;
+		vector<yyjson_val **> nested_vals;
+		names.reserve(child_types.size());
+		nested_vals.reserve(child_types.size());
+		for (auto &child_type : child_types) {
+			names.push_back(child_type.first.GetIdentifierName());
+			nested_vals.push_back(JSONCommon::AllocateArray<yyjson_val *>(alc, count));
+		}
+		JSONTransformOptions member_options;
+		if (options.key_match == JSONKeyMatch::CASE_INSENSITIVE) {
+			AssignObjectValues<json_key_ci_map_t<idx_t>>(vals, alc, count, names, nested_vals, member_options, false);
+		} else {
+			AssignObjectValues<json_key_map_t<idx_t>>(vals, alc, count, names, nested_vals, member_options, false);
+		}
+		for (idx_t child_idx = 0; child_idx < child_types.size(); child_idx++) {
+			TryLeafTypesInternal(nested_vals[child_idx], alc, count, child_types[child_idx].second, options, reads,
+			                     leaf);
+		}
+		return;
+	}
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP: {
+		// the elements of every array, or the values of the members of every object
+		const bool is_list = type.id() == LogicalTypeId::LIST;
+		idx_t nested_count = 0;
+		for (idx_t i = 0; i < count; i++) {
+			if (vals[i] && (is_list ? unsafe_yyjson_is_arr(vals[i]) : unsafe_yyjson_is_obj(vals[i]))) {
+				nested_count += unsafe_yyjson_get_len(vals[i]);
+			}
+		}
+		auto nested_vals = JSONCommon::AllocateArray<yyjson_val *>(alc, nested_count);
+		idx_t offset = 0;
+		for (idx_t i = 0; i < count; i++) {
+			if (!vals[i]) {
+				continue;
+			}
+			if (is_list && unsafe_yyjson_is_arr(vals[i])) {
+				yyjson_arr_foreach(vals[i], idx, max, val) {
+					nested_vals[offset++] = val;
+				}
+			} else if (!is_list && unsafe_yyjson_is_obj(vals[i])) {
+				yyjson_obj_foreach(vals[i], idx, max, key, val) {
+					nested_vals[offset++] = val;
+				}
+			}
+		}
+		TryLeafTypesInternal(nested_vals, alc, nested_count,
+		                     is_list ? ListType::GetChildType(type) : MapType::ValueType(type), options, reads, leaf);
+		return;
+	}
+	default: {
+		if (reads[leaf] && count != 0) {
+			Vector result(type, count);
+			auto leaf_options = options;
+			reads[leaf] = JSONTransform::Transform(vals, alc, result, count, leaf_options, nullptr);
+		}
+		leaf++;
+	}
+	}
+}
+
+void JSONTransform::TryLeafTypes(yyjson_val *vals[], yyjson_alc *alc, const idx_t count, const LogicalType &type,
+                                 const JSONTransformOptions &options, vector<bool> &reads) {
+	idx_t leaf = 0;
+	TryLeafTypesInternal(vals, alc, count, type, options, reads, leaf);
+	D_ASSERT(leaf == reads.size());
+}
+
 static bool TransformFunctionInternal(const Vector &input, const idx_t count, Vector &result, yyjson_alc *alc,
                                       JSONTransformOptions &options) {
 	UnifiedVectorFormat input_data;

@@ -766,6 +766,41 @@ static bool SkipJSONValue(const char *buffer_ptr, const idx_t buffer_size, idx_t
 	return true;
 }
 
+//! Whether a JSON string, given as the text between its quotes, spells the given name of letters once its escapes
+//! are read
+static bool JSONStringIs(const char *text, const idx_t size, const char *name) {
+	idx_t pos = 0;
+	for (; *name; name++) {
+		if (pos == size) {
+			return false;
+		}
+		if (text[pos] != '\\') {
+			if (text[pos++] != *name) {
+				return false;
+			}
+			continue;
+		}
+		// a letter can only be escaped by its code point
+		if (size - pos < 6 || text[pos + 1] != 'u') {
+			return false;
+		}
+		uint32_t code_point = 0;
+		for (idx_t digit_idx = 2; digit_idx < 6; digit_idx++) {
+			if (!StringUtil::CharacterIsHex(text[pos + digit_idx])) {
+				return false;
+			}
+			code_point = code_point * 16 + StringUtil::GetHexValue(text[pos + digit_idx]);
+		}
+		if (code_point != static_cast<uint8_t>(*name)) {
+			return false;
+		}
+		pos += 6;
+	}
+	return pos == size;
+}
+
+static constexpr auto FEATURE_COLLECTION_TYPE = "FeatureCollection";
+
 //! Recognize a GeoJSON FeatureCollection and locate the '[' that opens its "features" array. This is a textual
 //! scan rather than a parse because the array is usually far bigger than the buffer we have here.
 static bool FindFeatureCollectionArray(const char *buffer_ptr, const idx_t buffer_size, idx_t &features_offset) {
@@ -808,7 +843,7 @@ static bool FindFeatureCollectionArray(const char *buffer_ptr, const idx_t buffe
 			return false;
 		}
 
-		if (key_size == 8 && memcmp(buffer_ptr + key_start, "features", 8) == 0) {
+		if (JSONStringIs(buffer_ptr + key_start, key_size, "features")) {
 			if (buffer_ptr[pos] != '[') {
 				return false;
 			}
@@ -816,11 +851,10 @@ static bool FindFeatureCollectionArray(const char *buffer_ptr, const idx_t buffe
 			features_offset = pos;
 			return true;
 		}
-		if (key_size == 4 && memcmp(buffer_ptr + key_start, "type", 4) == 0) {
-			static constexpr auto FEATURE_COLLECTION = "\"FeatureCollection\"";
-			static constexpr idx_t FEATURE_COLLECTION_SIZE = 19;
-			if (pos + FEATURE_COLLECTION_SIZE > buffer_size ||
-			    memcmp(buffer_ptr + pos, FEATURE_COLLECTION, FEATURE_COLLECTION_SIZE) != 0) {
+		if (JSONStringIs(buffer_ptr + key_start, key_size, "type")) {
+			auto type_end = pos;
+			if (buffer_ptr[pos] != '"' || !SkipJSONValue(buffer_ptr, buffer_size, type_end) ||
+			    !JSONStringIs(buffer_ptr + pos + 1, type_end - pos - 2, FEATURE_COLLECTION_TYPE)) {
 				return false; // Some other kind of object
 			}
 		}
@@ -841,12 +875,14 @@ void JSONReader::SkipOverArrayStart(JSONReaderScanState &scan_state) {
 		return; // Empty file
 	}
 	if (skip_feature_collection_prefix) {
-		// Position ourselves on the '[' of the "features" array, then continue as a regular array
+		// The scan goes on after the '[' of the "features" array, as it does for every later collection of the file
 		idx_t features_offset;
 		if (!FindFeatureCollectionArray(buffer_ptr, buffer_size, features_offset)) {
 			throw InvalidInputException("Expected a GeoJSON FeatureCollection in file \"%s\"", GetFileName());
 		}
-		buffer_offset = features_offset;
+		buffer_offset = features_offset + 1;
+		scan_state.collection_part = FeatureCollectionPart::FEATURES_START;
+		return;
 	}
 	if (buffer_ptr[buffer_offset] != '[') {
 		throw InvalidInputException(
@@ -862,15 +898,134 @@ void JSONReader::SkipOverArrayStart(JSONReaderScanState &scan_state) {
 	if (buffer_ptr[buffer_offset] == ']') {
 		// Empty array
 		SkipWhitespace(buffer_ptr, ++buffer_offset, buffer_size);
-		if (buffer_offset != buffer_size && !skip_feature_collection_prefix) {
+		if (buffer_offset != buffer_size) {
 			throw InvalidInputException(
 			    "Empty array with trailing data when parsing JSON array with format='array' in file \"%s\"",
 			    GetFileName());
 		}
-		// The rest of the FeatureCollection is not ours to read
-		buffer_offset = buffer_size;
-		scan_state.skip_remainder_of_file = skip_feature_collection_prefix;
 	}
+}
+
+bool JSONReader::SkipToNextFeature(JSONReaderScanState &scan_state) {
+	D_ASSERT(scan_state.file_read_type == JSONFileReadType::SCAN_ENTIRE_FILE);
+	auto &buffer_ptr = scan_state.buffer_ptr;
+	auto &buffer_offset = scan_state.buffer_offset;
+	auto &buffer_size = scan_state.buffer_size;
+	auto &part = scan_state.collection_part;
+	// every character of the type can be written as an escape of six characters
+	static constexpr idx_t MAXIMUM_TYPE_SIZE = idx_t(17) * 6;
+	while (part != FeatureCollectionPart::FEATURES) {
+		if (part == FeatureCollectionPart::FEATURES_START) {
+			SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
+			if (buffer_offset == buffer_size) {
+				if (scan_state.is_last) {
+					throw InvalidInputException("Missing closing brace ']' of a \"features\" array in file \"%s\"",
+					                            GetFileName());
+				}
+				return false;
+			}
+			if (buffer_ptr[buffer_offset] != ']') {
+				part = FeatureCollectionPart::FEATURES;
+				break;
+			}
+			// Empty array
+			buffer_offset++;
+			part = FeatureCollectionPart::OTHER_MEMBERS;
+		} else if (part == FeatureCollectionPart::OTHER_MEMBERS) {
+			// These members hold no rows and can be larger than any buffer, so they are skipped without being parsed.
+			// Only a "type" among them is read, as it has to name a FeatureCollection
+			auto &members = scan_state.other_members;
+			while (buffer_offset < buffer_size && part == FeatureCollectionPart::OTHER_MEMBERS) {
+				const auto c = buffer_ptr[buffer_offset++];
+				bool is_collection = true;
+				if (members.in_string) {
+					members.in_string = members.escaped || c != '"';
+					members.escaped = !members.escaped && c == '\\';
+					if (members.depth != 0) {
+						continue;
+					}
+					if (members.in_string) {
+						// one character more than the type can have is enough to tell a longer string from it
+						if (members.text.size() <= MAXIMUM_TYPE_SIZE) {
+							members.text.push_back(c);
+						}
+					} else if (!members.in_value) {
+						members.is_type = JSONStringIs(members.text.c_str(), members.text.size(), "type");
+					} else if (members.is_type) {
+						is_collection =
+						    JSONStringIs(members.text.c_str(), members.text.size(), FEATURE_COLLECTION_TYPE);
+					}
+				} else if (c == '"') {
+					members.in_string = true;
+					members.text.clear();
+				} else if (c == '{' || c == '[') {
+					is_collection = members.depth != 0 || !members.is_type;
+					members.depth++;
+				} else if ((c == '}' || c == ']') && members.depth != 0) {
+					members.depth--;
+				} else if (c == '}') {
+					members.in_value = false;
+					members.is_type = false;
+					part = FeatureCollectionPart::NEXT_COLLECTION;
+				} else if (c == ']') {
+					throw InvalidInputException(
+					    "Unexpected ']' after the \"features\" array of a GeoJSON FeatureCollection in file \"%s\"",
+					    GetFileName());
+				} else if (members.depth == 0 && c == ':') {
+					members.in_value = true;
+				} else if (members.depth == 0 && c == ',') {
+					members.in_value = false;
+					members.is_type = false;
+				} else if (members.depth == 0 && !StringUtil::CharacterIsSpace(c)) {
+					// a value that is no string
+					is_collection = !members.is_type;
+				}
+				if (!is_collection) {
+					throw InvalidInputException(
+					    "Expected the \"type\" of the object with the \"features\" array to be "
+					    "\"FeatureCollection\" in file \"%s\".\n Try setting format='unstructured' to read every value "
+					    "of the file as one row.",
+					    GetFileName());
+				}
+			}
+			if (part == FeatureCollectionPart::OTHER_MEMBERS) {
+				if (scan_state.is_last) {
+					throw InvalidInputException(
+					    "Missing closing brace '}' of a GeoJSON FeatureCollection in file \"%s\"", GetFileName());
+				}
+				return false;
+			}
+		} else {
+			SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
+			if (buffer_offset == buffer_size) {
+				return false;
+			}
+			// The start of the next collection is found the way that of the first one is, so it has to be in one buffer
+			const auto collection_start = buffer_ptr + buffer_offset;
+			const auto remaining = buffer_size - buffer_offset;
+			idx_t features_offset;
+			if (*collection_start == '{' && FindFeatureCollectionArray(collection_start, remaining, features_offset)) {
+				buffer_offset += features_offset + 1;
+				part = FeatureCollectionPart::FEATURES_START;
+				continue;
+			}
+			if (*collection_start != '{' || scan_state.is_last || NextJSON(collection_start, remaining, false)) {
+				throw InvalidInputException(
+				    "Expected another GeoJSON FeatureCollection or the end of the file after a FeatureCollection in "
+				    "file \"%s\".\n Try setting format='unstructured' to read every value of the file as one row.",
+				    GetFileName());
+			}
+			if (remaining > options.maximum_object_size) {
+				ThrowObjectSizeError(remaining);
+			}
+			// The object that starts here goes on in the next buffer
+			scan_state.prev_buffer_remainder = remaining;
+			scan_state.prev_buffer_offset = buffer_offset;
+			buffer_offset = buffer_size;
+			return false;
+		}
+	}
+	return true;
 }
 
 static pair<JSONFormat, JSONRecordType> DetectFormatAndRecordType(char *const buffer_ptr, const idx_t buffer_size,
@@ -1160,6 +1315,10 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 	auto &buffer_size = scan_state.buffer_size;
 	auto &scan_count = scan_state.scan_count;
 	auto &pending_array_value_size = scan_state.pending_array_value_size;
+	if (scan_state.collection_part != FeatureCollectionPart::FEATURES && !SkipToNextFeature(scan_state)) {
+		// The buffer ends between the Features of two collections
+		return true;
+	}
 	while (true) {
 		SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
 		if (pending_array_value_size.IsValid()) {
@@ -1178,10 +1337,13 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 			}
 			pending_array_value_size = optional_idx();
 			if (delimiter == ']' && skip_feature_collection_prefix) {
-				// Anything after the "features" array is not ours to read.
-				buffer_offset = buffer_size;
-				scan_state.skip_remainder_of_file = true;
-				break;
+				// The other members of the collection hold no rows, but another collection can follow it
+				buffer_offset++;
+				scan_state.collection_part = FeatureCollectionPart::OTHER_MEMBERS;
+				if (!SkipToNextFeature(scan_state)) {
+					break;
+				}
+				continue;
 			}
 			SkipWhitespace(buffer_ptr, ++buffer_offset, buffer_size);
 		}
@@ -1247,7 +1409,8 @@ bool JSONReader::InitializeScan(JSONReaderScanState &scan_state, JSONFileReadTyp
 	scan_state.current_reader = this;
 	scan_state.is_first_scan = true;
 	scan_state.pending_array_value_size = optional_idx();
-	scan_state.skip_remainder_of_file = false;
+	scan_state.collection_part = FeatureCollectionPart::FEATURES;
+	scan_state.other_members = FeatureCollectionMembers();
 	scan_state.file_read_type = file_read_type;
 	if (file_read_type == JSONFileReadType::SCAN_ENTIRE_FILE) {
 		// when initializing a single-file scan we don't need to read anything yet
@@ -1273,7 +1436,7 @@ idx_t JSONReader::Scan(JSONReaderScanState &scan_state) {
 				return 0;
 			}
 			// read the next buffer
-			if (scan_state.skip_remainder_of_file || !ReadNextBuffer(scan_state)) {
+			if (!ReadNextBuffer(scan_state)) {
 				// we have exhausted the file
 				return 0;
 			}
@@ -1291,19 +1454,28 @@ bool JSONReader::HasMoreInput(JSONReaderScanState &scan_state) {
 	D_ASSERT(scan_state.scan_count != 0 || scan_state.buffer_offset >= scan_state.buffer_size);
 	auto &buffer_offset = scan_state.buffer_offset;
 	while (true) {
+		if (scan_state.collection_part != FeatureCollectionPart::FEATURES) {
+			// More input counts only when it holds a Feature of another collection
+			if (SkipToNextFeature(scan_state)) {
+				return true;
+			}
+			if (!ReadNextBuffer(scan_state)) {
+				return false;
+			}
+			continue;
+		}
 		SkipWhitespace(scan_state.buffer_ptr, buffer_offset, scan_state.buffer_size);
 		if (buffer_offset < scan_state.buffer_size) {
 			if (!scan_state.pending_array_value_size.IsValid() || scan_state.buffer_ptr[buffer_offset] != ']') {
 				return true;
 			}
-			if (skip_feature_collection_prefix) {
-				// Anything after the "features" array is not ours to read
-				return false;
-			}
 			// Skip the closing bracket of the array
 			scan_state.pending_array_value_size = optional_idx();
 			++buffer_offset;
-		} else if (scan_state.skip_remainder_of_file || !ReadNextBuffer(scan_state)) {
+			if (skip_feature_collection_prefix) {
+				scan_state.collection_part = FeatureCollectionPart::OTHER_MEMBERS;
+			}
+		} else if (!ReadNextBuffer(scan_state)) {
 			return false;
 		}
 	}

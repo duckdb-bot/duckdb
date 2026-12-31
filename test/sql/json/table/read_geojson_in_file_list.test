@@ -1,0 +1,236 @@
+# name: test/sql/json/table/read_geojson_in_file_list.test
+# description: A file that is named as GeoJSON does not lose its Features after a file of another kind
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT '{"a":1}') TO '{TEMP_DIR}/list_a.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"p":1}},' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[3,4]},"properties":{"p":2}}]}')
+TO '{TEMP_DIR}/list_b.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+# The collection gives its Features after a file of another kind
+query IIII
+SELECT a, type, ST_AsText(geometry), properties.p
+FROM read_json(['{TEMP_DIR}/list_a.json', '{TEMP_DIR}/list_b.geojson'])
+ORDER BY properties.p NULLS FIRST;
+----
+1	NULL	NULL	NULL
+NULL	Feature	POINT (1 2)	1
+NULL	Feature	POINT (3 4)	2
+
+# As it does before it
+query IIII
+SELECT a, type, ST_AsText(geometry), properties.p
+FROM read_json(['{TEMP_DIR}/list_b.geojson', '{TEMP_DIR}/list_a.json'])
+ORDER BY properties.p NULLS FIRST;
+----
+1	NULL	NULL	NULL
+NULL	Feature	POINT (1 2)	1
+NULL	Feature	POINT (3 4)	2
+
+query I
+SELECT count(*) FROM read_json(['{TEMP_DIR}/list_a.json', '{TEMP_DIR}/list_b.geojson']);
+----
+3
+
+# Through a glob, which puts the other file first
+query II
+SELECT count(*), sum(properties.p) FROM read_json('{TEMP_DIR}/list_*');
+----
+3	3
+
+query IIII
+SELECT a, type, ST_AsText(geometry), properties.p
+FROM read_json(['{TEMP_DIR}/list_a.json', '{TEMP_DIR}/list_b.geojson'], union_by_name = true)
+ORDER BY properties.p NULLS FIRST;
+----
+1	NULL	NULL	NULL
+NULL	Feature	POINT (1 2)	1
+NULL	Feature	POINT (3 4)	2
+
+# After several other files
+statement ok
+COPY (SELECT '{"a":2}') TO '{TEMP_DIR}/second.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), sum(a), sum(properties.p)
+FROM read_json(['{TEMP_DIR}/list_a.json', '{TEMP_DIR}/second.json', '{TEMP_DIR}/list_b.geojson']);
+----
+4	3	3
+
+# After a file with a single Feature that is not named as GeoJSON
+statement ok
+COPY (SELECT '{"type":"Feature","geometry":{"type":"Point","coordinates":[7,8]},"properties":{"p":7}}')
+TO '{TEMP_DIR}/feature.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT type, properties.p
+FROM read_json(['{TEMP_DIR}/feature.json', '{TEMP_DIR}/list_b.geojson'])
+ORDER BY properties.p;
+----
+Feature	1
+Feature	2
+Feature	7
+
+# A collection in a file that is named as newline-delimited GeoJSON
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[9,10]},"properties":{"p":9}}]}')
+TO '{TEMP_DIR}/lines.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), sum(a), sum(properties.p) FROM read_json(['{TEMP_DIR}/list_a.json', '{TEMP_DIR}/lines.geojsonl']);
+----
+2	1	9
+
+# The option still decides for every file
+query II
+SELECT count(*), count(features)
+FROM read_json(['{TEMP_DIR}/list_a.json', '{TEMP_DIR}/list_b.geojson'], geojson = false);
+----
+2	1
+
+query II
+SELECT count(*), sum(properties.p)
+FROM read_json(['{TEMP_DIR}/list_a.json', '{TEMP_DIR}/list_b.geojson'], geojson = true);
+----
+3	3
+
+# A collection in a file of another name is read as Features after a file that is named as GeoJSON
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[5,6]},"properties":{"p":5}}]}')
+TO '{TEMP_DIR}/more.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), sum(properties.p), count(features)
+FROM read_json(['{TEMP_DIR}/list_b.geojson', '{TEMP_DIR}/more.json']);
+----
+3	8	0
+
+# Before that file it is one row with its features. The scan has a column for the features of a collection then, so
+# the collection of the file that is named as GeoJSON keeps its features in that column too
+query III
+SELECT count(*), count(properties), sum(len(features))
+FROM read_json(['{TEMP_DIR}/more.json', '{TEMP_DIR}/list_b.geojson']);
+----
+2	0	3
+
+# So a property that only the first collection has in its sample is kept
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":null,"properties":{"p":21,"q":22}}]}')
+TO '{TEMP_DIR}/wide.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":null,"properties":{"p":11}},' ||
+             '{"type":"Feature","geometry":null,"properties":{"p":12,"q":99}}]}')
+TO '{TEMP_DIR}/later_key.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), sum(feature.properties.p), sum(feature.properties.q)
+FROM (SELECT unnest(features) AS feature
+      FROM read_json(['{TEMP_DIR}/wide.json', '{TEMP_DIR}/later_key.geojson'], sample_size = 1));
+----
+3	44	121
+
+# The column is found the way the scan matches keys
+statement ok
+COPY (SELECT '{"TYPE":"FeatureCollection","FEATURES":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[5,6]},"properties":{"p":5}}]}')
+TO '{TEMP_DIR}/upper.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(len("FEATURES"))
+FROM read_json(['{TEMP_DIR}/upper.json', '{TEMP_DIR}/list_b.geojson'], case_insensitive_keys = true);
+----
+2	3
+
+query III
+SELECT count(*), count("FEATURES"), sum(properties.p)
+FROM read_json(['{TEMP_DIR}/upper.json', '{TEMP_DIR}/list_b.geojson']);
+----
+3	1	3
+
+# A file with several collections is kept in that column, one row for each collection
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,1]},"properties":{"p":11}}]}' || chr(10) ||
+             '{"type":"FeatureCollection","features":[' ||
+             '{"type":"Feature","geometry":{"type":"Point","coordinates":[2,2]},"properties":{"p":12}}]}')
+TO '{TEMP_DIR}/two.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), count(properties), sum(len(features))
+FROM read_json(['{TEMP_DIR}/more.json', '{TEMP_DIR}/two.geojsonl']);
+----
+3	0	3
+
+# After a file of plain records it gives the Features of all its collections
+query III
+SELECT count(*), sum(a), sum(properties.p) FROM read_json(['{TEMP_DIR}/list_a.json', '{TEMP_DIR}/two.geojsonl']);
+----
+3	1	23
+
+# A scan that reads whole values keeps the collection as one value
+statement ok
+COPY (SELECT '17') TO '{TEMP_DIR}/number.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(json_array_length(json, '$.features'))
+FROM read_json(['{TEMP_DIR}/number.json', '{TEMP_DIR}/list_b.geojson']);
+----
+2	2
+
+# A file that is not sampled is read the way the scan is read, so the features of its collection stay in the column
+# that the sampled collection gave the scan
+query III
+SELECT count(*), count(features), sum(len(features))
+FROM read_json(['{TEMP_DIR}/more.json', '{TEMP_DIR}/list_b.geojson'], maximum_sample_files = 1);
+----
+2	2	3
+
+query II
+SELECT count(*), count(features)
+FROM read_json(['{TEMP_DIR}/more.json', '{TEMP_DIR}/list_b.geojson'], columns = {type: 'VARCHAR', features: 'JSON'},
+               maximum_sample_files = 1);
+----
+2	2
+
+query II
+SELECT count(*), sum(a)
+FROM read_json(['{TEMP_DIR}/list_a.json', '{TEMP_DIR}/list_b.geojson'], maximum_sample_files = 1);
+----
+2	1
+
+# Next to a file that was sampled as GeoJSON, a file of such a name that is not sampled stays one row
+query IIII
+SELECT count(*), sum(a), sum(properties.p), count(*) FILTER (type = 'FeatureCollection')
+FROM read_json(['{TEMP_DIR}/list_a.json', '{TEMP_DIR}/list_b.geojson', '{TEMP_DIR}/later_key.geojson'],
+               maximum_sample_files = 2);
+----
+4	1	3	1
+
+# The same after more files than are sampled
+loop i 0 32
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":null,"properties":{"p":{i}}}]}')
+TO '{TEMP_DIR}/many_{i}.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+endloop
+
+statement ok
+COPY (SELECT content FROM read_text('{TEMP_DIR}/list_b.geojson'))
+TO '{TEMP_DIR}/many_z.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), count(features), sum(len(features)) FROM read_json('{TEMP_DIR}/many_*');
+----
+33	33	34

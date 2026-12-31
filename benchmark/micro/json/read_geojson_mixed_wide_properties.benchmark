@@ -1,0 +1,44 @@
+# name: benchmark/micro/json/read_geojson_mixed_wide_properties.benchmark
+# description: A JSON and a GeoJSON collection whose Features have 1024 timestamp properties, tried on the second file
+# group: [json]
+
+name Read mixed GeoJSON with wide properties
+group json
+
+require json
+
+load
+SET threads = 4;
+COPY (
+	WITH props AS (
+		SELECT map(list('t' || i::VARCHAR ORDER BY i), list('2020-01-01T00:00:00Z' ORDER BY i)) AS p
+		FROM range(1024) t(i)
+	), features AS (
+		SELECT struct_pack(type := 'Feature', geometry := struct_pack(type := 'Point', coordinates := [j, 0]),
+		                   properties := p) AS f, j
+		FROM props, range(128) t(j)
+	)
+	SELECT to_json(struct_pack(type := 'FeatureCollection', features := list(f ORDER BY j)))
+	FROM features
+) TO '${BENCHMARK_DIR}/geojson_mixed_wide_a.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+COPY (
+	WITH props AS (
+		SELECT map(list('t' || i::VARCHAR ORDER BY i), list('infinity' ORDER BY i)) AS p
+		FROM range(1024) t(i)
+	), features AS (
+		SELECT struct_pack(type := 'Feature', geometry := struct_pack(type := 'Point', coordinates := [j, 0]),
+		                   properties := p) AS f, j
+		FROM props, range(128) t(j)
+	)
+	SELECT to_json(struct_pack(type := 'FeatureCollection', features := list(f ORDER BY j)))
+	FROM features
+) TO '${BENCHMARK_DIR}/geojson_mixed_wide_b.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+run
+SELECT count(*), count(f.properties.t0), sum(isinf(f.properties.t0)::INTEGER)
+FROM (SELECT unnest(features) AS f
+      FROM read_json(['${BENCHMARK_DIR}/geojson_mixed_wide_a.json', '${BENCHMARK_DIR}/geojson_mixed_wide_b.geojson'],
+                     map_inference_threshold = -1));
+
+result III
+256	256	128

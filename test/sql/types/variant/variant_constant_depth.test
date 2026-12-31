@@ -1,0 +1,18 @@
+# name: test/sql/types/variant/variant_constant_depth.test
+# description: A plan with a VARIANT constant can be printed at any nesting depth of the constant
+# group: [variant]
+
+require json
+
+foreach levels 130 5000
+
+statement ok
+EXPLAIN SELECT v FROM (SELECT i::VARIANT AS v FROM range(2) r(i)) WHERE v = (repeat('[', {levels}) || repeat(']', {levels}))::JSON::VARIANT
+
+statement ok
+EXPLAIN SELECT v FROM (SELECT i::VARIANT AS v FROM range(2) r(i)) WHERE v = (repeat('{"k":', {levels}) || '1' || repeat('}', {levels}))::JSON::VARIANT
+
+statement ok
+EXPLAIN SELECT CASE WHEN i < 0 THEN (repeat('[', {levels}) || repeat(']', {levels}))::JSON::VARIANT::VARCHAR ELSE 'x' END FROM range(2) r(i)
+
+endloop

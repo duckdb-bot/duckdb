@@ -39,6 +39,7 @@
 #include "duckdb/common/types/string.hpp"
 #include "duckdb/common/types/value_map.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
+#include "duckdb/function/variant/variant_value_convert.hpp"
 
 #include <utility>
 #include <cmath>
@@ -1822,6 +1823,88 @@ string Value::ToString() const {
 	return StringValue::Get(DefaultCastAs(LogicalType::VARCHAR));
 }
 
+//! Renders a VARIANT as SQL that gives it back, without converting its objects to STRUCT or MAP values
+static string VariantToSQLString(const UnifiedVariantVectorData &variant) {
+	//! SQL that is still to be written, and the value whose SQL follows it
+	struct Piece {
+		string sql;
+		optional_idx values_idx;
+	};
+	struct ObjectEntry {
+		Identifier key;
+		idx_t values_idx;
+	};
+	string result;
+	// a stack on the heap, because the nesting of a VARIANT has no limit
+	vector<Piece> pieces;
+	pieces.push_back({string(), optional_idx(0)});
+	while (!pieces.empty()) {
+		auto piece = std::move(pieces.back());
+		pieces.pop_back();
+		result += piece.sql;
+		if (!piece.values_idx.IsValid()) {
+			continue;
+		}
+		auto values_idx = UnsafeNumericCast<uint32_t>(piece.values_idx.GetIndex());
+		auto type_id = variant.GetTypeId(0, values_idx);
+		if (type_id == VariantLogicalType::ARRAY) {
+			auto nested_data = VariantUtils::DecodeNestedData(variant, 0, values_idx);
+			if (nested_data.child_count == 0) {
+				result += "CAST(" + Value::LIST(LogicalType::VARIANT(), {}).ToSQLString() + " AS VARIANT)";
+				continue;
+			}
+			result += "CAST([";
+			pieces.push_back({"] AS VARIANT)", optional_idx()});
+			for (idx_t i = nested_data.child_count; i > 0; i--) {
+				auto child_idx = variant.GetValuesIndex(0, nested_data.children_idx + i - 1);
+				pieces.push_back({i == 1 ? "" : ", ", optional_idx(child_idx)});
+			}
+		} else if (type_id == VariantLogicalType::OBJECT) {
+			auto nested_data = VariantUtils::DecodeNestedData(variant, 0, values_idx);
+			vector<ObjectEntry> entries;
+			for (idx_t i = 0; i < nested_data.child_count; i++) {
+				auto child_idx = nested_data.children_idx + i;
+				auto &key = variant.GetKey(0, variant.GetKeysIndex(0, child_idx));
+				entries.push_back({Identifier(key.GetString()), variant.GetValuesIndex(0, child_idx)});
+			}
+			std::stable_sort(entries.begin(), entries.end(), [](const ObjectEntry &lhs, const ObjectEntry &rhs) {
+				return lhs.key.GetIdentifierName() < rhs.key.GetIdentifierName();
+			});
+			// a struct literal cannot have an empty key, nor two keys that differ only in case
+			bool needs_aggregate = false;
+			identifier_set_t names;
+			for (auto &entry : entries) {
+				needs_aggregate |= entry.key.empty() || !names.insert(entry.key).second;
+			}
+			result +=
+			    needs_aggregate ? "(SELECT system.main.variant_group_object(k, v ORDER BY i) FROM (VALUES " : "CAST({";
+			pieces.push_back({needs_aggregate ? ")) t(i, k, v))" : "} AS VARIANT)", optional_idx()});
+			for (idx_t i = entries.size(); i > 0; i--) {
+				auto &entry = entries[i - 1];
+				string separator = i == 1 ? "" : needs_aggregate ? "), " : ", ";
+				auto &key = entry.key.GetIdentifierName();
+				if (needs_aggregate) {
+					pieces.push_back({StringUtil::Format("%s(%d, %s, ", separator, i - 1, Value(key).ToSQLString()),
+					                  optional_idx(entry.values_idx)});
+				} else {
+					pieces.push_back({separator + "'" + StringUtil::Replace(key, "'", "''") + "': ",
+					                  optional_idx(entry.values_idx)});
+				}
+			}
+		} else {
+			const bool is_child = !result.empty();
+			auto value = VariantVisitor<ValueConverter>::Visit(variant, 0, values_idx, 0);
+			if (is_child && value.IsNull()) {
+				result += Value(LogicalType::VARIANT()).ToSQLString();
+				continue;
+			}
+			// Preserve the payload's type as well as its value (e.g. SMALLINT versus INTEGER).
+			result += "CAST(CAST(" + value.ToSQLString() + " AS " + value.type().ToString() + ") AS VARIANT)";
+		}
+	}
+	return result;
+}
+
 string Value::ToSQLString() const {
 	if (IsNull()) {
 		auto res = ToString();
@@ -1861,23 +1944,7 @@ string Value::ToSQLString() const {
 		RecursiveUnifiedVectorFormat format;
 		Vector::RecursiveToUnifiedFormat(tmp, format);
 		UnifiedVariantVectorData vector_data(format);
-		auto val = VariantUtils::ConvertVariantToValue(vector_data, 0, 0);
-		if (val.type().id() == LogicalTypeId::STRUCT) {
-			child_list_t<Value> children;
-			auto &values = StructValue::GetChildren(val);
-			for (idx_t i = 0; i < values.size(); i++) {
-				children.emplace_back(StructType::GetChildName(val.type(), i),
-				                      values[i].DefaultCastAs(LogicalType::VARIANT()));
-			}
-			val = Value::STRUCT(std::move(children));
-			return "CAST(" + val.ToSQLString() + " AS VARIANT)";
-		}
-		if (val.type().id() == LogicalTypeId::LIST) {
-			val = Value::LIST(LogicalType::VARIANT(), ListValue::GetChildren(val));
-			return "CAST(" + val.ToSQLString() + " AS VARIANT)";
-		}
-		// Preserve the payload's type as well as its value (e.g. SMALLINT versus INTEGER).
-		return "CAST(CAST(" + val.ToSQLString() + " AS " + val.type().ToString() + ") AS VARIANT)";
+		return VariantToSQLString(vector_data);
 	}
 	case LogicalTypeId::TUPLE:
 	case LogicalTypeId::STRUCT:

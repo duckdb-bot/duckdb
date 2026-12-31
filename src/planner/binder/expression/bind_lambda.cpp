@@ -83,7 +83,7 @@ BindResult ExpressionBinder::BindExpression(const LambdaExpression &expr, idx_t 
 
 	// successfully bound a subtree of nested lambdas, set this to nullptr in case other parts of the
 	// query also contain lambdas
-	if (lambda_bindings->empty()) {
+	if (lambda_bindings.get() == &local_bindings) {
 		lambda_bindings = nullptr;
 	}
 
@@ -95,6 +95,37 @@ BindResult ExpressionBinder::BindExpression(const LambdaExpression &expr, idx_t 
 	                                                     std::move(result.expression), column_names.size());
 	bound_lambda->SetParameterNames(std::move(column_names));
 	return BindResult(std::move(bound_lambda));
+}
+
+BindResult ExpressionBinder::BindOutsideLambdas(const ParsedExpression &expr, idx_t depth, bool root_expression) {
+	if (!lambda_bindings) {
+		return BindExpression(expr, depth, root_expression);
+	}
+	// the lambdas that are bound right now do not contain this expression, so it does not see their parameters
+	struct LambdaBindingsSetAside {
+		explicit LambdaBindingsSetAside(ExpressionBinder &binder_p)
+		    : binder(binder_p), lambda_bindings(binder.lambda_bindings),
+		      inaccessible_count(binder.inaccessible_lambda_binding_count) {
+			// the lambdas of the expression get bindings that live until all of it is bound
+			binder.lambda_bindings = &expression_bindings;
+			binder.inaccessible_lambda_binding_count = 0;
+		}
+		~LambdaBindingsSetAside() {
+			auto &query_binder = binder.GetBinder();
+			if (query_binder.lambda_bindings.get() == &expression_bindings) {
+				// a macro call of the expression left them with the query binder, which outlives them
+				query_binder.lambda_bindings = lambda_bindings;
+			}
+			binder.lambda_bindings = lambda_bindings;
+			binder.inaccessible_lambda_binding_count = inaccessible_count;
+		}
+		ExpressionBinder &binder;
+		optional_ptr<vector<DummyBinding>> lambda_bindings;
+		idx_t inaccessible_count;
+		vector<DummyBinding> expression_bindings;
+	};
+	LambdaBindingsSetAside set_aside(*this);
+	return BindExpression(expr, depth, root_expression);
 }
 
 void ExpressionBinder::TransformCapturedLambdaColumn(unique_ptr<Expression> &original,

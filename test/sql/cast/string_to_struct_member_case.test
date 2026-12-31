@@ -1,0 +1,62 @@
+# name: test/sql/cast/string_to_struct_member_case.test
+# description: A cast from text to a STRUCT finds the members in every spelling
+# group: [cast]
+
+query I
+SELECT CAST('{''a'': 1}' AS STRUCT("A" BIGINT));
+----
+{'A': 1}
+
+# every row can have a spelling and an order of its own
+query I
+SELECT s::STRUCT(id INTEGER, "Name" VARCHAR)
+FROM (VALUES ('{id: 1, Name: x}'), ('{''ID'': 2, ''NAME'': y}'), ('{"name": z, "Id": 3}'), ('{NAME: only}')) t(s);
+----
+{'id': 1, 'Name': x}
+{'id': 2, 'Name': y}
+{'id': 3, 'Name': z}
+{'id': NULL, 'Name': only}
+
+query I
+SELECT '[{''a'': {''x'': 1}}, {''A'': {''X'': 2}}]'::STRUCT("A" STRUCT("X" INTEGER))[];
+----
+[{'A': {'X': 1}}, {'A': {'X': 2}}]
+
+# two spellings of a member are the same key twice
+foreach text {a:1,A:2} {A:1,A:2} {a:1,b:2}
+
+query I
+SELECT TRY_CAST('{text}' AS STRUCT("A" INTEGER));
+----
+NULL
+
+endloop
+
+statement error
+SELECT '{a: 1, A: 2}'::STRUCT(a INTEGER);
+----
+<REGEX>:Conversion Error.*can't be cast to the destination type STRUCT.*
+
+# the destination of an import can spell the names in another way
+statement ok
+CREATE TABLE structs AS SELECT {'a': 1, 'b': 'x'} AS s;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_struct_member_case' (FORMAT csv);
+
+statement ok
+DROP TABLE structs;
+
+statement ok
+SET preserve_identifier_case = 'uppercase';
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_struct_member_case';
+
+statement ok
+RESET preserve_identifier_case;
+
+query I
+FROM structs;
+----
+{'A': 1, 'B': x}

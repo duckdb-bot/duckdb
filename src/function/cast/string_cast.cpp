@@ -198,10 +198,13 @@ bool VectorStringToStruct::StringToNestedTypeCastLoop(const string_t *source_dat
 	auto is_unnamed = result.GetType().id() == LogicalTypeId::TUPLE;
 
 	string_map_t<idx_t> child_names;
+	case_insensitive_string_map_t<idx_t> case_insensitive_child_names;
 	vector<reference<ValidityMask>> child_masks;
 	for (idx_t child_idx = 0; child_idx < result_children.size(); child_idx++) {
 		if (!is_unnamed) {
-			child_names.insert({StructType::GetChildName(result.GetType(), child_idx).GetIdentifierName(), child_idx});
+			auto &child_name = StructType::GetChildName(result.GetType(), child_idx).GetIdentifierName();
+			child_names.insert({child_name, child_idx});
+			case_insensitive_child_names.insert({child_name, child_idx});
 		}
 		child_masks.emplace_back(FlatVector::ValidityMutable(child_vectors[child_idx]));
 		child_masks[child_idx].get().SetAllInvalid(count);
@@ -219,7 +222,8 @@ bool VectorStringToStruct::StringToNestedTypeCastLoop(const string_t *source_dat
 			has_null_row = true;
 			continue;
 		}
-		if (!VectorStringToStruct::SplitStruct(source_data[idx], child_vectors, i, child_names, child_masks)) {
+		if (!VectorStringToStruct::SplitStruct(source_data[idx], child_vectors, i, child_names,
+		                                       case_insensitive_child_names, child_masks)) {
 			auto error = StringUtil::Format("Type VARCHAR with value '%s' can't be cast to the destination type %s",
 			                                source_data[idx].GetString(), result.GetType().ToString());
 			for (auto &child_mask : child_masks) {

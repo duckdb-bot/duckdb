@@ -19,6 +19,7 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/function/aggregate/bignum_aggregates.hpp"
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/function/aggregate_state_layout.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -105,6 +106,8 @@ static inline void CombineSumStateValue(T &target, const T &source) {
 		target = Hugeint::Add(target, source);
 	} else if constexpr (std::is_same<T, uhugeint_t>::value) {
 		target = Uhugeint::Add(target, source);
+	} else if constexpr (std::is_same<T, int64_t>::value) {
+		CombineStateInteger(target, source);
 	} else {
 		target += source;
 	}

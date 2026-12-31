@@ -2,7 +2,7 @@
 # description: Combining aggregate states with a multiplicity that overflows their counts
 # group: [aggregate_state_export]
 
-foreach aggr var_samp var_pop stddev_samp stddev_pop sem kurtosis
+foreach aggr var_samp var_pop stddev_samp stddev_pop sem skewness kurtosis
 
 statement error
 WITH s AS (SELECT {aggr}(x) EXPORT_STATE st FROM (VALUES (1), (2), (2), (7)) v(x))
@@ -12,7 +12,7 @@ Overflow in aggregate state combine
 
 endloop
 
-foreach aggr covar_pop covar_samp corr regr_slope
+foreach aggr covar_pop covar_samp corr regr_slope regr_avgx regr_avgy
 
 statement error
 WITH s AS (SELECT {aggr}(x, x) EXPORT_STATE st FROM (VALUES (1), (2), (2), (7)) v(x))
@@ -28,6 +28,46 @@ SELECT finalize(combine_aggr(st, 4611686018427387904)) FROM s;
 ----
 Overflow in aggregate state combine
 
+# the count of a repeated state fits, the sum of the counts of four such states does not
+foreach aggr count(*) count(x) count_if(x>0) avg(x) avg(x::HUGEINT) avg(x::BIGNUM) avg(x::DECIMAL(9,2)) avg(x::DOUBLE) favg(x) avg(TIME'00:00:01') approx_top_k(x,1)
+
+statement error
+WITH s AS (SELECT combine_aggr(st, 9223372036854775807) st FROM (SELECT {aggr} EXPORT_STATE st FROM (VALUES (3)) v(x)))
+SELECT finalize(combine(combine(st, st), combine(st, st))) FROM s;
+----
+Overflow in aggregate state combine
+
+endloop
+
+# the sum of a repeated state fits, the sum of two such states does not
+foreach aggr sum(x::SMALLINT) sum(x>0) sum(x::DECIMAL(4,0)) avg(x::SMALLINT) avg(x::DECIMAL(4,0))
+
+statement error
+WITH s AS (SELECT combine_aggr(st, 9223372036854775807) st FROM (SELECT {aggr} EXPORT_STATE st FROM (VALUES (1)) v(x)))
+SELECT finalize(combine(st, st)) FROM s;
+----
+Overflow in aggregate state combine
+
+endloop
+
+statement error
+WITH s AS (SELECT to_aggregate_state({'count': 9223372036854775807, 'value': INTERVAL 0 DAYS}, 'avg', ['INTERVAL']) st)
+SELECT finalize(combine(st, st)) FROM s;
+----
+Overflow in aggregate state combine
+
+# a value that only one state counts gets the smallest count of the other state
+foreach args a,b b,a
+
+statement error
+WITH s AS (SELECT approx_top_k(x, 1) EXPORT_STATE a, approx_top_k(4::BIGINT, 1) EXPORT_STATE b FROM range(1, 4) t(x)),
+     r AS (SELECT combine_aggr(a, 9223372036854775807) a, combine_aggr(b, 4611686018427387904) b FROM s)
+SELECT finalize(combine({args})) FROM r;
+----
+Overflow in aggregate state combine
+
+endloop
+
 statement error
 WITH s AS (SELECT regr_count(x, x) EXPORT_STATE st FROM (VALUES (1), (2)) v(x))
 SELECT finalize(combine_aggr(st, 2147483648)) FROM s;
@@ -40,3 +80,35 @@ WITH s AS (SELECT var_pop(x) EXPORT_STATE a, regr_count(x, x) EXPORT_STATE b FRO
 SELECT finalize(combine_aggr(a, 3)), finalize(combine_aggr(b, 3)) FROM s;
 ----
 5.5	12
+
+# the largest counts
+query IIII
+WITH s AS (SELECT count(*) EXPORT_STATE a, avg(x) EXPORT_STATE b, favg(x) EXPORT_STATE c, regr_avgx(x, x) EXPORT_STATE d FROM (VALUES (3)) v(x)),
+     r AS (SELECT combine_aggr(a, 9223372036854775806) a, combine_aggr(b, 9223372036854775807) b, combine_aggr(c, 9223372036854775807) c, combine_aggr(d, 9223372036854775807) d FROM s)
+SELECT finalize(combine(r.a, s.a)), finalize(combine(combine(r.b, r.b), s.b)), finalize(combine(combine(r.c, r.c), s.c)), finalize(combine(combine(r.d, r.d), s.d))
+FROM r, s;
+----
+9223372036854775807	3.0	3.0	3.0
+
+query III
+WITH s AS (SELECT count_if(x < 0) EXPORT_STATE a, approx_top_k(x, 1) EXPORT_STATE b, sum(x::SMALLINT) EXPORT_STATE c FROM (VALUES (-1)) v(x)),
+     r AS (SELECT combine_aggr(a, 9223372036854775806) a, combine_aggr(b, 9223372036854775807) b, combine_aggr(c, 9223372036854775807) c FROM s)
+SELECT finalize(combine(r.a, s.a)), finalize(combine(combine(r.b, r.b), s.b)), finalize(combine(r.c, s.c))
+FROM r, s;
+----
+9223372036854775807	[-1]	-9223372036854775808
+
+# a count of two rows is not doubled more often than needed
+query III
+WITH s AS (SELECT avg(x) EXPORT_STATE a, favg(x) EXPORT_STATE b, regr_avgx(x, x) EXPORT_STATE c FROM (VALUES (3), (5)) v(x))
+SELECT finalize(combine_aggr(a, 9223372036854775807)), finalize(combine_aggr(b, 9223372036854775807)), finalize(combine_aggr(c, 9223372036854775807))
+FROM s;
+----
+4.0	4.0	4.0
+
+statement error
+WITH s AS (SELECT sum(x::SMALLINT) EXPORT_STATE st FROM (VALUES (-1)) v(x)),
+     r AS (SELECT combine_aggr(st, 9223372036854775807) st FROM s)
+SELECT finalize(combine(combine(r.st, s.st), s.st)) FROM r, s;
+----
+Overflow in aggregate state combine

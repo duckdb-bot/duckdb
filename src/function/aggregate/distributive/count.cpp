@@ -14,7 +14,7 @@ namespace {
 struct BaseCountFunction {
 	template <class STATE, class OP>
 	static void Combine(const STATE &source, STATE &target, AggregateInputData &) {
-		target += source;
+		CombineStateInteger(target, source);
 	}
 
 	template <class STATE, class OP>

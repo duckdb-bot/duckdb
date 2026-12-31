@@ -11,9 +11,27 @@
 #include "duckdb/function/aggregate_state_layout.hpp"
 
 #include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/common/exception.hpp"
+#include "duckdb/common/likely.hpp"
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/vector_operations/aggregate_executor.hpp"
 
 namespace duckdb {
+
+//! Adds an integer of another state. Inline, since window functions combine many states for every row.
+template <class T>
+static inline void CombineStateInteger(T &target, T source) {
+	T result;
+#if (__GNUC__ >= 5) || defined(__clang__)
+	const bool overflow = __builtin_add_overflow(target, source, &result);
+#else
+	const bool overflow = !TryAddOperator::Operation(target, source, result);
+#endif
+	if (DUCKDB_UNLIKELY(overflow)) {
+		OutOfRangeException::Throw("Overflow in aggregate state combine");
+	}
+	target = result;
+}
 
 template <class STATE>
 struct AggregateFunctionHelpers {

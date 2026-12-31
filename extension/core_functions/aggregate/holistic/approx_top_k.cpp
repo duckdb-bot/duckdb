@@ -204,7 +204,7 @@ struct InternalApproxTopKState {
 	}
 
 	void IncrementCount(ApproxTopKValue &value, idx_t increment = 1) {
-		value.count += increment;
+		CombineStateInteger(value.count, increment);
 		// maintain sortedness of "values"
 		// swap while we have a higher count than the next entry
 		while (value.index > 0 && values[value.index].get().count > values[value.index - 1].get().count) {
@@ -329,7 +329,8 @@ struct ApproxTopKOperation {
 				// already tracked - no need to add anything
 				continue;
 			}
-			auto new_count = source_val.count + min_target;
+			auto new_count = source_val.count;
+			CombineStateInteger(new_count, min_target);
 			idx_t increment;
 			if (target.values.size() >= target.capacity) {
 				idx_t current_min = target.values.empty() ? 0 : target.values.back().get().count;

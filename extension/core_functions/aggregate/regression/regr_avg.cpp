@@ -22,7 +22,7 @@ struct RegrAvgFunction {
 	template <class STATE, class OP>
 	static void Combine(const STATE &source, STATE &target, AggregateInputData &) {
 		target.sum += source.sum;
-		target.count += source.count;
+		CombineStateInteger(target.count, source.count);
 	}
 
 	template <class T, class STATE>

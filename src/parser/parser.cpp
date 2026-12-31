@@ -9,6 +9,7 @@
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/statement/extension_statement.hpp"
+#include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/peg/matcher.hpp"
 #include "duckdb/parser/peg/parser_packrat.hpp"
@@ -165,14 +166,31 @@ void Parser::ParseQuery(const string &query_p) {
 	if (!statements.empty()) {
 		auto &last_location = statements.back()->stmt_location;
 		last_location = QueryLocation(last_location.offset, query.size() - last_location.offset);
+		QuerySource query_source;
 		for (auto &statement : statements) {
-			statement->query = query.substr(statement->stmt_location.offset, statement->stmt_location.length);
-			statement->stmt_location = QueryLocation(0, statement->query.size());
-			if (statement->type == StatementType::CREATE_STATEMENT) {
-				auto &create = statement->Cast<CreateStatement>();
-				create.info->sql = statement->query;
-			}
+			const auto location = statement->stmt_location;
+			query_source.MoveTo(query, location.offset);
+			SetStatementQuery(*statement, query.substr(location.offset, location.length), query_source);
 		}
+	}
+}
+
+void Parser::SetStatementQuery(SQLStatement &statement, string query, const QuerySource &query_source) {
+	statement.query = std::move(query);
+	statement.query_source = query_source;
+	statement.stmt_location = QueryLocation(0, statement.query.size());
+	if (statement.type == StatementType::CREATE_STATEMENT) {
+		auto &create = statement.Cast<CreateStatement>();
+		create.info->sql = statement.query;
+	} else if (statement.type == StatementType::MULTI_STATEMENT) {
+		// the parts are generated, their locations point into the text of the whole statement
+		for (auto &part : statement.Cast<MultiStatement>().statements) {
+			part->query_source = query_source;
+			part->query_source.text = statement.query;
+		}
+	} else if (statement.type == StatementType::EXTENSION_STATEMENT) {
+		// a parser extension gets its tokens without offsets, its locations count from the start of its own text
+		statement.query_source.offset = 0;
 	}
 }
 

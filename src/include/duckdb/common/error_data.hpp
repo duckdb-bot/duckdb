@@ -10,6 +10,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string.hpp"
+#include "duckdb/parser/query_error_context.hpp"
 
 namespace duckdb {
 class ParsedExpression;
@@ -51,7 +52,7 @@ public:
 	DUCKDB_API void SetExtraInfo(const string &key, const string &value);
 
 	DUCKDB_API void FinalizeError();
-	DUCKDB_API void AddErrorLocation(const string &query);
+	DUCKDB_API void AddErrorLocation(const string &query, const QuerySource &query_source = QuerySource());
 	DUCKDB_API void ConvertErrorToJSON();
 
 	DUCKDB_API void AddQueryLocation(QueryLocation query_location);

@@ -10,8 +10,6 @@
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/tokenizer/parser_tokenizer.hpp"
 #include "duckdb/parser/sql_statement.hpp"
-#include "duckdb/parser/statement/create_statement.hpp"
-#include "duckdb/parser/parsed_data/create_info.hpp"
 
 namespace duckdb {
 
@@ -135,12 +133,8 @@ bool ParseIterator::PeekInternal() {
 		idx_t stmt_end = token_iterator->AtEnd() ? sql.size() : token_iterator->ConsumedEndOffset();
 		next_statement_offset = stmt_end;
 		if (stmt) {
-			stmt->query = sql.substr(stmt_start, stmt_end - stmt_start);
-			stmt->stmt_location = QueryLocation(0, stmt->query.size());
-			if (stmt->type == StatementType::CREATE_STATEMENT) {
-				auto &create = stmt->Cast<CreateStatement>();
-				create.info->sql = stmt->query;
-			}
+			query_source.MoveTo(sql, stmt_start);
+			Parser::SetStatementQuery(*stmt, sql.substr(stmt_start, stmt_end - stmt_start), query_source);
 			current_statement = std::move(stmt);
 			return true;
 		}

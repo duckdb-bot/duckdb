@@ -1,0 +1,71 @@
+# name: test/sql/copy/csv/test_timestamptz_inferred_format.test
+# description: A TIMESTAMP WITH TIME ZONE column is read without the format that the sniffer found for a TIMESTAMP column
+# group: [csv]
+
+statement ok
+COPY (SELECT * FROM (VALUES ('31-12-99 10:11:12', '2020-01-02 03:04:05+01'), ('30-12-99 10:11:12', NULL), ('29-12-99 10:11:12', '2020-01-03 03:04:05+01')) v(t, z)) TO '{TEST_DIR}/timestamps.csv'
+
+query I
+SELECT list_transform(Columns, lambda c: c.type) FROM sniff_csv('{TEST_DIR}/timestamps.csv')
+----
+[TIMESTAMP, TIMESTAMP WITH TIME ZONE]
+
+foreach options header=true ignore_errors=true types={'z':'TIMESTAMPTZ'} auto_detect=true
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/timestamps.csv', {options})
+----
+1999-12-31 10:11:12	2020-01-02 02:04:05+00
+1999-12-30 10:11:12	NULL
+1999-12-29 10:11:12	2020-01-03 02:04:05+00
+
+endloop
+
+statement ok
+CREATE TABLE timestamps(t TIMESTAMP, z TIMESTAMPTZ)
+
+statement ok
+COPY timestamps FROM '{TEST_DIR}/timestamps.csv'
+
+query II
+SELECT count(t), max(z) FROM timestamps
+----
+3	2020-01-03 02:04:05+00
+
+# values in this format are read with it
+statement ok
+COPY (SELECT '31-12-99 10:11:12' AS t, '10-12-11 10:11:12' AS z) TO '{TEST_DIR}/same_format.csv'
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/same_format.csv', types = {'z': 'TIMESTAMPTZ'})
+----
+1999-12-31 10:11:12	2011-12-10 10:11:12+00
+
+# other values are still errors
+statement ok
+COPY (SELECT * FROM (VALUES ('31-12-99 10:11:12', '2020-01-02 03:04:05+01'), ('30-12-99 10:11:12', 'no timestamp')) v(t, z)) TO '{TEST_DIR}/invalid.csv'
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/invalid.csv', types = {'z': 'TIMESTAMPTZ'})
+----
+Could not convert string "no timestamp" to 'TIMESTAMP WITH TIME ZONE'
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/invalid.csv', types = {'z': 'TIMESTAMPTZ'}, ignore_errors = true)
+----
+1999-12-31 10:11:12	2020-01-02 02:04:05+00
+
+# a TIMESTAMP column has one format
+statement ok
+COPY (SELECT '31-12-99 10:11:12' AS t FROM range(3000) UNION ALL SELECT '2020-01-02 03:04:05') TO '{TEST_DIR}/two_formats.csv'
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/two_formats.csv', sample_size = 1)
+----
+Could not convert string "2020-01-02 03:04:05" to 'TIMESTAMP'
+
+# a format given by the user is for both types
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/timestamps.csv', timestampformat = '%d-%m-%y %H:%M:%S', types = {'z': 'TIMESTAMPTZ'})
+----
+Could not convert string "2020-01-02 03:04:05+01" to 'TIMESTAMP WITH TIME ZONE'

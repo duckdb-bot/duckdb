@@ -56,7 +56,14 @@ BindResult HavingBinder::BindColumnRef(const ParsedExpression &expr_p, idx_t dep
 		    ExceptionType::BINDER,
 		    StringUtil::Format("column %s must appear in the GROUP BY clause or be used in an aggregate function",
 		                       column_name));
-		return BindInEnclosingScope(col_ref, depth, std::move(local_error));
+		auto result = BindInEnclosingScope(col_ref, depth, local_error);
+		ErrorData missing_column;
+		if (result.HasError() && QualifyColumnName(col_ref, missing_column)) {
+			// the FROM clause of this query has the column, so only its group is missing
+			local_error.AddQueryLocation(col_ref);
+			return BindResult(std::move(local_error));
+		}
+		return result;
 	}
 
 	if (depth > 0) {

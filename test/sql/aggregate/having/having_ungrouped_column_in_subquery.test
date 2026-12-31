@@ -1,0 +1,115 @@
+# name: test/sql/aggregate/having/having_ungrouped_column_in_subquery.test
+# description: Test the error for an ungrouped column in the HAVING clause of a subquery
+# group: [having]
+
+statement ok
+CREATE TABLE t0 (c0 BOOLEAN);
+
+statement ok
+CREATE TABLE t2 (c0 DOUBLE);
+
+statement ok
+CREATE TABLE t3 (c0 INTEGER);
+
+statement error
+SELECT t2.c0 AS col_0 FROM t3, t2 HAVING t3.c0;
+----
+column "c0" must appear in the GROUP BY clause or be used in an aggregate function
+
+statement error
+SELECT * FROM t0 INNER JOIN (SELECT t2.c0 AS col_0 FROM t3, t2 HAVING t3.c0) AS sq ON true;
+----
+column "c0" must appear in the GROUP BY clause or be used in an aggregate function
+
+statement error
+SELECT * FROM t0, LATERAL (SELECT count(*) FROM t3 HAVING t3.c0 > 0) AS sq;
+----
+column "c0" must appear in the GROUP BY clause or be used in an aggregate function
+
+statement error
+SELECT (SELECT t2.c0 FROM t3, t2 HAVING t3.c0);
+----
+column "c0" must appear in the GROUP BY clause or be used in an aggregate function
+
+statement error
+SELECT (SELECT t2.c0 FROM t3, t2 GROUP BY t2.c0 HAVING t3.c0) FROM t0;
+----
+column "c0" must appear in the GROUP BY clause or be used in an aggregate function
+
+# an unqualified name
+statement error
+SELECT (SELECT 1 FROM t3 HAVING c0);
+----
+column "c0" must appear in the GROUP BY clause or be used in an aggregate function
+
+# a HAVING clause between the column and the outermost query
+statement error
+SELECT * FROM t0, (SELECT count(*) FROM t3 HAVING (SELECT t3.c0 > 0)) AS sq;
+----
+column "c0" must appear in the GROUP BY clause or be used in an aggregate function
+
+statement error
+SELECT count(*) FROM t0 HAVING (SELECT count(*) FROM t3 HAVING t3.c0 > 0);
+----
+column "c0" must appear in the GROUP BY clause or be used in an aggregate function
+
+# a field of a column that is no struct
+statement error
+SELECT * FROM t0, (SELECT * FROM (SELECT 1 AS i) WHERE i.field) AS sq;
+----
+Cannot extract field 'field' from expression "i"
+
+# a table that no query has
+statement error
+SELECT * FROM t0, (SELECT count(*) FROM t2 HAVING t3.c0) AS sq;
+----
+Referenced table "t3" not found
+
+# a column of the enclosing query
+statement ok
+INSERT INTO t3 VALUES (0), (1);
+
+query II
+SELECT c0, (SELECT count(*) FROM t2 HAVING t3.c0 > 0) FROM t3 ORDER BY c0;
+----
+0	NULL
+1	0
+
+# a query that has the name but cannot use it does not end the search
+statement ok
+CREATE TABLE ints (z INTEGER);
+
+statement ok
+INSERT INTO ints VALUES (1);
+
+query II
+SELECT z.z, (SELECT count(*) FROM ints WHERE z.z > 0) FROM (VALUES (0), (7)) z(z) ORDER BY ALL;
+----
+0	0
+7	1
+
+query II
+SELECT z.z, (SELECT (SELECT count(*) FROM ints WHERE z.z > 0) FROM ints) FROM (VALUES (0), (7)) z(z) ORDER BY ALL;
+----
+0	0
+7	1
+
+# the name in the body of a macro is known after the call is expanded
+statement ok
+CREATE MACRO field_plus_c0(p) AS p.field + c0;
+
+query II
+SELECT c0, (SELECT count(*) FROM t2 AS a, t2 AS b HAVING field_plus_c0({'field': 0}) > 0) FROM t3 ORDER BY c0;
+----
+0	NULL
+1	0
+
+statement error
+SELECT count(*) FROM t2 HAVING field_plus_c0({'field': 0}) > 0;
+----
+column "c0" must appear in the GROUP BY clause or be used in an aggregate function
+
+statement error
+SELECT * FROM (SELECT 1 AS z) AS t1, (SELECT count(*) FROM t2 HAVING field_plus_c0({'field': 0}) > 0) AS sq;
+----
+column "c0" must appear in the GROUP BY clause or be used in an aggregate function

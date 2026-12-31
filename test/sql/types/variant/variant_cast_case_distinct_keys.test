@@ -1,0 +1,84 @@
+# name: test/sql/types/variant/variant_cast_case_distinct_keys.test
+# description: An object whose keys only differ in case fails a cast from VARIANT like any other object
+# group: [variant]
+
+require json
+
+statement ok
+CREATE VIEW docs AS
+SELECT i, j::JSON::VARIANT AS v
+FROM (VALUES (1, '42'), (2, '{"a": 1, "A": 2}'), (3, '{"a": 1, "b": 2}')) t(i, j);
+
+# the other rows keep their values
+query III
+SELECT i, TRY_CAST(v AS INTEGER), TRY_CAST(v AS MAP(VARCHAR, INTEGER)) FROM docs ORDER BY i;
+----
+1	42	NULL
+2	NULL	{A=2, a=1}
+3	NULL	{a=1, b=2}
+
+query IIII
+SELECT TRY_CAST(v AS DOUBLE), TRY_CAST(v AS DATE), TRY_CAST(v AS UUID), TRY_CAST(v AS BLOB) FROM docs WHERE i = 2;
+----
+NULL	NULL	NULL	NULL
+
+query II
+SELECT TRY(CAST(v AS INTEGER)), TRY(CAST(v AS MAP(INTEGER, INTEGER))) FROM docs WHERE i = 2;
+----
+NULL	NULL
+
+statement error
+SELECT CAST(v AS INTEGER) FROM docs WHERE i = 2;
+----
+Conversion Error: Can't convert VARIANT(OBJECT) value
+
+# a key or a value that does not cast to the type of the MAP
+query IIII
+SELECT
+	TRY_CAST('{"a": 1, "A": 2}'::JSON::VARIANT AS MAP(INTEGER, INTEGER)),
+	TRY_CAST('{"a": "x", "A": 2}'::JSON::VARIANT AS MAP(VARCHAR, INTEGER)),
+	TRY_CAST('{"m": {"a": 1, "A": 2}}'::JSON::VARIANT AS MAP(VARCHAR, INTEGER)),
+	TRY_CAST('[1, {"a": 1, "A": 2}]'::JSON::VARIANT AS MAP(VARCHAR, INTEGER));
+----
+NULL	NULL	NULL	NULL
+
+statement error
+SELECT CAST(v AS MAP(INTEGER, INTEGER)) FROM docs WHERE i = 2;
+----
+Conversion Error: Can't convert VARIANT(OBJECT) value
+
+# older releases cannot read VARIANT
+statement ok
+DROP VIEW docs;
+
+# inside another value
+query IIII
+SELECT
+	TRY_CAST('[1, {"a": 1, "A": 2}]'::JSON::VARIANT AS INTEGER[]),
+	TRY_CAST('[1, {"a": 1, "A": 2}]'::JSON::VARIANT AS INTEGER[2]),
+	TRY_CAST('{"m": {"a": 1, "A": 2}}'::JSON::VARIANT AS STRUCT(m INTEGER)),
+	TRY_CAST('[{"a": 1, "A": 2}]'::JSON::VARIANT AS TUPLE(INTEGER));
+----
+NULL	NULL	NULL	NULL
+
+query IIII
+SELECT
+	TRY_CAST('[{"a": "x", "A": 2}]'::JSON::VARIANT AS MAP(VARCHAR, INTEGER)[]),
+	TRY_CAST('[{"a": "x", "A": 2}]'::JSON::VARIANT AS MAP(VARCHAR, INTEGER)[1]),
+	TRY_CAST('{"m": {"a": "x", "A": 2}}'::JSON::VARIANT AS STRUCT(m MAP(VARCHAR, INTEGER))),
+	TRY_CAST('[{"a": "x", "A": 2}]'::JSON::VARIANT AS TUPLE(MAP(VARCHAR, INTEGER)));
+----
+NULL	NULL	NULL	NULL
+
+# an object that is a value of the MAP has this text or does not cast to VARCHAR
+query II
+SELECT
+	coalesce(TRY_CAST('{"m": {"a": 1, "A": 2}}'::JSON::VARIANT AS MAP(VARCHAR, VARCHAR))['m'], '{''A'': 2, ''a'': 1}'),
+	coalesce(TRY_CAST('[{"m": {"a": 1, "A": 2}}]'::JSON::VARIANT AS MAP(VARCHAR, VARCHAR)[])[1]['m'], '{''A'': 2, ''a'': 1}');
+----
+{'A': 2, 'a': 1}	{'A': 2, 'a': 1}
+
+statement maybe
+SELECT CAST('{"m": {"a": 1, "A": 2}}'::JSON::VARIANT AS MAP(VARCHAR, VARCHAR));
+----
+<REGEX>:Conversion Error: .*duplicate name.*

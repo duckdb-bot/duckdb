@@ -1,0 +1,175 @@
+# name: test/sql/function/timestamp/test_icu_strftime_calendar.test
+# description: ICU strftime takes weekdays, days of the year, weeks and month names from the calendar of the session
+# group: [timestamp]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+CREATE TABLE instants AS
+SELECT z FROM (VALUES
+	(TIMESTAMPTZ '1500-03-10 12:00:00+00'),
+	(TIMESTAMPTZ '2021-01-03 12:00:00+00'),
+	(TIMESTAMPTZ '2024-01-01 12:00:00+00'),
+	(TIMESTAMPTZ '2024-07-07 12:00:00+00'),
+	(TIMESTAMPTZ '2024-09-08 12:00:00+00'),
+	(TIMESTAMPTZ '2024-09-11 12:00:00+00'),
+	(TIMESTAMPTZ '2024-11-09 12:00:00+00')
+) t(z);
+
+# one instant a day for 1,000 days, at an hour that moves through the day
+statement ok
+CREATE TABLE days AS
+SELECT TIMESTAMPTZ '2024-01-01 00:00:00+00' + to_days(i::INTEGER) + to_minutes(i * 37) AS z
+FROM range(1000) r(i);
+
+statement ok
+SET Calendar = 'islamic-civil';
+
+# 2024-01-01 was a Monday, the 167th day of the Islamic year 1445
+query IIII
+SELECT strftime(z, '%A'), dayname(z), strftime(z, '%j'), dayofyear(z)
+FROM instants
+WHERE z = TIMESTAMPTZ '2024-01-01 12:00:00+00'
+----
+Monday	Monday	167	167
+
+query II
+SELECT z::VARCHAR, strftime(z, '%a %A %w %u %j %-j %U %W %V %G %b %B %Y-%m-%d')
+FROM instants
+ORDER BY z
+----
+0905-07-29 12:00:00+00	Sat Saturday 6 6 206 206 29 29 30 0905 Jul July 0905-07-29
+1442-05-19 12:00:00+00	Sun Sunday 0 7 137 137 20 19 20 1442 May May 1442-05-19
+1445-06-19 12:00:00+00	Mon Monday 1 1 167 167 24 24 25 1445 Jun June 1445-06-19
+1445-12-30 12:00:00+00	Sun Sunday 0 7 355 355 51 50 51 1445 Dec December 1445-12-30
+1446-03-04 12:00:00+00	Sun Sunday 0 7 063 63 09 09 09 1446 Mar March 1446-03-04
+1446-03-07 12:00:00+00	Wed Wednesday 3 3 066 66 09 10 10 1446 Mar March 1446-03-07
+1446-05-07 12:00:00+00	Sat Saturday 6 6 125 125 17 18 18 1446 May May 1446-05-07
+
+# a date with a thirtieth day in the second month, and a day of the thirteenth month
+statement ok
+SET Calendar = 'coptic';
+
+query II
+SELECT z::VARCHAR, strftime(z, '%a %A %w %u %j %-j %U %W %V %G %b %B %Y-%m-%d')
+FROM instants
+WHERE z >= TIMESTAMPTZ '2024-09-08 12:00:00+00'
+ORDER BY z
+----
+1740-13-03 12:00:00+00	Sun Sunday 0 7 363 363 52 51 52 1740 Und Undecimber 1740-13-03
+1741-01-01 12:00:00+00	Wed Wednesday 3 3 001 1 00 00 01 1741 Jan January 1741-01-01
+1741-02-30 12:00:00+00	Sat Saturday 6 6 060 60 08 08 09 1741 Feb February 1741-02-30
+
+# the format can change from row to row
+query I
+SELECT strftime(z, fmt)
+FROM instants, (VALUES ('%A %j'), ('%B %V')) formats(fmt)
+WHERE z = TIMESTAMPTZ '2024-09-08 12:00:00+00'
+ORDER BY fmt
+----
+Sunday 363
+Undecimber 52
+
+query I
+SELECT strftime(z::TIMESTAMPTZ_NS, '%a %A %w %u %j %-j %U %W %V %G %b %B %Y-%m-%d')
+FROM instants
+WHERE z = TIMESTAMPTZ '2024-11-09 12:00:00+00'
+----
+Sat Saturday 6 6 060 60 08 08 09 1741 Feb February 1741-02-30
+
+# the day starts earlier in the east, so the instant falls on the next day there
+statement ok
+SET TimeZone = 'Pacific/Kiritimati';
+
+query I
+SELECT strftime(z, '%A %j %Y-%m-%d %H')
+FROM instants
+WHERE z = TIMESTAMPTZ '2024-11-09 12:00:00+00'
+----
+Sunday 061 1741-03-01 02
+
+statement ok
+SET TimeZone = 'UTC';
+
+# the CSV writer formats a TIMESTAMPTZ with the same function
+statement ok
+COPY (SELECT z FROM instants WHERE z = TIMESTAMPTZ '2024-11-09 12:00:00+00')
+TO '{TEMP_DIR}/strftime_coptic.csv' (FORMAT csv, HEADER false, TIMESTAMPFORMAT '%A %Y-%m-%d');
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/strftime_coptic.csv', columns = {'s': 'VARCHAR'}, header = false)
+----
+Saturday 1741-02-30
+
+# a leap year of thirteen months
+statement ok
+SET Calendar = 'hebrew';
+
+query II
+SELECT z::VARCHAR, strftime(z, '%a %A %w %u %j %-j %U %W %V %G %b %B %Y-%m-%d')
+FROM instants
+WHERE z >= TIMESTAMPTZ '2024-01-01 12:00:00+00'
+ORDER BY z
+----
+5784-04-20 12:00:00+00	Mon Monday 1 1 108 108 16 16 16 5784 Apr April 5784-04-20
+5784-11-01 12:00:00+00	Sun Sunday 0 7 296 296 43 42 42 5784 Nov November 5784-11-01
+5784-13-05 12:00:00+00	Sun Sunday 0 7 359 359 52 51 51 5784 Und Undecimber 5784-13-05
+5784-13-08 12:00:00+00	Wed Wednesday 3 3 362 362 52 52 52 5784 Und Undecimber 5784-13-08
+5785-02-08 12:00:00+00	Sat Saturday 6 6 038 38 05 05 06 5785 Feb February 5785-02-08
+
+# these calendars count the days before October 1582 as the Julian calendar does, which had a 29 February 1500
+foreach calendar buddhist japanese roc
+
+statement ok
+SET Calendar = '{calendar}';
+
+query I
+SELECT strftime(z, '%a %A %w %u %j %-j %U %W %V %b %B %m-%d')
+FROM instants
+WHERE z = TIMESTAMPTZ '1500-03-10 12:00:00+00'
+----
+Sat Saturday 6 6 060 60 08 08 09 Feb February 02-29
+
+endloop
+
+# strftime agrees with the functions that read one part of the date
+foreach calendar gregorian iso8601 japanese buddhist roc indian persian islamic islamic-civil islamic-rgsa islamic-tbla islamic-umalqura hebrew coptic ethiopic ethiopic-amete-alem chinese dangi
+
+statement ok
+SET Calendar = '{calendar}';
+
+query IIIII
+SELECT
+	count(*) FILTER (strftime(z, '%A') <> dayname(z) OR strftime(z, '%a') <> dayname(z)[:3]
+		OR strftime(z, '%w') <> dayofweek(z)::VARCHAR OR strftime(z, '%u') <> isodow(z)::VARCHAR),
+	count(*) FILTER (strftime(z, '%-j') <> dayofyear(z)::VARCHAR
+		OR strftime(z, '%j') <> lpad(dayofyear(z)::VARCHAR, 3, '0')),
+	count(*) FILTER (strftime(z, '%V') <> lpad(week(z)::VARCHAR, 2, '0') OR strftime(z, '%G')::BIGINT <> isoyear(z)),
+	count(*) FILTER (strftime(z, '%U')::BIGINT <> (dayofyear(z) + 6 - dayofweek(z)) // 7
+		OR strftime(z, '%W')::BIGINT <> (dayofyear(z) + 6 - (isodow(z) - 1)) // 7),
+	count(*) FILTER (strftime(z, '%B') <> monthname(z) OR strftime(z, '%b') <> monthname(z)[:3]
+		OR strftime(z, '%-m') <> month(z)::VARCHAR OR strftime(z, '%-d') <> day(z)::VARCHAR)
+FROM days
+----
+0	0	0	0	0
+
+endloop
+
+require json
+
+# the JSON writer formats both types with the same function
+statement ok
+SET Calendar = 'coptic';
+
+statement ok
+COPY (SELECT z, z::TIMESTAMPTZ_NS AS ns FROM instants WHERE z = TIMESTAMPTZ '2024-11-09 12:00:00+00')
+TO '{TEMP_DIR}/strftime_coptic.json' (FORMAT json, TIMESTAMPFORMAT '%A %j %Y-%m-%d');
+
+query II
+SELECT z, ns
+FROM read_json('{TEMP_DIR}/strftime_coptic.json', columns = {'z': 'VARCHAR', 'ns': 'VARCHAR'})
+----
+Saturday 060 1741-02-30	Saturday 060 1741-02-30

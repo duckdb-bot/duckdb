@@ -578,10 +578,21 @@ struct ICUStrftime : public ICUDateFunc {
 		return parts;
 	}
 
+	//! Fills what the calendar counts for the day of the time that it is set to
+	static void SetDayCounts(Calendar *calendar, TimeParts &parts) {
+		parts.weekday = 1 + (ExtractField(calendar, CAL_DAY_OF_WEEK) + 7 - CAL_MONDAY) % 7;
+		parts.day_of_year = ExtractField(calendar, CAL_DAY_OF_YEAR);
+		parts.iso_week = ExtractField(calendar, CAL_WEEK_OF_YEAR);
+		parts.iso_year = ExtractField(calendar, CAL_YEAR_WOY);
+	}
+
 	template <typename T>
 	static void ICUStrftimeFunction(cxx::ScalarFunction::ExecInput &input) {
 		auto &info = input.GetBindData<BindData>();
 		CalendarPtr calendar(info.calendar->Copy());
+		// the weeks of %V and %G start on a Monday and hold four days of their year at least
+		calendar->SetFirstDayOfWeek(CAL_MONDAY);
+		calendar->SetMinimalDaysInFirstWeek(4);
 		const auto &tz_name = info.tz_setting;
 		constexpr bool NANOS = std::is_same<T, timestamp_tz_ns_t>::value;
 
@@ -607,9 +618,10 @@ struct ICUStrftime : public ICUDateFunc {
 				    row_format.emplace(StrfTimeFormat::Create(format_specifier));
 			    }
 			    auto &format = constant_format ? *constant_format : *row_format;
-			    const auto parts = GetParts(calendar.get(), value);
-			    // the date must exist, as the engine's strftime requires
-			    Date::FromDate(parts.year, parts.month, parts.day);
+			    auto parts = GetParts(calendar.get(), value);
+			    if (format.WritesDayCounts()) {
+				    SetDayCounts(calendar.get(), parts);
+			    }
 			    format.Write(parts, NANOS, tz_name, out);
 			    return std::string_view(out);
 		    });

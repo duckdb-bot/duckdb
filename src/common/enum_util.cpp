@@ -1123,11 +1123,12 @@ namespace {
 template <>
 struct EnumStringInfo<BufferedIndexReplay> {
 	static constexpr const char *NAME = "BufferedIndexReplay";
-	static constexpr uint32_t COUNT = 2;
+	static constexpr uint32_t COUNT = 3;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(BufferedIndexReplay::INSERT_ENTRY), "INSERT_ENTRY" },
-		{ static_cast<uint32_t>(BufferedIndexReplay::DEL_ENTRY), "DEL_ENTRY" }
+		{ static_cast<uint32_t>(BufferedIndexReplay::DEL_ENTRY), "DEL_ENTRY" },
+		{ static_cast<uint32_t>(BufferedIndexReplay::TRY_DEL_ENTRY), "TRY_DEL_ENTRY" }
 	};
 	return values;
 	}

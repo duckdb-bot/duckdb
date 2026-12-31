@@ -1003,7 +1003,8 @@ static vector<StorageIndex> IndexedColumnIds(const Index &index) {
 //! holds them, as it was written before the commit removed them from the index. The columns in fetched are the
 //! indexed columns, in table order.
 static void RemoveFromReplayIndex(Index &index, const vector<LogicalType> &table_types,
-                                  const vector<StorageIndex> &column_ids, DataChunk &fetched, Vector &row_ids) {
+                                  const vector<StorageIndex> &column_ids, DataChunk &fetched, Vector &row_ids,
+                                  const BufferedIndexReplay replay_type) {
 	// the index expressions refer to all table columns
 	DataChunk table_chunk;
 	table_chunk.InitializeEmpty(table_types);
@@ -1017,7 +1018,7 @@ static void RemoveFromReplayIndex(Index &index, const vector<LogicalType> &table
 	}
 	table_chunk.CheckCardinality(fetched.size());
 	if (!index.IsBound()) {
-		index.Cast<UnboundIndex>().BufferChunk(table_chunk, row_ids, BufferedIndexReplay::DEL_ENTRY);
+		index.Cast<UnboundIndex>().BufferChunk(table_chunk, row_ids, replay_type);
 		return;
 	}
 	// a row with a NULL key is not in the index
@@ -1031,8 +1032,9 @@ void WriteAheadLogDeserializer::RemoveReplayedDeletesFromIndex(DataTable &storag
 	}
 	auto column_ids = IndexedColumnIds(index);
 	auto table_types = storage.GetTypes();
+	// an index logged by a release before v1.5 does not hold these rows
 	storage.ScanTransactionDeletes(transaction, column_ids, [&](DataChunk &chunk, Vector &row_ids) {
-		RemoveFromReplayIndex(index, table_types, column_ids, chunk, row_ids);
+		RemoveFromReplayIndex(index, table_types, column_ids, chunk, row_ids, BufferedIndexReplay::TRY_DEL_ENTRY);
 	});
 }
 
@@ -1056,7 +1058,7 @@ void WriteAheadLogDeserializer::RemoveDeletesFromReplayIndexes(DataTable &storag
 			// the delete reports the conflict for a row the transaction cannot see
 			continue;
 		}
-		RemoveFromReplayIndex(*info.index, table_types, column_ids, fetched, row_ids);
+		RemoveFromReplayIndex(*info.index, table_types, column_ids, fetched, row_ids, BufferedIndexReplay::DEL_ENTRY);
 	}
 }
 

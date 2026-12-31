@@ -9,6 +9,7 @@ add_library_unity(
   common_subplan.cpp
   common_subplan_nonserializable.cpp
   composite_join_bloom.cpp
+  domain_scan_key_source.cpp
   dynamic_filter_groups.cpp
   expression_type_serialization.cpp
   filter_combiner.cpp

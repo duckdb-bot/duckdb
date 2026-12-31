@@ -220,7 +220,7 @@ public:
 	}
 
 public:
-	//! A reference or fixed-key plan is ready to install. A scan is copied only if replacement wins.
+	//! A reference or fixed-key plan is ready to install. A scan is copied once it wins.
 	DomainAnalysis &analysis;
 	DomainProducerKind kind;
 	unique_ptr<LogicalAggregate> plan;
@@ -299,7 +299,7 @@ public:
 		return best;
 	}
 
-	void Apply(Optimizer &optimizer, DomainProducer &producer);
+	void Apply(DomainProducer &producer);
 
 public:
 	//! Matched aggregate input and its consumer's key comparison.
@@ -310,20 +310,12 @@ public:
 	JoinType join_type;
 };
 
-void AggregateDomainConsumer::Apply(Optimizer &optimizer, DomainProducer &producer) {
+void AggregateDomainConsumer::Apply(DomainProducer &producer) {
 	switch (producer.choice.restriction) {
 	case RestrictionAction::REMOVE:
 		existing.Remove();
 		return;
 	case RestrictionAction::REPLACE:
-		if (producer.kind == DomainProducerKind::SCAN_COPY) {
-			auto parameters = optimizer.binder.GetParameters();
-			LogicalOperatorDeepCopy copier(optimizer.binder, parameters ? parameters->GetParametersPtr() : nullptr);
-			auto scan = copier.DeepCopy(*producer.scan.input);
-			auto key = make_uniq<BoundColumnRefExpression>(aggregate.groups[0]->GetReturnType(),
-			                                               scan->GetColumnBindings()[producer.scan.key]);
-			producer.plan = CreateKeyDomain(optimizer, std::move(scan), std::move(key));
-		}
 		existing.Replace(producer.plan);
 		return;
 	case RestrictionAction::INSERT: {
@@ -398,13 +390,34 @@ static unique_ptr<DomainProducer> ChooseScanProducer(Optimizer &optimizer, Aggre
 	return make_uniq<DomainProducer>(consumer.analysis, scan, choice);
 }
 
+//! Copy the scan of a winning producer. The scans of some extensions cannot be copied.
+static bool TryCopyScan(Optimizer &optimizer, const LogicalAggregate &aggregate, DomainProducer &producer) {
+	if (producer.choice.restriction == RestrictionAction::REMOVE) {
+		// Nothing reads the keys of a removed restriction
+		return true;
+	}
+	auto parameters = optimizer.binder.GetParameters();
+	LogicalOperatorDeepCopy copier(optimizer.binder, parameters ? parameters->GetParametersPtr() : nullptr);
+	unique_ptr<LogicalOperator> scan;
+	try {
+		scan = copier.DeepCopy(*producer.scan.input);
+	} catch (NotImplementedException &) {
+		return false;
+	}
+	auto key = make_uniq<BoundColumnRefExpression>(aggregate.groups[0]->GetReturnType(),
+	                                               scan->GetColumnBindings()[producer.scan.key]);
+	producer.plan = CreateKeyDomain(optimizer, std::move(scan), std::move(key));
+	return true;
+}
+
 static unique_ptr<DomainProducer> ChooseRuntimeProducer(Optimizer &optimizer, AggregateDomainConsumer &consumer,
                                                         const RuntimeDomainSource &source,
                                                         const RelationStats &source_stats, bool contains_demand) {
-	unique_ptr<DomainProducer> best;
+	unique_ptr<DomainProducer> scan;
 	if (source.owner && contains_demand) {
-		best = ChooseScanProducer(optimizer, consumer, source);
+		scan = ChooseScanProducer(optimizer, consumer, source);
 	}
+	unique_ptr<DomainProducer> exact;
 	auto owner = source.owner ? source.owner->table_index : optimizer.binder.GenerateTableIndex();
 	auto kind = source.owner ? DomainProducerKind::SOURCE_REFERENCE : DomainProducerKind::MATERIALIZED_DEMAND;
 	auto domain = CreateReferenceDomain(optimizer, owner, source.input.types, source.key, "domain");
@@ -413,12 +426,18 @@ static unique_ptr<DomainProducer> ChooseRuntimeProducer(Optimizer &optimizer, Ag
 		auto rows = source_stats.cardinality.GetDouble();
 		auto reader_work = (source.owner ? 1 : 3) * rows * static_cast<double>(source.input.types.size());
 		auto choice = consumer.ChooseExact(*domain, *keys, contains_demand, rows, reader_work);
-		if (!choice.IsKeep() && (!best || choice.savings > best->choice.savings)) {
-			best = make_uniq<DomainProducer>(consumer.analysis, kind, std::move(domain));
-			best->choice = choice;
+		if (!choice.IsKeep()) {
+			exact = make_uniq<DomainProducer>(consumer.analysis, kind, std::move(domain));
+			exact->choice = choice;
 		}
 	}
-	return best;
+	if (exact && (!scan || exact->choice.savings > scan->choice.savings)) {
+		return exact;
+	}
+	if (scan && !TryCopyScan(optimizer, consumer.aggregate, *scan)) {
+		return exact;
+	}
+	return scan;
 }
 
 static BindingReplacementGraph MaterializeRuntimeDomain(Optimizer &optimizer, const DomainAnalysis &analysis,
@@ -467,7 +486,7 @@ bool DuplicateEliminatedDomainOptimizer::TryOptimizeRuntimeDomain(unique_ptr<Log
 	    producer->choice.restriction != RestrictionAction::REMOVE) {
 		new_reader = producer->plan->children[0]->Cast<LogicalCTERef>();
 	}
-	consumer.Apply(optimizer, *producer);
+	consumer.Apply(*producer);
 	if (new_reader) {
 		replacements.Merge(MaterializeRuntimeDomain(optimizer, analysis, op, 1 - aggregate_side, *new_reader));
 	}
@@ -522,7 +541,7 @@ bool DuplicateEliminatedDomainOptimizer::TryOptimizeDomain(unique_ptr<LogicalOpe
 	if (producer.choice.IsKeep()) {
 		return false;
 	}
-	consumer.Apply(optimizer, producer);
+	consumer.Apply(producer);
 	analysis.InvalidateProjectionPath(*join.children[aggregate_side], aggregate);
 	return true;
 }

@@ -1,0 +1,44 @@
+# name: test/optimizer/pushdown/equal_expressions_generated_once.test
+# description: Expressions that are equal to one column are compared with each other once in the generated filters
+# group: [pushdown]
+
+statement ok
+SET explain_output = 'optimized_only';
+
+statement ok
+CREATE TABLE bench AS SELECT i, i % 7 AS j FROM range(100) t(i);
+
+# every equality of the four expressions and the column is in the filter once
+query II
+EXPLAIN SELECT count(*) FROM bench
+WHERE (i + 7) % 7 = j AND (i + 14) % 7 = j AND (i + 21) % 7 = j AND (i + 28) % 7 = j;
+----
+logical_opt	<!REGEX>:(?s).*\(\(i \+ 7\) % 7\) = j.*\(\(i \+ 7\) % 7\) = j.*
+
+query II
+EXPLAIN SELECT count(*) FROM bench
+WHERE (i + 7) % 7 = j AND (i + 14) % 7 = j AND (i + 21) % 7 = j AND (i + 28) % 7 = j;
+----
+logical_opt	<REGEX>:(?s).*\(\(i \+ 28\) % 7\) = \(\(i \+ 7\) % 7\).*
+
+query I
+SELECT count(*) FROM bench WHERE (i + 7) % 7 = j AND (i + 14) % 7 = j AND (i + 21) % 7 = j AND (i + 28) % 7 = j;
+----
+100
+
+query I
+SELECT count(*) FROM bench WHERE (i + 7) % 7 = j AND (i + 8) % 7 = j AND (i + 21) % 7 = j;
+----
+0
+
+# a constant of a set that was merged into another one is generated once as well
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM bench LIMIT 100)
+WHERE (i + 7) % 7 = 3 AND j = (i + 7) % 7 AND (i + 14) % 7 = j;
+----
+logical_opt	<!REGEX>:(?s).*\(\(i \+ 7\) % 7\) = 3.*\(\(i \+ 7\) % 7\) = 3.*
+
+query I
+SELECT count(*) FROM (SELECT * FROM bench LIMIT 100) WHERE (i + 7) % 7 = 3 AND j = (i + 7) % 7 AND (i + 14) % 7 = j;
+----
+14

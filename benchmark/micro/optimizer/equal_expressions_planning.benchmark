@@ -1,0 +1,19 @@
+# name: benchmark/micro/optimizer/equal_expressions_planning.benchmark
+# description: Planning a filter that compares 64 expressions for equality with one column
+# group: [optimizer]
+
+name Equal Expressions Planning
+group micro
+subgroup optimizer
+
+load
+CREATE TABLE bench AS SELECT i, i % 7 AS j FROM range(100) t(i);
+CREATE VIEW equal_expressions AS SELECT * FROM (SELECT * FROM bench LIMIT 10) WHERE (i + 7) % 7 = j AND (i + 14) % 7 = j AND (i + 21) % 7 = j AND (i + 28) % 7 = j AND (i + 35) % 7 = j AND (i + 42) % 7 = j AND (i + 49) % 7 = j AND (i + 56) % 7 = j AND (i + 63) % 7 = j AND (i + 70) % 7 = j AND (i + 77) % 7 = j AND (i + 84) % 7 = j AND (i + 91) % 7 = j AND (i + 98) % 7 = j AND (i + 105) % 7 = j AND (i + 112) % 7 = j AND (i + 119) % 7 = j AND (i + 126) % 7 = j AND (i + 133) % 7 = j AND (i + 140) % 7 = j AND (i + 147) % 7 = j AND (i + 154) % 7 = j AND (i + 161) % 7 = j AND (i + 168) % 7 = j AND (i + 175) % 7 = j AND (i + 182) % 7 = j AND (i + 189) % 7 = j AND (i + 196) % 7 = j AND (i + 203) % 7 = j AND (i + 210) % 7 = j AND (i + 217) % 7 = j AND (i + 224) % 7 = j AND (i + 231) % 7 = j AND (i + 238) % 7 = j AND (i + 245) % 7 = j AND (i + 252) % 7 = j AND (i + 259) % 7 = j AND (i + 266) % 7 = j AND (i + 273) % 7 = j AND (i + 280) % 7 = j AND (i + 287) % 7 = j AND (i + 294) % 7 = j AND (i + 301) % 7 = j AND (i + 308) % 7 = j AND (i + 315) % 7 = j AND (i + 322) % 7 = j AND (i + 329) % 7 = j AND (i + 336) % 7 = j AND (i + 343) % 7 = j AND (i + 350) % 7 = j AND (i + 357) % 7 = j AND (i + 364) % 7 = j AND (i + 371) % 7 = j AND (i + 378) % 7 = j AND (i + 385) % 7 = j AND (i + 392) % 7 = j AND (i + 399) % 7 = j AND (i + 406) % 7 = j AND (i + 413) % 7 = j AND (i + 420) % 7 = j AND (i + 427) % 7 = j AND (i + 434) % 7 = j AND (i + 441) % 7 = j AND (i + 448) % 7 = j;
+
+run
+EXPLAIN SELECT count(*) FROM equal_expressions;
+
+result_query I
+SELECT count(*) FROM equal_expressions;
+----
+10

@@ -115,6 +115,9 @@ public:
 
 	BindResult Bind(const FunctionExpression &function, idx_t depth, bool root_expression);
 
+	//! Called with the list that every level of the unnest expands, and returns the list to expand in its place
+	std::function<unique_ptr<Expression>(unique_ptr<Expression> list)> replace_list;
+
 private:
 	ExpressionBinder &expression_binder;
 	Binder &binder;
@@ -271,6 +274,10 @@ BindResult UnnestBinder::Bind(const FunctionExpression &function, idx_t depth, b
 		auto result = make_uniq<BoundUnnestExpression>(return_type);
 		result->ChildMutable() = std::move(unnest_expr);
 		Identifier alias = !function.HasAlias() ? Identifier(result->ToString()) : function.GetAlias();
+		if (replace_list) {
+			// the name above is that of the list as it was written
+			result->ChildMutable() = replace_list(std::move(result->ChildMutable()));
+		}
 
 		auto current_level = outer_unnest_level + list_unnests - current_depth - 1;
 		TableIndex unnest_table_index;
@@ -326,12 +333,19 @@ BindResult UnnestBinder::Bind(const FunctionExpression &function, idx_t depth, b
 	return BindResult(std::move(unnest_expr));
 }
 
+unique_ptr<Expression> SelectBinder::BindUnnestedList(unique_ptr<Expression> list) {
+	return list;
+}
+
 BindResult SelectBinder::BindUnnest(const FunctionExpression &function, idx_t depth, bool root_expression) {
 	if (inside_window || inside_aggregate || inside_try) {
 		return BindResult(BinderException(function, UnsupportedUnnestMessage()));
 	}
 	UnnestBinder unnest_binder(*this, binder, context, node.unnests.SelectList(), unnest_level,
 	                           StructUnnestHandling::ALLOW_ROOT, "UNNEST of struct cannot be used in GROUP BY clause");
+	unnest_binder.replace_list = [&](unique_ptr<Expression> list) {
+		return BindUnnestedList(std::move(list));
+	};
 	return unnest_binder.Bind(function, depth, root_expression);
 }
 

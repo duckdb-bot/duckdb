@@ -165,6 +165,8 @@ protected:
 	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) override;
 	BindResult BindAggregate(const FunctionExpression &expr, AggregateFunctionCatalogEntry &function,
 	                         idx_t depth) override;
+	//! The list holds one NULL on a row in no match, so that the row is reported once
+	unique_ptr<Expression> BindUnnestedList(unique_ptr<Expression> list) override;
 
 private:
 	//! An aggregate in MEASURES aggregates the rows of the match, which is a window over them

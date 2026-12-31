@@ -79,7 +79,12 @@ SourceResultType PhysicalDrop::GetDataInternal(ExecutionContext &context, DataCh
 	default: {
 		// the catalog may be empty -> the default catalog (e.g. for an unresolved DROP ... IF EXISTS of a missing
 		// entry)
-		auto &catalog = Catalog::GetCatalog(context.client, info->GetQualifiedName().Catalog());
+		auto &catalog_name = info->GetQualifiedName().Catalog();
+		if (IsInvalidCatalog(catalog_name) && !Catalog::GetCatalogEntry(context.client, catalog_name)) {
+			// the default database was detached, so there is nothing to drop
+			break;
+		}
+		auto &catalog = Catalog::GetCatalog(context.client, catalog_name);
 		catalog.DropEntry(context.client, *info);
 		break;
 	}

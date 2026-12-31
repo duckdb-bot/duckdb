@@ -93,6 +93,8 @@ BoundStatement Binder::Bind(DropStatement &stmt) {
 			entry = Catalog::GetEntry(context, entry_lookup, stmt.info->if_not_found);
 		}
 		if (!entry) {
+			// a prepared statement looks again when it runs
+			properties.always_require_rebind = true;
 			break;
 		}
 		if (entry->internal) {

@@ -1,0 +1,265 @@
+# name: test/sql/catalog/test_lookups_skip_detached_search_path_catalog.test
+# description: Lookups skip a database on the search path that is no longer attached
+# group: [catalog]
+
+statement ok con1
+ATTACH ':memory:' AS db1;
+
+statement ok con1
+ATTACH ':memory:' AS db2;
+
+statement ok con1
+CREATE TABLE db2.tbl AS SELECT 7 AS i;
+
+statement ok con2
+USE db2;
+
+# --- another connection detaches the database that a connection uses ---
+
+statement ok con1
+CREATE TABLE db1.tbl1 AS SELECT 8 AS i;
+
+statement ok con1
+CREATE MACRO db1.main.lower(x) AS 'macro of db1';
+
+statement ok con1
+USE db1;
+
+query T con1
+SELECT lower('A');
+----
+macro of db1
+
+statement ok con2
+DETACH db1;
+
+# functions, operators and aggregates are found behind the detached database
+query I con1
+SELECT 1 + 1;
+----
+2
+
+query T con1
+SELECT lower('A');
+----
+a
+
+query I con1
+SELECT count(*) FROM db2.main.tbl;
+----
+1
+
+query I con1
+SELECT sum(i) FROM range(4) t(i);
+----
+6
+
+statement ok con1
+PRAGMA database_list;
+
+statement ok con1
+EXPLAIN SELECT 1 + 1;
+
+# so are temporary tables
+statement ok con1
+CREATE TEMP TABLE tmp AS SELECT 3 AS i;
+
+query I con1
+SELECT i FROM tmp;
+----
+3
+
+# a table that only the detached database had is not found
+statement error con1
+SELECT i FROM tbl1;
+----
+Catalog Error: Table with name tbl1 does not exist!
+
+# the name that USE set is still the current database
+query T con1
+SELECT current_database();
+----
+db1
+
+# what needs that database is refused as before
+statement error con1
+CREATE TABLE tbl2 (i INTEGER);
+----
+Catalog Error: Catalog with name db1 does not exist!
+
+statement error con1
+CREATE VIEW v2 AS SELECT 1;
+----
+Catalog Error: Catalog with name db1 does not exist!
+
+statement error con1
+CHECKPOINT;
+----
+Binder Error: Catalog "db1" does not exist!
+
+statement error con1
+SHOW TABLES;
+----
+Binder Error: Catalog "db1" does not exist!
+
+statement ok con1
+USE db2;
+
+query T con1
+SELECT current_database();
+----
+db2
+
+# --- a transaction keeps the database that it references ---
+
+statement ok con1
+ATTACH ':memory:' AS db3;
+
+statement ok con1
+CREATE TABLE db3.tbl3 AS SELECT 9 AS i;
+
+statement ok con1
+USE db3;
+
+statement ok con1
+BEGIN;
+
+query I con1
+SELECT i FROM tbl3;
+----
+9
+
+statement ok con2
+DETACH db3;
+
+query T con1
+SELECT current_database();
+----
+db3
+
+query I con1
+SELECT i + 1 FROM tbl3;
+----
+10
+
+statement ok con1
+CREATE TABLE IF NOT EXISTS tbl3b AS SELECT 11 AS i;
+
+query I con1
+SELECT i FROM tbl3b;
+----
+11
+
+statement ok con1
+COMMIT;
+
+statement error con1
+SELECT i FROM tbl3;
+----
+Catalog Error: Table with name tbl3 does not exist!
+
+query I con1
+SELECT 1 + 1;
+----
+2
+
+statement ok con1
+USE db2;
+
+# --- the next database on the search path answers for a detached one ---
+
+statement ok con1
+ATTACH ':memory:' AS db7;
+
+statement ok con1
+CREATE SCHEMA db7.s;
+
+statement ok con1
+CREATE TABLE db7.s.tbl7 AS SELECT 1 AS i;
+
+statement ok con1
+CREATE SCHEMA db2.s;
+
+statement ok con1
+CREATE TABLE db2.s.tbl7 AS SELECT 2 AS i;
+
+statement ok con1
+SET search_path = 'db7.s,db2.s';
+
+query I con1
+SELECT i FROM tbl7;
+----
+1
+
+statement ok con2
+DETACH db7;
+
+query I con1
+SELECT i FROM tbl7;
+----
+2
+
+query I con1
+SELECT i FROM s.tbl7;
+----
+2
+
+# a name that gives the detached database is still refused
+statement error con1
+SELECT i FROM db7.s.tbl7;
+----
+Binder Error: Catalog "db7" does not exist!
+
+statement ok con1
+USE db2;
+
+# --- a connection detaches a database that is not the first on its own search path ---
+
+statement ok con1
+ATTACH ':memory:' AS db4;
+
+statement ok con1
+SET search_path = 'db2,db4';
+
+statement ok con1
+DETACH db4;
+
+query I con1
+SELECT 1 + 1;
+----
+2
+
+query T con1
+SELECT current_database();
+----
+db2
+
+statement ok con1
+USE db2;
+
+# --- the default database gets another name ---
+
+statement ok con1
+ATTACH ':memory:' AS db5;
+
+statement ok con1
+USE db5;
+
+statement ok con1
+ALTER DATABASE db5 SET ALIAS TO db6;
+
+query I con1
+SELECT 1 + 1;
+----
+2
+
+statement ok con1
+USE db6;
+
+query T con1
+SELECT current_database();
+----
+db6
+
+statement ok con1
+USE db2;

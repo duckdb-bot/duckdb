@@ -1,0 +1,131 @@
+# name: test/sql/catalog/test_drop_if_exists_with_detached_default_catalog.test
+# description: DROP and ALTER with IF EXISTS of a missing name do nothing on a connection whose default database was detached
+# group: [catalog]
+
+require noforcestorage
+
+statement ok con1
+ATTACH ':memory:' AS db2;
+
+statement ok con1
+ATTACH ':memory:' AS db3;
+
+statement ok con3
+USE db3;
+
+statement ok con2
+USE db2;
+
+# --- another connection detaches the database that con1 was created with ---
+
+statement ok con2
+DETACH memory;
+
+foreach type TABLE VIEW SEQUENCE MACRO INDEX TYPE
+
+statement ok con1
+DROP {type} IF EXISTS no_such_entry;
+
+statement ok con1
+DROP {type} IF EXISTS no_such_schema.no_such_entry;
+
+endloop
+
+statement ok con1
+DROP MACRO TABLE IF EXISTS no_such_entry;
+
+statement ok con1
+DROP MACRO IF EXISTS no_such_entry(INTEGER);
+
+statement ok con1
+ALTER TABLE IF EXISTS no_such_entry ADD COLUMN j INTEGER;
+
+statement ok con1
+ALTER VIEW IF EXISTS no_such_schema.no_such_entry RENAME TO other_entry;
+
+statement error con1
+DROP TABLE no_such_entry;
+----
+Table with name no_such_entry does not exist
+
+statement error con1
+ALTER TABLE no_such_entry ADD COLUMN j INTEGER;
+----
+Table with name no_such_entry does not exist
+
+# a temporary table is found
+statement ok con1
+CREATE TEMP TABLE present AS SELECT 7 AS i;
+
+statement ok con1
+ALTER TABLE IF EXISTS present ADD COLUMN j INTEGER DEFAULT 8;
+
+query II con1
+SELECT i, j FROM temp.present;
+----
+7	8
+
+statement ok con1
+DROP TABLE IF EXISTS present;
+
+statement error con1
+SELECT i FROM temp.present;
+----
+does not exist
+
+# --- another connection detaches the database that con3 selected ---
+
+statement ok con2
+DETACH db3;
+
+foreach type TABLE VIEW SEQUENCE MACRO INDEX TYPE
+
+statement ok con3
+DROP {type} IF EXISTS no_such_entry;
+
+statement ok con3
+DROP {type} IF EXISTS no_such_schema.no_such_entry;
+
+endloop
+
+statement ok con3
+DROP MACRO TABLE IF EXISTS no_such_entry;
+
+statement ok con3
+DROP MACRO IF EXISTS no_such_entry(INTEGER);
+
+statement ok con3
+ALTER TABLE IF EXISTS no_such_entry ADD COLUMN j INTEGER;
+
+statement ok con3
+ALTER VIEW IF EXISTS no_such_schema.no_such_entry RENAME TO other_entry;
+
+statement error con3
+DROP TABLE no_such_entry;
+----
+Table with name no_such_entry does not exist
+
+statement error con3
+ALTER TABLE no_such_entry ADD COLUMN j INTEGER;
+----
+Table with name no_such_entry does not exist
+
+# a temporary table is found
+statement ok con3
+CREATE TEMP TABLE present AS SELECT 7 AS i;
+
+statement ok con3
+ALTER TABLE IF EXISTS present ADD COLUMN j INTEGER DEFAULT 8;
+
+query II con3
+SELECT i, j FROM temp.present;
+----
+7	8
+
+statement ok con3
+DROP TABLE IF EXISTS present;
+
+statement error con3
+SELECT i FROM temp.present;
+----
+does not exist

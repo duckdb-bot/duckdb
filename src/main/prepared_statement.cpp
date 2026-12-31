@@ -7,8 +7,9 @@
 namespace duckdb {
 
 PreparedStatement::PreparedStatement(const shared_ptr<ClientContext> &context_p, string name_p, string query_p,
-                                     PreparedStatementInfo info_p)
-    : context(context_p), name(std::move(name_p)), query(std::move(query_p)), success(true), info(std::move(info_p)) {
+                                     PreparedStatementInfo info_p, const QuerySource &query_source_p)
+    : context(context_p), name(std::move(name_p)), query(std::move(query_p)), query_source(query_source_p),
+      success(true), info(std::move(info_p)) {
 	D_ASSERT(!context.expired());
 }
 
@@ -124,6 +125,7 @@ unique_ptr<SQLStatement> PreparedStatement::CreateStatement(identifier_map_t<Bou
 	execute->name = Identifier(name);
 	// report the query that was prepared - not the generated EXECUTE - in errors and profiling output
 	execute->query = query;
+	execute->query_source = query_source;
 	execute->stmt_location = QueryLocation(0, query.size());
 	// the values are already typed - pass them in pre-bound instead of as SQL literals
 	execute->bound_values = named_values;

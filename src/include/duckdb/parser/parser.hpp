@@ -67,6 +67,9 @@ public:
 	//! using `stmt->stmt_location` if needed.
 	DUCKDB_API unique_ptr<SQLStatement> ParseTopLevelStatement(TokenIterator &token_iterator, const string &query);
 
+	//! Give a parsed statement its text and the place of that text in the parsed input
+	static void SetStatementQuery(SQLStatement &statement, string query, const QuerySource &query_source);
+
 	//! Whether `query` is a complete, semicolon-terminated statement sequence under this parser's
 	//! grammar. Interactive frontends use this to decide between submitting the buffer and reading
 	//! more input: an unterminated string or comment, a missing final semicolon, and a statement

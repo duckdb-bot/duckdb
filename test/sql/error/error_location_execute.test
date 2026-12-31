@@ -1,0 +1,105 @@
+# name: test/sql/error/error_location_execute.test
+# description: An error in a prepared statement marks the text of the PREPARE when an EXECUTE runs it
+# group: [error]
+
+statement ok
+PREPARE p AS SELECT CAST(concat('abc', $1) AS INTEGER) AS result
+
+# an error that is found when the statement runs
+statement error
+EXECUTE p('this text is not in the prepared statement')
+----
+LINE 1: PREPARE p AS SELECT CAST(concat('abc', $1) AS INTEGER) AS result
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+statement error
+EXPLAIN ANALYZE EXECUTE p('this text is not in the prepared statement')
+----
+LINE 1: PREPARE p AS SELECT CAST(concat('abc', $1) AS INTEGER) AS result
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+# the PREPARE is a part of another statement
+statement ok
+EXPLAIN ANALYZE PREPARE e AS SELECT CAST(concat('abc', $1) AS INTEGER)
+
+statement error
+EXECUTE e('this text is not in the prepared statement')
+----
+LINE 1: EXPLAIN ANALYZE PREPARE e AS SELECT CAST(concat('abc', $1) AS INTEGER)
+                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+statement ok
+CREATE TABLE texts AS SELECT 'abc' AS a
+
+statement ok
+PREPARE pivoted AS PIVOT texts ON a USING sum(CAST(a AS INTEGER))
+
+statement error
+EXECUTE pivoted
+----
+LINE 1: PREPARE pivoted AS PIVOT texts ON a USING sum(CAST(a AS INTEGER))
+                                                      ^^^^^^^^^^^^^^^^^^
+
+# an error in an argument belongs to the EXECUTE
+statement error
+EXECUTE p(CAST('this text is not a number' AS INTEGER))
+----
+LINE 1: EXECUTE p(CAST('this text is not a number' AS INTEGER))
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+# the next statement has its own text again
+statement error
+SELECT foo
+----
+LINE 1: SELECT foo
+               ^^^
+
+# the lines are those of the PREPARE
+statement ok
+SELECT 1;
+PREPARE lines AS
+SELECT CAST(concat('abc', $1) AS INTEGER) AS result
+
+statement error
+EXECUTE lines('this text is not in the prepared statement')
+----
+LINE 3: SELECT CAST(concat('abc', $1) AS INTEGER) AS result
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+# the statement is bound again after a change of the table
+statement ok
+CREATE TABLE t AS SELECT 1 AS a, 2 AS b
+
+statement ok
+PREPARE q AS SELECT a, b FROM t WHERE a = $1
+
+statement ok
+ALTER TABLE t DROP COLUMN b
+
+statement error
+EXECUTE q(1 /* this text is not in the prepared statement */)
+----
+LINE 1: PREPARE q AS SELECT a, b FROM t WHERE a = $1
+                               ^
+
+# and after a change of the search path
+statement ok
+CREATE SCHEMA other
+
+statement ok
+CREATE TABLE other.r AS SELECT 'abc' AS a
+
+statement ok
+CREATE TABLE r AS SELECT 1 AS a
+
+statement ok
+PREPARE s AS SELECT CAST(a AS INTEGER) FROM r WHERE $1
+
+statement ok
+SET search_path = 'other'
+
+statement error
+EXECUTE s(true /* this text is not in the prepared statement */)
+----
+LINE 1: PREPARE s AS SELECT CAST(a AS INTEGER) FROM r WHERE $1
+                            ^^^^^^^^^^^^^^^^^^

@@ -1230,6 +1230,46 @@ TEST_CASE("Test ExtractStatements error location", "[api]") {
 	                    Catch::Matchers::Contains("LINE 1: FROM (VALUES ('1', '2'), ('1'))"));
 }
 
+TEST_CASE("Test error location in a later statement of a query", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const string input = "SELECT 1;\r\nSELECT 2;\rSELECT foo;\nSELECT CAST('x' || i AS INTEGER) FROM range(10) t(i);\n"
+	                     "PRAGMA table_info(1, 2)";
+	auto bind_error = Catch::Matchers::Contains("\n\nLINE 3: SELECT foo;\n"
+	                                            "               ^^^");
+	auto run_error = Catch::Matchers::Contains("\n\nLINE 4: SELECT CAST('x' || i AS INTEGER) FROM range(10) t(i);\n"
+	                                           "               ^^^^^^^^^^^^^^^^^^^^^^^^^");
+
+	auto result = con.Query(input);
+	REQUIRE(result->HasError());
+	REQUIRE_THAT(result->GetError(), bind_error);
+
+	auto statements = con.ExtractStatements(input);
+	REQUIRE(statements.size() == 5);
+	result = con.Query(statements[2]->Copy());
+	REQUIRE(result->HasError());
+	REQUIRE_THAT(result->GetError(), bind_error);
+	auto prepared = con.Prepare(std::move(statements[2]));
+	REQUIRE(prepared->HasError());
+	REQUIRE_THAT(prepared->GetError(), bind_error);
+
+	QueryResultStream<> stream(con.Submit(statements[3]->Copy()));
+	while (stream.Fetch()) {
+	}
+	REQUIRE(stream.HasError());
+	REQUIRE_THAT(stream.GetError(), run_error);
+	prepared = con.Prepare(std::move(statements[3]));
+	REQUIRE(!prepared->HasError());
+	result = prepared->Execute();
+	REQUIRE(result->HasError());
+	REQUIRE_THAT(result->GetError(), run_error);
+
+	prepared = con.Prepare(std::move(statements[4]));
+	REQUIRE(prepared->HasError());
+	REQUIRE_THAT(prepared->GetError(), Catch::Matchers::EndsWith("\n\nLINE 5: PRAGMA table_info(1, 2)\n"
+	                                                             "        ^^^^^^^^^^^^^^^^^^^^^^^"));
+}
+
 TEST_CASE("Test a parser error in Submit invalidates the transaction", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

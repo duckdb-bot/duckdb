@@ -14,6 +14,7 @@
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/named_parameter_map.hpp"
 #include "duckdb/common/query_location.hpp"
+#include "duckdb/parser/query_error_context.hpp"
 
 namespace duckdb {
 
@@ -38,6 +39,10 @@ public:
 	bool has_anonymous_parameters = false;
 	//! The query text that corresponds to this SQL statement
 	string query;
+	//! The parsed text that the locations of the statement point into
+	QuerySource query_source;
+	//! The location of the statement in the parsed input, without the comments and separators around it
+	QueryLocation query_location;
 
 protected:
 	SQLStatement(const SQLStatement &other) = default;

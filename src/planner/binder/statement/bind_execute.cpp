@@ -79,6 +79,11 @@ PreparedExecution Binder::ResolveExecute(ExecuteStatement &stmt) {
 			rebind_requested = true;
 		}
 	}
+	// the locations of a statement from an earlier PREPARE point into the text of that PREPARE
+	auto &query_source = prepared->unbound_statement->query_source;
+	if (!query_source.text.empty()) {
+		context.SetActiveQuerySource(query_source);
+	}
 	PreparedExecution result;
 	result.prepared = std::move(prepared);
 	result.bind_values = std::move(bind_values);

@@ -900,6 +900,20 @@ TEST_CASE("Prepared statements rebind only when the search path changes", "[api]
 	REQUIRE(post_binds == 2);
 }
 
+TEST_CASE("An EXECUTE that is planned again marks its own text for an error in an argument", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE s"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT $1::INTEGER"));
+	auto retry_state = make_shared_ptr<RetryOnceState>();
+	con.context->GetContext().GetRegisteredState().Insert("retry_once", retry_state);
+	retry_state->retry = true;
+	// only the second planning attempt fails
+	auto result = con.Query("EXECUTE p((CASE nextval('s') WHEN 1 THEN '1' ELSE 'x' END)::INTEGER)");
+	REQUIRE(!retry_state->retry);
+	REQUIRE_THAT(result->GetError(), Catch::Matchers::Contains("LINE 1: EXECUTE p((CASE"));
+}
+
 TEST_CASE("An EXECUTE after a search path change binds the statement once", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

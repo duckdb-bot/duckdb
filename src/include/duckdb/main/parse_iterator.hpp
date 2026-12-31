@@ -12,6 +12,7 @@
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/parser/query_error_context.hpp"
 
 namespace duckdb {
 class ClientContext;
@@ -84,6 +85,8 @@ private:
 	unique_ptr<TokenIterator> token_iterator;
 	//! Byte offset in `sql` where the next statement's text starts: just past the previous one.
 	idx_t next_statement_offset = 0;
+	//! The place of the last parsed statement in `sql`
+	QuerySource query_source;
 	//! Single-statement buffer holding the result of the most recent Peek. Cleared by
 	//! GetStatement.
 	unique_ptr<SQLStatement> current_statement;

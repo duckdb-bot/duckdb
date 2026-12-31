@@ -69,6 +69,19 @@ TEST_CASE("BindStatement does not disturb a live streaming result", "[api][bind_
 	REQUIRE(seen == 5000);
 }
 
+TEST_CASE("Binding an EXECUTE keeps the text that an error of an open result marks", "[api][bind_statement]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT 42"));
+
+	auto result = con.Submit("SELECT (CASE i WHEN 4000 THEN 'x' ELSE '1' END)::INTEGER FROM range(5000) t(i)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(BindOne(con, "EXECUTE p").types.size() == 1);
+	REQUIRE(con.GetTableNames("EXECUTE p").empty());
+	result->Complete();
+	REQUIRE_THAT(result->GetError(), Catch::Matchers::Contains("LINE 1: SELECT (CASE"));
+}
+
 // Finds a parameter by identifier (StatementSignature does not order them).
 static const StatementParameter &FindParam(const StatementSignature &sig, const string &id) {
 	for (auto &p : sig.parameters) {

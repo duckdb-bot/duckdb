@@ -254,13 +254,25 @@ void ClientContext::LeaveSharedTransaction() {
 	RollbackActiveTransaction();
 }
 
-void ClientContext::ProcessError(ErrorData &error, const string &query) const {
+void ClientContext::ProcessError(ErrorData &error, const string &query, const QuerySource &query_source) const {
 	error.FinalizeError();
 	if (Settings::Get<ErrorsAsJSONSetting>(*this)) {
 		error.ConvertErrorToJSON();
 	} else {
-		error.AddErrorLocation(query);
+		error.AddErrorLocation(query, query_source);
 	}
+}
+
+void ClientContext::SetActiveQuerySource(const QuerySource &query_source) {
+	// a planned statement keeps its source when another one is bound beside its open result
+	if (active_query && !active_query->prepared) {
+		active_query->query_source = query_source;
+	}
+}
+
+void ClientContext::ProcessActiveQueryError(ErrorData &error) const {
+	D_ASSERT(active_query);
+	ProcessError(error, active_query->query, active_query->query_source);
 }
 
 void ClientContext::ApplyInvalidationPolicy(const ErrorData &error) {
@@ -280,9 +292,9 @@ void ClientContext::ApplyInvalidationPolicy(const ErrorData &error) {
 }
 
 template <class T>
-unique_ptr<T> ClientContext::ErrorResult(ErrorData error, const string &query) {
+unique_ptr<T> ClientContext::ErrorResult(ErrorData error, const string &query, const QuerySource &query_source) {
 	ApplyInvalidationPolicy(error);
-	ProcessError(error, query);
+	ProcessError(error, query, query_source);
 	return make_uniq<T>(std::move(error));
 }
 
@@ -500,6 +512,7 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatement(ClientC
 			return AcceptPlannedStatement(planned);
 		}
 		// an extension wants to do a rebind - do it once
+		SetActiveQuerySource(statement->query_source);
 	}
 
 	auto planned = CreatePreparedStatementInternal(lock, std::move(statement), parameters);
@@ -644,11 +657,13 @@ unique_ptr<PreparedStatement> ClientContext::PrepareInternal(ClientContextLock &
 	statement = std::move(expanded.statements[0]);
 
 	auto statement_query = statement->query;
+	auto query_source = statement->query_source;
 	// prepare the statement under a generated name - the returned PreparedStatement only refers to that name
 	auto name = "duckdb_prepare_internal_" + UUID::ToString(UUID::GenerateRandomUUID());
 	auto prepare = make_uniq<PrepareStatement>();
 	prepare->name = Identifier(name);
 	prepare->query = statement_query;
+	prepare->query_source = query_source;
 	prepare->stmt_location = statement->stmt_location;
 	prepare->statement = std::move(statement);
 
@@ -660,7 +675,7 @@ unique_ptr<PreparedStatement> ClientContext::PrepareInternal(ClientContextLock &
 		throw InternalException("PREPARE succeeded but the prepared statement was not registered");
 	}
 	return make_uniq<PreparedStatement>(shared_from_this(), std::move(name), std::move(statement_query),
-	                                    GetPreparedStatementInfo(*registered));
+	                                    GetPreparedStatementInfo(*registered), query_source);
 }
 
 void ClientContext::RemovePreparedStatement(const string &name) {
@@ -672,6 +687,7 @@ unique_ptr<PreparedStatement> ClientContext::Prepare(unique_ptr<SQLStatement> st
 	auto lock = LockContext();
 	// Store the query in case of an error.
 	auto query = statement->query;
+	auto query_source = statement->query_source;
 
 	// Try to prepare.
 	try {
@@ -680,7 +696,7 @@ unique_ptr<PreparedStatement> ClientContext::Prepare(unique_ptr<SQLStatement> st
 		}
 		return PrepareInternal(*lock, std::move(statement));
 	} catch (std::exception &ex) {
-		return ErrorResult<PreparedStatement>(ErrorData(ex), query);
+		return ErrorResult<PreparedStatement>(ErrorData(ex), query, query_source);
 	}
 }
 
@@ -872,6 +888,7 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 	}
 	// the statement is moved into the query - keep the source text for error reporting
 	auto query = statement->query;
+	auto query_source = statement->query_source;
 	const auto statement_type = statement->type;
 	const bool has_parameters =
 	    !statement->named_param_map.empty() || (parameters.statement_args && !parameters.statement_args->empty());
@@ -886,12 +903,15 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 			// A later statement binds only once the earlier ones ran, so a statement that expands is verified without
 			// running copies of it
 			for (auto &internal_statement : statements) {
+				// an error of the verification belongs to this statement
+				query = internal_statement->query;
+				query_source = internal_statement->query_source;
 				StatementVerification(lock, internal_statement, parameters, statements.size() == 1);
 			}
 		}
 	} catch (std::exception &ex) {
 		// preserve extra error data (like query location)
-		return ErrorResult<QueryResult>(ErrorData(ex), query);
+		return ErrorResult<QueryResult>(ErrorData(ex), query, query_source);
 	}
 	if (preprocessed.statements.empty()) {
 		StatementProperties properties;
@@ -908,7 +928,7 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 			auto &db_instance = DatabaseInstance::GetDatabase(*this);
 			ValidChecker::Invalidate(db_instance, error);
 		}
-		return ErrorResult<QueryResult>(std::move(error), query);
+		return ErrorResult<QueryResult>(std::move(error), query, query_source);
 	}
 	active_query->outside_local_transaction = outside_local_transaction;
 
@@ -942,7 +962,12 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 			ValidChecker::Invalidate(db_instance, error);
 		}
 		// other types of exceptions do invalidate the current transaction
-		result = ErrorResult<QueryResult>(std::move(error), query);
+		if (active_query) {
+			// the statement can run as others, the error belongs to the one that failed
+			query = active_query->query;
+			query_source = active_query->query_source;
+		}
+		result = ErrorResult<QueryResult>(std::move(error), query, query_source);
 	}
 	if (handle) { // NOLINT(bugprone-use-after-move): handle is empty once it was handed out as the result
 		// A handle that is not handed out is released without the context lock its Close would take

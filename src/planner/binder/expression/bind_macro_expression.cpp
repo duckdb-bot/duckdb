@@ -1,4 +1,9 @@
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
+#include "duckdb/parser/common_table_expression_info.hpp"
+#include "duckdb/parser/query_node.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
@@ -18,12 +23,253 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/common/reference_map.hpp"
 
 namespace duckdb {
 
+//! What was followed while looking for the place an arrow ends up in
+struct MacroLambdaSearch {
+	struct Visit {
+		//! Whether the parameter is being followed
+		bool active = false;
+		//! Whether following the parameter found no lambda, and the WITH clause macros that were known then
+		bool found_no_lambda = false;
+		vector<reference<const CommonTableExpressionMacro>> known_macros;
+	};
+
+	//! Whether the WITH clause macros that are known now are the ones of the visit that found no lambda
+	static bool KnowsSameMacros(const Visit &visit, const vector<reference<const CommonTableExpressionMacro>> &macros) {
+		if (visit.known_macros.size() != macros.size()) {
+			return false;
+		}
+		for (idx_t i = 0; i < macros.size(); i++) {
+			if (!RefersToSameObject(visit.known_macros[i].get(), macros[i].get())) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	reference_map_t<const MacroFunction, identifier_map_t<Visit>> visits;
+};
+
+namespace {
+
+//! The calls in FROM and the WITH clause macros of a query of a macro body, kept while the query is visited
+struct MacroBodyQuery {
+	MacroBodyQuery(vector<reference<const CommonTableExpressionMacro>> &macros_p, QueryNode &node)
+	    : macros(macros_p), macro_count(macros_p.size()) {
+		vector<reference<const CommonTableExpressionMacro>> node_macros;
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(
+		    node, [](unique_ptr<ParsedExpression> &) {},
+		    [&](TableRef &ref) {
+			    if (ref.type != TableReferenceType::TABLE_FUNCTION) {
+				    return;
+			    }
+			    auto &function = *ref.Cast<TableFunctionRef>().function;
+			    if (function.GetExpressionClass() == ExpressionClass::FUNCTION) {
+				    table_calls.insert(function);
+			    }
+		    },
+		    [&](QueryNode &child) {
+			    for (auto &macro : child.cte_map.macros) {
+				    node_macros.push_back(macro);
+			    }
+		    });
+		// nothing is added when the query cannot be visited
+		macros.insert(macros.end(), node_macros.begin(), node_macros.end());
+	}
+	~MacroBodyQuery() {
+		macros.erase(macros.begin() + NumericCast<int64_t>(macro_count), macros.end());
+	}
+
+	bool IsTableCall(const ParsedExpression &expr) const {
+		return table_calls.find(expr) != table_calls.end();
+	}
+
+	//! The calls that name a table function or a table macro
+	reference_set_t<const ParsedExpression> table_calls;
+	vector<reference<const CommonTableExpressionMacro>> &macros;
+	idx_t macro_count;
+};
+
+} // namespace
+
+bool ExpressionBinder::PassesParameterAsLambda(const ParsedExpression &expr, const Identifier &parameter,
+                                               bool table_call, MacroLambdaSearch &search) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		auto &arguments = function.GetArguments();
+		for (idx_t i = 0; i < arguments.size(); i++) {
+			auto &argument = arguments[i].GetExpression();
+			if (argument.GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+				continue;
+			}
+			auto &col_ref = argument.Cast<ColumnRefExpression>();
+			if (!col_ref.IsQualified() && col_ref.GetColumnName() == parameter &&
+			    ArrowCanBeLambda(function, i, table_call, search)) {
+				return true;
+			}
+		}
+		break;
+	}
+	case ExpressionClass::SUBQUERY:
+		if (PassesParameterAsLambda(*expr.Cast<SubqueryExpression>().Subquery()->node, parameter, search)) {
+			return true;
+		}
+		break;
+	default:
+		break;
+	}
+	bool result = false;
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+		result = result || PassesParameterAsLambda(child, parameter, false, search);
+	});
+	return result;
+}
+
+bool ExpressionBinder::PassesParameterAsLambda(QueryNode &node, const Identifier &parameter,
+                                               MacroLambdaSearch &search) {
+	MacroBodyQuery body_query(macro_body_macros, node);
+	bool result = false;
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	    node,
+	    [&](unique_ptr<ParsedExpression> &child) {
+		    result = result || PassesParameterAsLambda(*child, parameter, body_query.IsTableCall(*child), search);
+	    },
+	    [](TableRef &) {},
+	    [&](QueryNode &child) {
+		    for (auto &macro : child.cte_map.macros) {
+			    for (auto &function : macro.functions) {
+				    bool hidden = function->default_parameters.find(parameter) != function->default_parameters.end();
+				    for (auto &param : function->parameters) {
+					    hidden = hidden || param->Cast<ColumnRefExpression>().GetColumnName() == parameter;
+				    }
+				    if (hidden) {
+					    // a parameter of the WITH clause macro has the name
+					    continue;
+				    }
+				    if (function->type == MacroType::SCALAR_MACRO) {
+					    auto &body = *function->Cast<ScalarMacroFunction>().expression;
+					    result = result || PassesParameterAsLambda(body, parameter, false, search);
+				    } else {
+					    auto &body = *function->Cast<TableMacroFunction>().query_node;
+					    result = result || PassesParameterAsLambda(body, parameter, search);
+				    }
+			    }
+		    }
+	    });
+	return result;
+}
+
+bool ExpressionBinder::MacroTakesLambda(const vector<unique_ptr<MacroFunction>> &macros,
+                                        const FunctionExpression &function, idx_t argument_idx,
+                                        MacroLambdaSearch &search, bool &takes_call) {
+	auto &arguments = function.GetArguments();
+	idx_t positional_count = 0;
+	idx_t positional_idx = 0;
+	identifier_set_t named_arguments;
+	for (idx_t i = 0; i < arguments.size(); i++) {
+		if (arguments[i].HasName()) {
+			named_arguments.insert(arguments[i].GetName());
+			continue;
+		}
+		positional_count++;
+		positional_idx += i < argument_idx ? 1 : 0;
+	}
+	for (auto &macro : macros) {
+		if (!macro->AcceptsArguments(positional_count, named_arguments)) {
+			// a body that cannot take the call says nothing about its arguments
+			continue;
+		}
+		takes_call = true;
+		Identifier parameter;
+		if (arguments[argument_idx].HasName()) {
+			parameter = arguments[argument_idx].GetName();
+		} else {
+			parameter = macro->parameters[positional_idx]->Cast<ColumnRefExpression>().GetColumnName();
+		}
+		auto &visit = search.visits[*macro][parameter];
+		if (visit.found_no_lambda && MacroLambdaSearch::KnowsSameMacros(visit, macro_body_macros)) {
+			continue;
+		}
+		if (visit.active || visit.found_no_lambda) {
+			// reached again while it is followed or with other WITH clause macros, so what it does is not known
+			return true;
+		}
+		visit.active = true;
+		bool passes;
+		if (macro->type == MacroType::SCALAR_MACRO) {
+			passes = PassesParameterAsLambda(*macro->Cast<ScalarMacroFunction>().expression, parameter, false, search);
+		} else {
+			passes = PassesParameterAsLambda(*macro->Cast<TableMacroFunction>().query_node, parameter, search);
+		}
+		visit.active = false;
+		if (passes) {
+			return true;
+		}
+		// a parameter is followed once, so that the search stays small
+		visit.found_no_lambda = true;
+		visit.known_macros = macro_body_macros;
+	}
+	return false;
+}
+
+bool ExpressionBinder::ArrowCanBeLambda(const FunctionExpression &function, idx_t argument_idx, bool table_call,
+                                        MacroLambdaSearch &search) {
+	// whether a macro was found that can take the call
+	bool takes_call = false;
+	auto &name = function.GetQualifiedName();
+	if (name.Path().size() == 1) {
+		// the WITH clause macros of the bodies that are visited are found by no lookup, they are not bound yet
+		for (idx_t i = 0; i < macro_body_macros.size(); i++) {
+			auto &macro = macro_body_macros[i].get();
+			if (macro.name == name.Name() && macro.IsTableMacro() == table_call &&
+			    MacroTakesLambda(macro.functions, function, argument_idx, search, takes_call)) {
+				return true;
+			}
+		}
+	}
+	optional_ptr<CatalogEntry> entry;
+	if (table_call) {
+		auto bound_name = Binder::BindTableName(binder.EntryRetriever(), name);
+		EntryLookupInfo function_lookup(CatalogType::TABLE_FUNCTION_ENTRY, bound_name);
+		entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+	} else {
+		EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, name);
+		entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+	}
+	if (!entry) {
+		// an arrow of a call that names nothing that is known stays a lambda
+		return !takes_call;
+	}
+	switch (entry->type) {
+	case CatalogType::SCALAR_FUNCTION_ENTRY: {
+		auto &scalar_function = entry->Cast<ScalarFunctionCatalogEntry>();
+		return scalar_function.functions.functions.front()->HasBindLambdaCallback() &&
+		       argument_idx == LambdaArgumentIndex(scalar_function);
+	}
+	case CatalogType::MACRO_ENTRY:
+	case CatalogType::TABLE_MACRO_ENTRY:
+		// the arrow is a lambda if a body of the macro passes its parameter on as one
+		if (MacroTakesLambda(entry->Cast<MacroCatalogEntry>().macros, function, argument_idx, search, takes_call)) {
+			return true;
+		}
+		return !takes_call;
+	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
+	case CatalogType::TABLE_FUNCTION_ENTRY:
+		return false;
+	default:
+		return true;
+	}
+}
+
 void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &function,
-                                                      vector<identifier_set_t> &lambda_params) {
-	for (auto &child : function.GetArgumentsMutable()) {
+                                                      vector<identifier_set_t> &lambda_params, bool table_call) {
+	auto &arguments = function.GetArgumentsMutable();
+	for (idx_t argument_idx = 0; argument_idx < arguments.size(); argument_idx++) {
+		auto &child = arguments[argument_idx];
 		if (child.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
 			ReplaceMacroParameters(child.GetExpressionMutable(), lambda_params);
 			continue;
@@ -35,7 +281,10 @@ void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &functi
 		string error_message;
 		auto column_ref_expressions = lambda_expr.ExtractColumnRefExpressions(error_message);
 
-		if (!error_message.empty()) {
+		// an arrow is the JSON operator where the call takes no lambda
+		const bool is_arrow = lambda_expr.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD;
+		MacroLambdaSearch search;
+		if (!error_message.empty() || (is_arrow && !ArrowCanBeLambda(function, argument_idx, table_call, search))) {
 			// Possibly a JSON function, replace both LHS and RHS.
 			ReplaceMacroParameters(lambda_expr.LeftMutable(), lambda_params);
 			ReplaceMacroParameters(lambda_expr.RightMutable(), lambda_params);
@@ -109,8 +358,17 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 }
 
 void ExpressionBinder::ReplaceMacroParameters(QueryNode &node, vector<identifier_set_t> &lambda_params) {
+	MacroBodyQuery body_query(macro_body_macros, node);
 	ParsedExpressionIterator::EnumerateQueryNodeChildren(
-	    node, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(child, lambda_params); },
+	    node,
+	    [&](unique_ptr<ParsedExpression> &child) {
+		    if (body_query.IsTableCall(*child) && child->Cast<FunctionExpression>().IsLambdaFunction()) {
+			    // a call in FROM is not looked up as a scalar function
+			    ReplaceMacroParametersInLambda(child->Cast<FunctionExpression>(), lambda_params, true);
+			    return;
+		    }
+		    ReplaceMacroParameters(child, lambda_params);
+	    },
 	    [](TableRef &) {},
 	    [&](QueryNode &child) {
 		    for (auto &macro : child.cte_map.macros) {

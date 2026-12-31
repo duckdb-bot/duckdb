@@ -317,6 +317,11 @@ void DuckTransactionManager::Checkpoint(ClientContext &context, bool force) {
 		while (!lock) {
 			context.FastInterruptCheck();
 			lock = checkpoint_lock.TryGetExclusiveLock();
+			// the open transactions of an invalidated database may never finish
+			auto invalidation_error = db.InvalidationError("checkpoint");
+			if (invalidation_error.HasError()) {
+				invalidation_error.Throw();
+			}
 		}
 	}
 	CheckpointOptions options;

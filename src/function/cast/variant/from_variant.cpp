@@ -43,11 +43,13 @@ public:
 	    : variant(variant_format), client(client) {
 	}
 
-	optional<Value> TryCastAs(const Value &value, const LogicalType &target_type, string *error_message = nullptr) {
+	optional<Value> TryCastAs(const Value &value, const LogicalType &target_type) {
+		// nobody reads the error, and the casts only build one while none is recorded
+		string error_message = "unused";
 		if (client) {
-			return value.TryCastAs(*client, target_type, error_message);
+			return value.TryCastAs(*client, target_type, &error_message);
 		}
-		return value.DefaultTryCastAs(target_type, error_message);
+		return value.DefaultTryCastAs(target_type, &error_message);
 	}
 
 public:
@@ -59,6 +61,8 @@ public:
 	optional<bool> varchar_cast_override;
 	//! If unsuccessful - the error of the conversion
 	string error;
+	//! Whether to convert the elements of a list one after another, so that the first one that fails gives the error
+	bool one_by_one = false;
 };
 
 struct EmptyConversionPayloadFromVariant {};
@@ -1052,6 +1056,19 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 	auto &target_type = result.GetType();
 	auto &error = conversion_data.error;
 
+	if (conversion_data.one_by_one && count > 1) {
+		SelectionVector element_sel(1);
+		for (idx_t i = 0; i < count; i++) {
+			// an element that converts can leave a text behind
+			error.clear();
+			element_sel.set_index(0, sel[i]);
+			if (!CastVariant(conversion_data, result, element_sel, offset + i, 1, row)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	if (target_type.IsNested()) {
 		switch (target_type.id()) {
 		case LogicalTypeId::STRUCT: {
@@ -1420,6 +1437,30 @@ static bool TryCopyVariantElements(Vector &variant_vec, Vector &result, idx_t co
 	return true;
 }
 
+//! Replaces the error with that of the first row that fails when it is converted alone
+//! Rows of a nested type are converted together, so the error can be about a value that the fallback converts
+static void FindErrorOfFailedRow(FromVariantConversionData &conversion_data, const Vector &result, idx_t count) {
+	auto &variant = conversion_data.variant;
+	auto first_error = std::move(conversion_data.error);
+	conversion_data.one_by_one = true;
+	try {
+		for (idx_t row = 0; row < count; row++) {
+			if (!FlatVector::IsNull(result, row) || !variant.RowIsValid(row) ||
+			    variant.GetTypeId(row, 0) == VariantLogicalType::VARIANT_NULL) {
+				continue;
+			}
+			conversion_data.error.clear();
+			Vector row_result(result.GetType(), 1);
+			if (!CastVariant(conversion_data, row_result, *ConstantVector::ZeroSelectionVector(), 0, 1, row)) {
+				return;
+			}
+		}
+	} catch (const std::exception &) {
+		// the cast failed before, so its first error stays
+	}
+	conversion_data.error = std::move(first_error);
+}
+
 static bool CastFromVARIANT(Vector &variant_vec, Vector &result, idx_t count, CastParameters &parameters) {
 	if (TryFromShreddedCast(variant_vec, result)) {
 		return true;
@@ -1448,6 +1489,9 @@ static bool CastFromVARIANT(Vector &variant_vec, Vector &result, idx_t count, Ca
 	}
 
 	auto success = CastVariant(conversion_data, result, sel, 0, count, optional_idx());
+	if (!success && result.GetType().IsNested() && parameters.NeedsErrorMessage()) {
+		FindErrorOfFailedRow(conversion_data, result, count);
+	}
 	if (variant_vec.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 		result.SetVectorType(VectorType::CONSTANT_VECTOR);
 	}

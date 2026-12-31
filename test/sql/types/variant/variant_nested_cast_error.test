@@ -1,0 +1,86 @@
+# name: test/sql/types/variant/variant_nested_cast_error.test
+# description: A failed cast of several VARIANT values to a nested type reports the value that fails
+# group: [variant]
+
+# the string converts, the object does not
+statement error
+SELECT CAST(v AS STRUCT(a INTEGER)) FROM (VALUES ('{"a": 1}'::VARIANT), ({'b': 2}::VARIANT)) t(v);
+----
+VARIANT(OBJECT(b)) is missing key 'a' to 'STRUCT(a INTEGER)'
+
+statement error
+SELECT CAST(v AS STRUCT(a INTEGER)) FROM (VALUES (NULL::VARIANT), ({'b': 2}::VARIANT), ('{"a": 1}'::VARIANT)) t(v);
+----
+VARIANT(OBJECT(b)) is missing key 'a' to 'STRUCT(a INTEGER)'
+
+query I
+SELECT TRY_CAST(v AS STRUCT(a INTEGER)) FROM (VALUES ('{"a": 1}'::VARIANT), ({'b': 2}::VARIANT), ({'a': 3}::VARIANT)) t(v);
+----
+{'a': 1}
+NULL
+{'a': 3}
+
+# the text of the first row does not stay
+statement error
+SELECT CAST(v AS INTEGER[]) FROM (VALUES ('[1]'::VARIANT), (['x']::VARIANT)) t(v);
+----
+Can't convert VARIANT(VARCHAR) value 'x' to 'INTEGER[]'
+
+# the value '1' converts, the keys do not
+statement error
+SELECT CAST([MAP {'k': '1'}::VARIANT, [{'key': 'k', 'value': 1}, {'key': 'k', 'value': 2}]::VARIANT]::VARIANT AS MAP(VARCHAR, INTEGER)[]);
+----
+Map keys must be unique. to 'MAP(VARCHAR, INTEGER)[]'
+
+# the first element that fails
+statement error
+SELECT CAST(v AS INTEGER[]) FROM (VALUES ('[1, 2]'::VARIANT), (['1', 'x', 'y']::VARIANT)) t(v);
+----
+Can't convert VARIANT(VARCHAR) value 'x' to 'INTEGER[]'
+
+statement error
+SELECT CAST(v AS INTEGER[2]) FROM (VALUES ('[1, 2]'::VARIANT), (['1', 'x']::VARIANT)) t(v);
+----
+Can't convert VARIANT(VARCHAR) value 'x' to 'INTEGER[2]'
+
+statement error
+SELECT CAST(MAP {1: '[1]'::VARIANT, 2: ['x', 'y']::VARIANT}::VARIANT AS MAP(INTEGER, INTEGER[]));
+----
+Can't convert VARIANT(VARCHAR) value 'x' to 'MAP(INTEGER, INTEGER[])'
+
+# the elements of one row
+statement error
+SELECT CAST(['{"a": 1}'::VARIANT, {'b': 2}::VARIANT]::VARIANT AS STRUCT(a INTEGER)[]);
+----
+VARIANT(OBJECT(b)) is missing key 'a' to 'STRUCT(a INTEGER)[]'
+
+statement error
+SELECT CAST(['[1]'::VARIANT, ['x']::VARIANT]::VARIANT AS INTEGER[][]);
+----
+Can't convert VARIANT(VARCHAR) value 'x' to 'INTEGER[][]'
+
+statement error
+SELECT CAST([['[1]'], ['[2]', 'x', 'y']]::VARIANT AS INTEGER[][][]);
+----
+Expected to find VARIANT(ARRAY), found VARIANT(VARCHAR) instead, can't convert to 'INTEGER[][][]'
+
+# the members of a struct
+statement error
+SELECT CAST(v AS STRUCT(m STRUCT(a INTEGER), n INTEGER)) FROM (VALUES ({'m': '{"a": 1}', 'n': 1}::VARIANT), ({'m': {'b': 1}, 'n': 1}::VARIANT)) t(v);
+----
+VARIANT(OBJECT(b)) is missing key 'a' to 'STRUCT(m STRUCT(a INTEGER), n INTEGER)'
+
+# the three rows of each statement have to be in one vector
+require vector_size 2048
+
+# the object that converts is not the one that fails
+statement error
+SELECT CAST(v AS STRUCT(a MAP(VARCHAR, INTEGER))) FROM (VALUES ('{"a": {k=1}}'::VARIANT), ({'a': MAP {'k': 1}}::VARIANT), ({'b': 2}::VARIANT)) t(v);
+----
+VARIANT(OBJECT(b)) is missing key 'a' to 'STRUCT(a MAP(VARCHAR, INTEGER))'
+
+# the value '1' converts, the keys do not
+statement error
+SELECT CAST(v AS STRUCT(a MAP(VARCHAR, INTEGER))) FROM (VALUES ('{"a": {k=1}}'::VARIANT), ({'a': MAP {'k': '1'}}::VARIANT), ({'a': [{'key': NULL, 'value': 1}]}::VARIANT)) t(v);
+----
+Map keys can not be NULL. to 'STRUCT(a MAP(VARCHAR, INTEGER))'

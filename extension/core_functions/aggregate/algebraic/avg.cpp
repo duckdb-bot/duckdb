@@ -235,6 +235,10 @@ struct TimestampAverageOperation : public DiscreteAverageOperation {
 	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
 		if (state.count != INFINITE_COUNT) {
 			DiscreteAverageOperation::Finalize<T, STATE>(state, target, finalize_data);
+			if (state.count != 0 && target == timestamp_t::ninfinity().value) {
+				// finite values have a finite average, the value above the one that stands for -infinity
+				target++;
+			}
 		} else if (state.value == hugeint_t(POSITIVE_INFINITY)) {
 			target = timestamp_t::infinity().value;
 		} else if (state.value == hugeint_t(NEGATIVE_INFINITY)) {
@@ -321,6 +325,10 @@ struct TimestampNSAverageOperation : public DiscreteAverageOperation {
 	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
 		if (state.count != INFINITE_COUNT) {
 			DiscreteAverageOperation::Finalize<T, STATE>(state, target, finalize_data);
+			if (state.count != 0 && target == NS_TIMESTAMP::ninfinity().value) {
+				// finite values have a finite average, the value above the one that stands for -infinity
+				target++;
+			}
 		} else if (state.value == hugeint_t(POSITIVE_INFINITY)) {
 			target = NS_TIMESTAMP::infinity().value;
 		} else if (state.value == hugeint_t(NEGATIVE_INFINITY)) {

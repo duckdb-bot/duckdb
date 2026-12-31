@@ -1741,10 +1741,13 @@ public:
 				buffer.Print("NULL");
 			} else if (types[i].IsNumeric()) {
 				buffer.Print(data[i]);
-			} else if (state.ShellHasFlag(ShellFlags::SHFLG_Newlines)) {
-				buffer.OutputQuotedString(data[i].GetString());
 			} else {
-				buffer.Print(EscapeNewlines(data[i].GetString()));
+				const auto text = data[i].GetString();
+				if (state.ShellHasFlag(ShellFlags::SHFLG_Newlines) && ReadsBackAsWritten(text)) {
+					buffer.OutputQuotedString(text);
+				} else {
+					buffer.Print(EscapeNewlines(text));
+				}
 			}
 		}
 		buffer.Print(");\n");
@@ -1799,6 +1802,13 @@ public:
 			res += ")";
 		}
 		return res;
+	}
+
+	//! Whether the shell reads the text back when it is written with its line breaks as they are. A NUL byte ends the
+	//! statement, a carriage return before a line feed is dropped, and a line that starts with byte 3 is an interrupt.
+	static bool ReadsBackAsWritten(const string &text) {
+		return text.find('\0') == string::npos && text.find("\r\n") == string::npos &&
+		       text.find("\n\x03") == string::npos;
 	}
 
 	bool ShouldUsePager(RenderingQueryResult &result, PagerMode global_mode) override {

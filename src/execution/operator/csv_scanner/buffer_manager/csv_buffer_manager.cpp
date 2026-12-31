@@ -328,11 +328,20 @@ CSVBufferEnd CSVBufferManager::ScanBufferEnd(const char *bytes, const idx_t size
 	const char escape = options.escape.GetValue();
 	const char quote = options.quote.GetValue();
 	if (!ReadsExactEnds(options)) {
-		// without unquoted escapes the start search needs no more than the last byte
+		// without unquoted escapes the start search needs the last byte, and with comments the line it is in
 		CSVBufferEnd result;
 		result.last_byte = size > 0 ? bytes[size - 1] : '\0';
 		result.known = true;
 		result.read = true;
+		const char comment = options.comment.GetValue();
+		if (comment != '\0') {
+			idx_t pos = size;
+			while (pos > 0 && bytes[pos - 1] != comment && bytes[pos - 1] != '\n' && bytes[pos - 1] != '\r') {
+				pos--;
+			}
+			// a line that starts before the bytes can have a comment character there
+			result.comment_possible = pos == 0 || bytes[pos - 1] == comment;
+		}
 		return result;
 	}
 	const auto &transitions = state_machine.transition_array;

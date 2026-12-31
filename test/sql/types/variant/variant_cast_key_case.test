@@ -1,0 +1,124 @@
+# name: test/sql/types/variant/variant_cast_key_case.test
+# description: A cast from VARIANT keeps the keys of the OBJECTs in an ARRAY that differ only in case
+# group: [variant]
+
+require json
+
+statement ok
+CREATE TEMP TABLE docs (id INTEGER, v VARIANT);
+
+statement ok
+INSERT INTO docs SELECT 1, '{"k":[{"a":1},{"A":2}]}'::JSON::VARIANT;
+
+statement ok
+INSERT INTO docs SELECT 2, '[{"a":1},{"A":2}]'::JSON::VARIANT;
+
+statement ok
+INSERT INTO docs VALUES (3, '[9]'::VARIANT);
+
+statement ok
+INSERT INTO docs SELECT 4, '[[{"a":1},{"A":2}]]'::JSON::VARIANT;
+
+statement ok
+INSERT INTO docs SELECT 5, '[{"k":[{"a":1},{"A":2}]}]'::JSON::VARIANT;
+
+statement ok
+INSERT INTO docs SELECT 6, '{"k":[{"id":1,"name":"x"},{"ID":2,"Name":"y"}]}'::JSON::VARIANT;
+
+statement ok
+INSERT INTO docs SELECT 7, '[{"A":1},{"a":2}]'::JSON::VARIANT;
+
+statement ok
+INSERT INTO docs SELECT 8, '[{"a":{"b":1}},{"a":{"B":2}}]'::JSON::VARIANT;
+
+statement ok
+INSERT INTO docs SELECT 9, '[{"a":1},{"a":2}]'::JSON::VARIANT;
+
+# a VARIANT member of the target holds the value as it is
+query TIIT
+SELECT to_json(s.k), s.k[2]."A", s.k[2].a, s.k = v.k
+FROM (SELECT v, CAST(v AS STRUCT(k VARIANT)) AS s FROM docs WHERE id = 1);
+----
+[{"a":1},{"A":2}]	2	NULL	true
+
+query TT
+SELECT to_json(CAST(v AS STRUCT(k VARIANT[])).k), to_json(TRY_CAST(v AS STRUCT(k VARIANT)).k) FROM docs WHERE id = 1;
+----
+[{"a":1},{"A":2}]	[{"a":1},{"A":2}]
+
+query T
+SELECT to_json(CAST(v AS VARIANT[][])) FROM docs WHERE id = 4;
+----
+[[{"a":1},{"A":2}]]
+
+query T
+SELECT to_json(CAST(v AS STRUCT(k VARIANT)[])) FROM docs WHERE id = 5;
+----
+[{"k":[{"a":1},{"A":2}]}]
+
+query T
+SELECT to_json(CAST(v AS STRUCT(k VARIANT)).k) FROM docs WHERE id = 6;
+----
+[{"id":1,"name":"x"},{"ID":2,"Name":"y"}]
+
+# also when another row of the vector is no ARRAY, and whichever spelling comes first
+query IT
+SELECT id, to_json(CAST(v AS VARIANT[])) FROM docs WHERE id IN (2, 3, 7) ORDER BY id;
+----
+2	[{"a":1},{"A":2}]
+3	["9"]
+7	[{"A":1},{"a":2}]
+
+# the value that is stored
+statement ok
+CREATE TEMP TABLE kept AS SELECT id, CAST(v AS VARIANT[]) AS l FROM docs WHERE id IN (2, 3);
+
+query ITT
+SELECT id, to_json(l), variant_typeof(l[2]) FROM kept ORDER BY id;
+----
+2	[{"a":1},{"A":2}]	OBJECT(A)
+3	["9"]	VARIANT_NULL
+
+# a value that is made without JSON
+query T
+SELECT to_json(CAST({'k': [{'a': 1}::VARIANT, {'A': 2}::VARIANT]}::VARIANT AS STRUCT(k VARIANT)).k);
+----
+[{"a":1},{"A":2}]
+
+# the text keeps the keys, also below another ARRAY or OBJECT
+query T
+SELECT v::VARCHAR FROM docs WHERE id IN (2, 4, 8) ORDER BY id;
+----
+[{'a': 1}, {'A': 2}]
+[[{'a': 1}, {'A': 2}]]
+[{'a': {'b': 1}}, {'a': {'B': 2}}]
+
+# a STRUCT target matches its member without case, as before
+query T
+SELECT CAST(v AS STRUCT(a INTEGER)[]) FROM docs WHERE id IN (2, 9) ORDER BY id;
+----
+[{'a': 1}, {'a': 2}]
+[{'a': 1}, {'a': 2}]
+
+# an OBJECT under an empty key keeps its keys too
+query T
+SELECT CAST({'k': '[{"":{"a":1}},{"":{"A":2}}]'::JSON::VARIANT}::VARIANT AS STRUCT(k VARIANT)).k::JSON;
+----
+[{"":{"a":1}},{"":{"A":2}}]
+
+# a single OBJECT casts to no MAP and no UNION, so these OBJECTs fail like OBJECTs with other keys
+statement error
+SELECT CAST(v AS MAP(VARCHAR, INTEGER)[]) FROM docs WHERE id = 2;
+----
+Expected to find VARIANT(ARRAY), found VARIANT(OBJECT) instead
+
+statement error
+SELECT CAST(v AS UNION(s STRUCT(a UBIGINT))[]) FROM docs WHERE id = 2;
+----
+Can't convert VARIANT
+
+# keys that are spelled alike still make one type
+query TT
+SELECT v::VARCHAR, CAST(v AS MAP(VARCHAR, INTEGER)[]) FROM docs WHERE id = 9;
+----
+[{'a': 1}, {'a': 2}]	[{a=1}, {a=2}]

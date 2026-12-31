@@ -13,12 +13,11 @@ PhysicalPivot::PhysicalPivot(PhysicalPlan &physical_plan, vector<LogicalType> ty
     : PhysicalOperator(physical_plan, PhysicalOperatorType::PIVOT, std::move(types_p), child.estimated_cardinality),
       bound_pivot(std::move(bound_pivot_p)) {
 	children.push_back(child);
-	for (idx_t p = 0; p < bound_pivot.pivot_values.size(); p++) {
-		auto entry = pivot_map.find(bound_pivot.pivot_values[p]);
-		if (entry != pivot_map.end()) {
-			continue;
-		}
-		pivot_map[bound_pivot.pivot_values[p]] = bound_pivot.group_count + p;
+	// each pivot value has one column per aggregate, and several pivot values can have the same key
+	const auto aggregate_count = bound_pivot.aggregates.size();
+	D_ASSERT(aggregate_count > 0 || bound_pivot.pivot_values.empty());
+	for (idx_t p = 0; p < bound_pivot.pivot_values.size(); p += aggregate_count) {
+		pivot_map[bound_pivot.pivot_values[p]].push_back(bound_pivot.group_count + p);
 	}
 	// extract the empty aggregate expressions
 	for (auto &aggr_expr : bound_pivot.aggregates) {
@@ -72,14 +71,16 @@ OperatorResultType PhysicalPivot::Execute(ExecutionContext &context, DataChunk &
 				// column entry not found in map - that means this element is explicitly excluded from the pivot list
 				continue;
 			}
-			auto column_idx = entry->second;
 			for (idx_t aggr = 0; aggr < empty_aggregates.size(); aggr++) {
 				auto pivot_value_lists = FlatVector::GetData<list_entry_t>(input.data[bound_pivot.group_count + aggr]);
 				auto &pivot_value_child = ListVector::GetChild(input.data[bound_pivot.group_count + aggr]);
 				if (list.length != pivot_value_lists[r].length) {
 					throw InternalException("Pivot - unaligned lists between values and columns!?");
 				}
-				chunk.data[column_idx + aggr].SetValue(r, pivot_value_child.GetValue(pivot_value_lists[r].offset + l));
+				auto value = pivot_value_child.GetValue(pivot_value_lists[r].offset + l);
+				for (auto column_idx : entry->second) {
+					chunk.data[column_idx + aggr].SetValue(r, value);
+				}
 			}
 		}
 	}

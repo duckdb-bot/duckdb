@@ -170,6 +170,7 @@
         "test/sql/join/inner/test_join_multi_key_filter_budget.test",
         "test/sql/function/generic/hash_func.test",
         "test/sql/function/generic/hash_comparison_keys.test",
+        "test/sql/pivot/pivot_timestamptz_in_list.test",
         "test/sql/copy/file_size_bytes.test",
         "test/sql/copy/file_size_bytes_parallel.test_slow",
         "test/sql/copy/parquet/parquet_prefetch_projection.test",

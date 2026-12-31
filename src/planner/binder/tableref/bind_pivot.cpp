@@ -283,11 +283,12 @@ static unique_ptr<SelectNode> PivotInitialAggregate(ClientContext &context, Pivo
 
 //! The key of a pivot value: the length of the value, followed by the value - or "N" for NULL values.
 //! Prefixing the length makes the concatenated keys of multiple pivot values unambiguous.
-static string PivotValueKey(const Value &value) {
+static string PivotValueKey(ClientContext &context, const Value &value) {
 	if (value.IsNull()) {
 		return "N";
 	}
-	auto str = value.ToString();
+	// the cast of the session, which is the cast that the rows get
+	auto str = StringValue::Get(value.CastAs(context, LogicalType::VARCHAR));
 	return to_string(str.size()) + ":" + str;
 }
 
@@ -535,7 +536,7 @@ BoundStatement Binder::BindBoundPivot(PivotRef &ref) {
 				if (value_idx > 0) {
 					pivot_str += "_";
 				}
-				pivot_str += PivotValueKey(pivot_value.values[value_idx]);
+				pivot_str += PivotValueKey(context, pivot_value.values[value_idx]);
 			}
 			result.bound_pivot.pivot_values.push_back(std::move(pivot_str));
 			names.push_back(Identifier(std::move(name)));

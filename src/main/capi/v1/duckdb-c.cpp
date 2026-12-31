@@ -23,8 +23,8 @@ void duckdb_destroy_instance_cache(duckdb_instance_cache *instance_cache) {
 	}
 }
 
-duckdb_state duckdb_open_internal(DBInstanceCacheWrapper *cache, const char *path, duckdb_database *out,
-                                  duckdb_config config, char **out_error) {
+static duckdb_state duckdb_open_internal(DBInstanceCacheWrapper *cache, const char *path, duckdb_database *out,
+                                         duckdb_config config, char **out_error) {
 	auto wrapper = new DatabaseWrapper();
 	try {
 		DBConfig default_config;

@@ -343,15 +343,17 @@ static void AddAfterTriggerCTEs(SelectNode &outer, const vector<const_reference<
 		trig_cte->is_trigger_generated = true;
 
 		// Scoped to this body so sibling triggers can't see the alias.
+		// In front of the CTEs of the body, which read the transition table as the statement does.
 		auto &body_map = trig_cte->query_node->cte_map.map;
 		if (!trigger.referencing_new_table.empty() && body_map.find(trigger.referencing_new_table) == body_map.end()) {
-			body_map[trigger.referencing_new_table] = MakeTransitionTableAliasCTE(base_cte_name, new_alias_exclude);
+			body_map.insert_front(trigger.referencing_new_table,
+			                      MakeTransitionTableAliasCTE(base_cte_name, new_alias_exclude));
 		}
 		if (!trigger.referencing_old_table.empty() && body_map.find(trigger.referencing_old_table) == body_map.end()) {
 			// UPDATE captures OLD as reserved columns that must be renamed; INSERT/DELETE expose it as-is.
-			body_map[trigger.referencing_old_table] =
-			    update_old_capture ? MakeUpdateOldAliasCTE(table, base_cte_name, old_capture_names)
-			                       : MakeTransitionTableAliasCTE(base_cte_name, injected_names);
+			body_map.insert_front(trigger.referencing_old_table,
+			                      update_old_capture ? MakeUpdateOldAliasCTE(table, base_cte_name, old_capture_names)
+			                                         : MakeTransitionTableAliasCTE(base_cte_name, injected_names));
 		}
 
 		outer.cte_map.map[body_cte_name] = std::move(trig_cte);

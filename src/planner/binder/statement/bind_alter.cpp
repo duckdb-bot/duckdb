@@ -159,8 +159,15 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 		} else {
 			for (auto &lookup_type : lookup_types) {
 				EntryLookupInfo type_lookup(lookup_type, stmt.info->GetQualifiedName());
-				entry = entry_retriever.GetEntry(type_lookup, OnEntryNotFound::RETURN_NULL);
-				if (entry) {
+				auto found = entry_retriever.GetEntry(type_lookup, OnEntryNotFound::RETURN_NULL);
+				if (!found) {
+					continue;
+				}
+				// a built-in entry gives way to an entry of the user under a later type
+				if (!entry || (entry->internal && !found->internal)) {
+					entry = found;
+				}
+				if (!entry->internal) {
 					break;
 				}
 			}

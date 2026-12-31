@@ -1,0 +1,96 @@
+# name: test/sql/export/export_aggregate_state_column.test
+# description: EXPORT DATABASE refuses a table with a column that holds an aggregate state
+# group: [export]
+
+# an in-memory database holds state columns under every storage version that a test configuration sets
+statement ok
+ATTACH ':memory:' AS state_db;
+
+statement ok
+USE state_db;
+
+statement ok
+CREATE TABLE w (i INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO w VALUES (0, 'a'), (1, 'b'), (2, 'c');
+
+statement ok
+CREATE TABLE st AS SELECT i, max(i) EXPORT_STATE AS int_state, max(s) EXPORT_STATE AS str_state FROM w GROUP BY i;
+
+# the type of a state cannot be written in schema.sql, so the export names the column
+statement error
+EXPORT DATABASE '{TEST_DIR}/export_aggregate_state_refused';
+----
+<REGEX>:Binder Error:.*column "int_state" of table "st" has the type AGGREGATE_STATE, which cannot be written in SQL.*
+
+# the table still holds its states, and nothing was written
+query IIT
+SELECT i, finalize(int_state), finalize(str_state) FROM st ORDER BY i;
+----
+0	0	a
+1	1	b
+2	2	c
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/export_aggregate_state_refused/*');
+----
+0
+
+# the state of a VARCHAR
+statement ok
+ALTER TABLE st DROP COLUMN int_state;
+
+statement error
+EXPORT DATABASE '{TEST_DIR}/export_aggregate_state_refused';
+----
+<REGEX>:Binder Error:.*column "str_state" of table "st" has the type AGGREGATE_STATE, which cannot be written in SQL.*
+
+statement ok
+DROP TABLE st;
+
+# a state below a struct and in a list
+statement ok
+CREATE TABLE nested AS SELECT {'a': max(i) EXPORT_STATE} AS in_struct FROM w;
+
+statement error
+EXPORT DATABASE '{TEST_DIR}/export_aggregate_state_refused';
+----
+<REGEX>:Binder Error:.*column "in_struct" of table "nested" has the type STRUCT\(a AGGREGATE_STATE\), which cannot be.*
+
+statement ok
+DROP TABLE nested;
+
+statement ok
+CREATE TABLE listed AS SELECT [max(i) EXPORT_STATE] AS in_list FROM w;
+
+statement error
+EXPORT DATABASE '{TEST_DIR}/export_aggregate_state_refused';
+----
+<REGEX>:Binder Error:.*column "in_list" of table "listed" has the type AGGREGATE_STATE\[\], which cannot be.*
+
+statement ok
+DROP TABLE listed;
+
+# a view over the query that exports the state is written as its query
+statement ok
+CREATE VIEW state_view AS SELECT i, max(i) EXPORT_STATE AS int_state FROM w GROUP BY i;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_aggregate_state_column';
+
+statement ok
+DROP VIEW state_view;
+
+statement ok
+DROP TABLE w;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_aggregate_state_column';
+
+query II
+SELECT i, finalize(int_state) FROM state_view ORDER BY i;
+----
+0	0
+1	1
+2	2

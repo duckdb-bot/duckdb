@@ -388,7 +388,6 @@ public:
 	bool ColumnTypeIsInteger(const char *type);
 	unique_ptr<ShellRenderer> GetRenderer();
 	unique_ptr<ShellRenderer> GetRenderer(RenderMode mode);
-	vector<string> TableColumnList(const char *zTab);
 	SuccessState ExecuteStatement(unique_ptr<duckdb::SQLStatement> statement);
 	static bool UseDescribeRenderMode(const duckdb::SQLStatement &stmt, string &describe_table_name);
 	//! Route EXPLAIN ANALYZE output through the shell's direct-printing renderer when on an interactive console

@@ -18,6 +18,56 @@
 
 namespace duckdb {
 
+namespace {
+
+//! The parameters of a macro that is created, a name of the CTE hides the parameter with this name
+struct VisibleMacroParameters : public DummyBinding {
+	VisibleMacroParameters(DummyBinding &macro_binding, const identifier_set_t &cte_names)
+	    : DummyBinding(macro_binding.GetColumnTypes(), macro_binding.GetColumnNames(),
+	                   macro_binding.dummy_name.GetIdentifierName()),
+	      macro_binding(macro_binding) {
+		for (auto &name : cte_names) {
+			name_map.erase(name);
+		}
+	}
+
+	BindResult Bind(const ColumnRefExpression &col_ref, idx_t depth) override {
+		// the argument of another macro names the parameter with its qualifier, nothing hides it there
+		return macro_binding.Bind(col_ref, depth);
+	}
+
+	DummyBinding &macro_binding;
+};
+
+} // namespace
+
+//! Replaces the parameters of a macro that is called, a name of the CTE hides the parameter with this name
+static void ReplaceMacroParametersInKeyTargets(Binder &binder, RecursiveCTENode &node,
+                                               const identifier_set_t &cte_names) {
+	if (node.macro_arguments.empty()) {
+		return;
+	}
+	vector<LogicalType> types(node.macro_arguments.size(), LogicalType::UNKNOWN);
+	vector<Identifier> names;
+	vector<unique_ptr<ParsedExpression>> arguments;
+	for (auto &argument : node.macro_arguments) {
+		names.push_back(argument.first);
+		arguments.push_back(argument.second->Copy());
+	}
+	DummyBinding macro_binding(std::move(types), std::move(names), string());
+	macro_binding.arguments = &arguments;
+	ExpressionBinder expression_binder(binder, binder.context);
+	expression_binder.macro_binding = &macro_binding;
+
+	vector<identifier_set_t> hidden_parameters {cte_names};
+	for (auto &target : node.key_targets) {
+		// a key is always a column
+		if (target->GetExpressionType() == ExpressionType::FUNCTION) {
+			expression_binder.ReplaceMacroParameters(target, hidden_parameters);
+		}
+	}
+}
+
 BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	// first recursively visit the recursive CTE operations
 	// the left side is visited first and is added to the BindContext of the right side
@@ -57,6 +107,13 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	aggregate_binder->InheritScopedMacros(*this);
 	FunctionBinder function_binder(*aggregate_binder);
 	aggregate_binder->bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types);
+	identifier_set_t cte_names(result.names.begin(), result.names.end());
+	cte_names.insert(statement.ctename);
+	ReplaceMacroParametersInKeyTargets(*aggregate_binder, statement, cte_names);
+	unique_ptr<DummyBinding> macro_parameters;
+	if (macro_binding) {
+		macro_parameters = make_uniq<VisibleMacroParameters>(*macro_binding, cte_names);
+	}
 	ExpressionBinder expression_binder(*aggregate_binder, context);
 
 	// Set contains column indices that are already bound
@@ -128,7 +185,8 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 
 			auto bound_children = vector<unique_ptr<Expression>>::WithCapacity(func_expr.GetArguments().size());
 
-			// Bind the children of the aggregate function
+			// Bind the children of the aggregate function, which can also be parameters of a macro
+			aggregate_binder->macro_binding = macro_parameters.get();
 			for (auto &child : func_expr.GetArgumentsMutable()) {
 				// the aggregates are evaluated on the rows of the CTE, where nothing plans a subquery, so it is
 				// rejected before binding, and once more after it for one that a macro expands to
@@ -144,6 +202,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 				}
 				bound_children.push_back(std::move(bound_child));
 			}
+			aggregate_binder->macro_binding = nullptr;
 
 			ProjectionIndex aggregate_idx;
 			// If user provided an alias, prioritize that.
@@ -158,7 +217,8 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 				aggregate_idx = ProjectionIndex(NumericCast<idx_t>(std::distance(result.names.begin(), names_iter)));
 			} else {
 				if (bound_children.empty() ||
-				    bound_children[0]->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+				    bound_children[0]->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF ||
+				    bound_children[0]->Cast<BoundColumnRefExpression>().Binding().table_index != setop_index) {
 					// No alias and no way to infer target column through first argument
 					throw BinderException(
 					    expr->GetQueryLocation(),

@@ -14,6 +14,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
+#include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/expression_binder.hpp"
@@ -108,11 +109,59 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 	    *expr, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(child, lambda_params); });
 }
 
+namespace {
+
+//! Keeps the arguments of macro parameters in a recursive CTE instead of replacing the parameters
+struct KeptMacroArguments : public DummyBinding {
+	KeptMacroArguments(DummyBinding &macro_binding, RecursiveCTENode &cte)
+	    : DummyBinding(macro_binding), macro_binding(macro_binding), cte(cte) {
+	}
+
+	unique_ptr<ParsedExpression> ParamToArg(const ColumnRefExpression &col_ref) override {
+		auto &name = col_ref.GetColumnName();
+		if (cte.macro_arguments.count(name) == 0) {
+			cte.macro_arguments[name] = macro_binding.ParamToArg(col_ref);
+		}
+		return col_ref.Copy();
+	}
+
+	DummyBinding &macro_binding;
+	RecursiveCTENode &cte;
+};
+
+} // namespace
+
+//! Keeps the arguments of the parameters that the aggregates of a USING KEY list name. A column of the CTE hides the
+//! parameter with its name, and only the binder of the CTE knows all columns, so it replaces the parameters.
+static void KeepMacroArguments(ExpressionBinder &binder, RecursiveCTENode &cte,
+                               vector<identifier_set_t> &lambda_params) {
+	if (cte.key_targets.empty()) {
+		return;
+	}
+	auto macro_binding = binder.macro_binding;
+	KeptMacroArguments kept_arguments(*macro_binding, cte);
+	binder.macro_binding = &kept_arguments;
+	// the listed columns and the name of the CTE are known here, so these parameters need no argument
+	lambda_params.emplace_back(cte.aliases.begin(), cte.aliases.end());
+	lambda_params.back().insert(cte.ctename);
+	for (auto &target : cte.key_targets) {
+		// a key is always a column
+		if (target->GetExpressionType() == ExpressionType::FUNCTION) {
+			binder.ReplaceMacroParameters(target, lambda_params);
+		}
+	}
+	lambda_params.pop_back();
+	binder.macro_binding = macro_binding;
+}
+
 void ExpressionBinder::ReplaceMacroParameters(QueryNode &node, vector<identifier_set_t> &lambda_params) {
 	ParsedExpressionIterator::EnumerateQueryNodeChildren(
 	    node, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(child, lambda_params); },
 	    [](TableRef &) {},
 	    [&](QueryNode &child) {
+		    if (child.type == QueryNodeType::RECURSIVE_CTE_NODE) {
+			    KeepMacroArguments(*this, child.Cast<RecursiveCTENode>(), lambda_params);
+		    }
 		    for (auto &macro : child.cte_map.macros) {
 			    for (auto &function : macro.functions) {
 				    // the parameters of the macro shadow the parameters being replaced, like lambda parameters

@@ -195,6 +195,11 @@ public:
 	static constexpr StorageVersion LIMIT_BY_VERSION_ADDED = StorageVersion::V2_1_0;
 	//! Throws when the view, macro or trigger to create stores a query with a LIMIT BY this version cannot store
 	void CheckLimitByIsSupported(const CreateInfo &info) const;
+	//! The storage version from which a stored query can hold a MATCH_RECOGNIZE, which older engines cannot deserialize
+	static constexpr StorageVersion MATCH_RECOGNIZE_VERSION_ADDED = StorageVersion::V2_1_0;
+	//! Throws when the view, macro or trigger to create stores a query with a MATCH_RECOGNIZE this version cannot
+	//! store
+	void CheckMatchRecognizeIsSupported(const CreateInfo &info) const;
 	bool CompressionIsEnabled() const {
 		return storage_options.compress_in_memory == CompressInMemory::COMPRESS;
 	}

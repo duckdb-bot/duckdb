@@ -242,6 +242,20 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateTable(CatalogTransaction trans
 	return entry;
 }
 
+void DuckSchemaEntry::CheckMatchRecognizeIsSupported(CatalogTransaction transaction, const CreateInfo &info,
+                                                     const Identifier &name) {
+	auto &attached = catalog.GetAttached();
+	if (!attached.HasStorageManager()) {
+		return;
+	}
+	if (info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT &&
+	    GetCatalogSet(info.type).GetEntry(transaction, name)) {
+		// IF NOT EXISTS keeps an entry that exists and stores nothing
+		return;
+	}
+	attached.GetStorageManager().CheckMatchRecognizeIsSupported(info);
+}
+
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction transaction, CreateFunctionInfo &info) {
 	if (info.on_conflict == OnCreateConflict::ALTER_ON_CONFLICT) {
 		// check if the original entry exists
@@ -253,6 +267,9 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction tr
 			Alter(transaction, *alter_info);
 			return nullptr;
 		}
+	}
+	if (info.type == CatalogType::MACRO_ENTRY || info.type == CatalogType::TABLE_MACRO_ENTRY) {
+		CheckMatchRecognizeIsSupported(transaction, info, info.GetFunctionName());
 	}
 	return AddEntry(transaction, CreateFunctionEntry(info), info.on_conflict);
 }
@@ -313,6 +330,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateView(CatalogTransaction transa
 	// Catalog API callers can install a parsed view without going through the CREATE binder.
 	LegacyCase::Normalize(catalog, info);
 	CheckStoredQueryIsSupported(catalog, info);
+	CheckMatchRecognizeIsSupported(transaction, info, info.GetViewName());
 	auto view = make_uniq<ViewCatalogEntry>(catalog, *this, info);
 	return AddEntry(transaction, std::move(view), info.on_conflict);
 }

@@ -745,30 +745,35 @@ void StorageManager::CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo 
 	}
 }
 
-//! Calls the callback for every query node of the query that the view, macro or trigger to create stores
-static void EnumerateStoredQueryNodes(const CreateInfo &info, const std::function<void(QueryNode &)> &callback) {
+//! Calls the callbacks for every query node and every table reference of the query that the view, macro or trigger to
+//! create stores
+static void EnumerateStoredQueryNodes(
+    const CreateInfo &info, const std::function<void(QueryNode &)> &callback,
+    const std::function<void(TableRef &)> &ref_callback = [](TableRef &) {}) {
 	switch (info.type) {
 	case CatalogType::VIEW_ENTRY: {
 		auto &view = info.Cast<CreateViewInfo>();
 		if (view.query) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node, callback);
+			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node, callback, ref_callback);
 		}
 		break;
 	}
 	case CatalogType::MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<ScalarMacroFunction>().expression, callback);
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<ScalarMacroFunction>().expression, callback,
+			                                              ref_callback);
 		}
 		break;
 	case CatalogType::TABLE_MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<TableMacroFunction>().query_node, callback);
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<TableMacroFunction>().query_node, callback,
+			                                              ref_callback);
 		}
 		break;
 	case CatalogType::TRIGGER_ENTRY: {
 		auto &trigger = info.Cast<CreateTriggerInfo>();
 		if (trigger.trigger_action) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*trigger.trigger_action, callback);
+			ParsedExpressionIterator::EnumerateQueryNodes(*trigger.trigger_action, callback, ref_callback);
 		}
 		break;
 	}
@@ -803,6 +808,22 @@ void StorageManager::CheckScopedMacrosAreSupported(const CreateInfo &info) const
 			    GetUnsupportedPriorToVersionReason("Macros in WITH clauses", SCOPED_MACROS_VERSION_ADDED));
 		}
 	});
+}
+
+void StorageManager::CheckMatchRecognizeIsSupported(const CreateInfo &info) const {
+	// the entries of the database itself are created while it loads, and an in-memory database stores nothing
+	if (info.temporary || !load_complete || InMemory() || GetStorageVersion() >= MATCH_RECOGNIZE_VERSION_ADDED) {
+		return;
+	}
+	EnumerateStoredQueryNodes(
+	    info, [](QueryNode &) {},
+	    [](TableRef &ref) {
+		    if (ref.type == TableReferenceType::MATCH_RECOGNIZE) {
+			    throw InvalidInputException(
+			        "MATCH_RECOGNIZE in a stored query is only supported for storage versions v2.1.0 and higher.\n"
+			        "Use an in-memory database, ATTACH with (STORAGE_VERSION 'v2.1.0'), or a temporary view or macro");
+		    }
+	    });
 }
 
 bool StorageManager::HasWAL() const {

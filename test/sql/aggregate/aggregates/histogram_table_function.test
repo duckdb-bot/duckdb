@@ -141,3 +141,21 @@ SELECT bin, count FROM histogram_values('dates', d, bin_count := 4)
 2020-03-07	5
 2020-04-10	5
 2020-05-13	5
+
+# nice rounding can round the max of a narrow range down to the min
+statement ok
+CREATE TABLE prices AS SELECT unnest([3.8::DOUBLE, 1.9::DOUBLE + 1.9::DOUBLE, 1.1::DOUBLE + 2.7::DOUBLE]) AS price
+
+query II
+SELECT * FROM histogram_values('prices', price, bin_count := 1)
+----
+3.8000000000000003	3
+
+# the bins of UBIGINT are computed as DOUBLE, and their step can be smaller than the distance between two doubles
+statement ok
+CREATE TABLE ids AS SELECT (7551259172587116 + range)::UBIGINT AS id FROM range(6)
+
+query I
+SELECT sum(count) FROM histogram_values('ids', id)
+----
+6

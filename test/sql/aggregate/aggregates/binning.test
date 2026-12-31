@@ -367,6 +367,37 @@ SELECT equi_width_bins(0.0, 5e-324, 1, true)
 ----
 [5e-324]
 
+# the step of a narrow range can be smaller than the distance between two doubles
+query I
+SELECT equi_width_bins(974.0::DOUBLE, 974.0000000000006::DOUBLE, 10, false)
+----
+[974.0000000000001, 974.0000000000002, 974.0000000000003, 974.0000000000005, 974.0000000000006]
+
+query I
+SELECT equi_width_bins(-611.15::DOUBLE, -611.1499999999997::DOUBLE, 4, false)
+----
+[-611.1499999999999, -611.1499999999997]
+
+query I
+SELECT equi_width_bins(-32.00000000000001::DOUBLE, -31.999999999999993::DOUBLE, 7, false)
+----
+[-32.0, -31.999999999999996, -31.999999999999993]
+
+query I
+SELECT equi_width_bins(4503599627370505.0::DOUBLE, 4503599627370507.0::DOUBLE, 4, true)
+----
+[4503599627370506.0, 4503599627370507.0]
+
+# nice rounding can round the max of a narrow range down to the min
+foreach min,max,bins 3.8,3.8000000000000003,1 5.0,5.000000000000001,2 5769.9,5769.900000000001,3 57.9,57.90000000000001,4
+
+query I
+SELECT equi_width_bins({min}::DOUBLE, {max}::DOUBLE, {bins}, true) = [{max}::DOUBLE]
+----
+true
+
+endloop
+
 statement error
 SELECT equi_width_bins(-0.0, -1.0, 5, true);
 ----

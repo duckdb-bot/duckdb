@@ -4,7 +4,9 @@
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
@@ -100,6 +102,30 @@ static void WriteCopyStatement(FileSystem &fs, stringstream &ss, CopyInfo &info,
 	}
 	ss << ");" << '\n';
 }
+
+//===--------------------------------------------------------------------===//
+// Sink State
+//===--------------------------------------------------------------------===//
+//! The rows that the copy of each table wrote, for the exports that report them
+class ExportGlobalSinkState : public GlobalSinkState {
+public:
+	ExportGlobalSinkState(idx_t table_count, const vector<LogicalType> &copy_types) : rows(table_count) {
+		// the binder puts the position of the table in front of the row count, no result of a copy has these types
+		reports_rows = copy_types == vector<LogicalType> {LogicalType::UBIGINT, LogicalType::BIGINT};
+	}
+
+	//! Whether the copy of the table reported its rows and wrote none
+	bool WroteNoRows(idx_t table) {
+		lock_guard<mutex> guard(lock);
+		return rows[table].IsValid() && rows[table].GetIndex() == 0;
+	}
+
+	//! Whether the copies report their rows together with their table
+	bool reports_rows;
+	mutex lock;
+	//! Per table, invalid as long as its copy reported nothing
+	vector<optional_idx> rows;
+};
 
 //===--------------------------------------------------------------------===//
 // Source
@@ -238,6 +264,10 @@ SourceResultType PhysicalExport::GetDataInternal(ExecutionContext &context, Data
 	// for every table, we write COPY INTO statement with the specified options
 	stringstream load_ss;
 	for (idx_t i = 0; i < exported_tables->data.size(); i++) {
+		if (sink_state && sink_state->Cast<ExportGlobalSinkState>().WroteNoRows(i)) {
+			// its output has no file, e.g. an ordered one, and a statement that reads it would fail
+			continue;
+		}
 		auto exported_table_info = exported_tables->data[i].table_data;
 		WriteCopyStatement(fs, load_ss, *info, exported_table_info);
 	}
@@ -250,8 +280,24 @@ SourceResultType PhysicalExport::GetDataInternal(ExecutionContext &context, Data
 //===--------------------------------------------------------------------===//
 // Sink
 //===--------------------------------------------------------------------===//
+unique_ptr<GlobalSinkState> PhysicalExport::GetGlobalSinkState(ClientContext &context) const {
+	return make_uniq<ExportGlobalSinkState>(exported_tables->data.size(), children[0].get().GetTypes());
+}
+
 SinkResultType PhysicalExport::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
-	// nop
+	auto &state = input.global_state.Cast<ExportGlobalSinkState>();
+	if (!state.reports_rows) {
+		// what the copies return is only of interest when it comes with their table
+		return SinkResultType::NEED_MORE_INPUT;
+	}
+	auto tables = chunk.data[0].Values<uint64_t>();
+	auto rows = chunk.data[1].Values<int64_t>();
+	lock_guard<mutex> guard(state.lock);
+	for (idx_t i = 0; i < chunk.size(); i++) {
+		auto &table_rows = state.rows[tables[i].GetValue()];
+		idx_t previous_rows = table_rows.IsValid() ? table_rows.GetIndex() : 0;
+		table_rows = previous_rows + NumericCast<idx_t>(rows[i].GetValue());
+	}
 	return SinkResultType::NEED_MORE_INPUT;
 }
 

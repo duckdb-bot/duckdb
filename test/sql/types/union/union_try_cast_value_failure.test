@@ -1,0 +1,77 @@
+# name: test/sql/types/union/union_try_cast_value_failure.test
+# description: TRY_CAST of a value to a UNION with several members where the cast to the member fails
+# group: [union]
+
+# a NULL value becomes a union with a NULL member, a failed cast becomes a NULL union
+query II
+SELECT u, union_tag(u) FROM (
+	SELECT TRY_CAST(d AS UNION(a TIMESTAMP, b INTEGER)) AS u FROM (VALUES (DATE '5000000-01-01'), (DATE '2020-01-01'), (NULL)) t(d)
+);
+----
+NULL	NULL
+2020-01-01 00:00:00	a
+NULL	a
+
+query II
+SELECT u, union_tag(u) FROM (
+	SELECT TRY_CAST(d AS UNION(a INTEGER, b TIMESTAMP, c VARCHAR[], d STRUCT(x INTEGER))) AS u FROM (VALUES (DATE '5000000-01-01'), (DATE '2020-01-01'), (NULL)) t(d)
+);
+----
+NULL	NULL
+2020-01-01 00:00:00	b
+NULL	b
+
+# no value can be cast
+query II
+SELECT u, union_tag(u) FROM (
+	SELECT TRY_CAST(d AS UNION(a TIMESTAMP, b INTEGER)) AS u FROM (VALUES (DATE '5000000-01-01'), (DATE '5000000-01-02')) t(d)
+);
+----
+NULL	NULL
+NULL	NULL
+
+# unions in nested types
+query I
+SELECT TRY_CAST([d, DATE '2021-01-01'] AS UNION(a TIMESTAMP, b INTEGER)[]) FROM (VALUES (DATE '5000000-01-01'), (DATE '2020-01-01'), (NULL)) t(d);
+----
+[NULL, '2021-01-01 00:00:00']
+['2020-01-01 00:00:00', '2021-01-01 00:00:00']
+[NULL, '2021-01-01 00:00:00']
+
+query I
+SELECT TRY_CAST(array_value(d) AS UNION(a TIMESTAMP, b INTEGER)[1]) FROM (VALUES (DATE '5000000-01-01'), (DATE '2020-01-01'), (NULL)) t(d);
+----
+[NULL]
+['2020-01-01 00:00:00']
+[NULL]
+
+query I
+SELECT TRY_CAST(s AS STRUCT(u UNION(a TIMESTAMP, b INTEGER))) FROM (VALUES ({'u': DATE '5000000-01-01'}), ({'u': DATE '2020-01-01'}), (NULL)) t(s);
+----
+{'u': NULL}
+{'u': '2020-01-01 00:00:00'}
+NULL
+
+query II
+SELECT u, union_tag(u) FROM (
+	SELECT TRY_CAST(d AS UNION(a UNION(x TIMESTAMP, y INTEGER), b INTEGER)) AS u FROM (VALUES (DATE '5000000-01-01'), (DATE '2020-01-01'), (NULL)) t(d)
+);
+----
+NULL	NULL
+2020-01-01 00:00:00	a
+NULL	a
+
+# more than one vector, stored and read again
+statement ok
+CREATE TABLE unions AS
+SELECT i, TRY_CAST(d AS UNION(a TIMESTAMP, b INTEGER, c VARCHAR)) AS u
+FROM (
+	SELECT i, CASE WHEN i % 3 = 0 THEN DATE '5000000-01-01' WHEN i % 3 = 1 THEN DATE '2020-01-01' END AS d FROM range(6000) t(i)
+);
+
+query IIIII
+SELECT i % 3 AS k, count(*), count(u), count(union_tag(u)), count(u.b) + count(u.c) FROM unions GROUP BY k ORDER BY k;
+----
+0	2000	0	0	0
+1	2000	2000	2000	0
+2	2000	2000	2000	0

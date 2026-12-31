@@ -1,0 +1,174 @@
+# name: test/sql/subquery/any_all/any_all_union_null_rows.test
+# description: ANY and ALL comparisons of a UNION skip the NULL rows of a subquery of a member type
+# group: [any_all]
+
+statement ok
+CREATE TABLE u (k UNION(n INTEGER));
+
+statement ok
+INSERT INTO u VALUES (1), (3);
+
+statement ok
+CREATE TABLE r (v INTEGER);
+
+statement ok
+INSERT INTO r VALUES (2), (NULL);
+
+# the largest row decides these, and the NULL row only makes the answer unknown where no other row decides it
+query TII
+SELECT k, k < ANY (SELECT v FROM r), k > ALL (SELECT v FROM r) FROM u ORDER BY k;
+----
+1	true	false
+3	NULL	NULL
+
+query TII
+SELECT k, k <= ANY (SELECT v FROM r), k >= ALL (SELECT v FROM r) FROM u ORDER BY k;
+----
+1	true	false
+3	NULL	NULL
+
+query T
+SELECT k FROM u WHERE k < ANY (SELECT v FROM r);
+----
+1
+
+query T
+SELECT k FROM u WHERE NOT (k > ALL (SELECT v FROM r));
+----
+1
+
+# the smallest row decides these
+query TII
+SELECT k, k > ANY (SELECT v FROM r), k < ALL (SELECT v FROM r) FROM u ORDER BY k;
+----
+1	NULL	NULL
+3	true	false
+
+# a subquery with NULL rows only
+query TII
+SELECT k, k < ANY (SELECT v FROM r WHERE v IS NULL), k > ALL (SELECT v FROM r WHERE v IS NULL) FROM u ORDER BY k;
+----
+1	NULL	NULL
+3	NULL	NULL
+
+# a correlated subquery
+query TI
+SELECT k, k < ANY (SELECT v FROM r WHERE v IS NULL OR v > union_extract(k, 'n')) FROM u ORDER BY k;
+----
+1	true
+3	NULL
+
+# a UNION with two members and a subquery of the second one
+statement ok
+CREATE TABLE two (k UNION(n INTEGER, s VARCHAR));
+
+statement ok
+INSERT INTO two VALUES (union_value(s := 'b')), (union_value(s := 'd'));
+
+statement ok
+CREATE TABLE words (w VARCHAR);
+
+statement ok
+INSERT INTO words VALUES ('c'), (NULL);
+
+query TII
+SELECT k, k < ANY (SELECT w FROM words), k > ALL (SELECT w FROM words) FROM two ORDER BY k;
+----
+b	true	false
+d	NULL	NULL
+
+# a NULL row of another member than the one of the value is compared by the tags, which decides the answer
+statement ok
+CREATE TABLE numbers (v INTEGER);
+
+statement ok
+INSERT INTO numbers VALUES (NULL);
+
+query TIIII
+SELECT
+	k,
+	k > ANY (SELECT v FROM numbers),
+	k >= ANY (SELECT v FROM numbers),
+	k < ALL (SELECT v FROM numbers),
+	k <= ALL (SELECT v FROM numbers)
+FROM two
+ORDER BY k;
+----
+b	true	true	false	false
+d	true	true	false	false
+
+query II
+SELECT
+	(SELECT count(*) FROM two WHERE k > ANY (SELECT v FROM numbers)),
+	(SELECT count(*) FROM two WHERE NOT (k < ALL (SELECT v FROM numbers)));
+----
+2	2
+
+# also next to other rows, and in a correlated subquery
+statement ok
+INSERT INTO numbers VALUES (NULL), (2);
+
+query TIIII
+SELECT
+	k,
+	k < ANY (SELECT v FROM numbers),
+	k > ALL (SELECT v FROM numbers),
+	k > ANY (SELECT v FROM numbers WHERE v IS NULL OR v < length(union_extract(k, 's'))),
+	k <= ALL (SELECT v FROM numbers WHERE v IS NULL OR v < length(union_extract(k, 's')))
+FROM two
+ORDER BY k;
+----
+b	false	true	true	false
+d	false	true	true	false
+
+# the other way round, a value of the first member and NULL rows of the second
+statement ok
+CREATE TABLE first_member (k UNION(n INTEGER, s VARCHAR));
+
+statement ok
+INSERT INTO first_member VALUES (union_value(n := 2));
+
+query IIII
+SELECT
+	k < ANY (SELECT w FROM words WHERE w IS NULL),
+	k <= ANY (SELECT w FROM words WHERE w IS NULL),
+	k > ALL (SELECT w FROM words WHERE w IS NULL),
+	k >= ALL (SELECT w FROM words WHERE w IS NULL)
+FROM first_member;
+----
+true	true	false	false
+
+# a value equal to a row, and a subquery without rows
+query TIIII
+SELECT
+	k,
+	k <= ANY (SELECT v FROM r WHERE v = 2 OR v IS NULL),
+	k >= ALL (SELECT v FROM r WHERE v = 2 OR v IS NULL),
+	k < ANY (SELECT v FROM r WHERE false),
+	k > ALL (SELECT v FROM r WHERE false)
+FROM (SELECT 2::UNION(n INTEGER) AS k) equal_value;
+----
+2	true	NULL	false	true
+
+# a volatile value on the left keeps its plan, so it is not evaluated once more for the NULL rows
+statement ok
+CREATE SEQUENCE tag_seq;
+
+query I
+SELECT (
+	CASE
+		WHEN nextval('tag_seq') <= 2 THEN union_value(n := 0)::UNION(n INTEGER, s VARCHAR)
+		ELSE union_value(s := 'x')::UNION(n INTEGER, s VARCHAR)
+	END
+) > ANY (SELECT v FROM r);
+----
+NULL
+
+statement ok
+CREATE SEQUENCE throw_seq;
+
+query I
+SELECT union_value(n := CASE WHEN nextval('throw_seq') >= 3 THEN error('one evaluation too many') ELSE 0 END)
+	> ANY (SELECT v FROM r);
+----
+NULL

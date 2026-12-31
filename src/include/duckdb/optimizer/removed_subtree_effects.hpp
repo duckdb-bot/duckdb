@@ -20,13 +20,16 @@ public:
 	explicit RemovedSubtreeEffects(LogicalOperator &plan);
 
 	bool HasEffect(LogicalOperator &subtree);
+	//! Whether an expression of `reader` reads a column that `source` computes with an effect. Without the reader
+	//! the column can be pruned, its expression included
+	bool ReadsColumnWithEffect(LogicalOperator &reader, LogicalOperator &source);
 
 private:
 	void CollectDefinitions(LogicalOperator &op);
 	bool DefinitionHasEffect(TableIndex cte_index);
 
 	unordered_map<TableIndex, reference<LogicalOperator>> materialized_ctes;
-	unordered_set<TableIndex> recursive_ctes;
+	unordered_map<TableIndex, reference<LogicalOperator>> recursive_ctes;
 	unordered_map<TableIndex, bool> definition_has_effect;
 };
 

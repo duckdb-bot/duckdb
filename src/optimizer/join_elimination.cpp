@@ -202,6 +202,10 @@ bool JoinElimination::TryEliminateJoin(unique_ptr<LogicalOperator> &op) {
 		RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS);
 		is_removable = properties.HasAtMostOneMatch(*join.children[inner_idx], join.conditions, inner_idx);
 	}
+	// a volatile column of the outer side that the join condition reads loses its reader with the join
+	if (is_removable && effects->ReadsColumnWithEffect(join, *join.children[outer_idx])) {
+		return false;
+	}
 	if (is_removable) {
 		op = LogicalJoin::PromoteJoinSide(std::move(join.children[outer_idx]), std::move(outer_projection_map));
 	}

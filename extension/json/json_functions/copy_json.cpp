@@ -94,10 +94,15 @@ static unique_ptr<ParsedExpression> JSONCopyPartitionColumnExpression(const stri
                                                                       const string &timestamp_format) {
 	unique_ptr<ParsedExpression> result = make_uniq<ColumnRefExpression>(Identifier(partition_column));
 	if (!date_format.empty()) {
-		result = JSONCopyFormatExpression(std::move(result), "json_copy_strftime_if_date", date_format);
+		result = JSONCopyFormatExpression(std::move(result), "json_copy_strftime_if_date",
+		                                  JSONFunctions::CopyDateFormat(date_format));
 	}
 	if (!timestamp_format.empty()) {
-		result = JSONCopyFormatExpression(std::move(result), "json_copy_strftime_if_timestamp", timestamp_format);
+		// The iso format ends in Z, so a TIMESTAMPTZ is formatted in UTC for it
+		const auto function_name = JSONFunctions::IsISOFormat(timestamp_format) ? "json_copy_strftime_if_timestamp_utc"
+		                                                                        : "json_copy_strftime_if_timestamp";
+		result = JSONCopyFormatExpression(std::move(result), function_name,
+		                                  JSONFunctions::CopyTimestampFormat(timestamp_format));
 	}
 	result->SetAlias(Identifier(partition_column));
 	return result;

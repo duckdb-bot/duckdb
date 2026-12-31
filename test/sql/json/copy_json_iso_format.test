@@ -1,0 +1,228 @@
+# name: test/sql/json/copy_json_iso_format.test
+# description: The iso date and timestamp formats of COPY TO write ISO 8601 dates and timestamps
+# group: [json]
+
+# The CSV writer
+statement ok
+COPY (SELECT TIMESTAMP '2020-01-02 03:04:05' AS t, DATE '2020-01-02' AS d)
+TO '{TEMP_DIR}/iso.csv' (FORMAT CSV, HEADER false, TIMESTAMPFORMAT 'iso', DATEFORMAT 'iso');
+
+query I
+SELECT trim(content, chr(10)) FROM read_text('{TEMP_DIR}/iso.csv');
+----
+2020-01-02T03:04:05.000000Z,2020-01-02
+
+require json
+
+# The JSON writer, with the name of the format in any case of the letters
+foreach iso iso ISO Iso
+
+statement ok
+COPY (SELECT TIMESTAMP '2020-01-02 03:04:05' AS t, DATE '2020-01-02' AS d)
+TO '{TEMP_DIR}/iso.json' (FORMAT JSON, TIMESTAMPFORMAT '{iso}', DATEFORMAT '{iso}');
+
+query I
+SELECT trim(content, chr(10)) FROM read_text('{TEMP_DIR}/iso.json');
+----
+{"t":"2020-01-02T03:04:05.000000Z","d":"2020-01-02"}
+
+endloop
+
+# Only one of the two formats
+statement ok
+COPY (SELECT TIMESTAMP '2020-01-02 03:04:05' AS t, DATE '2020-01-02' AS d)
+TO '{TEMP_DIR}/iso_date.json' (FORMAT JSON, DATEFORMAT 'iso', TIMESTAMPFORMAT '%d.%m.%Y %H');
+
+query I
+SELECT trim(content, chr(10)) FROM read_text('{TEMP_DIR}/iso_date.json');
+----
+{"t":"02.01.2020 03","d":"2020-01-02"}
+
+statement ok
+COPY (SELECT TIMESTAMP '2020-01-02 03:04:05' AS t, DATE '2020-01-02' AS d)
+TO '{TEMP_DIR}/iso_timestamp.json' (FORMAT JSON, TIMESTAMPFORMAT 'iso');
+
+query I
+SELECT trim(content, chr(10)) FROM read_text('{TEMP_DIR}/iso_timestamp.json');
+----
+{"t":"2020-01-02T03:04:05.000000Z","d":"2020-01-02"}
+
+# Every timestamp type
+statement ok
+COPY (
+	SELECT
+		TIMESTAMP_S '2020-01-02 03:04:05' AS s,
+		TIMESTAMP_MS '2020-01-02 03:04:05.123' AS ms,
+		TIMESTAMP_NS '2020-01-02 03:04:05.123456789' AS ns
+)
+TO '{TEMP_DIR}/iso_types.json' (FORMAT JSON, TIMESTAMPFORMAT 'iso');
+
+query I
+SELECT trim(content, chr(10)) FROM read_text('{TEMP_DIR}/iso_types.json');
+----
+{"s":"2020-01-02T03:04:05.000000Z","ms":"2020-01-02T03:04:05.123000Z","ns":"2020-01-02T03:04:05.123456Z"}
+
+# Special values and NULL
+statement ok
+COPY (
+	SELECT
+		unnest([TIMESTAMP '2020-01-02 03:04:05.5', 'infinity', '-infinity', NULL]) AS t,
+		unnest([DATE '2020-01-02', 'infinity', '-infinity', NULL]) AS d
+)
+TO '{TEMP_DIR}/iso_special.json' (FORMAT JSON, TIMESTAMPFORMAT 'iso', DATEFORMAT 'iso');
+
+query I
+SELECT unnest(string_split(trim(content, chr(10)), chr(10))) FROM read_text('{TEMP_DIR}/iso_special.json');
+----
+{"t":"2020-01-02T03:04:05.500000Z","d":"2020-01-02"}
+{"t":"infinity","d":"infinity"}
+{"t":"-infinity","d":"-infinity"}
+{"t":null,"d":null}
+
+# Values inside lists, structs and maps, also as the key of a map
+statement ok
+COPY (
+	SELECT
+		[DATE '2020-01-02', NULL] AS l,
+		{'t': TIMESTAMP '2020-01-02 03:04:05'} AS s,
+		MAP {DATE '2020-01-02': TIMESTAMP '2020-01-02 03:04:05'} AS m
+)
+TO '{TEMP_DIR}/iso_nested.json' (FORMAT JSON, TIMESTAMPFORMAT 'iso', DATEFORMAT 'iso');
+
+query I
+SELECT trim(content, chr(10)) FROM read_text('{TEMP_DIR}/iso_nested.json');
+----
+{"l":["2020-01-02",null],"s":{"t":"2020-01-02T03:04:05.000000Z"},"m":{"2020-01-02":"2020-01-02T03:04:05.000000Z"}}
+
+# The file reads back with the same formats
+query III
+SELECT l, s, m
+FROM read_json(
+	'{TEMP_DIR}/iso_nested.json',
+	timestampformat = 'iso',
+	dateformat = 'iso',
+	columns = {l: 'DATE[]', s: 'STRUCT(t TIMESTAMP)', m: 'MAP(DATE, TIMESTAMP)'}
+);
+----
+[2020-01-02, NULL]	{'t': '2020-01-02 03:04:05'}	{2020-01-02='2020-01-02 03:04:05'}
+
+# The values of partition columns in the names of the directories
+statement ok
+COPY (SELECT TIMESTAMP '2020-01-02 03:04:05' AS t, DATE '2020-01-02' AS d, 1 AS x)
+TO '{TEMP_DIR}/iso_partitions' (FORMAT JSON, PARTITION_BY (t, d), TIMESTAMPFORMAT 'iso', DATEFORMAT 'iso');
+
+query III
+SELECT x, t, d
+FROM read_json('{TEMP_DIR}/iso_partitions/**/*.json', hive_partitioning = true, hive_types_autocast = false);
+----
+1	2020-01-02T03:04:05.000000Z	2020-01-02
+
+# And in the files, when they are written there as well
+statement ok
+COPY (SELECT TIMESTAMP '2020-01-02 03:04:05' AS t, DATE '2020-01-02' AS d, 1 AS x)
+TO '{TEMP_DIR}/iso_written_partitions' (
+	FORMAT JSON, PARTITION_BY (t, d), TIMESTAMPFORMAT 'iso', DATEFORMAT 'iso', WRITE_PARTITION_COLUMNS
+);
+
+query III
+SELECT x, t, d
+FROM read_json(
+	'{TEMP_DIR}/iso_written_partitions/**/*.json',
+	hive_partitioning = false,
+	columns = {t: 'VARCHAR', d: 'VARCHAR', x: 'INTEGER'}
+);
+----
+1	2020-01-02T03:04:05.000000Z	2020-01-02
+
+# An array of objects
+statement ok
+COPY (SELECT DATE '2020-01-02' AS d) TO '{TEMP_DIR}/iso_array.json' (FORMAT JSON, ARRAY, DATEFORMAT 'iso');
+
+query I
+SELECT d FROM read_json('{TEMP_DIR}/iso_array.json', columns = {d: 'VARCHAR'});
+----
+2020-01-02
+
+# The properties of a GeoJSON file
+statement ok
+COPY (SELECT 'POINT (1 2)'::GEOMETRY AS geom, TIMESTAMP '2020-01-02 03:04:05' AS t, DATE '2020-01-02' AS d)
+TO '{TEMP_DIR}/iso.geojson' (FORMAT GEOJSON, TIMESTAMPFORMAT 'iso', DATEFORMAT 'iso');
+
+query I
+SELECT regexp_extract(content, '"properties":(.*})}', 1) FROM read_text('{TEMP_DIR}/iso.geojson');
+----
+{"t":"2020-01-02T03:04:05.000000Z","d":"2020-01-02"}
+
+# A timestamp with time zone in nanoseconds as a partition column, in the name of the directory and in the file
+statement ok
+COPY (
+	SELECT unnest([TIMESTAMPTZ_NS '1969-12-31 23:59:59.999999999+00', 'infinity', '-infinity', NULL]) AS x, 1 AS id
+)
+TO '{TEMP_DIR}/iso_nanosecond_partitions' (
+	FORMAT JSON, PARTITION_BY (x), WRITE_PARTITION_COLUMNS, TIMESTAMPFORMAT 'iso'
+);
+
+query III
+SELECT url_decode(regexp_extract(filename, 'x=([^/\\]+)', 1)) AS directory, x, count(*)
+FROM read_json(
+	'{TEMP_DIR}/iso_nanosecond_partitions/**/*.json',
+	hive_partitioning = false,
+	filename = true,
+	columns = {x: 'VARCHAR', id: 'INTEGER'}
+)
+GROUP BY ALL
+ORDER BY ALL;
+----
+-infinity	-infinity	1
+1969-12-31T23:59:59.999999Z	1969-12-31T23:59:59.999999Z	1
+__HIVE_DEFAULT_PARTITION__	NULL	1
+infinity	infinity	1
+
+require icu
+
+# A timestamp with time zone is written in UTC, as the format ends in Z
+statement ok
+SET TimeZone = 'America/Los_Angeles';
+
+statement ok
+COPY (
+	SELECT
+		unnest([TIMESTAMPTZ '2020-01-02 03:04:05+00', 'infinity', '-infinity', NULL]) AS z,
+		[TIMESTAMPTZ_NS '2020-06-02 03:04:05.123456789+00'] AS l
+)
+TO '{TEMP_DIR}/iso_time_zone.json' (FORMAT JSON, TIMESTAMPFORMAT 'iso');
+
+query I
+SELECT unnest(string_split(trim(content, chr(10)), chr(10))) FROM read_text('{TEMP_DIR}/iso_time_zone.json');
+----
+{"z":"2020-01-02T03:04:05.000000Z","l":["2020-06-02T03:04:05.123456Z"]}
+{"z":"infinity","l":["2020-06-02T03:04:05.123456Z"]}
+{"z":"-infinity","l":["2020-06-02T03:04:05.123456Z"]}
+{"z":null,"l":["2020-06-02T03:04:05.123456Z"]}
+
+# Also as a partition column
+statement ok
+COPY (SELECT unnest([TIMESTAMPTZ '2020-01-02 03:04:05+00', 'infinity', NULL]) AS z, 1 AS x)
+TO '{TEMP_DIR}/iso_time_zone_partitions' (FORMAT JSON, PARTITION_BY (z), TIMESTAMPFORMAT 'iso');
+
+query II
+SELECT z, count(*)
+FROM read_json(
+	'{TEMP_DIR}/iso_time_zone_partitions/**/*.json', hive_partitioning = true, hive_types_autocast = false
+)
+GROUP BY ALL
+ORDER BY ALL;
+----
+2020-01-02T03:04:05.000000Z	1
+infinity	1
+NULL	1
+
+# A format of the user is applied in the time zone of the session, as before
+statement ok
+COPY (SELECT TIMESTAMPTZ '2020-01-02 03:04:05+00' AS z)
+TO '{TEMP_DIR}/format_time_zone.json' (FORMAT JSON, TIMESTAMPFORMAT '%Y-%m-%dT%H:%M:%S.%fZ');
+
+query I
+SELECT trim(content, chr(10)) FROM read_text('{TEMP_DIR}/format_time_zone.json');
+----
+{"z":"2020-01-01T19:04:05.000000Z"}

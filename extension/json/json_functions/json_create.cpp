@@ -442,6 +442,18 @@ static bool BindJSONCopyFormat(ClientContext &context, Expression &argument, con
 	return true;
 }
 
+bool JSONFunctions::IsISOFormat(const string &format_string) {
+	return StringUtil::CIEquals(format_string, "iso");
+}
+
+string JSONFunctions::CopyDateFormat(const string &format_string) {
+	return IsISOFormat(format_string) ? "%Y-%m-%d" : format_string;
+}
+
+string JSONFunctions::CopyTimestampFormat(const string &format_string) {
+	return IsISOFormat(format_string) ? "%Y-%m-%dT%H:%M:%S.%fZ" : format_string;
+}
+
 static void ParseJSONCopyFormatString(const string &format_string, const string &name, StrfTimeFormat &format) {
 	auto error = StrTimeFormat::ParseFormatSpecifier(format_string, format);
 	if (!error.empty()) {
@@ -450,9 +462,16 @@ static void ParseJSONCopyFormatString(const string &format_string, const string 
 }
 
 static unique_ptr<Expression> BindJSONCopyTimestampTZFormatter(ClientContext &context, const string &format_string,
-                                                               const LogicalType &type) {
+                                                               const LogicalType &type, const bool in_utc) {
+	unique_ptr<Expression> value = make_uniq<BoundReferenceExpression>(type, 0);
+	if (in_utc) {
+		// strftime formats a TIMESTAMPTZ in the session time zone, and the same value as a TIMESTAMP in UTC
+		const auto utc_type =
+		    type.id() == LogicalTypeId::TIMESTAMP_TZ_NS ? LogicalType::TIMESTAMP_NS : LogicalType::TIMESTAMP;
+		value = BoundCastExpression::Create(std::move(value), utc_type, BoundCastInfo(DefaultCasts::ReinterpretCast));
+	}
 	vector<unique_ptr<Expression>> children;
-	children.push_back(make_uniq<BoundReferenceExpression>(type, 0));
+	children.push_back(std::move(value));
 	children.push_back(make_uniq<BoundConstantExpression>(Value(format_string)));
 
 	FunctionBinder function_binder(context);
@@ -465,19 +484,22 @@ CreateJSONCopyToJSONFunctionData(ClientContext &context, StructNames const_struc
 	StrfTimeFormat date_format;
 	StrfTimeFormat timestamp_format;
 	if (has_date_format) {
-		ParseJSONCopyFormatString(date_format_string, "date", date_format);
+		ParseJSONCopyFormatString(JSONFunctions::CopyDateFormat(date_format_string), "date", date_format);
 	}
+	// The iso format ends in Z, which is only right for a value in UTC
+	const bool iso_timestamps = has_timestamp_format && JSONFunctions::IsISOFormat(timestamp_format_string);
+	const auto timestamp_specifier = JSONFunctions::CopyTimestampFormat(timestamp_format_string);
 	if (has_timestamp_format) {
-		ParseJSONCopyFormatString(timestamp_format_string, "timestamp", timestamp_format);
+		ParseJSONCopyFormatString(timestamp_specifier, "timestamp", timestamp_format);
 	}
 
 	unique_ptr<Expression> timestamptz_format_expression;
 	unique_ptr<Expression> timestamptz_ns_format_expression;
 	if (has_timestamp_format) {
 		timestamptz_format_expression =
-		    BindJSONCopyTimestampTZFormatter(context, timestamp_format_string, LogicalType::TIMESTAMP_TZ);
-		timestamptz_ns_format_expression =
-		    BindJSONCopyTimestampTZFormatter(context, timestamp_format_string, LogicalType::TIMESTAMP_TZ_NS);
+		    BindJSONCopyTimestampTZFormatter(context, timestamp_specifier, LogicalType::TIMESTAMP_TZ, iso_timestamps);
+		timestamptz_ns_format_expression = BindJSONCopyTimestampTZFormatter(
+		    context, timestamp_specifier, LogicalType::TIMESTAMP_TZ_NS, iso_timestamps);
 	}
 
 	return make_uniq<JSONCopyToJSONFunctionData>(

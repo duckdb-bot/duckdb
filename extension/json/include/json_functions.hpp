@@ -92,6 +92,12 @@ public:
 	static unique_ptr<Expression> CreateJSONCopyToJSONExpression(ClientContext &context, unique_ptr<Expression> payload,
 	                                                             unique_ptr<Expression> date_format,
 	                                                             unique_ptr<Expression> timestamp_format);
+	//! Whether a date or timestamp format of COPY is the name of the ISO 8601 format
+	static bool IsISOFormat(const string &format_string);
+	//! The date format that COPY writes with, where the name iso stands for the ISO 8601 format
+	static string CopyDateFormat(const string &format_string);
+	//! The timestamp format that COPY writes with, where the name iso stands for the ISO 8601 format in UTC
+	static string CopyTimestampFormat(const string &format_string);
 	//! Validation callback for the json_geometry_format setting, so an invalid value is rejected by SET rather
 	//! than by every subsequent conversion
 	static void ValidateGeometryFormat(ClientContext &context, SetScope scope, Value &parameter);

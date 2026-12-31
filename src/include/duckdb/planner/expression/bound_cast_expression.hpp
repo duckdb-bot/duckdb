@@ -33,6 +33,10 @@ struct BoundCastExpression {
 	static LogicalType SourceType(const BoundFunctionExpression &cast_expr);
 	//! Whether or not this is a try_cast (cast failures become NULL instead of throwing an error)
 	static bool IsTryCast(const BoundFunctionExpression &cast_expr);
+	//! Whether the binder added the cast to give a column the type that an INSERT or a set operation expects
+	static bool IsExpectedTypeCast(const BoundFunctionExpression &cast_expr);
+	//! Marks the expression as such a cast when it is a cast
+	static void SetExpectedTypeCast(Expression &expr);
 	//! Whether the expression contains the bind data owned by the built-in cast implementation
 	static bool HasValidBindData(const BoundFunctionExpression &cast_expr);
 	static const BoundCastInfo &GetBoundCast(const BoundFunctionExpression &cast_expr);

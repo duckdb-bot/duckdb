@@ -1,0 +1,85 @@
+# name: test/sql/export/export_partitioned.test
+# description: An export with PARTITION_BY writes the partition columns into its files and can be imported
+# group: [export]
+
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+CREATE TABLE source.numbers AS SELECT range AS i, range % 2 AS p, 'v' || range AS s FROM range(4);
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_partitioned' (FORMAT csv, PARTITION_BY (p));
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/export_partitioned/numbers.csv/p=*/*.csv');
+----
+2
+
+# the files hold every column of the table, in its order
+query III
+SELECT * FROM read_csv('{TEST_DIR}/export_partitioned/numbers.csv/p=1/*.csv', hive_partitioning = false) ORDER BY ALL;
+----
+1	1	v1
+3	1	v3
+
+statement ok
+ATTACH ':memory:' AS target;
+
+statement ok
+USE target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_partitioned';
+
+query III
+SELECT * FROM target.numbers ORDER BY ALL;
+----
+0	0	v0
+1	1	v1
+2	0	v2
+3	1	v3
+
+# a table whose only column is the partition column is exported too, and the option can be given
+statement ok
+CREATE TABLE source.parts AS SELECT range AS p FROM range(3);
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_partitioned_with_columns' (FORMAT csv, PARTITION_BY (p), WRITE_PARTITION_COLUMNS);
+
+statement ok
+ATTACH ':memory:' AS second_target;
+
+statement ok
+USE second_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_partitioned_with_columns';
+
+query II
+SELECT count(*), sum(p) FROM second_target.numbers;
+----
+4	2
+
+query I
+SELECT * FROM second_target.parts ORDER BY ALL;
+----
+0
+1
+2
+
+# the option cannot leave the columns out
+statement error
+EXPORT DATABASE source TO '{TEST_DIR}/export_partitioned_without_columns' (FORMAT csv, PARTITION_BY (p), WRITE_PARTITION_COLUMNS false);
+----
+<REGEX>:Binder Error.*EXPORT DATABASE with PARTITION_BY writes the partition columns into its files.*
+
+# a value that is no boolean is refused as it is for COPY
+statement error
+EXPORT DATABASE source TO '{TEST_DIR}/export_partitioned_null_option' (FORMAT csv, PARTITION_BY (p), WRITE_PARTITION_COLUMNS NULL);
+----
+<REGEX>:Binder Error.*NULL is not supported as a valid option for COPY option.*
+
+# without PARTITION_BY the option is passed on as before
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/export_not_partitioned' (FORMAT csv, WRITE_PARTITION_COLUMNS false);

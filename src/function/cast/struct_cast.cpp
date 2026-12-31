@@ -176,7 +176,7 @@ static bool StructToVarcharCast(Vector &source, Vector &result, idx_t count, Cas
 	auto &cast_data = parameters.cast_data->Cast<StructBoundCastData>();
 	Vector varchar_struct(cast_data.target, count);
 	FlatVector::SetSize(varchar_struct, count);
-	StructBoundCastData::StructToStructCast(source, varchar_struct, count, parameters);
+	const bool all_converted = StructBoundCastData::StructToStructCast(source, varchar_struct, count, parameters);
 	auto &base_children = StructVector::GetEntries(source);
 
 	// now construct the actual varchar vector
@@ -258,7 +258,7 @@ static bool StructToVarcharCast(Vector &source, Vector &result, idx_t count, Cas
 		dataptr[offset++] = '}';
 		result_str.Finalize();
 	}
-	return true;
+	return all_converted;
 }
 
 static BoundCastInfo BindStructToMapCast(BindCastInput &input, const LogicalType &source, const LogicalType &target,

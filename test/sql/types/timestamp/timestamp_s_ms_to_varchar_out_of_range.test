@@ -1,0 +1,156 @@
+# name: test/sql/types/timestamp/timestamp_s_ms_to_varchar_out_of_range.test
+# description: Cast TIMESTAMP_S and TIMESTAMP_MS values outside of the TIMESTAMP range to VARCHAR
+# group: [timestamp]
+
+require exact_vector_size 2048
+
+# written by DuckDB v1.5.6, row 2 is just past the end of the TIMESTAMP range and row 3 just before its start
+unzip data/storage/timestamp_s_ms_out_of_range_v1_5_6.db.gz {TEST_DIR}/timestamp_s_ms_out_of_range_v1_5_6.db
+
+statement ok
+ATTACH '{TEST_DIR}/timestamp_s_ms_out_of_range_v1_5_6.db' AS old (READ_ONLY);
+
+foreach col s ms
+
+query II
+SELECT k, TRY_CAST({col} AS VARCHAR) FROM old.t ORDER BY k;
+----
+1	2020-01-01 10:00:01
+2	NULL
+3	NULL
+4	infinity
+5	-infinity
+6	NULL
+
+query II
+SELECT k, {col}::VARCHAR FROM old.t WHERE k IN (1, 4, 5, 6) ORDER BY k;
+----
+1	2020-01-01 10:00:01
+4	infinity
+5	-infinity
+6	NULL
+
+foreach row 2 3
+
+statement error
+SELECT {col}::VARCHAR FROM old.t WHERE k = {row};
+----
+Conversion Error: Could not convert Timestamp to VARCHAR.
+
+statement error
+SELECT concat({col}) FROM old.t WHERE k = {row};
+----
+Conversion Error: Could not convert Timestamp to VARCHAR.
+
+query I
+SELECT TRY({col}::VARCHAR) FROM old.t WHERE k = {row};
+----
+NULL
+
+endloop
+
+statement ok
+CREATE OR REPLACE TEMP VIEW nested AS
+SELECT [{col}, NULL] AS list, array_value({col}) AS arr, {'a': {col}} AS struct, row({col}, 1) AS tup,
+       MAP {1: {col}} AS map_value, MAP {{col}: 1} AS map_key, union_value(u := {col}) AS un, [{'a': [{col}]}] AS deep
+FROM old.t WHERE k IN (2, 3);
+
+# a map key cannot be NULL, and a union becomes NULL when its member fails to cast
+query IIIIIIII
+SELECT TRY_CAST(COLUMNS(*) AS VARCHAR) FROM nested;
+----
+[NULL, NULL]	[NULL]	{'a': NULL}	(NULL, 1)	{1=NULL}	NULL	NULL	[{'a': [NULL]}]
+[NULL, NULL]	[NULL]	{'a': NULL}	(NULL, 1)	{1=NULL}	NULL	NULL	[{'a': [NULL]}]
+
+query II
+SELECT TRY_CAST(map_key AS MAP(VARCHAR, INTEGER)), TRY_CAST(un AS UNION(u VARCHAR)) FROM nested;
+----
+NULL	NULL
+NULL	NULL
+
+foreach kind list arr struct tup map_value map_key un deep
+
+statement error
+SELECT {kind}::VARCHAR FROM nested;
+----
+Conversion Error: Could not convert Timestamp to VARCHAR.
+
+# the name of the directory is the text of a value
+statement error
+COPY (SELECT {kind}, 1 AS i FROM nested) TO '{TEST_DIR}/timestamp_s_ms_part' (FORMAT csv, PARTITION_BY ({kind}));
+----
+Failed to cast value: Could not convert Timestamp to VARCHAR.
+
+endloop
+
+# a VARIANT holds the value as it is
+query II
+SELECT k, TRY_CAST({col}::VARIANT AS VARCHAR) FROM old.t ORDER BY k;
+----
+1	2020-01-01 10:00:01
+2	NULL
+3	NULL
+4	infinity
+5	-infinity
+6	NULL
+
+statement ok
+CREATE OR REPLACE TEMP VIEW variants AS
+SELECT v, [v] AS list, array_value(v) AS arr, {'a': v} AS struct, row(v, 1) AS tup, MAP {1: v} AS map_value,
+       union_value(u := v) AS un, [{'a': [v]}] AS deep
+FROM (SELECT {col}::VARIANT AS v FROM old.t WHERE k IN (2, 3));
+
+query IIIIIIII
+SELECT TRY_CAST(COLUMNS(*) AS VARCHAR) FROM variants;
+----
+NULL	[NULL]	[NULL]	{'a': NULL}	(NULL, 1)	{1=NULL}	NULL	[{'a': [NULL]}]
+NULL	[NULL]	[NULL]	{'a': NULL}	(NULL, 1)	{1=NULL}	NULL	[{'a': [NULL]}]
+
+foreach kind v list arr struct tup map_value un deep
+
+statement error
+SELECT {kind}::VARCHAR FROM variants;
+----
+<REGEX>:Conversion Error: Can't convert VARIANT\(TIMESTAMP_.*\) value to 'VARCHAR'.*
+
+endloop
+
+# the cast stays in a comparison, where it gives NULL
+query I
+SELECT k FROM old.t WHERE TRY_CAST({col} AS VARCHAR) <> '2020-01-01 10:00:01' ORDER BY k;
+----
+4
+5
+
+query I
+SELECT k FROM old.t WHERE TRY_CAST({col} AS VARCHAR) IS NOT DISTINCT FROM '2020-01-01 10:00:01' ORDER BY k;
+----
+1
+
+statement error
+COPY (SELECT {col} FROM old.t) TO '{TEST_DIR}/timestamp_s_ms_out_of_range.csv';
+----
+Conversion Error: Could not convert Timestamp to VARCHAR.
+
+endloop
+
+# the error of a cast to a lower precision holds a value that does not convert to TIMESTAMP
+query II
+SELECT k, TRY_CAST(ms AS TIMESTAMP_S) FROM old.t ORDER BY k;
+----
+1	2020-01-01 10:00:01
+2	NULL
+3	NULL
+4	infinity
+5	-infinity
+6	NULL
+
+statement error
+SELECT ms::TIMESTAMP_S FROM old.t WHERE k = 2;
+----
+<REGEX>:Conversion Error.*9223372036854776 can't be cast.*
+
+query I
+SELECT count(*) FROM old.t;
+----
+6

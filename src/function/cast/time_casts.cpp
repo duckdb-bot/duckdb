@@ -15,7 +15,7 @@ string TimestampCastErrorMessage(SRC input) {
 	if (std::is_same<DST, dtime_ns_t>() && !input.IsFinite()) {
 		return "Can't get TIME_NS of infinite TIMESTAMP";
 	}
-	if (std::is_same<DST, date_t>()) {
+	if (std::is_same<DST, date_t>() || std::is_same<DST, string_t>()) {
 		return StringUtil::Format("Could not convert Timestamp to %s.", TypeIdToString(GetTypeId<DST>()));
 	}
 	return "Could not convert Timestamp to higher precision.";
@@ -29,6 +29,20 @@ struct TryCastTimestampErrorMessage {
 		}
 		HandleCastError::AssignError(TimestampCastErrorMessage<SRC, DST>(input), parameters);
 		return false;
+	}
+};
+
+//! Prints the value as a TIMESTAMP, which fails for values outside of its range
+struct TryCastTimestampToVarchar {
+	template <class SRC, class DST>
+	static bool Operation(SRC input, DST &result, Vector &result_vector, CastParameters &parameters) {
+		timestamp_t timestamp;
+		if (!TryCast::Operation(input, timestamp, parameters.strict)) {
+			HandleCastError::AssignError(TimestampCastErrorMessage<SRC, DST>(input), parameters);
+			return false;
+		}
+		result = StringCast::Operation(timestamp, StringVector::GetStringHeap(result_vector));
+		return true;
 	}
 };
 
@@ -237,7 +251,8 @@ BoundCastInfo DefaultCasts::TimestampMsCastSwitch(BindCastInput &input, const Lo
 	switch (target.id()) {
 	case LogicalTypeId::VARCHAR:
 		// timestamp (ms) to varchar
-		return BoundCastInfo(&VectorCastHelpers::StringCast<timestamp_ms_t, duckdb::CastFromTimestampMS>);
+		return BoundCastInfo(
+		    &VectorCastHelpers::TryCastStringLoop<timestamp_ms_t, string_t, TryCastTimestampToVarchar>);
 	case LogicalTypeId::DATE:
 		// timestamp (ms) to date
 		return BoundCastInfo(
@@ -270,7 +285,8 @@ BoundCastInfo DefaultCasts::TimestampSecCastSwitch(BindCastInput &input, const L
 	switch (target.id()) {
 	case LogicalTypeId::VARCHAR:
 		// timestamp (s) to varchar
-		return BoundCastInfo(&VectorCastHelpers::StringCast<timestamp_sec_t, duckdb::CastFromTimestampSec>);
+		return BoundCastInfo(
+		    &VectorCastHelpers::TryCastStringLoop<timestamp_sec_t, string_t, TryCastTimestampToVarchar>);
 	case LogicalTypeId::DATE:
 		// timestamp (s) to date
 		return BoundCastInfo(

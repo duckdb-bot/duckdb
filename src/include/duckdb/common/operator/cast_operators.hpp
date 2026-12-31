@@ -863,20 +863,6 @@ struct CastFromTimestampNS {
 	}
 };
 
-struct CastFromTimestampMS {
-	template <class SRC>
-	static inline string_t Operation(SRC input, StringHeap &heap) {
-		throw duckdb::NotImplementedException("Cast to string could not be performed!");
-	}
-};
-
-struct CastFromTimestampSec {
-	template <class SRC>
-	static inline string_t Operation(SRC input, StringHeap &heap) {
-		throw duckdb::NotImplementedException("Cast to string could not be performed!");
-	}
-};
-
 template <>
 duckdb::timestamp_sec_t Cast::Operation(duckdb::timestamp_t input);
 template <>
@@ -920,10 +906,6 @@ duckdb::timestamp_ns_t Cast::Operation(duckdb::timestamp_sec_t input);
 
 template <>
 duckdb::string_t CastFromTimestampNS::Operation(duckdb::timestamp_ns_t input, StringHeap &heap);
-template <>
-duckdb::string_t CastFromTimestampMS::Operation(duckdb::timestamp_ms_t input, StringHeap &heap);
-template <>
-duckdb::string_t CastFromTimestampSec::Operation(duckdb::timestamp_sec_t input, StringHeap &heap);
 
 //===--------------------------------------------------------------------===//
 // Blobs

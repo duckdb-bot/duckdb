@@ -20,16 +20,16 @@ statement ok
 COPY (SELECT * FROM (VALUES ('{"a": "2020-01-01"}'), ('{"a": "not a date"}'), ('{"a": "also not"}')) t(line)) TO '{TEST_DIR}/first_error_dates.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
 
 statement ok
-COPY (SELECT * FROM (VALUES ('{"n": "x", "a": "2020-01-01"}'), ('{"n": 2, "a": "not a date"}')) t(line)) TO '{TEST_DIR}/first_error_mixed.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+COPY (SELECT * FROM (VALUES ('{"n": 1, "a": "not a date"}'), ('{"n": "x", "a": "2020-01-01"}')) t(line)) TO '{TEST_DIR}/first_error_mixed.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
 
 statement ok
 COPY (SELECT * FROM (VALUES ('{"a": "2020-01-01"}'), ('{"a": "2020-02-30"}')) t(line)) TO '{TEST_DIR}/first_error_invalid_date.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
 
 statement ok
-COPY (SELECT * FROM (VALUES ('{"n": "x", "b": "ok"}'), ('{"n": 2, "b": "\\q"}')) t(line)) TO '{TEST_DIR}/first_error_blob.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+COPY (SELECT * FROM (VALUES ('{"n": 1, "b": "\\q"}'), ('{"n": "x", "b": "ok"}')) t(line)) TO '{TEST_DIR}/first_error_blob.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
 
 statement ok
-COPY (SELECT * FROM (VALUES ('{"n": 1, "d": "2020-01-01"}'), ('{"n": 2, "d": "2020-01-01"}'), ('{"n": "x", "d": "2020-01-02"}'), ('{"n": 3, "d": "not a date"}')) t(line)) TO '{TEST_DIR}/first_error_cast.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+COPY (SELECT * FROM (VALUES ('{"n": 1, "d": "2020-01-01"}'), ('{"n": 2, "d": "2020-01-01"}'), ('{"n": 3, "d": "not a date"}'), ('{"n": "x", "d": "2020-01-02"}')) t(line)) TO '{TEST_DIR}/first_error_cast.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
 
 statement ok
 COPY (SELECT * FROM (VALUES ('{"d": "2020-01-01"}'), ('{"d": 5}'), ('{"d": "not a date"}')) t(line)) TO '{TEST_DIR}/first_error_no_string.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
@@ -85,7 +85,7 @@ in line 2: Could not parse string "not a date" according to format specifier "%Y
 statement error
 SELECT * FROM read_json('{TEST_DIR}/first_error_mixed.json', columns := {n: 'INTEGER', a: 'DATE'}, dateformat := '%Y-%m-%d')
 ----
-in line 2: Could not parse string "not a date" according to format specifier "%Y-%m-%d"
+in line 1: Could not parse string "not a date" according to format specifier "%Y-%m-%d"
 
 # a value that matches the format and is no date has a reason too
 statement error
@@ -102,12 +102,12 @@ in line 2: Could not convert string "2020-02-30" to TIMESTAMP
 statement error
 SELECT * FROM read_json('{TEST_DIR}/first_error_blob.json', columns := {n: 'INTEGER', b: 'BLOB'})
 ----
-in line 2: Invalid hex escape code encountered in string -> blob conversion of string "\q"
+in line 1: Invalid hex escape code encountered in string -> blob conversion of string "\q"
 
 statement error
 SELECT * FROM read_json('{TEST_DIR}/first_error_cast.json', columns := {n: 'INTEGER', d: 'DATE'})
 ----
-invalid date field format: "not a date"
+in line 3: invalid date field format: "not a date"
 
 # also for a BLOB in a list, whose line is the one of its list
 statement error

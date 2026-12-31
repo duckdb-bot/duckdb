@@ -57,6 +57,25 @@ public:
 	static JSONTransformOptions Deserialize(Deserializer &deserializer);
 };
 
+//! Keeps the error of the first object that fails, when several transforms write their errors to the same options
+struct JSONFirstTransformError {
+public:
+	//! Starts with the error in the options, if there is one
+	explicit JSONFirstTransformError(JSONTransformOptions &options, bool has_error = false);
+
+public:
+	//! Adds the error message of the options for the object at the index
+	void Add(idx_t index);
+	//! Writes the first error to the options, returns whether there was none
+	bool Finish();
+
+private:
+	JSONTransformOptions &options;
+	bool has_error = false;
+	string error_message;
+	idx_t object_index = DConstants::INVALID_INDEX;
+};
+
 struct TryParseDate {
 	template <class T>
 	static inline bool Operation(const StrpTimeFormat &format, const string_t &input, T &result,

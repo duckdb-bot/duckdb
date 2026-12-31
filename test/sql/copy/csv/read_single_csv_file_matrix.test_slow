@@ -88,12 +88,19 @@ SELECT count(*) FROM read_csv('data/csv/glob/*/*.csv', union_by_name=true)
 ----
 12
 
-query III
-SELECT d, column0, i FROM read_csv('data/csv/glob/*/*.csv', union_by_name=true) ORDER BY ALL LIMIT 3
+query II
+SELECT d, i FROM read_csv('data/csv/glob/*/*.csv', union_by_name=true) ORDER BY ALL LIMIT 3
 ----
-2019-06-05	NULL	NULL
-2019-06-15	NULL	NULL
-2019-06-25	NULL	NULL
+2019-06-05	NULL
+2019-06-15	NULL
+2019-06-25	NULL
+
+# the empty file of the glob adds no column
+query I
+SELECT column_name FROM (DESCRIBE FROM read_csv('data/csv/glob/*/*.csv', union_by_name=true)) ORDER BY ALL
+----
+d
+i
 
 # the dialect of every file is sniffed, and reconciled with the schema of the scan
 query I

@@ -1,0 +1,136 @@
+# name: test/sql/copy/csv/test_union_by_name_empty_file.test
+# description: An empty CSV file adds no column to a read with union_by_name
+# group: [csv]
+
+statement ok
+COPY (SELECT E'x,y\n1,a\n2,b\n'::BLOB) TO '{TEST_DIR}/union_empty_full.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'y,z\nc,3\n'::BLOB) TO '{TEST_DIR}/union_empty_other.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT ''::BLOB) TO '{TEST_DIR}/union_empty_first.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT ''::BLOB) TO '{TEST_DIR}/union_empty_second.csv' (FORMAT BLOB);
+
+# the empty file behind and in front of a file with rows
+query IIIIII
+DESCRIBE FROM read_csv(['{TEST_DIR}/union_empty_full.csv', '{TEST_DIR}/union_empty_first.csv'], union_by_name = true);
+----
+x	BIGINT	YES	NULL	NULL	NULL
+y	VARCHAR	YES	NULL	NULL	NULL
+
+query II
+FROM read_csv(['{TEST_DIR}/union_empty_first.csv', '{TEST_DIR}/union_empty_full.csv'], union_by_name = true)
+ORDER BY x;
+----
+1	a
+2	b
+
+# between two files with other columns
+query III
+FROM read_csv(
+	['{TEST_DIR}/union_empty_full.csv', '{TEST_DIR}/union_empty_first.csv', '{TEST_DIR}/union_empty_other.csv'],
+	union_by_name = true)
+ORDER BY ALL;
+----
+1	a	NULL
+2	b	NULL
+NULL	c	3
+
+# the result goes into a table of the columns of the file with rows
+statement ok
+CREATE TABLE union_empty_target (x BIGINT, y VARCHAR);
+
+statement ok
+INSERT INTO union_empty_target
+FROM read_csv(['{TEST_DIR}/union_empty_full.csv', '{TEST_DIR}/union_empty_first.csv'], union_by_name = true);
+
+query II
+FROM union_empty_target ORDER BY x;
+----
+1	a
+2	b
+
+# with the name of the file
+query III
+SELECT x, y, parse_filename(filename)
+FROM read_csv(['{TEST_DIR}/union_empty_full.csv', '{TEST_DIR}/union_empty_first.csv'],
+	union_by_name = true, filename = true)
+ORDER BY x;
+----
+1	a	union_empty_full.csv
+2	b	union_empty_full.csv
+
+query I
+SELECT column_name
+FROM (DESCRIBE FROM read_csv(['{TEST_DIR}/union_empty_full.csv', '{TEST_DIR}/union_empty_first.csv'],
+	union_by_name = true, filename = true));
+----
+x
+y
+filename
+
+# a compressed file without content is empty too
+statement ok
+COPY (SELECT 1 AS x WHERE false) TO '{TEST_DIR}/union_empty_compressed.csv.gz' (HEADER false);
+
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE FROM read_csv(['{TEST_DIR}/union_empty_full.csv', '{TEST_DIR}/union_empty_compressed.csv.gz'],
+	union_by_name = true));
+----
+x	BIGINT
+y	VARCHAR
+
+# a file with a header and no rows is not empty, its columns stay
+statement ok
+COPY (SELECT E'z,w\n'::BLOB) TO '{TEST_DIR}/union_empty_header_only.csv' (FORMAT BLOB);
+
+query IIII
+FROM read_csv(['{TEST_DIR}/union_empty_full.csv', '{TEST_DIR}/union_empty_header_only.csv'], union_by_name = true)
+ORDER BY ALL;
+----
+1	a	NULL	NULL
+2	b	NULL	NULL
+
+# a column that a file with rows calls column0 stays, with its place, its spelling and its type
+statement ok
+COPY (SELECT E'COLUMN0,s\n9,A\n'::BLOB) TO '{TEST_DIR}/union_empty_upper.csv' (FORMAT BLOB);
+
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE FROM read_csv(
+	['{TEST_DIR}/union_empty_first.csv', '{TEST_DIR}/union_empty_full.csv', '{TEST_DIR}/union_empty_upper.csv'],
+	union_by_name = true));
+----
+x	BIGINT
+y	VARCHAR
+COLUMN0	BIGINT
+s	VARCHAR
+
+statement ok
+COPY (SELECT E'column0\n7\n'::BLOB) TO '{TEST_DIR}/union_empty_column0.csv' (FORMAT BLOB);
+
+query III
+FROM read_csv(
+	['{TEST_DIR}/union_empty_full.csv', '{TEST_DIR}/union_empty_column0.csv', '{TEST_DIR}/union_empty_first.csv'],
+	union_by_name = true)
+ORDER BY ALL;
+----
+1	a	NULL
+2	b	NULL
+NULL	NULL	7
+
+# only empty files still have the one column that the reader makes up
+query IIIIII
+DESCRIBE FROM read_csv(['{TEST_DIR}/union_empty_first.csv', '{TEST_DIR}/union_empty_second.csv'], union_by_name = true);
+----
+column0	VARCHAR	YES	NULL	NULL	NULL
+
+query I
+SELECT count(*)
+FROM read_csv(['{TEST_DIR}/union_empty_first.csv', '{TEST_DIR}/union_empty_second.csv'], union_by_name = true);
+----
+0

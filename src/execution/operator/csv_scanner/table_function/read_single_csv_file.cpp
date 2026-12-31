@@ -3,6 +3,7 @@
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/common/multi_file/union_by_name.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_error.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_schema_discovery.hpp"
 #include "duckdb/execution/operator/csv_scanner/global_csv_state.hpp"
@@ -255,6 +256,28 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
                                                                vector<LogicalType> &return_types,
                                                                vector<Identifier> &names) {
 	if (input.union_by_name) {
+		bool has_empty_file = false;
+		for (auto &bind_data : input.bind_data) {
+			has_empty_file = has_empty_file || bind_data.get().Cast<ReadSingleCSVFileData>().csv_schema.IsEmptyFile();
+		}
+		if (has_empty_file) {
+			// a file without any data contributes no columns to the union, unless every file is such a file
+			vector<LogicalType> union_types;
+			vector<Identifier> union_names;
+			identifier_map_t<idx_t> union_names_map;
+			for (auto &bind_data : input.bind_data) {
+				auto &csv_data = bind_data.get().Cast<ReadSingleCSVFileData>();
+				if (csv_data.csv_schema.IsEmptyFile()) {
+					continue;
+				}
+				UnionByName::CombineUnionTypes(IdentifiersToStrings(csv_data.csv_names), csv_data.csv_types,
+				                               union_types, union_names, union_names_map);
+			}
+			if (!union_names.empty()) {
+				names = std::move(union_names);
+				return_types = std::move(union_types);
+			}
+		}
 		// the columns of the files were unified by name - the options that name columns apply to the result of that
 		auto &options = input.bind_data[0].get().Cast<ReadSingleCSVFileData>().options;
 		VerifyForceNotNull(options, names);

@@ -642,6 +642,18 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	check({"SELECT * FROM s.tbl AT (TIMESTAMP => s.main.cutoff())",
 	       {"SELECT * FROM tbl AT (TIMESTAMP => main.cutoff())"},
 	       false});
+	// an AT clause with a parameter is pushed once the parameter has a value, and a volatile one is refused
+	binding_pushed_nodes.clear();
+	prepared = con.Prepare("SELECT * FROM s.tbl AT (VERSION => ?::INTEGER)");
+	REQUIRE(!prepared->HasError());
+	REQUIRE(binding_pushed_nodes.empty());
+	for (int32_t version : {1, 2}) {
+		binding_pushed_nodes.clear();
+		result = prepared->Execute(version);
+		REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+		REQUIRE(binding_pushed_nodes == vector<string> {"SELECT * FROM tbl AT (VERSION => CAST($1 AS INTEGER))"});
+	}
+	check({"SELECT * FROM s.tbl AT (VERSION => random())", {}, true});
 }
 
 TEST_CASE("Time travel scans cannot prove that a column has the current table's complete key domain",

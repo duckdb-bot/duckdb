@@ -11,3 +11,73 @@ FROM t, t AT (VERSION => i)
 ----
 <REGEX>:Binder Error.*AT clause cannot contain column names.*
 
+
+statement ok
+CREATE TABLE at_table(i INTEGER);
+
+statement ok
+INSERT INTO at_table VALUES (42);
+
+# an aggregate or a group of the enclosing query is no constant either
+statement error
+SELECT (SELECT count(*) FROM at_table AT (VERSION => sum(o.i))) FROM at_table AS o;
+----
+<REGEX>:Binder Error.*AT clause must be a constant expression.*
+
+statement error
+SELECT (SELECT count(*) FROM at_table AT (VERSION => o.i + 1)) FROM at_table AS o GROUP BY o.i + 1;
+----
+<REGEX>:Binder Error.*AT clause must be a constant expression.*
+
+# nor is GROUPING over a group of the enclosing query
+statement error
+SELECT (SELECT count(*) FROM at_table AT (VERSION => GROUPING(o.i))) FROM at_table AS o GROUP BY o.i;
+----
+<REGEX>:Binder Error.*AT clause must be a constant expression.*
+
+# nor is a subquery under TRY
+statement error
+SELECT count(*) FROM at_table AT (VERSION => TRY((SELECT 1)));
+----
+<REGEX>:Binder Error.*AT clause.*
+
+# and neither is a volatile function
+statement error
+SELECT count(*) FROM at_table AT (VERSION => (random() * 0)::INTEGER);
+----
+<REGEX>:Binder Error.*AT clause must be a constant expression.*
+
+# a function that is stable within the statement is still evaluated
+statement error
+SELECT count(*) FROM at_table AT (TIMESTAMP => now()::TIMESTAMP - INTERVAL 1 DAY);
+----
+<REGEX>:Binder Error.*Catalog type does not support time travel.*
+
+# a column of the enclosing query is refused as before
+statement error
+SELECT (SELECT count(*) FROM at_table AT (VERSION => o.i)) FROM at_table AS o;
+----
+<REGEX>:Binder Error.*AT clause cannot contain column names.*
+
+# a parameter is bound once it has a value
+statement ok
+PREPARE at_version AS SELECT count(*) FROM at_table AT (VERSION => ?::INTEGER);
+
+statement error
+EXECUTE at_version(1);
+----
+<REGEX>:Binder Error.*Catalog type does not support time travel.*
+
+# each EXECUTE evaluates the clause with its own value
+statement error
+EXECUTE at_version('abc');
+----
+<REGEX>:Conversion Error.*abc.*
+
+statement ok
+PREPARE at_aggregate AS SELECT (SELECT count(*) FROM at_table AT (VERSION => sum(o.i) + ?::INTEGER)) FROM at_table AS o;
+
+statement error
+EXECUTE at_aggregate(1);
+----
+<REGEX>:Binder Error.*AT clause must be a constant expression.*

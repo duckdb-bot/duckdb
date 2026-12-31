@@ -1179,34 +1179,6 @@ SuccessState ShellState::ExecuteSQL(const string &zSql) {
 	return SuccessState::SUCCESS;
 }
 
-/*
-** Return a list of pointers to strings which are the names of all
-** columns in table zTab.   The memory to hold the names is dynamically
-** allocated and must be released by the caller using a subsequent call
-** to freeColumnList().
-**
-** The azCol[0] entry is usually NULL.  However, if zTab contains a rowid
-** value that needs to be preserved, then azCol[0] is filled in with the
-** name of the rowid column.
-**
-** The first regular column in the table is azCol[1].  The list is terminated
-** by an entry with azCol[i]==0.
-*/
-vector<string> ShellState::TableColumnList(const char *zTab) {
-	vector<string> result;
-
-	auto zSql = StringUtil::Format("PRAGMA table_info=%s", SQLString(zTab));
-	auto &con = *conn;
-	auto query_result = con.Query(zSql);
-	if (query_result->HasError()) {
-		return result;
-	}
-	for (auto &row : *query_result) {
-		result.push_back(row.GetValue<string>(1));
-	}
-	return result;
-}
-
 void ShellState::AddError() {
 	nErr++;
 }
@@ -1241,19 +1213,15 @@ void ShellState::RunSchemaDumpQuery(const string &zQuery) {
 			// the INSERT leaves out the database, because the dump can be loaded into any database
 			auto zQualifiedName = SQLIdentifier(zDatabase) + "." + sTable;
 
-			auto table_columns = TableColumnList(zQualifiedName.c_str());
-			if (table_columns.empty()) {
-				AddError();
-				break;
-			}
-
 			/* Build an appropriate SELECT statement */
 			sSelect += "SELECT ";
-			for (idx_t i = 0; i < table_columns.size(); i++) {
+			auto column_names = row.GetBaseValue(5);
+			auto &columns = duckdb::ListValue::GetChildren(column_names);
+			for (idx_t i = 0; i < columns.size(); i++) {
 				if (i > 0) {
 					sSelect += ", ";
 				}
-				sSelect += StringUtil::Format("%s", SQLIdentifier(table_columns[i]));
+				sSelect += StringUtil::Format("%s", SQLIdentifier(columns[i].GetValue<string>()));
 			}
 			sSelect += " FROM ";
 			sSelect += zQualifiedName;

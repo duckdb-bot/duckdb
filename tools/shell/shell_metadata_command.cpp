@@ -163,8 +163,11 @@ WITH RECURSIVE schemas AS (
   SELECT child.oid, path || [child.schema_name]
   FROM duckdb_schemas() child JOIN schemas parent ON child.parent_schema_oid = parent.oid
 )
-SELECT table_name AS name, 'table' AS type, sql, database_name, path
-FROM duckdb_tables() WITH ORDINALITY JOIN schemas ON schema_oid = schemas.oid
+SELECT table_name AS name, 'table' AS type, sql, database_name, path, columns
+FROM duckdb_tables() WITH ORDINALITY JOIN schemas ON schema_oid = schemas.oid JOIN (
+  SELECT table_oid, system.main.list(column_name ORDER BY column_index ASC) AS columns
+  FROM system.main.duckdb_columns() WHERE NOT is_generated GROUP BY table_oid
+) USING (table_oid)
 WHERE (%s) AND NOT internal AND sql NOT NULL
 ORDER BY temporary ASC, name = 'sqlite_sequence' ASC, ordinality ASC)",
 	                          zLike);

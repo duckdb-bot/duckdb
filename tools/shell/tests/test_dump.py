@@ -90,6 +90,30 @@ def test_dump_views(shell):
     result = test.run()
     result.check_stdout("CREATE VIEW v1")
 
+def test_dump_generated_columns(shell, random_filepath):
+    test = (
+        ShellTest(shell)
+        .statement("CREATE SCHEMA s;")
+        .statement('CREATE TABLE s.tbl("select" INTEGER, i INTEGER AS ("select" + 1), b VARCHAR);')
+        .statement("INSERT INTO s.tbl VALUES (1, 'x');")
+        # a macro hides the function with its name
+        .statement(
+            "CREATE MACRO duckdb_columns() AS TABLE "
+            "SELECT 0 AS table_oid, 'c' AS column_name, 1 AS column_index, false AS is_generated;"
+        )
+        .statement(".dump")
+        .statement(f'.output "{random_filepath.as_posix()}"')
+        .statement(".dump")
+        .statement(".output")
+        .statement(".open :memory:")
+        .statement(f'.read "{random_filepath.as_posix()}"')
+        .statement(".mode list")
+        .statement("SELECT * FROM s.tbl;")
+    )
+    result = test.run()
+    result.check_stdout("INSERT INTO s.tbl VALUES(1,'x');")
+    result.check_stdout("1|2|x")
+
 def test_dump_schema_qualified(shell):
     test = (
         ShellTest(shell)

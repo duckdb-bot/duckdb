@@ -17,10 +17,11 @@ CREATE TABLE tgt AS SELECT i AS id, 0::BIGINT AS v FROM range(2) t(i);
 statement ok
 SET operator_memory_limit='1MB';
 
+# every match is staged, and each of the two rows is written once
 query I
 UPDATE tgt SET v=src.id FROM (SELECT i%2 AS id FROM range(10000000) t(i)) src WHERE tgt.id=src.id;
 ----
-10000000
+2
 
 query II
 SELECT id, v FROM tgt ORDER BY id;

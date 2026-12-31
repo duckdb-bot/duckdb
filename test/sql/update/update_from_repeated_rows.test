@@ -1,0 +1,292 @@
+# name: test/sql/update/update_from_repeated_rows.test
+# description: An UPDATE whose source returns a row more than once writes, returns and counts that row once
+# group: [update]
+
+statement ok
+CREATE TABLE plain(id INTEGER, a INTEGER);
+
+statement ok
+CREATE TABLE keyed(id INTEGER PRIMARY KEY, a INTEGER UNIQUE);
+
+statement ok
+INSERT INTO plain VALUES (0, 0), (1, 1);
+
+statement ok
+INSERT INTO keyed VALUES (0, 0), (1, 1);
+
+statement ok
+CREATE TABLE src(id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO src VALUES (0, 10), (0, 20), (0, 30), (1, 40);
+
+statement ok
+CREATE TABLE returned(id INTEGER, a INTEGER);
+
+# three source rows match row 0, and one of them is written and returned
+query III rowsort
+UPDATE plain SET a = v FROM src WHERE plain.id = src.id RETURNING plain.id, a IN (10, 20, 30), a = 40;
+----
+0	true	false
+1	false	true
+
+statement ok
+WITH updated AS (UPDATE plain SET a = v + 1 FROM src WHERE plain.id = src.id RETURNING plain.id, a)
+INSERT INTO returned SELECT * FROM updated;
+
+# the returned rows are the rows of the table
+query II
+SELECT count(*), count(*) FILTER (WHERE returned.a = plain.a) FROM returned JOIN plain USING (id);
+----
+2	2
+
+# the count is the number of rows that were written
+query I
+UPDATE plain SET a = v FROM src WHERE plain.id = src.id;
+----
+2
+
+# an update of an indexed column deletes and inserts its rows, and counts them the same way
+query III rowsort
+UPDATE keyed SET a = v FROM src WHERE keyed.id = src.id RETURNING keyed.id, a IN (10, 20, 30), a = 40;
+----
+0	true	false
+1	false	true
+
+query I
+UPDATE keyed SET a = v + 1 FROM src WHERE keyed.id = src.id;
+----
+2
+
+# an update action of MERGE writes a row once too
+query III rowsort
+MERGE INTO plain USING src ON plain.id = src.id
+WHEN MATCHED THEN UPDATE SET a = src.v + 2
+RETURNING plain.id, a IN (12, 22, 32), a = 42;
+----
+0	true	false
+1	false	true
+
+query II
+SELECT id, a IN (12, 22, 32, 42) FROM plain ORDER BY id;
+----
+0	true
+1	true
+
+# a list column is written by a delete and an insert as well
+statement ok
+CREATE TABLE lists(id INTEGER, l INTEGER[]);
+
+statement ok
+INSERT INTO lists VALUES (0, [0]), (1, [1]);
+
+query I
+UPDATE lists SET l = [v] FROM src WHERE lists.id = src.id;
+----
+2
+
+query II
+SELECT id, l[1] IN (10, 20, 30, 40) FROM lists ORDER BY id;
+----
+0	true
+1	true
+
+# a join of the table with itself, in which both rows of id 1 match two rows
+statement ok
+CREATE TABLE pairs(id INTEGER, a INTEGER);
+
+statement ok
+INSERT INTO pairs VALUES (1, 10), (1, 20), (2, 30);
+
+query I
+UPDATE pairs SET a = other.a + 100 FROM pairs other WHERE pairs.id = other.id;
+----
+3
+
+query II
+SELECT id, a IN (110, 120, 130) FROM pairs ORDER BY id, a;
+----
+1	true
+1	true
+2	true
+
+# no match at all
+query I
+UPDATE plain SET a = v FROM src WHERE plain.id = src.id AND src.v > 1000;
+----
+0
+
+# sources that cannot return a row twice, or do not
+query I
+UPDATE plain SET a = 5 WHERE id IN (SELECT id FROM src);
+----
+2
+
+query I
+UPDATE plain SET a = (SELECT max(v) FROM src WHERE src.id = plain.id);
+----
+2
+
+query II
+SELECT id, a FROM plain ORDER BY id;
+----
+0	30
+1	40
+
+# rows that the transaction inserted itself
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO plain VALUES (2, 2), (3, 3);
+
+statement ok
+INSERT INTO src VALUES (2, 50), (2, 60), (3, 70);
+
+statement ok
+DELETE FROM returned;
+
+statement ok
+WITH updated AS (UPDATE plain SET a = v FROM src WHERE plain.id = src.id RETURNING plain.id, a)
+INSERT INTO returned SELECT * FROM updated;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE returned.a = plain.a) FROM returned JOIN plain USING (id);
+----
+4	4
+
+query I
+UPDATE plain SET a = v + 1 FROM src WHERE plain.id = src.id;
+----
+4
+
+statement ok
+ROLLBACK;
+
+# every match is checked against the constraints, also the ones that are not written
+statement ok
+CREATE TABLE checked(id INTEGER, a INTEGER CHECK (a < 100));
+
+statement ok
+INSERT INTO checked VALUES (0, 0);
+
+statement error
+UPDATE checked SET a = v FROM (VALUES (0, 1), (0, 200)) bad(id, v) WHERE checked.id = bad.id;
+----
+CHECK constraint failed
+
+statement error
+UPDATE checked SET a = v FROM (VALUES (0, 200), (0, 1)) bad(id, v) WHERE checked.id = bad.id;
+----
+CHECK constraint failed
+
+# and every match is checked once, so a constraint that counts its evaluations accepts two matches
+statement ok
+CREATE SEQUENCE check_calls;
+
+statement ok
+CREATE SEQUENCE returning_check_calls;
+
+statement ok
+CREATE TABLE counted(id INTEGER, a INTEGER CHECK (CASE WHEN a = 0 THEN true ELSE nextval('check_calls') <= 2 END));
+
+statement ok
+CREATE TABLE counted_returning(
+	id INTEGER,
+	a INTEGER CHECK (CASE WHEN a = 0 THEN true ELSE nextval('returning_check_calls') <= 2 END));
+
+statement ok
+INSERT INTO counted VALUES (0, 0);
+
+statement ok
+INSERT INTO counted_returning VALUES (0, 0);
+
+query I
+UPDATE counted SET a = v FROM (VALUES (0, 1), (0, 2)) two(id, v) WHERE counted.id = two.id;
+----
+1
+
+query II
+SELECT a IN (1, 2), currval('check_calls') FROM counted;
+----
+true	2
+
+query I
+WITH written AS (
+	UPDATE counted_returning SET a = v FROM (VALUES (0, 1), (0, 2)) two(id, v) WHERE counted_returning.id = two.id
+	RETURNING a)
+SELECT count(*) FROM written;
+----
+1
+
+query II
+SELECT a IN (1, 2), currval('returning_check_calls') FROM counted_returning;
+----
+true	2
+
+# many rows with five matches each, which arrive in several chunks and from five scans
+statement ok
+CREATE TABLE big AS SELECT range AS id, 0::BIGINT AS a FROM range(6000);
+
+statement ok
+CREATE TABLE big_part AS SELECT range AS id, range AS v FROM range(6000);
+
+statement ok
+CREATE VIEW big_src AS
+SELECT id, v FROM big_part
+UNION ALL SELECT id, v + 6000 FROM big_part
+UNION ALL SELECT id, v + 12000 FROM big_part
+UNION ALL SELECT id, v + 18000 FROM big_part
+UNION ALL SELECT id, v + 24000 FROM big_part;
+
+statement ok
+CREATE TABLE big_returned(id BIGINT, a BIGINT);
+
+statement ok
+WITH updated AS (UPDATE big SET a = v FROM big_src WHERE big.id = big_src.id RETURNING big.id, a)
+INSERT INTO big_returned SELECT * FROM updated;
+
+query III
+SELECT count(*), count(DISTINCT big_returned.id), count(*) FILTER (WHERE big_returned.a = big.a)
+FROM big_returned JOIN big USING (id);
+----
+6000	6000	6000
+
+# every row holds the value of one of its matches
+query I
+SELECT count(*) FROM big WHERE a % 6000 <> id;
+----
+0
+
+query I
+UPDATE big SET a = v + 30000 FROM big_src WHERE big.id = big_src.id;
+----
+6000
+
+# the rows of the source in another physical order, so that the row ids arrive out of order
+statement ok
+UPDATE big_part SET id = (id * 7919) % 6000, v = (v * 7919) % 6000;
+
+query I
+UPDATE big SET a = v FROM big_src WHERE big.id = big_src.id;
+----
+6000
+
+query I
+SELECT count(*) FROM big WHERE a % 6000 <> id;
+----
+0
+
+# the same source for an update that returns its rows
+statement ok
+DELETE FROM big_returned;
+
+statement ok
+WITH updated AS (UPDATE big SET a = v + 30000 FROM big_src WHERE big.id = big_src.id RETURNING big.id, a)
+INSERT INTO big_returned SELECT * FROM updated;
+
+query III
+SELECT count(*), count(DISTINCT big_returned.id), count(*) FILTER (WHERE big_returned.a = big.a)
+FROM big_returned JOIN big USING (id);
+----
+6000	6000	6000

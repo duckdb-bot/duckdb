@@ -103,3 +103,164 @@ query I
 FROM query('SELECT ' || repeat('abs(', 30) || 'length(''a''' || repeat(' || ''a''', 30) || ')' || repeat(')', 30))
 ----
 31
+
+# an operand only counts the levels of its chain that are above it
+query I
+FROM query('SELECT 1' || repeat(' + 1', 59) || ' + (1' || repeat(' + 1', 59) || ')')
+----
+120
+
+query I
+FROM query('SELECT 1' || repeat(' + 1', 29) || ' + (1' || repeat(' + 1', 59) || ')' || repeat(' + 1', 30))
+----
+120
+
+query I
+FROM query('SELECT 1' || repeat(' + 1', 59) || ' + 1' || repeat(' * 1', 59))
+----
+61
+
+query I
+FROM query('SELECT 1' || repeat(' * 1', 59) || ' * (1' || repeat(' * 1', 59) || ')')
+----
+1
+
+query I
+FROM query('SELECT 0' || repeat(' | 0', 59) || ' | (1' || repeat(' | 1', 59) || ')')
+----
+1
+
+query I
+FROM query('SELECT 1' || repeat(' ** 1', 59) || ' ** (1' || repeat(' ** 1', 59) || ')')
+----
+1
+
+query I
+FROM query('SELECT length(''a''' || repeat(' || ''a''', 59) || ' || (''a''' || repeat(' || ''a''', 59) || '))')
+----
+120
+
+query I
+FROM query('SELECT ''a''' || repeat(' COLLATE nocase', 59) || ' COLLATE ' || repeat('(', 59) || 'nocase' || repeat(')', 59))
+----
+a
+
+query I
+FROM query('SELECT TIMETZ ''12:00:00+00''' || repeat(' AT TIME ZONE INTERVAL 0 MINUTE', 59) || ' AT TIME ZONE INTERVAL (1' || repeat(' + 1', 59) || ') MINUTE')
+----
+13:00:00+01
+
+query I
+FROM query('SELECT len([1, 2]' || repeat('[1:]', 59) || '[1:1' || repeat(' + 1', 59) || '])')
+----
+2
+
+query I
+FROM query('SELECT len([1]' || repeat('.list_concat([1])', 59) || '.list_concat([1' || repeat(' + 1', 59) || ']))')
+----
+61
+
+query I
+FROM query('SELECT 1' || repeat(' + 1', 39) || ' + (1' || repeat(' + 1', 39) || ' + (1' || repeat(' + 1', 39) || '))')
+----
+120
+
+query I
+FROM query('SELECT count(*) FROM range(3) t(i) WHERE i < 1' || repeat(' + 1', 59) || ' + (1' || repeat(' + 1', 59) || ')')
+----
+3
+
+# the first two operands are below the whole chain
+statement error
+FROM query('SELECT (1' || repeat(' + 1', 39) || ')' || repeat(' + 1', 60))
+----
+Parser Error: Max expression depth limit of 100 exceeded
+
+statement error
+FROM query('SELECT 1 + (1' || repeat(' + 1', 39) || ')' || repeat(' + 1', 59))
+----
+Parser Error: Max expression depth limit of 100 exceeded
+
+# a row of operators nests the operand in front of it, and a row of NOT the operand behind it
+statement error
+FROM query('SELECT ' || repeat('abs(', 50) || '1' || repeat(')', 50) || repeat('::INTEGER', 60))
+----
+Parser Error: Max expression depth limit of 100 exceeded
+
+statement error
+FROM query('SELECT ' || repeat('abs(', 50) || '1' || repeat(')', 50) || repeat(' IS NULL', 60))
+----
+Parser Error: Max expression depth limit of 100 exceeded
+
+statement error
+FROM query('SELECT ' || repeat('abs(', 50) || '1' || repeat(')', 50) || ' IN (1)' || repeat('::BOOLEAN', 60))
+----
+Parser Error: Max expression depth limit of 100 exceeded
+
+statement error
+FROM query('SELECT ' || repeat('NOT ', 60) || repeat('abs(', 50) || '1' || repeat(')', 50))
+----
+Parser Error: Max expression depth limit of 100 exceeded
+
+statement error
+FROM query('SELECT true = ' || repeat('NOT ', 60) || repeat('abs(', 50) || '1' || repeat(')', 50))
+----
+Parser Error: Max expression depth limit of 100 exceeded
+
+statement error
+FROM query('SELECT ' || repeat('concat(', 50) || '''a''' || repeat(')', 50) || repeat(' -> ''$.a''', 60))
+----
+Parser Error: Max expression depth limit of 100 exceeded
+
+statement error
+FROM query('SELECT ''a''' || repeat(' || ''a''', 40) || ' || ' || repeat('concat(', 70) || '''a''' || repeat(')', 70) || repeat(' -> ''$.a''', 50) || ' ->> ''$.a'' || ''a''')
+----
+Parser Error: Max expression depth limit of 100 exceeded
+
+statement error
+FROM query('SELECT ' || repeat('concat(', 50) || '''a''' || repeat(')', 50) || ' IS NULL' || repeat(' -> ''$.a''', 60))
+----
+Parser Error: Max expression depth limit of 100 exceeded
+
+# an operand in a row only counts the operators that are above it
+query I
+FROM query('SELECT 1' || repeat(' IS NULL', 59) || ' = (1' || repeat(' + 1', 59) || ' > 0)')
+----
+false
+
+query I
+FROM query('SELECT 1 IN (1)' || repeat('::BOOLEAN', 59) || ' IN ((1' || repeat(' + 1', 59) || ' > 0))')
+----
+true
+
+# one operator per pair of parentheses does not count in addition to them
+query I
+FROM query('SELECT ' || repeat('(', 90) || '1' || repeat(')::INTEGER', 90))
+----
+1
+
+query I
+FROM query('SELECT ' || repeat('(', 90) || '1' || repeat(' IS NULL)', 90))
+----
+false
+
+query I
+FROM query('SELECT ' || repeat('NOT (', 90) || 'true' || repeat(')', 90))
+----
+true
+
+# operands that nest in rows of one or two operators
+statement error
+FROM query('SELECT ' || repeat('[1][', 150) || '1' || repeat(']', 150))
+----
+Parser Error: Max expression depth limit of 100 exceeded
+
+statement error
+FROM query('SELECT ' || repeat('[1][', 60) || '1' || repeat('][1]', 60))
+----
+Parser Error: Max expression depth limit of 100 exceeded
+
+statement error
+FROM query('SELECT ' || repeat('''a'' -> concat(', 40) || '''a''' || repeat(') -> ''$.a''', 40))
+----
+Parser Error: Max expression depth limit of 100 exceeded

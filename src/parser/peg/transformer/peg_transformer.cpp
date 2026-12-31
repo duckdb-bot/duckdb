@@ -1,5 +1,6 @@
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
@@ -185,17 +186,21 @@ void TransformStack::PushFrame(TransformInput input) {
 	auto &frame = frames.back();
 	frame.process_arena_position = transformer.process_allocator.GetPosition();
 	auto weight = transformer.ExpressionDepthWeight(frame.rule, frame.parse_result);
+	if (frame.rule->expression_depth == ExpressionDepthKind::CHAIN_PART) {
+		weight += JoinChain(frame);
+	}
 	if (weight) {
 		// recorded first: the frame is released (and the weight subtracted) when entering throws
 		frame.expression_depth_weight = weight;
-		transformer.EnterExpression(weight);
+		transformer.EnterExpression(weight, transformer.CountsQueryDepth(frame.rule));
 	}
 }
 
 void TransformStack::PopFrame() {
 	const auto process_arena_position = frames.back().process_arena_position;
 	if (frames.back().expression_depth_weight) {
-		transformer.ExitExpression(frames.back().expression_depth_weight);
+		transformer.ExitExpression(frames.back().expression_depth_weight,
+		                           transformer.CountsQueryDepth(frames.back().rule));
 	}
 	frames.pop_back();
 	transformer.process_allocator.Rewind(process_arena_position);
@@ -216,6 +221,9 @@ arena_ptr<TransformResultValue> TransformStack::ExecuteFrame(TransformStackFrame
 	auto child = step.GetChild();
 	if (!child) {
 		return step.TakeResult();
+	}
+	if (frame.expression_depth_weight || frame.chain_frame.IsValid()) {
+		StartChainOperand(frame, child->parse_result);
 	}
 	PushFrame(*child);
 	return nullptr;
@@ -288,6 +296,226 @@ static idx_t CountChainLinks(ParseResult &parse_result) {
 	}
 }
 
+//! Whether a match belongs to a rule with a frame of its own. Unnamed groups, Parens and List have none
+static bool HasTransform(ParseResult &match) {
+	auto rule = match.GetRule();
+	return rule && rule->transform_process;
+}
+
+//! Calls the callback with every element of a rule's match: its repeated elements and the matches of other rules, also
+//! those in groups. This recurses into the parts of one rule only
+template <class CALLBACK>
+static void VisitElements(ParseResult &match, CALLBACK &&callback) {
+	auto visit = [&](ParseResult &child) {
+		if (HasTransform(child)) {
+			callback(child);
+		} else {
+			VisitElements(child, callback);
+		}
+	};
+	switch (match.type) {
+	case ParseResultType::LIST:
+		for (auto &child : match.Cast<ListParseResult>().GetChildren()) {
+			visit(child.get());
+		}
+		break;
+	case ParseResultType::CHOICE:
+		visit(match.Cast<ChoiceParseResult>().GetResult());
+		break;
+	case ParseResultType::OPTIONAL: {
+		auto &optional = match.Cast<OptionalParseResult>();
+		if (optional.HasResult()) {
+			visit(optional.GetResultUnsafe());
+		}
+		break;
+	}
+	case ParseResultType::REPEAT:
+		for (auto &child : match.Cast<RepeatParseResult>().GetChildren()) {
+			callback(child.get());
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+static void AddChainParts(ParseResult &element, vector<reference<ParseResult>> &parts) {
+	if (!HasTransform(element)) {
+		VisitElements(element, [&](ParseResult &child) { AddChainParts(child, parts); });
+	} else if (element.GetRule()->expression_depth == ExpressionDepthKind::CHAIN_PART) {
+		parts.push_back(element);
+	}
+}
+
+//! The number of elements after the first in all CHAIN_PART rules of a chain
+static idx_t CountPartLinks(ParseResult &chain) {
+	idx_t links = 0;
+	// a row of arrows nests one part in the other, so this does not recurse
+	vector<reference<ParseResult>> parts;
+	VisitElements(chain, [&](ParseResult &element) { AddChainParts(element, parts); });
+	while (!parts.empty()) {
+		auto &part = parts.back().get();
+		parts.pop_back();
+		idx_t elements = 0;
+		VisitElements(part, [&](ParseResult &element) {
+			elements++;
+			AddChainParts(element, parts);
+		});
+		if (elements > 0) {
+			links += elements - 1;
+		}
+	}
+	return links;
+}
+
+//! The number of elements after the first in the comma separated list directly in a rule's match
+static idx_t CountListLinks(ParseResult &parse_result) {
+	if (parse_result.type != ParseResultType::LIST) {
+		return 0;
+	}
+	for (auto &child : parse_result.Cast<ListParseResult>().GetChildren()) {
+		if (child.get().type == ParseResultType::LIST) {
+			// List(D) <- D (',' D)* ','?
+			return CountChainLinks(child.get());
+		}
+	}
+	return 0;
+}
+
+//! Which UNION a set operation clause is, 0 for none and otherwise 1 with ALL and BY NAME as further bits
+static uint8_t GetUnionKind(ParseResult &parse_result) {
+	switch (parse_result.type) {
+	case ParseResultType::KEYWORD: {
+		auto &keyword = parse_result.Cast<KeywordParseResult>().keyword;
+		if (StringUtil::CIEquals(keyword, "UNION")) {
+			return 1;
+		}
+		if (StringUtil::CIEquals(keyword, "ALL")) {
+			return 2;
+		}
+		if (StringUtil::CIEquals(keyword, "NAME")) {
+			return 4;
+		}
+		return 0;
+	}
+	case ParseResultType::CHOICE:
+		return GetUnionKind(parse_result.Cast<ChoiceParseResult>().GetResult());
+	case ParseResultType::OPTIONAL: {
+		auto &optional = parse_result.Cast<OptionalParseResult>();
+		return optional.HasResult() ? GetUnionKind(optional.GetResultUnsafe()) : 0;
+	}
+	case ParseResultType::LIST: {
+		uint8_t kind = 0;
+		for (auto &child : parse_result.Cast<ListParseResult>().GetChildren()) {
+			kind |= GetUnionKind(child.get());
+		}
+		return kind;
+	}
+	default:
+		return 0;
+	}
+}
+
+//! Which UNION a repeated element of a chain of set operations starts with, see GetUnionKind
+static uint8_t GetElementUnionKind(ParseResult &element) {
+	if (element.type != ParseResultType::LIST) {
+		return 0;
+	}
+	return GetUnionKind(element.Cast<ListParseResult>().GetChild(0));
+}
+
+//! Whether a set operation extends the node of the set operation before it, as a UNION that repeats that UNION does
+static bool ExtendsUnion(uint8_t union_kind, uint8_t previous_union_kind) {
+	return (union_kind & 1) && union_kind == previous_union_kind;
+}
+
+//! The number of nodes that a chain of set operations nests. Every repeated element starts with its set operation
+//! and a UNION that repeats the UNION before it extends that node
+static idx_t CountSetOperationLinks(ParseResult &parse_result) {
+	if (parse_result.type != ParseResultType::LIST) {
+		return 0;
+	}
+	idx_t links = 0;
+	for (auto &child : parse_result.Cast<ListParseResult>().GetChildren()) {
+		reference<ParseResult> repeat = child;
+		if (repeat.get().type == ParseResultType::OPTIONAL) {
+			auto &optional = repeat.get().Cast<OptionalParseResult>();
+			if (!optional.HasResult()) {
+				continue;
+			}
+			repeat = optional.GetResultUnsafe();
+		}
+		if (repeat.get().type != ParseResultType::REPEAT) {
+			continue;
+		}
+		uint8_t previous_kind = 0;
+		for (auto &element : repeat.get().Cast<RepeatParseResult>().GetChildren()) {
+			auto kind = GetElementUnionKind(element.get());
+			if (!ExtendsUnion(kind, previous_kind)) {
+				links++;
+			}
+			previous_kind = kind;
+		}
+	}
+	return links;
+}
+
+idx_t TransformStack::JoinChain(TransformStackFrame &frame) {
+	if (frames.size() > 1) {
+		auto parent_idx = frames.size() - 2;
+		auto &parent = frames[parent_idx];
+		switch (parent.rule->expression_depth) {
+		case ExpressionDepthKind::LEFT_DEEP_CHAIN:
+			frame.chain_frame = parent_idx;
+			return 0;
+		case ExpressionDepthKind::UNARY_CHAIN:
+			// the operators in front of an operand all stay above it
+			if (parent.chain_operand_count > 1) {
+				frame.chain_frame = parent_idx;
+			}
+			// this chain does not count the first link
+			return 1;
+		case ExpressionDepthKind::CHAIN_PART:
+			if (parent.chain_frame.IsValid()) {
+				frame.chain_frame = parent.chain_frame;
+				return 0;
+			}
+			break;
+		default:
+			break;
+		}
+	}
+	return CountChainLinks(frame.parse_result);
+}
+
+void TransformStack::StartChainOperand(TransformStackFrame &frame, ParseResult &operand) {
+	if (frame.chain_frame.IsValid()) {
+		// the first link of this part has started with the part itself
+		if (frame.chain_operand_count++ > 0) {
+			StartChainOperand(frames[frame.chain_frame.GetIndex()], operand);
+		}
+		return;
+	}
+	if (!transformer.GivesUpLevels(frame.rule)) {
+		return;
+	}
+	// the first two operands share the innermost node, a later operand starts a node above the one before it
+	auto operand_idx = frame.chain_operand_count++;
+	bool above_previous_node = operand_idx > 1;
+	if (operand_idx > 0 && frame.rule->expression_depth == ExpressionDepthKind::SET_OPERATION_CHAIN) {
+		auto union_kind = GetElementUnionKind(operand);
+		above_previous_node = above_previous_node && !ExtendsUnion(union_kind, frame.chain_union_kind);
+		frame.chain_union_kind = union_kind;
+	}
+	const bool query_depth = transformer.CountsQueryDepth(frame.rule);
+	// a chain of query nodes or table references keeps its last level until its frame is done
+	if (above_previous_node && frame.expression_depth_weight > (query_depth ? 1 : 0)) {
+		// the node below this operand no longer counts
+		frame.expression_depth_weight--;
+		transformer.ExitExpression(1, query_depth);
+	}
+}
+
 idx_t PEGTransformer::ExpressionDepthWeight(optional_ptr<const CompiledGrammarRule> rule, ParseResult &parse_result) {
 	idx_t collapsed_weight = parse_result.collapsed_expression_depth ? 1 : 0;
 	if (!rule) {
@@ -297,25 +525,58 @@ idx_t PEGTransformer::ExpressionDepthWeight(optional_ptr<const CompiledGrammarRu
 	case ExpressionDepthKind::NESTING:
 		return collapsed_weight + 1;
 	case ExpressionDepthKind::CHAIN:
+	case ExpressionDepthKind::QUERY_CHAIN:
 		return collapsed_weight + CountChainLinks(parse_result);
+	case ExpressionDepthKind::LEFT_DEEP_CHAIN:
+		return collapsed_weight + CountChainLinks(parse_result) + CountPartLinks(parse_result);
+	case ExpressionDepthKind::UNARY_CHAIN:
+		return collapsed_weight + CountPartLinks(parse_result);
+	case ExpressionDepthKind::QUERY_LIST:
+		return collapsed_weight + CountListLinks(parse_result);
+	case ExpressionDepthKind::SET_OPERATION_CHAIN:
+		return collapsed_weight + CountSetOperationLinks(parse_result);
 	default:
 		return collapsed_weight;
 	}
 }
 
-void PEGTransformer::EnterExpression(idx_t weight) {
+bool PEGTransformer::CountsQueryDepth(optional_ptr<const CompiledGrammarRule> rule) {
+	if (!rule) {
+		return false;
+	}
+	switch (rule->expression_depth) {
+	case ExpressionDepthKind::QUERY_CHAIN:
+	case ExpressionDepthKind::QUERY_LIST:
+	case ExpressionDepthKind::SET_OPERATION_CHAIN:
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool PEGTransformer::GivesUpLevels(optional_ptr<const CompiledGrammarRule> rule) {
+	if (rule && (rule->expression_depth == ExpressionDepthKind::LEFT_DEEP_CHAIN ||
+	             rule->expression_depth == ExpressionDepthKind::UNARY_CHAIN)) {
+		return true;
+	}
+	return CountsQueryDepth(rule);
+}
+
+void PEGTransformer::EnterExpression(idx_t weight, bool query_depth_p) {
 	// the transformer does not recurse, but binding the resulting expressions does - reject them early
-	expression_depth += weight;
-	if (expression_depth > options.max_expression_depth) {
+	auto &depth = query_depth_p ? query_depth : expression_depth;
+	depth += weight;
+	if (depth > options.max_expression_depth) {
 		throw ParserException("Max expression depth limit of %lld exceeded. Use \"SET max_expression_depth TO x\" to "
 		                      "increase the maximum expression depth.",
 		                      options.max_expression_depth);
 	}
 }
 
-void PEGTransformer::ExitExpression(idx_t weight) {
-	D_ASSERT(expression_depth >= weight);
-	expression_depth -= weight;
+void PEGTransformer::ExitExpression(idx_t weight, bool query_depth_p) {
+	auto &depth = query_depth_p ? query_depth : expression_depth;
+	D_ASSERT(depth >= weight);
+	depth -= weight;
 }
 
 const CompiledGrammarRule &PEGTransformer::GetRule(PEGRuleId rule_id) const {

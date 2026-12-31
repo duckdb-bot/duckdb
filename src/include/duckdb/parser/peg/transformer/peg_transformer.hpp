@@ -497,8 +497,15 @@ struct TransformStackFrame {
 	ParseResult &parse_result;
 	arena_ptr<TransformProcess> process;
 	arena_ptr<TransformResultValue> child_result;
-	//! How much this frame adds to the expression depth while it is on the stack
+	//! How much this frame adds to the expression depth while it is on the stack. A left-deep chain gives up a level
+	//! whenever its next operand has one level less above it
 	idx_t expression_depth_weight = 0;
+	//! The frame of the chain that counts the links of this frame, for a CHAIN_PART rule
+	optional_idx chain_frame;
+	//! How many operands a left-deep chain has started, or how many links a CHAIN_PART rule
+	idx_t chain_operand_count = 0;
+	//! Which UNION the last of these operands belongs to, for a chain of set operations
+	uint8_t chain_union_kind = 0;
 	//! Rewind process storage to this point after destroying the frame.
 	ArenaAllocator::Position process_arena_position;
 };
@@ -526,6 +533,10 @@ public:
 private:
 	void PushFrame(TransformInput input);
 	void PopFrame();
+	//! Makes the frame of a CHAIN_PART rule a part of the chain above it, and returns the levels that it adds itself
+	idx_t JoinChain(TransformStackFrame &frame);
+	//! Lowers the weight of a left-deep chain to the levels above its next operand
+	void StartChainOperand(TransformStackFrame &frame, ParseResult &operand);
 	void InitializeFrame(TransformStackFrame &frame);
 	arena_ptr<TransformResultValue> ExecuteFrame(TransformStackFrame &frame);
 
@@ -669,12 +680,19 @@ public:
 	friend class StackChecker<PEGTransformer>;
 	idx_t stack_depth = 0;
 	//! An upper bound of the depth of the expression trees currently being transformed - tracked by the transform
-	//! stacks: every nested expression, nested type and link of an operator chain counts while it is transformed
+	//! stacks: every nested expression, nested type and link of an operator chain above them counts
 	idx_t expression_depth = 0;
+	//! How many query nodes and table references the chains of set operations and joins currently being transformed
+	//! nest above the operand that is transformed right now
+	idx_t query_depth = 0;
 	//! The depth a frame of this rule adds while it is on the stack (see ParsedGrammar::SetExpressionDepth)
 	static idx_t ExpressionDepthWeight(optional_ptr<const CompiledGrammarRule> rule, ParseResult &parse_result);
-	void EnterExpression(idx_t weight);
-	void ExitExpression(idx_t weight);
+	//! Whether the depth of this rule counts for the query nodes and table references instead of the expressions
+	static bool CountsQueryDepth(optional_ptr<const CompiledGrammarRule> rule);
+	//! Whether every operand of this chain only counts the levels from its own on
+	static bool GivesUpLevels(optional_ptr<const CompiledGrammarRule> rule);
+	void EnterExpression(idx_t weight, bool query_depth_p = false);
+	void ExitExpression(idx_t weight, bool query_depth_p = false);
 
 	StackChecker<PEGTransformer> StackCheck(idx_t extra_stack = 1) {
 		if (stack_depth + extra_stack >= options.max_expression_depth) {

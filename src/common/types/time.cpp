@@ -277,6 +277,9 @@ dtime_t Time::FromString(const string &str, bool strict, optional_ptr<int32_t> n
 }
 
 string Time::ToString(dtime_t time) {
+	if (!TimeToStringCast::IsWithinDay(time.value, dtime_t::PRECISION)) {
+		return OutOfDayToString(time.value, dtime_t::PRECISION);
+	}
 	int32_t time_units[4];
 	Time::Convert(time, time_units[0], time_units[1], time_units[2], time_units[3]);
 
@@ -285,6 +288,25 @@ string Time::ToString(dtime_t time) {
 	auto buffer = make_unsafe_uniq_array_uninitialized<char>(length);
 	TimeToStringCast::Format(buffer.get(), length, time_units, micro_buffer);
 	return string(buffer.get(), length);
+}
+
+string Time::OutOfDayToString(int64_t value, int64_t precision) {
+	const auto units_per_second = UnsafeNumericCast<uint64_t>(precision);
+	// The smallest value has no positive counterpart
+	const auto units = value < 0 ? ~static_cast<uint64_t>(value) + 1 : static_cast<uint64_t>(value);
+	const auto seconds = units / units_per_second;
+	const auto minutes = seconds / Interval::SECS_PER_MINUTE;
+	auto result = StringUtil::Format("%s%02d:%02d:%02d", value < 0 ? "-" : "", minutes / Interval::MINS_PER_HOUR,
+	                                 minutes % Interval::MINS_PER_HOUR, seconds % Interval::SECS_PER_MINUTE);
+	auto fraction = units % units_per_second;
+	if (fraction) {
+		result += '.';
+	}
+	for (auto digit = units_per_second / 10; fraction; digit /= 10) {
+		result += UnsafeNumericCast<char>('0' + fraction / digit);
+		fraction %= digit;
+	}
+	return result;
 }
 
 string Time::ToUTCOffset(int hour_offset, int minute_offset, int second_offset) {

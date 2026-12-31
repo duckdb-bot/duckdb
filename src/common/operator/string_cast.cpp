@@ -107,6 +107,9 @@ duckdb::string_t StringCast::Operation(date_t input, StringHeap &heap) {
 
 template <typename T>
 duckdb::string_t StringAsTime(const T input, StringHeap &heap) {
+	if (!TimeToStringCast::IsWithinDay(input.value, T::PRECISION)) {
+		return heap.AddString(Time::OutOfDayToString(input.value, T::PRECISION));
+	}
 	int32_t picos = 0;
 	dtime_t micros(input.value);
 	if (micros.PRECISION < input.PRECISION) {
@@ -240,11 +243,19 @@ duckdb::string_t StringCast::Operation(duckdb::string_t input, StringHeap &heap)
 
 template <>
 string_t StringCast::Operation(dtime_tz_t input, StringHeap &heap) {
+	const auto time_entry = input.time();
+	const bool within_day = TimeToStringCast::IsWithinDay(time_entry.value, dtime_t::PRECISION);
 	int32_t time[4];
-	Time::Convert(input.time(), time[0], time[1], time[2], time[3]);
-
 	char micro_buffer[10] = {};
-	const auto time_length = TimeToStringCast::Length(time, micro_buffer);
+	string out_of_day;
+	idx_t time_length;
+	if (within_day) {
+		Time::Convert(time_entry, time[0], time[1], time[2], time[3]);
+		time_length = TimeToStringCast::Length(time, micro_buffer);
+	} else {
+		out_of_day = Time::OutOfDayToString(time_entry.value, dtime_t::PRECISION);
+		time_length = out_of_day.size();
+	}
 	idx_t length = time_length;
 
 	const auto offset = input.offset();
@@ -272,7 +283,11 @@ string_t StringCast::Operation(dtime_tz_t input, StringHeap &heap) {
 	auto data = result.GetDataWriteable();
 
 	idx_t pos = 0;
-	TimeToStringCast::Format(data + pos, time_length, time, micro_buffer);
+	if (within_day) {
+		TimeToStringCast::Format(data + pos, time_length, time, micro_buffer);
+	} else {
+		memcpy(data + pos, out_of_day.c_str(), time_length);
+	}
 	pos += time_length;
 
 	data[pos++] = negative ? '-' : '+';

@@ -1,0 +1,122 @@
+# name: test/sql/json/table/read_json_first_error_line.test
+# description: read_json names the first line that fails, also when a later line fails in another column or value
+# group: [table]
+
+require json
+
+# two columns, whose errors are in opposite lines
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": 1, "b": 1}'), ('{"a": 2, "b": "second"}'), ('{"a": "third", "b": 3}')) t(line)) TO '{TEST_DIR}/first_line.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line.json', columns := {a: 'INTEGER', b: 'INTEGER'})
+----
+in line 2: Failed to cast value to numerical: "second"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line.json', columns := {b: 'INTEGER', a: 'INTEGER'})
+----
+in line 2: Failed to cast value to numerical: "second"
+
+# a value that is cast through a string has its own line
+statement ok
+COPY (SELECT * FROM (VALUES ('{"d": "2020-01-01", "i": 1}'), ('{"d": "second", "i": 2}'), ('{"d": "2020-01-03", "i": "third"}'), ('{"d": {"a": 1}, "i": 4}')) t(line)) TO '{TEST_DIR}/first_line_date.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line_date.json', columns := {d: 'DATE'})
+----
+in line 2: invalid date field format: "second"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line_date.json', columns := {d: 'DATE', i: 'INTEGER'})
+----
+in line 2: invalid date field format: "second"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line_date.json', columns := {i: 'INTEGER', d: 'DATE'})
+----
+in line 2: invalid date field format: "second"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line_date.json', columns := {d: 'DATE'}, dateformat := '%Y-%m-%d')
+----
+in line 2: Could not parse string "second" according to format specifier "%Y-%m-%d"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line_date.json', columns := {i: 'INTEGER'})
+----
+in line 3: Failed to cast value to numerical: "third"
+
+# the elements of a list and a value that is no list
+statement ok
+COPY (SELECT * FROM (VALUES ('{"l": ["2020-01-01"]}'), ('{"l": ["2020-01-01", "second"]}'), ('{"l": 3}')) t(line)) TO '{TEST_DIR}/first_line_list.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line_list.json', columns := {l: 'DATE[]'})
+----
+in line 2: invalid date field format: "second"
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"l": [1, 1]}'), ('{"l": [2, "second"]}'), ('{"l": [3]}')) t(line)) TO '{TEST_DIR}/first_line_array.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line_array.json', columns := {l: 'INTEGER[2]'})
+----
+in line 2: Failed to cast value to numerical: "second"
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"l": [1, 1]}'), ('{"l": [2, "second"]}'), ('{"l": ["third", 3]}'), ('{"l": 4}')) t(line)) TO '{TEST_DIR}/first_line_tuple.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line_tuple.json', columns := {l: 'TUPLE(INTEGER, INTEGER)'})
+----
+in line 2: Failed to cast value to numerical: "second"
+
+# the keys and the values of a map
+statement ok
+COPY (SELECT * FROM (VALUES ('{"m": {"1": 1}}'), ('{"m": {"2": "second"}}'), ('{"m": {"third": 3}}'), ('{"m": 4}')) t(line)) TO '{TEST_DIR}/first_line_map.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line_map.json', columns := {m: 'MAP(INTEGER, INTEGER)'})
+----
+in line 2: Failed to cast value to numerical: "second"
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{"m": {"k": 1}}'), ('{"m": {"k": 2, "k": 2}}'), ('{"m": {"k": "third"}}')) t(line)) TO '{TEST_DIR}/first_line_map_key.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line_map_key.json', columns := {m: 'MAP(VARCHAR, INTEGER)'})
+----
+in line 2: Map keys must be unique
+
+# the fields of a struct
+statement ok
+COPY (SELECT * FROM (VALUES ('{"s": {"a": 1, "b": 1}}'), ('{"s": {"a": 2, "b": "second"}}'), ('{"s": {"a": "third", "b": 3}}'), ('{"s": 4}')) t(line)) TO '{TEST_DIR}/first_line_struct.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line_struct.json', columns := {s: 'STRUCT(a INTEGER, b INTEGER)'})
+----
+in line 2: Failed to cast value to numerical: "second"
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line_struct.json', columns := {s: 'STRUCT(b INTEGER, a INTEGER)'})
+----
+in line 2: Failed to cast value to numerical: "second"
+
+# a key that the sample does not have
+statement ok
+COPY (SELECT * FROM (VALUES ('{"a": 1}'), ('{"a": 2, "b": 2}'), ('{"a": "third"}')) t(line)) TO '{TEST_DIR}/first_line_key.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/first_line_key.json', sample_size := 1)
+----
+in line 2: Object {"a":2,"b":2} has unknown key "b"
+
+# the members of a GeoJSON feature and its properties
+statement ok
+COPY (SELECT * FROM (VALUES ('{"type": "Feature", "id": 1, "geometry": null, "properties": {"p": 1}}'), ('{"type": "Feature", "id": 2, "geometry": null, "properties": {"p": "second"}}'), ('{"type": "Feature", "id": "third", "geometry": null, "properties": {"p": 3}}')) t(line)) TO '{TEST_DIR}/first_line.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement error
+SELECT id, p FROM read_json('{TEST_DIR}/first_line.geojsonl', sample_size := 1)
+----
+in line 2: Failed to cast value to numerical: "second"

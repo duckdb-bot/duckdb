@@ -40,6 +40,31 @@ JSONTransformOptions::JSONTransformOptions(bool strict_cast_p, bool error_duplic
       error_unknown_key(error_unknown_key_p), parameters(false, &error_message) {
 }
 
+JSONFirstTransformError::JSONFirstTransformError(JSONTransformOptions &options_p, bool has_error_p)
+    : options(options_p) {
+	if (has_error_p) {
+		Add(options.object_index);
+	}
+}
+
+void JSONFirstTransformError::Add(idx_t index) {
+	if (has_error && object_index <= index) {
+		return;
+	}
+	has_error = true;
+	error_message = options.error_message;
+	object_index = index;
+}
+
+bool JSONFirstTransformError::Finish() {
+	if (!has_error) {
+		return true;
+	}
+	options.error_message = std::move(error_message);
+	options.object_index = object_index;
+	return false;
+}
+
 //! Forward declaration for recursion
 static LogicalType StructureStringToType(yyjson_val *val, ClientContext &context,
                                          const DecimalWidthLimit &decimal_width_limit);
@@ -119,8 +144,9 @@ static inline string_t GetString(yyjson_val *val) {
 	return string_t(unsafe_yyjson_get_str(val), unsafe_yyjson_get_len(val));
 }
 
+//! Only writes the error message when set_error is set, so that it stays the one of the first value that fails
 template <class T, class OP = TryCast>
-static inline bool GetValueNumerical(yyjson_val *val, T &result, JSONTransformOptions &options) {
+static inline bool GetValueNumerical(yyjson_val *val, T &result, JSONTransformOptions &options, bool set_error) {
 	D_ASSERT(unsafe_yyjson_get_tag(val) != (YYJSON_TYPE_NULL | YYJSON_SUBTYPE_NONE));
 	bool success;
 	switch (unsafe_yyjson_get_tag(val)) {
@@ -132,7 +158,7 @@ static inline bool GetValueNumerical(yyjson_val *val, T &result, JSONTransformOp
 		// a number kept as text for a DECIMAL column reads as the default flags would have read it
 		yyjson_val number;
 		if (JSONCommon::ReadRawNumber(val, number)) {
-			return GetValueNumerical<T, OP>(&number, result, options);
+			return GetValueNumerical<T, OP>(&number, result, options, set_error);
 		}
 		success = OP::template Operation<string_t, T>(GetString(val), result, options.strict_cast);
 		break;
@@ -157,7 +183,7 @@ static inline bool GetValueNumerical(yyjson_val *val, T &result, JSONTransformOp
 	default:
 		throw InternalException("Unknown yyjson tag in GetValueNumerical");
 	}
-	if (!success && options.strict_cast) {
+	if (!success && options.strict_cast && set_error) {
 		options.error_message =
 		    StringUtil::Format("Failed to cast value to numerical: %s", JSONCommon::ValToString(val, 50));
 	}
@@ -166,7 +192,7 @@ static inline bool GetValueNumerical(yyjson_val *val, T &result, JSONTransformOp
 
 template <class T, class OP = TryCastToDecimal>
 static inline bool GetValueDecimal(yyjson_val *val, T &result, Vector &vector, uint32_t w, uint32_t s,
-                                   JSONTransformOptions &options) {
+                                   JSONTransformOptions &options, bool set_error) {
 	D_ASSERT(unsafe_yyjson_get_tag(val) != (YYJSON_TYPE_NULL | YYJSON_SUBTYPE_NONE));
 	bool success;
 	switch (unsafe_yyjson_get_tag(val)) {
@@ -200,7 +226,7 @@ static inline bool GetValueDecimal(yyjson_val *val, T &result, Vector &vector, u
 	default:
 		throw InternalException("Unknown yyjson tag in GetValueString");
 	}
-	if (!success && options.strict_cast) {
+	if (!success && options.strict_cast && set_error) {
 		options.error_message =
 		    StringUtil::Format("Failed to cast value to decimal: %s", JSONCommon::ValToString(val, 50));
 	}
@@ -256,7 +282,7 @@ static bool TransformNumerical(yyjson_val *vals[], Vector &result, const idx_t c
 		const auto &val = vals[i];
 		if (!val || unsafe_yyjson_is_null(val)) {
 			validity.SetInvalid(i);
-		} else if (!GetValueNumerical<T>(val, data[i], options)) {
+		} else if (!GetValueNumerical<T>(val, data[i], options, success)) {
 			validity.SetInvalid(i);
 			if (success && options.strict_cast) {
 				options.object_index = i;
@@ -278,7 +304,7 @@ static bool TransformDecimal(yyjson_val *vals[], Vector &result, const idx_t cou
 		const auto &val = vals[i];
 		if (!val || unsafe_yyjson_is_null(val)) {
 			validity.SetInvalid(i);
-		} else if (!GetValueDecimal<T>(val, data[i], result, width, scale, options)) {
+		} else if (!GetValueDecimal<T>(val, data[i], result, width, scale, options, success)) {
 			validity.SetInvalid(i);
 			if (success && options.strict_cast) {
 				options.object_index = i;
@@ -322,22 +348,33 @@ bool JSONTransform::GetStringVector(yyjson_val *vals[], const idx_t count, const
 	return success;
 }
 
+//! The first row with a string that the cast could not convert
+static idx_t GetFirstFailedCast(const Vector &string_vector, const Vector &result, const idx_t count) {
+	const auto source_validity = string_vector.Validity();
+	const auto result_validity = result.Validity();
+	idx_t row = 0;
+	while (row < count && (!source_validity.IsValid(row) || result_validity.IsValid(row))) {
+		row++;
+	}
+	D_ASSERT(row < count);
+	return row;
+}
+
 static bool TransformFromString(yyjson_val *vals[], Vector &result, const idx_t count, JSONTransformOptions &options) {
 	Vector string_vector(LogicalTypeId::VARCHAR, count);
 
-	bool success = true;
+	JSONFirstTransformError first_error(options);
 	if (!JSONTransform::GetStringVector(vals, count, result.GetType(), string_vector, options)) {
-		success = false;
+		first_error.Add(options.object_index);
 	}
 
-	if (!VectorOperations::DefaultTryCast(string_vector, result, count, &options.error_message) &&
-	    options.strict_cast) {
-		options.object_index = 0; // Can't get line number information here
-		options.error_message +=
-		    "\n If this error occurred during read_json, line/object number information is approximate";
-		success = false;
+	// the cast only writes into an empty message
+	string error_message;
+	if (!VectorOperations::DefaultTryCast(string_vector, result, count, &error_message) && options.strict_cast) {
+		options.error_message = error_message;
+		first_error.Add(GetFirstFailedCast(string_vector, result, count));
 	}
-	return success;
+	return first_error.Finish();
 }
 
 //! BLOB reads as the existing VARCHAR rendering, except JSON strings go through the VARCHAR -> BLOB cast so their
@@ -349,7 +386,9 @@ static bool TransformToBlob(yyjson_val *vals[], yyjson_alc *alc, Vector &result,
 	auto &validity = FlatVector::ValidityMutable(result);
 	JSONRawNumberWriter raw_writer(alc);
 
-	CastParameters parameters(options.strict_cast, &options.error_message);
+	// the cast only writes into an empty message
+	string error_message;
+	CastParameters parameters(options.strict_cast, &error_message);
 	bool success = true;
 	for (idx_t i = 0; i < count; i++) {
 		const auto &val = vals[i];
@@ -359,6 +398,7 @@ static bool TransformToBlob(yyjson_val *vals[], yyjson_alc *alc, Vector &result,
 			if (!TryCastToBlob::Operation(GetString(val), data[i], result, parameters)) {
 				validity.SetInvalid(i);
 				if (success && options.strict_cast) {
+					options.error_message = error_message;
 					options.object_index = i;
 					success = false;
 				}
@@ -471,9 +511,9 @@ static bool TransformStringWithFormat(const Vector &string_vector, const StrpTim
 static bool TransformFromStringWithFormat(yyjson_val *vals[], Vector &result, const idx_t count,
                                           JSONTransformOptions &options) {
 	Vector string_vector(LogicalTypeId::VARCHAR, count);
-	bool success = true;
+	JSONFirstTransformError first_error(options);
 	if (!JSONTransform::GetStringVector(vals, count, result.GetType(), string_vector, options)) {
-		success = false;
+		first_error.Add(options.object_index);
 	}
 
 	const auto result_type_id = result.GetType().id();
@@ -499,6 +539,7 @@ static bool TransformFromStringWithFormat(yyjson_val *vals[], Vector &result, co
 	}
 
 	const idx_t parse_limit = (matched_idx != DConstants::INVALID_INDEX) ? matched_idx + 1 : formats.size();
+	bool success = true;
 	for (idx_t i = 0; i < count; i++) {
 		if (!source_validity.RowIsValid(i)) {
 			target_validity.SetInvalid(i);
@@ -513,12 +554,18 @@ static bool TransformFromStringWithFormat(yyjson_val *vals[], Vector &result, co
 		if (!parsed) {
 			target_validity.SetInvalid(i);
 			if (success && options.strict_cast) {
-				options.object_index = i;
+				if (error_message.empty()) {
+					// the value matches a format and is no date or timestamp
+					error_message = StringUtil::Format("Could not convert string \"%s\" to %s",
+					                                   source_strings[i].GetString(), result.GetType().ToString());
+				}
+				options.error_message = error_message;
+				first_error.Add(i);
 				success = false;
 			}
 		}
 	}
-	return success;
+	return first_error.Finish();
 }
 
 static bool TransformToString(yyjson_val *vals[], yyjson_alc *alc, Vector &result, const idx_t count,
@@ -658,14 +705,16 @@ bool JSONTransform::TransformObject(yyjson_val *objects[], yyjson_alc *alc, cons
 	                                                                  error_unknown_key)
 	                   : AssignObjectValues<json_key_map_t<idx_t>>(objects, alc, count, names, nested_vals, options,
 	                                                               error_unknown_key);
+	JSONFirstTransformError first_error(options, !success);
 
 	for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {
 		auto child_column_index = column_indices ? &(*column_indices)[col_idx] : nullptr;
 		if (!JSONTransform::Transform(nested_vals[col_idx], alc, *result_vectors[col_idx], count, options,
 		                              child_column_index)) {
-			success = false;
+			first_error.Add(options.object_index);
 		}
 	}
+	success = first_error.Finish();
 
 	if (!options.delay_error && !success) {
 		throw InvalidInputException(options.error_message);
@@ -717,6 +766,21 @@ static bool TransformObjectInternal(yyjson_val *objects[], yyjson_alc *alc, Vect
 	const auto error_unknown_key = child_count == child_vs.size(); // Nothing projected out, error if unknown
 	return JSONTransform::TransformObject(objects, alc, count, child_names, child_vectors, options, child_indices,
 	                                      error_unknown_key);
+}
+
+//! The row whose list holds the element at a position of the child vector
+static idx_t GetRowOfListElement(const list_entry_t *list_entries, const ValidityMask &list_validity, const idx_t count,
+                                 const idx_t element_index) {
+	for (idx_t i = 0; i < count; i++) {
+		if (!list_validity.RowIsValid(i)) {
+			continue;
+		}
+		auto &entry = list_entries[i];
+		if (element_index >= entry.offset && element_index < entry.offset + entry.length) {
+			return i;
+		}
+	}
+	return element_index;
 }
 
 static bool TransformArrayToList(yyjson_val *arrays[], yyjson_alc *alc, Vector &result, const idx_t count,
@@ -772,23 +836,13 @@ static bool TransformArrayToList(yyjson_val *arrays[], yyjson_alc *alc, Vector &
 	}
 	D_ASSERT(list_i == offset);
 
-	if (!success) {
-		// Set object index in case of error in nested list so we can get accurate line number information
-		for (idx_t i = 0; i < count; i++) {
-			if (!list_validity.RowIsValid(i)) {
-				continue;
-			}
-			auto &entry = list_entries[i];
-			if (options.object_index >= entry.offset && options.object_index < entry.offset + entry.length) {
-				options.object_index = i;
-			}
-		}
-	}
+	JSONFirstTransformError first_error(options, !success);
 
-	// Transform array values
+	// Transform array values, the line number of an error at an element comes from the row of its list
 	if (!JSONTransform::Transform(nested_vals, alc, ListVector::GetChildMutable(result), offset, options, nullptr)) {
-		success = false;
+		first_error.Add(GetRowOfListElement(list_entries, list_validity, count, options.object_index));
 	}
+	success = first_error.Finish();
 
 	if (!options.delay_error && !success) {
 		throw InvalidInputException(options.error_message);
@@ -839,11 +893,13 @@ static bool TransformArrayToTuple(yyjson_val *arrays[], yyjson_alc *alc, Vector 
 		}
 	}
 
+	JSONFirstTransformError first_error(options, !success);
 	for (idx_t child_i = 0; child_i < child_count; child_i++) {
 		if (!JSONTransform::Transform(nested_vals + child_i * count, alc, child_vs[child_i], count, options, nullptr)) {
-			success = false;
+			first_error.Add(options.object_index);
 		}
 	}
+	success = first_error.Finish();
 
 	if (!options.delay_error && !success) {
 		throw InvalidInputException(options.error_message);
@@ -916,24 +972,14 @@ static bool TransformArrayToArray(yyjson_val *arrays[], yyjson_alc *alc, Vector 
 		}
 	}
 
-	if (!success) {
-		// Set object index in case of error in nested array so we can get accurate line number information
-		for (idx_t i = 0; i < count; i++) {
-			if (!result_validity.RowIsValid(i)) {
-				continue;
-			}
-			auto offset = i * array_size;
-			if (options.object_index >= offset && options.object_index < offset + array_size) {
-				options.object_index = i;
-			}
-		}
-	}
+	JSONFirstTransformError first_error(options, !success);
 
-	// Transform array values
+	// Transform array values, the line number of an error at an element comes from the row of its array
 	if (!JSONTransform::Transform(nested_vals, alc, ArrayVector::GetChildMutable(result), child_count, options,
 	                              nullptr)) {
-		success = false;
+		first_error.Add(options.object_index / array_size);
 	}
+	success = first_error.Finish();
 
 	if (!options.delay_error && !success) {
 		throw InvalidInputException(options.error_message);
@@ -998,14 +1044,16 @@ static bool TransformObjectToMap(yyjson_val *objects[], yyjson_alc *alc, Vector 
 	}
 	D_ASSERT(list_offset == list_size);
 
-	// Transform keys
+	JSONFirstTransformError first_error(options, !success);
+
+	// Transform keys, the line number of an error at a key or a value comes from the row of its map
 	if (!JSONTransform::Transform(keys, alc, MapVector::GetKeys(result), list_size, options, nullptr)) {
-		success = false;
+		first_error.Add(GetRowOfListElement(list_entries, list_validity, count, options.object_index));
 	}
 
 	// Transform values
 	if (!JSONTransform::Transform(vals, alc, MapVector::GetValues(result), list_size, options, nullptr)) {
-		success = false;
+		first_error.Add(GetRowOfListElement(list_entries, list_validity, count, options.object_index));
 	}
 
 	// objects can have duplicate keys, and keys that fail to transform in non-strict mode are NULL
@@ -1033,12 +1081,12 @@ static bool TransformObjectToMap(yyjson_val *objects[], yyjson_alc *alc, Vector 
 			continue;
 		}
 		list_validity.SetInvalid(i);
-		if (success && options.strict_cast) {
+		if (options.strict_cast) {
 			options.error_message = invalid_reason;
-			options.object_index = i;
-			success = false;
+			first_error.Add(i);
 		}
 	}
+	success = first_error.Finish();
 
 	if (!options.delay_error && !success) {
 		throw InvalidInputException(options.error_message);
@@ -1076,17 +1124,16 @@ static bool TransformValueIntoUnion(yyjson_val **vals, yyjson_alc *alc, Vector &
 		names.emplace_back(field.first);
 	}
 
-	bool success = true;
+	JSONFirstTransformError first_error(options);
 
 	auto &validity = FlatVector::ValidityMutable(result);
 
 	auto set_error = [&](idx_t i, const string &message) {
 		validity.SetInvalid(i);
 		result.SetValue(i, Value(nullptr));
-		if (success && options.strict_cast) {
+		if (options.strict_cast) {
 			options.error_message = message;
-			options.object_index = i;
-			success = false;
+			first_error.Add(i);
 		}
 	};
 
@@ -1128,13 +1175,14 @@ static bool TransformValueIntoUnion(yyjson_val **vals, yyjson_alc *alc, Vector &
 
 		Vector single(UnionType::GetMemberType(type, actual_tag), 1);
 		if (!JSONTransform::Transform(&val, alc, single, 1, options, nullptr)) {
-			success = false;
+			// the member is transformed on its own, its error is in this row
+			first_error.Add(i);
 		}
 
 		result.SetValue(i, Value::UNION(fields, actual_tag, single.GetValue(0)));
 	}
 
-	return success;
+	return first_error.Finish();
 }
 
 bool JSONTransform::Transform(yyjson_val *vals[], yyjson_alc *alc, Vector &result, const idx_t count,

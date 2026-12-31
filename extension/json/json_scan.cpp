@@ -468,21 +468,23 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 	}
 
 	// "type", "properties" and "bbox" are consumed by the unnesting, so unknown keys are expected in both groups
-	bool success = true;
-	if (!feature_names.empty()) {
-		success = JSONTransform::TransformObject(values, alc, count, feature_names, feature_vectors, transform_options,
-		                                         feature_indices, false);
+	JSONFirstTransformError first_error(transform_options);
+	if (!feature_names.empty() && !JSONTransform::TransformObject(values, alc, count, feature_names, feature_vectors,
+	                                                              transform_options, feature_indices, false)) {
+		first_error.Add(transform_options.object_index);
 	}
-	if (success && !property_names.empty()) {
+	if (!property_names.empty()) {
 		vector<yyjson_val *> property_values(count);
 		for (idx_t i = 0; i < count; i++) {
 			auto &val = values[i];
 			property_values[i] = val && unsafe_yyjson_is_obj(val) ? yyjson_obj_get(val, "properties") : nullptr;
 		}
-		success = JSONTransform::TransformObject(property_values.data(), alc, count, property_names, property_vectors,
-		                                         transform_options, property_indices, false);
+		if (!JSONTransform::TransformObject(property_values.data(), alc, count, property_names, property_vectors,
+		                                    transform_options, property_indices, false)) {
+			first_error.Add(transform_options.object_index);
+		}
 	}
-	return success;
+	return first_error.Finish();
 }
 
 void ReadJSONFunction(ClientContext &context, JSONReader &json_reader, JSONScanGlobalState &gstate,

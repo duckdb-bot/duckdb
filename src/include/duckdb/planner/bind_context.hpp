@@ -55,6 +55,8 @@ public:
 	//! Like GetMatchingBindings, but returns the top 3 most similar bindings (in levenshtein distance) instead of the
 	//! matching ones
 	vector<Identifier> GetSimilarBindings(const Identifier &column_name);
+	//! Lets an unqualified column name refer to the table with this name when other tables have the column as well
+	void PreferTable(Identifier table_name);
 
 	optional_ptr<CTEBinding> GetCTEBinding(const BindingAlias &ctename);
 	//! Binds a column expression to the base table. Returns the bound expression
@@ -177,6 +179,7 @@ public:
 
 private:
 	void AddBinding(unique_ptr<Binding> binding);
+	optional_ptr<Binding> GetPreferredBinding(const Identifier &column_name);
 	unique_ptr<ParsedExpression> CreateColumnReferenceInternal(const BindingAlias &table_alias,
 	                                                           optional_ptr<Binding> binding,
 	                                                           const Identifier &column_name, ColumnBindType bind_type);
@@ -191,5 +194,7 @@ private:
 	identifier_map_t<reference_set_t<UsingColumnSet>> using_columns;
 	//! The set of CTE bindings
 	vector<unique_ptr<CTEBinding>> cte_bindings;
+	//! The table that unqualified column names prefer, if any
+	Identifier preferred_table;
 };
 } // namespace duckdb

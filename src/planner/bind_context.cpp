@@ -46,8 +46,23 @@ string MinimumUniqueAlias(const BindingAlias &alias, const BindingAlias &other) 
 	return alias.ToString();
 }
 
+void BindContext::PreferTable(Identifier table_name) {
+	preferred_table = std::move(table_name);
+}
+
+optional_ptr<Binding> BindContext::GetPreferredBinding(const Identifier &column_name) {
+	if (preferred_table.empty()) {
+		return nullptr;
+	}
+	ErrorData error;
+	return GetBinding(BindingAlias(preferred_table), column_name, error);
+}
+
 optional_ptr<Binding> BindContext::GetMatchingBinding(const Identifier &column_name, QueryErrorContext context) {
-	optional_ptr<Binding> result;
+	auto result = GetPreferredBinding(column_name);
+	if (result) {
+		return result;
+	}
 	for (auto &binding_ptr : bindings_list) {
 		auto &binding = *binding_ptr;
 		auto is_using_binding = GetUsingBinding(column_name, binding.GetBindingAlias());
@@ -95,7 +110,7 @@ void BindContext::AddUsingBinding(const Identifier &column_name, UsingColumnSet 
 
 optional_ptr<UsingColumnSet> BindContext::GetUsingBinding(const Identifier &column_name) {
 	auto entry = using_columns.find(column_name);
-	if (entry == using_columns.end()) {
+	if (entry == using_columns.end() || GetPreferredBinding(column_name)) {
 		return nullptr;
 	}
 	auto &using_bindings = entry->second;

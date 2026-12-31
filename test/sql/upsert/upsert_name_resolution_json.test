@@ -1,0 +1,53 @@
+# name: test/sql/upsert/upsert_name_resolution_json.test
+# description: Names beside a JSON arrow in ON CONFLICT DO UPDATE resolve as in UPDATE
+# group: [upsert]
+
+require json
+
+statement ok
+CREATE TABLE t(id INTEGER PRIMARY KEY, j JSON, k VARCHAR, v VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, '{"a": 5, "b": 6}', 'b', 'old');
+
+query I
+INSERT INTO t VALUES (1, '{"a": 9}', 'a', 'new')
+ON CONFLICT (id) DO UPDATE SET v = concat(j -> k, ' ', j ->> 'a', ' ', EXCLUDED.j -> EXCLUDED.k)
+WHERE concat(j -> k, '') = '6'
+RETURNING v;
+----
+6 5 9
+
+# inside of a lambda
+query I
+INSERT INTO t VALUES (1, '{"a": 9}', 'a', 'new')
+ON CONFLICT (id) DO UPDATE SET v = list_transform([1], lambda x: concat(j -> k, x, list_transform([x], lambda y: y + 1)::VARCHAR))::VARCHAR
+RETURNING v;
+----
+['61[2]']
+
+# a subquery is refused inside of a side of the arrow, one that is a whole side of the arrow passes
+statement error
+INSERT INTO t VALUES (1, '{"a": 9}', 'a', 'new')
+ON CONFLICT (id) DO UPDATE SET v = concat([(SELECT '{"a": 1}')][1]::JSON -> 'a', '!');
+----
+DO UPDATE SET clause cannot contain a subquery
+
+statement error
+INSERT INTO t VALUES (1, '{"a": 9}', 'a', 'new')
+ON CONFLICT (id) DO UPDATE SET v = concat(j -> concat((SELECT 'a')), '!');
+----
+DO UPDATE SET clause cannot contain a subquery
+
+statement error
+INSERT INTO t VALUES (1, '{"a": 9}', 'a', 'new')
+ON CONFLICT (id) DO UPDATE SET v = (j -> (SELECT 'a')) ->> '$';
+----
+DO UPDATE SET clause cannot contain a subquery
+
+query I
+INSERT INTO t VALUES (1, '{"a": 9}', 'a', 'new')
+ON CONFLICT (id) DO UPDATE SET v = concat((SELECT '{"a": 1}'::JSON) -> 'a', '!')
+RETURNING v;
+----
+1!

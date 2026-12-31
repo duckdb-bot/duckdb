@@ -1,0 +1,256 @@
+# name: test/sql/json/table/read_json_schema_map_objects.test
+# description: A schema reads the keys of objects that are detected as a MAP
+# group: [table]
+
+require json
+
+# One object with 250 keys, which is detected as a MAP
+statement ok
+COPY (
+	SELECT '{' || string_agg('"k' || i || '":' || i, ',' ORDER BY i) || '}' FROM range(250) t(i)
+) TO '{TEMP_DIR}/wide.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEMP_DIR}/wide.json'));
+----
+json	MAP(VARCHAR, BIGINT)
+
+# The columns of the schema read their keys and not their defaults
+query II
+SELECT *
+FROM read_json('{TEMP_DIR}/wide.json', schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+5	6
+
+query II
+SELECT *
+FROM read_json('{TEMP_DIR}/wide.json', records = true, schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+5	6
+
+# A column under another name than its key, and a type that needs a cast
+query TT
+SELECT five, six
+FROM read_json('{TEMP_DIR}/wide.json', schema = MAP {
+	'k5': {'name': 'five', 'type': 'VARCHAR', 'default_value': NULL},
+	'K6': {'name': 'six', 'type': 'DOUBLE', 'default_value': NULL}
+});
+----
+5	6.0
+
+# A key that the file does not have still takes its default
+query II
+SELECT *
+FROM read_json('{TEMP_DIR}/wide.json', schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'other': {'name': 'other', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+5	-1
+
+query II
+SELECT *
+FROM read_json('{TEMP_DIR}/wide.json', schema = MAP {
+	'x': {'name': 'x', 'type': 'INTEGER', 'default_value': NULL},
+	'other': {'name': 'other', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+NULL	-1
+
+# 300 objects with one key in common and one key of their own
+statement ok
+COPY (
+	SELECT string_agg('{"k5":' || i || ',"key_' || i || '":' || i || '}', chr(10) ORDER BY i) FROM range(300) t(i)
+) TO '{TEMP_DIR}/sparse.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT count(*), sum(k5), min(k6), max(k6)
+FROM read_json('{TEMP_DIR}/sparse.json', schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+300	44850	-1	-1
+
+# A sample of ten of them is detected as a STRUCT, which reads the same
+query II
+SELECT count(*), sum(k5)
+FROM read_json('{TEMP_DIR}/sparse.json', format = 'newline_delimited', sample_size = 10, schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+300	44850
+
+# A key of the schema that the sample does not have takes its default in the whole file
+statement ok
+COPY (
+	SELECT string_agg('{"k5":' || i || ',"key_' || i || '":' || i || '}', chr(10) ORDER BY i) || chr(10) || '{"K6":7}'
+	FROM range(300) t(i)
+) TO '{TEMP_DIR}/late_key.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), sum(k5), max(k6)
+FROM read_json('{TEMP_DIR}/late_key.json', format = 'newline_delimited', sample_size = 300, schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+301	44850	-1
+
+# As it does when the same objects are detected as a STRUCT
+query III
+SELECT count(*), sum(k5), max(k6)
+FROM read_json('{TEMP_DIR}/late_key.json', format = 'newline_delimited', sample_size = 300,
+               map_inference_threshold = -1, schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+301	44850	-1
+
+# A larger sample has the key
+query III
+SELECT count(*), sum(k5), max(k6)
+FROM read_json('{TEMP_DIR}/late_key.json', format = 'newline_delimited', schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+301	44850	7
+
+# A schema that names the one column of whole values still reads the objects whole
+query II
+SELECT cardinality(j), unused
+FROM read_json('{TEMP_DIR}/wide.json', schema = MAP {
+	'json': {'name': 'j', 'type': 'MAP(VARCHAR, BIGINT)', 'default_value': NULL},
+	'k5': {'name': 'unused', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+250	-1
+
+# Objects whose keys are too rare for a STRUCT, with a key inside a value that only later objects have
+statement ok
+COPY (
+	SELECT unnest(['{"a":{"x":1},"z0":0}', '{"a":{"x":2},"z1":0}', '{"a":{"x":3,"y":8},"z1":0}',
+	               '{"a":{"x":4,"y":9},"z1":0}'])
+) TO '{TEMP_DIR}/nested.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column_name
+FROM (DESCRIBE SELECT * FROM read_json('{TEMP_DIR}/nested.json', field_appearance_threshold = 0.7, sample_size = 2));
+----
+json
+
+# A schema that reads every sampled key leaves the check for unknown keys on, as for a STRUCT
+statement error
+SELECT *
+FROM read_json('{TEMP_DIR}/nested.json', field_appearance_threshold = 0.7, sample_size = 2, schema = MAP {
+	'a': {'name': 'a', 'type': 'STRUCT(x INTEGER, y INTEGER)', 'default_value': NULL},
+	'z0': {'name': 'z0', 'type': 'INTEGER', 'default_value': 0},
+	'z1': {'name': 'z1', 'type': 'INTEGER', 'default_value': 0}
+});
+----
+has unknown key "y"
+
+statement error
+SELECT *
+FROM read_json('{TEMP_DIR}/nested.json', map_inference_threshold = -1, sample_size = 2, schema = MAP {
+	'a': {'name': 'a', 'type': 'STRUCT(x INTEGER, y INTEGER)', 'default_value': NULL},
+	'z0': {'name': 'z0', 'type': 'INTEGER', 'default_value': 0},
+	'z1': {'name': 'z1', 'type': 'INTEGER', 'default_value': 0}
+});
+----
+has unknown key "y"
+
+query III
+SELECT sum(a.x), sum(a.y), sum(z1)
+FROM read_json('{TEMP_DIR}/nested.json', field_appearance_threshold = 0.7, sample_size = -1, schema = MAP {
+	'a': {'name': 'a', 'type': 'STRUCT(x INTEGER, y INTEGER)', 'default_value': NULL},
+	'z0': {'name': 'z0', 'type': 'INTEGER', 'default_value': 0},
+	'z1': {'name': 'z1', 'type': 'INTEGER', 'default_value': 0}
+});
+----
+10	17	0
+
+# A schema that leaves a sampled key out reads the file like a query that does not read every column
+query II
+SELECT sum(a.x), sum(z1)
+FROM read_json('{TEMP_DIR}/nested.json', field_appearance_threshold = 0.7, sample_size = 2, schema = MAP {
+	'a': {'name': 'a', 'type': 'STRUCT(x INTEGER, y INTEGER)', 'default_value': NULL},
+	'z1': {'name': 'z1', 'type': 'INTEGER', 'default_value': 0}
+});
+----
+10	0
+
+# A column of the schema that comes from the path of the file, while a later object has a key of its name
+statement ok
+COPY (
+	SELECT '{"a":1,"x":0}' || chr(10) || '{"a":1,"x":0,"p":7}' AS line, 42 AS p
+) TO '{TEMP_DIR}/hive' (FORMAT csv, PARTITION_BY (p), HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT sum(a), max(p)
+FROM read_json('{TEMP_DIR}/hive/*/*.csv', hive_partitioning = true, map_inference_threshold = 0, sample_size = 1,
+               schema = MAP {
+	'a': {'name': 'a', 'type': 'INTEGER', 'default_value': -1},
+	'p': {'name': 'p', 'type': 'BIGINT', 'default_value': -1}
+});
+----
+2	42
+
+# A key that is null in the whole sample is read from the rest of the file
+statement ok
+COPY (
+	SELECT '{"k5":null,' || string_agg('"n' || i || '":' || i, ',' ORDER BY i) || '}' || chr(10) ||
+	       '{"k5":5,' || string_agg('"n' || i || '":' || i, ',' ORDER BY i) || '}'
+	FROM range(250) t(i)
+) TO '{TEMP_DIR}/null_first.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(k5)
+FROM read_json('{TEMP_DIR}/null_first.json', format = 'newline_delimited', sample_size = 1, schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+2	5
+
+# Values that are not all objects are read as before, where no column of the schema is found
+statement ok
+COPY (
+	SELECT unnest(['{"k5":1}', '[1,2]'])
+) TO '{TEMP_DIR}/values.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT *
+FROM read_json('{TEMP_DIR}/values.json', format = 'newline_delimited', schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+NULL	-1
+NULL	-1
+
+# Next to a file whose objects are detected as a STRUCT
+statement ok
+COPY (
+	SELECT unnest(['{"k5":50,"k6":60}', '{"k5":51}'])
+) TO '{TEMP_DIR}/narrow.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT *
+FROM read_json(['{TEMP_DIR}/wide.json', '{TEMP_DIR}/narrow.json'], schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+})
+ORDER BY k5;
+----
+5	6
+50	60
+51	NULL

@@ -128,6 +128,8 @@ struct JSONReaderOptions {
 	//! If a struct contains more fields than this threshold with at least 80% similar types,
 	//! we infer it as MAP type
 	idx_t map_inference_threshold = 200;
+	//! The keys that a schema given for the scan identifies its columns by, when the columns of the file are detected
+	vector<string> schema_keys;
 	//! User-provided list of names (in order)
 	vector<Identifier> name_list;
 	//! User-provided list of types (in order)

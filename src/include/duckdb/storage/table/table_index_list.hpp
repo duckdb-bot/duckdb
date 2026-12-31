@@ -104,8 +104,8 @@ public:
 		annotated_shared_lock lock(index_entries_lock);
 		return unbound_count != 0;
 	}
-	//! Returns true if an unbound index has buffered WAL operations.
-	bool HasBufferedReplays() const;
+	//! Returns true if a checkpoint would lose buffered WAL operations or old storage of an unbound index.
+	bool MustBindBeforeCheckpoint() const;
 	//! Returns true, if there are unique indexes.
 	bool HasUniqueIndexes() const;
 	//! Verifies all unique ART indexes that are not deferred, optionally recording conflicts.

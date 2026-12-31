@@ -75,22 +75,28 @@ public:
 	void SetModifications(DatabaseModificationType type) override;
 
 	bool ShouldWriteToWAL(AttachedDatabase &db);
-	ErrorData PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db) noexcept;
+	//! The error that the commit steps report when memory runs out, as they cannot throw. Empty without changes
+	ErrorData PrepareAllocationFailure();
+	ErrorData PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db,
+	                                   ErrorData &allocation_failure) noexcept;
 	//! Appends the local storage to the tables; with a WAL, the commit state records the optimistically written blocks
 	ErrorData AppendLocalStorage(ClientContext &context, AttachedDatabase &db,
-	                             unique_ptr<StorageCommitState> &commit_state) noexcept;
+	                             unique_ptr<StorageCommitState> &commit_state, ErrorData &allocation_failure) noexcept;
 	//! Writes the undo buffer to the WAL, with the commit state of AppendLocalStorage
-	ErrorData WriteToWAL(ClientContext &context, AttachedDatabase &db,
-	                     unique_ptr<StorageCommitState> &commit_state) noexcept;
+	ErrorData WriteToWAL(ClientContext &context, AttachedDatabase &db, unique_ptr<StorageCommitState> &commit_state,
+	                     ErrorData &allocation_failure) noexcept;
 	//! Commit the current transaction with the given commit identifier. Returns an error message if the transaction
 	//! commit failed, or an empty string if the commit was successful
-	ErrorData Commit(AttachedDatabase &db, CommitInfo &commit_info,
-	                 unique_ptr<StorageCommitState> commit_state) noexcept;
+	ErrorData Commit(AttachedDatabase &db, CommitInfo &commit_info, unique_ptr<StorageCommitState> commit_state,
+	                 ErrorData &allocation_failure) noexcept;
 	//! Returns whether or not a commit of this transaction should trigger an automatic checkpoint
 	bool AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties);
 
 	//! Rollback
 	ErrorData Rollback();
+	//! Rollback after a failed commit, with its commit state if set. Invalidates the database and throws if it fails
+	void RollbackFailedCommit(AttachedDatabase &db, const ErrorData &commit_error,
+	                          unique_ptr<StorageCommitState> &commit_state);
 	//! Cleanup the undo buffer
 	void Cleanup(VisibilityBound lowest_visibility_bound);
 

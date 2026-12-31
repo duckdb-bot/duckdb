@@ -844,8 +844,13 @@ void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &
 		}
 	} catch (std::exception &ex) {
 		// the shared table or indexes may be partially modified: no checkpoint may persist them
-		table.db.Invalidate("flushing table \"" + table.GetTableName() + "\" during commit failed",
-		                    ErrorData(ex).RawMessage());
+		try {
+			table.db.Invalidate("flushing table \"" + table.GetTableName() + "\" during commit failed",
+			                    ErrorData(ex).RawMessage());
+		} catch (...) { // NOLINT
+			// there is no memory for the message, and invalidating the instance needs none
+			ValidChecker::Invalidate(table.db.GetDatabase(), "out of memory");
+		}
 		throw;
 	}
 	if (error.HasError()) {

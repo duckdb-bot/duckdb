@@ -170,7 +170,8 @@ void QueryExpressionIterator::Visit(TableRef &ref) {
 		for (auto &expr : mr_ref.config->defines_expression_list) {
 			expr_callback(expr);
 		}
-		if (mr_ref.config->pattern) {
+		// the names in a pattern are variables of the pattern, never columns or parameters of a macro
+		if (all_expressions && mr_ref.config->pattern) {
 			expr_callback(mr_ref.config->pattern);
 		}
 		if (mr_ref.input) {

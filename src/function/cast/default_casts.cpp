@@ -26,6 +26,7 @@ BoundCastData::~BoundCastData() {
 
 unique_ptr<CastLocalState> CastLocalState::Initialize(const BoundCastInfo &cast, optional_ptr<ClientContext> context) {
 	auto result = make_uniq<CastLocalState>();
+	result->context = context;
 	if (cast.HasInitLocalState()) {
 		CastLocalStateParameters parameters(context, cast.GetCastData());
 		result->local_state = cast.InitLocalState(parameters);

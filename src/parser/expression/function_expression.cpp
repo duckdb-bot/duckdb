@@ -133,7 +133,11 @@ void FunctionExpression::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<Identifier>(200, "function_name", qualified_name.Name());
 	serializer.WritePropertyWithDefault<Identifier>(201, "schema", qualified_name.Schema());
 
-	if (!serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
+	// the marker of a legacy call is unknown to release v2.0.0, which reads children as a legacy call instead
+	const bool has_legacy_marker = serializer.ShouldSerialize(StorageVersion::V2_1_0);
+	const bool legacy_children =
+	    !serializer.ShouldSerialize(StorageVersion::V2_0_0) || (is_legacy_function_call && !has_legacy_marker);
+	if (legacy_children) {
 		// Legacy serialization.
 		vector<unique_ptr<ParsedExpression>> children;
 		for (auto &arg : arguments) {
@@ -151,7 +155,7 @@ void FunctionExpression::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(207, "export_state", export_state);
 	serializer.WritePropertyWithDefault<Identifier>(208, "catalog", qualified_name.Catalog());
 
-	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
+	if (!legacy_children) {
 		serializer.WritePropertyWithDefault<vector<FunctionArgument>>(209, "arguments", arguments);
 	}
 
@@ -160,7 +164,7 @@ void FunctionExpression::Serialize(Serializer &serializer) const {
 		serializer.WriteProperty<QualifiedName>(210, "qualified_name", qualified_name);
 	}
 
-	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
+	if (has_legacy_marker) {
 		serializer.WritePropertyWithDefault<bool>(211, "is_legacy_function_call", is_legacy_function_call);
 	}
 }

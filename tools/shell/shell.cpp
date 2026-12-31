@@ -2305,6 +2305,21 @@ bool ShellState::ReadFromFile(const string &file) {
 	return ProcessInput(InputMode::FILE) == 0;
 }
 
+//! The entries of sqlite_master with the path of the table as its name, which starts with a dot and the database
+static constexpr const char *ENTRIES_WITH_PATH = R"((
+WITH RECURSIVE schemas AS (
+  SELECT oid, '.' || database_name || '.' || schema_name AS path FROM duckdb_schemas() WHERE parent_schema_oid IS NULL
+  UNION ALL
+  SELECT child.oid, path || '.' || child.schema_name
+  FROM duckdb_schemas() child JOIN schemas parent ON child.parent_schema_oid = parent.oid
+)
+SELECT type, name, path || '.' || tbl_name AS tbl_name, sql FROM (
+  SELECT 'table' AS type, table_name AS name, table_name AS tbl_name, sql, schema_oid FROM duckdb_tables
+  UNION ALL SELECT 'view', view_name, view_name, sql, schema_oid FROM duckdb_views
+  UNION ALL SELECT 'index', index_name, table_name, sql, schema_oid FROM duckdb_indexes
+) JOIN schemas ON schema_oid = oid
+))";
+
 bool ShellState::DisplaySchemas(const vector<string> &args) {
 	const char *zName = nullptr;
 	bool bDebug = 0;
@@ -2337,20 +2352,24 @@ bool ShellState::DisplaySchemas(const vector<string> &args) {
 	renderer->show_header = false;
 
 	string sSelect;
+	const bool has_path = zName && strchr(zName, '.');
 	// by default the stored SQL is pretty-printed through the duckdb_format_sql function
 	// (unless --no-indent/--no-format was passed)
-	sSelect +=
-	    bFormat ? "SELECT duckdb_format_sql(sql) FROM sqlite_master WHERE " : "SELECT sql FROM sqlite_master WHERE ";
+	sSelect += bFormat ? "SELECT duckdb_format_sql(sql) FROM " : "SELECT sql FROM ";
+	sSelect += has_path ? ENTRIES_WITH_PATH : "sqlite_master";
+	sSelect += " WHERE ";
 	if (zName) {
-		auto zQarg = StringUtil::Format("%s", SQLString(zName));
 		int bGlob = strchr(zName, '*') != 0 || strchr(zName, '?') != 0 || strchr(zName, '[') != 0;
-		if (strchr(zName, '.')) {
-			sSelect += "lower(printf('%s.%s',sname,tbl_name))";
-		} else {
-			sSelect += "lower(tbl_name)";
+		string pattern = zName;
+		if (has_path) {
+			// the pattern can leave out the first names of the path
+			pattern = (bGlob ? "*." : "%.") + pattern;
 		}
+		pattern = StringUtil::Format("%s", SQLString(pattern));
+		sSelect += "lower(tbl_name)";
 		sSelect += bGlob ? " GLOB " : " LIKE ";
-		sSelect += zQarg.c_str();
+		// a range such as [A-z] has other characters in lower case
+		sSelect += strchr(zName, '[') ? pattern : "lower(" + pattern + ")";
 		if (!bGlob) {
 			sSelect += " ESCAPE '\\' ";
 		}

@@ -571,6 +571,70 @@ def test_schema(shell, pattern):
     result = test.run()
     result.check_stdout("CREATE TABLE test(\n    a INTEGER,\n    b VARCHAR\n);")
 
+@pytest.mark.parametrize("pattern", [
+    "s1.t",
+    "S1.T",
+    "memory.s1.t",
+    "s_.t",
+    "s?.t",
+    "[r-s]1.*"
+])
+def test_schema_qualified_pattern(shell, pattern):
+    test = (
+        ShellTest(shell)
+        .statement("CREATE TABLE t(a INTEGER);")
+        .statement("CREATE SCHEMA s1;")
+        .statement("CREATE TABLE s1.t(b INTEGER);")
+        .statement("CREATE INDEX idx ON s1.t(b);")
+        .statement(f".schema --no-indent {pattern}")
+    )
+    result = test.run()
+    assert result.stdout.splitlines() == ["CREATE INDEX idx ON s1.t(b);", "CREATE TABLE s1.t(b INTEGER);"]
+
+@pytest.mark.parametrize("pattern", ["a.b.t", "b.t", "a.%.T", "file.db.a.b.t"])
+def test_schema_nested_pattern(shell, pattern):
+    test = (
+        ShellTest(shell)
+        .statement("ATTACH ':memory:' AS \"file.db\";")
+        .statement("USE \"file.db\";")
+        .statement("CREATE SCHEMA a;")
+        .statement("CREATE SCHEMA a.b;")
+        .statement("CREATE TABLE a.t(i INTEGER);")
+        .statement("CREATE VIEW a.b.t AS SELECT 42 AS j;")
+        .statement(f".schema --no-indent {pattern}")
+    )
+    result = test.run()
+    assert result.stdout.splitlines() == ["CREATE VIEW a.b.t AS SELECT 42 AS j;"]
+
+def test_schema_name_with_dot(shell):
+    test = (
+        ShellTest(shell)
+        .statement('CREATE TABLE "data.csv"(i INTEGER);')
+        .statement("CREATE TABLE csv(j INTEGER);")
+        .statement(".schema --no-indent data.csv")
+    )
+    result = test.run()
+    assert result.stdout.splitlines() == ['CREATE TABLE "data.csv"(i INTEGER);']
+
+@pytest.mark.parametrize("pattern", ["MyTable", "mytable", "My%", "MY*"])
+def test_schema_pattern_case(shell, pattern):
+    test = (
+        ShellTest(shell)
+        .statement("CREATE TABLE MyTable(a INTEGER);")
+        .statement(f".schema {pattern}")
+    )
+    result = test.run()
+    result.check_stdout("CREATE TABLE MyTable")
+
+def test_schema_pattern_range(shell):
+    test = (
+        ShellTest(shell)
+        .statement("CREATE TABLE _t(a INTEGER);")
+        .statement(".schema [A-z]*")
+    )
+    result = test.run()
+    result.check_stdout("CREATE TABLE _t")
+
 def test_schema_indent(shell):
     test = (
         ShellTest(shell)

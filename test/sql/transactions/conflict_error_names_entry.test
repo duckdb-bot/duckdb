@@ -1,0 +1,137 @@
+# name: test/sql/transactions/conflict_error_names_entry.test
+# description: The error of a write-write conflict in the catalog names the entry that conflicts
+# group: [transactions]
+
+statement ok
+CREATE TABLE tbl(i INTEGER)
+
+statement ok
+CREATE TABLE other(i INTEGER)
+
+# entries that another connection has created
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE new_table(i INTEGER)
+
+statement ok con1
+CREATE VIEW new_view AS SELECT 42
+
+statement ok con1
+CREATE MACRO new_macro() AS 42
+
+statement ok con1
+CREATE MACRO new_table_macro() AS TABLE SELECT 42
+
+statement ok con1
+CREATE SEQUENCE new_sequence
+
+statement ok con1
+CREATE TYPE new_type AS INTEGER
+
+statement ok con1
+CREATE INDEX new_index ON tbl(i)
+
+statement error con2
+CREATE TABLE new_table(i INTEGER)
+----
+Catalog write-write conflict on create with "new_table"
+
+statement error con2
+CREATE TABLE IF NOT EXISTS new_table(i INTEGER)
+----
+Catalog write-write conflict on create with "new_table"
+
+statement error con2
+CREATE OR REPLACE VIEW new_view AS SELECT 42
+----
+Catalog write-write conflict on create with "new_view"
+
+statement error con2
+CREATE MACRO new_macro() AS 42
+----
+Catalog write-write conflict on create with "new_macro"
+
+statement error con2
+CREATE MACRO new_table_macro() AS TABLE SELECT 42
+----
+Catalog write-write conflict on create with "new_table_macro"
+
+statement error con2
+CREATE SEQUENCE new_sequence
+----
+Catalog write-write conflict on create with "new_sequence"
+
+statement error con2
+CREATE TYPE new_type AS INTEGER
+----
+Catalog write-write conflict on create with "new_type"
+
+statement error con2
+CREATE INDEX new_index ON other(i)
+----
+Catalog write-write conflict on create with "new_index"
+
+# the other connection has dropped the entry again
+statement ok con1
+DROP TABLE new_table
+
+statement error con2
+CREATE TABLE new_table(i INTEGER)
+----
+Catalog write-write conflict on create with "new_table"
+
+statement ok con1
+ROLLBACK
+
+# entries that another connection has dropped or changed
+statement ok
+CREATE TYPE mood AS ENUM ('happy', 'sad')
+
+statement ok
+CREATE TABLE person(m mood)
+
+statement ok
+CREATE SEQUENCE seq
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP TABLE person
+
+statement ok con1
+ALTER TABLE other ADD COLUMN j INTEGER
+
+statement error con2
+DROP TABLE person
+----
+Catalog write-write conflict on alter with "person"
+
+statement error con2
+CREATE OR REPLACE TABLE person(m VARCHAR)
+----
+Catalog write-write conflict on alter with "person"
+
+statement error con2
+DROP TYPE mood CASCADE
+----
+Catalog write-write conflict on alter with "person"
+
+statement error con2
+DROP TABLE other
+----
+Catalog write-write conflict on alter with "other"
+
+# an owner that another connection has set
+statement ok con1
+ALTER SEQUENCE seq OWNED BY tbl
+
+statement error con2
+ALTER SEQUENCE seq OWNED BY tbl
+----
+Catalog write-write conflict on create with "seq"
+
+statement ok con1
+ROLLBACK

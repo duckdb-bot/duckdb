@@ -126,12 +126,25 @@ bool CatalogSet::StartChain(CatalogTransaction transaction, const Identifier &na
 	return true;
 }
 
+//! The name to show in a conflict error. A dependency has an internal key as name, so this names its entry instead
+static const Identifier &GetConflictName(CatalogEntry &entry) {
+	// a dropped entry is the child of its tombstone
+	auto &version = entry.deleted && entry.HasChild() ? entry.Child() : entry;
+	if (version.type != CatalogType::DEPENDENCY_ENTRY) {
+		return entry.name;
+	}
+	auto &dependency = version.Cast<DependencyEntry>();
+	auto &subject = dependency.Subject();
+	// an ownership is a change of the owned entry, which is the subject
+	return subject.flags.IsOwnership() ? subject.entry.name : dependency.Dependent().entry.name;
+}
+
 bool CatalogSet::VerifyVacancy(CatalogTransaction transaction, CatalogEntry &entry) {
 	if (HasConflict(transaction, entry.timestamp)) {
 		// A transaction that is not visible to our snapshot has already made a change to this entry.
 		// Because of Catalog limitations we can't push our change on this, even if the change was made by another
 		// active transaction that might end up being aborted. So we have to cancel this transaction.
-		throw TransactionException("Catalog write-write conflict on create with %s", entry.name);
+		throw TransactionException("Catalog write-write conflict on create with %s", GetConflictName(entry));
 	}
 	// The entry is visible to our snapshot
 	if (!entry.deleted) {
@@ -254,7 +267,7 @@ optional_ptr<CatalogEntry> CatalogSet::GetEntryInternal(CatalogTransaction trans
 		// Another transaction has already made an edit to this catalog entry, because of limitations in the Catalog we
 		// can't create an edit alongside this even if the other transaction might end up getting aborted. So we have to
 		// abort the transaction.
-		throw TransactionException("Catalog write-write conflict on alter with %s", catalog_entry.name);
+		throw TransactionException("Catalog write-write conflict on alter with %s", GetConflictName(catalog_entry));
 	}
 	// The entry is visible to our snapshot, check if it's deleted
 	if (catalog_entry.deleted) {

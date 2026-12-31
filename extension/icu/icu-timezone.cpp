@@ -197,15 +197,16 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 			return true;
 		}
 
-		auto nanos = int32_t(naive.nanos % Interval::NANOS_PER_MICRO);
-		timestamp_t micros {naive.nanos / Interval::NANOS_PER_MICRO};
+		int64_t micros;
+		int64_t nanos;
+		Timestamp::SplitTime(naive.nanos, Interval::NANOS_PER_MICRO, micros, nanos);
 		timestamp_tz_t cast;
-		if (!TryOperation(calendar, micros, cast, error)) {
+		if (!TryOperation(calendar, timestamp_t {micros}, cast, error)) {
 			return false;
 		}
 
 		timestamp_ns_t scaled;
-		if (!Timestamp::TryFromTimestampNanos(timestamp_t {cast.micros}, nanos, scaled)) {
+		if (!Timestamp::TryFromTimestampNanos(timestamp_t {cast.micros}, int32_t(nanos), scaled)) {
 			error = "ICU date overflows timestamp_ns range";
 			return false;
 		}
@@ -226,12 +227,13 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 			return timestamp_tz_ns_t {naive.nanos};
 		}
 
-		auto nanos = int32_t(naive.nanos % Interval::NANOS_PER_MICRO);
-		timestamp_t micros {naive.nanos / Interval::NANOS_PER_MICRO};
-		timestamp_t cast {Operation(calendar, micros).micros};
+		int64_t micros;
+		int64_t nanos;
+		Timestamp::SplitTime(naive.nanos, Interval::NANOS_PER_MICRO, micros, nanos);
+		timestamp_t cast {Operation(calendar, timestamp_t {micros}).micros};
 
 		timestamp_ns_t result;
-		if (!Timestamp::TryFromTimestampNanos(cast, nanos, result)) {
+		if (!Timestamp::TryFromTimestampNanos(cast, int32_t(nanos), result)) {
 			throw ConversionException("ICU date overflows timestamp_ns range");
 		}
 		return timestamp_tz_ns_t {result.nanos};
@@ -340,14 +342,15 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 			return true;
 		}
 
-		auto nanos = int32_t(instant.nanos % Interval::NANOS_PER_MICRO);
-		timestamp_tz_t micros {instant.nanos / Interval::NANOS_PER_MICRO};
+		int64_t micros;
+		int64_t nanos;
+		Timestamp::SplitTime(instant.nanos, Interval::NANOS_PER_MICRO, micros, nanos);
 		timestamp_t cast;
-		if (!TryOperation(calendar, micros, cast, error)) {
+		if (!TryOperation(calendar, timestamp_tz_t {micros}, cast, error)) {
 			return false;
 		}
 
-		if (!Timestamp::TryFromTimestampNanos(cast, nanos, result)) {
+		if (!Timestamp::TryFromTimestampNanos(cast, int32_t(nanos), result)) {
 			error = "ICU date overflows timestamp_ns range";
 			return false;
 		}
@@ -364,17 +367,12 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 	}
 
 	//! Rounds the local time micros * 1000 + nanos to microseconds, away from zero on ties like the other casts.
-	//! The nanosecond value is not formed, as it can overflow int64 where the microsecond value does not.
+	//! The nanos are those above the microsecond, from 0 to 999. The nanosecond value is not formed, as it can
+	//! overflow int64 where the microsecond value does not.
 	static timestamp_t RoundToMicros(timestamp_t micros, int32_t nanos) {
-		auto value = micros.micros;
-		if (value == 0) {
-			value = nanos >= 500 ? 1 : (nanos <= -500 ? -1 : 0);
-		} else if (value > 0) {
-			value += nanos >= 0 ? (nanos >= 500 ? 1 : 0) : (nanos < -500 ? -1 : 0);
-		} else {
-			value += nanos <= 0 ? (nanos <= -500 ? -1 : 0) : (nanos > 500 ? 1 : 0);
-		}
-		return timestamp_t {value};
+		// half a microsecond rounds up from the epoch on, and before it only more than half does
+		const auto round_up = micros.micros >= 0 ? nanos >= 500 : nanos > 500;
+		return timestamp_t {micros.micros + (round_up ? 1 : 0)};
 	}
 
 	template <class SRC, class DST>
@@ -387,12 +385,13 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 				if (IsFinite(value)) {
 					// shift in microseconds: the local time can lie outside the timestamp_ns range
 					timestamp_t micros_naive;
-					const auto nanos = int32_t(value.nanos % Interval::NANOS_PER_MICRO);
-					const timestamp_tz_t micros {value.nanos / Interval::NANOS_PER_MICRO};
-					if (!TryOperation(calendar.get(), micros, micros_naive, error)) {
+					int64_t micros;
+					int64_t nanos;
+					Timestamp::SplitTime(value.nanos, Interval::NANOS_PER_MICRO, micros, nanos);
+					if (!TryOperation(calendar.get(), timestamp_tz_t {micros}, micros_naive, error)) {
 						return false;
 					}
-					result = RoundToMicros(micros_naive, nanos);
+					result = RoundToMicros(micros_naive, int32_t(nanos));
 					return true;
 				}
 			}

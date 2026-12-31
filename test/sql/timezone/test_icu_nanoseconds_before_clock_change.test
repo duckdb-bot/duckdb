@@ -1,0 +1,108 @@
+# name: test/sql/timezone/test_icu_nanoseconds_before_clock_change.test
+# description: A nanosecond timestamp before 1970 is shifted with the UTC offset of the microsecond that it lies in
+# group: [timezone]
+
+require icu
+
+statement ok
+SET TimeZone = 'America/New_York';
+
+# the clocks of New York went back in this night, and half a microsecond before that it is still summer time
+query II
+SELECT TIMESTAMPTZ_NS '1969-10-26 05:59:59.9999995+00'::TIMESTAMP_NS,
+       timezone('America/New_York', TIMESTAMPTZ_NS '1969-10-26 05:59:59.9999995+00')
+----
+1969-10-26 01:59:59.9999995	1969-10-26 01:59:59.9999995
+
+# the cast to microseconds rounds the local time, away from zero on a tie
+query III
+SELECT TIMESTAMPTZ_NS '1969-10-26 05:59:59.9999995+00'::TIMESTAMP,
+       TIMESTAMPTZ_NS '1969-10-26 05:59:59.999999501+00'::TIMESTAMP,
+       TIMESTAMPTZ_NS '1969-10-26 05:59:59.999999499+00'::TIMESTAMP
+----
+1969-10-26 01:59:59.999999	1969-10-26 02:00:00	1969-10-26 01:59:59.999999
+
+# half a microsecond after the local epoch rounds up to a microsecond, and half a microsecond before it rounds down
+query II
+SELECT TIMESTAMPTZ_NS '1970-01-01 05:00:00.0000005+00'::TIMESTAMP,
+       TIMESTAMPTZ_NS '1970-01-01 04:59:59.9999995+00'::TIMESTAMP
+----
+1970-01-01 00:00:00.000001	1969-12-31 23:59:59.999999
+
+# the local time half a microsecond before the hour that the clocks repeat exists once
+query II
+SELECT TIMESTAMP_NS '1969-10-26 00:59:59.9999995'::TIMESTAMPTZ_NS,
+       timezone('America/New_York', TIMESTAMP_NS '1969-10-26 00:59:59.9999995')
+----
+1969-10-26 00:59:59.9999995-04	1969-10-26 00:59:59.9999995-04
+
+# in this night the clocks went forward, and the local time before the skipped hour exists once
+query II
+SELECT TIMESTAMPTZ_NS '1969-04-27 06:59:59.9999995+00'::TIMESTAMP_NS,
+       TIMESTAMP_NS '1969-04-27 01:59:59.9999995'::TIMESTAMPTZ_NS
+----
+1969-04-27 01:59:59.9999995	1969-04-27 01:59:59.9999995-05
+
+# after 1970 the same instants of a later year
+query III
+SELECT TIMESTAMPTZ_NS '2021-11-07 05:59:59.9999995+00'::TIMESTAMP_NS,
+       TIMESTAMPTZ_NS '2021-11-07 05:59:59.9999995+00'::TIMESTAMP,
+       TIMESTAMP_NS '2021-11-07 00:59:59.9999995'::TIMESTAMPTZ_NS
+----
+2021-11-07 01:59:59.9999995	2021-11-07 02:00:00	2021-11-07 00:59:59.9999995-04
+
+# clock changes of four zones before 1970, with offsets that are no whole hours among them
+statement ok
+CREATE TABLE changes AS
+SELECT zone, epoch_us(change) AS change_us
+FROM (VALUES
+	('America/New_York', TIMESTAMPTZ '1969-10-26 06:00:00+00'),
+	('America/New_York', TIMESTAMPTZ '1969-04-27 07:00:00+00'),
+	('Europe/Amsterdam', TIMESTAMPTZ '1939-11-19 02:00:00+00'),
+	('Europe/Amsterdam', TIMESTAMPTZ '1940-05-20 02:00:00+00'),
+	('Asia/Kolkata', TIMESTAMPTZ '1942-05-14 17:30:00+00'),
+	('Asia/Kolkata', TIMESTAMPTZ '1942-08-31 18:30:00+00'),
+	('America/St_Johns', TIMESTAMPTZ '1969-04-27 05:30:00+00'),
+	('America/St_Johns', TIMESTAMPTZ '1969-10-26 04:30:00+00')
+) t(zone, change);
+
+# instants around each change and around the local times an hour before and after it
+statement ok
+CREATE TABLE instants AS
+SELECT zone, (change_us + hours * 3600000000) * 1000 + nanos AS ns
+FROM changes, range(-1, 2) h(hours),
+     (VALUES (-1500), (-1001), (-1000), (-999), (-501), (-500), (-499), (-1), (0), (1), (500), (1001)) n(nanos);
+
+# the microseconds below the instant and the nanoseconds above them
+statement ok
+CREATE TABLE parts AS
+SELECT zone, ns, (ns - rest) // 1000 AS us, rest
+FROM (SELECT zone, ns, ((ns % 1000) + 1000) % 1000 AS rest FROM instants);
+
+foreach zone America/New_York Europe/Amsterdam Asia/Kolkata America/St_Johns
+
+statement ok
+SET TimeZone = '{zone}';
+
+# the casts and timezone() agree with the shift of the microseconds below the instant
+query IIIIII
+SELECT count(*),
+       count(*) FILTER (epoch_ns(instant::TIMESTAMP_NS) <> local_us * 1000 + rest),
+       count(*) FILTER (epoch_ns(timezone('{zone}', instant)) <> local_us * 1000 + rest),
+       count(*) FILTER (epoch_us(instant::TIMESTAMP) <> local_us + rounded_up),
+       count(*) FILTER (once AND epoch_ns(make_timestamp_ns(local_us * 1000 + rest)::TIMESTAMPTZ_NS) <> ns),
+       count(*) FILTER (once AND epoch_ns(timezone('{zone}', make_timestamp_ns(local_us * 1000 + rest))) <> ns)
+FROM (
+	SELECT ns, rest, instant, local_us, epoch_us(make_timestamp(local_us)::TIMESTAMPTZ) = us AS once,
+	       CASE WHEN local_us >= 0 OR rest > 500 THEN rest // 500 ELSE 0 END AS rounded_up
+	FROM (
+		SELECT ns, us, rest, timezone('UTC', make_timestamp_ns(ns)) AS instant,
+		       epoch_us(make_timestamptz(us)::TIMESTAMP) AS local_us
+		FROM parts
+		WHERE zone = '{zone}'
+	)
+)
+----
+72	0	0	0	0	0
+
+endloop

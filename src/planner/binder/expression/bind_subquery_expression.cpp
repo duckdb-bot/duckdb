@@ -219,6 +219,10 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 			}
 		}
 	}
+	if (result->GetChildTypes() != result->GetChildTargets()) {
+		// the planner casts the columns of the subquery to the types that they are compared as
+		binder.SetHasSubqueryCasts();
+	}
 	result->GetBinderMutable() = std::move(subquery_binder);
 	result->SubqueryMutable() = std::move(bound_node);
 	result->SubqueryTypeMutable() = expr.GetSubqueryType();

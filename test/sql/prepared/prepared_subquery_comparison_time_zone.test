@@ -1,0 +1,264 @@
+# name: test/sql/prepared/prepared_subquery_comparison_time_zone.test
+# description: A prepared IN, ANY or ALL comparison with a subquery follows a change of the TimeZone
+# group: [prepared]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+# the planner casts the TIMESTAMP of the subquery to TIMESTAMPTZ, which reads the TimeZone
+statement ok
+PREPARE in_cast AS SELECT to_timestamp(1767225600) IN (SELECT TIMESTAMP '2026-01-01 00:00:00') AS r;
+
+statement ok
+PREPARE any_cast AS SELECT to_timestamp(1767225600) = ANY (SELECT TIMESTAMP '2026-01-01 00:00:00') AS r;
+
+statement ok
+PREPARE all_cast AS SELECT to_timestamp(1767225600) <= ALL (SELECT TIMESTAMP '2026-01-01 00:00:00') AS r;
+
+statement ok
+PREPARE row_any AS SELECT (to_timestamp(1767225600), 1) <= ANY (SELECT TIMESTAMP '2026-01-01 00:00:00', 1) AS r;
+
+statement ok
+PREPARE row_in AS SELECT (to_timestamp(1767225600), 1) IN (SELECT TIMESTAMP '2026-01-01 00:00:00', 1) AS r;
+
+statement ok
+PREPARE correlated AS SELECT t.v = ANY (SELECT TIMESTAMP '2026-01-01 00:00:00' WHERE t.v IS NOT NULL) AS r FROM (SELECT to_timestamp(1767225600)) t(v);
+
+statement ok
+PREPARE in_scalar AS SELECT (SELECT to_timestamp(1767225600) = ANY (SELECT TIMESTAMP '2026-01-01 00:00:00')) AS r;
+
+statement ok
+PREPARE join_condition AS SELECT r.j FROM (VALUES (1)) l(i) LEFT JOIN (VALUES (1)) r(j) ON to_timestamp(1767225600) = ANY (SELECT TIMESTAMP '2026-01-01 00:00:00');
+
+statement ok
+PREPARE from_values AS SELECT count(*) FROM (VALUES (to_timestamp(1767225600))) v(x) WHERE x IN (SELECT y FROM (VALUES (TIMESTAMP '2026-01-01 00:00:00')) w(y));
+
+# a comparison without such a cast keeps its plan
+statement ok
+PREPARE no_cast AS SELECT 1 IN (SELECT 1) AS r;
+
+query I
+EXECUTE in_cast;
+----
+true
+
+query I
+EXECUTE any_cast;
+----
+true
+
+query I
+EXECUTE all_cast;
+----
+true
+
+query I
+EXECUTE row_any;
+----
+true
+
+query I
+EXECUTE row_in;
+----
+true
+
+query I
+EXECUTE correlated;
+----
+true
+
+query I
+EXECUTE in_scalar;
+----
+true
+
+query I
+EXECUTE join_condition;
+----
+1
+
+query I
+EXECUTE from_values;
+----
+1
+
+statement ok
+SET TimeZone = 'Europe/Amsterdam';
+
+# the TIMESTAMP is an hour earlier in Amsterdam
+query I
+EXECUTE in_cast;
+----
+false
+
+query I
+EXECUTE any_cast;
+----
+false
+
+query I
+EXECUTE all_cast;
+----
+false
+
+query I
+EXECUTE row_any;
+----
+false
+
+query I
+EXECUTE row_in;
+----
+false
+
+query I
+EXECUTE correlated;
+----
+false
+
+query I
+EXECUTE in_scalar;
+----
+false
+
+query I
+EXECUTE join_condition;
+----
+NULL
+
+query I
+EXECUTE from_values;
+----
+0
+
+query I
+EXECUTE no_cast;
+----
+true
+
+# the statements with the cast are bound again, the one without it is not
+query II
+SELECT name, result_types IS NULL AS bound_again FROM duckdb_prepared_statements() WHERE name IN ('in_cast', 'all_cast', 'row_in', 'no_cast') ORDER BY name;
+----
+all_cast	true
+in_cast	true
+no_cast	false
+row_in	true
+
+statement ok
+SET TimeZone = 'UTC';
+
+# the cast of the second column of a row counts as well
+statement ok
+PREPARE row_second AS SELECT (1, to_timestamp(1767225600)) IN (SELECT 1, TIMESTAMP '2026-01-01 00:00:00') AS r;
+
+# a cast that reads no setting keeps the plan
+statement ok
+PREPARE widening AS SELECT 1::BIGINT IN (SELECT 1::INTEGER) AS r;
+
+# typeof drops its argument, so the subquery is never planned and its cast is never bound
+statement ok
+PREPARE dropped AS SELECT typeof(to_timestamp(1767225600) IN (SELECT TIMESTAMP '2026-01-01 00:00:00')) AS r;
+
+# a join condition over both sides is planned after the statement is bound
+statement ok
+PREPARE join_both AS SELECT r.j FROM (VALUES (1)) l(i) LEFT JOIN (VALUES (1)) r(j) ON to_timestamp(1767225599 + l.i * r.j) = ANY (SELECT TIMESTAMP '2026-01-01 00:00:00');
+
+statement ok
+PREPARE join_nested AS SELECT r.j FROM (VALUES (1)) l(i) LEFT JOIN (VALUES (1)) r(j) ON l.i = r.j AND EXISTS (SELECT 1 WHERE to_timestamp(1767225599 + l.i * r.j) IN (SELECT TIMESTAMP '2026-01-01 00:00:00'));
+
+query I
+EXECUTE row_second;
+----
+true
+
+query I
+EXECUTE widening;
+----
+true
+
+query I
+EXECUTE dropped;
+----
+BOOLEAN
+
+query I
+EXECUTE join_both;
+----
+1
+
+query I
+EXECUTE join_nested;
+----
+1
+
+statement ok
+SET TimeZone = 'Europe/Amsterdam';
+
+query I
+EXECUTE row_second;
+----
+false
+
+query I
+EXECUTE join_both;
+----
+NULL
+
+query I
+EXECUTE join_nested;
+----
+NULL
+
+query I
+EXECUTE widening;
+----
+true
+
+query I
+EXECUTE dropped;
+----
+BOOLEAN
+
+query II
+SELECT name, result_types IS NULL AS bound_again FROM duckdb_prepared_statements() WHERE name IN ('row_second', 'widening', 'dropped', 'join_both', 'join_nested') ORDER BY name;
+----
+dropped	false
+join_both	true
+join_nested	true
+row_second	true
+widening	false
+
+# a comparison that is dropped has no cast that the setting could refuse, one that stays has
+statement ok
+SET disable_timestamptz_casts = true;
+
+query I
+EXECUTE dropped;
+----
+BOOLEAN
+
+query I
+SELECT typeof(to_timestamp(1767225600) IN (SELECT TIMESTAMP '2026-01-01 00:00:00'));
+----
+BOOLEAN
+
+statement error
+EXECUTE in_cast;
+----
+without an explicit time zone has been disabled
+
+statement error
+EXECUTE join_condition;
+----
+without an explicit time zone has been disabled
+
+statement ok
+SET disable_timestamptz_casts = false;
+
+query I
+EXECUTE in_cast;
+----
+false

@@ -248,6 +248,8 @@ struct GlobalBinderState {
 	Identifier trigger_creation_name;
 	//! Whether a STRUCT or UNION member was extracted by an empty name, which engines before v2.1.0 reject
 	bool extracts_empty_member_name = false;
+	//! Whether binding saw a subquery that is compared through a cast of its columns, also one it dropped later
+	bool has_subquery_casts = false;
 };
 
 //! Bind the parsed query tree to the actual columns present in the catalog.
@@ -484,6 +486,11 @@ public:
 	void SetCanContainNulls(bool can_contain_nulls);
 	bool CanContainNulls() const;
 	void SetAlwaysRequireRebind();
+	void SetHasSubqueryCasts();
+	//! Requires a rebind when a subquery that is still in the plan is compared through a cast that depends on the query
+	void CheckUnplannedSubqueryCasts(LogicalOperator &plan);
+	//! Requires a rebind when the subquery is compared through a cast that depends on the query
+	void CheckSubqueryCasts(const BoundSubqueryExpression &subquery);
 	//! Records that the query extracts a STRUCT or UNION member by an empty name
 	DUCKDB_API void SetExtractsEmptyMemberName();
 	//! Whether a member was extracted by an empty name since the last reset

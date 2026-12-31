@@ -22,6 +22,7 @@ benchmark/micro/logger/disabled/logging_disabled_client_context.benchmark
 benchmark/micro/logger/disabled/logging_disabled_reference.benchmark
 benchmark/micro/logger/disabled/logging_disabled_file_opener.benchmark
 benchmark/micro/logger/enabled/logging_enabled_client_context.benchmark
+benchmark/micro/cte/lateral_recursive_constant_filter.benchmark
 benchmark/micro/logger/enabled/logging_enabled_global.benchmark
 benchmark/micro/logger/enabled/logging_enabled_file_opener.benchmark
 benchmark/micro/logger/enabled/logging_enabled_global.benchmark

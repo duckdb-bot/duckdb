@@ -99,6 +99,21 @@ TEST_CASE("Test Custom Configuration Options in C API", "[capi]") {
 	duckdb_destroy_config_option(&int_opt);
 	duckdb_destroy_config_option(&int_opt);
 
+	// A default value that does not convert to the type of the option
+	auto cast_opt = duckdb_create_config_option();
+	duckdb_config_option_set_name(cast_opt, "test_cast_option");
+	duckdb_config_option_set_type(cast_opt, int_type);
+	duckdb_config_option_set_default_value(cast_opt, default_str_value);
+	REQUIRE(duckdb_register_config_option(tester.connection, cast_opt) == DuckDBError);
+	auto number_value = duckdb_create_varchar("43");
+	duckdb_config_option_set_default_value(cast_opt, number_value);
+	REQUIRE(duckdb_register_config_option(tester.connection, cast_opt) == DuckDBSuccess);
+	result = tester.Query("SELECT current_setting('test_cast_option')");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int32_t>(0, 0) == 43);
+	duckdb_destroy_value(&number_value);
+	duckdb_destroy_config_option(&cast_opt);
+
 	// Cleanup
 	duckdb_destroy_client_context(&context);
 	duckdb_destroy_logical_type(&str_type);

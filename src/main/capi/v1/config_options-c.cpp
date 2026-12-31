@@ -7,6 +7,7 @@ struct CConfigOption {
 	string name;
 	LogicalType type;
 	Value default_value;
+	bool default_value_converts = true;
 	SetScope default_scope = SetScope::SESSION;
 	string description;
 };
@@ -51,6 +52,7 @@ void duckdb_config_option_set_default_value(duckdb_config_option option, duckdb_
 	}
 	auto coption = reinterpret_cast<duckdb::CConfigOption *>(option);
 	auto cvalue = reinterpret_cast<duckdb::Value *>(default_value);
+	coption->default_value_converts = true;
 
 	if (coption->type.id() == duckdb::LogicalTypeId::INVALID) {
 		coption->type = cvalue->type();
@@ -59,7 +61,12 @@ void duckdb_config_option_set_default_value(duckdb_config_option option, duckdb_
 	}
 
 	if (coption->type != cvalue->type()) {
-		coption->default_value = cvalue->DefaultCastAs(coption->type, false);
+		try {
+			coption->default_value = cvalue->DefaultCastAs(coption->type, false);
+		} catch (...) {
+			// duckdb_register_config_option reports it
+			coption->default_value_converts = false;
+		}
 		return;
 	}
 
@@ -104,7 +111,8 @@ duckdb_state duckdb_register_config_option(duckdb_connection connection, duckdb_
 	auto conn = reinterpret_cast<duckdb::Connection *>(connection);
 	auto coption = reinterpret_cast<duckdb::CConfigOption *>(option);
 
-	if (coption->name.empty() || coption->type.id() == duckdb::LogicalTypeId::INVALID) {
+	if (coption->name.empty() || coption->type.id() == duckdb::LogicalTypeId::INVALID ||
+	    !coption->default_value_converts) {
 		return DuckDBError;
 	}
 

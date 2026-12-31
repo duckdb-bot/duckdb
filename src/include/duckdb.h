@@ -3519,7 +3519,8 @@ DUCKDB_C_API void duckdb_config_option_set_type(duckdb_config_option option, duc
 #if DUCKDB_API_VERSION_AT_LEAST(1, 5, 6)
 /*!
  * Sets the default value of the configuration option. If the type of this option has already been set with
- * `duckdb_config_option_set_type`, the value is cast to the type. Otherwise, the type is inferred from the value.
+ * `duckdb_config_option_set_type`, the value is cast to the type. Otherwise, the type is inferred from the value. An
+ * option whose default value does not cast to its type cannot be registered.
  *
  * history:
  * - unstable: v1.5.0

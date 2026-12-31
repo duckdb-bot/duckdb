@@ -1,6 +1,5 @@
 #include "duckdb/main/capi/capi_internal.hpp"
 #include "duckdb/main/query_result.hpp"
-#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
@@ -235,7 +234,7 @@ duckdb_type duckdb_prepared_statement_column_type(duckdb_prepared_statement prep
 duckdb_state duckdb_bind_value(duckdb_prepared_statement prepared_statement, idx_t param_idx, duckdb_value val) {
 	auto value = reinterpret_cast<Value *>(val);
 	auto wrapper = reinterpret_cast<PreparedStatementWrapper *>(prepared_statement);
-	if (!wrapper || !wrapper->statement || wrapper->statement->HasError()) {
+	if (!value || !wrapper || !wrapper->statement || wrapper->statement->HasError()) {
 		return DuckDBError;
 	}
 	if (param_idx <= 0 || param_idx > wrapper->param_index_to_name.size()) {
@@ -401,14 +400,10 @@ duckdb_state duckdb_bind_varchar_length(duckdb_prepared_statement prepared_state
 }
 
 duckdb_state duckdb_bind_decimal(duckdb_prepared_statement prepared_statement, idx_t param_idx, duckdb_decimal val) {
-	auto hugeint_val = duckdb_internal_hugeint(val.value);
-	if (val.width > duckdb::Decimal::MAX_WIDTH_INT64) {
-		auto value = Value::DECIMAL(hugeint_val, val.width, val.scale);
-		return duckdb_bind_value(prepared_statement, param_idx, (duckdb_value)&value);
-	}
-	auto value = hugeint_val.lower;
-	auto duck_val = Value::DECIMAL((int64_t)value, val.width, val.scale);
-	return duckdb_bind_value(prepared_statement, param_idx, (duckdb_value)&duck_val);
+	auto value = duckdb_create_decimal(val);
+	auto state = duckdb_bind_value(prepared_statement, param_idx, value);
+	duckdb_destroy_value(&value);
+	return state;
 }
 
 duckdb_state duckdb_bind_blob(duckdb_prepared_statement prepared_statement, idx_t param_idx, const void *data,

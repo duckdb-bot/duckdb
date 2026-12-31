@@ -49,14 +49,33 @@ static duckdb_value CAPICreateValue(T input) {
 	return WrapValue(new duckdb::Value(duckdb::Value::CreateValue<T>(input)));
 }
 
+//! Returns NULL for a value that does not convert, since an exception must not leave a C function
+static duckdb::Value CAPITryCast(duckdb_value val, const duckdb::LogicalType &type) {
+	try {
+		auto cast = UnwrapValue(val).DefaultTryCastAs(type);
+		return cast ? std::move(*cast) : duckdb::Value(type);
+	} catch (...) {
+		return duckdb::Value(type);
+	}
+}
+
 template <class T, LogicalTypeId TYPE_ID>
 static T CAPIGetValue(duckdb_value val) {
-	auto &v = UnwrapValue(val);
-	auto cast = v.DefaultTryCastAs(TYPE_ID);
-	if (!cast) {
+	auto cast = CAPITryCast(val, TYPE_ID);
+	if (cast.IsNull()) {
 		return duckdb::NullValue<T>();
 	}
-	return cast->template GetValue<T>();
+	return cast.template GetValue<T>();
+}
+
+static char *CAPICopyString(const std::string &str) {
+	auto result = reinterpret_cast<char *>(malloc(sizeof(char) * (str.size() + 1)));
+	if (!result) {
+		return nullptr;
+	}
+	memcpy(result, str.c_str(), str.size());
+	result[str.size()] = '\0';
+	return result;
 }
 
 duckdb_value duckdb_create_bool(bool input) {
@@ -128,12 +147,29 @@ duckdb_uhugeint duckdb_get_uhugeint(duckdb_value val) {
 	return {res.lower, res.upper};
 }
 duckdb_value duckdb_create_bignum(duckdb_bignum input) {
+	// a BIGNUM has no leading zero bytes and no negative zero
+	while (input.size > 0 && input.data[0] == 0) {
+		input.data++;
+		input.size--;
+	}
+	if (input.size == 0) {
+		return WrapValue(new duckdb::Value(duckdb::Value::BIGNUM(duckdb::Bignum::InitializeBignumZero())));
+	}
+	if (input.size > duckdb::Bignum::MAX_DATA_SIZE) {
+		return nullptr;
+	}
 	return WrapValue(new duckdb::Value(
 	    duckdb::Value::BIGNUM(duckdb::Bignum::FromByteArray(input.data, input.size, input.is_negative))));
 }
 duckdb_bignum duckdb_get_bignum(duckdb_value val) {
-	auto v = UnwrapValue(val).DefaultCastAs(duckdb::LogicalType::BIGNUM);
+	auto v = CAPITryCast(val, duckdb::LogicalType::BIGNUM);
+	if (v.IsNull()) {
+		return {nullptr, 0, false};
+	}
 	auto &str = duckdb::StringValue::Get(v);
+	if (str.size() <= duckdb::Bignum::BIGNUM_HEADER_SIZE) {
+		return {nullptr, 0, false};
+	}
 	duckdb::vector<uint8_t> byte_array;
 	bool is_negative;
 	duckdb::Bignum::GetByteArray(byte_array, is_negative, duckdb::string_t(str));
@@ -150,6 +186,12 @@ duckdb_value duckdb_create_decimal(duckdb_decimal input) {
 		return nullptr;
 	}
 	duckdb::hugeint_t hugeint(input.value.upper, input.value.lower);
+	// more than 38 digits hold every 128-bit value
+	if (input.width < duckdb::Hugeint::CACHED_POWERS_OF_TEN &&
+	    (hugeint >= duckdb::Hugeint::POWERS_OF_TEN[input.width] ||
+	     hugeint <= -duckdb::Hugeint::POWERS_OF_TEN[input.width])) {
+		return nullptr;
+	}
 	int64_t int64;
 	if (duckdb::Hugeint::TryCast<int64_t>(hugeint, int64)) {
 		// The int64 DECIMAL value constructor will select the appropriate physical type based on width.
@@ -302,7 +344,10 @@ duckdb_value duckdb_create_blob(const uint8_t *data, idx_t length) {
 	return WrapValue(new duckdb::Value(duckdb::Value::BLOB((const uint8_t *)data, length)));
 }
 duckdb_blob duckdb_get_blob(duckdb_value val) {
-	auto res = UnwrapValue(val).DefaultCastAs(duckdb::LogicalType::BLOB);
+	auto res = CAPITryCast(val, duckdb::LogicalType::BLOB);
+	if (res.IsNull()) {
+		return {nullptr, 0};
+	}
 	auto &str = duckdb::StringValue::Get(res);
 
 	auto result = reinterpret_cast<void *>(malloc(sizeof(char) * str.size()));
@@ -313,10 +358,24 @@ duckdb_blob duckdb_get_blob(duckdb_value val) {
 	return {result, str.size()};
 }
 duckdb_value duckdb_create_bit(duckdb_bit input) {
-	return WrapValue(new duckdb::Value(duckdb::Value::BIT(input.data, input.size)));
+	// the first byte is the number of padding bits at the start of the second byte
+	if (input.size < 2 || input.data[0] > 7) {
+		return nullptr;
+	}
+	// padding bits are always set
+	const auto padding = static_cast<uint8_t>(0xFF00 >> input.data[0]);
+	if ((input.data[1] & padding) == padding) {
+		return WrapValue(new duckdb::Value(duckdb::Value::BIT(input.data, input.size)));
+	}
+	std::string bits(duckdb::const_char_ptr_cast(input.data), input.size);
+	bits[1] = static_cast<char>(input.data[1] | padding);
+	return WrapValue(new duckdb::Value(duckdb::Value::BIT(duckdb::const_data_ptr_cast(bits.data()), bits.size())));
 }
 duckdb_bit duckdb_get_bit(duckdb_value val) {
-	auto v = UnwrapValue(val).DefaultCastAs(duckdb::LogicalType::BIT);
+	auto v = CAPITryCast(val, duckdb::LogicalType::BIT);
+	if (v.IsNull()) {
+		return {nullptr, 0};
+	}
 	auto &str = duckdb::StringValue::Get(v);
 	auto size = str.size();
 	auto data = reinterpret_cast<uint8_t *>(malloc(size));
@@ -343,17 +402,8 @@ duckdb_logical_type duckdb_get_value_type(duckdb_value val) {
 }
 
 char *duckdb_get_varchar(duckdb_value value) {
-	auto val = reinterpret_cast<duckdb::Value *>(value);
-	auto str_val = val->DefaultCastAs(duckdb::LogicalType::VARCHAR);
-	auto &str = duckdb::StringValue::Get(str_val);
-
-	auto result = reinterpret_cast<char *>(malloc(sizeof(char) * (str.size() + 1)));
-	if (!result) {
-		return nullptr;
-	}
-	memcpy(result, str.c_str(), str.size());
-	result[str.size()] = '\0';
-	return result;
+	auto str_val = CAPITryCast(value, duckdb::LogicalType::VARCHAR);
+	return str_val.IsNull() ? nullptr : CAPICopyString(duckdb::StringValue::Get(str_val));
 }
 duckdb_value duckdb_create_struct_value(duckdb_logical_type type, duckdb_value *values) {
 	if (!type || !values) {
@@ -662,14 +712,9 @@ char *duckdb_value_to_string(duckdb_value val) {
 		return nullptr;
 	}
 
-	auto v = UnwrapValue(val);
-	auto str = v.ToSQLString();
-
-	auto result = reinterpret_cast<char *>(malloc(sizeof(char) * (str.size() + 1)));
-	if (!result) {
+	try {
+		return CAPICopyString(UnwrapValue(val).ToSQLString());
+	} catch (...) {
 		return nullptr;
 	}
-	memcpy(result, str.c_str(), str.size());
-	result[str.size()] = '\0';
-	return result;
 }

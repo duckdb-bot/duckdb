@@ -87,6 +87,10 @@ TEST_CASE("Test prepared statements in C API", "[capi]") {
 	REQUIRE(result_decimal.value.lower == 0);
 	duckdb_destroy_result(&res);
 
+	// a DECIMAL that does not fit its width is not bound, and neither is a null pointer
+	REQUIRE(duckdb_bind_decimal(stmt, 1, {4, 0, {100000, 0}}) == DuckDBError);
+	REQUIRE(duckdb_bind_value(stmt, 1, nullptr) == DuckDBError);
+
 	duckdb_bind_uint8(stmt, 1, 8);
 	status = duckdb_execute_prepared(stmt, &res);
 	REQUIRE(status == DuckDBSuccess);
@@ -688,6 +692,23 @@ TEST_CASE("Prepared streaming result", "[capi]") {
 		REQUIRE(tester.Query("SELECT 84")->HasError());
 		duckdb_destroy_result(&res);
 		REQUIRE_NO_FAIL(tester.Query("SELECT 84"));
+		duckdb_destroy_prepare(&stmt);
+	}
+
+	SECTION("deprecated access to a streaming result that fails") {
+		// the stream stops before the row that fails until the result is read
+		REQUIRE_NO_FAIL(tester.Query("SET streaming_buffer_size='1KB'"));
+		duckdb_prepared_statement stmt;
+		REQUIRE(duckdb_prepare(tester.connection,
+		                       "SELECT i, CASE WHEN i = 10000 THEN error('late error') ELSE i::VARCHAR END "
+		                       "FROM range(20000) t(i)",
+		                       &stmt) == DuckDBSuccess);
+		duckdb_result res;
+		REQUIRE(duckdb_execute_prepared_streaming(stmt, &res) == DuckDBSuccess);
+		REQUIRE(duckdb_result_is_streaming(res));
+		REQUIRE(duckdb_value_int64(&res, 0, 1) == 0);
+		REQUIRE(StringUtil::Contains(duckdb_result_error(&res), "late error"));
+		duckdb_destroy_result(&res);
 		duckdb_destroy_prepare(&stmt);
 	}
 

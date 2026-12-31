@@ -11,7 +11,6 @@
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/common/enums/checkpoint_type.hpp"
-#include "duckdb/common/queue.hpp"
 
 #include <condition_variable>
 
@@ -21,15 +20,12 @@ class DuckTransactionManager;
 class DuckTransaction;
 struct UndoBufferProperties;
 
-//! CleanupInfo collects transactions awaiting cleanup.
+//! A transaction awaiting cleanup.
 //! This ensures we can clean up after releasing the transaction lock.
 struct DuckCleanupInfo {
-	//! All transactions in a cleanup info share the same lowest_visibility_bound.
+	//! The lowest visibility bound when the transaction was queued
 	VisibilityBound lowest_visibility_bound;
-	vector<unique_ptr<DuckTransaction>> transactions;
-
-	void Cleanup();
-	bool ScheduleCleanup() noexcept;
+	unique_ptr<DuckTransaction> transaction;
 };
 
 //! The Transaction Manager is responsible for creating and managing
@@ -108,14 +104,17 @@ protected:
 private:
 	//! Generates a new commit timestamp
 	transaction_t GetCommitTimestamp();
-	//! Remove the given transaction from the list of active transactions and return any cleanup work.
-	//! Reserves all required space before mutating the transaction lists so allocation failures leave them intact.
-	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction);
-	//! Move the committed transactions below the cleanup info's lowest visibility bound into it.
-	//! Caller holds the transaction lock; must not allocate
-	void SweepCommittedTransactions(DuckCleanupInfo &cleanup_info) noexcept;
-	//! Hand a cleanup to the background cleanup thread, if it has anything to do
-	void QueueCleanup(unique_ptr<DuckCleanupInfo> cleanup_info);
+	//! Reserve the space that RemoveTransaction needs for the given number of active transactions.
+	//! Caller holds the transaction lock
+	void ReserveTransactionSlots(idx_t active_count);
+	//! Remove the given transaction from the list of active transactions and queue any cleanup work.
+	//! The transaction has ended, so this cannot fail, and only uses the space reserved when transactions started.
+	void RemoveTransaction(DuckTransaction &transaction, bool store_transaction) noexcept;
+	//! Queue the committed transactions below the lowest visibility bound for cleanup.
+	//! Caller holds the transaction lock and the cleanup queue lock
+	void SweepCommittedTransactions() noexcept;
+	//! Queue a transaction for cleanup. Caller holds the transaction lock and the cleanup queue lock
+	void QueueCleanup(unique_ptr<DuckTransaction> transaction) noexcept;
 
 	//! Whether or not we can checkpoint
 	CheckpointDecision CanCheckpoint(DuckTransaction &transaction, StorageLockKey &checkpoint_lock,
@@ -192,7 +191,9 @@ private:
 	//! Cleanups have to happen in-order.
 	//! E.g., if one transaction drops a table, and another creates a table,
 	//! inverting the cleanup order can result in catalog errors.
-	queue<unique_ptr<DuckCleanupInfo>> cleanup_queue;
+	//! A vector and not a queue, since only a vector can reserve space. The entries before the head are done.
+	vector<DuckCleanupInfo> cleanup_queue;
+	idx_t cleanup_queue_head = 0;
 
 protected:
 	virtual void OnCommitCheckpointDecision(const CheckpointDecision &decision, DuckTransaction &transaction) {

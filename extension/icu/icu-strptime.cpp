@@ -458,21 +458,50 @@ struct ICUStrptime : public ICUDateFunc {
 		}
 		if (parsed.has_offset) {
 			result.micros = parsed.micros;
-			return true;
-		}
-		// Convert parts to a TZ (default or parsed) if no offset was provided
-		auto calendar = cal;
+		} else {
+			// Convert parts to a TZ (default or parsed) if no offset was provided
+			auto calendar = cal;
 
-		// Use the calendar of the time zone if one was provided - the shared calendar keeps the session zone
-		if (!parsed.tz_name.empty()) {
-			calendar = cache.TryGetCalendar(parsed.tz_name, &error);
-			if (!calendar) {
-				return false;
+			// Use the calendar of the time zone if one was provided - the shared calendar keeps the session zone
+			if (!parsed.tz_name.empty()) {
+				calendar = cache.TryGetCalendar(parsed.tz_name, &error);
+				if (!calendar) {
+					return false;
+				}
+			}
+
+			// Now get the parts in the given time zone
+			if (!TryFromNaive(calendar, timestamp_t {parsed.micros}, result, error)) {
+				// a cut fraction can leave the range that its rounded value stays in
+				timestamp_t rounded {parsed.micros};
+				if (!parsed.rounds_up || (nanos && *nanos + 1 < Interval::NANOS_PER_MICRO) ||
+				    !TryAdd(rounded.micros, int64_t(1), rounded.micros) || !IsFinite(rounded) ||
+				    !TryFromNaive(calendar, rounded, result, error)) {
+					return false;
+				}
+				error.clear();
+				if (nanos) {
+					*nanos = 0;
+				}
+				return true;
 			}
 		}
-
-		// Now get the parts in the given time zone
-		return TryFromNaive(calendar, timestamp_t {parsed.micros}, result, error);
+		if (!parsed.rounds_up) {
+			return true;
+		}
+		// the fraction rounds the instant, which the local time as it was written has chosen
+		if (nanos && *nanos + 1 < Interval::NANOS_PER_MICRO) {
+			++*nanos;
+			return true;
+		}
+		if (nanos) {
+			*nanos = 0;
+		}
+		if (!TryAdd(result.micros, int64_t(1), result.micros) || !IsFinite(result)) {
+			error = TimestampRangeError(input);
+			return false;
+		}
+		return true;
 	}
 
 	static void VarcharToTimestampTZ(cxx::ScalarFunction::ExecInput &input) {

@@ -623,6 +623,31 @@ unique_ptr<QueryResult> ClientContext::RunToResultStatementInternal(ClientContex
 	return nullptr;
 }
 
+//! Calls a hook of every registered state, also when one of them fails, and returns the first failure
+template <class CALLBACK>
+static ErrorData NotifyEveryState(ClientContext &context, const char *hook, CALLBACK &&callback) {
+	ErrorData first_error;
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &state) {
+		try {
+			callback(state);
+		} catch (std::exception &ex) {
+			ErrorData state_error(ex);
+			if (Exception::InvalidatesDatabase(state_error.Type()) || state_error.Type() == ExceptionType::INTERNAL) {
+				// a fatal failure invalidates the database also when another failure is the one reported
+				ValidChecker::Invalidate(DatabaseInstance::GetDatabase(context), state_error);
+			}
+			if (!first_error.HasError()) {
+				first_error = std::move(state_error);
+			}
+		} catch (...) { // LCOV_EXCL_START
+			if (!first_error.HasError()) {
+				first_error = ErrorData(StringUtil::Format("Unhandled exception in %s", hook));
+			}
+		} // LCOV_EXCL_STOP
+	});
+	return first_error;
+}
+
 ErrorData ClientContext::EndStatementInternal(ClientContextLock &lock, optional_ptr<ErrorData> error) {
 	if (active_query->executor) {
 		active_query->executor->CancelTasks();
@@ -631,37 +656,22 @@ ErrorData ClientContext::EndStatementInternal(ClientContextLock &lock, optional_
 	active_query->progress_bar.reset();
 	// The plan outlives the executor
 	active_query->prepared.reset();
-	ErrorData end_error;
 	if (!active_query->statement_began) {
 		// the states saw no begin of a statement, or its end already, which a failed step between statements leaves
-		return end_error;
+		return ErrorData();
 	}
 	active_query->statement_began = false;
-	// every state sees the end of the statement, also when one of them fails, and the first failure is reported
-	context->GetRegisteredState().ForEachState([&](ClientContextState &state) {
-		try {
-			state.StatementEnd(*this, error);
-		} catch (std::exception &ex) {
-			ErrorData state_error(ex);
-			if (Exception::InvalidatesDatabase(state_error.Type()) || state_error.Type() == ExceptionType::INTERNAL) {
-				// a fatal failure invalidates the database also when another failure is the one reported
-				ValidChecker::Invalidate(DatabaseInstance::GetDatabase(*this), state_error);
-			}
-			if (!end_error.HasError()) {
-				end_error = std::move(state_error);
-			}
-		} catch (...) { // LCOV_EXCL_START
-			if (!end_error.HasError()) {
-				end_error = ErrorData("Unhandled exception in StatementEnd");
-			}
-		} // LCOV_EXCL_STOP
-	});
-	return end_error;
+	return NotifyEveryState(*this, "StatementEnd",
+	                        [&](ClientContextState &state) { state.StatementEnd(*this, error); });
 }
 
 void ClientContext::NotifyStatementBeginInternal(ClientContextLock &lock) {
 	active_query->statement_began = true;
-	context->GetRegisteredState().ForEachState([&](ClientContextState &state) { state.StatementBegin(*this); });
+	auto begin_error =
+	    NotifyEveryState(*this, "StatementBegin", [&](ClientContextState &state) { state.StatementBegin(*this); });
+	if (begin_error.HasError()) {
+		begin_error.Throw();
+	}
 }
 
 unique_ptr<QueryResult> ClientContext::TakeFinishedResultInternal(ClientContextLock &lock) {

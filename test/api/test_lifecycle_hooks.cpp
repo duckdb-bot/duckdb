@@ -723,3 +723,97 @@ TEST_CASE("A fatal StatementEnd error invalidates the database", "[api]") {
 	REQUIRE(next->HasError());
 	REQUIRE_THAT(next->GetError(), Contains("invalidated"));
 }
+
+namespace {
+
+//! Counts its statement notifications and throws the errors that a test lists for the StatementBegin calls
+struct FailingStatementBeginState : ClientContextState {
+	explicit FailingStatementBeginState(vector<ErrorData> &failures_p) : failures(failures_p) {
+	}
+	using ClientContextState::StatementEnd;
+
+	void StatementBegin(ClientContext &) override {
+		statement_begins++;
+		if (failures.empty()) {
+			return;
+		}
+		auto failure = failures.front();
+		failures.erase_at(0);
+		if (failure.HasError()) {
+			failure.Throw();
+		}
+	}
+	void StatementEnd(ClientContext &, optional_ptr<ErrorData> error) override {
+		statement_ends++;
+		if (error && error->HasError()) {
+			REQUIRE_THAT(error->Message(), Contains("first failure"));
+			statement_end_errors++;
+		}
+	}
+
+	//! One entry per call, shared by the states because the order of the states is not fixed
+	vector<ErrorData> &failures;
+	idx_t statement_begins = 0;
+	idx_t statement_ends = 0;
+	idx_t statement_end_errors = 0;
+};
+
+} // namespace
+
+TEST_CASE("Every state sees a statement begin and end when a StatementBegin fails", "[api]") {
+	DuckDB db(nullptr);
+	Connection conn(db);
+	REQUIRE_NO_FAIL(conn.Query("CREATE TABLE sales(city VARCHAR, year INTEGER, amount INTEGER)"));
+	REQUIRE_NO_FAIL(conn.Query("INSERT INTO sales VALUES ('ams', 2023, 10), ('ams', 2024, 20)"));
+
+	vector<ErrorData> failures;
+	auto alpha = make_shared_ptr<FailingStatementBeginState>(failures);
+	auto beta = make_shared_ptr<FailingStatementBeginState>(failures);
+	conn.context->GetContext().GetRegisteredState().Insert("alpha", alpha);
+	conn.context->GetContext().GetRegisteredState().Insert("beta", beta);
+
+	const ErrorData no_failure;
+	const ErrorData first_failure(ExceptionType::IO, "first failure");
+	string query = "SELECT 42";
+	idx_t statements = 1;
+	bool invalidates_database = false;
+	SECTION("One state fails") {
+		failures = {first_failure};
+	}
+	SECTION("Every state fails") {
+		failures = {first_failure, ErrorData(ExceptionType::IO, "second failure")};
+	}
+	SECTION("A fatal failure is not the one reported") {
+		failures = {first_failure, ErrorData(ExceptionType::FATAL, "second failure")};
+		invalidates_database = true;
+	}
+	SECTION("An internal failure is not the one reported") {
+		failures = {first_failure, ErrorData(ExceptionType::INTERNAL, "second failure")};
+		invalidates_database = true;
+	}
+	SECTION("In the second statement of a query that expands into several") {
+		// the dynamic PIVOT runs a statement for the distinct years before the one that returns the rows
+		query = "PIVOT sales ON year USING sum(amount) ORDER BY city";
+		failures = {no_failure, no_failure, first_failure};
+		statements = 2;
+	}
+
+	unique_ptr<QueryResult> result;
+	REQUIRE_NOTHROW(result = conn.Query(query));
+	REQUIRE(result->HasError());
+	REQUIRE(result->GetErrorType() == ExceptionType::IO);
+	REQUIRE_THAT(result->GetError(), Contains("first failure"));
+	REQUIRE(failures.empty());
+	for (auto &state : {alpha, beta}) {
+		REQUIRE(state->statement_begins == statements);
+		REQUIRE(state->statement_ends == statements);
+		REQUIRE(state->statement_end_errors == 1);
+	}
+	REQUIRE(!conn.context->transaction.HasActiveTransaction());
+
+	auto next = conn.Query("SELECT 42");
+	REQUIRE(next->HasError() == invalidates_database);
+	if (invalidates_database) {
+		REQUIRE_THAT(next->GetError(), Contains("invalidated"));
+	}
+}

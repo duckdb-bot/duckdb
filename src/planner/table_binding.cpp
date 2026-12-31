@@ -369,9 +369,11 @@ CTEBinding::CTEBinding(BindingAlias alias, vector<LogicalType> types, vector<Ide
       reference_count(0) {
 }
 
-CTEBinding::CTEBinding(BindingAlias alias_p, shared_ptr<CTEBindState> bind_state_p, TableIndex index)
+CTEBinding::CTEBinding(BindingAlias alias_p, shared_ptr<CTEBindState> bind_state_p, TableIndex index,
+                       bool is_trigger_generated)
     : Binding(BindingType::CTE, std::move(alias_p), vector<LogicalType>(), vector<Identifier>(), index),
-      cte_type(CTEType::CAN_BE_REFERENCED), reference_count(0), bind_state(std::move(bind_state_p)) {
+      cte_type(CTEType::CAN_BE_REFERENCED), reference_count(0), bind_state(std::move(bind_state_p)),
+      is_trigger_generated(is_trigger_generated) {
 }
 
 bool CTEBinding::CanBeReferenced() const {
@@ -380,6 +382,10 @@ bool CTEBinding::CanBeReferenced() const {
 
 bool CTEBinding::IsRecursiveSelfReference() const {
 	return cte_type == CTEType::CANNOT_BE_REFERENCED_RECURSIVE;
+}
+
+bool CTEBinding::IsTriggerGenerated() const {
+	return is_trigger_generated;
 }
 
 bool CTEBinding::IsReferenced() const {

@@ -1,0 +1,139 @@
+# name: test/sql/trigger/trigger_body_statement_cte.test
+# description: A trigger body does not see the CTEs of the statement that fires it
+# group: [trigger]
+
+require noforcestorage
+
+statement ok
+CREATE TABLE prices (amount INTEGER);
+
+statement ok
+INSERT INTO prices VALUES (7);
+
+statement ok
+CREATE TABLE orders (id INTEGER);
+
+statement ok
+CREATE TABLE audit (source VARCHAR, id INTEGER, amount INTEGER);
+
+statement ok
+CREATE TRIGGER trg_before BEFORE INSERT ON orders FOR EACH STATEMENT
+    INSERT INTO audit SELECT 'before', NULL, amount FROM prices;
+
+# the transition table stays visible
+statement ok
+CREATE TRIGGER trg_after AFTER INSERT ON orders REFERENCING NEW TABLE AS new_orders FOR EACH STATEMENT
+    INSERT INTO audit SELECT 'after', id, amount FROM new_orders, prices;
+
+# a CTE of the body still hides the table
+statement ok
+CREATE TRIGGER trg_own_cte AFTER INSERT ON orders FOR EACH STATEMENT
+    WITH prices AS (SELECT 5 AS amount) INSERT INTO audit SELECT 'own cte', NULL, amount FROM prices;
+
+statement ok
+WITH prices AS (SELECT 99 AS amount), new_orders AS (SELECT 98 AS id)
+INSERT INTO orders SELECT amount FROM prices;
+
+query I
+FROM orders;
+----
+99
+
+query TII
+FROM audit ORDER BY ALL;
+----
+after	99	7
+before	NULL	7
+own cte	NULL	5
+
+# a data-modifying CTE fires the triggers
+statement ok
+TRUNCATE audit;
+
+query I
+WITH prices AS (SELECT 100 AS amount), inserted AS (INSERT INTO orders SELECT amount FROM prices RETURNING id)
+FROM inserted;
+----
+100
+
+query TII
+FROM audit ORDER BY ALL;
+----
+after	100	7
+before	NULL	7
+own cte	NULL	5
+
+# the body of another trigger fires the triggers
+statement ok
+TRUNCATE audit;
+
+statement ok
+CREATE TABLE baskets (id INTEGER);
+
+statement ok
+CREATE TRIGGER trg_basket AFTER INSERT ON baskets REFERENCING NEW TABLE AS prices FOR EACH STATEMENT
+    INSERT INTO orders SELECT id FROM prices;
+
+statement ok
+INSERT INTO baskets VALUES (101);
+
+query TII
+FROM audit ORDER BY ALL;
+----
+after	101	7
+before	NULL	7
+own cte	NULL	5
+
+# FOR EACH ROW
+statement ok
+TRUNCATE audit;
+
+statement ok
+CREATE TABLE payments (id INTEGER);
+
+statement ok
+CREATE TRIGGER trg_row AFTER INSERT ON payments FOR EACH ROW
+    INSERT INTO audit SELECT 'row', NEW.id, amount FROM prices;
+
+statement ok
+WITH prices AS (SELECT 99 AS amount) INSERT INTO payments SELECT amount FROM prices;
+
+query TII
+FROM audit;
+----
+row	99	7
+
+# both transition tables of an UPDATE stay visible
+statement ok
+TRUNCATE audit;
+
+statement ok
+CREATE TRIGGER trg_update AFTER UPDATE ON orders REFERENCING OLD TABLE AS o NEW TABLE AS n FOR EACH STATEMENT
+    INSERT INTO audit SELECT 'update', n.id - o.id, amount FROM o, n, prices;
+
+statement ok
+WITH prices AS (SELECT 99 AS amount), o AS (SELECT 1 AS id), n AS (SELECT 2 AS id)
+UPDATE orders SET id = id + amount FROM prices WHERE id = 101;
+
+query TII
+FROM audit;
+----
+update	99	7
+
+# the body writes to the table with the name of the CTE
+statement ok
+CREATE TRIGGER trg_delete AFTER DELETE ON orders FOR EACH STATEMENT UPDATE prices SET amount = amount + 1;
+
+statement ok
+WITH prices AS (SELECT 99 AS amount) DELETE FROM orders WHERE id IN (FROM prices);
+
+query I
+FROM prices;
+----
+8
+
+query I
+FROM orders ORDER BY id;
+----
+100
+200

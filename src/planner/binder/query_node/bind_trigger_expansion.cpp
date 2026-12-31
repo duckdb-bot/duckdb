@@ -341,6 +341,7 @@ static void AddAfterTriggerCTEs(SelectNode &outer, const vector<const_reference<
 		trig_cte->query_node = trigger.trigger_action->Copy();
 		trig_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
 		trig_cte->is_trigger_generated = true;
+		trig_cte->trigger_schema = trigger.ParentSchema();
 
 		// Scoped to this body so sibling triggers can't see the alias.
 		auto &body_map = trig_cte->query_node->cte_map.map;
@@ -387,6 +388,7 @@ static unique_ptr<SelectNode> BuildTriggerChain(const QueryNode &node, const Tab
 		trig_cte->query_node = before_triggers[i].get().trigger_action->Copy();
 		trig_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
 		trig_cte->is_trigger_generated = true;
+		trig_cte->trigger_schema = before_triggers[i].get().ParentSchema();
 		outer->cte_map.map[body_cte_name] = std::move(trig_cte);
 	}
 
@@ -488,6 +490,7 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	// vs real rowid).  bound_columns is the identity over all logical columns (generated included)
 	// because our RETURNING * child materialises every logical column in order.
 	auto returning_binder_owner = Binder::CreateBinder(context);
+	returning_binder_owner->entry_retriever.Inherit(entry_retriever);
 	returning_binder_owner->InheritScopedMacros(*this);
 	auto col_names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
 	auto col_types = vector<LogicalType>::WithCapacity(table.GetColumns().LogicalColumnCount());
@@ -691,6 +694,7 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 		auto &trigger = triggers[i].get();
 
 		auto child_binder = Binder::CreateBinder(context, this);
+		child_binder->SetSearchPath(trigger.ParentSchema());
 		// the trigger body is owned by the catalog, so it does not see the macros of the triggering statement
 		child_binder->HideEnclosingScopedMacros();
 		auto body_copy = trigger.trigger_action->Copy();

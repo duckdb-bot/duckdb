@@ -1,0 +1,61 @@
+# name: test/sql/attach/attach_encrypted_header_unused_bytes.test
+# description: The main header of a new encrypted database has zeros in the fields its encryption format leaves unused
+# group: [attach]
+
+statement ok
+SET force_mbedtls_unsafe = true
+
+# the older encryption format, which DuckDB 1.4 writes
+statement ok
+ATTACH '{TEST_DIR}/encrypted_older_format.db' AS e (ENCRYPTION_KEY 'k', debug_encryption_version 'v0')
+
+statement ok
+CREATE TABLE e.t AS SELECT 7 AS i
+
+statement ok
+DETACH e
+
+# bytes 117 to 124 of the file are the encryption metadata, the same as in a file written by DuckDB 1.4
+query I
+SELECT (SELECT content[117:124] FROM read_blob('{TEST_DIR}/encrypted_older_format.db')) =
+       (SELECT content[117:124] FROM read_blob('data/attach_test/encrypted_gcm_key=abcde.db'))
+----
+true
+
+# bytes 149 to 176 hold the IV and the tag of the later format, DuckDB 1.4 leaves them empty
+query I
+SELECT (SELECT content[149:176] FROM read_blob('{TEST_DIR}/encrypted_older_format.db')) =
+       (SELECT content[149:176] FROM read_blob('data/attach_test/encrypted_gcm_key=abcde.db'))
+----
+true
+
+# the file opens again
+statement ok
+ATTACH '{TEST_DIR}/encrypted_older_format.db' AS e (ENCRYPTION_KEY 'k')
+
+query I
+SELECT i FROM e.t
+----
+7
+
+statement ok
+DETACH e
+
+# the later format fills those bytes
+statement ok
+ATTACH '{TEST_DIR}/encrypted_later_format.db' AS e (ENCRYPTION_KEY 'k')
+
+statement ok
+CREATE TABLE e.t AS SELECT 7 AS i
+
+statement ok
+DETACH e
+
+query I
+SELECT (SELECT content[149:176] FROM read_blob('{TEST_DIR}/encrypted_later_format.db')) =
+       (SELECT content[149:176] FROM read_blob('data/attach_test/encrypted_gcm_key=abcde.db'))
+----
+false
+
+statement ok
+SET force_mbedtls_unsafe = false

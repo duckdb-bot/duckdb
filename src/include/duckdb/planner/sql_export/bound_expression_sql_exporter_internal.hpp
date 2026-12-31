@@ -53,6 +53,46 @@ public:
 	                                                        BoundExpressionSQLExportResult result,
 	                                                        const LogicalPlanVerificationPath &path);
 
+	//! The type of the SQL that is written for the expression, which can differ from the type the optimizer gave it
+	static LogicalType SemanticExpressionType(const Expression &expression,
+	                                          const BoundExpressionSQLExportContext &context);
+
+	//! Whether binding a key of this type applies a collation to it, which can be the default collation
+	static bool IsCollatedKey(optional_ptr<ClientContext> context, const LogicalType &type);
+
+	//! The plan compares keys by value, so a key that binding would collate is stated under the binary collation
+	static BoundExpressionSQLExportResult KeyExpression(optional_ptr<ClientContext> context, const LogicalType &type,
+	                                                    unique_ptr<ParsedExpression> key,
+	                                                    const LogicalPlanVerificationPath &path);
+
+	//! KeyExpression for an operand that is compared with a key that binding would collate. An operand that names
+	//! another binary collation than C is stated as well, because binding combines two operands only under one name.
+	static BoundExpressionSQLExportResult OperandExpression(optional_ptr<ClientContext> context,
+	                                                        const LogicalType &type,
+	                                                        unique_ptr<ParsedExpression> operand,
+	                                                        const LogicalPlanVerificationPath &path);
+
+	//! States a key under the binary collation
+	static BoundExpressionSQLExportResult BinaryKeyExpression(const LogicalType &type, unique_ptr<ParsedExpression> key,
+	                                                          const LogicalPlanVerificationPath &path);
+
+	//! Gives the output column of a key that KeyExpression states its type back
+	static BoundExpressionSQLExportResult RestoreKeyType(optional_ptr<ClientContext> context, const LogicalType &type,
+	                                                     unique_ptr<ParsedExpression> key,
+	                                                     const LogicalPlanVerificationPath &path);
+
+	//! Gives an expression that can have another collation the type, also when the type has no collation
+	static BoundExpressionSQLExportResult ReplaceCollation(const LogicalType &type,
+	                                                       unique_ptr<ParsedExpression> expression,
+	                                                       const LogicalPlanVerificationPath &path);
+
+	//! Compares the exported operands of a comparison in the plan as keys
+	static BoundExpressionSQLExportResult CompareByValue(const BoundExpressionSQLExportContext &context,
+	                                                     ExpressionType comparison, const Expression &left,
+	                                                     unique_ptr<ParsedExpression> lhs, const Expression &right,
+	                                                     unique_ptr<ParsedExpression> rhs,
+	                                                     const LogicalPlanVerificationPath &path);
+
 	template <class FUNCTION>
 	static LogicalPlanVerificationFunctionIdentity DefinitionFunctionIdentity(const FUNCTION &definition,
 	                                                                          const vector<LogicalType> &arguments,

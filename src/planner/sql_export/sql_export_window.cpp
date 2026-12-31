@@ -199,9 +199,13 @@ BoundExpressionSQLExportState::ExportWindowFunction(const BoundWindowExpression 
 	auto window = make_uniq<WindowExpression>(*name);
 	window->SetQualifiedName(*name);
 	idx_t ordinal = 0;
-	for (idx_t i = 0; i < expression.Partitions().size(); i++) {
-		window->PartitionsMutable().push_back(
-		    SQLExportHelpers::KeyExpression(*expression.Partitions()[i], std::move(children[ordinal++])));
+	for (auto &partition : expression.Partitions()) {
+		auto key = KeyExpression(context.client_context, SemanticExpressionType(*partition, context),
+		                         std::move(children[ordinal++]), path);
+		if (key.HasError()) {
+			return key;
+		}
+		window->PartitionsMutable().push_back(std::move(key.GetValue()));
 	}
 	// Some functions read the ORDER BY values (the argument ordering if there is one, else the window ordering)
 	auto &window_function = expression.WindowFunction();

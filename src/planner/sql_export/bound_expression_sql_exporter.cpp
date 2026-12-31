@@ -126,6 +126,129 @@ BoundExpressionSQLExportState::PreserveCollation(const LogicalType &type, BoundE
 	return result;
 }
 
+LogicalType BoundExpressionSQLExportState::SemanticExpressionType(const Expression &expression,
+                                                                  const BoundExpressionSQLExportContext &context) {
+	auto &type = expression.GetReturnType();
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF && context.resolve_binding) {
+		auto resolved = context.resolve_binding(expression.Cast<BoundColumnRefExpression>().Binding());
+		if (resolved && resolved->optimizer_type && *resolved->optimizer_type == type) {
+			return resolved->type;
+		}
+	}
+	if (context.discard_optimizer_metadata) {
+		if (auto wrapped = CMUtils::GetWrappedInput(expression)) {
+			return SemanticExpressionType(*wrapped, context);
+		}
+	}
+	return type;
+}
+
+bool BoundExpressionSQLExportState::IsCollatedKey(optional_ptr<ClientContext> context, const LogicalType &type) {
+	auto collated_type =
+	    context ? CollationBinding::GetCollatedType(*context, type, CollationType::ALL_COLLATIONS) : type;
+	return CollationBinding::HasCollation(CollationBinding::NormalizeCollations(collated_type));
+}
+
+BoundExpressionSQLExportResult BoundExpressionSQLExportState::KeyExpression(optional_ptr<ClientContext> context,
+                                                                            const LogicalType &type,
+                                                                            unique_ptr<ParsedExpression> key,
+                                                                            const LogicalPlanVerificationPath &path) {
+	if (!IsCollatedKey(context, type)) {
+		return BoundExpressionSQLExportResult::Success(std::move(key));
+	}
+	return BinaryKeyExpression(type, std::move(key), path);
+}
+
+BoundExpressionSQLExportResult
+BoundExpressionSQLExportState::OperandExpression(optional_ptr<ClientContext> context, const LogicalType &type,
+                                                 unique_ptr<ParsedExpression> operand,
+                                                 const LogicalPlanVerificationPath &path) {
+	const bool names_other_collation = TypeVisitor::Contains(type, [](const LogicalType &child) {
+		auto collation = child.id() == LogicalTypeId::VARCHAR ? StringType::GetCollation(child) : string();
+		return !collation.empty() && collation != "C";
+	});
+	if (!IsCollatedKey(context, type) && !names_other_collation) {
+		return BoundExpressionSQLExportResult::Success(std::move(operand));
+	}
+	return BinaryKeyExpression(type, std::move(operand), path);
+}
+
+BoundExpressionSQLExportResult
+BoundExpressionSQLExportState::BinaryKeyExpression(const LogicalType &type, unique_ptr<ParsedExpression> key,
+                                                   const LogicalPlanVerificationPath &path) {
+	if (type.id() == LogicalTypeId::VARCHAR) {
+		return BoundExpressionSQLExportResult::Success(SQLExportHelpers::OrderExpression(type, std::move(key)));
+	}
+	auto binary_type = TypeVisitor::VisitReplace(type, [](const LogicalType &child) {
+		return child.id() == LogicalTypeId::VARCHAR ? LogicalType::VARCHAR_COLLATION("C") : child;
+	});
+	return CastToConstructedType(binary_type, std::move(key), path);
+}
+
+BoundExpressionSQLExportResult BoundExpressionSQLExportState::RestoreKeyType(optional_ptr<ClientContext> context,
+                                                                             const LogicalType &type,
+                                                                             unique_ptr<ParsedExpression> key,
+                                                                             const LogicalPlanVerificationPath &path) {
+	if (!IsCollatedKey(context, type)) {
+		return BoundExpressionSQLExportResult::Success(std::move(key));
+	}
+	return ReplaceCollation(type, std::move(key), path);
+}
+
+BoundExpressionSQLExportResult
+BoundExpressionSQLExportState::ReplaceCollation(const LogicalType &type, unique_ptr<ParsedExpression> expression,
+                                                const LogicalPlanVerificationPath &path) {
+	if (type.id() != LogicalTypeId::VARCHAR) {
+		// cast_to_type keeps the values and takes the collations of its witness, also where that has none
+		return CastToConstructedType(type, std::move(expression), path);
+	}
+	if (type.HasAlias()) {
+		return BoundExpressionSQLExportResult::Success(SQLCast(type, std::move(expression)));
+	}
+	// COLLATE with an empty name removes the collation
+	return BoundExpressionSQLExportResult::Success(
+	    make_uniq<CollateExpression>(StringType::GetCollation(type), std::move(expression)));
+}
+
+//! Whether both operands are keys of one collation, which binding can collate once more without changing the result.
+//! The optimizer folds the key of a constant into another constant.
+static bool AreKeysOfOneCollation(const Expression &left, const Expression &right) {
+	for (auto &operand : {reference<const Expression>(left), reference<const Expression>(right)}) {
+		if (!SQLExportHelpers::IsCollationKey(operand) &&
+		    operand.get().GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+			return false;
+		}
+	}
+	auto left_collation = StringType::GetCollation(left.GetReturnType());
+	auto right_collation = StringType::GetCollation(right.GetReturnType());
+	return left_collation.empty() || right_collation.empty() || left_collation == right_collation;
+}
+
+BoundExpressionSQLExportResult
+BoundExpressionSQLExportState::CompareByValue(const BoundExpressionSQLExportContext &context, ExpressionType comparison,
+                                              const Expression &left, unique_ptr<ParsedExpression> lhs,
+                                              const Expression &right, unique_ptr<ParsedExpression> rhs,
+                                              const LogicalPlanVerificationPath &path) {
+	auto &client_context = context.client_context;
+	const auto left_type = SemanticExpressionType(left, context);
+	const auto right_type = SemanticExpressionType(right, context);
+	if (!AreKeysOfOneCollation(left, right) &&
+	    (IsCollatedKey(client_context, left_type) || IsCollatedKey(client_context, right_type))) {
+		auto left_key = OperandExpression(client_context, left_type, std::move(lhs), path);
+		if (left_key.HasError()) {
+			return left_key;
+		}
+		auto right_key = OperandExpression(client_context, right_type, std::move(rhs), path);
+		if (right_key.HasError()) {
+			return right_key;
+		}
+		lhs = std::move(left_key.GetValue());
+		rhs = std::move(right_key.GetValue());
+	}
+	return BoundExpressionSQLExportResult::Success(
+	    make_uniq<ComparisonExpression>(comparison, std::move(lhs), std::move(rhs)));
+}
+
 LogicalType BoundExpressionSQLExportState::SQLCastType(const LogicalType &type) {
 	// Scalar collations are applied by COLLATE, outside the cast's type expression.
 	return type.id() == LogicalTypeId::VARCHAR && !type.HasAlias() ? LogicalType::VARCHAR : type;
@@ -303,15 +426,7 @@ BoundExpressionSQLExportState::ExportColumnRef(const BoundColumnRefExpression &e
 		return result;
 	}
 	if (!expression.GetReturnType().EqualsIncludingCollation(resolved->type)) {
-		if (expression.GetReturnType().id() != LogicalTypeId::VARCHAR) {
-			// cast_to_type keeps the values and takes the collations of its witness, also where that has none
-			return CastToConstructedType(expression.GetReturnType(), std::move(result.GetValue()), path);
-		}
-		if (StringType::GetCollation(expression.GetReturnType()).empty()) {
-			return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(
-			    path, "column_collation_reset", "Clearing an input collation requires a SQL representation")});
-		}
-		return BoundExpressionSQLExportState::PreserveCollation(expression.GetReturnType(), std::move(result), path);
+		return ReplaceCollation(expression.GetReturnType(), std::move(result.GetValue()), path);
 	}
 	return result;
 }
@@ -437,9 +552,11 @@ BoundExpressionSQLExportState::ExportComparison(const BoundFunctionExpression &e
 		vector<unique_ptr<ParsedExpression>> arguments;
 		arguments.push_back(std::move(varchar_child));
 		varchar_child = SQLExportHelpers::SystemFunction("encode", std::move(arguments));
+		return BoundExpressionSQLExportResult::Success(make_uniq<ComparisonExpression>(
+		    expression.GetExpressionType(), std::move(children[0]), std::move(children[1])));
 	}
-	return BoundExpressionSQLExportResult::Success(make_uniq<ComparisonExpression>(
-	    expression.GetExpressionType(), std::move(children[0]), std::move(children[1])));
+	return CompareByValue(context, expression.GetExpressionType(), *expression.GetChildren()[0], std::move(children[0]),
+	                      *expression.GetChildren()[1], std::move(children[1]), path);
 }
 
 BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportBetween(const BoundFunctionExpression &expression,
@@ -458,6 +575,23 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportBetween(cons
 	ExportChildren(expression.GetChildren(), path, children, issues);
 	if (!issues.empty()) {
 		return BoundExpressionSQLExportResult::Failure(std::move(issues));
+	}
+	// the plan compares the operands by value, as in CompareByValue
+	auto &operands = expression.GetChildren();
+	if (!AreKeysOfOneCollation(*operands[0], *operands[1]) || !AreKeysOfOneCollation(*operands[0], *operands[2])) {
+		vector<LogicalType> types;
+		bool collated = false;
+		for (auto &operand : operands) {
+			types.push_back(SemanticExpressionType(*operand, context));
+			collated = collated || IsCollatedKey(context.client_context, types.back());
+		}
+		for (idx_t i = 0; collated && i < children.size(); i++) {
+			auto key = OperandExpression(context.client_context, types[i], std::move(children[i]), path);
+			if (key.HasError()) {
+				return key;
+			}
+			children[i] = std::move(key.GetValue());
+		}
 	}
 	auto lower_inclusive = BoundBetweenExpression::LowerInclusive(expression);
 	auto upper_inclusive = BoundBetweenExpression::UpperInclusive(expression);

@@ -70,12 +70,9 @@ TEST_CASE("SQL export type admission follows DuckDB value types", "[sql_export][
 	REQUIRE_FALSE(SQLExportHelpers::IsSQLValueType(LogicalType::TUPLE(vector<LogicalType> {LogicalType::POINTER})));
 }
 
-TEST_CASE("SQL export distinguishes inherited and unrepresented collations",
-          "[sql_export][bound_expression_sql_export]") {
+TEST_CASE("SQL export distinguishes inherited and changed collations", "[sql_export][bound_expression_sql_export]") {
 	const auto collated = LogicalType::VARCHAR_COLLATION("nocase");
 	const ColumnBinding binding(TableIndex(1), ProjectionIndex(0));
-	LogicalPlanVerificationPath path;
-	path.root = LogicalPlanVerificationPathRoot::STANDALONE_EXPRESSION;
 	for (const auto &type :
 	     {collated, LogicalType::LIST(collated), LogicalType::ARRAY(collated, 2),
 	      LogicalType::LIST(LogicalType::LIST(collated)), LogicalType::STRUCT({{Identifier("s"), collated}}),
@@ -105,14 +102,8 @@ TEST_CASE("SQL export distinguishes inherited and unrepresented collations",
 		}
 		BoundColumnRefExpression reset(plain, binding);
 		auto reset_result = BoundExpressionSQLExporter::Export(reset, matching);
-		if (type.id() == LogicalTypeId::VARCHAR) {
-			RequireIssue(reset_result, LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE, path);
-			REQUIRE(reset_result.GetIssues()[0].construct ==
-			        LogicalPlanVerificationConstructIdentity::ExportFeature("column_collation_reset"));
-		} else {
-			REQUIRE(reset_result.IsSuccess());
-			REQUIRE(reset_result.GetValue()->GetExpressionClass() == ExpressionClass::FUNCTION);
-		}
+		REQUIRE(reset_result.IsSuccess());
+		REQUIRE(reset_result.GetValue()->GetExpressionClass() == replacement.GetValue()->GetExpressionClass());
 	}
 }
 

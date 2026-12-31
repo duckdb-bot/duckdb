@@ -2,12 +2,12 @@
 #include "duckdb/planner/operator/logical_join.hpp"
 #include "duckdb/planner/sql_export/logical_plan_sql_exporter_internal.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
-#include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/sql_export/bound_expression_sql_exporter_internal.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
 
 namespace duckdb {
@@ -113,8 +113,13 @@ ExportJoinCondition(LogicalJoin &op, LogicalPlanSQLExportContext &context,
 				if (rhs.HasError()) {
 					return Result::Failure(rhs);
 				}
-				conjunct = make_uniq<ComparisonExpression>(condition.GetComparisonType(), std::move(conjunct),
-				                                           std::move(rhs.GetValue()));
+				auto compared = BoundExpressionSQLExportState::CompareByValue(
+				    expression_context, condition.GetComparisonType(), condition.GetLHS(), std::move(conjunct),
+				    condition.GetRHS(), std::move(rhs.GetValue()), path);
+				if (compared.HasError()) {
+					return Result::Failure(compared);
+				}
+				conjunct = std::move(compared.GetValue());
 			}
 			predicate = SQLExportHelpers::Conjoin(std::move(predicate), std::move(conjunct));
 		}

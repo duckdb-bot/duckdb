@@ -1,0 +1,50 @@
+# name: test/sql/sql_export/cleared_string_collation.test
+# description: SQL export of a reference without a collation to a string column with one
+# group: [sql_export]
+
+statement ok
+CREATE TABLE collated(i INTEGER, s VARCHAR COLLATE nocase);
+
+statement ok
+INSERT INTO collated VALUES (1, 'a'), (2, 'A'), (3, 'b'), (4, NULL), (5, 'B'), (6, 'a');
+
+statement ok
+CREATE TABLE plain AS SELECT i, s COLLATE "" AS s FROM collated;
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+query II
+SELECT i, s COLLATE "" = 'A' FROM collated ORDER BY i;
+----
+1	false
+2	true
+3	false
+4	NULL
+5	false
+6	false
+
+query II
+SELECT i, count(*) OVER (PARTITION BY s COLLATE "") FROM collated ORDER BY i;
+----
+1	2
+2	1
+3	1
+4	1
+5	1
+6	2
+
+query I
+SELECT count(DISTINCT s COLLATE "") FROM (SELECT DISTINCT s COLLATE "" AS s FROM collated);
+----
+4
+
+# one projected column is read with its collation and without it
+query II
+SELECT min(s COLLATE nocase) = 'a', max(s COLLATE nocase ORDER BY s DESC) FROM plain;
+----
+true	b
+
+endloop

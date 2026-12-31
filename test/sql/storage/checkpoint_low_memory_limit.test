@@ -1,0 +1,281 @@
+# name: test/sql/storage/checkpoint_low_memory_limit.test
+# description: A checkpoint that needs more buffer memory than the memory limit leaves goes over the limit instead of invalidating the database
+# group: [storage]
+
+require block_size 262144
+
+# a statement that is verified first needs memory for that
+require no_alternative_verify
+
+# a restart between the statements would replay the WAL under the low limit
+require skip_reload
+
+load {TEST_DIR}/checkpoint_low_memory_limit.db
+
+statement ok
+SET threads = 1
+
+# only the checkpoints below that are meant to run
+statement ok
+SET checkpoint_threshold = '1TB'
+
+statement ok
+CREATE TABLE s AS SELECT range AS i FROM range(50000)
+
+statement ok
+CHECKPOINT
+
+statement ok
+UPDATE s SET i = i + 1
+
+# so far the update is in the WAL only
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = current_database()
+----
+true
+
+# the checkpoint needs two blocks at once for its first metadata block alone
+statement ok
+SET memory_limit = '512KB'
+
+statement ok
+CHECKPOINT
+
+statement ok
+SET memory_limit = '1GB'
+
+# the checkpoint wrote the update into the database file and emptied the WAL
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = current_database()
+----
+0 bytes
+
+query II
+SELECT count(*), sum(i) FROM s
+----
+50000	1250025000
+
+# the automatic checkpoint of a commit
+statement ok
+UPDATE s SET i = i + 1
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = current_database()
+----
+true
+
+statement ok
+SET checkpoint_threshold = '1KB'
+
+statement ok
+SET memory_limit = '512KB'
+
+statement ok
+INSERT INTO s VALUES (-1)
+
+statement ok
+SET memory_limit = '1GB'
+
+statement ok
+SET checkpoint_threshold = '1TB'
+
+# the commit of the insert was followed by a checkpoint that wrote both changes
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = current_database()
+----
+0 bytes
+
+query II
+SELECT count(*), sum(i) FROM s
+----
+50001	1250074999
+
+# several row groups, which a checkpoint writes on several threads
+statement ok
+SET threads = 4
+
+statement ok
+CREATE TABLE big AS SELECT range AS i FROM range(600000)
+
+statement ok
+CHECKPOINT
+
+statement ok
+UPDATE big SET i = i + 1
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = current_database()
+----
+true
+
+statement ok
+SET memory_limit = '512KB'
+
+statement ok
+CHECKPOINT
+
+statement ok
+SET memory_limit = '1GB'
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = current_database()
+----
+0 bytes
+
+query II
+SELECT count(*), sum(i) FROM big
+----
+600000	180000300000
+
+# with half of the rows deleted the checkpoint merges row groups
+statement ok
+DELETE FROM big WHERE i % 2 = 0
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = current_database()
+----
+true
+
+statement ok
+SET memory_limit = '512KB'
+
+statement ok
+CHECKPOINT
+
+statement ok
+SET memory_limit = '1GB'
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = current_database()
+----
+0 bytes
+
+query II
+SELECT count(*), sum(i) FROM big
+----
+300000	90000000000
+
+restart
+
+query II
+SELECT count(*), sum(i) FROM s
+----
+50001	1250074999
+
+query II
+SELECT count(*), sum(i) FROM big
+----
+300000	90000000000
+
+# a table of an in-memory database
+statement ok
+SET threads = 1
+
+statement ok
+ATTACH ':memory:' AS mem
+
+statement ok
+CREATE TABLE mem.s AS SELECT range AS i FROM range(50000)
+
+statement ok
+CHECKPOINT mem
+
+statement ok
+UPDATE mem.s SET i = i + 1
+
+# an in-memory database has no WAL, its checkpoint merges the update into the segments
+query I
+SELECT bool_or(has_updates) FROM pragma_storage_info('mem.s')
+----
+true
+
+statement ok
+SET memory_limit = '512KB'
+
+statement ok
+CHECKPOINT mem
+
+statement ok
+SET memory_limit = '1GB'
+
+query I
+SELECT bool_or(has_updates) FROM pragma_storage_info('mem.s')
+----
+false
+
+query II
+SELECT count(*), sum(i) FROM mem.s
+----
+50000	1250025000
+
+# a table of an attached database file
+statement ok
+ATTACH '{TEST_DIR}/checkpoint_low_memory_limit_attached.db' AS att
+
+statement ok
+CREATE TABLE att.s AS SELECT range AS i FROM range(50000)
+
+statement ok
+CHECKPOINT att
+
+statement ok
+UPDATE att.s SET i = i + 1
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = 'att'
+----
+true
+
+statement ok
+SET memory_limit = '512KB'
+
+statement ok
+CHECKPOINT att
+
+statement ok
+SET memory_limit = '1GB'
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'att'
+----
+0 bytes
+
+query II
+SELECT count(*), sum(i) FROM att.s
+----
+50000	1250025000
+
+# a detach checkpoints as well, the setting makes it do so under a config without checkpoints on shutdown
+statement ok
+SET checkpoint_on_detach = 'ENABLED'
+
+statement ok
+UPDATE att.s SET i = i + 1
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = 'att'
+----
+true
+
+statement ok
+SET memory_limit = '512KB'
+
+statement ok
+DETACH att
+
+statement ok
+SET memory_limit = '1GB'
+
+# the checkpoint of the detach wrote the update and removed the WAL
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/checkpoint_low_memory_limit_attached.db.wal')
+----
+0
+
+statement ok
+ATTACH '{TEST_DIR}/checkpoint_low_memory_limit_attached.db' AS att
+
+query II
+SELECT count(*), sum(i) FROM att.s
+----
+50000	1250075000

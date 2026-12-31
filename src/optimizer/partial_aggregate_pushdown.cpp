@@ -23,6 +23,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
@@ -136,6 +137,10 @@ static bool OwnsTableIndex(const LogicalOperator &op, TableIndex table_index) {
 static unique_ptr<BaseStatistics> GetBaseColumnStatistics(ClientContext &context, LogicalOperator &op,
                                                           ColumnBinding binding,
                                                           optional_ptr<const CTEWriteTargets> write_targets = nullptr) {
+	if (op.type == LogicalOperatorType::LOGICAL_SECURE_VIEW && !op.Cast<LogicalSecureView>().propagate_statistics) {
+		// the statistics also describe the rows that the view hides
+		return nullptr;
+	}
 	if (!OwnsTableIndex(op, binding.table_index)) {
 		for (auto &child : op.children) {
 			auto stats = GetBaseColumnStatistics(context, *child, binding, write_targets);
@@ -179,13 +184,14 @@ static unique_ptr<BaseStatistics> GetBaseColumnStatistics(ClientContext &context
 }
 
 // An argument that can throw is safe when the bounds of the base table columns it references prove it cannot fail
-static bool ArgumentCanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &aggr, const Expression &argument,
+// The proof holds for the argument that the bounds simplify, so that one replaces the original in the plan
+static bool ArgumentCanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &aggr, unique_ptr<Expression> &argument,
                              const CTEWriteTargets &write_targets) {
-	if (!argument.CanThrow()) {
+	if (!argument->CanThrow()) {
 		return false;
 	}
 	column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics;
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(argument, [&](const BoundColumnRefExpression &ref) {
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(*argument, [&](const BoundColumnRefExpression &ref) {
 		if (column_statistics.find(ref.Binding()) != column_statistics.end()) {
 			return;
 		}
@@ -197,18 +203,22 @@ static bool ArgumentCanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &
 	if (column_statistics.empty()) {
 		return true;
 	}
-	auto copy = argument.Copy();
+	auto copy = argument->Copy();
 	StatisticsPropagator propagator(optimizer, aggr);
 	propagator.PropagateExpressionStatistics(copy, std::move(column_statistics));
-	return copy->CanThrow();
+	if (copy->CanThrow()) {
+		return true;
+	}
+	argument = std::move(copy);
+	return false;
 }
 
 // Below an inner join a throwing argument would also run on the rows the join removes
 bool PartialAggregatePushdown::AggregateArgumentsCanThrow(unique_ptr<LogicalOperator> &op) {
 	auto &aggr = op->Cast<LogicalAggregate>();
 	for (auto &expr : aggr.expressions) {
-		for (auto &child : expr->Cast<BoundAggregateExpression>().GetChildren()) {
-			if (ArgumentCanThrow(optimizer, op, *child, write_targets)) {
+		for (auto &child : expr->Cast<BoundAggregateExpression>().GetChildrenMutable()) {
+			if (ArgumentCanThrow(optimizer, op, child, write_targets)) {
 				return true;
 			}
 		}

@@ -2,6 +2,7 @@
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
+#include "duckdb/execution/operator/csv_scanner/csv_byte_skipper.hpp"
 
 namespace duckdb {
 
@@ -147,12 +148,8 @@ DialectCandidates::DialectCandidates(const CSVStateMachineOptions &options) {
 void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountScanner>> &column_count_scanners,
                                                  const DialectCandidates &dialect_candidates) {
 	// Generate state machines for all option combinations
-	NewLineIdentifier new_line_id;
-	if (options.dialect_options.state_machine_options.new_line.IsSetByUser()) {
-		new_line_id = options.dialect_options.state_machine_options.new_line.GetValue();
-	} else {
-		new_line_id = DetectNewLineDelimiter(*buffer_manager);
-	}
+	auto &new_line = options.dialect_options.state_machine_options.new_line;
+	CSVFirstLineBreak first_line_break(*buffer_manager);
 	CSVIterator first_iterator;
 	bool iterator_set = false;
 	for (const auto &comment : dialect_candidates.comment_candidates) {
@@ -160,12 +157,20 @@ void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountSc
 			for (const auto &delimiter : dialect_candidates.delim_candidates) {
 				D_ASSERT(buffer_manager);
 				CSVStateMachineOptions state_machine_options(
-				    delimiter, quote_escape_candidate.quote, quote_escape_candidate.escape, comment, new_line_id,
+				    delimiter, quote_escape_candidate.quote, quote_escape_candidate.escape, comment,
+				    new_line.IsSetByUser() ? new_line.GetValue() : NewLineIdentifier::NOT_SET,
 				    options.dialect_options.state_machine_options.escape_mode,
 				    options.dialect_options.state_machine_options.embedded_quotes,
 				    options.dialect_options.state_machine_options.unterminated_quote,
 				    options.dialect_options.state_machine_options.new_line_terminators,
 				    options.dialect_options.state_machine_options.allow_unescaped_quotes);
+				if (new_line.IsSetByUser()) {
+					state_machine_options.confirmed_new_line = true;
+				} else {
+					// the line break of a candidate is the first one of this file, confirmed or not
+					first_line_break.SetNewLine(state_machine_cache, state_machine_options,
+					                            options.maximum_line_size.GetValue());
+				}
 				auto sniffing_state_machine =
 				    make_shared_ptr<CSVStateMachine>(options, state_machine_options, state_machine_cache);
 				if (options.dialect_options.skip_rows.IsSetByUser()) {
@@ -617,6 +622,137 @@ NewLineIdentifier CSVSniffer::DetectNewLineDelimiter(CSVBufferManager &buffer_ma
 		return NewLineIdentifier::SINGLE_R;
 	}
 	return NewLineIdentifier::SINGLE_N;
+}
+
+CSVFirstLineBreak::CSVFirstLineBreak(CSVBufferManager &buffer_manager_p) : buffer_manager(buffer_manager_p) {
+}
+
+static bool IsLineBreakByte(uint8_t byte) {
+	return byte == '\r' || byte == '\n';
+}
+
+void CSVFirstLineBreak::ReadFirstLine() {
+	if (buffer) {
+		return;
+	}
+	first_line_break = CSVSniffer::DetectNewLineDelimiter(buffer_manager);
+	buffer = buffer_manager.GetBuffer(0);
+	auto buffer_ptr = buffer->Ptr();
+	for (first_line_size = 0; first_line_size < buffer->actual_size; first_line_size++) {
+		const auto byte = static_cast<uint8_t>(buffer_ptr[first_line_size]);
+		if (IsLineBreakByte(byte)) {
+			break;
+		}
+		first_line_bytes[byte] = true;
+	}
+}
+
+NewLineIdentifier CSVFirstLineBreak::CarriageReturnBefore(idx_t pos) const {
+	if (pos < buffer->actual_size) {
+		return buffer->Ptr()[pos] == '\n' ? NewLineIdentifier::CARRY_ON : NewLineIdentifier::SINGLE_R;
+	}
+	// the line feed of a pair can be in the next buffer
+	return buffer->is_last_buffer ? NewLineIdentifier::SINGLE_R : NewLineIdentifier::NOT_SET;
+}
+
+void CSVFirstLineBreak::SetNewLine(CSVStateMachineCache &state_machine_cache,
+                                   CSVStateMachineOptions &state_machine_options, idx_t max_line_size) {
+	if (state_machine_options.new_line.IsSetByUser()) {
+		state_machine_options.confirmed_new_line = true;
+		return;
+	}
+	ReadFirstLine();
+	if (state_machine_options.new_line.GetValue() == NewLineIdentifier::NOT_SET) {
+		state_machine_options.new_line = first_line_break;
+	}
+	if (state_machine_options.new_line_terminators.GetValue() != 0) {
+		// a list names the line breaks of the read
+		state_machine_options.confirmed_new_line = true;
+		return;
+	}
+	const auto line_break = OfFirstRecord(state_machine_cache, state_machine_options, max_line_size);
+	state_machine_options.confirmed_new_line = line_break == state_machine_options.new_line.GetValue();
+}
+
+NewLineIdentifier CSVFirstLineBreak::OfFirstRecord(CSVStateMachineCache &state_machine_cache,
+                                                   const CSVStateMachineOptions &state_machine_options,
+                                                   idx_t max_line_size) {
+	const auto quote = static_cast<uint8_t>(state_machine_options.quote.GetValue());
+	const auto escape = static_cast<uint8_t>(state_machine_options.escape.GetValue());
+	const auto comment = static_cast<uint8_t>(state_machine_options.comment.GetValue());
+	if (state_machine_options.delimiter.GetValue().find_first_of("\r\n") != string::npos || IsLineBreakByte(quote) ||
+	    IsLineBreakByte(escape) || IsLineBreakByte(comment)) {
+		// a line break byte that the read takes as a delimiter, quote, escape or comment tells no line break
+		return NewLineIdentifier::NOT_SET;
+	}
+	const bool quote_before = quote != '\0' && first_line_bytes[quote];
+	// an escape counts where it works outside quoted values, inside them it needs the quote
+	const bool escape_before = escape != '\0' && state_machine_options.UnquotedEscapes() && first_line_bytes[escape];
+	auto buffer_ptr = buffer->Ptr();
+	// a byte order mark is passed over, as the scanner that reads the first line of a file passes over it
+	idx_t pos = 0;
+	StringUtil::SkipBOM(buffer_ptr, buffer->actual_size, pos);
+	if (!quote_before && !escape_before) {
+		// without a quote or an escape before it, the first line break of the file ends a record or a comment
+		if (first_line_size - pos > max_line_size) {
+			return NewLineIdentifier::NOT_SET;
+		}
+		if (first_line_size == buffer->actual_size) {
+			// the file ends with its first record, or the record goes on in the next buffer
+			return buffer->is_last_buffer ? state_machine_options.new_line.GetValue() : NewLineIdentifier::NOT_SET;
+		}
+		if (buffer_ptr[first_line_size] == '\n') {
+			return NewLineIdentifier::SINGLE_N;
+		}
+		return CarriageReturnBefore(first_line_size + 1);
+	}
+	// the state machine of the read finds the first line break outside a quoted value when it accepts every line break
+	auto every_line_break = state_machine_options;
+	every_line_break.new_line = NewLineIdentifier::NOT_SET;
+	every_line_break.new_line_terminators = 7;
+	every_line_break.confirmed_new_line = true;
+	auto &transitions = state_machine_cache.Get(every_line_break);
+	// the first record has max_line_size bytes at most, and its line break is the byte behind them
+	const auto remaining = buffer->actual_size - pos;
+	const bool record_ends = max_line_size < remaining;
+	const auto scan_size = pos + (record_ends ? max_line_size + 1 : remaining);
+	// the bytes that keep their state are skipped as the scanner skips them
+	CSVByteSkipper skipper(transitions.stop_patterns);
+	skipper.SetBuffer(const_data_ptr_cast(buffer_ptr), scan_size);
+	auto state = CSVState::NOT_SET;
+	while (pos < scan_size) {
+		const auto previous_state = state;
+		state = transitions[static_cast<uint8_t>(buffer_ptr[pos++])][static_cast<uint8_t>(state)];
+		switch (state) {
+		case CSVState::RECORD_SEPARATOR: {
+			// a carriage return that the state machine held back ends the record together with this line feed
+			const bool pair =
+			    previous_state == CSVState::QUOTED_CARRIAGE_RETURN || previous_state == CSVState::ESCAPED_RETURN;
+			return pair ? NewLineIdentifier::CARRY_ON : NewLineIdentifier::SINGLE_N;
+		}
+		case CSVState::CARRIAGE_RETURN:
+			return CarriageReturnBefore(pos);
+		case CSVState::INVALID:
+			return NewLineIdentifier::NOT_SET;
+		case CSVState::STANDARD:
+			skipper.SkipToStop(transitions.skip_standard, scan_size, pos);
+			break;
+		case CSVState::QUOTED:
+			skipper.SkipToStop(transitions.skip_quoted, scan_size, pos);
+			break;
+		case CSVState::COMMENT:
+			skipper.SkipToStop(transitions.skip_comment, scan_size, pos);
+			break;
+		default:
+			break;
+		}
+	}
+	if (!record_ends && buffer->is_last_buffer) {
+		// the file ends with its first record, so that any line break serves
+		return state_machine_options.new_line.GetValue();
+	}
+	// the first record is longer or goes on in the next buffer
+	return NewLineIdentifier::NOT_SET;
 }
 
 // Dialect Detection consists of five steps:

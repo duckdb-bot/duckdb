@@ -265,9 +265,15 @@ static void CSVSniffFunction(ClientContext &context, TableFunctionInput &data_p,
 		         << "'" << FormatOptions(sniffer_options.dialect_options.state_machine_options.escape.GetValue()) << "'"
 		         << separator;
 	}
-	// 11.4. NewLine Delimiter, where a user-set terminator list is a user-set new_line
+	// 11.4. NewLine Delimiter, where a user-set terminator list is a user-set new_line. A line break that the read
+	// could not confirm is left out, as the prompt would give it as if it were known
+	auto state_machine_options = sniffer_options.dialect_options.state_machine_options;
+	CSVFirstLineBreak first_line_break(*buffer_manager);
+	first_line_break.SetNewLine(CSVStateMachineCache::Get(context), state_machine_options,
+	                            sniffer_options.maximum_line_size.GetValue());
 	if (!sniffer_options.dialect_options.state_machine_options.new_line.IsSetByUser() &&
-	    !sniffer_options.dialect_options.state_machine_options.new_line_terminators.IsSetByUser()) {
+	    !sniffer_options.dialect_options.state_machine_options.new_line_terminators.IsSetByUser() &&
+	    state_machine_options.confirmed_new_line) {
 		if (new_line_identifier != "mix") {
 			csv_read << "new_line="
 			         << "'" << new_line_identifier << "'" << separator;

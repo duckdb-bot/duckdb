@@ -1,0 +1,458 @@
+# name: test/sql/copy/csv/test_mixed_new_line_behind_delimiter.test
+# description: A line break outside the new_line list is invalid behind a delimiter and behind a blank
+# group: [csv]
+
+# the lines end with a line feed, the second line has a carriage return behind its delimiter
+statement ok
+COPY (SELECT encode('abc,1' || chr(10) || 'x,' || chr(13) || 'y,3' || chr(10) || 'abc,4' || chr(10)))
+TO '{TEST_DIR}/cr_behind_delimiter.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/cr_behind_delimiter.csv', auto_detect = false, header = false, delim = ',',
+quote = '"', escape = '"', new_line = '\n', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+The CSV Parser state machine reached an invalid state.
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/cr_behind_delimiter.csv');
+----
+<REGEX>:.*(reached an invalid state|not possible to automatically detect).*
+
+# with the carriage return in the list the line is two records
+query II
+SELECT * FROM read_csv('{TEST_DIR}/cr_behind_delimiter.csv', auto_detect = false, header = false, delim = ',',
+quote = '"', escape = '"', new_line = ['\n', '\r'], columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+abc	1
+x	NULL
+y	3
+abc	4
+
+# behind a blank that follows the delimiter
+statement ok
+COPY (SELECT encode('abc,1' || chr(10) || 'x, ' || chr(13) || 'y,3' || chr(10) || 'abc,4' || chr(10)))
+TO '{TEST_DIR}/cr_behind_blank.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/cr_behind_blank.csv', auto_detect = false, header = false, delim = ',',
+quote = '"', escape = '"', new_line = '\n', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+The CSV Parser state machine reached an invalid state.
+
+# a comment still ends at either line break
+statement ok
+COPY (SELECT encode('abc,1' || chr(10) || '# note' || chr(13) || 'abd,3' || chr(10) || 'abc,4' || chr(10)))
+TO '{TEST_DIR}/cr_in_comment.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/cr_in_comment.csv', auto_detect = false, header = false, delim = ',',
+quote = '"', escape = '"', comment = '#', new_line = '\n', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+abc	1
+abd	3
+abc	4
+
+# behind a delimiter of two bytes
+statement ok
+COPY (SELECT encode('abc||1' || chr(10) || 'x||' || chr(13) || 'y||3' || chr(10) || 'abc||4' || chr(10)))
+TO '{TEST_DIR}/cr_behind_two_bytes.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/cr_behind_two_bytes.csv', auto_detect = false, header = false, delim = '||',
+quote = '"', escape = '"', new_line = '\n', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+The CSV Parser state machine reached an invalid state.
+
+# behind a delimiter of four bytes
+statement ok
+COPY (SELECT encode('abc|~|~1' || chr(10) || 'x|~|~' || chr(13) || 'y|~|~3' || chr(10) || 'abc|~|~4' || chr(10)))
+TO '{TEST_DIR}/cr_behind_four_bytes.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/cr_behind_four_bytes.csv', auto_detect = false, header = false, delim = '|~|~',
+quote = '"', escape = '"', new_line = '\n', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+The CSV Parser state machine reached an invalid state.
+
+# a carriage return and a line feed behind the delimiter, as they are behind a value
+statement ok
+COPY (SELECT encode('abc,1' || chr(10) || 'abc,' || chr(13) || chr(10) || 'abc,4' || chr(10)))
+TO '{TEST_DIR}/pair_behind_delimiter.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/pair_behind_delimiter.csv', auto_detect = false, header = false, delim = ',',
+quote = '"', escape = '"', new_line = '\n', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+The CSV Parser state machine reached an invalid state.
+
+# a line feed behind the delimiter where the lines end with a carriage return and a line feed
+statement ok
+COPY (SELECT encode('abc,1' || chr(13) || chr(10) || 'x,' || chr(10) || 'y,3' || chr(13) || chr(10)))
+TO '{TEST_DIR}/lf_in_pair_file.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/lf_in_pair_file.csv', auto_detect = false, header = false, delim = ',',
+quote = '"', escape = '"', new_line = '\r\n', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+The CSV Parser state machine reached an invalid state.
+
+# and where the lines end with a carriage return
+statement ok
+COPY (SELECT encode('abc,1' || chr(13) || 'x,' || chr(10) || 'y,3' || chr(13)))
+TO '{TEST_DIR}/lf_in_cr_file.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/lf_in_cr_file.csv', auto_detect = false, header = false, delim = ',',
+quote = '"', escape = '"', new_line = '\r', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+The CSV Parser state machine reached an invalid state.
+
+# the line break of the read still ends a record behind a delimiter, behind a blank and in a comment
+statement ok
+COPY (SELECT encode('x,' || chr(13) || chr(10) || 'y, ' || chr(13) || chr(10) || '# note' || chr(13) || chr(10) ||
+'z,3' || chr(13) || chr(10))) TO '{TEST_DIR}/pair_lines.csv' (FORMAT BLOB);
+
+query II
+SELECT a, coalesce(length(b), -1) FROM read_csv('{TEST_DIR}/pair_lines.csv', auto_detect = false, header = false,
+delim = ',', quote = '"', escape = '"', comment = '#', new_line = '\r\n', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+x	-1
+y	1
+z	1
+
+statement ok
+COPY (SELECT encode('x,' || chr(13) || 'y, ' || chr(13) || '# note' || chr(13) || 'z,3' || chr(13)))
+TO '{TEST_DIR}/cr_lines.csv' (FORMAT BLOB);
+
+query II
+SELECT a, coalesce(length(b), -1) FROM read_csv('{TEST_DIR}/cr_lines.csv', auto_detect = false, header = false,
+delim = ',', quote = '"', escape = '"', comment = '#', new_line = '\r', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+x	-1
+y	1
+z	1
+
+# a read that is given no line break takes the first one of the file, and is as strict when that one ends the first
+# record of the file, also behind a quoted value
+statement ok
+COPY (SELECT encode('"abc",1' || chr(10) || 'x,' || chr(13) || 'y,3' || chr(10) || 'abc,4' || chr(10)))
+TO '{TEST_DIR}/quoted_first_value.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/quoted_first_value.csv', auto_detect = false, header = false, delim = ',',
+quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+The CSV Parser state machine reached an invalid state.
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/quoted_first_value.csv', header = false);
+----
+<REGEX>:.*(reached an invalid state|not possible to automatically detect).*
+
+# a read whose first line break lies inside a quoted value cannot tell its line break and reads as it did
+statement ok
+COPY (SELECT encode('"x' || chr(13) || 'y",' || chr(10) || 'a,' || chr(10) || 'b,' || chr(10)))
+TO '{TEST_DIR}/cr_in_quotes.csv' (FORMAT BLOB);
+
+query TT
+SELECT replace(column0, chr(13), '<CR>'), column1 IS NULL FROM read_csv('{TEST_DIR}/cr_in_quotes.csv', header = false);
+----
+x<CR>y	true
+a	true
+b	true
+
+query TT
+SELECT replace(a, chr(13), '<CR>'), b IS NULL FROM read_csv('{TEST_DIR}/cr_in_quotes.csv', auto_detect = false,
+header = false, delim = ',', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+x<CR>y	true
+a	true
+b	true
+
+query TT
+SELECT column0, column1 IS NULL FROM read_csv('{TEST_DIR}/cr_in_quotes.csv', header = false, skip = 1, quote = '"');
+----
+a	true
+b	true
+
+# a quote inside an unquoted value or inside a comment opens no quoted value, so the line break behind it is told
+statement ok
+COPY (SELECT encode('5" pipe,1' || chr(10) || '"x' || chr(13) || 'y",2' || chr(10) || 'b,3' || chr(10)))
+TO '{TEST_DIR}/literal_quote.csv' (FORMAT BLOB);
+
+query TI
+SELECT replace(column0, chr(13), '<CR>'), column1 FROM read_csv('{TEST_DIR}/literal_quote.csv', header = false);
+----
+5" pipe	1
+x<CR>y	2
+b	3
+
+query TI
+SELECT replace(a, chr(13), '<CR>'), b FROM read_csv('{TEST_DIR}/literal_quote.csv', auto_detect = false, header = false,
+delim = ',', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'INTEGER'});
+----
+5" pipe	1
+x<CR>y	2
+b	3
+
+statement ok
+COPY (SELECT encode('# "' || chr(10) || '"x' || chr(13) || 'y",1' || chr(10) || 'a,2' || chr(10) || 'b,3' || chr(10)))
+TO '{TEST_DIR}/quote_in_comment.csv' (FORMAT BLOB);
+
+query TI
+SELECT replace(column0, chr(13), '<CR>'), column1
+FROM read_csv('{TEST_DIR}/quote_in_comment.csv', header = false, comment = '#');
+----
+x<CR>y	1
+a	2
+b	3
+
+# a byte order mark in front of the quoted value
+statement ok
+COPY (SELECT from_hex('EFBBBF') || encode('"x' || chr(13) || 'y",' || chr(10) || 'a,' || chr(10) || 'b,' || chr(10)))
+TO '{TEST_DIR}/bom_cr_in_quotes.csv' (FORMAT BLOB);
+
+query TT
+SELECT replace(a, chr(13), '<CR>'), b IS NULL FROM read_csv('{TEST_DIR}/bom_cr_in_quotes.csv', auto_detect = false,
+header = false, delim = ',', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+x<CR>y	true
+a	true
+b	true
+
+# a first record of exactly max_line_size bytes, and a longer one that a read with ignore_errors passes over
+statement ok
+COPY (SELECT encode('"x' || chr(13) || repeat('q', 11) || '",' || chr(10) || 'a,' || chr(10) || 'b,' || chr(10)))
+TO '{TEST_DIR}/cr_in_quotes_16_bytes.csv' (FORMAT BLOB);
+
+query TT
+SELECT replace(a, chr(13), '<CR>'), b IS NULL FROM read_csv('{TEST_DIR}/cr_in_quotes_16_bytes.csv', auto_detect = false,
+header = false, delim = ',', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = 4096,
+max_line_size = 16);
+----
+x<CR>qqqqqqqqqqq	true
+a	true
+b	true
+
+statement ok
+COPY (SELECT encode('"x' || chr(13) || repeat('q', 12) || '",' || chr(10) || 'a,' || chr(10) || 'b,' || chr(10)))
+TO '{TEST_DIR}/cr_in_quotes_17_bytes.csv' (FORMAT BLOB);
+
+query TT
+SELECT a, b IS NULL FROM read_csv('{TEST_DIR}/cr_in_quotes_17_bytes.csv', auto_detect = false, header = false,
+delim = ',', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = 4096,
+max_line_size = 16, ignore_errors = true);
+----
+a	true
+b	true
+
+# a first record whose line break is the first byte of the second buffer, or lies across the two buffers
+statement ok
+COPY (SELECT encode('"x' || chr(13) || repeat('q', 59) || '",' || chr(10) || 'a,' || chr(10) || 'b,' || chr(10)))
+TO '{TEST_DIR}/cr_in_quotes_64_bytes.csv' (FORMAT BLOB);
+
+query IT
+SELECT length(a), b IS NULL FROM read_csv('{TEST_DIR}/cr_in_quotes_64_bytes.csv', auto_detect = false, header = false,
+delim = ',', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel = false, buffer_size = 64,
+max_line_size = 64);
+----
+61	true
+1	true
+1	true
+
+statement ok
+COPY (SELECT encode('"x' || chr(10) || repeat('q', 58) || '",' || chr(13) || chr(10) || 'a,' || chr(13) || chr(10) ||
+'b,' || chr(13) || chr(10))) TO '{TEST_DIR}/pair_over_two_buffers.csv' (FORMAT BLOB);
+
+query IT
+SELECT length(a), b IS NULL FROM read_csv('{TEST_DIR}/pair_over_two_buffers.csv', auto_detect = false, header = false,
+delim = ',', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel = false, buffer_size = 64,
+max_line_size = 64);
+----
+60	true
+1	true
+1	true
+
+# a first record that ends behind the second buffer, read with ignore_errors and skipped
+statement ok
+COPY (SELECT encode('"x' || chr(13) || repeat('q', 195) || '",' || chr(10) || 'a,' || chr(10) || 'b,' || chr(10)))
+TO '{TEST_DIR}/cr_in_quotes_200_bytes.csv' (FORMAT BLOB);
+
+query TT
+SELECT a, b IS NULL FROM read_csv('{TEST_DIR}/cr_in_quotes_200_bytes.csv', auto_detect = false, header = false,
+delim = ',', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = 64,
+max_line_size = 64, ignore_errors = true);
+----
+a	true
+b	true
+
+query TT
+SELECT column0, column1 IS NULL FROM read_csv('{TEST_DIR}/cr_in_quotes_200_bytes.csv', skip = 1, header = false,
+quote = '"', buffer_size = 64, max_line_size = 64);
+----
+a	true
+b	true
+
+# the pair of such a record across the second and the third buffer, in a parallel read with ignore_errors
+statement ok
+COPY (SELECT encode('"x' || chr(10) || repeat('q', 122) || '",' || chr(13) || chr(10) || 'a,' || chr(13) || chr(10) ||
+'b,' || chr(13) || chr(10))) TO '{TEST_DIR}/pair_over_three_buffers.csv' (FORMAT BLOB);
+
+query TT
+SELECT a, b IS NULL FROM read_csv('{TEST_DIR}/pair_over_three_buffers.csv', auto_detect = false, header = false,
+delim = ',', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = 64,
+max_line_size = 64, ignore_errors = true, parallel = true);
+----
+a	true
+b	true
+
+# behind such a record an escaped carriage return stays a part of its value
+statement ok
+COPY (SELECT encode('"x' || chr(10) || repeat('q', 196) || '"' || chr(10) || 'foo' || chr(92) || chr(13) || chr(10) ||
+'bar' || chr(10) || 'baz' || chr(10))) TO '{TEST_DIR}/escaped_cr.csv' (FORMAT BLOB);
+
+query T
+SELECT replace(a, chr(13), '<CR>') FROM read_csv('{TEST_DIR}/escaped_cr.csv', auto_detect = false, header = false,
+delim = ',', quote = '"', escape = '\', escape_mode = 'anywhere', columns = {'a': 'VARCHAR'}, buffer_size = 64,
+max_line_size = 64, skip = 1, parallel = false);
+----
+foo<CR>
+bar
+baz
+
+query T
+SELECT replace(a, chr(13), '<CR>') FROM read_csv('{TEST_DIR}/escaped_cr.csv', header = false, delim = ',',
+quote = '"', escape = '\', escape_mode = 'anywhere', columns = {'a': 'VARCHAR'}, buffer_size = 64,
+max_line_size = 64, skip = 1, parallel = false);
+----
+foo<CR>
+bar
+baz
+
+# a first record that is skipped and longer than max_line_size
+statement ok
+COPY (SELECT encode('"x' || chr(13) || repeat('q', 40) || '",' || chr(10) || 'a,' || chr(10) || 'b,' || chr(10)))
+TO '{TEST_DIR}/cr_in_quotes_45_bytes.csv' (FORMAT BLOB);
+
+query TT
+SELECT column0, column1 IS NULL FROM read_csv('{TEST_DIR}/cr_in_quotes_45_bytes.csv', skip = 1, header = false,
+quote = '"', buffer_size = 4096, max_line_size = 16);
+----
+a	true
+b	true
+
+# the prompt of sniff_csv names no line break that the read could not confirm
+statement ok
+SET VARIABLE prompt_sql = (SELECT Prompt FROM sniff_csv('{TEST_DIR}/cr_in_quotes_45_bytes.csv', header = false,
+quote = '"', skip = 1, buffer_size = 4096, max_line_size = 16, ignore_errors = true));
+
+query TT
+SELECT column0, column1 IS NULL FROM query(getvariable('prompt_sql'));
+----
+a	true
+b	true
+
+# a first buffer that holds no line break
+statement ok
+COPY (SELECT encode(repeat('a', 63) || ',' || chr(13) || 'b,' || chr(13) || 'c,' || chr(13)))
+TO '{TEST_DIR}/cr_behind_the_first_buffer.csv' (FORMAT BLOB);
+
+query IT
+SELECT length(a), b IS NULL FROM read_csv('{TEST_DIR}/cr_behind_the_first_buffer.csv', auto_detect = false,
+header = false, delim = ',', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel = false,
+buffer_size = 64, max_line_size = 64);
+----
+63	true
+1	true
+1	true
+
+query TT
+SELECT a, b IS NULL FROM read_csv('{TEST_DIR}/cr_behind_the_first_buffer.csv', auto_detect = false, header = false,
+delim = ',', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel = false, buffer_size = 64,
+max_line_size = 64, skip = 1);
+----
+b	true
+c	true
+
+# two files whose lines end with different line breaks, each sniffed with the line break of its own
+statement ok
+COPY (SELECT encode('a,1' || chr(10) || 'b,2' || chr(10))) TO '{TEST_DIR}/lines_lf.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode('a,1' || chr(13) || 'b,2' || chr(13))) TO '{TEST_DIR}/lines_cr.csv' (FORMAT BLOB);
+
+query TI
+SELECT column0, column1 FROM read_csv(['{TEST_DIR}/lines_lf.csv', '{TEST_DIR}/lines_cr.csv'], header = false,
+sample_size = 2048) ORDER BY ALL;
+----
+a	1
+a	1
+b	2
+b	2
+
+# a line break byte that is the escape, the quote, the comment or a part of the delimiter of the read tells no line
+# break, so a read with such a byte cannot confirm its line break
+statement ok
+COPY (SELECT encode('xq' || chr(13) || 'y,' || chr(10) || 'a,' || chr(10) || 'b,' || chr(10)))
+TO '{TEST_DIR}/cr_is_escape.csv' (FORMAT BLOB);
+
+query TT
+SELECT a, b IS NULL FROM read_csv('{TEST_DIR}/cr_is_escape.csv', auto_detect = false, header = false, delim = ',',
+quote = '"', escape = chr(13), escape_mode = 'anywhere', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel = false);
+----
+xqy	true
+a	true
+b	true
+
+query TT
+SELECT a, b IS NULL FROM read_csv('{TEST_DIR}/cr_is_escape.csv', auto_detect = false, header = false, delim = ',',
+quote = '"', escape = chr(13), escape_mode = 'anywhere', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel = false,
+skip = 1);
+----
+a	true
+b	true
+
+query TT
+SELECT a, b IS NULL FROM read_csv('{TEST_DIR}/cr_is_escape.csv', header = false, delim = ',', quote = '"',
+escape = chr(13), escape_mode = 'anywhere', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel = false);
+----
+xqy	true
+a	true
+b	true
+
+# the same read with a quote that the first value holds
+query TT
+SELECT a, b IS NULL FROM read_csv('{TEST_DIR}/cr_is_escape.csv', auto_detect = false, header = false, delim = ',',
+quote = 'q', escape = chr(13), escape_mode = 'anywhere', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel = false);
+----
+xqy	true
+a	true
+b	true
+
+statement ok
+COPY (SELECT encode('x|' || chr(13) || '|' || chr(10) || 'a|' || chr(13) || '|' || chr(10) || 'b|' || chr(13) || '|' ||
+chr(10))) TO '{TEST_DIR}/cr_in_delimiter.csv' (FORMAT BLOB);
+
+query TT
+SELECT a, b IS NULL FROM read_csv('{TEST_DIR}/cr_in_delimiter.csv', auto_detect = false, header = false,
+delim = '|' || chr(13) || '|', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel = false);
+----
+x	true
+a	true
+b	true
+
+# a file without a line break whose record is longer than max_line_size confirms none, with and without a quote in it
+statement ok
+COPY (SELECT encode('x' || repeat('a', 20) || ',')) TO '{TEST_DIR}/no_line_break_22_bytes.csv' (FORMAT BLOB);
+
+query I
+SELECT contains(Prompt, 'new_line=') FROM sniff_csv('{TEST_DIR}/no_line_break_22_bytes.csv', header = false,
+delim = ',', quote = '"', escape = '', buffer_size = 64, max_line_size = 16, ignore_errors = true);
+----
+false
+
+query I
+SELECT contains(Prompt, 'new_line=') FROM sniff_csv('{TEST_DIR}/no_line_break_22_bytes.csv', header = false,
+delim = ',', quote = 'a', escape = '', buffer_size = 64, max_line_size = 16, ignore_errors = true);
+----
+false

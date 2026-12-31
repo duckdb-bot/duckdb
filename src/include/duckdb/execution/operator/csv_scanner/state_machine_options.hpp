@@ -45,6 +45,9 @@ struct CSVStateMachineOptions {
 	CSVOption<idx_t> new_line_terminators = 0;
 	//! Content after a closing quote is tolerated rather than an error
 	CSVOption<bool> allow_unescaped_quotes = false;
+	//! Whether the read knows that new_line ends its records, as it was given or as it ends the first record of the
+	//! file. Only then a line break of another kind is refused behind a delimiter and behind a blank
+	bool confirmed_new_line = false;
 
 	//! Whether the escape works outside quoted values
 	bool UnquotedEscapes() const {
@@ -119,7 +122,7 @@ struct CSVStateMachineOptions {
 		       new_line == other.new_line && comment == other.comment && escape_mode == other.escape_mode &&
 		       embedded_quotes == other.embedded_quotes && unterminated_quote == other.unterminated_quote &&
 		       new_line_terminators == other.new_line_terminators &&
-		       allow_unescaped_quotes == other.allow_unescaped_quotes;
+		       allow_unescaped_quotes == other.allow_unescaped_quotes && confirmed_new_line == other.confirmed_new_line;
 	}
 };
 } // namespace duckdb

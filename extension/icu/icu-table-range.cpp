@@ -132,7 +132,8 @@ struct ICUTableRange {
 		if (!TrySubtract(end->Get<timestamp_tz_t>().micros, start->Get<timestamp_tz_t>().micros, delta)) {
 			return;
 		}
-		input.SetCardinality(idx_t(delta / increment), false);
+		// a step pointing away from the end produces an empty range
+		input.SetCardinality(delta / increment < 0 ? 0 : idx_t(delta / increment), false);
 	}
 
 	static void InitGlobal(cxx::Operator::InitGlobalInput &input) {

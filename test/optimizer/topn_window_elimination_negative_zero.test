@@ -107,11 +107,11 @@ SELECT d::VARCHAR FROM (SELECT d, row_number() OVER (PARTITION BY d ORDER BY x::
 
 endloop
 
-# the window stays when arg_max stores the payload as a sort key
+# the rewrite applies when arg_max stores the payload as a sort key, which keeps the sign
 query II
 EXPLAIN SELECT d FROM (SELECT d, row_number() OVER (PARTITION BY d ORDER BY x::REAL DESC) rn FROM t) WHERE rn = 1;
 ----
-logical_opt	<REGEX>:.*WINDOW.*
+logical_opt	<!REGEX>:.*WINDOW.*
 
 query I
 SELECT d::VARCHAR FROM (SELECT d, row_number() OVER (PARTITION BY d ORDER BY to_seconds(x) DESC) rn FROM t WHERE x <> 6) WHERE rn = 1 ORDER BY d, d::VARCHAR;

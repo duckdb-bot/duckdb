@@ -50,6 +50,8 @@ struct AggregateStateField {
 	idx_t field_alignment = 0;
 	AggregateFieldKind kind = AggregateFieldKind::PRIMITIVE;
 	OrderType sort_key_order = OrderType::ASCENDING; // only meaningful when kind == SORT_KEY
+	//! For SORT_KEY: whether the key only stores its value and keeps the sign of a zero and of a NaN
+	bool sort_key_stores_sign = false;
 	//! For LIST: always holds a single element descriptor (children[0]). A SORT_KEY element means the linked list
 	//! physically stores binary sort keys; any other kind means the elements are stored directly.
 	vector<AggregateStateField> children;

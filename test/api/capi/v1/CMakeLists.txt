@@ -2,6 +2,7 @@ add_library_unity(
   test_sql_capi_v1
   OBJECT
   capi_aggregate_functions.cpp
+  capi_aggregate_state_name.cpp
   capi_catalog.cpp
   capi_config_options.cpp
   capi_copy_function.cpp

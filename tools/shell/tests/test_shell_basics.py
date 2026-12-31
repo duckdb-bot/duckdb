@@ -996,6 +996,16 @@ def test_mode_insert(shell):
     result.check_not_exist('3.139999')
     result.check_not_exist('2.710000')
 
+@pytest.mark.parametrize("mode", ["insert", "quote"])
+def test_mode_special_numbers(shell, mode):
+    test = (
+        ShellTest(shell)
+        .statement(f".mode {mode}")
+        .statement("SELECT 'nan'::DOUBLE, '-inf'::FLOAT, '-0.0'::DOUBLE, -1.5::DOUBLE, 0.0::FLOAT, NULL::DOUBLE;")
+    )
+    result = test.run()
+    result.check_stdout("'nan','-inf','-0.0',-1.5,0.0,NULL")
+
 def test_mode_insert_table(shell):
     test = (
         ShellTest(shell)

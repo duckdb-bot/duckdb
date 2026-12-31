@@ -70,6 +70,25 @@ def test_dump_newline(shell):
     result.check_stdout("concat")
     result.check_stdout("chr(10)")
 
+def test_dump_special_numbers(shell, random_filepath):
+    test = (
+        ShellTest(shell)
+        .statement("CREATE TABLE numbers(d DOUBLE, f FLOAT);")
+        .statement("INSERT INTO numbers VALUES ('nan', 'inf'), ('-inf', 'nan'), ('-0.0', '-0.0'), (-1.5, 1e30);")
+        .statement(".dump")
+        .statement(f'.output "{random_filepath.as_posix()}"')
+        .statement(".dump")
+        .statement(".output")
+        .statement(".open :memory:")
+        .statement(f'.read "{random_filepath.as_posix()}"')
+        .statement(".mode list")
+        .statement("SELECT * FROM numbers;")
+    )
+    result = test.run()
+    result.check_stdout("INSERT INTO main.numbers VALUES('nan','inf');")
+    result.check_stdout("INSERT INTO main.numbers VALUES(-1.5,1e+30);")
+    result.check_stdout(["nan|inf", "-inf|nan", "-0.0|-0.0", "-1.5|1e+30"])
+
 def test_dump_indexes(shell):
     test = (
         ShellTest(shell)

@@ -87,7 +87,7 @@ SELECT d, x FROM read_csv(['{TEMP_DIR}/dates_dmy.csv', '{TEMP_DIR}/dates_either.
 2020-06-30	5
 2020-04-03	8
 
-# The scan reads a date less strictly than the sniffer, and a date that it reads keeps the format of the first file
+# The scan of ISO dates would read this one as the year 1
 statement ok
 COPY (SELECT unnest(['d,x', '1-02-03,22']) AS line)
 TO '{TEMP_DIR}/dates_short_year.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
@@ -97,7 +97,7 @@ SELECT d, x FROM read_csv(['{TEMP_DIR}/dates_iso.csv', '{TEMP_DIR}/dates_short_y
 ----
 2020-07-08	6
 2020-09-10	7
-0001-02-03	22
+2003-02-01	22
 
 # A later file with one row of data, and one whose first date is NULL
 statement ok
@@ -316,7 +316,7 @@ SELECT t, x FROM read_csv(['{TEMP_DIR}/timestamps_dmy.csv', '{TEMP_DIR}/timestam
 2020-06-30 10:11:12	3
 2020-06-29 10:11:12	4
 
-# The scan reads a timestamp less strictly than the sniffer as well
+# The scan of ISO timestamps would read this one as the year 1, and without its PM
 statement ok
 COPY (SELECT unnest(['t,x', '1-02-03 10:11:12 PM,5']) AS line)
 TO '{TEMP_DIR}/timestamps_short_year.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
@@ -328,7 +328,130 @@ ORDER BY x;
 ----
 2020-07-08 10:11:12	1
 2020-09-10 10:11:12	2
-0001-02-03 10:11:12	5
+2003-01-02 22:11:12	5
+
+# The full year of the first file would read years of two digits as years of the first century
+statement ok
+COPY (SELECT unnest(['d,x', '01/31/20,23', '02/28/20,24']) AS line)
+TO '{TEMP_DIR}/dates_mdy_year.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['d,x', '30/06/99,25', '03/04/99,26']) AS line)
+TO '{TEMP_DIR}/dates_dmy_year.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x
+FROM read_csv(['{TEMP_DIR}/dates_mdy.csv', '{TEMP_DIR}/dates_mdy_year.csv', '{TEMP_DIR}/dates_dmy_year.csv'])
+ORDER BY x;
+----
+2020-01-31	1
+2020-02-28	2
+2020-01-31	23
+2020-02-28	24
+1999-06-30	25
+1999-04-03	26
+
+# The month stays first when the dates of such a file fit both orders, and after years of two digits as well
+statement ok
+COPY (SELECT unnest(['d,x', '03/04/20,27', '05/06/20,28']) AS line)
+TO '{TEMP_DIR}/dates_either_year.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x FROM read_csv(['{TEMP_DIR}/dates_mdy.csv', '{TEMP_DIR}/dates_either_year.csv']) ORDER BY x;
+----
+2020-01-31	1
+2020-02-28	2
+2020-03-04	27
+2020-05-06	28
+
+query II
+SELECT d, x FROM read_csv(['{TEMP_DIR}/dates_mdy_year.csv', '{TEMP_DIR}/dates_either.csv']) ORDER BY x;
+----
+2020-03-04	8
+2020-01-31	23
+2020-02-28	24
+
+# ISO dates have a full year too
+statement ok
+COPY (SELECT unnest(['d,x', '24-09-07,31', '23-10-11,32']) AS line)
+TO '{TEMP_DIR}/dates_ymd_year.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x FROM read_csv(['{TEMP_DIR}/dates_iso.csv', '{TEMP_DIR}/dates_ymd_year.csv']) ORDER BY x;
+----
+2020-07-08	6
+2020-09-10	7
+2024-09-07	31
+2023-10-11	32
+
+# The other way round they stay without a format, which reads a date with a time behind the first vector as well
+statement ok
+COPY (SELECT CASE WHEN i = 2999 THEN '2024-09-08 00:00:00' ELSE '2024-09-07' END AS d, i AS x FROM range(3000) t(i))
+TO '{TEMP_DIR}/dates_iso_long.csv';
+
+query II
+SELECT d, count(*)
+FROM read_csv(['{TEMP_DIR}/dates_ymd_year.csv', '{TEMP_DIR}/dates_iso_long.csv'], sample_size = 2048)
+GROUP BY d
+ORDER BY d;
+----
+2023-10-11	1
+2024-09-07	3000
+2024-09-08	1
+
+# A year has two digits at least, so the 3 is no year behind a file with the year first
+statement ok
+COPY (SELECT unnest(['d,x', '2020/01/31,33']) AS line)
+TO '{TEMP_DIR}/dates_ymd.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['d,x', '3/6/24,34']) AS line)
+TO '{TEMP_DIR}/dates_one_digit.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x FROM read_csv(['{TEMP_DIR}/dates_ymd.csv', '{TEMP_DIR}/dates_one_digit.csv']) ORDER BY x;
+----
+2020-01-31	33
+2024-06-03	34
+
+statement ok
+COPY (SELECT unnest(['d,x', '99/12/31,35']) AS line)
+TO '{TEMP_DIR}/dates_ymd_short.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x FROM read_csv(['{TEMP_DIR}/dates_ymd_short.csv', '{TEMP_DIR}/dates_one_digit.csv']) ORDER BY x;
+----
+2024-06-03	34
+1999-12-31	35
+
+# With years of both lengths the full year stays, and the month stays first
+statement ok
+COPY (SELECT unnest(['d,x', '03/04/20,29', '05/06/2020,30']) AS line)
+TO '{TEMP_DIR}/dates_both_years.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT month(d), day(d), x
+FROM read_csv(['{TEMP_DIR}/dates_mdy.csv', '{TEMP_DIR}/dates_both_years.csv'])
+WHERE x > 28
+ORDER BY x;
+----
+3	4	29
+5	6	30
+
+# Timestamps with years of two digits
+statement ok
+COPY (SELECT unnest(['t,x', '30/12/99 10:11:12,8', '01/02/03 10:11:12,9']) AS line)
+TO '{TEMP_DIR}/timestamps_dmy_year.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT t, x
+FROM read_csv(['{TEMP_DIR}/timestamps_dmy.csv', '{TEMP_DIR}/timestamps_dmy_year.csv'])
+ORDER BY x;
+----
+2020-06-30 10:11:12	3
+2020-06-29 10:11:12	4
+1999-12-30 10:11:12	8
+2003-02-01 10:11:12	9
 
 # A date and a timestamp column, each with its own format
 statement ok

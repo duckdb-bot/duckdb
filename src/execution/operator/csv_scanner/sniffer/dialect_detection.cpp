@@ -187,6 +187,52 @@ void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountSc
 	}
 }
 
+// Returns true if the reader refuses the delimiter of a candidate next to its quote, its escape or a null string
+static bool IsDelimiterRefused(const CSVStateMachineOptions &candidate, const vector<string> &null_strings) {
+	const auto &delimiter = candidate.delimiter.GetValue();
+	for (auto &null_str : null_strings) {
+		if (!delimiter.empty() && null_str.find(delimiter) != string::npos) {
+			return true;
+		}
+	}
+	const auto quote = candidate.quote.GetValue();
+	const auto escape = candidate.escape.GetValue();
+	return (quote != '\0' && delimiter.find(quote) != string::npos) ||
+	       (escape != '\0' && delimiter.find(escape) != string::npos);
+}
+
+// Returns true if the comment lines in front of its rows do not count against a candidate that ties with the best one,
+// so that the type detection can choose between the two
+static bool CanIgnoreComments(const ColumnCountScanner &best, const ColumnCountScanner &tied,
+                              const idx_t dirty_notes_minus_comments, const CSVReaderOptions &options,
+                              const MultiFileOptions &file_options) {
+	const auto &best_options = best.GetStateMachine().state_machine_options;
+	const auto &tied_options = tied.GetStateMachine().state_machine_options;
+	if (options.multi_file_reader || !options.sql_type_list.empty() || !options.force_not_null_names.empty() ||
+	    !file_options.schema.empty() || !file_options.column_statistics.IsNull()) {
+		// Other files or options of the user describe the columns as well, which the type detection does not look at
+		return false;
+	}
+	if (IsDelimiterRefused(tied_options, options.null_str)) {
+		// The type detection does not look at that either
+		return false;
+	}
+	if (best.ever_quoted || tied.ever_quoted) {
+		// Quoted values rank the candidates as well, which the type detection does not look at
+		return false;
+	}
+	if (!best.FinishedFile()) {
+		// With one more candidate the refinement refuses other rows
+		return false;
+	}
+	if (best_options.comment != tied_options.comment) {
+		// The two candidates have different lines in front of their rows
+		return false;
+	}
+	// A skip that the user gave is no count of the lines in front of the rows of the best candidate
+	return dirty_notes_minus_comments == 0 || !options.dialect_options.skip_rows.IsSetByUser();
+}
+
 // Returns true if a comment is acceptable
 bool AreCommentsAcceptable(const ColumnCountResult &result, idx_t num_cols, const CSVReaderOptions &options) {
 	if (options.dialect_options.state_machine_options.comment.IsSetByUser()) {
@@ -358,10 +404,16 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// If there are more than one column.
 	const bool more_than_one_column = num_cols > 1;
 
+	// The lines in front of the rows that count against a candidate that ties with the best one
+	const bool ignore_comments =
+	    !successful_candidates.empty() &&
+	    CanIgnoreComments(*successful_candidates.front(), *scanner, dirty_notes_minus_comments, options, file_options);
+	const idx_t dirty_notes_of_tie = ignore_comments ? dirty_notes_minus_comments : dirty_notes;
+
 	// If the start position is valid.
 	const bool start_good =
 	    !successful_candidates.empty() &&
-	    dirty_notes <= successful_candidates.front()->GetStateMachine().dialect_options.skip_rows.GetValue();
+	    dirty_notes_of_tie <= successful_candidates.front()->GetStateMachine().dialect_options.skip_rows.GetValue();
 
 	// If padding happened but it is not allowed.
 	const bool invalid_padding = !allow_padding && padding_count > 0;
@@ -490,12 +542,12 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		if (options.dialect_options.skip_rows.IsSetByUser()) {
 			// If skip rows are set by the user, and we found dirty notes, we only accept it if either null_padding or
 			// ignore_errors is set
-			if (dirty_notes != 0 && !options.null_padding.GetValue() && !options.ignore_errors.GetValue()) {
+			if (dirty_notes_of_tie != 0 && !options.null_padding.GetValue() && !options.ignore_errors.GetValue()) {
 				return;
 			}
 			sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
 		} else if (!options.null_padding.GetValue()) {
-			sniffing_state_machine.dialect_options.skip_rows = dirty_notes;
+			sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
 		}
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
 		lines_sniffed = sniffed_column_counts.result_position;

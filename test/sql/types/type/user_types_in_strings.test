@@ -1,0 +1,217 @@
+# name: test/sql/types/type/user_types_in_strings.test
+# description: A string that names a user type finds the type of a cast in the same place
+# group: [type]
+
+require json
+
+require parquet
+
+# the checks depend on the attached databases and on the current schema
+require skip_reload
+
+statement ok
+ATTACH ':memory:' AS view_db
+
+statement ok
+ATTACH ':memory:' AS session_db
+
+statement ok
+CREATE TYPE view_db.mood AS ENUM ('view_db', 'x')
+
+statement ok
+CREATE TYPE view_db.num AS BIGINT
+
+statement ok
+CREATE TYPE view_db.only_in_view_db AS ENUM ('only', 'x')
+
+statement ok
+CREATE TYPE session_db.mood AS ENUM ('session_db', 'x')
+
+statement ok
+CREATE TYPE session_db.num AS DOUBLE
+
+statement ok
+CREATE SCHEMA session_db.s
+
+statement ok
+CREATE TYPE session_db.s.only_in_session_db AS ENUM ('session', 'x')
+
+statement ok
+COPY (SELECT 'x' AS m, 1 AS n) TO '{TEST_DIR}/user_types.csv'
+
+statement ok
+COPY (SELECT 'x' AS m, 1 AS n) TO '{TEST_DIR}/user_types.json'
+
+statement ok
+COPY (SELECT 'x' AS m, 1 AS n) TO '{TEST_DIR}/user_types.parquet'
+
+statement ok
+COPY (SELECT 'x' AS m, 1 AS n) TO '{TEST_DIR}/user_types' (FORMAT csv, PARTITION_BY (m))
+
+statement ok
+USE view_db
+
+statement ok
+CREATE VIEW v AS
+SELECT 'cast' AS place, enum_first(m::mood) AS found FROM read_csv('{TEST_DIR}/user_types.csv')
+UNION ALL
+SELECT 'types', enum_first(m) FROM read_csv('{TEST_DIR}/user_types.csv', types = {'m': 'mood'})
+UNION ALL
+SELECT 'list of types', enum_first(m) FROM read_csv('{TEST_DIR}/user_types.csv', dtypes = ['mood', 'BIGINT'])
+UNION ALL
+SELECT 'columns', enum_first(m) FROM read_csv('{TEST_DIR}/user_types.csv', columns = {'m': 'mood', 'n': 'BIGINT'})
+UNION ALL
+SELECT 'only in view_db', enum_first(m) FROM read_csv('{TEST_DIR}/user_types.csv', column_types = {'m': 'only_in_view_db'})
+UNION ALL
+SELECT 'auto_type_candidates', typeof(n + n) FROM read_csv('{TEST_DIR}/user_types.csv', auto_type_candidates = ['num'])
+UNION ALL
+SELECT 'hive_types', enum_first(m) FROM read_csv('{TEST_DIR}/user_types/*/*.csv', hive_types = {'m': 'mood'})
+UNION ALL
+SELECT 'single csv file', enum_first(m) FROM read_single_csv_file('{TEST_DIR}/user_types.csv', types = {'m': 'mood'})
+UNION ALL
+SELECT 'json columns', enum_first(m) FROM read_json('{TEST_DIR}/user_types.json', columns = {'m': 'mood', 'n': 'BIGINT'})
+UNION ALL
+SELECT 'single json file', enum_first(m) FROM read_single_json_file('{TEST_DIR}/user_types.json', columns = {'m': 'mood', 'n': 'BIGINT'})
+UNION ALL
+SELECT 'bound_schema', enum_first(m) FROM read_parquet('{TEST_DIR}/user_types.parquet', bound_schema = {'m': 'mood'}, hive_partitioning = false)
+UNION ALL
+SELECT 'schema', enum_first(mood) || ' ' || extra FROM read_parquet('{TEST_DIR}/user_types.parquet', schema = MAP {
+	'm': {'name': 'mood', 'type': 'mood', 'default_value': NULL},
+	'extra': {'name': 'extra', 'type': 'VARCHAR', 'default_value': 'mood'}})
+UNION ALL
+SELECT 'sniff_csv', Columns[1].type FROM sniff_csv('{TEST_DIR}/user_types.csv', types = {'m': 'mood'})
+UNION ALL
+SELECT 'from_json', from_json(replace(m, 'x', '"view_db"'), '"mood"')::VARCHAR FROM read_csv('{TEST_DIR}/user_types.csv')
+UNION ALL
+SELECT 'nested from_json', typeof(from_json('null', '{"mood": ["STRUCT(\"a b\" mood[], m MAP(INTEGER, mood))"]}'))
+UNION ALL
+SELECT 'to_aggregate_state', finalize(to_aggregate_state(replace(m, 'x', 'view_db'), 'max', ['mood']))::VARCHAR FROM read_csv('{TEST_DIR}/user_types.csv')
+
+statement ok
+CREATE TABLE defaults (i INTEGER, found VARCHAR DEFAULT enum_first(from_json('null', '"only_in_view_db"')))
+
+# in this session mood and num are other types
+statement ok
+USE session_db
+
+# the plans have to name the types in full
+foreach setting debug_verify_serializer=false debug_verify_serializer=true debug_verify_statement='explain_sql_strict'
+
+statement ok
+SET {setting}
+
+query II rowsort
+FROM view_db.v
+----
+auto_type_candidates	BIGINT
+bound_schema	view_db
+cast	view_db
+columns	view_db
+from_json	view_db
+hive_types	view_db
+json columns	view_db
+list of types	view_db
+nested from_json	STRUCT(mood STRUCT("a b" ENUM('view_db', 'x')[], m MAP(INTEGER, ENUM('view_db', 'x')))[])
+only in view_db	only
+schema	view_db mood
+single csv file	view_db
+single json file	view_db
+sniff_csv	ENUM('view_db', 'x')
+to_aggregate_state	view_db
+types	view_db
+
+query I
+SELECT enum_first(any_value(m)) FROM read_csv('{TEST_DIR}/user_types.csv', types = {'m': '"mood"'::JSON})
+----
+session_db
+
+endloop
+
+statement ok
+RESET debug_verify_serializer
+
+statement ok
+RESET debug_verify_statement
+
+# the same strings are other types here, also in one query with the view
+query II
+SELECT enum_first(any_value(m)), (SELECT found FROM view_db.v WHERE place = 'types')
+FROM read_csv('{TEST_DIR}/user_types.csv', types = {'m': 'mood'})
+----
+session_db	view_db
+
+query II
+SELECT enum_first(from_json('null', '"mood"')), (SELECT found FROM view_db.v WHERE place = 'from_json')
+----
+session_db	view_db
+
+# a name that only the search path of the session finds
+statement ok
+CREATE VIEW view_db.of_session AS SELECT enum_first(m) FROM read_csv('{TEST_DIR}/user_types.csv', types = {'m': 's.only_in_session_db'})
+
+query I
+FROM view_db.of_session
+----
+session
+
+# the options report their own errors
+statement error
+FROM read_csv('{TEST_DIR}/user_types.csv', columns = ['not a type'])
+----
+Binder Error: read_csv columns requires a struct as input
+
+statement ok
+INSERT INTO view_db.defaults (i) VALUES (1)
+
+query II
+FROM view_db.defaults
+----
+1	only
+
+statement error
+DROP TYPE view_db.only_in_view_db
+----
+Dependency Error: Cannot drop entry "only_in_view_db" because there are entries that depend on it.
+
+# a prepared statement notices that the type is another one
+statement ok
+PREPARE json_type AS SELECT enum_first(from_json('null', '"mood"'))
+
+statement ok
+PREPARE state_type AS SELECT enum_first(finalize(to_aggregate_state(NULL, 'max', ['mood'])))
+
+foreach statement json_type state_type
+
+query I
+EXECUTE {statement}
+----
+session_db
+
+endloop
+
+statement ok
+DROP TYPE session_db.mood
+
+statement ok
+CREATE TYPE session_db.mood AS ENUM ('replaced')
+
+foreach statement json_type state_type
+
+query I
+EXECUTE {statement}
+----
+replaced
+
+endloop
+
+statement ok
+DROP TYPE session_db.mood
+
+foreach statement json_type state_type
+
+statement error
+EXECUTE {statement}
+----
+Catalog Error: Type with name mood does not exist!
+
+endloop

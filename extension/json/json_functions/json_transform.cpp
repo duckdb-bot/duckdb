@@ -21,10 +21,12 @@
 #include "json_geojson.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/types.hpp"
+#include "duckdb/common/types/type_manager.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/function/scalar/nested_functions.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "json_functions.hpp"
 #include "json_scan.hpp"
 
@@ -39,20 +41,28 @@ JSONTransformOptions::JSONTransformOptions(bool strict_cast_p, bool error_duplic
       error_unknown_key(error_unknown_key_p), parameters(false, &error_message) {
 }
 
-//! Forward declaration for recursion
-static LogicalType StructureStringToType(yyjson_val *val, ClientContext &context,
-                                         const DecimalWidthLimit &decimal_width_limit);
+struct StructureBindInput {
+	ClientContext &context;
+	//! The binder that looks up the user types, if any
+	optional_ptr<Binder> binder;
+	//! The type names of the structure are bound within the decimal width limit of the bind
+	const DecimalWidthLimit decimal_width_limit;
+	yyjson_alc *alc;
+	//! Whether the structure names a user type, its full name is written into the structure
+	bool has_user_type = false;
+};
 
-static LogicalType StructureStringToTypeArray(yyjson_val *arr, ClientContext &context,
-                                              const DecimalWidthLimit &decimal_width_limit) {
+//! Forward declaration for recursion
+static LogicalType StructureStringToType(yyjson_val *val, StructureBindInput &input);
+
+static LogicalType StructureStringToTypeArray(yyjson_val *arr, StructureBindInput &input) {
 	if (yyjson_arr_size(arr) != 1) {
 		throw BinderException("Too many values in array of JSON structure");
 	}
-	return LogicalType::LIST(StructureStringToType(yyjson_arr_get_first(arr), context, decimal_width_limit));
+	return LogicalType::LIST(StructureStringToType(yyjson_arr_get_first(arr), input));
 }
 
-static LogicalType StructureToTypeObject(yyjson_val *obj, ClientContext &context,
-                                         const DecimalWidthLimit &decimal_width_limit) {
+static LogicalType StructureToTypeObject(yyjson_val *obj, StructureBindInput &input) {
 	// STRUCT field names are case-insensitive
 	identifier_set_t names;
 	child_list_t<LogicalType> child_types;
@@ -67,7 +77,7 @@ static LogicalType StructureToTypeObject(yyjson_val *obj, ClientContext &context
 		if (!names.insert(Identifier(key_str)).second) {
 			JSONCommon::ThrowValFormatError("Duplicate keys in object in JSON structure: %s", val);
 		}
-		child_types.emplace_back(key_str, StructureStringToType(val, context, decimal_width_limit));
+		child_types.emplace_back(key_str, StructureStringToType(val, input));
 	}
 	D_ASSERT(yyjson_obj_size(obj) == names.size());
 	if (child_types.empty()) {
@@ -76,17 +86,23 @@ static LogicalType StructureToTypeObject(yyjson_val *obj, ClientContext &context
 	return LogicalType::STRUCT(child_types);
 }
 
-// the type names of the structure are bound within the decimal width limit of the bind
-static LogicalType StructureStringToType(yyjson_val *val, ClientContext &context,
-                                         const DecimalWidthLimit &decimal_width_limit) {
+static LogicalType StructureStringToType(yyjson_val *val, StructureBindInput &input) {
 	switch (yyjson_get_tag(val)) {
 	case YYJSON_TYPE_ARR | YYJSON_SUBTYPE_NONE:
-		return StructureStringToTypeArray(val, context, decimal_width_limit);
+		return StructureStringToTypeArray(val, input);
 	case YYJSON_TYPE_OBJ | YYJSON_SUBTYPE_NONE:
-		return StructureToTypeObject(val, context, decimal_width_limit);
+		return StructureToTypeObject(val, input);
 	case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NOESC:
-	case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NONE:
-		return TransformStringToLogicalType(unsafe_yyjson_get_str(val), context, &decimal_width_limit);
+	case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NONE: {
+		string type_name = unsafe_yyjson_get_str(val);
+		if (input.binder && TypeManager::Get(input.context).QualifyUserTypes(type_name, input.context, *input.binder)) {
+			input.has_user_type = true;
+			auto data = JSONCommon::AllocateArray<char>(input.alc, type_name.size() + 1);
+			memcpy(data, type_name.c_str(), type_name.size() + 1);
+			yyjson_set_strn(val, data, type_name.size());
+		}
+		return TransformStringToLogicalType(type_name, input.context, &input.decimal_width_limit);
+	}
 	default:
 		throw BinderException("invalid JSON structure");
 	}
@@ -107,9 +123,16 @@ static unique_ptr<FunctionData> JSONTransformBind(BindScalarFunctionInput &input
 		}
 		auto structure_string = json_structure_val->GetValueUnsafe<string_t>();
 		JSONAllocator json_allocator(Allocator::DefaultAllocator());
-		auto doc = JSONCommon::ReadDocument(structure_string, JSONCommon::READ_FLAG, json_allocator.GetYYAlc());
-		const auto decimal_width_limit = input.GetDecimalWidthLimit();
-		bound_function.SetReturnType(StructureStringToType(doc->root, context, decimal_width_limit));
+		auto alc = json_allocator.GetYYAlc();
+		auto doc = JSONCommon::ReadDocument(structure_string, JSONCommon::READ_FLAG, alc);
+		StructureBindInput bind_input {context, input.HasBinder() ? &input.GetBinder() : nullptr,
+		                               input.GetDecimalWidthLimit(), alc};
+		bound_function.SetReturnType(StructureStringToType(doc->root, bind_input));
+		if (bind_input.has_user_type) {
+			// plans are compared, serialized and exported with the arguments, so these have to identify the types
+			auto structure = JSONCommon::WriteVal<yyjson_val>(doc->root, alc);
+			arguments[1] = make_uniq<BoundConstantExpression>(Value(structure.GetString()));
+		}
 	}
 	return make_uniq<VariableReturnBindData>(bound_function.GetReturnType());
 }

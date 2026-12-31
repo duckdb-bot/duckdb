@@ -1,0 +1,150 @@
+# name: test/sql/alter/struct/alter_field_default_aggregate_state.test
+# description: Renaming or adding a field keeps the default of a STRUCT column that holds an exported aggregate state
+# group: [struct]
+
+require skip_reload
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+ATTACH '{TEST_DIR}/alter_field_default_aggregate_state.db' AS db (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+CREATE TABLE db.t AS
+SELECT 0 AS i, {'a': (SELECT sum(x) EXPORT_STATE FROM range(3) r(x)), 'k': 1} AS s
+
+statement ok
+ALTER TABLE db.t ALTER COLUMN s SET DEFAULT {'a': NULL, 'k': 5}
+
+statement ok
+ALTER TABLE db.t RENAME COLUMN s.k TO b
+
+statement ok
+INSERT INTO db.t(i) VALUES (1)
+
+statement ok
+ALTER TABLE db.t ADD COLUMN s.z INTEGER DEFAULT 9
+
+statement ok
+INSERT INTO db.t(i) VALUES (2)
+
+query IIII
+SELECT i, finalize(s.a), s.b, s.z FROM db.t ORDER BY i
+----
+0	3	1	9
+1	NULL	5	9
+2	NULL	5	9
+
+# a default with a state, with the fields in another order and a string for the number
+statement ok
+CREATE TABLE db.f AS
+SELECT 0 AS i, {'a': (SELECT sum(x) EXPORT_STATE FROM range(3) r(x)), 'k': 1} AS s
+
+statement ok
+ALTER TABLE db.f ALTER COLUMN s SET DEFAULT {'k': '5', 'a': to_aggregate_state(42::HUGEINT, 'sum', ['BIGINT'])}
+
+statement ok
+ALTER TABLE db.f RENAME COLUMN s.a TO st
+
+statement ok
+INSERT INTO db.f(i) VALUES (1)
+
+query III
+SELECT i, finalize(s.st), s.k FROM db.f ORDER BY i
+----
+0	3	1
+1	42	5
+
+# a state in a list, and a default that is NULL
+statement ok
+CREATE TABLE db.l AS
+SELECT 0 AS i, {'a': [(SELECT avg(x) EXPORT_STATE FROM range(3) r(x))], 'k': 1} AS s
+
+statement ok
+ALTER TABLE db.l ALTER COLUMN s SET DEFAULT NULL
+
+statement ok
+ALTER TABLE db.l ADD COLUMN s.z VARCHAR
+
+statement ok
+ALTER TABLE db.l RENAME COLUMN s.k TO b
+
+statement ok
+INSERT INTO db.l(i) VALUES (1)
+
+query IIII
+SELECT i, s IS NULL, finalize(s.a[1]), s.b FROM db.l ORDER BY i
+----
+0	false	1.0	1
+1	true	NULL	NULL
+
+# a new field in the state itself turns it into a plain STRUCT
+statement ok
+CREATE TABLE db.p AS SELECT 0 AS i, avg(x) EXPORT_STATE AS s FROM range(3) r(x)
+
+statement ok
+ALTER TABLE db.p ALTER COLUMN s SET DEFAULT to_aggregate_state({'count': 2, 'value': 8::HUGEINT}, 'avg', ['BIGINT'])
+
+statement ok
+ALTER TABLE db.p ADD COLUMN s.z INTEGER DEFAULT 9
+
+statement ok
+INSERT INTO db.p(i) VALUES (1)
+
+query II
+SELECT i, s FROM db.p ORDER BY i
+----
+0	{'count': 3, 'value': 3, 'z': 9}
+1	{'count': 2, 'value': 8, 'z': 9}
+
+# the changes are replayed from the log
+statement ok
+DETACH db
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/alter_field_default_aggregate_state.db.wal')
+----
+1
+
+statement ok
+ATTACH '{TEST_DIR}/alter_field_default_aggregate_state.db' AS db
+
+statement ok
+INSERT INTO db.t(i) VALUES (3)
+
+query IIII
+SELECT i, finalize(s.a), s.b, s.z FROM db.t WHERE i = 3
+----
+3	NULL	5	9
+
+# a default that is read from the storage can be changed again
+statement ok
+CHECKPOINT db
+
+statement ok
+DETACH db
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/alter_field_default_aggregate_state.db.wal')
+----
+0
+
+statement ok
+ATTACH '{TEST_DIR}/alter_field_default_aggregate_state.db' AS db
+
+statement ok
+ALTER TABLE db.f RENAME COLUMN s.k TO b
+
+statement ok
+INSERT INTO db.f(i) VALUES (2)
+
+query III
+SELECT i, finalize(s.st), s.b FROM db.f ORDER BY i
+----
+0	3	1
+1	42	5
+2	42	5

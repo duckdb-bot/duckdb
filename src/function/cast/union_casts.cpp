@@ -138,20 +138,28 @@ static BoundCastInfo BindUnionToUnionCast(BindCastInput &input, const LogicalTyp
 		auto &source_member_type = UnionType::GetMemberType(source, source_idx);
 		auto &source_member_name = UnionType::GetMemberName(source, source_idx);
 
-		bool found = false;
+		// The target member with the spelling of the source member is taken, and else the first one of that name
+		optional_idx matching_target;
 		for (idx_t target_idx = 0; target_idx < UnionType::GetMemberCount(target); target_idx++) {
 			auto &target_member_name = UnionType::GetMemberName(target, target_idx);
-
-			// found a matching member
-			if (source_member_name == target_member_name) {
-				auto &target_member_type = UnionType::GetMemberType(target, target_idx);
-				tag_map[source_idx] = static_cast<union_tag_t>(target_idx);
-				result.AddChildCast(input.GetCastFunction(source_member_type, target_member_type));
-				found = true;
+			if (source_member_name != target_member_name) {
+				continue;
+			}
+			if (!matching_target.IsValid()) {
+				matching_target = target_idx;
+			}
+			if (source_member_name.IsSet() && target_member_name.IsSet() &&
+			    source_member_name.GetIdentifierName() == target_member_name.GetIdentifierName()) {
+				matching_target = target_idx;
 				break;
 			}
 		}
-		if (!found) {
+		if (matching_target.IsValid()) {
+			// found a matching member
+			auto &target_member_type = UnionType::GetMemberType(target, matching_target.GetIndex());
+			tag_map[source_idx] = static_cast<union_tag_t>(matching_target.GetIndex());
+			result.AddChildCast(input.GetCastFunction(source_member_type, target_member_type));
+		} else {
 			// Try casting source to a member of target, but if it fails
 			// use our error message.
 			try {

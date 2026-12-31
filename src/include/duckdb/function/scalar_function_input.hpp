@@ -140,18 +140,24 @@ class BindScalarFunctionInput : public BindFunctionInput {
 public:
 	BindScalarFunctionInput(ClientContext &context_p, BoundScalarFunction &bound_function_p,
 	                        vector<unique_ptr<Expression>> &arguments_p, optional_ptr<Binder> binder_p = nullptr,
-	                        optional_ptr<const DecimalWidthLimit> decimal_width_limit_p = nullptr)
+	                        optional_ptr<const DecimalWidthLimit> decimal_width_limit_p = nullptr,
+	                        optional_ptr<const Identifier> call_alias_p = nullptr)
 	    : BindFunctionInput(context_p, bound_function_p, bound_function_p.GetDefinition()->GetSignature(), arguments_p,
 	                        binder_p, decimal_width_limit_p),
-	      bound_function(bound_function_p) {
+	      bound_function(bound_function_p), call_alias(call_alias_p) {
 	}
 
 	BoundScalarFunction &GetBoundFunction() const {
 		return bound_function;
 	}
+	//! The alias written on the call, if it has one, which can be the empty identifier
+	optional_ptr<const Identifier> GetCallAlias() const {
+		return call_alias;
+	}
 
 private:
 	BoundScalarFunction &bound_function;
+	optional_ptr<const Identifier> call_alias;
 };
 
 //! Input of the resolve_types callback - the arguments are read-only, the bound function can be modified

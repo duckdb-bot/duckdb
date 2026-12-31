@@ -661,23 +661,30 @@ TEST_CASE("SQL export retains bound alias names across copies and renamed inputs
 	connection.BeginTransaction();
 	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE names(\"MiXeD' name\" INTEGER)"));
 	REQUIRE_NO_FAIL(connection.Query("INSERT INTO names VALUES (1),(NULL),(1)"));
-	auto plan = BindExportQuery(connection, "SELECT alias(\"MiXeD' name\") FROM names");
-	auto expression = FindExpression(*plan, [](const Expression &candidate) {
-		return candidate.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
-		       candidate.Cast<BoundFunctionExpression>().Function().GetName() == "alias";
-	});
-	REQUIRE(expression);
-	auto renamed = expression->Copy();
-	renamed->Cast<BoundFunctionExpression>().GetChildren()[0]->SetAlias(Identifier("discarded display name"));
-	for (bool binary : {false, true}) {
-		auto copy = binary ? BinaryRoundTrip(*connection.context, *renamed) : renamed->Copy();
-		auto &function = copy->Cast<BoundFunctionExpression>();
-		auto binding = function.GetChildren()[0]->Cast<BoundColumnRefExpression>().Binding();
-		auto context = ResolveBinding(binding, {Identifier("renamed")}, LogicalType::INTEGER);
-		const string from = " FROM (SELECT \"MiXeD' name\" AS renamed FROM names)";
-		RequireRoundTrip(connection, function, context, from, "'MiXeD'' name'");
-		function.SetAlias(Identifier("explicit"));
-		RequireRoundTrip(connection, function, context, from, "'explicit'");
+	// the name is that of the argument, or the alias that is written on the call
+	const vector<pair<string, string>> queries = {
+	    {"SELECT alias(\"MiXeD' name\") FROM names", "'MiXeD'' name'"},
+	    {"SELECT alias(\"MiXeD' name\") AS explicit FROM names", "'explicit'"}};
+	for (auto &query : queries) {
+		auto plan = BindExportQuery(connection, query.first);
+		auto expression = FindExpression(*plan, [](const Expression &candidate) {
+			return candidate.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+			       candidate.Cast<BoundFunctionExpression>().Function().GetName() == "alias";
+		});
+		REQUIRE(expression);
+		auto renamed = expression->Copy();
+		renamed->Cast<BoundFunctionExpression>().GetChildren()[0]->SetAlias(Identifier("discarded display name"));
+		for (bool binary : {false, true}) {
+			auto copy = binary ? BinaryRoundTrip(*connection.context, *renamed) : renamed->Copy();
+			auto &function = copy->Cast<BoundFunctionExpression>();
+			auto binding = function.GetChildren()[0]->Cast<BoundColumnRefExpression>().Binding();
+			auto context = ResolveBinding(binding, {Identifier("renamed")}, LogicalType::INTEGER);
+			const string from = " FROM (SELECT \"MiXeD' name\" AS renamed FROM names)";
+			RequireRoundTrip(connection, function, context, from, query.second);
+			// the name was taken when the call was bound, an alias that the bound call gets later is no part of it
+			function.SetAlias(Identifier("later alias"));
+			RequireRoundTrip(connection, function, context, from, query.second);
+		}
 	}
 	connection.Rollback();
 }

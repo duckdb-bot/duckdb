@@ -392,6 +392,13 @@ BindResult ExpressionBinder::BindAggregateInEnclosingScope(const FunctionExpress
 	return BindResult(std::move(bind_error));
 }
 
+//! Lets the bind of the function read the alias that is written on the call, if it has one
+static void SetCallAlias(FunctionBinder &function_binder, const FunctionExpression &function) {
+	if (function.HasAlias()) {
+		function_binder.call_alias = function.GetAlias();
+	}
+}
+
 BindResult ExpressionBinder::BindFunction(const FunctionExpression &function, ScalarFunctionCatalogEntry &func,
                                           idx_t depth) {
 	// a legacy call that does not bind positionally is bound again with its names
@@ -441,6 +448,7 @@ BindResult ExpressionBinder::BindFunction(const FunctionExpression &function, Sc
 	}
 
 	FunctionBinder function_binder(binder);
+	SetCallAlias(function_binder, function);
 	auto result = function_binder.BindScalarFunction(func, std::move(arguments), error, function.IsOperator(), &binder);
 	if (!result && named_fallback) {
 		// a legacy call that does not bind positionally may use names the function declares (e.g. **kwargs)
@@ -587,6 +595,7 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 	                     override_bind_lambda_context, capture_child_types);
 
 	FunctionBinder function_binder(binder);
+	SetCallAlias(function_binder, function);
 	unique_ptr<Expression> result =
 	    function_binder.BindScalarFunction(func, std::move(children), error, function.IsOperator(), &binder);
 	if (!result) {

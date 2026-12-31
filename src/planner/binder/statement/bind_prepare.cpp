@@ -1,4 +1,5 @@
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/parser/statement/prepare_statement.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_prepare.hpp"
@@ -7,6 +8,7 @@ namespace duckdb {
 
 BoundStatement Binder::Bind(PrepareStatement &stmt) {
 	Planner prepared_planner(context);
+	ScopedPipeDeferral defer_pipes(context);
 	auto prepared_data = prepared_planner.PrepareSQLStatement(std::move(stmt.statement));
 
 	if (prepared_planner.properties.always_require_rebind) {

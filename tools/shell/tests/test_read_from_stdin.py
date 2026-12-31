@@ -303,6 +303,65 @@ class TestReadFromStdin(object):
             '2',
         ])
 
+    @staticmethod
+    def run_with_stdin(shell, input_data, *statements):
+        test = ShellTest(shell).add_argument('-csv', '-noheader', '-c', '; '.join(statements))
+        return test.run_raw(input_data)
+
+    # a pipe can be read once, so a PREPARE leaves it to the execution
+    @pytest.mark.parametrize("statement,arguments,expected", [
+        ("SELECT count(*), sum(id), max(name) FROM read_csv('/dev/stdin')", '', '20000,199990000,name 9999'),
+        ("SELECT count(*), min(id) FROM read_csv('/dev/stdin') WHERE id >= ?", '(10)', '19990,10'),
+        ("SELECT (SELECT count(*) FROM read_csv('/dev/stdin')), $value", '(value := 10)', '20000,10'),
+    ])
+    def test_prepare_stdin_csv(self, shell, statement, arguments, expected):
+        input_data = 'id,name\n' + ''.join(f'{i},name {i}\n' for i in range(20000))
+        result = self.run_with_stdin(shell, input_data, f"PREPARE q AS {statement}", f"EXECUTE q{arguments}")
+        result.check_stdout(expected)
+
+    @pytest.mark.parametrize("statement", [
+        "COPY t FROM '/dev/stdin'",
+        "INSERT INTO t FROM read_csv('/dev/stdin')",
+    ])
+    def test_prepare_stdin_into_table(self, shell, statement):
+        result = self.run_with_stdin(
+            shell,
+            'id,name\n1,a\n2,b\n',
+            "CREATE TABLE t(id INTEGER, name VARCHAR)",
+            f"PREPARE q AS {statement}",
+            "EXECUTE q",
+            "SELECT * FROM t ORDER BY id",
+        )
+        result.check_stdout(['1,a', '2,b'])
+
+    def test_prepare_stdin_json(self, shell, json_extension):
+        input_data = ''.join(f'{{"id":{i}}}\n' for i in range(20000))
+        result = self.run_with_stdin(
+            shell, input_data, "PREPARE q AS SELECT count(*), sum(id) FROM read_json('/dev/stdin')", "EXECUTE q"
+        )
+        result.check_stdout('20000,199990000')
+
+    @pytest.mark.parametrize("statements", [
+        ["PREPARE a AS {}", "PREPARE b AS {}", "EXECUTE b", "EXECUTE a"],
+        ["PREPARE a AS {}", "EXECUTE a", "EXECUTE a"],
+        ["PREPARE a AS {}", "{}", "EXECUTE a"],
+    ])
+    def test_prepare_stdin_read_once(self, shell, statements):
+        query = "SELECT 'rows ' || count(*) FROM read_csv('/dev/stdin', header = true)"
+        result = self.run_with_stdin(shell, 'id\n1\n2\n', *[statement.format(query) for statement in statements])
+        result.check_stdout(['rows 2', 'rows 0'])
+
+    # the first query on a view or a macro reads the pipe
+    @pytest.mark.parametrize("statement,query", [
+        ("CREATE VIEW v AS FROM read_csv('/dev/stdin')", "SELECT sum(id) FROM v"),
+        ("CREATE VIEW v(renamed) AS FROM read_csv('/dev/stdin')", "SELECT sum(renamed) FROM v"),
+        ("CREATE MACRO m() AS TABLE FROM read_csv('/dev/stdin')", "SELECT sum(id) FROM m()"),
+        ("CREATE MACRO m() AS (SELECT sum(id) FROM read_csv('/dev/stdin'))", "SELECT m()"),
+    ])
+    def test_create_over_stdin(self, shell, statement, query):
+        result = self.run_with_stdin(shell, 'id\n1\n2\n', statement, query)
+        result.check_stdout('3')
+
 
     @pytest.mark.parametrize("alias", [
         "'/dev/stdout'",

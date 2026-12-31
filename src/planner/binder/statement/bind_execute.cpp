@@ -93,7 +93,11 @@ BoundStatement Binder::BindExecute(PreparedExecution &execution) {
 	Planner prepared_planner(context);
 	prepared_planner.parameter_data = execution.bind_values;
 	auto prepared = prepared_planner.PrepareSQLStatement(execution.prepared->unbound_statement->Copy());
-	D_ASSERT(prepared->properties.bound_all_parameters);
+	if (!prepared->properties.bound_all_parameters) {
+		// the statement reads a pipe, and this EXECUTE is prepared itself
+		D_ASSERT(ClientConfig::GetConfig(context).defer_pipes);
+		throw ParameterNotResolvedException();
+	}
 	global_binder_state->bound_tables = prepared_planner.binder->global_binder_state->bound_tables;
 
 	// copy the properties of the prepared statement into the planner

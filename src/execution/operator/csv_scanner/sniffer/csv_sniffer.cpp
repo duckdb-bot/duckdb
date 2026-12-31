@@ -80,14 +80,16 @@ void CSVSniffer::SetResultOptions() const {
 	options.dialect_options.rows_until_header = best_candidate->GetStateMachine().dialect_options.rows_until_header;
 }
 
-//! Whether the scan reads a DATE or TIMESTAMP value with a format, which it does less strictly than the sniffer
+//! Whether the scan reads a DATE or TIMESTAMP value, with a format as strictly as the sniffer, for which a year has two
+//! digits at least
 static bool ScanReadsValue(const string_t &value, const LogicalTypeId type_id, const StrpTimeFormat &format) {
 	const auto value_ptr = value.GetData();
 	const auto size = value.GetSize();
+	StrpTimeFormat::ParseResult parse_result;
 	if (type_id == LogicalTypeId::DATE) {
 		date_t date;
 		if (!format.Empty()) {
-			return format.TryParseDate(value_ptr, size, date);
+			return format.Parse(value, parse_result, true) && parse_result.TryToDate(date);
 		}
 		idx_t pos;
 		bool special;
@@ -96,10 +98,20 @@ static bool ScanReadsValue(const string_t &value, const LogicalTypeId type_id, c
 	}
 	timestamp_t timestamp;
 	if (!format.Empty()) {
-		return format.TryParseTimestamp(value_ptr, size, timestamp);
+		return format.Parse(value, parse_result, true) && parse_result.TryToTimestamp(timestamp);
 	}
 	return CSVValueParser::TryTimestamp(value_ptr, size, timestamp) ||
 	       Timestamp::TryConvertTimestamp(value_ptr, size, timestamp, false) == TimestampCastResult::SUCCESS;
+}
+
+//! The format with a year of two digits in place of the full year, or the other way round
+static StrpTimeFormat WithOtherYearLength(const StrpTimeFormat &format) {
+	const bool has_full_year = StringUtil::Contains(format.format_specifier, "%Y");
+	StrpTimeFormat result;
+	StrTimeFormat::ParseFormatSpecifier(has_full_year ? StringUtil::Replace(format.format_specifier, "%Y", "%y")
+	                                                  : StringUtil::Replace(format.format_specifier, "%y", "%Y"),
+	                                    result);
+	return result;
 }
 
 AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
@@ -176,12 +188,20 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	};
 	const auto reads_values = [&](DataChunk &chunk, const idx_t first_row, const LogicalTypeId type_id,
 	                              const StrpTimeFormat &format) {
+		// Only the short year reads the years of two digits that the sniffer has found, the full year of other formats
+		// and of ISO dates reads them as years of the first century
+		auto &sniffed_format = state_machine->dialect_options.date_format[type_id].GetValue();
+		const bool misreads_years = StringUtil::Contains(sniffed_format.format_specifier, "%y") &&
+		                            !StringUtil::Contains(format.format_specifier, "%y");
 		for (idx_t column_idx = 0; column_idx < chunk.ColumnCount(); column_idx++) {
 			if (detected_types[column_idx].id() != type_id) {
 				continue;
 			}
 			for (auto entry : chunk.data[column_idx].ValidValues<string_t>()) {
-				if (entry.GetIndex() >= first_row && !ScanReadsValue(entry.GetValue(), type_id, format)) {
+				if (entry.GetIndex() < first_row) {
+					continue;
+				}
+				if (misreads_years || !ScanReadsValue(entry.GetValue(), type_id, format)) {
 					return false;
 				}
 			}
@@ -213,7 +233,12 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 			// The found format is stored when it reads the first values of the scan and the format of the scan does not
 			if (has_other_format(type_id) && !reads_values(scan_chunk, 0, type_id, scan_format.GetValue()) &&
 			    reads_values(scan_chunk, 0, type_id, sniffed_format.GetValue())) {
-				scan_format.Set(sniffed_format.GetValue(), false);
+				// The order of day and month stays the one of the scan when only the years have another length. The
+				// sniffer leaves ISO dates without a format, which reads more than the format does
+				const auto other_year_format = WithOtherYearLength(scan_format.GetValue());
+				const bool keeps_order =
+				    !sniffed_format.GetValue().Empty() && reads_values(scan_chunk, 0, type_id, other_year_format);
+				scan_format.Set(keeps_order ? other_year_format : sniffed_format.GetValue(), false);
 			}
 		}
 	} catch (const Exception &) {

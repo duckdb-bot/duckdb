@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/array.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/execution/index/index_type.hpp"
 #include "duckdb/execution/index/art/node.hpp"
@@ -96,6 +97,9 @@ public:
 	bool owns_data;
 	//! Storage version that the ART was created in, used for backwards compatible key generation
 	StorageVersion storage_version;
+	//! The recorded storage version of a stored ART whose GEOMETRY keys do not all have the same form, if it is one.
+	//! Such an ART serves no scan and checks no constraint, since no single key matches every stored key of a value
+	optional_idx mixed_keys_version;
 
 public:
 	//! Declares the filters an ART can scan for.
@@ -146,10 +150,11 @@ public:
 	idx_t TryDelete(IndexLock &state, DataChunk &entries, Vector &row_identifiers,
 	                optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) override
 	    DUCKDB_REQUIRES(state);
-	//! Delete keys and row_ids from the ART.
+	//! Delete keys and row_ids from the ART. A row whose key is not found is deleted by its other key, if any.
 	idx_t DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys, idx_t count,
 	                 optional_ptr<SelectionVector> deleted_sel = nullptr,
-	                 optional_ptr<SelectionVector> non_deleted_sel = nullptr);
+	                 optional_ptr<SelectionVector> non_deleted_sel = nullptr,
+	                 optional_ptr<unsafe_vector<ARTKey>> other_keys = nullptr);
 
 	//! Reset all ART storage.
 	void ResetStorage(IndexLock &index_lock) override DUCKDB_REQUIRES(index_lock);
@@ -246,6 +251,8 @@ private:
 	void FinalizeVacuum(const unordered_set<uint8_t> &indexes);
 
 	void InitAllocators(const IndexStorageInfo &info);
+	//! Takes the form of the GEOMETRY keys from the stored keys, if the recorded storage version does not tell it.
+	void ResolveGeometryKeyForm(const IndexStorageInfo &info);
 	void TransformToDeprecated();
 	//! Gathers metadata used at serialization, optionally transforms the in-memory ART to a deprecated representation
 	//! based on the target serialization format.

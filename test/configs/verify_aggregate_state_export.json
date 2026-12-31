@@ -108,6 +108,9 @@
       "reason": "The exported aggregate states change the number of aggregates the PIVOT binder expects",
       "paths": [
         "test/sql/pivot/pivot_identical_aggregates_names.test",
+        "test/sql/pivot/pivot_duplicate_column_names.test",
+        "test/sql/pivot/pivot_macro_parameter_names.test",
+        "test/sql/pivot/pivot_table_macro_source.test",
         "test/sql/pivot/pivot_value_collisions.test",
         "test/sql/pivot/pivot_aggregate_filter.test",
         "test/sql/pivot/pivot_value_group_name_clash.test"

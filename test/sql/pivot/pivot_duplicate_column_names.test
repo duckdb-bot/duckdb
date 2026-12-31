@@ -1,0 +1,66 @@
+# name: test/sql/pivot/pivot_duplicate_column_names.test
+# description: PIVOT groups by every column of its source, also when two of them have one name
+# group: [pivot]
+
+statement ok
+CREATE TABLE items AS SELECT * FROM (VALUES (1, 'x'), (2, 'y')) t(id, item);
+
+statement ok
+CREATE TABLE prices AS SELECT * FROM (VALUES (1, 10), (2, 20)) t(id, price);
+
+statement ok
+CREATE TABLE years AS SELECT * FROM (VALUES (5, 2025), (6, 2026)) t(id, year);
+
+foreach threshold 0 20
+
+statement ok
+SET pivot_filter_threshold = {threshold};
+
+# a column that a join merges and a column of a third table
+query ITIII rowsort
+SELECT id, item, id_1, "2025", "2026"
+FROM (items JOIN prices USING (id) JOIN years ON true) PIVOT (sum(price) FOR year IN (2025, 2026));
+----
+1	x	5	10	NULL
+1	x	6	NULL	10
+2	y	5	20	NULL
+2	y	6	NULL	20
+
+query ITIII rowsort
+SELECT id, item, id_1, "2025", "2026"
+FROM (items FULL JOIN prices USING (id) JOIN years ON true) PIVOT (sum(price) FOR year IN (2025, 2026));
+----
+1	x	5	10	NULL
+1	x	6	NULL	10
+2	y	5	20	NULL
+2	y	6	NULL	20
+
+# the third table is the first one
+query IITII rowsort
+SELECT id, id_1, item, "2025", "2026"
+FROM (years JOIN (items JOIN prices USING (id)) ON true) PIVOT (sum(price) FOR year IN (2025, 2026));
+----
+5	1	x	10	NULL
+5	2	y	20	NULL
+6	1	x	NULL	10
+6	2	y	NULL	20
+
+# a pivoted value with the name that the second of the columns gets
+query IIIII rowsort
+SELECT COLUMNS('id.*'), z FROM (items i JOIN prices p ON i.id = p.id)
+PIVOT (sum(price) FOR item IN ('x' AS id_1, 'y' AS id_2, 'w' AS z));
+----
+1	1	10	NULL	NULL
+2	2	NULL	20	NULL
+
+# the same groups as GROUP BY ALL
+query ITIIII rowsort groups_{threshold}
+FROM (items i JOIN prices p ON i.id = p.id JOIN years y ON true) PIVOT (sum(price) FOR year IN (2025, 2026));
+----
+
+query ITIIII rowsort groups_{threshold}
+SELECT * EXCLUDE (price, year), sum(price) FILTER (year = 2025), sum(price) FILTER (year = 2026)
+FROM items i JOIN prices p ON i.id = p.id JOIN years y ON true GROUP BY ALL;
+----
+
+endloop

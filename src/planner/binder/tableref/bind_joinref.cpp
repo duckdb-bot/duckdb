@@ -135,8 +135,10 @@ static vector<Identifier> RemoveDuplicateUsingColumns(const vector<Identifier> &
 
 BoundStatement Binder::BindJoin(Binder &parent_binder, TableRef &ref) {
 	unnamed_subquery_index = parent_binder.unnamed_subquery_index;
+	unnamed_query_index = parent_binder.unnamed_query_index;
 	auto result = Bind(ref);
 	parent_binder.unnamed_subquery_index = unnamed_subquery_index;
+	parent_binder.unnamed_query_index = unnamed_query_index;
 	return result;
 }
 

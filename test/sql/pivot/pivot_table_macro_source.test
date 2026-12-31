@@ -1,0 +1,54 @@
+# name: test/sql/pivot/pivot_table_macro_source.test
+# description: The source of a PIVOT or UNPIVOT can be a table macro without an alias
+# group: [pivot]
+
+statement ok
+CREATE TABLE sales AS SELECT * FROM (VALUES ('north', 2025, 1), ('north', 2026, 2), ('south', 2025, 3)) t(region, year, amount);
+
+statement ok
+CREATE MACRO sales_from(first_year) AS TABLE FROM sales WHERE year >= first_year;
+
+query TTI rowsort
+FROM sales_from(2026) UNPIVOT (val FOR name IN (year, amount));
+----
+north	amount	2
+north	year	2026
+
+query TTI rowsort
+UNPIVOT sales_from(2026) ON year, amount;
+----
+north	amount	2
+north	year	2026
+
+# next to another table macro and to a subquery without an alias
+query TITITI
+FROM (sales_from(2026) JOIN sales_from(2026) ON true JOIN (SELECT 5 AS five) ON true)
+UNPIVOT (val FOR name IN (five)) SELECT region, year, region_1, year_1, name, val;
+----
+north	2026	north	2026	five	5
+
+foreach threshold 0 20
+
+statement ok
+SET pivot_filter_threshold = {threshold};
+
+query TII rowsort
+FROM sales_from(2025) PIVOT (sum(amount) FOR year IN (2025, 2026));
+----
+north	1	2
+south	3	NULL
+
+query TII rowsort
+FROM sales_from(2025) PIVOT (sum(amount) FOR year IN (2025, 2026) GROUP BY region);
+----
+north	1	2
+south	3	NULL
+
+query TTII rowsort
+FROM (sales_from(2025) JOIN (SELECT region AS other_region FROM sales_from(2026)) ON true)
+PIVOT (sum(amount) FOR year IN (2025, 2026));
+----
+north	north	1	2
+south	north	3	NULL
+
+endloop

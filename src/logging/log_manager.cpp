@@ -167,26 +167,65 @@ void LogManager::FlushCachedLogEntries(DataChunk &chunk, const RegisteredLogging
 	throw NotImplementedException("FlushCachedLogEntries");
 }
 
-void LogManager::SetConfig(DatabaseInstance &db, const LogConfig &config_p) {
+void LogManager::VerifyFileSinkPath(const string &sink_name, const case_insensitive_map_t<Value> &sink_config) {
+	annotated_unique_lock<annotated_mutex> lck(lock);
+	VerifyFileSinkPathInternal(sink_name, sink_config);
+}
+
+void LogManager::VerifyFileSinkPathInternal(const string &sink_name, const case_insensitive_map_t<Value> &sink_config) {
+	if (StringUtil::Lower(sink_name) != LogConfig::FILE_STORAGE_NAME) {
+		return;
+	}
+	// A file sink that is already active keeps its path, only a switch to one needs a path.
+	if (StringUtil::Lower(config->storage) == LogConfig::FILE_STORAGE_NAME) {
+		return;
+	}
+	auto path_entry = sink_config.find("path");
+	bool has_usable_path =
+	    path_entry != sink_config.end() && !path_entry->second.IsNull() && !path_entry->second.ToString().empty();
+	if (!has_usable_path) {
+		throw InvalidInputException(
+		    "Cannot enable 'file' log storage without a valid path. Provide one via storage_path, "
+		    "e.g. CALL enable_logging(storage='file', storage_path='mylog.csv');");
+	}
+}
+
+void LogManager::EnableLogging(DatabaseInstance &db, const LogConfig &config_p, vector<string> &log_types,
+                               case_insensitive_map_t<Value> &sink_config) {
 	auto sink_name = ResolveDeprecatedLogSinkName(db, config_p.storage);
 
+	// released behind the lock, as a memory sink frees its entries with it
+	shared_ptr<LogSink> previous_sink;
 	annotated_unique_lock<annotated_mutex> lck(lock);
 
-	// We need extra handling for switching sink
+	// another connection may have switched the sink since the call was bound
+	VerifyFileSinkPathInternal(sink_name, sink_config);
+
+	// other connections log and flush meanwhile, so the config is published once, with a sink that has its config
 	auto new_config = config_p;
-	SetLogSinkInternal(db, new_config, sink_name);
-	SetConfigInternal(std::move(new_config));
-}
-
-pair<LogConfig, shared_ptr<LogSink>> LogManager::GetConfigAndSink() {
-	annotated_unique_lock<annotated_mutex> lck(lock);
-	return make_pair(*config, log_sink);
-}
-
-void LogManager::RestoreConfig(const LogConfig &config_p, shared_ptr<LogSink> sink) {
-	annotated_unique_lock<annotated_mutex> lck(lock);
-	log_sink = std::move(sink);
-	SetConfigInternal(config_p);
+	if (log_types.empty()) {
+		new_config.enabled = true;
+		new_config.mode = LogMode::LEVEL_ONLY;
+	} else {
+		EnableStructuredLoggersInternal(new_config, log_types);
+	}
+	previous_sink = log_sink;
+	auto previous_config = config;
+	try {
+		SetLogSinkInternal(db, new_config, sink_name);
+		if (!sink_config.empty()) {
+			log_sink->UpdateConfig(db, sink_config);
+		}
+		SetConfigInternal(std::move(new_config));
+	} catch (...) {
+		// the sink and the config of before, a sink that stays active keeps what it applied of its config
+		log_sink = previous_sink;
+		if (config != previous_config) {
+			config = std::move(previous_config);
+			config_version++;
+		}
+		throw;
+	}
 }
 
 void LogManager::SetEnableLogging(bool enable) {
@@ -281,15 +320,7 @@ void LogManager::SetLogSinkInternal(DatabaseInstance &db, LogConfig &new_config,
 	}
 }
 
-void LogManager::UpdateLogSinkConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config_value) {
-	annotated_unique_lock<annotated_mutex> lck(lock);
-	log_sink->UpdateConfig(db, config_value);
-}
-
-void LogManager::SetEnableStructuredLoggers(vector<string> &enabled_logger_types) {
-	annotated_unique_lock<annotated_mutex> lck(lock);
-
-	LogConfig new_config = *config;
+void LogManager::EnableStructuredLoggersInternal(LogConfig &new_config, vector<string> &enabled_logger_types) {
 	new_config.enabled_log_types.clear();
 
 	LogLevel min_log_level = LogLevel::LOG_FATAL;
@@ -308,8 +339,6 @@ void LogManager::SetEnableStructuredLoggers(vector<string> &enabled_logger_types
 	new_config.level = min_log_level;
 	new_config.mode = LogMode::ENABLE_SELECTED;
 	new_config.enabled = true;
-
-	SetConfigInternal(std::move(new_config));
 }
 
 void LogManager::TruncateLogSink() {

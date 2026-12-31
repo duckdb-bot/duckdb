@@ -1,0 +1,129 @@
+# name: test/sql/logging/enable_logging_switch_concurrent.test
+# description: enable_logging does not fail the statements of other connections, and they log all the while
+# group: [logging]
+
+require skip_reload
+
+require notwindows
+
+# a switch to file storage and back, while other connections run a statement that logs nothing
+statement ok
+CALL enable_logging('HTTP', storage = 'memory');
+
+concurrentloop threadid 0 5
+
+loop i 0 200
+
+onlyif threadid=0
+statement ok
+CALL enable_logging('HTTP', storage = 'file', storage_config = {'path': '{TEST_DIR}/switch_concurrent_valid'});
+
+onlyif threadid=0
+statement ok
+CALL enable_logging('HTTP', storage = 'memory');
+
+skipif threadid=0
+query I
+SELECT 42;
+----
+42
+
+endloop
+
+endloop
+
+query I
+SELECT current_setting('logging_sink');
+----
+memory
+
+# a refused switch leaves the storage alone, with the entries that other connections log meanwhile
+statement ok
+CALL enable_logging(storage = 'memory');
+
+statement ok
+CREATE TABLE done (t INTEGER, i INTEGER, w VARCHAR);
+
+concurrentloop threadid 0 5
+
+loop i 0 200
+
+onlyif threadid=0
+statement error
+CALL enable_logging(storage = 'file', storage_config = {'path': '{TEST_DIR}/switch_concurrent_refused', 'bla': 1});
+----
+<REGEX>:.*Unrecognized log sink config option.*
+
+skipif threadid=0
+statement ok
+INSERT INTO done SELECT {threadid}, {i}, write_log('race_{threadid}_{i}')::VARCHAR;
+
+endloop
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM done), (SELECT count(*) FROM duckdb_logs WHERE message LIKE 'race_%');
+----
+800	800
+
+query I
+SELECT current_setting('logging_sink');
+----
+memory
+
+# a call that changes nothing never leaves logging off for a statement of another connection
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CREATE TABLE kept (t INTEGER, i INTEGER, w VARCHAR);
+
+concurrentloop threadid 0 5
+
+loop i 0 1000
+
+onlyif threadid=0
+statement ok
+CALL enable_logging(storage = 'memory');
+
+skipif threadid=0
+statement ok
+INSERT INTO kept SELECT {threadid}, {i}, write_log('stable_{threadid}_{i}')::VARCHAR;
+
+endloop
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM kept), (SELECT count(*) FROM duckdb_logs() WHERE message LIKE 'stable_%');
+----
+4000	4000
+
+
+# a call that keeps the path of the file storage, while another connection switches to memory storage
+loop round 0 1000
+
+statement ok
+CALL enable_logging('', storage = 'file', storage_path = '{TEST_DIR}/switch_concurrent_kept_path.csv');
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement maybe
+CALL enable_logging('', storage = 'file');
+----
+Cannot enable 'file' log storage without a valid path
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('', storage = 'memory');
+
+endloop
+
+query I
+SELECT 42;
+----
+42
+
+endloop

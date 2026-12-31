@@ -16,7 +16,8 @@ namespace duckdb {
 
 BindCastInput::BindCastInput(CastFunctionSet &function_set, optional_ptr<BindCastInfo> info,
                              GetCastFunctionInput &get_input)
-    : function_set(function_set), info(info), context(get_input.client_context), services(get_input.TryGetContext()) {
+    : function_set(function_set), info(info), context(get_input.client_context),
+      renames_member_spelling(get_input.renames_member_spelling), services(get_input.TryGetContext()) {
 }
 
 Context &BindCastInput::GetContext() {
@@ -66,6 +67,7 @@ Context &GetCastFunctionInput::GetContext() {
 BoundCastInfo BindCastInput::GetCastFunction(const LogicalType &source, const LogicalType &target) {
 	auto input = services ? GetCastFunctionInput(*services) : GetCastFunctionInput::Default();
 	input.query_location = query_location;
+	input.renames_member_spelling = renames_member_spelling;
 	auto result = function_set.GetCastFunction(source, target, input);
 	stability = LeastStable(stability, result.GetStability());
 	fallible = fallible || result.IsFallible();
@@ -119,9 +121,12 @@ BoundCastInfo CastFunctionSet::GetCastFunction(const LogicalType &source, const 
 		                                  "was created with different collations"
 		                                : "Cannot cast an aggregate state to the state of a different aggregate");
 	}
-	if (source == target || both_states) {
+	// a cast that renames members casts equal types that spell a member name in another case member by member
+	const bool renames_members = !both_states && get_input.renames_member_spelling;
+	const bool same_type = renames_members ? source.EqualsIncludingMemberSpelling(target) : source == target;
+	if (same_type || both_states) {
 		// states that combine differ only in collations, which do not change the values they hold
-		BoundCastInfo result(source == target ? DefaultCasts::NopCast : DefaultCasts::ReinterpretCast);
+		BoundCastInfo result(same_type ? DefaultCasts::NopCast : DefaultCasts::ReinterpretCast);
 		result.SetStatisticsCallback(CastStatistics::Propagate);
 		return result;
 	}
@@ -305,7 +310,7 @@ vector<LogicalType> CastFunctionSet::GetRegisteredCastSourceTypes(const LogicalT
 }
 
 bool CastFunctionSet::CanOverrideDefaultCast(const LogicalType &source, const LogicalType &target) const {
-	if (!map_info || source == target) {
+	if (!map_info || source.EqualsIncludingMemberSpelling(target)) {
 		return false;
 	}
 	if (HasRegisteredCast(source, target)) {
@@ -314,6 +319,8 @@ bool CastFunctionSet::CanOverrideDefaultCast(const LogicalType &source, const Lo
 	CastFunctionSet probe;
 	probe.registration_probe = this;
 	auto input = GetCastFunctionInput::Default();
+	// only a cast that renames members is bound between equal types that spell a member name in another case
+	input.renames_member_spelling = source == target;
 	probe.GetCastFunction(source, target, input);
 	return probe.registered_cast_found;
 }

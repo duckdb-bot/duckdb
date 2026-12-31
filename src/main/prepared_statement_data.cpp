@@ -2,6 +2,7 @@
 #include "duckdb/parser/sql_statement.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -273,7 +274,10 @@ void PreparedStatementData::Bind(ClientContext &context, const identifier_map_t<
 		auto &parameter_value = GetParameterValue(context, values, it.first, can_read_user_variable, variable_storage);
 		D_ASSERT(it.second);
 		const auto &value = parameter_value.GetValue();
-		auto cast_value = value.TryCastAs(context, it.second->return_type);
+		// a value of an equal type takes the member names that the type of the parameter spells
+		GetCastFunctionInput get_input(context);
+		get_input.renames_member_spelling = value.type() == it.second->return_type;
+		auto cast_value = value.TryCastAs(CastFunctionSet::Get(context), get_input, it.second->return_type);
 		if (!cast_value) {
 			throw BinderException(
 			    "Type mismatch for binding parameter with identifier %s, expected type %s but got type %s", identifier,

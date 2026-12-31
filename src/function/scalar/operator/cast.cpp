@@ -19,6 +19,8 @@ static BoundCastInfo BindCastScalarFunction(ClientContext &context, const Logica
                                             const LogicalType &target) {
 	auto &cast_functions = DBConfig::GetConfig(context).GetCastFunctions();
 	GetCastFunctionInput input(context);
+	// only a cast that renames members is bound between equal types that spell a member name in another case
+	input.renames_member_spelling = source == target;
 	return cast_functions.GetCastFunction(source, target, input);
 }
 
@@ -213,6 +215,12 @@ LogicalType BoundCastExpression::SourceType(const BoundFunctionExpression &cast_
 
 bool BoundCastExpression::IsTryCast(const BoundFunctionExpression &cast_expr) {
 	return cast_expr.BindInfo()->Cast<CastFunctionData>().try_cast;
+}
+
+bool BoundCastExpression::OnlyRenamesMembers(const BoundFunctionExpression &cast_expr) {
+	auto &source_type = Child(cast_expr).GetReturnType();
+	auto &target_type = cast_expr.GetReturnType();
+	return source_type == target_type && !source_type.EqualsIncludingMemberSpelling(target_type);
 }
 
 bool BoundCastExpression::HasValidBindData(const BoundFunctionExpression &cast_expr) {

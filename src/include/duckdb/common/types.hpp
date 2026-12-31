@@ -438,6 +438,9 @@ struct LogicalType {
 	DUCKDB_API bool operator==(const LogicalType &rhs) const;
 	//! Logical type equality including collations in this type and its children.
 	DUCKDB_API bool EqualsIncludingCollation(const LogicalType &rhs) const;
+	//! Logical type equality including how the member names of STRUCT and UNION types in this type and its children
+	//! are spelled, which compare without case otherwise.
+	DUCKDB_API bool EqualsIncludingMemberSpelling(const LogicalType &rhs) const;
 	inline bool operator!=(const LogicalType &rhs) const {
 		return !(*this == rhs);
 	}

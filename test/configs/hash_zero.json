@@ -187,6 +187,7 @@
         "test/sql/match_recognize/test_match_recognize_cursors.test",
         "test/sql/match_recognize/test_match_recognize_composition.test",
         "test/sql/index/art/storage/test_art_checkpoint_retains_clean_buffers.test_slow",
+        "test/sql/index/art/storage/test_art_keys_database_name.test",
         "test/sql/copy/parquet/bloom_filter_coalesced_reads.test",
         "test/sql/copy/parquet/bloom_filter_coalesced_reads_stress.test_slow",
         "test/sql/copy/parquet/bloom_filter_fallback.test",

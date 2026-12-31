@@ -1,0 +1,302 @@
+# name: test/sql/json/table/read_geojson_several_collections.test
+# description: A GeoJSON file with several FeatureCollections gives the Features of all of them
+# group: [table]
+
+require json
+
+statement ok
+CREATE MACRO feature(a, name := 'a') AS
+	'{"type":"Feature","geometry":null,"properties":{"' || name || '":' || a || '}}';
+
+statement ok
+CREATE MACRO collection(features, other_members := '') AS
+	'{"type":"FeatureCollection","features":[' || features || ']' || other_members || '}';
+
+# One collection on each line
+statement ok
+COPY (SELECT collection(feature(1)) || chr(10) || collection(feature(2)) || chr(10) || collection(feature(3)))
+TO '{TEMP_DIR}/three.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT a FROM '{TEMP_DIR}/three.geojsonl' ORDER BY a;
+----
+1
+2
+3
+
+query I
+SELECT count(*) FROM '{TEMP_DIR}/three.geojsonl';
+----
+3
+
+statement ok
+CREATE TABLE loaded (geometry GEOMETRY, a INTEGER);
+
+statement ok
+COPY loaded FROM '{TEMP_DIR}/three.geojsonl';
+
+query II
+SELECT count(*), sum(a) FROM loaded;
+----
+3	6
+
+query I
+SELECT a FROM read_json('{TEMP_DIR}/three.geojsonl', columns = {a: 'INTEGER'}) ORDER BY a;
+----
+1
+2
+3
+
+# Nothing between the collections, or blanks, tabs and empty lines
+statement ok
+COPY (SELECT collection(feature(1) || ',' || feature(2)) || collection(feature(3)) || ' ' || chr(9) || chr(10) ||
+             chr(10) || collection(feature(4)))
+TO '{TEMP_DIR}/joined.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(a) FROM '{TEMP_DIR}/joined.geojson';
+----
+4	10
+
+# The other members of a collection are skipped, whatever brackets, braces and quotes they hold
+statement ok
+COPY (SELECT collection(feature(1), ',"name":"a\"]}\\","links":[[1,"]"],{"x":"}"}],"numberReturned":1') ||
+             '{"name":"[","crs":{"a":[1,{"b":"}"}]},"type":"FeatureCollection","features":[' || feature(2) || ']}' ||
+             '{"features":[' || feature(3) || '],"type":"FeatureCollection"}')
+TO '{TEMP_DIR}/members.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT a FROM '{TEMP_DIR}/members.geojson' ORDER BY a;
+----
+1
+2
+3
+
+# A collection inside a member of another one holds no rows
+statement ok
+COPY (SELECT collection(feature(1), ',"more":' || collection(feature(2))) || collection(feature(3)))
+TO '{TEMP_DIR}/inside.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT a FROM '{TEMP_DIR}/inside.geojson' ORDER BY a;
+----
+1
+3
+
+# Empty collections before, between and after the others
+statement ok
+COPY (SELECT collection('') || collection(feature(1)) || collection(' ') || collection('', ',"name":"x"') ||
+             collection(feature(2)) || collection(''))
+TO '{TEMP_DIR}/empty.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT a FROM '{TEMP_DIR}/empty.geojson' ORDER BY a;
+----
+1
+2
+
+statement ok
+COPY (SELECT collection('') || chr(10) || collection(''))
+TO '{TEMP_DIR}/only_empty.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM '{TEMP_DIR}/only_empty.geojson';
+----
+0
+
+# The properties of every collection become columns
+statement ok
+COPY (SELECT collection(feature(1)) || chr(10) || collection(feature(2, name := 'b')))
+TO '{TEMP_DIR}/properties.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT a, b FROM '{TEMP_DIR}/properties.geojson' ORDER BY a NULLS LAST;
+----
+1	NULL
+NULL	2
+
+query I
+SELECT count(*) FROM read_json(['{TEMP_DIR}/three.geojsonl', '{TEMP_DIR}/properties.geojson']);
+----
+5
+
+# A sample that ends with the first collection knows whether a Feature follows it
+statement ok
+COPY (SELECT collection(feature('null')) || collection('') || collection(feature('"x"')))
+TO '{TEMP_DIR}/sample_more.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT typeof(a), a FROM read_json('{TEMP_DIR}/sample_more.geojson', sample_size = 1) ORDER BY a NULLS FIRST;
+----
+VARCHAR	NULL
+VARCHAR	x
+
+statement ok
+COPY (SELECT collection(feature('null')) || collection('') || chr(10) || collection(' ', ',"name":"x"'))
+TO '{TEMP_DIR}/sample_closed.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT typeof(a) FROM read_json('{TEMP_DIR}/sample_closed.geojson', sample_size = 1);
+----
+"NULL"
+
+# Anything else after a collection is an error and is not dropped
+statement ok
+COPY (SELECT collection(feature(1)) || chr(10) || feature(2) || chr(10) || feature(3))
+TO '{TEMP_DIR}/feature_after.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM '{TEMP_DIR}/feature_after.geojsonl';
+----
+Expected another GeoJSON FeatureCollection or the end of the file
+
+# The error names a way to read such a file
+query I
+SELECT count(*) FROM read_json('{TEMP_DIR}/feature_after.geojsonl', format = 'unstructured');
+----
+3
+
+statement ok
+COPY (SELECT collection(feature(1)) || ' garbage')
+TO '{TEMP_DIR}/garbage.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM '{TEMP_DIR}/garbage.geojson';
+----
+Expected another GeoJSON FeatureCollection or the end of the file
+
+statement ok
+COPY (SELECT collection('') || '}')
+TO '{TEMP_DIR}/empty_garbage.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM '{TEMP_DIR}/empty_garbage.geojson';
+----
+Expected another GeoJSON FeatureCollection or the end of the file
+
+statement ok
+COPY (SELECT collection(feature(1)) || '{"type":"Inventory","features":[{"a":2}]}')
+TO '{TEMP_DIR}/inventory.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM '{TEMP_DIR}/inventory.geojson';
+----
+Expected another GeoJSON FeatureCollection or the end of the file
+
+# The type of an object is checked where it follows the features array as well
+statement ok
+COPY (SELECT collection(feature(1)) || '{"features":[' || feature(2) || '],"type":"Inventory"}')
+TO '{TEMP_DIR}/inventory_last.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM '{TEMP_DIR}/inventory_last.geojson';
+----
+Expected the "type" of the object with the "features" array to be "FeatureCollection"
+
+statement ok
+COPY (SELECT '{"features":[' || feature(1) || '],"name":"x","type":"Feature"}')
+TO '{TEMP_DIR}/feature_last.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM '{TEMP_DIR}/feature_last.geojson';
+----
+Expected the "type" of the object with the "features" array to be "FeatureCollection"
+
+statement ok
+COPY (SELECT '{"features":[' || feature(1) || '],"type":17}')
+TO '{TEMP_DIR}/type_number.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM '{TEMP_DIR}/type_number.geojson';
+----
+Expected the "type" of the object with the "features" array to be "FeatureCollection"
+
+# A member with the value "type", and a type inside another member, are not the type of the collection
+statement ok
+COPY (SELECT '{"features":[' || feature(1) || '],"name":"type","crs":{"type":"name"},"type":"FeatureCollection"}' ||
+             collection(feature(2)))
+TO '{TEMP_DIR}/other_types.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT a FROM '{TEMP_DIR}/other_types.geojson' ORDER BY a;
+----
+1
+2
+
+# The keys and the type of a collection can be written with escapes
+statement ok
+COPY (SELECT collection(feature(1)) ||
+             '{"\u0066eatures":[' || feature(2) || '],"ty\u0070e":"Feature\u0043ollection"}' ||
+             '{"\u0074ype":"FeatureCollectio\u006E","features":[' || feature(3) || ']}')
+TO '{TEMP_DIR}/escapes.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT a FROM '{TEMP_DIR}/escapes.geojson' ORDER BY a;
+----
+1
+2
+3
+
+statement ok
+COPY (SELECT '{"ty\u0070e":"Feature\u0043ollection","features":[' || feature(4) || ']}')
+TO '{TEMP_DIR}/escapes_first.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT a FROM '{TEMP_DIR}/escapes_first.geojson';
+----
+4
+
+statement ok
+COPY (SELECT collection(feature(1)) || '{"features":[' || feature(2) || '],"ty\u0070e":"Inventory"}')
+TO '{TEMP_DIR}/escaped_inventory.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM '{TEMP_DIR}/escaped_inventory.geojson';
+----
+Expected the "type" of the object with the "features" array to be "FeatureCollection"
+
+statement ok
+COPY (SELECT collection(feature(1)) || '{"type":"FeatureColl')
+TO '{TEMP_DIR}/cut_start.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM '{TEMP_DIR}/cut_start.geojson';
+----
+Expected another GeoJSON FeatureCollection or the end of the file
+
+# A collection that is not closed
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' || feature(1) || '],"name":"}"')
+TO '{TEMP_DIR}/not_closed.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM '{TEMP_DIR}/not_closed.geojson';
+----
+Missing closing brace '}' of a GeoJSON FeatureCollection
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[]')
+TO '{TEMP_DIR}/empty_not_closed.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM '{TEMP_DIR}/empty_not_closed.geojson';
+----
+Missing closing brace '}' of a GeoJSON FeatureCollection
+
+statement ok
+COPY (SELECT collection(feature(1)) || '{"type":"FeatureCollection","features":[')
+TO '{TEMP_DIR}/array_not_closed.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM '{TEMP_DIR}/array_not_closed.geojson';
+----
+Missing closing brace ']' of a "features" array
+
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' || feature(1) || ']]}')
+TO '{TEMP_DIR}/bracket.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM '{TEMP_DIR}/bracket.geojson';
+----
+Unexpected ']' after the "features" array

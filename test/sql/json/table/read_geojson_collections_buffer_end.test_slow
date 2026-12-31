@@ -1,0 +1,109 @@
+# name: test/sql/json/table/read_geojson_collections_buffer_end.test_slow
+# description: What lies between the Features of two FeatureCollections can cross the end of a read buffer
+# group: [table]
+
+require json
+
+statement ok
+CREATE MACRO feature(a) AS '{"type":"Feature","geometry":null,"properties":{"a":' || a || '}}';
+
+statement ok
+CREATE MACRO collection(features) AS '{"type":"FeatureCollection","features":[' || features || ']}';
+
+# The default read buffer holds 32 MiB minus parser padding
+statement ok
+CREATE MACRO buffer_size() AS 32 * 1024 * 1024 - 4;
+
+# A string with braces in a member that follows the Features
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' || feature(1) || '],"name":"' ||
+             repeat('x}', buffer_size() // 2) || '"}' || collection(feature(2)))
+TO '{TEMP_DIR}/string_over_end.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(a) FROM '{TEMP_DIR}/string_over_end.geojson';
+----
+2	3
+
+# An array in such a member
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' || feature(1) || '],"box":[[1,' ||
+             repeat(' ', buffer_size()) || '2]]}' || collection(feature(2)))
+TO '{TEMP_DIR}/array_over_end.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(a) FROM '{TEMP_DIR}/array_over_end.geojson';
+----
+2	3
+
+# The backslash before a quote in such a string is the last byte of the buffer
+statement ok
+COPY (
+	WITH parts AS (SELECT '{"type":"FeatureCollection","features":[' || feature(1) || '],"name":"' AS start)
+	SELECT start || repeat('x', buffer_size() - 1 - length(start)) ||
+	       '\"}{\"type\":\"FeatureCollection\",\"features\":[]}"}' || collection(feature(2))
+	FROM parts)
+TO '{TEMP_DIR}/escape_at_end.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(a) FROM '{TEMP_DIR}/escape_at_end.geojson';
+----
+2	3
+
+# The type of the first collection follows its Features, and the end of the buffer lies inside an escape of its value
+statement ok
+COPY (
+	WITH parts AS (SELECT '{"features":[' || feature(1) || '],' AS start)
+	SELECT start || repeat(' ', buffer_size() - 19 - length(start)) || '"type":"Feature\u0043ollection"}' ||
+	       collection(feature(2))
+	FROM parts)
+TO '{TEMP_DIR}/type_over_end.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(a) FROM '{TEMP_DIR}/type_over_end.geojson';
+----
+2	3
+
+# The start of the second collection begins 20 bytes before the end of the buffer
+statement ok
+COPY (
+	WITH parts AS (SELECT collection(feature(1)) AS first)
+	SELECT first || repeat(' ', buffer_size() - 20 - length(first)) || collection(feature(2)) FROM parts)
+TO '{TEMP_DIR}/start_over_end.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(a) FROM '{TEMP_DIR}/start_over_end.geojson';
+----
+2	3
+
+# Blanks after the bracket that opens the first array
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' || repeat(' ', buffer_size()) || feature(1) || ']}' ||
+             collection(feature(2)))
+TO '{TEMP_DIR}/blanks_in_first.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(a) FROM '{TEMP_DIR}/blanks_in_first.geojson';
+----
+2	3
+
+# The sample ends with the first collection, and a Feature follows in the next buffer
+statement ok
+COPY (SELECT collection(feature('null')) || repeat(' ', buffer_size()) || collection(feature('"x"')))
+TO '{TEMP_DIR}/sample_more.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT typeof(a), a FROM read_json('{TEMP_DIR}/sample_more.geojson', sample_size = 1) WHERE a IS NOT NULL;
+----
+VARCHAR	x
+
+# The first array ends in the next buffer, and a Feature follows it
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[' || feature('null') || repeat(' ', buffer_size()) || ']}' ||
+             collection(feature('"x"')))
+TO '{TEMP_DIR}/sample_end_far.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT typeof(a), a FROM read_json('{TEMP_DIR}/sample_end_far.geojson', sample_size = 1) WHERE a IS NOT NULL;
+----
+VARCHAR	x

@@ -138,8 +138,9 @@ private:
 	idx_t lines_sniffed;
 	//! Sets the result options
 	void SetResultOptions() const;
-	//! Whether a date or timestamp format reads every value of the given columns in the rows that the sniffer sampled
-	bool FormatReadsSample(const set<idx_t> &columns, LogicalTypeId type_id, const StrpTimeFormat &format);
+	//! The date or timestamp format of a scan, with years as long as those of the file, when it reads every value of
+	//! the given columns in the rows that the sniffer sampled, and an empty format otherwise
+	StrpTimeFormat FitScanFormat(const set<idx_t> &columns, LogicalTypeId type_id, const StrpTimeFormat &scan_format);
 
 	//! ------------------------------------------------------//
 	//! ----------------- Dialect Detection ----------------- //

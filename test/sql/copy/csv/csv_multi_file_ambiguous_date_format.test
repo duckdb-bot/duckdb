@@ -447,3 +447,127 @@ ORDER BY d;
 ----
 2020-01-31	1
 2020-03-04	2048
+
+# The full year of the first file would read a later file with years of two digits as the year 20
+statement ok
+COPY (SELECT unnest(['Sales report', 'd,x', '01/31/20,21', '02/28/20,22']) AS line)
+TO '{TEMP_DIR}/title_year_mdy.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x FROM read_csv(['{TEMP_DIR}/title_mdy.csv', '{TEMP_DIR}/title_year_mdy.csv']) ORDER BY x;
+----
+2020-01-31	1
+2020-02-28	2
+2020-01-31	21
+2020-02-28	22
+
+query II
+SELECT d, x FROM read_csv(['{TEMP_DIR}/title_mdy.csv', '{TEMP_DIR}/title_year_mdy.csv'], skip = 1) ORDER BY x;
+----
+2020-01-31	1
+2020-02-28	2
+2020-01-31	21
+2020-02-28	22
+
+# The month stays first in such a file when its dates fit both orders, and the day comes first when only that fits
+statement ok
+COPY (SELECT unnest(['Sales report', 'd,x', '03/04/20,23', '05/06/20,24']) AS line)
+TO '{TEMP_DIR}/title_year_either.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Sales report', 'd,x', '03/04/99,25', '30/06/99,26']) AS line)
+TO '{TEMP_DIR}/title_year_dmy.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x
+FROM read_csv([
+	'{TEMP_DIR}/title_mdy.csv', '{TEMP_DIR}/title_year_either.csv', '{TEMP_DIR}/title_year_dmy.csv'
+])
+ORDER BY x;
+----
+2020-01-31	1
+2020-02-28	2
+2020-03-04	23
+2020-05-06	24
+1999-04-03	25
+1999-06-30	26
+
+# The other way round, full years after years of two digits
+query II
+SELECT d, x
+FROM read_csv([
+	'{TEMP_DIR}/title_year_mdy.csv', '{TEMP_DIR}/title_either.csv', '{TEMP_DIR}/title_year_either.csv'
+])
+ORDER BY x;
+----
+2020-03-04	3
+2020-05-06	4
+2020-01-31	21
+2020-02-28	22
+2020-03-04	23
+2020-05-06	24
+
+# A year has two digits at least, so the 3 is no year behind a file with the year first
+statement ok
+COPY (SELECT unnest(['Sales report', 'd,x', '2020/01/31,29']) AS line)
+TO '{TEMP_DIR}/title_ymd.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Sales report', 'd,x', '3/6/24,30']) AS line)
+TO '{TEMP_DIR}/title_one_digit.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x FROM read_csv(['{TEMP_DIR}/title_ymd.csv', '{TEMP_DIR}/title_one_digit.csv']) ORDER BY x;
+----
+2020-01-31	29
+2024-06-03	30
+
+# ISO dates stay without a format, which reads a date with a time behind the sample as well
+statement ok
+COPY (SELECT unnest(['Sales report', 'd,x', '24-09-07,31']) AS line)
+TO '{TEMP_DIR}/title_year_ymd.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (
+	SELECT unnest(['Sales report', 'd,x'] || [('2024-09-07,' || i) FOR i IN range(2999)] || ['2024-09-08 00:00:00,2999']) AS line
+)
+TO '{TEMP_DIR}/title_iso_long.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, count(*)
+FROM read_csv(['{TEMP_DIR}/title_year_ymd.csv', '{TEMP_DIR}/title_iso_long.csv'], sample_size = 1)
+GROUP BY d
+ORDER BY d;
+----
+2024-09-07	3000
+2024-09-08	1
+
+# With years of both lengths the full year stays, and the month stays first
+statement ok
+COPY (SELECT unnest(['Sales report', 'd,x', '03/04/20,27', '05/06/2020,28']) AS line)
+TO '{TEMP_DIR}/title_both_years.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT month(d), day(d), x
+FROM read_csv(['{TEMP_DIR}/title_mdy.csv', '{TEMP_DIR}/title_both_years.csv'])
+WHERE x > 26
+ORDER BY x;
+----
+3	4	27
+5	6	28
+
+# Timestamps with years of two digits after full years, the day stays first when both orders fit
+statement ok
+COPY (SELECT unnest(['Report', 't,x', '31/12/1999 10:11:12,1']) AS line)
+TO '{TEMP_DIR}/year_stamps_dmy.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Report', 't,x', '30/12/99 10:11:12,2', '01/02/03 10:11:12,3']) AS line)
+TO '{TEMP_DIR}/year_stamps_short.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT t, x FROM read_csv(['{TEMP_DIR}/year_stamps_dmy.csv', '{TEMP_DIR}/year_stamps_short.csv']) ORDER BY x;
+----
+1999-12-31 10:11:12	1
+1999-12-30 10:11:12	2
+2003-02-01 10:11:12	3

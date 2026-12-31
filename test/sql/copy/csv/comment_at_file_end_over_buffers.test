@@ -1,0 +1,111 @@
+# name: test/sql/copy/csv/comment_at_file_end_over_buffers.test
+# description: The value in front of a comment that crosses a buffer end, at the end of the file and in front of a row
+# group: [csv]
+
+# the line feed, and the carriage return with the line feed, as line breaks
+foreach line_break chr(10) chr(13)||chr(10)
+
+statement ok
+COPY (SELECT ('id,note' || {line_break} || '1,x' || {line_break} || '2,y # the last line')::BLOB)
+TO '{TEST_DIR}/comment_at_file_end.csv' (FORMAT blob);
+
+statement ok
+COPY (SELECT ('id,note' || {line_break} || '1,x' || {line_break} || '2,"y z" # the last line')::BLOB)
+TO '{TEST_DIR}/comment_at_file_end_quoted.csv' (FORMAT blob);
+
+statement ok
+COPY (SELECT ('id,note,more' || {line_break} || '1,x,a' || {line_break} || '2,y,b# the last line')::BLOB)
+TO '{TEST_DIR}/comment_at_file_end_three.csv' (FORMAT blob);
+
+# every buffer size that holds the longest line and ends inside the comment of the last line, or behind the file
+loop buffer_size 28 48
+
+query III
+SELECT id, note, length(note)
+FROM read_csv('{TEST_DIR}/comment_at_file_end.csv', comment = '#', buffer_size = {buffer_size}, auto_detect = false,
+              delim = ',', header = true, columns = {'id': 'BIGINT', 'note': 'VARCHAR'});
+----
+1	x	1
+2	y 	2
+
+query III
+SELECT id, note, length(note)
+FROM read_csv('{TEST_DIR}/comment_at_file_end_quoted.csv', comment = '#', buffer_size = {buffer_size},
+              auto_detect = false, delim = ',', header = true, columns = {'id': 'BIGINT', 'note': 'VARCHAR'});
+----
+1	x	1
+2	y z	3
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/comment_at_file_end_three.csv', comment = '#', buffer_size = {buffer_size},
+                       auto_detect = false, delim = ',', header = true,
+                       columns = {'id': 'BIGINT', 'note': 'VARCHAR', 'more': 'VARCHAR'});
+----
+1	x	a
+2	y	b
+
+# the sniffer reads the file with the same buffers
+query III
+SELECT id, note, length(note)
+FROM read_csv('{TEST_DIR}/comment_at_file_end.csv', comment = '#', buffer_size = {buffer_size});
+----
+1	x	1
+2	y 	2
+
+endloop
+
+# the quoted value with a line break behind its comment and a row behind that
+statement ok
+COPY (SELECT ('id,note' || {line_break} || '1,x' || {line_break} || '2,"y z" # the comment' || {line_break} ||
+              '3,w' || {line_break})::BLOB)
+TO '{TEST_DIR}/comment_over_buffers_quoted_row.csv' (FORMAT blob);
+
+loop buffer_size 28 44
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_over_buffers_quoted_row.csv', comment = '#', buffer_size = {buffer_size},
+                       auto_detect = false, delim = ',', header = true,
+                       columns = {'id': 'BIGINT', 'note': 'VARCHAR'});
+----
+1	x
+2	y z
+3	w
+
+endloop
+
+# a value with quotes inside it is read by its place in the line, at the end of the file and in front of a row
+statement ok
+COPY (SELECT ('a,b' || {line_break} || '0,x' || {line_break} || ',a"b"c#12345678')::BLOB)
+TO '{TEST_DIR}/comment_at_file_end_embedded.csv' (FORMAT blob);
+
+statement ok
+COPY (SELECT ('a,b' || {line_break} || '0,x' || {line_break} || ',a"b"c#12345678' || {line_break} || '1,z' ||
+              {line_break})::BLOB)
+TO '{TEST_DIR}/comment_over_buffers_embedded_row.csv' (FORMAT blob);
+
+loop buffer_size 20 30
+
+query II
+SELECT a, b
+FROM read_csv('{TEST_DIR}/comment_at_file_end_embedded.csv', comment = '#', buffer_size = {buffer_size},
+              auto_detect = false, header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, escape = '\',
+              escape_mode = 'quotes_only', embedded_quotes = 'toggle')
+ORDER BY ALL;
+----
+0	x
+NULL	ab"c
+
+query II
+SELECT a, b
+FROM read_csv('{TEST_DIR}/comment_over_buffers_embedded_row.csv', comment = '#', buffer_size = {buffer_size},
+              auto_detect = false, header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, escape = '\',
+              escape_mode = 'quotes_only', embedded_quotes = 'toggle')
+ORDER BY ALL;
+----
+0	x
+1	z
+NULL	ab"c
+
+endloop
+
+endloop

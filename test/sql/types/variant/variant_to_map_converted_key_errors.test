@@ -1,0 +1,78 @@
+# name: test/sql/types/variant/variant_to_map_converted_key_errors.test
+# description: A VARIANT to MAP cast reports duplicate and NULL keys also when keys or values needed a conversion
+# group: [variant]
+
+# string keys that become the same integer
+
+statement error
+SELECT CAST([{'key': '1', 'value': 1}, {'key': '01', 'value': 2}]::VARIANT AS MAP(INTEGER, INTEGER));
+----
+Map keys must be unique.
+
+# a NULL key after a string key
+
+statement error
+SELECT CAST([{'key': '1', 'value': 1}, {'key': NULL, 'value': 2}]::VARIANT AS MAP(INTEGER, INTEGER));
+----
+Map keys can not be NULL.
+
+# string values that convert, under a duplicate key
+
+statement error
+SELECT CAST([{'key': 'a', 'value': '1'}, {'key': 'a', 'value': '2'}]::VARIANT AS MAP(VARCHAR, INTEGER));
+----
+Map keys must be unique.
+
+# several rows, the reason of the first map that is refused
+
+statement error
+SELECT CAST(v AS MAP(INTEGER, INTEGER))
+FROM (
+	VALUES ([{'key': '1', 'value': 1}, {'key': NULL, 'value': 3}]::VARIANT),
+	       ([{'key': '2', 'value': 1}, {'key': '02', 'value': 2}]::VARIANT)
+) t(v);
+----
+Map keys can not be NULL.
+
+# a map inside a struct and inside a list
+
+statement error
+SELECT CAST(
+	{'n': '5', 'm': [{'key': '1', 'value': 1}, {'key': '01', 'value': 2}]}::VARIANT
+	AS STRUCT(n INTEGER, m MAP(INTEGER, INTEGER))
+);
+----
+Map keys must be unique.
+
+statement error
+SELECT CAST(
+	[[{'key': '1', 'value': 1}], [{'key': '2', 'value': 1}, {'key': '02', 'value': 2}]]::VARIANT
+	AS MAP(INTEGER, INTEGER)[]
+);
+----
+Map keys must be unique.
+
+# a key that does not convert is still the error
+
+statement error
+SELECT CAST([{'key': 'q', 'value': 1}, {'key': '01', 'value': 2}]::VARIANT AS MAP(INTEGER, INTEGER));
+----
+Can't convert VARIANT(VARCHAR) value 'q' to 'MAP(INTEGER, INTEGER)'
+
+# keys that stay distinct convert, and TRY_CAST gives NULL for the map that is refused
+
+query I
+SELECT CAST([{'key': '1', 'value': 1}, {'key': '2', 'value': 2}]::VARIANT AS MAP(INTEGER, INTEGER));
+----
+{1=1, 2=2}
+
+query II
+SELECT i, TRY_CAST(v AS MAP(INTEGER, INTEGER))
+FROM (
+	VALUES (1, [{'key': '1', 'value': 1}]::VARIANT),
+	       (2, [{'key': '2', 'value': 1}, {'key': '02', 'value': 2}]::VARIANT)
+) t(i, v)
+ORDER BY i;
+----
+1	{1=1}
+2	NULL

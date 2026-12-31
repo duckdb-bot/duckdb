@@ -1,9 +1,11 @@
 #include "test_capi_v2.hpp"
+#include "test_exception_matcher.hpp"
 
 #include <string>
 #include <vector>
 
 #include "duckdb/parallel/pipeline.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -1041,7 +1043,36 @@ void ProjExecCb(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_context_h
 	global.position += rows;
 }
 
-void RegisterProj(duckdb_v2_connection_handle conn, std::string_view name, bool projection_pushdown) {
+// The declared column of every predicate that AcceptPushdownCb accepted, and how many more it accepts.
+std::vector<idx_t> accepted_columns;
+idx_t accepts_left = 0;
+
+void AcceptPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle info, duckdb_v2_context_handle,
+                      duckdb_v2_error_info_handle *err) {
+	idx_t count = 0;
+	if (duckdb_v2_table_function_filter_pushdown_get_filter_count(info, &count, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	for (idx_t i = 0; i < count && accepts_left > 0; i++) {
+		duckdb_v2_expression_handle filter = nullptr;
+		duckdb_v2_expression_handle left = nullptr;
+		idx_t column = 0;
+		idx_t declared = 0;
+		if (duckdb_v2_table_function_filter_pushdown_get_filter(info, i, &filter, err) != DUCKDB_V2_ERROR_NONE ||
+		    duckdb_v2_expression_get_child(filter, 0, &left, err) != DUCKDB_V2_ERROR_NONE ||
+		    duckdb_v2_expression_column_ref_get_index(left, &column, err) != DUCKDB_V2_ERROR_NONE ||
+		    duckdb_v2_table_function_filter_pushdown_get_column_index(info, column, &declared, err) !=
+		        DUCKDB_V2_ERROR_NONE ||
+		    duckdb_v2_table_function_filter_pushdown_accept(info, i, err) != DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		accepted_columns.push_back(declared);
+		accepts_left--;
+	}
+}
+
+void RegisterProj(duckdb_v2_connection_handle conn, std::string_view name, bool projection_pushdown,
+                  duckdb_v2_table_function_filter_pushdown_callback_fn filter_pushdown = nullptr) {
 	auto function = MakeTable(conn, name);
 	REQUIRE(duckdb_v2_table_function_set_bind_callback(function, ProjBindCb, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_data_source_set_init_global_callback(TestSourceOf(function), ProjInitGlobalCb, nullptr) ==
@@ -1051,6 +1082,8 @@ void RegisterProj(duckdb_v2_connection_handle conn, std::string_view name, bool 
 	REQUIRE(duckdb_v2_data_source_set_exec_callback(TestSourceOf(function), ProjExecCb, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_table_function_set_projection_pushdown(function, projection_pushdown, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_table_function_set_filter_pushdown_callback(function, filter_pushdown, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(TestRegisterTable(conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
 	TestDestroyTable(&function);
@@ -1090,9 +1123,9 @@ std::vector<int64_t> QueryCells(duckdb_v2_connection_handle conn, std::string_vi
 }
 
 // ---------------------------------------------------------------------------
-// claim_probe(n): column i BIGINT with 0..n-1. Its pushdown callback claims every "i < constant" predicate by
-// recording the bound in the bind data; the scan then deliberately produces two rows past the bound, which only
-// reach the result if the engine really stopped applying the claimed predicate.
+// claim_probe(n): column i BIGINT with 0..n-1. Its pushdown callback claims every "i < constant" and "i <= constant"
+// predicate by recording the bound in the bind data; the scan then deliberately produces two rows past the bound, which
+// only reach the result if the engine really stopped applying the claimed predicate.
 // ---------------------------------------------------------------------------
 
 struct ClaimBind {
@@ -1113,6 +1146,10 @@ void DeleteClaimGlobal(void *ptr) {
 // Whether the pushdown callback saw the user data it was registered with.
 bool claim_saw_user_data = false;
 int claim_user_data_marker = 0;
+
+// The bounds that each call of the pushdown callback claimed.
+using ClaimedBounds = std::vector<std::vector<int64_t>>;
+ClaimedBounds claimed_bounds;
 
 void ClaimBindCb(duckdb_v2_function_bind_info_handle info, duckdb_v2_table_function_bind_info_handle result,
                  duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
@@ -1160,6 +1197,7 @@ void ClaimPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle info, 
 	}
 	claim_saw_user_data = user_ptr == &claim_user_data_marker;
 	auto &bind = *static_cast<ClaimBind *>(bind_ptr);
+	claimed_bounds.emplace_back();
 
 	for (idx_t i = 0; i < count; i++) {
 		duckdb_v2_expression_handle filter = nullptr;
@@ -1168,7 +1206,8 @@ void ClaimPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle info, 
 		    duckdb_v2_expression_get_type(filter, &type, err) != DUCKDB_V2_ERROR_NONE) {
 			return;
 		}
-		if (type != DUCKDB_V2_EXPRESSION_TYPE_COMPARE_LESSTHAN) {
+		if (type != DUCKDB_V2_EXPRESSION_TYPE_COMPARE_LESSTHAN &&
+		    type != DUCKDB_V2_EXPRESSION_TYPE_COMPARE_LESSTHANOREQUALTO) {
 			continue;
 		}
 		duckdb_v2_expression_handle left = nullptr;
@@ -1203,7 +1242,11 @@ void ClaimPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle info, 
 		if (declared != 0) {
 			continue;
 		}
-		bind.bound = bound;
+		if (type == DUCKDB_V2_EXPRESSION_TYPE_COMPARE_LESSTHANOREQUALTO) {
+			bound++;
+		}
+		bind.bound = bind.bound < 0 ? bound : std::min(bind.bound, bound);
+		claimed_bounds.back().push_back(bound);
 		if (duckdb_v2_table_function_filter_pushdown_accept(info, i, err) != DUCKDB_V2_ERROR_NONE) {
 			return;
 		}
@@ -1264,9 +1307,43 @@ void FailingPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle, duc
 	SetErrorInfo(err, DUCKDB_V2_ERROR_INPUT_INVALID, "pushdown refused");
 }
 
+// How many more calls of the pushdown callback may claim something.
+idx_t claim_calls_left = 0;
+
+void LimitedClaimPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle info, duckdb_v2_context_handle context,
+                            duckdb_v2_error_info_handle *err) {
+	if (claim_calls_left > 0) {
+		claim_calls_left--;
+		ClaimPushdownCb(info, context, err);
+	}
+}
+
+// Reports 0 to 99 for i, the rows of a scan without an argument, so that a join can derive a tighter bound from it.
+void ClaimStatsCb(duckdb_v2_table_function_stats_info_handle info, duckdb_v2_context_handle context,
+                  duckdb_v2_error_info_handle *err) {
+	duckdb_v2_stats_handle stats = nullptr;
+	duckdb_v2_factory_handle factory = nullptr;
+	if (duckdb_v2_table_function_stats_get_result_stats(info, &stats, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_context_get_factory(context, &factory, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	StrArray names = {"min", "max"};
+	duckdb_v2_value_handle bounds[] = {nullptr, nullptr};
+	duckdb_v2_value_handle value = nullptr;
+	if (duckdb_v2_value_create_bigint(factory, 0, &bounds[0], err) == DUCKDB_V2_ERROR_NONE &&
+	    duckdb_v2_value_create_bigint(factory, 99, &bounds[1], err) == DUCKDB_V2_ERROR_NONE &&
+	    duckdb_v2_value_create_struct(factory, names.ptrs(), names.lengths(), bounds, 2, &value, err) ==
+	        DUCKDB_V2_ERROR_NONE) {
+		duckdb_v2_stats_set_value(stats, value, err);
+	}
+	duckdb_v2_value_destroy(&bounds[0]);
+	duckdb_v2_value_destroy(&bounds[1]);
+	duckdb_v2_value_destroy(&value);
+}
+
 // A claim function without parameters is CONSISTENT_WITHIN_QUERY, so identical scans of it can be shared.
 void RegisterClaim(EnvFixture &fx, std::string_view name, duckdb_v2_table_function_filter_pushdown_callback_fn pushdown,
-                   bool with_parameter = true) {
+                   bool with_parameter = true, duckdb_v2_table_function_stats_callback_fn stats = nullptr) {
 	auto bigint = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
 	auto function = MakeTable(fx.conn, name);
 	if (with_parameter) {
@@ -1284,9 +1361,16 @@ void RegisterClaim(EnvFixture &fx, std::string_view name, duckdb_v2_table_functi
 	REQUIRE(duckdb_v2_data_source_set_exec_callback(TestSourceOf(function), ClaimExecCb, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_table_function_set_filter_pushdown_callback(function, pushdown, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_table_function_set_stats_callback(function, stats, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(TestRegisterTable(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
 	TestDestroyTable(&function);
 	duckdb_v2_logical_type_destroy(&bigint);
+}
+
+// A CTE that is read by both sides is inlined into them because of the LIMIT. The empty side of the outer union hides
+// the LIMIT until filter pushdown removes it, so the scan of the CTE is copied after it claimed filters.
+std::string InlineLate(const std::string &left, const std::string &right) {
+	return "((" + left + " UNION ALL " + right + " LIMIT 1000) UNION ALL SELECT 0 WHERE false)";
 }
 
 } // namespace
@@ -1347,6 +1431,104 @@ TEST_CASE("V2 table: no-argument scans are shared unless they claimed filters", 
 	                            "SELECT count(*) FROM claim_noarg() WHERE i < 20");
 	std::sort(cells.begin(), cells.end());
 	REQUIRE(cells == std::vector<int64_t> {12, 22});
+}
+
+TEST_CASE("V2 table: a copied scan keeps the filters it claimed", "[capi_v2][table_function]") {
+	EnvFixture fx;
+	RegisterClaim(fx, "claim_copied", ClaimPushdownCb, false, ClaimStatsCb);
+	REQUIRE(QueryI64(fx.conn, "CREATE TABLE small AS SELECT range AS i FROM range(5)") == 5);
+	const std::string cte = "WITH c AS (SELECT i FROM claim_copied() WHERE i < 10) ";
+	const std::string count = "SELECT count(*) FROM ";
+
+	// Each of the two copies produces the claimed rows, and two past the bound.
+	claim_init_global_count = 0;
+	REQUIRE(QueryI64(fx.conn, cte + count + InlineLate("FROM c", "FROM c")) == 24);
+	REQUIRE(claim_init_global_count == 2);
+
+	// A copy of the scan counts the rows for the window.
+	claim_init_global_count = 0;
+	REQUIRE(QueryI64(fx.conn, "SELECT max(n) FROM (SELECT count(*) OVER () AS n FROM claim_copied() WHERE i < 10)") ==
+	        12);
+	REQUIRE(claim_init_global_count == 2);
+
+	// The filter of the references reaches the scan in a second call. Both copies are offered the two calls again.
+	claimed_bounds.clear();
+	REQUIRE(QueryI64(fx.conn, cte + count + InlineLate("FROM c WHERE i < 50", "FROM c WHERE i < 50")) == 24);
+	REQUIRE(claimed_bounds == ClaimedBounds {{10}, {50}, {10}, {50}, {10}, {50}});
+
+	// The join adds i <= 4 to the scan it reads, and only to that one.
+	REQUIRE(QueryI64(fx.conn, cte + count + InlineLate("FROM c", "FROM c JOIN small USING (i)")) == 17);
+	REQUIRE(QueryI64(fx.conn, cte + count + InlineLate("FROM c JOIN small USING (i)", "FROM c")) == 17);
+	REQUIRE(QueryI64(fx.conn, "SELECT max(n) FROM (SELECT i, count(*) OVER () AS n FROM claim_copied() WHERE i < 10) "
+	                          "JOIN small USING (i)") == 12);
+
+	// A copy of a copy: c is inlined into the body of d, and d after it.
+	claim_init_global_count = 0;
+	REQUIRE(QueryI64(fx.conn, "WITH d AS (" + cte + "FROM " + InlineLate("FROM c", "FROM c") + ") " + count +
+	                              InlineLate("FROM d", "FROM d")) == 48);
+	REQUIRE(claim_init_global_count == 4);
+}
+
+TEST_CASE("V2 table: a scan is not copied when the function does not claim its filters again",
+          "[capi_v2][table_function]") {
+	EnvFixture fx;
+	RegisterClaim(fx, "claim_limited", LimitedClaimPushdownCb, false);
+
+	// The original scan claims its filters in two calls. A copy takes two more, or the CTE stays materialized.
+	for (idx_t calls = 2; calls <= 6; calls++) {
+		claim_calls_left = calls;
+		claim_init_global_count = 0;
+		REQUIRE(QueryI64(fx.conn, "WITH c AS (SELECT i FROM claim_limited() WHERE i < 10) SELECT count(*) FROM " +
+		                              InlineLate("FROM c WHERE i < 50", "FROM c WHERE i < 50")) == 24);
+		REQUIRE(claim_init_global_count == (calls < 4 ? 1 : 2));
+	}
+
+	// The window stays a window.
+	claim_calls_left = 1;
+	claim_init_global_count = 0;
+	REQUIRE(QueryI64(fx.conn, "SELECT max(n) FROM (SELECT count(*) OVER () AS n FROM claim_limited() WHERE i < 10)") ==
+	        12);
+	REQUIRE(claim_init_global_count == 1);
+
+	// A copy of the plan itself reports the function.
+	auto &con = *reinterpret_cast<duckdb::Connection *>(fx.conn);
+	claim_calls_left = 1;
+	con.BeginTransaction();
+	auto plan = duckdb::TestExtractPlan(con, "SELECT i FROM claim_limited() WHERE i < 10");
+	REQUIRE_THROWS_MATCHES(
+	    plan->Copy(*con.context), std::exception,
+	    duckdb::ExceptionMatches(duckdb::ExceptionType::NOT_IMPLEMENTED,
+	                             Catch::Contains("table function \"claim_limited\": it does not accept")));
+
+	// Claiming one of the two filters of a call is not enough.
+	RegisterProj(fx.conn, "proj_limited", true, AcceptPushdownCb);
+	accepts_left = 3;
+	plan = duckdb::TestExtractPlan(con, "SELECT z FROM proj_limited() WHERE x < 2 AND y < 102");
+	REQUIRE_THROWS_MATCHES(
+	    plan->Copy(*con.context), std::exception,
+	    duckdb::ExceptionMatches(duckdb::ExceptionType::NOT_IMPLEMENTED,
+	                             Catch::Contains("table function \"proj_limited\": it does not accept")));
+	con.Rollback();
+}
+
+TEST_CASE("V2 table: a copied scan claims filters on columns it no longer reads", "[capi_v2][table_function]") {
+	EnvFixture fx;
+	RegisterProj(fx.conn, "proj_claim", true, AcceptPushdownCb);
+	auto &con = *reinterpret_cast<duckdb::Connection *>(fx.conn);
+
+	// Only the claimed filter needs y, so the optimized scan reads z alone.
+	accepted_columns.clear();
+	accepts_left = 2;
+	con.BeginTransaction();
+	auto plan = duckdb::TestExtractPlan(con, "SELECT z FROM proj_claim() WHERE y < 102");
+	auto copy = plan->Copy(*con.context);
+	con.Rollback();
+
+	// The copy claims the filter on y as well, and reads z alone too.
+	REQUIRE(accepted_columns == std::vector<idx_t> {1, 1});
+	auto &columns = copy->children[0]->Cast<duckdb::LogicalGet>().GetColumnIds();
+	REQUIRE(columns.size() == 1);
+	REQUIRE(columns[0].GetPrimaryIndex() == 2);
 }
 
 TEST_CASE("V2 table: filter pushdown errors fail the query", "[capi_v2][table_function]") {

@@ -1478,7 +1478,7 @@ public:
 		}
 	}
 
-	static void MultiFileCopyPushdown(const LogicalGet &source, LogicalGet &copy) {
+	static void MultiFileCopyPushdown(ClientContext &, const LogicalGet &source, LogicalGet &copy) {
 		if (!source.extra_info.total_files.IsValid()) {
 			return;
 		}

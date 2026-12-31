@@ -328,6 +328,66 @@ SELECT make_timestamp_ns(-9223372036854775807::BIGINT - 1) - INTERVAL 1 month;
 ----
 Out of Range Error: Cannot add interval to timestamp_ns
 
+# A sum that would be INT64_MAX or INT64_MIN + 1 stands for an infinity, so it is out of range as well
+statement error
+SELECT make_timestamp_ns(9223372036854774807) + INTERVAL 1 microsecond;
+----
+Out of Range Error: Cannot add interval to timestamp_ns
+
+statement error
+SELECT INTERVAL 1 microsecond + make_timestamp_ns(9223372036854774807);
+----
+Out of Range Error: Cannot add interval to timestamp_ns
+
+statement error
+SELECT make_timestamp_ns(9223372036854774807) - INTERVAL (-1) microsecond;
+----
+Out of Range Error: Cannot add interval to timestamp_ns
+
+statement error
+SELECT date_add(make_timestamp_ns(9223372036854774807), INTERVAL 1 microsecond);
+----
+Out of Range Error: Cannot add interval to timestamp_ns
+
+statement error
+SELECT '2262-04-10 23:47:16.854775807'::TIMESTAMP_NS + INTERVAL 1 day;
+----
+Out of Range Error: Cannot add interval to timestamp_ns
+
+statement error
+SELECT '2262-03-11 23:47:16.854775807'::TIMESTAMP_NS + INTERVAL 1 month;
+----
+Out of Range Error: Cannot add interval to timestamp_ns
+
+statement error
+SELECT make_timestamp_ns(-9223372036854774807) - INTERVAL 1 microsecond;
+----
+Out of Range Error: Cannot add interval to timestamp_ns
+
+statement error
+SELECT make_timestamp_ns(-9223372036854774807) + INTERVAL (-1) microsecond;
+----
+Out of Range Error: Cannot add interval to timestamp_ns
+
+statement error
+SELECT '1677-09-22 00:12:43.145224193'::TIMESTAMP_NS - INTERVAL 1 day;
+----
+Out of Range Error: Cannot add interval to timestamp_ns
+
+# The sums next to those two values are finite, the largest value and the two smallest ones
+query III
+SELECT make_timestamp_ns(9223372036854774806) + INTERVAL 1 microsecond,
+	make_timestamp_ns(-9223372036854774808) - INTERVAL 1 microsecond,
+	make_timestamp_ns(-9223372036854774806) - INTERVAL 1 microsecond;
+----
+2262-04-11 23:47:16.854775806	1677-09-21 00:12:43.145224192	1677-09-21 00:12:43.145224194
+
+# No row of a column becomes infinite
+statement error
+SELECT make_timestamp_ns(9223372036854774805 + i) + INTERVAL 1 microsecond FROM range(3) t(i);
+----
+Out of Range Error: Cannot add interval to timestamp_ns
+
 # Intervals that overflow the microsecond timestamp range
 statement error
 SELECT '2000-01-01'::TIMESTAMP_NS + INTERVAL '9223372036854775807 microseconds';

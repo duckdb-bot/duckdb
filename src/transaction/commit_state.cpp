@@ -302,9 +302,10 @@ static void VerifyTableNotModified(DuckTableEntry &table, transaction_t transact
 	if (table.HasParent() && table.Parent().timestamp != transaction_id) {
 		auto &storage = table.GetStorage();
 		auto table_name = storage.GetTableName();
-		auto table_modification = storage.TableModification();
+		// the version of the storage is not enough, an alter can keep the storage and a drop marks it only on commit
+		const bool dropped = table.Parent().type == CatalogType::DELETED_ENTRY;
 		throw TransactionException("Attempting to modify table %s but another transaction has %s this table",
-		                           table_name, table_modification);
+		                           table_name, dropped ? "dropped" : "altered");
 	}
 }
 

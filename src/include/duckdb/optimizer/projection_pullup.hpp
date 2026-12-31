@@ -34,8 +34,11 @@ private:
 	//! Borrowed from OptimizeSubtree and shared by nested pullup scopes within the same binding boundary.
 	BindingReplacementGraph &replacements;
 	vector<ParentOperator> parents;
+	//! Whether the output of this scope has to keep the layout of its columns, as the result of the plan has to.
+	//! The first projection of such a scope sets that layout and stays where it is.
+	bool read_by_position = false;
 	static void OptimizeSubtree(Optimizer &optimizer, unique_ptr<LogicalOperator> &root,
-	                            unique_ptr<LogicalOperator> &op);
+	                            unique_ptr<LogicalOperator> &op, bool read_by_position = false);
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
 	void FlushReplacements();
 	void ClearParentProjectionMaps();

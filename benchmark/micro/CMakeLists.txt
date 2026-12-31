@@ -8,6 +8,7 @@ add_library(
   executor.cpp
   concurrent_commits.cpp
   in.cpp
+  list_literal.cpp
   parser.cpp
   startup.cpp
   storage.cpp

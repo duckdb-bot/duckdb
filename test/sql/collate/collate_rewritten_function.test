@@ -1,0 +1,147 @@
+# name: test/sql/collate/collate_rewritten_function.test
+# description: A call that an optimizer rule puts in place of another one applies no collation to its operands again
+# group: [collate]
+
+statement ok
+CREATE TABLE words(k INTEGER, p VARCHAR, w VARCHAR COLLATE NOCASE, n VARCHAR COLLATE NOACCENT);
+
+statement ok
+INSERT INTO words SELECT k, s, s, s FROM (VALUES (1, 'ab'), (2, 'Ab'), (3, 'áb'), (4, 'xA'), (5, 'B'), (6, NULL)) t(k, s);
+
+# regular expressions compare bytes under any default collation, and so do the functions that replace them
+foreach collation NOCASE NOACCENT NOCASE.NOACCENT
+
+statement ok
+SET default_collation = '{collation}';
+
+query I
+SELECT k FROM words WHERE regexp_matches(p, 'A') ORDER BY k;
+----
+2
+4
+
+query I
+SELECT k FROM words WHERE p ~ 'á' ORDER BY k;
+----
+3
+
+query I
+SELECT k FROM words WHERE NOT regexp_matches(p, 'a') ORDER BY k;
+----
+2
+3
+4
+5
+
+query I
+SELECT k FROM words WHERE regexp_matches(p, '^a') ORDER BY k;
+----
+1
+
+query I
+SELECT k FROM words WHERE regexp_matches(p, 'A$') ORDER BY k;
+----
+4
+
+query I
+SELECT k FROM words WHERE regexp_matches(p, '^ab$') ORDER BY k;
+----
+1
+
+query I
+SELECT k FROM words WHERE regexp_matches(p, '^a.$', 's') ORDER BY k;
+----
+1
+
+query I
+SELECT k FROM words WHERE left(w, 1) COLLATE "C" = 'a' ORDER BY k;
+----
+1
+
+endloop
+
+statement ok
+RESET default_collation;
+
+# a prefix that is compared under another collation than its column declares
+foreach column w n
+
+query I
+SELECT k FROM words WHERE left({column}, 1) COLLATE "C" = 'a' ORDER BY k;
+----
+1
+
+query I
+SELECT k FROM words WHERE 'á' = substring({column}, 1, 1) COLLATE "C" ORDER BY k;
+----
+3
+
+query I
+SELECT k FROM words WHERE substr({column}, 1, 2) COLLATE "POSIX" = 'Ab' ORDER BY k;
+----
+2
+
+query I
+SELECT k FROM words WHERE {column}[1:1] COLLATE "C" = 'A' ORDER BY k;
+----
+2
+
+query I
+SELECT k FROM words WHERE {column}[:2] COLLATE "binary" = 'ab' ORDER BY k;
+----
+1
+
+query I
+SELECT k FROM words WHERE NOT (left({column}, 1) COLLATE "C" = 'a') ORDER BY k;
+----
+2
+3
+4
+5
+
+endloop
+
+# an index holds the keys that a later delete computes for its rows
+statement ok
+SET default_collation = 'NOCASE';
+
+statement ok
+CREATE TABLE indexed(k INTEGER, p VARCHAR);
+
+statement ok
+INSERT INTO indexed VALUES (1, 'ab'), (2, 'Ab'), (3, 'xA');
+
+statement ok
+CREATE INDEX regex_key ON indexed((regexp_matches(p, 'A')));
+
+statement ok
+CREATE INDEX like_key ON indexed((p LIKE 'A%'));
+
+statement ok
+DELETE FROM indexed WHERE k > 1;
+
+query II
+SELECT k, p FROM indexed;
+----
+1	ab
+
+statement ok
+RESET default_collation;
+
+# the plan is serialized and deserialized before it runs
+statement ok
+SET debug_verify_serializer=true;
+
+query I
+SELECT k FROM words WHERE left(w, 1) COLLATE "C" = 'a' ORDER BY k;
+----
+1
+
+statement ok
+SET default_collation = 'NOCASE';
+
+query I
+SELECT k FROM words WHERE regexp_matches(p, 'A') ORDER BY k;
+----
+2
+4

@@ -67,6 +67,8 @@ unique_ptr<Expression> BindBuiltinScalarExpression(ClientContext &context, const
 
 	ErrorData error;
 	FunctionBinder function_binder(context);
+	// the children were bound before and hold their collation keys
+	function_binder.arguments_collated = true;
 	auto expr = function_binder.BindScalarFunction(entry, std::move(arguments), error);
 	if (!expr) {
 		error.Throw();

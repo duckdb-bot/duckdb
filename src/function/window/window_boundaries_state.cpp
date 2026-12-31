@@ -795,7 +795,7 @@ void WindowBoundariesState::FrameBegin(idx_t row_idx, const idx_t count, WindowI
 		// according to the window's ORDER BY clause.
 		for (idx_t chunk_idx = 0; chunk_idx < count; ++chunk_idx, ++row_idx) {
 			if (boundary_begin.CellIsNull(chunk_idx)) {
-				window_start = peer_begin_data[chunk_idx];
+				throw InvalidInputException("Window GROUPS PRECEDING expression cannot be NULL");
 			} else {
 				//	Count peer groups backwards.
 				const auto peer_begin = peer_begin_data[chunk_idx];
@@ -816,7 +816,7 @@ void WindowBoundariesState::FrameBegin(idx_t row_idx, const idx_t count, WindowI
 	case WindowBoundary::EXPR_FOLLOWING_GROUPS:
 		for (idx_t chunk_idx = 0; chunk_idx < count; ++chunk_idx, ++row_idx) {
 			if (boundary_begin.CellIsNull(chunk_idx)) {
-				window_start = peer_begin_data[chunk_idx];
+				throw InvalidInputException("Window GROUPS FOLLOWING expression cannot be NULL");
 			} else {
 				//	Count peer groups forward.
 				const auto peer_begin = peer_begin_data[chunk_idx];
@@ -963,7 +963,7 @@ void WindowBoundariesState::FrameEnd(idx_t row_idx, const idx_t count, WindowInp
 		// according to the window's ORDER BY clause.
 		for (idx_t chunk_idx = 0; chunk_idx < count; ++chunk_idx, ++row_idx) {
 			if (boundary_end.CellIsNull(chunk_idx)) {
-				window_end = peer_end_data[chunk_idx];
+				throw InvalidInputException("Window GROUPS PRECEDING expression cannot be NULL");
 			} else {
 				//	Count peer groups backwards.
 				const auto peer_end = peer_end_data[chunk_idx];
@@ -984,7 +984,7 @@ void WindowBoundariesState::FrameEnd(idx_t row_idx, const idx_t count, WindowInp
 	case WindowBoundary::EXPR_FOLLOWING_GROUPS:
 		for (idx_t chunk_idx = 0; chunk_idx < count; ++chunk_idx, ++row_idx) {
 			if (boundary_end.CellIsNull(chunk_idx)) {
-				window_end = peer_end_data[chunk_idx];
+				throw InvalidInputException("Window GROUPS FOLLOWING expression cannot be NULL");
 			} else {
 				//	Count peer groups forward.
 				const auto peer_end = peer_end_data[chunk_idx];

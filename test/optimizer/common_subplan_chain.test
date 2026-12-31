@@ -1,0 +1,67 @@
+# name: test/optimizer/common_subplan_chain.test
+# description: Chains of identical operators give the same result with and without common subplans
+# group: [optimizer]
+
+# every step of a chain of CTEs is read by a UNION ALL, so every prefix of the chain occurs many times
+statement ok
+SET VARIABLE steps = (SELECT 'WITH c0 AS (SELECT 1.0::DOUBLE AS a), ' || string_agg('c' || i || ' AS (SELECT a * 1.01 AS a FROM c' || (i - 1) || ')', ', ' ORDER BY i) || ' SELECT count(*) AS n, round(sum(a), 3) AS total FROM (' || string_agg('SELECT ' || i || ' AS step, a FROM c' || i, ' UNION ALL ' ORDER BY i) || ')' FROM range(1, 61) t(i));
+
+# two branches of nested subqueries that are the same at every level
+statement ok
+SET VARIABLE nested = 'SELECT count(*) AS n, sum(a) AS total FROM (' || repeat('SELECT * FROM (', 200) || 'SELECT 1 AS a' || repeat(')', 200) || ' UNION ALL ' || repeat('SELECT * FROM (', 200) || 'SELECT 1 AS a' || repeat(')', 200) || ')';
+
+query II
+FROM query(getvariable('steps'));
+----
+60	82.486
+
+query II
+FROM query(getvariable('nested'));
+----
+2	2
+
+# a subplan that occurs at different depths below one ancestor
+query III
+SELECT * FROM (SELECT sum(i) AS s FROM range(100) t(i)) a, (SELECT s + 1 AS s1 FROM (SELECT sum(i) AS s FROM range(100) t(i))) b, (SELECT s1 + 1 AS s2 FROM (SELECT s + 1 AS s1 FROM (SELECT sum(i) AS s FROM range(100) t(i)))) c;
+----
+4950	4951	4952
+
+# the first of three occurrences is narrower and lies outside the ancestor of the other two, which are equally wide
+statement ok
+CREATE TABLE projected (k INTEGER, s VARCHAR, u VARCHAR);
+
+statement ok
+INSERT INTO projected VALUES (0, 'a', 'bbb'), (1, NULL, 'c'), (2, 'dd', NULL), (3, '', 'eeee');
+
+query IRIR
+SELECT sum(length(s)) AS a, avg(length(s)) AS b, 0 AS c, 0 AS d FROM projected
+UNION ALL
+SELECT x.a + y.a, x.b + y.b, x.c + y.c, x.d + y.d
+FROM (SELECT sum(length(s)) AS a, avg(length(s)) AS b, sum(length(u)) AS c, avg(length(u)) AS d FROM projected) x,
+     (SELECT sum(length(s)) AS a, avg(length(s)) AS b, sum(length(u)) AS c, avg(length(u)) AS d FROM projected) y;
+----
+3	1.0	0	0.0
+6	2.0	16	5.333333333333333
+
+statement ok
+SET disabled_optimizers = 'common_subplan';
+
+query II
+FROM query(getvariable('steps'));
+----
+60	82.486
+
+query II
+FROM query(getvariable('nested'));
+----
+2	2
+
+query IRIR
+SELECT sum(length(s)) AS a, avg(length(s)) AS b, 0 AS c, 0 AS d FROM projected
+UNION ALL
+SELECT x.a + y.a, x.b + y.b, x.c + y.c, x.d + y.d
+FROM (SELECT sum(length(s)) AS a, avg(length(s)) AS b, sum(length(u)) AS c, avg(length(u)) AS d FROM projected) x,
+     (SELECT sum(length(s)) AS a, avg(length(s)) AS b, sum(length(u)) AS c, avg(length(u)) AS d FROM projected) y;
+----
+3	1.0	0	0.0
+6	2.0	16	5.333333333333333

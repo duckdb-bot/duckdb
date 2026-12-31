@@ -1,0 +1,20 @@
+# name: test/sql/logging/logging_zero_byte.test
+# description: A log entry has its whole message when the message has a zero byte
+# group: [logging]
+
+require noforcestorage
+
+foreach storage 'memory' 'file',storage_path='{TEST_DIR}/logging_zero_byte'
+
+statement ok
+CALL enable_logging('', storage={storage})
+
+statement ok
+SELECT write_log('before' || chr(0) || 'after', scope := 'database')
+
+query II
+SELECT length(message), message = 'before' || chr(0) || 'after' FROM duckdb_logs
+----
+12	true
+
+endloop

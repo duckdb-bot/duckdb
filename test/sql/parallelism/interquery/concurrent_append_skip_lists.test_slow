@@ -1,0 +1,42 @@
+# name: test/sql/parallelism/interquery/concurrent_append_skip_lists.test_slow
+# description: A scan that skips the last rows of a LIST column does not read rows that another connection appends
+# group: [interquery]
+
+# 100 columns, since a wide table makes the race likely
+statement ok
+CREATE TABLE one_row AS PIVOT (SELECT i FROM range(100) r(i)) ON i USING list(i);
+
+loop round 0 10
+
+statement ok
+CREATE TABLE lists AS FROM one_row LIMIT 0;
+
+concurrentloop threadid 0 16
+
+loop i 0 12
+
+# The rows are gone for every later scan, which skips them. The eleventh insert needs a second segment.
+onlyif threadid=0
+statement ok
+INSERT INTO lists SELECT one_row.* FROM one_row, range(25);
+
+onlyif threadid=0
+statement ok
+DELETE FROM lists;
+
+loop j 0 3
+
+skipif threadid=0
+statement ok
+SELECT * FROM lists;
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+DROP TABLE lists;
+
+endloop

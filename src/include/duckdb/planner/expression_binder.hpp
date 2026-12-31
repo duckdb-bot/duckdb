@@ -184,6 +184,9 @@ public:
 
 	static bool PushCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,
 	                          CollationType type = CollationType::ALL_COLLATIONS);
+	//! Pushes the collation in a query, which is bound again on every run when the push folds a setting away
+	static bool PushCollation(Binder &binder, unique_ptr<Expression> &source, const LogicalType &sql_type,
+	                          CollationType type = CollationType::ALL_COLLATIONS);
 	static void TestCollation(ClientContext &context, const string &collation);
 
 	//! The query scopes an expression can be resolved against, innermost first: this binder followed by

@@ -347,7 +347,10 @@ bool BindAggregateFunctionInput::PushKeyCollation(unique_ptr<Expression> &key, i
 	// a rebound key has its string collations applied, the comparators of other types still convert it
 	auto key_type = key->GetReturnType();
 	auto push_type = arguments_collated ? CollationBinding::RemoveCollations(key_type) : key_type;
-	if (!ExpressionBinder::PushCollation(GetClientContext(), key, push_type, GetCollationType())) {
+	const bool pushed = HasBinder()
+	                        ? ExpressionBinder::PushCollation(GetBinder(), key, push_type, GetCollationType())
+	                        : ExpressionBinder::PushCollation(GetClientContext(), key, push_type, GetCollationType());
+	if (!pushed) {
 		return false;
 	}
 	if (arguments_collated) {

@@ -53,7 +53,7 @@ static bool IsRangeType(const LogicalType &type) {
 	}
 }
 
-static LogicalType BindRangeExpression(ClientContext &context, const string &name, unique_ptr<Expression> &bound,
+static LogicalType BindRangeExpression(Binder &binder, const string &name, unique_ptr<Expression> &bound,
                                        unique_ptr<Expression> &bound_order,
                                        optional_ptr<unique_ptr<WindowRangeBoundary>> origin = nullptr) {
 	auto children = vector<unique_ptr<Expression>>::WithCapacity(2);
@@ -72,9 +72,10 @@ static LogicalType BindRangeExpression(ClientContext &context, const string &nam
 	optional_ptr<const Expression> offset = offset_copy ? offset_copy.get() : bound.get();
 	children.emplace_back(std::move(bound));
 
-	FunctionBinder function_binder(context);
-	auto function =
-	    function_binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier(name), std::move(children), true);
+	// the binder of the query learns that a folded offset or the function itself reads a setting
+	FunctionBinder function_binder(binder);
+	auto function = function_binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier(name),
+	                                                   std::move(children), true, &binder);
 	// +/- can be applied to non-scalar types,
 	// so we can't rely on function binding to catch all problems.
 	if (!IsRangeType(function->GetReturnType())) {
@@ -220,7 +221,7 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 			//	Convert to time + epoch and rebind
 			auto epoch = ConstantExpression::FromValue(Value::DATE(date_t::epoch()));
 			auto bound_epoch = BindChild(*epoch, depth, error);
-			BindRangeExpression(context, "+", bound_order, bound_epoch);
+			BindRangeExpression(binder, "+", bound_order, bound_epoch);
 		}
 		bound_orders.push_back(std::move(bound_order));
 	}
@@ -242,13 +243,13 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 
 	//	Restore any collation expressions
 	for (auto &bound_order : bound_arg_orders) {
-		ExpressionBinder::PushCollation(context, bound_order, bound_order->GetReturnType());
+		ExpressionBinder::PushCollation(binder, bound_order, bound_order->GetReturnType());
 	}
 	for (auto &bound_partition : bound_partitions) {
-		ExpressionBinder::PushCollation(context, bound_partition, bound_partition->GetReturnType());
+		ExpressionBinder::PushCollation(binder, bound_partition, bound_partition->GetReturnType());
 	}
 	for (auto &bound_order : bound_orders) {
-		ExpressionBinder::PushCollation(context, bound_order, bound_order->GetReturnType());
+		ExpressionBinder::PushCollation(binder, bound_order, bound_order->GetReturnType());
 	}
 
 	auto arguments = vector<pair<Identifier, unique_ptr<Expression>>>::WithCapacity(window.GetArguments().size());
@@ -371,14 +372,14 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 		D_ASSERT(window.OrderBy().size() == 1);
 		range_sense = config.ResolveOrder(context, window.OrderBy()[0].type);
 		const auto range_name = (range_sense == OrderType::ASCENDING) ? "-" : "+";
-		start_type = BindRangeExpression(context, range_name, bound_start, bound_orders[0],
+		start_type = BindRangeExpression(binder, range_name, bound_start, bound_orders[0],
 		                                 &result->SQLRangeStartBoundaryMutable());
 
 	} else if (window.WindowStart() == WindowBoundary::EXPR_FOLLOWING_RANGE) {
 		D_ASSERT(window.OrderBy().size() == 1);
 		range_sense = config.ResolveOrder(context, window.OrderBy()[0].type);
 		const auto range_name = (range_sense == OrderType::ASCENDING) ? "+" : "-";
-		start_type = BindRangeExpression(context, range_name, bound_start, bound_orders[0],
+		start_type = BindRangeExpression(binder, range_name, bound_start, bound_orders[0],
 		                                 &result->SQLRangeStartBoundaryMutable());
 	}
 
@@ -388,14 +389,14 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 		range_sense = config.ResolveOrder(context, window.OrderBy()[0].type);
 		const auto range_name = (range_sense == OrderType::ASCENDING) ? "-" : "+";
 		end_type =
-		    BindRangeExpression(context, range_name, bound_end, bound_orders[0], &result->SQLRangeEndBoundaryMutable());
+		    BindRangeExpression(binder, range_name, bound_end, bound_orders[0], &result->SQLRangeEndBoundaryMutable());
 
 	} else if (window.WindowEnd() == WindowBoundary::EXPR_FOLLOWING_RANGE) {
 		D_ASSERT(window.OrderBy().size() == 1);
 		range_sense = config.ResolveOrder(context, window.OrderBy()[0].type);
 		const auto range_name = (range_sense == OrderType::ASCENDING) ? "+" : "-";
 		end_type =
-		    BindRangeExpression(context, range_name, bound_end, bound_orders[0], &result->SQLRangeEndBoundaryMutable());
+		    BindRangeExpression(binder, range_name, bound_end, bound_orders[0], &result->SQLRangeEndBoundaryMutable());
 	}
 
 	if (result->SQLRangeStartBoundary()) {

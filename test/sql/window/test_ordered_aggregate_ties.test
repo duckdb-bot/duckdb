@@ -1,0 +1,231 @@
+# name: test/sql/window/test_ordered_aggregate_ties.test
+# description: A window aggregate with an ORDER BY returns the rows that tie on its keys in the order of the window
+# group: [window]
+
+statement ok
+CREATE TABLE w AS SELECT i::INTEGER AS id, 1 AS k, i % 2 AS p FROM range(100) t(i);
+
+# a frame that grows with every row
+query I
+SELECT count(*)
+FROM (
+	SELECT id, list(id ORDER BY k) OVER (ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS l
+	FROM w
+)
+WHERE l IS DISTINCT FROM list_reverse(range(id, 100));
+----
+0
+
+# a frame without the current row
+query I
+SELECT count(*)
+FROM (
+	SELECT id, list(id ORDER BY k) OVER (
+		ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW
+	) AS l
+	FROM w
+)
+WHERE l IS DISTINCT FROM list_filter(list_reverse(range(100)), lambda x: x <> id);
+----
+0
+
+# the whole partition as the frame
+query I
+SELECT DISTINCT list(id ORDER BY k) OVER (
+	ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+) = list_reverse(range(100))
+FROM w;
+----
+true
+
+query I
+SELECT DISTINCT string_agg(id::VARCHAR, ',' ORDER BY k) OVER (
+	ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+) = array_to_string(list_reverse(range(100)), ',')
+FROM w;
+----
+true
+
+# the same frame in the window operator
+statement ok
+SET disabled_optimizers='window_self_join';
+
+query I
+SELECT DISTINCT list(id ORDER BY k) OVER (
+	ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+) = list_reverse(range(100))
+FROM w;
+----
+true
+
+query II
+SELECT DISTINCT p, list(id ORDER BY k) OVER (
+	PARTITION BY p ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+) = list_filter(list_reverse(range(100)), lambda x: x % 2 = p)
+FROM w
+ORDER BY p;
+----
+0	true
+1	true
+
+# a key of the aggregate decides first, the order of the window decides among its ties
+query I
+SELECT DISTINCT list(id ORDER BY id % 3) OVER (
+	ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+) = (SELECT list(id ORDER BY id % 3, id DESC) FROM w)
+FROM w;
+----
+true
+
+# a key of the aggregate that is a key of the window keeps its own direction
+query I
+SELECT DISTINCT list(id ORDER BY id) OVER (
+	ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+) = range(100)
+FROM w;
+----
+true
+
+statement ok
+RESET disabled_optimizers;
+
+# first and last with an ORDER BY take the first and the last of the rows that tie, in the order of the window
+query III
+SELECT DISTINCT first(id ORDER BY k) OVER (ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+	last(id ORDER BY k) OVER (ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+	nth_value(id, 2 ORDER BY k) OVER (ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM w;
+----
+99	0	98
+
+query I
+SELECT count(*)
+FROM (
+	SELECT id,
+		first_value(id ORDER BY id % 3) OVER (ORDER BY id DESC ROWS BETWEEN 40 PRECEDING AND CURRENT ROW) AS f,
+		last_value(id ORDER BY id % 3) OVER (ORDER BY id DESC ROWS BETWEEN 40 PRECEDING AND CURRENT ROW) AS l
+	FROM w
+) v
+WHERE f IS DISTINCT FROM (SELECT max(m.id) FROM w m WHERE m.id BETWEEN v.id AND v.id + 40 AND m.id % 3 = 0)
+	OR l IS DISTINCT FROM (SELECT min(m.id) FROM w m WHERE m.id BETWEEN v.id AND v.id + 40
+		AND m.id % 3 = (SELECT max(n.id % 3) FROM w n WHERE n.id BETWEEN v.id AND v.id + 40));
+----
+0
+
+# rows that tie on a NULL key keep the order of the window too
+statement ok
+CREATE TABLE n AS
+SELECT i::INTEGER AS id,
+	CASE WHEN i % 3 = 0 THEN NULL ELSE i % 2 END AS k,
+	CASE WHEN i % 5 = 0 THEN NULL ELSE i END AS v
+FROM range(60) t(i);
+
+query I
+SELECT count(*)
+FROM (
+	SELECT id, list(id ORDER BY k NULLS FIRST) OVER (
+		ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+	) AS l
+	FROM n
+) r
+WHERE l IS DISTINCT FROM (SELECT list(m.id ORDER BY m.k NULLS FIRST, m.id DESC) FROM n m WHERE m.id >= r.id);
+----
+0
+
+# IGNORE NULLS leaves the rows without a value out before the first and the last are taken
+query I
+SELECT count(*)
+FROM (
+	SELECT id,
+		first_value(v ORDER BY k IGNORE NULLS) OVER (
+			ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+		) AS fv,
+		last_value(v ORDER BY k IGNORE NULLS) OVER (
+			ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+		) AS lv
+	FROM n
+) r
+WHERE fv IS DISTINCT FROM (
+		SELECT first(m.v ORDER BY m.k, m.id DESC) FROM n m WHERE m.id >= r.id AND m.v IS NOT NULL
+	)
+	OR lv IS DISTINCT FROM (
+		SELECT last(m.v ORDER BY m.k, m.id DESC) FROM n m WHERE m.id >= r.id AND m.v IS NOT NULL
+	);
+----
+0
+
+# frames of peer groups without the peers of the current row
+query I
+SELECT count(*)
+FROM (
+	SELECT id, id // 2 AS g, list(id // 2 ORDER BY (id // 2) % 3) OVER (
+		ORDER BY id // 2 DESC GROUPS BETWEEN 3 PRECEDING AND CURRENT ROW EXCLUDE TIES
+	) AS l
+	FROM w
+) r
+WHERE l IS DISTINCT FROM (
+	SELECT list(m.id // 2 ORDER BY (m.id // 2) % 3, m.id // 2 DESC)
+	FROM w m
+	WHERE m.id // 2 BETWEEN r.g AND r.g + 3 AND (m.id // 2 <> r.g OR m.id = r.id)
+);
+----
+0
+
+# equal values that are not the same keep the order of the window, also when the key is the argument
+statement ok
+CREATE TABLE zeros AS
+SELECT i::INTEGER AS id, CASE WHEN i % 2 = 0 THEN '0.0'::DOUBLE ELSE '-0.0'::DOUBLE END AS x FROM range(30) t(i);
+
+statement ok
+SET disabled_optimizers='window_self_join';
+
+query I
+SELECT DISTINCT list_transform(
+	list(x ORDER BY x) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+	lambda v: signbit(v)
+) = list_transform(range(30), lambda i: i % 2 = 1)
+FROM zeros;
+----
+true
+
+statement ok
+RESET disabled_optimizers;
+
+# more rows than one vector holds
+statement ok
+CREATE TABLE many AS SELECT i::INTEGER AS id, i % 7 AS k FROM range(5000) t(i);
+
+query I
+SELECT DISTINCT list(id ORDER BY k) OVER (
+	ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+) = (SELECT list(id ORDER BY k, id DESC) FROM many)
+FROM many;
+----
+true
+
+statement ok
+SET disabled_optimizers='window_self_join';
+
+query I
+SELECT DISTINCT list(id ORDER BY k) OVER (
+	ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+) = (SELECT list(id ORDER BY k, id DESC) FROM many)
+FROM many;
+----
+true
+
+query I
+SELECT count(*)
+FROM (
+	SELECT id, list(id ORDER BY k) OVER (ORDER BY id DESC ROWS BETWEEN 2999 PRECEDING AND CURRENT ROW) AS l
+	FROM many
+	QUALIFY id % 1000 = 0
+) f
+WHERE l IS DISTINCT FROM (
+	SELECT list(m.id ORDER BY m.k, m.id DESC) FROM many m WHERE m.id BETWEEN f.id AND f.id + 2999
+);
+----
+0
+
+statement ok
+RESET disabled_optimizers;

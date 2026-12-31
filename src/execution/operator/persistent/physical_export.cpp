@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/stored_lambda_rewriter.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
@@ -28,12 +29,14 @@ PhysicalExport::PhysicalExport(PhysicalPlan &physical_plan, vector<LogicalType> 
       function(std::move(function)), info(std::move(info)), exported_tables(std::move(exported_tables)) {
 }
 
-static void WriteCatalogEntries(stringstream &ss, catalog_entry_vector_t &entries) {
+static void WriteCatalogEntries(ClientContext &context, stringstream &ss, catalog_entry_vector_t &entries) {
+	StoredLambdaRewriter lambda_rewriter(context);
 	for (auto &entry : entries) {
 		if (entry.get().internal) {
 			continue;
 		}
 		auto create_info = entry.get().GetInfo();
+		lambda_rewriter.Rewrite(*create_info);
 		try {
 			// the catalog is implied by the database the export is imported into - keep only the schema path
 			create_info->StripCatalogQualification();
@@ -231,7 +234,7 @@ SourceResultType PhysicalExport::GetDataInternal(ExecutionContext &context, Data
 
 	// write the schema.sql file
 	stringstream ss;
-	WriteCatalogEntries(ss, catalog_entries);
+	WriteCatalogEntries(ccontext, ss, catalog_entries);
 	WriteStringStreamToFile(fs, ss, fs.JoinPath(info->file_path, "schema.sql"));
 
 	// write the load.sql file

@@ -84,7 +84,7 @@ static bool HoldsNegativeInfinity(const cxx::Stats &stats) {
 }
 
 void ICUDateFunc::PropagateFiniteMonotoneBounds(cxx::ScalarFunction::StatsInput &input) {
-	// -infinity gives NULL, and it can lie between the bounds of an argument
+	// -infinity gives NULL or itself, and it can lie between the bounds of an argument
 	for (idx_t i = 0; i < input.GetArgCount(); i++) {
 		if (HoldsNegativeInfinity(input.GetArgStats(i))) {
 			return;

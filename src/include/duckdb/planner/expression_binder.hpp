@@ -41,6 +41,8 @@ class MacroFunction;
 class CatalogEntry;
 class SimpleFunction;
 class HavingBinder;
+struct MacroBodyScope;
+struct MacroExpansion;
 class ColumnAliasBinder;
 struct QualifiedName;
 class LogicalOperator;
@@ -119,6 +121,8 @@ public:
 	LogicalType target_type;
 
 	optional_ptr<DummyBinding> macro_binding;
+	//! The expansion of the macro whose parameters are replaced, which the names that a parameter can qualify carry
+	shared_ptr<MacroExpansion> macro_expansion;
 	optional_ptr<vector<DummyBinding>> lambda_bindings;
 	//! The number of (outer) lambda bindings whose parameters can not be referenced, e.g. inside an aggregate
 	idx_t inaccessible_lambda_binding_count = 0;
@@ -276,6 +280,12 @@ public:
 	}
 
 private:
+	//! Whether the qualifier of a name or call in a query of a macro body can be a parameter of the macro
+	bool IsParameterQualifier(const ParsedExpression &expr, const Identifier &name,
+	                          const vector<identifier_set_t> &lambda_params);
+
+	//! What is known of the tables in the query of a macro body, set while its parameters are replaced
+	optional_ptr<MacroBodyScope> macro_body_scope;
 	//! Current stack depth
 	idx_t stack_depth = DConstants::INVALID_INDEX;
 
@@ -366,7 +376,7 @@ protected:
 	//! Unfold a macro call into its body with the arguments substituted, returning the macro member that was used
 	MacroFunction &UnfoldMacroExpression(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                     optional_ptr<const WindowExpression> window, idx_t depth,
-	                                     unique_ptr<ParsedExpression> &result);
+	                                     unique_ptr<ParsedExpression> &result, shared_ptr<MacroExpansion> &expansion);
 
 	virtual string UnsupportedAggregateMessage();
 	virtual string UnsupportedWindowMessage();

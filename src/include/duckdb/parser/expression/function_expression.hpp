@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/identifier.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/parser/qualified_name.hpp"
@@ -154,6 +155,13 @@ public:
 	void SetCatalogOwned() {
 		catalog_owned = true;
 	}
+	//! The macro expansion whose parameter the first part of the qualifier can be, invalid for the calls of a query
+	optional_idx GetMacroExpansion() const {
+		return macro_expansion;
+	}
+	void SetMacroExpansion(optional_idx expansion) {
+		macro_expansion = expansion;
+	}
 
 	string ToString() const override;
 
@@ -202,6 +210,8 @@ private:
 	bool is_legacy_function_call = false;
 	//! Set by the binder for a call it inlines from the catalog, it is not serialized
 	bool catalog_owned = false;
+	//! Set by the binder for a qualified call in the query of a macro body, it is not serialized
+	optional_idx macro_expansion;
 
 private:
 	FunctionExpression();

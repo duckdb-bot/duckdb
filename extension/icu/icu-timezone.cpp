@@ -59,8 +59,9 @@ static string CastExceptionText(const SRC &input) {
 	       " can't be cast to the destination type INT64";
 }
 
+//! The message of a date that does not fit a timestamp, as the engine's casts write it
 static string CastExceptionText(const date_t &input) {
-	return "Type INT32 with value " + Date::ToString(input) + " can't be cast to the destination type INT64";
+	return "timestamp field value out of range: \"" + Date::ToString(input) + "\"";
 }
 
 //! The naive timestamp of the precision of a time zone type

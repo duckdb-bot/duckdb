@@ -1,0 +1,174 @@
+# name: test/sql/aggregate/distinct/distinct_on_key_of_returned_row.test
+# description: An ordered DISTINCT ON returns the key of the row that it returns when equal keys can differ
+# group: [distinct]
+
+statement ok
+CREATE TABLE zeros (x DOUBLE, d DOUBLE, i INTEGER);
+
+statement ok
+INSERT INTO zeros VALUES (0.0, 0.0, 1), (-0.0::DOUBLE, -0.0::DOUBLE, 2), (1.5, 1.5, 3);
+
+# the same rows with the negative zero stored first
+statement ok
+CREATE TABLE zeros_reversed AS SELECT * FROM zeros ORDER BY i = 2 DESC, i;
+
+# the two zeros are one group, and the row with the largest i of that group holds the negative zero
+query TTTI
+SELECT x::VARCHAR, d::VARCHAR, signbit(x), i
+FROM (SELECT DISTINCT ON (x) x, d, i FROM zeros ORDER BY x, i DESC)
+ORDER BY i;
+----
+-0.0	-0.0	true	2
+1.5	1.5	false	3
+
+query TTTI
+SELECT x::VARCHAR, d::VARCHAR, signbit(x), i
+FROM (SELECT DISTINCT ON (x) x, d, i FROM zeros ORDER BY x, i)
+ORDER BY i;
+----
+0.0	0.0	false	1
+1.5	1.5	false	3
+
+query TTTI
+SELECT x::VARCHAR, d::VARCHAR, signbit(x), i
+FROM (SELECT DISTINCT ON (x) x, d, i FROM zeros_reversed ORDER BY x, i DESC)
+ORDER BY i;
+----
+-0.0	-0.0	true	2
+1.5	1.5	false	3
+
+query TTTI
+SELECT x::VARCHAR, d::VARCHAR, signbit(x), i
+FROM (SELECT DISTINCT ON (x) x, d, i FROM zeros_reversed ORDER BY x, i)
+ORDER BY i;
+----
+0.0	0.0	false	1
+1.5	1.5	false	3
+
+# the key alone, ordered by a column that is not selected
+query T
+SELECT x::VARCHAR FROM (SELECT DISTINCT ON (x) x FROM zeros ORDER BY x, i DESC) ORDER BY x;
+----
+-0.0
+1.5
+
+query T
+SELECT x::VARCHAR FROM (SELECT DISTINCT ON (x) x FROM zeros_reversed ORDER BY x, i) ORDER BY x;
+----
+0.0
+1.5
+
+# an ORDER BY without the key, two keys, and a key that is an expression of the select list
+query TTI
+SELECT x::VARCHAR, d::VARCHAR, i FROM (SELECT DISTINCT ON (x) x, d, i FROM zeros ORDER BY i DESC) ORDER BY i;
+----
+-0.0	-0.0	2
+1.5	1.5	3
+
+query TTI
+SELECT x::VARCHAR, d::VARCHAR, i FROM (SELECT DISTINCT ON (x, d) x, d, i FROM zeros ORDER BY x, d, i DESC) ORDER BY i;
+----
+-0.0	-0.0	2
+1.5	1.5	3
+
+query TTI
+SELECT y::VARCHAR, d::VARCHAR, i FROM (SELECT DISTINCT ON (-x) -x AS y, d, i FROM zeros ORDER BY -x, i DESC) ORDER BY i;
+----
+0.0	-0.0	2
+-1.5	1.5	3
+
+# below a LIMIT and above a UNION ALL
+query TTI
+SELECT x::VARCHAR, d::VARCHAR, i FROM (SELECT DISTINCT ON (x) x, d, i FROM zeros ORDER BY x, i DESC LIMIT 1);
+----
+-0.0	-0.0	2
+
+query TTI
+SELECT x::VARCHAR, d::VARCHAR, i
+FROM (
+	SELECT DISTINCT ON (x) x, d, i
+	FROM (SELECT * FROM zeros UNION ALL SELECT * FROM zeros_reversed)
+	ORDER BY x, i DESC
+)
+ORDER BY i;
+----
+-0.0	-0.0	2
+1.5	1.5	3
+
+# a FLOAT key and nested keys return the positive zero of the row that the order puts first
+query TTI
+SELECT f::VARCHAR, d::VARCHAR, i
+FROM (SELECT DISTINCT ON (f) f, d, i FROM (SELECT x::FLOAT AS f, d, i FROM zeros_reversed) ORDER BY f, i)
+ORDER BY i;
+----
+0.0	0.0	1
+1.5	1.5	3
+
+query TTI
+SELECT s::VARCHAR, d::VARCHAR, i
+FROM (SELECT DISTINCT ON (s) s, d, i FROM (SELECT {'a': x} AS s, d, i FROM zeros_reversed) ORDER BY s, i)
+ORDER BY i;
+----
+{'a': 0.0}	0.0	1
+{'a': 1.5}	1.5	3
+
+query TTI
+SELECT l::VARCHAR, d::VARCHAR, i
+FROM (SELECT DISTINCT ON (l) l, d, i FROM (SELECT [x] AS l, d, i FROM zeros_reversed) ORDER BY l, i)
+ORDER BY i;
+----
+[0.0]	0.0	1
+[1.5]	1.5	3
+
+# NULL keys are one group, and so are the two NaN values
+statement ok
+CREATE TABLE specials (x DOUBLE, d DOUBLE, i INTEGER);
+
+statement ok
+INSERT INTO specials VALUES (NULL, 7.0, 1), (NULL, NULL, 2), ('nan'::DOUBLE, 1.0, 3), ('-nan'::DOUBLE, 2.0, 4);
+
+query TTI
+SELECT x::VARCHAR, d::VARCHAR, i FROM (SELECT DISTINCT ON (x) x, d, i FROM specials ORDER BY x, i DESC) ORDER BY i;
+----
+NULL	NULL	2
+-nan	2.0	4
+
+query TTI
+SELECT x::VARCHAR, d::VARCHAR, i FROM (SELECT DISTINCT ON (x) x, d, i FROM specials ORDER BY x, i) ORDER BY i;
+----
+NULL	7.0	1
+nan	1.0	3
+
+# without an ORDER BY, and with one that has only the keys, the key and the other columns are of one row as well
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (x) x, d FROM zeros) WHERE x::VARCHAR = d::VARCHAR;
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (x) x, d FROM zeros_reversed) WHERE x::VARCHAR = d::VARCHAR;
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (x) x, d FROM zeros ORDER BY x) WHERE x::VARCHAR = d::VARCHAR;
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (x) x, d FROM zeros_reversed ORDER BY x DESC) WHERE x::VARCHAR = d::VARCHAR;
+----
+2
+
+query I
+SELECT count(*)
+FROM (SELECT DISTINCT ON (x, d) x, d, i FROM zeros_reversed ORDER BY d, x)
+WHERE x::VARCHAR = d::VARCHAR AND signbit(x) = (i = 2);
+----
+2
+
+# DISTINCT keeps one of the equal values
+query I
+SELECT count(*) FROM (SELECT DISTINCT x FROM zeros);
+----
+2

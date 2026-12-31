@@ -18,6 +18,7 @@
 #include "duckdb/execution/operator/csv_scanner/csv_file_scanner.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_value_parser.hpp"
 #include "duckdb/execution/operator/csv_scanner/skip_scanner.hpp"
+#include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "utf8proc_wrapper.hpp"
@@ -27,6 +28,18 @@
 namespace duckdb {
 
 constexpr idx_t StringValueScanner::LINE_FINDER_ID;
+
+//! Whether the type of a column of the file was given by the user, instead of sniffed
+static bool TypeIsSetByUser(const CSVReaderOptions &options, const vector<string> &names, idx_t column_idx) {
+	if (options.columns_set) {
+		return true;
+	}
+	if (options.sql_types_per_column.empty()) {
+		return column_idx < options.sql_type_list.size();
+	}
+	return column_idx < names.size() &&
+	       options.sql_types_per_column.find(Identifier(names[column_idx])) != options.sql_types_per_column.end();
+}
 
 //! Whether a carriage return at buffer_pos ends the row on its own, a buffer end after it hides its line feed
 static bool LoneCarriageReturn(const char *buffer, const idx_t buffer_size, const idx_t buffer_pos) {
@@ -129,7 +142,12 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 				type = LogicalType::VARCHAR;
 			}
 			if (StringValueScanner::CanDirectlyCast(type, icu_loaded)) {
-				parse_types[i] = ParseTypeInfo(type, true);
+				auto &projection_ids = csv_file_scan->projection_ids;
+				const auto column_idx = i < projection_ids.size() ? projection_ids[i].first : i;
+				// A type in the cast map is the type the scan of this file is asked for
+				const bool sniffed = !TypeIsSetByUser(state_machine.options, csv_file_scan->GetNames(), column_idx) &&
+				                     csv_file_scan->cast_map.find(column_idx) == csv_file_scan->cast_map.end();
+				parse_types[i] = ParseTypeInfo(type, true, sniffed);
 				logical_types.emplace_back(type);
 			} else {
 				parse_types[i] = ParseTypeInfo(varchar_type, type.id() == LogicalTypeId::VARCHAR || type.IsNested());
@@ -292,16 +310,27 @@ void FullLinePosition::SanitizeError(string &value) {
 	value = {char_array.begin(), char_array.end() - 1};
 }
 
-template <class T>
-static bool ParseInteger(const char *value_ptr, idx_t size, T &target) {
-	return CSVValueParser::TryInteger(value_ptr, size, target) ||
-	       TrySimpleIntegerCast<T, NumericLimits<T>::IsSigned()>(value_ptr, size, target, false);
+//! Whether a number has a leading zero, which CSVValueParser reads and a strict cast does not accept
+static bool HasLeadingZero(const char *value_ptr, idx_t size) {
+	return size > 1 && value_ptr[0] == '0' && StringUtil::CharacterIsDigit(value_ptr[1]);
 }
 
 template <class T>
-static bool ParseFloat(const char *value_ptr, idx_t size, char decimal_separator, T &target) {
+static bool ParseInteger(const char *value_ptr, idx_t size, bool strict, T &target) {
+	if (strict && HasLeadingZero(value_ptr, size)) {
+		return false;
+	}
+	return CSVValueParser::TryInteger(value_ptr, size, target) ||
+	       TrySimpleIntegerCast<T, NumericLimits<T>::IsSigned()>(value_ptr, size, target, strict);
+}
+
+template <class T>
+static bool ParseFloat(const char *value_ptr, idx_t size, bool strict, char decimal_separator, T &target) {
+	if (strict && HasLeadingZero(value_ptr, size)) {
+		return false;
+	}
 	return CSVValueParser::TryFloat(value_ptr, size, decimal_separator, target) ||
-	       TryDoubleCast<T>(value_ptr, size, target, false, decimal_separator);
+	       TryDoubleCast<T>(value_ptr, size, target, strict, decimal_separator);
 }
 
 //! Parses a decimal of the tier into the target slot of the vector, with the separator of the CSV
@@ -322,16 +351,16 @@ static bool ParseDecimal(const char *value_ptr, idx_t size, const ParseTypeInfo 
 	return true;
 }
 
-void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool allocate, bool escape_and_character) {
+bool StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool allocate, bool escape_and_character) {
 	if (cur_col_id >= number_of_columns) {
 		HandleTooManyColumnsError(value_ptr, size);
-		return;
+		return true;
 	}
 	const bool policy_quoted = quoted || was_quoted;
 
 	if (CanSkipValue(*this)) {
 		cur_col_id++;
-		return;
+		return true;
 	}
 
 	if (((policy_quoted && state_machine.options.allow_quoted_nulls) || !policy_quoted)) {
@@ -353,6 +382,7 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 			}
 			if (is_null) {
 				bool empty = false;
+				bool converted = true;
 				if (chunk_col_id < state_machine.options.force_not_null.size()) {
 					empty = state_machine.options.force_not_null[chunk_col_id];
 				}
@@ -360,22 +390,25 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 					if (parse_types[chunk_col_id].type_id != LogicalTypeId::VARCHAR) {
 						// If it is not a varchar, empty values are not accepted, we must error.
 						current_errors.Insert(CAST_ERROR, cur_col_id, chunk_col_id, last_position);
+						converted = false;
 					} else {
 						static_cast<string_t *>(vector_ptr[chunk_col_id])[number_of_rows] = string_t();
 					}
 				} else {
 					if (chunk_col_id == number_of_columns) {
 						// We check for a weird case, where we ignore an extra value, if it is a null value
-						return;
+						return true;
 					}
 					validity_mask[chunk_col_id]->SetInvalid(static_cast<idx_t>(number_of_rows));
 				}
 				cur_col_id++;
 				chunk_col_id++;
-				return;
+				return converted;
 			}
 		}
 	}
+	const auto file_value_ptr = value_ptr;
+	const auto file_value_size = size;
 	bool success = true;
 	string strip_thousands;
 	// Whether current type is logically numeric (BIGNUM is physically stored as VARCHAR instead of numerical value).
@@ -387,48 +420,61 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 		value_ptr = strip_thousands.c_str();
 		size = strip_thousands.size();
 	}
+	const bool strict = parse_types[chunk_col_id].strict;
 	switch (parse_types[chunk_col_id].type_id) {
 	case LogicalTypeId::BOOLEAN:
 		success =
-		    TryCastStringBool(value_ptr, size, static_cast<bool *>(vector_ptr[chunk_col_id])[number_of_rows], false);
+		    TryCastStringBool(value_ptr, size, static_cast<bool *>(vector_ptr[chunk_col_id])[number_of_rows], strict);
 		break;
 	case LogicalTypeId::TINYINT:
-		success = ParseInteger(value_ptr, size, static_cast<int8_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
+		// The first sniffed chunk accepts TINYINT values as CAST does
+		success = ParseInteger(value_ptr, size, false, static_cast<int8_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
 		break;
 	case LogicalTypeId::SMALLINT:
-		success = ParseInteger(value_ptr, size, static_cast<int16_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
+		success =
+		    ParseInteger(value_ptr, size, strict, static_cast<int16_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
 		break;
 	case LogicalTypeId::INTEGER:
-		success = ParseInteger(value_ptr, size, static_cast<int32_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
+		success =
+		    ParseInteger(value_ptr, size, strict, static_cast<int32_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
 		break;
 	case LogicalTypeId::BIGINT:
-		success = ParseInteger(value_ptr, size, static_cast<int64_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
+		success =
+		    ParseInteger(value_ptr, size, strict, static_cast<int64_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
 		break;
 	case LogicalTypeId::HUGEINT: {
 		auto &result_value = static_cast<hugeint_t *>(vector_ptr[chunk_col_id])[number_of_rows];
 		success = TryCast::Operation<string_t, hugeint_t>(string_t(value_ptr, NumericCast<uint32_t>(size)),
-		                                                  result_value, false);
+		                                                  result_value, strict);
 		break;
 	}
 	case LogicalTypeId::UTINYINT:
-		success = ParseInteger(value_ptr, size, static_cast<uint8_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
+		success =
+		    ParseInteger(value_ptr, size, strict, static_cast<uint8_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
 		break;
 	case LogicalTypeId::USMALLINT:
-		success = ParseInteger(value_ptr, size, static_cast<uint16_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
+		success =
+		    ParseInteger(value_ptr, size, strict, static_cast<uint16_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
 		break;
 	case LogicalTypeId::UINTEGER:
-		success = ParseInteger(value_ptr, size, static_cast<uint32_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
+		success =
+		    ParseInteger(value_ptr, size, strict, static_cast<uint32_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
 		break;
 	case LogicalTypeId::UBIGINT:
-		success = ParseInteger(value_ptr, size, static_cast<uint64_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
+		success =
+		    ParseInteger(value_ptr, size, strict, static_cast<uint64_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
 		break;
 	case LogicalTypeId::UHUGEINT: {
 		auto &result_value = static_cast<uhugeint_t *>(vector_ptr[chunk_col_id])[number_of_rows];
 		success = TryCast::Operation<string_t, uhugeint_t>(string_t(value_ptr, NumericCast<uint32_t>(size)),
-		                                                   result_value, false);
+		                                                   result_value, strict);
 		break;
 	}
 	case LogicalTypeId::BIGNUM: {
+		if (strict && !CSVSniffer::IsBignumValue(value_ptr, size)) {
+			success = false;
+			break;
+		}
 		try {
 			while (size > 0 && StringUtil::CharacterIsSpace(*value_ptr)) {
 				value_ptr++;
@@ -446,11 +492,11 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 		break;
 	}
 	case LogicalTypeId::DOUBLE:
-		success = ParseFloat(value_ptr, size, decimal_separator,
+		success = ParseFloat(value_ptr, size, strict, decimal_separator,
 		                     static_cast<double *>(vector_ptr[chunk_col_id])[number_of_rows]);
 		break;
 	case LogicalTypeId::FLOAT:
-		success = ParseFloat(value_ptr, size, decimal_separator,
+		success = ParseFloat(value_ptr, size, strict, decimal_separator,
 		                     static_cast<float *>(vector_ptr[chunk_col_id])[number_of_rows]);
 		break;
 	case LogicalTypeId::DATE: {
@@ -460,14 +506,14 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 		} else if (!CSVValueParser::TryDate(value_ptr, size, target)) {
 			idx_t pos;
 			bool special;
-			success = Date::TryConvertDate(value_ptr, size, pos, target, special, false) == DateCastResult::SUCCESS;
+			success = Date::TryConvertDate(value_ptr, size, pos, target, special, strict) == DateCastResult::SUCCESS;
 		}
 		break;
 	}
 	case LogicalTypeId::TIME: {
 		idx_t pos;
 		success = Time::TryConvertTime(value_ptr, size, pos,
-		                               static_cast<dtime_t *>(vector_ptr[chunk_col_id])[number_of_rows], false);
+		                               static_cast<dtime_t *>(vector_ptr[chunk_col_id])[number_of_rows], strict);
 		break;
 	}
 	case LogicalTypeId::TIMESTAMP:
@@ -538,6 +584,9 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 		break;
 	}
 	}
+	if (!success && strict) {
+		return AddValueNonStrict(file_value_ptr, file_value_size, allocate, escape_and_character);
+	}
 	if (!success) {
 		current_errors.Insert(CAST_ERROR, cur_col_id, chunk_col_id, last_position);
 		if (!state_machine.options.IgnoreErrors()) {
@@ -554,6 +603,24 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 	}
 	cur_col_id++;
 	chunk_col_id++;
+	return success;
+}
+
+bool StringValueResult::AddValueNonStrict(const char *value_ptr, idx_t size, bool allocate, bool escape_and_character) {
+	auto &parse_type = parse_types[chunk_col_id];
+	const auto column_idx = cur_col_id;
+	parse_type.strict = false;
+	if (!AddValueToVector(value_ptr, size, allocate, escape_and_character)) {
+		parse_type.strict = true;
+		return false;
+	}
+	// The strict casts stay off for the rest of this column in this scanner
+	const string_t value(value_ptr, UnsafeNumericCast<uint32_t>(size));
+	if (!try_row && !CSVSniffer::IsAcceptedByTypeDetection(csv_file_scan->context, value, parse_type.type_id,
+	                                                       state_machine.options)) {
+		csv_file_scan->WarnSniffedTypeMismatch(column_idx, parse_type.type_id, value.GetString());
+	}
+	return true;
 }
 
 DataChunk &StringValueResult::ToChunk() {

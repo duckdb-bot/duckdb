@@ -1,0 +1,139 @@
+# name: test/sql/sql_export/first_last_aggregate_windows.test
+# description: SQL export keeps the aggregates first and last in windows with a FILTER or DISTINCT
+# group: [sql_export]
+
+statement ok
+CREATE TABLE readings(id INTEGER, sensor INTEGER, x INTEGER);
+
+statement ok
+INSERT INTO readings VALUES (1, 1, NULL), (2, 1, 7), (3, 2, 2), (4, 2, NULL), (5, 2, 5), (6, 1, 3);
+
+# a macro calls the aggregate, first(x) OVER is first_value(x) OVER
+statement ok
+CREATE MACRO first_of(x) AS first(x);
+
+statement ok
+CREATE MACRO last_of(x) AS last(x);
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+query III
+SELECT id, first_of(x) FILTER (WHERE x < 7) OVER w, last_of(x) FILTER (WHERE x < 7) OVER w
+FROM readings
+WINDOW w AS (ORDER BY id)
+ORDER BY id;
+----
+1	NULL	NULL
+2	NULL	NULL
+3	2	2
+4	2	2
+5	2	5
+6	2	3
+
+# a NULL is a value of both aggregates
+query IIII
+SELECT id, sensor, first_of(x) FILTER (WHERE id <> 2) OVER w, last_of(x) FILTER (WHERE id <> 5) OVER w
+FROM readings
+WINDOW w AS (PARTITION BY sensor ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+ORDER BY id;
+----
+1	1	NULL	7
+2	1	NULL	3
+3	2	2	NULL
+4	2	2	NULL
+5	2	NULL	NULL
+6	1	3	3
+
+query III
+SELECT id, first_of(x ORDER BY x DESC) FILTER (WHERE x < 7) OVER w, last_of(x ORDER BY x DESC) FILTER (WHERE x < 7) OVER w
+FROM readings
+WINDOW w AS (ORDER BY id)
+ORDER BY id;
+----
+1	NULL	NULL
+2	NULL	NULL
+3	2	2
+4	2	2
+5	5	2
+6	5	2
+
+query III
+SELECT id, first_of(x) OVER w, last_of(x) OVER w
+FROM readings
+WINDOW w AS (ORDER BY id DESC)
+ORDER BY id;
+----
+1	3	NULL
+2	3	7
+3	3	2
+4	3	NULL
+5	3	5
+6	3	3
+
+# the qualified names, as the exported SQL writes them
+query III
+SELECT id, system.main.first(x) FILTER (WHERE x < 7) OVER w, system.main.last(x) FILTER (WHERE x < 7) OVER w
+FROM readings
+WINDOW w AS (ORDER BY id)
+ORDER BY id;
+----
+1	NULL	NULL
+2	NULL	NULL
+3	2	2
+4	2	2
+5	2	5
+6	2	3
+
+query III
+SELECT id, system.main.first(x IGNORE NULLS) OVER w, system.main.last(x IGNORE NULLS) OVER w
+FROM readings
+WINDOW w AS (ORDER BY id)
+ORDER BY id;
+----
+1	NULL	NULL
+2	7	7
+3	7	2
+4	7	2
+5	7	5
+6	7	3
+
+endloop
+
+# the optimizer removes the DISTINCT of first and last
+statement ok
+PRAGMA disable_optimizer;
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+query IIIII
+SELECT id, first_of(DISTINCT x) OVER w, last_of(DISTINCT x) OVER w, system.main.first(DISTINCT x) OVER w, system.main.last(DISTINCT x) OVER w
+FROM readings
+WHERE x IS NOT NULL
+WINDOW w AS (ORDER BY id)
+ORDER BY id;
+----
+2	7	7	7	7
+3	7	2	7	2
+5	7	5	7	5
+6	7	3	7	3
+
+endloop
+
+statement ok
+PRAGMA enable_optimizer;
+
+# without a qualification they are the window functions
+foreach name first last
+
+statement error
+SELECT {name}(x) FILTER (WHERE x < 7) OVER (ORDER BY id) FROM readings;
+----
+<REGEX>:Binder Error.*FILTER is not implemented for the window function.*
+
+endloop

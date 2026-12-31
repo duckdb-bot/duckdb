@@ -304,7 +304,11 @@ auto RenderCaughtError(DUCKDB_V2_ERROR &code, string &text, optional<string> &ra
 				// A DuckDB exception thrown in another loaded image can miss the typed catch above.
 				// Its JSON message still carries the exception type.
 				try {
-					RenderErrorData(ErrorData(ex), code, text, raw_message);
+					ErrorData error_data(ex);
+					if (error_data.RawMessage() != message) {
+						RenderErrorData(error_data, code, text, raw_message);
+					}
+					// Otherwise the message only starts like JSON, and ErrorData keeps it whole
 				} catch (const std::bad_alloc &) {
 					throw;
 				} catch (...) {

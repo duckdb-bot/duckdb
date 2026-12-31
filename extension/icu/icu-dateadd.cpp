@@ -51,8 +51,9 @@ timestamp_tz_t ICUCalendarAdd::Operation(timestamp_tz_t timestamp, interval_t in
 	}
 	auto calendar = calendar_p.GetCalendar();
 
-	int64_t millis = timestamp.micros / Interval::MICROS_PER_MSEC;
-	int64_t micros = timestamp.micros % Interval::MICROS_PER_MSEC;
+	int64_t millis;
+	int64_t micros;
+	Timestamp::SplitTime(timestamp.micros, Interval::MICROS_PER_MSEC, millis, micros);
 
 	calendar->SetTime(millis);
 

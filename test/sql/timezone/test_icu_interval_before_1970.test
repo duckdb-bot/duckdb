@@ -1,0 +1,138 @@
+# name: test/sql/timezone/test_icu_interval_before_1970.test
+# description: An interval added to a TIMESTAMPTZ before 1970 starts from the millisecond that the value lies in
+# group: [timezone]
+
+require icu
+
+statement ok
+SET TimeZone = 'America/New_York';
+
+# the clocks of New York went back in this night, and a day later the local time of day is the same
+query II
+SELECT TIMESTAMPTZ '1969-10-26 05:59:59.999999+00', TIMESTAMPTZ '1969-10-26 05:59:59.999999+00' + INTERVAL 1 DAY;
+----
+1969-10-26 01:59:59.999999-04	1969-10-27 01:59:59.999999-05
+
+# in this night the clocks went forward
+query II
+SELECT TIMESTAMPTZ '1969-04-27 06:59:59.999999+00', TIMESTAMPTZ '1969-04-27 06:59:59.999999+00' + INTERVAL 1 DAY;
+----
+1969-04-27 01:59:59.999999-05	1969-04-28 01:59:59.999999-04
+
+# a month later and a day earlier, the local time of day lies just before the hour that the clocks repeat
+query III
+SELECT TIMESTAMPTZ '1969-09-26 04:59:59.999999+00' + INTERVAL 1 MONTH,
+       TIMESTAMPTZ '1969-10-27 05:59:59.999999+00' - INTERVAL 1 DAY,
+       date_add(TIMESTAMPTZ '1969-10-27 05:59:59.999999+00', INTERVAL (-1) DAY);
+----
+1969-10-26 00:59:59.999999-04	1969-10-26 00:59:59.999999-04	1969-10-26 00:59:59.999999-04
+
+# with the interval first, and with nanoseconds
+query II
+SELECT INTERVAL 1 DAY + TIMESTAMPTZ '1969-10-26 05:59:59.999999+00',
+       TIMESTAMPTZ_NS '1969-10-26 05:59:59.9999995+00' + INTERVAL 1 DAY;
+----
+1969-10-27 01:59:59.999999-05	1969-10-27 01:59:59.9999995-05
+
+# a series of days through the night in which the clocks went back, as rows and as a list
+query I
+SELECT *
+FROM generate_series(TIMESTAMPTZ '1969-10-25 05:59:59.999999+00', TIMESTAMPTZ '1969-10-28 05:59:59.999999+00',
+                     INTERVAL 1 DAY);
+----
+1969-10-25 01:59:59.999999-04
+1969-10-26 01:59:59.999999-04
+1969-10-27 01:59:59.999999-05
+
+query I
+SELECT range(TIMESTAMPTZ '1969-10-25 05:59:59.999999+00', TIMESTAMPTZ '1969-10-28 06:00:00+00', INTERVAL 1 DAY);
+----
+['1969-10-25 01:59:59.999999-04', '1969-10-26 01:59:59.999999-04', '1969-10-27 01:59:59.999999-05']
+
+# a value of whole milliseconds, and the microsecond before the two clock changes of a later year
+query III
+SELECT TIMESTAMPTZ '1969-10-26 05:59:59.999+00' + INTERVAL 1 DAY,
+       TIMESTAMPTZ '2021-11-07 05:59:59.999999+00' + INTERVAL 1 DAY,
+       TIMESTAMPTZ '2021-03-14 06:59:59.999999+00' + INTERVAL 1 DAY;
+----
+1969-10-27 01:59:59.999-05	2021-11-08 01:59:59.999999-05	2021-03-15 01:59:59.999999-04
+
+# a day subtracted from the first instant after the clocks went back, from a microsecond after it, and in a later year
+query III
+SELECT TIMESTAMPTZ '1969-10-26 06:00:00+00' - INTERVAL 1 DAY,
+       TIMESTAMPTZ '1969-10-26 06:00:00.000001+00' - INTERVAL 1 DAY,
+       TIMESTAMPTZ '2021-11-07 06:00:00+00' - INTERVAL 1 DAY;
+----
+1969-10-25 01:00:00-04	1969-10-25 01:00:00.000001-04	2021-11-06 01:00:00-04
+
+# intervals with a rest below the millisecond, which carry a millisecond up and down a day after the clock change
+query II
+SELECT TIMESTAMPTZ '1969-10-26 05:59:59.999999+00' + INTERVAL '1 day 1 microsecond',
+       TIMESTAMPTZ '1969-10-26 05:59:59.9995+00' + INTERVAL '1 day -600 microseconds';
+----
+1969-10-27 02:00:00-05	1969-10-27 01:59:59.9989-05
+
+# the carried millisecond crosses the instant of the clock change, forwards and backwards
+query II
+SELECT TIMESTAMPTZ '1969-10-25 05:59:59.999999+00' + INTERVAL '1 day 1 microsecond',
+       TIMESTAMPTZ '1969-10-27 06:00:00.000001+00' - INTERVAL '1 day 2 microseconds';
+----
+1969-10-26 01:00:00-05	1969-10-26 01:59:59.999999-04
+
+statement ok
+SET TimeZone = 'UTC';
+
+# without clock changes, a month after or before the second to last day of a month is the last day of a shorter one
+query III
+SELECT TIMESTAMPTZ '1969-01-30 23:59:59.999999+00' + INTERVAL 1 MONTH,
+       TIMESTAMPTZ '1969-12-30 23:59:59.999999+00' - INTERVAL 1 MONTH,
+       TIMESTAMPTZ '2021-01-30 23:59:59.999999+00' + INTERVAL 1 MONTH;
+----
+1969-02-28 23:59:59.999999+00	1969-11-30 23:59:59.999999+00	2021-02-28 23:59:59.999999+00
+
+# clock changes of four zones before 1970, with offsets that are no whole hours among them
+statement ok
+CREATE TABLE changes AS
+SELECT zone, epoch_us(change) AS change_us
+FROM (VALUES
+	('America/New_York', TIMESTAMPTZ '1969-10-26 06:00:00+00'),
+	('America/New_York', TIMESTAMPTZ '1969-04-27 07:00:00+00'),
+	('Europe/Amsterdam', TIMESTAMPTZ '1939-11-19 02:00:00+00'),
+	('Europe/Amsterdam', TIMESTAMPTZ '1940-05-20 02:00:00+00'),
+	('Asia/Kolkata', TIMESTAMPTZ '1942-05-14 17:30:00+00'),
+	('Asia/Kolkata', TIMESTAMPTZ '1942-08-31 18:30:00+00'),
+	('America/St_Johns', TIMESTAMPTZ '1969-04-27 05:30:00+00'),
+	('America/St_Johns', TIMESTAMPTZ '1969-10-26 04:30:00+00')
+) t(zone, change);
+
+# values around each change and around the days and the month before and after it, with their rest below the millisecond
+statement ok
+CREATE TABLE instants AS
+SELECT zone, x, ((x % 1000) + 1000) % 1000 AS rest
+FROM (
+	SELECT zone, change_us + hours * 3600000000 + days * 86400000000 + micros AS x
+	FROM changes, range(-1, 2) h(hours), (VALUES (-31), (-30), (-28), (-7), (-1), (0), (1), (7), (28), (30), (31)) d(days),
+	     (VALUES (-1001), (-1000), (-999), (-501), (-1), (0), (1), (500), (999), (1001)) m(micros)
+);
+
+statement ok
+CREATE TABLE intervals AS
+SELECT * FROM (VALUES
+	(INTERVAL 1 DAY), (INTERVAL (-1) DAY), (INTERVAL 7 DAY), (INTERVAL 1 MONTH), (INTERVAL (-1) MONTH), (INTERVAL 1 YEAR),
+	(INTERVAL '1 month 1 day'), (INTERVAL '1 day 1 hour'), (INTERVAL '-1 day -1 hour')
+) t(i);
+
+foreach zone America/New_York Europe/Amsterdam Asia/Kolkata America/St_Johns
+
+statement ok
+SET TimeZone = '{zone}';
+
+# the interval is added to the milliseconds below the value, and the rest is added to the result
+query II
+SELECT count(*), count(*) FILTER (epoch_us(make_timestamptz(x) + i) <> epoch_us(make_timestamptz(x - rest) + i) + rest)
+FROM instants, intervals
+WHERE zone = '{zone}'
+----
+5940	0
+
+endloop

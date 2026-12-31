@@ -1,0 +1,180 @@
+# name: test/sql/logging/logging_buffer_size_keeps_entries.test
+# description: Setting the buffer size of the log storage keeps the entries that were logged before
+# group: [logging]
+
+require skip_reload
+
+statement ok
+CALL enable_logging('', storage = 'memory');
+
+statement ok
+SELECT write_log('kept');
+
+# the size it already has, another size, and the named parameter
+statement ok
+CALL enable_logging('', storage_config = {'buffer_size': 2048});
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message = 'kept';
+----
+1
+
+statement ok
+CALL enable_logging('', storage_config = {'buffer_size': 10});
+
+statement ok
+CALL enable_logging('', storage_buffer_size = 5);
+
+query II
+SELECT count(*), (SELECT count(*) FROM duckdb_log_contexts() WHERE context_id IN (SELECT context_id FROM duckdb_logs))
+FROM duckdb_logs
+WHERE message = 'kept';
+----
+1	1
+
+# a refused call changes nothing
+statement ok
+SELECT write_log('kept again');
+
+statement error
+CALL enable_logging('', storage_config = {'bogus': false, 'buffer_size': 10});
+----
+<REGEX>:Invalid Input Error.*Unrecognized log sink config option.*bogus.*
+
+statement error
+CALL enable_logging('', storage_config = {'buffer_size': 2048, 'no_such_option': 1});
+----
+<REGEX>:Invalid Input Error.*Unrecognized log sink config option.*no_such_option.*
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message IN ('kept', 'kept again');
+----
+2
+
+# entries that are still in the buffer go to the storage before the buffer is replaced
+statement ok
+CALL enable_logging('', storage_config = {'buffer_size': 100, 'only_flush_on_full_buffer': true});
+
+statement ok
+SELECT write_log('buffered ' || i) FROM range(5) t(i);
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'buffered%';
+----
+0
+
+statement ok
+CALL enable_logging('', storage_config = {'buffer_size': 50});
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'buffered%';
+----
+5
+
+# a context that was written before is not written again, so an entry of the database's logger stays one row
+statement ok
+CALL enable_logging('', storage_config = {'only_flush_on_full_buffer': false});
+
+statement ok
+SELECT write_log('database before', scope := 'database');
+
+statement ok
+CALL enable_logging('', storage_buffer_size = 2048);
+
+statement ok
+SELECT write_log('database after', scope := 'database');
+
+query II
+SELECT message, count(*) FROM duckdb_logs WHERE message LIKE 'database %' GROUP BY message ORDER BY message;
+----
+database after	1
+database before	1
+
+query I
+SELECT count(*) FROM (SELECT context_id FROM duckdb_log_contexts() GROUP BY context_id HAVING count(*) > 1);
+----
+0
+
+# a context whose first write fails is written with the next entry, also after a resize
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL enable_logging('', storage_buffer_size = 137438953472);
+
+statement error
+SELECT write_log('fails before its context is written', scope := 'database');
+----
+<REGEX>:.*Vector capacity is too large.*
+
+statement ok
+CALL enable_logging('', storage_buffer_size = 2048);
+
+statement ok
+SELECT write_log('after the failed write', scope := 'database');
+
+query III
+SELECT
+	(SELECT count(*) FROM duckdb_logs() WHERE message = 'after the failed write'),
+	(SELECT count(*) FROM duckdb_logs WHERE message = 'after the failed write'),
+	(SELECT count(*) FROM duckdb_log_contexts());
+----
+1	1	1
+
+# truncating still empties the log
+statement ok
+CALL enable_logging('', storage_config = {'only_flush_on_full_buffer': false});
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT (SELECT count(*) FROM duckdb_logs), (SELECT count(*) FROM duckdb_log_contexts());
+----
+0	0
+
+statement ok
+CALL disable_logging();
+
+# file storage keeps its buffered entries too
+statement ok
+CALL enable_logging(
+	'',
+	storage = 'file',
+	storage_config = {
+		'path': '{TEST_DIR}/logging_buffer_size_keeps_entries',
+		'buffer_size': 100,
+		'only_flush_on_full_buffer': true});
+
+statement ok
+SELECT write_log('to the file ' || i) FROM range(5) t(i);
+
+statement ok
+CALL enable_logging('', storage_config = {'buffer_size': 50});
+
+statement ok
+CALL enable_logging('', storage_config = {'only_flush_on_full_buffer': false});
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'to the file%';
+----
+5
+
+# and writes a context once
+statement ok
+SELECT write_log('file before', scope := 'database');
+
+statement ok
+CALL enable_logging('', storage_config = {'buffer_size': 2048});
+
+statement ok
+SELECT write_log('file after', scope := 'database');
+
+query II
+SELECT message, count(*) FROM duckdb_logs WHERE message LIKE 'file %' GROUP BY message ORDER BY message;
+----
+file after	1
+file before	1
+
+statement ok
+CALL disable_logging();

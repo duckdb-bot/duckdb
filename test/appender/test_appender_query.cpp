@@ -81,6 +81,25 @@ TEST_CASE("Test custom column + table names in the query appender", "[appender]"
 	REQUIRE(CHECK_COLUMN(result, 1, {"world", "again"}));
 }
 
+TEST_CASE("Query appender calls the function of a schema and the call on a column", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE result(f INTEGER, c INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s.coalesce(a, b) AS a + b + 100"));
+
+	duckdb::vector<LogicalType> types {LogicalType::INTEGER};
+	duckdb::vector<Identifier> names {"value"};
+	QueryAppender appender(con, "INSERT INTO result SELECT s.coalesce(1, 2), value.ifnull(7) FROM appended_data", types,
+	                       names);
+	appender.AppendRow(3);
+	appender.AppendRow(nullptr);
+	appender.Flush();
+	auto result = con.Query("SELECT f, c FROM result ORDER BY c");
+	REQUIRE(CHECK_COLUMN(result, 0, {103, 103}));
+	REQUIRE(CHECK_COLUMN(result, 1, {3, 7}));
+}
+
 TEST_CASE("Test various error conditions of the query appender", "[appender]") {
 	duckdb::unique_ptr<QueryResult> result;
 	DuckDB db(nullptr);

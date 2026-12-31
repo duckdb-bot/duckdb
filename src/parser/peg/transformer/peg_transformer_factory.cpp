@@ -37,6 +37,7 @@ static unique_ptr<SQLStatement> ExtractAndTransformStatement(PEGTransformer &tra
 		// Unpacking discards the wrapper, so the parts keep their map; the wrapper carries it for introspection.
 		stmt->named_param_map = transformer.named_parameter_map;
 	}
+	stmt->dot_calls = std::move(transformer.dot_calls);
 	transformer.Clear();
 
 	// Calculate location and length cleanly

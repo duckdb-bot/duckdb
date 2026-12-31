@@ -661,6 +661,8 @@ public:
 	deque<identifier_map_t<unique_ptr<WindowExpression>>> window_clauses;
 
 	vector<unique_ptr<CreatePivotEntry>> pivot_entries;
+	//! The dot calls read so far without asking the catalog
+	vector<DotCall> dot_calls;
 	vector<reference<CommonTableExpressionMap>> stored_cte_map;
 
 	bool in_window_definition = false;

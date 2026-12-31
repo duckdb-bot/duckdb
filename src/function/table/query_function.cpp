@@ -6,6 +6,7 @@
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/planner/statement_preprocessor.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/function/table_function_input.hpp"
 
@@ -19,7 +20,7 @@ static unique_ptr<SubqueryRef> ParseSubquery(const string &query, TableFunctionB
 		throw ParserException(err_msg);
 	}
 
-	auto &stmt = parser.statements[0];
+	auto stmt = StatementPreprocessor(context).CheckDotCalls(std::move(parser.statements[0]));
 	// a parameter that only appears inside the string is invisible to the prepared statement and never gets a value
 	if (input.binder && input.binder->GetBindingMode() == BindingMode::PREPARE) {
 		for (auto &entry : stmt->named_param_map) {

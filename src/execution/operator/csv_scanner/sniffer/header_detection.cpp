@@ -221,6 +221,20 @@ bool EmptyHeader(const string &col_name, bool is_null, bool normalize) {
 	return true;
 }
 
+//! Whether the first row of a later file repeats the header of the first file, which its values alone may not show
+static bool IsHeaderOfFirstFile(const vector<HeaderValue> &row, const CSVReaderOptions &options) {
+	// Without names from the user, the columns of such a file do not match the scan and the read fails
+	if (options.name_list.empty() || row.size() != options.header_names.size()) {
+		return false;
+	}
+	for (idx_t col = 0; col < row.size(); col++) {
+		if (row[col].value != options.header_names[col]) {
+			return false;
+		}
+	}
+	return true;
+}
+
 vector<Identifier> CSVSniffer::DetectHeaderInternal(
     ClientContext &context, vector<HeaderValue> &best_header_row, CSVStateMachine &state_machine,
     const SetColumns &set_columns, unordered_map<idx_t, vector<LogicalType>> &best_sql_types_candidates_per_column_idx,
@@ -282,7 +296,7 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 			}
 		}
 		// Our header is only false if types are not all varchar, and rows are consistent
-		if (all_varchar || first_row_nulls) {
+		if (all_varchar || first_row_nulls || IsHeaderOfFirstFile(best_header_row, options)) {
 			has_header = true;
 		} else {
 			has_header = !first_row_consistent;
@@ -310,6 +324,7 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 			// generate name if field is empty
 			if (EmptyHeader(col_name, best_header_row[col].is_null, options.normalize_names)) {
 				col_name = GenerateColumnName(dialect_options.num_cols, col);
+				best_header_row[col].is_null = true;
 			}
 
 			// normalize names or at least trim whitespace
@@ -349,8 +364,15 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 }
 void CSVSniffer::DetectHeader() {
 	auto &sniffer_state_machine = best_candidate->GetStateMachine();
+	vector<Identifier> header_names;
+	for (auto &value : best_header_row) {
+		header_names.emplace_back(value.value);
+	}
 	names = DetectHeaderInternal(buffer_manager->context, best_header_row, sniffer_state_machine, set_columns,
 	                             best_sql_types_candidates_per_column_idx, options, file_options, *error_handler);
+	if (sniffer_state_machine.dialect_options.header.GetValue()) {
+		options.header_names = std::move(header_names);
+	}
 	if (EmptyOrOnlyHeader()) {
 		// This file only contains a header, lets default to the lowest type of all.
 		detected_types.clear();

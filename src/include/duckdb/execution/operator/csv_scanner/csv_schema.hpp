@@ -67,6 +67,16 @@ struct CSVSchema {
 	//! Replace any SQLNull types with Varchar
 	void ReplaceNullWithVarchar();
 
+	void SetLineCountDiffers(bool line_count_differs_p) {
+		line_count_differs = line_count_differs_p;
+	}
+
+	//! Whether another number of lines was sniffed than the skipped ones and the header. The first such file gives
+	//! a scan without data rows its columns
+	bool LineCountDiffers() const {
+		return line_count_differs;
+	}
+
 private:
 	//! If a type can be cast to another
 	static bool CanWeCastIt(LogicalTypeId source, LogicalTypeId destination);
@@ -75,5 +85,6 @@ private:
 	string file_path;
 	idx_t rows_read = 0;
 	bool empty = false;
+	bool line_count_differs = false;
 };
 } // namespace duckdb

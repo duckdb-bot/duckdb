@@ -109,6 +109,9 @@ public:
 
 	bool EmptyOrOnlyHeader() const;
 
+	//! The number of data rows in the first chunk, without the skipped lines, the header, comments and ignored rows
+	idx_t DataRowsSniffed() const;
+
 private:
 	//! If all our candidates failed due to lines being bigger than the max line size.
 	bool all_fail_max_line_size = true;
@@ -135,6 +138,10 @@ private:
 	idx_t lines_sniffed;
 	//! Sets the result options
 	void SetResultOptions() const;
+	//! Whether no line of the file can be a record of the scan. A detected header can be one, unless it is certain
+	bool HasNoRecords(const CSVSchema &file_schema) const;
+	//! Whether the header is no record, as the user set it or every name in it is a column of the scan
+	bool HeaderIsCertain(const CSVSchema &file_schema) const;
 
 	//! ------------------------------------------------------//
 	//! ----------------- Dialect Detection ----------------- //
@@ -217,6 +224,8 @@ private:
 	vector<Identifier> names;
 	//! If the file only has a header
 	bool single_row_file = false;
+	//! The number of rows in the first chunk that the best candidate read, the header is one of them
+	idx_t best_candidate_rows = 0;
 
 	//! ------------------------------------------------------//
 	//! ------------------ Type Replacement ----------------- //

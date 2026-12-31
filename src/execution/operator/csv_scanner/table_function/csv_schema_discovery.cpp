@@ -29,11 +29,11 @@ CSVSchema CSVSchemaDiscovery::SchemaDiscovery(ClientContext &context, shared_ptr
 	{
 		CSVSniffer sniffer(options, file_options, buffer_manager, CSVStateMachineCache::Get(context));
 		auto sniffer_result = sniffer.SniffCSV();
-		idx_t rows_read = sniffer.LinesSniffed() -
-		                  (options.dialect_options.skip_rows.GetValue() + options.dialect_options.header.GetValue());
+		idx_t rows_read = sniffer.DataRowsSniffed();
 
 		schemas.emplace_back(sniffer_result.names, sniffer_result.return_types, file_paths[0].path, rows_read,
 		                     buffer_manager->GetBuffer(0)->actual_size == 0);
+		schemas.back().SetLineCountDiffers(sniffer.LinesSniffed() != options.GetSkipRows() + options.GetHeader());
 		total_number_of_rows += sniffer.LinesSniffed();
 		current_file++;
 		if (sniffer.EmptyOrOnlyHeader()) {
@@ -50,8 +50,7 @@ CSVSchema CSVSchemaDiscovery::SchemaDiscovery(ClientContext &context, shared_ptr
 		// reader
 		CSVSniffer sniffer(option_copy, file_options, file_buffer_manager, CSVStateMachineCache::Get(context));
 		auto sniffer_result = sniffer.SniffCSV();
-		idx_t rows_read = sniffer.LinesSniffed() - (option_copy.dialect_options.skip_rows.GetValue() +
-		                                            option_copy.dialect_options.header.GetValue());
+		idx_t rows_read = sniffer.DataRowsSniffed();
 		if (file_buffer_manager->GetBuffer(0)->actual_size == 0) {
 			schemas.emplace_back(true);
 		} else {

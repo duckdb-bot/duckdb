@@ -1,0 +1,112 @@
+# name: test/sql/types/variant/variant_struct_cast_key_spelling.test
+# description: A VARIANT object cast to STRUCT takes the key with the spelling of the member, whatever other rows hold
+# group: [variant]
+
+require json
+
+statement ok
+CREATE TABLE docs (id INTEGER, j JSON);
+
+statement ok
+INSERT INTO docs VALUES (1, '{"a": 1, "A": 2}'), (2, '{"a": 1, "A": 2, "b": 3}');
+
+statement ok
+CREATE TEMPORARY TABLE t AS SELECT id, j::VARIANT AS v FROM docs;
+
+# every row has the member
+query IIIT
+SELECT id, v.a::INTEGER, v."A"::INTEGER, CAST(v AS STRUCT(a INTEGER)) FROM t ORDER BY id;
+----
+1	1	2	{'a': 1}
+2	1	2	{'a': 1}
+
+# row 1 has no key b, which sends the rows through the cast of the value
+query IT
+SELECT id, CAST(v AS STRUCT(a INTEGER, b INTEGER)) FROM t ORDER BY id;
+----
+1	{'a': 1, 'b': NULL}
+2	{'a': 1, 'b': 3}
+
+query IT
+SELECT id, CAST(v AS STRUCT("A" INTEGER, b INTEGER)) FROM t ORDER BY id;
+----
+1	{'A': 2, 'b': NULL}
+2	{'A': 2, 'b': 3}
+
+# a member that no row has
+query IT
+SELECT id, CAST(v AS STRUCT(a INTEGER, c INTEGER)) FROM t ORDER BY id;
+----
+1	{'a': 1, 'c': NULL}
+2	{'a': 1, 'c': NULL}
+
+# a key that is spelled in another way than the member is still found
+query IT
+SELECT id, CAST(v AS STRUCT("B" INTEGER, a INTEGER)) FROM t ORDER BY id;
+----
+1	{'B': NULL, 'a': 1}
+2	{'B': 3, 'a': 1}
+
+# an object inside an object
+query T
+SELECT CAST('{"o": {"a": 1, "A": 2}, "x": 1}'::JSON::VARIANT AS STRUCT(o STRUCT(a INTEGER), y INTEGER));
+----
+{'o': {'a': 1}, 'y': NULL}
+
+# objects in a list
+query T
+SELECT CAST('[{"a": 1, "A": 2}, {"a": 3, "A": 4, "b": 5}]'::JSON::VARIANT AS STRUCT(a INTEGER, b INTEGER)[]);
+----
+[{'a': 1, 'b': NULL}, {'a': 3, 'b': 5}]
+
+# three spellings of one key
+query TTT
+SELECT CAST(o AS STRUCT("Ab" INTEGER, z INTEGER)), CAST(o AS STRUCT(ab INTEGER, z INTEGER)),
+       CAST(o AS STRUCT("AB" INTEGER, z INTEGER))
+FROM (SELECT '{"ab": 1, "Ab": 2, "AB": 3}'::JSON::VARIANT AS o);
+----
+{'Ab': 2, 'z': NULL}	{'ab': 1, 'z': NULL}	{'AB': 3, 'z': NULL}
+
+# a member that no key is spelled like takes the first key with its name
+query T
+SELECT CAST('{"ab": 1, "Ab": 2, "AB": 3}'::JSON::VARIANT AS STRUCT("aB" INTEGER, z INTEGER));
+----
+{'aB': 3, 'z': NULL}
+
+# a key with the spelling of the member that cannot be cast fails, also beside a key that can
+query T
+SELECT TRY_CAST('{"a": "bad", "A": 2}'::JSON::VARIANT AS STRUCT(a INTEGER, b INTEGER));
+----
+NULL
+
+# the key with the spelling of the member comes after another key, and the members have different types
+query T
+SELECT CAST('{"A": "999", "B": [2, 3], "a": 11}'::JSON::VARIANT AS STRUCT(a INTEGER, "B" BIGINT[], z INTEGER));
+----
+{'a': 11, 'B': [2, 3], 'z': NULL}
+
+# a NULL under the spelling of the member stays NULL
+query T
+SELECT CAST('{"a": null, "A": 2}'::JSON::VARIANT AS STRUCT(a INTEGER, b INTEGER));
+----
+{'a': NULL, 'b': NULL}
+
+# beside a value that is no object
+query T
+SELECT TRY_CAST(v AS STRUCT(a INTEGER)) FROM (SELECT v FROM t UNION ALL SELECT 5::VARIANT) ORDER BY ALL;
+----
+{'a': 1}
+{'a': 1}
+NULL
+
+# many rows, one of which has no key b
+statement ok
+CREATE TEMPORARY TABLE many AS
+SELECT i AS id,
+       (CASE WHEN i = 2500 THEN '{"a": 1, "A": 2}' ELSE '{"a": 1, "A": 2, "b": 3}' END)::JSON::VARIANT AS v
+FROM range(5000) t(i);
+
+query III
+SELECT count(*), sum(s.a), sum(s.b) FROM (SELECT CAST(v AS STRUCT(a INTEGER, b INTEGER)) AS s FROM many);
+----
+5000	5000	14997

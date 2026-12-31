@@ -41,7 +41,7 @@ struct StructCastFieldMapping {
 	MatchKind kind = MatchKind::VALID;
 	//! The duplicate target field name, set for DUPLICATE_TARGET_NAME
 	Identifier duplicate_name;
-	//! Matched (source, target) field pairs, in source field order
+	//! Matched (source, target) field pairs
 	vector<idx_t> source_indexes;
 	vector<idx_t> target_indexes;
 	//! Target fields without a matching source field - the cast sets these to NULL

@@ -1,0 +1,137 @@
+# name: test/sql/copy/csv/test_bignum_exponents.test
+# description: The CSV reader reads numbers with an exponent as BIGNUM
+# group: [csv]
+
+# the reader does the casts
+statement ok
+SET debug_disable_optimizer = false
+
+statement ok
+COPY (
+	FROM (VALUES (1, '1e2'), (2, '-12E+0'), (3, '15e-1'), (4, '1_0'), (5, '7')) t(i, n)
+) TO '{TEST_DIR}/numbers.csv' (HEADER false)
+
+statement ok
+CREATE TABLE numbers(i INTEGER, n BIGNUM)
+
+foreach type TINYINT BIGINT HUGEINT BIGNUM FLOAT DOUBLE DECIMAL(9,1) DECIMAL(50,1)
+
+query II rowsort
+SELECT i, n::BIGNUM
+FROM read_csv('{TEST_DIR}/numbers.csv', header = false, columns = {'i': 'INTEGER', 'n': '{type}'})
+----
+1	100
+2	-12
+3	2
+4	10
+5	7
+
+statement ok
+INSERT INTO numbers
+FROM read_csv('{TEST_DIR}/numbers.csv', header = false, columns = {'i': 'INTEGER', 'n': '{type}'})
+
+endloop
+
+query III
+SELECT i, n, count(*) FROM numbers GROUP BY ALL ORDER BY ALL
+----
+1	100	8
+2	-12	8
+3	2	8
+4	10	8
+5	7	8
+
+# the sample does not show the large numbers at the end
+statement ok
+COPY (
+	SELECT CASE i WHEN 3000 THEN '1.5e30' WHEN 3001 THEN '12345678901234567890' ELSE i::VARCHAR END AS n
+	FROM range(3002) t(i)
+) TO '{TEST_DIR}/late_numbers.csv'
+
+statement ok
+CREATE TABLE late_numbers(n BIGNUM)
+
+statement ok
+INSERT INTO late_numbers FROM read_csv('{TEST_DIR}/late_numbers.csv', sample_size = 2048)
+
+query II
+SELECT count(*), list(n ORDER BY n DESC)[:3] FROM late_numbers
+----
+3002	[1500000000000000000000000000000, 12345678901234567890, 2999]
+
+# another file makes the column a BIGNUM
+statement ok
+COPY (SELECT 1234567890123456789012345678901234567890123::BIGNUM AS n) TO '{TEST_DIR}/large_number.csv'
+
+query III
+SELECT typeof(n), count(*), list(n ORDER BY n DESC)[2:4]
+FROM read_csv(['{TEST_DIR}/late_numbers.csv', '{TEST_DIR}/large_number.csv'], union_by_name = true, sample_size = 2048)
+GROUP BY ALL
+----
+BIGNUM	3003	[1500000000000000000000000000000, 12345678901234567890, 2999]
+
+# a DOUBLE column does not round the number
+statement ok
+COPY (FROM (VALUES ('1e23'), ('-1.5e308')) t(n)) TO '{TEST_DIR}/doubles.csv' (HEADER false)
+
+statement ok
+CREATE TABLE doubles(n BIGNUM)
+
+statement ok
+INSERT INTO doubles FROM read_csv('{TEST_DIR}/doubles.csv', header = false)
+
+query I
+SELECT CASE WHEN n > 0 THEN n::VARCHAR ELSE length(n::VARCHAR) || ' ' || rtrim(n::VARCHAR, '0') END FROM doubles ORDER BY n
+----
+310 -15
+100000000000000000000000
+
+# the decimal separator
+statement ok
+COPY (FROM (VALUES ('1,5e2'), ('7,0')) t(n)) TO '{TEST_DIR}/comma.csv' (HEADER false, DELIMITER ';', QUOTE '')
+
+foreach type DOUBLE DECIMAL(9,1) BIGNUM
+
+query I rowsort
+SELECT n::BIGNUM
+FROM read_csv('{TEST_DIR}/comma.csv', header = false, delim = ';', decimal_separator = ',', columns = {'n': '{type}'})
+----
+150
+7
+
+endloop
+
+# text that is no number, and a number that is larger than every DOUBLE
+statement ok
+COPY (SELECT '1e2\x0A1e\x0A1e2x\x0A1e309\x0A\xFF\x0A7\x0A'::BLOB) TO '{TEST_DIR}/invalid_numbers.csv' (FORMAT BLOB)
+
+query I rowsort
+SELECT n::BIGNUM
+FROM read_csv('{TEST_DIR}/invalid_numbers.csv', header = false, ignore_errors = true, columns = {'n': 'BIGINT'})
+----
+100
+7
+
+statement ok
+COPY (FROM (VALUES ('1e2'), ('1e309')) t(n)) TO '{TEST_DIR}/too_large.csv' (HEADER false)
+
+statement error
+FROM read_csv('{TEST_DIR}/too_large.csv', header = false, columns = {'n': 'BIGNUM'})
+----
+Could not convert string "1e309" to 'BIGNUM'
+
+# the limit counts the digits of the rounded number, and numbers without an exponent have none
+statement ok
+COPY (
+	FROM (VALUES ('9.' || repeat('9', 308) || 'e308'), ('9.' || repeat('9', 309) || 'e308'), (repeat('9', 400))) t(n)
+) TO '{TEST_DIR}/long_numbers.csv' (HEADER false)
+
+statement ok
+CREATE TABLE long_numbers AS
+FROM read_csv('{TEST_DIR}/long_numbers.csv', header = false, ignore_errors = true, columns = {'n': 'BIGNUM'})
+
+query II
+SELECT length(n::VARCHAR), n::VARCHAR = repeat('9', length(n::VARCHAR)) FROM long_numbers ORDER BY ALL
+----
+309	true
+400	true

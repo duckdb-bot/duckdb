@@ -1,0 +1,100 @@
+# name: test/sql/catalog/view/recursive_view_repeated_names.test
+# description: CREATE RECURSIVE VIEW returns each column when its column list repeats a name
+# group: [view]
+
+statement ok
+CREATE RECURSIVE VIEW repeated_names (a, a) AS SELECT 1, 2;
+
+query II
+SELECT * FROM repeated_names;
+----
+1	2
+
+# as a view that is not recursive does
+statement ok
+CREATE VIEW ordinary_view (a, a) AS SELECT 1, 2;
+
+query II
+SELECT * FROM ordinary_view;
+----
+1	2
+
+# names that differ only in case are one name
+statement ok
+CREATE RECURSIVE VIEW other_case (a, b, "A") AS SELECT 1, 2, 3;
+
+query III
+SELECT * FROM other_case;
+----
+1	2	3
+
+# the second column gets a name of its own, which a later name in the list can have as well
+statement ok
+CREATE RECURSIVE VIEW generated_name (a, a, a_1) AS SELECT 1, 2, 3;
+
+query III
+SELECT * FROM generated_name;
+----
+1	2	3
+
+# 1.4.3 gives the third column another name and cannot read the view
+statement ok
+DROP VIEW generated_name;
+
+# a list with fewer names than the query has columns keeps the first columns
+statement ok
+CREATE RECURSIVE VIEW fewer_names (a, a) AS SELECT 1, 2, 3;
+
+query II
+SELECT * FROM fewer_names;
+----
+1	2
+
+# a list with more names than the query has columns is refused
+statement error
+CREATE RECURSIVE VIEW more_names (a, a, a) AS SELECT 1, 2;
+----
+<REGEX>:Binder Error.*Positional reference 3 out of range.*
+
+# the columns of a table
+statement ok
+CREATE TABLE numbers (i INTEGER, j VARCHAR);
+
+statement ok
+INSERT INTO numbers VALUES (1, 'one'), (2, 'two');
+
+statement ok
+CREATE RECURSIVE VIEW from_table (x, x) AS SELECT i, j FROM numbers;
+
+query IT
+SELECT * FROM from_table ORDER BY 1;
+----
+1	one
+2	two
+
+query I
+SELECT count(*) FROM repeated_names WHERE a = 1 AND a_1 = 2;
+----
+1
+
+# a list without a repeated name reads its columns by name
+statement ok
+CREATE RECURSIVE VIEW counting (n, m) AS SELECT 1, 10 UNION ALL SELECT n + 1, 20 FROM counting WHERE n < 3;
+
+query II
+SELECT * FROM counting ORDER BY n;
+----
+1	10
+2	20
+3	20
+
+query T
+SELECT sql FROM duckdb_views() WHERE view_name = 'counting';
+----
+<REGEX>:.*SELECT n, m FROM counting;
+
+# a query that refers to itself cannot have a name twice
+statement error
+CREATE RECURSIVE VIEW refused (a, a) AS SELECT 1, 10 UNION ALL SELECT a + 1, 20 FROM refused WHERE a < 2;
+----
+<REGEX>:Binder Error.*duplicate column name.*

@@ -1,0 +1,61 @@
+# name: test/sql/catalog/test_drop_with_detached_default_catalog.test
+# description: DROP SCHEMA of an attached database on a connection whose default database was detached
+# group: [catalog]
+
+require noforcestorage
+
+statement ok con1
+ATTACH ':memory:' AS db2;
+
+statement ok con1
+CREATE SCHEMA db2.s;
+
+statement ok con1
+CREATE SCHEMA db2.s2;
+
+statement ok con1
+CREATE TABLE db2.s2.tbl AS SELECT 7 AS i;
+
+statement ok con2
+USE db2;
+
+# another connection detaches the database that con1 was created with
+statement ok con2
+DETACH memory;
+
+# a schema of an attached database is dropped, so that it can be created again
+statement ok con1
+DROP SCHEMA db2.s;
+
+statement ok con1
+CREATE SCHEMA db2.s;
+
+statement ok con1
+DROP SCHEMA db2.s2 CASCADE;
+
+statement error con1
+SELECT i FROM db2.s2.tbl;
+----
+does not exist
+
+statement ok con1
+DROP SCHEMA IF EXISTS db2.s;
+
+statement ok con1
+DROP SCHEMA IF EXISTS db2.no_such_schema;
+
+# inside a transaction that is rolled back the schema stays
+statement ok con1
+CREATE SCHEMA db2.s3;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+DROP SCHEMA db2.s3;
+
+statement ok con1
+ROLLBACK;
+
+statement ok con1
+DROP SCHEMA db2.s3;

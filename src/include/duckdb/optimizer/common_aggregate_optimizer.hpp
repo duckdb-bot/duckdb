@@ -19,6 +19,8 @@ public:
 
 private:
 	void StandardVisitOperator(LogicalOperator &op);
+	//! Visits the children and updates the projection maps of the operator for the aggregates removed below
+	void VisitChildren(LogicalOperator &op);
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) override;
 	void ExtractCommonAggregates(LogicalAggregate &aggr);
 

@@ -1124,7 +1124,7 @@ string ExtensionHelper::ExtractExtensionPrefixFromPath(const string &path) {
 	}
 	auto extension = path.substr(0, first_colon);
 
-	if (path.substr(first_colon, 3) == "://") {
+	if (path.substr(first_colon, 3) == "://" || StringUtil::StartsWith(path, "file:/")) {
 		// these are not extensions
 		return "";
 	}

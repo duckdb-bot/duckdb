@@ -1,0 +1,22 @@
+# name: test/sql/attach/open_file_url.test
+# description: Open a database with a file URL that has one slash
+# group: [attach]
+
+require notwindows
+
+load file:{TEMP_DIR_ABSOLUTE}/open_file_url.db
+
+statement ok
+CREATE TABLE tbl AS SELECT 42 AS i;
+
+restart
+
+query I
+FROM tbl
+----
+42
+
+query I
+SELECT parse_filename(path) FROM duckdb_databases() WHERE NOT internal
+----
+open_file_url.db

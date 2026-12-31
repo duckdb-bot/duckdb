@@ -1,0 +1,119 @@
+# name: test/sql/copy/csv/csv_header_string_state_column.test
+# description: COPY FROM skips the header of a CSV file for a column that holds a string aggregate state
+# group: [csv]
+
+require json
+
+# an in-memory database holds state columns under every storage version that a test configuration sets
+statement ok
+ATTACH ':memory:' AS state_db;
+
+statement ok
+USE state_db;
+
+statement ok
+COPY (SELECT * FROM (VALUES ('source'), ('plain')) t(line)) TO '{TEST_DIR}/string_state_header.csv'
+(HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement ok
+CREATE TABLE max_state AS SELECT max('seed') EXPORT_STATE AS destination WITH NO DATA;
+
+statement ok
+COPY max_state FROM '{TEST_DIR}/string_state_header.csv' (FORMAT csv);
+
+# the header line is no row, as for a VARCHAR column
+query T
+SELECT finalize(destination) FROM max_state;
+----
+plain
+
+statement ok
+CREATE TABLE plain_table (destination VARCHAR);
+
+statement ok
+COPY plain_table FROM '{TEST_DIR}/string_state_header.csv' (FORMAT csv);
+
+query T
+SELECT destination FROM plain_table;
+----
+plain
+
+# the states of min and string_agg
+statement ok
+CREATE TABLE min_state AS SELECT min('seed') EXPORT_STATE AS destination WITH NO DATA;
+
+statement ok
+COPY min_state FROM '{TEST_DIR}/string_state_header.csv' (FORMAT csv);
+
+statement ok
+CREATE TABLE agg_state AS SELECT string_agg('seed') EXPORT_STATE AS destination WITH NO DATA;
+
+statement ok
+COPY agg_state FROM '{TEST_DIR}/string_state_header.csv' (FORMAT csv);
+
+query TT
+SELECT (SELECT finalize(destination) FROM min_state), (SELECT finalize(destination) FROM agg_state);
+----
+plain	plain
+
+# a state beside a VARCHAR column
+statement ok
+COPY (SELECT * FROM (VALUES ('source,other'), ('plain,text')) t(line)) TO '{TEST_DIR}/string_state_two.csv'
+(HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement ok
+CREATE TABLE two_columns AS SELECT max('seed') EXPORT_STATE AS destination, 'x' AS t WITH NO DATA;
+
+statement ok
+COPY two_columns FROM '{TEST_DIR}/string_state_two.csv' (FORMAT csv);
+
+query TT
+SELECT finalize(destination), t FROM two_columns;
+----
+plain	text
+
+# with header false the first line is a row
+statement ok
+CREATE TABLE no_header AS SELECT max('seed') EXPORT_STATE AS destination WITH NO DATA;
+
+statement ok
+COPY no_header FROM '{TEST_DIR}/string_state_header.csv' (FORMAT csv, header false);
+
+query T
+SELECT finalize(destination) FROM no_header ORDER BY ALL;
+----
+plain
+source
+
+# a first row that is no JSON is the header of a JSON column, and a first row that is JSON is a row
+statement ok
+COPY (SELECT * FROM (VALUES ('flag'), ('true'), ('"{""a"":1}"')) t(line)) TO '{TEST_DIR}/json_header.csv'
+(HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT * FROM (VALUES ('"{""a"":1}"'), ('"{""a"":2}"')) t(line)) TO '{TEST_DIR}/json_rows.csv'
+(HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/json_header.csv', auto_type_candidates = ['JSON']);
+----
+true
+{"a":1}
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/json_header.csv', columns = {'a': 'JSON'});
+----
+true
+{"a":1}
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/json_rows.csv', auto_type_candidates = ['JSON']);
+----
+{"a":1}
+{"a":2}
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/json_rows.csv', columns = {'a': 'JSON'});
+----
+{"a":1}
+{"a":2}

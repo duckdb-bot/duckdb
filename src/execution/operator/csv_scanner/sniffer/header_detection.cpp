@@ -147,6 +147,25 @@ static void ReplaceNames(vector<Identifier> &detected_names, CSVStateMachine &st
 	}
 }
 
+//! Whether every text is a value of this type, so that a first row of its column cannot be told from a header
+static bool TakesEveryText(const LogicalType &sql_type) {
+	return sql_type.id() == LogicalTypeId::VARCHAR && !sql_type.IsJSONType();
+}
+
+//! Whether the first row can be a value of a column of this type. CanYouCastIt takes every text for a type that is
+//! stored as a string, and the text of a JSON column has to be JSON
+static bool FirstRowCanBeValue(ClientContext &context, HeaderValue &first_row, const LogicalType &sql_type,
+                               const DialectOptions &dialect_options, const CSVReaderOptions &options,
+                               const bool strict_boolean) {
+	if (sql_type.IsJSONType() && !first_row.IsNull()) {
+		string error_message;
+		auto json = Value(first_row.value).TryCastAs(context, sql_type, &error_message, true);
+		return json.has_value() && error_message.empty();
+	}
+	return CSVSniffer::CanYouCastIt(context, first_row.value, sql_type, dialect_options, first_row.IsNull(),
+	                                options.decimal_separator[0], options.thousands_separator, strict_boolean);
+}
+
 // If our columns were set by the user, we verify if their names match with the first row
 bool CSVSniffer::DetectHeaderWithSetColumn(ClientContext &context, vector<HeaderValue> &best_header_row,
                                            const SetColumns &set_columns, CSVReaderOptions &options) {
@@ -181,13 +200,12 @@ bool CSVSniffer::DetectHeaderWithSetColumn(ClientContext &context, vector<Header
 		for (idx_t col = 0; col < set_columns.Size(); col++) {
 			// try cast to sql_type of column
 			const auto &sql_type = (*set_columns.types)[col];
-			if (sql_type != LogicalType::VARCHAR) {
+			if (!TakesEveryText(sql_type)) {
 				all_varchar = false;
 				// The types were set by the user, so the first row is data if the scan would accept it, and the scan
 				// casts BOOLEAN non-strictly.
-				if (!CSVSniffer::CanYouCastIt(context, best_header_row[col].value, sql_type, options.dialect_options,
-				                              best_header_row[col].IsNull(), options.decimal_separator[0],
-				                              options.thousands_separator, false)) {
+				if (!FirstRowCanBeValue(context, best_header_row[col], sql_type, options.dialect_options, options,
+				                        false)) {
 					first_row_consistent = false;
 				}
 			}
@@ -272,11 +290,9 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 			}
 			// try cast to sql_type of column
 			const auto &sql_type = best_sql_types_candidates_per_column_idx[col].back();
-			if (sql_type != LogicalType::VARCHAR) {
+			if (!TakesEveryText(sql_type)) {
 				all_varchar = false;
-				if (!CanYouCastIt(context, best_header_row[col].value, sql_type, dialect_options,
-				                  best_header_row[col].IsNull(), options.decimal_separator[0],
-				                  options.thousands_separator)) {
+				if (!FirstRowCanBeValue(context, best_header_row[col], sql_type, dialect_options, options, true)) {
 					first_row_consistent = false;
 				}
 			}

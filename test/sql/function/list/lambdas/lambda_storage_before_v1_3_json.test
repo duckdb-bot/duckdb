@@ -1,0 +1,56 @@
+# name: test/sql/function/list/lambdas/lambda_storage_before_v1_3_json.test
+# description: JSON arrows and serialized lambdas that kept no syntax type bind without the arrow deprecation warning
+# group: [lambdas]
+
+# logging does not survive the forced restarts
+require skip_reload
+
+require json
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_json_v1_0.db' AS v10 (STORAGE_VERSION 'v1.0.0')
+
+statement ok
+CREATE VIEW v10.v_json AS SELECT json_extract_string('{"a": {"b": 7}}'::JSON -> 'a', '$.b') AS b
+
+statement ok
+CREATE VIEW v10.v_lambda AS SELECT list_transform(['{"a": 1}'::JSON, '{"a": 2}'::JSON], lambda x: json_extract_string(x -> 'a', '$')) AS r
+
+statement ok
+DETACH v10
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_json_v1_0.db' AS v10
+
+# a warning is an error
+statement ok
+SET enable_logging = true
+
+statement ok
+SET warnings_as_errors = true
+
+# storage kept no syntax type for the JSON arrow either, and it still binds as the JSON operator
+query I
+SELECT b FROM v10.v_json
+----
+7
+
+# a lambda around a JSON arrow
+query I
+SELECT r FROM v10.v_lambda
+----
+[1, 2]
+
+# a serialized statement whose lambda has no syntax type
+statement ok
+SET VARIABLE serialized = replace(json_serialize_sql('SELECT list_transform([1, 2], lambda x: x + 1) AS r')::VARCHAR, ',"syntax_type":"LAMBDA_KEYWORD"', '')
+
+query I
+SELECT contains(getvariable('serialized'), 'syntax_type')
+----
+false
+
+query I
+SELECT * FROM json_execute_serialized_sql(getvariable('serialized'))
+----
+[2, 3]

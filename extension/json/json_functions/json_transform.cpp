@@ -634,33 +634,33 @@ static bool AssignObjectValues(yyjson_val *objects[], yyjson_alc *alc, const idx
 	return success;
 }
 
-bool JSONTransform::TransformObject(yyjson_val *objects[], yyjson_alc *alc, const idx_t count,
-                                    const vector<string> &names, const vector<Vector *> &result_vectors,
-                                    JSONTransformOptions &options,
-                                    optional_ptr<const vector<ColumnIndex>> column_indices, bool error_unknown_key) {
+bool JSONTransform::GetObjectValues(yyjson_val *objects[], yyjson_alc *alc, const idx_t count,
+                                    const vector<string> &names, vector<yyjson_val **> &values,
+                                    JSONTransformOptions &options, bool error_unknown_key) {
+	D_ASSERT(alc);
+	D_ASSERT(values.empty());
+	values.reserve(names.size());
+	for (idx_t col_idx = 0; col_idx < names.size(); col_idx++) {
+		values.push_back(JSONCommon::AllocateArray<yyjson_val *>(alc, count));
+	}
+	return options.key_match == JSONKeyMatch::CASE_INSENSITIVE
+	           ? AssignObjectValues<json_key_ci_map_t<idx_t>>(objects, alc, count, names, values, options,
+	                                                          error_unknown_key)
+	           : AssignObjectValues<json_key_map_t<idx_t>>(objects, alc, count, names, values, options,
+	                                                       error_unknown_key);
+}
+
+bool JSONTransform::TransformObjectValues(const vector<yyjson_val **> &values, yyjson_alc *alc, const idx_t count,
+                                          const vector<Vector *> &result_vectors, JSONTransformOptions &options,
+                                          optional_ptr<const vector<ColumnIndex>> column_indices, bool success) {
 	if (column_indices && column_indices->empty()) {
 		column_indices = nullptr;
 	}
-	D_ASSERT(alc);
-	D_ASSERT(names.size() == result_vectors.size());
-	D_ASSERT(!column_indices || column_indices->size() == names.size());
-	const idx_t column_count = names.size();
-
-	vector<yyjson_val **> nested_vals;
-	nested_vals.reserve(column_count);
-	for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {
-		nested_vals.push_back(JSONCommon::AllocateArray<yyjson_val *>(alc, count));
-	}
-
-	bool success = options.key_match == JSONKeyMatch::CASE_INSENSITIVE
-	                   ? AssignObjectValues<json_key_ci_map_t<idx_t>>(objects, alc, count, names, nested_vals, options,
-	                                                                  error_unknown_key)
-	                   : AssignObjectValues<json_key_map_t<idx_t>>(objects, alc, count, names, nested_vals, options,
-	                                                               error_unknown_key);
-
-	for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {
+	D_ASSERT(values.size() == result_vectors.size());
+	D_ASSERT(!column_indices || column_indices->size() == values.size());
+	for (idx_t col_idx = 0; col_idx < values.size(); col_idx++) {
 		auto child_column_index = column_indices ? &(*column_indices)[col_idx] : nullptr;
-		if (!JSONTransform::Transform(nested_vals[col_idx], alc, *result_vectors[col_idx], count, options,
+		if (!JSONTransform::Transform(values[col_idx], alc, *result_vectors[col_idx], count, options,
 		                              child_column_index)) {
 			success = false;
 		}
@@ -671,6 +671,16 @@ bool JSONTransform::TransformObject(yyjson_val *objects[], yyjson_alc *alc, cons
 	}
 
 	return success;
+}
+
+bool JSONTransform::TransformObject(yyjson_val *objects[], yyjson_alc *alc, const idx_t count,
+                                    const vector<string> &names, const vector<Vector *> &result_vectors,
+                                    JSONTransformOptions &options,
+                                    optional_ptr<const vector<ColumnIndex>> column_indices, bool error_unknown_key) {
+	D_ASSERT(names.size() == result_vectors.size());
+	vector<yyjson_val **> nested_vals;
+	const auto success = GetObjectValues(objects, alc, count, names, nested_vals, options, error_unknown_key);
+	return TransformObjectValues(nested_vals, alc, count, result_vectors, options, column_indices, success);
 }
 
 static bool TransformObjectInternal(yyjson_val *objects[], yyjson_alc *alc, Vector &result, const idx_t count,

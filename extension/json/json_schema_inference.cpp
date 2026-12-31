@@ -644,6 +644,10 @@ static void MergeNodeVal(JSONStructureNode &merged, const JSONStructureDescripti
 	if (child_desc.has_large_ubigint) {
 		merged_desc.has_large_ubigint = true;
 	}
+	// A geometry only has children when the names of its members were kept (KeepGeoJSONPropertyNames)
+	for (auto &member : child_desc.children) {
+		merged_desc.GetOrCreateChild(member.key->c_str(), member.key->length());
+	}
 	if (merged_desc.type != LogicalTypeId::VARCHAR || !node_initialized || merged.descriptions.size() != 1) {
 		return;
 	}

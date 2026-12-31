@@ -481,6 +481,22 @@ bool JSONGeometry::IsGeoJSONGeometry(yyjson_val *val) {
 	return member && yyjson_is_arr(member);
 }
 
+yyjson_val *JSONGeometry::GetProperties(yyjson_val *feature, const bool case_insensitive_keys) {
+	if (!case_insensitive_keys) {
+		return yyjson_obj_get(feature, "properties");
+	}
+	size_t idx, max;
+	yyjson_val *key, *val;
+	const std::string_view properties("properties");
+	yyjson_obj_foreach(feature, idx, max, key, val) {
+		const std::string_view name(unsafe_yyjson_get_str(key), unsafe_yyjson_get_len(key));
+		if (name.size() == properties.size() && StringUtil::CIEquals(name, properties)) {
+			return val;
+		}
+	}
+	return nullptr;
+}
+
 //===--------------------------------------------------------------------===//
 // Scalar functions
 //===--------------------------------------------------------------------===//

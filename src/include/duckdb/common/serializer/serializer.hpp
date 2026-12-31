@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/query_location.hpp"
 #include "duckdb/common/serializer/serialization_traits.hpp"
 #include "duckdb/common/serializer/serialization_data.hpp"
 #include "duckdb/common/identifier.hpp"
@@ -32,6 +33,8 @@ public:
 	SerializationOptions() = default;
 	explicit SerializationOptions(AttachedDatabase &db);
 
+	//! Whether bound expressions keep their place in the query, which only error messages use
+	bool serialize_query_locations = true;
 	bool serialize_enum_as_string = false;
 	bool serialize_default_values = false;
 	StorageCompatibility storage_compatibility = StorageCompatibility::Default();
@@ -81,6 +84,10 @@ public:
 	}
 	SerializationData &GetSerializationData() {
 		return data;
+	}
+	//! The place of a bound expression in the query as it is written
+	QueryLocation GetSerializedLocation(const QueryLocation &location) const {
+		return options.serialize_query_locations ? location : QueryLocation();
 	}
 
 	void SetSerializationData(const SerializationData &other) {

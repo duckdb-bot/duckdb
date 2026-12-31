@@ -2,6 +2,7 @@
 
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -86,7 +87,10 @@ static LogicalType TransformStringToUnboundType(const string &str, ClientContext
 		}
 		throw InvalidInputException(error.str());
 	}
-	return column_list.GetColumn(LogicalIndex(0)).Type();
+	auto type = column_list.GetColumn(LogicalIndex(0)).Type();
+	// the offsets are those of the text of the type, not of the statement that runs
+	MacroFunction::SetCallLocation(type, QueryLocation());
+	return type;
 }
 
 // This has to be called with a level of indirection (through "parse_function") in order to avoid being included in

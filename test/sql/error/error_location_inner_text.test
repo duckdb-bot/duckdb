@@ -1,0 +1,53 @@
+# name: test/sql/error/error_location_inner_text.test
+# description: An error in a query or a type that is given as text is marked at the function that reads it
+# group: [error]
+
+# a query while it is parsed, bound and run
+statement error
+SELECT 123456789, * FROM query('SELEC missing_column')
+----
+LINE 1: SELECT 123456789, * FROM query('SELEC missing_column')
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+statement error
+SELECT 123456789, * FROM query('SELECT missing_column')
+----
+LINE 1: SELECT 123456789, * FROM query('SELECT missing_column')
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+statement error
+SELECT 123456789, * FROM query('SELECT CAST(concat(''abc'', ''d'') AS INTEGER)')
+----
+LINE 1: SELECT 123456789, * FROM query('SELECT CAST(concat(''abc'', ''d'') AS INTEGER)')
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+statement error
+SELECT 123456789, * FROM query_table('missing_table')
+----
+LINE 1: SELECT 123456789, * FROM query_table('missing_table')
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+# a type
+statement error
+SELECT 'this text is not the type', * FROM read_csv('{DATA_DIR}/csv/test/date.csv', types = {'a': 'INTEGR'})
+----
+<REGEX>:Catalog Error: Type with name INTEGR does not exist.*LINE 1: SELECT 'this text is not the type'[^\n]*\n {51}\^\^\^.*
+
+statement error
+SELECT 'this text is not the type', to_aggregate_state(NULL, 'sum', ['INTEGR'])
+----
+<REGEX>:Catalog Error: Type with name INTEGR does not exist!\n(Did you mean [^\n]*\n)?
+
+# as JSON the position is that in the inner query
+statement ok
+SET errors_as_json = true
+
+statement error
+SELECT 123456789, * FROM query('SELECT missing_column')
+----
+<REGEX>:.*"position":"7".*
+
+statement error
+SELECT 123456789, * FROM query('SELECT CAST(concat(''abc'', ''d'') AS INTEGER)')
+----
+<REGEX>:.*"position":"7".*

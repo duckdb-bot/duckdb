@@ -1,0 +1,108 @@
+# name: test/sql/error/error_location_show_order_by.test
+# description: Errors in SHOW and in the ORDER_BY option of COPY do not mark unrelated text of the statement
+# group: [error]
+
+statement ok
+CREATE TABLE tbl(p INTEGER)
+
+statement ok
+INSERT INTO tbl VALUES (2), (1)
+
+# SHOW marks the name
+statement error
+SHOW no_such_table
+----
+LINE 1: SHOW no_such_table
+             ^
+
+statement error
+SHOW "no such table"
+----
+LINE 1: SHOW "no such table"
+             ^
+
+statement error
+SELECT 123456789, * FROM (SHOW no_such_table)
+----
+LINE 1: SELECT 123456789, * FROM (SHOW no_such_table)
+                                       ^
+
+statement error
+CREATE VIEW show_view AS SELECT 123456789, * FROM (SHOW no_such_table)
+----
+LINE 1: CREATE VIEW show_view AS SELECT 123456789, * FROM (SHOW no_such_table)
+                                                                ^
+
+# in a view or a macro the caller marks its own text
+statement ok
+CREATE VIEW show_view AS SELECT 123456789, * FROM (SHOW threads)
+
+statement ok
+CREATE MACRO show_macro() AS (SELECT count(*) FROM (SHOW threads))
+
+statement ok
+SET show_behavior = 'table'
+
+statement error
+SELECT 1, * FROM show_view
+----
+LINE 1: SELECT 1, * FROM show_view
+                         ^^^^^^^^^
+
+statement error
+SELECT 1, show_macro()
+----
+LINE 1: SELECT 1, show_macro()
+                  ^^^^^^^^^^^^
+
+statement ok
+RESET show_behavior
+
+# older releases read SHOW of a setting differently, so its view and macro do not stay in the database
+statement ok
+DROP VIEW show_view
+
+statement ok
+DROP MACRO show_macro
+
+# ORDER_BY marks nothing
+statement error
+COPY tbl TO '{TEST_DIR}/show_order_by.csv' (FORMAT csv, ORDER_BY (p + no_such_column))
+----
+<REGEX>:Binder Error: Referenced column "no_such_column" not found in FROM clause!\nCandidate bindings: "p"\n
+
+statement error
+COPY tbl TO '{TEST_DIR}/show_order_by.csv' (FORMAT csv, ORDER_BY (p, no_such_column DESC))
+----
+<REGEX>:Binder Error: Referenced column "no_such_column" not found in FROM clause!\nCandidate bindings: "p"\n
+
+statement error
+COPY tbl TO '{TEST_DIR}/show_order_by.csv' (FORMAT csv, ORDER_BY (p + (SELECT 0)))
+----
+<REGEX>:Binder Error: subqueries are not allowed in ORDER_BY\n
+
+statement error
+COPY tbl TO '{TEST_DIR}/show_order_by.csv' (FORMAT csv, ORDER_BY (CAST(p AS no_such_type)))
+----
+<REGEX>:Catalog Error: Type with name no_such_type does not exist!\n(Did you mean [^\n]*\n)?
+
+# the text of the option does not parse
+statement error
+COPY tbl TO '{TEST_DIR}/show_order_by.csv' (FORMAT csv, ORDER_BY 'p +')
+----
+<REGEX>:Parser Error: syntax error at end of input\n[^\n]*\n
+
+# an error while the rows are sorted
+statement error
+COPY tbl TO '{TEST_DIR}/show_order_by.csv' (FORMAT csv, ORDER_BY (CAST(concat('a', p) AS INTEGER)))
+----
+<REGEX>:Conversion Error: Could not convert string 'a[12]' to INT32\n
+
+statement ok
+COPY tbl TO '{TEST_DIR}/show_order_by.csv' (FORMAT csv, ORDER_BY (p + 1))
+
+query I
+SELECT p FROM read_csv('{TEST_DIR}/show_order_by.csv')
+----
+1
+2

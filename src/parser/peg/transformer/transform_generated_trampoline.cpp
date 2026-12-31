@@ -13534,7 +13534,7 @@ PEGTransformerFactory::FinalizeShowSettingNameTrampoline(PEGTransformer &transfo
                                                          GeneratedTransformProcess &process) {
 	auto &list_pr = process.parse_result.Cast<ListParseResult>();
 	auto setting_name = list_pr.GetChild(0).Cast<IdentifierParseResult>().identifier;
-	auto result = TransformShowSettingName(transformer, setting_name);
+	auto result = TransformShowSettingName(transformer, setting_name, process.parse_result.GetOffset());
 	return transformer.MakeResult<DescribeTarget>(std::move(result));
 }
 

@@ -16,9 +16,9 @@ void Expression::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty<ExpressionClass>(100, "expression_class", expression_class);
 	serializer.WriteProperty<ExpressionType>(101, "type", type);
 	serializer.WritePropertyWithDefault<Identifier>(102, "alias", alias);
-	serializer.WritePropertyWithDefault<optional_idx>(103, "query_location", query_location, optional_idx());
+	serializer.WritePropertyWithDefault<optional_idx>(103, "query_location", serializer.GetSerializedLocation(query_location), optional_idx());
 	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
-		serializer.WritePropertyWithDefault<uint32_t>(104, "query_location_length", query_location.length, 0);
+		serializer.WritePropertyWithDefault<uint32_t>(104, "query_location_length", serializer.GetSerializedLocation(query_location).length, 0);
 	}
 }
 

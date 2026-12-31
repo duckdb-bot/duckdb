@@ -1606,7 +1606,6 @@ DescribeTarget:
     - DescribeStringLiteral
     - ShowTarget
     - ShowDeprecatedQualifiedTableName
-    - ShowSettingName
 
 OnConflictExpressionTarget:
   type: "OnConflictExpressionTarget"
@@ -1798,6 +1797,10 @@ overrides:
     by_value: true
   AdditiveExpressionTail:
     type: "BinaryExpressionTail"
+    by_value: true
+    pass_location: true
+  ShowSettingName:
+    type: "DescribeTarget"
     by_value: true
     pass_location: true
   AnyAllOperator: "pair<string, bool>"

@@ -167,6 +167,21 @@ struct MatchRecognizeFunctionData : FunctionData {
 	};
 	vector<Subset> subsets;
 
+	//! The bind data of the window that matches the patterns, nullptr for every other expression
+	static optional_ptr<const MatchRecognizeFunctionData> TryGet(const Expression &expr);
+
+	//! Whether the matches can differ when the clause is evaluated again, as with random() in a condition
+	bool IsVolatile() const {
+		bool is_volatile = false;
+		for (auto &condition : conditions) {
+			is_volatile |= condition->IsVolatile();
+		}
+		for (auto &aggregate : aggregates) {
+			is_volatile |= aggregate.expression->IsVolatile();
+		}
+		return is_volatile;
+	}
+
 	unique_ptr<FunctionData> Copy() const override {
 		auto res = make_uniq<MatchRecognizeFunctionData>();
 

@@ -11,6 +11,7 @@
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/common/string.hpp"
@@ -394,14 +395,18 @@ void Binder::BindDefaultValue(const ColumnDefinition &column, vector<unique_ptr<
 }
 
 void Binder::BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expression>> &bound_defaults,
-                               const string &catalog_name, const vector<Identifier> &schema_p) {
+                               const string &catalog_name, const vector<Identifier> &schema_p,
+                               bool written_in_statement) {
 	shared_ptr<Binder> default_binder;
 	bound_defaults.reserve(bound_defaults.size() + columns.PhysicalColumnCount());
 	for (auto &column : columns.Physical()) {
 		unique_ptr<Expression> bound_default;
 		if (column.HasDefaultValue()) {
-			auto &default_value = column.DefaultValue();
-			if (default_value.HasParameter()) {
+			auto default_value = column.DefaultValue().Copy();
+			if (!written_in_statement) {
+				MacroFunction::SetCallLocation(*default_value, QueryLocation());
+			}
+			if (default_value->HasParameter()) {
 				throw BinderException("DEFAULT values cannot contain parameters");
 			}
 			if (!default_binder) {
@@ -416,7 +421,7 @@ void Binder::BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expr
 			}
 			ConstantBinder default_value_binder(*default_binder, context, "DEFAULT value");
 			default_value_binder.target_type = column.Type();
-			bound_default = default_value_binder.Bind(default_value);
+			bound_default = default_value_binder.Bind(*default_value);
 		} else {
 			// no default value specified: push a default value of constant null
 			bound_default = make_uniq<BoundConstantExpression>(Value(column.Type()));
@@ -813,7 +818,8 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		if (bind_mode != AlterBindMode::SKIP_BINDING) {
 			// bind the default values
 			auto &catalog_name = schema.ParentCatalog().GetName();
-			BindDefaultValues(base.columns, bound_defaults, catalog_name.GetIdentifierName(), schema.GetSchemaPath());
+			BindDefaultValues(base.columns, bound_defaults, catalog_name.GetIdentifierName(), schema.GetSchemaPath(),
+			                  true);
 		}
 		if (storage_manager) {
 			storage_manager->CheckBoundEmptyMemberNamesAreSupported(*this);

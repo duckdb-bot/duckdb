@@ -826,6 +826,15 @@ static bool HasBoundParameterValues(const SQLStatement &statement) {
 	return !statement.Cast<ExecuteStatement>().bound_values.empty();
 }
 
+//! Whether this statement executes a DISCONNECT that was prepared before CONNECT
+static bool ExecutesPreparedDisconnect(ClientContext &context, const SQLStatement &statement) {
+	if (statement.type != StatementType::EXECUTE_STATEMENT) {
+		return false;
+	}
+	auto prepared = ClientData::Get(context).prepared_statements.Find(statement.Cast<ExecuteStatement>().name);
+	return prepared && prepared->statement_type == StatementType::DISCONNECT_STATEMENT;
+}
+
 unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
                                                        const QueryParameters &parameters, bool verify,
                                                        Retention retention) {
@@ -833,7 +842,7 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 	// the normal pipeline. No recursion — the rewrite goes through SubmitStatementInternal, not back here.
 	bool outside_local_transaction = false;
 	if (is_connected) {
-		if (!IsConnectControlStatement(statement->type)) {
+		if (!IsConnectControlStatement(statement->type) && !ExecutesPreparedDisconnect(*this, *statement)) {
 			// Parameterized prepared statements would need parameter substitution we don't do in v0 — reject.
 			// No-param prepared statements have a fully-resolved `query` already, route them.
 			if (HasBoundParameterValues(*statement) ||

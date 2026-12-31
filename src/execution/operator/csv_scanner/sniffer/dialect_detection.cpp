@@ -374,6 +374,13 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 
 	// A comment character the user gave marks real comments, so they do not make a quoted candidate less likely
 	const bool comment_set_by_user = options.dialect_options.state_machine_options.comment.IsSetByUser();
+	// Neither do comments that the best candidate so far reads as comments too. When that one reads quoted values as
+	// well, it only makes room for a candidate that does not read fewer rows
+	const bool comment_of_best_candidate =
+	    !successful_candidates.empty() &&
+	    successful_candidates.front()->GetStateMachine().state_machine_options.comment ==
+	        sniffed_column_counts.state_machine.state_machine_options.comment &&
+	    (!successful_candidates.front()->ever_quoted || consistent_rows >= stats.best_consistent_rows);
 
 	// For our columns to match, we either don't have them manually set, or they match in value with the sniffed value
 	const bool columns_match_set =
@@ -390,7 +397,8 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// - There's more than one column and less padding is required.
 	if (columns_match_set && (rows_consistent || (set_columns.IsSet() && ignore_errors)) &&
 	    (single_column_before || ((more_values || more_columns) && !require_more_padding) ||
-	     (more_than_one_column && require_less_padding) || (quoted && (comment_rows == 0 || comment_set_by_user))) &&
+	     (more_than_one_column && require_less_padding) ||
+	     (quoted && (comment_rows == 0 || comment_set_by_user || comment_of_best_candidate))) &&
 	    !invalid_padding && comments_are_acceptable) {
 		if (!successful_candidates.empty() && set_columns.IsSet() && max_columns_found == set_columns.Size() &&
 		    consistent_rows <= stats.best_consistent_rows) {
@@ -422,7 +430,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 						}
 						sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
 					} else if (!options.null_padding.GetValue()) {
-						sniffing_state_machine.dialect_options.skip_rows = dirty_notes;
+						sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
 					}
 					sniffing_state_machine.dialect_options.num_cols = num_cols;
 					lines_sniffed = sniffed_column_counts.result_position;

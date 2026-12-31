@@ -24,6 +24,8 @@ public:
 
 	idx_t row_count = 0;
 	idx_t rows_to_skip;
+	//! The lines to skip that the sniffer counted, none when the user gave the lines to skip
+	idx_t sniffed_rows_to_skip;
 
 	//! Adds a Value to the result
 	static inline void AddValue(SkipResult &result, const idx_t buffer_pos);

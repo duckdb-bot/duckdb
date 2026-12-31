@@ -746,6 +746,12 @@
         "id": 207,
         "name": "internal_types",
         "type": "vector<LogicalType>"
+      },
+      {
+        "id": 208,
+        "name": "correlated_column_count",
+        "type": "idx_t",
+        "default": "0"
       }
     ]
   },

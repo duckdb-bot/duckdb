@@ -1549,6 +1549,9 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownCTE(unique_
 		for (auto &col : correlated_columns) {
 			rec_cte.internal_types.push_back(col.type);
 		}
+		if (!rec_cte.union_all || !rec_cte.key_targets.empty()) {
+			rec_cte.correlated_column_count += correlated_columns.size();
+		}
 	}
 
 	auto old_right_bindings = plan->children[1]->GetColumnBindings();

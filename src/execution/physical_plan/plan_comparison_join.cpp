@@ -41,12 +41,10 @@ FindDirectRecursiveStateScan(PhysicalOperator &op,
 }
 
 static unique_ptr<Expression> CreateRecursiveKeyNormalizer(ClientContext &context, const LogicalType &type,
-                                                           idx_t reference_idx,
-                                                           optional_ptr<bool> normalized = nullptr) {
+                                                           idx_t reference_idx, bool requires_normalization) {
 	unique_ptr<Expression> result = make_uniq<BoundReferenceExpression>(type, reference_idx);
-	const auto normalization_applied = ExpressionBinder::PushCollation(context, result, type);
-	if (normalized) {
-		*normalized = normalization_applied;
+	if (requires_normalization) {
+		ExpressionBinder::PushCollation(context, result, type);
 	}
 	return result;
 }
@@ -58,7 +56,8 @@ static optional_idx MatchRecursiveStateKey(ClientContext &context, const Physica
 		if (state_idx >= state_scan.GetTypes().size()) {
 			return optional_idx();
 		}
-		auto expected = CreateRecursiveKeyNormalizer(context, state_scan.GetTypes()[state_idx], state_idx);
+		auto expected = CreateRecursiveKeyNormalizer(context, state_scan.GetTypes()[state_idx], state_idx,
+		                                             state_scan.key_requires_normalization[key_idx]);
 		if (Expression::Equals(expression, *expected)) {
 			return key_idx;
 		}
@@ -67,12 +66,13 @@ static optional_idx MatchRecursiveStateKey(ClientContext &context, const Physica
 }
 
 static optional_idx MatchRecursiveProbeKey(ClientContext &context, const PhysicalOperator &probe,
-                                           const LogicalType &key_type, const Expression &expression) {
+                                           const LogicalType &key_type, bool requires_normalization,
+                                           const Expression &expression) {
 	for (idx_t probe_idx = 0; probe_idx < probe.GetTypes().size(); probe_idx++) {
 		if (probe.GetTypes()[probe_idx] != key_type) {
 			continue;
 		}
-		auto expected = CreateRecursiveKeyNormalizer(context, key_type, probe_idx);
+		auto expected = CreateRecursiveKeyNormalizer(context, key_type, probe_idx, requires_normalization);
 		if (Expression::Equals(expression, *expected)) {
 			return probe_idx;
 		}
@@ -122,11 +122,9 @@ static bool TryGetRecursiveKeyProbe(ClientContext &context, LogicalComparisonJoi
 		const auto key_idx = state_key_idx.GetIndex();
 		const auto state_idx = state_scan->distinct_idx[key_idx];
 		const auto &key_type = state_scan->GetTypes()[state_idx];
-		auto probe_key_idx = MatchRecursiveProbeKey(context, probe, key_type, probe_expr);
+		auto probe_key_idx = MatchRecursiveProbeKey(context, probe, key_type,
+		                                            state_scan->key_requires_normalization[key_idx], probe_expr);
 		if (!probe_key_idx.IsValid()) {
-			return false;
-		}
-		if (key_idx >= state_scan->key_requires_normalization.size()) {
 			return false;
 		}
 		for (auto &key_probe : key_probes) {
@@ -159,10 +157,9 @@ CreateRecursiveKeyProbeNormalizers(ClientContext &context, const PhysicalRecursi
 		const auto state_key_idx = state_key_indices[join_key_idx];
 		const auto state_column_idx = state_scan.distinct_idx[state_key_idx];
 		const auto &raw_type = state_scan.GetTypes()[state_column_idx];
-		bool normalized;
+		const bool normalized = state_scan.key_requires_normalization[state_key_idx];
 		auto normalizer = CreateRecursiveKeyNormalizer(context, raw_type, join_key_idx, normalized);
-		if (normalized != state_scan.key_requires_normalization[state_key_idx] ||
-		    normalizer->GetReturnType() != state_scan.hash_key_types[state_key_idx]) {
+		if (normalizer->GetReturnType() != state_scan.hash_key_types[state_key_idx]) {
 			throw InternalException("Inconsistent USING KEY probe collation normalization");
 		}
 		requires_normalization = requires_normalization || normalized;

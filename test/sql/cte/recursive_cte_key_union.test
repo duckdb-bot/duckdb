@@ -624,6 +624,37 @@ SELECT count(*), sum(v), count(*) FILTER (WHERE k2 IS NULL), min(lower(k1)) FROM
 ----
 2	0	1	a
 
+# The outer columns of a correlated subquery are compared as they are, unlike the key itself.
+query II
+SELECT x, (
+	WITH RECURSIVE t(k) USING KEY (k) AS (
+		SELECT 1
+		UNION
+		SELECT k + 1 FROM t WHERE k < 3 AND o.x IS NOT NULL
+	)
+	SELECT count(*) FROM t
+)
+FROM (VALUES ('a' COLLATE nocase), ('A'), ('b')) o(x) ORDER BY x COLLATE "C";
+----
+A	3
+a	3
+b	3
+
+query III
+SELECT x, lower(k), v FROM (VALUES ('a' COLLATE nocase), ('A'), ('b')) o(x), LATERAL (
+	WITH RECURSIVE t(k, v) USING KEY (k, min(v)) AS (
+		SELECT o.x, 2
+		UNION
+		SELECT upper(k), v - 1 FROM t WHERE v > 0
+	)
+	TABLE t
+)
+ORDER BY x COLLATE "C";
+----
+A	a	0
+a	a	0
+b	b	0
+
 # Epoch preaggregation groups differently represented copies of one recurring key together.
 query ITI
 WITH RECURSIVE t(k, v) USING KEY (k, min(v)) AS (

@@ -50,7 +50,15 @@ public:
 		output->InitializeAppend(append_state);
 		if (!op.UnionAll()) {
 			partition_chunk.Initialize(Allocator::Get(context), op.GetTypes());
-			hasher = make_uniq<ChunkHasher>(context, op.GetTypes());
+			hasher = make_uniq<ChunkHasher>(context, op.distinct_types);
+		}
+		if (!op.UnionAll() && !op.key_normalizers.empty()) {
+			key_executor = make_uniq<ExpressionExecutor>(context);
+			for (auto &normalizer : op.key_normalizers) {
+				key_executor->AddExpression(*normalizer);
+			}
+			keys.Initialize(Allocator::Get(context), op.distinct_types);
+			partition_keys.Initialize(Allocator::Get(context), op.distinct_types);
 		}
 	}
 
@@ -63,8 +71,22 @@ public:
 	Vector dummy_addresses;
 	SelectionVector new_groups;
 	DataChunk partition_chunk;
+	//! Rows are told apart by the normalized values of their columns, which are their keys
+	unique_ptr<ExpressionExecutor> key_executor;
+	DataChunk keys;
+	DataChunk partition_keys;
 	vector<SelectionVector> partition_selections;
 	vector<idx_t> partition_counts;
+
+	//! The keys of the rows of a chunk, which are the rows themselves when no column has a normalizer
+	DataChunk &GetKeys(DataChunk &chunk) {
+		if (!key_executor) {
+			return chunk;
+		}
+		keys.Reset();
+		key_executor->Execute(chunk, keys);
+		return keys;
+	}
 
 	void InitializePartitions(idx_t partition_count) {
 		if (partition_selections.size() == partition_count) {
@@ -139,6 +161,7 @@ void RecursiveCTEUnionState::SinkSerialDistinct(DataChunk &chunk, RecursiveCTEUn
 	D_ASSERT(ht);
 	const auto collect_metrics = metrics.Enabled();
 	const auto candidate_count = chunk.size();
+	auto &keys = lstate.GetKeys(chunk);
 	const auto before_lock =
 	    collect_metrics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
 	idx_t new_group_count;
@@ -149,7 +172,7 @@ void RecursiveCTEUnionState::SinkSerialDistinct(DataChunk &chunk, RecursiveCTEUn
 		if (collect_metrics) {
 			metrics.RecordHashRows(candidate_count);
 		}
-		new_group_count = ht->FindOrCreateGroups(chunk, lstate.dummy_addresses, lstate.new_groups);
+		new_group_count = ht->FindOrCreateGroups(keys, lstate.dummy_addresses, lstate.new_groups);
 		chunk.Slice(lstate.new_groups, new_group_count);
 		if (collect_metrics) {
 			const auto after_work = std::chrono::steady_clock::now();
@@ -178,7 +201,10 @@ void RecursiveCTEUnionState::SinkDistinct(DataChunk &chunk, RecursiveCTEUnionLoc
 	lstate.InitializePartitions(partitions.size());
 	std::fill(lstate.partition_counts.begin(), lstate.partition_counts.end(), 0);
 
-	lstate.hasher->Hash(chunk, lstate.hashes);
+	// rows that are not emitted are the keys of the serial table, which moves into the partitions
+	auto &keys = emit_rows ? lstate.GetKeys(chunk) : chunk;
+	const bool separate_keys = lstate.key_executor != nullptr;
+	lstate.hasher->Hash(keys, lstate.hashes);
 	auto hash_data = FlatVector::GetData<hash_t>(lstate.hashes);
 	const auto partition_mask = partitions.size() - 1;
 	for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
@@ -192,8 +218,13 @@ void RecursiveCTEUnionState::SinkDistinct(DataChunk &chunk, RecursiveCTEUnionLoc
 		if (partition_count == 0) {
 			continue;
 		}
-		lstate.partition_chunk.Reset();
-		lstate.partition_chunk.Slice(chunk, lstate.partition_selections[partition_idx], partition_count);
+		auto &partition_keys = separate_keys ? lstate.partition_keys : lstate.partition_chunk;
+		partition_keys.Reset();
+		partition_keys.Slice(keys, lstate.partition_selections[partition_idx], partition_count);
+		if (separate_keys && emit_rows) {
+			lstate.partition_chunk.Reset();
+			lstate.partition_chunk.Slice(chunk, lstate.partition_selections[partition_idx], partition_count);
+		}
 		lstate.partition_hashes.Slice(lstate.hashes, lstate.partition_selections[partition_idx], partition_count);
 		auto &partition = *partitions[partition_idx];
 		const auto collect_sink_metrics = metrics.Enabled() && record_sink_metrics;
@@ -207,9 +238,11 @@ void RecursiveCTEUnionState::SinkDistinct(DataChunk &chunk, RecursiveCTEUnionLoc
 			if (metrics.Enabled()) {
 				metrics.RecordHashRows(partition_count);
 			}
-			new_group_count = partition.ht.FindOrCreateGroups(lstate.partition_chunk, lstate.partition_hashes,
+			new_group_count = partition.ht.FindOrCreateGroups(partition_keys, lstate.partition_hashes,
 			                                                  lstate.dummy_addresses, lstate.new_groups);
-			lstate.partition_chunk.Slice(lstate.new_groups, new_group_count);
+			if (emit_rows) {
+				lstate.partition_chunk.Slice(lstate.new_groups, new_group_count);
+			}
 			if (collect_sink_metrics) {
 				const auto after_work = std::chrono::steady_clock::now();
 				GetEpochMetrics().RecordDistinctGrouping(

@@ -134,6 +134,7 @@ public:
 	// Contains the aggregates for the payload
 	vector<unique_ptr<Expression>> payload_aggregates;
 	// Contains physical collation normalizers and representative aggregate indices for key columns
+	// A recursive UNION without keys has one normalizer per column when a column needs it, with distinct_types as types
 	vector<unique_ptr<Expression>> key_normalizers;
 	vector<idx_t> key_representative_indices;
 	// Contains SQL-level distinct comparisons for the finalized payload columns

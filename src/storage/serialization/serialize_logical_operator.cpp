@@ -810,6 +810,7 @@ void LogicalRecursiveCTE::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(205, "ref_recurring", ref_recurring);
 	serializer.WritePropertyWithDefault<vector<unique_ptr<Expression>>>(206, "payload_aggregates", payload_aggregates);
 	serializer.WritePropertyWithDefault<vector<LogicalType>>(207, "internal_types", internal_types);
+	serializer.WritePropertyWithDefault<idx_t>(208, "correlated_column_count", correlated_column_count, 0);
 }
 
 unique_ptr<LogicalOperator> LogicalRecursiveCTE::Deserialize(Deserializer &deserializer) {
@@ -822,6 +823,7 @@ unique_ptr<LogicalOperator> LogicalRecursiveCTE::Deserialize(Deserializer &deser
 	deserializer.ReadPropertyWithDefault<bool>(205, "ref_recurring", result->ref_recurring);
 	deserializer.ReadPropertyWithDefault<vector<unique_ptr<Expression>>>(206, "payload_aggregates", result->payload_aggregates);
 	deserializer.ReadPropertyWithDefault<vector<LogicalType>>(207, "internal_types", result->internal_types);
+	deserializer.ReadPropertyWithExplicitDefault<idx_t>(208, "correlated_column_count", result->correlated_column_count, 0);
 	return std::move(result);
 }
 

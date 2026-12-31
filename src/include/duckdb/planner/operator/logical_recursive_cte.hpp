@@ -34,6 +34,8 @@ public:
 	vector<unique_ptr<Expression>> key_targets;
 	vector<unique_ptr<Expression>> payload_aggregates;
 	vector<LogicalType> internal_types;
+	//! How many of the last columns are correlated columns, which UNION and USING KEY compare as they are
+	idx_t correlated_column_count = 0;
 
 public:
 	InsertionOrderPreservingMap<string> ParamsToString() const override;

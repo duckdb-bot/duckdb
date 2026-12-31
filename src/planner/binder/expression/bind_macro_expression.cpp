@@ -207,7 +207,15 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 		throw BinderException(function, bind_result.error);
 	}
 	auto &macro_def = macro_func.macros[bind_result.function_idx.GetIndex()]->Cast<ScalarMacroFunction>();
+	result = SubstituteMacroArguments(macro_func, macro_def, positional_arguments, named_arguments, window);
+	return macro_def;
+}
 
+unique_ptr<ParsedExpression> ExpressionBinder::SubstituteMacroArguments(
+    ScalarMacroCatalogEntry &macro_func, const ScalarMacroFunction &macro_def,
+    vector<unique_ptr<ParsedExpression>> &positional_arguments,
+    InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> &named_arguments,
+    optional_ptr<const WindowExpression> window) {
 	auto new_macro_binding =
 	    MacroFunction::CreateDummyBinding(macro_def, macro_func.name, positional_arguments, named_arguments);
 
@@ -238,8 +246,7 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 			throw InternalException("Window macro aggregate missing after parameter substitution");
 		}
 	}
-	result = std::move(macro_body);
-	return macro_def;
+	return macro_body;
 }
 
 BindResult ExpressionBinder::BindMacro(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,

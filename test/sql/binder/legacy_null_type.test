@@ -5,6 +5,17 @@
 statement ok
 SET legacy_disable_null_type=true;
 
+# an entry of GROUP BY ALL with a window has the type that the group gives it
+statement ok
+CREATE TABLE window_type AS
+SELECT CASE WHEN g > 0 THEN NULL END AS k, coalesce(first_value(CASE WHEN g > 0 THEN NULL END) OVER (), 1::SMALLINT) AS w
+FROM (VALUES (1), (2)) r(g) GROUP BY ALL ORDER BY w;
+
+query III
+SELECT k, w, typeof(w) FROM window_type;
+----
+NULL	1	INTEGER
+
 statement ok
 CREATE TABLE t AS SELECT NULL c
 

@@ -34,6 +34,7 @@
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/planner/expression_binder/select_binder.hpp"
 #include "duckdb/planner/expression_binder/where_binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/operator/logical_sample.hpp"
 #include "duckdb/common/enums/dialect_compatibility_mode.hpp"
@@ -479,6 +480,15 @@ void Binder::BindModifiers(BoundQueryNode &result, TableIndex table_index, const
 	}
 }
 
+//! Whether the bound expression reads a window of the node
+static bool ReadsWindow(const Expression &expr, const BoundSelectNode &node) {
+	bool reads_window = false;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &colref) {
+		reads_window = reads_window || colref.Binding().table_index == node.window_index;
+	});
+	return reads_window;
+}
+
 //! Returns a first(x) aggregate that selects the uncollated value x of a collated group
 static unique_ptr<Expression> BindUncollatedFirst(Binder &binder, unique_ptr<Expression> uncollated_expr) {
 	auto first_fun = GetBuiltinAggregateFunction(binder.context, FirstFun::Name, {uncollated_expr->GetReturnType()});
@@ -772,10 +782,12 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	// adjust the column index of the already bound ORDER BY modifiers, and not only set their types
 	vector<idx_t> group_by_all_indexes;
 	vector<Identifier> new_names;
+	// the entries of GROUP BY ALL that have a window
+	vector<idx_t> group_by_all_windows;
+	identifier_set_t window_aliases;
 	vector<LogicalType> internal_sql_types;
 
 	for (idx_t i = 0; i < statement.select_list.size(); i++) {
-		bool is_window = statement.select_list[i]->IsWindow();
 		idx_t unnest_count = result.unnests.SelectList().size();
 		LogicalType result_type;
 		// the select item of a TRY subquery transports the error flags of nested scalar subqueries to
@@ -788,6 +800,15 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		if (group_entry != bind_state.used_group_aliases.end()) {
 			// a GROUP BY term took over this entry, so it refers to that group by position and not by a name
 			expr = select_binder.BindGroupReference(*statement.select_list[i], group_entry->second, &result_type);
+		} else if (statement.aggregate_handling == AggregateHandling::FORCE_AGGREGATES && i < result.column_count &&
+		           select_binder.HasWindow(*statement.select_list[i], window_aliases)) {
+			// windows are computed over the groups, so this entry is bound when the groups are known
+			group_by_all_windows.push_back(i);
+			auto &alias = statement.select_list[i]->GetAlias();
+			if (!alias.empty() && bind_state.alias_map[alias] == i) {
+				window_aliases.insert(alias);
+			}
+			expr = make_uniq<BoundConstantExpression>(Value());
 		} else {
 			expr = select_binder.Bind(*statement.select_list[i], &result_type, true);
 		}
@@ -836,8 +857,8 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			if (select_binder.BoundAggregates()) {
 				throw BinderException("Cannot mix aggregates with non-aggregated columns!");
 			}
-			if (is_window) {
-				// a window over aggregates (e.g. sum(sum(x)) OVER ()) is fine, a window over a group is not
+			if (ReadsWindow(*expr, result)) {
+				// a window that only shows when the entry is bound
 				throw BinderException("Cannot group on a window clause");
 			}
 			// we are forcing aggregates, and the node has columns bound
@@ -902,6 +923,36 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		bind_state.unbound_groups.push_back(std::move(group_copy));
 	}
 
+	const auto ungrouped_count = select_binder.GetBoundColumns().size();
+	for (auto &window_index : group_by_all_windows) {
+		// an entry only refers to the aliases of the entries before it
+		result.bound_column_count = window_index;
+		idx_t unnest_count = result.unnests.SelectList().size();
+		auto &result_type = internal_sql_types[window_index];
+		auto expr = select_binder.Bind(*statement.select_list[window_index], &result_type, true);
+		if (result.unnests.SelectList().size() > unnest_count) {
+			throw BinderException("Cannot group on an UNNEST or UNLIST clause");
+		}
+		if (expr->IsVolatile()) {
+			bind_state.SetExpressionIsVolatile(window_index);
+		}
+		if (expr->HasSubquery()) {
+			auto &entry = *statement.select_list[window_index];
+			if (bind_state.AliasIsReferenced(window_index)) {
+				// an expression of ORDER BY, DISTINCT ON or LIMIT BY has read the alias already
+				throw BinderException(entry,
+				                      "Alias %s referenced in a SELECT clause - but the expression has a subquery. "
+				                      "This is not yet supported.",
+				                      entry.GetAlias());
+			}
+			bind_state.SetExpressionHasSubquery(window_index);
+		}
+		result.types[window_index] = result_type;
+		result.select_list[window_index] = std::move(expr);
+	}
+	result.bound_column_count = statement.select_list.size();
+	const bool has_ungrouped_window = select_binder.GetBoundColumns().size() > ungrouped_count;
+
 	// bind the HAVING clause, if any, after the SELECT list and its groups
 	if (statement.having) {
 		HavingBinder having_binder(*this, context, result, statement.aggregate_handling);
@@ -926,7 +977,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	// since we have an aggregation, we need to either (1) throw an error, or (2) wrap the column in a FIRST() aggregate
 	// we choose the former one [CONTROVERSIAL: this is the PostgreSQL behavior]
 	if (!result.groups.group_expressions.empty() || !result.aggregates.empty() || statement.having ||
-	    !result.groups.grouping_sets.empty()) {
+	    !result.groups.grouping_sets.empty() || has_ungrouped_window) {
 		if (statement.aggregate_handling == AggregateHandling::NO_AGGREGATES_ALLOWED) {
 			throw BinderException("Aggregates cannot be present in a Project relation!");
 		} else {

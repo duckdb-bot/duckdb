@@ -37,6 +37,7 @@ class ScalarFunctionCatalogEntry;
 class AggregateFunctionCatalogEntry;
 class WindowFunctionCatalogEntry;
 class ScalarMacroCatalogEntry;
+class ScalarMacroFunction;
 class MacroFunction;
 class CatalogEntry;
 class SimpleFunction;
@@ -199,6 +200,9 @@ public:
 	//! arguments resolves a column. Invalid when no argument resolves a column at or beyond `start` -
 	//! at `start == 0` that pins a constant-only aggregate to the scope it appears in.
 	optional_idx ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start);
+	//! Whether the expression reads a parameter of a lambda whose body is being bound, for certain. What a macro
+	//! does with its arguments is not known before it is expanded, so the call of a macro is not looked at
+	bool ReadsLambdaParameter(const ParsedExpression &expr);
 	//! The innermost scope at or beyond `start` in which any column of the expression resolves
 	optional_idx ResolveExpressionOwner(const ParsedExpression &expr, idx_t start);
 	//! The innermost scope at or beyond `start` in which any of the columns resolves
@@ -280,7 +284,11 @@ private:
 	idx_t stack_depth = DConstants::INVALID_INDEX;
 
 	void InitializeStackCheck();
+
+protected:
 	StackChecker<ExpressionBinder> StackCheck(const ParsedExpression &expr, idx_t extra_stack = 1);
+	//! Whether the expression reads a lambda parameter, apart from the names that lambdas inside it declare
+	bool ReadsLambdaParameter(const ParsedExpression &expr, vector<identifier_set_t> &declared_params);
 
 protected:
 	BindResult BindExpression(const BetweenExpression &expr, idx_t depth);
@@ -362,6 +370,12 @@ protected:
 	//! Bind a macro call. A window function call of the macro is given as the window it is called over.
 	virtual BindResult BindMacro(const FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
 	                             optional_ptr<const WindowExpression> window = nullptr);
+	//! The body of a macro member with the arguments substituted
+	unique_ptr<ParsedExpression> SubstituteMacroArguments(
+	    ScalarMacroCatalogEntry &macro_func, const ScalarMacroFunction &macro_def,
+	    vector<unique_ptr<ParsedExpression>> &positional_arguments,
+	    InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> &named_arguments,
+	    optional_ptr<const WindowExpression> window = nullptr);
 	void FindAggregateExprs(ParsedExpression &expr, vector<reference<FunctionExpression>> &exprs);
 	//! Unfold a macro call into its body with the arguments substituted, returning the macro member that was used
 	MacroFunction &UnfoldMacroExpression(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,

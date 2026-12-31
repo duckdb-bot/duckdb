@@ -1,0 +1,21 @@
+# name: test/sql/types/struct/struct_cast_member_case_source.test
+# description: Casts from STRUCT types whose member names differ only in case are two expressions
+# group: [struct]
+
+statement ok
+CREATE TABLE numbers (i INTEGER);
+
+statement ok
+INSERT INTO numbers VALUES (7), (8);
+
+query TT
+SELECT CAST({'a': i} AS VARCHAR), CAST({'A': i} AS VARCHAR) FROM numbers ORDER BY i;
+----
+{'a': 7}	{'A': 7}
+{'a': 8}	{'A': 8}
+
+query TT
+SELECT CAST({'A': i} AS VARCHAR), CAST({'a': i} AS VARCHAR) FROM numbers ORDER BY i;
+----
+{'A': 7}	{'a': 7}
+{'A': 8}	{'a': 8}

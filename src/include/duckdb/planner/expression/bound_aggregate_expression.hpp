@@ -18,6 +18,8 @@ namespace duckdb {
 class BoundAggregateExpression : public Expression {
 public:
 	static constexpr const ExpressionClass TYPE = ExpressionClass::BOUND_AGGREGATE;
+	//! Returns the first argument of the first row with the lowest or highest second argument
+	static constexpr const char *SELECTS_FIRST_ROW_PROPERTY = "duckdb.aggregate.selects_first_row";
 	//! Preserves the first argument's domain for singleton input when the second argument is non-NULL
 	static constexpr const char *NON_NULL_SELECTOR_DOMAIN_PROPERTY = "duckdb.aggregate.non_null_selector_domain";
 	//! Stores the returned first argument as a sort key, which does not keep the sign of a zero

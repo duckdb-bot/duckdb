@@ -11,6 +11,7 @@
 #include "duckdb/function/window/window_shared_expressions.hpp"
 #include "duckdb/main/settings/debug.hpp"
 #include "duckdb/main/settings/optimizer.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 
@@ -37,7 +38,9 @@ static BoundWindowExpression &SimplifyWindowedAggregate(BoundWindowExpression &w
 	if (wexpr.AggregateFunction() && Settings::Get<EnableOptimizerSetting>(context)) {
 		const auto &aggr = wexpr.AggregateFunction();
 		auto &arg_orders = wexpr.ArgOrdersMutable();
-		if (aggr->GetDistinctDependent() != AggregateDistinctDependent::DISTINCT_DEPENDENT) {
+		// DISTINCT never removes the selected row, but its tree does not follow the order of the frame
+		if (aggr->GetDistinctDependent() != AggregateDistinctDependent::DISTINCT_DEPENDENT ||
+		    aggr->GetProperties().GetBooleanProperty(BoundAggregateExpression::SELECTS_FIRST_ROW_PROPERTY)) {
 			wexpr.DistinctMutable() = false;
 		}
 		if (aggr->GetOrderDependent() != AggregateOrderDependent::ORDER_DEPENDENT) {

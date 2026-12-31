@@ -73,6 +73,8 @@ static bool CAPICastFunction(Vector &input, Vector &output, idx_t count, CastPar
 		HandleCastError::AssignError(exec_info.error_message, parameters);
 	}
 
+	// a nested cast can use the output as the elements of a constant, which are flat
+	FlattenDictionaries(output);
 	if (is_const && count == 1 && (success || !parameters.strict)) {
 		output.SetVectorType(VectorType::CONSTANT_VECTOR);
 	}
@@ -138,6 +140,7 @@ void duckdb_cast_function_set_row_error(duckdb_function_info info, const char *e
 		return;
 	}
 	auto &output_vector = *reinterpret_cast<duckdb::Vector *>(output);
+	duckdb::FlattenDictionaries(output_vector);
 	duckdb::FlatVector::SetNull(output_vector, row, true);
 }
 

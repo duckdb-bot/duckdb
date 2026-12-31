@@ -118,6 +118,35 @@ static void CAPIRegisterWeightedSum(duckdb_connection connection, const char *na
 	duckdb_destroy_aggregate_function(nullptr);
 }
 
+static void WeightedSumFinalizeSliced(duckdb_function_info info, duckdb_aggregate_state *source, duckdb_vector result,
+                                      idx_t count, idx_t offset) {
+	WeightedSumFinalize(info, source, result, count, offset);
+	auto all_rows = duckdb_create_selection_vector(offset + count);
+	for (idx_t i = 0; i < offset + count; i++) {
+		duckdb_selection_vector_get_data_ptr(all_rows)[i] = sel_t(i);
+	}
+	duckdb_slice_vector(result, all_rows, offset + count);
+	duckdb_destroy_selection_vector(all_rows);
+}
+
+TEST_CASE("Test an aggregate function that slices its result", "[capi]") {
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	auto function = CAPIGetAggregateFunction(tester.connection, "sliced_sum", 1);
+	duckdb_aggregate_function_set_functions(function, WeightedSumSize, WeightedSumInit, WeightedSumUpdate,
+	                                        WeightedSumCombine, WeightedSumFinalizeSliced);
+	REQUIRE(duckdb_register_aggregate_function(tester.connection, function) == DuckDBSuccess);
+	duckdb_destroy_aggregate_function(&function);
+
+	result = tester.Query("SELECT sliced_sum(i) FROM range(10) t(i) GROUP BY i % 2 ORDER BY ALL");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 2);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 20);
+	REQUIRE(result->Fetch<int64_t>(0, 1) == 25);
+}
+
 struct CAPICallbacks {
 	duckdb_aggregate_state_size state_size;
 	duckdb_aggregate_init_t init;

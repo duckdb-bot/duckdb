@@ -14,6 +14,15 @@
 
 #include <string.h>
 
+//! The functions of the C API read and write flat vectors, so a vector of duckdb_slice_vector is flattened first
+static duckdb::Vector *GetFlatVector(duckdb_vector vector) {
+	auto result = reinterpret_cast<duckdb::Vector *>(vector);
+	if (result->GetVectorType() == duckdb::VectorType::DICTIONARY_VECTOR) {
+		result->Flatten();
+	}
+	return result;
+}
+
 duckdb_data_chunk duckdb_create_data_chunk(duckdb_logical_type *column_types, idx_t column_count) {
 	if (!column_types) {
 		return nullptr;
@@ -106,6 +115,13 @@ void duckdb_data_chunk_set_size(duckdb_data_chunk chunk, idx_t size) {
 	}
 	auto dchunk = reinterpret_cast<duckdb::DataChunk *>(chunk);
 	try {
+		for (auto &vector : dchunk->data) {
+			// a dictionary vector cannot change its size, and a field can have another size than its struct
+			const auto is_dictionary = vector.GetVectorType() == duckdb::VectorType::DICTIONARY_VECTOR;
+			if (vector.GetBufferRef() && (!is_dictionary || vector.size() != size)) {
+				duckdb::FlattenDictionaries(vector);
+			}
+		}
 		dchunk->SetChildCardinality(size);
 	} catch (...) {
 		// we cannot return exceptions here...
@@ -125,7 +141,7 @@ void *duckdb_vector_get_data(duckdb_vector vector) {
 	if (!vector) {
 		return nullptr;
 	}
-	auto v = reinterpret_cast<duckdb::Vector *>(vector);
+	auto v = GetFlatVector(vector);
 	return duckdb::FlatVector::GetDataMutable(*v);
 }
 
@@ -133,7 +149,7 @@ uint64_t *duckdb_vector_get_validity(duckdb_vector vector) {
 	if (!vector) {
 		return nullptr;
 	}
-	auto v = reinterpret_cast<duckdb::Vector *>(vector);
+	auto v = GetFlatVector(vector);
 	switch (v->GetVectorType()) {
 	case duckdb::VectorType::CONSTANT_VECTOR:
 		return duckdb::ConstantVector::Validity(*v).GetData();
@@ -148,7 +164,7 @@ void duckdb_vector_ensure_validity_writable(duckdb_vector vector) {
 	if (!vector) {
 		return;
 	}
-	auto v = reinterpret_cast<duckdb::Vector *>(vector);
+	auto v = GetFlatVector(vector);
 	auto &validity = duckdb::FlatVector::ValidityMutable(*v);
 	validity.EnsureWritable();
 }
@@ -190,7 +206,7 @@ void duckdb_unsafe_vector_assign_string_element_len(duckdb_vector vector, idx_t 
 	if (!vector) {
 		return;
 	}
-	auto v = reinterpret_cast<duckdb::Vector *>(vector);
+	auto v = GetFlatVector(vector);
 	auto data = duckdb::FlatVector::GetDataMutable<duckdb::string_t>(*v);
 	data[index] = duckdb::StringVector::AddStringOrBlob(*v, str, str_len);
 }
@@ -199,7 +215,7 @@ duckdb_vector duckdb_list_vector_get_child(duckdb_vector vector) {
 	if (!vector) {
 		return nullptr;
 	}
-	auto v = reinterpret_cast<duckdb::Vector *>(vector);
+	auto v = GetFlatVector(vector);
 	return reinterpret_cast<duckdb_vector>(&duckdb::ListVector::GetChildMutable(*v));
 }
 
@@ -216,6 +232,7 @@ duckdb_state duckdb_list_vector_set_size(duckdb_vector vector, idx_t size) {
 		return DuckDBError;
 	}
 	auto v = reinterpret_cast<duckdb::Vector *>(vector);
+	duckdb::FlattenDictionaries(*v);
 	duckdb::ListVector::SetListSize(*v, size);
 	return DuckDBSuccess;
 }
@@ -225,6 +242,7 @@ duckdb_state duckdb_list_vector_reserve(duckdb_vector vector, idx_t required_cap
 		return DuckDBError;
 	}
 	auto v = reinterpret_cast<duckdb::Vector *>(vector);
+	duckdb::FlattenDictionaries(*v);
 	duckdb::ListVector::Reserve(*v, required_capacity);
 	return DuckDBSuccess;
 }
@@ -233,7 +251,7 @@ duckdb_vector duckdb_struct_vector_get_child(duckdb_vector vector, idx_t index) 
 	if (!vector) {
 		return nullptr;
 	}
-	auto v = reinterpret_cast<duckdb::Vector *>(vector);
+	auto v = GetFlatVector(vector);
 	return reinterpret_cast<duckdb_vector>(&duckdb::StructVector::GetEntries(*v)[index]);
 }
 
@@ -241,7 +259,7 @@ duckdb_vector duckdb_array_vector_get_child(duckdb_vector vector) {
 	if (!vector) {
 		return nullptr;
 	}
-	auto v = reinterpret_cast<duckdb::Vector *>(vector);
+	auto v = GetFlatVector(vector);
 	return reinterpret_cast<duckdb_vector>(&duckdb::ArrayVector::GetChildMutable(*v));
 }
 
@@ -303,6 +321,7 @@ void duckdb_vector_copy_sel(duckdb_vector src, duckdb_vector dst, duckdb_selecti
 	auto d_src = reinterpret_cast<duckdb::Vector *>(src);
 	auto d_dst = reinterpret_cast<duckdb::Vector *>(dst);
 	auto d_sel = reinterpret_cast<duckdb::SelectionVector *>(sel);
+	duckdb::FlattenDictionaries(*d_dst);
 	duckdb::VectorOperations::Copy(*d_src, *d_dst, *d_sel, src_count, src_offset, dst_offset);
 }
 

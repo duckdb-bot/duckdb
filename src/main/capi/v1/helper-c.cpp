@@ -7,6 +7,31 @@
 
 namespace duckdb {
 
+void FlattenDictionaries(Vector &vector) {
+	if (vector.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+		vector.Flatten();
+	}
+	if (vector.GetVectorType() != VectorType::FLAT_VECTOR && vector.GetVectorType() != VectorType::CONSTANT_VECTOR) {
+		return;
+	}
+	// a constant keeps its value for any number of rows, but its elements can be a dictionary
+	switch (vector.GetType().InternalType()) {
+	case PhysicalType::LIST:
+		FlattenDictionaries(ListVector::GetChildMutable(vector));
+		break;
+	case PhysicalType::ARRAY:
+		FlattenDictionaries(ArrayVector::GetChildMutable(vector));
+		break;
+	case PhysicalType::STRUCT:
+		for (auto &child : StructVector::GetEntries(vector)) {
+			FlattenDictionaries(child);
+		}
+		break;
+	default:
+		break;
+	}
+}
+
 void PrepareCAPIVector(Vector &result) {
 	switch (result.GetType().InternalType()) {
 	case PhysicalType::STRUCT:

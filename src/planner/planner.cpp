@@ -67,7 +67,7 @@ static bool ContainsDataSource(const LogicalOperator &op) {
 
 // Planning can embed the current database state in the plan, so a reused plan can miss later changes.
 static bool PlanDependsOnData(const StatementProperties &properties, const LogicalOperator &op) {
-	return !properties.read_databases.empty() && ContainsDataSource(op);
+	return properties.reads_data && ContainsDataSource(op);
 }
 
 static void RequireRebindOfDataDependentPrepares(LogicalOperator &op) {
@@ -240,6 +240,7 @@ struct BindSignatureState {
 		}
 		return modified.size() == other_modified.size() &&
 		       properties.read_databases == other.properties.read_databases &&
+		       properties.reads_data == other.properties.reads_data &&
 		       properties.requires_valid_transaction == other.properties.requires_valid_transaction &&
 		       properties.return_type == other.properties.return_type &&
 		       properties.always_require_rebind == other.properties.always_require_rebind &&

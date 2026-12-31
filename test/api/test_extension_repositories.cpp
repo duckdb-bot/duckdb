@@ -7,6 +7,7 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/extension_install_info.hpp"
 #include "duckdb/main/extension_repository_manager.hpp"
+#include "test_environment.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -32,6 +33,26 @@ static bool KeyIsTrusted(DatabaseInstance &db, ExtensionRepositoryType type, con
 		}
 	}
 	return false;
+}
+
+TEST_CASE("An extension repository needs a home directory or a repository directory", "[api]") {
+	TestNoHomeDirectoryScope no_home_directory;
+	DBConfig config;
+	config.SetOptionByName("allow_extension_repositories", "allowed");
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	auto result = con.Query(StringUtil::Format(
+	    "CREATE EXTENSION REPOSITORY acme WITH PREFIX 'http://acme.com' USING PUBLIC KEY '%s'", TEST_PUBLIC_KEY));
+	REQUIRE(result->HasError());
+	REQUIRE(
+	    StringUtil::Contains(result->GetError(), "Can't find the home directory to store the extension repository"));
+	REQUIRE(!KeyIsTrusted(*db.instance, ExtensionRepositoryType::USER_PROVIDED, "acme", TEST_PUBLIC_KEY));
+
+	// no directory is accessed, so this works without access to any
+	REQUIRE_NO_FAIL(con.Query("SET enable_external_access = false"));
+	REQUIRE_NO_FAIL(con.Query("FROM duckdb_extension_repositories()"));
+	REQUIRE_NO_FAIL(con.Query("DROP EXTENSION REPOSITORY IF EXISTS acme"));
 }
 
 TEST_CASE("Test that the public key of a trusted extension repository is trusted", "[api]") {

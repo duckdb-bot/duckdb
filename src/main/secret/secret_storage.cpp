@@ -279,7 +279,7 @@ LocalFileSecretStorage::LocalFileSecretStorage(SecretManager &manager, DatabaseI
 	// Check existence of persistent secret dir
 	try {
 		auto &fs = FileSystem::GetLocal(db);
-		if (fs.DirectoryExists(secret_path)) {
+		if (!secret_path.empty() && fs.DirectoryExists(secret_path)) {
 			fs.ListFiles(secret_path, [&](const string &fname, bool is_dir) {
 				string full_path = fs.JoinPath(secret_path, fname);
 
@@ -389,6 +389,13 @@ string LocalFileSecretStorage::SecretNameFromFileName(const string &file_name) {
 }
 
 void LocalFileSecretStorage::WriteSecret(const BaseSecret &secret, OnCreateConflict on_conflict) {
+	if (secret_path.empty()) {
+		throw IOException(
+		    "There is no directory to store the persistent secret %s in, the default one needs a home "
+		    "directory\nSpecify a directory using the SET secret_directory='/path/to/dir' option before any "
+		    "secret is used.",
+		    secret.GetName());
+	}
 	auto &fs = FileSystem::GetLocal(db);
 
 	// We may need to create the secret dir here if the directory was not present during LocalFileSecretStorage

@@ -433,6 +433,11 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
          R"SQL(INSERT INTO tbl (VALUES (1)))SQL",
      },
      false},
+    {R"SQL(INSERT INTO s.tbl VALUES (3), (1), (2) ORDER BY 1 LIMIT 2)SQL",
+     {
+         R"SQL(INSERT INTO tbl (VALUES (3), (1), (2)) ORDER BY 1 LIMIT 2)SQL",
+     },
+     false},
     {R"SQL(INSERT INTO s.tbl SELECT i FROM local_tbl)SQL", {}, false},
     {R"SQL(UPDATE s.tbl SET i = i + 1 WHERE i > 2)SQL",
      {

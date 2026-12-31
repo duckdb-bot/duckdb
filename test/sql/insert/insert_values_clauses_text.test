@@ -1,0 +1,103 @@
+# name: test/sql/insert/insert_values_clauses_text.test
+# description: The text of an INSERT from a VALUES list keeps the clauses behind the list
+# group: [insert]
+
+statement ok
+CREATE TEMP TABLE log(i INTEGER DEFAULT 9, tag INTEGER DEFAULT 8);
+
+statement ok
+CREATE TEMP TABLE keyed(i INTEGER PRIMARY KEY);
+
+statement ok
+PREPARE plain AS INSERT INTO log (i) VALUES (3), (1), (2);
+
+statement ok
+PREPARE ordered AS INSERT INTO log (i) VALUES (3), (1), (2) ORDER BY i DESC LIMIT 2;
+
+statement ok
+PREPARE skipped AS INSERT INTO log (i) VALUES (3), (1), (2) OFFSET 1;
+
+statement ok
+PREPARE nested AS INSERT INTO log (i) (VALUES (3), (1), (2) ORDER BY i LIMIT 2) ORDER BY i DESC;
+
+statement ok
+PREPARE defaults AS INSERT INTO log VALUES (DEFAULT, 1), (5, DEFAULT) LIMIT 1;
+
+statement ok
+PREPARE returned AS INSERT INTO keyed VALUES (3), (1), (2) ORDER BY i LIMIT 2 ON CONFLICT DO NOTHING RETURNING i;
+
+query II
+SELECT name, statement FROM duckdb_prepared_statements() WHERE statement LIKE 'INSERT%' ORDER BY name;
+----
+defaults	INSERT INTO log (VALUES (DEFAULT, 1), (5, DEFAULT)) LIMIT 1
+nested	INSERT INTO log (i) ((VALUES (3), (1), (2)) ORDER BY i LIMIT 2) ORDER BY i DESC
+ordered	INSERT INTO log (i) (VALUES (3), (1), (2)) ORDER BY i DESC LIMIT 2
+plain	INSERT INTO log (i) (VALUES (3), (1), (2))
+returned	INSERT INTO keyed (VALUES (3), (1), (2)) ORDER BY i LIMIT 2 ON CONFLICT DO NOTHING RETURNING i
+skipped	INSERT INTO log (i) (VALUES (3), (1), (2)) OFFSET 1
+
+statement ok
+CREATE TEMP TABLE events(i INTEGER);
+
+statement ok
+CREATE TRIGGER fill AFTER INSERT ON events FOR EACH STATEMENT INSERT INTO log (i) VALUES (3), (1), (2) ORDER BY i LIMIT 2;
+
+query I
+SELECT sql FROM duckdb_triggers();
+----
+CREATE TRIGGER fill AFTER INSERT ON events FOR EACH STATEMENT INSERT INTO log (i) (VALUES (3), (1), (2)) ORDER BY i LIMIT 2;
+
+# the text inserts the rows that the statement inserts
+foreach verification none reparse_statement
+
+statement ok
+SET debug_verify_statement = '{verification}';
+
+statement ok
+INSERT INTO log VALUES (3, 1), (1, 1), (2, 1) ORDER BY i DESC LIMIT 2;
+
+statement ok
+INSERT INTO log VALUES (3, 2), (1, 2), (2, 2) OFFSET 1;
+
+statement ok
+INSERT INTO log VALUES (4, 3), (3, 3), (2, 3), (1, 3) LIMIT 50 PERCENT;
+
+statement ok
+INSERT INTO log (VALUES (3, 4), (1, 4), (2, 4) ORDER BY i LIMIT 2) ORDER BY i DESC;
+
+statement ok
+INSERT INTO log VALUES (3, 5), (DEFAULT, 5), (1, 5) ORDER BY i DESC LIMIT 2;
+
+statement ok
+INSERT INTO log VALUES (3, 6), (1, 6), (3, 6) ORDER BY i DESC LIMIT 1 BY i;
+
+statement ok
+WITH added AS (INSERT INTO log VALUES (3, 7), (1, 7), (2, 7) ORDER BY i LIMIT 2 RETURNING i) SELECT i FROM added;
+
+query II
+SELECT tag, list(i ORDER BY rowid) FROM log GROUP BY tag ORDER BY tag;
+----
+1	[3, 2]
+2	[1, 2]
+3	[4, 3]
+4	[2, 1]
+5	[9, 3]
+6	[3, 1]
+7	[1, 2]
+
+query I rowsort
+INSERT INTO keyed VALUES (3), (1), (2) ORDER BY i LIMIT 2 ON CONFLICT DO NOTHING RETURNING i;
+----
+1
+2
+
+statement ok
+RESET debug_verify_statement;
+
+statement ok
+DELETE FROM log;
+
+statement ok
+DELETE FROM keyed;
+
+endloop

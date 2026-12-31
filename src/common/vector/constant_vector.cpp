@@ -35,6 +35,12 @@ buffer_ptr<VectorBuffer> CreateConstantBuffer(const Value &value, count_t count)
 
 void ConstantVector::Reference(Vector &vector, const Value &value, count_t count) {
 	D_ASSERT(vector.GetType() == value.type());
+	auto row = value.GetVectorRow();
+	if (row && row->GetType() == value.type()) {
+		// the value holds its children in a vector, which the constant shares
+		vector.SetBuffer(VectorBuffer::ConstantReference(*row, 0, count));
+		return;
+	}
 	vector.SetBuffer(CreateConstantBuffer(value, count));
 }
 

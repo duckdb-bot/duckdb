@@ -43,6 +43,7 @@ class Value {
 	friend struct ArrayValue;
 	friend struct MapValue;
 	friend struct TypeValue;
+	friend struct NestedValueInfo;
 
 public:
 	//! Create an empty NULL value of the specified type
@@ -198,6 +199,9 @@ public:
 	//! Create a map value with the given entries
 	DUCKDB_API static Value MAP(const LogicalType &key_type, const LogicalType &value_type, vector<Value> keys,
 	                            vector<Value> values);
+	//! Create a list, array or struct value that holds a copy of one row of a vector. Its child values are only made
+	//! when they are asked for
+	DUCKDB_API static Value FromVectorRow(const Vector &vector, idx_t row);
 	//! Create a map value from a set of key-value pairs
 	DUCKDB_API static Value MAP(const InsertionOrderPreservingMap<string> &kv_pairs);
 
@@ -341,6 +345,9 @@ public:
 		return out;
 	}
 	DUCKDB_API void Print() const;
+
+	//! The vector of one row that a value created by FromVectorRow holds, nullptr for any other value
+	DUCKDB_API optional_ptr<const Vector> GetVectorRow() const;
 
 private:
 	void SerializeInternal(Serializer &serializer, bool serialize_type) const;

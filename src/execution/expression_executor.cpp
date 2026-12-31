@@ -5,7 +5,10 @@
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/database.hpp"
 
+#include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/execution_context.hpp"
@@ -174,6 +177,72 @@ void ExpressionExecutor::ExecuteExpression(idx_t expr_idx, Vector &result, const
 	Execute(*expressions[expr_idx], states[expr_idx]->root_state.get(), &sel, count, result);
 }
 
+//! The number of values nested in `count` rows of a vector from `offset` on, or more than the limit once it is passed
+//! A NULL row nests no values
+static idx_t CountNestedValues(const Vector &vector, idx_t offset, idx_t count, idx_t limit) {
+	auto &type = vector.GetType();
+	auto physical_type = type.InternalType();
+	if (physical_type != PhysicalType::LIST && physical_type != PhysicalType::ARRAY &&
+	    physical_type != PhysicalType::STRUCT) {
+		return 0;
+	}
+	vector.Flatten();
+	auto &validity = FlatVector::Validity(vector);
+	idx_t total = 0;
+	// the rows are taken in runs of valid rows, which the children are counted for
+	idx_t row = offset;
+	const idx_t end = offset + count;
+	while (row < end && total <= limit) {
+		if (!validity.RowIsValid(row)) {
+			row++;
+			continue;
+		}
+		idx_t run_end = row + 1;
+		while (run_end < end && validity.RowIsValid(run_end)) {
+			run_end++;
+		}
+		const idx_t run_count = run_end - row;
+		switch (physical_type) {
+		case PhysicalType::LIST: {
+			auto entries = FlatVector::GetData<list_entry_t>(vector);
+			auto &child = ListVector::GetChild(vector);
+			bool nested_child = child.GetType().IsNested();
+			for (idx_t i = row; i < run_end && total <= limit; i++) {
+				total += entries[i].length;
+				if (nested_child && total <= limit) {
+					total += CountNestedValues(child, entries[i].offset, entries[i].length, limit - total);
+				}
+			}
+			break;
+		}
+		case PhysicalType::ARRAY: {
+			auto array_size = ArrayType::GetSize(type);
+			auto &child = ArrayVector::GetChild(vector);
+			total += run_count * array_size;
+			if (total <= limit && child.GetType().IsNested()) {
+				total += CountNestedValues(child, row * array_size, run_count * array_size, limit - total);
+			}
+			break;
+		}
+		default: {
+			auto &children = StructVector::GetEntries(vector);
+			total += run_count * children.size();
+			for (auto &child : children) {
+				if (total > limit) {
+					break;
+				}
+				if (child.GetType().IsNested()) {
+					total += CountNestedValues(child, row, run_count, limit - total);
+				}
+			}
+			break;
+		}
+		}
+		row = run_end;
+	}
+	return total;
+}
+
 Value ExpressionExecutor::EvaluateScalar(ClientContext &context, const Expression &expr, bool allow_unfoldable) {
 	return EvaluateScalar(context.GetContext(), expr, allow_unfoldable);
 }
@@ -188,6 +257,10 @@ Value ExpressionExecutor::EvaluateScalar(Context &context, const Expression &exp
 	executor.ExecuteExpression(result);
 
 	D_ASSERT(allow_unfoldable || result.GetVectorType() == VectorType::CONSTANT_VECTOR);
+	if (CountNestedValues(result, 0, 1, MAX_NESTED_CONSTANT_VALUES) > MAX_NESTED_CONSTANT_VALUES) {
+		// a long list stays in a vector, without a value for each element
+		return Value::FromVectorRow(result, 0).WithType(expr.GetReturnType());
+	}
 	auto result_value = result.GetValue(0);
 	D_ASSERT(result_value.type().InternalType() == expr.GetReturnType().InternalType());
 	return result_value.WithType(expr.GetReturnType());

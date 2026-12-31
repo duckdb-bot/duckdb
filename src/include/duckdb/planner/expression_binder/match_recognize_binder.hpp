@@ -123,6 +123,7 @@ protected:
 	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) override;
 	BindResult BindAggregate(const FunctionExpression &expr, AggregateFunctionCatalogEntry &function,
 	                         idx_t depth) override;
+	BindResult BindUnnest(const FunctionExpression &function, idx_t depth, bool root_expression) override;
 	string UnsupportedAggregateMessage() override;
 
 public:

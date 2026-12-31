@@ -218,6 +218,9 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 				if (catalog.empty()) {
 					continue;
 				}
+			} else {
+				// a database that the search path names has to be attached for its tables to be listed
+				Catalog::GetCatalog(context, catalog);
 			}
 			auto schema = Catalog::GetSchema(context, catalog, entry.GetSchemaPath(), OnEntryNotFound::RETURN_NULL);
 			if (schema) {

@@ -213,8 +213,10 @@ public:
 	//! Replay index insert and delete operations buffered during WAL replay.
 	//! table_types has the physical types of the table in the order they appear, not logical (no generated columns).
 	//! mapped_column_ids maps each buffered data column to its physical table column.
+	//! With a context, an interrupt or the deadline of its query stops the replay, which leaves this index incomplete.
 	void ApplyBufferedReplays(const vector<LogicalType> &table_types, BufferedIndexReplays &buffered_replays,
-	                          const vector<StorageIndex> &mapped_column_ids);
+	                          const vector<StorageIndex> &mapped_column_ids,
+	                          optional_ptr<ClientContext> context = nullptr);
 
 protected:
 	friend class IndexDeltas;

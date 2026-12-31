@@ -4,6 +4,7 @@
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/radix.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -225,7 +226,8 @@ struct BufferedReplayState {
 } // namespace
 
 void BoundIndex::ApplyBufferedReplays(const vector<LogicalType> &table_types, BufferedIndexReplays &buffered_replays,
-                                      const vector<StorageIndex> &mapped_column_ids) {
+                                      const vector<StorageIndex> &mapped_column_ids,
+                                      optional_ptr<ClientContext> context) {
 	if (!buffered_replays.HasBufferedReplays()) {
 		return;
 	}
@@ -251,6 +253,9 @@ void BoundIndex::ApplyBufferedReplays(const vector<LogicalType> &table_types, Bu
 
 		idx_t current_row = replay_range.start;
 		while (current_row < replay_range.end) {
+			if (context) {
+				context->FastInterruptCheck();
+			}
 			// Scan the next DataChunk from the ColumnDataCollection buffer if the current row is on or after
 			// that chunk's starting row index.
 			if (current_row >= state.scan_state.next_row_index) {

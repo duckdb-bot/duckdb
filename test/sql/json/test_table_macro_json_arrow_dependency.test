@@ -1,0 +1,115 @@
+# name: test/sql/json/test_table_macro_json_arrow_dependency.test
+# description: Expanding a table macro whose table function takes a JSON arrow is no use of a scalar macro with that name
+# group: [json]
+
+require json
+
+statement ok
+SET enable_macro_dependencies = true;
+
+statement ok
+CREATE MACRO inner_call(n) AS TABLE SELECT * FROM repeat_row('{"a":1}' -> 'a', num_rows = n);
+
+# the scalar macro is created after the table macro that calls the table function
+statement ok
+CREATE MACRO repeat_row(a) AS a;
+
+statement ok
+CREATE MACRO outer_call(z) AS TABLE SELECT * FROM inner_call(z);
+
+statement ok
+CREATE MACRO scalar_caller(z) AS (SELECT count(*) FROM inner_call(z));
+
+# a scalar macro whose own subquery calls the table function, and a macro that calls that one
+statement ok
+CREATE MACRO subquery_callee(n) AS (SELECT count(*) FROM repeat_row('{"a":1}' -> 'a', num_rows = n));
+
+statement ok
+CREATE MACRO subquery_caller(z) AS subquery_callee(z);
+
+statement ok
+CREATE OR REPLACE MACRO repeat_row(a) AS a + 1;
+
+query I
+SELECT repeat_row(1);
+----
+2
+
+statement ok
+DROP MACRO repeat_row;
+
+query I
+SELECT count(*) FROM outer_call(2);
+----
+2
+
+query I
+SELECT scalar_caller(2);
+----
+2
+
+query I
+SELECT subquery_caller(2);
+----
+2
+
+# a scalar macro that takes the arrow stays a dependency of the macro that calls it
+statement ok
+CREATE MACRO jx(a) AS a;
+
+statement ok
+CREATE MACRO callee(n) AS TABLE SELECT jx('{"a":1}' -> 'a') AS r FROM range(n);
+
+statement ok
+CREATE MACRO caller(z) AS TABLE SELECT * FROM callee(z);
+
+statement error
+DROP MACRO jx;
+----
+table macro function "callee" depends on macro function "jx"
+
+# also when only the expansion in the macro that calls it reports the scalar macro
+statement ok
+CREATE MACRO jy(a) AS a;
+
+statement ok
+CREATE MACRO scalar_callee(n) AS (SELECT jy('{"a":1}' -> 'a') FROM range(n));
+
+statement ok
+CREATE MACRO scalar_outer(z) AS scalar_callee(z);
+
+query I
+SELECT scalar_outer(1);
+----
+1
+
+statement error
+DROP MACRO jy;
+----
+depends on macro function "jy"
+
+query I
+SELECT scalar_outer(1);
+----
+1
+
+# a view
+statement ok
+SET enable_macro_dependencies = false;
+
+statement ok
+SET enable_view_dependencies = true;
+
+statement ok
+CREATE MACRO repeat_row(a) AS a;
+
+statement ok
+CREATE VIEW v AS SELECT * FROM inner_call(2);
+
+statement ok
+DROP MACRO repeat_row;
+
+query I
+SELECT count(*) FROM v;
+----
+2

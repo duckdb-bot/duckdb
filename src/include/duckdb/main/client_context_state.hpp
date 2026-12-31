@@ -52,7 +52,8 @@ public:
 		QueryEnd(context);
 	}
 	//! A statement of the active query starts, after QueryBegin and before it is planned. A statement that expands
-	//! into several runs them as one query, with a StatementBegin and StatementEnd for each
+	//! into several runs them as one query, with a StatementBegin and StatementEnd for each. Every state gets both,
+	//! also when the StatementBegin of one of them throws, which fails the statement
 	virtual void StatementBegin(ClientContext &context) {
 	}
 	//! A statement of the active query released its executor and plan, before the next one starts

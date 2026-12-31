@@ -1982,7 +1982,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 			if (result.escaped) {
 				if (result.cur_col_id >= result.number_of_columns && result.tolerate_extra_columns) {
 					result.used_unstrictness = true;
-				} else if (!result.HandleTooManyColumnsError(over_buffer_string.c_str(), over_buffer_string.size())) {
+				} else if (!result.HandleTooManyColumnsError(value.GetData(), value.GetSize())) {
 					const auto str_ptr = over_buffer_string.c_str() + result.quoted_position;
 					if (result.parse_chunk.data[result.chunk_col_id].GetType() != LogicalType::VARCHAR) {
 						// We cant have escapes on non varchar columns
@@ -2017,7 +2017,8 @@ void StringValueScanner::ProcessOverBufferValue() {
 			if (result.escaped) {
 				if (result.cur_col_id >= result.number_of_columns && result.tolerate_extra_columns) {
 					result.used_unstrictness = true;
-				} else if (!result.HandleTooManyColumnsError(over_buffer_string.c_str(), over_buffer_string.size())) {
+				} else if (!result.HandleTooManyColumnsError(over_buffer_string.c_str(),
+				                                             over_buffer_string.size() - extra_delimiter_bytes)) {
 					const auto &sm_options = result.state_machine.dialect_options.state_machine_options;
 					if (sm_options.ToggleQuotes()) {
 						// normalize the raw bytes without the trailing delimiter prefix, through the scratch heap

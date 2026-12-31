@@ -118,6 +118,10 @@ private:
 	//! Highest number of columns found
 	idx_t max_columns_found = 0;
 	idx_t max_columns_found_error = 0;
+	//! Highest number of columns that a dialect with quoted values found
+	idx_t max_columns_found_quoted = 0;
+	//! If the detection leaves out the comments and extra values that the scan drops
+	bool count_as_scan = false;
 	bool best_candidate_is_strict = false;
 	//! Current Candidates being considered
 	vector<unique_ptr<ColumnCountScanner>> candidates;
@@ -151,6 +155,8 @@ private:
 	                             vector<unique_ptr<ColumnCountScanner>> &successful_candidates);
 	//! 3. Refine Candidates over remaining chunks
 	void RefineCandidates();
+	//! 4. Repeats the first three steps without the comments and extra values that the scan drops
+	void DetectDialectAsScan(const DialectCandidates &dialect_candidates);
 
 	//! Checks if candidate still produces good values for the next chunk
 	bool RefineCandidateNextChunk(ColumnCountScanner &candidate) const;

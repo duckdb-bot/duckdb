@@ -1,0 +1,202 @@
+# name: test/sql/copy/csv/sniffer_comment_lines.test
+# description: When no dialect reads the sample, the sniffer leaves out the comment lines that the scan skips
+# group: [csv]
+
+# comment lines and given columns
+statement ok
+COPY (VALUES ('# a note'), ('1,ab'), ('# another note'), ('2,cd'), ('3,ef,')) TO '{TEST_DIR}/comments.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/comments.csv', columns = {'id': 'BIGINT', 'name': 'VARCHAR'});
+----
+1	ab
+2	cd
+3	ef
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/comments.csv', columns = {'id': 'BIGINT', 'name': 'VARCHAR'}, comment = '#', null_padding = true);
+----
+1	ab
+2	cd
+3	ef
+
+statement ok
+CREATE TABLE comments (id BIGINT, name VARCHAR);
+
+statement ok
+COPY comments FROM '{TEST_DIR}/comments.csv';
+
+statement ok
+COPY comments FROM '{TEST_DIR}/comments.csv' (COMMENT '#');
+
+query IIT
+SELECT count(*), sum(id), max(name) FROM comments;
+----
+6	12	ef
+
+# without given columns
+query IIT
+SELECT count(*), sum(column0), Comment FROM read_csv('{TEST_DIR}/comments.csv'), sniff_csv('{TEST_DIR}/comments.csv') GROUP BY ALL;
+----
+3	6	#
+
+# the first comment behind the first chunk of the sample
+statement ok
+COPY (SELECT CASE WHEN i IN (2049, 2500) THEN '# a note' ELSE i || ',x' || i END AS line FROM range(1, 3001) t(i) ORDER BY i) TO '{TEST_DIR}/late_comments.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query IIT
+SELECT count(*), sum(column0), Comment FROM read_csv('{TEST_DIR}/late_comments.csv'), sniff_csv('{TEST_DIR}/late_comments.csv') GROUP BY ALL;
+----
+2998	4496951	#
+
+query II
+SELECT count(*), sum(column0) FROM read_csv('{TEST_DIR}/late_comments.csv', sample_size = -1);
+----
+2998	4496951
+
+# with an extra value in the first chunk, and everything given but the comment character
+statement ok
+COPY (SELECT CASE i WHEN 5 THEN '5,x5,' WHEN 2500 THEN '# a note' ELSE i || ',x' || i END AS line FROM range(1, 3001) t(i) ORDER BY i) TO '{TEST_DIR}/late_comment.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(column0) FROM read_csv('{TEST_DIR}/late_comment.csv', delim = ',', quote = '"', escape = '"');
+----
+2999	4499000
+
+# a comment line in the first chunk
+statement ok
+COPY (SELECT CASE WHEN i = 100 THEN '# a comment' ELSE 'abc,' || i || CASE WHEN i = 7000 THEN ',' ELSE '' END END AS line FROM range(1, 30001) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_line_7000_comment.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query IIT
+SELECT count(*), sum(column1), Comment FROM sniff_csv('{TEST_DIR}/trailing_line_7000_comment.csv'), read_csv('{TEST_DIR}/trailing_line_7000_comment.csv') GROUP BY ALL;
+----
+29999	450014900	#
+
+# a compressed file with carriage return line feed line ends
+statement ok
+COPY (SELECT CASE WHEN i IN (2049, 2500) THEN '# a note' ELSE i || ',x' || i END || chr(13) AS line FROM range(1, 3001) t(i) ORDER BY i) TO '{TEST_DIR}/late_comments.csv.gz' (HEADER false, DELIM '|', QUOTE '', ESCAPE '', COMPRESSION gzip);
+
+query II
+SELECT count(*), sum(column0) FROM read_csv('{TEST_DIR}/late_comments.csv.gz');
+----
+2998	4496951
+
+# a comment with as many values as a row is only skipped when the character is given
+statement ok
+COPY (VALUES ('# a, b, c, d'), ('1,x,'), ('2,y'), ('3,z')) TO '{TEST_DIR}/long_comment.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query II
+SELECT len(s.Columns), len(t.Columns) FROM sniff_csv('{TEST_DIR}/long_comment.csv', comment = '#') s, sniff_csv('{TEST_DIR}/long_comment.csv') t;
+----
+2	1
+
+# every comment is a line of its own
+statement ok
+COPY (VALUES ('# a, b'), ('# c, d'), ('1,x,2,'), ('2,y,3'), ('3,z,4')) TO '{TEST_DIR}/two_comments.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query ITI
+SELECT * FROM read_csv('{TEST_DIR}/two_comments.csv', columns = {'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'});
+----
+1	x	2
+2	y	3
+3	z	4
+
+# a line that starts with the guessed character and can be a row is not skipped
+statement ok
+COPY (SELECT CASE i WHEN 2300 THEN '#7,x' WHEN 2500 THEN '# a note' ELSE i || ',x' || i END AS line FROM range(1, 3001) t(i) ORDER BY i) TO '{TEST_DIR}/comment_or_row.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_or_row.csv');
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_or_row.csv', comment = '#');
+----
+2998
+
+# neither is a part of a value
+statement ok
+COPY (SELECT CASE i WHEN 2300 THEN '2300,x#7' WHEN 2500 THEN '# a note' ELSE i || ',x' || i END AS line FROM range(1, 3001) t(i) ORDER BY i) TO '{TEST_DIR}/comment_in_value.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_in_value.csv');
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+# more comments than one chunk of the sample holds
+statement ok
+COPY (SELECT CASE WHEN i < 3000 THEN '# note ' || i WHEN i = 6000 THEN '"' || i || '","y"' ELSE i || ',x' END AS line FROM range(1, 6001) t(i) ORDER BY i) TO '{TEST_DIR}/many_comments.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query IIT
+SELECT count(*), sum(column0), max(column1) FROM read_csv('{TEST_DIR}/many_comments.csv', comment = '#');
+----
+3001	13504500	y
+
+query IIT
+SELECT count(*), sum(id), max(name) FROM read_csv('{TEST_DIR}/many_comments.csv', columns = {'id': 'BIGINT', 'name': 'VARCHAR'});
+----
+3001	13504500	y
+
+# a guessed character does not skip more lines than the sample has
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/many_comments.csv', columns = {'id': 'BIGINT', 'name': 'VARCHAR'}, sample_size = 2048);
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+# with options that read rows of any length
+statement ok
+COPY (SELECT CASE i WHEN 2101 THEN '1,a,x' WHEN 2102 THEN '2,b,y' WHEN 2103 THEN '3,c' ELSE '# note' END AS line FROM range(1, 2104) t(i) ORDER BY i) TO '{TEST_DIR}/comments_and_short_row.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query ITT
+SELECT * FROM read_csv('{TEST_DIR}/comments_and_short_row.csv', comment = '#', null_padding = true);
+----
+1	a	x
+2	b	y
+3	c	NULL
+
+query ITT
+SELECT * FROM read_csv('{TEST_DIR}/comments_and_short_row.csv', comment = '#', ignore_errors = true);
+----
+1	a	x
+2	b	y
+
+statement ok
+COPY (SELECT CASE i WHEN 2101 THEN '1,a' WHEN 2102 THEN '2,b,x' WHEN 2103 THEN '3,c' ELSE '# note' END AS line FROM range(1, 2104) t(i) ORDER BY i) TO '{TEST_DIR}/comments_and_long_row.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/comments_and_long_row.csv', columns = {'id': 'BIGINT', 'name': 'VARCHAR'}, ignore_errors = true);
+----
+1	a
+3	c
+
+# rows that no delimiter splits evenly stay whole
+query T
+SELECT * FROM read_csv('{TEST_DIR}/comments_and_short_row.csv', comment = '#', column_count_mismatch = 'truncate', header = false);
+----
+1,a,x
+2,b,y
+3,c
+
+# comments behind the first row
+statement ok
+COPY (SELECT CASE WHEN i = 1 THEN '1,x' WHEN i <= 2048 THEN '# note' ELSE '"2","y"' END AS line FROM range(1, 2050) t(i) ORDER BY i) TO '{TEST_DIR}/comments_behind_a_row.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/comments_behind_a_row.csv', columns = {'id': 'BIGINT', 'name': 'VARCHAR'});
+----
+1	x
+2	y
+
+# extra values and comments that cross the end of a buffer
+statement ok
+COPY (SELECT i || '||ab' || CASE WHEN i % 7 = 3 THEN '||||""||NULL' ELSE '' END || CASE WHEN i % 11 = 0 THEN chr(10) || '# a note' ELSE '' END AS line FROM range(1, 201) t(i) ORDER BY i) TO '{TEST_DIR}/buffer_ends.csv' (HEADER false, DELIM ';', QUOTE '', ESCAPE '');
+
+loop size 64 100
+
+query TTI
+SELECT Quote, Comment, len(Columns) FROM sniff_csv('{TEST_DIR}/buffer_ends.csv', delim = '||', nullstr = ['', 'NULL'], buffer_size = {size}, max_line_size = 40);
+----
+"	#	2
+
+endloop

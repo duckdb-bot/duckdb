@@ -350,13 +350,6 @@ public:
 		    states.states[1] == CSVState::RECORD_SEPARATOR || states.states[1] == CSVState::CARRIAGE_RETURN;
 		return current_inside || (previous_inside && record_end);
 	}
-	//! Whether the file ended inside an open quote, also one the embedded quote toggle opened with its last byte
-	inline bool FileEndsInsideQuotes() const {
-		// an escape that is the last byte of the file was read inside quotes as well
-		return states.IsQuotedCurrent() || states.IsState(CSVState::ESCAPE) ||
-		       states.IsState(CSVState::ESCAPE_NO_FIELD) ||
-		       (embedded_quote_fields && states.IsState(CSVState::FIELD_QUOTE));
-	}
 	//! Reads the field a record end inside an open quote left in progress as NULL
 	void AddUnterminatedQuoteNull();
 	//! Whether the file ended inside a quoted value that reads as a value, the embedded quote toggle has its own pass

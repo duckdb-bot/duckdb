@@ -232,7 +232,7 @@ bool AreCommentsAcceptable(const ColumnCountResult &result, idx_t num_cols, cons
 void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner, CandidateStats &stats,
                                          vector<unique_ptr<ColumnCountScanner>> &successful_candidates) {
 	// The sniffed_column_counts variable keeps track of the number of columns found for each row
-	auto &sniffed_column_counts = scanner->ParseChunk();
+	auto &sniffed_column_counts = scanner->GetResult();
 	idx_t dirty_notes = 0;
 	idx_t dirty_notes_minus_comments = 0;
 	idx_t empty_lines = 0;
@@ -366,7 +366,8 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// If padding happened but it is not allowed.
 	const bool invalid_padding = !allow_padding && padding_count > 0;
 
-	const bool comments_are_acceptable = AreCommentsAcceptable(sniffed_column_counts, num_cols, options);
+	const bool comments_are_acceptable =
+	    count_as_scan || AreCommentsAcceptable(sniffed_column_counts, num_cols, options);
 
 	const bool quoted =
 	    scanner->ever_quoted &&
@@ -382,6 +383,9 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	    !set_columns.IsSet();
 
 	max_columns_found_error = num_cols > max_columns_found_error ? num_cols : max_columns_found_error;
+	if (quoted) {
+		max_columns_found_quoted = MaxValue(max_columns_found_quoted, num_cols);
+	}
 
 	// If rows are consistent and no invalid padding happens, this is the best suitable candidate if one of the
 	// following is valid:
@@ -505,6 +509,9 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 
 bool CSVSniffer::RefineCandidateNextChunk(ColumnCountScanner &candidate) const {
 	auto &sniffed_column_counts = candidate.ParseChunk();
+	if (count_as_scan && !sniffed_column_counts.DropExtraValues(max_columns_found)) {
+		return false;
+	}
 	for (idx_t i = 0; i < sniffed_column_counts.result_position; i++) {
 		if (set_columns.IsSet()) {
 			return !set_columns.IsCandidateUnacceptable(
@@ -527,7 +534,7 @@ void CSVSniffer::RefineCandidates() {
 		// No candidates to refine
 		return;
 	}
-	if (candidates.size() == 1 || candidates[0]->FinishedFile()) {
+	if ((candidates.size() == 1 && !count_as_scan) || candidates[0]->FinishedFile()) {
 		// Only one candidate nothing to refine, or all candidates already checked
 		return;
 	}
@@ -619,11 +626,67 @@ NewLineIdentifier CSVSniffer::DetectNewLineDelimiter(CSVBufferManager &buffer_ma
 	return NewLineIdentifier::SINGLE_N;
 }
 
+//! Whether the reader accepts the null strings with a dialect, it refuses those that contain a character of the dialect
+static bool AcceptsNullStrings(const CSVStateMachineOptions &dialect, const vector<string> &null_strings) {
+	const string delimiter = dialect.delimiter.GetValue();
+	const char quote = dialect.quote.GetValue();
+	const char escape = dialect.escape.GetValue();
+	for (auto &null_str : null_strings) {
+		// an escaped character such as \N is accepted
+		const bool is_escaped_character = null_str.size() == 2 && null_str[0] == escape && null_str[1] != '\0';
+		if ((!delimiter.empty() && null_str.find(delimiter) != string::npos) ||
+		    (quote != '\0' && null_str.find(quote) != string::npos) ||
+		    (escape != '\0' && !is_escaped_character && null_str.find(escape) != string::npos)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void CSVSniffer::DetectDialectAsScan(const DialectCandidates &dialect_candidates) {
+	// one column is no better than the result of the first try, unless that one failed behind the first chunk
+	const idx_t min_cols = set_columns.IsSet() || (candidates.empty() && max_columns_found == 1) ? 1 : 2;
+	auto first_candidates = std::move(candidates);
+	const idx_t first_columns = max_columns_found;
+	const idx_t first_lines = lines_sniffed;
+	count_as_scan = true;
+	// a guessed comment character is only used when no dialect reads the sample without one
+	for (auto &comment : dialect_candidates.comment_candidates) {
+		candidates.clear();
+		max_columns_found = 0;
+		CandidateStats stats;
+		auto comment_dialects = dialect_candidates;
+		comment_dialects.comment_candidates = {comment};
+		vector<unique_ptr<ColumnCountScanner>> csv_state_machines;
+		GenerateStateMachineSearchSpace(csv_state_machines, comment_dialects);
+		for (auto &state_machine : csv_state_machines) {
+			if (!AcceptsNullStrings(state_machine->GetStateMachine().state_machine_options, options.null_str)) {
+				continue;
+			}
+			auto &counts = state_machine->GetResult();
+			counts.count_as_scan = true;
+			state_machine->ParseChunk();
+			const idx_t num_cols = set_columns.IsSet() ? set_columns.Size() : counts.GetColumnCountWithoutExtra();
+			if (counts.DropExtraValues(num_cols)) {
+				AnalyzeDialectCandidate(std::move(state_machine), stats, candidates);
+			}
+		}
+		RefineCandidates();
+		if (!candidates.empty() && max_columns_found >= min_cols) {
+			return;
+		}
+	}
+	candidates = std::move(first_candidates);
+	max_columns_found = first_columns;
+	lines_sniffed = first_lines;
+}
+
 // Dialect Detection consists of five steps:
 // 1. Generate a search space of all possible dialects
 // 2. Generate a state machine for each dialect
 // 3. Analyze the first chunk of the file and find the best dialect candidates
 // 4. Analyze the remaining chunks of the file and find the best dialect candidate
+// 5. If this finds no table, repeat it without the comments and extra values that the scan drops
 void CSVSniffer::DetectDialect() {
 	// Variables for Dialect Detection
 	DialectCandidates dialect_candidates(options.dialect_options.state_machine_options);
@@ -634,10 +697,27 @@ void CSVSniffer::DetectDialect() {
 	GenerateStateMachineSearchSpace(csv_state_machines, dialect_candidates);
 	// Step 2: Analyze all candidates on the first chunk
 	for (auto &state_machine : csv_state_machines) {
+		state_machine->ParseChunk();
 		AnalyzeDialectCandidate(std::move(state_machine), stats, candidates);
 	}
 	// Step 3: Loop over candidates and find if they can still produce good results for the remaining chunks
 	RefineCandidates();
+	// Step 4: If no table is found, try again without the comments and extra values that the scan drops
+	if (stats.best_consistent_rows == 0) {
+		// the first chunk has only comments, so nothing is known about the rows
+		candidates.clear();
+	}
+	bool no_table = candidates.empty();
+	// These options read rows of any length, so longer rows do not speak against one column
+	const bool reads_any_row = options.null_padding.GetValue() || options.ignore_errors.GetValue();
+	if (!no_table && max_columns_found == 1 && !set_columns.IsSet() && !reads_any_row) {
+		// a quoted value can hold delimiters, so only other dialects with quotes count then
+		const bool quoted = candidates.front()->ever_quoted;
+		no_table = (quoted ? max_columns_found_quoted : max_columns_found_error) > 1;
+	}
+	if (no_table) {
+		DetectDialectAsScan(dialect_candidates);
+	}
 
 	// if no dialect candidate was found, we throw an exception
 	if (candidates.empty()) {

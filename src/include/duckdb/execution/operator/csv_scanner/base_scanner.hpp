@@ -93,6 +93,14 @@ public:
 		return states.states[1] == state;
 	}
 
+	//! Whether the file ended inside an open quote, also one the embedded quote toggle opened with its last byte
+	inline bool FileEndsInsideQuotes() const {
+		// an escape that is the last byte of the file was read inside quotes as well
+		return states.IsQuotedCurrent() || states.IsState(CSVState::ESCAPE) ||
+		       states.IsState(CSVState::ESCAPE_NO_FIELD) ||
+		       (state_machine.state_machine_options.ToggleQuotes() && states.IsState(CSVState::FIELD_QUOTE));
+	}
+
 	//! Results that materialize values override these, so the block scan skips the values nobody asked for
 	template <class T>
 	static inline bool CanSkipValue(const T &result) {

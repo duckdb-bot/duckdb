@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -5,6 +6,7 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -18,6 +20,7 @@
 #include "test_environment.hpp"
 #include "test_helpers.hpp"
 #include "test_reporter.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -676,6 +679,40 @@ static bool PathWithinRoot(const string &path, string root) {
 #endif
 }
 
+struct TestRoot {
+	string root;
+	string canonical_root;
+};
+
+static vector<TestRoot> CollectTestRoots(FileSystem &fs, const vector<string> &test_roots) {
+	vector<TestRoot> roots;
+	for (auto &root : test_roots) {
+		if (!fs.DirectoryExists(root)) {
+			continue;
+		}
+		roots.push_back({root, NormalizePath(fs.CanonicalizePath(root))});
+	}
+	// drop roots contained within another root, so overlapping roots do not discover a test twice
+	vector<TestRoot> result;
+	for (idx_t index = 0; index < roots.size(); index++) {
+		bool contained = false;
+		for (idx_t other = 0; other < roots.size() && !contained; other++) {
+			if (other == index) {
+				continue;
+			}
+			if (roots[index].canonical_root == roots[other].canonical_root) {
+				contained = other < index;
+			} else {
+				contained = PathWithinRoot(roots[index].canonical_root, roots[other].canonical_root);
+			}
+		}
+		if (!contained) {
+			result.push_back(roots[index]);
+		}
+	}
+	return result;
+}
+
 static TestDescription ResolveSQLTest(ClientContext &context, const string &test_id, const vector<string> &test_roots) {
 	auto test_name = NormalizePath(test_id.substr(4));
 	if (test_name.empty() || FileSystem::IsRemoteFile(test_name) || !IsSQLLogicTest(test_name)) {
@@ -688,11 +725,8 @@ static TestDescription ResolveSQLTest(ClientContext &context, const string &test
 		throw InvalidInputException("Unknown DuckDB test id '%s'", test_id);
 	}
 
-	for (auto &root : test_roots) {
-		if (!fs.DirectoryExists(root)) {
-			continue;
-		}
-		auto canonical_root = NormalizePath(fs.CanonicalizePath(root));
+	for (auto &test_root : CollectTestRoots(fs, test_roots)) {
+		auto &canonical_root = test_root.canonical_root;
 		if (!PathWithinRoot(canonical_path, canonical_root)) {
 			continue;
 		}
@@ -808,10 +842,8 @@ static vector<TestDescription> DiscoverTests(ClientContext &context, TestRegistr
 	if (!StringUtil::EndsWith(working_directory, "/")) {
 		working_directory += "/";
 	}
-	for (auto &root : test_roots) {
-		if (!fs.DirectoryExists(root)) {
-			continue;
-		}
+	for (auto &test_root : CollectTestRoots(fs, test_roots)) {
+		auto &root = test_root.root;
 		auto normalized_root = NormalizePath(root);
 		auto is_sqlite_root = IsSQLiteTestRoot(normalized_root);
 		ListFilesRecursive(fs, root, [&](const string &path) {
@@ -1102,7 +1134,12 @@ static void InitializeStateDatabase(ClientContext &context, TestRunState &state,
 		throw InvalidInputException("Test state database already exists: %s", state.state_database);
 	}
 
-	state.state_db = make_uniq<DuckDB>(state.state_database);
+	DBConfig config;
+	config.options.load_extensions = false;
+	config.options.register_extension_overloads = false;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	state.state_db = make_uniq<DuckDB>(state.state_database, &config);
 	state.state_connection = make_uniq<Connection>(Connection::CreateInternal(*state.state_db->instance));
 	auto &connection = *state.state_connection;
 	connection.BeginTransaction();
@@ -1121,11 +1158,15 @@ static void InitializeStateDatabase(ClientContext &context, TestRunState &state,
 		                     "partial_skip_reasons VARCHAR[], "
 		                     "PRIMARY KEY(test_id, attempt))");
 		ThrowQueryError(std::move(create_result), "create test state table");
+		vector<Value> test_ids;
+		test_ids.reserve(data.tests.size());
 		for (auto &test : data.tests) {
-			auto insert_result = connection.Query(
-			    "INSERT INTO test_results (test_id, attempt, status) VALUES ($1, 0, 'pending')", Value(test.test_id));
-			ThrowQueryError(std::move(insert_result), "initialize test state");
+			test_ids.emplace_back(test.test_id);
 		}
+		auto insert_result = connection.Query(
+		    "INSERT INTO test_results (test_id, attempt, status) SELECT unnest($1::VARCHAR[]), 0, 'pending'",
+		    Value::LIST(LogicalType::VARCHAR, std::move(test_ids)));
+		ThrowQueryError(std::move(insert_result), "initialize test state");
 		connection.Commit();
 	} catch (...) {
 		if (connection.HasActiveTransaction()) {

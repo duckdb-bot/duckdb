@@ -1,0 +1,92 @@
+# name: test/sql/show_select/show_all_external_resources_reads_system_objects.test
+# description: SHOW ALL EXTERNAL RESOURCES reads the registry of the system, whatever the user named the same
+# group: [show_select]
+
+# One resource that a type finds and one that is registered
+statement ok
+CREATE MACRO found_resources(opts) AS TABLE
+    SELECT MAP {'id': 'r1'} AS handle, 'found' AS name, 'ref-1' AS reference, 'running' AS state;
+
+statement ok
+CALL register_external_resource_type('shop_type', kind := 'catalog', create_function := 'no_create',
+    list_function := 'found_resources');
+
+statement ok
+CALL register_external_resource('shop_type', 'kept', MAP {'id': 'r0'});
+
+# A table macro with the name of the function that reads the registry, which claims the resource that the type finds
+statement ok
+CREATE MACRO duckdb_external_resources(type := NULL) AS TABLE
+    SELECT 'wrong' AS name, 'shop_type' AS type, true AS managed, NULL::VARCHAR AS uri,
+        NULL::VARCHAR AS attached_db_type, MAP {'id': 'r1'} AS handle;
+
+query TTTT
+SELECT name, type, managed, state FROM (SHOW ALL EXTERNAL RESOURCES) ORDER BY name;
+----
+found	shop_type	false	running
+kept	shop_type	true	NULL
+
+query TTTT
+SELECT name, type, managed, state FROM (SHOW ALL EXTERNAL RESOURCES WITH TYPE 'shop_type') ORDER BY name;
+----
+found	shop_type	false	running
+kept	shop_type	true	NULL
+
+query TT
+SELECT name, managed FROM (SHOW EXTERNAL RESOURCES WITH TYPE 'shop_type');
+----
+kept	true
+
+# The query of the user still gets the macro
+query T
+SELECT name FROM duckdb_external_resources();
+----
+wrong
+
+# The parameters of a macro have nothing to do with the columns of the registry
+statement ok
+CREATE MACRO count_resources(name, type, managed, handle, registry) AS
+    (SELECT count(*) FROM (SHOW ALL EXTERNAL RESOURCES WITH TYPE 'shop_type'));
+
+query I
+SELECT count_resources(1, 2, 3, 4, 5);
+----
+2
+
+# A list callback with the name that the generated query gives the registry
+statement ok
+CREATE MACRO registry(opts) AS TABLE
+    SELECT MAP {'id': 'r2'} AS handle, 'other' AS name, 'ref-2' AS reference, 'stopped' AS state;
+
+statement ok
+CALL register_external_resource_type('alias_type', kind := 'catalog', create_function := 'no_create',
+    list_function := 'registry');
+
+query TTTT
+SELECT name, type, managed, state FROM (SHOW ALL EXTERNAL RESOURCES) ORDER BY name;
+----
+found	shop_type	false	running
+kept	shop_type	true	NULL
+other	alias_type	false	stopped
+
+query TT
+SELECT name, managed FROM (SHOW ALL EXTERNAL RESOURCES WITH TYPE 'alias_type');
+----
+other	false
+
+# The alias of the registry does not start with the callback's name, so it is not that of this macro's parameters
+statement ok
+CREATE MACRO "0_macro_parametersprobe"(opts) AS TABLE
+    SELECT MAP {'id': 'r3'} AS handle, 'third' AS name, 'ref-3' AS reference, 'ready' AS state;
+
+statement ok
+CALL register_external_resource_type('prefix_type', kind := 'catalog', create_function := 'no_create',
+    list_function := '0_macro_parametersprobe');
+
+statement ok
+CREATE MACRO "probe registry"() AS (SELECT count(*) FROM (SHOW ALL EXTERNAL RESOURCES WITH TYPE 'prefix_type'));
+
+query I
+SELECT "probe registry"();
+----
+1

@@ -42,7 +42,10 @@ void Binder::CheckImplicitLateralSubquery(const SubqueryRef &ref, const Binder &
 }
 
 BoundStatement Binder::Bind(SubqueryRef &ref) {
-	auto binder = Binder::CreateBinder(context, this);
+	return BindSubquery(ref, Binder::CreateBinder(context, this));
+}
+
+BoundStatement Binder::BindSubquery(SubqueryRef &ref, const shared_ptr<Binder> &binder) {
 	binder->SetCanContainNulls(true);
 	binder->SetInsideSubquery();
 	if (ref.lateral == SubqueryLateralType::FROM_CLAUSE_WRAPPER) {

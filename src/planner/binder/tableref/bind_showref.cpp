@@ -204,8 +204,8 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 		SetAlwaysRequireRebind();
 		sql = "SELECT schema.database_name, schema.schema_name, " + current +
 		      " \"current\" "
-		      "FROM duckdb_schemas() schema "
-		      "JOIN duckdb_databases dbs USING (database_oid) "
+		      "FROM system.main.duckdb_schemas() schema "
+		      "JOIN system.main.duckdb_databases() dbs USING (database_oid) "
 		      "WHERE dbs.internal = false "
 		      "ORDER BY all;";
 	} else if (lname == "\"tables\"") {
@@ -219,6 +219,8 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 					continue;
 				}
 			}
+			// a database of the search path that was detached is an error, as it is for a table without a schema
+			Catalog::GetCatalog(context, catalog);
 			auto schema = Catalog::GetSchema(context, catalog, entry.GetSchemaPath(), OnEntryNotFound::RETURN_NULL);
 			if (schema) {
 				schemas.push_back(StringUtil::Format("(database_name = %s AND schema_oid = %llu)",
@@ -258,8 +260,8 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 		}
 		vector<string> filters;
 		if (!catalog_name.empty()) {
-			filters.push_back(
-			    StringUtil::Format("lower(database_name) = lower(%s)", SQLString(catalog_name.GetIdentifierName())));
+			filters.push_back(StringUtil::Format("system.main.lower(database_name) = system.main.lower(%s)",
+			                                     SQLString(catalog_name.GetIdentifierName())));
 		}
 		if (schema_oid.IsValid()) {
 			filters.push_back(StringUtil::Format("schema_oid = %llu", schema_oid.GetIndex()));
@@ -273,9 +275,11 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 		sql = PragmaShow(ref.GetTableName().GetIdentifierName());
 	}
 	auto parser = Parser::GetBuiltinParser();
-	auto select = CreateViewInfo::ParseSelect(parser, sql);
-	auto subquery = make_uniq<SubqueryRef>(std::move(select));
-	return Bind(*subquery);
+	SubqueryRef subquery(CreateViewInfo::ParseSelect(parser, sql));
+	// The columns that this query reads are no parameters of a macro whose body holds the statement
+	auto show_binder = Binder::CreateBinder(context, this);
+	show_binder->macro_binding = nullptr;
+	return BindSubquery(subquery, show_binder);
 }
 
 bool Binder::TryBindShowSetting(ShowRef &ref, BoundStatement &result) {

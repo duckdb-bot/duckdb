@@ -61,6 +61,7 @@ benchmark/micro/insert/bulk_insert_commit_parallel.benchmark
 benchmark/micro/insert/bulk_insert_commit_in_memory.benchmark
 benchmark/micro/optimizer/right_semi_distinct_filter.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_build_side.benchmark
+benchmark/micro/join/correlated_union_mark_join.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_csv_dimension.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_join_sequence.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_repeated_keys.benchmark

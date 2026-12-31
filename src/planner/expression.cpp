@@ -20,6 +20,15 @@ unique_ptr<Expression> Expression::PreserveReturnType(const LogicalType &type, u
 	return replacement;
 }
 
+unique_ptr<Expression> Expression::PreserveCollation(const LogicalType &type, unique_ptr<Expression> replacement) {
+	D_ASSERT(replacement);
+	// equal types can have different collations
+	if (replacement->GetReturnType() == type) {
+		replacement->SetReturnType(type);
+	}
+	return replacement;
+}
+
 Expression::~Expression() {
 }
 

@@ -1,0 +1,177 @@
+# name: test/sql/aggregate/aggregates/test_count_qualified_star_single_column.test
+# description: COUNT(tbl.*) over a relation with a single column and no row id, with the optimizer disabled
+# group: [aggregates]
+
+statement ok
+PRAGMA disable_optimizer
+
+statement ok
+CREATE TABLE a(i INTEGER);
+
+statement ok
+INSERT INTO a VALUES (1), (2), (3);
+
+statement ok
+CREATE TABLE t(x INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1), (NULL);
+
+# The only column of this table shadows the row id.
+statement ok
+CREATE TABLE shadow(rowid INTEGER);
+
+statement ok
+INSERT INTO shadow VALUES (1), (NULL);
+
+# A plain qualified COUNT counts the real rows, the one whose only column is NULL included.
+query II
+SELECT count(p.*), count(q.*) FROM range(3) p POSITIONAL JOIN range(1) q;
+----
+3	1
+
+query III
+SELECT count(b.*), count(b.x), count(*) FROM a LEFT JOIN (SELECT x FROM t) b ON a.i <= 2;
+----
+4	2	5
+
+query III
+SELECT count(b.*), count(b.rowid), count(*) FROM a LEFT JOIN shadow b ON a.i <= 2;
+----
+4	2	5
+
+query II
+SELECT b.x, count(b.*) FROM a LEFT JOIN (SELECT x FROM t) b ON a.i <= 2 GROUP BY b.x ORDER BY b.x NULLS LAST;
+----
+1	2
+NULL	2
+
+query III
+SELECT count(b.*), count(c.*), count(*) FROM (SELECT x FROM t) b FULL JOIN (SELECT i FROM a) c ON b.x = c.i;
+----
+2	3	4
+
+# So does a window in a query without GROUP BY.
+query III
+SELECT a.i, b.x, count(b.*) OVER (PARTITION BY a.i)
+FROM a LEFT JOIN (SELECT x FROM t) b ON a.i <= 2
+ORDER BY a.i, b.x NULLS LAST;
+----
+1	1	2
+1	NULL	2
+2	1	2
+2	NULL	2
+3	NULL	0
+
+# A window over a grouped query counts the groups in which a column of the relation is not NULL.
+query III
+SELECT b.x, b.y, count(b.*) OVER ()
+FROM a LEFT JOIN (SELECT x, CASE WHEN x IS NULL THEN 5 END AS y FROM t) b ON a.i <= 2
+GROUP BY b.x, b.y
+ORDER BY b.x NULLS LAST, b.y NULLS LAST;
+----
+1	NULL	2
+NULL	5	2
+NULL	NULL	2
+
+# With a single column that is the check of this column alone.
+query II
+SELECT q, count(q.*) OVER () FROM range(3) p POSITIONAL JOIN range(1) q GROUP BY q ORDER BY q NULLS LAST;
+----
+0	1
+NULL	1
+
+query II
+SELECT b.x, count(b.*) OVER () FROM a LEFT JOIN (SELECT x FROM t) b ON a.i <= 2 GROUP BY b.x ORDER BY b.x NULLS LAST;
+----
+1	1
+NULL	1
+
+query III
+SELECT b.x, count(b.*) OVER (PARTITION BY b.x IS NULL), count(b.*) OVER ()
+FROM a LEFT JOIN (SELECT x FROM t) b ON a.i <= 2
+GROUP BY b.x
+ORDER BY b.x NULLS LAST;
+----
+1	1	1
+NULL	0	1
+
+# The ROLLUP total has no grouped column to count.
+query III
+SELECT b.x, grouping(b.x), count(b.*) OVER (PARTITION BY grouping(b.x))
+FROM a LEFT JOIN (SELECT x FROM t) b ON a.i <= 2
+GROUP BY ROLLUP (b.x)
+ORDER BY grouping(b.x), b.x NULLS LAST;
+----
+1	0	1
+NULL	0	1
+NULL	1	0
+
+query II
+SELECT b.rowid, count(b.*) OVER () FROM a LEFT JOIN shadow b ON a.i <= 2 GROUP BY b.rowid ORDER BY b.rowid NULLS LAST;
+----
+1	1
+NULL	1
+
+query II
+SELECT q.x, count(q.*) OVER () FROM a POSITIONAL JOIN (SELECT x FROM t) q GROUP BY q.x ORDER BY q.x NULLS LAST;
+----
+1	1
+NULL	1
+
+# Both sides of a FULL JOIN have a single column.
+query IIII
+SELECT b.x, c.i, count(b.*) OVER (), count(c.*) OVER ()
+FROM (SELECT x FROM t) b FULL JOIN (SELECT i FROM a) c ON b.x = c.i
+GROUP BY b.x, c.i
+ORDER BY b.x NULLS LAST, c.i NULLS LAST;
+----
+1	1	1	3
+NULL	2	1	3
+NULL	3	1	3
+NULL	NULL	1	3
+
+query I
+SELECT b.x FROM a LEFT JOIN (SELECT x FROM t) b ON a.i <= 2
+GROUP BY b.x
+QUALIFY count(b.*) OVER (PARTITION BY b.x IS NULL) = 1;
+----
+1
+
+# The check of the single column is the group itself.
+query II
+SELECT b.x IS NOT NULL, count(b.*) OVER ()
+FROM a LEFT JOIN (SELECT x FROM t) b ON a.i <= 2
+GROUP BY (b.x IS NOT NULL)
+ORDER BY ALL;
+----
+false	1
+true	1
+
+# A value that is false, empty or a struct of NULL fields is not NULL.
+query II
+SELECT b.flag, count(b.*) OVER ()
+FROM a LEFT JOIN (SELECT x > 5 AS flag FROM t) b ON a.i <= 2
+GROUP BY b.flag
+ORDER BY b.flag NULLS LAST;
+----
+false	1
+NULL	1
+
+query II
+SELECT b.s, count(b.*) OVER ()
+FROM a LEFT JOIN (SELECT CASE WHEN x = 1 THEN '' END AS s FROM t) b ON a.i <= 2
+GROUP BY b.s
+ORDER BY b.s NULLS LAST;
+----
+(empty)	1
+NULL	1
+
+query II
+SELECT b.st, count(b.*) OVER ()
+FROM a LEFT JOIN (SELECT CASE WHEN x = 1 THEN {'k': NULL::INTEGER} END AS st FROM t) b ON a.i <= 2
+GROUP BY b.st
+ORDER BY b.st NULLS LAST;
+----
+{'k': NULL}	1
+NULL	1

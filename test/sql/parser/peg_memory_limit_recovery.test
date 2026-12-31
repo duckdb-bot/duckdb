@@ -1,0 +1,49 @@
+# name: test/sql/parser/peg_memory_limit_recovery.test
+# description: A statement that fits the first blocks of the parser arenas is parsed under every memory limit
+# group: [parser]
+
+statement ok
+SET VARIABLE longer_statement = 'SELECT [' || repeat('1,', 4000) || '1]';
+
+# the first blocks of the parser arenas take 96 KiB, more than this limit holds
+statement ok
+SET memory_limit = '50KB';
+
+# the statement that raises the limit is parsed under it
+statement ok
+SET memory_limit = '1GB';
+
+query I
+SELECT 42;
+----
+42
+
+# so are RESET and the end of a transaction
+statement ok
+SET memory_limit = '50KB';
+
+statement ok
+RESET memory_limit;
+
+statement ok
+BEGIN;
+
+statement ok
+SET memory_limit = '50KB';
+
+statement ok
+ROLLBACK;
+
+# a statement that needs more than the first blocks still counts against the limit
+statement error
+SELECT * FROM query(getvariable('longer_statement'));
+----
+While parsing SQL: failed to allocate data
+
+statement ok
+RESET memory_limit;
+
+query I
+SELECT len(l) FROM query(getvariable('longer_statement')) q(l);
+----
+4001

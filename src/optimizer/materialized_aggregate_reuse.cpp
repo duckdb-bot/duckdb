@@ -463,10 +463,13 @@ static unique_ptr<Expression> RewriteToCTE(const Expression &expression, Logical
 			success = false;
 			return nullptr;
 		}
-		for (auto &entry : key_map) {
-			if (ColumnOriginHelper::SameOrigin(*origin, entry.first)) {
-				origin = entry.second;
-				break;
+		// the key of the other table stands in for a column only where equal values are identical
+		if (expression.GetReturnType().EqualValuesAreIdentical()) {
+			for (auto &entry : key_map) {
+				if (ColumnOriginHelper::SameOrigin(*origin, entry.first)) {
+					origin = entry.second;
+					break;
+				}
 			}
 		}
 		auto producer_idx = FindProducerOutput(producer, *origin);

@@ -1,0 +1,49 @@
+# name: test/sql/constraints/foreignkey/test_fk_concurrent_commit_loop.test
+# description: Threads delete referenced rows while other threads insert rows that reference them
+# group: [foreignkey]
+
+statement ok
+SET checkpoint_threshold = '1TB';
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (id INTEGER, pid INTEGER REFERENCES p (id));
+
+statement ok
+INSERT INTO p SELECT range FROM range(2000);
+
+# an even thread deletes the keys of its range, the next odd thread inserts rows that reference them
+
+concurrentloop threadid 0 8
+
+loop i 0 250
+
+statement maybe
+DELETE FROM p WHERE id = {i} + ({threadid} // 2) * 250 AND {threadid} % 2 = 0;
+----
+Error
+
+statement maybe
+INSERT INTO c SELECT {threadid}, {i} + ({threadid} // 2) * 250 WHERE {threadid} % 2 = 1;
+----
+Error
+
+endloop
+
+endloop
+
+# no row references a missing row
+
+query I
+SELECT count(*) FROM c LEFT JOIN p ON (c.pid = p.id) WHERE p.id IS NULL;
+----
+0
+
+# one of the two transactions of every key has committed
+
+query I
+SELECT (SELECT count(*) FROM p WHERE id < 1000) - (SELECT count(*) FROM c);
+----
+0

@@ -887,22 +887,22 @@ static bool IsAppend(VerifyExistenceType verify_type) {
 	return verify_type == VerifyExistenceType::APPEND_FK;
 }
 
-void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
-                                           const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
-                                           DataChunk &chunk, VerifyExistenceType verify_type) {
-	reference<const vector<PhysicalIndex>> src_keys_ptr = bound_foreign_key.info.fk_keys;
-	reference<const vector<PhysicalIndex>> dst_keys_ptr = bound_foreign_key.info.pk_keys;
+//! Verifies the keys of the chunk against the other table of the foreign key. The transaction-local rows of the
+//! other table are part of the check when its local storage is given. A statement gives its context to bind the
+//! index of the other table, and a commit has none and checks the indexes that its statements have bound.
+static void VerifyForeignKey(optional_ptr<ClientContext> context, const ForeignKeyInfo &fk_info,
+                             TableCatalogEntry &table_entry, optional_ptr<LocalTableStorage> sibling_storage,
+                             DataChunk &chunk, VerifyExistenceType verify_type) {
+	reference<const vector<PhysicalIndex>> src_keys_ptr = fk_info.fk_keys;
+	reference<const vector<PhysicalIndex>> dst_keys_ptr = fk_info.pk_keys;
 
 	auto is_append = IsAppend(verify_type);
 	if (!is_append) {
-		src_keys_ptr = bound_foreign_key.info.pk_keys;
-		dst_keys_ptr = bound_foreign_key.info.fk_keys;
+		src_keys_ptr = fk_info.pk_keys;
+		dst_keys_ptr = fk_info.fk_keys;
 	}
 
-	// Get the column types in their physical order. A foreign key always references a table in the same (possibly
-	// nested) schema, so we qualify it with this table's schema path.
-	auto &table_entry = Catalog::GetEntry<TableCatalogEntry>(
-	    context, QualifiedName::FromCatalogSchema(db.GetName(), info->GetSchemaPath(), bound_foreign_key.info.table));
+	// Get the column types in their physical order.
 	vector<LogicalType> types;
 	for (auto &col : table_entry.GetColumns().Physical()) {
 		types.emplace_back(col.Type());
@@ -929,22 +929,18 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 	global_conflict_manager.SetMode(ConflictManagerMode::SCAN);
 
 	// Global constraint verification.
-	auto &data_table = table_entry.GetStorage();
-	auto &local_storage = LocalStorage::Get(context, db);
-	// a new constraint index of the transaction on the referenced table is checked once it holds the keys the
-	// transaction deleted, and the lookup fails if an ALTER of the transaction replaced the table meanwhile
-	auto index_key = local_storage.LockNewIndexShared(data_table);
-	auto sibling_storage = local_storage.GetStorage(data_table);
+	auto &table_info = *table_entry.GetStorage().GetDataTableInfo();
+	auto &indexes = table_info.GetIndexes();
 	auto sibling_delete_indexes = sibling_storage ? &sibling_storage->GetDeleteIndexes() : nullptr;
 
 	// An unbound constraint index holds stored keys this engine cannot match: binding it refuses the write.
 	auto fk_type = is_append ? ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE : ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE;
-	auto fk_index = data_table.info->indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type);
-	if (fk_index && fk_index->GetBindState() != IndexBindState::BOUND) {
-		data_table.info->BindIndexes(context, ART::TYPE_NAME);
+	auto fk_index = indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type);
+	if (context && fk_index && fk_index->GetBindState() != IndexBindState::BOUND) {
+		table_info.BindIndexes(*context, ART::TYPE_NAME);
 	}
 
-	data_table.info->indexes.VerifyForeignKey(sibling_delete_indexes, dst_keys_ptr, dst_chunk, global_conflict_manager);
+	indexes.VerifyForeignKey(sibling_delete_indexes, dst_keys_ptr, dst_chunk, global_conflict_manager);
 	auto global_error = IsForeignKeyConstraintError(global_conflict_manager, is_append, count);
 
 	// For appends, every row already matched a committed (non-deleted) parent key.
@@ -1023,6 +1019,22 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 	throw ConstraintException(message);
 }
 
+void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
+                                           const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
+                                           DataChunk &chunk, VerifyExistenceType verify_type) {
+	// A foreign key always references a table in the same (possibly nested) schema, so we qualify it with this
+	// table's schema path.
+	auto &table_entry = Catalog::GetEntry<TableCatalogEntry>(
+	    context, QualifiedName::FromCatalogSchema(db.GetName(), info->GetSchemaPath(), bound_foreign_key.info.table));
+	auto &data_table = table_entry.GetStorage();
+	auto &local_storage = LocalStorage::Get(context, db);
+	// a new constraint index of the transaction on the referenced table is checked once it holds the keys the
+	// transaction deleted, and the lookup fails if an ALTER of the transaction replaced the table meanwhile
+	auto index_key = local_storage.LockNewIndexShared(data_table);
+	auto sibling_storage = local_storage.GetStorage(data_table);
+	VerifyForeignKey(context, bound_foreign_key.info, table_entry, sibling_storage.get(), chunk, verify_type);
+}
+
 void DataTable::VerifyAppendForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
                                                  const BoundForeignKeyConstraint &bound_foreign_key,
                                                  ClientContext &context, DataChunk &chunk) {
@@ -1033,6 +1045,135 @@ void DataTable::VerifyDeleteForeignKeyConstraint(optional_ptr<LocalTableStorage>
                                                  const BoundForeignKeyConstraint &bound_foreign_key,
                                                  ClientContext &context, DataChunk &chunk) {
 	VerifyForeignKeyConstraint(storage, bound_foreign_key, context, chunk, VerifyExistenceType::DELETE_FK);
+}
+
+static bool TableHasDeleteConstraints(TableCatalogEntry &table);
+
+//! A foreign key together with the other table of the key
+struct ForeignKeyTable {
+	ForeignKeyTable(const ForeignKeyInfo &info_p, TableCatalogEntry &other_table_p)
+	    : info(info_p), other_table(other_table_p) {
+	}
+
+	const ForeignKeyInfo &info;
+	TableCatalogEntry &other_table;
+};
+
+//! The catalog as the statements of the transaction see it
+static CatalogTransaction GetCatalogTransaction(DuckTransaction &transaction) {
+	auto &database = transaction.manager.GetDB().GetDatabase();
+	return CatalogTransaction(database, transaction.view.transaction_id, transaction.view.visibility_bound);
+}
+
+//! The foreign keys of the table with the tables that they reference
+static vector<ForeignKeyTable> GetReferencedTables(DuckTransaction &transaction, TableCatalogEntry &table) {
+	vector<ForeignKeyTable> result;
+	for (auto &constraint : table.GetConstraints()) {
+		if (constraint->type != ConstraintType::FOREIGN_KEY) {
+			continue;
+		}
+		auto &fk_info = constraint->Cast<ForeignKeyConstraint>().info;
+		if (fk_info.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE) {
+			result.emplace_back(fk_info, table);
+		} else if (fk_info.type == ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE) {
+			// a referenced table keeps its name as long as this table exists
+			auto entry = table.ParentSchema().GetEntry(GetCatalogTransaction(transaction), CatalogType::TABLE_ENTRY,
+			                                           fk_info.table);
+			if (entry && entry->type == CatalogType::TABLE_ENTRY) {
+				result.emplace_back(fk_info, entry->Cast<TableCatalogEntry>());
+			}
+		}
+	}
+	return result;
+}
+
+//! The columns of the keys of these foreign keys in the table of the rows, in ascending order
+static vector<StorageIndex> GetKeyColumns(const vector<ForeignKeyTable> &foreign_keys, const bool is_append) {
+	set<idx_t> key_columns;
+	for (auto &foreign_key : foreign_keys) {
+		for (auto &key : is_append ? foreign_key.info.fk_keys : foreign_key.info.pk_keys) {
+			key_columns.insert(key.index);
+		}
+	}
+	vector<StorageIndex> result;
+	for (auto &key_column : key_columns) {
+		result.emplace_back(key_column);
+	}
+	return result;
+}
+
+void DataTable::VerifyAppendedForeignKeys(DuckTransaction &transaction, LocalTableStorage &storage) {
+	auto table = storage.table_entry.load();
+	if (!table) {
+		return;
+	}
+	auto foreign_keys = GetReferencedTables(transaction, *table);
+	auto column_ids = GetKeyColumns(foreign_keys, true);
+	if (column_ids.empty()) {
+		return;
+	}
+	auto &local_storage = LocalStorage::Get(transaction);
+	DataChunk table_chunk;
+	table_chunk.InitializeEmpty(GetTypes());
+	for (auto &key_chunk : storage.GetCollection().Chunks(transaction, column_ids)) {
+		for (idx_t i = 0; i < column_ids.size(); i++) {
+			table_chunk.data[column_ids[i].GetPrimaryIndex()].Reference(key_chunk.data[i]);
+		}
+		for (auto &foreign_key : foreign_keys) {
+			// a referenced row can be a row of the transaction, as in the statement
+			auto other_storage = local_storage.GetStorage(foreign_key.other_table.GetStorage());
+			VerifyForeignKey(nullptr, foreign_key.info, foreign_key.other_table, other_storage.get(), table_chunk,
+			                 VerifyExistenceType::APPEND_FK);
+		}
+	}
+}
+
+void DataTable::VerifyDeletedForeignKeys(Context &context, DuckTransaction &transaction, TableCatalogEntry &table,
+                                         Vector &row_ids, idx_t count) {
+	if (!TableHasDeleteConstraints(table)) {
+		return;
+	}
+	// a table references this one when the table that its foreign key names has the storage of this one
+	// the constraints of this table are not used, they can name a table that was renamed or replaced since
+	vector<reference<TableCatalogEntry>> tables;
+	table.ParentSchema().Scan(GetCatalogTransaction(transaction), CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
+		if (entry.type == CatalogType::TABLE_ENTRY) {
+			tables.push_back(entry.Cast<TableCatalogEntry>());
+		}
+	});
+	vector<ForeignKeyTable> foreign_keys;
+	for (auto &referencing_table : tables) {
+		for (auto &foreign_key : GetReferencedTables(transaction, referencing_table)) {
+			if (foreign_key.other_table.GetStorage().info == info) {
+				foreign_keys.emplace_back(foreign_key.info, referencing_table);
+			}
+		}
+	}
+	auto column_ids = GetKeyColumns(foreign_keys, false);
+	if (column_ids.empty()) {
+		return;
+	}
+	auto types = GetTypes();
+	vector<LogicalType> key_types;
+	for (auto &column_id : column_ids) {
+		key_types.push_back(types[column_id.GetPrimaryIndex()]);
+	}
+	// the deleted rows are still there for a reader of the committed rows
+	DataChunk key_chunk;
+	key_chunk.Initialize(Allocator::Get(db), key_types);
+	ColumnFetchState fetch_state(context);
+	FetchCommitted(key_chunk, column_ids, row_ids, count, fetch_state);
+
+	DataChunk table_chunk;
+	table_chunk.InitializeEmpty(types);
+	for (idx_t i = 0; i < column_ids.size(); i++) {
+		table_chunk.data[column_ids[i].GetPrimaryIndex()].Reference(key_chunk.data[i]);
+	}
+	for (auto &foreign_key : foreign_keys) {
+		// only committed rows, the statement of the delete has checked the rows of the transaction
+		VerifyForeignKey(nullptr, foreign_key.info, foreign_key.other_table, nullptr, table_chunk,
+		                 VerifyExistenceType::DELETE_FK);
+	}
 }
 
 void DataTable::VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,

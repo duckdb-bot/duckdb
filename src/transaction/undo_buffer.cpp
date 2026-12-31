@@ -182,6 +182,25 @@ void UndoBuffer::Cleanup(VisibilityBound lowest_visibility_bound) {
 	});
 }
 
+void UndoBuffer::VerifyDeletedForeignKeys(Context &context) {
+	UndoBuffer::IteratorState iterator_state;
+	IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) {
+		if (type != UndoFlags::DELETE_TUPLE) {
+			return;
+		}
+		auto &info = *reinterpret_cast<DeleteInfo *>(data);
+		Vector row_ids(LogicalType::ROW_TYPE, info.count);
+		{
+			auto writer = FlatVector::Writer<row_t>(row_ids, info.count);
+			for (idx_t i = 0; i < info.count; i++) {
+				auto row = info.is_consecutive ? i : info.GetRows()[i];
+				writer.WriteValue(UnsafeNumericCast<row_t>(info.base_row + row));
+			}
+		}
+		info.table->GetStorage().VerifyDeletedForeignKeys(context, transaction, *info.table, row_ids, info.count);
+	});
+}
+
 void UndoBuffer::WriteToWAL(WriteAheadLog &wal, optional_ptr<StorageCommitState> commit_state) {
 	WALWriteState state(transaction, wal, commit_state);
 	UndoBuffer::IteratorState iterator_state;

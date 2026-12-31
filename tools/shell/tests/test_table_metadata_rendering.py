@@ -1,6 +1,7 @@
 # fmt: off
 
 import pytest
+import re
 import subprocess
 import sys
 from typing import List
@@ -70,6 +71,35 @@ def test_long_type_and_column_name(shell):
 
     result = test.run()
     result.check_stdout("…")
+
+def rendered_line_widths(stdout):
+    plain = re.sub(r'\x1b\[[0-9;]*m', '', stdout)
+    return {len(line) for line in plain.splitlines()}
+
+def test_long_default_value(shell):
+    test = (
+        ShellTest(shell)
+        .statement(".maxwidth 120")
+        .statement(f"create table tbl(id varchar, v varchar default '{'a' * 100}');")
+        .statement('describe tbl')
+    )
+
+    result = test.run()
+    result.check_stdout("default 'aaa")
+    result.check_stdout("…")
+    assert rendered_line_widths(result.stdout) == {120}
+
+def test_long_column_name_with_constraint(shell):
+    test = (
+        ShellTest(shell)
+        .statement(".maxwidth 120")
+        .statement(f'create table tbl("{"a" * 110}" integer not null);')
+        .statement('describe tbl')
+    )
+
+    result = test.run()
+    result.check_stdout("…")
+    assert rendered_line_widths(result.stdout) == {120}
 
 def test_table_rendering_db(shell):
     test = (

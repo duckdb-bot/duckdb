@@ -97,11 +97,15 @@ BoundStatement Binder::BindNode(QueryNode &node) {
 		// carry the plan indexes of the TRY select node back across the CTE binder handoff
 		GetTrySubqueryPlanIndexesMutable() = current_binder.get().GetTrySubqueryPlanIndexes();
 	}
+	auto before_triggers = std::move(current_binder.get().before_triggers);
 	for (idx_t i = bound_ctes.size(); i > 0; i--) {
 		auto &finish_binder = i == 1 ? *this : *bound_ctes[i - 2].child_binder;
 		result = finish_binder.FinishCTE(bound_ctes[i - 1], std::move(result));
 	}
-	if (dml_cte_count > 1) {
+	if (before_triggers) {
+		result = BindBeforeTriggers(*before_triggers, std::move(result));
+	}
+	if (dml_cte_count > 1 || before_triggers) {
 		auto &properties = GetStatementProperties();
 		auto &manager = DatabaseManager::Get(context);
 		for (auto &entry : properties.modified_databases) {
@@ -118,7 +122,8 @@ BoundStatement Binder::BindNode(QueryNode &node) {
 
 CTEBindState::CTEBindState(Binder &parent_binder_p, QueryNode &cte_def_p, const vector<Identifier> &aliases_p)
     : parent_binder(parent_binder_p), cte_def(cte_def_p), aliases(aliases_p),
-      active_binder_count(parent_binder.GetEnclosingScopes().size()) {
+      active_binder_count(parent_binder.GetEnclosingScopes().size()),
+      trigger_expanded_tables(parent_binder.GetTriggerExpandedTables()) {
 }
 
 CTEBindState::~CTEBindState() {
@@ -138,6 +143,10 @@ void CTEBindState::Bind(CTEBinding &binding) {
 	// correlated columns
 	auto stored_binders = parent_binder.SaveScopesAfter(active_binder_count);
 
+	// the first reference can be in the trigger expansion of another statement, which the CTE is not a part of
+	auto &expanded_tables = parent_binder.GetTriggerExpandedTables();
+	std::swap(expanded_tables, trigger_expanded_tables);
+
 	// add this CTE to the query binder on the RHS with "CANNOT_BE_REFERENCED" to detect recursive references to
 	// ourselves
 	auto self_type = cte_def.type == QueryNodeType::RECURSIVE_CTE_NODE ? CTEType::CANNOT_BE_REFERENCED_RECURSIVE
@@ -149,6 +158,7 @@ void CTEBindState::Bind(CTEBinding &binding) {
 	query = query_binder->Bind(cte_def);
 
 	// after binding - we add the active binders we removed back so we can leave the binder in its original state
+	std::swap(expanded_tables, trigger_expanded_tables);
 	parent_binder.RestoreScopes(stored_binders);
 
 	// the result types of the CTE are the types of the LHS

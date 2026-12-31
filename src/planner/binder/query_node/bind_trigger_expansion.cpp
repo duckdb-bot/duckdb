@@ -96,10 +96,13 @@ unique_ptr<BoundStatement> Binder::TryExpandTriggers(QueryNode &node, TableCatal
 		}
 	}
 	expanded_tables.insert(table);
-	auto bound = ExpandTriggers(node, table, before_triggers, after_triggers);
+	auto bound = ExpandTriggers(node, table, after_triggers);
 
 	// Only track this table as expanded for the duration of its own subtree in the trigger chain.
 	expanded_tables.erase(table);
+	if (!before_triggers.empty()) {
+		this->before_triggers = make_uniq<BeforeTriggers>(BeforeTriggers {table, std::move(before_triggers)});
+	}
 	return make_uniq<BoundStatement>(std::move(bound));
 }
 
@@ -358,10 +361,9 @@ static void AddAfterTriggerCTEs(SelectNode &outer, const vector<const_reference<
 	}
 }
 
-// Build the trigger CTE chain as a SelectNode: BEFORE bodies → base DML → AFTER bodies.
+// Build the trigger CTE chain as a SelectNode: base DML → AFTER bodies.
 // For RETURNING the outer projection is a plain SELECT *, rebound through ReturningBinder later.
 static unique_ptr<SelectNode> BuildTriggerChain(const QueryNode &node, const TableCatalogEntry &table,
-                                                const vector<const_reference<TriggerCatalogEntry>> &before_triggers,
                                                 const vector<const_reference<TriggerCatalogEntry>> &after_triggers,
                                                 const string &uuid_suffix, const Identifier &base_cte_name,
                                                 bool has_returning,
@@ -380,21 +382,11 @@ static unique_ptr<SelectNode> BuildTriggerChain(const QueryNode &node, const Tab
 	from_ref->alias = GetTableAlias(node, table.name);
 	outer->from_table = std::move(from_ref);
 
-	// BEFORE bodies (no transition tables — REFERENCING is rejected at CREATE time).
-	for (idx_t i = 0; i < before_triggers.size(); i++) {
-		Identifier body_cte_name(string(TRIGGER_BEFORE_BODY_CTE_PREFIX) + to_string(i + 1) + "_" + uuid_suffix);
-		auto trig_cte = make_uniq<CommonTableExpressionInfo>();
-		trig_cte->query_node = before_triggers[i].get().trigger_action->Copy();
-		trig_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
-		trig_cte->is_trigger_generated = true;
-		outer->cte_map.map[body_cte_name] = std::move(trig_cte);
-	}
-
 	// Base CTE: the DML with RETURNING * (full rows for transition tables), plus referenced
 	// virtual columns appended so they are materialised for the RETURNING projection.
 	auto base_node = node.Copy();
-	// the statement's binder already holds its WITH clause macros
-	base_node->cte_map.macros.clear();
+	// the statement's binder already holds its WITH clause
+	base_node->cte_map = CommonTableExpressionMap();
 	auto &base_returning = GetDMLReturningList(*base_node);
 	base_returning.push_back(make_uniq<StarExpression>());
 	identifier_set_t injected_names;
@@ -417,10 +409,34 @@ static unique_ptr<SelectNode> BuildTriggerChain(const QueryNode &node, const Tab
 	return outer;
 }
 
+BoundStatement Binder::BindBeforeTriggers(const BeforeTriggers &before_triggers, BoundStatement statement) {
+	auto &expanded_tables = global_binder_state->trigger_expanded_tables;
+	auto &properties = GetStatementProperties();
+	const auto return_type = properties.return_type;
+	auto uuid_suffix = UUID::ToString(UUID::GenerateRandomUUID());
+
+	expanded_tables.insert(before_triggers.table);
+	for (idx_t i = before_triggers.triggers.size(); i > 0; i--) {
+		auto body_binder = Binder::CreateBinder(context, this);
+		// the trigger body is owned by the catalog, so it does not see the macros of the triggering statement
+		body_binder->HideEnclosingScopedMacros();
+		auto body = before_triggers.triggers[i - 1].get().trigger_action->Copy();
+		auto bound_body = body_binder->Bind(*body);
+
+		Identifier body_cte_name(string(TRIGGER_BEFORE_BODY_CTE_PREFIX) + to_string(i) + "_" + uuid_suffix);
+		statement.plan = make_uniq<LogicalMaterializedCTE>(body_cte_name, GenerateTableIndex(), bound_body.types.size(),
+		                                                   std::move(bound_body.plan), std::move(statement.plan),
+		                                                   CTEMaterialize::CTE_MATERIALIZE_DEFAULT);
+	}
+	expanded_tables.erase(before_triggers.table);
+
+	// the statement returns what its own query returns
+	properties.return_type = return_type;
+	return statement;
+}
+
 BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
-                                      const vector<const_reference<TriggerCatalogEntry>> &before_triggers,
                                       const vector<const_reference<TriggerCatalogEntry>> &after_triggers) {
-	D_ASSERT(!before_triggers.empty() || !after_triggers.empty());
 	D_ASSERT(node.type == QueryNodeType::INSERT_QUERY_NODE || node.type == QueryNodeType::UPDATE_QUERY_NODE ||
 	         node.type == QueryNodeType::DELETE_QUERY_NODE);
 
@@ -445,8 +461,8 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	}
 
 	optional_ptr<QueryNode> capture_base;
-	auto outer = BuildTriggerChain(node, table, before_triggers, after_triggers, uuid_suffix, base_cte_name,
-	                               has_returning, injected_virtuals, old_capture_names, capture_base);
+	auto outer = BuildTriggerChain(node, table, after_triggers, uuid_suffix, base_cte_name, has_returning,
+	                               injected_virtuals, old_capture_names, capture_base);
 	// the trigger bodies are owned by the catalog, so they do not see the macros of the triggering statement
 	vector<reference<QueryNode>> trigger_bodies;
 	for (auto &cte : outer->cte_map.map) {
@@ -645,8 +661,8 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 
 	auto base_cte = make_uniq<CommonTableExpressionInfo>();
 	base_cte->query_node = node.Copy();
-	// the statement's binder already holds its WITH clause macros
-	base_cte->query_node->cte_map.macros.clear();
+	// the statement's binder already holds its WITH clause
+	base_cte->query_node->cte_map = CommonTableExpressionMap();
 	base_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_ALWAYS;
 	base_cte->is_trigger_generated = true;
 

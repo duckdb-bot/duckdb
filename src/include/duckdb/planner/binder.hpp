@@ -250,6 +250,12 @@ struct GlobalBinderState {
 	bool extracts_empty_member_name = false;
 };
 
+//! The BEFORE triggers that a statement fires
+struct BeforeTriggers {
+	TableCatalogEntry &table;
+	vector<const_reference<TriggerCatalogEntry>> triggers;
+};
+
 //! Bind the parsed query tree to the actual columns present in the catalog.
 /*!
   The binder is responsible for binding tables and columns to actual physical
@@ -427,6 +433,8 @@ public:
 	vector<reference<ExpressionBinder>> SaveScopesAfter(idx_t count);
 	//! Restore scopes previously removed by SaveScopesAfter
 	void RestoreScopes(const vector<reference<ExpressionBinder>> &scopes);
+	//! The tables whose triggers are being expanded, a statement on one of them does not fire them again
+	reference_set_t<TableCatalogEntry> &GetTriggerExpandedTables();
 
 	void MergeCorrelatedColumns(CorrelatedColumns &other);
 	//! Add a correlated column to this binder (if it does not exist)
@@ -548,6 +556,8 @@ private:
 	reference_set_t<ViewCatalogEntry> bound_views;
 	//! The table macros that are being expanded by this binder
 	reference_set_t<CatalogEntry> bound_table_macros;
+	//! The BEFORE triggers of the statement this binder binds, set until they are bound around its WITH clause
+	unique_ptr<BeforeTriggers> before_triggers;
 	//! Macros defined in the WITH clause this binder binds (WITH MACRO f(x) AS ...)
 	vector<unique_ptr<MacroCatalogEntry>> scoped_macros;
 	//! The binder whose visible scoped macros a binder without a parent sees
@@ -671,8 +681,9 @@ private:
 	unique_ptr<BoundStatement> TryExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	                                             TriggerEventType event_type);
 	BoundStatement ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
-	                              const vector<const_reference<TriggerCatalogEntry>> &before_triggers,
 	                              const vector<const_reference<TriggerCatalogEntry>> &after_triggers);
+	//! Binds the BEFORE triggers of a statement around its plan, so that they run before its WITH clause
+	BoundStatement BindBeforeTriggers(const BeforeTriggers &before_triggers, BoundStatement statement);
 	unique_ptr<BoundStatement> TryExpandRowTriggers(QueryNode &node,
 	                                                vector<unique_ptr<ParsedExpression>> &returning_list,
 	                                                TableCatalogEntry &table, TriggerEventType event_type);

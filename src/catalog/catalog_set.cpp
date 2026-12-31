@@ -610,6 +610,10 @@ SimilarCatalogEntry CatalogSet::SimilarEntry(CatalogTransaction transaction, con
 		} else {
 			candidates.reserve(entries.size() + default_entries.size());
 			for (auto &kv : entries) {
+				if (GetEntryForTransaction(transaction, *kv.second).deleted) {
+					// the transaction sees no entry with this name
+					continue;
+				}
 				candidates.push_back(kv.first);
 			}
 			for (auto &default_entry : default_entries) {

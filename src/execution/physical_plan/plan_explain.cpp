@@ -4,7 +4,6 @@
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/planner/operator/logical_explain.hpp"
-#include "duckdb/main/settings/profiling.hpp"
 #include "duckdb/common/enums/output_type.hpp"
 
 namespace duckdb {
@@ -17,7 +16,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExplain &op) {
 	bool analyze = op.explain_type == ExplainType::EXPLAIN_ANALYZE;
 	// render the optimized logical plan before physical planning consumes it - but only when it will be shown
 	string logical_plan_opt;
-	if (!analyze && !single_plan) {
+	if (!analyze && !single_plan && op.explain_output != ExplainOutputType::PHYSICAL_ONLY) {
 		logical_plan_opt = op.children[0]->ToString(context, op.format);
 	}
 	auto &plan = CreatePlanRecursive(*op.children[0]);
@@ -28,13 +27,15 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExplain &op) {
 	}
 
 	// Format the plan and set the output of the EXPLAIN.
-	op.physical_plan = plan.ToString(context, op.format);
+	if (single_plan || op.explain_output != ExplainOutputType::OPTIMIZED_ONLY) {
+		op.physical_plan = plan.ToString(context, op.format);
+	}
 	vector<string> keys, values;
 	if (single_plan) {
 		keys = {"physical_plan"};
 		values = {op.physical_plan};
 	} else {
-		switch (Settings::Get<ExplainOutputSetting>(context)) {
+		switch (op.explain_output) {
 		case ExplainOutputType::OPTIMIZED_ONLY:
 			keys = {"logical_opt"};
 			values = {logical_plan_opt};

@@ -1,0 +1,21 @@
+# name: benchmark/micro/optimizer/explain_cte_chain.benchmark
+# description: Explain a chain of 400 CTEs, each reading the one before it, with all three plans
+# group: [optimizer]
+
+name Explain CTE Chain
+group micro
+subgroup optimizer
+
+load
+SET explain_output = 'all';
+
+run
+EXPLAIN FROM query('WITH c0 AS (SELECT 1 AS a), ' || array_to_string(list_transform(range(1, 401),
+    lambda i: format('c{} AS (SELECT * FROM c{})', i, i - 1)), ', ') || ' SELECT * FROM c400');
+
+result_query II
+SELECT explain_key, length(explain_value) > 10000 FROM __answer ORDER BY explain_key
+----
+logical_opt	true
+logical_plan	true
+physical_plan	true

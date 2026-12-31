@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/enums/output_type.hpp"
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 
@@ -25,6 +26,8 @@ public:
 
 	ExplainType explain_type;
 	ProfilerPrintFormat format;
+	//! The plans to show, as the explain_output setting was when the statement was bound
+	ExplainOutputType explain_output = ExplainOutputType::ALL;
 	string physical_plan;
 	string logical_plan_unopt;
 	string logical_plan_opt;

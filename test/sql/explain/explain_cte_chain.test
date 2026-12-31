@@ -1,0 +1,35 @@
+# name: test/sql/explain/explain_cte_chain.test
+# description: EXPLAIN lays a chain of CTEs out as a staircase and renders only the plans that explain_output shows
+# group: [explain]
+
+statement ok
+SET explain_output = 'all';
+
+# every CTE stands to the right of its definition, twenty columns further for each one
+query II
+EXPLAIN WITH c0 AS (SELECT 1 AS a), c1 AS (SELECT * FROM c0), c2 AS (SELECT * FROM c1) SELECT * FROM c2;
+----
+logical_plan	<REGEX>:(?s).*\n {20}│ CTE Index: 0   │ {11}├.*\n {40}│ CTE Index: 1   │  │ CTE Index: 2   │\n.*
+logical_opt	<REGEX>:(?s).*Dummy Scan.*
+physical_plan	<REGEX>:(?s).*Dummy Scan.*
+
+# a long chain is laid out too
+statement ok
+EXPLAIN FROM query('WITH c0 AS (SELECT 1 AS a), ' || array_to_string(list_transform(range(1, 201),
+lambda i: format('c{} AS (SELECT * FROM c{})', i, i - 1)), ', ') || ' SELECT * FROM c200');
+
+statement ok
+SET explain_output = 'optimized_only';
+
+query II
+EXPLAIN WITH c0 AS (SELECT 1 AS a), c1 AS (SELECT * FROM c0), c2 AS (SELECT * FROM c1) SELECT * FROM c2;
+----
+logical_opt	<REGEX>:(?s).*Dummy Scan.*
+
+statement ok
+SET explain_output = 'physical_only';
+
+query II
+EXPLAIN WITH c0 AS (SELECT 1 AS a), c1 AS (SELECT * FROM c0), c2 AS (SELECT * FROM c1) SELECT * FROM c2;
+----
+physical_plan	<REGEX>:(?s).*Dummy Scan.*

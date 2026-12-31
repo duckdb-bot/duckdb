@@ -31,6 +31,12 @@
       ]
     },
     {
+      "reason": "The statement that collects the pivot values has no parameters, but its printed text holds an unread CTE with one, so the reparsed statement asks for a value",
+      "paths": [
+        "test/sql/pivot/pivot_parameter_in_cte.test"
+      ]
+    },
+    {
       "reason": "RESPECT NULLS in Window functions is not stringified as it's the default",
       "paths": [
         "test/sql/window/test_ignore_nulls.test"

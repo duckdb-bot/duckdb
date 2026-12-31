@@ -108,6 +108,15 @@ MetadataResult SetLargeNumberRendering(ShellState &state, const vector<string> &
 	return MetadataResult::SUCCESS;
 }
 
+//! All schemas with their names from the top
+static constexpr const char *SCHEMA_PATHS = R"(
+WITH RECURSIVE schemas AS (
+  SELECT oid, [schema_name] AS path FROM duckdb_schemas() WHERE parent_schema_oid IS NULL
+  UNION ALL
+  SELECT child.oid, path || [child.schema_name]
+  FROM duckdb_schemas() child JOIN schemas parent ON child.parent_schema_oid = parent.oid
+))";
+
 MetadataResult DumpTable(ShellState &state, const vector<string> &args) {
 	string zLike;
 	bool savedShowHeader = state.showHeader;
@@ -140,25 +149,38 @@ MetadataResult DumpTable(ShellState &state, const vector<string> &args) {
 		zLike = "true";
 	}
 
-	// Emit CREATE SCHEMA for non-main schemas first
-	auto zSql = StringUtil::Format("SELECT DISTINCT table_schema FROM information_schema.tables "
-	                               "WHERE table_schema != 'main' AND table_schema NOT LIKE 'pg_%%' "
-	                               "AND table_schema != 'information_schema' "
-	                               "AND table_name IN (SELECT name FROM sqlite_schema WHERE (%s) AND type=='table') "
-	                               "ORDER BY table_schema",
-	                               zLike);
+	// Emit CREATE SCHEMA for the non-main schemas of the tables and views first, outer schemas before inner ones
+	auto zSql = StringUtil::Format(R"(%s, dumped AS (
+  SELECT schema_oid AS oid
+  FROM (
+    SELECT table_name AS name, schema_oid FROM duckdb_tables() WHERE NOT internal
+    UNION ALL
+    SELECT view_name, schema_oid FROM duckdb_views() WHERE NOT internal
+  )
+  WHERE (%s)
+  UNION
+  SELECT parent_schema_oid FROM duckdb_schemas() JOIN dumped USING (oid) WHERE parent_schema_oid IS NOT NULL
+)
+SELECT DISTINCT path FROM schemas JOIN dumped USING (oid) WHERE path != ['main'] ORDER BY path ASC)",
+	                               SCHEMA_PATHS, zLike);
 	auto result = state.conn->Query(zSql);
 	for (auto &row : *result) {
-		auto schema = row.GetValue<string>(0);
-		auto create_schema = StringUtil::Format("CREATE SCHEMA IF NOT EXISTS %s;", SQLIdentifier(schema));
-		state.PrintSQL(create_schema + ";\n");
+		auto schema_path = row.GetBaseValue(0);
+		string schema_name;
+		for (auto &schema : duckdb::ListValue::GetChildren(schema_path)) {
+			schema_name += (schema_name.empty() ? "" : ".") + SQLIdentifier(schema.GetValue<string>());
+		}
+		state.PrintSQL("CREATE SCHEMA IF NOT EXISTS " + schema_name + ";;\n");
 	}
 
-	zSql = StringUtil::Format("SELECT name, type, sql FROM sqlite_schema "
-	                          "WHERE (%s) AND type=='table'"
-	                          "  AND sql NOT NULL"
-	                          " ORDER BY tbl_name='sqlite_sequence'",
-	                          zLike);
+	// The name alone does not find a table, because a table in another database or schema can have the same name
+	// Temporary tables come last, because they hide the tables with the same name when the dump is loaded
+	zSql = StringUtil::Format(R"(%s
+SELECT table_name AS name, 'table' AS type, sql, database_name, path
+FROM duckdb_tables() WITH ORDINALITY JOIN schemas ON schema_oid = schemas.oid
+WHERE (%s) AND NOT internal AND sql NOT NULL
+ORDER BY temporary ASC, name = 'sqlite_sequence' ASC, ordinality ASC)",
+	                          SCHEMA_PATHS, zLike);
 	state.RunSchemaDumpQuery(zSql);
 	zSql = StringUtil::Format("SELECT sql FROM sqlite_schema "
 	                          "WHERE (%s) AND sql NOT NULL"

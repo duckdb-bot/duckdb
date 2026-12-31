@@ -112,7 +112,14 @@ BoundExpressionSQLExportState::TryExportCompressedMaterialization(const BoundFun
 			                                        "The decompression input has no equivalent SQL representation");
 		}
 	}
-	return ExportChild(*expression.GetChildren()[0], path, 0);
+	auto &child = *expression.GetChildren()[0];
+	auto result = ExportChild(child, path, 0);
+	// a collation of the result is stated by the caller, a missing one has to be cleared here
+	if (decompress && !result.HasError() && !CollationBinding::HasCollation(expression.GetReturnType()) &&
+	    CollationBinding::HasCollation(SemanticExpressionType(child, context))) {
+		return ReplaceCollation(expression.GetReturnType(), std::move(result.GetValue()), path);
+	}
+	return result;
 }
 
 BoundExpressionSQLExportResult

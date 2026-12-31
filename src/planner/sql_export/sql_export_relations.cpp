@@ -32,30 +32,9 @@
 
 namespace duckdb {
 
-static LogicalType SemanticExpressionType(const Expression &expression,
-                                          const BoundExpressionSQLExportContext &context) {
-	if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF && context.resolve_binding) {
-		auto &column = expression.Cast<BoundColumnRefExpression>();
-		auto resolved = context.resolve_binding(column.Binding());
-		if (resolved) {
-			const bool matches_optimizer_type =
-			    resolved->optimizer_type && *resolved->optimizer_type == column.GetReturnType();
-			if (resolved->type == column.GetReturnType() || matches_optimizer_type) {
-				return resolved->type;
-			}
-		}
-	}
-	if (context.discard_optimizer_metadata) {
-		if (auto wrapped = CMUtils::GetWrappedInput(expression)) {
-			return SemanticExpressionType(*wrapped, context);
-		}
-	}
-	return expression.GetReturnType();
-}
-
 static void ApplySemanticType(LogicalPlanSQLExportField &field, const Expression &expression,
                               const BoundExpressionSQLExportContext &context) {
-	auto semantic_type = SemanticExpressionType(expression, context);
+	auto semantic_type = BoundExpressionSQLExportState::SemanticExpressionType(expression, context);
 	if (semantic_type == field.type) {
 		return;
 	}
@@ -242,8 +221,9 @@ ExportOrderModifier(LogicalOperator &op, LogicalPlanSQLExportContext &context, c
 		}
 		modifier->orders.emplace_back(
 		    order.type, order.null_order,
-		    SQLExportHelpers::OrderExpression(SemanticExpressionType(*order.expression, expression_context),
-		                                      std::move(expression.GetValue())));
+		    SQLExportHelpers::OrderExpression(
+		        BoundExpressionSQLExportState::SemanticExpressionType(*order.expression, expression_context),
+		        std::move(expression.GetValue())));
 	}
 	return Result::Success(std::move(modifier));
 }
@@ -308,6 +288,30 @@ LogicalPlanSQLExportResult LogicalSample::ToSQL(LogicalPlanSQLExportContext &exp
 	return LogicalPlanSQLExportResult::Success({std::move(select), std::move(fields.GetValue())});
 }
 
+//! Applies KeyExpression or RestoreKeyType to the last columns of a relation
+template <class FUNCTION>
+static LogicalPlanSQLExportResult ReplaceLastColumns(LogicalPlanSQLExportContext &context,
+                                                     LogicalPlanSQLExportRelation relation, idx_t count,
+                                                     FUNCTION function, const LogicalPlanVerificationPath &path) {
+	LogicalPlanSQLExportedChild child {std::move(relation), context.NextRelationAlias()};
+	auto fields = child.relation.fields;
+	auto select = make_uniq<SelectNode>();
+	for (idx_t i = 0; i < fields.size(); i++) {
+		auto column = LogicalPlanSQLExportHelpers::ChildColumn(child, i);
+		if (i + count >= fields.size()) {
+			auto replaced = function(context.GetClientContext(), fields[i].type, std::move(column), path);
+			if (replaced.HasError()) {
+				return LogicalPlanSQLExportResult::Failure(replaced);
+			}
+			column = std::move(replaced.GetValue());
+		}
+		column->SetAlias(LogicalPlanSQLExportHelpers::FieldIdentifier(i));
+		select->select_list.push_back(std::move(column));
+	}
+	select->from_table = LogicalPlanSQLExportHelpers::CreateSubquery(std::move(child));
+	return LogicalPlanSQLExportResult::Success({std::move(select), std::move(fields)});
+}
+
 LogicalPlanSQLExportResult LogicalSetOperation::ToSQL(LogicalPlanSQLExportContext &export_context,
                                                       const LogicalPlanVerificationPath &path) {
 	auto &op = *this;
@@ -322,8 +326,18 @@ LogicalPlanSQLExportResult LogicalSetOperation::ToSQL(LogicalPlanSQLExportContex
 	query->setop_type = op.type == LogicalOperatorType::LOGICAL_UNION    ? SetOperationType::UNION
 	                    : op.type == LogicalOperatorType::LOGICAL_EXCEPT ? SetOperationType::EXCEPT
 	                                                                     : SetOperationType::INTERSECT;
+	// The correlated columns at the end are compared by value, the others under their collations
+	bool collated_keys = false;
+	for (idx_t i = op.column_count - op.correlated_column_count; i < op.column_count; i++) {
+		collated_keys = collated_keys || BoundExpressionSQLExportState::IsCollatedKey(export_context.GetClientContext(),
+		                                                                              fields.GetValue()[i].type);
+	}
 	for (idx_t i = 0; i < op.children.size(); i++) {
 		auto child = export_context.Export(*op.children[i], LogicalPlanSQLExportHelpers::PlanChildPath(path, i));
+		if (!child.HasError() && collated_keys) {
+			child = ReplaceLastColumns(export_context, std::move(child.GetValue()), op.correlated_column_count,
+			                           BoundExpressionSQLExportState::KeyExpression, path);
+		}
 		if (child.HasError()) {
 			return LogicalPlanSQLExportResult::Failure(child);
 		}
@@ -340,7 +354,12 @@ LogicalPlanSQLExportResult LogicalSetOperation::ToSQL(LogicalPlanSQLExportContex
 		}
 		query->children.push_back(std::move(exported.GetValue().query));
 	}
-	return LogicalPlanSQLExportResult::Success({std::move(query), std::move(fields.GetValue())});
+	LogicalPlanSQLExportRelation relation {std::move(query), std::move(fields.GetValue())};
+	if (collated_keys) {
+		return ReplaceLastColumns(export_context, std::move(relation), op.correlated_column_count,
+		                          BoundExpressionSQLExportState::RestoreKeyType, path);
+	}
+	return LogicalPlanSQLExportResult::Success(std::move(relation));
 }
 
 //! Whether the aggregate is a DISTINCT ON without ORDER BY: groups plus the first value of every other column
@@ -389,8 +408,12 @@ static LogicalPlanSQLExportResult ExportInputOrderedDistinct(LogicalAggregate &a
 			return LogicalPlanSQLExportResult::Failure(expression);
 		}
 		if (i < aggregate.groups.size()) {
-			modifier->distinct_on_targets.push_back(
-			    SQLExportHelpers::KeyExpression(expressions[i].get(), expression.GetValue()->Copy()));
+			auto key = BoundExpressionSQLExportState::KeyExpression(
+			    context.GetClientContext(), fields.GetValue()[i].type, expression.GetValue()->Copy(), path);
+			if (key.HasError()) {
+				return LogicalPlanSQLExportResult::Failure(key);
+			}
+			modifier->distinct_on_targets.push_back(std::move(key.GetValue()));
 		}
 		expression.GetValue()->SetAlias(LogicalPlanSQLExportHelpers::FieldIdentifier(i));
 		select->select_list.push_back(std::move(expression.GetValue()));
@@ -479,14 +502,21 @@ LogicalPlanSQLExportResult LogicalAggregate::ToSQL(LogicalPlanSQLExportContext &
 				result = std::move(expression.GetValue());
 			}
 			if (expression_index < aggregate.groups.size()) {
-				auto &group = *aggregate.groups[expression_index];
-				result = SQLExportHelpers::KeyExpression(group, std::move(result));
-				select->groups.group_expressions.push_back(result->Copy());
-				if (SQLExportHelpers::IsPushedCollationKey(group)) {
-					// The group column keeps the type the plan holds for it
-					result = make_uniq<CollateExpression>(StringType::GetCollation(group.GetReturnType()),
-					                                      std::move(result));
+				auto &client_context = export_context.GetClientContext();
+				auto &group_type = fields.GetValue()[expression_index].type;
+				auto key =
+				    BoundExpressionSQLExportState::KeyExpression(client_context, group_type, std::move(result), path);
+				if (key.HasError()) {
+					return LogicalPlanSQLExportResult::Failure(key);
 				}
+				select->groups.group_expressions.push_back(key.GetValue()->Copy());
+				// The group column keeps the type the plan holds for it
+				key = BoundExpressionSQLExportState::RestoreKeyType(client_context, group_type,
+				                                                    std::move(key.GetValue()), path);
+				if (key.HasError()) {
+					return LogicalPlanSQLExportResult::Failure(key);
+				}
+				result = std::move(key.GetValue());
 			}
 			result->SetAlias(LogicalPlanSQLExportHelpers::FieldIdentifier(expression_index));
 			select->select_list.push_back(std::move(result));

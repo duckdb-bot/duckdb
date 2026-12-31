@@ -1,0 +1,327 @@
+# name: test/sql/sql_export/keys_by_value.test
+# description: The exported SQL compares keys by value where the plan does, also when their type has a collation
+# group: [sql_export]
+
+statement ok
+CREATE TABLE words(id INTEGER, w VARCHAR COLLATE NOCASE, p VARCHAR, y INTEGER);
+
+statement ok
+INSERT INTO words VALUES (1, 'a', 'a', 1), (2, 'A', 'A', 1), (3, 'b', 'b', 2), (4, NULL, NULL, 2), (5, 'B', 'B', 2), (6, 'a', 'a', 3);
+
+statement ok
+CREATE TABLE other(k INTEGER, z VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO other VALUES (1, 'A'), (2, 'a'), (3, 'b'), (4, NULL);
+
+statement ok
+CREATE TABLE nested AS SELECT id, {'s': w} AS r, {'s': p} AS q FROM words;
+
+statement ok
+CREATE TABLE binary_words(id INTEGER, p VARCHAR, b VARCHAR COLLATE "binary", x VARCHAR COLLATE "POSIX", low VARCHAR COLLATE c);
+
+statement ok
+INSERT INTO binary_words SELECT id, p, p, p, p FROM words;
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+# a correlated subquery reads the value of its own outer row
+query IT
+SELECT id, (SELECT max(w || i) FROM range(1) t(i)) FROM words ORDER BY id;
+----
+1	a0
+2	A0
+3	b0
+4	NULL
+5	B0
+6	a0
+
+query IT
+SELECT id, v FROM words LEFT JOIN LATERAL (SELECT w || z AS v FROM other WHERE k <= y + 1 ORDER BY k DESC LIMIT 1 OFFSET 1) ON true ORDER BY id;
+----
+1	aA
+2	AA
+3	ba
+4	NULL
+5	Ba
+6	ab
+
+query I
+SELECT id FROM words WHERE EXISTS (SELECT 1 FROM other WHERE (z || w) COLLATE "C" = 'aA') ORDER BY id;
+----
+2
+
+query IT
+SELECT id, 'aA' IN (SELECT (z || w) COLLATE "C" FROM other WHERE z IS NOT NULL) FROM words WHERE w IS NOT NULL ORDER BY id;
+----
+1	false
+2	true
+3	false
+5	false
+6	false
+
+# the sides of a comparison with a subquery can have different collations
+query IT
+SELECT id, w COLLATE "C" IN (SELECT z FROM other WHERE k > y AND k < 4) FROM words WHERE w IS NOT NULL ORDER BY id;
+----
+1	true
+2	true
+3	true
+5	true
+6	false
+
+query I
+SELECT id FROM words WHERE w < ANY (SELECT z COLLATE "C" FROM other) ORDER BY id;
+----
+1
+2
+5
+6
+
+query IT
+SELECT id, w = ANY (SELECT 'a' COLLATE "C") FROM words WHERE w IS NOT NULL ORDER BY id;
+----
+1	true
+2	false
+3	false
+5	false
+6	true
+
+# the join and the filter give the same column different collations
+query I
+SELECT id FROM (SELECT id, w FROM words LIMIT 6) WHERE EXISTS (SELECT 1 FROM other WHERE k = id AND w COLLATE "C" BETWEEN 'A' AND 'B');
+----
+2
+
+query I
+SELECT id FROM (SELECT id, w FROM words LIMIT 6) WHERE EXISTS (SELECT 1 FROM other WHERE k = id AND w COLLATE "C" > 'A' AND w COLLATE "C" < 'b');
+----
+1
+
+# the optimizer compares the column in place of its prefix
+query IT
+SELECT id, left(w, 2) COLLATE "C" = 'a' FROM words WHERE w IS NOT NULL ORDER BY id;
+----
+1	true
+2	false
+3	false
+5	false
+6	true
+
+# the optimizer compresses the group key of this join
+query II
+SELECT id, c FROM words LEFT JOIN LATERAL (SELECT count(*) AS c FROM other WHERE p IS NOT DISTINCT FROM z COLLATE "C") ON true ORDER BY id;
+----
+1	1
+2	1
+3	1
+4	1
+5	0
+6	1
+
+query II
+SELECT count(*), sum(id) FROM words GROUP BY w COLLATE "C" ORDER BY ALL;
+----
+1	2
+1	3
+1	4
+1	5
+2	7
+
+query III
+SELECT grouping(w COLLATE "C"), count(*), sum(id) FROM words GROUP BY GROUPING SETS ((w COLLATE "C"), (y), ()) ORDER BY ALL;
+----
+0	1	2
+0	1	3
+0	1	4
+0	1	5
+0	2	7
+1	1	6
+1	2	3
+1	3	12
+1	6	21
+
+query I
+SELECT count(DISTINCT w COLLATE "C") FROM words;
+----
+4
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (w COLLATE "C") * FROM words);
+----
+5
+
+query II
+SELECT id, count(*) OVER (PARTITION BY w COLLATE "C") FROM words ORDER BY id;
+----
+1	2
+2	1
+3	1
+4	1
+5	1
+6	2
+
+query I
+SELECT count(*) FROM (SELECT w COLLATE "C" FROM words INTERSECT SELECT z COLLATE "C" FROM other);
+----
+4
+
+# without the optimizer a join with a general condition compares the outer values in an expression
+statement ok
+PRAGMA disable_optimizer;
+
+query IT
+SELECT id, v FROM words, LATERAL (SELECT max(l.v || r.v) AS v FROM (SELECT w || z AS v, k FROM other) l JOIN (SELECT z || w AS v, k FROM other) r ON l.k < r.k OR l.k + r.k = 2) ORDER BY id;
+----
+1	aAba
+2	AAbA
+3	bAbb
+4	NULL
+5	BAbB
+6	aAba
+
+# it also keeps a set operation, which compares the outer values as well
+query II
+SELECT id, (SELECT count(*) FROM (SELECT 1 WHERE ascii(w) = 97 EXCEPT ALL SELECT 1 WHERE ascii(w) = 65)) FROM words ORDER BY id;
+----
+1	1
+2	0
+3	0
+4	0
+5	0
+6	1
+
+# the columns of its own are compared under their collations
+query II
+SELECT id, (SELECT count(*) FROM (SELECT upper(w) EXCEPT ALL SELECT w FROM (SELECT 1 WHERE w = 'a' EXCEPT ALL SELECT 2))) FROM words ORDER BY id;
+----
+1	0
+2	0
+3	1
+4	1
+5	1
+6	0
+
+statement ok
+PRAGMA enable_optimizer;
+
+# nested values
+query IT
+SELECT id, (SELECT max(r.s || i) FROM range(1) t(i)) FROM nested ORDER BY id;
+----
+1	a0
+2	A0
+3	b0
+4	NULL
+5	B0
+6	a0
+
+# the default collation applies to a type without a collation
+statement ok
+SET default_collation='NOCASE';
+
+query IT
+SELECT id, (SELECT max(p || k) FROM other WHERE z = p) FROM words ORDER BY id;
+----
+1	a2
+2	A2
+3	b3
+4	NULL
+5	B3
+6	a2
+
+query IT
+SELECT id, (SELECT max(q.s || i) FROM range(1) t(i)) FROM nested ORDER BY id;
+----
+1	a0
+2	A0
+3	b0
+4	NULL
+5	B0
+6	a0
+
+# a column that names a binary collation is stated together with the other side
+query I
+SELECT id FROM binary_words WHERE b = p ORDER BY id;
+----
+1
+2
+3
+5
+6
+
+# a name in lower case does not combine with C either
+query I
+SELECT id FROM binary_words WHERE low = p ORDER BY id;
+----
+1
+2
+3
+5
+6
+
+query II
+SELECT l.id, r.id FROM binary_words l JOIN binary_words r ON l.p = r.b AND l.id < r.id ORDER BY ALL;
+----
+1	6
+
+query IT
+SELECT id, x BETWEEN 'A' AND p FROM binary_words ORDER BY id;
+----
+1	true
+2	true
+3	true
+4	NULL
+5	true
+6	true
+
+query IT
+SELECT id, [b] = ['a'] FROM binary_words ORDER BY id;
+----
+1	true
+2	false
+3	false
+4	false
+5	false
+6	true
+
+statement ok
+RESET default_collation;
+
+query I
+SELECT id FROM words WHERE w IN (SELECT b FROM binary_words WHERE id < 3) ORDER BY id;
+----
+1
+2
+6
+
+endloop
+
+# a JSON value stays JSON
+require json
+
+statement ok
+SET default_collation='NOCASE';
+
+statement ok
+CREATE TABLE docs AS SELECT id, json_object('p', p) AS j FROM words;
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+query IT
+SELECT id, (SELECT max(to_json(j)::VARCHAR || i) FROM range(1) t(i)) FROM docs ORDER BY id;
+----
+1	{"p":"a"}0
+2	{"p":"A"}0
+3	{"p":"b"}0
+4	{"p":null}0
+5	{"p":"B"}0
+6	{"p":"a"}0
+
+endloop

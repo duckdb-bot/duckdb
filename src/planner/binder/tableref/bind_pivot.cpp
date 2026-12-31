@@ -108,7 +108,7 @@ struct ReplacePivotAggregateOperator {
 
 template <class OP>
 void TemplatedHandlePivotAggregate(ClientContext &context, unique_ptr<ParsedExpression> &expr,
-                                   typename OP::TYPE &aggregates) {
+                                   typename OP::TYPE &aggregates, optional_ptr<DummyBinding> macro_binding) {
 	if (expr->GetExpressionType() == ExpressionType::FUNCTION) {
 		auto &aggr_function = expr->Cast<FunctionExpression>();
 
@@ -122,21 +122,26 @@ void TemplatedHandlePivotAggregate(ClientContext &context, unique_ptr<ParsedExpr
 		}
 	}
 	if (expr->GetExpressionType() == ExpressionType::COLUMN_REF) {
+		if (macro_binding && macro_binding->IsReferencedBy(*expr)) {
+			// a parameter is a constant only when the macro is called
+			throw ParameterNotResolvedException();
+		}
 		throw BinderException(*expr, "Columns can only be referenced within the aggregate of a PIVOT expression");
 	}
 	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
-		TemplatedHandlePivotAggregate<OP>(context, child, aggregates);
+		TemplatedHandlePivotAggregate<OP>(context, child, aggregates, macro_binding);
 	});
 }
 
 void ExtractPivotAggregateExpression(ClientContext &context, unique_ptr<ParsedExpression> &expr,
-                                     vector<reference<FunctionExpression>> &aggregates) {
-	TemplatedHandlePivotAggregate<ExtractPivotAggregateOperator>(context, expr, aggregates);
+                                     vector<reference<FunctionExpression>> &aggregates,
+                                     optional_ptr<DummyBinding> macro_binding = nullptr) {
+	TemplatedHandlePivotAggregate<ExtractPivotAggregateOperator>(context, expr, aggregates, macro_binding);
 }
 
 void ReplacePivotAggregateExpression(ClientContext &context, unique_ptr<ParsedExpression> &expr,
                                      unique_ptr<ParsedExpression> &replacement_expr) {
-	TemplatedHandlePivotAggregate<ReplacePivotAggregateOperator>(context, expr, replacement_expr);
+	TemplatedHandlePivotAggregate<ReplacePivotAggregateOperator>(context, expr, replacement_expr, nullptr);
 }
 
 static unique_ptr<SelectNode> ConstructInitialGrouping(PivotRef &ref, vector<unique_ptr<ParsedExpression>> all_columns,
@@ -557,6 +562,10 @@ BoundStatement Binder::BindBoundPivot(PivotRef &ref) {
 }
 
 static void BindPivotConstantInList(const ParsedExpression &expr, vector<Value> &values, Binder &binder) {
+	if (binder.macro_binding && binder.macro_binding->IsConstantWithArguments(expr)) {
+		// a parameter is a constant only when the macro is called
+		throw ParameterNotResolvedException();
+	}
 	ConstantBinder const_binder(binder, binder.context, "PIVOT IN list");
 	auto bound_expr = const_binder.Bind(expr);
 	if (!bound_expr->IsFoldable()) {
@@ -640,7 +649,7 @@ unique_ptr<SelectNode> Binder::BindPivot(PivotRef &ref, vector<unique_ptr<Parsed
 			throw BinderException(*aggr, "Pivot expression cannot contain window functions");
 		}
 		idx_t aggregate_count = pivot_aggregates.size();
-		ExtractPivotAggregateExpression(context, aggr, pivot_aggregates);
+		ExtractPivotAggregateExpression(context, aggr, pivot_aggregates, macro_binding);
 		if (pivot_aggregates.size() != aggregate_count + 1) {
 			string error_str = pivot_aggregates.size() == aggregate_count
 			                       ? "but no aggregates were found"

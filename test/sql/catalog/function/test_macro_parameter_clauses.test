@@ -1,0 +1,242 @@
+# name: test/sql/catalog/function/test_macro_parameter_clauses.test
+# description: A macro parameter can be used in clauses that need a constant, with and without a type
+# group: [function]
+
+statement ok
+CREATE TABLE t AS SELECT range AS i, range % 2 AS k FROM range(6);
+
+# LIMIT BY
+
+statement ok
+CREATE TEMP MACRO rows_per_group(n) AS TABLE SELECT k, i FROM t ORDER BY k, i LIMIT n + 1 BY k;
+
+query II
+FROM rows_per_group(0);
+----
+0	0
+1	1
+
+statement ok
+CREATE TEMP MACRO nth_rows(n INTEGER, skipped INTEGER) AS TABLE SELECT k, i FROM t ORDER BY k, i LIMIT n OFFSET skipped BY k;
+
+query II
+FROM nth_rows(1, 2);
+----
+0	4
+1	5
+
+statement ok
+CREATE TEMP MACRO rows_after(skipped) AS TABLE SELECT k, i FROM t ORDER BY k, i LIMIT 1 OFFSET skipped BY k;
+
+query II
+FROM rows_after(1);
+----
+0	2
+1	3
+
+statement ok
+CREATE TEMP MACRO rows_of_lambda(n INTEGER) AS TABLE SELECT k, i FROM t ORDER BY k, i LIMIT list_sum(list_transform([1], lambda x: x + n)) BY k;
+
+query II
+FROM rows_of_lambda(0);
+----
+0	0
+1	1
+
+# star patterns
+
+statement ok
+CREATE TEMP MACRO columns_like(pattern) AS TABLE SELECT * LIKE pattern FROM (SELECT 1 AS a, 2 AS b);
+
+query I
+FROM columns_like('b');
+----
+2
+
+statement ok
+CREATE TEMP MACRO columns_without_prefix(prefix VARCHAR) AS TABLE SELECT * NOT ILIKE prefix || '|_%' ESCAPE '|' FROM (SELECT 1 AS a_b, 2 AS ab);
+
+query I
+FROM columns_without_prefix('A');
+----
+2
+
+statement ok
+CREATE TEMP MACRO columns_similar(pattern VARCHAR) AS TABLE SELECT * SIMILAR TO pattern FROM (SELECT 1 AS a, 2 AS b, 3 AS bc);
+
+query I
+FROM columns_similar('b|c');
+----
+2
+
+# offsets in MATCH_RECOGNIZE
+
+statement ok
+CREATE TEMP MACRO steps(n) AS TABLE
+SELECT * FROM t MATCH_RECOGNIZE (
+	PARTITION BY k ORDER BY i MEASURES prev(last(i), n) AS before_last, next(first(i), n) AS after_first
+	ONE ROW PER MATCH PATTERN (A+) DEFINE A AS prev(i, n) IS NULL OR i > 1
+) ORDER BY k;
+
+query III
+FROM steps(2);
+----
+0	0	4
+1	1	5
+
+statement ok
+CREATE TEMP MACRO rows_of_match(n HUGEINT) AS TABLE
+SELECT * FROM t MATCH_RECOGNIZE (
+	PARTITION BY k ORDER BY i MEASURES first(i, n) AS second, last(i, n + 1) AS third_last
+	ONE ROW PER MATCH PATTERN (A+) DEFINE A AS i >= first(i, n) OR i <= 1
+) ORDER BY k;
+
+query III
+FROM rows_of_match(1);
+----
+0	2	0
+1	3	1
+
+# a parameter without a type leaves the checks behind the clause to the call
+statement ok
+CREATE TEMP MACRO frequent(n) AS TABLE
+SELECT x FROM t MATCH_RECOGNIZE (
+	PARTITION BY k ORDER BY i MEASURES last(i, n) AS x ONE ROW PER MATCH PATTERN (A+) DEFINE A AS true
+) GROUP BY x HAVING count(*) >= n ORDER BY x;
+
+query I
+FROM frequent(1);
+----
+2
+3
+
+# PIVOT
+
+statement ok
+CREATE TEMP MACRO pivoted(p INTEGER) AS TABLE SELECT * FROM (PIVOT t ON k IN (0, (p + 0)) USING sum(i) + p);
+
+query II
+FROM pivoted(1);
+----
+7	10
+
+statement ok
+CREATE TEMP MACRO pivoted_rows(p) AS TABLE FROM t PIVOT (count(*) FOR (i, k) IN ((p + 0, 0), (p + 1, 1), (2, 1)));
+
+query III
+FROM pivoted_rows(0);
+----
+1	1	0
+
+# constant expressions and parameters of prepared statements
+
+query I
+SELECT * LIKE 'b' || '%' FROM (SELECT 1 AS a, 2 AS b);
+----
+2
+
+foreach offset 1+1 abs(-2) 5/2 '2'||''
+
+query I
+SELECT x FROM t MATCH_RECOGNIZE (ORDER BY i MEASURES last(i, {offset}) AS x ONE ROW PER MATCH PATTERN (A+) DEFINE A AS true);
+----
+3
+
+endloop
+
+foreach offset 1-2 NULL::INTEGER 'a'||''
+
+statement error
+SELECT x FROM t MATCH_RECOGNIZE (ORDER BY i MEASURES last(i, {offset}) AS x ONE ROW PER MATCH PATTERN (A+) DEFINE A AS true);
+----
+The offset of LAST() must be a non-negative integer
+
+endloop
+
+statement ok
+PREPARE columns_like AS SELECT * LIKE ? FROM (SELECT 1 AS a, 2 AS b);
+
+query I
+EXECUTE columns_like('b');
+----
+2
+
+statement ok
+PREPARE steps AS SELECT x FROM t MATCH_RECOGNIZE (ORDER BY i MEASURES last(i, ?) AS x ONE ROW PER MATCH PATTERN (A+) DEFINE A AS true);
+
+query I
+EXECUTE steps(2);
+----
+3
+
+# columns are still refused when the macro is created
+
+foreach pattern k p||k t.p
+
+statement error
+CREATE TEMP MACRO refused(p) AS TABLE SELECT * LIKE {pattern} FROM t WHERE i > p;
+----
+Pattern applied to a star expression must be a constant
+
+endloop
+
+statement error
+CREATE TEMP MACRO refused(p INTEGER) AS TABLE
+SELECT * FROM t MATCH_RECOGNIZE (ORDER BY i MEASURES prev(i, k) + p AS x ONE ROW PER MATCH PATTERN (A) DEFINE A AS true);
+----
+The offset of PREV() must be a constant
+
+statement error
+CREATE TEMP MACRO refused(p) AS TABLE SELECT * FROM (PIVOT t ON k IN (0, 1) USING sum(i * p) + i);
+----
+Columns can only be referenced within the aggregate
+
+# the rest of the macro is still checked when the macro is created
+
+statement error
+CREATE TEMP MACRO refused(n INTEGER) AS TABLE SELECT missing FROM t ORDER BY i LIMIT n BY k;
+----
+missing
+
+statement error
+CREATE TEMP MACRO refused(n) AS TABLE SELECT i FROM t ORDER BY i LIMIT missing OFFSET n BY k;
+----
+missing
+
+statement error
+CREATE TEMP MACRO refused(n) AS TABLE
+SELECT * FROM t MATCH_RECOGNIZE (ORDER BY i MEASURES last(i, n) AS x ONE ROW PER MATCH PATTERN (A+) DEFINE A AS missing > 1);
+----
+missing
+
+statement error
+CREATE TEMP MACRO refused(n INTEGER) AS TABLE
+SELECT * FROM t MATCH_RECOGNIZE (ORDER BY i MEASURES last(i, n) AS x, last(missing) AS y ONE ROW PER MATCH PATTERN (A+) DEFINE A AS true);
+----
+missing
+
+# an offset that depends on a setting is evaluated for every execution
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+PREPARE setting AS SELECT x FROM range(6) t(i) MATCH_RECOGNIZE (
+	ORDER BY i MEASURES last(i, CASE WHEN '2020-01-01 12:00:00'::TIMESTAMPTZ < '2020-01-01 14:00:00+00'::TIMESTAMPTZ THEN 1 ELSE 2 END) AS x
+	ONE ROW PER MATCH PATTERN (A+) DEFINE A AS true
+);
+
+query I
+EXECUTE setting;
+----
+4
+
+statement ok
+SET TimeZone = 'America/New_York';
+
+query I
+EXECUTE setting;
+----
+3

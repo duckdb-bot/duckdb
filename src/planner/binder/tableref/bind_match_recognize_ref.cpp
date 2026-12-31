@@ -1,4 +1,6 @@
 
+#include "duckdb/execution/expression_executor.hpp"
+
 #include "duckdb/function/aggregate_function_decl.hpp"
 #include "duckdb/function/match_recognize.hpp"
 
@@ -30,6 +32,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/planner/expression_binder/match_recognize_binder.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -416,6 +419,51 @@ static void ValidateClauses(const MatchRecognizeConfig &config, const MatchRecog
 			throw BinderException("MEASURES names \"%s\" twice", expr->GetAlias().GetIdentifierName());
 		}
 	}
+}
+
+//! The offset of a navigation is read as a literal, so replace a constant expression with its value
+static void EvaluateNavigationOffsets(Binder &binder, ParsedExpression &expr) {
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](unique_ptr<ParsedExpression> &child) { EvaluateNavigationOffsets(binder, *child); });
+	if (expr.GetExpressionType() != ExpressionType::FUNCTION) {
+		return;
+	}
+	auto &function = expr.Cast<FunctionExpression>();
+	const auto name = StringUtil::Upper(function.FunctionName().GetIdentifierName());
+	auto &arguments = function.GetArgumentsMutable();
+	if (arguments.size() != 2 || (name != "PREV" && name != "NEXT" && name != "FIRST" && name != "LAST")) {
+		return;
+	}
+	auto &offset = arguments[1].GetExpressionMutable();
+	if (binder.macro_binding && binder.macro_binding->IsConstantWithArguments(*offset)) {
+		// any offset stands for a typed parameter, an untyped one leaves the check to the call when it is bound
+		if (!binder.macro_binding->HasUntypedParameter(*offset)) {
+			offset = ConstantExpression::Integer(1);
+		}
+		return;
+	}
+	if (offset->GetExpressionType() == ExpressionType::VALUE_CONSTANT || !offset->IsScalar()) {
+		return;
+	}
+	ConstantBinder offset_binder(binder, binder.context, "The offset of " + name + "()");
+	auto bound_offset = offset_binder.Bind(*offset);
+	if (bound_offset->HasParameter()) {
+		throw ParameterNotResolvedException();
+	}
+	if (!bound_offset->IsFoldable()) {
+		return;
+	}
+	if (bound_offset->RequiresRebind()) {
+		// the value can change between two executions of a prepared statement
+		binder.SetAlwaysRequireRebind();
+	}
+	auto value = ExpressionExecutor::EvaluateScalar(binder.context, *bound_offset);
+	// the value is cast here, because its text can round a fraction in another way
+	auto integer_value = value.TryCastAs(binder.context, LogicalType::UBIGINT);
+	if (integer_value) {
+		value = std::move(*integer_value);
+	}
+	offset = value.IsNull() ? ConstantExpression::Null() : ConstantExpression::String(value.ToString());
 }
 
 //! The window PREV() and NEXT() become: the partitioning and ordering the matcher walks
@@ -963,6 +1011,13 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	// {- -} only decides which of a match's rows reach the output, so it is also read again below
 	const bool has_exclusion = HasExclusion(*ref.config->pattern);
 	ValidateClauses(*ref.config, symbols, has_exclusion);
+
+	for (auto &expr : ref.config->defines_expression_list) {
+		EvaluateNavigationOffsets(*this, *expr);
+	}
+	for (auto &expr : ref.config->measures_expression_list) {
+		EvaluateNavigationOffsets(*this, *expr);
+	}
 
 	const auto reported = CollectReportedNames(*ref.config, input_column_names);
 	HoistClauseReferences(*ref.config, symbols, input_refs);

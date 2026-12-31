@@ -217,8 +217,8 @@ string Binder::ReplaceColumnsAlias(const string &alias, const string &column_nam
 	return result;
 }
 
-void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
-	// detect "* LIKE [literal]" and similar expressions
+void TryTransformStarLike(unique_ptr<ParsedExpression> &root, optional_ptr<DummyBinding> macro_binding) {
+	// detect "* LIKE [constant]" and similar expressions
 	bool inverse = root->GetExpressionType() == ExpressionType::OPERATOR_NOT;
 	auto &expr = inverse ? root->Cast<OperatorExpression>().GetChildrenMutable()[0] : root;
 	if (!expr) {
@@ -232,7 +232,7 @@ void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
 		return;
 	}
 	auto &left = function.GetArgumentsMutable()[0];
-	// expression must have a star on the LHS, and a literal on the RHS
+	// expression must have a star on the LHS, and a constant on the RHS
 	if (left.GetExpression().GetExpressionClass() != ExpressionClass::STAR) {
 		return;
 	}
@@ -258,7 +258,8 @@ void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
 		throw BinderException(*root, "Function %s cannot be applied to a star expression", function.FunctionName());
 	}
 	auto &right = function.GetArgumentsMutable()[1];
-	if (right.GetExpression().GetExpressionClass() != ExpressionClass::CONSTANT) {
+	auto &pattern = right.GetExpression();
+	if (!pattern.IsScalar() && !(macro_binding && macro_binding->IsConstantWithArguments(pattern))) {
 		throw BinderException(*root, "Pattern applied to a star expression must be a constant");
 	}
 	if (!star.RenameList().empty()) {
@@ -273,9 +274,10 @@ void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
 	if (!inverse && function.FunctionName() == "regexp_full_match" && function.GetArguments().size() == 2 &&
 	    star.ExcludeList().empty()) {
 		// * SIMILAR TO '[regex]' is equivalent to COLUMNS('^(?:[regex])$') - COLUMNS matches partially
-		auto &pattern = right.GetExpression().Cast<ConstantExpression>();
-		if (pattern.GetLiteral().kind == LiteralKind::STRING) {
-			child_expr = ConstantExpression::String("^(?:" + pattern.GetLiteral().text + ")$");
+		if (pattern.GetExpressionClass() == ExpressionClass::CONSTANT &&
+		    pattern.Cast<ConstantExpression>().GetLiteral().kind == LiteralKind::STRING) {
+			child_expr =
+			    ConstantExpression::String("^(?:" + pattern.Cast<ConstantExpression>().GetLiteral().text + ")$");
 		} else {
 			auto prefix_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 			prefix_children.push_back(ConstantExpression::String("^(?:"));
@@ -544,7 +546,7 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 
 void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
                                   vector<unique_ptr<ParsedExpression>> &new_select_list) {
-	TryTransformStarLike(expr);
+	TryTransformStarLike(expr, macro_binding);
 
 	StarExpression *star = nullptr;
 

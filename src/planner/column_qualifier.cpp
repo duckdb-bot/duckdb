@@ -269,20 +269,38 @@ bool ColumnQualifier::IsActiveLambdaParameter(const Identifier &name) {
 	return LambdaRefExpression::FindMatchingBinding(lambda_bindings, name) != nullptr;
 }
 
+bool ColumnQualifier::FindFunction(const EntryLookupInfo &lookup_info, FunctionLookup lookup,
+                                   optional_ptr<CatalogEntry> &func) {
+	if (lookup == FunctionLookup::BIND) {
+		func = binder.GetCatalogEntry(lookup_info, OnEntryNotFound::RETURN_NULL);
+		return func != nullptr;
+	}
+	if (binder.FindScopedMacro(lookup_info)) {
+		return true;
+	}
+	// the search path of the binder without its callback, which records a dependency
+	CatalogEntryRetriever retriever(binder.context);
+	retriever.Inherit(binder.EntryRetriever());
+	retriever.SetCallback(nullptr);
+	return Catalog::CanGetEntry(retriever, lookup_info);
+}
+
 optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpression &function,
-                                                            FunctionQualification &result) {
+                                                            FunctionQualification &result, FunctionLookup lookup) {
 	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
 	// lookup the function in the catalog
 	QueryErrorContext error_context(function.GetQueryLocation());
 	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function.FunctionName()),
 	                                error_context);
+	EntryLookupInfo search_path_lookup(
+	    function_lookup,
+	    QualifiedName(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), function_lookup.GetEntryIdentifier()));
+	optional_ptr<CatalogEntry> func;
 
 	// a lone qualifier that names a lambda parameter and a search-path function is a dot call on that parameter
 	if (function.GetQualifiedName().Catalog().empty() && !function.GetQualifiedName().Schema().empty() &&
 	    IsActiveLambdaParameter(function.GetQualifiedName().Schema())) {
-		auto func = binder.GetCatalogEntry(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), function_lookup,
-		                                   OnEntryNotFound::RETURN_NULL);
-		if (func) {
+		if (FindFunction(search_path_lookup, lookup, func)) {
 			// leave the parameter as an unqualified column reference - the lambda binding resolves it
 			result.rewritten = true;
 			result.name = QualifiedName(function.GetQualifiedName().Name());
@@ -305,8 +323,7 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	// catalog or the outermost schema of a nested schema path. The name as written is left alone - the dot-call
 	// rewrite below turns the qualification into a column reference and needs it unresolved.
 	auto bound_name = Binder::BindTableName(binder.EntryRetriever(), qualified_name);
-	auto func = binder.GetCatalogEntry(EntryLookupInfo(function_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
-	if (func) {
+	if (FindFunction(EntryLookupInfo(function_lookup, bound_name), lookup, func)) {
 		// found the function - we are done
 		return func;
 	}
@@ -317,20 +334,17 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	}
 	// the schema is set - check if we can turn this the schema into a column ref
 	// does this function exist in the system catalog?
-	func = binder.GetCatalogEntry(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), function_lookup,
-	                              OnEntryNotFound::RETURN_NULL);
-	if (!func) {
+	if (!FindFunction(search_path_lookup, lookup, func)) {
 		// we could not find the function - bail
 		return nullptr;
 	}
 	// the function exists in the system catalog - turn this into a dot call
-	ErrorData error;
-	unique_ptr<ColumnRefExpression> colref;
-	if (qualified_name.Catalog().empty()) {
-		colref = make_uniq<ColumnRefExpression>(qualified_name.Schema());
-	} else {
-		colref = make_uniq<ColumnRefExpression>(qualified_name.Schema(), qualified_name.Catalog());
+	auto colref = WrittenReceiver(qualified_name);
+	if (lookup == FunctionLookup::PEEK) {
+		result.receiver = std::move(colref);
+		return func;
 	}
+	ErrorData error;
 	auto new_colref = QualifyColumnName(*colref, error);
 	if (!new_colref) {
 		new_colref = std::move(colref);
@@ -371,6 +385,28 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 		ApplyFunctionQualification(function, qualification);
 	}
 	return func;
+}
+
+unique_ptr<ColumnRefExpression> ColumnQualifier::WrittenReceiver(const QualifiedName &name) {
+	if (name.Catalog().empty()) {
+		return make_uniq<ColumnRefExpression>(name.Schema());
+	}
+	return make_uniq<ColumnRefExpression>(name.Schema(), name.Catalog());
+}
+
+bool ColumnQualifier::IsDotCall(const FunctionExpression &function) {
+	FunctionQualification qualification;
+	try {
+		ResolveFunction(function, qualification, FunctionLookup::PEEK);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (error.Type() != ExceptionType::BINDER && error.Type() != ExceptionType::CATALOG) {
+			throw;
+		}
+		// a name that cannot be looked up is reported when the call is bound
+		return false;
+	}
+	return qualification.receiver != nullptr;
 }
 
 void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function,

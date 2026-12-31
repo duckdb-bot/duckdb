@@ -175,6 +175,27 @@ ColumnResolution ExpressionBinder::ResolveColumn(const ColumnRefExpression &colr
 	return result;
 }
 
+//! The column references that decide which scope owns an expression
+struct ResolvableColumns {
+	explicit ResolvableColumns(ExpressionBinder &binder_p) : binder(binder_p) {
+	}
+
+	//! Whether a call with a qualifier is called on that qualifier, e.g. "x.lower()", and not in a schema
+	bool IsDotCall(const FunctionExpression &call) {
+		if (!qualifier) {
+			qualifier = binder.CreateColumnQualifier();
+		}
+		return qualifier->IsDotCall(call);
+	}
+
+	//! The binder that the expression is written in
+	ExpressionBinder &binder;
+	unique_ptr<ColumnQualifier> qualifier;
+	vector<const_reference<ColumnRefExpression>> columns;
+	//! The receivers of dot-calls, which the expression holds in the names of its calls
+	vector<unique_ptr<ColumnRefExpression>> receivers;
+};
+
 //! Collect the column references that decide which scope owns an expression. Subqueries are skipped:
 //! they bind in a chain of their own, so a column inside one says nothing about this expression.
 //! Lambda parameters are skipped for the same reason: they are bound by the lambda rather than by any
@@ -182,7 +203,7 @@ ColumnResolution ExpressionBinder::ResolveColumn(const ColumnRefExpression &colr
 //! expression out to that scope. The parameter names are read exactly as `ColumnQualifier` reads them,
 //! so the resolver sees the same names a real bind would.
 static void CollectResolvableColumns(const ParsedExpression &expr, vector<identifier_set_t> &lambda_params,
-                                     vector<const_reference<ColumnRefExpression>> &result) {
+                                     ResolvableColumns &result) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::SUBQUERY:
 		return;
@@ -193,8 +214,25 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 		if (!col_ref.IsQualified() && LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName())) {
 			return;
 		}
-		result.push_back(col_ref);
+		result.columns.push_back(col_ref);
 		return;
+	}
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		auto &name = function.GetQualifiedName();
+		if (name.Schema().empty() || ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+			break;
+		}
+		if (name.Catalog().empty() && LambdaExpression::IsLambdaParameter(lambda_params, name.Schema())) {
+			// the call is made on a lambda parameter or in a schema, neither is a column
+			break;
+		}
+		if (result.IsDotCall(function)) {
+			// the receiver of a dot-call such as "x.lower()" is a column like those in the arguments of the call
+			result.receivers.push_back(ColumnQualifier::WrittenReceiver(name));
+			result.columns.push_back(*result.receivers.back());
+		}
+		break;
 	}
 	case ExpressionClass::LAMBDA: {
 		auto &lambda = expr.Cast<LambdaExpression>();
@@ -224,7 +262,7 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 }
 
 optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start) {
-	vector<const_reference<ColumnRefExpression>> columns;
+	ResolvableColumns columns(*this);
 	vector<identifier_set_t> lambda_params;
 	for (auto &child : aggregate.GetArguments()) {
 		CollectResolvableColumns(child.GetExpression(), lambda_params, columns);
@@ -237,14 +275,14 @@ optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &a
 			CollectResolvableColumns(*order.expression, lambda_params, columns);
 		}
 	}
-	return ResolveOwner(columns, start);
+	return ResolveOwner(columns.columns, start);
 }
 
 optional_idx ExpressionBinder::ResolveExpressionOwner(const ParsedExpression &expr, idx_t start) {
-	vector<const_reference<ColumnRefExpression>> columns;
+	ResolvableColumns columns(*this);
 	vector<identifier_set_t> lambda_params;
 	CollectResolvableColumns(expr, lambda_params, columns);
-	return ResolveOwner(columns, start);
+	return ResolveOwner(columns.columns, start);
 }
 
 optional_idx ExpressionBinder::ResolveOwner(vector<const_reference<ColumnRefExpression>> &columns, idx_t start) {

@@ -1,0 +1,45 @@
+# name: test/extension/test_table_in_out_named_args_macro.test
+# description: A macro parameter named like an option of a table in-out function can pass it with name = value
+# group: [extension]
+
+require skip_reload
+
+require notmingw
+
+require allow_unsigned_extensions
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+
+# a scalar macro, the input is a column of the subquery
+statement ok
+CREATE MACRO shifted(delta) AS (
+    SELECT sum(r.value) FROM (VALUES (1), (2)) t(x), LATERAL test_in_out_keywords(t.x, delta = delta) r
+);
+
+query I
+SELECT shifted(4);
+----
+11
+
+# a table macro, the input comes from a parameter too
+statement ok
+CREATE MACRO shifted_rows(l, delta) AS TABLE
+SELECT r.value FROM (SELECT unnest(l) AS x) t, LATERAL test_in_out_keywords(t.x, delta = delta) r ORDER BY r.value;
+
+query I
+SELECT * FROM shifted_rows([1, 2], 4);
+----
+5
+6
+
+# the function has no option of that name
+statement ok
+CREATE MACRO shifted_typo(typo) AS (
+    SELECT sum(r.value) FROM (VALUES (1), (2)) t(x), LATERAL test_in_out_keywords(t.x, typo = typo) r
+);
+
+statement error
+SELECT shifted_typo(4);
+----
+Invalid named parameter "typo" for function test_in_out_keywords

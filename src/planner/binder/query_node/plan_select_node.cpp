@@ -1,5 +1,7 @@
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -139,6 +141,45 @@ bool Binder::DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_
 	return true;
 }
 
+unique_ptr<LogicalOperator> Binder::PlanVolatileGroups(BoundSelectNode &statement, unique_ptr<LogicalOperator> root) {
+	// the projection computes the volatile groups and passes through the columns that the groups and aggregates read
+	auto expressions = std::move(statement.volatile_groups);
+	for (auto &expr : expressions) {
+		PlanSubqueries(expr, root);
+	}
+	auto child_bindings = root->GetColumnBindings();
+	column_binding_set_t child_columns(child_bindings.begin(), child_bindings.end());
+	for (auto &entry : statement.row_presence) {
+		// the presence column of a qualified COUNT is planned last, at the binding that is reserved for it
+		child_columns.insert(entry.second);
+	}
+	column_binding_map_t<ProjectionIndex> passed_columns;
+	auto read_projection = [&](unique_ptr<Expression> &expr) {
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    expr, [&](BoundColumnRefExpression &colref, unique_ptr<Expression> &slot) {
+			    if (child_columns.find(colref.Binding()) == child_columns.end()) {
+				    // a volatile group or a column of an outer query
+				    return;
+			    }
+			    auto entry = passed_columns.find(colref.Binding());
+			    if (entry == passed_columns.end()) {
+				    auto column = ColumnBinding::PushExpression(expressions, colref.Copy());
+				    entry = passed_columns.emplace(colref.Binding(), column).first;
+			    }
+			    slot = colref.WithBinding(ColumnBinding(statement.volatile_group_index, entry->second));
+		    });
+	};
+	for (auto &group : statement.groups.group_expressions) {
+		read_projection(group);
+	}
+	for (auto &aggregate : statement.aggregates) {
+		read_projection(aggregate);
+	}
+	auto projection = make_uniq<LogicalProjection>(statement.volatile_group_index, std::move(expressions));
+	projection->AddChild(std::move(root));
+	return std::move(projection);
+}
+
 static idx_t PlanRowPresence(Binder &binder, LogicalOperator &root, unique_ptr<LogicalOperator> &input,
                              const reference_map_t<LogicalOperator, ColumnBinding> &row_presence) {
 	idx_t found = 0;
@@ -224,6 +265,9 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 		// now visit all aggregate expressions
 		for (auto &expr : statement.aggregates) {
 			PlanSubqueries(expr, root);
+		}
+		if (!statement.volatile_groups.empty()) {
+			root = PlanVolatileGroups(statement, std::move(root));
 		}
 
 		if (!DebugAggregateStateExportVerify(statement, root)) {

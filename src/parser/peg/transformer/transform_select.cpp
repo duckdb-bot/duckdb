@@ -501,7 +501,7 @@ void PEGTransformerFactory::GetValueFromExpression(unique_ptr<ParsedExpression> 
 		}
 	} else if (expr->GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &func_expr = expr->Cast<FunctionExpression>();
-		if (func_expr.FunctionName() == "row") {
+		if (func_expr.IsRowConstructor()) {
 			for (auto &col : func_expr.GetArgumentsMutable()) {
 				GetValueFromExpression(col.GetExpressionMutable(), result);
 			}
@@ -522,7 +522,7 @@ bool PEGTransformerFactory::TransformPivotInList(unique_ptr<ParsedExpression> &e
 	}
 	case ExpressionType::FUNCTION: {
 		auto &function = expr->Cast<FunctionExpression>();
-		if (function.FunctionName() != "row" || function.GetArgumentsMutable().empty()) {
+		if (!function.IsRowConstructor() || function.GetArgumentsMutable().empty()) {
 			return false;
 		}
 		for (auto &child : function.GetArgumentsMutable()) {
@@ -547,7 +547,7 @@ static bool PivotEntryIsTuple(const PivotColumnEntry &entry) {
 		return false;
 	}
 	auto &function = entry.expr->Cast<FunctionExpression>();
-	return function.FunctionName() == "row";
+	return function.IsRowConstructor();
 }
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformTablePivotClauseBody(
@@ -597,7 +597,7 @@ PivotColumn PEGTransformerFactory::TransformPivotValueList(PEGTransformer &trans
 		return result;
 	}
 	auto &func_expr = pivot_expression->Cast<FunctionExpression>();
-	if (func_expr.FunctionName() != "row") {
+	if (!func_expr.IsRowConstructor()) {
 		result.pivot_expressions.push_back(std::move(pivot_expression));
 		return result;
 	}
@@ -913,7 +913,7 @@ void PEGTransformerFactory::AddGroupByExpression(unique_ptr<ParsedExpression> ex
                                                  GroupByNode &result, vector<ProjectionIndex> &result_set) {
 	if (expression->GetExpressionType() == ExpressionType::FUNCTION) {
 		auto &func = expression->Cast<FunctionExpression>();
-		if (func.FunctionName() == "row") {
+		if (func.IsRowConstructor()) {
 			for (auto &child : func.GetArgumentsMutable()) {
 				AddGroupByExpression(std::move(child.GetExpressionMutable()), map, result, result_set);
 			}

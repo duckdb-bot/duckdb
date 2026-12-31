@@ -58,7 +58,7 @@ unique_ptr<UpdateSetInfo> PEGTransformerFactory::TransformUpdateSetTuple(PEGTran
 	bool is_row_assignment = false;
 	if (expression->GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &func_ref = expression->Cast<FunctionExpression>();
-		if (func_ref.FunctionName() == "row") {
+		if (func_ref.IsRowConstructor()) {
 			is_row_assignment = true;
 		}
 	}

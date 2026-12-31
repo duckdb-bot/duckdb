@@ -584,7 +584,7 @@ static bool TryExtractUnpivotList(ParsedExpression &expr, vector<Identifier> &co
 	}
 	case ExpressionType::FUNCTION: {
 		auto &function = expr.Cast<FunctionExpression>();
-		if (function.FunctionName() != "row" || function.GetArgumentsMutable().empty()) {
+		if (!function.IsRowConstructor() || function.GetArgumentsMutable().empty()) {
 			return false;
 		}
 		for (auto &child : function.GetArgumentsMutable()) {
@@ -611,7 +611,7 @@ static void BindPivotInList(const ParsedExpression &expr, vector<Value> &values,
 	} break;
 	case ExpressionType::FUNCTION: {
 		auto &function = expr.Cast<FunctionExpression>();
-		if (function.FunctionName() == "row") {
+		if (function.IsRowConstructor()) {
 			for (auto &child : function.GetArguments()) {
 				BindPivotInList(child.GetExpression(), values, binder);
 			}

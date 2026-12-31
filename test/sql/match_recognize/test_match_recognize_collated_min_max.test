@@ -1,0 +1,106 @@
+# name: test/sql/match_recognize/test_match_recognize_collated_min_max.test
+# description: MATCH_RECOGNIZE DEFINE conditions take min and max over values that are ordered through a key
+# group: [match_recognize]
+
+# the bound aggregate travels with the bind data of the matcher, so every plan also goes through the serializer
+statement ok
+SET debug_verify_serializer = true;
+
+statement ok
+CREATE TABLE c AS
+SELECT i AS id, CASE WHEN i % 2 = 0 THEN chr(64 + i::INTEGER) ELSE chr(96 + i::INTEGER) END AS s, i::BIT AS b,
+       ('00:00:0' || i || '+00')::TIMETZ AS tz, [i::BIT] AS lb,
+       CASE WHEN i = 4 THEN NULL ELSE i::BIT END AS bn, (CASE WHEN i = 4 THEN 3 ELSE i END)::BIT AS running_max
+FROM range(1, 8) t(i);
+
+# a, B, c, D, e, F, g grow without regard to case, so every row is the largest of the rows of B so far
+query II
+FROM c MATCH_RECOGNIZE (
+    ORDER BY id MEASURES FIRST(id) AS f, LAST(id) AS l PATTERN (A B+)
+ DEFINE B AS max(B.s COLLATE NOCASE) = s)
+----
+1	7
+
+# by their bytes the capital letters come first, which ends a match at each of them
+query II rowsort
+FROM c MATCH_RECOGNIZE (
+    ORDER BY id MEASURES FIRST(id) AS f, LAST(id) AS l PATTERN (A B+)
+ DEFINE B AS max(B.s) = s)
+----
+1	3
+4	5
+6	7
+
+query II
+FROM c MATCH_RECOGNIZE (
+    ORDER BY id MEASURES FIRST(id) AS f, LAST(id) AS l PATTERN (A B+)
+ DEFINE B AS min(B.s COLLATE NOCASE) = 'B')
+----
+1	7
+
+# the other types whose order is a key
+query II
+FROM c MATCH_RECOGNIZE (
+    ORDER BY id MEASURES FIRST(id) AS f, LAST(id) AS l PATTERN (A B+)
+ DEFINE B AS max(B.b) = b AND min(B.b) = 2::BIGINT::BIT)
+----
+1	7
+
+query II
+FROM c MATCH_RECOGNIZE (
+    ORDER BY id MEASURES FIRST(id) AS f, LAST(id) AS l PATTERN (A B+)
+ DEFINE B AS max(B.tz) = tz AND (min(B.tz) < tz OR id = 2))
+----
+1	7
+
+query II
+FROM c MATCH_RECOGNIZE (
+    ORDER BY id MEASURES FIRST(id) AS f, LAST(id) AS l PATTERN (A B+)
+ DEFINE B AS max(B.lb)[1] = b)
+----
+1	7
+
+# over the match as a whole, and past a NULL
+query II
+FROM c MATCH_RECOGNIZE (
+    ORDER BY id MEASURES FIRST(id) AS f, LAST(id) AS l PATTERN (A B+)
+ DEFINE B AS max(tz) = tz AND min(b) = 1::BIGINT::BIT)
+----
+1	7
+
+query II
+FROM c MATCH_RECOGNIZE (
+    ORDER BY id MEASURES FIRST(id) AS f, LAST(id) AS l PATTERN (A B+)
+ DEFINE B AS max(B.bn) = running_max)
+----
+1	7
+
+# rows given back by the pattern are folded again
+query II
+FROM c MATCH_RECOGNIZE (
+    ORDER BY id MEASURES FIRST(id) AS f, LAST(id) AS l PATTERN (A B+ C)
+ DEFINE B AS max(B.b) = b, C AS id = 5 AND max(B.b) = 4::BIGINT::BIT AND min(B.tz) = '00:00:02+00'::TIMETZ)
+----
+1	5
+
+# rows of more than one chunk
+statement ok
+CREATE TABLE big AS SELECT i AS id, i::BIT AS b, lpad(i::VARCHAR, 5, '0') AS s FROM range(5000) t(i);
+
+query I
+FROM big MATCH_RECOGNIZE (
+    ORDER BY id MEASURES count(*) AS n PATTERN (A B+)
+ DEFINE B AS max(B.b) = b AND max(B.s COLLATE NOCASE) = s AND min(b) = 0::BIGINT::BIT)
+----
+5000
+
+# a collation that the session gives every string
+statement ok
+SET default_collation = 'nocase';
+
+query II
+FROM c MATCH_RECOGNIZE (
+    ORDER BY id MEASURES FIRST(id) AS f, LAST(id) AS l PATTERN (A B+)
+ DEFINE B AS max(B.s) = s)
+----
+1	7

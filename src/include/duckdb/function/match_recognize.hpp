@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/function/function.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/tableref/match_recognize_ref.hpp"
 #include "duckdb/planner/expression.hpp"
 
@@ -26,6 +27,12 @@ constexpr const char *MATCH_RECOGNIZE_FINAL_MARKER = "__mr_final";
 //! What CLASSIFIER(X) reads off a row: written as a column of X while a navigation or an aggregate
 //! is resolved, so that the variable it names scopes it the way it scopes a column (5.9)
 constexpr const char *MATCH_RECOGNIZE_CLASSIFIER_FIELD = "__mr_classifier";
+
+//! Whether a call is the given marker, which the parser writes without a schema and with one argument
+inline bool IsMatchRecognizeMarker(const FunctionExpression &function, const char *marker) {
+	return function.GetQualifiedName().Path().size() == 1 && function.GetArguments().size() == 1 &&
+	       function.FunctionName() == marker;
+}
 
 //! The plan column a pattern variable is qualified with
 inline string MatchRecognizeDefineColumn(const string &symbol) {

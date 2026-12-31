@@ -215,8 +215,8 @@ static void HoistMeasureNavigation(Context &context, unique_ptr<ParsedExpression
 		auto function_name = StringUtil::Upper(function.FunctionName().GetIdentifierName());
 		// A step always reads the row it steps to, so how much of the match is visible is not its to
 		// say: RUNNING and FINAL belong on the navigation it steps from, not on the step (5.6.2)
-		if (function.FunctionName() == MATCH_RECOGNIZE_RUNNING_MARKER ||
-		    function.FunctionName() == MATCH_RECOGNIZE_FINAL_MARKER) {
+		if (IsMatchRecognizeMarker(function, MATCH_RECOGNIZE_RUNNING_MARKER) ||
+		    IsMatchRecognizeMarker(function, MATCH_RECOGNIZE_FINAL_MARKER)) {
 			auto &wrapped = function.GetArguments()[0].GetExpression();
 			if (wrapped.GetExpressionType() == ExpressionType::FUNCTION) {
 				auto wrapped_name =

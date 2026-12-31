@@ -1,0 +1,111 @@
+# name: test/sql/match_recognize/test_match_recognize_marker_names.test
+# description: A macro can have the name that stands for RUNNING or FINAL in a parsed MATCH_RECOGNIZE
+# group: [match_recognize]
+
+statement ok
+CREATE TABLE t AS SELECT range::INTEGER AS i FROM range(4);
+
+statement ok
+CREATE SCHEMA sc;
+
+statement ok
+CREATE MACRO sc.__mr_running(a) AS a + 100;
+
+statement ok
+CREATE MACRO sc.__mr_final(a) AS a + 200;
+
+statement ok
+CREATE TEMPORARY MACRO __mr_running(a) AS a + 300;
+
+# in the measures, alone and around the keywords
+query IIIII
+SELECT *
+FROM t MATCH_RECOGNIZE (
+	ORDER BY i
+	MEASURES
+		sc.__mr_running(7) AS m1,
+		sc.__mr_final(7) AS m2,
+		temp.main.__mr_running(7) AS m3,
+		sc.__mr_running(FINAL LAST(i)) AS m4,
+		sc.__mr_final(RUNNING FIRST(i)) AS m5
+	ONE ROW PER MATCH
+	PATTERN (A+)
+	DEFINE A AS true
+);
+----
+107	207	307	103	200
+
+# a step reads the value of the macro in another row
+query IIIII
+SELECT i, m1, m2, m3, m4
+FROM t MATCH_RECOGNIZE (
+	ORDER BY i
+	MEASURES
+		PREV(sc.__mr_running(i)) AS m1,
+		NEXT(sc.__mr_final(i)) AS m2,
+		sc.__mr_final(PREV(i)) AS m3,
+		sc.__mr_running(NEXT(i)) AS m4
+	ALL ROWS PER MATCH
+	PATTERN (A+)
+	DEFINE A AS true
+)
+ORDER BY i;
+----
+0	NULL	201	NULL	101
+1	100	202	200	102
+2	101	203	201	103
+3	102	NULL	202	NULL
+
+# in a condition
+query I
+SELECT *
+FROM t MATCH_RECOGNIZE (
+	ORDER BY i
+	MEASURES count(*) AS m1
+	ONE ROW PER MATCH
+	PATTERN (A+)
+	DEFINE A AS sc.__mr_running(7) = 107 AND sc.__mr_final(i) >= 200 AND (i = 0 OR PREV(sc.__mr_final(i)) >= 200)
+);
+----
+4
+
+# outside of the clause
+query III
+SELECT sc.__mr_running(7), sc.__mr_final(7), temp.main.__mr_running(7);
+----
+107	207	307
+
+# the keywords keep their meaning beside the macros
+query IIII
+SELECT i, m1, m2, m3
+FROM t MATCH_RECOGNIZE (
+	ORDER BY i
+	MEASURES RUNNING LAST(i) AS m1, FINAL LAST(i) AS m2, sc.__mr_final(RUNNING LAST(i)) AS m3
+	ALL ROWS PER MATCH
+	PATTERN (A+)
+	DEFINE A AS RUNNING LAST(i) >= 0
+)
+ORDER BY i;
+----
+0	0	3	200
+1	1	3	201
+2	2	3	202
+3	3	3	203
+
+statement error
+SELECT RUNNING last(i) FROM t;
+----
+RUNNING and FINAL are only meaningful in the MEASURES of a MATCH_RECOGNIZE
+
+# a call without an argument is an ordinary one too
+statement error
+SELECT *
+FROM t MATCH_RECOGNIZE (
+	ORDER BY i
+	MEASURES __mr_final() AS m1
+	ONE ROW PER MATCH
+	PATTERN (A+)
+	DEFINE A AS true
+);
+----
+<REGEX>:.*Catalog Error.*__mr_final does not exist.*

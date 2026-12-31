@@ -446,8 +446,8 @@ MatchRecognizeSteppedNavigation MatchRecognizePeelStep(Context &context, unique_
 	MatchRecognizeSteppedNavigation result;
 	if (inner->GetExpressionType() == ExpressionType::FUNCTION) {
 		auto &marker = inner->Cast<FunctionExpression>();
-		const auto is_final = marker.FunctionName() == MATCH_RECOGNIZE_FINAL_MARKER;
-		if (is_final || marker.FunctionName() == MATCH_RECOGNIZE_RUNNING_MARKER) {
+		const auto is_final = IsMatchRecognizeMarker(marker, MATCH_RECOGNIZE_FINAL_MARKER);
+		if (is_final || IsMatchRecognizeMarker(marker, MATCH_RECOGNIZE_RUNNING_MARKER)) {
 			auto unwrapped = std::move(marker.GetArgumentsMutable()[0].GetExpressionMutable());
 			result.marker = std::move(inner);
 			result.final_semantics = is_final;
@@ -537,10 +537,10 @@ BindResult MatchRecognizeDefineBinder::BindExpression(const ParsedExpression &ex
 		// A condition is decided while the match is still being assembled, so running is the only
 		// semantics it has: RUNNING may be written for clarity, FINAL asks for a match that is not
 		// there yet
-		if (function.FunctionName() == MATCH_RECOGNIZE_RUNNING_MARKER) {
+		if (IsMatchRecognizeMarker(function, MATCH_RECOGNIZE_RUNNING_MARKER)) {
 			return BindExpression(function.GetArguments()[0].GetExpression(), depth, root_expression);
 		}
-		if (function.FunctionName() == MATCH_RECOGNIZE_FINAL_MARKER) {
+		if (IsMatchRecognizeMarker(function, MATCH_RECOGNIZE_FINAL_MARKER)) {
 			throw BinderException("FINAL reads the whole match, which a DEFINE condition is still assembling, so "
 			                      "only RUNNING is available there");
 		}
@@ -826,8 +826,8 @@ BindResult MatchRecognizeMeasureBinder::BindExpression(const ParsedExpression &e
 		auto function_name = StringUtil::Upper(function.FunctionName().GetIdentifierName());
 		// RUNNING and FINAL choose how much of the match the measure sees, which ONE ROW PER MATCH
 		// makes the same thing: its current row is the last one
-		const auto is_running = function.FunctionName() == MATCH_RECOGNIZE_RUNNING_MARKER;
-		if (is_running || function.FunctionName() == MATCH_RECOGNIZE_FINAL_MARKER) {
+		const auto is_running = IsMatchRecognizeMarker(function, MATCH_RECOGNIZE_RUNNING_MARKER);
+		if (is_running || IsMatchRecognizeMarker(function, MATCH_RECOGNIZE_FINAL_MARKER)) {
 			const auto saved = running;
 			running = one_row ? false : is_running;
 			auto result = BindExpression(function.GetArguments()[0].GetExpression(), depth, root_expression);

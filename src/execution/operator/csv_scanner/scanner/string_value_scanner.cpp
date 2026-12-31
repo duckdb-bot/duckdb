@@ -7,7 +7,6 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 
-#include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
 #include "duckdb/common/operator/double_cast_operator.hpp"
 #include "duckdb/common/operator/integer_cast_operator.hpp"
@@ -24,6 +23,7 @@
 #include "utf8proc_wrapper.hpp"
 
 #include <algorithm>
+#include <limits>
 
 namespace duckdb {
 
@@ -323,6 +323,22 @@ static bool ParseDecimal(const char *value_ptr, idx_t size, const ParseTypeInfo 
 	return true;
 }
 
+//! Parses a BIGNUM, which can have an exponent as in the other number types
+static bool ParseBignum(const char *value_ptr, idx_t size, char decimal_separator, Vector &vector, bignum_t &target) {
+	BignumCastScratch scratch;
+	if (Bignum::TryVarcharToBignum(string_t(value_ptr, NumericCast<uint32_t>(size)), target, vector, scratch)) {
+		return true;
+	}
+	// an exponent can add as many digits as the largest DOUBLE has
+	constexpr uint32_t MAX_DIGITS = std::numeric_limits<double>::max_exponent10 + 1;
+	string parsed;
+	if (!DecimalHelper<bignum_t>::TryParse(value_ptr, size, MAX_DIGITS, 0, parsed, decimal_separator)) {
+		return false;
+	}
+	target = DecimalHelper<bignum_t>::Store(vector, parsed);
+	return true;
+}
+
 void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool allocate, bool escape_and_character) {
 	if (cur_col_id >= number_of_columns) {
 		HandleTooManyColumnsError(value_ptr, size);
@@ -430,20 +446,15 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 		break;
 	}
 	case LogicalTypeId::BIGNUM: {
-		try {
-			while (size > 0 && StringUtil::CharacterIsSpace(*value_ptr)) {
-				value_ptr++;
-				size--;
-			}
-			while (size > 0 && StringUtil::CharacterIsSpace(value_ptr[size - 1])) {
-				size--;
-			}
-			auto bignum = Bignum::VarcharToBignum(string_t(value_ptr, NumericCast<uint32_t>(size)));
-			static_cast<string_t *>(vector_ptr[chunk_col_id])[number_of_rows] =
-			    StringVector::AddStringOrBlob(parse_chunk.data[chunk_col_id], bignum.data(), bignum.size());
-		} catch (const ConversionException &) {
-			success = false;
+		while (size > 0 && StringUtil::CharacterIsSpace(*value_ptr)) {
+			value_ptr++;
+			size--;
 		}
+		while (size > 0 && StringUtil::CharacterIsSpace(value_ptr[size - 1])) {
+			size--;
+		}
+		success = ParseBignum(value_ptr, size, decimal_separator, parse_chunk.data[chunk_col_id],
+		                      static_cast<bignum_t *>(vector_ptr[chunk_col_id])[number_of_rows]);
 		break;
 	}
 	case LogicalTypeId::DOUBLE:

@@ -37,8 +37,29 @@ string BoundConstantExpression::ToString() const {
 //! only not distinct after normalization (e.g. INTERVAL 1 MONTH vs INTERVAL 30 DAY) can have different effects in
 //! expressions - DATE '2008-05-17' + INTERVAL 1 MONTH is 2008-06-17, but + INTERVAL 30 DAY is 2008-06-16 - so
 //! they compare by their raw (months, days, micros) fields, not by normalized equality, including when nested inside
-//! STRUCT, LIST, ARRAY, MAP, or UNION values.
+//! STRUCT, LIST, ARRAY, MAP, or UNION values. FLOATs and DOUBLEs compare by their bits, since 0.0 and -0.0 are equal
+//! but functions such as atan2 tell them apart.
 static bool SameRepresentation(const Value &left, const Value &right);
+
+//! Whether values of the type can be equal although their representations differ
+static bool HasEqualRepresentations(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::INTERVAL:
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE:
+		return true;
+	default:
+		return false;
+	}
+}
+
+template <class T, class BITS>
+static bool SameBits(const Value &left, const Value &right) {
+	static_assert(sizeof(T) == sizeof(BITS), "SameBits needs an integer of the size of the value");
+	auto left_value = left.GetValueUnsafe<T>();
+	auto right_value = right.GetValueUnsafe<T>();
+	return Load<BITS>(const_data_ptr_cast(&left_value)) == Load<BITS>(const_data_ptr_cast(&right_value));
+}
 
 static bool SameRepresentationChildren(const vector<Value> &left, const vector<Value> &right) {
 	if (left.size() != right.size()) {
@@ -61,10 +82,16 @@ static bool SameRepresentation(const Value &left, const Value &right) {
 	if (type.id() == LogicalTypeId::INTERVAL) {
 		return left.GetValueUnsafe<interval_t>().SameFields(right.GetValueUnsafe<interval_t>());
 	}
+	if (type.id() == LogicalTypeId::FLOAT) {
+		return SameBits<float, uint32_t>(left, right);
+	}
+	if (type.id() == LogicalTypeId::DOUBLE) {
+		return SameBits<double, uint64_t>(left, right);
+	}
 	if (!type.IsNested()) {
 		return !ValueOperations::DistinctFrom(left, right);
 	}
-	if (!TypeVisitor::Contains(type, LogicalTypeId::INTERVAL)) {
+	if (!TypeVisitor::Contains(type, HasEqualRepresentations)) {
 		if (!TypeVisitor::Contains(type, LogicalTypeId::VARIANT)) {
 			return !ValueOperations::DistinctFrom(left, right);
 		}

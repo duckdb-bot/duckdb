@@ -1,15 +1,23 @@
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hugeint.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector_operations/generic_executor.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/planner/expression.hpp"
 #include "core_functions/scalar/generic_functions.hpp"
 
 namespace duckdb {
@@ -80,7 +88,8 @@ double GetPreviousPowerOfTen(double input) {
 	while (power_of_ten < input) {
 		power_of_ten *= 10;
 	}
-	return power_of_ten / 10;
+	// the next power of ten can be out of range
+	return Value::IsFinite(power_of_ten) ? power_of_ten / 10 : 1e308;
 }
 
 double RoundToNumber(double input, double num, NiceRounding rounding) {
@@ -418,8 +427,51 @@ struct EquiWidthBinsTimestamp {
 	}
 };
 
+struct EquiWidthBinsTimestampNS {
+	static constexpr LogicalTypeId LOGICAL_TYPE = LogicalTypeId::TIMESTAMP_NS;
+
+	static vector<PrimitiveType<timestamp_ns_t>> Operation(const Expression &expr, timestamp_ns_t input_min,
+	                                                       timestamp_ns_t input_max, idx_t bin_count,
+	                                                       bool nice_rounding) {
+		if (!Value::IsFinite(input_min) || !Value::IsFinite(input_max)) {
+			throw InvalidInputException(expr, "equi_width_bucket does not support infinite or nan as min/max value");
+		}
+		vector<PrimitiveType<timestamp_ns_t>> result;
+		if (!nice_rounding) {
+			auto interpolated_values =
+			    EquiWidthBinsInteger::Operation(expr, input_min.value, input_max.value, bin_count, false);
+			for (auto &val : interpolated_values) {
+				timestamp_ns_t boundary(val.val);
+				if (boundary == timestamp_ns_t::ninfinity()) {
+					// no finite value stands there, so the value below it bounds the same bin
+					boundary.value--;
+				}
+				result.push_back(boundary);
+			}
+			return result;
+		}
+		// nice bins are at least one microsecond wide
+		auto nice_values =
+		    EquiWidthBinsTimestamp::Operation(expr, Cast::Operation<timestamp_ns_t, timestamp_t>(input_min),
+		                                      Cast::Operation<timestamp_ns_t, timestamp_t>(input_max), bin_count, true);
+		for (auto &val : nice_values) {
+			timestamp_ns_t nice_value;
+			const bool in_range = TryCast::Operation(val.val, nice_value);
+			if (result.empty()) {
+				// the rounded max can be out of range
+				result.push_back(in_range ? nice_value : input_max);
+			} else if (in_range && nice_value >= input_min) {
+				// the min was rounded down to a microsecond
+				result.push_back(nice_value);
+			}
+		}
+		return result;
+	}
+};
+
 void EquiWidthResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	auto &bound_function = input.GetBoundFunction();
+	auto &min_type = input.GetArgumentType(0);
 	auto &max_type = input.GetArgumentType(1);
 	// while internally the bins are computed over a unified type
 	// the equi_width_bins function returns the same type as the input MAX
@@ -437,17 +489,91 @@ void EquiWidthResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		break;
 	}
 	bound_function.SetReturnType(LogicalType::LIST(child_type));
+	if (child_type.id() == LogicalTypeId::VARCHAR) {
+		// strings do not sort like the bins
+		return;
+	}
+	// the function casts the max itself, since the last bin is the max in its own type
+	bound_function.GetArguments()[1] = child_type;
+	if (min_type.id() == LogicalTypeId::TIMESTAMP_NS && max_type.id() == LogicalTypeId::TIMESTAMP_NS) {
+		bound_function.GetArguments()[0] = min_type;
+	}
+}
+
+//! Casts the bins to the type of the max, adds the max to every list and leaves out bins that are not larger than the
+//! one before them
+void CastBins(ExpressionState &state, Vector &bins, const Vector &max, Vector &result, idx_t count) {
+	Vector cast_bins(result.GetType(), count);
+	VectorOperations::Cast(state.GetContext(), bins, cast_bins, count);
+
+	// the max of every row is stored behind the bins of all rows
+	const auto &bin_values = ListVector::GetChild(cast_bins);
+	const auto max_offset = bin_values.size();
+	Vector all_values(bin_values.GetType(), max_offset + count);
+	all_values.Append(bin_values, max_offset);
+	all_values.Append(max, count);
+
+	auto list_entries = cast_bins.Values<list_entry_t>();
+	SelectionVector value_sel(max_offset + count);
+	idx_t value_count = 0;
+	for (auto list_entry : list_entries) {
+		if (!list_entry.IsValid()) {
+			continue;
+		}
+		const auto &list = list_entry.GetValue();
+		for (idx_t i = 0; i < list.length; i++) {
+			value_sel.set_index(value_count++, list.offset + i);
+		}
+		value_sel.set_index(value_count++, max_offset + list_entry.GetIndex());
+	}
+	Vector values(all_values, value_sel, value_count);
+
+	// compare every value with the one after it
+	Vector is_larger(LogicalType::BOOLEAN, value_count);
+	if (value_count > 1) {
+		Vector next_values(values, 1, value_count);
+		Vector previous_values(values, 0, value_count - 1);
+		VectorOperations::GreaterThan(next_values, previous_values, is_larger);
+	}
+	auto larger_entries = is_larger.Values<bool>();
+
+	auto result_writer = FlatVector::Writer<list_entry_t>(result, count);
+	SelectionVector result_sel(value_count);
+	idx_t result_count = 0;
+	idx_t value_idx = 0;
+	for (auto list_entry : list_entries) {
+		if (!list_entry.IsValid()) {
+			result_writer.WriteNull();
+			continue;
+		}
+		const auto result_offset = result_count;
+		const auto list_start = value_idx;
+		const auto list_end = list_start + list_entry.GetValue().length + 1;
+		for (; value_idx < list_end; value_idx++) {
+			if (value_idx == list_start || larger_entries[value_idx - 1].GetValue()) {
+				result_sel.set_index(result_count++, value_idx);
+			}
+		}
+		result_writer.WriteValue(list_entry_t(result_offset, result_count - result_offset));
+	}
+	ListVector::Append(result, values, result_sel, result_count);
 }
 
 template <class T, class OP>
 void EquiWidthBinFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	static constexpr int64_t MAX_BIN_COUNT = 1000000;
 	const auto &min_arg = args.data[0];
-	const auto &max_arg = args.data[1];
 	const auto &bin_count = args.data[2];
 	const auto &nice_rounding = args.data[3];
+	const auto &bin_type = args.data[1].GetType();
 
-	Vector intermediate_result(LogicalType::LIST(OP::LOGICAL_TYPE));
+	Vector max_arg(OP::LOGICAL_TYPE, args.size());
+	string error_message;
+	if (!VectorOperations::TryCast(state.GetContext(), args.data[1], max_arg, args.size(), &error_message)) {
+		throw ConversionException(state.expr.GetQueryLocation(), error_message);
+	}
+
+	Vector intermediate_result(LogicalType::LIST(OP::LOGICAL_TYPE), args.size());
 	GenericExecutor::ExecuteQuaternary<PrimitiveType<T>, PrimitiveType<T>, PrimitiveType<int64_t>, PrimitiveType<bool>,
 	                                   GenericListType<PrimitiveType<T>>>(
 	    min_arg, max_arg, bin_count, nice_rounding, intermediate_result,
@@ -465,21 +591,32 @@ void EquiWidthBinFunction(DataChunk &args, ExpressionState &state, Vector &resul
 			                                MAX_BIN_COUNT);
 		    }
 		    GenericListType<PrimitiveType<T>> result_bins;
-		    if (max_p.val == min_p.val) {
-			    // if max = min return a single bucket
-			    result_bins.values.push_back(max_p.val);
-		    } else {
-			    result_bins.values = OP::Operation(state.expr, min_p.val, max_p.val, static_cast<idx_t>(bins_p.val),
-			                                       nice_rounding_p.val);
-			    // last bin should always be the input max
-			    if (result_bins.values[0].val < max_p.val) {
-				    result_bins.values[0].val = max_p.val;
+		    auto &bins = result_bins.values;
+		    // the input max is added after the cast, so if max = min there is no other bin
+		    if (max_p.val != min_p.val) {
+			    bins = OP::Operation(state.expr, min_p.val, max_p.val, static_cast<idx_t>(bins_p.val),
+			                         nice_rounding_p.val);
+			    std::reverse(bins.begin(), bins.end());
+			    // keep a last bin that was rounded up to a larger value of the same type
+			    if (!bins.empty() && (bins.back().val <= max_p.val || !Value::IsFinite(bins.back().val) ||
+			                          !Value::CreateValue(bins.back().val).DefaultTryCastAs(bin_type))) {
+				    bins.pop_back();
 			    }
-			    std::reverse(result_bins.values.begin(), result_bins.values.end());
 		    }
 		    return result_bins;
 	    });
-	VectorOperations::Cast(state.GetContext(), intermediate_result, result, args.size());
+
+	Vector typed_result(LogicalType::LIST(bin_type), args.size());
+	CastBins(state, intermediate_result, args.data[1], typed_result, args.size());
+	VectorOperations::Cast(state.GetContext(), typed_result, result, args.size());
+}
+
+void EquiWidthBinTimestampFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	if (args.data[0].GetType().id() == LogicalTypeId::TIMESTAMP_NS) {
+		EquiWidthBinFunction<timestamp_ns_t, EquiWidthBinsTimestampNS>(args, state, result);
+	} else {
+		EquiWidthBinFunction<timestamp_t, EquiWidthBinsTimestamp>(args, state, result);
+	}
 }
 
 void UnsupportedEquiWidth(DataChunk &args, ExpressionState &state, Vector &) {
@@ -513,8 +650,7 @@ ScalarFunctionSet EquiWidthBinsFun::GetFunctions() {
 	ScalarFunctionSet functions("equi_width_bins");
 	AddEquiWidthBinFunction(functions, LogicalType::BIGINT, EquiWidthBinFunction<int64_t, EquiWidthBinsInteger>);
 	AddEquiWidthBinFunction(functions, LogicalType::DOUBLE, EquiWidthBinFunction<double, EquiWidthBinsDouble>);
-	AddEquiWidthBinFunction(functions, LogicalType::TIMESTAMP,
-	                        EquiWidthBinFunction<timestamp_t, EquiWidthBinsTimestamp>);
+	AddEquiWidthBinFunction(functions, LogicalType::TIMESTAMP, EquiWidthBinTimestampFunction);
 	AddEquiWidthBinFunction(functions, LogicalType::ANY_PARAMS(LogicalType::ANY, 150), UnsupportedEquiWidth);
 	functions.ApplyToFunctions([](ScalarFunction &function) {
 		function.SetSerializeCallback(EquiWidthBinSerialize);

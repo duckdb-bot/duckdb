@@ -61,6 +61,45 @@ void MatchAndReplaceUserSetVariables(DialectOptions &original, DialectOptions &s
 		                "Timestamp Format", error);
 	}
 }
+
+NewLineIdentifier CSVSniffer::DetectFirstRowEnd() const {
+	auto state_machine_options = options.dialect_options.state_machine_options;
+	const auto new_line = state_machine_options.new_line.GetValue();
+	const bool line_records = state_machine_options.LineRecords();
+	// Every line break is accepted, the one of the options can belong to another file
+	state_machine_options.new_line_terminators = 1 | 2 | 4;
+	state_machine_options.unterminated_quote = CSVUnterminatedQuote::THROW;
+	const auto &state_machine = state_machine_cache.Get(state_machine_options);
+	auto state = CSVState::NOT_SET;
+	// The line feed of a carriage return can be in the next buffer
+	for (idx_t buffer_idx = 0; buffer_idx == 0 || state == CSVState::CARRIAGE_RETURN; buffer_idx++) {
+		const auto buffer = buffer_manager->GetBuffer(buffer_idx);
+		if (!buffer) {
+			break;
+		}
+		const auto buffer_ptr = buffer->Ptr();
+		idx_t pos = 0;
+		if (buffer_idx == 0) {
+			StringUtil::SkipBOM(buffer_ptr, buffer->actual_size, pos);
+		}
+		for (; pos < buffer->actual_size; pos++) {
+			const char c = buffer_ptr[pos];
+			if (state == CSVState::CARRIAGE_RETURN) {
+				return c == '\n' ? NewLineIdentifier::CARRY_ON : NewLineIdentifier::SINGLE_R;
+			}
+			state = state_machine[static_cast<uint8_t>(c)][static_cast<uint8_t>(state)];
+			if (state == CSVState::RECORD_SEPARATOR) {
+				return NewLineIdentifier::SINGLE_N;
+			}
+			if (line_records && state != CSVState::CARRIAGE_RETURN && StringUtil::CharacterIsNewline(c)) {
+				// Quoted or escaped, only the line break of the file ends a row, and this one can be data
+				return new_line;
+			}
+		}
+	}
+	return state == CSVState::CARRIAGE_RETURN ? NewLineIdentifier::SINGLE_R : new_line;
+}
+
 // Set the CSV Options in the reference
 void CSVSniffer::SetResultOptions() const {
 	bool found_date = false;
@@ -80,7 +119,8 @@ void CSVSniffer::SetResultOptions() const {
 
 AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	if (set_columns.IsSet()) {
-		// Nothing to see here
+		// The columns are given, but every file can have its own line breaks
+		options.dialect_options.state_machine_options.new_line.Set(DetectFirstRowEnd(), false);
 		return AdaptiveSnifferResult(*set_columns.types, *set_columns.names, true);
 	}
 	// Return Types detected

@@ -133,6 +133,8 @@ private:
 	shared_ptr<CSVErrorHandler> detection_error_handler;
 	//! Number of lines sniffed in this sniffer
 	idx_t lines_sniffed;
+	//! The line break that ends the first row of this file, or the one of the options when it cannot be told
+	NewLineIdentifier DetectFirstRowEnd() const;
 	//! Sets the result options
 	void SetResultOptions() const;
 

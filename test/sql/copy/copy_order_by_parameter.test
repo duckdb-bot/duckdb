@@ -1,0 +1,209 @@
+# name: test/sql/copy/copy_order_by_parameter.test
+# description: A parameter in the ORDER_BY option of COPY is declared by the statement, also by its text
+# group: [copy]
+
+statement ok
+PREPARE descending AS COPY (SELECT * FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY (c * $1::INTEGER));
+
+statement ok
+EXECUTE descending(-1);
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+2
+1
+0
+
+# the text of the statement holds the terms and not a string of them
+query I
+SELECT contains(statement, '"order_by" ((c * CAST($1 AS INTEGER)))') FROM duckdb_prepared_statements() WHERE name = 'descending';
+----
+true
+
+# so the statement keeps its parameter when its text is parsed again
+statement ok
+SET debug_verify_statement = 'reparse_statement';
+
+statement ok
+PREPARE reparsed AS COPY (SELECT * FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY (c * $1::INTEGER));
+
+statement ok
+EXECUTE reparsed(-1);
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+2
+1
+0
+
+statement ok
+EXECUTE reparsed(1);
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+0
+1
+2
+
+# modifiers, several terms and a parameter without a number
+statement ok
+PREPARE modifiers AS COPY (SELECT * FROM (VALUES (1, 'b'), (1, 'a'), (2, NULL)) t(i, s)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY (i * ?::INTEGER DESC NULLS LAST, s));
+
+statement ok
+EXECUTE modifiers(1);
+
+query II
+SELECT i, s FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+2	NULL
+1	a
+1	b
+
+# a parameter of the query next to one that only the option has
+statement ok
+PREPARE two AS COPY (SELECT c + $1::INTEGER AS c FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY (c * $2::INTEGER));
+
+statement ok
+EXECUTE two(10, -1);
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+12
+11
+10
+
+# a row that is not the one the parser makes of a list of terms keeps its meaning under the setting
+statement error
+COPY (SELECT * FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY "row"(DISTINCT 'c'));
+----
+<REGEX>:.*Invalid Input Error.*only applicable to window and aggregate functions.*
+
+statement ok
+RESET debug_verify_statement;
+
+# and its text, also when its strings cannot be parsed as terms
+statement ok
+PREPARE lowercase AS COPY (SELECT * FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY row('c desc'));
+
+query I
+SELECT contains(statement, '"row"(''c desc'')') FROM duckdb_prepared_statements() WHERE name = 'lowercase';
+----
+true
+
+statement ok
+PREPARE deferred AS COPY (SELECT 1 AS c) TO $1 (FORMAT csv, ORDER_BY row('c + $1 + $name'));
+
+query I
+SELECT contains(statement, '"row"(''c + $1 + $name'')') FROM duckdb_prepared_statements() WHERE name = 'deferred';
+----
+true
+
+# a string of terms still works
+statement ok
+COPY (SELECT * FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY 'c DESC');
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+2
+1
+0
+
+# a parameter inside the string is not declared by the statement, which the PREPARE says
+statement error
+PREPARE in_string AS COPY (SELECT * FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY 'c * $1::INTEGER');
+----
+<REGEX>:.*Binder Error.*parameter "\$1" only appears inside a string of the ORDER_BY option.*
+
+# also when a user variable has the name of the parameter, and the error names the function that reads one
+statement ok
+SET VARIABLE v = -1;
+
+statement error
+PREPARE variable_in_string AS COPY (SELECT c + $1::INTEGER AS c FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY 'c * $v::INTEGER');
+----
+<REGEX>:.*Binder Error.*parameter "\$v" only appears inside a string of the ORDER_BY option.*or use getvariable\(\) to read a variable.*
+
+# getvariable in the string reads the variable at every execution
+statement ok
+PREPARE variable_read AS COPY (SELECT c + $1::INTEGER AS c FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY 'c * getvariable(''v'')::INTEGER');
+
+statement ok
+EXECUTE variable_read(10);
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+12
+11
+10
+
+statement ok
+SET VARIABLE v = 1;
+
+statement ok
+EXECUTE variable_read(10);
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+10
+11
+12
+
+# terms in parentheses take the variable when every parameter of the statement has a name
+statement ok
+PREPARE named AS COPY (SELECT c + $a::INTEGER AS c FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY (c * $v::INTEGER));
+
+statement ok
+SET VARIABLE v = -1;
+
+statement ok
+EXECUTE named(a := 10);
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+12
+11
+10
+
+# a statement whose binding stops at its path parameter gets the error when it is executed
+statement ok
+PREPARE path_parameter AS COPY (SELECT * FROM range(3) t(c)) TO $1 (FORMAT csv, OVERWRITE, ORDER_BY 'c * $2::INTEGER');
+
+statement error
+EXECUTE path_parameter('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+<REGEX>:.*Binder Error.*parameter "\$2" only appears inside a string of the ORDER_BY option.*
+
+# getvariable is read at every execution in terms in parentheses as well, also when the statement has no parameter
+statement ok
+PREPARE variable_terms AS COPY (SELECT * FROM range(3) t(c)) TO '{TEST_DIR}/copy_order_by_parameter.csv' (FORMAT csv, OVERWRITE, ORDER_BY (c * getvariable('v')::INTEGER));
+
+statement ok
+EXECUTE variable_terms;
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+2
+1
+0
+
+statement ok
+SET VARIABLE v = 1;
+
+statement ok
+EXECUTE variable_terms;
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/copy_order_by_parameter.csv');
+----
+0
+1
+2

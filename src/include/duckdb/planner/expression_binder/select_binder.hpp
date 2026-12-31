@@ -21,6 +21,7 @@ public:
 	                              BindResult &result) override;
 
 protected:
+	bool CanBindMacroArgumentsOnce() const override;
 	void ThrowIfUnnestInLambda(const ColumnBinding &column_binding) override;
 	BindResult BindUnnest(const FunctionExpression &function, idx_t depth, bool root_expression) override;
 

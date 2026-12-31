@@ -123,6 +123,10 @@ protected:
 	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) override;
 	BindResult BindAggregate(const FunctionExpression &expr, AggregateFunctionCatalogEntry &function,
 	                         idx_t depth) override;
+	//! Functions such as CLASSIFIER() bind by their name and where they are, before the catalog
+	bool CanBindMacroArgumentsOnce() const override {
+		return false;
+	}
 	string UnsupportedAggregateMessage() override;
 
 public:
@@ -165,6 +169,10 @@ protected:
 	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) override;
 	BindResult BindAggregate(const FunctionExpression &expr, AggregateFunctionCatalogEntry &function,
 	                         idx_t depth) override;
+	//! Functions such as CLASSIFIER() bind by their name and where they are, before the catalog
+	bool CanBindMacroArgumentsOnce() const override {
+		return false;
+	}
 
 private:
 	//! An aggregate in MEASURES aggregates the rows of the match, which is a window over them

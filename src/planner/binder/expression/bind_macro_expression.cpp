@@ -10,6 +10,7 @@
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
@@ -18,6 +19,7 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
 
 namespace duckdb {
 
@@ -57,7 +59,8 @@ void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &functi
 }
 
 void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr,
-                                              vector<identifier_set_t> &lambda_params) {
+                                              vector<identifier_set_t> &lambda_params,
+                                              optional_ptr<vector<MacroParameterReference>> references) {
 	switch (expr->GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {
 		// If the expression is a column reference, we replace it with its argument.
@@ -79,7 +82,13 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 
 		if (bind_macro_parameter) {
 			D_ASSERT(macro_binding->HasMatchingBinding(col_ref.GetColumnName()));
+			if (!references) {
+				expr = macro_binding->ParamToArg(col_ref);
+				return;
+			}
+			auto argument_index = macro_binding->GetBindingIndex(col_ref.GetColumnName());
 			expr = macro_binding->ParamToArg(col_ref);
+			references->push_back(MacroParameterReference {*expr, argument_index});
 		}
 		return;
 	}
@@ -90,6 +99,7 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 			EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName());
 			auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
 			if (!entry || entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
+				// a reference in a lambda can refer to its parameters
 				return ReplaceMacroParametersInLambda(function, lambda_params);
 			}
 		}
@@ -97,6 +107,7 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 	}
 	case ExpressionClass::SUBQUERY: {
 		auto &sq = (expr->Cast<SubqueryExpression>()).Subquery();
+		// a reference in a subquery is bound in another scope
 		ReplaceMacroParameters(*sq->node, lambda_params);
 		break;
 	}
@@ -105,7 +116,109 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 	}
 
 	ParsedExpressionIterator::EnumerateChildren(
-	    *expr, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(child, lambda_params); });
+	    *expr, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(child, lambda_params, references); });
+}
+
+bool ExpressionBinder::CanBindMacroArgumentsOnce() const {
+	return false;
+}
+
+bool ExpressionBinder::IsPureMacroArgument(const ParsedExpression &expr, const identifier_set_t &parameter_names,
+                                           idx_t depth) {
+	if (depth >= Settings::Get<MaxExpressionDepthSetting>(context)) {
+		return false;
+	}
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::CONSTANT:
+		return true;
+	case ExpressionClass::COLUMN_REF: {
+		// only the parameters of a macro whose body is checked
+		auto &col_ref = expr.Cast<ColumnRefExpression>();
+		return !col_ref.IsQualified() && parameter_names.count(col_ref.GetColumnName()) > 0;
+	}
+	case ExpressionClass::OPERATOR:
+		if (expr.GetExpressionType() == ExpressionType::GROUPING_FUNCTION) {
+			return false;
+		}
+		break;
+	case ExpressionClass::CAST:
+	case ExpressionClass::COMPARISON:
+	case ExpressionClass::CONJUNCTION:
+	case ExpressionClass::CASE:
+	case ExpressionClass::BETWEEN:
+	case ExpressionClass::COLLATE:
+		break;
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		auto &name = function.GetQualifiedName();
+		// a qualified name can turn into a column reference, see ColumnQualifier::ResolveFunction
+		if (!name.Catalog().empty() || !name.Schema().empty() || function.Distinct() || function.Filter() ||
+		    (function.OrderBy() && !function.OrderBy()->orders.empty()) || IsUnnestFunction(name.Name())) {
+			return false;
+		}
+		// binding hides the WITH clause macros from a call owned by the catalog, the lookup below does not
+		if (function.IsCatalogOwned()) {
+			return false;
+		}
+		EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, name,
+		                       QueryErrorContext(function.GetQueryLocation()));
+		auto entry = GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
+		if (!entry) {
+			return false;
+		}
+		if (entry->type == CatalogType::MACRO_ENTRY) {
+			if (!IsPureMacro(*entry, depth + 1)) {
+				return false;
+			}
+		} else if (entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+			return false;
+		}
+		break;
+	}
+	default:
+		// columns, parameters, subqueries, lambdas, windows, stars and the like
+		return false;
+	}
+	bool result = true;
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+		result = result && IsPureMacroArgument(child, parameter_names, depth + 1);
+	});
+	return result;
+}
+
+static void CollectColumnNames(const ParsedExpression &expr, identifier_set_t &names) {
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		names.insert(expr.Cast<ColumnRefExpression>().GetColumnName());
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { CollectColumnNames(child, names); });
+}
+
+bool ExpressionBinder::IsPureMacro(CatalogEntry &macro, idx_t depth) {
+	auto known = pure_macros.find(macro);
+	if (known != pure_macros.end()) {
+		return known->second;
+	}
+	// a macro that is still being checked, a recursive one, counts as not pure
+	pure_macros[macro] = false;
+	// with one overload, no defaults and every parameter in a pure body, binding a call binds all of the body and of
+	// its arguments, so checking them looks up nothing that binding does not
+	auto &functions = macro.Cast<ScalarMacroCatalogEntry>().macros;
+	if (functions.size() != 1) {
+		return false;
+	}
+	auto &scalar_macro = functions[0]->Cast<ScalarMacroFunction>();
+	identifier_set_t parameter_names;
+	for (auto &parameter : scalar_macro.parameters) {
+		parameter_names.insert(parameter->Cast<ColumnRefExpression>().GetColumnName());
+	}
+	identifier_set_t referenced_names;
+	CollectColumnNames(*scalar_macro.expression, referenced_names);
+	auto result = scalar_macro.default_parameters.empty() &&
+	              IsPureMacroArgument(*scalar_macro.expression, parameter_names, depth) &&
+	              referenced_names.size() == parameter_names.size();
+	pure_macros[macro] = result;
+	return result;
 }
 
 void ExpressionBinder::ReplaceMacroParameters(QueryNode &node, vector<identifier_set_t> &lambda_params) {
@@ -193,7 +306,8 @@ static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, Func
 MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression &function,
                                                        ScalarMacroCatalogEntry &macro_func,
                                                        optional_ptr<const WindowExpression> window, idx_t depth,
-                                                       unique_ptr<ParsedExpression> &result) {
+                                                       unique_ptr<ParsedExpression> &result,
+                                                       vector<MacroArgumentBinding> &argument_bindings) {
 	// validate the arguments and separate positional and default arguments
 	vector<unique_ptr<ParsedExpression>> positional_arguments;
 	InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> named_arguments;
@@ -230,7 +344,23 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 		dummy_binder->macro_binding = new_macro_binding.get();
 		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
 		vector<identifier_set_t> lambda_params;
-		ReplaceMacroParameters(macro_body, lambda_params);
+		if (CanBindMacroArgumentsOnce()) {
+			vector<MacroParameterReference> references;
+			ReplaceMacroParameters(macro_body, lambda_params, references);
+			// an argument that the macro reads several times may be bound once, see ExpressionBinder::Bind
+			argument_bindings.resize(new_macro_binding->arguments->size());
+			for (auto &reference : references) {
+				argument_bindings[reference.argument_index].unbound_references++;
+			}
+			for (auto &reference : references) {
+				auto &argument_binding = argument_bindings[reference.argument_index];
+				if (argument_binding.unbound_references > 1) {
+					macro_argument_references.emplace(reference.replacement, argument_binding);
+				}
+			}
+		} else {
+			ReplaceMacroParameters(macro_body, lambda_params);
+		}
 	}
 	if (!aggregate_exprs.empty()) {
 		auto window_copy = window->Copy();
@@ -242,6 +372,26 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 	return macro_def;
 }
 
+namespace {
+
+//! Sets the references of the enclosing macro body aside while the body of another macro is bound
+struct MacroArgumentReferencesGuard {
+	explicit MacroArgumentReferencesGuard(macro_argument_references_t &references_p)
+	    : references(references_p), enclosing_references(std::move(references_p)) {
+		references.clear();
+	}
+	~MacroArgumentReferencesGuard() {
+		references = std::move(enclosing_references);
+	}
+	MacroArgumentReferencesGuard(const MacroArgumentReferencesGuard &) = delete;
+	MacroArgumentReferencesGuard &operator=(const MacroArgumentReferencesGuard &) = delete;
+
+	macro_argument_references_t &references;
+	macro_argument_references_t enclosing_references;
+};
+
+} // namespace
+
 BindResult ExpressionBinder::BindMacro(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
                                        idx_t depth, optional_ptr<const WindowExpression> window) {
 	auto stack_checker = StackCheck(function, 3);
@@ -250,7 +400,9 @@ BindResult ExpressionBinder::BindMacro(const FunctionExpression &function, Scala
 
 	// unfold the macro expression
 	unique_ptr<ParsedExpression> expr;
-	auto &member = UnfoldMacroExpression(function, macro_func, window, depth, expr);
+	vector<MacroArgumentBinding> argument_bindings;
+	MacroArgumentReferencesGuard references_guard(macro_argument_references);
+	auto &member = UnfoldMacroExpression(function, macro_func, window, depth, expr, argument_bindings);
 	if (function.IsCatalogOwned()) {
 		// the body of a macro called from catalog-owned SQL is catalog-owned too
 		Binder::MarkCatalogOwned(*expr);

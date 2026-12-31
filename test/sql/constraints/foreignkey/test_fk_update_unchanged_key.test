@@ -1,0 +1,320 @@
+# name: test/sql/constraints/foreignkey/test_fk_update_unchanged_key.test
+# description: An UPDATE that deletes and inserts its rows only checks the referenced keys that it changes
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE parent (id INTEGER PRIMARY KEY, code VARCHAR UNIQUE, name VARCHAR, tags INTEGER[]);
+
+statement ok
+CREATE INDEX parent_name ON parent(name);
+
+statement ok
+CREATE TABLE child (parent_id INTEGER REFERENCES parent(id));
+
+statement ok
+CREATE TABLE code_child (code VARCHAR REFERENCES parent(code));
+
+statement ok
+INSERT INTO parent VALUES (1, 'a', 'Alice', [1]), (2, 'b', 'Bob', [2]), (3, NULL, 'Carol', [3]);
+
+statement ok
+INSERT INTO child VALUES (1), (1), (NULL);
+
+statement ok
+INSERT INTO code_child VALUES ('b');
+
+# a column with an index
+statement ok
+UPDATE parent SET name = 'Alicia' WHERE id = 1;
+
+# a column of a type without in-place updates
+statement ok
+UPDATE parent SET tags = [id, 4];
+
+# the keys keep their values
+statement ok
+UPDATE parent SET id = id, code = code;
+
+# each row has a key that is referenced and one that is not
+statement ok
+UPDATE parent SET code = 'c' WHERE id = 1;
+
+statement ok
+UPDATE parent SET id = 4 WHERE id = 2;
+
+query IIII
+SELECT * FROM parent ORDER BY id;
+----
+1	c	Alicia	[1, 4]
+3	NULL	Carol	[3, 4]
+4	b	Bob	[2, 4]
+
+statement error
+UPDATE parent SET id = 5 WHERE id = 1;
+----
+key "parent_id: 1" is still referenced by a foreign key
+
+statement error
+UPDATE parent SET code = 'd' WHERE id = 4;
+----
+key "code: b" is still referenced by a foreign key
+
+statement error
+UPDATE parent SET code = NULL WHERE id = 4;
+----
+key "code: b" is still referenced by a foreign key
+
+# only some rows of the statement change their key
+statement ok
+UPDATE parent SET id = CASE WHEN id = 1 THEN id ELSE id + 10 END;
+
+statement error
+UPDATE parent SET id = CASE WHEN id = 1 THEN 2 ELSE id END;
+----
+key "parent_id: 1" is still referenced by a foreign key
+
+# a join that matches a row twice
+statement ok
+UPDATE parent SET id = CASE WHEN parent.id = 1 THEN 1 ELSE parent.id + 10 END, tags = [5]
+FROM (VALUES (13), (1), (1), (14)) s(id) WHERE parent.id = s.id;
+
+# other statements that update rows
+statement ok
+MERGE INTO parent USING (VALUES (1, 'Ally')) s(id, name) ON parent.id = s.id WHEN MATCHED THEN UPDATE SET name = s.name;
+
+statement ok
+INSERT INTO parent VALUES (1, NULL, 'Al', [6]) ON CONFLICT (id) DO UPDATE SET tags = excluded.tags;
+
+query IIII
+SELECT * FROM parent ORDER BY id;
+----
+1	c	Ally	[6]
+23	NULL	Carol	[5]
+24	b	Bob	[5]
+
+# RETURNING and transition tables read the key, so that an UPDATE of another column deletes and inserts its rows
+statement ok
+ATTACH ':memory:' AS newest (STORAGE_VERSION 'latest');
+
+statement ok
+CREATE TABLE newest.returned_parent (id INTEGER PRIMARY KEY, value INTEGER);
+
+statement ok
+CREATE TABLE newest.returned_child (returned_id INTEGER REFERENCES returned_parent(id));
+
+statement ok
+INSERT INTO newest.returned_parent VALUES (1, 10), (2, 20);
+
+statement ok
+INSERT INTO newest.returned_child VALUES (1);
+
+query II
+UPDATE newest.returned_parent SET value = value + 1 RETURNING id, value;
+----
+1	11
+2	21
+
+statement error
+UPDATE newest.returned_parent SET id = 3 WHERE id = 1 RETURNING id;
+----
+key "returned_id: 1" is still referenced by a foreign key
+
+statement ok
+CREATE TABLE newest.changed_values (id INTEGER, old_value INTEGER, new_value INTEGER);
+
+statement ok
+CREATE TRIGGER returned_parent_update AFTER UPDATE ON newest.returned_parent REFERENCING OLD TABLE AS o NEW TABLE AS n
+FOR EACH STATEMENT INSERT INTO newest.changed_values SELECT id, o.value, n.value FROM o JOIN n USING (id);
+
+statement ok
+UPDATE newest.returned_parent SET value = 12 WHERE id = 1;
+
+query III
+SELECT * FROM newest.changed_values;
+----
+1	11	12
+
+# the new row is refused after the delete of the old one was accepted
+statement error
+UPDATE parent SET code = 'b' WHERE id = 1;
+----
+Duplicate key "code: b" violates unique constraint
+
+statement error
+DELETE FROM parent WHERE id = 1;
+----
+key "parent_id: 1" is still referenced by a foreign key
+
+# rows of the transaction
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO parent VALUES (30, 'e', 'Eve', [8]);
+
+statement ok
+INSERT INTO child VALUES (30);
+
+# a join gives rows of the table and of the transaction in one chunk
+statement ok
+UPDATE parent SET id = CASE WHEN parent.id = 23 THEN 33 ELSE parent.id END, tags = [9]
+FROM (VALUES (30), (1), (23)) s(id) WHERE parent.id = s.id;
+
+statement ok
+UPDATE parent SET tags = [10];
+
+statement ok
+INSERT INTO child VALUES (1), (33);
+
+statement error
+UPDATE parent SET id = 31 WHERE id = 30;
+----
+key "parent_id: 30" is still referenced by a foreign key
+
+statement ok
+ROLLBACK;
+
+query IIII
+SELECT * FROM parent ORDER BY id;
+----
+1	c	Ally	[6]
+23	NULL	Carol	[5]
+24	b	Bob	[5]
+
+# all columns of a key count
+statement ok
+CREATE TABLE pairs (a INTEGER, b VARCHAR, tags INTEGER[], UNIQUE (a, b));
+
+statement ok
+CREATE TABLE pairs_child (a INTEGER, b VARCHAR, FOREIGN KEY (a, b) REFERENCES pairs(a, b));
+
+statement ok
+INSERT INTO pairs VALUES (1, 'x', []), (1, 'y', []), (2, NULL, []);
+
+statement ok
+INSERT INTO pairs_child VALUES (1, 'x');
+
+statement ok
+UPDATE pairs SET a = CASE WHEN b IS NULL THEN 3 ELSE a END, b = CASE WHEN b = 'y' THEN 'z' ELSE b END;
+
+query II
+SELECT a, b FROM pairs ORDER BY ALL;
+----
+1	x
+1	z
+3	NULL
+
+statement error
+UPDATE pairs SET b = 'w' WHERE b = 'x';
+----
+is still referenced by a foreign key
+
+statement error
+UPDATE pairs SET a = NULL WHERE b = 'x';
+----
+is still referenced by a foreign key
+
+# a table that references itself
+statement ok
+CREATE TABLE employee (id INTEGER PRIMARY KEY, boss INTEGER REFERENCES employee(id), tags INTEGER[]);
+
+statement ok
+INSERT INTO employee VALUES (1, NULL, [1]);
+
+statement ok
+INSERT INTO employee VALUES (2, 1, [2]);
+
+statement ok
+INSERT INTO employee VALUES (3, 2, [3]);
+
+statement ok
+UPDATE employee SET tags = [4] WHERE id = 1;
+
+statement ok
+UPDATE employee SET tags = [5] WHERE id = 2;
+
+query III
+SELECT * FROM employee ORDER BY id;
+----
+1	NULL	[4]
+2	1	[5]
+3	2	[3]
+
+statement error
+UPDATE employee SET id = 4 WHERE id = 2;
+----
+key "boss: 2" is still referenced by a foreign key
+
+# more than one vector
+statement ok
+CREATE TABLE numbers (id INTEGER PRIMARY KEY, tags INTEGER[]);
+
+statement ok
+CREATE TABLE numbers_child (id INTEGER REFERENCES numbers(id));
+
+statement ok
+INSERT INTO numbers SELECT i, [i] FROM range(5000) r(i);
+
+statement ok
+INSERT INTO numbers_child SELECT i FROM range(0, 5000, 2) r(i);
+
+statement ok
+UPDATE numbers SET id = CASE WHEN id % 2 = 0 THEN id ELSE -id END;
+
+query III
+SELECT count(*), count(*) FILTER (WHERE id < 0), sum(id) FROM numbers;
+----
+5000	2500	-2500
+
+statement ok
+INSERT OR REPLACE INTO numbers VALUES (4998, [1]);
+
+statement error
+UPDATE numbers SET id = CASE WHEN id = 4998 THEN 5000 ELSE id END;
+----
+key "id: 4998" is still referenced by a foreign key
+
+# the log holds the UPDATE as a delete and an insert
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET checkpoint_on_detach = 'DISABLED';
+
+statement ok
+ATTACH '{TEST_DIR}/fk_update_unchanged_key.db' AS stored;
+
+statement ok
+CREATE TABLE stored.parent (id INTEGER PRIMARY KEY, tags INTEGER[]);
+
+statement ok
+CREATE TABLE stored.child (parent_id INTEGER REFERENCES parent(id));
+
+statement ok
+INSERT INTO stored.parent VALUES (1, [1]), (2, [2]);
+
+statement ok
+INSERT INTO stored.child VALUES (1);
+
+statement ok
+UPDATE stored.parent SET id = CASE WHEN id = 1 THEN 1 ELSE 3 END, tags = [3];
+
+statement ok
+DETACH stored;
+
+statement ok
+ATTACH '{TEST_DIR}/fk_update_unchanged_key.db' AS stored;
+
+query II
+SELECT * FROM stored.parent ORDER BY id;
+----
+1	[3]
+3	[3]
+
+statement ok
+INSERT INTO stored.child VALUES (1), (3);
+
+statement error
+DELETE FROM stored.parent WHERE id = 1;
+----
+key "parent_id: 1" is still referenced by a foreign key

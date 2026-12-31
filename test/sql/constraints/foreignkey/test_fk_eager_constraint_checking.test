@@ -43,10 +43,18 @@ DETACH fk_db;
 statement ok
 ATTACH '{TEST_DIR}/test_fk_eager.db' AS fk_db;
 
-# Now, we try to update the PK table.
-# The over-eager constraint checking fix is not yet supported for FKs, thus, we throw a constraint violation.
-statement error
+# Now, we update the PK table. The key of the row stays the same, so its references stay valid.
+statement ok
 UPDATE fk_db.tbl_pk SET payload = {'v': 'new hello', 'i': [7]} WHERE i = 1;
+
+query II
+SELECT * FROM fk_db.tbl_pk ORDER BY i;
+----
+1	{'v': new hello, 'i': [7]}
+2	{'v': world, 'i': [43]}
+
+statement error
+UPDATE fk_db.tbl_pk SET i = 3 WHERE i = 1;
 ----
 <REGEX>:Constraint Error.*Violates foreign key constraint because.*
 

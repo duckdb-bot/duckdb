@@ -168,9 +168,11 @@ public:
 	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints);
 	//! Delete the entries with the specified row identifier from the table. The keys of the deleted committed rows
 	//! enter the transaction-local delete indexes together with the delete, taken from the delete chunk where it
-	//! carries their columns and fetched by row id otherwise
+	//! carries their columns and fetched by row id otherwise. An UPDATE gives the rows that replace the deleted ones,
+	//! in the same order, because foreign keys can still reference a key that both have
 	idx_t Delete(TableDeleteState &state, ClientContext &context, DuckTableEntry &table_entry, Vector &row_ids,
-	             idx_t count, optional_ptr<DataChunk> delete_chunk = nullptr);
+	             idx_t count, optional_ptr<DataChunk> delete_chunk = nullptr,
+	             optional_ptr<DataChunk> new_rows = nullptr);
 
 	unique_ptr<TableUpdateState> InitializeUpdate(TableCatalogEntry &table, ClientContext &context,
 	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints);
@@ -348,8 +350,10 @@ private:
 	void AppendToDeleteIndexes(TableDeleteState &state, ClientContext &context, LocalStorage &local_storage,
 	                           Vector &row_ids, idx_t offset, idx_t count, optional_ptr<DataChunk> delete_chunk);
 	//! Verify constraints with a chunk from the Delete containing all columns of the table
+	//! The rows that replace the rows of the chunk, if any, start at the offset in new_rows
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
-	                             ClientContext &context, DataChunk &chunk);
+	                             ClientContext &context, DataChunk &chunk, optional_ptr<DataChunk> new_rows,
+	                             idx_t offset);
 
 	//! Rebuild all indexes after vacuuming changed rowid's (used with vacuum_rebuild_indexes setting).
 	void RebuildIndexes();
@@ -364,7 +368,7 @@ private:
 	                                      DataChunk &chunk);
 	void VerifyDeleteForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
 	                                      const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
-	                                      DataChunk &chunk);
+	                                      DataChunk &chunk, optional_ptr<DataChunk> new_rows, idx_t offset);
 
 private:
 	//! The table info

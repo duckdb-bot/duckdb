@@ -4,6 +4,7 @@
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/settings/sql.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/table_binding.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -22,6 +23,18 @@ BindResult TableFunctionBinder::BindLambdaReference(const LambdaRefExpression &e
 	return (*lambda_bindings)[expr.LambdaIndex()].Bind(lambda_ref, depth);
 }
 
+//! Whether the expression reads a field of a lambda parameter, or a field of such a field
+static bool IsLambdaParameterField(const ParsedExpression &expr) {
+	if (expr.GetExpressionType() != ExpressionType::STRUCT_EXTRACT) {
+		return false;
+	}
+	reference<const ParsedExpression> base(expr);
+	while (base.get().GetExpressionType() == ExpressionType::STRUCT_EXTRACT) {
+		base = *base.get().Cast<OperatorExpression>().GetChildren()[0];
+	}
+	return base.get().GetExpressionClass() == ExpressionClass::LAMBDA_REF;
+}
+
 BindResult TableFunctionBinder::BindColumnReference(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	auto &col_ref = expr.Cast<ColumnRefExpression>();
 	if (!col_ref.IsQualified()) {
@@ -37,6 +50,21 @@ BindResult TableFunctionBinder::BindColumnReference(const ParsedExpression &expr
 	} else if (col_ref.ColumnNames()[0].StartsWith(DummyBinding::DUMMY_NAME) && binder.macro_binding &&
 	           binder.macro_binding->HasMatchingBinding(col_ref.GetColumnName())) {
 		throw ParameterNotResolvedException();
+	} else if (LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.ColumnNames()[0])) {
+		// a field of the lambda parameter, unless the qualifier reads the name as a column of a table
+		unique_ptr<ParsedExpression> field;
+		try {
+			ErrorData error;
+			field = QualifyColumnName(col_ref, error);
+		} catch (const std::exception &ex) {
+			// tables that share the name of the parameter are no field of it either
+			if (ErrorData(ex).Type() != ExceptionType::BINDER) {
+				throw;
+			}
+		}
+		if (field && IsLambdaParameterField(*field)) {
+			return BindExpression(*field, depth, root_expression);
+		}
 	}
 
 	auto query_location = col_ref.GetQueryLocation();

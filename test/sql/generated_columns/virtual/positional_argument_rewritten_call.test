@@ -1,0 +1,22 @@
+# name: test/sql/generated_columns/virtual/positional_argument_rewritten_call.test
+# description: A call that a rewrite uncovers in an argument passed by position returns the name of its column
+# group: [virtual]
+
+require json
+
+statement ok
+CREATE TABLE named_calls (i INTEGER, chosen_text AS (CASE WHEN true THEN alias(i) ELSE '' END));
+
+statement ok
+INSERT INTO named_calls VALUES (1);
+
+# the optimizer replaces the CASE by the call of alias(), which then has the name of the column
+query I
+SELECT count(*) FROM named_calls WHERE json_serialize_sql(chosen_text) = json_serialize_sql('chosen_text');
+----
+1
+
+query I
+SELECT count(*) FROM named_calls WHERE json_serialize_plan(chosen_text) = json_serialize_plan('chosen_text');
+----
+1

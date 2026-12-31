@@ -1,0 +1,319 @@
+# name: test/optimizer/statistics/statistics_removed_subtree_effects.test
+# description: A filter or join that statistics prove to pass no row keeps an input that calls a volatile function
+# group: [statistics]
+
+statement ok
+CREATE TABLE src AS SELECT i FROM range(100) t(i);
+
+statement ok
+CREATE TABLE other AS SELECT i FROM range(100) t(i);
+
+statement ok
+CREATE TABLE nulls AS SELECT NULL::INTEGER AS n, i AS j FROM range(100) t(i);
+
+statement ok
+CREATE MACRO drawn(name) AS (SELECT last_value FROM duckdb_sequences() WHERE sequence_name = name);
+
+# the outer comparison is false for each of the 50 rows of the subquery, which draws a value for every one of them
+statement ok
+CREATE SEQUENCE filter_seq;
+
+query I
+SELECT count(*) FROM (SELECT i FROM src WHERE i >= 50 AND nextval('filter_seq') > 0 LIMIT 100) q WHERE i < 10;
+----
+0
+
+query I
+SELECT drawn('filter_seq');
+----
+50
+
+# the call is in the select list of the subquery
+statement ok
+CREATE SEQUENCE list_seq;
+
+query I
+SELECT count(n)
+FROM (SELECT i, nextval('list_seq') AS n FROM src WHERE i >= 50 ORDER BY n LIMIT 100) q
+WHERE i < 10;
+----
+0
+
+query I
+SELECT drawn('list_seq');
+----
+50
+
+# a sequence that runs out raises its error
+statement ok
+CREATE SEQUENCE bounded_seq MAXVALUE 25;
+
+statement error
+SELECT count(*) FROM (SELECT i FROM src WHERE i >= 50 AND nextval('bounded_seq') > 0 LIMIT 100) q WHERE i < 10;
+----
+reached maximum value of sequence
+
+# a column without NULLs is never NULL
+statement ok
+CREATE SEQUENCE is_null_seq;
+
+query I
+SELECT count(*) FROM (SELECT i FROM src WHERE nextval('is_null_seq') > 0 LIMIT 100) q WHERE i IS NULL;
+----
+0
+
+query I
+SELECT drawn('is_null_seq');
+----
+100
+
+# a column that holds only NULLs is equal to nothing
+statement ok
+CREATE SEQUENCE all_null_seq;
+
+query I
+SELECT count(*) FROM (SELECT n FROM nulls WHERE nextval('all_null_seq') > 0 LIMIT 100) q WHERE n = 5;
+----
+0
+
+query I
+SELECT drawn('all_null_seq');
+----
+100
+
+# the filter still reads the column with the call when another filter of the query is removed
+statement ok
+CREATE SEQUENCE column_seq;
+
+query I
+SELECT count(*)
+FROM (SELECT i, nextval('column_seq') AS n FROM (SELECT i FROM src LIMIT 100) WHERE i < 1000 ORDER BY n LIMIT 100) q
+WHERE i < 0 AND n > 5;
+----
+0
+
+query I
+SELECT drawn('column_seq');
+----
+100
+
+# only one branch of the union passes no row
+statement ok
+CREATE SEQUENCE union_seq;
+
+query I
+SELECT count(*)
+FROM (SELECT i FROM (SELECT i FROM src WHERE nextval('union_seq') > 0 LIMIT 100) q WHERE i < 0
+      UNION ALL SELECT i FROM other) u;
+----
+100
+
+query I
+SELECT drawn('union_seq');
+----
+100
+
+# the plan of a prepared statement keeps the calls as well
+statement ok
+CREATE SEQUENCE prepared_seq;
+
+statement ok
+PREPARE filtered AS
+SELECT count(*) FROM (SELECT i FROM src WHERE i >= 50 AND nextval('prepared_seq') > 0 LIMIT 100) q WHERE i < 10;
+
+query I
+EXECUTE filtered;
+----
+0
+
+query I
+EXECUTE filtered;
+----
+0
+
+query I
+SELECT drawn('prepared_seq');
+----
+100
+
+# the key ranges of the two join inputs do not overlap, and each input draws a value for every row
+statement ok
+CREATE SEQUENCE left_seq;
+
+statement ok
+CREATE SEQUENCE right_seq;
+
+query I
+SELECT count(*)
+FROM (SELECT i FROM src WHERE i < 10 AND nextval('left_seq') > 0 LIMIT 100) a
+JOIN (SELECT i FROM other WHERE i > 50 AND nextval('right_seq') > 0 LIMIT 100) b ON a.i = b.i;
+----
+0
+
+query II
+SELECT drawn('left_seq'), drawn('right_seq');
+----
+10	49
+
+# the first condition narrows the key ranges and the second one matches nothing
+statement ok
+CREATE SEQUENCE narrowed_seq;
+
+query I
+SELECT count(*)
+FROM (SELECT i, i + 100 AS k FROM src WHERE i < 60 AND nextval('narrowed_seq') > 0 LIMIT 100) a
+JOIN (SELECT i, i AS k FROM other WHERE i > 40 LIMIT 100) b ON a.i = b.i AND a.k = b.k;
+----
+0
+
+query I
+SELECT drawn('narrowed_seq');
+----
+60
+
+# the side of a left join that matches nothing
+statement ok
+CREATE SEQUENCE outer_seq;
+
+query II
+SELECT count(*), count(b.i)
+FROM (SELECT i FROM src WHERE i < 10 LIMIT 100) a
+LEFT JOIN (SELECT i FROM other WHERE i > 50 AND nextval('outer_seq') > 0 LIMIT 100) b ON a.i = b.i;
+----
+10	0
+
+query I
+SELECT drawn('outer_seq');
+----
+49
+
+# the side of an anti join that is not returned
+statement ok
+CREATE SEQUENCE anti_seq;
+
+query I
+SELECT count(*)
+FROM (SELECT i FROM src WHERE i < 10 LIMIT 100) a
+ANTI JOIN (SELECT i FROM other WHERE i > 50 AND nextval('anti_seq') > 0 LIMIT 100) b ON a.i = b.i;
+----
+10
+
+query I
+SELECT drawn('anti_seq');
+----
+49
+
+# a semi join
+statement ok
+CREATE SEQUENCE semi_seq;
+
+query I
+SELECT count(*)
+FROM (SELECT i FROM src WHERE i < 10 AND nextval('semi_seq') > 0 LIMIT 100) a
+SEMI JOIN (SELECT i FROM other WHERE i > 50 LIMIT 100) b ON a.i = b.i;
+----
+0
+
+query I
+SELECT drawn('semi_seq');
+----
+10
+
+# a join condition that is no comparison of the two sides
+statement ok
+CREATE SEQUENCE residual_seq;
+
+query I
+SELECT count(*)
+FROM (SELECT i FROM src WHERE i < 10 AND nextval('residual_seq') > 0 LIMIT 100) a
+JOIN (SELECT i FROM other WHERE i > 50 LIMIT 100) b ON a.i + b.i < 0;
+----
+0
+
+query I
+SELECT drawn('residual_seq');
+----
+10
+
+# a join key that holds only NULLs
+statement ok
+CREATE SEQUENCE null_key_seq;
+
+query I
+SELECT count(*)
+FROM (SELECT n FROM nulls WHERE nextval('null_key_seq') > 0 LIMIT 100) a
+JOIN (SELECT i FROM other WHERE i > 50 LIMIT 100) b ON a.n = b.i;
+----
+0
+
+query I
+SELECT drawn('null_key_seq');
+----
+100
+
+# a filter that passes no row above another one keeps the input that the lower filter kept
+statement ok
+CREATE SEQUENCE nested_seq;
+
+query I
+SELECT count(*)
+FROM (SELECT i
+      FROM (SELECT i FROM src WHERE i >= 50 AND nextval('nested_seq') > 0 LIMIT 100) q
+      WHERE i < 10 LIMIT 100) r
+WHERE i < 5;
+----
+0
+
+query I
+SELECT drawn('nested_seq');
+----
+50
+
+# a join that matches nothing above such a filter keeps it as well
+statement ok
+CREATE SEQUENCE nested_join_seq;
+
+query I
+SELECT count(*)
+FROM (SELECT i
+      FROM (SELECT i FROM src WHERE i >= 50 AND nextval('nested_join_seq') > 0 LIMIT 100) q
+      WHERE i < 10 LIMIT 100) a
+JOIN (SELECT i FROM other WHERE i < 40 LIMIT 100) b ON a.i = b.i;
+----
+0
+
+query I
+SELECT drawn('nested_join_seq');
+----
+50
+
+# a materialized CTE that is defined below the filter and calls the function
+statement ok
+CREATE SEQUENCE inner_cte_seq;
+
+query I
+SELECT count(*)
+FROM (WITH d AS MATERIALIZED (SELECT i FROM src WHERE i >= 50 AND nextval('inner_cte_seq') > 0)
+      SELECT a.i FROM d a JOIN d b ON a.i = b.i LIMIT 100) q
+WHERE i < 10;
+----
+0
+
+query I
+SELECT drawn('inner_cte_seq');
+----
+50
+
+# materialized CTEs inside one another without a call are taken out, and the query returns its rows
+query I
+SELECT count(*)
+FROM (WITH d1 AS MATERIALIZED (
+          WITH d0 AS MATERIALIZED ((SELECT i FROM src LIMIT 100) UNION ALL (SELECT i FROM src LIMIT 101))
+          SELECT s.i
+          FROM src s CROSS JOIN (SELECT count(*) AS n FROM (SELECT i FROM d0 LIMIT 100) q WHERE i < 0) z
+          WHERE z.n = 0)
+      SELECT s.i
+      FROM src s CROSS JOIN (SELECT count(*) AS n FROM (SELECT i FROM d1 LIMIT 100) q WHERE i < 0) z
+      WHERE z.n = 0) q;
+----
+100

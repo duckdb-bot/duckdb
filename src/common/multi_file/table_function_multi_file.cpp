@@ -90,6 +90,7 @@ void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFu
 		throw InternalException("Table function %s cannot be wrapped in a multi file function - it has no bind",
 		                        function.name);
 	}
+	first_bind_data = options.first_bind_data;
 	// a function that takes the file as ANY gets it together with the options to open it with - one that takes a
 	// VARCHAR only gets its path
 	vector<Value> inputs;
@@ -289,6 +290,7 @@ TableFunctionInitInput TableFunctionFileReader::GetInitInput(TableFunctionFileIn
 	if (!cast_map.empty()) {
 		file_input.cast_map = cast_map;
 	}
+	file_input.first_file_bind_data = first_bind_data.get();
 	input.multi_file_input = file_input;
 	return input;
 }
@@ -633,6 +635,11 @@ void TableFunctionMultiFileWrapper::FinalizeBindData(MultiFileBindData &multi_fi
 		// either the schema comes from a single file, or the schemas were combined by type. In the latter case every
 		// file is bound on its own and the column mapper reconciles it with the combined schema - only a schema the
 		// function combined itself can be used to read every file
+		if (!data.options.schema_bind_data && !multi_file_data.union_readers.empty() &&
+		    multi_file_data.union_readers[0]) {
+			// Files that are bound on their own can follow the first file where a file leaves a choice
+			data.options.first_bind_data = multi_file_data.union_readers[0]->Cast<TableFunctionUnionData>().bind_data;
+		}
 		return;
 	}
 	data.options.expected_names = std::move(combined_names);

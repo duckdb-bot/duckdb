@@ -1,0 +1,328 @@
+# name: test/sql/copy/csv/csv_union_by_name_copy_date_format.test
+# description: CSV files that are sniffed on their own keep the date and timestamp formats of the first file that fit
+# group: [csv]
+
+# The first file shows that the month comes first, and the dates of the second file fit both orders
+statement ok
+COPY (SELECT unnest(['d,x', '01/31/2020,1', '02/28/2020,2']) AS line)
+TO '{TEMP_DIR}/sales_1.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['d,x', '03/04/2020,3', '05/06/2020,4']) AS line)
+TO '{TEMP_DIR}/sales_2.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x FROM read_csv('{TEMP_DIR}/sales_*.csv', union_by_name = true) ORDER BY x;
+----
+2020-01-31	1
+2020-02-28	2
+2020-03-04	3
+2020-05-06	4
+
+statement ok
+CREATE TABLE sales (d DATE, x INTEGER);
+
+statement ok
+COPY sales FROM '{TEMP_DIR}/sales_*.csv';
+
+query II
+SELECT d, x FROM sales ORDER BY x;
+----
+2020-01-31	1
+2020-02-28	2
+2020-03-04	3
+2020-05-06	4
+
+# A third file that only the day first fits keeps its own format
+statement ok
+COPY (SELECT unnest(['d,x', '13/07/2020,5', '08/09/2020,6']) AS line)
+TO '{TEMP_DIR}/sales_3.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x FROM read_csv('{TEMP_DIR}/sales_*.csv', union_by_name = true) ORDER BY x;
+----
+2020-01-31	1
+2020-02-28	2
+2020-03-04	3
+2020-05-06	4
+2020-07-13	5
+2020-09-08	6
+
+statement ok
+DELETE FROM sales;
+
+statement ok
+COPY sales FROM '{TEMP_DIR}/sales_*.csv';
+
+query II
+SELECT d, x FROM sales ORDER BY x;
+----
+2020-01-31	1
+2020-02-28	2
+2020-03-04	3
+2020-05-06	4
+2020-07-13	5
+2020-09-08	6
+
+# A file without a date column between them changes nothing
+statement ok
+COPY (SELECT unnest(['d,x', '01/31/2020,1']) AS line)
+TO '{TEMP_DIR}/gap_1.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['x', '2']) AS line) TO '{TEMP_DIR}/gap_2.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['d,x', '03/04/2020,3']) AS line)
+TO '{TEMP_DIR}/gap_3.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x FROM read_csv('{TEMP_DIR}/gap_*.csv', union_by_name = true) ORDER BY x;
+----
+2020-01-31	1
+NULL	2
+2020-03-04	3
+
+# Two date columns of a later file, of which only one fits the format of the first file
+statement ok
+COPY (SELECT unnest(['d,e,x', '01/31/2020,01/31/2020,1']) AS line)
+TO '{TEMP_DIR}/two_1.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['d,e,x', '03/04/2020,13/04/2020,2']) AS line)
+TO '{TEMP_DIR}/two_2.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT d, e, x FROM read_csv('{TEMP_DIR}/two_*.csv', union_by_name = true) ORDER BY x;
+----
+2020-01-31	2020-01-31	1
+2020-04-03	2020-04-13	2
+
+statement ok
+CREATE TABLE two (d DATE, e DATE, x INTEGER);
+
+statement ok
+COPY two FROM '{TEMP_DIR}/two_*.csv';
+
+query III
+SELECT d, e, x FROM two ORDER BY x;
+----
+2020-01-31	2020-01-31	1
+2020-04-03	2020-04-13	2
+
+# Timestamps with years of two digits
+statement ok
+COPY (SELECT unnest(['t,x', '31/12/99 10:11:12,1']) AS line)
+TO '{TEMP_DIR}/stamps_1.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['t,x', '01/02/03 10:11:12,2']) AS line)
+TO '{TEMP_DIR}/stamps_2.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT t, x FROM read_csv('{TEMP_DIR}/stamps_*.csv', union_by_name = true) ORDER BY x;
+----
+1999-12-31 10:11:12	1
+2003-02-01 10:11:12	2
+
+statement ok
+CREATE TABLE stamps (t TIMESTAMP, x INTEGER);
+
+statement ok
+COPY stamps FROM '{TEMP_DIR}/stamps_*.csv';
+
+query II
+SELECT t, x FROM stamps ORDER BY x;
+----
+1999-12-31 10:11:12	1
+2003-02-01 10:11:12	2
+
+# A first file of ISO dates has no format to keep
+statement ok
+COPY (SELECT unnest(['d,x', '2020-01-31,1']) AS line)
+TO '{TEMP_DIR}/iso_1.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['d,x', '03/04/2020,2']) AS line)
+TO '{TEMP_DIR}/iso_2.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x FROM read_csv('{TEMP_DIR}/iso_*.csv', union_by_name = true) ORDER BY x;
+----
+2020-01-31	1
+2020-04-03	2
+
+# A first file that fits both orders is read with the day first, and a later file keeps the order that it shows
+statement ok
+COPY (SELECT unnest(['d,x', '03/04/2020,1']) AS line)
+TO '{TEMP_DIR}/either_1.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['d,x', '01/31/2020,2']) AS line)
+TO '{TEMP_DIR}/either_2.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x FROM read_csv('{TEMP_DIR}/either_*.csv', union_by_name = true) ORDER BY x;
+----
+2020-04-03	1
+2020-01-31	2
+
+# A date that only the day first fits in the sample of a later file leaves that file its own format
+statement ok
+COPY (SELECT '01/31/2020' AS d, -1 AS x) TO '{TEMP_DIR}/long_1.csv';
+
+statement ok
+COPY (SELECT CASE WHEN i = 2500 THEN '13/04/2020' ELSE '03/04/2020' END AS d, i AS x FROM range(3000) t(i))
+TO '{TEMP_DIR}/long_2.csv';
+
+query II
+SELECT d, count(*) FROM read_csv('{TEMP_DIR}/long_*.csv', union_by_name = true) GROUP BY ALL ORDER BY ALL;
+----
+2020-01-31	1
+2020-04-03	2999
+2020-04-13	1
+
+# Behind the sample such a date is not seen, and it does not fit the format of the first file
+statement error
+SELECT d, count(*)
+FROM read_csv('{TEMP_DIR}/long_*.csv', union_by_name = true, sample_size = 2048)
+GROUP BY ALL
+ORDER BY ALL;
+----
+Could not convert string "13/04/2020" to 'DATE'
+
+query II
+SELECT d, count(*)
+FROM read_csv('{TEMP_DIR}/long_*.csv', union_by_name = true, sample_size = 2048, ignore_errors = true)
+GROUP BY ALL
+ORDER BY ALL;
+----
+2020-01-31	1
+2020-03-04	2999
+
+# Compressed files
+statement ok
+COPY (SELECT '01/31/2020' AS d, 1 AS x) TO '{TEMP_DIR}/packed_1.csv.gz';
+
+statement ok
+COPY (SELECT '03/04/2020' AS d, 2 AS x) TO '{TEMP_DIR}/packed_2.csv.gz';
+
+query II
+SELECT d, x FROM read_csv('{TEMP_DIR}/packed_*.csv.gz', union_by_name = true) ORDER BY x;
+----
+2020-01-31	1
+2020-03-04	2
+
+statement ok
+CREATE TABLE packed (d DATE, x INTEGER);
+
+statement ok
+COPY packed FROM '{TEMP_DIR}/packed_*.csv.gz';
+
+query II
+SELECT d, x FROM packed ORDER BY x;
+----
+2020-01-31	1
+2020-03-04	2
+
+# A later file with years of two digits keeps its own format, the full year of the first file would read the year 20
+statement ok
+COPY (SELECT unnest(['d,x', '01/31/2020,1']) AS line)
+TO '{TEMP_DIR}/years_1.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['d,x', '01/31/20,2', '02/28/20,3']) AS line)
+TO '{TEMP_DIR}/years_2.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x FROM read_csv('{TEMP_DIR}/years_*.csv', union_by_name = true) ORDER BY x;
+----
+2020-01-31	1
+2020-01-31	2
+2020-02-28	3
+
+statement ok
+CREATE TABLE years (d DATE, x INTEGER);
+
+statement ok
+COPY years FROM '{TEMP_DIR}/years_*.csv';
+
+query II
+SELECT d, x FROM years ORDER BY x;
+----
+2020-01-31	1
+2020-01-31	2
+2020-02-28	3
+
+# The same for a later file of a plain list that is sniffed in full because of its title line
+statement ok
+COPY (SELECT unnest(['Report', 'd,x', '01/31/2020,1']) AS line)
+TO '{TEMP_DIR}/titled_1.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Report', 'd,x', '01/31/20,2', '02/28/20,3']) AS line)
+TO '{TEMP_DIR}/titled_2.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT d, x FROM read_csv(['{TEMP_DIR}/titled_1.csv', '{TEMP_DIR}/titled_2.csv'], skip = 1) ORDER BY x;
+----
+2020-01-31	1
+2020-01-31	2
+2020-02-28	3
+
+# Timestamps with years of two digits after a first file with full years
+statement ok
+COPY (SELECT unnest(['t,x', '31/12/1999 10:11:12,1']) AS line)
+TO '{TEMP_DIR}/year_stamps_1.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['t,x', '30/12/99 10:11:12,2']) AS line)
+TO '{TEMP_DIR}/year_stamps_2.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT t, x FROM read_csv('{TEMP_DIR}/year_stamps_*.csv', union_by_name = true) ORDER BY x;
+----
+1999-12-31 10:11:12	1
+1999-12-30 10:11:12	2
+
+# A date column of a later file that only the day first fits counts, also when the scan reads it as text or not at all
+statement ok
+COPY (SELECT unnest(['d,e,x', '01/31/2020,hello,1']) AS line)
+TO '{TEMP_DIR}/as_text_1.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['d,e,x', '03/04/2020,13/04/2020,2']) AS line)
+TO '{TEMP_DIR}/as_text_2.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT d, e, x FROM read_csv('{TEMP_DIR}/as_text_*.csv', union_by_name = true) ORDER BY x;
+----
+2020-01-31	hello	1
+2020-04-03	13/04/2020	2
+
+query II
+SELECT d, x FROM read_csv('{TEMP_DIR}/as_text_*.csv', union_by_name = true) ORDER BY x;
+----
+2020-01-31	1
+2020-04-03	2
+
+# The same for timestamps
+statement ok
+COPY (SELECT unnest(['t,e,x', '31-12-99 10:11:12,hello,1']) AS line)
+TO '{TEMP_DIR}/stamps_as_text_1.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['t,e,x', '10-11-12 10:11:12,99-01-30 10:11:12,2']) AS line)
+TO '{TEMP_DIR}/stamps_as_text_2.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT t, e, x FROM read_csv('{TEMP_DIR}/stamps_as_text_*.csv', union_by_name = true) ORDER BY x;
+----
+1999-12-31 10:11:12	hello	1
+2010-11-12 10:11:12	99-01-30 10:11:12	2
+
+query II
+SELECT t, x FROM read_csv('{TEMP_DIR}/stamps_as_text_*.csv', union_by_name = true) ORDER BY x;
+----
+1999-12-31 10:11:12	1
+2010-11-12 10:11:12	2

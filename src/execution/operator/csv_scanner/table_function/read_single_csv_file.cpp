@@ -330,10 +330,36 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 	return std::move(result);
 }
 
+//! A file that was sniffed on its own keeps the date and timestamp formats of the first file that read its sample
+static void KeepFirstFileFormats(ClientContext &context, ReadSingleCSVFileData &csv_data,
+                                 const TableFunctionFileInitInput &file_input) {
+	if (!file_input.first_file_bind_data || !csv_data.options.auto_detect || !csv_data.buffer_manager) {
+		return;
+	}
+	auto &first_file = file_input.first_file_bind_data->Cast<ReadSingleCSVFileData>();
+	// A column uses a format by the type that the file has for it or by a type that the scan casts it to
+	vector<vector<LogicalType>> scan_column_types;
+	for (auto &file_type : csv_data.csv_types) {
+		scan_column_types.push_back({file_type});
+	}
+	if (file_input.cast_map) {
+		for (auto &entry : *file_input.cast_map) {
+			if (entry.first < scan_column_types.size()) {
+				scan_column_types[entry.first].push_back(entry.second);
+			}
+		}
+	}
+	MultiFileOptions file_options;
+	CSVSniffer sniffer(csv_data.options, file_options, csv_data.buffer_manager, CSVStateMachineCache::Get(context),
+	                   false);
+	sniffer.KeepScanFormats(first_file.options.dialect_options.date_format, scan_column_types);
+}
+
 static unique_ptr<GlobalTableFunctionState> ReadSingleCSVFileInitGlobal(ClientContext &context,
                                                                         TableFunctionInitInput &input) {
 	auto &file_input = TableFunctionFileInitInput::Get(input);
 	auto &csv_data = input.bind_data->CastNoConst<ReadSingleCSVFileData>();
+	KeepFirstFileFormats(context, csv_data, file_input);
 
 	// create the temporary rejects table
 	if (csv_data.options.store_rejects.GetValue()) {

@@ -99,6 +99,10 @@ public:
 	//! Function that sniffs up to STANDARD_VECTOR_SIZE rows to detect a header and data types
 	AdaptiveSnifferResult MinimalSniff();
 
+	//! Keeps the date and timestamp formats of a scan that read the sample, by the types that it reads each column as
+	void KeepScanFormats(const map<LogicalTypeId, CSVOption<StrpTimeFormat>> &scan_formats,
+	                     const vector<vector<LogicalType>> &scan_column_types);
+
 	static NewLineIdentifier DetectNewLineDelimiter(CSVBufferManager &buffer_manager);
 
 	//! If a string_t value can be cast to a type. Type sniffing keeps strict_boolean on so that values like `y` or

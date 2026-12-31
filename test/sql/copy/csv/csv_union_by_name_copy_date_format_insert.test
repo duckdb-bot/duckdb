@@ -1,0 +1,45 @@
+# name: test/sql/copy/csv/csv_union_by_name_copy_date_format_insert.test
+# description: A CSV file of a union by name keeps its date format when an INSERT reads one of its text columns as dates
+# group: [csv]
+
+# Both files have the column v as text, and the cast of the INSERT to the type of the table is pushed into the scan
+statement ok
+COPY (SELECT unnest(['d,v', '01/31/2020,hello']) AS line)
+TO '{TEMP_DIR}/insert_1.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['d,v', '03/04/2020,not_date', '05/06/2020,30/06/2020']) AS line)
+TO '{TEMP_DIR}/insert_2.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+CREATE TABLE dates (d DATE, v DATE);
+
+statement ok
+INSERT INTO dates
+SELECT * FROM read_csv('{TEMP_DIR}/insert_*.csv', union_by_name = true, ignore_errors = true);
+
+query II
+SELECT * FROM dates;
+----
+2020-06-05	2020-06-30
+
+# The same for a column of timestamps
+statement ok
+COPY (SELECT unnest(['t,v', '31-12-99 10:11:12,hello']) AS line)
+TO '{TEMP_DIR}/insert_stamps_1.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['t,v', '10-11-12 10:11:12,no_time', '09-08-07 10:11:12,99-01-30 10:11:12']) AS line)
+TO '{TEMP_DIR}/insert_stamps_2.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+CREATE TABLE stamps (t TIMESTAMP, v TIMESTAMP);
+
+statement ok
+INSERT INTO stamps
+SELECT * FROM read_csv('{TEMP_DIR}/insert_stamps_*.csv', union_by_name = true, ignore_errors = true);
+
+query II
+SELECT * FROM stamps;
+----
+2009-08-07 10:11:12	1999-01-30 10:11:12

@@ -297,7 +297,8 @@
         "test/sql/copy/csv/test_insert_into_types.test",
         "test/sql/copy/csv/test_csv_error_message_type.test",
         "test/sql/copy/csv/test_timestamptz_12926.test",
-        "test/sql/copy/csv/csv_multi_file_ambiguous_date_format_insert.test"
+        "test/sql/copy/csv/csv_multi_file_ambiguous_date_format_insert.test",
+        "test/sql/copy/csv/csv_union_by_name_copy_date_format_insert.test"
       ]
     },
     {

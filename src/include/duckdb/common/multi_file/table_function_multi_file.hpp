@@ -93,6 +93,8 @@ struct TableFunctionFileInitInput {
 	optional_idx file_index;
 	//! (Optional) The scan's file list. Use GetFileCount for a bounded count without expanding every file
 	optional_ptr<const MultiFileList> file_list;
+	//! (Optional) The bind data of the first file of the scan, when the files of the scan are bound on their own
+	optional_ptr<const FunctionData> first_file_bind_data;
 
 	//! The multi-file input of an initialization - an empty one when the function is not read as part of a
 	//! multi-file scan
@@ -165,6 +167,8 @@ public:
 	vector<LogicalType> expected_types;
 	//! The bind data that determined the schema above, if it came from binding a file of this same scan
 	shared_ptr<FunctionData> schema_bind_data;
+	//! The bind data of the first file of the scan, when the files of the scan are bound on their own
+	shared_ptr<FunctionData> first_bind_data;
 	//! Whether the scan reads several files
 	bool multi_file_scan = false;
 };
@@ -311,6 +315,8 @@ public:
 	TableFunction function;
 	//! The bind data of the wrapped function for this file
 	shared_ptr<FunctionData> bind_data;
+	//! The bind data of the first file of the scan, when the files of the scan are bound on their own
+	shared_ptr<FunctionData> first_bind_data;
 	//! The names/types the wrapped function bound to for this file
 	vector<Identifier> names;
 	vector<LogicalType> types;

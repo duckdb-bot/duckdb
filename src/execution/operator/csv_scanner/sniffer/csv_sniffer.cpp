@@ -165,6 +165,15 @@ bool CSVSniffer::FormatReadsSample(const set<idx_t> &columns, const LogicalTypeI
 	auto state_machine =
 	    make_shared_ptr<CSVStateMachine>(options, options.dialect_options.state_machine_options, state_machine_cache);
 	state_machine->dialect_options.num_cols = options.dialect_options.num_cols;
+	// A format with the full year reads a year of two digits as a year of the first century
+	StrpTimeFormat short_year_format;
+	const auto full_year = format.format_specifier.find("%Y");
+	const bool has_full_year = full_year != string::npos;
+	if (has_full_year) {
+		auto short_year_specifier = format.format_specifier;
+		short_year_specifier[full_year + 1] = 'y';
+		StrTimeFormat::ParseFormatSpecifier(short_year_specifier, short_year_format);
+	}
 	try {
 		const auto sample_start = BaseScanner::SkipCSVRows(buffer_manager, state_machine, options.GetSkipRows());
 		if (sample_start.done) {
@@ -191,6 +200,21 @@ bool CSVSniffer::FormatReadsSample(const set<idx_t> &columns, const LogicalTypeI
 					if (!reads_value) {
 						return false;
 					}
+					if (!has_full_year) {
+						continue;
+					}
+					date_t short_year_date;
+					timestamp_t short_year_timestamp;
+					const bool is_short_year =
+					    type_id == LogicalTypeId::DATE
+					        ? short_year_format.TryParseDate(value.GetData(), value.GetSize(), short_year_date) &&
+					              short_year_date != date
+					        : short_year_format.TryParseTimestamp(value.GetData(), value.GetSize(),
+					                                              short_year_timestamp) &&
+					              short_year_timestamp != timestamp;
+					if (is_short_year) {
+						return false;
+					}
 				}
 			}
 			first_value = 0;
@@ -201,6 +225,30 @@ bool CSVSniffer::FormatReadsSample(const set<idx_t> &columns, const LogicalTypeI
 		return false;
 	}
 	return true;
+}
+
+void CSVSniffer::KeepScanFormats(const map<LogicalTypeId, CSVOption<StrpTimeFormat>> &scan_formats,
+                                 const vector<vector<LogicalType>> &scan_column_types) {
+	const bool icu_loaded = buffer_manager->context.db->ExtensionIsLoaded("icu");
+	for (const auto type_id : {LogicalTypeId::DATE, LogicalTypeId::TIMESTAMP}) {
+		auto &scan_format = scan_formats.at(type_id).GetValue();
+		auto &file_format = options.dialect_options.date_format[type_id];
+		if (scan_format.Empty() || scan_format.format_specifier == file_format.GetValue().format_specifier) {
+			continue;
+		}
+		set<idx_t> columns;
+		for (idx_t column_idx = 0; column_idx < scan_column_types.size(); column_idx++) {
+			for (auto &scan_type : scan_column_types[column_idx]) {
+				if (ScanUsesFormat(scan_type.id(), type_id, icu_loaded)) {
+					columns.insert(column_idx);
+				}
+			}
+		}
+		// The full sniffer takes the first format that fits the file, where the one of the scan can fit as well
+		if (!columns.empty() && FormatReadsSample(columns, type_id, scan_format)) {
+			file_format.Set(scan_format, false);
+		}
+	}
 }
 
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema, const vector<Identifier> &scan_names,
@@ -233,32 +281,18 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema, const vect
 		for (idx_t column_idx = 0; column_idx < full_sniffer.names.size(); column_idx++) {
 			file_columns.emplace(full_sniffer.names[column_idx].GetIdentifierName(), column_idx);
 		}
-		const bool icu_loaded = buffer_manager->context.db->ExtensionIsLoaded("icu");
-		for (const auto type_id : {LogicalTypeId::DATE, LogicalTypeId::TIMESTAMP}) {
-			auto &scan_format = scan_formats.at(type_id).GetValue();
-			auto &file_format = options.dialect_options.date_format[type_id];
-			if (scan_format.Empty() || scan_format.format_specifier == file_format.GetValue().format_specifier) {
-				continue;
-			}
-			// The columns that use the format, by the type that the file has for them or by a type of the scan
-			set<idx_t> columns;
-			for (idx_t column_idx = 0; column_idx < full_sniffer.return_types.size(); column_idx++) {
-				if (ScanUsesFormat(full_sniffer.return_types[column_idx].id(), type_id, icu_loaded)) {
-					columns.insert(column_idx);
-				}
-			}
-			for (idx_t scan_idx = 0; scan_idx < scan_names.size(); scan_idx++) {
-				const auto file_column = file_columns.find(scan_names[scan_idx].GetIdentifierName());
-				if (file_column != file_columns.end() &&
-				    ScanUsesFormat(scan_types[scan_idx].id(), type_id, icu_loaded)) {
-					columns.insert(file_column->second);
-				}
-			}
-			// The full sniffer takes the first format that fits the file, where the one of the scan can fit as well
-			if (FormatReadsSample(columns, type_id, scan_format)) {
-				file_format.Set(scan_format, false);
+		// A column uses a format by the type that the file has for it or by a type of the scan
+		vector<vector<LogicalType>> scan_column_types;
+		for (auto &file_type : full_sniffer.return_types) {
+			scan_column_types.push_back({file_type});
+		}
+		for (idx_t scan_idx = 0; scan_idx < scan_names.size(); scan_idx++) {
+			const auto file_column = file_columns.find(scan_names[scan_idx].GetIdentifierName());
+			if (file_column != file_columns.end()) {
+				scan_column_types[file_column->second].push_back(scan_types[scan_idx]);
 			}
 		}
+		KeepScanFormats(scan_formats, scan_column_types);
 		return full_sniffer;
 	}
 	return min_sniff_res.ToSnifferResult();

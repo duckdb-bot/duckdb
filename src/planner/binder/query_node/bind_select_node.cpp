@@ -665,7 +665,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		auto grp_copy = grp->Copy();
 		bind_state.group_map[*grp_copy] = ProjectionIndex(i);
 		if (grp_copy->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
-			bind_state.has_compound_groups = true;
+			bind_state.RegisterCompoundGroup(*grp_copy);
 		}
 		bind_state.unbound_groups.push_back(std::move(grp_copy));
 		i++;
@@ -896,7 +896,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		auto group_copy = bind_state.original_expressions[entry.first]->Copy();
 		bind_state.group_map[*group_copy] = entry.second;
 		if (group_copy->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
-			bind_state.has_compound_groups = true;
+			bind_state.RegisterCompoundGroup(*group_copy);
 		}
 		bind_state.RegisterCaseGroup(*group_copy, *result.groups.group_expressions[entry.second], entry.second);
 		bind_state.unbound_groups.push_back(std::move(group_copy));

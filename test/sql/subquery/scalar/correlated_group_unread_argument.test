@@ -1,0 +1,123 @@
+# name: test/sql/subquery/scalar/correlated_group_unread_argument.test
+# description: A subquery does not resolve a macro argument that is never read when an outer query groups by an expression
+# group: [scalar]
+
+statement ok
+CREATE TABLE t AS SELECT 'x' AS a;
+
+statement ok
+CREATE MACRO discard(v) AS 1;
+
+statement ok
+CREATE MACRO second(v, w) AS w;
+
+# an ambiguous column is only an error when it is read
+foreach group l.a l.a||r.a lower(l.a) discard(lower(l.a))
+
+query I
+SELECT (SELECT 1 WHERE discard(lower(a)) = 1) FROM t l, t r GROUP BY {group};
+----
+1
+
+query I
+SELECT (SELECT (SELECT discard(lower(a))) FROM range(1) GROUP BY range + 1) FROM t l, t r GROUP BY {group};
+----
+1
+
+query I
+SELECT count(*) FROM t l, t r GROUP BY {group} HAVING (SELECT discard(lower(a)) = 1);
+----
+1
+
+statement error
+SELECT (SELECT 1 WHERE lower(a) = 'x') FROM t l, t r GROUP BY {group};
+----
+Ambiguous reference to column name "a"
+
+endloop
+
+# a view only depends on the macros that it reads
+statement ok
+SET enable_view_dependencies=true;
+
+statement ok
+CREATE MACRO unused(x) AS x;
+
+statement ok
+CREATE MACRO used(x) AS x;
+
+statement ok
+CREATE VIEW v AS SELECT (SELECT 1 WHERE discard(unused(a)) = 1 AND used(a || 'y') = 'xy') AS n FROM t GROUP BY a || 'y';
+
+statement ok
+DROP MACRO unused;
+
+statement error
+DROP MACRO used;
+----
+depend on it
+
+query I
+FROM v;
+----
+1
+
+# older releases cannot read this view
+statement ok
+DROP VIEW v;
+
+# an expression that is a group is still found in another spelling
+query I
+SELECT (SELECT 1 WHERE LOWER(l.a) = 'x') FROM t l GROUP BY lower(l.a);
+----
+1
+
+query I
+SELECT (SELECT 1 WHERE l.a.lower() || upper(l.a) = 'xX') FROM t l GROUP BY lower(l.a) || upper(l.a);
+----
+1
+
+query I
+SELECT (SELECT 1 WHERE second(lower(l.a), r.a) = 'x') FROM t l, t r GROUP BY second(lower(l.a), r.a);
+----
+1
+
+query I
+SELECT (SELECT CASE WHEN lower(a) = 'x' THEN 1 WHEN lower(a) = 'y' THEN 2 END) FROM t GROUP BY CASE lower(a) WHEN 'x' THEN 1 WHEN 'y' THEN 2 END;
+----
+1
+
+query I
+SELECT (SELECT (SELECT upper(l.a)) FROM range(1) GROUP BY range + 1) FROM t l GROUP BY upper(l.a);
+----
+X
+
+query I
+SELECT upper(a) FROM t GROUP BY ALL HAVING (SELECT upper(a) = 'X');
+----
+X
+
+# the extension of a function is not loaded for an argument that is never read
+statement ok
+SET extension_directories=['{TEST_DIR}/no_extensions'];
+
+statement ok
+SET autoinstall_known_extensions=false;
+
+statement ok
+SET autoload_known_extensions=true;
+
+foreach group a a||'y' lower(a)
+
+query I
+SELECT (SELECT 1 WHERE discard(html_escape(a)) = 1) FROM t GROUP BY {group};
+----
+1
+
+# the query in between calls its own macro in its group
+query I
+SELECT (WITH MACRO html_escape(v) AS v SELECT (SELECT 1 WHERE discard(html_escape(t.a)) = 1) FROM range(1) GROUP BY discard(html_escape(range))) FROM t GROUP BY {group};
+----
+1
+
+endloop

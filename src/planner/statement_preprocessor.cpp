@@ -19,23 +19,42 @@ namespace duckdb {
 StatementPreprocessor::StatementPreprocessor(ClientContext &context) : context(context) {
 }
 
-vector<unique_ptr<SQLStatement>> StatementPreprocessor::TryReparsePragma(unique_ptr<SQLStatement> statement) const {
+//! Whether an argument of the pragma is written as an expression instead of a constant
+static bool HasExpressionArgument(const PragmaInfo &info) {
+	for (auto &parameter : info.parameters) {
+		if (parameter->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+			return true;
+		}
+	}
+	for (auto &entry : info.named_parameters) {
+		if (entry.second->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+			return true;
+		}
+	}
+	return false;
+}
+
+PreprocessedStatement StatementPreprocessor::TryReparsePragma(unique_ptr<SQLStatement> statement) const {
 	// Try reparsing
 	const auto &info = *statement->Cast<PragmaStatement>().info;
 	QueryErrorContext error_context(statement->stmt_location);
 	const auto binder = Binder::CreateBinder(context);
 	const auto bound_info = binder->BindPragma(info, error_context);
+	PreprocessedStatement result;
 	if (bound_info->function.query) {
 		// Needs reparsing
 		FunctionParameters parameters {bound_info->parameters, bound_info->named_parameters, &bound_info->function};
 		const auto query_to_reparse = bound_info->function.query(context, parameters);
 		Parser parser(context);
 		parser.ParseQuery(query_to_reparse);
-		return std::move(parser.statements);
+		result.statements = std::move(parser.statements);
+		// The generated query holds the arguments as the constants they folded to. An expression can read a setting or
+		// a variable, also through a cast or a collation that the binder does not report
+		result.requires_rebind = HasExpressionArgument(info);
+		return result;
 	}
-	vector<unique_ptr<SQLStatement>> res;
-	res.push_back(std::move(statement));
-	return res;
+	result.statements.push_back(std::move(statement));
+	return result;
 }
 
 PreprocessedStatement StatementPreprocessor::ExpandStatement(unique_ptr<SQLStatement> statement) const {
@@ -47,7 +66,7 @@ PreprocessedStatement StatementPreprocessor::ExpandStatement(unique_ptr<SQLState
 		break;
 	}
 	case StatementType::PRAGMA_STATEMENT:
-		result.statements = TryReparsePragma(std::move(statement));
+		result = TryReparsePragma(std::move(statement));
 		break;
 	default:
 		result.statements.push_back(std::move(statement));

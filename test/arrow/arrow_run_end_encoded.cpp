@@ -156,9 +156,16 @@ struct FixedSizeListColumn {
 	ArrowArray array {};
 };
 
+// The rows of the column that a record batch has, and the rows that the batch marks as NULL.
+struct RecordBatchSlice {
+	int64_t offset = 0;
+	int64_t length = -1;
+	const uint8_t *validity = nullptr;
+};
+
 // Calls scan with a stream of one record batch that holds the column.
 template <class SCAN>
-bool WithStream(ArrowSchema &col_schema, ArrowArray &col_array, SCAN scan) {
+bool WithStream(ArrowSchema &col_schema, ArrowArray &col_array, const RecordBatchSlice &slice, SCAN scan) {
 	ArrowSchema *schema_children[1] = {&col_schema};
 	ArrowSchema record_schema {};
 	record_schema.format = "+s";
@@ -167,9 +174,11 @@ bool WithStream(ArrowSchema &col_schema, ArrowArray &col_array, SCAN scan) {
 	record_schema.release = ReleaseSchema;
 
 	ArrowArray *array_children[1] = {&col_array};
-	const void *buffers[1] = {nullptr};
+	const void *buffers[1] = {slice.validity};
 	ArrowArray record_array {};
-	record_array.length = col_array.length;
+	record_array.length = slice.length < 0 ? col_array.length : slice.length;
+	record_array.offset = slice.offset;
+	record_array.null_count = slice.validity ? -1 : 0;
 	record_array.n_buffers = 1;
 	record_array.buffers = buffers;
 	record_array.n_children = 1;
@@ -185,7 +194,7 @@ bool WithStream(ArrowSchema &col_schema, ArrowArray &col_array, SCAN scan) {
 }
 
 bool ScanMatches(ArrowSchema &col_schema, ArrowArray &col_array, const string &query) {
-	return WithStream(col_schema, col_array, [&](ArrowArrayStream &stream) {
+	return WithStream(col_schema, col_array, RecordBatchSlice(), [&](ArrowArrayStream &stream) {
 		DuckDB db(nullptr);
 		Connection con(db);
 		return ArrowTestHelper::RunArrowComparison(con, query, stream);
@@ -193,8 +202,9 @@ bool ScanMatches(ArrowSchema &col_schema, ArrowArray &col_array, const string &q
 }
 
 // Runs the query over the scan of the column, as the view arrow_view, and checks that it returns expected.
-bool QueryMatches(ArrowSchema &col_schema, ArrowArray &col_array, const string &query, const string &expected) {
-	return WithStream(col_schema, col_array, [&](ArrowArrayStream &stream) {
+bool QueryMatches(ArrowSchema &col_schema, ArrowArray &col_array, const string &query, const string &expected,
+                  const RecordBatchSlice &slice = RecordBatchSlice()) {
+	return WithStream(col_schema, col_array, slice, [&](ArrowArrayStream &stream) {
 		DuckDB db(nullptr);
 		Connection con(db);
 		ArrowTestHelper::CreateArrowScanView(con, ArrowTestHelper::ConstructArrowScan(stream), "arrow_view", true,
@@ -329,6 +339,21 @@ TEST_CASE("Arrow scan of a run-end encoded column with NULL runs across chunks",
 	REQUIRE(arrow_run_end_encoded_test::ScanMatches(
 	    col.schema, col.array,
 	    "SELECT CASE WHEN r < 1000 THEN 1 WHEN r < 3000 THEN NULL ELSE 3 END::INT FROM range(5000) t(r)"));
+}
+
+TEST_CASE("Arrow scan of a run-end encoded column in a record batch with an offset and a validity bitmap", "[arrow]") {
+	arrow_run_end_encoded_test::RunEndColumn col({1000, 3000, 5000}, {1, 2, 3}, {1});
+	// the batch has the rows from 500 on and marks each row as NULL whose place is 4 above a multiple of 8
+	std::vector<uint8_t> validity(5000 / 8 + 1, 0xEF);
+	arrow_run_end_encoded_test::RecordBatchSlice slice;
+	slice.offset = 500;
+	slice.length = 4000;
+	slice.validity = validity.data();
+	REQUIRE(arrow_run_end_encoded_test::QueryMatches(
+	    col.schema, col.array, "SELECT * FROM arrow_view",
+	    "SELECT CASE WHEN r % 8 = 4 OR (r >= 1000 AND r < 3000) THEN NULL WHEN r < 1000 THEN 1 ELSE 3 END::INT "
+	    "FROM range(500, 4500) t(r)",
+	    slice));
 }
 
 TEST_CASE("Arrow scan of LIST(run-end encoded) with a nonzero leading child offset", "[arrow]") {

@@ -354,20 +354,25 @@ SELECT a % 2 AS x, a % 3 AS "0", GROUPING("0") AS g, count(*) AS c FROM t GROUP 
 ----
 Binder Error: GROUPING child "0" must be a grouping column
 
-# two entries of one alias name: the last one is the alias, as before
+# two entries of one alias name: positions still refer to one of them each, the alias is ambiguous
 query III
+SELECT a % 2 AS x, a % 3 AS x, count(*) AS c FROM t GROUP BY 1, 2 ORDER BY ALL
+----
+0	0	1
+0	2	1
+1	0	1
+1	1	1
+1	2	1
+
+statement error
 SELECT a % 2 AS x, a % 3 AS x, count(*) AS c FROM t GROUP BY 1, 2 HAVING x = 1 ORDER BY ALL
 ----
-1	1	1
+Binder Error: Alias "x" is ambiguous, as several columns of the SELECT list have this alias
 
-query IIII
+statement error
 SELECT a % 2 AS x, a % 3 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY x, 2, 1 ORDER BY ALL
 ----
-0	0	100	1
-0	2	102	1
-1	0	100	1
-1	1	101	1
-1	2	102	1
+Binder Error: GROUP BY "x" is ambiguous, as several columns of the SELECT list have this alias
 
 # columns named like an index are columns
 statement ok

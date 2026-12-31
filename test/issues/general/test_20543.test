@@ -1,0 +1,191 @@
+# name: test/issues/general/test_20543.test
+# description: ALTER TABLE ... SET TYPE ... USING with a cast to a type that only the session finds replays from the WAL
+# group: [general]
+
+# a storage version before v2.0.0 logs the target of a cast as a type instead of a type expression
+foreach version v1.0.0 v2.0.0 v2.1.0
+
+# the file keeps the storage version that it is created with
+statement ok
+ATTACH '{TEST_DIR}/alter_type_using_replay_{version}.db' AS created (STORAGE_VERSION '{version}');
+
+statement ok
+DETACH created;
+
+load {TEST_DIR}/alter_type_using_replay_{version}.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint = '1GB';
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE TYPE s.e AS ENUM ('x', 'y');
+
+statement ok
+CREATE MACRO ident(x) AS x;
+
+statement ok
+CREATE TABLE t (a VARCHAR, b VARCHAR, c VARCHAR, d VARCHAR, f VARCHAR);
+
+statement ok
+INSERT INTO t VALUES ('x', 'y', 'x', 'z', 'y');
+
+# a type of a schema in the search path
+statement ok
+SET search_path = 'main,s';
+
+statement ok
+ALTER TABLE t ALTER a SET TYPE USING a::e;
+
+# the same type in another type, in a nested cast, in a CASE and in the argument of a macro
+statement ok
+ALTER TABLE t ALTER b SET TYPE USING {'k': b}::STRUCT(k e);
+
+statement ok
+ALTER TABLE t ALTER c SET TYPE USING (c::e)::VARCHAR || '!';
+
+statement ok
+ALTER TABLE t ALTER d SET TYPE USING CASE WHEN TRY_CAST(d AS e) IS NULL THEN 'y'::e END;
+
+statement ok
+ALTER TABLE t ALTER f SET TYPE USING ident(f::e);
+
+# a type of the search path that hides one of the main schema
+statement ok
+CREATE TYPE main.k AS VARCHAR;
+
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE TYPE s2.k AS INTEGER;
+
+statement ok
+CREATE TABLE s.t2 (p VARCHAR);
+
+statement ok
+INSERT INTO s.t2 VALUES ('07');
+
+statement ok
+SET search_path = 's2';
+
+statement ok
+ALTER TABLE s.t2 ALTER p SET TYPE VARCHAR USING (p::k)::VARCHAR;
+
+statement ok
+RESET search_path;
+
+# a temporary type, and one that hides a type of the main schema
+statement ok
+CREATE TEMP TYPE te AS ENUM ('m', 'n');
+
+statement ok
+CREATE TEMP TYPE k AS INTEGER;
+
+statement ok
+CREATE TABLE t3 (p VARCHAR, q VARCHAR);
+
+statement ok
+INSERT INTO t3 VALUES ('m', '07');
+
+statement ok
+ALTER TABLE t3 ALTER p SET TYPE USING p::te;
+
+statement ok
+ALTER TABLE t3 ALTER q SET TYPE VARCHAR USING (q::k)::VARCHAR;
+
+# a type of another database
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+CREATE TYPE other.point AS STRUCT(i INTEGER, "my key" VARCHAR);
+
+statement ok
+CREATE TABLE t4 (p VARCHAR);
+
+statement ok
+INSERT INTO t4 VALUES ('{''i'': 1, ''my key'': z}');
+
+statement ok
+ALTER TABLE t4 ALTER p SET TYPE USING p::other.point;
+
+# the type of an argument that the macro does not use is not looked up, which would load the extension that has it
+statement ok
+SET autoinstall_known_extensions = false;
+
+statement ok
+SET autoload_known_extensions = true;
+
+statement ok
+CREATE MACRO keep_one(x) AS 1;
+
+statement ok
+CREATE TABLE t5 (p INTEGER);
+
+statement ok
+INSERT INTO t5 VALUES (7);
+
+statement ok
+ALTER TABLE t5 ALTER p SET TYPE INTEGER USING keep_one(p::INET);
+
+restart
+
+query IIIII
+SELECT * FROM t;
+----
+x	{'k': y}	x!	y	y
+
+query IIIII
+SELECT typeof(COLUMNS(*)) FROM t;
+----
+ENUM('x', 'y')	STRUCT(k ENUM('x', 'y'))	VARCHAR	ENUM('x', 'y')	ENUM('x', 'y')
+
+query I
+SELECT p FROM s.t2;
+----
+7
+
+query III
+SELECT p, typeof(p), q FROM t3;
+----
+m	ENUM('m', 'n')	7
+
+query II
+SELECT p, typeof(p) FROM t4;
+----
+{'i': 1, 'my key': z}	STRUCT(i INTEGER, "my key" VARCHAR)
+
+query I
+SELECT p FROM t5;
+----
+1
+
+endloop
+
+# a builtin type keeps its parameters
+load {TEST_DIR}/alter_type_using_builtin.db readwrite v2.1.0
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+CREATE TABLE t (g GEOMETRY);
+
+statement ok
+INSERT INTO t VALUES ('POINT (1 2)');
+
+statement ok
+ALTER TABLE t ALTER g SET TYPE VARCHAR USING ST_CRS(g::GEOMETRY('OGC:CRS84'));
+
+restart
+
+query I
+SELECT g FROM t;
+----
+OGC:CRS84

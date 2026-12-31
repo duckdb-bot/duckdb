@@ -533,6 +533,34 @@ TEST_CASE("duckdb_create_value", "[capi]") {
 	}
 }
 
+TEST_CASE("Date and time getters for values that do not convert", "[capi]") {
+	auto text = duckdb_create_varchar("abc");
+	auto number = duckdb_create_int32(42);
+	for (auto val : {text, number}) {
+		REQUIRE(duckdb_get_date(val).days == date_t::ninfinity().days);
+		REQUIRE(duckdb_get_timestamp(val).micros == timestamp_t::ninfinity().value);
+		REQUIRE(duckdb_get_timestamp_tz(val).micros == timestamp_t::ninfinity().value);
+		REQUIRE(duckdb_get_timestamp_tz_ns(val).nanos == timestamp_ns_t::ninfinity().value);
+		REQUIRE(duckdb_get_timestamp_s(val).seconds == timestamp_sec_t::ninfinity().value);
+		REQUIRE(duckdb_get_timestamp_ms(val).millis == timestamp_ms_t::ninfinity().value);
+		REQUIRE(duckdb_get_timestamp_ns(val).nanos == timestamp_ns_t::ninfinity().value);
+		REQUIRE_FALSE(duckdb_is_finite_date(duckdb_get_date(val)));
+		REQUIRE_FALSE(duckdb_is_finite_timestamp(duckdb_get_timestamp(val)));
+
+		REQUIRE(duckdb_get_time(val).micros == 0);
+		REQUIRE(duckdb_get_time_ns(val).nanos == 0);
+		REQUIRE(duckdb_get_time_tz(val).bits == 0);
+	}
+	duckdb_destroy_value(&text);
+	duckdb_destroy_value(&number);
+
+	// a value that converts to the date 1970-01-01 still gives 0
+	auto epoch = duckdb_create_varchar("1970-01-01");
+	REQUIRE(duckdb_get_date(epoch).days == 0);
+	REQUIRE(duckdb_get_timestamp(epoch).micros == 0);
+	duckdb_destroy_value(&epoch);
+}
+
 TEST_CASE("Statement types", "[capi]") {
 	CAPITester tester;
 	REQUIRE(tester.OpenDatabase(nullptr));

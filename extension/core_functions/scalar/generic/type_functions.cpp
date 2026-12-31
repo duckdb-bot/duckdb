@@ -1,5 +1,7 @@
 #include "duckdb/function/scalar_function_input.hpp"
 #include "core_functions/scalar/generic_functions.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -117,6 +119,16 @@ static unique_ptr<Expression> BindMakeTypeFunctionExpression(FunctionBindExpress
 	string error;
 	if (!QualifiedName::TryParse(type_name, qualified_name, error)) {
 		throw ParserException(error);
+	}
+	if (input.binder) {
+		// a view or DEFAULT looks for a user type in its own schema and database first
+		auto &retriever = input.binder->EntryRetriever();
+		EntryLookupInfo type_lookup(CatalogType::TYPE_ENTRY, Binder::BindTableName(retriever, qualified_name));
+		auto entry = retriever.GetEntry(type_lookup, OnEntryNotFound::RETURN_NULL);
+		if (entry && !entry->internal) {
+			Binder::RegisterEntryRead(input.binder, input.context, *entry);
+			qualified_name = entry->ParentSchema().GetQualifiedName(entry->name);
+		}
 	}
 
 	auto unbound_type =

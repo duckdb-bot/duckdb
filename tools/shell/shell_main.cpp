@@ -51,6 +51,10 @@ int wmain(int argc, wchar_t **wargv) {
 	try {
 		// destroy shell state prior to program clean-up
 		if (shell_state) {
+			shell_state->Close();
+			if (rc == 0 && shell_state->output_error_count > 0) {
+				rc = 1;
+			}
 			delete shell_state;
 		}
 		shell_state = nullptr;

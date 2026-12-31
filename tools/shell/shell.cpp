@@ -48,6 +48,7 @@
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/main/statement_iterator.hpp"
+#include <errno.h>
 #include <string.h>
 #include <stdio.h>
 #include <assert.h>
@@ -353,19 +354,42 @@ void ShellState::Print(PrintOutput output, const char *str, idx_t len) {
 		return;
 	}
 #endif
-	fwrite((const void *)str, len, 1, output == PrintOutput::STDOUT ? out : stderr);
+	auto file = output == PrintOutput::STDOUT ? out : stderr;
+	const bool written = fwrite((const void *)str, 1, len, file) == len;
+	if (!written && output == PrintOutput::STDOUT) {
+		auto &write_errno = file == stdout ? stdout_errno : outfile_errno;
+		write_errno = errno;
+	}
 }
 
 void ShellState::Print(PrintOutput output, const char *str) {
-	if (seenInterrupt) {
-		// no more printing after seeing an interrupt
+	Print(output, str, strlen(str));
+}
+
+//! Whether a write failed because the reader of a pipe has closed it, as head does
+static bool IsClosedPipe(int error) {
+#if defined(_WIN32) || defined(WIN32)
+	// a pipe that is being closed gives this error on Windows
+	if (error == EINVAL) {
+		return true;
+	}
+#endif
+	return error == EPIPE;
+}
+
+void ShellState::FlushOutput(FILE *file) {
+	auto &write_errno = file == stdout ? stdout_errno : outfile_errno;
+	if (fflush(file) != 0) {
+		write_errno = errno;
+	}
+	const auto error = write_errno;
+	write_errno = 0;
+	if (error == 0 || IsClosedPipe(error)) {
 		return;
 	}
-#if defined(_WIN32) || defined(WIN32)
-	Print(output, str, strlen(str));
-#else
-	fputs(str, output == PrintOutput::STDOUT ? out : stderr);
-#endif
+	output_error_count++;
+	PrintF(PrintOutput::STDERR, "Error: cannot write to \"%s\": %s\n", file == stdout ? "stdout" : outfile,
+	       strerror(error));
 }
 
 void ShellState::Print(PrintOutput output, const string &str) {
@@ -412,11 +436,16 @@ ShellState::ShellState() : seenInterrupt(0), program_name("duckdb") {
 }
 
 ShellState::~ShellState() {
+	Close();
+	ClearTempFile();
+}
+
+void ShellState::Close() {
 	Destroy();
 	// Do not launch an external viewer while shutting down.
 	doXdgOpen = 0;
 	ResetOutput();
-	ClearTempFile();
+	FlushOutput(stdout);
 }
 
 void ShellState::Destroy() {
@@ -519,8 +548,8 @@ int ShellState::RunSystemCommand(const string &command) {
 		return 1;
 	}
 	// flush pending output so it is not interleaved with the output of the command
-	fflush(out);
-	fflush(stdout);
+	FlushOutput(out);
+	FlushOutput(stdout);
 	int status = system(cmd.c_str());
 #if !defined(_WIN32) && !defined(WIN32)
 	if (WIFEXITED(status)) {
@@ -1166,7 +1195,7 @@ SuccessState ShellState::ExecuteSQL(const string &zSql) {
 			auto rc = ExecuteStatement(std::move(statement));
 			if (agent_mode_active) {
 				// keep stdout in step with the stderr progress/estimate lines when both go to the same pipe
-				fflush(out);
+				FlushOutput(out);
 			}
 			if (rc != SuccessState::SUCCESS) {
 				return rc;
@@ -1640,6 +1669,10 @@ unique_ptr<PagerState> ShellState::SetupPager() {
 ** launch start/open/xdg-open on that temporary file.
 */
 void ShellState::ResetOutput() {
+	// stdout is flushed later, a reader that has closed it would end the shell here
+	if (out != stdout) {
+		FlushOutput(out);
+	}
 	if (outfile.size() > 1 && outfile[0] == '|') {
 #ifndef SQLITE_OMIT_POPEN
 		pclose(out);
@@ -3080,9 +3113,19 @@ int ShellState::ProcessInput(InputMode mode) {
 	int rc;              /* Error code */
 	idx_t errCnt = 0;    /* Number of errors seen */
 	idx_t numCtrlC = 0;
+	const auto initial_output_error_count = output_error_count;
+	auto has_error = [&]() {
+		return errCnt > 0 || output_error_count > initial_output_error_count;
+	};
+	auto stop_on_error = [&]() {
+		return has_error() && GetBailOnError(mode) && (in || !stdin_is_interactive);
+	};
 	lineno = 0;
-	while (errCnt == 0 || !GetBailOnError(mode) || (!in && stdin_is_interactive)) {
-		fflush(out);
+	while (!stop_on_error()) {
+		FlushOutput(out);
+		if (stop_on_error()) {
+			break;
+		}
 		zLine = OneInputLine(in, zLine, nSql > 0);
 		if (!zLine) {
 			/* End of input */
@@ -3212,7 +3255,7 @@ int ShellState::ProcessInput(InputMode mode) {
 	if (nSql && !_all_whitespace(zSql)) {
 		errCnt += RunOneSqlLine(mode, zSql);
 	}
-	return errCnt > 0;
+	return has_error();
 }
 
 string ShellState::GetDefaultDuckDBRC() {

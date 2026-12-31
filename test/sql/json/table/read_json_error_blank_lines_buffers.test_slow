@@ -1,0 +1,50 @@
+# name: test/sql/json/table/read_json_error_blank_lines_buffers.test_slow
+# description: Errors of newline-delimited JSON count blank lines and leading whitespace of earlier read buffers
+# group: [table]
+
+require json
+
+# a part of a file that is read in parallel has 16 MiB minus parser padding
+# the first part ends between the leading spaces and the document
+statement ok
+COPY (SELECT (repeat(chr(10), 16777208) || '    {"a":x}')::BLOB) TO '{TEST_DIR}/indentation.jsonl' (FORMAT BLOB);
+
+# the first part ends within the document
+statement ok
+COPY (SELECT ('{"a":1}' || repeat(chr(10), 16777200) || '  {"a":x}')::BLOB) TO '{TEST_DIR}/document.jsonl' (FORMAT BLOB);
+
+# the document is in the third part and its line starts in the first one
+statement ok
+COPY (SELECT ('{"a":1}' || chr(10) || repeat(' ', 33554432) || '{"a":x}')::BLOB) TO '{TEST_DIR}/spaces.jsonl' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT (repeat('{"a":1}' || repeat(chr(10), 9), 1048576) || repeat(chr(10), 3) || '{"a":"text"}')::BLOB)
+TO '{TEST_DIR}/cast_error.jsonl' (FORMAT BLOB);
+
+# one thread reads each file as a whole, more threads read parts of it
+foreach threads 1 4
+
+statement ok
+SET threads = {threads};
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/indentation.jsonl', format = 'newline_delimited', columns = {a: 'INTEGER'});
+----
+at byte 10 in line 16777209: unexpected character
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/document.jsonl', format = 'newline_delimited', columns = {a: 'INTEGER'});
+----
+at byte 8 in line 16777201: unexpected character
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/spaces.jsonl', format = 'newline_delimited', columns = {a: 'INTEGER'});
+----
+at byte 33554438 in line 2: unexpected character
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/cast_error.jsonl', format = 'newline_delimited', columns = {a: 'INTEGER'});
+----
+in line 9437188: Failed to cast value to numerical
+
+endloop

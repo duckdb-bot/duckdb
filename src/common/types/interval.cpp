@@ -659,7 +659,8 @@ bool Interval::TryAdd(timestamp_ns_t ns, interval_t interval, timestamp_ns_t &re
 	if (!Interval::TryAdd(us, interval, us)) {
 		return false;
 	}
-	return Timestamp::TryCombineUnits(us.value, nanos, precision, result.value);
+	// a sum of finite values that lands on a value kept for the infinities is out of range as well
+	return Timestamp::TryCombineUnits(us.value, nanos, precision, result.value) && result.IsFinite();
 }
 
 dtime_t Interval::Add(dtime_t left, interval_t right, date_t &date) {

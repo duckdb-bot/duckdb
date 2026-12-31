@@ -106,7 +106,8 @@ timestamp_tz_ns_t ICUCalendarAdd::Operation(timestamp_tz_ns_t ns, interval_t int
 	const auto precision = Interval::NANOS_PER_MICRO;
 	Timestamp::SplitTime(ns.nanos, precision, us.micros, nanos);
 	us = Operation<timestamp_tz_t, interval_t, timestamp_tz_t>(us, interval, calendar);
-	if (!Timestamp::TryCombineUnits(us.micros, nanos, precision, ns.nanos)) {
+	// a sum of finite values that lands on a value kept for the infinities is out of range as well
+	if (!Timestamp::TryCombineUnits(us.micros, nanos, precision, ns.nanos) || !IsFinite(ns)) {
 		throw OutOfRangeException("Cannot add interval to timestamp_tz_ns");
 	}
 	return ns;

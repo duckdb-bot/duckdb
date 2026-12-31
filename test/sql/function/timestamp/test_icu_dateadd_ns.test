@@ -312,6 +312,50 @@ SELECT '1677-09-21 00:12:43.145224192+00'::TIMESTAMPTZ_NS - INTERVAL 1 month;
 ----
 Out of Range Error: Cannot add interval to timestamp_tz_ns
 
+# A sum that would be INT64_MAX or INT64_MIN + 1 stands for an infinity, so it is out of range as well
+statement error
+SELECT '2262-04-11 23:47:16.854774807+00'::TIMESTAMPTZ_NS + INTERVAL 1 microsecond;
+----
+Out of Range Error: Cannot add interval to timestamp_tz_ns
+
+statement error
+SELECT INTERVAL 1 microsecond + '2262-04-11 23:47:16.854774807+00'::TIMESTAMPTZ_NS;
+----
+Out of Range Error: Cannot add interval to timestamp_tz_ns
+
+statement error
+SELECT '2262-04-11 23:47:16.854774807+00'::TIMESTAMPTZ_NS - INTERVAL (-1) microsecond;
+----
+Out of Range Error: Cannot add interval to timestamp_tz_ns
+
+statement error
+SELECT '2262-04-10 23:47:16.854775807+00'::TIMESTAMPTZ_NS + INTERVAL 1 day;
+----
+Out of Range Error: Cannot add interval to timestamp_tz_ns
+
+statement error
+SELECT '2262-03-11 23:47:16.854775807+00'::TIMESTAMPTZ_NS + INTERVAL 1 month;
+----
+Out of Range Error: Cannot add interval to timestamp_tz_ns
+
+statement error
+SELECT '1677-09-21 00:12:43.145225193+00'::TIMESTAMPTZ_NS - INTERVAL 1 microsecond;
+----
+Out of Range Error: Cannot add interval to timestamp_tz_ns
+
+statement error
+SELECT '1677-09-21 00:12:43.145225193+00'::TIMESTAMPTZ_NS + INTERVAL (-1) microsecond;
+----
+Out of Range Error: Cannot add interval to timestamp_tz_ns
+
+# The sums next to those two values are finite, the largest value and the two smallest ones
+query III
+SELECT '2262-04-11 23:47:16.854774806+00'::TIMESTAMPTZ_NS + INTERVAL 1 microsecond,
+	'1677-09-21 00:12:43.145225192+00'::TIMESTAMPTZ_NS - INTERVAL 1 microsecond,
+	'1677-09-21 00:12:43.145225194+00'::TIMESTAMPTZ_NS - INTERVAL 1 microsecond;
+----
+2262-04-11 16:47:16.854775806-07	1677-09-20 16:19:45.145224192-07:52:58	1677-09-20 16:19:45.145224194-07:52:58
+
 # Intervals that overflow the microsecond timestamp range
 statement error
 SELECT '2000-01-01'::TIMESTAMPTZ_NS + INTERVAL '9223372036854775807 microseconds';

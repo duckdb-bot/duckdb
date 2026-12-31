@@ -320,7 +320,7 @@ CastOperator <- '::' Type
 DotOperator <- DotMethodOperator / DotColumnOperator
 DotMethodOperator <- '.' MethodExpression
 DotColumnOperator <- '.' ColLabel
-MethodExpression <- ColLabel MethodExpressionArguments
+MethodExpression <- ColLabel MethodExpressionArguments FilterClause? OverClause?
 MethodExpressionArguments <- Parens(MethodExpressionArgumentList)
 MethodExpressionArgumentList <- DistinctOrAll? MethodFunctionArguments? OrderByClause? IgnoreOrRespectNulls?
 MethodFunctionArguments <- List(FunctionArgument)

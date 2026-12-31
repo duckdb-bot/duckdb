@@ -8,6 +8,7 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/unordered_set.hpp"
@@ -87,6 +88,35 @@ static void PushChild(vector<StackItem> &stack, const ParsedExpression &child) {
 	}
 }
 
+//! Whether the grammar reads these parameters only after the quoted name of the built-in type
+static bool TypeNameRequiresQuotes(const Identifier &type_name, bool is_qualified,
+                                   const vector<unique_ptr<ParsedExpression>> &params) {
+	auto &name = type_name.GetIdentifierName();
+	if (params.empty()) {
+		// only a name without qualification can have several words
+		return type_name == "ARRAY" || type_name == "TUPLE" || type_name == "UNION" ||
+		       (is_qualified && StringUtil::Contains(name, " "));
+	}
+	if (params[0]->GetExpressionClass() != ExpressionClass::CONSTANT) {
+		// types are only read as parameters of a name without quotes
+		return false;
+	}
+	// the names that read constants without quotes
+	if (type_name == "DECIMAL" || type_name == "VARCHAR") {
+		return false;
+	}
+	if (type_name == "FLOAT") {
+		// it reads one number without a sign
+		return params.size() > 1 || !params[0]->Cast<ConstantExpression>().GetLiteral().IsNumeric() ||
+		       StringUtil::StartsWith(params[0]->ToString(), "-");
+	}
+	if (type_name == "GEOMETRY") {
+		return params.size() > 1;
+	}
+	return type_name == "VARIANT" || (KeywordHelper::RequiresQuotes(name) &&
+	                                  KeywordHelper::KeywordCategoryType(name) != KeywordCategory::KEYWORD_UNRESERVED);
+}
+
 string TypeExpression::ToString() const {
 	string output;
 	vector<StackItem> stack;
@@ -103,23 +133,22 @@ string TypeExpression::ToString() const {
 			auto &type_name = node.qualified_name.Name();
 			auto qual = node.qualified_name.QualificationToString();
 			auto &params = node.children;
+			// the special syntax of nested types reads types, a quoted name can also have constants
+			const bool special_syntax =
+			    qual.empty() && !params.empty() && params[0]->GetExpressionClass() == ExpressionClass::TYPE;
 
 			// LIST and ARRAY have special syntax
-			if (qual.empty() && type_name == "LIST" && params.size() == 1) {
+			if (special_syntax && type_name == "LIST" && params.size() == 1) {
 				stack.push_back(StackItem {nullptr, "[]"});
 				PushChild(stack, *params[0]);
-			} else if (qual.empty() && type_name == "ARRAY" && params.size() == 2) {
+			} else if (special_syntax && type_name == "ARRAY" && params.size() == 2) {
 				stack.push_back(StackItem {nullptr, "]"});
 				PushChild(stack, *params[1]);
 				stack.push_back(StackItem {nullptr, "["});
 				PushChild(stack, *params[0]);
-			} else if (qual.empty() && (type_name == "STRUCT" || type_name == "UNION")) {
+			} else if (special_syntax && (type_name == "STRUCT" || type_name == "UNION")) {
 				// STRUCT and UNION share the NAME(alias type, ...) syntax
 				string head = type_name == "STRUCT" ? "STRUCT" : "UNION";
-				if (params.empty()) {
-					stack.push_back(StackItem {nullptr, head});
-					continue;
-				}
 				stack.push_back(StackItem {nullptr, ")"});
 				for (idx_t i = params.size(); i > 0; i--) {
 					auto &curr_param = *params[i - 1];
@@ -130,7 +159,7 @@ string TypeExpression::ToString() const {
 					}
 				}
 				stack.push_back(StackItem {nullptr, head + "("});
-			} else if (qual.empty() && type_name == "MAP" && params.size() == 2) {
+			} else if (special_syntax && type_name == "MAP" && params.size() == 2) {
 				stack.push_back(StackItem {nullptr, ")"});
 				PushChild(stack, *params[1]);
 				stack.push_back(StackItem {nullptr, ", "});
@@ -151,7 +180,9 @@ string TypeExpression::ToString() const {
 				auto type_id = TransformStringToLogicalTypeId(type_name.GetIdentifierName());
 				if (type_id != LogicalTypeId::UNBOUND && type_id != LogicalTypeId::SQLNULL) {
 					// Built-in type name
-					result += type_name.GetIdentifierName();
+					result += TypeNameRequiresQuotes(type_name, !qual.empty(), params)
+					              ? SQLQuotedIdentifier::ToString(type_name)
+					              : type_name.GetIdentifierName();
 				} else {
 					result += SQLIdentifier(type_name);
 				}

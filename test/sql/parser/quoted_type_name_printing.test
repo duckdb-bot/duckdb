@@ -1,0 +1,99 @@
+# name: test/sql/parser/quoted_type_name_printing.test
+# description: A quoted name of a built-in type keeps its quotes in front of constants that its own syntax does not read
+# group: [parser]
+
+# an in-memory database stores these casts whatever the storage version of the default database is
+statement ok
+ATTACH ':memory:' AS quoted_types;
+
+statement ok
+USE quoted_types;
+
+statement ok
+CREATE MACRO keep_one(x) AS 1;
+
+# the casts are never bound, so only their text matters
+foreach type "ARRAY"(1,2) "ARRAY"(1) "ARRAY" "MAP"(1,2) "MAP"(1) "STRUCT"(1) "UNION"(1) "UNION"('a') "UNION" "ROW"(1) "TUPLE"(1) "TUPLE" "VARIANT"(1) "INTEGER"(1) "int"(1) "BOOLEAN"('a') "TIME"(3) "TIMESTAMP"(1,2) "BIT"(3) "FLOAT"('a') "FLOAT"(1,2) "FLOAT"(-1) "FLOAT"(-1.25) "GEOMETRY"(1,2) main."ARRAY"(1)
+
+statement ok
+PREPARE p AS SELECT keep_one(NULL::{type});
+
+query I
+SELECT replace(statement, ', ', ',') = $$SELECT keep_one(CAST(NULL AS {type}))$$ FROM duckdb_prepared_statements() WHERE name = 'p';
+----
+true
+
+endloop
+
+# a name keeps its text without quotes where that reads the constants
+foreach type LIST(1) DECIMAL(10,2) VARCHAR(5) FLOAT(24) GEOMETRY('OGC:CRS84') ENUM('a','b') DATE(1) DOUBLE(1)
+
+statement ok
+PREPARE p AS SELECT keep_one(NULL::{type});
+
+query I
+SELECT replace(statement, ', ', ',') = $$SELECT keep_one(CAST(NULL AS {type}))$$ FROM duckdb_prepared_statements() WHERE name = 'p';
+----
+true
+
+endloop
+
+# and in front of types
+foreach type INTEGER[] INTEGER[3] MAP(INTEGER,VARCHAR) TUPLE(INTEGER,VARCHAR) INTEGER[][3]
+
+statement ok
+PREPARE p AS SELECT keep_one(NULL::{type});
+
+query I
+SELECT replace(statement, ', ', ',') = $$SELECT keep_one(CAST(NULL AS {type}))$$ FROM duckdb_prepared_statements() WHERE name = 'p';
+----
+true
+
+endloop
+
+# a qualified name of several words
+statement ok
+PREPARE p AS SELECT keep_one(NULL::main."TIME WITH TIME ZONE");
+
+query I
+SELECT statement FROM duckdb_prepared_statements() WHERE name = 'p';
+----
+SELECT keep_one(CAST(NULL AS main."TIME WITH TIME ZONE"))
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+CREATE VIEW constants AS SELECT keep_one(NULL::"ARRAY"(1, 2)) AS a, keep_one(NULL::"STRUCT"(1)[]) AS b, keep_one(NULL::STRUCT(f "TIME"(3), g "UNION")) AS c;
+
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'constants';
+----
+CREATE VIEW constants AS SELECT keep_one(CAST(NULL AS "ARRAY"(1, 2))) AS a, keep_one(CAST(NULL AS "STRUCT"(1)[])) AS b, keep_one(CAST(NULL AS STRUCT(f "TIME"(3), g "UNION"))) AS c;
+
+# the exported text can be imported again
+statement ok
+EXPORT DATABASE '{TEST_DIR}/quoted_type_name_printing' (FORMAT CSV);
+
+statement ok
+DROP VIEW constants;
+
+statement ok
+DROP MACRO keep_one;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/quoted_type_name_printing'
+
+query III
+SELECT * FROM constants;
+----
+1	1	1
+
+statement ok
+ROLLBACK
+
+# the casts are still refused where they are bound
+statement error
+SELECT NULL::"ARRAY"(1, 2);
+----
+does not accept type parameters

@@ -96,7 +96,8 @@ public:
 	//! Function that sniffs up to STANDARD_VECTOR_SIZE rows to detect a header and data types
 	AdaptiveSnifferResult MinimalSniff();
 
-	static NewLineIdentifier DetectNewLineDelimiter(CSVBufferManager &buffer_manager);
+	//! Detects the line break that ends the first line, which any_line_size also looks for behind the first buffer
+	static NewLineIdentifier DetectNewLineDelimiter(CSVBufferManager &buffer_manager, bool any_line_size = true);
 
 	//! If a string_t value can be cast to a type. Type sniffing keeps strict_boolean on so that values like `y` or
 	//! `on` don't make a column BOOLEAN, but user-provided BOOLEAN columns accept all values the non-strict cast does.

@@ -620,3 +620,87 @@ query I
 SELECT lambda_db.main.lambda_window([1, 2], 100) OVER ()
 ----
 102
+
+# a macro that a WITH clause of the body defines hides the one of the macro's schema, in the scope of the clause only
+# these macros are in an in-memory database, since a database file below storage version v2.1.0 cannot hold them
+statement ok
+ATTACH ':memory:' AS local_db;
+
+statement ok
+CREATE MACRO local_db.tag(x) AS 'local_db.tag';
+
+statement ok
+CREATE MACRO local_db.total(x) AS min(x);
+
+statement ok
+CREATE MACRO local_db.src() AS TABLE SELECT 'local_db.src' AS v;
+
+statement ok
+CREATE MACRO tag(x) AS 'mem.tag';
+
+statement ok
+CREATE MACRO total(x) AS max(x);
+
+statement ok
+CREATE MACRO src() AS TABLE SELECT 'mem.src' AS v;
+
+statement ok
+CREATE MACRO local_db.local_scalar(x) AS (WITH MACRO tag(a) AS 'local' SELECT tag(x));
+
+statement ok
+CREATE MACRO local_db.local_and_own(x) AS (SELECT tag(x) || ', ' || (WITH MACRO tag(a) AS 'local' SELECT tag(x)) || ', ' || tag(x));
+
+statement ok
+CREATE MACRO local_db.local_window() AS TABLE
+WITH MACRO total(a) AS sum(a) SELECT total(i) OVER () AS s, total(i) OVER (ORDER BY i) AS r FROM range(1, 4) t(i);
+
+statement ok
+CREATE MACRO local_db.local_table() AS TABLE
+WITH MACRO src() AS TABLE (SELECT 'local' AS v), c AS (SELECT v FROM src()) SELECT c.v AS a, s.v AS b FROM c, src() s;
+
+query I
+SELECT local_db.local_scalar(1)
+----
+local
+
+query I
+SELECT local_db.local_and_own(1)
+----
+local_db.tag, local, local_db.tag
+
+query II
+SELECT * FROM local_db.local_window()
+----
+6	1
+6	3
+6	6
+
+query II
+SELECT * FROM local_db.local_table()
+----
+local	local
+
+# a scalar macro does not hide a table macro and the other way round
+statement ok
+CREATE MACRO local_db.other_kind(x) AS TABLE
+WITH MACRO src() AS 'local', MACRO tag(a) AS TABLE (SELECT 'local' AS v)
+SELECT tag(x) AS a, src() AS b, s.v AS c, t.v AS d FROM src() s, tag(x) t;
+
+query IIII
+SELECT * FROM local_db.other_kind(1)
+----
+local_db.tag	local	local_db.src	local
+
+# a macro of the calling query is visible in the body as before
+statement ok
+CREATE MACRO local_db.own(x) AS TABLE SELECT tag(x) AS a, v AS b FROM src();
+
+query II
+SELECT * FROM local_db.own(1)
+----
+local_db.tag	local_db.src
+
+query II
+WITH MACRO tag(a) AS 'query', MACRO src() AS TABLE (SELECT 'query' AS v) SELECT * FROM local_db.own(1)
+----
+query	query

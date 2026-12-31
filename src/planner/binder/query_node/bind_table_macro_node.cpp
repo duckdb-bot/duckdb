@@ -73,6 +73,8 @@ public:
 	}
 
 	void QualifyNode(QueryNode &node) {
+		// the macros of a WITH clause are visible in its CTEs and in the node, their own bodies are bound at each call
+		local_macros.push_back(node.cte_map.macros);
 		// a CTE sees the CTEs before it
 		cte_names.emplace_back();
 		for (auto &entry : node.cte_map.map) {
@@ -127,6 +129,7 @@ public:
 		ParsedExpressionIterator::EnumerateQueryNodeModifiers(
 		    node, [&](unique_ptr<ParsedExpression> &child) { QualifyExpression(*child); });
 		cte_names.pop_back();
+		local_macros.pop_back();
 	}
 
 	//! Replace the parameters, name the columns and set the qualified names
@@ -310,9 +313,27 @@ private:
 		return cte && cte->CanBeReferenced();
 	}
 
+	//! Whether the name is one of a macro that a WITH clause defines, which hides the entries of the catalog
+	bool IsVisibleLocalMacro(CatalogType type, const QualifiedName &name) {
+		const bool is_table_macro = type == CatalogType::TABLE_FUNCTION_ENTRY;
+		if (!is_table_macro && type != CatalogType::SCALAR_FUNCTION_ENTRY &&
+		    type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
+			return false;
+		}
+		for (auto &macros : local_macros) {
+			for (auto &macro : macros.get()) {
+				if (macro.IsTableMacro() == is_table_macro && macro.name == name.Name()) {
+					return true;
+				}
+			}
+		}
+		// the query that calls the macro can have a macro of that name
+		return binder.FindScopedMacro(EntryLookupInfo(type, name)) != nullptr;
+	}
+
 	//! Qualify the name with the schema of the entry the macro's search path finds, if the caller's finds another one
 	void Qualify(CatalogType type, QualifiedName &name) {
-		if (name.Path().size() != 1) {
+		if (name.Path().size() != 1 || IsVisibleLocalMacro(type, name)) {
 			return;
 		}
 		auto macro_entry = LookUp(macro_retriever, type, name);
@@ -354,6 +375,8 @@ private:
 	vector<UnnamedExpression> unnamed_expressions;
 	//! The CTEs of the body that are visible where the walk is, innermost last
 	vector<identifier_set_t> cte_names;
+	//! The macros of the WITH clauses of the body that are visible where the walk is
+	vector<reference<const vector<CommonTableExpressionMacro>>> local_macros;
 };
 
 } // namespace

@@ -54,9 +54,8 @@ void ICUCasts::Register(const ICURegistration &reg, const string &source, const 
 
 //! The message of a failed conversion between two timestamp precisions, as the engine's casts write it
 template <class SRC>
-static string CastExceptionText(const SRC &input) {
-	return "Type INT64 with value " + Timestamp::ToString(timestamp_t {Raw(input)}) +
-	       " can't be cast to the destination type INT64";
+static string CastExceptionText(const SRC &) {
+	return "Could not convert Timestamp to higher precision.";
 }
 
 static string CastExceptionText(const date_t &input) {
@@ -253,14 +252,26 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 		CalendarPtr calendar(info.calendar->Copy());
 
 		ExecuteCast<SRC, DST>(input, [&](SRC value, DST &result, string &error) {
-			using NAIVE = NaiveOf<DST>;
-			NAIVE naive;
-			if (!TryCastToNaive(value, naive)) {
-				error = CastExceptionText(value);
-				return false;
-			}
 			// the zone shift can overflow, and a TRY_CAST must see that as NULL rather than an exception
-			return TryOperation(calendar.get(), naive, result, error);
+			if constexpr (std::is_same<NaiveOf<DST>, SRC>::value) {
+				return TryOperation(calendar.get(), value, result, error);
+			} else {
+				// the local time can lie outside the timestamp_ns range, so shift in microseconds
+				timestamp_t naive;
+				if (!TryCastToNaive(value, naive)) {
+					error = CastExceptionText(value);
+					return false;
+				}
+				timestamp_tz_t instant;
+				if (!TryOperation(calendar.get(), naive, instant, error)) {
+					return false;
+				}
+				if (!TryCastTimestamp(instant, result)) {
+					error = CastExceptionText(value);
+					return false;
+				}
+				return true;
+			}
 		});
 	}
 
@@ -277,9 +288,14 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 		add("TIMESTAMP", "TIMESTAMPTZ", CastFromNaive<timestamp_t, timestamp_tz_t>);
 		add("TIMESTAMP_MS", "TIMESTAMPTZ", CastFromNaive<timestamp_ms_t, timestamp_tz_t>);
 		add("TIMESTAMP_NS", "TIMESTAMPTZ", CastFromNaive<timestamp_ns_t, timestamp_tz_t>);
-		add("TIMESTAMP_NS", "TIMESTAMPTZ_NS", CastFromNaive<timestamp_ns_t, timestamp_tz_ns_t>);
 		add("TIMESTAMP_S", "TIMESTAMPTZ", CastFromNaive<timestamp_s_t, timestamp_tz_t>);
 		add("DATE", "TIMESTAMPTZ", CastFromNaive<date_t, timestamp_tz_t>);
+
+		add("TIMESTAMP", "TIMESTAMPTZ_NS", CastFromNaive<timestamp_t, timestamp_tz_ns_t>);
+		add("TIMESTAMP_MS", "TIMESTAMPTZ_NS", CastFromNaive<timestamp_ms_t, timestamp_tz_ns_t>);
+		add("TIMESTAMP_NS", "TIMESTAMPTZ_NS", CastFromNaive<timestamp_ns_t, timestamp_tz_ns_t>);
+		add("TIMESTAMP_S", "TIMESTAMPTZ_NS", CastFromNaive<timestamp_s_t, timestamp_tz_ns_t>);
+		add("DATE", "TIMESTAMPTZ_NS", CastFromNaive<date_t, timestamp_tz_ns_t>);
 	}
 };
 
@@ -363,18 +379,20 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 		return result;
 	}
 
-	//! Rounds the local time micros * 1000 + nanos to microseconds, away from zero on ties like the other casts.
-	//! The nanosecond value is not formed, as it can overflow int64 where the microsecond value does not.
-	static timestamp_t RoundToMicros(timestamp_t micros, int32_t nanos) {
-		auto value = micros.micros;
-		if (value == 0) {
-			value = nanos >= 500 ? 1 : (nanos <= -500 ? -1 : 0);
-		} else if (value > 0) {
-			value += nanos >= 0 ? (nanos >= 500 ? 1 : 0) : (nanos < -500 ? -1 : 0);
+	//! Rounds the local time micros * 1000 + nanos, away from zero on ties like the other casts.
+	//! The nanosecond value is not formed, as it can overflow int64 where the result does not.
+	template <class DST>
+	static DST RoundNanos(timestamp_t micros, int64_t nanos) {
+		const bool negative = micros.micros < 0;
+		if constexpr (std::is_same<DST, timestamp_t>::value) {
+			micros.micros += negative ? nanos > 500 : nanos >= 500;
 		} else {
-			value += nanos <= 0 ? (nanos <= -500 ? -1 : 0) : (nanos > 500 ? 1 : 0);
+			// the ties of a lower precision are whole microseconds, so the rest is cut towards zero
+			micros.micros += negative && nanos > 0;
 		}
-		return timestamp_t {value};
+		DST result;
+		TryCastTimestamp(micros, result);
+		return result;
 	}
 
 	template <class SRC, class DST>
@@ -383,19 +401,6 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 		CalendarPtr calendar(info.calendar->Copy());
 
 		ExecuteCast<SRC, DST>(input, [&](SRC value, DST &result, string &error) {
-			if constexpr (std::is_same<SRC, timestamp_tz_ns_t>::value && std::is_same<DST, timestamp_t>::value) {
-				if (IsFinite(value)) {
-					// shift in microseconds: the local time can lie outside the timestamp_ns range
-					timestamp_t micros_naive;
-					const auto nanos = int32_t(value.nanos % Interval::NANOS_PER_MICRO);
-					const timestamp_tz_t micros {value.nanos / Interval::NANOS_PER_MICRO};
-					if (!TryOperation(calendar.get(), micros, micros_naive, error)) {
-						return false;
-					}
-					result = RoundToMicros(micros_naive, nanos);
-					return true;
-				}
-			}
 			// the zone shift itself can fail, and a TRY_CAST must see that as NULL rather than an exception
 			NaiveOf<typename std::conditional<std::is_same<SRC, timestamp_tz_ns_t>::value, timestamp_tz_ns_t,
 			                                  timestamp_tz_t>::type>
@@ -407,6 +412,29 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 				error = "Could not convert Timestamp to higher precision.";
 				return false;
 			}
+			return true;
+		});
+	}
+
+	//! Casts nanoseconds to a lower precision. The local time can lie outside the timestamp_ns range, so the shift is
+	//! in microseconds.
+	template <class DST>
+	static void CastNanosToNaive(cxx::ScalarFunction::ExecInput &input) {
+		auto &info = input.GetBindData<BindData>();
+		CalendarPtr calendar(info.calendar->Copy());
+
+		ExecuteCast<timestamp_tz_ns_t, DST>(input, [&](timestamp_tz_ns_t value, DST &result, string &error) {
+			if (!IsFinite(value)) {
+				return TryCastTimestamp(value, result);
+			}
+			timestamp_tz_t instant;
+			int64_t nanos;
+			Timestamp::SplitTime(value.nanos, Interval::NANOS_PER_MICRO, instant.micros, nanos);
+			timestamp_t naive;
+			if (!TryOperation(calendar.get(), instant, naive, error)) {
+				return false;
+			}
+			result = RoundNanos<DST>(naive, nanos);
 			return true;
 		});
 	}
@@ -427,8 +455,10 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 		add("TIMESTAMPTZ", "TIMESTAMP_NS", CastToNaive<timestamp_tz_t, timestamp_ns_t>);
 		add("TIMESTAMPTZ", "TIMESTAMP_S", CastToNaive<timestamp_tz_t, timestamp_s_t>);
 
-		add("TIMESTAMPTZ_NS", "TIMESTAMP", CastToNaive<timestamp_tz_ns_t, timestamp_t>);
+		add("TIMESTAMPTZ_NS", "TIMESTAMP", CastNanosToNaive<timestamp_t>);
+		add("TIMESTAMPTZ_NS", "TIMESTAMP_MS", CastNanosToNaive<timestamp_ms_t>);
 		add("TIMESTAMPTZ_NS", "TIMESTAMP_NS", CastToNaive<timestamp_tz_ns_t, timestamp_ns_t>);
+		add("TIMESTAMPTZ_NS", "TIMESTAMP_S", CastNanosToNaive<timestamp_s_t>);
 	}
 };
 
@@ -524,11 +554,14 @@ bool ICUToTimeTZ::ToTimeTZ(Calendar *calendar, timestamp_tz_t instant, dtime_tz_
 	return true;
 }
 
+template <class SRC>
 static void CastToTimeTZ(cxx::ScalarFunction::ExecInput &input) {
 	auto &info = input.GetBindData<ICUDateFunc::BindData>();
 	CalendarPtr calendar(info.calendar->Copy());
-	ExecuteCast<timestamp_tz_t, dtime_tz_t>(input, [&](timestamp_tz_t value, dtime_tz_t &result, string &error) {
-		return ICUToTimeTZ::ToTimeTZ(calendar.get(), value, result, &error);
+	ExecuteCast<SRC, dtime_tz_t>(input, [&](SRC value, dtime_tz_t &result, string &error) {
+		// round nanoseconds before the shift, as the cast to TIMESTAMPTZ does
+		timestamp_tz_t instant;
+		return TryCastTimestamp(value, instant) && ICUToTimeTZ::ToTimeTZ(calendar.get(), instant, result, &error);
 	});
 }
 
@@ -563,7 +596,8 @@ static void BindCastFromTime(cxx::ScalarFunction::BindInput &input) {
 }
 
 void ICUToTimeTZ::AddCasts(const ICURegistration &reg) {
-	ICUCasts::Register(reg, "TIMESTAMPTZ", "TIMETZ", true, BindCastToTimeTZ, CastToTimeTZ);
+	ICUCasts::Register(reg, "TIMESTAMPTZ", "TIMETZ", true, BindCastToTimeTZ, CastToTimeTZ<timestamp_tz_t>);
+	ICUCasts::Register(reg, "TIMESTAMPTZ_NS", "TIMETZ", true, BindCastToTimeTZ, CastToTimeTZ<timestamp_tz_ns_t>);
 	ICUCasts::Register(reg, "TIME", "TIMETZ", true, BindCastFromTime, CastFromTime);
 }
 

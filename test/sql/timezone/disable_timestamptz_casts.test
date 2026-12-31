@@ -64,3 +64,26 @@ select cast('2020-01-01T13:00:00+00'::timestamptz as date)
 ----
 Casting from TIMESTAMP WITH TIME ZONE to DATE without an explicit time zone has been disabled
 
+foreach source TIMESTAMP TIMESTAMP_S TIMESTAMP_MS TIMESTAMP_NS DATE
+
+statement error
+select '2020-01-01'::{source}::timestamptz_ns
+----
+Casting from TIMESTAMP to TIMESTAMP WITH TIME ZONE without an explicit time zone has been disabled
+
+endloop
+
+foreach target TIMESTAMP TIMESTAMP_S TIMESTAMP_MS TIMESTAMP_NS DATE
+
+statement error
+select '2020-01-01T13:00:00+00'::timestamptz_ns::{target}
+----
+without an explicit time zone has been disabled
+
+endloop
+
+# a TIMETZ keeps the time zone
+query II
+select '2020-01-01T13:00:00+00'::timestamptz::timetz, '2020-01-01T13:00:00+00'::timestamptz_ns::timetz
+----
+05:00:00-08	05:00:00-08

@@ -114,7 +114,8 @@ public:
 	//! Checks a file is private (checks for 600 on linux/macos, TODO: currently always returns true on windows)
 	static bool IsPrivateFile(const string &path_p);
 
-	vector<OpenFileInfo> FetchFileWithoutGlob(const string &path, Context &context, bool absolute_path);
+	vector<OpenFileInfo> FetchFileWithoutGlob(const string &path, Context &context, bool absolute_path,
+	                                          const std::function<bool(const string &)> &can_access_location = nullptr);
 
 	string CanonicalizePath(Context &context, const string &path_p) override;
 	//! Canonicalizes a path, expanding "~" with the given home directory

@@ -6,6 +6,7 @@
 #include "duckdb/common/memory_mapped_file.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 
 namespace duckdb {
@@ -192,14 +193,70 @@ bool FileSystem::ListFiles(const string &directory, const std::function<void(Ope
 	return FindFileSystem(directory).ListFiles(GetContext(), directory, callback);
 }
 
+static PermissionException CannotAccessError(const string &path, FileType type) {
+	return PermissionException("Cannot access %s \"%s\" - file system operations are disabled by configuration",
+	                           type == FileType::FILE_TYPE_DIR ? "directory" : "file", path);
+}
+
 vector<OpenFileInfo> FileSystem::Glob(const string &path) {
-	VerifyCanAccessFile(path);
-	return FindFileSystem(path).Glob(GetContext(), path);
+	return Glob(path, FileGlobOptions::ALLOW_EMPTY)->GetAllFiles();
 }
 
 unique_ptr<MultiFileList> FileSystem::Glob(const string &path, const FileGlobInput &input) {
-	VerifyCanAccessFile(path);
-	return FindFileSystem(path).Glob(GetContext(), path, input);
+	string expanded_path;
+	vector<string> search_paths;
+	if (!GetRestrictedSearchPaths(path, expanded_path, search_paths)) {
+		VerifyCanAccessFile(path);
+		return FindFileSystem(path).Glob(GetContext(), path, input);
+	}
+	// the path is checked where file_search_path resolves it, and only the allowed locations are looked at
+	// (a glob only in the search paths, a name without glob also in the working directory)
+	// a remote location is never searched, so it is refused without looking up its file system
+	auto &context = GetContext();
+	auto can_access_location = [&context](const string &location) {
+		auto &config = context.GetDatabase().config;
+		return !IsRemoteFile(location) && config.CanAccessFile(context, location, FileType::FILE_TYPE_REGULAR);
+	};
+	// the working directory is not globbed, but it can hold a file or a pipe with the glob characters in its name
+	bool any_allowed = can_access_location(expanded_path) &&
+	                   (!HasGlob(expanded_path) || FileExists(expanded_path) || IsPipe(expanded_path));
+	for (idx_t i = 0; i < search_paths.size() && !any_allowed; i++) {
+		auto location = JoinPath(ExpandPath(search_paths[i]), expanded_path);
+		any_allowed = can_access_location(location);
+	}
+	if (!any_allowed) {
+		throw CannotAccessError(path, FileType::FILE_TYPE_REGULAR);
+	}
+	FileGlobInput restricted_input = input;
+	restricted_input.can_access_location = can_access_location;
+	return FindFileSystem(path).Glob(context, path, restricted_input);
+}
+
+bool FileSystem::GetRestrictedSearchPaths(const string &path, string &expanded_path, vector<string> &search_paths) {
+	auto &context = GetContext();
+	if (Settings::Get<EnableExternalAccessSetting>(context.GetDatabase().config)) {
+		return false;
+	}
+	expanded_path = ExpandPath(path);
+	if (IsRemoteFile(expanded_path)) {
+		return false;
+	}
+	auto parsed_path = Path::FromString(expanded_path);
+	if (parsed_path.IsAbsolute()) {
+		return false;
+	}
+	// a relative path that normalization starts with a "~" segment is refused, since the glob would expand it as the
+	// home directory where the check did not
+	auto &segments = parsed_path.GetPathSegments();
+	if (parsed_path.GetBase().empty() && !segments.empty() && segments[0] == "~") {
+		throw CannotAccessError(path, FileType::FILE_TYPE_REGULAR);
+	}
+	Value search_path_setting;
+	if (!context.TryGetCurrentSetting("file_search_path", search_path_setting)) {
+		return false;
+	}
+	search_paths = StringUtil::Split(search_path_setting.ToString(), ',');
+	return !search_paths.empty();
 }
 
 unique_ptr<MultiFileList> FileSystem::GlobFileList(const string &pattern, const FileGlobInput &input) {
@@ -268,8 +325,7 @@ void FileSystem::VerifyCanAccessFileInternal(const string &path, FileType type) 
 	auto &context = GetContext();
 	auto &config = context.GetDatabase().config;
 	if (!config.CanAccessFile(context, path, type)) {
-		throw PermissionException("Cannot access %s \"%s\" - file system operations are disabled by configuration",
-		                          type == FileType::FILE_TYPE_DIR ? "directory" : "file", path);
+		throw CannotAccessError(path, type);
 	}
 }
 

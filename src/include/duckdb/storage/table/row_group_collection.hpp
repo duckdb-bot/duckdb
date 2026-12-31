@@ -272,7 +272,10 @@ private:
 	optional_ptr<SegmentNode<RowGroup>> NextUpdateRowGroup(RowGroupSegmentTree &row_groups, row_t *ids, idx_t &pos,
 	                                                       idx_t count) const;
 
-	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups);
+	//! Returns the row groups and sets max_row to the end of their rows, as a checkpoint can replace both at any time
+	shared_ptr<RowGroupSegmentTree> GetRowGroups(idx_t &max_row) const;
+	//! Replaces the row groups and their counters in one step, so that no scan mixes old and new ones
+	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups, idx_t new_total_rows, idx_t new_next_row_id);
 
 private:
 	//! BlockManager

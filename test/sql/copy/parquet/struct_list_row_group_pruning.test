@@ -1,0 +1,423 @@
+# name: test/sql/copy/parquet/struct_list_row_group_pruning.test
+# description: A filter on a list or a map inside a struct prunes row groups
+# group: [parquet]
+
+require parquet
+
+# 10 row groups, every value is even and between 0 and 198
+statement ok
+COPY (
+    SELECT
+        {'value': v, 'items': [v, v + 2]} AS struct_with_list,
+        {'value': v, 'entries': MAP {'k': v}} AS struct_with_map,
+        {'inner': {'items': [v, v + 2], 'value': v}} AS nested_struct,
+        i::BIGINT AS payload
+    FROM (
+        SELECT i, ((i % 100) * 2)::INTEGER AS v
+        FROM range(20480) t(i)
+    ) data
+) TO '{TEST_DIR}/struct_list_pruning.parquet' (
+    FORMAT PARQUET,
+    ROW_GROUP_SIZE 2048,
+    DICTIONARY_SIZE_LIMIT 1000,
+    WRITE_BLOOM_FILTER TRUE
+);
+
+# an odd value is inside the range of every row group, so only the Bloom filter of the list elements excludes it
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_list.items[1] = 101;
+----
+0
+
+query II
+EXPLAIN ANALYZE
+SELECT struct_with_list, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_list.items[1] = 101;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
+
+query II
+EXPLAIN ANALYZE
+SELECT struct_with_list, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_list.items[1] IN (101, 103);
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
+
+# a value that is present keeps every row group
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_list.items[1] = 100;
+----
+205
+
+query II
+EXPLAIN ANALYZE
+SELECT struct_with_list, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_list.items[1] = 100;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 10 / 10.*
+
+query II
+SELECT struct_with_list, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_list.items[2] = 102 AND payload < 200
+ORDER BY payload;
+----
+{'value': 100, 'items': [100, 102]}	50
+{'value': 100, 'items': [100, 102]}	150
+
+# the values of a map inside a struct
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_map.entries['k'] = 101;
+----
+0
+
+query II
+EXPLAIN ANALYZE
+SELECT struct_with_map, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_map.entries['k'] = 101;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
+
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE struct_with_map.entries['k'] = 100;
+----
+205
+
+# a list inside a struct inside a struct
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE nested_struct.inner.items[1] = 101;
+----
+0
+
+query II
+EXPLAIN ANALYZE
+SELECT nested_struct, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE nested_struct.inner.items[1] = 101;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
+
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE nested_struct.inner.items[2] = 102;
+----
+205
+
+# only the inner struct is read
+query II
+EXPLAIN ANALYZE
+SELECT nested_struct.inner, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE nested_struct.inner.items[1] = 101;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
+
+query II
+SELECT nested_struct.inner, payload
+FROM read_parquet('{TEST_DIR}/struct_list_pruning.parquet')
+WHERE nested_struct.inner.items[2] = 102 AND payload < 200
+ORDER BY payload;
+----
+{'items': [100, 102], 'value': 100}	50
+{'items': [100, 102], 'value': 100}	150
+
+# a list of structs inside a struct, and top-level columns that hold a list, a map or a variant
+statement ok
+COPY (
+    SELECT
+        {'value': v, 'records': [{'x': v, 'y': 'a'}]} AS struct_with_records,
+        [v, v + 2] AS top_list,
+        MAP {'k': v} AS top_map,
+        v::VARIANT AS top_variant,
+        i::BIGINT AS payload
+    FROM (
+        SELECT i, ((i % 100) * 2)::INTEGER AS v
+        FROM range(20480) t(i)
+    ) data
+) TO '{TEST_DIR}/struct_list_columns.parquet' (
+    FORMAT PARQUET,
+    ROW_GROUP_SIZE 2048,
+    DICTIONARY_SIZE_LIMIT 1000,
+    WRITE_BLOOM_FILTER TRUE
+);
+
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_columns.parquet')
+WHERE struct_with_records.records[1].x = 101;
+----
+0
+
+query II
+EXPLAIN ANALYZE
+SELECT struct_with_records, payload
+FROM read_parquet('{TEST_DIR}/struct_list_columns.parquet')
+WHERE struct_with_records.records[1].x = 101;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
+
+query II
+SELECT struct_with_records, payload
+FROM read_parquet('{TEST_DIR}/struct_list_columns.parquet')
+WHERE struct_with_records.records[1].x = 100 AND payload < 200
+ORDER BY payload;
+----
+{'value': 100, 'records': [{'x': 100, 'y': a}]}	50
+{'value': 100, 'records': [{'x': 100, 'y': a}]}	150
+
+# the filters of the top-level columns keep their rows and their pruning
+query II
+EXPLAIN ANALYZE
+SELECT top_list, payload
+FROM read_parquet('{TEST_DIR}/struct_list_columns.parquet')
+WHERE top_list[1] = 101;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
+
+query II
+EXPLAIN ANALYZE
+SELECT top_map, payload
+FROM read_parquet('{TEST_DIR}/struct_list_columns.parquet')
+WHERE top_map['k'] = 101;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
+
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_columns.parquet')
+WHERE top_variant::INTEGER = 101;
+----
+0
+
+query IIII
+SELECT top_list, top_map, top_variant, payload
+FROM read_parquet('{TEST_DIR}/struct_list_columns.parquet')
+WHERE top_list[2] = 102 AND top_map['k'] = 100 AND top_variant::INTEGER = 100 AND payload < 200
+ORDER BY payload;
+----
+[100, 102]	{k=100}	100	50
+[100, 102]	{k=100}	100	150
+
+# field ids of a schema that gives the fields of the struct and leaves the element of the list out
+# the NULLs of the schema are typed, so that its value passes through a VARIANT under vector verification
+statement ok
+COPY (
+    SELECT i::INTEGER AS id, {'a': v, 'l': [v, v + 2]} AS s
+    FROM (
+        SELECT i, ((i % 100) * 2)::INTEGER AS v
+        FROM range(20480) t(i)
+    ) data
+) TO '{TEST_DIR}/struct_list_field_ids.parquet' (
+    FORMAT PARQUET,
+    ROW_GROUP_SIZE 2048,
+    DICTIONARY_SIZE_LIMIT 1000,
+    WRITE_BLOOM_FILTER TRUE,
+    FIELD_IDS {id: 1, s: {__duckdb_field_id: 2, a: 3, l: {__duckdb_field_id: 4, element: 5}}}
+);
+
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/struct_list_field_ids.parquet', schema = MAP {
+    1: {name: 'id', type: 'INTEGER', default_value: NULL::VARCHAR, children: NULL},
+    2: {name: 's', type: 'STRUCT(a INTEGER, l INTEGER[])', default_value: NULL::VARCHAR, children: MAP {
+        3: {name: 'a', type: 'INTEGER', default_value: NULL::VARCHAR, children: NULL::MAP(INTEGER, INTEGER)},
+        4: {name: 'l', type: 'INTEGER[]', default_value: NULL::VARCHAR, children: NULL::MAP(INTEGER, INTEGER)}
+    }}
+})
+WHERE s.l[1] = 101;
+----
+0
+
+query II
+EXPLAIN ANALYZE
+SELECT id, s
+FROM read_parquet('{TEST_DIR}/struct_list_field_ids.parquet', schema = MAP {
+    1: {name: 'id', type: 'INTEGER', default_value: NULL::VARCHAR, children: NULL},
+    2: {name: 's', type: 'STRUCT(a INTEGER, l INTEGER[])', default_value: NULL::VARCHAR, children: MAP {
+        3: {name: 'a', type: 'INTEGER', default_value: NULL::VARCHAR, children: NULL::MAP(INTEGER, INTEGER)},
+        4: {name: 'l', type: 'INTEGER[]', default_value: NULL::VARCHAR, children: NULL::MAP(INTEGER, INTEGER)}
+    }}
+})
+WHERE s.l[1] = 101;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 10.*
+
+query II
+SELECT id, s
+FROM read_parquet('{TEST_DIR}/struct_list_field_ids.parquet', schema = MAP {
+    1: {name: 'id', type: 'INTEGER', default_value: NULL::VARCHAR, children: NULL},
+    2: {name: 's', type: 'STRUCT(a INTEGER, l INTEGER[])', default_value: NULL::VARCHAR, children: MAP {
+        3: {name: 'a', type: 'INTEGER', default_value: NULL::VARCHAR, children: NULL::MAP(INTEGER, INTEGER)},
+        4: {name: 'l', type: 'INTEGER[]', default_value: NULL::VARCHAR, children: NULL::MAP(INTEGER, INTEGER)}
+    }}
+})
+WHERE s.l[2] = 102 AND id < 200
+ORDER BY id;
+----
+50	{'a': 100, 'l': [100, 102]}
+150	{'a': 100, 'l': [100, 102]}
+
+# rows without a list, with an empty list or with a NULL element are kept by the filters that match NULL
+statement ok
+COPY (
+    SELECT {
+        'value': i,
+        'items': CASE WHEN i % 5 = 0 THEN NULL WHEN i % 5 = 1 THEN [] WHEN i % 5 = 2 THEN [NULL] ELSE [i, i + 1] END,
+        'entries': CASE WHEN i % 3 = 0 THEN NULL ELSE MAP {'k': i} END
+    } AS s
+    FROM range(10000) t(i)
+) TO '{TEST_DIR}/struct_list_nulls.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 2048);
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[1] IS NULL;
+----
+6000
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[3] IS NULL;
+----
+10000
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[2] IS NOT NULL;
+----
+4000
+
+query II
+SELECT s.value, s.items FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[1] > 9990 ORDER BY ALL;
+----
+9993	[9993, 9994]
+9994	[9994, 9995]
+9998	[9998, 9999]
+9999	[9999, 10000]
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[1] > 20000;
+----
+0
+
+# a range of elements is pruned by their statistics, which leave the last of the five row groups
+query II
+EXPLAIN ANALYZE SELECT s FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[1] > 9990;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 1 / 5.*
+
+query I
+SELECT s FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.items[1] > 9990 ORDER BY s.value;
+----
+{'value': 9993, 'items': [9993, 9994], 'entries': NULL}
+{'value': 9994, 'items': [9994, 9995], 'entries': {k=9994}}
+{'value': 9998, 'items': [9998, 9999], 'entries': {k=9998}}
+{'value': 9999, 'items': [9999, 10000], 'entries': NULL}
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.entries['k'] IS NULL;
+----
+3334
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.entries['other'] IS NULL;
+----
+10000
+
+query II
+SELECT s.value, s.entries FROM read_parquet('{TEST_DIR}/struct_list_nulls.parquet') WHERE s.entries['k'] >= 9998 ORDER BY ALL;
+----
+9998	{k=9998}
+
+# the field names of a second file differ in their case, and every row has the field names of the first file
+statement ok
+COPY (
+    SELECT i AS id, {'a': i, 'l': [i], 'b': {'c': i}} AS q
+    FROM range(3) t(i)
+) TO '{TEST_DIR}/struct_list_lower_case.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (
+    SELECT i + 10 AS id, {'A': i + 10, 'L': [i + 10], 'B': {'C': i + 10}} AS q
+    FROM range(3) t(i)
+) TO '{TEST_DIR}/struct_list_upper_case.parquet' (FORMAT PARQUET);
+
+query II
+SELECT id, q::VARCHAR
+FROM read_parquet(['{TEST_DIR}/struct_list_lower_case.parquet', '{TEST_DIR}/struct_list_upper_case.parquet'])
+ORDER BY id;
+----
+0	{'a': 0, 'l': [0], 'b': {'c': 0}}
+1	{'a': 1, 'l': [1], 'b': {'c': 1}}
+2	{'a': 2, 'l': [2], 'b': {'c': 2}}
+10	{'a': 10, 'l': [10], 'b': {'c': 10}}
+11	{'a': 11, 'l': [11], 'b': {'c': 11}}
+12	{'a': 12, 'l': [12], 'b': {'c': 12}}
+
+query II
+SELECT id, q.b::VARCHAR
+FROM read_parquet(['{TEST_DIR}/struct_list_lower_case.parquet', '{TEST_DIR}/struct_list_upper_case.parquet'])
+ORDER BY id;
+----
+0	{'c': 0}
+1	{'c': 1}
+2	{'c': 2}
+10	{'c': 10}
+11	{'c': 11}
+12	{'c': 12}
+
+query II
+SELECT id, q.l
+FROM read_parquet(['{TEST_DIR}/struct_list_lower_case.parquet', '{TEST_DIR}/struct_list_upper_case.parquet'])
+WHERE q.l[1] >= 2
+ORDER BY id;
+----
+2	[2]
+10	[10]
+11	[11]
+12	[12]
+
+# the fields of a second file are in another order, so that file is remapped and the first is not
+statement ok
+COPY (
+    SELECT i AS id, {'a': i, 'l': [i]} AS s
+    FROM range(3) t(i)
+) TO '{TEST_DIR}/struct_list_fields_first.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (
+    SELECT i + 10 AS id, {'l': [i + 10], 'a': i + 10} AS s
+    FROM range(3) t(i)
+) TO '{TEST_DIR}/struct_list_fields_second.parquet' (FORMAT PARQUET);
+
+query II
+SELECT id, s
+FROM read_parquet(['{TEST_DIR}/struct_list_fields_first.parquet', '{TEST_DIR}/struct_list_fields_second.parquet'])
+ORDER BY id;
+----
+0	{'a': 0, 'l': [0]}
+1	{'a': 1, 'l': [1]}
+2	{'a': 2, 'l': [2]}
+10	{'a': 10, 'l': [10]}
+11	{'a': 11, 'l': [11]}
+12	{'a': 12, 'l': [12]}
+
+query II
+SELECT id, s
+FROM read_parquet(['{TEST_DIR}/struct_list_fields_first.parquet', '{TEST_DIR}/struct_list_fields_second.parquet'])
+WHERE s.l[1] IN (1, 11)
+ORDER BY id;
+----
+1	{'a': 1, 'l': [1]}
+11	{'a': 11, 'l': [11]}

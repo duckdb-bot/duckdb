@@ -57,7 +57,8 @@ static void WriteStringStreamToFile(FileSystem &fs, stringstream &ss, const stri
 	handle.reset();
 }
 
-static void WriteCopyStatement(FileSystem &fs, stringstream &ss, CopyInfo &info, ExportedTableData &exported_table) {
+static void WriteCopyStatement(FileSystem &fs, stringstream &ss, CopyInfo &info, ExportedTableData &exported_table,
+                               const TableCatalogEntry &table) {
 	ss << "COPY ";
 
 	//! NOTE: The catalog is explicitly not set here
@@ -76,6 +77,20 @@ static void WriteCopyStatement(FileSystem &fs, stringstream &ss, CopyInfo &info,
 		// empty strings are written as quoted empty values, which must not be read back as NULL
 		if (info.options.find("allow_quoted_nulls") == info.options.end()) {
 			ss << ", allow_quoted_nulls false";
+		}
+	}
+	if ((info.format == "geojson" || info.format == "geojsonl") &&
+	    info.options.find("geometry_column") == info.options.end()) {
+		// a Feature holds one geometry without the name of its column, which is the first GEOMETRY column
+		for (auto &column : table.GetColumns().Physical()) {
+			if (column.Type().id() != LogicalTypeId::GEOMETRY) {
+				continue;
+			}
+			// without the option the reader looks up the key of the Feature in the spelling of the column
+			if (column.Name().GetIdentifierName() != "geometry") {
+				ss << ", geometry_column " << SQLString(column.Name().GetIdentifierName());
+			}
+			break;
 		}
 	}
 	for (auto &copy_option : info.options) {
@@ -239,7 +254,7 @@ SourceResultType PhysicalExport::GetDataInternal(ExecutionContext &context, Data
 	stringstream load_ss;
 	for (idx_t i = 0; i < exported_tables->data.size(); i++) {
 		auto exported_table_info = exported_tables->data[i].table_data;
-		WriteCopyStatement(fs, load_ss, *info, exported_table_info);
+		WriteCopyStatement(fs, load_ss, *info, exported_table_info, exported_tables->data[i].entry);
 	}
 	WriteStringStreamToFile(fs, load_ss, fs.JoinPath(info->file_path, "load.sql"));
 	state.finished = true;

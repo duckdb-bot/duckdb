@@ -227,6 +227,10 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 		auto dummy_binder = Binder::CreateBinder(context);
 		// a method call in the body may name a WITH clause macro
 		dummy_binder->InheritScopedMacros(binder);
+		// The dummy binder looks up the functions of the body where the binder of the call looks them up.
+		dummy_binder->entry_retriever.Inherit(binder.entry_retriever);
+		dummy_binder->entry_retriever.SetCallback(nullptr);
+		dummy_binder->entry_retriever.SetAtClause(nullptr);
 		dummy_binder->macro_binding = new_macro_binding.get();
 		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
 		vector<identifier_set_t> lambda_params;

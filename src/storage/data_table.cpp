@@ -146,15 +146,14 @@ void DataTable::VerifyDefaultMaterialization(ClientContext &context) const {
 DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_column)
     : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
 	// prevent any new tuples from being added to the parent
+	// Bind all indexes first, as that looks up the table and can acquire transaction locks.
+	info->BindIndexes(context);
 	auto &local_storage = LocalStorage::Get(context, db);
 	lock_guard<mutex> parent_lock(parent.append_lock);
 
 	for (auto &column_def : parent.column_definitions) {
 		column_definitions.emplace_back(column_def.Copy());
 	}
-
-	// Bind all indexes.
-	info->BindIndexes(context);
 
 	// first check if there are any indexes that exist that point to the removed column
 	for (const auto column_id : info->indexes.GetIndexedColumns()) {
@@ -233,14 +232,13 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
 	auto &local_storage = LocalStorage::Get(transaction);
 	// Function state can acquire transaction locks. Initialize it before taking the append lock.
 	ExpressionExecutor cast_executor(context, cast_expr);
+	// Bind all indexes, before the append lock for the same reason.
+	info->BindIndexes(context);
 	// prevent any tuples from being added to the parent
 	lock_guard<mutex> parent_lock(parent.append_lock);
 	for (auto &column_def : parent.column_definitions) {
 		column_definitions.emplace_back(column_def.Copy());
 	}
-
-	// Bind all indexes.
-	info->BindIndexes(context);
 
 	// first check if there are any indexes that exist that point to the changed column
 	for (const auto column_id : info->indexes.GetIndexedColumns()) {

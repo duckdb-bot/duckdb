@@ -126,8 +126,8 @@ vector<string> ExtensionHelper::GetExtensionDirectoryPath(DatabaseInstance &db, 
 	for (auto &extension_directory : extension_directories) {
 		// convert random separators to platform-canonic
 		extension_directory = fs.ConvertSeparators(extension_directory);
-		// expand ~ in extension directory
-		extension_directory = fs.ExpandPath(extension_directory);
+		// expand ~ in extension directory, a missing home directory is reported when the directory is created
+		extension_directory = FileSystem::ExpandPathWithHome(extension_directory, fs.GetHomeDirectory());
 
 		// Add path components (version and platform)
 		for (auto &path_ele : path_components) {

@@ -424,18 +424,36 @@ static idx_t GetFileUrlOffset(const string &path) {
 	return 0;
 }
 
-string FileSystem::ExpandPath(Context &context, const string &path) {
-	if (!path.empty() && path[0] == '~') {
-		return ExpandPathWithHome(path, GetHomeDirectory(context));
+// Whether the path starts with the home directory, a "~" in front of a name is a part of the name
+static bool StartsWithHomeDirectory(const string &path) {
+	if (path.empty() || path[0] != '~') {
+		return false;
 	}
-	return ExpandPathWithHome(path, string());
+#ifdef _WIN32
+	return path.size() == 1 || path[1] == '/' || path[1] == '\\';
+#else
+	return path.size() == 1 || path[1] == '/';
+#endif
+}
+
+string FileSystem::ExpandPath(Context &context, const string &path) {
+	string home_directory;
+	if (StartsWithHomeDirectory(path)) {
+		home_directory = GetHomeDirectory(context);
+		if (home_directory.empty()) {
+			throw IOException("Can't find the home directory for the path \"%s\"\nSpecify a home directory using the "
+			                  "SET GLOBAL home_directory='/path/to/dir' option.",
+			                  path);
+		}
+	}
+	return ExpandPathWithHome(path, home_directory);
 }
 
 string FileSystem::ExpandPathWithHome(const string &path, const string &home_directory) {
 	if (path.empty()) {
 		return path;
 	}
-	if (path[0] == '~') {
+	if (StartsWithHomeDirectory(path)) {
 		return home_directory + path.substr(1);
 	}
 	// handle file URIs

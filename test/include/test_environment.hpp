@@ -61,4 +61,33 @@ private:
 	string home;
 };
 
+//! A scope in which the process has no home directory
+class TestNoHomeDirectoryScope {
+public:
+	TestNoHomeDirectoryScope() : home(FileSystem::GetDefaultHomeDirectory()) {
+		SetHome(string());
+	}
+	~TestNoHomeDirectoryScope() {
+		SetHome(home);
+	}
+
+	TestNoHomeDirectoryScope(const TestNoHomeDirectoryScope &) = delete;
+	TestNoHomeDirectoryScope &operator=(const TestNoHomeDirectoryScope &) = delete;
+
+private:
+	static void SetHome(const string &home) {
+#ifdef DUCKDB_WINDOWS
+		_putenv_s("USERPROFILE", home.c_str());
+#else
+		if (home.empty()) {
+			unsetenv("HOME");
+		} else {
+			setenv("HOME", home.c_str(), 1);
+		}
+#endif
+	}
+
+	string home;
+};
+
 } // namespace duckdb

@@ -1,0 +1,37 @@
+# name: test/sql/copy/csv/tilde_in_file_name.test
+# description: A '~' at the start of a file name is a part of the name, not the home directory
+# group: [csv]
+
+statement ok
+COPY (SELECT 1 AS a) TO '{TEMP_DIR}/~name.csv'
+
+statement ok
+COPY (SELECT 2 AS a) TO '{TEMP_DIR}/homename.csv'
+
+statement ok
+SET home_directory='{TEMP_DIR}/home'
+
+statement ok
+SET file_search_path='{TEMP_DIR}'
+
+query I
+SELECT a FROM read_csv('~name.csv')
+----
+1
+
+query I
+SELECT a FROM read_csv('~n*.csv')
+----
+1
+
+# a file in the working directory, which is not allowed here
+statement ok
+SET allowed_directories=['{TEMP_DIR}']
+
+statement ok
+SET enable_external_access=false
+
+statement error
+COPY (SELECT 3 AS a) TO '~name.csv'
+----
+Permission Error: Cannot access file "~name.csv"

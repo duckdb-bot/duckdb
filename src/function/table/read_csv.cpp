@@ -161,6 +161,10 @@ static bool PushdownProjectionExpression(ClientContext &context, const TableFunc
 		return false;
 	}
 	const auto &cast = input.expr.Cast<BoundFunctionExpression>();
+	if (BoundCastExpression::IsTryCast(cast)) {
+		// the reader fails on a value that does not convert, where TRY_CAST gives NULL
+		return false;
+	}
 	const auto &target_type = cast.GetReturnType();
 	auto &bind_data = input.get.bind_data.write().Cast<MultiFileBindData>();
 	// With a custom schema (the 'schema' option, or a MultiFileReader that binds its own schema) the files are mapped
@@ -201,6 +205,7 @@ static bool PushdownProjectionExpressionMultiFile(ClientContext &context,
 	if (idx < data.options.expected_types.size()) {
 		data.options.expected_types[idx] = input.expr.Cast<BoundFunctionExpression>().GetReturnType();
 	}
+	data.options.query_cast_columns.insert(bind_data.columns[idx].name);
 	return true;
 }
 

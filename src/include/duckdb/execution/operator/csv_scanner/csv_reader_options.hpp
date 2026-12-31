@@ -92,6 +92,8 @@ struct CSVReaderOptions {
 	string sniffer_user_mismatch_error;
 	//! In case the sniffer found a mismatch error from user defined types or dialect
 	vector<bool> was_type_manually_set;
+	//! The columns that are read as the type that the query converts them to
+	identifier_set_t query_cast_columns;
 	//===--------------------------------------------------------------------===//
 	// ReadCSVOptions
 	//===--------------------------------------------------------------------===//

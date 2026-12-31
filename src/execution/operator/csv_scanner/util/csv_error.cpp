@@ -341,7 +341,14 @@ CSVError CSVError::CastError(const CSVReaderOptions &options, const string &colu
 	error << cast_error << '\n';
 	std::ostringstream how_to_fix_it;
 	how_to_fix_it << "Column " << column_name << " is being converted as type " << LogicalTypeIdToString(type) << '\n';
-	if (!options.WasTypeManuallySet(column_idx)) {
+	if (options.query_cast_columns.count(Identifier(column_name)) > 0) {
+		how_to_fix_it << "This type comes from the query, e.g., from a cast or from the table that it inserts into."
+		              << '\n';
+		how_to_fix_it << "Possible solutions:" << '\n';
+		how_to_fix_it << "* Read this column as VARCHAR and use TRY_CAST in the query to get NULL for the values that "
+		                 "cannot be converted"
+		              << '\n';
+	} else if (!options.WasTypeManuallySet(column_idx)) {
 		how_to_fix_it << "This type was auto-detected from the CSV file." << '\n';
 		how_to_fix_it << "Possible solutions:" << '\n';
 		how_to_fix_it << "* Override the type for this column manually by setting the type explicitly, e.g., types={"

@@ -10,6 +10,7 @@
 #include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/types/time.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 
 namespace duckdb {
@@ -372,11 +373,160 @@ void CSVSniffer::DetectDateAndTimeStampFormats(CSVStateMachine &candidate, const
 	}
 }
 
-void CSVSniffer::SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machine,
-                            unordered_map<idx_t, vector<LogicalType>> &info_sql_types_candidates,
-                            idx_t start_idx_detection) {
+//! Whether a format reads a value of the type, and the date that it reads
+static bool ReadsDate(const StrpTimeFormat &format, const LogicalTypeId type_id, const string_t &value, date_t &date) {
+	if (type_id == LogicalTypeId::DATE) {
+		return format.TryParseDate(value.GetData(), value.GetSize(), date);
+	}
+	timestamp_t timestamp;
+	if (!format.TryParseTimestamp(value.GetData(), value.GetSize(), timestamp)) {
+		return false;
+	}
+	date = Timestamp::GetDate(timestamp);
+	return true;
+}
+
+//! A date or timestamp format that is tried in place of the settled one
+struct FormatCandidate {
+	FormatCandidate(const string &format_specifier, const LogicalTypeId type_id_p) : type_id(type_id_p) {
+		StrTimeFormat::ParseFormatSpecifier(format_specifier, format);
+		has_full_year = format_specifier.find("%Y") != string::npos;
+		if (has_full_year) {
+			StrTimeFormat::ParseFormatSpecifier(StringUtil::Replace(format_specifier, "%Y", "%y"), short_year_format);
+		}
+	}
+
+	//! Whether the format reads the value, where the full year does not stand for a year of two digits
+	bool Reads(const string_t &value) const {
+		date_t date;
+		if (!ReadsDate(format, type_id, value, date)) {
+			return false;
+		}
+		// The format with the short year reads a year of two digits as another date, and a word like epoch as the same
+		date_t short_year_date;
+		return !has_full_year || !ReadsDate(short_year_format, type_id, value, short_year_date) ||
+		       short_year_date == date;
+	}
+
+	LogicalTypeId type_id;
+	StrpTimeFormat format;
+	StrpTimeFormat short_year_format;
+	bool has_full_year;
+};
+
+//! Whether every value of a column from a row on fulfils a condition
+template <class CONDITION>
+static bool ColumnFulfils(const Vector &column, const idx_t first_row, CONDITION &&condition) {
+	for (auto entry : column.ValidValues<string_t>()) {
+		if (entry.GetIndex() >= first_row && !condition(entry.GetValue())) {
+			return false;
+		}
+	}
+	return true;
+}
+
+FormatMoves CSVSniffer::NarrowDateAndTimeStampFormats(
+    DataChunk &data_chunk, CSVStateMachine &candidate,
+    unordered_map<idx_t, vector<LogicalType>> &sql_types_candidates_per_column_idx,
+    const map<LogicalTypeId, vector<idx_t>> &unread_columns, vector<HeaderValue> &first_row_values,
+    const idx_t start_idx_detection) {
+	auto &sql_types_candidates = sql_types_candidates_per_column_idx;
+	FormatMoves moves;
+	// A first row that can be a header and that the types make a row of data has to be read as well
+	const bool can_be_header = start_idx_detection > 0 && !options.dialect_options.header.IsSetByUser();
+	auto first_row_of_data = [&]() {
+		const bool is_data =
+		    can_be_header && !FirstRowIsHeader(buffer_manager->context, first_row_values, candidate.dialect_options,
+		                                       sql_types_candidates, options);
+		return is_data ? 0 : start_idx_detection;
+	};
+	for (auto &unread : unread_columns) {
+		const auto type_id = unread.first;
+		auto &type_columns = unread.second;
+		const auto &type_format_candidates = format_candidates[type_id].format;
+		// The format in use is the last one of the list, unless the list is left over from another dialect
+		const auto settled_format = candidate.dialect_options.date_format[type_id].GetValue().format_specifier;
+		// A column that becomes a column of the type is text again when a later chunk does not fit the type
+		const vector<LogicalType> type_candidates {LogicalType::VARCHAR, LogicalType(type_id)};
+		idx_t first_row = first_row_of_data();
+		// The other formats of the list are the ones that the values of the type have not ruled out
+		for (idx_t below = 0; below < type_format_candidates.size(); below++) {
+			auto &format_specifier = type_format_candidates[type_format_candidates.size() - 1 - below];
+			if (format_specifier == settled_format) {
+				continue;
+			}
+			const FormatCandidate format(format_specifier, type_id);
+			auto reads_column = [&](const idx_t col_idx) {
+				return ColumnFulfils(data_chunk.data[col_idx], first_row,
+				                     [&](const string_t &value) { return format.Reads(value); });
+			};
+			// The format has to read a column that the settled format left as text
+			auto is_new_column = [&](const idx_t col_idx) {
+				return sql_types_candidates[col_idx].back() == LogicalType::VARCHAR && reads_column(col_idx);
+			};
+			const auto first_new_column = std::find_if(type_columns.begin(), type_columns.end(), is_new_column);
+			if (first_new_column == type_columns.end()) {
+				continue;
+			}
+			// It has to read every column of the type as well
+			bool keeps_columns = true;
+			for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount() && keeps_columns; col_idx++) {
+				keeps_columns = sql_types_candidates[col_idx].back().id() != type_id || reads_column(col_idx);
+			}
+			if (!keeps_columns) {
+				continue;
+			}
+			// The chunks that follow have to confirm the move, so what it replaces is kept, once for each column
+			moves.previous_formats.emplace(type_id, settled_format);
+			// A column that has the type among its candidates can still become a column of the type
+			for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {
+				auto &candidates = sql_types_candidates[col_idx];
+				if (std::find(candidates.begin(), candidates.end(), LogicalType(type_id)) != candidates.end()) {
+					moves.previous_candidates.emplace(col_idx, candidates);
+				}
+			}
+			// The candidates of the sniffer stay as they are, the other dialects start from them
+			SetDateFormat(candidate, format_specifier, type_id);
+			// Only the columns that the format reads in full become columns of the type
+			for (auto type_column = first_new_column; type_column != type_columns.end(); type_column++) {
+				if (type_column == first_new_column || is_new_column(*type_column)) {
+					moves.previous_candidates.emplace(*type_column, sql_types_candidates[*type_column]);
+					sql_types_candidates[*type_column] = type_candidates;
+				}
+			}
+			first_row = first_row_of_data();
+		}
+	}
+	// A column can still become a column of a moved type in a later chunk, when the new format reads it here as well
+	for (auto &previous_format : moves.previous_formats) {
+		const auto type_id = previous_format.first;
+		const idx_t first_row = first_row_of_data();
+		const FormatCandidate format(candidate.dialect_options.date_format[type_id].GetValue().format_specifier,
+		                             type_id);
+		for (auto &previous : moves.previous_candidates) {
+			const auto col_idx = previous.first;
+			auto &candidates = sql_types_candidates[col_idx];
+			if (std::find(candidates.begin(), candidates.end(), LogicalType(type_id)) == candidates.end()) {
+				continue;
+			}
+			if (candidates.back().id() == type_id ||
+			    ColumnFulfils(data_chunk.data[col_idx], first_row,
+			                  [&](const string_t &value) { return format.Reads(value); })) {
+				moves.read_columns[type_id].insert(col_idx);
+			}
+		}
+	}
+	return moves;
+}
+
+map<LogicalTypeId, vector<idx_t>>
+CSVSniffer::SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machine,
+                       unordered_map<idx_t, vector<LogicalType>> &info_sql_types_candidates,
+                       idx_t start_idx_detection) {
 	const idx_t chunk_size = data_chunk.size();
 	HasType has_type;
+	// The columns with a value that looks like a date and that the settled format of the type does not read
+	map<LogicalTypeId, vector<idx_t>> unread_columns;
 	for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {
 		auto &cur_vector = data_chunk.data[col_idx];
 		D_ASSERT(cur_vector.GetVectorType() == VectorType::FLAT_VECTOR);
@@ -412,6 +562,11 @@ void CSVSniffer::SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machin
 				                 state_machine.options.thousands_separator)) {
 					break;
 				}
+				if (((sql_type.id() == LogicalTypeId::DATE && has_type.date) ||
+				     (sql_type.id() == LogicalTypeId::TIMESTAMP && has_type.timestamp)) &&
+				    StartsWithNumericDate(separator, vector_data[row_idx])) {
+					unread_columns[sql_type.id()].push_back(col_idx);
+				}
 				D_ASSERT(cur_top_candidate.id() == LogicalTypeId::VARCHAR || col_type_candidates.size() > 1);
 				if (row_idx != start_idx_detection &&
 				    (cur_top_candidate == LogicalType::BOOLEAN || cur_top_candidate == LogicalType::DATE ||
@@ -436,6 +591,7 @@ void CSVSniffer::SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machin
 			has_type.timestamp = true;
 		}
 	}
+	return unread_columns;
 }
 
 // If we have a predefined date/timestamp format we set it
@@ -483,7 +639,8 @@ void CSVSniffer::DetectTypes() {
 			start_idx_detection = 1;
 		}
 		// First line where we start our type detection
-		SniffTypes(data_chunk, sniffing_state_machine, info_sql_types_candidates, start_idx_detection);
+		const auto unread_columns =
+		    SniffTypes(data_chunk, sniffing_state_machine, info_sql_types_candidates, start_idx_detection);
 
 		// Count the number of varchar columns
 		idx_t varchar_cols = 0;
@@ -531,6 +688,10 @@ void CSVSniffer::DetectTypes() {
 					}
 				}
 			}
+			// The candidate is chosen by the types of the detection, and only then another format can read more of it
+			format_moves = NarrowDateAndTimeStampFormats(data_chunk, sniffing_state_machine,
+			                                             best_sql_types_candidates_per_column_idx, unread_columns,
+			                                             best_header_row, start_idx_detection);
 		}
 	}
 	if (!best_candidate) {

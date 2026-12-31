@@ -1,0 +1,77 @@
+# name: test/sql/aggregate/aggregate_state_export/ordered_export_state_keys.test
+# description: The exported state of an ordered aggregate holds the values of its ORDER BY keys in a query with GROUP BY
+# group: [aggregate_state_export]
+
+# the entries of a state are in the order of their arrival
+statement ok
+SET threads=1;
+
+statement ok
+CREATE TABLE people AS SELECT * FROM (VALUES
+    (1, 'Kimberly', 1, 70001), (1, 'Laurence', 2, 70002), (1, 'Adelaide', 3, 70003), (2, 'Al', 4, 70004), (2, 'Zoe', 5, 70005)
+) t(team, name, id, pay);
+
+query II
+SELECT team, list(id ORDER BY name, pay) EXPORT_STATE FROM people GROUP BY team ORDER BY team;
+----
+1	[{'v0': 1, 'v1': Kimberly, 'v2': 70001}, {'v0': 2, 'v1': Laurence, 'v2': 70002}, {'v0': 3, 'v1': Adelaide, 'v2': 70003}]
+2	[{'v0': 4, 'v1': Al, 'v2': 70004}, {'v0': 5, 'v1': Zoe, 'v2': 70005}]
+
+query II
+SELECT team, finalize(list(id ORDER BY name) EXPORT_STATE) FROM people GROUP BY team ORDER BY team;
+----
+1	[3, 1, 2]
+2	[4, 5]
+
+# a stored state is combined with a state of other rows
+statement ok
+CREATE TEMP TABLE states AS SELECT team, first(id ORDER BY name DESC) EXPORT_STATE AS s FROM people GROUP BY team;
+
+query II
+SELECT team, finalize(combine(s, (
+    SELECT first(id ORDER BY name DESC) EXPORT_STATE FROM (VALUES ('Bo', 100)) t(name, id)
+))) FROM states ORDER BY team;
+----
+1	2
+2	5
+
+# states of tables with different key ranges
+statement ok
+CREATE TABLE today AS SELECT i % 2 AS g, i AS id, 1000000 + i AS stamp FROM range(4) t(i);
+
+statement ok
+CREATE TABLE yesterday AS SELECT i % 2 AS g, i AS id, 900000 + i AS stamp FROM range(4, 8) t(i);
+
+query II
+SELECT g, finalize(combine(a.s, b.s)) FROM
+    (SELECT g, list(id ORDER BY stamp) EXPORT_STATE AS s FROM today GROUP BY g) a JOIN
+    (SELECT g, list(id ORDER BY stamp) EXPORT_STATE AS s FROM yesterday GROUP BY g) b USING (g)
+ORDER BY g;
+----
+0	[4, 6, 0, 2]
+1	[5, 7, 1, 3]
+
+# the key is also a group
+query II
+SELECT stamp, first(id ORDER BY stamp) EXPORT_STATE FROM today GROUP BY stamp ORDER BY stamp;
+----
+1000000	[{'v0': 0, 'v1': 1000000}]
+1000001	[{'v0': 1, 'v1': 1000001}]
+1000002	[{'v0': 2, 'v1': 1000002}]
+1000003	[{'v0': 3, 'v1': 1000003}]
+
+query II
+SELECT g, first(id ORDER BY stamp DESC) EXPORT_STATE FROM today WHERE id < 3 GROUP BY ROLLUP (g) ORDER BY g NULLS LAST;
+----
+0	[{'v0': 0, 'v1': 1000000}, {'v0': 2, 'v1': 1000002}]
+1	[{'v0': 1, 'v1': 1000001}]
+NULL	[{'v0': 0, 'v1': 1000000}, {'v0': 1, 'v1': 1000001}, {'v0': 2, 'v1': 1000002}]
+
+statement ok
+CREATE TABLE places AS SELECT i % 2 AS g, i AS id, printf('POINT (%d 1)', 9 - i)::GEOMETRY AS pos FROM range(4) t(i);
+
+query II
+SELECT g, first(id ORDER BY pos) EXPORT_STATE FROM places GROUP BY g ORDER BY g;
+----
+0	[{'v0': 0, 'v1': 'POINT (9 1)'}, {'v0': 2, 'v1': 'POINT (7 1)'}]
+1	[{'v0': 1, 'v1': 'POINT (8 1)'}, {'v0': 3, 'v1': 'POINT (6 1)'}]

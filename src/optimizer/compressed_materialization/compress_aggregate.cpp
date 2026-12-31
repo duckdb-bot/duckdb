@@ -90,9 +90,11 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 			GetReferencedBindings(*aggr_expr.GetFilter(), referenced_bindings);
 		}
 		if (aggr_expr.GetOrderBys()) {
+			// An exported state holds the values of its ORDER BY keys, not just their order
+			const bool exports_keys = aggr_expr.StateExportMode() == AggregateStateExportMode::STATE_EXPORT;
 			for (const auto &order : aggr_expr.GetOrderBys()->orders) {
 				const auto &order_expr = *order.expression;
-				if (order_expr.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+				if (exports_keys || order_expr.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
 					GetReferencedBindings(order_expr, referenced_bindings);
 				}
 			}

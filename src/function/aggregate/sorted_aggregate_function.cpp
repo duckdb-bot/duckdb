@@ -700,9 +700,8 @@ void FunctionBinder::BindSortedAggregate(ClientContext &context, BoundAggregateE
 			throw InternalException("Exported state layout of ordered aggregate %s does not match its ORDER BY",
 			                        bound_function.GetName());
 		}
-		// the statistics optimizer may have narrowed the buffered column types since the exported type was fixed at
-		// bind time (e.g. a small-range group column INTEGER->TINYINT) - cast them back so the buffer matches its
-		// declared type. The widening preserves sort order.
+		// the exported type was fixed at bind time, so cast back a column type that an optimizer changed since then.
+		// This does not restore compressed values, so compressed materialization skips the keys of exported states
 		auto cast_to = [&](unique_ptr<Expression> &e, const LogicalType &type) {
 			if (e->GetReturnType() != type) {
 				e = BoundCastExpression::AddCastToType(context, std::move(e), type);

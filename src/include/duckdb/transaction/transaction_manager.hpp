@@ -26,6 +26,12 @@ struct ClientLockWrapper;
 class DatabaseInstance;
 class Transaction;
 
+//! What a transaction manager holds for a commit that it prepared. The caller of PrepareCommit owns it
+class PreparedCommit {
+public:
+	virtual ~PreparedCommit() = default;
+};
+
 //! The Transaction Manager is responsible for creating and managing
 //! transactions
 class TransactionManager {
@@ -39,6 +45,11 @@ public:
 	virtual ErrorData CommitTransaction(ClientContext &context, Transaction &transaction) = 0;
 	//! Rollback the given transaction
 	virtual void RollbackTransaction(ClientContext &context, Transaction &transaction) = 0;
+	//! Does the part of a commit that can fail on what the transaction changed, before another database commits.
+	//! The caller keeps the prepared commit until CommitTransaction or RollbackTransaction has ended the
+	//! transaction, or gives it up without either when the database was invalidated.
+	virtual ErrorData PrepareCommit(ClientContext &context, Transaction &transaction,
+	                                shared_ptr<PreparedCommit> &prepared);
 
 	virtual void Checkpoint(ClientContext &context, bool force = false) = 0;
 

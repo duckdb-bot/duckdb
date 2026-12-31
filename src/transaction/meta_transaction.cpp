@@ -120,24 +120,51 @@ Transaction &Transaction::Get(ClientContext &context, Catalog &catalog) {
 
 ErrorData MetaTransaction::Commit(ClientContext &context) {
 	ErrorData error;
+	// The databases are checked before a commit is prepared, a throw behind that would skip the rollback
 #ifdef DEBUG
 	reference_set_t<AttachedDatabase> committed_tx;
 #endif
-	// commit transactions in reverse order
-	for (idx_t i = all_transactions.size(); i > 0; i--) {
-		auto &db = all_transactions[i - 1].get();
-		auto entry = transactions.find(db);
-		if (entry == transactions.end()) {
+	for (auto &db_ref : all_transactions) {
+		auto &db = db_ref.get();
+		if (transactions.find(db) == transactions.end()) {
 			throw InternalException("Could not find transaction corresponding to database in MetaTransaction");
 		}
-
 #ifdef DEBUG
 		auto already_committed = committed_tx.insert(db).second == false;
 		if (already_committed) {
 			throw InternalException("All databases inside all_transactions should be unique, invariant broken!");
 		}
 #endif
-
+	}
+	// What a prepare holds lives until every transaction has ended, also when keeping it fails
+	shared_ptr<PreparedCommit> preparing;
+	vector<shared_ptr<PreparedCommit>> prepared_commits;
+	// A commit cannot be undone, so the transactions that commit behind another one first do what can fail in them
+	bool commits_first = true;
+	for (idx_t i = all_transactions.size(); i > 0 && !error.HasError(); i--) {
+		auto &db = all_transactions[i - 1].get();
+		auto entry = transactions.find(db);
+		if (entry->second.state != TransactionState::UNCOMMITTED || ValidChecker::IsInvalidated(db)) {
+			continue;
+		}
+		if (commits_first) {
+			commits_first = false;
+			continue;
+		}
+		try {
+			auto &transaction = entry->second.transaction;
+			error = db.ScopeFatalError(db.GetTransactionManager().PrepareCommit(context, transaction, preparing));
+			if (preparing) {
+				prepared_commits.push_back(std::move(preparing));
+			}
+		} catch (std::exception &ex) {
+			error = db.ScopeFatalError(ErrorData(ex));
+		}
+	}
+	// commit transactions in reverse order
+	for (idx_t i = all_transactions.size(); i > 0; i--) {
+		auto &db = all_transactions[i - 1].get();
+		auto entry = transactions.find(db);
 		auto &transaction_manager = db.GetTransactionManager();
 		auto &transaction_ref = entry->second;
 		if (ValidChecker::IsInvalidated(db)) {

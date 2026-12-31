@@ -8,6 +8,14 @@
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/hash.hpp"
+#include "duckdb/common/type_visitor.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/type_expression.hpp"
+#include "duckdb/common/sql_identifier.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include <algorithm>
 #include <stdexcept>
 #include <cstring>
 
@@ -1737,6 +1745,10 @@ public:
 		}
 		for (idx_t i = 0; i < data.size(); i++) {
 			buffer.Print(i > 0 ? "," : " VALUES(");
+			if (!is_null[i] && IsWrittenAsSQL(types[i])) {
+				buffer.Print(data[i]);
+				continue;
+			}
 			if (is_null[i]) {
 				buffer.Print("NULL");
 			} else if (types[i].IsNumeric()) {
@@ -1749,6 +1761,160 @@ public:
 		}
 		buffer.Print(");\n");
 		out.PrintSQL(buffer.result);
+	}
+
+	unique_ptr<duckdb::DataChunk> ConvertChunk(duckdb::DataChunk &chunk) override {
+		// the values of the columns that are written as SQL are rendered here, the other columns are cast to text
+		duckdb::DataChunk sql_chunk;
+		vector<duckdb::LogicalType> sql_types;
+		for (idx_t c = 0; c < chunk.ColumnCount(); c++) {
+			auto &type = chunk.data[c].GetType();
+			sql_types.push_back(IsWrittenAsSQL(type) ? duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR) : type);
+		}
+		sql_chunk.Initialize(duckdb::Allocator::DefaultAllocator(), sql_types);
+		for (idx_t c = 0; c < chunk.ColumnCount(); c++) {
+			if (!IsWrittenAsSQL(chunk.data[c].GetType())) {
+				sql_chunk.data[c].Reference(chunk.data[c]);
+				continue;
+			}
+			auto writer = duckdb::FlatVector::Writer<duckdb::string_t>(sql_chunk.data[c], chunk.size());
+			for (idx_t r = 0; r < chunk.size(); r++) {
+				auto value = chunk.data[c].GetValue(r);
+				if (value.IsNull()) {
+					writer.WriteNull();
+				} else {
+					writer.WriteValue(duckdb::string_t(ValueToSQL(value)));
+				}
+			}
+		}
+		sql_chunk.SetChildCardinality(chunk.size());
+		return ShellRenderer::ConvertChunk(sql_chunk);
+	}
+
+	//! The text of a UNION or VARIANT value does not tell its member or its type, so such a column is written as SQL
+	static bool IsWrittenAsSQL(const duckdb::LogicalType &type) {
+		return duckdb::TypeVisitor::Contains(type, [](const duckdb::LogicalType &child) {
+			return child.id() == duckdb::LogicalTypeId::UNION || child.id() == duckdb::LogicalTypeId::VARIANT;
+		});
+	}
+
+	//! The SQL of the core names every function in full, so no macro of the session that loads it takes its place
+	string ValueToSQL(const duckdb::Value &value) {
+		auto expression = duckdb::ConstantExpression::FromValue(value);
+		vector<string> names;
+		PrepareExpression(expression, names);
+		auto marked_sql = expression->ToString();
+		// only the markers hold a NUL byte, another one stands in a type and cannot be written
+		const idx_t marker_bytes = 2;
+		if (idx_t(std::count(marked_sql.begin(), marked_sql.end(), '\0')) != marker_bytes * names.size()) {
+			throw duckdb::InvalidInputException("A name with a NUL byte cannot be written as SQL");
+		}
+		// every marked name is written with quotes, so that the session that loads the SQL does not change its case
+		const string marker_start("\"\0", 2);
+		string sql;
+		idx_t pos = 0;
+		while (pos < marked_sql.size()) {
+			auto marker = marked_sql.find(marker_start, pos);
+			auto marker_end = marker == string::npos ? marker : marked_sql.find('\0', marker + 2);
+			if (marker_end == string::npos) {
+				sql += marked_sql.substr(pos);
+				break;
+			}
+			sql += marked_sql.substr(pos, marker - pos);
+			auto name_index = std::stoull(marked_sql.substr(marker + 2, marker_end - marker - 2));
+			sql += duckdb::SQLQuotedIdentifier::ToString(names[name_index]);
+			pos = marker_end + 2;
+		}
+		if (sql.find('\0') != string::npos) {
+			throw duckdb::InvalidInputException("A name with a NUL byte cannot be written as SQL");
+		}
+		return sql;
+	}
+
+	//! Replaces the texts with a control character, and the names of arguments and of struct and union members
+	void PrepareExpression(unique_ptr<duckdb::ParsedExpression> &expression, vector<string> &names) {
+		switch (expression->GetExpressionClass()) {
+		case duckdb::ExpressionClass::CONSTANT:
+			EscapeText(expression);
+			return;
+		case duckdb::ExpressionClass::TYPE:
+			MarkMemberNames(expression->Cast<duckdb::TypeExpression>(), names);
+			return;
+		case duckdb::ExpressionClass::CAST:
+			MarkMemberNames(expression->Cast<duckdb::CastExpression>().TargetTypeMutable(), names);
+			break;
+		case duckdb::ExpressionClass::FUNCTION:
+			for (auto &argument : expression->Cast<duckdb::FunctionExpression>().GetArgumentsMutable()) {
+				if (argument.HasName()) {
+					argument = duckdb::FunctionArgument(MarkName(argument.GetName(), names),
+					                                    std::move(argument.GetExpressionMutable()));
+				}
+			}
+			break;
+		default:
+			break;
+		}
+		duckdb::ParsedExpressionIterator::EnumerateChildren(
+		    *expression, [&](unique_ptr<duckdb::ParsedExpression> &child) { PrepareExpression(child, names); });
+	}
+
+	static void MarkMemberNames(duckdb::TypeExpression &type, vector<string> &names) {
+		auto has_members = type.GetTypeName() == "STRUCT" || type.GetTypeName() == "UNION";
+		for (auto &child : type.GetChildren()) {
+			if (has_members && child->HasAlias()) {
+				child->SetAlias(MarkName(child->GetAlias(), names));
+			}
+			if (child->GetExpressionClass() == duckdb::ExpressionClass::TYPE) {
+				MarkMemberNames(child->Cast<duckdb::TypeExpression>(), names);
+			}
+		}
+	}
+
+	//! The marker stands for the name until the SQL is printed, a NUL byte is in no other quoted name that loads
+	static duckdb::Identifier MarkName(const duckdb::Identifier &name, vector<string> &names) {
+		names.push_back(name.GetIdentifierName());
+		return duckdb::Identifier(string(1, '\0') + std::to_string(names.size() - 1) + string(1, '\0'));
+	}
+
+	//! A text with a control character is written with chr(), as the text of a column is
+	void EscapeText(unique_ptr<duckdb::ParsedExpression> &expression) {
+		auto &literal = expression->Cast<duckdb::ConstantExpression>().GetLiteral();
+		if (literal.kind != duckdb::LiteralKind::STRING) {
+			return;
+		}
+		vector<unique_ptr<duckdb::ParsedExpression>> parts;
+		string text;
+		for (auto c : literal.text) {
+			if (!IsEscaped(c)) {
+				text += c;
+				continue;
+			}
+			if (!text.empty()) {
+				parts.push_back(duckdb::ConstantExpression::String(std::move(text)));
+				text.clear();
+			}
+			vector<unique_ptr<duckdb::ParsedExpression>> code;
+			code.push_back(duckdb::ConstantExpression::Integer(c));
+			parts.push_back(SystemFunction("chr", std::move(code)));
+		}
+		if (parts.empty()) {
+			return;
+		}
+		if (!text.empty()) {
+			parts.push_back(duckdb::ConstantExpression::String(std::move(text)));
+		}
+		expression = SystemFunction("concat", std::move(parts));
+	}
+
+	//! A NUL byte cannot be in SQL at all, and a line break is kept only with the newlines option of the dump
+	bool IsEscaped(char c) {
+		return c == '\0' || ((c == '\n' || c == '\r') && !state.ShellHasFlag(ShellFlags::SHFLG_Newlines));
+	}
+
+	static unique_ptr<duckdb::ParsedExpression> SystemFunction(const char *name,
+	                                                           vector<unique_ptr<duckdb::ParsedExpression>> arguments) {
+		return make_uniq<duckdb::FunctionExpression>(duckdb::QualifiedName("system", "main", name),
+		                                             std::move(arguments));
 	}
 
 	string EscapeNewlines(const string &str) {

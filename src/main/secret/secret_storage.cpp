@@ -600,24 +600,62 @@ void LocalFileSecretStorage::RemoveSecret(const string &secret, OnEntryNotFound 
 namespace {
 
 constexpr const char *CONNECTION_SECRET_STATE_KEY = "connection_secret_storage";
+constexpr const char *CONNECTION_SECRET_TRANSACTION_STATE_KEY = "connection_secret_transaction";
+
+struct ConnectionSecretState;
+
+//! The connections that changed one of their connection secrets in a transaction. The state is registered with the
+//! transaction and not with a connection, because any of the connections that share the transaction can end it
+struct ConnectionSecretTransactionState : public ClientContextState {
+	void AddConnection(weak_ptr<ConnectionSecretState> connection);
+
+	void TransactionCommit(MetaTransaction &transaction, ClientContext &context) override {
+		EndTransaction(transaction, true);
+	}
+	void TransactionRollback(MetaTransaction &transaction, ClientContext &context) override {
+		EndTransaction(transaction, false);
+	}
+
+private:
+	void EndTransaction(MetaTransaction &transaction, bool committed);
+
+private:
+	mutex lock;
+	//! A connection that is closed takes its secrets with it
+	vector<weak_ptr<ConnectionSecretState>> connections;
+};
 
 //! Per-connection secret container. Lives on the ClientContext's RegisteredStateManager, so it is destroyed exactly
 //! when the connection (its ClientContext) goes away - giving automatic, crash-robust cleanup with no cooperation.
 //! Rollback is implemented here rather than by storing the secrets in a CatalogSet: the container is private to a
 //! single connection, and a connection runs one transaction at a time, so there is never a second snapshot to serve.
 //! All that is needed is undo - the pre-image of every secret the active transaction touched, replayed if it aborts.
-struct ConnectionSecretState : public ClientContextState {
+//! When the connection leaves a shared transaction that is still open, its changes wait there until it is committed.
+struct ConnectionSecretState : public ClientContextState, public enable_shared_from_this<ConnectionSecretState> {
+	//! Secrets by name, a null entry meaning "does not exist"
+	using secret_versions_t = identifier_map_t<unique_ptr<SecretEntry>>;
+
 	mutex lock;
 	//! The secrets of this connection: the last committed state, plus the changes of the active transaction
-	identifier_map_t<unique_ptr<SecretEntry>> secrets;
+	secret_versions_t secrets;
 
 	//! Records the pre-image of `name` before the active transaction modifies it, so that a rollback can restore it.
 	//! Only the first change per name is recorded, making the undo replay order-independent.
 	void StageChange(MetaTransaction &transaction, const Identifier &name) {
+		for (auto &waiting : waiting_changes) {
+			if (waiting.second.find(name) != waiting.second.end()) {
+				throw TransactionException("Cannot change connection secret \"%s\": it was changed in a shared "
+				                           "transaction that is still open",
+				                           name.GetIdentifierName());
+			}
+		}
 		if (undo_transaction_id != transaction.global_transaction_id) {
 			// First change of a new transaction: any leftover pre-images belong to a transaction that already ended
 			undo_log.clear();
 			undo_transaction_id = transaction.global_transaction_id;
+			transaction.GetRegisteredState()
+			    .GetOrCreate<ConnectionSecretTransactionState>(CONNECTION_SECRET_TRANSACTION_STATE_KEY)
+			    ->AddConnection(shared_from_this());
 		}
 		if (undo_log.find(name) != undo_log.end()) {
 			return;
@@ -627,30 +665,97 @@ struct ConnectionSecretState : public ClientContextState {
 		undo_log.emplace(name, std::move(pre_image));
 	}
 
+	//! The connection can enter a shared transaction again that it has left before
+	void TransactionBegin(MetaTransaction &transaction, ClientContext &context) override {
+		lock_guard<mutex> guard(lock);
+		auto waiting = waiting_changes.find(transaction.global_transaction_id);
+		if (waiting == waiting_changes.end()) {
+			return;
+		}
+		undo_log = Exchange(std::move(waiting->second));
+		undo_transaction_id = transaction.global_transaction_id;
+		waiting_changes.erase(waiting);
+	}
+
+	//! The connection leaves its transaction. Pre-images are left only when the transaction is still open
 	void TransactionCommit(MetaTransaction &transaction, ClientContext &context) override {
 		lock_guard<mutex> guard(lock);
+		if (undo_log.empty()) {
+			return;
+		}
+		waiting_changes[transaction.global_transaction_id] = Exchange(std::move(undo_log));
 		undo_log.clear();
 	}
 
 	void TransactionRollback(MetaTransaction &transaction, ClientContext &context) override {
+		EndTransaction(transaction, false);
+	}
+
+	//! The transaction was committed or rolled back, by this connection or by the last one that shared it
+	void EndTransaction(MetaTransaction &transaction, bool committed) {
 		lock_guard<mutex> guard(lock);
-		for (auto &entry : undo_log) {
-			if (entry.second) {
-				secrets[entry.first] = std::move(entry.second);
-			} else {
-				// The secret did not exist before the transaction
-				secrets.erase(entry.first);
+		auto transaction_id = transaction.global_transaction_id;
+		if (undo_transaction_id == transaction_id) {
+			if (!committed) {
+				Exchange(std::move(undo_log));
 			}
+			undo_log.clear();
 		}
-		undo_log.clear();
+		auto waiting = waiting_changes.find(transaction_id);
+		if (waiting != waiting_changes.end()) {
+			if (committed) {
+				Exchange(std::move(waiting->second));
+			}
+			waiting_changes.erase(waiting);
+		}
 	}
 
 private:
-	//! Pre-images of the secrets modified by the active transaction, a null entry meaning "did not exist"
-	identifier_map_t<unique_ptr<SecretEntry>> undo_log;
+	//! Puts the versions in the place of the current secrets, and returns what was there
+	secret_versions_t Exchange(secret_versions_t versions) {
+		for (auto &entry : versions) {
+			auto current = secrets.find(entry.first);
+			unique_ptr<SecretEntry> previous;
+			if (current != secrets.end()) {
+				previous = std::move(current->second);
+				secrets.erase(current);
+			}
+			if (entry.second) {
+				secrets.emplace(entry.first, std::move(entry.second));
+			}
+			entry.second = std::move(previous);
+		}
+		return versions;
+	}
+
+private:
+	//! Pre-images of the secrets modified by the active transaction
+	secret_versions_t undo_log;
 	//! The transaction the pre-images belong to
 	transaction_t undo_transaction_id = 0;
+	//! The changes in shared transactions that this connection has left and that are still open
+	unordered_map<transaction_t, secret_versions_t> waiting_changes;
 };
+
+void ConnectionSecretTransactionState::AddConnection(weak_ptr<ConnectionSecretState> connection) {
+	lock_guard<mutex> guard(lock);
+	connections.push_back(std::move(connection));
+}
+
+void ConnectionSecretTransactionState::EndTransaction(MetaTransaction &transaction, bool committed) {
+	vector<weak_ptr<ConnectionSecretState>> changed;
+	{
+		lock_guard<mutex> guard(lock);
+		changed = std::move(connections);
+		connections.clear();
+	}
+	for (auto &entry : changed) {
+		auto connection = entry.lock();
+		if (connection) {
+			connection->EndTransaction(transaction, committed);
+		}
+	}
+}
 
 //! Fetch the calling connection's secret container. With create=false returns nullptr when there is no context or no
 //! container yet; with create=true it allocates the container on the context (used by StoreSecret).

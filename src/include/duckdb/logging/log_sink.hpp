@@ -161,6 +161,8 @@ private:
 	void ResetLogBuffers();
 	//! Write out a logging context
 	void WriteLoggingContext(const RegisteredLoggingContext &context);
+	//! Flushes the buffered log entries, and their contexts if required
+	void FlushLogEntries();
 
 	//! The currently registered RegisteredLoggingContext's
 	unordered_set<idx_t> registered_contexts;
@@ -199,6 +201,8 @@ protected:
 	//! Hooks for child class to run code pre-flush
 	virtual void BeforeFlush(LoggingTargetTable table, DataChunk &chunk) {};
 	virtual void AfterFlush(LoggingTargetTable table, DataChunk &chunk) {};
+	//! Hook for child class to take back what is written of a chunk, the next flush gets it again
+	virtual void AfterFailedFlush(LoggingTargetTable table) {};
 
 	/// Helper functions
 
@@ -280,6 +284,8 @@ protected:
 	void BeforeFlush(LoggingTargetTable table, DataChunk &chunk) override;
 	//! Calls `Sync` on the FileWriters to ensure a LogSink Flush is flushed to disk immediately
 	void AfterFlush(LoggingTargetTable table, DataChunk &chunk) override;
+	//! Cuts the file back to its size before the flush
+	void AfterFailedFlush(LoggingTargetTable table) override;
 
 private:
 	//! Initialize the csv file for `table`
@@ -303,6 +309,10 @@ private:
 		string path;
 		//! Whether the file_writer has been (lazily) initialized
 		bool initialized = false;
+		//! Whether the next flush starts with the header, the file is empty then
+		bool write_header = false;
+		//! The size of the file before the current flush
+		idx_t flushed_size = 0;
 	};
 
 	//! The table info per table

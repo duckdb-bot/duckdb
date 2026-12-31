@@ -225,6 +225,8 @@ void CSVWriter::FlushInternal(CSVWriterState &local_state) {
 void CSVWriter::ResetInternal(optional_ptr<CSVWriterState> local_state) {
 	if (local_state) {
 		local_state->Reset();
+	} else if (global_write_state) {
+		global_write_state->Reset();
 	}
 
 	written_anything = false;

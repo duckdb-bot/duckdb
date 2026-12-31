@@ -1,6 +1,7 @@
 #include "duckdb/planner/column_qualifier.hpp"
 
 #include "duckdb/catalog/catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -192,9 +193,46 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 	return nullptr;
 }
 
+//! Whether a function puts the name of a direct argument into its result and has no option that could take the name
+static bool KeepsArgumentNames(const CatalogEntry &entry) {
+	if (entry.type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+		return false;
+	}
+	auto &functions = entry.Cast<ScalarFunctionCatalogEntry>().functions;
+	for (idx_t i = 0; i < functions.GetOverloadCount(); i++) {
+		auto &overload = functions.GetOverload(i);
+		auto properties = overload.GetFunctionProperties();
+		if (!properties) {
+			continue;
+		}
+		if (properties->GetCaptureArgumentAliases()) {
+			return true;
+		}
+		if (!properties->RequiresExpressionNames()) {
+			continue;
+		}
+		// a parameter that can be left out or repeated can take a name for an option
+		bool takes_options = overload.GetSignature().IsVariadic();
+		for (auto &parameter : overload.GetSignature().GetParameters()) {
+			takes_options = takes_options || parameter.HasDefaultValue();
+		}
+		if (!takes_options) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Whether a qualified expression stands for a column of another name, as the expression of a generated column does
+static bool StandsForColumn(const ParsedExpression &expr) {
+	return expr.GetExpressionType() != ExpressionType::COLUMN_REF ||
+	       expr.Cast<ColumnRefExpression>().GetColumnName() != expr.GetAlias();
+}
+
 void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params,
-                                         const bool within_function_expression) {
+                                         const bool within_function_expression, const bool keeps_argument_names) {
 	bool next_within_function_expression = false;
+	bool next_keeps_argument_names = false;
 	switch (expr->GetExpressionType()) {
 	case ExpressionType::COLUMN_REF: {
 		auto &col_ref = expr->Cast<ColumnRefExpression>();
@@ -211,7 +249,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 			if (expr->HasAlias()) {
 				// Pre-existing aliases are added to the qualified column reference
 				new_expr->SetAlias(expr->GetAlias());
-			} else if (within_function_expression) {
+			} else if (within_function_expression && !(keeps_argument_names && StandsForColumn(*new_expr))) {
 				// Qualifying the column reference may add an alias, but this needs to be removed within function
 				// expressions, because the alias here means a named parameter instead of a positional parameter
 				new_expr->ClearAlias();
@@ -248,6 +286,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 		}
 
 		next_within_function_expression = true;
+		next_keeps_argument_names = function_entry && KeepsArgumentNames(*function_entry);
 		break;
 	}
 	default: // fall through
@@ -256,7 +295,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 
 	// recurse on the child expressions
 	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
-		QualifyColumnNames(child, lambda_params, next_within_function_expression);
+		QualifyColumnNames(child, lambda_params, next_within_function_expression, next_keeps_argument_names);
 	});
 }
 
@@ -335,7 +374,9 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	if (!new_colref) {
 		new_colref = std::move(colref);
 	}
-	new_colref->ClearAlias();
+	if (!(KeepsArgumentNames(*func) && StandsForColumn(*new_colref))) {
+		new_colref->ClearAlias();
+	}
 	// we can! transform this into a function call on the column
 	// i.e. "x.lower()" becomes "lower(x)"
 	result.rewritten = true;

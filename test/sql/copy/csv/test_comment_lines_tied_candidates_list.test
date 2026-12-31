@@ -1,0 +1,744 @@
+# name: test/sql/copy/csv/test_comment_lines_tied_candidates_list.test
+# description: Comment lines do not decide the delimiter of a list of files or of a file with types given by name
+# group: [csv]
+
+# rows that split at the semicolon and at the comma, only the first value has a type at the semicolon
+foreach file plain comment
+
+statement ok
+COPY (
+	SELECT line
+	FROM (VALUES (0, '# comment'), (1, 'id;last, first'), (2, '1;Doe, John'), (3, '2;Doe, John')) t(i, line)
+	WHERE i > 0 OR '{file}' = 'comment'
+	ORDER BY i
+) TO '{TEST_DIR}/list_{file}_1.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (
+	SELECT line
+	FROM (VALUES (0, '# comment'), (1, 'id;last, first'), (2, '3;Doe, Jane'), (3, '4;Doe, Jane')) t(i, line)
+	WHERE i > 0 OR '{file}' = 'comment'
+	ORDER BY i
+) TO '{TEST_DIR}/list_{file}_2.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+endloop
+
+# the comment lines can be in any of the files
+foreach first plain comment
+
+foreach second plain comment
+
+query IT
+SELECT id, "last, first"
+FROM read_csv(['{TEST_DIR}/list_{first}_1.csv', '{TEST_DIR}/list_{second}_2.csv'], comment = '#')
+ORDER BY ALL;
+----
+1	Doe, John
+2	Doe, John
+3	Doe, Jane
+4	Doe, Jane
+
+# also when the names are given or when every file has its own columns
+query IT
+SELECT n1, n2
+FROM read_csv(['{TEST_DIR}/list_{first}_1.csv', '{TEST_DIR}/list_{second}_2.csv'], comment = '#', names = ['n1', 'n2'])
+ORDER BY ALL;
+----
+1	Doe, John
+2	Doe, John
+3	Doe, Jane
+4	Doe, Jane
+
+query IT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_{first}_1.csv', '{TEST_DIR}/list_{second}_2.csv'], comment = '#', union_by_name = true)
+ORDER BY ALL;
+----
+1	Doe, John
+2	Doe, John
+3	Doe, Jane
+4	Doe, Jane
+
+foreach union_by_name false true
+
+query TIT
+SELECT typeof(id), id, "last, first"
+FROM read_csv(['{TEST_DIR}/list_{first}_1.csv', '{TEST_DIR}/list_{second}_2.csv'], comment = '#',
+	types = {'id': 'INTEGER'}, union_by_name = {union_by_name})
+ORDER BY ALL;
+----
+INTEGER	1	Doe, John
+INTEGER	2	Doe, John
+INTEGER	3	Doe, Jane
+INTEGER	4	Doe, Jane
+
+endloop
+
+endloop
+
+endloop
+
+# rows without a header
+statement ok
+COPY (SELECT unnest(['# comment', '5;Doe, Jim', '6;Doe, Jim']) AS line)
+TO '{TEST_DIR}/list_rows_1.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['# comment', '# comment', '7;Doe, Joe', '8;Doe, Joe']) AS line)
+TO '{TEST_DIR}/list_rows_2.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/list_rows_*.csv', comment = '#') ORDER BY ALL;
+----
+5	Doe, Jim
+6	Doe, Jim
+7	Doe, Joe
+8	Doe, Joe
+
+# a file without that delimiter keeps its own one
+statement ok
+COPY (SELECT unnest(['# comment', '9,Doe', '10,Doe']) AS line)
+TO '{TEST_DIR}/list_comma_rows.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_rows_1.csv', '{TEST_DIR}/list_comma_rows.csv'], comment = '#')
+ORDER BY ALL;
+----
+5	Doe, Jim
+6	Doe, Jim
+9	Doe
+10	Doe
+
+# also when comment lines ruled out its delimiter
+statement ok
+COPY (SELECT unnest(['a note', '# comment', '7;Doe, Jon', '8;Doe, Jon']) AS line)
+TO '{TEST_DIR}/list_note_rows.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+foreach sample_files 1 3
+
+query IT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_comma_rows.csv', '{TEST_DIR}/list_rows_1.csv', '{TEST_DIR}/list_note_rows.csv'],
+	comment = '#', maximum_sample_files = {sample_files})
+ORDER BY ALL;
+----
+5	Doe, Jim
+6	Doe, Jim
+7	Doe, Jon
+8	Doe, Jon
+9	Doe
+10	Doe
+
+endloop
+
+# so does a file with fewer columns at that delimiter
+statement ok
+COPY (SELECT unnest(['# comment', '1;Doe, Jim;a, b', '2;Doe, Jim;a, b']) AS line)
+TO '{TEST_DIR}/list_three_columns.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['# comment', '3,4,x;y', '5,6,x;y']) AS line)
+TO '{TEST_DIR}/list_two_columns.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query ITT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_three_columns.csv', '{TEST_DIR}/list_two_columns.csv'], comment = '#')
+ORDER BY ALL;
+----
+1	Doe, Jim	a, b
+2	Doe, Jim	a, b
+3	4	x;y
+5	6	x;y
+
+# files that are not sampled are read the same way
+statement ok
+COPY (SELECT unnest(['# comment', '11;Doe, Jade, 1', '12;Doe, Jade, 2']) AS line)
+TO '{TEST_DIR}/list_wide_rows.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['# comment', '13,x;y', '14,x;y']) AS line)
+TO '{TEST_DIR}/list_both_rows.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_rows_1.csv', '{TEST_DIR}/list_rows_2.csv', '{TEST_DIR}/list_comma_rows.csv',
+	'{TEST_DIR}/list_wide_rows.csv', '{TEST_DIR}/list_both_rows.csv'], comment = '#', maximum_sample_files = 2)
+ORDER BY ALL;
+----
+5	Doe, Jim
+6	Doe, Jim
+7	Doe, Joe
+8	Doe, Joe
+9	Doe
+10	Doe
+11	Doe, Jade, 1
+12	Doe, Jade, 2
+13	x;y
+14	x;y
+
+# a file keeps its own delimiter if the types of the list do not fit otherwise
+query IT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_rows_1.csv', '{TEST_DIR}/list_both_rows.csv'], comment = '#', header = false)
+ORDER BY ALL;
+----
+5	Doe, Jim
+6	Doe, Jim
+13	x;y
+14	x;y
+
+# a file with text only follows the other files, also with an empty line in front of its comment line
+# one with a number or more columns at its own delimiter does not
+statement ok
+COPY (SELECT unnest(['a;b', 'c;d']) AS line)
+TO '{TEST_DIR}/list_no_comma.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['', '# comment', 'v;Doe, Jack', 'w;Doe, Jack']) AS line)
+TO '{TEST_DIR}/list_text_rows.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['# comment', 'p,q,r;s', 'p,q,r;s']) AS line)
+TO '{TEST_DIR}/list_more_values.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+foreach sample_files 1 4
+
+query TT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_no_comma.csv', '{TEST_DIR}/list_text_rows.csv', '{TEST_DIR}/list_both_rows.csv',
+	'{TEST_DIR}/list_more_values.csv'], comment = '#', header = false, maximum_sample_files = {sample_files})
+ORDER BY ALL;
+----
+13	x;y
+14	x;y
+a	b
+c	d
+p	q
+p	q
+v	Doe, Jack
+w	Doe, Jack
+
+endloop
+
+# a row that would be a header at the delimiter of the list stays a row if all names are given
+statement ok
+COPY (SELECT unnest(['# comment', 'x;Doe,1', '2;Doe,2']) AS line)
+TO '{TEST_DIR}/list_number_rows.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_rows_1.csv', '{TEST_DIR}/list_number_rows.csv'], comment = '#', names = ['n1', 'n2'])
+ORDER BY ALL;
+----
+2;Doe	2
+5	Doe, Jim
+6	Doe, Jim
+x;Doe	1
+
+# otherwise it is the header if it has the names of the list
+statement ok
+COPY (SELECT unnest(['id;a,1', '5;b, c', '6;b, c']) AS line)
+TO '{TEST_DIR}/list_number_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['# comment', 'id;a,1', '7;b,2', '8;b,3']) AS line)
+TO '{TEST_DIR}/list_number_comma.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT id, "a,1"
+FROM read_csv(['{TEST_DIR}/list_number_header.csv', '{TEST_DIR}/list_number_comma.csv'], comment = '#')
+ORDER BY ALL;
+----
+5	b, c
+6	b, c
+7	b,2
+8	b,3
+
+query IT
+SELECT n1, "a,1"
+FROM read_csv(['{TEST_DIR}/list_number_header.csv', '{TEST_DIR}/list_number_comma.csv'], comment = '#', names = ['n1'])
+ORDER BY ALL;
+----
+5	b, c
+6	b, c
+7	b,2
+8	b,3
+
+# files that can have either delimiter follow the first file with values
+statement ok
+COPY (SELECT unnest(['# comment', 'id;last, first']) AS line)
+TO '{TEST_DIR}/list_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['# comment', 'id;last, first', 'x;Doe, Jack', 'y;Doe, Jack']) AS line)
+TO '{TEST_DIR}/list_text.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT 1 WHERE false) TO '{TEST_DIR}/list_empty.csv' (HEADER false);
+
+query TT
+SELECT id, "last, first"
+FROM read_csv(['{TEST_DIR}/list_header.csv', '{TEST_DIR}/list_comment_1.csv', '{TEST_DIR}/list_empty.csv',
+	'{TEST_DIR}/list_text.csv'], comment = '#')
+ORDER BY ALL;
+----
+1	Doe, John
+2	Doe, John
+x	Doe, Jack
+y	Doe, Jack
+
+query TT
+SELECT n1, n2
+FROM read_csv(['{TEST_DIR}/list_header.csv', '{TEST_DIR}/list_comment_1.csv', '{TEST_DIR}/list_empty.csv',
+	'{TEST_DIR}/list_text.csv', '{TEST_DIR}/list_both_rows.csv'], comment = '#', names = ['n1', 'n2'])
+ORDER BY ALL;
+----
+1	Doe, John
+13	x;y
+14	x;y
+2	Doe, John
+x	Doe, Jack
+y	Doe, Jack
+
+# an empty first file does not tell if the others have a header
+statement ok
+COPY (SELECT unnest(['id;last, first', 'z;Doe, Jill']) AS line)
+TO '{TEST_DIR}/list_plain_3.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT id, "last, first"
+FROM read_csv(['{TEST_DIR}/list_empty.csv', '{TEST_DIR}/list_comment_1.csv', '{TEST_DIR}/list_text.csv',
+	'{TEST_DIR}/list_plain_3.csv'], comment = '#')
+ORDER BY ALL;
+----
+1	Doe, John
+2	Doe, John
+x	Doe, Jack
+y	Doe, Jack
+z	Doe, Jill
+
+query TT
+SELECT "id;last", "first"
+FROM read_csv(['{TEST_DIR}/list_text.csv', '{TEST_DIR}/list_comment_1.csv'], comment = '#')
+ORDER BY ALL;
+----
+1;Doe	 John
+2;Doe	 John
+x;Doe	 Jack
+y;Doe	 Jack
+
+# a file with only a header still has one when the names are given
+statement ok
+COPY (SELECT 'id;last, first' AS line)
+TO '{TEST_DIR}/list_plain_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_plain_header.csv', '{TEST_DIR}/list_rows_1.csv'], comment = '#', names = ['n1', 'n2'])
+ORDER BY ALL;
+----
+5	Doe, Jim
+6	Doe, Jim
+
+# the types stay the same if no file has another delimiter without its comment lines
+statement ok
+COPY (SELECT unnest(['# comment', 'v;Doe,1', 'w;Doe,2']) AS line)
+TO '{TEST_DIR}/list_comma_type.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['x;y;3, 4', 'z;y;5, 6']) AS line)
+TO '{TEST_DIR}/list_semicolon_text.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TTT
+SELECT typeof(column1), column0, column1
+FROM read_csv(['{TEST_DIR}/list_comma_type.csv', '{TEST_DIR}/list_semicolon_text.csv'], comment = '#')
+ORDER BY ALL;
+----
+VARCHAR	v;Doe	1
+VARCHAR	w;Doe	2
+VARCHAR	x;y;3	 4
+VARCHAR	z;y;5	 6
+
+# a row that would be a header at the first delimiter can have a value at the other one
+statement ok
+COPY (SELECT 'x,y;42' AS line)
+TO '{TEST_DIR}/list_one_row.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_one_row.csv', '{TEST_DIR}/list_rows_1.csv'], comment = '#')
+ORDER BY ALL;
+----
+5	Doe, Jim
+6	Doe, Jim
+x,y	42
+
+# rows without values still tell the delimiter if only one splits them
+statement ok
+COPY (SELECT unnest(['# comment', 'a;b', ';', ';']) AS line)
+TO '{TEST_DIR}/list_no_values.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_no_values.csv', '{TEST_DIR}/list_text.csv'], comment = '#', names = ['n1', 'n2'])
+ORDER BY ALL;
+----
+x	Doe, Jack
+y	Doe, Jack
+NULL	NULL
+NULL	NULL
+
+# a file that is not sampled is read like the others
+query IT
+SELECT id, "last, first"
+FROM read_csv(['{TEST_DIR}/list_comment_1.csv', '{TEST_DIR}/list_comment_2.csv', '{TEST_DIR}/list_header.csv',
+	'{TEST_DIR}/list_comment_1.csv'], comment = '#', maximum_sample_files = 2)
+ORDER BY ALL;
+----
+1	Doe, John
+1	Doe, John
+2	Doe, John
+2	Doe, John
+3	Doe, Jane
+4	Doe, Jane
+
+query TT
+SELECT "id;last", "first"
+FROM read_csv(['{TEST_DIR}/list_text.csv', '{TEST_DIR}/list_header.csv', '{TEST_DIR}/list_comment_1.csv'],
+	comment = '#', maximum_sample_files = 2)
+ORDER BY ALL;
+----
+1;Doe	 John
+2;Doe	 John
+x;Doe	 Jack
+y;Doe	 Jack
+
+# the files in front of it do not need a comment line
+query IT
+SELECT id, "last, first"
+FROM read_csv(['{TEST_DIR}/list_plain_1.csv', '{TEST_DIR}/list_comment_2.csv', '{TEST_DIR}/list_comment_1.csv'],
+	comment = '#', maximum_sample_files = 1)
+ORDER BY ALL;
+----
+1	Doe, John
+1	Doe, John
+2	Doe, John
+2	Doe, John
+3	Doe, Jane
+4	Doe, Jane
+
+# its comment line can be behind the header, and it can have more rows than the type detection looks at
+statement ok
+COPY (SELECT unnest(['id;last, first', '# comment']) AS line)
+TO '{TEST_DIR}/list_header_end.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		SELECT *
+		FROM (VALUES (0, '# comment'), (1, 'id;last, first')) t(i, line)
+		UNION ALL
+		SELECT i, i || ';Doe, Joan'
+		FROM range(2, 3000) t(i)
+	)
+	ORDER BY i
+) TO '{TEST_DIR}/list_many_rows.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT count(*), min(id::BIGINT), max(id::BIGINT), count(DISTINCT "last, first")
+FROM read_csv(['{TEST_DIR}/list_plain_1.csv', '{TEST_DIR}/list_header_end.csv', '{TEST_DIR}/list_many_rows.csv'],
+	comment = '#');
+----
+3000	1	2999	2
+
+# the comment character does not have to be given
+statement ok
+COPY (SELECT unnest(['# comment', '# comment', 'id;last, first', '5;Doe, Jim', '6;Doe, Jim']) AS line)
+TO '{TEST_DIR}/list_two_comments.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT id, "last, first"
+FROM read_csv(['{TEST_DIR}/list_plain_1.csv', '{TEST_DIR}/list_two_comments.csv', '{TEST_DIR}/list_header_end.csv'])
+ORDER BY ALL;
+----
+1	Doe, John
+2	Doe, John
+5	Doe, Jim
+6	Doe, Jim
+
+# its own types can ask for the first delimiter
+statement ok
+COPY (SELECT unnest(['# comment', 'id;last, first', 'x;Doe,1', 'y;Doe,2']) AS line)
+TO '{TEST_DIR}/list_comma_number.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+foreach sample_files 2 3
+
+query TT
+SELECT id, "last, first"
+FROM read_csv(['{TEST_DIR}/list_comment_1.csv', '{TEST_DIR}/list_text.csv', '{TEST_DIR}/list_comma_number.csv'],
+	comment = '#', maximum_sample_files = {sample_files})
+ORDER BY ALL;
+----
+1	Doe, John
+2	Doe, John
+x	Doe, Jack
+x	Doe,1
+y	Doe, Jack
+y	Doe,2
+
+endloop
+
+# a file can have more columns
+statement ok
+COPY (SELECT unnest(['# comment', 'id;last, first;x', '5;Doe, Jo;z', '6;Doe, Jo;z']) AS line)
+TO '{TEST_DIR}/list_other_columns.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_comment_1.csv', '{TEST_DIR}/list_other_columns.csv'], comment = '#')
+ORDER BY ALL;
+----
+1	Doe, John
+2	Doe, John
+5	Doe, Jo
+6	Doe, Jo
+
+# a file keeps its own delimiter if later rows do not have the one of the list
+statement ok
+COPY (
+	SELECT line
+	FROM (
+		SELECT 0 AS i, '# comment' AS line
+		UNION ALL
+		SELECT i, CASE WHEN i < 2990 THEN 'x;Doe,z' ELSE 'y,z' END
+		FROM range(1, 3000) t(i)
+	)
+	ORDER BY i
+) TO '{TEST_DIR}/list_late_rows.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+foreach option parallel null_padding ignore_errors
+
+query TTI
+SELECT n1, n2, count(*)
+FROM read_csv(['{TEST_DIR}/list_no_comma.csv', '{TEST_DIR}/list_late_rows.csv'], comment = '#', header = false,
+	names = ['n1', 'n2'], {option} = true)
+GROUP BY ALL
+ORDER BY ALL;
+----
+a	b	1
+c	d	1
+x;Doe	z	2989
+y	z	10
+
+endloop
+
+# or if its first row or another one does not have it
+statement ok
+COPY (SELECT unnest(['# comment', 'm,x', 'n,y;z', 'o,y;z']) AS line)
+TO '{TEST_DIR}/list_first_row.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['# comment', 'p,y;z', 'q,x', 'r,y;z']) AS line)
+TO '{TEST_DIR}/list_second_row.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+foreach option parallel null_padding ignore_errors
+
+query TT
+SELECT n1, n2
+FROM read_csv(['{TEST_DIR}/list_no_comma.csv', '{TEST_DIR}/list_first_row.csv', '{TEST_DIR}/list_second_row.csv'],
+	comment = '#', header = false, names = ['n1', 'n2'], {option} = true)
+ORDER BY ALL;
+----
+a	b
+c	d
+m	x
+n	y;z
+o	y;z
+p	y;z
+q	x
+r	y;z
+
+endloop
+
+# or if it has fewer columns there than types were given, or a number only at its own delimiter
+statement ok
+COPY (SELECT unnest(['1;a;b', '2;a;b']) AS line)
+TO '{TEST_DIR}/list_three_semicolon.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['# comment', '3;x,y,z', '4;x,y,z']) AS line)
+TO '{TEST_DIR}/list_three_comma.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['# comment', '5,x;y;z,w', '6,x;y;z,w']) AS line)
+TO '{TEST_DIR}/list_three_both.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TTT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_three_semicolon.csv', '{TEST_DIR}/list_three_comma.csv',
+	'{TEST_DIR}/list_three_both.csv'], comment = '#', header = false, types = ['VARCHAR', 'VARCHAR', 'VARCHAR'])
+ORDER BY ALL;
+----
+1	a	b
+2	a	b
+3;x	y	z
+4;x	y	z
+5	x;y;z	w
+6	x;y;z	w
+
+# the first delimiter stays if a sampled file of the list has rows that need it
+statement ok
+COPY (SELECT unnest(['# comment', 'id;last, first', 'Doe, Jill', 'Doe, Jill']) AS line)
+TO '{TEST_DIR}/list_only_comma.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT "id;last", "first"
+FROM read_csv(['{TEST_DIR}/list_comment_1.csv', '{TEST_DIR}/list_only_comma.csv'], comment = '#')
+ORDER BY ALL;
+----
+1;Doe	 John
+2;Doe	 John
+Doe	 Jill
+Doe	 Jill
+
+# a file that has the columns of the first file at the first delimiter only
+statement ok
+COPY (SELECT unnest(['# comment', 'id;last, first, x;y', '9;Doe, Jade, 1;2', '9;Doe, Jade, 1;2']) AS line)
+TO '{TEST_DIR}/list_more_columns.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT "id;last", "first"
+FROM read_csv(['{TEST_DIR}/list_comment_1.csv', '{TEST_DIR}/list_more_columns.csv'], comment = '#')
+ORDER BY ALL;
+----
+1;Doe	 John
+2;Doe	 John
+9;Doe	 Jade
+9;Doe	 Jade
+
+# also if quotes decide it
+statement ok
+COPY (SELECT unnest(['# comment', 'id;last, first', '"3;Doe", Jane', '"4;Doe", Jane']) AS line)
+TO '{TEST_DIR}/list_comma_quotes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT "id;last", "first"
+FROM read_csv(['{TEST_DIR}/list_comment_1.csv', '{TEST_DIR}/list_comma_quotes.csv'], comment = '#')
+ORDER BY ALL;
+----
+1;Doe	 John
+2;Doe	 John
+3;Doe	 Jane
+4;Doe	 Jane
+
+# a file with other columns is an error
+statement ok
+COPY (SELECT unnest(['# comment', 'nr;city, country', '7;Rome, Italy', '8;Rome, Italy']) AS line)
+TO '{TEST_DIR}/list_other_names.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_comment_1.csv', '{TEST_DIR}/list_other_names.csv'], comment = '#');
+----
+Schema mismatch between globbed files
+
+# quotes already decide the delimiter of the first file, so the other files keep their types
+statement ok
+COPY (SELECT unnest(['# comment', 'id;last, first', '1;"Doe, John"', '2;"Doe, John"']) AS line)
+TO '{TEST_DIR}/list_quotes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['id;last, first', '3;Doe, Jade, 1', '4;Doe, Jade, 2']) AS line)
+TO '{TEST_DIR}/list_wide.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['id;last, first', 'x;Doe, Jack', 'y;Doe, Jack']) AS line)
+TO '{TEST_DIR}/list_plain_text.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT id, "last, first"
+FROM read_csv(['{TEST_DIR}/list_quotes.csv', '{TEST_DIR}/list_wide.csv', '{TEST_DIR}/list_plain_text.csv'],
+	comment = '#', maximum_sample_files = 2)
+ORDER BY ALL;
+----
+1	Doe, John
+2	Doe, John
+3	Doe, Jade, 1
+4	Doe, Jade, 2
+x	Doe, Jack
+y	Doe, Jack
+
+# quotes also decide the delimiter of a later file
+query TT
+SELECT n1, n2
+FROM read_csv(['{TEST_DIR}/list_text.csv', '{TEST_DIR}/list_comment_1.csv', '{TEST_DIR}/list_quotes.csv'],
+	comment = '#', names = ['n1', 'n2'])
+ORDER BY ALL;
+----
+1	Doe, John
+1;Doe	 John
+2	Doe, John
+2;Doe	 John
+x;Doe	 Jack
+y;Doe	 Jack
+
+statement ok
+COPY (SELECT unnest(['a,b', 'c,d']) AS line)
+TO '{TEST_DIR}/list_no_semicolon.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['# comment', 'v;"Doe, Jack"', 'w;"Doe, Jack"']) AS line)
+TO '{TEST_DIR}/list_text_quotes.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT *
+FROM read_csv(['{TEST_DIR}/list_no_semicolon.csv', '{TEST_DIR}/list_text_quotes.csv'], comment = '#', header = false)
+ORDER BY ALL;
+----
+a	b
+c	d
+v	Doe, Jack
+w	Doe, Jack
+
+# types given by name can name the columns of the other delimiter
+query TIT
+SELECT typeof(id), id, "last, first"
+FROM read_csv('{TEST_DIR}/list_comment_1.csv', comment = '#', types = {'id': 'INTEGER'})
+ORDER BY ALL;
+----
+INTEGER	1	Doe, John
+INTEGER	2	Doe, John
+
+query TT
+SELECT Delimiter, Columns
+FROM sniff_csv('{TEST_DIR}/list_comment_1.csv', comment = '#', types = {'id': 'INTEGER', 'last, first': 'VARCHAR'});
+----
+;	[{'name': id, 'type': INTEGER}, {'name': 'last, first', 'type': VARCHAR}]
+
+# or those of the first one
+query TT
+SELECT "id;last", "first"
+FROM read_csv('{TEST_DIR}/list_comment_1.csv', comment = '#', types = {'id;last': 'VARCHAR'})
+ORDER BY ALL;
+----
+1;Doe	 John
+2;Doe	 John
+
+query TT
+SELECT "id;last", "first"
+FROM read_csv(['{TEST_DIR}/list_comment_1.csv', '{TEST_DIR}/list_comment_2.csv'], comment = '#',
+	types = {'id;last': 'VARCHAR'})
+ORDER BY ALL;
+----
+1;Doe	 John
+2;Doe	 John
+3;Doe	 Jane
+4;Doe	 Jane
+
+statement error
+SELECT *
+FROM read_csv('{TEST_DIR}/list_comment_1.csv', comment = '#', types = {'id;last': 'VARCHAR', 'other': 'VARCHAR'});
+----
+Columns with names: "other" do not exist in the CSV File

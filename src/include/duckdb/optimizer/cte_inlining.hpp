@@ -25,6 +25,8 @@ class CTEInlining {
 public:
 	explicit CTEInlining(Optimizer &optimizer);
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);
+	//! Removes the CTEs that lost their last reader, unless this skips a write or a call of a volatile function
+	static void RemoveUnread(unique_ptr<LogicalOperator> &plan);
 	static bool IsAggregateOrWindow(const LogicalOperator &op);
 	static bool EndsInAggregateOrDistinct(const LogicalOperator &op);
 

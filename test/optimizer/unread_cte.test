@@ -1,0 +1,121 @@
+# name: test/optimizer/unread_cte.test
+# description: A CTE is removed with the last operator that reads it
+# group: [optimizer]
+
+statement ok
+CREATE TABLE o(id INTEGER, n INTEGER);
+
+statement ok
+INSERT INTO o VALUES (1, 1), (2, 1);
+
+statement ok
+CREATE TABLE facts AS SELECT i::INTEGER AS id, (i % 3)::INTEGER AS n FROM range(100) r(i);
+
+# nothing reads the columns of the join
+query II
+EXPLAIN WITH c AS MATERIALIZED (SELECT id FROM facts) SELECT o.id FROM o LEFT JOIN (SELECT DISTINCT id FROM c) d ON o.id = d.id;
+----
+physical_plan	<!REGEX>:.*CTE Name: [abc] .*
+
+# the removed join reads a CTE that reads other ones
+query II
+EXPLAIN WITH a AS MATERIALIZED (SELECT id, n FROM facts), b AS MATERIALIZED (SELECT id FROM a WHERE n = 1), c AS MATERIALIZED (SELECT id FROM b WHERE id > 2) SELECT o.id FROM o LEFT JOIN (SELECT DISTINCT id FROM c) d ON o.id = d.id;
+----
+physical_plan	<!REGEX>:.*CTE Name: [abc] .*
+
+# a column that only the removed CTE reads is not computed
+query II
+EXPLAIN WITH a AS MATERIALIZED (SELECT id, n + 1 AS label FROM facts), b AS MATERIALIZED (SELECT label FROM a GROUP BY label) SELECT a.id FROM a LEFT JOIN (SELECT DISTINCT label FROM b) d ON a.id = d.label;
+----
+physical_plan	<!REGEX>:.*label.*
+
+# the statistics show that the join has no match
+query II
+EXPLAIN WITH c AS MATERIALIZED (SELECT id, count(*) AS k FROM facts GROUP BY id) SELECT o.id, c.k FROM o LEFT JOIN c ON o.id = c.id AND o.id > 100;
+----
+physical_plan	<!REGEX>:.*CTE Name: [abc] .*
+
+query II
+EXPLAIN WITH c AS MATERIALIZED (SELECT id + 1000 AS id FROM facts) SELECT o.id FROM o WHERE NOT EXISTS (SELECT 1 FROM c WHERE c.id = o.id);
+----
+physical_plan	<!REGEX>:.*CTE Name: [abc] .*
+
+# a CTE that calls a volatile function stays
+statement ok
+CREATE SEQUENCE seq;
+
+query II
+WITH c AS MATERIALIZED (SELECT nextval('seq') AS id FROM range(3)) SELECT o.id, c.id FROM o LEFT JOIN c ON o.id = c.id AND o.id > 100 ORDER BY o.id;
+----
+1	NULL
+2	NULL
+
+query I
+SELECT nextval('seq');
+----
+4
+
+# a CTE that reads the result of such a call stays with it
+query I
+WITH a AS MATERIALIZED (SELECT id, nextval('seq') AS v FROM o), b AS MATERIALIZED (SELECT v AS id FROM a) SELECT count(a.id) FROM a LEFT JOIN b ON a.id = b.id AND a.id > 100;
+----
+2
+
+query I
+SELECT nextval('seq');
+----
+7
+
+# a CTE that writes stays
+statement ok
+CREATE TABLE log(i INTEGER);
+
+query I
+WITH c AS (INSERT INTO log VALUES (1), (2) RETURNING i) SELECT id FROM o ORDER BY id;
+----
+1
+2
+
+query I
+SELECT count(*) FROM log;
+----
+2
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+query I
+WITH c AS MATERIALIZED (SELECT id FROM facts) SELECT o.id FROM o LEFT JOIN (SELECT DISTINCT id FROM c) d ON o.id = d.id ORDER BY o.id;
+----
+1
+2
+
+# the second reader keeps the CTE with the columns that it needs
+query II
+WITH a AS MATERIALIZED (SELECT id, n FROM facts), b AS MATERIALIZED (SELECT n FROM a WHERE id > 5) SELECT o.id, (SELECT max(id) FROM a) FROM o LEFT JOIN (SELECT DISTINCT n FROM b) d ON o.id = d.n ORDER BY o.id;
+----
+1	99
+2	99
+
+query II
+WITH c AS MATERIALIZED (SELECT id, count(*) AS k FROM facts GROUP BY id) SELECT o.id, c.k FROM o LEFT JOIN c ON o.id = c.id AND o.id > 100 ORDER BY o.id;
+----
+1	NULL
+2	NULL
+
+query I
+WITH c AS MATERIALIZED (SELECT id + 1000 AS id FROM facts) SELECT o.id FROM o WHERE NOT EXISTS (SELECT 1 FROM c WHERE c.id = o.id) ORDER BY o.id;
+----
+1
+2
+
+# a CTE holds the correlated columns of the subquery
+query I
+SELECT o.id FROM o, LATERAL (SELECT count(*) FROM facts f WHERE f.id = o.id OR f.n = o.n) l ORDER BY o.id;
+----
+1
+2
+
+endloop

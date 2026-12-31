@@ -1,0 +1,23 @@
+# name: benchmark/micro/optimizer/unread_cte.benchmark
+# description: Benchmark of a view with a CTE that only the removed joins read
+# group: [optimizer]
+
+name Unread CTE
+group micro
+subgroup optimizer
+
+load
+CREATE TABLE devices AS SELECT i AS id, 'd' || i AS label FROM range(1000) t(i);
+CREATE TABLE events AS SELECT i % 1000 AS device, md5((i // 5000)::VARCHAR) AS session FROM range(10000000) t(i);
+CREATE VIEW device_sessions AS
+WITH sessions AS (SELECT device, session FROM events GROUP BY device, session)
+SELECT d.id, d.label, c.sessions, l.last_session
+FROM devices d
+LEFT JOIN (SELECT device, count(*) AS sessions FROM sessions GROUP BY device) c ON c.device = d.id
+LEFT JOIN (SELECT device, max(session) AS last_session FROM sessions GROUP BY device) l ON l.device = d.id;
+
+run
+SELECT count(id), max(label) FROM device_sessions;
+
+result II
+1000	d999

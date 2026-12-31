@@ -2,6 +2,7 @@
 
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/removed_subtree_effects.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -268,6 +269,34 @@ bool CTEInlining::Inline(unique_ptr<LogicalOperator> &op, LogicalOperator &mater
 		}
 		return success;
 	}
+}
+
+static void RemoveUnreadCTEs(unique_ptr<LogicalOperator> &op, RemovedSubtreeEffects &effects,
+                             unordered_set<TableIndex> &read_ctes) {
+	if (op->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		read_ctes.insert(op->Cast<LogicalCTERef>().cte_index);
+	}
+	if (op->type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		for (auto &child : op->children) {
+			RemoveUnreadCTEs(child, effects, read_ctes);
+		}
+		return;
+	}
+	// the query side goes first, as another CTE that reads this one can be removed there
+	RemoveUnreadCTEs(op->children[1], effects, read_ctes);
+	auto &definition = op->children[0];
+	auto is_read = read_ctes.find(op->Cast<LogicalMaterializedCTE>().table_index) != read_ctes.end();
+	if (!is_read && !effects.HasEffect(*definition)) {
+		op = std::move(op->children[1]);
+		return;
+	}
+	RemoveUnreadCTEs(definition, effects, read_ctes);
+}
+
+void CTEInlining::RemoveUnread(unique_ptr<LogicalOperator> &plan) {
+	RemovedSubtreeEffects effects(*plan);
+	unordered_set<TableIndex> read_ctes;
+	RemoveUnreadCTEs(plan, effects, read_ctes);
 }
 
 void PreventInlining::VisitOperator(LogicalOperator &op) {

@@ -575,6 +575,9 @@ void Optimizer::RunBuiltInOptimizers() {
 		common_aggregate.VisitOperator(*plan);
 	});
 
+	// statistics propagation also removes operators that return no row, with them a CTE can lose its last reader
+	RunOptimizer(OptimizerType::CTE_INLINING, [&]() { CTEInlining::RemoveUnread(plan); });
+
 	// statistics propagation removes filters, join conditions and aggregate children that it proves redundant.
 	// this can leave columns in a scan that nothing references any more - prune them again. so does a top-N rewrite
 	// with late materialization, which reads the payload in a second scan

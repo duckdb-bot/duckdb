@@ -1289,6 +1289,15 @@ ExportAggregateFunction::TryGetCombinedStateSerializer(const BoundAggregateFunct
 	                                           combine_data.bind_data.get());
 }
 
+bool ExportAggregateFunction::CombinesOrderDependentStates(const BoundAggregateFunction &function,
+                                                           optional_ptr<const FunctionData> bind_data) {
+	if (!bind_data || function.GetStateCombineCallback() != CombineAggrStateCombine) {
+		return false;
+	}
+	auto &aggr = bind_data->Cast<ExportAggregateBindData>().aggr;
+	return aggr.GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT;
+}
+
 void ExportAggregateFunction::SetStateExport(BoundAggregateExpression &aggregate, LogicalType state_layout) {
 	auto &bound_function = aggregate.FunctionMutable();
 	// functions with an explicit export callback use it as the finalize; others use the field-based serialization

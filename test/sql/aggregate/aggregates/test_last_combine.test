@@ -1,0 +1,88 @@
+# name: test/sql/aggregate/aggregates/test_last_combine.test
+# description: The aggregate last returns the value of the later state when two states of fixed size are combined
+# group: [aggregates]
+
+statement ok
+CREATE MACRO keep_last(x) AS last(x);
+
+statement ok
+CREATE MACRO keep_first(x) AS first(x);
+
+# a frame that ends on a block boundary of the segment tree and starts before that block
+query III
+SELECT id, keep_last(id) OVER w AS aggregate, last_value(id) OVER w AS expected
+FROM range(1, 41) t(id)
+WINDOW w AS (ORDER BY id ROWS BETWEEN 20 PRECEDING AND CURRENT ROW)
+QUALIFY aggregate <> expected;
+----
+
+# a frame that leaves a row out combines the part before the row with the part behind it
+query III
+SELECT id, keep_last(id) OVER w, keep_first(id) OVER w
+FROM range(1, 5) t(id)
+WINDOW w AS (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW)
+ORDER BY id;
+----
+1	4	2
+2	4	1
+3	4	1
+4	3	1
+
+# states that are combined in an order
+query IIII
+SELECT finalize(combine_aggr(last_state ORDER BY k)), finalize(combine_aggr(last_state ORDER BY k DESC)),
+       finalize(combine_aggr(first_state ORDER BY k)), finalize(combine_aggr(first_state ORDER BY k DESC))
+FROM (SELECT k, last(x) EXPORT_STATE AS last_state, first(x) EXPORT_STATE AS first_state
+      FROM (VALUES (1, 10), (2, 20), (3, 30)) t(k, x)
+      GROUP BY k);
+----
+30	10	10	30
+
+# a DISTINCT window over exported states combines them in the order of the frame
+foreach expr i i::VARCHAR
+
+query III
+SELECT i, finalize(combine_aggr(DISTINCT s) OVER w) AS aggregate, last_value({expr}) OVER w AS expected
+FROM (SELECT i, last({expr}) EXPORT_STATE AS s FROM range(1, 129) t(i) GROUP BY i)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 32 PRECEDING AND CURRENT ROW)
+QUALIFY aggregate IS DISTINCT FROM expected;
+----
+
+query III
+SELECT i, finalize(combine_aggr(DISTINCT s) OVER w) AS aggregate, first_value({expr}) OVER w AS expected
+FROM (SELECT i, first({expr}) EXPORT_STATE AS s FROM range(1, 129) t(i) GROUP BY i)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 32 PRECEDING AND CURRENT ROW)
+QUALIFY aggregate IS DISTINCT FROM expected;
+----
+
+endloop
+
+# the types with a state of fixed size, and NULLs in between
+statement ok
+CREATE TABLE vals AS
+SELECT id, CASE WHEN id % 7 = 0 THEN NULL ELSE id END AS big, (id % 2 = 0) AS bool, id::HUGEINT AS huge,
+       id::DOUBLE AS dbl, id::DECIMAL(10, 2) AS dec, DATE '2000-01-01' + id::INTEGER AS dt,
+       TIMESTAMP '2000-01-01' + to_hours(id) AS ts, to_days(id::INTEGER) AS iv
+FROM range(1, 5001) t(id);
+
+foreach col big bool huge dbl dec dt ts iv
+
+query I
+SELECT count(*)
+FROM (SELECT keep_last({col}) OVER w AS aggregate, last_value({col}) OVER w AS expected
+      FROM vals
+      WINDOW w AS (ORDER BY id ROWS BETWEEN 1000 PRECEDING AND 500 FOLLOWING))
+WHERE aggregate IS DISTINCT FROM expected;
+----
+0
+
+query I
+SELECT count(*)
+FROM (SELECT keep_last({col}) OVER w AS aggregate, last_value({col}) OVER w AS expected
+      FROM vals
+      WINDOW w AS (ORDER BY id ROWS BETWEEN 1000 PRECEDING AND 500 FOLLOWING EXCLUDE CURRENT ROW))
+WHERE aggregate IS DISTINCT FROM expected;
+----
+0
+
+endloop

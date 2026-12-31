@@ -1,0 +1,224 @@
+# name: test/sql/function/list/lambdas/lambda_constant_expression.test
+# description: A lambda reads its parameter in a DEFAULT, a macro parameter default and a SET value
+# group: [lambdas]
+
+# a parameter, a comprehension, the parameter of an outer lambda and two parameters
+statement ok
+CREATE TABLE defaults(
+	k INTEGER,
+	l INTEGER[] DEFAULT list_transform([1, 2], lambda e: e + 10),
+	c INTEGER[] DEFAULT [e * 2 FOR e IN [1, 2] IF e > 1],
+	n INTEGER[][] DEFAULT list_transform([1, 2], lambda x: list_transform([10, 20], lambda y: x + y)),
+	r INTEGER DEFAULT list_reduce([1, 2, 3], lambda a, b: a + b)
+);
+
+statement ok
+INSERT INTO defaults(k) VALUES (1);
+
+query IIIII
+SELECT * FROM defaults;
+----
+1	[11, 12]	[4]	[[11, 21], [12, 22]]	6
+
+# a default that is added and one that is set later
+statement ok
+ALTER TABLE defaults ADD COLUMN m INTEGER[] DEFAULT list_filter([1, 2, 3], lambda e: e > 1);
+
+statement ok
+ALTER TABLE defaults ALTER COLUMN l SET DEFAULT list_transform([1, 2], lambda e: e + 20);
+
+statement ok
+INSERT INTO defaults(k) VALUES (2);
+
+query III
+SELECT k, l, m FROM defaults ORDER BY k;
+----
+1	[11, 12]	[2, 3]
+2	[21, 22]	[2, 3]
+
+# a macro that holds the lambda
+statement ok
+CREATE MACRO add_ten(l) AS list_transform(l, lambda e: e + 10);
+
+statement ok
+CREATE TABLE macro_default(k INTEGER, l INTEGER[] DEFAULT add_ten([1, 2]));
+
+statement ok
+INSERT INTO macro_default(k) VALUES (1);
+
+query II
+SELECT * FROM macro_default;
+----
+1	[11, 12]
+
+# a name that is a value keyword stays the keyword there, also as the name of a parameter
+statement ok
+CREATE TABLE keyword_default(k INTEGER, l VARCHAR[] DEFAULT list_transform([1, 2], lambda user: user));
+
+statement ok
+INSERT INTO keyword_default(k) VALUES (1);
+
+query I
+SELECT l = [user, user] FROM keyword_default;
+----
+true
+
+# the default of a macro parameter
+statement ok
+CREATE MACRO with_default(x, l := list_transform([1, 2], lambda e: e + 10)) AS list_sum(l) + x;
+
+query I
+SELECT with_default(1);
+----
+24
+
+statement ok
+CREATE MACRO table_default(x, l := list_transform([1, 2], lambda e: e + 10)) AS TABLE SELECT unnest(l) + x AS v;
+
+query I
+SELECT * FROM table_default(1) ORDER BY v;
+----
+12
+13
+
+# the value of a setting
+statement ok
+SET max_expression_depth = list_sum(list_transform([400, 500], lambda e: e));
+
+query I
+SELECT current_setting('max_expression_depth');
+----
+900
+
+statement ok
+RESET max_expression_depth;
+
+# the list of a PIVOT
+statement ok
+CREATE TABLE pivoted AS SELECT 11 AS a, 1 AS b UNION ALL SELECT 12, 2;
+
+query II
+SELECT * FROM pivoted PIVOT (sum(b) FOR a IN (list_sum(list_transform([1], lambda e: e + 10)), 12));
+----
+1	2
+
+# a name that is no parameter of a lambda is still refused
+statement error
+CREATE TABLE refused(k INTEGER, l INTEGER[] DEFAULT list_transform([1, 2], lambda e: e + k));
+----
+DEFAULT value cannot contain column names
+
+statement error
+CREATE TABLE refused(k INTEGER, l INTEGER DEFAULT e);
+----
+DEFAULT value cannot contain column names
+
+statement error
+CREATE MACRO refused(x, l := list_transform([1, 2], lambda e: e + x)) AS x;
+----
+Default value for parameter "l" cannot contain column names
+
+statement error
+SET max_expression_depth = list_sum(list_transform([400, 500], lambda e: f));
+----
+SET value cannot contain column names
+
+statement error
+CREATE TABLE refused(k INTEGER, l INTEGER[] DEFAULT list_transform([1, 2], lambda e: (SELECT e)));
+----
+DEFAULT value cannot contain subqueries
+
+# a name with more than one part is no parameter, also when a table in scope has the name of the parameter
+statement error
+CREATE TABLE refused(k INTEGER, l INTEGER[] DEFAULT list_transform([{'a': 1}], lambda e: e.a));
+----
+DEFAULT value cannot contain column names
+
+statement ok
+CREATE TABLE at_table(i INTEGER);
+
+statement error
+SELECT * FROM at_table AS q, at_table AT (VERSION => list_sum(list_transform([1], lambda q: q.i)));
+----
+AT clause cannot contain column names
+
+statement error
+SELECT * FROM at_table AS q, pivoted PIVOT (sum(b) FOR a IN (list_sum(list_transform([1], lambda q: q.i))));
+----
+PIVOT IN list cannot contain column names
+
+# a function that takes one lambda and gets two keeps its error
+statement error
+CREATE TABLE refused(k INTEGER, l INTEGER[] DEFAULT list_transform(list_transform([1], lambda q: q), lambda y: y, lambda z: z));
+----
+No function matches the given name and argument types
+
+# a name in the argument of a macro is no parameter of a lambda in that macro
+statement ok
+CREATE MACRO add_each(v) AS list_transform([1, 2], lambda k: k + v);
+
+statement error
+CREATE TABLE refused(k INTEGER, l INTEGER[] DEFAULT add_each(k));
+----
+DEFAULT value cannot contain column names
+
+statement error
+CREATE TABLE refused(k INTEGER, l INTEGER[] DEFAULT add_each(v := k));
+----
+DEFAULT value cannot contain column names
+
+# also as the receiver of a method call
+statement error
+CREATE TABLE refused(k INTEGER, l INTEGER[] DEFAULT add_each(k.abs()));
+----
+DEFAULT value cannot contain column names
+
+statement error
+CREATE MACRO refused(x := add_each(k)) AS x;
+----
+Default value for parameter "x" cannot contain column names
+
+statement error
+SET max_expression_depth = list_sum(add_each(k));
+----
+SET value cannot contain column names
+
+statement error
+SELECT * FROM pivoted PIVOT (sum(b) FOR a IN (list_sum(add_each(k)), 12));
+----
+PIVOT IN list cannot contain column names
+
+# also when a lambda of another macro has a parameter with that name around the inner call
+statement ok
+CREATE MACRO through_lambda(z) AS list_transform([1], lambda k: add_each(z));
+
+statement error
+CREATE TABLE refused(k INTEGER, l INTEGER[][] DEFAULT through_lambda(k));
+----
+DEFAULT value cannot contain column names
+
+# an argument reads the parameter of a lambda around the call and of a lambda of its own
+statement ok
+CREATE TABLE macro_arguments(
+	k INTEGER,
+	l INTEGER[] DEFAULT add_each(10),
+	o INTEGER[][] DEFAULT list_transform([10], lambda z: add_each(z)),
+	i INTEGER[] DEFAULT add_each(list_sum(list_transform([1], lambda q: q + 1))),
+	t INTEGER[][] DEFAULT through_lambda(5),
+	r INTEGER[][] DEFAULT list_transform([-10], lambda z: add_each(z.abs()))
+);
+
+statement ok
+INSERT INTO macro_arguments(k) VALUES (1);
+
+query IIIIII
+SELECT * FROM macro_arguments;
+----
+1	[11, 12]	[[11, 12]]	[3, 4]	[[6, 7]]	[[11, 12]]
+
+# a name in an argument that the macro does not read stays accepted
+statement ok
+CREATE MACRO ignore_argument(v) AS 42;
+
+statement ok
+CREATE TABLE unused_argument(k INTEGER, l INTEGER DEFAULT ignore_argument(k));

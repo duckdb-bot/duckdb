@@ -22,8 +22,14 @@ public:
 
 protected:
 	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false) override;
+	BindResult BindMacro(const FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
+	                     optional_ptr<const WindowExpression> window) override;
 
 	string UnsupportedAggregateMessage() override;
+
+private:
+	//! The names written in the arguments of the macro calls that are being expanded
+	identifier_set_t macro_argument_names;
 };
 
 } // namespace duckdb

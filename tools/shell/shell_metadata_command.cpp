@@ -156,6 +156,7 @@ MetadataResult DumpTable(ShellState &state, const vector<string> &args) {
 
 	// The name alone does not find a table, because a table in another database or schema can have the same name
 	// Temporary tables come last, because they hide the tables with the same name when the dump is loaded
+	// Tables with foreign keys come after the others and in creation order, so that the tables they reference exist
 	zSql = StringUtil::Format(R"(
 WITH RECURSIVE schemas AS (
   SELECT oid, [schema_name] AS path FROM duckdb_schemas() WHERE parent_schema_oid IS NULL
@@ -166,7 +167,8 @@ WITH RECURSIVE schemas AS (
 SELECT table_name AS name, 'table' AS type, sql, database_name, path
 FROM duckdb_tables() WITH ORDINALITY JOIN schemas ON schema_oid = schemas.oid
 WHERE (%s) AND NOT internal AND sql NOT NULL
-ORDER BY temporary ASC, name = 'sqlite_sequence' ASC, ordinality ASC)",
+ORDER BY temporary ASC, name = 'sqlite_sequence' ASC,
+  CASE WHEN system.main.contains(sql, 'FOREIGN KEY') THEN table_oid ELSE 0 END ASC, ordinality ASC)",
 	                          zLike);
 	state.RunSchemaDumpQuery(zSql);
 	zSql = StringUtil::Format("SELECT sql FROM sqlite_schema "

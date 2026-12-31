@@ -411,6 +411,8 @@ unique_ptr<PreparedStatementReplacement> Planner::PrepareAgain(const Identifier 
 	try {
 		// the parameters keep the types they were bound with, which the arguments fit
 		Planner statement_planner(context);
+		// a fold that modifies a database waits until the statement binds with the values
+		statement_planner.binder->SetPrepareOnly();
 		for (const auto &entry : old.value_map) {
 			statement_planner.parameter_types.emplace(entry.first, old.GetType(entry.first));
 		}
@@ -462,6 +464,8 @@ void Planner::CreateExecutePlan(ExecuteStatement &statement) {
 		types = prepared.types;
 		properties = prepared.properties;
 		properties.parameter_count = execution.parameter_count;
+		// the parameters are evaluated by the EXECUTE statement itself
+		properties.MergeDatabases(execution.parameter_properties);
 		reused_statement = std::move(execution.prepared);
 		return;
 	}
@@ -476,6 +480,7 @@ void Planner::CreateExecutePlan(ExecuteStatement &statement) {
 			// the client context plans it, and binds with the values if it cannot run this execution
 			properties = replacement->prepared->properties;
 			properties.parameter_count = execution.parameter_count;
+			properties.MergeDatabases(execution.parameter_properties);
 			replacement->execution = make_uniq<PreparedExecution>(std::move(execution));
 			return;
 		}

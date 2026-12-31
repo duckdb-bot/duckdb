@@ -358,15 +358,15 @@ void DuckTransaction::Cleanup(VisibilityBound lowest_visibility_bound) {
 	undo_buffer.Cleanup(lowest_visibility_bound);
 }
 
-StorageLockKey DuckTransaction::GetCheckpointLockForStatement() {
+StorageLockKey DuckTransaction::GetCheckpointLockForStatement(ClientContext &context) {
 	lock_guard<mutex> guard(lock_keys_lock);
 	if (checkpoint_lock) {
 		return StorageLockKey();
 	}
-	return GetTransactionManager().SharedCheckpointLock();
+	return GetTransactionManager().SharedCheckpointLock(context);
 }
 
-void DuckTransaction::SetModifications(DatabaseModificationType type) {
+void DuckTransaction::SetModifications(ClientContext &context, DatabaseModificationType type) {
 	lock_guard<mutex> guard(lock_keys_lock);
 	if (!checkpoint_lock) {
 		bool require_write_lock = false;
@@ -379,7 +379,7 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 
 		if (require_write_lock) {
 			// obtain a shared checkpoint lock to prevent concurrent checkpoints while this transaction is running
-			checkpoint_lock = GetTransactionManager().SharedCheckpointLock();
+			checkpoint_lock = GetTransactionManager().SharedCheckpointLock(context);
 		}
 	}
 	if (!vacuum_lock) {
@@ -388,7 +388,7 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 		require_vacuum_lock = require_vacuum_lock || type.DeleteData();
 
 		if (require_vacuum_lock) {
-			vacuum_lock = GetTransactionManager().SharedVacuumLock();
+			vacuum_lock = GetTransactionManager().SharedVacuumLock(context);
 		}
 	}
 }

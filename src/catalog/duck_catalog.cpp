@@ -178,13 +178,13 @@ optional_ptr<SchemaCatalogEntry> DuckCatalog::LookupSchema(CatalogTransaction tr
 
 DatabaseSize DuckCatalog::GetDatabaseSize(ClientContext &context) {
 	auto &transaction = DuckTransactionManager::Get(db);
-	auto lock = transaction.SharedCheckpointLock();
+	auto lock = transaction.SharedCheckpointLock(context);
 	return db.GetStorageManager().GetDatabaseSize();
 }
 
 vector<MetadataBlockInfo> DuckCatalog::GetMetadataInfo(ClientContext &context) {
 	auto &transaction = DuckTransactionManager::Get(db);
-	auto lock = transaction.SharedCheckpointLock();
+	auto lock = transaction.SharedCheckpointLock(context);
 	return db.GetStorageManager().GetMetadataInfo();
 }
 

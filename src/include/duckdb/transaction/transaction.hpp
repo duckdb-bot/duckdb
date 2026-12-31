@@ -57,7 +57,7 @@ public:
 	//! Promotes the transaction to a read-write transaction
 	DUCKDB_API virtual void SetReadWrite();
 	//! Sets the database modifications that are planned to be performed in this transaction
-	DUCKDB_API virtual void SetModifications(DatabaseModificationType type);
+	DUCKDB_API virtual void SetModifications(ClientContext &context, DatabaseModificationType type);
 
 	virtual bool IsDuckTransaction() const {
 		return false;

@@ -71,8 +71,8 @@ public:
 	void PushAttach(AttachedDatabase &db);
 
 	//! Acquire a shared checkpoint lock for a statement, or return an empty key if this transaction already holds one.
-	StorageLockKey GetCheckpointLockForStatement();
-	void SetModifications(DatabaseModificationType type) override;
+	StorageLockKey GetCheckpointLockForStatement(ClientContext &context);
+	void SetModifications(ClientContext &context, DatabaseModificationType type) override;
 
 	bool ShouldWriteToWAL(AttachedDatabase &db);
 	ErrorData PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db) noexcept;

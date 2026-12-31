@@ -21,7 +21,7 @@ void Transaction::SetReadWrite() {
 	is_read_only = false;
 }
 
-void Transaction::SetModifications(DatabaseModificationType type) {
+void Transaction::SetModifications(ClientContext &context, DatabaseModificationType type) {
 }
 
 } // namespace duckdb

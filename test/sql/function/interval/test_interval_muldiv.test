@@ -98,3 +98,44 @@ select (interval '1 days') * 2::BIGINT;
 ----
 2 days
 
+# the integer can be larger than the months and the days of an interval
+query I
+SELECT TIMESTAMP '1970-01-01' + INTERVAL 1 MICROSECOND * us FROM range(1700000000000000, 1700000000000003) t(us);
+----
+2023-11-14 22:13:20
+2023-11-14 22:13:20.000001
+2023-11-14 22:13:20.000002
+
+query III
+SELECT INTERVAL 1 MILLISECOND * 2147483648, (-3000000000) * INTERVAL 1 MICROSECOND, INTERVAL 0 DAYS * (-9223372036854775808);
+----
+596:31:23.648	-00:50:00	00:00:00
+
+query I
+SELECT INTERVAL '-1 month -1 day' * 2147483648;
+----
+-178956970 years -8 months -2147483648 days
+
+query I
+SELECT finalize(combine_aggr(s, 3000000000)) FROM (SELECT avg(i) EXPORT_STATE AS s FROM (VALUES (INTERVAL 1 SECOND)) t(i));
+----
+00:00:01
+
+foreach part DAY MONTH
+
+statement error
+SELECT INTERVAL 1 {part} * 2147483648;
+----
+<REGEX>:Out of Range Error.*Overflow in multiplication of INT32 \(1 \* 2147483648\).*
+
+statement error
+SELECT INTERVAL 2 {part} * 9223372036854775807;
+----
+<REGEX>:Out of Range Error.*Overflow in multiplication of INT32 \(2 \* 9223372036854775807\).*
+
+endloop
+
+statement error
+SELECT INTERVAL 2 MICROSECONDS * 9223372036854775807;
+----
+<REGEX>:Out of Range Error.*Overflow in multiplication of INT64.*

@@ -442,6 +442,9 @@ void CSVReaderOptions::SetWriteOption(Context &context, const Identifier &loptio
 		force_quote = ParseColumnList(value, name_list, loption);
 	} else if (loption == "date_format" || loption == "dateformat") {
 		string format = ParseString(value, loption);
+		if (StringUtil::CIEquals(format, "iso")) {
+			format = "%Y-%m-%d";
+		}
 		SetDateFormat(LogicalTypeId::DATE, format, false);
 	} else if (loption == "timestamp_format" || loption == "timestampformat") {
 		string format = ParseString(value, loption);

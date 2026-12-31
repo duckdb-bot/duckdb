@@ -27,6 +27,12 @@ static const DefaultMacro JSON_MACROS[] = {
      "(x TIMESTAMP_NS, format) AS strftime(x, format), "
      "(x TIMESTAMPTZ, format) AS strftime(x, format), "
      "(x TIMESTAMPTZ_NS, format) AS strftime(x, format);"},
+    {DEFAULT_SCHEMA, "json_copy_strftime_if_timestamp_utc",
+     "(x, format) AS x, (x TIMESTAMP, format) AS strftime(x, format), "
+     "(x TIMESTAMP_NS, format) AS strftime(x, format), "
+     "(x TIMESTAMPTZ, format) AS coalesce(strftime(make_timestamp(epoch_us(x)), format), CAST(x AS VARCHAR)), "
+     "(x TIMESTAMPTZ_NS, format) AS "
+     "coalesce(strftime(make_timestamp_ns(epoch_ns(x)), format), CAST(x AS VARCHAR));"},
     {nullptr, nullptr, nullptr}};
 
 static void LoadInternal(ExtensionLoader &loader) {

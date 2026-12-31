@@ -33,9 +33,9 @@ BindResult HavingBinder::BindColumnRef(const ParsedExpression &expr_p, idx_t dep
 		if (lambda_ref) {
 			return BindLambdaReference(lambda_ref->Cast<LambdaRefExpression>(), depth);
 		}
-		// column was not found - check if it is a SQL value function
+		// the name is an SQL value function unless an enclosing scope has a column of that name
 		auto value_function = GetSQLValueFunction(col_ref.GetColumnName());
-		if (value_function) {
+		if (value_function && !EnclosingScopeHasColumn(col_ref)) {
 			return BindExpression(*value_function, depth);
 		}
 	}

@@ -1,0 +1,94 @@
+# name: test/sql/index/index_key_list_distinct.test
+# description: Index keys over list_distinct and list_unique do not use comparison keys, so existing indexes stay valid
+# group: [index]
+
+load {TEST_DIR}/index_key_list_distinct.db
+
+foreach key list_unique(l) len(list_distinct(l))
+
+# the first list of every table holds two elements that are equal in a query and are stored differently
+statement ok
+CREATE OR REPLACE TABLE strings AS SELECT 1 AS id, ['A' COLLATE NOCASE, 'a'] AS l UNION ALL SELECT 2, ['b'];
+
+statement ok
+CREATE OR REPLACE TABLE intervals AS SELECT 1 AS id, [INTERVAL 1 MONTH, INTERVAL 30 DAY] AS l UNION ALL SELECT 2, [INTERVAL 1 DAY];
+
+statement ok
+CREATE OR REPLACE TABLE variants AS SELECT 1 AS id, [1::TINYINT::VARIANT, 1::BIGINT::VARIANT] AS l UNION ALL SELECT 2, [2::VARIANT];
+
+statement ok
+CREATE OR REPLACE TABLE structs AS SELECT 1 AS id, [{'i': INTERVAL 1 MONTH}, {'i': INTERVAL 30 DAY}] AS l UNION ALL SELECT 2, [{'i': INTERVAL 1 DAY}];
+
+# these elements are equal under a default collation only
+statement ok
+CREATE OR REPLACE TABLE plain AS SELECT 1 AS id, ['A', 'a'] AS l UNION ALL SELECT 2, ['b'];
+
+foreach table strings intervals variants structs plain
+
+# the key of the first list counts both elements, so it differs from the key of the second list
+statement ok
+CREATE UNIQUE INDEX {table}_key ON {table} ({key});
+
+endloop
+
+# a query compares by keys, so it is not answered from the index
+foreach table strings intervals variants structs
+
+query II
+SELECT id, {key} FROM {table} WHERE {key} = 1 ORDER BY id
+----
+1	1
+2	1
+
+endloop
+
+query II
+EXPLAIN ANALYZE SELECT id FROM plain WHERE {key} = 1
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+restart
+
+statement ok
+SET default_collation = 'nocase'
+
+foreach table strings intervals variants structs plain
+
+query II
+SELECT id, {key} FROM {table} WHERE {key} = 1 ORDER BY id
+----
+1	1
+2	1
+
+# the stored keys are found again when a row changes or goes
+statement error
+INSERT INTO {table} SELECT 3, l FROM {table} WHERE id = 1
+----
+Duplicate key
+
+statement error
+INSERT INTO {table} SELECT 3, l[2:2] FROM {table} WHERE id = 1
+----
+Duplicate key
+
+statement ok
+CREATE OR REPLACE TEMP TABLE first_list AS SELECT l FROM {table} WHERE id = 1
+
+statement ok
+DELETE FROM {table} WHERE id = 1
+
+# the second row gets the key that the deleted row had
+statement ok
+UPDATE {table} SET l = (SELECT l FROM first_list) WHERE id = 2
+
+query III
+SELECT id, len(l), {key} FROM {table}
+----
+2	2	1
+
+endloop
+
+statement ok
+RESET default_collation
+
+endloop

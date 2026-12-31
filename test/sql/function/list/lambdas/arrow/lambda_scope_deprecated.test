@@ -166,3 +166,9 @@ statement error
 SELECT list_reduce([1, 2, 3, 4], x *++++++++* y -> x - y) AS l;
 ----
 Binder Error: Invalid lambda parameters!
+
+# a window call written as a method is left alone inside a lambda, also when a column has the name of the parameter
+statement error
+SELECT list_transform([1], x -> x.max() OVER ()) FROM (SELECT 7 AS x);
+----
+Aggregate Function with name max does not exist

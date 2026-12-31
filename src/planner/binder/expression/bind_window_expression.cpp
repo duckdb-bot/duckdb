@@ -12,6 +12,7 @@
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -118,9 +119,13 @@ static unique_ptr<ParsedExpression> RewriteFilteredCountStar(const WindowExpress
 	return result;
 }
 
-BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window, idx_t depth) {
-	QueryErrorContext error_context(window.GetQueryLocation());
+BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window_p, idx_t depth) {
+	QueryErrorContext error_context(window_p.GetQueryLocation());
 
+	// a call that is a method of a column is bound in the form it resolves to
+	ColumnQualifier qualifier(binder, lambda_bindings);
+	auto qualified = qualifier.QualifyMethodCall(window_p);
+	const auto &window = qualified ? qualified->Cast<WindowExpression>() : window_p;
 	auto filtered_count_star = RewriteFilteredCountStar(window);
 	if (filtered_count_star) {
 		return BindWindowExpression(filtered_count_star->Cast<WindowExpression>(), depth);

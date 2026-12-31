@@ -8,6 +8,7 @@ add_library_unity(
   test_checksum.cpp
   test_storage.cpp
   test_storage_lock.cpp
+  test_storage_version_upgrade.cpp
   test_database_size.cpp
   test_dict_fsst_size_estimate.cpp
   test_revert_append_segments.cpp

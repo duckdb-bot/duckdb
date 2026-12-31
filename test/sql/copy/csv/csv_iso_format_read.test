@@ -1,0 +1,192 @@
+# name: test/sql/copy/csv/csv_iso_format_read.test
+# description: The CSV reader knows the name iso for the date and timestamp formats
+# group: [csv]
+
+# A database that was exported with the timestamp format iso is imported again
+statement ok
+ATTACH ':memory:' AS iso_export;
+
+statement ok
+CREATE TABLE iso_export.exported (x INTEGER, d DATE, ts TIMESTAMP);
+
+statement ok
+INSERT INTO iso_export.exported
+VALUES
+	(1, '2020-01-02', '2020-01-02 03:04:05'),
+	(2, '2020-12-31', '2020-12-31 23:59:59.999999'),
+	(3, 'infinity', 'infinity'),
+	(4, '-infinity', '-infinity'),
+	(5, NULL, NULL);
+
+statement ok
+EXPORT DATABASE iso_export TO '{TEMP_DIR}/export_iso_format' (FORMAT csv, TIMESTAMPFORMAT 'iso');
+
+statement ok
+IMPORT DATABASE '{TEMP_DIR}/export_iso_format';
+
+query III
+SELECT * FROM exported ORDER BY x;
+----
+1	2020-01-02	2020-01-02 03:04:05
+2	2020-12-31	2020-12-31 23:59:59.999999
+3	infinity	infinity
+4	-infinity	-infinity
+5	NULL	NULL
+
+# COPY FROM reads the dates and the timestamps of a file with both formats
+statement ok
+COPY (
+	SELECT unnest([
+		'x,d,ts', '1,2020-01-02,2020-01-02T03:04:05.000000Z', '2,2020-12-31,2020-12-31T23:59:59.999999Z',
+		'3,infinity,-infinity', '4,,'
+	]) AS line
+)
+TO '{TEMP_DIR}/iso_format.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+CREATE TABLE copied (x INTEGER, d DATE, ts TIMESTAMP);
+
+statement ok
+COPY copied FROM '{TEMP_DIR}/iso_format.csv' (HEADER, DATEFORMAT 'iso', TIMESTAMPFORMAT 'iso');
+
+query III
+SELECT * FROM copied ORDER BY x;
+----
+1	2020-01-02	2020-01-02 03:04:05
+2	2020-12-31	2020-12-31 23:59:59.999999
+3	infinity	-infinity
+4	NULL	NULL
+
+# The name in other letters, with the other spelling of the options
+statement ok
+CREATE TABLE copied_again (x INTEGER, d DATE, ts TIMESTAMP);
+
+statement ok
+COPY copied_again FROM '{TEMP_DIR}/iso_format.csv' (HEADER, DATE_FORMAT 'ISO', TIMESTAMP_FORMAT 'Iso');
+
+query III
+SELECT * FROM copied_again ORDER BY x;
+----
+1	2020-01-02	2020-01-02 03:04:05
+2	2020-12-31	2020-12-31 23:59:59.999999
+3	infinity	-infinity
+4	NULL	NULL
+
+# read_csv detects a DATE and a TIMESTAMP column with the formats
+query TTIII
+SELECT typeof(d), typeof(ts), *
+FROM read_csv('{TEMP_DIR}/iso_format.csv', dateformat = 'iso', timestampformat = 'iso')
+ORDER BY x;
+----
+DATE	TIMESTAMP	1	2020-01-02	2020-01-02 03:04:05
+DATE	TIMESTAMP	2	2020-12-31	2020-12-31 23:59:59.999999
+DATE	TIMESTAMP	3	infinity	-infinity
+DATE	TIMESTAMP	4	NULL	NULL
+
+query II
+SELECT DateFormat, TimestampFormat
+FROM sniff_csv('{TEMP_DIR}/iso_format.csv', dateformat = 'iso', timestampformat = 'iso');
+----
+%Y-%m-%d	%Y-%m-%dT%H:%M:%S.%fZ
+
+# Each format alone
+query TT
+SELECT DISTINCT typeof(d), typeof(ts) FROM read_csv('{TEMP_DIR}/iso_format.csv', date_format = 'iso');
+----
+DATE	TIMESTAMP WITH TIME ZONE
+
+query TT
+SELECT DISTINCT typeof(d), typeof(ts) FROM read_csv('{TEMP_DIR}/iso_format.csv', timestamp_format = 'iso');
+----
+DATE	TIMESTAMP
+
+# A TIMESTAMPTZ column reads the Z of the format as UTC
+query I
+SELECT ts = TIMESTAMPTZ '2020-01-02 03:04:05+00'
+FROM read_csv(
+	'{TEMP_DIR}/iso_format.csv',
+	timestampformat = 'iso',
+	header = true,
+	columns = {'x': 'INTEGER', 'd': 'DATE', 'ts': 'TIMESTAMPTZ'}
+)
+WHERE x = 1;
+----
+true
+
+# The name stands for its format, so dates and timestamps in another form are not detected with it
+statement ok
+COPY (SELECT unnest(['x,d,ts', '1,02.01.2020,02.01.2020 03:04:05', '2,03.01.2020,03.01.2020 03:04:05']) AS line)
+TO '{TEMP_DIR}/iso_format_detect.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query TT
+SELECT DISTINCT typeof(d), typeof(ts) FROM read_csv('{TEMP_DIR}/iso_format_detect.csv');
+----
+DATE	TIMESTAMP
+
+query TT
+SELECT DISTINCT typeof(d), typeof(ts)
+FROM read_csv('{TEMP_DIR}/iso_format_detect.csv', dateformat = 'iso', timestampformat = 'iso');
+----
+VARCHAR	VARCHAR
+
+# A value in another form is an error for a column of the type
+statement ok
+COPY (SELECT unnest(['x,d,ts', '1,2020-01-02,2020-01-02T03:04:05.000000Z', '2,03.01.2020,2020-01-03 03:04:05']) AS line)
+TO '{TEMP_DIR}/iso_format_other.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement error
+SELECT *
+FROM read_csv(
+	'{TEMP_DIR}/iso_format_other.csv',
+	timestampformat = 'iso',
+	header = true,
+	columns = {'x': 'INTEGER', 'd': 'VARCHAR', 'ts': 'TIMESTAMP'}
+);
+----
+Could not convert string "2020-01-03 03:04:05" to 'TIMESTAMP'
+
+statement error
+SELECT *
+FROM read_csv(
+	'{TEMP_DIR}/iso_format_other.csv',
+	dateformat = 'iso',
+	header = true,
+	columns = {'x': 'INTEGER', 'd': 'DATE', 'ts': 'VARCHAR'}
+);
+----
+Could not convert string "03.01.2020" to 'DATE'
+
+# The rows that the formats read are kept with ignore_errors
+query III
+SELECT *
+FROM read_csv(
+	'{TEMP_DIR}/iso_format_other.csv',
+	dateformat = 'iso',
+	timestampformat = 'iso',
+	header = true,
+	ignore_errors = true,
+	columns = {'x': 'INTEGER', 'd': 'DATE', 'ts': 'TIMESTAMP'}
+);
+----
+1	2020-01-02	2020-01-02 03:04:05
+
+# The text iso is not a date
+statement ok
+COPY (SELECT unnest(['x,d', '1,iso']) AS line)
+TO '{TEMP_DIR}/iso_format_text.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query TT
+SELECT typeof(d), d FROM read_csv('{TEMP_DIR}/iso_format_text.csv', dateformat = 'iso');
+----
+VARCHAR	iso
+
+statement error
+SELECT *
+FROM read_csv(
+	'{TEMP_DIR}/iso_format_text.csv',
+	dateformat = 'iso',
+	header = true,
+	columns = {'x': 'INTEGER', 'd': 'DATE'}
+);
+----
+Could not convert string "iso" to 'DATE'

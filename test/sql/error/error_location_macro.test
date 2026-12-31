@@ -1,0 +1,127 @@
+# name: test/sql/error/error_location_macro.test
+# description: An error in the body of a macro is marked at the macro call
+# group: [error]
+
+statement ok
+CREATE TABLE s(id INTEGER, v INTEGER, st STRUCT(a INTEGER))
+
+statement ok
+CREATE MACRO total(x) AS sum(x)
+
+statement ok
+CREATE MACRO plus_one(x) AS x + 1
+
+statement ok
+CREATE MACRO outer_total(x) AS total(x) + 1
+
+statement ok
+CREATE MACRO in_subquery(x) AS (SELECT max(id) FROM s WHERE id + x > 0)
+
+statement ok
+CREATE MACRO in_lambda(x) AS list_transform([x], lambda e: e + 1)
+
+statement ok
+CREATE MACRO max_ordered(x, y := 'abc') AS max((SELECT x ORDER BY y))
+
+statement ok
+CREATE MACRO far(x) AS 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + sum(x)
+
+statement ok
+CREATE TYPE dropped_type AS INTEGER
+
+statement ok
+CREATE MACRO to_dropped_type(x) AS CAST(x AS dropped_type)
+
+statement ok
+DROP TYPE dropped_type
+
+# an aggregate of the body
+statement error
+SELECT id FROM s WHERE (total(v) > 0)
+----
+LINE 1: SELECT id FROM s WHERE (total(v) > 0)
+                                ^^^^^^^^
+
+# a function of the body that does not take the argument
+statement error
+SELECT id, plus_one(st) FROM s
+----
+LINE 1: SELECT id, plus_one(st) FROM s
+                   ^^^^^^^^^^^^
+
+# the second of two calls
+statement error
+SELECT plus_one(v), plus_one(st) FROM s
+----
+LINE 1: SELECT plus_one(v), plus_one(st) FROM s
+                            ^^^^^^^^^^^^
+
+# a macro called in the body of a macro
+statement error
+SELECT id FROM s WHERE (outer_total(v) > 0)
+----
+LINE 1: SELECT id FROM s WHERE (outer_total(v) > 0)
+                                ^^^^^^^^^^^^^^
+
+# a subquery as the body
+statement error
+SELECT id, in_subquery(st) FROM s
+----
+LINE 1: SELECT id, in_subquery(st) FROM s
+                   ^^^^^^^^^^^^^^^
+
+# a lambda in the body
+statement error
+SELECT id, in_lambda(st) FROM s
+----
+LINE 1: SELECT id, in_lambda(st) FROM s
+                   ^^^^^^^^^^^^^
+
+# the default of a parameter
+statement error
+SELECT max_ordered(v) FROM s
+----
+LINE 1: SELECT max_ordered(v) FROM s
+               ^^^^^^^^^^^^^^
+
+# the default of a parameter of a window macro
+statement error
+SELECT id, max_ordered(v) OVER () FROM s
+----
+LINE 1: SELECT id, max_ordered(v) OVER () FROM s
+                   ^^^^^^^^^^^^^^^^^^^^^^
+
+# the type of a cast in the body
+statement error
+SELECT to_dropped_type(1)
+----
+LINE 1: SELECT to_dropped_type(1)
+               ^^^^^^^^^^^^^^^^^^
+
+# a body that starts beyond the end of the query
+statement error
+SELECT 1 FROM s WHERE (far(v) > 0)
+----
+LINE 1: SELECT 1 FROM s WHERE (far(v) > 0)
+                               ^^^^^^
+
+# a call in a prepared statement
+statement error
+PREPARE p AS SELECT plus_one(st) FROM s
+----
+LINE 1: PREPARE p AS SELECT plus_one(st) FROM s
+                            ^^^^^^^^^^^^
+
+# an error in an argument keeps its own place
+statement error
+SELECT total(nope) FROM s
+----
+LINE 1: SELECT total(nope) FROM s
+                     ^^^^
+
+# a macro call as the argument
+statement error
+SELECT plus_one(plus_one(st)) FROM s
+----
+LINE 1: SELECT plus_one(plus_one(st)) FROM s
+                        ^^^^^^^^^^^^

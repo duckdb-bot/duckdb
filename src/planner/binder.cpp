@@ -758,6 +758,21 @@ bool Binder::HasVisibleScopedMacros() {
 	return false;
 }
 
+vector<reference<MacroCatalogEntry>> Binder::GetVisibleScopedMacros() {
+	vector<reference<MacroCatalogEntry>> result;
+	optional_ptr<Binder> current = this;
+	while (current && current->catalog_owned_binding_depth == 0) {
+		for (auto &macro : current->scoped_macros) {
+			result.push_back(*macro);
+		}
+		if (current->binder_type == BinderType::VIEW_BINDER || current->hide_enclosing_scoped_macros) {
+			break;
+		}
+		current = current->parent ? current->parent.get() : current->scoped_macro_scope;
+	}
+	return result;
+}
+
 void Binder::InheritScopedMacros(Binder &scope) {
 	D_ASSERT(!parent);
 	scoped_macro_scope = &scope;

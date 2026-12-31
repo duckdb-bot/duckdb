@@ -1,0 +1,124 @@
+# name: test/sql/function/list/lambdas/macro_argument_names_nested_schema.test
+# description: A macro in a schema of a schema or behind a view holds the name of a lambda parameter of another macro
+# group: [lambdas]
+
+# nested schemas require v2 storage, so they live in an attached in-memory catalog
+
+statement ok
+ATTACH ':memory:' AS nested_db;
+
+statement ok
+USE nested_db;
+
+statement ok
+CREATE SCHEMA x;
+
+statement ok
+CREATE MACRO x.only_here(a) AS a + 1000;
+
+statement ok
+CREATE TABLE ch AS SELECT 1000 AS __lambda_x, 10 AS x;
+
+statement ok
+CREATE SCHEMA sn;
+
+statement ok
+CREATE SCHEMA sn.t;
+
+statement ok
+CREATE MACRO sn.t.hidden_deep(l, n) AS list_transform(l, lambda z: z + n + x);
+
+statement ok
+CREATE MACRO outer_nested(l, n) AS list_transform(l, lambda x: x + n + sn.t.hidden_deep([2], 0)[1]);
+
+# the name in the called macro reads the lambda parameter, so the parameter keeps its name
+
+query II
+SELECT outer_nested([1], 100), outer_nested([1], x.only_here(-900)) FROM ch;
+----
+[104]	[104]
+
+query I
+SELECT count(*) FROM ch WHERE outer_nested([1], x.only_here(-900)) = [104];
+----
+1
+
+statement ok
+CREATE MACRO touter_nested(l, n) AS TABLE
+	SELECT list_transform(l, lambda x: x + n + sn.t.hidden_deep([2], 0)[1]) AS r;
+
+query I
+SELECT t.r FROM ch, touter_nested([1], x.only_here(-900)) t;
+----
+[104]
+
+statement ok
+DROP MACRO sn.t.hidden_deep;
+
+# a view in another database binds with a search path of its own, which finds another macro for a call in a
+# called macro than the place where that macro is expanded
+
+statement ok
+ATTACH ':memory:' AS view_db;
+
+statement ok
+CREATE SCHEMA view_db.x;
+
+statement ok
+CREATE MACRO view_db.x.only_here(a) AS a + 1000;
+
+statement ok
+CREATE SCHEMA view_db.p;
+
+statement ok
+CREATE SCHEMA view_db.p.s;
+
+statement ok
+CREATE MACRO view_db.p.s.add_field(v) AS v;
+
+statement ok
+CREATE MACRO add_field(v) AS list_transform([v], lambda z: z + x)[1];
+
+statement ok
+CREATE MACRO via_field(p) AS p.s.add_field();
+
+statement ok
+CREATE MACRO outer_view(l, n) AS list_transform(l, lambda x: x + n + via_field({'s': 2}));
+
+statement ok
+CREATE VIEW view_db.v AS
+	SELECT outer_view([1], 100) AS literal, outer_view([1], x.only_here(-900)) AS renamed FROM nested_db.ch;
+
+query II
+SELECT literal, renamed FROM view_db.v;
+----
+[104]	[104]
+
+statement ok
+CREATE VIEW view_db.matching AS
+	SELECT count(*) AS n FROM nested_db.ch WHERE outer_view([1], x.only_here(-900)) = [104];
+
+query I
+SELECT n FROM view_db.matching;
+----
+1
+
+statement ok
+DROP MACRO add_field;
+
+# a count with a filter over a window is bound under the name count, which a macro of that name stands in for
+
+statement ok
+CREATE MACRO count(v) AS sum(v::INTEGER) + list_transform([v], lambda z: z::INTEGER + x)[1];
+
+statement ok
+CREATE MACRO outer_count(l, n) AS TABLE
+	SELECT list_transform(l, lambda x: x + n + count_star() FILTER (WHERE true) OVER ()) AS r;
+
+query II
+SELECT a.r, b.r FROM outer_count([1], 100) a, outer_count([1], x.only_here(-900)) b;
+----
+[104]	[104]
+
+statement ok
+DROP MACRO count;

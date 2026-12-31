@@ -287,6 +287,7 @@ unique_ptr<DummyBinding> MacroFunction::CreateDummyBinding(
 
 	auto res = make_uniq<DummyBinding>(types, names, name.GetIdentifierName());
 	res->arguments = &positional_arguments;
+	res->macro = macro_def;
 	return res;
 }
 

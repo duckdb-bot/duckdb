@@ -470,7 +470,7 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(InsertQueryNode &node) {
 	target_ref.SetQualifiedName(node.qualified_name);
 
 	RemoteBindAnalyzer target_analyzer(this);
-	auto result = target_analyzer.Rewrite(target_ref);
+	auto result = target_analyzer.Rewrite(target_ref, true);
 	if (node.select_statement) {
 		RemoteBindAnalyzer select_analyzer(this);
 		auto select_result = select_analyzer.Rewrite(*node.select_statement->node);
@@ -510,7 +510,7 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(InsertQueryNode &node) {
 }
 
 CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(DeleteQueryNode &node) {
-	auto result = Rewrite(node.table);
+	auto result = Rewrite(node.table, true);
 	vector<CatalogPushdownResult> using_results;
 	for (auto &using_clause : node.using_clauses) {
 		auto using_result = Rewrite(using_clause);
@@ -530,7 +530,7 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(DeleteQueryNode &node) {
 }
 
 CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(UpdateQueryNode &node) {
-	auto result = Rewrite(node.table);
+	auto result = Rewrite(node.table, true);
 	auto from_result = CatalogPushdownResult::NoCatalogReference();
 	if (node.from_table) {
 		from_result = Rewrite(node.from_table);
@@ -558,7 +558,7 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(UpdateQueryNode &node) {
 CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(MergeQueryNode &node) {
 	// the target and the source form a join - like UPDATE ... FROM they are analyzed in the same scope,
 	// so a local table on either side is tracked for the action expressions below
-	auto result = Rewrite(node.target);
+	auto result = Rewrite(node.target, true);
 	result = Merge(std::move(result), Rewrite(node.source));
 	if (node.join_condition) {
 		result = Merge(std::move(result), Rewrite(node.join_condition));
@@ -843,11 +843,11 @@ void RemoteBindAnalyzer::TrackLocalTable(const TableRef &ref) {
 	}
 }
 
-CatalogPushdownResult RemoteBindAnalyzer::Rewrite(unique_ptr<TableRef> &ref) {
+CatalogPushdownResult RemoteBindAnalyzer::Rewrite(unique_ptr<TableRef> &ref, bool is_target) {
 	CatalogPushdownResult result;
 	switch (ref->type) {
 	case TableReferenceType::BASE_TABLE:
-		result = Rewrite(ref->Cast<BaseTableRef>());
+		result = Rewrite(ref->Cast<BaseTableRef>(), is_target);
 		break;
 	case TableReferenceType::JOIN:
 		result = Rewrite(ref->Cast<JoinRef>());
@@ -1051,11 +1051,15 @@ bool RemoteBindAnalyzer::RefersToCTE(const Identifier &cte_name, CatalogPushdown
 	return false;
 }
 
-CatalogPushdownResult RemoteBindAnalyzer::Rewrite(BaseTableRef &ref) {
+CatalogPushdownResult RemoteBindAnalyzer::Rewrite(BaseTableRef &ref, bool is_target) {
 	// CTE references have no catalog: they take the result of their definition
 	auto &name = ref.GetQualifiedName();
 	CatalogPushdownResult cte_result;
 	if (name.Catalog().empty() && name.Schema().empty() && RefersToCTE(ref.Table(), cte_result)) {
+		if (is_target) {
+			// a remote of an older version would take the CTE for the target, so the statement is not pushed
+			cte_result = CatalogPushdownResult::Unknown();
+		}
 		if (cte_result.reference_type == CatalogReferenceType::UNKNOWN_CATALOG_REFERENCE) {
 			// local/unknown CTE - track as local for correlated subquery detection
 			TrackLocalTable(ref);

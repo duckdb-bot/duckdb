@@ -707,6 +707,10 @@ private:
 
 	BoundStatement BindJoin(Binder &parent, TableRef &ref);
 	BoundStatement Bind(BaseTableRef &ref);
+	//! Binds the table that a statement modifies, which is never a CTE
+	BoundStatement BindTargetTable(TableRef &ref);
+	//! Binds a table or view of the catalog, a CTE with its name that cannot be referenced is named in the error
+	BoundStatement BindTableOrView(BaseTableRef &ref, optional_ptr<CTEBinding> ctebinding = nullptr);
 	BoundStatement Bind(BoundRefWrapper &ref);
 	BoundStatement Bind(JoinRef &ref);
 	BoundStatement Bind(MatchRecognizeRef &ref);

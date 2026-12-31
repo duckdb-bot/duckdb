@@ -144,13 +144,14 @@ private:
 	                                       const vector<Identifier> &schema_path);
 	//! Whether any non-remote catalog in the search path holds this entry
 	bool EntryExistsInLocalCatalog(const EntryLookupInfo &lookup, const vector<Identifier> &schema_path);
-	CatalogPushdownResult Rewrite(unique_ptr<TableRef> &ref);
+	//! Rewrite a table reference, "is_target" is set for the table that a statement modifies, which is never a CTE
+	CatalogPushdownResult Rewrite(unique_ptr<TableRef> &ref, bool is_target = false);
 	CatalogPushdownResult Rewrite(ExpressionListRef &ref);
 	CatalogPushdownResult RewriteNode(RecursiveCTENode &node);
 	CatalogPushdownResult Rewrite(JoinRef &ref);
 	CatalogPushdownResult Rewrite(SubqueryRef &ref);
 	CatalogPushdownResult Rewrite(TableFunctionRef &ref);
-	CatalogPushdownResult Rewrite(BaseTableRef &ref);
+	CatalogPushdownResult Rewrite(BaseTableRef &ref, bool is_target = false);
 
 	enum class ConstantFoldResult {
 		//! The expression is not a foldable constant expression (contains columns, is volatile, ...)

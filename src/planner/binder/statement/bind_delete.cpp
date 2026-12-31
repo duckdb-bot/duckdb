@@ -18,7 +18,7 @@ BoundStatement Binder::Bind(DeleteStatement &stmt) {
 
 BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 	// visit the table reference
-	auto bound_table = Bind(*node.table);
+	auto bound_table = BindTargetTable(*node.table);
 	auto root = std::move(bound_table.plan);
 	if (root->type != LogicalOperatorType::LOGICAL_GET) {
 		throw BinderException("Can only delete from base table");

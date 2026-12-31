@@ -186,6 +186,18 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 	}
 
 	// not a CTE
+	return BindTableOrView(ref, ctebinding);
+}
+
+BoundStatement Binder::BindTargetTable(TableRef &ref) {
+	if (ref.type != TableReferenceType::BASE_TABLE) {
+		return Bind(ref);
+	}
+	return BindTableOrView(ref.Cast<BaseTableRef>());
+}
+
+BoundStatement Binder::BindTableOrView(BaseTableRef &ref, optional_ptr<CTEBinding> ctebinding) {
+	QueryErrorContext error_context(ref.query_location);
 	// extract a table or view from the catalog
 	auto at_clause = BindAtClause(ref.at_clause);
 	auto entry_at_clause = at_clause ? at_clause.get() : entry_retriever.GetAtClause();

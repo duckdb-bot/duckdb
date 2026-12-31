@@ -4,6 +4,9 @@
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -185,7 +188,8 @@ BoundStatement Binder::BindDescribeQuery(ShowRef &ref) {
 }
 
 BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
-	auto &lname = ref.GetTableName();
+	// "SHOW name" means the table of that name, also when a listing below is recognized by the same name
+	const auto lname = ref.show_type == ShowType::SHOW ? Identifier() : ref.GetTableName();
 
 	string sql;
 	if (lname == "\"databases\"") {
@@ -270,7 +274,16 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 	} else if (lname == "__show_tables_expanded") {
 		sql = PragmaShowTablesExpanded();
 	} else {
-		sql = PragmaShow(ref.GetTableName().GetIdentifierName());
+		// the name is one table name, which is described as the table of a query is
+		auto basetableref = make_uniq<BaseTableRef>();
+		basetableref->SetTable(ref.GetTableName());
+		basetableref->query_location = ref.query_location;
+		auto node = make_uniq<SelectNode>();
+		node->select_list.push_back(make_uniq<StarExpression>());
+		node->from_table = std::move(basetableref);
+		ShowRef describe;
+		describe.query = std::move(node);
+		return BindDescribeQuery(describe);
 	}
 	auto parser = Parser::GetBuiltinParser();
 	auto select = CreateViewInfo::ParseSelect(parser, sql);
@@ -363,7 +376,21 @@ BoundStatement Binder::BindShow(ShowRef &ref) {
 		try {
 			result = BindDescribe(ref);
 		} catch (const std::exception &ex) {
-			if (can_be_setting && ErrorData(ex).Type() == ExceptionType::CATALOG && TryBindShowSetting(ref, result)) {
+			if (!can_be_setting || ErrorData(ex).Type() != ExceptionType::CATALOG) {
+				throw;
+			}
+			// an error inside a relation of this name, such as a view over a dropped table, stays that error
+			auto cte = GetCTEBinding(BindingAlias(ref.GetTableName()));
+			if (cte && cte->CanBeReferenced()) {
+				throw;
+			}
+			EntryLookupInfo lookup(CatalogType::TABLE_ENTRY,
+			                       BindTableName(entry_retriever, QualifiedName(ref.GetTableName())),
+			                       entry_retriever.GetAtClause(), QueryErrorContext(ref.query_location));
+			if (entry_retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL)) {
+				throw;
+			}
+			if (TryBindShowSetting(ref, result)) {
 				// No such table, but it is a setting - show its value silently.
 				return result;
 			}

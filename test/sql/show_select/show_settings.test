@@ -95,6 +95,182 @@ SHOW (SELECT * FROM my_table)
 i	INTEGER	YES	NULL	NULL	NULL
 j	INTEGER	YES	NULL	NULL	NULL
 
+# A quoted name or a string is one table name, also when it holds a dot or a quote
+statement ok
+CREATE SCHEMA show_schema;
+
+statement ok
+CREATE TABLE show_schema.tbl(in_schema INTEGER);
+
+statement ok
+CREATE TABLE "show_schema.tbl"(dotted INTEGER);
+
+statement ok
+CREATE TABLE "no_schema.tbl"(dotted INTEGER);
+
+statement ok
+CREATE TABLE "quote""tbl"(quoted INTEGER);
+
+statement ok
+CREATE VIEW "show_schema.vw" AS SELECT 42 AS in_view;
+
+foreach name "show_schema.tbl" 'show_schema.tbl' "SHOW_SCHEMA.TBL" "no_schema.tbl" 'no_schema.tbl'
+
+query TTTTTT
+SHOW {name}
+----
+dotted	INTEGER	YES	NULL	NULL	NULL
+
+endloop
+
+foreach name "quote""tbl" 'quote"tbl'
+
+query TTTTTT
+SHOW {name}
+----
+quoted	INTEGER	YES	NULL	NULL	NULL
+
+endloop
+
+query TTTTTT
+SHOW "show_schema.vw"
+----
+in_view	INTEGER	YES	NULL	NULL	NULL
+
+query I
+SELECT column_name FROM (SHOW "show_schema.tbl")
+----
+dotted
+
+# The name with its schema is the other table
+query TTTTTT
+SHOW show_schema.tbl
+----
+in_schema	INTEGER	YES	NULL	NULL	NULL
+
+# A string is no name with a schema, as for DESCRIBE
+statement ok
+CREATE TABLE show_schema.only_in_schema(i INTEGER);
+
+statement error
+SHOW 'show_schema.only_in_schema'
+----
+<REGEX>:.*Table with name show_schema.only_in_schema does not exist.*
+
+statement error
+DESCRIBE 'show_schema.only_in_schema'
+----
+<REGEX>:.*Table with name show_schema.only_in_schema does not exist.*
+
+statement ok
+DROP SCHEMA show_schema CASCADE;
+
+# A view with the name of a setting that reads a dropped table is an error, the setting is not shown for it
+statement ok
+CREATE TABLE show_dropped(i INTEGER);
+
+statement ok
+CREATE VIEW threads AS SELECT i FROM show_dropped;
+
+statement ok
+DROP TABLE show_dropped;
+
+statement error
+SHOW threads
+----
+<REGEX>:.*Table with name show_dropped does not exist.*
+
+statement ok
+DROP VIEW threads;
+
+# the same when what the view misses has the name of the view
+statement ok
+CREATE SCHEMA show_dependency;
+
+statement ok
+CREATE TABLE show_dependency.threads(i INTEGER);
+
+statement ok
+CREATE VIEW threads AS SELECT i FROM show_dependency.threads;
+
+statement ok
+DROP SCHEMA show_dependency CASCADE;
+
+statement error
+SHOW threads
+----
+<REGEX>:.*Table with name .*threads.* does not exist.*
+
+statement ok
+DROP VIEW threads;
+
+statement ok
+CREATE MACRO threads() AS 42;
+
+statement ok
+CREATE VIEW threads AS SELECT threads() AS i;
+
+statement ok
+DROP MACRO threads;
+
+statement error
+SHOW threads
+----
+<REGEX>:.*Scalar Function with name threads does not exist.*
+
+statement ok
+DROP VIEW threads;
+
+query I
+SHOW threads
+----
+42
+
+# SHOW of a name describes what DESCRIBE does, for a common table expression and for the constraints behind a view
+query I
+WITH cte AS (SELECT 42 AS in_cte) SELECT column_name FROM (SHOW cte)
+----
+in_cte
+
+# A common table expression with the name of a setting comes before the setting, also when its query fails
+query I
+WITH threads AS (SELECT 42 AS in_cte) SELECT column_name FROM (SHOW threads)
+----
+in_cte
+
+statement error
+WITH threads AS (SELECT * FROM show_missing) SELECT * FROM (SHOW threads)
+----
+<REGEX>:.*Table with name show_missing does not exist.*
+
+statement ok
+CREATE TABLE constrained(
+	i INTEGER PRIMARY KEY,
+	j INTEGER DEFAULT 7 NOT NULL,
+	k INTEGER GENERATED ALWAYS AS (i + 1) VIRTUAL
+);
+
+statement ok
+CREATE VIEW constrained_view AS SELECT * FROM constrained;
+
+foreach name constrained constrained_view
+
+query TTTTTT
+SHOW {name}
+----
+i	INTEGER	NO	PRI	NULL	NULL
+j	INTEGER	NO	NULL	7	NULL
+k	INTEGER	YES	NULL	NULL	NULL
+
+query TTTTTT
+DESCRIBE {name}
+----
+i	INTEGER	NO	PRI	NULL	NULL
+j	INTEGER	NO	NULL	7	NULL
+k	INTEGER	YES	NULL	NULL	NULL
+
+endloop
+
 # ==============================================================================
 # show_behavior = 'setting': "SHOW name" only ever resolves a setting
 # ==============================================================================

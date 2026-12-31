@@ -58,12 +58,17 @@ BindResult CheckBinder::BindCheckColumn(const ColumnRefExpression &colref) {
 		                      colref.ColumnNames()[0]);
 	}
 	auto &col = columns.GetColumn(colref.ColumnNames()[0]);
+	// the reference carries the name of the column, as it does in a query
 	if (col.Generated()) {
-		return BindExpression(col.GeneratedExpression(), 0, false);
+		auto result = BindExpression(col.GeneratedExpression(), 0, false);
+		if (!result.HasError()) {
+			result.expression->SetAlias(col.Name());
+		}
+		return result;
 	}
 	bound_columns.insert(col.Physical());
 	D_ASSERT(col.StorageOid() != DConstants::INVALID_INDEX);
-	return BindResult(make_uniq<BoundReferenceExpression>(col.Type(), col.StorageOid()));
+	return BindResult(make_uniq<BoundReferenceExpression>(col.Name(), col.Type(), col.StorageOid()));
 }
 
 } // namespace duckdb

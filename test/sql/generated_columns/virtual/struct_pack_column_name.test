@@ -1,0 +1,105 @@
+# name: test/sql/generated_columns/virtual/struct_pack_column_name.test
+# description: struct_pack names a member after a column in a generated column, as it does in a query
+# group: [virtual]
+
+statement ok
+CREATE TABLE src (i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO src VALUES (1, 10), (2, 20);
+
+query III
+SELECT struct_pack(i), struct_pack(i, j), struct_pack(i, k := j) FROM src ORDER BY i;
+----
+{'i': 1}	{'i': 1, 'j': 10}	{'i': 1, 'k': 10}
+{'i': 2}	{'i': 2, 'j': 20}	{'i': 2, 'k': 20}
+
+statement ok
+CREATE TABLE gs (
+	i INTEGER,
+	j INTEGER,
+	one AS (struct_pack(i)),
+	two AS (struct_pack(i, j)),
+	mixed AS (struct_pack(i, k := j)),
+	member INTEGER AS (struct_pack(i).i)
+);
+
+statement ok
+INSERT INTO gs SELECT * FROM src;
+
+statement ok
+INSERT INTO gs VALUES (3, 30);
+
+statement ok
+INSERT INTO gs (j, i) VALUES (40, 4);
+
+query IIIIII
+SELECT * FROM gs ORDER BY i;
+----
+1	10	{'i': 1}	{'i': 1, 'j': 10}	{'i': 1, 'k': 10}	1
+2	20	{'i': 2}	{'i': 2, 'j': 20}	{'i': 2, 'k': 20}	2
+3	30	{'i': 3}	{'i': 3, 'j': 30}	{'i': 3, 'k': 30}	3
+4	40	{'i': 4}	{'i': 4, 'j': 40}	{'i': 4, 'k': 40}	4
+
+query III
+SELECT typeof(one), typeof(two), typeof(mixed) FROM gs LIMIT 1;
+----
+STRUCT(i INTEGER)	STRUCT(i INTEGER, j INTEGER)	STRUCT(i INTEGER, k INTEGER)
+
+# a declared type, a reference in another case, and a generated column that reads another one
+statement ok
+CREATE TABLE typed (
+	i INTEGER,
+	wide STRUCT(i BIGINT) AS (struct_pack(I)),
+	plus AS (i + 1),
+	other AS (struct_pack(plus))
+);
+
+statement ok
+INSERT INTO typed SELECT i FROM src;
+
+query IIII
+SELECT * FROM typed ORDER BY i;
+----
+1	{'i': 1}	2	{'plus': 2}
+2	{'i': 2}	3	{'plus': 3}
+
+query II
+SELECT typeof(wide), typeof(other) FROM typed LIMIT 1;
+----
+STRUCT(i BIGINT)	STRUCT(plus INTEGER)
+
+# a generated column that only passes a column on has its own name, not the name of that column
+statement ok
+CREATE TABLE passed (
+	i INTEGER,
+	same AS (i),
+	big BIGINT AS (i),
+	from_same AS (struct_pack(same)),
+	from_big AS (struct_pack(big))
+);
+
+statement ok
+INSERT INTO passed SELECT i FROM src;
+
+query IIIII
+SELECT * FROM passed ORDER BY i;
+----
+1	1	1	{'same': 1}	{'big': 1}
+2	2	2	{'same': 2}	{'big': 2}
+
+query II
+SELECT typeof(from_same), typeof(from_big) FROM passed LIMIT 1;
+----
+STRUCT(same INTEGER)	STRUCT(big BIGINT)
+
+# an argument that is no column has no name, in a query and in a generated column
+statement error
+SELECT struct_pack(i + 1) FROM src;
+----
+<REGEX>:Binder Error:.*struct_pack.*
+
+statement error
+CREATE TABLE unnamed (i INTEGER, g AS (struct_pack(i + 1)));
+----
+<REGEX>:Binder Error:.*struct_pack.*

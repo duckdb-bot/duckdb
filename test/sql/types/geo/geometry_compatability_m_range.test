@@ -1,0 +1,759 @@
+# name: test/sql/types/geo/geometry_compatability_m_range.test
+# description: An index finds GEOMETRY keys with an M coordinate and no Z in the form its file holds them
+# group: [geo]
+
+# In the layout of the former spatial extension a value that is not a point starts with a bounding box. The extension
+# left the M range of that box at zero for a value without Z. Releases 1.5 and 2.0 write the range itself when they
+# store keys in that layout, also into an index that the extension created, which then holds keys of both forms
+require exact_vector_size 2048
+
+# data/storage/spatial_geo.db was created with DuckDB v1.4.3 and the spatial extension and has a unique index
+statement ok
+COPY (SELECT content FROM read_blob('{DATA_DIR}/storage/spatial_geo.db')) TO '{TEST_DIR}/geometry_m_range_spatial.db' (FORMAT BLOB)
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_m_range_spatial.db' AS spatial
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+7
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'POLYGON M ((1 2 4, 3 4 6, 5 6 8, 1 2 4))'::GEOMETRY
+----
+11
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'MULTIPOINT M (1 2 4, 3 4 6, 5 6 8)'::GEOMETRY
+----
+15
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'MULTILINESTRING M ((1 2 4, 3 4 6), (5 6 8, 7 8 10))'::GEOMETRY
+----
+19
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'MULTIPOLYGON M (((1 2 4, 3 4 6, 5 6 8, 1 2 4)), ((7 8 10, 9 10 12, 11 12 14, 7 8 10)))'::GEOMETRY
+----
+23
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'GEOMETRYCOLLECTION M (POINT M (1 2 4), LINESTRING M (3 4 6, 5 6 8))'::GEOMETRY
+----
+27
+
+# values with Z and M, with Z, without both and a point with M
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'LINESTRING ZM (1 2 3 4, 4 5 6 7)'::GEOMETRY
+----
+8
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'LINESTRING Z (1 2 3, 4 5 6)'::GEOMETRY
+----
+6
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'LINESTRING (1 2, 3 4)'::GEOMETRY
+----
+5
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'POINT M (1 2 4)'::GEOMETRY
+----
+3
+
+# several values in one lookup
+query I
+SELECT id FROM spatial.t_all_types WHERE g IN ('LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY, 'POLYGON M ((1 2 4, 3 4 6, 5 6 8, 1 2 4))'::GEOMETRY, 'LINESTRING ZM (1 2 3 4, 4 5 6 7)'::GEOMETRY) ORDER BY id
+----
+7
+8
+11
+
+# a second row with such a value is refused
+statement error
+INSERT INTO spatial.t_all_types VALUES (107, 'LINESTRING M (1 2 4, 4 5 7)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+# rows with such a value are deleted and updated
+statement ok
+DELETE FROM spatial.t_all_types WHERE id = 7
+
+query I
+SELECT count(*) FROM spatial.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+0
+
+statement ok
+UPDATE spatial.t_all_types SET g = 'POINT (70 70)' WHERE id = 11
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'POINT (70 70)'::GEOMETRY
+----
+11
+
+statement ok
+DELETE FROM spatial.t_all_types WHERE g = 'MULTIPOINT M (1 2 4, 3 4 6, 5 6 8)'::GEOMETRY
+
+query I
+SELECT count(*) FROM spatial.t_all_types WHERE id = 15
+----
+0
+
+# a commit that fails after it deleted a row of the extension puts the row back
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM spatial.t_all_types WHERE id = 23
+
+statement ok
+SET debug_force_commit_failure=true
+
+statement error
+COMMIT
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure=false
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'MULTIPOLYGON M (((1 2 4, 3 4 6, 5 6 8, 1 2 4)), ((7 8 10, 9 10 12, 11 12 14, 7 8 10)))'::GEOMETRY
+----
+23
+
+# a new row gets a key with the range. It is found and is unique next to the rows of the extension
+statement ok
+INSERT INTO spatial.t_all_types VALUES (107, 'LINESTRING M (1 2 4, 4 5 7)')
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+107
+
+statement error
+INSERT INTO spatial.t_all_types VALUES (207, 'LINESTRING M (1 2 4, 4 5 7)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g IN ('LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY, 'MULTIPOLYGON M (((1 2 4, 3 4 6, 5 6 8, 1 2 4)), ((7 8 10, 9 10 12, 11 12 14, 7 8 10)))'::GEOMETRY) ORDER BY id
+----
+23
+107
+
+# a row of the extension is replaced
+statement ok
+INSERT OR REPLACE INTO spatial.t_all_types VALUES (127, 'GEOMETRYCOLLECTION M (POINT M (1 2 4), LINESTRING M (3 4 6, 5 6 8))')
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'GEOMETRYCOLLECTION M (POINT M (1 2 4), LINESTRING M (3 4 6, 5 6 8))'::GEOMETRY
+----
+127
+
+# a row is deleted and its value inserted again in one transaction
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM spatial.t_all_types WHERE id = 19
+
+statement ok
+INSERT INTO spatial.t_all_types VALUES (119, 'MULTILINESTRING M ((1 2 4, 3 4 6), (5 6 8, 7 8 10))')
+
+statement ok
+COMMIT
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'MULTILINESTRING M ((1 2 4, 3 4 6), (5 6 8, 7 8 10))'::GEOMETRY
+----
+119
+
+# a joined DELETE that names a row more than once, in one chunk and in several, deletes it once
+statement ok
+DELETE FROM spatial.t_all_types USING (VALUES (127), (3), (127), (3)) v(id) WHERE t_all_types.id = v.id
+
+statement ok
+DELETE FROM spatial.t_all_types USING range(5000) r(i) WHERE t_all_types.id = 8
+
+query I
+SELECT count(*) FROM spatial.t_all_types WHERE id IN (3, 8, 127)
+----
+0
+
+query I
+SELECT count(*) FROM spatial.t_all_types WHERE g = 'GEOMETRYCOLLECTION M (POINT M (1 2 4), LINESTRING M (3 4 6, 5 6 8))'::GEOMETRY
+----
+0
+
+statement ok
+INSERT INTO spatial.t_all_types VALUES (227, 'GEOMETRYCOLLECTION M (POINT M (1 2 4), LINESTRING M (3 4 6, 5 6 8))')
+
+statement ok
+CHECKPOINT spatial
+
+statement ok
+DETACH spatial
+
+# the index keeps its keys when the storage version of the database is raised
+statement ok
+ATTACH '{TEST_DIR}/geometry_m_range_spatial.db' AS spatial (STORAGE_VERSION 'v1.5.0')
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+107
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'MULTIPOLYGON M (((1 2 4, 3 4 6, 5 6 8, 1 2 4)), ((7 8 10, 9 10 12, 11 12 14, 7 8 10)))'::GEOMETRY
+----
+23
+
+statement error
+INSERT INTO spatial.t_all_types VALUES (123, 'MULTIPOLYGON M (((1 2 4, 3 4 6, 5 6 8, 1 2 4)), ((7 8 10, 9 10 12, 11 12 14, 7 8 10)))')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+statement ok
+INSERT INTO spatial.t_all_types VALUES (130, 'LINESTRING M (10 20 40, 40 50 70)')
+
+query I
+SELECT id FROM spatial.t_all_types WHERE g = 'LINESTRING M (10 20 40, 40 50 70)'::GEOMETRY
+----
+130
+
+statement ok
+DELETE FROM spatial.t_all_types
+
+query I
+SELECT count(*) FROM spatial.t_all_types
+----
+0
+
+statement ok
+CHECKPOINT spatial
+
+statement ok
+DETACH spatial
+
+# data/storage/geometry_m_index_v2_0_1_storage_v1_4_0.db.gz was written by DuckDB 2.0.1 at storage version v1.4.0
+# with these statements
+# CREATE TABLE m (id INTEGER, g GEOMETRY)
+# CREATE UNIQUE INDEX m_idx ON m (g)
+# INSERT INTO m VALUES (1, 'LINESTRING M (1 2 4, 4 5 7)'), (2, 'POLYGON M ((1 2 4, 3 4 6, 5 6 8, 1 2 4))'),
+# (3, 'MULTIPOINT M (1 2 4, 3 4 6, 5 6 8)'), (4, 'POINT M (1 2 4)'), (5, 'LINESTRING ZM (1 2 3 4, 4 5 6 7)'),
+# (6, 'LINESTRING (1 2, 3 4)')
+unzip data/storage/geometry_m_index_v2_0_1_storage_v1_4_0.db.gz {TEST_DIR}/geometry_m_range_release.db
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_m_range_release.db' AS release
+
+query I
+SELECT id FROM release.m WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+1
+
+query I
+SELECT id FROM release.m WHERE g = 'POLYGON M ((1 2 4, 3 4 6, 5 6 8, 1 2 4))'::GEOMETRY
+----
+2
+
+query I
+SELECT id FROM release.m WHERE g = 'MULTIPOINT M (1 2 4, 3 4 6, 5 6 8)'::GEOMETRY
+----
+3
+
+query I
+SELECT id FROM release.m WHERE g = 'LINESTRING ZM (1 2 3 4, 4 5 6 7)'::GEOMETRY
+----
+5
+
+statement error
+INSERT INTO release.m VALUES (11, 'LINESTRING M (1 2 4, 4 5 7)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+statement ok
+DELETE FROM release.m WHERE id = 1
+
+statement ok
+INSERT INTO release.m VALUES (11, 'LINESTRING M (1 2 4, 4 5 7)')
+
+query I
+SELECT id FROM release.m WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+11
+
+statement ok
+DELETE FROM release.m
+
+query I
+SELECT count(*) FROM release.m
+----
+0
+
+statement ok
+DETACH release
+
+# data/storage/spatial_geo_v2_0_1_m_rows.db.gz is a copy of data/storage/spatial_geo.db into which DuckDB 2.0.1
+# inserted three rows with these statements, so its index holds keys of both forms
+# INSERT INTO t_all_types VALUES (107, 'LINESTRING M (1 2 4, 4 5 7)')
+# INSERT INTO t_all_types VALUES (300, 'LINESTRING M (10 20 40, 40 50 70)'),
+# (301, 'POLYGON M ((10 20 40, 30 40 60, 50 60 80, 10 20 40))')
+# The first row has the value of row 7, which release 2.0.1 does not find under the unique index
+unzip data/storage/spatial_geo_v2_0_1_m_rows.db.gz {TEST_DIR}/geometry_m_range_mixed.db
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_m_range_mixed.db' AS mixed
+
+# rows of the release and rows of the extension
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (10 20 40, 40 50 70)'::GEOMETRY
+----
+300
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'POLYGON M ((1 2 4, 3 4 6, 5 6 8, 1 2 4))'::GEOMETRY
+----
+11
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g IN ('POLYGON M ((10 20 40, 30 40 60, 50 60 80, 10 20 40))'::GEOMETRY, 'MULTIPOINT M (1 2 4, 3 4 6, 5 6 8)'::GEOMETRY) ORDER BY id
+----
+15
+301
+
+statement error
+INSERT INTO mixed.t_all_types VALUES (400, 'LINESTRING M (10 20 40, 40 50 70)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+statement error
+INSERT INTO mixed.t_all_types VALUES (411, 'POLYGON M ((1 2 4, 3 4 6, 5 6 8, 1 2 4))')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+# the file holds the value of row 7 twice, and a lookup returns both rows, as a scan of the table does
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY ORDER BY id
+----
+7
+107
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g IN ('LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY, 'LINESTRING ZM (1 2 3 4, 4 5 6 7)'::GEOMETRY) ORDER BY id
+----
+7
+8
+107
+
+# the other row is still a duplicate when one of the two is deleted in the same transaction
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM mixed.t_all_types WHERE id = 107
+
+statement error
+INSERT INTO mixed.t_all_types VALUES (207, 'LINESTRING M (1 2 4, 4 5 7)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM mixed.t_all_types WHERE id = 7
+
+statement error
+INSERT INTO mixed.t_all_types VALUES (207, 'LINESTRING M (1 2 4, 4 5 7)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+statement ok
+ROLLBACK
+
+# a transaction that deletes both rows can insert the value again
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM mixed.t_all_types WHERE id IN (7, 107)
+
+statement ok
+INSERT INTO mixed.t_all_types VALUES (207, 'LINESTRING M (1 2 4, 4 5 7)')
+
+statement error
+INSERT INTO mixed.t_all_types VALUES (208, 'LINESTRING M (1 2 4, 4 5 7)')
+----
+<REGEX>:Constraint Error.*
+
+statement ok
+ROLLBACK
+
+# a joined DELETE that names each of the two rows twice deletes both once
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM mixed.t_all_types USING (VALUES (7), (107), (7), (107)) v(id) WHERE t_all_types.id = v.id
+
+query I
+SELECT count(*) FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+0
+
+statement ok
+INSERT INTO mixed.t_all_types VALUES (207, 'LINESTRING M (1 2 4, 4 5 7)')
+
+statement ok
+ROLLBACK
+
+# a commit that fails after it deleted the row of the extension puts the row back under its key
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM mixed.t_all_types WHERE id = 7
+
+statement ok
+SET debug_force_commit_failure=true
+
+statement error
+COMMIT
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure=false
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY ORDER BY id
+----
+7
+107
+
+# the same for a commit that deleted both rows
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+
+statement ok
+SET debug_force_commit_failure=true
+
+statement error
+COMMIT
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure=false
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY ORDER BY id
+----
+7
+107
+
+statement error
+INSERT INTO mixed.t_all_types VALUES (207, 'LINESTRING M (1 2 4, 4 5 7)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+# a lookup in an open transaction keeps its answer when another connection deletes one of the two rows
+statement ok reader
+BEGIN
+
+query I reader
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY ORDER BY id
+----
+7
+107
+
+statement ok
+DELETE FROM mixed.t_all_types WHERE id = 7
+
+query I reader
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY ORDER BY id
+----
+7
+107
+
+query I reader
+SELECT id FROM mixed.t_all_types WHERE g IN ('LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY, 'LINESTRING ZM (1 2 3 4, 4 5 6 7)'::GEOMETRY) ORDER BY id
+----
+7
+8
+107
+
+statement ok reader
+ROLLBACK
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+107
+
+statement ok
+DELETE FROM mixed.t_all_types WHERE id IN (300, 301)
+
+statement ok
+CHECKPOINT mixed
+
+statement ok
+DETACH mixed
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_m_range_mixed.db' AS mixed
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+107
+
+query I
+SELECT count(*) FROM mixed.t_all_types WHERE g = 'LINESTRING M (10 20 40, 40 50 70)'::GEOMETRY
+----
+0
+
+statement ok
+DELETE FROM mixed.t_all_types
+
+query I
+SELECT count(*) FROM mixed.t_all_types
+----
+0
+
+statement ok
+DETACH mixed
+
+# a second copy of the file. One statement deletes both rows of the value, and the other direction of the open
+# transaction
+unzip data/storage/spatial_geo_v2_0_1_m_rows.db.gz {TEST_DIR}/geometry_m_range_mixed_2.db
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_m_range_mixed_2.db' AS mixed
+
+statement ok reader
+BEGIN
+
+query I reader
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY ORDER BY id
+----
+7
+107
+
+statement ok
+DELETE FROM mixed.t_all_types WHERE id = 107
+
+query I reader
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY ORDER BY id
+----
+7
+107
+
+statement ok reader
+ROLLBACK
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+7
+
+statement ok
+DETACH mixed
+
+unzip data/storage/spatial_geo_v2_0_1_m_rows.db.gz {TEST_DIR}/geometry_m_range_mixed_3.db
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_m_range_mixed_3.db' AS mixed
+
+# one transaction deletes both rows and inserts the value again
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+
+statement ok
+INSERT INTO mixed.t_all_types VALUES (207, 'LINESTRING M (1 2 4, 4 5 7)')
+
+statement ok
+COMMIT
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+207
+
+query I
+SELECT count(*) FROM mixed.t_all_types WHERE id IN (7, 107)
+----
+0
+
+statement error
+INSERT INTO mixed.t_all_types VALUES (208, 'LINESTRING M (1 2 4, 4 5 7)')
+----
+<REGEX>:Constraint Error.*Duplicate key.*violates unique constraint.*
+
+statement ok
+CHECKPOINT mixed
+
+statement ok
+DETACH mixed
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_m_range_mixed_3.db' AS mixed
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+207
+
+statement ok
+DETACH mixed
+
+# a second copy of the file of the extension
+statement ok
+COPY (SELECT content FROM read_blob('{DATA_DIR}/storage/spatial_geo.db')) TO '{TEST_DIR}/geometry_m_range_spatial_2.db' (FORMAT BLOB)
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_m_range_spatial_2.db' AS spatial
+
+# an INSERT with a conflict clause meets the row of the extension. It inserts no second row
+statement ok
+INSERT INTO spatial.t_all_types VALUES (107, 'LINESTRING M (1 2 4, 4 5 7)') ON CONFLICT DO NOTHING
+
+query I
+SELECT id FROM spatial.t_all_types WHERE id IN (7, 107)
+----
+7
+
+# or it updates that row
+statement ok
+INSERT INTO spatial.t_all_types VALUES (111, 'POLYGON M ((1 2 4, 3 4 6, 5 6 8, 1 2 4))') ON CONFLICT (g) DO UPDATE SET id = excluded.id
+
+query I
+SELECT id FROM spatial.t_all_types WHERE id IN (11, 111)
+----
+111
+
+query I
+SELECT count(*) FROM spatial.t_all_types
+----
+28
+
+# after a delete of every row and a checkpoint, new rows get the row ids of the rows of the extension again. Two
+# transactions that insert one value cannot both commit
+statement ok
+DELETE FROM spatial.t_all_types
+
+statement ok
+CHECKPOINT spatial
+
+statement ok
+INSERT INTO spatial.t_all_types SELECT 2000 + i, ('POINT (' || i || ' 0)')::GEOMETRY FROM range(6) r(i)
+
+query I
+SELECT rowid FROM spatial.t_all_types ORDER BY rowid
+----
+0
+1
+2
+3
+4
+5
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+INSERT INTO spatial.t_all_types VALUES (3001, 'LINESTRING M (10 20 40, 40 50 70)')
+
+statement ok con2
+INSERT INTO spatial.t_all_types VALUES (3002, 'LINESTRING M (10 20 40, 40 50 70)')
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*PRIMARY KEY or UNIQUE constraint violation.*
+
+query II
+SELECT id, rowid FROM spatial.t_all_types WHERE g = 'LINESTRING M (10 20 40, 40 50 70)'::GEOMETRY
+----
+3001	6
+
+statement ok
+DETACH spatial
+
+# a fourth copy of the file with keys of both forms
+unzip data/storage/spatial_geo_v2_0_1_m_rows.db.gz {TEST_DIR}/geometry_m_range_mixed_4.db
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_m_range_mixed_4.db' AS mixed
+
+# the value of row 7 has two rows, and an INSERT with a conflict clause meets both, as it does without the index
+statement ok
+INSERT INTO mixed.t_all_types VALUES (500, 'LINESTRING M (1 2 4, 4 5 7)') ON CONFLICT DO NOTHING
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY ORDER BY id
+----
+7
+107
+
+# an UPDATE that gives both rows one new value is refused
+statement error
+UPDATE mixed.t_all_types SET g = 'POINT (70 70)' WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY
+----
+<REGEX>:Constraint Error.*duplicate key.*POINT \(70 70\).*
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY ORDER BY id
+----
+7
+107
+
+# an INSERT that updates on a conflict updates both rows
+statement ok
+INSERT INTO mixed.t_all_types VALUES (500, 'LINESTRING M (1 2 4, 4 5 7)') ON CONFLICT (g) DO UPDATE SET id = excluded.id
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY ORDER BY id
+----
+500
+500
+
+# and so does INSERT OR REPLACE
+statement ok
+INSERT OR REPLACE INTO mixed.t_all_types VALUES (600, 'LINESTRING M (1 2 4, 4 5 7)')
+
+query I
+SELECT id FROM mixed.t_all_types WHERE g = 'LINESTRING M (1 2 4, 4 5 7)'::GEOMETRY ORDER BY id
+----
+600
+600
+
+query I
+SELECT count(*) FROM mixed.t_all_types
+----
+31
+
+statement ok
+DETACH mixed

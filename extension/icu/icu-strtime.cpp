@@ -26,6 +26,24 @@ bool StrTimeFormat::HasSpecifier(StrTimeSpecifier specifier) const {
 StrfTimeFormat StrfTimeFormat::Create(std::string_view format_text) {
 	StrfTimeFormat format;
 	StrTimeFormat::Create(format_text, format);
+	for (auto specifier : format.specifiers) {
+		switch (specifier) {
+		case StrTimeSpecifier::ABBREVIATED_WEEKDAY_NAME:
+		case StrTimeSpecifier::FULL_WEEKDAY_NAME:
+		case StrTimeSpecifier::WEEKDAY_DECIMAL:
+		case StrTimeSpecifier::WEEKDAY_ISO:
+		case StrTimeSpecifier::YEAR_ISO:
+		case StrTimeSpecifier::DAY_OF_YEAR_PADDED:
+		case StrTimeSpecifier::DAY_OF_YEAR_DECIMAL:
+		case StrTimeSpecifier::WEEK_NUMBER_PADDED_SUN_FIRST:
+		case StrTimeSpecifier::WEEK_NUMBER_PADDED_MON_FIRST:
+		case StrTimeSpecifier::WEEK_NUMBER_ISO:
+			format.writes_day_counts = true;
+			break;
+		default:
+			break;
+		}
+	}
 	return format;
 }
 
@@ -215,64 +233,21 @@ string StrTimeFormat::Parse(const string &format_string, StrTimeFormat &format) 
 //===--------------------------------------------------------------------===//
 // Calendar arithmetic
 //===--------------------------------------------------------------------===//
-//! Days since 1970-01-01, for any year: January 1 of the first DATE year lies before the DATE range
-static int64_t DaysFromCivil(int64_t year, int64_t month, int64_t day) {
-	const int64_t y = year - (month <= 2);
-	const int64_t era = (y >= 0 ? y : y - 399) / 400;
-	const int64_t yoe = y - era * 400;
-	const int64_t doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
-	const int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-	return era * 146097 + doe - 719468;
-}
-
 //! 1 for a Monday to 7 for a Sunday
 static int32_t ISODayOfTheWeek(int64_t days) {
 	// day 0 is 1970-01-01, a Thursday
 	return int32_t(((days % 7) + 10) % 7) + 1;
 }
 
-static int64_t FloorDiv(int64_t x, int64_t y) {
-	auto quotient = x / y;
-	if (x - quotient * y < 0) {
-		--quotient;
-	}
-	return quotient;
-}
-
-static int64_t ISOWeekOne(int32_t year) {
-	const auto first_day = DaysFromCivil(year, 1, 1);
-	// 0 if January 1 is a Monday, 1 if a Tuesday, etc.
-	const auto first_weekday = ISODayOfTheWeek(first_day) - 1;
-	auto week1_monday = first_day - first_weekday;
-	if (first_weekday > 3) {
-		week1_monday += 7;
-	}
-	return week1_monday;
-}
-
-static int32_t ISOYearWeek(int64_t days, int32_t year, int32_t &iso_year) {
-	iso_year = year;
-	auto week1_monday = ISOWeekOne(iso_year);
-	auto week = FloorDiv(days - week1_monday, 7);
-	if (week < 0) {
-		week1_monday = ISOWeekOne(--iso_year);
-		week = FloorDiv(days - week1_monday, 7);
-	} else if (week >= 52 && days >= ISOWeekOne(iso_year + 1)) {
-		++iso_year;
-		week = 0;
-	}
-	return int32_t(week + 1);
-}
-
-static int32_t WeekNumberRegular(int32_t day_of_the_year, int32_t year, bool monday_first) {
+//! The week of a day of the year, 0 before the first week starts, from the weekday of the first day of the year
+static int32_t WeekNumberRegular(int32_t day_of_the_year, int32_t first_weekday, bool monday_first) {
 	// zero-based
 	day_of_the_year -= 1;
-	const auto day_of_jan_first = ISODayOfTheWeek(DaysFromCivil(year, 1, 1));
 	int32_t first_week_start;
 	if (monday_first) {
-		first_week_start = day_of_jan_first == 1 ? 0 : 8 - day_of_jan_first;
+		first_week_start = first_weekday == 1 ? 0 : 8 - first_weekday;
 	} else {
-		first_week_start = 7 - day_of_jan_first;
+		first_week_start = 7 - first_weekday;
 	}
 	if (day_of_the_year < first_week_start) {
 		return 0;
@@ -313,24 +288,25 @@ static int32_t Hour12(int32_t hour) {
 
 void StrfTimeFormat::Write(const TimeParts &parts, bool nanoseconds, std::string_view tz_name, string &out) const {
 	const auto nanos = nanoseconds ? parts.fraction : int32_t(parts.fraction * Interval::NANOS_PER_MICRO);
-	const auto days = DaysFromCivil(parts.year, parts.month, parts.day);
-	const auto day_of_the_year = int32_t(days - DaysFromCivil(parts.year, 1, 1) + 1);
+	const auto day_of_the_year = parts.day_of_year;
+	// the weekday of the first day of the year, which the calendar reaches by counting back
+	const auto first_weekday = ((parts.weekday - day_of_the_year) % 7 + 7) % 7 + 1;
 	const auto year_abs = uint32_t(std::abs(int64_t(parts.year)));
 	out.clear();
 	for (idx_t i = 0; i < specifiers.size(); i++) {
 		out += literals[i];
 		switch (specifiers[i]) {
 		case StrTimeSpecifier::ABBREVIATED_WEEKDAY_NAME:
-			out.append(Date::DAY_NAMES[ISODayOfTheWeek(days) % 7], 3);
+			out.append(Date::DAY_NAMES[parts.weekday % 7], 3);
 			break;
 		case StrTimeSpecifier::FULL_WEEKDAY_NAME:
-			out += Date::DAY_NAMES[ISODayOfTheWeek(days) % 7];
+			out += Date::DAY_NAMES[parts.weekday % 7];
 			break;
 		case StrTimeSpecifier::WEEKDAY_DECIMAL:
-			out += char('0' + ISODayOfTheWeek(days) % 7);
+			out += char('0' + parts.weekday % 7);
 			break;
 		case StrTimeSpecifier::WEEKDAY_ISO:
-			out += char('0' + ISODayOfTheWeek(days));
+			out += char('0' + parts.weekday);
 			break;
 		case StrTimeSpecifier::DAY_OF_MONTH_PADDED:
 			WritePadded(out, uint32_t(parts.day), 2);
@@ -339,10 +315,10 @@ void StrfTimeFormat::Write(const TimeParts &parts, bool nanoseconds, std::string
 			WriteUnpadded(out, parts.day % 100);
 			break;
 		case StrTimeSpecifier::ABBREVIATED_MONTH_NAME:
-			out.append(Date::MONTH_NAMES[parts.month - 1], 3);
+			out.append(Date::MonthName(parts.month), 3);
 			break;
 		case StrTimeSpecifier::FULL_MONTH_NAME:
-			out += Date::MONTH_NAMES[parts.month - 1];
+			out += Date::MonthName(parts.month);
 			break;
 		case StrTimeSpecifier::MONTH_DECIMAL_PADDED:
 			WritePadded(out, uint32_t(parts.month), 2);
@@ -359,12 +335,9 @@ void StrfTimeFormat::Write(const TimeParts &parts, bool nanoseconds, std::string
 		case StrTimeSpecifier::YEAR_DECIMAL:
 			WriteYear(out, parts.year);
 			break;
-		case StrTimeSpecifier::YEAR_ISO: {
-			int32_t iso_year;
-			ISOYearWeek(days, parts.year, iso_year);
-			WriteYear(out, iso_year);
+		case StrTimeSpecifier::YEAR_ISO:
+			WriteYear(out, parts.iso_year);
 			break;
-		}
 		case StrTimeSpecifier::HOUR_24_PADDED:
 			WritePadded(out, uint32_t(parts.hour), 2);
 			break;
@@ -429,16 +402,14 @@ void StrfTimeFormat::Write(const TimeParts &parts, bool nanoseconds, std::string
 			WriteUnpadded(out, day_of_the_year);
 			break;
 		case StrTimeSpecifier::WEEK_NUMBER_PADDED_SUN_FIRST:
-			WritePadded(out, uint32_t(WeekNumberRegular(day_of_the_year, parts.year, false)), 2);
+			WritePadded(out, uint32_t(WeekNumberRegular(day_of_the_year, first_weekday, false)), 2);
 			break;
 		case StrTimeSpecifier::WEEK_NUMBER_PADDED_MON_FIRST:
-			WritePadded(out, uint32_t(WeekNumberRegular(day_of_the_year, parts.year, true)), 2);
+			WritePadded(out, uint32_t(WeekNumberRegular(day_of_the_year, first_weekday, true)), 2);
 			break;
-		case StrTimeSpecifier::WEEK_NUMBER_ISO: {
-			int32_t iso_year;
-			WritePadded(out, uint32_t(ISOYearWeek(days, parts.year, iso_year)), 2);
+		case StrTimeSpecifier::WEEK_NUMBER_ISO:
+			WritePadded(out, uint32_t(parts.iso_week), 2);
 			break;
-		}
 		}
 	}
 	out += literals.back();

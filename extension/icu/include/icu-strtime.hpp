@@ -18,8 +18,8 @@ namespace duckdb_icu {
 
 using duckdb::cxx::date_t;
 
-//! The parts of a date and time of day. The month and day count from 1; the year is the proleptic Gregorian year, in
-//! which 1 BC is 0.
+//! The parts of a date and time of day in a calendar, with the month and day counted from 1. The year is the extended
+//! year of the calendar, in which 1 BC of the Gregorian calendar is 0.
 struct TimeParts {
 	int32_t year = 0;
 	int32_t month = 1;
@@ -31,6 +31,12 @@ struct TimeParts {
 	int32_t fraction = 0;
 	//! The offset from UTC in seconds, east positive
 	int32_t utc_offset = 0;
+	//! What the calendar counts for strftime, the day of the week from 1 for a Monday, and the day of the year
+	int32_t weekday = 1;
+	int32_t day_of_year = 1;
+	//! The week that starts on a Monday and holds four days of its year at least, and that year
+	int32_t iso_week = 1;
+	int32_t iso_year = 0;
 };
 
 enum class StrTimeSpecifier : uint8_t {
@@ -95,9 +101,17 @@ class StrfTimeFormat : public StrTimeFormat {
 public:
 	static StrfTimeFormat Create(std::string_view format);
 
+	//! Whether the format writes a weekday, a day of the year or a week, which `parts` then has to hold
+	bool WritesDayCounts() const {
+		return writes_day_counts;
+	}
+
 	//! Writes the date and time of `parts` into `out`. The fraction of `parts` is in nanoseconds when `nanoseconds` is
-	//! set, and in microseconds otherwise. The date of `parts` must be valid.
+	//! set, and in microseconds otherwise.
 	void Write(const TimeParts &parts, bool nanoseconds, std::string_view tz_name, string &out) const;
+
+private:
+	bool writes_day_counts = false;
 };
 
 //! What a `StrpTimeFormat` last parsed. A thread reuses one result for every text it parses.

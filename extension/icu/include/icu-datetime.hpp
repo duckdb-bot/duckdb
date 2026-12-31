@@ -266,6 +266,10 @@ struct Date {
 
 	static const char *const MONTH_NAMES[12];
 	static const char *const DAY_NAMES[7];
+	//! The name of a month from 1, where a calendar with thirteen months has one name more
+	static const char *MonthName(int32_t month) {
+		return month > 12 ? "Undecimber" : MONTH_NAMES[month - 1];
+	}
 	static const int32_t NORMAL_DAYS[13];
 	static const int32_t LEAP_DAYS[13];
 

@@ -224,11 +224,7 @@ struct ICUDatePart : public ICUDateFunc {
 	}
 
 	static const char *MonthName(Calendar *calendar, const uint64_t micros) {
-		const auto mm = ExtractMonth(calendar, micros) - 1;
-		if (mm == 12) {
-			return "Undecimber";
-		}
-		return Date::MONTH_NAMES[mm];
+		return Date::MonthName(int32_t(ExtractMonth(calendar, micros)));
 	}
 
 	static const char *DayName(Calendar *calendar, const uint64_t micros) {

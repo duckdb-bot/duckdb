@@ -21,9 +21,14 @@ public:
 
 protected:
 	BindResult BindColumnRef(const ParsedExpression &expr, idx_t depth, bool root_expression) override;
+	//! An alias of the select list is read before a SQL value function and before a name of an enclosing query
+	bool TryResolveAliasReference(const ColumnRefExpression &colref, idx_t depth, bool root_expression,
+	                              BindResult &result) override;
 
 private:
 	ColumnAliasBinder column_alias_binder;
+	//! Whether TryResolveAliasReference bound an alias for the column reference that BindColumnRef binds
+	bool bound_alias = false;
 
 public:
 	bool ClaimsAlias(const ColumnRefExpression &colref) override;

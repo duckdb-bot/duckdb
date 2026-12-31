@@ -1,0 +1,139 @@
+# name: test/sql/binder/test_having_qualify_select_alias.test
+# description: HAVING and QUALIFY read an alias of their select list before a SQL value function or an enclosing query
+# group: [binder]
+
+statement ok
+CREATE TABLE o (k INTEGER, v VARCHAR);
+
+statement ok
+INSERT INTO o VALUES (7, 'abcdefghij');
+
+# an alias that is named like a SQL value function, as WHERE reads it
+query TI
+SELECT v AS "user", k FROM o WHERE "user" = 'abcdefghij';
+----
+abcdefghij	7
+
+query TI
+SELECT v AS "user", k FROM o GROUP BY ALL HAVING "user" = 'abcdefghij';
+----
+abcdefghij	7
+
+query T
+SELECT max(v) AS "user" FROM o HAVING "user" = 'abcdefghij';
+----
+abcdefghij
+
+query TI
+SELECT v AS "user", row_number() OVER () AS r FROM o QUALIFY "user" = 'abcdefghij';
+----
+abcdefghij	1
+
+query TI
+SELECT v AS current_schema, k FROM o GROUP BY ALL HAVING current_schema = 'abcdefghij';
+----
+abcdefghij	7
+
+# without such an alias the name is the SQL value function
+query I
+SELECT k FROM o GROUP BY ALL HAVING current_schema = current_schema();
+----
+7
+
+query II
+SELECT k, row_number() OVER () AS r FROM o QUALIFY current_schema = current_schema();
+----
+7	1
+
+# a column of the FROM clause is read before the alias in QUALIFY
+query TI
+SELECT 'alias' AS v, row_number() OVER () AS r FROM o QUALIFY v = 'abcdefghij';
+----
+alias	1
+
+# a window alias that is named like a SQL value function, also in the argument of a window function
+query II
+SELECT row_number() OVER () AS "user", k FROM o QUALIFY "user" = 1;
+----
+1	7
+
+query I
+SELECT k AS "user" FROM o QUALIFY max("user") OVER () = 7;
+----
+7
+
+# the argument of an aggregate reads no alias of the select list, in HAVING and in QUALIFY
+statement error
+SELECT 1 AS a HAVING sum(a) = 1;
+----
+Referenced column "a" was not found
+
+statement error
+SELECT 1 AS a QUALIFY sum(a) = 1 AND row_number() OVER () = 1;
+----
+Referenced column "a" was not found
+
+# an alias that fails to bind is bound once, so a long chain of such aliases fails at once
+statement error
+SELECT missing AS a0, a0 AS a1, a1 AS a2, a2 AS a3, a3 AS a4, a4 AS a5, a5 AS a6, a6 AS a7, a7 AS a8,
+a8 AS a9, a9 AS a10, a10 AS a11, a11 AS a12, a12 AS a13, a13 AS a14, a14 AS a15, a15 AS a16, a16 AS a17,
+a17 AS a18, a18 AS a19, a19 AS a20, a20 AS a21, a21 AS a22, a22 AS a23, a23 AS a24, a24 AS a25, a25 AS a26,
+a26 AS a27, a27 AS a28, a28 AS a29, a29 AS a30, a30 AS a31, a31 AS a32
+QUALIFY a32 = 1 AND row_number() OVER () = 1;
+----
+Referenced column missing not found in FROM clause and can't find in alias map.
+
+query I
+SELECT a32 FROM (
+SELECT 1 AS a0, a0 AS a1, a1 AS a2, a2 AS a3, a3 AS a4, a4 AS a5, a5 AS a6, a6 AS a7, a7 AS a8, a8 AS a9,
+a9 AS a10, a10 AS a11, a11 AS a12, a12 AS a13, a13 AS a14, a14 AS a15, a15 AS a16, a16 AS a17, a17 AS a18,
+a18 AS a19, a19 AS a20, a20 AS a21, a21 AS a22, a22 AS a23, a23 AS a24, a24 AS a25, a25 AS a26, a26 AS a27,
+a27 AS a28, a28 AS a29, a29 AS a30, a30 AS a31, a31 AS a32
+QUALIFY a32 = 1 AND row_number() OVER () = 1);
+----
+1
+
+# in a subquery QUALIFY reads the alias of its own select list, as WHERE and HAVING do
+query TT
+SELECT 'outer' AS other, (SELECT 'inner' AS other WHERE other = 'inner') AS result;
+----
+outer	inner
+
+query TT
+SELECT 'outer' AS other, (SELECT 'inner' AS other GROUP BY ALL HAVING other = 'outer') AS result;
+----
+outer	NULL
+
+query TT
+SELECT 'outer' AS other, (SELECT 'inner' AS other QUALIFY row_number() OVER () = 1 AND other = 'outer') AS result;
+----
+outer	NULL
+
+query TT
+SELECT 'outer' AS other, (SELECT 'inner' AS other QUALIFY row_number() OVER () = 1 AND alias.other = 'outer') AS result;
+----
+outer	NULL
+
+query TT
+SELECT 'outer' AS other, (SELECT 'inner' AS other QUALIFY row_number() OVER () = 1 AND other = 'inner') AS result;
+----
+outer	inner
+
+query TT
+SELECT 'outer' AS other, (SELECT 'inner' AS other QUALIFY row_number() OVER () = 1 AND alias.other = 'inner') AS result;
+----
+outer	inner
+
+# also before a column of the enclosing query
+query T
+SELECT (SELECT 'inner' AS other QUALIFY row_number() OVER () = 1 AND other = 'outer') AS result
+FROM (SELECT 'outer' AS other) t;
+----
+NULL
+
+# a name that is no alias of the subquery is still read from the enclosing query
+query T
+SELECT (SELECT 'inner' AS x QUALIFY row_number() OVER () = 1 AND other = 'outer') AS result
+FROM (SELECT 'outer' AS other) t;
+----
+inner

@@ -59,7 +59,11 @@ bool IsEmptySliceBoundExpression(const ParsedExpression &expr) {
 		return false;
 	}
 	auto &function = expr.Cast<FunctionExpression>();
-	return function.FunctionName() == "list_value" && function.GetArguments().empty();
+	// the bound that was left out has no schema or that of the built-in functions, any other call stays as written
+	auto &path = function.GetQualifiedName().Path();
+	const bool can_be_builtin =
+	    path.size() == 1 || (path.size() == 3 && path[0] == SYSTEM_CATALOG && path[1] == DEFAULT_SCHEMA);
+	return can_be_builtin && function.FunctionName() == "list_value" && function.GetArguments().empty();
 }
 
 } // namespace

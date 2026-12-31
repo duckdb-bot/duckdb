@@ -48,6 +48,8 @@ public:
 
 	//! The set of keys to extract (case sensitive)
 	vector<string> key_names;
+	//! Whether the sampled objects have keys that are no columns, which are skipped like columns that are not read
+	bool skips_sampled_keys = false;
 	//! For JSONRecordType::FEATURES: where each column reads its value from, in bind order
 	vector<JSONFeatureColumn> feature_columns;
 
@@ -184,8 +186,9 @@ public:
 	static unique_ptr<JSONStructureNode> DetectStructure(ClientContext &context, JSONScanData &json_data,
 	                                                     const vector<OpenFileInfo> &files,
 	                                                     vector<shared_ptr<JSONReader>> &sampled_readers);
-	//! Derive the columns that are read from a detected JSON structure
-	static void StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
+	//! Derive the columns that are read from a detected JSON structure.
+	//! Returns whether these columns are only some of the keys that the sampled objects have
+	static bool StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
 	                               vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &return_types,
 	                               vector<Identifier> &names, bool sample_truncated);
 

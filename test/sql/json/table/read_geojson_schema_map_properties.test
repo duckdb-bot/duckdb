@@ -1,0 +1,328 @@
+# name: test/sql/json/table/read_geojson_schema_map_properties.test
+# description: A schema reads the properties of GeoJSON Features whose properties are detected as a MAP
+# group: [table]
+
+require json
+
+# One Feature with 250 properties, which are detected as a MAP
+statement ok
+COPY (
+	SELECT '{"type":"FeatureCollection","features":[{"type":"Feature","id":7,' ||
+	       '"geometry":{"type":"Point","coordinates":[1,2]},"properties":{' ||
+	       string_agg('"k' || i || '":' || i, ',' ORDER BY i) || '}}]}'
+	FROM range(250) t(i)
+) TO '{TEMP_DIR}/wide.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEMP_DIR}/wide.geojson'));
+----
+geometry	GEOMETRY
+id	BIGINT
+properties	MAP(VARCHAR, BIGINT)
+
+# The columns of the schema read their properties and not their defaults
+query II
+SELECT *
+FROM read_json('{TEMP_DIR}/wide.geojson', schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+5	6
+
+# As given columns do, and a schema without the detection of a MAP
+query II
+SELECT * FROM read_json('{TEMP_DIR}/wide.geojson', columns = {k5: 'INTEGER', k6: 'INTEGER'});
+----
+5	6
+
+query II
+SELECT *
+FROM read_json('{TEMP_DIR}/wide.geojson', map_inference_threshold = -1, schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+5	6
+
+# A column under another name than its property, and a type that needs a cast
+query TT
+SELECT five, six
+FROM read_json('{TEMP_DIR}/wide.geojson', schema = MAP {
+	'k5': {'name': 'five', 'type': 'VARCHAR', 'default_value': NULL},
+	'K6': {'name': 'six', 'type': 'DOUBLE', 'default_value': NULL}
+});
+----
+5	6.0
+
+# Next to the members of the Feature
+query TII
+SELECT ST_AsText(geometry), id, k5
+FROM read_json('{TEMP_DIR}/wide.geojson', schema = MAP {
+	'geometry': {'name': 'geometry', 'type': 'GEOMETRY', 'default_value': NULL},
+	'id': {'name': 'id', 'type': 'BIGINT', 'default_value': NULL},
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL}
+});
+----
+POINT (1 2)	7	5
+
+# A schema that names the properties reads them whole, and a property next to them
+query II
+SELECT cardinality(properties), properties['k7']
+FROM read_json('{TEMP_DIR}/wide.geojson', schema = MAP {
+	'properties': {'name': 'properties', 'type': 'MAP(VARCHAR, BIGINT)', 'default_value': NULL}
+});
+----
+250	7
+
+query II
+SELECT cardinality(properties), k5
+FROM read_json('{TEMP_DIR}/wide.geojson', schema = MAP {
+	'properties': {'name': 'properties', 'type': 'MAP(VARCHAR, BIGINT)', 'default_value': NULL},
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL}
+});
+----
+250	5
+
+# A property that no Feature has still takes its default
+query II
+SELECT *
+FROM read_json('{TEMP_DIR}/wide.geojson', schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'other': {'name': 'other', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+5	-1
+
+# A property that is called json is a property like any other
+statement ok
+COPY (
+	SELECT '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":null,"properties":{"json":1,' ||
+	       string_agg('"k' || i || '":' || i, ',' ORDER BY i) || '}}]}'
+	FROM range(250) t(i)
+) TO '{TEMP_DIR}/json_key.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT *
+FROM read_json('{TEMP_DIR}/json_key.geojson', schema = MAP {
+	'json': {'name': 'json', 'type': 'INTEGER', 'default_value': NULL},
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL}
+});
+----
+1	5
+
+# 300 Features with one property in common and one property of their own, one Feature on each line
+statement ok
+COPY (
+	SELECT string_agg('{"type":"Feature","geometry":null,"properties":{"k5":' || i || ',"key_' || i || '":' || i ||
+	                  '}}', chr(10) ORDER BY i)
+	FROM range(300) t(i)
+) TO '{TEMP_DIR}/sparse.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT count(*), sum(k5), min(k6), max(k6)
+FROM read_json('{TEMP_DIR}/sparse.geojsonl', schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+300	44850	-1	-1
+
+query II
+SELECT count(*), sum(k5) FROM read_json('{TEMP_DIR}/sparse.geojsonl', columns = {k5: 'INTEGER'});
+----
+300	44850
+
+# A sample of ten of them is detected as a STRUCT, which reads the same
+query II
+SELECT count(*), sum(k5)
+FROM read_json('{TEMP_DIR}/sparse.geojsonl', sample_size = 10, schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL}
+});
+----
+300	44850
+
+# A property of the schema that the sample does not have takes its default in the whole file
+query III
+SELECT count(*), sum(k5), sum(key_299)
+FROM read_json('{TEMP_DIR}/sparse.geojsonl', sample_size = 250, schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'key_299': {'name': 'key_299', 'type': 'INTEGER', 'default_value': NULL}
+});
+----
+300	44850	NULL
+
+# Properties that few Features share are a MAP as well, and their values can be objects and lists
+statement ok
+COPY (
+	SELECT string_agg('{"type":"Feature","geometry":null,"properties":{"nested":{"x":' || i || '},"list":[' || i ||
+	                  ',' || (i + 1) || '],"key_' || i || '":' || i || '}}', chr(10) ORDER BY i)
+	FROM range(300) t(i)
+) TO '{TEMP_DIR}/sparse_nested.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT column_type
+FROM (DESCRIBE SELECT * FROM read_json('{TEMP_DIR}/sparse_nested.geojsonl'))
+WHERE column_name = 'properties';
+----
+MAP(VARCHAR, JSON)
+
+query IIII
+SELECT count(*), sum(nested.x), sum(len(list)), sum(list[2])
+FROM read_json('{TEMP_DIR}/sparse_nested.geojsonl', schema = MAP {
+	'nested': {'name': 'nested', 'type': 'STRUCT(x INTEGER)', 'default_value': NULL},
+	'list': {'name': 'list', 'type': 'INTEGER[]', 'default_value': NULL}
+});
+----
+300	44850	600	45150
+
+# A property that is null in the whole sample is read from the rest of the file
+statement ok
+COPY (
+	SELECT string_agg('{"type":"Feature","geometry":null,"properties":{"late":' ||
+	                  CASE WHEN i < 280 THEN 'null' ELSE i::VARCHAR END || ',"key_' || i || '":' || i || '}}',
+	                  chr(10) ORDER BY i)
+	FROM range(300) t(i)
+) TO '{TEMP_DIR}/late.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(late)
+FROM read_json('{TEMP_DIR}/late.geojsonl', sample_size = 250, schema = MAP {
+	'late': {'name': 'late', 'type': 'INTEGER', 'default_value': NULL}
+});
+----
+300	5790
+
+# A Feature whose properties are null has no value for the column
+statement ok
+COPY (
+	SELECT '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":null,"properties":null},' ||
+	       '{"type":"Feature","geometry":null,"properties":{' || string_agg('"k' || i || '":' || i, ',' ORDER BY i) ||
+	       '}}]}'
+	FROM range(250) t(i)
+) TO '{TEMP_DIR}/null_properties.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT *
+FROM read_json('{TEMP_DIR}/null_properties.geojson', schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+})
+ORDER BY k5 NULLS FIRST;
+----
+NULL	NULL
+5	6
+
+# With a maximum depth a property has the type that it has as a member of a STRUCT
+statement ok
+COPY (
+	SELECT '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":null,"properties":{"s":"text",' ||
+	       string_agg('"k' || i || '":' || i, ',' ORDER BY i) || '}}]}'
+	FROM range(250) t(i)
+) TO '{TEMP_DIR}/strings.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TI
+SELECT *
+FROM read_json('{TEMP_DIR}/strings.geojson', maximum_depth = 2, schema = MAP {
+	's': {'name': 's', 'type': 'VARCHAR', 'default_value': NULL},
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL}
+});
+----
+"text"	5
+
+query TI
+SELECT *
+FROM read_json('{TEMP_DIR}/strings.geojson', maximum_depth = 2, map_inference_threshold = -1, schema = MAP {
+	's': {'name': 's', 'type': 'VARCHAR', 'default_value': NULL},
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL}
+});
+----
+"text"	5
+
+# A property with the name of the properties column gets no column, so the schema reads the properties whole and
+# what that property holds is not looked at
+statement ok
+COPY (
+	SELECT '{"type":"Feature","geometry":null,"properties":{"properties":{"x":1,"X":2}}}' || chr(10) ||
+	       '{"type":"Feature","geometry":null,"properties":{"a":1}}'
+) TO '{TEMP_DIR}/inner_properties.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(p), sum((p->>'a')::INTEGER)
+FROM read_json('{TEMP_DIR}/inner_properties.geojsonl', field_appearance_threshold = 0.75, schema = MAP {
+	'properties': {'name': 'p', 'type': 'JSON', 'default_value': NULL}
+});
+----
+2	1
+
+# Neither does a property with the name of a member of the Feature
+statement ok
+COPY (
+	SELECT '{"type":"Feature","geometry":null,"id":7,"properties":{"id":{"x":1,"X":2},"a":1}}' || chr(10) ||
+	       '{"type":"Feature","geometry":null,"id":8,"properties":{"a":2,"b":2}}'
+) TO '{TEMP_DIR}/inner_id.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT min(id), max(id)
+FROM read_json('{TEMP_DIR}/inner_id.geojsonl', field_appearance_threshold = 0.75, schema = MAP {
+	'id': {'name': 'id', 'type': 'BIGINT', 'default_value': NULL}
+});
+----
+7	8
+
+# So the name that such a property has as a member of a STRUCT finds no column
+statement ok
+COPY (
+	SELECT '{"type":"FeatureCollection","features":[{"type":"Feature","id":7,"geometry":null,"properties":{"id":101,' ||
+	       string_agg('"k' || i || '":' || i, ',' ORDER BY i) || '}}]}'
+	FROM range(250) t(i)
+) TO '{TEMP_DIR}/property_id.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT id, id_1
+FROM read_json('{TEMP_DIR}/property_id.geojson', schema = MAP {
+	'id': {'name': 'id', 'type': 'BIGINT', 'default_value': NULL},
+	'id_1': {'name': 'id_1', 'type': 'BIGINT', 'default_value': -1}
+});
+----
+7	-1
+
+# Properties that are a STRUCT have their columns and get no second one
+statement ok
+COPY (SELECT '{"type":"Feature","geometry":null,"properties":{"x":1}}')
+TO '{TEMP_DIR}/one_property.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT x, x_1
+FROM read_json('{TEMP_DIR}/one_property.geojsonl', schema = MAP {
+	'x': {'name': 'x', 'type': 'INTEGER', 'default_value': -1},
+	'x_1': {'name': 'x_1', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+1	-1
+
+query I
+SELECT x_1
+FROM read_json('{TEMP_DIR}/one_property.geojsonl', schema = MAP {
+	'x': {'name': 'x', 'type': 'INTEGER', 'default_value': -1},
+	'x_1': {'name': 'x_1', 'type': 'INTEGER', 'default_value': -1}
+});
+----
+-1
+
+# Next to a file whose properties are detected as a STRUCT
+statement ok
+COPY (
+	SELECT '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":null,"properties":{"k5":50,"k6":60}}]}'
+) TO '{TEMP_DIR}/narrow.geojson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT k5, k6
+FROM read_json(['{TEMP_DIR}/narrow.geojson', '{TEMP_DIR}/wide.geojson'], schema = MAP {
+	'k5': {'name': 'k5', 'type': 'INTEGER', 'default_value': NULL},
+	'k6': {'name': 'k6', 'type': 'INTEGER', 'default_value': -1}
+})
+ORDER BY k5;
+----
+5	6
+50	60

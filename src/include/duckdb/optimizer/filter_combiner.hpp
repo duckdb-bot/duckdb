@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/parser/expression_map.hpp"
@@ -51,6 +52,8 @@ public:
 	static bool ContainsNull(vector<Value> &in_list);
 
 	void GenerateFilters(const std::function<void(unique_ptr<Expression> filter)> &callback);
+	//! The filters that are added from here on are evaluated before the filters that were added so far
+	void StartFilterGroup();
 	bool HasFilters();
 	//! Whether expression equality preserves the identity of constants within this expression.
 	static bool CanMatchExpression(const Expression &expr);
@@ -87,6 +90,8 @@ private:
 	void GenerateEquivalentKeyFilters(const Expression &filter,
 	                                  const std::function<void(unique_ptr<Expression> filter)> &callback);
 	FilterResult AddFilter(Expression &expr);
+	//! Generates the equalities between the expressions of one equivalence set and their comparisons with constants
+	void GenerateSetFilters(idx_t equivalence_set, const std::function<void(unique_ptr<Expression> filter)> &callback);
 	FilterResult AddBoundComparisonFilter(Expression &expr);
 	FilterResult AddTransitiveFilters(BoundFunctionExpression &comparison, bool is_root = true);
 	unique_ptr<Expression> FindTransitiveFilter(const Expression &expr);
@@ -112,7 +117,21 @@ private:
 	                              vector<ExpressionValueInformation> &info_list);
 
 private:
+	//! Where a filter was added, which decides when it is evaluated without the optimizer
+	struct FilterPosition {
+		idx_t group;
+		idx_t position;
+
+		bool IsBefore(const FilterPosition &other) const;
+	};
+
 	vector<unique_ptr<Expression>> remaining_filters;
+	//! The remaining filters that can throw, which GenerateFilters emits in their order among the set filters
+	reference_map_t<const Expression, FilterPosition> ordered_filters;
+	//! Where the latest group of filters first compares an expression of the sets
+	expression_map_t<FilterPosition> node_positions;
+	idx_t filter_group = 0;
+	idx_t filter_position = 0;
 
 	expression_map_t<unique_ptr<Expression>> stored_expressions;
 	expression_map_t<idx_t> equivalence_set_map;

@@ -47,6 +47,11 @@ Expression &FilterCombiner::GetNode(Expression &expr) {
 	auto entry = stored_expressions.find(expr);
 	if (entry != stored_expressions.end()) {
 		// expression already exists: return a reference to the stored expression
+		auto position = node_positions.find(*entry->second);
+		if (position->second.group != filter_group) {
+			// the filters of this group evaluate the expression before the ones from above
+			position->second = FilterPosition {filter_group, filter_position};
+		}
 		return *entry->second;
 	}
 	// expression does not exist yet: create a copy and store it
@@ -54,6 +59,7 @@ Expression &FilterCombiner::GetNode(Expression &expr) {
 	auto &copy_ref = *copy;
 	D_ASSERT(stored_expressions.find(copy_ref) == stored_expressions.end());
 	stored_expressions[copy_ref] = std::move(copy);
+	node_positions.insert(make_pair(reference<Expression>(copy_ref), FilterPosition {filter_group, filter_position}));
 	return copy_ref;
 }
 
@@ -144,13 +150,30 @@ void FilterCombiner::DeduplicateFilters(vector<unique_ptr<Expression>> &filters)
 FilterResult FilterCombiner::AddFilter(unique_ptr<Expression> expr) {
 	//	LookUpConjunctions(expr.get());
 	// try to push the filter into the combiner
+	filter_position++;
 	auto result = AddFilter(*expr);
 	if (result == FilterResult::UNSUPPORTED) {
 		// unsupported filter, push into remaining filters
+		if (expr->IsVolatile()) {
+			// no filter moves across a volatile filter, so the filters in front of it keep their place
+			ordered_filters.clear();
+		} else if (expr->CanThrow() && !ExpressionBarrier::Contains(*expr)) {
+			// a barred filter keeps its place as well, the filter operator evaluates it behind every other filter
+			ordered_filters.insert(
+			    make_pair(reference<const Expression>(*expr), FilterPosition {filter_group, filter_position}));
+		}
 		remaining_filters.push_back(std::move(expr));
 		return FilterResult::SUCCESS;
 	}
 	return result;
+}
+
+void FilterCombiner::StartFilterGroup() {
+	filter_group++;
+}
+
+bool FilterCombiner::FilterPosition::IsBefore(const FilterPosition &other) const {
+	return group != other.group ? group > other.group : position < other.position;
 }
 
 FilterResult FilterCombiner::AddConjuncts(unique_ptr<Expression> expr) {
@@ -433,89 +456,143 @@ void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Express
 		}
 	}
 	// Scan pushdown results refer to the unchanged prefix of original filters.
+	// The filters that can throw follow in the order in which they are evaluated without the optimizer
+	struct OrderedFilter {
+		FilterPosition position;
+		unique_ptr<Expression> filter;
+	};
+	vector<OrderedFilter> ordered;
 	for (auto &filter : remaining_filters) {
-		callback(std::move(filter));
+		auto entry = ordered_filters.find(*filter);
+		if (entry == ordered_filters.end()) {
+			callback(std::move(filter));
+		}
 	}
-	remaining_filters.clear();
 	for (auto &filter : inferred) {
 		callback(std::move(filter));
 	}
 	// now loop over the equivalence sets
+	vector<unique_ptr<Expression>> derived;
 	for (auto &entry : equivalence_map) {
-		auto equivalence_set = entry.first;
-		auto &entries = entry.second;
-		D_ASSERT(constant_values.find(equivalence_set) != constant_values.end());
-		auto &constant_list = constant_values.find(equivalence_set)->second;
-		// for each entry generate an equality expression comparing to each other
-		for (idx_t i = 0; i < entries.size(); i++) {
-			for (idx_t k = i + 1; k < entries.size(); k++) {
-				auto comparison = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
-				                                                    entries[i].get().Copy(), entries[k].get().Copy());
-				callback(std::move(comparison));
+		GenerateSetFilters(entry.first, [&](unique_ptr<Expression> filter) {
+			if (!filter->CanThrow()) {
+				callback(std::move(filter));
+				return;
 			}
-			// for each entry also create a comparison with each constant
-			auto lower_index = optional_idx::Invalid();
-			auto upper_index = optional_idx::Invalid();
-			bool lower_inclusive = false;
-			bool upper_inclusive = false;
-			for (idx_t k = 0; k < constant_list.size(); k++) {
-				auto &info = constant_list[k];
-				if (info.comparison_type == ExpressionType::COMPARE_GREATERTHAN ||
-				    info.comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO) {
-					lower_index = k;
-					lower_inclusive = info.comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
-				} else if (info.comparison_type == ExpressionType::COMPARE_LESSTHAN ||
-				           info.comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO) {
-					upper_index = k;
-					upper_inclusive = info.comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
-				} else {
-					auto constant = make_uniq<BoundConstantExpression>(info.constant);
-					auto comparison = BoundComparisonExpression::Create(info.comparison_type, entries[i].get().Copy(),
-					                                                    std::move(constant));
-					// column refs are already covered above
-					if (entries[i].get().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-						GenerateEquivalentFilters(*comparison, callback);
-					}
-					callback(std::move(comparison));
+			// the filter stands where the last of its expressions that can throw is first compared
+			optional_ptr<FilterPosition> position;
+			bool is_derived = false;
+			ExpressionIterator::EnumerateChildren(*filter, [&](const Expression &child) {
+				if (!child.CanThrow()) {
+					return;
 				}
-			}
-			if (lower_index.IsValid() && upper_index.IsValid()) {
-				auto &lower_value = constant_list[lower_index.GetIndex()].constant;
-				auto &upper_value = constant_list[upper_index.GetIndex()].constant;
-				if (lower_inclusive && upper_inclusive && lower_value == upper_value) {
-					auto constant = make_uniq<BoundConstantExpression>(lower_value);
-					auto comparison = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
-					                                                    entries[i].get().Copy(), std::move(constant));
-					callback(std::move(comparison));
-				} else {
-					auto lower_constant = make_uniq<BoundConstantExpression>(lower_value);
-					auto upper_constant = make_uniq<BoundConstantExpression>(upper_value);
-					auto between =
-					    BoundBetweenExpression::Create(context, entries[i].get().Copy(), std::move(lower_constant),
-					                                   std::move(upper_constant), lower_inclusive, upper_inclusive);
-					callback(std::move(between));
+				auto node_entry = node_positions.find(child);
+				if (node_entry == node_positions.end()) {
+					is_derived = true;
+				} else if (!position || position->IsBefore(node_entry->second)) {
+					position = node_entry->second;
 				}
-			} else if (lower_index.IsValid()) {
-				// only lower index found, create simple comparison expression
-				auto constant = make_uniq<BoundConstantExpression>(constant_list[lower_index.GetIndex()].constant);
-				auto comparison =
-				    BoundComparisonExpression::Create(constant_list[lower_index.GetIndex()].comparison_type,
-				                                      entries[i].get().Copy(), std::move(constant));
-				callback(std::move(comparison));
-			} else if (upper_index.IsValid()) {
-				// only upper index found, create simple comparison expression
-				auto constant = make_uniq<BoundConstantExpression>(constant_list[upper_index.GetIndex()].constant);
-				auto comparison =
-				    BoundComparisonExpression::Create(constant_list[upper_index.GetIndex()].comparison_type,
-				                                      entries[i].get().Copy(), std::move(constant));
-				callback(std::move(comparison));
+			});
+			if (is_derived || !position) {
+				// no filter that was added evaluates this expression
+				derived.push_back(std::move(filter));
+			} else {
+				ordered.push_back(OrderedFilter {*position, std::move(filter)});
 			}
-		}
+		});
 	}
+	for (auto &filter : remaining_filters) {
+		if (!filter) {
+			continue;
+		}
+		ordered.push_back(OrderedFilter {ordered_filters.find(*filter)->second, std::move(filter)});
+	}
+	remaining_filters.clear();
+	std::stable_sort(ordered.begin(), ordered.end(), [](const OrderedFilter &left, const OrderedFilter &right) {
+		return left.position.IsBefore(right.position);
+	});
+	for (auto &entry : ordered) {
+		callback(std::move(entry.filter));
+	}
+	for (auto &filter : derived) {
+		callback(std::move(filter));
+	}
+	ordered_filters.clear();
+	node_positions.clear();
 	stored_expressions.clear();
 	equivalence_set_map.clear();
 	constant_values.clear();
 	equivalence_map.clear();
+}
+
+void FilterCombiner::GenerateSetFilters(idx_t equivalence_set,
+                                        const std::function<void(unique_ptr<Expression> filter)> &callback) {
+	auto &entries = equivalence_map.find(equivalence_set)->second;
+	D_ASSERT(constant_values.find(equivalence_set) != constant_values.end());
+	auto &constant_list = constant_values.find(equivalence_set)->second;
+	// for each entry generate an equality expression comparing to each other
+	for (idx_t i = 0; i < entries.size(); i++) {
+		for (idx_t k = i + 1; k < entries.size(); k++) {
+			auto comparison = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, entries[i].get().Copy(),
+			                                                    entries[k].get().Copy());
+			callback(std::move(comparison));
+		}
+		// for each entry also create a comparison with each constant
+		auto lower_index = optional_idx::Invalid();
+		auto upper_index = optional_idx::Invalid();
+		bool lower_inclusive = false;
+		bool upper_inclusive = false;
+		for (idx_t k = 0; k < constant_list.size(); k++) {
+			auto &info = constant_list[k];
+			if (info.comparison_type == ExpressionType::COMPARE_GREATERTHAN ||
+			    info.comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO) {
+				lower_index = k;
+				lower_inclusive = info.comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+			} else if (info.comparison_type == ExpressionType::COMPARE_LESSTHAN ||
+			           info.comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO) {
+				upper_index = k;
+				upper_inclusive = info.comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
+			} else {
+				auto constant = make_uniq<BoundConstantExpression>(info.constant);
+				auto comparison = BoundComparisonExpression::Create(info.comparison_type, entries[i].get().Copy(),
+				                                                    std::move(constant));
+				// column refs are already covered above
+				if (entries[i].get().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					GenerateEquivalentFilters(*comparison, callback);
+				}
+				callback(std::move(comparison));
+			}
+		}
+		if (lower_index.IsValid() && upper_index.IsValid()) {
+			auto &lower_value = constant_list[lower_index.GetIndex()].constant;
+			auto &upper_value = constant_list[upper_index.GetIndex()].constant;
+			if (lower_inclusive && upper_inclusive && lower_value == upper_value) {
+				auto constant = make_uniq<BoundConstantExpression>(lower_value);
+				auto comparison = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+				                                                    entries[i].get().Copy(), std::move(constant));
+				callback(std::move(comparison));
+			} else {
+				auto lower_constant = make_uniq<BoundConstantExpression>(lower_value);
+				auto upper_constant = make_uniq<BoundConstantExpression>(upper_value);
+				auto between =
+				    BoundBetweenExpression::Create(context, entries[i].get().Copy(), std::move(lower_constant),
+				                                   std::move(upper_constant), lower_inclusive, upper_inclusive);
+				callback(std::move(between));
+			}
+		} else if (lower_index.IsValid()) {
+			// only lower index found, create simple comparison expression
+			auto constant = make_uniq<BoundConstantExpression>(constant_list[lower_index.GetIndex()].constant);
+			auto comparison = BoundComparisonExpression::Create(constant_list[lower_index.GetIndex()].comparison_type,
+			                                                    entries[i].get().Copy(), std::move(constant));
+			callback(std::move(comparison));
+		} else if (upper_index.IsValid()) {
+			// only upper index found, create simple comparison expression
+			auto constant = make_uniq<BoundConstantExpression>(constant_list[upper_index.GetIndex()].constant);
+			auto comparison = BoundComparisonExpression::Create(constant_list[upper_index.GetIndex()].comparison_type,
+			                                                    entries[i].get().Copy(), std::move(constant));
+			callback(std::move(comparison));
+		}
+	}
 }
 
 bool FilterCombiner::HasFilters() {
@@ -1346,6 +1423,10 @@ void FilterCombiner::GenerateTableScanFilters(TableFilterSet &table_filters, con
 	//! Here we look for LIKE or IN filters
 	for (idx_t rem_fil_idx = 0; rem_fil_idx < remaining_filters.size(); rem_fil_idx++) {
 		auto &remaining_filter = remaining_filters[rem_fil_idx];
+		if (ordered_filters.find(*remaining_filter) != ordered_filters.end()) {
+			// GenerateFilters emits it behind the filters that these results refer to
+			continue;
+		}
 		auto pushdown_result = TryPushdownExpression(table_filters, column_ids, *remaining_filter);
 		if (pushdown_result == FilterPushdownResult::PUSHED_DOWN_FULLY) {
 			// the filter has been pushed down entirely - we can prune it
@@ -1697,6 +1778,10 @@ unique_ptr<Expression> FilterCombiner::FindTransitiveFilter(const Expression &ex
 	for (idx_t i = 0; i < remaining_filters.size(); i++) {
 		if (BoundComparisonExpression::IsComparison(*remaining_filters[i])) {
 			auto &comparison = remaining_filters[i]->Cast<BoundFunctionExpression>();
+			if (comparison.IsVolatile() || comparison.CanThrow()) {
+				// no bounds are derived from it and it keeps its place among the remaining filters
+				continue;
+			}
 			auto &right = BoundComparisonExpression::Right(comparison);
 			if (expr.Equals(right) && comparison.GetExpressionType() != ExpressionType::COMPARE_NOTEQUAL) {
 				auto filter = std::move(remaining_filters[i]);

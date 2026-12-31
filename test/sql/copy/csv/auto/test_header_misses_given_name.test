@@ -1,0 +1,123 @@
+# name: test/sql/copy/csv/auto/test_header_misses_given_name.test
+# description: A CSV header can be without the name of a column when the names of the columns are given
+# group: [auto]
+
+# an index column without a name
+statement ok
+COPY (SELECT E',city,country\n1,Rome,Italy\n2,Oslo,Norway\n'::BLOB) TO '{TEST_DIR}/header_index.csv' (FORMAT BLOB);
+
+foreach option AUTO_DETECT FORCE_NOT_NULL(id)
+
+statement ok
+CREATE OR REPLACE TABLE places (id VARCHAR, city VARCHAR, country VARCHAR);
+
+statement ok
+COPY places FROM '{TEST_DIR}/header_index.csv' ({option});
+
+query III
+FROM places ORDER BY ALL;
+----
+1	Rome	Italy
+2	Oslo	Norway
+
+endloop
+
+query III
+FROM read_csv(['{TEST_DIR}/header_index.csv', '{TEST_DIR}/header_index.csv'], columns = {'id': 'VARCHAR', 'City': 'VARCHAR', 'COUNTRY': 'VARCHAR'}) ORDER BY ALL;
+----
+1	Rome	Italy
+1	Rome	Italy
+2	Oslo	Norway
+2	Oslo	Norway
+
+query III
+FROM read_csv('{TEST_DIR}/header_index.csv', columns = {'id': 'INTEGER', 'city': 'VARCHAR', 'country': 'VARCHAR'}, header = false) ORDER BY ALL;
+----
+1	Rome	Italy
+2	Oslo	Norway
+NULL	city	country
+
+# a given column that is named like a generated name
+statement ok
+COPY (SELECT E',column0\n1,2\n'::BLOB) TO '{TEST_DIR}/header_generated.csv' (FORMAT BLOB);
+
+query I
+SELECT HasHeader FROM sniff_csv('{TEST_DIR}/header_generated.csv', columns = {'id': 'BIGINT', 'column0': 'BIGINT'});
+----
+true
+
+# an error in a row does not name the missing name
+statement ok
+COPY (SELECT E',city,country\nx,Rome,Italy\n'::BLOB) TO '{TEST_DIR}/header_index_error.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv('{TEST_DIR}/header_index_error.csv', columns = {'id': 'INTEGER', 'city': 'VARCHAR', 'country': 'VARCHAR'});
+----
+Error when converting column "id". Could not convert string "x" to 'INTEGER'
+
+statement error
+FROM read_csv('{TEST_DIR}/header_index_error.csv', columns = {'id': 'INTEGER', 'city': 'VARCHAR', 'country': 'VARCHAR'});
+----
+<!REGEX>:(?s).*column0.*
+
+# a name that is not the one of its column is still named
+statement error
+FROM sniff_csv('{TEST_DIR}/header_index.csv', columns = {'id': 'BIGINT', 'town': 'VARCHAR', 'country': 'VARCHAR'}, header = true);
+----
+Column at position: 1, Set name: town, Sniffed Name: city
+
+# a delimiter behind the last column of every line
+statement ok
+COPY (SELECT E'city,country,\nRome,Italy,\nOslo,Norway,\n'::BLOB) TO '{TEST_DIR}/header_last.csv' (FORMAT BLOB);
+
+foreach type VARCHAR INTEGER
+
+query III
+FROM read_csv('{TEST_DIR}/header_last.csv', columns = {'city': 'VARCHAR', 'country': 'VARCHAR', 'note': '{type}'}) ORDER BY ALL;
+----
+Oslo	Norway	NULL
+Rome	Italy	NULL
+
+endloop
+
+# without a given column for it
+statement ok
+COPY (SELECT E',city,\n1,Rome,\n2,Oslo,\n'::BLOB) TO '{TEST_DIR}/header_index_last.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/header_index_last.csv', columns = {'id': 'VARCHAR', 'city': 'VARCHAR'}) ORDER BY ALL;
+----
+1	Rome
+2	Oslo
+
+# a header that is shorter than the rows
+statement ok
+COPY (SELECT E'id,city\n1,Rome,Italy\n2,Oslo,Norway\n'::BLOB) TO '{TEST_DIR}/header_short.csv' (FORMAT BLOB);
+
+query III
+FROM read_csv('{TEST_DIR}/header_short.csv', columns = {'id': 'VARCHAR', 'city': 'VARCHAR', 'country': 'VARCHAR'}, null_padding = true, ignore_errors = true) ORDER BY ALL;
+----
+1	Rome	Italy
+2	Oslo	Norway
+
+# with another value than the names the first row is data
+foreach columns {'id':'INTEGER','town':'VARCHAR','country':'VARCHAR'} {'id':'VARCHAR','city':'VARCHAR','land':'VARCHAR'}
+
+query III
+FROM read_csv('{TEST_DIR}/header_index.csv', columns = {columns}) ORDER BY ALL;
+----
+1	Rome	Italy
+2	Oslo	Norway
+NULL	city	country
+
+endloop
+
+# and without any value too
+statement ok
+COPY (SELECT E',,\n1,Rome,Italy\n'::BLOB) TO '{TEST_DIR}/header_none.csv' (FORMAT BLOB);
+
+query III
+FROM read_csv('{TEST_DIR}/header_none.csv', columns = {'id': 'INTEGER', 'city': 'VARCHAR', 'country': 'VARCHAR'}) ORDER BY ALL;
+----
+1	Rome	Italy
+NULL	NULL	NULL

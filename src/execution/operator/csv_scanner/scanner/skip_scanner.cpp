@@ -3,16 +3,28 @@
 
 namespace duckdb {
 
-SkipResult::SkipResult(CSVStates &states, CSVStateMachine &state_machine, idx_t rows_to_skip_p)
-    : ScannerResult(states, state_machine, STANDARD_VECTOR_SIZE), rows_to_skip(rows_to_skip_p) {
+SkipResult::SkipResult(CSVStates &states, CSVStateMachine &state_machine, idx_t rows_to_skip_p, bool skip_header_p)
+    : ScannerResult(states, state_machine, STANDARD_VECTOR_SIZE), rows_to_skip(rows_to_skip_p),
+      skip_header(skip_header_p) {
+}
+
+bool SkipResult::IsHeaderWithComment() const {
+	if (!skip_header || row_count + 1 != rows_to_skip || delimiter_count == 0) {
+		return false;
+	}
+	// Only null_padding accepts a header with fewer names than columns
+	const idx_t name_count = delimiter_count + 1;
+	const idx_t num_cols = state_machine.dialect_options.num_cols;
+	return name_count == num_cols || (name_count < num_cols && state_machine.options.null_padding.GetValue());
 }
 
 void SkipResult::AddValue(SkipResult &result, const idx_t buffer_pos) {
-	// nop
+	result.delimiter_count++;
 }
 
 inline void SkipResult::InternalAddRow() {
 	row_count++;
+	delimiter_count = 0;
 }
 
 void SkipResult::QuotedNewLine(SkipResult &result) {
@@ -31,11 +43,12 @@ void SkipResult::SetComment(SkipResult &result, idx_t buffer_pos) {
 bool SkipResult::UnsetComment(SkipResult &result, idx_t buffer_pos) {
 	// If we are unsetting a comment, it means this row started with a comment char.
 	bool done = false;
-	if (!result.cur_line_starts_as_comment) {
+	if (!result.cur_line_starts_as_comment || result.IsHeaderWithComment()) {
 		done = result.AddRow(result, buffer_pos);
 	}
 	result.comment = false;
 	result.cur_line_starts_as_comment = false;
+	result.delimiter_count = 0;
 	return done;
 }
 
@@ -57,9 +70,9 @@ bool SkipResult::EmptyLine(SkipResult &result, const idx_t buffer_pos) {
 }
 
 SkipScanner::SkipScanner(shared_ptr<CSVBufferManager> buffer_manager, const shared_ptr<CSVStateMachine> &state_machine,
-                         shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip)
+                         shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip, bool skip_header)
     : BaseScanner(std::move(buffer_manager), state_machine, std::move(error_handler)),
-      result(states, *state_machine, rows_to_skip) {
+      result(states, *state_machine, rows_to_skip, skip_header) {
 }
 
 SkipResult &SkipScanner::ParseChunk() {

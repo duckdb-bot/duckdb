@@ -1,0 +1,211 @@
+# name: test/sql/match_recognize/test_match_recognize_navigation_modifiers.test
+# description: A navigation, CLASSIFIER() and MATCH_NUMBER() refuse DISTINCT, FILTER and ORDER BY in MATCH_RECOGNIZE
+# group: [match_recognize]
+
+statement ok
+CREATE TABLE s (id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO s VALUES (1, 10), (2, 20), (3, 30);
+
+# a scalar function refuses the modifiers of an aggregate
+statement error
+SELECT abs(v) FILTER (WHERE false) FROM s;
+----
+<REGEX>:Invalid Input Error:.*only applicable to window and aggregate functions.*
+
+# and so does a navigation among the MEASURES
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v) FILTER (WHERE false) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*PREV\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES NEXT(DISTINCT v) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*NEXT\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(v ORDER BY id DESC) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*PREV\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES FIRST(v) FILTER (WHERE false) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*FIRST\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES LAST(DISTINCT v) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*LAST\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+# with a variable, with FINAL in front, inside a step and inside another expression
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES FIRST(A.v ORDER BY id DESC) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*FIRST\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES FINAL LAST(v) FILTER (WHERE false) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*LAST\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(LAST(A.v) FILTER (WHERE false)) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*LAST\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES v + coalesce(PREV(v) FILTER (WHERE v > 0), 0) AS p
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*PREV\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES list_transform([1], lambda x: x + LAST(DISTINCT v)) AS p
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*LAST\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+# CLASSIFIER() and MATCH_NUMBER() are no aggregates either
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES CLASSIFIER() FILTER (WHERE false) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*CLASSIFIER\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES CLASSIFIER(DISTINCT A) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*CLASSIFIER\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES PREV(CLASSIFIER() FILTER (WHERE false)) AS p
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*CLASSIFIER\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES MATCH_NUMBER() FILTER (WHERE false) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*MATCH_NUMBER\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+# in a DEFINE condition
+statement error
+SELECT count(*) FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES v AS w ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS PREV(v) FILTER (WHERE false) IS NULL);
+----
+<REGEX>:Binder Error:.*PREV\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT count(*) FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES v AS w ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS NEXT(DISTINCT v) IS NOT NULL);
+----
+<REGEX>:Binder Error:.*NEXT\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT count(*) FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES v AS w ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS FIRST(v) FILTER (WHERE false) IS NOT NULL);
+----
+<REGEX>:Binder Error:.*FIRST\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT count(*) FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES v AS w ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS LAST(v ORDER BY id DESC) IS NOT NULL);
+----
+<REGEX>:Binder Error:.*LAST\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT count(*) FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES v AS w ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS CLASSIFIER() FILTER (WHERE false) = 'A');
+----
+<REGEX>:Binder Error:.*CLASSIFIER\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+SELECT count(*) FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES v AS w ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS MATCH_NUMBER() FILTER (WHERE false) = 1);
+----
+<REGEX>:Binder Error:.*MATCH_NUMBER\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+# a macro that writes a FILTER on last
+statement ok
+CREATE MACRO last_above(x) AS last(x) FILTER (WHERE x > 10);
+
+statement error
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES last_above(v) AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*LAST\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+# calls that only appear when a macro is expanded, also below a step and with a variable
+statement error
+WITH MACRO step_of_last(x) AS PREV(LAST(x) FILTER (WHERE false))
+SELECT id FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES v AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS step_of_last(v) IS NULL) ORDER BY id;
+----
+<REGEX>:Binder Error:.*LAST\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+WITH MACRO step_of_classifier() AS PREV(CLASSIFIER() FILTER (WHERE false))
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES step_of_classifier() AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*CLASSIFIER\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+WITH MACRO last_classifier() AS LAST(CLASSIFIER(DISTINCT A))
+SELECT id, p FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES last_classifier() AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+<REGEX>:Binder Error:.*CLASSIFIER\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+statement error
+WITH MACRO last_classifier() AS LAST(CLASSIFIER() FILTER (WHERE false))
+SELECT id FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES v AS p ALL ROWS PER MATCH
+PATTERN (A+) DEFINE A AS last_classifier() IS NULL) ORDER BY id;
+----
+<REGEX>:Binder Error:.*CLASSIFIER\(\) is not an aggregate, so DISTINCT, FILTER and ORDER BY cannot be written on it.*
+
+# a macro that moves its argument into a subquery, where last is the aggregate
+statement ok
+CREATE MACRO in_subquery(x) AS (SELECT x FROM range(2));
+
+query III
+SELECT id, p, q FROM s MATCH_RECOGNIZE (ORDER BY id
+MEASURES in_subquery(last(42) FILTER (WHERE false)) AS p, in_subquery(first(42 ORDER BY 42)) AS q
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	NULL	42
+2	NULL	42
+3	NULL	42
+
+# the functions without modifiers, aggregates with them, a window function and an aggregate of a subquery are accepted
+query IIIIIITI
+SELECT id, a, b, c, d, e, f, g FROM s MATCH_RECOGNIZE (ORDER BY id
+MEASURES PREV(v) AS a, NEXT(v, 2) AS b, FIRST(v) AS c, LAST(v, 1) AS d, count(DISTINCT v) AS e, CLASSIFIER() AS f,
+MATCH_NUMBER() AS g ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS PREV(v) IS NULL OR v > PREV(v)) ORDER BY id;
+----
+1	NULL	30	10	NULL	1	A	1
+2	10	NULL	10	10	2	A	1
+3	20	NULL	10	20	3	A	1
+
+query IITII
+SELECT id, a, b, c, d FROM s MATCH_RECOGNIZE (ORDER BY id
+MEASURES sum(v) FILTER (WHERE v > 10) AS a, list(v ORDER BY v DESC) AS b, first(v ORDER BY v DESC) OVER () AS c,
+(SELECT last(x ORDER BY x DESC) FROM (VALUES (1), (2)) t(x)) AS d
+ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS true) ORDER BY id;
+----
+1	NULL	[10]	30	1
+2	20	[20, 10]	30	1
+3	50	[30, 20, 10]	30	1

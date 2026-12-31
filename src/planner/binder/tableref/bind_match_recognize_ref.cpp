@@ -229,6 +229,7 @@ static void HoistMeasureNavigation(Context &context, unique_ptr<ParsedExpression
 			}
 		}
 		if (function_name == "PREV" || function_name == "NEXT") {
+			MatchRecognizeRejectAggregateModifiers(function);
 			auto &arguments = function.GetArgumentsMutable();
 			if (arguments.empty() || arguments.size() > 2) {
 				throw BinderException("%s() takes an expression and an optional offset", function_name);

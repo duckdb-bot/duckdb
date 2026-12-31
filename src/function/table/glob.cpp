@@ -3,6 +3,7 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
@@ -79,6 +80,10 @@ struct GlobFunctionState : public GlobalTableFunctionState {
 	//! The files that have been expanded but not yet returned
 	vector<OpenFileInfo> pending_files;
 	idx_t pending_offset = 0;
+	//! The steps the expansion has taken, which bound how far it goes ahead of the files that are asked for
+	idx_t expand_steps = 0;
+	//! An error of going ahead, held back until the files expanded before it are returned
+	ErrorData pending_error;
 
 	//! Progress tracking - the progress is estimated while the globs are being expanded
 	atomic<idx_t> files_expanded {0};
@@ -137,18 +142,77 @@ static bool GlobExpandNext(ClientContext &context, const GlobFunctionBindData &b
 	return true;
 }
 
+//! Expand ahead of the files that are asked for, by at most max_steps steps of a local glob or local paths without one
+static void GlobExpandAhead(ClientContext &context, const GlobFunctionBindData &bind_data, GlobFunctionState &state,
+                            idx_t max_steps) {
+	auto &fs = FileSystem::GetFileSystem(context);
+	for (idx_t step = 0; step < max_steps; step++) {
+		if (state.pending_files.size() >= STANDARD_VECTOR_SIZE || state.current_glob >= bind_data.globs.size()) {
+			return;
+		}
+		auto &entry = bind_data.globs[state.current_glob];
+		if (!entry.extended_info) {
+			if (FileSystem::IsRemoteFile(entry.path)) {
+				// listing a remote file system is slow
+				return;
+			}
+			if (!state.glob_files) {
+				// a pattern or a directory lists until it has a file, so only a path without a glob is looked up ahead
+				if (FileSystem::HasGlob(entry.path)) {
+					return;
+				}
+				auto files = fs.Glob(entry.path, bind_data.glob_input);
+				if (files->IsEmpty()) {
+					return;
+				}
+				state.glob_files = std::move(files);
+				state.scan_state = MultiFileListScanData();
+				state.glob_files->InitializeScan(state.scan_state);
+			} else {
+				if (!state.glob_files->ExpandStep()) {
+					// a list without steps would be fetched whole
+					return;
+				}
+				auto known = state.glob_files->GetFileCount();
+				if (known.count <= state.scan_state.current_file_idx &&
+				    known.type == FileExpansionType::NOT_ALL_FILES_KNOWN) {
+					// the step found no file
+					state.expand_steps++;
+					continue;
+				}
+			}
+		}
+		// the next batch is known by now, or the glob has no more files
+		state.expand_steps++;
+		GlobExpandNext(context, bind_data, state, state.pending_files);
+	}
+}
+
 //! Expand until there are files to return - returns the number of files to return next (0 when done)
 static idx_t GlobNextFiles(ClientContext &context, TableFunctionInput &data_p) {
 	auto &bind_data = data_p.bind_data->Cast<GlobFunctionBindData>();
 	auto &state = data_p.global_state->Cast<GlobFunctionState>();
-	while (state.pending_offset >= state.pending_files.size()) {
-		if (context.IsInterrupted()) {
-			throw InterruptException();
-		}
+	if (state.pending_offset >= state.pending_files.size()) {
 		state.pending_files.clear();
 		state.pending_offset = 0;
-		if (!GlobExpandNext(context, bind_data, state, state.pending_files)) {
-			return 0;
+		if (state.pending_error.HasError()) {
+			state.pending_error.Throw();
+		}
+		auto steps_before = state.expand_steps;
+		while (state.pending_files.empty()) {
+			if (context.IsInterrupted()) {
+				throw InterruptException();
+			}
+			state.expand_steps++;
+			if (!GlobExpandNext(context, bind_data, state, state.pending_files)) {
+				return 0;
+			}
+		}
+		// going ahead for as many steps as were taken before at most doubles the steps of a caller that stops here
+		try {
+			GlobExpandAhead(context, bind_data, state, steps_before);
+		} catch (std::exception &ex) {
+			state.pending_error = ErrorData(ex);
 		}
 	}
 	return MinValue<idx_t>(STANDARD_VECTOR_SIZE, state.pending_files.size() - state.pending_offset);

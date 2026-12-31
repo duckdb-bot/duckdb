@@ -1,0 +1,88 @@
+# name: test/sql/table_function/glob_many_directories.test
+# description: The files of many directories keep their order and their own options
+# group: [table_function]
+
+statement ok
+COPY (SELECT i, repeat('x', i + 1) AS j FROM range(100) t(i))
+TO '{TEST_DIR}/glob_many_directories' (FORMAT csv, PARTITION_BY i);
+
+query II
+SELECT count(*), count(DISTINCT file) FROM glob('{TEST_DIR}/glob_many_directories/*/*.csv', full_file_info := true);
+----
+100	100
+
+# the files come in the order of their names
+query I
+SELECT count(*)
+FROM (SELECT file, row_number() OVER () AS rn
+      FROM glob('{TEST_DIR}/glob_many_directories/*/*.csv', full_file_info := true)) t1
+JOIN (SELECT file, row_number() OVER (ORDER BY file) AS rn FROM glob('{TEST_DIR}/glob_many_directories/*/*.csv')) t2
+USING (rn) WHERE t1.file <> t2.file;
+----
+0
+
+# every file has a size of its own, and it is the size of that file
+query II
+SELECT count(DISTINCT g.options['file_size']::BIGINT), count(*) FILTER (g.options['file_size']::BIGINT = b.size)
+FROM glob('{TEST_DIR}/glob_many_directories/*/*.csv', full_file_info := true) g
+JOIN read_blob('{TEST_DIR}/glob_many_directories/*/*.csv') b ON (g.file = b.filename);
+----
+100	100
+
+query II
+SELECT count(*), sum(length(j)) FROM read_csv('{TEST_DIR}/glob_many_directories/*/*.csv');
+----
+100	5050
+
+query II
+SELECT i, j FROM read_csv('{TEST_DIR}/glob_many_directories/*/*.csv', hive_partitioning = true) WHERE i = 2;
+----
+2	xxx
+
+# a list of single files keeps its order, and every file its options
+statement ok
+SET VARIABLE files = (SELECT list(file ORDER BY file DESC) FROM glob('{TEST_DIR}/glob_many_directories/*/*.csv'));
+
+query I
+SELECT count(*)
+FROM (SELECT file, row_number() OVER () AS rn FROM glob(getvariable('files'), full_file_info := true)) t1
+JOIN (SELECT file, row_number() OVER (ORDER BY file DESC) AS rn
+      FROM glob('{TEST_DIR}/glob_many_directories/*/*.csv')) t2
+USING (rn) WHERE t1.file <> t2.file;
+----
+0
+
+query II
+SELECT count(DISTINCT g.options['file_size']::BIGINT), count(*) FILTER (g.options['file_size']::BIGINT = b.size)
+FROM glob(getvariable('files'), full_file_info := true) g
+JOIN read_blob('{TEST_DIR}/glob_many_directories/*/*.csv') b ON (g.file = b.filename);
+----
+100	100
+
+query II
+SELECT count(*), sum(length(j)) FROM read_csv(getvariable('files'));
+----
+100	5050
+
+# a pattern that matches nothing fails only once the files before it are read
+statement error
+SELECT count(*)
+FROM glob(['{TEST_DIR}/glob_many_directories/*/*.csv', '{TEST_DIR}/glob_many_directories/none*/*.csv'],
+          allow_empty := false);
+----
+No files found that match the pattern
+
+query I
+SELECT count(*)
+FROM (SELECT file
+      FROM glob(['{TEST_DIR}/glob_many_directories/*/*.csv', '{TEST_DIR}/glob_many_directories/none*/*.csv'],
+                allow_empty := false) LIMIT 80);
+----
+80
+
+# a query that stops early
+query I
+SELECT count(*)
+FROM (SELECT file FROM glob('{TEST_DIR}/glob_many_directories/*/*.csv', full_file_info := true) LIMIT 5);
+----
+5

@@ -122,6 +122,9 @@ public:
 	//! Get the file count - anything under "min_exact_count" is allowed to be incomplete (i.e. `NOT_ALL_FILES_KNOWN`)
 	//! This allows us to get a rough idea of the file count
 	virtual MultiFileCount GetFileCount(idx_t min_exact_count = 0) const;
+	//! Take a step of a lazy expansion, if one is left. Returns false when the list is not expanded in steps.
+	//! A list that is expanded in steps answers GetFileCount() without expanding
+	virtual bool ExpandStep() const;
 	virtual vector<OpenFileInfo> GetDisplayFileList(optional_idx max_files = optional_idx()) const;
 
 	virtual unique_ptr<NodeStatistics> GetCardinality(ClientContext &context) const;
@@ -176,6 +179,7 @@ public:
 	FileExpandResult GetExpandResult() const override;
 	idx_t GetTotalFileCount() const override;
 	MultiFileCount GetFileCount(idx_t min_exact_count = 0) const override;
+	bool ExpandStep() const override;
 
 protected:
 	bool FileIsAvailable(idx_t i) const override;

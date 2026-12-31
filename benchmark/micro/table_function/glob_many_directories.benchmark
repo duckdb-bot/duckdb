@@ -1,0 +1,16 @@
+# name: benchmark/micro/table_function/glob_many_directories.benchmark
+# description: The files of 10000 directories of one file each, listed with the options to open them with
+# group: [table_function]
+
+name Glob Many Directories
+group table_function
+
+load
+COPY (SELECT i AS part, i AS value FROM range(10000) t(i))
+TO '${BENCHMARK_DIR}/glob_many_directories' (FORMAT csv, PARTITION_BY part, OVERWRITE_OR_IGNORE TRUE);
+
+run
+SELECT count(*) FROM glob('${BENCHMARK_DIR}/glob_many_directories/*/*.csv', full_file_info := true);
+
+result I
+10000

@@ -54,6 +54,45 @@ TEST_CASE("TableFunctionMultiFileList lists the files a table function produces"
 			REQUIRE(file.extended_info->options.at("etag").type() == LogicalType::BLOB);
 		}
 	}
+	SECTION("The files of many directories are listed a growing number at a time") {
+		for (idx_t i = 0; i < 20; i++) {
+			auto sub_dir = fs.JoinPath(dir, "dir_" + to_string(i));
+			TestCreateDirectory(sub_dir);
+			auto handle = fs.OpenFile(fs.JoinPath(sub_dir, "file.csv"),
+			                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
+		}
+		named_argument_map_t parameters;
+		parameters["full_file_info"] = Value::BOOLEAN(true);
+		TableFunctionMultiFileList files(context, Identifier("glob"), {Value(fs.JoinPath(dir, "*/*.csv"))},
+		                                 std::move(parameters));
+		// the first file needs the first batch only, and the later steps list at least 2, 4 and 8 files where a vector
+		// holds that many
+		auto known = files.GetFileCount(1).count;
+		REQUIRE(known < 20);
+		for (idx_t minimum = 2; minimum <= 8; minimum *= 2) {
+			auto next = files.GetFileCount(known + 1).count;
+			REQUIRE(next - known >= MinValue<idx_t>(minimum, STANDARD_VECTOR_SIZE));
+			known = next;
+		}
+		REQUIRE(files.GetTotalFileCount() == 20);
+		for (auto &file : files.GetAllFiles()) {
+			REQUIRE(file.extended_info);
+		}
+	}
+	SECTION("An error of a later file waits for the files before it") {
+		REQUIRE_NO_FAIL(con.Query("SET allowed_directories = ['" + dir + "']"));
+		REQUIRE_NO_FAIL(con.Query("SET enable_external_access = false"));
+		vector<Value> paths;
+		for (idx_t i = 0; i < 4; i++) {
+			paths.emplace_back(fs.JoinPath(dir, "file_" + to_string(i) + ".csv"));
+		}
+		paths.emplace_back(TestCreatePath("table_function_file_list_denied.csv"));
+		TableFunctionMultiFileList files(context, Identifier("glob"),
+		                                 {Value::LIST(LogicalType::VARCHAR, std::move(paths))});
+		// the list goes ahead to the file it may not access while it reads the fourth file
+		REQUIRE(files.GetFileCount(4).count == 4);
+		REQUIRE_THROWS_WITH(files.GetTotalFileCount(), Catch::Contains("Cannot access file"));
+	}
 	SECTION("The first column must hold files") {
 		REQUIRE_THROWS_WITH(TableFunctionMultiFileList(context, Identifier("test_all_types"), {}),
 		                    Catch::Contains("its first column must be a VARCHAR path or a file struct"));

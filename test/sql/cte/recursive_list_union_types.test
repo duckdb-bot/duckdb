@@ -1,0 +1,144 @@
+# name: test/sql/cte/recursive_list_union_types.test
+# description: A CTE of a WITH RECURSIVE list that does not read itself takes the types of both sides of its UNION
+# group: [cte]
+
+# the second SELECT has a wider type than the first
+query II
+WITH RECURSIVE c AS (SELECT 1 AS x UNION ALL SELECT 1.5) SELECT x, typeof(x) FROM c ORDER BY x;
+----
+1.0	DECIMAL(11,1)
+1.5	DECIMAL(11,1)
+
+query II
+WITH RECURSIVE c AS (SELECT 1 AS x UNION ALL SELECT 10000000000) SELECT x, typeof(x) FROM c ORDER BY x;
+----
+1	BIGINT
+10000000000	BIGINT
+
+# the same without ALL, where equal rows are taken out after the cast
+query II
+WITH RECURSIVE c AS (SELECT 1 AS x UNION SELECT 1.5) SELECT x, typeof(x) FROM c ORDER BY x;
+----
+1.0	DECIMAL(11,1)
+1.5	DECIMAL(11,1)
+
+query II
+WITH RECURSIVE c AS (SELECT 1 AS x UNION SELECT 1.0) SELECT x, typeof(x) FROM c ORDER BY x;
+----
+1.0	DECIMAL(11,1)
+
+# a NULL on either side
+query II
+WITH RECURSIVE c AS (SELECT NULL AS x UNION ALL SELECT true) SELECT x, typeof(x) FROM c ORDER BY x NULLS FIRST;
+----
+NULL	BOOLEAN
+true	BOOLEAN
+
+query II
+WITH RECURSIVE c AS (SELECT true AS x UNION ALL SELECT NULL) SELECT x, typeof(x) FROM c ORDER BY x NULLS FIRST;
+----
+NULL	BOOLEAN
+true	BOOLEAN
+
+# a number and a string
+query II
+WITH RECURSIVE c AS (SELECT 42 AS x UNION ALL SELECT 'a') SELECT x, typeof(x) FROM c ORDER BY x;
+----
+42	VARCHAR
+a	VARCHAR
+
+query II
+WITH RECURSIVE c AS (SELECT 'a' AS x UNION ALL SELECT 42) SELECT x, typeof(x) FROM c ORDER BY x;
+----
+42	VARCHAR
+a	VARCHAR
+
+# nested types
+query II
+WITH RECURSIVE c AS (SELECT [NULL] AS x UNION ALL SELECT [1]) SELECT x, typeof(x) FROM c ORDER BY x;
+----
+[1]	INTEGER[]
+[NULL]	INTEGER[]
+
+query II
+WITH RECURSIVE c AS (SELECT {'k': NULL} AS x UNION ALL SELECT {'k': 'v'}) SELECT x, typeof(x) FROM c ORDER BY x;
+----
+{'k': v}	STRUCT(k VARCHAR)
+{'k': NULL}	STRUCT(k VARCHAR)
+
+query II
+WITH RECURSIVE c AS (SELECT [1::TINYINT] AS x UNION ALL SELECT [1.5]) SELECT x, typeof(x) FROM c ORDER BY x;
+----
+[1.0]	DECIMAL(4,1)[]
+[1.5]	DECIMAL(4,1)[]
+
+# several columns, of which one changes its type
+query IIII
+WITH RECURSIVE c AS (SELECT 1 AS x, 'a' AS y UNION ALL SELECT 1.5, 'b')
+SELECT x, typeof(x), y, typeof(y) FROM c ORDER BY x;
+----
+1.0	DECIMAL(11,1)	a	VARCHAR
+1.5	DECIMAL(11,1)	b	VARCHAR
+
+# another CTE of the list reads itself
+query III
+WITH RECURSIVE counter(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM counter WHERE i < 3),
+    c AS (SELECT 1 AS x UNION ALL SELECT 1.5)
+SELECT x, typeof(x), (SELECT max(i) FROM counter) FROM c ORDER BY x;
+----
+1.0	DECIMAL(11,1)	3
+1.5	DECIMAL(11,1)	3
+
+# an inner CTE of the same name hides the outer one, which does not read itself then
+query II
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL (WITH c(y) AS (SELECT 1.5) SELECT y FROM c))
+SELECT x, typeof(x) FROM c ORDER BY x;
+----
+1.0	DECIMAL(11,1)
+1.5	DECIMAL(11,1)
+
+# three SELECTs
+query II
+WITH RECURSIVE c AS (SELECT 1 AS x UNION ALL SELECT 1.5 UNION ALL SELECT 2.25) SELECT x, typeof(x) FROM c ORDER BY x;
+----
+1.00	DECIMAL(12,2)
+1.50	DECIMAL(12,2)
+2.25	DECIMAL(12,2)
+
+# a CTE that reads itself keeps the types of its first SELECT
+query II
+WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 0.5 FROM c WHERE i < 3) SELECT i, typeof(i) FROM c ORDER BY i;
+----
+1	INTEGER
+2	INTEGER
+3	INTEGER
+
+# also when it reads itself in a scalar subquery or in a lateral join only
+query II
+WITH RECURSIVE c(i) AS (SELECT 1 UNION SELECT (SELECT i + 0.5 FROM c WHERE i < 3))
+SELECT i, typeof(i) FROM c ORDER BY i;
+----
+1	INTEGER
+2	INTEGER
+3	INTEGER
+NULL	INTEGER
+
+query II
+WITH RECURSIVE c(i) AS (
+    SELECT 1 UNION ALL SELECT l.j FROM (SELECT 1) one(o), LATERAL (SELECT i + 0.5 AS j FROM c WHERE i < 3) l
+)
+SELECT i, typeof(i) FROM c ORDER BY i;
+----
+1	INTEGER
+2	INTEGER
+3	INTEGER
+
+# a view over such a CTE
+statement ok
+CREATE TEMPORARY VIEW widened AS WITH RECURSIVE c AS (SELECT 1 AS x UNION ALL SELECT 1.5) SELECT x FROM c;
+
+query II
+SELECT x, typeof(x) FROM widened ORDER BY x;
+----
+1.0	DECIMAL(11,1)
+1.5	DECIMAL(11,1)

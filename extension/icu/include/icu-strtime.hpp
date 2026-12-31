@@ -100,10 +100,34 @@ public:
 	void Write(const TimeParts &parts, bool nanoseconds, std::string_view tz_name, string &out) const;
 };
 
+//! The largest numbers that a calendar has for the months, days and weeks of a year, those of the Gregorian calendar
+//! unless set
+struct StrpTimeLimits {
+	int32_t months = 12;
+	int32_t year_days = 366;
+	int32_t weeks = 53;
+};
+
+//! How a text names its day
+enum class StrpTimeDay {
+	MONTH_DAY,         // the month and the day of the month
+	YEAR_DAY,          // %j
+	WEEK_SUNDAY_FIRST, // %U and %w
+	WEEK_MONDAY_FIRST, // %W and %w
+	WEEK_ISO,          // %G, %V and %u
+};
+
 //! What a `StrpTimeFormat` last parsed. A thread reuses one result for every text it parses.
 struct StrpTimeResult {
 	//! The parts of the matched text, with the fraction in nanoseconds. Not set for a special date.
 	TimeParts parts;
+	//! How the text names the day. The Gregorian parse turns every kind into a month and day. A parse for a calendar
+	//! leaves a day of the year or a week to that calendar, with its year in `parts` and no month or day there.
+	StrpTimeDay day_kind = StrpTimeDay::MONTH_DAY;
+	//! The day of the year, from 1, or the week of the year
+	int32_t year_day_or_week = 0;
+	//! The day of that week, from 0 for the day that the week starts with
+	int32_t weekday = 0;
 	//! Whether the text was a special date such as `infinity`, rather than parts
 	bool is_special = false;
 	date_t special;
@@ -134,8 +158,11 @@ public:
 		return HasSpecifier(StrTimeSpecifier::NANOSECOND_PADDED);
 	}
 
-	//! Parses `text` into `result`. Returns whether it matched; otherwise `result` holds why.
+	//! Parses `text` into `result` with the days of the Gregorian calendar. Returns whether it matched, and `result`
+	//! holds why it did not.
 	bool Parse(std::string_view text, StrpTimeResult &result) const;
+	//! Parses `text` into `result` for a calendar with `limits`, which finds the day that `result` names
+	bool Parse(std::string_view text, StrpTimeResult &result, const StrpTimeLimits &limits) const;
 };
 
 //! A TIMESTAMP WITH TIME ZONE as `ParseTimestampTzText` parsed it

@@ -103,6 +103,8 @@ public:
 
 	//! The largest value a field can ever have
 	virtual int32_t GetMaximum(CalendarField field) const = 0;
+	//! The number of days of an extended year
+	virtual int32_t GetYearLength(int32_t extended_year) const = 0;
 	//! The largest value a field can have given the other fields of the current date
 	virtual int32_t GetActualMaximum(CalendarField field) = 0;
 
@@ -143,6 +145,9 @@ public:
 
 	int32_t GetMaximum(CalendarField field) const override {
 		return GetLimit(field, LimitType::MAXIMUM);
+	}
+	int32_t GetYearLength(int32_t extended_year) const override {
+		return HandleGetYearLength(extended_year);
 	}
 	int32_t GetActualMaximum(CalendarField field) override;
 	//! The smallest value a field can have given the other fields of the current date

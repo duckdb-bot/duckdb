@@ -629,6 +629,18 @@ static int32_t TryParseCollection(const char *data, idx_t &pos, idx_t size, cons
 	return -1;
 }
 
+//! The index of the month name at `pos`, with the name of the thirteenth month for a calendar that has one
+static int32_t TryParseMonthName(const char *data, idx_t &pos, idx_t size, idx_t length, const StrpTimeLimits &limits) {
+	static constexpr const char *THIRTEENTH_MONTH[] = {"Undecimber"};
+	const idx_t gregorian_months = 12;
+	auto month = TryParseCollection(data, pos, size, Date::MONTH_NAMES, gregorian_months, length);
+	if (month < 0 && idx_t(limits.months) > gregorian_months &&
+	    TryParseCollection(data, pos, size, THIRTEENTH_MONTH, 1, length) == 0) {
+		month = int32_t(gregorian_months);
+	}
+	return month;
+}
+
 string StrpTimeResult::GetError(std::string_view text, std::string_view format_string) const {
 	const string input(text);
 	string position;
@@ -641,7 +653,54 @@ string StrpTimeResult::GetError(std::string_view text, std::string_view format_s
 
 enum class TimeSpecifierAMOrPM : uint8_t { TIME_SPECIFIER_NONE = 0, TIME_SPECIFIER_AM = 1, TIME_SPECIFIER_PM = 2 };
 
+//! Finds the month and day that `result` names by a day of the year or by a week, in the Gregorian calendar
+static bool ResolveGregorianDay(StrpTimeResult &result) {
+	auto &parts = result.parts;
+	switch (result.day_kind) {
+	case StrpTimeDay::WEEK_ISO: {
+		// Gregorian and ISO agree on the year of January 4, and ISO week 1 starts on the Monday before it
+		const auto jan4 = Date::FromDate(parts.year, 1, 4);
+		const auto week1 = GetMondayOfCurrentWeek(jan4.days);
+		const date_t iso_date {int32_t(week1 + int64_t((result.year_day_or_week - 1) * 7 + result.weekday))};
+		Date::Convert(iso_date, parts.year, parts.month, parts.day);
+		break;
+	}
+	case StrpTimeDay::WEEK_SUNDAY_FIRST:
+	case StrpTimeDay::WEEK_MONDAY_FIRST: {
+		// from the start of week 1, moved back 7 days if there is a week 0
+		const auto jan1 = Date::FromDate(parts.year, 1, 1);
+		auto yeardate = GetMondayOfCurrentWeek(jan1.days);
+		yeardate -= int64_t(result.day_kind == StrpTimeDay::WEEK_SUNDAY_FIRST);
+		yeardate -= 7 * int64_t(yeardate >= jan1.days);
+		yeardate += int64_t(result.year_day_or_week * 7 + result.weekday);
+		Date::Convert(date_t {int32_t(yeardate)}, parts.year, parts.month, parts.day);
+		break;
+	}
+	case StrpTimeDay::YEAR_DAY: {
+		const auto year = parts.year;
+		const auto jan1 = Date::FromDate(year, 1, 1);
+		Date::Convert(date_t {int32_t(jan1.days + int64_t(result.year_day_or_week) - 1)}, parts.year, parts.month,
+		              parts.day);
+		if (parts.year != year) {
+			// day 366 of a year that is not a leap year
+			result.error_message = "Year day out of range for the year";
+			result.error_position = 0;
+			return false;
+		}
+		break;
+	}
+	default:
+		break;
+	}
+	result.day_kind = StrpTimeDay::MONTH_DAY;
+	return true;
+}
+
 bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const {
+	return Parse(text, result, StrpTimeLimits()) && ResolveGregorianDay(result);
+}
+
+bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result, const StrpTimeLimits &limits) const {
 	auto data = text.data();
 	auto size = text.size();
 	int32_t result_data[8] = {1900, 1, 1, 0, 0, 0, 0, 0};
@@ -649,6 +708,7 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 	auto &error_position = result.error_position;
 	error_position = StrpTimeResult::NO_POSITION;
 	result.tz_name.clear();
+	result.day_kind = StrpTimeDay::MONTH_DAY;
 
 	// skip leading spaces
 	while (size > 0 && StringUtil::CharacterIsSpace(*data)) {
@@ -694,8 +754,9 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 	bool has_weekday = false;
 
 	// ISO state (%G/%V/%u), out of range to detect multiple specifications
+	const auto max_week = uint64_t(limits.weeks);
 	uint64_t iso_year = 10000;
-	uint64_t iso_week = 54;
+	uint64_t iso_week = max_week + 1;
 	uint64_t iso_weekday = 8;
 
 	for (idx_t i = 0;; i++) {
@@ -756,8 +817,9 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 				break;
 			case StrTimeSpecifier::MONTH_DECIMAL_PADDED:
 			case StrTimeSpecifier::MONTH_DECIMAL:
-				if (number < 1 || number > 12) {
-					error_message = "Month out of range, expected a value between 1 and 12";
+				if (number < 1 || number > uint64_t(limits.months)) {
+					error_message =
+					    "Month out of range, expected a value between 1 and " + std::to_string(limits.months);
 					error_position = start_pos;
 					return false;
 				}
@@ -898,8 +960,8 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 					error_position = start_pos;
 					return false;
 				}
-				if (number > 53) {
-					error_message = "Week out of range, expected a value between 0 and 53";
+				if (number > max_week) {
+					error_message = "Week out of range, expected a value between 0 and " + std::to_string(limits.weeks);
 					error_position = start_pos;
 					return false;
 				}
@@ -932,7 +994,7 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 					break;
 				case StrTimeSpecifier::WEEK_NUMBER_ISO:
 				case StrTimeSpecifier::YEAR_ISO:
-					if (iso_week <= 53) {
+					if (iso_week <= max_week) {
 						error_message = "Multiple ISO week offsets specified";
 						error_position = start_pos;
 						return false;
@@ -943,8 +1005,9 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 					error_position = start_pos;
 					return false;
 				}
-				if (number < 1 || number > 53) {
-					error_message = "ISO week offset out of range, expected a value between 1 and 53";
+				if (number < 1 || number > max_week) {
+					error_message =
+					    "ISO week offset out of range, expected a value between 1 and " + std::to_string(limits.weeks);
 					error_position = start_pos;
 					return false;
 				}
@@ -983,8 +1046,9 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 					error_position = start_pos;
 					return false;
 				}
-				if (number < 1 || number > 366) {
-					error_message = "Year day out of range, expected a value between 1 and 366";
+				if (number < 1 || number > uint64_t(limits.year_days)) {
+					error_message =
+					    "Year day out of range, expected a value between 1 and " + std::to_string(limits.year_days);
 					error_position = start_pos;
 					return false;
 				}
@@ -1028,7 +1092,7 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 				}
 				break;
 			case StrTimeSpecifier::ABBREVIATED_MONTH_NAME: {
-				const auto month = TryParseCollection(data, pos, size, Date::MONTH_NAMES, 12, 3);
+				const auto month = TryParseMonthName(data, pos, size, 3, limits);
 				if (month < 0) {
 					error_message = "Expected an abbreviated month name (Jan, Feb, Mar, etc..)";
 					error_position = pos;
@@ -1038,7 +1102,7 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 				break;
 			}
 			case StrTimeSpecifier::FULL_MONTH_NAME: {
-				const auto month = TryParseCollection(data, pos, size, Date::MONTH_NAMES, 12, 0);
+				const auto month = TryParseMonthName(data, pos, size, 0, limits);
 				if (month < 0) {
 					error_message = "Expected a full month name (January, February, etc...)";
 					error_position = pos;
@@ -1106,49 +1170,27 @@ bool StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const 
 	}
 	switch (offset_specifier) {
 	case StrTimeSpecifier::YEAR_ISO:
-	case StrTimeSpecifier::WEEK_NUMBER_ISO: {
+	case StrTimeSpecifier::WEEK_NUMBER_ISO:
 		// default to 1900-01-01
-		iso_year = iso_year > 9999 ? 1900 : iso_year;
-		iso_week = iso_week > 53 ? 1 : iso_week;
-		iso_weekday = iso_weekday > 7 ? 1 : iso_weekday;
-		// Gregorian and ISO agree on the year of January 4, and ISO week 1 starts on the Monday before it
-		const auto jan4 = Date::FromDate(int32_t(iso_year), 1, 4);
-		const auto week1 = GetMondayOfCurrentWeek(jan4.days);
-		const date_t iso_date {int32_t(week1 + int64_t((iso_week - 1) * 7 + (iso_weekday - 1)))};
-		Date::Convert(iso_date, result_data[0], result_data[1], result_data[2]);
+		result.day_kind = StrpTimeDay::WEEK_ISO;
+		result_data[0] = iso_year > 9999 ? 1900 : int32_t(iso_year);
+		result.year_day_or_week = iso_week > max_week ? 1 : int32_t(iso_week);
+		result.weekday = iso_weekday > 7 ? 0 : int32_t(iso_weekday) - 1;
 		break;
-	}
 	case StrTimeSpecifier::WEEK_NUMBER_PADDED_SUN_FIRST:
 	case StrTimeSpecifier::WEEK_NUMBER_PADDED_MON_FIRST: {
+		const auto monday_first = offset_specifier == StrTimeSpecifier::WEEK_NUMBER_PADDED_MON_FIRST;
+		result.day_kind = monday_first ? StrpTimeDay::WEEK_MONDAY_FIRST : StrpTimeDay::WEEK_SUNDAY_FIRST;
+		result.year_day_or_week = int32_t(weekno);
 		// make the weekday 0-based for the week type
-		if (has_weekday) {
-			weekday = (weekday + 7 -
-			           static_cast<uint64_t>(offset_specifier == StrTimeSpecifier::WEEK_NUMBER_PADDED_MON_FIRST)) %
-			          7;
-		}
-		// from the start of week 1, moved back 7 days if there is a week 0
-		const auto jan1 = Date::FromDate(result_data[0], 1, 1);
-		auto yeardate = GetMondayOfCurrentWeek(jan1.days);
-		yeardate -= int64_t(offset_specifier == StrTimeSpecifier::WEEK_NUMBER_PADDED_SUN_FIRST);
-		yeardate -= 7 * int64_t(yeardate >= jan1.days);
-		yeardate += int64_t(weekno * 7 + weekday);
-		Date::Convert(date_t {int32_t(yeardate)}, result_data[0], result_data[1], result_data[2]);
+		result.weekday = has_weekday ? int32_t((weekday + 7 - uint64_t(monday_first)) % 7) : 0;
 		break;
 	}
 	case StrTimeSpecifier::DAY_OF_YEAR_PADDED:
-	case StrTimeSpecifier::DAY_OF_YEAR_DECIMAL: {
-		const auto year = result_data[0];
-		const auto jan1 = Date::FromDate(year, 1, 1);
-		Date::Convert(date_t {int32_t(jan1.days + int64_t(yearday) - 1)}, result_data[0], result_data[1],
-		              result_data[2]);
-		if (result_data[0] != year) {
-			// day 366 of a year that is not a leap year
-			error_message = "Year day out of range for the year";
-			error_position = 0;
-			return false;
-		}
+	case StrTimeSpecifier::DAY_OF_YEAR_DECIMAL:
+		result.day_kind = StrpTimeDay::YEAR_DAY;
+		result.year_day_or_week = int32_t(yearday);
 		break;
-	}
 	default:
 		// m/d overrides UWVwu/j
 		break;

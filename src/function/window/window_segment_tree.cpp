@@ -327,7 +327,8 @@ void WindowSegmentTreePart::Destroy() {
 		return;
 	}
 	if (aggr.function.HasStateDestructorCallback()) {
-		AggregateFinalizeInputData aggr_input_data(aggr, allocator);
+		// plain input data, because the finalize input data would set up a finalize state, which can throw
+		AggregateInputData aggr_input_data(aggr, allocator);
 		aggr.function.GetStateDestructorCallback()(statef, aggr_input_data, live_count);
 	}
 	live_count = 0;

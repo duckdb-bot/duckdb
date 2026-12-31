@@ -211,7 +211,9 @@ void TableMetadataLine::RenderLine(ShellHighlight &highlight, const vector<Shell
 					column_line = string(max_component_widths[component_idx] - component.render_width + 1, ' ');
 					if (extra_render_width > 0) {
 						// if we need extra spacing add it
-						idx_t render_count = is_last ? extra_render_width : render_width_per_column;
+						idx_t render_count = is_last
+						                         ? extra_render_width
+						                         : duckdb::MinValue<idx_t>(render_width_per_column, extra_render_width);
 						column_line += string(render_count, ' ');
 						extra_render_width -= render_count;
 					}
@@ -219,7 +221,8 @@ void TableMetadataLine::RenderLine(ShellHighlight &highlight, const vector<Shell
 				}
 			} else {
 				// we have already rendered all columns for this line - pad with spaces
-				column_line = string(per_column_render_width - 1, ' ');
+				column_line = string(per_column_render_width - 1 + extra_render_width, ' ');
+				extra_render_width = 0;
 				highlight.PrintText(column_line, PrintOutput::STDOUT, layout_type);
 			}
 			column_line = is_last ? config.VERTICAL : " ";
@@ -543,6 +546,10 @@ void ShellState::RenderTableMetadata(vector<ShellTableInfo> &tables) {
 
 				// now for each table, check if we can co-locate it
 				for (idx_t next_idx = table_idx + 1; next_idx < result.size(); next_idx++) {
+					if (displayed_tables.find(next_idx) != displayed_tables.end()) {
+						// already displayed
+						continue;
+					}
 					auto &current_table = result[next_idx];
 					auto render_width = current_table.render_width;
 					auto render_height = current_table.LineCount();
@@ -574,6 +581,13 @@ void ShellState::RenderTableMetadata(vector<ShellTableInfo> &tables) {
 						for (auto &component_width : new_max_component_widths) {
 							new_column_render_width += component_width + 1;
 						}
+						// a split table renders the widened columns once per split
+						idx_t max_split_count = current_table.column_renders.size();
+						for (auto &line_table_idx : existing_line.tables) {
+							max_split_count =
+							    duckdb::MaxValue<idx_t>(max_split_count, result[line_table_idx].column_renders.size());
+						}
+						new_column_render_width *= max_split_count;
 						idx_t new_rendering_width = duckdb::MaxValue<idx_t>(render_width, existing_line.render_width);
 						new_rendering_width = duckdb::MaxValue<idx_t>(new_rendering_width, new_column_render_width);
 
@@ -587,6 +601,7 @@ void ShellState::RenderTableMetadata(vector<ShellTableInfo> &tables) {
 						// we can add it here! extend the line and add the table
 						existing_line.max_component_widths = std::move(new_max_component_widths);
 						existing_line.render_width += extra_width;
+						metadata_display.render_width += extra_width;
 						existing_line.render_height += render_height;
 						existing_line.tables.push_back(next_idx);
 						added = true;

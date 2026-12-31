@@ -1,0 +1,370 @@
+# name: test/sql/subquery/scalar/test_aggregate_owner_macro_argument.test
+# description: An aggregate of a subquery over a macro call belongs to the query whose columns the expanded call reads
+# group: [scalar]
+
+statement ok
+CREATE TABLE t AS SELECT * FROM range(2) r(i);
+
+statement ok
+CREATE TABLE l AS SELECT [i, i + 1] AS v, i FROM range(2) r(i);
+
+statement ok
+CREATE MACRO discard(x) AS 1;
+
+statement ok
+CREATE MACRO second(a, b) AS b;
+
+statement ok
+CREATE MACRO nested_discard(x) AS discard(x) + 0;
+
+statement ok
+CREATE MACRO with_default(x, y := 1) AS y;
+
+statement ok
+CREATE MACRO pick(x) AS 1, (x, y) AS y;
+
+# a temporary macro, as a typed parameter cannot be stored with every storage version
+statement ok
+CREATE TEMPORARY MACRO discard_typed(x INTEGER) AS 1;
+
+# the macro does not read its argument, so the aggregate stays in the subquery as with the constant written out
+query I
+SELECT (SELECT count(1)) AS c FROM t;
+----
+1
+1
+
+query I
+SELECT (SELECT count(discard(i))) AS c FROM t;
+----
+1
+1
+
+query I
+SELECT (SELECT sum(discard(i)) FROM range(3)) AS s FROM t;
+----
+3
+3
+
+query II
+SELECT i, (SELECT count(discard(i))) AS c FROM t ORDER BY i;
+----
+0	1
+1	1
+
+# through a macro that calls the macro, a default value, an overload, a typed parameter and a FILTER clause
+query I
+SELECT (SELECT count(nested_discard(i))) AS c FROM t;
+----
+1
+1
+
+query I
+SELECT (SELECT count(with_default(i))) AS c FROM t;
+----
+1
+1
+
+query I
+SELECT (SELECT count(pick(i))) AS c FROM t;
+----
+1
+1
+
+# a macro with a typed parameter is read as it is written, so that its call is still a group of the enclosing query
+query I
+SELECT (SELECT discard_typed(i::INTEGER)) AS c FROM t GROUP BY discard_typed(i::INTEGER);
+----
+1
+
+query I
+SELECT (SELECT count(discard_typed(i::INTEGER))) AS c FROM t GROUP BY i + 0;
+----
+1
+1
+
+query I
+SELECT (SELECT count(1) FILTER (discard(i) = 1)) AS c FROM t;
+----
+1
+1
+
+# an ORDER BY inside the aggregate that reads no column
+query T
+SELECT (SELECT list(5 ORDER BY discard(i))) AS c FROM t;
+----
+[5]
+[5]
+
+# the call is no group of the enclosing query either, where that query groups by the same call
+query I
+SELECT (SELECT count(discard(i))) AS c FROM t GROUP BY GROUPING SETS ((discard(i)), ()) ORDER BY c;
+----
+1
+1
+
+query I
+SELECT (SELECT discard(i)) AS c FROM t GROUP BY GROUPING SETS ((discard(i)), ()) ORDER BY c;
+----
+1
+1
+
+# a macro whose body holds a subquery is read as it is written, as the subquery can call a macro with a typed parameter
+statement ok
+CREATE TEMPORARY MACRO typed_in_subquery(x) AS (SELECT discard_typed(x));
+
+query I
+SELECT (SELECT max(typed_in_subquery(i::INTEGER))) AS c FROM t GROUP BY i + 0;
+----
+1
+1
+
+statement ok
+CREATE MACRO untyped_in_subquery(x) AS (SELECT discard(x));
+
+query I
+SELECT (SELECT max(untyped_in_subquery(i))) AS c FROM t GROUP BY i + 0;
+----
+1
+1
+
+# an argument that the macro reads still decides
+query I
+SELECT (SELECT count(i)) AS c FROM t;
+----
+2
+
+query I
+SELECT (SELECT count(second(1, i))) AS c FROM t;
+----
+2
+
+query I
+SELECT (SELECT count(with_default(1, y := i))) AS c FROM t;
+----
+2
+
+query I
+SELECT (SELECT count(pick(1, i))) AS c FROM t;
+----
+2
+
+query I
+SELECT (SELECT max(second(i, j)) FROM range(3) s(j)) AS m FROM t;
+----
+2
+2
+
+# a macro call in the body of a lambda
+query I
+SELECT (SELECT sum(list_sum(list_transform([1, 2], lambda x: second(i, x))))) AS c FROM l;
+----
+3
+3
+
+query I
+SELECT (SELECT sum(list_sum(list_transform(v, lambda x: discard(x))))) AS c FROM l;
+----
+4
+
+# a macro of a generated column is looked up in the catalog, not among the macros of the WITH clause
+statement ok
+CREATE MACRO keep(x) AS x;
+
+statement ok
+CREATE TABLE gen (j INTEGER, g INTEGER GENERATED ALWAYS AS (keep(j)));
+
+statement ok
+INSERT INTO gen VALUES (3), (4);
+
+query I
+WITH MACRO keep(x) AS 1 SELECT (SELECT sum(g + i) FROM gen) AS s FROM t ORDER BY s;
+----
+7
+9
+
+# and so is a macro that such a macro calls
+statement ok
+CREATE MACRO wrap(x) AS keep(x);
+
+statement ok
+CREATE TABLE gen_wrap (j INTEGER, h INTEGER GENERATED ALWAYS AS (wrap(j)));
+
+statement ok
+INSERT INTO gen_wrap VALUES (3), (4);
+
+query I
+WITH MACRO keep(x) AS 1, MACRO wrap(x) AS 2 SELECT (SELECT sum(h + i) FROM gen_wrap) AS s FROM t ORDER BY s;
+----
+7
+9
+
+# an overload that a named argument selects
+query I
+SELECT (SELECT count(pick(1, y := i))) AS c FROM t;
+----
+2
+
+query I
+SELECT (SELECT count(pick(x := i))) AS c FROM t;
+----
+1
+1
+
+# typed overloads, where the selected one reads its argument
+statement ok
+CREATE TEMPORARY MACRO typed_pick(x INTEGER) AS 1, (x VARCHAR) AS length(x);
+
+query I
+SELECT (SELECT count(typed_pick(i::VARCHAR))) AS c FROM t;
+----
+2
+
+# a chain of macros below a query that groups by an expression
+statement ok
+CREATE MACRO chain1(x) AS keep(x);
+
+statement ok
+CREATE MACRO chain2(x) AS chain1(x);
+
+statement ok
+CREATE MACRO chain3(x) AS chain2(x);
+
+query I
+SELECT (SELECT count(chain3(j)) FROM range(2) s(j)) AS c FROM t GROUP BY i + 0;
+----
+2
+2
+
+# in a lambda a call that is qualified with the name of its parameter is a call on that parameter, also when a
+# macro body has it, so the macro on the search path is called and not the one in the schema of that name
+statement ok
+CREATE TABLE ij AS SELECT i::INTEGER AS i, (i + 10)::INTEGER AS j FROM range(2) r(i);
+
+statement ok
+CREATE SCHEMA elem;
+
+statement ok
+CREATE TEMPORARY MACRO on_elem(a INTEGER, b INTEGER) AS 1;
+
+statement ok
+CREATE MACRO elem.on_elem(b) AS discard(b);
+
+statement ok
+CREATE MACRO call_on_elem(a) AS elem.on_elem(a);
+
+query I
+SELECT (SELECT max(list_sum(list_transform([1], lambda elem: call_on_elem(i))))) AS c FROM ij GROUP BY j;
+----
+1
+1
+
+query I
+SELECT (SELECT list_sum(list_transform([1], lambda elem: call_on_elem(i)))) AS c FROM ij
+GROUP BY list_sum(list_transform([1], lambda elem: call_on_elem(i)));
+----
+1
+
+statement ok
+CREATE MACRO second_elem(a, b) AS b;
+
+statement ok
+CREATE MACRO elem.second_elem(b) AS 99;
+
+statement ok
+CREATE MACRO call_second_elem(a) AS elem.second_elem(a);
+
+query I
+SELECT (SELECT max(list_sum(list_transform([1], lambda elem: call_second_elem(i))))) AS c FROM ij;
+----
+1
+
+query I
+SELECT (SELECT max(list_sum(list_transform([1], lambda elem: call_second_elem(i))))) AS c FROM ij GROUP BY j ORDER BY c;
+----
+0
+1
+
+# with another parameter name the macro of the schema is called, which does not read its argument
+query I
+SELECT (SELECT max(list_sum(list_transform([1], lambda other: call_second_elem(i))))) AS c FROM ij;
+----
+99
+99
+
+# a macro of a WITH clause that both queries see is read as it expands
+query I
+WITH MACRO discard_scoped(x) AS 1 SELECT (SELECT count(discard_scoped(i))) AS c FROM t;
+----
+1
+1
+
+# the enclosing query binds the aggregate that it owns with the macros that it sees, so a macro that only the
+# subquery sees leaves the aggregate where its written arguments put it
+query I
+SELECT (WITH MACRO take_second(a, b) AS b SELECT max(take_second(k, i)) FROM range(1) s(k)) AS c
+FROM ij GROUP BY i ORDER BY c;
+----
+0
+1
+
+query I
+WITH MACRO take_second(a, b) AS 99
+SELECT (WITH MACRO take_second(a, b) AS b SELECT max(take_second(k, i)) FROM range(1) s(k)) AS c
+FROM ij GROUP BY i ORDER BY c;
+----
+0
+1
+
+# also when the catalog has a macro of that name, and when another macro of the catalog calls it
+statement ok
+CREATE MACRO take_second(a, b) AS 99;
+
+query I
+SELECT (WITH MACRO take_second(a, b) AS b SELECT max(take_second(k, i)) FROM range(1) s(k)) AS c
+FROM ij GROUP BY i ORDER BY c;
+----
+0
+1
+
+statement ok
+CREATE MACRO call_take_second(a, b) AS take_second(a, b);
+
+query I
+SELECT (WITH MACRO take_second(a, b) AS b SELECT max(call_take_second(k, i)) FROM range(1) s(k)) AS c
+FROM ij GROUP BY i ORDER BY c;
+----
+0
+1
+
+# a macro that calls itself twice ends in the depth error
+statement ok
+CREATE MACRO twice(x) AS x;
+
+statement ok
+CREATE OR REPLACE MACRO twice(x) AS twice(x) + twice(x);
+
+statement error
+SELECT (SELECT sum(twice(i))) AS s FROM t;
+----
+Max expression depth limit
+
+# also below a query that groups by an expression
+statement error
+SELECT (SELECT sum(twice(j)) FROM range(2) s(j)) AS s FROM t GROUP BY i + 0;
+----
+Max expression depth limit
+
+# as many macro calls as max_expression_depth are expanded, beside a function that is no macro
+statement ok
+SET max_expression_depth = 40;
+
+query I
+SELECT (SELECT count(list_value(discard(i), discard(i), discard(i), discard(i), discard(i), discard(i), discard(i),
+discard(i), discard(i), discard(i), discard(i), discard(i), discard(i), discard(i), discard(i), discard(i),
+discard(i), discard(i), discard(i), discard(i), discard(i), discard(i), discard(i), discard(i), discard(i),
+discard(i), discard(i), discard(i), discard(i), discard(i), discard(i), discard(i), discard(i), discard(i),
+discard(i), discard(i), discard(i), discard(i), discard(i), discard(i), abs(1)))) AS c FROM t;
+----
+1
+1

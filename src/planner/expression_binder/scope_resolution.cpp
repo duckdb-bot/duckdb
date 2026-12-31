@@ -10,6 +10,9 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
+#include "duckdb/main/settings/sql.hpp"
+
+#include <functional>
 
 namespace duckdb {
 
@@ -175,17 +178,74 @@ ColumnResolution ExpressionBinder::ResolveColumn(const ColumnRefExpression &colr
 	return result;
 }
 
+namespace {
+
+//! The calls of scalar macros that a walk over an expression expands
+struct MacroExpansions {
+	//! Expands a call of a scalar macro that is inside the given number of such calls, nullptr when it cannot. It
+	//! sets its flag for a call that makes the walk give up
+	std::function<unique_ptr<ParsedExpression>(const FunctionExpression &, idx_t, bool &)> expand;
+	//! The expansions, which own the column references that the walk collects from them
+	vector<unique_ptr<ParsedExpression>> expressions;
+	//! The number of macro calls that the walk is inside of
+	idx_t nesting = 0;
+	//! The number of macro calls that the walk expands at most, a body that calls itself has no end otherwise
+	idx_t limit = 0;
+	//! Whether the walk gave up, so that the expressions are read as they are written. It gives up at more macro
+	//! calls than the limit, at a macro with a typed parameter, at a subquery, which can hide such a macro, at a
+	//! call whose qualification starts with the name of a lambda parameter, which can be a dot call on it, and at
+	//! a call that an enclosing query resolves to another macro of a WITH clause
+	bool gave_up = false;
+};
+
+} // namespace
+
 //! Collect the column references that decide which scope owns an expression. Subqueries are skipped:
 //! they bind in a chain of their own, so a column inside one says nothing about this expression.
 //! Lambda parameters are skipped for the same reason: they are bound by the lambda rather than by any
 //! scope, so a parameter that happens to share a name with an outer column must not pull the
 //! expression out to that scope. The parameter names are read exactly as `ColumnQualifier` reads them,
-//! so the resolver sees the same names a real bind would.
+//! so the resolver sees the same names a real bind would. With `macros` a call of a scalar macro is read
+//! as the expression it expands to, so an argument that the macro does not read names no column.
 static void CollectResolvableColumns(const ParsedExpression &expr, vector<identifier_set_t> &lambda_params,
-                                     vector<const_reference<ColumnRefExpression>> &result) {
+                                     vector<const_reference<ColumnRefExpression>> &result,
+                                     optional_ptr<MacroExpansions> macros = nullptr) {
+	if (macros && macros->gave_up) {
+		return;
+	}
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::SUBQUERY:
+		if (macros) {
+			macros->gave_up = true;
+		}
 		return;
+	case ExpressionClass::FUNCTION: {
+		if (!macros) {
+			break;
+		}
+		auto &function = expr.Cast<FunctionExpression>();
+		auto &name_path = function.GetQualifiedName().Path();
+		if (name_path.size() > 1 && LambdaExpression::IsLambdaParameter(lambda_params, name_path[0])) {
+			// binding the lambda can read the call as a dot call on its parameter, which names another function
+			macros->gave_up = true;
+			return;
+		}
+		bool unsupported = false;
+		auto expansion = macros->expand(function, macros->nesting, unsupported);
+		if (unsupported || (expansion && macros->expressions.size() >= macros->limit)) {
+			macros->gave_up = true;
+			return;
+		}
+		if (!expansion) {
+			break;
+		}
+		auto &expanded = *expansion;
+		macros->expressions.push_back(std::move(expansion));
+		macros->nesting++;
+		CollectResolvableColumns(expanded, lambda_params, result, macros);
+		macros->nesting--;
+		return;
+	}
 	case ExpressionClass::COLUMN_REF: {
 		auto &col_ref = expr.Cast<ColumnRefExpression>();
 		// a lambda parameter is always a bare name, so a qualified reference is a column even when its
@@ -203,8 +263,8 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 		if (!error_message.empty()) {
 			// the LHS is not a parameter list, so this is the JSON arrow operator: both sides are
 			// ordinary expressions and nothing is bound by the lambda
-			CollectResolvableColumns(lambda.Left(), lambda_params, result);
-			CollectResolvableColumns(lambda.Right(), lambda_params, result);
+			CollectResolvableColumns(lambda.Left(), lambda_params, result, macros);
+			CollectResolvableColumns(lambda.Right(), lambda_params, result, macros);
 			return;
 		}
 		lambda_params.emplace_back();
@@ -212,7 +272,7 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 			lambda_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
 		}
 		// only the body can reference anything outside the lambda
-		CollectResolvableColumns(lambda.Right(), lambda_params, result);
+		CollectResolvableColumns(lambda.Right(), lambda_params, result, macros);
 		lambda_params.pop_back();
 		return;
 	}
@@ -220,30 +280,59 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 		break;
 	}
 	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { CollectResolvableColumns(child, lambda_params, result); });
+	    expr, [&](const ParsedExpression &child) { CollectResolvableColumns(child, lambda_params, result, macros); });
+}
+
+//! Collect the columns that decide which scope owns the expressions as they are bound, that is with the calls of
+//! scalar macros expanded. When the walk gives up the expressions are read as they are written
+static void CollectOwnerColumns(const vector<const_reference<ParsedExpression>> &expressions, MacroExpansions &macros,
+                                vector<const_reference<ColumnRefExpression>> &columns) {
+	vector<identifier_set_t> lambda_params;
+	for (auto &expr : expressions) {
+		CollectResolvableColumns(expr.get(), lambda_params, columns, &macros);
+	}
+	if (!macros.gave_up) {
+		return;
+	}
+	columns.clear();
+	lambda_params.clear();
+	for (auto &expr : expressions) {
+		CollectResolvableColumns(expr.get(), lambda_params, columns);
+	}
 }
 
 optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start) {
-	vector<const_reference<ColumnRefExpression>> columns;
-	vector<identifier_set_t> lambda_params;
+	vector<const_reference<ParsedExpression>> expressions;
 	for (auto &child : aggregate.GetArguments()) {
-		CollectResolvableColumns(child.GetExpression(), lambda_params, columns);
+		expressions.push_back(child.GetExpression());
 	}
 	if (aggregate.Filter()) {
-		CollectResolvableColumns(*aggregate.Filter(), lambda_params, columns);
+		expressions.push_back(*aggregate.Filter());
 	}
 	if (aggregate.OrderBy()) {
 		for (auto &order : aggregate.OrderBy()->orders) {
-			CollectResolvableColumns(*order.expression, lambda_params, columns);
+			expressions.push_back(*order.expression);
 		}
 	}
-	return ResolveOwner(columns, start);
+	return ResolveExpressionsOwner(expressions, start);
 }
 
 optional_idx ExpressionBinder::ResolveExpressionOwner(const ParsedExpression &expr, idx_t start) {
 	vector<const_reference<ColumnRefExpression>> columns;
 	vector<identifier_set_t> lambda_params;
 	CollectResolvableColumns(expr, lambda_params, columns);
+	return ResolveOwner(columns, start);
+}
+
+optional_idx ExpressionBinder::ResolveExpressionsOwner(const vector<const_reference<ParsedExpression>> &expressions,
+                                                       idx_t start) {
+	MacroExpansions macros;
+	macros.expand = [&](const FunctionExpression &function, idx_t nesting, bool &unsupported) {
+		return TryExpandMacroCall(function, nesting, unsupported);
+	};
+	macros.limit = Settings::Get<MaxExpressionDepthSetting>(context);
+	vector<const_reference<ColumnRefExpression>> columns;
+	CollectOwnerColumns(expressions, macros, columns);
 	return ResolveOwner(columns, start);
 }
 
@@ -324,6 +413,12 @@ optional_idx ExpressionBinder::ResolveOuterGroupOwner(const ParsedExpression &ex
 	}
 	// the columns of a nested subquery can resolve in other scopes than the expression's own columns
 	if (!ScopeAt(owner.GetIndex()).MatchesGroupWithoutSubquery(expr)) {
+		return optional_idx();
+	}
+	// the scope also has to own the columns that the macro calls of the expression read
+	vector<const_reference<ParsedExpression>> expressions {expr};
+	auto expanded_owner = ResolveExpressionsOwner(expressions, 0);
+	if (!expanded_owner.IsValid() || expanded_owner.GetIndex() != owner.GetIndex()) {
 		return optional_idx();
 	}
 	return owner;

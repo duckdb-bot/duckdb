@@ -196,11 +196,17 @@ public:
 	//! that scope builds for itself.
 	ColumnResolution ResolveColumn(const ColumnRefExpression &colref, idx_t start);
 	//! The scope that owns an aggregate: the innermost one at or beyond `start` in which any of its
-	//! arguments resolves a column. Invalid when no argument resolves a column at or beyond `start` -
-	//! at `start == 0` that pins a constant-only aggregate to the scope it appears in.
+	//! arguments, its FILTER or its ORDER BY resolves a column. Invalid when none resolves a column at or
+	//! beyond `start`, which at `start == 0` pins a constant-only aggregate to the scope it appears in.
 	optional_idx ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start);
 	//! The innermost scope at or beyond `start` in which any column of the expression resolves
 	optional_idx ResolveExpressionOwner(const ParsedExpression &expr, idx_t start);
+	//! The innermost scope at or beyond `start` in which any column of the expressions resolves. A call of a
+	//! scalar macro is read as the expression it expands to. All of the expressions are read as they are written
+	//! when the walk over them and their expansions meets a subquery, more macro calls than max_expression_depth,
+	//! or a call that it cannot follow, which is a macro with a typed parameter, a call that can be a dot call on
+	//! a lambda parameter, and a macro of a WITH clause that an enclosing query resolves differently
+	optional_idx ResolveExpressionsOwner(const vector<const_reference<ParsedExpression>> &expressions, idx_t start);
 	//! The innermost scope at or beyond `start` in which any of the columns resolves
 	optional_idx ResolveOwner(vector<const_reference<ColumnRefExpression>> &columns, idx_t start);
 	//! The enclosing scope that owns all of the expression's columns and groups by the expression, if any
@@ -367,6 +373,13 @@ protected:
 	MacroFunction &UnfoldMacroExpression(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                     optional_ptr<const WindowExpression> window, idx_t depth,
 	                                     unique_ptr<ParsedExpression> &result);
+	//! The expression that a call of a scalar macro expands to when the call is inside `nesting` such calls. It
+	//! returns nullptr for any other function, for a call with DISTINCT, FILTER or ORDER BY, for a call beyond
+	//! the expression depth, and when the expansion fails. It sets `unsupported` and returns nullptr for a macro
+	//! with a typed parameter, whose selection binds the arguments, and for a call that an enclosing query, which
+	//! binds the call again when it owns the aggregate, resolves to another macro of a WITH clause
+	unique_ptr<ParsedExpression> TryExpandMacroCall(const FunctionExpression &function, idx_t nesting,
+	                                                bool &unsupported);
 
 	virtual string UnsupportedAggregateMessage();
 	virtual string UnsupportedWindowMessage();

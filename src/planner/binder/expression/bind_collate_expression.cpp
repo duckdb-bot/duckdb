@@ -15,7 +15,8 @@ BindResult ExpressionBinder::BindExpression(const CollateExpression &expr, idx_t
 	if (child->HasParameter()) {
 		throw ParameterNotResolvedException();
 	}
-	if (child->GetReturnType().id() != LogicalTypeId::VARCHAR || child->GetReturnType().IsJSONType()) {
+	if (child->GetReturnType().id() != LogicalTypeId::VARCHAR || child->GetReturnType().IsJSONType() ||
+	    child->GetReturnType().IsAggregateState()) {
 		throw BinderException(child->GetQueryLocation(), "collations are only supported for type varchar");
 	}
 	// Validate the collation, but don't use it

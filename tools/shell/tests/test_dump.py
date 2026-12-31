@@ -69,6 +69,22 @@ def test_failed_dump_keeps_settings(shell, option, error):
     result.check_stderr(error)
     assert "FROM lines;\nINSERT INTO lines(s) VALUES(concat('a', chr(10), 'b'));" in result.stdout
 
+def test_failed_dump_exit_code(shell, tmp_path):
+    database = str(tmp_path / "large_note.db")
+    test = ShellTest(shell, [database]).statement("CREATE TABLE notes AS SELECT repeat('x', 20000000) AS note")
+    assert test.run().status_code == 0
+
+    test = (
+        ShellTest(shell, ["-bail", database])
+        .statement("SET memory_limit = '10MB'")
+        .statement(".dump")
+        .statement("SELECT 'next statement'")
+    )
+    result = test.run()
+    assert result.status_code == 1
+    result.check_stderr("Out of Memory Error")
+    assert result.stdout.endswith("ROLLBACK; -- due to errors")
+
 def test_dump_blobs(shell):
     test = (
         ShellTest(shell)

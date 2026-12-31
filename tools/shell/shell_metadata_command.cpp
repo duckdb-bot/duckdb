@@ -182,7 +182,7 @@ MetadataResult DumpTable(ShellState &state, const vector<string> &args) {
 	                          zLike);
 	state.RunTableDumpQuery(zSql);
 	state.PrintSQL(state.nErr ? "ROLLBACK; -- due to errors\n" : "COMMIT;\n");
-	return MetadataResult::SUCCESS;
+	return state.nErr ? MetadataResult::FAIL : MetadataResult::SUCCESS;
 }
 
 MetadataResult ToggleEcho(ShellState &state, const vector<string> &args) {

@@ -388,3 +388,10 @@ FROM two_formats
 ----
 1999-12-31 00:00:00	2020-12-31 10:00:00
 2029-04-24 00:00:00	2020-12-30 11:00:00
+
+# older releases cannot read a TIME_NS column, and the storage tests open the database of this test with them
+statement ok
+DROP TABLE times
+
+statement ok
+DROP TABLE nanoseconds

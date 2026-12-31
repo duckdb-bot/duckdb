@@ -1,0 +1,149 @@
+# name: test/optimizer/partial_aggregate_pushdown_proven_argument.test
+# description: Partial aggregate pushdown moves an argument below the join in the form that the column bounds prove safe
+# group: [optimizer]
+
+require vector_size 2048
+
+statement ok
+CREATE TABLE dim AS SELECT i AS id, i % 2 AS a, i % 3 AS b FROM range(10) t(i) WHERE i <> 5;
+
+# The fact rows with id = 5 have no dimension row and hold a value that does not convert to INTEGER.
+statement ok
+CREATE TABLE fact AS SELECT i % 10 AS id, CASE WHEN i % 10 = 5 THEN 'oops' ELSE (i % 7)::VARCHAR END AS v FROM range(100) t(i);
+
+# The CASE is always NULL, so the bounds simplify the argument to fact.id.
+statement ok
+CREATE VIEW sums AS SELECT a, b, sum(coalesce(CASE WHEN CAST(v AS INTEGER) > 0 THEN NULL::BIGINT END, fact.id)) AS s FROM fact JOIN dim ON fact.id = dim.id GROUP BY a, b;
+
+# The rest of the optimizer does not simplify the argument when statistics propagation is disabled.
+statement ok
+SET disabled_optimizers = 'statistics_propagation'
+
+query III
+FROM sums ORDER BY a, b
+----
+0	0	60
+0	1	40
+0	2	100
+1	0	120
+1	1	80
+
+query II
+EXPLAIN FROM sums
+----
+physical_plan	<REGEX>:.*combine_aggr.*
+
+query II
+EXPLAIN FROM sums
+----
+physical_plan	<!REGEX>:.*CAST.*
+
+statement ok
+RESET disabled_optimizers
+
+# Statistics propagation does not run beside a data-modifying CTE.
+statement ok
+CREATE TABLE audit (id INTEGER);
+
+query III
+WITH logged AS (INSERT INTO audit VALUES (50) RETURNING id) FROM sums ORDER BY a, b
+----
+0	0	60
+0	1	40
+0	2	100
+1	0	120
+1	1	80
+
+query II
+EXPLAIN WITH logged AS (INSERT INTO audit VALUES (50) RETURNING id) FROM sums
+----
+physical_plan	<REGEX>:.*combine_aggr.*
+
+# Statistics propagation does not reach the subquery of a TABLE parameter.
+query III
+SELECT a, b, s FROM summary((FROM sums)) ORDER BY a, b
+----
+0	0	60
+0	1	40
+0	2	100
+1	0	120
+1	1	80
+
+query II
+EXPLAIN SELECT a, b, s FROM summary((FROM sums))
+----
+physical_plan	<REGEX>:.*combine_aggr.*
+
+# Both join inputs repeat the key, so both sides are aggregated below the join.
+statement ok
+CREATE TABLE repeated_dim AS SELECT i % 10 AS id, i % 5 AS a FROM range(100) t(i) WHERE i % 10 <> 5;
+
+query II
+SELECT a, s FROM summary((SELECT a, sum(coalesce(CASE WHEN CAST(v AS INTEGER) > 0 THEN NULL::BIGINT END, fact.id)) AS s FROM fact JOIN repeated_dim ON fact.id = repeated_dim.id GROUP BY a)) ORDER BY a
+----
+0	0
+1	700
+2	900
+3	1100
+4	1300
+
+# The bounds of the table also cover the rows that a secure view hides, so they prove nothing about the argument.
+# The views are temporary because other catalogs refuse secure views under a storage version before v2.0.
+statement ok
+CREATE TEMP SECURE VIEW filtered_fact AS SELECT * FROM fact WHERE id <> 4;
+
+query III
+SELECT a, b, sum(coalesce(CASE WHEN CAST(v AS INTEGER) > 0 THEN NULL::BIGINT END, f.id)) FROM filtered_fact f JOIN dim ON f.id = dim.id GROUP BY a, b ORDER BY a, b
+----
+0	0	60
+0	2	100
+1	0	120
+1	1	80
+
+query II
+EXPLAIN SELECT a, b, sum(coalesce(CASE WHEN CAST(v AS INTEGER) > 0 THEN NULL::BIGINT END, f.id)) FROM filtered_fact f JOIN dim ON f.id = dim.id GROUP BY a, b
+----
+physical_plan	<!REGEX>:.*combine_aggr.*
+
+# A secure view that hides no rows passes the bounds on.
+statement ok
+CREATE TEMP SECURE VIEW every_fact AS SELECT * FROM fact;
+
+query II
+EXPLAIN SELECT a, b, sum(coalesce(CASE WHEN CAST(v AS INTEGER) > 0 THEN NULL::BIGINT END, f.id)) FROM every_fact f JOIN dim ON f.id = dim.id GROUP BY a, b
+----
+physical_plan	<REGEX>:.*combine_aggr.*
+
+# An outer join below the pushed side adds NULL values to extra.e, so the rest of the COALESCE is still needed.
+# The join order optimizer would move the outer join above the inner join.
+statement ok
+CREATE TABLE extra AS SELECT i AS id, i AS e FROM range(3) t(i);
+
+statement ok
+SET disabled_optimizers = 'join_order'
+
+query III
+SELECT a, b, sum(coalesce(e, CASE WHEN CAST(v AS INTEGER) > 3 THEN f.id ELSE 0 END)) FROM (SELECT v, fact.id, e FROM fact LEFT JOIN extra ON fact.id = extra.id) f JOIN dim ON f.id = dim.id GROUP BY a, b ORDER BY a, b
+----
+0	0	30
+0	1	16
+0	2	52
+1	0	48
+1	1	38
+
+# The bounds simplify the first argument, and the second one keeps both above the join. The join repeats the rows of
+# fact, so the total string length of the table does not hold there.
+statement ok
+SET disabled_optimizers = 'statistics_propagation'
+
+statement ok
+SET debug_verify_stats = true
+
+query III
+SELECT a, max({'v': v, 'twice': fact.id * 2}), sum(CAST(v AS INTEGER)) FROM fact JOIN repeated_dim ON fact.id = repeated_dim.id GROUP BY a ORDER BY a
+----
+0	{'v': 6, 'twice': 0}	300
+1	{'v': 6, 'twice': 12}	600
+2	{'v': 6, 'twice': 14}	590
+3	{'v': 6, 'twice': 16}	580
+4	{'v': 6, 'twice': 18}	570

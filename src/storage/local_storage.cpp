@@ -167,7 +167,12 @@ bool LocalTableStorage::WritesToDisk() const {
 }
 
 bool LocalTableStorage::HasFlushedRowGroups() const {
-	return !row_groups->flushed_row_groups.empty();
+	if (!row_groups->flushed_row_groups.empty()) {
+		return true;
+	}
+	// an ALTER takes over the row groups on disk without the record of the writer that flushed them
+	auto first_row_group = row_groups->collection->GetRowGroup(0);
+	return first_row_group && first_row_group->IsPersistent();
 }
 
 bool LocalTableStorage::IsBulkAppend() const {

@@ -117,7 +117,7 @@ public:
 	bool IsBulkAppend() const;
 	//! Whether the optimistic writer of this storage writes to disk (not temporary / in-memory / read-only)
 	bool WritesToDisk() const;
-	//! Whether this storage holds optimistically written (flushed) row groups
+	//! Whether this storage holds optimistically written (flushed) row groups, which the WAL of a commit may refer to
 	bool HasFlushedRowGroups() const;
 	void Rollback();
 	idx_t EstimatedSize() const;

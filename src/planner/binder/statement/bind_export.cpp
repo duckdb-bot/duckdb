@@ -248,6 +248,16 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	// without a database name we export the default database, not every database on the search path
 	string catalog = Catalog::GetCatalog(context, Identifier(stmt.database)).GetName().GetIdentifierName();
 	catalog_entry_vector_t tables;
+	if (!IsInvalidCatalog(catalog)) {
+		// the entries of these two catalogs are never exported, so an export of one of them would be empty
+		auto &source_catalog = Catalog::GetCatalog(context, Identifier(catalog));
+		if (source_catalog.IsSystemCatalog()) {
+			throw BinderException("Cannot export the system catalog");
+		}
+		if (source_catalog.IsTemporaryCatalog()) {
+			throw BinderException("Cannot export the temporary catalog");
+		}
+	}
 	auto schemas = Catalog::GetSchemas(context, catalog);
 	for (auto &schema : schemas) {
 		auto &schema_entry = schema.get();

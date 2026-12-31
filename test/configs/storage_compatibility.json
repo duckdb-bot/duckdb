@@ -20,7 +20,8 @@
     "Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0",
     "Macros in WITH clauses are not supported in storage versions prior to v2.1.0",
     "STRUCT columns with an empty first member name are not supported in storage versions prior to v2.0.0",
-    "STRUCT types with an empty first member name are not supported in storage versions prior to v2.0.0"
+    "STRUCT types with an empty first member name are not supported in storage versions prior to v2.0.0",
+    "Changing rows of a table and altering it afterwards in one transaction is only supported for storage versions v2.0.0 and higher"
   ],
   "skip_compiled": "true",
   "skip_tests": [

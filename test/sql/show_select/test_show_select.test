@@ -48,3 +48,44 @@ SHOW SELECT SUM(i) AS sum1, j FROM integers GROUP BY j HAVING j < 10
 ----
 sum1	HUGEINT	YES	NULL	NULL	NULL
 j	INTEGER	YES	NULL	NULL	NULL
+
+# a table can have the name by which a listing such as SHOW TABLES is recognized
+foreach name """databases""" """schemas""" """tables""" """VARIABLES""" __show_tables_expanded
+
+statement error
+SHOW {name}
+----
+<REGEX>:Catalog Error: Table with name .* does not exist.*
+
+statement ok
+CREATE TABLE {name}(described INTEGER)
+
+query TTTTTT
+SHOW {name}
+----
+described	INTEGER	YES	NULL	NULL	NULL
+
+query TTTTTT
+DESCRIBE {name}
+----
+described	INTEGER	YES	NULL	NULL	NULL
+
+endloop
+
+query TTTTTT
+SHOW '"tables"'
+----
+described	INTEGER	YES	NULL	NULL	NULL
+
+statement ok
+CREATE VIEW show_view AS SELECT column_name FROM (SHOW """tables""")
+
+query I
+FROM show_view
+----
+described
+
+query II
+SELECT (SELECT count(*) FROM (SHOW TABLES)), (SELECT count(*) FROM (SHOW ALL TABLES))
+----
+8	8

@@ -188,7 +188,8 @@ BoundStatement Binder::BindDescribeQuery(ShowRef &ref) {
 }
 
 BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
-	auto &lname = ref.GetTableName();
+	// "SHOW name" means the table of that name, also when a listing below is recognized by the same name
+	const auto lname = ref.show_type == ShowType::SHOW ? Identifier() : ref.GetTableName();
 
 	string sql;
 	if (lname == "\"databases\"") {

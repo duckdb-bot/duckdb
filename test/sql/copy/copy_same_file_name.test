@@ -1,0 +1,96 @@
+# name: test/sql/copy/copy_same_file_name.test
+# description: COPY refuses to write a second file under the name of one it already wrote
+# group: [copy]
+
+statement ok
+SET threads = 4;
+
+statement ok
+CREATE TABLE t AS SELECT 42 AS i FROM range(8192);
+
+# an empty pattern names every file alike, and the second file would replace the first
+statement error
+COPY t TO '{TEST_DIR}/same_name_csv' (FORMAT csv, FILE_SIZE_BYTES '1B', FILENAME_PATTERN '');
+----
+<REGEX>:IO Error.*more than one file named.*
+
+# nothing of the refused copy stays behind
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/same_name_csv/*');
+----
+0
+
+# also inside the directory of a partition
+statement ok
+CREATE TABLE partitioned AS SELECT 42 AS i, range % 2 AS k FROM range(16384);
+
+statement error
+COPY partitioned TO '{TEST_DIR}/same_name_partitioned' (
+	FORMAT csv, PARTITION_BY (k), FILE_SIZE_BYTES '1B', FILENAME_PATTERN '');
+----
+<REGEX>:IO Error.*more than one file named.*
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/same_name_partitioned/**');
+----
+0
+
+# one file for each partition is written as before
+statement ok
+COPY partitioned TO '{TEST_DIR}/one_file_partitioned' (FORMAT csv, PARTITION_BY (k), FILENAME_PATTERN '');
+
+query II
+SELECT
+	(SELECT count(*) FROM glob('{TEST_DIR}/one_file_partitioned/*/.csv')),
+	(SELECT count(*) FROM read_csv('{TEST_DIR}/one_file_partitioned/*/.csv'));
+----
+2	16384
+
+# one file under the empty pattern is written as before
+statement ok
+COPY t TO '{TEST_DIR}/one_file' (FORMAT csv, FILE_SIZE_BYTES '1GB', FILENAME_PATTERN '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/one_file/.csv');
+----
+8192
+
+# a pattern with a name gets an index for each file
+statement ok
+COPY t TO '{TEST_DIR}/with_index' (FORMAT csv, FILE_SIZE_BYTES '1B', FILENAME_PATTERN 'part_');
+
+query II
+SELECT
+	(SELECT count(*) FROM glob('{TEST_DIR}/with_index/*')) > 1,
+	(SELECT count(*) FROM read_csv('{TEST_DIR}/with_index/*'));
+----
+true	8192
+
+# an export passes the options to its copies
+statement error
+EXPORT DATABASE '{TEST_DIR}/same_name_export' (FORMAT csv, FILE_SIZE_BYTES '1B', FILENAME_PATTERN '');
+----
+<REGEX>:IO Error.*more than one file named.*
+
+# a file of an earlier copy stays in the directory when the refused copy cleans up
+statement ok
+COPY (SELECT 99 AS i) TO '{TEST_DIR}/earlier' (FORMAT csv, FILE_SIZE_BYTES '1B', FILENAME_PATTERN 'keep_');
+
+statement error
+COPY t TO '{TEST_DIR}/earlier' (FORMAT csv, FILE_SIZE_BYTES '1B', FILENAME_PATTERN '', OVERWRITE_OR_IGNORE);
+----
+<REGEX>:IO Error.*more than one file named.*
+
+query II
+SELECT (SELECT i FROM read_csv('{TEST_DIR}/earlier/keep_0.csv')), (SELECT count(*) FROM glob('{TEST_DIR}/earlier/*'));
+----
+99	1
+
+require parquet
+
+# the ordered copy of a Parquet file registers its files in a place of its own
+statement error
+COPY t TO '{TEST_DIR}/same_name_parquet' (
+	FORMAT parquet, PRESERVE_ORDER true, ROW_GROUP_SIZE 2048, FILE_SIZE_BYTES '1B', FILENAME_PATTERN '');
+----
+<REGEX>:IO Error.*more than one file named.*

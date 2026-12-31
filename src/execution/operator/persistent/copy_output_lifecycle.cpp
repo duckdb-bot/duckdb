@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/persistent/copy_output_lifecycle.hpp"
 
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/main/client_context.hpp"
 
@@ -75,6 +76,12 @@ void CopyOutputLifecycle::Cleanup() {
 void CopyOutputLifecycle::RegisterFile(string path) {
 	auto ownership = GetOwnership(path);
 	annotated_lock_guard<annotated_mutex> guard(lock);
+	if (!paths.insert(path).second) {
+		// a second file of this name would replace the first one
+		throw IOException("COPY writes more than one file named \"%s\". A FILENAME_PATTERN needs {i} or {uuid} to "
+		                  "give each file a name of its own",
+		                  path);
+	}
 	files.push_back({std::move(path), ownership});
 }
 

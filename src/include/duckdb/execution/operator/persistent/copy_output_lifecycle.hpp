@@ -10,6 +10,7 @@
 
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/string.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/vector.hpp"
 
 namespace duckdb {
@@ -47,6 +48,8 @@ private:
 	ClientContext &context;
 	annotated_mutex lock;
 	vector<FileEntry> files DUCKDB_GUARDED_BY(lock);
+	//! The paths of the registered files, each of which is written once
+	unordered_set<string> paths DUCKDB_GUARDED_BY(lock);
 	vector<string> created_directories DUCKDB_GUARDED_BY(lock);
 	bool successful DUCKDB_GUARDED_BY(lock) = false;
 };

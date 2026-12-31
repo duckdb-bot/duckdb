@@ -18,9 +18,22 @@
     },
     {
         "name": "median",
-        "parameters": "x",
-        "description": "Returns the middle value of the set. NULL values are ignored. For even value counts, interpolate-able types (numeric, date/time) return the average of the two middle values. Non-interpolate-able types (everything else) return the lower of the two middle values.",
-        "example": "median(c_acctbal)",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "x"}
+                ],
+                "description": "Returns the middle value of the set. NULL values are ignored. For even value counts, interpolate-able types (numeric, date/time) return the average of the two middle values. Non-interpolate-able types (everything else) return the lower of the two middle values.",
+                "example": "median(c_acctbal)"
+            },
+            {
+                "parameters": [
+                    {"name": "x"},
+                    {"name": "collation_key"}
+                ],
+                "description": "Internal overload for values with a collation. The binder adds `collation_key`, so a call cannot pass it."
+            }
+        ],
         "type": "aggregate_function_set"
     },
     {
@@ -50,6 +63,14 @@
                     "quantile_disc(c_acctbal, 0.5)",
                     "quantile_disc(c_acctbal, [0.25, 0.5, 0.75])"
                 ]
+            },
+            {
+                "parameters": [
+                    {"name": "x"},
+                    {"name": "quantile"},
+                    {"name": "collation_key"}
+                ],
+                "description": "Internal overload for values with a collation. The binder adds `collation_key`, so a call cannot pass it."
             }
         ],
         "type": "aggregate_function_set",

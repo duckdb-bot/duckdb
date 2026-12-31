@@ -23,6 +23,8 @@ WHERE alias_of IS NULL
 		('contains', '[list, element]'), ('contains', '[map, key]'), ('contains', '[struct, entry]'),
 		('make_date', '[days]'),
 		('repeat', '[list, count]'))
-	AND (description IS NULL OR coalesce(len(examples), 0) = 0)
+	-- a call cannot pass the collation key of these internal overloads, so no example of them could run
+	AND (description IS NULL OR coalesce(len(examples), 0) = 0 AND (function_name, parameters::VARCHAR) NOT IN (
+		('median', '[x, collation_key]'), ('quantile_disc', '[x, quantile, collation_key]')))
 ORDER BY ALL;
 ----

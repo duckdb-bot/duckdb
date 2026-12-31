@@ -1,0 +1,228 @@
+# name: test/sql/aggregate/aggregates/test_quantile_disc_collation.test
+# description: quantile_disc and median order strings and nested values by the collation of their type, as min, max and ORDER BY do
+# group: [aggregates]
+
+statement ok
+CREATE TABLE intervals AS SELECT * FROM (VALUES (1, INTERVAL '45 days'), (1, INTERVAL '1 month'), (2, INTERVAL '2 days'), (2, INTERVAL '45 days'), (2, INTERVAL '1 month'), (3, NULL)) t(g, i);
+
+# one month compares as 30 days, also inside a list or a struct
+query IIII
+SELECT min([i]), max([i]), quantile_disc([i], 0.0), quantile_disc([i], 1.0) FROM intervals WHERE g = 1;
+----
+[1 month]	[45 days]	[1 month]	[45 days]
+
+query II
+SELECT min({'a': i}), quantile_disc({'a': i}, 0.0) FROM intervals WHERE g = 1;
+----
+{'a': 1 month}	{'a': 1 month}
+
+query II
+SELECT min([[i]]), quantile_disc([[i]], 0.0) FROM intervals WHERE g = 1;
+----
+[[1 month]]	[[1 month]]
+
+# the value that is returned is the one that was given, not its normalized form
+query III
+SELECT median([i]), quantile_disc([i], 0.5), quantile_disc([i], [0.0, 0.5, 1.0]) FROM intervals WHERE g = 2;
+----
+[1 month]	[1 month]	[[2 days], [1 month], [45 days]]
+
+# a NULL list is skipped, a list that holds a NULL is a value
+query IIII
+SELECT g, median(CASE WHEN i IS NULL THEN NULL ELSE [i] END), quantile_disc([i], 1.0), quantile_disc(CASE WHEN i IS NULL THEN NULL ELSE [i] END, [0.0, 1.0]) FROM intervals GROUP BY g ORDER BY g;
+----
+1	[1 month]	[45 days]	[[1 month], [45 days]]
+2	[1 month]	[45 days]	[[2 days], [45 days]]
+3	NULL	[NULL]	NULL
+
+query I
+SELECT quantile_disc(l, 0.5) FROM (VALUES ([INTERVAL '45 days']), (NULL), ([INTERVAL '1 month']), ([NULL::INTERVAL])) t(l);
+----
+[45 days]
+
+# descending order and an ordered-set aggregate
+query II
+SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY [i]), percentile_disc(0.0) WITHIN GROUP (ORDER BY [i] DESC) FROM intervals WHERE g = 2;
+----
+[1 month]	[45 days]
+
+# as a window function
+query II
+SELECT i, quantile_disc([i], 0.0) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM intervals WHERE g = 2 ORDER BY i;
+----
+2 days	[2 days]
+1 month	[2 days]
+45 days	[2 days]
+
+query II
+SELECT i, quantile_disc([i], 1.0) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM intervals WHERE g = 2 ORDER BY i;
+----
+2 days	[2 days]
+1 month	[1 month]
+45 days	[45 days]
+
+# TIMETZ is ordered by its time in UTC
+query III
+SELECT min([t]), quantile_disc([t], 0.0), median({'t': t}) FROM (VALUES (TIMETZ '12:00:00+02'), (TIMETZ '11:00:00+00'), (TIMETZ '09:00:00-03')) v(t);
+----
+['12:00:00+02']	['12:00:00+02']	{'t': '11:00:00+00'}
+
+# a collation of the strings inside a list
+query II
+SELECT min([s COLLATE NOCASE]), quantile_disc([s COLLATE NOCASE], 0.0) FROM (VALUES ('a'), ('B')) t(s);
+----
+[a]	[a]
+
+# strings with a collation are ordered by it, as ORDER BY orders them
+statement ok
+CREATE TABLE names(s VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO names VALUES ('a'), ('B'), ('c'), (NULL);
+
+query IIIIII
+SELECT min(s), quantile_disc(s, 0.0), median(s), max(s), quantile_disc(s, 1.0), quantile_disc(s, [0.0, 0.5, 1.0]) FROM names;
+----
+a	a	B	c	c	[a, B, c]
+
+query II
+SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY s), percentile_disc(0.0) WITHIN GROUP (ORDER BY s DESC) FROM names;
+----
+B	c
+
+query II
+SELECT quantile_disc(s COLLATE NOCASE, 0.0), quantile_disc(s, 0.0) FROM (VALUES ('a'), ('B'), ('c')) t(s);
+----
+a	B
+
+query II
+SELECT s, quantile_disc(s, 0.5) OVER (ORDER BY lower(s) ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM names WHERE s IS NOT NULL ORDER BY lower(s);
+----
+a	a
+B	B
+c	B
+
+# sliding and fixed frames over many strings choose what the lower case strings choose
+statement ok
+CREATE TABLE many AS SELECT i, CASE WHEN i % 3 = 0 THEN upper(v) ELSE v END::VARCHAR COLLATE NOCASE AS s FROM (SELECT i, 'k' || lpad(((i * 7919) % 5000)::VARCHAR, 4, '0') AS v FROM range(5000) t(i));
+
+query IIII
+SELECT count(*), count(*) FILTER (lower(q) = q_lower), count(*) FILTER (lower(m) = m_lower), count(*) FILTER (list_transform(l, lambda x: lower(x)) = l_lower) FROM (SELECT quantile_disc(s, 0.5) OVER w AS q, quantile_disc(lower(s), 0.5) OVER w AS q_lower, median(s) OVER w AS m, median(lower(s)) OVER w AS m_lower, quantile_disc(s, [0.1, 0.9]) OVER w AS l, quantile_disc(lower(s), [0.1, 0.9]) OVER w AS l_lower FROM many WINDOW w AS (ORDER BY i ROWS BETWEEN 300 PRECEDING AND CURRENT ROW));
+----
+5000	5000	5000	5000
+
+query III
+SELECT count(*), count(*) FILTER (lower(q) = q_lower), count(*) FILTER (list_transform(l, lambda x: lower(x)) = l_lower) FROM (SELECT quantile_disc(s, 0.5) OVER w AS q, quantile_disc(lower(s), 0.5) OVER w AS q_lower, quantile_disc(s, [0.1, 0.9]) OVER w AS l, quantile_disc(lower(s), [0.1, 0.9]) OVER w AS l_lower FROM many WINDOW w AS (PARTITION BY i % 5 ORDER BY i ROWS BETWEEN 2 PRECEDING AND 2 FOLLOWING));
+----
+5000	5000	5000
+
+# a frame without a value gives NULL
+query II
+SELECT i, quantile_disc(CASE WHEN i > 1 THEN s END, 0.0) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM many WHERE i < 4 ORDER BY i;
+----
+0	NULL
+1	NULL
+2	k0838
+3	k0838
+
+# a descending quantile over a sliding frame
+query II
+SELECT quantile_disc(s, -0.25) OVER w, quantile_disc([s], [-0.0::DOUBLE, -0.25, -1.0]) OVER w FROM many WINDOW w AS (ORDER BY i ROWS BETWEEN 10 PRECEDING AND CURRENT ROW) QUALIFY i = 19;
+----
+K3785	[[k4623], [K3785], [K0028]]
+
+query I
+SELECT quantile_disc(l, -0.25) OVER (ORDER BY d ROWS BETWEEN 10 PRECEDING AND CURRENT ROW) FROM (SELECT d, [to_days(d::INTEGER)] AS l FROM range(20) t(d)) QUALIFY d = 19;
+----
+[17 days]
+
+# the call is written as it was made
+statement ok
+EXPLAIN (SQL) SELECT median(s), quantile_disc([s], [0.25, 0.75]) FROM names;
+
+# a volatile input is evaluated once for each row
+statement ok
+CREATE SEQUENCE seq;
+
+query I
+SELECT quantile_disc(nextval('seq')::VARCHAR COLLATE NOCASE, 0.0) FROM range(3);
+----
+1
+
+query I
+SELECT currval('seq');
+----
+3
+
+# VARIANT values are ordered as they compare
+query IIII
+SELECT min(v), max(v), quantile_disc(v, 0.0), quantile_disc(v, 1.0) FROM (VALUES (10::VARIANT), (9::VARIANT), ('abc'::VARIANT), (2.5::VARIANT)) t(v);
+----
+2.5	abc	2.5	abc
+
+# types without a collation are ordered as before
+query III
+SELECT quantile_disc([x], 0.0), median([x]), quantile_disc({'a': x, 'b': -x}, [0.0, 1.0]) FROM range(5) t(x);
+----
+[0]	[2]	[{'a': 0, 'b': 0}, {'a': 4, 'b': -4}]
+
+query II
+SELECT quantile_disc(i, 0.0), quantile_disc(t, 0.0) FROM (VALUES (INTERVAL '45 days', TIMETZ '12:00:00+02'), (INTERVAL '1 month', TIMETZ '11:00:00+00')) v(i, t);
+----
+1 month	12:00:00+02
+
+# exported states combine when they were made with the same collation
+statement ok
+SET default_collation='nocase';
+
+statement ok
+CREATE TEMPORARY TABLE state_default AS SELECT quantile_disc(s, [0.0, 0.5, 1.0]) EXPORT_STATE AS q FROM (VALUES ('Z')) t(s);
+
+statement ok
+SET default_collation='noaccent';
+
+statement ok
+CREATE TEMPORARY TABLE state_other AS SELECT quantile_disc(s, [0.0, 0.5, 1.0]) EXPORT_STATE AS q FROM (VALUES ('B'), ('a')) t(s);
+
+statement ok
+RESET default_collation;
+
+statement ok
+CREATE TEMPORARY TABLE state_explicit AS SELECT quantile_disc(s COLLATE NOCASE, [0.0, 0.5, 1.0]) EXPORT_STATE AS q FROM (VALUES ('B'), ('a')) t(s);
+
+query I
+SELECT finalize(combine(d.q, e.q)) FROM state_default d, state_explicit e;
+----
+[a, B, Z]
+
+statement error
+SELECT finalize(combine(d.q, o.q)) FROM state_default d, state_other o;
+----
+<REGEX>:.*Binder Error.*different collations.*
+
+query I
+SELECT finalize(combine(a.q, b.q)) FROM (SELECT median([i]) EXPORT_STATE AS q FROM intervals WHERE g = 1) a, (SELECT median([i]) EXPORT_STATE AS q FROM (VALUES (INTERVAL '2 days')) t(i)) b;
+----
+[1 month]
+
+# a state without a collation key, as older versions export it, is read as it was written
+query III
+SELECT finalize(to_aggregate_state([[INTERVAL '45 days'], [INTERVAL '1 month']], 'median', ['INTERVAL[]'])), finalize(to_aggregate_state([[INTERVAL '45 days'], [INTERVAL '1 month']], 'quantile_disc', ['INTERVAL[]', 'DOUBLE'], [NULL, 1.0])), finalize(to_aggregate_state([[INTERVAL '45 days'], [INTERVAL '1 month']], 'quantile_disc', ['INTERVAL[]', 'DOUBLE[]'], [NULL, [0.0, 1.0]]));
+----
+[45 days]	[1 month]	[[45 days], [1 month]]
+
+# the bind adds the collation key itself, a call cannot pass one
+statement error
+SELECT quantile_disc(s, 0.5, {'collated': lower(s), 'value': s}) FROM names;
+----
+<REGEX>:.*Binder Error.*collation key.*
+
+statement error
+SELECT median(s, {'collated': lower(s), 'value': s}) FROM names;
+----
+<REGEX>:.*Binder Error.*collation key.*
+
+statement error
+SELECT quantile_disc(x, 0.5, 1) FROM range(3) t(x);
+----
+<REGEX>:.*Binder Error.*No function matches.*

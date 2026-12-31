@@ -38,10 +38,10 @@ struct MadFun {
 
 struct MedianFun {
 	static constexpr const char *Name = "median";
-	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the middle value of the set. NULL values are ignored. For even value counts, interpolate-able types (numeric, date/time) return the average of the two middle values. Non-interpolate-able types (everything else) return the lower of the two middle values.";
-	static constexpr const char *Example = "median(c_acctbal)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "x\001x,collation_key";
+	static constexpr const char *Description = "Returns the middle value of the set. NULL values are ignored. For even value counts, interpolate-able types (numeric, date/time) return the average of the two middle values. Non-interpolate-able types (everything else) return the lower of the two middle values.\001Internal overload for values with a collation. The binder adds `collation_key`, so a call cannot pass it.";
+	static constexpr const char *Example = "median(c_acctbal)\001";
+	static constexpr const char *Categories = "\001";
 
 	static AggregateFunctionSet GetFunctions();
 };
@@ -58,10 +58,10 @@ struct ModeFun {
 
 struct QuantileDiscFun {
 	static constexpr const char *Name = "quantile_disc";
-	static constexpr const char *Parameters = "x\001x,quantile";
-	static constexpr const char *Description = "Returns the exact quantile at position `x`, between 0 and 1, of the values in the ORDER BY clause.\001Returns the exact quantile of `x` at position `quantile`, between 0 and 1. If `quantile` is a list, returns a list of the corresponding exact quantiles.";
-	static constexpr const char *Example = "quantile_disc(0.5 ORDER BY c_acctbal)\001quantile_disc(c_acctbal, 0.5)\002quantile_disc(c_acctbal, [0.25, 0.5, 0.75])";
-	static constexpr const char *Categories = "\001";
+	static constexpr const char *Parameters = "x\001x,quantile\001x,quantile,collation_key";
+	static constexpr const char *Description = "Returns the exact quantile at position `x`, between 0 and 1, of the values in the ORDER BY clause.\001Returns the exact quantile of `x` at position `quantile`, between 0 and 1. If `quantile` is a list, returns a list of the corresponding exact quantiles.\001Internal overload for values with a collation. The binder adds `collation_key`, so a call cannot pass it.";
+	static constexpr const char *Example = "quantile_disc(0.5 ORDER BY c_acctbal)\001quantile_disc(c_acctbal, 0.5)\002quantile_disc(c_acctbal, [0.25, 0.5, 0.75])\001";
+	static constexpr const char *Categories = "\001\001";
 
 	static AggregateFunctionSet GetFunctions();
 };

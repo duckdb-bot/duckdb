@@ -1,0 +1,83 @@
+# name: test/sql/copy/csv/auto/test_sniffer_quoted_line_break.test
+# description: The sniffer finds the line break of the records behind another line break in a quoted value
+# group: [auto]
+
+foreach quoted,ending chr(10),chr(13)||chr(10) chr(10),chr(13) chr(13),chr(10) chr(13),chr(13)||chr(10) chr(13)||chr(10),chr(10) chr(13)||chr(10),chr(13)
+
+statement ok
+COPY (SELECT encode('"x' || {quoted} || 'y",1' || {ending} || '"a",2' || {ending} || 'b,3' || {ending})) TO '{TEST_DIR}/quoted_line_break.csv' (FORMAT BLOB);
+
+query II
+SELECT column0 = 'x' || {quoted} || 'y', column1 FROM read_csv('{TEST_DIR}/quoted_line_break.csv', header = false);
+----
+true	1
+false	2
+false	3
+
+query II
+SELECT NewLineDelimiter = replace(replace({ending}, chr(13), '\r'), chr(10), '\n'), Quote FROM sniff_csv('{TEST_DIR}/quoted_line_break.csv', header = false);
+----
+true	"
+
+endloop
+
+# the line break is in the header, and the other file ends its records with this line break
+statement ok
+COPY (SELECT encode('''first' || chr(10) || 'name'';b' || chr(13) || chr(10) || 'a;1' || chr(13) || chr(10))) TO '{TEST_DIR}/quoted_line_break_1.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode('''first' || chr(10) || 'name'';b' || chr(10) || 'c;2' || chr(10))) TO '{TEST_DIR}/quoted_line_break_2.csv' (FORMAT BLOB);
+
+query II rowsort
+SELECT "first
+name", b FROM read_csv(['{TEST_DIR}/quoted_line_break_1.csv', '{TEST_DIR}/quoted_line_break_2.csv'])
+----
+a	1
+c	2
+
+query II rowsort
+SELECT "first
+name", b FROM read_csv(['{TEST_DIR}/quoted_line_break_2.csv', '{TEST_DIR}/quoted_line_break_1.csv'])
+----
+a	1
+c	2
+
+# the second search starts at the first buffer again
+statement ok
+COPY (SELECT encode('"x' || chr(10) || 'y",0' || chr(13) || chr(10) || string_agg('a' || i || ',' || i || chr(13) || chr(10), '' ORDER BY i)) FROM range(1, 5001) t(i)) TO '{TEST_DIR}/quoted_line_break.csv' (FORMAT BLOB);
+
+query III
+SELECT count(*), sum(column1), count(*) FILTER (column0 = 'a' || column1) FROM read_csv('{TEST_DIR}/quoted_line_break.csv', header = false, buffer_size = 64);
+----
+5001	12502500	5000
+
+# a line break that the user gives is not replaced
+statement error
+FROM read_csv('{TEST_DIR}/quoted_line_break.csv', header = false, new_line = '\n')
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+# a file that ends its records with different line breaks is still an error
+statement ok
+COPY (SELECT encode('a,b' || chr(10) || '"1",2' || chr(13) || chr(10) || '3,4' || chr(13) || chr(10))) TO '{TEST_DIR}/quoted_line_break.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv('{TEST_DIR}/quoted_line_break.csv')
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+statement ok
+COPY (SELECT encode('# comment' || chr(10) || '"a",b' || chr(13) || chr(10) || '"1",2' || chr(13) || chr(10))) TO '{TEST_DIR}/quoted_line_break.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv('{TEST_DIR}/quoted_line_break.csv')
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+statement ok
+COPY (SELECT encode('"a' || chr(10) || 'b",c' || chr(13) || chr(10) || '1,2' || chr(10) || '3,4' || chr(13) || chr(10))) TO '{TEST_DIR}/quoted_line_break.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv('{TEST_DIR}/quoted_line_break.csv')
+----
+It was not possible to automatically detect the CSV parsing dialect

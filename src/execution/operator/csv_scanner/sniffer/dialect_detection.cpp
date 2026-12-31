@@ -144,8 +144,32 @@ DialectCandidates::DialectCandidates(const CSVStateMachineOptions &options) {
 	quote_escape_candidates = std::move(accepted_candidates);
 }
 
+//! The first line break of the file that is not inside a quoted value of this dialect
+static NewLineIdentifier DetectRecordLineBreak(const CSVStateMachine &state_machine, CSVBufferManager &buffer_manager,
+                                               const idx_t maximum_line_size) {
+	auto buffer = buffer_manager.GetBuffer(0);
+	auto buffer_ptr = buffer->Ptr();
+	CSVStates states;
+	states.Initialize();
+	for (idx_t pos = 0; pos < buffer->actual_size && pos <= maximum_line_size; pos++) {
+		state_machine.Transition(states, buffer_ptr[pos]);
+		if (states.IsQuotedCurrent()) {
+			continue;
+		}
+		if (buffer_ptr[pos] == '\n') {
+			return NewLineIdentifier::SINGLE_N;
+		}
+		if (buffer_ptr[pos] == '\r') {
+			const bool is_pair = pos + 1 < buffer->actual_size && buffer_ptr[pos + 1] == '\n';
+			return is_pair ? NewLineIdentifier::CARRY_ON : NewLineIdentifier::SINGLE_R;
+		}
+	}
+	return NewLineIdentifier::NOT_SET;
+}
+
 void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountScanner>> &column_count_scanners,
-                                                 const DialectCandidates &dialect_candidates) {
+                                                 const DialectCandidates &dialect_candidates,
+                                                 const bool use_record_line_break) {
 	// Generate state machines for all option combinations
 	NewLineIdentifier new_line_id;
 	if (options.dialect_options.state_machine_options.new_line.IsSetByUser()) {
@@ -168,6 +192,16 @@ void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountSc
 				    options.dialect_options.state_machine_options.allow_unescaped_quotes);
 				auto sniffing_state_machine =
 				    make_shared_ptr<CSVStateMachine>(options, state_machine_options, state_machine_cache);
+				if (use_record_line_break) {
+					const auto record_line_break = DetectRecordLineBreak(*sniffing_state_machine, *buffer_manager,
+					                                                     options.maximum_line_size.GetValue());
+					if (record_line_break == new_line_id || record_line_break == NewLineIdentifier::NOT_SET) {
+						continue;
+					}
+					state_machine_options.new_line = record_line_break;
+					sniffing_state_machine =
+					    make_shared_ptr<CSVStateMachine>(options, state_machine_options, state_machine_cache);
+				}
 				if (options.dialect_options.skip_rows.IsSetByUser()) {
 					if (!iterator_set) {
 						first_iterator = BaseScanner::SkipCSVRows(buffer_manager, sniffing_state_machine,
@@ -624,31 +658,46 @@ NewLineIdentifier CSVSniffer::DetectNewLineDelimiter(CSVBufferManager &buffer_ma
 // 2. Generate a state machine for each dialect
 // 3. Analyze the first chunk of the file and find the best dialect candidates
 // 4. Analyze the remaining chunks of the file and find the best dialect candidate
-void CSVSniffer::DetectDialect() {
+void CSVSniffer::FindDialectCandidates(const DialectCandidates &dialect_candidates, const bool use_record_line_break) {
 	// Variables for Dialect Detection
-	DialectCandidates dialect_candidates(options.dialect_options.state_machine_options);
 	CandidateStats stats;
+	max_columns_found = 0;
 	// Vector of CSV State Machines
 	vector<unique_ptr<ColumnCountScanner>> csv_state_machines;
 	// Step 1: Generate state machines
-	GenerateStateMachineSearchSpace(csv_state_machines, dialect_candidates);
+	GenerateStateMachineSearchSpace(csv_state_machines, dialect_candidates, use_record_line_break);
 	// Step 2: Analyze all candidates on the first chunk
 	for (auto &state_machine : csv_state_machines) {
 		AnalyzeDialectCandidate(std::move(state_machine), stats, candidates);
 	}
 	// Step 3: Loop over candidates and find if they can still produce good results for the remaining chunks
 	RefineCandidates();
+}
+
+void CSVSniffer::DetectDialect() {
+	DialectCandidates dialect_candidates(options.dialect_options.state_machine_options);
+	FindDialectCandidates(dialect_candidates, false);
+	if (!candidates.empty()) {
+		return;
+	}
 
 	// if no dialect candidate was found, we throw an exception
-	if (candidates.empty()) {
-		CSVError error;
-		if (all_fail_max_line_size) {
-			error = line_error;
-		} else {
-			error = CSVError::SniffingError(options, dialect_candidates.Print(), max_columns_found_error, set_columns,
-			                                false);
-		}
-		error_handler->Error(error, true);
+	CSVError error;
+	if (all_fail_max_line_size) {
+		error = line_error;
+	} else {
+		error =
+		    CSVError::SniffingError(options, dialect_candidates.Print(), max_columns_found_error, set_columns, false);
 	}
+	// the first line break of the file can be a part of a quoted value, and the records can end with another one
+	const auto &state_machine_options = options.dialect_options.state_machine_options;
+	if (!state_machine_options.new_line.IsSetByUser() && !state_machine_options.new_line_terminators.IsSetByUser() &&
+	    !options.dialect_options.skip_rows.IsSetByUser()) {
+		FindDialectCandidates(dialect_candidates, true);
+		if (!candidates.empty()) {
+			return;
+		}
+	}
+	error_handler->Error(error, true);
 }
 } // namespace duckdb

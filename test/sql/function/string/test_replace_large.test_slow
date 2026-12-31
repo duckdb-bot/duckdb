@@ -1,0 +1,22 @@
+# name: test/sql/function/string/test_replace_large.test_slow
+# description: Test REPLACE and path_join with a result larger than the maximum string size
+# group: [string]
+
+require ram 32gb
+
+# 255 * 16843009 bytes are exactly what a string can hold, the unmatched last byte is one too many
+statement error
+SELECT length(replace(repeat('x', 255) || 'z', 'x', repeat('y', 16843009)));
+----
+<REGEX>:.*Out of Range Error.*size: '4294967296' in REPLACE, the maximum supported string size.*
+
+# the error names the size of the complete result, also when the limit is passed long before the last match
+statement error
+SELECT length(replace(repeat('x', 100), 'x', repeat('y', 50000000)));
+----
+<REGEX>:.*Out of Range Error.*size: '5000000000' in REPLACE, the maximum supported string size.*
+
+statement error
+SELECT length(path_join(a, a, a, a, a)) FROM (SELECT repeat('a', 900000000) AS a);
+----
+<REGEX>:.*Out of Range Error.*size: '4500000004' in PATH_JOIN, the maximum supported string size.*

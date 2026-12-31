@@ -1,0 +1,59 @@
+# name: test/sql/error/error_location_trigger_body.test
+# description: An error in the body of a trigger does not mark text of the statement that fires it
+# group: [error]
+
+require noforcestorage
+
+statement ok
+CREATE TABLE s(v VARCHAR)
+
+statement ok
+CREATE TABLE r(v VARCHAR)
+
+statement ok
+CREATE TABLE log(v INTEGER)
+
+statement ok
+CREATE TRIGGER after_insert AFTER INSERT ON s REFERENCING NEW TABLE AS n FOR EACH STATEMENT INSERT INTO log SELECT CAST(v AS INTEGER) FROM n
+
+statement error
+INSERT INTO s SELECT 'abc' WHERE 'this text is not in' <> 'the body of the trigger' AND 'this text' <> 'is not either'
+----
+<REGEX>:Conversion Error[^\n]*\n
+
+statement ok
+CREATE TRIGGER before_delete BEFORE DELETE ON s FOR EACH STATEMENT INSERT INTO log SELECT CAST(concat('abc', 'd') AS INTEGER)
+
+statement error
+DELETE FROM s WHERE 'this text is not in' <> 'the body of the trigger' AND 'this text' <> 'is not either'
+----
+<REGEX>:Conversion Error[^\n]*\n
+
+# the old rows of an update hold a generated column, which fails for the old row only
+statement ok
+SET VARIABLE factor = '1'
+
+statement ok
+CREATE TABLE g(a INTEGER, b INTEGER AS (CASE WHEN a = 1 THEN CAST(getvariable('factor') AS INTEGER) ELSE a END))
+
+statement ok
+INSERT INTO g VALUES (1)
+
+statement ok
+CREATE TRIGGER after_update AFTER UPDATE ON g REFERENCING OLD TABLE AS o FOR EACH STATEMENT INSERT INTO log SELECT b FROM o
+
+statement ok
+SET VARIABLE factor = 'abc'
+
+statement error
+UPDATE g SET a = 2 WHERE 'this text is not in' <> 'the generated column' AND 'this text' <> 'is not either'
+----
+<REGEX>:Conversion Error[^\n]*\n
+
+statement ok
+CREATE TRIGGER row_insert AFTER INSERT ON r FOR EACH ROW INSERT INTO log VALUES (CAST(NEW.v AS INTEGER))
+
+statement error
+INSERT INTO r SELECT 'abc' WHERE 'this text is not in' <> 'the body of the trigger' AND 'this text' <> 'is not either'
+----
+<REGEX>:Conversion Error[^\n]*\n

@@ -60,6 +60,7 @@ benchmark/micro/insert/bulk_insert_commit_batch.benchmark
 benchmark/micro/insert/bulk_insert_commit_parallel.benchmark
 benchmark/micro/insert/bulk_insert_commit_in_memory.benchmark
 benchmark/micro/optimizer/right_semi_distinct_filter.benchmark
+benchmark/micro/optimizer/common_subplan_lambda.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_build_side.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_csv_dimension.benchmark
 benchmark/micro/optimizer/one_sided_distinct_count_join_sequence.benchmark

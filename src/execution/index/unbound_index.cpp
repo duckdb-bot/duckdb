@@ -2,6 +2,7 @@
 
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
@@ -39,6 +40,11 @@ UnboundIndex::UnboundIndex(unique_ptr<CreateInfo> create_info, IndexStorageInfo 
 		mapped_column_ids.emplace_back(col);
 	}
 	std::sort(mapped_column_ids.begin(), mapped_column_ids.end());
+
+	// the offsets are those of the statement that created the index
+	for (auto &expr : this->create_info->Cast<CreateIndexInfo>().parsed_expressions) {
+		MacroFunction::SetCallLocation(*expr, QueryLocation());
+	}
 }
 
 UnboundIndex::~UnboundIndex() {

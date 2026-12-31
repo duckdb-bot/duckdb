@@ -274,6 +274,17 @@ unique_ptr<FunctionData> WindowMatchRecognizeExecutor::Deserialize(Deserializer 
 	return std::move(result);
 }
 
+optional_ptr<const MatchRecognizeFunctionData> MatchRecognizeFunctionData::TryGet(const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_WINDOW) {
+		return nullptr;
+	}
+	auto &window = expr.Cast<BoundWindowExpression>();
+	if (!window.WindowFunction() || window.WindowFunction()->GetName() != MatchRecognizeFun::Name) {
+		return nullptr;
+	}
+	return window.BindInfo()->Cast<MatchRecognizeFunctionData>();
+}
+
 //===--------------------------------------------------------------------===//
 // WindowMatchRecognizeExecutor
 //===--------------------------------------------------------------------===//

@@ -3,6 +3,7 @@
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension_helper.hpp"
@@ -339,8 +340,10 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		view_binder->SetCanContainNulls(true);
 
 		// The view may contain CTEs, but maybe only in the cte_map, so we need create CTE nodes for them
-		auto query = view_catalog_entry.GetQuery().Copy();
-		SubqueryRef subquery(unique_ptr_cast<SQLStatement, SelectStatement>(std::move(query)));
+		auto query = unique_ptr_cast<SQLStatement, SelectStatement>(view_catalog_entry.GetQuery().Copy());
+		// an error in the query of the view points at the view
+		MacroFunction::SetCallLocation(*query->node, ref.query_location);
+		SubqueryRef subquery(std::move(query));
 
 		subquery.alias = ref.alias;
 		// construct view names by taking the view aliases

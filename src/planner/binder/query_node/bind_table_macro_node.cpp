@@ -43,6 +43,8 @@ unique_ptr<QueryNode> Binder::BindTableMacro(FunctionExpression &function, Table
 	vector<identifier_set_t> lambda_params;
 
 	auto node = macro_def.Cast<TableMacroFunction>().query_node->Copy();
+	// an error in the body points at the call, the arguments keep their own place
+	MacroFunction::SetCallLocation(*node, function.GetQueryLocation());
 	eb.ReplaceMacroParameters(*node, lambda_params);
 
 	return node;

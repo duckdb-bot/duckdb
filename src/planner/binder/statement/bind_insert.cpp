@@ -19,6 +19,7 @@
 #include "duckdb/planner/operator/logical_insert.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -85,6 +86,8 @@ static void ResolveSQLValueFunctions(Binder &binder, unique_ptr<ParsedExpression
 
 //! Mark a copied DEFAULT value, so that it binds without the macros of WITH clauses
 static void MarkDefaultCatalogOwned(Binder &binder, unique_ptr<ParsedExpression> &expr) {
+	// its offsets are those of the statement that created the column
+	MacroFunction::SetCallLocation(*expr, QueryLocation());
 	// a DEFAULT value cannot reference columns, so its bare names are value functions such as current_schema
 	ResolveSQLValueFunctions(binder, expr);
 	Binder::MarkCatalogOwned(*expr);

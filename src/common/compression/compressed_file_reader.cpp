@@ -129,7 +129,8 @@ CompressedFileReader::BlockKind CompressedFileReader::ClassifyBlock(idx_t block_
 		return block_start < index_decompressed_size.GetIndex() ? BlockKind::INDEPENDENT : BlockKind::PAST_END;
 	}
 	if (in_order_decompressed_start.IsValid()) {
-		if (block_start + block_size <= in_order_decompressed_start.GetIndex()) {
+		// a block that ends where decoding in order starts can be the last one, which decoding it in order finds out
+		if (block_start + block_size < in_order_decompressed_start.GetIndex()) {
 			return BlockKind::INDEPENDENT;
 		}
 		if (in_order_decompressed_size.IsValid() && block_start >= in_order_decompressed_size.GetIndex()) {
@@ -422,7 +423,7 @@ void CompressedFileReader::StartInOrderDecoding(idx_t compressed_start, idx_t de
 	scanner.reset();
 	in_order_compressed_start = compressed_start;
 	in_order_decompressed_start = decompressed_start;
-	in_order_next_block = decompressed_start / block_size;
+	in_order_next_block = decompressed_start == 0 ? 0 : (decompressed_start - 1) / block_size;
 	in_order_compressed_position = compressed_start;
 }
 
@@ -909,6 +910,10 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 				return DecodeStep::RETRY;
 			}
 			in_order_decoder->StartStream();
+		} else {
+			// the block before decoded the first byte of this one
+			buffer[0] = in_order_next_byte;
+			in_order_block.produced = 1;
 		}
 		in_order_block.started = true;
 	}
@@ -920,8 +925,18 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 	bool failed = false;
 	BlockDecodeState state(*in_order_decoder, buffer, in_order_block.skip, block_size);
 	state.produced = in_order_block.produced;
+	// a full block decodes the first byte of the next one as well, to find out whether the stream ends with it
+	bool has_next_byte = false;
+	auto decode_step = [&](const_data_ptr_t &in, const_data_ptr_t in_end, bool is_last) {
+		if (!state.Full()) {
+			return state.Decode(in, in_end, is_last);
+		}
+		const auto previous_in = in;
+		has_next_byte = in_order_decoder->Decode(in, in_end, &in_order_next_byte, 1, is_last) > 0;
+		return !has_next_byte && in != previous_in && !in_order_decoder->Finished();
+	};
 	try {
-		while (!state.Full()) {
+		while (!has_next_byte) {
 			if (in_order_decoder->Finished()) {
 				// the stream ended with the file
 				reached_end = true;
@@ -931,14 +946,13 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 				// the input ran out: drain the decoder, which checks that the stream ended
 				guard.unlock();
 				const_data_ptr_t no_input = nullptr;
-				while (!state.Full() && state.Decode(no_input, no_input, true)) {
+				while (decode_step(no_input, no_input, true)) {
 				}
 				guard.lock();
-				reached_end = in_order_decoder->Finished();
-				if (!state.Full() && !reached_end) {
+				if (!has_next_byte && !in_order_decoder->Finished()) {
 					throw IOException("Failed to decompress \"%s\": the decoder made no progress", GetPath());
 				}
-				break;
+				continue;
 			}
 			if (!ReadUntil(guard, position + 1)) {
 				// the input is being read by another thread: continue once it was read
@@ -954,10 +968,10 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 			const_data_ptr_t in = data + (position - chunk->offset);
 			const_data_ptr_t in_end = data + chunk->size;
 			const bool is_last = chunk->End() >= file_size;
-			while (!state.Full() && state.Decode(in, in_end, is_last)) {
+			while (decode_step(in, in_end, is_last)) {
 			}
 			position = chunk->offset + NumericCast<idx_t>(in - data);
-			if (!state.Full() && !in_order_decoder->Finished() && in != in_end) {
+			if (!has_next_byte && !in_order_decoder->Finished() && in != in_end) {
 				throw IOException("Failed to decompress \"%s\": the decoder made no progress", GetPath());
 			}
 			guard.lock();
@@ -1004,8 +1018,7 @@ void CompressedFileReader::Reset() {
 	progress.store(0, std::memory_order_relaxed);
 	if (in_order_compressed_start.IsValid()) {
 		in_order_decoder.reset();
-		in_order_next_block = in_order_decompressed_start.GetIndex() / block_size;
-		in_order_compressed_position = in_order_compressed_start.GetIndex();
+		StartInOrderDecoding(in_order_compressed_start.GetIndex(), in_order_decompressed_start.GetIndex());
 	}
 }
 

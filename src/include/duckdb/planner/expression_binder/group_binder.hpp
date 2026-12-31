@@ -34,6 +34,8 @@ public:
 	//! Removes the group at the given index and points everything that referred to it at the earlier group
 	static void FoldDuplicateGroup(GroupByNode &groups, SelectBindState &bind_state, ProjectionIndex index,
 	                               ProjectionIndex earlier);
+	//! Sets the index of the group whose expression is bound next
+	void SetBoundGroup(idx_t group_index);
 
 protected:
 	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) override;
@@ -46,9 +48,15 @@ protected:
 	                              BindResult &result) override;
 
 private:
+	//! Whether the name is a SQL value function in a select item that became the group being bound and has this alias
+	bool ReadsValueFunctionOfOwnAlias(const ColumnRefExpression &colref, idx_t alias_index);
+
+private:
 	BoundSelectNode &node;
 	SelectBindState &bind_state;
 	idx_t unnest_level = 0;
+	//! The index of the group whose expression is being bound
+	idx_t bound_group = 0;
 };
 
 } // namespace duckdb

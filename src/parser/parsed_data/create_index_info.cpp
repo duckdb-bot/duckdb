@@ -2,6 +2,8 @@
 
 #include "duckdb/parser/expression/columnref_expression.hpp"
 
+#include <cmath>
+
 namespace duckdb {
 
 CreateIndexInfo::CreateIndexInfo() : CreateInfo(CatalogType::INDEX_ENTRY, Identifier::InvalidSchema()) {
@@ -58,6 +60,14 @@ string CreateIndexInfo::ExpressionsToString() const {
 	return StringUtil::Join(list, ", ");
 }
 
+static bool IsNegativeZero(const Value &value) {
+	if (value.IsNull() || value.type().id() != LogicalTypeId::DOUBLE) {
+		return false;
+	}
+	auto number = DoubleValue::Get(value);
+	return number == 0 && std::signbit(number);
+}
+
 string CreateIndexInfo::ToString() const {
 	string result;
 
@@ -94,6 +104,12 @@ string CreateIndexInfo::ToString() const {
 				result += ", ";
 			}
 			result += SQLIdentifier(opt.first);
+			if (IsNegativeZero(opt.second)) {
+				// an option takes no cast, so this zero is written as the number that keeps its sign
+				result += " = -0e0";
+				i++;
+				continue;
+			}
 			if (!opt.second.IsNull()) {
 				result += " = " + opt.second.ToSQLString();
 			}

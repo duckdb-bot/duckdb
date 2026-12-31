@@ -25,7 +25,8 @@ struct OffsetPruningResult {
 class RowGroupReorderer {
 public:
 	RowGroupReorderer(const RowGroupOrderOptions &options_p, TransactionData transaction_p);
-	optional_ptr<SegmentNode<RowGroup>> GetRootSegment(RowGroupSegmentTree &row_groups);
+	//! Orders the row groups for a scan that ends at max_row
+	optional_ptr<SegmentNode<RowGroup>> GetRootSegment(RowGroupSegmentTree &row_groups, idx_t max_row);
 	optional_ptr<SegmentNode<RowGroup>> GetNextRowGroup(SegmentNode<RowGroup> &row_group);
 	//! The number of rows in the row groups that will be scanned (after pruning)
 	idx_t ScanRowCount() const;

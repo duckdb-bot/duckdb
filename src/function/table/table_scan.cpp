@@ -798,8 +798,9 @@ public:
 	}
 
 	double TableScanProgress(ClientContext &context, const FunctionData *bind_data_p) const override {
+		const auto scan_rows = state.scan_state.total_rows;
 		// The table is empty or smaller than the standard vector size.
-		if (total_rows == 0) {
+		if (scan_rows == 0) {
 			return 100;
 		}
 
@@ -810,7 +811,7 @@ public:
 		}
 		done_rows += state.scan_state.skipped_rows.load();
 		done_rows += state.local_state.skipped_rows.load();
-		auto percentage = 100 * (static_cast<double>(done_rows) / static_cast<double>(total_rows));
+		auto percentage = 100 * (static_cast<double>(done_rows) / static_cast<double>(scan_rows));
 		if (percentage > 100) {
 			// If the last chunk has fewer elements than STANDARD_VECTOR_SIZE, and if our percentage is over 100,
 			// then we finished this table.
@@ -882,7 +883,12 @@ unique_ptr<GlobalTableFunctionState> DuckTableScanInitGlobal(ClientContext &cont
 	}
 	g_state->state.scan_state.claim_mode = claim_mode;
 	g_state->state.local_state.claim_mode = claim_mode;
-	storage.InitializeParallelScan(context, g_state->state, input.column_indexes);
+	if (bind_data.is_create_index && !bind_data.index_template && !bind_data.index_build_info) {
+		// no building entry takes the rows of a commit that is in progress now
+		storage.InitializeIndexBuildScan(context, g_state->state, input.column_indexes);
+	} else {
+		storage.InitializeParallelScan(context, g_state->state, input.column_indexes);
+	}
 	g_state->InitializeScanInfo(input);
 	if (!input.CanRemoveFilterColumns()) {
 		return std::move(g_state);

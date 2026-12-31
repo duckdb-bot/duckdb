@@ -118,6 +118,8 @@ public:
 	void Verify();
 	void Destroy();
 
+	//! The next row id for a scan that starts now, which leaves out the rows of a commit in progress
+	idx_t GetReadableRowEnd() const;
 	void InitializeScan(Context &context, CollectionScanState &state, const vector<StorageIndex> &column_ids,
 	                    optional_ptr<TableFilterSet> table_filters);
 	void InitializeCreateIndexScan(CreateIndexScanState &state);
@@ -152,6 +154,10 @@ public:
 	//! FinalizeAppend flushes an append with a variable number of rows.
 	void FinalizeAppend(TransactionData transaction, TableAppendState &state);
 	void CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count);
+	//! The rows from start_row on belong to a commit in progress, which can still take them back
+	void StartPendingAppend(idx_t start_row);
+	//! The commit of StartPendingAppend has ended, its rows are final or gone
+	void FinishPendingAppend();
 	void RevertAppendInternal(idx_t start_row);
 	//! Reverts an append that failed before it was finalized
 	void RevertFailedAppend(TableAppendState &state);
@@ -264,6 +270,10 @@ public:
 	}
 
 private:
+	//! Initializes a scan whose row groups and max_row are set
+	void InitializeScanUntilMaxRow(Context &context, CollectionScanState &state);
+	//! The rowid offset behind the rows that a fetch by row id may read, or INVALID_INDEX for no bound
+	idx_t GetFetchableRowEnd() const;
 	optional_idx NextParallelScanAtomic(ClientContext &context, ParallelCollectionScanState &state,
 	                                    CollectionScanState &scan_state, bool initialize_columns);
 	optional_idx NextParallelScanLocked(ClientContext &context, ParallelCollectionScanState &state,
@@ -272,7 +282,12 @@ private:
 	optional_ptr<SegmentNode<RowGroup>> NextUpdateRowGroup(RowGroupSegmentTree &row_groups, row_t *ids, idx_t &pos,
 	                                                       idx_t count) const;
 
-	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups);
+	//! Returns the row groups and sets max_row to the end of their rows, as a checkpoint can replace both at any time
+	shared_ptr<RowGroupSegmentTree> GetRowGroups(idx_t &max_row) const;
+	//! The same, and sets row_count to the number of rows of the table that a scan reads
+	shared_ptr<RowGroupSegmentTree> GetRowGroups(idx_t &max_row, idx_t &row_count) const;
+	//! Replaces the row groups and their counters in one step, so that no scan mixes old and new ones
+	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups, idx_t new_total_rows, idx_t new_next_row_id);
 
 private:
 	//! BlockManager
@@ -306,6 +321,12 @@ private:
 	bool can_append_to_checkpointed_row_group = true;
 	//! Whether any column type (including nested types) requires post-scan value verification
 	bool requires_scanned_value_verification = false;
+	//! Held to change pending_append_start, and to read it together with next_row_id
+	mutable mutex pending_append_lock;
+	//! The rowid offset of the first row of a commit in progress, or INVALID_INDEX
+	atomic<idx_t> pending_append_start {DConstants::INVALID_INDEX};
+	//! Whether a commit has appended to the collection, which the local collections of transactions never see
+	atomic<bool> appended_by_commit {false};
 };
 
 class RowGroupIterationHelper {

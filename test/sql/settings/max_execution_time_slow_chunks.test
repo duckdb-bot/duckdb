@@ -1,0 +1,69 @@
+# name: test/sql/settings/max_execution_time_slow_chunks.test
+# description: max_execution_time stops a query whose chunks each take long
+# group: [settings]
+
+# one thread and joins that keep their sides as written, so that the left side is the only probe chunk
+statement ok
+SET threads = 1;
+
+statement ok
+SET disabled_optimizers = 'join_order,build_side_probe_side';
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+SET max_execution_time = 100;
+
+# a hash join whose only probe chunk follows a chain of 50000 rows without a match
+statement error
+SELECT count(*)
+FROM (SELECT 1 AS k, i FROM range(2048) t(i)) a
+JOIN (SELECT 1 AS k, i FROM range(50000) t(i)) b ON a.k = b.k AND a.i + b.i + nextval('seq') < 0;
+----
+Query exceeded maximum execution time
+
+# the join stopped inside the chunk, before it had compared every pair of rows
+query I
+SELECT nextval('seq') <= 2048 * 50000;
+----
+true
+
+# a nested loop join that compares its only chunk with 40000 long strings
+statement error
+SELECT count(*)
+FROM (SELECT repeat('x', 1000) || (i % 2 - i % 2) AS s FROM range(2048) t(i)) a
+JOIN (SELECT repeat('x', 1000) || (i % 2 - i % 2) AS s FROM range(40000) t(i)) b ON a.s <> b.s;
+----
+Query exceeded maximum execution time
+
+# a limit that does not pass leaves the results alone
+statement ok
+SET max_execution_time = 600000;
+
+query I
+SELECT count(*)
+FROM (SELECT i % 3 AS k, i FROM range(3000) t(i)) a
+JOIN (SELECT i % 3 AS k, i FROM range(3000) t(i)) b ON a.k = b.k AND a.i < b.i;
+----
+1498500
+
+query I
+SELECT count(*)
+FROM range(3000) a(i)
+WHERE EXISTS (SELECT 1 FROM range(3000) b(j) WHERE a.i % 3 = b.j % 3 AND a.i < b.j);
+----
+2997
+
+query I
+SELECT sum((SELECT b.j FROM range(3000) b(j) WHERE a.i % 1000 = b.j % 1000 AND b.j >= 2000 + a.i // 3000))
+FROM range(3000) a(i);
+----
+7498500
+
+query I
+SELECT count(*)
+FROM (SELECT repeat('x', 100) || i % 2 AS s FROM range(3000) t(i)) a
+JOIN (SELECT repeat('x', 100) || i % 2 AS s FROM range(3000) t(i)) b ON a.s <> b.s;
+----
+4500000

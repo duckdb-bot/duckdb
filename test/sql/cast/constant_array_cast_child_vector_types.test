@@ -1,0 +1,151 @@
+# name: test/sql/cast/constant_array_cast_child_vector_types.test
+# description: A constant fixed size array can be cast again within the same expression, whatever vector holds its elements
+# group: [cast]
+
+# the elements are a shredded VARIANT vector, from text and on to VARCHAR
+
+query I
+SELECT CAST('[p,q]' AS VARIANT[2])::VARCHAR;
+----
+[p, q]
+
+query I
+SELECT upper(CAST('[p,q]' AS VARIANT[2])::VARCHAR);
+----
+[P, Q]
+
+query I
+SELECT CAST('[p,q]' AS VARIANT[2])::VARCHAR || 'x';
+----
+[p, q]x
+
+query I
+SELECT CAST('[p,NULL]' AS VARIANT[2])::VARCHAR || 'x';
+----
+[p, NULL]x
+
+query I
+SELECT CAST('[[1,2],[3]]' AS VARIANT[2])::VARCHAR || 'x';
+----
+['[1,2]', '[3]']x
+
+# on to an array of another type
+
+query I
+SELECT list_sort([CAST('[1,2]' AS VARIANT[2])::BIGINT[2]::VARCHAR, 'x']);
+----
+['[1, 2]', x]
+
+query I
+SELECT CAST('[2020-01-01,2021-01-01]' AS VARIANT[2])::DATE[2]::VARCHAR || 'x';
+----
+[2020-01-01, 2021-01-01]x
+
+query I
+SELECT CAST('[p,q]' AS VARIANT[2])::VARCHAR[2]::VARCHAR || 'x';
+----
+[p, q]x
+
+# elements that fail the second cast
+
+query I
+SELECT TRY_CAST(CAST('[1,q]' AS VARIANT[2]) AS BIGINT[2])::VARCHAR || 'x';
+----
+[1, NULL]x
+
+statement error
+SELECT CAST(CAST('[1,q]' AS VARIANT[2]) AS BIGINT[2])::VARCHAR || 'x';
+----
+Conversion Error: Can't convert VARIANT(VARCHAR) value 'q' to 'BIGINT'
+
+# the array of VARIANT comes from an array or a list
+
+query I
+SELECT CAST([1,2]::INTEGER[2] AS VARIANT[2])::VARCHAR || 'x';
+----
+[1, 2]x
+
+query I
+SELECT CAST(['p','q'] AS VARIANT[2])::VARCHAR || 'x';
+----
+[p, q]x
+
+query I
+SELECT CAST([{'a': 1}, {'a': 2}]::STRUCT(a INTEGER)[2] AS VARIANT[2])::VARCHAR || 'x';
+----
+[{'a': 1}, {'a': 2}]x
+
+# the array is a field of a struct
+
+query I
+SELECT CAST('{''a'':1,''v'':[p,q]}' AS STRUCT(a BIGINT, v VARIANT[2]))::VARCHAR || 'x';
+----
+{'a': 1, 'v': [p, q]}x
+
+query I
+SELECT {'a': CAST('[p,q]' AS VARIANT[2])}::STRUCT(a VARCHAR[2])::VARCHAR || 'x';
+----
+{'a': [p, q]}x
+
+# the constant array next to a column
+
+query I
+SELECT CAST('[p,q]' AS VARIANT[2])::VARCHAR || i::VARCHAR FROM range(3) t(i) ORDER BY i;
+----
+[p, q]0
+[p, q]1
+[p, q]2
+
+query I
+SELECT (CASE WHEN 1 = 1 THEN CAST('[p,q]' AS VARIANT[2]) END)::VARCHAR || 'x';
+----
+[p, q]x
+
+# the elements are a constant vector
+
+query I
+SELECT CAST([NULL,NULL] AS INTEGER[2])::VARCHAR || 'x';
+----
+[NULL, NULL]x
+
+query I
+SELECT upper(CAST([NULL,NULL] AS VARCHAR[2])::VARCHAR);
+----
+[NULL, NULL]
+
+query I
+SELECT list_sort([CAST([NULL,NULL] AS INTEGER[2])::BIGINT[2]::VARCHAR, 'x']);
+----
+['[NULL, NULL]', x]
+
+query I
+SELECT array_value(NULL, NULL)::INTEGER[2]::VARCHAR || 'x';
+----
+[NULL, NULL]x
+
+query I
+SELECT CAST([NULL,NULL] AS INTEGER[2])::VARIANT[2]::VARCHAR || 'x';
+----
+[NULL, NULL]x
+
+query I
+SELECT TRY_CAST([[1,2],[3,4]]::INTEGER[2][2] AS INTEGER[3][2])::VARCHAR || 'x';
+----
+[NULL, NULL]x
+
+query I
+SELECT CAST([NULL,NULL] AS INTEGER[2])::UNION(a INTEGER, b VARCHAR)[2]::VARCHAR || 'x';
+----
+[NULL, NULL]x
+
+query I
+SELECT CAST({'a': CAST([NULL,NULL] AS INTEGER[2])} AS STRUCT(a BIGINT[2]))::VARCHAR || 'x';
+----
+{'a': [NULL, NULL]}x
+
+query I
+SELECT CAST([NULL,NULL] AS INTEGER[2])::VARCHAR || i::VARCHAR FROM range(3) t(i) ORDER BY i;
+----
+[NULL, NULL]0
+[NULL, NULL]1
+[NULL, NULL]2

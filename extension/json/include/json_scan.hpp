@@ -46,6 +46,8 @@ public:
 	//! JSON reader options
 	JSONReaderOptions options;
 
+	//! Parallel to key_names, the column types with the exact JSON keys as names of the STRUCT fields
+	vector<LogicalType> key_types;
 	//! The set of keys to extract (case sensitive)
 	vector<string> key_names;
 	//! For JSONRecordType::FEATURES: where each column reads its value from, in bind order
@@ -97,6 +99,8 @@ public:
 	vector<string> names;
 	vector<column_t> column_ids;
 	vector<ColumnIndex> column_indices;
+	//! Parallel to names, the types of these columns in JSONScanData::key_types
+	vector<LogicalType> key_types;
 	//! For JSONRecordType::FEATURES: parallel to names, where each of them reads its value from
 	vector<JSONFeatureColumn> feature_columns;
 
@@ -176,6 +180,8 @@ public:
 	//! JSON may contain columns such as "id" and "Id", which are duplicates for us due to case-insensitivity -
 	//! rename them so we can parse the file anyway
 	static void DeduplicateColumnNames(vector<Identifier> &names);
+	//! Rename the fields of every STRUCT in the types in the same way
+	static void DeduplicateFieldNames(vector<LogicalType> &types);
 
 	static void AutoDetect(ClientContext &context, JSONScanData &json_data, const vector<OpenFileInfo> &files,
 	                       vector<shared_ptr<JSONReader>> &sampled_readers, vector<LogicalType> &return_types,

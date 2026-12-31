@@ -410,6 +410,10 @@ void JSONScan::BindSchema(ClientContext &context, JSONScanData &json_data, Multi
 		D_ASSERT(return_types.size() == names.size());
 	}
 	json_data.key_names = IdentifiersToStrings(names);
+	json_data.key_types = return_types;
+	if (options.auto_detect) {
+		DeduplicateFieldNames(return_types);
+	}
 }
 
 void JSONScan::FinalizeBind(JSONScanData &json_data, vector<Identifier> &names) {
@@ -430,6 +434,35 @@ void JSONScan::FinalizeBind(JSONScanData &json_data, vector<Identifier> &names) 
 	}
 	// Note that we can't change json_data.key_names, because the JSON reader gets columns by exact name, not position
 	DeduplicateColumnNames(names);
+}
+
+static LogicalType DeduplicateNestedFieldNames(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::STRUCT: {
+		vector<Identifier> names;
+		for (auto &child_type : StructType::GetChildTypes(type)) {
+			names.push_back(child_type.first);
+		}
+		JSONScan::DeduplicateColumnNames(names);
+		child_list_t<LogicalType> child_types;
+		for (idx_t i = 0; i < names.size(); i++) {
+			child_types.emplace_back(names[i], DeduplicateNestedFieldNames(StructType::GetChildType(type, i)));
+		}
+		return LogicalType::STRUCT(std::move(child_types));
+	}
+	case LogicalTypeId::MAP:
+		return LogicalType::MAP(MapType::KeyType(type), DeduplicateNestedFieldNames(MapType::ValueType(type)));
+	case LogicalTypeId::LIST:
+		return LogicalType::LIST(DeduplicateNestedFieldNames(ListType::GetChildType(type)));
+	default:
+		return type;
+	}
+}
+
+void JSONScan::DeduplicateFieldNames(vector<LogicalType> &types) {
+	for (auto &type : types) {
+		type = DeduplicateNestedFieldNames(type);
+	}
 }
 
 void JSONScan::DeduplicateColumnNames(vector<Identifier> &names) {
@@ -454,6 +487,7 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 	// Group the columns by where they read from, using the JSON key rather than the (deduplicated) column name.
 	// A Feature member and a property of the same name are separate columns, so this cannot be done by name.
 	vector<string> feature_names, property_names;
+	vector<LogicalType> feature_types, property_types;
 	vector<Vector *> feature_vectors, property_vectors;
 	vector<ColumnIndex> feature_indices, property_indices;
 	for (idx_t i = 0; i < gstate.feature_columns.size(); i++) {
@@ -461,6 +495,7 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 		const auto from_properties = feature_column.from_properties;
 		(from_properties ? property_names : feature_names).push_back(feature_column.key);
 		(from_properties ? property_vectors : feature_vectors).push_back(result_vectors[i]);
+		(from_properties ? property_types : feature_types).push_back(gstate.key_types[i]);
 		if (!gstate.column_indices.empty()) {
 			(from_properties ? property_indices : feature_indices).push_back(gstate.column_indices[i]);
 		}
@@ -469,8 +504,8 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 	// "type", "properties" and "bbox" are consumed by the unnesting, so unknown keys are expected in both groups
 	bool success = true;
 	if (!feature_names.empty()) {
-		success = JSONTransform::TransformObject(values, alc, count, feature_names, feature_vectors, transform_options,
-		                                         feature_indices, false);
+		success = JSONTransform::TransformObject(values, alc, count, feature_names, feature_types, feature_vectors,
+		                                         transform_options, feature_indices, false);
 	}
 	if (success && !property_names.empty()) {
 		vector<yyjson_val *> property_values(count);
@@ -478,8 +513,8 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 			auto &val = values[i];
 			property_values[i] = val && unsafe_yyjson_is_obj(val) ? yyjson_obj_get(val, "properties") : nullptr;
 		}
-		success = JSONTransform::TransformObject(property_values.data(), alc, count, property_names, property_vectors,
-		                                         transform_options, property_indices, false);
+		success = JSONTransform::TransformObject(property_values.data(), alc, count, property_names, property_types,
+		                                         property_vectors, transform_options, property_indices, false);
 	}
 	return success;
 }
@@ -503,15 +538,15 @@ void ReadJSONFunction(ClientContext &context, JSONReader &json_reader, JSONScanG
 		bool success;
 		if (gstate.json_data.options.record_type == JSONRecordType::RECORDS) {
 			success = JSONTransform::TransformObject(values, scan_state.allocator.GetYYAlc(), count, gstate.names,
-			                                         result_vectors, lstate.transform_options, gstate.column_indices,
-			                                         lstate.transform_options.error_unknown_key);
+			                                         gstate.key_types, result_vectors, lstate.transform_options,
+			                                         gstate.column_indices, lstate.transform_options.error_unknown_key);
 		} else if (gstate.json_data.options.record_type == JSONRecordType::FEATURES) {
 			success = TransformGeoJSONFeatures(values, scan_state.allocator.GetYYAlc(), count, gstate, result_vectors,
 			                                   lstate.transform_options);
 		} else {
 			D_ASSERT(gstate.json_data.options.record_type == JSONRecordType::VALUES);
 			success = JSONTransform::Transform(values, scan_state.allocator.GetYYAlc(), *result_vectors[0], count,
-			                                   lstate.transform_options, gstate.column_indices[0]);
+			                                   lstate.transform_options, gstate.column_indices[0], gstate.key_types[0]);
 		}
 
 		if (!success) {

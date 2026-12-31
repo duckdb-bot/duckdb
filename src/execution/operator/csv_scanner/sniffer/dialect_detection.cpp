@@ -254,6 +254,16 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	if (use_most_frequent_columns) {
 		num_cols = sniffed_column_counts.GetMostFrequentColumnCount();
 	}
+	if (sniffed_column_counts.result_position == 0 && !scanner->SkipFailed()) {
+		// A file without rows has the columns that are given
+		const bool allow_more_names = options.multi_file_reader && !set_columns.IsSet();
+		if (!allow_more_names) {
+			num_cols = MaxValue<idx_t>(num_cols, options.name_list.size());
+		}
+		if (options.sql_types_per_column.empty()) {
+			num_cols = MaxValue<idx_t>(num_cols, options.sql_type_list.size());
+		}
+	}
 	idx_t padding_count = 0;
 	idx_t comment_rows = 0;
 	idx_t ignored_rows = 0;

@@ -2,7 +2,7 @@
 # description: fuzzer generated csv files shouldn't crash
 # group: [afl]
 
-statement error
+# all lines are skipped
+query I
 FROM read_csv('{DATA_DIR}/csv/afl/4329/case_1.csv', escape='\', buffer_size=42, skip=42, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value');
 ----
-Maximum line size of 42 bytes exceeded

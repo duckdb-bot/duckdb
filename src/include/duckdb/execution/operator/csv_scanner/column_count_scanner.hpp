@@ -87,6 +87,9 @@ public:
 
 	unique_ptr<StringValueScanner> UpgradeToStringValueScanner();
 
+	//! Whether the file ends inside a row to skip, the rows behind it are not known then
+	bool SkipFailed() const;
+
 private:
 	void Initialize() override;
 

@@ -1,0 +1,173 @@
+# name: test/sql/prepared/prepared_setting_changes_time_zone.test
+# description: A prepared statement that reads no table follows a TimeZone that changes after PREPARE
+# group: [prepared]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+# above the threshold a PIVOT compares its values as text in UTC
+statement ok
+SET pivot_filter_threshold = 100;
+
+statement ok
+CREATE TABLE instants (ts TIMESTAMPTZ);
+
+statement ok
+COPY (SELECT 1) TO '{TEST_DIR}/one_value.csv' (HEADER false);
+
+statement ok
+PREPARE plain_cast AS SELECT to_timestamp(1767225600)::VARCHAR;
+
+statement ok
+PREPARE subquery_cast AS SELECT (SELECT to_timestamp(1767225600)::VARCHAR);
+
+statement ok
+PREPARE typed_insert AS INSERT INTO instants VALUES ('2026-01-01 00:00:00') RETURNING epoch_us(ts);
+
+statement ok
+PREPARE function_argument AS SELECT epoch_us(x) FROM repeat(TIMESTAMPTZ '2026-01-01 00:00:00', 1) t(x);
+
+# range counts in days of the time zone, and one of them is an hour shorter in Amsterdam
+statement ok
+PREPARE calendar_days AS SELECT epoch_us(max(range)) FROM range(to_timestamp(1774738800), to_timestamp(1774915200), INTERVAL 1 DAY);
+
+statement ok
+PREPARE typed_option AS SELECT Columns[1].name FROM sniff_csv('{TEST_DIR}/one_value.csv', names = [to_timestamp(1767225600)]);
+
+statement ok
+PREPARE pivot_value AS SELECT hit FROM (SELECT '2026-01-01 00:00:00+00' AS s, 1 AS x) PIVOT (sum(x) FOR s IN (to_timestamp(1767225600) AS hit));
+
+statement ok
+PREPARE percentile_fraction AS SELECT percentile_cont((to_timestamp(1767225600)::TIMESTAMP <> TIMESTAMP '2026-01-01 00:00:00')::INTEGER) WITHIN GROUP (ORDER BY x) FROM (VALUES (0), (10)) t(x);
+
+statement ok
+PREPARE unnest_option AS SELECT count(*) FROM (SELECT unnest([[1, 2], [3]], recursive := (to_timestamp(1767225600)::TIMESTAMP = TIMESTAMP '2026-01-01 00:00:00'))) t;
+
+statement ok
+PREPARE range_offset AS SELECT max(c) FROM (SELECT count(*) OVER (ORDER BY x RANGE BETWEEN (to_timestamp(1767225600)::VARCHAR = '2026-01-01 00:00:00+00')::INTEGER PRECEDING AND CURRENT ROW) AS c FROM (VALUES (1), (2)) t(x)) q;
+
+statement ok
+PREPARE collated_operand AS SELECT (to_timestamp(1767225600)::VARCHAR COLLATE nocase) = '2026-01-01 00:00:00+00';
+
+# every change counts, also the one back to an earlier value
+loop i 0 2
+
+statement ok
+SET TimeZone = 'Europe/Amsterdam';
+
+query I
+EXECUTE plain_cast;
+----
+2026-01-01 01:00:00+01
+
+query I
+EXECUTE subquery_cast;
+----
+2026-01-01 01:00:00+01
+
+query I
+EXECUTE typed_insert;
+----
+1767222000000000
+
+query I
+EXECUTE function_argument;
+----
+1767222000000000
+
+query I
+EXECUTE calendar_days;
+----
+1774908000000000
+
+query I
+EXECUTE typed_option;
+----
+2026-01-01 01:00:00+01
+
+query I
+EXECUTE pivot_value;
+----
+NULL
+
+query I
+EXECUTE percentile_fraction;
+----
+10.0
+
+query I
+EXECUTE unnest_option;
+----
+2
+
+query I
+EXECUTE range_offset;
+----
+1
+
+query I
+EXECUTE collated_operand;
+----
+false
+
+statement ok
+SET TimeZone = 'UTC';
+
+query I
+EXECUTE plain_cast;
+----
+2026-01-01 00:00:00+00
+
+query I
+EXECUTE subquery_cast;
+----
+2026-01-01 00:00:00+00
+
+query I
+EXECUTE typed_insert;
+----
+1767225600000000
+
+query I
+EXECUTE function_argument;
+----
+1767225600000000
+
+query I
+EXECUTE calendar_days;
+----
+1774911600000000
+
+query I
+EXECUTE typed_option;
+----
+2026-01-01 00:00:00+00
+
+query I
+EXECUTE pivot_value;
+----
+1
+
+query I
+EXECUTE percentile_fraction;
+----
+0.0
+
+query I
+EXECUTE unnest_option;
+----
+3
+
+query I
+EXECUTE range_offset;
+----
+2
+
+query I
+EXECUTE collated_operand;
+----
+true
+
+endloop

@@ -20,6 +20,7 @@
 namespace duckdb {
 class CatalogEntry;
 class ClientContext;
+struct SettingsSnapshot;
 class PhysicalPlan;
 class SQLStatement;
 
@@ -50,6 +51,11 @@ public:
 
 	//! The statement properties
 	StatementProperties properties;
+	//! The values of the settings that the statement was bound under
+	shared_ptr<const SettingsSnapshot> settings_snapshot;
+	//! The change counts of the settings with their own setter that the statement was bound under
+	idx_t client_setting_changes = 0;
+	idx_t database_setting_changes = 0;
 
 	//! The map of parameter index to the actual value entry
 	bound_parameter_map_t value_map;
@@ -60,6 +66,8 @@ public:
 
 public:
 	void CheckParameterCount(idx_t parameter_count);
+	//! Whether a setting differs from the one that the statement was bound under
+	bool SettingsChanged(ClientContext &context) const;
 	//! Whether or not the prepared statement data requires the query to rebound for the given parameters
 	bool RequireRebind(ClientContext &context, optional_ptr<identifier_map_t<BoundParameterData>> values);
 	//! Whether the search path changed since the statement was prepared

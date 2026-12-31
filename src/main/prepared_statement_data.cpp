@@ -5,6 +5,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/prepared_statement.hpp"
 #include "duckdb/transaction/transaction.hpp"
@@ -129,6 +130,20 @@ void PreparedStatementData::PopulateMissingParameterValues(ClientContext &contex
 	}
 }
 
+bool PreparedStatementData::SettingsChanged(ClientContext &context) const {
+	auto &client_settings = ClientConfig::GetConfig(context).user_settings;
+	auto &config = DBConfig::GetConfig(context);
+	if (client_setting_changes != client_settings.GetChangeCount() ||
+	    database_setting_changes != config.user_settings.GetChangeCount()) {
+		// a setting with its own setter changed, binding and planning can read any of them
+		return true;
+	}
+	// the value of a setting differs from the one the statement was bound under
+	auto &current_settings = client_settings.GetSnapshot(config);
+	return settings_snapshot != current_settings &&
+	       (!settings_snapshot || !settings_snapshot->Equals(*current_settings));
+}
+
 bool PreparedStatementData::SearchPathChanged(ClientContext &context) const {
 	return search_path != ClientData::Get(context).catalog_search_path->GetPaths();
 }
@@ -230,6 +245,9 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 		return true;
 	}
 	if (!ParametersFit(context, parameter_values)) {
+		return true;
+	}
+	if (SettingsChanged(context)) {
 		return true;
 	}
 	if (SearchPathChanged(context)) {

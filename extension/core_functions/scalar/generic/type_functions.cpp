@@ -88,6 +88,9 @@ static unique_ptr<Expression> BindMakeTypeFunctionExpression(FunctionBindExpress
 	// Evaluate all arguments to constant values
 	for (auto &child : input.children) {
 		auto name = child->GetAlias();
+		if (BindFunctionInput::IsUnresolvedArgument(*child)) {
+			throw ParameterNotResolvedException();
+		}
 		if (!child->IsFoldable()) {
 			throw BinderException("make_type function arguments must be constant expressions");
 		}

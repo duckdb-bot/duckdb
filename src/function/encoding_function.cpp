@@ -160,6 +160,9 @@ unique_ptr<Expression> EncodingFunction::BindCall(ClientContext &context, vector
 	}
 	if (!children[1]->IsFoldable()) {
 		if (is_encode) {
+			if (BindFunctionInput::IsUnresolvedArgument(*children[1])) {
+				throw ParameterNotResolvedException();
+			}
 			throw BinderException("encode: the encoding must be a constant");
 		}
 		return nullptr;

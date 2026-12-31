@@ -420,6 +420,9 @@ static unique_ptr<FunctionData> RegexExtractBind(BindScalarFunctionInput &input)
 	auto pattern = data->CompileConstantPattern();
 	if (arguments.size() >= 3) {
 		if (group_or_options.type().id() == LogicalTypeId::LIST) {
+			if (BindFunctionInput::IsUnresolvedArgument(*arguments[1])) {
+				throw ParameterNotResolvedException();
+			}
 			if (!constant_pattern) {
 				throw BinderException("%s with LIST of group names requires a constant pattern",
 				                      bound_function.GetName());

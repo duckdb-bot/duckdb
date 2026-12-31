@@ -299,6 +299,9 @@ unique_ptr<FunctionData> RegexpExtractAllStruct::Bind(BindScalarFunctionInput &i
 	duckdb_re2::RE2::Options options;
 	string constant_string;
 	bool constant_pattern = TryParseConstantPattern(input.TryGetConstant(1), constant_string);
+	if (BindFunctionInput::IsUnresolvedArgument(*arguments[1])) {
+		throw ParameterNotResolvedException();
+	}
 	if (!constant_pattern) {
 		throw BinderException("%s with LIST requires a constant pattern", function.GetName());
 	}

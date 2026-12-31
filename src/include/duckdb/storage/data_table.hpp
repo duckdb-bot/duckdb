@@ -172,8 +172,10 @@ public:
 	idx_t Delete(TableDeleteState &state, ClientContext &context, DuckTableEntry &table_entry, Vector &row_ids,
 	             idx_t count, optional_ptr<DataChunk> delete_chunk = nullptr);
 
-	unique_ptr<TableUpdateState> InitializeUpdate(TableCatalogEntry &table, ClientContext &context,
-	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints);
+	//! Initialize an update of the specified column_ids
+	unique_ptr<TableUpdateState> InitializeUpdate(DuckTableEntry &table, ClientContext &context,
+	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints,
+	                                              const vector<PhysicalIndex> &column_ids);
 	//! Update the entries with the specified row identifier from the table
 	void Update(TableUpdateState &state, ClientContext &context, DuckTableEntry &table_entry, Vector &row_ids,
 	            const vector<PhysicalIndex> &column_ids, DataChunk &data);
@@ -283,8 +285,9 @@ public:
 	//! against the transaction-local delete indexes
 	void VerifyAppendConstraints(ConstraintState &constraint_state, ClientContext &context, DataChunk &chunk,
 	                             optional_ptr<ConflictManager> manager);
-	//! Verify the NOT NULL and CHECK constraints of a chunk from the Update containing only the specified column_ids
-	void VerifyUpdateConstraints(ConstraintState &state, ClientContext &context, DataChunk &chunk,
+	//! Verify the generated columns and the NOT NULL and CHECK constraints with a chunk from the Update containing only
+	//! the specified column_ids
+	void VerifyUpdateConstraints(TableUpdateState &state, ClientContext &context, Vector &row_ids, DataChunk &chunk,
 	                             const vector<PhysicalIndex> &column_ids);
 
 	shared_ptr<DataTableInfo> &GetDataTableInfo();
@@ -347,6 +350,9 @@ private:
 	//! Appends the keys of committed rows a statement deletes to the transaction-local delete indexes
 	void AppendToDeleteIndexes(TableDeleteState &state, ClientContext &context, LocalStorage &local_storage,
 	                           Vector &row_ids, idx_t offset, idx_t count, optional_ptr<DataChunk> delete_chunk);
+	//! Verify the generated columns that are computed from an updated column
+	void VerifyUpdatedGeneratedColumns(TableUpdateState &state, ClientContext &context, Vector &row_ids,
+	                                   DataChunk &chunk, const vector<PhysicalIndex> &column_ids);
 	//! Verify constraints with a chunk from the Delete containing all columns of the table
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
 	                             ClientContext &context, DataChunk &chunk);

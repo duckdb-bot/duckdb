@@ -322,7 +322,6 @@ void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, L
 	// if we are only updating one of the two columns we add the other one to the UPDATE set
 	// with a "useless" update (i.e. i=i) so we can verify that the CHECK constraint is not violated
 	D_ASSERT(update.bound_constraints.size() == GetConstraints().size());
-	const bool has_generated_columns = HasGeneratedColumns();
 	// a CHECK needs none or all of its columns updated; adding the columns of one can pull in another one
 	idx_t column_count = 0;
 	do {
@@ -332,10 +331,10 @@ void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, L
 				continue;
 			}
 			auto &check = constraint->Cast<BoundCheckConstraint>();
-			if (!has_generated_columns && check.bound_columns.size() <= 1) {
+			if (check.bound_columns.size() <= 1) {
 				continue;
 			}
-			if (has_generated_columns || UpdatesAnyColumn(update, check.bound_columns)) {
+			if (UpdatesAnyColumn(update, check.bound_columns)) {
 				LogicalUpdate::BindExtraColumns(*this, get, proj, update, check.bound_columns);
 			}
 		}

@@ -1224,7 +1224,8 @@ unique_ptr<Expression> FunctionBinder::BindScalarFunction(const ScalarFunctionCa
 				return make_uniq<BoundConstantExpression>(Value(null_function.GetReturnType()), std::move(alias),
 				                                          query_location);
 			}
-			auto resolved = ResolveScalarFunctionTypes(binding, regular_args, keyword_args);
+			// the casts of the arguments are dropped, so they cannot round a value
+			auto resolved = ResolveScalarFunctionTypes(binding, regular_args, keyword_args, false);
 			PropagateReturnCollation(resolved.bound_function, resolved.bound_function.GetProperties(), regular_args,
 			                         resolved.pushed_collation);
 			return make_uniq<BoundConstantExpression>(Value(NullReturnType(resolved.bound_function.GetReturnType())),
@@ -1447,6 +1448,20 @@ static void VerifyArgumentCount(const BoundSimpleFunction &bound_function, idx_t
 	}
 }
 
+//! Logs one warning if the cast of an argument reduces the scale of a DECIMAL
+static void WarnIfArgumentScaleIsReduced(ClientContext &context, BoundSimpleFunction &bound_function,
+                                         const vector<unique_ptr<Expression>> &arguments) {
+	auto &argument_types = bound_function.GetArguments();
+	for (idx_t i = 0; i < arguments.size(); i++) {
+		auto &source_type = arguments[i]->GetReturnType();
+		if (source_type != argument_types[i] &&
+		    ExpressionBinder::WarnIfDecimalScaleIsReduced(context, source_type, argument_types[i],
+		                                                  "the arguments of " + bound_function.GetName())) {
+			return;
+		}
+	}
+}
+
 //! The arguments are cast before the bind callback - verify that it did not change the argument types
 static void VerifyBindArgumentTypes(const BoundScalarFunction &bound_function,
                                     const vector<unique_ptr<Expression>> &arguments) {
@@ -1504,7 +1519,8 @@ static vector<LogicalType> CaptureLogicalArguments(const BoundSimpleFunction &fu
 
 ResolvedScalarFunctionTypes
 FunctionBinder::ResolveScalarFunctionTypes(const FunctionBinding &binding, vector<unique_ptr<Expression>> &arguments,
-                                           vector<pair<Identifier, unique_ptr<Expression>>> &named_arguments) {
+                                           vector<pair<Identifier, unique_ptr<Expression>>> &named_arguments,
+                                           bool warn_about_casts) {
 	auto &function = binding.GetFunction();
 	// Make a BoundScalarFunction out of the ScalarFunction, so we can store bind info and other properties in it.
 	ResolvedScalarFunctionTypes result {BoundScalarFunction(binding.GetFunction<ScalarFunction>()), {}};
@@ -1525,6 +1541,9 @@ FunctionBinder::ResolveScalarFunctionTypes(const FunctionBinding &binding, vecto
 		bound_function.GetResolveTypesCallback()(input);
 		VerifyArgumentCount(bound_function, arguments.size());
 	}
+	if (warn_about_casts) {
+		WarnIfArgumentScaleIsReduced(context, bound_function, arguments);
+	}
 	if (!arguments_collated) {
 		const bool is_index_key = binder && binder->IsBindingIndexKey();
 		result.pushed_collation =
@@ -1537,7 +1556,7 @@ FunctionBinder::ResolveScalarFunctionTypes(const FunctionBinding &binding, vecto
 pair<BoundScalarFunction, unique_ptr<FunctionData>>
 FunctionBinder::ResolveScalarFunction(const FunctionBinding &binding, vector<unique_ptr<Expression>> &arguments,
                                       vector<pair<Identifier, unique_ptr<Expression>>> &named_arguments) {
-	auto resolved = ResolveScalarFunctionTypes(binding, arguments, named_arguments);
+	auto resolved = ResolveScalarFunctionTypes(binding, arguments, named_arguments, true);
 	auto &bound_function = resolved.bound_function;
 
 	// The bind callback is called with arguments that are cast to the argument types of the bound function
@@ -1797,6 +1816,7 @@ FunctionBinder::ResolveWindowFunction(const FunctionBinding &binding, vector<uni
 	bound_function.SetLogicalReturnType(bound_function.GetReturnType());
 
 	// check if we need to add casts to the children
+	WarnIfArgumentScaleIsReduced(context, bound_function, children);
 	CastToFunctionArguments(bound_function.GetName(), bound_function.GetArguments(), children);
 
 	return {std::move(bound_function), std::move(bind_info)};

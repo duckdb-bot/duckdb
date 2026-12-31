@@ -445,6 +445,14 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 			result.types.push_back(std::move(result_type));
 		}
 	}
+	for (idx_t i = 0; i < result.types.size(); i++) {
+		for (auto &child : result.bound_children) {
+			if (ExpressionBinder::WarnIfDecimalScaleIsReduced(context, child.types[i], result.types[i],
+			                                                  "a set operation")) {
+				break;
+			}
+		}
+	}
 
 	if (!statement.setop_all) {
 		statement.modifiers.insert(statement.modifiers.begin(), make_uniq<DistinctModifier>());

@@ -573,9 +573,10 @@ public:
 private:
 	//! Resolves the argument / return types of the function and casts the children to them - everything that happens
 	//! before the bind callback is invoked
+	//! With warn_about_casts, a cast that reduces the scale of a DECIMAL logs a warning
 	ResolvedScalarFunctionTypes
 	ResolveScalarFunctionTypes(const FunctionBinding &binding, vector<unique_ptr<Expression>> &children,
-	                           vector<pair<Identifier, unique_ptr<Expression>>> &keyword_args);
+	                           vector<pair<Identifier, unique_ptr<Expression>>> &keyword_args, bool warn_about_casts);
 
 	unique_ptr<Expression> BindScalarFunction(const FunctionBinding &binding, vector<unique_ptr<Expression>> children,
 	                                          vector<pair<Identifier, unique_ptr<Expression>>> keyword_args,

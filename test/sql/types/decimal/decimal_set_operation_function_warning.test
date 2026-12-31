@@ -1,0 +1,174 @@
+# name: test/sql/types/decimal/decimal_set_operation_function_warning.test
+# description: Warn when a set operation or the arguments of a function reduce a decimal scale
+# group: [decimal]
+
+statement ok
+SET enable_logging = true;
+
+statement ok
+SET warnings_as_errors = true;
+
+# the common type is wide enough for both scales
+query II
+SELECT v, typeof(v) FROM (SELECT 1.5::DECIMAL(38,20) AS v UNION ALL SELECT NULL::DECIMAL(38,0)) ORDER BY v
+----
+1.50000000000000000000	DECIMAL(58,20)
+NULL	DECIMAL(58,20)
+
+query II
+SELECT [1.5::DECIMAL(38,20), NULL::DECIMAL(38,0)], greatest(1.5::DECIMAL(38,20), 1::DECIMAL(38,0))
+----
+[1.50000000000000000000, NULL]	1.50000000000000000000
+
+# the default value of a window function gets the type of the column
+statement error
+SELECT lag(n, 1, 1.4) OVER () FROM (SELECT 1::DECIMAL(5,0) AS n)
+----
+<REGEX>:Invalid Input Error: Potential loss of decimal precision while resolving the arguments of lag: type DECIMAL\(2,1\) is being cast to DECIMAL\(5,0\), reducing the scale from 1 to 0\..*
+
+statement ok
+SET max_decimal_width = 38;
+
+statement ok
+CREATE TABLE decimals AS SELECT 1.5::DECIMAL(38,20) AS d, 1::DECIMAL(38,0) AS n;
+
+statement error
+SELECT d FROM decimals UNION ALL SELECT n FROM decimals
+----
+<REGEX>:Invalid Input Error: Potential loss of decimal precision while resolving a set operation: type DECIMAL\(38,20\) is being cast to DECIMAL\(38,0\), reducing the scale from 20 to 0\..*
+
+statement error
+SELECT n FROM decimals UNION SELECT d FROM decimals
+----
+type DECIMAL(38,20) is being cast to DECIMAL(38,0), reducing the scale from 20 to 0
+
+statement error
+SELECT n FROM decimals EXCEPT SELECT d FROM decimals
+----
+type DECIMAL(38,20) is being cast to DECIMAL(38,0), reducing the scale from 20 to 0
+
+statement error
+SELECT d FROM decimals INTERSECT ALL SELECT n FROM decimals
+----
+type DECIMAL(38,20) is being cast to DECIMAL(38,0), reducing the scale from 20 to 0
+
+# the third column of three queries
+statement error
+SELECT 1, 2, n FROM decimals UNION ALL SELECT 1, 2, 3 UNION ALL SELECT 1, 2, d FROM decimals
+----
+type DECIMAL(38,20) is being cast to DECIMAL(38,0), reducing the scale from 20 to 0
+
+# columns by name, in the same order, in another order and with a missing column
+statement error
+SELECT 1 AS i, d FROM decimals UNION ALL BY NAME SELECT 2 AS i, n AS d FROM decimals
+----
+type DECIMAL(38,20) is being cast to DECIMAL(38,0), reducing the scale from 20 to 0
+
+statement error
+SELECT 1 AS i, d FROM decimals UNION ALL BY NAME SELECT n AS d, 2 AS i FROM decimals
+----
+type DECIMAL(38,20) is being cast to DECIMAL(38,0), reducing the scale from 20 to 0
+
+statement error
+SELECT 1 AS i, n FROM decimals UNION BY NAME SELECT d AS n FROM decimals
+----
+type DECIMAL(38,20) is being cast to DECIMAL(38,0), reducing the scale from 20 to 0
+
+# nested values
+statement error
+SELECT [d] FROM decimals UNION ALL SELECT [n] FROM decimals
+----
+type DECIMAL(38,20)[] is being cast to DECIMAL(38,0)[], reducing the scale from 20 to 0
+
+# arguments of functions
+statement error
+SELECT [d, n] FROM decimals
+----
+<REGEX>:Invalid Input Error: Potential loss of decimal precision while resolving the arguments of list_value: type DECIMAL\(38,20\) is being cast to DECIMAL\(38,0\), reducing the scale from 20 to 0\..*
+
+statement error
+SELECT greatest(n, 7, d) FROM decimals
+----
+Potential loss of decimal precision while resolving the arguments of greatest: type DECIMAL(38,20) is being cast to DECIMAL(38,0)
+
+statement error
+SELECT least(d, n) FROM decimals
+----
+Potential loss of decimal precision while resolving the arguments of least: type DECIMAL(38,20) is being cast to DECIMAL(38,0)
+
+statement error
+SELECT array_value(n, d) FROM decimals
+----
+Potential loss of decimal precision while resolving the arguments of array_value: type DECIMAL(38,20) is being cast to DECIMAL(38,0)
+
+statement error
+SELECT MAP {'a': n, 'b': d} FROM decimals
+----
+Potential loss of decimal precision while resolving the arguments of list_value: type DECIMAL(38,20) is being cast to DECIMAL(38,0)
+
+statement error
+SELECT list_contains([n], d) FROM decimals
+----
+Potential loss of decimal precision while resolving the arguments of list_contains: type DECIMAL(38,20) is being cast to DECIMAL(38,0)
+
+statement error
+SELECT list_concat([n], [d]) FROM decimals
+----
+Potential loss of decimal precision while resolving the arguments of list_concat: type DECIMAL(38,20)[] is being cast to DECIMAL(38,0)[]
+
+statement error
+UNPIVOT decimals ON d, n
+----
+type DECIMAL(38,20) is being cast to DECIMAL(38,0), reducing the scale from 20 to 0
+
+# the scale stays or grows
+statement ok
+SELECT d FROM decimals UNION ALL SELECT 1::DECIMAL(18,2) UNION ALL SELECT 7
+
+statement ok
+SELECT [d, NULL, 7, 1::DECIMAL(18,2)], greatest(d, 1), least(d, NULL), d + n, d * 2, round(d, 2), [d] || [d] FROM decimals
+
+statement ok
+SELECT d AS a FROM decimals UNION ALL BY NAME SELECT n AS b FROM decimals
+
+# the call is NULL without a cast of the other argument
+query I
+SELECT NULL::DECIMAL(38,0)[] || [1.5::DECIMAL(38,20)]
+----
+NULL
+
+# the results are the same, and there is one warning per column and per call
+statement ok
+SET warnings_as_errors = false;
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II rowsort
+SELECT d, n FROM decimals UNION ALL SELECT n, d FROM decimals UNION ALL SELECT d, d FROM decimals
+----
+1	2
+2	1
+2	2
+
+query I
+SELECT count(*) > 0 AND count(*) = 2 * count(DISTINCT query_id)
+FROM duckdb_logs
+WHERE log_level = 'WARNING' AND message LIKE '%while resolving a set operation%'
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT [n, d, d], greatest(d, n, d) FROM decimals
+----
+[1, 2, 2]	2
+
+query I
+SELECT count(*) > 0 AND count(*) = 2 * count(DISTINCT query_id)
+FROM duckdb_logs
+WHERE log_level = 'WARNING' AND message LIKE '%while resolving the arguments of %'
+----
+true

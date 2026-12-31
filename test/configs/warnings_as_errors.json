@@ -23,6 +23,13 @@
       ]
     },
     {
+      "reason": "Combines DECIMAL types within 38 digits, which warns about the smaller scale",
+      "paths": [
+        "test/sql/index/art/storage/test_art_decimal_key_width.test",
+        "test/sql/storage/bc/test_decimal_expression_index_v2_0.test"
+      ]
+    },
+    {
       "reason": "Relies on the default logging configuration, which this config changes (logging enabled at WARNING level)",
       "paths": [
         "test/sql/logging/logging.test",

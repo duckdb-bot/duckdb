@@ -1,0 +1,96 @@
+# name: test/sql/copy/csv/auto/test_sniffer_json_candidate_delimiter.test
+# description: The sniffer compares delimiters by their string columns when JSON is the string candidate
+# group: [auto]
+
+require json
+
+# a comma and a semicolon both give two columns
+statement ok
+COPY (SELECT * FROM (VALUES ('1;[1,2]'), ('2;[3,4]'), ('3;[5,6]')) t(line)) TO '{TEST_DIR}/json_candidate_semicolon.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TT
+SELECT Delimiter, Columns FROM sniff_csv('{TEST_DIR}/json_candidate_semicolon.csv', header = false);
+----
+;	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': VARCHAR}]
+
+query TT
+SELECT Delimiter, Columns FROM sniff_csv('{TEST_DIR}/json_candidate_semicolon.csv', header = false, auto_type_candidates = ['JSON', 'BIGINT']);
+----
+;	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': JSON}]
+
+query ITTT
+SELECT column0, column1, typeof(column0), typeof(column1) FROM read_csv('{TEST_DIR}/json_candidate_semicolon.csv', header = false, auto_type_candidates = ['JSON', 'BIGINT']);
+----
+1	[1,2]	BIGINT	JSON
+2	[3,4]	BIGINT	JSON
+3	[5,6]	BIGINT	JSON
+
+# a JSON candidate behind VARCHAR takes its place
+query TT
+SELECT Delimiter, Columns FROM sniff_csv('{TEST_DIR}/json_candidate_semicolon.csv', header = false, auto_type_candidates = ['VARCHAR', 'JSON', 'BIGINT']);
+----
+;	[{'name': column0, 'type': BIGINT}, {'name': column1, 'type': JSON}]
+
+# a comma and a tab
+statement ok
+COPY (SELECT * FROM (VALUES ('1' || chr(9) || '{"a":1,"b":2}'), ('2' || chr(9) || '{"a":3,"b":4}')) t(line)) TO '{TEST_DIR}/json_candidate_tab.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query ITTT
+SELECT column0, column1, typeof(column0), typeof(column1) FROM read_csv('{TEST_DIR}/json_candidate_tab.csv', header = false, auto_type_candidates = ['JSON', 'BIGINT']);
+----
+1	{"a":1,"b":2}	BIGINT	JSON
+2	{"a":3,"b":4}	BIGINT	JSON
+
+# a file with one delimiter is read as before
+statement ok
+COPY (SELECT * FROM (VALUES ('id|doc'), ('1|{"a": 1}'), ('2|{"a": 2}')) t(line)) TO '{TEST_DIR}/json_candidate_pipe.csv' (HEADER false, DELIM ';', QUOTE '', ESCAPE '');
+
+query ITT
+SELECT id, doc, typeof(doc) FROM read_csv('{TEST_DIR}/json_candidate_pipe.csv', auto_type_candidates = ['JSON', 'BIGINT']);
+----
+1	{"a": 1}	JSON
+2	{"a": 2}	JSON
+
+# with JSON as the only candidate the delimiter is the one that VARCHAR gives in its place
+statement ok
+COPY (SELECT * FROM (VALUES ('true,0' || chr(9)), ('2,[]' || chr(9))) t(line)) TO '{TEST_DIR}/json_candidate_only.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query IT
+SELECT Delimiter = chr(9), Columns FROM sniff_csv('{TEST_DIR}/json_candidate_only.csv', header = false, auto_type_candidates = ['VARCHAR']);
+----
+true	[{'name': column0, 'type': VARCHAR}, {'name': column1, 'type': VARCHAR}]
+
+query IT
+SELECT Delimiter = chr(9), Columns FROM sniff_csv('{TEST_DIR}/json_candidate_only.csv', header = false, auto_type_candidates = ['JSON']);
+----
+true	[{'name': column0, 'type': JSON}, {'name': column1, 'type': VARCHAR}]
+
+# a value that is no JSON is an error when the file is read
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/json_candidate_only.csv', header = false, auto_type_candidates = ['JSON']);
+----
+Could not convert string "true,0" to 'JSON'
+
+# all_varchar keeps the delimiter and returns its values as text
+query TT
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/json_candidate_semicolon.csv', header = false, all_varchar = true, auto_type_candidates = ['JSON', 'BIGINT']);
+----
+1	[1,2]
+2	[3,4]
+3	[5,6]
+
+query TT
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/json_candidate_only.csv', header = false, all_varchar = true, auto_type_candidates = ['JSON']);
+----
+true,0	NULL
+2,[]	NULL
+
+# a comma inside a JSON value does not split the line when a tab leaves fewer JSON columns
+statement ok
+COPY (SELECT * FROM (VALUES ('[1,2]' || chr(9)), ('[3,4]' || chr(9))) t(line)) TO '{TEST_DIR}/json_candidate_list.csv' (HEADER false, DELIM '|', QUOTE '', ESCAPE '');
+
+query TTT
+SELECT column0, column1, typeof(column0) FROM read_csv('{TEST_DIR}/json_candidate_list.csv', header = false, auto_type_candidates = ['JSON']);
+----
+[1,2]	NULL	JSON
+[3,4]	NULL	JSON

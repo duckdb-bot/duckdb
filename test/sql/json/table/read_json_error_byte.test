@@ -1,0 +1,45 @@
+# name: test/sql/json/table/read_json_error_byte.test
+# description: Parse errors of the JSON reader name the byte of the unexpected content
+# group: [table]
+
+require json
+
+# without a comma the next array value starts at the unexpected character
+foreach spaces 0 1 5
+
+statement ok
+COPY (SELECT '[{"a":1}' || repeat(' ', {spaces}) || '{"a":2}]')
+TO '{TEST_DIR}/missing_comma_{spaces}.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/missing_comma_{spaces}.json', format = 'array', columns = {a: 'INTEGER'});
+----
+at byte 1 in record/value 2: unexpected character
+
+endloop
+
+# the array ends after the first value and some spaces
+statement ok
+COPY (SELECT '[{"a":1}   ') TO '{TEST_DIR}/unterminated_array.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/unterminated_array.json', format = 'array', columns = {a: 'INTEGER'});
+----
+at byte 1 in record/value 2: unexpected character
+
+# content after a document is unexpected where it starts, not at the whitespace before it
+statement ok
+COPY (SELECT '{"a":1}{"a":2}') TO '{TEST_DIR}/content_after.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/content_after.json', format = 'newline_delimited', columns = {a: 'INTEGER'});
+----
+at byte 8 in line 1: unexpected content after document
+
+statement ok
+COPY (SELECT '{"a":1}     {"a":2}') TO '{TEST_DIR}/content_after_spaces.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/content_after_spaces.json', format = 'newline_delimited', columns = {a: 'INTEGER'});
+----
+at byte 13 in line 1: unexpected content after document

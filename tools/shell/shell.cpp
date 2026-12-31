@@ -915,6 +915,71 @@ void ShellState::SetTableName(const char *zName) {
 	zDestTable = zName ? StringUtil::Format("%s", SQLIdentifier(zName)) : string();
 }
 
+//! Whether the line reader of the shell changes the text of a string literal. It drops a carriage return before a
+//! line feed, and it takes a line that starts with byte 3 as an interrupt.
+static bool ChangedByLineReader(const string &text) {
+	return text.find("\r\n") != string::npos || text.find("\n\x03") != string::npos;
+}
+
+//! The statement of a dump with each string literal that the line reader would change written as an escape string
+static string EscapeDumpLiterals(string sql) {
+	if (!ChangedByLineReader(sql)) {
+		return sql;
+	}
+	vector<duckdb::SimplifiedToken> tokens;
+	try {
+		tokens = duckdb::Parser::Tokenize(sql);
+	} catch (...) {
+		return sql;
+	}
+	string result;
+	idx_t copied = 0;
+	for (const auto &token : tokens) {
+		if (token.type != duckdb::SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT || sql[token.start] != '\'') {
+			continue;
+		}
+		// the literal ends at the first quote that is not doubled
+		string text;
+		idx_t end = token.start + 1;
+		for (; end < sql.size(); end++) {
+			if (sql[end] == '\'') {
+				if (end + 1 >= sql.size() || sql[end + 1] != '\'') {
+					break;
+				}
+				end++;
+			}
+			text += sql[end];
+		}
+		if (end >= sql.size() || !ChangedByLineReader(text)) {
+			continue;
+		}
+		result += sql.substr(copied, token.start - copied);
+		result += "E'";
+		for (auto c : text) {
+			switch (c) {
+			case '\'':
+				result += "''";
+				break;
+			case '\\':
+				result += "\\\\";
+				break;
+			case '\r':
+				result += "\\r";
+				break;
+			case '\n':
+				result += "\\n";
+				break;
+			default:
+				result += c;
+				break;
+			}
+		}
+		result += "'";
+		copied = end + 1;
+	}
+	return result + sql.substr(copied);
+}
+
 /*
 ** Execute a query statement that will generate SQL output.  Print
 ** the result columns, comma-separated, on a line and then add a
@@ -934,7 +999,7 @@ void ShellState::RunTableDumpQuery(const string &zSelect) {
 		return;
 	}
 	for (auto &row : *result) {
-		auto zStr = row.GetValue<string>(0);
+		auto zStr = EscapeDumpLiterals(row.GetValue<string>(0));
 		PrintSQL(zStr);
 		auto z = zStr.c_str();
 		if (!z) {
@@ -1250,7 +1315,7 @@ void ShellState::RunSchemaDumpQuery(const string &zQuery) {
 	for (auto &row : *result) {
 		auto zTable = row.GetValue<string>(0);
 		auto zType = row.GetValue<string>(1);
-		auto zSql = row.GetValue<string>(2);
+		auto zSql = EscapeDumpLiterals(row.GetValue<string>(2));
 
 		// print sql
 		PrintSQL(GetSchemaLine(zSql, ";\n"));

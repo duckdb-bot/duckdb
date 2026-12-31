@@ -90,6 +90,65 @@ def test_dump_views(shell):
     result = test.run()
     result.check_stdout("CREATE VIEW v1")
 
+@pytest.mark.parametrize("dump_command", [".dump", ".dump --newlines"])
+def test_dump_schema_line_breaks_reload(shell, tmp_path, dump_command):
+    # the texts in a default, a check, an enum label, an index, a generated column and a view come back when the dump
+    # is read, also behind a name with quotes and characters of two bytes
+    dump_file = (tmp_path / 'dump.sql').as_posix()
+    test = (
+        ShellTest(shell)
+        .statement("CREATE TABLE defaults(id INTEGER, s VARCHAR DEFAULT E'a\\r\\nb', t VARCHAR DEFAULT E'c\\n\\x03d', "
+                   "u VARCHAR DEFAULT E'e\\nf', w VARCHAR DEFAULT E'g\\rh''\\\\');")
+        .statement("CREATE TABLE checked(c VARCHAR CHECK (c != E'x\\r\\ny'));")
+        .statement("CREATE TABLE labels(e ENUM(E'p\\r\\nq', 'r'));")
+        .statement("CREATE TABLE indexed(s VARCHAR);")
+        .statement("CREATE INDEX indexed_expression ON indexed((s || E'\\r\\n'));")
+        .statement("CREATE VIEW line_break_view AS SELECT E'a\\r\\nb' AS s, E'it''s\\\\\\r\\n' AS t;")
+        .statement("CREATE TABLE \"näm'é\"(\"cöl\"\"umn\" VARCHAR DEFAULT E'a\\r\\nb', empty VARCHAR DEFAULT '', "
+                   "quoted VARCHAR DEFAULT E'''\\r\\n''', generated VARCHAR GENERATED ALWAYS AS (empty || E'\\r\\n'));")
+        .statement(f'.output "{dump_file}"')
+        .statement(dump_command)
+        .statement(".output")
+        .statement("DROP VIEW line_break_view;")
+        .statement("DROP TABLE defaults; DROP TABLE checked; DROP TABLE labels; DROP TABLE indexed;")
+        .statement("DROP TABLE \"näm'é\";")
+        .statement(f'.read "{dump_file}"')
+        .statement(".mode list")
+        .statement("INSERT INTO defaults(id) VALUES (1);")
+        .statement("SELECT hex(encode(s)), hex(encode(t)), hex(encode(u)), hex(encode(w)) FROM defaults;")
+        .statement("SELECT hex(encode(s)), hex(encode(t)) FROM line_break_view;")
+        .statement("INSERT INTO labels VALUES (E'p\\r\\nq');")
+        .statement("SELECT 'label', hex(encode(e::VARCHAR)) FROM labels;")
+        .statement("SELECT 'check', contains(constraint_text, chr(13) || chr(10)) FROM duckdb_constraints() "
+                   "WHERE table_name = 'checked' AND constraint_type = 'CHECK';")
+        .statement("SELECT 'index', contains(sql, chr(13) || chr(10)) FROM duckdb_indexes() "
+                   "WHERE index_name = 'indexed_expression';")
+        .statement("INSERT INTO \"näm'é\"(empty) VALUES (DEFAULT);")
+        .statement("SELECT 'names', hex(encode(\"cöl\"\"umn\")), hex(encode(empty)), hex(encode(quoted)), "
+                   "hex(encode(generated)) FROM \"näm'é\";")
+    )
+    result = test.run()
+    result.check_stdout("610D0A62|630A0364|650A66|670D68275C")
+    result.check_stdout("610D0A62|697427735C0D0A")
+    result.check_stdout("label|700D0A71")
+    result.check_stdout("check|true")
+    result.check_stdout("index|true")
+    result.check_stdout("names|610D0A62||270D0A27|0D0A")
+
+def test_dump_schema_line_breaks(shell):
+    # only a text that the shell would not read back as it is becomes an escape string
+    test = (
+        ShellTest(shell)
+        .statement("CREATE TABLE defaults(s VARCHAR DEFAULT E'a\\r\\nb''\\\\', t VARCHAR DEFAULT E'c\\n\\x03d', "
+                   "u VARCHAR DEFAULT E'e\\nf', w VARCHAR DEFAULT E'g\\rh''\\\\', x VARCHAR DEFAULT E'\\x03i\\n');")
+        .statement("CREATE VIEW line_break_view AS SELECT E'a\\r\\nb' AS s, 'plain' AS t;")
+        .statement(".dump")
+    )
+    result = test.run()
+    result.check_stdout("s VARCHAR DEFAULT(E'a\\r\\nb''\\\\'), t VARCHAR DEFAULT(E'c\\n\x03d'), "
+                        "u VARCHAR DEFAULT('e\nf'), w VARCHAR DEFAULT('g\rh''\\'), x VARCHAR DEFAULT('\x03i\n'));")
+    result.check_stdout("CREATE VIEW line_break_view AS SELECT E'a\\r\\nb' AS s, 'plain' AS t;")
+
 def test_dump_schema_qualified(shell):
     test = (
         ShellTest(shell)

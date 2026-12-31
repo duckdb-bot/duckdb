@@ -7,9 +7,11 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
+#include "duckdb/planner/table_binding.hpp"
 
 namespace duckdb {
 
@@ -182,18 +184,24 @@ ColumnResolution ExpressionBinder::ResolveColumn(const ColumnRefExpression &colr
 //! expression out to that scope. The parameter names are read exactly as `ColumnQualifier` reads them,
 //! so the resolver sees the same names a real bind would.
 static void CollectResolvableColumns(const ParsedExpression &expr, vector<identifier_set_t> &lambda_params,
-                                     vector<const_reference<ColumnRefExpression>> &result) {
+                                     ResolvableColumns &result) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::SUBQUERY:
 		return;
 	case ExpressionClass::COLUMN_REF: {
 		auto &col_ref = expr.Cast<ColumnRefExpression>();
 		// a lambda parameter is always a bare name, so a qualified reference is a column even when its
-		// last component happens to match one - `t.x` inside `lambda x: ...` names the table's column
+		// last component happens to match one - `t.x` inside `lambda x: ...` names the table's column,
+		// unless `t` is itself a lambda parameter, which is handled below
 		if (!col_ref.IsQualified() && LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName())) {
 			return;
 		}
-		result.push_back(col_ref);
+		if (col_ref.IsQualified() && LambdaExpression::IsLambdaParameter(lambda_params, col_ref.ColumnNames()[0])) {
+			// a field of the parameter, unless the scope that binds the name reads a table of its own first
+			result.lambda_fields.push_back(col_ref);
+			return;
+		}
+		result.columns.push_back(col_ref);
 		return;
 	}
 	case ExpressionClass::LAMBDA: {
@@ -224,7 +232,7 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 }
 
 optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start) {
-	vector<const_reference<ColumnRefExpression>> columns;
+	ResolvableColumns columns;
 	vector<identifier_set_t> lambda_params;
 	for (auto &child : aggregate.GetArguments()) {
 		CollectResolvableColumns(child.GetExpression(), lambda_params, columns);
@@ -241,16 +249,53 @@ optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &a
 }
 
 optional_idx ExpressionBinder::ResolveExpressionOwner(const ParsedExpression &expr, idx_t start) {
-	vector<const_reference<ColumnRefExpression>> columns;
+	ResolvableColumns columns;
 	vector<identifier_set_t> lambda_params;
 	CollectResolvableColumns(expr, lambda_params, columns);
 	return ResolveOwner(columns, start);
 }
 
-optional_idx ExpressionBinder::ResolveOwner(vector<const_reference<ColumnRefExpression>> &columns, idx_t start) {
+//! Whether the expression reads a field of a lambda parameter, or a field of such a field
+static bool IsLambdaParameterField(const ParsedExpression &expr) {
+	reference<const ParsedExpression> base(expr);
+	while (base.get().GetExpressionType() == ExpressionType::STRUCT_EXTRACT) {
+		base = *base.get().Cast<OperatorExpression>().GetChildren()[0];
+	}
+	return base.get().GetExpressionClass() == ExpressionClass::LAMBDA_REF;
+}
+
+bool ExpressionBinder::ReadsTableBeforeLambdaParameter(const ResolvableColumns &columns) {
+	// the names are qualified as the body of the lambda is bound, with the parameters known
+	vector<Identifier> names;
+	identifier_set_t known_names;
+	for (auto &colref : columns.lambda_fields) {
+		auto &name = colref.get().ColumnNames()[0];
+		if (known_names.insert(name).second) {
+			names.push_back(name);
+		}
+	}
+	vector<LogicalType> types(names.size(), LogicalType::SQLNULL);
+	vector<DummyBinding> parameters;
+	parameters.emplace_back(std::move(types), std::move(names), "lambda_parameters");
+	ColumnQualifier qualifier(binder, parameters);
+	for (auto &colref : columns.lambda_fields) {
+		ErrorData error;
+		auto qualified = qualifier.QualifyColumnName(colref.get(), error);
+		if (qualified && !IsLambdaParameterField(*qualified)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+optional_idx ExpressionBinder::ResolveOwner(ResolvableColumns &columns, idx_t start) {
+	if (start == 0 && !columns.lambda_fields.empty() && ReadsTableBeforeLambdaParameter(columns)) {
+		// this scope reads such a name before the lambda parameter, the enclosing scopes are not asked
+		return optional_idx(0);
+	}
 	auto owner = start;
 	bool found = false;
-	for (auto &colref : columns) {
+	for (auto &colref : columns.columns) {
 		auto resolution = ResolveColumn(colref.get(), start);
 		if (!resolution.found) {
 			// an alias or a column that does not resolve at all - it says nothing about ownership,

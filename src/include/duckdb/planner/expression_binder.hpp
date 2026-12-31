@@ -56,6 +56,13 @@ struct BoundColumnReferenceInfo {
 	QueryLocation query_location;
 };
 
+//! The column references that decide which scope owns an expression
+struct ResolvableColumns {
+	vector<const_reference<ColumnRefExpression>> columns;
+	//! The qualified names whose first part is a parameter of a lambda around them
+	vector<const_reference<ColumnRefExpression>> lambda_fields;
+};
+
 //! The outcome of resolving a name against the chain of enclosing query scopes
 struct ColumnResolution {
 	//! Whether some scope in the chain resolves the name
@@ -201,8 +208,12 @@ public:
 	optional_idx ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start);
 	//! The innermost scope at or beyond `start` in which any column of the expression resolves
 	optional_idx ResolveExpressionOwner(const ParsedExpression &expr, idx_t start);
-	//! The innermost scope at or beyond `start` in which any of the columns resolves
-	optional_idx ResolveOwner(vector<const_reference<ColumnRefExpression>> &columns, idx_t start);
+	//! The innermost scope at or beyond `start` in which any of the columns resolves. A field of a lambda
+	//! parameter counts only for this scope, and only when the scope reads the name before the parameter
+	optional_idx ResolveOwner(ResolvableColumns &columns, idx_t start);
+	//! Whether this scope reads one of the lambda fields before the lambda parameter, as a column of
+	//! a table with the name of the parameter or as a USING column
+	bool ReadsTableBeforeLambdaParameter(const ResolvableColumns &columns);
 	//! The enclosing scope that owns all of the expression's columns and groups by the expression, if any
 	optional_idx ResolveOuterGroupOwner(const ParsedExpression &expr);
 	//! Bind an expression as a reference to the group of the enclosing scope `owner`

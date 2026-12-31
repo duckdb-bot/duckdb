@@ -155,8 +155,9 @@ unique_ptr<Expression> DateTruncSimplificationRule::Apply(LogicalOperator &op, v
 
 	// date_trunc preserves temporal infinities, so only remove the function call.
 	if (IsInfinity(rhs.GetValue())) {
-		ReplaceDateTruncWithColumn(column_side, constant_side, column_part, return_type);
-		changes_made = true;
+		if (ReplaceDateTruncWithColumn(column_side, constant_side, column_part, return_type)) {
+			changes_made = true;
+		}
 		return nullptr;
 	}
 
@@ -344,7 +345,9 @@ unique_ptr<Expression> DateTruncSimplificationRule::Apply(LogicalOperator &op, v
 			} else {
 				// If the RHS is already truncated (i.e.  date_trunc(part, rhs) = rhs), then we can use
 				// it as-is.
-				ReplaceDateTruncWithColumn(column_side, constant_side, column_part, return_type);
+				if (!ReplaceDateTruncWithColumn(column_side, constant_side, column_part, return_type)) {
+					return nullptr;
+				}
 			}
 
 			changes_made = true;
@@ -415,6 +418,10 @@ unique_ptr<Expression> DateTruncSimplificationRule::CreateTrunc(const BoundConst
 		if (!ExpressionExecutor::TryEvaluateScalar(rewriter.context, *trunc, result)) {
 			return nullptr;
 		}
+		if (result.IsNull() && !rhs.GetValue().IsNull()) {
+			// the bound does not fit the type of the column, so the comparison keeps its call
+			return nullptr;
+		}
 
 		return make_uniq<BoundConstantExpression>(result);
 	}
@@ -469,6 +476,10 @@ unique_ptr<Expression> DateTruncSimplificationRule::CreateTruncAdd(const BoundCo
 		if (!ExpressionExecutor::TryEvaluateScalar(rewriter.context, *trunc, result)) {
 			return nullptr;
 		}
+		if (result.IsNull() && !rhs.GetValue().IsNull()) {
+			// the bound does not fit the type of the column, so the comparison keeps its call
+			return nullptr;
+		}
 
 		return make_uniq<BoundConstantExpression>(result);
 	}
@@ -514,14 +525,23 @@ bool DateTruncSimplificationRule::IsInfinity(const Value &value) {
 	}
 }
 
-void DateTruncSimplificationRule::ReplaceDateTruncWithColumn(unique_ptr<Expression> &column_side,
+bool DateTruncSimplificationRule::ReplaceDateTruncWithColumn(unique_ptr<Expression> &column_side,
                                                              unique_ptr<Expression> &constant_side,
                                                              const BoundColumnRefExpression &column_part,
                                                              const LogicalType &return_type) {
-	column_side = CopyColumnWithType(rewriter, column_part, return_type);
 	if (constant_side->GetReturnType().id() != return_type.id()) {
-		constant_side = CastAndEvaluate(std::move(constant_side), return_type);
+		const bool is_null = constant_side->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+		                     constant_side->Cast<BoundConstantExpression>().GetValue().IsNull();
+		auto constant = CastAndEvaluate(constant_side->Copy(), return_type);
+		if (!is_null && constant->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+		    constant->Cast<BoundConstantExpression>().GetValue().IsNull()) {
+			// the constant does not fit the type of the column, so the comparison keeps its call
+			return false;
+		}
+		constant_side = std::move(constant);
 	}
+	column_side = CopyColumnWithType(rewriter, column_part, return_type);
+	return true;
 }
 
 unique_ptr<Expression> DateTruncSimplificationRule::CastAndEvaluate(unique_ptr<Expression> rhs,

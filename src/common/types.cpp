@@ -20,6 +20,7 @@
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/function/cast_rules.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/common/types/type_manager.hpp"
@@ -1184,16 +1185,24 @@ static bool TryGetMaxLogicalTypeInternal(LogicalTypeResolver &logical_type_resol
                                          const LogicalType &right, LogicalType &result);
 static LogicalType ForceMaxLogicalTypeInternal(optional_ptr<ClientContext> context, const LogicalType &left,
                                                const LogicalType &right,
-                                               optional_ptr<const DecimalWidthLimit> decimal_width_limit);
+                                               optional_ptr<const DecimalWidthLimit> decimal_width_limit,
+                                               bool keep_plain_values = false);
 
 class ForceLogicalTypeResolver : public LogicalTypeResolver {
 public:
-	using LogicalTypeResolver::LogicalTypeResolver;
+	ForceLogicalTypeResolver(optional_ptr<ClientContext> context,
+	                         optional_ptr<const DecimalWidthLimit> decimal_width_limit, bool keep_plain_values)
+	    : LogicalTypeResolver(context, decimal_width_limit), keep_plain_values(keep_plain_values) {
+	}
 
 	bool Operation(const LogicalType &left, const LogicalType &right, LogicalType &result) override {
-		result = ForceMaxLogicalTypeInternal(context, left, right, decimal_width_limit);
+		result = ForceMaxLogicalTypeInternal(context, left, right, decimal_width_limit, keep_plain_values);
 		return true;
 	}
+
+private:
+	//! Whether an aggregate state beside a plain value becomes a plain value
+	bool keep_plain_values;
 };
 
 class TryGetLogicalTypeResolver : public LogicalTypeResolver {
@@ -1433,13 +1442,40 @@ static idx_t GetLogicalTypeScore(const LogicalType &type) {
 	return 1000;
 }
 
+//! The type of the values that an aggregate state holds, any other type stays as it is
+static LogicalType GetPlainType(const LogicalType &type) {
+	return type.IsAggregateState() ? type.WithAlias(string()).WithExtensionInfo(nullptr) : type;
+}
+
+//! Combines an aggregate state with a plain value or with a state that it does not combine with
+static LogicalType ForceMaxAggregateStateType(optional_ptr<ClientContext> context, const LogicalType &left,
+                                              const LogicalType &right,
+                                              optional_ptr<const DecimalWidthLimit> decimal_width_limit) {
+	if (left == right) {
+		// both are states whose layouts differ in collations only, which is not a cast
+		return left;
+	}
+	auto plain_type =
+	    ForceMaxLogicalTypeInternal(context, GetPlainType(left), GetPlainType(right), decimal_width_limit, true);
+	if (left.IsAggregateState() != right.IsAggregateState()) {
+		// a plain value does not become an aggregate state
+		return plain_type;
+	}
+	// the cast to this type fails, unless a plain value follows that turns both states into plain values
+	return ExportAggregateFunction::GetMixedStateType(left, right, plain_type);
+}
+
 static LogicalType ForceMaxLogicalTypeInternal(optional_ptr<ClientContext> context, const LogicalType &left,
                                                const LogicalType &right,
-                                               optional_ptr<const DecimalWidthLimit> decimal_width_limit) {
+                                               optional_ptr<const DecimalWidthLimit> decimal_width_limit,
+                                               bool keep_plain_values) {
 	LogicalType result;
-	ForceLogicalTypeResolver logical_type_resolver(context, decimal_width_limit);
+	ForceLogicalTypeResolver logical_type_resolver(context, decimal_width_limit, keep_plain_values);
 	if (TryGetMaxLogicalTypeInternal(logical_type_resolver, left, right, result)) {
 		return result;
+	}
+	if (keep_plain_values && (left.IsAggregateState() || right.IsAggregateState())) {
+		return ForceMaxAggregateStateType(context, left, right, decimal_width_limit);
 	}
 	// we prefer the type with the highest score
 	auto left_score = GetLogicalTypeScore(left);
@@ -1453,7 +1489,7 @@ static LogicalType ForceMaxLogicalTypeInternal(optional_ptr<ClientContext> conte
 
 LogicalType LogicalType::ForceMaxLogicalType(ClientContext &context, const LogicalType &left,
                                              const LogicalType &right) {
-	return ForceMaxLogicalTypeInternal(&context, left, right, nullptr);
+	return ForceMaxLogicalTypeInternal(&context, left, right, nullptr, true);
 }
 
 LogicalType LogicalType::ForceMaxLogicalType(ClientContext &context, const LogicalType &left, const LogicalType &right,

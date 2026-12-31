@@ -1215,7 +1215,7 @@ bool ExportAggregateFunction::TryCombineStateTypes(const LogicalType &left, cons
 		result = left;
 		return true;
 	}
-	if (!HaveSameSignature(left, right)) {
+	if (!HaveSameSignature(left, right) || GetStateProperty(left, "mixed") || GetStateProperty(right, "mixed")) {
 		return false;
 	}
 	auto left_columns = GetStateColumnTypes(left);
@@ -1258,6 +1258,15 @@ bool ExportAggregateFunction::TryCombineStateTypes(const LogicalType &left, cons
 	             .WithAlias("AGGREGATE_STATE")
 	             .WithExtensionInfo(std::move(ext_info));
 	return true;
+}
+
+LogicalType ExportAggregateFunction::GetMixedStateType(const LogicalType &left, const LogicalType &right,
+                                                       const LogicalType &layout) {
+	// a cast to this type reports different collations when both have the same signature
+	auto ext_info = HaveSameSignature(left, right) ? make_uniq<ExtensionTypeInfo>(*left.GetExtensionInfo())
+	                                               : make_uniq<ExtensionTypeInfo>();
+	ext_info->properties["mixed"] = Value::BOOLEAN(true);
+	return layout.WithAlias("AGGREGATE_STATE").WithExtensionInfo(std::move(ext_info));
 }
 
 void ExportAggregateFunction::GetSortedStateOrders(const LogicalType &state_type,

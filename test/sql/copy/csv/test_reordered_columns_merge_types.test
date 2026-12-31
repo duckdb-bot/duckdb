@@ -1,0 +1,182 @@
+# name: test/sql/copy/csv/test_reordered_columns_merge_types.test
+# description: CSV files with the same column names in another order merge the types of the columns of the same name
+# group: [csv]
+
+statement ok
+COPY (SELECT unnest(['s;n', 'abc;1', 'abd;2']) AS line)
+TO '{TEST_DIR}/reordered_part1.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['n;s', '5;abg', '10;abh']) AS line)
+TO '{TEST_DIR}/reordered_part2.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+# the number column keeps its type beside a text column that takes its position in the second file
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM
+read_csv(['{TEST_DIR}/reordered_part1.csv', '{TEST_DIR}/reordered_part2.csv'])) ORDER BY column_name;
+----
+n	BIGINT
+s	VARCHAR
+
+query TI
+SELECT s, n FROM read_csv(['{TEST_DIR}/reordered_part1.csv', '{TEST_DIR}/reordered_part2.csv']) ORDER BY n;
+----
+abc	1
+abd	2
+abg	5
+abh	10
+
+query II
+SELECT max(n), sum(n) FROM read_csv(['{TEST_DIR}/reordered_part1.csv', '{TEST_DIR}/reordered_part2.csv']);
+----
+10	18
+
+query II
+SELECT max(n), sum(n) FROM '{TEST_DIR}/reordered_part*.csv';
+----
+10	18
+
+# a type that is given by name is kept
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_csv(['{TEST_DIR}/reordered_part1.csv',
+'{TEST_DIR}/reordered_part2.csv'], types = {'n': 'INTEGER'})) ORDER BY column_name;
+----
+n	INTEGER
+s	VARCHAR
+
+# an integer column does not become a DOUBLE beside a DOUBLE column that takes its position
+statement ok
+COPY (SELECT unnest(['id;x', '9007199254740993;1.5', '2;2.5']) AS line)
+TO '{TEST_DIR}/reordered_ids1.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['x;id', '3.5;9007199254740995', '4.5;4']) AS line)
+TO '{TEST_DIR}/reordered_ids2.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TTR
+SELECT typeof(id), id::VARCHAR, x FROM read_csv(['{TEST_DIR}/reordered_ids1.csv', '{TEST_DIR}/reordered_ids2.csv'])
+ORDER BY x;
+----
+BIGINT	9007199254740993	1.5
+BIGINT	2	2.5
+BIGINT	9007199254740995	3.5
+BIGINT	4	4.5
+
+# a column that is wider in the second file widens the column of its name, not the one at its position
+statement ok
+COPY (SELECT unnest(['k;v', '1;2', '3;4']) AS line)
+TO '{TEST_DIR}/reordered_wide1.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['v;k', '30.5;5', '6;7']) AS line)
+TO '{TEST_DIR}/reordered_wide2.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM
+read_csv(['{TEST_DIR}/reordered_wide1.csv', '{TEST_DIR}/reordered_wide2.csv'])) ORDER BY column_name;
+----
+k	BIGINT
+v	DOUBLE
+
+query IR
+SELECT k, v FROM read_csv(['{TEST_DIR}/reordered_wide1.csv', '{TEST_DIR}/reordered_wide2.csv']) ORDER BY k;
+----
+1	2.0
+3	4.0
+5	30.5
+7	6.0
+
+# files without a header have the names of their positions, so their types merge by position as before
+statement ok
+COPY (SELECT unnest(['abc;1', 'abd;2']) AS line)
+TO '{TEST_DIR}/reordered_plain1.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['5;abg', '10;abh']) AS line)
+TO '{TEST_DIR}/reordered_plain2.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM
+read_csv(['{TEST_DIR}/reordered_plain1.csv', '{TEST_DIR}/reordered_plain2.csv'], header = false)) ORDER BY column_name;
+----
+column0	VARCHAR
+column1	VARCHAR
+
+# a column is found by its name behind the columns of the first file
+statement ok
+COPY (SELECT unnest(['a;b', '1;x', '2;y']) AS line)
+TO '{TEST_DIR}/reordered_narrow.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT unnest(['c;a;b', '9.5;3;z', '8.5;4;w']) AS line)
+TO '{TEST_DIR}/reordered_wider.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM
+read_csv(['{TEST_DIR}/reordered_narrow.csv', '{TEST_DIR}/reordered_wider.csv'])) ORDER BY column_name;
+----
+a	BIGINT
+b	VARCHAR
+
+query IT
+SELECT a, b FROM read_csv(['{TEST_DIR}/reordered_narrow.csv', '{TEST_DIR}/reordered_wider.csv']) ORDER BY a;
+----
+1	x
+2	y
+3	z
+4	w
+
+# a file that has only some of the names is read by position, so its types merge by position as before
+statement ok
+COPY (SELECT unnest(['column1;x', '9007199254740993;1.5', '2;2.5']) AS line)
+TO '{TEST_DIR}/reordered_named.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT '3;3.5' AS line) TO '{TEST_DIR}/reordered_one_row.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM
+read_csv(['{TEST_DIR}/reordered_named.csv', '{TEST_DIR}/reordered_one_row.csv'])) ORDER BY column_name;
+----
+column1	BIGINT
+x	DOUBLE
+
+query TR
+SELECT column1::VARCHAR, x FROM read_csv(['{TEST_DIR}/reordered_named.csv', '{TEST_DIR}/reordered_one_row.csv'],
+filename = true) WHERE filename LIKE '%reordered_named.csv' ORDER BY x;
+----
+9007199254740993	1.5
+2	2.5
+
+# names that differ in case are not matched by name, so such a pair merges by position as before
+statement ok
+COPY (SELECT unnest(['COLUMN1;COLUMN0', '1;1.5', '2;2.5']) AS line)
+TO '{TEST_DIR}/reordered_upper.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM
+read_csv(['{TEST_DIR}/reordered_upper.csv', '{TEST_DIR}/reordered_one_row.csv'])) ORDER BY column_name;
+----
+COLUMN0	DOUBLE
+COLUMN1	BIGINT
+
+query IR
+SELECT COLUMN1, COLUMN0 FROM read_csv(['{TEST_DIR}/reordered_upper.csv', '{TEST_DIR}/reordered_one_row.csv'],
+filename = true) WHERE filename LIKE '%reordered_upper.csv' ORDER BY COLUMN1;
+----
+1	1.5
+2	2.5
+
+# types that are given as a list belong to the positions of the columns, so they are kept as they are given
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_csv(['{TEST_DIR}/reordered_part1.csv',
+'{TEST_DIR}/reordered_part2.csv'], types = ['VARCHAR', 'BIGINT'])) ORDER BY column_name;
+----
+n	BIGINT
+s	VARCHAR
+
+query II
+SELECT max(n), sum(n) FROM read_csv(['{TEST_DIR}/reordered_part1.csv', '{TEST_DIR}/reordered_part2.csv'],
+types = ['VARCHAR', 'BIGINT']);
+----
+10	18

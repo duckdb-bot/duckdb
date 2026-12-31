@@ -204,7 +204,9 @@ struct EquiWidthBinsDouble {
 			result.push_back(max);
 			return result;
 		}
-		for (double bin_boundary = max; bin_boundary > min; bin_boundary -= step) {
+		// the step can be smaller than the distance to the next double, move by at least one double
+		for (double bin_boundary = max; bin_boundary > min;
+		     bin_boundary = MinValue(bin_boundary - step, std::nextafter(bin_boundary, min))) {
 			// because floating point addition adds inaccuracies, we add rounding at every step
 			double real_boundary = bin_boundary;
 			if (nice_rounding) {
@@ -219,6 +221,10 @@ struct EquiWidthBinsDouble {
 				break;
 			}
 			result.push_back(real_boundary);
+		}
+		if (result.empty()) {
+			// the rounded max boundary is not above the min, return only the max
+			result.push_back(input_max);
 		}
 		return result;
 	}

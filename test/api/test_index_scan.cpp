@@ -1,5 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -10,11 +12,19 @@
 #include "duckdb/execution/index/index_lock.hpp"
 #include "duckdb/execution/index/index_type.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
+#include "duckdb/execution/physical_operator.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/planner/operator/logical_create_index.hpp"
+#include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/table/data_table_info.hpp"
+#include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/storage/table_io_manager.hpp"
 #include "test_helpers.hpp"
 
 #include <chrono>
@@ -39,6 +49,8 @@ struct BucketIndexTypeInfo : public IndexTypeInfo {
 	atomic<idx_t> scan_count {0};
 	atomic<idx_t> declined_count {0};
 	atomic<idx_t> scanned_rows {0};
+	//! The rows that deletes removed from the index
+	atomic<idx_t> deleted_rows {0};
 	//! The row limit the index sets for its scans, if any
 	atomic<idx_t> row_limit {DConstants::INVALID_INDEX};
 	//! Decline a scan that would produce more rows than the row limit
@@ -121,6 +133,10 @@ public:
 
 	ErrorData Append(IndexLock &l, DataChunk &chunk, Vector &row_ids) override {
 		l.AssertHeld(*this);
+		if (row_ids.GetVectorType() != VectorType::FLAT_VECTOR) {
+			// the index types of extensions take nothing else either
+			return ErrorData(ExceptionType::INTERNAL, "BucketIndex appends flat row ids only");
+		}
 		DataChunk keys;
 		InitializeExpressionChunk(keys, chunk.size());
 		ExecuteExpressions(chunk, keys);
@@ -150,20 +166,38 @@ public:
 	idx_t TryDelete(IndexLock &l, DataChunk &chunk, Vector &row_ids, optional_ptr<SelectionVector> deleted_sel,
 	                optional_ptr<SelectionVector>) override {
 		l.AssertHeld(*this);
+		DataChunk keys;
+		InitializeExpressionChunk(keys, chunk.size());
+		ExecuteExpressions(chunk, keys);
+		auto key_values = keys.data[0].Values<int32_t>();
 		auto row_id_values = row_ids.Values<row_t>();
+		idx_t deleted_count = 0;
 		for (idx_t i = 0; i < chunk.size(); i++) {
 			const auto row_id = row_id_values[i].GetValue();
-			for (idx_t k = 0; k < entries.size(); k++) {
+			// a NULL key was never inserted
+			bool deleted = !key_values[i].IsValid();
+			for (idx_t k = 0; k < entries.size() && !deleted; k++) {
 				if (entries[k].row_id == row_id) {
 					entries.erase_at(k);
-					break;
+					deleted = true;
 				}
 			}
-			if (deleted_sel) {
-				deleted_sel->set_index(i, i);
+			if (!deleted) {
+				continue;
 			}
+			if (deleted_sel) {
+				deleted_sel->set_index(deleted_count, i);
+			}
+			deleted_count++;
 		}
-		return chunk.size();
+		if (info) {
+			info->Cast<BucketIndexTypeInfo>().deleted_rows += deleted_count;
+		}
+		return deleted_count;
+	}
+
+	IndexStorageInfo SerializeToWAL(StorageVersion) override {
+		return IndexStorageInfo(name);
 	}
 
 	void ResetStorage(IndexLock &l) override {
@@ -373,6 +407,74 @@ idx_t BucketScan(IndexScanInput &input, Vector &row_ids) {
 	return count;
 }
 
+struct CreateBucketIndexState : public GlobalSinkState {
+	unique_ptr<BoundIndex> index;
+};
+
+//! Builds an index over a plain column as extensions do, in an operator of its own that adds it to the table
+class PhysicalCreateBucketIndex : public PhysicalOperator {
+public:
+	PhysicalCreateBucketIndex(PhysicalPlan &plan, LogicalCreateIndex &op, shared_ptr<IndexTypeInfo> index_info_p)
+	    : PhysicalOperator(plan, PhysicalOperatorType::EXTENSION, op.types, op.estimated_cardinality),
+	      table(op.table.Cast<DuckTableEntry>()), info(std::move(op.info)),
+	      unbound_expressions(std::move(op.unbound_expressions)), index_info(std::move(index_info_p)) {
+		for (auto &column_id : info->column_ids) {
+			column_id = table.GetColumns().LogicalToPhysical(LogicalIndex(column_id)).index;
+		}
+	}
+
+	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override {
+		auto &storage = table.GetStorage();
+		const IndexStorageInfo storage_info;
+		CreateIndexInput input(context, TableIOManager::Get(storage), storage.db, info->constraint_type,
+		                       info->GetIndexName(), info->column_ids, unbound_expressions, storage_info, info->options,
+		                       index_info);
+		auto state = make_uniq<CreateBucketIndexState>();
+		state->index = BucketIndex::Create(input);
+		return std::move(state);
+	}
+	SinkResultType Sink(ExecutionContext &, DataChunk &chunk, OperatorSinkInput &input) const override {
+		auto &index = *input.global_state.Cast<CreateBucketIndexState>().index;
+		DataChunk keys;
+		keys.InitializeEmpty({LogicalType::INTEGER});
+		keys.data[0].Reference(chunk.data[0]);
+		IndexLock lock(index);
+		index.Insert(lock, keys, chunk.data.back());
+		return SinkResultType::NEED_MORE_INPUT;
+	}
+	SinkFinalizeType Finalize(Pipeline &, Event &, ClientContext &context,
+	                          OperatorSinkFinalizeInput &input) const override {
+		auto &schema = table.schema;
+		auto entry = schema.CreateIndex(schema.GetCatalogTransaction(context), *info, table);
+		if (entry) {
+			table.GetStorage().AddIndex(std::move(input.global_state.Cast<CreateBucketIndexState>().index), entry->oid);
+		}
+		return SinkFinalizeType::READY;
+	}
+	bool IsSink() const override {
+		return true;
+	}
+
+	SourceResultType GetDataInternal(ExecutionContext &, DataChunk &, OperatorSourceInput &) const override {
+		return SourceResultType::FINISHED;
+	}
+	bool IsSource() const override {
+		return true;
+	}
+
+private:
+	DuckTableEntry &table;
+	unique_ptr<CreateIndexInfo> info;
+	vector<unique_ptr<Expression>> unbound_expressions;
+	shared_ptr<IndexTypeInfo> index_info;
+};
+
+PhysicalOperator &PlanBucketIndex(PlanIndexInput &input) {
+	auto &create_index = input.planner.Make<PhysicalCreateBucketIndex>(input.op, input.index_info);
+	create_index.children.push_back(input.table_scan);
+	return create_index;
+}
+
 //! The bucket index type, without filter strategies
 IndexType MakeBucketIndexType(shared_ptr<BucketIndexTypeInfo> info) {
 	IndexType index_type;
@@ -384,9 +486,12 @@ IndexType MakeBucketIndexType(shared_ptr<BucketIndexTypeInfo> info) {
 	return index_type;
 }
 
-shared_ptr<BucketIndexTypeInfo> RegisterBucketIndexType(DuckDB &db) {
+shared_ptr<BucketIndexTypeInfo> RegisterBucketIndexType(DuckDB &db, bool own_plan = false) {
 	auto info = make_shared_ptr<BucketIndexTypeInfo>();
 	auto index_type = MakeBucketIndexType(info);
+	if (own_plan) {
+		index_type.create_plan = PlanBucketIndex;
+	}
 	index_type.AddFilterStrategy("=", 0, BUCKET_EQUAL);
 	index_type.AddFilterStrategy("bucket_equal", 0, BUCKET_EQUAL);
 	index_type.AddFilterStrategy("bucket_equal", 1, BUCKET_EQUAL_FLIPPED);
@@ -449,6 +554,18 @@ bool IsIndexScan(Connection &con, const string &query) {
 	auto result = con.Query("EXPLAIN ANALYZE " + query);
 	REQUIRE_NO_FAIL(*result);
 	return result->ToString().find("Index Scan") != string::npos;
+}
+
+//! The number of indexes of the table that an extension can cast to a type of its own
+idx_t BoundIndexCount(Connection &con) {
+	idx_t count = 0;
+	con.context->RunFunctionInTransaction([&]() {
+		auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName("", "", "tbl"));
+		for (auto entry : table.GetStorage().GetDataTableInfo()->GetIndexes().IndexEntries()) {
+			count += entry->GetBindState() == IndexBindState::BOUND ? 1 : 0;
+		}
+	});
+	return count;
 }
 
 //! 1000 rows with keys 0..999 and 10 rows with a NULL key
@@ -945,11 +1062,22 @@ TEST_CASE("Index scans of one index run concurrently", "[index_scan]") {
 }
 
 TEST_CASE("Index build of an index without deltas replays the commits made during it", "[index_scan]") {
-	DuckDB db(nullptr);
+	const bool own_plan = GENERATE(false, true);
+	const bool read_later = GENERATE(false, true);
+	const auto path = TestCreatePath("index_build.db");
+	DeleteDatabase(path);
+	{
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE TABLE tbl AS SELECT i::INTEGER AS k, (i * 2)::INTEGER AS v FROM range(1000) t(i)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE INDEX unbound ON tbl (v)"));
+	}
+	// the first commit binds this index of the reopened table, but not the index that is being built
+	DuckDB db(path);
 	Connection con(db);
-	auto info = RegisterBucketIndexType(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl (k INTEGER, v INTEGER)"));
-	REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl SELECT i, i * 2 FROM range(1000) t(i)"));
+	auto info = RegisterBucketIndexType(db, own_plan);
+	REQUIRE_NO_FAIL(con.Query("PRAGMA disable_checkpoint_on_shutdown"));
 
 	// the build waits in its first insert, after it read the table
 	info->hold_insert = true;
@@ -960,17 +1088,27 @@ TEST_CASE("Index build of an index without deltas replays the commits made durin
 	});
 	const auto waiting = WaitForFlag(info->insert_waiting);
 	bool committed = false;
+	bool later_built = false;
+	idx_t bound_indexes = 0;
 	if (waiting) {
-		committed = !con.Query("INSERT INTO tbl VALUES (5000, 1), (NULL, 2)")->HasError() &&
+		committed = !con.Query("INSERT INTO tbl VALUES (5000, 1), (NULL, 3)")->HasError() &&
 		            !con.Query("UPDATE tbl SET k = 6000 WHERE k = 43")->HasError() &&
 		            !con.Query("DELETE FROM tbl WHERE k = 42")->HasError();
+		bound_indexes = BoundIndexCount(con);
+		// a build that starts later and is done first gets none of these changes
+		later_built = !con.Query("CREATE INDEX later ON tbl USING BUCKET (k)")->HasError();
 	}
 	info->release_insert = true;
 	build.join();
 	REQUIRE(waiting);
 	REQUIRE(committed);
+	REQUIRE(later_built);
 	REQUIRE(built);
+	REQUIRE(bound_indexes == 1);
+	REQUIRE(BoundIndexCount(con) == 3);
 
+	// only the other index is left to answer the queries
+	REQUIRE_NO_FAIL(con.Query(read_later ? "DROP INDEX idx" : "DROP INDEX later"));
 	auto result = con.Query("SELECT v FROM tbl WHERE k = 5000");
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 	REQUIRE(IsIndexScan(con, "SELECT v FROM tbl WHERE k = 5000"));
@@ -978,4 +1116,38 @@ TEST_CASE("Index build of an index without deltas replays the commits made durin
 	REQUIRE(CHECK_COLUMN(result, 0, {86}));
 	result = con.Query("SELECT v FROM tbl WHERE k = 42 OR k = 43");
 	REQUIRE(CHECK_COLUMN(result, 0, {}));
+}
+
+TEST_CASE("Index build with a plan of its own drops the rows deleted before it", "[index_scan]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Connection older(db);
+	Connection other(db);
+	auto info = RegisterBucketIndexType(db, true);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl (k INTEGER, v INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl SELECT i, i * 2 FROM range(1000) t(i)"));
+
+	// two older transactions still see the deleted rows, and one of them builds the index
+	REQUIRE_NO_FAIL(older.Query("BEGIN"));
+	REQUIRE_NO_FAIL(older.Query("FROM tbl"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("DELETE FROM tbl WHERE k = 44"));
+	REQUIRE_NO_FAIL(other.Query("DELETE FROM tbl WHERE k IN (41, 42)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE INDEX idx ON tbl USING BUCKET (k)"));
+	for (auto &reader : {std::ref(older), std::ref(con)}) {
+		auto result = reader.get().Query("SELECT v FROM tbl WHERE k = 42");
+		REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	}
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	REQUIRE_NO_FAIL(older.Query("COMMIT"));
+
+	// the index gets the deletes, from which its own scans can tell that older transactions see more rows
+	REQUIRE(info->deleted_rows == 3);
+
+	// it holds the other rows of the bucket
+	info->Reset();
+	auto result = con.Query("SELECT v FROM tbl WHERE k = 43");
+	REQUIRE(CHECK_COLUMN(result, 0, {86}));
+	REQUIRE(info->scan_count == 1);
+	REQUIRE(info->scanned_rows == 7);
 }

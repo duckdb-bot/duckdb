@@ -98,6 +98,8 @@ struct PreparedExecution {
 	//! Whether a client context state asked to plan this execution again, which then binds with its values
 	bool rebind_requested = false;
 	idx_t parameter_count = 0;
+	//! The databases the parameter expressions read and modify when the EXECUTE evaluates them
+	StatementProperties parameter_properties;
 };
 
 DUCKDB_API bool CheckCatalogIdentity(ClientContext &context, const Identifier &catalog_name,

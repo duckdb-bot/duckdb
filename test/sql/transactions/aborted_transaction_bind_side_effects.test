@@ -1,0 +1,144 @@
+# name: test/sql/transactions/aborted_transaction_bind_side_effects.test
+# description: A statement that is refused in an aborted transaction does not run functions with side effects while it is bound
+# group: [transactions]
+
+statement ok
+CREATE TABLE pk(i INTEGER PRIMARY KEY);
+
+statement ok
+INSERT INTO pk VALUES (1);
+
+statement ok
+CREATE SEQUENCE s;
+
+statement ok
+PREPARE q AS SELECT $1::BIGINT;
+
+statement ok
+CREATE VIEW unbound WITH (defer_binding = true) AS SELECT * FROM range(nextval('s'));
+
+statement ok
+BEGIN;
+
+statement error
+INSERT INTO pk VALUES (1);
+----
+Duplicate key
+
+statement error
+SELECT count(*) FROM range(nextval('s'));
+----
+Current transaction is aborted
+
+statement error
+SELECT count(*) FROM range(list_sum(list_transform([1], lambda x: nextval('s')))::BIGINT);
+----
+Current transaction is aborted
+
+statement error
+CREATE VIEW v AS SELECT * FROM range(nextval('s'));
+----
+Current transaction is aborted
+
+statement error
+COMMENT ON COLUMN unbound.range IS 'text';
+----
+Current transaction is aborted
+
+statement error
+COPY (SELECT 1 AS a) TO '{TEST_DIR}/aborted_transaction_bind_side_effects.csv' (HEADER (nextval('s') > 0));
+----
+Current transaction is aborted
+
+statement error
+EXECUTE q(nextval('s'));
+----
+Current transaction is aborted
+
+statement error
+SET preserve_insertion_order = (nextval('s') > 0);
+----
+Current transaction is aborted
+
+# a function that is not volatile is still evaluated, so an error of the statement itself is found
+statement error
+SELECT missing_column FROM range(abs(-1));
+----
+Referenced column "missing_column" not found in FROM clause
+
+# PREPARE does not run its statement
+statement ok
+PREPARE p AS SELECT count(*) > 1 FROM range(nextval('s'));
+
+statement error
+EXECUTE p;
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT nextval('s');
+----
+1
+
+query I
+EXECUTE p;
+----
+true
+
+# the seed of the connection stays as well
+statement ok
+SELECT setseed(0.77);
+
+query I nosort random_value
+SELECT random();
+
+statement ok
+SELECT setseed(0.77);
+
+statement ok
+BEGIN;
+
+statement error
+INSERT INTO pk VALUES (1);
+----
+Duplicate key
+
+statement error
+SELECT count(*) FROM range(coalesce(setseed(0.42)::BIGINT, 1));
+----
+Current transaction is aborted
+
+statement ok
+PREPARE seeded AS SELECT count(*) FROM range(coalesce(setseed(0.42)::BIGINT, 1));
+
+statement ok
+ROLLBACK;
+
+query I nosort random_value
+SELECT random();
+
+# every EXECUTE sets the seed
+query I
+EXECUTE seeded;
+----
+1
+
+query I nosort seeded_value
+SELECT random();
+
+query I
+EXECUTE seeded;
+----
+1
+
+query I nosort seeded_value
+SELECT random();
+
+statement ok
+SELECT setseed(0.42);
+
+query I nosort seeded_value
+SELECT random();

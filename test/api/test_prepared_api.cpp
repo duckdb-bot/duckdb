@@ -903,16 +903,16 @@ TEST_CASE("Prepared statements rebind only when the search path changes", "[api]
 TEST_CASE("An EXECUTE after a search path change binds the statement once", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	// the PREPARE consumes a sequence value at bind time, which needs an explicit transaction
-	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	// the PREPARE and the EXECUTE evaluate the argument of range once each at bind time, which the log counts
+	REQUIRE_NO_FAIL(con.Query("SET enable_logging = true"));
 	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA other"));
-	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE main.s START 1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE main.t AS SELECT 1 AS i"));
-	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT count(*) FROM main.t CROSS JOIN range(nextval('main.s'))"));
+	REQUIRE_NO_FAIL(
+	    con.Query("PREPARE p AS SELECT count(*) FROM main.t CROSS JOIN range(write_log('p', return_value := 1))"));
 	REQUIRE_NO_FAIL(con.Query("SET schema = 'other'"));
-	auto result = con.Query("EXECUTE p");
+	REQUIRE_NO_FAIL(con.Query("EXECUTE p"));
+	auto result = con.Query("SELECT count(*) FROM duckdb_logs WHERE message = 'p'");
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
-	REQUIRE_NO_FAIL(con.Query("COMMIT"));
 
 	// a function that needs a constant argument gets the value of the execution
 	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s1"));
@@ -1171,14 +1171,12 @@ TEST_CASE("An EXECUTE after a search path change caches the plan a PREPARE creat
 	result = con.Query("EXECUTE q");
 	REQUIRE(result->ColumnCount() == 3);
 	// such an execution binds once and leaves preparing the statement again to a later execution
-	REQUIRE_NO_FAIL(con.Query("BEGIN"));
-	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE main.seq"));
-	REQUIRE_NO_FAIL(con.Query("PREPARE r AS SELECT count(*) AS n FROM range(nextval('main.seq'))"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_logging = true"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE r AS SELECT count(*) AS n FROM range(write_log('r', return_value := 1))"));
 	REQUIRE_NO_FAIL(con.Query("SET schema = 'c'"));
 	REQUIRE_NO_FAIL(con.Query("EXECUTE r"));
-	result = con.Query("SELECT currval('main.seq')");
+	result = con.Query("SELECT count(*) FROM duckdb_logs WHERE message = 'r'");
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
-	REQUIRE_NO_FAIL(con.Query("COMMIT"));
 }
 
 static void ReplacePreparedPlan(PlannerExtensionInput &input, BoundStatement &statement) {
@@ -1285,6 +1283,71 @@ TEST_CASE("An EXECUTE after a search path change checks the depth of the stateme
 	// the statement is as deep as the limit allows, which the prepare around it must not count
 	auto result = con.Query("EXECUTE p");
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+}
+
+TEST_CASE("Preparing a statement that binds a view or a trigger leaves its functions to the execution", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET enable_logging = true"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER PRIMARY KEY)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE watched(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE inserted(i BIGINT)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE s"));
+	const string use_sequence = "SELECT * FROM range(nextval('s'))";
+	const string use_log = "SELECT * FROM range(write_log('executed', return_value := 1))";
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW unbound_sequence WITH (defer_binding = true) AS " + use_sequence));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW unbound_log WITH (defer_binding = true) AS " + use_log));
+
+	struct BindingStatement {
+		string use_sequence;
+		string use_log;
+		//! How often two executions bind the view or the trigger
+		int64_t bindings;
+		//! Whether the result type is known without them
+		bool has_metadata;
+	};
+	const string create_view = "CREATE OR REPLACE VIEW v AS ";
+	const string create_trigger = "CREATE OR REPLACE TRIGGER tr AFTER INSERT ON watched INSERT INTO inserted ";
+	const vector<BindingStatement> statements = {{create_view + use_sequence, create_view + use_log, 2, false},
+	                                             {create_trigger + use_sequence, create_trigger + use_log, 2, false},
+	                                             {"COMMENT ON COLUMN unbound_sequence.range IS 'text'",
+	                                              "COMMENT ON COLUMN unbound_log.range IS 'text'", 1, true}};
+
+	const string count_values = "SELECT coalesce(max(last_value), 0) FROM duckdb_sequences()";
+	const string count_messages = "SELECT count(*) FROM duckdb_logs WHERE message = 'executed'";
+	int64_t bindings = 0;
+	// SQL cannot prepare these statements, the API can
+	for (auto &statement : statements) {
+		INFO(statement.use_sequence);
+		auto prepared = con.Prepare(statement.use_sequence);
+		REQUIRE(!prepared->HasError());
+		REQUIRE(prepared->MetadataAvailable() == statement.has_metadata);
+
+		// also in an aborted transaction
+		REQUIRE_NO_FAIL(con.Query("BEGIN"));
+		REQUIRE_FAIL(con.Query("INSERT INTO t VALUES (1)"));
+		auto prepared_in_aborted = con.Prepare(statement.use_log);
+		REQUIRE(!prepared_in_aborted->HasError());
+		auto refused = prepared_in_aborted->Execute();
+		REQUIRE_THAT(refused->GetError(), Catch::Matchers::Contains("Current transaction is aborted"));
+		REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+		auto result = con.Query(count_values);
+		REQUIRE(CHECK_COLUMN(result, 0, {bindings}));
+		result = con.Query(count_messages);
+		REQUIRE(CHECK_COLUMN(result, 0, {bindings}));
+
+		for (idx_t i = 0; i < 2; i++) {
+			REQUIRE_NO_FAIL(prepared->Execute());
+			REQUIRE_NO_FAIL(prepared_in_aborted->Execute());
+		}
+		bindings += statement.bindings;
+		result = con.Query(count_values);
+		REQUIRE(CHECK_COLUMN(result, 0, {bindings}));
+		result = con.Query(count_messages);
+		REQUIRE(CHECK_COLUMN(result, 0, {bindings}));
+	}
 }
 
 TEST_CASE("Test PhysicalExpressionScan chunk sizing with VALUES", "[api]") {

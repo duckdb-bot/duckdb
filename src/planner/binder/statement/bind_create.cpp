@@ -350,8 +350,12 @@ void Binder::SetCatalogLookupCallback(catalog_entry_callback_t callback) {
 void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
                       const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
                       const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-                      vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in) {
+                      vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in,
+                      bool prepare_only) {
 	auto view_binder = Binder::CreateBinder(context);
+	if (prepare_only) {
+		view_binder->SetPrepareOnly();
+	}
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
 
 	if (dependencies) {
@@ -418,7 +422,7 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 		stored_in = attached.GetStorageManager();
 	}
 	BindView(context, *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().SchemaPath(),
-	         dependencies, base.aliases, base.types, base.names, stored_in);
+	         dependencies, base.aliases, base.types, base.names, stored_in, IsPrepareOnly());
 }
 
 void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &info) {
@@ -868,6 +872,9 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 	// Set up trigger_expanded_tables to match runtime behavior.
 	// Set up trigger_creation_table to detect recursive triggers during the validation.
 	auto validation_binder = Binder::CreateBinder(context);
+	if (IsPrepareOnly()) {
+		validation_binder->SetPrepareOnly();
+	}
 	validation_binder->global_binder_state->trigger_expanded_tables.insert(table);
 	validation_binder->global_binder_state->trigger_creation_table = &table;
 	validation_binder->global_binder_state->trigger_creation_name = create_trigger_info.GetTriggerName();
@@ -1181,15 +1188,14 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			if (bound_provider->HasParameter()) {
 				throw InvalidInputException("Create Secret expressions can not have parameters!");
 			}
-			provider_string =
-			    StringUtil::Lower(ExpressionExecutor::EvaluateScalar(context, *bound_provider, true).ToString());
+			provider_string = StringUtil::Lower(FoldExpression(*bound_provider).ToString());
 		}
 		if (info.type) {
 			auto bound_type = default_binder.Bind(*info.type);
 			if (bound_type->HasParameter()) {
 				throw InvalidInputException("Create Secret expressions can not have parameters!");
 			}
-			type_string = StringUtil::Lower(ExpressionExecutor::EvaluateScalar(context, *bound_type, true).ToString());
+			type_string = StringUtil::Lower(FoldExpression(*bound_type).ToString());
 		}
 		if (info.scope) {
 			auto bound_scope = default_binder.Bind(*info.scope);
@@ -1197,7 +1203,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 				throw InvalidInputException("Create Secret expressions can not have parameters!");
 			}
 			// Execute all scope expressions
-			Value scope = ExpressionExecutor::EvaluateScalar(context, *bound_scope, true);
+			Value scope = FoldExpression(*bound_scope);
 			if (scope.type() == LogicalType::VARCHAR) {
 				scope_strings.push_back(scope.ToString());
 			} else if (scope.type() == LogicalType::LIST(LogicalType::VARCHAR)) {
@@ -1227,7 +1233,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			if (bound_value->HasParameter()) {
 				throw InvalidInputException("Create Secret expressions can not have parameters!");
 			}
-			bound_options.insert({option.first, ExpressionExecutor::EvaluateScalar(context, *bound_value, true)});
+			bound_options.insert({option.first, FoldExpression(*bound_value)});
 		}
 
 		CreateSecretInput create_secret_input {Identifier(type_string),

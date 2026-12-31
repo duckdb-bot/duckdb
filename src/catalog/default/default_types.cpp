@@ -511,6 +511,8 @@ TypeConstructorSet GetConstructors(const DefaultType &entry, const Identifier &n
 	} else {
 		result.AddFunction(TypeConstructor::Identity(name));
 	}
+	// most registrations leave the constructors unnamed, and the error of a failed bind lists them by name
+	result.ApplyToFunctions([&](TypeConstructor &constructor) { constructor.SetName(name); });
 	return result;
 }
 

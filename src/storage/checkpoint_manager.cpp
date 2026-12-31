@@ -426,6 +426,10 @@ void CheckpointReader::LoadCheckpoint(CatalogTransaction transaction, MetadataRe
 	});
 	deserializer.End();
 	deserializer.Unset<Catalog>();
+	// every index entry is read by now, so index storage info that is still there belongs to none of them
+	for (auto &index : indexes_without_storage_info) {
+		index.get().GetDataTableInfo().VerifyIndexStorageInfosTaken(index.get().name);
+	}
 }
 
 MetadataManager &SingleFileCheckpointReader::GetMetadataManager() {
@@ -689,6 +693,7 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 
 	// also, we have to read the root_block_pointer, which will not be valid for newer storage versions.
 	// This leads to different code paths in this function.
+	const auto has_root_block_pointer = deserializer.CanDeserializeProperty(101, "root_block_pointer");
 	auto root_block_pointer =
 	    deserializer.ReadPropertyWithExplicitDefault<BlockPointer>(101, "root_block_pointer", BlockPointer());
 
@@ -716,21 +721,35 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 	auto &table_info = data_table.GetDataTableInfo();
 
 	IndexStorageInfo index_storage_info;
+	// An index without its data is never bound: the table stays readable, and modifying it raises an error that asks
+	// to create the index again.
+	bool storage_missing = false;
 	if (root_block_pointer.IsValid()) {
 		// Read older duckdb files.
 		index_storage_info.name = index.name;
 		index_storage_info.root_block_ptr = root_block_pointer;
-	} else {
+		// The table data of these files holds the same root block pointer.
+		table_info->RemoveIndexStorageInfo(root_block_pointer);
+	} else if (has_root_block_pointer) {
+		// Only DuckDB 0.9 writes the pointer into the index entry, and it is invalid for an index without keys.
+		index_storage_info = ART::GetEmptyStorageInfo(index.name);
+		indexes_without_storage_info.push_back(index);
+	} else if (table_info->HasIndexStorageInfo(index.name)) {
 		// Extract the matching index storage info (moves it out of the stored collection).
 		index_storage_info = table_info->ExtractIndexStorageInfo(index.name);
+		// An ART has allocators even without keys. They are missing if a later version wrote back an index of DuckDB
+		// 0.9 that it had not bound, which loses the keys.
+		storage_missing = info.index_type == ART::TYPE_NAME && !index_storage_info.IsValid();
+	} else {
+		// COPY FROM DATABASE in DuckDB 1.1 wrote index entries without their data.
+		storage_missing = true;
+		indexes_without_storage_info.push_back(index);
 	}
-
-	D_ASSERT(index_storage_info.IsValid());
-	D_ASSERT(!index_storage_info.name.empty());
+	D_ASSERT(storage_missing || (index_storage_info.IsValid() && !index_storage_info.name.empty()));
 
 	// Create an unbound index and add it to the table.
 	auto unbound_index = make_uniq<UnboundIndex>(std::move(create_info), std::move(index_storage_info),
-	                                             TableIOManager::Get(data_table), data_table.db);
+	                                             TableIOManager::Get(data_table), data_table.db, storage_missing);
 	table_info->GetIndexes().AddIndex(std::move(unbound_index), index.oid, ConstraintCheckMode::DEFAULT);
 }
 

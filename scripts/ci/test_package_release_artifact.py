@@ -165,7 +165,11 @@ class PackageReleaseArtifactTest(unittest.TestCase):
             (source / "duckdb").write_bytes(b"duckdb")
             (source / "test" / "unittest").write_bytes(b"unittest")
             (source / "test" / "run").write_text("# runner\n", encoding="utf-8")
-            probes = ("block_allocator_fault_injection", "scheduler_thread_creation")
+            probes = (
+                "block_allocator_fault_injection",
+                "scheduler_thread_creation",
+                "freed_block_reuse_fault_injection",
+            )
             for name in probes:
                 probe = source / "test" / name
                 probe.write_bytes(name.encode("utf-8"))

@@ -1,0 +1,91 @@
+# name: test/sql/extensions/planner_extension_execute.test
+# description: A post-bind hook of a planner extension changes the plan of an EXECUTE once
+# group: [extensions]
+
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+
+statement ok
+SET add_column_enabled = true;
+
+statement ok
+CREATE TABLE t (i INTEGER);
+
+statement ok
+INSERT INTO t VALUES (42);
+
+query IT
+SELECT i FROM t;
+----
+42	quack
+
+# a statement that reads a table is planned again by its EXECUTE
+statement ok
+PREPARE scan AS SELECT i FROM t;
+
+query IT
+EXECUTE scan;
+----
+42	quack
+
+query IT
+EXECUTE scan;
+----
+42	quack
+
+# so is a statement with a parameter that has no type
+statement ok
+PREPARE untyped AS SELECT i + $1 FROM t;
+
+query IT
+EXECUTE untyped(1);
+----
+43	quack
+
+# a statement that keeps the plan of its PREPARE
+statement ok
+PREPARE constant AS SELECT $1::INTEGER + 1;
+
+query IT
+EXECUTE constant(41);
+----
+42	quack
+
+# an INSERT with RETURNING
+statement ok
+PREPARE returning_row AS INSERT INTO t SELECT i + $1::INTEGER FROM t RETURNING i;
+
+query IT
+EXECUTE returning_row(1);
+----
+43	quack
+
+# after the search path changed a statement without a kept plan binds with its values
+statement ok
+CREATE SCHEMA other;
+
+statement ok
+CREATE TABLE other.t (i INTEGER);
+
+statement ok
+INSERT INTO other.t VALUES (7);
+
+statement ok
+SET schema = 'other';
+
+query IT
+EXECUTE scan;
+----
+7	quack
+
+# and a statement that kept its plan is prepared again
+query IT
+EXECUTE constant(41);
+----
+42	quack

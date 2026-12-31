@@ -86,6 +86,9 @@ public:
 		return std::move(art);
 	}
 
+	//! Reads the storage information of an index in a file of DuckDB 0.9. An index without keys has an invalid pointer
+	static IndexStorageInfo ReadOldStorageInfo(MetadataManager &metadata_manager, const BlockPointer &pointer);
+
 	static IndexType GetARTIndexType();
 
 	//! Root of the tree.
@@ -252,7 +255,6 @@ private:
 	IndexStorageInfo PrepareSerialize(ARTSerializationFormat target_format);
 	//! Get the serialization format of the ART based on the active storage version.
 	static ARTSerializationFormat GetSerializationFormat(StorageVersion storage_version);
-	void Deserialize(const BlockPointer &pointer);
 	void SetPrefixCount(const IndexStorageInfo &info);
 
 	string ToStringInternal(bool display_ascii);

@@ -62,7 +62,7 @@ struct IndexStorageInfo {
 	//! The name.
 	Identifier name;
 	//! The storage root.
-	idx_t root;
+	idx_t root = 0;
 	//! Any index specialization can provide additional key-Value settings via this map.
 	case_insensitive_map_t<Value> options;
 	//! Serialization information for fixed-size allocator memory.
@@ -73,16 +73,13 @@ struct IndexStorageInfo {
 	//! Second dimension: The buffers of each fixed-size allocator.
 	vector<vector<IndexBufferInfo>> buffers;
 
-	//! The root block pointer of the index. Necessary to support older storage files.
-	BlockPointer root_block_ptr;
-
 	//! Returns true, if IndexStorageInfo holds information to deserialize an index.
 	//! Note that the name can be misleading - any index that is empty (no nodes, etc.) might
-	//! also have neither a root_block_ptr nor allocator_infos.
+	//! also not have allocator_infos.
 	//! Ensure that your index constructor initializes an empty index correctly without the
-	//! need for these fields.
+	//! need for this field.
 	bool IsValid() const {
-		return root_block_ptr.IsValid() || !allocator_infos.empty();
+		return !allocator_infos.empty();
 	}
 
 	void Serialize(Serializer &serializer) const;

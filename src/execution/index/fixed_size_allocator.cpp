@@ -393,26 +393,24 @@ void FixedSizeAllocator::Init(const FixedSizeAllocatorInfo &info) {
 	NextBufferWithFreeSpace();
 }
 
-void FixedSizeAllocator::Deserialize(MetadataManager &metadata_manager, const BlockPointer &block_pointer) {
+FixedSizeAllocatorInfo FixedSizeAllocator::ReadOldInfo(MetadataManager &metadata_manager,
+                                                       const BlockPointer &block_pointer) {
 	MetadataReader reader(metadata_manager, block_pointer);
-	segment_size = reader.Read<idx_t>();
+	FixedSizeAllocatorInfo info;
+	info.segment_size = reader.Read<idx_t>();
 	auto buffer_count = reader.Read<idx_t>();
 	auto buffers_with_free_space_count = reader.Read<idx_t>();
 
-	total_segment_count = 0;
-
 	for (idx_t i = 0; i < buffer_count; i++) {
-		auto buffer_id = reader.Read<idx_t>();
-		auto buffer_block_pointer = reader.Read<BlockPointer>();
-		auto segment_count = reader.Read<idx_t>();
-		auto allocation_size = reader.Read<idx_t>();
-		buffers[buffer_id] =
-		    make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, allocation_size, buffer_block_pointer);
-		total_segment_count += segment_count;
+		info.buffer_ids.push_back(reader.Read<idx_t>());
+		info.block_pointers.push_back(reader.Read<BlockPointer>());
+		info.segment_counts.push_back(reader.Read<idx_t>());
+		info.allocation_sizes.push_back(reader.Read<idx_t>());
 	}
 	for (idx_t i = 0; i < buffers_with_free_space_count; i++) {
-		buffers_with_free_space.insert(reader.Read<idx_t>());
+		info.buffers_with_free_space.push_back(reader.Read<idx_t>());
 	}
+	return info;
 }
 
 idx_t FixedSizeAllocator::GetAvailableBufferId() const {

@@ -718,8 +718,9 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 	IndexStorageInfo index_storage_info;
 	if (root_block_pointer.IsValid()) {
 		// Read older duckdb files.
+		auto &metadata_manager = TableIOManager::Get(data_table).GetMetadataManager();
+		index_storage_info = ART::ReadOldStorageInfo(metadata_manager, root_block_pointer);
 		index_storage_info.name = index.name;
-		index_storage_info.root_block_ptr = root_block_pointer;
 	} else {
 		// Extract the matching index storage info (moves it out of the stored collection).
 		index_storage_info = table_info->ExtractIndexStorageInfo(index.name);
@@ -832,24 +833,21 @@ void CheckpointReader::ReadTableData(CatalogTransaction transaction, Deserialize
 		                              next_row_id, total_rows);
 	}
 
-	if (!index_storage_infos.empty()) {
-		bound_info.indexes = std::move(index_storage_infos);
-
-	} else {
-		// This is an old duckdb file containing index pointers and deprecated storage.
-		for (idx_t i = 0; i < index_pointers.size(); i++) {
-			// Deprecated storage is always true for old duckdb files.
-			IndexStorageInfo index_storage_info;
-			index_storage_info.root_block_ptr = index_pointers[i];
-			bound_info.indexes.push_back(std::move(index_storage_info));
-		}
-	}
-
 	// FIXME: icky downcast to get the underlying MetadataReader
 	DynamicCastCheck<BinaryDeserializer>(&deserializer);
 	auto &binary_deserializer = static_cast<BinaryDeserializer &>(deserializer);
 	DynamicCastCheck<MetadataReader>(&binary_deserializer.GetStream());
 	auto &reader = static_cast<MetadataReader &>(binary_deserializer.GetStream());
+
+	if (!index_storage_infos.empty()) {
+		bound_info.indexes = std::move(index_storage_infos);
+
+	} else {
+		// This is an old duckdb file containing index pointers and deprecated storage.
+		for (auto &index_pointer : index_pointers) {
+			bound_info.indexes.push_back(ART::ReadOldStorageInfo(reader.GetMetadataManager(), index_pointer));
+		}
+	}
 
 	vector<MetaBlockPointer> read_pointers;
 	MetadataReader table_data_reader(reader.GetMetadataManager(), table_pointer, read_pointers);

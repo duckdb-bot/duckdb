@@ -126,8 +126,8 @@ public:
 	vector<IndexBufferInfo> InitSerializationToWAL();
 	//! Initialize a fixed-size allocator from allocator storage information
 	void Init(const FixedSizeAllocatorInfo &info);
-	//! Deserializes all metadata of older storage files
-	void Deserialize(MetadataManager &metadata_manager, const BlockPointer &block_pointer);
+	//! Reads the allocator storage information of older storage files
+	static FixedSizeAllocatorInfo ReadOldInfo(MetadataManager &metadata_manager, const BlockPointer &block_pointer);
 
 	//! Returns true, if the allocator does not contain any segments.
 	inline bool Empty() {

@@ -136,12 +136,6 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 		throw InternalException("Cannot load index %s as an ART: %s", name, encoding_difference);
 	}
 
-	if (info.root_block_ptr.IsValid()) {
-		// Backwards compatibility.
-		Deserialize(info.root_block_ptr);
-		return;
-	}
-
 	// Set the root node and initialize the allocators.
 	root_ptr.Set(info.root);
 	InitAllocators(info);
@@ -1385,24 +1379,21 @@ void ART::InitAllocators(const IndexStorageInfo &info) {
 	}
 }
 
-void ART::Deserialize(const BlockPointer &pointer) {
-	D_ASSERT(pointer.IsValid());
-
-	auto &metadata_manager = table_io_manager.GetMetadataManager();
-	MetadataReader reader(metadata_manager, pointer);
-	root_ptr = reader.Read<NodePtr>();
-
-	for (idx_t i = 0; i < DEPRECATED_ALLOCATOR_COUNT; i++) {
-		(*allocators)[i]->Deserialize(metadata_manager, reader.Read<BlockPointer>());
+IndexStorageInfo ART::ReadOldStorageInfo(MetadataManager &metadata_manager, const BlockPointer &pointer) {
+	IndexStorageInfo info;
+	if (!pointer.IsValid()) {
+		return info;
 	}
+
+	MetadataReader reader(metadata_manager, pointer);
+	info.root = reader.Read<NodePtr>().Get();
+	for (idx_t i = 0; i < DEPRECATED_ALLOCATOR_COUNT; i++) {
+		info.allocator_infos.push_back(FixedSizeAllocator::ReadOldInfo(metadata_manager, reader.Read<BlockPointer>()));
+	}
+	return info;
 }
 
 void ART::SetPrefixCount(const IndexStorageInfo &info) {
-	if (info.IsValid() && info.root_block_ptr.IsValid()) {
-		prefix_count = PrefixHandle::DEPRECATED_COUNT;
-		return;
-	}
-
 	if (info.IsValid()) {
 		auto serialized_count = info.allocator_infos[0].segment_size - PrefixHandle::METADATA_SIZE;
 		prefix_count = NumericCast<uint8_t>(serialized_count);

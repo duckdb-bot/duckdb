@@ -1,0 +1,134 @@
+# name: test/sql/index/art/storage/test_art_load_old_format.test
+# description: Indexes in a file of DuckDB 0.9 are loaded like the indexes in later files
+# group: [storage]
+
+# data/storage/index_0-9-1.db was written with a 64-bit version of duckdb.
+require 64bit
+
+# The database is written with a vector size of 2048.
+require vector_size 2048
+
+statement ok
+SET checkpoint_on_detach = 'ENABLED';
+
+# a rollback of a drop and a checkpoint keep the keys of an index that no statement has used
+unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/load_old_format_checkpoint.db
+
+statement ok
+ATTACH '{TEST_DIR}/load_old_format_checkpoint.db' AS written;
+
+statement ok
+BEGIN
+
+statement ok
+DROP INDEX written.idx_2;
+
+statement ok
+DROP TABLE written.idx_tbl;
+
+statement ok
+ROLLBACK
+
+statement ok
+CREATE TABLE written.other AS SELECT 1 AS x;
+
+statement ok
+DETACH written;
+
+# the storage version of these indexes is not known, so none is written
+query I
+SELECT contains(hex(content), hex('storage_version'::BLOB))
+FROM read_blob('{TEST_DIR}/load_old_format_checkpoint.db');
+----
+false
+
+statement ok
+ATTACH '{TEST_DIR}/load_old_format_checkpoint.db' AS written;
+
+query III
+SELECT i, j, k FROM written.idx_tbl WHERE i = 11;
+----
+11	22	31
+
+statement ok
+DELETE FROM written.idx_tbl WHERE j = 22;
+
+query I
+SELECT count(*) FROM written.idx_tbl WHERE i = 11;
+----
+0
+
+statement error
+INSERT INTO written.pk_tbl VALUES (3, 'grace');
+----
+Constraint Error: Duplicate key "id: 3" violates primary key constraint
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+# changes that empty a buffer of an index before the first checkpoint
+unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/load_old_format_change.db
+
+statement ok
+ATTACH '{TEST_DIR}/load_old_format_change.db' AS changed;
+
+statement ok
+DELETE FROM changed.fk_tbl WHERE id = 3;
+
+statement ok
+INSERT INTO changed.pk_tbl VALUES (4, 'dana');
+
+statement ok
+INSERT INTO changed.pk_tbl VALUES (5, 'emil');
+
+query II
+SELECT id, name FROM changed.pk_tbl WHERE id = 5;
+----
+5	emil
+
+query I
+SELECT id FROM changed.fk_tbl;
+----
+2
+
+# dropping an index that no statement has used frees its blocks
+unzip data/storage/index_0-9-1.db.gz {TEST_DIR}/load_old_format_drop.db
+
+statement ok
+SET debug_verify_blocks = true;
+
+statement ok
+ATTACH '{TEST_DIR}/load_old_format_drop.db' AS dropped;
+
+query I
+SELECT free_blocks FROM pragma_database_size() WHERE database_name = 'dropped';
+----
+0
+
+statement ok
+DROP INDEX dropped.idx_2;
+
+statement ok
+CHECKPOINT dropped;
+
+query I
+SELECT free_blocks > 0 FROM pragma_database_size() WHERE database_name = 'dropped';
+----
+true
+
+statement ok
+DROP TABLE dropped.idx_tbl;
+
+statement ok
+DROP TABLE dropped.fk_tbl;
+
+statement ok
+DROP TABLE dropped.pk_tbl;
+
+statement ok
+CHECKPOINT dropped;
+
+query I
+SELECT used_blocks FROM pragma_database_size() WHERE database_name = 'dropped';
+----
+1

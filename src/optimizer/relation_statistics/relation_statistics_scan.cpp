@@ -481,6 +481,11 @@ static void ApplyDirectFilterDomain(RelationStats &stats, const Expression &expr
 		}
 		return;
 	}
+	if (!scan_binding &&
+	    !RelationStatisticsHelper::EstimateDirectFilterDomain(expression, optional<ColumnBinding>(), 0).IsValid()) {
+		// without a target and with a maximum of 0 this is invalid only if the filter bounds none of the columns
+		return;
+	}
 	// A conservative bound admits more expressions than a finite row estimate, including bounded conjunctions.
 	for (auto &column : stats.columns) {
 		if (scan_binding && column.binding != *scan_binding) {

@@ -242,8 +242,11 @@ void ColumnBindingResolver::VisitOperator(LogicalOperator &op) {
 unique_ptr<Expression> ColumnBindingResolver::VisitReplace(BoundColumnRefExpression &expr,
                                                            unique_ptr<Expression> *expr_ptr) {
 	D_ASSERT(expr.Depth() == 0);
+	// most operators return a column at its own column index, so look there first
+	const auto column_index = expr.Binding().column_index.GetIndexUnsafe();
+	const bool at_column_index = column_index < bindings.size() && expr.Binding() == bindings[column_index];
 	// check the current set of column bindings to see which index corresponds to the column reference
-	for (idx_t i = 0; i < bindings.size(); i++) {
+	for (idx_t i = at_column_index ? column_index : 0; i < bindings.size(); i++) {
 		if (expr.Binding() == bindings[i]) {
 			if (!types.empty()) {
 				// LCOV_EXCL_START

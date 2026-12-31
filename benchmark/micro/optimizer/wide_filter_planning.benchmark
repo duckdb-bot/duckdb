@@ -1,0 +1,22 @@
+# name: benchmark/micro/optimizer/wide_filter_planning.benchmark
+# description: Plan and run 19985 comparisons between the columns of a relation with 4000 columns
+# group: [optimizer]
+
+name Wide Filter Planning
+group micro
+subgroup optimizer
+
+load
+CREATE TABLE t AS FROM query(
+    'SELECT ' || array_to_string(list_transform(range(4000), lambda k: format('i + {} AS c{}', k, k)), ', ') || ' FROM range(100) r(i)');
+SET VARIABLE wide_filter_sql = (
+	SELECT 'SELECT count(*) FROM (FROM t LIMIT 10) WHERE '
+		|| string_agg(format('c{} < c{}', a, a + b), ' AND ' ORDER BY a, b)
+	FROM range(4000) r1(a), range(1, 6) r2(b)
+	WHERE a + b < 4000);
+
+run
+FROM query(getvariable('wide_filter_sql'));
+
+result I
+10

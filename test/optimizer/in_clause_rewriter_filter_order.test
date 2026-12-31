@@ -1,0 +1,143 @@
+# name: test/optimizer/in_clause_rewriter_filter_order.test
+# description: The join of a large IN list runs after the filter expressions that stand in front of the list
+# group: [optimizer]
+
+statement ok
+CREATE TABLE secrets AS
+SELECT * FROM (VALUES (1, 'hidden', '0', '0'), (2, '7', '1', '1'), (3, '9', '1', '1')) v(id, s, k, j);
+
+# the guard in front of the list removes the row on which the cast of the list fails
+query I
+SELECT count(*) FROM secrets WHERE k::BOOLEAN AND s::INT IN (3, 5, 7, 9, 11);
+----
+2
+
+query I
+SELECT count(*) FROM secrets WHERE k::BOOLEAN AND s::INT NOT IN (3, 5, 8, 10, 11);
+----
+2
+
+query I
+SELECT count(*) FROM secrets WHERE k::BOOLEAN AND NOT (s::INT IN (3, 5, 8, 10, 11));
+----
+2
+
+# an expression behind the list runs on the rows that the list keeps, and so does a second list
+statement ok
+CREATE TABLE steps AS
+SELECT *
+FROM (VALUES (1, 'hidden', '0', 'bad'), (2, '7', '1', '70'), (3, '8', '1', 'bad'), (4, '9', '1', '90')) v(id, s, k, j);
+
+query I
+SELECT id FROM steps WHERE k::BOOLEAN AND s::INT IN (1, 3, 5, 7, 9) AND j::INT > 0 ORDER BY id;
+----
+2
+4
+
+query I
+SELECT id FROM steps WHERE k::BOOLEAN AND s::INT IN (1, 3, 5, 7, 9) AND j::INT IN (10, 30, 50, 70, 90) ORDER BY id;
+----
+2
+4
+
+# a list whose constants cannot be evaluated stays in the filter, and a list inside it follows the guard as well
+statement ok
+CREATE TABLE lone AS SELECT 1 AS id, '0' AS k;
+
+query I
+SELECT count(*) FROM lone WHERE k::BOOLEAN AND id IN (('bad'::INT IN (1, 3, 5, 7, 9))::INT, 3, 5, 7, 9);
+----
+0
+
+query I
+SELECT count(*) FROM lone WHERE k::BOOLEAN AND id NOT IN (('bad'::INT IN (1, 3, 5, 7, 9))::INT, 3, 5, 7, 9);
+----
+0
+
+# a volatile probe is evaluated for the rows that the guard keeps
+statement ok
+CREATE SEQUENCE probes;
+
+query I
+SELECT count(*) FROM secrets WHERE k::BOOLEAN AND nextval('probes') IN (1, 2, 3, 4, 5);
+----
+2
+
+query I
+SELECT currval('probes');
+----
+2
+
+# a barrier around the list runs it after the filters next to it, also when its probe cannot fail
+query I
+SELECT count(*) FROM secrets WHERE k::INT > 0 AND j::INT > 0 AND __internal_barrier(s::INT IN (3, 5, 7, 9, 11));
+----
+2
+
+statement ok
+CREATE SEQUENCE barred_probes;
+
+query I
+SELECT count(*)
+FROM secrets
+WHERE k::INT > 0 AND j::INT > 0 AND __internal_barrier(nextval('barred_probes') IN (1, 2, 3, 4, 5));
+----
+2
+
+query I
+SELECT currval('barred_probes');
+----
+2
+
+# the filters of a secure view stand in front of the list of its caller
+statement ok
+CREATE SECURE VIEW visible AS SELECT * FROM secrets WHERE k::INT > 0 AND j::INT > 0;
+
+query I
+SELECT count(*) FROM visible WHERE s::INT IN (3, 5, 7, 9, 11);
+----
+2
+
+query I
+SELECT count(*) FROM visible WHERE s::INT NOT IN (3, 5, 8, 10, 11);
+----
+2
+
+query I
+SELECT count(*)
+FROM visible
+WHERE (CASE WHEN k = '0' THEN error('hidden row ' || s) ELSE s::INT END) IN (3, 5, 7, 9, 11);
+----
+2
+
+statement ok
+SET explain_output = 'OPTIMIZED_ONLY';
+
+# the join of the list stands between the filter on its marker and a filter with the guards
+query II
+EXPLAIN SELECT count(*) FROM secrets WHERE k::BOOLEAN AND j::BOOLEAN AND s::INT IN (3, 5, 7, 9, 11);
+----
+logical_opt	<REGEX>:.*Filter.*IN \(\.\.\.\).*MARK.*Filter.*CAST\(k AS BOOLEAN\).*
+
+# a barrier around a list whose probe cannot fail keeps the join on the guards as well
+query II
+EXPLAIN SELECT count(*)
+FROM secrets
+WHERE k::INT > 0 AND j::INT > 0 AND __internal_barrier(id IN (1, 2, 3, 4, 5));
+----
+logical_opt	<REGEX>:.*MARK.*Filter.*CAST\(k AS INTEGER\).*
+
+# a list whose probe cannot fail still joins below the whole filter
+query II
+EXPLAIN SELECT count(*)
+FROM (SELECT * FROM secrets LIMIT 10) q
+WHERE k::BOOLEAN AND j::BOOLEAN AND id IN (1, 2, 3, 4, 5);
+----
+logical_opt	<REGEX>:.*Filter.*CAST\(k AS BOOLEAN\).*Comparison Join.*
+
+query II
+EXPLAIN SELECT count(*)
+FROM (SELECT * FROM secrets LIMIT 10) q
+WHERE k::BOOLEAN AND j::BOOLEAN AND id IN (1, 2, 3, 4, 5);
+----
+logical_opt	<!REGEX>:.*Comparison Join.*Filter.*

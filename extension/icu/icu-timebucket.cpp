@@ -47,18 +47,28 @@ struct ICUTimeBucket : public ICUDateFunc {
 		}
 	}
 
+	static inline int64_t PositiveRemainder(int64_t value, int64_t width) {
+		auto remainder = value % width;
+		return remainder < 0 ? remainder + width : remainder;
+	}
+
 	static inline timestamp_tz_t WidthConvertibleToMicrosCommon(int64_t bucket_width_micros, const timestamp_tz_t ts,
-	                                                            const timestamp_tz_t origin, TZCalendar &calendar) {
+	                                                            const timestamp_tz_t origin) {
 		if (!bucket_width_micros) {
 			throw OutOfRangeException("Can't bucket using zero microseconds");
 		}
-		int64_t ts_micros = SubtractOverflowCheck(ts.micros, origin.micros);
-		int64_t result_micros = (ts_micros / bucket_width_micros) * bucket_width_micros;
-		if (ts_micros < 0 && ts_micros % bucket_width_micros != 0) {
-			result_micros = SubtractOverflowCheck(result_micros, bucket_width_micros);
+		// the distance past the start of the bucket, from remainders as the distance from the origin may overflow
+		auto remainder =
+		    PositiveRemainder(ts.micros, bucket_width_micros) - PositiveRemainder(origin.micros, bucket_width_micros);
+		if (remainder < 0) {
+			remainder += bucket_width_micros;
+		}
+		timestamp_tz_t bucket;
+		if (!TrySubtract(ts.micros, remainder, bucket.micros) || !IsFinite(bucket)) {
+			throw OutOfRangeException("Overflow in TIME_BUCKET: the result is not a finite TIMESTAMP");
 		}
 
-		return Add(calendar, origin, Interval::Make(0, 0, result_micros));
+		return bucket;
 	}
 
 	//! Add resolves a local time that occurs twice (e.g. when the clocks are turned back) to its latter occurrence.
@@ -141,7 +151,7 @@ struct ICUTimeBucket : public ICUDateFunc {
 	                             timestamp_tz_t origin, TZCalendar &calendar) {
 		switch (type) {
 		case BucketWidthType::CONVERTIBLE_TO_MICROS:
-			return WidthConvertibleToMicrosCommon(bucket_width.micros, ts, origin, calendar);
+			return WidthConvertibleToMicrosCommon(bucket_width.micros, ts, origin);
 		case BucketWidthType::CONVERTIBLE_TO_DAYS:
 			return WidthConvertibleToDaysCommon(bucket_width.days, ts, origin, calendar);
 		case BucketWidthType::CONVERTIBLE_TO_MONTHS:
@@ -249,7 +259,8 @@ struct ICUTimeBucket : public ICUDateFunc {
 			    const auto ts = TruncCast<TB, timestamp_tz_t>(tb);
 			    cache.SetTimeZone(calendar.GetCalendar(), tz);
 			    const auto type = types.Get(bucket_width);
-			    const auto origin = FromNaive(calendar.GetCalendar(), timestamp_t {DefaultOrigin(type)});
+			    // the default origin is read on the cached calendar of the zone, whose era field the rows never change
+			    const auto origin = FromNaive(cache.GetCalendar(tz), timestamp_t {DefaultOrigin(type)});
 			    if (!IsFinite(ts)) {
 				    return ts;
 			    }

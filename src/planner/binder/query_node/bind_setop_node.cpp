@@ -387,10 +387,7 @@ static unique_ptr<SelectNode> MoveSetOpModifiersToResult(OrderBinder &order_bind
 	return outer;
 }
 
-BoundStatement Binder::BindNode(SetOperationNode &statement) {
-	// looks at the select lists as they are written: binding the children qualifies their column names
-	auto modifiers_need_result = SetOpModifiersNeedResult(statement);
-	BoundSetOperationNode result;
+void Binder::BindSetOpChildren(SetOperationNode &statement, BoundSetOperationNode &result) {
 	result.setop_type = statement.setop_type;
 	result.setop_all = statement.setop_all;
 
@@ -414,36 +411,52 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		result.bound_children.push_back(std::move(child_node));
 		result.child_binders.push_back(std::move(child_binder));
 	}
+}
 
+void Binder::BindSetOpColumns(BoundSetOperationNode &result) {
+	// UNION ALL BY POSITION - the columns of both sides must match exactly
+	result.names = result.bound_children[0].names;
+	auto result_columns = result.bound_children[0].types.size();
+	for (idx_t i = 1; i < result.bound_children.size(); ++i) {
+		if (result.bound_children[i].types.size() != result_columns) {
+			throw BinderException("Set operations can only apply to expressions with the "
+			                      "same number of result columns");
+		}
+	}
+
+	// figure out the types of the setop result by picking the max of both
+	result.types.clear();
+	result.types.reserve(result_columns);
+	for (idx_t i = 0; i < result_columns; i++) {
+		auto result_type = result.bound_children[0].types[i];
+		for (idx_t child_idx = 1; child_idx < result.bound_children.size(); ++child_idx) {
+			auto &child_types = result.bound_children[child_idx].types;
+			result_type = LogicalType::ForceMaxLogicalType(context, result_type, child_types[i]);
+		}
+		if (!CanContainNulls()) {
+			if (ExpressionBinder::ContainsNullType(result_type)) {
+				result_type = ExpressionBinder::ExchangeNullType(result_type);
+			}
+		}
+		result.types.push_back(std::move(result_type));
+	}
+}
+
+BoundStatement Binder::BindNode(SetOperationNode &statement) {
+	// looks at the select lists as they are written: binding the children qualifies their column names
+	auto modifiers_need_result = SetOpModifiersNeedResult(statement);
+	BoundSetOperationNode result;
+	BindSetOpChildren(statement, result);
+	return FinishSetOp(statement, result, modifiers_need_result);
+}
+
+BoundStatement Binder::FinishSetOp(SetOperationNode &statement, BoundSetOperationNode &result,
+                                   bool modifiers_need_result) {
 	if (result.setop_type == SetOperationType::UNION_BY_NAME) {
 		// UNION BY NAME - merge the columns from all sides
 		BuildUnionByNameInfo(result);
 	} else {
-		// UNION ALL BY POSITION - the columns of both sides must match exactly
-		result.names = result.bound_children[0].names;
-		auto result_columns = result.bound_children[0].types.size();
-		for (idx_t i = 1; i < result.bound_children.size(); ++i) {
-			if (result.bound_children[i].types.size() != result_columns) {
-				throw BinderException("Set operations can only apply to expressions with the "
-				                      "same number of result columns");
-			}
-		}
-
-		// figure out the types of the setop result by picking the max of both
-		result.types.reserve(result_columns);
-		for (idx_t i = 0; i < result_columns; i++) {
-			auto result_type = result.bound_children[0].types[i];
-			for (idx_t child_idx = 1; child_idx < result.bound_children.size(); ++child_idx) {
-				auto &child_types = result.bound_children[child_idx].types;
-				result_type = LogicalType::ForceMaxLogicalType(context, result_type, child_types[i]);
-			}
-			if (!CanContainNulls()) {
-				if (ExpressionBinder::ContainsNullType(result_type)) {
-					result_type = ExpressionBinder::ExchangeNullType(result_type);
-				}
-			}
-			result.types.push_back(std::move(result_type));
-		}
+		BindSetOpColumns(result);
 	}
 
 	if (!statement.setop_all) {

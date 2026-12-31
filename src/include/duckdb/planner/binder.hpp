@@ -704,6 +704,12 @@ private:
 	unique_ptr<LogicalOperator> CreatePlan(BoundQueryNode &node);
 
 	void BuildUnionByNameInfo(BoundSetOperationNode &result);
+	//! Binds the SELECTs of a set operation one by one
+	void BindSetOpChildren(SetOperationNode &statement, BoundSetOperationNode &result);
+	//! Resolves the names and the common types of the bound SELECTs by position
+	void BindSetOpColumns(BoundSetOperationNode &result);
+	//! Combines the bound SELECTs into the result of a set operation
+	BoundStatement FinishSetOp(SetOperationNode &statement, BoundSetOperationNode &result, bool modifiers_need_result);
 
 	BoundStatement BindJoin(Binder &parent, TableRef &ref);
 	BoundStatement Bind(BaseTableRef &ref);

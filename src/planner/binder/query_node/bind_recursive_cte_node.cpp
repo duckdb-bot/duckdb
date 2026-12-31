@@ -6,6 +6,7 @@
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
+#include "duckdb/parser/query_node/set_operation_node.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
@@ -15,6 +16,7 @@
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/planner/query_node/bound_set_operation_node.hpp"
 
 namespace duckdb {
 
@@ -35,7 +37,18 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	auto setop_index = GenerateTableIndex();
 
 	auto left_binder = Binder::CreateBinder(context, this);
-	auto left = left_binder->BindNode(*statement.left);
+	BoundStatement left;
+	// the leading SELECTs of a longer UNION are combined when it is known whether the last one reads the CTE
+	auto leading_selects = statement.GetLeadingSelects();
+	BoundSetOperationNode selects;
+	if (leading_selects) {
+		left_binder->BindSetOpChildren(*leading_selects, selects);
+		left_binder->BindSetOpColumns(selects);
+		left.names = selects.names;
+		left.types = selects.types;
+	} else {
+		left = left_binder->BindNode(*statement.left);
+	}
 
 	BoundStatement result;
 	// the result types of the CTE are the types of the LHS
@@ -233,6 +246,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	}
 
 	auto right_binder = Binder::CreateBinder(context, this);
+	right_binder->SetCanContainNulls(true);
 
 	// Add bindings of left side to temporary CTE bindings context
 	BindingAlias cte_alias(statement.ctename);
@@ -261,6 +275,22 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 		throw NotImplementedException("FIXME: bind modifiers in recursive CTE");
 	}
 
+	auto recurring_binding = right_binder->GetCTEBinding(BindingAlias("recurring", ctename));
+	bool ref_recurring = recurring_binding && recurring_binding->IsReferenced();
+	auto cte_binding = right_binder->GetCTEBinding(BindingAlias(ctename));
+	bool ref_cte = cte_binding && cte_binding->IsReferenced();
+	if (leading_selects) {
+		if (!ref_cte && !ref_recurring && !is_using_key) {
+			// nothing is recursive, so all SELECTs form one UNION
+			selects.bound_children.push_back(std::move(right));
+			selects.child_binders.push_back(std::move(right_binder));
+			auto union_result = FinishSetOp(*leading_selects, selects, false);
+			union_result.names = std::move(result.names);
+			return union_result;
+		}
+		left = left_binder->FinishSetOp(*leading_selects, selects, false);
+	}
+
 	// Generate the logical plan for the left and right sides of the set operation
 	left_binder->is_outside_flattened = is_outside_flattened;
 	right_binder->is_outside_flattened = is_outside_flattened;
@@ -272,12 +302,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	left_node = CastLogicalOperatorToTypes(left.types, internal_types, std::move(left_node));
 	right_node = CastLogicalOperatorToTypes(right.types, internal_types, std::move(right_node));
 
-	auto recurring_binding = right_binder->GetCTEBinding(BindingAlias("recurring", ctename));
-	bool ref_recurring = recurring_binding && recurring_binding->IsReferenced();
-
 	// Check if there is a reference to the recursive or recurring table, if not create a set operator.
-	auto cte_binding = right_binder->GetCTEBinding(BindingAlias(ctename));
-	bool ref_cte = cte_binding && cte_binding->IsReferenced();
 	if (!ref_cte && !ref_recurring) {
 		auto root = make_uniq<LogicalSetOperation>(setop_index, internal_types.size(), std::move(left_node),
 		                                           std::move(right_node), LogicalOperatorType::LOGICAL_UNION,

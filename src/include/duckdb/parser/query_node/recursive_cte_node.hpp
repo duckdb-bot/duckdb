@@ -9,10 +9,12 @@
 #pragma once
 
 #include "duckdb/common/identifier.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/parser/query_node.hpp"
 
 namespace duckdb {
+class SetOperationNode;
 
 class RecursiveCTENode : public QueryNode {
 public:
@@ -34,6 +36,9 @@ public:
 	vector<unique_ptr<ParsedExpression>> key_targets;
 
 public:
+	//! The SELECTs before the last one of a UNION with three or more, when they are not in parentheses
+	optional_ptr<SetOperationNode> GetLeadingSelects() const;
+
 	//! Convert the query node to a string
 	string ToString() const override;
 

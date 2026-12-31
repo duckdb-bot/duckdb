@@ -1,12 +1,26 @@
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
+#include "duckdb/parser/query_node/set_operation_node.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 
 namespace duckdb {
 
+optional_ptr<SetOperationNode> RecursiveCTENode::GetLeadingSelects() const {
+	if (left->type != QueryNodeType::SET_OPERATION_NODE) {
+		return nullptr;
+	}
+	// the parser adds an empty LIMIT to a UNION in parentheses
+	auto &setop = left->Cast<SetOperationNode>();
+	if (setop.setop_type != SetOperationType::UNION || setop.setop_all != union_all || !setop.modifiers.empty() ||
+	    !setop.cte_map.Empty()) {
+		return nullptr;
+	}
+	return setop;
+}
+
 string RecursiveCTENode::ToString() const {
 	string result;
 	result = cte_map.ToString();
-	result += "(" + left->ToString() + ")";
+	result += GetLeadingSelects() ? left->ToString() : "(" + left->ToString() + ")";
 	result += " UNION ";
 	if (union_all) {
 		result += "ALL ";

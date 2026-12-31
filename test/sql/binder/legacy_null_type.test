@@ -13,6 +13,14 @@ SELECT TYPEOF(c) FROM t
 ----
 INTEGER
 
+# the last SELECT of a longer UNION does not make its NULLs integers, also in a recursive list
+query III rowsort
+WITH RECURSIVE c(a, b) AS (SELECT true, NULL UNION ALL SELECT false, NULL UNION ALL SELECT NULL, NULL) SELECT a, typeof(a), typeof(b) FROM c
+----
+false	BOOLEAN	"NULL"
+true	BOOLEAN	"NULL"
+NULL	BOOLEAN	"NULL"
+
 # a NULL table function argument still matches a VARCHAR parameter
 statement error
 SELECT * FROM query(NULL);

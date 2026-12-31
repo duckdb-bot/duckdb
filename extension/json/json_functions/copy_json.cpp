@@ -383,11 +383,11 @@ static BoundStatement CopyToGeoJSONPlan(Binder &binder, CopyStatement &stmt) {
 
 //! COPY ... FROM reads through the multi-file wrapper around read_single_json_file. COPY takes its columns from
 //! the target table, so the reader binds every file against those columns instead of auto-detecting a schema
-static void SetJSONCopyFromFunction(CopyFunction &function, Identifier name) {
+static void SetJSONCopyFromFunction(CopyFunction &function, Identifier name, optional<bool> geojson = nullopt) {
 	function.copy_from_bind = TableFunctionMultiFileWrapper::MultiFileBindCopy;
 	function.copy_from_function = JSONFunctions::GetJSONTableFunction(
 	    std::move(name), make_shared_ptr<JSONScanInfo>(JSONScanType::READ_JSON, JSONFormat::AUTO_DETECT,
-	                                                   JSONRecordType::RECORDS, false));
+	                                                   JSONRecordType::RECORDS, false, geojson));
 }
 
 CopyFunction JSONFunctions::GetGeoJSONCopyFunction() {
@@ -396,7 +396,8 @@ CopyFunction JSONFunctions::GetGeoJSONCopyFunction() {
 
 	function.plan = CopyToGeoJSONPlan;
 
-	SetJSONCopyFromFunction(function, "read_json");
+	// the format says that a file holds GeoJSON, whatever its name is
+	SetJSONCopyFromFunction(function, "read_json", true);
 
 	return function;
 }

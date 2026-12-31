@@ -30,8 +30,8 @@ struct JSONStructureNode;
 struct JSONFeatureColumn {
 	//! Whether to read from the Feature's "properties" object instead of from the Feature itself
 	bool from_properties;
-	//! The JSON key to read
-	string key;
+	//! The JSON key to read, unset for a geometry that has no Feature around it
+	optional<string> key;
 };
 
 struct JSONScanData : public TableFunctionData {
@@ -73,14 +73,17 @@ public:
 struct JSONScanInfo : public TableFunctionInfo {
 public:
 	explicit JSONScanInfo(JSONScanType type_p = JSONScanType::INVALID, JSONFormat format_p = JSONFormat::AUTO_DETECT,
-	                      JSONRecordType record_type_p = JSONRecordType::AUTO_DETECT, bool auto_detect_p = false)
-	    : type(type_p), format(format_p), record_type(record_type_p), auto_detect(auto_detect_p) {
+	                      JSONRecordType record_type_p = JSONRecordType::AUTO_DETECT, bool auto_detect_p = false,
+	                      optional<bool> geojson_p = nullopt)
+	    : type(type_p), format(format_p), record_type(record_type_p), auto_detect(auto_detect_p), geojson(geojson_p) {
 	}
 
 	JSONScanType type;
 	JSONFormat format;
 	JSONRecordType record_type;
 	bool auto_detect;
+	//! Whether the function reads GeoJSON, unset when the file name decides
+	optional<bool> geojson;
 };
 
 struct JSONScanGlobalState {

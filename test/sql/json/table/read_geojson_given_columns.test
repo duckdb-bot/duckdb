@@ -1,0 +1,269 @@
+# name: test/sql/json/table/read_geojson_given_columns.test
+# description: Read GeoJSON into given columns
+# group: [table]
+
+require json
+
+statement ok
+CREATE TABLE two_columns (a INTEGER, b VARCHAR);
+
+# COPY and two or more given columns read records, so other values are an error, as in plain JSON
+statement ok
+COPY (SELECT unnest([1, 2, 3])) TO '{TEST_DIR}/numbers.geojson' (FORMAT CSV, HEADER false);
+
+statement error
+COPY two_columns FROM '{TEST_DIR}/numbers.geojson';
+----
+Expected OBJECT, but got UBIGINT: 1
+
+statement error
+COPY two_columns (a) FROM '{TEST_DIR}/numbers.geojson';
+----
+Expected OBJECT, but got UBIGINT: 1
+
+statement error
+SELECT b FROM read_json('{TEST_DIR}/numbers.geojson', columns={a: 'INTEGER', b: 'INTEGER'});
+----
+Expected OBJECT, but got UBIGINT: 1
+
+query II
+SELECT a, b FROM read_json('{TEST_DIR}/numbers.geojson', columns={a: 'INTEGER', b: 'INTEGER'}, ignore_errors=true);
+----
+NULL	NULL
+NULL	NULL
+NULL	NULL
+
+# A single given column of read_json takes any value
+query I
+SELECT a FROM read_json('{TEST_DIR}/numbers.geojson', columns={a: 'INTEGER'});
+----
+1
+2
+3
+
+# With "records", it is a key of the records as well
+statement error
+SELECT a FROM read_json('{TEST_DIR}/numbers.geojson', columns={a: 'INTEGER'}, records=true);
+----
+Expected OBJECT, but got UBIGINT: 1
+
+# The same error for the elements of a FeatureCollection
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[1,2]}' AS c) TO '{TEST_DIR}/fc_numbers.geojson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+COPY two_columns FROM '{TEST_DIR}/fc_numbers.geojson';
+----
+Expected OBJECT, but got UBIGINT: 1
+
+# A NULL is a row of NULL values
+statement ok
+COPY (SELECT unnest(['null', 'null'])) TO '{TEST_DIR}/nulls.geojson' (FORMAT CSV, HEADER false);
+
+query II
+SELECT a, b FROM read_json('{TEST_DIR}/nulls.geojson', columns={a: 'INTEGER', b: 'VARCHAR'});
+----
+NULL	NULL
+NULL	NULL
+
+# Records with so many different keys that they are detected as a MAP
+statement ok
+COPY (SELECT json_object('a', i, 'key_' || i, i, 'b', 'v' || i) FROM range(300) t(i)) TO '{TEST_DIR}/many_keys.geojsonl' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+query I
+SELECT typeof(json)[:3] FROM read_json('{TEST_DIR}/many_keys.geojsonl', geojson=false, sample_size=-1) LIMIT 1;
+----
+MAP
+
+query I
+COPY two_columns FROM '{TEST_DIR}/many_keys.geojsonl';
+----
+300
+
+query I
+COPY two_columns (b) FROM '{TEST_DIR}/many_keys.geojsonl';
+----
+300
+
+query IIIII
+SELECT count(*), count(a), sum(a), count(DISTINCT b), min(b) FROM two_columns;
+----
+600	300	44850	300	v0
+
+# Without a Feature around it, a geometry goes into the only column, or into the one named "geometry"
+statement ok
+CREATE TABLE geometries (name VARCHAR, geometry GEOMETRY, type VARCHAR);
+
+statement ok
+COPY geometries FROM 'data/json/geojson/geometries.geojsonl';
+
+query III
+FROM geometries;
+----
+NULL	POINT (1 2)	Point
+NULL	LINESTRING (0 0, 1 1)	LineString
+NULL	GEOMETRYCOLLECTION (POINT (7 8))	GeometryCollection
+
+query I
+SELECT name FROM read_json('data/json/geojson/geometries.geojsonl', columns={geometry: 'GEOMETRY', name: 'VARCHAR'});
+----
+NULL
+NULL
+NULL
+
+query II
+SELECT crs.name, geometry.coordinates FROM read_json('data/json/geojson/geometries.geojsonl', columns={crs: 'STRUCT(name VARCHAR)', geometry: 'STRUCT(type VARCHAR, coordinates JSON)'});
+----
+NULL	[1.0,2.0]
+NULL	[[0.0,0.0],[1.0,1.0]]
+NULL	NULL
+
+# Both columns come from the same geometry in every vector
+statement ok
+COPY (SELECT CASE WHEN i % 2 = 0 THEN '{"type":"Point","coordinates":[' || i || ',0]}' ELSE '{"type":"LineString","coordinates":[[0,0],[' || i || ',0]]}' END FROM range(5000) t(i)) TO '{TEST_DIR}/many_geometries.geojsonl' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+query II
+SELECT type, count(*) FROM read_json('{TEST_DIR}/many_geometries.geojsonl', columns={type: 'VARCHAR', geometry: 'GEOMETRY'}) WHERE geometry::VARCHAR LIKE upper(type) || ' (%' GROUP BY type ORDER BY type;
+----
+LineString	2500
+Point	2500
+
+statement ok
+CREATE TABLE shapes (shape GEOMETRY);
+
+statement ok
+COPY shapes FROM 'data/json/geojson/geometries.geojsonl';
+
+query I
+FROM shapes;
+----
+POINT (1 2)
+LINESTRING (0 0, 1 1)
+GEOMETRYCOLLECTION (POINT (7 8))
+
+statement error
+SELECT geometry FROM read_json('data/json/geojson/malformed.geojsonl', columns={geometry: 'GEOMETRY', name: 'VARCHAR'});
+----
+must contain only numbers
+
+query II
+SELECT geometry, name FROM read_json('data/json/geojson/malformed.geojsonl', columns={geometry: 'GEOMETRY', name: 'VARCHAR'}, ignore_errors=true);
+----
+POINT (1 2)	NULL
+NULL	NULL
+POINT (5 6)	NULL
+
+# A column named "properties" reads all properties of a Feature
+statement ok
+CREATE TABLE raw_features (id INTEGER, geometry GEOMETRY, properties JSON);
+
+statement ok
+COPY raw_features FROM 'data/json/geojson/features.geojsonl';
+
+query III
+FROM raw_features ORDER BY id;
+----
+1	POINT (1 2)	{"name":"alpha"}
+2	MULTIPOINT (3 4, 5 6)	{"name":"beta"}
+3	NULL	{"name":"gamma"}
+
+query II
+SELECT properties, name FROM read_json('data/json/geojson/features.geojsonl', columns={name: 'VARCHAR', properties: 'STRUCT(name VARCHAR)', id: 'INTEGER'}) ORDER BY id;
+----
+{'name': alpha}	alpha
+{'name': beta}	beta
+{'name': gamma}	gamma
+
+query I
+SELECT properties.name FROM read_json('data/json/geojson/features.geojsonl', columns={id: 'INTEGER', properties: 'STRUCT(other INTEGER, name VARCHAR)'}) ORDER BY id;
+----
+alpha
+beta
+gamma
+
+# This includes the column that auto-detection makes of properties that differ from Feature to Feature
+statement ok
+COPY (SELECT '{"type":"Feature","geometry":null,"properties":{"key_' || i || '":' || i || '}}' FROM range(300) t(i)) TO '{TEST_DIR}/many_properties.geojsonl' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+CREATE TABLE many_properties AS FROM read_json('{TEST_DIR}/many_properties.geojsonl') LIMIT 0;
+
+statement ok
+COPY many_properties FROM '{TEST_DIR}/many_properties.geojsonl';
+
+query II
+SELECT count(*), sum(map_values(properties)[1]) FROM many_properties;
+----
+300	44850
+
+# A property of the same name comes first, as in auto-detection
+statement ok
+COPY (SELECT '{"type":"Feature","id":1,"geometry":null,"properties":{"properties":"inner","ID":10}}') TO '{TEST_DIR}/inner_properties.geojsonl' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+query I
+SELECT properties FROM read_json('{TEST_DIR}/inner_properties.geojsonl');
+----
+inner
+
+query II
+SELECT id, properties FROM read_json('{TEST_DIR}/inner_properties.geojsonl', columns={id: 'INTEGER', properties: 'VARCHAR'});
+----
+1	inner
+
+# Also when the properties are detected as a MAP
+statement ok
+COPY (SELECT '{"type":"Feature","properties":{"properties":' || i + 1 || ',"key_' || i || '":' || i || '},"geometry":null}' FROM range(300) t(i)) TO '{TEST_DIR}/many_inner_properties.geojsonl' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+query I
+SELECT typeof(properties) FROM read_json('{TEST_DIR}/many_inner_properties.geojsonl') LIMIT 1;
+----
+MAP(VARCHAR, BIGINT)
+
+query II
+SELECT count(*), sum(properties) FROM read_json('{TEST_DIR}/many_inner_properties.geojsonl', columns={geometry: 'GEOMETRY', properties: 'INTEGER'});
+----
+300	45150
+
+statement ok
+CREATE TABLE inner_properties (properties INTEGER);
+
+statement ok
+COPY inner_properties FROM '{TEST_DIR}/many_inner_properties.geojsonl' (ignore_errors true);
+
+query II
+SELECT count(*), sum(properties) FROM inner_properties;
+----
+300	45150
+
+# Each file decides by itself where a column is read from
+statement ok
+COPY (SELECT '{"type":"Feature","id":1,"geometry":null,"properties":{"name":"a"}}') TO '{TEST_DIR}/id_feature.geojsonl' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT '{"type":"Feature","geometry":null,"properties":{"id":2,"name":"b"}}') TO '{TEST_DIR}/id_property.geojsonl' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+query II
+SELECT id, name FROM read_json('{TEST_DIR}/id_*.geojsonl', columns={id: 'INTEGER', name: 'VARCHAR'}) ORDER BY id;
+----
+1	a
+2	b
+
+# Keys only match a column in another case with case_insensitive_keys
+query I
+SELECT "ID" FROM read_json('{TEST_DIR}/inner_properties.geojsonl', columns={'ID': 'INTEGER', 'other': 'INTEGER'});
+----
+10
+
+query I
+SELECT "ID" FROM read_json('{TEST_DIR}/inner_properties.geojsonl', columns={'ID': 'INTEGER', 'other': 'INTEGER'}, case_insensitive_keys=true);
+----
+1
+
+# Without given columns, "records" reads the Features as they are
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM read_json('data/json/geojson/features.geojsonl', records=true));
+----
+type	VARCHAR
+id	BIGINT
+geometry	GEOMETRY
+properties	STRUCT("name" VARCHAR)

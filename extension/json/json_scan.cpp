@@ -2,6 +2,7 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/static_string_table.hpp"
 #include "duckdb/function/file_compression_function.hpp"
+#include "duckdb/function/replacement_scan.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include "duckdb/common/enum_util.hpp"
@@ -390,22 +391,18 @@ void JSONScan::BindSchema(ClientContext &context, JSONScanData &json_data, Multi
 		}
 	}
 
-	// Reading GeoJSON is opt-in, but a .geojson / .geojsonl file name is opt-in enough
+	// Reading GeoJSON is opt-in, but a .geojson / .geojsonl file name is opt-in enough, also for a compressed file
 	if (!options.geojson.has_value()) {
-		const auto first_file = files.GetFirstFile().path;
-		options.geojson =
-		    StringUtil::CIEndsWith(first_file, ".geojson") || StringUtil::CIEndsWith(first_file, ".geojsonl");
+		options.geojson = ReplacementScan::CanReplace(files.GetFirstFile().path, {"geojson", "geojsonl"});
 	}
 	// COPY ... FROM hardcodes RECORDS because it takes its columns from the target table. For GeoJSON we still
 	// need to know whether those columns live in a Feature's "properties", so let the structure decide.
-	if (options.geojson.value() && !options.auto_detect && !options.name_list.empty() &&
-	    options.record_type == JSONRecordType::RECORDS) {
-		options.record_type = JSONRecordType::AUTO_DETECT;
-	}
+	const auto detect_features =
+	    options.geojson.value() && !names.empty() && options.record_type == JSONRecordType::RECORDS;
 
 	json_data.InitializeFormats();
 
-	if (options.auto_detect || options.record_type == JSONRecordType::AUTO_DETECT) {
+	if (options.auto_detect || options.record_type == JSONRecordType::AUTO_DETECT || detect_features) {
 		JSONScan::AutoDetect(context, json_data, files.GetAllFiles(), sampled_readers, return_types, names);
 		D_ASSERT(return_types.size() == names.size());
 	}
@@ -445,7 +442,7 @@ void JSONScan::DeduplicateColumnNames(vector<Identifier> &names) {
 }
 
 //! GeoJSON Features are read as two groups of columns: those taken from the Feature itself, and those taken from
-//! its "properties" object
+//! its "properties" object. A column without a key reads the whole value, which is a geometry without a Feature
 static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, const idx_t count,
                                      JSONScanGlobalState &gstate, const vector<Vector *> &result_vectors,
                                      JSONTransformOptions &transform_options) {
@@ -458,8 +455,16 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 	vector<ColumnIndex> feature_indices, property_indices;
 	for (idx_t i = 0; i < gstate.feature_columns.size(); i++) {
 		const auto &feature_column = gstate.feature_columns[i];
+		if (!feature_column.key.has_value()) {
+			// the value itself is the geometry
+			if (!JSONTransform::Transform(values, alc, *result_vectors[i], count, transform_options,
+			                              gstate.column_indices[i])) {
+				return false;
+			}
+			continue;
+		}
 		const auto from_properties = feature_column.from_properties;
-		(from_properties ? property_names : feature_names).push_back(feature_column.key);
+		(from_properties ? property_names : feature_names).push_back(feature_column.key.value());
 		(from_properties ? property_vectors : feature_vectors).push_back(result_vectors[i]);
 		if (!gstate.column_indices.empty()) {
 			(from_properties ? property_indices : feature_indices).push_back(gstate.column_indices[i]);

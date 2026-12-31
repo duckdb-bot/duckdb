@@ -21,6 +21,12 @@
         "test/sql/storage/metadata/partial_column_metadata_reuse_v7.test",
         "test/sql/storage/metadata/full_table_metadata_reuse_v7.test"
       ]
+    },
+    {
+      "reason": "The checkpoint of a v0.9 file writes its unbound indexes without their blocks, which block verification reports",
+      "paths": [
+        "test/sql/index/art/storage/test_art_checkpoint_old_format.test"
+      ]
     }
   ]
 }

@@ -90,3 +90,47 @@ string BenchmarkInfo() override {
 	return "Cast timestamp to string";
 }
 FINISH_BENCHMARK(CastTimestampToString)
+
+#define VARIANT_TO_SQL_STRING_COUNT 1000
+
+DUCKDB_BENCHMARK(VariantToSQLString, "[cast]")
+//! An object, a list and an object that is nested ten levels deep
+vector<Value> values;
+vector<string> value_sql;
+
+void Load(DuckDBBenchmarkState *state) override {
+	auto result = state->conn.Query("SELECT {'a': 42, 'b': ['x', 'y'], 'c': {'d': 42, 'e': [1, 2, 3]}}::VARIANT, "
+	                                "range(20)::VARIANT, "
+	                                "{'a': {'a': {'a': {'a': {'a': {'a': {'a': {'a': {'a': {'a': 1}}}}}}}}}}::VARIANT");
+	values.clear();
+	for (idx_t col_idx = 0; col_idx < result->ColumnCount(); col_idx++) {
+		values.push_back(result->Collection().GetValue(col_idx, 0));
+	}
+}
+void RunBenchmark(DuckDBBenchmarkState *state) override {
+	for (idx_t i = 0; i < VARIANT_TO_SQL_STRING_COUNT; i++) {
+		value_sql.clear();
+		for (auto &value : values) {
+			value_sql.push_back(value.ToSQLString());
+		}
+	}
+}
+string VerifyResult(QueryResult *result) override {
+	// the SQL has to give the values back
+	DuckDB db(nullptr);
+	Connection conn(db);
+	for (idx_t i = 0; i < values.size(); i++) {
+		auto read_back = conn.Query("SELECT " + value_sql[i]);
+		if (read_back->HasError()) {
+			return read_back->GetError();
+		}
+		if (read_back->Collection().GetValue(0, 0).ToString() != values[i].ToString()) {
+			return "The SQL gives another value back: " + value_sql[i];
+		}
+	}
+	return string();
+}
+string BenchmarkInfo() override {
+	return "Write VARIANT objects and lists as SQL";
+}
+FINISH_BENCHMARK(VariantToSQLString)

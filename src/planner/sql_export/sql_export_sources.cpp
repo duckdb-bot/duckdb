@@ -87,8 +87,8 @@ static OperandCollations GetOperandCollations(const Expression &expr) {
 }
 
 //! The collations the VARCHAR leaves of the operands of an expression state. A leaf is what the binder combines and
-//! pushes collations into (ExtractCollationFromType in function_binder.cpp): the VARCHARs of lists, arrays and
-//! structs, not those of an aliased type.
+//! pushes collations into (ExtractCollationFromType in function_binder.cpp): the VARCHARs of lists, arrays, structs
+//! and map keys, not those of an aliased type.
 struct StatedCollations {
 	//! The first collation stated, empty if no leaf states one
 	string collation;
@@ -121,6 +121,9 @@ struct StatedCollations {
 		case LogicalTypeId::ARRAY:
 			Add(ArrayType::GetChildType(type));
 			break;
+		case LogicalTypeId::MAP:
+			Add(MapType::KeyType(type));
+			break;
 		case LogicalTypeId::STRUCT:
 		case LogicalTypeId::TUPLE:
 			for (auto &child : StructType::GetChildTypes(type)) {
@@ -151,6 +154,9 @@ static LogicalType StateCollation(const LogicalType &type, const string &collati
 	case LogicalTypeId::ARRAY:
 		return LogicalType::ARRAY(StateCollation(ArrayType::GetChildType(type), collation, state_default),
 		                          ArrayType::GetSize(type));
+	case LogicalTypeId::MAP:
+		return LogicalType::MAP(StateCollation(MapType::KeyType(type), collation, state_default),
+		                        MapType::ValueType(type));
 	case LogicalTypeId::STRUCT:
 	case LogicalTypeId::TUPLE: {
 		auto children = StructType::GetChildTypes(type);

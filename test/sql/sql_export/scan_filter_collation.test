@@ -172,6 +172,39 @@ SELECT k FROM nested WHERE r = {'v': 'A'} ORDER BY k;
 1
 2
 
+# a lookup in a map combines the collations of the map keys and of the key
+statement ok
+CREATE TABLE maps AS SELECT k, map([c], [1]) AS m, map([c COLLATE "C"], [1]) AS b FROM collated WHERE c IS NOT NULL;
+
+query I
+SELECT k FROM maps WHERE m['A'] = 1 ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM maps WHERE map_extract(m, 'A') = [1] ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM maps WHERE b['A'] = 1;
+----
+2
+
+query I
+SELECT k FROM maps WHERE m = map(['A'], [1]) ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM strings WHERE map(['A' COLLATE nocase], [1])[s] = 1 ORDER BY k;
+----
+1
+2
+
 # A list built from the column names the collation of the column, which has a key function. The list constant it is
 # compared with is not stated under that collation: the comparison stays as it was bound.
 query I

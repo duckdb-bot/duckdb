@@ -376,6 +376,9 @@ static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input
 		return MinMaxUsesCollation(context, ListType::GetChildType(input_type), collation_type, true);
 	case LogicalTypeId::ARRAY:
 		return MinMaxUsesCollation(context, ArrayType::GetChildType(input_type), collation_type, true);
+	case LogicalTypeId::MAP:
+		// only the keys of a map are normalized
+		return MinMaxUsesCollation(context, MapType::KeyType(input_type), collation_type, true);
 	default:
 		return false;
 	}

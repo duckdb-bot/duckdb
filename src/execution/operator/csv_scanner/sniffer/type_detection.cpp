@@ -438,6 +438,187 @@ void CSVSniffer::SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machin
 	}
 }
 
+static vector<HeaderValue> GetFirstRow(DataChunk &data_chunk) {
+	vector<HeaderValue> first_row;
+	for (auto &column : data_chunk.data) {
+		auto values = column.Values<string_t>();
+		auto value = values[0];
+		first_row.push_back(value.IsValid() ? HeaderValue(value.GetValue()) : HeaderValue());
+	}
+	return first_row;
+}
+
+bool CSVSniffer::TypesAreGivenByName() const {
+	return !options.columns_set && !options.sql_types_per_column.empty();
+}
+
+bool CSVSniffer::ComparesGivenTypes() const {
+	if (options.sql_type_list.empty() || options.ignore_errors.GetValue()) {
+		return false;
+	}
+	// with union_by_name another file can have a column that is missing here
+	return !TypesAreGivenByName() || !file_options.union_by_name;
+}
+
+//! Whether the scan converts a value that the type detection does not take
+static bool ScanConvertsValue(ClientContext &context, const string_t value, const LogicalType &type,
+                              const CSVReaderOptions &options) {
+	string text(value.GetData(), value.GetSize());
+	if ((type.IsNumeric() || type.id() == LogicalTypeId::BIGNUM) && options.thousands_separator != '\0') {
+		text = BaseScanner::RemoveSeparator(text.c_str(), text.size(), options.thousands_separator);
+	}
+	// numbers with a decimal separator, dates and times are converted by the scan itself
+	idx_t pos;
+	switch (type.id()) {
+	case LogicalTypeId::DOUBLE: {
+		double result;
+		return TryDoubleCast<double>(text.c_str(), text.size(), result, false, options.decimal_separator[0]);
+	}
+	case LogicalTypeId::FLOAT: {
+		float result;
+		return TryDoubleCast<float>(text.c_str(), text.size(), result, false, options.decimal_separator[0]);
+	}
+	case LogicalTypeId::BIGNUM:
+		StringUtil::Trim(text);
+		Bignum::VarcharToBignum(string_t(text));
+		return true;
+	case LogicalTypeId::DATE: {
+		bool special;
+		date_t result;
+		auto &format = options.dialect_options.date_format.at(LogicalTypeId::DATE);
+		if (format.IsSetByUser()) {
+			// the scan reads a date with the format of the user and with nothing else
+			return format.GetValue().TryParseDate(text.c_str(), text.size(), result);
+		}
+		if (Date::TryConvertDate(text.c_str(), text.size(), pos, result, special, false) == DateCastResult::SUCCESS) {
+			return true;
+		}
+		break;
+	}
+	case LogicalTypeId::TIME: {
+		dtime_t result;
+		if (Time::TryConvertTime(text.c_str(), text.size(), pos, result, false)) {
+			return true;
+		}
+		break;
+	}
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_TZ: {
+		timestamp_t result;
+		auto &format = options.dialect_options.date_format.at(LogicalTypeId::TIMESTAMP);
+		if (format.IsSetByUser()) {
+			return format.GetValue().TryParseTimestamp(text.c_str(), text.size(), result);
+		}
+		const bool use_offset = type.id() == LogicalTypeId::TIMESTAMP_TZ;
+		if (Timestamp::TryConvertTimestamp(text.c_str(), text.size(), result, use_offset) ==
+		    TimestampCastResult::SUCCESS) {
+			return true;
+		}
+		break;
+	}
+	default:
+		break;
+	}
+	// every other value goes through the cast that is not strict
+	string error_message;
+	auto converted = Value(text).TryCastAs(context, type, &error_message, false);
+	return converted.has_value() && error_message.empty();
+}
+
+//! Whether the type detection takes a value for a type given by the user, or the scan converts it
+static bool ValueFitsGivenType(ClientContext &context, const string_t value, const LogicalType &type,
+                               CSVStateMachine &state_machine) {
+	try {
+		// a JSON value is text for the type detection and is checked by the cast of the scan
+		if (!type.IsJSONType() && CSVSniffer::CanYouCastIt(context, value, type, state_machine.dialect_options, false,
+		                                                   state_machine.options.decimal_separator[0],
+		                                                   state_machine.options.thousands_separator)) {
+			return true;
+		}
+		return ScanConvertsValue(context, value, type, state_machine.options);
+	} catch (const ConversionException &) {
+		// some casts raise their error
+		return false;
+	}
+}
+
+bool CSVSniffer::FitsTypes(DataChunk &data_chunk, CSVStateMachine &state_machine,
+                           const vector<LogicalType> &given_types, idx_t start_idx_detection) const {
+	const idx_t column_count = MinValue<idx_t>(given_types.size(), data_chunk.ColumnCount());
+	for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {
+		auto &given_type = given_types[col_idx];
+		if (given_type.id() == LogicalTypeId::VARCHAR && !given_type.IsJSONType()) {
+			continue;
+		}
+		auto values = data_chunk.data[col_idx].Values<string_t>();
+		for (idx_t row_idx = start_idx_detection; row_idx < data_chunk.size(); row_idx++) {
+			auto value = values[row_idx];
+			if (value.IsValid() &&
+			    !ValueFitsGivenType(buffer_manager->context, value.GetValue(), given_type, state_machine)) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+GivenTypesMatch CSVSniffer::MatchNamedTypes(DataChunk &data_chunk, CSVStateMachine &candidate,
+                                            vector<HeaderValue> first_row,
+                                            unordered_map<idx_t, vector<LogicalType>> detected_types,
+                                            CSVReaderOptions header_options) const {
+	// the header detection changes the dialect
+	CSVStateMachine state_machine(header_options, candidate.state_machine_options, state_machine_cache);
+	state_machine.dialect_options = candidate.dialect_options;
+	CSVErrorHandler ignored_errors(true);
+	auto column_names = DetectHeaderInternal(buffer_manager->context, first_row, state_machine, set_columns,
+	                                         detected_types, header_options, file_options, ignored_errors);
+
+	vector<LogicalType> given_types(column_names.size(), LogicalType::VARCHAR);
+	idx_t found = 0;
+	for (idx_t col_idx = 0; col_idx < column_names.size(); col_idx++) {
+		auto entry = options.sql_types_per_column.find(column_names[col_idx]);
+		if (entry != options.sql_types_per_column.end()) {
+			given_types[col_idx] = options.sql_type_list[entry->second];
+			found++;
+		}
+	}
+	if (found < options.sql_types_per_column.size()) {
+		return GivenTypesMatch::MISSING_COLUMN;
+	}
+	const idx_t first_value = state_machine.dialect_options.header.GetValue() ? 1 : 0;
+	return FitsTypes(data_chunk, candidate, given_types, first_value) ? GivenTypesMatch::FITS
+	                                                                  : GivenTypesMatch::WRONG_VALUES;
+}
+
+CandidateMatch CSVSniffer::MatchGivenTypes(DataChunk &data_chunk, CSVStateMachine &candidate, bool finished_file,
+                                           const unordered_map<idx_t, vector<LogicalType>> &detected_types,
+                                           idx_t start_idx_detection) const {
+	if (!TypesAreGivenByName()) {
+		const bool fits_types = FitsTypes(data_chunk, candidate, options.sql_type_list, start_idx_detection);
+		return CandidateMatch(fits_types ? GivenTypesMatch::FITS : GivenTypesMatch::WRONG_VALUES);
+	}
+	vector<HeaderValue> first_row;
+	if (data_chunk.size() > 0) {
+		first_row = GetFirstRow(data_chunk);
+		if (first_row.size() != detected_types.size() && !options.null_padding.GetValue()) {
+			// the header detection refuses this candidate
+			return CandidateMatch(GivenTypesMatch::MISSING_COLUMN);
+		}
+	}
+	CandidateMatch result(MatchNamedTypes(data_chunk, candidate, first_row, detected_types, options));
+	if (finished_file || options.dialect_options.header.IsSetByUser()) {
+		return result;
+	}
+	// the rest of the file can change the types, and with them whether the first row is a header
+	for (const bool has_header : {true, false}) {
+		auto header_options = options;
+		header_options.dialect_options.header.Set(has_header);
+		auto match = MatchNamedTypes(data_chunk, candidate, first_row, detected_types, std::move(header_options));
+		result.possible = MaxValue(result.possible, match);
+	}
+	return result;
+}
+
 // If we have a predefined date/timestamp format we set it
 void CSVSniffer::SetUserDefinedDateTimeFormat(CSVStateMachine &candidate) const {
 	const vector<LogicalTypeId> data_time_formats {LogicalTypeId::DATE, LogicalTypeId::TIMESTAMP};
@@ -452,8 +633,15 @@ void CSVSniffer::DetectTypes() {
 	idx_t min_varchar_cols = max_columns_found + 1;
 	idx_t min_errors = NumericLimits<idx_t>::Maximum();
 	vector<LogicalType> return_types;
+	const bool compares_given_types = candidates.size() > 1 && ComparesGivenTypes();
+	const bool compares_names = compares_given_types && TypesAreGivenByName();
+	CandidateMatch best_match(compares_given_types ? GivenTypesMatch::MISSING_COLUMN : GivenTypesMatch::FITS);
 	// check which info candidate leads to the minimum number of non-varchar columns...
 	for (auto &candidate_cc : candidates) {
+		const bool needs_given_types = other_candidates_need_given_types && &candidate_cc != &candidates.front();
+		if (needs_given_types && best_match.possible == GivenTypesMatch::FITS) {
+			continue;
+		}
 		auto &sniffing_state_machine = candidate_cc->GetStateMachine();
 		unordered_map<idx_t, vector<LogicalType>> info_sql_types_candidates;
 		for (idx_t i = 0; i < max_columns_found; i++) {
@@ -504,9 +692,28 @@ void CSVSniffer::DetectTypes() {
 		const idx_t number_of_errors = candidate->error_handler->GetSize();
 		const bool better_strictness = best_candidate_is_strict ? !candidate->used_unstrictness : true;
 		const bool acceptable_candidate = has_less_varchar_cols && acceptable_best_num_cols && better_strictness;
+		const bool fewer_errors = !options.ignore_errors.GetValue() || number_of_errors < min_errors;
+		const bool better_by_detected_types = !best_candidate || (acceptable_candidate && fewer_errors);
+		// values that fit the types given by the user go before the number of varchar columns. They are looked at
+		// when they can change the choice
+		CandidateMatch match(GivenTypesMatch::FITS);
+		if (compares_given_types && (best_match.possible != GivenTypesMatch::FITS || better_by_detected_types)) {
+			match = MatchGivenTypes(data_chunk, sniffing_state_machine, candidate->FinishedFile(),
+			                        info_sql_types_candidates, start_idx_detection);
+		}
+		// a candidate with another comment character leaves other lines out, its values do not make it better
+		auto &dialect = sniffing_state_machine.state_machine_options;
+		const auto best_dialect = best_candidate ? best_candidate->GetStateMachine().state_machine_options : dialect;
+		const bool same_comment = best_dialect.comment == dialect.comment;
+		// names choose only the delimiter, with another quote the values could keep their quotes
+		const bool same_quote = !compares_names || best_dialect.quote == dialect.quote;
+		const bool same_delimiter = compares_names && best_dialect.delimiter == dialect.delimiter;
+		const bool fits_better =
+		    match.expected > best_match.possible && better_strictness && same_comment && same_quote;
+		const bool by_detected_types = !needs_given_types && (match.possible >= best_match.expected || same_delimiter);
 		// If we escaped an unquoted character when strict is false.
-		if (!best_candidate ||
-		    (acceptable_candidate && (!options.ignore_errors.GetValue() || number_of_errors < min_errors))) {
+		if (fits_better || (by_detected_types && better_by_detected_types)) {
+			best_match = match;
 			min_errors = number_of_errors;
 			best_header_row.clear();
 			// we have a new best_options candidate
@@ -519,17 +726,7 @@ void CSVSniffer::DetectTypes() {
 			}
 			if (chunk_size > 0) {
 				single_row_file = chunk_size == 1;
-				for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {
-					auto &cur_vector = data_chunk.data[col_idx];
-					auto vector_data = FlatVector::GetData<string_t>(cur_vector);
-					auto null_mask = FlatVector::ValidityMutable(cur_vector);
-					if (null_mask.RowIsValid(0)) {
-						auto value = HeaderValue(vector_data[0]);
-						best_header_row.push_back(value);
-					} else {
-						best_header_row.push_back({});
-					}
-				}
+				best_header_row = GetFirstRow(data_chunk);
 			}
 		}
 	}

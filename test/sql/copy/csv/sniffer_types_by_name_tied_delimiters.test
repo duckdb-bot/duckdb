@@ -1,0 +1,268 @@
+# name: test/sql/copy/csv/sniffer_types_by_name_tied_delimiters.test
+# description: Types given by name choose between delimiters that split every line into as many columns
+# group: [csv]
+
+# without types the semicolon is taken, because it gives a column of numbers
+statement ok
+COPY (SELECT unnest(['a,b;c', 'x,y;2']) AS line) TO '{TEST_DIR}/types_by_name.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT "a,b", c FROM read_csv('{TEST_DIR}/types_by_name.csv');
+----
+x,y	2
+
+# only the comma gives a column with the name
+query II
+SELECT a, "b;c" FROM read_csv('{TEST_DIR}/types_by_name.csv', types = {'a': 'VARCHAR'});
+----
+x	y;2
+
+query II
+SELECT a, "b;c" FROM read_csv('{TEST_DIR}/types_by_name.csv', types = {'B;C': 'VARCHAR'});
+----
+x	y;2
+
+query I
+SELECT Delimiter FROM sniff_csv('{TEST_DIR}/types_by_name.csv', types = {'a': 'VARCHAR'});
+----
+,
+
+query II
+SELECT "a,b", typeof(c) FROM read_csv('{TEST_DIR}/types_by_name.csv', types = {'c': 'DOUBLE'});
+----
+x,y	DOUBLE
+
+query II
+SELECT a, "b;c" FROM read_csv(['{TEST_DIR}/types_by_name.csv', '{TEST_DIR}/types_by_name.csv'], types = {'a': 'VARCHAR'});
+----
+x	y;2
+x	y;2
+
+# the column of the comma has a value of another type
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/types_by_name.csv', types = {'a': 'BIGINT'});
+----
+Could not convert string "x" to 'BIGINT'
+
+query I
+SELECT "b;c" FROM read_csv('{TEST_DIR}/types_by_name.csv', types = {'a': 'BIGINT'});
+----
+y;2
+
+# no delimiter gives a column with each of the names
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/types_by_name.csv', types = {'a': 'VARCHAR', 'c': 'VARCHAR'});
+----
+Columns with names: "a" do not exist in the CSV File
+
+# with ignore_errors a name that no column has is no error, so it does not change the delimiter
+query II
+SELECT a, "b;c" FROM read_csv('{TEST_DIR}/types_by_name.csv', types = {'c': 'VARCHAR'}, ignore_errors = true);
+----
+x	y;2
+
+# with union_by_name the column can be in another file
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/types_by_name.csv', types = {'a': 'VARCHAR'}, union_by_name = true);
+----
+Columns with names: "a" do not exist in the CSV File
+
+# a file that is longer than the first chunk of the sniffer
+statement ok
+COPY (
+	SELECT CASE WHEN i = 0 THEN 'last,first;id' ELSE 'Doe,John;' || i END AS line FROM range(3000) t(i) ORDER BY i
+) TO '{TEST_DIR}/types_by_name_long.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min("last,first"), max(id)
+FROM read_csv('{TEST_DIR}/types_by_name_long.csv', types = {'id': 'BIGINT'});
+----
+2999	Doe,John	2999
+
+query II
+SELECT count(*), min("last") FROM read_csv('{TEST_DIR}/types_by_name_long.csv', types = {'last': 'VARCHAR'});
+----
+2999	Doe
+
+# the last lines change a type, so the first line is no header and the comma gives a column with the name as well
+statement ok
+COPY (
+	SELECT CASE WHEN i = 0 THEN '1.5' WHEN i = 2500 THEN '2.5' ELSE '2' END || ',a;1' AS line
+	FROM range(3000) t(i) ORDER BY i
+) TO '{TEST_DIR}/types_by_name_no_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), min(column0), max(column1)
+FROM read_csv('{TEST_DIR}/types_by_name_no_header.csv', types = {'column0': 'VARCHAR'});
+----
+3000	1.5	a;1
+
+# the first line is a header for the comma only, where the column has a value of another type
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN '1;id,1' ELSE '2;x,y' END AS line FROM range(3000) t(i) ORDER BY i)
+TO '{TEST_DIR}/types_by_name_header_of_comma.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), min("1;id") FROM read_csv('{TEST_DIR}/types_by_name_header_of_comma.csv', types = {'1': 'DOUBLE'});
+----
+2999	2;x
+
+# the file has a name that columns without a header get as well
+statement ok
+COPY (SELECT unnest(['column0,b;c', 'x,y;2', 'z,y;3']) AS line)
+TO '{TEST_DIR}/types_by_name_column0.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, "b;c" FROM read_csv('{TEST_DIR}/types_by_name_column0.csv', types = {'column0': 'VARCHAR'});
+----
+x	y;2
+z	y;3
+
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN 'column0;b,c' ELSE 'x;y,' || i END AS line FROM range(3000) t(i) ORDER BY i)
+TO '{TEST_DIR}/types_by_name_column0_long.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), min(column0)
+FROM read_csv('{TEST_DIR}/types_by_name_column0_long.csv', header = true, types = {'column0': 'VARCHAR'});
+----
+2999	x
+
+# both delimiters give a column with the name, the values fit the type at one of them
+statement ok
+COPY (SELECT i::VARCHAR || ';Doe, John' AS line FROM range(3) t(i) ORDER BY i)
+TO '{TEST_DIR}/types_by_name_values.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/types_by_name_values.csv', types = {'column0': 'UTINYINT'});
+----
+0	Doe, John
+1	Doe, John
+2	Doe, John
+
+query II
+SELECT id, person
+FROM read_csv('{TEST_DIR}/types_by_name_values.csv', names = ['id', 'person'], types = {'id': 'UTINYINT'});
+----
+0	Doe, John
+1	Doe, John
+2	Doe, John
+
+# one name of the user and one of the file, without types the comma is taken
+statement ok
+COPY (SELECT unnest(['a,b;c', '1,x;y', '2,x;z']) AS line)
+TO '{TEST_DIR}/types_by_name_both.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT n1, c
+FROM read_csv('{TEST_DIR}/types_by_name_both.csv', names = ['n1'], types = {'n1': 'VARCHAR', 'c': 'VARCHAR'});
+----
+1,x	y
+2,x	z
+
+# the file has the name that the user gives another column as well
+statement ok
+COPY (SELECT unnest(['a,b;x', 'u,v;2']) AS line)
+TO '{TEST_DIR}/types_by_name_twice.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT c1 FROM read_csv('{TEST_DIR}/types_by_name_twice.csv', names = ['x'], types = {'x': 'VARCHAR'}) AS t(c1, c2);
+----
+u,v
+
+# both delimiters give the names of the user, the values fit the types at the comma only
+statement ok
+COPY (SELECT unnest(['h1,h2,h3,h4;h5;h6;h7', 'true,a,b,c;1;2;3', 'false,a,b,d;4;5;6']) AS line)
+TO '{TEST_DIR}/types_by_name_user_names.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IIII
+SELECT n1, n2, n3, n4 FROM read_csv(
+	'{TEST_DIR}/types_by_name_user_names.csv', names = ['n1', 'n2', 'n3', 'n4'], types = {'n1': 'BOOLEAN'});
+----
+true	a	b	c;1;2;3
+false	a	b	d;4;5;6
+
+# without a header the values of the first line are compared as well
+statement ok
+COPY (SELECT unnest(['p,1,s,a,u;x;3;4;5', 'p,1,s,a,u;2;3;4;5']) AS line)
+TO '{TEST_DIR}/types_by_name_first_line.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT n1, n2, n5 FROM read_csv(
+	'{TEST_DIR}/types_by_name_first_line.csv',
+	header = false, names = ['n1', 'n2', 'n3', 'n4', 'n5'], types = {'n2': 'BIGINT'});
+----
+p	1	u;x;3;4;5
+p	1	u;2;3;4;5
+
+# the names of the user are compared with the normalized names of the file
+statement ok
+COPY (SELECT unnest(['First Name;b,c', 'x;y,2']) AS line)
+TO '{TEST_DIR}/types_by_name_normalized.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT first_name, bc
+FROM read_csv('{TEST_DIR}/types_by_name_normalized.csv', normalize_names = true, types = {'first_name': 'VARCHAR'});
+----
+x	y,2
+
+# a file that has only a header
+statement ok
+COPY (SELECT 'a,b;c' AS line) TO '{TEST_DIR}/types_by_name_header.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE FROM read_csv('{TEST_DIR}/types_by_name_header.csv', types = {'b;c': 'BIGINT'}));
+----
+a	VARCHAR
+b;c	BIGINT
+
+# the comma splits every line into fewer columns than the semicolon
+statement ok
+COPY (SELECT unnest(['0;"1";2,"x"', '3;"4";5,"y"']) AS line)
+TO '{TEST_DIR}/types_by_name_quoted.csv' (HEADER false, DELIM '~', QUOTE '', ESCAPE '');
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/types_by_name_quoted.csv', types = {'column0': 'BIGINT'}) ORDER BY ALL;
+----
+0	1	2,"x"
+3	4	5,"y"
+
+statement ok
+COPY (SELECT unnest(['a;"b";c,"x"', 'd;"e";f,"y"']) AS line)
+TO '{TEST_DIR}/types_by_name_quoted_text.csv' (HEADER false, DELIM '~', QUOTE '', ESCAPE '');
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/types_by_name_quoted_text.csv', types = {'a': 'VARCHAR'});
+----
+d	e
+
+# the names do not choose the quote, the values would keep their quotes with the other one
+statement ok
+COPY (SELECT unnest(['# comment', '1,a;b', '"2",x;y']) AS line)
+TO '{TEST_DIR}/types_by_name_double_quote.csv' (HEADER false, DELIM '~', QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/types_by_name_double_quote.csv', types = {'1,a': 'VARCHAR'});
+----
+Columns with names: "1,a" do not exist in the CSV File
+
+statement ok
+COPY (SELECT unnest(['# comment', '"1",a;b', $$'2',x;y$$]) AS line)
+TO '{TEST_DIR}/types_by_name_single_quote.csv' (HEADER false, DELIM '~', QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/types_by_name_single_quote.csv', types = {'1': 'VARCHAR'});
+----
+Columns with names: "1" do not exist in the CSV File
+
+# with null_padding a line can have fewer columns
+statement ok
+COPY (SELECT unnest([$$'id'$$, '1;"Doe;John",x']) AS line)
+TO '{TEST_DIR}/types_by_name_null_padding.csv' (HEADER false, DELIM '~', QUOTE '', ESCAPE '');
+
+query III
+SELECT * FROM read_csv(
+	'{TEST_DIR}/types_by_name_null_padding.csv', header = true, types = {'id': 'VARCHAR'}, null_padding = true);
+----
+1;"Doe;John"	x	NULL

@@ -136,10 +136,22 @@ Value BuildDecimal(CV2Factory &factory, const duckdb_v2_hugeint_t *in_value, uin
 // BIT carries a mandatory padding-header byte, BIGNUM a header plus at least
 // one magnitude byte; anything shorter is not addressable storage.
 Value BuildBit(std::string_view bytes) {
-	if (bytes.empty()) {
-		throw InvalidInputException("the BIT wire form carries a mandatory padding header byte");
+	if (bytes.size() < 2) {
+		throw InvalidInputException("the BIT wire form carries a padding header byte and at least one data byte");
 	}
-	return Value::BIT(const_data_ptr_cast(bytes.data()), bytes.size());
+	const auto padding = static_cast<uint8_t>(bytes[0]);
+	if (padding > 7) {
+		throw InvalidInputException("the padding header byte of the BIT wire form must be 0 to 7");
+	}
+	// the engine expects padding bits that are set
+	const auto padding_bits = static_cast<uint8_t>(0xFF00 >> padding);
+	const auto first_byte = static_cast<uint8_t>(bytes[1]);
+	if ((first_byte & padding_bits) == padding_bits) {
+		return Value::BIT(const_data_ptr_cast(bytes.data()), bytes.size());
+	}
+	std::string bits(bytes);
+	bits[1] = static_cast<char>(first_byte | padding_bits);
+	return Value::BIT(const_data_ptr_cast(bits.data()), bits.size());
 }
 
 Value BuildBignum(std::string_view bytes) {

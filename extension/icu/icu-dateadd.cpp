@@ -141,24 +141,27 @@ interval_t ICUCalendarSub::Operation(timestamp_tz_t end_date, timestamp_tz_t sta
 	auto calendar = calendar_p.GetCalendar();
 
 	auto start_micros = ICUDateFunc::SetTime(calendar, start_date);
-	auto end_micros = (uint64_t)(end_date.micros % Interval::MICROS_PER_MSEC);
+	int64_t end_millis;
+	int64_t end_rest;
+	Timestamp::SplitTime(end_date.micros, Interval::MICROS_PER_MSEC, end_millis, end_rest);
+	auto end_micros = uint64_t(end_rest);
 
 	// Borrow 1ms from end_date if we wrap. This works because start_date <= end_date
 	// and if the µs are out of order, then there must be an extra ms.
 	if (start_micros > (idx_t)end_micros) {
-		end_date.micros -= Interval::MICROS_PER_MSEC;
+		--end_millis;
 		end_micros += Interval::MICROS_PER_MSEC;
 	}
 
 	//	Timestamp differences do not use months, so start with days
 	interval_t result;
 	result.months = 0;
-	result.days = SubtractField(calendar, CAL_DATE, end_date);
+	result.days = SubtractField(calendar, CAL_DATE, end_millis);
 
-	auto hour_diff = SubtractField(calendar, CAL_HOUR_OF_DAY, end_date);
-	auto min_diff = SubtractField(calendar, CAL_MINUTE, end_date);
-	auto sec_diff = SubtractField(calendar, CAL_SECOND, end_date);
-	auto ms_diff = SubtractField(calendar, CAL_MILLISECOND, end_date);
+	auto hour_diff = SubtractField(calendar, CAL_HOUR_OF_DAY, end_millis);
+	auto min_diff = SubtractField(calendar, CAL_MINUTE, end_millis);
+	auto sec_diff = SubtractField(calendar, CAL_SECOND, end_millis);
+	auto ms_diff = SubtractField(calendar, CAL_MILLISECOND, end_millis);
 	auto micros_diff = int32_t(ms_diff * Interval::MICROS_PER_MSEC + int64_t(end_micros - start_micros));
 	result.micros = Time::FromTime(hour_diff, min_diff, sec_diff, micros_diff).micros;
 
@@ -180,24 +183,27 @@ interval_t ICUCalendarAge::Operation(timestamp_tz_t end_date, timestamp_tz_t sta
 	}
 
 	auto start_micros = ICUDateFunc::SetTime(calendar, start_date);
-	auto end_micros = (uint64_t)(end_date.micros % Interval::MICROS_PER_MSEC);
+	int64_t end_millis;
+	int64_t end_rest;
+	Timestamp::SplitTime(end_date.micros, Interval::MICROS_PER_MSEC, end_millis, end_rest);
+	auto end_micros = uint64_t(end_rest);
 
 	// Borrow 1ms from end_date if we wrap. This works because start_date <= end_date
 	// and if the µs are out of order, then there must be an extra ms.
 	if (start_micros > (idx_t)end_micros) {
-		end_date.micros -= Interval::MICROS_PER_MSEC;
+		--end_millis;
 		end_micros += Interval::MICROS_PER_MSEC;
 	}
 
 	//	Lunar calendars have uneven numbers of months, so we just diff months, not years
 	interval_t result;
-	result.months = SubtractField(calendar, CAL_MONTH, end_date);
-	result.days = SubtractField(calendar, CAL_DATE, end_date);
+	result.months = SubtractField(calendar, CAL_MONTH, end_millis);
+	result.days = SubtractField(calendar, CAL_DATE, end_millis);
 
-	auto hour_diff = SubtractField(calendar, CAL_HOUR_OF_DAY, end_date);
-	auto min_diff = SubtractField(calendar, CAL_MINUTE, end_date);
-	auto sec_diff = SubtractField(calendar, CAL_SECOND, end_date);
-	auto ms_diff = SubtractField(calendar, CAL_MILLISECOND, end_date);
+	auto hour_diff = SubtractField(calendar, CAL_HOUR_OF_DAY, end_millis);
+	auto min_diff = SubtractField(calendar, CAL_MINUTE, end_millis);
+	auto sec_diff = SubtractField(calendar, CAL_SECOND, end_millis);
+	auto ms_diff = SubtractField(calendar, CAL_MILLISECOND, end_millis);
 	auto micros_diff = int32_t(ms_diff * Interval::MICROS_PER_MSEC + int64_t(end_micros - start_micros));
 	result.micros = Time::FromTime(hour_diff, min_diff, sec_diff, micros_diff).micros;
 

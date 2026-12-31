@@ -194,8 +194,11 @@ struct ICUDateFunc {
 	//! Extracts the UTC offset (in seconds) of the calendar, throws if a TIMETZ cannot represent it
 	static int32_t GetTimeTZOffset(Calendar *calendar);
 	static string TimeTZOffsetError(int32_t offset);
-	//! Subtracts the field of the given date from the calendar
-	static int32_t SubtractField(Calendar *calendar, CalendarField field, timestamp_tz_t end_date);
+	//! Subtracts the field of the given milliseconds from the calendar
+	static int32_t SubtractField(Calendar *calendar, CalendarField field, int64_t end_millis);
+	//! Counts the fields from the start date to the end date that are whole to the microsecond
+	static int32_t SubtractField(Calendar *calendar, CalendarField field, timestamp_tz_t start_date,
+	                             timestamp_tz_t end_date);
 	//! Adds the timestamp and the interval using the calendar
 	static timestamp_tz_t Add(TZCalendar &calendar, timestamp_tz_t timestamp, interval_t interval);
 	//! Subtracts the interval from the timestamp using the calendar

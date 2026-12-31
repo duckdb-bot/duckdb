@@ -452,13 +452,27 @@ string ICUDateFunc::TimeTZOffsetError(int32_t offset) {
 	                          Interval::ToString(interval));
 }
 
-int32_t ICUDateFunc::SubtractField(Calendar *calendar, CalendarField field, timestamp_tz_t end_date) {
-	const int64_t millis = end_date.micros / Interval::MICROS_PER_MSEC;
-	const auto sub = calendar->FieldDifference(millis, field);
+int32_t ICUDateFunc::SubtractField(Calendar *calendar, CalendarField field, int64_t end_millis) {
+	const auto sub = calendar->FieldDifference(end_millis, field);
 	if (calendar->HasFailed()) {
 		throw ConversionException("Unable to subtract calendar part");
 	}
 	return sub;
+}
+
+int32_t ICUDateFunc::SubtractField(Calendar *calendar, CalendarField field, timestamp_tz_t start_date,
+                                   timestamp_tz_t end_date) {
+	const auto start_micros = SetTime(calendar, start_date);
+	int64_t end_millis;
+	int64_t end_micros;
+	Timestamp::SplitTime(end_date.micros, Interval::MICROS_PER_MSEC, end_millis, end_micros);
+	// the calendar counts milliseconds, so the end gives one up when its microseconds are short of the start's
+	if (start_date.micros < end_date.micros && uint64_t(end_micros) < start_micros) {
+		--end_millis;
+	} else if (start_date.micros > end_date.micros && uint64_t(end_micros) > start_micros) {
+		++end_millis;
+	}
+	return SubtractField(calendar, field, end_millis);
 }
 
 } // namespace duckdb_icu

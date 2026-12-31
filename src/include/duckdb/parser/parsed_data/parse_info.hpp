@@ -23,6 +23,8 @@ class Value;
 //! alike. Empty string when there is nothing to render, so callers can append it unconditionally.
 string RenderOptionList(const case_insensitive_map_t<unique_ptr<ParsedExpression>> &parsed_options,
                         const unordered_map<string, Value> &options);
+//! The SQL text of an option value. The parser types a number by its text, so a DOUBLE is written with an exponent
+string RenderOptionValue(const Value &value);
 
 enum class CatalogType : uint8_t;
 

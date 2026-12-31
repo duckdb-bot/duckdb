@@ -8,6 +8,9 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
+#include "duckdb/common/mutex.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/common/winapi.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/main/capi/extension_api.hpp"
@@ -52,6 +55,7 @@ typedef unique_ptr<DeleteFilter> (*create_file_filter_fun_t)(ClientContext &cont
 
 class DatabaseInstance : public enable_shared_from_this<DatabaseInstance> {
 	friend class DuckDB;
+	friend class InterruptSuppressor;
 
 public:
 	DUCKDB_API DatabaseInstance();
@@ -90,6 +94,9 @@ public:
 	DUCKDB_API unique_ptr<DeleteFilter> CreateFileFilter(ClientContext &context, BaseFileReader &reader);
 
 	idx_t NumberOfThreads();
+
+	//! Whether the calling thread holds an InterruptSuppressor for this database
+	DUCKDB_API bool InterruptsSuppressed() const;
 
 	DUCKDB_API static DatabaseInstance &GetDatabase(ClientContext &context);
 	DUCKDB_API static const DatabaseInstance &GetDatabase(const ClientContext &context);
@@ -133,6 +140,10 @@ private:
 	unique_ptr<ConnectionManager> connection_manager;
 	unique_ptr<ExtensionManager> extension_manager;
 	ValidChecker db_validity;
+	//! The threads that hold an InterruptSuppressor for this database, and their number for a read without the lock
+	mutable mutex interrupt_suppressor_lock;
+	vector<thread_id> interrupt_suppressor_threads;
+	atomic<idx_t> interrupt_suppressors {0};
 	//! Declared before the file systems: their contexts reference it
 	unique_ptr<Context> services;
 	unique_ptr<DatabaseFileSystem> db_file_system;
@@ -153,6 +164,21 @@ private:
 	//! Set in Initialize. TableFunctionQueryFilter runs a query - naming it from the multi-file scan, which extensions
 	//! instantiate, would link the entire engine into them.
 	create_file_filter_fun_t create_file_filter;
+};
+
+//! While one of these is alive, the thread that created it sees neither the interrupt nor the query deadline of
+//! any client of the database. For work on behalf of the database that an error could not undo
+class InterruptSuppressor {
+public:
+	DUCKDB_API explicit InterruptSuppressor(DatabaseInstance &db);
+	DUCKDB_API ~InterruptSuppressor();
+	InterruptSuppressor(const InterruptSuppressor &) = delete;
+	InterruptSuppressor &operator=(const InterruptSuppressor &) = delete;
+
+private:
+	DatabaseInstance &db;
+	//! The thread that created the suppressor, which is the thread it holds for
+	thread_id creator;
 };
 
 //! A describe function for an extension class, so that loading it by class goes through the same path as linked

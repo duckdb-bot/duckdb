@@ -1082,6 +1082,9 @@ void WriteAheadLogDeserializer::ReplayIndexData(IndexStorageInfo &info) {
 			auto data_ptr = buffer_handle.GetDataMutable();
 
 			list.ReadElement<bool>(data_ptr, data_info.allocation_sizes[j]);
+			// The WAL only holds the used part of the buffer, and the rest of the block must not keep stale memory.
+			memset(data_ptr + data_info.allocation_sizes[j], 0,
+			       block_manager->GetBlockSize() - data_info.allocation_sizes[j]);
 
 			// For read-only mode, retain the transient block handle and release the pin held by the buffer handle. The
 			// buffer can then be evicted to temporary storage until the index is bound.

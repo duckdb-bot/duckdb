@@ -243,6 +243,39 @@ SELECT ts, year(ts), month(ts), day(ts), dayofyear(ts) FROM (VALUES
 1582-10-15 12:00:00+00	1582	10	15	288
 1500-02-28 12:00:00+00	1500	2	28	59
 
+# the year of the cutover has 355 days, and the days of its last week in 1583 have the number of that week
+foreach calendar buddhist japanese roc
+
+statement ok
+SET Calendar='{calendar}'
+
+query IIIII
+SELECT ts, dayofyear(ts), week(ts), isoyear(ts), date_trunc('week', ts) FROM (VALUES
+  ('1582-12-26 12:00:00+00'::TIMESTAMPTZ), ('1582-12-27 12:00:00+00'), ('1582-12-31 12:00:00+00'),
+  ('1583-01-01 12:00:00+00'), ('1583-01-02 12:00:00+00'), ('1583-01-03 12:00:00+00')) t(ts)
+----
+1582-12-26 12:00:00+00	350	50	1582	1582-12-20 00:00:00+00
+1582-12-27 12:00:00+00	351	51	1582	1582-12-27 00:00:00+00
+1582-12-31 12:00:00+00	355	51	1582	1582-12-27 00:00:00+00
+1583-01-01 12:00:00+00	1	51	1582	1582-12-27 00:00:00+00
+1583-01-02 12:00:00+00	2	51	1582	1582-12-27 00:00:00+00
+1583-01-03 12:00:00+00	3	1	1583	1583-01-03 00:00:00+00
+
+# every week has one number
+query I
+SELECT count(*) FROM (
+  SELECT date_trunc('week', ts) AS monday, count(DISTINCT yearweek(ts)) AS numbers
+  FROM generate_series('1580-01-01 12:00:00+00'::TIMESTAMPTZ, '1586-01-01 12:00:00+00', INTERVAL 1 DAY) t(ts)
+  GROUP BY monday
+) WHERE numbers > 1
+----
+0
+
+endloop
+
+statement ok
+SET Calendar='gregorian'
+
 # calendar names
 query I
 SELECT name FROM icu_calendar_names() ORDER BY 1

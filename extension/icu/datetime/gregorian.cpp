@@ -78,7 +78,9 @@ int32_t GregorianCalendar::HandleGetMonthLength(int32_t eyear, int32_t month) co
 }
 
 int32_t GregorianCalendar::HandleGetYearLength(int32_t eyear) const {
-	return IsLeapYear(eyear) ? 366 : 365;
+	const auto length = IsLeapYear(eyear) ? 366 : 365;
+	// the days that the cutover skipped are not part of the year
+	return eyear == cutover_year ? length + Grego::GregorianShift(eyear) : length;
 }
 
 int32_t GregorianCalendar::HandleComputeJulianDay(CalendarField best_field) {

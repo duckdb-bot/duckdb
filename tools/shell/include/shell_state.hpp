@@ -164,6 +164,13 @@ struct ShellTableInfo {
 	vector<ShellColumnInfo> columns;
 };
 
+//! What the text of an input line does not show
+struct InputLineInfo {
+	idx_t length = 0;
+	//! The line break was a carriage return and a line feed
+	bool carriage_return = false;
+};
+
 enum class BailOnError { AUTOMATIC, BAIL_ON_ERROR, DONT_BAIL_ON_ERROR };
 enum class AutoFormatMode { NO_AUTO_FORMAT, AUTO_FORMAT_COMPLETE_STATEMENTS };
 
@@ -445,15 +452,15 @@ public:
 	int ShellLoadHistory(const char *path);
 	int ShellSaveHistory(const char *path);
 	int ShellSetHistoryMaxLength(idx_t max_length);
-	char *OneInputLine(FILE *in, char *&zPrior, int isContinuation);
+	char *OneInputLine(FILE *in, char *&zPrior, int isContinuation, InputLineInfo &info);
 
-	int RunOneSqlLine(InputMode mode, char *zSql);
+	int RunOneSqlLine(InputMode mode, const string &sql);
 	string GetDefaultDuckDBRC();
 	bool ProcessDuckDBRC(const char *file);
 	bool ProcessFile(const string &file, InputMode input_mode = InputMode::FILE, bool default_duckdb_rc = false);
 	int ProcessInput(InputMode mode);
 	bool GetBailOnError(InputMode mode);
-	static bool SQLIsComplete(const char *zSql);
+	static bool SQLIsComplete(const string &sql);
 	static bool IsSpace(char c);
 	static bool IsDigit(char c);
 	static int64_t StringToInt(const string &arg);

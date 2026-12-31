@@ -557,10 +557,13 @@ static int notNormalFile(const char *zFile) {
 **
 ** If zLine is not NULL then it is a malloced buffer returned from
 ** a previous call to this routine that may be reused.
+**
+** The length of the line and its line break are stored in info.
 */
-static char *local_getline(char *&zLine, FILE *in) {
+static char *local_getline(char *&zLine, FILE *in, InputLineInfo &info) {
 	idx_t nLine = zLine == 0 ? 0 : 100;
 	idx_t n = 0;
+	info.carriage_return = false;
 
 	while (1) {
 		if (n + 100 > nLine) {
@@ -571,6 +574,8 @@ static char *local_getline(char *&zLine, FILE *in) {
 			}
 			zLine = new_line;
 		}
+		// the line can hold NUL bytes, so mark the bytes that fgets does not write
+		memset(&zLine[n], '\n', nLine - n);
 		if (fgets(&zLine[n], nLine - n, in) == 0) {
 			if (n == 0) {
 				free(zLine);
@@ -580,16 +585,22 @@ static char *local_getline(char *&zLine, FILE *in) {
 			zLine[n] = 0;
 			break;
 		}
-		while (zLine[n])
-			n++;
+		// the last NUL byte is the one that ends the text
+		n = nLine - 1;
+		while (zLine[n]) {
+			n--;
+		}
 		if (n > 0 && zLine[n - 1] == '\n') {
 			n--;
-			if (n > 0 && zLine[n - 1] == '\r')
+			if (n > 0 && zLine[n - 1] == '\r') {
 				n--;
+				info.carriage_return = true;
+			}
 			zLine[n] = 0;
 			break;
 		}
 	}
+	info.length = n;
 	return zLine;
 }
 
@@ -607,12 +618,15 @@ static char *local_getline(char *&zLine, FILE *in) {
 ** be freed by the caller or else passed back into this routine via the
 ** zPrior argument for reuse.
 */
-char *ShellState::OneInputLine(FILE *in, char *&zPrior, int isContinuation) {
+char *ShellState::OneInputLine(FILE *in, char *&zPrior, int isContinuation, InputLineInfo &info) {
 	if (in) {
 		// use local_getline when reading from a file
 		// don't print prompt in this scenario
-		return local_getline(zPrior, in);
+		return local_getline(zPrior, in, info);
 	}
+	// the line editor and local_getline allocate their lines with different sizes
+	free(zPrior);
+	zPrior = nullptr;
 
 #ifdef HAVE_LINENOISE
 	if (rl_version == ReadLineVersion::LINENOISE) {
@@ -625,11 +639,12 @@ char *ShellState::OneInputLine(FILE *in, char *&zPrior, int isContinuation) {
 		} else {
 			prompt_text = continuePrompt;
 		}
-		free(zPrior);
-		zPrior = nullptr;
 		// probing the terminal inside the line editor is not possible - detect before editing
 		DetectDarkLightMode();
-		return linenoise(prompt_text);
+		auto line = linenoise(prompt_text);
+		info.length = line ? StringLength(line) : 0;
+		info.carriage_return = false;
+		return line;
 	}
 #endif
 	// using local_getline to read from stdin - print the prompt
@@ -639,7 +654,7 @@ char *ShellState::OneInputLine(FILE *in, char *&zPrior, int isContinuation) {
 		Print(continuePrompt);
 	}
 	fflush(stdout);
-	return local_getline(zPrior, stdin);
+	return local_getline(zPrior, stdin, info);
 }
 
 /*
@@ -2976,16 +2991,52 @@ static bool _all_whitespace(const char *z) {
 	return true;
 }
 
-bool ShellState::SQLIsComplete(const char *zSql) {
+bool ShellState::SQLIsComplete(const string &sql) {
 	// completeness follows the grammar of the open connection, so statements a dialect or grammar
 	// extension adds (including bodies with embedded semicolons) frame exactly as they parse
 	auto &state = ShellState::Get();
 	if (state.conn && state.conn->context) {
 		duckdb::Parser parser(*state.conn->context);
-		return parser.IsQueryComplete(zSql);
+		return parser.IsQueryComplete(sql);
 	}
 	auto parser = duckdb::Parser::GetBuiltinParser();
-	return parser.IsQueryComplete(zSql);
+	return parser.IsQueryComplete(sql);
+}
+
+/*
+** Put back the carriage returns that the line reader dropped inside of quoted names.
+** A name has no escape form, so .dump can only write its line breaks as they are.
+*/
+static string RestoreNames(const string &sql, const vector<idx_t> &carriage_returns) {
+	if (carriage_returns.empty()) {
+		return sql;
+	}
+	// the parser replaces Unicode spaces before it looks for tokens
+	string normalized;
+	const bool has_unicode_spaces = duckdb::Parser::StripUnicodeSpaces(sql, normalized);
+	string result;
+	idx_t copied = 0;
+	auto carriage_return = carriage_returns.begin();
+	for (auto &token : duckdb::Parser::Tokenize(has_unicode_spaces ? normalized : sql)) {
+		const char quote = sql[token.start];
+		if (quote != '"' && quote != '`') {
+			continue;
+		}
+		// a doubled quote is a part of the name
+		idx_t end = token.start + 1;
+		while (end < sql.size() && (sql[end] != quote || (end + 1 < sql.size() && sql[end + 1] == quote))) {
+			end += sql[end] == quote ? 2 : 1;
+		}
+		for (; carriage_return != carriage_returns.end() && *carriage_return < end; ++carriage_return) {
+			if (*carriage_return > token.start) {
+				result.append(sql, copied, *carriage_return - copied);
+				result += '\r';
+				copied = *carriage_return;
+			}
+		}
+	}
+	result.append(sql, copied, string::npos);
+	return result;
 }
 
 void ShellState::ShellAddHistory(const char *history) {
@@ -3025,14 +3076,14 @@ int ShellState::ShellSetHistoryMaxLength(idx_t max_length) {
 /*
 ** Run a single line of SQL.  Return the number of errors.
 */
-int ShellState::RunOneSqlLine(InputMode mode, char *zSql) {
+int ShellState::RunOneSqlLine(InputMode mode, const string &sql) {
 	string zErrMsg;
 
-	if (mode == InputMode::STANDARD && zSql && *zSql && *zSql != '\3') {
-		ShellAddHistory(zSql);
+	if (mode == InputMode::STANDARD && !sql.empty() && sql[0] != '\3') {
+		ShellAddHistory(sql.c_str());
 	}
 	BEGIN_TIMER;
-	auto success = ExecuteSQL(zSql);
+	auto success = ExecuteSQL(sql);
 	END_TIMER;
 	if (success != SuccessState::SUCCESS) {
 		return 1;
@@ -3080,10 +3131,13 @@ int ShellState::ProcessInput(InputMode mode) {
 	int rc;              /* Error code */
 	idx_t errCnt = 0;    /* Number of errors seen */
 	idx_t numCtrlC = 0;
+	InputLineInfo line_info;
+	//! Offsets in zSql of the line breaks that were read with a carriage return
+	vector<idx_t> carriage_returns;
 	lineno = 0;
 	while (errCnt == 0 || !GetBailOnError(mode) || (!in && stdin_is_interactive)) {
 		fflush(out);
-		zLine = OneInputLine(in, zLine, nSql > 0);
+		zLine = OneInputLine(in, zLine, nSql > 0, line_info);
 		if (!zLine) {
 			/* End of input */
 			if (!in && stdin_is_interactive && !started_as_client && conn && conn->context &&
@@ -3110,7 +3164,7 @@ int ShellState::ProcessInput(InputMode mode) {
 			}
 			ClearInterrupt();
 		}
-		if (*zLine == '\3') {
+		if (*zLine == '\3' && !in) {
 			// ctrl c: reset sql statement
 			if (nSql == 0 && zLine[1] == '\0' && stdin_is_interactive) {
 				// if in interactive mode and we press ctrl c twice
@@ -3171,7 +3225,7 @@ int ShellState::ProcessInput(InputMode mode) {
 			}
 			continue;
 		}
-		nLine = StringLength(zLine);
+		nLine = line_info.length;
 		if (nSql + nLine + 2 >= nAlloc) {
 			nAlloc = nSql + nLine + 100;
 			auto new_sql = (char *)realloc(zSql, nAlloc);
@@ -3182,6 +3236,7 @@ int ShellState::ProcessInput(InputMode mode) {
 		}
 		nSqlPrior = nSql;
 		if (nSql == 0) {
+			carriage_returns.clear();
 			int i;
 			for (i = 0; zLine[i] && IsSpace(zLine[i]); i++) {
 			}
@@ -3193,8 +3248,8 @@ int ShellState::ProcessInput(InputMode mode) {
 			memcpy(zSql + nSql, zLine, nLine + 1);
 			nSql += nLine;
 		}
-		if (nSql && line_contains_semicolon(&zSql[nSqlPrior], nSql - nSqlPrior) && SQLIsComplete(zSql)) {
-			errCnt += RunOneSqlLine(mode, zSql);
+		if (nSql && line_contains_semicolon(&zSql[nSqlPrior], nSql - nSqlPrior) && SQLIsComplete(string(zSql, nSql))) {
+			errCnt += RunOneSqlLine(mode, RestoreNames(string(zSql, nSql), carriage_returns));
 			nSql = 0;
 			if (outCount) {
 				ResetOutput();
@@ -3207,10 +3262,12 @@ int ShellState::ProcessInput(InputMode mode) {
 				printf("%s\n", zSql);
 			}
 			nSql = 0;
+		} else if (line_info.carriage_return) {
+			carriage_returns.push_back(nSql);
 		}
 	}
 	if (nSql && !_all_whitespace(zSql)) {
-		errCnt += RunOneSqlLine(mode, zSql);
+		errCnt += RunOneSqlLine(mode, RestoreNames(string(zSql, nSql), carriage_returns));
 	}
 	return errCnt > 0;
 }

@@ -98,10 +98,13 @@ static Value NegatePercentileValue(const Value &v, const bool desc) {
 	}
 }
 
-static void NegatePercentileFractions(ClientContext &context, unique_ptr<Expression> &bound, bool desc) {
+static void NegatePercentileFractions(ClientContext &context, Binder &binder, unique_ptr<Expression> &bound,
+                                      bool desc) {
 	if (!bound->IsFoldable()) {
 		return;
 	}
+	// the fraction is folded here and leaves the expression tree, so it is checked like a root expression
+	binder.CheckRequiresRebind(*bound);
 
 	Value value = ExpressionExecutor::EvaluateScalar(context, *bound);
 	// a NULL list stays NULL, the quantile binder rejects it
@@ -223,7 +226,7 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 			negate_fractions = aggr.GetArguments()[0].GetExpression().Equals(order_expr) ||
 			                   bound_arguments[0]->Equals(*bound_orders[0]);
 		}
-		NegatePercentileFractions(context, bound_arguments.back(), negate_fractions);
+		NegatePercentileFractions(context, binder, bound_arguments.back(), negate_fractions);
 	}
 
 	inside_aggregate = false;
@@ -353,6 +356,9 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 	if (aggr.ExportState()) {
 		aggregate = ExportAggregateFunction::Bind(std::move(aggregate));
 	}
+
+	// the aggregate leaves the expression tree here, so it is checked like a root expression
+	binder.CheckRequiresRebind(*aggregate);
 
 	// check for all the aggregates if this aggregate already exists
 	ProjectionIndex aggr_index;

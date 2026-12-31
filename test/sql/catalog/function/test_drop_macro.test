@@ -34,3 +34,181 @@ statement error
 from m();
 ----
 with name m does not exist
+
+# a table macro with the name of a built-in function is found behind the built-in
+statement ok
+create macro abs(x) as table (select x as v);
+
+statement ok
+create macro sum(x) as table (select x as v);
+
+statement ok
+create macro row_number(x) as table (select x as v);
+
+statement ok
+create macro range(x) as table (select x as v);
+
+statement ok
+drop macro abs;
+
+statement ok
+drop macro if exists sum;
+
+statement ok
+drop function row_number;
+
+statement ok
+drop macro range;
+
+query I
+select count(*) from duckdb_functions() where function_name in ('abs', 'sum', 'row_number', 'range') and not internal;
+----
+0
+
+# the built-in functions are still there
+query III
+select abs(-3), sum(v), row_number() over () from (select 4 as v);
+----
+3	4	1
+
+query I
+from range(1);
+----
+0
+
+# a scalar macro of that name is dropped first
+statement ok
+create macro abs(x) as x + 100;
+
+statement ok
+create macro abs(x) as table (select x as v);
+
+statement ok
+drop macro abs;
+
+query I
+select abs(-3);
+----
+3
+
+query I
+from abs(5);
+----
+5
+
+statement ok
+drop macro abs;
+
+query I
+select count(*) from duckdb_functions() where function_name = 'abs' and not internal;
+----
+0
+
+# without a macro of the user the built-in function is named
+statement error
+drop macro abs;
+----
+Cannot drop internal catalog entry "abs"
+
+statement error
+drop macro range;
+----
+Cannot drop internal catalog entry "range"
+
+statement ok
+drop macro if exists no_such_macro;
+
+# a name with a schema and a temporary table macro
+statement ok
+create macro main.abs(x) as table (select x as v);
+
+statement ok
+drop macro main.abs;
+
+statement ok
+create temporary macro abs(x) as table (select x as v);
+
+statement ok
+drop macro abs;
+
+query I
+select count(*) from duckdb_functions() where function_name = 'abs' and not internal;
+----
+0
+
+# a table macro with the name of a built-in scalar macro
+statement ok
+create macro list_reverse(x) as table (select x as v);
+
+statement ok
+drop macro list_reverse;
+
+query I
+select count(*) from duckdb_functions() where function_name = 'list_reverse' and not internal;
+----
+0
+
+query I
+select list_reverse([1, 2]);
+----
+[2, 1]
+
+# the drop does not abort a transaction and is rolled back with it
+statement ok
+create macro abs(x) as table (select x as v);
+
+statement ok
+begin;
+
+statement ok
+drop macro abs;
+
+query I
+select count(*) from duckdb_functions() where function_name = 'abs' and not internal;
+----
+0
+
+statement ok
+rollback;
+
+query I
+from abs(5);
+----
+5
+
+statement ok
+drop macro abs;
+
+# a table macro that other entries depend on is only dropped with cascade
+statement ok
+set enable_view_dependencies = true;
+
+statement ok
+set enable_macro_dependencies = true;
+
+statement ok
+create macro abs(x) as table (select x as v);
+
+statement ok
+create view abs_rows as select v from abs(7);
+
+statement ok
+create macro abs_twice(y) as table (select v * 2 as w from abs(y));
+
+statement error
+drop macro abs;
+----
+Cannot drop entry "abs" because there are entries that depend on it
+
+statement ok
+drop macro abs cascade;
+
+query I
+select count(*) from duckdb_functions() where function_name in ('abs', 'abs_twice') and not internal;
+----
+0
+
+query I
+select count(*) from duckdb_views() where view_name = 'abs_rows';
+----
+0

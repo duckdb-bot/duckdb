@@ -153,7 +153,7 @@ struct DiscreteAverageOperation : public BaseSumOperation<AverageSetOperation, A
 			finalize_data.ReturnNull();
 		} else {
 			hugeint_t remainder;
-			target = Hugeint::Cast<T>(Hugeint::DivMod(state.value, state.count, remainder));
+			target = Hugeint::Cast<T>(Hugeint::DivMod(state.value, hugeint_t(0, state.count), remainder));
 			// Round the result
 			target += (remainder > (state.count / 2));
 		}

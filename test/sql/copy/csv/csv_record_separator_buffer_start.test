@@ -14,11 +14,16 @@ a	1
 x	62
 b	1
 
-query II
+# with 32 byte buffers the line is longer than the maximum line size that buffer_size sets, so it is reported whole and skipped by ignore_errors
+statement error
 SELECT a[1], length(a) FROM read_csv('{TEST_DIR}/value_fills_buffer.csv', columns = {'a': 'VARCHAR'}, header = false, auto_detect = false, buffer_size = 32, parallel = false);
 ----
+Maximum line size of 32 bytes exceeded. Actual Size:62 bytes.
+
+query II
+SELECT a[1], length(a) FROM read_csv('{TEST_DIR}/value_fills_buffer.csv', columns = {'a': 'VARCHAR'}, header = false, auto_detect = false, buffer_size = 32, parallel = false, ignore_errors = true);
+----
 a	1
-x	62
 b	1
 
 # every second line is empty, lines end in \r\n: the line break of an empty line can start a buffer, in one piece or split
@@ -68,3 +73,15 @@ statement error
 SELECT * FROM read_csv('{TEST_DIR}/empty_line_before_error.csv', columns = {'a': 'INTEGER'}, header = false, auto_detect = false, new_line = '\r\n', buffer_size = 32, parallel = false);
 ----
 CSV Error on Line: 3
+
+# the last row starts the second buffer, the line feed before it is alone in the last scan range of the first buffer
+statement ok
+COPY (SELECT i AS a, i AS b FROM range(1, 5) t(i)) TO '{TEST_DIR}/last_row_starts_buffer.csv' (HEADER, NEW_LINE '\r\n');
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/last_row_starts_buffer.csv', header = true, auto_detect = false, columns = {'a': 'INTEGER', 'b': 'INTEGER'}, new_line = '\r\n', buffer_size = 20, max_line_size = 19);
+----
+1	1
+2	2
+3	3
+4	4

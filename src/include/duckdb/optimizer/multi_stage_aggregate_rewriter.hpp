@@ -15,6 +15,7 @@
 namespace duckdb {
 class Optimizer;
 class BaseStatistics;
+class ClientContext;
 class BoundAggregateExpression;
 class LogicalAggregate;
 
@@ -24,7 +25,11 @@ class MultiStageAggregateRewriter : public LogicalOperatorVisitor {
 public:
 	MultiStageAggregateRewriter(
 	    Optimizer &optimizer, AggregateRewritePolicy policy, bool rewrite_distinct = false,
-	    optional_ptr<const column_binding_map_t<unique_ptr<BaseStatistics>>> statistics = nullptr);
+	    optional_ptr<const column_binding_map_t<unique_ptr<BaseStatistics>>> statistics = nullptr,
+	    bool rewrite_distinct_keys = false);
+
+	//! Whether a DISTINCT aggregate compares its arguments by keys that only the rewrite puts in their place
+	static bool RequiresDistinctKeys(ClientContext &context, const BoundAggregateExpression &aggregate);
 
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
 	bool WasChanged() const;
@@ -40,6 +45,8 @@ private:
 	AggregateRewritePolicy policy;
 	bool rewrite_distinct;
 	optional_ptr<const column_binding_map_t<unique_ptr<BaseStatistics>>> statistics;
+	//! Rewrite the DISTINCT aggregates of an operator in which one requires keys
+	bool rewrite_distinct_keys;
 	bool changed = false;
 	bool has_new_filters = false;
 	column_binding_map_t<ColumnBinding> replacement_map;

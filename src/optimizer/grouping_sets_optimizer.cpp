@@ -6,6 +6,7 @@
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/optimizer/aggregate_rewrite_helper.hpp"
+#include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -19,8 +20,10 @@
 
 namespace duckdb {
 
-GroupingSetsOptimizer::GroupingSetsOptimizer(Optimizer &optimizer_p, bool mandatory_aggregate_lowering_p)
-    : optimizer(optimizer_p), mandatory_aggregate_lowering(mandatory_aggregate_lowering_p) {
+GroupingSetsOptimizer::GroupingSetsOptimizer(Optimizer &optimizer_p, bool mandatory_aggregate_lowering_p,
+                                             bool lower_distinct_keys_p)
+    : optimizer(optimizer_p), mandatory_aggregate_lowering(mandatory_aggregate_lowering_p),
+      lower_distinct_keys(lower_distinct_keys_p) {
 }
 
 namespace {
@@ -247,6 +250,11 @@ bool GroupingSetsOptimizer::TryRewriteGroupingSets(unique_ptr<LogicalOperator> &
 			if (aggregate.Function().HasRewriteCallback() &&
 			    aggregate.Function().GetRewritePolicy() == AggregateRewritePolicy::MANDATORY &&
 			    aggregate.StateExportMode() != AggregateStateExportMode::STATE_EXPORT) {
+				return TryExpandGroupingSets(op);
+			}
+			// beyond its limit the optional pass leaves the grouping sets to the aggregate
+			if ((lower_distinct_keys || aggr.grouping_sets.size() > MAX_REWRITE_GROUPING_SETS) &&
+			    MultiStageAggregateRewriter::RequiresDistinctKeys(optimizer.GetContext(), aggregate)) {
 				return TryExpandGroupingSets(op);
 			}
 		}

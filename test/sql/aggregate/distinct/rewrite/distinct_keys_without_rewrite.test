@@ -1,0 +1,131 @@
+# name: test/sql/aggregate/distinct/rewrite/distinct_keys_without_rewrite.test
+# description: DISTINCT aggregates compare under a collation and as VARIANT without the rewrites of the optimizer
+# group: [rewrite]
+
+statement ok
+CREATE TEMPORARY TABLE t (g INTEGER, w VARCHAR COLLATE NOCASE, v VARIANT, p VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, 'a', 1::INTEGER::VARIANT, 'x'), (1, 'A', 1::BIGINT::VARIANT, 'X'),
+    (1, 'b', 2::INTEGER::VARIANT, 'y'), (2, 'B', 2::BIGINT::VARIANT, 'y'), (2, NULL, NULL, NULL);
+
+query IIII
+SELECT len(list(DISTINCT w)), count(DISTINCT w), len(list(DISTINCT v)), count(DISTINCT v) FROM t;
+----
+3	2	3	2
+
+# without the rewrite of DISTINCT aggregates
+statement ok
+SET disabled_optimizers = 'distinct_aggregate_rewrite';
+
+query IIII
+SELECT len(list(DISTINCT w)), count(DISTINCT w), len(list(DISTINCT v)), count(DISTINCT v) FROM t;
+----
+3	2	3	2
+
+query III
+SELECT len(string_split(string_agg(DISTINCT w, ',' ORDER BY w), ',')), len(list(DISTINCT w)), count(DISTINCT w)
+FROM t;
+----
+2	3	2
+
+query IIII
+SELECT g, len(list(DISTINCT w)), len(list(DISTINCT v)), count(*) FROM t GROUP BY g ORDER BY g;
+----
+1	2	2	3
+2	2	2	2
+
+query III
+SELECT g, len(list(DISTINCT w)), len(list(DISTINCT v)) FROM t GROUP BY ROLLUP (g) ORDER BY g;
+----
+1	2	2
+2	2	2
+NULL	3	3
+
+# beside aggregates that compare their arguments as they are, and beside aggregates that are always rewritten
+query IIIII
+SELECT len(list(DISTINCT w)), sum(DISTINCT g), len(list(DISTINCT p)), first(p ORDER BY p), sum(g) FROM t;
+----
+3	3	4	X	7
+
+query III
+SELECT len(list(DISTINCT w)), mode(g), cardinality(histogram(g)) FROM t;
+----
+3	1	2
+
+# an aggregate with a rewrite of its own keeps it, with one vote for equal intervals and its own use of the order
+statement ok
+CREATE TABLE intervals (v INTERVAL);
+
+statement ok
+INSERT INTO intervals VALUES (INTERVAL '1 month'), (INTERVAL '30 days'), (INTERVAL '2 days');
+
+query II
+SELECT round(entropy(DISTINCT v ORDER BY date_part('month', v)), 6), len(list(DISTINCT v)) FROM intervals;
+----
+1.0	2
+
+query II
+SELECT cardinality(histogram(DISTINCT v ORDER BY date_part('month', v))),
+       list_sort(map_values(histogram(DISTINCT v ORDER BY date_part('month', v))))
+FROM intervals;
+----
+2	[1, 1]
+
+query I
+SELECT mode(DISTINCT v ORDER BY date_part('month', v), v) = INTERVAL '2 days' FROM intervals;
+----
+true
+
+# a filter, an order and nested types
+query IIII
+SELECT len(list(DISTINCT w) FILTER (g = 1)), len(list(DISTINCT w ORDER BY w DESC)), len(list(DISTINCT [w])),
+       len(list(DISTINCT {'a': w}))
+FROM t;
+----
+2	3	3	3
+
+# a collation given in the query, and no rows
+query III
+SELECT len(list(DISTINCT p COLLATE NOCASE)), len(list(DISTINCT p)), len(list(DISTINCT w) FILTER (g > 2)) FROM t;
+----
+3	4	NULL
+
+# without the rewrite of grouping sets
+statement ok
+SET disabled_optimizers = 'grouping_sets';
+
+query III
+SELECT g, len(list(DISTINCT w)), len(list(DISTINCT v)) FROM t GROUP BY ROLLUP (g) ORDER BY g;
+----
+1	2	2
+2	2	2
+NULL	3	3
+
+query III
+SELECT g, p, len(list(DISTINCT w)) FROM t GROUP BY GROUPING SETS ((g, p), (g), ()) ORDER BY ALL;
+----
+1	X	1
+1	x	1
+1	y	1
+1	NULL	2
+2	y	1
+2	NULL	1
+2	NULL	2
+NULL	NULL	3
+
+# without both
+statement ok
+SET disabled_optimizers = 'grouping_sets,distinct_aggregate_rewrite';
+
+query III
+SELECT g, len(list(DISTINCT w)), len(list(DISTINCT v)) FROM t GROUP BY ROLLUP (g) ORDER BY g;
+----
+1	2	2
+2	2	2
+NULL	3	3
+
+query IIII
+SELECT len(list(DISTINCT w)), count(DISTINCT w), len(list(DISTINCT v)), count(DISTINCT v) FROM t;
+----
+3	2	3	2

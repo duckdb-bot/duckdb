@@ -1,0 +1,31 @@
+# name: test/sql/aggregate/distinct/rewrite/distinct_keys_many_grouping_sets.test_slow
+# description: A DISTINCT aggregate compares under a collation with more grouping sets than the optimizer expands
+# group: [rewrite]
+
+statement ok
+CREATE TABLE t (g INTEGER, w VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO t VALUES (1, 'a'), (1, 'A'), (1, 'b');
+
+# 1024 grouping sets, which the optimizer expands
+query III
+SELECT count(*), min(n), max(n)
+FROM (
+    SELECT len(string_split(string_agg(DISTINCT w, ','), ',')) AS n
+    FROM t
+    GROUP BY CUBE (g, g + 1, g + 2, g + 3, g + 4, g + 5, g + 6, g + 7, g + 8, g + 9)
+);
+----
+1024	2	2
+
+# 2048 grouping sets
+query III
+SELECT count(*), min(n), max(n)
+FROM (
+    SELECT len(string_split(string_agg(DISTINCT w, ','), ',')) AS n
+    FROM t
+    GROUP BY CUBE (g, g + 1, g + 2, g + 3, g + 4, g + 5, g + 6, g + 7, g + 8, g + 9, g + 10)
+);
+----
+2048	2	2

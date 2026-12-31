@@ -249,7 +249,7 @@ TEST_CASE("Reader admission counts logical projections and excludes reference-fr
 	                                make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
 	column_free.OperandMutable() = make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
 	REQUIRE_FALSE(BoundCaseOperandExpression::HasFreeReference(column_free));
-	REQUIRE_FALSE(column_free.IsScalar());
+	REQUIRE(column_free.IsScalar());
 	REQUIRE_FALSE(get.BindPushdownExpression(*con.context, column_free));
 	REQUIRE(get.bind_data->Cast<ScanBindingData>().calls == 2);
 }

@@ -1,0 +1,34 @@
+# name: test/sql/aggregate/aggregate_state_export/avg_large_count_export_state.test
+# description: The average of times and timestamps for counts of 2^63 or more
+# group: [aggregate_state_export]
+
+foreach count 9223372036854775807 9223372036854775808 18446744073709551614
+
+query IIII
+SELECT finalize(to_aggregate_state({'count': {count}, 'value': -3::HUGEINT * {count}}, 'avg', ['TIMESTAMP'])),
+       finalize(to_aggregate_state({'count': {count}, 'value': -3::HUGEINT * {count}}, 'avg', ['TIMESTAMPTZ'])),
+       finalize(to_aggregate_state({'count': {count}, 'value': -3::HUGEINT * {count}}, 'avg', ['TIMESTAMP_NS'])),
+       epoch_ns(finalize(to_aggregate_state({'count': {count}, 'value': -3::HUGEINT * {count}}, 'avg', ['TIMESTAMPTZ_NS'])))
+----
+1969-12-31 23:59:59.999997	1969-12-31 23:59:59.999997+00	1969-12-31 23:59:59.999999997	-3
+
+query II
+SELECT finalize(to_aggregate_state({'count': {count}, 'value': 3::HUGEINT * {count}}, 'avg', ['TIME'])),
+       finalize(to_aggregate_state({'count': {count}, 'value': 3::HUGEINT * {count}}, 'avg', ['TIME_NS']))
+----
+00:00:00.000003	00:00:00.000000003
+
+# the average is rounded
+query II
+SELECT epoch_us(finalize(to_aggregate_state({'count': {count}, 'value': 3::HUGEINT * {count} + 1}, 'avg', ['TIMESTAMP']))),
+       epoch_us(finalize(to_aggregate_state({'count': {count}, 'value': 4::HUGEINT * {count} - 1}, 'avg', ['TIMESTAMP'])))
+----
+3	4
+
+endloop
+
+query I
+SELECT epoch_us(finalize(combine(s, s)))
+FROM (SELECT combine_aggr(s, 9223372036854775807) AS s FROM (SELECT avg(make_timestamp(-1)) EXPORT_STATE AS s))
+----
+-1

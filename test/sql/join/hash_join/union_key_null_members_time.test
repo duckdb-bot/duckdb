@@ -1,0 +1,27 @@
+# name: test/sql/join/hash_join/union_key_null_members_time.test
+# description: The build of a hash join does not compare every pair of UNION keys whose member is NULL
+# group: [hash_join]
+
+statement ok
+CREATE TABLE r AS
+SELECT union_value(i := CASE WHEN i % 2 = 0 THEN NULL ELSE i END::INTEGER)::UNION(i INTEGER, s VARCHAR) AS a
+FROM range(100000) t(i);
+
+# comparing every pair of the 50000 rows with a NULL member takes far longer than this limit
+statement ok
+SET max_execution_time = 10000;
+
+query I
+SELECT count(*) FROM r r1 JOIN r r2 ON r1.a = r2.a;
+----
+50000
+
+query II
+SELECT count(*), count(r2.a) FROM r r1 LEFT JOIN r r2 ON r1.a = r2.a;
+----
+100000	50000
+
+query I
+SELECT count(*) FROM r r1 FULL JOIN r r2 ON r1.a = r2.a;
+----
+150000

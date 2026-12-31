@@ -1,0 +1,167 @@
+# name: test/sql/join/hash_join/union_key_null_members.test
+# description: Hash joins on a UNION key whose member is NULL in some rows of either side
+# group: [hash_join]
+
+statement ok
+CREATE TABLE l AS
+SELECT *
+FROM (VALUES (1, union_value(i := 1)::UNION(i INTEGER, s VARCHAR)), (2, union_value(i := 2)),
+             (3, union_value(i := 3)), (4, union_value(i := NULL::INTEGER)), (5, union_value(i := NULL::INTEGER)),
+             (6, union_value(s := 'x')), (7, union_value(s := NULL::VARCHAR))) t(id, a);
+
+statement ok
+CREATE TABLE r AS
+SELECT *
+FROM (VALUES (1, union_value(i := 2)::UNION(i INTEGER, s VARCHAR)), (2, union_value(i := 3)),
+             (3, union_value(i := 3)), (4, union_value(i := 4)), (5, union_value(i := NULL::INTEGER)),
+             (6, union_value(i := NULL::INTEGER)), (7, union_value(i := NULL::INTEGER)), (8, union_value(s := 'x')),
+             (9, union_value(s := NULL::VARCHAR)), (10, union_value(s := NULL::VARCHAR))) t(id, a);
+
+# A NULL member is equal to nothing, so its rows find no match on either side
+query II
+SELECT l.id, r.id FROM l JOIN r ON l.a = r.a ORDER BY ALL;
+----
+2	1
+3	2
+3	3
+6	8
+
+query II
+SELECT count(*), count(r.id) FROM l LEFT JOIN r ON l.a = r.a;
+----
+8	4
+
+query II
+SELECT count(*), count(l.id) FROM l RIGHT JOIN r ON l.a = r.a;
+----
+10	4
+
+query III
+SELECT count(*), count(l.id), count(r.id) FROM l FULL JOIN r ON l.a = r.a;
+----
+14	8	10
+
+query I
+SELECT id FROM l SEMI JOIN r ON l.a = r.a ORDER BY id;
+----
+2
+3
+6
+
+query I
+SELECT id FROM l ANTI JOIN r ON l.a = r.a ORDER BY id;
+----
+1
+4
+5
+7
+
+query III
+SELECT count(*) FILTER (x), count(*) FILTER (NOT x), count(*) FILTER (x IS NULL)
+FROM (SELECT a IN (SELECT a FROM r) AS x FROM l);
+----
+3	0	4
+
+query I
+SELECT count(*) FROM l JOIN r ON l.a = r.a AND l.id < r.id;
+----
+1
+
+# The rows with a NULL member are equal to each other where NULLs are
+query I
+SELECT count(*) FROM l JOIN r ON l.a IS NOT DISTINCT FROM r.a;
+----
+12
+
+# A second key that is compared with IS NOT DISTINCT FROM does not make the rows with a NULL member equal
+statement ok
+CREATE TABLE mixed_l AS
+SELECT *
+FROM (VALUES (1, union_value(i := 1)::UNION(i INTEGER, s VARCHAR), NULL::INTEGER), (2, union_value(i := 1), 5),
+             (3, union_value(i := NULL::INTEGER), NULL), (4, union_value(i := NULL::INTEGER), 5),
+             (5, union_value(s := 'x'), NULL)) t(id, a, g);
+
+statement ok
+CREATE TABLE mixed_r AS
+SELECT *
+FROM (VALUES (1, union_value(i := 1)::UNION(i INTEGER, s VARCHAR), NULL::INTEGER), (2, union_value(i := 1), NULL),
+             (3, union_value(i := 1), 5), (4, union_value(i := NULL::INTEGER), NULL),
+             (5, union_value(i := NULL::INTEGER), NULL), (6, union_value(i := NULL::INTEGER), 5),
+             (7, union_value(s := 'x'), NULL), (8, union_value(s := NULL::VARCHAR), NULL)) t(id, a, g);
+
+query II
+SELECT mixed_l.id, mixed_r.id
+FROM mixed_l JOIN mixed_r ON mixed_l.a = mixed_r.a AND mixed_l.g IS NOT DISTINCT FROM mixed_r.g
+ORDER BY ALL;
+----
+1	1
+1	2
+2	3
+5	7
+
+query III
+SELECT count(*), count(mixed_l.id), count(mixed_r.id)
+FROM mixed_l FULL JOIN mixed_r ON mixed_l.a = mixed_r.a AND mixed_l.g IS NOT DISTINCT FROM mixed_r.g;
+----
+10	6	8
+
+# A NULL member of a UNION inside the UNION
+statement ok
+CREATE MACRO outer_union(v) AS
+	union_value(u := v::UNION(i INTEGER, s VARCHAR))::UNION(u UNION(i INTEGER, s VARCHAR), n INTEGER);
+
+statement ok
+CREATE TABLE nested_l AS
+SELECT *
+FROM (VALUES (1, outer_union(union_value(i := 1))), (2, outer_union(union_value(i := NULL::INTEGER))),
+             (3, union_value(n := 7)), (4, union_value(n := NULL::INTEGER))) t(id, a);
+
+statement ok
+CREATE TABLE nested_r AS
+SELECT *
+FROM (VALUES (1, outer_union(union_value(i := 1))), (2, outer_union(union_value(i := NULL::INTEGER))),
+             (3, outer_union(union_value(i := NULL::INTEGER))), (4, union_value(n := 7)),
+             (5, union_value(n := NULL::INTEGER)), (6, outer_union(union_value(s := 'y')))) t(id, a);
+
+query II
+SELECT nested_l.id, nested_r.id FROM nested_l JOIN nested_r ON nested_l.a = nested_r.a ORDER BY ALL;
+----
+1	1
+3	4
+
+query III
+SELECT count(*), count(nested_l.id), count(nested_r.id) FROM nested_l FULL JOIN nested_r ON nested_l.a = nested_r.a;
+----
+8	4	6
+
+# Many rows on both sides, half of them with a NULL member, against the joins on the members themselves
+statement ok
+CREATE TABLE many_l AS
+SELECT i AS id,
+       CASE WHEN i % 7 = 0 THEN union_value(s := CASE WHEN i % 2 = 0 THEN NULL ELSE 'k' || (i % 40) END)
+            ELSE union_value(i := CASE WHEN i % 2 = 0 THEN NULL ELSE i % 300 END)::UNION(i INTEGER, s VARCHAR) END AS a
+FROM range(5000) t(i);
+
+statement ok
+CREATE TABLE many_r AS
+SELECT i AS id,
+       CASE WHEN i % 5 = 0 THEN union_value(s := CASE WHEN i % 3 = 0 THEN NULL ELSE 'k' || (i % 40) END)
+            ELSE union_value(i := CASE WHEN i % 2 = 0 THEN NULL ELSE i % 300 END)::UNION(i INTEGER, s VARCHAR) END AS a
+FROM range(5000) t(i);
+
+query I
+SELECT (SELECT count(*) FROM many_l JOIN many_r ON many_l.a = many_r.a) =
+       (SELECT count(*) FROM many_l JOIN many_r ON many_l.a.i = many_r.a.i) +
+       (SELECT count(*) FROM many_l JOIN many_r ON many_l.a.s = many_r.a.s);
+----
+true
+
+query II
+SELECT count(*), count(many_r.id) FROM many_l LEFT JOIN many_r ON many_l.a = many_r.a;
+----
+37715	34500
+
+query II
+SELECT count(*), count(many_l.id) FROM many_l FULL JOIN many_r ON many_l.a = many_r.a;
+----
+40382	37715

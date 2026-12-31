@@ -209,6 +209,9 @@ void JoinHashTable::FinishInitWithLayout(shared_ptr<TupleDataLayout> published_l
 	// a fresh matcher: Initialize appends, and a recursive CTE iteration publishes the layout again
 	row_matcher_build = RowMatcher();
 	row_matcher_build.Initialize(true, *layout_ptr, equality_predicates);
+	const vector<ExpressionType> same_key(equality_predicates.size(), ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+	row_matcher_insert = RowMatcher();
+	row_matcher_insert.Initialize(true, *layout_ptr, same_key);
 
 	const auto &offsets = layout_ptr->GetOffsets();
 	tuple_size = offsets[condition_types.size() + build_types.size()];
@@ -1139,8 +1142,8 @@ static inline void PerformKeyComparison(JoinHashTable::InsertState &state, JoinH
 
 	// Perform row comparisons
 	key_match_count =
-	    ht.row_matcher_build.Match(state.lhs_data, state.chunk_state.vector_data, state.key_match_sel, count,
-	                               state.rhs_row_locations, &state.keys_no_match_sel, key_no_match_count);
+	    ht.row_matcher_insert.Match(state.lhs_data, state.chunk_state.vector_data, state.key_match_sel, count,
+	                                state.rhs_row_locations, &state.keys_no_match_sel, key_no_match_count);
 
 	D_ASSERT(key_match_count + key_no_match_count == count);
 }

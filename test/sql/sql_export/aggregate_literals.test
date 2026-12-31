@@ -53,3 +53,24 @@ SELECT count(v), approx_count_distinct(v), avg(v), sum(v), sum(v + 1)
 FROM (VALUES (1::BIGINT),(NULL),(1),(4)) input(v) WHERE false;
 ----
 0	0	NULL	NULL	NULL
+
+# a default collation gives the values a key, the separator stays a constant
+statement ok
+SET default_collation='NOCASE';
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+query II
+SELECT string_agg(DISTINCT v, ',' ORDER BY v), count(DISTINCT v) FROM (VALUES ('b'), ('A'), ('b'), (NULL)) t(v);
+----
+A,b	2
+
+query II
+SELECT string_agg(DISTINCT v, 'X' ORDER BY v), string_agg(DISTINCT v, 'x' ORDER BY v) FROM (VALUES ('b'), ('A'), ('b')) t(v);
+----
+AXb	Axb
+
+endloop

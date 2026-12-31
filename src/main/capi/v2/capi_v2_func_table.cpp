@@ -9,6 +9,7 @@
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/main/capi/capi_function_signature.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -272,6 +273,11 @@ static auto CV2TableBind(ClientContext &context, TableFunctionBindInput &input, 
 
 	// The binder hands each call site its own copy of the function, so this does not leak into other calls.
 	input.table_function.order_preservation_type = args.out_order_preservation;
+
+	if (input.binder && input.table_function.stability == FunctionStability::CONSISTENT_WITHIN_QUERY) {
+		// a function that declares this can read settings such as TimeZone when it is bound
+		input.binder->RequireRebind();
+	}
 
 	result->column_types = args.out_column_types;
 	result->column_names = args.out_column_names;

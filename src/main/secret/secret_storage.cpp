@@ -5,6 +5,7 @@
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/main/database_file_system.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/buffered_file_reader.hpp"
@@ -270,6 +271,53 @@ static bool TryReadSecretName(Context &context, FileSystem &fs, const string &pa
 	}
 }
 
+namespace {
+
+constexpr const char *PERSISTENT_SECRET_UNDO_STATE_KEY = "persistent_secret_undo";
+
+//! The persistent secrets changed by a transaction. Their files change when the statement runs, while a rollback
+//! undoes their catalog entries, so after a rollback the files are made to follow the catalog again. The state is
+//! registered with the transaction and not with a connection, so that it is told when a transaction that several
+//! connections share ends, whichever of them changed a secret
+struct PersistentSecretUndoState : public ClientContextState {
+	void StageChange(SecretStorage &storage, const Identifier &name) {
+		lock_guard<mutex> guard(lock);
+		changes[storage].insert(name);
+	}
+
+	void TransactionRollback(MetaTransaction &transaction, ClientContext &context) override {
+		reference_map_t<SecretStorage, identifier_set_t> rolled_back;
+		{
+			lock_guard<mutex> guard(lock);
+			rolled_back = std::move(changes);
+			changes.clear();
+		}
+		// every name is handled, the first failure is reported
+		ErrorData first_error;
+		for (auto &storage_changes : rolled_back) {
+			for (auto &name : storage_changes.second) {
+				try {
+					storage_changes.first.get().RollbackSecret(name);
+				} catch (std::exception &ex) {
+					if (!first_error.HasError()) {
+						first_error = ErrorData(ex);
+					}
+				}
+			}
+		}
+		if (first_error.HasError()) {
+			first_error.Throw();
+		}
+	}
+
+private:
+	mutex lock;
+	//! The names changed by the transaction per storage, a storage lives as long as the database
+	reference_map_t<SecretStorage, identifier_set_t> changes;
+};
+
+} // namespace
+
 LocalFileSecretStorage::LocalFileSecretStorage(SecretManager &manager, DatabaseInstance &db_p, const string &name_p,
                                                const string &secret_path_p)
     : CatalogSetSecretStorage(db_p, name_p, LOCAL_FILE_STORAGE_OFFSET), files(make_shared_ptr<PersistentSecretFiles>()),
@@ -433,6 +481,94 @@ void LocalFileSecretStorage::WriteSecret(const BaseSecret &secret, OnCreateConfl
 		throw;
 	}
 	files->Set(secret_name, file_path);
+	file_changes++;
+}
+
+unique_ptr<SecretEntry> LocalFileSecretStorage::StoreSecret(unique_ptr<const BaseSecret> secret,
+                                                            OnCreateConflict on_conflict,
+                                                            optional_ptr<CatalogTransaction> transaction) {
+	lock_guard<mutex> guard(change_lock);
+	auto name = secret->GetName();
+	auto changes_before = file_changes;
+	try {
+		auto result = CatalogSetSecretStorage::StoreSecret(std::move(secret), on_conflict, transaction);
+		if (file_changes != changes_before) {
+			StageChange(transaction, name);
+		}
+		return result;
+	} catch (...) {
+		if (file_changes != changes_before) {
+			StageChange(transaction, name);
+		}
+		throw;
+	}
+}
+
+void LocalFileSecretStorage::DropSecretByName(const Identifier &name, OnEntryNotFound on_entry_not_found,
+                                              optional_ptr<CatalogTransaction> transaction) {
+	lock_guard<mutex> guard(change_lock);
+	auto changes_before = file_changes;
+	try {
+		CatalogSetSecretStorage::DropSecretByName(name, on_entry_not_found, transaction);
+	} catch (...) {
+		if (file_changes != changes_before) {
+			StageChange(transaction, name);
+		}
+		throw;
+	}
+	if (file_changes != changes_before) {
+		StageChange(transaction, name);
+	}
+}
+
+void LocalFileSecretStorage::StageChange(optional_ptr<CatalogTransaction> transaction, const Identifier &name) {
+	if (!transaction || !transaction->HasContext()) {
+		// the system transaction is not rolled back
+		return;
+	}
+	auto &meta_transaction = MetaTransaction::Get(transaction->GetContext());
+	auto state =
+	    meta_transaction.GetRegisteredState().GetOrCreate<PersistentSecretUndoState>(PERSISTENT_SECRET_UNDO_STATE_KEY);
+	state->StageChange(*this, name);
+}
+
+void LocalFileSecretStorage::RollbackSecret(const Identifier &name) {
+	lock_guard<mutex> guard(change_lock);
+	// after the undo, the newest version of the name is the committed one the transaction changed, none, or one that
+	// another transaction made since and has not committed. The file follows the committed one, copied under the
+	// catalog set's lock, which also guards the undo and the commit of versions. A version of another transaction is
+	// left alone, that transaction wrote its file itself and repairs it on its own rollback. The scan loads no secret
+	// file, as the statement that changed the file looked the entry up before, or the entry is gone with its creation.
+	unique_ptr<const BaseSecret> committed;
+	bool uncommitted = false;
+	secrets->Scan(VisibilityBound::IncludingUncommitted(), [&](CatalogEntry &entry) {
+		if (!(entry.name == name)) {
+			return;
+		}
+		if (entry.timestamp.load() >= TRANSACTION_ID_START) {
+			uncommitted = true;
+			return;
+		}
+		committed = entry.Cast<SecretCatalogEntry>().secret->secret->Clone();
+	});
+	if (uncommitted) {
+		return;
+	}
+	if (committed) {
+		WriteSecret(*committed, OnCreateConflict::REPLACE_ON_CONFLICT);
+		return;
+	}
+	// only a file registered for the name is the secret's own, the file its name encodes to can be another secret's
+	auto file = files->Get(name);
+	if (file.empty()) {
+		return;
+	}
+	if (FileSystem::GetLocal(db).FileExists(file)) {
+		RemoveSecret(name.GetIdentifierName(), OnEntryNotFound::RETURN_NULL);
+		return;
+	}
+	files->Remove(name);
+	persistent_secrets.erase(name);
 }
 
 void LocalFileSecretStorage::RemoveSecret(const string &secret, OnEntryNotFound on_entry_not_found) {
@@ -441,10 +577,9 @@ void LocalFileSecretStorage::RemoveSecret(const string &secret, OnEntryNotFound 
 	if (file.empty()) {
 		file = fs.JoinPath(secret_path, SecretFileName(secret));
 	}
-	files->Remove(Identifier(secret));
-	persistent_secrets.erase(Identifier(secret));
 	try {
 		fs.RemoveFile(file);
+		file_changes++;
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		if (error.Type() == ExceptionType::IO || error.Type() == ExceptionType::FILE_NOT_FOUND) {
@@ -454,6 +589,9 @@ void LocalFileSecretStorage::RemoveSecret(const string &secret, OnEntryNotFound 
 		}
 		throw;
 	}
+	// the file is forgotten once it is gone, a drop that failed is retried on the same file
+	files->Remove(Identifier(secret));
+	persistent_secrets.erase(Identifier(secret));
 }
 
 //===--------------------------------------------------------------------===//
@@ -462,24 +600,62 @@ void LocalFileSecretStorage::RemoveSecret(const string &secret, OnEntryNotFound 
 namespace {
 
 constexpr const char *CONNECTION_SECRET_STATE_KEY = "connection_secret_storage";
+constexpr const char *CONNECTION_SECRET_TRANSACTION_STATE_KEY = "connection_secret_transaction";
+
+struct ConnectionSecretState;
+
+//! The connections that changed one of their connection secrets in a transaction. The state is registered with the
+//! transaction and not with a connection, because any of the connections that share the transaction can end it
+struct ConnectionSecretTransactionState : public ClientContextState {
+	void AddConnection(weak_ptr<ConnectionSecretState> connection);
+
+	void TransactionCommit(MetaTransaction &transaction, ClientContext &context) override {
+		EndTransaction(transaction, true);
+	}
+	void TransactionRollback(MetaTransaction &transaction, ClientContext &context) override {
+		EndTransaction(transaction, false);
+	}
+
+private:
+	void EndTransaction(MetaTransaction &transaction, bool committed);
+
+private:
+	mutex lock;
+	//! A connection that is closed takes its secrets with it
+	vector<weak_ptr<ConnectionSecretState>> connections;
+};
 
 //! Per-connection secret container. Lives on the ClientContext's RegisteredStateManager, so it is destroyed exactly
 //! when the connection (its ClientContext) goes away - giving automatic, crash-robust cleanup with no cooperation.
 //! Rollback is implemented here rather than by storing the secrets in a CatalogSet: the container is private to a
 //! single connection, and a connection runs one transaction at a time, so there is never a second snapshot to serve.
 //! All that is needed is undo - the pre-image of every secret the active transaction touched, replayed if it aborts.
-struct ConnectionSecretState : public ClientContextState {
+//! When the connection leaves a shared transaction that is still open, its changes wait there until it is committed.
+struct ConnectionSecretState : public ClientContextState, public enable_shared_from_this<ConnectionSecretState> {
+	//! Secrets by name, a null entry meaning "does not exist"
+	using secret_versions_t = identifier_map_t<unique_ptr<SecretEntry>>;
+
 	mutex lock;
 	//! The secrets of this connection: the last committed state, plus the changes of the active transaction
-	identifier_map_t<unique_ptr<SecretEntry>> secrets;
+	secret_versions_t secrets;
 
 	//! Records the pre-image of `name` before the active transaction modifies it, so that a rollback can restore it.
 	//! Only the first change per name is recorded, making the undo replay order-independent.
 	void StageChange(MetaTransaction &transaction, const Identifier &name) {
+		for (auto &waiting : waiting_changes) {
+			if (waiting.second.find(name) != waiting.second.end()) {
+				throw TransactionException("Cannot change connection secret \"%s\": it was changed in a shared "
+				                           "transaction that is still open",
+				                           name.GetIdentifierName());
+			}
+		}
 		if (undo_transaction_id != transaction.global_transaction_id) {
 			// First change of a new transaction: any leftover pre-images belong to a transaction that already ended
 			undo_log.clear();
 			undo_transaction_id = transaction.global_transaction_id;
+			transaction.GetRegisteredState()
+			    .GetOrCreate<ConnectionSecretTransactionState>(CONNECTION_SECRET_TRANSACTION_STATE_KEY)
+			    ->AddConnection(shared_from_this());
 		}
 		if (undo_log.find(name) != undo_log.end()) {
 			return;
@@ -489,30 +665,97 @@ struct ConnectionSecretState : public ClientContextState {
 		undo_log.emplace(name, std::move(pre_image));
 	}
 
+	//! The connection can enter a shared transaction again that it has left before
+	void TransactionBegin(MetaTransaction &transaction, ClientContext &context) override {
+		lock_guard<mutex> guard(lock);
+		auto waiting = waiting_changes.find(transaction.global_transaction_id);
+		if (waiting == waiting_changes.end()) {
+			return;
+		}
+		undo_log = Exchange(std::move(waiting->second));
+		undo_transaction_id = transaction.global_transaction_id;
+		waiting_changes.erase(waiting);
+	}
+
+	//! The connection leaves its transaction. Pre-images are left only when the transaction is still open
 	void TransactionCommit(MetaTransaction &transaction, ClientContext &context) override {
 		lock_guard<mutex> guard(lock);
+		if (undo_log.empty()) {
+			return;
+		}
+		waiting_changes[transaction.global_transaction_id] = Exchange(std::move(undo_log));
 		undo_log.clear();
 	}
 
 	void TransactionRollback(MetaTransaction &transaction, ClientContext &context) override {
+		EndTransaction(transaction, false);
+	}
+
+	//! The transaction was committed or rolled back, by this connection or by the last one that shared it
+	void EndTransaction(MetaTransaction &transaction, bool committed) {
 		lock_guard<mutex> guard(lock);
-		for (auto &entry : undo_log) {
-			if (entry.second) {
-				secrets[entry.first] = std::move(entry.second);
-			} else {
-				// The secret did not exist before the transaction
-				secrets.erase(entry.first);
+		auto transaction_id = transaction.global_transaction_id;
+		if (undo_transaction_id == transaction_id) {
+			if (!committed) {
+				Exchange(std::move(undo_log));
 			}
+			undo_log.clear();
 		}
-		undo_log.clear();
+		auto waiting = waiting_changes.find(transaction_id);
+		if (waiting != waiting_changes.end()) {
+			if (committed) {
+				Exchange(std::move(waiting->second));
+			}
+			waiting_changes.erase(waiting);
+		}
 	}
 
 private:
-	//! Pre-images of the secrets modified by the active transaction, a null entry meaning "did not exist"
-	identifier_map_t<unique_ptr<SecretEntry>> undo_log;
+	//! Puts the versions in the place of the current secrets, and returns what was there
+	secret_versions_t Exchange(secret_versions_t versions) {
+		for (auto &entry : versions) {
+			auto current = secrets.find(entry.first);
+			unique_ptr<SecretEntry> previous;
+			if (current != secrets.end()) {
+				previous = std::move(current->second);
+				secrets.erase(current);
+			}
+			if (entry.second) {
+				secrets.emplace(entry.first, std::move(entry.second));
+			}
+			entry.second = std::move(previous);
+		}
+		return versions;
+	}
+
+private:
+	//! Pre-images of the secrets modified by the active transaction
+	secret_versions_t undo_log;
 	//! The transaction the pre-images belong to
 	transaction_t undo_transaction_id = 0;
+	//! The changes in shared transactions that this connection has left and that are still open
+	unordered_map<transaction_t, secret_versions_t> waiting_changes;
 };
+
+void ConnectionSecretTransactionState::AddConnection(weak_ptr<ConnectionSecretState> connection) {
+	lock_guard<mutex> guard(lock);
+	connections.push_back(std::move(connection));
+}
+
+void ConnectionSecretTransactionState::EndTransaction(MetaTransaction &transaction, bool committed) {
+	vector<weak_ptr<ConnectionSecretState>> changed;
+	{
+		lock_guard<mutex> guard(lock);
+		changed = std::move(connections);
+		connections.clear();
+	}
+	for (auto &entry : changed) {
+		auto connection = entry.lock();
+		if (connection) {
+			connection->EndTransaction(transaction, committed);
+		}
+	}
+}
 
 //! Fetch the calling connection's secret container. With create=false returns nullptr when there is no context or no
 //! container yet; with create=true it allocates the container on the context (used by StoreSecret).

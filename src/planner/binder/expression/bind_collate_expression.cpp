@@ -1,4 +1,5 @@
 #include "duckdb/parser/expression/collate_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
@@ -12,7 +13,10 @@ BindResult ExpressionBinder::BindExpression(const CollateExpression &expr, idx_t
 		return result;
 	}
 	auto child = std::move(result.expression);
-	if (child->HasParameter()) {
+	if (child->GetReturnType().id() == LogicalTypeId::SQLNULL) {
+		child = BoundCastExpression::AddCastToType(context, std::move(child), LogicalType::VARCHAR);
+	}
+	if (child->HasParameter() || child->GetReturnType().id() == LogicalTypeId::UNKNOWN) {
 		throw ParameterNotResolvedException();
 	}
 	if (child->GetReturnType().id() != LogicalTypeId::VARCHAR || child->GetReturnType().IsJSONType()) {

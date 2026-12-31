@@ -1,0 +1,48 @@
+# name: test/sql/json/scalar/test_json_result_size.test_slow
+# description: JSON functions raise an error for a result longer than a string can be, instead of wrapping its length
+# group: [scalar]
+
+require json
+
+# writing the escaped control characters needs about 11 GiB of memory
+require ram 16gb
+
+statement ok
+SET threads = 1;
+
+# a control character is written as six characters
+statement ok
+CREATE TABLE control_characters AS SELECT repeat(chr(1), 715827883) AS s;
+
+statement error
+SELECT length(to_json([s])) FROM control_characters;
+----
+Cannot create a string of size: '4294967302'
+
+statement error
+SELECT length(json_array(s)) FROM control_characters;
+----
+Cannot create a string of size: '4294967302'
+
+# writing the array of numbers needs about 18 GiB of memory
+require ram 32gb
+
+statement ok
+CREATE TABLE numbers AS SELECT ('[[' || repeat('1e20,', 180000000) || '1e20]]')::JSON AS j;
+
+# the extracted array is longer than a string can be
+statement error
+SELECT length(json_extract(j, 0)) FROM numbers;
+----
+Cannot create a string of size: '4320000025'
+
+# a string cast to JSON[] reports the error as a cast error, so CAST raises it and TRY_CAST gives NULL
+statement error
+SELECT CAST(j::VARCHAR AS JSON[]) FROM numbers;
+----
+Cannot create a string of size
+
+query I
+SELECT TRY_CAST(j::VARCHAR AS JSON[]) IS NULL FROM numbers;
+----
+true

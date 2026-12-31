@@ -517,6 +517,72 @@ TEST_CASE("Test that a reset option compares as never set in the instance cache"
 	TestDeleteFile(path);
 }
 
+TEST_CASE("Test that the instance cache compares options set with SetOption", "[api]") {
+	DBInstanceCache instance_cache;
+	auto path = TestCreatePath("instance_cache_set_option.db");
+	auto &external_access_option = *DBConfig::GetOptionByName("enable_external_access");
+	auto &threads_option = *DBConfig::GetOptionByName("threads");
+
+	SECTION("A config that sets an option differs from one that does not") {
+		DBConfig first;
+		DBConfig second;
+		second.SetOption(external_access_option, Value::BOOLEAN(false));
+
+		auto db = instance_cache.GetOrCreateInstance(path, first, true);
+		REQUIRE_THROWS_WITH(instance_cache.GetOrCreateInstance(path, second, true),
+		                    Catch::Matchers::Contains("different configuration than existing connections"));
+	}
+	SECTION("The same option set in different ways compares as equal") {
+		DBConfig first;
+		first.SetOption(threads_option, Value::BIGINT(3));
+		DBConfig second;
+		second.SetOptionByName("threads", Value::BIGINT(3));
+		DBConfig third;
+		third.SetOptionByName("worker_threads", Value::BIGINT(3));
+
+		auto db = instance_cache.GetOrCreateInstance(path, first, true);
+		REQUIRE(instance_cache.GetOrCreateInstance(path, second, true)->instance == db->instance);
+		REQUIRE(instance_cache.GetOrCreateInstance(path, third, true)->instance == db->instance);
+	}
+	SECTION("A refused value changes neither the option nor the comparison") {
+		auto &allowed_configs_option = *DBConfig::GetOptionByName("allowed_configs");
+		DBConfig first;
+		DBConfig second;
+		DBConfig third;
+		for (auto config : {&first, &second, &third}) {
+			config->SetOption(threads_option, Value::BIGINT(config == &third ? 4 : 3));
+			config->SetOption(allowed_configs_option, Value::LIST({Value("threads")}));
+		}
+		for (auto config : {&second, &third}) {
+			REQUIRE_THROWS(config->SetOption(threads_option, Value("three")));
+			REQUIRE_THROWS(config->SetOptionByName("threads", Value::BIGINT(0)));
+			REQUIRE_THROWS(
+			    config->SetOption(allowed_configs_option, Value::LIST({Value("max_memory"), Value("made_up")})));
+			REQUIRE(config->GetAllowedConfigs() == first.GetAllowedConfigs());
+		}
+
+		auto db = instance_cache.GetOrCreateInstance(path, first, true);
+		REQUIRE(instance_cache.GetOrCreateInstance(path, second, true)->instance == db->instance);
+		REQUIRE_THROWS_WITH(instance_cache.GetOrCreateInstance(path, third, true),
+		                    Catch::Matchers::Contains("different configuration than existing connections"));
+	}
+	SECTION("NULL is the same as NULL") {
+		auto &home_directory_option = *DBConfig::GetOptionByName("home_directory");
+		DBConfig first;
+		first.SetOption(home_directory_option, Value());
+		DBConfig second;
+		second.SetOptionByName("home_directory", Value());
+		DBConfig third;
+		third.SetOption(home_directory_option, Value("made_up"));
+
+		auto db = instance_cache.GetOrCreateInstance(path, first, true);
+		REQUIRE(instance_cache.GetOrCreateInstance(path, second, true)->instance == db->instance);
+		REQUIRE_THROWS_WITH(instance_cache.GetOrCreateInstance(path, third, true),
+		                    Catch::Matchers::Contains("different configuration than existing connections"));
+	}
+	TestDeleteFile(path);
+}
+
 TEST_CASE("Test the instance cache hands out a database that is still open after its last handle", "[api]") {
 	TestInstanceCacheLastHandle(2);
 }

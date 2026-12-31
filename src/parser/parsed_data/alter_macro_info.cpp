@@ -68,7 +68,7 @@ string RemoveMacroOverloadInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += " IF EXISTS";
 	}
-	result += " " + GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA) + "(";
+	result += " " + GetQualifiedName().ToString() + "(";
 	for (idx_t i = 0; i < signature.size(); i++) {
 		if (i > 0) {
 			result += ", ";

@@ -122,7 +122,10 @@ public:
 		return nullptr;
 	}
 
-	DUCKDB_API static string ColumnsToSQL(const ColumnList &columns, const vector<unique_ptr<Constraint>> &constraints);
+	//! The mode is for the tables that foreign keys reference
+	DUCKDB_API static string
+	ColumnsToSQL(const ColumnList &columns, const vector<unique_ptr<Constraint>> &constraints,
+	             QualifiedNameToStringMode reference_mode = QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
 
 	//! Returns the expression string list of the column names e.g. (col1, col2, col3)
 	static string ColumnNamesToSQL(const ColumnList &columns);

@@ -1,0 +1,52 @@
+# name: test/sql/extensions/sqlite_foreign_key.test
+# description: A foreign key in an attached SQLite database does not name the default schema, which SQLite refuses there
+# group: [extensions]
+
+require sqlite_scanner
+
+statement ok
+ATTACH '{TEST_DIR}/sqlite_foreign_key.db' AS lite (TYPE sqlite);
+
+# SQLite knows the column as a BIGINT
+statement ok
+CREATE TABLE lite.parent (i BIGINT PRIMARY KEY);
+
+foreach reference parent main.parent lite.parent lite.main.parent
+
+statement ok
+CREATE TABLE lite.child (i BIGINT REFERENCES {reference}(i));
+
+query I
+SELECT sql FROM sqlite_query('lite', 'SELECT sql FROM sqlite_master WHERE name = ''child''');
+----
+CREATE TABLE child(i BIGINT, FOREIGN KEY (i) REFERENCES parent(i))
+
+statement ok
+DROP TABLE lite.child;
+
+endloop
+
+# a table that references itself
+statement ok
+CREATE TABLE lite.node (i BIGINT PRIMARY KEY, above BIGINT REFERENCES node(i));
+
+# COPY FROM DATABASE creates the foreign keys too
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+CREATE TABLE source.parent (i BIGINT PRIMARY KEY);
+
+statement ok
+CREATE TABLE source.child (i BIGINT REFERENCES source.parent(i));
+
+statement ok
+ATTACH '{TEST_DIR}/sqlite_foreign_key_copy.db' AS copied (TYPE sqlite);
+
+statement ok
+COPY FROM DATABASE source TO copied;
+
+query I
+SELECT sql FROM sqlite_query('copied', 'SELECT sql FROM sqlite_master WHERE name = ''child''');
+----
+CREATE TABLE child(i BIGINT, FOREIGN KEY (i) REFERENCES parent(i))

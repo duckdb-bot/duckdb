@@ -171,7 +171,7 @@ void DuckDBTablesFunction(ClientContext &context, TableFunctionInput &data_p, Da
 		index_count.Append(Value::BIGINT(NumericCast<int64_t>(storage_info.index_info.size())));
 		check_constraint_count.Append(Value::BIGINT(NumericCast<int64_t>(CheckConstraintCount(table))));
 		auto table_info = table.GetInfo();
-		table_info->StripCatalogQualification();
+		table_info->StripImpliedQualification();
 		sql.Append(Value(table_info->ToString()));
 		count++;
 	}

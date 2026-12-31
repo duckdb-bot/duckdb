@@ -210,7 +210,7 @@ void ViewCatalogEntry::UpdateBinding(const vector<LogicalType> &types_p, const v
 
 string ViewCatalogEntry::ToSQL() const {
 	auto info = GetInfo();
-	info->StripCatalogQualification();
+	info->StripImpliedQualification();
 	auto result = info->ToString();
 	return result;
 }

@@ -113,7 +113,8 @@ unique_ptr<CreateInfo> TableCatalogEntry::GetInfo() const {
 	return std::move(result);
 }
 
-string TableCatalogEntry::ColumnsToSQL(const ColumnList &columns, const vector<unique_ptr<Constraint>> &constraints) {
+string TableCatalogEntry::ColumnsToSQL(const ColumnList &columns, const vector<unique_ptr<Constraint>> &constraints,
+                                       QualifiedNameToStringMode reference_mode) {
 	duckdb::stringstream ss;
 
 	ss << "(";
@@ -151,7 +152,7 @@ string TableCatalogEntry::ColumnsToSQL(const ColumnList &columns, const vector<u
 			auto &fk = constraint->Cast<ForeignKeyConstraint>();
 			if (fk.info.type == ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE ||
 			    fk.info.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE) {
-				extra_constraints.push_back(constraint->ToString());
+				extra_constraints.push_back(fk.ToString(reference_mode));
 			}
 		} else {
 			extra_constraints.push_back(constraint->ToString());
@@ -220,7 +221,7 @@ string TableCatalogEntry::ColumnNamesToSQL(const ColumnList &columns) {
 
 string TableCatalogEntry::ToSQL() const {
 	auto create_info = GetInfo();
-	create_info->StripCatalogQualification();
+	create_info->StripImpliedQualification();
 	return create_info->ToString();
 }
 

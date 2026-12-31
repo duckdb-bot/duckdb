@@ -3,6 +3,7 @@
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/parser/constraint.hpp"
+#include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 
 namespace duckdb {
@@ -42,10 +43,9 @@ string ChangeOwnershipInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " OWNED BY ";
-	result += QualifiedName(GetQualifiedName().Catalog(), owner_schema, owner_name)
-	              .ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += QualifiedName(GetQualifiedName().Catalog(), owner_schema, owner_name).ToString();
 	result += ";";
 	return result;
 }
@@ -81,7 +81,7 @@ string SetCommentInfo::ToString() const {
 	result += "COMMENT ON ";
 	result += ParseInfo::TypeToString(entry_catalog_type);
 	result += " ";
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " IS ";
 	result += comment_value.ToSQLString();
 
@@ -131,7 +131,7 @@ string RenameColumnInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " RENAME COLUMN ";
 	result += SQLIdentifier(old_name);
 	result += " TO ";
@@ -164,7 +164,7 @@ string RenameFieldInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " RENAME COLUMN ";
 	for (idx_t i = 0; i < column_path.size(); i++) {
 		if (i > 0) {
@@ -201,7 +201,7 @@ string RenameTableInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " RENAME TO ";
 	result += SQLIdentifier(new_table_name);
 	result += ";";
@@ -235,7 +235,7 @@ string AddColumnInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " ADD COLUMN";
 	if (if_column_not_exists) {
 		result += " IF NOT EXISTS";
@@ -285,7 +285,7 @@ string AddFieldInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " ADD COLUMN ";
 	if (if_field_not_exists) {
 		result += "IF NOT EXISTS ";
@@ -324,7 +324,7 @@ string RemoveColumnInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " DROP COLUMN ";
 	if (if_column_exists) {
 		result += "IF EXISTS ";
@@ -361,7 +361,7 @@ string RemoveFieldInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " DROP COLUMN ";
 	if (if_column_exists) {
 		result += "IF EXISTS ";
@@ -404,7 +404,7 @@ string ChangeColumnTypeInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " ALTER COLUMN ";
 	for (idx_t i = 0; i < column_path.size(); i++) {
 		if (i > 0) {
@@ -449,7 +449,7 @@ string SetDefaultInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " ALTER COLUMN ";
 	for (idx_t i = 0; i < column_path.size(); i++) {
 		if (i > 0) {
@@ -489,7 +489,7 @@ string SetNotNullInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " ALTER COLUMN ";
 	for (idx_t i = 0; i < column_path.size(); i++) {
 		if (i > 0) {
@@ -524,7 +524,7 @@ string DropNotNullInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " ALTER COLUMN ";
 	for (idx_t i = 0; i < column_path.size(); i++) {
 		if (i > 0) {
@@ -599,7 +599,7 @@ string RenameViewInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " RENAME TO ";
 	result += SQLIdentifier(new_view_name);
 	result += ";";
@@ -628,9 +628,12 @@ string AddConstraintInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " ADD ";
-	result += constraint->ToString();
+	// a foreign key keeps the name that the statement references
+	result += constraint->type == ConstraintType::FOREIGN_KEY
+	              ? constraint->Cast<ForeignKeyConstraint>().ToString(QualifiedNameToStringMode::DEFAULT)
+	              : constraint->ToString();
 	result += ";";
 	return result;
 }
@@ -662,7 +665,7 @@ string SetPartitionedByInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	if (partition_keys.empty()) {
 		result += " RESET PARTITIONED BY";
 	} else {
@@ -704,7 +707,7 @@ string SetSortedByInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	if (orders.empty()) {
 		result += " RESET SORTED BY";
 	} else {
@@ -747,7 +750,7 @@ string SetTableOptionsInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " SET (";
 	idx_t i = 0;
 	for (auto &entry : table_options) {
@@ -787,7 +790,7 @@ string ResetTableOptionsInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += GetQualifiedName().ToString();
 	result += " RESET (";
 	idx_t i = 0;
 	for (auto &entry : table_options) {

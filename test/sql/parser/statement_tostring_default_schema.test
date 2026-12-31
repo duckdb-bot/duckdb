@@ -1,0 +1,188 @@
+# name: test/sql/parser/statement_tostring_default_schema.test
+# description: A statement that names the default schema keeps it when it is rendered and parsed again
+# group: [parser]
+
+statement ok
+ATTACH ':memory:' AS rendering;
+
+statement ok
+USE rendering;
+
+statement ok
+CREATE SCHEMA other;
+
+statement ok
+CREATE TABLE main.t (i INTEGER);
+
+statement ok
+CREATE TABLE other.t (i INTEGER);
+
+statement ok
+USE rendering.other;
+
+# every statement names the schema main while another schema is the current one
+statement ok
+SET debug_verify_statement = 'reparse_statement';
+
+statement ok
+ALTER TABLE main.t ADD COLUMN added INTEGER;
+
+statement ok
+CREATE TABLE main.parent (i INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE main.child (i INTEGER REFERENCES main.parent(i));
+
+statement ok
+CREATE INDEX t_index ON main.t(i);
+
+statement ok
+COMMENT ON TABLE main.t IS 'table comment';
+
+statement ok
+COMMENT ON COLUMN main.t.i IS 'column comment';
+
+statement ok
+CREATE VIEW main.v AS SELECT 1 AS a;
+
+statement ok
+CREATE SEQUENCE main.seq;
+
+statement ok
+CREATE TYPE main.mood AS ENUM ('happy');
+
+statement ok
+CREATE MACRO main.plus_one(x) AS x + 1;
+
+statement ok
+CREATE TABLE main.dropped (i INTEGER);
+
+statement ok
+DROP TABLE main.dropped;
+
+# a foreign key to a table of another schema is refused, as without the setting
+statement error
+CREATE TABLE across (i INTEGER REFERENCES main.parent(i));
+----
+Creating foreign keys across different schemas
+
+statement ok
+SET debug_verify_statement = 'none';
+
+query III
+SELECT schema_name, table_name, column_name FROM duckdb_columns() WHERE database_name = 'rendering' ORDER BY ALL;
+----
+main	child	i
+main	parent	i
+main	t	added
+main	t	i
+main	v	a
+other	t	i
+
+query IIII
+SELECT t.schema_name, t.comment, c.comment, i.schema_name
+FROM duckdb_tables() t, duckdb_columns() c, duckdb_indexes() i
+WHERE t.database_name = 'rendering' AND t.table_name = 't' AND t.comment IS NOT NULL
+  AND c.database_name = 'rendering' AND c.comment IS NOT NULL
+  AND i.database_name = 'rendering' AND i.index_name = 't_index';
+----
+main	table comment	column comment	main
+
+query IIII
+SELECT (SELECT schema_name FROM duckdb_views() WHERE database_name = 'rendering' AND view_name = 'v'),
+       (SELECT schema_name FROM duckdb_sequences() WHERE database_name = 'rendering' AND sequence_name = 'seq'),
+       (SELECT schema_name FROM duckdb_types() WHERE database_name = 'rendering' AND type_name = 'mood'),
+       (SELECT schema_name FROM duckdb_functions() WHERE database_name = 'rendering' AND function_name = 'plus_one');
+----
+main	main	main	main
+
+# the SQL that DuckDB prints for its own entries leaves the default schema out and keeps any other
+statement ok
+CREATE TABLE other.parent (i INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE other.child (i INTEGER REFERENCES other.parent(i));
+
+query I
+SELECT sql FROM duckdb_tables() WHERE database_name = 'rendering' ORDER BY ALL;
+----
+CREATE TABLE child(i INTEGER, FOREIGN KEY (i) REFERENCES parent(i));
+CREATE TABLE other.child(i INTEGER, FOREIGN KEY (i) REFERENCES other.parent(i));
+CREATE TABLE other.parent(i INTEGER PRIMARY KEY);
+CREATE TABLE other.t(i INTEGER);
+CREATE TABLE parent(i INTEGER PRIMARY KEY);
+CREATE TABLE t(i INTEGER, added INTEGER);
+
+query I
+SELECT constraint_text FROM duckdb_constraints()
+WHERE database_name = 'rendering' AND constraint_type = 'FOREIGN KEY' ORDER BY ALL;
+----
+FOREIGN KEY (i) REFERENCES other.parent(i)
+FOREIGN KEY (i) REFERENCES parent(i)
+
+query II
+SELECT (SELECT sql FROM duckdb_indexes() WHERE database_name = 'rendering'),
+       (SELECT sql FROM duckdb_views() WHERE database_name = 'rendering' AND view_name = 'v');
+----
+CREATE INDEX t_index ON t(i);	CREATE VIEW v AS SELECT 1 AS a;
+
+# so does an export, which can be imported into another schema for that reason
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_default_schema';
+
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/export_default_schema/*.sql') WHERE contains(content, 'main.');
+----
+0
+
+statement ok
+ATTACH ':memory:' AS imported;
+
+statement ok
+USE imported;
+
+statement ok
+CREATE SCHEMA destination;
+
+statement ok
+USE imported.destination;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_default_schema';
+
+query II
+SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'imported' ORDER BY ALL;
+----
+destination	child
+destination	parent
+destination	t
+other	child
+other	parent
+other	t
+
+statement ok
+USE rendering.other;
+
+# IMPORT DATABASE runs the COPY statements of load.sql as it renders them
+statement ok
+EXPORT DATABASE '{TEST_DIR}/import_default_schema';
+
+statement ok
+COPY (SELECT 42 AS i, 7 AS added) TO '{TEST_DIR}/import_default_schema/payload.csv' (HEADER true);
+
+statement ok
+COPY (SELECT '-- nothing to create') TO '{TEST_DIR}/import_default_schema/schema.sql'
+(HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT 'COPY main.t FROM ''payload.csv'' (HEADER true);')
+TO '{TEST_DIR}/import_default_schema/load.sql' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/import_default_schema';
+
+query II
+SELECT 'main', count(*) FROM main.t UNION ALL SELECT 'other', count(*) FROM other.t ORDER BY 1;
+----
+main	1
+other	0

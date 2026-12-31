@@ -4,6 +4,7 @@
 #include "duckdb/parser/parsed_data/alter_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 
 namespace duckdb {
 
@@ -59,9 +60,27 @@ void CreateInfo::StripCatalogQualification() {
 	qualified_name.StripCatalog();
 }
 
+void CreateInfo::StripImpliedQualification() {
+	qualified_name.StripCatalog();
+	if (type == CatalogType::SCHEMA_ENTRY) {
+		return;
+	}
+	qualified_name.StripDefaultSchema();
+	if (type != CatalogType::TABLE_ENTRY) {
+		return;
+	}
+	// the foreign keys of a table name the table they reference
+	for (auto &constraint : Cast<CreateTableInfo>().constraints) {
+		if (constraint->type == ConstraintType::FOREIGN_KEY) {
+			constraint->Cast<ForeignKeyConstraint>().StripImpliedQualification();
+		}
+	}
+}
+
 string CreateInfo::QualifiedNameToString() const {
 	if (!temporary) {
-		return qualified_name.ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+		// a schema that the statement names is kept, also the default one
+		return qualified_name.ToString();
 	}
 	// for temporary entries the catalog is implied, so it is omitted from the rendered name
 	auto name = qualified_name;

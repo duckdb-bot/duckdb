@@ -50,7 +50,7 @@ unique_ptr<CreateInfo> IndexCatalogEntry::GetInfo() const {
 
 string IndexCatalogEntry::ToSQL() const {
 	auto info = GetInfo();
-	info->StripCatalogQualification();
+	info->StripImpliedQualification();
 	return info->ToString();
 }
 

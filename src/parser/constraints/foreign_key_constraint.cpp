@@ -15,6 +15,10 @@ ForeignKeyConstraint::ForeignKeyConstraint(vector<Identifier> pk_columns, vector
 }
 
 string ForeignKeyConstraint::ToString() const {
+	return ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+}
+
+string ForeignKeyConstraint::ToString(QualifiedNameToStringMode mode) const {
 	if (info.type == ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE ||
 	    info.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE) {
 		string base = "FOREIGN KEY (";
@@ -28,7 +32,7 @@ string ForeignKeyConstraint::ToString() const {
 		base += ") REFERENCES ";
 		auto table_name =
 		    referenced_table.Path().empty() ? QualifiedName(Identifier(), info.schema, info.table) : referenced_table;
-		base += table_name.ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+		base += table_name.ToString(mode);
 		if (!pk_columns.empty()) {
 			base += "(";
 
@@ -49,6 +53,15 @@ string ForeignKeyConstraint::ToString() const {
 
 unique_ptr<Constraint> ForeignKeyConstraint::Copy() const {
 	return make_uniq<ForeignKeyConstraint>(*this);
+}
+
+void ForeignKeyConstraint::StripImpliedQualification() {
+	if (referenced_table.Path().empty()) {
+		// a constraint of an older storage version names the schema and the table only
+		referenced_table = QualifiedName(Identifier(), info.schema, info.table);
+	}
+	// only a default schema that stands alone is implied, a longer path is kept as it is
+	referenced_table.StripDefaultSchema();
 }
 
 } // namespace duckdb

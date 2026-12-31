@@ -19,6 +19,12 @@ QualifiedName QualifiedName::Deserialize(Deserializer &deserializer) {
 	return result;
 }
 
+void QualifiedName::StripDefaultSchema() {
+	if (path.size() == 2 && path[0] == DEFAULT_SCHEMA) {
+		path.erase(path.begin());
+	}
+}
+
 string QualifiedName::QualificationToString(QualifiedNameToStringMode mode) const {
 	string result;
 	// render every qualification component (the path can hold a nested schema chain)

@@ -102,6 +102,8 @@ struct VCatRecorder {
 	std::string last_create;
 	//! The columns and constraints the last table create callback was given
 	std::string last_table_create;
+	//! A constraint the table create callback gives to its builder as written, beside those it was given
+	std::string builder_constraint;
 	//! The columns the table built by the last table create reports about itself
 	std::string last_table_columns;
 	//! Whether that table refused to report a column it does not have
@@ -1378,6 +1380,10 @@ void TableCreate(duckdb_v2_vcatalog_entry_create_info_handle info,
 			rc = duckdb_v2_vcatalog_table_builder_add_constraint(builder, sql, sql_length, err);
 		}
 	}
+	if (rc == DUCKDB_V2_ERROR_NONE && !recorder->builder_constraint.empty()) {
+		auto &constraint = recorder->builder_constraint;
+		rc = duckdb_v2_vcatalog_table_builder_add_constraint(builder, constraint.data(), constraint.size(), err);
+	}
 	duckdb_v2_vcatalog_entry_handle table = nullptr;
 	if (rc == DUCKDB_V2_ERROR_NONE) {
 		rc = duckdb_v2_vcatalog_table_builder_build(&builder, &table, err);
@@ -2263,6 +2269,38 @@ TEST_CASE("V2 vcatalog: tables are created and dropped through their callbacks",
 	REQUIRE(CountRows(conn, "SELECT * FROM pragma_table_info('v.main.c1') WHERE NOT \"notnull\" AND name = 'score'") ==
 	        1);
 
+	SECTION("a foreign key names its table without the default schema") {
+		REQUIRE(RunSql(conn, "CREATE TABLE v.main.c2 (c1_id INTEGER REFERENCES main.c1(id))") == DUCKDB_V2_ERROR_NONE);
+		CAPTURE(recorder.last_table_create);
+		REQUIRE(Contains(recorder.last_table_create, "| FOREIGN KEY (c1_id) REFERENCES c1(id)"));
+		// The table that the callback built from that text shows it the same way
+		REQUIRE(CountRows(conn, "SELECT * FROM duckdb_constraints() WHERE database_name = 'v' AND table_name = 'c2' "
+		                        "AND constraint_text = 'FOREIGN KEY (c1_id) REFERENCES c1(id)'") == 1);
+		REQUIRE(CountRows(conn, "SELECT * FROM duckdb_tables() WHERE database_name = 'v' AND table_name = 'c2' AND "
+		                        "contains(sql, 'FOREIGN KEY (c1_id) REFERENCES c1(id)')") == 1);
+	}
+	SECTION("a foreign key that a builder is given loses only a default schema that stands alone") {
+		// What the builder is given, and what the SQL of the table says
+		const std::vector<std::pair<std::string, std::string>> references = {
+		    {"c1", "c1"},
+		    {"main.c1", "c1"},
+		    {"v.main.c1", "c1"},
+		    {"other.c1", "other.c1"},
+		    {"v.other.c1", "other.c1"},
+		    {"elsewhere.main.c1", "elsewhere.main.c1"}};
+		for (idx_t i = 0; i < references.size(); i++) {
+			auto table_name = "built" + std::to_string(i);
+			recorder.builder_constraint = "FOREIGN KEY (c1_id) REFERENCES " + references[i].first + "(id)";
+			REQUIRE(RunSql(conn, "CREATE TABLE v.main." + table_name + " (c1_id INTEGER)") == DUCKDB_V2_ERROR_NONE);
+			auto text = "FOREIGN KEY (c1_id) REFERENCES " + references[i].second + "(id)";
+			CAPTURE(references[i].first);
+			REQUIRE(CountRows(conn, "SELECT * FROM duckdb_constraints() WHERE database_name = 'v' AND table_name = '" +
+			                            table_name + "' AND constraint_text = '" + text + "'") == 1);
+			REQUIRE(CountRows(conn, "SELECT * FROM duckdb_tables() WHERE database_name = 'v' AND table_name = '" +
+			                            table_name + "' AND contains(sql, ', " + text + ")')") == 1);
+		}
+		recorder.builder_constraint.clear();
+	}
 	SECTION("a table that exists is not created again") {
 		REQUIRE(Contains(ErrorText(conn, "CREATE TABLE v.main.c1 (i INTEGER)"), "already exists"));
 		REQUIRE(Contains(ErrorText(conn, "CREATE TABLE v.main.v1 (i INTEGER)"), "already exists"));

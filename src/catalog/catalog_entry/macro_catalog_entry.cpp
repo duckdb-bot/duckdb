@@ -78,7 +78,7 @@ optional_idx MacroCatalogEntry::FindMember(const vector<LogicalType> &signature)
 
 string MacroCatalogEntry::ToSQL() const {
 	auto create_info = GetInfo();
-	create_info->StripCatalogQualification();
+	create_info->StripImpliedQualification();
 	return create_info->ToString();
 }
 

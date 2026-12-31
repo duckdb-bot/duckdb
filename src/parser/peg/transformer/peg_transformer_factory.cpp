@@ -348,7 +348,10 @@ LogicalType PEGTransformerFactory::ApplyColumnCollation(const optional<LogicalTy
 	}
 	vector<unique_ptr<ParsedExpression>> type_children;
 	type_children.push_back(std::move(collation));
-	return LogicalType::UNBOUND(make_uniq<TypeExpression>(Identifier("VARCHAR"), std::move(type_children)));
+	// a schema can have a type of its own with this name
+	auto collated_type = make_uniq<TypeExpression>(type_expr.GetQualifiedName(), std::move(type_children));
+	collated_type->SetQueryLocation(type_expr.GetQueryLocation());
+	return LogicalType::UNBOUND(std::move(collated_type));
 }
 
 } // namespace duckdb

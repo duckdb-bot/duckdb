@@ -1,0 +1,91 @@
+# name: test/sql/catalog/view/recursive_view_in_schema.test
+# description: CREATE RECURSIVE VIEW with a schema in the name of the view reads its own query
+# group: [view]
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE RECURSIVE VIEW s.v (n) AS SELECT 1 UNION ALL SELECT n + 1 FROM v WHERE n < 3;
+
+query I
+SELECT n FROM s.v ORDER BY n;
+----
+1
+2
+3
+
+# the stored query reads the CTE
+query T
+SELECT sql FROM duckdb_views() WHERE schema_name = 's' AND view_name = 'v';
+----
+CREATE VIEW s.v (n) AS WITH RECURSIVE v (n) AS ((SELECT 1) UNION ALL (SELECT (n + 1) FROM v WHERE (n < 3))) SELECT n FROM v;
+
+# a view that replaces another one does not read the view that it replaces
+statement ok
+CREATE VIEW s.r (n) AS SELECT 100;
+
+statement ok
+CREATE OR REPLACE RECURSIVE VIEW s.r (n) AS SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3;
+
+query I
+SELECT n FROM s.r ORDER BY n;
+----
+1
+2
+3
+
+# a quoted name, IF NOT EXISTS, and a query that is not recursive
+statement ok
+CREATE RECURSIVE VIEW IF NOT EXISTS "s"."f 1" (n) AS SELECT 1 UNION ALL SELECT n + 1 FROM "f 1" WHERE n < 2;
+
+statement ok
+CREATE RECURSIVE VIEW s.plain (n) AS SELECT 7;
+
+query II
+SELECT (SELECT max(n) FROM s."f 1"), (SELECT n FROM s.plain);
+----
+2	7
+
+# a view in a nested schema, also when a shorter path names a table with these columns. An attached in-memory
+# database has nested schemas under every storage version that a test configuration sets
+statement ok
+ATTACH ':memory:' AS h;
+
+statement ok
+CREATE SCHEMA h.o;
+
+statement ok
+CREATE SCHEMA h.o.i;
+
+statement ok
+CREATE SCHEMA h.o.i.k;
+
+statement ok
+CREATE SCHEMA h.k;
+
+statement ok
+CREATE TABLE h.k.b AS SELECT 44 AS n;
+
+statement ok
+CREATE RECURSIVE VIEW h.o.i.a (n) AS SELECT 1 UNION ALL SELECT n + 1 FROM a WHERE n < 3;
+
+statement ok
+CREATE RECURSIVE VIEW h.o.i.k.b (n) AS SELECT 1 UNION ALL SELECT n + 1 FROM b WHERE n < 3;
+
+query II
+SELECT (SELECT sum(n) FROM h.o.i.a), (SELECT sum(n) FROM h.o.i.k.b);
+----
+6	6
+
+# a view in a schema of that database
+statement ok
+CREATE SCHEMA h.s;
+
+statement ok
+CREATE RECURSIVE VIEW h.s.f (n) AS SELECT 1 UNION ALL SELECT n + 1 FROM f WHERE n < 3;
+
+query I
+SELECT sum(n) FROM h.s.f;
+----
+6

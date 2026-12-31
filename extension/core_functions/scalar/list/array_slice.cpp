@@ -61,18 +61,45 @@ idx_t CalculateSliceLength(idx_t begin, idx_t end, INDEX_TYPE step, bool svalid)
 	return (end - begin) / UnsafeNumericCast<idx_t>(step);
 }
 
+//! The elements of the input lists that the slices of one chunk return, in the order of the result
+struct ListSliceElements {
+	struct Range {
+		//! The first returned element in the child of the input
+		idx_t first;
+		//! The distance to the next returned element, negative when the slice runs backwards
+		int64_t step;
+		idx_t length;
+	};
+
+	//! Adds the elements of one slice and returns its entry in the result
+	list_entry_t Add(idx_t first, int64_t step, idx_t length) {
+		list_entry_t entry(count, length);
+		if (length > 0) {
+			ranges.push_back({first, step, length});
+			count += length;
+		}
+		return entry;
+	}
+
+	vector<Range> ranges;
+	idx_t count = 0;
+};
+
 struct BlobSliceOperations {
 	static int64_t ValueLength(const string_t &value) {
 		return UnsafeNumericCast<int64_t>(value.GetSize());
 	}
 
-	static string_t SliceValue(Vector &result, string_t input, int64_t begin, int64_t end) {
+	static string_t SliceValue(Vector &result, ListSliceElements &, string_t input, int64_t begin, int64_t end) {
 		return SubstringASCII(result, input, begin + 1, end - begin);
 	}
 
-	static string_t SliceValueWithSteps(Vector &result, SelectionVector &sel, string_t input, int64_t begin,
-	                                    int64_t end, int64_t step, idx_t &sel_idx) {
+	static string_t SliceValueWithSteps(Vector &result, ListSliceElements &, string_t input, int64_t begin, int64_t end,
+	                                    int64_t step) {
 		throw InternalException("Slicing with steps is not supported for strings");
+	}
+
+	static void Finalize(Vector &result, Vector &input, ListSliceElements &) {
 	}
 };
 
@@ -81,13 +108,16 @@ struct StringSliceOperations {
 		return Length<string_t, int64_t>(value);
 	}
 
-	static string_t SliceValue(Vector &result, string_t input, int64_t begin, int64_t end) {
+	static string_t SliceValue(Vector &result, ListSliceElements &, string_t input, int64_t begin, int64_t end) {
 		return SubstringUnicode(result, input, begin + 1, end - begin);
 	}
 
-	static string_t SliceValueWithSteps(Vector &result, SelectionVector &sel, string_t input, int64_t begin,
-	                                    int64_t end, int64_t step, idx_t &sel_idx) {
+	static string_t SliceValueWithSteps(Vector &result, ListSliceElements &, string_t input, int64_t begin, int64_t end,
+	                                    int64_t step) {
 		throw InternalException("Slicing with steps is not supported for strings");
+	}
+
+	static void Finalize(Vector &result, Vector &input, ListSliceElements &) {
 	}
 };
 
@@ -96,31 +126,40 @@ struct ListSliceOperations {
 		return UnsafeNumericCast<int64_t>(value.length);
 	}
 
-	static list_entry_t SliceValue(Vector &result, list_entry_t input, int64_t begin, int64_t end) {
-		input.offset = UnsafeNumericCast<uint64_t>(UnsafeNumericCast<int64_t>(input.offset) + begin);
-		input.length = UnsafeNumericCast<uint64_t>(end - begin);
-		return input;
+	static list_entry_t SliceValue(Vector &result, ListSliceElements &elements, list_entry_t input, int64_t begin,
+	                               int64_t end) {
+		return elements.Add(input.offset + UnsafeNumericCast<idx_t>(begin), 1, UnsafeNumericCast<idx_t>(end - begin));
 	}
 
-	static list_entry_t SliceValueWithSteps(Vector &result, SelectionVector &sel, list_entry_t input, int64_t begin,
-	                                        int64_t end, int64_t step, idx_t &sel_idx) {
+	static list_entry_t SliceValueWithSteps(Vector &result, ListSliceElements &elements, list_entry_t input,
+	                                        int64_t begin, int64_t end, int64_t step) {
 		if (end - begin == 0) {
-			input.length = 0;
-			input.offset = sel_idx;
-			return input;
+			return elements.Add(0, 1, 0);
 		}
-		input.length = CalculateSliceLength(UnsafeNumericCast<idx_t>(begin), UnsafeNumericCast<idx_t>(end), step, true);
-		idx_t child_idx = input.offset + UnsafeNumericCast<idx_t>(begin);
+		auto length = CalculateSliceLength(UnsafeNumericCast<idx_t>(begin), UnsafeNumericCast<idx_t>(end), step, true);
+		auto first = input.offset + UnsafeNumericCast<idx_t>(begin);
 		if (step < 0) {
-			child_idx = input.offset + UnsafeNumericCast<idx_t>(end) - 1;
+			first = input.offset + UnsafeNumericCast<idx_t>(end) - 1;
 		}
-		input.offset = sel_idx;
-		for (idx_t i = 0; i < input.length; i++) {
-			sel.set_index(sel_idx, child_idx);
-			child_idx += static_cast<idx_t>(step); // intentional overflow??
-			sel_idx++;
+		return elements.Add(first, step, length);
+	}
+
+	//! Copies the returned elements, and only those, from the input into the result
+	static void Finalize(Vector &result, Vector &input, ListSliceElements &elements) {
+		SelectionVector sel(elements.count);
+		idx_t sel_idx = 0;
+		for (auto &range : elements.ranges) {
+			auto child_idx = range.first;
+			for (idx_t i = 0; i < range.length; i++) {
+				sel.set_index(sel_idx++, child_idx);
+				// a negative step wraps around to the element in front
+				child_idx += static_cast<idx_t>(range.step);
+			}
 		}
-		return input;
+		D_ASSERT(sel_idx == elements.count);
+		// the copy takes what the elements hold themselves, so the result shares no nested list or string either
+		ListVector::SetListSize(result, 0);
+		ListVector::Append(result, ListVector::GetChild(input), sel, elements.count);
 	}
 };
 
@@ -165,17 +204,15 @@ bool ClampSlice(const INPUT_TYPE &value, INDEX_TYPE &begin, INDEX_TYPE &end) {
 
 template <typename INPUT_TYPE, typename INDEX_TYPE, typename OP>
 void ExecuteFlatSlice(Vector &result, Vector &list_vector, Vector &begin_vector, Vector &end_vector,
-                      optional_ptr<Vector> step_vector, const idx_t count, SelectionVector &sel, idx_t &sel_idx,
-                      optional_ptr<Vector> result_child_vector, bool begin_is_empty, bool end_is_empty) {
+                      optional_ptr<Vector> step_vector, const idx_t count, bool begin_is_empty, bool end_is_empty) {
 	UnifiedVectorFormat list_data, begin_data, end_data, step_data;
-	idx_t sel_length = 0;
+	ListSliceElements elements;
 
 	list_vector.ToUnifiedFormat(list_data);
 	begin_vector.ToUnifiedFormat(begin_data);
 	end_vector.ToUnifiedFormat(end_data);
 	if (step_vector) {
 		step_vector->ToUnifiedFormat(step_data);
-		sel.Initialize(ListVector::GetListSize(list_vector));
 	}
 
 	auto result_data = FlatVector::Writer<INPUT_TYPE>(result, count);
@@ -215,46 +252,22 @@ void ExecuteFlatSlice(Vector &result, Vector &list_vector, Vector &begin_vector,
 			clamp_result = ClampSlice<INPUT_TYPE, INDEX_TYPE, OP>(sliced, begin, end);
 		}
 
-		idx_t length = 0;
-		if (end - begin > 0) {
-			length =
-			    CalculateSliceLength(UnsafeNumericCast<idx_t>(begin), UnsafeNumericCast<idx_t>(end), step, step_valid);
-		}
-		sel_length += length;
-
 		if (!clamp_result) {
 			result_data.WriteNull();
 		} else if (!step_vector) {
-			result_data.WriteValue(OP::SliceValue(result, sliced, begin, end));
+			result_data.WriteValue(OP::SliceValue(result, elements, sliced, begin, end));
 		} else {
-			result_data.WriteValue(OP::SliceValueWithSteps(result, sel, sliced, begin, end, step, sel_idx));
+			result_data.WriteValue(OP::SliceValueWithSteps(result, elements, sliced, begin, end, step));
 		}
 	}
-	if (step_vector) {
-		SelectionVector new_sel(sel_length);
-		for (idx_t i = 0; i < sel_length; ++i) {
-			new_sel.set_index(i, sel.get_index(i));
-		}
-		result_child_vector->Slice(new_sel, sel_length);
-		result_child_vector->Flatten();
-		ListVector::SetListSize(result, sel_length);
-	}
+	OP::Finalize(result, list_vector, elements);
 }
 
 template <typename INPUT_TYPE, typename INDEX_TYPE, typename OP>
 void ExecuteSlice(Vector &result, Vector &list_or_str_vector, Vector &begin_vector, Vector &end_vector,
                   optional_ptr<Vector> step_vector, const idx_t count, bool begin_is_empty, bool end_is_empty) {
-	optional_ptr<Vector> result_child_vector;
-	if (step_vector) {
-		result_child_vector = &ListVector::GetChildMutable(result);
-	}
-
-	SelectionVector sel;
-	idx_t sel_idx = 0;
-
 	ExecuteFlatSlice<INPUT_TYPE, INDEX_TYPE, OP>(result, list_or_str_vector, begin_vector, end_vector, step_vector,
-	                                             count, sel, sel_idx, result_child_vector, begin_is_empty,
-	                                             end_is_empty);
+	                                             count, begin_is_empty, end_is_empty);
 	result.Verify();
 }
 
@@ -263,9 +276,8 @@ void ArraySliceFunction(DataChunk &args, ExpressionState &state, Vector &result)
 	D_ASSERT(args.data.size() == 3 || args.data.size() == 4);
 	auto count = args.size();
 
-	Vector &list_or_str_vector = result;
-	// this ensures that we do not change the input chunk
-	VectorOperations::Copy(args.data[0], list_or_str_vector, count, 0, 0);
+	// The input is only read, and what a slice returns is copied out of it
+	Vector &list_or_str_vector = args.data[0];
 
 	if (list_or_str_vector.GetType().id() == LogicalTypeId::SQLNULL) {
 		ConstantVector::SetNull(result, count_t(count));
@@ -286,11 +298,6 @@ void ArraySliceFunction(DataChunk &args, ExpressionState &state, Vector &result)
 	auto end_is_empty = info.end_is_empty;
 	switch (result.GetType().id()) {
 	case LogicalTypeId::LIST: {
-		// Share the value dictionary as we are just going to slice it
-		if (list_or_str_vector.GetVectorType() != VectorType::FLAT_VECTOR &&
-		    list_or_str_vector.GetVectorType() != VectorType::CONSTANT_VECTOR) {
-			list_or_str_vector.Flatten();
-		}
 		ExecuteSlice<list_entry_t, int64_t, ListSliceOperations>(result, list_or_str_vector, begin_vector, end_vector,
 		                                                         step_vector, count, begin_is_empty, end_is_empty);
 		break;

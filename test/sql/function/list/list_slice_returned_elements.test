@@ -1,0 +1,219 @@
+# name: test/sql/function/list/list_slice_returned_elements.test
+# description: A slice returns its elements and nothing else of its input, which stays as it was
+# group: [list]
+
+statement ok
+CREATE TABLE lists AS
+SELECT * FROM (VALUES (1, [1, 2, 3, 4, 5]), (2, [6, 7]), (3, NULL), (4, []), (5, [8, 9, 10])) t(k, l);
+
+# the input is returned beside its slices as it was
+query IIII
+SELECT l, l[2:3], l[1:4:2], l[-2:] FROM lists ORDER BY k;
+----
+[1, 2, 3, 4, 5]	[2, 3]	[1, 3]	[4, 5]
+[6, 7]	[7]	[6]	[6, 7]
+NULL	NULL	NULL	NULL
+[]	[]	[]	[]
+[8, 9, 10]	[9, 10]	[8, 10]	[9, 10]
+
+# rows that a filter selects
+query II
+SELECT k, l[2:3] FROM lists WHERE k % 2 = 1 ORDER BY k;
+----
+1	[2, 3]
+3	NULL
+5	[9, 10]
+
+# a constant list with other bounds in every row
+query II
+SELECT i, list_slice([1, 2, 3, 4, 5], i, i + 1) FROM range(1, 6) t(i) ORDER BY i;
+----
+1	[1, 2]
+2	[2, 3]
+3	[3, 4]
+4	[4, 5]
+5	[5]
+
+# with a step the slices of one constant list return more elements than the list has
+query II
+SELECT i, list_slice([1, 2, 3], 1, i + 2, 1) FROM range(2) t(i) ORDER BY i;
+----
+0	[1, 2]
+1	[1, 2, 3]
+
+query III
+SELECT i, list_slice([1, 2, 3, 4, 5], i, 1, -1), list_slice([1, 2, 3, 4, 5], 1, i, 2)
+FROM range(1, 6) t(i)
+ORDER BY i;
+----
+1	[1]	[1]
+2	[2, 1]	[1]
+3	[3, 2, 1]	[1, 3]
+4	[4, 3, 2, 1]	[1, 3]
+5	[5, 4, 3, 2, 1]	[1, 3, 5]
+
+# a list that a join repeats
+query IIII
+SELECT i, l[1:5:1], l[-1:1:-2], l[2:4] FROM lists, range(3) r(i) WHERE k = 1 ORDER BY i;
+----
+0	[1, 2, 3, 4, 5]	[5, 3, 1]	[2, 3, 4]
+1	[1, 2, 3, 4, 5]	[5, 3, 1]	[2, 3, 4]
+2	[1, 2, 3, 4, 5]	[5, 3, 1]	[2, 3, 4]
+
+query IIII
+SELECT k, i, l[1:5:1], l[2:]
+FROM lists JOIN range(4) r(i) ON (i % 2 = k % 2)
+WHERE k IN (1, 2, 5)
+ORDER BY k, i;
+----
+1	1	[1, 2, 3, 4, 5]	[2, 3, 4, 5]
+1	3	[1, 2, 3, 4, 5]	[2, 3, 4, 5]
+2	0	[6, 7]	[7]
+2	2	[6, 7]	[7]
+5	1	[8, 9, 10]	[9, 10]
+5	3	[8, 9, 10]	[9, 10]
+
+# a slice of a slice, with and without a step
+query III
+SELECT l[2:5][2:3], l[2:5][1:4:2], l[1:5:2][2:] FROM lists WHERE k = 1;
+----
+[3, 4]	[2, 4]	[3, 5]
+
+# what reads a slice sees only its elements
+query IIIII
+SELECT list_sort(l[2:4], 'DESC'), list_sum(l[2:4]), array_to_string(l[2:4], '-'), len(l[2:4]), l[2:4] || l[1:1]
+FROM lists
+WHERE k = 1;
+----
+[4, 3, 2]	9	2-3-4	3	[2, 3, 4, 1]
+
+query I
+SELECT unnest(l[2:3]) FROM lists WHERE k IN (1, 5) ORDER BY ALL;
+----
+2
+3
+9
+10
+
+query I
+SELECT list(l[1:2] ORDER BY k) FROM lists;
+----
+[[1, 2], [6, 7], NULL, [], [8, 9]]
+
+query II
+SELECT k, l[2:] AS tail FROM lists ORDER BY tail DESC NULLS LAST, k;
+----
+5	[9, 10]
+2	[7]
+1	[2, 3, 4, 5]
+4	[]
+3	NULL
+
+# a function that refuses NULL elements takes a slice that leaves them out, of a row or of a row that is filtered out
+statement ok
+CREATE TABLE vectors AS
+SELECT i, CASE WHEN i % 2 = 0 THEN [NULL, 7.0] ELSE [1.0, 2.0] END::DOUBLE[] AS v FROM range(4) t(i);
+
+query III
+SELECT i, v[1:2], list_inner_product(v[1:2], v[1:2]) FROM vectors WHERE i % 2 = 1 ORDER BY i;
+----
+1	[1.0, 2.0]	5.0
+3	[1.0, 2.0]	5.0
+
+query II
+SELECT i, list_inner_product(v[1:2:1], v[2:1:-1]) FROM vectors WHERE i % 2 = 1 ORDER BY i;
+----
+1	4.0
+3	4.0
+
+query II
+SELECT i, list_inner_product(v[2:2], v[2:2]) FROM vectors ORDER BY i;
+----
+0	49.0
+1	4.0
+2	49.0
+3	4.0
+
+statement error
+SELECT i, list_inner_product(v[1:2], v[1:2]) FROM vectors WHERE i % 2 = 0 ORDER BY i;
+----
+can not contain NULL values
+
+# the same for the lists inside the elements of a slice, in a list of lists and in a list of structs
+statement ok
+CREATE TABLE nested_vectors AS
+SELECT i, CASE WHEN i % 2 = 0 THEN [[NULL, 7.0]] ELSE [[1.0, 2.0]] END::DOUBLE[][] AS n FROM range(4) t(i);
+
+query III
+SELECT i, n[1:1], list_inner_product(n[1:1][1], n[1:1][1]) FROM nested_vectors WHERE i % 2 = 1 ORDER BY i;
+----
+1	[[1.0, 2.0]]	5.0
+3	[[1.0, 2.0]]	5.0
+
+query II
+SELECT i, list_inner_product(n[1:1:1][1], n[-1:1:-1][1]) FROM nested_vectors WHERE i % 2 = 1 ORDER BY i;
+----
+1	5.0
+3	5.0
+
+statement ok
+CREATE TABLE nested_structs AS SELECT i, [{'v': n[1]}] AS s FROM nested_vectors;
+
+query II
+SELECT i, list_inner_product((s[1:1][1]).v, (s[1:1][1]).v) FROM nested_structs WHERE i % 2 = 1 ORDER BY i;
+----
+1	5.0
+3	5.0
+
+statement error
+SELECT i, list_inner_product(n[1:1][1], n[1:1][1]) FROM nested_vectors WHERE i % 2 = 0 ORDER BY i;
+----
+can not contain NULL values
+
+# strings in the elements of a slice
+query III
+SELECT i, [repeat('a', 20) || i, repeat('b', 20) || i, 'c'][2:3], [repeat('a', 20) || i, 'b'][2:1:-1]
+FROM range(2) t(i)
+ORDER BY i;
+----
+0	[bbbbbbbbbbbbbbbbbbbb0, c]	[b, aaaaaaaaaaaaaaaaaaaa0]
+1	[bbbbbbbbbbbbbbbbbbbb1, c]	[b, aaaaaaaaaaaaaaaaaaaa1]
+
+# slices that are stored and read again
+statement ok
+CREATE TABLE slices AS SELECT k, l[2:3] AS short, l[-1:1:-1] AS reversed FROM lists;
+
+query III
+SELECT * FROM slices ORDER BY k;
+----
+1	[2, 3]	[5, 4, 3, 2, 1]
+2	[7]	[7, 6]
+3	NULL	NULL
+4	[]	[]
+5	[9, 10]	[10, 9, 8]
+
+# nested lists
+query II
+SELECT [[1, 2], [3], [4, 5, 6]][2:3], [[1, 2], [3], [4, 5, 6]][3:3][1][2:];
+----
+[[3], [4, 5, 6]]	[5, 6]
+
+# long lists, of which a slice takes a few elements
+query III
+SELECT sum(len(l[1:3])), sum(list_sum(l[9999:10001])), sum(list_sum(l[1:20000:5000]))
+FROM (SELECT range(20000) AS l FROM range(100));
+----
+300	2999700	3000000
+
+# strings and blobs are cut from the input, which stays as it was
+query IIII
+SELECT len(v), v[1:3], v[-3:], v[99998:100003]
+FROM (SELECT repeat('abcdefghij', 10000) AS v FROM range(3))
+LIMIT 1;
+----
+100000	abc	hij	hij
+
+query II
+SELECT b, b[2:3] FROM (SELECT 'abcdef'::BLOB AS b);
+----
+abcdef	bc

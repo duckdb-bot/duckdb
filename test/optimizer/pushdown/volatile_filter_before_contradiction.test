@@ -1,0 +1,293 @@
+# name: test/optimizer/pushdown/volatile_filter_before_contradiction.test
+# description: Comparisons that contradict each other do not erase a volatile predicate in front of them
+# group: [pushdown]
+
+# Every counted statement draws from sequences of its own, and currval answers how often it drew.
+# A contradiction in FRONT of the call may still empty the result without a draw, only its plan is checked here.
+
+statement ok
+CREATE TABLE src AS SELECT i FROM range(100) t(i);
+
+statement ok
+CREATE SEQUENCE two_bounds;
+
+query I
+SELECT count(*) FROM range(100) t(i) WHERE nextval('two_bounds') <= 50 AND i >= 50 AND i < 10;
+----
+0
+
+query I
+SELECT currval('two_bounds');
+----
+100
+
+statement ok
+CREATE SEQUENCE two_values;
+
+query I
+SELECT count(*) FROM range(100) t(i) WHERE nextval('two_values') <= 50 AND i = 1 AND i = 2;
+----
+0
+
+query I
+SELECT currval('two_values');
+----
+100
+
+# over a table and over a subquery that takes no filter
+statement ok
+CREATE SEQUENCE over_table;
+
+query I
+SELECT count(*) FROM src WHERE nextval('over_table') <= 50 AND i >= 50 AND i < 10;
+----
+0
+
+query I
+SELECT currval('over_table');
+----
+100
+
+statement ok
+CREATE SEQUENCE over_limit;
+
+query I
+SELECT count(*) FROM (SELECT i FROM src LIMIT 100) WHERE nextval('over_limit') <= 50 AND i >= 50 AND i < 10;
+----
+0
+
+query I
+SELECT currval('over_limit');
+----
+100
+
+# the comparison that completes the contradiction comes from the outer query
+statement ok
+CREATE SEQUENCE outer_bound;
+
+query I
+SELECT count(*) FROM (SELECT i FROM range(100) t(i) WHERE nextval('outer_bound') <= 50 AND i >= 50) WHERE i < 10;
+----
+0
+
+query I
+SELECT currval('outer_bound');
+----
+100
+
+# a HAVING clause draws once for every group
+statement ok
+CREATE SEQUENCE in_having;
+
+query I
+SELECT count(*)
+FROM (
+	SELECT i % 10 AS g, count(*) AS c
+	FROM src
+	GROUP BY ALL
+	HAVING nextval('in_having') > 0 AND count(*) > 20 AND count(*) < 5
+);
+----
+0
+
+query I
+SELECT currval('in_having');
+----
+10
+
+# the draw that fails is reached
+statement ok
+CREATE SEQUENCE bounded MAXVALUE 50;
+
+statement error
+SELECT count(*) FROM range(100) t(i) WHERE nextval('bounded') > 0 AND i >= 50 AND i < 10;
+----
+<REGEX>:.*Sequence Error.*reached maximum value of sequence.*
+
+# a comparison in front of the call takes its rows away first
+statement ok
+CREATE SEQUENCE between_bounds;
+
+query I
+SELECT count(*) FROM src WHERE i >= 50 AND nextval('between_bounds') > 0 AND i < 10;
+----
+0
+
+query I
+SELECT currval('between_bounds');
+----
+50
+
+# two calls, the second one behind a comparison
+statement ok
+CREATE SEQUENCE first_call;
+
+statement ok
+CREATE SEQUENCE second_call;
+
+query I
+SELECT count(*) FROM src WHERE nextval('first_call') > 0 AND i >= 50 AND nextval('second_call') > 0 AND i < 10;
+----
+0
+
+query II
+SELECT currval('first_call'), currval('second_call');
+----
+100	50
+
+# a call behind comparisons that already contradict each other is not reached
+statement ok
+CREATE SEQUENCE reached;
+
+statement ok
+CREATE SEQUENCE unreached;
+
+query I
+SELECT count(*)
+FROM src
+WHERE i >= 20 AND nextval('reached') > 0 AND i >= 50 AND i < 10 AND nextval('unreached') > 0;
+----
+0
+
+query I
+SELECT currval('reached');
+----
+80
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'unreached';
+----
+NULL
+
+# a contradiction that only shows through a comparison of two columns
+statement ok
+CREATE TABLE pairs AS SELECT i, i AS j FROM range(100) t(i);
+
+statement ok
+CREATE SEQUENCE two_columns;
+
+query I
+SELECT count(*) FROM pairs WHERE nextval('two_columns') > 0 AND i >= 50 AND j < 10 AND j >= i;
+----
+0
+
+query I
+SELECT currval('two_columns');
+----
+100
+
+statement ok
+CREATE SEQUENCE two_columns_outside;
+
+query I
+SELECT count(*)
+FROM (SELECT i, j FROM pairs WHERE nextval('two_columns_outside') > 0 AND i >= 50) q
+WHERE j >= i AND j < 10;
+----
+0
+
+query I
+SELECT currval('two_columns_outside');
+----
+100
+
+# A comparison in front of the call lets its rows through, also when the outer query contradicts it afterwards.
+# The statistics of the two columns empty this plan as well, so the pushdown is looked at without them.
+statement ok
+SET disabled_optimizers = 'statistics_propagation';
+
+statement ok
+CREATE SEQUENCE behind_comparison;
+
+query I
+SELECT count(*)
+FROM (SELECT i, j FROM pairs WHERE i >= 50 AND nextval('behind_comparison') > 0) q
+WHERE j >= i AND j < 10;
+----
+0
+
+query I
+SELECT currval('behind_comparison');
+----
+50
+
+statement ok
+CREATE SEQUENCE bounded_behind_comparison MAXVALUE 25;
+
+statement error
+SELECT count(*)
+FROM (SELECT i, j FROM pairs WHERE i >= 50 AND nextval('bounded_behind_comparison') > 0) q
+WHERE j >= i AND j < 10;
+----
+<REGEX>:.*Sequence Error.*reached maximum value of sequence.*
+
+statement ok
+SET disabled_optimizers = '';
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output = 'PHYSICAL_ONLY';
+
+# a contradiction in front of the volatile predicate still empties the plan, also with the predicate in the outer query
+query II
+EXPLAIN SELECT count(*) FROM src WHERE i >= 50 AND i < 10 AND random() >= 0;
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+query II
+EXPLAIN SELECT count(*) FROM (SELECT i FROM src WHERE i >= 50) q WHERE i < 10 AND random() >= 0;
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+# also a contradiction that only shows through a comparison of two columns, with types that statistics do not prune
+statement ok
+CREATE TABLE strings AS SELECT i::VARCHAR AS i, i::VARCHAR AS j FROM range(100) t(i);
+
+query II
+EXPLAIN SELECT count(*) FROM strings WHERE i >= '50' AND j < '10' AND j >= i AND random() >= 0;
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+# and one whose bound has to pass three comparisons of two columns before it meets the other bound
+statement ok
+CREATE TABLE chain AS
+SELECT i::VARCHAR AS i, i::VARCHAR AS j, i::VARCHAR AS k, i::VARCHAR AS l FROM range(100) t(i);
+
+query II
+EXPLAIN SELECT count(*)
+FROM chain
+WHERE i >= '50' AND l < '10' AND j >= i AND k >= j AND l >= k AND random() >= 0 AND l >= '50';
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+# also when a column on the way has two bounds
+query II
+EXPLAIN SELECT count(*)
+FROM chain
+WHERE i >= '50' AND i < '90' AND l < '10' AND j >= i AND l >= j AND random() >= 0 AND l >= '50';
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+# without a volatile predicate the contradiction still empties the plan
+query II
+EXPLAIN SELECT count(*) FROM src WHERE i >= 50 AND i < 10;
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+# a chain through a column with two bounds that rows can pass lets the call behind it run for them
+statement ok
+CREATE SEQUENCE behind_chain;
+
+query I
+SELECT count(*)
+FROM chain
+WHERE i >= '50' AND i < '90' AND l < '95' AND j >= i AND l >= j AND nextval('behind_chain') > 0 AND l >= '97';
+----
+0
+
+query I
+SELECT currval('behind_chain');
+----
+44

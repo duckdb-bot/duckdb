@@ -1,0 +1,156 @@
+# name: test/sql/copy/partitioned/partition_path_method_calls.test
+# description: PARTITION_PATH takes a method call on a partition column whatever the FROM clause of the query holds
+# group: [partitioned]
+
+statement ok
+CREATE TABLE sales AS SELECT i AS id, CASE i % 2 WHEN 0 THEN 'eu' ELSE 'us' END AS region, 'Q' || (i % 2 + 1) AS qtr FROM range(6) t(i);
+
+# the copied table
+statement ok
+COPY sales TO '{TEST_DIR}/partition_path_method_table' (FORMAT csv, PARTITION_BY (region), PARTITION_PATH 'r=' || region.upper());
+
+query II
+SELECT regexp_extract(replace(filename, '\', '/'), 'partition_path_method_table/(.*)/[^/]*$', 1) AS dir, count(*)
+FROM read_csv('{TEST_DIR}/partition_path_method_table/*/*.csv', hive_partitioning = false, filename = true)
+GROUP BY dir ORDER BY dir;
+----
+r=EU	3
+r=US	3
+
+# a query, a chain of calls and two partition columns
+statement ok
+COPY (SELECT * FROM sales) TO '{TEST_DIR}/partition_path_method_query' (FORMAT csv, PARTITION_BY (region, qtr), PARTITION_PATH region.upper().concat('_') || qtr.lower());
+
+query II
+SELECT regexp_extract(replace(filename, '\', '/'), 'partition_path_method_query/(.*)/[^/]*$', 1) AS dir, count(*)
+FROM read_csv('{TEST_DIR}/partition_path_method_query/*/*.csv', hive_partitioning = false, filename = true)
+GROUP BY dir ORDER BY dir;
+----
+EU_q1	3
+US_q2	3
+
+# the partition column is the column of the query, not the column of its table with the same name
+statement ok
+COPY (SELECT id, 'computed_' || region AS region FROM sales) TO '{TEST_DIR}/partition_path_method_renamed' (FORMAT csv, PARTITION_BY (region), PARTITION_PATH 'r=' || region.upper());
+
+query II
+SELECT regexp_extract(replace(filename, '\', '/'), 'partition_path_method_renamed/(.*)/[^/]*$', 1) AS dir, count(*)
+FROM read_csv('{TEST_DIR}/partition_path_method_renamed/*/*.csv', hive_partitioning = false, filename = true)
+GROUP BY dir ORDER BY dir;
+----
+r=COMPUTED_EU	3
+r=COMPUTED_US	3
+
+# a column that two tables of the query have
+statement ok
+COPY (SELECT s.id, s.region FROM sales s JOIN sales o USING (id)) TO '{TEST_DIR}/partition_path_method_join' (FORMAT csv, PARTITION_BY (region), PARTITION_PATH region.upper());
+
+query II
+SELECT regexp_extract(replace(filename, '\', '/'), 'partition_path_method_join/(.*)/[^/]*$', 1) AS dir, count(*)
+FROM read_csv('{TEST_DIR}/partition_path_method_join/*/*.csv', hive_partitioning = false, filename = true)
+GROUP BY dir ORDER BY dir;
+----
+EU	3
+US	3
+
+# a partition column with the name of the table
+statement ok
+COPY (SELECT id, region AS sales FROM sales) TO '{TEST_DIR}/partition_path_method_table_name' (FORMAT csv, PARTITION_BY (sales), PARTITION_PATH sales.upper());
+
+query II
+SELECT regexp_extract(replace(filename, '\', '/'), 'partition_path_method_table_name/(.*)/[^/]*$', 1) AS dir, count(*)
+FROM read_csv('{TEST_DIR}/partition_path_method_table_name/*/*.csv', hive_partitioning = false, filename = true)
+GROUP BY dir ORDER BY dir;
+----
+EU	3
+US	3
+
+# a prepared statement
+statement ok
+PREPARE partition_path_method_prepared AS COPY sales TO '{TEST_DIR}/partition_path_method_prepared' (FORMAT csv, PARTITION_BY (region), PARTITION_PATH $1 || region.upper());
+
+statement ok
+EXECUTE partition_path_method_prepared('r=');
+
+query II
+SELECT regexp_extract(replace(filename, '\', '/'), 'partition_path_method_prepared/(.*)/[^/]*$', 1) AS dir, count(*)
+FROM read_csv('{TEST_DIR}/partition_path_method_prepared/*/*.csv', hive_partitioning = false, filename = true)
+GROUP BY dir ORDER BY dir;
+----
+r=EU	3
+r=US	3
+
+# an argument of a macro, with a named argument and behind a call of the macro
+statement ok
+CREATE MACRO partition_path_suffix(x, suffix := '_') AS x || suffix;
+
+statement ok
+COPY sales TO '{TEST_DIR}/partition_path_method_macro' (FORMAT csv, PARTITION_BY (region), PARTITION_PATH partition_path_suffix(region.upper(), suffix := region.lower()).concat('!'));
+
+query II
+SELECT regexp_extract(replace(filename, '\', '/'), 'partition_path_method_macro/(.*)/[^/]*$', 1) AS dir, count(*)
+FROM read_csv('{TEST_DIR}/partition_path_method_macro/*/*.csv', hive_partitioning = false, filename = true)
+GROUP BY dir ORDER BY dir;
+----
+EUeu!	3
+USus!	3
+
+# an argument that a macro does not use is not looked at
+statement ok
+ATTACH ':memory:' AS partition_path_both;
+
+statement ok
+CREATE SCHEMA partition_path_both;
+
+statement ok
+CREATE MACRO partition_path_constant(x) AS 'constant';
+
+statement ok
+COPY (SELECT 1 AS id, 'x' AS p) TO '{TEST_DIR}/partition_path_method_unused' (FORMAT csv, PARTITION_BY (p), PARTITION_PATH partition_path_constant(partition_path_both.upper('ignored')));
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/partition_path_method_unused/constant/*.csv');
+----
+1
+
+# the same calls written as functions
+statement ok
+COPY sales TO '{TEST_DIR}/partition_path_method_function' (FORMAT csv, PARTITION_BY (region), PARTITION_PATH 'r=' || upper(region) || (region).concat('!'));
+
+query II
+SELECT regexp_extract(replace(filename, '\', '/'), 'partition_path_method_function/(.*)/[^/]*$', 1) AS dir, count(*)
+FROM read_csv('{TEST_DIR}/partition_path_method_function/*/*.csv', hive_partitioning = false, filename = true)
+GROUP BY dir ORDER BY dir;
+----
+r=EUeu!	3
+r=USus!	3
+
+# a method call on a column that is no partition column
+statement error
+COPY sales TO '{TEST_DIR}/partition_path_method_error' (FORMAT csv, PARTITION_BY (region), PARTITION_PATH 'r=' || qtr.lower());
+----
+Column "qtr" referenced in PARTITION_PATH is not a PARTITION_BY column
+
+# a column of the table that the query does not return
+statement error
+COPY (SELECT id, region FROM sales) TO '{TEST_DIR}/partition_path_method_error' (FORMAT csv, PARTITION_BY (region), PARTITION_PATH 'r=' || qtr.lower());
+----
+Column "qtr" referenced in PARTITION_PATH is not a PARTITION_BY column
+
+# a qualified reference is still not supported
+statement error
+COPY sales TO '{TEST_DIR}/partition_path_method_error' (FORMAT csv, PARTITION_BY (region), PARTITION_PATH 'r=' || sales.region.upper());
+----
+Column "sales.region" referenced in PARTITION_PATH is not a PARTITION_BY column
+
+# an aggregate called as a method
+statement error
+COPY sales TO '{TEST_DIR}/partition_path_method_error' (FORMAT csv, PARTITION_BY (region), PARTITION_PATH 'r=' || region.count());
+----
+aggregate functions are not allowed in PARTITION_PATH
+
+# unnest is not a function of the catalog and is refused as before
+statement error
+COPY sales TO '{TEST_DIR}/partition_path_method_error' (FORMAT csv, PARTITION_BY (region), PARTITION_PATH unnest([region]));
+----
+UNNEST not supported here

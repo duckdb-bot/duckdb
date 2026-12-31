@@ -19,7 +19,19 @@
 
 namespace duckdb {
 
-template <class T, class QUEUE = duckdb_moodycamel::ConcurrentQueue<T>>
+#ifndef DUCKDB_NO_THREADS
+//! A queue keeps the blocks that it allocates for its values and reuses them when they are empty
+struct AllocatorQueueTraits : public duckdb_moodycamel::ConcurrentQueueDefaultTraits {
+	static const bool RECYCLE_ALLOCATED_BLOCKS = true;
+};
+template <class T>
+using AllocatorQueue = duckdb_moodycamel::ConcurrentQueue<T, AllocatorQueueTraits>;
+#else
+template <class T>
+using AllocatorQueue = duckdb_moodycamel::ConcurrentQueue<T>;
+#endif
+
+template <class T, class QUEUE = AllocatorQueue<T>>
 class ShardedAllocatorQueue {
 	static_assert(std::is_trivially_copyable<T>::value, "Allocator queue entries must be trivially copyable");
 
@@ -140,7 +152,8 @@ public:
 			return obtained;
 		}
 
-		QUEUE q;
+		//! The queue allocates its blocks when values are enqueued
+		QUEUE q {0};
 		mutex overflow_lock;
 		unique_ptr<vector<T>> overflow;
 		atomic<idx_t> overflow_count {0};

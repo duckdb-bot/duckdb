@@ -109,9 +109,30 @@ std::atomic<uint32_t> AllocatorOverflowQueueTraits::rejected_allocations {0};
 
 class AllocatorOverflowQueue : public duckdb_moodycamel::ConcurrentQueue<uint32_t, AllocatorOverflowQueueTraits> {
 public:
-	AllocatorOverflowQueue() : ConcurrentQueue(0) {
+	explicit AllocatorOverflowQueue(size_t capacity = 0) : ConcurrentQueue(capacity) {
 	}
 };
+
+// The queues of the block allocator have the traits that the counting queue takes over
+using AllocatorTraitsQueue = duckdb_moodycamel::ConcurrentQueue<uint32_t, duckdb::AllocatorQueueTraits>;
+static_assert(std::is_same<duckdb::ShardedAllocatorQueue<uint32_t>,
+                           duckdb::ShardedAllocatorQueue<uint32_t, AllocatorTraitsQueue>>::value,
+              "The allocator queues use the allocator queue traits");
+
+struct CountingQueueTraits : duckdb::AllocatorQueueTraits {
+	static std::atomic<uint32_t> allocations;
+
+	static void *malloc(size_t bytes) {
+		allocations.fetch_add(1);
+		return std::malloc(bytes);
+	}
+
+	static void free(void *ptr) {
+		std::free(ptr);
+	}
+};
+
+std::atomic<uint32_t> CountingQueueTraits::allocations {0};
 
 struct RejectAllocatorQueueAllocations {
 	RejectAllocatorQueueAllocations() {
@@ -166,6 +187,68 @@ TEST_CASE("Allocator queue preserves fixed-pool returns when metadata allocation
 	RejectAllocatorQueueAllocations failures;
 	CHECK_FALSE(unreserved.Get(0).Enqueue(1));
 	CHECK(unreserved.SizeApprox() == 0);
+}
+
+TEST_CASE("Allocator queue shards allocate their blocks when values are enqueued",
+          "[concurrentqueue][allocator_locality]") {
+	using CountingQueue = duckdb_moodycamel::ConcurrentQueue<uint32_t, CountingQueueTraits>;
+	const auto before = CountingQueueTraits::allocations.load();
+	duckdb::ShardedAllocatorQueue<uint32_t, CountingQueue> queues(8);
+	REQUIRE(CountingQueueTraits::allocations.load() == before);
+	uint32_t value = 0;
+	REQUIRE_FALSE(queues.Get(3).TryDequeue(value));
+	REQUIRE(CountingQueueTraits::allocations.load() == before);
+	// The first value of a shard allocates its producer and a block
+	REQUIRE(queues.Get(3).Enqueue(7));
+	const auto after_first = CountingQueueTraits::allocations.load();
+	REQUIRE(after_first > before);
+	// A block of the queue holds more values than this
+	for (uint32_t i = 0; i < 8; i++) {
+		REQUIRE(queues.Get(3).Enqueue(i));
+	}
+	REQUIRE(CountingQueueTraits::allocations.load() == after_first);
+	CHECK(queues.SizeApprox() == 9);
+	REQUIRE(queues.Get(3).TryDequeue(value));
+	REQUIRE(value == 7);
+	REQUIRE_FALSE(queues.Get(0).TryDequeue(value));
+}
+
+TEST_CASE("Allocator queue shards reuse the blocks that they allocated", "[concurrentqueue][allocator_locality]") {
+	using CountingQueue = duckdb_moodycamel::ConcurrentQueue<uint32_t, CountingQueueTraits>;
+	constexpr uint32_t BLOCK_VALUES = CountingQueueTraits::BLOCK_SIZE;
+	constexpr uint32_t BULK_VALUES = 3 * BLOCK_VALUES;
+	duckdb::ShardedAllocatorQueue<uint32_t, CountingQueue> queues(2);
+	auto &queue = queues.Get(1);
+	uint32_t input[BULK_VALUES];
+	uint32_t output[BULK_VALUES];
+	for (uint32_t i = 0; i < BULK_VALUES; i++) {
+		input[i] = i;
+	}
+	uint32_t warm_allocations = 0;
+	for (uint32_t round = 0; round < 12; round++) {
+		// Single values that fill and empty whole blocks
+		for (uint32_t i = 0; i < 2 * BLOCK_VALUES; i++) {
+			REQUIRE(queue.Enqueue(round + i));
+		}
+		for (uint32_t i = 0; i < 2 * BLOCK_VALUES; i++) {
+			uint32_t value = 0;
+			REQUIRE(queue.TryDequeue(value));
+			REQUIRE(value == round + i);
+		}
+		// Values in bulk that span several blocks
+		REQUIRE(queue.EnqueueBulk(input, BULK_VALUES));
+		REQUIRE(queue.TryDequeueBulk(output, BULK_VALUES) == BULK_VALUES);
+		for (uint32_t i = 0; i < BULK_VALUES; i++) {
+			REQUIRE(output[i] == i);
+		}
+		CHECK(queues.SizeApprox() == 0);
+		if (round == 1) {
+			warm_allocations = CountingQueueTraits::allocations.load();
+		} else if (round > 1) {
+			// The emptied blocks are taken again, so later rounds allocate nothing
+			REQUIRE(CountingQueueTraits::allocations.load() == warm_allocations);
+		}
+	}
 }
 
 TEST_CASE("Allocator queue overflow supports concurrent producers and consumers",

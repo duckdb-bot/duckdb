@@ -68,9 +68,8 @@ private:
 public:
 	//! Default constructor.
 	ConcurrentQueue() = default;
-	//! Constructor reserving capacity.
-	explicit ConcurrentQueue(size_t capacity) {
-		q.reserve(capacity);
+	//! Constructor, the standard library queue has no capacity to reserve.
+	explicit ConcurrentQueue(size_t) {
 	}
 
 	//! Enqueue an item.

@@ -1,0 +1,191 @@
+# name: test/sql/timezone/test_icu_subtract_below_millisecond.test
+# description: TIMESTAMPTZ subtraction, date_sub and age count the microseconds below the millisecond
+# group: [timezone]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+# two days less 500 microseconds before 1970, in 2021, and before 1970 with the earlier value first
+query III
+SELECT TIMESTAMPTZ '1969-12-30 23:59:59.9995+00' - TIMESTAMPTZ '1969-12-29 00:00:00+00',
+       TIMESTAMPTZ '2021-12-30 23:59:59.9995+00' - TIMESTAMPTZ '2021-12-29 00:00:00+00',
+       TIMESTAMPTZ '1969-12-29 00:00:00+00' - TIMESTAMPTZ '1969-12-30 23:59:59.9995+00';
+----
+1 day 23:59:59.9995	1 day 23:59:59.9995	-1 day -23:59:59.9995
+
+# one day less 800 microseconds before 1970
+query I
+SELECT TIMESTAMPTZ '1969-01-02 00:00:00.0001+00' - TIMESTAMPTZ '1969-01-01 00:00:00.0009+00';
+----
+23:59:59.9992
+
+# two microseconds across the start of 1970
+query I
+SELECT TIMESTAMPTZ '1970-01-01 00:00:00.000001+00' - TIMESTAMPTZ '1969-12-31 23:59:59.999999+00';
+----
+00:00:00.000002
+
+# the days of the first case, a day and an hour that are each 800 microseconds short, and a whole day
+query IIII
+SELECT date_sub('day', TIMESTAMPTZ '1969-12-29 00:00:00+00', TIMESTAMPTZ '1969-12-30 23:59:59.9995+00'),
+       date_sub('day', TIMESTAMPTZ '2021-01-01 00:00:00.0009+00', TIMESTAMPTZ '2021-01-02 00:00:00.0001+00'),
+       date_sub('hour', TIMESTAMPTZ '2021-01-01 00:00:00.0009+00', TIMESTAMPTZ '2021-01-01 01:00:00.0001+00'),
+       date_sub('day', TIMESTAMPTZ '2021-01-01 00:00:00.0001+00', TIMESTAMPTZ '2021-01-02 00:00:00.0001+00');
+----
+1	0	0	1
+
+# with the later value first, a day that is 800 microseconds short, a day and 800 microseconds, and a whole day
+query III
+SELECT date_sub('day', TIMESTAMPTZ '2021-01-02 00:00:00.0001+00', TIMESTAMPTZ '2021-01-01 00:00:00.0009+00'),
+       date_sub('day', TIMESTAMPTZ '2021-01-02 00:00:00.0009+00', TIMESTAMPTZ '2021-01-01 00:00:00.0001+00'),
+       date_sub('day', TIMESTAMPTZ '2021-01-02 00:00:00.0001+00', TIMESTAMPTZ '2021-01-01 00:00:00.0001+00');
+----
+0	-1	-1
+
+# the same three before 1970
+query III
+SELECT date_sub('day', TIMESTAMPTZ '1969-01-02 00:00:00.0001+00', TIMESTAMPTZ '1969-01-01 00:00:00.0009+00'),
+       date_sub('day', TIMESTAMPTZ '1969-01-02 00:00:00.0009+00', TIMESTAMPTZ '1969-01-01 00:00:00.0001+00'),
+       date_sub('day', TIMESTAMPTZ '1969-01-02 00:00:00.0001+00', TIMESTAMPTZ '1969-01-01 00:00:00.0001+00');
+----
+0	-1	-1
+
+# 200 microseconds less than a day in both directions, with the whole milliseconds a day less a millisecond apart
+query II
+SELECT date_sub('day', TIMESTAMPTZ '2021-01-01 00:00:00.0001+00', TIMESTAMPTZ '2021-01-01 23:59:59.9999+00'),
+       date_sub('day', TIMESTAMPTZ '2021-01-02 00:00:00.0009+00', TIMESTAMPTZ '2021-01-01 00:00:00.0011+00');
+----
+0	0
+
+# 2000 years that are 800 microseconds short, 2000 whole years, and both with the later value first
+query IIIII
+SELECT part, date_sub(part, TIMESTAMPTZ '1601-01-01 00:00:00.0009+00', TIMESTAMPTZ '3601-01-01 00:00:00.0001+00'),
+       date_sub(part, TIMESTAMPTZ '1601-01-01 00:00:00.0001+00', TIMESTAMPTZ '3601-01-01 00:00:00.0001+00'),
+       date_sub(part, TIMESTAMPTZ '3601-01-01 00:00:00.0001+00', TIMESTAMPTZ '1601-01-01 00:00:00.0009+00'),
+       date_sub(part, TIMESTAMPTZ '3601-01-01 00:00:00.0009+00', TIMESTAMPTZ '1601-01-01 00:00:00.0009+00')
+FROM (VALUES (1, 'millennium'), (2, 'century'), (3, 'decade'), (4, 'year'), (5, 'isoyear'), (6, 'quarter'),
+             (7, 'month'), (8, 'week'), (9, 'day'), (10, 'hour')) parts(i, part)
+ORDER BY i;
+----
+millennium	1	2	-1	-2
+century	19	20	-19	-20
+decade	199	200	-199	-200
+year	1999	2000	-1999	-2000
+isoyear	1999	2000	-1999	-2000
+quarter	7999	8000	-7999	-8000
+month	23999	24000	-23999	-24000
+week	104354	104355	-104354	-104355
+day	730484	730485	-730484	-730485
+hour	17531639	17531640	-17531639	-17531640
+
+# from the year 1 BC to the year 1, an era that is 800 microseconds short, a whole era, and a whole era backwards
+query III
+SELECT date_sub('era', TIMESTAMPTZ '0001-01-01 (BC) 00:00:00.0009+00', TIMESTAMPTZ '0001-01-01 00:00:00.0001+00'),
+       date_sub('era', TIMESTAMPTZ '0001-01-01 (BC) 00:00:00.0001+00', TIMESTAMPTZ '0001-01-01 00:00:00.0001+00'),
+       date_sub('era', TIMESTAMPTZ '0001-01-01 00:00:00.0009+00', TIMESTAMPTZ '0001-01-01 (BC) 00:00:00.0009+00');
+----
+0	1	-1
+
+# at the two ends of the range, a day and an hour of values that are 807 and 806 microseconds apart
+query IIII
+SELECT date_sub('day', make_timestamptz(9223372036854775806), make_timestamptz(9223372036854774999)),
+       date_sub('hour', make_timestamptz(9223372036854775806), make_timestamptz(9223372036854774999)),
+       date_sub('day', make_timestamptz(-9223372036854775806), make_timestamptz(-9223372036854775000)),
+       date_sub('hour', make_timestamptz(-9223372036854775806), make_timestamptz(-9223372036854775000));
+----
+0	0	0	0
+
+# differences of 906 and of 806 microseconds at the lower end, each in both orders
+query IIII
+SELECT make_timestamptz(-9223372036854774900) - make_timestamptz(-9223372036854775806),
+       make_timestamptz(-9223372036854775806) - make_timestamptz(-9223372036854774900),
+       make_timestamptz(-9223372036854775000) - make_timestamptz(-9223372036854775806),
+       make_timestamptz(-9223372036854775806) - make_timestamptz(-9223372036854775000);
+----
+00:00:00.000906	-00:00:00.000906	00:00:00.000806	-00:00:00.000806
+
+# time_bucket counts its days with date_sub, here from an origin at the upper end to a value 807 microseconds before it
+query I
+SELECT epoch_us(time_bucket(INTERVAL 1 DAY, make_timestamptz(9223372036854774999),
+                            make_timestamptz(9223372036854775806))) - 9223372036854775806;
+----
+-86400000000
+
+statement ok
+SET Calendar = 'japanese';
+
+# age counts with the calendar when it is not the Gregorian one, here the first case, the same with the earlier
+# value first, and 13 months and a day that is 800 microseconds short
+query III
+SELECT age(TIMESTAMPTZ '1969-12-30 23:59:59.9995+00', TIMESTAMPTZ '1969-12-29 00:00:00+00'),
+       age(TIMESTAMPTZ '1969-12-29 00:00:00+00', TIMESTAMPTZ '1969-12-30 23:59:59.9995+00'),
+       age(TIMESTAMPTZ '1969-03-01 00:00:00.0001+00', TIMESTAMPTZ '1968-01-31 00:00:00.0009+00');
+----
+1 day 23:59:59.9995	-1 day -23:59:59.9995	1 year 1 month 23:59:59.9992
+
+# the age of the two values at the lower end that are 906 microseconds apart, in both orders
+query II
+SELECT age(make_timestamptz(-9223372036854774900), make_timestamptz(-9223372036854775806)),
+       age(make_timestamptz(-9223372036854775806), make_timestamptz(-9223372036854774900));
+----
+00:00:00.000906	-00:00:00.000906
+
+statement ok
+SET Calendar = 'gregorian';
+
+statement ok
+SET TimeZone = 'America/New_York';
+
+# 24 hours less 400 microseconds through the night of 1969 in which the clocks went back
+query III
+SELECT TIMESTAMPTZ '1969-10-27 05:59:59.9995+00' - TIMESTAMPTZ '1969-10-26 05:59:59.9999+00',
+       date_sub('day', TIMESTAMPTZ '1969-10-26 05:59:59.9999+00', TIMESTAMPTZ '1969-10-27 05:59:59.9995+00'),
+       date_sub('hour', TIMESTAMPTZ '1969-10-26 05:59:59.9999+00', TIMESTAMPTZ '1969-10-27 05:59:59.9995+00');
+----
+23:59:59.9996	0	23
+
+# that day has 25 hours from midnight to midnight, here 800 microseconds short and whole
+query IIII
+SELECT TIMESTAMPTZ '1969-10-27 05:00:00.0001+00' - TIMESTAMPTZ '1969-10-26 04:00:00.0009+00',
+       date_sub('day', TIMESTAMPTZ '1969-10-26 04:00:00.0009+00', TIMESTAMPTZ '1969-10-27 05:00:00.0001+00'),
+       TIMESTAMPTZ '1969-10-27 05:00:00.0001+00' - TIMESTAMPTZ '1969-10-26 04:00:00.0001+00',
+       date_sub('day', TIMESTAMPTZ '1969-10-26 04:00:00.0001+00', TIMESTAMPTZ '1969-10-27 05:00:00.0001+00');
+----
+24:59:59.9992	0	1 day	1
+
+statement ok
+SET TimeZone = 'UTC';
+
+# pairs before and after 1970 at distances up to a year, each value up to 999 microseconds off a whole millisecond
+statement ok
+CREATE TABLE pairs AS
+SELECT make_timestamp(epoch_us(anchor) + rest1) AS s,
+       make_timestamp(epoch_us(anchor) + direction * distance + rest2) AS e
+FROM (VALUES (TIMESTAMP '1969-12-30 00:00:00'), (TIMESTAMP '1968-02-29 12:00:00'), (TIMESTAMP '1970-01-01 00:00:00'),
+             (TIMESTAMP '2021-01-31 00:00:00')) anchors(anchor),
+     (VALUES (0), (1000), (3600000000), (86400000000), (604800000000), (2678400000000),
+             (31536000000000)) distances(distance),
+     (VALUES (0), (1), (400), (999), (-1), (-400), (-999)) rests1(rest1),
+     (VALUES (0), (1), (400), (999), (-1), (-400), (-999)) rests2(rest2),
+     (VALUES (1), (-1)) directions(direction);
+
+# in UTC the hours, days and weeks between two values are those between the same values without a time zone
+query IIII
+SELECT count(*),
+       count(*) FILTER (date_sub('hour', s::TIMESTAMPTZ, e::TIMESTAMPTZ) <> date_sub('hour', s, e)),
+       count(*) FILTER (date_sub('day', s::TIMESTAMPTZ, e::TIMESTAMPTZ) <> date_sub('day', s, e)),
+       count(*) FILTER (date_sub('week', s::TIMESTAMPTZ, e::TIMESTAMPTZ) <> date_sub('week', s, e))
+FROM pairs;
+----
+2744	0	0	0
+
+# their difference is the same interval too, and added to the value that was subtracted it gives the other one
+query III
+SELECT count(*),
+       count(*) FILTER ((e::TIMESTAMPTZ - s::TIMESTAMPTZ)::VARCHAR <> (e - s)::VARCHAR),
+       count(*) FILTER (s::TIMESTAMPTZ + (e::TIMESTAMPTZ - s::TIMESTAMPTZ) <> e::TIMESTAMPTZ)
+FROM pairs;
+----
+2744	0	0

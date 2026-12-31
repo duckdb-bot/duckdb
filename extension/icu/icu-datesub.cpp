@@ -81,25 +81,21 @@ struct ICUCalendarSub : public ICUDateFunc {
 	}
 
 	static int64_t SubtractHour(Calendar *calendar, timestamp_tz_t start_date, timestamp_tz_t end_date) {
-		SetTime(calendar, start_date);
-		return SubtractField(calendar, CAL_HOUR_OF_DAY, end_date);
+		return SubtractField(calendar, CAL_HOUR_OF_DAY, start_date, end_date);
 	}
 
 	static int64_t SubtractDay(Calendar *calendar, timestamp_tz_t start_date, timestamp_tz_t end_date) {
-		SetTime(calendar, start_date);
-		return SubtractField(calendar, CAL_DATE, end_date);
+		return SubtractField(calendar, CAL_DATE, start_date, end_date);
 	}
 
 	static int64_t SubtractWeek(Calendar *calendar, timestamp_tz_t start_date, timestamp_tz_t end_date) {
 		calendar->SetFirstDayOfWeek(CAL_MONDAY);
 		calendar->SetMinimalDaysInFirstWeek(4);
-		SetTime(calendar, start_date);
-		return SubtractField(calendar, CAL_WEEK_OF_YEAR, end_date);
+		return SubtractField(calendar, CAL_WEEK_OF_YEAR, start_date, end_date);
 	}
 
 	static int64_t SubtractMonth(Calendar *calendar, timestamp_tz_t start_date, timestamp_tz_t end_date) {
-		SetTime(calendar, start_date);
-		return SubtractField(calendar, CAL_MONTH, end_date);
+		return SubtractField(calendar, CAL_MONTH, start_date, end_date);
 	}
 
 	static int64_t SubtractQuarter(Calendar *calendar, timestamp_tz_t start_date, timestamp_tz_t end_date) {
@@ -109,15 +105,13 @@ struct ICUCalendarSub : public ICUDateFunc {
 	}
 
 	static int64_t SubtractYear(Calendar *calendar, timestamp_tz_t start_date, timestamp_tz_t end_date) {
-		SetTime(calendar, start_date);
-		return SubtractField(calendar, CAL_YEAR, end_date);
+		return SubtractField(calendar, CAL_YEAR, start_date, end_date);
 	}
 
 	static int64_t SubtractISOYear(Calendar *calendar, timestamp_tz_t start_date, timestamp_tz_t end_date) {
 		calendar->SetFirstDayOfWeek(CAL_MONDAY);
 		calendar->SetMinimalDaysInFirstWeek(4);
-		SetTime(calendar, start_date);
-		return SubtractField(calendar, CAL_YEAR_WOY, end_date);
+		return SubtractField(calendar, CAL_YEAR_WOY, start_date, end_date);
 	}
 
 	static int64_t SubtractDecade(Calendar *calendar, timestamp_tz_t start_date, timestamp_tz_t end_date) {
@@ -136,8 +130,7 @@ struct ICUCalendarSub : public ICUDateFunc {
 	}
 
 	static int64_t SubtractEra(Calendar *calendar, timestamp_tz_t start_date, timestamp_tz_t end_date) {
-		SetTime(calendar, start_date);
-		return SubtractField(calendar, CAL_ERA, end_date);
+		return SubtractField(calendar, CAL_ERA, start_date, end_date);
 	}
 
 	template <typename T>

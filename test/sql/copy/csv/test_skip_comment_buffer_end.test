@@ -1,0 +1,87 @@
+# name: test/sql/copy/csv/test_skip_comment_buffer_end.test
+# description: A line with a comment behind its values is counted when the comment crosses the end of a buffer
+# group: [csv]
+
+# three lines to skip, the comment of the second one crosses byte 40
+statement ok
+COPY (
+	SELECT 'report,1\x0Acreated,2#by the nightly export job\x0Asource,3\x0Ak,v\x0A1,a\x0A2,b\x0A3,c\x0A'::BLOB
+) TO '{TEMP_DIR}/skip_comment_buffer_end.csv' (FORMAT BLOB);
+
+query II
+SELECT k, v
+FROM read_csv('{TEMP_DIR}/skip_comment_buffer_end.csv', skip = 3, header = true, comment = '#', max_line_size = 40);
+----
+1	a
+2	b
+3	c
+
+foreach parallel true false
+
+query II
+SELECT k, v
+FROM read_csv(
+	'{TEMP_DIR}/skip_comment_buffer_end.csv',
+	skip = 3,
+	header = true,
+	comment = '#',
+	max_line_size = 40,
+	buffer_size = 40,
+	parallel = {parallel}
+);
+----
+1	a
+2	b
+3	c
+
+endloop
+
+# without a header the first row behind the skipped lines is kept
+query II
+FROM read_csv(
+	'{TEMP_DIR}/skip_comment_buffer_end.csv',
+	skip = 3,
+	header = false,
+	comment = '#',
+	max_line_size = 40,
+	buffer_size = 40
+);
+----
+k	v
+1	a
+2	b
+3	c
+
+# the header is such a line, so the first row is not taken for it
+statement ok
+COPY (
+	SELECT '#x\x0Ak,v#comment crossing the end of buffer\x0A1,a\x0A2,b\x0A3,c\x0A'::BLOB
+) TO '{TEMP_DIR}/header_comment_buffer_end.csv' (FORMAT BLOB);
+
+query II
+SELECT k, v
+FROM read_csv('{TEMP_DIR}/header_comment_buffer_end.csv', comment = '#', max_line_size = 40, buffer_size = 40);
+----
+1	a
+2	b
+3	c
+
+# a line that starts with a comment is still no line to skip when the comment crosses the end of a buffer
+statement ok
+COPY (
+	SELECT 'x,1\x0A#a comment line that crosses the end of buffer\x0Ak,v\x0A1,a\x0A2,b\x0A'::BLOB
+) TO '{TEMP_DIR}/comment_line_buffer_end.csv' (FORMAT BLOB);
+
+query II
+SELECT k, v
+FROM read_csv(
+	'{TEMP_DIR}/comment_line_buffer_end.csv',
+	skip = 1,
+	header = true,
+	comment = '#',
+	max_line_size = 50,
+	buffer_size = 50
+);
+----
+1	a
+2	b

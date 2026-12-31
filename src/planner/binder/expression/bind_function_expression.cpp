@@ -7,6 +7,7 @@
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -461,10 +462,14 @@ unique_ptr<Expression> ExpressionBinder::BindFunctionArgument(const ParsedExpres
 	if (!result->IsFoldable() || !ReadsArgumentNamesAsOptions(function)) {
 		return result;
 	}
-	// the name stays where the value can depend on it
-	if (!ReadsExpressionNames(*result)) {
-		result->ClearAlias();
+	if (ReadsExpressionNames(*result)) {
+		// the value can depend on the name, so it is computed before the name is removed
+		Value value;
+		if (ExpressionExecutor::TryEvaluateScalar(context, *result, value)) {
+			result = make_uniq<BoundConstantExpression>(std::move(value));
+		}
 	}
+	result->ClearAlias();
 	return result;
 }
 

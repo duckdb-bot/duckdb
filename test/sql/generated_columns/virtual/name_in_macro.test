@@ -1,0 +1,152 @@
+# name: test/sql/generated_columns/virtual/name_in_macro.test
+# description: A generated column keeps its name in macros, in subqueries and behind an alias of the select list
+# group: [virtual]
+
+statement ok
+CREATE TABLE gq (i INTEGER, plus AS (i + 1), typed INTEGER GENERATED ALWAYS AS (i), fixed AS (true));
+
+statement ok
+INSERT INTO gq VALUES (1);
+
+statement ok
+CREATE MACRO packed(x) AS struct_pack(x);
+
+# the select list names the member like the WHERE clause does
+query TTT
+SELECT typeof(packed(typed)), packed(plus), packed(fixed) FROM gq
+WHERE typeof(packed(typed)) = 'STRUCT(typed INTEGER)' AND packed(plus).plus = 2 AND packed(fixed).fixed;
+----
+STRUCT(typed INTEGER)	{'plus': 2}	{'fixed': true}
+
+statement error
+SELECT packed(typed).i FROM gq;
+----
+<REGEX>:Binder Error:.*Could not find key "i" in struct.*
+
+# the name is spelled as in the table
+query TT
+SELECT struct_pack(PLUS), packed(PLUS) FROM gq;
+----
+{'plus': 2}	{'plus': 2}
+
+# over a GROUP BY key, in HAVING, QUALIFY, ORDER BY and DISTINCT ON
+query TT
+SELECT packed(typed), packed(plus) FROM gq GROUP BY typed, plus HAVING packed(plus).plus = 2;
+----
+{'typed': 1}	{'plus': 2}
+
+query TI
+SELECT packed(plus), count(*) FROM gq GROUP BY packed(plus) HAVING packed(plus) = {'plus': 2};
+----
+{'plus': 2}	1
+
+query T
+SELECT packed(plus) FROM gq GROUP BY ALL ORDER BY packed(plus);
+----
+{'plus': 2}
+
+query T
+SELECT DISTINCT ON (packed(plus)) packed(typed) FROM gq
+QUALIFY packed(plus).plus = 2 AND row_number() OVER () = 1 ORDER BY packed(plus).plus;
+----
+{'typed': 1}
+
+# the name of the parameter is not the name of the member
+statement ok
+CREATE MACRO packed_both(a, plus := NULL) AS struct_pack(a, plus);
+
+query TTT
+SELECT packed_both(typed, plus := plus), packed_both(plus, plus := typed), packed_both(i, plus := plus) FROM gq;
+----
+{'typed': 1, 'plus': 2}	{'plus': 2, 'typed': 1}	{'i': 1, 'plus': 2}
+
+statement error
+SELECT packed_both(typed) FROM gq;
+----
+<REGEX>:Binder Error:.*struct_pack.*
+
+# macros in macros, method calls, windows, aggregates, lambdas and a macro of the query
+statement ok
+CREATE MACRO same(x) AS x;
+
+statement ok
+CREATE MACRO packed_again(x) AS packed(same(x));
+
+query TTTT
+SELECT packed_again(plus), plus.packed(), plus.same().packed(), alias(same(plus)) FROM gq WHERE plus.packed().plus = 2;
+----
+{'plus': 2}	{'plus': 2}	{'plus': 2}	plus
+
+statement ok
+CREATE MACRO packed_max(x) AS max(struct_pack(x));
+
+query TTTT
+SELECT packed_max(plus), packed_max(plus) OVER (), max(packed(plus)) OVER (PARTITION BY plus),
+       list_transform([1], lambda e: packed(plus)) FROM gq GROUP BY plus;
+----
+{'plus': 2}	{'plus': 2}	{'plus': 2}	[{'plus': 2}]
+
+query T
+WITH MACRO local_packed(x) AS struct_pack(x) SELECT local_packed(plus) FROM gq;
+----
+{'plus': 2}
+
+# subqueries
+query TTT
+SELECT (SELECT alias(typed)), (SELECT struct_pack(plus)), (SELECT packed(plus)) FROM gq
+WHERE (SELECT typeof(struct_pack(typed))) = 'STRUCT(typed INTEGER)';
+----
+typed	{'plus': 2}	{'plus': 2}
+
+query TT
+SELECT (SELECT struct_pack(plus)), (SELECT packed(plus)) FROM gq GROUP BY plus;
+----
+{'plus': 2}	{'plus': 2}
+
+statement ok
+CREATE MACRO packed_in_subquery(x) AS (SELECT struct_pack(x));
+
+statement ok
+CREATE MACRO packed_table(x) AS TABLE SELECT struct_pack(x) AS member;
+
+query TT
+SELECT packed_in_subquery(plus), member FROM gq, packed_table(plus);
+----
+{'plus': 2}	{'plus': 2}
+
+# a reference to an entry of the select list
+query ITT
+SELECT plus AS a, struct_pack(a), packed(a) FROM gq;
+----
+2	{'plus': 2}	{'plus': 2}
+
+# a constant expression
+query TTTT
+SELECT alias(fixed), struct_pack(fixed), (SELECT alias(fixed)), (SELECT struct_pack(fixed)) FROM gq;
+----
+fixed	{'fixed': true}	fixed	{'fixed': true}
+
+# a function that takes options does not read the name as an option, also when the value can depend on a name
+statement ok
+CREATE TABLE digits (i INTEGER, scale AS (CASE WHEN alias(1) = '1' THEN 7 ELSE 8 END), width AS (length(alias(1))));
+
+statement ok
+INSERT INTO digits VALUES (1);
+
+query TT
+SELECT make_type('DECIMAL', scale), make_type('DECIMAL', width) FROM digits
+WHERE make_type('DECIMAL', scale) = make_type('DECIMAL', 7) AND make_type('DECIMAL', width) = make_type('DECIMAL', 1);
+----
+DECIMAL(7,0)	DECIMAL(1,0)
+
+# the keys of an index are stored, so they keep the names that they are computed with in existing files
+statement ok
+CREATE UNIQUE INDEX packed_index ON gq ((typed.struct_pack()::VARCHAR));
+
+statement error
+INSERT INTO gq VALUES (1);
+----
+{'i': 1}
+
+statement ok
+DELETE FROM gq WHERE typed.struct_pack().typed = 1;

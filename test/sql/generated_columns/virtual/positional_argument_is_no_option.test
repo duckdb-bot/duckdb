@@ -276,12 +276,26 @@ SELECT count(*) FROM constant_calls WHERE json_serialize_sql(constant_text) = js
 ----
 1
 
-# so the function reads it as the option of that name
-query I
+# but the function does not read it as the option of that name
+statement error
 SELECT count(*) FROM constant_calls
 WHERE json_serialize_sql('SELECT 1', skip_null) = json_serialize_sql('SELECT 1', skip_null := true);
 ----
-1
+json_serialize_sql: Unknown argument
+
+# also when its value cannot be computed
+statement ok
+CREATE TABLE failing_calls (i INTEGER, skip_null AS (CASE WHEN alias(1) = '1' THEN 'x'::BOOLEAN ELSE true END));
+
+statement error
+SELECT json_serialize_sql('SELECT 1', skip_null) FROM failing_calls;
+----
+json_serialize_sql: Unknown argument
+
+statement error
+SELECT count(*) FROM failing_calls WHERE json_serialize_sql('SELECT 1', skip_null) IS NOT NULL;
+----
+json_serialize_sql: Unknown argument
 
 # also when the call is in the body of a lambda
 statement ok
@@ -293,8 +307,8 @@ CREATE TABLE lambda_calls (i INTEGER, skip_null AS (lambda_flag(1)));
 statement ok
 INSERT INTO lambda_calls VALUES (1);
 
-query I
+statement error
 SELECT count(*) FROM lambda_calls
 WHERE json_serialize_sql('SELECT 1', skip_null) = json_serialize_sql('SELECT 1', skip_null := true);
 ----
-1
+json_serialize_sql: Unknown argument

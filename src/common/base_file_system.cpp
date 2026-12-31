@@ -315,10 +315,10 @@ string BaseFileSystem::JoinPath(const string &a, const string &b) {
 	if (scheme != string::npos) {
 		auto query = a.find('?', scheme + 3);
 		if (query != string::npos) {
-			return Path::FromString(a.substr(0, query)).Join(b).ToString() + a.substr(query);
+			return Path::FromFilePath(a.substr(0, query)).Join(b).ToString() + a.substr(query);
 		}
 	}
-	return Path::FromString(a).Join(b).ToString();
+	return Path::FromFilePath(a).Join(b).ToString();
 }
 
 string BaseFileSystem::ConvertSeparators(const string &path) {
@@ -571,11 +571,11 @@ bool BaseFileSystem::CreateDirectoryExtended(Context &context, const string &dir
 		}
 		return false;
 	case CreateDirectoryMode::RECURSIVE: {
-		auto parsed = Path::FromString(directory);
+		auto parsed = Path::FromFilePath(directory);
 		vector<string> directories;
 		while (!parsed.GetPathSegments().empty() && !DirectoryExists(context, parsed.ToString())) {
 			directories.push_back(parsed.ToString());
-			parsed = parsed.Parent();
+			parsed = parsed.WithoutLastSegment();
 		}
 		if (parsed.GetPathSegments().empty() && !DirectoryExists(context, parsed.ToString())) {
 			directories.push_back(parsed.ToString());

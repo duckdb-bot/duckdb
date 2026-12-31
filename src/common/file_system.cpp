@@ -102,11 +102,11 @@ bool FileSystem::CreateDirectoryExtended(const string &directory, const CreateDi
 		return FindFileSystem(directory).CreateDirectoryExtended(GetContext(), directory, options);
 	}
 	// access is checked for every ancestor: walk up to the first existing directory, then create downwards
-	auto parsed = Path::FromString(directory);
+	auto parsed = Path::FromFilePath(directory);
 	vector<string> directories;
 	while (!parsed.GetPathSegments().empty() && !DirectoryExists(parsed.ToString())) {
 		directories.push_back(parsed.ToString());
-		parsed = parsed.Parent();
+		parsed = parsed.WithoutLastSegment();
 	}
 	if (parsed.GetPathSegments().empty() && !DirectoryExists(parsed.ToString())) {
 		directories.push_back(parsed.ToString());

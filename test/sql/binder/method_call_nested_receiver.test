@@ -1,0 +1,223 @@
+# name: test/sql/binder/method_call_nested_receiver.test
+# description: A method call on a field of a struct keeps every part of the column it is called on
+# group: [binder]
+
+statement ok
+CREATE TABLE ts (id INTEGER, st STRUCT(h VARCHAR, g STRUCT(h VARCHAR)));
+
+statement ok
+INSERT INTO ts VALUES (1, {'h': 'OUTER', 'g': {'h': 'INNER'}});
+
+# the field of the inner struct, and not the field of that name one level up
+query III
+SELECT lower(st.g.h), (st.g.h).lower(), st.g.h.lower() FROM ts;
+----
+inner	inner	inner
+
+# with the table or its alias in front, and with an argument
+query III
+SELECT ts.st.g.h.lower(), ts.st.h.lower(), st.g.h.concat('!') FROM ts;
+----
+inner	outer	INNER!
+
+query II
+SELECT o.st.g.h.lower(), o.id.abs() FROM ts o;
+----
+inner	1
+
+# as an aggregate, in a filter, in a group and behind another method call
+query I
+SELECT st.g.h.max() FROM ts;
+----
+INNER
+
+query I
+SELECT id FROM ts WHERE st.g.h.lower() = 'inner';
+----
+1
+
+query II
+SELECT st.g.h.lower().upper(), count(*) FROM ts GROUP BY st.g.h.lower();
+----
+INNER	1
+
+# a part that the struct does not have
+statement error
+SELECT st.x.h.lower() FROM ts;
+----
+<REGEX>:Binder Error:.*"x".*
+
+# four and five parts
+statement ok
+CREATE TABLE deep (s STRUCT(a STRUCT(b STRUCT(c VARCHAR))));
+
+statement ok
+INSERT INTO deep VALUES ({'a': {'b': {'c': 'Deep'}}});
+
+query II
+SELECT s.a.b.c.lower(), deep.s.a.b.c.lower() FROM deep;
+----
+deep	deep
+
+# the parameter of a lambda
+query II
+SELECT list_transform([{'g': {'h': 'L'}}], lambda x: x.g.h.lower()),
+	list_transform([{'g': 'M'}], lambda x: x.g.lower());
+----
+[l]	[m]
+
+# a table in a schema, and a function in a schema, which is no method call
+statement ok
+CREATE SCHEMA sch;
+
+statement ok
+CREATE TABLE sch.tt (st STRUCT(g STRUCT(h VARCHAR)));
+
+statement ok
+INSERT INTO sch.tt VALUES ({'g': {'h': 'SCHEMA'}});
+
+statement ok
+CREATE MACRO sch.shout(x) AS upper(x) || '!';
+
+query II
+SELECT sch.tt.st.g.h.lower(), sch.shout('a') FROM sch.tt;
+----
+schema	A!
+
+# a view and a generated column keep the call
+statement ok
+CREATE VIEW v AS SELECT st.g.h.lower() AS r FROM ts;
+
+query I
+SELECT r FROM v;
+----
+inner
+
+statement ok
+CREATE TABLE gen (st STRUCT(g STRUCT(h VARCHAR)), l VARCHAR GENERATED ALWAYS AS (st.g.h.lower()));
+
+statement ok
+INSERT INTO gen VALUES ({'g': {'h': 'GEN'}});
+
+query I
+SELECT l FROM gen;
+----
+gen
+
+# the keys of an index are computed as the keys of stored indexes are, from the first and the last part
+statement ok
+CREATE TABLE indexed (id INTEGER, st STRUCT(h VARCHAR, g STRUCT(h VARCHAR)));
+
+statement ok
+CREATE UNIQUE INDEX indexed_method ON indexed ((st.g.h.lower()));
+
+statement ok
+INSERT INTO indexed VALUES
+	(1, {'h': 'OUTER', 'g': {'h': 'INNER'}}),
+	(2, {'h': 'SECOND', 'g': {'h': 'INNER'}}),
+	(3, {'h': 'INNER', 'g': {'h': 'THIRD'}});
+
+statement error
+INSERT INTO indexed VALUES (4, {'h': 'second', 'g': {'h': 'FOURTH'}});
+----
+<REGEX>:Constraint Error:.*violates unique constraint.*
+
+# a query takes such an index for the field of its keys, and not for the field that it names
+query II
+EXPLAIN ANALYZE SELECT id, st FROM indexed WHERE st.h.lower() = 'inner';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT id, st FROM indexed WHERE st.h.lower() = 'inner';
+----
+3	{'h': INNER, 'g': {'h': THIRD}}
+
+query II
+EXPLAIN ANALYZE SELECT id, st FROM indexed WHERE st.g.h.lower() = 'inner';
+----
+analyzed_plan	<REGEX>:.*Type: Sequential Scan.*
+
+query II
+SELECT id, st FROM indexed WHERE st.g.h.lower() = 'inner' ORDER BY id;
+----
+1	{'h': OUTER, 'g': {'h': INNER}}
+2	{'h': SECOND, 'g': {'h': INNER}}
+
+statement ok
+DELETE FROM indexed WHERE id = 1;
+
+query II
+SELECT id, st.g.h.lower() FROM indexed ORDER BY id;
+----
+2	inner
+3	third
+
+# a method call in a macro, and in a macro that calls it, is a part of the key of an index too
+statement ok
+CREATE MACRO inner_field(x) AS x.g.h.lower();
+
+statement ok
+CREATE MACRO inner_field_twice(x) AS inner_field(x) || inner_field(x);
+
+statement ok
+CREATE TABLE macro_indexed (id INTEGER, st STRUCT(h VARCHAR, g STRUCT(h VARCHAR)));
+
+statement ok
+CREATE UNIQUE INDEX macro_indexed_method ON macro_indexed ((inner_field(st)));
+
+statement ok
+CREATE UNIQUE INDEX macro_indexed_twice ON macro_indexed ((inner_field_twice(st)));
+
+statement ok
+INSERT INTO macro_indexed VALUES
+	(1, {'h': 'OUTER', 'g': {'h': 'INNER'}}),
+	(2, {'h': 'SECOND', 'g': {'h': 'INNER'}}),
+	(3, {'h': 'INNER', 'g': {'h': 'THIRD'}});
+
+statement error
+INSERT INTO macro_indexed VALUES (4, {'h': 'second', 'g': {'h': 'FOURTH'}});
+----
+<REGEX>:Constraint Error:.*violates unique constraint.*
+
+query III
+SELECT id, st, inner_field_twice(st) FROM macro_indexed WHERE inner_field(st) = 'inner' ORDER BY id;
+----
+1	{'h': OUTER, 'g': {'h': INNER}}	innerinner
+2	{'h': SECOND, 'g': {'h': INNER}}	innerinner
+
+statement ok
+DELETE FROM macro_indexed WHERE id = 1;
+
+query II
+SELECT id, st FROM macro_indexed WHERE inner_field_twice(st) = 'thirdthird';
+----
+3	{'h': INNER, 'g': {'h': THIRD}}
+
+# a CHECK constraint reads every part
+statement ok
+CREATE TABLE checked (st STRUCT(h VARCHAR, g STRUCT(h VARCHAR)), CHECK (st.g.h.lower() = 'inner'));
+
+statement ok
+INSERT INTO checked VALUES ({'h': 'OUTER', 'g': {'h': 'INNER'}});
+
+statement error
+INSERT INTO checked VALUES ({'h': 'INNER', 'g': {'h': 'OUTER'}});
+----
+<REGEX>:Constraint Error:.*CHECK constraint failed.*
+
+# older releases cannot read a stored method call on a nested field
+statement ok
+DROP VIEW v;
+
+statement ok
+DROP TABLE gen;
+
+statement ok
+DROP INDEX indexed_method;
+
+statement ok
+DROP MACRO inner_field CASCADE;
+
+statement ok
+DROP TABLE checked;

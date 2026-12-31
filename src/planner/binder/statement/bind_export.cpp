@@ -11,7 +11,13 @@
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/parser/parsed_data/exported_table_data.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
+#include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/comparison_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/common/numeric_utils.hpp"
@@ -193,6 +199,36 @@ string CreateFileName(const string &id_suffix, TableCatalogEntry &table, const s
 	return StringUtil::Format("%s_%s%s.%s", schema, name, id_suffix, extension);
 }
 
+//! Whether the text of a value of the type leaves out a part of the value, such as the member of a UNION
+static bool TextLeavesOutPartOfValue(const LogicalType &type) {
+	return type.id() == LogicalTypeId::UNION || type.id() == LogicalTypeId::VARIANT;
+}
+
+//! The column for a text format, which fails for a value that the import would not read back the same from its text
+static unique_ptr<ParsedExpression> CreateReadBackCheck(const CopyStatement &stmt, const Identifier &column,
+                                                        const LogicalType &type) {
+	auto text = make_uniq<CastExpression>(LogicalType::VARCHAR, make_uniq<ColumnRefExpression>(column));
+	auto read_back = make_uniq<CastExpression>(type, std::move(text), true);
+	auto is_same = make_uniq<ComparisonExpression>(ExpressionType::COMPARE_NOT_DISTINCT_FROM, std::move(read_back),
+	                                               make_uniq<ColumnRefExpression>(column));
+	auto message =
+	    StringUtil::Format("Cannot export the column \"%s\" of the table \"%s\" as %s: a value of the type "
+	                       "%s is not read back the same from its text. Use another format, for example "
+	                       "EXPORT DATABASE ... (FORMAT parquet)",
+	                       column.GetIdentifierName(), stmt.info->GetQualifiedName().Name().GetIdentifierName(),
+	                       StringUtil::Upper(stmt.info->format), type.ToString());
+	vector<unique_ptr<ParsedExpression>> arguments;
+	arguments.push_back(ConstantExpression::FromValue(Value(message)));
+	auto error = make_uniq<FunctionExpression>(
+	    QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(), Identifier("error")),
+	    std::move(arguments));
+	auto result = make_uniq<CaseExpression>();
+	result->CaseChecksMutable().push_back({std::move(is_same), make_uniq<ColumnRefExpression>(column)});
+	result->ElseMutable() = std::move(error);
+	result->SetAlias(column);
+	return std::move(result);
+}
+
 static unique_ptr<QueryNode> CreateSelectStatement(CopyStatement &stmt, child_list_t<LogicalType> &select_list) {
 	auto ref = make_uniq<BaseTableRef>();
 	ref->SetQualifiedName(stmt.info->GetQualifiedName());
@@ -200,8 +236,14 @@ static unique_ptr<QueryNode> CreateSelectStatement(CopyStatement &stmt, child_li
 	auto statement = make_uniq<SelectNode>();
 	statement->from_table = std::move(ref);
 
+	// CSV holds the text of a value only
+	const bool is_text_format = stmt.info->format == "csv";
 	auto expressions = vector<unique_ptr<ParsedExpression>>::WithCapacity(select_list.size());
 	for (auto &col : select_list) {
+		if (is_text_format && TypeVisitor::Contains(col.second, TextLeavesOutPartOfValue)) {
+			expressions.push_back(CreateReadBackCheck(stmt, col.first, col.second));
+			continue;
+		}
 		auto expression = make_uniq_base<ParsedExpression, ColumnRefExpression>(col.first);
 		expressions.push_back(std::move(expression));
 	}

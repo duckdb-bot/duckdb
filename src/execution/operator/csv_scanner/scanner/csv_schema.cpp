@@ -154,6 +154,24 @@ idx_t CSVSchema::GetRowsRead() const {
 	return rows_read;
 }
 
+unordered_map<column_t, LogicalTypeId> CSVSchema::GetMismatchedTypes(const vector<Identifier> &names,
+                                                                     const vector<LogicalType> &types,
+                                                                     const CSVReaderOptions &options) const {
+	D_ASSERT(names.size() == types.size());
+	unordered_map<column_t, LogicalTypeId> result;
+	for (idx_t i = 0; i < names.size(); i++) {
+		auto entry = name_idx_map.find(names[i]);
+		if (entry == name_idx_map.end() || options.WasTypeManuallySet(i)) {
+			continue;
+		}
+		const auto type = columns[entry->second].type.id();
+		if (!CanWeCastIt(types[i].id(), type)) {
+			result.emplace(i, type);
+		}
+	}
+	return result;
+}
+
 bool CSVSchema::SchemasMatch(string &error_message, SnifferResult &sniffer_result, const string &cur_file_path,
                              bool is_minimal_sniffer) const {
 	D_ASSERT(sniffer_result.names.size() == sniffer_result.return_types.size());

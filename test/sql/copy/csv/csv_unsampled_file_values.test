@@ -1,0 +1,118 @@
+# name: test/sql/copy/csv/csv_unsampled_file_values.test
+# description: A CSV file that was not sampled does not lose a part of its values to the types of the sampled files
+# group: [csv]
+
+# hive partitions
+statement ok
+COPY (FROM (VALUES (1, '10'), (2, '7.5')) t(part, price)) TO '{TEST_DIR}/unsampled_hive' (FORMAT csv, PARTITION_BY (part));
+
+statement error
+FROM read_csv('{TEST_DIR}/unsampled_hive/*/*.csv', maximum_sample_files = 1);
+----
+<REGEX>:.*Could not convert string "7.5" to 'BIGINT'.*maximum_sample_files=-1.*
+
+# ignore_errors keeps the row
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/unsampled_hive/*/*.csv', maximum_sample_files = 1, ignore_errors = true)
+WHERE price > 0;
+----
+2
+
+# the fraction of a number, the time of a date, the date of a time and the offset of a time or timestamp
+foreach first,second 10,7.5 10,75e-1 1000000000000000000000000000000000000000000,7.5 2020-01-01,2020-01-02T10:11:12 2020-01-01,2020-01-02T24:00:00 2020-01-01,2020-01-02T00:00:00.0000001 2020-01-01,2020-01-02T00:00:00+05 10:00:00,2020-01-02 10:00:00,2020-01-02T10:11:12 10:00:00,10:11:12+05 2020-01-01T10:00:00,2020-01-02T10:11:12+05 2020-01-01T10:00:00,2020-01-02T10:11:12_CET
+
+statement ok
+COPY (SELECT '{first}' AS v) TO '{TEST_DIR}/unsampled_first.csv';
+
+statement ok
+COPY (SELECT replace('{second}', '_', ' ') AS v) TO '{TEST_DIR}/unsampled_second.csv';
+
+statement error
+FROM read_csv(['{TEST_DIR}/unsampled_first.csv', '{TEST_DIR}/unsampled_second.csv'], maximum_sample_files = 1,
+    filename = true);
+----
+Could not convert string
+
+endloop
+
+# the value 7.5 stands in the first row of the last scan range
+statement ok
+COPY (SELECT 10 AS id, 1 AS v) TO '{TEST_DIR}/unsampled_first.csv';
+
+statement ok
+COPY (
+	SELECT i + 10 AS id, CASE i WHEN 0 THEN '8.0' WHEN 12 THEN '7.5' ELSE '1' END AS v FROM range(15) t(i) ORDER BY i
+) TO '{TEST_DIR}/unsampled_second.csv';
+
+statement error
+FROM read_csv(['{TEST_DIR}/unsampled_first.csv', '{TEST_DIR}/unsampled_second.csv'], maximum_sample_files = 1,
+    filename = true, quote = '"', max_line_size = 64, buffer_size = 128);
+----
+Could not convert string "7.5" to 'BIGINT'
+
+# values that fit into the types of the first file
+statement ok
+COPY (
+	SELECT 10 AS a, true AS b, '2020-01-01' AS c, '2020-01-01 10:00:00' AS d, '10:00:00' AS e
+) TO '{TEST_DIR}/unsampled_first.csv';
+
+statement ok
+COPY (
+	FROM (VALUES ('8.0', '0', '2020-01-02 00:00:00', '2020-01-02', '10:11:12Z'),
+	             ('1e3', '1', '1-2-3 ', '2020-01-03 10:11:12Z', '10:11:13 '),
+	             ('7', '1', '400000-01-01T00:00 +00:00', '2020-01-04 10:11:12 GMT', '10:11:14'),
+	             ('9', '0', '2020-01-05T00:00:00Z', '2020-01-05 10:11:12 Etc/UTC', '10:11:15 +00')) t(a, b, c, d, e)
+) TO '{TEST_DIR}/unsampled_second.csv';
+
+query IIIII
+SELECT a, b, c, d, e
+FROM read_csv(['{TEST_DIR}/unsampled_first.csv', '{TEST_DIR}/unsampled_second.csv'], maximum_sample_files = 1,
+    filename = true)
+ORDER BY a;
+----
+7	true	400000-01-01	2020-01-04 10:11:12	10:11:14
+8	false	2020-01-02	2020-01-02 00:00:00	10:11:12
+9	false	2020-01-05	2020-01-05 10:11:12	10:11:15
+10	true	2020-01-01	2020-01-01 10:00:00	10:00:00
+1000	true	0001-02-03	2020-01-03 10:11:12	10:11:13
+
+# a value in a given format fits
+foreach option,first,second dateformat='%Y-%m-%d/%a',2020-12-31/Thu,2021-01-01/Fri timestampformat='%Y-%m-%dT%H:%M-%S',2020-12-31T10:00-05,2021-01-01T10:00-05
+
+statement ok
+COPY (SELECT '{first}' AS v) TO '{TEST_DIR}/unsampled_first.csv';
+
+statement ok
+COPY (FROM (VALUES ('{second}'), ('n/a')) t(v)) TO '{TEST_DIR}/unsampled_second.csv';
+
+statement error
+FROM read_csv(['{TEST_DIR}/unsampled_first.csv', '{TEST_DIR}/unsampled_second.csv'], maximum_sample_files = 1,
+    filename = true, {option});
+----
+Could not convert string "n/a"
+
+endloop
+
+# a given type rounds
+statement ok
+COPY (SELECT 10) TO '{TEST_DIR}/unsampled_first.csv' (HEADER false);
+
+statement ok
+COPY (SELECT 7.5) TO '{TEST_DIR}/unsampled_second.csv' (HEADER false);
+
+query I
+SELECT price
+FROM read_csv(['{TEST_DIR}/unsampled_first.csv', '{TEST_DIR}/unsampled_second.csv'], maximum_sample_files = 1,
+    filename = true, header = false, names = ['price'], types = ['BIGINT'])
+ORDER BY filename;
+----
+10
+8
+
+# a plain read does not compare the types of a file with one row and no header
+statement error
+FROM read_csv(['{TEST_DIR}/unsampled_first.csv', '{TEST_DIR}/unsampled_second.csv'], maximum_sample_files = 1,
+    header = false);
+----
+Could not convert string "7.5" to 'BIGINT'

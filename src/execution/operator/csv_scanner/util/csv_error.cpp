@@ -350,6 +350,9 @@ CSVError CSVError::CastError(const CSVReaderOptions &options, const string &colu
 		    << "* Set the sample size to a larger value to enable the auto-detection to scan more values, e.g., "
 		       "sample_size=-1"
 		    << '\n';
+		if (options.multi_file_reader) {
+			how_to_fix_it << "* Detect the type from more files, e.g., maximum_sample_files=-1" << '\n';
+		}
 		how_to_fix_it << "* Use a COPY statement to automatically derive types from an existing table." << '\n';
 	} else {
 		how_to_fix_it

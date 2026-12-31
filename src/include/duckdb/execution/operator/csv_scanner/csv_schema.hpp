@@ -55,6 +55,11 @@ struct CSVSchema {
 	bool SchemasMatch(string &error_message, SnifferResult &sniffer_result, const string &cur_file_path,
 	                  bool is_minimal_sniffer) const;
 
+	//! The types this schema has for the columns whose type in a file does not match and was not given by the user
+	unordered_map<column_t, LogicalTypeId> GetMismatchedTypes(const vector<Identifier> &names,
+	                                                          const vector<LogicalType> &types,
+	                                                          const CSVReaderOptions &options) const;
+
 	//! How many rows were read when generating this schema, this is only used for sniffing during the binder
 	idx_t GetRowsRead() const;
 

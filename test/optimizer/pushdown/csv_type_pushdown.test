@@ -367,6 +367,39 @@ SELECT column00::UTINYINT FROM cte ORDER BY column00;
 3
 3
 
+# a file that was not sampled has values that the types of the first file do not hold
+statement ok
+COPY (SELECT TIMESTAMP '2020-01-01 10:00:00' AS ts, 'a' AS id, 10 AS price) TO '{TEST_DIR}/type_pushdown_first.csv';
+
+statement ok
+COPY (
+	FROM (VALUES ('b', 7.5, '2020-01-02 10:11:12Z'), ('c', 20, '300000-01-03 10:11:12')) t(id, price, ts)
+) TO '{TEST_DIR}/type_pushdown_second.csv';
+
+statement ok
+CREATE VIEW unsampled AS
+FROM read_csv(['{TEST_DIR}/type_pushdown_first.csv', '{TEST_DIR}/type_pushdown_second.csv'], maximum_sample_files = 1,
+    filename = true);
+
+statement error
+SELECT price::INTEGER FROM unsampled;
+----
+Could not convert string "7.5" to 'INTEGER'
+
+# the types of an INSERT can hold a fraction that the column does not have, or drop a time that it has
+statement ok
+CREATE TABLE prices(id VARCHAR, price DOUBLE, day DATE);
+
+statement ok
+INSERT INTO prices SELECT id, price, ts FROM unsampled;
+
+query III
+FROM prices ORDER BY ALL;
+----
+a	10.0	2020-01-01
+b	7.5	2020-01-02
+c	20.0	300000-01-03
+
 statement ok
 CREATE VIEW pv3 AS SELECT column00 AS x, column00 AS y
 FROM read_csv('{DATA_DIR}/csv/real/lineitem_sample.csv', delim='|');

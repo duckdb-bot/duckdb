@@ -19,6 +19,8 @@ namespace duckdb {
 //! Bind data of read_single_csv_file - the regular CSV read data plus the single file that is read
 struct ReadSingleCSVFileData : public ReadCSVData {
 	OpenFileInfo file;
+	//! The types of the sampled files for the columns of this file that have a type which does not match them
+	unordered_map<column_t, LogicalTypeId> mismatched_types;
 	//! The names/types this file is read with
 	vector<Identifier> csv_names;
 	vector<LogicalType> csv_types;
@@ -228,6 +230,10 @@ static unique_ptr<FunctionData> ReadSingleCSVFileBind(ClientContext &context, Ta
 		throw BinderException("read_csv: mismatch between the number of column names (%d) and column types (%d)",
 		                      names.size(), return_types.size());
 	}
+	if (schema_source && options.auto_detect && !options.ignore_errors.GetValue()) {
+		// "ignore_errors" keeps a row whose value loses a part
+		result->mismatched_types = result->csv_schema.GetMismatchedTypes(names, return_types, options);
+	}
 	options.dialect_options.num_cols = names.size();
 
 	if (verify_against_file) {
@@ -370,6 +376,7 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleCSVFileInitGlobal(ClientCo
 			file_scan.cast_map[entry.first] = entry.second;
 		}
 	}
+	file_scan.mismatched_types = csv_data.mismatched_types;
 	file_scan.InitializeFileNamesTypes();
 	// the scan starts with the rows it skips, the sniffer before it returned to the buffers it had read
 	file_scan.buffer_manager->SetSingleScanner(result->state.FileSingleThreaded(file_scan));

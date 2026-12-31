@@ -131,6 +131,10 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 			if (StringValueScanner::CanDirectlyCast(type, icu_loaded)) {
 				parse_types[i] = ParseTypeInfo(type, true);
 				logical_types.emplace_back(type);
+				auto sampled_type = csv_file_scan->mismatched_types.find(csv_file_scan->projection_ids[i].first);
+				if (sampled_type != csv_file_scan->mismatched_types.end()) {
+					parse_types[i].sampled_type = sampled_type->second;
+				}
 			} else {
 				parse_types[i] = ParseTypeInfo(varchar_type, type.id() == LogicalTypeId::VARCHAR || type.IsNested());
 				logical_types.emplace_back(LogicalType::VARCHAR);
@@ -304,6 +308,53 @@ static bool ParseFloat(const char *value_ptr, idx_t size, char decimal_separator
 	       TryDoubleCast<T>(value_ptr, size, target, false, decimal_separator);
 }
 
+//! Whether the text behind a date or a time has nothing but zeros, separators, "T" and names of UTC
+static bool IsZeroTime(string text) {
+	text = StringUtil::Upper(text);
+	for (auto &name : {"ETC/", "UTC", "GMT", "T", "Z"}) {
+		text = StringUtil::Replace(text, name, "");
+	}
+	return text.find_first_not_of("0:.,+- \t\n\v\f\r") == string::npos;
+}
+
+bool StringValueResult::HoldsWholeValue(LogicalTypeId type, const char *value_ptr, idx_t size) const {
+	idx_t pos;
+	switch (type) {
+	case LogicalTypeId::DATE: {
+		date_t date;
+		bool special;
+		return !date_format.Empty() ||
+		       Date::TryConvertDate(value_ptr, size, pos, date, special) != DateCastResult::SUCCESS ||
+		       IsZeroTime(string(value_ptr + pos, size - pos));
+	}
+	case LogicalTypeId::TIMESTAMP: {
+		timestamp_t timestamp;
+		timestamp_t instant;
+		bool has_offset;
+		string_t time_zone(nullptr, 0);
+		return !timestamp_format.Empty() ||
+		       Timestamp::TryConvertTimestampTZ(value_ptr, size, timestamp, false, has_offset, time_zone) !=
+		           TimestampCastResult::SUCCESS ||
+		       (Timestamp::TryConvertTimestampTZ(value_ptr, size, instant, true, has_offset, time_zone) ==
+		            TimestampCastResult::SUCCESS &&
+		        timestamp == instant && IsZeroTime(time_zone.GetString()));
+	}
+	case LogicalTypeId::TIME: {
+		dtime_t time;
+		dtime_tz_t time_tz;
+		bool has_offset;
+		// the time of a timestamp is only read without "strict"
+		return !Time::TryConvertTime(value_ptr, size, pos, time, false) ||
+		       (Time::TryConvertTimeTZ(value_ptr, size, pos, time_tz, has_offset, true) && time_tz.offset() == 0);
+	}
+	default: {
+		double number;
+		return !(LogicalType(type).IsIntegral() || type == LogicalTypeId::BIGNUM) ||
+		       !TryDoubleCast<double>(value_ptr, size, number, false) || number == std::trunc(number);
+	}
+	}
+}
+
 //! Parses a decimal of the tier into the target slot of the vector, with the separator of the CSV
 template <class T>
 static bool ParseDecimal(const char *value_ptr, idx_t size, const ParseTypeInfo &parse_type, char decimal_separator,
@@ -387,6 +438,7 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 		value_ptr = strip_thousands.c_str();
 		size = strip_thousands.size();
 	}
+	const auto sampled_type = parse_types[chunk_col_id].sampled_type;
 	switch (parse_types[chunk_col_id].type_id) {
 	case LogicalTypeId::BOOLEAN:
 		success =
@@ -537,6 +589,12 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 		}
 		break;
 	}
+	}
+	// the search for the first row of a range (try_row) takes these values, so that the scan of the row reports them
+	if (success && sampled_type != LogicalTypeId::INVALID && !try_row) {
+		// a cast in the query can ask for less than its column has, so one of the two types has to hold the value
+		success = HoldsWholeValue(parse_types[chunk_col_id].type_id, value_ptr, size) ||
+		          HoldsWholeValue(sampled_type, value_ptr, size);
 	}
 	if (!success) {
 		current_errors.Insert(CAST_ERROR, cur_col_id, chunk_col_id, last_position);

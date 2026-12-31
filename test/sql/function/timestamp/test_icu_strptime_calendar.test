@@ -1,0 +1,298 @@
+# name: test/sql/function/timestamp/test_icu_strptime_calendar.test
+# description: strptime reads days of the year, weeks and month numbers in the calendar of the session
+# group: [timestamp]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+SET Calendar = 'islamic-civil';
+
+# day 167 of the year 1445 is a Monday, in ISO week 25 and in week 24 counted from the first Sunday or Monday
+query IIIIII
+SELECT z, dayofyear(z), dayofweek(z), isoyear(z), week(z), isodow(z)
+FROM (SELECT strptime('1445-06-19 UTC', '%Y-%m-%d %Z') AS z);
+----
+1445-06-19 00:00:00+00	167	1	1445	25	1
+
+query IIII
+SELECT strptime('1445 167 UTC', '%Y %j %Z'), strptime('1445 24 1 UTC', '%Y %U %w %Z'),
+       strptime('1445 24 1 UTC', '%Y %W %w %Z'), strptime('1445 25 1 UTC', '%G %V %u %Z');
+----
+1445-06-19 00:00:00+00	1445-06-19 00:00:00+00	1445-06-19 00:00:00+00	1445-06-19 00:00:00+00
+
+# with a time of day in another zone, and with nanoseconds
+query II
+SELECT strptime('1445 167 13:45:10.123456 America/New_York', '%Y %j %H:%M:%S.%f %Z'),
+       strptime('1445 167 13:45:10.123456789 America/New_York', '%Y %j %H:%M:%S.%n %Z');
+----
+1445-06-19 18:45:10.123456+00	1445-06-19 18:45:10.123456789+00
+
+# a week without a weekday starts the week, and week 0 lies before the first Sunday or Monday of the year
+query IIII
+SELECT strptime('1445 24 UTC', '%Y %W %Z'), strptime('1445 1 UTC', '%G %V %Z'),
+       strptime('1445 0 0 UTC', '%Y %U %w %Z'), strptime('1445 0 1 UTC', '%Y %W %w %Z');
+----
+1445-06-19 00:00:00+00	1444-12-28 00:00:00+00	1444-12-27 00:00:00+00	1444-12-28 00:00:00+00
+
+# the year 1445 has 355 days and the year 1444 has 354
+query III
+SELECT strptime('1445 355 UTC', '%Y %j %Z'), strptime('1444 354 UTC', '%Y %j %Z'), strptime('1446 1 UTC', '%Y %j %Z');
+----
+1445-12-30 00:00:00+00	1444-12-29 00:00:00+00	1446-01-01 00:00:00+00
+
+statement error
+SELECT strptime('1444 355 UTC', '%Y %j %Z');
+----
+Year day out of range for the year
+
+# the limits of the day of the year and of the week are those of the calendar
+statement error
+SELECT strptime('1445 356 UTC', '%Y %j %Z');
+----
+Year day out of range, expected a value between 1 and 355
+
+statement error
+SELECT strptime('1445 52 0 UTC', '%Y %U %w %Z');
+----
+Week out of range, expected a value between 0 and 51
+
+statement error
+SELECT strptime('1445 52 1 UTC', '%G %V %u %Z');
+----
+ISO week offset out of range, expected a value between 1 and 51
+
+statement error
+SELECT strptime('1445-13-01 UTC', '%Y-%m-%d %Z');
+----
+Month out of range, expected a value between 1 and 12
+
+# a day that the year does not have is NULL, and the rows after it are read
+query I
+SELECT try_strptime(s, '%Y %j %Z')
+FROM (VALUES ('1444 355 UTC'), ('1445 355 UTC'), ('1445 356 UTC'), ('1445 1 UTC')) t(s);
+----
+NULL
+1445-12-30 00:00:00+00
+NULL
+1445-01-01 00:00:00+00
+
+# the formats of a list name the day in different ways, and a text with a UTC offset is a Gregorian date
+query I
+SELECT strptime(s, ['%Y %j %z', '%Y %j %Z', '%Y-%m-%d %Z', '%G/%V/%u %Z', '%Y_%U_%w %Z'])
+FROM (VALUES ('1445 167 +00:00'), ('1445 167 UTC'), ('1445-01-02 UTC'), ('1445/25/1 UTC'), ('1445 167 +00:00'),
+             ('1445-06-19 UTC'), ('1445_24_1 UTC'), ('1445-01-03 UTC'), ('1445 167 UTC')) t(s);
+----
+0849-03-01 00:00:00+00
+1445-06-19 00:00:00+00
+1445-01-02 00:00:00+00
+1445-06-19 00:00:00+00
+0849-03-01 00:00:00+00
+1445-06-19 00:00:00+00
+1445-06-19 00:00:00+00
+1445-01-03 00:00:00+00
+1445-06-19 00:00:00+00
+
+# a text with a UTC offset names a day of the Gregorian year, also one that no year of this calendar has
+query I
+SELECT strptime(s, ['%Y %j %z', '%Y %j %Z']) FROM (VALUES ('1445 167 UTC'), ('2023 365 +00:00'), ('1445 355 UTC')) t(s);
+----
+1445-06-19 00:00:00+00
+1445-06-18 00:00:00+00
+1445-12-30 00:00:00+00
+
+# a result without a time zone is a Gregorian date
+query II
+SELECT strptime('1445 167', '%Y %j'), typeof(strptime('1445 167', '%Y %j'));
+----
+1445-06-16 00:00:00	TIMESTAMP
+
+# a special value after a day that its year does not have
+query I
+SELECT try_strptime(s, '%Y %j') FROM (VALUES ('2023 366'), ('infinity'), ('2024 366')) t(s);
+----
+NULL
+infinity
+2024-12-31 00:00:00
+
+query I
+SELECT try_strptime(s, '%Y %j %Z') FROM (VALUES ('1444 355 UTC'), ('infinity'), ('1445 355 UTC')) t(s);
+----
+NULL
+infinity
+1445-12-30 00:00:00+00
+
+statement ok
+SET Calendar = 'islamic';
+
+# the year 17 of this calendar has 353 days, and the next format of a list reads a text with a day after them
+query II
+SELECT strptime('17 353 UTC', '%Y %j %Z'), strptime('17 354 UTC', ['%Y %j %Z', '%Y 354 %Z']);
+----
+0017-12-29 00:00:00+00	0017-01-01 00:00:00+00
+
+statement error
+SELECT strptime('17 354 UTC', '%Y %j %Z');
+----
+Year day out of range for the year
+
+statement ok
+SET Calendar = 'coptic';
+
+# the thirteenth month has five or six days, and is read by its number and by its name
+query III
+SELECT z, monthname(z), dayofyear(z) FROM (SELECT TIMESTAMPTZ '2024-09-08 12:00:00+00' AS z);
+----
+1740-13-03 12:00:00+00	Undecimber	363
+
+query IIII
+SELECT strptime('1740-13-03 12:00:00 UTC', '%Y-%m-%d %H:%M:%S %Z'),
+       strptime('3 Undecimber 1740 12:00:00 UTC', '%d %B %Y %H:%M:%S %Z'),
+       strptime('3 und 1740 12:00:00 UTC', '%d %b %Y %H:%M:%S %Z'),
+       strptime('1740 363 12:00:00 UTC', '%Y %j %H:%M:%S %Z');
+----
+1740-13-03 12:00:00+00	1740-13-03 12:00:00+00	1740-13-03 12:00:00+00	1740-13-03 12:00:00+00
+
+query II
+SELECT strptime('1739 366 UTC', '%Y %j %Z'), strptime('1740 365 UTC', '%Y %j %Z');
+----
+1739-13-06 00:00:00+00	1740-13-05 00:00:00+00
+
+statement error
+SELECT strptime('1740 366 UTC', '%Y %j %Z');
+----
+Year day out of range for the year
+
+statement error
+SELECT strptime('1740-14-01 UTC', '%Y-%m-%d %Z');
+----
+Month out of range, expected a value between 1 and 13
+
+# without a time zone the months are the twelve Gregorian ones
+statement error
+SELECT strptime('3 Undecimber 1740', '%d %B %Y');
+----
+Expected a full month name
+
+statement ok
+SET Calendar = 'hebrew';
+
+# the leap year 5784 has 383 days in 13 months, and more than 53 weeks
+query IIIIII
+SELECT z, dayofyear(z), dayofweek(z), isoyear(z), week(z), isodow(z)
+FROM (SELECT TIMESTAMPTZ '2024-09-20 00:00:00+00' AS z);
+----
+5784-13-17 00:00:00+00	371	5	5784	53	5
+
+query IIIII
+SELECT strptime('5784 371 UTC', '%Y %j %Z'), strptime('5784-13-17 UTC', '%Y-%m-%d %Z'),
+       strptime('5784 53 5 UTC', '%G %V %u %Z'), strptime('5784 53 5 UTC', '%Y %U %w %Z'),
+       strptime('5784 53 5 UTC', '%Y %W %w %Z');
+----
+5784-13-17 00:00:00+00	5784-13-17 00:00:00+00	5784-13-17 00:00:00+00	5784-13-17 00:00:00+00	5784-13-17 00:00:00+00
+
+query III
+SELECT strptime('5784 383 UTC', '%Y %j %Z'), strptime('5784 54 7 UTC', '%G %V %u %Z'),
+       strptime('5784 54 0 UTC', '%Y %U %w %Z');
+----
+5784-13-29 00:00:00+00	5784-13-26 00:00:00+00	5784-13-19 00:00:00+00
+
+statement error
+SELECT strptime('5784 384 UTC', '%Y %j %Z');
+----
+Year day out of range for the year
+
+statement error
+SELECT strptime('5784 386 UTC', '%Y %j %Z');
+----
+Year day out of range, expected a value between 1 and 385
+
+# a second week in the text is an error for every week that the calendar has
+statement error
+SELECT strptime('5784 54 54 UTC', '%G %V %V %Z');
+----
+Multiple ISO week offsets specified
+
+statement ok
+SET Calendar = 'japanese';
+
+# this calendar follows the Julian rules before 1582, where the year 1500 is a leap year
+query II
+SELECT z, dayofyear(z) FROM (SELECT strptime('1500 60 UTC', '%Y %j %Z') AS z);
+----
+1500-02-29 00:00:00+00	60
+
+statement ok
+SET Calendar = 'gregorian';
+
+# the limits of the Gregorian calendar
+statement error
+SELECT strptime('2023 366 UTC', '%Y %j %Z');
+----
+Year day out of range for the year
+
+statement error
+SELECT strptime('2023 367 UTC', '%Y %j %Z');
+----
+Year day out of range, expected a value between 1 and 366
+
+# a day that the year does not have fails before the time zone is looked up, and a list goes on to its next format
+statement error
+SELECT strptime('2023 366 Not/AZone', '%Y %j %Z');
+----
+Year day out of range for the year
+
+query I
+SELECT strptime('2023 366 Not/AZone', ['%Y %j %Z', '%Y 366 Not/AZone']);
+----
+2023-01-01 00:00:00+00
+
+statement error
+SELECT strptime('2023 365 Not/AZone', '%Y %j %Z');
+----
+Unknown TimeZone 'Not/AZone'
+
+statement error
+SELECT strptime('2023 54 1 UTC', '%Y %U %w %Z');
+----
+Week out of range, expected a value between 0 and 53
+
+statement error
+SELECT strptime('2023-13-01 UTC', '%Y-%m-%d %Z');
+----
+Month out of range, expected a value between 1 and 12
+
+statement error
+SELECT strptime('3 Undecimber 2023 UTC', '%d %B %Y %Z');
+----
+Expected a full month name
+
+foreach cal gregorian iso8601 japanese buddhist roc islamic islamic-civil islamic-rgsa islamic-tbla islamic-umalqura hebrew chinese dangi coptic ethiopic ethiopic-amete-alem persian indian
+
+statement ok
+SET Calendar = '{cal}';
+
+# a day of the year lies that many days after the first day, and a week and a weekday give the day that has them
+query IIIII
+SELECT count(*),
+       count(*) FILTER (epoch_us(by_day) <> first_us + (n - 1) * 86400000000 OR dayofyear(by_day) <> n),
+       count(*) FILTER (isoyear(by_iso) <> y OR week(by_iso) <> w OR isodow(by_iso) <> 1 + n % 7),
+       count(*) FILTER (dayofweek(by_sunday) <> n % 7 OR (dayofyear(by_sunday) + 6 - dayofweek(by_sunday)) // 7 <> w
+                        OR epoch_us(by_sunday) <> first_us + (dayofyear(by_sunday) - 1) * 86400000000),
+       count(*) FILTER (dayofweek(by_monday) <> n % 7
+                        OR (dayofyear(by_monday) + 6 - (dayofweek(by_monday) + 6) % 7) // 7 <> w
+                        OR epoch_us(by_monday) <> first_us + (dayofyear(by_monday) - 1) * 86400000000)
+FROM (
+	SELECT y, n, w, epoch_us(strptime(y || '-01-01 UTC', '%Y-%m-%d %Z')) AS first_us,
+	       strptime(y || ' ' || n || ' UTC', '%Y %j %Z') AS by_day,
+	       strptime(y || ' ' || w || ' ' || 1 + n % 7 || ' UTC', '%G %V %u %Z') AS by_iso,
+	       strptime(y || ' ' || w || ' ' || n % 7 || ' UTC', '%Y %U %w %Z') AS by_sunday,
+	       strptime(y || ' ' || w || ' ' || n % 7 || ' UTC', '%Y %W %w %Z') AS by_monday
+	FROM (SELECT y, n, 1 + n % 49 AS w FROM range(4650, 4658) years(y), range(1, 354) days(n))
+)
+----
+2824	0	0	0	0
+
+endloop

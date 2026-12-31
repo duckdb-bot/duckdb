@@ -20,12 +20,17 @@ struct ICUStrptime : public ICUDateFunc {
 				formats.push_back(StrpTimeFormat::Create(format_string));
 				has_utc_offset.push_back(formats.back().HasUtcOffset());
 			}
+			limits.months = calendar->GetMaximum(CAL_MONTH) + 1;
+			limits.year_days = calendar->GetMaximum(CAL_DAY_OF_YEAR);
+			limits.weeks = calendar->GetMaximum(CAL_WEEK_OF_YEAR);
 		}
 
 		//! Empty for a NULL format
 		vector<string> format_strings;
 		vector<StrpTimeFormat> formats;
 		vector<bool> has_utc_offset;
+		//! The limits of the calendar, for the texts whose parts are placed in it
+		StrpTimeLimits limits;
 		bool is_try;
 		//! Whether the parts are placed in a time zone; otherwise they are a naive timestamp, or an instant with the
 		//! UTC offset of the text
@@ -143,10 +148,53 @@ struct ICUStrptime : public ICUDateFunc {
 		input.SetInitData<ICUStrptimeState>(*info.calendar);
 	}
 
-	static void SetCalendarParts(Calendar *calendar, const TimeParts &parts, int32_t millis) {
-		calendar->Set(CAL_EXTENDED_YEAR, parts.year); // strptime doesn't understand eras
-		calendar->Set(CAL_MONTH, parts.month - 1);
-		calendar->Set(CAL_DATE, parts.day);
+	//! Whether the year of the calendar has the day of the year that the text names
+	static bool HasYearDay(const Calendar &calendar, StrpTimeResult &parsed) {
+		if (parsed.day_kind != StrpTimeDay::YEAR_DAY ||
+		    parsed.year_day_or_week <= calendar.GetYearLength(parsed.parts.year)) {
+			return true;
+		}
+		parsed.error_message = "Year day out of range for the year";
+		parsed.error_position = 0;
+		return false;
+	}
+
+	//! Sets a day of a week of the year, whose first week is the first one with `days_in_first_week` days of the year
+	static void SetCalendarWeek(Calendar &calendar, const StrpTimeResult &parsed, int32_t first_weekday,
+	                            int32_t days_in_first_week) {
+		calendar.SetFirstDayOfWeek(first_weekday);
+		calendar.SetMinimalDaysInFirstWeek(days_in_first_week);
+		calendar.Set(CAL_YEAR_WOY, parsed.parts.year);
+		calendar.Set(CAL_WEEK_OF_YEAR, parsed.year_day_or_week);
+		calendar.Set(CAL_DAY_OF_WEEK, (first_weekday - 1 + parsed.weekday) % 7 + 1);
+	}
+
+	//! Sets the day that the text names in the calendar
+	static void SetCalendarDay(Calendar &calendar, const StrpTimeResult &parsed) {
+		const auto &parts = parsed.parts;
+		switch (parsed.day_kind) {
+		case StrpTimeDay::YEAR_DAY:
+			calendar.Set(CAL_EXTENDED_YEAR, parts.year);
+			calendar.Set(CAL_DAY_OF_YEAR, parsed.year_day_or_week);
+			break;
+		case StrpTimeDay::WEEK_SUNDAY_FIRST:
+			SetCalendarWeek(calendar, parsed, CAL_SUNDAY, 7);
+			break;
+		case StrpTimeDay::WEEK_MONDAY_FIRST:
+			SetCalendarWeek(calendar, parsed, CAL_MONDAY, 7);
+			break;
+		case StrpTimeDay::WEEK_ISO:
+			SetCalendarWeek(calendar, parsed, CAL_MONDAY, 4);
+			break;
+		default:
+			calendar.Set(CAL_EXTENDED_YEAR, parts.year); // strptime doesn't understand eras
+			calendar.Set(CAL_MONTH, parts.month - 1);
+			calendar.Set(CAL_DATE, parts.day);
+			break;
+		}
+	}
+
+	static void SetCalendarTime(Calendar *calendar, const TimeParts &parts, int32_t millis) {
 		calendar->Set(CAL_HOUR_OF_DAY, parts.hour);
 		calendar->Set(CAL_MINUTE, parts.minute);
 		calendar->Set(CAL_SECOND, parts.second);
@@ -156,14 +204,14 @@ struct ICUStrptime : public ICUDateFunc {
 	static uint64_t ToMicros(Calendar *calendar, const TimeParts &parts) {
 		// Get the parts in the current time zone
 		uint64_t micros = uint64_t((parts.fraction + Interval::NANOS_PER_MICRO / 2) / Interval::NANOS_PER_MICRO);
-		SetCalendarParts(calendar, parts, int32_t(micros / Interval::MICROS_PER_MSEC));
+		SetCalendarTime(calendar, parts, int32_t(micros / Interval::MICROS_PER_MSEC));
 		return micros % Interval::MICROS_PER_MSEC;
 	}
 
 	static uint64_t ToNanos(Calendar *calendar, const TimeParts &parts) {
 		// Get the parts in the current time zone
 		uint64_t nanos = uint64_t(parts.fraction);
-		SetCalendarParts(calendar, parts, int32_t(nanos / Interval::NANOS_PER_MSEC));
+		SetCalendarTime(calendar, parts, int32_t(nanos / Interval::NANOS_PER_MSEC));
 		return nanos % Interval::NANOS_PER_MSEC;
 	}
 
@@ -226,7 +274,11 @@ struct ICUStrptime : public ICUDateFunc {
 	static bool ParseOne(Calendar *calendar, ICUStrptimeState &state, std::string_view input,
 	                     const ICUStrptimeBindData &info, T &result) {
 		for (idx_t i = 0; i < info.formats.size(); i++) {
-			if (!info.formats[i].Parse(input, state.parsed)) {
+			// a text with a UTC offset has Gregorian parts, and another one names a day of the calendar
+			const auto matched = info.has_utc_offset[i] ? info.formats[i].Parse(input, state.parsed)
+			                                            : info.formats[i].Parse(input, state.parsed, info.limits);
+			// a day that the year does not have fails here as in the parser, before the time zone is looked up
+			if (!matched || !HasYearDay(*calendar, state.parsed)) {
 				continue;
 			}
 			if (state.parsed.is_special) {
@@ -251,6 +303,7 @@ struct ICUStrptime : public ICUDateFunc {
 				}
 				continue;
 			}
+			SetCalendarDay(*row_calendar, state.parsed);
 			if (GetParsedTime(row_calendar, state.parsed.parts, result)) {
 				return true;
 			}

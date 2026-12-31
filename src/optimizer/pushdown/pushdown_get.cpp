@@ -170,7 +170,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 	vector<FilterPushdownResult> pushdown_results;
 	combiner.GenerateTableScanFilters(get.table_filters, column_ids, pushdown_results);
 
-	GenerateFilters();
+	// the results above refer to the filters by their position, so the filters are sorted once they are used
+	GenerateFilters(true);
 
 	for (idx_t i = pushdown_results.size(); i < filters.size(); ++i) {
 		// any generated filters have not been pushed down yet
@@ -207,6 +208,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		}
 	}
 
+	SortFiltersByOrder();
 	PushdownBarrierFilters(get, barrier_filters);
 	restore_barrier_filters();
 

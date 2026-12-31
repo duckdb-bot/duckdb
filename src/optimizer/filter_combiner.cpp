@@ -141,12 +141,29 @@ void FilterCombiner::DeduplicateFilters(vector<unique_ptr<Expression>> &filters)
 	filters = std::move(unique_filters);
 }
 
+bool FilterCombiner::ComparesSetBeforeEffect(const Expression &filter) {
+	if (!last_effect_set_index.IsValid()) {
+		return false;
+	}
+	bool compares_earlier_set = false;
+	ExpressionIterator::EnumerateChildren(filter, [&](const Expression &child) {
+		auto entry = equivalence_set_map.find(child);
+		compares_earlier_set |= entry != equivalence_set_map.end() && entry->second < last_effect_set_index.GetIndex();
+	});
+	return compares_earlier_set;
+}
+
 FilterResult FilterCombiner::AddFilter(unique_ptr<Expression> expr) {
 	//	LookUpConjunctions(expr.get());
-	// try to push the filter into the combiner
-	auto result = AddFilter(*expr);
+	// merged into a set from before a filter with an effect it would run in front of that filter
+	auto result = ComparesSetBeforeEffect(*expr) ? FilterResult::UNSUPPORTED : AddFilter(*expr);
 	if (result == FilterResult::UNSUPPORTED) {
 		// unsupported filter, push into remaining filters
+		if (expr->IsVolatile() || expr->CanThrow()) {
+			// the comparisons that were added before it may be its guards
+			sets_before_filter[*expr] = set_index;
+			last_effect_set_index = set_index;
+		}
 		remaining_filters.push_back(std::move(expr));
 		return FilterResult::SUCCESS;
 	}
@@ -415,6 +432,23 @@ void FilterCombiner::GenerateEquivalentKeyFilters(const Expression &filter,
 }
 
 void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Expression> filter)> &callback) {
+	struct OrderedFilter {
+		idx_t order;
+		unique_ptr<Expression> filter;
+	};
+	vector<OrderedFilter> filters;
+	GenerateFiltersWithOrder([&](unique_ptr<Expression> filter, idx_t order) {
+		filters.push_back(OrderedFilter {order, std::move(filter)});
+	});
+	std::stable_sort(filters.begin(), filters.end(),
+	                 [](const OrderedFilter &left, const OrderedFilter &right) { return left.order < right.order; });
+	for (auto &entry : filters) {
+		callback(std::move(entry.filter));
+	}
+}
+
+void FilterCombiner::GenerateFiltersWithOrder(
+    const std::function<void(unique_ptr<Expression> filter, idx_t order)> &callback) {
 	DeduplicateFilters(remaining_filters);
 	vector<unique_ptr<Expression>> inferred;
 	{
@@ -433,17 +467,28 @@ void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Express
 		}
 	}
 	// Scan pushdown results refer to the unchanged prefix of original filters.
+	idx_t remaining_order = 0;
 	for (auto &filter : remaining_filters) {
-		callback(std::move(filter));
+		auto guarded = sets_before_filter.find(*filter);
+		if (guarded != sets_before_filter.end()) {
+			// behind the comparisons of the sets that existed when it was added, in front of those of later sets
+			remaining_order = MaxValue<idx_t>(remaining_order, 2 * guarded->second);
+		}
+		callback(std::move(filter), remaining_order);
 	}
 	remaining_filters.clear();
+	sets_before_filter.clear();
+	last_effect_set_index = optional_idx();
 	for (auto &filter : inferred) {
-		callback(std::move(filter));
+		callback(std::move(filter), remaining_order);
 	}
 	// now loop over the equivalence sets
 	for (auto &entry : equivalence_map) {
 		auto equivalence_set = entry.first;
 		auto &entries = entry.second;
+		const auto set_callback = [&](unique_ptr<Expression> filter) {
+			callback(std::move(filter), 2 * equivalence_set + 1);
+		};
 		D_ASSERT(constant_values.find(equivalence_set) != constant_values.end());
 		auto &constant_list = constant_values.find(equivalence_set)->second;
 		// for each entry generate an equality expression comparing to each other
@@ -451,7 +496,7 @@ void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Express
 			for (idx_t k = i + 1; k < entries.size(); k++) {
 				auto comparison = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
 				                                                    entries[i].get().Copy(), entries[k].get().Copy());
-				callback(std::move(comparison));
+				set_callback(std::move(comparison));
 			}
 			// for each entry also create a comparison with each constant
 			auto lower_index = optional_idx::Invalid();
@@ -474,9 +519,9 @@ void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Express
 					                                                    std::move(constant));
 					// column refs are already covered above
 					if (entries[i].get().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-						GenerateEquivalentFilters(*comparison, callback);
+						GenerateEquivalentFilters(*comparison, set_callback);
 					}
-					callback(std::move(comparison));
+					set_callback(std::move(comparison));
 				}
 			}
 			if (lower_index.IsValid() && upper_index.IsValid()) {
@@ -486,14 +531,14 @@ void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Express
 					auto constant = make_uniq<BoundConstantExpression>(lower_value);
 					auto comparison = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
 					                                                    entries[i].get().Copy(), std::move(constant));
-					callback(std::move(comparison));
+					set_callback(std::move(comparison));
 				} else {
 					auto lower_constant = make_uniq<BoundConstantExpression>(lower_value);
 					auto upper_constant = make_uniq<BoundConstantExpression>(upper_value);
 					auto between =
 					    BoundBetweenExpression::Create(context, entries[i].get().Copy(), std::move(lower_constant),
 					                                   std::move(upper_constant), lower_inclusive, upper_inclusive);
-					callback(std::move(between));
+					set_callback(std::move(between));
 				}
 			} else if (lower_index.IsValid()) {
 				// only lower index found, create simple comparison expression
@@ -501,14 +546,14 @@ void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Express
 				auto comparison =
 				    BoundComparisonExpression::Create(constant_list[lower_index.GetIndex()].comparison_type,
 				                                      entries[i].get().Copy(), std::move(constant));
-				callback(std::move(comparison));
+				set_callback(std::move(comparison));
 			} else if (upper_index.IsValid()) {
 				// only upper index found, create simple comparison expression
 				auto constant = make_uniq<BoundConstantExpression>(constant_list[upper_index.GetIndex()].constant);
 				auto comparison =
 				    BoundComparisonExpression::Create(constant_list[upper_index.GetIndex()].comparison_type,
 				                                      entries[i].get().Copy(), std::move(constant));
-				callback(std::move(comparison));
+				set_callback(std::move(comparison));
 			}
 		}
 	}
@@ -1694,11 +1739,24 @@ unique_ptr<Expression> FilterCombiner::FindTransitiveFilter(const Expression &ex
 	if (expr.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
 		return nullptr;
 	}
-	for (idx_t i = 0; i < remaining_filters.size(); i++) {
+	// a comparison keeps its place when it was added no later than the last filter that is volatile or can throw
+	idx_t first_candidate = 0;
+	if (last_effect_set_index.IsValid()) {
+		for (idx_t i = remaining_filters.size(); i > 0 && first_candidate == 0; i--) {
+			if (sets_before_filter.find(*remaining_filters[i - 1]) != sets_before_filter.end()) {
+				first_candidate = i;
+			}
+		}
+	}
+	for (idx_t i = first_candidate; i < remaining_filters.size(); i++) {
 		if (BoundComparisonExpression::IsComparison(*remaining_filters[i])) {
 			auto &comparison = remaining_filters[i]->Cast<BoundFunctionExpression>();
 			auto &right = BoundComparisonExpression::Right(comparison);
 			if (expr.Equals(right) && comparison.GetExpressionType() != ExpressionType::COMPARE_NOTEQUAL) {
+				if (ComparesSetBeforeEffect(comparison)) {
+					// a bound inferred for that set would run in front of the filter
+					continue;
+				}
 				auto filter = std::move(remaining_filters[i]);
 				remaining_filters.erase_at(i);
 				return filter;

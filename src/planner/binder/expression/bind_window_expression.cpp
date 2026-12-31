@@ -181,10 +181,9 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 	inside_window = true;
 	// like an aggregate, a window function can not read the parameters of the lambdas around it
 	InaccessibleLambdaBindings inaccessible_lambdas(*this, true);
-	// window arguments are evaluated by the window operator, where a transported error flag has no
-	// consumer; nested subqueries in them bind as plain subqueries
-	const auto save_transport_try_errors = transport_try_errors;
-	transport_try_errors = false;
+	// window arguments are computed by the window operator, where TRY does not reach their subqueries
+	const auto was_binding_try_select_item = binding_try_select_item;
+	binding_try_select_item = false;
 	ErrorData error;
 	auto bound_args = vector<unique_ptr<Expression>>::WithCapacity(window.GetArguments().size());
 	if (presence) {
@@ -234,7 +233,7 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 	}
 
 	inside_window = false;
-	transport_try_errors = save_transport_try_errors;
+	binding_try_select_item = was_binding_try_select_item;
 	if (error.HasError()) {
 		// failed to bind children of window function
 		return BindResult(std::move(error));

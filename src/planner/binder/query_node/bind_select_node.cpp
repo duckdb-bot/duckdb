@@ -717,6 +717,9 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		for (idx_t i = 0; i < group_expressions.size(); i++) {
 			// bind the groups
 			LogicalType group_type;
+			// a group can hold the select item of a subquery under TRY, which TRY reaches through the group when the
+			// item is a scalar subquery, see PlanTrySubquery
+			group_binder.SetBindingTrySelectItem(IsUnderTry());
 			auto bound_expr = group_binder.Bind(*group_expressions[i], &group_type);
 			if (bound_expr->GetExpressionType() == ExpressionType::BOUND_EXPANDED) {
 				throw BinderException("UNNEST of struct cannot be used in GROUP BY clause");
@@ -778,11 +781,8 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		bool is_window = statement.select_list[i]->IsWindow();
 		idx_t unnest_count = result.unnests.SelectList().size();
 		LogicalType result_type;
-		// the select item of a TRY subquery transports the error flags of nested scalar subqueries to
-		// the TRY lowering of this node; GROUP BY ALL may move the item into the group expressions,
-		// where the flag would have no consumer, so such items bind as plain subqueries
-		select_binder.SetTransportTryErrors(i == 0 && IsBindingTrySubquery() &&
-		                                    statement.aggregate_handling != AggregateHandling::FORCE_AGGREGATES);
+		// TRY reaches the subqueries of the select item of a subquery under TRY, see PlanTrySubquery
+		select_binder.SetBindingTrySelectItem(i == 0 && IsUnderTry());
 		unique_ptr<Expression> expr;
 		auto group_entry = bind_state.used_group_aliases.find(i);
 		if (group_entry != bind_state.used_group_aliases.end()) {
@@ -791,7 +791,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		} else {
 			expr = select_binder.Bind(*statement.select_list[i], &result_type, true);
 		}
-		select_binder.SetTransportTryErrors(false);
+		select_binder.SetBindingTrySelectItem(false);
 		bool is_original_column = i < result.column_count;
 		bool can_group_by_all =
 		    statement.aggregate_handling == AggregateHandling::FORCE_AGGREGATES && is_original_column;
@@ -873,7 +873,9 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 				if (contains_subquery) {
 					// bound subqueries cannot be copied, so bind the select-list expression again
 					auto bound_column_count = select_binder.GetBoundColumns().size();
+					select_binder.SetBindingTrySelectItem(group_by_all_index == 0 && IsUnderTry());
 					uncollated_expr = select_binder.Bind(*bind_state.original_expressions[group_by_all_index]);
+					select_binder.SetBindingTrySelectItem(false);
 					select_binder.TruncateBoundColumns(bound_column_count);
 				}
 				uncollated_first = BindUncollatedFirst(*this, std::move(uncollated_expr));

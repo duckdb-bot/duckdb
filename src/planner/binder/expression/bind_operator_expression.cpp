@@ -159,6 +159,24 @@ BindResult ExpressionBinder::BindGroupingInEnclosingScope(const OperatorExpressi
 	return BindResult(std::move(bind_error));
 }
 
+//! Whether the capture of TRY or HAS_ERROR would re-evaluate a volatile value. A subquery's plan runs once however
+//! often the capture retries, and the positions TRY masks inside it are checked when TRY is pushed into the subquery.
+//! The children of a subquery are the values it is compared with, which an ordered ANY compares outside its plan
+static bool CaptureReevaluatesVolatileValue(const Expression &expr) {
+	if (!expr.HasSubquery()) {
+		return expr.IsVolatile();
+	}
+	// a function with a volatile lambda body is volatile itself
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    expr.Cast<BoundFunctionExpression>().Function().GetStability() == FunctionStability::VOLATILE) {
+		return true;
+	}
+	bool result = false;
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { result = result || CaptureReevaluatesVolatileValue(child); });
+	return result;
+}
+
 BindResult ExpressionBinder::BindExpression(const OperatorExpression &op, idx_t depth) {
 	auto operator_type = op.GetExpressionType();
 	if (operator_type == ExpressionType::GROUPING_FUNCTION) {
@@ -177,15 +195,6 @@ BindResult ExpressionBinder::BindExpression(const OperatorExpression &op, idx_t 
 		return BindGroupingFunction(op, depth);
 	}
 
-	if (operator_type == ExpressionType::OPERATOR_TRY) {
-		D_ASSERT(op.GetChildren().size() == 1);
-		auto &try_child = op.GetChildren()[0];
-		if (try_child->GetExpressionClass() == ExpressionClass::SUBQUERY &&
-		    try_child->Cast<SubqueryExpression>().GetSubqueryType() == SubqueryType::SCALAR) {
-			// TRY directly over a scalar subquery binds as an ordinary subquery and lowers onto its plan
-			return BindTrySubquery(op, depth);
-		}
-	}
 	auto children = vector<const_reference<ParsedExpression>>::WithCapacity(op.GetChildren().size());
 	for (auto &child : op.GetChildren()) {
 		children.push_back(*child);
@@ -202,9 +211,14 @@ BindResult ExpressionBinder::BindOperator(const ParsedExpression &op, Expression
 	auto children = vector<unique_ptr<Expression>>::WithCapacity(parsed_children.size());
 	if (operator_type == ExpressionType::OPERATOR_TRY || operator_type == ExpressionType::OPERATOR_HAS_ERROR) {
 		D_ASSERT(parsed_children.size() == 1);
+		auto &argument = parsed_children[0].get();
 		const auto was_inside_try = inside_try;
 		inside_try = true;
-		children.push_back(BindChild(parsed_children[0].get(), depth, error));
+		binding_try_subquery = operator_type == ExpressionType::OPERATOR_TRY &&
+		                       argument.GetExpressionClass() == ExpressionClass::SUBQUERY &&
+		                       argument.Cast<SubqueryExpression>().GetSubqueryType() == SubqueryType::SCALAR;
+		children.push_back(BindChild(argument, depth, error));
+		binding_try_subquery = false;
 		inside_try = was_inside_try;
 	} else {
 		for (auto &child : parsed_children) {
@@ -325,18 +339,8 @@ BindResult ExpressionBinder::BindOperator(const ParsedExpression &op, Expression
 		break;
 	case ExpressionType::OPERATOR_TRY:
 	case ExpressionType::OPERATOR_HAS_ERROR: {
-		auto &expr = *children[0];
-		if (operator_type == ExpressionType::OPERATOR_TRY &&
-		    expr.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY &&
-		    !expr.Cast<BoundSubqueryExpression>().RethrowsTryErrors()) {
-			// a directly nested TRY over a scalar subquery was already lowered onto the subquery plan
-			return BindResult(std::move(children[0]));
-		}
-		// a rethrowing subquery can surface as the direct child when a binder simplification (such as a
-		// same-type cast or single-argument COALESCE) unwrapped to it: TRY must stay to consume the re-raise
-		// scalar subqueries deeper inside the argument were lowered during binding and re-raise their
-		// captured errors at the use site, so they need no rejection here
-		if (expr.IsVolatile()) {
+		// the scalar subqueries in the argument stay in place, TRY is pushed into them when they are planned
+		if (CaptureReevaluatesVolatileValue(*children[0])) {
 			throw BinderException("%s can not be used in combination with a volatile function",
 			                      ExpressionTypeToString(operator_type));
 		}

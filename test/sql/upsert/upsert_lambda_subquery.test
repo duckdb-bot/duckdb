@@ -1,0 +1,326 @@
+# name: test/sql/upsert/upsert_lambda_subquery.test
+# description: A subquery in a lambda body is rejected in the WHERE of ON CONFLICT DO UPDATE as it is in its SET
+# group: [upsert]
+
+statement ok
+CREATE TABLE u0(k INTEGER, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u0 VALUES (1, 10, [{'a': 2}]), (2, 20, [{'a': 3}]);
+
+statement ok
+CREATE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM u0;
+
+# the SET of DO UPDATE rejects a subquery in a lambda body
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = list_transform(EXCLUDED.l, lambda x: (SELECT 42))[1];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+# the WHERE rejects a subquery that reads the lambda parameter in the same way, with a row that conflicts
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: (SELECT x['a'])) = [2];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: (SELECT x.a)) = [2];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+# a row that does not conflict is not inserted
+statement error
+INSERT INTO u VALUES (3, 300, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: (SELECT x['a'])) = [2];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+# over the list of EXCLUDED
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(EXCLUDED.l, lambda x: (SELECT x['a'])) = [9];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+# IN, = ANY and EXISTS over the lambda parameter
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: x['a'] IN (SELECT 2)) = [true];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: x.a = ANY (SELECT 2)) = [true];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v
+  WHERE list_transform(u.l, lambda x: EXISTS (SELECT 1 WHERE x['a'] = 2)) = [true];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+# a subquery that does not read the lambda parameter is rejected as well
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM u0;
+
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: (SELECT 42)) = [42];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+# with a row that does not conflict
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM u0;
+
+statement error
+INSERT INTO u VALUES (3, 300, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: (SELECT 42)) = [42];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+# a column of the table
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM u0;
+
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: (SELECT u.k)) = [1];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+# a column of EXCLUDED
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM u0;
+
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(EXCLUDED.l, lambda x: (SELECT EXCLUDED.v)) = [100];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+# another table
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM u0;
+
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: (SELECT count(*) FROM u0)) = [2];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+# IN over a constant
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM u0;
+
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: 2 IN (SELECT 2)) = [true];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+# EXISTS without a correlation
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM u0;
+
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: EXISTS (SELECT 1)) = [true];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+# EXPLAIN and PREPARE are rejected in the same way
+statement ok
+CREATE OR REPLACE TABLE u(k INTEGER PRIMARY KEY, v INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO u SELECT * FROM u0;
+
+statement error
+EXPLAIN INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: (SELECT x['a'])) = [2];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+statement error
+PREPARE upsert AS INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: (SELECT x['a'])) = [2];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+statement error
+PREPARE upsert AS INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: (SELECT 42)) = [42];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	10
+2	20
+
+# a lambda without a subquery keeps working in the WHERE, with a TRY in its body next to a column of the table: the
+# row 1 conflicts and passes, the row 2 conflicts and does not pass, the row 3 does not conflict
+statement ok
+INSERT INTO u VALUES (1, 100, [{'a': 9}]), (2, 200, [{'a': 9}]), (3, 300, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: TRY(x['a'] + u.k)) = [3];
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	100
+2	20
+3	300
+
+# inside a transaction the rejection aborts the transaction under the default invalidation policy, which a test config
+# overrides, as the same lambda in a plain statement does, and the rollback also takes back the change before it
+statement ok
+SET default_transaction_invalidation_policy='ALL_ERRORS_INVALIDATE_TRANSACTION';
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO u VALUES (5, 50, NULL);
+
+statement error
+INSERT INTO u VALUES (1, 100, [{'a': 9}])
+  ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v WHERE list_transform(u.l, lambda x: (SELECT x['a'])) = [2];
+----
+Binder Error: subqueries in lambda expressions are not supported
+
+statement error
+SELECT count(*) FROM u;
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK;
+
+query II
+SELECT k, v FROM u ORDER BY k;
+----
+1	100
+2	20
+3	300

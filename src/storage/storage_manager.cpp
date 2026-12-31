@@ -1487,7 +1487,7 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	// We only need to checkpoint if there is anything in the WAL.
 	auto wal_size = GetWALSize();
 	auto should_checkpoint = wal_size > 0 || Settings::Get<DebugForceCheckpointSetting>(config) ||
-	                         options.action == CheckpointAction::ALWAYS_CHECKPOINT;
+	                         options.action == CheckpointAction::ALWAYS_CHECKPOINT || only_vacuumed;
 	// Shared by the index binds before the checkpoint and by the checkpoint transaction.
 	unique_ptr<Connection> checkpoint_connection;
 	optional_ptr<ClientContext> checkpoint_context;
@@ -1515,6 +1515,7 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 			auto checkpointer = CreateCheckpointWriter(context, options, checkpoint_context);
 			checkpointer->CreateCheckpoint();
 			timer.EndTimer();
+			only_vacuumed = options.type == CheckpointType::VACUUM_ONLY;
 
 		} catch (std::exception &ex) {
 			ErrorData error(ex);

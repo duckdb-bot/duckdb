@@ -298,5 +298,8 @@ protected:
 private:
 	//! Returns false if the checkpoint must be skipped to keep buffered index replays.
 	bool BindIndexesForCheckpoint(optional_ptr<ClientContext> checkpoint_context, bool explicit_checkpoint);
+
+	//! Set when the last checkpoint only vacuumed. A manual checkpoint then still has data to compress.
+	atomic<bool> only_vacuumed {false};
 };
 } // namespace duckdb

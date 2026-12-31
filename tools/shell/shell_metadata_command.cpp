@@ -11,6 +11,23 @@
 
 namespace duckdb_shell {
 
+//! Restores the settings that a dump changes when it ends, also when it fails
+class DumpSettingsGuard {
+public:
+	explicit DumpSettingsGuard(ShellState &state_p)
+	    : state(state_p), show_header(state_p.showHeader), shell_flags(state_p.shellFlgs) {
+	}
+	~DumpSettingsGuard() {
+		state.showHeader = show_header;
+		state.shellFlgs = shell_flags;
+	}
+
+private:
+	ShellState &state;
+	const bool show_header;
+	const uint32_t shell_flags;
+};
+
 MetadataResult ToggleAbout(ShellState &state, const vector<string> &args) {
 	string about_text = "DuckDB is an in-process analytical database management system designed for fast "
 	                    "execution of complex SQL queries. It runs embedded within its host process with "
@@ -110,8 +127,7 @@ MetadataResult SetLargeNumberRendering(ShellState &state, const vector<string> &
 
 MetadataResult DumpTable(ShellState &state, const vector<string> &args) {
 	string zLike;
-	bool savedShowHeader = state.showHeader;
-	int savedShellFlags = state.shellFlgs;
+	const DumpSettingsGuard settings_guard(state);
 	state.ShellClearFlag(ShellFlags::SHFLG_Newlines);
 	state.ShellClearFlag(ShellFlags::SHFLG_Echo);
 	for (idx_t i = 1; i < args.size(); i++) {
@@ -166,8 +182,6 @@ MetadataResult DumpTable(ShellState &state, const vector<string> &args) {
 	                          zLike);
 	state.RunTableDumpQuery(zSql);
 	state.PrintSQL(state.nErr ? "ROLLBACK; -- due to errors\n" : "COMMIT;\n");
-	state.showHeader = savedShowHeader;
-	state.shellFlgs = savedShellFlags;
 	return MetadataResult::SUCCESS;
 }
 

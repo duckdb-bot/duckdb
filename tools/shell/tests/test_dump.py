@@ -49,6 +49,26 @@ def test_dump_mixed(shell):
     result = test.run()
     result.check_stdout('CREATE TABLE a(d DATE, k FLOAT, t TIMESTAMP);')
 
+@pytest.mark.parametrize("option,error", [
+    ("--newlines --bogus", 'Unknown option "--bogus" on ".dump"'),
+    ("--newlines", "Current transaction is aborted"),
+])
+def test_failed_dump_keeps_settings(shell, option, error):
+    test = (
+        ShellTest(shell)
+        .statement("CREATE TABLE lines AS SELECT 'a' || chr(10) || 'b' AS s")
+        .statement(".mode insert lines")
+        .statement(".echo on")
+        .statement("BEGIN")
+        .statement("SELECT error('stop')")
+        .statement(f".dump {option}")
+        .statement("ROLLBACK")
+        .statement("FROM lines")
+    )
+    result = test.run()
+    result.check_stderr(error)
+    assert "FROM lines;\nINSERT INTO lines(s) VALUES(concat('a', chr(10), 'b'));" in result.stdout
+
 def test_dump_blobs(shell):
     test = (
         ShellTest(shell)

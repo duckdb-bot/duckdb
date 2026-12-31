@@ -1,0 +1,187 @@
+# name: test/optimizer/date_trunc_negative_infinity.test
+# description: date_trunc compared with -infinity gives the results of the comparison without the optimizer
+# group: [optimizer]
+
+statement ok
+CREATE TABLE ts (c TIMESTAMP);
+
+statement ok
+INSERT INTO ts VALUES (make_timestamp(-9223372036854775807 - 1)), ('-infinity'), ('1970-01-01');
+
+# the smallest finite timestamp sorts below -infinity, its millennium does not
+query II
+SELECT c, date_trunc('millennium', c) FROM ts ORDER BY c;
+----
+290309-12-21 (BC) 19:59:05.224192	290001-01-01 (BC) 00:00:00
+-infinity	-infinity
+1970-01-01 00:00:00	1000-01-01 00:00:00
+
+query IIII
+SELECT
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) < '-infinity'::TIMESTAMP),
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) <= '-infinity'::TIMESTAMP),
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) > '-infinity'::TIMESTAMP),
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) >= '-infinity'::TIMESTAMP);
+----
+0	1	2	3
+
+foreach part century decade
+
+query II
+SELECT
+	(SELECT count(*) FROM ts WHERE date_trunc('{part}', c) < '-infinity'::TIMESTAMP),
+	(SELECT count(*) FROM ts WHERE date_trunc('{part}', c) > '-infinity'::TIMESTAMP);
+----
+0	2
+
+endloop
+
+# a part whose truncation of the smallest value fails raises as it does without the optimizer
+statement error
+SELECT count(*) FROM ts WHERE date_trunc('year', c) < '-infinity'::TIMESTAMP;
+----
+<REGEX>:Conversion Error.*not in timestamp range.*
+
+statement ok
+CREATE TABLE dates (c DATE);
+
+statement ok
+INSERT INTO dates VALUES (make_date(-2147483647 - 1)), ('-infinity'), ('1970-01-01');
+
+statement error
+SELECT count(*) FROM dates WHERE date_trunc('year', c) < '-infinity'::DATE;
+----
+<REGEX>:Conversion Error.*Date out of range.*
+
+# the statistics keep the smallest date after its row is gone, and its week starts before the first date
+statement ok
+DELETE FROM dates WHERE c < '-infinity'::DATE;
+
+foreach part week yearweek isoyear
+
+query IIII
+SELECT
+	(SELECT count(*) FROM dates WHERE date_trunc('{part}', c) < '-infinity'::DATE),
+	(SELECT count(*) FROM dates WHERE date_trunc('{part}', c) <= '-infinity'::DATE),
+	(SELECT count(*) FROM dates WHERE date_trunc('{part}', c) > '-infinity'::DATE),
+	(SELECT count(*) FROM dates WHERE date_trunc('{part}', c) >= '-infinity'::DATE);
+----
+0	1	1	2
+
+endloop
+
+# only -infinity equals -infinity
+query IIII
+SELECT
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) = '-infinity'::TIMESTAMP),
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) <> '-infinity'::TIMESTAMP),
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) IS DISTINCT FROM '-infinity'::TIMESTAMP),
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) IS NOT DISTINCT FROM '-infinity'::TIMESTAMP);
+----
+1	2	2	1
+
+# the constant on the left
+query II
+SELECT
+	(SELECT count(*) FROM ts WHERE '-infinity'::TIMESTAMP < date_trunc('millennium', c)),
+	(SELECT count(*) FROM ts WHERE '-infinity'::TIMESTAMP >= date_trunc('millennium', c));
+----
+2	1
+
+# in the select list and in an aggregate filter
+query II
+SELECT c, date_trunc('millennium', c) > '-infinity'::TIMESTAMP FROM ts ORDER BY c;
+----
+290309-12-21 (BC) 19:59:05.224192	true
+-infinity	false
+1970-01-01 00:00:00	true
+
+query I
+SELECT count(*) FILTER (WHERE date_trunc('millennium', c) > '-infinity'::TIMESTAMP) FROM ts;
+----
+2
+
+# a constant between -infinity and the truncated smallest value
+query II
+SELECT
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) > TIMESTAMP '290002-01-01 (BC) 00:00:00'),
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) <= TIMESTAMP '290002-01-01 (BC) 00:00:00');
+----
+2	1
+
+query II
+SELECT c, date_trunc('millennium', c) > TIMESTAMP '290002-01-01 (BC) 00:00:00' FROM ts ORDER BY c;
+----
+290309-12-21 (BC) 19:59:05.224192	true
+-infinity	false
+1970-01-01 00:00:00	true
+
+# the statistics of the column keep the smallest value after its row is gone
+statement ok
+DELETE FROM ts WHERE c < '-infinity'::TIMESTAMP;
+
+query II
+SELECT
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) > TIMESTAMP '290002-01-01 (BC) 00:00:00'),
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) <= TIMESTAMP '290002-01-01 (BC) 00:00:00');
+----
+1	1
+
+# a column that holds only the smallest value, then also -infinity, then the smallest value again
+statement ok
+CREATE TABLE smallest (c TIMESTAMP);
+
+statement ok
+INSERT INTO smallest VALUES (make_timestamp(-9223372036854775807 - 1));
+
+query II
+SELECT
+	(SELECT count(*) FROM smallest WHERE date_trunc('millennium', c) = TIMESTAMP '-infinity'),
+	(SELECT count(*) FROM smallest WHERE date_trunc('millennium', c) <> TIMESTAMP '-infinity');
+----
+0	1
+
+query II
+SELECT date_trunc('millennium', c), count(*) FROM smallest GROUP BY ALL ORDER BY ALL;
+----
+290001-01-01 (BC) 00:00:00	1
+
+statement ok
+INSERT INTO smallest VALUES ('-infinity');
+
+query I
+SELECT count(*) FROM smallest WHERE date_trunc('millennium', c) = TIMESTAMP '-infinity';
+----
+1
+
+query II
+SELECT date_trunc('millennium', c), count(*) FROM smallest GROUP BY ALL ORDER BY ALL;
+----
+-infinity	1
+290001-01-01 (BC) 00:00:00	1
+
+statement ok
+DELETE FROM smallest WHERE c = '-infinity';
+
+query I
+SELECT count(*) FROM smallest WHERE date_trunc('millennium', c) = TIMESTAMP '-infinity';
+----
+0
+
+query II
+SELECT date_trunc('millennium', c), count(*) FROM smallest GROUP BY ALL ORDER BY ALL;
+----
+290001-01-01 (BC) 00:00:00	1
+
+# infinity
+statement ok
+INSERT INTO ts VALUES (make_timestamp(-9223372036854775807 - 1)), ('infinity');
+
+query IIII
+SELECT
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) < 'infinity'::TIMESTAMP),
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) <= 'infinity'::TIMESTAMP),
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) > 'infinity'::TIMESTAMP),
+	(SELECT count(*) FROM ts WHERE date_trunc('millennium', c) >= 'infinity'::TIMESTAMP);
+----
+3	4	0	1

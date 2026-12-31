@@ -161,6 +161,9 @@ struct ICUDateFunc {
 	//! The statistics of a monotone function, as the engine derives them from the bounds of the arguments, except
 	//! when -infinity lies between the bounds of an argument: the result is NULL for it
 	static void PropagateFiniteMonotoneBounds(cxx::ScalarFunction::StatsInput &input);
+	//! The same for a function that returns infinities as they are, where -infinity is only outside the bounds
+	//! of the result when the smallest finite value lies below it in the range of an argument
+	static void PropagateInfinityPreservingBounds(cxx::ScalarFunction::StatsInput &input);
 	//! Initializes a CalendarCacheState from the function's BindData
 	static void InitCalendarCache(cxx::ScalarFunction::InitInput &input);
 

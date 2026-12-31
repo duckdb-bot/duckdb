@@ -20,10 +20,14 @@ class SkipResult : public ScannerResult {
 public:
 	static constexpr bool BLOCK_SCAN = false;
 
-	SkipResult(CSVStates &states, CSVStateMachine &state_machine, idx_t rows_to_skip);
+	SkipResult(CSVStates &states, CSVStateMachine &state_machine, idx_t rows_to_skip, bool skip_header);
 
 	idx_t row_count = 0;
 	idx_t rows_to_skip;
+	//! If the last row to skip is the header
+	const bool skip_header;
+	//! Number of delimiters in the current line
+	idx_t delimiter_count = 0;
 
 	//! Adds a Value to the result
 	static inline void AddValue(SkipResult &result, const idx_t buffer_pos);
@@ -41,13 +45,17 @@ public:
 	static inline bool UnsetComment(SkipResult &result, idx_t buffer_pos);
 	//! Internal code to add a row
 	inline void InternalAddRow();
+
+private:
+	//! If the current line is the header with all its columns in front of the comment
+	bool IsHeaderWithComment() const;
 };
 
 //! Scanner used to skip lines in a CSV File
 class SkipScanner : public BaseScanner {
 public:
 	SkipScanner(shared_ptr<CSVBufferManager> buffer_manager, const shared_ptr<CSVStateMachine> &state_machine,
-	            shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip);
+	            shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip, bool skip_header = false);
 
 	SkipResult &ParseChunk() override;
 

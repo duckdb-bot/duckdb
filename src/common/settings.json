@@ -1667,6 +1667,9 @@
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "1000",
+        "on_callbacks": [
+            "set"
+        ],
         "index": 136
     },
     {

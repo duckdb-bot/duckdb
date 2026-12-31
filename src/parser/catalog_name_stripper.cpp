@@ -5,6 +5,7 @@
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
@@ -50,26 +51,71 @@ static void StripUnboundType(LogicalType &type, const Identifier &catalog_name) 
 	type = LogicalType::UNBOUND(std::move(type_expr));
 }
 
-void CatalogNameStripper::StripMacroFunction(MacroFunction &macro, const Identifier &catalog_name) {
-	for (auto &type : macro.types) {
-		StripUnboundType(type, catalog_name);
+namespace {
+
+//! What is stripped, and what tells a method call on a lambda parameter with the name of the catalog
+struct StripInput {
+	StripInput(const Identifier &catalog_name_p,
+	           optional_ptr<const CatalogNameStripper::function_lookup_t> finds_function_p)
+	    : catalog_name(catalog_name_p), finds_function(finds_function_p) {
 	}
-	StripUnboundType(macro.return_type, catalog_name);
+
+	const Identifier &catalog_name;
+	//! Without it every name that starts with the catalog is stripped
+	optional_ptr<const CatalogNameStripper::function_lookup_t> finds_function;
+};
+
+} // namespace
+
+static void StripExpression(ParsedExpression &expr, const StripInput &input, bool shadowed);
+static void StripQueryNode(QueryNode &node, const StripInput &input, bool shadowed);
+
+static void StripMacro(MacroFunction &macro, const StripInput &input) {
+	for (auto &type : macro.types) {
+		StripUnboundType(type, input.catalog_name);
+	}
+	StripUnboundType(macro.return_type, input.catalog_name);
 	for (auto &default_param : macro.default_parameters) {
-		Strip(*default_param.second, catalog_name);
+		StripExpression(*default_param.second, input, false);
 	}
 	if (macro.type == MacroType::SCALAR_MACRO) {
-		Strip(*macro.Cast<ScalarMacroFunction>().expression, catalog_name);
+		StripExpression(*macro.Cast<ScalarMacroFunction>().expression, input, false);
 	} else if (macro.type == MacroType::TABLE_MACRO) {
-		Strip(*macro.Cast<TableMacroFunction>().query_node, catalog_name);
+		StripQueryNode(*macro.Cast<TableMacroFunction>().query_node, input, false);
 	}
+}
+
+void CatalogNameStripper::StripMacroFunction(MacroFunction &macro, const Identifier &catalog_name) {
+	StripMacro(macro, StripInput(catalog_name, nullptr));
 }
 
 void CatalogNameStripper::Strip(QualifiedName &name, const Identifier &catalog_name) {
 	StripCatalogFromName(name, catalog_name);
 }
 
-void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalog_name) {
+//! Whether the lambda has a parameter with the given name. An arrow can be the JSON operator, whose left side
+//! is a column, so only a lambda that is written with the keyword counts
+static bool HasParameter(const LambdaExpression &lambda, const Identifier &name) {
+	if (lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD) {
+		return false;
+	}
+	string error_message;
+	auto parameters = lambda.ExtractColumnRefExpressions(error_message);
+	if (!error_message.empty()) {
+		return false;
+	}
+	for (auto &parameter : parameters) {
+		if (parameter.get().Cast<ColumnRefExpression>().GetName() == name) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Strips the catalog from an expression. Inside a lambda with a parameter of that name (shadowed), a call with
+//! that name as its only qualifier can be a method call on the parameter
+static void StripExpression(ParsedExpression &expr, const StripInput &input, bool shadowed) {
+	auto &catalog_name = input.catalog_name;
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {
 		auto &col_ref = expr.Cast<ColumnRefExpression>();
@@ -86,15 +132,21 @@ void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalo
 	}
 	case ExpressionClass::SUBQUERY: {
 		auto &subquery = expr.Cast<SubqueryExpression>();
-		Strip(*subquery.SubqueryMutable()->node, catalog_name);
+		StripQueryNode(*subquery.SubqueryMutable()->node, input, shadowed);
 		if (subquery.GetChild()) {
-			Strip(*subquery.GetChildMutable(), catalog_name);
+			StripExpression(*subquery.GetChildMutable(), input, shadowed);
 		}
 		return;
 	}
 	case ExpressionClass::FUNCTION: {
 		auto &func = expr.Cast<FunctionExpression>();
 		auto name = func.GetQualifiedName();
+		if (shadowed && name.Catalog().empty() && name.Schema() == catalog_name &&
+		    (*input.finds_function)(name.Name())) {
+			// a method call on the lambda parameter, the receiver becomes the first argument
+			func.GetArgumentsMutable().insert(func.GetArgumentsMutable().begin(),
+			                                  make_uniq_base<ParsedExpression, ColumnRefExpression>(name.Schema()));
+		}
 		// keep the whole schema path, which a nested schema makes longer than one schema
 		StripCatalogFromName(name, catalog_name);
 		func.SetQualifiedName(std::move(name));
@@ -107,9 +159,12 @@ void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalo
 		window.SetQualifiedName(std::move(name));
 		break;
 	}
+	case ExpressionClass::LAMBDA:
+		shadowed = shadowed || (input.finds_function && HasParameter(expr.Cast<LambdaExpression>(), catalog_name));
+		break;
 	case ExpressionClass::CAST:
 		// the cast target is not an expression child, so the children enumeration below only visits the cast value
-		Strip(expr.Cast<CastExpression>().TargetTypeMutable(), catalog_name);
+		StripExpression(expr.Cast<CastExpression>().TargetTypeMutable(), input, shadowed);
 		break;
 	case ExpressionClass::TYPE: {
 		auto &type_expr = expr.Cast<TypeExpression>();
@@ -123,7 +178,12 @@ void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalo
 	default:
 		break;
 	}
-	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { Strip(child, catalog_name); });
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { StripExpression(child, input, shadowed); });
+}
+
+void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalog_name) {
+	StripExpression(expr, StripInput(catalog_name, nullptr), false);
 }
 
 void CatalogNameStripper::Strip(TableRef &ref, const Identifier &catalog_name) {
@@ -140,9 +200,10 @@ void CatalogNameStripper::Strip(TableRef &ref, const Identifier &catalog_name) {
 	    });
 }
 
-void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name) {
+static void StripQueryNode(QueryNode &node, const StripInput &input, bool shadowed) {
+	auto &catalog_name = input.catalog_name;
 	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
-	    node, [&](unique_ptr<ParsedExpression> &expr) { Strip(*expr, catalog_name); },
+	    node, [&](unique_ptr<ParsedExpression> &expr) { StripExpression(*expr, input, shadowed); },
 	    [&](TableRef &child) {
 		    if (child.type != TableReferenceType::BASE_TABLE) {
 			    return;
@@ -159,10 +220,19 @@ void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name)
 		    }
 		    for (auto &macro : child.cte_map.macros) {
 			    for (auto &function : macro.functions) {
-				    StripMacroFunction(*function, catalog_name);
+				    StripMacro(*function, input);
 			    }
 		    }
 	    });
+}
+
+void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name) {
+	StripQueryNode(node, StripInput(catalog_name, nullptr), false);
+}
+
+void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name,
+                                const function_lookup_t &finds_function) {
+	StripQueryNode(node, StripInput(catalog_name, &finds_function), false);
 }
 
 void CatalogNameStripper::Strip(CreateInfo &info, const Identifier &catalog_name) {

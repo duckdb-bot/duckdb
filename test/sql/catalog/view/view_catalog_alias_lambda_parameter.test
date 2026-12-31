@@ -1,0 +1,266 @@
+# name: test/sql/catalog/view/view_catalog_alias_lambda_parameter.test
+# description: A view keeps a method call on a lambda parameter that is named like the database of the view
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_lambda_parameter.db' AS q;
+
+statement ok
+CREATE TABLE q.t (l DOUBLE[], li INTEGER[]);
+
+statement ok
+INSERT INTO q.t VALUES ([-1.26, -2.74], [-1, -2]);
+
+# a method call on the parameter keeps its receiver, as the first argument
+statement ok
+CREATE VIEW q.v_round AS SELECT list_transform(l, lambda q: q.round(1)) AS r FROM q.t;
+
+query I
+SELECT r FROM q.v_round;
+----
+[-1.3, -2.7]
+
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_round';
+----
+CREATE VIEW v_round AS SELECT list_transform(l, (lambda q: round(q, 1))) AS r FROM t;
+
+statement ok
+CREATE VIEW q.v_abs AS SELECT list_transform(li, lambda q: q.abs()) AS r FROM q.t;
+
+query I
+SELECT r FROM q.v_abs;
+----
+[1, 2]
+
+# a chain of methods, a lambda inside the lambda, list_filter and a lambda in WHERE
+statement ok
+CREATE VIEW q.v_chain AS SELECT list_transform(l, lambda q: q.round(1).abs()) AS r FROM q.t;
+
+query I
+SELECT r FROM q.v_chain;
+----
+[1.3, 2.7]
+
+statement ok
+CREATE VIEW q.v_nested AS
+SELECT list_transform(li, lambda q: list_transform([1], lambda y: q.abs() + y)) AS r FROM q.t;
+
+query I
+SELECT r FROM q.v_nested;
+----
+[[2], [3]]
+
+statement ok
+CREATE VIEW q.v_filter AS SELECT list_filter(li, lambda q: q.abs() > 1) AS r FROM q.t;
+
+query I
+SELECT r FROM q.v_filter;
+----
+[-2]
+
+statement ok
+CREATE VIEW q.v_where AS SELECT li AS r FROM q.t WHERE list_transform(l, lambda q: q.round(1)) = [-1.3, -2.7];
+
+query I
+SELECT r FROM q.v_where;
+----
+[-1, -2]
+
+# a parameter that is written in another case, and the second parameter of a lambda
+statement ok
+CREATE VIEW q.v_case AS
+SELECT list_transform(l, lambda Q: q.round(1)) AS r, list_transform(li, lambda x, q: q.abs() + x) AS r2 FROM q.t;
+
+query II
+SELECT r, r2 FROM q.v_case;
+----
+[-1.3, -2.7]	[0, 0]
+
+# outside the lambda the name of the database is dropped as before
+statement ok
+CREATE VIEW q.v_outside AS
+SELECT q.main.t.li AS r, list_transform(q.t.l, lambda q: q.round(1)) AS r2 FROM q.main.t;
+
+query II
+SELECT r, r2 FROM q.v_outside;
+----
+[-1, -2]	[-1.3, -2.7]
+
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_outside';
+----
+CREATE VIEW v_outside AS SELECT main.t.li AS r, list_transform(t.l, (lambda q: round(q, 1))) AS r2 FROM main.t;
+
+# also after the lambda
+statement ok
+CREATE VIEW q.v_after AS SELECT list_transform(l, lambda q: q.round(1)) AS r, q.t.li AS r2 FROM q.t;
+
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_after';
+----
+CREATE VIEW v_after AS SELECT list_transform(l, (lambda q: round(q, 1))) AS r, t.li AS r2 FROM t;
+
+# a macro of the database with the name of the method takes the call, as it does for another parameter name
+statement ok
+CREATE MACRO q.abs(x) AS 42;
+
+statement ok
+CREATE VIEW q.v_macro AS
+SELECT list_transform(li, lambda q: q.abs()) AS r, list_transform(li, lambda p: p.abs()) AS r2 FROM q.t;
+
+query II
+SELECT r, r2 FROM q.v_macro;
+----
+[42, 42]	[42, 42]
+
+statement ok
+DROP MACRO q.abs;
+
+# a function of the database that is called in a lambda with another parameter loses the name of the database
+statement ok
+CREATE MACRO q.twice(x) AS x * 2;
+
+statement ok
+CREATE VIEW q.v_catalog_function AS SELECT list_transform(li, lambda y: q.twice(y)) AS r FROM q.t;
+
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_catalog_function';
+----
+CREATE VIEW v_catalog_function AS SELECT list_transform(li, (lambda y: twice(y))) AS r FROM t;
+
+# inside such a lambda a function in a schema of the database and a column of a table are names of the database
+statement ok
+CREATE SCHEMA q.s;
+
+statement ok
+CREATE MACRO q.s.f(x) AS x + 100;
+
+statement ok
+CREATE TABLE q.c (i INTEGER);
+
+statement ok
+INSERT INTO q.c VALUES (7);
+
+statement ok
+CREATE VIEW q.v_schema_function AS SELECT list_transform(li, lambda q: q.s.f(q)) AS r FROM q.t;
+
+statement ok
+CREATE VIEW q.v_column AS
+SELECT list_transform(li, lambda q: q.main.c.i) AS r, list_transform(li, lambda q: q.c.i + q) AS r2 FROM q.t, q.c;
+
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_schema_function';
+----
+CREATE VIEW v_schema_function AS SELECT list_transform(li, (lambda q: s.f(q))) AS r FROM t;
+
+query II
+SELECT r, r2 FROM q.v_column;
+----
+[7, 7]	[6, 5]
+
+# and so is a column that is read through the alias of its table
+statement ok
+CREATE VIEW q.v_alias AS SELECT list_transform(li, lambda q: q.u.i) AS r FROM q.t, q.c AS u;
+
+query I
+SELECT r FROM q.v_alias;
+----
+[7, 7]
+
+# and so is a macro of the database that the query finds only with the name of the database
+statement ok
+CREATE MACRO q.m(a, b := 5) AS 10 * a + b;
+
+statement ok
+CREATE VIEW q.v_two_part AS
+SELECT list_transform(li, lambda q: q.m(3)) AS r, list_transform(li, lambda q: q.twice(q)) AS r2 FROM q.t;
+
+query II
+SELECT r, r2 FROM q.v_two_part;
+----
+[35, 35]	[-2, -4]
+
+# a temporary view and a parameter named temp
+statement ok
+CREATE TEMP VIEW temp_round AS SELECT list_transform([-1.26], lambda temp: temp.round(1)) AS r;
+
+query I
+SELECT r FROM temp_round;
+----
+[-1.3]
+
+# a table macro of the WITH clause with the name of a macro of the database does not make the call a method
+statement ok
+CREATE TEMP MACRO m(a, b := 5) AS 10 * a + b;
+
+statement ok
+CREATE TEMP VIEW temp_table_macro AS
+WITH MACRO m(x) AS TABLE SELECT x AS i SELECT list_transform([1, 2], lambda temp: temp.m(3)) AS r;
+
+query I
+SELECT r FROM temp_table_macro;
+----
+[35, 35]
+
+# the views read the same under another name of the database
+statement ok
+DETACH q;
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_lambda_parameter.db' AS other;
+
+query I
+SELECT r FROM other.v_round;
+----
+[-1.3, -2.7]
+
+query I
+SELECT r FROM other.v_catalog_function;
+----
+[-2, -4]
+
+query I
+SELECT r FROM other.v_schema_function;
+----
+[99, 98]
+
+query II
+SELECT r, r2 FROM other.v_column;
+----
+[7, 7]	[6, 5]
+
+query II
+SELECT r, r2 FROM other.v_two_part;
+----
+[35, 35]	[-2, -4]
+
+query II
+SELECT r, r2 FROM other.v_case;
+----
+[-1.3, -2.7]	[0, 0]
+
+query I
+SELECT r FROM other.v_alias;
+----
+[7, 7]
+
+# another database that gets the old name does not take the calls
+statement ok
+ATTACH ':memory:' AS q;
+
+statement ok
+CREATE SCHEMA q.s;
+
+statement ok
+CREATE MACRO q.s.f(x) AS x + 900;
+
+query I
+SELECT r FROM other.v_schema_function;
+----
+[99, 98]
+
+query I
+SELECT r FROM other.v_round;
+----
+[-1.3, -2.7]

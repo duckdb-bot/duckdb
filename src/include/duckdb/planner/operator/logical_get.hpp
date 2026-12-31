@@ -106,6 +106,8 @@ public:
 	unique_ptr<ExpressionFilter> BindPushdownExpression(ClientContext &context, const Expression &expression) const;
 	//! Whether changing the relative order of required scan predicates preserves their evaluation obligations.
 	bool CanReorderFilters() const;
+	//! Offers filters to the function, which removes the ones it consumes from the list. The scan retains those.
+	void PushdownComplexFilter(ClientContext &context, vector<unique_ptr<Expression>> &filters);
 
 public:
 	void SetColumnIds(vector<ColumnIndex> &&column_ids);

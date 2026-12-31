@@ -18,6 +18,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/bound_expression_sql_exporter.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
 #include "duckdb/function/table_function_input.hpp"
 
@@ -340,6 +341,14 @@ SQLSourceQueryResult LogicalPlanSQLExportHelpers::ReconstructSQLSource(ClientCon
 			                                   get.returned_types[index]};
 		};
 		for (auto &predicate : *get.extra_info.file_filter_expressions) {
+			if (ExpressionFilter::IsOptionalExpression(*predicate)) {
+				// a pruning hint does not decide which rows the scan returns
+				continue;
+			}
+			if (predicate->IsVolatile()) {
+				// the function may have left this filter in another form, which would evaluate it twice
+				return {nullptr, "to_sql_callback_declined_without_guard"};
+			}
 			auto exported = BoundExpressionSQLExporter::Export(*predicate, export_context);
 			if (exported.HasError()) {
 				return {nullptr, "to_sql_callback_declined_without_guard"};

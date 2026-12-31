@@ -31,12 +31,15 @@ public:
 
 	bool operator==(const ExtraOperatorInfo &other) const {
 		return file_filters == other.file_filters && total_files == other.total_files &&
-		       filtered_files == other.filtered_files && sample_options == other.sample_options;
+		       filtered_files == other.filtered_files && sample_options == other.sample_options &&
+		       file_filter_expressions.has_value() == other.file_filter_expressions.has_value() &&
+		       (!file_filter_expressions ||
+		        Expression::ListEquals(*file_filter_expressions, *other.file_filter_expressions));
 	}
 
 	//! Filters that have been pushed down into the main file list
 	string file_filters;
-	//! Consumed file predicates with bindings in the unprojected source column space.
+	//! Predicates the scan function consumed, with bindings in the unprojected source column space.
 	optional<vector<unique_ptr<Expression>>> file_filter_expressions;
 	//! Total size of file list
 	optional_idx total_files;

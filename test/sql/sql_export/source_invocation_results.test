@@ -154,6 +154,14 @@ SELECT i FROM read_parquet('{TEST_DIR}/retained_predicates_parquet/*/*.parquet',
 query I nosort file_predicate_parquet4
 SELECT i FROM read_parquet('{TEST_DIR}/retained_predicates_parquet/*/*.parquet',hive_partitioning := true) WHERE array_to_string([p::VARCHAR, 'x'], '/') = '1/x' ORDER BY i;
 
+# the two aggregates share a scan that also receives an optional filter on p
+query II nosort file_predicate_parquet5
+SELECT (SELECT count(*) FROM read_parquet('{TEST_DIR}/retained_predicates_parquet/*/*.parquet',hive_partitioning := true) WHERE p<2), (SELECT count(*) FROM read_parquet('{TEST_DIR}/retained_predicates_parquet/*/*.parquet',hive_partitioning := true) WHERE p>=2);
+
+# the optimizer visits this scan again after it pruned every file
+query I nosort file_predicate_parquet6
+WITH files AS MATERIALIZED (SELECT i FROM read_parquet('{TEST_DIR}/retained_predicates_parquet/*/*.parquet',hive_partitioning := true) WHERE p=99 AND random()<2) SELECT count(*) FROM files;
+
 endloop
 
 reset label file_predicate_parquet0
@@ -165,5 +173,9 @@ reset label file_predicate_parquet2
 reset label file_predicate_parquet3
 
 reset label file_predicate_parquet4
+
+reset label file_predicate_parquet5
+
+reset label file_predicate_parquet6
 
 endloop

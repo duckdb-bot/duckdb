@@ -324,12 +324,8 @@ void HivePartitioning::ApplyFiltersToFileList(ClientContext &context, vector<Ope
 	unordered_set<idx_t> filters_applied_to_files;
 	auto table_index = info.table_index;
 
-	if ((!filter_info.filename_enabled && !filter_info.hive_enabled) || filters.empty()) {
+	if ((!filter_info.filename_enabled && !filter_info.hive_enabled) || filters.empty() || files.empty()) {
 		return;
-	}
-
-	if (!info.extra_info.total_files.IsValid()) {
-		info.extra_info.file_filter_expressions = vector<unique_ptr<Expression>>();
 	}
 
 	vector<unordered_map<ProjectionIndex, PartitioningColumnValue>> known_values;
@@ -377,35 +373,6 @@ void HivePartitioning::ApplyFiltersToFileList(ClientContext &context, vector<Ope
 	}
 
 	D_ASSERT(filters.size() >= pruned_filters.size());
-
-	for (idx_t i = 0; i < filters.size() && info.extra_info.file_filter_expressions; i++) {
-		if (have_preserved_filter[i]) {
-			continue;
-		}
-		auto retained = filters[i]->Copy();
-		bool representable = true;
-		retained = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
-		    std::move(retained), [&](const BoundColumnRefExpression &column) -> unique_ptr<Expression> {
-			    auto binding = column.Binding();
-			    if (column.Depth() != 0 || binding.table_index != table_index ||
-			        binding.column_index.GetIndex() >= info.column_indexes.size()) {
-				    representable = false;
-				    return nullptr;
-			    }
-			    auto &index = info.column_indexes[binding.column_index.GetIndex()];
-			    if (index.IsVirtualColumn() || index.IsPushdownExtract() || index.HasType()) {
-				    representable = false;
-				    return nullptr;
-			    }
-			    return column.WithBinding(ColumnBinding(TableIndex(ExtraOperatorInfo::FILE_FILTER_TABLE_INDEX),
-			                                            ProjectionIndex(index.GetPrimaryIndex())));
-		    });
-		if (!representable) {
-			info.extra_info.file_filter_expressions.reset();
-			break;
-		}
-		info.extra_info.file_filter_expressions->push_back(std::move(retained));
-	}
 
 	info.extra_info.total_files = files.size();
 	info.extra_info.filtered_files = pruned_files.size();

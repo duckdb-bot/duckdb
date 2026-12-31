@@ -1,20 +1,19 @@
 # name: test/sql/json/issues/issue10751and11152.test
-# description: Test issue 10751 and 11152 - Duplicate keys in JSON object ignore_errors
+# description: Test issue 10751 and 11152 - Keys that differ only in case and ignore_errors
 # group: [issues]
 
 require json
 
 # issue 10751
-statement error
+statement ok
 create or replace table json_test as select * from read_json_auto('{DATA_DIR}/json/10751.json', format = 'newline_delimited');
+
+query II
+select properties.Platform, properties.platform_1 from json_test;
 ----
-Not implemented Error: Duplicate name
-
-statement ok
-create table json_test as select * from read_json_auto('{DATA_DIR}/json/10751.json', format = 'newline_delimited', ignore_errors=true);
-
-statement ok
-select * from json_test;
+google	google
+google	google
+google	google
 
 # issue 11152
 statement error

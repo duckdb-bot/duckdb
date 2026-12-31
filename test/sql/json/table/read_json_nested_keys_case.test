@@ -1,0 +1,90 @@
+# name: test/sql/json/table/read_json_nested_keys_case.test
+# description: Nested JSON keys that differ only in case are read into fields with different names
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT * FROM (VALUES
+	('{"outer":{"x":1,"X":2}}'),
+	('{"outer":{"X":3}}')
+) t(line)) TO '{TEST_DIR}/nested_case.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+foreach ignore_errors false true
+
+query II
+SELECT typeof("outer"), "outer" FROM read_json('{TEST_DIR}/nested_case.json', ignore_errors := {ignore_errors});
+----
+STRUCT(x BIGINT, X_1 BIGINT)	{'x': 1, 'X_1': 2}
+STRUCT(x BIGINT, X_1 BIGINT)	{'x': NULL, 'X_1': 3}
+
+endloop
+
+# the file has one column when the lines are not read as records
+query I
+SELECT json FROM read_json('{TEST_DIR}/nested_case.json', records := false);
+----
+{'outer': {'x': 1, 'X_1': 2}}
+{'outer': {'x': NULL, 'X_1': 3}}
+
+# only one of the fields is read
+query I
+SELECT "outer".X_1 FROM read_json('{TEST_DIR}/nested_case.json');
+----
+2
+3
+
+# a key can be the new name of a field, in the same object or in another one
+statement ok
+COPY (SELECT * FROM (VALUES
+	('{"a":{"x":1,"X":2,"X_1":{"y":"b","Y":3}},"A":{"x":4,"X_1":{"y":"c","Y_1":5}}}')
+) t(line)) TO '{TEST_DIR}/nested_case_names.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+query II
+SELECT a, A_1 FROM read_json('{TEST_DIR}/nested_case_names.json');
+----
+{'x': 1, 'X_1': 2, 'X_1_1': {'y': b, 'Y_1': 3}}	{'x': 4, 'X_1': {'y': c, 'Y_1': 5}}
+
+query II
+SELECT A_1.X_1.y, a.X_1_1.Y_1 FROM read_json('{TEST_DIR}/nested_case_names.json');
+----
+c	3
+
+# objects in lists and in maps
+statement ok
+COPY (SELECT * FROM (VALUES
+	('{"l":[{"x":1},{"X":"b"},null],"m":{"k":[{"x":2}],"K":[{"X":"c","x":3}]}}')
+) t(line)) TO '{TEST_DIR}/nested_case_lists.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+query II
+SELECT l, m FROM read_json('{TEST_DIR}/nested_case_lists.json', map_inference_threshold := 1);
+----
+[{'x': 1, 'X_1': NULL}, {'x': NULL, 'X_1': b}, NULL]	{k=[{'x': 2, 'X_1': NULL}], K=[{'x': 3, 'X_1': c}]}
+
+# the spellings are in different files
+statement ok
+COPY (SELECT '{"outer":{"X":4}}') TO '{TEST_DIR}/nested_case_2.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+statement ok
+COPY (SELECT '{"outer":{"x":5}}') TO '{TEST_DIR}/nested_case_3.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+foreach union_by_name false true
+
+query I
+SELECT "outer" FROM read_json(['{TEST_DIR}/nested_case_2.json', '{TEST_DIR}/nested_case_3.json'], union_by_name := {union_by_name}) ORDER BY ALL;
+----
+{'X': 4, 'x_1': NULL}
+{'X': NULL, 'x_1': 5}
+
+endloop
+
+# nested properties of a GeoJSON feature
+statement ok
+COPY (SELECT * FROM (VALUES
+	('{"type":"Feature","id":{"x":1,"X":2},"geometry":{"type":"Point","coordinates":[1,2]},"properties":{"p":{"x":3,"X":4}}}')
+) t(line)) TO '{TEST_DIR}/nested_case.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
+
+query II
+SELECT id, p FROM read_json('{TEST_DIR}/nested_case.geojsonl', geojson := true);
+----
+{'x': 1, 'X_1': 2}	{'x': 3, 'X_1': 4}

@@ -199,6 +199,8 @@ public:
 	//! arguments resolves a column. Invalid when no argument resolves a column at or beyond `start` -
 	//! at `start == 0` that pins a constant-only aggregate to the scope it appears in.
 	optional_idx ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start);
+	//! Whether the scope binds one of the names of the aggregate that resolve to it
+	bool BindsAggregateColumn(const FunctionExpression &aggregate, idx_t scope, idx_t depth);
 	//! The innermost scope at or beyond `start` in which any column of the expression resolves
 	optional_idx ResolveExpressionOwner(const ParsedExpression &expr, idx_t start);
 	//! The innermost scope at or beyond `start` in which any of the columns resolves
@@ -223,7 +225,8 @@ public:
 
 	//! Bind an aggregate owned by an enclosing scope, starting at the given scope. Ownership follows from
 	//! column resolutions, which are only a lower bound, so a scope that owns the aggregate but cannot
-	//! bind it is passed over and the search continues outward.
+	//! bind it is passed over and the search continues outward. The search ends at a scope whose clause
+	//! refuses the aggregate and that binds one of its names.
 	BindResult BindAggregateInEnclosingScope(const FunctionExpression &aggregate, idx_t owner, idx_t depth);
 
 	//! Bind a GROUPING owned by an enclosing scope, starting at the given scope. A scope that groups by

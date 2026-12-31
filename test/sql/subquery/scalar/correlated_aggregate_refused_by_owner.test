@@ -1,0 +1,194 @@
+# name: test/sql/subquery/scalar/correlated_aggregate_refused_by_owner.test
+# description: An aggregate that the clause of its own query refuses is not taken by an enclosing query
+# group: [scalar]
+
+statement ok
+CREATE TABLE s (id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO s VALUES (1, 10), (2, 20), (3, 30);
+
+statement ok
+CREATE TABLE o (v INTEGER);
+
+statement ok
+INSERT INTO o VALUES (100), (200);
+
+statement ok
+CREATE TABLE o2 (z INTEGER);
+
+statement ok
+INSERT INTO o2 VALUES (100), (200);
+
+# the WHERE clause of the query that has the column refuses the aggregate, at the top level
+statement error
+SELECT count(*) FROM s WHERE (SELECT sum(v)) > 100;
+----
+<REGEX>:Binder Error:.*WHERE clause cannot contain aggregates.*
+
+# and below an enclosing query, whether that has a column of the same name or not
+statement error
+SELECT (SELECT count(*) FROM s WHERE (SELECT sum(v)) > 100) FROM o2;
+----
+<REGEX>:Binder Error:.*WHERE clause cannot contain aggregates.*
+
+statement error
+SELECT (SELECT count(*) FROM s WHERE (SELECT sum(v)) > 100) FROM o;
+----
+<REGEX>:Binder Error:.*WHERE clause cannot contain aggregates.*
+
+# a GROUP BY, a join condition, two levels and a CTE
+statement error
+SELECT (SELECT count(*) FROM s GROUP BY (SELECT sum(v))) FROM o;
+----
+<REGEX>:Binder Error:.*GROUP BY clause cannot contain aggregates.*
+
+statement error
+SELECT (SELECT count(*) FROM s JOIN (SELECT 1 AS w) s2 ON (SELECT sum(v)) > s2.w) FROM o;
+----
+<REGEX>:Binder Error:.*cannot contain aggregates.*
+
+statement error
+SELECT (SELECT (SELECT count(*) FROM s WHERE (SELECT sum(v)) > 100) FROM o2) FROM o;
+----
+<REGEX>:Binder Error:.*WHERE clause cannot contain aggregates.*
+
+statement error
+WITH c AS (SELECT * FROM o) SELECT (SELECT count(*) FROM s WHERE (SELECT sum(v)) > 100) FROM c;
+----
+<REGEX>:Binder Error:.*WHERE clause cannot contain aggregates.*
+
+# a column that only the FILTER or the ORDER BY of the aggregate reads
+statement error
+SELECT (SELECT count(*) FROM s WHERE (SELECT count(*) FILTER (WHERE v > 0)) > 0) FROM o;
+----
+<REGEX>:Binder Error:.*WHERE clause cannot contain aggregates.*
+
+statement error
+SELECT (SELECT count(*) FROM s WHERE (SELECT first(1 ORDER BY v)) > 0) FROM o;
+----
+<REGEX>:Binder Error:.*WHERE clause cannot contain aggregates.*
+
+# a field of a struct column of the inner query
+statement error
+SELECT (SELECT count(*) FROM (SELECT {'v': 1} AS o) inner_t WHERE (SELECT sum(o.v)) > 0) FROM o;
+----
+<REGEX>:Binder Error:.*WHERE clause cannot contain aggregates.*
+
+# a column of the inner query whose type is NULL has every field
+statement error
+SELECT (SELECT count(*) FROM (SELECT NULL AS o) inner_t WHERE (SELECT sum(o.v)) IS NULL) FROM o GROUP BY o.v;
+----
+<REGEX>:Binder Error:.*WHERE clause cannot contain aggregates.*
+
+# a generated column that is a constant
+statement ok
+CREATE TABLE g (id INTEGER, v INTEGER GENERATED ALWAYS AS (10));
+
+statement ok
+INSERT INTO g (id) VALUES (1), (2);
+
+statement error
+SELECT (SELECT count(*) FROM g WHERE (SELECT sum(v)) > 0) FROM o;
+----
+<REGEX>:Binder Error:.*WHERE clause cannot contain aggregates.*
+
+# an alias of the select list, for a constant and for a column of the enclosing query
+statement ok
+CREATE TABLE ox (v INTEGER, x INTEGER);
+
+statement ok
+INSERT INTO ox VALUES (100, 9), (200, 9);
+
+statement error
+SELECT (SELECT 1 AS x WHERE (SELECT sum(x)) > 0) FROM ox;
+----
+<REGEX>:Binder Error:.*WHERE clause cannot contain aggregates.*
+
+statement error
+SELECT (SELECT ox.v AS x FROM s WHERE (SELECT sum(x)) = 9 LIMIT 1) FROM ox GROUP BY v;
+----
+<REGEX>:Binder Error:.*WHERE clause cannot contain aggregates.*
+
+# an inner column that only shadows the name of an enclosing table does not own the aggregate
+query I
+SELECT (SELECT count(*) FROM (SELECT 1 AS o) inner_t WHERE (SELECT sum(o.v)) > 0) FROM o GROUP BY o.v ORDER BY ALL;
+----
+1
+1
+
+# neither does an alias of the select list that the WHERE clause cannot bind
+query I
+SELECT (SELECT sum(id) AS x FROM s WHERE (SELECT sum(x)) > 0) FROM ox;
+----
+6
+
+# HAVING and the select list take the aggregate in the inner query
+query I
+SELECT (SELECT count(*) FROM s HAVING (SELECT sum(v)) > 0) FROM o;
+----
+3
+3
+
+query I
+SELECT (SELECT (SELECT sum(v)) FROM s) FROM o;
+----
+60
+60
+
+# a column that only the enclosing query has is aggregated there
+query I
+SELECT (SELECT sum(z)) FROM o2;
+----
+300
+
+query I
+SELECT (SELECT count(*) FROM s WHERE v > 15) FROM o;
+----
+2
+2
+
+# a condition of MATCH_RECOGNIZE that refuses the aggregate
+foreach navigation PREV NEXT FIRST LAST
+
+statement error
+SELECT (SELECT w FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES v AS w PATTERN (A+)
+DEFINE A AS {navigation}((SELECT sum(v))) IS NULL)) FROM o;
+----
+<REGEX>:Binder Error:.*An aggregate reads the rows of the match, so it cannot be part of.*
+
+endloop
+
+query I
+SELECT (SELECT w FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES v AS w PATTERN (A+) DEFINE A AS PREV(v) IS NULL)) FROM o;
+----
+10
+10
+
+# a struct column of the pattern input owns the aggregate when it has the field
+statement error
+SELECT (SELECT w FROM (SELECT 1 AS id, {'v': 1} AS o) t MATCH_RECOGNIZE (ORDER BY id MEASURES id AS w PATTERN (A+)
+DEFINE A AS PREV((SELECT sum(o.v))) IS NULL)) FROM o GROUP BY o.v;
+----
+<REGEX>:Binder Error:.*An aggregate reads the rows of the match, so it cannot be part of a window function.*
+
+query I
+SELECT (SELECT w FROM (SELECT 1 AS id, {'w': 1} AS o) t MATCH_RECOGNIZE (ORDER BY id MEASURES id AS w PATTERN (A+)
+DEFINE A AS PREV((SELECT sum(o.v))) IS NULL)) FROM o GROUP BY o.v ORDER BY ALL;
+----
+1
+1
+
+# the condition refuses DISTINCT on an aggregate of its own rows
+statement error
+SELECT (SELECT w FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES v AS w PATTERN (A+)
+DEFINE A AS (SELECT sum(DISTINCT v)) > 0)) FROM o;
+----
+<REGEX>:Binder Error:.*DISTINCT, FILTER and ORDER BY are not supported on an aggregate in a DEFINE condition.*
+
+# and an aggregate of two arguments, both of which the enclosing query has as well
+statement error
+SELECT (SELECT w FROM s MATCH_RECOGNIZE (ORDER BY id MEASURES v AS w PATTERN (A+)
+DEFINE A AS (SELECT arg_max(v, id)) > 0)) FROM s AS enclosing;
+----
+<REGEX>:Binder Error:.*reads one expression of the match's rows, so ARG_MAX\(\) is not supported there yet.*

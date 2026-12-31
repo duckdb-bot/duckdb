@@ -1,0 +1,186 @@
+# name: test/sql/upsert/upsert_nested_lambda.test
+# description: A lambda in ON CONFLICT DO UPDATE whose body is itself a lambda function
+# group: [upsert]
+
+statement ok
+CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER, l INTEGER[][]);
+
+statement ok
+INSERT INTO t VALUES (1, 100, [[1, 2], [3]]);
+
+statement ok
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x: list_transform(x, lambda y: y + 1));
+
+query III
+SELECT * FROM t;
+----
+1	100	[[11, 21], [31]]
+
+# the inner lambda reads the outer parameter, a column of the table and an EXCLUDED column
+statement ok
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET
+	l = list_transform(EXCLUDED.l, lambda x: list_transform(x, lambda y: y + n + len(x) + EXCLUDED.n));
+
+query I
+SELECT l FROM t;
+----
+[[312, 322], [331]]
+
+# a list comprehension
+statement ok
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x: [e + n FOR e IN x IF e > 10]);
+
+query I
+SELECT l FROM t;
+----
+[[120], [130]]
+
+statement ok
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x: list_filter(x, lambda y: y > n - 85));
+
+query I
+SELECT l FROM t;
+----
+[[20], [30]]
+
+# an inner parameter with the name of a column
+statement ok
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x: list_transform(x, lambda n: n + 1));
+
+query I
+SELECT l FROM t;
+----
+[[11, 21], [31]]
+
+# the inner body is a column of the table
+statement ok
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x: list_transform(x, lambda y: n));
+
+query I
+SELECT l FROM t;
+----
+[[100, 100], [100]]
+
+# also when the inner parameter repeats the outer one
+statement ok
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x: list_transform(x, lambda x: n + x));
+
+query I
+SELECT l FROM t;
+----
+[[110, 120], [130]]
+
+statement ok
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x: list_transform(x, lambda x: n));
+
+query I
+SELECT l FROM t;
+----
+[[100, 100], [100]]
+
+# two parameters
+statement ok
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x, i: list_transform(x, lambda y: y + i));
+
+query I
+SELECT l FROM t;
+----
+[[11, 21], [32]]
+
+statement ok
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET
+	l = list_transform(EXCLUDED.l, lambda x, i: list_transform(x, lambda y, k: y + k + i));
+
+query I
+SELECT l FROM t;
+----
+[[12, 23], [33]]
+
+# in WHERE
+statement ok
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = EXCLUDED.l
+WHERE list_transform(l, lambda x: list_transform(x, lambda y: y + n)) = [[112, 123], [133]];
+
+query I
+SELECT l FROM t;
+----
+[[10, 20], [30]]
+
+statement ok
+INSERT INTO t VALUES (1, 200, [[0]])
+ON CONFLICT (id) DO UPDATE SET l = EXCLUDED.l
+WHERE list_transform(l, lambda x: list_transform(x, lambda y: y + n)) = [[0]];
+
+query III
+SELECT * FROM t;
+----
+1	100	[[10, 20], [30]]
+
+# three levels
+statement ok
+CREATE TABLE deep(id INTEGER PRIMARY KEY, c INTEGER[][][]);
+
+statement ok
+INSERT INTO deep VALUES (1, [[[1]]]);
+
+statement ok
+INSERT INTO deep VALUES (1, [[[10, 20]], [[30]]])
+ON CONFLICT (id) DO UPDATE SET
+	c = list_transform(EXCLUDED.c, lambda x: list_transform(x, lambda y: list_transform(y, lambda z: z + len(x))));
+
+query I
+SELECT c FROM deep;
+----
+[[[11, 21]], [[31]]]
+
+# a column with the name of a lambda parameter is the column again after the lambda
+statement ok
+CREATE TABLE named(id INTEGER PRIMARY KEY, x INTEGER, y INTEGER, l INTEGER[][], li INTEGER[]);
+
+statement ok
+INSERT INTO named VALUES (1, 7, 8, [[1, 2], [3]], [0]);
+
+statement ok
+INSERT INTO named VALUES (1, 70, 80, [[10, 20], [30]], [40])
+ON CONFLICT (id) DO UPDATE SET
+	l = list_transform(EXCLUDED.l, lambda x: list_transform(x, lambda y: y + 1)) || [[x, y]];
+
+query I
+SELECT l FROM named;
+----
+[[11, 21], [31], [7, 8]]
+
+# also in the argument that follows the inner lambda
+statement ok
+INSERT INTO named VALUES (1, 70, 80, [[10, 20], [30]], [40])
+ON CONFLICT (id) DO UPDATE SET li = list_transform(EXCLUDED.l, lambda x: list_reduce(x, lambda y, z: y + z, y));
+
+query I
+SELECT li FROM named;
+----
+[38, 38]
+
+# a lambda that is the whole body of a lambda stays an invalid lambda expression
+statement error
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET l = list_transform(EXCLUDED.l, lambda x: lambda y: y + 1);
+----
+invalid lambda expression
+
+statement error
+INSERT INTO t VALUES (1, 200, [[10, 20], [30]])
+ON CONFLICT (id) DO UPDATE SET
+	l = list_transform(EXCLUDED.l, lambda x: list_transform(x, lambda y: lambda z: z + 1));
+----
+invalid lambda expression

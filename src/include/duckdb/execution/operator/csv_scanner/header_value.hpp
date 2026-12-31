@@ -23,6 +23,8 @@ struct HeaderValue {
 	bool is_null = false;
 	//! Whether it is one of the dates of a column that is text because no format reads them all
 	bool is_date = false;
+	//! Whether its column has a type that the user gave and that the detection did not find, it then counts as text
+	bool has_added_type = false;
 	string value;
 };
 } // namespace duckdb

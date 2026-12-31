@@ -149,7 +149,8 @@ static void ReplaceNames(vector<Identifier> &detected_names, CSVStateMachine &st
 
 // If our columns were set by the user, we verify if their names match with the first row
 bool CSVSniffer::DetectHeaderWithSetColumn(ClientContext &context, vector<HeaderValue> &best_header_row,
-                                           const SetColumns &set_columns, CSVReaderOptions &options) {
+                                           const SetColumns &set_columns, CSVReaderOptions &options,
+                                           const DialectOptions &found_options) {
 	bool has_header = true;
 
 	std::ostringstream error;
@@ -185,9 +186,13 @@ bool CSVSniffer::DetectHeaderWithSetColumn(ClientContext &context, vector<Header
 				all_varchar = false;
 				// The types were set by the user, so the first row is data if the scan would accept it, and the scan
 				// casts BOOLEAN non-strictly.
-				if (!CSVSniffer::CanYouCastIt(context, best_header_row[col].value, sql_type, options.dialect_options,
-				                              best_header_row[col].IsNull(), options.decimal_separator[0],
-				                              options.thousands_separator, false)) {
+				const auto reads_value = [&](const DialectOptions &dialect_options) {
+					return CSVSniffer::CanYouCastIt(context, best_header_row[col].value, sql_type, dialect_options,
+					                                best_header_row[col].IsNull(), options.decimal_separator[0],
+					                                options.thousands_separator, false);
+				};
+				// A date can need the format of the rows below, and one that only the cast reads is no name either
+				if (!reads_value(options.dialect_options) && !reads_value(found_options)) {
 					first_row_consistent = false;
 				}
 			}
@@ -236,7 +241,7 @@ bool CSVSniffer::FirstRowIsHeader(ClientContext &context, vector<HeaderValue> &f
 		first_row_has_date = first_row_has_date || first_row[col].is_date;
 		// try cast to sql_type of column
 		const auto &sql_type = sql_types_candidates_per_column_idx[col].back();
-		if (sql_type != LogicalType::VARCHAR) {
+		if (sql_type != LogicalType::VARCHAR && !first_row[col].has_added_type) {
 			all_varchar = false;
 			if (!CanYouCastIt(context, first_row[col].value, sql_type, dialect_options, first_row[col].IsNull(),
 			                  options.decimal_separator[0], options.thousands_separator)) {
@@ -246,6 +251,41 @@ bool CSVSniffer::FirstRowIsHeader(ClientContext &context, vector<HeaderValue> &f
 	}
 	// Our header is only false if types are not all varchar, and rows are consistent
 	return (all_varchar && !first_row_has_date) || first_row_nulls || !first_row_consistent;
+}
+
+vector<Identifier> CSVSniffer::GetHeaderNames(vector<HeaderValue> &header_row, const idx_t num_cols,
+                                              const CSVReaderOptions &options) {
+	vector<Identifier> names;
+	case_insensitive_map_t<idx_t> name_collision_count;
+
+	// get header names from CSV
+	for (idx_t col = 0; col < header_row.size(); col++) {
+		string &col_name = header_row[col].value;
+
+		// generate name if field is empty
+		if (EmptyHeader(col_name, header_row[col].is_null, options.normalize_names)) {
+			col_name = GenerateColumnName(num_cols, col);
+		}
+
+		// normalize names or at least trim whitespace
+		if (options.normalize_names) {
+			col_name = NormalizeColumnName(col_name);
+		} else {
+			col_name = TrimWhitespace(col_name);
+		}
+
+		// avoid duplicate header names
+		while (name_collision_count.find(col_name) != name_collision_count.end()) {
+			name_collision_count[col_name] += 1;
+			col_name = col_name + "_" + to_string(name_collision_count[col_name]);
+		}
+		names.emplace_back(col_name);
+		name_collision_count[col_name] = 0;
+	}
+	for (idx_t col = header_row.size(); col < num_cols; col++) {
+		names.emplace_back(GenerateColumnName(num_cols, col));
+	}
+	return names;
 }
 
 vector<Identifier> CSVSniffer::DetectHeaderInternal(
@@ -288,7 +328,7 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 	bool has_header;
 
 	if (set_columns.IsSet()) {
-		has_header = DetectHeaderWithSetColumn(context, best_header_row, set_columns, options);
+		has_header = DetectHeaderWithSetColumn(context, best_header_row, set_columns, options, dialect_options);
 	} else {
 		has_header = FirstRowIsHeader(context, best_header_row, dialect_options,
 		                              best_sql_types_candidates_per_column_idx, options);
@@ -306,40 +346,10 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 				dialect_options.skip_rows = dialect_options.skip_rows.GetValue() - 1;
 			}
 		}
-		case_insensitive_map_t<idx_t> name_collision_count;
-
-		// get header names from CSV
-		for (idx_t col = 0; col < best_header_row.size(); col++) {
-			string &col_name = best_header_row[col].value;
-
-			// generate name if field is empty
-			if (EmptyHeader(col_name, best_header_row[col].is_null, options.normalize_names)) {
-				col_name = GenerateColumnName(dialect_options.num_cols, col);
-			}
-
-			// normalize names or at least trim whitespace
-			if (options.normalize_names) {
-				col_name = NormalizeColumnName(col_name);
-			} else {
-				col_name = TrimWhitespace(col_name);
-			}
-
-			// avoid duplicate header names
-			while (name_collision_count.find(col_name) != name_collision_count.end()) {
-				name_collision_count[col_name] += 1;
-				col_name = col_name + "_" + to_string(name_collision_count[col_name]);
-			}
-			detected_names.emplace_back(col_name);
-			name_collision_count[col_name] = 0;
-		}
-		if (best_header_row.size() < dialect_options.num_cols && options.null_padding.GetValue()) {
-			for (idx_t col = best_header_row.size(); col < dialect_options.num_cols; col++) {
-				detected_names.emplace_back(GenerateColumnName(dialect_options.num_cols, col));
-			}
-		} else if (best_header_row.size() < dialect_options.num_cols) {
+		if (best_header_row.size() < dialect_options.num_cols && !options.null_padding.GetValue()) {
 			throw InternalException("Detected header has number of columns inferior to dialect detection");
 		}
-
+		detected_names = GetHeaderNames(best_header_row, dialect_options.num_cols, options);
 	} else {
 		dialect_options.header = false;
 		for (idx_t col = 0; col < dialect_options.num_cols; col++) {

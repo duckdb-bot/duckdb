@@ -277,19 +277,31 @@ FROM read_csv(['{TEMP_DIR}/encoding_mdy.csv', '{TEMP_DIR}/encoding_dmy.csv'], ma
 ----
 2049	4098
 
-# A later file whose dates no single format reads keeps the format of the first file
+# A later file whose dates no single format reads keeps the format of the first file when the type is given
 statement ok
 COPY (SELECT unnest(['d,x', '30/06/2020,20', '01/31/2020,21']) AS line)
 TO '{TEMP_DIR}/dates_mixed.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
 
 query II
-SELECT d, x FROM read_csv(['{TEMP_DIR}/dates_dmy.csv', '{TEMP_DIR}/dates_mixed.csv'], ignore_errors = true)
-ORDER BY x;
+SELECT d, x FROM read_csv(
+	['{TEMP_DIR}/dates_dmy.csv', '{TEMP_DIR}/dates_mixed.csv'], ignore_errors = true, types = {'d': 'DATE'}
+) ORDER BY x;
 ----
 2020-04-03	3
 2020-06-05	4
 2020-06-30	5
 2020-06-30	20
+
+# Otherwise the column is text, as when that file is read alone
+query II
+SELECT d, x FROM read_csv(['{TEMP_DIR}/dates_dmy.csv', '{TEMP_DIR}/dates_mixed.csv'], ignore_errors = true)
+ORDER BY x;
+----
+03/04/2020	3
+05/06/2020	4
+30/06/2020	5
+30/06/2020	20
+01/31/2020	21
 
 # Timestamps
 statement ok

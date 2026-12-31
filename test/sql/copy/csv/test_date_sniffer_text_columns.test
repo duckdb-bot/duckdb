@@ -1,0 +1,912 @@
+# name: test/sql/copy/csv/test_date_sniffer_text_columns.test
+# description: A text column with dates does not decide the format in which the CSV sniffer reads the date columns
+# group: [csv]
+
+# the text column starts with a date of another format
+foreach format %Y.%m.%d %d.%m.%Y %m.%d.%Y %y.%m.%d %d/%m/%Y %d/%m/%y %y-%m-%d %d-%m-%Y %Y/%m/%d %Y-%m-%d
+
+statement ok
+COPY (SELECT note, strftime(d, '{format}') AS d FROM (VALUES ('05/18/2010', DATE '2031-02-13'), ('no date', DATE '2032-12-31')) t(note, d)) TO '{TEST_DIR}/text_and_dates.csv';
+
+query III
+SELECT note, d, typeof(d) FROM read_csv('{TEST_DIR}/text_and_dates.csv');
+----
+05/18/2010	2031-02-13	DATE
+no date	2032-12-31	DATE
+
+# the types of all columns, of a column by its name and by its place, and of the text column alone
+foreach options columns={'note':'VARCHAR','d':'DATE'} types={'D':'DATE'} types={'b':'DATE'},names=['a','b'] types=['VARCHAR','DATE'] types=['VARCHAR']
+
+query II
+FROM read_csv('{TEST_DIR}/text_and_dates.csv', header = true, {options});
+----
+05/18/2010	2031-02-13
+no date	2032-12-31
+
+endloop
+
+statement ok
+CREATE OR REPLACE TABLE text_and_dates (note VARCHAR, d DATE);
+
+statement ok
+COPY text_and_dates FROM '{TEST_DIR}/text_and_dates.csv';
+
+query II
+FROM text_and_dates;
+----
+05/18/2010	2031-02-13
+no date	2032-12-31
+
+endloop
+
+statement ok
+COPY (FROM (VALUES ('18/05/2010 10:11:12', '13.02.2031 10:11:12'), ('no date', '31.12.2032 10:11:12')) t(note, ts)) TO '{TEST_DIR}/text_and_timestamps.csv';
+
+query II
+SELECT ts, typeof(ts) FROM read_csv('{TEST_DIR}/text_and_timestamps.csv');
+----
+2031-02-13 10:11:12	TIMESTAMP
+2032-12-31 10:11:12	TIMESTAMP
+
+statement ok
+CREATE TABLE text_and_timestamps (note VARCHAR, ts TIMESTAMP);
+
+statement ok
+COPY text_and_timestamps FROM '{TEST_DIR}/text_and_timestamps.csv';
+
+query I
+SELECT ts FROM text_and_timestamps;
+----
+2031-02-13 10:11:12
+2032-12-31 10:11:12
+
+# without ICU the format is also the one of timestamps with a time zone
+statement ok
+CREATE TABLE text_and_time_zones (note VARCHAR, ts TIMESTAMPTZ);
+
+statement ok
+COPY text_and_time_zones FROM '{TEST_DIR}/text_and_timestamps.csv';
+
+query I
+SELECT ts FROM text_and_time_zones;
+----
+2031-02-13 10:11:12+00
+2032-12-31 10:11:12+00
+
+# dates that several formats read keep the one of the text column, unless another date column rules it out
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '01/02/2010', '13/02/2010'), ('no date', '03/04/2010', '14/03/2010')) t(note, d, e)) TO '{TEST_DIR}/ambiguous.csv';
+
+query III
+FROM read_csv('{TEST_DIR}/ambiguous.csv');
+----
+05/18/2010	2010-02-01	2010-02-13
+no date	2010-04-03	2010-03-14
+
+statement ok
+COPY (SELECT note, d FROM read_csv('{TEST_DIR}/ambiguous.csv', all_varchar = true)) TO '{TEST_DIR}/ambiguous.csv';
+
+query II
+FROM read_csv('{TEST_DIR}/ambiguous.csv');
+----
+05/18/2010	2010-01-02
+no date	2010-03-04
+
+# with another separator the day comes first
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '01.02.2003'), ('no date', '03.04.2004')) t(note, d)) TO '{TEST_DIR}/other_separator.csv';
+
+query I
+SELECT d FROM read_csv('{TEST_DIR}/other_separator.csv');
+----
+2003-02-01
+2004-04-03
+
+# a date column in front of the text column can have its format too
+statement ok
+COPY (FROM (VALUES ('01/02/30', '02/13/31'), ('03/02/30', 'no date')) t(d, note)) TO '{TEST_DIR}/text_behind.csv';
+
+query I
+SELECT d FROM read_csv('{TEST_DIR}/text_behind.csv', delim = ',', quote = '"', escape = '"', comment = '');
+----
+2030-01-02
+2030-03-02
+
+statement ok
+CREATE TABLE date_and_text (d DATE, note VARCHAR);
+
+statement ok
+COPY date_and_text FROM '{TEST_DIR}/text_behind.csv' (DELIMITER ',', QUOTE '"', ESCAPE '"', COMMENT '');
+
+query II
+FROM date_and_text;
+----
+2030-01-02	02/13/31
+2030-03-02	no date
+
+# an underscore does not separate the parts of a date
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '13_02_2031'), ('no date', '31_12_2032')) t(note, d)) TO '{TEST_DIR}/underscores.csv';
+
+query I
+SELECT typeof(d) FROM read_csv('{TEST_DIR}/underscores.csv');
+----
+VARCHAR
+VARCHAR
+
+# the format has to read the other date columns as well, with the years that they have
+statement ok
+COPY (FROM (VALUES ('31/02/13', '2032-12-31'), ('32/12/31', '2031-02-13')) t(d, e)) TO '{TEST_DIR}/two_columns.csv';
+
+query II
+SELECT d, e::DATE FROM read_csv('{TEST_DIR}/two_columns.csv');
+----
+2031-02-13	2032-12-31
+2032-12-31	2031-02-13
+
+# text columns with times behind the dates or with versions do not decide which one of the date columns is read
+statement ok
+COPY (FROM (VALUES ('10/27/2033 23:08:29', '1.2.3', '05-04-31', '05/01/38', '05.01.38'), ('02/24/2008 17:04:26', '1.2.4', '05-04-24', '12/05/12', '12.05.12')) t(ts, version, a, b, c)) TO '{TEST_DIR}/two_separators.csv';
+
+query IIII
+SELECT version, a, b, c FROM read_csv('{TEST_DIR}/two_separators.csv');
+----
+1.2.3	2031-04-05	05/01/38	05.01.38
+1.2.4	2024-04-05	12/05/12	12.05.12
+
+# a format of the user stays
+query I
+SELECT d FROM read_csv('{TEST_DIR}/ambiguous.csv', dateformat = '%Y.%m.%d');
+----
+01/02/2010
+03/04/2010
+
+# a column that is given as text does not decide the format, also when it has only dates
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '13.02.2031'), ('06/19/2011', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/two_formats.csv';
+
+statement ok
+CREATE TABLE text_then_date (a VARCHAR, b DATE);
+
+statement ok
+COPY text_then_date FROM '{TEST_DIR}/two_formats.csv';
+
+query II
+FROM text_then_date;
+----
+05/18/2010	2031-02-13
+06/19/2011	2032-12-31
+
+foreach types {'a':'VARCHAR'} ['VARCHAR'] {'b':'DATE','a':'VARCHAR'}
+
+query II
+FROM read_csv('{TEST_DIR}/two_formats.csv', types = {types});
+----
+05/18/2010	2031-02-13
+06/19/2011	2032-12-31
+
+endloop
+
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '01/02/2003', '18/05/2010'), ('no date', '03/04/2004', '19/05/2010')) t(note, d, a)) TO '{TEST_DIR}/text_with_days_first.csv';
+
+query II
+SELECT d, a FROM read_csv('{TEST_DIR}/text_with_days_first.csv', types = {'a': 'VARCHAR'});
+----
+2003-01-02	18/05/2010
+2004-03-04	19/05/2010
+
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '18/05/2010', '13-02-2031', '14/02/2031'), ('05/19/2010', '19/05/2010', '31-12-2032', '30/12/2032')) t(a, b, d, e)) TO '{TEST_DIR}/two_texts.csv';
+
+query II
+SELECT d, e FROM read_csv('{TEST_DIR}/two_texts.csv', types = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+2031-02-13	14/02/2031
+2032-12-31	30/12/2032
+
+statement ok
+COPY (FROM (VALUES ('13/02/31', '2020-01-01'), ('14/02/31', '2020-01-02')) t(a, b)) TO '{TEST_DIR}/iso_dates.csv';
+
+statement ok
+DELETE FROM text_then_date;
+
+statement ok
+COPY text_then_date FROM '{TEST_DIR}/iso_dates.csv';
+
+query II
+FROM text_then_date;
+----
+13/02/31	2020-01-01
+14/02/31	2020-01-02
+
+# with the year first these are days that February does not have
+statement ok
+COPY (FROM (VALUES ('13/02/31'), ('14/02/31')) t(d)) TO '{TEST_DIR}/day_first.csv';
+
+statement ok
+CREATE TABLE dates (d DATE);
+
+statement ok
+COPY dates FROM '{TEST_DIR}/day_first.csv';
+
+query I
+FROM dates;
+----
+2031-02-13
+2031-02-14
+
+query I
+FROM read_csv('{TEST_DIR}/day_first.csv', types = {'d': 'DATE'});
+----
+2031-02-13
+2031-02-14
+
+query II
+SELECT d, typeof(d) FROM read_csv(['{TEST_DIR}/day_first.csv', '{TEST_DIR}/day_first.csv']);
+----
+2031-02-13	DATE
+2031-02-14	DATE
+2031-02-13	DATE
+2031-02-14	DATE
+
+# a bad value does not take the format from the other dates
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '13.02.2031'), ('05/19/2010', 'unknown'), ('unknown', '31.12.2032')) t(d, note)) TO '{TEST_DIR}/bad_value.csv';
+
+query II
+FROM read_csv('{TEST_DIR}/bad_value.csv', types = {'d': 'DATE'}, ignore_errors = true);
+----
+2010-05-18	13.02.2031
+2010-05-19	unknown
+
+# all columns that are given as dates have to agree on the format
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '13.02.2031'), ('05/19/2010', NULL), ('unknown', NULL), ('05/20/2010', NULL)) t(d, e)) TO '{TEST_DIR}/two_given.csv';
+
+query II
+FROM read_csv('{TEST_DIR}/two_given.csv', types = {'d': 'DATE', 'e': 'DATE'}, ignore_errors = true);
+----
+2010-05-19	NULL
+2010-05-20	NULL
+
+# the other columns choose between the formats that read the given ones
+statement ok
+COPY (FROM (VALUES ('01/02/2005', '11/20/2036'), ('03/04/2031', '04/17/2002')) t(d, e)) TO '{TEST_DIR}/other_dates.csv';
+
+query II
+FROM read_csv('{TEST_DIR}/other_dates.csv', types = {'d': 'DATE'});
+----
+2005-01-02	2036-11-20
+2031-03-04	2002-04-17
+
+statement ok
+COPY (FROM (VALUES ('13/02/2005', '11/20/2036'), ('03/04/2031', '04/17/2002')) t(d, e)) TO '{TEST_DIR}/other_dates.csv';
+
+query II
+FROM read_csv('{TEST_DIR}/other_dates.csv', types = {'d': 'DATE'});
+----
+2005-02-13	11/20/2036
+2031-04-03	04/17/2002
+
+query II
+FROM read_csv('{TEST_DIR}/other_dates.csv', types = {'e': 'DATE'});
+----
+13/02/2005	2036-11-20
+03/04/2031	2002-04-17
+
+statement ok
+COPY (FROM (VALUES ('18/05/2010', '2031/02/13', '2030/01/02'), ('19/05/2010', '2032/12/31', '2030/01/03')) t(a, d, b)) TO '{TEST_DIR}/other_dates.csv';
+
+query III
+FROM read_csv('{TEST_DIR}/other_dates.csv', types = {'d': 'DATE'});
+----
+18/05/2010	2031-02-13	2030-01-02
+19/05/2010	2032-12-31	2030-01-03
+
+statement ok
+COPY (FROM (VALUES ('01/02/2005', '2036.11.20', '11/20/2036'), ('03/04/2031', '2002.04.17', '04/17/2002')) t(d, e, f)) TO '{TEST_DIR}/other_dates.csv';
+
+query III
+FROM read_csv('{TEST_DIR}/other_dates.csv', types = {'d': 'DATE'});
+----
+2005-01-02	2036.11.20	2036-11-20
+2031-03-04	2002.04.17	2002-04-17
+
+# not a column that a later chunk makes text
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN '2020.02.13' ELSE 'text' END AS t, CASE WHEN i < 2500 THEN '02/13/2020' ELSE 'text' END AS u, '01/02/2020' AS g FROM range(3000) r(i)) TO '{TEST_DIR}/late_text.csv';
+
+query II
+SELECT DISTINCT typeof(u), g FROM read_csv('{TEST_DIR}/late_text.csv', types = {'g': 'DATE'});
+----
+VARCHAR	2020-02-01
+
+# without a hint the day comes first
+statement ok
+COPY (FROM (VALUES ('2031.02.13', '05/06/2010'), ('2032.12.31', '07/08/2010')) t(e, d)) TO '{TEST_DIR}/other_dates.csv';
+
+query II
+FROM read_csv('{TEST_DIR}/other_dates.csv', types = {'d': 'DATE'});
+----
+2031.02.13	2010-06-05
+2032.12.31	2010-08-07
+
+# also when only a value far below rules a format out
+foreach d,e,first_date 13/02/2005,11/20/2036,2005-02-01 01/02/2005,unknown,2005-02-01 03/02/2005,11/20/2036,2005-01-02
+
+statement ok
+COPY (SELECT CASE WHEN i = 2999 THEN '{d}' ELSE '01/02/2005' END AS d, CASE WHEN i = 2999 THEN '{e}' ELSE '11/20/2036' END AS e FROM range(3000) r(i)) TO '{TEST_DIR}/other_dates_below.csv';
+
+query II
+SELECT min(d) = DATE '{first_date}', count(d) FROM read_csv('{TEST_DIR}/other_dates_below.csv', types = {'d': 'DATE'});
+----
+true	3000
+
+endloop
+
+statement ok
+COPY (SELECT CASE WHEN i = 2999 THEN '02/13/30' ELSE '01/02/30' END AS d, CASE WHEN i = 1 THEN 'no date' ELSE '02/13/31' END AS note, '13/02/31' AS e FROM range(3000) r(i)) TO '{TEST_DIR}/given_below.csv';
+
+query III
+SELECT min(d), max(d), any_value(e) FROM read_csv('{TEST_DIR}/given_below.csv', types = {'d': 'DATE'}, delim = ',', quote = '"', escape = '"', comment = '');
+----
+2030-01-02	2030-02-13	13/02/31
+
+# a column is given its type by the name that it gets from the header later, also without a name there
+statement ok
+COPY (FROM (VALUES ('note', NULL), ('05/18/2010', '13.02.2031'), ('no date', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/no_name.csv' (HEADER false);
+
+foreach types {'column1':'DATE'} ['VARCHAR','DATE'] {'y':'DATE'},names=['x','y']
+
+query II
+FROM read_csv('{TEST_DIR}/no_name.csv', types = {types});
+----
+05/18/2010	2031-02-13
+no date	2032-12-31
+
+endloop
+
+# without a date in the first row it stays the header that it is with the text columns
+foreach option all_varchar=false types={'column1':'VARCHAR'} types={'note':'VARCHAR'}
+
+query II
+SELECT note, column1 FROM read_csv('{TEST_DIR}/no_name.csv', {option});
+----
+05/18/2010	13.02.2031
+no date	31.12.2032
+
+endloop
+
+# also with a number behind a repeated name
+statement ok
+COPY (FROM (VALUES ('d', 'd', 'e', 'e'), ('01/02/2005', '11/20/2036', 'text', '13/02/2005'), ('03/04/2005', '04/17/2002', 'text', '14/02/2005')) t(a, b, c, d)) TO '{TEST_DIR}/repeated_names.csv' (HEADER false);
+
+query IIII
+FROM read_csv('{TEST_DIR}/repeated_names.csv', types = {'d': 'DATE', 'd_1': 'VARCHAR', 'e': 'VARCHAR', 'e_1': 'DATE'});
+----
+2005-02-01	11/20/2036	text	2005-02-13
+2005-04-03	04/17/2002	text	2005-02-14
+
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '13.02.2031'), ('no date', '31.12.2032')) t("Note", "The Day")) TO '{TEST_DIR}/normalized_name.csv';
+
+query II
+FROM read_csv('{TEST_DIR}/normalized_name.csv', normalize_names = true, types = {'the_day': 'DATE'});
+----
+05/18/2010	2031-02-13
+no date	2032-12-31
+
+# the files of a list can have different given columns
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '13.02.2031'), ('no date', '31.12.2032')) t(note, d)) TO '{TEST_DIR}/first_name.csv';
+
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '14-02-2033'), ('no date', '30-12-2034')) t(note, e)) TO '{TEST_DIR}/second_name.csv';
+
+query III
+FROM read_csv(['{TEST_DIR}/first_name.csv', '{TEST_DIR}/second_name.csv'], union_by_name = true, types = {'d': 'DATE', 'e': 'DATE'});
+----
+05/18/2010	2031-02-13	NULL
+no date	2032-12-31	NULL
+05/18/2010	NULL	2033-02-14
+no date	NULL	2034-12-30
+
+# without a header the name of a given column is not in the first row, and its dates stay readable
+statement ok
+COPY (FROM (VALUES ('2010/05/18', '13.02.2031', NULL, 1), ('2010/05/19', '31.12.2032', 'x', 2), ('no date', '14.02.2033', 'y', 3)) t(a, b, c, d)) TO '{TEST_DIR}/generated_names.csv' (HEADER false);
+
+foreach types {'column0':'DATE'} {'column0':'DATE','column2':'VARCHAR'}
+
+query IIII
+FROM read_csv('{TEST_DIR}/generated_names.csv', types = {types}, ignore_errors = true);
+----
+2010-05-18	13.02.2031	NULL	1
+2010-05-19	31.12.2032	x	2
+
+endloop
+
+# they are known when the user says that there is no header
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '13.02.2031'), ('no date', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/no_header.csv' (HEADER false);
+
+query II
+FROM read_csv('{TEST_DIR}/no_header.csv', header = false, types = {'column1': 'DATE'});
+----
+05/18/2010	2031-02-13
+no date	2032-12-31
+
+# the name of a given column can be a date
+statement ok
+COPY (FROM (VALUES ('note', '2020-01-01'), ('05/18/2010', '13.02.2031'), ('no date', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/date_as_name.csv' (HEADER false);
+
+foreach types {'2020-01-01':'DATE'} {'note':'VARCHAR'}
+
+query II
+SELECT note, "2020-01-01" FROM read_csv('{TEST_DIR}/date_as_name.csv', types = {types});
+----
+05/18/2010	2031-02-13
+no date	2032-12-31
+
+endloop
+
+# in the format of the dates it is only a name as long as they are text
+statement ok
+COPY (FROM (VALUES ('note', '01.01.2020'), ('05/18/2010', '13.02.2031'), ('no date', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/date_as_name_in_format.csv' (HEADER false);
+
+query II
+SELECT note, "01.01.2020" FROM read_csv('{TEST_DIR}/date_as_name_in_format.csv', types = {'note': 'VARCHAR'});
+----
+05/18/2010	13.02.2031
+no date	31.12.2032
+
+# also when no column is given as dates
+statement ok
+COPY (FROM (VALUES ('note', '13/02/2020'), ('02-14-2020', '01/02/2020'), ('no date', '12')) t(a, b)) TO '{TEST_DIR}/date_as_name_of_numbers.csv' (HEADER false);
+
+query II
+SELECT note, "13/02/2020" FROM read_csv('{TEST_DIR}/date_as_name_of_numbers.csv', types = ['VARCHAR']);
+----
+02-14-2020	01/02/2020
+no date	12
+
+# also the name of a column that becomes text
+statement ok
+COPY (FROM (VALUES ('05/18/2010', 'd'), ('06/19/2011', '13.02.2031'), ('07/20/2012', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/date_as_name_of_text.csv' (HEADER false);
+
+query II
+SELECT "05/18/2010", d FROM read_csv('{TEST_DIR}/date_as_name_of_text.csv', types = {'d': 'DATE'});
+----
+06/19/2011	2031-02-13
+07/20/2012	2032-12-31
+
+# a word that the cast reads as a date is still a name
+statement ok
+COPY (FROM (VALUES ('note', 'epoch'), ('05/18/2010', '13.02.2031'), ('no date', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/word_as_name.csv' (HEADER false);
+
+foreach option all_varchar=false types={'note':'VARCHAR'}
+
+query II
+SELECT note, epoch FROM read_csv('{TEST_DIR}/word_as_name.csv', {option});
+----
+05/18/2010	13.02.2031
+no date	31.12.2032
+
+endloop
+
+query II
+SELECT note, epoch FROM read_csv('{TEST_DIR}/word_as_name.csv', types = {'epoch': 'DATE'});
+----
+05/18/2010	2031-02-13
+no date	2032-12-31
+
+# without a header the first row stays data when the dates of the other column become text
+foreach first '05/18/2010' 'infinity' NULL
+
+statement ok
+COPY (FROM (VALUES ({first}, NULL, 'x'), ('06/19/2011', '13.02.2031', 'y'), ('07/20/2012', '31.12.2032', 'z')) t(a, b, c)) TO '{TEST_DIR}/becomes_text.csv' (HEADER false);
+
+query III
+SELECT column0 IS NOT DISTINCT FROM {first}, column1, column2 FROM read_csv('{TEST_DIR}/becomes_text.csv', types = {'column1': 'DATE'});
+----
+true	NULL	x
+false	2031-02-13	y
+false	2032-12-31	z
+
+endloop
+
+# also when only the text column has a date or a timestamp there
+foreach first '05/18/2010' '2010-05-18' chr(32)||'2010-05-18'||chr(32) '294248-01-01' '0001-01-01' '1-2-3' '0045-02-29'||chr(32)||'(BC)' '2010-05-18T10:11:12+01' '18/05/2010'||chr(32)||'10:11:12' '18/05/2010'||chr(32)||'10:11'
+
+statement ok
+COPY (FROM (VALUES ({first}, NULL), ('06/19/2011', '13.02.2031'), ('no date', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/date_in_text.csv' (HEADER false);
+
+foreach option all_varchar=false types={'column1':'DATE'} types=['VARCHAR','DATE'] types={'b':'DATE'},names=['a','b']
+
+query II
+SELECT #1 = {first}, #2 FROM read_csv('{TEST_DIR}/date_in_text.csv', {option});
+----
+true	NULL
+false	2031-02-13
+false	2032-12-31
+
+endloop
+
+endloop
+
+# numbers that are no date are a name
+foreach name 99.99.9999 1.2.3 2020-02-30 2020_01_01
+
+foreach note unknown 07/20/2012
+
+statement ok
+COPY (FROM (VALUES ('{name}', NULL), ('06/19/2011', '13.02.2031'), ('{note}', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/numbers_as_name.csv' (HEADER false);
+
+foreach option all_varchar=false types={'column1':'DATE'} types=['VARCHAR','DATE']
+
+query II
+SELECT count("{name}"), count(column1) FROM read_csv('{TEST_DIR}/numbers_as_name.csv', {option});
+----
+2	2
+
+endloop
+
+endloop
+
+endloop
+
+# also a date with a word behind it, and a leap day in a year before Christ that has none
+foreach date,word 2010-05-18,sales 2010-05-18,Q1 2012-02-29,(BC) 18/05/2010,(BC)
+
+statement ok
+COPY (FROM (VALUES ('{date} {word}', NULL), ('06/19/2011', '13.02.2031'), ('no date', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/date_and_word.csv' (HEADER false);
+
+query II
+SELECT "{date} {word}", column1 FROM read_csv('{TEST_DIR}/date_and_word.csv', types = {'column1': 'DATE'});
+----
+06/19/2011	2031-02-13
+no date	2032-12-31
+
+endloop
+
+# infinity is a date
+statement ok
+COPY (FROM (VALUES ('infinity'), ('13/02/31'), ('14/02/31')) t(d)) TO '{TEST_DIR}/infinity.csv' (HEADER false);
+
+foreach option all_varchar=false types=['DATE']
+
+query II
+SELECT column0, typeof(column0) FROM read_csv('{TEST_DIR}/infinity.csv', {option});
+----
+infinity	DATE
+2031-02-13	DATE
+2031-02-14	DATE
+
+endloop
+
+# but not when the given column has a name there
+statement ok
+COPY (FROM (VALUES ('05/18/2010', 'd'), ('06/19/2011', '13.02.2031'), ('no date', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/date_above_text.csv' (HEADER false);
+
+query II
+SELECT "05/18/2010", d FROM read_csv('{TEST_DIR}/date_above_text.csv', types = ['VARCHAR', 'DATE']);
+----
+06/19/2011	2031-02-13
+no date	2032-12-31
+
+# also when the given type reads its dates without the format of the other column
+statement ok
+COPY (FROM (VALUES ('d', '13.02.2031'), ('2010-05-18', '14.02.2031'), ('2011-06-19', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/given_timestamp.csv' (HEADER false);
+
+foreach type TIMESTAMP TIMESTAMP_S
+
+query II
+SELECT d, "13.02.2031" FROM read_csv('{TEST_DIR}/given_timestamp.csv', types = ['{type}']);
+----
+2010-05-18 00:00:00	14.02.2031
+2011-06-19 00:00:00	31.12.2032
+
+endloop
+
+# also when a blank value gives its column the name that it has without a header
+statement ok
+COPY (FROM (VALUES ('  ', '05/18/2010', NULL), ('x', '06/19/2011', '13.02.2031'), ('y', '07/20/2012', '31.12.2032')) t(a, b, c)) TO '{TEST_DIR}/blank_value.csv' (HEADER false);
+
+query III
+SELECT length(column0), column1, column2 FROM read_csv('{TEST_DIR}/blank_value.csv', types = {'column0': 'VARCHAR', 'column2': 'DATE'});
+----
+2	05/18/2010	NULL
+1	06/19/2011	2031-02-13
+1	07/20/2012	2032-12-31
+
+# a first date in a third format is a value of a text column too
+statement ok
+COPY (FROM (VALUES ('2020/02/13', 'x'), ('13.02.2020', 'y'), ('02.13.2020', 'z')) t(a, b)) TO '{TEST_DIR}/three_formats.csv' (HEADER false);
+
+query II
+FROM read_csv('{TEST_DIR}/three_formats.csv');
+----
+2020/02/13	x
+13.02.2020	y
+02.13.2020	z
+
+# a name in the header can have spaces around it
+statement ok
+COPY (FROM (VALUES ('note', ' d '), ('05/18/2010', '13.02.2031'), ('no date', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/padded_name.csv' (HEADER false);
+
+query II
+FROM read_csv('{TEST_DIR}/padded_name.csv', types = {'d': 'DATE'});
+----
+05/18/2010	2031-02-13
+no date	2032-12-31
+
+# a column with dates in two formats is text, also in a list, and the date columns behind it keep their own format
+statement ok
+COPY (FROM (VALUES ('01/02/2020', '02.13.2031'), ('13/02/2020', '12.31.2032'), ('02/28/2020', '01.02.2033')) t(a, b)) TO '{TEST_DIR}/mixed.csv';
+
+foreach source '{TEST_DIR}/mixed.csv' '{TEST_DIR}/mixed.csv',types={'a':'VARCHAR'} ['{TEST_DIR}/mixed.csv','{TEST_DIR}/mixed.csv']
+
+query II
+SELECT DISTINCT a, b FROM read_csv({source}) ORDER BY b;
+----
+01/02/2020	2031-02-13
+13/02/2020	2032-12-31
+02/28/2020	2033-01-02
+
+endloop
+
+statement ok
+COPY (FROM (VALUES ('2020-01-31', '45/01/02 10:11:12'), ('2020-02-28', '01/02/45 10:11:12')) t(d, ts)) TO '{TEST_DIR}/mixed_timestamps.csv';
+
+query II
+SELECT d, ts FROM read_csv('{TEST_DIR}/mixed_timestamps.csv', types = {'d': 'DATE'});
+----
+2020-01-31	45/01/02 10:11:12
+2020-02-28	01/02/45 10:11:12
+
+statement ok
+COPY (FROM (VALUES ('01/02/2020', '02/13/2031'), ('13/02/2020', '12/31/2032'), ('02/28/2020', '01/02/2033')) t(a, d)) TO '{TEST_DIR}/mixed_and_given.csv';
+
+query II
+FROM read_csv('{TEST_DIR}/mixed_and_given.csv', types = {'d': 'DATE'});
+----
+01/02/2020	2031-02-13
+13/02/2020	2032-12-31
+02/28/2020	2033-01-02
+
+# a cast in the query does not use the format of a column that is given as text
+query I
+SELECT DateFormat FROM sniff_csv('{TEST_DIR}/other_dates.csv', types = {'d': 'VARCHAR', 'e': 'VARCHAR'});
+----
+NULL
+
+# the format of a given type stays, so the dates that it reads can be loaded
+statement ok
+CREATE TABLE date_then_text (a DATE, b VARCHAR);
+
+statement ok
+COPY date_then_text FROM '{TEST_DIR}/mixed.csv' (IGNORE_ERRORS);
+
+query II
+FROM date_then_text;
+----
+2020-01-02	02.13.2031
+2020-02-28	01.02.2033
+
+# the first row is data when its dates fit the types
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '13.02.2031'), ('06/19/2011', '31.12.2032'), ('no date', '14.02.2033')) t(a, b)) TO '{TEST_DIR}/no_header.csv' (HEADER false);
+
+foreach options all_varchar=false types=['VARCHAR','DATE'] types=['VARCHAR'] types={'y':'DATE'},names=['x','y'] columns={'x':'VARCHAR','y':'DATE'}
+
+query II
+FROM read_csv('{TEST_DIR}/no_header.csv', {options});
+----
+05/18/2010	2031-02-13
+06/19/2011	2032-12-31
+no date	2033-02-14
+
+endloop
+
+statement ok
+DELETE FROM text_then_date;
+
+statement ok
+COPY text_then_date FROM '{TEST_DIR}/no_header.csv';
+
+query II
+FROM text_then_date;
+----
+05/18/2010	2031-02-13
+06/19/2011	2032-12-31
+no date	2033-02-14
+
+# also without a text column
+statement ok
+COPY (FROM (VALUES ('12-25-2020', '25.12.2020 10:11:12'), ('12-26-2020', '26.12.2020 10:11:12')) t(d, ts)) TO '{TEST_DIR}/given_types.csv' (HEADER false);
+
+statement ok
+CREATE TABLE date_and_timestamp (d DATE, ts TIMESTAMP);
+
+statement ok
+COPY date_and_timestamp FROM '{TEST_DIR}/given_types.csv';
+
+query II
+FROM date_and_timestamp;
+----
+2020-12-25	2020-12-25 10:11:12
+2020-12-26	2020-12-26 10:11:12
+
+# without a format the scan reads a date with other text behind it, and the first row then needs no format either
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '2020-12-25'), ('no date', '2020-12-26 or so')) t(a, b)) TO '{TEST_DIR}/no_format.csv' (HEADER false);
+
+query II
+FROM read_csv('{TEST_DIR}/no_format.csv', columns = {'x': 'VARCHAR', 'y': 'DATE'});
+----
+05/18/2010	2020-12-25
+no date	2020-12-26
+
+# a date that only the cast reads is no name either, so the read fails and does not leave it out
+statement ok
+COPY (FROM (VALUES ('2020-01-01'), ('14.02.2031'), ('15.02.2031')) t(d)) TO '{TEST_DIR}/iso_first.csv' (HEADER false);
+
+statement error
+FROM read_csv('{TEST_DIR}/iso_first.csv', columns = {'d': 'DATE'});
+----
+Could not convert string "2020-01-01" to 'DATE'
+
+# also next to a given column with a word that is a date for the cast
+statement ok
+COPY (FROM (VALUES ('x', 'epoch', '02.13.2020'), ('15/02/2020', '13.02.2020', '14.02.2020'), ('text', '14.02.2020', '15.02.2020')) t(a, b, c)) TO '{TEST_DIR}/word_and_date.csv' (HEADER false);
+
+foreach option types=['VARCHAR','DATE','DATE'] columns={'a':'VARCHAR','b':'DATE','c':'DATE'}
+
+statement error
+FROM read_csv('{TEST_DIR}/word_and_date.csv', {option});
+----
+to 'DATE'
+
+endloop
+
+# a later chunk that makes the numbers text makes the first row data, so the format that reads its date stays
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN 'x' WHEN i < 2500 THEN i::VARCHAR ELSE 'y' END AS n, CASE WHEN i = 0 THEN '13.02.2020' ELSE '05.06.2020' END AS d, CASE WHEN i = 0 THEN 'none' ELSE '02.13.2020' END AS e FROM range(3000) r(i)) TO '{TEST_DIR}/numbers_become_text.csv' (HEADER false);
+
+query III
+SELECT count(*), max(column1), max(column2) FROM read_csv('{TEST_DIR}/numbers_become_text.csv');
+----
+3000	2020-06-05	none
+
+# a given column with a date in the first row is read from there on
+statement ok
+COPY (FROM (VALUES ('02/13/30', '02/13/31', '13/02/31'), ('01/02/30', 'no date', '14/02/31'), ('03/02/30', 'no date', '15/02/31')) t(a, b, c)) TO '{TEST_DIR}/first_date.csv' (HEADER false);
+
+foreach options types=['DATE'] types={'x':'DATE'},names=['x','y','z']
+
+query III
+FROM read_csv('{TEST_DIR}/first_date.csv', {options});
+----
+2030-02-13	02/13/31	13/02/31
+2030-01-02	no date	14/02/31
+2030-03-02	no date	15/02/31
+
+endloop
+
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '13.02.2031'), ('06/19/2011', '31.12.2032')) t(a, b)) TO '{TEST_DIR}/only_dates.csv' (HEADER false);
+
+query II
+FROM read_csv('{TEST_DIR}/only_dates.csv', types = ['VARCHAR']);
+----
+05/18/2010	2031-02-13
+06/19/2011	2032-12-31
+
+# a value far below that is no date
+statement ok
+COPY (SELECT CASE WHEN i % 2 = 0 THEN '05/18/2010' ELSE 'no date' END AS note, '2001-02-13' || CASE WHEN i = 2999 THEN ' 10:11:12' ELSE '' END AS d, '13.02.2001' || CASE WHEN i = 2999 THEN ' or so' ELSE '' END AS e FROM range(3000) r(i)) TO '{TEST_DIR}/late_value.csv';
+
+query IIIII
+SELECT typeof(d), max(d), typeof(e), max(e), count(*) FROM read_csv('{TEST_DIR}/late_value.csv') GROUP BY ALL;
+----
+TIMESTAMP	2001-02-13 10:11:12	VARCHAR	13.02.2001 or so	3000
+
+# also when the formats of dates and timestamps have both changed
+statement ok
+COPY (SELECT CASE WHEN i = 2999 THEN '13/02/2005' ELSE '01/02/2005' END AS d, '11/20/2036' AS e, CASE WHEN i % 2 = 0 THEN '18/05/2010 10:11:12' ELSE 'no date' END AS note, '13.02.2031 10:11:12' AS ts FROM range(3000) r(i)) TO '{TEST_DIR}/both_formats.csv';
+
+query IIIII
+SELECT min(d), max(d), any_value(e), any_value(ts), count(*) FROM read_csv('{TEST_DIR}/both_formats.csv', types = {'d': 'DATE'}, delim = ',', quote = '"', escape = '"', comment = '');
+----
+2005-02-01	2005-02-13	11/20/2036	13.02.2031 10:11:12	3000
+
+# a given column without values in the sample does not take the format
+statement ok
+COPY (SELECT CASE WHEN i % 2 = 0 THEN '05/18/2010' ELSE 'no date' END AS a, CASE WHEN i % 2 = 0 THEN '18.05.2010' ELSE 'no date' END AS b, CASE WHEN i = 2999 THEN DATE '2031-02-13' END AS d FROM range(3000) r(i)) TO '{TEST_DIR}/late_date.csv';
+
+statement ok
+CREATE TABLE late_date (a VARCHAR, b VARCHAR, d DATE);
+
+statement ok
+COPY late_date FROM '{TEST_DIR}/late_date.csv' (SAMPLE_SIZE 1);
+
+query II
+SELECT max(d), count(*) FROM late_date;
+----
+2031-02-13	3000
+
+# without a format the cast reads slashes and ISO dates
+statement ok
+COPY (SELECT CASE WHEN i % 2 = 0 THEN '05-18-2010' ELSE 'no date' END AS a, '2033/11/18' AS d, CASE WHEN i = 2999 THEN DATE '2031-02-13' END AS e FROM range(3000) r(i)) TO '{TEST_DIR}/slashes.csv';
+
+foreach option columns={'a':'VARCHAR','d':'DATE','e':'DATE'} types={'d':'DATE','e':'DATE'}
+
+query III
+SELECT max(d), max(e), count(*) FROM read_csv('{TEST_DIR}/slashes.csv', {option});
+----
+2033-11-18	2031-02-13	3000
+
+endloop
+
+# the files of a list have to agree on dates or timestamps
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '2001-02-13'), ('no date', '2002-12-31')) t(note, d)) TO '{TEST_DIR}/list_dates.csv';
+
+statement ok
+COPY (FROM (VALUES ('text', '2003-02-13 10:11:12')) t(note, d)) TO '{TEST_DIR}/list_timestamps.csv';
+
+query II
+SELECT d, typeof(d) FROM read_csv(['{TEST_DIR}/list_dates.csv', '{TEST_DIR}/list_timestamps.csv']);
+----
+2001-02-13 00:00:00	TIMESTAMP
+2002-12-31 00:00:00	TIMESTAMP
+2003-02-13 10:11:12	TIMESTAMP
+
+# the first dates of a column can come in a later chunk
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN '2020.02.13' ELSE 'text' END AS t, '13/02/99' AS a, CASE WHEN i >= 2047 THEN '03/04/05' END AS b FROM range(3000) r(i)) TO '{TEST_DIR}/late_dates.csv';
+
+query II
+SELECT max(a), max(b) FROM read_csv('{TEST_DIR}/late_dates.csv');
+----
+1999-02-13	2005-04-03
+
+# a later file is sniffed again for the scan, which has to find the same types
+statement ok
+COPY (FROM (VALUES ('text', '13-02-31', 'text'), ('text', '14-02-31', 'text')) t(a, d, b)) TO '{TEST_DIR}/first_file.csv';
+
+statement ok
+COPY (FROM (VALUES ('18-06-13', '18-07-15', '05-03-2015'), ('01-22-32', '23-10-36', '01-17-2039')) t(a, d, b)) TO '{TEST_DIR}/later_file.csv';
+
+query IIII
+SELECT a, d, typeof(d), b FROM read_csv(['{TEST_DIR}/first_file.csv', '{TEST_DIR}/later_file.csv']);
+----
+text	2031-02-13	DATE	text
+text	2031-02-14	DATE	text
+18-06-13	2015-07-18	DATE	05-03-2015
+01-22-32	2036-10-23	DATE	01-17-2039
+
+require icu
+
+# without the text columns these are no timestamps with a time zone either
+statement ok
+COPY (FROM (VALUES ('05/18/2010', '18/05/2010 10:11:12', '2031/02/13'), ('no date', 'no date', '2032/12/31')) t(n, m, d)) TO '{TEST_DIR}/no_time_zone.csv';
+
+query II
+SELECT d, typeof(d) FROM read_csv('{TEST_DIR}/no_time_zone.csv');
+----
+2031-02-13	DATE
+2032-12-31	DATE
+
+# ICU reads timestamps with a time zone without the format, so they do not decide it
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+COPY (FROM (VALUES ('18/05/2010 10:11:12', '2031/02/13 10:11:12'), ('19/05/2010 10:11:12', '2032/12/31 10:11:12')) t(ts, tz)) TO '{TEST_DIR}/given_time_zone.csv';
+
+query III
+SELECT ts, typeof(ts), tz FROM read_csv('{TEST_DIR}/given_time_zone.csv', types = {'tz': 'TIMESTAMPTZ'});
+----
+2010-05-18 10:11:12	TIMESTAMP	2031-02-13 10:11:12+00
+2010-05-19 10:11:12	TIMESTAMP	2032-12-31 10:11:12+00

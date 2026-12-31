@@ -123,14 +123,22 @@ void CSVSniffer::ConfirmFormatMoves() {
 	for (auto &previous : format_moves.previous_candidates) {
 		auto &sql_type = sql_types_candidates[previous.first].back();
 		const bool keeps_type = sql_type == previous.second.back();
+		const auto is_read_as = [&](const LogicalTypeId type_id) {
+			const auto read_columns = format_moves.read_columns.find(type_id);
+			return read_columns != format_moves.read_columns.end() && read_columns->second.count(previous.first) > 0;
+		};
+		const auto given_type = given_types.format_types.find(previous.first);
+		if (given_type != given_types.format_types.end()) {
+			// The scan reads the column as the given type, so the new format of another type is not for it
+			confirmed = confirmed && (format_moves.previous_formats.count(given_type->second) == 0 ||
+			                          is_read_as(given_type->second));
+			continue;
+		}
 		if (keeps_type && format_moves.previous_formats.count(sql_type.id()) == 0) {
 			continue;
 		}
-		const auto read_columns = format_moves.read_columns.find(sql_type.id());
-		const bool is_read =
-		    read_columns != format_moves.read_columns.end() && read_columns->second.count(previous.first) > 0;
-		// Only a column that is text with the replaced formats may turn into one
-		confirmed = confirmed && is_read && (keeps_type || previous.second.back() == LogicalType::VARCHAR);
+		confirmed = confirmed && is_read_as(sql_type.id()) &&
+		            (keeps_type || CanTurnInto(sql_type.id(), previous.second.back()));
 		if (!keeps_type) {
 			gained_types.insert(sql_type.id());
 		}
@@ -149,14 +157,17 @@ void CSVSniffer::ConfirmFormatMoves() {
 	for (auto &previous : format_moves.previous_candidates) {
 		previous_types_candidates[previous.first] = previous.second;
 	}
-	// It must not turn the first row into a header either, where the replaced formats have it as a row of data
+	// It must not turn the first row into a header, and into a row of data only when that has a date
 	const bool types_decide_header = !set_columns.IsSet() && !options.dialect_options.header.IsSetByUser() &&
 	                                 !best_header_row.empty() && best_header_row.size() <= sql_types_candidates.size();
-	if (confirmed && types_decide_header &&
-	    FirstRowIsHeader(buffer_manager->context, best_header_row, dialect_options, sql_types_candidates, options)) {
+	if (confirmed && types_decide_header) {
+		const bool is_header =
+		    FirstRowIsHeader(buffer_manager->context, best_header_row, dialect_options, sql_types_candidates, options);
+		const bool has_date = FirstRowHasDate(best_header_row);
 		SwapFormatMoves();
-		confirmed = FirstRowIsHeader(buffer_manager->context, best_header_row, dialect_options,
-		                             previous_types_candidates, options);
+		confirmed = (!is_header && has_date && !given_types.has_header) ||
+		            is_header == FirstRowIsHeader(buffer_manager->context, best_header_row, dialect_options,
+		                                          previous_types_candidates, options);
 		SwapFormatMoves();
 	}
 	if (!confirmed) {

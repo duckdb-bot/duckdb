@@ -203,7 +203,8 @@ unique_ptr<ParsedExpression> BindContext::ExpandGeneratedColumn(TableBinding &ta
 	if (binder.HasVisibleScopedMacros()) {
 		Binder::MarkCatalogOwned(*result);
 	}
-	result->SetAlias(column_name);
+	// the name of the column is spelled as in the table
+	result->SetAlias(table_binding.GetRegisteredColumnName(column_name));
 	return result;
 }
 

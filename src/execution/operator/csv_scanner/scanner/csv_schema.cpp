@@ -79,11 +79,18 @@ void CSVSchema::MergeSchemas(CSVSchema &other, bool null_padding) {
 	}
 
 	if (null_padding && other.columns.size() > columns.size()) {
-		for (idx_t i = columns.size(); i < other.columns.size(); i++) {
-			auto name = other.columns[i].name;
-			auto type = other.columns[i].type;
-			columns.push_back({name, type});
-			name_idx_map[name] = i;
+		idx_t shared_columns = 0;
+		for (auto &column : other.columns) {
+			shared_columns += name_idx_map.count(column.name);
+		}
+		// the additional columns of a file that has all columns of the schema can be at any position
+		const idx_t first_column = shared_columns == columns.size() ? 0 : columns.size();
+		for (idx_t i = first_column; i < other.columns.size(); i++) {
+			auto &column = other.columns[i];
+			if (name_idx_map.find(column.name) == name_idx_map.end()) {
+				name_idx_map[column.name] = columns.size();
+				columns.push_back(column);
+			}
 		}
 	}
 }

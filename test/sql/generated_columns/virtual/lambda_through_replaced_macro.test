@@ -1,0 +1,125 @@
+# name: test/sql/generated_columns/virtual/lambda_through_replaced_macro.test
+# description: A table whose generated column reaches a lambda only after its creation keeps ALTER and COPY FROM DATABASE
+# group: [virtual]
+
+statement ok
+ATTACH ':memory:' AS funcs;
+
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+ATTACH ':memory:' AS dst;
+
+statement ok
+CREATE MACRO funcs.m(l) AS l;
+
+statement ok
+CREATE TABLE src.retained(x INTEGER, y INTEGER[] AS (funcs.m([x])));
+
+# no dependency reaches another catalog, so the macro can change under the table
+statement ok
+CREATE OR REPLACE MACRO funcs.m(l) AS list_transform(l, lambda e: e);
+
+statement error
+INSERT INTO src.retained VALUES (1);
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported.*
+
+# the table is not bound like a new one when it is altered or copied
+statement ok
+ALTER TABLE src.retained ADD COLUMN z INTEGER;
+
+statement ok
+ALTER TABLE src.retained RENAME TO retained2;
+
+statement ok
+COPY FROM DATABASE src TO dst;
+
+statement error
+INSERT INTO dst.retained2 VALUES (1, 2);
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported.*
+
+# a new table with the same definition is refused
+statement error
+CREATE TABLE src.fresh(x INTEGER, y INTEGER[] AS (funcs.m([x])));
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported in generated columns.*
+
+# with the old macro back both tables take rows again
+statement ok
+CREATE OR REPLACE MACRO funcs.m(l) AS l;
+
+statement ok
+INSERT INTO src.retained2 VALUES (3, 4);
+
+statement ok
+INSERT INTO dst.retained2 VALUES (5, 6);
+
+query III
+SELECT * FROM src.retained2;
+----
+3	[3]	4
+
+query III
+SELECT * FROM dst.retained2;
+----
+5	[5]	6
+
+# a table that got its lambda after its rows is replayed from its write-ahead log and read as before
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_through_replaced_macro.db' AS kept;
+
+statement ok
+CREATE TABLE kept.t(x INTEGER, y INTEGER[] AS (funcs.m([x])));
+
+statement ok
+INSERT INTO kept.t VALUES (1), (2);
+
+statement ok
+CREATE OR REPLACE MACRO funcs.m(l) AS list_transform(l, lambda e: e);
+
+restart
+
+statement ok
+ATTACH ':memory:' AS funcs;
+
+statement ok
+CREATE MACRO funcs.m(l) AS list_transform(l, lambda e: e);
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_through_replaced_macro.db' AS kept;
+
+query II
+SELECT * FROM kept.t ORDER BY x;
+----
+1	[1]
+2	[2]
+
+statement error
+INSERT INTO kept.t VALUES (3);
+----
+<REGEX>:Not implemented Error.*Lambda functions are currently not supported.*
+
+# and it is loaded from its checkpoint
+statement ok
+CHECKPOINT kept;
+
+statement ok
+DETACH kept;
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_through_replaced_macro.db' AS kept;
+
+query II
+SELECT * FROM kept.t ORDER BY x;
+----
+1	[1]
+2	[2]

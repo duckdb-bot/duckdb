@@ -34,6 +34,8 @@ public:
 
 	bool serialize_enum_as_string = false;
 	bool serialize_default_values = false;
+	//! Whether a cast target that fails to default bind is written as an unbound type instead of throwing
+	bool serialize_unbound_cast_targets = false;
 	StorageCompatibility storage_compatibility = StorageCompatibility::Default();
 };
 

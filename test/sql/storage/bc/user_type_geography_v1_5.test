@@ -1,0 +1,100 @@
+# name: test/sql/storage/bc/user_type_geography_v1_5.test
+# description: A cast to a user type that a release without the GEOGRAPHY type named geography can be written back in the format of the file
+# group: [bc]
+
+# data/storage/user_type_geography_v1_5.db.gz and user_type_geography_v1_0.db.gz were written by DuckDB v1.5.6 at the storage versions v1.5.0 and v1.0.0 with
+#   ATTACH 'user_type_geography_v1_5.db' AS old (STORAGE_VERSION 'v1.5.0');
+#   USE old;
+#   CREATE TYPE geography AS VARCHAR;
+#   CREATE TABLE t (i INTEGER, g VARCHAR DEFAULT CAST(CAST('a' AS geography) AS VARCHAR));
+#   INSERT INTO t (i) VALUES (1);
+#   CREATE VIEW v AS SELECT CAST('a' AS geography) AS x;
+#   CREATE VIEW v_nested AS SELECT CAST(NULL AS STRUCT(i INTEGER, g geography)[]) AS x;
+#   CREATE MACRO m(x) AS CAST(x AS geography);
+#   CREATE TABLE checked (i INTEGER, g VARCHAR, CHECK (CAST(CAST(g AS geography) AS VARCHAR) <> 'b'));
+#   CREATE TABLE generated (i INTEGER, g VARCHAR GENERATED ALWAYS AS (CAST(CAST(CAST(i AS VARCHAR) AS geography) AS VARCHAR)));
+#   CREATE VIEW w AS SELECT 42 AS x;
+#   CHECKPOINT old;
+# the name is that of the built-in type now, which these storage versions cannot store
+require exact_vector_size 2048
+
+unzip data/storage/user_type_geography_v1_0.db.gz {TEST_DIR}/user_type_geography_v1_0.db
+
+unzip data/storage/user_type_geography_v1_5.db.gz {TEST_DIR}/user_type_geography_v1_5.db
+
+foreach version v1_0 v1_5
+
+loop i 0 2
+
+statement ok
+ATTACH '{TEST_DIR}/user_type_geography_{version}.db' AS old
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'old' ORDER BY view_name
+----
+CREATE VIEW v AS SELECT CAST('a' AS geography) AS x;
+CREATE VIEW v_nested AS SELECT CAST(NULL AS STRUCT(i INTEGER, g geography)[]) AS x;
+CREATE VIEW w AS SELECT 42 AS x;
+
+query I
+SELECT column_default FROM duckdb_columns() WHERE database_name = 'old' AND table_name = 't' AND column_name = 'g'
+----
+CAST(CAST('a' AS geography) AS VARCHAR)
+
+query I
+SELECT sql FROM duckdb_tables() WHERE database_name = 'old' AND table_name IN ('checked', 'generated') ORDER BY table_name
+----
+CREATE TABLE checked(i INTEGER, g VARCHAR, CHECK((CAST(CAST(g AS geography) AS VARCHAR) != 'b')));
+CREATE TABLE "generated"(i INTEGER, g VARCHAR GENERATED ALWAYS AS(CAST(CAST(CAST(i AS VARCHAR) AS geography) AS VARCHAR)));
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE database_name = 'old' AND function_name = 'm'
+----
+CAST(x AS geography)
+
+query I
+SELECT x FROM old.w
+----
+42
+
+# the checkpoint writes the casts back as they are in the file
+statement ok
+INSERT INTO old.t VALUES (2, 'b')
+
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+endloop
+
+statement ok
+ATTACH '{TEST_DIR}/user_type_geography_{version}.db' AS old (READ_ONLY)
+
+query IT
+SELECT i, g FROM old.t ORDER BY ALL
+----
+1	a
+2	b
+2	b
+
+statement ok
+DETACH old
+
+endloop
+
+# a new cast to the built-in type is still refused when it commits
+statement ok
+ATTACH '{TEST_DIR}/user_type_geography_new.db' AS db (STORAGE_VERSION 'v1.5.0')
+
+statement ok
+CREATE TABLE db.t (i INTEGER, g VARCHAR)
+
+statement error
+ALTER TABLE db.t ALTER COLUMN g SET DEFAULT CAST(CAST('POINT(1 2)' AS GEOGRAPHY) AS VARCHAR)
+----
+GEOGRAPHY
+
+statement ok
+CHECKPOINT db

@@ -1565,7 +1565,9 @@ void LogicalType::Serialize(Serializer &serializer) const {
 	//    write itself as an old-style USER type.
 	if (id() == LogicalTypeId::UNBOUND && !serializer.ShouldSerialize(StorageVersion::V1_5_0)) {
 		try {
-			auto bound_type = UnboundType::TryDefaultBind(*this);
+			// a GEOGRAPHY cannot be written here either, so it stays the USER type with that name
+			auto bound_type =
+			    UnboundType::TryDefaultBind(*UnboundType::GetTypeExpression(*this), LogicalTypeId::GEOGRAPHY);
 			if (bound_type.id() != LogicalTypeId::INVALID && bound_type.id() != LogicalTypeId::UNBOUND) {
 				bound_type.Serialize(serializer);
 				return;
@@ -2329,7 +2331,7 @@ LogicalType UnboundType::TryParseAndDefaultBind(const string &type_str) {
 	}
 }
 
-static LogicalType TryDefaultBindTypeExpression(const ParsedExpression &expr) {
+static LogicalType TryDefaultBindTypeExpression(const ParsedExpression &expr, LogicalTypeId keep_unbound) {
 	if (expr.GetExpressionType() != ExpressionType::TYPE) {
 		throw InvalidInputException("Cannot default bind unbound type with non-type expression");
 	}
@@ -2343,7 +2345,7 @@ static LogicalType TryDefaultBindTypeExpression(const ParsedExpression &expr) {
 	for (auto &arg : args) {
 		switch (arg->GetExpressionType()) {
 		case ExpressionType::TYPE: {
-			auto type = TryDefaultBindTypeExpression(*arg);
+			auto type = TryDefaultBindTypeExpression(*arg, keep_unbound);
 			bound_args.emplace_back(arg->GetAlias(), Value::TYPE(type));
 		} break;
 		case ExpressionType::VALUE_CONSTANT: {
@@ -2358,7 +2360,7 @@ static LogicalType TryDefaultBindTypeExpression(const ParsedExpression &expr) {
 
 	// Try to bind as far as we can
 	auto result = DefaultTypeGenerator::TryDefaultBind(name.GetIdentifierName(), bound_args);
-	if (result.id() != LogicalTypeId::INVALID) {
+	if (result.id() != LogicalTypeId::INVALID && result.id() != keep_unbound) {
 		return result;
 	}
 
@@ -2373,11 +2375,11 @@ LogicalType UnboundType::TryDefaultBind(const LogicalType &unbound_type) {
 		return unbound_type;
 	}
 	auto &expr = UnboundType::GetTypeExpression(unbound_type);
-	return TryDefaultBindTypeExpression(*expr);
+	return TryDefaultBind(*expr);
 }
 
-LogicalType UnboundType::TryDefaultBind(const ParsedExpression &type_expr) {
-	return TryDefaultBindTypeExpression(type_expr);
+LogicalType UnboundType::TryDefaultBind(const ParsedExpression &type_expr, LogicalTypeId keep_unbound) {
+	return TryDefaultBindTypeExpression(type_expr, keep_unbound);
 }
 
 //===--------------------------------------------------------------------===//

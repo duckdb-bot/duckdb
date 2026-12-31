@@ -651,7 +651,9 @@ struct UnboundType {
 	// Try to bind the unbound type into a concrete type, using just the built in types
 	DUCKDB_API static LogicalType TryParseAndDefaultBind(const string &type_str);
 	DUCKDB_API static LogicalType TryDefaultBind(const LogicalType &unbound_type);
-	DUCKDB_API static LogicalType TryDefaultBind(const ParsedExpression &type_expr);
+	// Types that bind to keep_unbound stay unbound, also inside of a nested type
+	DUCKDB_API static LogicalType TryDefaultBind(const ParsedExpression &type_expr,
+	                                             LogicalTypeId keep_unbound = LogicalTypeId::INVALID);
 	DUCKDB_API static const unique_ptr<ParsedExpression> &GetTypeExpression(const LogicalType &type);
 };
 

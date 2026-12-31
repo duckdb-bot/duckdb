@@ -1,0 +1,59 @@
+# name: test/sql/storage/optimistic_write/optimistic_write_batch_insert_failure.test
+# description: A batch insert that fails after the threads of its first input have finished leaves the table as it was, and the next batch insert succeeds
+# group: [optimistic_write]
+
+require skip_reload
+
+load {TEST_DIR}/optimistic_write_batch_insert_failure.db
+
+statement ok
+SET threads = 16;
+
+statement ok
+SET preserve_insertion_order = true;
+
+statement ok
+CREATE TABLE test AS SELECT (i % 2)::INTEGER AS a FROM range(2000000) t(i);
+
+statement ok
+BEGIN;
+
+# the inputs of the UNION ALL run one after the other, so the rows of the first are written when the second fails
+statement error
+INSERT INTO test SELECT * FROM test UNION ALL SELECT CAST(CASE WHEN rowid = 1999999 THEN 'x' ELSE a::VARCHAR END AS INTEGER) FROM test;
+----
+Could not convert string
+
+statement ok
+ROLLBACK;
+
+query III
+SELECT count(*), count(a), sum(a) FROM test;
+----
+2000000	2000000	1000000
+
+statement ok
+INSERT INTO test SELECT * FROM test UNION ALL SELECT * FROM test;
+
+query III
+SELECT count(*), count(a), sum(a) FROM test;
+----
+6000000	6000000	3000000
+
+# both copies follow the original rows in their order
+query I
+SELECT count(*) FROM test WHERE a <> rowid % 2;
+----
+0
+
+restart
+
+query III
+SELECT count(*), count(a), sum(a) FROM test;
+----
+6000000	6000000	3000000
+
+query I
+SELECT count(*) FROM test WHERE a <> rowid % 2;
+----
+0

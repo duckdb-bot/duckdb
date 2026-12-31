@@ -75,6 +75,7 @@ MacroBindResult MacroFunction::BindMacroFunction(
 	// Find argument types and separate positional and default arguments
 	vector<LogicalType> positional_arg_types;
 	InsertionOrderPreservingMap<LogicalType, Identifier, identifier_map_t<idx_t>> named_arg_types;
+	bool has_unresolved_parameter = false;
 	// the speculative binds below may register correlated columns referenced by the arguments: restore the binder's
 	// correlated columns afterwards, binding the expanded macro body re-registers those that are actually used
 	auto saved_correlated_columns = binder.correlated_columns;
@@ -84,7 +85,10 @@ MacroBindResult MacroFunction::BindMacroFunction(
 		if (requires_bind) {
 			// bind at the same scope depth as the macro call: "depth" counts subquery scopes, not expression nesting
 			const auto arg_bind_result = expr_binder.BindExpression(arg_expr, depth);
-			arg_type = arg_bind_result.HasError() ? LogicalType::UNKNOWN : arg_bind_result.expression->GetReturnType();
+			if (!arg_bind_result.HasError()) {
+				arg_type = arg_bind_result.expression->GetReturnType();
+				has_unresolved_parameter = has_unresolved_parameter || arg_type.IsUnknown();
+			}
 		}
 		if (arg.HasName()) {
 			// Default argument
@@ -214,6 +218,9 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			for (auto &function : functions) {
 				error += "\n\t" + FormatMacroFunction(*function, name);
 			}
+		} else if (has_unresolved_parameter) {
+			// the types of the prepared statement parameters may decide between the overloads
+			throw ParameterNotResolvedException();
 		} else {
 			// Multiple matching functions found
 			error = StringUtil::Format("Macro %s() has multiple overloads that match the supplied arguments.\n",

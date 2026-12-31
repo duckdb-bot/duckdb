@@ -119,13 +119,15 @@ BoundStatement Binder::BindSummarize(ShowRef &ref) {
 		unique_children.push_back(make_uniq<CastExpression>(
 		    LogicalType::BIGINT, SummarizeCreateAggregate("approx_count_distinct", plan.names[i])));
 		const auto &column_type = plan.types[i];
-		const auto supports_average = column_type.IsNumeric() || column_type.IsTemporal();
+		// an exported aggregate state has the type id of its layout, but the aggregates below take no state
+		const auto is_state = column_type.IsAggregateState();
+		const auto supports_average = !is_state && (column_type.IsNumeric() || column_type.IsTemporal());
 		if (supports_average) {
 			avg_children.push_back(SummarizeCreateAggregate("avg", plan.names[i]));
 		} else {
 			avg_children.push_back(ConstantExpression::Null());
 		}
-		if (plan.types[i].IsNumeric()) {
+		if (!is_state && plan.types[i].IsNumeric()) {
 			std_children.push_back(SummarizeCreateAggregate("stddev", plan.names[i]));
 		} else {
 			std_children.push_back(ConstantExpression::Null());

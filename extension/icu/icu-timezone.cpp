@@ -404,7 +404,12 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 				return false;
 			}
 			if (!TryCastTimestamp(naive, result)) {
-				error = "Could not convert Timestamp to higher precision.";
+				if constexpr (std::is_same<DST, timestamp_ms_t>::value || std::is_same<DST, timestamp_s_t>::value) {
+					// a lower precision only fails when the value rounds out of the timestamp range
+					error = "timestamp field value out of range: \"" + Timestamp::ToString(naive) + "\"";
+				} else {
+					error = "Could not convert Timestamp to higher precision.";
+				}
 				return false;
 			}
 			return true;

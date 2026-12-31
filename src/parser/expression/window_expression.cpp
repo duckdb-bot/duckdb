@@ -212,6 +212,15 @@ unique_ptr<ParsedExpression> WindowExpression::Deserialize(Deserializer &deseria
 		throw SerializationException("Failed to deserialize WINDOW expression: missing function name");
 	}
 
+	// v1.x stores first_value and last_value as first and last, with a FILTER or DISTINCT these are the aggregates
+	if (result->qualified_name.CanBeBuiltin() && !result->filter_expr && !result->distinct) {
+		if (result->FunctionName() == "first") {
+			result->SetFunctionName("first_value");
+		} else if (result->FunctionName() == "last") {
+			result->SetFunctionName("last_value");
+		}
+	}
+
 	bool is_legacy_function_call = false;
 	deserializer.ReadPropertyWithDefault<bool>(220, "is_legacy_function_call", is_legacy_function_call);
 	if (is_legacy_function_call) {

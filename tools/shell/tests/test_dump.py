@@ -146,6 +146,39 @@ def test_dump_quoted_schema(shell):
     result.check_stdout('CREATE SCHEMA IF NOT EXISTS "my-schema";')
     result.check_stdout('CREATE TABLE "my-schema"."my-table"(a INTEGER);')
 
+def test_dump_nested_schemas(shell, random_filepath):
+    test = (
+        ShellTest(shell)
+        .statement("CREATE SCHEMA z;")
+        .statement("CREATE SCHEMA z.empty;")
+        .statement("CREATE SCHEMA z.nested;")
+        .statement('CREATE SCHEMA z.nested."a.b";')
+        .statement("CREATE SCHEMA pgbench;")
+        .statement("CREATE SCHEMA only_view;")
+        .statement('CREATE TABLE z.nested."a.b".tbl AS SELECT 1 AS i;')
+        .statement("CREATE TABLE pgbench.tbl AS SELECT 2 AS i;")
+        .statement("CREATE VIEW only_view.v AS SELECT 3 AS i;")
+        .statement("SET default_order = 'DESC';")
+        .statement(f'.output "{random_filepath.as_posix()}"')
+        .statement(".dump")
+        .statement(".output")
+        .statement(".dump v")
+        .statement(".open :memory:")
+        .statement(f'.read "{random_filepath.as_posix()}"')
+        .statement(".mode list")
+        .statement('SELECT * FROM z.nested."a.b".tbl, pgbench.tbl, only_view.v;')
+    )
+    result = test.run()
+    result.check_stdout(["BEGIN TRANSACTION;", "CREATE SCHEMA IF NOT EXISTS only_view;;", "CREATE VIEW only_view.v AS SELECT 3 AS i;;"])
+    result.check_stdout("1|2|3")
+    assert [line for line in random_filepath.read_text().splitlines() if line.startswith("CREATE SCHEMA")] == [
+        "CREATE SCHEMA IF NOT EXISTS only_view;;",
+        "CREATE SCHEMA IF NOT EXISTS pgbench;;",
+        "CREATE SCHEMA IF NOT EXISTS z;;",
+        "CREATE SCHEMA IF NOT EXISTS z.nested;;",
+        'CREATE SCHEMA IF NOT EXISTS z.nested."a.b";;',
+    ]
+
 def test_dump_if_not_exists(shell):
     test = (
         ShellTest(shell)

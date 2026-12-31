@@ -892,38 +892,37 @@ void BindContext::AddContext(BindContext other) {
 	}
 }
 
-vector<BindingAlias> BindContext::GetBindingAliases() {
-	auto result = vector<BindingAlias>::WithCapacity(bindings_list.size());
+vector<reference<Binding>> BindContext::GetBindings() {
+	auto result = vector<reference<Binding>>::WithCapacity(bindings_list.size());
 	for (auto &binding : bindings_list) {
-		result.push_back(binding->GetBindingAlias());
+		result.push_back(*binding);
 	}
 	return result;
 }
 
-void BindContext::RemoveContext(const vector<BindingAlias> &aliases) {
-	for (auto &alias : aliases) {
-		// remove the binding from any USING columns
-		vector<Identifier> removed_using_columns;
-		for (auto &using_sets : using_columns) {
-			for (auto &using_set_ref : using_sets.second) {
-				auto &using_set = using_set_ref.get();
-				auto it = std::remove_if(using_set.bindings.begin(), using_set.bindings.end(),
-				                         [&](const BindingAlias &using_alias) { return using_alias == alias; });
-				using_set.bindings.erase(it, using_set.bindings.end());
-				if (using_set.bindings.empty() || using_set.primary_binding == alias) {
-					// if the using column is no longer referred to - remove it entirely
-					removed_using_columns.push_back(using_sets.first);
-				}
-			}
+vector<pair<Identifier, reference<UsingColumnSet>>> BindContext::GetUsingBindings() {
+	vector<pair<Identifier, reference<UsingColumnSet>>> result;
+	for (auto &entry : using_columns) {
+		for (auto &set : entry.second) {
+			result.emplace_back(entry.first, set);
 		}
-		for (auto &removed_col : removed_using_columns) {
-			using_columns.erase(removed_col);
-		}
+	}
+	return result;
+}
 
-		// remove the binding from the list of bindings
-		auto it = std::remove_if(bindings_list.begin(), bindings_list.end(),
-		                         [&](unique_ptr<Binding> &x) { return x->GetBindingAlias() == alias; });
-		bindings_list.erase(it, bindings_list.end());
+void BindContext::RemoveContext(const vector<reference<Binding>> &bindings,
+                                const vector<pair<Identifier, reference<UsingColumnSet>>> &using_bindings) {
+	// the USING columns of the removed side go with it, a set that the other side has for the same column stays
+	for (auto &entry : using_bindings) {
+		RemoveUsingBinding(entry.first, entry.second.get());
+	}
+	for (auto &binding : bindings) {
+		// remove the binding itself from the list of bindings, a binding of the other side can have the same alias
+		auto it = std::find_if(bindings_list.begin(), bindings_list.end(),
+		                       [&](unique_ptr<Binding> &x) { return RefersToSameObject(*x, binding.get()); });
+		if (it != bindings_list.end()) {
+			bindings_list.erase(it);
+		}
 	}
 }
 

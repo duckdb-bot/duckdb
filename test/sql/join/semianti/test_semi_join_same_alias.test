@@ -1,0 +1,223 @@
+# name: test/sql/join/semianti/test_semi_join_same_alias.test
+# description: A semi or anti join hides only its right side when both sides have the same alias
+# group: [semianti]
+
+statement ok
+CREATE TABLE t (i INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1), (2);
+
+statement ok
+CREATE TABLE u (i INTEGER, k INTEGER);
+
+statement ok
+INSERT INTO u VALUES (2, 20), (3, 30);
+
+# the columns of the left table stay
+query I
+SELECT * FROM t SEMI JOIN t USING (i) ORDER BY ALL;
+----
+1
+2
+
+query I
+SELECT i FROM t SEMI JOIN t USING (i) ORDER BY ALL;
+----
+1
+2
+
+query I
+SELECT t.i FROM t SEMI JOIN t USING (i) WHERE t.i > 1;
+----
+2
+
+query I
+SELECT * FROM t ANTI JOIN t USING (i);
+----
+
+query I
+SELECT * FROM t NATURAL SEMI JOIN t ORDER BY ALL;
+----
+1
+2
+
+query I
+SELECT * FROM t SEMI JOIN t ON true ORDER BY ALL;
+----
+1
+2
+
+# a table function
+query I
+SELECT * FROM range(3) ANTI JOIN range(2) USING (range);
+----
+2
+
+# with another table in the FROM clause
+query II
+SELECT * FROM (SELECT 7 AS j) x, t SEMI JOIN t USING (i) ORDER BY ALL;
+----
+7	1
+7	2
+
+# the left side shares its alias with a subquery, or is another table with that alias
+query I
+SELECT * FROM t SEMI JOIN (SELECT i FROM u) t USING (i);
+----
+2
+
+query II
+SELECT * FROM u t SEMI JOIN t USING (i);
+----
+2	20
+
+# a table inside the left side has the alias of the right side
+query II
+SELECT * FROM t JOIN u USING (i) SEMI JOIN u USING (i);
+----
+2	20
+
+query II
+SELECT * FROM t SEMI JOIN t USING (i) JOIN u USING (i);
+----
+2	20
+
+query I
+SELECT * FROM t SEMI JOIN t USING (i) SEMI JOIN t USING (i) ORDER BY ALL;
+----
+1
+2
+
+# inside a subquery
+query II
+SELECT * FROM u WHERE EXISTS (SELECT * FROM t SEMI JOIN t USING (i) WHERE t.i = u.i);
+----
+2	20
+
+# a condition that names the shared alias is ambiguous, as for an inner join
+statement error
+SELECT * FROM t SEMI JOIN t ON t.i = t.i;
+----
+Ambiguous reference to table
+
+# the USING columns of the left side stay one column when a table with the alias of one of its tables is hidden
+statement ok
+CREATE TABLE w (i INTEGER);
+
+statement ok
+INSERT INTO w VALUES (2), (3);
+
+query I
+SELECT i FROM (t JOIN w USING (i)) SEMI JOIN t ON true;
+----
+2
+
+query I
+SELECT * FROM (t JOIN w USING (i)) SEMI JOIN t ON true;
+----
+2
+
+query I
+SELECT * FROM (t JOIN w USING (i)) ANTI JOIN t ON false;
+----
+2
+
+query I
+SELECT i FROM (t FULL JOIN w USING (i)) SEMI JOIN t ON true ORDER BY ALL;
+----
+1
+2
+3
+
+# also a USING column that the semi join does not name
+statement ok
+CREATE TABLE a (i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO a VALUES (1, 10), (2, 20);
+
+statement ok
+CREATE TABLE b (i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO b VALUES (2, 20), (3, 30);
+
+query II
+SELECT * FROM (a JOIN b USING (i, j)) SEMI JOIN a USING (i);
+----
+2	20
+
+query I
+SELECT j FROM (a JOIN b USING (i, j)) SEMI JOIN a USING (i);
+----
+20
+
+# a USING column of the hidden side goes with it, the one of the left side with the same name stays
+query I
+SELECT * FROM (t JOIN w USING (i)) SEMI JOIN (w x JOIN w y USING (i)) ON true;
+----
+2
+
+query I
+SELECT i FROM (t JOIN w USING (i)) SEMI JOIN (w x JOIN w y USING (i)) ON true;
+----
+2
+
+# and the condition can still name it
+query I
+SELECT * FROM t SEMI JOIN (a JOIN b USING (j)) ON t.i = j / 10;
+----
+2
+
+# the join types that hide the left side, and the mark join
+query I
+SELECT * FROM t JOIN BY (TYPE RIGHT_SEMI) t USING (i) ORDER BY ALL;
+----
+1
+2
+
+query I
+SELECT i FROM t JOIN BY (TYPE RIGHT_SEMI) (t JOIN w USING (i)) USING (i);
+----
+2
+
+query I
+SELECT i FROM (SELECT i AS k FROM t) t JOIN BY (TYPE RIGHT_ANTI) (t JOIN w USING (i)) ON k = w.i + 10;
+----
+2
+
+query II
+SELECT * FROM t JOIN BY (TYPE MARK) t USING (i) ORDER BY ALL;
+----
+1	true
+2	true
+
+# the mark join keeps the column that the left side shows for a USING column
+statement ok
+CREATE TABLE mv (i VARCHAR);
+
+statement ok
+INSERT INTO mv VALUES ('01');
+
+query TTI
+SELECT i, typeof(i), __mark_join_marker FROM (t RIGHT JOIN mv USING (i)) JOIN BY (TYPE MARK) t USING (i);
+----
+01	VARCHAR	true
+
+statement ok
+CREATE TABLE x (i INTEGER);
+
+statement ok
+INSERT INTO x VALUES (2);
+
+statement ok
+CREATE TABLE y (i INTEGER);
+
+statement ok
+INSERT INTO y VALUES (1);
+
+query II
+SELECT * FROM (x ASOF RIGHT JOIN y USING (i)) JOIN BY (TYPE MARK) x USING (i);
+----
+1	false

@@ -1,0 +1,35 @@
+# name: test/sql/aggregate/aggregates/binning_timestamp_reserved_value.test
+# description: equi_width_bins of finite timestamps has finite boundaries
+# group: [aggregates]
+
+# two bins between the smallest timestamp and the value two above it, whose boundary would be the value of -infinity
+query I
+SELECT equi_width_bins(make_timestamp(-9223372036854775808), make_timestamp(-9223372036854775806), 2, false);
+----
+['290309-12-21 (BC) 19:59:05.224192', '290309-12-21 (BC) 19:59:05.224194']
+
+# four bins over a range of four microseconds, of which the first ends at the smallest timestamp
+query II
+SELECT [epoch_us(b) FOR b IN bins], [isfinite(b) FOR b IN bins]
+FROM (SELECT equi_width_bins(make_timestamp(-9223372036854775808), make_timestamp(-9223372036854775804), 4,
+                             false) AS bins);
+----
+[-9223372036854775808, -9223372036854775806, -9223372036854775805, -9223372036854775804]	[true, true, true, true]
+
+# of five rows with the smallest timestamp and five with the value two above it, each bin holds five
+query II
+SELECT count(*) FILTER (ts <= bins[1]), count(*) FILTER (ts > bins[1] AND ts <= bins[2])
+FROM (SELECT make_timestamp(-9223372036854775808 + 2 * (i % 2)) AS ts FROM range(10) r(i)),
+     (SELECT equi_width_bins(make_timestamp(-9223372036854775808), make_timestamp(-9223372036854775806), 2,
+                             false) AS bins);
+----
+5	5
+
+# boundaries next to that value and at the upper end of the range stay what they were
+query II
+SELECT [epoch_us(b) FOR b IN equi_width_bins(make_timestamp(-9223372036854775808),
+                                             make_timestamp(-9223372036854775804), 2, false)],
+       [epoch_us(b) FOR b IN equi_width_bins(make_timestamp(9223372036854775800),
+                                             make_timestamp(9223372036854775806), 3, false)];
+----
+[-9223372036854775806, -9223372036854775804]	[9223372036854775802, 9223372036854775804, 9223372036854775806]

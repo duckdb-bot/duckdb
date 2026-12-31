@@ -362,7 +362,12 @@ struct EquiWidthBinsTimestamp {
 
 			vector<PrimitiveType<timestamp_t>> result;
 			for (auto &val : interpolated_values) {
-				result.push_back(timestamp_t(val.val));
+				timestamp_t boundary(val.val);
+				if (boundary == timestamp_t::ninfinity()) {
+					// no finite value stands there, so the value below it bounds the same bin
+					boundary.value--;
+				}
+				result.push_back(boundary);
 			}
 			return result;
 		}

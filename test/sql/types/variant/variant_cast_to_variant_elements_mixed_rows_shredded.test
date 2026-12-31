@@ -1,0 +1,53 @@
+# name: test/sql/types/variant/variant_cast_to_variant_elements_mixed_rows_shredded.test
+# description: A cast from a shredded VARIANT column to VARIANT[] or VARIANT[N] copies the arrays and converts the other rows
+# group: [variant]
+
+require json
+
+load {TEST_DIR}/variant_cast_to_variant_elements_mixed_rows_shredded.db
+
+statement ok
+SET variant_minimum_shredding_size = 0;
+
+statement ok
+SET force_variant_shredding = 'BIGINT[]';
+
+statement ok
+CREATE TABLE shredded AS
+SELECT i,
+	CASE WHEN i % 1000 = 5 THEN '[3, 4]'::VARIANT
+		WHEN i % 1000 = 6 THEN '{"a": 1}'::JSON::VARIANT
+		WHEN i % 1000 = 7 THEN NULL
+		WHEN i % 1000 = 8 THEN '[1, 2, 3]'::JSON::VARIANT
+		ELSE ('[' || i || ', ' || (i * 2) || ']')::JSON::VARIANT END AS v
+FROM range(4000) t(i);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query I
+SELECT DISTINCT vector_type(v) FROM shredded;
+----
+SHREDDED_VECTOR
+
+query III
+SELECT count(*), count(TRY_CAST(v AS VARIANT[])), sum(len(TRY_CAST(v AS VARIANT[]))) FROM shredded;
+----
+4000	3992	7988
+
+query II
+SELECT count(*), count(TRY_CAST(v AS VARIANT[2])) FROM shredded;
+----
+4000	3988
+
+query III
+SELECT i, TRY_CAST(v AS VARIANT[]), TRY_CAST(v AS VARIANT[2]) FROM shredded WHERE i BETWEEN 1004 AND 1009 ORDER BY i;
+----
+1004	[1004, 2008]	[1004, 2008]
+1005	[3, 4]	[3, 4]
+1006	NULL	NULL
+1007	NULL	NULL
+1008	[1, 2, 3]	NULL
+1009	[1009, 2018]	[1009, 2018]

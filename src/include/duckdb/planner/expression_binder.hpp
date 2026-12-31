@@ -119,6 +119,10 @@ public:
 	LogicalType target_type;
 
 	optional_ptr<DummyBinding> macro_binding;
+	//! Whether ReplaceMacroParameters reads a bare SQL value function name of the body as that function. The body of
+	//! a scalar macro is written without the FROM clause of the query that calls the macro, so such a name is the
+	//! function and not a column of that query
+	bool macro_body_names_are_functions = false;
 	optional_ptr<vector<DummyBinding>> lambda_bindings;
 	//! The number of (outer) lambda bindings whose parameters can not be referenced, e.g. inside an aggregate
 	idx_t inaccessible_lambda_binding_count = 0;

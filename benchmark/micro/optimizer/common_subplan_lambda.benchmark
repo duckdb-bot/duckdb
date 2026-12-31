@@ -1,0 +1,18 @@
+# name: benchmark/micro/optimizer/common_subplan_lambda.benchmark
+# description: Two equal aggregates with a lambda, which are computed once
+# group: [optimizer]
+
+name Common Subplan Lambda
+group micro
+subgroup optimizer
+
+load
+CREATE TABLE tbl AS SELECT i % 1000 AS g, range(i, i + 20) AS l FROM range(1000000) t(i);
+
+run
+SELECT count(*), sum(a.s + b.s)
+FROM (SELECT g, sum(list_sum(list_transform(l, lambda x: x + 1))) AS s FROM tbl GROUP BY g) a
+JOIN (SELECT g, sum(list_sum(list_transform(l, lambda x: x + 1))) AS s FROM tbl GROUP BY g) b USING (g);
+
+result II
+1000	20000400000000

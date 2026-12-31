@@ -62,6 +62,11 @@ public:
 	    const FunctionExpression &function_expr, vector<unique_ptr<ParsedExpression>> &positional_arguments,
 	    InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> &named_arguments,
 	    idx_t depth, optional_ptr<const ExpressionBinder> calling_binder);
+	//! Gives an expression of the macro, and everything inside it, the place of the macro call in the query
+	static void SetCallLocation(ParsedExpression &expr, const QueryLocation &location);
+	//! The same for a stored query, such as the body of a table macro or the query of a view
+	static void SetCallLocation(QueryNode &node, const QueryLocation &location);
+
 	static unique_ptr<DummyBinding>
 	CreateDummyBinding(const MacroFunction &macro_def, const Identifier &name,
 	                   vector<unique_ptr<ParsedExpression>> &positional_arguments,

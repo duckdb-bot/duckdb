@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/common_subplan_optimizer.hpp"
 #include "duckdb/function/aggregate_state_layout.hpp"
+#include "duckdb/function/match_recognize.hpp"
 
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/cte_inlining.hpp"
@@ -129,7 +130,6 @@ enum class ConversionType {
 
 static void ClearPrivatePredicateMetadata(Expression &expression) {
 	expression.SetAlias(Identifier());
-	expression.SetQueryLocation(QueryLocation());
 	ExpressionIterator::EnumerateChildren(expression, [&](Expression &child) { ClearPrivatePredicateMetadata(child); });
 	auto predicate = ExpressionFilter::GetOptionalFilterChildMutable(expression);
 	if (predicate) {
@@ -533,17 +533,13 @@ private:
 
 		// Determine the default fields: these are cleared when converting to canonical and restored afterwards
 		Identifier alias;
-		QueryLocation query_location;
 		switch (TYPE) {
 		case ConversionType::TO_CANONICAL:
-			expression_info.emplace_back(expr_p->GetAlias(), expr_p->GetQueryLocation());
+			expression_info.push_back(expr_p->GetAlias());
 			break;
-		case ConversionType::RESTORE_ORIGINAL: {
-			auto &info = expression_info[info_idx++];
-			alias = std::move(info.first);
-			query_location = info.second;
+		case ConversionType::RESTORE_ORIGINAL:
+			alias = std::move(expression_info[info_idx++]);
 			break;
-		}
 		}
 
 		if (expr_p->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
@@ -561,10 +557,9 @@ private:
 			// Replace table index
 			binding.table_index = table_index_mapping.at(binding.table_index);
 			expr_p = make_uniq<BoundColumnRefExpression>(std::move(alias), col_ref.GetReturnType(), binding,
-			                                             col_ref.Depth(), query_location);
+			                                             col_ref.Depth(), col_ref.GetQueryLocation());
 		} else {
 			expr_p->SetAlias(std::move(alias));
-			expr_p->SetQueryLocation(query_location);
 		}
 		if (TYPE == ConversionType::TO_CANONICAL && ExpressionFilter::GetOptionalFilterChild(*expr_p)) {
 			auto &function = expr_p->Cast<BoundFunctionExpression>();
@@ -574,7 +569,8 @@ private:
 			// Private references index the optional function's arguments, so only clear their metadata.
 			ClearPrivatePredicateMetadata(*ExpressionFilter::GetOptionalFilterChildMutable(function));
 		}
-		if (expr_p->IsVolatile()) {
+		auto match_data = MatchRecognizeFunctionData::TryGet(*expr_p);
+		if (expr_p->IsVolatile() || (match_data && match_data->IsVolatile())) {
 			can_materialize = false;
 		}
 	}
@@ -604,7 +600,7 @@ private:
 	vector<ColumnIndex> column_ids;
 	vector<column_t> chunk_column_ids;
 	vector<ProjectionIndex> projection_ids;
-	vector<pair<Identifier, QueryLocation>> expression_info;
+	vector<Identifier> expression_info;
 	//! Restore the original shared bind data after serializing the temporary predicate copies.
 	vector<pair<reference<BoundFunctionExpression>, cow_ptr<FunctionData>>> optional_filter_bindings;
 	vector<unique_ptr<LogicalOperator>> children;
@@ -777,6 +773,8 @@ private:
 		SerializationOptions options;
 		// Signatures live only within this optimizer pass and must include every current plan field.
 		options.storage_compatibility = StorageCompatibility::Latest();
+		// Equal expressions stand at different places in the query, also those inside of bind data.
+		options.serialize_query_locations = false;
 		return options;
 	}
 

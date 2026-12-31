@@ -475,6 +475,7 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 
 	if (func_catalog.type == CatalogType::TABLE_MACRO_ENTRY) {
 		auto &macro_func = func_catalog.Cast<TableMacroCatalogEntry>();
+		fexpr.SetQueryLocation(ref.query_location);
 		if (!func_catalog.ParentCatalog().IsSystemCatalog()) {
 			GetStatementProperties().RegisterDBRead(func_catalog.ParentCatalog(), context);
 		}

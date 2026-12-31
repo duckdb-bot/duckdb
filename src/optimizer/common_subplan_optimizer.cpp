@@ -1935,6 +1935,14 @@ CommonSubplanOptimizer::CommonSubplanOptimizer(Optimizer &optimizer_p) : optimiz
 }
 
 unique_ptr<LogicalOperator> CommonSubplanOptimizer::Optimize(unique_ptr<LogicalOperator> op) {
+	// a plan in which no operator has two inputs has no join and no second subplan
+	reference<const LogicalOperator> first_branch(*op);
+	while (first_branch.get().children.size() == 1) {
+		first_branch = *first_branch.get().children[0];
+	}
+	if (first_branch.get().children.empty()) {
+		return op;
+	}
 	CommonJoinFilters join_filters(optimizer.context);
 	join_filters.Normalize(op);
 	// Bottom-up identification of identical subplans

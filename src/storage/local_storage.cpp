@@ -783,6 +783,16 @@ void LocalStorage::Update(Context &context, DataTable &table, DuckTableEntry &ta
 	storage->GetCollection().Update(TransactionData::Unversioned(), table_entry, ids, column_ids, updates);
 }
 
+//! Locks the table for the appends of a commit. An error means that the table does not take them
+static ErrorData TryAppendLock(DataTable &table, DuckTransaction &transaction, TableAppendState &append_state) {
+	try {
+		table.AppendLock(transaction, append_state);
+	} catch (std::exception &ex) {
+		return ErrorData(ex);
+	}
+	return ErrorData();
+}
+
 void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &storage,
                          optional_ptr<StorageCommitState> commit_state) {
 	if (storage.is_dropped) {
@@ -799,12 +809,15 @@ void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &
 	auto append_count = storage.GetCollection().GetTotalRows() - storage.deleted_rows;
 
 	TableAppendState append_state;
-	table.AppendLock(transaction, append_state);
 	// until PushAppend, a returned error means the shared state was restored; anything thrown invalidates
 	ErrorData error;
 	try {
-		if (storage.IsBulkAppend() ||
-		    (append_state.row_start == 0 && storage.deleted_rows == 0 && !storage.WritesToDisk())) {
+		error = TryAppendLock(table, transaction, append_state);
+		if (error.HasError()) {
+			// nothing of the storage reaches the table, so the blocks that were written for it are free again
+			storage.Rollback();
+		} else if (storage.IsBulkAppend() ||
+		           (append_state.row_start == 0 && storage.deleted_rows == 0 && !storage.WritesToDisk())) {
 			// bulk append (at least one full row group, no deletes): move over the storage directly.
 			// Appends to an empty table are also merged directly if the table cannot be written to
 			// disk (temporary / in-memory / read-only, e.g. WAL replay of a read-only attach) -
@@ -817,6 +830,9 @@ void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &
 			if (!error.HasError()) {
 				// finally move over the row groups
 				table.MergeStorage(storage.GetCollection(), commit_state);
+			} else {
+				// the row groups stay out of the table, so the blocks that were written for them are free again
+				storage.Rollback();
 			}
 		} else {
 			// check if we have written data
@@ -880,16 +896,16 @@ void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> com
 	// commit local storage
 	// iterate over all entries in the table storage map and commit them
 	// after this, the local storage is no longer required and can be cleared
-	auto table_storage = table_manager.MoveEntries();
-	for (auto &entry : table_storage) {
+	auto table_storage = table_manager.GetEntries();
+	for (auto &storage : table_storage) {
 		// release transaction-local append indexes before flushing into the global indexes
-		entry.second->GetAppendIndexes().Clear();
+		storage->GetAppendIndexes().Clear();
 	}
-	for (auto &entry : table_storage) {
-		auto storage = entry.second.get();
-		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
+	for (auto &storage : table_storage) {
+		// a table leaves the manager when its flush starts, so a rollback finds the tables behind a failed flush
+		table_manager.MoveEntry(storage->table_ref);
 		Flush(context, storage->table_ref, *storage, commit_state);
-		entry.second.reset();
+		storage.reset();
 	}
 }
 

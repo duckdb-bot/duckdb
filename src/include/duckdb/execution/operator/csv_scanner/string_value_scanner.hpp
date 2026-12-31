@@ -352,10 +352,14 @@ public:
 	}
 	//! Whether the file ended inside an open quote, also one the embedded quote toggle opened with its last byte
 	inline bool FileEndsInsideQuotes() const {
-		// an escape that is the last byte of the file was read inside quotes as well
-		return states.IsQuotedCurrent() || states.IsState(CSVState::ESCAPE) ||
-		       states.IsState(CSVState::ESCAPE_NO_FIELD) ||
-		       (embedded_quote_fields && states.IsState(CSVState::FIELD_QUOTE));
+		return EndsInsideQuotes(states);
+	}
+	//! Whether bytes that end in these states end inside an open quote
+	inline bool EndsInsideQuotes(const CSVStates &last_states) const {
+		// an escape that is the last byte was read inside quotes as well
+		return last_states.IsQuotedCurrent() || last_states.IsState(CSVState::ESCAPE) ||
+		       last_states.IsState(CSVState::ESCAPE_NO_FIELD) ||
+		       (embedded_quote_fields && last_states.IsState(CSVState::FIELD_QUOTE));
 	}
 	//! Reads the field a record end inside an open quote left in progress as NULL
 	void AddUnterminatedQuoteNull();
@@ -453,6 +457,14 @@ public:
 	void RemoveLastLine();
 };
 
+//! Where the search for the first row of a scan range ends when it reads the range from a given start state
+enum class RowSearchEnd : uint8_t {
+	INVALID,   //! At bytes that are not valid from the start state
+	ROW_START, //! At the start of a row, which may have an error
+	RANGE_END, //! At the end of the range, inside the row the range starts in
+	FILE_END   //! At the end of the file, without another row
+};
+
 struct ValidRowInfo {
 	ValidRowInfo(bool is_valid_p, idx_t start_pos_p, idx_t end_buffer_idx_p, idx_t end_pos_p, bool last_state_quote_p)
 	    : is_valid(is_valid_p), start_pos(start_pos_p), end_buffer_idx(end_buffer_idx_p), end_pos(end_pos_p),
@@ -464,6 +476,7 @@ struct ValidRowInfo {
 	idx_t end_buffer_idx;
 	idx_t end_pos;
 	bool last_state_quote = false;
+	RowSearchEnd search_end = RowSearchEnd::INVALID;
 };
 //! Our dialect scanner basically goes over the CSV and actually parses the values to a DuckDB vector of string_t
 class StringValueScanner : public BaseScanner {
@@ -553,6 +566,8 @@ private:
 	//! -------- Functions used to figure out where lines start ---------!//
 	//! Main function, sets the correct start
 	void SetStart();
+	//! Sets the start when no search found a valid row, to a row with an error if there is one
+	void SetStartWithoutValidRow(const vector<ValidRowInfo> &rows);
 	//! Builds the state machine of the boundary search, reading with the strict rules unless the user set them
 	void InitializeStrictStateMachine();
 	//! The state the bytes before the range leave the search in, stepping the start behind a line feed they read
@@ -560,12 +575,14 @@ private:
 	//! How the bytes before the start read on, false when that is not known
 	bool BytesBeforeStart(CSVBufferEnd &before_start) const;
 	//! From a given initial state, it skips until we reach the until_state, through a broken row when the initial
-	//! state is exact
+	//! state is exact. A search that does not reach it writes the states it ends in to last_states
 	bool SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator, bool &quoted,
-	                    bool exact = false) const;
+	                    bool exact = false, optional_ptr<CSVStates> last_states = nullptr) const;
 	//! If the current row we found is valid
 	bool IsRowValid(CSVIterator &current_iterator) const;
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false) const;
+	//! Where a search ended that found no row end
+	RowSearchEnd GetSearchEnd(const CSVIterator &search, const CSVStates &last_states) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 
 	StringValueResult result;

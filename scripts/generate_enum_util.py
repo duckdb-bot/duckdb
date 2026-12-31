@@ -74,6 +74,7 @@ blacklist = [
     "RecursiveDependencyMode",
     "ReservationKind",
     "RowGroupBatchType",
+    "RowSearchEnd",
     "RuntimeFilterCastMode",
     "SkippedTo",
     "SourceFinishNotificationState",

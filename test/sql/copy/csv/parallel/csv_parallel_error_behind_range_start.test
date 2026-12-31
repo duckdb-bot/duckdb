@@ -1,0 +1,243 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_error_behind_range_start.test
+# description: A parallel read reports a row with an error that follows the start of a scan range
+# group: [parallel]
+
+require skip_reload
+
+statement ok
+SET threads = 4
+
+# the second range starts inside the line break of a quoted value in front of the row with the error
+foreach row k2,v,v k2 "k2"z,v
+
+statement ok
+COPY (SELECT E'c0,c1\r\nk0,vvvvvvvv\r\n"k1\r\n",v\r\n{row}\r\nk3,v\r\n'::BLOB) TO '{TEST_DIR}/error_behind_value.csv' (FORMAT BLOB)
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/error_behind_value.csv', header = true, auto_detect = false, columns = {'c0': 'VARCHAR', 'c1': 'VARCHAR'}, buffer_size = 24)
+----
+CSV Error on Line: 4
+
+query II
+SELECT c0[:2], c1 FROM read_csv('{TEST_DIR}/error_behind_value.csv', header = true, auto_detect = false, columns = {'c0': 'VARCHAR', 'c1': 'VARCHAR'}, buffer_size = 24, store_rejects = true) ORDER BY c0
+----
+k0	vvvvvvvv
+k1	v
+k3	v
+
+query II
+SELECT line, csv_line = '{row}' FROM reject_errors
+----
+4	true
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# a third range follows
+statement ok
+COPY (SELECT E'c0,c1\r\nk0,vvvvvvvv\r\n"k1\r\n",v\r\n{row}\r\nk3,v\r\nk4,v\r\nk5,v\r\nk6,v\r\n'::BLOB) TO '{TEST_DIR}/error_behind_value.csv' (FORMAT BLOB)
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/error_behind_value.csv', header = true, auto_detect = false, columns = {'c0': 'VARCHAR', 'c1': 'VARCHAR'}, buffer_size = 24)
+----
+CSV Error on Line: 4
+
+query II
+SELECT c0[:2], c1 FROM read_csv('{TEST_DIR}/error_behind_value.csv', header = true, auto_detect = false, columns = {'c0': 'VARCHAR', 'c1': 'VARCHAR'}, buffer_size = 24, store_rejects = true) ORDER BY c0
+----
+k0	vvvvvvvv
+k1	v
+k3	v
+k4	v
+k5	v
+k6	v
+
+query II
+SELECT line, csv_line = '{row}' FROM reject_errors
+----
+4	true
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+endloop
+
+# with the default sizes the second range starts at byte 8387584
+statement ok
+COPY (
+	SELECT CASE i
+		WHEN 20968 THEN '"k0020968' || repeat('x', 374) || E'\r\n",v'
+		WHEN 20969 THEN 'k0020969,v,v'
+		ELSE 'k' || lpad(i::VARCHAR, 7, '0') || ',"' || repeat('x', 387) || '"' END
+	FROM range(22000) t(i) ORDER BY i
+) TO '{TEST_DIR}/error_behind_value_default.csv' (HEADER false, QUOTE '', DELIMITER '|', NEW_LINE E'\r\n')
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/error_behind_value_default.csv', header = false)
+----
+CSV Error on Line: 20970
+
+query II
+SELECT count(*), max(column0) FROM read_csv('{TEST_DIR}/error_behind_value_default.csv', header = false, store_rejects = true)
+----
+21999	k0021999
+
+query II
+SELECT line, csv_line FROM reject_errors
+----
+20970	k0020969,v,v
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# the second range starts at any byte of the row in front of the one with the error
+foreach row 3,v,v 3 x,v 3,h\\xff 3,"v
+
+statement ok
+COPY (SELECT E'c0,c1\n1,vvvvvv\n2,v\n{row}'::BLOB) TO '{TEST_DIR}/error_behind_row.csv' (FORMAT BLOB)
+
+loop size 15 19
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/error_behind_row.csv', header = true, auto_detect = false, columns = {'c0': 'INTEGER', 'c1': 'VARCHAR'}, buffer_size = {size})
+----
+CSV Error on Line: 4
+
+query II
+SELECT c0, c1 FROM read_csv('{TEST_DIR}/error_behind_row.csv', header = true, auto_detect = false, columns = {'c0': 'INTEGER', 'c1': 'VARCHAR'}, buffer_size = {size}, store_rejects = true) ORDER BY c0
+----
+1	vvvvvv
+2	v
+
+query I
+SELECT line FROM reject_errors
+----
+4
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+endloop
+
+endloop
+
+# the row with the error is not the last one
+foreach row 3,v,v 3 x,v 3,h\\xff
+
+statement ok
+COPY (SELECT E'c0,c1\n1,vvvvvv\n2,v\n{row}\n4,v\n'::BLOB) TO '{TEST_DIR}/error_behind_row.csv' (FORMAT BLOB)
+
+loop size 15 19
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/error_behind_row.csv', header = true, auto_detect = false, columns = {'c0': 'INTEGER', 'c1': 'VARCHAR'}, buffer_size = {size})
+----
+CSV Error on Line: 4
+
+query II
+SELECT c0, c1 FROM read_csv('{TEST_DIR}/error_behind_row.csv', header = true, auto_detect = false, columns = {'c0': 'INTEGER', 'c1': 'VARCHAR'}, buffer_size = {size}, store_rejects = true) ORDER BY c0
+----
+1	vvvvvv
+2	v
+4	v
+
+query I
+SELECT line FROM reject_errors
+----
+4
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+endloop
+
+endloop
+
+# nothing follows the value the second range starts in
+statement ok
+COPY (SELECT E'c0\n0\n1\n2\n"\n"\n'::BLOB) TO '{TEST_DIR}/value_at_file_end.csv' (FORMAT BLOB)
+
+foreach size 9 10
+
+query I
+SELECT replace(c0, chr(10), 'n') FROM read_csv('{TEST_DIR}/value_at_file_end.csv', header = true, auto_detect = false, columns = {'c0': 'VARCHAR'}, buffer_size = {size}) ORDER BY c0
+----
+n
+0
+1
+2
+
+endloop
+
+# the end of the file closes the value
+statement ok
+COPY (SELECT E'c0,c1\r\n0,""\r\n1,""\r\n9,"v\r\nw'::BLOB) TO '{TEST_DIR}/unterminated_value_at_file_end.csv' (FORMAT BLOB)
+
+foreach size 11 21
+
+query I
+SELECT c0 FROM read_csv('{TEST_DIR}/unterminated_value_at_file_end.csv', header = true, auto_detect = false, columns = {'c0': 'VARCHAR', 'c1': 'VARCHAR'}, unterminated_quote = 'value', buffer_size = {size}) ORDER BY c0
+----
+0
+1
+9
+
+endloop
+
+# a short range at the end of a buffer in which no row starts
+statement ok
+COPY (SELECT E'c0,c1\r\n0,v\r\n1,v\r\n9,'::BLOB) TO '{TEST_DIR}/short_range_row_end.csv' (FORMAT BLOB)
+
+query I
+SELECT c0 FROM read_csv('{TEST_DIR}/short_range_row_end.csv', header = true, auto_detect = false, columns = {'c0': 'VARCHAR', 'c1': 'VARCHAR'}, unterminated_quote = 'null_at_line_end', max_line_size = 8, buffer_size = 11) ORDER BY c0
+----
+0
+1
+9
+
+# a range that is shorter than the row it starts in
+statement ok
+COPY (SELECT E'c0\r\n0\r\n"\r\n"\r\n'::BLOB) TO '{TEST_DIR}/short_range_break.csv' (FORMAT BLOB)
+
+query I
+SELECT replace(c0, E'\r\n', 'rn') FROM read_csv('{TEST_DIR}/short_range_break.csv', header = true, auto_detect = false, columns = {'c0': 'VARCHAR'}, max_line_size = 6, buffer_size = 17) ORDER BY c0
+----
+rn
+0
+
+statement ok
+COPY (SELECT E'c0,c1\r\n0,vv\r\n1,"\r\nv"\r\n'::BLOB) TO '{TEST_DIR}/short_range_value.csv' (FORMAT BLOB)
+
+query I
+SELECT c0 FROM read_csv('{TEST_DIR}/short_range_value.csv', header = true, auto_detect = false, columns = {'c0': 'VARCHAR', 'c1': 'VARCHAR'}, max_line_size = 12, buffer_size = 21) ORDER BY c0
+----
+0
+1
+
+statement ok
+COPY (SELECT E'c0,c1,c2\n"","v"\n1,"\na,b,c","1"z'::BLOB) TO '{TEST_DIR}/short_range_error.csv' (FORMAT BLOB)
+
+query I
+SELECT c0 FROM read_csv('{TEST_DIR}/short_range_error.csv', header = true, auto_detect = false, columns = {'c0': 'VARCHAR', 'c1': 'VARCHAR', 'c2': 'VARCHAR'}, max_line_size = 17, buffer_size = 25, store_rejects = true) ORDER BY c0
+----
+
+query I
+SELECT line FROM reject_errors ORDER BY line
+----
+2
+3

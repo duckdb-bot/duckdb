@@ -14,7 +14,6 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
-#include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -427,6 +426,23 @@ static unique_ptr<ParsedExpression> PushTryIntoBareSubqueryItem(const SubqueryEx
 	return result;
 }
 
+//! Marks the subquery bind of a TRY argument and restores the binder state on exit, also on an exception
+struct TrySubqueryBindState {
+	TrySubqueryBindState(bool &inside_try_p, bool &bind_try_subquery_p)
+	    : inside_try(inside_try_p), bind_try_subquery(bind_try_subquery_p), was_inside_try(inside_try_p) {
+		inside_try = false;
+		bind_try_subquery = true;
+	}
+	~TrySubqueryBindState() {
+		inside_try = was_inside_try;
+		bind_try_subquery = false;
+	}
+
+	bool &inside_try;
+	bool &bind_try_subquery;
+	bool was_inside_try;
+};
+
 //! TRY over a scalar subquery binds the subquery as an ordinary subquery and lowers the TRY onto the bound
 //! plan before the subquery is flattened, so names, types, overloads and aggregate ownership resolve exactly
 //! as without TRY. In the plain projection case, TRY moves onto the projected expression, which yields a NULL
@@ -449,25 +465,9 @@ BindResult ExpressionBinder::BindTrySubquery(const OperatorExpression &op, idx_t
 	auto rewritten = PushTryIntoBareSubqueryItem(original_subquery);
 	auto &subquery_expr = rewritten ? rewritten->Cast<SubqueryExpression>() : original_subquery;
 
-	// bind as an ordinary scalar subquery, so inner scopes, overload resolution and aggregate
-	// ownership resolve exactly as without TRY
-	const auto was_inside_try = inside_try;
-	inside_try = false;
-	bind_try_subquery = true;
-	auto result = BindExpression(subquery_expr, depth);
-	inside_try = was_inside_try;
-	if (result.HasError()) {
-		return result;
-	}
-	auto &bound_subquery = result.expression->Cast<BoundSubqueryExpression>();
-	if (bound_subquery.Subquery().plan) {
-		auto &indexes = bound_subquery.GetBinder()->GetTrySubqueryPlanIndexes();
-		if (!indexes.recorded) {
-			throw InternalException("TRY subquery: no plan indexes were recorded for the top select node");
-		}
-		LowerTrySubquery(op, indexes, *bound_subquery.Subquery().plan, false, false);
-	}
-	return result;
+	// bind through the entry point that derived binders override to reject or relocate subqueries
+	TrySubqueryBindState state(inside_try, bind_try_subquery);
+	return Bind(subquery_expr, depth);
 }
 
 } // namespace duckdb

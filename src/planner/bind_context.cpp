@@ -491,6 +491,33 @@ BindResult BindContext::BindColumn(const ColumnRefExpression &colref, idx_t dept
 	return binding->Bind(colref, depth);
 }
 
+bool BindContext::TryGetColumnType(const ColumnRefExpression &colref, LogicalType &result) {
+	if (!colref.IsQualified()) {
+		return false;
+	}
+	ErrorData error;
+	optional_ptr<Binding> match;
+	for (auto &binding : GetBindings(GetBindingAlias(colref), error)) {
+		if (!binding.get().HasMatchingBinding(colref.GetColumnName())) {
+			continue;
+		}
+		if (match) {
+			return false;
+		}
+		match = binding.get();
+	}
+	column_t column_index;
+	if (!match || !match->TryGetBindingIndex(colref.GetColumnName(), column_index)) {
+		return false;
+	}
+	auto &types = match->GetColumnTypes();
+	if (column_index >= types.size()) {
+		return false;
+	}
+	result = types[column_index];
+	return true;
+}
+
 string BindContext::BindColumn(const PositionalReferenceExpression &ref, Identifier &table_name,
                                Identifier &column_name) {
 	idx_t total_columns = 0;

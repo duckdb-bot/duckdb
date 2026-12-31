@@ -60,6 +60,9 @@ public:
 	//! Binds a column expression to the base table. Returns the bound expression
 	//! or throws an exception if the column could not be bound.
 	BindResult BindColumn(const ColumnRefExpression &colref, idx_t depth);
+	//! Gets the type of the column that a qualified column reference names, without binding it. Returns false for
+	//! an unqualified reference or a virtual column, and when no binding or more than one binding has the column
+	bool TryGetColumnType(const ColumnRefExpression &colref, LogicalType &result);
 	string BindColumn(const PositionalReferenceExpression &ref, Identifier &table_name, Identifier &column_name);
 	unique_ptr<ColumnRefExpression> PositionToColumn(const PositionalReferenceExpression &ref);
 

@@ -1,0 +1,291 @@
+# name: test/sql/aggregate/group/group_by_field_keys_case.test
+# description: GROUP BY keeps the keys of a VARIANT, JSON or MAP value that differ only in case as two group keys
+# group: [group]
+
+require json
+
+statement ok
+CREATE TABLE docs (id INTEGER, j JSON);
+
+statement ok
+INSERT INTO docs VALUES (1, '{"a": 1, "A": 2}'), (2, '{"a": 1, "A": 1}'), (3, '{"a": 3, "A": 2}');
+
+statement ok
+CREATE TEMPORARY TABLE t AS
+SELECT id, CAST(j AS VARIANT) AS v, MAP {'a': id % 2, 'A': id} AS m, {'a': id % 2, 'b': id} AS s FROM docs;
+
+# two keys of a VARIANT value
+query TI
+SELECT list(id ORDER BY id) AS ids, count(*) AS n FROM t GROUP BY v.a, v."A" ORDER BY ALL;
+----
+[1]	1
+[2]	1
+[3]	1
+
+query TTI
+SELECT v.a AS x, v."A" AS y, count(*) AS n FROM t GROUP BY v.a, v."A" ORDER BY ALL;
+----
+1	1	1
+1	2	1
+3	2	1
+
+# the second key is a group key of its own
+query TT
+SELECT v."A" AS y, list(id ORDER BY id) AS ids FROM t GROUP BY v."A", v.a ORDER BY ALL;
+----
+1	[2]
+2	[1]
+2	[3]
+
+# a JSON value, a MAP value, a table qualified name and nested keys
+query T
+SELECT list(id ORDER BY id) AS ids FROM docs GROUP BY j.a, j."A" ORDER BY ALL;
+----
+[1]
+[2]
+[3]
+
+query T
+SELECT list(id ORDER BY id) AS ids FROM t GROUP BY m.a, m."A" ORDER BY ALL;
+----
+[1]
+[2]
+[3]
+
+query T
+SELECT list(id ORDER BY id) AS ids FROM t GROUP BY t.v.a, t.v."A" ORDER BY ALL;
+----
+[1]
+[2]
+[3]
+
+query T
+SELECT list(id ORDER BY id) AS ids FROM (SELECT id, {'k': v} AS n FROM t) GROUP BY n.k.a, n.k."A" ORDER BY ALL;
+----
+[1]
+[2]
+[3]
+
+# ROLLUP, CUBE and GROUPING SETS
+query I
+SELECT count(*) FROM (SELECT 1 FROM t GROUP BY ROLLUP (v.a, v."A"));
+----
+6
+
+query I
+SELECT count(*) FROM (SELECT 1 FROM t GROUP BY CUBE (v.a, v."A"));
+----
+8
+
+query T
+SELECT list(id ORDER BY id) AS ids FROM t GROUP BY GROUPING SETS ((v.a), (v."A")) ORDER BY ALL;
+----
+[1, 2]
+[1, 3]
+[2]
+[3]
+
+# a view keeps both keys
+statement ok
+CREATE VIEW w AS SELECT count(*) AS n FROM t GROUP BY v.a, v."A";
+
+query I
+SELECT count(*) FROM w;
+----
+3
+
+# a key that is written twice in one spelling is one group key
+query T
+SELECT list(id ORDER BY id) AS ids FROM t GROUP BY v."A", v."A" ORDER BY ALL;
+----
+[1, 3]
+[2]
+
+query I
+SELECT count(*) FROM (SELECT 1 FROM t GROUP BY ROLLUP (v."A", v.A));
+----
+5
+
+# the member of a STRUCT in two spellings is one group key, as is a column
+query II
+SELECT s.a AS x, count(*) AS n FROM t GROUP BY GROUPING SETS ((s.a), (s."A")) ORDER BY ALL;
+----
+0	1
+0	1
+1	2
+1	2
+
+query III
+SELECT s.a AS x, GROUPING(s.a) AS g, count(*) AS n FROM t GROUP BY ROLLUP (s.a, s."A") ORDER BY ALL;
+----
+0	0	1
+0	0	1
+1	0	2
+1	0	2
+NULL	1	3
+
+query II
+SELECT id, count(*) AS n FROM t GROUP BY GROUPING SETS ((id), ("ID")) ORDER BY ALL;
+----
+1	1
+1	1
+2	1
+2	1
+3	1
+3	1
+
+# a STRUCT that holds a VARIANT has one member name and two keys below it
+query T
+SELECT list(id ORDER BY id) AS ids FROM (SELECT id, {'k': v} AS n FROM t) GROUP BY n.k.a, n."K"."A" ORDER BY ALL;
+----
+[1]
+[2]
+[3]
+
+query T
+SELECT list(id ORDER BY id) AS ids FROM (SELECT id, {'k': v} AS n FROM t) GROUP BY n.k.a, n."K".a ORDER BY ALL;
+----
+[1, 2]
+[3]
+
+# a third term that is the second key behind another spelling of the STRUCT member
+query TII
+SELECT n.k.a, GROUPING(n.k.a, n.k."A"), count(*) FROM (SELECT {'k': v} AS n FROM t WHERE id = 1)
+GROUP BY GROUPING SETS ((n.k.a), (n.k."A"), (n."K"."A")) ORDER BY ALL;
+----
+1	1	1
+NULL	2	1
+NULL	2	1
+
+# the member of a UNION, of a STRUCT behind a FULL JOIN USING column and of a generated STRUCT column
+query III
+SELECT u.a, GROUPING(u.a), count(*) FROM (SELECT union_value(a := id) AS u FROM docs WHERE id = 1)
+GROUP BY GROUPING SETS ((u.a), (u."A")) ORDER BY ALL;
+----
+1	0	1
+1	0	1
+
+statement ok
+CREATE TABLE members (id INTEGER, s STRUCT(a INTEGER) GENERATED ALWAYS AS ({'a': id}), p STRUCT(a INTEGER));
+
+statement ok
+INSERT INTO members (id, p) VALUES (42, {'a': 7});
+
+query III
+SELECT s.a, GROUPING(s.a), count(*) FROM members GROUP BY GROUPING SETS ((s.a), (s."A")) ORDER BY ALL;
+----
+42	0	1
+42	0	1
+
+query III
+SELECT p.a, GROUPING(p.a), count(*) FROM members l FULL JOIN members r USING (p)
+GROUP BY GROUPING SETS ((p.a), (p."A")) ORDER BY ALL;
+----
+7	0	1
+7	0	1
+
+# a MAP with keys of another type converts a name to its key, so two spellings of one key are one group key
+statement ok
+CREATE TABLE flags (m MAP(BOOLEAN, INTEGER));
+
+statement ok
+INSERT INTO flags VALUES (MAP {true: 42, false: 7});
+
+query III
+SELECT m."true", GROUPING(m."true"), count(*) FROM flags GROUP BY GROUPING SETS ((m."true"), (m."TRUE")) ORDER BY ALL;
+----
+42	0	1
+42	0	1
+
+# a MAP with JSON keys converts a name too, and only one of two spellings may be JSON
+statement ok
+CREATE TABLE json_keys (m MAP(JSON, INTEGER));
+
+statement ok
+INSERT INTO json_keys VALUES (MAP {'true'::JSON: 7});
+
+query III
+SELECT m."true", GROUPING(m."true"), count(*) FROM json_keys GROUP BY GROUPING SETS ((m."true"), (m."TRUE"))
+ORDER BY ALL;
+----
+7	0	1
+7	0	1
+
+# a term that also spells the JSON key of a MAP in another way stays one group key, as that key is not known
+statement ok
+CREATE TABLE json_key_values (m MAP(JSON, JSON));
+
+statement ok
+INSERT INTO json_key_values VALUES (MAP {'true'::JSON: '{"x": 7, "X": 9}'::JSON});
+
+query III
+SELECT m."true".x, GROUPING(m."true".x), count(*) FROM json_key_values
+GROUP BY GROUPING SETS ((m."true".x), (m."TRUE".X)) ORDER BY ALL;
+----
+7	0	1
+7	0	1
+
+# with the key of the MAP in one spelling, the keys of its JSON value are two group keys
+query III
+SELECT m."true".x, m."true".X, count(*) FROM json_key_values GROUP BY m."true".x, m."true".X;
+----
+7	9	1
+
+# a term that also spells the name of an argument in another way stays one group key
+query I
+SELECT count(*) FROM json_key_values
+GROUP BY map_extract_value(struct_pack("true" := m."true".x::INT)::MAP(JSON, INT), 'true'::JSON),
+map_extract_value(struct_pack("TRUE" := m."true".X::INT)::MAP(JSON, INT), 'true'::JSON);
+----
+1
+
+# and so does a term that spells a name in a subquery in another way
+query III
+SELECT m."true".x::INT IN (SELECT m."true" FROM json_keys) AS k,
+GROUPING(m."true".x::INT IN (SELECT m."true" FROM json_keys)) AS g, count(*) AS n FROM json_key_values
+GROUP BY GROUPING SETS ((m."true".x::INT IN (SELECT m."true" FROM json_keys)),
+(m."true".X::INT IN (SELECT m."TRUE" FROM json_keys))) ORDER BY ALL;
+----
+true	0	1
+true	0	1
+
+# and so does a term that spells a name in a lambda in another way
+statement ok
+CREATE TABLE lambda_keys (j JSON, m MAP(JSON, INTEGER));
+
+statement ok
+INSERT INTO lambda_keys VALUES ('{"x": 3, "X": 5}', MAP {'true'::JSON: 7});
+
+query III
+SELECT j.x::INT + list_transform([m], lambda p: p."true")[1] AS k,
+GROUPING(j.x::INT + list_transform([m], lambda p: p."true")[1]) AS g, count(*) AS n FROM lambda_keys
+GROUP BY GROUPING SETS ((j.x::INT + list_transform([m], lambda p: p."true")[1]),
+(j.X::INT + list_transform([m], lambda p: p."TRUE")[1])) ORDER BY ALL;
+----
+10	0	1
+10	0	1
+
+# a column in two spellings beside the two keys is known, so the keys stay two group keys
+query III
+SELECT id + j.a::INT AS k, GROUPING(id + j.a::INT) AS g, count(*) AS n FROM docs WHERE id = 1
+GROUP BY GROUPING SETS ((id + j.a::INT), (ID + j."A"::INT)) ORDER BY ALL;
+----
+2	0	1
+NULL	1	1
+
+# a STRUCT member beside a field read of a lambda parameter
+query III
+SELECT p.a + list_transform([p], lambda x: (x).a)[1] AS k,
+GROUPING(p.a + list_transform([p], lambda x: (x).a)[1]) AS g, count(*) AS n FROM members
+GROUP BY GROUPING SETS ((p.a + list_transform([p], lambda x: (x).a)[1]),
+(p."A" + list_transform([p], lambda x: (x).a)[1])) ORDER BY ALL;
+----
+14	0	1
+14	0	1
+
+# a WHERE clause that does not bind is reported before a GROUP BY term that does not bind
+statement error
+SELECT count(*) FROM members WHERE bad_where
+GROUP BY p.a + (struct_concat(1)).a, p."A" + (struct_concat(1)).a;
+----
+<REGEX>:Binder Error:.*Referenced column "bad_where" not found.*

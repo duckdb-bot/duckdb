@@ -645,17 +645,34 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		// bind any star expressions in the WHERE clause
 		BindWhereStarExpression(statement.where_clause);
 	}
+	// the groups by their terms as they are written, which compare without the case of their names
+	parsed_expression_map_t<vector<ProjectionIndex>> written_groups;
+	vector<unique_ptr<ParsedExpression>> written_terms;
 	for (idx_t i = 0; i < statement.groups.group_expressions.size();) {
 		auto &grp = statement.groups.group_expressions[i];
+		auto written = grp->Copy();
 		ExpressionBinder::QualifyColumnNames(*this, grp);
 
 		auto earlier = GroupBinder::ReplaceSelectRef(statement, bind_state, ProjectionIndex(i), grp);
 		if (!earlier.IsValid()) {
 			earlier = GroupBinder::FindDuplicateGroup(bind_state, ProjectionIndex(i), *grp);
 		}
+		auto respelled = written_groups.find(*written);
+		if (!earlier.IsValid() && respelled != written_groups.end()) {
+			// a term that is an earlier term in another case is that term again, unless the types of the columns
+			// show that the names that differ are keys of a VARIANT, JSON or MAP value
+			for (auto &candidate : respelled->second) {
+				auto &candidate_term = *bind_state.unbound_groups[candidate.GetIndex()];
+				if (!GroupBinder::ReadsOtherKeys(*this, candidate_term, *grp)) {
+					earlier = candidate;
+					break;
+				}
+			}
+		}
 		if (earlier.IsValid()) {
-			// this term is an earlier term again, as it refers to the same select list entry (GROUP BY 1, k), or it is
-			// the same expression now that select list references are replaced (GROUP BY 1, a % 2).
+			// this term is an earlier term again, as it refers to the same select list entry (GROUP BY 1, k), it is
+			// the same expression now that select list references are replaced (GROUP BY 1, a % 2), or it names
+			// the same STRUCT member in another case (GROUP BY s.a, s."A").
 			// the parser keeps one group for a term that is written twice (GROUP BY k, k), and so does the binder
 			GroupBinder::FoldDuplicateGroup(statement.groups, bind_state, ProjectionIndex(i), earlier);
 			continue;
@@ -668,6 +685,12 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			bind_state.has_compound_groups = true;
 		}
 		bind_state.unbound_groups.push_back(std::move(grp_copy));
+		if (respelled == written_groups.end()) {
+			written_groups[*written].push_back(ProjectionIndex(i));
+			written_terms.push_back(std::move(written));
+		} else {
+			respelled->second.push_back(ProjectionIndex(i));
+		}
 		i++;
 	}
 

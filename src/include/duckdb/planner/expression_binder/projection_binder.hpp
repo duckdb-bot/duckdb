@@ -28,6 +28,10 @@ protected:
 	BindResult BindColumnRef(const ParsedExpression &expr, idx_t depth, bool root_expression);
 
 private:
+	//! Moves an expression into the projection and returns a reference to it
+	unique_ptr<Expression> ProjectExpression(unique_ptr<Expression> expr);
+
+private:
 	TableIndex proj_index;
 	vector<unique_ptr<Expression>> &proj_expressions;
 	string clause;

@@ -29,6 +29,19 @@ def test_logging_custom_delim(shell):
     newline = "\r\n" if os.name == "nt" else "\n"
     result.check_stdout(f"QueryLog,INFO,SELECT 1 as a;{newline}┌───────┐")
 
+@pytest.mark.parametrize("config, delim", [("", "\t"), (", storage_config={'delim': '|'}", "|")])
+def test_logging_quotes_delim(shell, config, delim):
+    test = (
+        ShellTest(shell)
+        .statement(f"CALL enable_logging('', storage='stdout'{config})")
+        .statement(f"SELECT write_log('one, {delim}two')")
+        .statement("SELECT write_log('one, two')")
+    )
+    result = test.run()
+    newline = "\r\n" if os.name == "nt" else "\n"
+    result.check_stdout(f'{delim}INFO{delim}"one, {delim}two"{newline}')
+    result.check_stdout(f"{delim}INFO{delim}one, two{newline}")
+
 def test_logging_shell_pretty(shell):
     # INFO/TRACE logs render as a compact single line "LEVEL:type   <elapsed>  <message>" via
     # the shell log sink. '.highlight off' makes the output deterministic (no ANSI). The elapsed

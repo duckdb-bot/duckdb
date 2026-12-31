@@ -416,13 +416,42 @@ TEST_CASE("V2 db option: startup options are applied when the instance is create
 	}
 
 	SECTION("an option that needs a running instance is written through the config instead") {
-		StrArray names = {"allowed_directories"};
-		StrArray values = {"[]"};
+		StrArray names = {"enable_logging"};
+		StrArray values = {"true"};
 		duckdb_v2_instance_handle instance = nullptr;
 		REQUIRE(duckdb_v2_instance_create_with_options(env, names.ptrs(), names.lengths(), values.ptrs(),
 		                                               values.lengths(), 1, &instance,
 		                                               nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 		REQUIRE(instance == nullptr);
+	}
+
+	SECTION("an instance can start restricted to a list of directories and paths") {
+		auto directory = duckdb::TestCreatePath("v2_allowed_directory");
+		duckdb::TestCreateDirectory(directory);
+		auto file = duckdb::TestCreatePath("v2_allowed_file.csv");
+		auto directories = "['" + directory + "']";
+		auto paths = "['" + file + "']";
+		StrArray names = {"enable_external_access", "allowed_directories", "allowed_paths"};
+		StrArray values = {"false", directories, "['file://otherhost/tmp/example.csv']"};
+		duckdb_v2_instance_handle instance = nullptr;
+		// a path that cannot be sanitized fails the creation
+		REQUIRE(duckdb_v2_instance_create_with_options(env, names.ptrs(), names.lengths(), values.ptrs(),
+		                                               values.lengths(), 3, &instance,
+		                                               nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(instance == nullptr);
+
+		values.Set(2, paths);
+		REQUIRE(duckdb_v2_instance_create_with_options(env, names.ptrs(), names.lengths(), values.ptrs(),
+		                                               values.lengths(), 3, &instance,
+		                                               nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_connection_handle conn = nullptr;
+		duckdb_v2_connection_create(instance, &conn, nullptr);
+		ExecSQL(conn, "COPY (SELECT 42) TO '" + directory + "/x.csv'");
+		ExecSQL(conn, "COPY (SELECT 42) TO '" + file + "'");
+		duckdb_v2_result_handle result = nullptr;
+		REQUIRE(Query(conn, "COPY (SELECT 42) TO '" + directory + "_other.csv'", &result) != DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_connection_destroy(&conn);
+		duckdb_v2_instance_destroy(&instance);
 	}
 
 	SECTION("malformed option arrays are rejected") {

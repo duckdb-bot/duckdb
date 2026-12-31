@@ -553,6 +553,9 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 	config.SetDisabledCompressionMethods(new_config.GetDisabledCompressionMethods());
 	config.user_settings = new_config.user_settings;
 	os_util = make_uniq<OSUtil>(*this, config.options.configuration_env);
+	// the given config holds these paths as they were written, so sanitize them before any file is opened
+	config.SetAllowedDirectories(GetContext(), config.GetAllowedDirectories());
+	config.SetAllowedPaths(GetContext(), config.GetAllowedPaths());
 	// carry over a capability set handed to us, so a database created by code with its own copy of
 	// DuckDB can be given the extensions the binary that created it links
 	config.linked_extensions = new_config.linked_extensions;

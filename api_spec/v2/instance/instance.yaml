@@ -96,10 +96,10 @@ functions:
       Startup options are (name, value) pairs in two parallel arrays, the values in the textual form SQL `SET` accepts.
       They are the only way to choose an option that cannot change once the instance exists, such as access_mode or
       allow_unsigned_extensions; every other option can be written now or later through `[[instance_get_config]]`. An
-      option that needs a running instance (the logging options, allowed_directories, allowed_paths,
-      disabled_filesystems) returns ERROR_INPUT_INVALID here: write it through the instance's config after creation. A
-      name no core option or loaded extension defines is kept for an extension to consume while the instance starts up,
-      and creation fails with the names none claimed. The caller destroys the instance via `[[instance_destroy]]`.
+      option that needs a running instance (the logging options, disabled_filesystems) returns ERROR_INPUT_INVALID here:
+      write it through the instance's config after creation. A name no core option or loaded extension defines is kept
+      for an extension to consume while the instance starts up, and creation fails with the names none claimed. The
+      caller destroys the instance via `[[instance_destroy]]`.
     role: constructor
     belongs_to: instance
     parameters:

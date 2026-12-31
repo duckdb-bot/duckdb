@@ -1,0 +1,130 @@
+# name: test/sql/catalog/view/view_catalog_qualified_reference.test
+# description: A view reads the table that a reference with the view's catalog names when the view is created
+# group: [view]
+
+statement ok
+ATTACH ':memory:' AS p;
+
+statement ok
+ATTACH ':memory:' AS q;
+
+statement ok
+USE p;
+
+statement ok
+CREATE TABLE t AS SELECT 10 AS i;
+
+statement ok
+CREATE TABLE q.t AS SELECT 11 AS i;
+
+statement ok
+CREATE SCHEMA q.s;
+
+# catalog.table in a view outside the default schema is the table that a query reads
+statement ok
+CREATE VIEW q.s.v AS SELECT i FROM q.t;
+
+query I
+SELECT i FROM q.s.v;
+----
+11
+
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'v';
+----
+CREATE VIEW s.v AS SELECT i FROM main.t;
+
+# neither a later table of that name in the view's schema nor the default database of the session redirects it
+statement ok
+CREATE TABLE q.s.t AS SELECT 12 AS i;
+
+query I
+SELECT i FROM q.s.v;
+----
+11
+
+statement ok
+USE q;
+
+query I
+SELECT i FROM q.s.v;
+----
+11
+
+statement ok
+USE p;
+
+statement ok
+DROP TABLE t;
+
+query I
+SELECT i FROM q.s.v;
+----
+11
+
+# a table that is in the view's schema when the view is created comes first, and is named without a schema, as before
+statement ok
+CREATE VIEW q.s.v2 AS SELECT i FROM q.t;
+
+query II
+SELECT i, (SELECT sql FROM duckdb_views() WHERE view_name = 'v2') FROM q.s.v2;
+----
+12	CREATE VIEW s.v2 AS SELECT i FROM t;
+
+# a table that is not in the view's schema is the one the session finds when the view is created
+statement ok
+CREATE SCHEMA q.other;
+
+statement ok
+USE q.s;
+
+query I
+SELECT i FROM q.t;
+----
+12
+
+statement ok
+CREATE VIEW q.other.made_in_s AS SELECT i FROM q.t;
+
+statement ok
+USE p;
+
+query I
+SELECT i FROM q.other.made_in_s;
+----
+12
+
+# names with a schema lose the catalog as before
+statement ok
+CREATE VIEW q.s.three_parts AS SELECT i FROM q.main.t;
+
+query II
+SELECT i, (SELECT sql FROM duckdb_views() WHERE view_name = 'three_parts') FROM q.s.three_parts;
+----
+11	CREATE VIEW s.three_parts AS SELECT i FROM main.t;
+
+# a table that does not exist is still reported when the view is created
+statement error
+CREATE VIEW q.s.missing AS SELECT i FROM q.no_such_table;
+----
+<REGEX>:.*Catalog Error.*no_such_table.*
+
+# a database attached under the name of the view's schema does not change a view over a table of that schema
+statement ok
+ATTACH ':memory:' AS s;
+
+statement ok
+CREATE TABLE s.main.t AS SELECT 99 AS i;
+
+query I
+SELECT i FROM q.s.v2;
+----
+12
+
+statement ok
+CREATE VIEW q.s.v3 AS SELECT i FROM q.t;
+
+query I
+SELECT i FROM q.s.v3;
+----
+12

@@ -1,0 +1,135 @@
+# name: test/sql/types/list/unnest_method_call.test
+# description: Test UNNEST as a method of a column
+# group: [list]
+
+statement ok
+CREATE TABLE t AS SELECT [1, 2] AS l, {'a': [3, 4]} AS s, [[5], [6, 7]] AS n;
+
+query II
+SELECT l.unnest(), t.l.unlist() FROM t;
+----
+1	1
+2	2
+
+query II
+SELECT s.a.unnest(), t.s.a.unnest() + 1 FROM t;
+----
+3	4
+4	5
+
+query I
+SELECT s.unnest() FROM t;
+----
+[3, 4]
+
+# options
+query II
+SELECT n.unnest(recursive := true), t.n.unnest(max_depth := 2) FROM t;
+----
+5	5
+6	6
+7	7
+
+# the column is named after the expression, as for other methods
+query I
+SELECT column_name FROM (DESCRIBE SELECT l.unnest(), l.len() FROM t);
+----
+l.unnest()
+l.len()
+
+# other clauses
+query II
+SELECT l.unnest() AS x, count(*) FROM t GROUP BY l.unnest() ORDER BY x;
+----
+1	1
+2	1
+
+query I
+SELECT s.a FROM t ORDER BY l.unnest();
+----
+[3, 4]
+[3, 4]
+
+query I
+SELECT l.list_transform(lambda e: e * 10).unnest() FROM t;
+----
+10
+20
+
+# a column of an enclosing query
+query I rowsort
+SELECT x FROM t, LATERAL (SELECT l.unnest()) q(x);
+----
+1
+2
+
+query I
+SELECT (SELECT sum(x) FROM (SELECT t.l.unnest() AS x)) FROM t;
+----
+3
+
+# macros
+statement ok
+CREATE MACRO elements(p) AS p.unnest();
+
+query I
+SELECT elements(l) FROM t;
+----
+1
+2
+
+# prepared statement
+statement ok
+PREPARE q AS SELECT l.unnest() + ? FROM t;
+
+query I
+EXECUTE q(10);
+----
+11
+12
+
+# a clause that does not qualify its expressions before it binds them
+query I
+FROM t MATCH_RECOGNIZE (MEASURES l.unnest() AS x PATTERN (a) DEFINE a AS true);
+----
+1
+2
+
+# with a list in the arguments the qualification is a schema
+query III
+SELECT main.unnest([1, 2]), system.main.unnest(l), main.unnest(input := l) FROM t;
+----
+1	1	1
+2	2	2
+
+query I
+SELECT main.unnest(input := n, recursive := true) FROM t;
+----
+5
+6
+7
+
+statement error
+SELECT unknown.unnest() FROM t;
+----
+Referenced column "unknown" not found in FROM clause
+
+statement error
+SELECT unnest() FROM t;
+----
+UNNEST() requires at least one argument
+
+statement error
+SELECT l.unnest(3) FROM t;
+----
+UNNEST() can only be applied to lists, structs and NULL, not INTEGER
+
+statement error
+SELECT s FROM t WHERE l.unnest() = 1;
+----
+UNNEST not supported here
+
+statement error
+SELECT list_transform(n, lambda e: e.unnest()) FROM t;
+----
+UNNEST in lambda expressions is not supported

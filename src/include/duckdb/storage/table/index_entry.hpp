@@ -261,6 +261,14 @@ public:
 	bool RemovalsVisibleTo(VisibilityBound bound) const {
 		return last_removal_commit < bound;
 	}
+	//! The generation of the table version that added the index, 0 for an index that was loaded with its table
+	idx_t GetTableGeneration() const {
+		return table_generation;
+	}
+	//! Set by the index list before it adds the entry
+	void SetTableGeneration(idx_t generation) {
+		table_generation = generation;
+	}
 
 private:
 	template <class>
@@ -293,6 +301,8 @@ private:
 	const transaction_t build_transaction;
 	//! The query building the index, as connections that share a transaction can build indexes at the same time
 	const idx_t build_query;
+	//! The generation of the table version that added the index
+	idx_t table_generation = 0;
 	//! The rows appended or removed since the last TakeBuildDeltas()
 	idx_t build_changed_rows = 0;
 	//! The first error a commit hit while writing the deltas of a building entry: fails the build, not the commit

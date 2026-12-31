@@ -114,11 +114,12 @@ void TableIndexList::Clear() {
 }
 
 shared_ptr<IndexEntry> TableIndexList::AddIndex(unique_ptr<Index> index, idx_t index_oid,
-                                                const ConstraintCheckMode check_mode) {
+                                                const ConstraintCheckMode check_mode, idx_t table_generation) {
 	D_ASSERT(index);
 	D_ASSERT(index_oid != DConstants::INVALID_INDEX);
 	annotated_lock_guard lock(index_entries_lock);
 	auto index_entry = make_shared_ptr<IndexEntry>(std::move(index), index_oid, check_mode);
+	index_entry->SetTableGeneration(table_generation);
 	if (index_entry->GetBindState() != IndexBindState::BOUND) {
 		unbound_count++;
 	}
@@ -127,19 +128,22 @@ shared_ptr<IndexEntry> TableIndexList::AddIndex(unique_ptr<Index> index, idx_t i
 }
 
 shared_ptr<IndexEntry> TableIndexList::AddBuildingIndex(const BoundIndex &index_template, transaction_t build_commit,
-                                                        transaction_t build_transaction, idx_t build_query) {
+                                                        transaction_t build_transaction, idx_t build_query,
+                                                        idx_t table_generation) {
 	annotated_lock_guard lock(index_entries_lock);
 	auto index_entry = make_shared_ptr<IndexEntry>(index_template, build_commit, build_transaction, build_query);
+	index_entry->SetTableGeneration(table_generation);
 	index_entries.push_back(index_entry);
 	return index_entry;
 }
 
 shared_ptr<IndexEntry> TableIndexList::AddBuildingIndex(unique_ptr<UnboundIndex> placeholder,
                                                         transaction_t build_commit, transaction_t build_transaction,
-                                                        idx_t build_query) {
+                                                        idx_t build_query, idx_t table_generation) {
 	annotated_lock_guard lock(index_entries_lock);
 	auto index_entry =
 	    make_shared_ptr<IndexEntry>(std::move(placeholder), build_commit, build_transaction, build_query);
+	index_entry->SetTableGeneration(table_generation);
 	index_entries.push_back(index_entry);
 	return index_entry;
 }

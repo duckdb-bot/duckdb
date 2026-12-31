@@ -464,7 +464,9 @@ idx_t VectorStringToMap::CountPartsMap(const string_t &input) {
 
 // ------- STRUCT SPLIT -------
 bool VectorStringToStruct::SplitStruct(const string_t &input, vector<Vector> &varchar_vectors, idx_t &row_idx,
-                                       string_map_t<idx_t> &child_names, vector<reference<ValidityMask>> &child_masks) {
+                                       string_map_t<idx_t> &child_names,
+                                       case_insensitive_string_map_t<idx_t> &case_insensitive_child_names,
+                                       vector<reference<ValidityMask>> &child_masks) {
 	const char *buf = input.GetData();
 	idx_t len = input.GetSize();
 	idx_t pos = 0;
@@ -541,10 +543,16 @@ bool VectorStringToStruct::SplitStruct(const string_t &input, vector<Vector> &va
 			}
 			auto child_name = HandleString<false>(temp_vec, buf, key_start, end_pos);
 			auto it = child_names.find(child_name);
-			if (it == child_names.end()) {
-				return false; // false key
+			if (it != child_names.end()) {
+				child_idx = it->second;
+			} else {
+				// The names of members ignore case, but hashing them that way is slower
+				auto case_insensitive_it = case_insensitive_child_names.find(child_name);
+				if (case_insensitive_it == case_insensitive_child_names.end()) {
+					return false; // false key
+				}
+				child_idx = case_insensitive_it->second;
 			}
-			child_idx = it->second;
 			if (seen_children[child_idx]) {
 				return false; // duplicate key
 			}

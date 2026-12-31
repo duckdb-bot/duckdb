@@ -1,0 +1,66 @@
+# name: test/sql/index/art/create_drop/test_art_unique_index_of_later_table_version_large_insert.test
+# description: A large INSERT of an older snapshot behind a unique index of a later version of the table
+# group: [create_drop]
+
+# two older snapshots, one with and one without preserved insertion order, insert behind the later version
+statement ok
+CREATE TABLE lg (k INTEGER PRIMARY KEY, v BIGINT);
+
+statement ok
+INSERT INTO lg SELECT i, i FROM range(100) t(i);
+
+statement ok con_ordered
+BEGIN;
+
+query I con_ordered
+SELECT count(*) FROM lg;
+----
+100
+
+statement ok con_unordered
+BEGIN;
+
+query I con_unordered
+SELECT count(*) FROM lg;
+----
+100
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE lg ADD COLUMN c BIGINT DEFAULT 7;
+
+statement ok
+CREATE UNIQUE INDEX lgc ON lg(c, k);
+
+statement ok
+COMMIT;
+
+# with the insertion order preserved the statement itself finds the altered table
+statement error con_ordered
+INSERT INTO lg SELECT i + 1000, i FROM range(300000) t(i);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement ok con_ordered
+ROLLBACK;
+
+statement ok con_unordered
+SET preserve_insertion_order = false;
+
+# without it the rows can be written first, and then the commit finds the altered table
+statement maybe con_unordered
+INSERT INTO lg SELECT i + 1000, i FROM range(300000) t(i);
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+statement maybe con_unordered
+COMMIT;
+----
+<REGEX>:.*Transaction conflict.*altered.*
+
+query III
+SELECT count(*), sum(v), sum(c) FROM lg;
+----
+100	4950	700

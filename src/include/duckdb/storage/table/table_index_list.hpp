@@ -46,14 +46,16 @@ public:
 	TableIndexIterationHelper<shared_ptr<IndexEntry>> IndexEntries() const;
 	//! Same as IndexEntries(), skipping the entries of indexes that are being built.
 	TableIndexIterationHelper<shared_ptr<IndexEntry>> BuiltIndexEntries() const;
-	//! Adds an index entry to the list of index entries, and returns it.
-	shared_ptr<IndexEntry> AddIndex(unique_ptr<Index> index, idx_t index_oid, ConstraintCheckMode check_mode);
+	//! Adds an index entry to the list of index entries, and returns it. The generation is the one of the table
+	//! version that adds the index, and 0 for an index that is loaded with its table
+	shared_ptr<IndexEntry> AddIndex(unique_ptr<Index> index, idx_t index_oid, ConstraintCheckMode check_mode,
+	                                idx_t table_generation = 0);
 	//! Adds the entry of an index being built (requires the commit lock)
 	shared_ptr<IndexEntry> AddBuildingIndex(const BoundIndex &index_template, transaction_t build_commit,
-	                                        transaction_t build_transaction, idx_t build_query);
+	                                        transaction_t build_transaction, idx_t build_query, idx_t table_generation);
 	//! Adds the entry of an index without deltas that is being built: the placeholder buffers its changes
 	shared_ptr<IndexEntry> AddBuildingIndex(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit,
-	                                        transaction_t build_transaction, idx_t build_query);
+	                                        transaction_t build_transaction, idx_t build_query, idx_t table_generation);
 	//! Returns the entry being built by the query of the transaction, if any
 	shared_ptr<IndexEntry> FindBuildingIndex(transaction_t build_transaction, idx_t build_query) const;
 	//! Removes the entry if it is still being built
@@ -61,7 +63,8 @@ public:
 	//! Returns the number of indexes that are not being built
 	idx_t CountBuiltIndexes() const;
 	//! Initializes the transaction-local delete and append indexes.
-	void InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const;
+	void InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes,
+	                            optional_idx table_generation = optional_idx()) const;
 	//! Removes the transaction-local indexes of the indexes that are no longer in this list.
 	void RemoveDroppedLocalIndexes(TableIndexList &local_indexes) const;
 	//! Appends a table chunk with generated row IDs, using delete and checkpoint indexes where required.
@@ -107,10 +110,11 @@ public:
 	//! Returns true if an unbound index has buffered WAL operations.
 	bool HasBufferedReplays() const;
 	//! Returns true, if there are unique indexes.
-	bool HasUniqueIndexes() const;
+	bool HasUniqueIndexes(optional_idx table_generation = optional_idx()) const;
 	//! Verifies all unique ART indexes that are not deferred, optionally recording conflicts.
 	void VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
-	                         optional_ptr<ConflictManager> manager) const;
+	                         optional_ptr<ConflictManager> manager,
+	                         optional_idx table_generation = optional_idx()) const;
 	//! Vacuums all bound indexes.
 	void Vacuum();
 	//! Rebuilds all indexes with chunks supplied by the scan callback.
@@ -120,7 +124,7 @@ public:
 	//! Throws if an index covers one of the updated columns, as an update in place does not reach it.
 	void VerifyUpdate(const vector<PhysicalIndex> &column_ids, const Identifier &table_name) const;
 	//! Returns table storage metadata for all indexes.
-	vector<IndexInfo> GetStorageInfo() const;
+	vector<IndexInfo> GetStorageInfo(optional_idx table_generation = optional_idx()) const;
 	//! Returns the combined in-memory size of all bound indexes.
 	idx_t GetInMemorySize() const;
 	//! Returns the set of distinct index types across all bound indexes.
@@ -151,9 +155,12 @@ public:
 	//! Returns the physical table columns of the indexes added before the bound (by default all).
 	unordered_set<column_t> GetIndexedColumns(VisibilityBound bound = VisibilityBound::IncludingUncommitted()) const;
 	//! Returns the column sets of unique indexes matching the conflict target.
-	vector<unordered_set<column_t>> GetConflictTargetColumns(const ConflictInfo &conflict_info) const;
-	//! Get the combined column ids of the unique indexes.
-	unordered_set<column_t> GetUniqueIndexColumns() const;
+	vector<unordered_set<column_t>> GetConflictTargetColumns(const ConflictInfo &conflict_info,
+	                                                         optional_idx table_generation = optional_idx()) const;
+	//! Get the combined column ids of the unique indexes. With a table generation, this and the other readers that
+	//! take one leave out the indexes that were added on a later version of the table, see IndexEntry
+	//! AddedOnLaterVersion.
+	unordered_set<column_t> GetUniqueIndexColumns(optional_idx table_generation = optional_idx()) const;
 	//! Serializes the index matching the OID for the write-ahead log, if it exists.
 	unique_ptr<IndexStorageInfo> SerializeToWAL(idx_t index_oid, const StorageVersion version);
 

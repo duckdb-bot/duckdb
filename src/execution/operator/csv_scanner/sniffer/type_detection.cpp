@@ -373,13 +373,18 @@ void CSVSniffer::DetectDateAndTimeStampFormats(CSVStateMachine &candidate, const
 	}
 }
 
-//! Whether a format reads a value of the type, and the date that it reads
-static bool ReadsDate(const StrpTimeFormat &format, const LogicalTypeId type_id, const string_t &value, date_t &date) {
+//! Whether a format reads a value of the type, and the date that it reads. A strict year has at least two digits
+static bool ReadsDate(const StrpTimeFormat &format, const LogicalTypeId type_id, const string_t &value, date_t &date,
+                      const bool strict = false) {
+	StrpTimeFormat::ParseResult result;
+	if (!format.Parse(value, result, strict)) {
+		return false;
+	}
 	if (type_id == LogicalTypeId::DATE) {
-		return format.TryParseDate(value.GetData(), value.GetSize(), date);
+		return result.TryToDate(date);
 	}
 	timestamp_t timestamp;
-	if (!format.TryParseTimestamp(value.GetData(), value.GetSize(), timestamp)) {
+	if (!result.TryToTimestamp(timestamp)) {
 		return false;
 	}
 	date = Timestamp::GetDate(timestamp);
@@ -397,9 +402,9 @@ struct FormatCandidate {
 	}
 
 	//! Whether the format reads the value, where the full year does not stand for a year of two digits
-	bool Reads(const string_t &value) const {
+	bool Reads(const string_t &value, const bool strict = false) const {
 		date_t date;
-		if (!ReadsDate(format, type_id, value, date)) {
+		if (!ReadsDate(format, type_id, value, date, strict)) {
 			return false;
 		}
 		// The format with the short year reads a year of two digits as another date, and a word like epoch as the same
@@ -451,18 +456,16 @@ FormatMoves CSVSniffer::NarrowDateAndTimeStampFormats(
 		idx_t first_row = first_row_of_data();
 		// The other formats of the list are the ones that the values of the type have not ruled out
 		for (idx_t below = 0; below < type_format_candidates.size(); below++) {
+			// The settled format was not tried for the columns in front of the first one that it reads
 			auto &format_specifier = type_format_candidates[type_format_candidates.size() - 1 - below];
-			if (format_specifier == settled_format) {
-				continue;
-			}
 			const FormatCandidate format(format_specifier, type_id);
-			auto reads_column = [&](const idx_t col_idx) {
+			auto reads_column = [&](const idx_t col_idx, const bool strict) {
 				return ColumnFulfils(data_chunk.data[col_idx], first_row,
-				                     [&](const string_t &value) { return format.Reads(value); });
+				                     [&](const string_t &value) { return format.Reads(value, strict); });
 			};
-			// The format has to read a column that the settled format left as text
+			// The format has to read a column that the settled format left as text, numbers of versions stay text
 			auto is_new_column = [&](const idx_t col_idx) {
-				return sql_types_candidates[col_idx].back() == LogicalType::VARCHAR && reads_column(col_idx);
+				return sql_types_candidates[col_idx].back() == LogicalType::VARCHAR && reads_column(col_idx, true);
 			};
 			const auto first_new_column = std::find_if(type_columns.begin(), type_columns.end(), is_new_column);
 			if (first_new_column == type_columns.end()) {
@@ -471,7 +474,7 @@ FormatMoves CSVSniffer::NarrowDateAndTimeStampFormats(
 			// It has to read every column of the type as well
 			bool keeps_columns = true;
 			for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount() && keeps_columns; col_idx++) {
-				keeps_columns = sql_types_candidates[col_idx].back().id() != type_id || reads_column(col_idx);
+				keeps_columns = sql_types_candidates[col_idx].back().id() != type_id || reads_column(col_idx, false);
 			}
 			if (!keeps_columns) {
 				continue;
@@ -519,14 +522,46 @@ FormatMoves CSVSniffer::NarrowDateAndTimeStampFormats(
 	return moves;
 }
 
+//! Whether the format that the first dates settle stays, the given types and the other files of a list rely on it
+static bool KeepsSettledFormat(const CSVReaderOptions &options) {
+	return !options.sql_type_list.empty() || options.multi_file_reader;
+}
+
+void CSVSniffer::RemoveMixedDateColumns(DataChunk &data_chunk, CSVStateMachine &candidate,
+                                        const idx_t start_idx_detection) {
+	for (const auto type_id : {LogicalTypeId::DATE, LogicalTypeId::TIMESTAMP}) {
+		for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {
+			auto &type_candidates = best_sql_types_candidates_per_column_idx[col_idx];
+			const LogicalType type = type_candidates.back();
+			if (type.id() != type_id) {
+				continue;
+			}
+			const auto reads_value = [&](const string_t &value) {
+				return CanYouCastIt(buffer_manager->context, value, type, candidate.dialect_options, false,
+				                    candidate.options.decimal_separator[0], candidate.options.thousands_separator);
+			};
+			if (!ColumnFulfils(data_chunk.data[col_idx], start_idx_detection, reads_value)) {
+				type_candidates = {LogicalType::VARCHAR};
+				auto &first_value = best_header_row[col_idx];
+				string separator;
+				first_value.is_date = first_value.IsNull() || reads_value(first_value.value) ||
+				                      StartsWithNumericDate(separator, first_value.value);
+			}
+			// The first column of the type has settled the format for the others
+			break;
+		}
+	}
+}
+
 map<LogicalTypeId, vector<idx_t>>
 CSVSniffer::SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machine,
                        unordered_map<idx_t, vector<LogicalType>> &info_sql_types_candidates,
                        idx_t start_idx_detection) {
 	const idx_t chunk_size = data_chunk.size();
 	HasType has_type;
-	// The columns with a value that looks like a date and that the settled format of the type does not read
+	// The columns with a value that looks like a date and that the format in use does not read
 	map<LogicalTypeId, vector<idx_t>> unread_columns;
+	const bool keeps_format = KeepsSettledFormat(options);
 	for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {
 		auto &cur_vector = data_chunk.data[col_idx];
 		D_ASSERT(cur_vector.GetVectorType() == VectorType::FLAT_VECTOR);
@@ -562,8 +597,8 @@ CSVSniffer::SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machine,
 				                 state_machine.options.thousands_separator)) {
 					break;
 				}
-				if (((sql_type.id() == LogicalTypeId::DATE && has_type.date) ||
-				     (sql_type.id() == LogicalTypeId::TIMESTAMP && has_type.timestamp)) &&
+				if (((sql_type.id() == LogicalTypeId::DATE && (has_type.date || !keeps_format)) ||
+				     (sql_type.id() == LogicalTypeId::TIMESTAMP && (has_type.timestamp || !keeps_format))) &&
 				    StartsWithNumericDate(separator, vector_data[row_idx])) {
 					unread_columns[sql_type.id()].push_back(col_idx);
 				}
@@ -687,6 +722,9 @@ void CSVSniffer::DetectTypes() {
 						best_header_row.push_back({});
 					}
 				}
+			}
+			if (!KeepsSettledFormat(options)) {
+				RemoveMixedDateColumns(data_chunk, sniffing_state_machine, start_idx_detection);
 			}
 			// The candidate is chosen by the types of the detection, and only then another format can read more of it
 			format_moves = NarrowDateAndTimeStampFormats(data_chunk, sniffing_state_machine,

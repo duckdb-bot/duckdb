@@ -228,10 +228,12 @@ bool CSVSniffer::FirstRowIsHeader(ClientContext &context, vector<HeaderValue> &f
 	bool first_row_consistent = true;
 	bool all_varchar = true;
 	bool first_row_nulls = true;
+	bool first_row_has_date = false;
 	for (idx_t col = 0; col < first_row.size(); col++) {
 		if (!first_row[col].IsNull()) {
 			first_row_nulls = false;
 		}
+		first_row_has_date = first_row_has_date || first_row[col].is_date;
 		// try cast to sql_type of column
 		const auto &sql_type = sql_types_candidates_per_column_idx[col].back();
 		if (sql_type != LogicalType::VARCHAR) {
@@ -243,7 +245,7 @@ bool CSVSniffer::FirstRowIsHeader(ClientContext &context, vector<HeaderValue> &f
 		}
 	}
 	// Our header is only false if types are not all varchar, and rows are consistent
-	return all_varchar || first_row_nulls || !first_row_consistent;
+	return (all_varchar && !first_row_has_date) || first_row_nulls || !first_row_consistent;
 }
 
 vector<Identifier> CSVSniffer::DetectHeaderInternal(

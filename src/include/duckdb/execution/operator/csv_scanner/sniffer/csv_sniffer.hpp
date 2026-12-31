@@ -188,6 +188,8 @@ private:
 	map<LogicalTypeId, vector<idx_t>> SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machine,
 	                                             unordered_map<idx_t, vector<LogicalType>> &info_sql_types_candidates,
 	                                             idx_t start_idx_detection);
+	//! Makes a column text when one of its dates moved the format on to one that does not read all of them
+	void RemoveMixedDateColumns(DataChunk &data_chunk, CSVStateMachine &candidate, idx_t start_idx_detection);
 	//! Moves on to the formats that read such columns in full and every column of their type, and returns the moves
 	FormatMoves
 	NarrowDateAndTimeStampFormats(DataChunk &data_chunk, CSVStateMachine &candidate,

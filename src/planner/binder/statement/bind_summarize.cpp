@@ -3,6 +3,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/positional_reference_expression.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/tableref/bound_ref_wrapper.hpp"
@@ -23,18 +24,23 @@ static unique_ptr<ParsedExpression> SummarizeWrapUnnest(vector<unique_ptr<Parsed
 	return std::move(unnest_function);
 }
 
-static unique_ptr<ParsedExpression> SummarizeCreateAggregate(const string &aggregate, Identifier column_name) {
+//! A reference to a column of the source by its position, as two of its columns can have one name
+static unique_ptr<ParsedExpression> SummarizeColumn(idx_t column_index) {
+	return make_uniq<PositionalReferenceExpression>(column_index + 1);
+}
+
+static unique_ptr<ParsedExpression> SummarizeCreateAggregate(const string &aggregate, idx_t column_index) {
 	vector<unique_ptr<ParsedExpression>> children;
-	children.push_back(make_uniq<ColumnRefExpression>(std::move(column_name)));
+	children.push_back(SummarizeColumn(column_index));
 	auto aggregate_function = make_uniq<FunctionExpression>(Identifier(aggregate), std::move(children));
 	auto cast_function = make_uniq<CastExpression>(LogicalType::VARCHAR, std::move(aggregate_function));
 	return std::move(cast_function);
 }
 
-static unique_ptr<ParsedExpression> SummarizeCreateAggregate(const string &aggregate, Identifier column_name,
+static unique_ptr<ParsedExpression> SummarizeCreateAggregate(const string &aggregate, idx_t column_index,
                                                              const Value &modifier) {
 	auto children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
-	children.push_back(make_uniq<ColumnRefExpression>(std::move(column_name)));
+	children.push_back(SummarizeColumn(column_index));
 	children.push_back(ConstantExpression::FromValue(modifier));
 	auto aggregate_function = make_uniq<FunctionExpression>(Identifier(aggregate), std::move(children));
 	auto cast_function = make_uniq<CastExpression>(LogicalType::VARCHAR, std::move(aggregate_function));
@@ -56,10 +62,9 @@ static unique_ptr<ParsedExpression> SummarizeCreateBinaryFunction(const string &
 	return std::move(binary_function);
 }
 
-static unique_ptr<ParsedExpression> SummarizeCreateNullPercentage(Identifier column_name) {
+static unique_ptr<ParsedExpression> SummarizeCreateNullPercentage(idx_t column_index) {
 	auto count_star = make_uniq<CastExpression>(LogicalType::DOUBLE, SummarizeCreateCountStar());
-	auto count =
-	    make_uniq<CastExpression>(LogicalType::DOUBLE, SummarizeCreateAggregate("count", std::move(column_name)));
+	auto count = make_uniq<CastExpression>(LogicalType::DOUBLE, SummarizeCreateAggregate("count", column_index));
 	auto null_percentage = SummarizeCreateBinaryFunction("/", std::move(count), std::move(count_star));
 	auto negate_x =
 	    SummarizeCreateBinaryFunction("-", ConstantExpression::FromValue(Value::DOUBLE(1)), std::move(null_percentage));
@@ -114,33 +119,33 @@ BoundStatement Binder::BindSummarize(ShowRef &ref) {
 	for (idx_t i = 0; i < plan.names.size(); i++) {
 		name_children.push_back(ConstantExpression::String(plan.names[i].GetIdentifierName()));
 		type_children.push_back(ConstantExpression::String(plan.types[i].ToString()));
-		min_children.push_back(SummarizeCreateAggregate("min", plan.names[i]));
-		max_children.push_back(SummarizeCreateAggregate("max", plan.names[i]));
-		unique_children.push_back(make_uniq<CastExpression>(
-		    LogicalType::BIGINT, SummarizeCreateAggregate("approx_count_distinct", plan.names[i])));
+		min_children.push_back(SummarizeCreateAggregate("min", i));
+		max_children.push_back(SummarizeCreateAggregate("max", i));
+		unique_children.push_back(
+		    make_uniq<CastExpression>(LogicalType::BIGINT, SummarizeCreateAggregate("approx_count_distinct", i)));
 		const auto &column_type = plan.types[i];
 		const auto supports_average = column_type.IsNumeric() || column_type.IsTemporal();
 		if (supports_average) {
-			avg_children.push_back(SummarizeCreateAggregate("avg", plan.names[i]));
+			avg_children.push_back(SummarizeCreateAggregate("avg", i));
 		} else {
 			avg_children.push_back(ConstantExpression::Null());
 		}
 		if (plan.types[i].IsNumeric()) {
-			std_children.push_back(SummarizeCreateAggregate("stddev", plan.names[i]));
+			std_children.push_back(SummarizeCreateAggregate("stddev", i));
 		} else {
 			std_children.push_back(ConstantExpression::Null());
 		}
 		if (supports_average) {
-			q25_children.push_back(SummarizeCreateAggregate("approx_quantile", plan.names[i], Value::FLOAT(0.25)));
-			q50_children.push_back(SummarizeCreateAggregate("approx_quantile", plan.names[i], Value::FLOAT(0.50)));
-			q75_children.push_back(SummarizeCreateAggregate("approx_quantile", plan.names[i], Value::FLOAT(0.75)));
+			q25_children.push_back(SummarizeCreateAggregate("approx_quantile", i, Value::FLOAT(0.25)));
+			q50_children.push_back(SummarizeCreateAggregate("approx_quantile", i, Value::FLOAT(0.50)));
+			q75_children.push_back(SummarizeCreateAggregate("approx_quantile", i, Value::FLOAT(0.75)));
 		} else {
 			q25_children.push_back(ConstantExpression::Null());
 			q50_children.push_back(ConstantExpression::Null());
 			q75_children.push_back(ConstantExpression::Null());
 		}
 		count_children.push_back(SummarizeCreateCountStar());
-		null_percentage_children.push_back(SummarizeCreateNullPercentage(plan.names[i]));
+		null_percentage_children.push_back(SummarizeCreateNullPercentage(i));
 	}
 
 	auto select_node = make_uniq<SelectNode>();

@@ -1,0 +1,60 @@
+# name: test/sql/show_select/summarize_duplicate_column_names.test
+# description: SUMMARIZE reads every column of its source, also when two of them have one name
+# group: [show_select]
+
+statement ok
+CREATE TABLE l (id INTEGER, v INTEGER);
+
+statement ok
+CREATE TABLE r (id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO l VALUES (1, 10), (2, 20);
+
+statement ok
+INSERT INTO r VALUES (1, 100), (2, 200);
+
+# both sides of a join
+query TTT
+SELECT column_name, min, max FROM (SUMMARIZE SELECT * FROM l JOIN r ON l.id = r.id);
+----
+id	1	2
+v	10	20
+id	1	2
+v	100	200
+
+# names that differ only in case, and one name for columns of two types
+query TTT
+SELECT column_name, min, max FROM (SUMMARIZE SELECT v, v + 1 AS "V" FROM l);
+----
+v	10	20
+V	11	21
+
+query TTTT
+SELECT column_name, column_type, min, max FROM (SUMMARIZE SELECT id AS a, 'text' || id AS a FROM l);
+----
+a	INTEGER	1	2
+a	VARCHAR	text1	text2
+
+# a numeric column behind a string column of its name has its own average
+query TTTT
+SELECT column_name, column_type, min, avg FROM (SUMMARIZE SELECT 'x' || id AS s, v AS "S" FROM l);
+----
+s	VARCHAR	x1	NULL
+S	INTEGER	10	15.0
+
+# three columns of one name that differ in their NULL values
+query TTTTTTT
+SELECT column_name, approx_unique, q25, q50, q75, count, null_percentage FROM (SUMMARIZE SELECT a AS x, b AS x, c AS x
+FROM (VALUES (1, 10, NULL), (1, 20, 100), (3, 30, NULL), (NULL, 40, 100)) t(a, b, c));
+----
+x	2	1	1	2	4	25.00
+x	4	15	25	35	4	0.00
+x	1	100	100	100	4	50.00
+
+# columns with their own names are read as before
+query TTT
+SELECT column_name, min, max FROM (SUMMARIZE SELECT l.v AS lv, r.v AS rv FROM l JOIN r USING (id));
+----
+lv	10	20
+rv	100	200

@@ -1,0 +1,993 @@
+# name: test/sql/copy/csv/csv_date_format_later_column.test
+# description: The date columns of a CSV file are read with a format that fits all of them
+# group: [csv]
+
+# The first column fits the day first and the month first, and the second column shows that the month is first
+statement ok
+COPY (
+	SELECT unnest([
+		'period_start,period_end', '01/01/2024,01/31/2024', '02/01/2024,02/29/2024', '03/01/2024,03/31/2024'
+	]) AS line
+)
+TO '{TEMP_DIR}/billing.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/billing.csv') ORDER BY period_start;
+----
+2024-01-01	2024-01-31
+2024-02-01	2024-02-29
+2024-03-01	2024-03-31
+
+query III
+SELECT Columns, DateFormat, TimestampFormat FROM sniff_csv('{TEMP_DIR}/billing.csv');
+----
+[{'name': period_start, 'type': DATE}, {'name': period_end, 'type': DATE}]	%m/%d/%Y	NULL
+
+# The row that shows the order is not the first one of the later column
+statement ok
+COPY (SELECT unnest(['a,b', '01/01/2024,02/02/2024', '02/01/2024,03/03/2024', '03/01/2024,03/31/2024']) AS line)
+TO '{TEMP_DIR}/later_row.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/later_row.csv') ORDER BY a;
+----
+2024-01-01	2024-02-02
+2024-02-01	2024-03-03
+2024-03-01	2024-03-31
+
+# It is the last row that the sniffer looks at for the format
+statement ok
+COPY (
+	SELECT '02/01/2024' AS a, CASE WHEN i = 2046 THEN '03/31/2024' ELSE '02/02/2024' END AS b
+	FROM range(2047) t(i)
+)
+TO '{TEMP_DIR}/last_row.csv';
+
+query III
+SELECT a, b, count(*) FROM read_csv('{TEMP_DIR}/last_row.csv') GROUP BY ALL ORDER BY ALL;
+----
+2024-02-01	2024-02-02	2046
+2024-02-01	2024-03-31	1
+
+# A column of text between the two, and a third column of dates
+statement ok
+COPY (SELECT unnest(['a,t,b,c', '01/01/2024,x,02/02/2024,01/31/2024', '02/01/2024,y,03/03/2024,02/29/2024']) AS line)
+TO '{TEMP_DIR}/three_columns.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query IIII
+SELECT * FROM read_csv('{TEMP_DIR}/three_columns.csv') ORDER BY a;
+----
+2024-01-01	x	2024-02-02	2024-01-31
+2024-02-01	y	2024-03-03	2024-02-29
+
+# Two columns that the settled format does not read
+statement ok
+COPY (SELECT unnest(['a,b,c', '01/02/2024,01/31/2024,02/29/2024', '03/04/2024,02/29/2024,03/31/2024']) AS line)
+TO '{TEMP_DIR}/two_later_columns.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT * FROM read_csv('{TEMP_DIR}/two_later_columns.csv') ORDER BY a;
+----
+2024-01-02	2024-01-31	2024-02-29
+2024-03-04	2024-02-29	2024-03-31
+
+# A file without a header
+statement ok
+COPY (SELECT unnest(['01/01/2024,01/31/2024', '02/01/2024,02/29/2024']) AS line)
+TO '{TEMP_DIR}/no_header.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/no_header.csv') ORDER BY ALL;
+----
+2024-01-01	2024-01-31
+2024-02-01	2024-02-29
+
+# Years of two digits
+statement ok
+COPY (SELECT unnest(['a,b', '01/02/03,12/31/03', '04/05/06,11/30/06']) AS line)
+TO '{TEMP_DIR}/short_years.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/short_years.csv') ORDER BY a;
+----
+2003-01-02	2003-12-31
+2006-04-05	2006-11-30
+
+# Timestamps
+statement ok
+COPY (SELECT unnest(['a,b', '01/02/03 10:11:12,01/02/99 10:11:12', '04/05/06 10:11:12,03/04/98 10:11:12']) AS line)
+TO '{TEMP_DIR}/timestamps.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/timestamps.csv') ORDER BY a;
+----
+2003-02-01 10:11:12	1999-02-01 10:11:12
+2006-05-04 10:11:12	1998-04-03 10:11:12
+
+# Two columns that no format fits together stay as they were, the first as dates and the second as text
+statement ok
+COPY (SELECT unnest(['a,b', '13/01/2024,01/31/2024', '14/01/2024,02/29/2024']) AS line)
+TO '{TEMP_DIR}/no_common_format.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/no_common_format.csv') ORDER BY a;
+----
+2024-01-13	01/31/2024
+2024-01-14	02/29/2024
+
+# A row further down in the first column that only the day first fits
+statement ok
+COPY (SELECT unnest(['a,b', '01/01/2024,01/31/2024', '13/01/2024,02/29/2024']) AS line)
+TO '{TEMP_DIR}/first_column_later_row.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/first_column_later_row.csv') ORDER BY a;
+----
+2024-01-01	01/31/2024
+2024-01-13	02/29/2024
+
+# A column that the new format does not read either stays text
+statement ok
+COPY (SELECT unnest(['a,b,c', '01/01/2024,01/31/2024,31/31/2024', '02/01/2024,02/29/2024,30/30/2024']) AS line)
+TO '{TEMP_DIR}/no_date_after_move.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT * FROM read_csv('{TEMP_DIR}/no_date_after_move.csv') ORDER BY a;
+----
+2024-01-01	2024-01-31	31/31/2024
+2024-02-01	2024-02-29	30/30/2024
+
+# After a column of ISO dates there is no format to move on from
+statement ok
+COPY (SELECT unnest(['a,b', '2024-01-31,01/31/2024', '2024-02-29,02/29/2024']) AS line)
+TO '{TEMP_DIR}/iso_first.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/iso_first.csv') ORDER BY a;
+----
+2024-01-31	01/31/2024
+2024-02-29	02/29/2024
+
+# A column that only the settled format reads keeps the format
+statement ok
+COPY (SELECT unnest(['a,b,c', '01/02/2024,01/31/2024,31/01/2024', '03/04/2024,02/29/2024,30/04/2024']) AS line)
+TO '{TEMP_DIR}/later_day_first.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT * FROM read_csv('{TEMP_DIR}/later_day_first.csv') ORDER BY a;
+----
+2024-02-01	01/31/2024	2024-01-31
+2024-04-03	02/29/2024	2024-04-30
+
+# A column that holds text further down is not a column of dates for any format
+statement ok
+COPY (SELECT unnest(['a,b,c', '01/02/2024,01/31/2024,31/01/2024', '03/04/2024,text,30/04/2024']) AS line)
+TO '{TEMP_DIR}/later_text.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT * FROM read_csv('{TEMP_DIR}/later_text.csv') ORDER BY a;
+----
+2024-02-01	01/31/2024	2024-01-31
+2024-04-03	text	2024-04-30
+
+# A column that stays text does not keep the format from the column after it
+statement ok
+COPY (SELECT unnest(['a,b,c', '01/02/2024,01/31/2024,01/31/2024', '03/04/2024,text,02/29/2024']) AS line)
+TO '{TEMP_DIR}/text_then_dates.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT * FROM read_csv('{TEMP_DIR}/text_then_dates.csv') ORDER BY a;
+----
+2024-01-02	01/31/2024	2024-01-31
+2024-03-04	text	2024-02-29
+
+# A column whose own rows need two formats stays text
+statement ok
+COPY (SELECT unnest(['a,b', '01/01/2024,31/01/2024', '02/01/2024,02/29/2024']) AS line)
+TO '{TEMP_DIR}/two_formats.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/two_formats.csv') ORDER BY a;
+----
+2024-01-01	31/01/2024
+2024-01-02	02/29/2024
+
+# The same when the first of these rows could be a header, so that it stays a row
+statement ok
+COPY (SELECT unnest(['01/02/2024,31/01/2024', '03/04/2024,02/29/2024', '05/06/2024,03/03/2024']) AS line)
+TO '{TEMP_DIR}/two_formats_no_header.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/two_formats_no_header.csv') ORDER BY ALL;
+----
+2024-02-01	31/01/2024
+2024-04-03	02/29/2024
+2024-06-05	03/03/2024
+
+# So does a first row whose value in the column is text, for dates and for timestamps
+statement ok
+COPY (SELECT unnest(['01/01/2024,text', '02/02/2024,01/31/2024']) AS line)
+TO '{TEMP_DIR}/text_no_header.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/text_no_header.csv') ORDER BY ALL;
+----
+2024-01-01	text
+2024-02-02	01/31/2024
+
+statement ok
+COPY (SELECT unnest(['03/02/03 10:11:12,text', '04/02/04 10:11:12,01/02/99 10:11:12']) AS line)
+TO '{TEMP_DIR}/text_no_header_timestamps.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/text_no_header_timestamps.csv') ORDER BY ALL;
+----
+2003-02-03 10:11:12	text
+2004-02-04 10:11:12	01/02/99 10:11:12
+
+# So does a first row whose value in the column before fits only the settled format
+statement ok
+COPY (SELECT unnest(['13/01/2024,02/29/2024', '01/02/2024,01/31/2024']) AS line)
+TO '{TEMP_DIR}/earlier_no_header.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/earlier_no_header.csv') ORDER BY ALL;
+----
+2024-01-13	02/29/2024
+2024-02-01	01/31/2024
+
+# So does a first row with a year before 1000
+statement ok
+COPY (SELECT unnest(['31/01/0003,31/01/0003', '01/02/2024,01/31/2024']) AS line)
+TO '{TEMP_DIR}/old_year_no_header.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/old_year_no_header.csv') ORDER BY ALL;
+----
+0003-01-31	31/01/0003
+2024-02-01	01/31/2024
+
+# A first row that does not fit a column in between is a header, also when its first name looks like a date
+statement ok
+COPY (SELECT unnest(['01/01/2024,id,period_end', '02/01/2024,5,01/31/2024', '03/01/2024,6,02/29/2024']) AS line)
+TO '{TEMP_DIR}/names_after_date.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT * FROM read_csv('{TEMP_DIR}/names_after_date.csv') ORDER BY ALL;
+----
+2024-02-01	5	2024-01-31
+2024-03-01	6	2024-02-29
+
+# The date columns do not have to come first for their names to show a header
+statement ok
+COPY (SELECT unnest(['id,period_start,period_end', '5,01/01/2024,01/31/2024', '6,02/01/2024,02/29/2024']) AS line)
+TO '{TEMP_DIR}/names_before_dates.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT * FROM read_csv('{TEMP_DIR}/names_before_dates.csv') ORDER BY ALL;
+----
+5	2024-01-01	2024-01-31
+6	2024-02-01	2024-02-29
+
+# The new format does not have to read a header, and it reads every column that it fits
+statement ok
+COPY (
+	SELECT unnest([
+		'31/01/2024,01/31/2024,id,01/31/2024', '01/02/2024,01/31/2024,5,01/31/2024', '03/04/2024,02/29/2024,6,02/29/2024'
+	]) AS line
+)
+TO '{TEMP_DIR}/header_two_columns.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query IIII
+SELECT * FROM read_csv('{TEMP_DIR}/header_two_columns.csv') ORDER BY ALL;
+----
+2024-01-02	2024-01-31	5	2024-01-31
+2024-03-04	2024-02-29	6	2024-02-29
+
+statement ok
+COPY (
+	SELECT unnest([
+		'99/02/03 10:11:12,01/02/99 10:11:12,id,01/02/99 10:11:12',
+		'03/02/03 10:11:12,01/02/99 10:11:12,5,01/02/99 10:11:12',
+		'04/02/04 10:11:12,03/04/98 10:11:12,6,03/04/98 10:11:12'
+	]) AS line
+)
+TO '{TEMP_DIR}/header_two_columns_timestamps.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query IIII
+SELECT * FROM read_csv('{TEMP_DIR}/header_two_columns_timestamps.csv') ORDER BY ALL;
+----
+2003-02-03 10:11:12	1999-02-01 10:11:12	5	1999-02-01 10:11:12
+2004-02-04 10:11:12	1998-04-03 10:11:12	6	1998-04-03 10:11:12
+
+# A first row of data stays a row when a column that the new format reads further down holds text in it
+statement ok
+COPY (SELECT unnest(['01/01/2024,01/31/2024,text', '02/02/2024,02/29/2024,03/31/2024']) AS line)
+TO '{TEMP_DIR}/text_in_third_column.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT * FROM read_csv('{TEMP_DIR}/text_in_third_column.csv') ORDER BY ALL;
+----
+2024-01-01	2024-01-31	text
+2024-02-02	2024-02-29	03/31/2024
+
+statement ok
+COPY (
+	SELECT unnest([
+		'03/02/03 10:11:12,03/02/03 10:11:12,text', '04/02/04 10:11:12,01/02/99 10:11:12,01/02/99 10:11:12'
+	]) AS line
+)
+TO '{TEMP_DIR}/text_in_third_column_timestamps.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT * FROM read_csv('{TEMP_DIR}/text_in_third_column_timestamps.csv') ORDER BY ALL;
+----
+2003-02-03 10:11:12	2003-02-03 10:11:12	text
+2004-02-04 10:11:12	1999-02-01 10:11:12	01/02/99 10:11:12
+
+# A first row that only the new format reads is a row of data
+statement ok
+COPY (SELECT unnest(['01/31/2024,01/02/2024', '01/02/2024,01/31/2024']) AS line)
+TO '{TEMP_DIR}/first_row_new_format.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/first_row_new_format.csv') ORDER BY ALL;
+----
+2024-01-02	2024-01-31
+2024-01-31	2024-01-02
+
+# The format moves on a second time for a column that only a format further down reads
+statement ok
+COPY (SELECT unnest(['a,b,c', '01/02/03,01/02/31,01/31/31', '04/05/06,03/04/31,03/31/31']) AS line)
+TO '{TEMP_DIR}/two_moves.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT * FROM read_csv('{TEMP_DIR}/two_moves.csv') ORDER BY a;
+----
+2003-01-02	2031-01-02	2031-01-31
+2006-04-05	2031-03-04	2031-03-31
+
+# It does not move on to a format that reads no further column
+statement ok
+COPY (SELECT unnest(['a,b', '01/02/03,01/02/31', '04/05/06,03/04/31']) AS line)
+TO '{TEMP_DIR}/one_move.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/one_move.csv') ORDER BY a;
+----
+2003-02-01	2031-02-01
+2006-05-04	2031-04-03
+
+# A column that the chosen dialect reads as dates stays one, also when a format without it would read another column
+statement ok
+COPY (SELECT unnest(['x,y,z', '13/02/31,01/02/99,12/31/99', '14/02/31,03/04/98,11/30/98']) AS line)
+TO '{TEMP_DIR}/chosen_dialect.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT * FROM read_csv('{TEMP_DIR}/chosen_dialect.csv') ORDER BY x;
+----
+2031-02-13	1999-02-01	12/31/99
+2031-02-14	1998-04-03	11/30/98
+
+# A first row that the first move makes a row of data has to be read by the next format as well
+statement ok
+COPY (SELECT unnest(['31/12/99,01/02/31,01/31/31', '01/02/03,01/02/31,01/31/31']) AS line)
+TO '{TEMP_DIR}/two_moves_first_row.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT * FROM read_csv('{TEMP_DIR}/two_moves_first_row.csv') ORDER BY ALL;
+----
+1999-12-31	2031-02-01	01/31/31
+2003-02-01	2031-02-01	01/31/31
+
+# A header that the user declares is no row, also when a name in it looks like a date
+statement ok
+COPY (SELECT unnest(['31/01/2024,b', '01/02/2024,01/31/2024']) AS line)
+TO '{TEMP_DIR}/date_as_name.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/date_as_name.csv', header = true);
+----
+2024-01-02	2024-01-31
+
+# Years of two digits are not read by a format with the full year
+statement ok
+COPY (SELECT unnest(['a,b', '01/02/03,31/01/2024', '04/05/06,29/02/2024']) AS line)
+TO '{TEMP_DIR}/two_year_forms.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/two_year_forms.csv') ORDER BY a;
+----
+2001-02-03	31/01/2024
+2004-05-06	29/02/2024
+
+# A column of such years stays text when the new format has the full year
+statement ok
+COPY (SELECT unnest(['a,b,c', '01/02/2024,01/31/2024,01/31/03', '03/04/2024,02/29/2024,02/28/04']) AS line)
+TO '{TEMP_DIR}/short_years_third_column.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query III
+SELECT * FROM read_csv('{TEMP_DIR}/short_years_third_column.csv') ORDER BY a;
+----
+2024-01-02	2024-01-31	01/31/03
+2024-03-04	2024-02-29	02/28/04
+
+# A year before 1000 that is written with four digits is read by a format with the full year
+statement ok
+COPY (SELECT unnest(['a,b', '01/02/0003,01/31/0003', '03/04/0003,02/28/0003']) AS line)
+TO '{TEMP_DIR}/old_years.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/old_years.csv') ORDER BY a;
+----
+0003-01-02	0003-01-31
+0003-03-04	0003-02-28
+
+# Values that every format reads
+statement ok
+COPY (SELECT unnest(['a,b', '01/02/2024,01/31/2024', '-infinity,02/29/2024', 'epoch,03/31/2024']) AS line)
+TO '{TEMP_DIR}/infinity.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/infinity.csv') ORDER BY a;
+----
+-infinity	2024-02-29
+1970-01-01	2024-03-31
+2024-01-02	2024-01-31
+
+# A format that the user gives is kept
+query II
+SELECT * FROM read_csv('{TEMP_DIR}/billing.csv', dateformat = '%d/%m/%Y') ORDER BY period_start;
+----
+2024-01-01	01/31/2024
+2024-01-02	02/29/2024
+2024-01-03	03/31/2024
+
+# The rows of the sample after the first 2,048 confirm the new format
+statement ok
+COPY (
+	SELECT '01/02/2024' AS a, CASE WHEN i = 4999 THEN '02/29/2024' ELSE '01/31/2024' END AS b
+	FROM range(5000) t(i)
+)
+TO '{TEMP_DIR}/more_chunks.csv';
+
+query III
+SELECT a, b, count(*) FROM read_csv('{TEMP_DIR}/more_chunks.csv') GROUP BY ALL ORDER BY ALL;
+----
+2024-01-02	2024-01-31	4999
+2024-01-02	2024-02-29	1
+
+# Also when such a row shows that the first column needs the new format as well
+statement ok
+COPY (
+	SELECT CASE WHEN i = 2047 THEN '01/31/2024' ELSE '01/02/2024' END AS a, '01/31/2024' AS b
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/first_column_next_chunk.csv';
+
+query III
+SELECT a, b, count(*) FROM read_csv('{TEMP_DIR}/first_column_next_chunk.csv') GROUP BY ALL ORDER BY ALL;
+----
+2024-01-02	2024-01-31	2047
+2024-01-31	2024-01-31	1
+
+# A row after the first 2,048 rows that only the settled format reads brings that format back
+statement ok
+COPY (
+	SELECT CASE WHEN i = 2047 THEN '13/01/2024' ELSE '01/02/2024' END AS a, '01/31/2024' AS b
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/day_first_next_chunk.csv';
+
+query III
+SELECT a, b, count(*) FROM read_csv('{TEMP_DIR}/day_first_next_chunk.csv') GROUP BY ALL ORDER BY ALL;
+----
+2024-01-13	01/31/2024	1
+2024-02-01	01/31/2024	2047
+
+# The same at the end of a sample that is shorter than the file
+statement ok
+COPY (
+	SELECT CASE WHEN i = 2047 THEN '13/01/2024' ELSE '01/02/2024' END AS a, '01/31/2024' AS b
+	FROM range(5000) t(i)
+)
+TO '{TEMP_DIR}/day_first_next_chunk_long.csv';
+
+query III
+SELECT a, b, count(*)
+FROM read_csv('{TEMP_DIR}/day_first_next_chunk_long.csv', sample_size = 4096)
+GROUP BY ALL
+ORDER BY ALL;
+----
+2024-01-13	01/31/2024	1
+2024-02-01	01/31/2024	4999
+
+# Two moves of the format are taken back at once
+statement ok
+COPY (
+	SELECT
+		CASE WHEN i = 2047 THEN '99/12/31' ELSE '01/02/03' END AS a,
+		CASE WHEN i = 2047 THEN '01/02/03' ELSE '01/02/31' END AS b,
+		'01/31/31' AS c
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/two_moves_next_chunk.csv';
+
+query IIII
+SELECT a, b, c, count(*) FROM read_csv('{TEMP_DIR}/two_moves_next_chunk.csv') GROUP BY ALL ORDER BY ALL;
+----
+1999-12-31	01/02/03	01/31/31	1
+2001-02-03	01/02/31	01/31/31	2047
+
+# A move of the date format and one of the timestamp format stand together when the later rows fit both
+statement ok
+COPY (
+	SELECT
+		'01/02/2024' AS d1,
+		'01/31/2024' AS d2,
+		'03/02/03 10:11:12' AS t1,
+		'01/02/99 10:11:12' AS t2
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/both_types_confirmed.csv';
+
+query IIIII
+SELECT d1, d2, t1, t2, count(*) FROM read_csv('{TEMP_DIR}/both_types_confirmed.csv') GROUP BY ALL ORDER BY ALL;
+----
+2024-01-02	2024-01-31	2003-02-03 10:11:12	1999-02-01 10:11:12	2048
+
+# They are taken back together when a later row needs one of the settled formats
+statement ok
+COPY (
+	SELECT
+		CASE WHEN i = 2047 THEN '13/01/2024' ELSE '01/02/2024' END AS d1,
+		'01/31/2024' AS d2,
+		'03/02/03 10:11:12' AS t1,
+		'01/02/99 10:11:12' AS t2,
+		CASE WHEN i = 2047 THEN '99/02/03 10:11:12' END AS n
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/both_types_next_chunk.csv';
+
+query IIIIII
+SELECT d1, d2, t1, t2, n, count(*) FROM read_csv('{TEMP_DIR}/both_types_next_chunk.csv') GROUP BY ALL ORDER BY ALL;
+----
+2024-01-13	01/31/2024	2003-02-03 10:11:12	01/02/99 10:11:12	1999-02-03 10:11:12	1
+2024-02-01	01/31/2024	2003-02-03 10:11:12	01/02/99 10:11:12	NULL	2047
+
+# So does a row that would turn a date column into timestamps that only the new timestamp format reads
+statement ok
+COPY (
+	SELECT
+		CASE WHEN i = 2047 THEN '01/02/99 10:11:12' ELSE '01/02/2024' END AS a,
+		'03/02/03 10:11:12' AS b,
+		'01/02/99 10:11:12' AS c
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/date_to_timestamp_next_chunk.csv';
+
+foreach options sample_size=-1 sample_size=-1,ignore_errors=true
+
+query IIII
+SELECT a, b, c, count(*)
+FROM read_csv('{TEMP_DIR}/date_to_timestamp_next_chunk.csv', {options})
+GROUP BY ALL
+ORDER BY ALL;
+----
+01/02/2024	2003-02-03 10:11:12	01/02/99 10:11:12	2047
+01/02/99 10:11:12	2003-02-03 10:11:12	01/02/99 10:11:12	1
+
+endloop
+
+# The same when the date format has moved as well, so that the column was read as dates with the new one
+statement ok
+COPY (
+	SELECT
+		CASE WHEN i = 2047 THEN '01/02/99 10:11:12' ELSE '01/02/2024' END AS d1,
+		'01/31/2024' AS d2,
+		'03/02/03 10:11:12' AS t1,
+		'01/02/99 10:11:12' AS t2
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/date_to_timestamp_both_moved.csv';
+
+query IIIII
+SELECT d1, d2, t1, t2, count(*)
+FROM read_csv('{TEMP_DIR}/date_to_timestamp_both_moved.csv')
+GROUP BY ALL
+ORDER BY ALL;
+----
+01/02/2024	01/31/2024	2003-02-03 10:11:12	01/02/99 10:11:12	2047
+01/02/99 10:11:12	01/31/2024	2003-02-03 10:11:12	01/02/99 10:11:12	1
+
+# So does a row that turns such a column into timestamps for both formats, since the new one does not read its dates
+statement ok
+COPY (
+	SELECT
+		CASE WHEN i = 2047 THEN '03/02/03 13:11:12' ELSE '99/02/03 10:11:12' END AS a,
+		'03/02/03 13:11:12' AS b,
+		'01/02/99 13:11:12' AS c
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/date_to_timestamp_both_formats.csv';
+
+foreach options sample_size=-1 sample_size=-1,ignore_errors=true
+
+query IIII
+SELECT a, b, c, count(*)
+FROM read_csv('{TEMP_DIR}/date_to_timestamp_both_formats.csv', dateformat = '%y/%m/%d %I:%M:%S', {options})
+GROUP BY ALL
+ORDER BY ALL;
+----
+1999-02-03 10:11:12	2003-02-03 13:11:12	01/02/99 13:11:12	2047
+2003-02-03 13:11:12	2003-02-03 13:11:12	01/02/99 13:11:12	1
+
+endloop
+
+# A column of the value epoch that turns into timestamps for both formats is read by the new one, so the format stays
+statement ok
+COPY (
+	SELECT
+		CASE WHEN i = 2047 THEN '03/02/03 13:11:12' ELSE 'epoch' END AS a,
+		'03/02/03 13:11:12' AS b,
+		'01/02/99 13:11:12' AS c
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/epoch_to_timestamp_both_formats.csv';
+
+query IIII
+SELECT a, b, c, count(*)
+FROM read_csv('{TEMP_DIR}/epoch_to_timestamp_both_formats.csv')
+GROUP BY ALL
+ORDER BY ALL;
+----
+1970-01-01 00:00:00	2003-02-03 13:11:12	1999-02-01 13:11:12	2047
+2003-02-03 13:11:12	2003-02-03 13:11:12	1999-02-01 13:11:12	1
+
+# A column that is empty in the first 2,048 rows and holds dates after them is read with the new format as well
+statement ok
+COPY (
+	SELECT
+		'01/02/2024' AS a,
+		'01/31/2024' AS b,
+		CASE WHEN i = 2047 THEN '03/04/2024' END AS c,
+		CASE WHEN i = 2047 THEN '03/31/2024' END AS d
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/empty_columns_next_chunk.csv';
+
+query IIIII
+SELECT a, b, c, d, count(*) FROM read_csv('{TEMP_DIR}/empty_columns_next_chunk.csv') GROUP BY ALL ORDER BY ALL;
+----
+2024-01-02	2024-01-31	2024-03-04	2024-03-31	1
+2024-01-02	2024-01-31	NULL	NULL	2047
+
+# The same holds for the chunks between, here with a column that is still empty in the second chunk
+statement ok
+COPY (
+	SELECT '01/02/2024' AS a, '01/31/2024' AS b, CASE WHEN i = 4095 THEN '03/31/2024' END AS c
+	FROM range(4096) t(i)
+)
+TO '{TEMP_DIR}/empty_column_third_chunk.csv';
+
+query IIII
+SELECT a, b, c, count(*) FROM read_csv('{TEMP_DIR}/empty_column_third_chunk.csv') GROUP BY ALL ORDER BY ALL;
+----
+2024-01-02	2024-01-31	2024-03-31	1
+2024-01-02	2024-01-31	NULL	4095
+
+# A column whose second chunk the new format does not read takes the format back when it turns into timestamps later
+statement ok
+COPY (
+	SELECT
+		CASE WHEN i < 2047 THEN 'epoch' WHEN i < 4095 THEN '99/02/03 10:11:12' ELSE '03/02/03 13:11:12' END AS a,
+		'03/02/03 13:11:12' AS b,
+		'01/02/99 13:11:12' AS c
+	FROM range(4096) t(i)
+)
+TO '{TEMP_DIR}/timestamp_in_third_chunk.csv';
+
+foreach options sample_size=-1 sample_size=-1,ignore_errors=true
+
+query IIII
+SELECT a, b, c, count(*)
+FROM read_csv('{TEMP_DIR}/timestamp_in_third_chunk.csv', dateformat = '%y/%m/%d %I:%M:%S', {options})
+GROUP BY ALL
+ORDER BY ALL;
+----
+1970-01-01 00:00:00	2003-02-03 13:11:12	01/02/99 13:11:12	2047
+1999-02-03 10:11:12	2003-02-03 13:11:12	01/02/99 13:11:12	2048
+2003-02-03 13:11:12	2003-02-03 13:11:12	01/02/99 13:11:12	1
+
+endloop
+
+# So does a row that fills an empty column with a date for the settled format
+statement ok
+COPY (
+	SELECT '01/02/2024' AS a, '01/31/2024' AS b, CASE WHEN i = 2047 THEN '13/01/2024' END AS c
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/empty_column_next_chunk.csv';
+
+query IIII
+SELECT a, b, c, count(*) FROM read_csv('{TEMP_DIR}/empty_column_next_chunk.csv') GROUP BY ALL ORDER BY ALL;
+----
+2024-02-01	01/31/2024	2024-01-13	1
+2024-02-01	01/31/2024	NULL	2047
+
+# So does a row that turns the only column of the new format into text
+statement ok
+COPY (
+	SELECT '01/02/2024' AS a, CASE WHEN i = 2047 THEN '5' ELSE '01/31/2024' END AS b
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/number_in_next_chunk.csv';
+
+query III
+SELECT a, b, count(*) FROM read_csv('{TEMP_DIR}/number_in_next_chunk.csv') GROUP BY ALL ORDER BY ALL;
+----
+2024-02-01	01/31/2024	2047
+2024-02-01	5	1
+
+# With another column of the new format left, the format stays and the column with the number is text
+statement ok
+COPY (
+	SELECT '01/02/2024' AS a, '01/31/2024' AS b, CASE WHEN i = 2047 THEN '5' ELSE '01/31/2024' END AS c
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/number_in_next_chunk_third_column.csv';
+
+query IIII
+SELECT a, b, c, count(*)
+FROM read_csv('{TEMP_DIR}/number_in_next_chunk_third_column.csv')
+GROUP BY ALL
+ORDER BY ALL;
+----
+2024-01-02	2024-01-31	01/31/2024	2047
+2024-01-02	2024-01-31	5	1
+
+# A row that turns the first column into text for both formats leaves the new format for the second column
+statement ok
+COPY (
+	SELECT CASE WHEN i = 2047 THEN 'text' ELSE '01/02/2024' END AS a, '01/31/2024' AS b
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/text_in_first_column_next_chunk.csv';
+
+query III
+SELECT a, b, count(*) FROM read_csv('{TEMP_DIR}/text_in_first_column_next_chunk.csv') GROUP BY ALL ORDER BY ALL;
+----
+01/02/2024	2024-01-31	2047
+text	2024-01-31	1
+
+# A row after the first 2,048 rows turns the number column into text, so the first row is a row of data after all
+statement ok
+COPY (
+	SELECT
+		CASE WHEN i = 0 THEN '31/01/2024' ELSE '01/02/2024' END AS a,
+		'01/31/2024' AS b,
+		CASE WHEN i IN (0, 2048) THEN 'text' ELSE '5' END AS c
+	FROM range(2049) t(i)
+	ORDER BY i
+)
+TO '{TEMP_DIR}/text_in_next_chunk.csv' (HEADER false);
+
+query IIII
+SELECT *, count(*) FROM read_csv('{TEMP_DIR}/text_in_next_chunk.csv') GROUP BY ALL ORDER BY ALL;
+----
+2024-01-31	01/31/2024	text	1
+2024-02-01	01/31/2024	5	2047
+2024-02-01	01/31/2024	text	1
+
+statement ok
+COPY (
+	SELECT
+		CASE WHEN i = 0 THEN '99/02/03 10:11:12' ELSE '03/02/03 10:11:12' END AS a,
+		'01/02/99 10:11:12' AS b,
+		CASE WHEN i IN (0, 2048) THEN 'text' ELSE '5' END AS c
+	FROM range(2049) t(i)
+	ORDER BY i
+)
+TO '{TEMP_DIR}/text_in_next_chunk_timestamps.csv' (HEADER false);
+
+query IIII
+SELECT *, count(*) FROM read_csv('{TEMP_DIR}/text_in_next_chunk_timestamps.csv') GROUP BY ALL ORDER BY ALL;
+----
+1999-02-03 10:11:12	01/02/99 10:11:12	text	1
+2003-02-03 10:11:12	01/02/99 10:11:12	5	2047
+2003-02-03 10:11:12	01/02/99 10:11:12	text	1
+
+# With a column of timestamps with a time zone the format stays, since without ICU the scan reads it with the format
+statement ok
+COPY (
+	SELECT '03/02/03 10:11:12' AS a, '01/02/99 10:11:12' AS b, '2024-01-02 10:11:12+02' AS c
+	FROM range(3)
+)
+TO '{TEMP_DIR}/timestamps_with_time_zone.csv';
+
+query III
+SELECT Columns[2].type, Columns[3].type, TimestampFormat FROM sniff_csv('{TEMP_DIR}/timestamps_with_time_zone.csv');
+----
+VARCHAR	TIMESTAMP WITH TIME ZONE	%y/%m/%d %H:%M:%S
+
+# FIXME: the sniffer settles the format on its first 2,048 rows, and a later row turns the column into text
+mode skip
+
+statement ok
+COPY (
+	SELECT '02/01/2024' AS a, CASE WHEN i = 2047 THEN '03/31/2024' ELSE '02/02/2024' END AS b
+	FROM range(2048) t(i)
+)
+TO '{TEMP_DIR}/next_chunk.csv';
+
+query III
+SELECT a, b, count(*) FROM read_csv('{TEMP_DIR}/next_chunk.csv') GROUP BY ALL ORDER BY ALL;
+----
+2024-02-01	2024-02-02	2047
+2024-02-01	2024-03-31	1
+
+mode unskip
+
+# The format of a later file of a list is looked for in its first vector of rows
+require vector_size 2048
+
+# In a list every file is read with the format that fits its own columns
+statement ok
+COPY (SELECT unnest(['a,b', '01/02/2024,01/02/2024', '03/04/2024,03/04/2024']) AS line)
+TO '{TEMP_DIR}/list_either.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['a,b', '01/02/2024,01/31/2024', '03/04/2024,02/29/2024']) AS line)
+TO '{TEMP_DIR}/list_month_first.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv(['{TEMP_DIR}/list_either.csv', '{TEMP_DIR}/list_month_first.csv']) ORDER BY ALL;
+----
+2024-01-02	2024-01-31
+2024-02-01	2024-02-01
+2024-03-04	2024-02-29
+2024-04-03	2024-04-03
+
+query II
+SELECT * FROM read_csv(['{TEMP_DIR}/list_month_first.csv', '{TEMP_DIR}/list_either.csv']) ORDER BY ALL;
+----
+2024-01-02	2024-01-02
+2024-01-02	2024-01-31
+2024-03-04	2024-02-29
+2024-03-04	2024-03-04
+
+# A later file whose first rows fit the types of the list is read as before, here with the day first
+statement ok
+COPY (SELECT unnest(['a,b', '13/01/2024,x', '14/01/2024,y']) AS line)
+TO '{TEMP_DIR}/list_day_first_text.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv(['{TEMP_DIR}/list_day_first_text.csv', '{TEMP_DIR}/list_month_first.csv']) ORDER BY ALL;
+----
+2024-01-13	x
+2024-01-14	y
+2024-02-01	01/31/2024
+2024-04-03	02/29/2024
+
+# A file that was not sampled is read with the format of the list when its own columns fit that format
+statement ok
+COPY (
+	SELECT unnest([
+		'31/01/2024,01/31/2024,id,01/31/2024', '01/02/2024,text,5,01/31/2024', '03/04/2024,text,6,02/29/2024'
+	]) AS line
+)
+TO '{TEMP_DIR}/list_header_text.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query IIII
+SELECT *
+FROM read_csv(['{TEMP_DIR}/list_header_text.csv', '{TEMP_DIR}/header_two_columns.csv'], maximum_sample_files = 1)
+ORDER BY ALL;
+----
+2024-01-02	01/31/2024	5	2024-01-31
+2024-01-02	text	5	2024-01-31
+2024-03-04	02/29/2024	6	2024-02-29
+2024-03-04	text	6	2024-02-29
+
+# A later file whose date column is read without a format keeps that reading, also for a row after the first 2,048
+statement ok
+COPY (SELECT unnest(['a,b,c', '2024-01-31,text,text']) AS line)
+TO '{TEMP_DIR}/list_iso_text.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (
+	SELECT
+		CASE
+			WHEN i = 0 THEN 'a,b,c'
+			WHEN i = 2048 THEN '"2024-01-31",01/02/2024,01/31/2024'
+			ELSE '"epoch",01/02/2024,01/31/2024'
+		END AS line
+	FROM range(2049) t(i)
+	ORDER BY i
+)
+TO '{TEMP_DIR}/list_quoted_epoch.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+foreach options maximum_sample_files=1 maximum_sample_files=1,ignore_errors=true
+
+query IIII
+SELECT *, count(*)
+FROM read_csv(['{TEMP_DIR}/list_iso_text.csv', '{TEMP_DIR}/list_quoted_epoch.csv'], {options})
+GROUP BY ALL
+ORDER BY ALL;
+----
+1970-01-01	01/02/2024	01/31/2024	2047
+2024-01-31	01/02/2024	01/31/2024	1
+2024-01-31	text	text	1
+
+endloop
+
+# A later file whose first column ends as timestamps without a format keeps that type
+statement ok
+COPY (SELECT '2024-01-31 12:00:00' AS a, 'text' AS b, 'text' AS c) TO '{TEMP_DIR}/list_iso_timestamp_text.csv';
+
+statement ok
+COPY (
+	SELECT
+		CASE
+			WHEN i = 0 THEN 'a,b,c'
+			WHEN i = 2048 THEN '"1/01/02",01/02/2024,01/31/2024'
+			ELSE '"epoch",01/02/2024,01/31/2024'
+		END AS line
+	FROM range(2049) t(i)
+	ORDER BY i
+)
+TO '{TEMP_DIR}/list_quoted_epoch_short_year.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+foreach options maximum_sample_files=1 maximum_sample_files=-1,sample_size=-1
+
+query IIII
+SELECT *, count(*)
+FROM read_csv(['{TEMP_DIR}/list_iso_timestamp_text.csv', '{TEMP_DIR}/list_quoted_epoch_short_year.csv'], {options})
+GROUP BY ALL
+ORDER BY ALL;
+----
+0001-01-02 00:00:00	01/02/2024	01/31/2024	1
+1970-01-01 00:00:00	01/02/2024	01/31/2024	2047
+2024-01-31 12:00:00	text	text	1
+
+endloop
+
+# A later file whose first date column is read without a format takes the format of the list for its second one
+statement ok
+COPY (SELECT unnest(['a,b', '"epoch",01/02/2024', '"epoch",01/31/2024']) AS line)
+TO '{TEMP_DIR}/list_quoted_epoch_month_first.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query II
+SELECT *
+FROM read_csv(
+	['{TEMP_DIR}/list_month_first.csv', '{TEMP_DIR}/list_quoted_epoch_month_first.csv'], maximum_sample_files = 1
+)
+ORDER BY ALL;
+----
+1970-01-01	2024-01-02
+1970-01-01	2024-01-31
+2024-01-02	2024-01-31
+2024-03-04	2024-02-29
+
+# A file that was not sampled and holds text in such a column does not match the list, as for any column of dates
+statement ok
+COPY (SELECT unnest(['a,b', '01/02/2024,text']) AS line)
+TO '{TEMP_DIR}/list_text.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement error
+SELECT *
+FROM read_csv(['{TEMP_DIR}/list_month_first.csv', '{TEMP_DIR}/list_text.csv'], maximum_sample_files = 1);
+----
+Schema mismatch between globbed files
+
+require icu
+
+# With ICU the scan leaves such a column to the cast of the extension, and the format moves
+query III
+SELECT Columns[2].type, Columns[3].type, TimestampFormat FROM sniff_csv('{TEMP_DIR}/timestamps_with_time_zone.csv');
+----
+TIMESTAMP	TIMESTAMP WITH TIME ZONE	%d/%m/%y %H:%M:%S
+
+query IIII
+SELECT a, b, c IS NOT NULL, count(*) FROM read_csv('{TEMP_DIR}/timestamps_with_time_zone.csv') GROUP BY ALL;
+----
+2003-02-03 10:11:12	1999-02-01 10:11:12	true	3

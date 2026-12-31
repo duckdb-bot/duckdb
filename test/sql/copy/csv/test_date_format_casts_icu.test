@@ -1,0 +1,98 @@
+# name: test/sql/copy/csv/test_date_format_casts_icu.test
+# description: The CSV reader casts dates and timestamps with a format in the time zone of the session
+# group: [csv]
+
+require icu
+
+# without the optimizer the reader does not get the casts
+statement ok
+SET debug_disable_optimizer = false
+
+statement ok
+SET TimeZone = 'America/New_York'
+
+statement ok
+COPY (SELECT * FROM (VALUES ('31/01/2024', '31/01/2024 10:00:00', '2020-01-05 00:30:00Z', '2020-01-05 00:30:00 UTC'), ('28/07/2023', '28/07/2023 23:59:59', '2020-01-06 00:30:00Z', '2020-01-06 00:30:00 UTC')) t(d, ts, z, utc)) TO '{TEST_DIR}/day_first.csv'
+
+query IIIII
+SELECT DateFormat, TimestampFormat, Columns[2].type, Columns[3].type, Columns[4].type FROM sniff_csv('{TEST_DIR}/day_first.csv')
+----
+%d/%m/%Y	%d/%m/%Y %H:%M:%S	TIMESTAMP	TIMESTAMP WITH TIME ZONE	TIMESTAMP WITH TIME ZONE
+
+query II
+SELECT d::TIMESTAMPTZ, ts::TIMESTAMPTZ FROM '{TEST_DIR}/day_first.csv'
+----
+2024-01-31 00:00:00-05	2024-01-31 10:00:00-05
+2023-07-28 00:00:00-04	2023-07-28 23:59:59-04
+
+statement ok
+CREATE TABLE zoned(d TIMESTAMPTZ, ts TIMESTAMPTZ, z TIMESTAMPTZ, utc TIMESTAMPTZ)
+
+statement ok
+INSERT INTO zoned FROM '{TEST_DIR}/day_first.csv'
+
+query IIII
+FROM zoned
+----
+2024-01-31 00:00:00-05	2024-01-31 10:00:00-05	2020-01-04 19:30:00-05	2020-01-04 19:30:00-05
+2023-07-28 00:00:00-04	2023-07-28 23:59:59-04	2020-01-05 19:30:00-05	2020-01-05 19:30:00-05
+
+# the date of a text with a time zone depends on the time zone of the session
+statement ok
+CREATE TABLE dates(d DATE)
+
+statement error
+INSERT INTO dates SELECT z FROM '{TEST_DIR}/day_first.csv'
+----
+Could not convert string "2020-01-05 00:30:00Z" to 'DATE'
+
+statement error
+INSERT INTO dates SELECT utc FROM '{TEST_DIR}/day_first.csv'
+----
+Could not convert string "2020-01-05 00:30:00 UTC" to 'DATE'
+
+# a value that does not have the format can have a time zone
+statement ok
+COPY (SELECT * FROM (VALUES ('2020-01-05 00:30'), ('2020-01-05 00:30+02'), ('2020-01-05 00:30 Europe/Berlin')) t(ts)) TO '{TEST_DIR}/zones.csv'
+
+foreach type TIMESTAMPTZ TIMESTAMPTZ_NS
+
+statement ok
+CREATE OR REPLACE TABLE times(ts {type})
+
+statement ok
+INSERT INTO times FROM read_csv('{TEST_DIR}/zones.csv', types = {'ts': 'TIMESTAMP'}, timestampformat = '%Y-%m-%d %H:%M')
+
+query I
+FROM times
+----
+2020-01-05 00:30:00-05
+2020-01-04 17:30:00-05
+2020-01-04 18:30:00-05
+
+endloop
+
+statement ok
+CREATE OR REPLACE TABLE times(ts TIMETZ)
+
+statement ok
+INSERT INTO times FROM read_csv('{TEST_DIR}/zones.csv', types = {'ts': 'TIMESTAMP'}, timestampformat = '%Y-%m-%d %H:%M', ignore_errors = true)
+
+query I
+FROM times
+----
+00:30:00-05
+22:30:00+00
+
+# a format can have a time zone
+statement ok
+CREATE OR REPLACE TABLE times(ts TIMESTAMPTZ)
+
+statement ok
+INSERT INTO times SELECT z FROM read_csv('{TEST_DIR}/day_first.csv', timestampformat = '%Y-%m-%d %H:%M:%SZ')
+
+query I
+FROM times
+----
+2020-01-04 19:30:00-05
+2020-01-05 19:30:00-05

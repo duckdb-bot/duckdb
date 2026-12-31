@@ -417,7 +417,10 @@ void CSVSniffer::SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machin
 				    (cur_top_candidate == LogicalType::BOOLEAN || cur_top_candidate == LogicalType::DATE ||
 				     cur_top_candidate == LogicalType::TIME ||
 				     (cur_top_candidate == LogicalType::TIMESTAMP &&
-				      col_type_candidates[col_type_candidates.size() - 2] != LogicalType::TIMESTAMP_TZ) ||
+				      (col_type_candidates[col_type_candidates.size() - 2] != LogicalType::TIMESTAMP_TZ ||
+				       !ReadsValuesOf(buffer_manager->context, state_machine.options, state_machine.dialect_options,
+				                      LogicalType::TIMESTAMP_TZ, cur_top_candidate,
+				                      FindValue(cur_vector, start_idx_detection, row_idx)))) ||
 				     cur_top_candidate == LogicalType::TIMESTAMP_TZ)) {
 					// If we thought this was a boolean value (i.e., T,F, True, False) and it is not, we
 					// immediately pop to varchar.
@@ -514,6 +517,10 @@ void CSVSniffer::DetectTypes() {
 			min_varchar_cols = varchar_cols;
 			best_candidate_is_strict = !best_candidate->used_unstrictness;
 			best_sql_types_candidates_per_column_idx = info_sql_types_candidates;
+			column_values.clear();
+			for (const auto &column : data_chunk.data) {
+				column_values.push_back(FindValue(column, start_idx_detection, chunk_size));
+			}
 			for (auto &format_candidate : format_candidates) {
 				best_format_candidates[format_candidate.first] = format_candidate.second.format;
 			}

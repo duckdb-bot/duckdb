@@ -104,6 +104,10 @@ public:
 	                         const DialectOptions &dialect_options, const bool is_null, const char decimal_separator,
 	                         const char thousands_separator, const bool strict_boolean = true);
 	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size);
+	//! Whether a type also reads the values that a column had as another type, value is one of them
+	static bool ReadsValuesOf(ClientContext &context, const CSVReaderOptions &options,
+	                          const DialectOptions &dialect_options, const LogicalType &type,
+	                          const LogicalType &previous_type, const string &value);
 
 	idx_t LinesSniffed() const;
 
@@ -165,6 +169,8 @@ private:
 	//! Try to cast a string value to the specified sql type
 	static void SetDateFormat(CSVStateMachine &candidate, const string &format_specifier,
 	                          const LogicalTypeId &sql_type);
+	//! Finds a value of a column, a word such as infinity only when it has no other one
+	static string FindValue(const Vector &column, idx_t begin, idx_t end, string value = string());
 
 	//! Function that initialized the necessary variables used for date and timestamp detection
 	void InitializeDateAndTimeStampDetection(CSVStateMachine &candidate, const string &separator,
@@ -187,6 +193,8 @@ private:
 	      "%d-%m-%y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%y-%m-%d %H:%M:%S"}},
 	};
 	unordered_map<idx_t, vector<LogicalType>> best_sql_types_candidates_per_column_idx;
+	//! A value of every column from the chunks so far
+	vector<string> column_values;
 	map<LogicalTypeId, vector<string>> best_format_candidates;
 	unique_ptr<StringValueScanner> best_candidate;
 	vector<HeaderValue> best_header_row;

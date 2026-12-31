@@ -1,9 +1,7 @@
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 
-#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
-#include "duckdb/parser/qualified_name.hpp"
 
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -122,17 +120,8 @@ static unique_ptr<FunctionData> PragmaStorageInfoBind(ClientContext &context, Ta
 	names.emplace_back("additional_block_ids");
 	return_types.emplace_back(LogicalType::LIST(LogicalTypeId::BIGINT));
 
-	QualifiedName qname;
-	string error;
-	if (!QualifiedName::TryParse(input.inputs[0].GetValue<string>(), qname, error)) {
-		throw ParserException(error);
-	}
-
 	// look up the table name in the catalog
-	CatalogEntryRetriever retriever(context);
-	qname = Binder::BindTableName(retriever, qname);
-	auto &table_entry = Catalog::GetEntry<TableCatalogEntry>(context, qname);
-	Binder::RegisterEntryRead(input.binder, context, table_entry);
+	auto &table_entry = Binder::BindTableParameter(context, input);
 	return make_uniq<PragmaStorageFunctionData>(table_entry, options);
 }
 

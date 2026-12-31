@@ -1,0 +1,158 @@
+# name: test/sql/catalog/view/view_catalog_functions.test
+# description: A function that takes the name of a table finds the table of the view that calls it
+# group: [view]
+
+# the checks depend on the attached databases and on the current schema
+require skip_reload
+
+statement ok
+ATTACH ':memory:' AS view_db
+
+statement ok
+ATTACH ':memory:' AS session_db
+
+statement ok
+CREATE SCHEMA view_db.s
+
+statement ok
+CREATE SCHEMA session_db.session_schema
+
+statement ok
+CREATE TABLE view_db.t (in_view_db INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE view_db.s.t (in_s INTEGER)
+
+statement ok
+CREATE TABLE view_db.only_in_main (in_main INTEGER)
+
+statement ok
+CREATE TABLE session_db.t (in_session_db BIGINT PRIMARY KEY)
+
+statement ok
+CREATE TABLE session_db.session_schema.k (i SMALLINT PRIMARY KEY)
+
+statement ok
+INSERT INTO view_db.t VALUES (1)
+
+statement ok
+INSERT INTO session_db.t VALUES (1)
+
+statement ok
+USE view_db
+
+statement ok
+CREATE VIEW table_info AS SELECT name FROM pragma_table_info('t')
+
+statement ok
+CREATE VIEW shown AS SELECT column_name FROM pragma_show('t')
+
+statement ok
+CREATE VIEW storage_info AS SELECT DISTINCT column_name FROM pragma_storage_info('t')
+
+statement ok
+CREATE VIEW table_sample AS SELECT in_view_db FROM duckdb_table_sample('t')
+
+statement ok
+CREATE VIEW keys AS SELECT index_key({'SCHEMA': 'main', 'table': 't', 'constraint': 'primary'}, i) AS k FROM range(1, 3) r(i)
+
+statement ok
+CREATE TABLE defaults (i INTEGER, k BLOB DEFAULT index_key({'table': 't', 'constraint': 'primary'}, 1))
+
+statement ok
+CREATE VIEW s.table_info AS SELECT name FROM pragma_table_info('t')
+
+statement ok
+CREATE VIEW s.qualified AS SELECT name FROM pragma_table_info('view_db.only_in_main')
+
+# in this session t is another table
+statement ok
+USE session_db
+
+query I
+FROM view_db.table_info
+----
+in_view_db
+
+query I
+FROM view_db.shown
+----
+in_view_db
+
+query I
+FROM view_db.storage_info
+----
+in_view_db
+
+statement ok
+FROM view_db.table_sample
+
+query I
+FROM view_db.keys
+----
+\x80\x00\x00\x01
+\x80\x00\x00\x02
+
+# a DEFAULT looks in the database of its table first as well
+statement ok
+INSERT INTO view_db.defaults (i) VALUES (1)
+
+query I
+SELECT k FROM view_db.defaults
+----
+\x80\x00\x00\x01
+
+query I
+FROM view_db.s.table_info
+----
+in_s
+
+query I
+FROM view_db.s.qualified
+----
+in_main
+
+# the database of the view has no such schema
+statement ok
+CREATE VIEW view_db.session_key AS SELECT index_key({'schema': 'session_schema', 'table': 'k', 'constraint': 'primary'}, 1)
+
+query I
+FROM view_db.session_key
+----
+\x80\x01
+
+# a query can read both tables, also when its plan is serialized or written as SQL
+foreach setting debug_verify_serializer=false debug_verify_serializer=true debug_verify_statement='explain_sql_strict'
+
+statement ok
+SET {setting}
+
+query II
+SELECT (SELECT name FROM pragma_table_info('t')), (FROM view_db.table_info)
+----
+in_session_db	in_view_db
+
+query II
+SELECT (SELECT DISTINCT column_name FROM pragma_storage_info('t')), (FROM view_db.storage_info)
+----
+in_session_db	in_view_db
+
+query II
+SELECT (SELECT max(index_key({'table': 't', 'constraint': 'primary'}, i)) FROM range(1, 3) r(i)), (SELECT max(k) FROM view_db.keys)
+----
+\x80\x00\x00\x00\x00\x00\x00\x02	\x80\x00\x00\x02
+
+endloop
+
+statement ok
+DROP TABLE session_db.t
+
+query I
+FROM view_db.table_info
+----
+in_view_db
+
+statement error
+FROM pragma_storage_info('view_db.table_info')
+----
+Catalog Error: table_info is not an table

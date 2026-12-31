@@ -6,6 +6,7 @@
 #include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
@@ -18,6 +19,7 @@
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/parser/parsed_data/parse_info.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/data_table.hpp"
 
@@ -199,6 +201,38 @@ void RegisterIndexKeyRead(BindScalarFunctionInput &input, TableCatalogEntry &tab
 void RegisterIndexKeyRead(ResolveScalarFunctionTypesInput &input, TableCatalogEntry &table_entry) {
 }
 
+//! The binder of a view or a DEFAULT looks into the database of the view or table first
+template <class INPUT>
+TableCatalogEntry &LookupTable(INPUT &input, QualifiedName name) {
+	if (input.HasBinder()) {
+		EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, name);
+		auto entry = Catalog::GetEntry(input.GetBinder().EntryRetriever(), lookup, OnEntryNotFound::RETURN_NULL);
+		if (entry) {
+			name = entry->ParentSchema().GetQualifiedName(entry->name);
+		}
+	}
+	return Catalog::GetEntry<TableCatalogEntry>(input.GetClientContext(), name);
+}
+
+//! Name the database and schema of the table in the path, so that the plan finds the table in every session
+void QualifyPath(BindScalarFunctionInput &input, const Value &path, TableCatalogEntry &table_entry) {
+	child_list_t<Value> fields;
+	fields.emplace_back("catalog", Value(table_entry.ParentCatalog().GetName().GetIdentifierName()));
+	fields.emplace_back("schema", Value(table_entry.ParentSchema().name.GetIdentifierName()));
+	auto &path_types = StructType::GetChildTypes(path.type());
+	auto &path_values = StructValue::GetChildren(path);
+	for (idx_t i = 0; i < path_types.size(); i++) {
+		auto &name = path_types[i].first;
+		if (name != "catalog" && name != "schema") {
+			fields.emplace_back(name, path_values[i]);
+		}
+	}
+	input.GetArguments()[0] = make_uniq<BoundConstantExpression>(Value::STRUCT(std::move(fields)));
+}
+
+void QualifyPath(ResolveScalarFunctionTypesInput &input, const Value &path, TableCatalogEntry &table_entry) {
+}
+
 //! Called from both resolve_types and bind - the key types and the bind data both come from the index
 template <class INPUT>
 unique_ptr<FunctionData> IndexKeyBind(INPUT &input) {
@@ -213,13 +247,14 @@ unique_ptr<FunctionData> IndexKeyBind(INPUT &input) {
 	auto path = EvaluateIndexKeyPath(path_value);
 
 	auto qualified_table = path.table.ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
-	auto &table_entry = Catalog::GetEntry<TableCatalogEntry>(context, path.table);
+	TableCatalogEntry &table_entry = LookupTable(input, path.table);
 	auto duck_table = table_entry.TryGetDuckTableEntry();
 	if (!duck_table) {
 		throw BinderException("index_key: table '%s' is not a DuckDB table", qualified_table);
 	}
 
 	RegisterIndexKeyRead(input, table_entry);
+	QualifyPath(input, path_value, table_entry);
 	auto &data_table = duck_table->GetStorage();
 	auto &data_table_info = *data_table.GetDataTableInfo();
 

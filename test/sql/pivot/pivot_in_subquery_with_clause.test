@@ -1,0 +1,128 @@
+# name: test/sql/pivot/pivot_in_subquery_with_clause.test
+# description: The IN subquery of a PIVOT reads the CTEs of the WITH clauses around the PIVOT
+# group: [pivot]
+
+statement ok
+CREATE TABLE tq AS SELECT * FROM (VALUES ('a'), ('b'), ('c')) t(a);
+
+query II
+WITH q AS (SELECT unnest(['c', 'a']) AS a) SELECT c, a FROM (PIVOT q ON a IN (SELECT a FROM q));
+----
+1	1
+
+query I
+WITH q AS (SELECT 'b' AS a) SELECT b FROM (PIVOT tq ON a IN (SELECT a FROM q));
+----
+1
+
+query I
+WITH q AS (SELECT 'b' AS a) PIVOT tq ON a IN (SELECT a FROM q);
+----
+1
+
+# the pivot columns have the order of the subquery
+query I
+SELECT list(column_name) FROM (DESCRIBE WITH q AS (FROM tq) PIVOT tq ON a IN (SELECT a FROM q ORDER BY a DESC));
+----
+[c, b, a]
+
+# a PIVOT in a CTE reads the CTEs in front of it
+query I
+WITH q AS (SELECT 'b' AS a), p AS (PIVOT tq ON a IN (SELECT a FROM q)) SELECT b FROM p;
+----
+1
+
+# a CTE hides a table of the same name
+statement ok
+CREATE TABLE hidden AS SELECT 'a' AS a;
+
+query I
+WITH hidden AS (SELECT 'b' AS a) SELECT b FROM (PIVOT tq ON a IN (SELECT a FROM hidden));
+----
+1
+
+# an inner WITH clause hides an outer one, and an outer CTE keeps the CTEs of its own clause
+query I
+WITH q AS (SELECT 'a' AS a) SELECT * FROM (WITH q AS (SELECT 'b' AS a) SELECT b FROM (PIVOT tq ON a IN (SELECT a FROM q)));
+----
+1
+
+query I
+WITH q AS (SELECT 'b' AS a), r AS (FROM q)
+SELECT * FROM (WITH q AS (SELECT 'a' AS a) SELECT b FROM (PIVOT tq ON a IN (SELECT a FROM r)));
+----
+1
+
+# the subquery has a WITH clause of its own
+query I
+WITH q AS (SELECT 'b' AS a) SELECT b FROM (PIVOT tq ON a IN (WITH r AS (FROM q) SELECT a FROM r));
+----
+1
+
+query I
+WITH q AS (SELECT 'a' AS a) SELECT b FROM (PIVOT tq ON a IN (WITH q AS (SELECT 'b' AS a) SELECT a FROM q));
+----
+1
+
+query I
+WITH q AS (SELECT 'b' AS a) SELECT b FROM (PIVOT tq ON a IN (WITH q AS (FROM q) SELECT a FROM q));
+----
+1
+
+# other kinds of queries
+query II
+WITH q AS (SELECT 'b' AS a) SELECT b, c FROM (PIVOT tq ON a IN (FROM q UNION ALL SELECT 'c'));
+----
+1	1
+
+query I
+WITH q AS (SELECT 'b' AS a) SELECT tq FROM (PIVOT (SELECT 'tq' AS a) ON a IN (SHOW TABLES));
+----
+1
+
+query I
+WITH q AS (SELECT 'b' AS a) SELECT b FROM (PIVOT tq ON a IN (FROM query_table('q')));
+----
+1
+
+query II
+WITH RECURSIVE q AS (SELECT 'a' AS a UNION SELECT 'b' FROM q) SELECT a, b FROM (PIVOT tq ON a IN (FROM q));
+----
+1	1
+
+# a CTE that the subquery does not read may have a parameter
+statement ok
+PREPARE p AS WITH q AS (SELECT $1 AS v), r AS (SELECT 'b' AS a) SELECT b, v FROM (PIVOT tq ON a IN (FROM r)), q;
+
+query II
+EXECUTE p(42);
+----
+1	42
+
+# a macro is bound even when nothing calls it, which can fail for the default value of a parameter
+statement ok
+PREPARE with_macro AS WITH MACRO m(x := $1) AS x SELECT b, m() FROM (PIVOT tq ON a IN (SELECT 'b'));
+
+query II
+EXECUTE with_macro(42);
+----
+1	42
+
+query I
+WITH unread AS (WITH MACRO m(x := CAST('text' AS INTEGER)) AS x PIVOT tq ON a IN (SELECT 'b')) SELECT 42;
+----
+42
+
+# a CTE that writes runs once
+statement ok
+CREATE TABLE written(i INTEGER);
+
+query I
+WITH w AS (INSERT INTO written VALUES (42) RETURNING i) SELECT b FROM (PIVOT tq ON a IN (SELECT 'b'));
+----
+1
+
+query I
+FROM written;
+----
+42

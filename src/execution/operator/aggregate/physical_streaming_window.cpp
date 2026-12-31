@@ -36,7 +36,8 @@ public:
 	public:
 		AggregateState(ClientContext &client, BoundWindowExpression &wexpr, Allocator &allocator)
 		    : wexpr(wexpr), arena_allocator(BufferAllocator::Get((client))), executor(client), filter_executor(client),
-		      statev(LogicalType::POINTER, data_ptr_cast(&state_ptr), 1ULL), addresses(LogicalType::POINTER) {
+		      statev(LogicalType::POINTER, data_ptr_cast(&state_ptr), 1ULL), key_executor(client),
+		      addresses(LogicalType::POINTER) {
 			D_ASSERT(wexpr.GetExpressionType() == ExpressionType::WINDOW_AGGREGATE);
 			auto &aggregate = *wexpr.AggregateFunction();
 			bind_data = wexpr.BindInfo().get();
@@ -58,8 +59,15 @@ public:
 				filter_sel.Initialize();
 			}
 			if (wexpr.Distinct()) {
-				distinct = make_uniq<GroupedAggregateHashTable>(client, allocator, arg_types);
+				vector<LogicalType> key_types;
+				for (idx_t arg_idx = 0; arg_idx < arg_types.size(); ++arg_idx) {
+					auto &key = *wexpr.DistinctKeys()[arg_idx];
+					key_types.push_back(key.GetReturnType());
+					key_executor.AddExpression(key);
+				}
+				distinct = make_uniq<GroupedAggregateHashTable>(client, allocator, key_types);
 				distinct_args.Initialize(allocator, arg_types);
+				distinct_keys.Initialize(allocator, key_types);
 				distinct_sel.Initialize();
 			}
 		}
@@ -103,10 +111,14 @@ public:
 		//! Argument cursor (a one element slice of arg_chunk)
 		DataChunk arg_cursor;
 
-		//! Hash table for accumulating the distinct values
+		//! Hash table for accumulating the keys of the distinct values
 		unique_ptr<GroupedAggregateHashTable> distinct;
 		//! Filtered arguments for checking distinctness
 		DataChunk distinct_args;
+		//! Computes the keys of the filtered arguments
+		ExpressionExecutor key_executor;
+		//! The keys of the filtered arguments
+		DataChunk distinct_keys;
 		//! Rows that produced new distinct values
 		SelectionVector distinct_sel;
 		//! Pointers to groups in the hash table.
@@ -272,8 +284,11 @@ void StreamingWindowState::AggregateState::Execute(ExecutionContext &context, Da
 		auto &distinct_sel = aggr_state.distinct_sel;
 		if (filtered) {
 			// FindOrCreateGroups assumes non-empty input
+			auto &distinct_keys = aggr_state.distinct_keys;
+			distinct_keys.Reset();
+			key_executor.Execute(distinct_args, distinct_keys);
 			auto &addresses = aggr_state.addresses;
-			distinct = aggr_state.distinct->FindOrCreateGroups(distinct_args, addresses, distinct_sel);
+			distinct = aggr_state.distinct->FindOrCreateGroups(distinct_keys, addresses, distinct_sel);
 		}
 
 		//	Translate the distinct selection from filtered row numbers

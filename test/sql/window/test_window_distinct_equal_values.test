@@ -1,0 +1,403 @@
+# name: test/sql/window/test_window_distinct_equal_values.test
+# description: A DISTINCT window aggregate takes values that compare equal once, whatever is stored for them
+# group: [window]
+
+# A prepared statement and a temporary table do not survive a restart.
+require skip_reload
+
+statement ok
+CREATE TABLE intervals (id INTEGER, x INTERVAL);
+
+statement ok
+INSERT INTO intervals VALUES
+	(1, INTERVAL '1 month'),
+	(2, INTERVAL '30 days'),
+	(3, INTERVAL '2 days'),
+	(4, INTERVAL '720 hours'),
+	(5, INTERVAL '45 days'),
+	(6, INTERVAL '1 month 15 days');
+
+# a month, thirty days and 720 hours are one value
+query IIII
+SELECT id, len(list(DISTINCT x) OVER (ORDER BY id)), count(DISTINCT x) OVER (ORDER BY id),
+	sum(DISTINCT x) OVER (ORDER BY id) = [
+		INTERVAL '1 month', INTERVAL '1 month', INTERVAL '32 days', INTERVAL '32 days', INTERVAL '77 days',
+		INTERVAL '77 days'
+	][id]
+FROM intervals
+ORDER BY id;
+----
+1	1	1	true
+2	1	1	true
+3	2	2	true
+4	2	2	true
+5	3	3	true
+6	3	3	true
+
+# a frame of one row has its value
+query II
+SELECT id, list(DISTINCT x) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) = [x]
+FROM intervals
+ORDER BY id;
+----
+1	true
+2	true
+3	true
+4	true
+5	true
+6	true
+
+query II
+SELECT id, len(list(DISTINCT x) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING))
+FROM intervals
+ORDER BY id;
+----
+1	1
+2	2
+3	2
+4	3
+5	2
+6	1
+
+# a frame without the current row, and an aggregate with its own order
+query III
+SELECT id,
+	len(list(DISTINCT x) OVER (
+		ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW
+	)),
+	len(list(DISTINCT x ORDER BY x) OVER (ORDER BY id))
+FROM intervals
+ORDER BY id;
+----
+1	3	1
+2	3	1
+3	2	2
+4	3	2
+5	3	3
+6	3	3
+
+# strings that a collation takes for equal
+statement ok
+CREATE TABLE strings (id INTEGER, x VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO strings VALUES (1, 'a'), (2, 'A'), (3, 'b');
+
+query IIII
+SELECT id, len(list(DISTINCT x) OVER (ORDER BY id)), count(DISTINCT x) OVER (ORDER BY id),
+	len(list(DISTINCT x) OVER (
+		ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW
+	))
+FROM strings
+ORDER BY id;
+----
+1	1	1	2
+2	1	1	2
+3	2	2	1
+
+query II
+SELECT id, lower(string_agg(DISTINCT x, ',') OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW))
+FROM strings
+ORDER BY id;
+----
+1	a
+2	a
+3	a,b
+
+# the first value of a frame stands for the equal ones, as it is stored
+query IT
+SELECT id, list(DISTINCT x) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+FROM strings
+ORDER BY id;
+----
+1	[a]
+2	[a]
+3	[A, b]
+
+# NULL is one value of a list and no value of a count
+statement ok
+CREATE TABLE nulls (id INTEGER, x VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO nulls VALUES (1, NULL), (2, 'a'), (3, NULL), (4, 'A'), (5, 'b');
+
+query ITIT
+SELECT id, list(DISTINCT x) OVER (ORDER BY id), count(DISTINCT x) OVER (ORDER BY id),
+	list(DISTINCT x) OVER (
+		ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW
+	)
+FROM nulls
+ORDER BY id;
+----
+1	[NULL]	0	[a, NULL, b]
+2	[NULL, a]	1	[NULL, A, b]
+3	[NULL, a]	1	[NULL, a, b]
+4	[NULL, a]	1	[NULL, a, b]
+5	[NULL, a, b]	2	[NULL, a]
+
+# two arguments are compared as a pair
+query III
+SELECT id, len(arg_min(DISTINCT x COLLATE NOCASE, y, 9) OVER (ORDER BY id)),
+	len(arg_min(DISTINCT x COLLATE NOCASE, y, 9) OVER (
+		ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW
+	))
+FROM (VALUES
+	(1, 'a', INTERVAL '1 month'), (2, 'A', INTERVAL '30 days'), (3, 'a', INTERVAL '2 days'), (4, 'b', INTERVAL '30 days')
+) t(id, x, y)
+ORDER BY id;
+----
+1	1	3
+2	1	3
+3	2	2
+4	3	2
+
+# an argument is computed once for a row, also when a key compares it
+statement ok
+CREATE SEQUENCE distinct_calls;
+
+query IT
+SELECT id,
+	list(DISTINCT CASE WHEN nextval('distinct_calls') <= 2 THEN 'a' ELSE 'b' END COLLATE NOCASE) OVER (ORDER BY id)
+FROM range(3) t(id)
+ORDER BY id;
+----
+0	[a]
+1	[a]
+2	[a, b]
+
+query I
+SELECT currval('distinct_calls');
+----
+3
+
+# with a frame that leaves out the current row, and with a frame of one row
+statement ok
+CREATE SEQUENCE excluded_calls;
+
+query IT
+SELECT id,
+	list(DISTINCT CASE WHEN nextval('excluded_calls') <= 2 THEN 'a' ELSE 'b' END COLLATE NOCASE) OVER (
+		ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW
+	)
+FROM range(3) t(id)
+ORDER BY id;
+----
+0	[a, b]
+1	[a, b]
+2	[a]
+
+query I
+SELECT currval('excluded_calls');
+----
+3
+
+statement ok
+CREATE SEQUENCE single_calls;
+
+query IT
+SELECT id,
+	list(DISTINCT nextval('single_calls')::VARCHAR COLLATE NOCASE) OVER (
+		ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW
+	)
+FROM range(3) t(id)
+ORDER BY id;
+----
+0	[1]
+1	[2]
+2	[3]
+
+query I
+SELECT currval('single_calls');
+----
+3
+
+# the whole partition as the frame, in the window operator
+statement ok
+SET disabled_optimizers='window_self_join';
+
+query II
+SELECT DISTINCT (id + 1) // 2, len(list(DISTINCT x) OVER (PARTITION BY (id + 1) // 2)) FROM strings ORDER BY 1;
+----
+1	1
+2	1
+
+query I
+SELECT DISTINCT lower(string_agg(DISTINCT x, ',' ORDER BY x) OVER ()) FROM strings;
+----
+a,b
+
+statement ok
+RESET disabled_optimizers;
+
+# numbers of two widths in a VARIANT
+statement ok
+CREATE TEMPORARY TABLE variants (id INTEGER, x VARIANT);
+
+statement ok
+INSERT INTO variants VALUES
+	(1, 1::BIGINT::VARIANT),
+	(2, 1::TINYINT::VARIANT),
+	(3, 2::VARIANT),
+	(4, 2::SMALLINT::VARIANT);
+
+query IIII
+SELECT id, len(list(DISTINCT x) OVER (ORDER BY id)), count(DISTINCT x) OVER (ORDER BY id),
+	len(list(DISTINCT x) OVER (
+		ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW
+	))
+FROM variants
+ORDER BY id;
+----
+1	1	1	2
+2	1	1	2
+3	2	2	2
+4	2	2	2
+
+statement ok
+SET disabled_optimizers='window_self_join';
+
+query II
+SELECT DISTINCT (id + 1) // 2, len(list(DISTINCT x) OVER (PARTITION BY (id + 1) // 2)) FROM variants ORDER BY 1;
+----
+1	1
+2	1
+
+query I
+SELECT DISTINCT len(list(DISTINCT x) OVER ()) FROM variants;
+----
+2
+
+statement ok
+RESET disabled_optimizers;
+
+# without PARTITION BY and ORDER BY, the rows are aggregated as they pass through the window
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output = 'PHYSICAL_ONLY';
+
+query TT
+EXPLAIN SELECT list(DISTINCT x) OVER running, string_agg(DISTINCT x, ',') OVER running
+FROM nulls
+WINDOW running AS (ROWS UNBOUNDED PRECEDING);
+----
+physical_plan	<REGEX>:.*STREAMING_WINDOW.*list\(DISTINCT x.*string_agg\(DISTINCT x.*
+
+query IT
+SELECT id, list(DISTINCT x) OVER (ROWS UNBOUNDED PRECEDING) FROM intervals ORDER BY id;
+----
+1	[1 month]
+2	[1 month]
+3	[1 month, 2 days]
+4	[1 month, 2 days]
+5	[1 month, 2 days, 45 days]
+6	[1 month, 2 days, 45 days]
+
+query ITITTI
+SELECT id, list(DISTINCT x) OVER running, count(DISTINCT x) OVER running, string_agg(DISTINCT x, ',') OVER running,
+	list(DISTINCT x) FILTER (id > 1) OVER running, count(DISTINCT x) FILTER (id > 1) OVER running
+FROM nulls
+WINDOW running AS (ROWS UNBOUNDED PRECEDING)
+ORDER BY id;
+----
+1	[NULL]	0	NULL	NULL	0
+2	[NULL, a]	1	a	[a]	1
+3	[NULL, a]	1	a	[a, NULL]	1
+4	[NULL, a]	1	a	[a, NULL]	1
+5	[NULL, a, b]	2	a,b	[a, NULL, b]	2
+
+statement ok
+INSERT INTO variants VALUES (5, NULL);
+
+query ITITI
+SELECT id,
+	list_transform(list(DISTINCT x) OVER running, lambda v: variant_typeof(v)), count(DISTINCT x) OVER running,
+	list_transform(list(DISTINCT x) FILTER (id > 1) OVER running, lambda v: variant_typeof(v)),
+	count(DISTINCT x) FILTER (id > 1) OVER running
+FROM variants
+WINDOW running AS (ROWS UNBOUNDED PRECEDING)
+ORDER BY id;
+----
+1	[INT64]	1	NULL	0
+2	[INT64]	1	[INT8]	1
+3	[INT64, INT32]	2	[INT8, INT32]	2
+4	[INT64, INT32]	2	[INT8, INT32]	2
+5	[INT64, INT32, VARIANT_NULL]	2	[INT8, INT32, VARIANT_NULL]	2
+
+# a FILTER that some rows of each vector pass
+query IIIT
+SELECT count(*), bool_and(len(l) = n), bool_and(list_sort(l)::VARCHAR = list_sort(sorted)::VARCHAR), arg_max(l, id)
+FROM (
+	SELECT id, list(DISTINCT x) FILTER (id % 3 = 0) OVER running AS l,
+		count(DISTINCT x) FILTER (id % 3 = 0) OVER running AS n,
+		list(DISTINCT x) FILTER (id % 3 = 0) OVER (ORDER BY id) AS sorted
+	FROM (SELECT id, (['a', 'A'][id % 2 + 1] || id // 700) COLLATE NOCASE AS x FROM range(5000) t(id))
+	WINDOW running AS (ROWS UNBOUNDED PRECEDING)
+);
+----
+5000	true	true	[a0, a1, A2, a3, a4, A5, a6, a7]
+
+statement ok
+CREATE SEQUENCE streaming_calls;
+
+query T
+SELECT list(DISTINCT ['a', 'A', 'b'][nextval('streaming_calls')] COLLATE NOCASE) OVER (ROWS UNBOUNDED PRECEDING)
+FROM range(3);
+----
+[a]
+[a]
+[a, b]
+
+query I
+SELECT currval('streaming_calls');
+----
+3
+
+# zeros of both signs stay one value
+query II
+SELECT id, len(list(DISTINCT x) OVER (ORDER BY id))
+FROM (VALUES (1, '0.0'::DOUBLE), (2, '-0.0'::DOUBLE), (3, 1.0::DOUBLE)) t(id, x)
+ORDER BY id;
+----
+1	1
+2	1
+3	2
+
+# all aggregates of one execution compare alike, also when the setting has changed since the statement was prepared
+statement ok
+PREPARE distinct_lists AS
+SELECT id,
+	len(list(DISTINCT x) OVER (ORDER BY id)) = count(DISTINCT x) OVER (ORDER BY id),
+	len(list(DISTINCT x) OVER excluded) = count(DISTINCT x) OVER excluded,
+	list(DISTINCT x) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) = [x],
+	len(list(DISTINCT x) OVER (ROWS UNBOUNDED PRECEDING)) = count(DISTINCT x) OVER (ROWS UNBOUNDED PRECEDING)
+FROM (VALUES (1, 'a'), (2, 'A'), (3, 'b')) t(id, x)
+WINDOW excluded AS (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW)
+ORDER BY id;
+
+statement ok
+SET default_collation='nocase';
+
+query IIIII
+EXECUTE distinct_lists;
+----
+1	true	true	true	true
+2	true	true	true	true
+3	true	true	true	true
+
+query ITITT
+SELECT id, list(DISTINCT x) OVER (ORDER BY id), count(DISTINCT x) OVER (ORDER BY id),
+	list(DISTINCT x) OVER (
+		ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW
+	),
+	list(DISTINCT x) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW)
+FROM (VALUES (1, 'a'), (2, 'A'), (3, 'b')) t(id, x)
+ORDER BY id;
+----
+1	[a]	1	[A, b]	[a]
+2	[a]	1	[a, b]	[A]
+3	[a, b]	2	[a]	[b]
+
+statement ok
+RESET default_collation;

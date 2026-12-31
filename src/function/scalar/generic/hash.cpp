@@ -41,6 +41,11 @@ unique_ptr<Expression> BoundHashExpression::CreateOnColumns(ClientContext &conte
 	for (auto column_id : column_ids) {
 		children.push_back(make_uniq<BoundReferenceExpression>(types[column_id], column_id));
 	}
+	return Create(std::move(children));
+}
+
+unique_ptr<Expression> BoundHashExpression::Create(vector<unique_ptr<Expression>> children) {
+	D_ASSERT(!children.empty());
 	return make_uniq<BoundFunctionExpression>(BoundScalarFunction(HashFun::GetFunction()), std::move(children),
 	                                          nullptr);
 }

@@ -1,0 +1,15 @@
+# name: test/sql/function/list/list_distance_null_list_parquet.test
+# description: The list distance functions give NULL for a NULL list that is read from a Parquet file
+# group: [list]
+
+require parquet
+
+statement ok
+COPY (SELECT [1, 2, 3]::FLOAT[] AS l UNION ALL SELECT NULL) TO '{TEST_DIR}/list_distance_null_list.parquet' (FORMAT PARQUET);
+
+query III
+SELECT list_inner_product(l, [1, 2, 3]), list_distance(l, [1, 2, 3]), list_cosine_similarity(l, [1, 2, 3])
+FROM read_parquet('{TEST_DIR}/list_distance_null_list.parquet') ORDER BY ALL;
+----
+14.0	0.0	1.0
+NULL	NULL	NULL

@@ -1,0 +1,108 @@
+# name: test/sql/storage/empty_names_newer_wal.test
+# description: Tables with empty names that a session at storage version v2.1.0 left in the write-ahead log of a v2.0.0 file are read back
+# group: [storage]
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_newer_wal.db' AS old (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+CREATE TABLE old.keep AS SELECT 42 AS x
+
+statement ok
+DETACH old
+
+# attached at v2.1.0 the file takes such tables, and it stays a v2.0.0 file until it is checkpointed
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_newer_wal.db' AS old (STORAGE_VERSION 'v2.1.0')
+
+statement ok
+CREATE TABLE old.checked (i INTEGER CHECK (i <> {'': 1}['']))
+
+# the replay of an ALTER binds the CHECK constraint of the table again
+statement ok
+CREATE TABLE old.altered (s STRUCT(b INTEGER, "" INTEGER), i INTEGER, CHECK (s[''] > 0))
+
+statement ok
+ALTER TABLE old.altered RENAME COLUMN i TO j
+
+# the check for empty names also binds the type of a cast, and a coordinate system only binds with a connection
+statement ok
+CREATE TABLE old.located (i INTEGER, p VARCHAR DEFAULT CAST(CAST('POINT(1 2)' AS GEOMETRY('OGC:CRS84')) AS VARCHAR))
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_newer_wal.db' AS old
+
+query I
+SELECT x FROM old.keep
+----
+42
+
+# the file is at v2.0.0 again, so new tables with an empty name are refused
+statement error
+CREATE TABLE old.n (i INTEGER CHECK (i <> {'': 1}['']))
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE TABLE old.n (s STRUCT(b INTEGER, "" INTEGER), CHECK (s[''] > 0))
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+INSERT INTO old.checked VALUES (2)
+
+statement ok
+INSERT INTO old.altered (s, j) VALUES ({'b': 1, '': 2}, 3)
+
+statement ok
+INSERT INTO old.located (i) VALUES (4)
+
+# a checkpoint writes the tables into the file, which is attached again
+statement ok
+CHECKPOINT old
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_newer_wal.db' AS old
+
+statement error
+INSERT INTO old.checked VALUES (1)
+----
+CHECK constraint failed
+
+statement error
+INSERT INTO old.altered (s, j) VALUES ({'b': 1, '': 0}, 1)
+----
+CHECK constraint failed
+
+query I
+SELECT i FROM old.checked
+----
+2
+
+query II
+SELECT s[''], j FROM old.altered
+----
+2	3
+
+query II
+SELECT i, p FROM old.located
+----
+4	POINT (1 2)
+
+# the checkpoint did not raise the storage version of the file
+statement error
+CREATE TABLE old.n (s STRUCT(b INTEGER, "" INTEGER), CHECK (s[''] > 0))
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0

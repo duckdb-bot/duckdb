@@ -569,7 +569,21 @@ void WriteAheadLog::WriteUpdate(DataChunk &chunk, const vector<column_t> &column
 //===--------------------------------------------------------------------===//
 // Write ALTER Statement
 //===--------------------------------------------------------------------===//
+void WriteAheadLog::WriteAlterValues(DataChunk &chunk, bool for_all_rows) {
+	D_ASSERT(chunk.ColumnCount() == 1);
+	chunk.Verify(GetDatabase().GetDatabase());
+
+	WriteAheadLogSerializer serializer(*this, WALType::ALTER_VALUES);
+	serializer.WriteProperty(101, "chunk", chunk);
+	serializer.WriteProperty(102, "for_all_rows", for_all_rows);
+	serializer.End();
+}
+
 void WriteAheadLog::WriteAlter(CatalogEntry &entry, const AlterInfo &info) {
+	if (entry.Parent().type == CatalogType::TABLE_ENTRY) {
+		auto &table = entry.Parent().Cast<DuckTableEntry>();
+		table.ScanLoggedValues([&](DataChunk &chunk, bool for_all_rows) { WriteAlterValues(chunk, for_all_rows); });
+	}
 	WriteAheadLogSerializer serializer(*this, WALType::ALTER_INFO);
 	serializer.WriteProperty(101, "info", &info);
 

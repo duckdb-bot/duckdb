@@ -5,10 +5,13 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/index_map.hpp"
+#include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -22,6 +25,8 @@
 #include "duckdb/planner/constraints/bound_foreign_key_constraint.hpp"
 #include "duckdb/planner/constraints/bound_not_null_constraint.hpp"
 #include "duckdb/planner/constraints/bound_unique_constraint.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder/alter_binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"
@@ -120,6 +125,129 @@ static void SetAlterDependencies(ClientContext &context, BoundCreateTableInfo &i
 		}
 	}
 	alter_info.new_dependencies = make_uniq<LogicalDependencyList>(info.Base().dependencies);
+}
+
+namespace {
+
+struct LoggedValuesData : public FunctionData {
+	explicit LoggedValuesData(shared_ptr<ColumnDataCollection> values_p) : values(std::move(values_p)) {
+	}
+
+	shared_ptr<ColumnDataCollection> values;
+
+	unique_ptr<FunctionData> Copy() const override {
+		return make_uniq<LoggedValuesData>(values);
+	}
+	bool Equals(const FunctionData &other_p) const override {
+		return values == other_p.Cast<LoggedValuesData>().values;
+	}
+};
+
+struct LoggedValuesState : public FunctionLocalState {
+	explicit LoggedValuesState(const ColumnDataCollection &values) {
+		values.InitializeScan(scan_state);
+		values.InitializeScanChunk(chunk);
+	}
+
+	ColumnDataScanState scan_state;
+	DataChunk chunk;
+	idx_t offset = 0;
+};
+
+unique_ptr<FunctionLocalState> InitLoggedValues(ExpressionState &, const BoundFunctionExpression &,
+                                                optional_ptr<const FunctionData> bind_data) {
+	return make_uniq<LoggedValuesState>(*bind_data->Cast<LoggedValuesData>().values);
+}
+
+//! Returns the values in the order of the rows, each call goes on behind the previous one
+void LoggedValuesFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &values = *state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<LoggedValuesData>().values;
+	auto &local_state = ExecuteFunctionState::GetFunctionState(state)->Cast<LoggedValuesState>();
+	auto &chunk = local_state.chunk;
+	idx_t count = 0;
+	while (count < args.size()) {
+		if (local_state.offset == chunk.size()) {
+			if (!values.Scan(local_state.scan_state, chunk)) {
+				throw DataCorruptionException(
+				    "Corrupt WAL file: the table has more rows than values of an alter entry");
+			}
+			local_state.offset = 0;
+		}
+		const auto copy_count = MinValue<idx_t>(args.size() - count, chunk.size() - local_state.offset);
+		VectorOperations::Copy(chunk.data[0], result, local_state.offset + copy_count, local_state.offset, count);
+		local_state.offset += copy_count;
+		count += copy_count;
+	}
+}
+
+} // namespace
+
+//! The values of an added or changed column that the WAL holds, as an expression over the rows of the table
+static unique_ptr<Expression> BindLoggedValues(const AlterTableInfo &info, const LogicalType &type,
+                                               const DataTable &storage) {
+	auto &values = *info.logged_values;
+	// rows of a refused commit can have left values behind the last row
+	const auto has_values = info.logged_for_all_rows ? values.Count() == 1 : values.Count() >= storage.GetTotalRows();
+	if (values.Types() != vector<LogicalType> {type} || !has_values) {
+		throw DataCorruptionException("Corrupt WAL file: the values of an alter entry do not match its table");
+	}
+	if (info.logged_for_all_rows) {
+		return make_uniq<BoundConstantExpression>(values.GetRows().GetValue(0, 0));
+	}
+	ScalarFunction function("logged_values", {}, type, LoggedValuesFunction);
+	function.SetInitStateCallback(InitLoggedValues);
+	function.SetVolatile();
+	function.SetFallible();
+	return make_uniq<BoundFunctionExpression>(BoundScalarFunction(function), vector<unique_ptr<Expression>>(),
+	                                          make_uniq<LoggedValuesData>(info.logged_values));
+}
+
+void DuckTableEntry::SetLoggedColumn(PhysicalIndex column, bool is_constant) {
+	logged_column = column.index;
+	logged_rows = storage->GetTotalRows();
+	logged_constant = is_constant;
+}
+
+void DuckTableEntry::ScanLoggedValues(const std::function<void(DataChunk &chunk, bool for_all_rows)> &function) const {
+	if (!logged_column.IsValid()) {
+		return;
+	}
+	PhysicalIndex column(logged_column.GetIndex());
+	if (logged_rows == 0) {
+		// without rows, an empty chunk still keeps the replay from binding the expression
+		DataChunk chunk;
+		chunk.Initialize(Allocator::DefaultAllocator(), {columns.GetColumn(column).Type()});
+		function(chunk, false);
+		return;
+	}
+	storage->ScanColumn(column, logged_constant ? 1 : logged_rows,
+	                    [&](DataChunk &chunk) { function(chunk, logged_constant); });
+}
+
+//! The size of a value without compression and with one element per list
+static idx_t EstimateValueSize(const LogicalType &type) {
+	switch (type.InternalType()) {
+	case PhysicalType::STRUCT: {
+		idx_t size = 0;
+		for (auto &child : StructType::GetChildTypes(type)) {
+			size += EstimateValueSize(child.second);
+		}
+		return size;
+	}
+	case PhysicalType::LIST:
+		return GetTypeIdSize(PhysicalType::LIST) + EstimateValueSize(ListType::GetChildType(type));
+	case PhysicalType::ARRAY:
+		return ArrayType::GetSize(type) * EstimateValueSize(ArrayType::GetChildType(type));
+	default:
+		return GetTypeIdSize(type.InternalType());
+	}
+}
+
+idx_t DuckTableEntry::GetLoggedValuesSize() const {
+	if (!logged_column.IsValid() || logged_constant) {
+		return 0;
+	}
+	return logged_rows * EstimateValueSize(columns.GetColumn(PhysicalIndex(logged_column.GetIndex())).Type());
 }
 
 virtual_column_map_t DuckTableEntry::GetVirtualColumns() const {
@@ -629,12 +757,26 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddColumn(ClientContext &context, AddCo
 	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
 		// When replaying WAL, only Bind DEFAULT for added Column
 		auto &catalog_name = schema.ParentCatalog().GetName();
-		binder->BindDefaultValue(info.new_column, bound_defaults, catalog_name.GetIdentifierName(),
-		                         schema.GetSchemaPath());
+		try {
+			binder->BindDefaultValue(info.new_column, bound_defaults, catalog_name.GetIdentifierName(),
+			                         schema.GetSchemaPath());
+		} catch (const std::exception &) {
+			// with logged values, the binding only finds the dependencies of the default
+			if (!info.logged_values) {
+				throw;
+			}
+		}
+		if (info.logged_values) {
+			bound_defaults.push_back(BindLoggedValues(info, info.new_column.Type(), *storage));
+		}
 	}
 	SetAlterDependencies(context, *bound_create_info, info);
 	auto new_storage = make_shared_ptr<DataTable>(context, *storage, info.new_column, *bound_defaults.back());
-	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, new_storage, triggers);
+	auto result = make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, new_storage, triggers);
+	if (info.new_column.HasDefaultValue()) {
+		result->SetLoggedColumn(info.new_column.Physical(), bound_defaults.back()->IsFoldable());
+	}
+	return std::move(result);
 }
 
 struct StructMappingInfo {
@@ -787,6 +929,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddField(ClientContext &context, AddFie
 
 	ChangeColumnTypeInfo change_column_type(info.GetAlterEntryData(), vector<Identifier> {info.column_path[0]},
 	                                        std::move(res.new_type), std::move(function));
+	change_column_type.bind_mode = info.bind_mode;
+	change_column_type.logged_values = info.logged_values;
+	change_column_type.logged_for_all_rows = info.logged_for_all_rows;
 	return ChangeColumnType(context, change_column_type, AlterTableType::ADD_FIELD);
 }
 
@@ -1045,6 +1190,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::RemoveField(ClientContext &context, Rem
 
 	ChangeColumnTypeInfo change_column_type(info.GetAlterEntryData(), vector<Identifier> {info.column_path[0]},
 	                                        std::move(res.new_type), std::move(function));
+	change_column_type.bind_mode = info.bind_mode;
+	change_column_type.logged_values = info.logged_values;
+	change_column_type.logged_for_all_rows = info.logged_for_all_rows;
 	return ChangeColumnType(context, change_column_type, AlterTableType::REMOVE_FIELD);
 }
 
@@ -1140,6 +1288,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameField(ClientContext &context, Ren
 	auto function = make_uniq<FunctionExpression>("remap_struct", std::move(children));
 	ChangeColumnTypeInfo change_column_type(info.GetAlterEntryData(), vector<Identifier> {info.column_path[0]},
 	                                        std::move(res.new_type), std::move(function));
+	change_column_type.bind_mode = info.bind_mode;
+	change_column_type.logged_values = info.logged_values;
+	change_column_type.logged_for_all_rows = info.logged_for_all_rows;
 	return ChangeColumnType(context, change_column_type, AlterTableType::RENAME_FIELD);
 }
 
@@ -1260,12 +1411,17 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 	auto binder = Binder::CreateBinder(context);
 	binder->SetSearchPath(catalog, schema.GetSchemaPath());
 	vector<LogicalIndex> bound_columns;
-	AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);
-	auto bound_expression = expr_binder.Bind(*info.expression);
+	unique_ptr<Expression> bound_expression;
+	if (info.logged_values) {
+		bound_expression = BindLoggedValues(info, info.target_type, *storage);
+	} else {
+		AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);
+		bound_expression = expr_binder.Bind(*info.expression);
 
-	// Infer the target_type from the USING expression, if not set explicitly.
-	if (info.target_type == LogicalType::UNKNOWN) {
-		info.target_type = bound_expression->GetReturnType();
+		// Infer the target_type from the USING expression, if not set explicitly.
+		if (info.target_type == LogicalType::UNKNOWN) {
+			info.target_type = bound_expression->GetReturnType();
+		}
 	}
 
 	// Check if type is supported in this database version
@@ -1356,10 +1512,12 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 		storage_oids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
 	}
 
-	auto new_storage = make_shared_ptr<DataTable>(
-	    context, *storage, columns.LogicalToPhysical(LogicalIndex(change_idx)).index, info.target_type,
-	    std::move(storage_oids), *bound_expression, constraint_to_verify.get());
+	auto physical_idx = columns.LogicalToPhysical(change_idx);
+	auto new_storage =
+	    make_shared_ptr<DataTable>(context, *storage, physical_idx.index, info.target_type, std::move(storage_oids),
+	                               *bound_expression, constraint_to_verify.get());
 	auto result = make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, new_storage, triggers);
+	result->SetLoggedColumn(physical_idx, false);
 	return std::move(result);
 }
 

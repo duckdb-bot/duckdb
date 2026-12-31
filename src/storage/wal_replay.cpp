@@ -15,6 +15,7 @@
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/enums/checkpoint_abort.hpp"
+#include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
@@ -37,6 +38,7 @@
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/storage/single_file_block_manager.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
@@ -64,6 +66,9 @@ public:
 	ClientContext &context;
 	Catalog &catalog;
 	optional_ptr<DuckTableEntry> current_table;
+	//! The values for the ALTER that follows, and whether they are one row that counts for all rows
+	shared_ptr<ColumnDataCollection> alter_values;
+	bool alter_values_for_all_rows = false;
 	MetaBlockPointer checkpoint_id;
 	idx_t wal_version = 1;
 	optional_idx current_position;
@@ -242,6 +247,9 @@ public:
 	bool ReplayEntry() {
 		deserializer.Begin();
 		auto wal_type = deserializer.ReadProperty<WALType>(100, "wal_type");
+		if (state.alter_values && wal_type != WALType::ALTER_VALUES && wal_type != WALType::ALTER_INFO) {
+			throw DataCorruptionException("Corrupt WAL file: the values of an alter entry are not in front of it");
+		}
 		if (wal_type == WALType::WAL_FLUSH) {
 			deserializer.End();
 			return true;
@@ -327,6 +335,7 @@ protected:
 		case WALType::UPDATE_TUPLE:
 		case WALType::CREATE_TRIGGER:
 		case WALType::DROP_TRIGGER:
+		case WALType::ALTER_VALUES:
 			return true;
 		default:
 			return false;
@@ -338,6 +347,7 @@ protected:
 	void ReplayCreateTable();
 	void ReplayDropTable();
 	void ReplayAlter();
+	void ReplayAlterValues();
 
 	void ReplayCreateView();
 	void ReplayDropView();
@@ -784,6 +794,9 @@ void WriteAheadLogDeserializer::ReplayEntry(WALType entry_type) {
 	case WALType::ALTER_INFO:
 		ReplayAlter();
 		break;
+	case WALType::ALTER_VALUES:
+		ReplayAlterValues();
+		break;
 	case WALType::CREATE_VIEW:
 		ReplayCreateView();
 		break;
@@ -1104,6 +1117,42 @@ void WriteAheadLogDeserializer::ReplayIndexData(IndexStorageInfo &info) {
 	});
 }
 
+void WriteAheadLogDeserializer::ReplayAlterValues() {
+	DataChunk chunk;
+	deserializer.ReadObject(101, "chunk", [&](Deserializer &object) { chunk.Deserialize(object); });
+	const auto for_all_rows = deserializer.ReadProperty<bool>(102, "for_all_rows");
+	if (DeserializeOnly()) {
+		return;
+	}
+	if (!state.alter_values) {
+		state.alter_values_for_all_rows = for_all_rows;
+		state.alter_values =
+		    make_shared_ptr<ColumnDataCollection>(BufferManager::GetBufferManager(db), chunk.GetTypes());
+	} else if (for_all_rows || state.alter_values_for_all_rows) {
+		throw DataCorruptionException("Corrupt WAL file: the value for all rows of an alter entry is not its only one");
+	}
+	if (chunk.GetTypes() != state.alter_values->Types()) {
+		throw DataCorruptionException("Corrupt WAL file: the values of an alter entry have different types");
+	}
+	state.alter_values->Append(chunk);
+}
+
+static bool ComputesValues(const AlterInfo &info) {
+	if (info.type != AlterType::ALTER_TABLE) {
+		return false;
+	}
+	switch (info.Cast<AlterTableInfo>().alter_table_type) {
+	case AlterTableType::ADD_COLUMN:
+	case AlterTableType::ADD_FIELD:
+	case AlterTableType::REMOVE_FIELD:
+	case AlterTableType::RENAME_FIELD:
+	case AlterTableType::ALTER_COLUMN_TYPE:
+		return true;
+	default:
+		return false;
+	}
+}
+
 void WriteAheadLogDeserializer::ReplayAlter() {
 	auto info = deserializer.ReadProperty<unique_ptr<ParseInfo>>(101, "info");
 	if (!info || info->info_type != ParseInfoType::ALTER_INFO) {
@@ -1131,6 +1180,14 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 		    !table_info.Cast<ChangeColumnTypeInfo>().target_type.HasPhysicalType()) {
 			throw DataCorruptionException("Corrupt WAL file: alter type entry with a type that no column can have");
 		}
+	}
+	if (state.alter_values) {
+		if (!ComputesValues(alter_info)) {
+			throw DataCorruptionException("Corrupt WAL file: values in front of an alter entry that computes none");
+		}
+		auto &table_info = alter_info.Cast<AlterTableInfo>();
+		table_info.logged_values = std::move(state.alter_values);
+		table_info.logged_for_all_rows = state.alter_values_for_all_rows;
 	}
 	alter_info.bind_mode = AlterBindMode::SKIP_BINDING;
 	if (!alter_info.IsAddUniqueConstraint()) {

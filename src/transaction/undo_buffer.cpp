@@ -149,6 +149,9 @@ UndoBufferProperties UndoBuffer::GetProperties() {
 				properties.estimated_size += index.initial_index_size;
 				break;
 			}
+			case CatalogType::TABLE_ENTRY:
+				properties.estimated_size += parent.Cast<DuckTableEntry>().GetLoggedValuesSize();
+				break;
 			default:
 				break;
 			}

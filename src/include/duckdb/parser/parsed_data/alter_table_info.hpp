@@ -15,6 +15,7 @@
 
 #include "duckdb/common/identifier.hpp"
 namespace duckdb {
+class ColumnDataCollection;
 
 enum class AlterForeignKeyType : uint8_t { AFT_ADD = 0, AFT_DELETE = 1 };
 
@@ -100,6 +101,10 @@ struct AlterTableInfo : public AlterInfo {
 	~AlterTableInfo() override;
 
 	AlterTableType alter_table_type;
+	//! The values of the added or changed column, when the WAL holds them (set during the replay)
+	shared_ptr<ColumnDataCollection> logged_values;
+	//! Whether they are one row that counts for all rows of the table
+	bool logged_for_all_rows = false;
 
 public:
 	CatalogType GetCatalogType() const override;

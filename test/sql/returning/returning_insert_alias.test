@@ -1,0 +1,113 @@
+# name: test/sql/returning/returning_insert_alias.test
+# description: RETURNING resolves the alias of the table in every INSERT
+# group: [returning]
+
+statement ok
+CREATE TEMP TABLE t(i INTEGER, j INTEGER DEFAULT 8);
+
+query II
+INSERT INTO t AS k VALUES (1, 2) RETURNING k.i, k.j + 1;
+----
+1	3
+
+query II
+INSERT INTO t AS k (i) VALUES (2) RETURNING k.*;
+----
+2	8
+
+query I
+INSERT INTO t AS k SELECT 3, 4 RETURNING k;
+----
+{'i': 3, 'j': 4}
+
+query I
+INSERT INTO t AS k BY NAME SELECT 4 AS i RETURNING k.j;
+----
+8
+
+query II
+INSERT INTO t AS k DEFAULT VALUES RETURNING k.i, k.j;
+----
+NULL	8
+
+query I
+WITH added AS (INSERT INTO t AS k VALUES (5, 5) RETURNING k.i) SELECT i FROM added;
+----
+5
+
+# a column needs no alias
+query III
+INSERT INTO t AS k VALUES (6, 6) RETURNING i, *;
+----
+6	6	6
+
+query I
+INSERT INTO t VALUES (7, 7) RETURNING t.i;
+----
+7
+
+# the alias replaces the name of the table as in the other statements
+statement error
+INSERT INTO t AS k VALUES (8, 8) RETURNING t.i;
+----
+Referenced table "t" not found
+
+statement error
+UPDATE t AS k SET j = 1 RETURNING t.i;
+----
+Referenced table "t" not found
+
+statement error
+DELETE FROM t AS k RETURNING t.i;
+----
+Referenced table "t" not found
+
+# the alias comes before a column with the same name
+statement ok
+CREATE TEMP TABLE nested(k STRUCT(i INTEGER), i INTEGER);
+
+query II
+INSERT INTO nested AS k VALUES ({'i': 1}, 2) RETURNING k.i, k.k.i;
+----
+2	1
+
+query II
+UPDATE nested AS k SET i = 3 RETURNING k.i, k.k.i;
+----
+3	1
+
+# the text of the statement keeps the alias
+statement ok
+PREPARE quoted AS INSERT INTO t AS "my alias" VALUES (9, 9) RETURNING "my alias".i;
+
+query I
+SELECT statement FROM duckdb_prepared_statements() WHERE name = 'quoted';
+----
+INSERT INTO t AS "my alias" (VALUES (9, 9)) RETURNING "my alias".i
+
+query I
+EXECUTE quoted;
+----
+9
+
+# a table with triggers
+statement ok
+CREATE TEMP TABLE log(i INTEGER);
+
+statement ok
+CREATE TRIGGER fill AFTER INSERT ON t REFERENCING NEW TABLE AS added FOR EACH STATEMENT INSERT INTO log AS l SELECT i FROM added;
+
+query I
+INSERT INTO t AS k VALUES (10, 10) RETURNING k.i;
+----
+10
+
+query I
+FROM log;
+----
+10
+
+query I
+SELECT list(i ORDER BY i) FROM t;
+----
+[1, 2, 3, 4, 5, 6, 7, 9, 10, NULL]

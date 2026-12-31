@@ -12,7 +12,8 @@
         "test/sql/storage/compression/fsst/fsst_corrupt_decoded_length.test",
         "test/sql/storage/compression/zstd/zstd_corrupt_count.test",
         "test/sql/unnest/unnest_string_constant_reference.test",
-        "test/sql/unnest/unnest_string_constant_reference_scan.test"
+        "test/sql/unnest/unnest_string_constant_reference_scan.test",
+        "test/sql/function/generic/fallible_function_dictionary.test"
       ]
     },
     {

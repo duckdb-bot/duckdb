@@ -1,0 +1,50 @@
+# name: test/sql/export/export_directory_named_like_a_pattern.test
+# description: An export into a directory named ** is imported as before
+# group: [export]
+
+# the name of the directory is no file name on Windows
+require notwindows
+
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+CREATE TABLE source.numbers AS SELECT range AS i FROM range(10);
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/**' (FORMAT csv);
+
+statement ok
+ATTACH ':memory:' AS target;
+
+statement ok
+USE target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/**';
+
+query II
+SELECT count(*), sum(i) FROM target.numbers;
+----
+10	45
+
+# several files per table with another extension, which the load script names by a pattern
+# the import does not add that pattern to a directory that reads as a pattern itself, and fails on the directory
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/**' (FORMAT csv, PER_THREAD_OUTPUT, FILE_EXTENSION 'txt', OVERWRITE);
+
+query I
+SELECT regexp_extract(content, 'numbers\.csv[^'']*') FROM read_text('{TEST_DIR}/[*][*]/load.sql');
+----
+numbers.csv/**/*.txt
+
+statement ok
+ATTACH ':memory:' AS pattern_target;
+
+statement ok
+USE pattern_target;
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/**';
+----
+numbers.csv

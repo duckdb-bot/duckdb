@@ -36,7 +36,7 @@ CSVFileScan::CSVFileScan(ClientContext &context, const OpenFileInfo &file_p, CSV
 		} else if (buffer_manager->file_handle->FileSize() > 0) {
 			options.file_path = file.path;
 			CSVSniffer sniffer(options, file_options, buffer_manager, state_machine_cache, false);
-			auto result = sniffer.AdaptiveSniff(file_schema);
+			auto result = sniffer.AdaptiveSniff(file_schema, names, types);
 			SetNamesAndTypes(result.names, result.return_types);
 		}
 	}

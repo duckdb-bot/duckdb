@@ -132,7 +132,8 @@ static void SniffCSVFile(ClientContext &context, ReadSingleCSVFileData &result, 
 		return;
 	}
 	CSVSniffer sniffer(options, file_options, result.buffer_manager, state_machine_cache, false);
-	auto sniff_result = sniffer.AdaptiveSniff(file_schema);
+	// The names and types are the columns of the scan here, and those of this file after the sniff
+	auto sniff_result = sniffer.AdaptiveSniff(file_schema, names, return_types);
 	names = std::move(sniff_result.names);
 	return_types = std::move(sniff_result.return_types);
 }

@@ -100,6 +100,13 @@ static void CheckTypeIsSupported(const LogicalType &logical_type, AttachedDataba
 	db.GetStorageManager().CheckTypeIsSupported(logical_type);
 }
 
+//! Throws when an expression of a table holds an empty name the storage version of the database cannot store. The cast
+//! targets stay unbound, a table read back from storage can hold one whose type refuses its parameters
+static void CheckStoredExpressionNamesAreSupported(const ParsedExpression &expression,
+                                                   const StorageManager &storage_manager) {
+	storage_manager.CheckExpressionEmptyMemberNamesAreSupported(expression, false, false);
+}
+
 static void SetAlterDependencies(ClientContext &context, BoundCreateTableInfo &info, AlterInfo &alter_info) {
 	// The foreign key dependency on the referenced parent table is registered when the table is created
 	// (DuckSchemaEntry::CreateTable), but it is not part of the stored create info - re-add it here,
@@ -144,25 +151,20 @@ DuckTableEntry::DuckTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, Bou
 		return;
 	}
 
-	// the default, generated and check expressions are written to the catalog, as are the generated column types
+	// a table read back from storage is not bound again, so the names of its stored expressions are checked here
 	auto &storage_manager = catalog.GetAttached().GetStorageManager();
 	for (auto &col_def : columns.Logical()) {
 		if (col_def.Generated()) {
-			storage_manager.CheckDecimalWidthIsSupported(col_def.Type());
-			storage_manager.CheckExpressionDecimalsAreSupported(col_def.GeneratedExpression());
 			storage_manager.CheckEmptyMemberNamesAreSupported(col_def.Type(), "columns");
-			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(col_def.GeneratedExpression());
+			CheckStoredExpressionNamesAreSupported(col_def.GeneratedExpression(), storage_manager);
 		}
 		if (col_def.HasDefaultValue()) {
-			storage_manager.CheckExpressionDecimalsAreSupported(col_def.DefaultValue());
-			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(col_def.DefaultValue());
+			CheckStoredExpressionNamesAreSupported(col_def.DefaultValue(), storage_manager);
 		}
 	}
 	for (auto &constraint : constraints) {
 		if (constraint->type == ConstraintType::CHECK) {
-			storage_manager.CheckExpressionDecimalsAreSupported(*constraint->Cast<CheckConstraint>().expression);
-			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(
-			    *constraint->Cast<CheckConstraint>().expression);
+			CheckStoredExpressionNamesAreSupported(*constraint->Cast<CheckConstraint>().expression, storage_manager);
 		}
 	}
 
@@ -487,7 +489,10 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 		}
 		if (col.Generated() && column_dependency_manager.IsDependencyOf(col.Logical(), rename_idx)) {
 			RenameExpression(copy.GeneratedExpressionMutable(), info, name);
-			CheckAlterExpressionIsSupported(info, copy.GeneratedExpression(), catalog.GetAttached());
+			if (info.new_name.empty()) {
+				// the rest of the expression is stored already
+				CheckAlterExpressionIsSupported(info, copy.GeneratedExpression(), catalog.GetAttached());
+			}
 		}
 		create_info->columns.AddColumn(std::move(copy));
 	}
@@ -501,7 +506,10 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 			// CHECK constraint: need to rename column references that refer to the renamed column
 			auto &check = copy->Cast<CheckConstraint>();
 			RenameExpression(*check.expression, info, name);
-			CheckAlterExpressionIsSupported(info, *check.expression, catalog.GetAttached());
+			if (info.new_name.empty()) {
+				// the rest of the expression is stored already
+				CheckAlterExpressionIsSupported(info, *check.expression, catalog.GetAttached());
+			}
 			break;
 		}
 		case ConstraintType::UNIQUE: {
@@ -787,6 +795,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddField(ClientContext &context, AddFie
 
 	ChangeColumnTypeInfo change_column_type(info.GetAlterEntryData(), vector<Identifier> {info.column_path[0]},
 	                                        std::move(res.new_type), std::move(function));
+	change_column_type.bind_mode = info.bind_mode;
 	return ChangeColumnType(context, change_column_type, AlterTableType::ADD_FIELD);
 }
 
@@ -1045,6 +1054,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RemoveField(ClientContext &context, Rem
 
 	ChangeColumnTypeInfo change_column_type(info.GetAlterEntryData(), vector<Identifier> {info.column_path[0]},
 	                                        std::move(res.new_type), std::move(function));
+	change_column_type.bind_mode = info.bind_mode;
 	return ChangeColumnType(context, change_column_type, AlterTableType::REMOVE_FIELD);
 }
 
@@ -1140,6 +1150,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameField(ClientContext &context, Ren
 	auto function = make_uniq<FunctionExpression>("remap_struct", std::move(children));
 	ChangeColumnTypeInfo change_column_type(info.GetAlterEntryData(), vector<Identifier> {info.column_path[0]},
 	                                        std::move(res.new_type), std::move(function));
+	change_column_type.bind_mode = info.bind_mode;
 	return ChangeColumnType(context, change_column_type, AlterTableType::RENAME_FIELD);
 }
 

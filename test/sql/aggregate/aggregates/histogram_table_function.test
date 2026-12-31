@@ -120,6 +120,182 @@ SELECT * FROM histogram_values('booleans', b) ORDER BY bin
 false	75
 true	25
 
+# empty strings have a bin of their own
+statement ok
+CREATE TABLE cities AS SELECT unnest(['', '', '', 'Utrecht', 'Utrecht', 'Breda', 'Assen', NULL]) AS city
+
+query II
+SELECT bin, count FROM histogram('cities', city, bin_count := 2)
+----
+(empty)	3
+Utrecht	2
+(other values)	2
+
+query II
+SELECT bin, count FROM histogram_values('cities', city, bin_count := 2)
+----
+(empty)	3
+Utrecht	2
+(empty)	2
+
+query II
+SELECT bin, count FROM histogram('cities', city)
+----
+(empty)	3
+Assen	1
+Breda	1
+Utrecht	2
+
+# an empty string can be one of the other values
+query II
+SELECT bin, count FROM histogram('cities', CASE WHEN city = 'Breda' THEN '' WHEN city = 'Assen' THEN 'Utrecht' ELSE 'Delft' END, bin_count := 1)
+----
+Delft	6
+(other values)	2
+
+# the bins of a column with a collation
+statement ok
+CREATE TABLE codes(code VARCHAR COLLATE NOCASE)
+
+statement ok
+INSERT INTO codes VALUES (''), (''), (''), ('z'), ('z'), ('Z')
+
+query II
+SELECT bin, count FROM histogram('codes', code, bin_count := 2)
+----
+(empty)	3
+z	2
+(other values)	1
+
+# the largest value of a type is in a bin
+statement ok
+CREATE TABLE pixels AS SELECT range::UTINYINT AS red FROM range(256)
+
+foreach technique equi-width equi-height
+
+query II
+SELECT bin, count FROM histogram('pixels', red, bin_count := 4, technique := '{technique}')
+----
+x <= 63	64
+63 < x <= 127	64
+127 < x <= 191	64
+191 < x <= 255	64
+
+endloop
+
+statement ok
+CREATE TABLE measurements AS SELECT unnest([1, 2, 2, 'inf'::DOUBLE, 'inf'::DOUBLE, 'inf'::DOUBLE]) AS measurement
+
+query II
+SELECT bin, count FROM histogram('measurements', measurement, bin_count := 2, technique := 'equi-height')
+----
+x <= 2.0	3
+2.0 < x <= inf	3
+
+query II
+SELECT bin, count FROM histogram('measurements', measurement, bin_count := 2, technique := 'sample')
+----
+inf	3
+2.0	2
+(other values)	1
+
+# empty lists and structs of NULL
+statement ok
+CREATE TABLE nested AS
+SELECT unnest([[3], [3], [3], [], [], [2]]) AS list, unnest([{'a': 3}, {'a': 3}, {'a': 3}, {'a': NULL}, {'a': NULL}, {'a': 2}]) AS struct
+
+query II
+SELECT bin, count FROM histogram('nested', list, bin_count := 2)
+----
+[]	2
+[3]	3
+(other values)	1
+
+query II
+SELECT bin, count FROM histogram('nested', struct, bin_count := 2)
+----
+{'a': NULL}	2
+{'a': 3}	3
+(other values)	1
+
+# names of the source do not mix with the names inside of the macros
+statement ok
+CREATE TABLE four_rows AS FROM range(4)
+
+statement ok
+CREATE TABLE bins AS SELECT 7 AS result, 7 AS sampled, 7 AS bins, 7 AS other_key_bins, 7 AS regular_bins, 7 AS found, 7 AS val, 7 AS histogram, 7 AS other_key_count, 7 AS bin, 7 AS count
+
+statement ok
+CREATE VIEW input AS FROM bins
+
+statement ok
+CREATE VIEW counts AS FROM bins
+
+foreach name result sampled bins other_key_bins regular_bins found val histogram other_key_count bin count
+
+foreach source bins input counts
+
+query II
+SELECT bin, count FROM histogram_values('{source}', {name})
+----
+7	1
+
+endloop
+
+query I
+SELECT max(h.bin) FROM (VALUES (2)) factor({name}), histogram_values('four_rows', range * {name}) h
+----
+6
+
+endloop
+
+# the technique can come from the source as well
+statement ok
+CREATE TABLE configured AS SELECT range AS measurement, 'equi-height' AS method FROM range(4)
+
+query II
+SELECT bin, count FROM histogram_values('configured', measurement, bin_count := 2, technique := min(method))
+----
+1	2
+3	2
+
+# the rows are counted with one value of a volatile expression
+statement ok
+CREATE SEQUENCE seq
+
+query I
+SELECT sum(count) FROM histogram_values('four_rows', CASE WHEN nextval('seq') % 3 = 0 THEN '' ELSE 'x' END)
+----
+4
+
+# a view can return other rows when the values are counted
+statement ok
+CREATE SEQUENCE changes
+
+statement ok
+CREATE VIEW changing AS SELECT CASE WHEN (nextval('changes') - 1) % 2000 < 1000 THEN '' ELSE 'x' END AS word FROM range(1000)
+
+query II
+SELECT bin, count FROM histogram('changing', word, bin_count := 1)
+----
+(empty)	0
+(other values)	1000
+
+query II
+SELECT bin, count FROM histogram('changing', word || 'a', bin_count := 1, technique := 'equi-height')
+----
+x <= a	0
+(other values)	1000
+
+statement ok
+CREATE VIEW losing AS SELECT CASE WHEN (nextval('changes') - 1) % 2000 < 10 THEN 'x' ELSE '' END AS word FROM range(1000)
+
+query II
+SELECT bin, count FROM histogram('losing', word)
+----
+(empty)	1000
+x	0
+
 # lists
 query II
 SELECT * FROM histogram_values('integers', [i%2]) ORDER BY bin

@@ -301,11 +301,13 @@ unique_ptr<LogicalOperator> LogicalAggregate::Deserialize(Deserializer &deserial
 void LogicalAlter::Serialize(Serializer &serializer) const {
 	LogicalOperator::Serialize(serializer);
 	serializer.WritePropertyWithDefault<unique_ptr<AlterInfo>>(200, "info", info);
+	serializer.WritePropertyWithDefault<bool>(201, "entry_not_found", entry_not_found, false);
 }
 
 unique_ptr<LogicalOperator> LogicalAlter::Deserialize(Deserializer &deserializer) {
 	auto info = deserializer.ReadPropertyWithDefault<unique_ptr<ParseInfo>>(200, "info");
 	auto result = duckdb::unique_ptr<LogicalAlter>(new LogicalAlter(std::move(info)));
+	deserializer.ReadPropertyWithExplicitDefault<bool>(201, "entry_not_found", result->entry_not_found, false);
 	return std::move(result);
 }
 
@@ -530,11 +532,13 @@ unique_ptr<LogicalOperator> LogicalDistinct::Deserialize(Deserializer &deseriali
 void LogicalDrop::Serialize(Serializer &serializer) const {
 	LogicalOperator::Serialize(serializer);
 	serializer.WritePropertyWithDefault<unique_ptr<DropInfo>>(200, "info", info);
+	serializer.WritePropertyWithDefault<bool>(201, "entry_not_found", entry_not_found, false);
 }
 
 unique_ptr<LogicalOperator> LogicalDrop::Deserialize(Deserializer &deserializer) {
 	auto info = deserializer.ReadPropertyWithDefault<unique_ptr<ParseInfo>>(200, "info");
 	auto result = duckdb::unique_ptr<LogicalDrop>(new LogicalDrop(std::move(info)));
+	deserializer.ReadPropertyWithExplicitDefault<bool>(201, "entry_not_found", result->entry_not_found, false);
 	return std::move(result);
 }
 

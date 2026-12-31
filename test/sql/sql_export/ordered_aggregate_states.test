@@ -1,0 +1,91 @@
+# name: test/sql/sql_export/ordered_aggregate_states.test
+# description: SQL export keeps the ORDER BY keys of an exported aggregate state, which are a part of its type
+# group: [sql_export]
+
+statement ok
+CREATE TABLE letters (x VARCHAR, i INTEGER);
+
+statement ok
+INSERT INTO letters VALUES ('a', 2), ('b', 1);
+
+statement ok
+CREATE TEMP TABLE texts AS SELECT string_agg(x, ',' ORDER BY i) EXPORT_STATE AS s FROM letters;
+
+statement ok
+CREATE TEMP TABLE null_keys AS SELECT string_agg(x, ',' ORDER BY n, i) EXPORT_STATE AS s FROM (SELECT x, NULL AS n, i FROM letters);
+
+statement ok
+CREATE TEMP TABLE lists AS SELECT list(i ORDER BY i DESC) EXPORT_STATE AS s FROM letters;
+
+statement ok
+CREATE TEMP TABLE other_keys AS SELECT list(i ORDER BY k) EXPORT_STATE AS s FROM (SELECT i, i + 10 AS k FROM letters);
+
+statement ok
+CREATE TEMP TABLE second_arguments AS SELECT arg_min(i, k ORDER BY k) EXPORT_STATE AS s FROM (SELECT i, i + 10 AS k FROM letters);
+
+statement ok
+CREATE TABLE nullable AS SELECT * FROM (VALUES (1), (2), (NULL)) t(i);
+
+statement ok
+CREATE TEMP TABLE coalesced AS SELECT arg_min(COALESCE(i, i), i ORDER BY k) EXPORT_STATE AS s FROM (SELECT i, i AS k FROM nullable);
+
+statement ok
+CREATE TEMP TABLE states AS SELECT sum(i) EXPORT_STATE AS s FROM letters;
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+# a constant key
+query I
+SELECT finalize(combine(s, (SELECT string_agg(x, ',' ORDER BY 3) EXPORT_STATE FROM letters WHERE i = 1))) FROM texts;
+----
+b,a,b
+
+query I
+SELECT finalize(combine(s, (SELECT string_agg(x, ',' ORDER BY n, i) EXPORT_STATE FROM (SELECT x, NULL AS n, i FROM letters)))) FROM null_keys;
+----
+b,b,a,a
+
+# the argument that is the key is a constant
+query I
+SELECT finalize(combine(s, (SELECT list(i ORDER BY i DESC) EXPORT_STATE FROM (VALUES (3)) t(i)))) FROM lists;
+----
+[3, 2, 1]
+
+# a key that is no argument reads the same column as an argument
+query I
+SELECT finalize(combine(s, (SELECT list(i ORDER BY k) EXPORT_STATE FROM (SELECT i, i AS k FROM letters)))) FROM other_keys;
+----
+[1, 2, 1, 2]
+
+# the key is the second of two arguments that read the same column
+query I
+SELECT finalize(combine(s, (SELECT arg_min(i, k ORDER BY k) EXPORT_STATE FROM (SELECT i, i AS k FROM letters)))) FROM second_arguments;
+----
+1
+
+query I
+SELECT finalize(combine(s, (SELECT arg_min(i, k ORDER BY k) EXPORT_STATE FROM (VALUES (5, 5)) t(i, k)))) FROM second_arguments;
+----
+5
+
+# another argument is a COALESCE of the key already
+query I
+SELECT finalize(combine(s, (SELECT arg_min(COALESCE(i, i), i ORDER BY k) EXPORT_STATE FROM (SELECT i, i AS k FROM nullable)))) FROM coalesced;
+----
+1
+
+# the arguments and the keys are aggregate states themselves
+query I
+SELECT finalize(list(x ORDER BY y) EXPORT_STATE) FROM (SELECT s AS x, s AS y FROM states);
+----
+[3]
+
+query I
+SELECT finalize(arg_min(x, y ORDER BY y) EXPORT_STATE) FROM (SELECT s AS x, s AS y FROM states);
+----
+3
+
+endloop

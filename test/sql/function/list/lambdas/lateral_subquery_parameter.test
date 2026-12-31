@@ -1,0 +1,42 @@
+# name: test/sql/function/list/lambdas/lateral_subquery_parameter.test
+# description: A subquery in a lambda body joins a side that reads the parameter of the lambda and the query around it
+# group: [lambdas]
+
+statement ok
+CREATE TABLE t(i INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, 'x');
+
+# the right side of these joins reads the query around the lambda and not the left side
+statement error
+SELECT list_transform(['a'], lambda e: (SELECT v FROM t a, LATERAL (SELECT e || o.s AS v) b)) FROM t o;
+----
+<REGEX>:Binder Error.*subqueries in lambda expressions are not supported.*
+
+statement error
+SELECT list_transform(['a'], lambda e: (SELECT v FROM t a LEFT JOIN (SELECT e || o.s AS v) b ON true)) FROM t o;
+----
+<REGEX>:Binder Error.*subqueries in lambda expressions are not supported.*
+
+# the parameter stands in a subquery of an outer join condition, which the right side still holds as an expression
+statement error
+SELECT list_transform(['a'], lambda e: (SELECT v FROM t a, LATERAL (SELECT o.s AS v FROM t c LEFT JOIN t d ON c.s = (SELECT e || d.s)) b)) FROM t o;
+----
+<REGEX>:Binder Error.*subqueries in lambda expressions are not supported.*
+
+# a typed macro binds its arguments to find their types, and an argument its body does not use is no part of the lambda
+statement ok
+CREATE MACRO pick(x INTEGER) AS 'int', (x VARCHAR) AS 'text';
+
+query II
+SELECT list_transform(['a'], lambda e: pick((SELECT v FROM t a, LATERAL (SELECT e || o.s AS v) b))),
+	list_transform([1], lambda e: pick((SELECT v FROM t a, LATERAL (SELECT e + o.i AS v) b)))
+FROM t o;
+----
+[text]	[int]
+
+query I
+SELECT list_transform(['a'], lambda e: pick((SELECT v FROM t a, LATERAL (SELECT o.s AS v FROM t c LEFT JOIN t d ON c.s = (SELECT e || d.s)) b))) FROM t o;
+----
+[text]

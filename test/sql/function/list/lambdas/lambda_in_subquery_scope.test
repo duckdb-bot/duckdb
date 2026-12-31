@@ -1,0 +1,75 @@
+# name: test/sql/function/list/lambdas/lambda_in_subquery_scope.test
+# description: A lambda in a subquery reads the parameters of the lambdas around the subquery
+# group: [lambdas]
+
+statement ok
+CREATE TABLE t(i INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, 'x');
+
+# the overload shows the type of the subquery
+statement ok
+CREATE MACRO pick(a INTEGER) AS 'int', (a BIGINT) AS 'big', (a DOUBLE) AS 'dbl', (a VARCHAR) AS 'text', (a VARCHAR[]) AS 'texts';
+
+query II
+SELECT list_transform(['a'], lambda e: pick((SELECT list_transform([1], lambda j: e)[1]))),
+       list_transform([1], lambda e: pick((SELECT list_transform(['b'], lambda j: e)[1])));
+----
+[text]	[int]
+
+# both parameters in one body
+query I
+SELECT list_transform(['a'], lambda e: pick((SELECT list_transform([1], lambda j: [e, j::VARCHAR])[1])));
+----
+[texts]
+
+# the second parameter
+query I
+SELECT list_transform(['a'], lambda e, i: pick((SELECT list_transform([1.5::DOUBLE], lambda j: i)[1])));
+----
+[big]
+
+# two lambdas around the subquery
+query II
+SELECT list_transform(['a'], lambda e: list_transform([1], lambda f: pick((SELECT list_transform([1.5::DOUBLE], lambda j: e)[1])))),
+       list_transform(['a'], lambda e: list_transform([1], lambda f: pick((SELECT list_transform([1.5::DOUBLE], lambda j: f)[1]))));
+----
+[[text]]	[[int]]
+
+# two lambdas in the subquery
+query I
+SELECT list_transform(['a'], lambda e: pick((SELECT list_transform([[1]], lambda l: list_transform(l, lambda j: e))[1])));
+----
+[texts]
+
+# two subqueries between the lambdas
+query I
+SELECT list_transform(['a'], lambda e: pick((SELECT (SELECT list_transform([1], lambda j: e)[1]))));
+----
+[text]
+
+# the lambda in the subquery keeps its own parameter, also under the same name
+query II
+SELECT list_transform(['a'], lambda e: pick((SELECT list_transform([1], lambda j: j)[1]))),
+       list_transform(['a'], lambda e: pick((SELECT list_transform([1], lambda e: e)[1])));
+----
+[int]	[int]
+
+# a lambda behind an alias is bound from inside the subquery that reads the alias
+query II
+SELECT list_transform([t.i], lambda x: list_transform([t.s], lambda y: y || x)) AS l, (SELECT l) FROM t;
+----
+[[x1]]	[[x1]]
+
+# the right side of the join reads the query around the lambda and not the left side
+query I
+SELECT list_transform(['a'], lambda e: pick((SELECT v FROM t a, LATERAL (SELECT list_transform([o.i], lambda j: e)[1] AS v) b))) FROM t o;
+----
+[text]
+
+# the count of the padded side adds a projection to the plan of the subquery
+query I
+SELECT list_transform(['a'], lambda e: pick((SELECT list_transform([count(b.*)], lambda j: e)[1] FROM range(1) a LEFT JOIN range(1) b ON true)));
+----
+[text]

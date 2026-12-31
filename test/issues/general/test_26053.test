@@ -1,0 +1,73 @@
+# name: test/issues/general/test_26053.test
+# description: A prepared checkpoint of a database that was detached since raises an error instead of using it
+# group: [general]
+
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+ATTACH '{TEST_DIR}/checkpoint_detached.db' AS mydb;
+
+statement ok
+CREATE TABLE mydb.t AS SELECT 42 AS i;
+
+# a statement is prepared again after a USE, so this comes before all of them
+statement ok
+USE mydb;
+
+statement ok
+PREPARE checkpoint_named AS SELECT * FROM checkpoint('mydb');
+
+statement ok
+PREPARE force_checkpoint_named AS SELECT * FROM force_checkpoint('mydb');
+
+statement ok
+PREPARE checkpoint_default AS SELECT * FROM checkpoint();
+
+statement ok
+PREPARE force_checkpoint_default AS SELECT * FROM force_checkpoint();
+
+statement ok
+EXECUTE checkpoint_named;
+
+# another connection can detach the current database of this one
+statement ok con2
+DETACH mydb;
+
+# when statement verification explains it first, the error names the catalog
+foreach stmt checkpoint_named force_checkpoint_named checkpoint_default force_checkpoint_default
+
+statement error
+EXECUTE {stmt};
+----
+<REGEX>:.*(Database "mydb" not found|Catalog "mydb" does not exist).*
+
+endloop
+
+# without a name the statement is for the current database, and USE prepares it again
+statement ok
+USE other;
+
+statement ok
+EXECUTE checkpoint_default;
+
+query I
+SELECT 42;
+----
+42
+
+# attaching the database again makes the statements usable again
+statement ok
+ATTACH '{TEST_DIR}/checkpoint_detached.db' AS mydb;
+
+foreach stmt checkpoint_named force_checkpoint_named checkpoint_default
+
+statement ok
+EXECUTE {stmt};
+
+endloop
+
+query I
+SELECT i FROM mydb.t;
+----
+42

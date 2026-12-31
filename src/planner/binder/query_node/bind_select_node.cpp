@@ -843,6 +843,10 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			// we are forcing aggregates, and the node has columns bound
 			// this entry becomes a group
 			group_by_all_indexes.push_back(i);
+		} else if (can_group_by_all && select_binder.HasBoundMacroParameter() && !select_binder.BoundAggregates() &&
+		           !is_window) {
+			// the macro can be called with a column, so a parameter can be a group as well
+			group_by_all_indexes.push_back(i);
 		}
 
 		result.select_list.push_back(std::move(expr));

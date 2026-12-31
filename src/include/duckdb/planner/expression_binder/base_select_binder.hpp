@@ -31,6 +31,7 @@ public:
 	void ResetBindings() {
 		this->bound_aggregate = false;
 		this->bound_columns.clear();
+		this->bound_macro_parameter = false;
 	}
 
 	static bool IsFunctionallyDependent(const unique_ptr<Expression> &expr, const vector<reference<Expression>> &deps);

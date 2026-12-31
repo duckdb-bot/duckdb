@@ -60,6 +60,8 @@ public:
 	//! Binds a column expression to the base table. Returns the bound expression
 	//! or throws an exception if the column could not be bound.
 	BindResult BindColumn(const ColumnRefExpression &colref, idx_t depth);
+	//! Returns a member of a STRUCT or UNION column in the spelling of its type, nullptr for any other expression
+	unique_ptr<ParsedExpression> NormalizeMember(const ParsedExpression &expr);
 	string BindColumn(const PositionalReferenceExpression &ref, Identifier &table_name, Identifier &column_name);
 	unique_ptr<ColumnRefExpression> PositionToColumn(const PositionalReferenceExpression &ref);
 

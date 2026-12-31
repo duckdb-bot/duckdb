@@ -48,6 +48,8 @@ private:
 	optional_idx TryGetProjectionReference(const ParsedExpression &expr) const;
 	//! Qualifies the column names of an expression and looks it up among the projected expressions
 	optional_idx FindProjection(unique_ptr<ParsedExpression> &expr);
+	//! Looks up a member of a column among the projected expressions, in any spelling
+	optional_idx FindMemberProjection(const ParsedExpression &expr) const;
 
 private:
 	vector<reference<Binder>> binders;

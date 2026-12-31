@@ -80,7 +80,8 @@ ProjectionIndex BaseSelectBinder::FindGroup(const ParsedExpression &expr) {
 	// the groups are keyed by the qualified form, so qualify against this scope before matching
 	auto qualified = expr.Copy();
 	ExpressionBinder::QualifyColumnNames(binder, qualified);
-	return TryBindGroup(*qualified);
+	// the names of an inner query can have a meaning that this scope does not know, as pattern variables do
+	return TryBindGroup(*qualified, false);
 }
 
 bool BaseSelectBinder::MatchesGroup(const ParsedExpression &expr) {
@@ -96,7 +97,7 @@ bool BaseSelectBinder::MatchesGroupWithoutSubquery(const ParsedExpression &expr)
 	return !groups[group_index]->HasSubquery();
 }
 
-ProjectionIndex BaseSelectBinder::TryBindGroup(const ParsedExpression &expr) {
+ProjectionIndex BaseSelectBinder::TryBindGroup(const ParsedExpression &expr, bool match_members) {
 	if (inside_aggregate) {
 		return ProjectionIndex();
 	}
@@ -137,6 +138,14 @@ ProjectionIndex BaseSelectBinder::TryBindGroup(const ParsedExpression &expr) {
 			if (alternate != case_groups.end()) {
 				return alternate->second;
 			}
+		}
+	}
+	auto &member_groups = node.bind_state.member_groups;
+	if (match_members && !member_groups.empty()) {
+		auto key = binder.bind_context.NormalizeMember(expr);
+		auto member = key ? member_groups.find(*key) : member_groups.end();
+		if (member != member_groups.end()) {
+			return member->second;
 		}
 	}
 	return ProjectionIndex();

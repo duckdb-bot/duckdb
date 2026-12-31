@@ -21,6 +21,7 @@
 #include "duckdb/parser/statement/merge_into_statement.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/main/context.hpp"
 
 namespace duckdb {
 

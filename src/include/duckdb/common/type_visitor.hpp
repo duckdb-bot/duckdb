@@ -25,6 +25,10 @@ struct TypeVisitor {
 	template <class F>
 	static LogicalType VisitReplace(const LogicalType &type, F &&func);
 
+	//! Variant that leaves out the children of the types for which is_leaf returns true
+	template <class F, class LEAF>
+	static LogicalType VisitReplace(const LogicalType &type, F &&func, LEAF &&is_leaf);
+
 private:
 	struct VisitorFrame {
 		LogicalType original_type;
@@ -139,13 +143,18 @@ inline LogicalType TypeVisitor::RebuildType(const VisitorFrame &frame, vector<Lo
 
 template <class F>
 inline LogicalType TypeVisitor::VisitReplace(const LogicalType &type, F &&func) {
+	return VisitReplace(type, func, [](const LogicalType &) { return false; });
+}
+
+template <class F, class LEAF>
+inline LogicalType TypeVisitor::VisitReplace(const LogicalType &type, F &&func, LEAF &&is_leaf) {
 	vector<VisitorFrame> postfix_stack;
 	vector<reference<const LogicalType>> worklist {type};
 
 	while (!worklist.empty()) {
 		const auto &current = worklist.back().get();
 		worklist.pop_back();
-		auto child_count = PushChildren(current, worklist);
+		auto child_count = is_leaf(current) ? 0 : PushChildren(current, worklist);
 		postfix_stack.push_back({current, child_count});
 	}
 

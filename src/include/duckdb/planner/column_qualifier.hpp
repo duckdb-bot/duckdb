@@ -49,6 +49,8 @@ public:
 	                                           unique_ptr<FunctionExpression> &qualified);
 	//! Look up the function a call refers to, rewriting the call in place into the form it resolves to
 	optional_ptr<CatalogEntry> QualifyFunction(FunctionExpression &function);
+	//! Look up the function a call refers to, and whether the call is a dot-call that gets a receiver
+	optional_ptr<CatalogEntry> LookupFunction(const FunctionExpression &function, bool &has_receiver);
 
 	//! How a call is rewritten into the form it resolves to
 	struct FunctionQualification {
@@ -75,7 +77,9 @@ private:
 	bool TableNameExists(const Identifier &table_name);
 	//! Whether the name is a lambda parameter of an enclosing lambda (while qualifying or binding its body)
 	bool IsActiveLambdaParameter(const Identifier &name);
-	optional_ptr<CatalogEntry> ResolveFunction(const FunctionExpression &function, FunctionQualification &result);
+	//! The receiver of a dot-call is qualified as a column unless qualify_receiver is false
+	optional_ptr<CatalogEntry> ResolveFunction(const FunctionExpression &function, FunctionQualification &result,
+	                                           bool qualify_receiver = true);
 
 	unique_ptr<ParsedExpression> QualifyColumnNameInternal(const ColumnRefExpression &col_ref, ErrorData &error);
 };

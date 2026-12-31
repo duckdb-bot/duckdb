@@ -1,0 +1,123 @@
+# name: test/sql/transactions/failed_commit_rolls_back_temp_and_system.test
+# description: A COMMIT that fails in the database also undoes what the transaction did in the temp and system catalogs
+# group: [transactions]
+
+statement ok
+ATTACH ':memory:' AS db;
+
+statement ok
+CREATE TABLE db.main.t (i INTEGER PRIMARY KEY);
+
+statement ok con1
+CREATE TEMPORARY TABLE staging (i INTEGER);
+
+statement ok con1
+BEGIN
+
+# the database is the first one that the transaction uses
+statement ok con1
+INSERT INTO db.main.t VALUES (1);
+
+statement ok con1
+INSERT INTO staging VALUES (42);
+
+statement ok con1
+CREATE TEMPORARY TABLE created_late (i INTEGER);
+
+# the system transaction undoes an ATTACH
+statement ok con1
+ATTACH ':memory:' AS att;
+
+# another connection commits the same key first
+statement ok con2
+INSERT INTO db.main.t VALUES (1);
+
+statement error con1
+COMMIT
+----
+Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "1"
+
+# nothing of the failed transaction is left
+query III con1
+SELECT (SELECT count(*) FROM staging), (SELECT count(*) FROM duckdb_tables() WHERE table_name = 'created_late'), (SELECT count(*) FROM duckdb_databases() WHERE database_name = 'att');
+----
+0	0	0
+
+# what the transaction deletes or drops in the temp catalog is back as well
+statement ok con1
+INSERT INTO staging VALUES (7);
+
+statement ok con1
+CREATE TEMPORARY TABLE dropped_late AS SELECT 8 AS i;
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO db.main.t VALUES (2);
+
+statement ok con1
+DELETE FROM staging;
+
+statement ok con1
+DROP TABLE dropped_late;
+
+statement ok con2
+INSERT INTO db.main.t VALUES (2);
+
+statement error con1
+COMMIT
+----
+Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "2"
+
+query II con1
+SELECT (SELECT i FROM staging), (SELECT i FROM dropped_late);
+----
+7	8
+
+# the temp catalog commits before the system catalog, so its failed commit undoes the ATTACH
+statement ok con1
+CREATE TEMPORARY TABLE deferred_key (i INTEGER PRIMARY KEY DEFERRED);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO deferred_key VALUES (1), (1);
+
+statement ok con1
+ATTACH ':memory:' AS att;
+
+statement error con1
+COMMIT
+----
+Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "1"
+
+query II con1
+SELECT (SELECT count(*) FROM deferred_key), (SELECT count(*) FROM duckdb_databases() WHERE database_name = 'att');
+----
+0	0
+
+# a commit that succeeds keeps all of it
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO db.main.t VALUES (3);
+
+statement ok con1
+INSERT INTO staging VALUES (43);
+
+statement ok con1
+CREATE TEMPORARY TABLE created_late (i INTEGER);
+
+statement ok con1
+ATTACH ':memory:' AS att;
+
+statement ok con1
+COMMIT
+
+query IIII con1
+SELECT (SELECT count(*) FROM db.main.t), (SELECT count(*) FROM staging), (SELECT count(*) FROM duckdb_tables() WHERE table_name = 'created_late'), (SELECT count(*) FROM duckdb_databases() WHERE database_name = 'att');
+----
+3	2	1	1

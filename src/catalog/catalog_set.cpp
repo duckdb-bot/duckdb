@@ -335,8 +335,20 @@ bool CatalogSet::RenameEntryInternal(CatalogTransaction transaction, CatalogEntr
 }
 
 bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &name, AlterInfo &alter_info) {
+	const bool adds_overloads =
+	    alter_info.type == AlterType::ALTER_SCALAR_FUNCTION || alter_info.type == AlterType::ALTER_TABLE_FUNCTION;
+	unique_lock<mutex> write_lock(catalog.GetWriteLock(), std::defer_lock);
+	if (adds_overloads) {
+		// overloads can be added in place, so no other writer may come between looking up the entry and changing it
+		write_lock.lock();
+	}
 	// If the entry does not exist, we error
-	auto entry = GetEntry(transaction, name);
+	auto lookup = GetEntryDetailed(transaction, name);
+	if (adds_overloads && lookup.reason == EntryLookup::FailureReason::INVISIBLE) {
+		// a transaction has committed a version that this writer does not see
+		throw TransactionException("Catalog write-write conflict on alter with %s", name);
+	}
+	auto entry = lookup.result;
 	if (!entry) {
 		return false;
 	}
@@ -356,7 +368,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		// Use the existing entry to create the altered entry
 		value = entry->AlterEntry(transaction, alter_info);
 		if (!value) {
-			// alter failed, but did not result in an error
+			// the alter produced no new entry, since it changed nothing or altered the entry in place
 			return true;
 		}
 	}
@@ -375,7 +387,9 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	}
 
 	// lock the catalog for writing
-	unique_lock<mutex> write_lock(catalog.GetWriteLock());
+	if (!write_lock.owns_lock()) {
+		write_lock.lock();
+	}
 	// lock this catalog set to disallow reading
 	unique_lock<mutex> read_lock(catalog_lock);
 

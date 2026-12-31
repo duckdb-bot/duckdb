@@ -36,16 +36,29 @@ unique_ptr<CatalogEntry> ScalarFunctionCatalogEntry::AlterEntry(CatalogTransacti
 	}
 	auto &add_overloads = function_info.Cast<AddScalarFunctionOverloadInfo>();
 
+	ScalarFunctionSet new_overloads = add_overloads.new_overloads->functions;
+	for (auto &function : new_overloads.functions) {
+		function = FinalizeFunction(*function);
+	}
 	ScalarFunctionSet new_set = functions;
-	if (!new_set.MergeFunctionSet(add_overloads.new_overloads->functions, true)) {
+	if (!new_set.MergeFunctionSet(new_overloads, true)) {
 		throw BinderException("Failed to add new function overloads to function %s: function overload already exists",
 		                      name);
 	}
+	auto new_descriptions = descriptions;
+	new_descriptions.insert(new_descriptions.end(), add_overloads.new_overloads->descriptions.begin(),
+	                        add_overloads.new_overloads->descriptions.end());
+	// a version that a transaction has replaced is left alone, and the catalog set reports the conflict
+	const bool is_newest_version = !HasParent();
+	if (!transaction.transaction && is_newest_version) {
+		// add the overloads in place, as a binder can hold a reference to this entry while it binds the arguments
+		functions = std::move(new_set);
+		descriptions = std::move(new_descriptions);
+		return nullptr;
+	}
 	CreateScalarFunctionInfo new_info(std::move(new_set));
 	new_info.internal = internal;
-	new_info.descriptions = descriptions;
-	new_info.descriptions.insert(new_info.descriptions.end(), add_overloads.new_overloads->descriptions.begin(),
-	                             add_overloads.new_overloads->descriptions.end());
+	new_info.descriptions = std::move(new_descriptions);
 	return make_uniq<ScalarFunctionCatalogEntry>(catalog, schema, new_info);
 }
 

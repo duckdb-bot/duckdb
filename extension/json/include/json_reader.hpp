@@ -156,6 +156,33 @@ public:
 
 enum class JSONFileReadType { SCAN_ENTIRE_FILE, SCAN_PARTIAL };
 
+//! Where a scan stands in the members of a GeoJSON FeatureCollection that follow its "features" array
+struct FeatureCollectionMembers {
+	//! How many objects and arrays of these members are open
+	idx_t depth = 0;
+	//! Whether the scan is inside a string, and after a backslash in that string
+	bool in_string = false;
+	bool escaped = false;
+	//! Whether the scan is after the colon of a member of the collection itself, where its value stands
+	bool in_value = false;
+	//! Whether that member is "type"
+	bool is_type = false;
+	//! The start of the key or of the string value of that member, as far as it is read
+	string text;
+};
+
+//! The parts of a file of GeoJSON FeatureCollections that a scan passes through
+enum class FeatureCollectionPart : uint8_t {
+	//! The values of a "features" array, which are read like those of any other array
+	FEATURES,
+	//! After the bracket that opens a "features" array
+	FEATURES_START,
+	//! The members of a collection that follow its "features" array
+	OTHER_MEMBERS,
+	//! After the brace that closes a collection
+	NEXT_COLLECTION
+};
+
 struct JSONReaderScanState {
 	explicit JSONReaderScanState(ClientContext &context, Allocator &global_allocator,
 	                             idx_t reconstruct_buffer_capacity);
@@ -197,9 +224,10 @@ struct JSONReaderScanState {
 	bool is_first_scan = false;
 	//! Whether this is the last batch of the file
 	bool is_last = false;
-	//! Whether the remainder of the file is deliberately not read (everything after a FeatureCollection's
-	//! "features" array), i.e. no further buffers should be read even if the file has more data
-	bool skip_remainder_of_file = false;
+	//! The part of a file of GeoJSON FeatureCollections that the scan is in
+	FeatureCollectionPart collection_part = FeatureCollectionPart::FEATURES;
+	//! Where the scan stands in the members that follow a "features" array
+	FeatureCollectionMembers other_members;
 	//! Buffer to reconstruct split values
 	optional_idx batch_index;
 
@@ -287,6 +315,9 @@ public:
 
 private:
 	void SkipOverArrayStart(JSONReaderScanState &scan_state);
+	//! Moves the scan to the next Feature of the file once a "features" array has started or ended.
+	//! Returns false when the buffer ends before that Feature
+	bool SkipToNextFeature(JSONReaderScanState &scan_state);
 	void AutoDetect(Allocator &allocator, idx_t buffer_size);
 	bool CopyRemainderFromPreviousBuffer(JSONReaderScanState &scan_state);
 	void FinalizeBufferInternal(JSONReaderScanState &scan_state, AllocatedData &buffer, idx_t buffer_index);
@@ -339,8 +370,8 @@ private:
 	AllocatedData auto_detect_data;
 	idx_t auto_detect_data_size = 0;
 
-	//! Whether this file is a GeoJSON FeatureCollection, i.e. the rows live in its "features" array rather than at
-	//! the top level. The array itself is then read using the regular JSONFormat::ARRAY handling
+	//! Whether this file holds GeoJSON FeatureCollections, i.e. the rows live in their "features" arrays rather than
+	//! at the top level. The arrays themselves are then read using the regular JSONFormat::ARRAY handling
 	bool skip_feature_collection_prefix = false;
 
 	//! The first error we found in the file (if any)

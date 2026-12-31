@@ -1171,12 +1171,14 @@ static Value MakeTemporalValue(LogicalTypeId type_id, int64_t result) {
 }
 
 //! Adjust a temporal Value by margin (positive = widen upper bound, negative = widen lower bound).
-//! The margin is in native units of the value's type. Returns false on overflow (filter not useful).
+//! The margin is in native units of the value's type. Returns false if the result is out of range (filter not useful).
 static bool AdjustTemporalValue(Value &val, int64_t margin) {
 	if (margin == 0) {
 		return true;
 	}
 	int64_t raw;
+	// TIMESTAMP_S and TIMESTAMP_MS have values beyond the range of TIMESTAMP, which cannot be printed
+	int64_t limit = NumericLimits<int64_t>::Maximum();
 	switch (val.type().id()) {
 	case LogicalTypeId::TIMESTAMP:
 		raw = val.GetValueUnsafe<timestamp_t>().value;
@@ -1189,9 +1191,11 @@ static bool AdjustTemporalValue(Value &val, int64_t margin) {
 		break;
 	case LogicalTypeId::TIMESTAMP_MS:
 		raw = val.GetValueUnsafe<timestamp_ms_t>().value;
+		limit /= Interval::MICROS_PER_MSEC;
 		break;
 	case LogicalTypeId::TIMESTAMP_SEC:
 		raw = val.GetValueUnsafe<timestamp_sec_t>().value;
+		limit /= Interval::MICROS_PER_SEC;
 		break;
 	case LogicalTypeId::TIMESTAMP_NS:
 		raw = val.GetValueUnsafe<timestamp_ns_t>().value;
@@ -1205,6 +1209,10 @@ static bool AdjustTemporalValue(Value &val, int64_t margin) {
 	int64_t result;
 	if (!TryAddOperator::Operation(raw, margin, result)) {
 		return false;
+	}
+	if (result < -limit || result > limit) {
+		// Only an infinite value is cast to an infinite value, so such a bound holds without the margin
+		return !timestamp_t(raw).IsFinite();
 	}
 	val = MakeTemporalValue(val.type().id(), result);
 	return true;

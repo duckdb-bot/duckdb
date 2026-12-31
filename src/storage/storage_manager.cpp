@@ -53,6 +53,7 @@
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/in_memory_checkpoint.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
+#include "duckdb/catalog/default/default_types.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
@@ -445,6 +446,30 @@ void StorageManager::CheckDecimalWidthIsSupported(const LogicalType &type, const
 	}
 }
 
+//! Throws when a stored cast to this type cannot be written at the storage version of the database
+static void CheckCastTargetIsSupported(const StorageManager &storage_manager, const LogicalType &target) {
+	storage_manager.CheckDecimalWidthIsSupported(target, "casts");
+	if (!storage_manager.IsLoaded()) {
+		// a release without GEOGRAPHY can have stored a cast to a user type with that name
+		return;
+	}
+	// a GEOGRAPHY cannot be written below its storage version at all, so it is refused as the type of a column is
+	TypeVisitor::Contains(target, [&](const LogicalType &type) {
+		auto type_id = type.id();
+		if (type_id == LogicalTypeId::UNBOUND) {
+			// with a coordinate system it does not bind without a connection
+			auto &type_expr = UnboundType::GetTypeExpression(type)->Cast<TypeExpression>();
+			if (!type_expr.GetChildren().empty()) {
+				type_id = DefaultTypeGenerator::GetDefaultType(type_expr.GetTypeName());
+			}
+		}
+		if (type_id == LogicalTypeId::GEOGRAPHY) {
+			storage_manager.CheckTypeIsSupported(LogicalType::GEOGRAPHY());
+		}
+		return false;
+	});
+}
+
 void StorageManager::CheckExpressionDecimalsAreSupported(const ParsedExpression &expression) const {
 	if (GetStorageVersion() >= StorageVersion::V2_0_0) {
 		// from v2.0.0 on a CAST stores its target as a type expression, which the reading engine binds itself
@@ -458,8 +483,7 @@ void StorageManager::CheckExpressionDecimalsAreSupported(const ParsedExpression 
 		work.pop_back();
 		switch (expr.GetExpressionClass()) {
 		case ExpressionClass::CAST:
-			CheckDecimalWidthIsSupported(UnboundType::TryDefaultBind(expr.Cast<CastExpression>().TargetType()),
-			                             "casts");
+			CheckCastTargetIsSupported(*this, UnboundType::TryDefaultBind(expr.Cast<CastExpression>().TargetType()));
 			break;
 		case ExpressionClass::SUBQUERY:
 			CheckQueryDecimalsAreSupported(*expr.Cast<SubqueryExpression>().Subquery()->node);

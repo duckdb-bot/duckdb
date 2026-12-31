@@ -9,6 +9,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 
 namespace duckdb {
@@ -119,8 +120,12 @@ unique_ptr<Filter> CreateAuxiliaryFilter(ClientContext &context, const Expressio
 	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN, e_b->Copy());
 	auto e_c = make_uniq<BoundConstantExpression>(std::move(e_c_value));
 	auto aux_comp = BoundComparisonExpression::Create(aux_type, std::move(e_b), std::move(e_c));
-	auto aux_expr = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(aux_comp),
-	                                                      std::move(e_b_is_null));
+	unique_ptr<Expression> aux_expr = make_uniq<BoundConjunctionExpression>(
+	    ExpressionType::CONJUNCTION_OR, std::move(aux_comp), std::move(e_b_is_null));
+	if (aux_expr->CanThrow()) {
+		//	e(b) must not fail on rows that never reach the window
+		aux_expr = ExpressionBarrier::Wrap(std::move(aux_expr));
+	}
 	auto aux_filter = make_uniq<Filter>(std::move(aux_expr));
 	aux_filter->ExtractBindings();
 	aux_filter->ExtractBarrier();

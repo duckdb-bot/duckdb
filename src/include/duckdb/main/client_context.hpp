@@ -439,7 +439,7 @@ private:
 	ErrorData EndQueryInternal(ClientContextLock &lock, bool success, bool invalidate_transaction,
 	                           optional_ptr<ErrorData> previous_error);
 	//! End the query in the profiler; a failure to emit the profile becomes the error unless there is one already
-	void EndQueryProfiling(ErrorData &error);
+	void EndQueryProfiling(ErrorData &error, bool failed);
 	//! The result of the finished query. For a statement that expands into several and returns no rows, that is an
 	//! empty result in the query's format, the way a statement that returns nothing reports
 	unique_ptr<QueryResult> TakeFinishedResultInternal(ClientContextLock &lock);

@@ -763,11 +763,14 @@ unique_ptr<PreparedStatement> ClientContext::Prepare(const string &query) {
 		if (statements.size() > 1) {
 			throw InvalidInputException("Cannot prepare multiple statements at once!");
 		}
-		return PrepareInternal(*lock, std::move(statements[0]));
+		auto prepared = PrepareInternal(*lock, std::move(statements[0]));
+		// a statement that is kept as written has run nothing yet, so nothing has ended its profile
+		QueryProfiler::Get(*this).DiscardQuery();
+		return prepared;
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		// a parse error has started the profiler without running a statement
-		EndQueryProfiling(error);
+		EndQueryProfiling(error, true);
 		return ErrorResult<PreparedStatement>(std::move(error), query);
 	}
 }
@@ -829,26 +832,40 @@ static bool HasBoundParameterValues(const SQLStatement &statement) {
 unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
                                                        const QueryParameters &parameters, bool verify,
                                                        Retention retention) {
+	// the statement is moved into the query - keep the source text for error reporting
+	auto query = statement->query;
+	// until the query begins, no active query ends the profile
+	auto end_before_begin = [&](unique_ptr<QueryResult> result) {
+		ErrorData error;
+		EndQueryProfiling(error, result->HasError());
+		if (error.HasError() && !result->HasError()) {
+			return ErrorResult<QueryResult>(std::move(error), query);
+		}
+		return result;
+	};
 	// CONNECT chokepoint: when connected, non-control SQL is rewritten in place and falls through to
 	// the normal pipeline. No recursion — the rewrite goes through SubmitStatementInternal, not back here.
 	bool outside_local_transaction = false;
 	if (is_connected) {
 		if (!IsConnectControlStatement(statement->type)) {
+			// a statement that is not routed fails before its query starts
+			auto fail_to_route = [&](ErrorData error) {
+				auto result = ErrorResult<QueryResult>(std::move(error), query);
+				QueryProfiler::Get(*this).StartQuery(query);
+				return end_before_begin(std::move(result));
+			};
 			// Parameterized prepared statements would need parameter substitution we don't do in v0 — reject.
 			// No-param prepared statements have a fully-resolved `query` already, route them.
 			if (HasBoundParameterValues(*statement) ||
 			    (parameters.statement_args && !parameters.statement_args->empty())) {
-				return ErrorResult<QueryResult>(ErrorData(InvalidInputException(CONNECTED_PARAMETERS_ERROR)),
-				                                statement->query);
+				return fail_to_route(ErrorData(InvalidInputException(CONNECTED_PARAMETERS_ERROR)));
 			}
 			auto live = TryGetConnectedCatalog();
 			if (!live) {
 				// Target was detached elsewhere; user must explicitly DISCONNECT to clear is_connected.
-				return ErrorResult<QueryResult>(
-				    ErrorData(InvalidInputException(
-				        "The connected database has been detached out from under this connection. Issue "
-				        "DISCONNECT to clear the connection before running further SQL.")),
-				    statement->query);
+				return fail_to_route(ErrorData(InvalidInputException(
+				    "The connected database has been detached out from under this connection. Issue "
+				    "DISCONNECT to clear the connection before running further SQL.")));
 			}
 			// Dispatch via the catalog — Supports(CONNECT) was validated at CONNECT time, so RemoteExecute
 			// is contracted to be implemented. Wrap the returned TableRef into a SelectStatement.
@@ -857,7 +874,7 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 				remote_ref = live->GetCatalog().RemoteExecute(*this, statement->query);
 			} catch (std::exception &ex) {
 				AttachedDatabase::InvokeCloseIfLastReference(live, *this);
-				return ErrorResult<QueryResult>(ErrorData(ex), statement->query);
+				return fail_to_route(ErrorData(ex));
 			}
 			auto rewritten = WrapAsSelect(std::move(remote_ref));
 			// the rewrite is invisible to the user - keep reporting the SQL they issued
@@ -870,20 +887,9 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 			// statement is now SELECT * FROM <remote-ref>; fall through.
 		}
 	}
-	// the statement is moved into the query - keep the source text for error reporting
-	auto query = statement->query;
 	const auto statement_type = statement->type;
 	// start the query before it can fail, so that a failure replaces the previous profile and counters
 	QueryProfiler::Get(*this).StartQuery(query);
-	// until the query begins, no active query ends the profile
-	auto end_before_begin = [&](unique_ptr<QueryResult> result) {
-		ErrorData error;
-		EndQueryProfiling(error);
-		if (error.HasError() && !result->HasError()) {
-			return ErrorResult<QueryResult>(std::move(error), query);
-		}
-		return result;
-	};
 	const bool has_parameters =
 	    !statement->named_param_map.empty() || (parameters.statement_args && !parameters.statement_args->empty());
 	PreprocessedStatement preprocessed;
@@ -1014,10 +1020,14 @@ unique_ptr<QueryResult> ClientContext::Query(unique_ptr<SQLStatement> statement,
 
 unique_ptr<QueryResult> ClientContext::Query(const string &query, QueryParameters query_parameters) {
 	auto lock = LockContext();
+	// a refused query has started no profile, the one that runs belongs to the open result
+	if (auto refusal = InitialCleanup<QueryResult>(*lock)) {
+		return refusal;
+	}
 	auto result = QueryInternal(*lock, query, std::move(query_parameters));
 	// a query that fails before any statement runs, e.g. with a parser error, has started the profiler
 	ErrorData error;
-	EndQueryProfiling(error);
+	EndQueryProfiling(error, result->HasError());
 	if (error.HasError() && !result->HasError()) {
 		return ErrorResult<QueryResult>(std::move(error), query);
 	}
@@ -1026,10 +1036,6 @@ unique_ptr<QueryResult> ClientContext::Query(const string &query, QueryParameter
 
 unique_ptr<QueryResult> ClientContext::QueryInternal(ClientContextLock &lock, const string &query,
                                                      QueryParameters query_parameters) {
-	// The lazy path drives its own parse iterator, so it clears leftover query state (interrupt flag, etc.) itself
-	if (auto refusal = InitialCleanup<QueryResult>(lock)) {
-		return refusal;
-	}
 	auto &profiler = QueryProfiler::Get(*this);
 	profiler.StartQuery(query);
 	// ParseIterator's constructor runs UTF-8 validation / Unicode-space strip and can throw — route
@@ -1155,7 +1161,7 @@ unique_ptr<QueryResult> ClientContext::Submit(const string &query, const QueryPa
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		// a parse error has started the profiler without running a statement
-		EndQueryProfiling(error);
+		EndQueryProfiling(error, true);
 		return ErrorResult<QueryResult>(std::move(error), query);
 	}
 }

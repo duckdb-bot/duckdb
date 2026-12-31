@@ -70,6 +70,7 @@ public:
 	ReadSingleJSONFileLocalState(ClientContext &context, JSONScanGlobalState &gstate) : state(context, gstate) {
 		// the transform options are thread-local
 		state.transform_options = gstate.transform_options;
+		state.transform_options.context = context;
 	}
 
 public:

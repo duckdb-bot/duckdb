@@ -8,6 +8,7 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -28,14 +29,38 @@ void JSONScanData::InitializeFormats() {
 	InitializeFormats(options.auto_detect);
 }
 
+//! Whether the cast from text reads a sample of a timestamp format like the format does, e.g. for the ISO format
+static bool CastReadsFormat(const string &user_format) {
+	// a name that the cast reads stands in for %Z
+	const auto format = StringUtil::Replace(StringUtil::Replace(user_format, " %Z", " UTC"), "%Z", "Z");
+	// no two parts of this timestamp are equal, so the results differ when the cast swaps them
+	const auto text = StrfTimeFormat::Format(Timestamp::FromString("2001-02-03 04:05:06.789", false), format);
+
+	StrpTimeFormat::ParseResult parsed;
+	timestamp_t format_result;
+	timestamp_t cast_result;
+	bool has_offset = false;
+	string_t time_zone(nullptr, 0);
+	return StrpTimeFormat::TryParse(format, text, parsed) && parsed.TryToTimestamp(format_result) &&
+	       Timestamp::TryConvertTimestampTZ(text.c_str(), text.size(), cast_result, false, has_offset, time_zone) ==
+	           TimestampCastResult::SUCCESS &&
+	       format_result == cast_result && (time_zone.Empty() || StringUtil::CIEquals(time_zone.GetString(), "UTC"));
+}
+
 void JSONScanData::InitializeFormats(bool auto_detect_p) {
 	type_id_map_t<vector<StrpTimeFormat>> candidate_formats;
+	bool cast_reads_timestamp_format = false;
 	// Initialize date_format_map if anything was specified
 	if (!options.date_format.empty()) {
 		DateFormatMap::AddFormat(candidate_formats, LogicalTypeId::DATE, options.date_format);
 	}
 	if (!options.timestamp_format.empty()) {
-		DateFormatMap::AddFormat(candidate_formats, LogicalTypeId::TIMESTAMP, options.timestamp_format);
+		// Detected formats are for TIMESTAMP only, but a specified format is for every timestamp type
+		for (auto type : {LogicalTypeId::TIMESTAMP, LogicalTypeId::TIMESTAMP_SEC, LogicalTypeId::TIMESTAMP_MS,
+		                  LogicalTypeId::TIMESTAMP_NS, LogicalTypeId::TIMESTAMP_TZ, LogicalTypeId::TIMESTAMP_TZ_NS}) {
+			DateFormatMap::AddFormat(candidate_formats, type, options.timestamp_format);
+		}
+		cast_reads_timestamp_format = CastReadsFormat(options.timestamp_format);
 	}
 
 	if (auto_detect_p) {
@@ -65,6 +90,7 @@ void JSONScanData::InitializeFormats(bool auto_detect_p) {
 		}
 	}
 	date_format_map = make_uniq<DateFormatMap>(std::move(candidate_formats));
+	date_format_map->cast_reads_timestamp_format = cast_reads_timestamp_format;
 }
 
 JSONScanGlobalState::JSONScanGlobalState(ClientContext &context, const JSONScanData &json_data_p,

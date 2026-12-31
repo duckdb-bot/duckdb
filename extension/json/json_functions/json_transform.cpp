@@ -520,6 +520,109 @@ static bool TransformFromStringWithFormat(yyjson_val *vals[], Vector &result, co
 	return success;
 }
 
+//! Rewrites a timestamp from the format of the user to the format that the cast from text reads
+static bool TryRewriteTimestamp(const StrpTimeFormat &format, const bool is_tz, const string_t &input, StringHeap &heap,
+                                string_t &result, string &error_message) {
+	StrpTimeFormat::ParseResult parsed;
+	if (!format.Parse(input, parsed)) {
+		error_message = parsed.FormatError(input, format.format_specifier);
+		return false;
+	}
+	if (parsed.is_special) {
+		// the cast reads infinity and epoch as well
+		result = input;
+		return true;
+	}
+	const auto &tz = parsed.tz;
+	if (!tz.empty() && (StringUtil::CharacterIsDigit(tz[0]) || tz[0] == ':')) {
+		// %Z also reads digits and colons, those are a part of the time that the format does not have
+		error_message = StringUtil::Format("Unknown TimeZone '%s'", tz);
+		return false;
+	}
+	// the cast rounds the fraction, so it gets every digit
+	const auto nanos = parsed.data[6];
+	parsed.data[6] = 0;
+	timestamp_t timestamp;
+	if (!parsed.TryToTimestamp(timestamp)) {
+		error_message = Timestamp::RangeError(input);
+		return false;
+	}
+	auto text = Timestamp::ToString(timestamp);
+	if (nanos != 0) {
+		text += StringUtil::Format(".%09d", nanos);
+	}
+	if (is_tz && format.HasFormatSpecifier(StrTimeSpecifier::UTC_OFFSET)) {
+		// the timestamp is in UTC now
+		text += "Z";
+	} else if (is_tz && !tz.empty()) {
+		// the cast expects a space in front of a name, but not in front of Z or an offset
+		const bool is_name = tz != "Z" && tz[0] != '+' && tz[0] != '-';
+		text += (is_name ? " " : "") + tz;
+	}
+	result = heap.AddString(text);
+	return true;
+}
+
+//! Reads the timestamp types that only have a format when the user specified one
+static bool TransformTimestampWithUserFormat(yyjson_val *vals[], Vector &result, const idx_t count,
+                                             JSONTransformOptions &options) {
+	const auto type_id = result.GetType().id();
+	const bool is_tz = type_id == LogicalTypeId::TIMESTAMP_TZ || type_id == LogicalTypeId::TIMESTAMP_TZ_NS;
+	const auto &format = options.date_format_map->GetFormat(type_id);
+	const bool cast_reads_format = options.date_format_map->cast_reads_timestamp_format;
+
+	Vector string_vector(LogicalTypeId::VARCHAR, count);
+	bool success = JSONTransform::GetStringVector(vals, count, result.GetType(), string_vector, options);
+	FlatVector::SetSize(string_vector, count);
+
+	// the error is the one of the first value that fails
+	auto set_error = [&](const string &error_message, const idx_t row) {
+		if (options.strict_cast && (success || row < options.object_index)) {
+			options.error_message = error_message;
+			options.object_index = row;
+			success = false;
+		}
+	};
+
+	// the cast needs a space in front of a name, and it ignores the offset for types without a time zone
+	if (!cast_reads_format || format.HasFormatSpecifier(StrTimeSpecifier::TZ_NAME) ||
+	    (!is_tz && format.HasFormatSpecifier(StrTimeSpecifier::UTC_OFFSET))) {
+		Vector rewritten_vector(LogicalTypeId::VARCHAR, count);
+		auto writer = FlatVector::Writer<string_t>(rewritten_vector, count);
+		for (auto entry : string_vector.Values<string_t>()) {
+			string_t rewritten;
+			string error_message;
+			if (!entry.IsValid()) {
+				writer.WriteNull();
+			} else if (TryRewriteTimestamp(format, is_tz, entry.GetValue(), writer.GetHeap(), rewritten,
+			                               error_message)) {
+				writer.WriteStringRef(rewritten);
+			} else if (cast_reads_format) {
+				// the cast can still read text that does not match, or it gives the error
+				writer.WriteStringRef(entry.GetValue());
+			} else {
+				writer.WriteNull();
+				set_error(error_message, entry.GetIndex());
+			}
+		}
+		string_vector.Reference(rewritten_vector);
+	}
+
+	string error_message;
+	if (!VectorOperations::TryCast(*options.context, string_vector, result, count, &error_message)) {
+		idx_t error_row = 0;
+		const auto &result_validity = FlatVector::Validity(result);
+		for (auto entry : string_vector.ValidValues<string_t>()) {
+			if (!result_validity.RowIsValid(entry.GetIndex())) {
+				error_row = entry.GetIndex();
+				break;
+			}
+		}
+		set_error(error_message, error_row);
+	}
+	return success;
+}
+
 static bool TransformToString(yyjson_val *vals[], yyjson_alc *alc, Vector &result, const idx_t count,
                               const JSONTransformOptions &options) {
 	auto data = FlatVector::GetDataMutable<string_t>(result);
@@ -1143,6 +1246,9 @@ bool JSONTransform::Transform(yyjson_val *vals[], yyjson_alc *alc, Vector &resul
 	    options.date_format_map->HasFormats(result_type.id())) {
 		// Auto-detected date/timestamp format during sampling
 		return TransformFromStringWithFormat(vals, result, count, options);
+	}
+	if (options.date_format_map && options.date_format_map->HasFormats(result_type.id())) {
+		return TransformTimestampWithUserFormat(vals, result, count, options);
 	}
 
 	if (result_type.IsJSONType()) {

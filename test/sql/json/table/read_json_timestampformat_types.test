@@ -1,0 +1,370 @@
+# name: test/sql/json/table/read_json_timestampformat_types.test
+# description: The timestampformat option is for every timestamp type
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT unnest(['31/12/1999 10:11:12', '01/02/2020 03:04:05', 'infinity', NULL]) AS z) TO '{TEST_DIR}/day_first.json';
+
+statement ok
+COPY (SELECT '2020-01-02 03:04:05' AS z) TO '{TEST_DIR}/iso.json';
+
+statement ok
+COPY (SELECT unnest(['01/02/2020 03:04:05+05:30', 'infinity']) AS z) TO '{TEST_DIR}/day_first_offset.json';
+
+statement ok
+COPY (SELECT '2020-01-02 03:04:05-08' AS z) TO '{TEST_DIR}/iso_offset.json';
+
+foreach type TIMESTAMP TIMESTAMP_S TIMESTAMP_MS TIMESTAMP_NS TIMESTAMPTZ TIMESTAMPTZ_NS
+
+query I
+SELECT replace(z::VARCHAR, '+00', '') FROM read_json('{TEST_DIR}/day_first.json', columns={z: '{type}'}, timestampformat='%d/%m/%Y %H:%M:%S')
+----
+1999-12-31 10:11:12
+2020-02-01 03:04:05
+infinity
+NULL
+
+# without the format, this text is the second of January
+query I
+SELECT replace(z::VARCHAR, '+00', '') FROM read_json('{TEST_DIR}/iso.json', columns={z: '{type}'}, timestampformat='%Y-%d-%m %H:%M:%S')
+----
+2020-02-01 03:04:05
+
+query I
+SELECT replace(z::VARCHAR, '+00', '') FROM read_json('{TEST_DIR}/day_first_offset.json', columns={z: '{type}'}, timestampformat='%d/%m/%Y %H:%M:%S%z')
+----
+2020-01-31 21:34:05
+infinity
+
+query I
+SELECT replace(z::VARCHAR, '+00', '') FROM read_json('{TEST_DIR}/iso_offset.json', columns={z: '{type}'}, timestampformat='%Y-%m-%d %H:%M:%S%z')
+----
+2020-01-02 11:04:05
+
+endloop
+
+statement ok
+COPY (SELECT unnest(['02.01.2020 03:04:05.123456789', '02.01.2020 03:04:05.0234565']) AS z) TO '{TEST_DIR}/nanos.json';
+
+foreach type TIMESTAMP_NS TIMESTAMPTZ_NS
+
+query I
+SELECT epoch_ns(z) FROM read_json('{TEST_DIR}/nanos.json', columns={z: '{type}'}, timestampformat='%d.%m.%Y %H:%M:%S.%n')
+----
+1577934245123456789
+1577934245023456500
+
+endloop
+
+# the cast rounds the fraction, a half to the even digit
+query I
+SELECT z::VARCHAR FROM read_json('{TEST_DIR}/nanos.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='%d.%m.%Y %H:%M:%S.%n')
+----
+2020-01-02 03:04:05.123457+00
+2020-01-02 03:04:05.023456+00
+
+# also when the date is outside of the range of nanoseconds
+statement ok
+COPY (SELECT '02.01.1500 03:04:05.1234565' AS z) TO '{TEST_DIR}/no_nanos.json';
+
+query I
+SELECT z::VARCHAR FROM read_json('{TEST_DIR}/no_nanos.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='%d.%m.%Y %H:%M:%S.%n')
+----
+1500-01-02 03:04:05.123456+00
+
+statement error
+SELECT z FROM read_json('{TEST_DIR}/no_nanos.json', columns={z: 'TIMESTAMPTZ_NS'}, timestampformat='%d.%m.%Y %H:%M:%S.%n')
+----
+in line 1
+
+# the cast reads the ISO format, so it also reads the values that miss a part of it
+statement ok
+COPY (SELECT unnest(['2020-01-02T03:04:05.5Z', '2020-01-02T03:04:05Z', NULL, '2020-01-02 03:04:05+01', 'x']) AS z) TO '{TEST_DIR}/iso_parts.json';
+
+foreach type TIMESTAMPTZ TIMESTAMPTZ_NS
+
+query I
+SELECT z::VARCHAR FROM read_json('{TEST_DIR}/iso_parts.json', columns={z: '{type}'}, timestampformat='iso', ignore_errors=true)
+----
+2020-01-02 03:04:05.5+00
+2020-01-02 03:04:05+00
+NULL
+2020-01-02 02:04:05+00
+NULL
+
+endloop
+
+# also when the types without a time zone need the format for the offset
+query I
+SELECT z FROM read_json('{TEST_DIR}/iso_parts.json', columns={z: 'TIMESTAMP_MS'}, timestampformat='%Y-%m-%d %H:%M:%S%z', ignore_errors=true)
+----
+2020-01-02 03:04:05.5
+2020-01-02 03:04:05
+NULL
+2020-01-02 02:04:05
+NULL
+
+statement error
+SELECT z FROM read_json('{TEST_DIR}/iso_parts.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='iso')
+----
+in line 5: invalid timestamp field format: "x"
+
+# errors name the line and the reason
+statement ok
+COPY (SELECT unnest(['01/02/2020 03:04:05', NULL, '30/02/2020 03:04:05', 'x']) AS z) TO '{TEST_DIR}/errors.json';
+
+statement error
+SELECT z FROM read_json('{TEST_DIR}/errors.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='%d/%m/%Y %H:%M:%S')
+----
+in line 3: timestamp field value out of range: "30/02/2020 03:04:05"
+
+statement error
+SELECT z FROM read_json('{TEST_DIR}/errors.json', columns={z: 'TIMESTAMP_S'}, timestampformat='%d/%m/%Y')
+----
+in line 1: Could not parse string "01/02/2020 03:04:05" according to format specifier "%d/%m/%Y"
+
+query I
+SELECT z FROM read_json('{TEST_DIR}/errors.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='%d/%m/%Y %H:%M:%S', ignore_errors=true)
+----
+2020-02-01 03:04:05+00
+NULL
+NULL
+NULL
+
+# the error is the one of the first value that fails, also next to a value that is not text
+statement ok
+COPY (SELECT unnest(['5'::JSON, '"x"'::JSON]) AS z) TO '{TEST_DIR}/number_first.json';
+
+statement ok
+COPY (SELECT unnest(['"x"'::JSON, '5'::JSON]) AS z) TO '{TEST_DIR}/text_first.json';
+
+foreach format iso %d/%m/%Y
+
+statement error
+SELECT z FROM read_json('{TEST_DIR}/number_first.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='{format}')
+----
+in line 1: Unable to cast '5' to TIMESTAMP WITH TIME ZONE
+
+statement error
+SELECT z FROM read_json('{TEST_DIR}/text_first.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='{format}')
+----
+<REGEX>:.*in line 1: .*"x".*
+
+endloop
+
+# digits and colons that are left of the time are no time zone
+statement ok
+COPY (SELECT unnest(['2020-02-01T03:04:05.000000789Z', '2020-02-01T03:04:05Z']) AS z) TO '{TEST_DIR}/left.json';
+
+foreach format %Y-%m-%dT%H:%M:%S.%f%Z %Y-%m-%dT%H:%M%Z
+
+query I
+SELECT epoch_ns(z) FROM read_json('{TEST_DIR}/left.json', columns={z: 'TIMESTAMPTZ_NS'}, timestampformat='{format}')
+----
+1580526245000000789
+1580526245000000000
+
+endloop
+
+statement ok
+COPY (SELECT '01/02/2020 03:04:05Z' AS z) TO '{TEST_DIR}/day_first_left.json';
+
+statement error
+SELECT z FROM read_json('{TEST_DIR}/day_first_left.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='%d/%m/%Y %H:%M%Z')
+----
+in line 1: Unknown TimeZone ':05Z'
+
+require icu
+
+statement ok
+SET TimeZone='America/New_York'
+
+# text without a time zone is in the time zone of the session
+foreach type TIMESTAMPTZ TIMESTAMPTZ_NS
+
+query I
+SELECT z::VARCHAR FROM read_json('{TEST_DIR}/day_first.json', columns={z: '{type}'}, timestampformat='%d/%m/%Y %H:%M:%S')
+----
+1999-12-31 10:11:12-05
+2020-02-01 03:04:05-05
+infinity
+NULL
+
+query I
+SELECT z::VARCHAR FROM read_json('{TEST_DIR}/iso.json', columns={z: '{type}'}, timestampformat='%Y-%m-%d %H:%M:%S')
+----
+2020-01-02 03:04:05-05
+
+query I
+SELECT z::VARCHAR FROM read_json('{TEST_DIR}/day_first_offset.json', columns={z: '{type}'}, timestampformat='%d/%m/%Y %H:%M:%S%z')
+----
+2020-01-31 16:34:05-05
+infinity
+
+endloop
+
+# names of time zones, an offset is read as well
+statement ok
+COPY (SELECT unnest(['01/02/2020 03:04:05 Asia/Tokyo', '01/02/2020 03:04:05 GMT', '01/02/2020 03:04:05 +05:30', '01/02/2020 03:04:05 Moon/Base', 'x']) AS z) TO '{TEST_DIR}/names.json';
+
+query I
+SELECT z FROM read_json('{TEST_DIR}/names.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='%d/%m/%Y %H:%M:%S %Z', ignore_errors=true)
+----
+2020-01-31 13:04:05-05
+2020-01-31 22:04:05-05
+2020-01-31 16:34:05-05
+NULL
+NULL
+
+statement error
+SELECT z FROM read_json('{TEST_DIR}/names.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='%d/%m/%Y %H:%M:%S %Z')
+----
+in line 4: Unknown TimeZone 'Moon/Base'
+
+# types without a time zone ignore the name
+foreach type TIMESTAMP TIMESTAMP_S TIMESTAMP_MS TIMESTAMP_NS
+
+query I
+SELECT z FROM read_json('{TEST_DIR}/names.json', columns={z: '{type}'}, timestampformat='%d/%m/%Y %H:%M:%S %Z', ignore_errors=true)
+----
+2020-02-01 03:04:05
+2020-02-01 03:04:05
+2020-02-01 03:04:05
+2020-02-01 03:04:05
+NULL
+
+endloop
+
+statement ok
+COPY (SELECT unnest(['2020-02-01T03:04:05Asia/Tokyo', '2020-02-01T03:04:05Z', '2020-02-01T03:04:05+05:30', '2020-02-01T03:04:05.5Z']) AS z) TO '{TEST_DIR}/iso_names.json';
+
+query I
+SELECT z FROM read_json('{TEST_DIR}/iso_names.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='%Y-%m-%dT%H:%M:%S%Z')
+----
+2020-01-31 13:04:05-05
+2020-01-31 22:04:05-05
+2020-01-31 16:34:05-05
+2020-01-31 22:04:05.5-05
+
+# the offset decides when there is a name as well, also next to a name that is unknown
+statement ok
+COPY (SELECT 'Sat, 1 Feb 2020 03:04:05 +0200 (CEST)' AS z) TO '{TEST_DIR}/both_zones.json';
+
+query I
+SELECT z FROM read_json('{TEST_DIR}/both_zones.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='%a, %-d %b %Y %H:%M:%S %z (%Z)')
+----
+2020-01-31 20:04:05-05
+
+# the cast finds the time zone at the end of a format that it reads
+statement ok
+COPY (SELECT '2020-02-01 03:04:05.5 UTC' AS utc, '2020-02-01 03:04:05-08' AS "offset") TO '{TEST_DIR}/iso_zones.json';
+
+foreach zone UTC %Z
+
+query I
+SELECT utc FROM read_json('{TEST_DIR}/iso_zones.json', columns={utc: 'TIMESTAMPTZ'}, timestampformat='%Y-%m-%d %H:%M:%S {zone}')
+----
+2020-01-31 22:04:05.5-05
+
+endloop
+
+query I
+SELECT "offset" FROM read_json('{TEST_DIR}/iso_zones.json', columns={"offset": 'TIMESTAMPTZ'}, timestampformat='%Y-%m-%d %H:%M:%S-08')
+----
+2020-02-01 06:04:05-05
+
+# other text of a format is skipped, as in strptime
+statement ok
+COPY (SELECT '2020-02-01 03:04:05 Uhr' AS iso, '01/02/2020 03:04:05 GMT' AS gmt) TO '{TEST_DIR}/skipped.json';
+
+query I
+SELECT iso FROM read_json('{TEST_DIR}/skipped.json', columns={iso: 'TIMESTAMPTZ'}, timestampformat='%Y-%m-%d %H:%M:%S Uhr')
+----
+2020-02-01 03:04:05-05
+
+query II
+SELECT gmt, strptime('01/02/2020 03:04:05 GMT', '%d/%m/%Y %H:%M:%S GMT')::TIMESTAMPTZ FROM read_json('{TEST_DIR}/skipped.json', columns={gmt: 'TIMESTAMPTZ'}, timestampformat='%d/%m/%Y %H:%M:%S GMT')
+----
+2020-02-01 03:04:05-05	2020-02-01 03:04:05-05
+
+# nested values
+statement ok
+COPY (
+	SELECT {z: '01/02/2020 03:04:05'} AS s,
+		['01/02/2020 03:04:05', NULL] AS l,
+		MAP {'01/02/2020 03:04:05': '02/02/2020 03:04:05'} AS m,
+		{z: '01/02/2020 03:04:05'} AS u
+) TO '{TEST_DIR}/nested.json';
+
+query IIII
+SELECT * FROM read_json('{TEST_DIR}/nested.json', columns={
+	s: 'STRUCT(z TIMESTAMPTZ)', l: 'TIMESTAMPTZ[2]', m: 'MAP(TIMESTAMPTZ, TIMESTAMPTZ)', u: 'UNION(z TIMESTAMPTZ, i INTEGER)'
+}, timestampformat='%d/%m/%Y %H:%M:%S')
+----
+{'z': '2020-02-01 03:04:05-05'}	['2020-02-01 03:04:05-05', NULL]	{'2020-02-01 03:04:05-05'='2020-02-02 03:04:05-05'}	2020-02-01 03:04:05-05
+
+# a list that is longer than a vector
+statement ok
+COPY (SELECT list(CASE WHEN i % 7 > 0 THEN strftime(TIMESTAMP '2020-01-01' + INTERVAL (i) MINUTE, '%d/%m/%Y %H:%M:%S') END ORDER BY i) AS l FROM range(5000) t(i)) TO '{TEST_DIR}/long_list.json';
+
+query II
+SELECT count(*), count(*) FILTER (z IS DISTINCT FROM CASE WHEN i % 7 > 0 THEN TIMESTAMPTZ '2020-01-01 00:00:00-05' + INTERVAL (i) MINUTE END)
+FROM (
+	SELECT unnest(l) AS z, unnest(range(5000)) AS i
+	FROM read_json('{TEST_DIR}/long_list.json', columns={l: 'TIMESTAMPTZ[]'}, timestampformat='%d/%m/%Y %H:%M:%S')
+)
+----
+5000	0
+
+# several files, one of them is an array
+statement ok
+COPY (SELECT '01/02/2020 03:04:05' AS z) TO '{TEST_DIR}/several_1.json';
+
+statement ok
+COPY (SELECT '02/02/2020 03:04:05' AS z) TO '{TEST_DIR}/several_2.json' (ARRAY true);
+
+query I
+SELECT z FROM read_json('{TEST_DIR}/several_*.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='%d/%m/%Y %H:%M:%S') ORDER BY z
+----
+2020-02-01 03:04:05-05
+2020-02-02 03:04:05-05
+
+# the time zone is the one of the execution
+statement ok
+PREPARE read_day_first AS SELECT epoch(z) FROM read_json('{TEST_DIR}/day_first.json', columns={z: 'TIMESTAMPTZ'}, timestampformat='%d/%m/%Y %H:%M:%S') LIMIT 1
+
+query I
+EXECUTE read_day_first
+----
+946653072.0
+
+statement ok
+SET TimeZone='UTC'
+
+query I
+EXECUTE read_day_first
+----
+946635072.0
+
+statement ok
+SET TimeZone='America/New_York'
+
+# COPY reads what it wrote
+statement ok
+CREATE TABLE written AS SELECT TIMESTAMPTZ '2020-02-01 03:04:05-05' AS z, TIMESTAMP_S '2020-02-01 03:04:05' AS s;
+
+statement ok
+COPY written TO '{TEST_DIR}/written.json' (TIMESTAMPFORMAT '%d/%m/%Y %H:%M:%S');
+
+statement ok
+CREATE TABLE copied AS FROM written LIMIT 0;
+
+statement ok
+COPY copied FROM '{TEST_DIR}/written.json' (TIMESTAMPFORMAT '%d/%m/%Y %H:%M:%S');
+
+query II
+FROM copied
+----
+2020-02-01 03:04:05-05	2020-02-01 03:04:05

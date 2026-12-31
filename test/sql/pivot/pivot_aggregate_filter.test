@@ -1,5 +1,5 @@
 # name: test/sql/pivot/pivot_aggregate_filter.test
-# description: PIVOT keeps the FILTER clause of the aggregate
+# description: PIVOT keeps the FILTER and ORDER BY clauses of the aggregate
 # group: [pivot]
 
 statement ok
@@ -29,3 +29,10 @@ SELECT * FROM (PIVOT t ON y IN ('p', 'q') USING sum(v) FILTER (WHERE v>1) GROUP 
 ----
 1	12	5
 2	20	NULL
+
+# an aggregate with ORDER BY ALL has one result for each pivot value
+query III
+SELECT * FROM (PIVOT t ON y USING list(v ORDER BY ALL DESC) GROUP BY k) ORDER BY k;
+----
+1	[12, 1]	[5]
+2	[20]	NULL

@@ -7,6 +7,7 @@
 #include "duckdb/parser/parsed_data/alter_info.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/parsed_data/alter_database_info.hpp"
 #include "duckdb/parser/parsed_data/alter_schema_info.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
@@ -478,6 +479,7 @@ unique_ptr<AlterTableInfo> PEGTransformerFactory::TransformAddConstraint(PEGTran
 
 unique_ptr<AlterTableInfo> PEGTransformerFactory::TransformSetSortedBy(PEGTransformer &transformer,
                                                                        vector<OrderByNode> order_by_expressions) {
+	StarExpression::OrderByAllToColumns(order_by_expressions);
 	auto result = make_uniq<SetSortedByInfo>(AlterEntryData(), std::move(order_by_expressions));
 	return std::move(result);
 }

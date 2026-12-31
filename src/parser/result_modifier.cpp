@@ -1,4 +1,5 @@
 #include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression_util.hpp"
 
 namespace duckdb {
@@ -151,7 +152,7 @@ unique_ptr<ResultModifier> OrderModifier::Copy() const {
 }
 
 string OrderByNode::ToString() const {
-	auto str = expression->ToString();
+	auto str = StarExpression::IsOrderByAll(*expression) ? "ALL" : expression->ToString();
 	switch (type) {
 	case OrderType::ASCENDING:
 		str += " ASC";

@@ -14,6 +14,7 @@
 #include "duckdb/parser/qualified_name_set.hpp"
 
 namespace duckdb {
+struct OrderByNode;
 
 enum class StarExpressionType : uint8_t { STAR, COLUMNS, UNPACKED, NONE };
 
@@ -70,6 +71,10 @@ public:
 	static bool IsStar(const ParsedExpression &a);
 	static bool IsColumns(const ParsedExpression &a);
 	static bool IsColumnsUnpacked(const ParsedExpression &a);
+	//! Whether an expression is UNPACK(*), the form of ORDER BY ALL inside an aggregate
+	static bool IsOrderByAll(const ParsedExpression &a);
+	//! Turns ORDER BY ALL into ORDER BY COLUMNS(*), its form outside of an aggregate
+	static void OrderByAllToColumns(vector<OrderByNode> &orders);
 
 	unique_ptr<ParsedExpression> Copy() const override;
 

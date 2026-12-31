@@ -272,9 +272,15 @@ void CSVReaderOptions::SetReadOption(Context &context, const Identifier &loption
 		}
 	} else if (loption == "date_format" || loption == "dateformat") {
 		string format = ParseString(value, loption);
+		if (StringUtil::CIEquals(format, "iso")) {
+			format = "%Y-%m-%d";
+		}
 		SetDateFormat(LogicalTypeId::DATE, format, true);
 	} else if (loption == "timestamp_format" || loption == "timestampformat") {
 		string format = ParseString(value, loption);
+		if (StringUtil::CIEquals(format, "iso")) {
+			format = "%Y-%m-%dT%H:%M:%S.%fZ";
+		}
 		SetDateFormat(LogicalTypeId::TIMESTAMP, format, true);
 	} else if (loption == "ignore_errors") {
 		ignore_errors.Set(ParseBoolean(context, value, loption));

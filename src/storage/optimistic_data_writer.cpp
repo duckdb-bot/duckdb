@@ -32,9 +32,9 @@ bool OptimisticDataWriter::CanWriteToDisk() const {
 	return !table.IsTemporary() && !storage_manager.InMemory() && !attached.IsReadOnly();
 }
 
-bool OptimisticDataWriter::PrepareWrite(Context &context) {
+bool OptimisticDataWriter::PrepareWrite(Context &context, const bool write_started) {
 	// check if optimistic writing is enabled
-	if (!Settings::Get<EnableOptimisticWriteSetting>(context)) {
+	if (!write_started && !Settings::Get<EnableOptimisticWriteSetting>(context)) {
 		return false;
 	}
 	// check if we should pre-emptively write the table to disk
@@ -114,6 +114,20 @@ void OptimisticDataWriter::WriteNewRowGroup(Context &context, OptimisticWriteCol
 	}
 }
 
+bool OptimisticWriteCollection::IsPartlyOnDisk() const {
+	if (!flushed_row_groups.empty()) {
+		return true;
+	}
+	// an ALTER takes over the row groups without the record of the flushed ones
+	const auto row_group_count = collection->GetRowGroupCount();
+	for (idx_t i = 0; i < row_group_count; i++) {
+		if (collection->GetRowGroup(NumericCast<int64_t>(i))->IsPersistent()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void OptimisticWriteCollection::FinalizeFlush() {
 	flushed_row_groups.insert(unflushed_row_groups.begin(), unflushed_row_groups.end());
 	unflushed_row_groups.clear();
@@ -133,8 +147,8 @@ void OptimisticDataWriter::WriteUnflushedRowGroups(Context &context, OptimisticW
 		// everything is flushed already and there is nothing to merge - a repeated call ends up here
 		return;
 	}
-	// we finished writing a complete row group
-	if (!PrepareWrite(context)) {
+	// a collection that is partly on disk is written completely, even if optimistic writing was disabled since then
+	if (!PrepareWrite(context, row_groups.IsPartlyOnDisk())) {
 		return;
 	}
 	// add any incomplete row groups to the set of unflushed row groups
@@ -185,6 +199,10 @@ void OptimisticWriteCollection::MergeStorage(OptimisticWriteCollection &merge_co
 	unflushed_data_size += merge_collection.unflushed_data_size;
 	// finally perform the actual merge
 	collection->MergeStorage(merge_row_groups, nullptr, nullptr);
+	if (flushed_row_groups.find(collection->GetRowGroupCount() - 1) != flushed_row_groups.end()) {
+		// the last row group is flushed, so any new append needs to append a new row group
+		collection->SetRowGroupAppendMode(RowGroupAppendMode::REQUIRE_NEW);
+	}
 }
 
 void OptimisticDataWriter::FlushToDisk(Context &context, OptimisticWriteCollection &collection,

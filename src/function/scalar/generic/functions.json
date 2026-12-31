@@ -46,6 +46,14 @@
         "type": "scalar_function"
     },
     {
+        "name": "__internal_pivot_key",
+        "struct": "PivotKeyFun",
+        "parameters": "arg",
+        "description": "Returns arg, as its text when the values of its type and their texts are not one to one. Created by the PIVOT rewrite for the pivot values that it groups by, which PIVOT matches by their text.",
+        "example": "",
+        "type": "scalar_function"
+    },
+    {
         "name": "create_sort_key",
         "parameters": "key1,...",
         "description": "Constructs a binary-comparable sort key based on a set of input parameters and sort qualifiers",

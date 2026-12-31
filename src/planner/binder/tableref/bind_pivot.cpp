@@ -24,6 +24,7 @@
 #include "duckdb/main/settings/optimizer.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
+#include "duckdb/function/scalar/generic_functions.hpp"
 
 namespace duckdb {
 
@@ -230,6 +231,18 @@ struct PivotBindState {
 	vector<Identifier> internal_aggregate_names;
 };
 
+//! Whether a pivot expression holds a star, whose expansion moves the positions that the GROUP BY of the stage uses
+static bool PivotExpressionsHaveStar(const PivotRef &ref) {
+	bool has_star = false;
+	for (auto &pivot_column : ref.pivots) {
+		for (auto &pivot_expr : pivot_column.pivot_expressions) {
+			ParsedExpressionIterator::VisitExpression<StarExpression>(*pivot_expr,
+			                                                          [&](const StarExpression &) { has_star = true; });
+		}
+	}
+	return has_star;
+}
+
 static unique_ptr<SelectNode> PivotInitialAggregate(ClientContext &context, PivotBindState &bind_state, PivotRef &ref,
                                                     vector<unique_ptr<ParsedExpression>> all_columns,
                                                     const identifier_set_t &handled_columns) {
@@ -244,6 +257,7 @@ static unique_ptr<SelectNode> PivotInitialAggregate(ClientContext &context, Pivo
 		bind_state.internal_group_names.emplace_back(expr->GetAlias());
 	}
 	// group by all of the pivot values
+	const bool wrap_keys = !PivotExpressionsHaveStar(ref);
 	idx_t pivot_count = 0;
 	for (auto &pivot_column : ref.pivots) {
 		for (auto &pivot_expr : pivot_column.pivot_expressions) {
@@ -251,6 +265,14 @@ static unique_ptr<SelectNode> PivotInitialAggregate(ClientContext &context, Pivo
 				pivot_expr->SetAlias(Identifier("__internal_pivot_ref" + std::to_string(++pivot_count)));
 			}
 			auto pivot_alias = pivot_expr->GetAlias();
+			if (wrap_keys) {
+				// a pivot value is matched by its text, so the key is the text of a type whose values are not enough
+				pivot_expr->ClearAlias();
+				vector<unique_ptr<ParsedExpression>> key_children;
+				key_children.push_back(std::move(pivot_expr));
+				pivot_expr = make_uniq<FunctionExpression>(PivotKeyFun::Name, std::move(key_children));
+				pivot_expr->SetAlias(pivot_alias);
+			}
 			subquery_stage1->groups.group_expressions.push_back(
 			    ConstantExpression::Integer(NumericCast<int64_t>(subquery_stage1->select_list.size() + 1)));
 			subquery_stage1->select_list.push_back(std::move(pivot_expr));

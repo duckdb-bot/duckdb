@@ -8,6 +8,7 @@ add_library_unity(
   has_error.cpp
   hash.cpp
   invoke.cpp
+  pivot_key.cpp
   try_rethrow.cpp)
 
 set(ALL_OBJECT_FILES

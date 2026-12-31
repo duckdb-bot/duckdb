@@ -76,6 +76,16 @@ struct BarrierFun {
 	static ScalarFunction GetFunction();
 };
 
+struct PivotKeyFun {
+	static constexpr const char *Name = "__internal_pivot_key";
+	static constexpr const char *Parameters = "arg";
+	static constexpr const char *Description = "Returns arg, as its text when the values of its type and their texts are not one to one. Created by the PIVOT rewrite for the pivot values that it groups by, which PIVOT matches by their text.";
+	static constexpr const char *Example = "";
+	static constexpr const char *Categories = "";
+
+	static ScalarFunction GetFunction();
+};
+
 struct CreateSortKeyFun {
 	static constexpr const char *Name = "create_sort_key";
 	static constexpr const char *Parameters = "key1,...";

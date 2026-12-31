@@ -19,6 +19,8 @@
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
+#include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
@@ -523,6 +525,39 @@ TEST_CASE("Test that Catalog::CreateSchema rejects unsupported options", "[api]"
 	auto result = conn.Query("SELECT schema_name FROM information_schema.schemata WHERE schema_name = 's1'");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 1);
+}
+
+//! A catalog that is not of DuckDB, like those of extensions
+class OtherCatalog final : public DuckCatalog {
+public:
+	explicit OtherCatalog(AttachedDatabase &db) : DuckCatalog(db) {
+	}
+
+	bool IsDuckCatalog() override {
+		return false;
+	}
+};
+
+TEST_CASE("Only an unbound view of a DuckDB catalog is printed with DEFER_BINDING", "[api][view]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.context->RunFunctionInTransaction([&] {
+		auto &catalog = Catalog::GetCatalog(*con.context, "memory");
+		auto &schema = catalog.GetSchema(*con.context, "main");
+		auto create_view = [&](Catalog &view_catalog) {
+			Parser parser(*con.context);
+			CreateViewInfo info(schema, "v");
+			info.query = CreateViewInfo::ParseSelect(parser, "SELECT 42");
+			return make_uniq<ViewCatalogEntry>(view_catalog, schema, info);
+		};
+		auto view = create_view(catalog);
+		REQUIRE(view->ToSQL() == "CREATE VIEW v WITH (DEFER_BINDING) AS SELECT 42;");
+		view->BindView(*con.context);
+		REQUIRE(view->ToSQL() == "CREATE VIEW v AS SELECT 42;");
+
+		OtherCatalog other_catalog(catalog.GetAttached());
+		REQUIRE(create_view(other_catalog)->ToSQL() == "CREATE VIEW v AS SELECT 42;");
+	});
 }
 
 TEST_CASE("Stored CASE views use the destination format at creation and after reopening", "[api][view]") {

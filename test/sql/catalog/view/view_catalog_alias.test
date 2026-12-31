@@ -53,7 +53,7 @@ SELECT view_name, trim(sql, chr(10)) FROM duckdb_views() WHERE database_name='db
 v_base	CREATE VIEW v_base AS SELECT * FROM t;
 v_colref	CREATE VIEW v_colref AS SELECT t.i FROM t;
 v_cte	CREATE VIEW v_cte AS WITH c AS (SELECT * FROM t) SELECT * FROM c;
-v_deferred	CREATE VIEW v_deferred AS SELECT * FROM t;
+v_deferred	CREATE VIEW v_deferred WITH (DEFER_BINDING) AS SELECT * FROM t;
 v_full	CREATE VIEW v_full AS SELECT * FROM main.t;
 v_schema	CREATE VIEW s1.v_schema AS SELECT * FROM s1.t;
 v_subquery	CREATE VIEW v_subquery AS SELECT (SELECT max(i) FROM t) AS i;

@@ -52,6 +52,14 @@ public:
 	bool IsAutoCommit() const {
 		return auto_commit;
 	}
+	//! Whether the BEGIN or JOIN TRANSACTION that is running entered the current transaction, so that an error of the
+	//! statement ends it. A call of SetAutoCommit hands the transaction over to the caller.
+	bool IsEnteredByStatement() const {
+		return entered_by_statement;
+	}
+	void SetEnteredByStatement(bool value) {
+		entered_by_statement = value;
+	}
 	//! Whether a transaction is being committed or rolled back, which the registered states are told about: no
 	//! transaction is active, and none may begin
 	bool IsEnding() const {
@@ -97,6 +105,8 @@ private:
 	bool auto_commit;
 	TransactionInvalidationPolicy invalidation_policy = TransactionInvalidationPolicy::STANDARD_POLICY;
 	bool auto_rollback = false;
+	//! Whether the running statement entered the current transaction (see IsEnteredByStatement)
+	bool entered_by_statement = false;
 	//! Whether the current transaction was inherited from another connection
 	bool inherited = false;
 	//! Whether a transaction is being committed or rolled back

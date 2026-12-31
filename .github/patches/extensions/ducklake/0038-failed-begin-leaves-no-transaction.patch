@@ -1,0 +1,44 @@
+diff --git a/test/sql/attach/attach_name_used_in_transaction.test b/test/sql/attach/attach_name_used_in_transaction.test
+index e87aecc54..b6df6ca28 100644
+--- a/test/sql/attach/attach_name_used_in_transaction.test
++++ b/test/sql/attach/attach_name_used_in_transaction.test
+@@ -237,7 +237,7 @@ SELECT i FROM t
+ ----
+ 2
+ 
+-# a transaction start that failed has used no name, the transaction goes on and attaches another DuckLake under it
++# a transaction start that failed has used no name and leaves no transaction open, another DuckLake is attached under it
+ statement ok con2
+ SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+ 
+@@ -260,6 +260,3 @@ query I con2
+ SELECT i FROM lake.t
+ ----
+ 1
+-
+-statement ok con2
+-COMMIT
+diff --git a/test/sql/branches/branch_dropped_attach.test b/test/sql/branches/branch_dropped_attach.test
+index 1d237ed82..1187dd2ff 100644
+--- a/test/sql/branches/branch_dropped_attach.test
++++ b/test/sql/branches/branch_dropped_attach.test
+@@ -228,7 +228,8 @@ SELECT list(i ORDER BY i) FROM dl.t
+ ----
+ [1, 2, 3]
+ 
+-# under immediate_transaction_mode the BEGIN that follows the drop reads the head of the dropped branch and fails
++# under immediate_transaction_mode the BEGIN that follows the drop reads the head of the dropped branch, fails
++# and leaves no transaction open
+ statement ok
+ CALL ducklake_drop_branch('dl', 'dev')
+ 
+@@ -240,9 +241,6 @@ BEGIN
+ ----
+ The branch "dev" that DuckLake "at_dev" is attached at was dropped
+ 
+-statement ok
+-ROLLBACK
+-
+ statement ok
+ DETACH at_dev
+ 

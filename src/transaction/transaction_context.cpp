@@ -171,6 +171,7 @@ void TransactionContext::Commit() {
 
 void TransactionContext::SetAutoCommit(bool value) {
 	auto_commit = value;
+	entered_by_statement = false;
 	if (!auto_commit && !current_transaction) {
 		BeginTransaction();
 	}
@@ -286,6 +287,7 @@ void TransactionContext::EnterTransaction(shared_ptr<MetaTransaction> transactio
 	auto previous = TakeCurrentTransaction();
 	SetCurrentTransaction(std::move(transaction));
 	auto_commit = false;
+	entered_by_statement = !inherit;
 	inherited = inherit;
 	if (previous) {
 		previous->MarkFinished();

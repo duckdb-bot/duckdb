@@ -1336,6 +1336,7 @@ void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info)
 			throw TransactionException("cannot start a transaction within a transaction");
 		}
 		transaction.SetAutoCommit(false);
+		transaction.SetEnteredByStatement(true);
 		if (info.modifier == TransactionModifierType::TRANSACTION_READ_ONLY) {
 			transaction.SetReadOnly();
 		}
@@ -1404,7 +1405,17 @@ void ClientContext::RunTransactionStatement(const TransactionInfo &info) {
 	if (ValidChecker::IsInvalidated(db_instance)) {
 		throw ErrorManager::InvalidatedDatabase(*this, ValidChecker::InvalidatedMessage(db_instance));
 	}
-	RunTransactionStatementInternal(info);
+	transaction.SetEnteredByStatement(false);
+	try {
+		RunTransactionStatementInternal(info);
+	} catch (std::exception &ex) {
+		if (transaction.IsEnteredByStatement()) {
+			// a BEGIN or JOIN TRANSACTION that reports an error leaves no transaction open
+			ErrorData error(ex);
+			transaction.Rollback(error);
+		}
+		throw;
+	}
 }
 
 void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,

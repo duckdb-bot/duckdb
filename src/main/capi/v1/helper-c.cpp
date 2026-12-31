@@ -1,4 +1,11 @@
 #include "duckdb/main/capi/capi_internal.hpp"
+#include "duckdb/main/capi/capi_cast_result.hpp"
+#include "duckdb/common/types/bignum.hpp"
+#include "duckdb/common/types/bit.hpp"
+#include "duckdb/common/types/geometry.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
@@ -24,6 +31,154 @@ void PrepareCAPIVector(Vector &result) {
 		break;
 	}
 	FlatVector::GetDataMutable(result);
+}
+
+//! Sets `count` rows of a flat string vector to one value stored in it
+static void FillString(Vector &vector, idx_t count, string_t stored) {
+	auto data = FlatVector::GetDataMutable<string_t>(vector);
+	for (idx_t row = 0; row < count; row++) {
+		data[row] = stored;
+	}
+}
+
+static void FillString(Vector &vector, idx_t count, const string &value) {
+	FillString(vector, count, StringVector::AddStringOrBlob(vector, value.data(), value.size()));
+}
+
+//! Sets `count` rows of a vector to NULL, including the children of a nested type
+static void SetAllNull(Vector &vector, idx_t count) {
+	for (idx_t row = 0; row < count; row++) {
+		FlatVector::SetNull(vector, row, true);
+	}
+}
+
+void CAPICastResult::ZeroInitialize(optional_ptr<Context> context, Vector &vector, idx_t count,
+                                    bool null_without_zero_value) {
+	if (count == 0) {
+		// a vector for no rows can be without a buffer
+		return;
+	}
+	const auto &type = vector.GetType();
+	switch (type.id()) {
+	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+	case LogicalTypeId::UHUGEINT:
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE:
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIME:
+	case LogicalTypeId::TIME_NS:
+	case LogicalTypeId::TIME_TZ:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+	case LogicalTypeId::INTERVAL:
+	case LogicalTypeId::UUID:
+	case LogicalTypeId::VARCHAR:
+	case LogicalTypeId::BLOB:
+		// zero bytes are zero, or an empty string
+		memset(FlatVector::GetDataMutable(vector), 0, count * GetTypeIdSize(type.InternalType()));
+		return;
+	case LogicalTypeId::DECIMAL:
+		switch (type.InternalType()) {
+		case PhysicalType::INT16:
+		case PhysicalType::INT32:
+		case PhysicalType::INT64:
+		case PhysicalType::INT128:
+			memset(FlatVector::GetDataMutable(vector), 0, count * GetTypeIdSize(type.InternalType()));
+			return;
+		default:
+			break;
+		}
+		break;
+	case LogicalTypeId::ENUM:
+		if (EnumType::GetSize(type) > 0) {
+			memset(FlatVector::GetDataMutable(vector), 0, count * GetTypeIdSize(type.InternalType()));
+			return;
+		}
+		break;
+	case LogicalTypeId::BIT:
+		FillString(vector, count, Bit::ToBit(string_t("0")));
+		return;
+	case LogicalTypeId::BIGNUM:
+		FillString(vector, count, Bignum::InitializeBignumZero());
+		return;
+	case LogicalTypeId::GEOMETRY: {
+		string_t empty_point;
+		Geometry::FromString(string_t("POINT EMPTY"), empty_point, vector, true);
+		FillString(vector, count, empty_point);
+		return;
+	}
+	case LogicalTypeId::VARIANT: {
+		if (!context) {
+			break;
+		}
+		// the engine's own conversion of a zero INTEGER, which writes every child of the variant
+		Vector zero(LogicalType::INTEGER, count);
+		memset(FlatVector::GetDataMutable(zero), 0, count * sizeof(int32_t));
+		auto get_input = GetCastFunctionInput(*context);
+		BindCastInput bind_input(CastFunctionSet::Get(*context), nullptr, get_input);
+		auto cast = DefaultCasts::GetDefaultCastFunction(bind_input, LogicalType::INTEGER, type);
+		auto cast_state = CastLocalState::Initialize(cast, context->TryGetClientContext());
+		CastParameters cast_parameters(cast, false, nullptr, cast_state.get());
+		cast.Cast(zero, vector, count, cast_parameters);
+		vector.Flatten();
+		return;
+	}
+	case LogicalTypeId::TUPLE:
+		if (null_without_zero_value) {
+			// the V2 specification lists no zero value for a TUPLE, which starts out NULL there
+			break;
+		}
+		DUCKDB_EXPLICIT_FALLTHROUGH;
+	case LogicalTypeId::STRUCT:
+		for (auto &child : StructVector::GetEntries(vector)) {
+			ZeroInitialize(context, child, count, null_without_zero_value);
+		}
+		return;
+	case LogicalTypeId::UNION: {
+		if (!null_without_zero_value) {
+			return;
+		}
+		// the tag selects the first member, which holds its zero value; the other members are NULL, with their children
+		auto &entries = StructVector::GetEntries(vector);
+		for (idx_t member = 0; member < entries.size(); member++) {
+			if (member == 0) {
+				memset(FlatVector::GetDataMutable(entries[member]), 0, count * sizeof(union_tag_t));
+			} else if (member == 1) {
+				ZeroInitialize(context, entries[member], count, null_without_zero_value);
+			} else {
+				SetAllNull(entries[member], count);
+			}
+		}
+		return;
+	}
+	case LogicalTypeId::ARRAY:
+		ZeroInitialize(context, ArrayVector::GetChildMutable(vector), count * ArrayType::GetSize(type),
+		               null_without_zero_value);
+		return;
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP:
+		memset(FlatVector::GetDataMutable(vector), 0, count * sizeof(list_entry_t));
+		return;
+	default:
+		break;
+	}
+	// no zero value is known to be valid for the type
+	if (null_without_zero_value) {
+		SetAllNull(vector, count);
+	}
 }
 
 LogicalTypeId LogicalTypeIdFromC(const duckdb_type type) {

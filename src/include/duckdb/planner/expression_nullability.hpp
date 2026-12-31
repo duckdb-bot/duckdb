@@ -21,6 +21,7 @@ class BoundColumnRefExpression;
 class Expression;
 class LogicalCTE;
 class LogicalOperator;
+struct LogicalType;
 
 //! Returns whether an expression becomes NULL when the provided column reference becomes NULL.
 bool ExpressionBecomesNull(const Expression &expr,
@@ -28,6 +29,10 @@ bool ExpressionBecomesNull(const Expression &expr,
 
 //! Returns whether the filter cannot be TRUE when expr is NULL.
 bool FilterRejectsNull(const Expression &filter, const Expression &expr);
+
+//! Returns whether a value of this type that is not NULL can compare as NULL, also with itself.
+//! A UNION whose member is NULL does.
+bool NotNullValueCanCompareAsNull(const LogicalType &type);
 
 //! Conservatively proves that an expression cannot be NULL at a logical operator's output.
 class NotNullExpressionAnalyzer {

@@ -193,6 +193,33 @@ TEST_CASE("Value::ToSQLString round-trips JSON-derived supported VARIANT objects
 	}
 }
 
+TEST_CASE("Value::ToSQLString renders VARIANT values of any nesting depth", "[api][value_sql]") {
+	DuckDB db;
+	Connection con(db);
+	if (!db.instance->ExtensionIsLoaded("json")) {
+		WARN("JSON extension required for deep VARIANT coverage");
+		return;
+	}
+	auto array = [](idx_t levels) {
+		auto depth = to_string(levels);
+		return "(repeat('[', " + depth + ") || 'true' || repeat(']', " + depth + "))::JSON::VARIANT";
+	};
+	auto object = [](idx_t levels) {
+		auto depth = to_string(levels);
+		return "(repeat('{\"k\":', " + depth + ") || 'true' || repeat('}', " + depth + "))::JSON::VARIANT";
+	};
+	for (auto &original : {array(200), object(200)}) {
+		auto rendered = EvalScalar(con, original).ToSQLString();
+		REQUIRE(EvalScalar(con, "(" + original + ") IS NOT DISTINCT FROM (" + rendered + ")") == Value::BOOLEAN(true));
+	}
+	const idx_t levels = 5000;
+	const string leaf = "CAST(CAST(true AS BOOLEAN) AS VARIANT)";
+	REQUIRE(EvalScalar(con, array(levels)).ToSQLString() ==
+	        StringUtil::Repeat("CAST([", levels) + leaf + StringUtil::Repeat("] AS VARIANT)", levels));
+	REQUIRE(EvalScalar(con, object(levels)).ToSQLString() ==
+	        StringUtil::Repeat("CAST({'k': ", levels) + leaf + StringUtil::Repeat("} AS VARIANT)", levels));
+}
+
 TEST_CASE("Value::ToSQLString preserves negative floating zero", "[api][value_sql]") {
 	DuckDB db;
 	Connection con(db);

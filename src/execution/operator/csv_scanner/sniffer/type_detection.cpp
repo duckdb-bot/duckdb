@@ -540,6 +540,10 @@ void CSVSniffer::DetectTypes() {
 	}
 	// Assert that it's all good at this point.
 	D_ASSERT(best_candidate && !best_format_candidates.empty());
+	// The best candidate can have fewer columns than another one
+	for (idx_t col = best_candidate->GetStateMachine().dialect_options.num_cols; col < max_columns_found; col++) {
+		best_sql_types_candidates_per_column_idx.erase(col);
+	}
 }
 
 } // namespace duckdb

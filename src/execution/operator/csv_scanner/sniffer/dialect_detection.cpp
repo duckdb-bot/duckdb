@@ -411,7 +411,20 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 				    !sniffing_state_machine.dialect_options.state_machine_options.UnquotedEscapes()) {
 					return;
 				}
-				if (stats.best_consistent_rows == consistent_rows && num_cols >= max_columns_found) {
+				// More columns replace a single column, or fewer columns that need at least as much padding
+				bool replace_candidates = more_columns && (max_columns_found < 2 || !require_more_padding);
+				const auto &new_dialect = sniffing_state_machine.state_machine_options;
+				for (auto &candidate : successful_candidates) {
+					const auto &dialect = candidate->GetStateMachine().state_machine_options;
+					if (more_columns && dialect.delimiter == new_dialect.delimiter) {
+						// This dialect splits the quoted values of the candidate or joins its rows
+						return;
+					}
+					// Dialects with different quotes are kept for the next steps
+					replace_candidates = replace_candidates && dialect.quote == new_dialect.quote;
+				}
+				if (stats.best_consistent_rows == consistent_rows && num_cols >= max_columns_found &&
+				    !replace_candidates) {
 					// If both have not been escaped, this might get solved later on.
 					sniffing_state_machine.dialect_options.num_cols = num_cols;
 					if (options.dialect_options.skip_rows.IsSetByUser()) {

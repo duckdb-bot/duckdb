@@ -1,0 +1,138 @@
+# name: test/sql/copy/csv/csv_tied_quoted_dialects.test
+# description: Several dialects with quoted values fit as many rows of a CSV file and find different numbers of columns
+# group: [csv]
+
+# one row is a quoted value that contains the delimiter
+foreach delimiter , | ; \t
+
+statement ok
+COPY (SELECT replace(unnest(['id,name', '1,a', '2,b', '"3, c"', '4,d']), ',', E'{delimiter}')) TO '{TEST_DIR}/quoted_row.csv' (HEADER false, QUOTE '');
+
+query II
+FROM read_csv('{TEST_DIR}/quoted_row.csv', ignore_errors = true)
+----
+1	a
+2	b
+4	d
+
+query II
+SELECT replace(id, E'{delimiter}', ','), name FROM read_csv('{TEST_DIR}/quoted_row.csv', null_padding = true)
+----
+1	a
+2	b
+3, c	NULL
+4	d
+
+query IIII
+SELECT Delimiter = E'{delimiter}', Quote, SkipRows, len(Columns)
+FROM sniff_csv('{TEST_DIR}/quoted_row.csv', ignore_errors = true)
+----
+true	"	0	2
+
+endloop
+
+query II
+FROM read_csv('{TEST_DIR}/quoted_row.csv', store_rejects = true)
+----
+1	a
+2	b
+4	d
+
+query I
+SELECT DISTINCT line FROM reject_errors
+----
+4
+
+# a comment line in front of the header is not counted as a row to skip
+statement ok
+COPY (SELECT unnest(['# note', 'id;name', '1;a', '"2; b"', '3;c'])) TO '{TEST_DIR}/quoted_row_comment.csv' (HEADER false, QUOTE '');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/quoted_row_comment.csv', ignore_errors = true, comment = '#')
+----
+1	a
+3	c
+
+query II
+FROM read_csv(['{TEST_DIR}/quoted_row_comment.csv', '{TEST_DIR}/quoted_row_comment.csv'], ignore_errors = true, comment = '#')
+ORDER BY ALL
+----
+1	a
+1	a
+3	c
+3	c
+
+# the rows have two columns with a comma and three with a semicolon
+statement ok
+COPY (SELECT unnest(['1;a, b;x', '2;c, d;y', '"3; e"', '4;f, g;z'])) TO '{TEST_DIR}/quoted_row_columns.csv' (HEADER false, QUOTE '');
+
+query III
+FROM read_csv('{TEST_DIR}/quoted_row_columns.csv', ignore_errors = true)
+----
+1	a, b	x
+2	c, d	y
+4	f, g	z
+
+# more columns with more padding do not replace the comma
+statement ok
+COPY (SELECT unnest(['a;b;c,"d"', 'e,"f"', '"g, h"'])) TO '{TEST_DIR}/quoted_row_padding.csv' (HEADER false, QUOTE '');
+
+query II
+FROM read_csv('{TEST_DIR}/quoted_row_padding.csv', null_padding = true, header = false)
+----
+a;b;c	d
+e	f
+g, h	NULL
+
+# the column types still choose between both
+statement ok
+COPY (SELECT unnest(['1;2,x;3', '4;5,y', '"6"'])) TO '{TEST_DIR}/quoted_row_types.csv' (HEADER false, QUOTE '');
+
+query III
+FROM read_csv('{TEST_DIR}/quoted_row_types.csv', null_padding = true, header = false)
+----
+1	2,x	3
+4	5,y	NULL
+6	NULL	NULL
+
+# an escape that joins both rows does not find more columns
+statement ok
+COPY (SELECT unnest(['a;b''', 'c;"d";e'])) TO '{TEST_DIR}/quoted_row_escape.csv' (HEADER false, QUOTE '');
+
+query III
+FROM read_csv('{TEST_DIR}/quoted_row_escape.csv', null_padding = true, escape_mode = 'anywhere', header = false)
+----
+a	b'	NULL
+c	d	e
+
+# single quotes between delimiters do not split the values in double quotes, also in a file longer than one chunk
+foreach rows 2 3000
+
+statement ok
+COPY (SELECT range || ',"he said, ''yes'', and left"' FROM range({rows})) TO '{TEST_DIR}/quoted_words.csv' (HEADER false, QUOTE '', DELIMITER '\t');
+
+foreach option ignore_errors=false ignore_errors=true
+
+query II
+SELECT count(DISTINCT column0) = {rows}, bool_and(column1 = 'he said, ''yes'', and left')
+FROM read_csv('{TEST_DIR}/quoted_words.csv', {option});
+----
+true	true
+
+endloop
+
+endloop
+
+# the same with another delimiter in the quoted values
+statement ok
+COPY (SELECT unnest(['"1;''2'';3",a', '"4;''5'';6",b'])) TO '{TEST_DIR}/quoted_words_other.csv' (HEADER false, QUOTE '');
+
+foreach option ignore_errors=false ignore_errors=true null_padding=true
+
+query II
+FROM read_csv('{TEST_DIR}/quoted_words_other.csv', header = false, {option})
+----
+1;'2';3	a
+4;'5';6	b
+
+endloop

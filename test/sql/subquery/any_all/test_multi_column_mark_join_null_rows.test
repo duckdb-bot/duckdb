@@ -1,0 +1,203 @@
+# name: test/sql/subquery/any_all/test_multi_column_mark_join_null_rows.test
+# description: Multi-column IN compares a probe row without a NULL only with the right rows that have a NULL
+# group: [any_all]
+
+# the comparison of every pair of rows takes minutes with small vectors
+require vector_size 2048
+
+statement ok
+CREATE TABLE lhs AS
+SELECT i AS id,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE i % 50 END AS a,
+       CASE WHEN i % 13 = 0 THEN NULL ELSE i % 7 END AS b
+FROM range(5000) t(i);
+
+# two rows with a NULL next to many rows without one
+statement ok
+CREATE TABLE rhs_few AS
+SELECT i % 40 AS a, i % 5 AS b FROM range(3000) t(i)
+UNION ALL SELECT NULL, 6
+UNION ALL SELECT 45, NULL;
+
+# as many rows with a NULL as rows without one
+statement ok
+CREATE TABLE rhs_many AS
+SELECT CASE WHEN i % 4 = 0 THEN NULL ELSE i % 40 END AS a,
+       CASE WHEN i % 4 = 2 THEN NULL ELSE i % 5 END AS b
+FROM range(6000) t(i);
+
+# every row has a NULL, so the hash table stays empty
+statement ok
+CREATE TABLE rhs_null AS
+SELECT CASE WHEN i % 2 = 0 THEN NULL ELSE i % 45 END AS a,
+       CASE WHEN i % 2 = 1 THEN NULL ELSE i % 6 END AS b
+FROM range(100) t(i);
+
+# no row has a NULL, only the probe rows with a NULL are compared
+statement ok
+CREATE TABLE rhs_valid AS SELECT i % 40 AS a, i % 5 AS b FROM range(3000) t(i);
+
+# the result of IN from the comparison of every pair of rows
+statement ok
+CREATE MACRO expected_in(right_table) AS TABLE
+SELECT id, CASE WHEN bool_or(eq IS TRUE) THEN true WHEN bool_or(eq IS NULL) THEN NULL ELSE false END AS x
+FROM (SELECT lhs.id, (lhs.a = r.a AND lhs.b = r.b) AS eq FROM lhs, query_table(right_table) r)
+GROUP BY id;
+
+foreach right_table rhs_few rhs_many rhs_null rhs_valid
+
+query I
+SELECT count(*)
+FROM (SELECT id, (a, b) IN (SELECT a, b FROM {right_table}) AS x FROM lhs) q
+JOIN expected_in('{right_table}') e USING (id)
+WHERE q.x IS DISTINCT FROM e.x;
+----
+0
+
+query I
+SELECT count(*)
+FROM (SELECT id, (a, b) NOT IN (SELECT a, b FROM {right_table}) AS x FROM lhs) q
+JOIN expected_in('{right_table}') e USING (id)
+WHERE q.x IS DISTINCT FROM (NOT e.x);
+----
+0
+
+endloop
+
+query II
+SELECT x, count(*) FROM (SELECT (a, b) IN (SELECT a, b FROM rhs_few) AS x FROM lhs) GROUP BY x ORDER BY x;
+----
+false	3040
+true	483
+NULL	1477
+
+query II
+SELECT x, count(*) FROM (SELECT (a, b) IN (SELECT a, b FROM rhs_many) AS x FROM lhs) GROUP BY x ORDER BY x;
+----
+false	960
+true	240
+NULL	3800
+
+query II
+SELECT x, count(*) FROM (SELECT (a, b) IN (SELECT a, b FROM rhs_null) AS x FROM lhs) GROUP BY x ORDER BY x;
+----
+false	241
+NULL	4759
+
+query II
+SELECT x, count(*) FROM (SELECT (a, b) IN (SELECT a, b FROM rhs_valid) AS x FROM lhs) GROUP BY x ORDER BY x;
+----
+false	3903
+true	483
+NULL	614
+
+query I
+SELECT count(*) FROM lhs WHERE (a, b) NOT IN (SELECT a, b FROM rhs_few);
+----
+3040
+
+query I
+SELECT count(*) FROM lhs WHERE (a, b) NOT IN (SELECT a, b FROM rhs_many);
+----
+960
+
+query I
+SELECT count(*) FROM lhs WHERE (a, b) NOT IN (SELECT a, b FROM rhs_null);
+----
+241
+
+query I
+SELECT count(*) FROM lhs WHERE (a, b) NOT IN (SELECT a, b FROM rhs_valid);
+----
+3903
+
+# a row value in one column compares a NULL field as a value
+query II
+SELECT x, count(*) FROM (SELECT row(a, b) IN (SELECT row(a, b) FROM rhs_few) AS x FROM lhs) GROUP BY x ORDER BY x;
+----
+false	4450
+true	550
+
+query II
+SELECT x, count(*) FROM (SELECT row(a, b) IN (SELECT row(a, b) FROM rhs_many) AS x FROM lhs) GROUP BY x ORDER BY x;
+----
+false	4389
+true	611
+
+query II
+SELECT x, count(*) FROM (SELECT row(a, b) IN (SELECT row(a, b) FROM rhs_null) AS x FROM lhs) GROUP BY x ORDER BY x;
+----
+false	4505
+true	495
+
+# three columns, with the rows that have a NULL spread over the chunks of the right side
+query I
+SELECT count(*)
+FROM (SELECT i AS id, i % 50 AS a, i % 7 AS b, CASE WHEN i % 17 = 0 THEN NULL ELSE i % 3 END AS c
+      FROM range(5000) t(i)) q
+WHERE (a, b, c) NOT IN (
+	SELECT CASE WHEN i % 1000 = 999 THEN NULL ELSE i % 40 END, i % 5, i % 3 FROM range(6000) t(i));
+----
+3826
+
+# a UNION compares as NULL with a UNION of the same tag whose member is NULL
+statement ok
+CREATE TABLE lhs_union AS
+SELECT i AS id, CASE WHEN i % 3 = 0 THEN union_value(num := i % 20)::UNION(num INT, str VARCHAR)
+                     ELSE union_value(str := (i % 20)::VARCHAR)::UNION(num INT, str VARCHAR) END AS u
+FROM range(5000) t(i);
+
+statement ok
+CREATE TABLE rhs_union AS
+SELECT union_value(num := i % 10)::UNION(num INT, str VARCHAR) AS u FROM range(3000) t(i)
+UNION ALL SELECT union_value(str := NULL::VARCHAR)::UNION(num INT, str VARCHAR);
+
+query I
+SELECT count(*)
+FROM (SELECT id, u IN (SELECT u FROM rhs_union) AS x FROM lhs_union) q
+JOIN (SELECT id, CASE WHEN bool_or(eq IS TRUE) THEN true WHEN bool_or(eq IS NULL) THEN NULL ELSE false END AS x
+      FROM (SELECT l.id, l.u = r.u AS eq FROM lhs_union l, rhs_union r) GROUP BY id) e USING (id)
+WHERE q.x IS DISTINCT FROM e.x;
+----
+0
+
+query II
+SELECT x, count(*) FROM (SELECT u IN (SELECT u FROM rhs_union) AS x FROM lhs_union) GROUP BY x ORDER BY x;
+----
+false	833
+true	834
+NULL	3333
+
+query I
+SELECT count(*) FROM lhs_union WHERE u NOT IN (SELECT u FROM rhs_union);
+----
+833
+
+# a UNION inside a UNION whose member is NULL compares as NULL with a UNION of the same tags
+statement ok
+CREATE TYPE inner_union AS UNION(n INT, s VARCHAR);
+
+statement ok
+CREATE TYPE outer_union AS UNION(v inner_union, t VARCHAR);
+
+statement ok
+CREATE TABLE lhs_inner AS
+SELECT i AS id, union_value(v := union_value(n := i % 4)::inner_union)::outer_union AS u
+FROM range(3000) t(i);
+
+statement ok
+CREATE TABLE rhs_inner AS
+SELECT union_value(v := union_value(n := i)::inner_union)::outer_union AS u FROM range(2) t(i)
+UNION ALL
+SELECT union_value(v := union_value(n := NULL::INT)::inner_union)::outer_union;
+
+query II
+SELECT x, count(*) FROM (SELECT u IN (SELECT u FROM rhs_inner) AS x FROM lhs_inner) GROUP BY x ORDER BY x;
+----
+true	1500
+NULL	1500
+
+query I
+SELECT count(*) FROM lhs_inner WHERE u NOT IN (SELECT u FROM rhs_inner);
+----
+0

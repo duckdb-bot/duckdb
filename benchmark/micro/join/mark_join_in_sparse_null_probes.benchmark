@@ -1,0 +1,19 @@
+# name: benchmark/micro/join/mark_join_in_sparse_null_probes.benchmark
+# description: Multi-column IN over list keys where two probe rows of every chunk have a NULL and find no match
+# group: [join]
+
+name Mark Join IN Sparse Null Probes
+group join
+
+load
+CREATE TABLE lhs AS
+SELECT CASE WHEN i % 2048 < 2 THEN NULL ELSE 1 END AS a,
+       CASE WHEN i % 2048 < 2 THEN range(1, 65) ELSE range(64) END AS b
+FROM range(300000) t(i);
+CREATE TABLE rhs AS SELECT 1 AS a, range(64) AS b;
+
+run
+SELECT count(*), count(x), count_if(x) FROM (SELECT (a, b) IN (SELECT a, b FROM rhs) AS x FROM lhs);
+
+result III
+300000	300000	299706

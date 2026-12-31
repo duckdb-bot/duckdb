@@ -226,8 +226,8 @@ JoinHashTable::~JoinHashTable() {
 void JoinHashTable::InitializeUncorrelatedMarkJoin() {
 	D_ASSERT(join_type == JoinType::MARK);
 	D_ASSERT(mark_join_info.correlated_types.empty());
-	mark_join_info.uncorrelated_has_null = false;
 	mark_join_info.uncorrelated_condition_rows = make_uniq<ColumnDataCollection>(context, condition_types);
+	mark_join_info.uncorrelated_null_rows = make_uniq<ColumnDataCollection>(context, condition_types);
 }
 
 bool JoinHashTable::HasUncorrelatedMarkJoin() const {
@@ -253,8 +253,8 @@ void JoinHashTable::Merge(JoinHashTable &other) {
 			info.correlated_counts->Combine(*other_info.correlated_counts);
 		}
 		if (info.uncorrelated_condition_rows && other.mark_join_info.uncorrelated_condition_rows) {
-			info.uncorrelated_has_null = info.uncorrelated_has_null || other.mark_join_info.uncorrelated_has_null;
 			info.uncorrelated_condition_rows->Combine(*other.mark_join_info.uncorrelated_condition_rows);
+			info.uncorrelated_null_rows->Combine(*other.mark_join_info.uncorrelated_null_rows);
 		}
 	}
 
@@ -887,18 +887,71 @@ static bool MarkJoinNullRows(const Vector &input, idx_t count, optional_ptr<bool
 	return has_null;
 }
 
+//! Whether the value of a row compares as NULL with itself, which is a NULL or a UNION whose member does
+static bool MarkJoinValueComparesAsNull(const RecursiveUnifiedVectorFormat &format, idx_t row_idx) {
+	auto idx = format.unified.sel->get_index(row_idx);
+	if (!format.unified.validity.RowIsValid(idx)) {
+		return true;
+	}
+	if (format.logical_type.id() != LogicalTypeId::UNION) {
+		// the other nested types compare the NULLs they contain as values
+		return false;
+	}
+	auto &tag_format = format.children[0].unified;
+	auto tag = UnifiedVectorFormat::GetData<union_tag_t>(tag_format)[tag_format.sel->get_index(idx)];
+	return MarkJoinValueComparesAsNull(format.children[1 + tag], idx);
+}
+
 static bool MarkJoinKeysHaveNull(DataChunk &keys, optional_ptr<bool> rows_with_null = nullptr) {
 	bool has_null = false;
 	for (idx_t col_idx = 0; col_idx < keys.ColumnCount(); col_idx++) {
-		if (keys.data[col_idx].GetType().IsNested()) {
-			Vector comparison(LogicalType::BOOLEAN, keys.size());
-			VectorOperations::Equals(keys.data[col_idx], keys.data[col_idx], comparison);
-			has_null |= MarkJoinNullRows(comparison, keys.size(), rows_with_null);
-		} else {
-			has_null |= MarkJoinNullRows(keys.data[col_idx], keys.size(), rows_with_null);
+		auto &key = keys.data[col_idx];
+		if (key.GetType().id() != LogicalTypeId::UNION) {
+			has_null |= MarkJoinNullRows(key, keys.size(), rows_with_null);
+			continue;
+		}
+		RecursiveUnifiedVectorFormat format;
+		Vector::RecursiveToUnifiedFormat(key, format);
+		for (idx_t row_idx = 0; row_idx < keys.size(); row_idx++) {
+			if (MarkJoinValueComparesAsNull(format, row_idx)) {
+				has_null = true;
+				if (rows_with_null) {
+					rows_with_null.get()[row_idx] = true;
+				}
+			}
 		}
 	}
 	return has_null;
+}
+
+void JoinHashTable::AppendUncorrelatedConditionRows(DataChunk &keys) {
+	auto &info = mark_join_info;
+	D_ASSERT(keys.size() <= STANDARD_VECTOR_SIZE);
+	bool rows_with_null[STANDARD_VECTOR_SIZE] = {false};
+	if (!MarkJoinKeysHaveNull(keys, rows_with_null)) {
+		info.uncorrelated_condition_rows->Append(keys);
+		return;
+	}
+	// rows with a NULL are kept apart, a probe row without a NULL is only compared with them
+	SelectionVector null_sel(STANDARD_VECTOR_SIZE);
+	SelectionVector valid_sel(STANDARD_VECTOR_SIZE);
+	idx_t null_count = 0;
+	idx_t valid_count = 0;
+	for (idx_t row_idx = 0; row_idx < keys.size(); row_idx++) {
+		if (rows_with_null[row_idx]) {
+			null_sel.set_index(null_count++, row_idx);
+		} else {
+			valid_sel.set_index(valid_count++, row_idx);
+		}
+	}
+	DataChunk rows;
+	rows.InitializeEmpty(keys.GetTypes());
+	rows.Slice(keys, null_sel, null_count);
+	info.uncorrelated_null_rows->Append(rows);
+	if (valid_count > 0) {
+		rows.Slice(keys, valid_sel, valid_count);
+		info.uncorrelated_condition_rows->Append(rows);
+	}
 }
 
 JoinHashTable::BuildState &JoinHashTable::GetBuildState() {
@@ -940,8 +993,7 @@ void JoinHashTable::Build(PartitionedTupleDataAppendState &append_state, DataChu
 	}
 	if (mark_join_info.uncorrelated_condition_rows) {
 		// Keep all rows: probe-side NULLs can be UNKNOWN against non-NULL rows in other external hash partitions.
-		mark_join_info.uncorrelated_has_null = mark_join_info.uncorrelated_has_null || MarkJoinKeysHaveNull(keys);
-		mark_join_info.uncorrelated_condition_rows->Append(keys);
+		AppendUncorrelatedConditionRows(keys);
 	}
 
 	// build a chunk to append to the data collection [keys, payload, (optional "found" boolean), hash]
@@ -2885,6 +2937,70 @@ static bool MarkJoinChunkHasUnknown(DataChunk &left, idx_t left_row, DataChunk &
 	return false;
 }
 
+//! Marks the probe rows of the selection that are UNKNOWN for a row of the collection and returns how many are left
+static idx_t MarkJoinRefineUnknown(const ColumnDataCollection &rows, DataChunk &join_keys, SelectionVector &sel,
+                                   idx_t count, ValidityMask &mask) {
+	if (count == 0 || rows.Count() == 0) {
+		return count;
+	}
+	ColumnDataScanState scan_state;
+	rows.InitializeScan(scan_state);
+	DataChunk rhs_chunk;
+	rows.InitializeScanChunk(rhs_chunk);
+	DataChunk candidates;
+	while (count > 0 && rows.Scan(scan_state, rhs_chunk)) {
+		if (rhs_chunk.size() < count) {
+			// fewer right rows than probe rows are left, so every right row is compared with those probe rows at once
+			reference<DataChunk> probe_rows(join_keys);
+			if (count != join_keys.size()) {
+				// a view of the probe rows that are left, when they are not all rows of the chunk
+				if (candidates.ColumnCount() == 0) {
+					candidates.InitializeEmpty(join_keys.GetTypes());
+				}
+				candidates.Slice(join_keys, sel, count);
+				probe_rows = candidates;
+			}
+			bool is_unknown[STANDARD_VECTOR_SIZE] = {false};
+			for (idx_t rhs_row = 0; rhs_row < rhs_chunk.size(); rhs_row++) {
+				// a probe row that is UNKNOWN already stays UNKNOWN
+				bool row_is_false[STANDARD_VECTOR_SIZE];
+				memcpy(row_is_false, is_unknown, count * sizeof(bool));
+				bool row_is_unknown[STANDARD_VECTOR_SIZE] = {false};
+				for (idx_t col_idx = 0; col_idx < join_keys.ColumnCount(); col_idx++) {
+					MarkJoinRowComparison::CompareEquality(rhs_chunk.data[col_idx], rhs_row, rhs_chunk.size(),
+					                                       probe_rows.get().data[col_idx], count, row_is_false,
+					                                       row_is_unknown);
+				}
+				for (idx_t candidate_idx = 0; candidate_idx < count; candidate_idx++) {
+					is_unknown[candidate_idx] = is_unknown[candidate_idx] || row_is_unknown[candidate_idx];
+				}
+			}
+			idx_t remaining_count = 0;
+			for (idx_t candidate_idx = 0; candidate_idx < count; candidate_idx++) {
+				auto probe_idx = sel.get_index(candidate_idx);
+				if (is_unknown[candidate_idx]) {
+					mask.SetInvalid(probe_idx);
+				} else {
+					sel.set_index(remaining_count++, probe_idx);
+				}
+			}
+			count = remaining_count;
+			continue;
+		}
+		idx_t remaining_count = 0;
+		for (idx_t candidate_idx = 0; candidate_idx < count; candidate_idx++) {
+			auto probe_idx = sel.get_index(candidate_idx);
+			if (MarkJoinChunkHasUnknown(join_keys, probe_idx, rhs_chunk)) {
+				mask.SetInvalid(probe_idx);
+			} else {
+				sel.set_index(remaining_count++, probe_idx);
+			}
+		}
+		count = remaining_count;
+	}
+	return count;
+}
+
 void JoinHashTable::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &probe_data, DataChunk &result,
                                             optional_ptr<const bool> found_match) {
 	// extract OUTPUT columns from probe_data
@@ -2939,44 +3055,41 @@ void JoinHashTable::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &pro
 			}
 		}
 	}
-	if (!HasUncorrelatedMarkJoin() || !mark_join_info.uncorrelated_condition_rows ||
-	    mark_join_info.uncorrelated_condition_rows->Count() == 0) {
+	if (!HasUncorrelatedMarkJoin()) {
 		return;
 	}
-	bool requires_refinement[STANDARD_VECTOR_SIZE] = {false};
-	if (!mark_join_info.uncorrelated_has_null && !MarkJoinKeysHaveNull(join_keys, requires_refinement)) {
+	auto &null_rows = *mark_join_info.uncorrelated_null_rows;
+	auto &valid_rows = *mark_join_info.uncorrelated_condition_rows;
+	if (null_rows.Count() == 0 && valid_rows.Count() == 0) {
 		return;
 	}
-
+	// only a probe row without a match can be UNKNOWN
 	SelectionVector refinement_sel(STANDARD_VECTOR_SIZE);
 	idx_t refinement_count = 0;
 	const auto key_count = join_keys.size();
 	for (idx_t probe_idx = 0; probe_idx < key_count; probe_idx++) {
-		if ((mark_join_info.uncorrelated_has_null || requires_refinement[probe_idx]) && !bool_result[probe_idx] &&
-		    mask.RowIsValid(probe_idx)) {
+		if (!bool_result[probe_idx] && mask.RowIsValid(probe_idx)) {
 			refinement_sel.set_index(refinement_count++, probe_idx);
 		}
 	}
-	if (refinement_count == 0) {
+	// a right row with a NULL can be UNKNOWN for every unmatched probe row
+	refinement_count = MarkJoinRefineUnknown(null_rows, join_keys, refinement_sel, refinement_count, mask);
+	if (refinement_count == 0 || valid_rows.Count() == 0) {
 		return;
 	}
-
-	ColumnDataScanState scan_state;
-	mark_join_info.uncorrelated_condition_rows->InitializeScan(scan_state);
-	DataChunk rhs_chunk;
-	mark_join_info.uncorrelated_condition_rows->InitializeScanChunk(rhs_chunk);
-	while (refinement_count > 0 && mark_join_info.uncorrelated_condition_rows->Scan(scan_state, rhs_chunk)) {
-		idx_t remaining_count = 0;
-		for (idx_t candidate_idx = 0; candidate_idx < refinement_count; candidate_idx++) {
-			auto probe_idx = refinement_sel.get_index(candidate_idx);
-			if (MarkJoinChunkHasUnknown(join_keys, probe_idx, rhs_chunk)) {
-				mask.SetInvalid(probe_idx);
-			} else {
-				refinement_sel.set_index(remaining_count++, probe_idx);
-			}
-		}
-		refinement_count = remaining_count;
+	// a right row without a NULL can only be UNKNOWN for a probe row with a NULL
+	bool requires_refinement[STANDARD_VECTOR_SIZE] = {false};
+	if (!MarkJoinKeysHaveNull(join_keys, requires_refinement)) {
+		return;
 	}
+	idx_t null_probe_count = 0;
+	for (idx_t candidate_idx = 0; candidate_idx < refinement_count; candidate_idx++) {
+		auto probe_idx = refinement_sel.get_index(candidate_idx);
+		if (requires_refinement[probe_idx]) {
+			refinement_sel.set_index(null_probe_count++, probe_idx);
+		}
+	}
+	MarkJoinRefineUnknown(valid_rows, join_keys, refinement_sel, null_probe_count, mask);
 }
 
 void ScanStructure::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &probe_data, DataChunk &result) {
@@ -3246,8 +3359,7 @@ idx_t JoinHashTable::FillWithHTOffsets(JoinHTScanState &state, Vector &addresses
 idx_t JoinHashTable::GetTotalSize(const vector<idx_t> &partition_sizes, const vector<idx_t> &partition_counts,
                                   idx_t &max_partition_size, idx_t &max_partition_count) const {
 	const auto num_partitions = RadixPartitioning::NumberOfPartitions(radix_bits);
-	const auto mark_join_size =
-	    mark_join_info.uncorrelated_condition_rows ? mark_join_info.uncorrelated_condition_rows->SizeInBytes() : 0;
+	const auto mark_join_size = UncorrelatedMarkJoinSize();
 	const auto retained_size = mark_join_size + GetRetainedDictionarySize();
 
 	idx_t total_size = 0;
@@ -3314,10 +3426,7 @@ idx_t JoinHashTable::GetTotalSize(const vector<reference<JoinHashTable>> &local_
 		}
 	}
 	for (auto &ht : local_hts) {
-		auto &condition_rows = ht.get().mark_join_info.uncorrelated_condition_rows;
-		if (condition_rows) {
-			total_size += condition_rows->SizeInBytes();
-		}
+		total_size += ht.get().UncorrelatedMarkJoinSize();
 	}
 	return total_size;
 }
@@ -3348,9 +3457,7 @@ idx_t JoinHashTable::GetRemainingSize() const {
 		data_size += partitions[partition_idx]->SizeInBytes();
 	}
 
-	const auto mark_join_size =
-	    mark_join_info.uncorrelated_condition_rows ? mark_join_info.uncorrelated_condition_rows->SizeInBytes() : 0;
-	return data_size + PointerTableSize(count) + mark_join_size + GetRetainedDictionarySize();
+	return data_size + PointerTableSize(count) + UncorrelatedMarkJoinSize() + GetRetainedDictionarySize();
 }
 
 void JoinHashTable::Unpartition() {
@@ -3454,8 +3561,8 @@ static void ResetMarkJoinInfo(JoinHashTable &ht) {
 		info.result_chunk.Reset();
 	}
 	if (info.uncorrelated_condition_rows) {
-		info.uncorrelated_has_null = false;
 		info.uncorrelated_condition_rows = make_uniq<ColumnDataCollection>(ht.context, ht.condition_types);
+		info.uncorrelated_null_rows = make_uniq<ColumnDataCollection>(ht.context, ht.condition_types);
 	}
 }
 

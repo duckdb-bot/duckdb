@@ -258,6 +258,34 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 		// the columns of the files were unified by name - the options that name columns apply to the result of that
 		auto &options = input.bind_data[0].get().Cast<ReadSingleCSVFileData>().options;
 		VerifyForceNotNull(options, names);
+		// a type that does not read the values of every file is no type for the column
+		const bool icu_loaded = context.db->ExtensionIsLoaded("icu");
+		for (auto &bind_data : input.bind_data) {
+			auto &csv_data = bind_data.get().Cast<ReadSingleCSVFileData>();
+			auto &dialect_options = csv_data.options.dialect_options;
+			// the scan reads the first one of several columns with the same name
+			identifier_map_t<idx_t> csv_columns;
+			for (idx_t i = 0; i < csv_data.csv_names.size(); i++) {
+				csv_columns.emplace(csv_data.csv_names[i], i);
+			}
+			for (idx_t i = 0; i < names.size(); i++) {
+				const auto entry = csv_columns.find(names[i]);
+				if (entry == csv_columns.end()) {
+					continue;
+				}
+				auto &type = return_types[i];
+				const auto &csv_type = csv_data.csv_types[entry->second];
+				const auto &values = dialect_options.column_values;
+				const auto value = entry->second < values.size() ? values[entry->second] : string();
+				// without ICU the scan reads timestamps with a time zone in the format of the ones without
+				const bool keeps_format = csv_type == LogicalType::TIMESTAMP && type == LogicalType::TIMESTAMP_TZ &&
+				                          StringValueScanner::CanDirectlyCast(type, icu_loaded);
+				if (!keeps_format &&
+				    !CSVSniffer::ReadsValuesOf(context, csv_data.options, dialect_options, type, csv_type, value)) {
+					type = LogicalType::VARCHAR;
+				}
+			}
+		}
 		if (!options.sql_types_per_column.empty()) {
 			const auto exception = CSVError::ColumnTypesError(options.sql_types_per_column, names);
 			if (!exception.error_message.empty()) {

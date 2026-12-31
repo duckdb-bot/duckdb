@@ -1,4 +1,8 @@
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
+#include "duckdb/common/types/date.hpp"
+#include "duckdb/common/types/time.hpp"
+#include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_casting.hpp"
 
@@ -90,22 +94,21 @@ void CSVSniffer::RefineTypes() {
 
 		for (idx_t col = 0; col < parse_chunk.ColumnCount(); col++) {
 			vector<LogicalType> &col_type_candidates = best_sql_types_candidates_per_column_idx[col];
-			bool is_bool_type = col_type_candidates.back() == LogicalType::BOOLEAN;
+			const auto previous_type = col_type_candidates.back();
+			auto &value = column_values[col];
 			while (col_type_candidates.size() > 1) {
 				const auto &sql_type = col_type_candidates.back();
 				if (TryCastVector(parse_chunk.data[col], parse_chunk.size(), sql_type)) {
-					break;
-				}
-				if (col_type_candidates.back() == LogicalType::BOOLEAN && is_bool_type) {
-					// If we thought this was a boolean value (i.e., T,F, True, False) and it is not, we
-					// immediately pop to varchar.
-					while (col_type_candidates.back() != LogicalType::VARCHAR) {
-						col_type_candidates.pop_back();
+					if (!ReadsValuesOf(buffer_manager->context, options, sniffing_state_machine.dialect_options,
+					                   sql_type, previous_type, value)) {
+						// The type does not read the chunks before this one, which are gone, so the column is text
+						col_type_candidates = {LogicalType::VARCHAR};
 					}
 					break;
 				}
 				col_type_candidates.pop_back();
 			}
+			value = FindValue(parse_chunk.data[col], 0, parse_chunk.size(), value);
 		}
 		// reset parse chunk for the next iteration
 		parse_chunk.Reset();
@@ -123,4 +126,79 @@ void CSVSniffer::RefineTypes() {
 		detected_types.push_back(d_type);
 	}
 }
+
+//! Whether a value is a word such as infinity, dates and timestamps read these words with every format
+static bool IsDateWord(const string_t &value) {
+	date_t date;
+	idx_t pos;
+	bool special;
+	return Date::TryConvertDate(value.GetData(), value.GetSize(), pos, date, special) == DateCastResult::SUCCESS &&
+	       special;
+}
+
+string CSVSniffer::FindValue(const Vector &column, const idx_t begin, const idx_t end, string value) {
+	const auto values = column.Values<string_t>();
+	for (idx_t row_idx = begin; row_idx < end && (value.empty() || IsDateWord(value)); row_idx++) {
+		const auto entry = values[row_idx];
+		if (!entry.IsValid()) {
+			continue;
+		}
+		// Numbers read infinity but not epoch, so epoch is the word to keep
+		const auto &next_value = entry.GetValue();
+		if (value.empty() || !IsDateWord(next_value) || StringUtil::CIEquals(next_value.GetString(), "epoch")) {
+			value = next_value.GetString();
+		}
+	}
+	return value;
+}
+
+static bool IsNumberType(const LogicalType &type) {
+	return type.IsNumeric() || type.id() == LogicalTypeId::BIGNUM;
+}
+
+//! Reads a text like a column of a date or timestamp type, with the format of the type or with the cast
+static bool TryReadTimestamp(const DialectOptions &options, const LogicalTypeId type_id, const string &text,
+                             timestamp_t &result) {
+	const auto entry = options.date_format.find(type_id);
+	if (entry != options.date_format.end() && !entry->second.GetValue().Empty()) {
+		return entry->second.GetValue().TryParseTimestamp(text.c_str(), text.size(), result);
+	}
+	return Timestamp::TryConvertTimestamp(text.c_str(), text.size(), result, false) == TimestampCastResult::SUCCESS;
+}
+
+bool CSVSniffer::ReadsValuesOf(ClientContext &context, const CSVReaderOptions &options,
+                               const DialectOptions &dialect_options, const LogicalType &type,
+                               const LogicalType &previous_type, const string &value) {
+	if (type == previous_type || type.id() == LogicalTypeId::VARCHAR || previous_type.id() == LogicalTypeId::SQLNULL) {
+		return true;
+	}
+	if (IsNumberType(previous_type)) {
+		return IsNumberType(type);
+	}
+	if (previous_type.id() != LogicalTypeId::DATE && previous_type.id() != LogicalTypeId::TIMESTAMP) {
+		return false;
+	}
+	if (IsNumberType(type)) {
+		// Dates can be written with digits only, and infinity is a number too
+		return CanYouCastIt(context, value, type, dialect_options, false, options.decimal_separator[0],
+		                    options.thousands_separator);
+	}
+	if (IsDateWord(value)) {
+		return true;
+	}
+	string format = "%Y-%m-%d";
+	const auto entry = dialect_options.date_format.find(previous_type.id());
+	if (entry != dialect_options.date_format.end() && !entry->second.GetValue().Empty()) {
+		// A timestamp has no name of a time zone to write
+		format = StringUtil::Replace(entry->second.GetValue().format_specifier, "%Z", "UTC");
+	}
+	// Every part of this example shows when the two types take it for another one
+	const auto example = Timestamp::FromDatetime(Date::FromDate(1999, 2, 3), Time::FromTime(16, 5, 6));
+	const auto text = StrfTimeFormat::Format(example, format);
+	timestamp_t previous_value;
+	timestamp_t new_value;
+	return TryReadTimestamp(dialect_options, previous_type.id(), text, previous_value) &&
+	       TryReadTimestamp(dialect_options, type.id(), text, new_value) && new_value == previous_value;
+}
+
 } // namespace duckdb

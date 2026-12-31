@@ -1,0 +1,297 @@
+# name: test/sql/copy/csv/test_sniffer_earlier_values.test
+# description: The CSV sniffer only moves on to a type that also reads the earlier values of the column
+# group: [csv]
+
+# no type reads a timestamp in another format together with an ISO timestamp
+statement ok
+COPY (FROM (VALUES ('13/02/2020 10:11:12'), ('2020-02-28 10:11:12')) t(ts)) TO '{TEST_DIR}/two_formats.csv';
+
+query II
+SELECT ts, typeof(ts) FROM read_csv('{TEST_DIR}/two_formats.csv');
+----
+13/02/2020 10:11:12	VARCHAR
+2020-02-28 10:11:12	VARCHAR
+
+# a cast would read the first one as a timestamp of the year 13
+statement ok
+COPY (FROM (VALUES ('13/02/20 10:11:12'), ('2020-02-28 10:11:12+01')) t(ts)) TO '{TEST_DIR}/short_year.csv';
+
+query II
+SELECT ts, typeof(ts) FROM read_csv('{TEST_DIR}/short_year.csv');
+----
+13/02/20 10:11:12	VARCHAR
+2020-02-28 10:11:12+01	VARCHAR
+
+# numbers are no timestamps, also when the user leaves out the other types
+statement ok
+COPY (FROM (VALUES ('2020-02-28 10:11:12'), ('42')) t(v)) TO '{TEST_DIR}/number.csv';
+
+query II
+SELECT v, typeof(v) FROM read_csv('{TEST_DIR}/number.csv', auto_type_candidates = ['TIMESTAMP', 'BIGINT']);
+----
+2020-02-28 10:11:12	VARCHAR
+42	VARCHAR
+
+# a timestamp with a time zone reads all ISO timestamps
+statement ok
+COPY (FROM (VALUES ('2020-02-28 10:11:12'), ('2020-02-28 10:11:12+01')) t(ts)) TO '{TEST_DIR}/time_zone.csv';
+
+query II
+SELECT ts, typeof(ts) FROM read_csv('{TEST_DIR}/time_zone.csv');
+----
+2020-02-28 10:11:12+00	TIMESTAMP WITH TIME ZONE
+2020-02-28 09:11:12+00	TIMESTAMP WITH TIME ZONE
+
+# the values of a later chunk can all fit a type that does not read the ones before
+foreach first,later 13/02/2020,2020-02-28 13/02/20,2020-02-28 13/02/2020,42 2020-02-28,42 2020-02-28T10:11:12+01,42 10:11:12,2020-02-28 true,42 epoch,1.5 infinity,42
+
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN '{first}' ELSE '{later}' END AS v FROM range(3000) r(i)) TO '{TEST_DIR}/later_chunk.csv';
+
+query III
+SELECT typeof(v), count(*) FILTER (v = '{first}'), count(*) FILTER (v = '{later}') FROM read_csv('{TEST_DIR}/later_chunk.csv') GROUP BY ALL;
+----
+VARCHAR	2047	953
+
+endloop
+
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN '13/02/20 10:11:12' ELSE '2020-02-28 10:11:12' END AS ts FROM range(3000) r(i)) TO '{TEST_DIR}/later_timestamps.csv';
+
+query III
+SELECT typeof(ts), min(ts), max(ts) FROM read_csv('{TEST_DIR}/later_timestamps.csv') GROUP BY ALL;
+----
+VARCHAR	13/02/20 10:11:12	2020-02-28 10:11:12
+
+# the format of the timestamps does not read ISO dates
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN '2020-02-13' ELSE '13/02/2020 10:11:12' END AS v, '13/02/2020 10:11:12' AS ts FROM range(3000) r(i)) TO '{TEST_DIR}/two_columns.csv';
+
+query IIII
+SELECT typeof(v), min(v), max(v), typeof(ts) FROM read_csv('{TEST_DIR}/two_columns.csv') GROUP BY ALL;
+----
+VARCHAR	13/02/2020 10:11:12	2020-02-13	TIMESTAMP
+
+# a cast would read the later timestamps with years of the first century
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN '2020-02-13' ELSE '13/02/20 13:11:12' END AS v, '13/02/20 13:11:12' AS ts FROM range(3000) r(i)) TO '{TEST_DIR}/short_year_beside_format.csv';
+
+query IIII
+SELECT typeof(v), min(v), max(v), typeof(ts) FROM read_csv('{TEST_DIR}/short_year_beside_format.csv') GROUP BY ALL;
+----
+VARCHAR	13/02/20 13:11:12	2020-02-13	TIMESTAMP
+
+# dates and timestamps read words such as infinity in every format
+foreach word epoch infinity
+
+statement ok
+COPY (SELECT CASE WHEN i < 2048 THEN '{word}' ELSE '99/02/03 13:11:12' END FROM range(3000) r(i)) TO '{TEST_DIR}/words_first.csv' (HEADER false);
+
+query III
+SELECT typeof(#1), count(*) FILTER (#1 = '{word}'), count(*) FILTER (#1 = '1999-02-03 13:11:12') FROM read_csv('{TEST_DIR}/words_first.csv', timestampformat = '%y/%m/%d %H:%M:%S') GROUP BY ALL;
+----
+TIMESTAMP	2048	952
+
+# also after missing values and beside a column that shows the format
+statement ok
+COPY (SELECT CASE WHEN i < 2050 THEN NULL WHEN i < 4095 THEN '{word}' ELSE '99/02/03 13:11:12' END AS v, '99/02/03 13:11:12' AS ts FROM range(5000) r(i)) TO '{TEST_DIR}/missing_first.csv';
+
+query IIII
+SELECT typeof(v), count(*) FILTER (v = '{word}'), count(*) FILTER (v = '1999-02-03 13:11:12'), count(*) FROM read_csv('{TEST_DIR}/missing_first.csv') GROUP BY ALL;
+----
+TIMESTAMP	2045	905	5000
+
+# but not when an ISO date is among them
+foreach row 1000 3000
+
+statement ok
+COPY (SELECT CASE WHEN i = {row} THEN '2020-02-13' WHEN i < 4095 THEN '{word}' ELSE '99/02/03 13:11:12' END AS v, '99/02/03 13:11:12' AS ts FROM range(5000) r(i)) TO '{TEST_DIR}/date_among_words.csv';
+
+query IIII
+SELECT typeof(v), count(*) FILTER (v = '{word}'), count(*) FILTER (v = '99/02/03 13:11:12'), count(*) FROM read_csv('{TEST_DIR}/date_among_words.csv') GROUP BY ALL;
+----
+VARCHAR	4094	905	5000
+
+endloop
+
+endloop
+
+# every type reads its own values and missing ones, and larger types of numbers read the ones of the smaller types
+foreach first,later,type 2020-02-13,2020-02-28,DATE true,false,BOOLEAN 10:11:12,11:12:13,TIME 42,1.5,DOUBLE 42,170141183460469231731687303715884105728000,BIGNUM 170141183460469231731687303715884105728000,1.5,DOUBLE NULL,2020-02-28,DATE infinity,1.5,DOUBLE
+
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN nullif('{first}', 'NULL') ELSE '{later}' END AS v FROM range(3000) r(i)) TO '{TEST_DIR}/both_chunks.csv';
+
+query II
+SELECT typeof(v) = '{type}', count(*) FILTER (v = '{later}'::{type}) FROM read_csv('{TEST_DIR}/both_chunks.csv') GROUP BY ALL;
+----
+true	953
+
+endloop
+
+# floating point numbers read infinity, but not epoch
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN ['infinity', 'Epoch'][i % 2 + 1] ELSE '1.5' END AS v FROM range(3000) r(i)) TO '{TEST_DIR}/two_words.csv';
+
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN 'epoch' WHEN i < 4095 THEN 'infinity' ELSE '1.5' END AS v FROM range(5000) r(i)) TO '{TEST_DIR}/two_words_in_chunks.csv';
+
+foreach file,count two_words,953 two_words_in_chunks,905
+
+query II
+SELECT typeof(v), count(*) FILTER (v = '1.5') = {count} FROM read_csv('{TEST_DIR}/{file}.csv') GROUP BY ALL;
+----
+VARCHAR	true
+
+endloop
+
+# numbers read dates that have only digits
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN '20200213' ELSE '99999999' END AS v FROM range(3000) r(i)) TO '{TEST_DIR}/only_digits.csv';
+
+query III
+SELECT typeof(v), min(v), max(v) FROM read_csv('{TEST_DIR}/only_digits.csv', dateformat = '%Y%m%d') GROUP BY ALL;
+----
+BIGINT	20200213	99999999
+
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN '2020,0213' ELSE '42,500' END AS v FROM range(3000) r(i)) TO '{TEST_DIR}/comma.csv' (DELIMITER '|');
+
+query III
+SELECT typeof(v), min(v), max(v) FROM read_csv('{TEST_DIR}/comma.csv', delim = '|', dateformat = '%Y,%m%d', decimal_separator = ',') GROUP BY ALL;
+----
+DOUBLE	42.5	2020.0213
+
+query III
+SELECT typeof(v), min(v), max(v) FROM read_csv('{TEST_DIR}/comma.csv', delim = '|', dateformat = '%Y,%m%d', thousands = ',') GROUP BY ALL;
+----
+BIGNUM	42500	20200213
+
+# but only when they are in the range of the type
+foreach first,type 000101,TINYINT 991231,VARCHAR
+
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN '{first}' ELSE '42' END AS v FROM range(3000) r(i)) TO '{TEST_DIR}/small_numbers.csv';
+
+query II
+SELECT typeof(v) = '{type}', count(*) FILTER (v = '{first}'::{type}) FROM read_csv('{TEST_DIR}/small_numbers.csv', dateformat = '%y%m%d', auto_type_candidates = ['DATE', 'TINYINT', 'BIGINT']) GROUP BY ALL;
+----
+true	2047
+
+endloop
+
+# leading zeros make the column text in both orders of the chunks
+foreach first,later 000101,42 42,000101
+
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN '{first}' ELSE '{later}' END AS v FROM range(3000) r(i)) TO '{TEST_DIR}/leading_zeros.csv';
+
+query III
+SELECT typeof(v), min(v), max(v) FROM read_csv('{TEST_DIR}/leading_zeros.csv', dateformat = '%y%m%d') GROUP BY ALL;
+----
+VARCHAR	000101	42
+
+endloop
+
+# timestamps read all ISO dates
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN '2020-02-13' ELSE '2020-02-28 10:11:12' END AS ts FROM range(3000) r(i)) TO '{TEST_DIR}/dates_first.csv';
+
+foreach option all_varchar=false dateformat='%Y-%m-%d'
+
+query III
+SELECT typeof(ts), min(ts), max(ts) FROM read_csv('{TEST_DIR}/dates_first.csv', {option}) GROUP BY ALL;
+----
+TIMESTAMP	2020-02-13 00:00:00	2020-02-28 10:11:12
+
+endloop
+
+# but not when the user gives a format that does not read dates
+query III
+SELECT typeof(ts), min(ts), max(ts) FROM read_csv('{TEST_DIR}/dates_first.csv', timestampformat = '%Y-%m-%d %H:%M:%S') GROUP BY ALL;
+----
+VARCHAR	2020-02-13	2020-02-28 10:11:12
+
+# also with other separators
+foreach separator chr(47) chr(32)
+
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN replace('2020-02-13', '-', {separator}) ELSE '2020-02-28 10:11:12' END AS ts FROM range(3000) r(i)) TO '{TEST_DIR}/separator.csv';
+
+query III
+SELECT typeof(ts), min(ts), max(ts) FROM read_csv('{TEST_DIR}/separator.csv') GROUP BY ALL;
+----
+TIMESTAMP	2020-02-13 00:00:00	2020-02-28 10:11:12
+
+endloop
+
+# ICU reads timestamps with a time zone also when the user gives a format for the ones without
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+foreach hour %H %I
+
+query II
+SELECT ts, typeof(ts) FROM read_csv('{TEST_DIR}/time_zone.csv', timestampformat = '%Y-%m-%d {hour}:%M:%S');
+----
+2020-02-28 10:11:12+00	TIMESTAMP WITH TIME ZONE
+2020-02-28 09:11:12+00	TIMESTAMP WITH TIME ZONE
+
+endloop
+
+statement ok
+COPY (FROM (VALUES ('2020-02-28 10:11:12 UTC'), ('2020-02-28 10:11:12+01')) t(ts)) TO '{TEST_DIR}/zone_name.csv';
+
+query II
+SELECT ts, typeof(ts) FROM read_csv('{TEST_DIR}/zone_name.csv', timestampformat = '%Y-%m-%d %H:%M:%S %Z');
+----
+2020-02-28 10:11:12+00	TIMESTAMP WITH TIME ZONE
+2020-02-28 09:11:12+00	TIMESTAMP WITH TIME ZONE
+
+# also when the ones before are words such as infinity
+statement ok
+COPY (FROM (VALUES ('infinity'), ('infinity'), ('2020-02-28 10:11:12+01')) t(ts)) TO '{TEST_DIR}/words_time_zone.csv';
+
+query II
+SELECT ts, typeof(ts) FROM read_csv('{TEST_DIR}/words_time_zone.csv', auto_type_candidates = ['TIMESTAMP', 'TIMESTAMPTZ'], timestampformat = '%d/%m/%Y %H:%M:%S');
+----
+infinity	TIMESTAMP WITH TIME ZONE
+infinity	TIMESTAMP WITH TIME ZONE
+2020-02-28 09:11:12+00	TIMESTAMP WITH TIME ZONE
+
+# but not when a cast fails or finds another timestamp than the format of the user
+foreach value,format 2020-02-28T10h11,%Y-%m-%dT%Hh%M 2020-02-28T10:12:11,%Y-%m-%dT%H:%S:%M 2020-05-02T10:11:12,%Y-%d-%mT%H:%M:%S 2069-02-28T10:11:12,20%y-%m-%dT%H:%M:%S 2020-02-28T10:11:12PM,%Y-%m-%dT%I:%M:%S%p
+
+statement ok
+COPY (FROM (VALUES ('{value}'), ('2020-02-28 10:11:12+01')) t(ts)) TO '{TEST_DIR}/user_format.csv';
+
+query II
+SELECT typeof(ts), count(*) FILTER (ts = '{value}') FROM read_csv('{TEST_DIR}/user_format.csv', timestampformat = '{format}') GROUP BY ALL;
+----
+VARCHAR	1
+
+endloop
+
+foreach separator chr(47) chr(32)
+
+statement ok
+COPY (FROM (VALUES (replace('2020-02-28 10:11:12', '-', {separator})), ('2020-02-28 10:11:12+01')) t(ts)) TO '{TEST_DIR}/separator_time_zone.csv';
+
+query II
+SELECT ts, typeof(ts) FROM read_csv('{TEST_DIR}/separator_time_zone.csv');
+----
+2020-02-28 10:11:12+00	TIMESTAMP WITH TIME ZONE
+2020-02-28 09:11:12+00	TIMESTAMP WITH TIME ZONE
+
+endloop
+
+# they read ISO dates and timestamps next to a column of timestamps in another format
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN '2020-02-13' ELSE '2020-02-28 10:11:12' END AS v, '13/02/2020 10:11:12' AS ts FROM range(3000) r(i)) TO '{TEST_DIR}/iso_beside_format.csv';
+
+query IIII
+SELECT typeof(v), min(v), max(v), typeof(ts) FROM read_csv('{TEST_DIR}/iso_beside_format.csv') GROUP BY ALL;
+----
+TIMESTAMP WITH TIME ZONE	2020-02-13 00:00:00+00	2020-02-28 10:11:12+00	TIMESTAMP

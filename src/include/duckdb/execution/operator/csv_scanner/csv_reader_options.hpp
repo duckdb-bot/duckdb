@@ -33,6 +33,8 @@ struct DialectOptions {
 	//! How many leading rows to skip
 	CSVOption<idx_t> skip_rows = 0;
 	idx_t rows_until_header = 0;
+	//! A value of every column of the file, found by the sniffer
+	vector<string> column_values;
 };
 
 struct CSVReaderOptions {

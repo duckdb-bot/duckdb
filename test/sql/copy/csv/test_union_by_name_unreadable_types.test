@@ -1,0 +1,144 @@
+# name: test/sql/copy/csv/test_union_by_name_unreadable_types.test
+# description: A column is text when its type does not read the values of all files with UNION_BY_NAME
+# group: [csv]
+
+# the last one could be read, but as a date of the first century
+foreach value,other 12,2020-01-02 1.5,2020-01-02 12,2020-01-02T10:11:12 12,10:11:12 10:11:12,2020-01-02 10:11:12,2020-01-02T10:11:12 true,12 true,1.5 true,2020-01-02 true,10:11:12 13/02/2020,2020-01-02T10:11:12 13/02/2020,2020-01-02T10:11:12+01 2020-01-02,170141183460469231731687303715884105728000 infinity,170141183460469231731687303715884105728000 13/02/20,2020-01-02T10:11:12
+
+statement ok
+COPY (SELECT replace('{value}', 'T', ' ') AS a) TO '{TEST_DIR}/first.csv';
+
+statement ok
+COPY (SELECT 1 AS b, replace('{other}', 'T', ' ') AS a) TO '{TEST_DIR}/second.csv';
+
+foreach file,other_file first,second second,first
+
+query III
+SELECT typeof(a), a = replace('{value}', 'T', ' '), b FROM read_csv(['{TEST_DIR}/{file}.csv', '{TEST_DIR}/{other_file}.csv'], union_by_name = true) ORDER BY b;
+----
+VARCHAR	false	1
+VARCHAR	true	NULL
+
+endloop
+
+endloop
+
+# no row is an error
+statement ok
+COPY (SELECT 1 AS b, 12 AS a) TO '{TEST_DIR}/numbers.csv';
+
+statement ok
+COPY (SELECT 1 AS b, DATE '2020-01-02' AS a) TO '{TEST_DIR}/dates.csv';
+
+statement ok
+COPY (SELECT 1 AS b, 1.5 AS a) TO '{TEST_DIR}/decimals.csv';
+
+query I
+SELECT string_agg(a, ' ' ORDER BY a) FROM read_csv(['{TEST_DIR}/numbers.csv', '{TEST_DIR}/dates.csv', '{TEST_DIR}/decimals.csv'], union_by_name = true, ignore_errors = true);
+----
+1.5 12 2020-01-02
+
+# the user can still give the type
+statement error
+SELECT a FROM read_csv(['{TEST_DIR}/numbers.csv', '{TEST_DIR}/dates.csv'], union_by_name = true, types = {'a': 'DATE'});
+----
+Could not convert string "12" to 'DATE'
+
+# a format of the user has to read the dates too
+statement ok
+COPY (SELECT '2020-01-02 10:11:12' AS a) TO '{TEST_DIR}/timestamps.csv';
+
+query II
+SELECT a, typeof(a) FROM read_csv(['{TEST_DIR}/dates.csv', '{TEST_DIR}/timestamps.csv'], union_by_name = true, timestampformat = '%Y-%m-%d %H:%M:%S') ORDER BY ALL;
+----
+2020-01-02	VARCHAR
+2020-01-02 10:11:12	VARCHAR
+
+# a type that reads all values stays, with the format that every file has for its dates
+foreach value,other,type,first,second 13/02/2020,2020-02-28,DATE,2020-02-13,2020-02-28 2020-01-02,13/02/2020T10:11:12,TIMESTAMP,2020-01-02,2020-02-13T10:11:12 12,1.5,DOUBLE,12,1.5 12,170141183460469231731687303715884105728000,BIGNUM,12,170141183460469231731687303715884105728000
+
+statement ok
+COPY (SELECT replace('{value}', 'T', ' ') AS a) TO '{TEST_DIR}/first.csv';
+
+statement ok
+COPY (SELECT 1 AS b, replace('{other}', 'T', ' ') AS a) TO '{TEST_DIR}/second.csv';
+
+query III
+SELECT typeof(a) = '{type}', a = CASE WHEN b = 1 THEN '{second}' ELSE '{first}' END::{type}, b FROM read_csv(['{TEST_DIR}/first.csv', '{TEST_DIR}/second.csv'], union_by_name = true) ORDER BY b;
+----
+true	true	1
+true	true	NULL
+
+endloop
+
+# dates without separators are numbers too
+statement ok
+COPY (SELECT '20200213' AS a) TO '{TEST_DIR}/digits.csv';
+
+statement ok
+COPY (SELECT 1 AS b, 170141183460469231731687303715884105728000 AS a) TO '{TEST_DIR}/huge.csv';
+
+query II
+SELECT a, typeof(a) FROM read_csv(['{TEST_DIR}/digits.csv', '{TEST_DIR}/huge.csv'], union_by_name = true, dateformat = '%Y%m%d') ORDER BY ALL;
+----
+20200213	BIGNUM
+170141183460469231731687303715884105728000	BIGNUM
+
+# a file can also have no values
+statement ok
+COPY (SELECT NULL AS a, 1 AS b) TO '{TEST_DIR}/no_values.csv';
+
+query II
+SELECT a, typeof(a) FROM read_csv(['{TEST_DIR}/dates.csv', '{TEST_DIR}/no_values.csv'], union_by_name = true) ORDER BY ALL;
+----
+2020-01-02	DATE
+NULL	DATE
+
+# the first one of two columns with the same name is read
+statement ok
+COPY (SELECT DATE '2020-01-02' AS a, 12 AS b) TO '{TEST_DIR}/two_columns.csv';
+
+query II
+SELECT b, typeof(b) FROM read_csv('{TEST_DIR}/two_columns.csv', union_by_name = true, names = ['b']);
+----
+2020-01-02	DATE
+
+# without ICU timestamps with a time zone are read in the format of the file as well
+statement ok
+COPY (SELECT '2020-01-02 10:11:12+01' AS a) TO '{TEST_DIR}/time_zones.csv';
+
+statement ok
+COPY (SELECT '13/02/2020 10:11:12' AS a) TO '{TEST_DIR}/formats.csv';
+
+query II
+SELECT a, typeof(a) FROM read_csv(['{TEST_DIR}/formats.csv', '{TEST_DIR}/time_zones.csv'], union_by_name = true) ORDER BY ALL;
+----
+2020-01-02 09:11:12+00	TIMESTAMP WITH TIME ZONE
+2020-02-13 10:11:12+00	TIMESTAMP WITH TIME ZONE
+
+# words such as infinity are timestamps in every format
+statement ok
+COPY (SELECT 1 AS b, 'infinity' AS a) TO '{TEST_DIR}/words.csv';
+
+query II
+SELECT a, typeof(a) FROM read_csv(['{TEST_DIR}/formats.csv', '{TEST_DIR}/words.csv'], union_by_name = true, timestampformat = '%d/%m/%Y %H:%M:%S') ORDER BY ALL;
+----
+2020-02-13 10:11:12	TIMESTAMP
+infinity	TIMESTAMP
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+query II
+SELECT a, typeof(a) FROM read_csv(['{TEST_DIR}/formats.csv', '{TEST_DIR}/time_zones.csv'], union_by_name = true) ORDER BY ALL;
+----
+13/02/2020 10:11:12	VARCHAR
+2020-01-02 10:11:12+01	VARCHAR
+
+query II
+SELECT a, typeof(a) FROM read_csv(['{TEST_DIR}/timestamps.csv', '{TEST_DIR}/time_zones.csv'], union_by_name = true) ORDER BY ALL;
+----
+2020-01-02 09:11:12+00	TIMESTAMP WITH TIME ZONE
+2020-01-02 10:11:12+00	TIMESTAMP WITH TIME ZONE

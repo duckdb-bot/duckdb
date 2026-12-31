@@ -58,7 +58,7 @@ bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
 	if (!result || buffer_idx == 0) {
 		return true;
 	}
-	// the start search of a scanner at the buffer needs the last byte of the buffer before, decoded here if it was not
+	// the start search of a scanner at the buffer needs the last bytes of the buffer before, decoded here if it was not
 	shared_ptr<CSVBufferHandle> before;
 	return TryDecodeBuffer(buffer_idx - 1, interrupt_state, before, true);
 }
@@ -72,7 +72,7 @@ bool CSVCompressedBufferManager::TryDecodeBuffer(const idx_t buffer_idx,
 	{
 		lock_guard<mutex> guard(main_mutex);
 		if (only_end && buffer_idx < decoded.size() && decoded[buffer_idx]) {
-			// the last byte of a decoded buffer outlives its release
+			// the last bytes of a decoded buffer outlive its release
 			return true;
 		}
 		if (NeededAgain(buffer_idx)) {
@@ -105,10 +105,11 @@ bool CSVCompressedBufferManager::TryDecodeBuffer(const idx_t buffer_idx,
 	if (!reader.TryDecode(buffer_idx, decode_pin->handle.GetDataMutable(), interrupt_state, size)) {
 		return false;
 	}
-	const char last_byte = size > 0 ? decode_pin->Ptr()[size - 1] : '\0';
+	const idx_t kept_size = MinValue<idx_t>(size, LAST_BYTES);
+	string buffer_end(decode_pin->Ptr() + size - kept_size, kept_size);
 	lock_guard<mutex> guard(main_mutex);
 	if (buffer_idx >= decoded.size() || !decoded[buffer_idx]) {
-		FinishBuffer(buffer_idx, std::move(buffer), size, last_byte);
+		FinishBuffer(buffer_idx, std::move(buffer), size, std::move(buffer_end));
 	} else if (only_end) {
 		return true;
 	}
@@ -119,18 +120,18 @@ bool CSVCompressedBufferManager::TryDecodeBuffer(const idx_t buffer_idx,
 }
 
 void CSVCompressedBufferManager::FinishBuffer(const idx_t buffer_idx, shared_ptr<CSVBuffer> buffer, idx_t size,
-                                              char last_byte) {
+                                              string buffer_end) {
 	pending.erase(buffer_idx);
 	if (decoded.size() <= buffer_idx) {
 		decoded.resize(buffer_idx + 1, false);
 	}
 	decoded[buffer_idx] = true;
 	if (size > 0) {
-		// the last byte outlives the buffer: it is the context the start search behind the buffer reads on from
+		// the last bytes outlive the buffer as the context the start search behind the buffer reads on from
 		if (last_bytes.size() <= buffer_idx) {
-			last_bytes.resize(buffer_idx + 1, '\0');
+			last_bytes.resize(buffer_idx + 1);
 		}
-		last_bytes[buffer_idx] = last_byte;
+		last_bytes[buffer_idx] = std::move(buffer_end);
 	}
 	buffer->SetDecodedSize(size, size < buffer_size || reader.GetBlockExtent(buffer_idx).is_last);
 	// buffers are decoded out of order: the ones before the end that were not decoded yet still exist
@@ -258,24 +259,26 @@ void CSVCompressedBufferManager::ReleaseBufferInternal(const idx_t buffer_idx) {
 		reset_when_possible.insert(buffer_idx);
 		return;
 	}
-	cached_buffers[buffer_idx].reset();
-	idx_t cur_buffer = buffer_idx + 1;
-	while (reset_when_possible.find(cur_buffer) != reset_when_possible.end()) {
+	idx_t cur_buffer = buffer_idx;
+	do {
 		cached_buffers[cur_buffer].reset();
-		reset_when_possible.erase(cur_buffer);
+		if (cur_buffer > 0) {
+			// no scanner starts at the buffer anymore, so the end of the one before is not needed either
+			last_bytes[cur_buffer - 1] = string();
+		}
 		cur_buffer++;
-	}
+	} while (reset_when_possible.erase(cur_buffer) > 0);
 }
 
 bool CSVCompressedBufferManager::GetBufferEnd(idx_t buffer_idx, CSVBufferEnd &buffer_end, bool) {
 	lock_guard<mutex> guard(main_mutex);
-	if (buffer_idx >= decoded.size() || !decoded[buffer_idx] || buffer_idx >= last_bytes.size()) {
+	if (!buffer_end_state_machine || buffer_idx >= decoded.size() || !decoded[buffer_idx] ||
+	    buffer_idx >= last_bytes.size()) {
 		return false;
 	}
-	// only the last byte, the context the start search of the rules without exact ends reads on from
-	buffer_end.last_byte = last_bytes[buffer_idx];
-	buffer_end.known = true;
-	buffer_end.read = true;
+	// only the last bytes, the context the start search of the rules without exact ends reads on from
+	const auto &bytes = last_bytes[buffer_idx];
+	buffer_end = ScanBufferEnd(bytes.data(), bytes.size(), DConstants::INVALID_INDEX, *buffer_end_state_machine);
 	return true;
 }
 

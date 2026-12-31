@@ -1,0 +1,85 @@
+# name: test/sql/alter/alter_type/alter_type_using_column_names.test
+# description: A column keeps its name as an argument in the USING expression of ALTER TABLE
+# group: [alter_type]
+
+# a function that names its arguments after columns gives what it gives in a query
+foreach expression struct_pack(i) struct_pack(i,j) struct_pack(J) struct_pack(t.i) struct_pack(k:=1,i) struct_pack(i:=j,j)
+
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT i, i * 10 AS j FROM range(1, 3) r(i);
+
+statement ok
+CREATE OR REPLACE TABLE expected AS SELECT i, {expression} AS j FROM t;
+
+statement ok
+ALTER TABLE t ALTER j TYPE USING {expression};
+
+query II
+SELECT t.j = e.j, typeof(t.j) = typeof(e.j) FROM expected e LEFT JOIN t USING (i);
+----
+true	true
+true	true
+
+endloop
+
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT i, i * 10 AS j FROM range(1, 3) r(i);
+
+statement ok
+ALTER TABLE t ALTER i TYPE STRUCT(i VARCHAR) USING struct_pack(i);
+
+query III
+SELECT i, typeof(i), j FROM t ORDER BY j;
+----
+{'i': 1}	STRUCT(i VARCHAR)	10
+{'i': 2}	STRUCT(i VARCHAR)	20
+
+# an expression has no name of its own
+statement error
+SELECT struct_pack(j + 1) FROM t;
+----
+No function matches the given name and argument types 'struct_pack(BIGINT)'
+
+statement error
+ALTER TABLE t ALTER j TYPE USING struct_pack(j + 1);
+----
+No function matches the given name and argument types 'struct_pack(BIGINT)'
+
+# the error of a failed cast names the column
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT 'x' AS v;
+
+statement error
+ALTER TABLE t ALTER v TYPE INTEGER;
+----
+Could not convert string 'x' to INT32 when casting from source column v
+
+# the statement is replayed from the WAL
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET checkpoint_on_detach = 'DISABLED';
+
+statement ok
+ATTACH '{TEST_DIR}/alter_type_using_column_names.db' AS file_db;
+
+statement ok
+CREATE TABLE file_db.t AS SELECT 1 AS i, 10 AS j;
+
+statement ok
+CHECKPOINT file_db;
+
+statement ok
+ALTER TABLE file_db.t ALTER j TYPE USING struct_pack(i, j);
+
+statement ok
+DETACH file_db;
+
+statement ok
+ATTACH '{TEST_DIR}/alter_type_using_column_names.db' AS file_db;
+
+query II
+SELECT j, typeof(j) FROM file_db.t;
+----
+{'i': 1, 'j': 10}	STRUCT(i INTEGER, j INTEGER)

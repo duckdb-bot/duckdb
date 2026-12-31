@@ -61,11 +61,13 @@ BindResult AlterBinder::BindColumnReference(const ColumnRefExpression &col_ref, 
 		throw BinderException("Table does not contain column %s referenced in alter statement!",
 		                      col_ref.ColumnNames()[0]);
 	}
-	if (table.GetColumn(idx).Generated()) {
+	auto &column = table.GetColumn(idx);
+	if (column.Generated()) {
 		throw BinderException("Using generated columns in alter statement not supported");
 	}
 	bound_columns.push_back(idx);
-	return BindResult(make_uniq<BoundReferenceExpression>(table.GetColumn(idx).Type(), bound_columns.size() - 1));
+	// the reference carries the name of the column, as it does in a query
+	return BindResult(make_uniq<BoundReferenceExpression>(column.Name(), column.Type(), bound_columns.size() - 1));
 }
 
 } // namespace duckdb

@@ -1,0 +1,54 @@
+# name: test/sql/copy_database/copy_database_type_order.test
+# description: COPY FROM DATABASE creates a type after the types that it uses
+# group: [copy_database]
+
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+ATTACH ':memory:' AS target;
+
+statement ok
+USE source;
+
+# by name and by schema, each type sorts before the type that it uses
+statement ok
+CREATE TYPE mood AS ENUM ('sad', 'ok');
+
+statement ok
+CREATE TYPE entry AS STRUCT(m mood);
+
+statement ok
+CREATE TYPE diary AS entry[];
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE TYPE s2.base AS ENUM ('low', 'high');
+
+statement ok
+CREATE TYPE s1.derived AS STRUCT(b s2.base);
+
+statement ok
+CREATE TABLE tbl AS SELECT [{'m': 'ok'}]::diary AS d, {'b': 'high'}::s1.derived AS s;
+
+statement ok
+COPY FROM DATABASE source TO target;
+
+query II
+SELECT schema_name, type_name FROM duckdb_types() WHERE database_name = 'target' AND NOT internal ORDER BY ALL;
+----
+main	diary
+main	entry
+main	mood
+s1	derived
+s2	base
+
+query II
+SELECT d, s FROM target.tbl;
+----
+[{'m': ok}]	{'b': high}

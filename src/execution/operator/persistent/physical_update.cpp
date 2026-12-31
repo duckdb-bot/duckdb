@@ -7,6 +7,8 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/types/conflict_manager.hpp"
+#include "duckdb/common/types/constraint_conflict_info.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/row_id_deduplicator.hpp"
@@ -20,6 +22,7 @@
 #include "duckdb/storage/table/update_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/transaction/local_storage.hpp"
 
 namespace duckdb {
 
@@ -71,6 +74,10 @@ public:
 	mutex lock;
 	atomic<idx_t> updated_count;
 	unique_ptr<RowIdDeduplicator> updated_rows;
+	//! New rows of an indexed update that wait until every row is deleted, as another row still holds their key
+	unique_ptr<ColumnDataCollection> pending_rows;
+	//! The number of new rows that the indexed update has appended to the transaction-local storage
+	idx_t appended_count = 0;
 	ColumnDataCollection return_collection;
 	//! The types of the staged in-place updates: the updated columns followed by the row ids
 	vector<LogicalType> staged_types;
@@ -173,6 +180,51 @@ static void AppendReturnRows(ColumnDataCollection &collection, DataChunk &combin
 	collection.Append(combined);
 }
 
+// Append the new rows of an indexed update. Rows whose key still exists wait until every row is deleted.
+static void AppendUpdatedRows(const PhysicalUpdate &op, ClientContext &context, UpdateGlobalState &g_state,
+                              DataChunk &rows) {
+	const auto count = rows.size();
+	if (count == 0) {
+		// a join has only matched rows that the update has already written
+		return;
+	}
+	const unordered_set<column_t> every_unique_index;
+	ConflictInfo conflict_info(every_unique_index);
+	ConflictManager committed_conflicts(VerifyExistenceType::APPEND, count, &conflict_info);
+	ConstraintState constraint_state(op.tableref, op.bound_constraints);
+	op.table.VerifyAppendConstraints(constraint_state, context, rows, &committed_conflicts);
+	ConflictManager local_conflicts(VerifyExistenceType::APPEND, count, &conflict_info);
+	auto &local_storage = LocalStorage::Get(context, op.table.db);
+	if (local_storage.AddedRows(op.table) > g_state.appended_count) {
+		// the transaction has other new rows, which can hold keys too
+		local_storage.VerifyUniqueIndexes(context.GetContext(), op.table, rows, &local_conflicts);
+	}
+
+	if (committed_conflicts.HasConflicts() || local_conflicts.HasConflicts()) {
+		SelectionVector pending_sel(count);
+		SelectionVector append_sel(count);
+		idx_t pending_count = 0;
+		idx_t append_count = 0;
+		for (idx_t i = 0; i < count; i++) {
+			if (committed_conflicts.RowHasConflict(i) || local_conflicts.RowHasConflict(i)) {
+				pending_sel.set_index(pending_count++, i);
+			} else {
+				append_sel.set_index(append_count++, i);
+			}
+		}
+		DataChunk pending_chunk;
+		pending_chunk.InitializeEmpty(rows.GetTypes());
+		pending_chunk.Slice(rows, pending_sel, pending_count);
+		if (!g_state.pending_rows) {
+			g_state.pending_rows = make_uniq<ColumnDataCollection>(context, rows.GetTypes());
+		}
+		g_state.pending_rows->Append(pending_chunk);
+		rows.Slice(append_sel, append_count);
+	}
+	op.table.LocalAppend(op.tableref, context, rows, op.bound_constraints, true);
+	g_state.appended_count += rows.size();
+}
+
 SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &g_state = input.global_state.Cast<UpdateGlobalState>();
 	auto &l_state = input.local_state.Cast<UpdateLocalState>();
@@ -262,7 +314,6 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 	mock_chunk.CheckCardinality(update_count);
 
-	table.LocalAppend(tableref, context.client, mock_chunk, bound_constraints);
 	if (return_chunk) {
 		if (capture_old_rows) {
 			// Apply the dedup/del+insert selection vector to the OLD columns so they line up with the NEW image.
@@ -272,6 +323,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 			g_state.return_collection.Append(mock_chunk);
 		}
 	}
+	AppendUpdatedRows(*this, context.client, g_state, mock_chunk);
 
 	g_state.updated_count += chunk.size();
 	return SinkResultType::NEED_MORE_INPUT;
@@ -384,6 +436,21 @@ SinkCombineResultType PhysicalUpdate::Combine(ExecutionContext &context, Operato
 	context.thread.profiler.Flush(*this);
 	client_profiler.Flush(context.thread.profiler);
 	return SinkCombineResultType::FINISHED;
+}
+
+SinkFinalizeType PhysicalUpdate::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
+                                          OperatorSinkFinalizeInput &input) const {
+	auto &g_state = input.global_state.Cast<UpdateGlobalState>();
+	if (!g_state.pending_rows) {
+		return SinkFinalizeType::READY;
+	}
+	// every row is deleted now, so a key that still exists is a duplicate
+	for (auto &chunk : g_state.pending_rows->Chunks()) {
+		context.InterruptCheck();
+		table.LocalAppend(tableref, context, chunk, bound_constraints);
+	}
+	g_state.pending_rows.reset();
+	return SinkFinalizeType::READY;
 }
 
 //===--------------------------------------------------------------------===//

@@ -1,0 +1,291 @@
+# name: test/sql/index/art/constraints/test_art_update_reuses_keys.test
+# description: An UPDATE can take the unique keys that its other rows give up
+# group: [constraints]
+
+# the row that holds a new key comes in a later chunk
+
+statement ok
+CREATE TABLE keys (id INTEGER PRIMARY KEY, old_id INTEGER);
+
+statement ok
+INSERT INTO keys SELECT i, i FROM range(5000) r(i);
+
+query I
+UPDATE keys SET id = id + 1;
+----
+5000
+
+query IIII
+SELECT count(*), min(id), max(id), count(DISTINCT id) FROM keys WHERE id = old_id + 1;
+----
+5000	1	5000	5000
+
+# the index holds the new keys and no old key
+
+query I
+SELECT old_id FROM keys WHERE id = 5000;
+----
+4999
+
+statement error
+INSERT INTO keys VALUES (5000, -1);
+----
+<REGEX>:Constraint Error.*Duplicate key "id: 5000".*
+
+query I
+INSERT INTO keys VALUES (0, -1);
+----
+1
+
+query I
+DELETE FROM keys WHERE id = 0;
+----
+1
+
+# all rows change places
+
+query I
+UPDATE keys SET id = 5001 - id;
+----
+5000
+
+query IIII
+SELECT count(*), min(id), max(id), count(DISTINCT id) FROM keys WHERE id = 5000 - old_id;
+----
+5000	1	5000	5000
+
+# RETURNING gives every row once
+
+query IIII
+WITH moved AS (UPDATE keys SET id = id - 1 RETURNING id, old_id)
+SELECT count(*), min(id), max(id), count(DISTINCT id) FROM moved WHERE id = 4999 - old_id;
+----
+5000	0	4999	5000
+
+# UPDATE with FROM
+
+query I
+UPDATE keys SET id = s.new_id FROM (SELECT i, 4999 - i AS new_id FROM range(5000) r(i)) s WHERE id = s.i;
+----
+5000
+
+query I
+SELECT count(*) FROM keys WHERE id = old_id;
+----
+5000
+
+# MERGE and ON CONFLICT
+
+query I
+MERGE INTO keys USING range(5000) s(i) ON id = s.i WHEN MATCHED THEN UPDATE SET id = s.i + 1;
+----
+5000
+
+query I
+SELECT count(*) FROM keys WHERE id = old_id + 1;
+----
+5000
+
+query I
+INSERT INTO keys SELECT i + 1, -1 FROM range(5000) r(i) ON CONFLICT (id) DO UPDATE SET id = excluded.id - 1;
+----
+5000
+
+query I
+SELECT count(*) FROM keys WHERE id = old_id;
+----
+5000
+
+# two rows cannot take the same key
+
+statement error
+UPDATE keys SET id = id // 2;
+----
+<REGEX>:Constraint Error.*[Dd]uplicate key.*
+
+# a row outside of the update keeps its key
+
+statement error
+UPDATE keys SET id = id + 1 WHERE id < 4000;
+----
+<REGEX>:Constraint Error.*Duplicate key "id: 4000".*
+
+query I
+SELECT count(*) FROM keys WHERE id = old_id;
+----
+5000
+
+# several unique keys, with NULL values
+
+statement ok
+CREATE TABLE several (id INTEGER, a INTEGER UNIQUE, s VARCHAR, UNIQUE (s, a));
+
+statement ok
+CREATE UNIQUE INDEX lower_s ON several (lower(s));
+
+statement ok
+INSERT INTO several SELECT i, CASE WHEN i % 5 > 0 THEN i END, 'the key of row ' || i FROM range(5000) r(i);
+
+query I
+UPDATE several SET a = CASE WHEN id % 7 > 0 THEN id + 1 END, s = 'THE KEY OF ROW ' || (4999 - id);
+----
+5000
+
+query IIII
+SELECT count(*), count(a), count(DISTINCT a), count(DISTINCT s) FROM several
+WHERE a IS NOT DISTINCT FROM CASE WHEN id % 7 > 0 THEN id + 1 END AND s = 'THE KEY OF ROW ' || (4999 - id);
+----
+5000	4285	4285	5000
+
+statement error
+INSERT INTO several VALUES (-1, NULL, 'the key of row 0');
+----
+<REGEX>:Constraint Error.*Duplicate key "lower\(s\): the key of row 0".*
+
+# a join matches every row twice, a later chunk has no row left to write
+
+statement ok
+UPDATE several SET s = 'the key of row ' || (id + 1) FROM range(2);
+
+query II
+SELECT count(*), count(DISTINCT s) FROM several WHERE s = 'the key of row ' || (id + 1);
+----
+5000	5000
+
+# VARIANT keys need the newest storage version
+
+statement ok
+ATTACH ':memory:' AS newest (STORAGE_VERSION 'latest');
+
+statement ok
+CREATE TABLE newest.variants (id INTEGER, v VARIANT UNIQUE);
+
+statement ok
+INSERT INTO newest.variants SELECT i, i FROM range(5000) r(i);
+
+statement ok
+UPDATE newest.variants SET v = id + 1 FROM range(2);
+
+query II
+SELECT count(*), count(DISTINCT v::INTEGER) FROM newest.variants WHERE v::INTEGER = id + 1;
+----
+5000	5000
+
+# rows that the transaction has added take keys of older rows
+
+statement ok
+SET threads = 4;
+
+loop i 0 30
+
+statement ok
+CREATE OR REPLACE TABLE added (k INTEGER PRIMARY KEY, c INTEGER UNIQUE);
+
+statement ok
+INSERT INTO added VALUES (1, 0), (2, 5);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO added VALUES (0, 7);
+
+query I
+UPDATE added SET c = k;
+----
+3
+
+statement ok
+COMMIT;
+
+query II
+SELECT k, c FROM added ORDER BY k;
+----
+0	0
+1	1
+2	2
+
+endloop
+
+# older rows take keys of rows that the transaction has added
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO added SELECT i, i + 5000 FROM range(3, 5000) r(i);
+
+query I
+UPDATE added SET c = (k + 5003) % 5000 + 5000;
+----
+5000
+
+query I
+UPDATE added SET k = 4999 - k, c = 4999 - k;
+----
+5000
+
+statement ok
+COMMIT;
+
+query III
+SELECT count(*), count(DISTINCT k), count(DISTINCT c) FROM added WHERE k = c;
+----
+5000	5000	5000
+
+# rows that an INSERT of the same statement has added
+
+query II
+WITH new_row AS (INSERT INTO added VALUES (5000, -1) RETURNING k), moved AS (UPDATE added SET c = k - 1 RETURNING k, c)
+SELECT count(*), sum(k - c) FROM moved;
+----
+5001	5001
+
+# a rollback restores the keys
+
+statement ok
+BEGIN;
+
+query I
+UPDATE added SET k = k + 1, c = 5000 - c;
+----
+5001
+
+statement ok
+ROLLBACK;
+
+query III
+SELECT count(*), min(k), max(k) FROM added WHERE c = k - 1;
+----
+5001	0	5000
+
+# another connection commits new versions of the rows that hold the keys
+
+statement ok
+CREATE TABLE busy (a INTEGER UNIQUE, b INTEGER UNIQUE, l INTEGER[]);
+
+statement ok
+INSERT INTO busy SELECT i, i, [i] FROM range(1001) r(i);
+
+concurrentloop threadid 0 2
+
+loop i 0 50
+
+onlyif threadid=0
+statement ok
+UPDATE busy SET l = [{i}] WHERE a < 1000;
+
+onlyif threadid=1
+statement error
+UPDATE busy SET a = {i}, b = {i} WHERE a = 1000;
+----
+<REGEX>:.*[Dd]uplicate key.*
+
+endloop
+
+endloop
+
+query III
+SELECT count(*), count(DISTINCT a), count(DISTINCT b) FROM busy WHERE a = b;
+----
+1001	1001	1001

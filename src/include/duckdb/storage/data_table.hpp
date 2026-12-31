@@ -89,6 +89,7 @@ public:
 	//! Throws if the parent has more than max_index_count built indexes.
 	DataTable(ClientContext &context, DataTable &parent, BoundConstraint &constraint,
 	          optional_idx max_index_count = optional_idx());
+	~DataTable();
 
 	//! A reference to the database instance
 	AttachedDatabase &db;
@@ -217,13 +218,13 @@ public:
 	void RemoveFromIndexes(Context &context, Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
 	                       optional_idx checkpoint_id, VisibilityBound bound, transaction_t commit_id);
 
-	void SetAsMainTable() {
-		this->version = DataTableVersion::MAIN_TABLE;
-	}
+	//! Makes this the newest version of the table again, once no table that an ALTER builds from it is left
+	void SetAsMainTable();
+	//! The ALTER that built this table from another one is in the catalog, so that one stays closed for writes
+	void ReplaceParent();
 
-	void SetAsDropped() {
-		this->version = DataTableVersion::DROPPED;
-	}
+	//! The table is dropped, also for the tables that an ALTER still builds from it
+	void SetAsDropped();
 
 	bool IsMainTable() const {
 		return this->version == DataTableVersion::MAIN_TABLE;
@@ -365,6 +366,14 @@ private:
 	void VerifyDeleteForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
 	                                      const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
 	                                      DataChunk &chunk);
+	//! Closes the table that this one is built from for writes, until this one replaces it or is given up
+	void ClaimParent(DataTable &parent);
+	//! Gives up the claim on the table this one was built from, which takes writes again when no claim is left
+	void AbandonParent();
+	//! Sets the version from the catalog version, the pending tables and the reverted append, under alteration_lock
+	void UpdateVersion();
+	//! Takes the claim with this number out of the pending ones
+	void RemovePendingAlteration(idx_t sequence);
 
 private:
 	//! The table info
@@ -378,5 +387,23 @@ private:
 	shared_ptr<RowGroupCollection> row_groups;
 	//! The version of the data table
 	atomic<DataTableVersion> version;
+	//! The table this one was built from by an ALTER that is not in the catalog yet
+	weak_ptr<DataTable> claimed_parent;
+	//! The number of that claim in the order of the events of that table
+	idx_t claim_sequence = 0;
+	//! Guards the members below and every change of the version
+	mutex alteration_lock;
+	//! Counts the claims, the reverted appends and the drops of this table in the order they come
+	idx_t alteration_sequence = 0;
+	//! The tables that an ALTER has built from this one and that are neither in the catalog nor given up
+	vector<idx_t> pending_alterations;
+	//! The version this table has in the catalog, without them
+	DataTableVersion unclaimed_version = DataTableVersion::MAIN_TABLE;
+	//! Whether an append was reverted under a table built from this one, and when it last was
+	bool reverted = false;
+	idx_t reverted_at = 0;
+	//! When this table was dropped, and when the table that replaced it in the catalog was built
+	idx_t dropped_at = 0;
+	idx_t replaced_at = 0;
 };
 } // namespace duckdb

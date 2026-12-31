@@ -6,6 +6,7 @@ add_subdirectory(capi)
 add_subdirectory(cpp)
 
 set(TEST_API_OBJECTS
+    test_alter_claims.cpp
     test_api.cpp
     test_json_execute_serialized_sql.cpp
     test_multi_file_column_mapper.cpp

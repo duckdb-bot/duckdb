@@ -401,6 +401,13 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	}
 	auto new_entry = value.get();
 	map.UpdateEntry(std::move(value));
+	// A table whose storage the ALTER rebuilt replaces the old storage from here on
+	if (new_entry->type == CatalogType::TABLE_ENTRY) {
+		auto new_table = new_entry->Cast<TableCatalogEntry>().TryGetDuckTableEntry();
+		if (new_table) {
+			new_table->GetStorage().ReplaceParent();
+		}
+	}
 
 	// push the old entry in the undo buffer for this transaction
 	unique_ptr<CatalogEntry> entry_to_destroy;

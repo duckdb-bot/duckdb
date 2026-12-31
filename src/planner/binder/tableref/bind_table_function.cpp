@@ -469,7 +469,12 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 	// it names an attached database, and otherwise the outermost schema of a (possibly nested) schema path.
 	EntryLookupInfo table_function_lookup(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName(fexpr.FunctionName()),
 	                                      error_context);
-	auto bound_name = BindTableName(entry_retriever, fexpr.GetQualifiedName());
+	auto function_name = fexpr.GetQualifiedName();
+	if (function_name == QualifiedName("force_checkpoint") && !FindScopedMacro(table_function_lookup)) {
+		// a lookup in the current database starts a transaction on it, which a forced checkpoint refuses
+		function_name = QualifiedName(Identifier(SYSTEM_CATALOG), Identifier(DEFAULT_SCHEMA), function_name.Name());
+	}
+	auto bound_name = BindTableName(entry_retriever, function_name);
 	auto &func_catalog =
 	    *GetCatalogEntry(EntryLookupInfo(table_function_lookup, bound_name), OnEntryNotFound::THROW_EXCEPTION);
 

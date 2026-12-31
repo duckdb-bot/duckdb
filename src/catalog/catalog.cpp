@@ -912,6 +912,24 @@ bool Catalog::AutoLoadExtensionByCatalogEntry(DatabaseInstance &db, CatalogType 
 	return false;
 }
 
+//! Whether an extension that is not loaded can have the entry. An extension adds its entries to the system catalog,
+//! either to a schema that is there already or to one of its own, which does not exist before the extension is loaded.
+static bool CanBeExtensionEntry(CatalogEntryRetriever &retriever, const EntryLookupInfo &lookup_info) {
+	auto &catalog = lookup_info.GetCatalog();
+	auto &schema = lookup_info.GetSchema();
+	if (!IsInvalidCatalog(catalog)) {
+		return catalog == SYSTEM_CATALOG;
+	}
+	if (IsInvalidSchema(schema)) {
+		return true;
+	}
+	auto schema_exists = [&](const Identifier &catalog_name) {
+		EntryLookupInfo schema_lookup(CatalogType::SCHEMA_ENTRY, QualifiedName(catalog_name, Identifier(), schema));
+		return Catalog::GetSchema(retriever, schema_lookup, OnEntryNotFound::RETURN_NULL) != nullptr;
+	};
+	return schema_exists(SYSTEM_CATALOG) || !schema_exists(catalog);
+}
+
 CatalogException Catalog::UnrecognizedConfigurationError(ClientContext &context, const Identifier &name) {
 	// check if the setting exists in any extensions
 	auto extension_name = ExtensionHelper::FindExtensionInEntries(name, EXTENSION_SETTINGS);
@@ -962,8 +980,10 @@ CatalogException Catalog::CreateMissingEntryException(CatalogEntryRetriever &ret
 	string extension_name;
 	auto type = lookup_info.GetCatalogType();
 	auto &entry_name = lookup_info.GetEntryIdentifier();
-	if (type == CatalogType::TABLE_FUNCTION_ENTRY || type == CatalogType::SCALAR_FUNCTION_ENTRY ||
-	    type == CatalogType::AGGREGATE_FUNCTION_ENTRY || type == CatalogType::PRAGMA_FUNCTION_ENTRY) {
+	if (!CanBeExtensionEntry(retriever, lookup_info)) {
+		// installing or loading an extension does not help
+	} else if (type == CatalogType::TABLE_FUNCTION_ENTRY || type == CatalogType::SCALAR_FUNCTION_ENTRY ||
+	           type == CatalogType::AGGREGATE_FUNCTION_ENTRY || type == CatalogType::PRAGMA_FUNCTION_ENTRY) {
 		auto lookup_result = ExtensionHelper::FindExtensionInFunctionEntries(entry_name, EXTENSION_FUNCTIONS);
 		do {
 			if (lookup_result.empty()) {
@@ -1389,7 +1409,7 @@ optional_ptr<CatalogEntry> Catalog::GetEntry(CatalogEntryRetriever &retriever, c
 	auto result = TryLookupEntryAcrossCatalogs(retriever, lookup_info, if_not_found);
 
 	// Try autoloading extension to resolve lookup
-	if (!result.Found()) {
+	if (!result.Found() && CanBeExtensionEntry(retriever, lookup_info)) {
 		if (AutoLoadExtensionByCatalogEntry(*retriever.GetContext().db, lookup_info.GetCatalogType(),
 		                                    lookup_info.GetEntryIdentifier())) {
 			result = TryLookupEntryAcrossCatalogs(retriever, lookup_info, if_not_found);
@@ -1452,7 +1472,7 @@ optional_ptr<CatalogEntry> Catalog::GetEntryInCatalog(CatalogEntryRetriever &ret
 	auto result = TryLookupEntry(retriever, lookup_info, if_not_found);
 
 	// Try autoloading extension to resolve lookup
-	if (!result.Found()) {
+	if (!result.Found() && CanBeExtensionEntry(retriever, lookup_info)) {
 		if (AutoLoadExtensionByCatalogEntry(*retriever.GetContext().db, lookup_info.GetCatalogType(),
 		                                    lookup_info.GetEntryIdentifier())) {
 			result = TryLookupEntry(retriever, lookup_info, if_not_found);

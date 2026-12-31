@@ -1,0 +1,53 @@
+# name: test/sql/copy/csv/csv_multi_file_ambiguous_date_format_insert.test
+# description: A later CSV file keeps its date format when an INSERT reads one of its text columns as dates
+# group: [csv]
+
+# The list reads the column v as text, and the cast of the INSERT to the type of the table is pushed into the scan
+statement ok
+COPY (SELECT unnest(['Report', 'd,v', '01/31/2020,hello']) AS line)
+TO '{TEMP_DIR}/insert_mdy.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Report', 'd,v', '03/04/2020,not_date', '05/06/2020,30/06/2020']) AS line)
+TO '{TEMP_DIR}/insert_later.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+CREATE TABLE dates (d DATE, v DATE);
+
+statement ok
+INSERT INTO dates
+SELECT *
+FROM read_csv(
+	['{TEMP_DIR}/insert_mdy.csv', '{TEMP_DIR}/insert_later.csv'],
+	skip = 1, ignore_errors = true, maximum_sample_files = 1
+);
+
+query II
+SELECT * FROM dates;
+----
+2020-06-05	2020-06-30
+
+# The same for a column of timestamps
+statement ok
+COPY (SELECT unnest(['Report', 't,v', '31-12-99 10:11:12,hello']) AS line)
+TO '{TEMP_DIR}/insert_timestamp_dmy.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Report', 't,v', '10-11-12 10:11:12,no_time', '09-08-07 10:11:12,99-01-30 10:11:12']) AS line)
+TO '{TEMP_DIR}/insert_timestamp_later.csv' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+CREATE TABLE timestamps (t TIMESTAMP, v TIMESTAMP);
+
+statement ok
+INSERT INTO timestamps
+SELECT *
+FROM read_csv(
+	['{TEMP_DIR}/insert_timestamp_dmy.csv', '{TEMP_DIR}/insert_timestamp_later.csv'],
+	skip = 1, ignore_errors = true, maximum_sample_files = 1
+);
+
+query II
+SELECT * FROM timestamps;
+----
+2009-08-07 10:11:12	1999-01-30 10:11:12

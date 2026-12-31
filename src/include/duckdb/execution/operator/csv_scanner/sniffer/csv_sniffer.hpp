@@ -10,6 +10,7 @@
 
 #include "duckdb/execution/operator/csv_scanner/csv_state_machine.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/execution/operator/csv_scanner/column_count_scanner.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_schema.hpp"
 #include "duckdb/execution/operator/csv_scanner/header_value.hpp"
@@ -91,10 +92,16 @@ public:
 	//! data types. It does this considering a priorly set CSV schema. If there is a mismatch of the schema it runs the
 	//! full on blazing all guns sniffer, if that still fails it tells the user to union_by_name.
 	//! It returns the projection order.
-	SnifferResult AdaptiveSniff(const CSVSchema &file_schema);
+	//! The scan names and types are the columns as the scan reads them, where a cast can have replaced a type
+	SnifferResult AdaptiveSniff(const CSVSchema &file_schema, const vector<Identifier> &scan_names,
+	                            const vector<LogicalType> &scan_types);
 
 	//! Function that sniffs up to STANDARD_VECTOR_SIZE rows to detect a header and data types
 	AdaptiveSnifferResult MinimalSniff();
+
+	//! Keeps the date and timestamp formats of a scan that read the sample, by the types that it reads each column as
+	void KeepScanFormats(const map<LogicalTypeId, CSVOption<StrpTimeFormat>> &scan_formats,
+	                     const vector<vector<LogicalType>> &scan_column_types);
 
 	static NewLineIdentifier DetectNewLineDelimiter(CSVBufferManager &buffer_manager);
 
@@ -135,6 +142,9 @@ private:
 	idx_t lines_sniffed;
 	//! Sets the result options
 	void SetResultOptions() const;
+	//! The date or timestamp format of a scan, with years as long as those of the file, when it reads every value of
+	//! the given columns in the rows that the sniffer sampled, and an empty format otherwise
+	StrpTimeFormat FitScanFormat(const set<idx_t> &columns, LogicalTypeId type_id, const StrpTimeFormat &scan_format);
 
 	//! ------------------------------------------------------//
 	//! ----------------- Dialect Detection ----------------- //

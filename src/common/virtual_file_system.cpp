@@ -220,7 +220,8 @@ unique_ptr<FileHandle> VirtualFileSystem::WrapOpenedFile(Context &context, uniqu
 		auto &handle_context = flags.MultiClientAccess() ? context.GetDatabase().GetContext() : context;
 		if (file_handle->GetType() == FileType::FILE_TYPE_FIFO) {
 			file_handle = PipeFileSystem::OpenPipe(handle_context, std::move(file_handle));
-		} else if (!compression.IsUncompressed()) {
+		}
+		if (!compression.IsUncompressed()) {
 			// a file system that is not the one of a database uses the compressed file system of the database
 			auto compressed_fs = compressed_file_system.get();
 			if (!compressed_fs) {

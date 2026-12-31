@@ -1,8 +1,10 @@
 # fmt: off
 
+import gzip
 import pytest
 import subprocess
 import sys
+import threading
 from typing import List
 from conftest import ShellTest
 from conftest import json_extension
@@ -394,5 +396,86 @@ class TestReadFromStdin(object):
         )
         result = test.run()
         result.check_stdout('9999')
+
+    def write_compressed(self, shell, path, file_format, compression):
+        test = (
+            ShellTest(shell)
+            .statement(f"COPY (SELECT range AS id FROM range(100000)) TO '{path.as_posix()}' (FORMAT {file_format}, COMPRESSION {compression})")
+        )
+        test.run().check_stderr(None)
+
+    @pytest.mark.parametrize("options", [
+        '',
+        # the data does not fit in one buffer
+        ', buffer_size = 100000',
+        # without the sniffer
+        ", auto_detect = false, header = true, columns = {'id': 'BIGINT'}",
+        ", encoding = 'latin-1'",
+    ])
+    @pytest.mark.parametrize("compression", ['gzip', 'zstd'])
+    def test_read_compressed_stdin_csv(self, shell, tmp_path, compression, options):
+        input_file = tmp_path / 'compressed_csv'
+        self.write_compressed(shell, input_file, 'csv', compression)
+        test = (
+            ShellTest(shell)
+            .input_file(input_file)
+            .statement(f"SELECT count(*), sum(id) FROM read_csv('/dev/stdin', compression = '{compression}'{options})")
+            .add_argument(
+                '-csv',
+                ':memory:'
+            )
+        )
+        result = test.run()
+        result.check_stdout('100000,4999950000')
+
+    @pytest.mark.parametrize("options", [
+        '',
+        # the data does not fit in one buffer
+        ', maximum_object_size = 100000',
+    ])
+    @pytest.mark.parametrize("compression", ['gzip', 'zstd'])
+    def test_read_compressed_stdin_json(self, shell, tmp_path, json_extension, compression, options):
+        input_file = tmp_path / 'compressed_json'
+        self.write_compressed(shell, input_file, 'json', compression)
+        test = (
+            ShellTest(shell)
+            .input_file(input_file)
+            .statement(f"SELECT count(*), sum(id) FROM read_json('/dev/stdin', compression = '{compression}'{options})")
+            .add_argument(
+                '-csv',
+                ':memory:'
+            )
+        )
+        result = test.run()
+        result.check_stdout('100000,4999950000')
+
+    def test_read_named_compressed_fifo(self, shell, tmp_path):
+        # the suffix of a named pipe selects the compression as it does for a file
+        fifo = tmp_path / 'named.csv.gz'
+        os.mkfifo(fifo)
+        # writing waits until the shell opens the pipe
+        writer = threading.Thread(target=fifo.write_bytes, args=(gzip.compress(b'id\n1\n41\n'),), daemon=True)
+        writer.start()
+        test = (
+            ShellTest(shell)
+            .statement(f"SELECT count(*), sum(id) FROM read_csv('{fifo.as_posix()}')")
+            .add_argument(
+                '-csv',
+                ':memory:'
+            )
+        )
+        result = test.run()
+        result.check_stdout('2,42')
+
+    def test_copy_compressed_blob_to_stdout(self, shell):
+        res = subprocess.run(
+            [shell, '--no-init', '-c', "COPY (SELECT 'hello'::BLOB) TO '/dev/stdout' (FORMAT blob, COMPRESSION gzip)"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=ShellTest(shell).get_environment(),
+            timeout=30,
+        )
+        assert res.returncode == 0
+        assert gzip.decompress(res.stdout) == b'hello'
 
 # fmt: on

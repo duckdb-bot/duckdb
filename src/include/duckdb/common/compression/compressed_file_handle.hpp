@@ -60,6 +60,8 @@ public:
 
 	idx_t GetProgress() override;
 	FileCompressionType GetFileCompressionType() override;
+	//! The data of a pipe can be read only once, compressed or not
+	bool IsPipe(Context &context) override;
 	void Close() override;
 
 	int64_t ReadData(void *buffer, idx_t nr_bytes);

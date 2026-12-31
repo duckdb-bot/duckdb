@@ -212,15 +212,14 @@ static void HoistMeasureNavigation(Context &context, unique_ptr<ParsedExpression
                                    vector<unique_ptr<ParsedExpression>> &hoisted, GeneratedNames &names) {
 	if (expr->GetExpressionType() == ExpressionType::FUNCTION) {
 		auto &function = expr->Cast<FunctionExpression>();
-		auto function_name = StringUtil::Upper(function.FunctionName().GetIdentifierName());
+		auto function_name = MatchRecognizeBuiltinName(function);
 		// A step always reads the row it steps to, so how much of the match is visible is not its to
 		// say: RUNNING and FINAL belong on the navigation it steps from, not on the step (5.6.2)
 		if (function.FunctionName() == MATCH_RECOGNIZE_RUNNING_MARKER ||
 		    function.FunctionName() == MATCH_RECOGNIZE_FINAL_MARKER) {
 			auto &wrapped = function.GetArguments()[0].GetExpression();
 			if (wrapped.GetExpressionType() == ExpressionType::FUNCTION) {
-				auto wrapped_name =
-				    StringUtil::Upper(wrapped.Cast<FunctionExpression>().FunctionName().GetIdentifierName());
+				auto wrapped_name = MatchRecognizeBuiltinName(wrapped.Cast<FunctionExpression>());
 				if (wrapped_name == "PREV" || wrapped_name == "NEXT") {
 					throw BinderException("%s() always reads the row it steps to, so RUNNING and FINAL cannot be "
 					                      "written in front of it",

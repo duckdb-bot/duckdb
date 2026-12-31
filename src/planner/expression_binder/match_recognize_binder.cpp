@@ -262,6 +262,15 @@ static bool BoundByLambda(optional_ptr<vector<DummyBinding>> lambda_bindings, co
 	return false;
 }
 
+string MatchRecognizeBuiltinName(const FunctionExpression &function) {
+	auto &path = function.GetQualifiedName().Path();
+	const bool in_builtin_schema = path.size() == 3 && path[0] == SYSTEM_CATALOG && path[1] == DEFAULT_SCHEMA;
+	if (path.size() != 1 && !in_builtin_schema) {
+		return string();
+	}
+	return StringUtil::Upper(function.FunctionName().GetIdentifierName());
+}
+
 //===--------------------------------------------------------------------===//
 // Reading the rows of a pattern variable
 //===--------------------------------------------------------------------===//
@@ -271,7 +280,7 @@ static bool BoundByLambda(optional_ptr<vector<DummyBinding>> lambda_bindings, co
 //! CLASSIFIER(), with or without a variable in front of it
 static bool IsClassifier(const ParsedExpression &expr) {
 	return expr.GetExpressionType() == ExpressionType::FUNCTION &&
-	       StringUtil::CIEquals(expr.Cast<FunctionExpression>().FunctionName().GetIdentifierName(), "classifier") &&
+	       MatchRecognizeBuiltinName(expr.Cast<FunctionExpression>()) == "CLASSIFIER" &&
 	       expr.Cast<FunctionExpression>().GetArguments().size() <= 1;
 }
 
@@ -359,8 +368,7 @@ static bool FindUniversalReference(const ParsedExpression &expr, const case_inse
 	}
 	if (expr.GetExpressionType() == ExpressionType::FUNCTION) {
 		auto &function = expr.Cast<FunctionExpression>();
-		if (function.GetArguments().empty() &&
-		    StringUtil::CIEquals(function.FunctionName().GetIdentifierName(), "classifier")) {
+		if (function.GetArguments().empty() && MatchRecognizeBuiltinName(function) == "CLASSIFIER") {
 			spelled = "CLASSIFIER()";
 			return true;
 		}
@@ -400,7 +408,7 @@ unique_ptr<ParsedExpression> MatchRecognizeSteppedNavigation::Rebuild(const stri
 
 static bool ContainsStep(const ParsedExpression &expr) {
 	if (expr.GetExpressionType() == ExpressionType::FUNCTION) {
-		auto name = StringUtil::Upper(expr.Cast<FunctionExpression>().FunctionName().GetIdentifierName());
+		auto name = MatchRecognizeBuiltinName(expr.Cast<FunctionExpression>());
 		if (name == "PREV" || name == "NEXT") {
 			return true;
 		}
@@ -413,7 +421,7 @@ static bool ContainsStep(const ParsedExpression &expr) {
 
 static bool ContainsNavigation(const ParsedExpression &expr) {
 	if (expr.GetExpressionType() == ExpressionType::FUNCTION) {
-		auto name = StringUtil::Upper(expr.Cast<FunctionExpression>().FunctionName().GetIdentifierName());
+		auto name = MatchRecognizeBuiltinName(expr.Cast<FunctionExpression>());
 		if (name == "PREV" || name == "NEXT" || name == "FIRST" || name == "LAST") {
 			return true;
 		}
@@ -456,7 +464,7 @@ MatchRecognizeSteppedNavigation MatchRecognizePeelStep(Context &context, unique_
 	}
 	if (inner->GetExpressionType() == ExpressionType::FUNCTION) {
 		auto &navigation = inner->Cast<FunctionExpression>();
-		auto name = StringUtil::Upper(navigation.FunctionName().GetIdentifierName());
+		auto name = MatchRecognizeBuiltinName(navigation);
 		if ((name == "FIRST" || name == "LAST") && !navigation.GetArguments().empty() &&
 		    navigation.GetArguments().size() <= 2) {
 			result.navigated = true;
@@ -533,7 +541,7 @@ MatchRecognizeDefineBinder::MatchRecognizeDefineBinder(Binder &binder, ClientCon
 BindResult MatchRecognizeDefineBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	if (expr.GetExpressionType() == ExpressionType::FUNCTION) {
 		auto &function = expr.Cast<FunctionExpression>();
-		auto function_name = StringUtil::Upper(function.FunctionName().GetIdentifierName());
+		auto function_name = MatchRecognizeBuiltinName(function);
 		// A condition is decided while the match is still being assembled, so running is the only
 		// semantics it has: RUNNING may be written for clarity, FINAL asks for a match that is not
 		// there yet
@@ -823,7 +831,7 @@ BindResult MatchRecognizeMeasureBinder::BindExpression(const ParsedExpression &e
                                                        bool root_expression) {
 	if (expr.GetExpressionType() == ExpressionType::FUNCTION) {
 		auto &function = expr.Cast<FunctionExpression>();
-		auto function_name = StringUtil::Upper(function.FunctionName().GetIdentifierName());
+		auto function_name = MatchRecognizeBuiltinName(function);
 		// RUNNING and FINAL choose how much of the match the measure sees, which ONE ROW PER MATCH
 		// makes the same thing: its current row is the last one
 		const auto is_running = function.FunctionName() == MATCH_RECOGNIZE_RUNNING_MARKER;

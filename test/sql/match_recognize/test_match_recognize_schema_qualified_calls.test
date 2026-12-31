@@ -1,0 +1,154 @@
+# name: test/sql/match_recognize/test_match_recognize_schema_qualified_calls.test
+# description: A schema qualified call in MATCH_RECOGNIZE calls the function of that schema
+# group: [match_recognize]
+
+statement ok
+CREATE TABLE t AS SELECT range::INTEGER AS i FROM range(6);
+
+statement ok
+CREATE SCHEMA sc;
+
+statement ok
+CREATE MACRO sc.last(a, b) AS a + b;
+
+statement ok
+CREATE MACRO sc.prev(a, b) AS a + b;
+
+statement ok
+CREATE MACRO sc.next(a, b) AS a * b;
+
+statement ok
+CREATE MACRO sc.first(a) AS a * 100;
+
+statement ok
+CREATE MACRO sc.classifier() AS 'mine';
+
+statement ok
+CREATE MACRO sc.match_number() AS 42;
+
+query IIIITI
+SELECT *
+FROM t MATCH_RECOGNIZE (
+	ORDER BY i
+	MEASURES
+		sc.last(1, 2) AS m1,
+		sc.prev(1, 2) AS m2,
+		sc.next(3, 4) AS m3,
+		sc.first(3) AS m4,
+		sc.classifier() AS m5,
+		sc.match_number() AS m6
+	ONE ROW PER MATCH
+	PATTERN (A+)
+	DEFINE A AS true
+);
+----
+3	3	12	300	mine	42
+
+# in a condition
+query I
+SELECT count(*)
+FROM t MATCH_RECOGNIZE (
+	ORDER BY i
+	MEASURES count(*) AS x
+	ONE ROW PER MATCH
+	PATTERN (A+)
+	DEFINE A AS sc.prev(1, 2) = 3 AND sc.first(3) = 300 AND sc.classifier() = 'mine'
+);
+----
+1
+
+# the macros read the columns of the row as any other expression
+query II
+SELECT *
+FROM t MATCH_RECOGNIZE (
+	ORDER BY i
+	MEASURES sc.last(LAST(i), 10) AS m1, sc.first(FIRST(i)) AS m2
+	ONE ROW PER MATCH
+	PATTERN (A+)
+	DEFINE A AS true
+);
+----
+15	0
+
+# without a schema, and as system.main, the names keep their meaning in the clause
+query IIIIITI
+SELECT *
+FROM t MATCH_RECOGNIZE (
+	ORDER BY i
+	MEASURES
+		LAST(i) AS m1,
+		system.main.last(i) AS m2,
+		system.main.prev(i, 1) AS m3,
+		PREV(sc.last(i, 10)) AS m4,
+		FIRST(i) AS m5,
+		CLASSIFIER() AS m6,
+		MATCH_NUMBER() AS m7
+	ONE ROW PER MATCH
+	PATTERN (A+)
+	DEFINE A AS system.main.prev(i) IS NULL OR i > PREV(i)
+);
+----
+5	5	4	14	0	A	1
+
+# a macro call behind RUNNING and inside an aggregate
+query II
+SELECT i, m1
+FROM t MATCH_RECOGNIZE (
+	ORDER BY i
+	MEASURES RUNNING sc.prev(i, 2) AS m1
+	ALL ROWS PER MATCH
+	PATTERN (A+)
+	DEFINE A AS true
+)
+ORDER BY i
+LIMIT 2;
+----
+0	2
+1	3
+
+query I
+SELECT *
+FROM t MATCH_RECOGNIZE (
+	ORDER BY i
+	MEASURES sum(sc.prev(i, 1)) AS m1
+	ONE ROW PER MATCH
+	PATTERN (A+)
+	DEFINE A AS true
+);
+----
+21
+
+# a schema that has no such function
+statement ok
+CREATE SCHEMA empty_sc;
+
+statement error
+SELECT *
+FROM t MATCH_RECOGNIZE (
+	ORDER BY i
+	MEASURES empty_sc.prev(1, 2) AS m1
+	ONE ROW PER MATCH
+	PATTERN (A+)
+	DEFINE A AS true
+);
+----
+<REGEX>:.*Catalog Error.*prev does not exist.*
+
+# the statement verification keeps the offset of a navigation a constant for both spellings
+statement ok
+SET debug_verify_statement = 'prepared_statement';
+
+query II
+SELECT *
+FROM t MATCH_RECOGNIZE (
+	ORDER BY i
+	MEASURES system.main.last(i, 1) AS m1, last(i, 2) AS m2
+	ONE ROW PER MATCH
+	PATTERN (A+)
+	DEFINE A AS true
+);
+----
+4	3
+
+statement ok
+SET debug_verify_statement = 'none';

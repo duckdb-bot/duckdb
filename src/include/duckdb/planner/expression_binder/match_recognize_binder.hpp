@@ -199,6 +199,10 @@ private:
 //! qualifier drops that one name and keeps the rest: X.c.f is field f of column c, not column f.
 unique_ptr<ParsedExpression> MatchRecognizeWithoutQualifier(const ColumnRefExpression &colref);
 
+//! The name of a call, in upper case, when it can name a function of this clause, which is the case without
+//! a schema or as system.main, and an empty string for a call of a function of another schema
+string MatchRecognizeBuiltinName(const FunctionExpression &function);
+
 //! What a step reads off the row it starts from: FIRST or LAST within it says which of a variable's
 //! rows that row is, and RUNNING or FINAL in front of that how much of the match is visible. The step
 //! itself is computed below the matcher, so this is peeled off the step's argument and put back around

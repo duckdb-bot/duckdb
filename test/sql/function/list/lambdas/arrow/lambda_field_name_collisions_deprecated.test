@@ -1,0 +1,49 @@
+# name: test/sql/function/list/lambdas/arrow/lambda_field_name_collisions_deprecated.test
+# description: A field of an arrow parameter whose name is also the parameter of a keyword lambda
+# group: [arrow]
+
+statement ok
+SET lambda_syntax='ENABLE_SINGLE_ARROW'
+
+# the arrow is inside the keyword lambda
+query I
+SELECT list_transform([1], lambda a: list_transform([{'a': 2}], x -> x.a)) FROM (SELECT {'a': 99} x) t;
+----
+[[2]]
+
+# the keyword lambda is inside the arrow
+query I
+SELECT list_transform([{'a': 2}], x -> list_transform([1], lambda a: x.a)) FROM (SELECT {'a': 99} x) t;
+----
+[[2]]
+
+# the column of that name can have any type
+query I
+SELECT list_transform([1], lambda a: list_transform([{'a': 2}], x -> x.a)) FROM (SELECT 'plain' x) t;
+----
+[[2]]
+
+query I
+SELECT list_transform([1], lambda a: list_transform([{'a': 2}], x -> x.a)) FROM (SELECT {'a': 99} x) t GROUP BY x;
+----
+[[2]]
+
+query I
+SELECT count(*)
+FROM (SELECT {'a': 99} x) t
+GROUP BY x
+HAVING list_transform([1], lambda a: list_transform([{'a': 2}], x -> x.a)) = [[2]];
+----
+1
+
+# an arrow parameter with the name of a keyword parameter around it stays a parameter
+query I
+SELECT list_transform([1], lambda x: list_transform([{'a': 2}], x -> x.a)) FROM (SELECT {'a': 99} x) t;
+----
+[[2]]
+
+# and so does a keyword parameter with the name of an arrow parameter around it
+query I
+SELECT list_transform([{'a': 2}], x -> list_transform([{'a': 3}], lambda x: x.a)) FROM (SELECT {'a': 99} x) t;
+----
+[[3]]

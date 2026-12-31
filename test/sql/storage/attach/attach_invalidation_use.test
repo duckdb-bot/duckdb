@@ -1,0 +1,350 @@
+# name: test/sql/storage/attach/attach_invalidation_use.test
+# description: USE and SET search_path select another database while the default database is invalidated
+# group: [attach]
+
+require no_alternative_verify
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+ATTACH ':memory:' AS m2;
+
+statement ok
+CREATE TABLE m2.t AS SELECT 7 AS i;
+
+# --- USE with the name of another database ---
+
+statement ok
+ATTACH '{TEST_DIR}/attach_invalidation_use_a.db' AS d;
+
+statement ok
+USE d;
+
+statement ok
+CREATE TABLE q (i INTEGER);
+
+statement ok
+INSERT INTO q VALUES (1);
+
+statement ok
+SET debug_checkpoint_abort = 'before_header';
+
+statement error
+CHECKPOINT d;
+----
+<REGEX>:IO Error: Checkpoint failed for database "d".*Checkpoint aborted before header write.*
+
+statement ok
+SET debug_checkpoint_abort = 'none';
+
+# the default database is invalidated and cannot be detached
+statement error
+SELECT i FROM q;
+----
+<REGEX>:IO Error: Database "d" has been invalidated because checkpointing failed.*
+
+statement error
+DETACH d;
+----
+<REGEX>:Binder Error: Cannot detach database "d" because it is the default database.*
+
+# a name that has to be looked up in the invalidated database is refused
+statement error
+USE d;
+----
+<REGEX>:IO Error: Database "d" has been invalidated because checkpointing failed.*
+
+statement error
+USE main;
+----
+<REGEX>:IO Error: Database "d" has been invalidated because checkpointing failed.*
+
+statement error
+USE d.main;
+----
+<REGEX>:IO Error: Database "d" has been invalidated because checkpointing failed.*
+
+statement error
+USE no_such_database;
+----
+<REGEX>:IO Error: Database "d" has been invalidated because checkpointing failed.*
+
+# the name of another database selects that database
+statement ok
+USE m2;
+
+query TT
+SELECT current_database(), current_schema();
+----
+m2	main
+
+query I
+SELECT i FROM t;
+----
+7
+
+# the invalidated database is still refused by its name
+statement error
+USE d;
+----
+<REGEX>:IO Error: Database "d" has been invalidated because checkpointing failed.*
+
+# detaching and reattaching it recovers the committed row
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/attach_invalidation_use_a.db' AS d;
+
+query I
+SELECT i FROM d.q;
+----
+1
+
+statement ok
+DETACH d;
+
+# --- SET search_path with the name of another database ---
+
+statement ok
+ATTACH '{TEST_DIR}/attach_invalidation_use_b.db' AS d;
+
+statement ok
+USE d;
+
+statement ok
+CREATE TABLE q (i INTEGER);
+
+statement ok
+INSERT INTO q VALUES (2);
+
+statement ok
+SET debug_checkpoint_abort = 'before_header';
+
+statement error
+CHECKPOINT d;
+----
+<REGEX>:IO Error: Checkpoint failed for database "d".*Checkpoint aborted before header write.*
+
+statement ok
+SET debug_checkpoint_abort = 'none';
+
+statement error
+SET search_path = 'no_such_database';
+----
+<REGEX>:IO Error: Database "d" has been invalidated because checkpointing failed.*
+
+statement error
+SET search_path = 'm2,no_such_database';
+----
+<REGEX>:IO Error: Database "d" has been invalidated because checkpointing failed.*
+
+statement ok
+SET search_path = 'm2';
+
+query TT
+SELECT current_database(), current_schema();
+----
+m2	main
+
+query I
+SELECT i FROM t;
+----
+7
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/attach_invalidation_use_b.db' AS d;
+
+query I
+SELECT i FROM d.q;
+----
+2
+
+statement ok
+DETACH d;
+
+# --- a schema of the default database has the name of another database ---
+
+statement ok
+ATTACH '{TEST_DIR}/attach_invalidation_use_c.db' AS d;
+
+statement ok
+USE d;
+
+statement ok
+CREATE SCHEMA m2;
+
+statement ok
+CREATE TABLE d.m2.q (i INTEGER);
+
+statement ok
+INSERT INTO d.m2.q VALUES (3);
+
+# the schema comes first while its database can be read
+statement ok
+USE m2;
+
+query TT
+SELECT current_database(), current_schema();
+----
+d	m2
+
+statement ok
+SET debug_checkpoint_abort = 'before_header';
+
+statement error
+CHECKPOINT d;
+----
+<REGEX>:IO Error: Checkpoint failed for database "d".*Checkpoint aborted before header write.*
+
+statement ok
+SET debug_checkpoint_abort = 'none';
+
+# a name with the database in front is still looked up in the invalidated database
+statement error
+USE d.m2;
+----
+<REGEX>:IO Error: Database "d" has been invalidated because checkpointing failed.*
+
+# the schemas of the invalidated database cannot be read, so the name selects the other database
+statement ok
+USE m2;
+
+query TT
+SELECT current_database(), current_schema();
+----
+m2	main
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/attach_invalidation_use_c.db' AS d;
+
+query I
+SELECT i FROM d.m2.q;
+----
+3
+
+statement ok
+DETACH d;
+
+# --- USE inside a transaction ---
+
+statement ok
+ATTACH '{TEST_DIR}/attach_invalidation_use_d.db' AS d;
+
+statement ok
+USE d;
+
+statement ok
+CREATE TABLE q (i INTEGER);
+
+statement ok
+INSERT INTO q VALUES (4);
+
+statement ok
+SET debug_checkpoint_abort = 'before_header';
+
+statement error
+CHECKPOINT d;
+----
+<REGEX>:IO Error: Checkpoint failed for database "d".*Checkpoint aborted before header write.*
+
+statement ok
+SET debug_checkpoint_abort = 'none';
+
+statement ok
+BEGIN;
+
+statement ok
+USE m2;
+
+statement ok
+DETACH d;
+
+statement ok
+COMMIT;
+
+statement ok
+ATTACH '{TEST_DIR}/attach_invalidation_use_d.db' AS d;
+
+query I
+SELECT i FROM d.q;
+----
+4
+
+statement ok
+DETACH d;
+
+# --- the search path has the schema in a database that is not the default ---
+
+statement ok
+ATTACH ':memory:' AS m3;
+
+statement ok
+ATTACH '{TEST_DIR}/attach_invalidation_use_e.db' AS d;
+
+statement ok
+CREATE SCHEMA d.m3;
+
+statement ok
+CREATE TABLE d.m3.q (i INTEGER);
+
+statement ok
+INSERT INTO d.m3.q VALUES (5);
+
+statement ok
+SET search_path = 'm2.main,d.m3';
+
+# the schema on the search path comes first while its database can be read
+statement ok
+USE m3;
+
+query TT
+SELECT current_database(), current_schema();
+----
+d	m3
+
+statement ok
+SET search_path = 'm2.main,d.m3';
+
+statement ok
+SET debug_checkpoint_abort = 'before_header';
+
+statement error
+CHECKPOINT d;
+----
+<REGEX>:IO Error: Checkpoint failed for database "d".*Checkpoint aborted before header write.*
+
+statement ok
+SET debug_checkpoint_abort = 'none';
+
+statement ok
+USE m3;
+
+query TT
+SELECT current_database(), current_schema();
+----
+m3	main
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/attach_invalidation_use_e.db' AS d;
+
+query I
+SELECT i FROM d.m3.q;
+----
+5
+
+statement ok
+DETACH d;

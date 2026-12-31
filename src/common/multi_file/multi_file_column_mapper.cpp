@@ -677,8 +677,10 @@ static ColumnMapResult MapColumnToLocal(ClientContext &context, const MultiFileC
 	}
 	auto mapping_idx = is_root ? top_level_index : local_idx;
 	auto mapping = make_uniq<MultiFileIndexMapping>(mapping_idx);
-	if (global_column.children.empty() || !local_column.type.IsNested()) {
+	const bool both_states = global_column.type.IsAggregateState() && local_column.type.IsAggregateState();
+	if (global_column.children.empty() || !local_column.type.IsNested() || both_states) {
 		// Map directly when no child remapping is needed or the source requires a scalar cast.
+		// An aggregate state is also mapped as a whole so that its cast can refuse the state of a different aggregate.
 		result.column_map = Value(local_column.name);
 		result.column_index = make_uniq<ColumnIndex>(global_index.RemapRootIndex(local_idx.GetIndex()));
 		if (global_column.children.empty() && !global_index.IsPushdownExtract()) {

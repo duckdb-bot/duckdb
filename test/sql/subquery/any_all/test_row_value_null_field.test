@@ -1,0 +1,101 @@
+# name: test/sql/subquery/any_all/test_row_value_null_field.test
+# description: A row value with a NULL field is a value in a multi-column IN and NOT IN
+# group: [any_all]
+
+# Views and no tables, as a row value cannot be stored by every storage version
+statement ok
+CREATE VIEW r AS SELECT row(NULL::INT, 1) AS a, 7 AS b UNION ALL SELECT NULL, 0;
+
+# row(2, 1) differs from row(NULL, 1), and the other row of r differs in b, so no row of r is equal or unknown
+query II
+SELECT (row(2, 1), 7) IN (SELECT a, b FROM r), (row(2, 1), 7) NOT IN (SELECT a, b FROM r);
+----
+false	true
+
+query I
+SELECT count(*) FROM (SELECT row(2, 1) AS x, 7 AS y) p WHERE (x, y) NOT IN (SELECT a, b FROM r);
+----
+1
+
+# The same row value with the same NULL field is equal
+query II
+SELECT (row(NULL::INT, 1), 7) IN (SELECT a, b FROM r), (row(NULL::INT, 1), 7) NOT IN (SELECT a, b FROM r);
+----
+true	false
+
+# A row value that is NULL as a whole is unknown, as is a NULL in another column
+query II
+SELECT (row(2, 1), 0) IN (SELECT a, b FROM r), (NULL::TUPLE(INTEGER, INTEGER), 7) IN (SELECT a, b FROM r);
+----
+NULL	NULL
+
+# A row value that differs decides the pair, whatever the other column is
+statement ok
+CREATE VIEW null_b AS SELECT row(NULL::INT, 1) AS a, NULL::INT AS b;
+
+query II
+SELECT (row(2, 1), 7) IN (SELECT a, b FROM null_b), (row(NULL::INT, 1), 7) IN (SELECT a, b FROM null_b);
+----
+false	NULL
+
+statement ok
+CREATE VIEW no_null AS SELECT row(NULL::INT, 1) AS a, 7 AS b;
+
+query II
+SELECT (row(2, 1), NULL::INT) IN (SELECT a, b FROM no_null),
+       (row(NULL::INT, 1), NULL::INT) IN (SELECT a, b FROM no_null);
+----
+false	NULL
+
+# Many rows, where the result is that of comparing every pair of rows
+statement ok
+CREATE TABLE probe_fields AS
+SELECT i AS id, i % 11 = 0 AS x_is_null, CASE WHEN i % 3 = 0 THEN NULL ELSE i % 5 END AS f, i % 2 AS g,
+       CASE WHEN i % 13 = 0 THEN NULL ELSE i % 4 END AS y
+FROM range(3000) t(i);
+
+statement ok
+CREATE VIEW probe AS SELECT id, CASE WHEN x_is_null THEN NULL ELSE row(f, g) END AS x, y FROM probe_fields;
+
+# One row of the build side is NULL as a whole and one has a NULL in b, and neither can be equal to a probe row
+statement ok
+CREATE TABLE build_fields AS
+SELECT false AS a_is_null, CASE WHEN i % 4 = 0 THEN NULL ELSE i % 5 END AS f, i % 2 AS g, i % 3 AS b
+FROM range(40) t(i)
+UNION ALL
+SELECT true, NULL, NULL, 9
+UNION ALL
+SELECT false, 8, 8, NULL;
+
+statement ok
+CREATE VIEW build AS SELECT CASE WHEN a_is_null THEN NULL ELSE row(f, g) END AS a, b FROM build_fields;
+
+statement ok
+CREATE TABLE expected AS
+SELECT id,
+       CASE WHEN bool_or(((x = a) AND (y = b)) IS TRUE) THEN true
+            WHEN bool_or(((x = a) AND (y = b)) IS NULL) THEN NULL
+            ELSE false END AS is_in
+FROM probe, build
+GROUP BY id;
+
+query III
+SELECT count(*) FILTER (is_in), count(*) FILTER (NOT is_in), count(*) FILTER (is_in IS NULL) FROM expected;
+----
+1425	1092	483
+
+query I
+SELECT count(*)
+FROM (SELECT id, (x, y) IN (SELECT a, b FROM build) AS is_in FROM probe) actual
+JOIN expected USING (id)
+WHERE actual.is_in IS DISTINCT FROM expected.is_in;
+----
+0
+
+query I
+SELECT count(*)
+FROM (SELECT id, (x, y) NOT IN (SELECT a, b FROM build) AS not_in FROM probe) actual
+JOIN expected USING (id)
+WHERE actual.not_in IS DISTINCT FROM (NOT expected.is_in);
+----
+0

@@ -1987,7 +1987,9 @@ date_t Cast::Operation(string_t input) {
 template <>
 bool TryCastErrorMessage::Operation(string_t input, dtime_t &result, CastParameters &parameters) {
 	if (!TryCast::Operation<string_t, dtime_t>(input, result, parameters.strict)) {
-		HandleCastError::AssignError(Time::ConversionError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Time::ConversionError(input), parameters);
+		}
 		return false;
 	}
 	return true;
@@ -2010,7 +2012,9 @@ dtime_t Cast::Operation(string_t input) {
 template <>
 bool TryCastErrorMessage::Operation(string_t input, dtime_ns_t &result, CastParameters &parameters) {
 	if (!TryCast::Operation<string_t, dtime_ns_t>(input, result, parameters.strict)) {
-		HandleCastError::AssignError(Time::ConversionError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Time::ConversionError(input), parameters);
+		}
 		return false;
 	}
 	return true;
@@ -2049,7 +2053,9 @@ dtime_ns_t Cast::Operation(string_t input) {
 template <>
 bool TryCastErrorMessage::Operation(string_t input, dtime_tz_t &result, CastParameters &parameters) {
 	if (!TryCast::Operation<string_t, dtime_tz_t>(input, result, parameters.strict)) {
-		HandleCastError::AssignError(Time::ConversionError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Time::ConversionError(input), parameters);
+		}
 		return false;
 	}
 	return true;
@@ -2081,13 +2087,19 @@ bool TryCastErrorMessage::Operation(string_t input, timestamp_t &result, CastPar
 	case TimestampCastResult::STRICT_UTC:
 		return true;
 	case TimestampCastResult::ERROR_INCORRECT_FORMAT:
-		HandleCastError::AssignError(Timestamp::FormatError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Timestamp::FormatError(input), parameters);
+		}
 		break;
 	case TimestampCastResult::ERROR_NON_UTC_TIMEZONE:
-		HandleCastError::AssignError(Timestamp::UnsupportedTimezoneError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Timestamp::UnsupportedTimezoneError(input), parameters);
+		}
 		break;
 	case TimestampCastResult::ERROR_RANGE:
-		HandleCastError::AssignError(Timestamp::RangeError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Timestamp::RangeError(input), parameters);
+		}
 		break;
 	}
 	return false;
@@ -2102,13 +2114,19 @@ bool TryCastErrorMessage::Operation(string_t input, timestamp_tz_t &result, Cast
 		return TryCastTimestampBase<timestamp_t, timestamp_tz_t>(us, result, true);
 		;
 	case TimestampCastResult::ERROR_INCORRECT_FORMAT:
-		HandleCastError::AssignError(Timestamp::FormatError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Timestamp::FormatError(input), parameters);
+		}
 		break;
 	case TimestampCastResult::ERROR_NON_UTC_TIMEZONE:
-		HandleCastError::AssignError(Timestamp::UnsupportedTimezoneError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Timestamp::UnsupportedTimezoneError(input), parameters);
+		}
 		break;
 	case TimestampCastResult::ERROR_RANGE:
-		HandleCastError::AssignError(Timestamp::RangeError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Timestamp::RangeError(input), parameters);
+		}
 		break;
 	}
 	return false;
@@ -2122,13 +2140,19 @@ bool TryCastErrorMessage::Operation(string_t input, timestamp_tz_ns_t &result, C
 	case TimestampCastResult::STRICT_UTC:
 		return TryCastTimestampBase<timestamp_ns_t, timestamp_tz_ns_t>(ns, result, true);
 	case TimestampCastResult::ERROR_INCORRECT_FORMAT:
-		HandleCastError::AssignError(Timestamp::FormatError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Timestamp::FormatError(input), parameters);
+		}
 		break;
 	case TimestampCastResult::ERROR_NON_UTC_TIMEZONE:
-		HandleCastError::AssignError(Timestamp::UnsupportedTimezoneError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Timestamp::UnsupportedTimezoneError(input), parameters);
+		}
 		break;
 	case TimestampCastResult::ERROR_RANGE:
-		HandleCastError::AssignError(Timestamp::RangeError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Timestamp::RangeError(input), parameters);
+		}
 		break;
 	}
 	return false;
@@ -3533,9 +3557,11 @@ static bool TryCastStringToBignumDecimal(string_t input, bignum_t &result, Vecto
 	string blob;
 	if (!DecimalHelper<bignum_t>::TryParse(input.GetData(), input.GetSize(), width, scale, blob, decimal_separator,
 	                                       DefaultCasts::WideDecimalCastContext(parameters))) {
-		string error = StringUtil::Format("Could not convert string \"%s\" to DECIMAL(%d,%d)", input.GetString(),
-		                                  (int)width, (int)scale);
-		HandleCastError::AssignError(error, parameters);
+		if (parameters.NeedsErrorMessage()) {
+			string error = StringUtil::Format("Could not convert string \"%s\" to DECIMAL(%d,%d)", input.GetString(),
+			                                  (int)width, (int)scale);
+			HandleCastError::AssignError(error, parameters);
+		}
 		return false;
 	}
 	result = DecimalHelper<bignum_t>::Store(result_vector, blob);

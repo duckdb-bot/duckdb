@@ -1,0 +1,122 @@
+# name: test/sql/constraints/check/check_schema_search_path.test
+# description: A CHECK constraint looks names up in the schema of its table before the session's search path
+# group: [check]
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE MACRO s.is_small(x) AS x < 10;
+
+statement ok
+CREATE MACRO is_small(x) AS true;
+
+statement ok
+CREATE TABLE s.t(a INTEGER, CHECK (is_small(a)));
+
+# the macro of the table's schema checks the rows, not the macro that the session finds first
+statement error
+INSERT INTO s.t VALUES (50);
+----
+CHECK constraint failed
+
+statement ok
+INSERT INTO s.t VALUES (5);
+
+statement error
+UPDATE s.t SET a = 70;
+----
+CHECK constraint failed
+
+statement error
+MERGE INTO s.t USING (SELECT 80 AS b) src ON t.a = src.b WHEN NOT MATCHED THEN INSERT VALUES (src.b);
+----
+CHECK constraint failed
+
+query I
+SELECT a FROM s.t;
+----
+5
+
+# a constraint of a column
+statement ok
+CREATE TABLE s.c(a INTEGER CHECK (is_small(a)));
+
+statement error
+INSERT INTO s.c VALUES (50);
+----
+CHECK constraint failed
+
+# a macro that only the schema of the table has
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE MACRO s2.only_here(x) AS x < 10;
+
+statement ok
+CREATE TABLE s2.t(a INTEGER, CHECK (only_here(a)));
+
+statement ok
+INSERT INTO s2.t VALUES (1);
+
+statement error
+INSERT INTO s2.t VALUES (100);
+----
+CHECK constraint failed
+
+# a type
+statement ok
+CREATE TYPE s.mood AS ENUM ('s');
+
+statement ok
+CREATE TYPE mood AS ENUM ('other');
+
+statement ok
+CREATE TABLE s.u(a VARCHAR, CHECK (a::mood IS NOT NULL));
+
+statement ok
+INSERT INTO s.u VALUES ('s');
+
+statement error
+INSERT INTO s.u VALUES ('other');
+----
+Could not convert string 'other'
+
+# a qualified name and a function of the system are found as before
+statement ok
+CREATE TABLE s2.q(a INTEGER, b VARCHAR, CHECK (s.is_small(a)), CHECK (length(b) < 3));
+
+statement ok
+INSERT INTO s2.q VALUES (1, 'ab');
+
+statement error
+INSERT INTO s2.q VALUES (50, 'ab');
+----
+CHECK constraint failed
+
+statement error
+INSERT INTO s2.q VALUES (1, 'abcd');
+----
+CHECK constraint failed
+
+# the constraints still check the rows behind an ALTER TABLE
+statement ok
+ALTER TABLE s.c ADD COLUMN b INTEGER;
+
+statement error
+INSERT INTO s.c VALUES (51, 1);
+----
+CHECK constraint failed
+
+statement ok
+INSERT INTO s.c VALUES (6, 1);
+
+# duckdb_constraints binds the constraints of every table in the schema of that table
+query TT
+SELECT table_name, constraint_text FROM duckdb_constraints()
+WHERE constraint_type = 'CHECK' AND schema_name = 's2' ORDER BY ALL;
+----
+q	CHECK((length(b) < 3))
+q	CHECK(s.is_small(a))
+t	CHECK(only_here(a))

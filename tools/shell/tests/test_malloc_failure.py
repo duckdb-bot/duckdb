@@ -167,9 +167,11 @@ __attribute__((destructor)) static void report(void) {
 STARTUP_SQL = "SELECT 42"
 # needs far more memory than startup, so every budget below exhausts the heap inside the query
 LARGE_SQL = "SELECT " + ",".join(["1"] * 200000)
+# the shell commits the table on the first line before it reads the large query, so the shutdown has a WAL to checkpoint
+FILE_DATABASE_SQL = "CREATE TABLE t AS SELECT range AS i FROM range(1000);\n" + LARGE_SQL
 
 
-def run_with_malloc_budget(shell, shim, sql, budget=None, report=False, main_thread_from=None):
+def run_with_malloc_budget(shell, shim, sql, budget=None, report=False, database=":memory:", main_thread_from=None):
     env = dict(os.environ)
     # agent-mode variables of the runner must not switch the shell under test into agent mode
     for key in ShellTest.AGENT_ENVIRONMENT_VARIABLES:
@@ -186,7 +188,7 @@ def run_with_malloc_budget(shell, shim, sql, budget=None, report=False, main_thr
         env["FAILMALLOC_REPORT"] = "1"
     # the SQL goes through stdin: the large query does not fit in an argument
     return subprocess.run(
-        [shell, "--batch", "--no-init", ":memory:"],
+        [shell, "--batch", "--no-init", database],
         input=sql.encode(),
         capture_output=True,
         env=env,
@@ -275,6 +277,19 @@ def test_malloc_failure_tail(shell, malloc_shim, startup_bytes, fraction):
     assert b"terminate called" not in result.stderr, result.stderr
     if result.returncode == 1:
         assert b"Out of Memory" in result.stderr, result.stderr
+
+
+# the heap runs out in a query and stays exhausted for the shutdown checkpoint of a file database, which must not abort
+@pytest.mark.parametrize("factor", [1.25, 2.0, 3.0])
+def test_malloc_failure_file_database_shutdown(shell, malloc_shim, startup_bytes, tmp_path, factor):
+    database = str(tmp_path / "shutdown.db")
+    budget = int(startup_bytes * factor)
+    result = run_with_malloc_budget(shell, malloc_shim, FILE_DATABASE_SQL, budget=budget, database=database)
+    check_out_of_memory_exit(result)
+    # the checkpoint did not complete, so the committed table is still in the WAL and the next run replays it
+    assert os.path.getsize(database + ".wal") > 0
+    result = run_with_malloc_budget(shell, malloc_shim, "SELECT sum(i) FROM t", database=database)
+    assert b"499500" in result.stdout, (result.stdout, result.stderr)
 
 
 # the heap runs out for the main thread while the scheduler launches its worker threads, from the allocation that

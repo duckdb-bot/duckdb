@@ -239,7 +239,8 @@ public:
 	//! Bind an optional child expression, returning null for a null child
 	[[nodiscard]] unique_ptr<Expression> BindChild(optional_ptr<const ParsedExpression> expr, idx_t depth,
 	                                               ErrorData &error);
-	static void ExtractCorrelatedExpressions(Binder &binder, Expression &expr);
+	//! Record the columns of enclosing queries in an expression that was bound `base_depth` queries further in
+	static void ExtractCorrelatedExpressions(Binder &binder, Expression &expr, idx_t base_depth);
 
 	static bool ContainsNullType(const LogicalType &type);
 	static LogicalType ExchangeNullType(const LogicalType &type);

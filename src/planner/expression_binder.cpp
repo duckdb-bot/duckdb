@@ -142,7 +142,7 @@ BindResult ExpressionBinder::DispatchToScope(idx_t scope, const ParsedExpression
 	auto result = ScopeAt(scope).BindExpression(expr, base_depth + scope, false);
 	if (!result.HasError()) {
 		// the reference reaches out of this scope: record it as a correlated column of this binder
-		ExtractCorrelatedExpressions(binder, *result.expression);
+		ExtractCorrelatedExpressions(binder, *result.expression, base_depth);
 	}
 	return result;
 }
@@ -198,15 +198,17 @@ unique_ptr<Expression> ExpressionBinder::BindChild(const ParsedExpression &expr,
 	return std::move(result.expression);
 }
 
-void ExpressionBinder::ExtractCorrelatedExpressions(Binder &binder, Expression &expr) {
+void ExpressionBinder::ExtractCorrelatedExpressions(Binder &binder, Expression &expr, idx_t base_depth) {
 	if (expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
 		auto &bound_colref = expr.Cast<BoundColumnRefExpression>();
-		if (bound_colref.Depth() > 0) {
-			binder.AddCorrelatedColumn(CorrelatedColumnInfo(bound_colref));
+		if (bound_colref.Depth() > base_depth) {
+			CorrelatedColumnInfo info(bound_colref);
+			info.depth -= base_depth;
+			binder.AddCorrelatedColumn(info);
 		}
 	}
-	ExpressionIterator::EnumerateChildren(expr,
-	                                      [&](Expression &child) { ExtractCorrelatedExpressions(binder, child); });
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](Expression &child) { ExtractCorrelatedExpressions(binder, child, base_depth); });
 }
 
 bool ExpressionBinder::ContainsType(const LogicalType &type, LogicalTypeId target) {

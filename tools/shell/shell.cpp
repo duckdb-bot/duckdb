@@ -53,11 +53,20 @@
 #include <assert.h>
 
 #include "duckdb/common/tree_renderer.hpp"
+#include "duckdb/common/deque.hpp"
 #include "duckdb/common/time_point.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/query_node/recursive_cte_node.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -906,6 +915,181 @@ SuccessState ShellState::RenderQuery(ShellRenderer &renderer, const string &quer
 	return RenderQueryResult(renderer, *result, pager_overwrite);
 }
 
+//! A CREATE statement of a dump
+struct DumpStatement {
+	string sql;
+	//! The name of the view that the statement creates, empty for other statements
+	string view_name;
+	//! The names of the tables and views that this view reads
+	unordered_set<string> reads;
+};
+
+//! Calls a function for each table name in a query
+static void EnumerateTables(duckdb::QueryNode &query, const std::function<void(duckdb::BaseTableRef &)> &callback) {
+	duckdb::ParsedExpressionIterator::EnumerateQueryNodes(query, [&](duckdb::QueryNode &node) {
+		duckdb::ParsedExpressionIterator::EnumerateQueryNodeChildren(
+		    node, [](unique_ptr<duckdb::ParsedExpression> &) {},
+		    [&](duckdb::TableRef &ref) {
+			    if (ref.type == duckdb::TableReferenceType::BASE_TABLE) {
+				    callback(ref.Cast<duckdb::BaseTableRef>());
+			    }
+		    });
+	});
+}
+
+//! Empties the table names in a query that are names of CTEs, and the ones in CTEs that nothing reads
+static void EmptyCTENames(duckdb::QueryNode &query) {
+	// inner queries come first, so the names of their CTEs are gone when the CTEs of an outer query are looked at
+	duckdb::ParsedExpressionIterator::EnumerateQueryNodes(query, [](duckdb::QueryNode &node) {
+		auto cte_map = std::move(node.cte_map);
+		duckdb::identifier_set_t visible_ctes;
+		duckdb::identifier_set_t read_ctes;
+		for (auto &cte : cte_map.map) {
+			visible_ctes.insert(cte.first);
+		}
+		auto empty_cte_names = [&](duckdb::QueryNode &part) {
+			EnumerateTables(part, [&](duckdb::BaseTableRef &table) {
+				if (table.GetQualifiedName().Schema().empty() && visible_ctes.count(table.Table()) > 0) {
+					read_ctes.insert(table.Table());
+					table.SetTable(duckdb::Identifier());
+				}
+			});
+		};
+		empty_cte_names(node);
+		for (auto cte = cte_map.map.rbegin(); cte != cte_map.map.rend(); ++cte) {
+			auto &cte_query = *cte->second->query_node;
+			if (read_ctes.count(cte->first) == 0) {
+				EnumerateTables(cte_query, [](duckdb::BaseTableRef &table) { table.SetTable(duckdb::Identifier()); });
+			}
+			if (cte_query.type == duckdb::QueryNodeType::RECURSIVE_CTE_NODE) {
+				// a CTE is visible in its own recursive term, where the schema "recurring" holds its recurring table
+				auto &recursive_term = *cte_query.Cast<duckdb::RecursiveCTENode>().right;
+				EnumerateTables(recursive_term, [&](duckdb::BaseTableRef &table) {
+					if (table.GetQualifiedName().Schema() == "recurring" && table.Table() == cte->first) {
+						table.SetTable(duckdb::Identifier());
+					}
+				});
+				empty_cte_names(recursive_term);
+			}
+			visible_ctes.erase(cte->first);
+			empty_cte_names(cte_query);
+		}
+		node.cte_map = std::move(cte_map);
+	});
+}
+
+//! Finds the name of a view and the names of the tables and views that it reads
+static void FindViewNames(duckdb::ClientContext &context, DumpStatement &statement) {
+	duckdb::Parser parser(context);
+	parser.ParseQuery(statement.sql);
+	if (parser.statements.empty() || parser.statements[0]->type != duckdb::StatementType::CREATE_STATEMENT) {
+		return;
+	}
+	auto &info = *parser.statements[0]->Cast<duckdb::CreateStatement>().info;
+	if (info.type != duckdb::CatalogType::VIEW_ENTRY) {
+		return;
+	}
+	auto &view = info.Cast<duckdb::CreateViewInfo>();
+	using SchemaPath = vector<duckdb::Identifier>;
+	auto get_schema = [](const duckdb::QualifiedName &name) {
+		auto path = name.Path();
+		path.pop_back();
+		return path;
+	};
+	auto get_name = [](const duckdb::Identifier &database, SchemaPath schema, const duckdb::Identifier &name) {
+		if (schema.empty()) {
+			schema.emplace_back(DEFAULT_SCHEMA);
+		}
+		return duckdb::QualifiedName::FromCatalogSchema(database, std::move(schema), name);
+	};
+	// a dump puts the objects of all databases but the temporary one together, so the current one stands for them
+	const duckdb::Identifier temp_database = TEMP_CATALOG;
+	const auto default_database = duckdb::DatabaseManager::GetDefaultDatabase(context);
+	const auto view_database = view.temporary ? temp_database : default_database;
+	const auto view_schema = get_schema(view.GetQualifiedName());
+	statement.view_name =
+	    StringUtil::Lower(get_name(view_database, view_schema, view.GetQualifiedName().Name()).ToString());
+
+	auto exists = [&](const duckdb::QualifiedName &candidate) {
+		for (auto &database : duckdb::DatabaseManager::Get(context).GetDatabases(context)) {
+			if (database->IsSystem() || database->IsTemporary() != (candidate.Catalog() == temp_database)) {
+				continue;
+			}
+			duckdb::EntryLookupInfo lookup(duckdb::CatalogType::TABLE_ENTRY,
+			                               candidate.WithCatalog(database->GetName()));
+			if (duckdb::Catalog::GetEntry(context, lookup, duckdb::OnEntryNotFound::RETURN_NULL)) {
+				return true;
+			}
+		}
+		return false;
+	};
+
+	EmptyCTENames(*view.query->node);
+	EnumerateTables(*view.query->node, [&](duckdb::BaseTableRef &table) {
+		auto &name = table.Table();
+		if (name.empty()) {
+			return;
+		}
+		const auto schema = get_schema(table.GetQualifiedName());
+		// what the name can stand for, in the order in which it is searched
+		vector<duckdb::QualifiedName> candidates;
+		if (schema.empty()) {
+			candidates.push_back(get_name(view_database, view_schema, name));
+			candidates.push_back(get_name(default_database, {}, name));
+			candidates.push_back(get_name(temp_database, {}, name));
+		} else {
+			candidates.push_back(get_name(view_database, schema, name));
+			candidates.push_back(get_name(default_database, schema, name));
+			if (duckdb::DatabaseManager::Get(context).GetDatabase(context, schema[0])) {
+				auto &database = schema[0] == temp_database ? temp_database : default_database;
+				candidates.push_back(get_name(database, SchemaPath(schema.begin() + 1, schema.end()), name));
+			}
+		}
+		for (auto &candidate : candidates) {
+			auto candidate_name = StringUtil::Lower(candidate.ToString());
+			if (candidate_name == statement.view_name) {
+				continue;
+			}
+			statement.reads.insert(std::move(candidate_name));
+			if (exists(candidate)) {
+				break;
+			}
+		}
+	});
+}
+
+//! Moves each view behind the views that it reads, apart from that the statements keep their order
+static vector<DumpStatement> OrderViews(duckdb::ClientContext &context, duckdb::deque<DumpStatement> statements) {
+	context.RunFunctionInTransaction([&]() {
+		for (auto &statement : statements) {
+			try {
+				FindViewNames(context, statement);
+			} catch (...) {
+				// a statement of another database system can fail to parse
+			}
+		}
+	});
+	unordered_set<string> missing_views;
+	for (auto &statement : statements) {
+		missing_views.insert(statement.view_name);
+	}
+	vector<DumpStatement> result;
+	while (!statements.empty()) {
+		auto next = std::find_if(statements.begin(), statements.end(), [&](const DumpStatement &statement) {
+			return std::none_of(statement.reads.begin(), statement.reads.end(),
+			                    [&](const string &name) { return missing_views.count(name) > 0; });
+		});
+		if (next == statements.end()) {
+			// views that read each other cannot be created in any order
+			next = statements.begin();
+		}
+		missing_views.erase(next->view_name);
+		result.push_back(std::move(*next));
+		statements.erase(next);
+	}
+	return result;
+}
+
 /*
 ** Set the destination table field of the ShellState structure to
 ** the name of the table given.  Escape any quote characters in the
@@ -933,8 +1117,14 @@ void ShellState::RunTableDumpQuery(const string &zSelect) {
 		AddError();
 		return;
 	}
+	duckdb::deque<DumpStatement> statements;
 	for (auto &row : *result) {
-		auto zStr = row.GetValue<string>(0);
+		DumpStatement statement;
+		statement.sql = row.GetValue<string>(0);
+		statements.push_back(std::move(statement));
+	}
+	for (auto &statement : OrderViews(*con.context, std::move(statements))) {
+		auto &zStr = statement.sql;
 		PrintSQL(zStr);
 		auto z = zStr.c_str();
 		if (!z) {

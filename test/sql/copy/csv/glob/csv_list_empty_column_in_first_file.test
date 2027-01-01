@@ -1,0 +1,58 @@
+# name: test/sql/copy/csv/glob/csv_list_empty_column_in_first_file.test
+# description: A column without values in the only sampled file is a VARCHAR column that later files can fill
+# group: [glob]
+
+statement ok
+COPY (SELECT E'a,b\n1,\n2,\n'::BLOB) TO '{TEST_DIR}/empty_column_1_first.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'a,b\n3,x\n4,y\n'::BLOB) TO '{TEST_DIR}/empty_column_2_text.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'a,b\n5,07\n6,\n'::BLOB) TO '{TEST_DIR}/empty_column_3_number.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'b,a\n2020-01-01,7\n'::BLOB) TO '{TEST_DIR}/empty_column_4_row.csv' (FORMAT BLOB);
+
+foreach options maximum_sample_files=1 maximum_sample_files=1,types={'a':'BIGINT'} maximum_sample_files=1,header=true
+
+query IIII
+SELECT a, b, typeof(a), typeof(b) FROM read_csv('{TEST_DIR}/empty_column_*.csv', {options}) ORDER BY a;
+----
+1	NULL	BIGINT	VARCHAR
+2	NULL	BIGINT	VARCHAR
+3	x	BIGINT	VARCHAR
+4	y	BIGINT	VARCHAR
+5	07	BIGINT	VARCHAR
+6	NULL	BIGINT	VARCHAR
+7	2020-01-01	BIGINT	VARCHAR
+
+endloop
+
+# a later file without a header keeps its first row
+statement ok
+COPY (SELECT E'title\na,b\n1,\n2,\n'::BLOB) TO '{TEST_DIR}/empty_skipped_1.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'title\n3,x\n4,y\n'::BLOB) TO '{TEST_DIR}/empty_skipped_2.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT E'title\n5,z\n'::BLOB) TO '{TEST_DIR}/empty_skipped_3.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/empty_skipped_*.csv', skip = 1, names = ['a', 'b'], maximum_sample_files = 1) ORDER BY ALL;
+----
+1	NULL
+2	NULL
+3	x
+4	y
+5	z
+
+# the types of the other columns still have to match
+statement ok
+COPY (SELECT E'a,b\nq,x\n'::BLOB) TO '{TEST_DIR}/empty_mismatch.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/empty_column_1_first.csv', '{TEST_DIR}/empty_mismatch.csv'], maximum_sample_files = 1);
+----
+<REGEX>:.*Column with name: "a" is expected to have type: BIGINT But has type: VARCHAR\nPotential Fixes.*

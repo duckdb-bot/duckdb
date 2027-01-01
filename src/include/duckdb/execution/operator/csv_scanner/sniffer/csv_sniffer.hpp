@@ -110,6 +110,11 @@ public:
 	bool EmptyOrOnlyHeader() const;
 
 private:
+	//! Reads the row that the scan skips when the file has a header, it has no values when no row is skipped
+	vector<HeaderValue> ReadFirstRow();
+	//! If the row has the names of the header in the first file or the names that the user gave
+	bool IsKnownHeader(const vector<HeaderValue> &row) const;
+
 	//! If all our candidates failed due to lines being bigger than the max line size.
 	bool all_fail_max_line_size = true;
 	CSVError line_error;

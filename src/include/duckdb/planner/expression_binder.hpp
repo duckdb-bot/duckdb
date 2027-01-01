@@ -291,6 +291,10 @@ private:
 	bool PassesParameterAsLambda(QueryNode &node, const Identifier &parameter, MacroLambdaSearch &search);
 	//! The argument index at which a lambda function takes its lambda
 	static idx_t LambdaArgumentIndex(const ScalarFunctionCatalogEntry &function);
+	//! The written argument at which the call takes a lambda, if any, by what the call names where the given
+	//! lambda parameters are in scope. A macro and a call that is not found read their arguments later
+	optional_idx LambdaArgumentOfCall(const FunctionExpression &function, const vector<identifier_set_t> &lambda_params,
+	                                  bool &deferred);
 
 	//! The WITH clause macros of the queries of the macro bodies that are visited, which are not bound yet
 	vector<reference<const CommonTableExpressionMacro>> macro_body_macros;

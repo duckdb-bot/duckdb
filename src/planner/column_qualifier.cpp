@@ -280,7 +280,7 @@ bool ColumnQualifier::IsActiveLambdaParameter(const Identifier &name) {
 }
 
 optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpression &function,
-                                                            FunctionQualification &result) {
+                                                            FunctionQualification &result, bool qualify_receiver) {
 	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
 	// lookup the function in the catalog
 	QueryErrorContext error_context(function.GetQueryLocation());
@@ -341,7 +341,10 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	} else {
 		colref = make_uniq<ColumnRefExpression>(qualified_name.Schema(), qualified_name.Catalog());
 	}
-	auto new_colref = QualifyColumnName(*colref, error);
+	unique_ptr<ParsedExpression> new_colref;
+	if (qualify_receiver) {
+		new_colref = QualifyColumnName(*colref, error);
+	}
 	if (!new_colref) {
 		new_colref = std::move(colref);
 	}
@@ -380,6 +383,13 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 	if (qualification.rewritten) {
 		ApplyFunctionQualification(function, qualification);
 	}
+	return func;
+}
+
+optional_ptr<CatalogEntry> ColumnQualifier::LookupFunction(const FunctionExpression &function, bool &has_receiver) {
+	FunctionQualification qualification;
+	auto func = ResolveFunction(function, qualification, false);
+	has_receiver = qualification.receiver != nullptr;
 	return func;
 }
 

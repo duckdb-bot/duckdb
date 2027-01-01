@@ -55,6 +55,8 @@ public:
 	static string InvalidParametersErrorMessage();
 	//! Returns true, if the column_name is a lambda parameter name
 	static bool IsLambdaParameter(const vector<identifier_set_t> &lambda_params, const Identifier &column_name);
+	//! Returns true, if the expression is a name with several parts that starts with a lambda parameter name
+	static bool IsLambdaParameterField(const vector<identifier_set_t> &lambda_params, const ParsedExpression &expr);
 
 	string ToString() const override;
 	bool Equals(const ParsedExpression &other) const override;

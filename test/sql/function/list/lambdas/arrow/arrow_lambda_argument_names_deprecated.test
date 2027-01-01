@@ -1,0 +1,165 @@
+# name: test/sql/function/list/lambdas/arrow/arrow_lambda_argument_names_deprecated.test
+# description: A method call on the parameter of an arrow lambda that a macro takes reads the parameter, not a column with its name
+# group: [arrow]
+
+# the attached database does not survive the forced restarts
+require skip_reload
+
+statement ok
+CREATE TABLE t AS SELECT 100 AS x, [-1, -2] AS l;
+
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
+
+statement ok
+CREATE MACRO apply(v, f) AS list_transform(v, f);
+
+statement ok
+CREATE MACRO apply_to(f, v) AS apply(v, f);
+
+statement ok
+CREATE MACRO apply_in_query(v, f) AS (SELECT list_transform(v, f) FROM (SELECT 7 AS x) s);
+
+# the table has a column with the name of the parameter
+query TTTT
+SELECT apply(l, x -> x.abs()) AS a, apply_to(x -> x.abs(), l) AS b, apply_to(v := l, f := x -> x.abs() + 1) AS c, apply_in_query(l, x -> x.abs().sqrt()) AS d FROM t;
+----
+[1, 2]	[1, 2]	[2, 3]	[1.0, 1.4142135623730951]
+
+query T
+WITH MACRO scoped(v, f) AS list_transform(v, f) SELECT scoped(l, x -> x.abs()) AS r FROM t;
+----
+[1, 2]
+
+# a lambda in the lambda
+query TT
+SELECT apply([l], x -> x.list_transform(x -> x.abs())) AS a, apply([l], x -> x.apply(y -> y.abs() + len(x))) AS b FROM t;
+----
+[[1, 2]]	[[3, 4]]
+
+# the lambda is the receiver of a method call in the macro
+statement ok
+CREATE MACRO call_on(v, f) AS f.invoke(v);
+
+query I
+SELECT call_on(-1, x -> x + 1) AS r FROM t;
+----
+0
+
+# the macro passes the lambda on in a method call of another macro
+statement ok
+CREATE MACRO apply_method(v, f) AS v.apply(f);
+
+query T
+SELECT apply_method(l, x -> x.abs()) AS r FROM t;
+----
+[1, 2]
+
+# the receiver is a lambda parameter with the name of a schema
+statement ok
+CREATE MACRO apply_each(v, f) AS list_transform([v], lambda main: main.list_transform(f));
+
+statement ok
+CREATE MACRO apply_each_arrow(v, f) AS apply([v], main -> main.list_transform(f));
+
+query TTT
+SELECT list_transform([l], main -> main.list_transform(x -> x.abs())) AS a, apply_each(l, x -> x.abs()) AS b, apply_each_arrow(l, x -> x.abs()) AS c FROM t;
+----
+[[1, 2]]	[[1, 2]]	[[1, 2]]
+
+# the overload that the call takes decides
+statement ok
+CREATE MACRO one_or_two(v) AS v, (v, f) AS list_transform(v, f);
+
+query T
+SELECT one_or_two(l, x -> x.abs()) AS r FROM t;
+----
+[1, 2]
+
+# only a scalar call of unnest is UNNEST, a table macro can have this name
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE MACRO s.unnest(v, f) AS TABLE SELECT list_transform(v, f) AS r;
+
+statement ok
+CREATE MACRO through_unnest(v, f) AS (SELECT r FROM s.unnest(v, f));
+
+query T
+SELECT through_unnest(l, x -> x.abs()) AS r FROM t;
+----
+[1, 2]
+
+# storage before v1.3.0 keeps no syntax type, so the lambda of a stored view comes back as an arrow
+statement ok
+ATTACH '{TEST_DIR}/arrow_lambda_argument_names.db' AS old (STORAGE_VERSION 'v1.0.0');
+
+statement ok
+CREATE TABLE old.t AS FROM t;
+
+statement ok
+CREATE MACRO old.apply(v, f) AS list_transform(v, f);
+
+statement ok
+CREATE VIEW old.forwarded AS SELECT old.apply(l, lambda x: x.abs()) AS r FROM old.t;
+
+statement ok
+CREATE MACRO old.call_on(v, f) AS f.invoke(v);
+
+statement ok
+CREATE VIEW old.called AS SELECT old.call_on(-1, lambda x: x + 1) AS r FROM old.t;
+
+statement ok
+CREATE MACRO old.keep_all(v) AS list_transform(v, lambda e: e);
+
+query I
+SELECT r FROM old.forwarded;
+----
+[1, 2]
+
+statement ok
+DETACH old;
+
+statement ok
+ATTACH '{TEST_DIR}/arrow_lambda_argument_names.db' AS old;
+
+query I
+SELECT r FROM old.forwarded;
+----
+[1, 2]
+
+query I
+SELECT r FROM old.called;
+----
+0
+
+require json
+
+# a macro can take a lambda and a JSON arrow, and the same argument can be the one or the other
+statement ok
+CREATE MACRO both_kinds(v, f, w) AS concat(list_transform(v, f)::VARCHAR, w);
+
+query T
+SELECT both_kinds(l, x -> x.abs(), j->'a') AS r FROM (SELECT l, JSON '{"a": 5}' AS j FROM t) GROUP BY l, j;
+----
+[1, 2]5
+
+query T
+SELECT one_or_two(x -> x.json_array_length()::BIGINT - 1) AS r FROM (SELECT JSON '[8, 9]' AS x);
+----
+9
+
+# beside the lambda of a stored macro an arrow is the JSON operator, whatever the syntax setting is
+query T
+SELECT old.keep_all(j->'$.l[*]') AS r FROM (SELECT JSON '{"l": [1, 2]}' AS j);
+----
+[1, 2]
+
+statement ok
+RESET lambda_syntax;
+
+query T
+SELECT old.keep_all(j->'$.l[*]') AS r FROM (SELECT JSON '{"l": [1, 2]}' AS j);
+----
+[1, 2]

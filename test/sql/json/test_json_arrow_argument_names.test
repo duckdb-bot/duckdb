@@ -1,0 +1,258 @@
+# name: test/sql/json/test_json_arrow_argument_names.test
+# description: The names in a JSON arrow that is an argument of a function or a macro are columns of the query that has the call
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE t AS FROM (VALUES (1, JSON '{"a": "x", "b": 5, "l": [1, 2]}', JSON '{"a": "w"}', 'a'), (2, JSON '{"a": "y", "b": 6, "l": [3]}', JSON '{"a": "x"}', 'b')) v(id, j, j2, k);
+
+# the left side of the arrow is a grouped column
+query TI
+SELECT concat(j->'a') AS r, count(*) AS n FROM t GROUP BY j ORDER BY ALL;
+----
+"x"	1
+"y"	1
+
+# the arrow is a group of its own
+query TI
+SELECT concat(j->'a') AS r, count(*) AS n FROM t GROUP BY j->'a' ORDER BY ALL;
+----
+"x"	1
+"y"	1
+
+query TTT
+SELECT concat(j->k, ' ', t.j->'a') AS r, [j->'a'] AS l, {'m': j->k} AS s FROM t GROUP BY j, k ORDER BY ALL;
+----
+"x" "x"	["x"]	{'m': '"x"'}
+6 "y"	["y"]	{'m': 6}
+
+# in a lambda, also as the parameter of it
+query TT
+SELECT list_transform([1, 2], lambda e: concat(j->'a', e)) AS r, list_transform([j], lambda e: concat(e->'a')) AS p FROM t GROUP BY j ORDER BY ALL;
+----
+['"x"1', '"x"2']	['"x"']
+['"y"1', '"y"2']	['"y"']
+
+# beside a lambda
+query T
+SELECT list_reduce(['p', 'q'], lambda acc, e: concat(acc, e), j->>'a') AS r FROM t GROUP BY j ORDER BY ALL;
+----
+xpq
+ypq
+
+# in UNNEST
+query T
+SELECT unnest(j->'$.l[*]') AS r FROM t GROUP BY j ORDER BY ALL;
+----
+1
+2
+3
+
+# in the other clauses
+query II
+SELECT id, row_number() OVER (ORDER BY concat(j->'a') DESC) AS r FROM t GROUP BY id, j HAVING concat(j->'a') < '"z"' ORDER BY concat(j->'a'), id;
+----
+1	2
+2	1
+
+# a subquery reads its own column, also when the calling query groups by an argument with the same text
+query TI
+SELECT concat(t.j->k) AS g, (SELECT count(*) FROM (SELECT JSON '{"a": "inner"}' AS j) s WHERE concat(j->t.k) = '"inner"') AS n FROM t WHERE k = 'a' GROUP BY g, k;
+----
+"x"	1
+
+query T
+SELECT k FROM t GROUP BY concat(t.j->k), k HAVING EXISTS (FROM (SELECT JSON '{"a": "inner"}' AS j) s WHERE concat(j->t.k) = '"inner"');
+----
+a
+
+# HAVING reads the grouped column and not the alias of the same name
+query IT
+SELECT id, j2 AS j FROM t GROUP BY id, j2, t.j HAVING concat(j->'a') = '"x"';
+----
+1	{"a": "w"}
+
+statement ok
+CREATE MACRO dotted(v) AS concat(v, '.');
+
+statement ok
+CREATE MACRO passed_on(v) AS dotted(v);
+
+# an argument of a macro
+query TT
+SELECT dotted(j->'a') AS r, passed_on(j->'a') AS p FROM t GROUP BY j ORDER BY ALL;
+----
+"x".	"x".
+"y".	"y".
+
+query TI
+SELECT dotted(concat(t.j->k)) AS g, (SELECT count(*) FROM (SELECT JSON '{"a": "inner"}' AS j) s WHERE dotted(concat(j->t.k)) = '"inner".') AS n FROM t WHERE k = 'a' GROUP BY g, k;
+----
+"x".	1
+
+# the macro calls a method, also on the argument
+statement ok
+CREATE MACRO method_on(c, v) AS c.concat(v);
+
+query TT
+SELECT method_on('is ', j->'a') AS r, method_on(j->'a', '.') AS o FROM t GROUP BY j ORDER BY ALL;
+----
+is "x"	"x".
+is "y"	"y".
+
+# the query in a macro has columns with the names of those of the calling query
+statement ok
+CREATE MACRO in_query(v) AS (SELECT v FROM (SELECT JSON '{"a": "macro", "b": "inner"}' AS j, 'b' AS k) s);
+
+statement ok
+CREATE MACRO to_query(v) AS in_query(v);
+
+query ITTTT
+SELECT id, in_query(j->'a') AS r, in_query(concat(j->'a')) AS f, in_query(j->k) AS k, to_query(j->'a') AS p FROM t ORDER BY id;
+----
+1	"x"	"x"	"x"	"x"
+2	"y"	"y"	6	"y"
+
+query IT
+WITH MACRO scoped(v) AS (SELECT v FROM (SELECT JSON '{"a": "macro"}' AS j) s) SELECT id, scoped(j->'a') AS r FROM t ORDER BY id;
+----
+1	"x"
+2	"y"
+
+statement ok
+CREATE MACRO in_method(v) AS (SELECT c.concat(v) FROM (SELECT 'is ' AS c, JSON '{"a": "macro"}' AS j) s);
+
+statement ok
+CREATE TEMP MACRO in_scoped_method(v) AS (WITH MACRO join_to(c, v) AS concat(c, v) SELECT c.join_to(v) FROM (SELECT 'is ' AS c, JSON '{"a": "macro"}' AS j) s);
+
+statement ok
+CREATE MACRO in_method_in_lambda(v) AS (SELECT list_transform([['"p"'::JSON]], lambda main: main.list_reduce(lambda acc, e: acc, v)) FROM (SELECT JSON '{"a": "macro"}' AS j) s);
+
+query ITTT
+SELECT id, in_method(j->'a') AS m, in_scoped_method(j->'a') AS s, in_method_in_lambda(j->'a') AS l FROM t ORDER BY id;
+----
+1	is "x"	is "x"	["x"]
+2	is "y"	is "y"	["y"]
+
+# the macro is in a nested schema, which needs storage v2 and so lives in an attached in-memory database
+statement ok
+ATTACH ':memory:' AS nested_db;
+
+statement ok
+CREATE SCHEMA nested_db.outer_schema;
+
+statement ok
+CREATE SCHEMA nested_db.outer_schema.inner_schema;
+
+statement ok
+CREATE MACRO nested_db.outer_schema.inner_schema.in_query(v) AS (SELECT v FROM (SELECT JSON '{"a": "macro"}' AS j) s);
+
+query IT
+SELECT id, nested_db.outer_schema.inner_schema.in_query(j->'a') AS r FROM t ORDER BY id;
+----
+1	"x"
+2	"y"
+
+# a view depends only on the macros that its query uses
+statement ok
+CREATE MACRO with_one(v) AS concat(v, '1');
+
+statement ok
+CREATE MACRO with_two(v) AS concat(v, '2');
+
+statement ok
+CREATE MACRO by_type(v) AS with_one(v), (v INTEGER) AS with_two(v);
+
+statement ok
+SET enable_view_dependencies = true;
+
+statement ok
+CREATE VIEW uses_one AS SELECT by_type(j->'a') AS r FROM t;
+
+statement ok
+DROP MACRO with_two;
+
+query T
+SELECT r FROM uses_one ORDER BY ALL;
+----
+"x"1
+"y"1
+
+# an overload that the call does not use can be deeper than the limit
+statement ok
+CREATE MACRO deep(v) AS concat(v), (v INTEGER) AS v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v + v;
+
+statement ok
+SET max_expression_depth = 30;
+
+query T
+SELECT deep(j->'a') AS r FROM t ORDER BY ALL;
+----
+"x"
+"y"
+
+statement ok
+RESET max_expression_depth;
+
+# a parameter with the name of a schema is no receiver of the call
+statement ok
+CREATE SCHEMA own_schema;
+
+statement ok
+CREATE MACRO own_schema.nothing() AS 'nothing';
+
+statement ok
+CREATE MACRO call_in(own_schema) AS own_schema.nothing();
+
+query T
+SELECT call_in(j->'a') AS r FROM t ORDER BY ALL;
+----
+nothing
+nothing
+
+# the left side of an arrow in a macro is no receiver of the call either
+statement ok
+CREATE MACRO own_schema.list_transform(v) AS v->>'$';
+
+statement ok
+CREATE MACRO get_by(v) AS (SELECT concat(own_schema->own_schema.list_transform(v)) FROM (SELECT JSON '{"x": "first", "y": "second"}' AS own_schema, JSON '{"a": "macro"}' AS j) s);
+
+query IT
+SELECT id, get_by(j->'a') AS r FROM t ORDER BY id;
+----
+1	"first"
+2	"second"
+
+# many deep macros that call each other end in the error
+statement ok
+ATTACH ':memory:' AS empty_db;
+
+statement ok
+EXPORT DATABASE empty_db TO '{TEST_DIR}/deep_macros';
+
+statement ok
+COPY (
+	SELECT 'CREATE OR REPLACE TEMP MACRO deep_' || i || '(v) AS ' || repeat('concat(', depth) || if(depth = 0 OR i = 0, 'v', 'deep_' || (i - 1) || '(v)') || repeat(')', depth) || ';'
+	FROM (VALUES (0), (900)) depths(depth), range(35) macros(i)
+	ORDER BY depth, i DESC
+) TO '{TEST_DIR}/deep_macros/schema.sql' (FORMAT csv, HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/deep_macros';
+
+statement error
+SELECT deep_34(j->'a') FROM t;
+----
+Max expression depth limit of 1000 exceeded
+
+# UNNEST in a macro reads the parameter and not a column with its name
+statement ok
+CREATE MACRO items(v) AS unnest(v->'$.l[*]');
+
+query IT
+SELECT id, items(j) AS r FROM (SELECT id, j, JSON '{"l": [99]}' AS v FROM t) ORDER BY ALL;
+----
+1	1
+1	2
+2	3

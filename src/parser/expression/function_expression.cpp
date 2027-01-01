@@ -2,6 +2,7 @@
 
 #include <utility>
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/hash.hpp"
@@ -119,13 +120,24 @@ optional_ptr<const ParsedExpression> FunctionExpression::IsLambdaFunction() cons
 	if (qualified_name.Name() == "->>") {
 		return nullptr;
 	}
-	// Check the children for lambda expressions.
+	// Check the children for lambda expressions. An arrow can also be the JSON operator, so it does not hide a lambda
+	// that is written with the keyword, or that was stored without its syntax.
+	optional_ptr<const ParsedExpression> arrow;
 	for (auto &child : arguments) {
-		if (child.GetExpression().GetExpressionClass() == ExpressionClass::LAMBDA) {
-			return child.GetExpression();
+		auto &expr = child.GetExpression();
+		if (expr.GetExpressionClass() != ExpressionClass::LAMBDA) {
+			continue;
+		}
+		const auto syntax_type = expr.Cast<LambdaExpression>().GetLambdaSyntaxType();
+		if (syntax_type == LambdaSyntaxType::LAMBDA_KEYWORD) {
+			return expr;
+		}
+		if (!arrow || (syntax_type == LambdaSyntaxType::SINGLE_ARROW_STORAGE &&
+		               arrow->Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW)) {
+			arrow = expr;
 		}
 	}
-	return nullptr;
+	return arrow;
 }
 
 void FunctionExpression::Serialize(Serializer &serializer) const {

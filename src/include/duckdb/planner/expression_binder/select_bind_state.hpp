@@ -51,6 +51,10 @@ public:
 	void AddRegularColumn();
 	ProjectionIndex GetFinalIndex(idx_t index) const;
 
+	//! Whether only the given select item and later ones have the alias, which is no group either. The item cannot read
+	//! it then.
+	bool IsUndefinedAlias(const Identifier &alias_name, idx_t item_index);
+
 private:
 	//! The set of referenced aliases
 	unordered_set<idx_t> referenced_aliases;
@@ -58,6 +62,8 @@ private:
 	unordered_set<idx_t> volatile_expressions;
 	//! The set of expressions that contains a subquery
 	unordered_set<idx_t> subquery_expressions;
+	//! Mapping of (alias -> index) with the first select item of each alias, filled when it is first needed
+	identifier_map_t<idx_t> first_alias_map;
 	//! Column indices after expansion of Expanded expressions (e.g. UNNEST(STRUCT) clauses)
 	vector<ProjectionIndex> expanded_column_indices;
 };

@@ -173,8 +173,8 @@ bool GroupBinder::TryResolveAliasReference(const ColumnRefExpression &colref, id
 		// no matching alias found
 		return false;
 	}
-	if (ReadsValueFunctionOfOwnAlias(colref, entry->second)) {
-		// a select item that became a group cannot read its own alias, so the name is the SQL value function
+	if (IsUndefinedInBoundGroup(colref) && ReadsPastUndefinedAlias(colref)) {
+		// a select item that became a group reads no alias of its own or of a later item
 		return false;
 	}
 	result = BindResult(BinderException(
@@ -183,20 +183,13 @@ bool GroupBinder::TryResolveAliasReference(const ColumnRefExpression &colref, id
 	return true;
 }
 
-bool GroupBinder::ReadsValueFunctionOfOwnAlias(const ColumnRefExpression &colref, idx_t alias_index) {
-	// the select item of the alias became the group that is bound
-	auto group_entry = bind_state.used_group_aliases.find(alias_index);
-	if (colref.IsQualified() || group_entry == bind_state.used_group_aliases.end() ||
-	    group_entry->second != ProjectionIndex(bound_group)) {
-		return false;
-	}
-	// the name refers to an earlier select item that has the same alias
-	for (idx_t i = 0; i < alias_index; i++) {
-		if (bind_state.original_expressions[i]->GetAlias() == colref.GetColumnName()) {
-			return false;
+bool GroupBinder::IsUndefinedInBoundGroup(const ColumnRefExpression &colref) {
+	for (auto &entry : bind_state.used_group_aliases) {
+		if (entry.second == ProjectionIndex(bound_group)) {
+			return !colref.IsQualified() && bind_state.IsUndefinedAlias(colref.GetColumnName(), entry.first);
 		}
 	}
-	return GetSQLValueFunction(colref.GetColumnName()) != nullptr;
+	return false;
 }
 
 } // namespace duckdb

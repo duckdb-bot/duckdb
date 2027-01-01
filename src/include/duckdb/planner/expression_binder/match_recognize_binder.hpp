@@ -162,6 +162,7 @@ public:
 	                            const case_insensitive_map_t<string> &universal, bool all_rows);
 
 protected:
+	bool IsUndefinedAlias(const ColumnRefExpression &colref) override;
 	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) override;
 	BindResult BindAggregate(const FunctionExpression &expr, AggregateFunctionCatalogEntry &function,
 	                         idx_t depth) override;

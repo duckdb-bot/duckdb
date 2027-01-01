@@ -544,7 +544,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ColumnRefE
 	if (group_index.IsValid()) {
 		return qualified_colref;
 	}
-	if (having_binder->column_alias_binder.DoesColumnAliasExist(colref)) {
+	if (having_binder->OwnsAlias(colref)) {
 		return nullptr;
 	}
 	return qualified_colref;

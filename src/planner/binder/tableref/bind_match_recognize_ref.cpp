@@ -456,7 +456,13 @@ static void HoistClauseReferences(MatchRecognizeConfig &config, const MatchRecog
 		measure_names.insert(alias);
 	}
 	for (auto &expr : config.measures_expression_list) {
+		// a measure cannot read itself, so its own name is one of the surrounding query unless the input has it
+		const auto own_name = expr->GetAlias().GetIdentifierName();
+		if (!symbols.qualifying.count(own_name) && !input_refs.input_columns.count(own_name)) {
+			measure_names.erase(own_name);
+		}
 		HoistInputReferences(expr, measure_names, measure_aliases, input_refs);
+		measure_names.insert(own_name);
 	}
 }
 

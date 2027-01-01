@@ -25,10 +25,9 @@ public:
 protected:
 	void ThrowIfUnnestInLambda(const ColumnBinding &column_binding) override;
 	BindResult BindUnnest(const FunctionExpression &function, idx_t depth, bool root_expression) override;
-	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false) override;
-
-	//! Whether the name is a SQL value function in a select item that has this name as its alias
-	bool ReadsValueFunctionOfOwnAlias(const ColumnRefExpression &colref);
+	bool IsUndefinedAlias(const ColumnRefExpression &colref) override;
+	//! The index of the select item that is bound
+	idx_t BoundItem() const;
 
 protected:
 	idx_t unnest_level = 0;
@@ -36,8 +35,6 @@ protected:
 private:
 	//! The select item that is bound again, for a reference to its alias or after the select list
 	optional_idx bound_again_item;
-	//! Whether the expression that is bound comes from a subquery
-	bool binds_for_subquery = false;
 };
 
 } // namespace duckdb

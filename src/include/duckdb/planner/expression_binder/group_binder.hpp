@@ -48,8 +48,8 @@ protected:
 	                              BindResult &result) override;
 
 private:
-	//! Whether the name is a SQL value function in a select item that became the group being bound and has this alias
-	bool ReadsValueFunctionOfOwnAlias(const ColumnRefExpression &colref, idx_t alias_index);
+	//! Whether the group being bound was a select item that cannot read the alias of this name
+	bool IsUndefinedInBoundGroup(const ColumnRefExpression &colref);
 
 private:
 	BoundSelectNode &node;

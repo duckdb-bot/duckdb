@@ -819,6 +819,15 @@ MatchRecognizeMeasureBinder::MatchRecognizeMeasureBinder(Binder &binder, ClientC
       universal(universal_p), one_row(!all_rows), running(all_rows) {
 }
 
+bool MatchRecognizeMeasureBinder::IsUndefinedAlias(const ColumnRefExpression &colref) {
+	if (!SelectBinder::IsUndefinedAlias(colref)) {
+		return false;
+	}
+	// of the names that an enclosing query has, only the own name of a measure is read below the match
+	return node.bind_state.alias_map.find(colref.GetColumnName())->second == BoundItem() ||
+	       GetSQLValueFunction(colref.GetColumnName());
+}
+
 BindResult MatchRecognizeMeasureBinder::BindExpression(const ParsedExpression &expr, idx_t depth,
                                                        bool root_expression) {
 	if (expr.GetExpressionType() == ExpressionType::FUNCTION) {
@@ -887,7 +896,7 @@ BindResult MatchRecognizeMeasureBinder::BindExpression(const ParsedExpression &e
 			    running);
 			return BindGenerated(*scoped_value, depth, root_expression);
 		}
-		if (ClaimsAlias(colref) && !ReadsValueFunctionOfOwnAlias(colref)) {
+		if (ClaimsAlias(colref)) {
 			// A measure may name an earlier measure, but a column of the input takes precedence, and
 			// which of the two this is only shows once it is bound. Binding a column ref twice is free.
 			auto bound = SelectBinder::BindExpression(expr, depth, root_expression);

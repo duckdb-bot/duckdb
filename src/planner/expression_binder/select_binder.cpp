@@ -39,8 +39,8 @@ bool SelectBinder::TryResolveAliasReference(const ColumnRefExpression &colref, i
 	}
 
 	auto alias_index = entry->second;
-	if (ReadsValueFunctionOfOwnAlias(colref)) {
-		// a select item cannot read its own alias, so the name is the SQL value function
+	if (IsUndefinedAlias(colref) && ReadsPastUndefinedAlias(colref)) {
+		// a select item reads only the aliases in front of it, others do not hide a name of an enclosing query
 		return false;
 	}
 	// Simple way to prevent circular aliasing (`SELECT alias.y as x, alias.x as y;`)
@@ -67,43 +67,13 @@ unique_ptr<Expression> SelectBinder::BindSelectItem(idx_t item_index, const Pars
 	return Bind(expr);
 }
 
-BindResult SelectBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
-	// what a subquery sends here stays an expression of the subquery where it is bound at depth 0
-	BinderValueScope<bool> subquery_scope(binds_for_subquery, binds_for_subquery || depth > 0);
-	return BaseSelectBinder::BindExpression(expr, depth, root_expression);
+idx_t SelectBinder::BoundItem() const {
+	// a select item that is bound again reads its names as it did in the select list
+	return bound_again_item.IsValid() ? bound_again_item.GetIndex() : node.bound_column_count;
 }
 
-bool SelectBinder::ReadsValueFunctionOfOwnAlias(const ColumnRefExpression &colref) {
-	auto entry = node.bind_state.alias_map.find(colref.GetColumnName());
-	if (colref.IsQualified() || entry == node.bind_state.alias_map.end()) {
-		return false;
-	}
-	auto alias_index = entry->second;
-	if (bound_again_item.IsValid()) {
-		// a select item that is bound again reads its names as it did in the select list
-		return alias_index == bound_again_item.GetIndex();
-	}
-	if (alias_index != node.bound_column_count) {
-		return false;
-	}
-	// the name refers to an earlier select item that has the same alias
-	auto &select_items = node.bind_state.original_expressions;
-	for (idx_t i = 0; i < alias_index; i++) {
-		if (select_items[i]->GetAlias() == colref.GetColumnName()) {
-			return false;
-		}
-	}
-	// the alias decides which query an aggregate of a subquery belongs to
-	if (binds_for_subquery || (inside_aggregate && ScopeCount() > 1)) {
-		return false;
-	}
-	// and whether an expression of a subquery is a group of an enclosing query
-	for (idx_t scope = 1; scope < ScopeCount(); scope++) {
-		if (ScopeAt(scope).HasCompoundGroups()) {
-			return false;
-		}
-	}
-	return GetSQLValueFunction(colref.GetColumnName()) != nullptr;
+bool SelectBinder::IsUndefinedAlias(const ColumnRefExpression &colref) {
+	return !colref.IsQualified() && node.bind_state.IsUndefinedAlias(colref.GetColumnName(), BoundItem());
 }
 
 } // namespace duckdb

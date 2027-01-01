@@ -142,14 +142,18 @@ void ExpressionBinder::CombineErrors(ErrorData &current, ErrorData new_error) {
 
 ColumnResolution ExpressionBinder::ResolveColumn(const ColumnRefExpression &colref, idx_t start) {
 	ColumnResolution result;
+	optional_idx undefined_alias_depth;
 	for (idx_t depth = start; depth < ScopeCount(); depth++) {
 		auto &scope = ScopeAt(depth);
-		if (scope.ClaimsAlias(colref)) {
+		if (scope.OwnsAlias(colref)) {
 			// the scope has a select-list alias of this name: it owns the reference even though
 			// qualification cannot produce a replacement for it
 			result.found = true;
 			result.depth = depth;
 			return result;
+		}
+		if (!undefined_alias_depth.IsValid() && scope.ClaimsAlias(colref)) {
+			undefined_alias_depth = depth;
 		}
 		auto qualifier = scope.CreateColumnQualifier();
 		ErrorData error;
@@ -171,6 +175,11 @@ ColumnResolution ExpressionBinder::ResolveColumn(const ColumnRefExpression &colr
 		} else {
 			CombineErrors(result.error, std::move(error));
 		}
+	}
+	if (undefined_alias_depth.IsValid() && !GetSQLValueFunction(colref.GetColumnName())) {
+		// nothing else has the name, so the scope of the alias reports that the alias is not defined yet
+		result.found = true;
+		result.depth = undefined_alias_depth.GetIndex();
 	}
 	return result;
 }
@@ -303,6 +312,30 @@ static bool CanMatchGroup(const ParsedExpression &expr) {
 	}
 }
 
+namespace {
+
+//! Lets the undefined aliases of all scopes own their names
+struct UndefinedAliasGuard {
+	explicit UndefinedAliasGuard(ExpressionBinder &binder) {
+		for (idx_t depth = 0; depth < binder.ScopeCount(); depth++) {
+			auto &scope = binder.ScopeAt(depth);
+			if (!scope.keeps_undefined_aliases) {
+				scope.keeps_undefined_aliases = true;
+				scopes.push_back(scope);
+			}
+		}
+	}
+	~UndefinedAliasGuard() {
+		for (auto &scope : scopes) {
+			scope.get().keeps_undefined_aliases = false;
+		}
+	}
+
+	vector<reference<ExpressionBinder>> scopes;
+};
+
+} // namespace
+
 optional_idx ExpressionBinder::ResolveOuterGroupOwner(const ParsedExpression &expr) {
 	if (!CanMatchGroup(expr)) {
 		return optional_idx();
@@ -319,6 +352,14 @@ optional_idx ExpressionBinder::ResolveOuterGroupOwner(const ParsedExpression &ex
 	// the expression only refers to a group of the scope that owns all of its columns, so that e.g. a
 	// column of an inner scope that shadows the grouped one keeps the expression in the inner scope
 	auto owner = ResolveExpressionOwner(expr, 0);
+	if (NamesUndefinedAlias(expr, 0, owner.IsValid() ? owner.GetIndex() : ScopeCount())) {
+		// a select item that equals a group of its own query is that group
+		UndefinedAliasGuard guard(*this);
+		auto group_owner = ResolveOuterGroupOwner(expr);
+		if (group_owner.IsValid()) {
+			return group_owner;
+		}
+	}
 	if (!owner.IsValid() || owner.GetIndex() == 0) {
 		return optional_idx();
 	}
@@ -334,6 +375,55 @@ BindResult ExpressionBinder::BindGroupInEnclosingScope(const ParsedExpression &e
 	auto qualified = expr.Copy();
 	QualifyColumnNames(ScopeAt(owner).binder, qualified);
 	return DispatchToScope(owner, *qualified, depth);
+}
+
+bool ExpressionBinder::ReadsPastUndefinedAlias(const ColumnRefExpression &colref) {
+	return !keeps_undefined_aliases && (GetSQLValueFunction(colref.GetColumnName()) || ResolveColumn(colref, 1).found);
+}
+
+bool ExpressionBinder::NamesUndefinedAlias(const ParsedExpression &expr, idx_t start, idx_t end) {
+	bool names_undefined_alias = false;
+	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(expr, [&](const ColumnRefExpression &colref) {
+		for (idx_t depth = start; depth < end && !names_undefined_alias; depth++) {
+			auto &scope = ScopeAt(depth);
+			names_undefined_alias = !scope.keeps_undefined_aliases && scope.IsUndefinedAlias(colref);
+		}
+	});
+	return names_undefined_alias;
+}
+
+bool ExpressionBinder::HasUnreadArguments(const ParsedExpression &expr) {
+	if (expr.GetExpressionType() == ExpressionType::GROUPING_FUNCTION) {
+		return true;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr.Cast<FunctionExpression>();
+		unique_ptr<FunctionExpression> qualified;
+		auto entry = IsUnnestFunction(function.FunctionName())
+		                 ? nullptr
+		                 : ColumnQualifier(binder, lambda_bindings).QualifyFunction(function, qualified);
+		if (entry && entry->type == CatalogType::MACRO_ENTRY) {
+			return true;
+		}
+	}
+	bool has_unread_arguments = false;
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+		has_unread_arguments = has_unread_arguments || HasUnreadArguments(child);
+	});
+	return has_unread_arguments;
+}
+
+bool ExpressionBinder::CanIgnoreUndefinedAlias(const ParsedExpression &expr, idx_t start) {
+	if (!NamesUndefinedAlias(expr, start, ScopeCount()) || !HasUnreadArguments(expr)) {
+		return false;
+	}
+	auto owner = ResolveExpressionOwner(expr, start);
+	return !owner.IsValid() || NamesUndefinedAlias(expr, start, owner.GetIndex());
+}
+
+BindResult ExpressionBinder::BindWithUndefinedAliases(const ParsedExpression &expr, idx_t depth, bool root_expression) {
+	UndefinedAliasGuard guard(*this);
+	return BindExpression(expr, depth, root_expression);
 }
 
 } // namespace duckdb

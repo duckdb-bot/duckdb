@@ -120,21 +120,25 @@ SELECT * FROM range(2) t(i), LATERAL (SELECT current_user || i::VARCHAR AS curre
 0	duckdb0
 1	duckdb1
 
-# the alias decides which query an aggregate or a group expression of a subquery belongs to, so there the error stays
-statement error
+# an aggregate and a group expression of a subquery
+query I
 SELECT (SELECT max(current_user) AS current_user FROM range(3)) FROM range(2)
 ----
-cannot be referenced before it is defined
+duckdb
+duckdb
 
-statement error
+query I
 SELECT (SELECT max(current_user) FROM range(3)) AS current_user FROM range(2)
 ----
-cannot be referenced before it is defined
+duckdb
+duckdb
 
-statement error
+query I
 SELECT (SELECT coalesce(i::VARCHAR, current_user) AS current_user) FROM range(2) t(i) GROUP BY GROUPING SETS ((i, coalesce(i::VARCHAR, current_user)), ()) ORDER BY ALL
 ----
-cannot be referenced before it is defined
+0
+1
+NULL
 
 # a name that a macro does not read keeps its aggregate in the subquery
 statement ok
@@ -187,12 +191,13 @@ SELECT 1 AS current_user, current_user
 ----
 1	1
 
-# an alias behind the item is not read, and neither is one of two items with that alias
-statement error
+# an alias behind the item is not read
+query II
 SELECT current_user AS u, 1 AS current_user
 ----
-cannot be referenced before it is defined
+duckdb	1
 
+# one of two items with that alias
 statement error
 SELECT 1 AS current_user, current_user AS current_user
 ----

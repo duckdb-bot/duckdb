@@ -70,6 +70,9 @@ BindResult ExpressionBinder::BindExpression(const ParsedExpression &expr, idx_t 
 		// inside a query that groups by `x::DATE`
 		auto owner = ResolveOuterGroupOwner(expr);
 		if (owner.IsValid()) {
+			if (CanIgnoreUndefinedAlias(expr, 0)) {
+				return BindWithUndefinedAliases(expr, depth, root_expression);
+			}
 			return BindGroupInEnclosingScope(expr, owner.GetIndex(), depth);
 		}
 	}

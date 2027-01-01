@@ -134,14 +134,15 @@ SELECT current_user || 'x' AS current_user FROM t GROUP BY 1, current_user || 'x
 ----
 duckdbx
 
-# the alias of another item is not read, before or behind the item or twice in the list
+# the alias of a later item is not read either
+query III
+SELECT current_user AS u, 1 AS current_user, count(*) AS c FROM t GROUP BY 1
+----
+duckdb	1	3
+
+# the alias of an item in front cannot be read, also when the item has that alias as well
 statement error
 SELECT 1 AS current_user, current_user AS u, count(*) AS c FROM t GROUP BY 2
-----
-aliases cannot be used as part of an expression in the GROUP BY
-
-statement error
-SELECT current_user AS u, 1 AS current_user, count(*) AS c FROM t GROUP BY 1
 ----
 aliases cannot be used as part of an expression in the GROUP BY
 

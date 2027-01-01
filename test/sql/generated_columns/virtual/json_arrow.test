@@ -1,0 +1,107 @@
+# name: test/sql/generated_columns/virtual/json_arrow.test
+# description: A generated column can use the JSON operator ->
+# group: [virtual]
+
+require json
+
+statement ok
+CREATE TABLE t (
+	id INTEGER,
+	j JSON,
+	k VARCHAR,
+	name JSON AS (j->'name'),
+	untyped AS (J->'$.name'),
+	by_column JSON AS (j->k),
+	below VARCHAR AS (j->'owner'->>'name'),
+	plus_one INTEGER AS ((j->'n')::INTEGER + 1),
+	in_call VARCHAR AS (concat(j->'name', ' of ', upper(k))),
+	in_list JSON[] AS ([j->'name', j->'n']),
+	in_struct AS (struct_pack(a := j->'name')),
+	owner JSON AS (j->'owner'),
+	of_generated JSON AS (owner->'name'),
+	of_text JSON AS (concat('{"x": "', k, '"}')::JSON->'x')
+);
+
+statement ok
+INSERT INTO t VALUES
+	(1, '{"name": "duck", "n": 1, "owner": {"name": "pond"}}', 'n'),
+	(2, '{"name": "goose", "n": 2}', 'name'),
+	(3, NULL, 'name');
+
+query ITTTTITTTTTT
+SELECT id, name, untyped, by_column, below, plus_one, in_call, in_list, in_struct, owner, of_generated, of_text FROM t ORDER BY id;
+----
+1	"duck"	"duck"	1	pond	2	"duck" of N	["duck", 1]	{'a': '"duck"'}	{"name":"pond"}	"pond"	"n"
+2	"goose"	"goose"	"goose"	NULL	3	"goose" of NAME	["goose", 2]	{'a': '"goose"'}	NULL	NULL	"name"
+3	NULL	NULL	NULL	NULL	NULL	 of NAME	[NULL, NULL]	{'a': NULL}	NULL	NULL	"name"
+
+statement ok
+UPDATE t SET j = '{"name": "swan", "n": 5}' WHERE id = 1;
+
+statement error
+ALTER TABLE t DROP COLUMN j;
+----
+column is a dependency of 1 or more generated column(s)
+
+query TTIT
+SELECT name, by_column, plus_one, of_generated FROM t WHERE id = 1;
+----
+"swan"	5	6	NULL
+
+# the table is stored with the function, older releases refuse a table with an arrow here
+statement ok
+ATTACH '{TEST_DIR}/generated_json_arrow.db' AS stored;
+
+statement ok
+CREATE TABLE stored.t (j JSON, name JSON AS (j->'name'));
+
+statement ok
+INSERT INTO stored.t VALUES ('{"name": "duck"}');
+
+statement ok
+DETACH stored;
+
+statement ok
+ATTACH '{TEST_DIR}/generated_json_arrow.db' AS stored;
+
+query T
+SELECT name FROM stored.t;
+----
+"duck"
+
+query I
+SELECT contains(sql, $$AS(json_extract(j, 'name'))$$) FROM duckdb_tables() WHERE database_name = 'stored';
+----
+true
+
+# an arrow with an unknown name is a lambda
+statement error
+CREATE TABLE no_column (j JSON, name JSON AS (k->'name'));
+----
+Lambda functions are currently not supported in generated columns
+
+statement error
+CREATE TABLE keyword_lambda (l INTEGER[], r INTEGER[] AS (list_transform(l, lambda x: x + 1)));
+----
+Lambda functions are currently not supported in generated columns
+
+statement error
+CREATE TABLE arrow_lambda (l INTEGER[], r INTEGER[] AS (list_transform(l, x -> x + 1)));
+----
+Lambda functions are currently not supported in generated columns
+
+statement error
+CREATE TABLE two_parameters (l INTEGER[], r INTEGER[] AS (list_transform(l, (l, i) -> i)));
+----
+Lambda functions are currently not supported in generated columns
+
+# the parameter has the name of a column
+statement error
+CREATE TABLE column_name (x INTEGER, l INTEGER[], r INTEGER[] AS (list_transform(l, lambda x: x + 1)));
+----
+Lambda functions are currently not supported in generated columns
+
+statement error
+CREATE TABLE column_name (x INTEGER, l INTEGER[], r INTEGER[] AS (list_transform(l, x -> x + 1)));
+----
+No function matches the given name and argument types 'list_transform(INTEGER[], JSON)'

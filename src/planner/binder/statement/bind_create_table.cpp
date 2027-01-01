@@ -36,6 +36,8 @@ static void CreateColumnDependencyManager(BoundCreateTableInfo &info) {
 		if (!col.Generated()) {
 			continue;
 		}
+		// older releases refuse a stored table with an arrow in a generated column
+		base.columns.GetColumnMutable(col.Logical()).ReplaceJSONArrows(base.columns);
 		info.column_dependency_manager.AddGeneratedColumn(col, base.columns);
 	}
 }

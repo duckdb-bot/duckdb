@@ -149,7 +149,7 @@ BindResult ExpressionBinder::BindGroupingInEnclosingScope(const OperatorExpressi
 	for (optional_idx scope = owner; scope.IsValid(); scope = ResolveOuterGroup(children, scope.GetIndex() + 1)) {
 		auto result = ScopeAt(scope.GetIndex()).BindGroupingFunction(op, depth + scope.GetIndex());
 		if (!result.HasError()) {
-			ExtractCorrelatedExpressions(binder, *result.expression);
+			ExtractCorrelatedExpressions(binder, *result.expression, depth);
 			return result;
 		}
 		if (!bind_error.HasError()) {

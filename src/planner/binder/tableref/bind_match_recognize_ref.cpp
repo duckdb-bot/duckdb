@@ -26,6 +26,7 @@
 
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
@@ -106,9 +107,19 @@ static unique_ptr<MatchRecognizePattern> BuildPattern(const ParsedExpression &ex
 //! of its own. Computing rather than rewriting is what keeps two tables' columns of the same name
 //! apart, and a struct field behind a qualifier from reading as a column.
 struct HoistedInputRefs {
-	HoistedInputRefs(GeneratedNames &names_p, const case_insensitive_set_t &input_columns_p,
+	HoistedInputRefs(GeneratedNames &names_p, Binder &input_p, const case_insensitive_set_t &input_columns_p,
 	                 const case_insensitive_set_t &input_tables_p)
-	    : names(names_p), input_columns(input_columns_p), input_tables(input_tables_p) {
+	    : names(names_p), input(input_p), input_columns(input_columns_p), input_tables(input_tables_p) {
+	}
+
+	//! Whether this names a column of the input, or a field of one. The name of a table alone does not count
+	bool HasColumn(const ColumnRefExpression &colref) {
+		auto &names = colref.ColumnNames();
+		ErrorData error;
+		if (names.size() == 2 && input.GetMatchingBinding(names[0], names[1], error)) {
+			return true;
+		}
+		return ColumnQualifier(input).QualifyColumnName(colref, names[0], error) != nullptr;
 	}
 
 	//! The subquery column standing for this reference, allocated on first use
@@ -139,6 +150,7 @@ struct HoistedInputRefs {
 	}
 
 	GeneratedNames &names;
+	Binder &input;
 	const case_insensitive_set_t &input_columns;
 	const case_insensitive_set_t &input_tables;
 	//! Keyed by what the reference spells, so that one written twice is computed once
@@ -149,9 +161,9 @@ struct HoistedInputRefs {
 	vector<unique_ptr<ParsedExpression>> select_list;
 };
 
-//! A reference whose first name is a pattern variable, or one a lambda binds, is not the input's.
-//! Everything else is computed against the input, which is also what makes an ambiguous reference say
-//! so rather than quietly taking the first of them.
+//! A reference whose first name is a pattern variable, or one a lambda binds, is not the input's, and
+//! neither is one that names a measure. Everything else is computed against the input, which is also
+//! what makes an ambiguous reference say so rather than quietly taking the first of them.
 static void HoistInputReferences(unique_ptr<ParsedExpression> &expr, const case_insensitive_set_t &symbols,
                                  const case_insensitive_set_t &aliases, HoistedInputRefs &refs,
                                  vector<identifier_set_t> &lambda_parameters) {
@@ -168,17 +180,18 @@ static void HoistInputReferences(unique_ptr<ParsedExpression> &expr, const case_
 	if (expr->GetExpressionType() == ExpressionType::COLUMN_REF) {
 		auto &colref = expr->Cast<ColumnRefExpression>();
 		auto &names = colref.ColumnNames();
-		if (LambdaExpression::IsLambdaParameter(lambda_parameters, names[0])) {
+		if (LambdaExpression::IsLambdaParameter(lambda_parameters, names[0]) ||
+		    symbols.count(names[0].GetIdentifierName())) {
 			return;
 		}
-		// alias.<name> names one of this clause's own measures rather than a column of the input
-		const auto is_alias = names.size() == 2 && StringUtil::CIEquals("alias", names[0].GetIdentifierName()) &&
-		                      aliases.count(names[1].GetIdentifierName()) > 0;
-		if (!is_alias && !symbols.count(names[0].GetIdentifierName())) {
-			auto alias = expr->GetAlias();
-			expr = make_uniq<ColumnRefExpression>(Identifier(refs.Hoist(colref)));
-			expr->SetAlias(std::move(alias));
+		// <name> and alias.<name> name one of this clause's own measures, unless the input has such a column
+		if (ExpressionBinder::IsPotentialAlias(colref) && aliases.count(colref.GetColumnName().GetIdentifierName()) &&
+		    !refs.HasColumn(colref)) {
+			return;
 		}
+		auto alias = expr->GetAlias();
+		expr = make_uniq<ColumnRefExpression>(Identifier(refs.Hoist(colref)));
+		expr->SetAlias(std::move(alias));
 		return;
 	}
 	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
@@ -445,18 +458,13 @@ static void HoistClauseReferences(MatchRecognizeConfig &config, const MatchRecog
 	for (auto &expr : config.defines_expression_list) {
 		HoistInputReferences(expr, symbols.qualifying, no_aliases, input_refs);
 	}
-	// a measure may name one written before it, which is not the input's to compute - though a column
-	// of the input by the same name still wins, where the measures are bound
+	// a measure may name one written before it, which is not the input's to compute
 	case_insensitive_set_t measure_aliases;
 	for (auto &expr : config.measures_expression_list) {
 		measure_aliases.insert(expr->GetAlias().GetIdentifierName());
 	}
-	auto measure_names = symbols.qualifying;
-	for (auto &alias : measure_aliases) {
-		measure_names.insert(alias);
-	}
 	for (auto &expr : config.measures_expression_list) {
-		HoistInputReferences(expr, measure_names, measure_aliases, input_refs);
+		HoistInputReferences(expr, symbols.qualifying, measure_aliases, input_refs);
 	}
 }
 
@@ -957,7 +965,7 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	GeneratedNames names(std::move(input_names));
 	const string state_column = names.Reserve("__pattern_window");
 	const string spans_column = names.Reserve(state_column + "_spans");
-	HoistedInputRefs input_refs(names, input_column_names, input_tables);
+	HoistedInputRefs input_refs(names, *input_ref->binder, input_column_names, input_tables);
 
 	const auto symbols = CollectSymbols(*ref.config);
 	// {- -} only decides which of a match's rows reach the output, so it is also read again below

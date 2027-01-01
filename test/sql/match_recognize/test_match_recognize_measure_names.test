@@ -1,0 +1,99 @@
+# name: test/sql/match_recognize/test_match_recognize_measure_names.test
+# description: The names of the measures do not change what the other references in MEASURES read
+# group: [match_recognize]
+
+statement ok
+CREATE TABLE ev(n INTEGER);
+
+statement ok
+INSERT INTO ev VALUES (1), (2), (3);
+
+statement ok
+CREATE TABLE other(id INTEGER, s STRUCT(f INTEGER));
+
+statement ok
+INSERT INTO other VALUES (0, {'f': 10}), (3, {'f': 20});
+
+foreach name unrelated o s ev alias n id rowid
+
+# an aggregate over a column of the enclosing query is computed for each of its rows
+query III
+SELECT o.id, x.id_sum, x.f_sum
+FROM other AS o, LATERAL (FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES 1 AS {name}, sum(o.id) AS id_sum, sum(o.s.f) AS f_sum PATTERN (p+) DEFINE p AS true
+)) AS x
+ORDER BY ALL
+----
+0	0	30
+3	9	60
+
+query I
+SELECT (SELECT total FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES 1 AS {name}, sum(o.id) AS total PATTERN (p+) DEFINE p AS true
+))
+FROM other AS o
+ORDER BY ALL
+----
+0
+9
+
+query I
+SELECT id
+FROM other AS o
+WHERE (SELECT total FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES 1 AS {name}, sum(s.f) AS total PATTERN (p+) DEFINE p AS true
+)) = 60
+----
+3
+
+# the input is read by its own names
+query III
+SELECT total, doubled, last_rowid FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES 1 AS {name}, sum(ev.n) AS total, sum(n * 2) AS doubled, max(rowid) AS last_rowid
+    PATTERN (p+) DEFINE p AS true
+)
+----
+6	12	2
+
+query I
+SELECT total FROM ev AS alias MATCH_RECOGNIZE (
+    ORDER BY n MEASURES 1 AS {name}, sum(alias.n) AS total PATTERN (p+) DEFINE p AS true
+)
+----
+6
+
+# a column that two tables of the input have stays ambiguous
+statement error
+SELECT total FROM ev JOIN ev AS ev2 ON ev.n = ev2.n + 1 MATCH_RECOGNIZE (
+    ORDER BY ev.n MEASURES 1 AS {name}, sum(n) AS total PATTERN (p+) DEFINE p AS true
+)
+----
+Ambiguous reference to column name
+
+# an aggregate over the rows of a pattern variable does not read the other rows of the match
+statement error
+SELECT total FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES 1 AS {name}, sum(p.n + n) AS total PATTERN (p+) DEFINE p AS true
+)
+----
+cannot also read the whole match
+
+statement error
+SELECT total FROM (SELECT n, {'id': n} AS alias FROM ev) MATCH_RECOGNIZE (
+    ORDER BY n MEASURES 1 AS {name}, sum(p.n + alias.id) AS total PATTERN (p+) DEFINE p AS true
+)
+----
+cannot also read the whole match
+
+endloop
+
+# a name that is no column of the input is the measure, also when a table or the enclosing query has it
+query II
+SELECT o.id, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES 5 AS id, 7 AS ev, 9 AS o, id + alias.id + ev + o AS k PATTERN (p+) DEFINE p AS true
+))
+FROM other AS o
+ORDER BY ALL
+----
+0	26
+3	26

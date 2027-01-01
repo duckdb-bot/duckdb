@@ -10,6 +10,10 @@ ColumnCountResult::ColumnCountResult(CSVStates &states, CSVStateMachine &state_m
 
 void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
 	result.current_column_count++;
+	if (result.current_column_count > 1 && !result.states.WasState(CSVState::DELIMITER) &&
+	    !result.states.WasState(CSVState::UNQUOTED)) {
+		result.has_extra_value = true;
+	}
 }
 
 inline void ColumnCountResult::InternalAddRow() {
@@ -17,6 +21,11 @@ inline void ColumnCountResult::InternalAddRow() {
 	column_counts[result_position].number_of_columns = column_count;
 	column_counts[result_position].empty_lines = empty_lines;
 	rows_per_column_count[column_count]++;
+	// the file can end behind the last value too, without a line break
+	const auto last_state = states.IsCurrentNewRow() ? states.states[0] : states.states[1];
+	const bool last_value_empty = last_state == CSVState::DELIMITER || last_state == CSVState::UNQUOTED;
+	column_counts[result_position].has_extra_value = has_extra_value || (column_count > 1 && !last_value_empty);
+	has_extra_value = false;
 	current_column_count = 0;
 }
 

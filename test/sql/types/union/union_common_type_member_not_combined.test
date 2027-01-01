@@ -1,0 +1,161 @@
+# name: test/sql/types/union/union_common_type_member_not_combined.test
+# description: The common type of two UNIONs keeps its combined members when another member cannot be combined
+# group: [union]
+
+statement ok
+CREATE TABLE a AS SELECT union_value(n := 2::DECIMAL(18,0))::UNION(n DECIMAL(18,0), z BOOLEAN) AS u;
+
+statement ok
+CREATE TABLE b AS SELECT union_value(n := 1.5::DECIMAL(18,1))::UNION(n DECIMAL(18,1), z VARCHAR) AS v;
+
+# z is a BOOLEAN on one side and a VARCHAR on the other, and n is combined all the same
+query I
+SELECT typeof([u, v]) FROM a, b;
+----
+UNION(n DECIMAL(19,1), z BOOLEAN)[]
+
+query I
+SELECT [u, v] FROM a, b;
+----
+[2.0, 1.5]
+
+# ordered comparisons of 2 and 1.5
+query IIIII
+SELECT u < v, u <= v, u > v, u >= v, u BETWEEN v AND v FROM a, b;
+----
+false	false	true	true	false
+
+query III
+SELECT u = v, u <> v, u IN (v) FROM a, b;
+----
+false	true	false
+
+# the operands the other way round
+query IIII
+SELECT v < u, v >= u, v = u, typeof([v, u]) FROM a, b;
+----
+true	false	false	UNION(n DECIMAL(19,1), z VARCHAR)[]
+
+# subqueries and a join
+query III
+SELECT u IN (SELECT v FROM b), u = ANY (SELECT v FROM b), u > ALL (SELECT v FROM b) FROM a;
+----
+false	false	true
+
+query I
+SELECT count(*) FROM a JOIN b ON u <= v;
+----
+0
+
+# values that go through the common type
+query II
+SELECT greatest(u, v), least(u, v) FROM a, b;
+----
+2.0	1.5
+
+# the union with more members gives the order of the members, on either side
+query I
+SELECT typeof([union_value(a := 1)::UNION(a INTEGER, z BOOLEAN, n DECIMAL(18,0)),
+               union_value(n := 1.5)::UNION(a BIGINT, z VARCHAR, n DECIMAL(18,1), d DATE)]);
+----
+UNION(a BIGINT, z VARCHAR, n DECIMAL(19,1), d DATE)[]
+
+query I
+SELECT typeof([union_value(n := 1.5)::UNION(a BIGINT, z VARCHAR, n DECIMAL(18,1), d DATE),
+               union_value(a := 1)::UNION(n DECIMAL(18,0), a INTEGER, z BOOLEAN)]);
+----
+UNION(a BIGINT, z VARCHAR, n DECIMAL(19,1), d DATE)[]
+
+# the common type has the members of the first union, d is not added
+query I
+SELECT typeof([union_value(a := 1)::UNION(a INTEGER, t TIME, z BOOLEAN),
+               union_value(z := 'x')::UNION(z VARCHAR, d DATE, a BIGINT)]);
+----
+UNION(a BIGINT, t TIME, z BOOLEAN)[]
+
+# a value of the second union goes into the member w as a whole
+query II
+SELECT COALESCE(NULL::UNION(z BOOLEAN, w UNION(z VARCHAR, q INTEGER)),
+                union_value(z := 'abc')::UNION(z VARCHAR, q INTEGER)),
+       union_tag(COALESCE(NULL::UNION(z BOOLEAN, w UNION(z VARCHAR, q INTEGER)),
+                          union_value(q := 7)::UNION(z VARCHAR, q INTEGER)));
+----
+abc	w
+
+# two members that cannot be combined
+query I
+SELECT typeof([union_value(n := 2::DECIMAL(18,0))::UNION(n DECIMAL(18,0), z BOOLEAN, y DATE),
+               union_value(n := 1.5::DECIMAL(18,1))::UNION(n DECIMAL(18,1), z VARCHAR, y BOOLEAN)]);
+----
+UNION(n DECIMAL(19,1), z BOOLEAN, y DATE)[]
+
+# INTEGER against DOUBLE and DATE against TIMESTAMP
+query II
+SELECT union_value(n := 2)::UNION(n INTEGER, z BOOLEAN) < union_value(n := 2.4)::UNION(n DOUBLE, z VARCHAR),
+       union_value(n := DATE '2024-01-01')::UNION(n DATE, z BOOLEAN) <
+       union_value(n := TIMESTAMP '2024-01-01 12:00:00')::UNION(n TIMESTAMP, z VARCHAR);
+----
+true	true
+
+# an array of two elements is not cast to an array of three, so the member n keeps its type
+query III
+SELECT COALESCE(union_value(n := [1, 2]::INTEGER[2])::UNION(n INTEGER[2], z BOOLEAN),
+                NULL::UNION(n INTEGER[3], z VARCHAR)),
+       typeof(COALESCE(union_value(n := [1, 2]::INTEGER[2])::UNION(n INTEGER[2], z BOOLEAN),
+                       NULL::UNION(n INTEGER[3], z VARCHAR))),
+       COALESCE(union_value(z := true)::UNION(n INTEGER[2], z BOOLEAN), NULL::UNION(n INTEGER[3], z VARCHAR));
+----
+[1, 2]	UNION(n INTEGER[2], z BOOLEAN)	true
+
+# a nested member keeps its type, here a union and a map with arrays of two and three elements
+query III
+SELECT COALESCE(union_value(n := union_value(a := [1, 2]::INTEGER[2])::UNION(a INTEGER[2], k INTEGER))
+                ::UNION(n UNION(a INTEGER[2], k INTEGER), z BOOLEAN),
+                NULL::UNION(n UNION(a INTEGER[3], k INTEGER), z VARCHAR)),
+       COALESCE(union_value(z := true)::UNION(n UNION(a INTEGER[2], k INTEGER), z BOOLEAN),
+                NULL::UNION(n UNION(a INTEGER[3], k INTEGER), z VARCHAR)),
+       COALESCE(union_value(n := map([1], [[1, 2]::INTEGER[2]]))::UNION(n MAP(INTEGER, INTEGER[2]), z BOOLEAN),
+                NULL::UNION(n MAP(INTEGER, INTEGER[3]), z VARCHAR));
+----
+[1, 2]	true	{1=[1, 2]}
+
+# a BOOLEAN is not cast to an INTEGER without a cast, so the member n keeps its type
+query I
+SELECT typeof([union_value(n := true)::UNION(n BOOLEAN, z BOOLEAN), union_value(n := 2)::UNION(n INTEGER, z VARCHAR)]);
+----
+UNION(n BOOLEAN, z BOOLEAN)[]
+
+# a value of the member that cannot be combined is cast to the type of the first side
+query III
+SELECT u < union_value(z := 'true')::UNION(n DECIMAL(18,1), z VARCHAR),
+       union_value(z := true)::UNION(n DECIMAL(18,0), z BOOLEAN) <=
+       union_value(z := 'true')::UNION(n DECIMAL(18,1), z VARCHAR),
+       union_value(z := true)::UNION(n DECIMAL(18,0), z BOOLEAN) <=
+       union_value(z := 'false')::UNION(n DECIMAL(18,1), z VARCHAR)
+FROM a;
+----
+true	true	false
+
+statement error
+SELECT u < union_value(z := 'abc')::UNION(n DECIMAL(18,1), z VARCHAR) FROM a;
+----
+Could not convert string 'abc' to BOOL
+
+# a union of 255 members takes no member of the other union
+statement ok
+SET max_decimal_width = 40;
+
+statement ok
+SET VARIABLE wide_union = (
+    SELECT 'UNION(n DECIMAL(40,0), ' || string_agg('m' || i || ' INTEGER', ', ' ORDER BY i) || ')'
+    FROM range(254) t(i));
+
+# the member e does not fit, so the common type is the first union and n is not combined
+query I
+SELECT * FROM query('SELECT COALESCE(union_value(n := 2::DECIMAL(40,0))::' || getvariable('wide_union') ||
+                    ', NULL::UNION(e INTEGER, n DECIMAL(40,1)))');
+----
+2
+
+statement ok
+RESET max_decimal_width;

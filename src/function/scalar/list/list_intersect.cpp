@@ -1,4 +1,5 @@
 #include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/function_binder.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
@@ -134,6 +135,7 @@ ScalarFunction ListIntersectFun::GetFunction() {
 	    .AddParameter("list1", LogicalType::LIST(LogicalType::TEMPLATE("T")))
 	    .AddParameter("list2", LogicalType::LIST(LogicalType::TEMPLATE("T")));
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	fun.GetProperties().SetProperty(FunctionBinder::COMPARED_TEMPLATES_PROPERTY, Value::BOOLEAN(true));
 	return fun;
 }
 

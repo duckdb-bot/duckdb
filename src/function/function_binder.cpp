@@ -524,7 +524,16 @@ FunctionBinder::MatchOverload(optional_ptr<ClientContext> context, idx_t overloa
 		for (auto param_idx : binding.argument_to_parameters) {
 			filled[param_idx] = true;
 		}
-		auto template_mismatch = DeduceTemplates(context, sig, call, filled, binding, decimal_width_limit);
+		optional<FunctionMismatch::Reason> template_mismatch;
+		auto properties = function->GetFunctionProperties();
+		if (properties && properties->GetBooleanProperty(COMPARED_TEMPLATES_PROPERTY)) {
+			// the values of a template are compared, so its decimals combine as they do in a comparison
+			const auto limit = decimal_width_limit ? *decimal_width_limit : DecimalWidthLimit::FromSetting(context);
+			const auto comparison_limit = limit.KeepScale();
+			template_mismatch = DeduceTemplates(context, sig, call, filled, binding, &comparison_limit);
+		} else {
+			template_mismatch = DeduceTemplates(context, sig, call, filled, binding, decimal_width_limit);
+		}
 		if (template_mismatch) {
 			return FunctionMismatch(overload, std::move(function), 0, std::move(*template_mismatch));
 		}

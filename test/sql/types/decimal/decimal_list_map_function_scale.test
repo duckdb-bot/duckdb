@@ -1,0 +1,105 @@
+# name: test/sql/types/decimal/decimal_list_map_function_scale.test
+# description: List and map functions that compare values compare decimals in the scale of both sides
+# group: [decimal]
+
+statement ok
+SET max_decimal_width = 38;
+
+statement ok
+CREATE TABLE amounts AS SELECT 2::DECIMAL(38,0) AS amount;
+
+statement ok
+CREATE TABLE prices AS SELECT 1.5::DECIMAL(38,20) AS price;
+
+# 1.5 and 2 are different values for the list functions
+query III
+SELECT list_contains([price], amount), list_position([price], amount), list_contains([amount], price)
+FROM amounts, prices;
+----
+false	NULL	false
+
+query III
+SELECT [price] && [amount], [price] @> [amount], list_intersect([price], [amount]) FROM amounts, prices;
+----
+false	false	[]
+
+# a map with the key 1.5 has no key 2
+query IIIII
+SELECT map_contains(MAP {price: 'x'}, amount), map_extract(MAP {price: 'x'}, amount),
+       map_extract_value(MAP {price: 'x'}, amount), element_at(MAP {price: 'x'}, amount), (MAP {price: 'x'})[amount]
+FROM amounts, prices;
+----
+false	[]	NULL	[]	NULL
+
+# the types the other way round
+query IIII
+SELECT list_position([amount], price), [amount] && [price], map_contains(MAP {amount: 'x'}, price),
+       (MAP {amount: 'x'})[price]
+FROM amounts, prices;
+----
+NULL	false	false	NULL
+
+# a value that is in the list or the map is found
+query IIIII
+SELECT list_contains([price, 2], amount), list_position([price, 2], amount), [price, 2] && [amount],
+       [price, 2] @> [amount], (MAP {price: 'x', 2: 'y'})[amount]
+FROM amounts, prices;
+----
+true	2	true	true	y
+
+# list_intersect returns its values in the scale of both lists
+query II
+SELECT list_intersect([price, 2], [amount]), typeof(list_intersect([price], [amount])) FROM amounts, prices;
+----
+[2.00000000000000000000]	DECIMAL(38,20)[]
+
+# nested values
+query III
+SELECT list_contains([[price]], [amount]), list_position([{'a': price}], {'a': amount}),
+       map_contains(MAP {[price]: 'x'}, [amount])
+FROM amounts, prices;
+----
+false	NULL	false
+
+# one digit in the last decimal place
+query II
+SELECT list_contains([2.00000000000000000001::DECIMAL(38,20)], 2::DECIMAL(19,0)),
+       (MAP {2.00000000000000000001::DECIMAL(38,20): 'x'})[2::DECIMAL(19,0)];
+----
+false	NULL
+
+# other numeric types
+query IIII
+SELECT list_contains([price], 2), list_contains([price], 1.5::DOUBLE), list_contains([price], 2::HUGEINT),
+       (MAP {price: 'x'})[1.5::DECIMAL(2,1)]
+FROM prices;
+----
+false	true	false	x
+
+# a function that does not compare its arguments combines their types as before
+query II
+SELECT list_value(price, amount), typeof(list_value(price, amount)) FROM amounts, prices;
+----
+[2, 2]	DECIMAL(38,0)[]
+
+# a value that does not fit the type of the comparison is an error, as in a comparison
+statement error
+SELECT list_contains([price], 123456789012345678901234567890::DECIMAL(38,0)) FROM prices;
+----
+to type DECIMAL(38,20) failed
+
+statement error
+SELECT price = 123456789012345678901234567890::DECIMAL(38,0) FROM prices;
+----
+to type DECIMAL(38,20) failed
+
+# under the default limit the large value is looked up as well
+statement ok
+RESET max_decimal_width;
+
+query IIII
+SELECT list_contains([price], amount), (MAP {price: 'x'})[amount],
+       list_contains([price], 123456789012345678901234567890::DECIMAL(38,0)), list_intersect([price], [amount])
+FROM amounts, prices;
+----
+false	NULL	false	[]

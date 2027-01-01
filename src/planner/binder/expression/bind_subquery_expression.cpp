@@ -5,6 +5,7 @@
 #include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/decimal.hpp"
 
 namespace duckdb {
 
@@ -179,6 +180,8 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 		result->GetChildrenMutable().reserve(child_expressions.size());
 		// ANY comparison
 		// cast child and subquery child to equivalent types
+		// a DECIMAL keeps its scale there, as it does in a comparison without a subquery
+		const auto comparison_limit = DecimalWidthLimit::FromSetting(context).KeepScale();
 		// Special case: if we have a single struct child and multiple subquery types,
 		// this means we kept the struct intact for ordered comparison (e.g., (a,b) < ANY(...))
 		if (child_expressions.size() == 1 && bound_node.types.size() > 1 &&
@@ -187,7 +190,8 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 			auto child_type = ExpressionBinder::GetExpressionReturnType(*child);
 			auto subquery_type = LogicalType::TUPLE(bound_node.types);
 			LogicalType compare_type;
-			if (!LogicalType::TryGetMaxLogicalType(context, child_type, subquery_type, compare_type)) {
+			if (!LogicalType::TryGetMaxLogicalType(context, child_type, subquery_type, compare_type,
+			                                       comparison_limit)) {
 				throw BinderException(
 				    expr, "Cannot compare values of type %s and %s in IN/ANY/ALL clause - an explicit cast is required",
 				    child_type.ToString(), subquery_type);
@@ -206,7 +210,8 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 				auto child_type = ExpressionBinder::GetExpressionReturnType(*child);
 				auto &subquery_type = bound_node.types[child_idx];
 				LogicalType compare_type;
-				if (!LogicalType::TryGetMaxLogicalType(context, child_type, subquery_type, compare_type)) {
+				if (!LogicalType::TryGetMaxLogicalType(context, child_type, subquery_type, compare_type,
+				                                       comparison_limit)) {
 					throw BinderException(
 					    expr,
 					    "Cannot compare values of type %s and %s in IN/ANY/ALL clause - an explicit cast is required",

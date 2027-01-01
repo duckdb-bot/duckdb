@@ -43,6 +43,13 @@ unique_ptr<Expression> BaseSelectBinder::BindGroupReference(const ParsedExpressi
 BindResult BaseSelectBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	// check if the expression binds to one of the groups
 	auto group_index = root_expression && root_group.IsValid() ? root_group : TryBindGroup(expr);
+	if (!group_index.IsValid() && depth > 0 && expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
+		// a subquery sends a name that an alias has as well without its table, so look for the group of the column
+		auto &colref = expr.Cast<ColumnRefExpression>();
+		if (!colref.IsQualified() && !binder.bind_context.GetMatchingBindings(colref.GetColumnName()).empty()) {
+			group_index = FindGroup(expr);
+		}
+	}
 	if (group_index.IsValid()) {
 		return BindGroup(expr, depth, group_index);
 	}

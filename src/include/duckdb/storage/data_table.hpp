@@ -231,6 +231,9 @@ public:
 	bool IsRoot() const {
 		return IsMainTable();
 	}
+	bool IsDropped() const {
+		return this->version == DataTableVersion::DROPPED;
+	}
 	string TableModification() const;
 	//! Throws a transaction conflict for the operation if this version of the table was altered or dropped
 	void VerifyMainTable(const string &operation) const;

@@ -294,7 +294,7 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 	}
 }
 
-static void VerifyTableNotModified(DuckTableEntry &table, transaction_t transaction_id) {
+static void VerifyTableNotModified(DuckTableEntry &table, transaction_t transaction_id, transaction_t commit_id) {
 	if (!table.HasParent()) {
 		return;
 	}
@@ -303,6 +303,10 @@ static void VerifyTableNotModified(DuckTableEntry &table, transaction_t transact
 	lock_guard<mutex> read_lock(table.set->GetCatalogLock());
 	if (table.HasParent() && table.Parent().timestamp != transaction_id) {
 		auto &storage = table.GetStorage();
+		if (table.Parent().timestamp == commit_id && storage.IsDropped()) {
+			// this transaction dropped the table before it changed the rows, which go with the table
+			return;
+		}
 		auto table_name = storage.GetTableName();
 		auto table_modification = storage.TableModification();
 		throw TransactionException("Attempting to modify table %s but another transaction has %s this table",
@@ -399,7 +403,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 	case UndoFlags::INSERT_TUPLE: {
 		// append:
 		auto info = reinterpret_cast<AppendInfo *>(data);
-		VerifyTableNotModified(*info->table, transaction.GetTransactionId());
+		VerifyTableNotModified(*info->table, transaction.GetTransactionId(), commit_id);
 		// mark the tuples as committed
 		info->table->GetStorage().CommitAppend(commit_id, info->start_row, info->count);
 		break;
@@ -407,7 +411,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 	case UndoFlags::DELETE_TUPLE: {
 		// deletion:
 		auto info = reinterpret_cast<DeleteInfo *>(data);
-		VerifyTableNotModified(*info->table, transaction.GetTransactionId());
+		VerifyTableNotModified(*info->table, transaction.GetTransactionId(), commit_id);
 		if (CommitDelete(*info, transaction.GetTransactionId())) {
 			commit_info.has_index_deletes = true;
 		}
@@ -416,7 +420,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 	case UndoFlags::UPDATE_TUPLE: {
 		// update:
 		auto info = reinterpret_cast<UpdateInfo *>(data);
-		VerifyTableNotModified(*info->table, transaction.GetTransactionId());
+		VerifyTableNotModified(*info->table, transaction.GetTransactionId(), commit_id);
 		info->version_number = commit_id;
 		break;
 	}

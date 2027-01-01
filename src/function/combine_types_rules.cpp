@@ -3,6 +3,8 @@
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/insertion_order_preserving_map.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/cast_rules.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 
 namespace duckdb {
@@ -199,6 +201,15 @@ static bool CombineEqualMap(LogicalTypeResolver &logical_type_resolver, const Lo
 	result = LogicalType::MAP(new_child);
 	return true;
 }
+//! Whether a value of the source type is cast to the target type without an explicit cast
+static bool CastsImplicitly(LogicalTypeResolver &logical_type_resolver, const LogicalType &source,
+                            const LogicalType &target) {
+	auto &context = logical_type_resolver.context;
+	auto cost =
+	    context ? CastFunctionSet::ImplicitCastCost(*context, source, target) : CastRules::ImplicitCast(source, target);
+	return cost >= 0;
+}
+
 static bool CombineEqualUnion(LogicalTypeResolver &logical_type_resolver, const LogicalType &left,
                               const LogicalType &right, LogicalType &result) {
 	auto left_member_count = UnionType::GetMemberCount(left);
@@ -211,6 +222,9 @@ static bool CombineEqualUnion(LogicalTypeResolver &logical_type_resolver, const 
 	for (idx_t i = 0; i < UnionType::GetMemberCount(base); i++) {
 		members.emplace_back(UnionType::GetMemberName(base, i), UnionType::GetMemberType(base, i));
 	}
+	// the members that only the other type has
+	child_list_t<LogicalType> other_members;
+	bool all_combined = true;
 	for (idx_t i = 0; i < UnionType::GetMemberCount(other); i++) {
 		auto &member_name = UnionType::GetMemberName(other, i);
 		auto &member_type = UnionType::GetMemberType(other, i);
@@ -221,20 +235,39 @@ static bool CombineEqualUnion(LogicalTypeResolver &logical_type_resolver, const 
 			}
 			found = true;
 			LogicalType new_member_type;
-			if (!logical_type_resolver.Operation(member.second, member_type, new_member_type)) {
-				// the members cannot be combined - keep the base type
-				result = base;
-				return true;
+			if (logical_type_resolver.Operation(member.second, member_type, new_member_type)) {
+				member.second = std::move(new_member_type);
+			} else {
+				all_combined = false;
 			}
-			member.second = std::move(new_member_type);
 			break;
 		}
 		if (!found) {
-			if (members.size() >= UnionType::MAX_UNION_MEMBERS) {
+			if (members.size() + other_members.size() >= UnionType::MAX_UNION_MEMBERS) {
 				result = base;
 				return true;
 			}
-			members.emplace_back(member_name, member_type);
+			other_members.emplace_back(member_name, member_type);
+		}
+	}
+	if (all_combined) {
+		for (auto &member : other_members) {
+			members.push_back(std::move(member));
+		}
+		result = LogicalType::UNION(std::move(members));
+		return true;
+	}
+	// a member cannot be combined, so the result has the members of the base and no other
+	// a member that is not nested is widened to a type that its values are cast to implicitly
+	for (idx_t i = 0; i < UnionType::GetMemberCount(base); i++) {
+		auto &base_type = UnionType::GetMemberType(base, i);
+		auto &member_type = members[i].second;
+		if (member_type == base_type) {
+			continue;
+		}
+		if (base_type.IsNested() || member_type.IsNested() ||
+		    !CastsImplicitly(logical_type_resolver, base_type, member_type)) {
+			member_type = base_type;
 		}
 	}
 	result = LogicalType::UNION(std::move(members));

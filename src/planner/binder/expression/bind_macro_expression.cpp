@@ -153,6 +153,120 @@ void ExpressionBinder::FindAggregateExprs(ParsedExpression &expr, vector<referen
 	                                            [&](ParsedExpression &child) { FindAggregateExprs(child, exprs); });
 }
 
+//! The aggregates that a macro body holds once the macros that it calls are unfolded
+struct UnfoldedAggregates {
+	//! The calls in the body that hold them
+	vector<reference<FunctionExpression>> calls;
+	//! The parameters that the unfolded body reads outside of its aggregates and windows
+	identifier_set_t parameters;
+	//! The parameters of the lambdas around the expression that is searched
+	vector<identifier_set_t> lambda_params;
+	//! Whether the macro is called in a lambda
+	bool in_lambda = false;
+	//! Whether a macro could not be unfolded
+	bool is_incomplete = false;
+};
+
+static bool HasTypedParameters(const ScalarMacroCatalogEntry &macro) {
+	for (auto &definition : macro.macros) {
+		for (auto &type : definition->types) {
+			if (type.id() != LogicalTypeId::UNKNOWN) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+void ExpressionBinder::FindUnfoldedAggregates(ParsedExpression &expr, idx_t depth, UnfoldedAggregates &aggregates) {
+	auto &lambda_params = aggregates.lambda_params;
+	if (aggregates.is_incomplete || aggregates.calls.size() > 1) {
+		// two are too many already, and nested macros can unfold to a very large number of them
+		return;
+	}
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::WINDOW:
+		// the body has a window of its own, which can read other aggregates
+		return;
+	case ExpressionClass::COLUMN_REF:
+	case ExpressionClass::SUBQUERY: {
+		// the aggregates in a subquery are its own, but it can read a parameter
+		auto copy = expr.Copy();
+		macro_binding->replaced_parameters = aggregates.parameters;
+		ReplaceMacroParameters(copy, lambda_params);
+		macro_binding->replaced_parameters = nullptr;
+		break;
+	}
+	case ExpressionClass::LAMBDA: {
+		auto &lambda_expr = expr.Cast<LambdaExpression>();
+		string error_message;
+		auto column_ref_expressions = lambda_expr.ExtractColumnRefExpressions(error_message);
+		if (!error_message.empty() || column_ref_expressions[0].get().Cast<ColumnRefExpression>().IsQualified()) {
+			// the arrow is a JSON operator, parameters of a lambda have no qualifier
+			break;
+		}
+		lambda_params.emplace_back();
+		for (const auto &column_ref_expr : column_ref_expressions) {
+			lambda_params.back().emplace(column_ref_expr.get().Cast<ColumnRefExpression>().GetName());
+		}
+		FindUnfoldedAggregates(*lambda_expr.RightMutable(), depth, aggregates);
+		lambda_params.pop_back();
+		return;
+	}
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		EntryLookupInfo lookup(CatalogType::AGGREGATE_FUNCTION_ENTRY, function.GetQualifiedName());
+		auto entry = GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
+		if (entry && entry->type == CatalogType::AGGREGATE_FUNCTION_ENTRY) {
+			// a window can read other aggregates
+			aggregates.calls.push_back(function);
+			return;
+		}
+		if (!entry || entry->type != CatalogType::MACRO_ENTRY) {
+			break;
+		}
+		auto stack_checker = StackCheck(function, 3);
+		context.FastInterruptCheck();
+
+		auto &macro = entry->Cast<ScalarMacroCatalogEntry>();
+		UnfoldedAggregates definition_aggregates;
+		definition_aggregates.in_lambda = aggregates.in_lambda || !lambda_params.empty();
+		if (definition_aggregates.in_lambda && HasTypedParameters(macro)) {
+			// the parameters of a lambda have no type yet, and types decide which definition is used
+			aggregates.is_incomplete = true;
+			return;
+		}
+
+		auto call = function.Copy();
+		ReplaceMacroParameters(call, lambda_params);
+		auto current_binding = macro_binding;
+		unique_ptr<ParsedExpression> unfolded;
+		auto &definition = UnfoldMacroExpression(call->Cast<FunctionExpression>(), macro, nullptr, depth, unfolded,
+		                                         definition_aggregates);
+		macro_binding = current_binding;
+
+		aggregates.is_incomplete = definition_aggregates.is_incomplete;
+		if (!definition_aggregates.calls.empty()) {
+			aggregates.calls.push_back(function);
+		}
+		auto &arguments = function.GetArgumentsMutable();
+		for (idx_t i = 0; i < arguments.size(); i++) {
+			auto &argument = arguments[i];
+			auto &name = argument.HasName() ? argument.GetName()
+			                                : definition.parameters[i]->Cast<ColumnRefExpression>().GetColumnName();
+			if (definition_aggregates.parameters.count(name) > 0) {
+				FindUnfoldedAggregates(*argument.GetExpressionMutable(), depth, aggregates);
+			}
+		}
+		return;
+	}
+	default:
+		break;
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { FindUnfoldedAggregates(child, depth, aggregates); });
+}
+
 static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, FunctionExpression &agg_fn_expr,
                                         unique_ptr<ParsedExpression> &window) {
 	if (expr.get() != &agg_fn_expr) {
@@ -193,7 +307,8 @@ static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, Func
 MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression &function,
                                                        ScalarMacroCatalogEntry &macro_func,
                                                        optional_ptr<const WindowExpression> window, idx_t depth,
-                                                       unique_ptr<ParsedExpression> &result) {
+                                                       unique_ptr<ParsedExpression> &result,
+                                                       optional_ptr<UnfoldedAggregates> aggregates) {
 	// validate the arguments and separate positional and default arguments
 	vector<unique_ptr<ParsedExpression>> positional_arguments;
 	InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> named_arguments;
@@ -216,9 +331,6 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 	vector<reference<FunctionExpression>> aggregate_exprs;
 	if (window) {
 		FindAggregateExprs(*macro_body, aggregate_exprs);
-		if (aggregate_exprs.size() != 1) {
-			throw BinderException("Window function macro bodies must contain exactly one aggregate function");
-		}
 	}
 
 	// Substitute before attaching the window so its clauses retain the caller's scope.
@@ -229,6 +341,21 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 		dummy_binder->InheritScopedMacros(binder);
 		dummy_binder->macro_binding = new_macro_binding.get();
 		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
+		if (aggregates) {
+			FindUnfoldedAggregates(*macro_body, depth, *aggregates);
+			return macro_def;
+		}
+		if (window) {
+			// The macros that the body calls can hold more aggregates, or drop some of the body.
+			UnfoldedAggregates unfolded;
+			FindUnfoldedAggregates(*macro_body, depth, unfolded);
+			if (!unfolded.is_incomplete && !unfolded.calls.empty()) {
+				aggregate_exprs = std::move(unfolded.calls);
+			}
+			if (aggregate_exprs.size() != 1) {
+				throw BinderException("Window function macro bodies must contain exactly one aggregate function");
+			}
+		}
 		vector<identifier_set_t> lambda_params;
 		ReplaceMacroParameters(macro_body, lambda_params);
 	}

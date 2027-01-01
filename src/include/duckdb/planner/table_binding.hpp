@@ -161,6 +161,8 @@ public:
 
 	//! Arguments (for macros)
 	vector<unique_ptr<ParsedExpression>> *arguments;
+	//! If set, ParamToArg adds the names of the parameters that it replaces
+	optional_ptr<identifier_set_t> replaced_parameters;
 	//! The name of the dummy binding
 	Identifier dummy_name;
 

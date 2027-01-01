@@ -358,6 +358,9 @@ unique_ptr<ParsedExpression> DummyBinding::ParamToArg(const ColumnRefExpression 
 	if (!TryGetBindingIndex(colref.GetColumnName(), column_index)) {
 		throw InternalException("Column %s not found in macro", colref.GetColumnName());
 	}
+	if (replaced_parameters) {
+		replaced_parameters->insert(colref.GetColumnName());
+	}
 	auto arg = (*arguments)[column_index]->Copy();
 	arg->SetAlias(colref.GetAlias());
 	return arg;

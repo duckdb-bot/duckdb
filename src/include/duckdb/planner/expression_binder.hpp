@@ -49,6 +49,7 @@ class LogicalAggregate;
 
 struct TrySubqueryPlanIndexes;
 struct DummyBinding;
+struct UnfoldedAggregates;
 struct SelectBindState;
 
 struct BoundColumnReferenceInfo {
@@ -359,14 +360,18 @@ protected:
 	                                 idx_t depth);
 	virtual BindResult BindWindow(const FunctionExpression &expr, WindowFunctionCatalogEntry &function, idx_t depth);
 	virtual BindResult BindUnnest(const FunctionExpression &expr, idx_t depth, bool root_expression);
+	//! Find the aggregates that a macro body holds once the macros that it calls are unfolded
+	void FindUnfoldedAggregates(ParsedExpression &expr, idx_t depth, UnfoldedAggregates &aggregates);
 	//! Bind a macro call. A window function call of the macro is given as the window it is called over.
 	virtual BindResult BindMacro(const FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
 	                             optional_ptr<const WindowExpression> window = nullptr);
 	void FindAggregateExprs(ParsedExpression &expr, vector<reference<FunctionExpression>> &exprs);
 	//! Unfold a macro call into its body with the arguments substituted, returning the macro member that was used
+	//! If aggregates is set, only the aggregates of the body are searched
 	MacroFunction &UnfoldMacroExpression(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                     optional_ptr<const WindowExpression> window, idx_t depth,
-	                                     unique_ptr<ParsedExpression> &result);
+	                                     unique_ptr<ParsedExpression> &result,
+	                                     optional_ptr<UnfoldedAggregates> aggregates = nullptr);
 
 	virtual string UnsupportedAggregateMessage();
 	virtual string UnsupportedWindowMessage();

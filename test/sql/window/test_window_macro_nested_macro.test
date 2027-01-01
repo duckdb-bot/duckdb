@@ -1,0 +1,735 @@
+# name: test/sql/window/test_window_macro_nested_macro.test
+# description: The aggregate of a window macro can be in the definition of a macro that its body calls
+# group: [window]
+
+statement ok
+CREATE TABLE tv AS SELECT range + 1 AS v FROM range(4);
+
+statement ok
+CREATE MACRO plain_sum(x) AS sum(x);
+
+statement ok
+CREATE MACRO plain_list(x) AS list(x);
+
+statement ok
+CREATE MACRO outer_sum(x) AS plain_sum(x);
+
+query II
+SELECT plain_sum(v), outer_sum(v) FROM tv;
+----
+10	10
+
+# two levels
+query II
+SELECT v, outer_sum(v) OVER (ORDER BY v) FROM tv ORDER BY v;
+----
+1	1
+2	3
+3	6
+4	10
+
+query II
+SELECT v, outer_sum(v) OVER (PARTITION BY v % 2 ORDER BY v) FROM tv ORDER BY v;
+----
+1	1
+2	2
+3	4
+4	6
+
+# two levels through a view
+statement ok
+CREATE VIEW outer_sum_view AS SELECT v, outer_sum(v) OVER (PARTITION BY v % 2 ORDER BY v) AS s FROM tv;
+
+query II
+SELECT v, s FROM outer_sum_view ORDER BY v;
+----
+1	1
+2	2
+3	4
+4	6
+
+# the filter and the DISTINCT of the call reach the aggregate
+query I
+SELECT DISTINCT outer_sum(v) FILTER (WHERE v > 1) OVER () FROM tv;
+----
+9
+
+query I
+SELECT DISTINCT outer_sum(DISTINCT v % 2) OVER () FROM tv;
+----
+1
+
+# three levels
+statement ok
+CREATE MACRO outer_list(x) AS plain_list(x);
+
+statement ok
+CREATE MACRO outer3_list(x) AS outer_list(x);
+
+query I
+SELECT DISTINCT outer3_list(v) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM tv;
+----
+[1, 2, 3, 4]
+
+# the inner macro lives in another schema
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE MACRO s.inner_list(x) AS list(x);
+
+statement ok
+CREATE MACRO via_schema(x) AS s.inner_list(x);
+
+query I
+SELECT DISTINCT via_schema(v) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM tv;
+----
+[1, 2, 3, 4]
+
+# the inner macro has a filter or an order of its own
+statement ok
+CREATE MACRO filtered_list(x) AS list(x) FILTER (WHERE x > 1);
+
+statement ok
+CREATE MACRO outer_filtered(x) AS filtered_list(x);
+
+query I
+SELECT DISTINCT outer_filtered(v) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM tv;
+----
+[2, 3, 4]
+
+statement ok
+CREATE MACRO ordered_list(x) AS list(x ORDER BY x DESC);
+
+statement ok
+CREATE MACRO outer_ordered(x) AS ordered_list(x);
+
+query I
+SELECT DISTINCT outer_ordered(v) OVER () FROM tv;
+----
+[4, 3, 2, 1]
+
+# scalar functions around the inner call, in the outer or in the inner macro
+statement ok
+CREATE MACRO len_list(x) AS len(plain_list(x)) + 1;
+
+query I
+SELECT DISTINCT len_list(v) OVER () FROM tv;
+----
+5
+
+statement ok
+CREATE MACRO inner_wrapped(x) AS len(list(x)) + 1;
+
+statement ok
+CREATE MACRO outer_of_wrapped(x) AS inner_wrapped(x);
+
+query I
+SELECT DISTINCT outer_of_wrapped(v) OVER () FROM tv;
+----
+5
+
+# a built-in macro over a macro
+query I
+SELECT DISTINCT geometric_mean(v) OVER () = geomean(v) OVER () FROM tv;
+----
+true
+
+# a lambda next to the inner call
+statement ok
+CREATE MACRO doubled(x) AS list_transform(plain_list(x), lambda e: e * 2);
+
+query I
+SELECT DISTINCT doubled(v) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM tv;
+----
+[2, 4, 6, 8]
+
+# the call with the aggregate is in the body of a lambda
+statement ok
+CREATE MACRO in_lambda(x) AS list_transform([1, 2], lambda e: e + plain_sum(x));
+
+query I
+SELECT DISTINCT in_lambda(v) OVER () FROM tv;
+----
+[11, 12]
+
+statement ok
+CREATE MACRO plus_sum(x, y) AS x + sum(y);
+
+statement ok
+CREATE MACRO reads_lambda(x) AS list_transform([1, 2], lambda e: plus_sum(e, x));
+
+query I
+SELECT DISTINCT reads_lambda(v) OVER () FROM tv;
+----
+[11, 12]
+
+statement ok
+CREATE MACRO beside_lambda(x) AS plain_sum(x) + list_sum(reads_lambda(x));
+
+statement error
+SELECT beside_lambda(v) OVER () FROM tv GROUP BY v;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# the aggregate reads the parameter of the lambda, which no aggregate can
+statement ok
+CREATE MACRO lambda_local(x) AS list_transform([x], lambda e: plain_sum(e));
+
+statement error
+SELECT lambda_local(1) OVER ();
+----
+cannot reference lambda parameters
+
+# the parameter of a lambda hides the one of the macro
+statement ok
+CREATE MACRO hidden(e) AS list_sum(list_transform([1, 2], lambda e: e + 1));
+
+statement ok
+CREATE MACRO with_hidden(x) AS sum(x) + hidden(plain_sum(x));
+
+query I
+SELECT DISTINCT with_hidden(v) OVER () FROM tv;
+----
+15
+
+# two macro calls in a body without an aggregate
+statement ok
+CREATE MACRO two_macros(x) AS plain_sum(x) + outer_sum(x);
+
+statement error
+SELECT two_macros(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# two aggregates behind the one macro call
+statement ok
+CREATE MACRO two_plain(x) AS sum(x) + max(x);
+
+statement ok
+CREATE MACRO outer_two(x) AS two_plain(x);
+
+statement error
+SELECT outer_two(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# a scalar macro holds no aggregate, alone or around one
+statement ok
+CREATE MACRO add_one(x) AS x + 1;
+
+statement ok
+CREATE MACRO outer_scalar(x) AS add_one(x);
+
+statement error
+SELECT outer_scalar(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+statement ok
+CREATE MACRO sum_plus_one(x) AS add_one(sum(x));
+
+query I
+SELECT DISTINCT sum_plus_one(v) OVER () FROM tv;
+----
+11
+
+# the call with the aggregate is the argument of a scalar macro, or stands next to one
+statement ok
+CREATE MACRO outer_add(x) AS add_one(plain_sum(x));
+
+query I
+SELECT DISTINCT outer_add(v) OVER () FROM tv;
+----
+11
+
+statement ok
+CREATE MACRO beside_add(x) AS plain_sum(x) + add_one(1);
+
+query II
+SELECT v, beside_add(v) OVER (ORDER BY v) FROM tv ORDER BY v;
+----
+1	3
+2	5
+3	8
+4	12
+
+# a macro that is replaced later puts an aggregate into the one of the body or around it, the outer one gets the window
+statement ok
+CREATE MACRO wrap(x) AS x + 1;
+
+statement ok
+CREATE MACRO sum_of_wrapped(x) AS sum(wrap(x));
+
+statement ok
+CREATE MACRO wrapped_sum(x) AS wrap(sum(x));
+
+statement ok
+CREATE OR REPLACE MACRO wrap(x) AS max(x);
+
+query II
+SELECT v % 2, sum_of_wrapped(v) OVER () FROM tv GROUP BY v % 2 ORDER BY v % 2;
+----
+0	7
+1	7
+
+query II
+SELECT v % 2, wrapped_sum(v) OVER () FROM tv GROUP BY v % 2 ORDER BY v % 2;
+----
+0	6
+1	6
+
+# a macro that reads its argument twice holds the aggregate of it once
+statement ok
+CREATE MACRO twice(x) AS x + x;
+
+statement ok
+CREATE MACRO twice_sum(x) AS twice(plain_sum(x));
+
+query I
+SELECT DISTINCT twice_sum(v) OVER () FROM tv;
+----
+20
+
+# an aggregate next to a macro call with another one
+statement ok
+CREATE MACRO sum_and_macro(x) AS sum(x) + plain_sum(x);
+
+statement error
+SELECT sum_and_macro(v) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+statement ok
+CREATE MACRO add(x, y) AS x + y;
+
+statement ok
+CREATE MACRO add_sums(x) AS add(plain_sum(x), plain_sum(x));
+
+statement error
+SELECT add_sums(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# an aggregate in an argument of the caller is none of the macro
+statement ok
+CREATE MACRO plus_caller(x, y) AS add_one(plain_sum(x)) + add_one(y);
+
+query II
+SELECT v, plus_caller(v, max(v)) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+1	13
+2	14
+3	15
+4	16
+
+# a window of the body keeps the aggregates that it reads
+statement ok
+CREATE MACRO with_window(x) AS max(x) + sum(plain_sum(x)) OVER ();
+
+query II
+SELECT v, with_window(v) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+1	14
+2	14
+3	14
+4	14
+
+statement ok
+CREATE MACRO with_written_sum(x) AS max(x) + sum(sum(x)) OVER ();
+
+query II
+SELECT v, with_written_sum(v) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+1	14
+2	14
+3	14
+4	14
+
+statement ok
+CREATE MACRO with_rank(x) AS plain_sum(x) + rank() OVER (ORDER BY max(x));
+
+query II
+SELECT v, with_rank(v) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+1	11
+2	12
+3	13
+4	14
+
+# the window is in a macro that the body calls
+statement ok
+CREATE MACRO running_sum(x) AS sum(x) OVER (ORDER BY x);
+
+statement ok
+CREATE MACRO with_running_sum(x) AS max(x) + running_sum(plain_sum(x));
+
+query II
+SELECT v, with_running_sum(v) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+1	5
+2	7
+3	10
+4	14
+
+statement ok
+CREATE MACRO only_window(x) AS sum(plain_sum(x)) OVER ();
+
+statement error
+SELECT only_window(v) OVER () FROM tv GROUP BY v;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# arguments with a name and default values
+statement ok
+CREATE MACRO sum_plus(x, y := 5) AS sum(x) + y;
+
+statement ok
+CREATE MACRO named_sum(x) AS sum_plus(y := add_one(1), x := x);
+
+statement ok
+CREATE MACRO default_sum(x) AS sum_plus(x);
+
+query II
+SELECT DISTINCT named_sum(v) OVER (), default_sum(v) OVER () FROM tv;
+----
+12	15
+
+statement ok
+CREATE MACRO sum_of_add(x) AS plain_sum(add_one(x));
+
+query I
+SELECT DISTINCT sum_of_add(v) OVER () FROM tv;
+----
+14
+
+# a body with an aggregate of its own keeps its window on that aggregate
+statement ok
+CREATE MACRO discard(x) AS 0;
+
+statement ok
+CREATE MACRO with_discarded(x) AS sum(x) + discard(plain_sum(x));
+
+query I
+SELECT DISTINCT with_discarded(v) OVER () FROM tv;
+----
+10
+
+# a macro passes the aggregate to another one that drops it
+statement ok
+CREATE MACRO pass_to_discard(x) AS discard(x);
+
+statement ok
+CREATE MACRO with_passed(x) AS sum(x) + pass_to_discard(plain_sum(x));
+
+query I
+SELECT DISTINCT with_passed(v) OVER () FROM tv;
+----
+10
+
+statement ok
+CREATE MACRO discarded_sum(x) AS discard(sum(x));
+
+statement ok
+CREATE MACRO with_discarded_sum(x) AS sum(x) + discarded_sum(x);
+
+query I
+SELECT DISTINCT with_discarded_sum(v) OVER () FROM tv;
+----
+10
+
+statement ok
+CREATE MACRO first_of(x, y) AS x;
+
+statement ok
+CREATE MACRO first_sum(x) AS first_of(plain_sum(x), plain_sum(x + 1));
+
+query I
+SELECT DISTINCT first_sum(v) OVER () FROM tv;
+----
+10
+
+statement ok
+CREATE MACRO first_named_sum(x) AS first_of(y := plain_sum(x + 1), x := plain_sum(x));
+
+query I
+SELECT DISTINCT first_named_sum(v) OVER () FROM tv GROUP BY v;
+----
+10
+
+statement ok
+CREATE MACRO first_of_method(x) AS first_of(sum(x), x.max());
+
+query I
+SELECT DISTINCT first_of_method(v) OVER () FROM tv GROUP BY v;
+----
+10
+
+statement ok
+CREATE MACRO first_written_sum(x) AS first_of(sum(x), sum(x + 1));
+
+query I
+SELECT DISTINCT first_written_sum(v) OVER () FROM tv GROUP BY v;
+----
+10
+
+# without an aggregate behind it, the window of a dropped aggregate has no effect
+query I
+SELECT DISTINCT discarded_sum(v) OVER () FROM tv;
+----
+0
+
+statement ok
+CREATE MACRO discarded_macro(x) AS discard(plain_sum(x));
+
+statement error
+SELECT discarded_macro(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# a macro reads the aggregate in a subquery
+statement ok
+CREATE MACRO in_subquery(x) AS (SELECT x);
+
+statement ok
+CREATE MACRO written_in_subquery(x) AS in_subquery(sum(x));
+
+statement ok
+CREATE MACRO macro_in_subquery(x) AS in_subquery(plain_sum(x));
+
+query I
+SELECT DISTINCT macro_in_subquery(v) OVER () = written_in_subquery(v) OVER () FROM tv;
+----
+true
+
+statement ok
+CREATE MACRO beside_subquery(x) AS plain_sum(x) + in_subquery(plain_sum(x));
+
+statement error
+SELECT beside_subquery(v) OVER () FROM tv GROUP BY v;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+statement ok
+CREATE MACRO mixed(a) AS a + 1, (a, b) AS sum(a) + b;
+
+statement ok
+CREATE MACRO uses_mixed(x) AS mixed(sum(x));
+
+query I
+SELECT DISTINCT uses_mixed(v) OVER () FROM tv;
+----
+11
+
+# the inner macro has a scalar and an aggregate definition, the one that binds decides
+statement ok
+CREATE MACRO lone_mixed(x) AS mixed(x, 0);
+
+query I
+SELECT DISTINCT lone_mixed(v) OVER () FROM tv;
+----
+10
+
+statement ok
+CREATE MACRO lone_mixed_scalar(x) AS mixed(x);
+
+statement error
+SELECT lone_mixed_scalar(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# the types of the arguments decide as well
+statement ok
+CREATE MACRO typed(x BIGINT) AS sum(x), (x VARCHAR) AS len(x);
+
+statement ok
+CREATE MACRO typed_sum(x BIGINT, y VARCHAR) AS typed(x) + typed(y);
+
+query I
+SELECT DISTINCT typed_sum(v, 'abc') OVER () FROM tv;
+----
+13
+
+# in a lambda the type of its parameter is not known yet, so only the aggregates in the text of the body count
+statement ok
+CREATE MACRO typed_in_lambda(x) AS sum(x) + list_sum(list_transform(['a', 'bc'], lambda e: typed(e)));
+
+query I
+SELECT DISTINCT typed_in_lambda(v) OVER () FROM tv;
+----
+13
+
+# a field of the parameter has no known type either
+statement ok
+CREATE MACRO typed_field_in_lambda(x) AS sum(x) + list_sum(list_transform([{'a': 'abc'}], lambda e: typed(e.a)));
+
+query I
+SELECT DISTINCT typed_field_in_lambda(v) OVER () FROM tv;
+----
+13
+
+# only a later definition has a type, and not for its first parameter
+statement ok
+CREATE MACRO typed_second(x) AS len(x), (x, y BIGINT) AS sum(y), (x, y VARCHAR) AS len(y);
+
+statement ok
+CREATE MACRO typed_second_in_lambda(x) AS sum(x) + list_sum(list_transform(['a', 'bc'], lambda e: typed_second(1, e)));
+
+query I
+SELECT DISTINCT typed_second_in_lambda(v) OVER () FROM tv;
+----
+13
+
+# a subquery that reads the parameter can only stand where the macro does not use it
+statement ok
+CREATE MACRO typed_first(x BIGINT, y) AS x;
+
+statement ok
+CREATE MACRO dropped_subquery(x) AS sum(x) + list_sum(list_transform([1, 2], lambda e: typed_first(3, (SELECT e))));
+
+query I
+SELECT DISTINCT dropped_subquery(v) OVER () FROM tv;
+----
+16
+
+# a method call in the text does not count either
+statement ok
+CREATE MACRO typed_beside_method(x) AS first_of(sum(x), x.max()) + list_sum(list_transform(['a', 'bc'], lambda e: typed(e)));
+
+query I
+SELECT DISTINCT typed_beside_method(v) OVER () FROM tv;
+----
+13
+
+# another macro passes the parameter of the lambda to the one with several definitions
+statement ok
+CREATE MACRO typed_later(x VARCHAR) AS len(x);
+
+statement ok
+CREATE MACRO pass_to_typed(x) AS typed_later(x);
+
+statement ok
+CREATE OR REPLACE MACRO typed_later(x BIGINT) AS sum(x), (x VARCHAR) AS len(x);
+
+statement ok
+CREATE MACRO passed_in_lambda(x) AS sum(x) + list_sum(list_transform(['a', 'bc'], lambda e: pass_to_typed(e)));
+
+query I
+SELECT DISTINCT passed_in_lambda(v) OVER () FROM tv;
+----
+13
+
+# the same when the macro with several definitions does not read the parameter
+statement ok
+CREATE MACRO beside_parameter(x) AS list_sum(list_transform([1, 2], lambda e: typed(x::BIGINT) + e));
+
+statement error
+SELECT beside_parameter(v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+statement ok
+CREATE MACRO typed_plus_sum(x BIGINT, y) AS x + sum(y);
+
+statement ok
+CREATE MACRO beside_typed(x) AS plain_sum(x) + list_sum(list_transform([1, 2], lambda e: typed_plus_sum(e, x)));
+
+statement error
+SELECT beside_typed(v) OVER () FROM tv GROUP BY v;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+statement ok
+CREATE MACRO outer_typed(x) AS list_sum(list_transform([1, 2], lambda e: typed_plus_sum(e, x)));
+
+statement ok
+CREATE MACRO beside_outer_typed(x) AS plain_sum(x) + outer_typed(x);
+
+statement error
+SELECT beside_outer_typed(v) OVER () FROM tv GROUP BY v;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+statement ok
+CREATE MACRO typed_sums(x BIGINT, y BIGINT) AS typed(x) + typed(y);
+
+statement error
+SELECT typed_sums(v, v) OVER () FROM tv;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# macros of a WITH clause
+query I
+WITH MACRO inner_sum(x) AS sum(x), MACRO with_inner(x) AS inner_sum(x) + 1
+SELECT DISTINCT with_inner(v) OVER () FROM tv;
+----
+11
+
+query II
+WITH MACRO plain_sum(x) AS x
+SELECT v, sum_and_macro(v) OVER () FROM tv ORDER BY v;
+----
+1	11
+2	12
+3	13
+4	14
+
+# two macros with several definitions that call each other
+statement ok
+CREATE MACRO a(x) AS sum(x), (x, y) AS sum(x);
+
+statement ok
+CREATE MACRO b(x) AS a(x);
+
+statement ok
+CREATE OR REPLACE MACRO a(x) AS sum(x), (x, y) AS sum(x) + b(x);
+
+query III
+SELECT a(v), a(v, 0), b(v) FROM tv;
+----
+10	20	10
+
+query I
+SELECT DISTINCT b(v) OVER () FROM tv;
+----
+10
+
+statement ok
+CREATE MACRO ab(x) AS a(x) + b(x);
+
+statement error
+SELECT ab(v) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+statement ok
+CREATE MACRO ba(x) AS b(x) + a(x);
+
+statement error
+SELECT ba(v) OVER () FROM tv GROUP BY v ORDER BY v;
+----
+Window function macro bodies must contain exactly one aggregate function
+
+# two macros that call each other end at the expression depth limit, as they do without a window
+statement ok
+CREATE MACRO c1(x) AS sum(x);
+
+statement ok
+CREATE MACRO c2(x) AS c1(x);
+
+statement ok
+CREATE OR REPLACE MACRO c1(x) AS c2(x);
+
+statement error
+SELECT c2(v) OVER () FROM tv;
+----
+Max expression depth limit
+
+# two levels in a prepared statement
+statement ok
+PREPARE outer_sum_prepared AS SELECT DISTINCT outer_sum(v + ?) OVER () FROM tv;
+
+query I
+EXECUTE outer_sum_prepared(1);
+----
+14

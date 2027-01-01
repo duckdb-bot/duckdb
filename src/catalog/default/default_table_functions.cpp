@@ -12,57 +12,71 @@ namespace duckdb {
 
 // clang-format off
 static const DefaultTableMacro internal_table_macros[] = {
+	// The key of the other values can be a bin as well, that bin comes first and has a count of its own
 	{DEFAULT_SCHEMA, "histogram_values", {"source", "col_name", nullptr}, {{"bin_count", "10"}, {"technique", "'auto'"}, {nullptr, nullptr}},  R"(
-WITH bins AS (
-   SELECT
-      CASE
-      WHEN (NOT (can_cast_implicitly(MIN(col_name), NULL::BIGINT) OR
-            can_cast_implicitly(MIN(col_name), NULL::DOUBLE) OR
-            can_cast_implicitly(MIN(col_name), NULL::TIMESTAMP)) AND technique='auto')
-            OR technique='sample'
-      THEN
-         approx_top_k(col_name, bin_count)
-      WHEN technique='equi-height'
-      THEN
-         quantile(col_name, [x / bin_count::DOUBLE for x in generate_series(1, bin_count)])
-      WHEN technique='equi-width'
-      THEN
-         equi_width_bins(MIN(col_name), MAX(col_name), bin_count, false)
-      WHEN technique='equi-width-nice' OR technique='auto'
-      THEN
-         equi_width_bins(MIN(col_name), MAX(col_name), bin_count, true)
-      ELSE
-         error(concat('Unrecognized technique ', technique))
-      END AS bins
+WITH input(found, val) AS NOT MATERIALIZED (
+   SELECT (
+      SELECT {
+         'sampled': struct_extract(result, 'sampled'),
+         'bins': struct_extract(result, 'bins'),
+         'other_key_bins': [bin FOR bin IN struct_extract(result, 'bins') IF is_histogram_other_bin(bin)],
+         'regular_bins': [bin FOR bin IN struct_extract(result, 'bins') IF NOT is_histogram_other_bin(bin)]
+      }
+      FROM (
+         SELECT
+            CASE
+            WHEN (NOT (can_cast_implicitly(MIN(col_name), NULL::BIGINT) OR
+                  can_cast_implicitly(MIN(col_name), NULL::DOUBLE) OR
+                  can_cast_implicitly(MIN(col_name), NULL::TIMESTAMP)) AND technique='auto')
+                  OR technique='sample'
+            THEN
+               {'sampled': true, 'bins': approx_top_k(col_name, bin_count)}
+            WHEN technique='equi-height'
+            THEN
+               {'sampled': false, 'bins': quantile(col_name, [x / bin_count::DOUBLE for x in generate_series(1, bin_count)])}
+            WHEN technique='equi-width'
+            THEN
+               {'sampled': false, 'bins': equi_width_bins(MIN(col_name), MAX(col_name), bin_count, false)}
+            WHEN technique='equi-width-nice' OR technique='auto'
+            THEN
+               {'sampled': false, 'bins': equi_width_bins(MIN(col_name), MAX(col_name), bin_count, true)}
+            ELSE
+               error(concat('Unrecognized technique ', technique))
+            END
+         FROM query_table(source::VARCHAR)
+         ) AS search(result)
+      ), col_name
    FROM query_table(source::VARCHAR)
+   ), counts AS (
+   SELECT
+      coalesce(
+         histogram(val, bins)
+            FILTER (NOT sampled),
+         histogram_exact(val, regular_bins)
+            FILTER (sampled AND NOT (len(other_key_bins) > 0 AND is_histogram_other_bin(val)))
+      ) AS histogram,
+      any_value(regular_bins) FILTER (sampled) AS regular_bins,
+      any_value(other_key_bins) FILTER (sampled) AS other_key_bins,
+      count(*) FILTER (sampled AND len(other_key_bins) > 0 AND is_histogram_other_bin(val))::UBIGINT AS other_key_count
+   FROM (SELECT UNNEST(found), val FROM input)
    )
-SELECT UNNEST(map_keys(histogram)) AS bin, UNNEST(map_values(histogram)) AS count
-FROM (
-   SELECT CASE
-      WHEN (NOT (can_cast_implicitly(MIN(col_name), NULL::BIGINT) OR
-            can_cast_implicitly(MIN(col_name), NULL::DOUBLE) OR
-            can_cast_implicitly(MIN(col_name), NULL::TIMESTAMP)) AND technique='auto')
-            OR technique='sample'
-      THEN
-            histogram_exact(col_name, bins)
-      ELSE
-            histogram(col_name, bins)
-      END AS histogram
-   FROM query_table(source::VARCHAR), bins
-);
+SELECT UNNEST(list_concat(other_key_bins, coalesce(map_keys(histogram), regular_bins))) AS bin,
+       UNNEST(list_concat([other_key_count FOR bin IN other_key_bins],
+                          coalesce(map_values(histogram), [0::UBIGINT FOR bin IN regular_bins]))) AS count
+FROM counts;
 )"},
 	{DEFAULT_SCHEMA, "histogram", {"source", "col_name", nullptr}, {{"bin_count", "10"}, {"technique", "'auto'"}, {nullptr, nullptr}},  R"(
 SELECT
    CASE
-   WHEN is_histogram_other_bin(bin)
-   THEN '(other values)'
    WHEN (NOT (can_cast_implicitly(bin, NULL::BIGINT) OR
               can_cast_implicitly(bin, NULL::DOUBLE) OR
               can_cast_implicitly(bin, NULL::TIMESTAMP)) AND technique='auto')
               OR technique='sample'
-   THEN bin::VARCHAR
+   THEN CASE WHEN is_histogram_other_bin(bin) AND row_number() over () > 1 THEN '(other values)' ELSE bin::VARCHAR END
    WHEN row_number() over () = 1
    THEN concat('x <= ', bin::VARCHAR)
+   WHEN is_histogram_other_bin(bin) AND bin < lag(bin) over ()
+   THEN '(other values)'
    ELSE concat(lag(bin::VARCHAR) over (), ' < x <= ', bin::VARCHAR)
    END AS bin,
    count,

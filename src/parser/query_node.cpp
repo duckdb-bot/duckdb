@@ -7,6 +7,9 @@
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression_map.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/function/macro_function.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
@@ -177,6 +180,47 @@ string QueryNode::ResultModifiersToString(const string &node) const {
 	return string(parenthesized_levels, '(') + node + result;
 }
 
+//! Adds the macro arguments that the recursive CTEs in the body of a macro keep to their USING KEY lists, as a number
+//! with the name of the parameter. Equal arguments have the same number.
+static void NumberMacroArguments(CommonTableExpressionMacro &macro, parsed_expression_map_t<idx_t> &numbers) {
+	auto number_arguments = [&](QueryNode &node) {
+		for (auto &entry : node.cte_map.map) {
+			auto &cte = *entry.second;
+			if (cte.query_node->type != QueryNodeType::RECURSIVE_CTE_NODE) {
+				continue;
+			}
+			for (auto &argument : cte.query_node->Cast<RecursiveCTENode>().macro_arguments) {
+				const auto number = numbers.emplace(*argument.second, numbers.size()).first->second;
+				auto target = ConstantExpression::Number(to_string(number));
+				target->SetAlias(argument.first);
+				cte.key_targets.push_back(std::move(target));
+			}
+		}
+		for (auto &nested_macro : node.cte_map.macros) {
+			NumberMacroArguments(nested_macro, numbers);
+		}
+	};
+	for (auto &function : macro.functions) {
+		if (function->type == MacroType::TABLE_MACRO) {
+			ParsedExpressionIterator::EnumerateQueryNodes(*function->Cast<TableMacroFunction>().query_node,
+			                                              number_arguments);
+		} else {
+			ParsedExpressionIterator::EnumerateQueryNodes(*function->Cast<ScalarMacroFunction>().expression,
+			                                              number_arguments);
+		}
+	}
+}
+
+//! Macros are compared through their SQL representation, which leaves out the macro arguments that a body keeps
+static bool MacroEquals(const CommonTableExpressionMacro &left, const CommonTableExpressionMacro &right) {
+	auto left_copy = left.Copy();
+	auto right_copy = right.Copy();
+	parsed_expression_map_t<idx_t> numbers;
+	NumberMacroArguments(left_copy, numbers);
+	NumberMacroArguments(right_copy, numbers);
+	return left_copy.ToString() == right_copy.ToString();
+}
+
 bool QueryNode::Equals(const QueryNode *other) const {
 	if (!other) {
 		return false;
@@ -201,8 +245,7 @@ bool QueryNode::Equals(const QueryNode *other) const {
 		return false;
 	}
 	for (idx_t i = 0; i < cte_map.macros.size(); i++) {
-		// macro bodies are compared through their SQL representation
-		if (cte_map.macros[i].ToString() != other->cte_map.macros[i].ToString()) {
+		if (!MacroEquals(cte_map.macros[i], other->cte_map.macros[i])) {
 			return false;
 		}
 	}

@@ -1,0 +1,595 @@
+# name: test/sql/cte/using_key_aggregate_macro_parameters.test
+# description: The aggregates of USING KEY accept the parameters of a macro
+# group: [cte]
+
+statement ok
+CREATE MACRO in_aggregate(d) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(v + d) AS v) AS (
+	VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+)
+SELECT * FROM r ORDER BY k;
+
+query II
+SELECT * FROM in_aggregate(1);
+----
+1	11
+2	12
+
+query II
+SELECT * FROM in_aggregate(100);
+----
+1	110
+2	111
+
+# with a type and a default value, in two aggregates and also in the query of the CTE
+statement ok
+CREATE MACRO with_default(d INTEGER := 2) AS TABLE
+WITH RECURSIVE r(k, v, w) USING KEY (k, max(v + d) AS v, min(w - d) AS w) AS (
+	VALUES (1, 10 + d, 100) UNION ALL SELECT k + 1, v + 1, w FROM r WHERE k < 2
+)
+SELECT * FROM r ORDER BY k;
+
+query III
+SELECT * FROM with_default();
+----
+1	14	98
+2	15	98
+
+query III
+SELECT * FROM with_default(d := 1);
+----
+1	12	99
+2	13	99
+
+# in a scalar macro
+statement ok
+CREATE MACRO scalar_macro(d) AS (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(v + d) AS v) AS (
+		VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+	)
+	SELECT max(v) FROM r
+);
+
+query I
+SELECT scalar_macro(1);
+----
+12
+
+# an outer column is refused, as it is without a macro
+statement error
+SELECT scalar_macro(i) FROM range(3) t(i);
+----
+not found
+
+# through another macro, and in a macro of a WITH clause
+statement ok
+CREATE MACRO outer_macro(x) AS TABLE SELECT * FROM in_aggregate(x + 1);
+
+query II
+SELECT * FROM outer_macro(0);
+----
+1	11
+2	12
+
+# the parameter that it passes on can have the name of a column
+statement ok
+CREATE MACRO outer_column_name(v) AS TABLE SELECT * FROM in_aggregate(v + 1);
+
+query II
+SELECT * FROM outer_column_name(1);
+----
+1	12
+2	13
+
+query II
+WITH MACRO m(d) AS TABLE (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(v + d) AS v) AS (
+		VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+	)
+	SELECT * FROM r ORDER BY k
+)
+SELECT * FROM m(1);
+----
+1	11
+2	12
+
+# a macro inside of a macro sees the parameters of both, and its own ones hide the others
+statement ok
+CREATE TEMP MACRO nested_macros(d, e) AS TABLE
+WITH MACRO m(d) AS TABLE (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(v + d + e) AS v) AS (
+		VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+	)
+	SELECT * FROM r ORDER BY k
+)
+SELECT * FROM m(d + 1);
+
+query II
+SELECT * FROM nested_macros(1, 100);
+----
+1	112
+2	113
+
+# also when it passes on a parameter with the name of a column
+statement ok
+CREATE TEMP MACRO nested_names(v INTEGER) AS TABLE
+WITH MACRO m(d) AS TABLE (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(v + d) AS v) AS (
+		VALUES (1, 10) UNION ALL SELECT r.k + 1, r.v + 1 FROM r WHERE r.k < 2
+	)
+	SELECT r.k, r.v FROM r ORDER BY r.k
+)
+SELECT * FROM m(v + 1);
+
+query II
+SELECT * FROM nested_names(1);
+----
+1	12
+2	13
+
+# a query that is the argument of another macro keeps the parameters of the macro that it is written in
+statement ok
+CREATE TEMP MACRO add_to(d) AS TABLE
+WITH MACRO m(x) AS TABLE (SELECT d + x AS total) SELECT * FROM m(1000);
+
+statement ok
+CREATE TEMP MACRO query_argument(x) AS TABLE
+SELECT * FROM add_to((
+	WITH RECURSIVE r(k, v) USING KEY (k, max(v + x) AS v) AS (
+		VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+	)
+	SELECT max(v) FROM r
+));
+
+query I
+SELECT * FROM query_argument(1);
+----
+1012
+
+# queries that differ only in the arguments are not the same, also in the body of a macro
+statement ok
+CREATE TEMP MACRO group_scalar_macros(d, q) AS TABLE
+SELECT q AS a, (
+	WITH MACRO m() AS (
+		WITH MACRO n() AS (
+			WITH RECURSIVE r(k, v) USING KEY (k, max(v + d) AS v) AS (SELECT 1, 10 UNION ALL SELECT k, v FROM r WHERE false)
+			SELECT v FROM r
+		)
+		SELECT n()
+	)
+	SELECT m()
+) AS b
+GROUP BY q, (
+	WITH MACRO m() AS (
+		WITH MACRO n() AS (
+			WITH RECURSIVE r(k, v) USING KEY (k, max(v + d) AS v) AS (SELECT 1, 10 UNION ALL SELECT k, v FROM r WHERE false)
+			SELECT v FROM r
+		)
+		SELECT n()
+	)
+	SELECT m()
+);
+
+statement ok
+CREATE TEMP MACRO call_group_scalar_macros(d) AS TABLE
+SELECT * FROM group_scalar_macros(100, (
+	WITH MACRO m() AS (
+		WITH MACRO n() AS (
+			WITH RECURSIVE r(k, v) USING KEY (k, max(v + d) AS v) AS (SELECT 1, 10 UNION ALL SELECT k, v FROM r WHERE false)
+			SELECT v FROM r
+		)
+		SELECT n()
+	)
+	SELECT m()
+));
+
+query II
+SELECT * FROM call_group_scalar_macros(1);
+----
+11	110
+
+statement ok
+CREATE TEMP MACRO group_table_macros(d, q) AS TABLE
+SELECT q AS a, (
+	WITH MACRO m() AS TABLE (
+		WITH RECURSIVE r(k, v) USING KEY (k, max(v + d) AS v) AS (SELECT 1, 10 UNION ALL SELECT k, v FROM r WHERE false)
+		SELECT v FROM r
+	)
+	FROM m()
+) AS b
+GROUP BY q, (
+	WITH MACRO m() AS TABLE (
+		WITH RECURSIVE r(k, v) USING KEY (k, max(v + d) AS v) AS (SELECT 1, 10 UNION ALL SELECT k, v FROM r WHERE false)
+		SELECT v FROM r
+	)
+	FROM m()
+);
+
+statement ok
+CREATE TEMP MACRO call_group_table_macros(d) AS TABLE
+SELECT * FROM group_table_macros(100, (
+	WITH MACRO m() AS TABLE (
+		WITH RECURSIVE r(k, v) USING KEY (k, max(v + d) AS v) AS (SELECT 1, 10 UNION ALL SELECT k, v FROM r WHERE false)
+		SELECT v FROM r
+	)
+	FROM m()
+));
+
+query II
+SELECT * FROM call_group_table_macros(1);
+----
+11	110
+
+# the first grouping set has another argument
+statement ok
+CREATE TEMP MACRO group_grouping_sets(d, q) AS TABLE
+SELECT (
+	WITH MACRO m() AS TABLE (
+		SELECT count(*) FROM range(4) t(i) GROUP BY GROUPING SETS ((), (q)), (
+			WITH RECURSIVE r(k, v) USING KEY (k, max(v + d) AS v) AS (SELECT 1, 0 UNION ALL SELECT k, v FROM r WHERE false)
+			SELECT t.i % v FROM r
+		)
+	)
+	SELECT count(*) FROM m()
+) AS a, (
+	WITH MACRO m() AS TABLE (
+		SELECT count(*) FROM range(4) t(i) GROUP BY GROUPING SETS ((q), (q, (
+			WITH RECURSIVE r(k, v) USING KEY (k, max(v + d) AS v) AS (SELECT 1, 0 UNION ALL SELECT k, v FROM r WHERE false)
+			SELECT t.i % v FROM r
+		)))
+	)
+	SELECT count(*) FROM m()
+) AS b
+GROUP BY a;
+
+statement ok
+CREATE TEMP MACRO call_group_grouping_sets(d) AS TABLE
+SELECT * FROM group_grouping_sets(3, (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(v + d) AS v) AS (SELECT 1, 0 UNION ALL SELECT k, v FROM r WHERE false)
+	SELECT t.i % v FROM r
+));
+
+query II
+SELECT * FROM call_group_grouping_sets(2);
+----
+7	6
+
+# also when they keep the same argument for different parameters
+statement ok
+CREATE TEMP MACRO group_parameter_names(session_user, q) AS TABLE
+SELECT q AS a, (
+	WITH MACRO m() AS TABLE (
+		WITH RECURSIVE r(k, v) USING KEY (k, max(v || user || session_user) AS v) AS (
+			SELECT 1, '' UNION ALL SELECT r.k, r.v FROM r WHERE false
+		)
+		SELECT v FROM r
+	)
+	SELECT v FROM m()
+) AS b
+GROUP BY q, (
+	WITH MACRO m() AS TABLE (
+		WITH RECURSIVE r(k, v) USING KEY (k, max(v || user || session_user) AS v) AS (
+			SELECT 1, '' UNION ALL SELECT r.k, r.v FROM r WHERE false
+		)
+		SELECT v FROM r
+	)
+	SELECT v FROM m()
+);
+
+statement ok
+CREATE TEMP MACRO call_group_parameter_names(user) AS TABLE
+SELECT * FROM group_parameter_names('!', (
+	WITH MACRO m() AS TABLE (
+		WITH RECURSIVE r(k, v) USING KEY (k, max(v || user || session_user) AS v) AS (
+			SELECT 1, '' UNION ALL SELECT r.k, r.v FROM r WHERE false
+		)
+		SELECT v FROM r
+	)
+	SELECT v FROM m()
+));
+
+query II
+SELECT * FROM call_group_parameter_names('!');
+----
+!duckdb	duckdb!
+
+# also without a macro of a WITH clause
+statement ok
+CREATE TEMP MACRO group_query_names(session_user, q) AS TABLE
+SELECT q AS a, (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(v || user || session_user) AS v) AS (
+		SELECT 1, '' UNION ALL SELECT r.k, r.v FROM r WHERE false
+	)
+	SELECT v FROM r
+) AS b
+GROUP BY q, (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(v || user || session_user) AS v) AS (
+		SELECT 1, '' UNION ALL SELECT r.k, r.v FROM r WHERE false
+	)
+	SELECT v FROM r
+);
+
+statement ok
+CREATE TEMP MACRO call_group_query_names(user) AS TABLE
+SELECT * FROM group_query_names('!', (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(v || user || session_user) AS v) AS (
+		SELECT 1, '' UNION ALL SELECT r.k, r.v FROM r WHERE false
+	)
+	SELECT v FROM r
+));
+
+query II
+SELECT * FROM call_group_query_names('!');
+----
+!duckdb	duckdb!
+
+# also when only one of them keeps an argument
+query II
+SELECT * FROM group_query_names('!', (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(v || user || session_user) AS v) AS (
+		SELECT 1, '' UNION ALL SELECT r.k, r.v FROM r WHERE false
+	)
+	SELECT v FROM r
+));
+----
+duckdbduckdb	duckdb!
+
+# bodies without such arguments are the same when their SQL is the same
+query I
+SELECT (WITH MACRO m() AS first_value(1) OVER () SELECT i + m()) AS a
+FROM range(3) t(i)
+GROUP BY (WITH MACRO m() AS first_value(1 RESPECT NULLS) OVER () SELECT i + m())
+ORDER BY ALL;
+----
+1
+2
+3
+
+query I
+SELECT (
+	WITH MACRO m() AS TABLE (
+		WITH RECURSIVE r(v) AS (SELECT 1 UNION ALL SELECT v FROM r WHERE false)
+		SELECT first_value(v) OVER () AS v FROM r
+	)
+	SELECT i + v FROM m()
+) AS a
+FROM range(3) t(i)
+GROUP BY (
+	WITH MACRO m() AS TABLE (
+		WITH RECURSIVE r(v) AS (SELECT 1 UNION ALL SELECT v FROM r WHERE false)
+		SELECT first_value(v RESPECT NULLS) OVER () AS v FROM r
+	)
+	SELECT i + v FROM m()
+)
+ORDER BY ALL;
+----
+1
+2
+3
+
+# also when they keep the same argument, which a column of the CTE hides here
+statement ok
+CREATE TEMP MACRO group_same_argument(v) AS TABLE
+SELECT (
+	WITH MACRO m() AS TABLE (
+		WITH RECURSIVE r USING KEY (k, max(v) AS v) AS (
+			SELECT 1 AS k, 5 AS v UNION ALL SELECT r.k, r.v FROM r WHERE false
+		)
+		SELECT first_value(r.k) OVER () AS w FROM r
+	)
+	SELECT i + w FROM m()
+) AS a
+FROM range(3) t(i)
+GROUP BY (
+	WITH MACRO m() AS TABLE (
+		WITH RECURSIVE r USING KEY (k, max(v) AS v) AS (
+			SELECT 1 AS k, 5 AS v UNION ALL SELECT r.k, r.v FROM r WHERE false
+		)
+		SELECT first_value(r.k RESPECT NULLS) OVER () AS w FROM r
+	)
+	SELECT i + w FROM m()
+)
+ORDER BY ALL;
+
+query I
+SELECT * FROM group_same_argument(7);
+----
+1
+2
+3
+
+# the order in which nested macros replace their parameters makes no difference, and neither do parameters that a listed
+# column of the CTE, its name or a lambda hides
+statement ok
+CREATE TEMP MACRO group_nested_order(d, e) AS TABLE
+WITH MACRO nested(v, r, x, d, q) AS TABLE (
+	SELECT q AS a, (
+		WITH RECURSIVE r(k, v) USING KEY (k, max(list_transform([v + r['k'] + d + e], lambda x: x)[1]) AS v) AS (
+			SELECT 1, 10 UNION ALL SELECT r.k, r.v FROM r WHERE false
+		)
+		SELECT i + r.v FROM r
+	) AS b
+	FROM range(2) t(i)
+	GROUP BY q
+)
+SELECT * FROM nested(5, 6, 7, d, (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(list_transform([v + r['k'] + d + e], lambda x: x)[1]) AS v) AS (
+		SELECT 1, 10 UNION ALL SELECT r.k, r.v FROM r WHERE false
+	)
+	SELECT i + r.v FROM r
+));
+
+query II rowsort
+SELECT * FROM group_nested_order(1, 100);
+----
+112	112
+113	113
+
+statement ok
+CREATE TEMP MACRO group_nested_macro_order(d, e) AS TABLE
+WITH MACRO nested(v, x, d, q) AS TABLE (
+	SELECT q AS a, (
+		WITH MACRO m() AS TABLE (
+			WITH RECURSIVE r(k, v) USING KEY (k, max(list_transform([v + d + e], lambda x: x)[1]) AS v) AS (
+				SELECT 1, 10 UNION ALL SELECT r.k, r.v FROM r WHERE false
+			)
+			SELECT r.v AS w FROM r
+		)
+		SELECT i + w FROM m()
+	) AS b
+	FROM range(2) t(i)
+	GROUP BY q
+)
+SELECT * FROM nested(5, 6, d, (
+	WITH MACRO m() AS TABLE (
+		WITH RECURSIVE r(k, v) USING KEY (k, max(list_transform([v + d + e], lambda x: x)[1]) AS v) AS (
+			SELECT 1, 10 UNION ALL SELECT r.k, r.v FROM r WHERE false
+		)
+		SELECT r.v AS w FROM r
+	)
+	SELECT i + w FROM m()
+));
+
+query II rowsort
+SELECT * FROM group_nested_macro_order(1, 100);
+----
+111	111
+112	112
+
+# a parameter hides the value function with its name
+statement ok
+CREATE MACRO value_function_name(user) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(v || user) AS v) AS (
+	VALUES (1, 'a') UNION ALL SELECT k + 1, 'b' FROM r WHERE k < 2
+)
+SELECT * FROM r ORDER BY k;
+
+query IT
+SELECT * FROM value_function_name('!');
+----
+1	a!
+2	b!
+
+# the columns of the CTE hide the parameters with their names
+statement ok
+CREATE MACRO same_names(k, v, w, d) AS TABLE
+WITH RECURSIVE r(k, v, w) USING KEY (k, max(v + w + d) AS v) AS (
+	VALUES (1, 10, 100) UNION ALL SELECT r.k + 1, r.v + 1, r.w FROM r WHERE r.k < 2
+)
+SELECT r.k, r.v, r.w FROM r ORDER BY r.k;
+
+query III
+SELECT * FROM same_names(5, 6, 7, 1);
+----
+1	111	100
+2	112	100
+
+# also when the names come from the query of the CTE
+statement ok
+CREATE MACRO select_names(k, v, w, d) AS TABLE
+WITH RECURSIVE r USING KEY (k, max(v + w + d) AS v) AS (
+	SELECT 1 AS k, 10 AS v, 100 AS w UNION ALL SELECT r.k + 1, r.v + 1, r.w FROM r WHERE r.k < 2
+)
+SELECT r.k, r.v, r.w FROM r ORDER BY r.k;
+
+query III
+SELECT * FROM select_names(5, 6, 7, 1);
+----
+1	111	100
+2	112	100
+
+# also when they come from a star or from a later branch of a UNION BY NAME
+statement ok
+CREATE TABLE anchor AS SELECT 1 AS k, 10 AS v, 100 AS w;
+
+statement ok
+CREATE MACRO star_names(k, v, w, d) AS TABLE
+WITH RECURSIVE r USING KEY (k, max(v + w + d) AS v) AS (
+	SELECT * FROM anchor UNION ALL SELECT r.k + 1, r.v + 1, r.w FROM r WHERE r.k < 2
+)
+SELECT r.k, r.v, r.w FROM r ORDER BY r.k;
+
+query III
+SELECT * FROM star_names(5, 6, 7, 1);
+----
+1	111	100
+2	112	100
+
+statement ok
+CREATE MACRO by_name(w, d) AS TABLE
+WITH RECURSIVE r USING KEY (k, max(v + coalesce(w, 0) + d) AS v) AS (
+	(SELECT 1 AS k, 10 AS v UNION ALL BY NAME SELECT 2 AS k, 20 AS v, 100 AS w)
+	UNION ALL SELECT r.k + 2, r.v + 1, r.w FROM r WHERE r.k < 2
+)
+SELECT r.k, r.v, r.w FROM r ORDER BY r.k;
+
+query III
+SELECT * FROM by_name(7, 1);
+----
+1	11	NULL
+2	121	100
+3	12	NULL
+
+statement ok
+CREATE MACRO without_alias(v) AS TABLE
+WITH RECURSIVE r USING KEY (k, max(v)) AS (
+	SELECT * FROM anchor UNION ALL SELECT r.k + 1, r.v + 1, r.w FROM r WHERE r.k < 2
+)
+SELECT r.k, r.v FROM r ORDER BY r.k;
+
+query II
+SELECT * FROM without_alias(5);
+----
+1	10
+2	11
+
+# the name of the CTE hides a parameter too
+statement ok
+CREATE MACRO cte_name(r INTEGER) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(r['v'] + 1) AS v) AS (
+	VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+)
+SELECT * FROM r ORDER BY k;
+
+query II
+SELECT * FROM cte_name(5);
+----
+1	11
+2	12
+
+# a parameter is not a key, also behind an aggregate that uses it
+statement error
+CREATE MACRO parameter_key(d) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (d) AS (VALUES (1, 10) UNION ALL SELECT k + 1, v FROM r WHERE k < 2)
+SELECT * FROM r;
+----
+Referenced column "d" not found
+
+statement error
+CREATE MACRO parameter_key(d INTEGER) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (max(v + d) AS v, d) AS (
+	VALUES (1, 10) UNION ALL SELECT k + 1, v FROM r WHERE k < 2
+)
+SELECT * FROM r;
+----
+Referenced column "d" not found
+
+statement ok
+CREATE MACRO parameter_key(d) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (max(v + d) AS v, d) AS (
+	VALUES (1, 10) UNION ALL SELECT k + 1, v FROM r WHERE k < 2
+)
+SELECT * FROM r;
+
+statement error
+SELECT * FROM parameter_key(5);
+----
+Referenced column "d" not found
+
+# without an alias the argument must be a column
+statement error
+CREATE MACRO parameter_target(d INTEGER) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(d)) AS (VALUES (1, 10) UNION ALL SELECT k + 1, v FROM r WHERE k < 2)
+SELECT * FROM r;
+----
+an aggregate must either have a column reference or an alias

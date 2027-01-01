@@ -1,0 +1,449 @@
+# name: test/sql/cte/using_key_aggregate_macro_parameter_fields.test
+# description: The aggregates of USING KEY accept fields of a macro parameter and method calls on it
+# group: [cte]
+
+statement ok
+CREATE MACRO field(d) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(v + d.a) AS v) AS (
+	VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+)
+SELECT * FROM r ORDER BY k;
+
+query II
+SELECT * FROM field({'a': 1});
+----
+1	11
+2	12
+
+query II
+SELECT * FROM field({'a': 100});
+----
+1	110
+2	111
+
+statement error
+SELECT * FROM field({'b': 1});
+----
+Could not find key "a" in struct
+
+statement ok
+CREATE MACRO method(d) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(v + d.abs()) AS v) AS (
+	VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+)
+SELECT * FROM r ORDER BY k;
+
+query II
+SELECT * FROM method(-1);
+----
+1	11
+2	12
+
+statement error
+CREATE MACRO unknown_name(d) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(v + e.a) AS v) AS (
+	VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+)
+SELECT * FROM r;
+----
+Referenced table "e" not found
+
+# a field of a field, a method call on a field, and both below a lambda
+statement ok
+CREATE MACRO nested_fields(d, e) AS TABLE
+WITH RECURSIVE r(k, v, w, l) USING KEY (
+	k, max(v + d.a.b) AS v, min(w - e.a.abs()) AS w, max(list_transform([l[1]], lambda x: x + d.a.b + e.a.abs())) AS l
+) AS (
+	VALUES (1, 10, 100, [1000]) UNION ALL SELECT k + 1, v + 1, w, l FROM r WHERE k < 2
+)
+SELECT * FROM r ORDER BY k;
+
+query IIII
+SELECT * FROM nested_fields({'a': {'b': 1}}, {'a': -2});
+----
+1	11	98	[1003]
+2	12	98	[1003]
+
+# a default value, a type, and a parameter that is used in both ways
+statement ok
+CREATE MACRO with_default(d STRUCT(a INTEGER) := {'a': 2}) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(v + d.a + struct_extract(d, 'a')) AS v) AS (
+	VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+)
+SELECT * FROM r ORDER BY k;
+
+query II
+SELECT * FROM with_default();
+----
+1	14
+2	15
+
+query II
+SELECT * FROM with_default(d := {'a': 1});
+----
+1	12
+2	13
+
+# the name of the CTE and its columns hide a parameter, whether the CTE lists its columns or not
+statement ok
+CREATE MACRO hidden(r, s, d) AS TABLE
+WITH RECURSIVE r(k, v, s) USING KEY (k, max(r.v + s.a + d.a) AS v) AS (
+	VALUES (1, 10, {'a': 1}) UNION ALL SELECT r.k + 1, r.v + 1, r.s FROM r WHERE r.k < 2
+)
+SELECT r.k, r.v FROM r ORDER BY r.k;
+
+query II
+SELECT * FROM hidden({'v': 500}, {'a': 500}, {'a': 1});
+----
+1	12
+2	13
+
+statement ok
+CREATE MACRO hidden_unlisted(s, d) AS TABLE
+WITH RECURSIVE r USING KEY (k, max(v + s.a + s.a.abs() + d.a) AS v) AS (
+	SELECT 1 AS k, 10 AS v, {'a': 1} AS s UNION ALL SELECT r.k + 1, r.v + 1, r.s FROM r WHERE r.k < 2
+)
+SELECT r.k, r.v FROM r ORDER BY r.k;
+
+query II
+SELECT * FROM hidden_unlisted({'a': 500}, {'a': 1});
+----
+1	13
+2	14
+
+# arguments that nothing reads do not tell two subqueries apart, here columns of the CTE hide the parameters
+statement ok
+CREATE TEMP MACRO grouped(d, e, q) AS TABLE
+SELECT q AS a, (
+	WITH RECURSIVE r(k) USING KEY (k, max(d.a + e.a) AS v) AS (
+		SELECT 1, 10 AS v, {'a': 2} AS d, s.e FROM (VALUES ({'a': 3})) s(e)
+		UNION ALL SELECT 1, 20, {'a': 4}, {'a': 5}
+		UNION ALL SELECT r.k, r.v, r.d, r.e FROM r WHERE false
+	)
+	SELECT i + v FROM r
+) AS b
+FROM range(2) t(i) GROUP BY q;
+
+query II
+SELECT * FROM grouped(999, 999, (
+	WITH RECURSIVE r(k) USING KEY (k, max(d.a + e.a) AS v) AS (
+		SELECT 1, 10 AS v, {'a': 2} AS d, s.e FROM (VALUES ({'a': 3})) s(e)
+		UNION ALL SELECT 1, 20, {'a': 4}, {'a': 5}
+		UNION ALL SELECT r.k, r.v, r.d, r.e FROM r WHERE false
+	)
+	SELECT i + v FROM r
+)) ORDER BY ALL;
+----
+9	9
+10	10
+
+statement ok
+CREATE TEMP MACRO grouped_column(d, q) AS TABLE
+SELECT q AS a, (
+	WITH RECURSIVE r USING KEY (k, max(d) AS v) AS (
+		SELECT 1 AS k, 10 AS v, 2 AS d UNION ALL SELECT r.k, r.v, r.d FROM r WHERE false
+	)
+	SELECT i + v FROM r
+) AS b
+FROM range(2) t(i) GROUP BY q;
+
+query II
+SELECT * FROM grouped_column(999, (
+	WITH RECURSIVE r USING KEY (k, max(d) AS v) AS (
+		SELECT 1 AS k, 10 AS v, 2 AS d UNION ALL SELECT r.k, r.v, r.d FROM r WHERE false
+	)
+	SELECT i + v FROM r
+)) ORDER BY ALL;
+----
+2	2
+3	3
+
+# a function of a schema or of a database comes before a method call on the parameter
+statement ok
+CREATE SCHEMA helpers;
+
+statement ok
+CREATE MACRO helpers.twice(x) AS x * 2;
+
+statement ok
+ATTACH ':memory:' AS helpers_db;
+
+statement ok
+CREATE MACRO helpers_db.add_one(x) AS x + 1;
+
+statement ok
+CREATE TEMP MACRO grouped_functions(helpers, helpers_db, q) AS TABLE
+SELECT q AS a, (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(helpers.twice(v) + helpers_db.add_one(v) + helpers_db.main.add_one(v)) AS v) AS (
+		SELECT 1, 10 UNION ALL SELECT r.k, r.v FROM r WHERE false
+	)
+	SELECT i + v FROM r
+) AS b
+FROM range(2) t(i) GROUP BY q;
+
+query II
+SELECT * FROM grouped_functions(999, 999, (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(helpers.twice(v) + helpers_db.add_one(v) + helpers_db.main.add_one(v)) AS v) AS (
+		SELECT 1, 10 UNION ALL SELECT r.k, r.v FROM r WHERE false
+	)
+	SELECT i + v FROM r
+)) ORDER BY ALL;
+----
+42	42
+43	43
+
+# a lambda parameter comes before a schema and a database with the same name
+statement ok
+CREATE SCHEMA helpers_db;
+
+statement ok
+CREATE MACRO lambda_parameter(helpers_db) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(v + list_transform([-2], lambda helpers_db: helpers_db.abs())[1]) AS v) AS (
+	SELECT 1, 10 UNION ALL SELECT r.k, r.v FROM r WHERE false
+)
+SELECT * FROM r;
+
+query II
+SELECT * FROM lambda_parameter(99);
+----
+1	12
+
+# the ambiguous name is an error only when the call is bound, the columns of the star are not known before
+statement ok
+CREATE MACRO unused_aggregate(helpers_db) AS TABLE
+WITH RECURSIVE r USING KEY (k, max(helpers_db.abs()) AS v) AS (
+	SELECT * FROM (SELECT 1 AS k, 10 AS v, -3 AS helpers_db) UNION ALL SELECT * FROM r WHERE false
+)
+SELECT 42 AS answer;
+
+query I
+SELECT * FROM unused_aggregate(99);
+----
+42
+
+statement error
+CREATE MACRO used_aggregate(helpers_db) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(v + helpers_db.abs()) AS v) AS (
+	SELECT 1, 10 UNION ALL SELECT r.k, r.v FROM r WHERE false
+)
+SELECT * FROM r;
+----
+Ambiguous reference to catalog or schema "helpers_db"
+
+# UNION BY NAME adds the columns of its later queries
+statement ok
+CREATE TEMP MACRO grouped_by_name(d, e, q) AS TABLE
+SELECT q AS a, (
+	WITH RECURSIVE r(n) USING KEY (n, max(d.a + e.a) AS v) AS (
+		(SELECT 1 AS k, 10 AS v, unnest({'x': 7}) UNION ALL BY NAME SELECT {'a': 3} AS d, 20 AS v, 1 AS k, {'a': 4} AS e)
+		UNION ALL SELECT r.n, r.v, r.x, r.d, r.e FROM r WHERE false
+	)
+	SELECT i + v FROM r
+) AS b
+FROM range(2) t(i) GROUP BY q;
+
+query II
+SELECT * FROM grouped_by_name(999, 999, (
+	WITH RECURSIVE r(n) USING KEY (n, max(d.a + e.a) AS v) AS (
+		(SELECT 1 AS k, 10 AS v, unnest({'x': 7}) UNION ALL BY NAME SELECT {'a': 3} AS d, 20 AS v, 1 AS k, {'a': 4} AS e)
+		UNION ALL SELECT r.n, r.v, r.x, r.d, r.e FROM r WHERE false
+	)
+	SELECT i + v FROM r
+)) ORDER BY ALL;
+----
+7	7
+8	8
+
+# the list of the CTE replaces a name that the second query adds
+statement ok
+CREATE MACRO renamed_by_name(d) AS TABLE
+WITH RECURSIVE r(n, m) USING KEY (n, max(v + d.a) AS v) AS (
+	(SELECT 1 AS k UNION ALL BY NAME SELECT 2 AS k, 5 AS d, 10 AS v)
+	UNION ALL SELECT r.n, r.m, r.v FROM r WHERE false
+)
+SELECT * FROM r ORDER BY n;
+
+query III
+SELECT * FROM renamed_by_name({'a': 1});
+----
+1	NULL	NULL
+2	5	11
+
+# here the first query has the column too, a positional reference takes the name of its column
+statement ok
+CREATE MACRO renamed_position(d) AS TABLE
+WITH RECURSIVE r(n, m) USING KEY (n, max(v + d.a) AS v) AS (
+	(SELECT 1 AS k, #2, 10 AS v FROM (SELECT 0 AS x, 4 AS d) UNION ALL BY NAME SELECT 2 AS k, 5 AS d, 20 AS v)
+	UNION ALL SELECT r.n, r.m, r.v FROM r WHERE false
+)
+SELECT * FROM r ORDER BY n;
+
+query III
+SELECT * FROM renamed_position({'a': 1});
+----
+1	4	11
+2	5	21
+
+# the later queries of other set operations name no column
+statement ok
+CREATE MACRO later_alias(d) AS TABLE
+WITH RECURSIVE r USING KEY (k, max(v + d.a) AS v) AS (
+	SELECT 1 AS k, 10 AS v UNION ALL SELECT 2, 20 AS d UNION ALL SELECT r.k, r.v FROM r WHERE false
+)
+SELECT * FROM r ORDER BY k;
+
+query II
+SELECT * FROM later_alias({'a': 1});
+----
+1	11
+2	21
+
+# an alias that names no column hides nothing, here the fields of a struct and the list of the CTE name the columns
+statement ok
+CREATE MACRO unnest_alias(d) AS TABLE
+WITH RECURSIVE r USING KEY (k, max(v + d.a) AS v) AS (
+	SELECT 1 AS k, 10 AS v, unnest({'x': 7}) AS d UNION ALL SELECT r.k, r.v, r.x FROM r WHERE false
+)
+SELECT * FROM r;
+
+query III
+SELECT * FROM unnest_alias({'a': 1});
+----
+1	11	7
+
+statement ok
+CREATE MACRO renamed(d) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(v + d.a) AS v) AS (
+	SELECT * EXCLUDE (x), 1 AS k, 10 AS d FROM (SELECT 0 AS x) UNION ALL SELECT r.k, r.v FROM r WHERE false
+)
+SELECT * FROM r;
+
+query II
+SELECT * FROM renamed({'a': 1});
+----
+1	11
+
+# a star and COLUMNS that make no column
+statement ok
+CREATE MACRO star_alias(d, e) AS TABLE
+WITH RECURSIVE r USING KEY (k, max(v + d.a + e.a) AS v) AS (
+	SELECT 1 AS k, 10 AS v, * EXCLUDE (x) AS d, COLUMNS(* EXCLUDE (x)) + 1 AS e FROM (SELECT 0 AS x)
+	UNION ALL SELECT r.k, r.v FROM r WHERE false
+)
+SELECT * FROM r;
+
+query II
+SELECT * FROM star_alias({'a': 1}, {'a': 2});
+----
+1	13
+
+# a column with the name of a SQL value function
+statement ok
+CREATE MACRO value_function_name(d) AS TABLE
+WITH RECURSIVE r(k, "user") USING KEY (k, max("user" + d.a) AS "user") AS (
+	VALUES (1, 10) UNION ALL SELECT k + 1, "user" + 1 FROM r WHERE k < 2
+)
+SELECT * FROM r ORDER BY k;
+
+query II
+SELECT * FROM value_function_name({'a': 1});
+----
+1	11
+2	12
+
+# a lambda parameter hides the macro parameter, and its fields are read from it
+statement ok
+CREATE MACRO in_lambda(d) AS TABLE
+WITH RECURSIVE r(k, x) USING KEY (k, max(list_transform([{'a': 5}], lambda x: x.a + d)[1]) AS x) AS (
+	VALUES (1, 10) UNION ALL SELECT k + 1, x + 1 FROM r WHERE k < 2
+)
+SELECT * FROM r ORDER BY k;
+
+query II
+SELECT * FROM in_lambda(1);
+----
+1	6
+2	6
+
+statement ok
+CREATE MACRO lambda_hides(d) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(v + list_transform([{'a': 5}], lambda d: d.a)[1]) AS v) AS (
+	VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+)
+SELECT * FROM r ORDER BY k;
+
+query II
+SELECT * FROM lambda_hides({'a': 500});
+----
+1	15
+2	16
+
+# behind the lambda the name is the macro parameter again
+statement ok
+CREATE MACRO behind_lambda(d) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(v + list_transform([-2], lambda d: d.abs())[1] + d.abs()) AS v) AS (
+	VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+)
+SELECT * FROM r ORDER BY k;
+
+query II
+SELECT * FROM behind_lambda(-100);
+----
+1	112
+2	113
+
+# in a scalar macro, in a macro of a WITH clause, and with a method from there
+statement ok
+CREATE MACRO scalar_macro(d) AS (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(v + d.a.abs()) AS v) AS (
+		VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+	)
+	SELECT max(v) FROM r
+);
+
+query I
+SELECT scalar_macro({'a': -1});
+----
+12
+
+statement ok
+CREATE TEMP MACRO nested_macros(d, e) AS TABLE
+WITH MACRO plus_one(x) AS x + 1, MACRO m(d) AS TABLE (
+	WITH RECURSIVE r(k, v) USING KEY (k, max(v + d.a + e.a + d.a.plus_one()) AS v) AS (
+		VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+	)
+	SELECT * FROM r ORDER BY k
+)
+SELECT * FROM m({'a': d});
+
+query II
+SELECT * FROM nested_macros(1, {'a': 100});
+----
+1	113
+2	114
+
+# a view over the macro
+statement ok
+CREATE VIEW over_field AS SELECT * FROM field({'a': 1});
+
+query II
+FROM over_field;
+----
+1	11
+2	12
+
+# a parameter on each side of a JSON arrow
+require json
+
+statement ok
+CREATE MACRO json_arrow(d, e) AS TABLE
+WITH RECURSIVE r(k, v) USING KEY (k, max(v + (d.j -> e.p.lower())::INTEGER) AS v) AS (
+	VALUES (1, 10) UNION ALL SELECT k + 1, v + 1 FROM r WHERE k < 2
+)
+SELECT * FROM r ORDER BY k;
+
+query II
+SELECT * FROM json_arrow({'j': '{"x": 5}'::JSON}, {'p': 'X'});
+----
+1	15
+2	16

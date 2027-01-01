@@ -30,11 +30,27 @@ double MultiplyOperator::Operation(double left, double right) {
 	return result;
 }
 
+//! Multiplies the months or the days of an interval by a large factor, only the result has to fit into 32 bits
+static int32_t MultiplyIntervalField(int32_t left, int64_t right) {
+	int64_t result;
+	int32_t result32;
+	if (!TryMultiplyOperator::Operation<int64_t, int64_t, int64_t>(left, right, result) ||
+	    !TryCast::Operation(result, result32)) {
+		throw OutOfRangeException("Overflow in multiplication of INT32 (%d * %d)!", left, right);
+	}
+	return result32;
+}
+
 template <>
 interval_t MultiplyOperator::Operation(interval_t left, int64_t right) {
-	const auto right32 = Cast::Operation<int64_t, int32_t>(right);
-	left.months = MultiplyOperatorOverflowCheck::Operation<int32_t, int32_t, int32_t>(left.months, right32);
-	left.days = MultiplyOperatorOverflowCheck::Operation<int32_t, int32_t, int32_t>(left.days, right32);
+	int32_t right32;
+	if (TryCast::Operation(right, right32)) {
+		left.months = MultiplyOperatorOverflowCheck::Operation<int32_t, int32_t, int32_t>(left.months, right32);
+		left.days = MultiplyOperatorOverflowCheck::Operation<int32_t, int32_t, int32_t>(left.days, right32);
+	} else {
+		left.months = MultiplyIntervalField(left.months, right);
+		left.days = MultiplyIntervalField(left.days, right);
+	}
 	left.micros = MultiplyOperatorOverflowCheck::Operation<int64_t, int64_t, int64_t>(left.micros, right);
 	return left;
 }

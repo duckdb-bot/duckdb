@@ -1,0 +1,178 @@
+# name: test/sql/subquery/any_all/any_all_decimal_scale.test
+# description: IN, ANY and ALL over a subquery compare decimals in the scale of both sides
+# group: [any_all]
+
+statement ok
+SET max_decimal_width = 38;
+
+statement ok
+CREATE TABLE amounts AS SELECT 2::DECIMAL(38,0) AS amount;
+
+statement ok
+CREATE TABLE prices AS SELECT 1.5::DECIMAL(38,20) AS price;
+
+# the two types need 58 digits together and the comparison keeps the 20 decimal places
+query II
+SELECT amount IN (SELECT price FROM prices), amount NOT IN (SELECT price FROM prices) FROM amounts;
+----
+false	true
+
+query I
+SELECT count(*) FROM amounts WHERE amount IN (SELECT price FROM prices);
+----
+0
+
+query IIIIII
+SELECT amount = ANY (SELECT price FROM prices), amount <> ANY (SELECT price FROM prices),
+       amount < ANY (SELECT price FROM prices), amount <= ANY (SELECT price FROM prices),
+       amount > ANY (SELECT price FROM prices), amount >= ANY (SELECT price FROM prices)
+FROM amounts;
+----
+false	true	false	false	true	true
+
+query IIIIII
+SELECT amount = ALL (SELECT price FROM prices), amount <> ALL (SELECT price FROM prices),
+       amount < ALL (SELECT price FROM prices), amount <= ALL (SELECT price FROM prices),
+       amount > ALL (SELECT price FROM prices), amount >= ALL (SELECT price FROM prices)
+FROM amounts;
+----
+false	true	false	false	true	true
+
+# the value with decimal places on the left
+query IIII
+SELECT price IN (SELECT amount FROM amounts), price < ANY (SELECT amount FROM amounts),
+       price >= ALL (SELECT amount FROM amounts), price <> ALL (SELECT amount FROM amounts)
+FROM prices;
+----
+false	true	false	true
+
+# one digit in the last decimal place
+query II
+SELECT 2::DECIMAL(19,0) IN (SELECT 2.00000000000000000001::DECIMAL(38,20)),
+       2::DECIMAL(19,0) < ANY (SELECT 2.00000000000000000001::DECIMAL(38,20));
+----
+false	true
+
+statement ok
+CREATE TABLE more_amounts AS SELECT i::DECIMAL(38,0) AS amount FROM range(-1, 4) t(i);
+
+statement ok
+CREATE TABLE more_prices AS SELECT p::DECIMAL(38,20) AS price FROM (VALUES (-0.5), (1.5), (2), (2.5)) t(p);
+
+query IIII
+SELECT amount, amount IN (SELECT price FROM more_prices), amount > ALL (SELECT price FROM more_prices),
+       amount <= ANY (SELECT price FROM more_prices)
+FROM more_amounts ORDER BY amount;
+----
+-1	false	false	true
+0	false	false	true
+1	false	false	true
+2	true	false	true
+3	false	true	false
+
+# a subquery that refers to the outer row
+query I
+SELECT amount FROM more_amounts
+WHERE amount IN (SELECT price FROM more_prices WHERE price < more_amounts.amount + 1) ORDER BY amount;
+----
+2
+
+# a NULL in the subquery
+statement ok
+INSERT INTO more_prices VALUES (NULL);
+
+query III
+SELECT amount, amount IN (SELECT price FROM more_prices), amount NOT IN (SELECT price FROM more_prices)
+FROM more_amounts ORDER BY amount;
+----
+-1	NULL	NULL
+0	NULL	NULL
+1	NULL	NULL
+2	true	false
+3	NULL	NULL
+
+# rows with the decimal in either place
+query III
+SELECT (amount, 1) IN (SELECT price, 1 FROM prices), (1, amount) IN (SELECT 1, price FROM prices),
+       (amount, 1) NOT IN (SELECT price, 1 FROM prices)
+FROM amounts;
+----
+false	false	true
+
+# rows with the other comparisons
+query IIIII
+SELECT (amount, 1) > ANY (SELECT price, 1 FROM prices), (amount, 1) <= ANY (SELECT price, 1 FROM prices),
+       (1, amount) > ANY (SELECT 1, price FROM prices), (1, amount) <= ALL (SELECT 1, price FROM prices),
+       (amount, 1) <> ANY (SELECT price, 1 FROM prices)
+FROM amounts;
+----
+true	false	true	false	true
+
+# a list, a struct and a row as the compared value
+query III
+SELECT [amount] IN (SELECT [price] FROM prices), {'a': amount} IN (SELECT {'a': price} FROM prices),
+       (amount, 1) IN (SELECT (price, 1) FROM prices)
+FROM amounts;
+----
+false	false	false
+
+# rows with a nested field
+query II
+SELECT ((amount, 1), 2) > ANY (SELECT (price, 1), 2 FROM prices), ([amount], 1) IN (SELECT [price], 1 FROM prices)
+FROM amounts;
+----
+true	false
+
+# comparisons without a subquery
+query IIII
+SELECT amount = price, amount > price, amount IN (price), amount BETWEEN price AND price FROM amounts, prices;
+----
+false	true	false	false
+
+# other numeric types on the left
+query IIII
+SELECT 2 IN (SELECT price FROM prices), 2::HUGEINT IN (SELECT price FROM prices),
+       1.5::DOUBLE IN (SELECT price FROM prices), 1.5::DECIMAL(18,1) IN (SELECT price FROM prices);
+----
+false	false	true	true
+
+# the largest HUGEINT has 39 digits
+query I
+SELECT 170141183460469231731687303715884105727::HUGEINT IN (SELECT 1::BIGINT);
+----
+false
+
+# a NULL constant on the left
+query I
+SELECT NULL IN (SELECT price FROM prices);
+----
+NULL
+
+# a text constant on the left
+query II
+SELECT '2' IN (SELECT price FROM prices), '1.5' IN (SELECT price FROM prices);
+----
+false	true
+
+# a value that does not fit the type of the comparison is an error, with and without a subquery
+statement error
+SELECT 123456789012345678901234567890::DECIMAL(38,0) IN (SELECT price FROM prices);
+----
+to type DECIMAL(38,20) failed: value is out of range
+
+statement error
+SELECT 123456789012345678901234567890::DECIMAL(38,0) = price FROM prices;
+----
+to type DECIMAL(38,20) failed: value is out of range
+
+# under the default limit the large value is compared as well
+statement ok
+RESET max_decimal_width;
+
+query IIII
+SELECT amount IN (SELECT price FROM prices), amount > ALL (SELECT price FROM prices),
+       (1, amount) > ANY (SELECT 1, price FROM prices),
+       123456789012345678901234567890::DECIMAL(38,0) IN (SELECT price FROM prices)
+FROM amounts;
+----
+false	true	true	false

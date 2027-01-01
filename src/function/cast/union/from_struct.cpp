@@ -1,4 +1,5 @@
 #include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/union_vector.hpp"
@@ -67,6 +68,7 @@ bool StructToUnionCast::Cast(Vector &source, Vector &result, idx_t count, CastPa
 	D_ASSERT(source.GetType().id() == LogicalTypeId::STRUCT);
 	D_ASSERT(result.GetType().id() == LogicalTypeId::UNION);
 	D_ASSERT(cast_data.target.id() == LogicalTypeId::UNION);
+	(void)cast_data;
 
 	auto &source_children = StructVector::GetEntries(source);
 	auto &target_children = StructVector::GetEntries(result);

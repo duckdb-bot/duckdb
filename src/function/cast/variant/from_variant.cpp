@@ -1085,11 +1085,21 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 			break;
 		}
 		case LogicalTypeId::UNION: {
-			error = "Can't convert VARIANT";
+			// A VARIANT does not tell which member holds its value, so only a NULL converts
+			auto &variant = conversion_data.variant;
+			bool all_null = true;
 			for (idx_t i = 0; i < count; i++) {
+				const auto row_index = row.IsValid() ? row.GetIndex() : i;
+				if (!FlatVector::IsNull(result, offset + i) && variant.RowIsValid(row_index) &&
+				    variant.GetTypeId(row_index, sel[i]) != VariantLogicalType::VARIANT_NULL) {
+					all_null = false;
+				}
 				FlatVector::SetNull(result, offset + i, true);
 			}
-			return false;
+			if (!all_null) {
+				error = "Can't convert VARIANT";
+			}
+			return all_null;
 		}
 		default: {
 			error = StringUtil::Format("Nested type: '%s' not handled, can't convert VARIANT", target_type.ToString());

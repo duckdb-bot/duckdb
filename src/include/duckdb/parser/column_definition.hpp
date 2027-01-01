@@ -20,6 +20,7 @@ struct RenameColumnInfo;
 struct RenameTableInfo;
 
 class ColumnDefinition;
+class ColumnList;
 
 //! A column of a table.
 class ColumnDefinition {
@@ -89,6 +90,8 @@ public:
 	void SetGeneratedExpression(unique_ptr<ParsedExpression> expression);
 	void ChangeGeneratedExpressionType(const LogicalType &type);
 	void GetListOfDependencies(vector<string> &dependencies) const;
+	//! Writes the JSON operator -> in the generated expression as json_extract
+	void ReplaceJSONArrows(const ColumnList &columns);
 
 	Identifier GetName() const;
 

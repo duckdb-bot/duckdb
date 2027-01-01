@@ -1,7 +1,10 @@
 #include "duckdb/parser/column_definition.hpp"
+#include "duckdb/parser/column_list.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/common/exception/parser_exception.hpp"
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/common/sql_identifier.hpp"
@@ -189,6 +192,36 @@ static void InnerGetListOfDependencies(ParsedExpression &expr, vector<string> &d
 void ColumnDefinition::GetListOfDependencies(vector<string> &dependencies) const {
 	D_ASSERT(Generated());
 	InnerGetListOfDependencies(*expression, dependencies);
+}
+
+static void InnerReplaceJSONArrows(unique_ptr<ParsedExpression> &expr, const ColumnList &columns) {
+	ParsedExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<ParsedExpression> &child) { InnerReplaceJSONArrows(child, columns); });
+	if (expr->GetExpressionClass() != ExpressionClass::LAMBDA) {
+		return;
+	}
+	auto &arrow = expr->Cast<LambdaExpression>();
+	if (arrow.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD) {
+		return;
+	}
+	string error_message;
+	for (auto &parameter : arrow.ExtractColumnRefExpressions(error_message)) {
+		if (!columns.ColumnExists(parameter.get().Cast<ColumnRefExpression>().GetColumnName())) {
+			// a lambda parameter
+			return;
+		}
+	}
+	vector<unique_ptr<ParsedExpression>> arguments;
+	arguments.push_back(std::move(arrow.LeftMutable()));
+	arguments.push_back(std::move(arrow.RightMutable()));
+	auto extract = make_uniq<FunctionExpression>("json_extract", std::move(arguments));
+	extract->SetQueryLocation(expr->GetQueryLocation());
+	expr = std::move(extract);
+}
+
+void ColumnDefinition::ReplaceJSONArrows(const ColumnList &columns) {
+	D_ASSERT(Generated());
+	InnerReplaceJSONArrows(expression, columns);
 }
 
 Identifier ColumnDefinition::GetName() const {

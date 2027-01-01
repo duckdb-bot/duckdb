@@ -57,7 +57,8 @@ static void WriteStringStreamToFile(FileSystem &fs, stringstream &ss, const stri
 	handle.reset();
 }
 
-static void WriteCopyStatement(FileSystem &fs, stringstream &ss, CopyInfo &info, ExportedTableData &exported_table) {
+static void WriteCopyStatement(FileSystem &fs, stringstream &ss, CopyInfo &info, ExportedTableData &exported_table,
+                               const TableCatalogEntry &table) {
 	ss << "COPY ";
 
 	//! NOTE: The catalog is explicitly not set here
@@ -76,6 +77,25 @@ static void WriteCopyStatement(FileSystem &fs, stringstream &ss, CopyInfo &info,
 		// empty strings are written as quoted empty values, which must not be read back as NULL
 		if (info.options.find("allow_quoted_nulls") == info.options.end()) {
 			ss << ", allow_quoted_nulls false";
+		}
+	}
+	if (info.format == "geojson" || info.format == "geojsonl") {
+		// a Feature holds its geometry and its id without the names of their columns, which are the first GEOMETRY
+		// column and the column named id
+		bool find_geometry = info.options.find("geometry_column") == info.options.end();
+		const bool find_id = info.options.find("id_column") == info.options.end();
+		for (auto &column : table.GetColumns().Physical()) {
+			// without the options the reader looks up the keys of the Feature in the spelling of the columns
+			const auto &name = column.Name().GetIdentifierName();
+			if (find_geometry && column.Type().id() == LogicalTypeId::GEOMETRY) {
+				find_geometry = false;
+				if (name != "geometry") {
+					ss << ", geometry_column " << SQLString(name);
+				}
+			}
+			if (find_id && column.Name() == "id" && name != "id") {
+				ss << ", id_column " << SQLString(name);
+			}
 		}
 	}
 	for (auto &copy_option : info.options) {
@@ -239,7 +259,7 @@ SourceResultType PhysicalExport::GetDataInternal(ExecutionContext &context, Data
 	stringstream load_ss;
 	for (idx_t i = 0; i < exported_tables->data.size(); i++) {
 		auto exported_table_info = exported_tables->data[i].table_data;
-		WriteCopyStatement(fs, load_ss, *info, exported_table_info);
+		WriteCopyStatement(fs, load_ss, *info, exported_table_info, exported_tables->data[i].entry);
 	}
 	WriteStringStreamToFile(fs, load_ss, fs.JoinPath(info->file_path, "load.sql"));
 	state.finished = true;

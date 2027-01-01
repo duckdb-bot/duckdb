@@ -152,6 +152,9 @@ void JSONScan::AddReadJSONParameters(TableFunction &table_function) {
 		options.Add("columns", LogicalType::ANY)
 		    .Add("auto_detect", LogicalType::BOOLEAN)
 		    .Add("geojson", LogicalType::BOOLEAN)
+		    .Add("geometry_column", LogicalType::VARCHAR)
+		    .Add("id_column", LogicalType::VARCHAR)
+		    .Add("bbox", LogicalType::BOOLEAN)
 		    .Add("sample_size", LogicalType::BIGINT)
 		    .Add("dateformat", LogicalType::VARCHAR)
 		    .Add("date_format", LogicalType::VARCHAR)
@@ -174,6 +177,12 @@ void JSONScan::AddAutoDetectParameters(TableFunction &table_function) {
 
 bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const Value &value,
                            JSONReaderOptions &options) {
+	if (key == "geometry_column" || key == "id_column") {
+		// NULL says that no column reads this member of a Feature, as it does for COPY ... TO
+		auto &column = key == "geometry_column" ? options.geometry_column : options.id_column;
+		column = value.IsNull() ? string() : StringValue::Get(value);
+		return true;
+	}
 	if (value.IsNull()) {
 		throw BinderException("Cannot use NULL as argument to key %s", key);
 	}
@@ -248,6 +257,13 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 	}
 	if (key == "geojson") {
 		options.geojson = BooleanValue::Get(value);
+		return true;
+	}
+	if (key == "bbox") {
+		if (BooleanValue::Get(value)) {
+			// COPY ... TO generates the member from the geometry then, so that it is no column
+			options.bbox_column = string();
+		}
 		return true;
 	}
 	if (key == "sample_size") {
@@ -396,6 +412,18 @@ void JSONScan::BindSchema(ClientContext &context, JSONScanData &json_data, Multi
 		const auto first_file = files.GetFirstFile().path;
 		options.geojson =
 		    StringUtil::CIEndsWith(first_file, ".geojson") || StringUtil::CIEndsWith(first_file, ".geojsonl");
+	}
+	if (!options.geojson.value() &&
+	    (options.geometry_column.has_value() || options.id_column.has_value() || options.bbox_column.has_value())) {
+		throw BinderException("%s is an option for GeoJSON, which is read from a file named .geojson or .geojsonl, or "
+		                      "with the option GEOJSON",
+		                      options.geometry_column.has_value() ? "GEOMETRY_COLUMN"
+		                      : options.id_column.has_value()     ? "ID_COLUMN"
+		                                                          : "BBOX");
+	}
+	const auto geometry_column = options.geometry_column.value_or("");
+	if (!geometry_column.empty() && StringUtil::CIEquals(geometry_column, options.id_column.value_or(""))) {
+		throw BinderException("GEOMETRY_COLUMN and ID_COLUMN cannot name the same column \"%s\"", geometry_column);
 	}
 	// COPY ... FROM hardcodes RECORDS because it takes its columns from the target table. For GeoJSON we still
 	// need to know whether those columns live in a Feature's "properties", so let the structure decide.

@@ -16,8 +16,17 @@ inline void ColumnCountResult::InternalAddRow() {
 	const idx_t column_count = current_column_count + 1;
 	column_counts[result_position].number_of_columns = column_count;
 	column_counts[result_position].empty_lines = empty_lines;
+	column_counts[result_position].line = lines_read + 1;
 	rows_per_column_count[column_count]++;
 	current_column_count = 0;
+}
+
+void ColumnCountResult::SetError() {
+	if (!error) {
+		error_position = result_position;
+		error_line = lines_read + 1;
+	}
+	error = true;
 }
 
 idx_t ColumnCountResult::GetMostFrequentColumnCount() const {
@@ -55,11 +64,12 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 		    result.last_position.GetGlobalPosition(result.state_machine.options.buffer_size_option.GetValue(), false),
 		    result.state_machine.options.file_path);
 		result.error_handler.Error(error);
-		result.error = true;
+		result.SetError();
 	}
 	result.InternalAddRow();
 	result.last_position = cur_position;
 	if (!result.states.EmptyLastValue()) {
+		result.first_filled_line = MinValue<idx_t>(result.first_filled_line, result.lines_read + 1);
 		idx_t col_count_idx = result.result_position;
 		for (idx_t i = 0; i < result.result_position + 1; i++) {
 			if (!result.column_counts[col_count_idx].last_value_always_empty) {
@@ -99,8 +109,8 @@ bool ColumnCountResult::UnsetComment(ColumnCountResult &result, idx_t buffer_pos
 }
 
 void ColumnCountResult::InvalidState(ColumnCountResult &result) {
+	result.SetError();
 	result.result_position = 0;
-	result.error = true;
 }
 
 bool ColumnCountResult::EmptyLine(ColumnCountResult &result, idx_t buffer_pos) {
@@ -183,7 +193,7 @@ void ColumnCountScanner::FinalizeChunkProcess() {
 				if (states.IsQuotedCurrent() && !states.IsUnquoted() &&
 				    !state_machine->state_machine_options.LineRecords() && !open_quote_is_value) {
 					// the file ended inside a quote that never closed, which only line records accept as a NULL field
-					result.error = true;
+					result.SetError();
 					return;
 				}
 				if (states.EmptyLine() || states.NewRow() || states.IsCurrentNewRow() || states.IsNotSet()) {
@@ -217,7 +227,7 @@ void ColumnCountScanner::FinalizeChunkProcess() {
 					                                result.state_machine.options.buffer_size_option.GetValue(), false),
 					                            result.state_machine.options.file_path);
 					error_handler->Error(error);
-					result.error = true;
+					result.SetError();
 					return;
 				}
 			}

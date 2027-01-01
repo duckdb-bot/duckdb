@@ -121,6 +121,8 @@ private:
 	bool best_candidate_is_strict = false;
 	//! Current Candidates being considered
 	vector<unique_ptr<ColumnCountScanner>> candidates;
+	//! The last row that a candidate was dropped for, without a number of columns when the row has an error
+	ColumnCount dropping_row;
 	//! Reference to original CSV Options, it will be modified as a result of the sniffer.
 	CSVReaderOptions &options;
 	//! The multi-file reader options
@@ -153,7 +155,7 @@ private:
 	void RefineCandidates();
 
 	//! Checks if candidate still produces good values for the next chunk
-	bool RefineCandidateNextChunk(ColumnCountScanner &candidate) const;
+	bool RefineCandidateNextChunk(ColumnCountScanner &candidate);
 
 	//! ------------------------------------------------------//
 	//! ------------------- Type Detection ------------------ //

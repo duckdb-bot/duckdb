@@ -448,7 +448,7 @@ CSVError CSVError::HeaderSniffingError(const CSVReaderOptions &options, const ve
 }
 
 CSVError CSVError::SniffingError(const CSVReaderOptions &options, const string &search_space, idx_t max_columns_found,
-                                 SetColumns &set_columns, bool type_detection) {
+                                 SetColumns &set_columns, bool type_detection, const string &row_error) {
 	std::ostringstream error;
 	// 1. Which file
 	error << "Error when sniffing file \"" << options.file_path << "\"." << '\n';
@@ -459,6 +459,7 @@ CSVError CSVError::SniffingError(const CSVReaderOptions &options, const string &
 	} else {
 		error << "dialect" << '\n';
 	}
+	error << row_error;
 
 	// 2. What was the search space?
 	error << "The search space used was:" << '\n';

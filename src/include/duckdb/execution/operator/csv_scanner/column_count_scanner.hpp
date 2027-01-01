@@ -29,6 +29,8 @@ struct ColumnCount {
 	bool is_mid_comment = false;
 	//! Number of empty lines before this value
 	idx_t empty_lines = 0;
+	//! The line on which the row starts
+	idx_t line = 0;
 };
 
 class ColumnCountResult : public ScannerResult {
@@ -44,6 +46,11 @@ public:
 	vector<ColumnCount> column_counts;
 	idx_t current_column_count = 0;
 	bool error = false;
+	//! The position of the first row with an error, and the line on which it starts
+	idx_t error_position = 0;
+	idx_t error_line = 0;
+	//! The line of the first row that does not end in an empty value
+	idx_t first_filled_line = NumericLimits<idx_t>::Maximum();
 	idx_t result_position = 0;
 
 	idx_t cur_buffer_idx = 0;
@@ -61,6 +68,8 @@ public:
 	static inline bool AddRow(ColumnCountResult &result, idx_t buffer_pos);
 	//! Behavior when hitting an invalid state
 	static inline void InvalidState(ColumnCountResult &result);
+	//! Marks the row that is read now as one with an error
+	void SetError();
 	//! Handles QuotedNewline State
 	static inline void QuotedNewLine(ColumnCountResult &result);
 	//! Handles EmptyLine states

@@ -3,8 +3,8 @@
 namespace duckdb {
 
 ColumnCountResult::ColumnCountResult(CSVStates &states, CSVStateMachine &state_machine, idx_t result_size,
-                                     CSVErrorHandler &error_handler)
-    : ScannerResult(states, state_machine, result_size), error_handler(error_handler) {
+                                     CSVErrorHandler &error_handler, idx_t &lines_read)
+    : ScannerResult(states, state_machine, result_size), error_handler(error_handler), lines_read(lines_read) {
 	column_counts.resize(result_size);
 }
 
@@ -16,8 +16,17 @@ inline void ColumnCountResult::InternalAddRow() {
 	const idx_t column_count = current_column_count + 1;
 	column_counts[result_position].number_of_columns = column_count;
 	column_counts[result_position].empty_lines = empty_lines;
+	column_counts[result_position].line = lines_read + 1;
 	rows_per_column_count[column_count]++;
 	current_column_count = 0;
+}
+
+void ColumnCountResult::SetError() {
+	if (!error) {
+		error_position = result_position;
+		error_line = lines_read + 1;
+	}
+	error = true;
 }
 
 idx_t ColumnCountResult::GetMostFrequentColumnCount() const {
@@ -44,7 +53,7 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 	const LinePosition cur_position(result.cur_buffer_idx, buffer_pos + 1, result.current_buffer_size);
 	if (cur_position - result.last_position > result.state_machine.options.maximum_line_size.GetValue() &&
 	    buffer_pos != NumericLimits<idx_t>::Maximum()) {
-		LinesPerBoundary lines_per_batch;
+		LinesPerBoundary lines_per_batch(0, result.lines_read);
 		FullLinePosition current_line_position;
 		current_line_position.begin = result.last_position;
 		current_line_position.end = cur_position;
@@ -55,11 +64,12 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 		    result.last_position.GetGlobalPosition(result.state_machine.options.buffer_size_option.GetValue(), false),
 		    result.state_machine.options.file_path);
 		result.error_handler.Error(error);
-		result.error = true;
+		result.SetError();
 	}
 	result.InternalAddRow();
 	result.last_position = cur_position;
 	if (!result.states.EmptyLastValue()) {
+		result.first_filled_line = MinValue<idx_t>(result.first_filled_line, result.lines_read + 1);
 		idx_t col_count_idx = result.result_position;
 		for (idx_t i = 0; i < result.result_position + 1; i++) {
 			if (!result.column_counts[col_count_idx].last_value_always_empty) {
@@ -99,8 +109,8 @@ bool ColumnCountResult::UnsetComment(ColumnCountResult &result, idx_t buffer_pos
 }
 
 void ColumnCountResult::InvalidState(ColumnCountResult &result) {
+	result.SetError();
 	result.result_position = 0;
-	result.error = true;
 }
 
 bool ColumnCountResult::EmptyLine(ColumnCountResult &result, idx_t buffer_pos) {
@@ -117,10 +127,13 @@ void ColumnCountResult::QuotedNewLine(ColumnCountResult &result) {
 ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manager,
                                        const shared_ptr<CSVStateMachine> &state_machine,
                                        shared_ptr<CSVErrorHandler> error_handler_p, idx_t result_size_p,
-                                       CSVIterator iterator)
+                                       CSVIterator iterator, idx_t lines_skipped)
     : BaseScanner(std::move(buffer_manager), state_machine, std::move(error_handler_p), true, nullptr, iterator),
-      result(states, *state_machine, result_size_p, *error_handler), column_count(1), result_size(result_size_p) {
+      result(states, *state_machine, result_size_p, *error_handler, lines_read), column_count(1),
+      result_size(result_size_p) {
 	sniffing = true;
+	// the lines skipped in front of the iterator count for the line numbers of errors
+	lines_read = lines_skipped;
 	idx_t actual_size = 0;
 	if (cur_buffer_handle) {
 		actual_size = cur_buffer_handle->actual_size;
@@ -180,7 +193,7 @@ void ColumnCountScanner::FinalizeChunkProcess() {
 				if (states.IsQuotedCurrent() && !states.IsUnquoted() &&
 				    !state_machine->state_machine_options.LineRecords() && !open_quote_is_value) {
 					// the file ended inside a quote that never closed, which only line records accept as a NULL field
-					result.error = true;
+					result.SetError();
 					return;
 				}
 				if (states.EmptyLine() || states.NewRow() || states.IsCurrentNewRow() || states.IsNotSet()) {
@@ -201,7 +214,7 @@ void ColumnCountScanner::FinalizeChunkProcess() {
 				result.current_buffer_size = cur_buffer_handle->actual_size;
 				// Do a quick check that the line is still sane
 				const LinePosition cur_position(result.cur_buffer_idx, 0, result.current_buffer_size);
-				LinesPerBoundary lines_per_batch;
+				LinesPerBoundary lines_per_batch(0, lines_read);
 				if (cur_position - result.last_position > result.state_machine.options.maximum_line_size.GetValue()) {
 					FullLinePosition current_line_position;
 					current_line_position.begin = result.last_position;
@@ -214,7 +227,7 @@ void ColumnCountScanner::FinalizeChunkProcess() {
 					                                result.state_machine.options.buffer_size_option.GetValue(), false),
 					                            result.state_machine.options.file_path);
 					error_handler->Error(error);
-					result.error = true;
+					result.SetError();
 					return;
 				}
 			}

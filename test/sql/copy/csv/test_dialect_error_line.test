@@ -1,0 +1,145 @@
+# name: test/sql/copy/csv/test_dialect_error_line.test
+# description: The error of the dialect detection names the line that stops the last dialect
+# group: [csv]
+
+statement ok
+CREATE TABLE lines AS SELECT range AS i, range || ',x' || range AS line FROM range(1, 12001);
+
+# one value is missing
+statement ok
+COPY (SELECT CASE WHEN i = 2501 THEN 'oh no' ELSE line END FROM lines ORDER BY i) TO '{TEST_DIR}/dialect_error_line.csv' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line.csv');
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 2501\nExpected Number of Columns: 2 Found: 1\nThe search space.*
+
+# the scan names the same line
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line.csv', delim = ',', quote = '', escape = '', comment = '');
+----
+<REGEX>:.*CSV Error on Line: 2501\nOriginal Line: oh no\nExpected Number of Columns: 2 Found: 1\n.*
+
+# skipped rows count
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line.csv', skip = 10);
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 2501\nExpected Number of Columns: 2 Found: 1\nThe search space.*
+
+# the first of two such lines, behind empty lines and in a later part of the sample
+statement ok
+COPY (SELECT CASE WHEN i = 1 THEN '1,a;b;c;d' WHEN i IN (10, 11, 3000) THEN '' WHEN i IN (10001, 11000) THEN i || ',a,b' ELSE line END FROM lines ORDER BY i) TO '{TEST_DIR}/dialect_error_line.csv' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line.csv');
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 10001\nExpected Number of Columns: 2 Found: 3\nThe search space.*
+
+# only the dialects with this quote can read line 2200, so the last of them stops later
+statement ok
+COPY (SELECT CASE WHEN i = 2200 THEN i || ',''a,b''' WHEN i = 2501 THEN 'oh no' ELSE line END FROM lines ORDER BY i) TO '{TEST_DIR}/dialect_error_line.csv' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line.csv');
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 2501\nExpected Number of Columns: 2 Found: 1\nThe search space.*
+
+# the dialects with this quote stop at line 2200, the others go on
+statement ok
+COPY (SELECT CASE WHEN i = 2200 THEN i || ',''a' WHEN i = 2201 THEN i || ',b''c' WHEN i = 2501 THEN 'oh no' ELSE line END FROM lines ORDER BY i) TO '{TEST_DIR}/dialect_error_line.csv' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line.csv');
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 2501\nExpected Number of Columns: 2 Found: 1\nThe search space.*
+
+# a value with a bad quote has no number of columns
+foreach value "a"b "a
+
+statement ok
+COPY (SELECT CASE WHEN i = 1 THEN '1,"x1"' WHEN i = 2501 THEN '2501,{value}' ELSE line END FROM lines ORDER BY i) TO '{TEST_DIR}/dialect_error_line.csv' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line.csv', quote = '"');
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 2501\nThe search space.*
+
+endloop
+
+# only the first bad line counts, also in front of a bad quote
+statement ok
+COPY (SELECT CASE WHEN i = 1 THEN '1,"x1"' WHEN i = 2400 THEN 'oh no' WHEN i = 2501 THEN '2501,"a"b' ELSE line END FROM lines ORDER BY i) TO '{TEST_DIR}/dialect_error_line.csv' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line.csv', quote = '"');
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 2400\nExpected Number of Columns: 2 Found: 1\nThe search space.*
+
+# the last dialects read line 2400 and stop at a line over the maximum size
+statement ok
+COPY (SELECT CASE WHEN i = 2400 THEN i || ',''a,b''' WHEN i IN (2501, 2600) THEN i || ',' || repeat('a', 2000) WHEN i = 2550 THEN 'oh no' ELSE line END FROM lines ORDER BY i) TO '{TEST_DIR}/dialect_error_line.csv' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line.csv', max_line_size = 1000);
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 2501\nThe search space.*
+
+# the number of given columns
+statement ok
+COPY (SELECT CASE WHEN i = 2049 THEN 'oh no' ELSE line END FROM lines ORDER BY i) TO '{TEST_DIR}/dialect_error_line.csv' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line.csv', columns = {'a': 'BIGINT', 'b': 'VARCHAR'});
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 2049\nExpected Number of Columns: 2 Found: 1\nThe search space.*
+
+# a delimiter at the end of every line is no column
+statement ok
+COPY (SELECT CASE WHEN i = 2049 THEN 'oh no' ELSE line || ',' END FROM lines ORDER BY i) TO '{TEST_DIR}/dialect_error_line_end.csv' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line_end.csv', columns = {'a': 'BIGINT', 'b': 'VARCHAR'});
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 2049\nExpected Number of Columns: 2 Found: 1\nThe search space.*
+
+# the line in front of this one is right
+statement ok
+COPY (SELECT CASE WHEN i = 2050 THEN 'oh no' ELSE line || ',' END FROM lines ORDER BY i) TO '{TEST_DIR}/dialect_error_line_end.csv' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line_end.csv', columns = {'a': 'BIGINT', 'b': 'VARCHAR'});
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 2050\nExpected Number of Columns: 2 Found: 1\nThe search space.*
+
+# one line has a value behind this delimiter
+statement ok
+COPY (SELECT line || CASE WHEN i = 2060 THEN ',y' ELSE ',' END FROM lines ORDER BY i) TO '{TEST_DIR}/dialect_error_line_end.csv' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line_end.csv', columns = {'a': 'BIGINT', 'b': 'VARCHAR'});
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 2060\nExpected Number of Columns: 2 Found: 3\nThe search space.*
+
+# one line has no such delimiter, its number of columns is right
+statement ok
+COPY (SELECT line || CASE WHEN i = 2060 THEN '' ELSE ',' END FROM lines ORDER BY i) TO '{TEST_DIR}/dialect_error_line_end.csv' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line_end.csv', columns = {'a': 'BIGINT', 'b': 'VARCHAR'});
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 2060\nThe search space.*
+
+# only this line has such a delimiter
+statement ok
+COPY (SELECT line || CASE WHEN i = 2049 THEN ',' ELSE '' END FROM lines ORDER BY i) TO '{TEST_DIR}/dialect_error_line_end.csv' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line_end.csv', columns = {'a': 'BIGINT', 'b': 'VARCHAR'});
+----
+<REGEX>:.*detect the CSV parsing dialect\nCSV Error on Line: 2049\nExpected Number of Columns: 2 Found: 3\nThe search space.*
+
+# no dialect reads the first lines, so there is no such line
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/dialect_error_line.csv', columns = {'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'});
+----
+<REGEX>:.*detect the CSV parsing dialect\nThe search space.*

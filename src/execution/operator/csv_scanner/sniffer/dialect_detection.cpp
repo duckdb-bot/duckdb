@@ -154,6 +154,7 @@ void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountSc
 		new_line_id = DetectNewLineDelimiter(*buffer_manager);
 	}
 	CSVIterator first_iterator;
+	idx_t lines_skipped = 0;
 	bool iterator_set = false;
 	for (const auto &comment : dialect_candidates.comment_candidates) {
 		for (const auto quote_escape_candidate : dialect_candidates.quote_escape_candidates) {
@@ -170,13 +171,14 @@ void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountSc
 				    make_shared_ptr<CSVStateMachine>(options, state_machine_options, state_machine_cache);
 				if (options.dialect_options.skip_rows.IsSetByUser()) {
 					if (!iterator_set) {
-						first_iterator = BaseScanner::SkipCSVRows(buffer_manager, sniffing_state_machine,
-						                                          options.dialect_options.skip_rows.GetValue());
+						first_iterator =
+						    BaseScanner::SkipCSVRows(buffer_manager, sniffing_state_machine,
+						                             options.dialect_options.skip_rows.GetValue(), lines_skipped);
 						iterator_set = true;
 					}
 					column_count_scanners.emplace_back(make_uniq<ColumnCountScanner>(
 					    buffer_manager, std::move(sniffing_state_machine), detection_error_handler,
-					    CSVReaderOptions::sniff_size, first_iterator));
+					    CSVReaderOptions::sniff_size, first_iterator, lines_skipped));
 					continue;
 				}
 				column_count_scanners.emplace_back(
@@ -503,21 +505,35 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	}
 }
 
-bool CSVSniffer::RefineCandidateNextChunk(ColumnCountScanner &candidate) const {
+bool CSVSniffer::RefineCandidateNextChunk(ColumnCountScanner &candidate) {
 	auto &sniffed_column_counts = candidate.ParseChunk();
-	for (idx_t i = 0; i < sniffed_column_counts.result_position; i++) {
+	// the rows behind an error say nothing about the dialect
+	const idx_t row_count =
+	    sniffed_column_counts.error ? sniffed_column_counts.error_position : sniffed_column_counts.result_position;
+	const bool null_padding = options.null_padding.GetValue();
+	const bool ignore_errors = options.ignore_errors.GetValue();
+	ColumnCount bad_row;
+	bad_row.line = sniffed_column_counts.error_line;
+	for (idx_t i = 0; i < row_count; i++) {
+		auto &row = sniffed_column_counts[i];
+		bool is_bad;
 		if (set_columns.IsSet()) {
-			return !set_columns.IsCandidateUnacceptable(
-			    sniffed_column_counts[i].number_of_columns, options.null_padding.GetValue(),
-			    options.ignore_errors.GetValue(), sniffed_column_counts[i].last_value_always_empty);
+			// only the first row is compared, it can have one more value while all rows end in an empty one
+			const bool last_value_always_empty = row.line < sniffed_column_counts.first_filled_line;
+			is_bad = set_columns.IsCandidateUnacceptable(sniffed_column_counts[0].number_of_columns, null_padding,
+			                                             ignore_errors, last_value_always_empty);
+		} else {
+			is_bad = max_columns_found != row.number_of_columns && !null_padding && !ignore_errors && !row.is_comment;
 		}
-		if (max_columns_found != sniffed_column_counts[i].number_of_columns &&
-		    (!options.null_padding.GetValue() && !options.ignore_errors.GetValue() &&
-		     !sniffed_column_counts[i].is_comment)) {
-			return false;
+		if (is_bad) {
+			bad_row = row;
+			break;
 		}
 	}
-	return true;
+	if (bad_row.line > dropping_row.line) {
+		dropping_row = bad_row;
+	}
+	return bad_row.line == 0;
 }
 
 void CSVSniffer::RefineCandidates() {
@@ -645,8 +661,17 @@ void CSVSniffer::DetectDialect() {
 		if (all_fail_max_line_size) {
 			error = line_error;
 		} else {
+			string row_error;
+			if (dropping_row.line > 0) {
+				row_error = "CSV Error on Line: " + to_string(dropping_row.line) + "\n";
+			}
+			const idx_t expected_columns = set_columns.IsSet() ? set_columns.Size() : max_columns_found;
+			if (dropping_row.number_of_columns > 0 && dropping_row.number_of_columns != expected_columns) {
+				row_error += "Expected Number of Columns: " + to_string(expected_columns) +
+				             " Found: " + to_string(dropping_row.number_of_columns) + "\n";
+			}
 			error = CSVError::SniffingError(options, dialect_candidates.Print(), max_columns_found_error, set_columns,
-			                                false);
+			                                false, row_error);
 		}
 		error_handler->Error(error, true);
 	}

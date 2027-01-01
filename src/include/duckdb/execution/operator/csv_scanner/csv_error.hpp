@@ -67,9 +67,9 @@ public:
 	static CSVError InvalidState(const CSVReaderOptions &options, idx_t current_column, LinesPerBoundary error_info,
 	                             string &csv_row, idx_t row_byte_position, optional_idx byte_position,
 	                             const String &current_path);
-	//! Produces an error message for a dialect sniffing error.
+	//! Produces an error message for a dialect sniffing error, row_error names the row that no dialect reads.
 	static CSVError SniffingError(const CSVReaderOptions &options, const string &search_space, idx_t max_columns_found,
-	                              SetColumns &set_columns, bool type_detection);
+	                              SetColumns &set_columns, bool type_detection, const string &row_error = string());
 	//! Produces an error message for a header sniffing error.
 	static CSVError HeaderSniffingError(const CSVReaderOptions &options, const vector<HeaderValue> &best_header_row,
 	                                    idx_t column_count, const string &delimiter);

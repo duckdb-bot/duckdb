@@ -34,7 +34,7 @@ struct AvgState {
 	T value;
 
 	void Combine(const AvgState<T> &other) {
-		this->count += other.count;
+		CombineStateInteger(this->count, other.count);
 		CombineSumStateValue(this->value, other.value);
 	}
 };
@@ -47,7 +47,7 @@ struct IntervalAvgState {
 	interval_t value;
 
 	void Combine(const IntervalAvgState &other) {
-		this->count += other.count;
+		CombineStateInteger(this->count, other.count);
 		this->value = AddOperator::Operation<interval_t, interval_t, interval_t>(this->value, other.value);
 	}
 };
@@ -61,7 +61,7 @@ struct KahanAvgState {
 	double err;
 
 	void Combine(const KahanAvgState &other) {
-		this->count += other.count;
+		CombineStateInteger(this->count, other.count);
 		KahanAddInternal(other.value, this->value, this->err);
 		this->err += other.err;
 	}

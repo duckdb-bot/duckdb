@@ -1,4 +1,5 @@
 #include "json_scan.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/static_string_table.hpp"
 #include "duckdb/function/file_compression_function.hpp"
@@ -14,6 +15,7 @@
 #include "json_schema_inference.hpp"
 #include "json_transform.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

@@ -1,4 +1,5 @@
 #include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/function/table/native_scan_job.hpp"
@@ -52,6 +53,8 @@
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/common/enums/pipeline_execution_order.hpp"
 
 namespace duckdb {
 
@@ -737,7 +740,8 @@ public:
 #ifdef DUCKDB_DEBUG_ASYNC_SINK_SOURCE
 		{
 			AsyncResult test_result;
-			if (AsyncResult::TryGenerateTestResult(test_result) && data_p.HandleBlocked(context, test_result)) {
+			if (AsyncResult::TryGenerateTestResult(context, test_result) &&
+			    data_p.HandleBlocked(context, test_result)) {
 				return;
 			}
 		}

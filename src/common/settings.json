@@ -402,6 +402,16 @@
         "index": 30
     },
     {
+        "name": "debug_async_scan_errors",
+        "section": "debug",
+        "description": "Inject test errors into native and Parquet scans in builds that force asynchronous execution.",
+        "type": "BOOLEAN",
+        "default_scope": "local",
+        "default_value": "false",
+        "is_debug": true,
+        "index": 183
+    },
+    {
         "name": "debug_checkpoint_abort",
         "section": "debug",
         "description": "Trigger an abort while checkpointing.",
@@ -1730,6 +1740,15 @@
         "default_scope": "local",
         "default_value": "1000",
         "index": 140
+    },
+    {
+        "name": "metadata_compaction",
+        "section": "storage",
+        "description": "Rewrite all metadata chains in a checkpoint when the existing metadata blocks are mostly free, so they can be freed.",
+        "type": "BOOLEAN",
+        "scope": "global",
+        "default_value": "true",
+        "index": 182
     },
     {
         "name": "nested_loop_join_threshold",

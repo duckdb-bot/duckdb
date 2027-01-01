@@ -33,10 +33,7 @@ bool IsTargetListFunction(ClientContext &context, const BoundFunctionExpression 
 	if (!entry) {
 		return false;
 	}
-	if (!entry->alias_of.empty()) {
-		return entry->alias_of == target_name;
-	}
-	return entry->name == target_name;
+	return entry->IsFunctionOrAlias(target_name);
 }
 
 bool IsStructPack(const BoundFunctionExpression &expr) {
@@ -206,7 +203,8 @@ unique_ptr<ListComprehensionMatch> MatchListComprehensionRewrite(ClientContext &
 		return nullptr;
 	}
 	auto &struct_pack = inner_base->Cast<BoundFunctionExpression>();
-	if (!IsStructPack(struct_pack)) {
+	// The rewrite discards any fields other than filter and result.
+	if (!IsStructPack(struct_pack) || struct_pack.GetChildren().size() != 2) {
 		return nullptr;
 	}
 	auto filter_expr = FindStructPackChildByName(struct_pack, "filter");

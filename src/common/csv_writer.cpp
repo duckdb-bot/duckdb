@@ -1,4 +1,5 @@
 #include "duckdb/common/csv_writer.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/serializer/async_file_writer.hpp"
 #include "duckdb/common/serializer/write_stream.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -121,6 +122,7 @@ void CSVWriter::Initialize(bool force) {
 
 void CSVWriter::WriteChunk(DataChunk &input, CSVWriterState &local_state) {
 	WriteChunk(input, *local_state.stream, options, local_state.written_anything, writer_options);
+	local_state.rows_buffered += input.size();
 
 	if (!local_state.require_manual_flush && local_state.stream->GetPosition() >= local_state.flush_size) {
 		Flush(local_state);
@@ -215,6 +217,7 @@ void CSVWriter::FlushInternal(CSVWriterState &local_state) {
 
 	written_anything = true;
 	bytes_written += local_state.stream->GetPosition();
+	rows_written += local_state.rows_buffered;
 	write_stream.WriteData(local_state.stream->GetData(), local_state.stream->GetPosition());
 
 	local_state.Reset();
@@ -227,6 +230,7 @@ void CSVWriter::ResetInternal(optional_ptr<CSVWriterState> local_state) {
 
 	written_anything = false;
 	bytes_written = 0;
+	rows_written = 0;
 }
 
 idx_t CSVWriter::BytesWritten() {
@@ -235,6 +239,14 @@ idx_t CSVWriter::BytesWritten() {
 		return bytes_written;
 	}
 	return bytes_written;
+}
+
+idx_t CSVWriter::RowsWritten() {
+	if (shared) {
+		lock_guard<mutex> flock(lock);
+		return rows_written;
+	}
+	return rows_written;
 }
 
 static idx_t GetFileSize(unique_ptr<BufferedFileWriter> &file_writer, idx_t &bytes_written) {

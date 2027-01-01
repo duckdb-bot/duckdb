@@ -39,6 +39,7 @@
 #include "parquet_file_metadata_cache.hpp"
 #include "parquet_reader.hpp"
 #include "parquet_types.h"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 class BaseStatistics;
@@ -694,7 +695,7 @@ AsyncResult ParquetReader::Scan(ClientContext &context, GlobalTableFunctionState
 #ifdef DUCKDB_DEBUG_ASYNC_SINK_SOURCE
 	{
 		AsyncResult test_result;
-		if (AsyncResult::TryGenerateTestResult(test_result)) {
+		if (AsyncResult::TryGenerateTestResult(context, test_result)) {
 			return test_result;
 		}
 	}

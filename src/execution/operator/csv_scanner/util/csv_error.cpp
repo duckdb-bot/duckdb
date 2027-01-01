@@ -367,7 +367,12 @@ CSVError CSVError::LineSizeError(const CSVReaderOptions &options, LinesPerBounda
                                  idx_t byte_position, const String &current_path) {
 	std::ostringstream error;
 	error << "Maximum line size of " << options.maximum_line_size.GetValue() << " bytes exceeded. ";
-	error << "Actual Size:" << csv_row.size() << " bytes." << '\n';
+	error << "Actual Size:" << csv_row.size() << " bytes";
+	if (csv_row.size() <= options.maximum_line_size.GetValue()) {
+		// the size of a line spans from the line break before it
+		error << " and the line break before it";
+	}
+	error << "." << '\n';
 
 	std::ostringstream how_to_fix_it;
 	how_to_fix_it << "Possible Solution: Change the maximum length size, e.g., max_line_size=" << csv_row.size() + 2

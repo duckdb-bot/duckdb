@@ -11,3 +11,37 @@ statement error
 FROM read_csv('{DATA_DIR}/csv/15473.csv', max_line_size = 1152921504606846976)
 ----
 MAX_LINE_SIZE option was set to 1152921504606846976, which is too large
+
+# the line break before a row is a part of its size
+statement ok
+COPY (SELECT '1,abcdef\x0A2,abcdef\x0A'::BLOB) TO '{TEST_DIR}/rows_of_8_bytes.csv' (FORMAT BLOB)
+
+statement error
+FROM read_csv('{TEST_DIR}/rows_of_8_bytes.csv', auto_detect = false, header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, max_line_size = 8)
+----
+Maximum line size of 8 bytes exceeded. Actual Size:8 bytes and the line break before it.
+
+query II
+FROM read_csv('{TEST_DIR}/rows_of_8_bytes.csv', auto_detect = false, header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, max_line_size = 9)
+----
+1	abcdef
+2	abcdef
+
+statement error
+FROM read_csv('{TEST_DIR}/rows_of_8_bytes.csv', auto_detect = false, header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, max_line_size = 7)
+----
+Maximum line size of 7 bytes exceeded. Actual Size:8 bytes.
+
+statement ok
+COPY (SELECT '1,abcdef\x0D\x0A2,abcdef\x0D\x0A'::BLOB) TO '{TEST_DIR}/rows_of_8_bytes_crlf.csv' (FORMAT BLOB)
+
+statement error
+FROM read_csv('{TEST_DIR}/rows_of_8_bytes_crlf.csv', auto_detect = false, header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, new_line = '\r\n', max_line_size = 9)
+----
+bytes and the line break before it.
+
+query II
+FROM read_csv('{TEST_DIR}/rows_of_8_bytes_crlf.csv', auto_detect = false, header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, new_line = '\r\n', max_line_size = 10)
+----
+1	abcdef
+2	abcdef

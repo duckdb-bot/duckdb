@@ -16,10 +16,16 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownUnnest(unique_ptr<LogicalOpe
 	// There are some expressions can not be pushed down. We should keep them
 	// and add an extra filter operator.
 	vector<unique_ptr<Expression>> remain_expressions;
+	bool has_volatile_filter = false;
+	for (auto &filter : filters) {
+		has_volatile_filter = has_volatile_filter || filter->filter->IsVolatile();
+	}
 	for (auto &filter : filters) {
 		auto &f = *filter;
 		// Keep volatile or unnest-dependent filters above UNNEST.
-		if (f.filter->IsVolatile() || f.bindings.count(unnest.unnest_index)) {
+		// A filter that can throw must not run on rows that a volatile filter removes.
+		if (f.filter->IsVolatile() || f.bindings.count(unnest.unnest_index) ||
+		    (has_volatile_filter && f.filter->CanThrow())) {
 			remain_expressions.push_back(std::move(f.filter));
 		} else {
 			// add the filter to the child pushdown

@@ -414,6 +414,13 @@ static bool PushEligibleFilterExpressionsIntoDelimJoinInputs(unique_ptr<LogicalO
 	vector<unique_ptr<Expression>> remaining_expressions;
 	auto expressions = std::move(filter.expressions);
 	LogicalFilter::SplitPredicates(expressions);
+	auto fits_into_input = [&](Expression &expr) {
+		return !ExpressionBarrier::Contains(expr) && FilterReferencesDelimInput(delim_join, expr);
+	};
+	bool keeps_volatile_filter = false;
+	for (auto &expr : expressions) {
+		keeps_volatile_filter = keeps_volatile_filter || (expr->IsVolatile() && !fits_into_input(*expr));
+	}
 	for (auto &expr : expressions) {
 		if (!projections.empty()) {
 			if (!ExpressionBarrier::Required(*expr) && !ExpressionBarrier::Contains(*expr)) {
@@ -428,7 +435,8 @@ static bool PushEligibleFilterExpressionsIntoDelimJoinInputs(unique_ptr<LogicalO
 			remaining_expressions.push_back(std::move(expr));
 			continue;
 		}
-		if (FilterReferencesDelimInput(delim_join, *expr)) {
+		// a filter that can throw must not run on rows that a volatile filter above the join removes
+		if (fits_into_input(*expr) && !(keeps_volatile_filter && expr->CanThrow())) {
 			AddFilterToOperator(delim_join.children[0], std::move(expr));
 			changed = true;
 			continue;

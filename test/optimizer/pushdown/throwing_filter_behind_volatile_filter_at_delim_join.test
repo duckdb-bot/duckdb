@@ -1,0 +1,103 @@
+# name: test/optimizer/pushdown/throwing_filter_behind_volatile_filter_at_delim_join.test
+# description: A filter that can throw stays behind a volatile filter of the same WHERE clause above a correlated subquery or a lateral join
+# group: [pushdown]
+
+statement ok
+CREATE TABLE bad AS SELECT 'bad' AS s, [1] AS l;
+
+statement ok
+CREATE TABLE keys AS SELECT 'bad' AS k;
+
+# random() < 0 removes every row before the cast sees it
+query I
+SELECT count(*) FROM bad WHERE random() < 0 AND s::DOUBLE > 0 AND EXISTS (SELECT 1 FROM keys WHERE keys.k = bad.s);
+----
+0
+
+query I
+SELECT count(*) FROM bad WHERE random() < 0 AND s::DOUBLE > 0 AND NOT EXISTS (SELECT 1 FROM keys WHERE keys.k = bad.s || 'x');
+----
+0
+
+query I
+SELECT count(*) FROM bad WHERE random() < 0 AND s::DOUBLE > 0 AND s IN (SELECT k FROM keys WHERE keys.k = bad.s);
+----
+0
+
+query I
+SELECT count(*) FROM bad WHERE random() < 0 AND s::DOUBLE > 0 AND (SELECT count(*) FROM keys WHERE keys.k = bad.s) = 1;
+----
+0
+
+query I
+SELECT count(*) FROM bad, LATERAL (SELECT bad.s || 'x' AS t) l WHERE random() < 0 AND s::DOUBLE > 0;
+----
+0
+
+query I
+SELECT count(*) FROM bad LEFT JOIN LATERAL (SELECT bad.s || 'x' AS t) l ON true WHERE random() < 0 AND s::DOUBLE > 0;
+----
+0
+
+query I
+SELECT count(*) FROM bad, LATERAL (SELECT unnest(bad.l) AS t) l WHERE random() < 0 AND s::DOUBLE > 0;
+----
+0
+
+query I
+SELECT count(*) FROM bad, UNNEST(bad.l) u(t) WHERE random() < 0 AND s::DOUBLE > 0;
+----
+0
+
+query I
+SELECT count(*) FROM bad, UNNEST(bad.l) u(t) WHERE random() < t - 1 AND s::DOUBLE > 0;
+----
+0
+
+# two subqueries
+query I
+SELECT count(*) FROM bad WHERE random() < 0 AND s::DOUBLE > 0 AND EXISTS (SELECT 1 FROM keys WHERE keys.k = bad.s) AND EXISTS (SELECT 1 FROM keys WHERE keys.k = bad.s || '');
+----
+0
+
+# a volatile filter that reads both sides of the lateral join
+query I
+SELECT count(*) FROM bad, LATERAL (SELECT bad.s || 'x' AS t) l WHERE random() < length(t) - length(s) - 1 AND s::DOUBLE > 0;
+----
+0
+
+# a volatile filter that only reads the table goes below the join together with the cast
+query I
+SELECT count(*) FROM bad WHERE random() < length(s) - 3 AND s::DOUBLE > 0 AND EXISTS (SELECT 1 FROM keys WHERE keys.k = bad.s);
+----
+0
+
+# the filter that stays behind still removes rows
+statement ok
+CREATE TABLE numbers AS SELECT i::VARCHAR AS s, [i, i] AS l FROM range(-2, 3) r(i);
+
+query I rowsort
+SELECT s FROM numbers WHERE random() < 1 AND s::DOUBLE > 0 AND EXISTS (SELECT 1 FROM range(-2, 3) r(i) WHERE i::VARCHAR = numbers.s);
+----
+1
+2
+
+query II rowsort
+SELECT s, t FROM numbers, LATERAL (SELECT numbers.s || 'x' AS t) l WHERE random() < 1 AND s::DOUBLE > 0;
+----
+1	1x
+2	2x
+
+query II rowsort
+SELECT s, t FROM numbers, UNNEST(numbers.l) u(t) WHERE random() < 1 AND s::DOUBLE > 0;
+----
+1	1
+1	1
+2	2
+2	2
+
+# the cast still fails when no volatile filter removes the row
+statement error
+SELECT count(*) FROM bad WHERE s::DOUBLE > 0 AND EXISTS (SELECT 1 FROM keys WHERE keys.k = bad.s);
+----
+Could not convert string 'bad' to DOUBLE

@@ -84,6 +84,15 @@ bool LambdaExpression::IsLambdaParameter(const vector<identifier_set_t> &lambda_
 	return false;
 }
 
+bool LambdaExpression::IsLambdaParameterField(const vector<identifier_set_t> &lambda_params,
+                                              const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+		return false;
+	}
+	auto &names = expr.Cast<ColumnRefExpression>().ColumnNames();
+	return names.size() > 1 && IsLambdaParameter(lambda_params, names[0]);
+}
+
 void LambdaExpression::FinalizeDeserialization(Deserializer &deserializer) {
 	if (syntax_type != LambdaSyntaxType::SINGLE_ARROW) {
 		return;

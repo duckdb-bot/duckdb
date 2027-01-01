@@ -1,7 +1,6 @@
 #include "duckdb/planner/column_qualifier.hpp"
 
 #include "duckdb/catalog/catalog_entry.hpp"
-#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -193,15 +192,6 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 	return nullptr;
 }
 
-//! Whether the function binds an arrow among its arguments as a lambda, a macro only passes the arrow on
-static bool BindsLambdas(optional_ptr<CatalogEntry> function_entry) {
-	if (!function_entry || function_entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
-		return false;
-	}
-	auto &functions = function_entry->Cast<ScalarFunctionCatalogEntry>().functions.functions;
-	return !functions.empty() && functions.front()->HasBindLambdaCallback();
-}
-
 void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params,
                                          const bool within_function_expression) {
 	bool next_within_function_expression = false;
@@ -254,7 +244,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 		// Aggregate arguments use JSON arrows, never lambda parameters.
 		if (function.IsLambdaFunction() &&
 		    (!function_entry || function_entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY)) {
-			return QualifyColumnNamesInLambda(function, lambda_params, BindsLambdas(function_entry));
+			return QualifyColumnNamesInLambda(function, lambda_params);
 		}
 
 		next_within_function_expression = true;
@@ -386,16 +376,30 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 	return func;
 }
 
-optional_ptr<CatalogEntry> ColumnQualifier::LookupFunction(const FunctionExpression &function, bool &has_receiver) {
+optional_ptr<CatalogEntry> ColumnQualifier::LookupFunction(Binder &binder, const FunctionExpression &function,
+                                                           const vector<identifier_set_t> &lambda_params,
+                                                           optional_ptr<vector<DummyBinding>> lambda_bindings,
+                                                           bool &has_receiver) {
+	ColumnQualifier qualifier(binder, lambda_bindings);
+	qualifier.definite_lambda_params = lambda_params;
 	FunctionQualification qualification;
-	auto func = ResolveFunction(function, qualification, false);
+	auto func = qualifier.ResolveFunction(function, qualification, false);
 	has_receiver = qualification.receiver != nullptr;
 	return func;
 }
 
-void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params,
-                                                 bool binds_lambdas) {
-	for (auto &child : function.GetArgumentsMutable()) {
+//! Whether the qualified name starts with a table of the query and one of its columns
+static bool IsTableColumn(Binder &binder, const ColumnRefExpression &col_ref) {
+	auto &names = col_ref.ColumnNames();
+	ErrorData error;
+	return binder.GetMatchingBinding(names[0], names[1], error);
+}
+
+void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function,
+                                                 vector<identifier_set_t> &lambda_params) {
+	auto &arguments = function.GetArgumentsMutable();
+	for (idx_t argument_idx = 0; argument_idx < arguments.size(); argument_idx++) {
+		auto &child = arguments[argument_idx];
 		if (child.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
 			// not a lambda expression
 			QualifyColumnNames(child.GetExpressionMutable(), lambda_params, true);
@@ -407,40 +411,36 @@ void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function, v
 		auto &lambda_expr = child.GetExpressionMutable()->Cast<LambdaExpression>();
 		string error_message;
 		auto column_ref_expressions = lambda_expr.ExtractColumnRefExpressions(error_message);
-
-		if (!error_message.empty()) {
+		// an arrow is the JSON operator where the call takes no lambda
+		const bool is_arrow = lambda_expr.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD;
+		if (!error_message.empty() ||
+		    (is_arrow && !ExpressionBinder(binder, binder.context)
+		                      .ArrowCanBeLambda(function, argument_idx, false, lambda_params))) {
 			// possibly a JSON function, qualify both LHS and RHS
-			QualifyColumnNames(lambda_expr.LeftMutable(), lambda_params, true);
+			if (!LambdaExpression::IsLambdaParameterField(lambda_params, lambda_expr.Left()) ||
+			    IsTableColumn(binder, lambda_expr.Left().Cast<ColumnRefExpression>())) {
+				QualifyColumnNames(lambda_expr.LeftMutable(), lambda_params, true);
+			}
 			QualifyColumnNames(lambda_expr.RightMutable(), lambda_params, true);
 			continue;
 		}
 
 		// push this level
 		lambda_params.emplace_back();
-		// an arrow at a function that binds lambdas shadows function qualifiers like a lambda with the keyword
-		const bool is_definite_lambda =
-		    binds_lambdas || lambda_expr.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD;
-		if (is_definite_lambda) {
-			definite_lambda_params.emplace_back();
-		}
 
 		// push the lambda parameter names
 		for (const auto &column_ref_expr : column_ref_expressions) {
 			const auto &column_ref = column_ref_expr.get().Cast<ColumnRefExpression>();
 			lambda_params.back().emplace(column_ref.GetName());
-			if (is_definite_lambda) {
-				definite_lambda_params.back().emplace(column_ref.GetName());
-			}
 		}
+		definite_lambda_params.push_back(lambda_params.back());
 
 		// only qualify in RHS
 		QualifyColumnNames(lambda_expr.RightMutable(), lambda_params, true);
 
 		// pop this level
 		lambda_params.pop_back();
-		if (is_definite_lambda) {
-			definite_lambda_params.pop_back();
-		}
+		definite_lambda_params.pop_back();
 	}
 }
 

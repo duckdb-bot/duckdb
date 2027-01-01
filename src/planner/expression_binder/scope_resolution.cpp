@@ -3,7 +3,7 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -12,7 +12,6 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
-#include "duckdb/planner/table_binding.hpp"
 
 namespace duckdb {
 
@@ -182,10 +181,7 @@ ColumnResolution ExpressionBinder::ResolveColumn(const ColumnRefExpression &colr
 //! call that can take a lambda there, everywhere else it is the JSON operator. Below a macro, a call that
 //! is not found and an option of UNNEST, which may never be bound, an arrow is read by its left side alone
 struct ArrowLambdas {
-	using read_call_t = std::function<optional_idx(const FunctionExpression &function,
-	                                               const vector<identifier_set_t> &lambda_params, bool &deferred)>;
-
-	explicit ArrowLambdas(read_call_t read_call_p) : read_call(std::move(read_call_p)) {
+	ArrowLambdas(ExpressionBinder &binder_p, bool defer_macros_p) : binder(binder_p), defer_macros(defer_macros_p) {
 	}
 
 	//! Records the calls that have an arrow below them, the only calls that are looked up
@@ -206,7 +202,9 @@ struct ArrowLambdas {
 		return over_arrow;
 	}
 
-	read_call_t read_call;
+	ExpressionBinder &binder;
+	//! Whether the arguments of a macro and of a call that is not found count as never bound
+	const bool defer_macros;
 	reference_set_t<const ParsedExpression> calls_over_arrows;
 	reference_set_t<const ParsedExpression> lambdas;
 	//! Whether the walk is below a call that may never bind the argument it is in
@@ -250,9 +248,7 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 			arrows.deferred = false;
 			return;
 		}
-		bool deferred = false;
-		auto lambda_argument = arrows.read_call(function, lambda_params, deferred);
-		if (deferred) {
+		if (arrows.defer_macros && arrows.binder.CallsMacroOrUnknown(function, lambda_params)) {
 			// the arguments are read as before until the macro is expanded
 			arrows.deferred = true;
 			ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
@@ -261,8 +257,12 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 			arrows.deferred = false;
 			return;
 		}
-		if (lambda_argument.IsValid() && lambda_argument.GetIndex() < arguments.size()) {
-			arrows.lambdas.insert(arguments[lambda_argument.GetIndex()].GetExpression());
+		for (idx_t argument_idx = 0; argument_idx < arguments.size(); argument_idx++) {
+			auto &argument = arguments[argument_idx].GetExpression();
+			if (argument.GetExpressionClass() == ExpressionClass::LAMBDA &&
+			    arrows.binder.ArrowCanBeLambda(function, argument_idx, false, lambda_params)) {
+				arrows.lambdas.insert(argument);
+			}
 		}
 		break;
 	}
@@ -274,7 +274,9 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 		                       arrows.lambdas.find(expr) != arrows.lambdas.end();
 		if (!error_message.empty() || !is_lambda) {
 			// the JSON arrow operator: both sides are ordinary expressions and nothing is bound by a lambda
-			CollectResolvableColumns(lambda.Left(), lambda_params, arrows, result);
+			if (!LambdaExpression::IsLambdaParameterField(lambda_params, lambda.Left())) {
+				CollectResolvableColumns(lambda.Left(), lambda_params, arrows, result);
+			}
 			CollectResolvableColumns(lambda.Right(), lambda_params, arrows, result);
 			return;
 		}
@@ -294,59 +296,17 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 	    expr, [&](const ParsedExpression &child) { CollectResolvableColumns(child, lambda_params, arrows, result); });
 }
 
-optional_idx ExpressionBinder::LambdaArgumentOfCall(const FunctionExpression &function,
-                                                    const vector<identifier_set_t> &lambda_params, bool &deferred) {
-	if (IsUnnestFunction(function.FunctionName())) {
-		return optional_idx();
-	}
-	// a call on a lambda parameter is a method, so the lookup has to know the parameters around the call
-	vector<Identifier> names;
-	identifier_set_t known_names;
-	for (auto &parameters : lambda_params) {
-		for (auto &name : parameters) {
-			if (known_names.insert(name).second) {
-				names.push_back(name);
-			}
-		}
-	}
-	if (lambda_bindings) {
-		for (auto &binding : *lambda_bindings) {
-			for (auto &name : binding.GetColumnNames()) {
-				if (known_names.insert(name).second) {
-					names.push_back(name);
-				}
-			}
-		}
-	}
-	vector<LogicalType> types(names.size(), LogicalType::SQLNULL);
-	vector<DummyBinding> parameters;
-	parameters.emplace_back(std::move(types), std::move(names), "lambda_parameters");
-	ColumnQualifier qualifier(binder, parameters);
+bool ExpressionBinder::CallsMacroOrUnknown(const FunctionExpression &function,
+                                           const vector<identifier_set_t> &lambda_params) {
 	bool has_receiver = false;
-	auto entry = qualifier.LookupFunction(function, has_receiver);
-	if (!entry || entry->type == CatalogType::MACRO_ENTRY) {
-		// a macro reads its arguments when it is expanded, and it may not read them at all
-		deferred = true;
-		return optional_idx();
-	}
-	if (entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
-		return optional_idx();
-	}
-	auto &scalar_function = entry->Cast<ScalarFunctionCatalogEntry>();
-	if (!scalar_function.functions.functions.front()->GetBindLambdaCallback()) {
-		return optional_idx();
-	}
-	// a method call gets its receiver in front of the arguments that are written
-	const idx_t receiver_count = has_receiver ? 1 : 0;
-	const auto lambda_index = LambdaArgumentIndex(scalar_function);
-	return lambda_index < receiver_count ? optional_idx() : optional_idx(lambda_index - receiver_count);
+	auto entry = ColumnQualifier::LookupFunction(binder, function, lambda_params, lambda_bindings, has_receiver);
+	return !entry || entry->type == CatalogType::MACRO_ENTRY;
 }
 
 optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start) {
 	vector<const_reference<ColumnRefExpression>> columns;
 	vector<identifier_set_t> lambda_params;
-	ArrowLambdas arrows([&](const FunctionExpression &function, const vector<identifier_set_t> &params_in_scope,
-	                        bool &deferred) { return LambdaArgumentOfCall(function, params_in_scope, deferred); });
+	ArrowLambdas arrows(*this, true);
 	auto collect = [&](const ParsedExpression &expr) {
 		arrows.FindCallsOverArrows(expr);
 		CollectResolvableColumns(expr, lambda_params, arrows, columns);
@@ -368,8 +328,7 @@ optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &a
 optional_idx ExpressionBinder::ResolveExpressionOwner(const ParsedExpression &expr, idx_t start) {
 	vector<const_reference<ColumnRefExpression>> columns;
 	vector<identifier_set_t> lambda_params;
-	ArrowLambdas arrows([&](const FunctionExpression &function, const vector<identifier_set_t> &params_in_scope,
-	                        bool &deferred) { return LambdaArgumentOfCall(function, params_in_scope, deferred); });
+	ArrowLambdas arrows(*this, true);
 	arrows.FindCallsOverArrows(expr);
 	CollectResolvableColumns(expr, lambda_params, arrows, columns);
 	return ResolveOwner(columns, start);
@@ -454,7 +413,13 @@ optional_idx ExpressionBinder::ResolveOuterGroupOwner(const ParsedExpression &ex
 	if (!ScopeAt(owner.GetIndex()).MatchesGroupWithoutSubquery(expr)) {
 		return optional_idx();
 	}
-	return owner;
+	// a group binds the arguments of its macros, so the arrows below them have to be read as well
+	vector<const_reference<ColumnRefExpression>> columns;
+	vector<identifier_set_t> lambda_params;
+	ArrowLambdas arrows(*this, false);
+	arrows.FindCallsOverArrows(expr);
+	CollectResolvableColumns(expr, lambda_params, arrows, columns);
+	return ResolveOwner(columns, 0) == owner ? owner : optional_idx();
 }
 
 BindResult ExpressionBinder::BindGroupInEnclosingScope(const ParsedExpression &expr, idx_t owner, idx_t depth) {

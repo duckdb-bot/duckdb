@@ -278,23 +278,27 @@ public:
 		transport_try_errors = transport;
 	}
 
-private:
-	//! Whether an arrow that is the argument of a call at this position can be a lambda, by what the call names
+	//! Whether an arrow that is the argument of a call at this position can be a lambda, by what the call names where
+	//! the given lambda parameters are in scope. The arrow is the JSON operator otherwise
 	bool ArrowCanBeLambda(const FunctionExpression &function, idx_t argument_idx, bool table_call,
-	                      MacroLambdaSearch &search);
+	                      const vector<identifier_set_t> &lambda_params);
+	//! Whether the call names a macro or nothing that is known, where the given lambda parameters are in scope
+	bool CallsMacroOrUnknown(const FunctionExpression &function, const vector<identifier_set_t> &lambda_params);
+
+private:
+	//! The argument without an index is the receiver of a method call
+	bool ArrowCanBeLambda(const FunctionExpression &function, optional_idx argument_idx, bool table_call,
+	                      const vector<identifier_set_t> &lambda_params, MacroLambdaSearch &search);
 	//! Whether a macro that can take the call passes the argument at this position on as a lambda
 	bool MacroTakesLambda(const vector<unique_ptr<MacroFunction>> &macros, const FunctionExpression &function,
-	                      idx_t argument_idx, MacroLambdaSearch &search, bool &takes_call);
+	                      optional_idx argument_idx, bool has_receiver, MacroLambdaSearch &search, bool &takes_call);
 	//! Whether an expression passes a macro parameter on to a place where an arrow can be a lambda
 	bool PassesParameterAsLambda(const ParsedExpression &expr, const Identifier &parameter, bool table_call,
+	                             vector<identifier_set_t> &lambda_params, MacroLambdaSearch &search);
+	bool PassesParameterAsLambda(QueryNode &node, const Identifier &parameter, vector<identifier_set_t> &lambda_params,
 	                             MacroLambdaSearch &search);
-	bool PassesParameterAsLambda(QueryNode &node, const Identifier &parameter, MacroLambdaSearch &search);
 	//! The argument index at which a lambda function takes its lambda
 	static idx_t LambdaArgumentIndex(const ScalarFunctionCatalogEntry &function);
-	//! The written argument at which the call takes a lambda, if any, by what the call names where the given
-	//! lambda parameters are in scope. A macro and a call that is not found read their arguments later
-	optional_idx LambdaArgumentOfCall(const FunctionExpression &function, const vector<identifier_set_t> &lambda_params,
-	                                  bool &deferred);
 
 	//! The WITH clause macros of the queries of the macro bodies that are visited, which are not bound yet
 	vector<reference<const CommonTableExpressionMacro>> macro_body_macros;

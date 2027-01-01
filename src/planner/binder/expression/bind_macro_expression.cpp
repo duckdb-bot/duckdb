@@ -24,14 +24,16 @@
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
+#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 
 //! What was followed while looking for the place an arrow ends up in
 struct MacroLambdaSearch {
 	struct Visit {
-		//! Whether the parameter is being followed
-		bool active = false;
+		//! Whether the parameter was followed or is being followed
+		bool followed = false;
 		//! Whether following the parameter found no lambda, and the WITH clause macros that were known then
 		bool found_no_lambda = false;
 		vector<reference<const CommonTableExpressionMacro>> known_macros;
@@ -51,6 +53,8 @@ struct MacroLambdaSearch {
 	}
 
 	reference_map_t<const MacroFunction, identifier_map_t<Visit>> visits;
+	//! Whether an arrow of a visited body counts as a lambda
+	reference_map_t<const ParsedExpression, bool> lambdas;
 };
 
 namespace {
@@ -93,29 +97,76 @@ struct MacroBodyQuery {
 	idx_t macro_count;
 };
 
+//! Lookups that only decide how an arrow is read are no use of the entries, so they add no dependency
+struct EntryCallbackGuard {
+	explicit EntryCallbackGuard(CatalogEntryRetriever &retriever_p)
+	    : retriever(retriever_p), callback(retriever.GetCallback()) {
+		retriever.SetCallback(nullptr);
+	}
+	~EntryCallbackGuard() {
+		retriever.SetCallback(std::move(callback));
+	}
+
+	CatalogEntryRetriever &retriever;
+	catalog_entry_callback_t callback;
+};
+
 } // namespace
 
 bool ExpressionBinder::PassesParameterAsLambda(const ParsedExpression &expr, const Identifier &parameter,
-                                               bool table_call, MacroLambdaSearch &search) {
+                                               bool table_call, vector<identifier_set_t> &lambda_params,
+                                               MacroLambdaSearch &search) {
+	if (stack_depth + 1 >= Settings::Get<MaxExpressionDepthSetting>(context)) {
+		// too deep to follow, so what the expression does with the parameter is not known
+		return true;
+	}
+	StackChecker<ExpressionBinder> stack_checker(*this, 1);
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::FUNCTION: {
 		auto &function = expr.Cast<FunctionExpression>();
+		auto &path = function.GetQualifiedName().Path();
+		if (!table_call && path.size() == 2 && path[0] == parameter &&
+		    ArrowCanBeLambda(function, optional_idx(), false, lambda_params, search)) {
+			// a method call on the parameter
+			return true;
+		}
 		auto &arguments = function.GetArguments();
 		for (idx_t i = 0; i < arguments.size(); i++) {
 			auto &argument = arguments[i].GetExpression();
+			if (argument.GetExpressionClass() == ExpressionClass::LAMBDA) {
+				search.lambdas[argument] = ArrowCanBeLambda(function, i, table_call, lambda_params, search);
+			}
 			if (argument.GetExpressionClass() != ExpressionClass::COLUMN_REF) {
 				continue;
 			}
 			auto &col_ref = argument.Cast<ColumnRefExpression>();
 			if (!col_ref.IsQualified() && col_ref.GetColumnName() == parameter &&
-			    ArrowCanBeLambda(function, i, table_call, search)) {
+			    ArrowCanBeLambda(function, i, table_call, lambda_params, search)) {
 				return true;
 			}
 		}
 		break;
 	}
+	case ExpressionClass::LAMBDA: {
+		auto &lambda = expr.Cast<LambdaExpression>();
+		string error_message;
+		auto parameters = lambda.ExtractColumnRefExpressions(error_message);
+		const bool is_arrow = lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD;
+		if (!error_message.empty() || (is_arrow && !search.lambdas[expr])) {
+			// the JSON arrow operator, nothing is bound by a lambda
+			break;
+		}
+		lambda_params.emplace_back();
+		for (auto &lambda_param : parameters) {
+			lambda_params.back().insert(lambda_param.get().Cast<ColumnRefExpression>().GetName());
+		}
+		const bool result = PassesParameterAsLambda(lambda.Right(), parameter, false, lambda_params, search);
+		lambda_params.pop_back();
+		return result;
+	}
 	case ExpressionClass::SUBQUERY:
-		if (PassesParameterAsLambda(*expr.Cast<SubqueryExpression>().Subquery()->node, parameter, search)) {
+		if (PassesParameterAsLambda(*expr.Cast<SubqueryExpression>().Subquery()->node, parameter, lambda_params,
+		                            search)) {
 			return true;
 		}
 		break;
@@ -124,19 +175,20 @@ bool ExpressionBinder::PassesParameterAsLambda(const ParsedExpression &expr, con
 	}
 	bool result = false;
 	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
-		result = result || PassesParameterAsLambda(child, parameter, false, search);
+		result = result || PassesParameterAsLambda(child, parameter, false, lambda_params, search);
 	});
 	return result;
 }
 
 bool ExpressionBinder::PassesParameterAsLambda(QueryNode &node, const Identifier &parameter,
-                                               MacroLambdaSearch &search) {
+                                               vector<identifier_set_t> &lambda_params, MacroLambdaSearch &search) {
 	MacroBodyQuery body_query(macro_body_macros, node);
 	bool result = false;
 	ParsedExpressionIterator::EnumerateQueryNodeChildren(
 	    node,
 	    [&](unique_ptr<ParsedExpression> &child) {
-		    result = result || PassesParameterAsLambda(*child, parameter, body_query.IsTableCall(*child), search);
+		    result = result ||
+		             PassesParameterAsLambda(*child, parameter, body_query.IsTableCall(*child), lambda_params, search);
 	    },
 	    [](TableRef &) {},
 	    [&](QueryNode &child) {
@@ -152,10 +204,10 @@ bool ExpressionBinder::PassesParameterAsLambda(QueryNode &node, const Identifier
 				    }
 				    if (function->type == MacroType::SCALAR_MACRO) {
 					    auto &body = *function->Cast<ScalarMacroFunction>().expression;
-					    result = result || PassesParameterAsLambda(body, parameter, false, search);
+					    result = result || PassesParameterAsLambda(body, parameter, false, lambda_params, search);
 				    } else {
 					    auto &body = *function->Cast<TableMacroFunction>().query_node;
-					    result = result || PassesParameterAsLambda(body, parameter, search);
+					    result = result || PassesParameterAsLambda(body, parameter, lambda_params, search);
 				    }
 			    }
 		    }
@@ -164,11 +216,12 @@ bool ExpressionBinder::PassesParameterAsLambda(QueryNode &node, const Identifier
 }
 
 bool ExpressionBinder::MacroTakesLambda(const vector<unique_ptr<MacroFunction>> &macros,
-                                        const FunctionExpression &function, idx_t argument_idx,
-                                        MacroLambdaSearch &search, bool &takes_call) {
+                                        const FunctionExpression &function, optional_idx argument_idx,
+                                        bool has_receiver, MacroLambdaSearch &search, bool &takes_call) {
 	auto &arguments = function.GetArguments();
-	idx_t positional_count = 0;
-	idx_t positional_idx = 0;
+	// the receiver of a method call is the first positional argument
+	idx_t positional_count = has_receiver ? 1 : 0;
+	idx_t positional_idx = has_receiver && argument_idx.IsValid() ? 1 : 0;
 	identifier_set_t named_arguments;
 	for (idx_t i = 0; i < arguments.size(); i++) {
 		if (arguments[i].HasName()) {
@@ -176,7 +229,7 @@ bool ExpressionBinder::MacroTakesLambda(const vector<unique_ptr<MacroFunction>> 
 			continue;
 		}
 		positional_count++;
-		positional_idx += i < argument_idx ? 1 : 0;
+		positional_idx += argument_idx.IsValid() && i < argument_idx.GetIndex() ? 1 : 0;
 	}
 	for (auto &macro : macros) {
 		if (!macro->AcceptsArguments(positional_count, named_arguments)) {
@@ -185,8 +238,8 @@ bool ExpressionBinder::MacroTakesLambda(const vector<unique_ptr<MacroFunction>> 
 		}
 		takes_call = true;
 		Identifier parameter;
-		if (arguments[argument_idx].HasName()) {
-			parameter = arguments[argument_idx].GetName();
+		if (argument_idx.IsValid() && arguments[argument_idx.GetIndex()].HasName()) {
+			parameter = arguments[argument_idx.GetIndex()].GetName();
 		} else {
 			parameter = macro->parameters[positional_idx]->Cast<ColumnRefExpression>().GetColumnName();
 		}
@@ -194,18 +247,20 @@ bool ExpressionBinder::MacroTakesLambda(const vector<unique_ptr<MacroFunction>> 
 		if (visit.found_no_lambda && MacroLambdaSearch::KnowsSameMacros(visit, macro_body_macros)) {
 			continue;
 		}
-		if (visit.active || visit.found_no_lambda) {
-			// reached again while it is followed or with other WITH clause macros, so what it does is not known
+		if (visit.followed) {
+			// it passes a lambda on, or it is not known in a recursion and with other WITH clause macros
 			return true;
 		}
-		visit.active = true;
+		visit.followed = true;
 		bool passes;
+		vector<identifier_set_t> lambda_params;
 		if (macro->type == MacroType::SCALAR_MACRO) {
-			passes = PassesParameterAsLambda(*macro->Cast<ScalarMacroFunction>().expression, parameter, false, search);
+			auto &body = *macro->Cast<ScalarMacroFunction>().expression;
+			passes = PassesParameterAsLambda(body, parameter, false, lambda_params, search);
 		} else {
-			passes = PassesParameterAsLambda(*macro->Cast<TableMacroFunction>().query_node, parameter, search);
+			auto &body = *macro->Cast<TableMacroFunction>().query_node;
+			passes = PassesParameterAsLambda(body, parameter, lambda_params, search);
 		}
-		visit.active = false;
 		if (passes) {
 			return true;
 		}
@@ -216,29 +271,39 @@ bool ExpressionBinder::MacroTakesLambda(const vector<unique_ptr<MacroFunction>> 
 	return false;
 }
 
-bool ExpressionBinder::ArrowCanBeLambda(const FunctionExpression &function, idx_t argument_idx, bool table_call,
-                                        MacroLambdaSearch &search) {
-	// whether a macro was found that can take the call
-	bool takes_call = false;
-	auto &name = function.GetQualifiedName();
-	if (name.Path().size() == 1) {
-		// the WITH clause macros of the bodies that are visited are found by no lookup, they are not bound yet
-		for (idx_t i = 0; i < macro_body_macros.size(); i++) {
-			auto &macro = macro_body_macros[i].get();
-			if (macro.name == name.Name() && macro.IsTableMacro() == table_call &&
-			    MacroTakesLambda(macro.functions, function, argument_idx, search, takes_call)) {
-				return true;
-			}
-		}
+bool ExpressionBinder::ArrowCanBeLambda(const FunctionExpression &function, optional_idx argument_idx, bool table_call,
+                                        const vector<identifier_set_t> &lambda_params, MacroLambdaSearch &search) {
+	if (!table_call && IsUnnestFunction(function.FunctionName())) {
+		// UNNEST is found by no lookup
+		return false;
 	}
+	auto &name = function.GetQualifiedName();
+	bool has_receiver = false;
 	optional_ptr<CatalogEntry> entry;
 	if (table_call) {
 		auto bound_name = Binder::BindTableName(binder.EntryRetriever(), name);
 		EntryLookupInfo function_lookup(CatalogType::TABLE_FUNCTION_ENTRY, bound_name);
 		entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
 	} else {
-		EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, name);
-		entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+		entry = ColumnQualifier::LookupFunction(binder, function, lambda_params, lambda_bindings, has_receiver);
+		// a call that is not found can still be the method call of a WITH clause macro
+		has_receiver = has_receiver || (!entry && name.Path().size() > 1);
+	}
+	if (!argument_idx.IsValid() && !has_receiver) {
+		// the name in front of the call is a schema
+		return false;
+	}
+	// whether a macro was found that can take the call
+	bool takes_call = false;
+	if (name.Path().size() == 1 || has_receiver) {
+		// the WITH clause macros of the bodies that are visited are found by no lookup, they are not bound yet
+		for (idx_t i = 0; i < macro_body_macros.size(); i++) {
+			auto &macro = macro_body_macros[i].get();
+			if (macro.name == name.Name() && macro.IsTableMacro() == table_call &&
+			    MacroTakesLambda(macro.functions, function, argument_idx, has_receiver, search, takes_call)) {
+				return true;
+			}
+		}
 	}
 	if (!entry) {
 		// an arrow of a call that names nothing that is known stays a lambda
@@ -247,13 +312,17 @@ bool ExpressionBinder::ArrowCanBeLambda(const FunctionExpression &function, idx_
 	switch (entry->type) {
 	case CatalogType::SCALAR_FUNCTION_ENTRY: {
 		auto &scalar_function = entry->Cast<ScalarFunctionCatalogEntry>();
+		// the receiver comes in front of the arguments that are written
+		const idx_t receiver_count = has_receiver ? 1 : 0;
+		const idx_t position = argument_idx.IsValid() ? argument_idx.GetIndex() + receiver_count : 0;
 		return scalar_function.functions.functions.front()->HasBindLambdaCallback() &&
-		       argument_idx == LambdaArgumentIndex(scalar_function);
+		       position == LambdaArgumentIndex(scalar_function);
 	}
 	case CatalogType::MACRO_ENTRY:
 	case CatalogType::TABLE_MACRO_ENTRY:
 		// the arrow is a lambda if a body of the macro passes its parameter on as one
-		if (MacroTakesLambda(entry->Cast<MacroCatalogEntry>().macros, function, argument_idx, search, takes_call)) {
+		if (MacroTakesLambda(entry->Cast<MacroCatalogEntry>().macros, function, argument_idx, has_receiver, search,
+		                     takes_call)) {
 			return true;
 		}
 		return !takes_call;
@@ -263,6 +332,13 @@ bool ExpressionBinder::ArrowCanBeLambda(const FunctionExpression &function, idx_
 	default:
 		return true;
 	}
+}
+
+bool ExpressionBinder::ArrowCanBeLambda(const FunctionExpression &function, idx_t argument_idx, bool table_call,
+                                        const vector<identifier_set_t> &lambda_params) {
+	EntryCallbackGuard guard(binder.EntryRetriever());
+	MacroLambdaSearch search;
+	return ArrowCanBeLambda(function, optional_idx(argument_idx), table_call, lambda_params, search);
 }
 
 void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &function,
@@ -283,8 +359,8 @@ void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &functi
 
 		// an arrow is the JSON operator where the call takes no lambda
 		const bool is_arrow = lambda_expr.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD;
-		MacroLambdaSearch search;
-		if (!error_message.empty() || (is_arrow && !ArrowCanBeLambda(function, argument_idx, table_call, search))) {
+		if (!error_message.empty() ||
+		    (is_arrow && !ArrowCanBeLambda(function, argument_idx, table_call, lambda_params))) {
 			// Possibly a JSON function, replace both LHS and RHS.
 			ReplaceMacroParameters(lambda_expr.LeftMutable(), lambda_params);
 			ReplaceMacroParameters(lambda_expr.RightMutable(), lambda_params);

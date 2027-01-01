@@ -36,10 +36,8 @@ public:
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDots(const ColumnRefExpression &col_ref, ErrorData &error);
 	//! Returns a qualified column reference from a column reference
 	unique_ptr<ParsedExpression> QualifyColumnName(const ColumnRefExpression &col_ref, ErrorData &error);
-	//! Enables special-handling of lambda parameters by tracking them in the lambda_params vector. The parameters of
-	//! an arrow shadow function qualifiers like those of a keyword lambda when the function binds lambdas
-	void QualifyColumnNamesInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params,
-	                                bool binds_lambdas);
+	//! Enables special-handling of lambda parameters by tracking them in the lambda_params vector
+	void QualifyColumnNamesInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params);
 	//! Recursively qualifies the column references in the (children) of the expression. Passes on the
 	//! within_function_expression state from outer expressions, or sets it
 	void QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params,
@@ -51,8 +49,12 @@ public:
 	                                           unique_ptr<FunctionExpression> &qualified);
 	//! Look up the function a call refers to, rewriting the call in place into the form it resolves to
 	optional_ptr<CatalogEntry> QualifyFunction(FunctionExpression &function);
-	//! Look up the function a call refers to, and whether the call is a dot-call that gets a receiver
-	optional_ptr<CatalogEntry> LookupFunction(const FunctionExpression &function, bool &has_receiver);
+	//! Look up the function a call refers to, and whether the call is a dot-call that gets a receiver. The parameters
+	//! of the lambdas around the call can be receivers
+	static optional_ptr<CatalogEntry> LookupFunction(Binder &binder, const FunctionExpression &function,
+	                                                 const vector<identifier_set_t> &lambda_params,
+	                                                 optional_ptr<vector<DummyBinding>> lambda_bindings,
+	                                                 bool &has_receiver);
 
 	//! How a call is rewritten into the form it resolves to
 	struct FunctionQualification {
@@ -67,8 +69,7 @@ private:
 	optional_ptr<vector<DummyBinding>> lambda_bindings;
 	optional_ptr<ColumnAliasBinder> alias_binder;
 	optional_ptr<HavingBinder> having_binder;
-	//! The parameters of enclosing lambdas, pushed while qualifying their bodies. A lambda is written with the
-	//! keyword, or it is an arrow among the arguments of a function that binds lambdas
+	//! The parameters of enclosing lambdas, pushed while qualifying their bodies, where they shadow function qualifiers
 	vector<identifier_set_t> definite_lambda_params;
 
 private:

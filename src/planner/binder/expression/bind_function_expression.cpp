@@ -494,6 +494,8 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 	    args[lambda_expr_idx].GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
 		return BindResult("This scalar function requires a lambda expression!");
 	}
+	auto &lambda_expr = args[lambda_expr_idx].GetExpression().Cast<LambdaExpression>();
+	const bool is_arrow_lambda = lambda_expr.GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW;
 
 	auto function_child_types = vector<LogicalType>::WithCapacity(function.GetArguments().size());
 	vector<unique_ptr<Expression>> bound_children(function.GetArguments().size());
@@ -505,12 +507,16 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 			continue;
 		}
 
-		if (args[i].GetExpression().GetExpressionClass() == ExpressionClass::LAMBDA) {
+		auto &argument = args[i].GetExpression();
+		// an arrow beside a lambda that is not written as an arrow is the JSON operator
+		if (argument.GetExpressionClass() == ExpressionClass::LAMBDA &&
+		    (is_arrow_lambda ||
+		     argument.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD)) {
 			return BindResult("No function matches the given name and argument types: '" + function.ToString() +
 			                  "'. You might need to add explicit type casts.");
 		}
 
-		bound_children[i] = BindChild(function.GetArguments()[i].GetExpression(), depth, error);
+		bound_children[i] = BindChild(argument, depth, error);
 		if (error.HasError()) {
 			return BindResult(std::move(error));
 		}
@@ -528,9 +534,6 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 			return BindResult("Invalid LIST argument during lambda function binding!");
 		}
 	}
-
-	// bind the lambda parameter
-	auto &lambda_expr = args[lambda_expr_idx].GetExpression().Cast<LambdaExpression>();
 
 	const bool is_list_reduce = func.IsFunctionOrAlias("list_reduce");
 

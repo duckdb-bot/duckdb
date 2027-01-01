@@ -121,6 +121,7 @@
       "reason": "Sets the deprecated lambda_syntax setting",
       "paths": [
         "test/sql/function/list/lambdas/arrow/arrow_aggregate_owner_deprecated.test",
+        "test/sql/function/list/lambdas/arrow/arrow_lambda_argument_names_deprecated.test",
         "test/sql/function/list/lambdas/arrow/arrow_storage_before_v2.test",
         "test/sql/function/list/lambdas/arrow/arrow_through_macro_deprecated.test",
         "test/sql/function/list/lambdas/arrow/expression_iterator_cases_deprecated.test",

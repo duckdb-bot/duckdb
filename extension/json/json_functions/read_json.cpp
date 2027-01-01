@@ -190,14 +190,20 @@ static bool IsGeoJSONFeatureType(const LogicalType &type) {
 //! every member of "properties" becomes a column of its own.
 //! The Feature's own members are emitted first, so that a property of the same name is the one that gets
 //! deduplicated by the usual column name collision handling.
-static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_errors,
-                                 const optional<string> &geometry_column, vector<LogicalType> &return_types,
-                                 vector<Identifier> &names, vector<JSONFeatureColumn> &feature_columns) {
+static void UnnestGeoJSONFeature(const LogicalType &type, const JSONReaderOptions &options,
+                                 vector<LogicalType> &return_types, vector<Identifier> &names,
+                                 vector<JSONFeatureColumn> &feature_columns) {
 	const auto add_column = [&](const Identifier &name, const LogicalType &column_type, const bool from_properties,
 	                            string key) {
 		names.emplace_back(name);
-		return_types.emplace_back(RemoveDuplicateStructKeys(column_type, ignore_errors));
+		return_types.emplace_back(RemoveDuplicateStructKeys(column_type, options.ignore_errors));
 		feature_columns.push_back(JSONFeatureColumn {from_properties, std::move(key)});
+	};
+	const auto add_member = [&](const string &member, const LogicalType &column_type, const optional<string> &column) {
+		const auto name = column.value_or(member);
+		if (!name.empty()) {
+			add_column(Identifier(name), column_type, false, member);
+		}
 	};
 
 	optional_ptr<const LogicalType> geometry_type;
@@ -217,15 +223,12 @@ static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_erro
 	}
 	D_ASSERT(geometry_type && properties_type);
 
-	const auto geometry_name = geometry_column.value_or("geometry");
-	if (!geometry_name.empty()) {
-		add_column(Identifier(geometry_name), *geometry_type, false, "geometry");
-	}
+	add_member("geometry", *geometry_type, options.geometry_column);
 	if (id_type) {
-		add_column("id", *id_type, false, "id");
+		add_member("id", *id_type, options.id_column);
 	}
 	if (bbox_type) {
-		add_column("bbox", *bbox_type, false, "bbox");
+		add_member("bbox", *bbox_type, options.bbox_column);
 	}
 	if (properties_type->id() == LogicalTypeId::STRUCT) {
 		for (const auto &property : StructType::GetChildTypes(*properties_type)) {
@@ -243,35 +246,42 @@ static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_erro
 //! Feature, so that e.g. a column named "id" reads an "id" property when there is no Feature-level id - which is
 //! where auto-detection would have found it too.
 static void BindGeoJSONFeatureColumns(const LogicalType &type, const vector<Identifier> &names,
-                                      const optional<string> &geometry_column,
-                                      vector<JSONFeatureColumn> &feature_columns) {
+                                      const JSONReaderOptions &options, vector<JSONFeatureColumn> &feature_columns) {
 	case_insensitive_set_t feature_members;
 	for (const auto &child : StructType::GetChildTypes(type)) {
 		if (child.first == "geometry" || child.first == "id" || child.first == "bbox") {
 			feature_members.insert(child.first.GetIdentifierName());
 		}
 	}
-	// the option names the column that reads the geometry of the Feature, if any
-	const auto names_column = geometry_column.has_value() && !geometry_column.value().empty();
-	bool found_geometry_column = false;
-	for (const auto &name : names) {
-		const auto &column_name = name.GetIdentifierName();
-		if (names_column && StringUtil::CIEquals(column_name, geometry_column.value())) {
-			feature_columns.push_back(JSONFeatureColumn {false, "geometry"});
-			found_geometry_column = true;
-			continue;
+	// a member with an option is read by the column that the option names, and a column with its name is a property
+	struct MemberOption {
+		const char *member;
+		const char *option;
+		const optional<string> &column;
+	};
+	const MemberOption member_options[] = {{"geometry", "GEOMETRY_COLUMN", options.geometry_column},
+	                                       {"id", "ID_COLUMN", options.id_column},
+	                                       {"bbox", "BBOX", options.bbox_column}};
+	for (const auto &member_option : member_options) {
+		if (member_option.column.has_value()) {
+			feature_members.erase(member_option.member);
 		}
-		if (geometry_column.has_value() && StringUtil::CIEquals(column_name, "geometry")) {
-			// a column of this name was written as a property then
-			feature_columns.push_back(JSONFeatureColumn {true, column_name});
-			continue;
-		}
-		const auto from_properties = feature_members.find(column_name) == feature_members.end();
-		feature_columns.push_back(JSONFeatureColumn {from_properties, column_name});
 	}
-	if (names_column && !found_geometry_column) {
-		throw BinderException("GEOMETRY_COLUMN \"%s\" is not one of the columns that are read",
-		                      geometry_column.value());
+	for (const auto &name : names) {
+		const auto from_properties = feature_members.find(name.GetIdentifierName()) == feature_members.end();
+		feature_columns.push_back(JSONFeatureColumn {from_properties, name.GetIdentifierName()});
+	}
+	for (const auto &member_option : member_options) {
+		const auto column_name = member_option.column.value_or("");
+		if (column_name.empty()) {
+			continue;
+		}
+		const auto entry = std::find(names.begin(), names.end(), Identifier(column_name));
+		if (entry == names.end()) {
+			throw BinderException("%s \"%s\" is not one of the columns that are read", member_option.option,
+			                      column_name);
+		}
+		feature_columns[NumericCast<idx_t>(entry - names.begin())] = JSONFeatureColumn {false, member_option.member};
 	}
 }
 
@@ -348,11 +358,10 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 
 	if (options.record_type == JSONRecordType::FEATURES) {
 		if (names.empty()) {
-			UnnestGeoJSONFeature(type, options.ignore_errors, options.geometry_column, return_types, names,
-			                     feature_columns);
+			UnnestGeoJSONFeature(type, options, return_types, names, feature_columns);
 		} else {
 			// COPY - we already have names/types, but we still need to know where each of them is read from
-			BindGeoJSONFeatureColumns(type, names, options.geometry_column, feature_columns);
+			BindGeoJSONFeatureColumns(type, names, options, feature_columns);
 		}
 		return;
 	}

@@ -79,18 +79,23 @@ static void WriteCopyStatement(FileSystem &fs, stringstream &ss, CopyInfo &info,
 			ss << ", allow_quoted_nulls false";
 		}
 	}
-	if ((info.format == "geojson" || info.format == "geojsonl") &&
-	    info.options.find("geometry_column") == info.options.end()) {
-		// a Feature holds one geometry without the name of its column, which is the first GEOMETRY column
+	if (info.format == "geojson" || info.format == "geojsonl") {
+		// a Feature holds its geometry and its id without the names of their columns, which are the first GEOMETRY
+		// column and the column named id
+		bool find_geometry = info.options.find("geometry_column") == info.options.end();
+		const bool find_id = info.options.find("id_column") == info.options.end();
 		for (auto &column : table.GetColumns().Physical()) {
-			if (column.Type().id() != LogicalTypeId::GEOMETRY) {
-				continue;
+			// without the options the reader looks up the keys of the Feature in the spelling of the columns
+			const auto &name = column.Name().GetIdentifierName();
+			if (find_geometry && column.Type().id() == LogicalTypeId::GEOMETRY) {
+				find_geometry = false;
+				if (name != "geometry") {
+					ss << ", geometry_column " << SQLString(name);
+				}
 			}
-			// without the option the reader looks up the key of the Feature in the spelling of the column
-			if (column.Name().GetIdentifierName() != "geometry") {
-				ss << ", geometry_column " << SQLString(column.Name().GetIdentifierName());
+			if (find_id && column.Name() == "id" && name != "id") {
+				ss << ", id_column " << SQLString(name);
 			}
-			break;
 		}
 	}
 	for (auto &copy_option : info.options) {

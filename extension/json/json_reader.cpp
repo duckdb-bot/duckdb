@@ -1046,17 +1046,20 @@ void JSONReader::AutoDetect(Allocator &allocator, idx_t buffer_capacity) {
 	// perform auto-detection over the data we just read
 	JSONAllocator json_allocator(allocator);
 	idx_t features_offset;
-	if (options.geojson.value_or(false) && GetFormat() == JSONFormat::AUTO_DETECT &&
+	const bool detect_format = GetFormat() == JSONFormat::AUTO_DETECT;
+	if (options.geojson.value_or(false) && (detect_format || GetFormat() == JSONFormat::ARRAY) &&
 	    FindFeatureCollectionArray(buffer_ptr, read_size, features_offset)) {
 		// A FeatureCollection is one big object whose "features" array holds the rows, so read it as an array
 		skip_feature_collection_prefix = true;
-		SetFormat(JSONFormat::ARRAY);
+		if (detect_format) {
+			SetFormat(JSONFormat::ARRAY);
+		}
 		if (GetRecordType() == JSONRecordType::AUTO_DETECT) {
 			SetRecordType(JSONRecordType::RECORDS);
 		}
-	} else {
+	} else if (detect_format || GetRecordType() == JSONRecordType::AUTO_DETECT) {
 		auto format_and_record_type = DetectFormatAndRecordType(buffer_ptr, read_size, json_allocator.GetYYAlc());
-		if (GetFormat() == JSONFormat::AUTO_DETECT) {
+		if (detect_format) {
 			SetFormat(format_and_record_type.first);
 		}
 		if (GetRecordType() == JSONRecordType::AUTO_DETECT) {
@@ -1233,8 +1236,12 @@ void JSONReader::Initialize(Allocator &allocator, idx_t buffer_size) {
 		OpenJSONFile();
 	}
 	initialized = true;
+	// the array that was asked for can be that of a FeatureCollection, as COPY ... TO writes it for the option ARRAY
+	const bool find_collection = options.geojson.value_or(false) && options.format_specified &&
+	                             GetFormat() == JSONFormat::ARRAY && !skip_feature_collection_prefix;
 	// Auto-detect if we haven't yet done this during the bind
-	if (options.record_type == JSONRecordType::AUTO_DETECT || GetFormat() == JSONFormat::AUTO_DETECT) {
+	if (options.record_type == JSONRecordType::AUTO_DETECT || GetFormat() == JSONFormat::AUTO_DETECT ||
+	    find_collection) {
 		// We have to detect the JSON format
 		AutoDetect(allocator, buffer_size);
 	}

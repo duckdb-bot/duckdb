@@ -1,0 +1,120 @@
+# name: test/sql/export/export_geojson_options.test
+# description: A GeoJSON export with the options ID_COLUMN, BBOX and ARRAY can be imported again
+# group: [export]
+
+require json
+
+# two columns have the names of members of a Feature, which hold something else with the options
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+CREATE TABLE source.places (key INTEGER, id VARCHAR, bbox VARCHAR, geometry GEOMETRY);
+
+statement ok
+INSERT INTO source.places VALUES (7, 'seven', 'mine', 'POINT(1 2)'), (8, NULL, NULL, 'LINESTRING(0 0, 1 1)'), (NULL, 'nine', 'yours', NULL);
+
+statement ok
+CREATE TABLE source.empty_places AS FROM source.places LIMIT 0;
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/geojson_id' (FORMAT geojson, ID_COLUMN 'key');
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/geojson_no_id' (FORMAT geojson, ID_COLUMN NULL);
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/geojson_bbox' (FORMAT geojson, BBOX);
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/geojson_array' (FORMAT geojson, ARRAY true);
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/geojson_lines' (FORMAT geojson, ARRAY false, BBOX false);
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/geojsonl_all' (FORMAT geojsonl, ID_COLUMN 'KEY', BBOX true, ARRAY true);
+
+statement ok
+EXPORT DATABASE source TO '{TEST_DIR}/geojson_no_members' (FORMAT geojson, GEOMETRY_COLUMN NULL, ID_COLUMN NULL);
+
+foreach export geojson_id geojson_no_id geojson_bbox geojson_array geojson_lines geojsonl_all geojson_no_members
+
+statement ok
+ATTACH ':memory:' AS target_{export};
+
+statement ok
+USE target_{export};
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/{export}';
+
+query IIII
+SELECT key, id, bbox, ST_AsText(geometry) FROM places ORDER BY key NULLS LAST;
+----
+7	seven	mine	POINT (1 2)
+8	NULL	NULL	LINESTRING (0 0, 1 1)
+NULL	nine	yours	NULL
+
+query I
+SELECT count(*) FROM empty_places;
+----
+0
+
+endloop
+
+# a column that differs from id by its case is written as the id, and the load script names it
+statement ok
+ATTACH ':memory:' AS source_upper;
+
+statement ok
+CREATE TABLE source_upper.upper ("ID" INTEGER, geom GEOMETRY);
+
+statement ok
+INSERT INTO source_upper.upper VALUES (5, 'POINT(5 6)');
+
+statement ok
+CREATE TABLE source_upper.lower (id INTEGER, geometry GEOMETRY);
+
+statement ok
+INSERT INTO source_upper.lower VALUES (6, 'POINT(7 8)');
+
+statement ok
+EXPORT DATABASE source_upper TO '{TEST_DIR}/geojson_upper' (FORMAT geojson);
+
+query II
+SELECT
+	regexp_extract(line, '^COPY (\S+) FROM', 1) AS name,
+	regexp_extract(line, 'FORMAT ''geojson''(.*)\);$', 1) AS options
+FROM read_csv(
+	'{TEST_DIR}/geojson_upper/load.sql',
+	columns = {'line': 'VARCHAR'},
+	delim = NULL,
+	quote = NULL,
+	header = false)
+ORDER BY name;
+----
+lower	(empty)
+upper	, id_column 'ID', geometry_column 'geom'
+
+# an option of the export is the only one
+statement ok
+EXPORT DATABASE source_upper TO '{TEST_DIR}/geojson_upper_no_id' (FORMAT geojson, ID_COLUMN NULL);
+
+foreach export geojson_upper geojson_upper_no_id
+
+statement ok
+ATTACH ':memory:' AS target_{export};
+
+statement ok
+USE target_{export};
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/{export}';
+
+query IIII
+SELECT u."ID", ST_AsText(u.geom), l.id, ST_AsText(l.geometry) FROM upper u, lower l;
+----
+5	POINT (5 6)	6	POINT (7 8)
+
+endloop

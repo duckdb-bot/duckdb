@@ -1,0 +1,126 @@
+# name: test/sql/types/decimal/decimal_nested_comparison_scale.test
+# description: Comparisons of rows, lists and structs compare decimals in the scale of both sides
+# group: [decimal]
+
+statement ok
+SET max_decimal_width = 38;
+
+statement ok
+CREATE TABLE amounts AS SELECT 2::DECIMAL(38,0) AS amount;
+
+statement ok
+CREATE TABLE prices AS SELECT 1.5::DECIMAL(38,20) AS price;
+
+# 2 against 1.5 inside a row, a list and a struct
+query III
+SELECT ROW(amount) = ROW(price), [amount] = [price], {'a': amount} = {'a': price} FROM amounts, prices;
+----
+false	false	false
+
+# the six comparisons of two lists
+query IIIIII
+SELECT [amount] = [price], [amount] <> [price], [amount] < [price], [amount] <= [price], [amount] > [price],
+       [amount] >= [price]
+FROM amounts, prices;
+----
+false	true	false	false	true	true
+
+# rows of two fields with the decimal in either place
+query III
+SELECT (amount, 1) > (price, 1), (1, amount) <= (1, price), (amount, 1) = (price, 1) FROM amounts, prices;
+----
+true	false	false
+
+# the value with decimal places on the left
+query IIII
+SELECT [price] = [amount], [price] < [amount], ROW(price) >= ROW(amount), {'a': price} <> {'a': amount}
+FROM amounts, prices;
+----
+false	true	false	true
+
+# IN lists, BETWEEN and the comparisons that take NULL as a value
+query IIIII
+SELECT [amount] IN ([price]), [amount] NOT IN ([price], [price]), ROW(amount) BETWEEN ROW(price) AND ROW(price),
+       ROW(amount) IS NOT DISTINCT FROM ROW(price), [amount] IS DISTINCT FROM [price]
+FROM amounts, prices;
+----
+false	true	false	false	true
+
+# a join and a filter on nested values
+query II
+SELECT (SELECT count(*) FROM amounts JOIN prices ON ROW(amount) = ROW(price)),
+       (SELECT count(*) FROM amounts, prices WHERE [amount] <= [price]);
+----
+0	0
+
+# deeper nesting and a map
+query IIII
+SELECT [[amount]] = [[price]], [{'a': [amount]}] = [{'a': [price]}], MAP {1: amount} = MAP {1: price},
+       ((amount, 1), 2) > ((price, 1), 2)
+FROM amounts, prices;
+----
+false	false	false	true
+
+# structs with their fields in another order, and arrays
+query II
+SELECT {'a': amount, 'b': 1} = {'b': 1, 'a': price}, [amount]::DECIMAL(38,0)[1] = [price]::DECIMAL(38,20)[1]
+FROM amounts, prices;
+----
+false	false
+
+# one digit in the last decimal place
+query II
+SELECT [2::DECIMAL(19,0)] = [2.00000000000000000001::DECIMAL(38,20)],
+       [2::DECIMAL(19,0)] < [2.00000000000000000001::DECIMAL(38,20)];
+----
+false	true
+
+statement ok
+CREATE TABLE more_amounts AS SELECT i::DECIMAL(38,0) AS amount FROM range(-1, 4) t(i);
+
+statement ok
+CREATE TABLE more_prices AS SELECT p::DECIMAL(38,20) AS price FROM (VALUES (-0.5), (1.5), (2), (2.5)) t(p);
+
+# every amount with the prices it equals and the prices below it
+query III
+SELECT amount, count(*) FILTER (WHERE [amount] = [price]), count(*) FILTER (WHERE ROW(amount) > ROW(price))
+FROM more_amounts, more_prices GROUP BY amount ORDER BY amount;
+----
+-1	0	0
+0	0	1
+1	0	1
+2	1	2
+3	0	4
+
+# values that are equal in both scales
+query II
+SELECT [amount] = [2::DECIMAL(38,20)], ROW(amount, 1) = ROW(2::DECIMAL(38,20), 1) FROM amounts;
+----
+true	true
+
+# other numeric types as elements
+query III
+SELECT [2] = [price], [2::HUGEINT] = [price], [1.5::DOUBLE] = [price] FROM prices;
+----
+false	false	true
+
+# a value that does not fit the type of the comparison is an error, nested and not nested
+statement error
+SELECT [123456789012345678901234567890::DECIMAL(38,0)] = [price] FROM prices;
+----
+to type DECIMAL(38,20) failed
+
+statement error
+SELECT 123456789012345678901234567890::DECIMAL(38,0) = price FROM prices;
+----
+to type DECIMAL(38,20) failed
+
+# under the default limit the large value is compared as well
+statement ok
+RESET max_decimal_width;
+
+query III
+SELECT [amount] = [price], (amount, 1) > (price, 1), [123456789012345678901234567890::DECIMAL(38,0)] = [price]
+FROM amounts, prices;
+----
+false	true	false

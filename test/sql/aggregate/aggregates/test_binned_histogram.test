@@ -412,3 +412,21 @@ query I
 SELECT histogram_exact(v, [1.0::DOUBLE, 'NaN']) FROM (VALUES (1.0::DOUBLE), (2.0), ('NaN'), ('NaN')) t(v)
 ----
 {1.0=1, nan=2, inf=1}
+
+# the bins of equi_width_bins hold every value, also when the max is the largest value of its type
+statement ok
+CREATE TABLE pixels AS SELECT range::UTINYINT AS red FROM range(256)
+
+query I
+SELECT histogram(red, (SELECT equi_width_bins(min(red), max(red), 4, true) FROM pixels)) FROM pixels
+----
+{50=51, 100=50, 150=50, 200=50, 250=50, 255=5}
+
+# DOUBLE cannot hold the max of the ids
+statement ok
+CREATE TABLE ids AS SELECT (9007199254740993 - range)::UBIGINT AS id FROM range(4)
+
+query I
+SELECT histogram(id, (SELECT equi_width_bins(min(id), max(id), 2, false) FROM ids)) FROM ids
+----
+{9007199254740991=2, 9007199254740993=2}

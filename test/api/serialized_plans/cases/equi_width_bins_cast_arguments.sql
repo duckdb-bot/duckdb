@@ -1,0 +1,1 @@
+SELECT equi_width_bins(DATE '2024-01-01', DATE '2024-01-03', 2, false), equi_width_bins(TIMESTAMP_NS '2024-01-01 00:00:00.000001', TIMESTAMP_NS '2024-01-01 00:00:00.000005', 2, false), equi_width_bins(0::UBIGINT, 10::UBIGINT, 2, false);

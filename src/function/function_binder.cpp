@@ -132,10 +132,26 @@ static int64_t ImplicitCastCost(optional_ptr<ClientContext> context, const Logic
 	return CastRules::ImplicitCast(source, target);
 }
 
+//! The limits under which the templates of one function are unified
+struct TemplateWidthLimits {
+	//! The fixed limit of the binder, if it has one
+	optional_ptr<const DecimalWidthLimit> limit;
+	//! The limit that keeps the scale, for the templates whose values the function compares
+	optional_ptr<const DecimalWidthLimit> comparison_limit;
+	//! The one template whose values the function compares, every template if empty
+	string compared_template;
+
+	optional_ptr<const DecimalWidthLimit> Get(const string &template_name) const {
+		if (comparison_limit && (compared_template.empty() || StringUtil::CIEquals(compared_template, template_name))) {
+			return comparison_limit;
+		}
+		return limit;
+	}
+};
+
 static bool InferTemplateType(optional_ptr<ClientContext> context, const LogicalType &source, const LogicalType &target,
                               case_insensitive_map_t<vector<LogicalType>> &bindings,
-                              FunctionMismatch::TemplateDeduction &failure,
-                              optional_ptr<const DecimalWidthLimit> decimal_width_limit) {
+                              FunctionMismatch::TemplateDeduction &failure, const TemplateWidthLimits &limits) {
 	if (target.id() == LogicalTypeId::UNKNOWN || target.id() == LogicalTypeId::SQLNULL) {
 		// If the actual type is unknown, we cannot infer anything more.
 		// Therefore, we map all remaining templates in the source to UNKNOWN or SQLNULL, if not already inferred to
@@ -176,6 +192,7 @@ static bool InferTemplateType(optional_ptr<ClientContext> context, const Logical
 		// Try to unify (promote) the type candidates - without a client context, with the built-in casts only
 		LogicalType result;
 		bool unified;
+		const auto decimal_width_limit = limits.Get(index);
 		if (!context) {
 			unified = LogicalType::DefaultTryGetMaxLogicalTypeUnchecked(it->second.back(), target, result);
 		} else if (decimal_width_limit) {
@@ -217,7 +234,7 @@ static bool InferTemplateType(optional_ptr<ClientContext> context, const Logical
 			    source.id() == LogicalTypeId::LIST ? ListType::GetChildType(source) : ArrayType::GetChildType(source);
 			const auto &target_child =
 			    target.id() == LogicalTypeId::LIST ? ListType::GetChildType(target) : ArrayType::GetChildType(target);
-			if (!InferTemplateType(context, source_child, target_child, bindings, failure, decimal_width_limit)) {
+			if (!InferTemplateType(context, source_child, target_child, bindings, failure, limits)) {
 				return false;
 			}
 		}
@@ -230,10 +247,10 @@ static bool InferTemplateType(optional_ptr<ClientContext> context, const Logical
 			const auto &target_key = MapType::KeyType(target);
 			const auto &target_val = MapType::ValueType(target);
 
-			if (!InferTemplateType(context, source_key, target_key, bindings, failure, decimal_width_limit)) {
+			if (!InferTemplateType(context, source_key, target_key, bindings, failure, limits)) {
 				return false;
 			}
-			if (!InferTemplateType(context, source_val, target_val, bindings, failure, decimal_width_limit)) {
+			if (!InferTemplateType(context, source_val, target_val, bindings, failure, limits)) {
 				return false;
 			}
 		}
@@ -253,8 +270,7 @@ static bool InferTemplateType(optional_ptr<ClientContext> context, const Logical
 			for (idx_t i = 0; i < common_children; i++) {
 				const auto &source_child_type = source_children[i].second;
 				const auto &target_child_type = target_children[i].second;
-				if (!InferTemplateType(context, source_child_type, target_child_type, bindings, failure,
-				                       decimal_width_limit)) {
+				if (!InferTemplateType(context, source_child_type, target_child_type, bindings, failure, limits)) {
 					return false;
 				}
 			}
@@ -302,15 +318,14 @@ static void SubstituteTemplateType(LogicalType &type, case_insensitive_map_t<vec
 static optional<FunctionMismatch::Reason> DeduceTemplates(optional_ptr<ClientContext> context,
                                                           const FunctionSignature &sig,
                                                           const FunctionCallArguments &call, const vector<bool> &filled,
-                                                          FunctionBinding &binding,
-                                                          optional_ptr<const DecimalWidthLimit> decimal_width_limit) {
+                                                          FunctionBinding &binding, const TemplateWidthLimits &limits) {
 	FunctionMismatch::TemplateDeduction deduction;
 	case_insensitive_map_t<vector<LogicalType>> bindings;
 	for (idx_t i = 0; i < binding.argument_to_parameters.size(); i++) {
 		auto &param_type = binding.parameter_types[binding.argument_to_parameters[i]];
 		auto &arg_type = call.GetArgument(i).type;
 		if (param_type.IsTemplated() &&
-		    !InferTemplateType(context, param_type, arg_type, bindings, deduction, decimal_width_limit)) {
+		    !InferTemplateType(context, param_type, arg_type, bindings, deduction, limits)) {
 			deduction.argument = i;
 			return FunctionMismatch::Reason(std::move(deduction));
 		}
@@ -319,7 +334,7 @@ static optional<FunctionMismatch::Reason> DeduceTemplates(optional_ptr<ClientCon
 		auto &param = sig.GetParameter(i);
 		if (!filled[i] && param.HasDefaultValue() && param.GetType().IsTemplated() &&
 		    !InferTemplateType(context, param.GetType(), param.GetDefaultValue()->type(), bindings, deduction,
-		                       decimal_width_limit)) {
+		                       limits)) {
 			return FunctionMismatch::Reason(std::move(deduction));
 		}
 	}
@@ -526,13 +541,18 @@ FunctionBinder::MatchOverload(optional_ptr<ClientContext> context, idx_t overloa
 		}
 		optional<FunctionMismatch::Reason> template_mismatch;
 		auto properties = function->GetFunctionProperties();
-		if (properties && properties->GetBooleanProperty(COMPARED_TEMPLATES_PROPERTY)) {
+		auto compared = properties ? properties->GetProperty(COMPARED_TEMPLATES_PROPERTY) : nullptr;
+		const bool names_template = compared && !compared->IsNull() && compared->type().id() == LogicalTypeId::VARCHAR;
+		if (names_template || (properties && properties->GetBooleanProperty(COMPARED_TEMPLATES_PROPERTY))) {
 			// the values of a template are compared, so its decimals combine as they do in a comparison
 			const auto limit = decimal_width_limit ? *decimal_width_limit : DecimalWidthLimit::FromSetting(context);
 			const auto comparison_limit = limit.KeepScale();
-			template_mismatch = DeduceTemplates(context, sig, call, filled, binding, &comparison_limit);
+			const TemplateWidthLimits limits {decimal_width_limit, &comparison_limit,
+			                                  names_template ? StringValue::Get(*compared) : string()};
+			template_mismatch = DeduceTemplates(context, sig, call, filled, binding, limits);
 		} else {
-			template_mismatch = DeduceTemplates(context, sig, call, filled, binding, decimal_width_limit);
+			const TemplateWidthLimits limits {decimal_width_limit, nullptr, string()};
+			template_mismatch = DeduceTemplates(context, sig, call, filled, binding, limits);
 		}
 		if (template_mismatch) {
 			return FunctionMismatch(overload, std::move(function), 0, std::move(*template_mismatch));

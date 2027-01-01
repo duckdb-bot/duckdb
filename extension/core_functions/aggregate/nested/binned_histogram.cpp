@@ -1,6 +1,7 @@
 #include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/function/aggregate_function_helpers.hpp"
+#include "duckdb/function/function_binder.hpp"
 #include "core_functions/aggregate/histogram_helpers.hpp"
 #include "core_functions/aggregate/nested_functions.hpp"
 #include "core_functions/scalar/generic_functions.hpp"
@@ -426,6 +427,7 @@ AggregateFunction HistogramFun::BinnedHistogramFunction() {
 	function.GetSignature()
 	    .AddParameter("arg", LogicalType::TEMPLATE("T"))
 	    .AddParameter("bins", LogicalType::LIST(LogicalType::TEMPLATE("T")));
+	function.GetProperties().SetProperty(FunctionBinder::COMPARED_TEMPLATES_PROPERTY, Value::BOOLEAN(true));
 	return function;
 }
 
@@ -435,6 +437,7 @@ AggregateFunction HistogramExactFun::GetFunction() {
 	function.GetSignature()
 	    .AddParameter("arg", LogicalType::TEMPLATE("T"))
 	    .AddParameter("bins", LogicalType::LIST(LogicalType::TEMPLATE("T")));
+	function.GetProperties().SetProperty(FunctionBinder::COMPARED_TEMPLATES_PROPERTY, Value::BOOLEAN(true));
 	return function;
 }
 

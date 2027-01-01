@@ -1,0 +1,92 @@
+# name: test/sql/aggregate/aggregates/test_binned_histogram_decimal_scale.test
+# description: histogram and histogram_exact compare the values with the bins in the scale of both sides
+# group: [aggregates]
+
+statement ok
+SET max_decimal_width = 38;
+
+statement ok
+CREATE TABLE prices AS SELECT p::DECIMAL(38,20) AS price FROM (VALUES (1.5), (2), (2.4)) t(p);
+
+statement ok
+CREATE TABLE amounts AS SELECT a::DECIMAL(38,0) AS amount FROM (VALUES (1), (2), (3)) t(a);
+
+# one price is 2, the two others are in no bin
+query T
+SELECT map_values(histogram_exact(price, [2::DECIMAL(38,0)])) FROM prices;
+----
+[1, 2]
+
+# two prices are at most 2, one is between 2 and 3
+query T
+SELECT map_values(histogram(price, [2::DECIMAL(38,0), 3::DECIMAL(38,0)])) FROM prices;
+----
+[2, 1]
+
+# bins with a scale over values without one
+query TT
+SELECT
+	map_values(histogram(amount, [1.5::DECIMAL(38,20), 2.5::DECIMAL(38,20)])),
+	map_values(histogram_exact(amount, [1.5::DECIMAL(38,20), 2::DECIMAL(38,20)]))
+FROM amounts;
+----
+[1, 1, 1]	[0, 1, 2]
+
+# the keys of the result have the type of the comparison
+query TT
+SELECT typeof(histogram_exact(price, [2::DECIMAL(38,0)])), map_keys(histogram(price, [2::DECIMAL(38,0)])) FROM prices;
+----
+MAP(DECIMAL(38,20), UBIGINT)	[2.00000000000000000000, 999999999999999999.99999999999999999999]
+
+# in groups, over a window and through list_aggregate
+query IT
+SELECT price > 1.8, map_values(histogram_exact(price, [2::DECIMAL(38,0)])) FROM prices GROUP BY ALL ORDER BY 1;
+----
+false	[0, 1]
+true	[1, 1]
+
+query T
+SELECT DISTINCT map_values(histogram(amount, [1.5::DECIMAL(38,20), 2.5::DECIMAL(38,20)]) OVER ()) FROM amounts;
+----
+[1, 1, 1]
+
+query T
+SELECT map_values(list_aggregate([1::DECIMAL(38,0), 2, 3], 'histogram', [1.5::DECIMAL(38,20), 2.5::DECIMAL(38,20)]));
+----
+[1, 1, 1]
+
+# one digit in the 20th decimal place against DECIMAL(19,0)
+query TT
+SELECT
+	map_values(histogram_exact(v, [2.00000000000000000001::DECIMAL(38,20)])),
+	map_values(histogram_exact(v, [2.00000000000000000000::DECIMAL(38,20)]))
+FROM (SELECT 2::DECIMAL(19,0) AS v);
+----
+[0, 1]	[1]
+
+# an integer, HUGEINT and DOUBLE value against bins with a scale
+query TTT
+SELECT
+	map_values(histogram_exact(2, [1.5::DECIMAL(38,20)])),
+	map_values(histogram_exact(2::HUGEINT, [1.5::DECIMAL(38,20)])),
+	map_values(histogram_exact(1.5::DOUBLE, [1.5::DECIMAL(38,20)]));
+----
+[0, 1]	[0, 1]	[1]
+
+# a bin of 30 digits does not fit the type of the comparison
+statement error
+SELECT histogram_exact(price, [123456789012345678901234567890::DECIMAL(38,0)]) FROM prices;
+----
+Conversion Error
+
+statement ok
+RESET max_decimal_width;
+
+# under the default limit the values and the bins are compared in full
+query TT
+SELECT
+	map_values(histogram_exact(price, [2::DECIMAL(38,0), 123456789012345678901234567890::DECIMAL(38,0)])),
+	map_values(histogram(price, [2::DECIMAL(38,0), 3::DECIMAL(38,0)]))
+FROM prices;
+----
+[1, 0, 2]	[2, 1]

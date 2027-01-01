@@ -22,6 +22,7 @@
 #include "duckdb/storage/checkpoint/checkpoint_options.hpp"
 
 namespace duckdb {
+class Context;
 class AsyncTask;
 class AttachedDatabase;
 class BlockManager;
@@ -209,8 +210,11 @@ public:
 	//! skipped.
 	bool CheckZonemapSegments(CollectionScanState &state);
 	void Scan(ScanOptions options, CollectionScanState &state, DataChunk &result);
-	//! Verifies that scanned ENUM values are positions in the dictionary of their type
+	//! Verifies scanned values that require post-read validation (e.g. ENUM dictionary bounds)
 	static void VerifyScannedValues(const DataChunk &chunk);
+	//! Returns true if values of this type require post-read validation in VerifyScannedValues
+	static bool RequiresScannedValueVerification(LogicalTypeId type_id);
+	static bool RequiresScannedValueVerification(const LogicalType &type);
 	void Scan(CollectionScanState &state, DataChunk &result, TableScanType type);
 	//! Synchronously prefetches the blocks required to scan the next row_count rows
 	void PrefetchScanIO(CollectionScanState &state, idx_t row_count) const;

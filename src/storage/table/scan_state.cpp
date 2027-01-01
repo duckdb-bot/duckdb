@@ -323,14 +323,14 @@ optional_ptr<AdaptiveFilter> ScanFilterInfo::GetAdaptiveFilter() {
 }
 
 AdaptiveFilterState ScanFilterInfo::BeginFilter() const {
-	if (!adaptive_filter) {
+	if (!adaptive_filter || always_true_filters + 1 >= filter_list.size()) {
 		return AdaptiveFilterState();
 	}
 	return adaptive_filter->BeginFilter();
 }
 
 void ScanFilterInfo::EndFilter(AdaptiveFilterState state) {
-	if (!adaptive_filter) {
+	if (!adaptive_filter || always_true_filters + 1 >= filter_list.size()) {
 		return;
 	}
 	adaptive_filter->EndFilter(state);
@@ -723,9 +723,9 @@ ProjectedScanColumns::ProjectedScanColumns(ClientContext &context, const vector<
 	for (auto i : column_ids) {
 		returned[i] = true;
 	}
-	// VerifyScannedValues inspects ENUMs, including those inside nested types, on surviving rows in scan order.
+	// VerifyScannedValues inspects verified types (including inside nested types) on surviving rows in scan order.
 	for (const auto &type : types) {
-		if (type.id() == LogicalTypeId::ENUM || type.IsNested()) {
+		if (RowGroup::RequiresScannedValueVerification(type)) {
 			needs_full_validation = true;
 			break;
 		}

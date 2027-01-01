@@ -204,6 +204,8 @@ static unique_ptr<FunctionData> ReadSingleCSVFileBind(ClientContext &context, Ta
 	if (schema_source) {
 		// the schema of this file must be reconcilable with the schema of the scan
 		result->csv_schema = schema_source->csv_schema;
+		// the scan reads a column without a type as VARCHAR
+		result->csv_schema.ReplaceNullWithVarchar();
 		if (options.auto_detect) {
 			SniffCSVFile(context, *result, result->csv_schema, file_options, return_types, names);
 		}

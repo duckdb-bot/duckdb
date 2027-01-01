@@ -1,0 +1,162 @@
+# name: test/sql/catalog/function/test_macro_declared_names_other_database.test
+# description: CREATE MACRO looks the declared types and the default values of a macro up in the database of the macro
+# group: [function]
+
+# the session works in an in-memory database of the test, so the default database of a test config does not matter
+statement ok
+ATTACH ':memory:' AS mem;
+
+statement ok
+ATTACH ':memory:' AS db;
+
+statement ok
+USE mem;
+
+statement ok
+CREATE TYPE db.mood AS ENUM ('db');
+
+statement ok
+CREATE MACRO db.h() AS 'db';
+
+statement ok
+CREATE SCHEMA db.s;
+
+statement ok
+CREATE TYPE db.s.mood AS ENUM ('db.s');
+
+statement ok
+CREATE MACRO db.s.h() AS 'db.s';
+
+# the database of the session has no type mood and no macro h
+statement ok
+CREATE MACRO db.typed(x mood) AS x;
+
+statement ok
+CREATE MACRO db.typed_table(x mood) AS TABLE SELECT x AS v;
+
+statement ok
+CREATE MACRO db.returns(x) RETURNS mood AS x;
+
+statement ok
+CREATE MACRO db.with_default(x := h()) AS x;
+
+# names that are written with a schema
+statement ok
+CREATE MACRO db.typed_schema(x s.mood) AS x;
+
+statement ok
+CREATE MACRO db.default_schema(x := s.h()) AS x;
+
+# a macro of the schema s finds the names of its schema first
+statement ok
+CREATE MACRO db.s.typed(x mood) AS x;
+
+statement ok
+CREATE MACRO db.s.with_default(x := h()) AS x;
+
+query TTT
+SELECT schema_name, function_name, coalesce(parameter_types[1], return_type) AS declared
+FROM duckdb_functions()
+WHERE database_name = 'db' AND function_name IN ('typed', 'typed_table', 'returns', 'typed_schema')
+ORDER BY ALL;
+----
+main	returns	ENUM('db')
+main	typed	ENUM('db')
+main	typed_schema	ENUM('db.s')
+main	typed_table	ENUM('db')
+s	typed	ENUM('db.s')
+
+query TTT
+SELECT db.with_default(), db.default_schema(), db.s.with_default();
+----
+db	db.s	db.s
+
+# the database of the session has a type and a macro of each name
+statement ok
+CREATE TYPE mood AS ENUM ('mem');
+
+statement ok
+CREATE MACRO h() AS 'mem';
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE TYPE s.mood AS ENUM ('mem.s');
+
+statement ok
+CREATE MACRO s.h() AS 'mem.s';
+
+statement ok
+CREATE MACRO db.typed2(x mood) AS x;
+
+statement ok
+CREATE MACRO db.returns2(x) RETURNS mood AS x;
+
+statement ok
+CREATE MACRO db.typed_schema2(x s.mood) AS x;
+
+statement ok
+CREATE MACRO db.with_default2(x := h()) AS x;
+
+statement ok
+CREATE MACRO db.default_schema2(x := s.h()) AS x;
+
+query TT
+SELECT function_name, coalesce(parameter_types[1], return_type) AS declared
+FROM duckdb_functions()
+WHERE database_name = 'db' AND function_name IN ('typed2', 'returns2', 'typed_schema2')
+ORDER BY ALL;
+----
+returns2	ENUM('db')
+typed2	ENUM('db')
+typed_schema2	ENUM('db.s')
+
+query TT
+SELECT db.with_default2(), db.default_schema2();
+----
+db	db.s
+
+# a table of the database takes the same types
+statement ok
+CREATE TABLE db.t (a mood, b s.mood);
+
+query TT
+SELECT column_name, data_type FROM duckdb_columns() WHERE database_name = 'db' ORDER BY ALL;
+----
+a	ENUM('db')
+b	ENUM('db.s')
+
+# a name that only the database of the session has is found there
+statement ok
+CREATE TYPE only_mem AS ENUM ('only mem');
+
+statement ok
+CREATE MACRO only_mem_h() AS 'only mem';
+
+statement ok
+CREATE MACRO db.typed_session(x only_mem) AS x;
+
+statement ok
+CREATE MACRO db.default_session(x := only_mem_h()) AS x;
+
+query TT
+SELECT (SELECT parameter_types[1] FROM duckdb_functions() WHERE function_name = 'typed_session'), db.default_session();
+----
+ENUM('only mem')	only mem
+
+statement ok
+USE db;
+
+# inside the database the schema of the macro comes first
+statement ok
+CREATE MACRO s.typed_inside(x mood) AS x;
+
+statement ok
+CREATE MACRO typed_inside(x mood) AS x;
+
+query TT
+SELECT schema_name, parameter_types[1] FROM duckdb_functions() WHERE function_name = 'typed_inside' ORDER BY ALL;
+----
+main	ENUM('db')
+s	ENUM('db.s')

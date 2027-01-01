@@ -16,7 +16,7 @@ require notwindows
 statement error
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'})
 ----
-Invalid Input Error: CSV Error on Line: 5
+Invalid Input Error: CSV Error on Line: 6
 
 # file, ignore_errors, selecting *
 query IIII
@@ -93,7 +93,7 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 statement error
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_cr.csv', delim=',', quote='"', escape='"', header=false, new_line=['\n', '\r', '\r\n'], auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, escape_mode='anywhere', column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value')
 ----
-Invalid Input Error: CSV Error on Line: 5
+Invalid Input Error: CSV Error on Line: 6
 
 # file, null_padding, selecting *
 statement error
@@ -131,15 +131,15 @@ SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_cr.csv', delim=',', quote='
 query IIIIII
 CREATE OR REPLACE TEMP TABLE t_rej_file AS SELECT * FROM read_csv('{DATA_DIR}/csv/block_scan_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, store_rejects=true, rejects_table='rej_file', rejects_scan='scan_rej_file'); SELECT line, line_byte_position, byte_position, column_idx, error_type, replace(replace(csv_line, chr(10), '<LF>'), chr(13), '<CR>') FROM rej_file ORDER BY ALL
 ----
-5	42	47	3	MISSING COLUMNS	7,b,x
-6	48	54	4	CAST	8,b,x,y,extra
-6	48	55	5	TOO MANY COLUMNS	8,b,x,y,extra
+6	42	47	3	MISSING COLUMNS	7,b,x
+7	48	54	4	CAST	8,b,x,y,extra
+7	48	55	5	TOO MANY COLUMNS	8,b,x,y,extra
 
 # file_pipe2, strict
 statement error
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_cr_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'})
 ----
-Invalid Input Error: CSV Error on Line: 5
+Invalid Input Error: CSV Error on Line: 6
 
 # file_pipe2, ignore_errors, selecting *
 query IIII
@@ -216,7 +216,7 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 statement error
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_cr_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line=['\n', '\r', '\r\n'], auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, escape_mode='anywhere', column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value')
 ----
-Invalid Input Error: CSV Error on Line: 5
+Invalid Input Error: CSV Error on Line: 6
 
 # file_pipe2, null_padding, selecting *
 statement error
@@ -254,15 +254,15 @@ SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_cr_pipe2.csv', delim='||', 
 query IIIIII
 CREATE OR REPLACE TEMP TABLE t_rej_file_pipe2 AS SELECT * FROM read_csv('{DATA_DIR}/csv/block_scan_cr_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, store_rejects=true, rejects_table='rej_file_pipe2', rejects_scan='scan_rej_file_pipe2'); SELECT line, line_byte_position, byte_position, column_idx, error_type, replace(replace(csv_line, chr(10), '<LF>'), chr(13), '<CR>') FROM rej_file_pipe2 ORDER BY ALL
 ----
-5	54	61	3	MISSING COLUMNS	7||b||x
-6	62	71	4	CAST	8||b||x||y||extra
-6	62	73	5	TOO MANY COLUMNS	8||b||x||y||extra
+6	54	61	3	MISSING COLUMNS	7||b||x
+7	62	71	4	CAST	8||b||x||y||extra
+7	62	73	5	TOO MANY COLUMNS	8||b||x||y||extra
 
 # file_lf, strict
 statement error
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_cr_lf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'})
 ----
-Invalid Input Error: CSV Error on Line: 5
+Invalid Input Error: CSV Error on Line: 6
 
 # file_lf, ignore_errors, selecting *
 statement error
@@ -312,7 +312,7 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 statement error
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_cr_lf.csv', delim=',', quote='"', escape='"', header=false, new_line=['\n', '\r', '\r\n'], auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, escape_mode='anywhere', column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value')
 ----
-Invalid Input Error: CSV Error on Line: 5
+Invalid Input Error: CSV Error on Line: 6
 
 # file_lf, null_padding, selecting *
 statement error

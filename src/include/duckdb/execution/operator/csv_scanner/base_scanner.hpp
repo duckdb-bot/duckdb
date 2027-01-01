@@ -227,6 +227,8 @@ protected:
 	bool initialized = false;
 	//! How many lines were read by this scanner
 	idx_t lines_read = 0;
+	//! The line breaks inside of the values of the row that is being read
+	idx_t value_line_breaks = 0;
 	idx_t bytes_read = 0;
 	//! Internal Functions used to perform the parsing
 	//! Initializes the scanner
@@ -245,6 +247,21 @@ protected:
 	const bool block_cr;
 	const bool block_escape_is_quote;
 	const uint8_t block_comment;
+
+	//! Counts the lines of a row or a comment that ended
+	void CountLines() {
+		lines_read += value_line_breaks + 1;
+		value_line_breaks = 0;
+	}
+
+	//! Counts the byte that was read last if it is a line break inside of a value
+	void CountValueLineBreak(const char byte) {
+		// the \n of a \r\n counts
+		const char line_break = block_cr ? '\r' : '\n';
+		if (byte == line_break && !states.IsCurrentNewRow()) {
+			value_line_breaks++;
+		}
+	}
 
 	//! Whether the state machine can hand the current byte to ProcessBlocks
 	template <class T>
@@ -403,7 +420,7 @@ protected:
 				result.ascii_value = false;
 			}
 		}
-		lines_read++;
+		CountLines();
 		if (full) {
 			iterator.pos.buffer_pos = at + 1;
 			return true;
@@ -424,7 +441,7 @@ protected:
 		states.states[1] = crlf ? CSVState::CARRIAGE_RETURN : CSVState::RECORD_SEPARATOR;
 		iterator.pos.buffer_pos = at;
 		const bool full = T::UnsetComment(result, at);
-		lines_read++;
+		CountLines();
 		if (full) {
 			iterator.pos.buffer_pos = at + 1;
 			return true;
@@ -508,6 +525,7 @@ protected:
 						states.states[0] = states.states[1];
 						states.states[1] = new_line_state ? CSVState::QUOTED_NEW_LINE : CSVState::QUOTED;
 						iterator.pos.buffer_pos = at;
+						CountValueLineBreak(buffer[at]);
 						if (new_line_state) {
 							T::QuotedNewLine(result);
 						} else {
@@ -684,6 +702,7 @@ protected:
 				}
 			}
 			state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos]);
+			CountValueLineBreak(buffer_handle_ptr[iterator.pos.buffer_pos]);
 			switch (states.states[1]) {
 			case CSVState::INVALID:
 				T::InvalidState(result);
@@ -705,18 +724,18 @@ protected:
 						if (T::UnsetComment(result, iterator.pos.buffer_pos)) {
 							iterator.pos.buffer_pos++;
 							bytes_read = iterator.pos.buffer_pos - start_pos;
-							lines_read++;
+							CountLines();
 							return;
 						}
 					} else {
 						if (T::AddRow(result, iterator.pos.buffer_pos)) {
 							iterator.pos.buffer_pos++;
 							bytes_read = iterator.pos.buffer_pos - start_pos;
-							lines_read++;
+							CountLines();
 							return;
 						}
 					}
-					lines_read++;
+					CountLines();
 				}
 				iterator.pos.buffer_pos++;
 				break;
@@ -734,20 +753,20 @@ protected:
 						if (T::UnsetComment(result, iterator.pos.buffer_pos)) {
 							iterator.pos.buffer_pos++;
 							bytes_read = iterator.pos.buffer_pos - start_pos;
-							lines_read++;
+							CountLines();
 							return;
 						}
 					} else {
 						if (T::AddRow(result, iterator.pos.buffer_pos)) {
 							iterator.pos.buffer_pos++;
 							bytes_read = iterator.pos.buffer_pos - start_pos;
-							lines_read++;
+							CountLines();
 							return;
 						}
 					}
 				}
 				iterator.pos.buffer_pos++;
-				lines_read++;
+				CountLines();
 				break;
 			case CSVState::DELIMITER:
 				T::AddValue(result, iterator.pos.buffer_pos);

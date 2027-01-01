@@ -19,13 +19,14 @@ DecimalWidthLimit::DecimalWidthLimit(uint32_t width_p, const char *hint_p) : wid
 
 DecimalWidthLimit DecimalWidthLimit::FromSetting(optional_ptr<ClientContext> context) {
 	const char *hint = "SET max_decimal_width to allow wider decimals";
-	if (!context) {
-		return DecimalWidthLimit(NumericLimits<uint32_t>::Maximum(), hint);
+	auto width = NumericLimits<uint32_t>::Maximum();
+	if (context) {
+		const idx_t max_width = Settings::Get<MaxDecimalWidthSetting>(*context);
+		width = NumericCast<uint32_t>(MinValue<idx_t>(MaxValue<idx_t>(max_width, Decimal::MAX_WIDTH_INT128), width));
 	}
-	const idx_t max_width = Settings::Get<MaxDecimalWidthSetting>(*context);
-	const auto width = NumericCast<uint32_t>(
-	    MinValue<idx_t>(MaxValue<idx_t>(max_width, Decimal::MAX_WIDTH_INT128), NumericLimits<uint32_t>::Maximum()));
-	return DecimalWidthLimit(width, hint);
+	DecimalWidthLimit result(width, hint);
+	result.from_setting = true;
+	return result;
 }
 
 DecimalWidthLimit DecimalWidthLimit::FromReturnType(const LogicalType &return_type) {
@@ -45,7 +46,8 @@ DecimalWidthLimit DecimalWidthLimit::FromReturnType(const LogicalType &return_ty
 
 DecimalWidthLimit DecimalWidthLimit::KeepScale() const {
 	auto result = *this;
-	result.keep_scale = true;
+	// stored keys and deserialized functions keep the types they were bound to
+	result.keep_scale = from_setting;
 	return result;
 }
 

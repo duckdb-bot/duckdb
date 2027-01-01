@@ -1,6 +1,7 @@
 #include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/lambda_functions.hpp"
+#include "duckdb/function/function_binder.hpp"
 #include "core_functions/scalar/list_functions.hpp"
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -171,6 +172,7 @@ ScalarFunction ListHasAnyFun::GetFunction() {
 	    .AddParameter("list1", LogicalType::LIST(LogicalType::TEMPLATE("T")))
 	    .AddParameter("list2", LogicalType::LIST(LogicalType::TEMPLATE("T")));
 	fun.SetCollationHandling(FunctionCollationHandling::PUSH_COMBINABLE_COLLATIONS);
+	fun.GetProperties().SetProperty(FunctionBinder::COMPARED_TEMPLATES_PROPERTY, Value::BOOLEAN(true));
 	return fun;
 }
 
@@ -180,6 +182,7 @@ ScalarFunction ListHasAllFun::GetFunction() {
 	    .AddParameter("list1", LogicalType::LIST(LogicalType::TEMPLATE("T")))
 	    .AddParameter("list2", LogicalType::LIST(LogicalType::TEMPLATE("T")));
 	fun.SetCollationHandling(FunctionCollationHandling::PUSH_COMBINABLE_COLLATIONS);
+	fun.GetProperties().SetProperty(FunctionBinder::COMPARED_TEMPLATES_PROPERTY, Value::BOOLEAN(true));
 	return fun;
 }
 

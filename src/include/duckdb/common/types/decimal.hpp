@@ -98,7 +98,7 @@ public:
 	//! result
 	static DecimalWidthLimit FromReturnType(const LogicalType &return_type);
 	DecimalWidthLimit(uint32_t width, const char *hint);
-	//! The same limit for the type of a comparison, in which no digit behind the decimal point is rounded away
+	//! The limit of the session for the type of a comparison, which keeps the scale, any other limit as it is
 	DecimalWidthLimit KeepScale() const;
 
 	//! The widest result of combining decimals, given the widest DECIMAL among the inputs: the limit, or the input
@@ -114,5 +114,7 @@ public:
 	const char *hint;
 	//! Whether decimals that do not fit the fixed-size tiers together keep the larger scale and lose leading digits
 	bool keep_scale = false;
+	//! Whether this is the limit of the session, not one that stored keys or a deserialized function use
+	bool from_setting = false;
 };
 } // namespace duckdb

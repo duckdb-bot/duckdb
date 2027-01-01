@@ -1,0 +1,88 @@
+# name: test/sql/index/art/storage/test_art_decimal_key_width_list_functions.test
+# description: The keys of an index over a list function are computed as their storage version computes them
+# group: [storage]
+
+# the storage version is chosen per database below, the configs that force one cannot
+require no_force_storage
+
+statement ok
+ATTACH '{TEST_DIR}/key_width_list_old.db' AS d (STORAGE_VERSION 'v1.5.0')
+
+statement ok
+CREATE TABLE d.t (id INTEGER, a DECIMAL(38,0), b DECIMAL(38,20))
+
+statement ok
+CREATE UNIQUE INDEX u ON d.t ((list_contains([b], a)))
+
+statement ok
+INSERT INTO d.t VALUES (1, 2, 1.5)
+
+# the keys of this storage version are bound within 38 digits, where 1.5 is 2, so the key of the first row is true
+statement error
+INSERT INTO d.t VALUES (2, 5, 5)
+----
+Duplicate key
+
+statement ok
+SET max_decimal_width = 38
+
+statement error
+INSERT INTO d.t VALUES (2, 5, 5)
+----
+Duplicate key
+
+# a query computes the function in the scale of both sides
+query II
+SELECT id, list_contains([b], a) FROM d.t
+----
+1	false
+
+statement ok
+CHECKPOINT d
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH '{TEST_DIR}/key_width_list_old.db' AS d
+
+statement error
+INSERT INTO d.t VALUES (2, 5, 5)
+----
+Duplicate key
+
+# a row whose key is false is taken
+statement ok
+INSERT INTO d.t VALUES (3, 7, 1.5)
+
+statement ok
+DETACH d
+
+# a database of the storage version of wide decimals holds both sides in full, 2 against 1.5 is false there
+statement ok
+ATTACH '{TEST_DIR}/key_width_list_wide.db' AS w (STORAGE_VERSION 'v2.1.0')
+
+statement ok
+CREATE TABLE w.t (id INTEGER, a DECIMAL(38,0), b DECIMAL(38,20))
+
+statement ok
+CREATE UNIQUE INDEX u ON w.t ((list_contains([b], a)))
+
+statement ok
+INSERT INTO w.t VALUES (1, 2, 1.5)
+
+statement ok
+INSERT INTO w.t VALUES (2, 5, 5)
+
+statement error
+INSERT INTO w.t VALUES (3, 5, 4.5)
+----
+Duplicate key
+
+statement ok
+RESET max_decimal_width
+
+statement error
+INSERT INTO w.t VALUES (3, 5, 4.5)
+----
+Duplicate key

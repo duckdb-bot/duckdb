@@ -1,4 +1,5 @@
 #include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/list_functions.hpp"
 #include "duckdb/function/scalar/nested_functions.hpp"
 #include "duckdb/function/scalar/list/contains_or_position.hpp"
@@ -99,6 +100,7 @@ ScalarFunction ListContainsFun::GetFunction() {
 	    .AddParameter("element", LogicalType::TEMPLATE("T"));
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	fun.SetCollationHandling(FunctionCollationHandling::PUSH_COMBINABLE_COLLATIONS);
+	fun.GetProperties().SetProperty(FunctionBinder::COMPARED_TEMPLATES_PROPERTY, Value::BOOLEAN(true));
 	fun.SetFilterPruneCallback(ListContainsFilterPrune);
 	return fun;
 }
@@ -110,6 +112,7 @@ ScalarFunction ListPositionFun::GetFunction() {
 	    .AddParameter("element", LogicalType::TEMPLATE("T"));
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	fun.SetCollationHandling(FunctionCollationHandling::PUSH_COMBINABLE_COLLATIONS);
+	fun.GetProperties().SetProperty(FunctionBinder::COMPARED_TEMPLATES_PROPERTY, Value::BOOLEAN(true));
 	fun.SetStatisticsCallback(ListPositionPropagateStats);
 	return fun;
 }

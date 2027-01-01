@@ -63,6 +63,7 @@ ScalarFunction MapContainsFun::GetFunction() {
 	ScalarFunction fun("map_contains", {}, LogicalType::BOOLEAN, MapContainsFunction);
 	fun.GetSignature().AddParameter("map", LogicalType::MAP(key_type, val_type)).AddParameter("key", key_type);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	fun.GetProperties().SetProperty(FunctionBinder::COMPARED_TEMPLATES_PROPERTY, Value::BOOLEAN(true));
 	fun.SetBindExpressionCallback(BindMapContainsExpression);
 	return fun;
 }

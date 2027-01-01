@@ -149,11 +149,21 @@ struct HoistedInputRefs {
 		return columns.emplace(std::move(key), std::move(column)).first->second;
 	}
 
+	//! The subquery column for a group of an enclosing query, which has one value on all rows of the match
+	string HoistGroup(const ParsedExpression &expr) {
+		auto hoisted = expr.Copy();
+		auto column = names.Reserve("__mr_ref_" + to_string(columns.size()));
+		hoisted->SetAlias(Identifier(column));
+		select_list.push_back(std::move(hoisted));
+		columns.emplace(column, column);
+		return column;
+	}
+
 	GeneratedNames &names;
 	Binder &input;
 	const case_insensitive_set_t &input_columns;
 	const case_insensitive_set_t &input_tables;
-	//! Keyed by what the reference spells, so that one written twice is computed once
+	//! Keyed by what the reference spells, so that one written twice is computed once. A group is keyed by its column
 	case_insensitive_map_t<string> columns;
 	//! The generated names standing for a reference into the input, by what it was written as
 	case_insensitive_map_t<string> universal;
@@ -162,8 +172,84 @@ struct HoistedInputRefs {
 };
 
 //! A reference whose first name is a pattern variable, or one a lambda binds, is not the input's, and
-//! neither is one that names a measure. Everything else is computed against the input, which is also
-//! what makes an ambiguous reference say so rather than quietly taking the first of them.
+//! neither is one that names a measure
+static bool BelongsToClause(const ColumnRefExpression &colref, const case_insensitive_set_t &symbols,
+                            const case_insensitive_set_t &aliases, HoistedInputRefs &refs,
+                            const vector<identifier_set_t> &lambda_parameters) {
+	auto &root = colref.ColumnNames()[0];
+	if (LambdaExpression::IsLambdaParameter(lambda_parameters, root) || symbols.count(root.GetIdentifierName())) {
+		return true;
+	}
+	// <name> and alias.<name> name one of this clause's own measures, unless the input has such a column
+	return ExpressionBinder::IsPotentialAlias(colref) && aliases.count(colref.GetColumnName().GetIdentifierName()) &&
+	       !refs.HasColumn(colref);
+}
+
+//! The scope of the clause, which has names of its own in front of those of the input
+class MatchRecognizeClauseScope : public ExpressionBinder {
+public:
+	MatchRecognizeClauseScope(const case_insensitive_set_t &symbols_p, const case_insensitive_set_t &aliases_p,
+	                          HoistedInputRefs &refs_p, const vector<identifier_set_t> &lambda_parameters_p)
+	    : ExpressionBinder(refs_p.input, refs_p.input.context), symbols(symbols_p), aliases(aliases_p), refs(refs_p),
+	      lambda_parameters(lambda_parameters_p) {
+	}
+
+	bool ClaimsAlias(const ColumnRefExpression &colref) override {
+		return BelongsToClause(colref, symbols, aliases, refs, lambda_parameters);
+	}
+
+	//! Whether an enclosing query groups by the expression, which is a reference to that group then
+	bool HasEnclosingGroup(const ParsedExpression &expr) {
+		// the lookup of the owner would take a field of a lambda parameter for a column
+		return MeansSameInGroup(expr) && ResolveOuterGroupOwner(expr).IsValid();
+	}
+
+private:
+	//! Whether an expression with the text of a group can only mean the same as in the enclosing query
+	bool MeansSameInGroup(const ParsedExpression &expr) {
+		bool same = true;
+		switch (expr.GetExpressionClass()) {
+		case ExpressionClass::COLUMN_REF: {
+			// a name such as current_user is a function here, whatever columns the enclosing query has
+			auto &colref = expr.Cast<ColumnRefExpression>();
+			same = colref.IsQualified() || !binder.GetSQLValueFunction(colref.GetColumnName());
+			break;
+		}
+		case ExpressionClass::FUNCTION:
+			same = IsSystemFunction(expr.Cast<FunctionExpression>());
+			break;
+		case ExpressionClass::LAMBDA:
+		case ExpressionClass::POSITIONAL_REFERENCE:
+			// the names in a lambda and the columns that are counted can be others here
+			return false;
+		default:
+			break;
+		}
+		ParsedExpressionIterator::EnumerateChildren(
+		    expr, [&](const ParsedExpression &child) { same = same && MeansSameInGroup(child); });
+		return same;
+	}
+
+	//! Whether the call is one of a scalar function of the system. Other macros can read names that are not written in
+	//! the call, and the clause has functions of its own
+	bool IsSystemFunction(const FunctionExpression &function) {
+		if (function.GetQualifiedName().Path().size() > 1 || IsUnnestFunction(function.FunctionName())) {
+			return false;
+		}
+		unique_ptr<FunctionExpression> call;
+		auto entry = ColumnQualifier(binder).QualifyFunction(function, call);
+		return entry && entry->internal &&
+		       (entry->type == CatalogType::SCALAR_FUNCTION_ENTRY || entry->type == CatalogType::MACRO_ENTRY);
+	}
+
+	const case_insensitive_set_t &symbols;
+	const case_insensitive_set_t &aliases;
+	HoistedInputRefs &refs;
+	const vector<identifier_set_t> &lambda_parameters;
+};
+
+//! Everything that does not belong to the clause is computed against the input, which is also what makes an
+//! ambiguous reference say so rather than quietly taking the first of them.
 static void HoistInputReferences(unique_ptr<ParsedExpression> &expr, const case_insensitive_set_t &symbols,
                                  const case_insensitive_set_t &aliases, HoistedInputRefs &refs,
                                  vector<identifier_set_t> &lambda_parameters) {
@@ -179,18 +265,18 @@ static void HoistInputReferences(unique_ptr<ParsedExpression> &expr, const case_
 	}
 	if (expr->GetExpressionType() == ExpressionType::COLUMN_REF) {
 		auto &colref = expr->Cast<ColumnRefExpression>();
-		auto &names = colref.ColumnNames();
-		if (LambdaExpression::IsLambdaParameter(lambda_parameters, names[0]) ||
-		    symbols.count(names[0].GetIdentifierName())) {
-			return;
-		}
-		// <name> and alias.<name> name one of this clause's own measures, unless the input has such a column
-		if (ExpressionBinder::IsPotentialAlias(colref) && aliases.count(colref.GetColumnName().GetIdentifierName()) &&
-		    !refs.HasColumn(colref)) {
+		if (BelongsToClause(colref, symbols, aliases, refs, lambda_parameters)) {
 			return;
 		}
 		auto alias = expr->GetAlias();
 		expr = make_uniq<ColumnRefExpression>(Identifier(refs.Hoist(colref)));
+		expr->SetAlias(std::move(alias));
+		return;
+	}
+	if (MatchRecognizeClauseScope(symbols, aliases, refs, lambda_parameters).HasEnclosingGroup(*expr)) {
+		// the enclosing query knows its group only by the whole expression
+		auto alias = expr->GetAlias();
+		expr = make_uniq<ColumnRefExpression>(Identifier(refs.HoistGroup(*expr)));
 		expr->SetAlias(std::move(alias));
 		return;
 	}

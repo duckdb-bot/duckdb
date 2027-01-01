@@ -2,6 +2,7 @@
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
@@ -41,29 +42,54 @@ struct VisibleMacroParameters : public DummyBinding {
 
 } // namespace
 
+//! Whether a name in the expression starts with a parameter, as in d.a and d.abs()
+static bool HasParameterField(const ParsedExpression &expr, DummyBinding &parameters) {
+	optional_ptr<const vector<Identifier>> names;
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		names = expr.Cast<ColumnRefExpression>().ColumnNames();
+	} else if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		names = expr.Cast<FunctionExpression>().GetQualifiedName().Path();
+	}
+	if (names && names->size() > 1 && parameters.HasMatchingBinding(names->front())) {
+		return true;
+	}
+	bool result = false;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { result = result || HasParameterField(child, parameters); });
+	return result;
+}
+
 //! Replaces the parameters of a macro that is called, a name of the CTE hides the parameter with this name
 static void ReplaceMacroParametersInKeyTargets(Binder &binder, RecursiveCTENode &node,
                                                const identifier_set_t &cte_names) {
-	if (node.macro_arguments.empty()) {
-		return;
-	}
-	vector<LogicalType> types(node.macro_arguments.size(), LogicalType::UNKNOWN);
+	vector<LogicalType> types;
 	vector<Identifier> names;
 	vector<unique_ptr<ParsedExpression>> arguments;
 	for (auto &argument : node.macro_arguments) {
-		names.push_back(argument.first);
-		arguments.push_back(argument.second->Copy());
+		if (cte_names.find(argument.first) == cte_names.end()) {
+			types.emplace_back(LogicalType::UNKNOWN);
+			names.push_back(argument.first);
+			arguments.push_back(argument.second->Copy());
+		}
+	}
+	if (names.empty()) {
+		return;
 	}
 	DummyBinding macro_binding(std::move(types), std::move(names), string());
 	macro_binding.arguments = &arguments;
 	ExpressionBinder expression_binder(binder, binder.context);
 	expression_binder.macro_binding = &macro_binding;
 
-	vector<identifier_set_t> hidden_parameters {cte_names};
+	vector<identifier_set_t> lambda_params;
 	for (auto &target : node.key_targets) {
 		// a key is always a column
 		if (target->GetExpressionType() == ExpressionType::FUNCTION) {
-			expression_binder.ReplaceMacroParameters(target, hidden_parameters);
+			if (HasParameterField(*target, macro_binding)) {
+				binder.macro_binding = &macro_binding;
+				ExpressionBinder::QualifyColumnNames(binder, target);
+				binder.macro_binding = nullptr;
+			}
+			expression_binder.ReplaceMacroParameters(target, lambda_params);
 		}
 	}
 }

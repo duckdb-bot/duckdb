@@ -6,6 +6,8 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 ColumnAliasBinder::ColumnAliasBinder(SelectBindState &bind_state) : bind_state(bind_state), visited_select_indexes() {
@@ -42,6 +44,10 @@ bool ColumnAliasBinder::BindAlias(ExpressionBinder &enclosing_binder, const Colu
 		// self-referential alias cannot be resolved
 		return false;
 	}
+	if (IsUndefinedAlias(expr) && enclosing_binder.ReadsPastUndefinedAlias(expr)) {
+		// the select item does not read the alias of a later one
+		return false;
+	}
 
 	// We found an alias, so we bind a copy of the alias expression in place of this expression.
 	auto alias_expr = bind_state.BindAlias(alias_entry->second);
@@ -57,6 +63,15 @@ bool ColumnAliasBinder::DoesColumnAliasExist(const ColumnRefExpression &colref) 
 		return false;
 	}
 	return bind_state.alias_map.find(colref.ColumnNames().back()) != bind_state.alias_map.end();
+}
+
+bool ColumnAliasBinder::IsUndefinedAlias(const ColumnRefExpression &colref) {
+	if (colref.IsQualified() || visited_select_indexes.empty()) {
+		return false;
+	}
+	// an item reads only aliases in front of it, so the item that is bound is the first one of those expanded
+	auto item_index = *std::min_element(visited_select_indexes.begin(), visited_select_indexes.end());
+	return bind_state.IsUndefinedAlias(colref.GetColumnName(), item_index);
 }
 
 } // namespace duckdb

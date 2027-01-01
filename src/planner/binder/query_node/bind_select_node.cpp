@@ -716,6 +716,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		SetCanContainNulls(true);
 		for (idx_t i = 0; i < group_expressions.size(); i++) {
 			// bind the groups
+			group_binder.SetBoundGroup(i);
 			LogicalType group_type;
 			auto bound_expr = group_binder.Bind(*group_expressions[i], &group_type);
 			if (bound_expr->GetExpressionType() == ExpressionType::BOUND_EXPANDED) {
@@ -873,7 +874,8 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 				if (contains_subquery) {
 					// bound subqueries cannot be copied, so bind the select-list expression again
 					auto bound_column_count = select_binder.GetBoundColumns().size();
-					uncollated_expr = select_binder.Bind(*bind_state.original_expressions[group_by_all_index]);
+					uncollated_expr = select_binder.BindSelectItem(
+					    group_by_all_index, *bind_state.original_expressions[group_by_all_index]);
 					select_binder.TruncateBoundColumns(bound_column_count);
 				}
 				uncollated_first = BindUncollatedFirst(*this, std::move(uncollated_expr));

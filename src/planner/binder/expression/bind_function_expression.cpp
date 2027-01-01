@@ -360,6 +360,9 @@ BindResult ExpressionBinder::BindExpression(const FunctionExpression &function_p
 		// an aggregate belongs to the innermost query level in which one of its arguments resolves a
 		// column of that level, so that the level collecting it is the one the arguments refer to
 		if (!binder.GetEnclosingScopes().empty()) {
+			if (CanIgnoreUndefinedAlias(function, 0)) {
+				return BindWithUndefinedAliases(function, depth);
+			}
 			auto owner = ResolveAggregateOwner(function, 0);
 			if (owner.IsValid() && owner.GetIndex() != 0) {
 				return BindAggregateInEnclosingScope(function, owner.GetIndex(), depth);
@@ -381,6 +384,9 @@ BindResult ExpressionBinder::BindAggregateInEnclosingScope(const FunctionExpress
 	ErrorData bind_error;
 	for (optional_idx scope = owner; scope.IsValid(); scope = ResolveAggregateOwner(aggregate, scope.GetIndex() + 1)) {
 		auto result = DispatchToScope(scope.GetIndex(), aggregate, depth);
+		if (result.HasError() && CanIgnoreUndefinedAlias(aggregate, scope.GetIndex() + 1)) {
+			result = BindWithUndefinedAliases(aggregate, depth);
+		}
 		if (!result.HasError()) {
 			return result;
 		}

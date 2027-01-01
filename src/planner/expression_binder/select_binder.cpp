@@ -4,6 +4,23 @@
 
 namespace duckdb {
 
+namespace {
+
+//! Sets a value of the binder for the duration of the scope
+template <class T>
+struct BinderValueScope {
+	BinderValueScope(T &value_p, T scoped_value) : value(value_p), previous(value_p) {
+		value = scoped_value;
+	}
+	~BinderValueScope() {
+		value = previous;
+	}
+	T &value;
+	const T previous;
+};
+
+} // namespace
+
 SelectBinder::SelectBinder(Binder &binder, ClientContext &context, BoundSelectNode &node)
     : BaseSelectBinder(binder, context, node) {
 }
@@ -22,6 +39,10 @@ bool SelectBinder::TryResolveAliasReference(const ColumnRefExpression &colref, i
 	}
 
 	auto alias_index = entry->second;
+	if (IsUndefinedAlias(colref) && ReadsPastUndefinedAlias(colref)) {
+		// a select item reads only the aliases in front of it, others do not hide a name of an enclosing query
+		return false;
+	}
 	// Simple way to prevent circular aliasing (`SELECT alias.y as x, alias.x as y;`)
 	if (alias_index >= node.bound_column_count) {
 		throw BinderException("Column %s referenced that exists in the SELECT clause - but this column "
@@ -35,9 +56,24 @@ bool SelectBinder::TryResolveAliasReference(const ColumnRefExpression &colref, i
 		                      "not yet supported.",
 		                      alias_name);
 	}
+	BinderValueScope<optional_idx> item_scope(bound_again_item, alias_index);
 	auto copied_unbound = node.bind_state.BindAlias(alias_index);
 	result = BindExpression(*copied_unbound, depth, false);
 	return true;
+}
+
+unique_ptr<Expression> SelectBinder::BindSelectItem(idx_t item_index, const ParsedExpression &expr) {
+	BinderValueScope<optional_idx> item_scope(bound_again_item, item_index);
+	return Bind(expr);
+}
+
+idx_t SelectBinder::BoundItem() const {
+	// a select item that is bound again reads its names as it did in the select list
+	return bound_again_item.IsValid() ? bound_again_item.GetIndex() : node.bound_column_count;
+}
+
+bool SelectBinder::IsUndefinedAlias(const ColumnRefExpression &colref) {
+	return !colref.IsQualified() && node.bind_state.IsUndefinedAlias(colref.GetColumnName(), BoundItem());
 }
 
 } // namespace duckdb

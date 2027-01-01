@@ -95,4 +95,8 @@ bool HavingBinder::ClaimsAlias(const ColumnRefExpression &colref) {
 	return column_alias_binder.DoesColumnAliasExist(colref);
 }
 
+bool HavingBinder::IsUndefinedAlias(const ColumnRefExpression &colref) {
+	return column_alias_binder.IsUndefinedAlias(colref);
+}
+
 } // namespace duckdb

@@ -55,6 +55,14 @@ bool ExpressionBinder::ClaimsAlias(const ColumnRefExpression &colref) {
 	return false;
 }
 
+bool ExpressionBinder::IsUndefinedAlias(const ColumnRefExpression &colref) {
+	return false;
+}
+
+bool ExpressionBinder::OwnsAlias(const ColumnRefExpression &colref) {
+	return ClaimsAlias(colref) && (keeps_undefined_aliases || !IsUndefinedAlias(colref));
+}
+
 void ExpressionBinder::QualifyColumnNames(ExpressionBinder &expression_binder, unique_ptr<ParsedExpression> &expr) {
 	ColumnQualifier qualifier(expression_binder.binder, expression_binder.lambda_bindings);
 	vector<identifier_set_t> lambda_params;

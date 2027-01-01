@@ -26,6 +26,8 @@ public:
 	               bool root_expression, BindResult &result);
 	// Check if the column reference is an SELECT item alias.
 	bool DoesColumnAliasExist(const ColumnRefExpression &colref);
+	//! Whether the select item that is bound in place of its alias cannot read the alias of this name
+	bool IsUndefinedAlias(const ColumnRefExpression &colref);
 
 private:
 	SelectBindState &bind_state;

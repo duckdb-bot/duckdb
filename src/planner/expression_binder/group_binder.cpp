@@ -105,6 +105,10 @@ ProjectionIndex GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState 
 	return ProjectionIndex();
 }
 
+void GroupBinder::SetBoundGroup(idx_t group_index) {
+	bound_group = group_index;
+}
+
 static bool HoldsSelectListEntry(SelectBindState &bind_state, ProjectionIndex group_index) {
 	for (auto &entry : bind_state.used_group_aliases) {
 		if (entry.second == group_index) {
@@ -169,10 +173,23 @@ bool GroupBinder::TryResolveAliasReference(const ColumnRefExpression &colref, id
 		// no matching alias found
 		return false;
 	}
+	if (IsUndefinedInBoundGroup(colref) && ReadsPastUndefinedAlias(colref)) {
+		// a select item that became a group reads no alias of its own or of a later item
+		return false;
+	}
 	result = BindResult(BinderException(
 	    colref, "Alias with name %s exists, but aliases cannot be used as part of an expression in the GROUP BY",
 	    alias_name));
 	return true;
+}
+
+bool GroupBinder::IsUndefinedInBoundGroup(const ColumnRefExpression &colref) {
+	for (auto &entry : bind_state.used_group_aliases) {
+		if (entry.second == ProjectionIndex(bound_group)) {
+			return !colref.IsQualified() && bind_state.IsUndefinedAlias(colref.GetColumnName(), entry.first);
+		}
+	}
+	return false;
 }
 
 } // namespace duckdb

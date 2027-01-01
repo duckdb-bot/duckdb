@@ -84,6 +84,24 @@ void SelectBindState::AddRegularColumn() {
 	AddExpandedColumn(1);
 }
 
+bool SelectBindState::IsUndefinedAlias(const Identifier &alias_name, idx_t item_index) {
+	// the map has the last item with the alias
+	auto entry = alias_map.find(alias_name);
+	if (entry == alias_map.end() || entry->second < item_index) {
+		return false;
+	}
+	if (entry->second != item_index && group_alias_map.find(alias_name) != group_alias_map.end()) {
+		// the query groups by that alias, and every item can read the group
+		return false;
+	}
+	if (first_alias_map.empty()) {
+		for (idx_t i = 0; i < original_expressions.size(); i++) {
+			first_alias_map.emplace(original_expressions[i]->GetAlias(), i);
+		}
+	}
+	return first_alias_map.at(alias_name) >= item_index;
+}
+
 ProjectionIndex SelectBindState::GetFinalIndex(idx_t index) const {
 	if (index >= expanded_column_indices.size()) {
 		return ProjectionIndex(index);

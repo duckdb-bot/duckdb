@@ -32,6 +32,7 @@ private:
 
 public:
 	bool ClaimsAlias(const ColumnRefExpression &colref) override;
+	bool IsUndefinedAlias(const ColumnRefExpression &colref) override;
 };
 
 } // namespace duckdb

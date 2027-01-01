@@ -117,6 +117,8 @@ public:
 	//! The target type that should result from the binder. If the result is not of this type, a cast to this type will
 	//! be added. Defaults to INVALID.
 	LogicalType target_type;
+	//! Whether the undefined aliases of this scope own their names, see BindWithUndefinedAliases
+	bool keeps_undefined_aliases = false;
 
 	optional_ptr<DummyBinding> macro_binding;
 	optional_ptr<vector<DummyBinding>> lambda_bindings;
@@ -177,6 +179,11 @@ public:
 	//! Whether the name matches a select-list alias of this scope. Such a scope owns the name even
 	//! though qualification cannot resolve it, and it is the one that reports any error.
 	virtual bool ClaimsAlias(const ColumnRefExpression &colref);
+	//! Whether only the select item that this scope binds and later ones have the name as their alias. A select item
+	//! can read only the aliases in front of it.
+	virtual bool IsUndefinedAlias(const ColumnRefExpression &colref);
+	//! Whether the scope owns the name as an alias, which it does not while the alias is undefined
+	bool OwnsAlias(const ColumnRefExpression &colref);
 
 	//! Unify the types of two bound operands and build the bound comparison over them
 	unique_ptr<Expression> CreateBoundComparison(ExpressionType comparison_type, unique_ptr<Expression> left,
@@ -213,6 +220,18 @@ public:
 	//! preferring a missing column over any other error and merging the candidate bindings
 	static void CombineErrors(ErrorData &current, ErrorData new_error);
 
+	//! Whether a name that is an undefined alias of this scope is found without that alias
+	bool ReadsPastUndefinedAlias(const ColumnRefExpression &colref);
+	//! Whether one of the names is an undefined alias of a scope from `start` up to `end`
+	bool NamesUndefinedAlias(const ParsedExpression &expr, idx_t start, idx_t end);
+	//! Whether the expression has arguments that are not always read, those of a macro and of GROUPING
+	bool HasUnreadArguments(const ParsedExpression &expr);
+	//! Whether one of the names is an undefined alias between `start` and the owner of the expression, and the
+	//! expression can leave that name unread. The name then says nothing about the owner.
+	bool CanIgnoreUndefinedAlias(const ParsedExpression &expr, idx_t start);
+	//! Bind such an expression. Undefined aliases own their names meanwhile, so that it fails if it does read one.
+	BindResult BindWithUndefinedAliases(const ParsedExpression &expr, idx_t depth, bool root_expression = false);
+
 	//! Bind the expression in the scope at the given depth, so that the semantics of that scope apply,
 	//! and register the correlated columns of the result on this binder
 	BindResult DispatchToScope(idx_t scope, const ParsedExpression &expr, idx_t base_depth);
@@ -239,7 +258,8 @@ public:
 	//! Bind an optional child expression, returning null for a null child
 	[[nodiscard]] unique_ptr<Expression> BindChild(optional_ptr<const ParsedExpression> expr, idx_t depth,
 	                                               ErrorData &error);
-	static void ExtractCorrelatedExpressions(Binder &binder, Expression &expr);
+	//! Record the columns of enclosing queries in an expression that was bound `base_depth` queries further in
+	static void ExtractCorrelatedExpressions(Binder &binder, Expression &expr, idx_t base_depth);
 
 	static bool ContainsNullType(const LogicalType &type);
 	static LogicalType ExchangeNullType(const LogicalType &type);

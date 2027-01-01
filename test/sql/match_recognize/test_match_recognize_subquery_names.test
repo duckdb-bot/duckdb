@@ -1,0 +1,748 @@
+# name: test/sql/match_recognize/test_match_recognize_subquery_names.test
+# description: A subquery in MEASURES reads the columns of the input by the names of its tables
+# group: [match_recognize]
+
+statement ok
+CREATE TABLE ev(g INTEGER, n INTEGER, zz INTEGER);
+
+statement ok
+INSERT INTO ev VALUES (1, 1, 10), (1, 2, 20), (1, 3, 5), (2, 1, 7), (2, 2, 8), (2, 3, NULL);
+
+statement ok
+CREATE TABLE b(n INTEGER, w INTEGER);
+
+statement ok
+INSERT INTO b VALUES (1, 100), (2, 200), (3, 300);
+
+statement ok
+CREATE TABLE other(k INTEGER, label VARCHAR);
+
+statement ok
+INSERT INTO other VALUES (10, 'a'), (20, 'b'), (5, 'c'), (7, 'd'), (8, 'e'), (NULL, 'f');
+
+# a column of the input reads the same with and without the name of its table
+foreach col zz ev.zz
+
+query II
+SELECT g, k FROM ev MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY n MEASURES (SELECT label FROM other WHERE other.k = {col}) AS k
+    PATTERN (up+) DEFINE up AS zz > 6
+) ORDER BY ALL
+----
+1	b
+2	e
+
+query III
+SELECT g, n, k FROM ev MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY n MEASURES (SELECT label FROM other WHERE other.k = {col}) AS k
+    ALL ROWS PER MATCH PATTERN (up+) DEFINE up AS zz > 6
+) ORDER BY ALL
+----
+1	1	a
+1	2	b
+2	1	d
+2	2	e
+
+# EXISTS, IN and a comparison with ALL
+query IIII
+SELECT g, a, b, c FROM ev MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY n MEASURES
+        EXISTS (SELECT 1 FROM other WHERE k = {col} + 2) AS a,
+        zz IN (SELECT k FROM other WHERE k <= {col}) AS b,
+        zz >= ALL (SELECT k FROM other WHERE k <= {col}) AS c
+    PATTERN (up+) DEFINE up AS zz > 6
+) ORDER BY ALL
+----
+1	false	true	true
+2	true	true	true
+
+# an aggregate, a subquery in a subquery, a subquery in FROM and a CTE
+query IIIII
+SELECT g, a, b, c, d FROM ev MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY n MEASURES
+        (SELECT count(*) FROM other WHERE k <= {col}) AS a,
+        (SELECT (SELECT {col} + 1)) AS b,
+        (SELECT s.x FROM (SELECT {col} * 2 AS x) s) AS c,
+        (WITH c AS (SELECT k FROM other WHERE k < {col}) SELECT sum(k) FROM c) AS d
+    PATTERN (up+) DEFINE up AS zz > 6
+) ORDER BY ALL
+----
+1	5	21	40	30
+2	3	9	16	12
+
+endloop
+
+# the input is nearer than a table of the same name in the enclosing query
+query II
+SELECT ev.zz, (SELECT x FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES (SELECT ev.zz) AS x PATTERN (p+) DEFINE p AS true
+)) FROM ev WHERE g = 2 ORDER BY ALL
+----
+7	5
+8	5
+NULL	5
+
+# a table of the enclosing query is read next to the input
+query II
+SELECT o.k, (SELECT x FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES (SELECT ev.zz + o.k) AS x PATTERN (p+) DEFINE p AS true
+)) FROM other AS o WHERE o.k < 8 ORDER BY ALL
+----
+5	10
+7	12
+
+# a table function with an alias and a CTE as the input
+query I
+SELECT x FROM range(4) AS r(i) MATCH_RECOGNIZE (
+    ORDER BY i MEASURES (SELECT r.i * 10) AS x PATTERN (p+) DEFINE p AS true
+)
+----
+30
+
+query I
+WITH c AS (SELECT n, zz FROM ev WHERE g = 2)
+SELECT x FROM c MATCH_RECOGNIZE (
+    ORDER BY n MEASURES (SELECT c.zz IS NULL) AS x PATTERN (p+) DEFINE p AS true
+)
+----
+true
+
+# a field is read behind a column of the table
+query II
+SELECT g, c FROM (SELECT g, n, {'f': zz} AS st FROM ev) AS ev MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY n MEASURES (SELECT ev.st.f + 1) AS c PATTERN (up+) DEFINE up AS st.f > 6
+) ORDER BY ALL
+----
+1	21
+2	9
+
+# a measure that has the name of the table is the measure, as outside of a subquery, and the column is the table's
+query III
+SELECT g, a, c FROM ev MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY n MEASURES
+        n + 100 AS ev,
+        (SELECT ev) AS a,
+        (SELECT ev.zz) AS c
+    PATTERN (up+) DEFINE up AS zz > 6
+) ORDER BY ALL
+----
+1	102	20
+2	102	8
+
+# a subquery inside FIRST, LAST, PREV and NEXT
+query IIIII
+SELECT g, a, b, c, d FROM ev MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY n MEASURES
+        FIRST((SELECT label FROM other WHERE other.k = ev.zz)) AS a,
+        LAST((SELECT label FROM other WHERE other.k = ev.zz)) AS b,
+        PREV((SELECT label FROM other WHERE other.k = ev.zz)) AS c,
+        NEXT((SELECT label FROM other WHERE other.k = ev.zz)) AS d
+    PATTERN (up+) DEFINE up AS zz > 6
+) ORDER BY ALL
+----
+1	a	b	a	c
+2	d	e	d	NULL
+
+# an empty match has no row of the input to read, with the name of the table as without it
+query III
+SELECT n, a, c FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES (SELECT ev.zz) AS a, (SELECT zz) AS c
+    ALL ROWS PER MATCH SHOW EMPTY MATCHES PATTERN (p*) DEFINE p AS false
+) ORDER BY ALL
+----
+1	NULL	NULL
+2	NULL	NULL
+3	NULL	NULL
+
+# an alias and a struct column of the subquery that have the name of the input table are nearer than the input
+query III
+SELECT g, a, b FROM ev MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY n MEASURES
+        (SELECT max(ev.k) FROM other AS ev) AS a,
+        (SELECT ev.zz FROM (SELECT {'zz': 99} AS ev) s) AS b
+    PATTERN (up+) DEFINE up AS zz > 6
+) ORDER BY ALL
+----
+1	20	99
+2	20	99
+
+# a subquery that gives its own table the name of the input table does not depend on the rows of the input
+statement ok
+CREATE SEQUENCE seq;
+
+query II
+SELECT count(*), count(DISTINCT k) FROM ev MATCH_RECOGNIZE (
+    ORDER BY g, n MEASURES (SELECT nextval('seq') + ev.n FROM (SELECT 0 AS n) ev) AS k
+    ALL ROWS PER MATCH PATTERN (up+) DEFINE up AS zz > 6
+)
+----
+4	1
+
+query I
+SELECT currval('seq')
+----
+1
+
+# a subquery that spells the name of the input table for its own table adds no column that another name reads
+query I
+SELECT (SELECT k FROM (SELECT n FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES (SELECT ev.n + __mr_ref_1 FROM (SELECT 0 AS n) ev) AS k PATTERN (p+) DEFINE p AS true
+)) FROM (SELECT 999 AS __mr_ref_1) o
+----
+999
+
+query I
+SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES
+        999 AS __mr_ref_2,
+        (SELECT ev.n FROM (SELECT 0 AS n) ev) AS unused,
+        zz AS z,
+        (SELECT __mr_ref_2) AS k
+    PATTERN (p+) DEFINE p AS true
+)
+----
+999
+
+# the column that a reference is read from is not read again as a table of its name
+query II
+SELECT k, m FROM (SELECT n, {'f': zz} AS st FROM ev WHERE g = 1) AS ev CROSS JOIN (SELECT 77 AS f) AS st
+MATCH_RECOGNIZE (
+    ORDER BY n MEASURES
+        (SELECT ev.st.f) AS k,
+        (SELECT st.f) AS m
+    PATTERN (p+) DEFINE p AS true
+)
+----
+5	77
+
+# behind USING the joined column is one name, and each table has its own columns
+query IIII
+SELECT g, a, b, c FROM ev JOIN b USING (n) MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY n MEASURES
+        (SELECT n) AS a,
+        (SELECT ev.n * 1000 + b.w) AS b,
+        (SELECT n + ev.zz) AS c
+    PATTERN (up+) DEFINE up AS zz > 6
+) ORDER BY ALL
+----
+1	2	2200	22
+2	2	2200	10
+
+# without USING a plain name that both tables have is ambiguous, as it is outside of a subquery
+statement error
+SELECT a FROM ev JOIN b ON ev.n = b.n MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY ev.n MEASURES (SELECT n) AS a PATTERN (up+) DEFINE up AS zz > 6
+)
+----
+Ambiguous reference to column name "n"
+
+# the names of the tables tell the two columns apart, also below PREV, and a table of the subquery is nearer
+query IIII
+SELECT g, a, c, d FROM ev JOIN b ON ev.n = b.n MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY ev.n MEASURES
+        (SELECT ev.n * 1000 + b.n) AS a,
+        (SELECT n FROM other AS o(n, x) WHERE n = 5) AS c,
+        PREV((SELECT b.n * 10)) AS d
+    PATTERN (up+) DEFINE up AS zz > 6
+) ORDER BY ALL
+----
+1	2002	5	10
+2	2002	5	10
+
+# a struct column that both tables have is ambiguous too
+statement error
+SELECT k FROM (SELECT 1 AS id, {'f': 10} AS st) a CROSS JOIN (SELECT {'f': 20} AS st) b MATCH_RECOGNIZE (
+    ORDER BY id MEASURES (SELECT st.f) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+Ambiguous reference to column name "st"
+
+# the names of the tables tell the struct columns apart, and a struct column of the subquery is nearer
+query II
+SELECT k, l FROM (SELECT 1 AS id, {'f': 10} AS st) a CROSS JOIN (SELECT {'f': 20} AS st) b MATCH_RECOGNIZE (
+    ORDER BY id MEASURES
+        (SELECT a.st.f + b.st.f) AS k,
+        (SELECT st.f FROM (SELECT {'f': 30} AS st)) AS l
+    PATTERN (p+) DEFINE p AS true
+)
+----
+30	30
+
+# a pattern variable with the name of the input table hides the table
+statement error
+SELECT a FROM ev MATCH_RECOGNIZE (
+    ORDER BY g, n MEASURES (SELECT ev.zz) AS a PATTERN (ev+) DEFINE ev AS zz > 6
+)
+----
+Referenced table "ev" not found
+
+# next to a table that a pattern variable hides, the other table keeps its name and the hidden one its columns
+query II
+SELECT g, a FROM ev JOIN b ON ev.n = b.n MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY ev.n MEASURES (SELECT ev.zz + w) AS a PATTERN (b+) DEFINE b AS zz > 6
+) ORDER BY ALL
+----
+1	220
+2	208
+
+# a plain name that the hidden table and the other table have is ambiguous
+statement error
+SELECT a FROM ev JOIN b ON ev.n = b.n MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY ev.n MEASURES (SELECT ev.zz + n) AS a PATTERN (b+) DEFINE b AS zz > 6
+)
+----
+Ambiguous reference to column name "n"
+
+# of two tables that have one name the column says which one is meant, as outside of a subquery
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE TABLE s1.t AS SELECT 1 AS x, 5 AS z;
+
+statement ok
+CREATE TABLE s2.t AS SELECT 1 AS y, 6 AS z;
+
+query I
+SELECT a FROM s1.t JOIN s2.t ON x = y JOIN b ON b.n = x MATCH_RECOGNIZE (
+    ORDER BY x MEASURES (SELECT t.x + t.y + b.w) AS a PATTERN (p+) DEFINE p AS true
+)
+----
+102
+
+# a column that both of them have does not say it
+statement error
+SELECT a FROM s1.t JOIN s2.t ON x = y MATCH_RECOGNIZE (
+    ORDER BY x MEASURES (SELECT t.z) AS a PATTERN (p+) DEFINE p AS true
+)
+----
+Ambiguous reference to table "t"
+
+# names in front of a column are a schema and a table of the input before they are a table and a struct column
+query II
+SELECT (
+    SELECT k FROM s1.t CROSS JOIN (SELECT {'z': 8} AS t) AS s1 MATCH_RECOGNIZE (
+        ORDER BY x MEASURES (SELECT s1.t.z) AS k PATTERN (p+) DEFINE p AS true
+    )
+), (
+    SELECT k FROM s1.t CROSS JOIN (SELECT {'z': 8} AS t) AS s1 MATCH_RECOGNIZE (
+        ORDER BY x MEASURES PREV((SELECT s1.t.z), 0) AS k PATTERN (p+) DEFINE p AS true
+    )
+) FROM (SELECT {'z': 7} AS t) AS s1
+----
+5	5
+
+# the two names that the column of the table starts with are the struct column of the other table
+query II
+SELECT k, l FROM s1.t CROSS JOIN (SELECT {'z': 8} AS t) AS s1 MATCH_RECOGNIZE (
+    ORDER BY x MEASURES (SELECT s1.t.z) AS k, (SELECT s1.t) AS l PATTERN (p+) DEFINE p AS true
+)
+----
+5	{'z': 8}
+
+# a field is read behind the column of a table that is named with its schema
+statement ok
+CREATE TABLE s1.u AS SELECT 1 AS x, {'f': 5} AS st;
+
+query I
+SELECT k FROM s1.u CROSS JOIN (SELECT {'st': {'f': 8}} AS u) AS s1 MATCH_RECOGNIZE (
+    ORDER BY x MEASURES (SELECT s1.u.st.f) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+5
+
+# the star of a join lists a USING column once, and the column of the other table is not read as something else
+statement error
+SELECT k FROM (SELECT 1 AS n, {'n': 999} AS b) a JOIN (SELECT 1 AS n) b USING (n) MATCH_RECOGNIZE (
+    ORDER BY n MEASURES (SELECT b.n) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+"b.n" is not one of them
+
+statement error
+SELECT (
+    SELECT k FROM ev JOIN b USING (n) MATCH_RECOGNIZE (
+        ORDER BY g, n MEASURES (SELECT b.n) AS k PATTERN (p+) DEFINE p AS true
+    )
+) FROM b
+----
+"b.n" is not one of them
+
+# a table of the subquery that has the name is nearer, and the column of the input is not asked for
+query I
+SELECT k FROM ev JOIN b USING (n) MATCH_RECOGNIZE (
+    ORDER BY g, n MEASURES (SELECT b.n FROM (SELECT 42 AS n) AS b) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+42
+
+# behind a RIGHT JOIN the star lists the column of the right table
+query I
+SELECT k FROM ev RIGHT JOIN b USING (n) MATCH_RECOGNIZE (
+    ORDER BY n, g MEASURES (SELECT b.n) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+3
+
+statement error
+SELECT k FROM ev RIGHT JOIN b USING (n) MATCH_RECOGNIZE (
+    ORDER BY n, g MEASURES (SELECT ev.n) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+"ev.n" is not one of them
+
+# behind a FULL JOIN the star lists neither of the two columns
+statement error
+SELECT k FROM ev FULL JOIN b USING (n) MATCH_RECOGNIZE (
+    ORDER BY n, g MEASURES (SELECT ev.n) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+"ev.n" is not one of them
+
+statement error
+SELECT k FROM ev FULL JOIN b USING (n) MATCH_RECOGNIZE (
+    ORDER BY n, g MEASURES (SELECT b.n) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+"b.n" is not one of them
+
+# the row id is not in the star, and it is not read from an enclosing table of the name
+statement error
+SELECT (
+    SELECT k FROM ev MATCH_RECOGNIZE (
+        ORDER BY g, n MEASURES (SELECT ev.rowid) AS k PATTERN (p+) DEFINE p AS true
+    )
+) FROM ev
+----
+"ev.rowid" is not one of them
+
+# a generated column is read behind the name of its table
+statement ok
+CREATE TABLE gen(n INTEGER, a INTEGER, plus AS (a + 1));
+
+statement ok
+INSERT INTO gen VALUES (1, 10), (2, 20);
+
+query I
+SELECT k FROM gen MATCH_RECOGNIZE (
+    ORDER BY n MEASURES (SELECT gen.plus) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+21
+
+# a star over the subquery that passes the input on lists its columns, whatever a macro or a subquery spells
+query II
+WITH MACRO unused() AS unnamed_subquery.x
+SELECT k, l FROM (SELECT 1 AS x) a CROSS JOIN (SELECT 2 AS x) MATCH_RECOGNIZE (
+    MEASURES
+        (SELECT s.x FROM (SELECT unnamed_subquery.*) s) AS k,
+        PREV((SELECT s.x FROM (SELECT unnamed_subquery.*) s), 0) AS l,
+        (SELECT unnamed_subquery.x FROM (SELECT 7 AS x) unnamed_subquery) AS unused
+    PATTERN (p) DEFINE p AS true
+)
+----
+1	1
+
+# such a star lists a USING column once, next to a macro that spells the column of the other table
+query I
+WITH MACRO unused() AS unnamed_subquery.n
+SELECT k FROM (SELECT 1 AS n) a JOIN (SELECT 1 AS n) unnamed_subquery USING (n) MATCH_RECOGNIZE (
+    MEASURES (SELECT s.n FROM (SELECT unnamed_subquery.*) s) AS k PATTERN (p) DEFINE p AS true
+)
+----
+1
+
+# the two columns of an unnamed subquery of the input are read behind the name that it gets
+query I
+SELECT k FROM (SELECT 1 AS n, 1 AS x) AS a CROSS JOIN (SELECT 2 AS x, 3 AS x_1) MATCH_RECOGNIZE (
+    ORDER BY n MEASURES (SELECT unnamed_subquery.x * 10 + unnamed_subquery.x_1) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+23
+
+# a struct column that has the name of an unnamed subquery is read behind its table like any other
+query I
+SELECT k FROM (SELECT n, {'zz': zz + 1} AS unnamed_subquery, zz FROM ev WHERE g = 1) AS q MATCH_RECOGNIZE (
+    ORDER BY n MEASURES (SELECT q.unnamed_subquery.zz) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+6
+
+# a macro parameter that has the name of the column is read by the plain name, and the column behind its table
+statement ok
+CREATE MACRO last_plus(zz) AS TABLE SELECT g, k FROM ev MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY n MEASURES (SELECT ev.zz + zz) AS k PATTERN (p+) DEFINE p AS n < 3
+);
+
+query II
+SELECT g, k FROM last_plus(1000) ORDER BY ALL
+----
+1	1020
+2	1008
+
+# below PREV and NEXT a field is read behind the column of its table, next to a subquery that names the other x
+query II
+SELECT k, l FROM (SELECT 1 AS n, {'f': 2} AS x) AS q CROSS JOIN (SELECT {'f': 3} AS x) MATCH_RECOGNIZE (
+    ORDER BY n MEASURES
+        PREV((SELECT q.x.f), 0) AS k,
+        NEXT((SELECT q.x.f), 0) AS l,
+        (SELECT unnamed_subquery.x) AS unused
+    PATTERN (p+) DEFINE p AS true
+)
+----
+2	2
+
+# a SUBSET with the name of the input table hides the table like a pattern variable
+statement error
+SELECT a FROM ev MATCH_RECOGNIZE (
+    ORDER BY g, n MEASURES (SELECT ev.zz) AS a
+    PATTERN (up+ down*) SUBSET ev = (up, down) DEFINE up AS zz > 6, down AS zz <= 6
+)
+----
+Referenced table "ev" not found
+
+# a table name with a dot in it is one name, in any case
+query I
+SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS "e.v" MATCH_RECOGNIZE (
+    ORDER BY n MEASURES (SELECT "E.V".ZZ) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+5
+
+# a plain name reads the input next to a subquery that gives a table of its own the name of an input table
+query II
+SELECT k, u FROM (SELECT 1 AS n) a JOIN (SELECT 1 AS n) unnamed_subquery USING (n) MATCH_RECOGNIZE (
+    ORDER BY n MEASURES
+        (SELECT n) AS k,
+        (SELECT unnamed_subquery.n FROM (SELECT 7 AS n) unnamed_subquery) AS u
+    PATTERN (p+) DEFINE p AS true
+)
+----
+1	7
+
+# and so does a field of a plain name below PREV and NEXT
+query III
+SELECT k, l, u FROM (SELECT {'f': 1} AS n) a JOIN (SELECT {'f': 1} AS n) unnamed_subquery USING (n) MATCH_RECOGNIZE (
+    ORDER BY n MEASURES
+        PREV((SELECT n.f), 0) AS k,
+        NEXT((SELECT n.f), 0) AS l,
+        (SELECT unnamed_subquery.n FROM (SELECT 7 AS n) unnamed_subquery) AS u
+    PATTERN (p+) DEFINE p AS true
+)
+----
+1	1	7
+
+# the body of a macro that the subquery defines reads the input too, and not a table of the enclosing query
+query I
+SELECT (
+    SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+        ORDER BY n MEASURES (WITH MACRO m() AS ev.zz SELECT m()) AS k PATTERN (p+) DEFINE p AS true
+    )
+) FROM (SELECT 999 AS zz) ev
+----
+5
+
+# so does the body of a table macro
+query I
+SELECT (
+    SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+        ORDER BY n MEASURES (WITH MACRO m() AS TABLE SELECT ev.zz AS v SELECT v FROM m()) AS k
+        PATTERN (p+) DEFINE p AS true
+    )
+) FROM (SELECT 999 AS zz) ev
+----
+5
+
+# and the body of a macro below PREV
+query I
+SELECT (
+    SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+        ORDER BY n MEASURES PREV((WITH MACRO m() AS ev.zz SELECT m()), 0) AS k PATTERN (p+) DEFINE p AS true
+    )
+) FROM (SELECT 999 AS zz) ev
+----
+5
+
+# a plain name in the body of a macro that two tables of the input have is ambiguous
+statement error
+SELECT k FROM (SELECT 1 AS n, 10 AS zz) a CROSS JOIN (SELECT 20 AS zz) b MATCH_RECOGNIZE (
+    ORDER BY n MEASURES (WITH MACRO m() AS zz SELECT m()) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+Ambiguous reference to column name "zz"
+
+# a macro that an enclosing query defines reads the input in the subquery that calls it
+query I
+WITH MACRO m() AS ev.zz
+SELECT (
+    SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+        ORDER BY n MEASURES (SELECT m()) AS k PATTERN (p+) DEFINE p AS true
+    )
+) FROM (SELECT 999 AS zz) ev
+----
+5
+
+# so does a table macro of an enclosing query
+query I
+WITH MACRO tm() AS TABLE SELECT ev.zz AS v
+SELECT (
+    SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+        ORDER BY n MEASURES (SELECT v FROM tm()) AS k PATTERN (p+) DEFINE p AS true
+    )
+) FROM (SELECT 999 AS zz) ev
+----
+5
+
+# and a macro that another macro of the enclosing query calls, below PREV
+query I
+WITH MACRO a() AS ev.zz, MACRO b(x) AS a() + x
+SELECT (
+    SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+        ORDER BY n MEASURES PREV((SELECT b(1)), 0) AS k PATTERN (p+) DEFINE p AS true
+    )
+) FROM (SELECT 999 AS zz) ev
+----
+6
+
+# a plain name of two tables of the input in a macro of the enclosing query is ambiguous
+statement error
+WITH MACRO m() AS zz
+SELECT k FROM (SELECT 1 AS n, 10 AS zz) a CROSS JOIN (SELECT 20 AS zz) b MATCH_RECOGNIZE (
+    ORDER BY n MEASURES (SELECT m()) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+Ambiguous reference to column name "zz"
+
+# a column that the star does not list is an error in a macro of the enclosing query too
+statement error
+WITH MACRO m() AS b.n
+SELECT k FROM (SELECT 1 AS n, {'n': 999} AS b) a JOIN (SELECT 1 AS n) b USING (n) MATCH_RECOGNIZE (
+    ORDER BY n MEASURES (SELECT m()) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+"b.n" is not one of them
+
+# two macros of the enclosing query that call each other end in the error of the binder
+statement error
+WITH MACRO a() AS b() + ev.zz, MACRO b() AS a() + 1
+SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY g, n MEASURES (SELECT a()) AS k PATTERN (p+) DEFINE p AS true
+)
+----
+Max expression depth limit
+
+# a macro of an enclosing query reads the input however the subquery calls it, with OVER or as a method
+query II
+WITH MACRO w(v) AS sum(v) + ev.zz, MACRO m(v) AS v + ev.zz
+SELECT (
+    SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+        ORDER BY n MEASURES (SELECT w(v) OVER () FROM (SELECT 0 AS v)) AS k PATTERN (p+) DEFINE p AS true
+    )
+), (
+    SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+        ORDER BY n MEASURES (SELECT v.m() FROM (SELECT 0 AS v)) AS k PATTERN (p+) DEFINE p AS true
+    )
+) FROM (SELECT 999 AS zz) ev
+----
+5	5
+
+# a measure that is the call of such a macro reads the input in the subquery of the macro
+query I
+WITH MACRO m() AS (SELECT ev.zz)
+SELECT (
+    SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+        ORDER BY n MEASURES m() AS k PATTERN (p+) DEFINE p AS true
+    )
+) FROM (SELECT 999 AS zz) ev
+----
+5
+
+# the star of a table name is expanded from the enclosing table as on its own, a written reference reads the input
+query II
+WITH MACRO unused() AS ev.zz
+SELECT (
+    SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+        ORDER BY n MEASURES (SELECT s.zz * 1000 + ev.zz FROM (SELECT ev.*) s) AS k PATTERN (p+) DEFINE p AS true
+    )
+), (
+    SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+        ORDER BY n MEASURES PREV((SELECT s.zz FROM (SELECT ev.*) s), 0) AS k PATTERN (p+) DEFINE p AS true
+    )
+) FROM (SELECT 999 AS zz) ev
+----
+999005	999
+
+# the star of a table of the subquery itself and the star of another enclosing table are read next to the input
+query II
+SELECT (
+    SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+        ORDER BY n MEASURES (SELECT s.zz FROM (SELECT ev.* FROM (SELECT 7 AS zz) ev) s) AS k
+        PATTERN (p+) DEFINE p AS true
+    )
+), (
+    SELECT k FROM (SELECT n, zz FROM ev WHERE g = 1) AS ev MATCH_RECOGNIZE (
+        ORDER BY n MEASURES (SELECT s.zz + ev.zz FROM (SELECT o.*) s) AS k PATTERN (p+) DEFINE p AS true
+    )
+) FROM (SELECT 999 AS zz) o
+----
+7	1004
+
+# the star of a struct column that has the name of its table is the star of the column
+query II
+SELECT k, l FROM (SELECT 1 AS n, {'f': 20} AS ev) ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES
+        (SELECT ev.*) AS k,
+        PREV((SELECT ev.*), 0) AS l
+    PATTERN (p+) DEFINE p AS true
+)
+----
+20	20
+
+# the star of a struct column of an enclosing table is read from that table, whatever a macro spells
+query I
+WITH MACRO unused() AS ev.rowid.f
+SELECT (
+    SELECT k FROM ev MATCH_RECOGNIZE (
+        ORDER BY g, n MEASURES (SELECT rowid.*) AS k PATTERN (p+) DEFINE p AS true
+    )
+) FROM (SELECT {'f': 999} AS rowid) ev
+----
+999
+
+# an aggregate over the star of an enclosing table is an aggregate of the enclosing query, whatever a macro spells
+query I
+WITH MACRO unused() AS ev.zz
+SELECT (
+    SELECT k FROM (SELECT 20 AS zz) ev MATCH_RECOGNIZE (
+        MEASURES PREV((SELECT max(COLUMNS(ev.*))), 0) AS k PATTERN (p) DEFINE p AS true
+    )
+) AS k FROM (VALUES (999), (777)) ev(zz) ORDER BY k
+----
+999
+
+# the star of an enclosing table is read on an empty match too
+query I
+WITH MACRO unused() AS ev.zz
+SELECT (
+    SELECT k FROM (SELECT 20 AS zz) ev MATCH_RECOGNIZE (
+        MEASURES (SELECT ev.*) AS k PATTERN (p*) DEFINE p AS false
+    )
+) AS k FROM (SELECT 999 AS zz) ev
+----
+999
+
+# a prepared statement with its parameter inside the subquery
+statement ok
+PREPARE ps AS SELECT g, k FROM ev MATCH_RECOGNIZE (
+    PARTITION BY g ORDER BY n MEASURES (SELECT label FROM other WHERE other.k = ev.zz + $1) AS k
+    PATTERN (up+) DEFINE up AS zz > 6
+) ORDER BY ALL;
+
+query II
+EXECUTE ps(-10);
+----
+1	a
+2	NULL

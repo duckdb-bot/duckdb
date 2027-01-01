@@ -398,6 +398,8 @@ public:
 	void AddScopedMacros(const CommonTableExpressionMap &cte_map);
 	//! Whether any WITH clause macro is visible from this binder
 	bool HasVisibleScopedMacros();
+	//! Calls back for every WITH clause macro that is visible from this binder
+	void VisitVisibleScopedMacros(const std::function<void(MacroCatalogEntry &macro)> &callback);
 	//! Let a binder without a parent see the macros visible to the given binder
 	void InheritScopedMacros(Binder &scope);
 	//! Hide the macros of enclosing WITH clauses from this binder, e.g. when it binds SQL owned by the catalog

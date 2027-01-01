@@ -1,0 +1,33 @@
+# name: test/sql/json/test_json_group_structure_window.test
+# description: json_group_structure calls the macro json_group_array and takes a window
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE tv AS SELECT range + 1 AS v FROM range(4);
+
+query I
+SELECT json_group_structure(v) FROM tv;
+----
+"UBIGINT"
+
+query I
+SELECT DISTINCT json_group_structure(v) OVER () FROM tv;
+----
+"UBIGINT"
+
+# a macro reads its parameter on the left of a JSON arrow
+statement ok
+CREATE MACRO plain_json(x) AS to_json([max(x)]);
+
+statement ok
+CREATE MACRO first_element(j) AS j -> 0;
+
+statement ok
+CREATE MACRO max_through_json(x) AS first_element(plain_json(x));
+
+query I
+SELECT DISTINCT max_through_json(v) OVER () FROM tv;
+----
+4

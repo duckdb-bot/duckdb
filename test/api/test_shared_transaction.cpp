@@ -424,6 +424,83 @@ TEST_CASE("A failing statement of a shared transaction does not count the writes
 	RequireValue(reader, "SELECT count(*) FROM t", 1);
 }
 
+TEST_CASE("Changes to the rows of a table that another connection of the transaction dropped are discarded",
+          "[api][transaction]") {
+	auto path = TestCreatePath("shared_transaction_drop.db");
+	// an older transaction that reads the rows through the index keeps them in use
+	const auto has_reader = GENERATE(false, true);
+	for (string statement : {"DELETE FROM r WHERE a < 500", "UPDATE r SET a = a + 1000 WHERE a < 500",
+	                         "INSERT INTO r SELECT i FROM range(1000, 1010) t(i)"}) {
+		for (string change : {"DROP TABLE r", "CREATE OR REPLACE TABLE r AS SELECT 42::BIGINT a",
+		                      "ALTER TABLE r RENAME TO r2; DROP TABLE r2"}) {
+			INFO(statement << " after " << change << (has_reader ? " with a reader" : ""));
+			auto check_tables = [&](Connection &con) {
+				auto replaced = StringUtil::StartsWith(change, "CREATE");
+				RequireValue(con, "SELECT count(*) FROM duckdb_tables()", replaced ? 1 : 0);
+				if (replaced) {
+					RequireValue(con, "SELECT sum(a)::BIGINT FROM r", 42);
+				}
+			};
+			DeleteDatabase(path);
+			{
+				DuckDB db(path);
+				Connection con1(db);
+				Connection con2(db);
+				// without background threads the submitted statement only runs when it is completed
+				REQUIRE_NO_FAIL(con1.Query("SET threads=1"));
+				REQUIRE_NO_FAIL(con1.Query("SET checkpoint_on_shutdown=false"));
+				REQUIRE_NO_FAIL(con1.Query(string("CREATE TABLE r(a BIGINT") + (has_reader ? " PRIMARY KEY)" : ")")));
+				REQUIRE_NO_FAIL(con1.Query("INSERT INTO r SELECT i FROM range(1000) t(i)"));
+				Connection reader(db);
+				if (has_reader) {
+					REQUIRE_NO_FAIL(reader.Query("BEGIN TRANSACTION"));
+					RequireValue(reader, "SELECT count(*) FROM r WHERE a = 5", 1);
+				}
+				REQUIRE_NO_FAIL(con1.Query("BEGIN TRANSACTION"));
+				auto share_id = ShareTransaction(con1);
+				REQUIRE_NO_FAIL(con2.Query("JOIN TRANSACTION '" + share_id + "'"));
+				auto pending = con1.Submit(statement);
+				REQUIRE_NO_FAIL(con2.Query(change));
+				pending->Complete();
+				REQUIRE_NO_FAIL(*pending);
+				REQUIRE_NO_FAIL(con2.Query("COMMIT"));
+				REQUIRE_NO_FAIL(con1.Query("COMMIT"));
+				if (has_reader) {
+					RequireValue(reader, "SELECT count(*) FROM r WHERE a = 5", 1);
+					REQUIRE_NO_FAIL(reader.Query("COMMIT"));
+				}
+				check_tables(con1);
+			}
+			// the write-ahead log is replayed
+			DuckDB db(path);
+			Connection con(db);
+			check_tables(con);
+		}
+	}
+}
+
+TEST_CASE("A DELETE planned before another connection of the transaction references its table fails at commit",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection con1(db);
+	Connection con2(db);
+	REQUIRE_NO_FAIL(con1.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con1.Query("CREATE TABLE p(a BIGINT PRIMARY KEY)"));
+	REQUIRE_NO_FAIL(con1.Query("INSERT INTO p VALUES (1)"));
+	REQUIRE_NO_FAIL(con1.Query("BEGIN TRANSACTION"));
+	auto share_id = ShareTransaction(con1);
+	REQUIRE_NO_FAIL(con2.Query("JOIN TRANSACTION '" + share_id + "'"));
+	// the planned statement does not check the new foreign key
+	auto pending = con1.Submit("DELETE FROM p");
+	REQUIRE_NO_FAIL(con2.Query("CREATE TABLE c(a BIGINT REFERENCES p(a))"));
+	REQUIRE_NO_FAIL(con2.Query("INSERT INTO c VALUES (1)"));
+	pending->Complete();
+	REQUIRE_NO_FAIL(*pending);
+	REQUIRE_NO_FAIL(con2.Query("COMMIT"));
+	REQUIRE_FAIL(con1.Query("COMMIT"));
+	RequireValue(con1, "SELECT count(*) FROM p", 1);
+}
+
 #ifndef DUCKDB_NO_THREADS
 TEST_CASE("CREATE UNIQUE INDEX during inserts of a joined connection does not report false duplicates",
           "[api][transaction]") {

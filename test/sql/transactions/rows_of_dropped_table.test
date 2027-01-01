@@ -1,0 +1,73 @@
+# name: test/sql/transactions/rows_of_dropped_table.test
+# description: A commit discards the rows that a transaction added to a table before a cascade dropped it
+# group: [transactions]
+
+statement ok
+SET checkpoint_on_detach = 'DISABLED'
+
+statement ok
+ATTACH '{TEST_DIR}/rows_of_dropped_table.db' AS db
+
+statement ok
+CREATE SCHEMA db.s
+
+statement ok
+CREATE TABLE db.s.r(a BIGINT)
+
+statement ok
+CREATE SEQUENCE db.seq
+
+statement ok
+CREATE TABLE db.t(a BIGINT DEFAULT nextval('db.seq'), b BIGINT)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO db.s.r VALUES (7)
+
+statement ok
+COMMENT ON TABLE db.s.r IS 'dropped with its rows'
+
+statement ok
+DROP SCHEMA db.s CASCADE
+
+statement ok
+INSERT INTO db.t(b) VALUES (7)
+
+statement ok
+DROP SEQUENCE db.seq CASCADE
+
+# only the rows of the new table are kept
+statement ok
+CREATE SCHEMA db.s
+
+statement ok
+CREATE TABLE db.s.r(a BIGINT)
+
+statement ok
+INSERT INTO db.s.r VALUES (8)
+
+statement ok
+COMMIT
+
+loop restart 0 2
+
+query I
+FROM db.s.r
+----
+8
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'db'
+----
+r
+
+# the write-ahead log is replayed
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/rows_of_dropped_table.db' AS db
+
+endloop

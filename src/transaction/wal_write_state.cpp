@@ -136,6 +136,7 @@ void WALWriteState::WriteCatalogEntry(CatalogEntry &entry, data_ptr_t dataptr) {
 			auto &table_entry = entry.Cast<DuckTableEntry>();
 			D_ASSERT(table_entry.IsDuckTable());
 			log.WriteDropTable(table_entry);
+			dropped_tables.insert(table_entry.GetStorage());
 			break;
 		}
 		case CatalogType::SCHEMA_ENTRY:
@@ -194,6 +195,11 @@ void WALWriteState::WriteCatalogEntry(CatalogEntry &entry, data_ptr_t dataptr) {
 	default:
 		throw InternalException("UndoBuffer - don't know how to write this entry to the WAL");
 	}
+}
+
+bool WALWriteState::LogsRowChanges(DuckTableEntry &table) const {
+	auto &storage = table.GetStorage();
+	return !storage.IsTemporary() && dropped_tables.find(storage) == dropped_tables.end();
 }
 
 void WALWriteState::Flush() {
@@ -307,7 +313,7 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 	case UndoFlags::INSERT_TUPLE: {
 		// append:
 		auto info = reinterpret_cast<AppendInfo *>(data);
-		if (!info->table->GetStorage().IsTemporary()) {
+		if (LogsRowChanges(*info->table)) {
 			info->table->GetStorage().WriteToLog(log, info->start_row, info->count, commit_state.get());
 		}
 		break;
@@ -315,7 +321,7 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 	case UndoFlags::DELETE_TUPLE: {
 		// deletion:
 		auto info = reinterpret_cast<DeleteInfo *>(data);
-		if (!info->table->GetStorage().IsTemporary()) {
+		if (LogsRowChanges(*info->table)) {
 			WriteDelete(*info);
 		}
 		break;
@@ -324,7 +330,7 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 		// update:
 		auto info = reinterpret_cast<UpdateInfo *>(data);
 		// update infos without updates were replaced by a larger update info
-		if (info->N > 0 && !info->segment->column_data.GetTableInfo().IsTemporary()) {
+		if (info->N > 0 && LogsRowChanges(*info->table)) {
 			WriteUpdate(*info);
 		}
 		break;

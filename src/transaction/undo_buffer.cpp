@@ -171,15 +171,27 @@ void UndoBuffer::Cleanup(VisibilityBound lowest_visibility_bound) {
 	//  (2) there is no active transaction with start_id < commit_id of this
 	//  transaction
 	CleanupState state(transaction, lowest_visibility_bound, active_transaction_state);
-	UndoBuffer::IteratorState iterator_state;
 	idx_t entry_idx = 0;
-	IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) {
-		if (entry_idx++ < cleaned_up_entries) {
-			return;
-		}
-		state.CleanupEntry(type, data);
-		cleaned_up_entries++;
-	});
+	bool has_catalog_entries = false;
+	auto cleanup_entries = [&](bool catalog_entries) {
+		UndoBuffer::IteratorState iterator_state;
+		IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) {
+			if ((type == UndoFlags::CATALOG_ENTRY) != catalog_entries) {
+				has_catalog_entries = true;
+				return;
+			}
+			if (entry_idx++ < cleaned_up_entries) {
+				return;
+			}
+			state.CleanupEntry(type, data);
+			cleaned_up_entries++;
+		});
+	};
+	// rows can change after the drop of their table, so the catalog entries are destroyed last
+	cleanup_entries(false);
+	if (has_catalog_entries) {
+		cleanup_entries(true);
+	}
 }
 
 void UndoBuffer::WriteToWAL(WriteAheadLog &wal, optional_ptr<StorageCommitState> commit_state) {

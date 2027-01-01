@@ -26,6 +26,7 @@
 
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
@@ -106,9 +107,19 @@ static unique_ptr<MatchRecognizePattern> BuildPattern(const ParsedExpression &ex
 //! of its own. Computing rather than rewriting is what keeps two tables' columns of the same name
 //! apart, and a struct field behind a qualifier from reading as a column.
 struct HoistedInputRefs {
-	HoistedInputRefs(GeneratedNames &names_p, const case_insensitive_set_t &input_columns_p,
+	HoistedInputRefs(GeneratedNames &names_p, Binder &input_p, const case_insensitive_set_t &input_columns_p,
 	                 const case_insensitive_set_t &input_tables_p)
-	    : names(names_p), input_columns(input_columns_p), input_tables(input_tables_p) {
+	    : names(names_p), input(input_p), input_columns(input_columns_p), input_tables(input_tables_p) {
+	}
+
+	//! Whether this names a column of the input, or a field of one. The name of a table alone does not count
+	bool HasColumn(const ColumnRefExpression &colref) {
+		auto &names = colref.ColumnNames();
+		ErrorData error;
+		if (names.size() == 2 && input.GetMatchingBinding(names[0], names[1], error)) {
+			return true;
+		}
+		return ColumnQualifier(input).QualifyColumnName(colref, names[0], error) != nullptr;
 	}
 
 	//! The subquery column standing for this reference, allocated on first use
@@ -138,10 +149,21 @@ struct HoistedInputRefs {
 		return columns.emplace(std::move(key), std::move(column)).first->second;
 	}
 
+	//! The subquery column for a group of an enclosing query, which has one value on all rows of the match
+	string HoistGroup(const ParsedExpression &expr) {
+		auto hoisted = expr.Copy();
+		auto column = names.Reserve("__mr_ref_" + to_string(columns.size()));
+		hoisted->SetAlias(Identifier(column));
+		select_list.push_back(std::move(hoisted));
+		columns.emplace(column, column);
+		return column;
+	}
+
 	GeneratedNames &names;
+	Binder &input;
 	const case_insensitive_set_t &input_columns;
 	const case_insensitive_set_t &input_tables;
-	//! Keyed by what the reference spells, so that one written twice is computed once
+	//! Keyed by what the reference spells, so that one written twice is computed once. A group is keyed by its column
 	case_insensitive_map_t<string> columns;
 	//! The generated names standing for a reference into the input, by what it was written as
 	case_insensitive_map_t<string> universal;
@@ -149,9 +171,85 @@ struct HoistedInputRefs {
 	vector<unique_ptr<ParsedExpression>> select_list;
 };
 
-//! A reference whose first name is a pattern variable, or one a lambda binds, is not the input's.
-//! Everything else is computed against the input, which is also what makes an ambiguous reference say
-//! so rather than quietly taking the first of them.
+//! A reference whose first name is a pattern variable, or one a lambda binds, is not the input's, and
+//! neither is one that names a measure
+static bool BelongsToClause(const ColumnRefExpression &colref, const case_insensitive_set_t &symbols,
+                            const case_insensitive_set_t &aliases, HoistedInputRefs &refs,
+                            const vector<identifier_set_t> &lambda_parameters) {
+	auto &root = colref.ColumnNames()[0];
+	if (LambdaExpression::IsLambdaParameter(lambda_parameters, root) || symbols.count(root.GetIdentifierName())) {
+		return true;
+	}
+	// <name> and alias.<name> name one of this clause's own measures, unless the input has such a column
+	return ExpressionBinder::IsPotentialAlias(colref) && aliases.count(colref.GetColumnName().GetIdentifierName()) &&
+	       !refs.HasColumn(colref);
+}
+
+//! The scope of the clause, which has names of its own in front of those of the input
+class MatchRecognizeClauseScope : public ExpressionBinder {
+public:
+	MatchRecognizeClauseScope(const case_insensitive_set_t &symbols_p, const case_insensitive_set_t &aliases_p,
+	                          HoistedInputRefs &refs_p, const vector<identifier_set_t> &lambda_parameters_p)
+	    : ExpressionBinder(refs_p.input, refs_p.input.context), symbols(symbols_p), aliases(aliases_p), refs(refs_p),
+	      lambda_parameters(lambda_parameters_p) {
+	}
+
+	bool ClaimsAlias(const ColumnRefExpression &colref) override {
+		return BelongsToClause(colref, symbols, aliases, refs, lambda_parameters);
+	}
+
+	//! Whether an enclosing query groups by the expression, which is a reference to that group then
+	bool HasEnclosingGroup(const ParsedExpression &expr) {
+		// the lookup of the owner would take a field of a lambda parameter for a column
+		return MeansSameInGroup(expr) && ResolveOuterGroupOwner(expr).IsValid();
+	}
+
+private:
+	//! Whether an expression with the text of a group can only mean the same as in the enclosing query
+	bool MeansSameInGroup(const ParsedExpression &expr) {
+		bool same = true;
+		switch (expr.GetExpressionClass()) {
+		case ExpressionClass::COLUMN_REF: {
+			// a name such as current_user is a function here, whatever columns the enclosing query has
+			auto &colref = expr.Cast<ColumnRefExpression>();
+			same = colref.IsQualified() || !binder.GetSQLValueFunction(colref.GetColumnName());
+			break;
+		}
+		case ExpressionClass::FUNCTION:
+			same = IsSystemFunction(expr.Cast<FunctionExpression>());
+			break;
+		case ExpressionClass::LAMBDA:
+		case ExpressionClass::POSITIONAL_REFERENCE:
+			// the names in a lambda and the columns that are counted can be others here
+			return false;
+		default:
+			break;
+		}
+		ParsedExpressionIterator::EnumerateChildren(
+		    expr, [&](const ParsedExpression &child) { same = same && MeansSameInGroup(child); });
+		return same;
+	}
+
+	//! Whether the call is one of a scalar function of the system. Other macros can read names that are not written in
+	//! the call, and the clause has functions of its own
+	bool IsSystemFunction(const FunctionExpression &function) {
+		if (function.GetQualifiedName().Path().size() > 1 || IsUnnestFunction(function.FunctionName())) {
+			return false;
+		}
+		unique_ptr<FunctionExpression> call;
+		auto entry = ColumnQualifier(binder).QualifyFunction(function, call);
+		return entry && entry->internal &&
+		       (entry->type == CatalogType::SCALAR_FUNCTION_ENTRY || entry->type == CatalogType::MACRO_ENTRY);
+	}
+
+	const case_insensitive_set_t &symbols;
+	const case_insensitive_set_t &aliases;
+	HoistedInputRefs &refs;
+	const vector<identifier_set_t> &lambda_parameters;
+};
+
+//! Everything that does not belong to the clause is computed against the input, which is also what makes an
+//! ambiguous reference say so rather than quietly taking the first of them.
 static void HoistInputReferences(unique_ptr<ParsedExpression> &expr, const case_insensitive_set_t &symbols,
                                  const case_insensitive_set_t &aliases, HoistedInputRefs &refs,
                                  vector<identifier_set_t> &lambda_parameters) {
@@ -167,18 +265,19 @@ static void HoistInputReferences(unique_ptr<ParsedExpression> &expr, const case_
 	}
 	if (expr->GetExpressionType() == ExpressionType::COLUMN_REF) {
 		auto &colref = expr->Cast<ColumnRefExpression>();
-		auto &names = colref.ColumnNames();
-		if (LambdaExpression::IsLambdaParameter(lambda_parameters, names[0])) {
+		if (BelongsToClause(colref, symbols, aliases, refs, lambda_parameters)) {
 			return;
 		}
-		// alias.<name> names one of this clause's own measures rather than a column of the input
-		const auto is_alias = names.size() == 2 && StringUtil::CIEquals("alias", names[0].GetIdentifierName()) &&
-		                      aliases.count(names[1].GetIdentifierName()) > 0;
-		if (!is_alias && !symbols.count(names[0].GetIdentifierName())) {
-			auto alias = expr->GetAlias();
-			expr = make_uniq<ColumnRefExpression>(Identifier(refs.Hoist(colref)));
-			expr->SetAlias(std::move(alias));
-		}
+		auto alias = expr->GetAlias();
+		expr = make_uniq<ColumnRefExpression>(Identifier(refs.Hoist(colref)));
+		expr->SetAlias(std::move(alias));
+		return;
+	}
+	if (MatchRecognizeClauseScope(symbols, aliases, refs, lambda_parameters).HasEnclosingGroup(*expr)) {
+		// the enclosing query knows its group only by the whole expression
+		auto alias = expr->GetAlias();
+		expr = make_uniq<ColumnRefExpression>(Identifier(refs.HoistGroup(*expr)));
+		expr->SetAlias(std::move(alias));
 		return;
 	}
 	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
@@ -445,18 +544,13 @@ static void HoistClauseReferences(MatchRecognizeConfig &config, const MatchRecog
 	for (auto &expr : config.defines_expression_list) {
 		HoistInputReferences(expr, symbols.qualifying, no_aliases, input_refs);
 	}
-	// a measure may name one written before it, which is not the input's to compute - though a column
-	// of the input by the same name still wins, where the measures are bound
+	// a measure may name one written before it, which is not the input's to compute
 	case_insensitive_set_t measure_aliases;
 	for (auto &expr : config.measures_expression_list) {
 		measure_aliases.insert(expr->GetAlias().GetIdentifierName());
 	}
-	auto measure_names = symbols.qualifying;
-	for (auto &alias : measure_aliases) {
-		measure_names.insert(alias);
-	}
 	for (auto &expr : config.measures_expression_list) {
-		HoistInputReferences(expr, measure_names, measure_aliases, input_refs);
+		HoistInputReferences(expr, symbols.qualifying, measure_aliases, input_refs);
 	}
 }
 
@@ -957,7 +1051,7 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	GeneratedNames names(std::move(input_names));
 	const string state_column = names.Reserve("__pattern_window");
 	const string spans_column = names.Reserve(state_column + "_spans");
-	HoistedInputRefs input_refs(names, input_column_names, input_tables);
+	HoistedInputRefs input_refs(names, *input_ref->binder, input_column_names, input_tables);
 
 	const auto symbols = CollectSymbols(*ref.config);
 	// {- -} only decides which of a match's rows reach the output, so it is also read again below

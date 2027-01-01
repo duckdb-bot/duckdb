@@ -1,0 +1,324 @@
+# name: test/sql/match_recognize/test_match_recognize_enclosing_groups.test
+# description: MATCH_RECOGNIZE in a subquery reads an expression that the enclosing query groups by
+# group: [match_recognize]
+
+statement ok
+CREATE TABLE o AS FROM (VALUES (0, 7), (3, 8)) t(id, w)
+
+statement ok
+CREATE TABLE ev AS FROM (VALUES (1), (2), (3)) t(n)
+
+# the group of the enclosing query is the whole expression, in every clause
+query II
+SELECT id + 1 AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES o.id + 1 AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	1
+4	4
+
+query II
+SELECT id + 1 AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES count(*) AS k PATTERN (p+)
+ DEFINE p AS n < o.id + 1)) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	NULL
+4	3
+
+query II
+SELECT id + 1 AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    PARTITION BY o.id + 1 ORDER BY n MEASURES count(*) AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	3
+4	3
+
+query II
+SELECT id + 1 AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n * (o.id + 1) * -1 MEASURES first(n) AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	3
+4	3
+
+# without the name of the table and as a part of other expressions
+query II
+SELECT id + 1 AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES id + 1 AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	1
+4	4
+
+query II
+SELECT id + 1 AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES sum(n * (o.id + 1)) + (id + 1) AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	7
+4	28
+
+query II
+SELECT id + 1 AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES list_transform([1, 2], lambda y: y * (o.id + 1)) AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	[1, 2]
+4	[4, 8]
+
+query II
+SELECT id + 1 AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES count(*) AS k PATTERN (p+)
+ DEFINE p AS coalesce(prev(o.id + 1), 0) < 4)) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	3
+4	1
+
+# in several levels
+query II
+SELECT id + 1 AS g, (SELECT (SELECT max(k) FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES o.id + 1 AS k PATTERN (p+)
+ DEFINE p AS true))) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	1
+4	4
+
+# in HAVING
+query I
+SELECT id + 1 AS g FROM o GROUP BY id + 1 HAVING (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES o.id + 1 AS k PATTERN (p+)
+ DEFINE p AS true)) > 1
+----
+4
+
+# other kinds of expressions
+query III
+SELECT abs(id) AS g, id::VARCHAR AS h, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES abs(o.id) || o.id::VARCHAR AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY abs(id), id::VARCHAR ORDER BY ALL
+----
+0	0	00
+3	3	33
+
+query II
+SELECT CASE WHEN id > 1 THEN w ELSE 6 END AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES CASE WHEN o.id > 1 THEN o.w ELSE 6 END AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY CASE WHEN id > 1 THEN w ELSE 6 END ORDER BY ALL
+----
+6	6
+8	8
+
+# a call of a macro of the system
+query II
+SELECT nullif(id, 3) AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES nullif(o.id, 3) AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY nullif(id, 3) ORDER BY ALL
+----
+0	0
+NULL	NULL
+
+# a column with the name of a SQL value function
+query II
+SELECT o."user" || 'x' AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES o."user" || 'x' AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM (SELECT id AS "user" FROM o) o GROUP BY o."user" || 'x' ORDER BY ALL
+----
+0x	0x
+3x	3x
+
+# the columns of the input do not change
+query II
+SELECT id + 1 AS g, (SELECT list(r ORDER BY r.n) FROM (SELECT * FROM ev MATCH_RECOGNIZE (
+    PARTITION BY o.id + 1 ORDER BY n * (o.id + 1) MEASURES count(*) AS k ALL ROWS PER MATCH PATTERN (p+)
+ DEFINE p AS n < o.id + 1)) r) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	NULL
+4	[{'k': 1, 'n': 1}, {'k': 2, 'n': 2}, {'k': 3, 'n': 3}]
+
+# a group that is NULL in a grouping set, although the column in it is a group of its own
+query III
+SELECT id, id + 1 AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES o.id + 1 AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY ROLLUP (id, id + 1) ORDER BY ALL
+----
+0	1	1
+0	NULL	NULL
+3	4	4
+3	NULL	NULL
+NULL	NULL	NULL
+
+# a row in no match has no value
+query II
+SELECT id + 1 AS g, (SELECT list(k ORDER BY n) FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES o.id + 1 AS k ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (p+)
+ DEFINE p AS n > 1)) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	[NULL, 1, 1]
+4	[NULL, 4, 4]
+
+# names of the input, of a measure and of a lambda parameter are not the column of the group
+query II
+SELECT id + 1 AS g, (SELECT k FROM (SELECT n * 10 AS id FROM ev) e MATCH_RECOGNIZE (
+    ORDER BY id MEASURES last(id) + 1 AS k PATTERN (p+)
+ DEFINE p AS id + 1 < 25)) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	21
+4	21
+
+query II
+SELECT id + 1 AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES count(*) AS id, id + 1 AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	4
+4	4
+
+query II
+SELECT id + 1 AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES list_transform([1, 2], lambda id: id + 1) AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	[2, 3]
+4	[2, 3]
+
+# a lambda parameter with the name of two columns of the input
+query II
+SELECT id + 1 AS g, (SELECT k FROM (ev a CROSS JOIN ev b) MATCH_RECOGNIZE (
+    ORDER BY a.n, b.n MEASURES list_transform([{'x': 1}, {'x': 2}], lambda n: n.x + (o.id + 1)) || [count(*)] AS k PATTERN (p+)
+ DEFINE p AS len(list_filter([1, 2], lambda n: n > 1)) = 1)) AS x
+FROM o GROUP BY id + 1 ORDER BY ALL
+----
+1	[2, 3, 9]
+4	[5, 6, 9]
+
+# the subquery has a macro with the name of a function that the group calls
+query II
+SELECT abs(id) AS g, (WITH MACRO abs(x) AS x + 100 SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES abs(o.id) AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id, abs(id) ORDER BY ALL
+----
+0	100
+3	103
+
+# or of a SQL value function
+query III
+SELECT id, id || current_user AS g, (WITH MACRO current_user() AS 'inner' SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES o.id || current_user AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id, id || current_user ORDER BY ALL
+----
+0	0duckdb	0inner
+3	3duckdb	3inner
+
+statement ok
+CREATE MACRO prev(x) AS x + 100
+
+statement ok
+CREATE MACRO last(x) AS x + 200
+
+statement ok
+CREATE MACRO match_number() AS 300
+
+statement ok
+CREATE MACRO classifier() AS 'macro'
+
+# functions of the clause are not the macros that have their names in the enclosing query
+query IIIII
+SELECT prev(id) AS a, last(id) AS b, id + match_number() AS c, id || classifier() AS d, (SELECT list((k1, k2, k3, k4) ORDER BY n) FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES prev(o.id) AS k1, last(o.id) AS k2, o.id + match_number() AS k3, o.id || classifier() AS k4 ALL ROWS PER MATCH PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id, prev(id), last(id), id + match_number(), id || classifier() ORDER BY ALL
+----
+100	200	300	0macro	[(NULL, 0, 1, 0p), (0, 0, 1, 0p), (0, 0, 1, 0p)]
+103	203	303	3macro	[(NULL, 3, 4, 3p), (3, 3, 4, 3p), (3, 3, 4, 3p)]
+
+# a macro reads a column that is none of its arguments from the nearest query that has it
+query II
+WITH MACRO f(x) AS x + w
+SELECT f(id) AS g, (SELECT k FROM (SELECT n, n * 10 AS w FROM ev) e MATCH_RECOGNIZE (
+    ORDER BY n MEASURES [count(*), f(o.id)] AS k PATTERN (p+)
+ DEFINE p AS f(o.id) < 25)) AS x
+FROM o GROUP BY id, f(id) ORDER BY ALL
+----
+7	[2, 20]
+11	[2, 23]
+
+# an aggregate of the clause has the text of one in the group
+query II
+SELECT a, (SELECT (id + count(q.a), (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES o.id + count(q.a) AS k PATTERN (p+)
+ DEFINE p AS true)))
+  FROM o GROUP BY id, id + count(q.a) ORDER BY ALL LIMIT 1) AS x
+FROM (SELECT 1 AS a) q GROUP BY a
+----
+1	(1, 3)
+
+# the schema of the function is a lambda parameter of the clause
+query II
+SELECT main.concat(id) AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES list_transform([5], lambda main: main.concat(o.id)) AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id, main.concat(id) ORDER BY ALL
+----
+0	[50]
+3	[53]
+
+# a position counts the columns of the input
+query II
+SELECT id + #1 AS g, (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES o.id + #1 AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id, id + #1 ORDER BY ALL
+----
+0	3
+6	6
+
+# an UNNEST is no group
+statement error
+SELECT (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES unnest([o.id, 1]) AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY unnest([id, 1])
+----
+must appear in the GROUP BY clause
+
+# a part of the group is still no group
+statement error
+SELECT (SELECT k FROM ev MATCH_RECOGNIZE (
+    ORDER BY n MEASURES o.id + 2 AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM o GROUP BY id + 1
+----
+must appear in the GROUP BY clause
+
+require json
+
+# a name in front of an arrow is a column of the input
+query II
+SELECT concat(js->'a', id) AS g, (SELECT k FROM (SELECT n, JSON '{"a": 5}' AS js FROM ev) e MATCH_RECOGNIZE (
+    ORDER BY n MEASURES concat(js->'a', o.id) AS k PATTERN (p+)
+ DEFINE p AS true)) AS x
+FROM (SELECT id, JSON '{"a": 6}' AS js FROM o) o GROUP BY id, js, concat(js->'a', id) ORDER BY ALL
+----
+60	50
+63	53

@@ -409,6 +409,8 @@ public:
 	//! hold their collation keys already, so no collation is derived from the argument types again. The bind
 	//! callback of an aggregate applies the collations its argument types state, but not the default collation
 	bool arguments_collated = false;
+	//! Function property of a function that compares the values of its templates (true) or of the one it names
+	static constexpr const char *COMPARED_TEMPLATES_PROPERTY = "duckdb.function.compared_templates";
 
 public:
 	//! Overload selection: the cheapest overload of a function set that a call with the given arguments binds to.

@@ -1,0 +1,132 @@
+# name: test/sql/types/decimal/decimal_switch_scale.test
+# description: switch compares its key with the keys of the cases in the scale of both sides
+# group: [decimal]
+
+statement ok
+SET max_decimal_width = 38;
+
+statement ok
+CREATE TABLE amounts AS SELECT 2::DECIMAL(38,0) AS amount;
+
+statement ok
+CREATE TABLE prices AS SELECT p::DECIMAL(38,20) AS price FROM (VALUES (1.5), (2), (2.4)) t(p);
+
+# 2 is not 1.5, with a default and without one
+query TT
+SELECT
+	switch(amount, MAP {1.5::DECIMAL(38,20): 'x'}, 'other'),
+	switch(amount, MAP {1.5::DECIMAL(38,20): 'x'})
+FROM amounts;
+----
+other	NULL
+
+# the types the other way round, only the price 2 is in the cases
+query T
+SELECT switch(price, MAP {2::DECIMAL(38,0): 'x'}, 'other') FROM prices ORDER BY price;
+----
+other
+x
+other
+
+# a key that is in the cases is found
+query TT
+SELECT
+	switch(amount, MAP {2.0::DECIMAL(38,20): 'x'}, 'other'),
+	switch(amount, MAP {1.5::DECIMAL(38,20): 'x', 2::DECIMAL(38,20): 'y'})
+FROM amounts;
+----
+x	y
+
+# keys nested in a list or a struct
+query TT
+SELECT
+	switch([amount], MAP {[1.5::DECIMAL(38,20)]: 'x'}, 'other'),
+	switch({'a': amount}, MAP {{'a': 1.5::DECIMAL(38,20)}: 'x'}, 'other')
+FROM amounts;
+----
+other	other
+
+# one digit in the 20th decimal place against DECIMAL(19,0)
+query TT
+SELECT
+	switch(2::DECIMAL(19,0), MAP {2.00000000000000000001::DECIMAL(38,20): 'x'}, 'other'),
+	switch(2::DECIMAL(19,0), MAP {2.00000000000000000000::DECIMAL(38,20): 'x'}, 'other');
+----
+other	x
+
+# an integer literal, HUGEINT, DOUBLE and DECIMAL(2,1) as the key
+query TTTT
+SELECT
+	switch(2, MAP {1.5::DECIMAL(38,20): 'x'}, 'other'),
+	switch(2::HUGEINT, MAP {1.5::DECIMAL(38,20): 'x'}, 'other'),
+	switch(1.5::DOUBLE, MAP {1.5::DECIMAL(38,20): 'x'}, 'other'),
+	switch(1.5::DECIMAL(2,1), MAP {1.5::DECIMAL(38,20): 'x'}, 'other');
+----
+other	other	x	x
+
+# an integer literal keeps its value against a key of another integer type
+query T
+SELECT switch(9007199254740992, MAP {9007199254740993::UHUGEINT: 'x'}, 'other');
+----
+other
+
+# named arguments with the cases in front of the key
+query TT
+SELECT
+	switch(map := MAP {1.5::DECIMAL(38,20): 'x'}, key := amount, value := 'other'),
+	switch(
+		map := MAP {union_value(n := 1.5::DOUBLE)::UNION(n DOUBLE, z VARCHAR): 'x'},
+		key := union_value(n := 2)::UNION(n INTEGER, z BOOLEAN),
+		value := 'other'
+	)
+FROM amounts;
+----
+other	other
+
+# the key of a prepared statement
+statement ok
+PREPARE find AS SELECT switch(?, MAP {1.5::DECIMAL(38,20): 'x'}, 'other');
+
+query T
+EXECUTE find(2::DECIMAL(38,0));
+----
+other
+
+query T
+EXECUTE find(1.5::DECIMAL(38,20));
+----
+x
+
+# the values and the default combine as values do, so the result has the type without a scale
+query TT
+SELECT
+	typeof(switch(amount, MAP {1.5::DECIMAL(38,20): 2::DECIMAL(38,0)}, 1.5::DECIMAL(38,20))),
+	typeof(switch(amount, MAP {2::DECIMAL(38,20): 1.5::DECIMAL(38,20)}, 3::DECIMAL(38,0)))
+FROM amounts;
+----
+DECIMAL(38,0)	DECIMAL(38,0)
+
+# a key of 30 digits does not fit the type of the comparison
+statement error
+SELECT switch(123456789012345678901234567890::DECIMAL(38,0), MAP {1.5::DECIMAL(38,20): 'x'}, 'other');
+----
+Conversion Error
+
+# neither does it in the comparison of the two values
+statement error
+SELECT 123456789012345678901234567890::DECIMAL(38,0) = 1.5::DECIMAL(38,20);
+----
+Conversion Error
+
+statement ok
+RESET max_decimal_width;
+
+# under the default limit both values are compared in full
+query TTT
+SELECT
+	switch(amount, MAP {1.5::DECIMAL(38,20): 'x'}, 'other'),
+	switch(amount, MAP {2.0::DECIMAL(38,20): 'x'}, 'other'),
+	switch(123456789012345678901234567890::DECIMAL(38,0), MAP {1.5::DECIMAL(38,20): 'x'}, 'other')
+FROM amounts;
+----
+other	x	other

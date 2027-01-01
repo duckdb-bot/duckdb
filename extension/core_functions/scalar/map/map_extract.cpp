@@ -3,6 +3,7 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/function_binder.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "core_functions/scalar/map_functions.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
@@ -121,6 +122,7 @@ ScalarFunction MapExtractValueFun::GetFunction() {
 	fun.GetSignature().AddParameter("map", LogicalType::MAP(key_type, val_type)).AddParameter("key", key_type);
 	fun.SetStatisticsCallback(MapExtractValueStats);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	fun.GetProperties().SetProperty(FunctionBinder::COMPARED_TEMPLATES_PROPERTY, Value::BOOLEAN(true));
 	return fun;
 }
 
@@ -131,6 +133,7 @@ ScalarFunction MapExtractFun::GetFunction() {
 	ScalarFunction fun({}, LogicalType::LIST(val_type), MapExtractListFunc);
 	fun.GetSignature().AddParameter("map", LogicalType::MAP(key_type, val_type)).AddParameter("key", key_type);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	fun.GetProperties().SetProperty(FunctionBinder::COMPARED_TEMPLATES_PROPERTY, Value::BOOLEAN(true));
 	return fun;
 }
 

@@ -98,6 +98,8 @@ public:
 	//! result
 	static DecimalWidthLimit FromReturnType(const LogicalType &return_type);
 	DecimalWidthLimit(uint32_t width, const char *hint);
+	//! The limit of the session for the type of a comparison, which keeps the scale, any other limit as it is
+	DecimalWidthLimit KeepScale() const;
 
 	//! The widest result of combining decimals, given the widest DECIMAL among the inputs: the limit, or the input
 	//! width when that is wider
@@ -110,5 +112,9 @@ public:
 	uint32_t width;
 	//! How to bind a wider DECIMAL, the hint of the errors a wider type raises; a literal or text the owner outlives
 	const char *hint;
+	//! Whether decimals that do not fit the fixed-size tiers together keep the larger scale and lose leading digits
+	bool keep_scale = false;
+	//! Whether this is the limit of the session, not one that stored keys or a deserialized function use
+	bool from_setting = false;
 };
 } // namespace duckdb

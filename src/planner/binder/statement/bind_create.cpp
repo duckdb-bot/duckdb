@@ -582,8 +582,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	LegacyCase::Normalize(catalog, base);
 	auto &dependencies = base.dependencies;
 	if (Settings::Get<EnableMacroDependenciesSetting>(context)) {
-		// the declared types and default values of every member are bound with this binder, and the binders of the
-		// bodies inherit the callback
+		// the binders of the declared types, of the default values and of the bodies inherit the callback
 		SetCatalogLookupCallback([&dependencies, &catalog](CatalogEntry &entry) {
 			if (&catalog != &entry.ParentCatalog()) {
 				// Don't register any cross-catalog dependencies
@@ -593,6 +592,12 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			dependencies.AddDependency(entry);
 		});
 	}
+	// the declared types and the default values look names up as the bodies do, in the macro's schema first
+	auto &path = info.GetQualifiedName().Path();
+	vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);
+	const auto macro_search_path = GetMacroSearchPath(catalog, schema_path);
+	auto definition_binder = CreateBinder(context, this);
+	definition_binder->entry_retriever.SetSearchPath(macro_search_path);
 	for (auto &function : base.macros) {
 		if (!store_types) {
 			for (const auto &type : function->types) {
@@ -605,7 +610,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 		}
 
 		identifier_map_t<Value> default_values;
-		BindMacroDefinition(*function, info.type, default_values);
+		definition_binder->BindMacroDefinition(*function, info.type, default_values);
 
 		if (!info.temporary && attached.HasStorageManager()) {
 			// the parameter, default and return types are written to the catalog, and the stored expressions may cast
@@ -661,11 +666,9 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 		macro_binding = this_macro_binding.get();
 
 		// bind it to verify the function was defined correctly, with the macro's schema first as when it is called
-		auto &path = info.GetQualifiedName().Path();
-		vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);
 		auto macro_binder = CreateBinder(context, this);
 		macro_binder->macro_binding = this_macro_binding.get();
-		macro_binder->entry_retriever.SetSearchPath(GetMacroSearchPath(catalog, schema_path));
+		macro_binder->entry_retriever.SetSearchPath(macro_search_path);
 		ErrorData error;
 		if (info.type == CatalogType::MACRO_ENTRY) {
 			BoundSelectNode sel_node;

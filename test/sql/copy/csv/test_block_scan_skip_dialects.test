@@ -15,13 +15,13 @@ require notwindows
 statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'})
 ----
-Invalid Input Error: CSV Error on Line: 5
+Invalid Input Error: CSV Error on Line: 6
 
 # file pipe2, strict, counting
 statement error
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'})
 ----
-Invalid Input Error: CSV Error on Line: 5
+Invalid Input Error: CSV Error on Line: 6
 
 # file pipe2, ignore_errors, selecting *
 query IIII
@@ -179,7 +179,7 @@ Invalid Input Error: The CSV Parser state machine reached an invalid state.
 statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_delim3.csv', delim='|-|', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'})
 ----
-Invalid Input Error: CSV Error on Line: 5
+Invalid Input Error: CSV Error on Line: 6
 
 # file delim3, ignore_errors, selecting a, d
 query II
@@ -228,7 +228,7 @@ Invalid Input Error: The CSV Parser state machine reached an invalid state.
 statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'})
 ----
-Invalid Input Error: CSV Error on Line: 5
+Invalid Input Error: CSV Error on Line: 6
 
 # file cr, ignore_errors, selecting a, d
 query II
@@ -278,20 +278,20 @@ SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', qu
 query III
 CREATE OR REPLACE TEMP TABLE t_rej_cr_count AS SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, store_rejects=true, rejects_table='rej_cr_count', rejects_scan='scan_rej_cr_count'); SELECT line, column_idx, error_type FROM rej_cr_count ORDER BY ALL
 ----
-5	2	UNQUOTED VALUE
-6	3	MISSING COLUMNS
-7	5	TOO MANY COLUMNS
-9	2	MISSING COLUMNS
-9	3	MISSING COLUMNS
+6	2	UNQUOTED VALUE
+7	3	MISSING COLUMNS
+8	5	TOO MANY COLUMNS
+10	2	MISSING COLUMNS
 10	3	MISSING COLUMNS
-15	5	TOO MANY COLUMNS
-16	2	UNQUOTED VALUE
+11	3	MISSING COLUMNS
+17	5	TOO MANY COLUMNS
+18	2	UNQUOTED VALUE
 
 # file crlf, strict, selecting a, d
 statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'})
 ----
-Invalid Input Error: CSV Error on Line: 5
+Invalid Input Error: CSV Error on Line: 6
 
 # file crlf, ignore_errors, selecting a, d
 query II
@@ -339,7 +339,7 @@ Invalid Input Error: The CSV Parser state machine reached an invalid state.
 statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment.csv', delim=',', quote='"', escape='"', comment='#', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'})
 ----
-Invalid Input Error: CSV Error on Line: 6
+Invalid Input Error: CSV Error on Line: 7
 
 # file comment, ignore_errors, selecting a, d
 query II
@@ -398,7 +398,7 @@ Invalid Input Error: The CSV Parser state machine reached an invalid state.
 statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment_pipe2_cr.csv', delim='||', quote='"', escape='"', comment='#', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'})
 ----
-Invalid Input Error: CSV Error on Line: 6
+Invalid Input Error: CSV Error on Line: 7
 
 # file comment_pipe2_cr, ignore_errors, selecting a, d
 query II
@@ -453,12 +453,12 @@ SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment_pipe2_cr.csv',
 query III
 CREATE OR REPLACE TEMP TABLE t_rej_comment_pipe2_cr_count AS SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment_pipe2_cr.csv', delim='||', quote='"', escape='"', comment='#', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, store_rejects=true, rejects_table='rej_comment_pipe2_cr_count', rejects_scan='scan_rej_comment_pipe2_cr_count'); SELECT line, column_idx, error_type FROM rej_comment_pipe2_cr_count ORDER BY ALL
 ----
-6	2	UNQUOTED VALUE
-7	3	MISSING COLUMNS
-8	5	TOO MANY COLUMNS
-10	2	MISSING COLUMNS
-10	3	MISSING COLUMNS
+7	2	UNQUOTED VALUE
+8	3	MISSING COLUMNS
+9	5	TOO MANY COLUMNS
+11	2	MISSING COLUMNS
 11	3	MISSING COLUMNS
-17	2	MISSING COLUMNS
-17	3	MISSING COLUMNS
-21	2	UNQUOTED VALUE
+12	3	MISSING COLUMNS
+19	2	MISSING COLUMNS
+19	3	MISSING COLUMNS
+23	2	UNQUOTED VALUE

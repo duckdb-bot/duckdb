@@ -1486,6 +1486,7 @@ void StringValueScanner::ProcessExtraRow() {
 	idx_t to_pos = cur_buffer_handle->actual_size;
 	while (iterator.pos.buffer_pos < to_pos) {
 		state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos]);
+		CountValueLineBreak(buffer_handle_ptr[iterator.pos.buffer_pos]);
 		switch (states.states[1]) {
 		case CSVState::INVALID:
 			result.InvalidState(result);
@@ -1504,7 +1505,7 @@ void StringValueScanner::ProcessExtraRow() {
 					result.AddRow(result, iterator.pos.buffer_pos);
 				}
 				iterator.pos.buffer_pos++;
-				lines_read++;
+				CountLines();
 				return;
 			}
 			// the line feed closes the pair of the carriage return that ended the row
@@ -1525,7 +1526,7 @@ void StringValueScanner::ProcessExtraRow() {
 					result.AddRow(result, iterator.pos.buffer_pos);
 				}
 				iterator.pos.buffer_pos++;
-				lines_read++;
+				CountLines();
 				return;
 			} else {
 				result.EmptyLine(result, iterator.pos.buffer_pos);
@@ -1895,6 +1896,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 	// second buffer
 	for (; iterator.pos.buffer_pos < cur_buffer_handle->actual_size; iterator.pos.buffer_pos++) {
 		state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos]);
+		CountValueLineBreak(buffer_handle_ptr[iterator.pos.buffer_pos]);
 		if (states.EmptyLine()) {
 			// an empty line at the start of the buffer ends the value read over the buffers
 			break;
@@ -2116,7 +2118,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 		} else if (!empty_line) {
 			result.AddRowInternal();
 		}
-		lines_read++;
+		CountLines();
 	}
 
 	if (iterator.pos.buffer_pos >= cur_buffer_handle->actual_size && cur_buffer_handle->is_last_buffer) {
@@ -2170,7 +2172,7 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 			const LinePosition line_end = {iterator.pos.buffer_idx, previous_buffer_handle->actual_size,
 			                               result.buffer_size};
 			result.AddRowInternal(line_end);
-			lines_read++;
+			CountLines();
 		}
 		result.cur_col_id = 0;
 		result.chunk_col_id = 0;
@@ -2183,7 +2185,7 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 		} else {
 			result.AddRow(result, previous_buffer_handle->actual_size);
 		}
-		lines_read++;
+		CountLines();
 	} else if (result.FileEndsInsideQuotes() && !result.allow_unterminated_quotes && !result.RecordEndsInsideQuotes()) {
 		// Unterminated quote, while line records read the field left open as NULL instead
 		LinePosition current_line_start = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, result.buffer_size};
@@ -2220,7 +2222,7 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 			}
 			result.AddRow(result, previous_buffer_handle->actual_size);
 		}
-		lines_read++;
+		CountLines();
 	}
 	return MoveBufferResult::NOT_MOVED;
 }

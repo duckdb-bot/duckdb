@@ -1,0 +1,210 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_line_break_in_value.test
+# description: The line of a CSV error counts the line breaks inside of the values in front of it
+# group: [rejects]
+
+require skip_reload
+
+# a skipped title over two lines
+statement ok
+COPY (SELECT unnest(['"Report', 'of 2026"', 'abc,1', 'abd,x'])) TO '{TEST_DIR}/line_break_title.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/line_break_title.csv', header = false, skip = 1, auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"');
+----
+CSV Error on Line: 4
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/line_break_title.csv', header = false, skip = 1, auto_detect = false, columns = {'s': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', store_rejects = true);
+----
+abc	1
+
+query II
+SELECT line, csv_line FROM reject_errors;
+----
+4	abd,x
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# the header and rows with line breaks, the line of an error is the one on which its row starts
+statement ok
+COPY (SELECT unnest(['"the', 'name",n', '"a', '', '', 'b",1', '"c', 'd",x7', 'e,x9', '# a comment', '"f', '# g",2# a comment behind values', '', 'h,x14,3', 'i', '"j', '"k,4', 'l,x19'])) TO '{TEST_DIR}/line_break_rows.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+CREATE TABLE items(name VARCHAR, n BIGINT);
+
+statement error
+COPY items FROM '{TEST_DIR}/line_break_rows.csv' (HEADER, AUTO_DETECT false, DELIMITER ',', QUOTE '"', COMMENT '#');
+----
+CSV Error on Line: 7
+
+query II
+SELECT replace(name, chr(10), '|'), n FROM read_csv('{TEST_DIR}/line_break_rows.csv', header = true, auto_detect = false, columns = {'name': 'VARCHAR', 'n': 'BIGINT'}, delim = ',', quote = '"', comment = '#', store_rejects = true);
+----
+a|||b	1
+f|# g	2
+
+query IIT
+SELECT line, error_type, replace(csv_line, chr(10), '|') FROM reject_errors ORDER BY ALL;
+----
+7	CAST	"c|d",x7
+9	CAST	e,x9
+14	CAST	h,x14,3
+14	TOO MANY COLUMNS	h,x14,3
+15	MISSING COLUMNS	i
+16	UNQUOTED VALUE	"j|"k,4
+18	CAST	l,x19
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# an escaped line break outside of quotes
+statement ok
+COPY (SELECT unnest(['1,a\', 'b', 'x3,c', '4,"d\', 'e\"', '"', 'x7,f'])) TO '{TEST_DIR}/line_break_escaped.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT n, replace(name, chr(10), '|') FROM read_csv('{TEST_DIR}/line_break_escaped.csv', header = false, auto_detect = false, columns = {'n': 'BIGINT', 'name': 'VARCHAR'}, delim = ',', quote = '"', escape = '\', escape_mode = 'anywhere', store_rejects = true);
+----
+1	a|b
+4	d|e"|
+
+query II
+SELECT line, csv_line FROM reject_errors ORDER BY ALL;
+----
+3	x3,c
+7	x7,f
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# other rules for quotes and escapes
+statement ok
+COPY (SELECT unnest(['1,"a', 'b",1', 'x3,c,2', '4,"d', '', 'e",3', 'x7,f,4'])) TO '{TEST_DIR}/line_break_rules.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+foreach rule embedded_quotes='none' embedded_quotes='toggle',escape='\' escape_mode='quotes_only',escape='\' unterminated_quote='value'
+
+query III
+SELECT n, replace(name, chr(10), '|'), m FROM read_csv('{TEST_DIR}/line_break_rules.csv', header = false, auto_detect = false, columns = {'n': 'BIGINT', 'name': 'VARCHAR', 'm': 'BIGINT'}, delim = ',', quote = '"', {rule}, store_rejects = true);
+----
+1	a|b	1
+4	d||e	3
+
+query II
+SELECT line, csv_line FROM reject_errors ORDER BY ALL;
+----
+3	x3,c,2
+7	x7,f,4
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop
+
+# every line break ends a row here
+query III
+SELECT n, name, m FROM read_csv('{TEST_DIR}/line_break_rules.csv', header = false, auto_detect = false, columns = {'n': 'BIGINT', 'name': 'VARCHAR', 'm': 'BIGINT'}, delim = ',', quote = '"', unterminated_quote = 'null_at_line_end', null_padding = true, store_rejects = true);
+----
+1	NULL	NULL
+4	NULL	NULL
+
+query II
+SELECT line, csv_line FROM reject_errors ORDER BY ALL;
+----
+2	b",1
+3	x3,c,2
+6	e",3
+7	x7,f,4
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# a line feed behind a closing quote does not end a row of a file with \r\n
+statement ok
+COPY (SELECT E'1,"a",1\r\n2,"b"\nc,2\r\nx4,d,3\r\n'::BLOB) TO '{TEST_DIR}/line_break_behind_quote.csv' (FORMAT BLOB);
+
+query I
+SELECT n FROM read_csv('{TEST_DIR}/line_break_behind_quote.csv', header = false, auto_detect = false, columns = {'n': 'BIGINT', 'name': 'VARCHAR', 'm': 'BIGINT'}, delim = ',', quote = '"', new_line = '\r\n', store_rejects = true);
+----
+1
+
+query I
+SELECT line FROM reject_errors ORDER BY ALL;
+----
+2
+4
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# larger files with each kind of line break, every bad value names the line on which its row starts
+statement ok
+CREATE TABLE numbered AS SELECT i, (i + 1) % 3 AS breaks, 1 + i + coalesce(sum((i + 1) % 3) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS line FROM range(3000) t(i);
+
+foreach line_break chr(10) chr(13)||chr(10) chr(13)
+
+foreach comment '#c' ''
+
+statement ok
+COPY (SELECT string_agg(CASE WHEN i % 50 = 48 THEN 'x' || line ELSE i::VARCHAR END || ',"b' || repeat({line_break} || 'b', breaks) || '",' || CASE WHEN i % 50 = 32 THEN 'x' || line ELSE '00000000-0000-0000-0000-000000000000' END || {comment} || {line_break}, '' ORDER BY i)::BLOB FROM numbered) TO '{TEST_DIR}/line_break_kinds.csv' (FORMAT BLOB);
+
+foreach escape " \
+
+query III
+SELECT count(a), count(b), count(c) FROM read_csv('{TEST_DIR}/line_break_kinds.csv', header = false, auto_detect = false, columns = {'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'UUID'}, delim = ',', quote = '"', escape = '{escape}', comment = '#', store_rejects = true);
+----
+2880	2880	2880
+
+query II
+SELECT count(*), count(*) FILTER (line = regexp_extract(csv_line, 'x([0-9]+)', 1)::BIGINT) FROM reject_errors;
+----
+120	120
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop
+
+endloop
+
+foreach parallel true false
+
+query III
+SELECT count(a), count(b), count(c) FROM read_csv('{TEST_DIR}/line_break_kinds.csv', header = false, auto_detect = false, columns = {'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'UUID'}, delim = ',', quote = '"', buffer_size = 4000, max_line_size = 400, parallel = {parallel}, store_rejects = true);
+----
+2880	2880	2880
+
+query II
+SELECT count(*), count(*) FILTER (line = regexp_extract(csv_line, 'x([0-9]+)', 1)::BIGINT) FROM reject_errors;
+----
+120	120
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop
+
+endloop

@@ -43,6 +43,12 @@ DecimalWidthLimit DecimalWidthLimit::FromReturnType(const LogicalType &return_ty
 	return DecimalWidthLimit(width, "a deserialized function is rebound within the width of its result");
 }
 
+DecimalWidthLimit DecimalWidthLimit::KeepScale() const {
+	auto result = *this;
+	result.keep_scale = true;
+	return result;
+}
+
 uint32_t DecimalWidthLimit::ResultWidth(uint32_t max_input_width) const {
 	return MaxValue<uint32_t>(width, max_input_width);
 }

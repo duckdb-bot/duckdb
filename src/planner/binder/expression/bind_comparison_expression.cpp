@@ -84,10 +84,12 @@ bool BoundComparisonExpression::TryBindComparison(ClientContext &context, const 
 		is_equality = false;
 		break;
 	}
+	// a DECIMAL nested in the two types keeps its scale, as the DECIMAL case below keeps it at the top
+	const auto comparison_limit = decimal_width_limit.KeepScale();
 	if (is_equality) {
-		res = LogicalType::ForceMaxLogicalType(context, left_type, right_type, decimal_width_limit);
+		res = LogicalType::ForceMaxLogicalType(context, left_type, right_type, comparison_limit);
 	} else {
-		if (!LogicalType::TryGetMaxLogicalType(context, left_type, right_type, res, decimal_width_limit)) {
+		if (!LogicalType::TryGetMaxLogicalType(context, left_type, right_type, res, comparison_limit)) {
 			return false;
 		}
 	}

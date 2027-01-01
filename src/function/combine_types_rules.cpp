@@ -158,9 +158,11 @@ static bool CombineEqualDecimal(LogicalTypeResolver &logical_type_resolver, cons
 	const auto decimal_width_limit = logical_type_resolver.GetDecimalWidthLimit();
 	const idx_t width_limit = decimal_width_limit.ResultWidth(max_input_width);
 	if (width > width_limit && !Decimal::IsWide(width_limit)) {
-		// the result does not fit the fixed-size tiers: truncate the scale
+		// the result does not fit the fixed-size tiers, so the scale is truncated unless the limit keeps it
 		width = width_limit;
-		scale = NumericCast<uint32_t>(width - extra_width);
+		if (!decimal_width_limit.keep_scale) {
+			scale = NumericCast<uint32_t>(width - extra_width);
+		}
 	}
 	// a wide result is never truncated, a result wider than the inputs and the maximum width is an error
 	result =

@@ -1,0 +1,354 @@
+# name: test/sql/copy/csv/sniffer_single_column_late_delimiter.test
+# description: A delimiter that is in the text of a single column behind the first 2048 lines does not split the column
+# group: [csv]
+
+foreach line 5 2047 2048 2049 2500 3100
+
+statement ok
+COPY (SELECT CASE i WHEN {line} THEN 'a,b' ELSE 'abc' END FROM range(1, 3101) t(i) ORDER BY i) TO '{TEST_DIR}/late_comma_{line}.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), max(column0) FILTER (column0 <> 'abc') FROM read_csv('{TEST_DIR}/late_comma_{line}.csv', header = false);
+----
+3100	a,b
+
+query I
+SELECT Delimiter FROM sniff_csv('{TEST_DIR}/late_comma_{line}.csv', header = false);
+----
+|
+
+endloop
+
+foreach option sample_size=-1 columns={'column0':'VARCHAR'} quote='"',escape='"' buffer_size=1000,max_line_size=100 nullstr='' skip=10 all_varchar=true
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/late_comma_2500.csv', header = false, {option}) WHERE column0 <> 'abc';
+----
+a,b
+
+endloop
+
+# a compressed file is read from the start again
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN 'a,b' ELSE 'abc' END FROM range(1, 3101) t(i) ORDER BY i) TO '{TEST_DIR}/late_comma.csv.gz' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '', COMPRESSION gzip);
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/late_comma.csv.gz', header = false, buffer_size = 1000, max_line_size = 100) WHERE column0 <> 'abc';
+----
+a,b
+
+# empty values behind the only column are accepted in every line, they do not make the column text
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN '2500,' WHEN 2600 THEN '2600,,' ELSE i::VARCHAR END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/late_empty_values.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), sum(column0), any_value(typeof(column0)) FROM read_csv('{TEST_DIR}/late_empty_values.csv', header = false);
+----
+3000	4498500	BIGINT
+
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN '2500,# note' ELSE i::VARCHAR END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/late_empty_comment.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), sum(column0), any_value(typeof(column0)) FROM read_csv('{TEST_DIR}/late_empty_comment.csv', header = false, comment = '#');
+----
+3000	4498500	BIGINT
+
+# with a quote that is given the reader accepts quoted empty values too
+foreach position 2500 2999
+
+foreach values ,"" ,"", ,"","" ,,""
+
+statement ok
+COPY (SELECT encode(string_agg(CASE i WHEN {position} THEN i || '{values}' ELSE i::VARCHAR END, chr(10) ORDER BY i)) FROM range(3000) t(i)) TO '{TEST_DIR}/late_quoted_empty.csv' (FORMAT BLOB);
+
+query III
+SELECT count(*), sum(column0), any_value(typeof(column0)) FROM read_csv('{TEST_DIR}/late_quoted_empty.csv', header = false, quote = '"');
+----
+3000	4498500	BIGINT
+
+endloop
+
+endloop
+
+# a quoted value that is not empty is reported as before then
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN '2500,"x"' ELSE i::VARCHAR END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/late_quoted_value.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+statement error
+FROM read_csv('{TEST_DIR}/late_quoted_value.csv', header = false, quote = '"');
+----
+Expected Number of Columns: 1 Found: 2
+
+# the last line has no line break
+foreach last_line 2999, 2999,,
+
+statement ok
+COPY (SELECT encode(string_agg(CASE i WHEN 2999 THEN '{last_line}' ELSE i::VARCHAR END, chr(10) ORDER BY i)) FROM range(3000) t(i)) TO '{TEST_DIR}/last_line_empty.csv' (FORMAT BLOB);
+
+query III
+SELECT count(*), sum(column0), any_value(typeof(column0)) FROM read_csv('{TEST_DIR}/last_line_empty.csv', header = false);
+----
+3000	4498500	BIGINT
+
+endloop
+
+# one extra value makes the line text, also when the other ones are empty
+foreach position 2500 2999
+
+foreach line 7,8, 7,,8 7,8
+
+statement ok
+COPY (SELECT encode(string_agg(CASE i WHEN {position} THEN '{line}' ELSE i::VARCHAR END, chr(10) ORDER BY i)) FROM range(3000) t(i)) TO '{TEST_DIR}/late_extra_value.csv' (FORMAT BLOB);
+
+query III
+SELECT count(*), any_value(typeof(column0)), count(*) FILTER (column0 = '{line}') FROM read_csv('{TEST_DIR}/late_extra_value.csv', header = false);
+----
+3000	VARCHAR	1
+
+endloop
+
+endloop
+
+# a null string that is given is accepted there too
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN '2500,NA' ELSE i::VARCHAR END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/late_null_word.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), sum(column0), any_value(typeof(column0)) FROM read_csv('{TEST_DIR}/late_null_word.csv', header = false, nullstr = 'NA');
+----
+3000	4498500	BIGINT
+
+query II
+SELECT any_value(typeof(column0)), max(column0) FILTER (column0 LIKE '%NA') FROM read_csv('{TEST_DIR}/late_null_word.csv', header = false);
+----
+VARCHAR	2500,NA
+
+# empty values are text in a file with a late line that has two values, wherever that is
+foreach lines 2500,2999 2999,2047 2047,2600,2601
+
+statement ok
+COPY (SELECT CASE WHEN i = [{lines}][1] THEN 'a,' WHEN i IN [{lines}][2:] THEN 'b,c' ELSE 'abc' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/late_mixed.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+query I rowsort
+SELECT DISTINCT column0 FROM read_csv('{TEST_DIR}/late_mixed.csv', header = false) WHERE column0 <> 'abc';
+----
+a,
+b,c
+
+endloop
+
+# the next delimiter that the sample does not have
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN 'a,b' WHEN 2600 THEN 'c|d' WHEN 2700 THEN 'e;f' ELSE 'abc' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/late_three.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+query I rowsort
+SELECT column0 FROM read_csv('{TEST_DIR}/late_three.csv', header = false) WHERE column0 <> 'abc';
+----
+a,b
+c|d
+e;f
+
+query I
+SELECT Delimiter = chr(9) FROM sniff_csv('{TEST_DIR}/late_three.csv', header = false);
+----
+true
+
+# a delimiter at the end of a line is in the sample too, the scan would drop it
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN 'value' WHEN 2500 THEN 'a,b' ELSE 'abc|' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/early_pipes.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+query II
+SELECT value, count(*) FROM read_csv('{TEST_DIR}/early_pipes.csv', header = true) GROUP BY value ORDER BY value;
+----
+a,b	1
+abc|	2998
+
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN 'a,b' WHEN 2600 THEN 'c|' ELSE 'abc' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/late_pipe.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+query I rowsort
+SELECT column0 FROM read_csv('{TEST_DIR}/late_pipe.csv', header = false) WHERE column0 <> 'abc';
+----
+a,b
+c|
+
+# a file that holds every delimiter needs one that is given, the error is the one of the first delimiter
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN 'a,b' WHEN 2600 THEN 'c|d' WHEN 2700 THEN 'e;f' WHEN 2800 THEN e'g\th' ELSE 'abc' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/late_four.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/late_four.csv', header = false);
+----
+CSV Error on Line: 2501
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/late_four.csv', header = false, delim = '~');
+----
+3000
+
+# the first of them is on line 2048, so the first 2048 lines look like notes in front of two columns
+statement ok
+COPY (SELECT CASE i WHEN 2047 THEN 'a,b' WHEN 2600 THEN 'c|d' WHEN 2700 THEN 'e;f' WHEN 2800 THEN e'g\th' ELSE 'abc' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/late_four_2048.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/late_four_2048.csv', header = false);
+----
+Error when sniffing file
+
+# the quotes of other late lines are found with the new delimiter
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN 'a,b' WHEN 2600 THEN '"c ""d"", e"' WHEN 2700 THEN '"f|g"' ELSE 'abc' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/late_quotes.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+query I rowsort
+SELECT column0 FROM read_csv('{TEST_DIR}/late_quotes.csv', header = false) WHERE column0 <> 'abc';
+----
+a,b
+c "d", e
+f|g
+
+# the first bad line is reported with its number when another one is too long
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN 'a,b' WHEN 2400 THEN repeat('x', 200) ELSE 'abc' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/long_line_before.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_line_before.csv', header = false, max_line_size = 100);
+----
+CSV Error on Line: 2401
+
+foreach long_line 2600 4200
+
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN 'a,b' WHEN {long_line} THEN repeat('x', 200) ELSE 'abc' END FROM range(4300) t(i) ORDER BY i) TO '{TEST_DIR}/long_line_{long_line}.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_line_{long_line}.csv', header = false, max_line_size = 100);
+----
+CSV Error on Line: 2501
+
+endloop
+
+# data behind long notes is still not read as text
+foreach notes 2047 2048 2500
+
+statement ok
+COPY (SELECT CASE WHEN i < {notes} THEN 'note' ELSE i || ',x' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/notes_{notes}.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+endloop
+
+foreach size -1 2048
+
+query III
+SELECT count(*), min(column0), max(column1) FROM read_csv('{TEST_DIR}/notes_2047.csv', header = false, sample_size = {size});
+----
+953	2047	x
+
+endloop
+
+foreach notes 2048 2500
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/notes_{notes}.csv', header = false);
+----
+Expected Number of Columns: 1 Found: 2
+
+endloop
+
+# neither is data behind notes that end with the first 2048 lines when one of its lines has no comma
+statement ok
+COPY (SELECT CASE WHEN i < 2047 THEN 'note' WHEN i = 2500 THEN 'text' ELSE i || ',x' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/notes_and_bad_line.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/notes_and_bad_line.csv', header = false);
+----
+Error when sniffing file
+
+# a comma at the end of every line is no text, also when one line does not have it
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN 'id' WHEN 2500 THEN '2500' ELSE i || ',' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/trailing_commas.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+query III
+SELECT count(*), sum(id), any_value(typeof(id)) FROM '{TEST_DIR}/trailing_commas.csv';
+----
+2999	4498500	BIGINT
+
+# comment lines do not count, also between the lines of data behind notes
+statement ok
+COPY (SELECT CASE WHEN i % 500 = 3 THEN '# x,y' WHEN i = 2600 THEN 'a,b' ELSE 'abc' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/late_comments.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), max(column0) FILTER (column0 <> 'abc') FROM read_csv('{TEST_DIR}/late_comments.csv', header = false, comment = '#');
+----
+2994	a,b
+
+statement ok
+COPY (SELECT CASE WHEN i < 2500 THEN 'note' WHEN i % 100 = 7 THEN '# x,y' ELSE i || ',x' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/notes_and_comments.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/notes_and_comments.csv', header = false, comment = '#');
+----
+Expected Number of Columns: 1 Found: 2
+
+# options that say what to do with such a line, and a delimiter that is given
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/late_comma_2500.csv', header = false, ignore_errors = true);
+----
+3099
+
+foreach mismatch truncate pad_and_truncate
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/late_comma_2500.csv', header = false, column_count_mismatch = '{mismatch}') WHERE column0 <> 'abc';
+----
+a
+
+endloop
+
+foreach option null_padding=true column_count_mismatch='pad' delim=',' sample_size=2048
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/late_comma_2500.csv', header = false, {option});
+----
+Expected Number of Columns: 1 Found: 2
+
+endloop
+
+# a line behind the sample is not looked at, also when the sample has quoted values
+statement ok
+COPY (SELECT CASE i WHEN 1 THEN '"q"' WHEN 5000 THEN 'a,b' ELSE 'abc' END FROM range(6200) t(i) ORDER BY i) TO '{TEST_DIR}/quoted_sample.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/quoted_sample.csv', header = false, sample_size = 4096);
+----
+Expected Number of Columns: 1 Found: 2
+
+query II
+SELECT count(*), max(column0) FILTER (column0 NOT IN ('abc', 'q')) FROM read_csv('{TEST_DIR}/quoted_sample.csv', header = false);
+----
+6200	a,b
+
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN 'a,b' WHEN 2600 THEN '"q"' WHEN 4500 THEN 'c|d' ELSE 'abc' END FROM range(6000) t(i) ORDER BY i) TO '{TEST_DIR}/pipe_behind_sample.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+query II
+SELECT Delimiter, Quote FROM sniff_csv('{TEST_DIR}/pipe_behind_sample.csv', header = false, sample_size = 4096);
+----
+|	"
+
+query II
+SELECT Delimiter, Quote FROM sniff_csv('{TEST_DIR}/pipe_behind_sample.csv', header = false);
+----
+;	"
+
+# the lines that are skipped are not looked at either
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN 'x|y' WHEN 2500 THEN 'a,b' ELSE 'abc' END FROM range(3000) t(i) ORDER BY i) TO '{TEST_DIR}/skipped_pipe.csv' (HEADER false, DELIMITER '~', QUOTE '', ESCAPE '');
+
+foreach skip,delimiter 0,; 1,|
+
+query I
+SELECT Delimiter = '{delimiter}' FROM sniff_csv('{TEST_DIR}/skipped_pipe.csv', header = false, skip = {skip});
+----
+true
+
+endloop

@@ -157,6 +157,21 @@ private:
 	//! Checks if candidate still produces good values for the next chunk
 	bool RefineCandidateNextChunk(ColumnCountScanner &candidate) const;
 
+	//! Where the sample has the delimiter of a file with a single column
+	enum class DelimiterRows {
+		//! In no row
+		ABSENT,
+		//! In rows of the first chunk, or in later ones with only empty values behind it
+		ACCEPTED,
+		//! In some of the later rows, as in text
+		LATE_TEXT,
+		//! In every row behind a later one, as in data behind long notes
+		LATE_DATA
+	};
+	DelimiterRows FindDelimiterRows();
+	//! Takes a delimiter that the sample does not hold when the one of a single column is in its text
+	void ReplaceTextDelimiter();
+
 	//! ------------------------------------------------------//
 	//! ------------------- Type Detection ------------------ //
 	//! ------------------------------------------------------//

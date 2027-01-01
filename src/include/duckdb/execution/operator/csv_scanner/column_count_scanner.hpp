@@ -21,6 +21,8 @@ namespace duckdb {
 struct ColumnCount {
 	//! Number of columns found in a row
 	idx_t number_of_columns = 0;
+	//! If a value behind the first one is neither empty nor quoted, a quoted one can be empty
+	bool has_extra_value = false;
 	//! If all values from this row onwards are null
 	bool last_value_always_empty = true;
 	//! If this row is potentially a comment
@@ -43,6 +45,8 @@ public:
 
 	vector<ColumnCount> column_counts;
 	idx_t current_column_count = 0;
+	//! If a value behind the first one of the current row is neither empty nor quoted
+	bool has_extra_value = false;
 	bool error = false;
 	idx_t result_position = 0;
 

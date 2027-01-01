@@ -344,21 +344,21 @@ SELECT column0 FROM read_csv('{TEST_DIR}/inner_quotes.csv', header = false) WHER
 ----
 say "hi" now
 
-# a delimiter without quotes behind the first 2048 lines is reported with its line
+# a delimiter without quotes behind the first 2048 lines is text
 
 statement ok
 COPY (FROM single_column_lines(2049, 2049, 'a,b'))
 TO '{TEST_DIR}/delimiter.csv' (HEADER false, QUOTE '', ESCAPE '');
 
-statement error
+query I
 SELECT column0 FROM read_csv('{TEST_DIR}/delimiter.csv', header = false) WHERE column0 <> 'abc';
 ----
-CSV Error on Line: 2049
+a,b
 
 query III
 SELECT Delimiter, Quote, Escape FROM sniff_csv('{TEST_DIR}/delimiter.csv', header = false);
 ----
-,	(empty)	(empty)
+|	(empty)	(empty)
 
 query I
 SELECT count(*) FROM (SELECT column0 FROM read_csv('{TEST_DIR}/delimiter.csv', header = false) LIMIT 10);
@@ -370,10 +370,11 @@ COPY (SELECT CASE WHEN i < 2048 THEN 'abc' WHEN i = 2048 THEN '"x y"' ELSE 'a,b'
       FROM range(2050) t(i) ORDER BY i)
 TO '{TEST_DIR}/quote_and_delimiter.csv' (HEADER false, QUOTE '', ESCAPE '');
 
-statement error
-SELECT column0 FROM read_csv('{TEST_DIR}/quote_and_delimiter.csv', header = false) WHERE column0 <> 'abc';
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/quote_and_delimiter.csv', header = false) WHERE column0 <> 'abc' ORDER BY ALL;
 ----
-CSV Error on Line: 2050
+a,b
+x y
 
 # a comma on line 5 leaves the pipe as the delimiter of the first chunk, and the quote is found with that delimiter
 

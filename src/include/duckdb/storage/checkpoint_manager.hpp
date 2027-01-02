@@ -129,6 +129,28 @@ protected:
 
 	virtual void ReadTableData(CatalogTransaction transaction, Deserializer &deserializer,
 	                           BoundCreateTableInfo &bound_info);
+
+private:
+	//! Updates the entries that were written when the database had another name, they can name any other entry
+	void UpdateDatabaseName(CatalogTransaction transaction);
+
+private:
+	struct RenamedTable {
+		reference<SchemaCatalogEntry> schema;
+		Identifier name;
+		Identifier stored_database;
+	};
+	struct RenamedIndex {
+		reference<IndexCatalogEntry> entry;
+		//! The info of the index that is not bound yet
+		reference<CreateIndexInfo> info;
+		Identifier stored_database;
+	};
+
+	vector<RenamedTable> renamed_tables;
+	vector<RenamedIndex> renamed_indexes;
+	//! The name of the database in the last table, index entries of older versions do not have it
+	Identifier stored_database;
 };
 
 class SingleFileCheckpointReader final : public CheckpointReader {

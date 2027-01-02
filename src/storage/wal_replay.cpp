@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
+#include "duckdb/catalog/database_name_updater.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/checksum.hpp"
 #include "duckdb/common/encryption_functions.hpp"
@@ -953,9 +954,12 @@ void WriteAheadLogDeserializer::ReplayCreateTable() {
 	vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);
 	auto &schema =
 	    *catalog.GetSchema(catalog.GetCatalogTransaction(context), schema_path, OnEntryNotFound::THROW_EXCEPTION);
+	auto stored_database = path[0];
 	auto bound_info = Binder::BindCreateTableCheckpoint(std::move(info), schema);
 
-	catalog.CreateTable(context, *bound_info);
+	auto table = catalog.CreateTable(context, *bound_info);
+	DatabaseNameUpdater(catalog, catalog.GetCatalogTransaction(context))
+	    .Update(table->Cast<DuckTableEntry>(), stored_database);
 }
 
 void WriteAheadLogDeserializer::ReplayDropTable() {
@@ -983,6 +987,7 @@ void ReplayWithoutIndex(ClientContext &context, Catalog &catalog, AlterInfo &inf
 	if (only_deserialize) {
 		return;
 	}
+	DatabaseNameUpdater(catalog, catalog.GetCatalogTransaction(context)).Update(info);
 	// the WAL carries the catalog name the entry had when it was written - re-root it in the catalog we replay into
 	// (the database can be attached under a different name)
 	info.SetQualifiedName(info.GetQualifiedName().WithCatalog(catalog.GetName()));
@@ -1408,6 +1413,8 @@ void WriteAheadLogDeserializer::ReplayCreateIndex() {
 
 	// Create the index in the catalog.
 	auto index_entry = table.schema.CreateIndex(context, info, table);
+	DatabaseNameUpdater(catalog, catalog.GetCatalogTransaction(context))
+	    .Update(index_entry->Cast<IndexCatalogEntry>(), info, info.GetQualifiedName().Catalog());
 
 	// add the index to the storage
 	auto unbound_index = make_uniq<UnboundIndex>(std::move(create_info), std::move(index_info), io_manager, db);

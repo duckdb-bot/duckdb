@@ -10,6 +10,7 @@ add_library_unity(
   catalog_search_path.cpp
   catalog_set.cpp
   catalog_transaction.cpp
+  database_name_updater.cpp
   duck_catalog.cpp
   dependency_manager.cpp
   dependency_list.cpp

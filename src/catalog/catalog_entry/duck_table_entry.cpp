@@ -1545,6 +1545,11 @@ void DuckTableEntry::SetAsRoot() {
 	storage->SetTableName(name);
 }
 
+void DuckTableEntry::SwapDefinition(CreateTableInfo &info) {
+	std::swap(columns, info.columns);
+	std::swap(constraints, info.constraints);
+}
+
 void DuckTableEntry::CommitAlter(const Identifier &column_name, CommitDropState &drop_state) {
 	D_ASSERT(column_name.IsSet());
 	optional_idx logical_column_idx;

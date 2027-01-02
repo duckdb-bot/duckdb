@@ -1,0 +1,262 @@
+# name: test/sql/function/list/lambdas/json_arrow_argument.test
+# description: A JSON arrow beside the lambda of a function is the JSON operator, not a second lambda
+# group: [lambdas]
+
+require json
+
+statement ok
+CREATE TABLE js AS SELECT '{"a": "X", "l": [1, 2]}'::JSON AS j, 5 AS k;
+
+# the initial value of list_reduce, also in parentheses and as the text arrow
+query III
+SELECT
+	list_reduce(['"Y"'::JSON], lambda acc, x: acc, j->'a'),
+	list_reduce(['"Y"'::JSON], lambda acc, x: acc, (j->'a')),
+	list_reduce(['Y'], lambda acc, x: acc || x, j->>'a')
+FROM js;
+----
+"X"	"X"	XY
+
+# the arguments of invoke, also several arrows and a chain of them
+query IIII
+SELECT
+	invoke(lambda y: y, j->'a'),
+	invoke(lambda a, b: a || b, j->>'a', j->>'a'),
+	invoke(lambda a, b: b, j->'l', j->'a'),
+	invoke(lambda y: y, JSON '{"a": {"b": 1}}'->'a'->'b')
+FROM js;
+----
+"X"	XX	"X"	1
+
+# the list in front of the lambda
+query II
+SELECT list_transform(j->'$.l[*]', lambda x: x), list_filter(j->'$.l[*]', lambda x: x::INTEGER > 1) FROM js;
+----
+[1, 2]	[2]
+
+# inside the body of another lambda, also on its parameter
+query III
+SELECT
+	list_transform([1], lambda x: invoke(lambda y: y, j->'a')),
+	list_transform([j], lambda e: invoke(lambda y: y, e->'a')),
+	list_transform(j->'$.l[*]', lambda x: x->'$')
+FROM js;
+----
+["X"]	["X"]	[1, 2]
+
+# a field of the lambda parameter, when the query has a column with the name of the parameter
+statement ok
+CREATE TABLE events AS SELECT {'j': JSON '{"a": "column"}'} AS e, [{'j': JSON '{"a": "param"}'}] AS l FROM range(2);
+
+query III
+SELECT list_transform(l, lambda e: concat(e.j->'a')), list_transform(l, lambda e: 'is ' || (e.j->'a')), [concat(e.j->'a') for e in l]
+FROM events
+GROUP BY l;
+----
+['"param"']	['is "param"']	['"param"']
+
+# a column of a table with the name of the parameter comes first, as it does without the arrow
+query III
+SELECT
+	list_transform([{'j': JSON '{"a": "param"}'}], lambda js: concat(js.j->'a')),
+	[concat(js.j->'a') for js in [{'j': JSON '{"a": "param"}'}]],
+	list_transform([{'j': JSON '{"a": "param"}'}], lambda js: json_extract(js.j, 'a'))
+FROM js
+GROUP BY js.j;
+----
+['"X"']	['"X"']	["X"]
+
+query I
+SELECT list_transform([{'e': {'j': JSON '{"a": "param"}'}}], lambda events: concat(events.e.j->'a')) FROM events GROUP BY events.e;
+----
+['"column"']
+
+# an aggregate of the subquery does not belong to the query that has the column
+query I
+SELECT (SELECT max(list_transform([{'j': JSON '{"a": "param"}'}], lambda e: concat(e.j->'a'))) FROM (SELECT 1 AS one)) FROM events;
+----
+['"param"']
+['"param"']
+
+statement ok
+CREATE MACRO transform_field(l, e) AS list_transform(l, lambda e: concat(e.j->'a'));
+
+query I
+SELECT DISTINCT transform_field(l, 1) FROM events;
+----
+['"param"']
+
+# in a method call on a lambda parameter with the name of a schema
+query I
+SELECT list_transform([['"Y"'::JSON]], lambda main: main.list_reduce(lambda acc, x: acc, j->'a')) FROM js GROUP BY j;
+----
+["X"]
+
+# also when the schema has a macro with the name of the method
+statement ok
+CREATE SCHEMA own;
+
+statement ok
+CREATE MACRO own.list_reduce(f, g) AS invoke(g, f);
+
+query I
+SELECT (SELECT 'found' WHERE max(list_transform([['"Y"'::JSON]], lambda own: own.list_reduce(lambda acc, x: acc, j->'a'))::VARCHAR) = '["X"]') FROM js, range(2);
+----
+found
+
+# in a subquery and in the clauses of a query
+query II
+SELECT
+	(SELECT list_reduce(['"Y"'::JSON], lambda acc, x: acc, j->'a')),
+	(SELECT list_transform(j->'$.l[*]', lambda x: x::INTEGER + k))
+FROM js;
+----
+"X"	[6, 7]
+
+query I
+SELECT count(*)
+FROM js JOIN (SELECT 5 AS other_k) other ON invoke(lambda y: y, j->'a') IS NOT NULL AND k = other_k
+WHERE invoke(lambda y: y, j->'a') IS NOT NULL
+GROUP BY invoke(lambda y: y, j->'a')
+HAVING invoke(lambda y: y, j->'a') IS NOT NULL
+ORDER BY invoke(lambda y: y, j->'a');
+----
+1
+
+# in an insert and an update
+statement ok
+CREATE TABLE extracted(j JSON, r JSON);
+
+statement ok
+INSERT INTO extracted VALUES ('{"a": 3}', invoke(lambda y: y, JSON '{"a": 3}'->'a'));
+
+statement ok
+INSERT INTO extracted SELECT j, NULL FROM js;
+
+statement ok
+UPDATE extracted SET r = invoke(lambda y: y, j->'a') WHERE r IS NULL;
+
+query II
+SELECT j->>'a', r FROM extracted ORDER BY ALL;
+----
+3	3
+X	"X"
+
+# in a view, as the argument of a macro and in a prepared statement
+statement ok
+CREATE VIEW reduced AS SELECT list_reduce(['"Y"'::JSON], lambda acc, x: acc, j->'a') AS r FROM js;
+
+query I
+SELECT * FROM reduced;
+----
+"X"
+
+statement ok
+CREATE MACRO reduce_from(l, i) AS list_reduce(l, lambda acc, x: acc, i);
+
+query I
+SELECT reduce_from(['"Y"'::JSON], j->'a') FROM js;
+----
+"X"
+
+statement ok
+PREPARE p AS SELECT invoke(lambda y: y, j->?) FROM js;
+
+query I
+EXECUTE p('a');
+----
+"X"
+
+# in the body of a macro both sides of the arrow can be parameters, whatever columns the caller has
+statement ok
+CREATE MACRO extract_from(v, k) AS invoke(lambda x: x, v->k);
+
+query II
+SELECT extract_from(JSON '{"a": 1, "b": 3}', 'a'), (SELECT extract_from(JSON '{"a": 1, "b": 3}', 'a')) FROM (SELECT JSON '{"a": 2, "b": 4}' AS v, 'b' AS k);
+----
+1	1
+
+statement ok
+CREATE MACRO extract_rows(v) AS TABLE SELECT invoke(lambda x: x, v->'a') AS r;
+
+query II
+SELECT (SELECT r FROM extract_rows(JSON '{"a": 1}')), v->'a' FROM (SELECT JSON '{"a": 2}' AS v);
+----
+1	2
+
+# through a second macro
+statement ok
+CREATE MACRO extract_twice(v) AS reduce_from(['"Y"'::JSON], v->'a');
+
+query I
+SELECT extract_twice(JSON '{"a": 1}') FROM (SELECT JSON '{"a": 2}' AS v);
+----
+1
+
+# the field of a parameter, also in a function that takes no lambda
+statement ok
+CREATE MACRO extract_field(v) AS [invoke(lambda x: x, v.j->'a')::VARCHAR, concat(v.j->'a'), concat(v.j->v.k), concat(v.s.j->'a')];
+
+query I
+SELECT extract_field({'j': JSON '{"a": 1, "b": 3}', 'k': 'b', 's': {'j': JSON '{"a": 5}'}})
+FROM (SELECT {'j': JSON '{"a": 2, "b": 4}', 'k': 'a', 's': {'j': JSON '{"a": 6}'}} AS v);
+----
+[1, 1, 3, 5]
+
+query I
+SELECT extract_field({'j': JSON '{"a": 1, "b": 3}', 'k': 'b', 's': {'j': JSON '{"a": 5}'}});
+----
+[1, 1, 3, 5]
+
+# also when the lambda is a parameter, the function is called as a method or the lambda parameter has the same name
+statement ok
+CREATE MACRO apply_to(v, f) AS invoke(f, v->'a');
+
+statement ok
+CREATE MACRO reduce_into(v, l) AS l.list_reduce(lambda acc, x: acc, v->'a');
+
+statement ok
+CREATE MACRO same_name(v) AS invoke(lambda v: v, v->'a');
+
+query III
+SELECT
+	apply_to(JSON '{"a": 1}', lambda x: x),
+	reduce_into(JSON '{"a": 1}', ['"Y"'::JSON]),
+	same_name(JSON '{"a": 1}')
+FROM (SELECT JSON '{"a": 2}' AS v);
+----
+1	1	1
+
+# a second lambda keeps its error, also behind an arrow
+statement error
+SELECT list_transform([1], lambda y: y, lambda z: z);
+----
+<REGEX>:Binder Error.*No function matches.*'list_transform\(list_value\(.*\), \(lambda y: y\), \(lambda z: z\)\)'.*
+
+statement error
+SELECT list_reduce(['"Y"'::JSON], lambda acc, x: acc, j->'a', lambda z: z) FROM js;
+----
+<REGEX>:Binder Error.*No function matches.*'list_reduce\(.*\(lambda acc, x: acc\), \(.*j -> .*\), \(lambda z: z\)\)'.*
+
+statement error
+SELECT invoke(lambda y: y, JSON '{"a": {"b": 1}}'->'a'->'b', lambda z: z);
+----
+<REGEX>:Binder Error.*No function matches.*'invoke\(\(lambda y: y\), \(\(.* -> .*\) -> .*\), \(lambda z: z\)\)'.*
+
+# beside a lambda that is written as an arrow, another arrow is refused
+statement error
+SELECT invoke(y -> y, j->'a') FROM js;
+----
+<REGEX>:Binder Error.*No function matches.*'invoke\(\(y -> y\), \(.*j -> .*\)\)'.*
+
+# an arrow that does not bind gives the error of the operator
+statement error
+SELECT list_reduce([1], lambda acc, x: acc, nope->'a');
+----
+<REGEX>:Binder Error.*Referenced column "nope".*
+
+# and an arrow that is no list where the list is expected the error of the lambda function
+statement error
+SELECT list_transform(j->'a', lambda x: x) FROM js;
+----
+Invalid LIST argument during lambda function binding

@@ -1,0 +1,181 @@
+# name: test/sql/json/table/read_json_bom_format_detection.test
+# description: The format of a JSON file that starts with a byte order mark is detected from what follows the mark
+# group: [table]
+
+require json
+
+# an array of objects in one line
+statement ok
+COPY (
+	SELECT from_hex('EFBBBF') || encode('[{"a":1},{"a":2}]' || chr(10))
+) TO '{TEMP_DIR}/bom_array.json' (FORMAT BLOB);
+
+query I
+SELECT a FROM '{TEMP_DIR}/bom_array.json' ORDER BY a;
+----
+1
+2
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE FROM '{TEMP_DIR}/bom_array.json');
+----
+a	BIGINT
+
+statement ok
+CREATE TABLE loaded (a INTEGER);
+
+statement ok
+COPY loaded FROM '{TEMP_DIR}/bom_array.json';
+
+query II
+SELECT count(*), sum(a) FROM loaded;
+----
+2	3
+
+query I
+SELECT a FROM read_json('{TEMP_DIR}/bom_array.json', records = true) ORDER BY a;
+----
+1
+2
+
+query ITT
+SELECT count(*), min(json), max(json) FROM read_json_objects('{TEMP_DIR}/bom_array.json');
+----
+2	{"a":1}	{"a":2}
+
+# an array over several lines, with spaces before it
+statement ok
+COPY (
+	SELECT from_hex('EFBBBF')
+	       || encode('  [' || chr(10) || '{"a":1},' || chr(10) || '{"a":2}' || chr(10) || ']' || chr(10))
+) TO '{TEMP_DIR}/bom_array_lines.json' (FORMAT BLOB);
+
+query I
+SELECT a FROM '{TEMP_DIR}/bom_array_lines.json' ORDER BY a;
+----
+1
+2
+
+# an array of values that are no objects, and an empty array
+statement ok
+COPY (SELECT from_hex('EFBBBF') || encode('[1,2,3]')) TO '{TEMP_DIR}/bom_values.json' (FORMAT BLOB);
+
+query I
+SELECT json FROM '{TEMP_DIR}/bom_values.json' ORDER BY json;
+----
+1
+2
+3
+
+statement ok
+COPY (SELECT from_hex('EFBBBF') || encode('[]')) TO '{TEMP_DIR}/bom_empty.json' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM '{TEMP_DIR}/bom_empty.json';
+----
+0
+
+# values that are no objects, one in each line
+statement ok
+COPY (
+	SELECT from_hex('EFBBBF') || encode('1' || chr(10) || '2' || chr(10))
+) TO '{TEMP_DIR}/bom_value_lines.json' (FORMAT BLOB);
+
+query I
+SELECT json FROM '{TEMP_DIR}/bom_value_lines.json' ORDER BY json;
+----
+1
+2
+
+# a newline-delimited file is detected as such, so a line that is no JSON can be ignored
+statement ok
+COPY (
+	SELECT from_hex('EFBBBF') || encode('{"a":1}' || chr(10) || '{"a":' || chr(10) || '{"a":3}' || chr(10))
+) TO '{TEMP_DIR}/bom_bad_line.json' (FORMAT BLOB);
+
+query I
+SELECT a FROM read_json('{TEMP_DIR}/bom_bad_line.json', ignore_errors = true) ORDER BY a NULLS LAST;
+----
+1
+3
+NULL
+
+# a GeoJSON FeatureCollection, and an array of Features
+statement ok
+COPY (
+	SELECT from_hex('EFBBBF')
+	       || encode('{"type":"FeatureCollection","features":['
+	                 || '{"type":"Feature","id":1,"geometry":{"type":"Point","coordinates":[1,2]},"properties":{"a":10}},'
+	                 || '{"type":"Feature","id":2,"geometry":{"type":"Point","coordinates":[3,4]},"properties":{"a":20}}'
+	                 || ']}')
+) TO '{TEMP_DIR}/bom_collection.geojson' (FORMAT BLOB);
+
+query TII
+SELECT ST_AsText(geometry), id, a FROM '{TEMP_DIR}/bom_collection.geojson' ORDER BY id;
+----
+POINT (1 2)	1	10
+POINT (3 4)	2	20
+
+statement ok
+COPY (
+	SELECT from_hex('EFBBBF')
+	       || encode('['
+	                 || '{"type":"Feature","id":1,"geometry":{"type":"Point","coordinates":[1,2]},"properties":{"a":10}},'
+	                 || '{"type":"Feature","id":2,"geometry":{"type":"Point","coordinates":[3,4]},"properties":{"a":20}}'
+	                 || ']')
+) TO '{TEMP_DIR}/bom_features.geojson' (FORMAT BLOB);
+
+query TII
+SELECT ST_AsText(geometry), id, a FROM '{TEMP_DIR}/bom_features.geojson' ORDER BY id;
+----
+POINT (1 2)	1	10
+POINT (3 4)	2	20
+
+# a file with the mark next to a file without it
+statement ok
+COPY (
+	SELECT '{"a":3}' || chr(10) || '{"a":4}'
+) TO '{TEMP_DIR}/plain_lines.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT count(*), sum(a) FROM read_json(['{TEMP_DIR}/plain_lines.json', '{TEMP_DIR}/bom_array.json']);
+----
+4	10
+
+# a file whose first line is a whole object is taken as newline-delimited, with the mark as without it
+statement ok
+COPY (
+	SELECT encode('{"a":1}' || chr(10) || '{' || chr(10) || '"a":2' || chr(10) || '}' || chr(10))
+) TO '{TEMP_DIR}/plain_mixed.json' (FORMAT BLOB);
+
+statement ok
+COPY (
+	SELECT from_hex('EFBBBF') || content FROM read_blob('{TEMP_DIR}/plain_mixed.json')
+) TO '{TEMP_DIR}/bom_mixed.json' (FORMAT BLOB);
+
+statement error
+SELECT * FROM '{TEMP_DIR}/plain_mixed.json';
+----
+Malformed JSON
+
+statement error
+SELECT * FROM '{TEMP_DIR}/bom_mixed.json';
+----
+Malformed JSON
+
+query I
+SELECT a FROM read_json('{TEMP_DIR}/bom_mixed.json', format = 'unstructured') ORDER BY a;
+----
+1
+2
+
+# a second mark is no part of the format, such a file stays an error
+statement ok
+COPY (
+	SELECT from_hex('EFBBBFEFBBBF') || encode('[{"a":1},{"a":2}]' || chr(10))
+) TO '{TEMP_DIR}/two_marks.json' (FORMAT BLOB);
+
+statement error
+SELECT * FROM '{TEMP_DIR}/two_marks.json';
+----
+Malformed JSON

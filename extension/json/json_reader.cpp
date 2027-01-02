@@ -770,6 +770,8 @@ static bool SkipJSONValue(const char *buffer_ptr, const idx_t buffer_size, idx_t
 //! scan rather than a parse because the array is usually far bigger than the buffer we have here.
 static bool FindFeatureCollectionArray(const char *buffer_ptr, const idx_t buffer_size, idx_t &features_offset) {
 	idx_t pos = 0;
+	// The file can start with a byte order mark, which the scan skips as well
+	StringUtil::SkipBOM(buffer_ptr, buffer_size, pos);
 	SkipWhitespace(buffer_ptr, pos, buffer_size);
 	if (pos >= buffer_size || buffer_ptr[pos] != '{') {
 		return false;
@@ -875,6 +877,10 @@ void JSONReader::SkipOverArrayStart(JSONReaderScanState &scan_state) {
 
 static pair<JSONFormat, JSONRecordType> DetectFormatAndRecordType(char *const buffer_ptr, const idx_t buffer_size,
                                                                   yyjson_alc *alc) {
+	// The file can start with a byte order mark, which the scan skips as well
+	idx_t bom_size = 0;
+	StringUtil::SkipBOM(buffer_ptr, buffer_size, bom_size);
+
 	// First we do the easy check whether it's NEWLINE_DELIMITED
 	auto line_end = NextNewline(buffer_ptr, buffer_size);
 	if (line_end != nullptr) {
@@ -882,7 +888,8 @@ static pair<JSONFormat, JSONRecordType> DetectFormatAndRecordType(char *const bu
 		SkipWhitespace(buffer_ptr, line_size, buffer_size);
 
 		yyjson_read_err error;
-		auto doc = JSONCommon::ReadDocumentUnsafe(buffer_ptr, line_size, JSONCommon::READ_FLAG, alc, &error);
+		auto doc = JSONCommon::ReadDocumentUnsafe(buffer_ptr + bom_size, line_size - bom_size, JSONCommon::READ_FLAG,
+		                                          alc, &error);
 		if (error.code == YYJSON_READ_SUCCESS) { // We successfully read the line
 			if (yyjson_is_arr(doc->root) && line_size == buffer_size) {
 				// It's just one array, let's actually assume ARRAY, not NEWLINE_DELIMITED
@@ -901,7 +908,7 @@ static pair<JSONFormat, JSONRecordType> DetectFormatAndRecordType(char *const bu
 	}
 
 	// Skip whitespace
-	idx_t buffer_offset = 0;
+	idx_t buffer_offset = bom_size;
 	SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
 	auto remaining = buffer_size - buffer_offset;
 

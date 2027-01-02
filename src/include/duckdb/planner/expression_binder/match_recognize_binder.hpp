@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/match_recognize.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
@@ -32,6 +33,24 @@ struct GeneratedNames {
 	}
 
 	case_insensitive_set_t taken;
+};
+
+//! The column references that a clause wrote in place of the references that it hoisted, with their copies
+struct MatchRecognizeHoisted {
+	reference_set_t<const ParsedExpression> references;
+};
+
+//! A column reference that a clause writes in place of a reference that it hoisted. A copy of it is one too
+class MatchRecognizeHoistedRef : public ColumnRefExpression {
+public:
+	MatchRecognizeHoistedRef(Identifier column, const shared_ptr<MatchRecognizeHoisted> &hoisted_p);
+	~MatchRecognizeHoistedRef() override;
+
+	unique_ptr<ParsedExpression> Copy() const override;
+
+private:
+	//! The references of the clause, which are kept while the clause is bound
+	weak_ptr<MatchRecognizeHoisted> hoisted;
 };
 
 //! A FIRST()/LAST() call in a DEFINE condition, which the matcher resolves per row
@@ -171,6 +190,8 @@ struct MatchRecognizeSubqueryNames {
 	case_insensitive_map_t<Column> columns;
 	//! The error for a reference that the input cannot tell apart, or whose column the star of the input does not list
 	case_insensitive_map_t<string> errors;
+	//! The references that are not hoisted and that the input does not resolve, by all their names
+	case_insensitive_set_t unresolved;
 };
 
 //! Binds the MEASURES clause: which rows of the match a value is read from, what a pattern variable in
@@ -182,7 +203,8 @@ public:
 	MatchRecognizeMeasureBinder(Binder &binder, ClientContext &context, BoundSelectNode &node, string state,
 	                            const MatchRecognizeConfig &config,
 	                            const case_insensitive_map_t<vector<string>> &symbols,
-	                            const case_insensitive_map_t<string> &universal,
+	                            const case_insensitive_map_t<string> &universal, const MatchRecognizeHoisted &hoisted,
+	                            const case_insensitive_set_t &outside,
 	                            const MatchRecognizeSubqueryNames &subquery_names, bool all_rows);
 
 protected:
@@ -196,6 +218,8 @@ private:
 	BindResult BindOverMatch(const FunctionExpression &aggregate, idx_t depth);
 	//! One field of the matcher's state, as it stands where the measures are projected
 	unique_ptr<ParsedExpression> StateField(const string &field);
+	//! Whether a column reference reads nothing of the input, so that it has its value without a row of the match
+	bool ReadsOutside(const ColumnRefExpression &colref);
 	//! Bind an expression this binder built, whose own parts are not the clause's to interpret again
 	BindResult BindGenerated(const ParsedExpression &expr, idx_t depth, bool root_expression);
 	BindResult BindNavigation(const FunctionExpression &function, const string &function_name, idx_t depth,
@@ -212,6 +236,10 @@ private:
 	const case_insensitive_map_t<vector<string>> &symbols;
 	//! The hoisted references that read the whole match, by the name each was written with
 	const case_insensitive_map_t<string> &universal;
+	//! The references that the clause wrote in place of the ones that it hoisted
+	const MatchRecognizeHoisted &hoisted;
+	//! The hoisted references from outside of the input, which have one value on all of its rows
+	const case_insensitive_set_t &outside;
 	const MatchRecognizeSubqueryNames &subquery_names;
 	//! ONE ROW PER MATCH reports a finished match, so RUNNING and FINAL are the same thing there
 	bool one_row;

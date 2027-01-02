@@ -184,6 +184,10 @@ struct HoistedInputRefs {
 		if (input_columns.count(root) || input_tables.count(root)) {
 			universal.emplace(column, colref.ToString());
 		}
+		if (IsOutside(colref)) {
+			outside.insert(column);
+		}
+		places.emplace(column, select_list.size());
 		hoisted->SetAlias(Identifier(column));
 		select_list.push_back(std::move(hoisted));
 		return columns.emplace(std::move(key), std::move(column)).first->second;
@@ -207,6 +211,18 @@ struct HoistedInputRefs {
 		});
 	}
 
+	//! Keep as outside only the references whose column of the bound subquery over the input has their generated name
+	void ConfirmOutside(const vector<Identifier> &passed_names) {
+		D_ASSERT(passed_names.size() >= places.size());
+		const auto first = passed_names.size() - places.size();
+		for (auto &entry : places) {
+			if (!StringUtil::CIEquals(passed_names[first + entry.second].GetIdentifierName(), entry.first)) {
+				// a column of the input has the generated name there, and a read of the name finds that column
+				outside.erase(entry.first);
+			}
+		}
+	}
+
 	//! Give the columns that the subqueries name the names that the bound subquery over the input has for them
 	void NameSubqueryColumns(const vector<Identifier> &passed_names) {
 		for (auto &entry : subquery_positions) {
@@ -223,12 +239,37 @@ struct HoistedInputRefs {
 	case_insensitive_map_t<string> columns;
 	//! The generated names standing for a reference into the input, by what it was written as
 	case_insensitive_map_t<string> universal;
+	//! The references that replace the hoisted ones in the clauses, which the binder of the measures tells from others
+	shared_ptr<MatchRecognizeHoisted> hoisted = make_shared_ptr<MatchRecognizeHoisted>();
+	//! The generated names standing for a reference that the subquery over the input does not resolve itself
+	case_insensitive_set_t outside;
+	//! The place of each generated name among the expressions that are added to that subquery
+	case_insensitive_map_t<idx_t> places;
 	//! The expressions to add to the subquery the input is reached through
 	vector<unique_ptr<ParsedExpression>> select_list;
 	//! What the subqueries of the clauses name of the input
 	MatchRecognizeSubqueryNames subquery_names;
 
 private:
+	//! Whether the subquery over the input leaves the reference to the query around the clause when it is bound
+	bool IsOutside(const ColumnRefExpression &colref) {
+		if (ExpressionBinder::IsPotentialAlias(colref) && places.count(colref.GetColumnName().GetIdentifierName())) {
+			// a generated name is read from its column of that subquery
+			return false;
+		}
+		try {
+			ErrorData error;
+			return !ColumnQualifier(input).QualifyColumnName(colref, error);
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			if (error.Type() != ExceptionType::BINDER) {
+				throw;
+			}
+			// the input has the name and cannot tell which one is meant, which the bind reports
+			return false;
+		}
+	}
+
 	//! Keep what the input says about a reference that a subquery can come to read
 	void NoteSubqueryReference(const ColumnRefExpression &colref, const case_insensitive_set_t &symbols) {
 		auto &column_names = colref.ColumnNames();
@@ -238,6 +279,9 @@ private:
 		}
 		// what the input says about a reference is kept under all the names of the reference
 		auto key = MatchRecognizeSubqueryNames::Key(column_names);
+		if (IsOutside(colref)) {
+			subquery_names.unresolved.insert(key);
+		}
 		try {
 			ErrorData error;
 			ColumnQualifier qualifier(input);
@@ -330,7 +374,7 @@ static void HoistInputReferences(unique_ptr<ParsedExpression> &expr, const case_
 			return;
 		}
 		auto alias = expr->GetAlias();
-		expr = make_uniq<ColumnRefExpression>(Identifier(refs.Hoist(colref)));
+		expr = make_uniq<MatchRecognizeHoistedRef>(Identifier(refs.Hoist(colref)), refs.hoisted);
 		expr->SetAlias(std::move(alias));
 		return;
 	}
@@ -1141,6 +1185,7 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	ReserveNodeIndexes(*this, define_node);
 	// the subqueries of the clauses read the columns of the input under the names that they have here
 	input_refs.NameSubqueryColumns(define_binder->bind_context.GetBindingsList()[0]->GetColumnNames());
+	input_refs.ConfirmOutside(define_binder->bind_context.GetBindingsList()[0]->GetColumnNames());
 
 	// the input's own columns pass through, because the output still reports them
 	column_binding_map_t<idx_t> input_columns;
@@ -1284,9 +1329,9 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 
 	MatchRecognizeMeasureNames measure_names;
 	{
-		MatchRecognizeMeasureBinder measure_expression_binder(*measures_binder, context, measures, state_column,
-		                                                      *ref.config, measure_symbols, input_refs.universal,
-		                                                      input_refs.subquery_names, all_rows);
+		MatchRecognizeMeasureBinder measure_expression_binder(
+		    *measures_binder, context, measures, state_column, *ref.config, measure_symbols, input_refs.universal,
+		    *input_refs.hoisted, input_refs.outside, input_refs.subquery_names, all_rows);
 		for (auto &expr : ref.config->measures_expression_list) {
 			D_ASSERT(expr->HasAlias());
 			measure_names.aliases.push_back(expr->GetAlias());

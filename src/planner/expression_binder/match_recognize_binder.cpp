@@ -877,19 +877,48 @@ bool MatchRecognizeStepBinder::ClaimsAlias(const ColumnRefExpression &colref) {
 }
 
 //===--------------------------------------------------------------------===//
+// The references that a clause writes
+//===--------------------------------------------------------------------===//
+MatchRecognizeHoistedRef::MatchRecognizeHoistedRef(Identifier column,
+                                                   const shared_ptr<MatchRecognizeHoisted> &hoisted_p)
+    : ColumnRefExpression(std::move(column)), hoisted(hoisted_p) {
+	if (hoisted_p) {
+		hoisted_p->references.insert(*this);
+	}
+}
+
+MatchRecognizeHoistedRef::~MatchRecognizeHoistedRef() {
+	auto clause = hoisted.lock();
+	if (clause) {
+		// the address can be the one of another reference later
+		clause->references.erase(*this);
+	}
+}
+
+unique_ptr<ParsedExpression> MatchRecognizeHoistedRef::Copy() const {
+	auto copy = make_uniq<MatchRecognizeHoistedRef>(GetColumnName(), hoisted.lock());
+	copy->CopyBase(*this);
+	return std::move(copy);
+}
+
+//===--------------------------------------------------------------------===//
 // MEASURES
 //===--------------------------------------------------------------------===//
-MatchRecognizeMeasureBinder::MatchRecognizeMeasureBinder(Binder &binder, ClientContext &context, BoundSelectNode &node,
-                                                         string state_p, const MatchRecognizeConfig &config_p,
-                                                         const case_insensitive_map_t<vector<string>> &symbols_p,
-                                                         const case_insensitive_map_t<string> &universal_p,
-                                                         const MatchRecognizeSubqueryNames &subquery_names_p,
-                                                         bool all_rows)
+MatchRecognizeMeasureBinder::MatchRecognizeMeasureBinder(
+    Binder &binder, ClientContext &context, BoundSelectNode &node, string state_p, const MatchRecognizeConfig &config_p,
+    const case_insensitive_map_t<vector<string>> &symbols_p, const case_insensitive_map_t<string> &universal_p,
+    const MatchRecognizeHoisted &hoisted_p, const case_insensitive_set_t &outside_p,
+    const MatchRecognizeSubqueryNames &subquery_names_p, bool all_rows)
     : SelectBinder(binder, context, node), state(std::move(state_p)), config(config_p), symbols(symbols_p),
-      universal(universal_p), subquery_names(subquery_names_p), one_row(!all_rows), running(all_rows) {
+      universal(universal_p), hoisted(hoisted_p), outside(outside_p), subquery_names(subquery_names_p),
+      one_row(!all_rows), running(all_rows) {
 }
 
 bool MatchRecognizeMeasureBinder::ClaimsAlias(const ColumnRefExpression &colref) {
+	if (hoisted.references.count(colref)) {
+		// a subquery hands a reference of the clause over as it is, and not as a reference that the scope builds for it
+		return true;
+	}
 	return subquery_names.Claims(colref) || SelectBinder::ClaimsAlias(colref);
 }
 
@@ -978,12 +1007,39 @@ BindResult MatchRecognizeMeasureBinder::BindExpression(const ParsedExpression &e
 			if (bound.HasError() || bound.expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 				return bound;
 			}
+			ErrorData error;
+			if (!QualifyColumnName(colref, error)) {
+				// no column here has the name, so it is the earlier measure, a reference from outside of the input
+				return bound;
+			}
+		}
+		if (ReadsOutside(colref)) {
+			return SelectBinder::BindExpression(expr, depth, root_expression);
 		}
 		// an empty match covers no rows, so a column of the input has no row here to be read from
 		auto matched = OnlyWhenMatched(state, expr.Copy());
 		return BindGenerated(*matched, depth, root_expression);
 	}
 	return SelectBinder::BindExpression(expr, depth, root_expression);
+}
+
+bool MatchRecognizeMeasureBinder::ReadsOutside(const ColumnRefExpression &colref) {
+	if (hoisted.references.count(colref)) {
+		// the clause wrote the reference, or the reference that this one is a copy of, under a generated name
+		return outside.count(colref.GetColumnName().GetIdentifierName()) > 0;
+	}
+	if (!colref.HasQueryLocation()) {
+		// the binder builds a reference without a place in the text, which can be the receiver of a method call
+		return false;
+	}
+	auto &names = colref.ColumnNames();
+	ErrorData error;
+	if (QualifyColumnName(colref, error)) {
+		// a column of the subquery over the input
+		return false;
+	}
+	// a macro brought a reference that the statement writes, and the input was asked about its names at the hoisting
+	return subquery_names.unresolved.count(MatchRecognizeSubqueryNames::Key(names)) > 0;
 }
 
 BindResult MatchRecognizeMeasureBinder::BindAggregate(const FunctionExpression &expr,

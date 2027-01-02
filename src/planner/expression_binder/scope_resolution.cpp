@@ -3,10 +3,15 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/catalog/catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
@@ -175,14 +180,48 @@ ColumnResolution ExpressionBinder::ResolveColumn(const ColumnRefExpression &colr
 	return result;
 }
 
+//! The arrows of an expression that count as lambdas. An arrow can be a lambda only as the argument of a
+//! call that can take a lambda there, everywhere else it is the JSON operator. Below a macro, a call that
+//! is not found and an option of UNNEST, which may never be bound, an arrow is read by its left side alone
+struct ArrowLambdas {
+	ArrowLambdas(ExpressionBinder &binder_p, bool defer_macros_p) : binder(binder_p), defer_macros(defer_macros_p) {
+	}
+
+	//! Records the calls that have an arrow below them, the only calls that are looked up
+	bool FindCallsOverArrows(const ParsedExpression &expr) {
+		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			return false;
+		}
+		bool over_arrow = false;
+		ParsedExpressionIterator::EnumerateChildren(
+		    expr, [&](const ParsedExpression &child) { over_arrow = FindCallsOverArrows(child) || over_arrow; });
+		if (expr.GetExpressionClass() == ExpressionClass::LAMBDA) {
+			return over_arrow ||
+			       expr.Cast<LambdaExpression>().GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD;
+		}
+		if (over_arrow && expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+			calls_over_arrows.insert(expr);
+		}
+		return over_arrow;
+	}
+
+	ExpressionBinder &binder;
+	//! Whether the arguments of a macro and of a call that is not found count as never bound
+	const bool defer_macros;
+	reference_set_t<const ParsedExpression> calls_over_arrows;
+	reference_set_t<const ParsedExpression> lambdas;
+	//! Whether the walk is below a call that may never bind the argument it is in
+	bool deferred = false;
+};
+
 //! Collect the column references that decide which scope owns an expression. Subqueries are skipped:
 //! they bind in a chain of their own, so a column inside one says nothing about this expression.
 //! Lambda parameters are skipped for the same reason: they are bound by the lambda rather than by any
 //! scope, so a parameter that happens to share a name with an outer column must not pull the
-//! expression out to that scope. The parameter names are read exactly as `ColumnQualifier` reads them,
-//! so the resolver sees the same names a real bind would.
+//! expression out to that scope. The left side of a JSON arrow is no parameter. It is a column like
+//! any other, and the aggregate over it belongs to the scope of that column.
 static void CollectResolvableColumns(const ParsedExpression &expr, vector<identifier_set_t> &lambda_params,
-                                     vector<const_reference<ColumnRefExpression>> &result) {
+                                     ArrowLambdas &arrows, vector<const_reference<ColumnRefExpression>> &result) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::SUBQUERY:
 		return;
@@ -196,15 +235,52 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 		result.push_back(col_ref);
 		return;
 	}
+	case ExpressionClass::FUNCTION: {
+		// a lambda written with the keyword is one wherever it stands, only an arrow depends on the calls around it
+		if (arrows.deferred || arrows.calls_over_arrows.find(expr) == arrows.calls_over_arrows.end()) {
+			break;
+		}
+		auto &function = expr.Cast<FunctionExpression>();
+		auto &arguments = function.GetArguments();
+		if (ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+			// UNNEST binds its first argument, the options after it are read as before
+			for (idx_t argument_idx = 0; argument_idx < arguments.size(); argument_idx++) {
+				arrows.deferred = argument_idx > 0;
+				CollectResolvableColumns(arguments[argument_idx].GetExpression(), lambda_params, arrows, result);
+			}
+			arrows.deferred = false;
+			return;
+		}
+		if (arrows.defer_macros && arrows.binder.CallsMacroOrUnknown(function, lambda_params)) {
+			// the arguments are read as before until the macro is expanded
+			arrows.deferred = true;
+			ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+				CollectResolvableColumns(child, lambda_params, arrows, result);
+			});
+			arrows.deferred = false;
+			return;
+		}
+		for (idx_t argument_idx = 0; argument_idx < arguments.size(); argument_idx++) {
+			auto &argument = arguments[argument_idx].GetExpression();
+			if (argument.GetExpressionClass() == ExpressionClass::LAMBDA &&
+			    arrows.binder.ArrowCanBeLambda(function, argument_idx, false, lambda_params)) {
+				arrows.lambdas.insert(argument);
+			}
+		}
+		break;
+	}
 	case ExpressionClass::LAMBDA: {
 		auto &lambda = expr.Cast<LambdaExpression>();
 		string error_message;
 		auto parameters = lambda.ExtractColumnRefExpressions(error_message);
-		if (!error_message.empty()) {
-			// the LHS is not a parameter list, so this is the JSON arrow operator: both sides are
-			// ordinary expressions and nothing is bound by the lambda
-			CollectResolvableColumns(lambda.Left(), lambda_params, result);
-			CollectResolvableColumns(lambda.Right(), lambda_params, result);
+		const bool is_lambda = arrows.deferred || lambda.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD ||
+		                       arrows.lambdas.find(expr) != arrows.lambdas.end();
+		if (!error_message.empty() || !is_lambda) {
+			// the JSON arrow operator: both sides are ordinary expressions and nothing is bound by a lambda
+			if (!LambdaExpression::IsLambdaParameterField(lambda_params, lambda.Left())) {
+				CollectResolvableColumns(lambda.Left(), lambda_params, arrows, result);
+			}
+			CollectResolvableColumns(lambda.Right(), lambda_params, arrows, result);
 			return;
 		}
 		lambda_params.emplace_back();
@@ -212,7 +288,7 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 			lambda_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
 		}
 		// only the body can reference anything outside the lambda
-		CollectResolvableColumns(lambda.Right(), lambda_params, result);
+		CollectResolvableColumns(lambda.Right(), lambda_params, arrows, result);
 		lambda_params.pop_back();
 		return;
 	}
@@ -220,21 +296,33 @@ static void CollectResolvableColumns(const ParsedExpression &expr, vector<identi
 		break;
 	}
 	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { CollectResolvableColumns(child, lambda_params, result); });
+	    expr, [&](const ParsedExpression &child) { CollectResolvableColumns(child, lambda_params, arrows, result); });
+}
+
+bool ExpressionBinder::CallsMacroOrUnknown(const FunctionExpression &function,
+                                           const vector<identifier_set_t> &lambda_params) {
+	bool has_receiver = false;
+	auto entry = ColumnQualifier::LookupFunction(binder, function, lambda_params, lambda_bindings, has_receiver);
+	return !entry || entry->type == CatalogType::MACRO_ENTRY;
 }
 
 optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start) {
 	vector<const_reference<ColumnRefExpression>> columns;
 	vector<identifier_set_t> lambda_params;
+	ArrowLambdas arrows(*this, true);
+	auto collect = [&](const ParsedExpression &expr) {
+		arrows.FindCallsOverArrows(expr);
+		CollectResolvableColumns(expr, lambda_params, arrows, columns);
+	};
 	for (auto &child : aggregate.GetArguments()) {
-		CollectResolvableColumns(child.GetExpression(), lambda_params, columns);
+		collect(child.GetExpression());
 	}
 	if (aggregate.Filter()) {
-		CollectResolvableColumns(*aggregate.Filter(), lambda_params, columns);
+		collect(*aggregate.Filter());
 	}
 	if (aggregate.OrderBy()) {
 		for (auto &order : aggregate.OrderBy()->orders) {
-			CollectResolvableColumns(*order.expression, lambda_params, columns);
+			collect(*order.expression);
 		}
 	}
 	return ResolveOwner(columns, start);
@@ -243,7 +331,9 @@ optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &a
 optional_idx ExpressionBinder::ResolveExpressionOwner(const ParsedExpression &expr, idx_t start) {
 	vector<const_reference<ColumnRefExpression>> columns;
 	vector<identifier_set_t> lambda_params;
-	CollectResolvableColumns(expr, lambda_params, columns);
+	ArrowLambdas arrows(*this, true);
+	arrows.FindCallsOverArrows(expr);
+	CollectResolvableColumns(expr, lambda_params, arrows, columns);
 	return ResolveOwner(columns, start);
 }
 
@@ -284,6 +374,7 @@ optional_idx ExpressionBinder::ResolveOuterGroup(const vector<const_reference<Pa
 
 //! Expression classes that can never equal a group expression, or that are already matched against
 //! the groups elsewhere: a column reference is matched by name and alias in `ResolveColumn`
+//! A lambda is not one of them, since a JSON arrow is parsed as a lambda and a call binds its lambda itself
 static bool CanMatchGroup(const ParsedExpression &expr) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF:
@@ -291,7 +382,6 @@ static bool CanMatchGroup(const ParsedExpression &expr) {
 	case ExpressionClass::PARAMETER:
 	case ExpressionClass::POSITIONAL_REFERENCE:
 	case ExpressionClass::LAMBDA_REF:
-	case ExpressionClass::LAMBDA:
 	case ExpressionClass::STAR:
 	case ExpressionClass::DEFAULT:
 	case ExpressionClass::SUBQUERY:
@@ -301,6 +391,114 @@ static bool CanMatchGroup(const ParsedExpression &expr) {
 	default:
 		return true;
 	}
+}
+
+//! Whether an overload of the function reads the names of its arguments, which are their text
+static bool ReadsArgumentNames(const ScalarFunctionCatalogEntry &entry) {
+	for (auto &overload : entry.functions.functions) {
+		auto &properties = overload->GetProperties();
+		if (properties.RequiresExpressionNames() || properties.GetCaptureArgumentAliases()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Whether a type names members, as STRUCT(a INTEGER) does, at any depth
+static bool HasNamedMembers(const TypeExpression &type) {
+	// a work list instead of recursion, the expression tree is user data
+	vector<const_reference<ParsedExpression>> work;
+	work.emplace_back(type);
+	bool named = false;
+	while (!work.empty() && !named) {
+		auto &current = work.back().get();
+		work.pop_back();
+		ParsedExpressionIterator::EnumerateChildren(current, [&](const ParsedExpression &child) {
+			named = named || child.HasAlias();
+			work.emplace_back(child);
+		});
+	}
+	return named;
+}
+
+bool ExpressionBinder::ArrowReadsAlikeInEveryScope(const ParsedExpression &arrow,
+                                                   const vector<const_reference<ColumnRefExpression>> &columns) {
+	if (binder.HasReachableScopedMacros()) {
+		// a macro of a WITH clause can have the name of a function, also of one that an operator calls
+		return false;
+	}
+	for (auto &column : columns) {
+		if (!ResolveColumn(column.get(), 0).found) {
+			// a name that is no column can call a function without parentheses, which can be a macro
+			return false;
+		}
+	}
+	const vector<identifier_set_t> no_lambda_params;
+	// a work list instead of recursion, the expression tree is user data
+	vector<const_reference<ParsedExpression>> work;
+	work.emplace_back(arrow);
+	while (!work.empty()) {
+		auto &expr = work.back().get();
+		work.pop_back();
+		switch (expr.GetExpressionClass()) {
+		case ExpressionClass::COLUMN_REF:
+		case ExpressionClass::CONSTANT:
+		case ExpressionClass::PARAMETER:
+			continue;
+		case ExpressionClass::LAMBDA:
+			if (expr.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD) {
+				// a lambda with the keyword equals the arrow of its two sides, and it is no JSON operator
+				return false;
+			}
+			break;
+		case ExpressionClass::FUNCTION: {
+			auto &function = expr.Cast<FunctionExpression>();
+			bool has_receiver = false;
+			auto entry =
+			    ColumnQualifier::LookupFunction(binder, function, no_lambda_params, lambda_bindings, has_receiver);
+			if (!entry || entry->type == CatalogType::MACRO_ENTRY) {
+				// the query that writes the call can have a macro of its own with that name
+				return false;
+			}
+			if (entry->type == CatalogType::SCALAR_FUNCTION_ENTRY &&
+			    ReadsArgumentNames(entry->Cast<ScalarFunctionCatalogEntry>())) {
+				// the name of an argument is its text, and the equality takes an operator for a call of its function
+				return false;
+			}
+			auto &arguments = function.GetArguments();
+			for (idx_t argument_idx = 0; argument_idx < arguments.size(); argument_idx++) {
+				if (arguments[argument_idx].HasName()) {
+					// a call read from older storage takes named arguments by position, a written one does not
+					return false;
+				}
+				auto &argument = arguments[argument_idx].GetExpression();
+				if (argument.GetExpressionClass() == ExpressionClass::LAMBDA &&
+				    ArrowCanBeLambda(function, argument_idx, false, no_lambda_params)) {
+					// the lambda of a call is valid by how it is written, which the equality does not compare
+					return false;
+				}
+			}
+			break;
+		}
+		case ExpressionClass::CAST:
+			if (HasNamedMembers(expr.Cast<CastExpression>().TargetType())) {
+				// the names of the members of a type are aliases, which the equality does not compare
+				return false;
+			}
+			break;
+		case ExpressionClass::OPERATOR:
+		case ExpressionClass::COMPARISON:
+		case ExpressionClass::CONJUNCTION:
+		case ExpressionClass::BETWEEN:
+		case ExpressionClass::CASE:
+			break;
+		default:
+			return false;
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr,
+		                                            [&](const ParsedExpression &child) { work.emplace_back(child); });
+	}
+	return true;
 }
 
 optional_idx ExpressionBinder::ResolveOuterGroupOwner(const ParsedExpression &expr) {
@@ -324,6 +522,18 @@ optional_idx ExpressionBinder::ResolveOuterGroupOwner(const ParsedExpression &ex
 	}
 	// the columns of a nested subquery can resolve in other scopes than the expression's own columns
 	if (!ScopeAt(owner.GetIndex()).MatchesGroupWithoutSubquery(expr)) {
+		return optional_idx();
+	}
+	// a group binds the arguments of its macros, so the arrows below them have to be read as well
+	vector<const_reference<ColumnRefExpression>> columns;
+	vector<identifier_set_t> lambda_params;
+	ArrowLambdas arrows(*this, false);
+	arrows.FindCallsOverArrows(expr);
+	CollectResolvableColumns(expr, lambda_params, arrows, columns);
+	if (ResolveOwner(columns, 0) != owner) {
+		return optional_idx();
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::LAMBDA && !ArrowReadsAlikeInEveryScope(expr, columns)) {
 		return optional_idx();
 	}
 	return owner;

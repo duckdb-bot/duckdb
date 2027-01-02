@@ -758,6 +758,20 @@ bool Binder::HasVisibleScopedMacros() {
 	return false;
 }
 
+bool Binder::HasReachableScopedMacros() {
+	optional_ptr<Binder> current = this;
+	while (current) {
+		if (!current->scoped_macros.empty()) {
+			return true;
+		}
+		if (current->binder_type == BinderType::VIEW_BINDER || current->hide_enclosing_scoped_macros) {
+			return false;
+		}
+		current = current->parent ? current->parent.get() : current->scoped_macro_scope;
+	}
+	return false;
+}
+
 void Binder::InheritScopedMacros(Binder &scope) {
 	D_ASSERT(!parent);
 	scoped_macro_scope = &scope;

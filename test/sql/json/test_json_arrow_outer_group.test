@@ -1,0 +1,251 @@
+# name: test/sql/json/test_json_arrow_outer_group.test
+# description: A subquery reads a JSON arrow that the enclosing query groups by as that group
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES
+    (1, JSON '{"a": "X", "b": {"c": 1}}'), (2, JSON '{"a": "Y", "b": {"c": 2}}')
+) v(i, j);
+
+# the arrow is NULL in the subquery where the group is rolled up, like the function form
+query II
+SELECT j->'a' AS g, (SELECT t.j->'a') AS s FROM t GROUP BY ROLLUP (j, j->'a') ORDER BY ALL
+----
+"X"	"X"
+"Y"	"Y"
+NULL	NULL
+NULL	NULL
+NULL	NULL
+
+query II
+SELECT json_extract(j, 'a') AS g, (SELECT json_extract(t.j, 'a')) AS s FROM t
+GROUP BY ROLLUP (j, json_extract(j, 'a')) ORDER BY ALL
+----
+"X"	"X"
+"Y"	"Y"
+NULL	NULL
+NULL	NULL
+NULL	NULL
+
+# each grouping set has the arrow in the subquery where it has the group
+query III
+SELECT i, j->'a' AS g, (SELECT t.j->'a') AS s FROM t GROUP BY GROUPING SETS ((i, j), (j->'a')) ORDER BY ALL
+----
+1	NULL	NULL
+2	NULL	NULL
+NULL	"X"	"X"
+NULL	"Y"	"Y"
+
+# the arrow is the only group, with the table name and without it
+query III
+SELECT j->'a' AS g, (SELECT t.j->'a') AS s, (SELECT j->'a') AS p FROM t GROUP BY j->'a' ORDER BY ALL
+----
+"X"	"X"	"X"
+"Y"	"Y"	"Y"
+
+# in HAVING, two levels down and inside an expression
+query II
+SELECT j->'a' AS g, (SELECT (SELECT json_type(t.j->'a') || '!')) AS s FROM t
+GROUP BY j->'a' HAVING (SELECT t.j->'a') = '"X"'
+----
+"X"	VARCHAR!
+
+# an arrow on an arrow, and a function over an arrow on the left of the arrow
+query IIII
+SELECT j->'b'->'c' AS g, (SELECT t.j->'b'->'c') AS s, json_extract(j->'b', '$')->'c' AS h,
+    (SELECT json_extract(t.j->'b', '$')->'c') AS u
+FROM t GROUP BY j->'b'->'c', json_extract(j->'b', '$')->'c' ORDER BY ALL
+----
+1	1	1	1
+2	2	2	2
+
+statement ok
+CREATE MACRO identity(x) AS x;
+
+# in the body of a lambda and as the argument of a macro
+query III
+SELECT j->'a' AS g, (SELECT list_transform([1], lambda x: t.j->'a')) AS l, (SELECT identity(t.j->'a')) AS m
+FROM t GROUP BY j->'a' ORDER BY ALL
+----
+"X"	["X"]	"X"
+"Y"	["Y"]	"Y"
+
+# in a correlated EXISTS, in the argument of a table function and in a window
+query III
+SELECT j->'a' AS g, (SELECT count(*) FROM range(length((t.j->'a')::VARCHAR))) AS c,
+    (SELECT first_value(t.j->'a') OVER ()) AS w
+FROM t GROUP BY j->'a'
+HAVING EXISTS (SELECT 1 FROM (VALUES (JSON '"X"'), (JSON '"Y"')) q(k) WHERE q.k = (t.j->'a')) ORDER BY ALL
+----
+"X"	3	"X"
+"Y"	3	"Y"
+
+# a column of the subquery with the name of the grouped column is read, and the parameter of a lambda
+query III
+SELECT j->'a' AS g, (SELECT j->'a' FROM (SELECT JSON '{"a": "Z"}' AS j)) AS s,
+    (SELECT list_transform([JSON '{"a": "Q"}'], lambda j: j->'a')) AS l
+FROM t GROUP BY j->'a' ORDER BY ALL
+----
+"X"	"Z"	["Q"]
+"Y"	"Z"	["Q"]
+
+statement ok
+CREATE TABLE keys AS SELECT * FROM (VALUES (JSON '{"a": 1}', 'a'), (JSON '{"b": 2}', 'b')) v(j, k);
+
+# the key is a column, and a lambda of a call with the two sides of the group is a lambda
+query III
+SELECT j->k AS g, (SELECT keys.j->keys.k) AS s, (SELECT list_transform([7], lambda j: k)) AS l FROM keys
+GROUP BY j->k, k ORDER BY ALL
+----
+1	1	[a]
+2	2	[b]
+
+# a lambda with the keyword outside of a call is no arrow, also with the two sides of the group
+statement error
+SELECT (SELECT lambda j: k) AS x FROM keys GROUP BY j->k
+----
+<REGEX>:.*invalid lambda expression.*
+
+# nor is one on the left of an arrow, where the query groups by an arrow on that arrow
+statement error
+SELECT (SELECT (lambda j: k)->'x') AS x FROM keys GROUP BY (j->k)->'x'
+----
+<REGEX>:.*invalid lambda expression.*
+
+# nor is one that is the argument of a function on the left of the arrow
+statement error
+SELECT (SELECT json_extract(lambda j: k, '$')->'x') AS x FROM keys GROUP BY json_extract(j->k, '$')->'x'
+----
+<REGEX>:.*does not support lambdas.*
+
+# nor is the lambda of a call, written as an arrow, passed over for a group that has it with the keyword
+statement error
+SELECT (SELECT list_transform([keys.j], x -> x)[1]->keys.k) AS x FROM keys
+GROUP BY list_transform([j], lambda x: x)[1]->k
+----
+<REGEX>:.*Deprecated lambda arrow.*
+
+# a position below the arrow counts the columns of the subquery
+query II
+SELECT k, (SELECT #1->keys.k FROM (SELECT JSON '{"a": 5, "b": 6}')) AS s FROM keys GROUP BY #1->k, k ORDER BY ALL
+----
+a	5
+b	6
+
+# a macro that the subquery defines for itself is called, not the one of the group with its name
+query I
+WITH MACRO pick(x) AS x
+SELECT (WITH MACRO pick(x) AS JSON '{"a": 9}' SELECT pick(j)->'a') AS s FROM keys GROUP BY pick(j)->'a' ORDER BY ALL
+----
+9
+9
+
+# a macro of the subquery with the name of the function behind the arrow is not passed over
+statement error
+SELECT (WITH MACRO json_extract(x, y) AS 9 SELECT t.j->'a') AS s FROM t GROUP BY j->'a'
+----
+<REGEX>:.*json_extract is not a scalar function.*
+
+statement ok
+CREATE VIEW grouped AS SELECT j->'a' AS g, (SELECT t.j->'a') AS s FROM t GROUP BY j->'a';
+
+# a view does not see the macros of the statement that reads it
+query III
+WITH MACRO twice(x) AS x * 2 SELECT g, s, twice(2) FROM grouped ORDER BY ALL
+----
+"X"	"X"	4
+"Y"	"Y"	4
+
+statement ok
+CREATE MACRO current_role(x := NULL) AS CASE WHEN x IS NULL THEN k ELSE x END;
+
+# a macro can read a column of the query that calls it, so its call is bound where it is written,
+# with parentheses and without them
+query III
+SELECT k, (SELECT keys.j->current_role() FROM (SELECT 'b' AS k)) AS s,
+    (SELECT keys.j->current_role FROM (SELECT 'b' AS k)) AS u
+FROM keys GROUP BY j->current_role(), j->current_role, j, k ORDER BY ALL
+----
+a	NULL	NULL
+b	2	2
+
+# a cast, a list element and coalesce below the arrow
+query IIIIII
+SELECT (j::VARCHAR::JSON)->'a' AS g, (SELECT (t.j::VARCHAR::JSON)->'a') AS s, [j][1]->'a' AS h,
+    (SELECT [t.j][1]->'a') AS u, coalesce(j, JSON '{}')->'a' AS c, (SELECT coalesce(t.j, JSON '{}')->'a') AS w
+FROM t GROUP BY (j::VARCHAR::JSON)->'a', [j][1]->'a', coalesce(j, JSON '{}')->'a' ORDER BY ALL
+----
+"X"	"X"	"X"	"X"	"X"	"X"
+"Y"	"Y"	"Y"	"Y"	"Y"	"Y"
+
+# a CASE below the arrow is matched in its other form too
+query II
+SELECT (CASE i WHEN 1 THEN j WHEN 2 THEN j END)->'a' AS g,
+    (SELECT (CASE WHEN t.i = 1 THEN t.j WHEN t.i = 2 THEN t.j END)->'a') AS s
+FROM t GROUP BY GROUPING SETS ((i, j), ((CASE i WHEN 1 THEN j WHEN 2 THEN j END)->'a')) ORDER BY ALL
+----
+"X"	"X"
+"Y"	"Y"
+NULL	NULL
+NULL	NULL
+
+# an arrow with another key is no group
+statement error
+SELECT j->'a' AS g, (SELECT t.j->'b') AS s FROM t GROUP BY j->'a'
+----
+<REGEX>:.*column "j" must appear in the GROUP BY clause.*
+
+statement ok
+CREATE TABLE names AS SELECT JSON '{"(k + 1)": 1, "\"+\"(k, 1)": 9}' AS j, 2 AS k;
+
+# alias gives the text of its argument, and a sum is written as an operator or as a call of its function
+query I
+SELECT (SELECT j->alias("+"(k, 1))) AS s FROM names GROUP BY j->alias(k + 1), j, k
+----
+9
+
+query I
+SELECT (SELECT j->alias(k + 1)) AS s FROM names GROUP BY j->alias("+"(k, 1)), j, k
+----
+1
+
+# without such a function the operator and the call are one expression
+query I
+SELECT (SELECT keys.j->"||"(keys.k, '')) AS s FROM keys GROUP BY j->(k || '') ORDER BY ALL
+----
+1
+2
+
+# the names of the members of a type are no part of the comparison, so a cast to it is computed where it is written
+query I
+SELECT (SELECT to_json(row(t.i)::STRUCT(b INTEGER))->'a') AS s FROM t
+GROUP BY to_json(row(i)::STRUCT(a INTEGER))->'a', i ORDER BY ALL
+----
+NULL
+NULL
+
+# a call that is read from a database file of an older version takes its named arguments by position
+statement ok
+ATTACH '{TEST_DIR}/test_json_arrow_outer_group.db' AS old (STORAGE_VERSION 'v1.5.0');
+
+statement ok
+CREATE MACRO old.grouped(e) AS TABLE
+SELECT (SELECT e) AS s FROM (VALUES (JSON '{"ab": 1, "b": 9}', 'ab')) v(j, k)
+GROUP BY j->substr(k, length := 1, start := 2), j, k;
+
+statement ok
+DETACH old;
+
+statement ok
+ATTACH '{TEST_DIR}/test_json_arrow_outer_group.db' AS old;
+
+# so an arrow that is written with the text of such a group is computed from its own reading of the call
+query I
+SELECT * FROM old.grouped(j->substr(k, length := 1, start := 2))
+----
+9
+
+statement ok
+DETACH old;

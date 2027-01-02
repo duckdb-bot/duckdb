@@ -1,0 +1,388 @@
+# name: test/sql/match_recognize/test_match_recognize_enclosing_empty_match.test
+# description: A column of the query around the clause keeps its value in the measures of an empty match
+# group: [match_recognize]
+
+statement ok
+CREATE TABLE limits AS SELECT * FROM (VALUES (10), (20)) t(threshold);
+
+statement ok
+CREATE TABLE ev AS SELECT * FROM (VALUES (1, 5), (2, 15)) t(ts, v);
+
+# the row with v = 5 gives an empty match, where the enclosing column has its value like the constant
+query IIIII
+SELECT l.threshold, m.* FROM limits AS l, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n, l.threshold AS t, 7 AS seven, coalesce(l.threshold, -1) AS c
+        PATTERN (a*) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+10	0	10	7	10
+10	1	10	7	10
+20	0	20	7	20
+20	1	20	7	20
+
+# the plain name of the enclosing column, also inside an expression
+query IIII
+SELECT l.threshold, m.* FROM limits AS l, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n, threshold AS t, CASE WHEN threshold > 15 THEN 'high' ELSE 'low' END AS c
+        PATTERN (a*) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+10	0	10	low
+10	1	10	low
+20	0	20	high
+20	1	20	high
+
+# ALL ROWS PER MATCH shows the empty match with the value of the enclosing column
+query IIIIII
+SELECT l.threshold, m.* FROM limits AS l, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n, l.threshold AS t, 7 AS seven
+        ALL ROWS PER MATCH PATTERN (a*) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+10	1	0	10	7	5
+10	2	1	10	7	15
+20	1	0	20	7	5
+20	2	1	20	7	15
+
+# an unmatched row has no measures at all, neither the constant nor the enclosing column
+query IIIIII
+SELECT l.threshold, m.* FROM limits AS l, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n, l.threshold AS t, 7 AS seven
+        ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (a+) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+10	1	NULL	NULL	NULL	5
+10	2	1	10	7	15
+20	1	NULL	NULL	NULL	5
+20	2	1	20	7	15
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE TABLE s1.ev2 AS SELECT * FROM ev;
+
+# a column of the input is NULL on the empty match however it is named, also next to an enclosing column
+query IIIIIII
+SELECT l.threshold, m.* FROM limits AS l, LATERAL (
+    FROM s1.ev2 MATCH_RECOGNIZE (
+        ORDER BY ts
+        MEASURES count(*) AS n, v AS plain, ev2.v AS tab, rowid AS r, s1.ev2.v AS sch, l.threshold + v AS both
+        PATTERN (a*) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+10	0	NULL	NULL	NULL	NULL	NULL
+10	1	15	15	1	15	25
+20	0	NULL	NULL	NULL	NULL	NULL
+20	1	15	15	1	15	35
+
+# a struct column of the input with the name of the enclosing table is the input's
+query II
+SELECT m.* FROM limits AS l, LATERAL (
+    FROM (SELECT ts, v, {'threshold': v * 100} AS l FROM ev) MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n, l.threshold AS t PATTERN (a*) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+0	NULL
+0	NULL
+1	1500
+1	1500
+
+# an enclosing table with the name of the input table is read for a column that only it has
+query III
+SELECT ev.threshold, m.* FROM limits AS ev, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n, ev.threshold AS t PATTERN (a*) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+10	0	10
+10	1	10
+20	0	20
+20	1	20
+
+# a field of an enclosing struct column, with the table and without it
+query III
+SELECT m.* FROM (SELECT {'f': threshold} AS s FROM limits) AS l, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n, l.s.f AS t, s.f AS u PATTERN (a*) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+0	10	10
+0	20	20
+1	10	10
+1	20	20
+
+# later measures that name the measure, one of them through another measure
+query IIIIII
+SELECT l.threshold, m.* FROM limits AS l, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n, l.threshold AS t, t AS u, u + 1 AS w, alias.t + 2 AS x
+        PATTERN (a*) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+10	0	10	10	11	12
+10	1	10	10	11	12
+20	0	20	20	21	22
+20	1	20	20	21	22
+
+# a later measure names a measure that has the name of the input table, which a macro spells too
+query III
+WITH MACRO unused() AS ev
+SELECT m.* FROM (VALUES (20)) l(threshold), LATERAL (
+    FROM (VALUES (1)) ev(ts) MATCH_RECOGNIZE (
+        MEASURES l.threshold AS ev, ev AS t, count(*) AS n PATTERN (a*) DEFINE a AS false
+    )
+) AS m
+----
+20	20	0
+
+# the body of a lambda and the argument of a macro
+query IIII
+WITH MACRO plus_one(a) AS a + 1
+SELECT l.threshold, m.* FROM limits AS l, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts
+        MEASURES count(*) AS n, list_transform([1, 2], lambda x: x + l.threshold) AS li, plus_one(l.threshold) AS p
+        PATTERN (a*) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+10	0	[11, 12]	11
+10	1	[11, 12]	11
+20	0	[21, 22]	21
+20	1	[21, 22]	21
+
+# a macro that reads its parameter in a subquery, for the enclosing column and for a column of the input
+query IIII
+WITH MACRO in_subquery(a) AS (SELECT a)
+SELECT l.threshold, m.* FROM limits AS l, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n, in_subquery(l.threshold) AS s, in_subquery(v) AS i
+        PATTERN (a*) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+10	0	10	NULL
+10	1	10	15
+20	0	20	NULL
+20	1	20	15
+
+# a SQL value function is no column of the input either
+query III
+FROM ev MATCH_RECOGNIZE (
+    ORDER BY ts MEASURES count(*) AS n, current_user AS cu, 7 AS seven PATTERN (a*) DEFINE a AS v > 10
+) ORDER BY ALL
+----
+0	duckdb	7
+1	duckdb	7
+
+# aggregates and navigations read the rows of the match, of which an empty match has none
+query IIIIII
+SELECT l.threshold, m.* FROM limits AS l, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts
+        MEASURES count(*) AS n, sum(l.threshold) AS s, count(l.threshold) AS c, FIRST(l.threshold) AS f,
+            LAST(l.threshold) AS la
+        PATTERN (a*) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+10	0	NULL	0	NULL	NULL
+10	1	10	1	10	10
+20	0	NULL	0	NULL	NULL
+20	1	20	1	20	20
+
+# the clause two queries below the column
+query II
+SELECT l.threshold, (
+    SELECT list(t ORDER BY n) FROM (SELECT 1) d, LATERAL (
+        FROM ev MATCH_RECOGNIZE (
+            ORDER BY ts MEASURES count(*) AS n, l.threshold AS t PATTERN (a*) DEFINE a AS v > 10
+        )
+    )
+) AS ts FROM limits l ORDER BY ALL
+----
+10	[10, 10]
+20	[20, 20]
+
+# a name that the clause generates for a column of the input is not read from that column on an empty match
+query I
+SELECT (
+    SELECT list(k ORDER BY k) FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES __mr_ref_0 AS k PATTERN (a*) DEFINE a AS v > 100
+    )
+) FROM (SELECT NULL::INT AS __mr_ref_0) o
+----
+[NULL, NULL]
+
+# the star of the input has a column with the generated name of the enclosing column, which is NULL
+query II
+SELECT m.* FROM (SELECT NULL::INTEGER AS threshold) l, LATERAL (
+    FROM (VALUES (1)) x(__mr_ref) CROSS JOIN (VALUES (3)) y(__mr_ref) MATCH_RECOGNIZE (
+        ORDER BY x.__mr_ref MEASURES l.threshold AS t, count(*) AS n PATTERN (a*) DEFINE a AS false
+    )
+) AS m
+----
+NULL	0
+
+# a macro of a WITH clause brings the enclosing column, also inside an expression
+query IIII
+WITH MACRO read_outer() AS l.threshold
+SELECT l.threshold, m.* FROM limits AS l, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n, read_outer() AS t, read_outer() + 1 AS u PATTERN (a*) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+10	0	10	11
+10	1	10	11
+20	0	20	21
+20	1	20	21
+
+# a macro brings a SQL value function
+query II
+WITH MACRO get_user() AS current_user
+SELECT * FROM ev MATCH_RECOGNIZE (
+    ORDER BY ts MEASURES count(*) AS n, get_user() AS cu PATTERN (a*) DEFINE a AS v > 10
+) ORDER BY ALL
+----
+0	duckdb
+1	duckdb
+
+# a column of the input that a macro brings is NULL on the empty match, next to an enclosing column of its name
+query III
+WITH MACRO read_v() AS v
+SELECT o.v, m.* FROM (SELECT 999 AS v) AS o, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n, read_v() AS t PATTERN (a*) DEFINE a AS v > 10
+    )
+) AS m ORDER BY ALL
+----
+999	0	NULL
+999	1	15
+
+# a column that a macro names with the table of the input is NULL on empty matches
+query I
+WITH MACRO read_v() AS ev.v
+SELECT (
+    SELECT list(t ORDER BY n) FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n, read_v() AS t PATTERN (a*) DEFINE a AS v > 100
+    )
+) FROM (SELECT 999 AS v) ev
+----
+[NULL, NULL]
+
+# rowid of the input that a macro brings is NULL on empty matches, below an enclosing table that has one too
+query III
+WITH MACRO read_rowid() AS rowid
+SELECT l.threshold, m.* FROM limits AS l, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n, read_rowid() AS t PATTERN (a*) DEFINE a AS v > 100
+    )
+) AS m ORDER BY ALL
+----
+10	0	NULL
+10	0	NULL
+20	0	NULL
+20	0	NULL
+
+# a method call on a field of a struct column of the input, below an enclosing table with that field as a column
+query II
+SELECT m.* FROM (VALUES (999)) ev(f), LATERAL (
+    FROM (SELECT {'f': 5} AS s) ev MATCH_RECOGNIZE (
+        MEASURES ev.s.f.abs() AS t, count(*) AS n PATTERN (a*) DEFINE a AS false
+    )
+) AS m
+----
+NULL	0
+
+# the same call in the body of a macro, next to a macro that writes the enclosing column
+query II
+WITH MACRO read_f() AS ev.s.f.abs(), MACRO unused() AS ev.f
+SELECT m.* FROM (VALUES (999)) ev(f), LATERAL (
+    FROM (SELECT {'f': 5} AS s) ev MATCH_RECOGNIZE (
+        MEASURES read_f() AS t, count(*) AS n PATTERN (a*) DEFINE a AS false
+    )
+) AS m
+----
+NULL	0
+
+# a method call on a column that a macro names with the table of the input is NULL on an empty match
+query II
+WITH MACRO read_v() AS ev.v.abs()
+SELECT m.* FROM (VALUES (999)) ev(v), LATERAL (
+    FROM (VALUES (5)) ev(v) MATCH_RECOGNIZE (
+        MEASURES count(*) AS n, read_v() AS t PATTERN (a*) DEFINE a AS false
+    )
+) AS m
+----
+0	NULL
+
+# a macro body that writes the name that the clause generates for the enclosing column reads NULL on empty matches
+query II
+WITH MACRO read_generated() AS __mr_ref_2
+SELECT m.* FROM (SELECT NULL::INT AS __mr_ref_2, 7 AS threshold) AS l, LATERAL (
+    FROM ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES sum(l.threshold) AS s, read_generated() AS k PATTERN (a*) DEFINE a AS v > 100
+    )
+) AS m
+----
+NULL	NULL
+NULL	NULL
+
+# a macro body that calls a method on that generated name reads NULL on an empty match too
+query IIII
+WITH MACRO read_abs() AS __mr_ref_0.abs(), MACRO read_ifnull() AS __mr_ref_0.ifnull(-1)
+SELECT m.* FROM (SELECT NULL::INTEGER AS __mr_ref_0, 7 AS threshold) AS l, LATERAL (
+    FROM (VALUES (1)) ev(v) MATCH_RECOGNIZE (
+        MEASURES l.threshold AS t, read_abs() AS k, read_ifnull() AS i, count(*) AS n PATTERN (a*) DEFINE a AS false
+    )
+) AS m
+----
+7	NULL	-1	0
+
+# a parameter without a type defers the bind of the macro to its call, so that the body can write any name
+statement ok
+CREATE MACRO read_generated_name(x) AS CASE WHEN x IS NULL THEN __mr_ref_0 ELSE 0 END;
+
+# a macro of the catalog that writes the generated name of the enclosing column reads NULL on an empty match
+query III
+SELECT m.* FROM (SELECT NULL::INTEGER AS __mr_ref_0, 7 AS threshold) AS l, LATERAL (
+    FROM (VALUES (1)) ev(v) MATCH_RECOGNIZE (
+        MEASURES l.threshold AS t, read_generated_name(NULL::INTEGER) AS k, count(*) AS n PATTERN (a*) DEFINE a AS false
+    )
+) AS m
+----
+7	NULL	0
+
+# an input table with the name of a SQL value function is NULL on an empty match, also through a macro
+query III
+WITH MACRO who() AS user
+SELECT * FROM (VALUES (5)) user(v) MATCH_RECOGNIZE (
+    MEASURES count(*) AS n, user AS direct, who() AS via_macro PATTERN (a*) DEFINE a AS false
+)
+----
+0	NULL	NULL
+
+# a name that two tables of the input have is ambiguous
+statement error
+SELECT m.* FROM limits AS l, LATERAL (
+    FROM ev AS a CROSS JOIN ev AS b MATCH_RECOGNIZE (
+        ORDER BY a.ts MEASURES v AS t PATTERN (x*) DEFINE x AS true
+    )
+) AS m
+----
+<REGEX>:.*Ambiguous reference to column name "v".*

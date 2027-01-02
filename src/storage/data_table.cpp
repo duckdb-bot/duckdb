@@ -33,6 +33,7 @@
 #include "duckdb/planner/expression_binder/check_binder.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/planner/table_filter.hpp"
+#include "duckdb/planner/stored_expression_names.hpp"
 #include "duckdb/storage/checkpoint/pending_publication.hpp"
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -1053,8 +1054,17 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 		// Verify the generated columns against the inserted values.
 		auto binder = Binder::CreateBinder(context);
 		physical_index_set_t bound_columns;
-		CheckBinder generated_check_binder(*binder, context, table.name, table.GetColumns(), bound_columns);
+		// the generated columns can use each other, the default values of the other columns are not needed
+		ColumnList columns;
 		for (auto &col : table.GetColumns().Logical()) {
+			auto column = col.Generated() ? col.Copy() : ColumnDefinition(col.Name(), col.Type());
+			if (col.Generated()) {
+				StoredExpressionNames::AddCatalog(table.ParentCatalog(), column);
+			}
+			columns.AddColumn(std::move(column));
+		}
+		CheckBinder generated_check_binder(*binder, context, table.name, columns, bound_columns);
+		for (auto &col : columns.Logical()) {
 			if (!col.Generated()) {
 				continue;
 			}

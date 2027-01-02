@@ -155,6 +155,8 @@ private:
 	void RewriteMainHeader(Context &context, StorageVersion version_number = MainHeader::DEPRECATED_VERSION_NUMBER);
 	//! Loads the free list of the file.
 	void LoadFreeList(Context &context);
+	//! Returns true, if the start of the block holds only zeros. A written block starts with its checksum.
+	bool IsEmptyBlock(Context &context, block_id_t block_id);
 
 	//! Initializes the database header. We pass the provided block allocation size as a parameter
 	//!	to detect inconsistencies with the file header.

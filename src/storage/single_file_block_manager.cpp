@@ -918,6 +918,27 @@ void SingleFileBlockManager::LoadFreeList(Context &context) {
 	}
 	GetMetadataManager().Read(reader);
 	GetMetadataManager().MarkBlocksAsModified(false);
+	// a checkpoint truncates the free blocks at the end of the file after it wrote the header
+	auto file_size = handle->GetBlockStorageSize();
+	auto file_block_count = file_size < BLOCK_START ? 0 : (file_size - BLOCK_START) / GetBlockAllocSize();
+	// with IO_MODE 'MMAP' the file keeps its reserved size, and its truncated blocks read as zeros
+	const bool has_empty_blocks =
+	    handle->GetFileSize() != BLOCK_START + NumericCast<idx_t>(max_block) * GetBlockAllocSize();
+	while (free_list.find(max_block - 1) != free_list.end() &&
+	       (NumericCast<idx_t>(max_block) > file_block_count ||
+	        (has_empty_blocks && IsEmptyBlock(context, max_block - 1)))) {
+		free_list.erase(max_block - 1);
+		max_block--;
+	}
+}
+
+bool SingleFileBlockManager::IsEmptyBlock(Context &context, block_id_t block_id) {
+	// a read with IO_MODE 'MMAP' leaves the buffer pointing into the file, so the header buffer is not used
+	FileBuffer buffer(BlockAllocator::Get(db), FileBufferType::MANAGED_BUFFER,
+	                  Storage::FILE_HEADER_SIZE - GetBlockHeaderSize(), GetBlockHeaderSize());
+	handle->Read(context, buffer, GetBlockLocation(block_id));
+	auto data = buffer.InternalBuffer();
+	return std::all_of(data, data + buffer.AllocSize(), [](data_t byte) { return byte == 0; });
 }
 
 bool SingleFileBlockManager::IsRootBlock(MetaBlockPointer root) {

@@ -1,0 +1,191 @@
+# name: test/sql/storage/checkpoint/test_truncate_database_size_mmap.test
+# description: A memory-mapped database that is opened again does not count the blocks that a checkpoint truncated
+# group: [checkpoint]
+
+require 64bit
+
+# other systems do not release the truncated blocks of a mapped file
+require linux
+
+# without the compaction only changed metadata moves, so the tables below decide which blocks are at the end
+statement ok
+SET metadata_compaction = false;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+ATTACH '{TEST_DIR}/truncate_mmap.db' AS d (IO_MODE 'MMAP', MMAP_RESERVE_SIZE '1GB');
+
+statement ok
+CREATE TABLE d.keep AS SELECT 1 AS x;
+
+loop i 0 3
+
+statement ok
+CREATE TABLE d.big{i} AS SELECT md5(range::VARCHAR) AS h FROM range(100000);
+
+statement ok
+CHECKPOINT d;
+
+endloop
+
+# the blocks of d.big0 are free when d.big2 is dropped, and they take the metadata of that checkpoint
+statement ok
+DROP TABLE d.big0;
+
+statement ok
+CHECKPOINT d;
+
+statement ok
+SET VARIABLE all_blocks = (SELECT total_blocks FROM pragma_database_size() WHERE database_name = 'd');
+
+statement ok
+DROP TABLE d.big2;
+
+statement ok
+CHECKPOINT d;
+
+statement ok
+CREATE TEMP TABLE truncated AS SELECT database_size, total_blocks, used_blocks, free_blocks FROM pragma_database_size() WHERE database_name = 'd';
+
+query II
+SELECT total_blocks < getvariable('all_blocks'), free_blocks > 2 FROM truncated;
+----
+true	true
+
+statement ok
+DETACH d;
+
+# the blocks are not counted when the file is opened again, also not without the mapping
+foreach io_mode MMAP BUFFERED_IO
+
+statement ok
+ATTACH '{TEST_DIR}/truncate_mmap.db' AS d (READ_ONLY, IO_MODE '{io_mode}');
+
+query I
+SELECT count(*) FROM (SELECT database_size, total_blocks, used_blocks, free_blocks FROM pragma_database_size() WHERE database_name = 'd' INTERSECT FROM truncated);
+----
+1
+
+statement ok
+DETACH d;
+
+endloop
+
+# the next table takes the blocks behind the ones that are in use
+statement ok
+ATTACH '{TEST_DIR}/truncate_mmap.db' AS d (IO_MODE 'MMAP', MMAP_RESERVE_SIZE '1GB');
+
+loop i 3 5
+
+statement ok
+CREATE TABLE d.big{i} AS SELECT md5(range::VARCHAR) AS h FROM range(100000);
+
+statement ok
+CHECKPOINT d;
+
+endloop
+
+query I
+SELECT total_blocks <= getvariable('all_blocks') + 1 FROM pragma_database_size() WHERE database_name = 'd';
+----
+true
+
+# a checkpoint that stops before it truncates leaves free blocks at the end, and they stay counted
+statement ok
+DROP TABLE d.big1;
+
+statement ok
+DROP TABLE d.big3;
+
+statement ok
+CHECKPOINT d;
+
+statement ok
+SET VARIABLE all_blocks = (SELECT total_blocks FROM pragma_database_size() WHERE database_name = 'd');
+
+statement ok
+DROP TABLE d.big4;
+
+statement ok
+SET debug_checkpoint_abort = 'before_truncate';
+
+statement error
+CHECKPOINT d;
+----
+Checkpoint aborted before truncate
+
+statement ok
+SET debug_checkpoint_abort = 'none';
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/truncate_mmap.db' AS d (IO_MODE 'MMAP', MMAP_RESERVE_SIZE '1GB');
+
+query II
+SELECT total_blocks >= getvariable('all_blocks'), free_blocks > 2 FROM pragma_database_size() WHERE database_name = 'd';
+----
+true	true
+
+# the next checkpoint releases them
+statement ok
+CREATE OR REPLACE TABLE d.keep AS SELECT 1 AS x;
+
+statement ok
+CHECKPOINT d;
+
+query II
+SELECT total_blocks < getvariable('all_blocks'), free_blocks <= 2 FROM pragma_database_size() WHERE database_name = 'd';
+----
+true	true
+
+# a transaction that is rolled back writes again behind the blocks in use, and what it wrote stays counted
+statement ok
+SET VARIABLE all_blocks = (SELECT total_blocks FROM pragma_database_size() WHERE database_name = 'd');
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET write_buffer_row_group_count = 1;
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE TABLE d.rolled_back AS SELECT md5(range::VARCHAR) AS h FROM range(130000);
+
+statement ok
+ROLLBACK;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/truncate_mmap.db' AS d (IO_MODE 'MMAP', MMAP_RESERVE_SIZE '1GB');
+
+query I
+SELECT total_blocks > getvariable('all_blocks') + 2 FROM pragma_database_size() WHERE database_name = 'd';
+----
+true
+
+# the blocks of a table that is only in the log are free in the header, and they keep their rows
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+CREATE TABLE d.logged AS SELECT range AS i, hash(range) AS h FROM range(250000);
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/truncate_mmap.db' AS d (IO_MODE 'MMAP', MMAP_RESERVE_SIZE '1GB');
+
+query III
+SELECT (SELECT x FROM d.keep), count(*), sum(i) FROM d.logged WHERE h = hash(i);
+----
+1	250000	31249875000

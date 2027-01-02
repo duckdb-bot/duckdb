@@ -163,9 +163,15 @@ private:
 	Vector string_vector;
 };
 
+//! Whether an object key is this GeoJSON member. GeoJSON spells its members in lower case, so the key has to
+//! match byte for byte unless the keys of the scan ignore case
+static bool IsGeoJSONMember(const Identifier &key, const char *member, const bool case_insensitive_keys) {
+	return case_insensitive_keys ? key == member : key.GetIdentifierName() == member;
+}
+
 //! A GeoJSON Feature: {"type": "Feature", "geometry": ..., "properties": {...}}, optionally with "id" and "bbox".
 //! Only these members are allowed, so that ordinary objects that happen to have a "geometry" are not unnested.
-static bool IsGeoJSONFeatureType(const LogicalType &type) {
+static bool IsGeoJSONFeatureType(const LogicalType &type, const bool case_insensitive_keys) {
 	if (type.id() != LogicalTypeId::STRUCT) {
 		return false;
 	}
@@ -173,13 +179,16 @@ static bool IsGeoJSONFeatureType(const LogicalType &type) {
 	bool has_geometry = false;
 	bool has_properties = false;
 	for (const auto &child : StructType::GetChildTypes(type)) {
-		if (child.first == "type") {
+		const auto is_member = [&](const char *member) {
+			return IsGeoJSONMember(child.first, member, case_insensitive_keys);
+		};
+		if (is_member("type")) {
 			has_type = true;
-		} else if (child.first == "geometry") {
+		} else if (is_member("geometry")) {
 			has_geometry = true;
-		} else if (child.first == "properties") {
+		} else if (is_member("properties")) {
 			has_properties = true;
-		} else if (child.first != "id" && child.first != "bbox") {
+		} else if (!is_member("id") && !is_member("bbox")) {
 			return false;
 		}
 	}
@@ -190,13 +199,14 @@ static bool IsGeoJSONFeatureType(const LogicalType &type) {
 //! every member of "properties" becomes a column of its own.
 //! The Feature's own members are emitted first, so that a property of the same name is the one that gets
 //! deduplicated by the usual column name collision handling.
-static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_errors, vector<LogicalType> &return_types,
-                                 vector<Identifier> &names, vector<JSONFeatureColumn> &feature_columns) {
+static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_errors, const bool case_insensitive_keys,
+                                 vector<LogicalType> &return_types, vector<Identifier> &names,
+                                 vector<JSONFeatureColumn> &feature_columns) {
 	const auto add_column = [&](const Identifier &name, const LogicalType &column_type, const bool from_properties,
 	                            string key) {
 		names.emplace_back(name);
 		return_types.emplace_back(RemoveDuplicateStructKeys(column_type, ignore_errors));
-		feature_columns.push_back(JSONFeatureColumn {from_properties, std::move(key)});
+		feature_columns.push_back(JSONFeatureColumn {from_properties, std::move(key), string()});
 	};
 
 	optional_ptr<const LogicalType> geometry_type;
@@ -204,13 +214,16 @@ static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_erro
 	optional_ptr<const LogicalType> bbox_type;
 	optional_ptr<const LogicalType> properties_type;
 	for (const auto &child : StructType::GetChildTypes(type)) {
-		if (child.first == "geometry") {
+		const auto is_member = [&](const char *member) {
+			return IsGeoJSONMember(child.first, member, case_insensitive_keys);
+		};
+		if (is_member("geometry")) {
 			geometry_type = child.second;
-		} else if (child.first == "id") {
+		} else if (is_member("id")) {
 			id_type = child.second;
-		} else if (child.first == "bbox") {
+		} else if (is_member("bbox")) {
 			bbox_type = child.second;
-		} else if (child.first == "properties") {
+		} else if (is_member("properties")) {
 			properties_type = child.second;
 		}
 	}
@@ -239,16 +252,28 @@ static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_erro
 //! Feature, so that e.g. a column named "id" reads an "id" property when there is no Feature-level id - which is
 //! where auto-detection would have found it too.
 static void BindGeoJSONFeatureColumns(const LogicalType &type, const vector<Identifier> &names,
-                                      vector<JSONFeatureColumn> &feature_columns) {
-	case_insensitive_set_t feature_members;
-	for (const auto &child : StructType::GetChildTypes(type)) {
-		if (child.first == "geometry" || child.first == "id" || child.first == "bbox") {
-			feature_members.insert(child.first.GetIdentifierName());
+                                      const bool case_insensitive_keys, vector<JSONFeatureColumn> &feature_columns) {
+	vector<const char *> feature_members;
+	for (const auto member : {"geometry", "id", "bbox"}) {
+		for (const auto &child : StructType::GetChildTypes(type)) {
+			if (IsGeoJSONMember(child.first, member, case_insensitive_keys)) {
+				feature_members.push_back(member);
+				break;
+			}
 		}
 	}
 	for (const auto &name : names) {
-		const auto from_properties = feature_members.find(name.GetIdentifierName()) == feature_members.end();
-		feature_columns.push_back(JSONFeatureColumn {from_properties, name.GetIdentifierName()});
+		bool from_properties = true;
+		string member;
+		for (const auto feature_member : feature_members) {
+			if (IsGeoJSONMember(name, feature_member, case_insensitive_keys)) {
+				from_properties = false;
+			} else if (name == feature_member) {
+				// COPY ... TO writes a column as a member whatever its case, a property of that very name comes first
+				member = feature_member;
+			}
+		}
+		feature_columns.push_back(JSONFeatureColumn {from_properties, name.GetIdentifierName(), std::move(member)});
 	}
 }
 
@@ -314,7 +339,7 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 
 	// Auto-detect record type
 	if (options.record_type == JSONRecordType::AUTO_DETECT) {
-		if (options.geojson.value_or(false) && IsGeoJSONFeatureType(type)) {
+		if (options.geojson.value_or(false) && IsGeoJSONFeatureType(type, options.case_insensitive_keys)) {
 			options.record_type = JSONRecordType::FEATURES;
 		} else if (type.id() == LogicalTypeId::STRUCT) {
 			options.record_type = JSONRecordType::RECORDS;
@@ -325,10 +350,11 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 
 	if (options.record_type == JSONRecordType::FEATURES) {
 		if (names.empty()) {
-			UnnestGeoJSONFeature(type, options.ignore_errors, return_types, names, feature_columns);
+			UnnestGeoJSONFeature(type, options.ignore_errors, options.case_insensitive_keys, return_types, names,
+			                     feature_columns);
 		} else {
 			// COPY - we already have names/types, but we still need to know where each of them is read from
-			BindGeoJSONFeatureColumns(type, names, feature_columns);
+			BindGeoJSONFeatureColumns(type, names, options.case_insensitive_keys, feature_columns);
 		}
 		return;
 	}

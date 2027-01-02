@@ -32,6 +32,8 @@ struct JSONFeatureColumn {
 	bool from_properties;
 	//! The JSON key to read
 	string key;
+	//! The member of the Feature to read where the properties do not have the key, if any
+	string member;
 };
 
 struct JSONScanData : public TableFunctionData {

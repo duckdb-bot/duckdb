@@ -378,7 +378,8 @@
     {
       "reason": "Relies on STRUCT projection pushdown; without it the whole column is cast, including fields the query does not use.",
       "paths": [
-        "test/sql/json/issues/issue30624_projection_pushdown.test"
+        "test/sql/json/issues/issue30624_projection_pushdown.test",
+        "test/sql/json/table/copy_geojson_member_column_projection.test"
       ]
     }
   ]

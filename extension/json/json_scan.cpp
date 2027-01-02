@@ -445,8 +445,69 @@ void JSONScan::DeduplicateColumnNames(vector<Identifier> &names) {
 	}
 }
 
+//! The "properties" member of a Feature, found the way the scan matches every other key
+static yyjson_val *GetGeoJSONProperties(yyjson_val *feature, const JSONKeyMatch key_match) {
+	if (key_match == JSONKeyMatch::EXACT) {
+		return yyjson_obj_get(feature, "properties");
+	}
+	size_t idx, max;
+	yyjson_val *key, *val;
+	const std::string_view properties("properties");
+	yyjson_obj_foreach(feature, idx, max, key, val) {
+		const std::string_view name(unsafe_yyjson_get_str(key), unsafe_yyjson_get_len(key));
+		if (name.size() == properties.size() && StringUtil::CIEquals(name, properties)) {
+			return val;
+		}
+	}
+	return nullptr;
+}
+
+//! The value of a key of an object, with the error of the transform for a key that the object has twice
+static yyjson_val *GetUniqueKey(yyjson_val *object, const string &name, const idx_t row, JSONTransformOptions &options,
+                                bool &success) {
+	yyjson_val *result = nullptr;
+	size_t idx, max;
+	yyjson_val *key, *val;
+	yyjson_obj_foreach(object, idx, max, key, val) {
+		if (!unsafe_yyjson_equals_strn(key, name.c_str(), name.size())) {
+			continue;
+		}
+		if (!result) {
+			result = val;
+		} else if (success && options.error_duplicate_key) {
+			options.error_message =
+			    StringUtil::Format("Object %s has duplicate key \"%s\"", JSONCommon::ValToString(object, 50), name);
+			options.object_index = row;
+			success = false;
+		}
+	}
+	return result;
+}
+
+//! The values of a column that reads a member of the Feature where the properties do not have its key
+static bool GetPropertyOrMemberValues(yyjson_val *features[], const idx_t count, const JSONFeatureColumn &column,
+                                      JSONTransformOptions &options, yyjson_val *result[]) {
+	bool success = true;
+	for (idx_t i = 0; i < count; i++) {
+		result[i] = nullptr;
+		const auto &feature = features[i];
+		if (!feature || !unsafe_yyjson_is_obj(feature)) {
+			continue;
+		}
+		const auto properties = GetGeoJSONProperties(feature, options.key_match);
+		if (properties && unsafe_yyjson_is_obj(properties)) {
+			result[i] = GetUniqueKey(properties, column.key, i, options, success);
+		}
+		if (!result[i]) {
+			result[i] = GetUniqueKey(feature, column.member, i, options, success);
+		}
+	}
+	return success;
+}
+
 //! GeoJSON Features are read as two groups of columns: those taken from the Feature itself, and those taken from
 //! its "properties" object
+//! A column that can read either, as a member in another case, is filled last
 static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, const idx_t count,
                                      JSONScanGlobalState &gstate, const vector<Vector *> &result_vectors,
                                      JSONTransformOptions &transform_options) {
@@ -457,8 +518,14 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 	vector<string> feature_names, property_names;
 	vector<Vector *> feature_vectors, property_vectors;
 	vector<ColumnIndex> feature_indices, property_indices;
+	bool has_member_fallback = false;
 	for (idx_t i = 0; i < gstate.feature_columns.size(); i++) {
 		const auto &feature_column = gstate.feature_columns[i];
+		if (!feature_column.member.empty()) {
+			// read below, row by row from the properties or from the Feature
+			has_member_fallback = true;
+			continue;
+		}
 		const auto from_properties = feature_column.from_properties;
 		(from_properties ? property_names : feature_names).push_back(feature_column.key);
 		(from_properties ? property_vectors : feature_vectors).push_back(result_vectors[i]);
@@ -473,14 +540,28 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 		success = JSONTransform::TransformObject(values, alc, count, feature_names, feature_vectors, transform_options,
 		                                         feature_indices, false);
 	}
-	if (success && !property_names.empty()) {
+	if (success && (!property_names.empty() || has_member_fallback)) {
 		vector<yyjson_val *> property_values(count);
 		for (idx_t i = 0; i < count; i++) {
 			auto &val = values[i];
-			property_values[i] = val && unsafe_yyjson_is_obj(val) ? yyjson_obj_get(val, "properties") : nullptr;
+			property_values[i] =
+			    val && unsafe_yyjson_is_obj(val) ? GetGeoJSONProperties(val, transform_options.key_match) : nullptr;
 		}
 		success = JSONTransform::TransformObject(property_values.data(), alc, count, property_names, property_vectors,
 		                                         transform_options, property_indices, false);
+	}
+	for (idx_t i = 0; success && i < gstate.feature_columns.size(); i++) {
+		const auto &feature_column = gstate.feature_columns[i];
+		if (feature_column.member.empty()) {
+			continue;
+		}
+		auto column_values = JSONCommon::AllocateArray<yyjson_val *>(alc, count);
+		success = GetPropertyOrMemberValues(values, count, feature_column, transform_options, column_values);
+		const auto column_index = gstate.column_indices.empty() ? nullptr : &gstate.column_indices[i];
+		// transformed also after a duplicate key, as the columns of the two groups are
+		if (!JSONTransform::Transform(column_values, alc, *result_vectors[i], count, transform_options, column_index)) {
+			success = false;
+		}
 	}
 	return success;
 }

@@ -1,0 +1,92 @@
+# name: test/sql/match_recognize/test_match_recognize_whole_match_references.test
+# description: A reference reads the whole match when it names a column of the input, whatever its first name is
+# group: [match_recognize]
+
+statement ok
+ATTACH ':memory:' AS input_db;
+
+statement ok
+CREATE SCHEMA input_db.s1;
+
+statement ok
+CREATE TABLE input_db.s1.ev AS SELECT * FROM (VALUES (1, 5), (2, 15)) t(ts, v);
+
+statement ok
+CREATE TABLE limits AS SELECT * FROM (VALUES (10), (20)) t(threshold);
+
+# what reads the rows of one pattern variable cannot read a column of the input as well
+foreach measure FIRST(a.v+{reference}) LAST(a.v+{reference}) NEXT(a.v+{reference}) sum(a.v+{reference}) sum(a.v)FILTER({reference}>0)
+
+foreach reference v ev.v s1.ev.v input_db.s1.ev.v rowid ev.rowid
+
+statement error
+SELECT * FROM input_db.s1.ev MATCH_RECOGNIZE (ORDER BY ts MEASURES {measure} AS f PATTERN (a+) DEFINE a AS v > 0);
+----
+<REGEX>:Binder Error:.*reads the rows of "a", so .* cannot also read the whole match.*
+
+endloop
+
+endloop
+
+foreach condition FIRST(a.v+{reference}) sum(a.v+{reference})
+
+foreach reference v ev.v s1.ev.v input_db.s1.ev.v rowid ev.rowid
+
+statement error
+SELECT * FROM input_db.s1.ev MATCH_RECOGNIZE (ORDER BY ts MEASURES count(*) AS n PATTERN (a+ b) DEFINE b AS {condition} > 0);
+----
+<REGEX>:Binder Error:.*reads the rows of "a", so .* cannot also read the whole match.*
+
+endloop
+
+endloop
+
+foreach reference v ev.v s1.ev.v input_db.s1.ev.v rowid ev.rowid
+
+statement error
+SELECT * FROM input_db.s1.ev MATCH_RECOGNIZE (ORDER BY ts MEASURES array_agg(a.v ORDER BY {reference}) AS f PATTERN (a+) DEFINE a AS v > 0);
+----
+<REGEX>:Binder Error:.*reads the rows of "a", so .* cannot also read the whole match.*
+
+# the column alone reads the whole match
+query II
+SELECT * FROM input_db.s1.ev MATCH_RECOGNIZE (ORDER BY ts MEASURES count({reference}) AS c, LAST({reference}) > FIRST({reference}) AS f PATTERN (a+) DEFINE a AS v > 0);
+----
+2	true
+
+endloop
+
+# a column of the query around the clause has one value for all rows, also when its table has the name of the input
+foreach outer_table l ev
+
+query IIIII
+SELECT {outer_table}.threshold, m.* FROM limits AS {outer_table}, LATERAL (
+    FROM input_db.s1.ev MATCH_RECOGNIZE (
+        ORDER BY ts
+        MEASURES FIRST(a.v + {outer_table}.threshold) AS f, sum(a.v + {outer_table}.threshold) AS s,
+            NEXT(a.v + {outer_table}.threshold) AS n, sum(a.v) FILTER (a.v < {outer_table}.threshold) AS smaller
+        PATTERN (a+) DEFINE a AS v > 0
+    )
+) AS m ORDER BY ALL;
+----
+10	15	40	NULL	5
+20	25	60	NULL	20
+
+query II
+SELECT {outer_table}.threshold, m.* FROM limits AS {outer_table}, LATERAL (
+    FROM input_db.s1.ev MATCH_RECOGNIZE (
+        ORDER BY ts MEASURES count(*) AS n PATTERN (a b) DEFINE b AS sum(a.v + {outer_table}.threshold) < 20
+    )
+) AS m ORDER BY ALL;
+----
+10	2
+
+endloop
+
+# the same for a field of a column that has the name of the input
+query I
+SELECT m.* FROM (SELECT {'threshold': 3} AS ev) AS l, LATERAL (
+    FROM input_db.s1.ev MATCH_RECOGNIZE (ORDER BY ts MEASURES FIRST(a.v + ev.threshold) AS f PATTERN (a+) DEFINE a AS v > 0)
+) AS m;
+----
+8

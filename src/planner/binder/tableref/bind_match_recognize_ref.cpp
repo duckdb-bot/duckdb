@@ -154,9 +154,8 @@ struct SubqueryColumnRefs {
 //! of its own. Computing rather than rewriting is what keeps two tables' columns of the same name
 //! apart, and a struct field behind a qualifier from reading as a column.
 struct HoistedInputRefs {
-	HoistedInputRefs(GeneratedNames &names_p, Binder &input_p, const case_insensitive_set_t &input_columns_p,
-	                 const case_insensitive_set_t &input_tables_p)
-	    : names(names_p), input(input_p), input_columns(input_columns_p), input_tables(input_tables_p) {
+	HoistedInputRefs(GeneratedNames &names_p, Binder &input_p, const case_insensitive_set_t &input_columns_p)
+	    : names(names_p), input(input_p), input_columns(input_columns_p) {
 	}
 
 	//! Whether this names a column of the input, or a field of one. The name of a table alone does not count
@@ -180,12 +179,10 @@ struct HoistedInputRefs {
 		auto column = names.Reserve("__mr_ref_" + to_string(columns.size()));
 		// a reference the input itself answers reads the row pattern input, and so every row of the
 		// match; one it does not is the surrounding query's, and the same value on all of them
-		const auto &root = colref.ColumnNames()[0].GetIdentifierName();
-		if (input_columns.count(root) || input_tables.count(root)) {
-			universal.emplace(column, colref.ToString());
-		}
 		if (IsOutside(colref)) {
 			outside.insert(column);
+		} else {
+			universal.emplace(column, colref.ToString());
 		}
 		places.emplace(column, select_list.size());
 		hoisted->SetAlias(Identifier(column));
@@ -234,7 +231,6 @@ struct HoistedInputRefs {
 	GeneratedNames &names;
 	Binder &input;
 	const case_insensitive_set_t &input_columns;
-	const case_insensitive_set_t &input_tables;
 	//! Keyed by what the reference spells, so that one written twice is computed once
 	case_insensitive_map_t<string> columns;
 	//! The generated names standing for a reference into the input, by what it was written as
@@ -1133,9 +1129,7 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	auto bound_input = input_binder->Bind(*ref.input);
 	// what the columns are called is what the bind context says, not what the table ref bind reports
 	case_insensitive_set_t input_names;
-	case_insensitive_set_t input_tables;
 	for (auto &binding : input_binder->bind_context.GetBindingsList()) {
-		input_tables.insert(binding->GetAlias().GetIdentifierName());
 		for (auto &name : binding->GetColumnNames()) {
 			input_names.insert(name.GetIdentifierName());
 		}
@@ -1153,7 +1147,7 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	GeneratedNames names(std::move(input_names));
 	const string state_column = names.Reserve("__pattern_window");
 	const string spans_column = names.Reserve(state_column + "_spans");
-	HoistedInputRefs input_refs(names, *input_ref->binder, input_column_names, input_tables);
+	HoistedInputRefs input_refs(names, *input_ref->binder, input_column_names);
 
 	const auto symbols = CollectSymbols(*ref.config);
 	// {- -} only decides which of a match's rows reach the output, so it is also read again below

@@ -206,7 +206,7 @@ static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_erro
 	                            string key) {
 		names.emplace_back(name);
 		return_types.emplace_back(RemoveDuplicateStructKeys(column_type, ignore_errors));
-		feature_columns.push_back(JSONFeatureColumn {from_properties, std::move(key)});
+		feature_columns.push_back(JSONFeatureColumn {from_properties, std::move(key), string()});
 	};
 
 	optional_ptr<const LogicalType> geometry_type;
@@ -264,10 +264,16 @@ static void BindGeoJSONFeatureColumns(const LogicalType &type, const vector<Iden
 	}
 	for (const auto &name : names) {
 		bool from_properties = true;
-		for (const auto member : feature_members) {
-			from_properties = from_properties && !IsGeoJSONMember(name, member, case_insensitive_keys);
+		string member;
+		for (const auto feature_member : feature_members) {
+			if (IsGeoJSONMember(name, feature_member, case_insensitive_keys)) {
+				from_properties = false;
+			} else if (name == feature_member) {
+				// COPY ... TO writes a column as a member whatever its case, a property of that very name comes first
+				member = feature_member;
+			}
 		}
-		feature_columns.push_back(JSONFeatureColumn {from_properties, name.GetIdentifierName()});
+		feature_columns.push_back(JSONFeatureColumn {from_properties, name.GetIdentifierName(), std::move(member)});
 	}
 }
 

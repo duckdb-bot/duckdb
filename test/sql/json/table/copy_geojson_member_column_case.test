@@ -1,0 +1,174 @@
+# name: test/sql/json/table/copy_geojson_member_column_case.test
+# description: A column that differs from a member of a GeoJSON Feature only in case reads what COPY TO wrote for it
+# group: [table]
+
+require json
+
+statement ok
+CREATE TABLE places ("ID" INTEGER, geometry GEOMETRY, name VARCHAR);
+
+statement ok
+INSERT INTO places VALUES (7, 'POINT(1 2)', 'x');
+
+# COPY TO writes the column as the id of the Feature
+statement ok
+COPY places TO '{TEMP_DIR}/upper_id.geojson' (FORMAT geojson);
+
+statement ok
+CREATE TABLE places_copy AS FROM places LIMIT 0;
+
+statement ok
+COPY places_copy FROM '{TEMP_DIR}/upper_id.geojson' (FORMAT geojson);
+
+query ITT
+SELECT "ID", ST_AsText(geometry), name FROM places_copy
+----
+7	POINT (1 2)	x
+
+# with a column list
+statement ok
+CREATE TABLE places_list AS FROM places LIMIT 0;
+
+statement ok
+COPY places_list (name, "ID") FROM '{TEMP_DIR}/upper_id.geojson' (FORMAT geojson);
+
+query IT
+SELECT "ID", name FROM places_list
+----
+7	x
+
+# the geometry column in another case
+statement ok
+CREATE TABLE shapes ("Geometry" GEOMETRY, id INTEGER);
+
+statement ok
+INSERT INTO shapes VALUES ('POINT(3 4)', 8);
+
+statement ok
+COPY shapes TO '{TEMP_DIR}/upper_geometry.geojson' (FORMAT geojson);
+
+statement ok
+CREATE TABLE shapes_copy AS FROM shapes LIMIT 0;
+
+statement ok
+COPY shapes_copy FROM '{TEMP_DIR}/upper_geometry.geojson' (FORMAT geojson);
+
+query TI
+SELECT ST_AsText("Geometry"), id FROM shapes_copy
+----
+POINT (3 4)	8
+
+# a property with the very name of the column comes first, in every Feature that has one
+statement ok
+COPY (
+	SELECT unnest([
+		'{"type":"Feature","id":7,"geometry":null,"properties":{"name":"a"}}',
+		'{"type":"Feature","id":8,"geometry":null,"properties":{"ID":18,"name":"b"}}',
+		'{"type":"Feature","id":9,"geometry":null,"properties":{"ID":null,"name":"c"}}',
+		'{"type":"Feature","id":10,"geometry":null,"properties":null}'
+	])
+) TO '{TEMP_DIR}/id_or_property.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT "ID", name
+FROM read_json('{TEMP_DIR}/id_or_property.geojsonl', columns = {"ID": 'INTEGER', name: 'VARCHAR'},
+               format = 'newline_delimited', sample_size = 1)
+ORDER BY name NULLS LAST;
+----
+7	a
+18	b
+NULL	c
+10	NULL
+
+# the bounding box, and one member of an id that is an object
+statement ok
+COPY (
+	SELECT '{"type":"Feature","id":{"a":1,"b":2},"bbox":[0,0,1,1],"geometry":null,"properties":{"name":"x"}}'
+) TO '{TEMP_DIR}/object_id.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT "ID".b, "BBOX"
+FROM read_json('{TEMP_DIR}/object_id.geojsonl',
+               columns = {"ID": 'STRUCT(a INTEGER, b INTEGER)', "BBOX": 'INTEGER[]'});
+----
+2	[0, 0, 1, 1]
+
+# an id that the type of the column cannot take is an error, as for a column named id
+statement ok
+COPY (
+	SELECT '{"type":"Feature","id":"abc","geometry":null,"properties":{"name":"x"}}'
+) TO '{TEMP_DIR}/text_id.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT "ID" FROM read_json('{TEMP_DIR}/text_id.geojsonl', columns = {"ID": 'INTEGER'});
+----
+<REGEX>:.*Failed to cast value to numerical.*
+
+# the errors of the properties are kept, for a key that they have twice and for properties that are no object
+statement ok
+COPY (
+	SELECT unnest([
+		'{"type":"Feature","id":7,"geometry":null,"properties":{"name":"a"}}',
+		'{"type":"Feature","id":8,"geometry":null,"properties":{"ID":1,"ID":2}}'
+	])
+) TO '{TEMP_DIR}/duplicate_property.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT "ID" FROM read_json('{TEMP_DIR}/duplicate_property.geojsonl', columns = {"ID": 'INTEGER'},
+                           format = 'newline_delimited');
+----
+<REGEX>:.*in line 2.*has duplicate key "ID".*
+
+# a value of the key that does not fit is reported before the key that comes twice
+statement ok
+COPY (
+	SELECT '{"type":"Feature","id":7,"geometry":null,"properties":{"ID":"abc","ID":2}}'
+) TO '{TEMP_DIR}/duplicate_text_property.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT "ID" FROM read_json('{TEMP_DIR}/duplicate_text_property.geojsonl', columns = {"ID": 'INTEGER'});
+----
+<REGEX>:.*Failed to cast value to numerical.*
+
+statement ok
+COPY (
+	SELECT '{"type":"Feature","id":7,"geometry":null,"properties":5}'
+) TO '{TEMP_DIR}/number_properties.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT "ID" FROM read_json('{TEMP_DIR}/number_properties.geojsonl', columns = {"ID": 'INTEGER'});
+----
+<REGEX>:.*Expected OBJECT, but got UBIGINT.*
+
+# with ignore_errors the column reads the member of such a Feature
+query I
+SELECT "ID"
+FROM read_json('{TEMP_DIR}/number_properties.geojsonl', columns = {"ID": 'INTEGER'}, ignore_errors = true);
+----
+7
+
+# a member that the Feature has twice is an error, as for a column named id
+statement ok
+COPY (
+	SELECT unnest([
+		'{"type":"Feature","id":7,"geometry":null,"properties":{"name":"a"}}',
+		'{"type":"Feature","id":8,"id":9,"geometry":null,"properties":{"name":"b"}}'
+	])
+) TO '{TEMP_DIR}/duplicate_member.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT "ID" FROM read_json('{TEMP_DIR}/duplicate_member.geojsonl', columns = {"ID": 'INTEGER'},
+                           format = 'newline_delimited');
+----
+<REGEX>:.*in line 2.*has duplicate key "id".*
+
+# a Feature without the member has no value for the column
+statement ok
+COPY (
+	SELECT '{"type":"Feature","geometry":null,"properties":{"id":17}}'
+) TO '{TEMP_DIR}/lower_property.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT "ID" FROM read_json('{TEMP_DIR}/lower_property.geojsonl', columns = {"ID": 'INTEGER'});
+----
+NULL

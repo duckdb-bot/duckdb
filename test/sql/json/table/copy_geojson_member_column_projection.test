@@ -1,0 +1,27 @@
+# name: test/sql/json/table/copy_geojson_member_column_projection.test
+# description: One member of a GeoJSON id is read into a column named ID without casting the other members
+# group: [table]
+
+require json
+
+# This result relies on STRUCT projection pushdown. Without the optimizer the whole id is cast,
+# so the unused member fails (skipped in test/configs/disable_optimizer.json).
+
+statement ok
+COPY (
+	SELECT '{"type":"Feature","id":{"a":"x","b":2},"geometry":null,"properties":{"name":"n"}}'
+) TO '{TEMP_DIR}/object_id_projection.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT "ID".b
+FROM read_json('{TEMP_DIR}/object_id_projection.geojsonl',
+               columns = {"ID": 'STRUCT(a INTEGER, b INTEGER)', name: 'VARCHAR'});
+----
+2
+
+statement error
+SELECT "ID"
+FROM read_json('{TEMP_DIR}/object_id_projection.geojsonl',
+               columns = {"ID": 'STRUCT(a INTEGER, b INTEGER)', name: 'VARCHAR'});
+----
+<REGEX>:.*Failed to cast value to numerical.*
